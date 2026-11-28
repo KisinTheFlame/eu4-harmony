@@ -447,12 +447,11 @@ fn on_countries_phase_after(_: &mut hooks::Call<'_>) {
 
 #[called_by_game]
 unsafe extern "C" fn country_army_strength_hook(cached_data: usize, out: *mut i64, param_3: u8) -> *mut i64 {
-    if param_3 == 0
-        && !out.is_null()
-        && ACTIVE.load(Ordering::Relaxed)
-        && crate::base::thread_id() == MAIN_THREAD_ID.load(Ordering::Relaxed)
-        && cached_data != 0
-    {
+    // Note: `0x93c790` saves `r8b` into shadow space at `0x93c793` and never
+    // reads it, while its caller `0x2ee4e6` does not initialize `r8b`. Do not
+    // gate cache hits on `param_3 == 0` (random register garbage would bypass
+    // the precomputed cache).
+    if !out.is_null() && ACTIVE.load(Ordering::Relaxed) && crate::base::thread_id() == MAIN_THREAD_ID.load(Ordering::Relaxed) && cached_data != 0 {
         let country = unsafe { *(cached_data as *const usize) };
         let entry = CACHE.with(|c| c.borrow().get(&country).copied());
         if let Some(cached) = entry {

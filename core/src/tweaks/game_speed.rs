@@ -105,14 +105,30 @@ pub fn is_fast_speed(speed: GameSpeed) -> bool {
 }
 
 /// Next accumulator value after posting a day at `threshold` seconds/day.
-/// Keeps sub-frame remainder to avoid frame-rate quantization while clamping
-/// the carry to at most one `threshold` so a stall never triggers a burst of
-/// catch-up days. Unlimited (`threshold <= 0.0`) always resets to `0.0`.
+/// Keeps sub-frame remainder (`0 <= accum - threshold < threshold`) to avoid
+/// frame-rate quantization. At smooth speeds (`threshold >= 0.1 s`, i.e. <= 10
+/// days/s), a backlog `>= 2 * threshold` comes from pausing (`0x757ad0` keeps
+/// adding `dt` while paused) or a major stall and resets to `0.0` so unpausing
+/// never fires two back-to-back days in ~16 ms. At fast speeds (`threshold <
+/// 0.1 s`), frame jitter around `threshold` is normal, so the carry clamps to
+/// at most `threshold` to preserve the target rate without unbounded bursts.
+/// Unlimited (`threshold <= 0.0`) always resets to `0.0`.
 pub fn next_accumulator(accum: f32, threshold: f32) -> f32 {
     if !accum.is_finite() || !threshold.is_finite() || threshold <= 0.0 {
         return 0.0;
     }
-    (accum - threshold).clamp(0.0, threshold)
+    let remainder = accum - threshold;
+    if remainder <= 0.0 {
+        0.0
+    } else if remainder >= threshold {
+        if threshold >= 1.0 / SMOOTHING_MAX_DAYS_PER_SEC {
+            0.0
+        } else {
+            threshold
+        }
+    } else {
+        remainder
+    }
 }
 
 /// Updates all runtime speed tables from framework settings.
@@ -330,9 +346,25 @@ mod tests {
             let expected = (target_rate * 10.0).round() as i32;
             assert!((days as i32 - expected).abs() <= 1, "rate {target_rate}: got {days} days in 10s, expected ~{expected}");
         }
-        // Stall carry is clamped to at most one threshold (at most one extra
-        // immediate follow-up day, never an unbounded backlog).
-        assert_eq!(next_accumulator(5.0, 0.2), 0.2);
+        // Pause/stall backlog at smooth speeds (`threshold >= 0.1 s`) resets to
+        // zero so unpausing never fires two back-to-back days in ~16 ms.
+        assert_eq!(next_accumulator(5.0, 0.2), 0.0);
+        assert_eq!(next_accumulator(0.4, 0.2), 0.0);
+        // Fast speeds (`threshold < 0.1 s`) clamp to `threshold` so alternating
+        // 15 ms / 35 ms frame jitter around 40 days/s keeps full target speed.
+        assert_eq!(next_accumulator(0.05, 0.025), 0.025);
+        let mut accum = 0.0f32;
+        let mut jitter_days = 0u32;
+        for frame in 0..400 {
+            accum += if frame % 2 == 0 { 0.015 } else { 0.035 };
+            if accum >= 0.025 {
+                jitter_days += 1;
+                accum = next_accumulator(accum, 0.025);
+            }
+        }
+        assert!(jitter_days >= 390, "expected ~400 days across 10s of 15ms/35ms jitter at 40 d/s, got {jitter_days}");
+        // Sub-frame remainder below one full threshold is preserved.
+        assert!((next_accumulator(0.21, 0.2) - 0.01).abs() < 1e-6);
         // Unlimited always resets to zero.
         assert_eq!(next_accumulator(0.5, 0.0), 0.0);
         assert_eq!(next_accumulator(f32::NAN, 0.2), 0.0);
