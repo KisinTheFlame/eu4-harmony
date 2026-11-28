@@ -308,6 +308,7 @@ pub fn pause_for_main_draw() {
 fn pause_for_main_draw_inner(drain_deferred: bool) {
     FRAMES.clear_idler();
     deferred::clear_textures();
+    icons::clear();
     if !is_drawing_thread() {
         if on_main() {
             main_side(|s| s.wait_for_drawing_frame(&MainLock, || IN_FRAME.load(Ordering::Acquire)));
@@ -318,10 +319,12 @@ fn pause_for_main_draw_inner(drain_deferred: bool) {
         }
     }
     deferred::clear_textures();
+    icons::clear();
     if drain_deferred && on_main() && !is_drawing_thread() {
         let m = crate::native::hooked_memory();
         deferred::done(&m);
         deferred::clear_textures();
+        icons::clear();
     }
     GUI_REUSE_EPOCH.fetch_add(1, Ordering::Release);
 }
@@ -1178,6 +1181,53 @@ extern "C" fn frame_draws(idler: usize) {
     FRAMES.stage_frame(idler, &mut stage);
 }
 
+/// Whether the Direct3D 9 device is currently healthy and safe to accept
+/// deferred texture uploads (`0x16d7e70`, which calls `GetSurfaceLevel` and
+/// `Release` without checking `HRESULT`). When the cooperative level reports
+/// lost/not-reset, marks `DEVICE_NEEDS_MAIN_RESET` so the main thread takes
+/// over and runs `IDirect3DDevice9::Reset`.
+fn device_ready_for_upload(m: &Memory) -> bool {
+    if DEVICE_NEEDS_MAIN_RESET.load(Ordering::Acquire) {
+        return false;
+    }
+    let Ok(graphics) = m.ptr(m.at(GRAPHICS_GLOBAL)) else {
+        return false;
+    };
+    if graphics == 0 {
+        return false;
+    }
+    if !m.u8(graphics + GRAPHICS_PRESENT_OK).is_ok_and(|b| b != 0) {
+        DEVICE_NEEDS_MAIN_RESET.store(true, Ordering::Release);
+        return false;
+    }
+    let Ok(state_fn) = m.ptr(m.at(CHECK_DEVICE_STATE_FN)) else {
+        return false;
+    };
+    let Ok(renderer) = m.ptr(graphics + GRAPHICS_RENDERER) else {
+        return false;
+    };
+    if state_fn != 0 && renderer != 0 {
+        let check_state: unsafe extern "C" fn(usize) -> i32 = unsafe { std::mem::transmute(state_fn) };
+        if unsafe { check_state(renderer) } != 0 {
+            DEVICE_NEEDS_MAIN_RESET.store(true, Ordering::Release);
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether an in-game idler currently has a prepared drawing-thread frame.
+pub(super) fn has_prepared_idler() -> bool {
+    FRAMES.prepared_idler() != 0
+}
+
+/// The drawing thread's `Present` returned failure (e.g. `D3DERR_DEVICELOST`):
+/// immediately hand control back to the main thread without waiting for the
+/// post-Present non-atomic write to `[graphics + GRAPHICS_PRESENT_OK]`.
+pub(super) fn drawing_present_failed() {
+    DEVICE_NEEDS_MAIN_RESET.store(true, Ordering::Release);
+}
+
 /// Whether the main thread draws this frame itself: the console's debug
 /// text, which works a country's values out as it is drawn, the framework
 /// holding frames back, or a lost Direct3D device that must be reset on the
@@ -1185,7 +1235,8 @@ extern "C" fn frame_draws(idler: usize) {
 fn main_draws(m: &Memory) -> bool {
     let debug_text = m.ptr(m.at(DEBUG_COUNTRY)).ok().is_none_or(|c| c != 0);
     let device_lost = DEVICE_NEEDS_MAIN_RESET.load(Ordering::Acquire)
-        || m.ptr(m.at(GRAPHICS_GLOBAL)).and_then(|g| if g == 0 { Ok(1) } else { m.u8(g + GRAPHICS_PRESENT_OK) }).is_ok_and(|b| b == 0);
+        || (!IN_FRAME.load(Ordering::Acquire)
+            && m.ptr(m.at(GRAPHICS_GLOBAL)).and_then(|g| if g == 0 { Ok(1) } else { m.u8(g + GRAPHICS_PRESENT_OK) }).is_ok_and(|b| b == 0));
     debug_text || super::present::holding() || device_lost
 }
 
@@ -1242,7 +1293,9 @@ fn draw_here(m: &Memory, idler: usize) {
         std::thread::yield_now();
     }
     GUI_REUSE_EPOCH.fetch_add(1, Ordering::Release);
-    deferred::flush_textures(m);
+    if device_ready_for_upload(m) {
+        deferred::flush_textures(m);
+    }
     HERE.fetch_add(1, Ordering::Relaxed);
     unsafe { direct1(m, DRAWING)(idler) };
 }
@@ -1433,7 +1486,7 @@ fn run() {
             gaps.held_by(into);
         }
         let mut drew = false;
-        if let Some((idler, seq)) = FRAMES.drawable(current, held, must_draw_here(&m)) {
+        if let Some((idler, seq)) = FRAMES.drawable(current, held, must_draw_here(&m) || !device_ready_for_upload(&m)) {
             DRAWING_LENGTH.store(length.to_bits(), Ordering::Relaxed);
             let icons_moved = match icons::follow_camera(&m) {
                 Ok(moved) => moved,

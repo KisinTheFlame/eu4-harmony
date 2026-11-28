@@ -321,6 +321,9 @@ impl PresentBackend for LiveBackend {
     }
 
     fn submission_ends(&mut self, token: Self::Token, success: bool, main_thread: bool) {
+        if !main_thread && !success {
+            drawing::drawing_present_failed();
+        }
         probes::submission_ends(token, success, main_thread);
     }
 
