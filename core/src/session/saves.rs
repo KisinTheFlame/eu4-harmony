@@ -166,6 +166,7 @@ impl SaveData {
     }
 
     fn clear_session(&mut self) {
+        self.pending_session = None;
         self.current.clear();
         self.delivered = false;
     }
@@ -512,6 +513,14 @@ fn world_state(m: &Memory) -> Result<(usize, u8)> {
     Ok((at, m.u8(at + world::DAILY_UPDATE)?))
 }
 
+/// `(setup, optional_save)`: opens a save file from the single-player setup or
+/// main-menu Continue via PhysFS before passing its bytes to the loader.
+const SETUP_LOAD_SAVE: usize = 0x1132ca0;
+
+fn setup_load_before(_: &mut Call) {
+    wait_background_save();
+}
+
 fn load_before(call: &mut Call) {
     // A save compressed in the background is in its place before any is read.
     wait_background_save();
@@ -558,6 +567,14 @@ pub fn points() -> Vec<Point> {
         Point::keep(WRITE_INDENT, "48 89 5c 24 08 48 89 74 24 10 57 48 81 ec 30 02", "save writer indents a line"),
         Point::jump(UNKNOWN_ENTRY, "e8 80 da 08 00", "world reads an entry it has no case for", entry_stub as *const () as usize, &ENTRY_RESUME),
         Point::keep(UNKNOWN_ENTRY_KEY, "48 8d 56 34", "world reads an unknown entry's key").uses(&[READER_KEY_TEXT]),
+        Point::observe(
+            SETUP_LOAD_SAVE,
+            "48 89 5c 24 08 55 56 57 41 54 41 55 41 56 41 57",
+            "single player setup opens a save file",
+            2,
+            Some(setup_load_before),
+            None,
+        ),
         Point::keep(CONTENT_REGISTRY, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 4f 8f c4", "content registry").recorded(&REGISTRY),
         Point::keep(ENTRY_HANDLED, "48 8b 9c 24 90 0b 00 00 48 81 c4 50 0b 00 00", "world has read an entry"),
         Point::keep(
@@ -686,6 +703,16 @@ mod tests {
         state.load_began(0x1000, 0x2000);
         state.entry_read(Err("bad base64".into()));
         assert!(state.load_finished(|_, _| Ok(true)).is_err());
+        assert_eq!(state.get("regional-combat"), None);
+
+        // Previewing a save in setup and then returning to a historical start
+        // (`clear_session` before `begin_session`) must drop `pending_session`
+        // so the fresh campaign does not inherit the previewed save's data.
+        state.load_began(0x1000, 0x2000);
+        assert!(state.entry_read(Ok(BTreeMap::from([("regional-combat".into(), json!({"stale": true}))]))));
+        assert_eq!(state.load_finished(|_, _| Ok(true)).unwrap(), Some(1));
+        state.clear_session();
+        assert!(!state.begin_session());
         assert_eq!(state.get("regional-combat"), None);
     }
 }

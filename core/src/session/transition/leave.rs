@@ -222,6 +222,7 @@ static ORIGINAL: Function<InGameLoad> = Function::new();
 /// reset to terrain. What it answered.
 pub(super) fn load(m: &Memory, request: usize) -> u32 {
     let manager = m.ptr(request + load_request::MAP_MANAGER).ok().filter(|&p| p != 0);
+    let request_cloud = m.u8(request + load_request::CLOUD).ok();
     let saved_mode = manager.and_then(|manager| super::hooks().and_then(|h| (h.mode_before_load)(m, manager)));
     QUIET_RESET.store(true, Ordering::Relaxed);
     LOADING_IN_GAME.store(true, Ordering::Relaxed);
@@ -235,6 +236,15 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
     LOADING_IN_GAME.store(false, Ordering::Relaxed);
     QUIET_RESET.store(false, Ordering::Relaxed);
     log!("leave: the in-game load answered {:?}, {}; {}", Loaded::of(code), took.end(), crate::base::heap::split());
+    if Loaded::of(code) == Loaded::Read && sessions::last_load_read() {
+        if let Some(cloud) = request_cloud {
+            if let Ok(world_ptr) = m.ptr(m.at(crate::native::objects::campaign::globals::WORLD)) {
+                if world_ptr != 0 {
+                    let _ = m.write(world_ptr + world::CLOUD_IRONMAN, &[u8::from(cloud != 0)]);
+                }
+            }
+        }
+    }
     if SETUP_SAVE_WAITED.swap(false, Ordering::Relaxed) {
         log!("leave: the save the game makes as it sets the loaded ironman session up, now that the load let its file go");
         if let Err(e) = EXIT_SAVE.call(m, []) {
