@@ -94,6 +94,23 @@ struct Page<T> {
     waiting: HashSet<(u32, Tone)>,
     /// It has logged that it is full.
     full: bool,
+    /// Suppresses repeated upload-failure log spam while a device is lost;
+    /// cleared on the next successful glyph upload.
+    upload_failed: bool,
+    /// Exponential frame backoff after a transient `Texture::grown` failure
+    /// (e.g. D3D9 device lost): keeps `wants_room` armed without spinning every
+    /// frame or permanently clearing `max`.
+    grow_backoff: u16,
+    grow_cooldown: u16,
+}
+
+const MAX_GROW_BACKOFF_FRAMES: u16 = 300;
+
+enum GrowError {
+    /// Texture creation/copy failed transiently (e.g. D3D9 device lost).
+    Transient(String),
+    /// The game refused to adopt the grown texture (structural mismatch).
+    Permanent(String),
 }
 
 impl<T: Texture> Page<T> {
@@ -145,7 +162,7 @@ impl<T: Texture> Page<T> {
         let Some(Drawn { mut glyph, pixels }) = draw() else { return Ok(None) };
         let (width, height) = (glyph.width as u32, glyph.height as u32);
         if width > 0 && height > 0 {
-            let Some((x, y)) = self.atlas.place(width, height) else {
+            let Some(placed) = self.atlas.place_reversible(width, height) else {
                 self.want_room();
                 if !self.wants_room && !std::mem::replace(&mut self.full, true) {
                     let (width, height) = self.size();
@@ -153,15 +170,19 @@ impl<T: Texture> Page<T> {
                 }
                 return Err(DrawError::NoRoom);
             };
+            if let Err(e) = self.texture.put(placed.x, placed.y, width, height, &pixels) {
+                self.atlas.undo(placed);
+                if !std::mem::replace(&mut self.upload_failed, true) {
+                    log!("fill: cannot write a glyph: {e}");
+                }
+                return Err(DrawError::Upload);
+            }
+            self.upload_failed = false;
             if self.atlas.claimed() > FULL_ENOUGH {
                 self.want_room();
             }
-            if let Err(e) = self.texture.put(x, y, width, height, &pixels) {
-                log!("fill: cannot write a glyph: {e}");
-                return Err(DrawError::Upload);
-            }
             self.mips_stale = true;
-            (glyph.x, glyph.y) = (x as u16, y as u16);
+            (glyph.x, glyph.y) = (placed.x as u16, placed.y as u16);
         }
         Ok(Some(glyph))
     }
@@ -215,6 +236,9 @@ impl<T: Texture, L> Pages<T, L> {
             drawn: HashMap::new(),
             waiting: HashSet::new(),
             full: false,
+            upload_failed: false,
+            grow_backoff: 0,
+            grow_cooldown: 0,
         };
         self.pages.insert(wrapper, (page, with));
     }
@@ -283,19 +307,27 @@ impl<T: Texture, L> Pages<T, L> {
     /// texture with its glyphs where they were, which the game takes
     /// through `game`; and its waiting glyphs are asked for again.
     pub fn grow(&mut self, wrapper: usize, game: &mut impl Game<T>) -> crate::base::Result<()> {
+        self.grow_classified(wrapper, game).map_err(|e| match e {
+            GrowError::Transient(msg) | GrowError::Permanent(msg) => msg,
+        })
+    }
+
+    fn grow_classified(&mut self, wrapper: usize, game: &mut impl Game<T>) -> Result<(), GrowError> {
         let fonts: Vec<usize> = self.owners.iter().filter(|(_, (w, _))| *w == wrapper).map(|(&font, _)| font).collect();
         let Some((page, _)) = self.pages.get_mut(&wrapper) else { return Ok(()) };
         page.wants_room = false;
         let Some(size) = page.next_size() else { return Ok(()) };
         let from = page.size();
         if fonts.is_empty() {
-            return Err("no font draws from the page".into());
+            return Err(GrowError::Permanent("no font draws from the page".into()));
         }
         let growing = crate::base::heap::Change::begin();
-        let texture = page.texture.grown(from, size)?;
-        game.take(wrapper, &fonts, &texture, size)?;
+        let texture = page.texture.grown(from, size).map_err(GrowError::Transient)?;
+        game.take(wrapper, &fonts, &texture, size).map_err(GrowError::Permanent)?;
         page.texture = texture;
         page.mips_stale = true;
+        page.grow_backoff = 0;
+        page.grow_cooldown = 0;
         page.atlas.grow(size.0, size.1);
         page.waiting.clear();
         self.due |= if page.map { GROW | NAMES } else { GROW };
@@ -314,20 +346,56 @@ impl<T: Texture, L> Pages<T, L> {
     /// Pages that asked for room grow, a page that cannot keeping its size
     /// from then on, and those written since make their mip levels.
     fn presented(&mut self, game: &mut impl Game<T>) {
-        let growing: Vec<usize> = self.pages.iter().filter(|(_, (page, _))| page.wants_room).map(|(&wrapper, _)| wrapper).collect();
+        let mut any_deferred = false;
+        let mut growing = Vec::new();
+        for (&wrapper, (page, _)) in &mut self.pages {
+            if !page.wants_room {
+                continue;
+            }
+            if page.grow_cooldown > 0 {
+                page.grow_cooldown -= 1;
+                any_deferred = true;
+                continue;
+            }
+            growing.push(wrapper);
+        }
         for wrapper in growing {
-            if let Err(e) = costs::GROWN.time(|| self.grow(wrapper, game)) {
-                let (page, _) = self.pages.get_mut(&wrapper).expect("growing");
-                log!("fill: the page of font {:?} keeps its size: {e}", page.name);
-                page.max = None;
+            match costs::GROWN.time(|| self.grow_classified(wrapper, game)) {
+                Ok(()) => {}
+                Err(GrowError::Permanent(e)) => {
+                    let (page, _) = self.pages.get_mut(&wrapper).expect("growing");
+                    log!("fill: the page of font {:?} keeps its size: {e}", page.name);
+                    page.max = None;
+                }
+                Err(GrowError::Transient(e)) => {
+                    let (page, _) = self.pages.get_mut(&wrapper).expect("growing");
+                    let first = page.grow_backoff == 0;
+                    page.grow_backoff = if first { 1 } else { page.grow_backoff.saturating_mul(2).min(MAX_GROW_BACKOFF_FRAMES) };
+                    page.grow_cooldown = page.grow_backoff;
+                    // Keep `wants_room` armed so recovery retries automatically
+                    // without requiring a brand-new uncached character, and
+                    // clear `waiting` so glyphs are not trapped behind `NoRoom`.
+                    page.wants_room = true;
+                    page.waiting.clear();
+                    any_deferred = true;
+                    if first {
+                        log!("fill: the page of font {:?} could not grow (will retry): {e}", page.name);
+                    }
+                }
             }
         }
         for (page, _) in self.pages.values_mut().filter(|(page, _)| page.mips_stale) {
             page.mips_stale = false;
             page.texture.make_mips();
         }
-        // Done here: the pages grown since were given their mip levels.
-        self.due &= !GROW;
+        // Done here: the pages grown since were given their mip levels. Re-arm
+        // `GROW` while a transiently failed page is waiting to retry, since
+        // `present` cleared `GROW` from `Shared.due` before taking the lock.
+        if any_deferred {
+            self.due |= GROW;
+        } else {
+            self.due &= !GROW;
+        }
     }
 }
 
@@ -422,11 +490,13 @@ mod tests {
         width: u32,
         pixels: Vec<u8>,
         mips: Cell<u32>,
+        fail_put: bool,
+        fail_grow: bool,
     }
 
     impl Memory {
         fn new((width, height): (u32, u32)) -> Self {
-            Self { width, pixels: vec![0; (width * height) as usize], mips: Cell::new(0) }
+            Self { width, pixels: vec![0; (width * height) as usize], mips: Cell::new(0), fail_put: false, fail_grow: false }
         }
 
         fn at(&self, x: u32, y: u32) -> u8 {
@@ -436,6 +506,9 @@ mod tests {
 
     impl Texture for Memory {
         fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: &[u8]) -> crate::base::Result<()> {
+            if self.fail_put {
+                return Err("device lost".into());
+            }
             for row in 0..height {
                 for column in 0..width {
                     self.pixels[((y + row) * self.width + x + column) as usize] = data[((row * width + column) * 4) as usize];
@@ -445,6 +518,9 @@ mod tests {
         }
 
         fn grown(&self, (width, height): (u32, u32), size: (u32, u32)) -> crate::base::Result<Self> {
+            if self.fail_grow {
+                return Err("device lost".into());
+            }
             let mut next = Memory::new(size);
             for y in 0..height {
                 for x in 0..width {
@@ -745,5 +821,46 @@ mod tests {
         assert_eq!(grown((768, 768), (8192, 1000)), Some((768, 1000)));
         assert_eq!(grown((768, 1000), (8192, 1000)), Some((1536, 1000)));
         assert_eq!(grown((8192, 1000), (8192, 1000)), None);
+    }
+
+    #[test]
+    fn transient_upload_and_grow_failures_neither_leak_atlas_nor_permanently_lock_growth() {
+        let pages = pages((32, 32), Some((64, 64)), false);
+        let mut world = World::default();
+        let draws = Cell::new(0);
+
+        // Simulate transient device loss during 100 repeated glyph queries:
+        // atlas space must roll back every time so all 4 slots remain usable.
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = true;
+        for _ in 0..100 {
+            assert_eq!(glyph(&pages, 'a' as u32, &draws), None);
+        }
+        assert_eq!(pages.lock().pages.pages[&WRAPPER].0.atlas.claimed(), 0.0);
+        assert!(!pages.lock().pages.pages[&WRAPPER].0.wants_room);
+
+        // Recover upload; all 4 slots still fit starting at (0, 0).
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = false;
+        let first = glyph(&pages, 'a' as u32, &draws).unwrap();
+        assert_eq!((first.x, first.y), (0, 0));
+        for c in 1..4 {
+            assert!(glyph(&pages, 'a' as u32 + c, &draws).is_some());
+        }
+
+        // A transient grow failure must NOT permanently clear `max` or trap 'e'
+        // in `waiting` — once the device recovers, subsequent presents retry
+        // automatically without any external trigger.
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_grow = true;
+        assert_eq!(glyph(&pages, 'e' as u32, &draws), None);
+        present(&pages, &mut world);
+        assert_eq!(pages.lock().size(WRAPPER), Some((32, 32)));
+        assert!(pages.lock().pages.pages[&WRAPPER].0.max.is_some());
+
+        // Recover texture allocation: after the 1-frame backoff ticks down,
+        // `present` automatically retries growth and 'e' draws cleanly.
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_grow = false;
+        present(&pages, &mut world);
+        present(&pages, &mut world);
+        assert_eq!(pages.lock().size(WRAPPER), Some((32, 64)));
+        assert!(glyph(&pages, 'e' as u32, &draws).is_some());
     }
 }

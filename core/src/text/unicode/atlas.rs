@@ -20,6 +20,21 @@ pub struct Page {
     next_y: u32,
 }
 
+/// A placement returned by [`Page::place_reversible`], carrying enough state
+/// to roll the shelf back in O(1) if uploading the bitmap to Direct3D fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub x: u32,
+    pub y: u32,
+    undo: Undo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Undo {
+    Shelf { index: usize, prev_next_x: u32 },
+    NewShelf { prev_next_y: u32 },
+}
+
 impl Page {
     pub fn new(width: u32, height: u32) -> Self {
         Self { width, height, shelves: Vec::new(), next_y: 0 }
@@ -27,24 +42,54 @@ impl Page {
 
     /// Finds room for a `width` × `height` bitmap; None when the page is full.
     pub fn place(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.place_reversible(width, height).map(|p| (p.x, p.y))
+    }
+
+    /// Finds room for a `width` × `height` bitmap and returns a [`Placed`]
+    /// token that can be rolled back with [`Self::undo`] on upload failure.
+    pub fn place_reversible(&mut self, width: u32, height: u32) -> Option<Placed> {
         let (w, h) = (width + PAD, height + PAD);
         if w > self.width || h > self.height {
             return None;
         }
         // The lowest shelf it fits on without wasting more than half its height.
-        let fits = self.shelves.iter_mut().filter(|s| s.height >= h && s.height <= h * 2 && s.next_x + w <= self.width).min_by_key(|s| s.height);
-        if let Some(shelf) = fits {
-            let at = (shelf.next_x, shelf.y);
+        let fits = self
+            .shelves
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.height >= h && s.height <= h * 2 && s.next_x + w <= self.width)
+            .min_by_key(|(_, s)| s.height)
+            .map(|(i, _)| i);
+        if let Some(index) = fits {
+            let shelf = &mut self.shelves[index];
+            let prev_next_x = shelf.next_x;
+            let y = shelf.y;
             shelf.next_x += w;
-            return Some(at);
+            return Some(Placed { x: prev_next_x, y, undo: Undo::Shelf { index, prev_next_x } });
         }
         if self.next_y + h > self.height {
             return None;
         }
-        let y = self.next_y;
+        let prev_next_y = self.next_y;
         self.next_y += h;
-        self.shelves.push(Shelf { y, height: h, next_x: w });
-        Some((0, y))
+        self.shelves.push(Shelf { y: prev_next_y, height: h, next_x: w });
+        Some(Placed { x: 0, y: prev_next_y, undo: Undo::NewShelf { prev_next_y } })
+    }
+
+    /// Undoes the most recent [`Self::place_reversible`] call when no other
+    /// placements occurred after it.
+    pub fn undo(&mut self, placed: Placed) {
+        match placed.undo {
+            Undo::Shelf { index, prev_next_x } => {
+                if let Some(shelf) = self.shelves.get_mut(index) {
+                    shelf.next_x = prev_next_x;
+                }
+            }
+            Undo::NewShelf { prev_next_y } => {
+                self.shelves.pop();
+                self.next_y = prev_next_y;
+            }
+        }
     }
 
     /// How much of the page's height is in use.
