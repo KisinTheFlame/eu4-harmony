@@ -1,6 +1,8 @@
-//! EU4 Harmony core. Loaded by the `version.dll` proxy during process start;
-//! `eu4_harmony_bootstrap` runs under the loader lock, so it only checks the
-//! executable and installs every dependency point, all or none
+//! EU4 Harmony core. Loaded by the `version.dll` proxy during process start
+//! (deferred past `DllMain` via the host IAT so the Windows loader lock is
+//! released before `eu4_harmony_bootstrap` runs, while remaining compatible
+//! with older proxies that call it from `DllMain`). `eu4_harmony_bootstrap`
+//! checks the executable and installs every dependency point, all or none
 //! (ADR framework-succeeds-or-fails-as-a-whole). Everything that needs the
 //! game's own setup (its file system, the user directory) waits for the game's
 //! first `PHYSFS_init`, on the game thread. When startup fails nothing is
