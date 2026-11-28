@@ -1600,6 +1600,9 @@ pub unsafe fn frame(device: *mut c_void) {
     // The framework UI is as large as the game's own, whatever its scale.
     let scale = crate::native::memory().and_then(crate::native::objects::gui_scale).map_or(1.0, |(across, _)| across.clamp(0.5, 4.0));
     let pixels = unsafe { crate::render::d3d9::screen(device) };
+    if pixels.0 <= 0.0 || pixels.1 <= 0.0 {
+        return;
+    }
     let menu = MAIN_MENU_FRAME.load(Ordering::Relaxed);
     let in_game_menu = crate::native::memory().is_some_and(crate::session::sessions::in_game_menu_open);
     ui.font.set_scale(scale);

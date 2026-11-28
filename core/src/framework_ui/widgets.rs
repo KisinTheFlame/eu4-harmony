@@ -639,7 +639,11 @@ impl Window {
         let max_w = (self.screen_w - 16.0).max(280.0).min(self.screen_w.max(1.0));
         self.width = self.preferred_width.min(max_w).round();
         if let (Some(side), Some(preferred)) = (self.side.as_mut(), self.preferred_side_width) {
-            side.width = if self.width < self.preferred_width { preferred.min((self.width * 0.28).max(120.0)).round() } else { preferred };
+            side.width = if self.width < self.preferred_width {
+                preferred.min((self.width * 0.28).max(120.0)).min((self.width * 0.4).floor()).max(0.0).round()
+            } else {
+                preferred
+            };
         }
     }
 
@@ -891,7 +895,7 @@ impl Window {
 
     /// How wide the body is: the right pane less its horizontal padding.
     fn inner(&self) -> f32 {
-        self.pane_w() - 2.0 * self.pad_x()
+        (self.pane_w() - 2.0 * self.pad_x()).max(0.0)
     }
 
     /// Where the body begins, right of the side list.
@@ -930,7 +934,7 @@ impl Window {
 
     /// How wide a toggle's label may be, left of its switch.
     fn toggle_text(&self) -> f32 {
-        self.inner() - SWITCH_W - PAD
+        (self.inner() - SWITCH_W - PAD).max(0.0)
     }
 
     /// The switch at the right end of a toggle's row.
@@ -974,11 +978,12 @@ impl Window {
 
     /// Compact width for the right-aligned control inside [`Widget::Labeled`].
     fn labeled_control_width(measure: &dyn Measure, control: &Widget, row_w: f32) -> f32 {
+        let row_w = row_w.max(0.0);
         match control.kind() {
             Widget::Dropdown { .. } => (row_w * 0.44).clamp(160.0, 224.0).min(row_w * 0.55).round(),
             Widget::Choice { options, .. } => {
                 let widest = options.iter().map(|o| measure.width(o, TEXT_SIZE) + 14.0).fold(34.0, f32::max);
-                (widest * options.len().max(1) as f32 + 6.0).clamp(148.0, row_w * 0.72).round()
+                (widest * options.len().max(1) as f32 + 6.0).max(148.0).min(row_w * 0.72).round()
             }
             Widget::Slider { format, .. } => {
                 let extra = (format.value_width(measure) - SLIDER_VALUE_W).max(0.0);
@@ -988,7 +993,7 @@ impl Window {
                     (row_w * 0.48 + extra).clamp(180.0 + extra, 250.0 + extra).min(row_w * 0.68).round()
                 }
             }
-            Widget::Button { label, .. } => (measure.width(label, TEXT_SIZE) + 28.0).clamp(108.0, row_w * 0.56).round(),
+            Widget::Button { label, .. } => (measure.width(label, TEXT_SIZE) + 28.0).max(108.0).min(row_w * 0.56).round(),
             _ => (row_w * 0.45).round(),
         }
     }
@@ -1229,7 +1234,7 @@ impl Window {
                 }
                 Widget::Gap => y += GAP,
                 Widget::Button { label, .. } => {
-                    let w = (measure.width(label, TEXT_SIZE) + 28.0).clamp(108.0, self.inner()).round();
+                    let w = (measure.width(label, TEXT_SIZE) + 28.0).max(108.0).min(self.inner()).round();
                     slots.push(Slot::Control(i, Rect { x: self.left(), y, w, h: ROW }));
                     y += ROW + 8.0;
                 }
@@ -2788,5 +2793,50 @@ mod tests {
         assert!(!fills(&w, DISABLED_CONTROL).is_empty());
         assert!(!fills(&w, DISABLED_KNOB).is_empty());
         assert!(fills(&w, HOVER).is_empty() && fills(&w, ON_HOVER).is_empty() && fills(&w, ON).is_empty());
+    }
+
+    #[test]
+    fn narrow_and_zero_viewports_lay_out_and_draw_without_panicking() {
+        for &(screen_w, screen_h) in &[(0.0, 0.0), (1.0, 1.0), (50.0, 50.0), (200.0, 150.0), (320.0, 240.0), (389.0, 300.0), (640.0, 360.0), (1920.0, 1080.0)] {
+            let mut w = Window::new(
+                "Settings",
+                vec![
+                    Widget::Labeled {
+                        label: "Frame limit".into(),
+                        status: Some("Applied".into()),
+                        control: Box::new(Widget::Choice {
+                            id: "fps",
+                            options: vec!["60".into(), "120".into(), "Unlimited".into()],
+                            tooltips: Vec::new(),
+                            selected: 0,
+                        }),
+                    },
+                    Widget::Labeled {
+                        label: "Action".into(),
+                        status: None,
+                        control: Box::new(Widget::Button { id: "act", label: "Collect diagnostics".into(), style: ButtonStyle::Normal }),
+                    },
+                    Widget::Labeled {
+                        label: "Dropdown".into(),
+                        status: None,
+                        control: Box::new(Widget::Dropdown { id: "dd", options: vec!["A".into(), "B".into()], selected: 0 }),
+                    },
+                    Widget::Labeled {
+                        label: "Slider".into(),
+                        status: None,
+                        control: Box::new(Widget::Slider { id: "sl", min: 0, max: 100, value: 50, format: SliderFormat::Fn(|v| format!("{v}%")) }),
+                    },
+                    Widget::Button { id: "standalone", label: "Reset page".into(), style: ButtonStyle::Normal },
+                    Widget::Toggle { id: "tog", label: "Enable feature".into(), on: true },
+                ],
+                800.0,
+            )
+            .with_side(Side::new("page", vec!["Display".into(), "Fonts".into(), "Advanced".into()], 204.0));
+            w.center(&Mono, screen_w, screen_h);
+            let _ = w.draw(&Mono);
+            w.set_screen(screen_w, screen_h);
+            w.clamp_to_screen(&Mono);
+            let _ = w.draw(&Mono);
+        }
     }
 }
