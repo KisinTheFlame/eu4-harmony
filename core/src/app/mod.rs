@@ -98,6 +98,7 @@ fn wire_all() {
             }
         }
     });
+    speed::saving::background::set_on_move_failed(session::transition::note_file_move_failed);
     session::saves::set_hooks(session::saves::SaveHooks {
         collect_save_data: lua::collect_save_data,
         join_parallel_save: speed::saving::parallel::join,

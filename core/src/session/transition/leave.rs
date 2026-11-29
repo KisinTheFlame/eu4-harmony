@@ -137,27 +137,90 @@ pub(super) fn ironman(m: &Memory) -> bool {
     super::world_now(m).and_then(|w| m.u8(w + world::IRONMAN)).is_ok_and(|b| b != 0)
 }
 
-/// How many saves the game wrote, and what the last one answered.
-static WRITTEN: Mutex<(u64, u32)> = Mutex::new((0, 0));
+/// Tracks native `WRITE_SAVE` (`0x5cbde0`) results together with `MOVE_FILE`
+/// (`0x1715bb0`) failures across an ironman exit save call.
+struct ExitSaveTracker {
+    written: Mutex<(u64, u32)>,
+    move_failures: std::sync::atomic::AtomicU64,
+}
+
+struct ExitSaveAttempt {
+    written_before: u64,
+    move_failures_before: u64,
+}
+
+impl ExitSaveTracker {
+    const fn new() -> Self {
+        Self { written: Mutex::new((0, 0)), move_failures: std::sync::atomic::AtomicU64::new(0) }
+    }
+
+    fn record_write(&self, result: u32) {
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        *written = (written.0 + 1, result);
+    }
+
+    fn record_move_failed(&self) {
+        self.move_failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn begin(&self) -> ExitSaveAttempt {
+        ExitSaveAttempt {
+            written_before: self.written.lock().unwrap_or_else(|e| e.into_inner()).0,
+            move_failures_before: self.move_failures.load(Ordering::Relaxed),
+        }
+    }
+
+    fn finish(&self, attempt: ExitSaveAttempt) -> Result<(), String> {
+        let (count, result) = *self.written.lock().unwrap_or_else(|e| e.into_inner());
+        let move_failed = self.move_failures.load(Ordering::Relaxed) > attempt.move_failures_before;
+        exit_save_outcome(count > attempt.written_before, result, move_failed)
+    }
+}
+
+static EXIT_SAVES: ExitSaveTracker = ExitSaveTracker::new();
+
+pub(super) fn note_file_move_failed() {
+    EXIT_SAVES.record_move_failed();
+}
 
 fn save_written(call: &mut Call) {
-    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-    *written = (written.0 + 1, call.result_as::<u32>().unwrap_or(u32::MAX));
+    EXIT_SAVES.record_write(call.result_as::<u32>().unwrap_or(u32::MAX));
+}
+
+fn exit_save_outcome(wrote: bool, code: u32, move_failed: bool) -> Result<(), String> {
+    match (wrote, code, move_failed) {
+        (true, 0, true) => Err("the game could not replace the ironman save file (file move failed)".into()),
+        (true, 0, false) => Ok(()),
+        (true, code, _) => Err(format!("the game could not write the ironman exit save (it answered {code})")),
+        // Both local and cloud ironman saves go through `WRITE_SAVE` (`0x5cbde0`),
+        // so reaching here means `EXIT_SAVE` skipped writing (for example when
+        // `world::IRONMAN` was already cleared).
+        (false, _, _) => {
+            log!("leave: the ironman exit save wrote nothing");
+            Ok(())
+        }
+    }
 }
 
 /// Writes the ironman exit save, and says why when it was not written.
 pub(super) fn exit_save(m: &Memory) -> Result<(), String> {
-    let before = WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).0;
+    let attempt = EXIT_SAVES.begin();
     EXIT_SAVE.call(m, []).map_err(|e| format!("the ironman exit save faulted: {e}"))?;
-    let (count, result) = *WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-    match (count > before, result) {
-        (true, 0) => Ok(()),
-        (true, code) => Err(format!("the game could not write the ironman exit save (it answered {code})")),
-        // A cloud save goes another way, which the framework does not see.
-        (false, _) => {
-            log!("leave: the ironman exit save wrote nothing the framework sees");
-            Ok(())
-        }
+    EXIT_SAVES.finish(attempt)
+}
+
+/// Set by [`defer_load_end`] before an in-game load so [`reset_before`] emits
+/// `End::Load` right before `RESET` (`0x826c20`) tears down the world, while
+/// `Nothing` / `NoFile` early returns leave the current session live.
+static DEFERRED_LOAD_END: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn defer_load_end() {
+    DEFERRED_LOAD_END.store(true, Ordering::Release);
+}
+
+fn reset_before(_call: &mut Call) {
+    if DEFERRED_LOAD_END.swap(false, Ordering::AcqRel) {
+        sessions::ending(crate::session::sessions::End::Load);
     }
 }
 
@@ -215,6 +278,55 @@ extern "C" fn reset_exit_save_stub() {
 type InGameLoad = unsafe extern "C" fn(usize) -> u32;
 static ORIGINAL: Function<InGameLoad> = Function::new();
 
+/// Outcome of an in-game load (`0x5d0580`), classified once by [`InGameLoadScope`]
+/// so post-load actions (cloud flag sync, deferred ironman setup save, and map
+/// mode restoration) cannot diverge on partial guard checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadOutcome {
+    /// Save loaded cleanly into the world.
+    Succeeded { setup_save_waited: bool },
+    /// Load exited before `RESET` (`0x826c20`), leaving the live session intact.
+    Stayed,
+    /// Load reset the world but failed to read the save.
+    Failed { setup_save_waited: bool },
+}
+
+/// RAII scope owning all global hook flags active during an in-game load.
+/// Guarantees cleanup even on early return or unwind, and collapses the flags
+/// into a single [`LoadOutcome`].
+struct InGameLoadScope;
+
+impl InGameLoadScope {
+    fn enter() -> Self {
+        QUIET_RESET.store(true, Ordering::Relaxed);
+        LOADING_IN_GAME.store(true, Ordering::Relaxed);
+        SETUP_SAVE_WAITED.store(false, Ordering::Relaxed);
+        Self
+    }
+
+    fn finish(self, loaded: Loaded, last_load_read: bool) -> LoadOutcome {
+        let stayed_in_session = DEFERRED_LOAD_END.swap(false, Ordering::AcqRel);
+        let setup_save_waited = SETUP_SAVE_WAITED.swap(false, Ordering::Relaxed);
+        drop(self);
+        if loaded == Loaded::Read && last_load_read {
+            LoadOutcome::Succeeded { setup_save_waited }
+        } else if stayed_in_session {
+            LoadOutcome::Stayed
+        } else {
+            LoadOutcome::Failed { setup_save_waited }
+        }
+    }
+}
+
+impl Drop for InGameLoadScope {
+    fn drop(&mut self) {
+        LOADING_IN_GAME.store(false, Ordering::Relaxed);
+        QUIET_RESET.store(false, Ordering::Relaxed);
+        DEFERRED_LOAD_END.store(false, Ordering::Release);
+        SETUP_SAVE_WAITED.store(false, Ordering::Relaxed);
+    }
+}
+
 /// The game's own in-game load of the `request`, inside the hook: the world
 /// reset inside it writes no ironman exit save of its own, the save the game
 /// makes as it sets an ironman session up waits until the load let its file
@@ -224,34 +336,42 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
     let manager = m.ptr(request + load_request::MAP_MANAGER).ok().filter(|&p| p != 0);
     let request_cloud = m.u8(request + load_request::CLOUD).ok();
     let saved_mode = manager.and_then(|manager| super::hooks().and_then(|h| (h.mode_before_load)(m, manager)));
-    QUIET_RESET.store(true, Ordering::Relaxed);
-    LOADING_IN_GAME.store(true, Ordering::Relaxed);
-    SETUP_SAVE_WAITED.store(false, Ordering::Relaxed);
+    let scope = InGameLoadScope::enter();
     // `0x5d0580` opens the target `.eu4` file (`0x1710440`) before resetting
     // the world or calling `0x5cdc60`. Wait for any in-flight background
     // compression first so its rename does not collide with that open handle.
     crate::session::saves::wait_background_save();
     let took = Took::begin();
     let code = unsafe { ORIGINAL.get()(request) };
-    LOADING_IN_GAME.store(false, Ordering::Relaxed);
-    QUIET_RESET.store(false, Ordering::Relaxed);
-    log!("leave: the in-game load answered {:?}, {}; {}", Loaded::of(code), took.end(), crate::base::heap::split());
-    if Loaded::of(code) == Loaded::Read && sessions::last_load_read() {
-        if let Some(cloud) = request_cloud {
-            if let Ok(world_ptr) = m.ptr(m.at(crate::native::objects::campaign::globals::WORLD)) {
-                if world_ptr != 0 {
-                    let _ = m.write(world_ptr + world::CLOUD_IRONMAN, &[u8::from(cloud != 0)]);
+    let loaded = Loaded::of(code);
+    let outcome = scope.finish(loaded, sessions::last_load_read());
+    log!("leave: the in-game load answered {loaded:?}, {}; {}", took.end(), crate::base::heap::split());
+    let restore_mode = match outcome {
+        LoadOutcome::Succeeded { setup_save_waited } => {
+            if let Some(cloud) = request_cloud {
+                if let Ok(world_ptr) = m.ptr(m.at(crate::native::objects::campaign::globals::WORLD)) {
+                    if world_ptr != 0 {
+                        let _ = m.write(world_ptr + world::CLOUD_IRONMAN, &[u8::from(cloud != 0)]);
+                    }
                 }
             }
+            if setup_save_waited {
+                log!("leave: the save the game makes as it sets the loaded ironman session up, now that the load let its file go");
+                if let Err(e) = EXIT_SAVE.call(m, []) {
+                    log!("leave: that save faulted: {e}");
+                }
+            }
+            true
         }
-    }
-    if SETUP_SAVE_WAITED.swap(false, Ordering::Relaxed) {
-        log!("leave: the save the game makes as it sets the loaded ironman session up, now that the load let its file go");
-        if let Err(e) = EXIT_SAVE.call(m, []) {
-            log!("leave: that save faulted: {e}");
+        LoadOutcome::Stayed => true,
+        LoadOutcome::Failed { setup_save_waited } => {
+            if setup_save_waited {
+                log!("leave: skipping deferred ironman setup save because the in-game load did not read the save");
+            }
+            false
         }
-    }
-    if Loaded::of(code) == Loaded::Read && sessions::last_load_read() {
+    };
+    if restore_mode {
         if let (Some(manager), Some(mode)) = (manager, saved_mode) {
             if let Some(h) = super::hooks() {
                 (h.restore_after_load)(m, manager, mode);
@@ -638,7 +758,7 @@ pub fn points() -> Vec<Point> {
         // The load asks its reset for the ironman exit save, and to keep the
         // game's history unread.
         Point::keep(0x5d0a29usize, "b2 01 48 8b 4e 38 e8 ec 61 25 00", "in-game load reset"),
-        Point::keep(RESET, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20 55", "world reset"),
+        Point::observe(RESET, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20 55", "world reset", 2, Some(reset_before), None),
         Point::keep(0x826e4ausize, "40 84 ff 74 05", "world reset exit save asked"),
         Point::jump(RESET_EXIT_SAVE, "e8 0c 53 da ff", "world reset exit save", reset_exit_save_stub as *const () as usize, &RESET_RESUME),
         Point::keep(RESET_EXIT_SAVE_DONE, "48 8b 5e 78", "world reset after its exit save"),
@@ -772,5 +892,63 @@ mod tests {
 
         main_menu_frame(first_page.at());
         assert_eq!(SKIP_INTRO.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn exit_save_tracker_fails_when_file_move_failed() {
+        let tracker = ExitSaveTracker::new();
+
+        let ok_attempt = tracker.begin();
+        tracker.record_write(0);
+        assert_eq!(tracker.finish(ok_attempt), Ok(()));
+
+        let move_fail_attempt = tracker.begin();
+        tracker.record_write(0);
+        tracker.record_move_failed();
+        assert!(tracker.finish(move_fail_attempt).is_err());
+
+        let code_fail_attempt = tracker.begin();
+        tracker.record_write(5);
+        assert!(tracker.finish(code_fail_attempt).is_err());
+
+        let skipped_attempt = tracker.begin();
+        assert_eq!(tracker.finish(skipped_attempt), Ok(()));
+    }
+
+    #[test]
+    fn in_game_load_scope_classifies_outcomes_and_clears_flags() {
+        // Succeeded with deferred setup save.
+        defer_load_end();
+        let scope = InGameLoadScope::enter();
+        DEFERRED_LOAD_END.store(false, Ordering::Release);
+        SETUP_SAVE_WAITED.store(true, Ordering::Relaxed);
+        assert_eq!(scope.finish(Loaded::Read, true), LoadOutcome::Succeeded { setup_save_waited: true });
+        assert!(!LOADING_IN_GAME.load(Ordering::Relaxed));
+        assert!(!QUIET_RESET.load(Ordering::Relaxed));
+        assert!(!SETUP_SAVE_WAITED.load(Ordering::Relaxed));
+
+        // Corrupt ironman save: Read returned 0, but last_load_read is false.
+        defer_load_end();
+        let scope = InGameLoadScope::enter();
+        DEFERRED_LOAD_END.store(false, Ordering::Release);
+        SETUP_SAVE_WAITED.store(true, Ordering::Relaxed);
+        assert_eq!(scope.finish(Loaded::Read, false), LoadOutcome::Failed { setup_save_waited: true });
+
+        // NoFile early return before RESET: stays in session.
+        defer_load_end();
+        let scope = InGameLoadScope::enter();
+        assert_eq!(scope.finish(Loaded::NoFile, false), LoadOutcome::Stayed);
+        assert!(!DEFERRED_LOAD_END.load(Ordering::Acquire));
+
+        // Drop without finish (e.g. unwind) still resets every flag.
+        defer_load_end();
+        {
+            let _scope = InGameLoadScope::enter();
+            SETUP_SAVE_WAITED.store(true, Ordering::Relaxed);
+        }
+        assert!(!DEFERRED_LOAD_END.load(Ordering::Acquire));
+        assert!(!QUIET_RESET.load(Ordering::Relaxed));
+        assert!(!LOADING_IN_GAME.load(Ordering::Relaxed));
+        assert!(!SETUP_SAVE_WAITED.load(Ordering::Relaxed));
     }
 }
