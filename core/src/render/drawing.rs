@@ -1604,6 +1604,12 @@ impl VsyncPacingGuard {
         self.short_present_streak = 0;
     }
 
+    /// Discards the in-progress sample window after a skipped draw (`!drew`),
+    /// so software sleeps on idle frames cannot masquerade as VSync pacing.
+    fn note_skipped_frame(&mut self) {
+        self.clear_window();
+    }
+
     fn should_software_pace(&mut self, now: Instant, chosen: u32, vsync_on: bool) -> bool {
         if chosen == UNLIMITED {
             return false;
@@ -1628,13 +1634,14 @@ impl VsyncPacingGuard {
         if software_paced {
             return;
         }
-        if present < interval / 2 {
+        let blocking_threshold = interval / 4;
+        if present < blocking_threshold {
             self.short_present_streak = self.short_present_streak.saturating_add(1);
         } else {
             self.short_present_streak = 0;
             if self.probing {
-                // `Present` blocked for at least half an interval during a
-                // recovery probe: VSync pacing is back.
+                // `Present` blocked for at least a quarter interval during a
+                // recovery probe: VSync pacing is demonstrably back.
                 self.reset();
                 return;
             }
@@ -1648,7 +1655,7 @@ impl VsyncPacingGuard {
             // slow frame drains a 2–3 frame swap chain, 8 VSync-paced frames
             // still span >= 5 display intervals; only a genuinely unpaced
             // `Present` finishes 8 frames in < 5 intervals with all 8 Presents
-            // returning in < half an interval.
+            // returning below `blocking_threshold`.
             let runaway_threshold = interval.mul_f64(5.0);
             if span < runaway_threshold && self.short_present_streak >= Self::WINDOW as u8 {
                 let backoff = if self.probing { (self.probe_backoff * 2).min(Self::MAX_PROBE_BACKOFF) } else { Self::INITIAL_PROBE_BACKOFF };
@@ -1658,9 +1665,14 @@ impl VsyncPacingGuard {
                 self.next_probe_at = Some(now + backoff);
                 self.clear_window();
             } else if self.probing {
-                // Completed a full 8-frame unpaced probe without runaway: VSync
-                // is pacing again.
-                self.reset();
+                // Probe finished 8 frames without observing a blocking Present
+                // (e.g. lock stalls stretched `span` past `runaway_threshold`):
+                // stay in fallback at the current backoff instead of falsely
+                // claiming VSync recovered.
+                self.software_fallback = true;
+                self.probing = false;
+                self.next_probe_at = Some(now + self.probe_backoff);
+                self.clear_window();
             }
         }
     }
@@ -1789,7 +1801,9 @@ fn run() {
             STATS.record_drawn();
             FRAMES.note_drawn(seq);
             let done_at = Instant::now();
-            vsync_guard.record_frame(done_at, interval, present, software_paced);
+            if chosen == 0 && vsync_on {
+                vsync_guard.record_frame(done_at, interval, present, software_paced);
+            }
             if !software_paced {
                 next = done_at + interval;
             }
@@ -1798,6 +1812,9 @@ fn run() {
         }
         drawing_side(|d| d.turn_ends(&DrawingLock));
         if !software_paced && !drew {
+            if chosen == 0 && vsync_on {
+                vsync_guard.note_skipped_frame();
+            }
             wait_until(Instant::now() + interval);
         }
         maybe_log_pace(m.at(0usize), &mut gaps, &mut last_drawn, &mut logged);
@@ -2235,9 +2252,22 @@ mod tests {
         // Still backed off at +3 s (backoff doubled to 4 s).
         assert!(guard.should_software_pace(probe_t + Duration::from_secs(3), 0, true));
 
-        // After 4 s backoff, probe again; a blocking VSync Present immediately
+        // After 4 s backoff, probe again; lock stalls that stretch `span` past
+        // 5 intervals while every `Present` stays non-blocking must NOT falsely
+        // exit fallback or reset the 4 s backoff.
+        let mut stall_t = probe_t + Duration::from_secs(5);
+        assert!(!guard.should_software_pace(stall_t, 0, true));
+        for _ in 0..9 {
+            stall_t += interval * 2;
+            let sw = guard.should_software_pace(stall_t, 0, true);
+            guard.record_frame(stall_t, interval, Duration::from_micros(200), sw);
+        }
+        assert!(guard.should_software_pace(stall_t, 0, true));
+        assert!(guard.should_software_pace(stall_t + Duration::from_secs(3), 0, true));
+
+        // After another 4 s backoff, a blocking VSync Present immediately
         // restores VSync pacing and exits software fallback.
-        let recover_t = probe_t + Duration::from_secs(5);
+        let recover_t = stall_t + Duration::from_secs(5);
         let sw = guard.should_software_pace(recover_t, 0, true);
         assert!(!sw);
         guard.record_frame(recover_t + interval, interval, Duration::from_millis(5), sw);
