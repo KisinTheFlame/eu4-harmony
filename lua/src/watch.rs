@@ -381,6 +381,8 @@ mod tests {
         assert!(!hooks.is_on(0x100));
     }
 
+    // Exercises `mlua`'s C Lua state creation, which Miri cannot run via FFI.
+    #[cfg(not(miri))]
     #[test]
     fn watch_guard_drop_clears_entry_even_without_finish() {
         let lua = mlua::Lua::new();
