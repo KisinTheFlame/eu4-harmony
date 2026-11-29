@@ -36,6 +36,16 @@ pub(crate) fn declared() -> Vec<Point> {
     all
 }
 
+#[cfg(test)]
+pub(crate) fn base_points() -> Vec<Point> {
+    framework()
+}
+
+#[cfg(test)]
+pub(crate) fn speed_up_points(name: &str) -> Option<Vec<Point>> {
+    super::speed_registry::ALL.iter().find(|s| s.name == name).map(|s| (s.points)())
+}
+
 pub(crate) fn installed(m: Memory) -> Vec<Point> {
     let mut all = framework();
     all.extend(super::speed_registry::installed(crate::dev::keep_shared_speed_points()));

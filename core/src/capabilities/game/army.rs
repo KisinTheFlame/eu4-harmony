@@ -117,11 +117,10 @@ impl UnitKind {
     }
 }
 
-const CAN_ENTER: GameFunction<9> = GameFunction::at(0x1a2280);
 const MILITARY_TAG: GameFunction<2> = GameFunction::at(0x1a8d20);
 const CAN_ATTACK: GameFunction<2> = GameFunction::at(0xd54a60);
 /// The game's lookup of an object by its ID (the type, u32, then the number).
-pub(crate) use crate::native::objects::army_rva::{FIND_ID, MORALE};
+pub(crate) use crate::native::objects::army_rva::{CAN_ENTER, FIND_ID, MORALE};
 /// Where the unit constructor registers the unit's ID.
 const REGISTER_UNIT: usize = 0xd3b0f8;
 /// What the idle task answers: no task kind, and false.

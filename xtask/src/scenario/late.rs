@@ -61,10 +61,17 @@ const REQUIRED_CHECKED: &[&str] = &[
     "modifier-sums",
     "regiment-upkeep",
     "daily-strength",
+    "country-knowledge",
+    "trade-range",
     "country-distances",
     "flag-atlas",
     "token-lookup",
 ];
+
+/// Checkable speed-ups intentionally excluded from [`REQUIRED_CHECKED`] because
+/// hidden/silent standard observe runs do not reliably trigger them.
+#[cfg(test)]
+const OMITTED_CHECKED: &[&str] = &["music", "dlc-verify"];
 
 /// Parses `<name>: <checked> answer(s) checked, <differed> differing from the game's`.
 fn parse_check_line(line: &str) -> Option<(String, u64, u64)> {
@@ -485,5 +492,297 @@ mod tests {
         assert!(md.contains("The slowest: year 2, to 1802.7.1, at 100.0 days a minute."), "{md}");
         assert!(md.contains("1810.7.1 (40.0 s)"), "{md}");
         assert!(md.contains("End-date boundary: reached 1821.1.3, resume refused after game over: true."), "{md}");
+    }
+
+    #[test]
+    fn every_checkable_speed_up_is_accounted_for_in_checked_scenario() {
+        use std::collections::BTreeSet;
+        use std::path::Path;
+
+        fn skip_non_code(b: &[u8], i: usize) -> Option<(usize, bool)> {
+            let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+            let n = b.len();
+            if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
+                let mut j = i + 2;
+                while j < n && b[j] != b'\n' {
+                    j += 1;
+                }
+                return Some((j, true));
+            }
+            if i + 1 < n && b[i] == b'/' && b[i + 1] == b'*' {
+                let mut j = i + 2;
+                let mut depth = 1usize;
+                while j + 1 < n && depth > 0 {
+                    if b[j] == b'/' && b[j + 1] == b'*' {
+                        depth += 1;
+                        j += 2;
+                    } else if b[j] == b'*' && b[j + 1] == b'/' {
+                        depth -= 1;
+                        j += 2;
+                    } else {
+                        j += 1;
+                    }
+                }
+                return Some((j, true));
+            }
+            let raw_r = if b[i] == b'r' && (i == 0 || !is_ident(b[i - 1])) {
+                Some(i)
+            } else if (b[i] == b'b' || b[i] == b'c') && i + 1 < n && b[i + 1] == b'r' && (i == 0 || !is_ident(b[i - 1])) {
+                Some(i + 1)
+            } else {
+                None
+            };
+            if let Some(r_pos) = raw_r {
+                let mut j = r_pos + 1;
+                let mut hashes = 0usize;
+                while j < n && b[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < n && b[j] == b'"' {
+                    j += 1;
+                    while j < n {
+                        if b[j] == b'"' {
+                            let mut k = 0usize;
+                            while k < hashes && j + 1 + k < n && b[j + 1 + k] == b'#' {
+                                k += 1;
+                            }
+                            if k == hashes {
+                                return Some((j + 1 + hashes, false));
+                            }
+                        }
+                        j += 1;
+                    }
+                    return Some((n, false));
+                }
+            }
+            let quote_pos = if b[i] == b'"' {
+                Some(i)
+            } else if (b[i] == b'b' || b[i] == b'c') && i + 1 < n && b[i + 1] == b'"' && (i == 0 || !is_ident(b[i - 1])) {
+                Some(i + 1)
+            } else {
+                None
+            };
+            if let Some(q) = quote_pos {
+                let mut j = q + 1;
+                while j < n {
+                    if b[j] == b'\\' {
+                        j = (j + 2).min(n);
+                        continue;
+                    }
+                    if b[j] == b'"' {
+                        return Some((j + 1, false));
+                    }
+                    j += 1;
+                }
+                return Some((n, false));
+            }
+            let tick_pos = if b[i] == b'\'' {
+                Some(i)
+            } else if b[i] == b'b' && i + 1 < n && b[i + 1] == b'\'' && (i == 0 || !is_ident(b[i - 1])) {
+                Some(i + 1)
+            } else {
+                None
+            };
+            if let Some(t) = tick_pos {
+                if t + 2 < n && b[t + 1] == b'\\' {
+                    let mut j = t + 3;
+                    while j < n && b[j] != b'\'' && b[j] != b'\n' {
+                        j += 1;
+                    }
+                    if j < n && b[j] == b'\'' {
+                        return Some((j + 1, false));
+                    }
+                } else if t + 2 < n && b[t + 2] == b'\'' {
+                    return Some((t + 3, false));
+                }
+            }
+            None
+        }
+
+        fn strip_cfg_test_and_comments(src: &str) -> String {
+            let b = src.as_bytes();
+            let n = b.len();
+            let mut out = Vec::with_capacity(n);
+            let mut i = 0usize;
+            while i < n {
+                if let Some((next, is_comment)) = skip_non_code(b, i) {
+                    if is_comment {
+                        for &ch in &b[i..next] {
+                            out.push(if ch == b'\n' { b'\n' } else { b' ' });
+                        }
+                    } else {
+                        out.extend_from_slice(&b[i..next]);
+                    }
+                    i = next;
+                    continue;
+                }
+                if b[i..].starts_with(b"#[cfg(test)]") {
+                    i += b"#[cfg(test)]".len();
+                    loop {
+                        while i < n && b[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                        if let Some((next, true)) = skip_non_code(b, i) {
+                            i = next;
+                            continue;
+                        }
+                        if i + 1 < n && b[i] == b'#' && b[i + 1] == b'[' {
+                            let mut br = 0usize;
+                            while i < n {
+                                if let Some((next, _)) = skip_non_code(b, i) {
+                                    i = next;
+                                    continue;
+                                }
+                                if b[i] == b'[' {
+                                    br += 1;
+                                } else if b[i] == b']' {
+                                    br -= 1;
+                                    if br == 0 {
+                                        i += 1;
+                                        break;
+                                    }
+                                }
+                                i += 1;
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                    let mut brace = 0usize;
+                    let mut paren = 0usize;
+                    let mut bracket = 0usize;
+                    let mut saw_brace = false;
+                    while i < n {
+                        if let Some((next, _)) = skip_non_code(b, i) {
+                            i = next;
+                            continue;
+                        }
+                        match b[i] {
+                            b'{' => {
+                                saw_brace = true;
+                                brace += 1;
+                                i += 1;
+                            }
+                            b'}' => {
+                                if brace == 0 && paren == 0 && bracket == 0 {
+                                    break;
+                                }
+                                i += 1;
+                                brace = brace.saturating_sub(1);
+                                if saw_brace && brace == 0 && paren == 0 && bracket == 0 {
+                                    break;
+                                }
+                            }
+                            b'(' => {
+                                paren += 1;
+                                i += 1;
+                            }
+                            b')' => {
+                                if brace == 0 && paren == 0 && bracket == 0 {
+                                    break;
+                                }
+                                paren = paren.saturating_sub(1);
+                                i += 1;
+                            }
+                            b'[' => {
+                                bracket += 1;
+                                i += 1;
+                            }
+                            b']' => {
+                                if brace == 0 && paren == 0 && bracket == 0 {
+                                    break;
+                                }
+                                bracket = bracket.saturating_sub(1);
+                                i += 1;
+                            }
+                            b';' | b',' if !saw_brace && brace == 0 && paren == 0 && bracket == 0 => {
+                                i += 1;
+                                break;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    out.push(b'\n');
+                    continue;
+                }
+                out.push(b[i]);
+                i += 1;
+            }
+            String::from_utf8_lossy(&out).into_owned()
+        }
+
+        fn split_call_args(s: &str) -> Option<Vec<&str>> {
+            let b = s.as_bytes();
+            let n = b.len();
+            let mut args = Vec::new();
+            let mut start = 0usize;
+            let mut depth = 0usize;
+            let mut i = 0usize;
+            while i < n {
+                if let Some((next, _)) = skip_non_code(b, i) {
+                    i = next;
+                    continue;
+                }
+                match b[i] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' if depth == 0 => {
+                        let part = s[start..i].trim();
+                        if !part.is_empty() {
+                            args.push(part);
+                        }
+                        return Some(args);
+                    }
+                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                    b',' if depth == 0 => {
+                        let part = s[start..i].trim();
+                        if !part.is_empty() {
+                            args.push(part);
+                        }
+                        start = i + 1;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            None
+        }
+
+        fn collect_checkable(dir: &Path, out: &mut BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    collect_checkable(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let prod = strip_cfg_test_and_comments(&text);
+                    for (at, _) in prod.match_indices("SpeedUp::new(") {
+                        let tail = &prod[at + "SpeedUp::new(".len()..];
+                        let Some(args) = split_call_args(tail) else { continue };
+                        if args.len() == 4 && args[3] == "true" {
+                            if let Some(name) = args[0].strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                                out.insert(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let core_src = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("core").join("src");
+        let mut checkable = BTreeSet::new();
+        collect_checkable(&core_src, &mut checkable);
+        assert!(!checkable.is_empty(), "found no checkable SpeedUp declarations under {}", core_src.display());
+
+        let required: BTreeSet<String> = REQUIRED_CHECKED.iter().map(|s| (*s).to_string()).collect();
+        let omitted: BTreeSet<String> = OMITTED_CHECKED.iter().map(|s| (*s).to_string()).collect();
+        let overlap: Vec<_> = required.intersection(&omitted).cloned().collect();
+        assert!(overlap.is_empty(), "speed-ups listed in both REQUIRED_CHECKED and OMITTED_CHECKED: {overlap:?}");
+
+        let covered: BTreeSet<String> = required.union(&omitted).cloned().collect();
+        let missing: Vec<_> = checkable.difference(&covered).cloned().collect();
+        let stale: Vec<_> = covered.difference(&checkable).cloned().collect();
+        assert!(missing.is_empty(), "checkable speed-ups missing from REQUIRED_CHECKED or OMITTED_CHECKED: {missing:?}");
+        assert!(stale.is_empty(), "unknown or non-checkable speed-ups in REQUIRED_CHECKED/OMITTED_CHECKED: {stale:?}");
     }
 }

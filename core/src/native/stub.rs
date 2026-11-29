@@ -335,10 +335,107 @@ mod tests {
     #[unsafe(naked)]
     extern "C" fn seh_called_stub(_trigger: usize) -> usize {
         std::arch::naked_asm!(
-            call_rust!("mov rcx, rcx", call seh_probe -> rax),
+            call_rust!(called, "mov rcx, rcx", call seh_probe -> rax),
             "ret",
             seh_probe = sym seh_probe,
         );
+    }
+
+    /// Every production naked function that calls `call_rust!(...)` without
+    /// `called,` must be registered in a `Point::jump`; `Point::replace` naked
+    /// wrappers must use `call_rust!(called, ...)` so `eu4h_call_rust_called`
+    /// never probes `JUMP_STUBS`.
+    #[test]
+    fn non_jump_naked_stubs_use_called_call_rust() {
+        fn contains_ident(haystack: &str, ident: &str) -> bool {
+            let b = haystack.as_bytes();
+            let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+            haystack.match_indices(ident).any(|(i, _)| {
+                let left_ok = i == 0 || !is_ident(b[i - 1]);
+                let right_ok = i + ident.len() >= b.len() || !is_ident(b[i + ident.len()]);
+                left_ok && right_ok
+            })
+        }
+
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src];
+        let mut bad = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("stub.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    // Blank comments and string/char interiors so commented-out
+                    // `Point::jump`, description strings containing `(` / `)`,
+                    // or comments mentioning `fn ` / `call_rust!` cannot fool
+                    // the scanner.
+                    let prod = crate::native::points::blank_non_code_after_cfg_test(&text);
+                    let mut search_from = 0usize;
+                    while let Some(pos) = prod[search_from..].find("#[unsafe(naked)]") {
+                        let start = search_from + pos;
+                        let rest = &prod[start..];
+                        let Some(fn_pos) = rest.find("fn ") else { break };
+                        let name: String = rest[fn_pos + 3..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                        let Some(open) = rest[fn_pos..].find('{') else { break };
+                        let mut depth = 0usize;
+                        let mut end = fn_pos + open;
+                        for (off, ch) in rest[fn_pos + open..].char_indices() {
+                            if ch == '{' {
+                                depth += 1;
+                            } else if ch == '}' {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end = fn_pos + open + off + 1;
+                                    break;
+                                }
+                            }
+                        }
+                        if name.is_empty() {
+                            search_from = start + end;
+                            continue;
+                        }
+                        let body = &rest[fn_pos + open..end];
+                        let mut call_off = 0usize;
+                        let mut uses_jump_call_rust = false;
+                        while let Some(ci) = body[call_off..].find("call_rust!(") {
+                            let args = body[call_off + ci + "call_rust!(".len()..].trim_start();
+                            if !args.starts_with("called,") {
+                                uses_jump_call_rust = true;
+                                break;
+                            }
+                            call_off += ci + "call_rust!(".len();
+                        }
+                        if uses_jump_call_rust {
+                            let registered_as_jump = prod.match_indices("Point::jump(").any(|(ji, _)| {
+                                let args_start = ji + "Point::jump(".len();
+                                let slice = &prod[args_start..];
+                                let mut paren = 1usize;
+                                let mut args_end = slice.len();
+                                for (k, ch) in slice.char_indices() {
+                                    if ch == '(' {
+                                        paren += 1;
+                                    } else if ch == ')' {
+                                        paren -= 1;
+                                        if paren == 0 {
+                                            args_end = k;
+                                            break;
+                                        }
+                                    }
+                                }
+                                contains_ident(&slice[..args_end], &name)
+                            });
+                            if !registered_as_jump {
+                                bad.push(format!("{}:{name}", path.display()));
+                            }
+                        }
+                        search_from = start + end;
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "non-jump naked functions using jump-mode call_rust! (use `call_rust!(called, ...)`): {bad:?}");
     }
 
     #[inline(never)]

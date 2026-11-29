@@ -77,19 +77,39 @@ impl ModifierSetView {
         !self.pairs.is_null()
     }
 
-    /// Mixes the set's mode flag, count, and raw 64-bit pair words into `hash`.
+    /// Mixes the set's mode flag, count, and raw 64-bit pair words into `hash`,
+    /// unrolling 4 independent lanes to break the serial multiply chain on large
+    /// `by_modifier` tables.
     ///
     /// # Safety
     /// If `self.count > 0` and `!self.pairs.is_null()`, `self.pairs` must point
     /// to at least `self.count` readable `Pair` values.
     #[inline]
     pub(crate) unsafe fn fingerprint_into(&self, mut hash: u64, mix: impl Fn(u64, u64) -> u64) -> u64 {
+        #[inline]
+        fn pair_word(pair: Pair) -> u64 {
+            (pair.modifier as u32 as u64) | ((pair.value as u32 as u64) << 32)
+        }
+
         hash = mix(hash, ((self.by_modifier_raw as u64) << 32) | (self.count as u64));
         if !self.pairs.is_null() && self.count > 0 {
-            for i in 0..self.count {
-                let pair = unsafe { *self.pairs.add(i) };
-                let word = (pair.modifier as u32 as u64) | ((pair.value as u32 as u64) << 32);
-                hash = mix(hash, word);
+            let mut h0 = hash;
+            let mut h1 = hash ^ 0x9e37_79b9_7f4a_7c15;
+            let mut h2 = hash ^ 0xbf58_476d_1ce4_e5b9;
+            let mut h3 = hash ^ 0x94d0_49bb_1331_11eb;
+            let mut i = 0;
+            while i + 4 <= self.count {
+                let p = unsafe { self.pairs.add(i) };
+                h0 = mix(h0, pair_word(unsafe { *p }));
+                h1 = mix(h1, pair_word(unsafe { *p.add(1) }));
+                h2 = mix(h2, pair_word(unsafe { *p.add(2) }));
+                h3 = mix(h3, pair_word(unsafe { *p.add(3) }));
+                i += 4;
+            }
+            hash = mix(mix(h0, h1), mix(h2, h3));
+            while i < self.count {
+                hash = mix(hash, pair_word(unsafe { *self.pairs.add(i) }));
+                i += 1;
             }
         }
         hash
@@ -426,34 +446,64 @@ thread_local! {
     static INDEX: RefCell<FastIndex> = RefCell::new(FastIndex::default());
 }
 
+/// Returns a 4-bit mask where bit `k` is set iff `(pairs + k)->modifier != EMPTY_MODIFIER`.
+///
+/// Uses SSE2 (baseline on x86_64) to pack all four `i32` modifier IDs out of
+/// two 16-byte loads (`[m0, v0, m1, v1]` and `[m2, v2, m3, v3]`), compare
+/// against `EMPTY_MODIFIER`, and turn non-empty lanes into a bitmask so empty
+/// runs skip 4-8 slots per step without inspecting individual values.
+#[inline]
+unsafe fn non_empty_mask_4(pairs: *const Pair) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{_mm_castps_si128, _mm_castsi128_ps, _mm_cmpeq_epi32, _mm_loadu_si128, _mm_movemask_ps, _mm_set1_epi32, _mm_shuffle_ps};
+        let v0 = unsafe { _mm_loadu_si128(pairs.cast()) };
+        let v1 = unsafe { _mm_loadu_si128(pairs.add(2).cast()) };
+        // Shuffle lanes (0, 2) from v0 and (0, 2) from v1 => [m0, m1, m2, m3].
+        let mods = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(v0), _mm_castsi128_ps(v1), 0x88));
+        let empty = _mm_set1_epi32(EMPTY_MODIFIER);
+        let eq = _mm_cmpeq_epi32(mods, empty);
+        let eq_mask = _mm_movemask_ps(_mm_castsi128_ps(eq)) as u32;
+        (!eq_mask) & 0x0f
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let mut mask = 0u32;
+        for k in 0..4 {
+            if unsafe { (*pairs.add(k)).modifier } != EMPTY_MODIFIER {
+                mask |= 1u32 << k;
+            }
+        }
+        mask
+    }
+}
+
+/// Returns an 8-bit mask (one full 64-byte cache line of 8 `Pair`s) where bit
+/// `k` is set iff `(pairs + k)->modifier != EMPTY_MODIFIER`.
+#[inline]
+unsafe fn non_empty_mask_8(pairs: *const Pair) -> u32 {
+    unsafe { non_empty_mask_4(pairs) | (non_empty_mask_4(pairs.add(4)) << 4) }
+}
+
 /// Fast path for merging a non-aliased `by_modifier` source into a `by_modifier`
-/// destination (`0x286` slots, ~85-90% empty): hoists `subtract` and skips four
-/// empty slots per step.
+/// destination (`0x286` slots, ~85-90% empty): hoists `subtract` and skips
+/// empty slots a cache line (8 pairs) at a time using SSE2 bitmasks.
 #[inline]
 unsafe fn merge_by_modifier_into_by_modifier<const SUBTRACT: bool, S: ModifierStorage>(set: &mut S, added_pairs: *const Pair, added_count: usize) {
     let mut i = 0;
-    while i + 4 <= added_count {
-        let p = unsafe { added_pairs.add(i) };
-        let m0 = unsafe { (*p).modifier };
-        let m1 = unsafe { (*p.add(1)).modifier };
-        let m2 = unsafe { (*p.add(2)).modifier };
-        let m3 = unsafe { (*p.add(3)).modifier };
-        if (m0 == EMPTY_MODIFIER) & (m1 == EMPTY_MODIFIER) & (m2 == EMPTY_MODIFIER) & (m3 == EMPTY_MODIFIER) {
-            i += 4;
-            continue;
-        }
-        for k in 0..4 {
+    while i + 8 <= added_count {
+        let mut mask = unsafe { non_empty_mask_8(added_pairs.add(i)) };
+        while mask != 0 {
+            let k = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
             let idx = i + k;
             let entry = unsafe { *added_pairs.add(idx) };
             let modifier = entry.modifier;
-            if modifier == EMPTY_MODIFIER {
-                continue;
-            }
             let raw = unsafe { resolve_by_modifier_value(added_pairs, added_count, idx, entry) };
             let val = if SUBTRACT { raw.wrapping_neg() } else { raw };
             unsafe { add_to_by_modifier_slot(set, modifier, val) };
         }
-        i += 4;
+        i += 8;
     }
     while i < added_count {
         let entry = unsafe { *added_pairs.add(i) };
@@ -483,32 +533,24 @@ unsafe fn merge_pairs_into_by_modifier<const SUBTRACT: bool, S: ModifierStorage>
 }
 
 /// Fast path for merging a non-aliased `by_modifier` source into a small
-/// pair-mode destination, skipping four empty slots per step.
+/// pair-mode destination, skipping empty slots a cache line (8 pairs) at a time
+/// using SSE2 bitmasks.
 #[inline]
 unsafe fn merge_by_modifier_into_pairs<const SUBTRACT: bool, S: ModifierStorage>(set: &mut S, added_pairs: *const Pair, added_count: usize) {
     let mut i = 0;
-    while i + 4 <= added_count {
-        let p = unsafe { added_pairs.add(i) };
-        let m0 = unsafe { (*p).modifier };
-        let m1 = unsafe { (*p.add(1)).modifier };
-        let m2 = unsafe { (*p.add(2)).modifier };
-        let m3 = unsafe { (*p.add(3)).modifier };
-        if (m0 == EMPTY_MODIFIER) & (m1 == EMPTY_MODIFIER) & (m2 == EMPTY_MODIFIER) & (m3 == EMPTY_MODIFIER) {
-            i += 4;
-            continue;
-        }
-        for k in 0..4 {
+    while i + 8 <= added_count {
+        let mut mask = unsafe { non_empty_mask_8(added_pairs.add(i)) };
+        while mask != 0 {
+            let k = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
             let idx = i + k;
             let entry = unsafe { *added_pairs.add(idx) };
             let modifier = entry.modifier;
-            if modifier == EMPTY_MODIFIER {
-                continue;
-            }
             let raw = unsafe { resolve_by_modifier_value(added_pairs, added_count, idx, entry) };
             let val = if SUBTRACT { raw.wrapping_neg() } else { raw };
             unsafe { add_to_pairs_linear(set, modifier, val) };
         }
-        i += 4;
+        i += 8;
     }
     while i < added_count {
         let entry = unsafe { *added_pairs.add(i) };
@@ -562,18 +604,13 @@ pub(crate) unsafe fn merge_into<S: ModifierStorage>(
                     if added_pairs.is_null() {
                         break;
                     }
-                    if added_by_mod && !aliased && i + 4 <= added_count {
-                        let p = unsafe { added_pairs.add(i) };
-                        let all_empty = unsafe {
-                            ((*p).modifier == EMPTY_MODIFIER)
-                                & ((*p.add(1)).modifier == EMPTY_MODIFIER)
-                                & ((*p.add(2)).modifier == EMPTY_MODIFIER)
-                                & ((*p.add(3)).modifier == EMPTY_MODIFIER)
-                        };
-                        if all_empty {
-                            i += 4;
+                    if added_by_mod && !aliased && i + 8 <= added_count {
+                        let mask = unsafe { non_empty_mask_8(added_pairs.add(i)) };
+                        if mask == 0 {
+                            i += 8;
                             continue;
                         }
+                        i += mask.trailing_zeros() as usize;
                     }
                     let entry = unsafe { *added_pairs.add(i) };
                     let modifier = entry.modifier;
@@ -975,5 +1012,19 @@ mod tests {
         a.pairs[1].value = -3;
         let ha2 = unsafe { a.view().fingerprint_into(0, mix) };
         assert_ne!(ha, ha2);
+    }
+
+    #[test]
+    fn simd_empty_mask_ignores_value_equal_to_empty_sentinel() {
+        let mut arr = [Pair { modifier: EMPTY_MODIFIER, value: EMPTY_MODIFIER }; 11];
+        arr[0] = Pair { modifier: 0, value: EMPTY_MODIFIER };
+        arr[3] = Pair { modifier: 3, value: 0 };
+        arr[7] = Pair { modifier: 7, value: -EMPTY_MODIFIER };
+        arr[8] = Pair { modifier: 8, value: 42 };
+        assert_eq!(unsafe { non_empty_mask_4(arr.as_ptr()) }, 0b1001);
+        assert_eq!(unsafe { non_empty_mask_8(arr.as_ptr()) }, 0b1000_1001);
+
+        let all_empty = [Pair { modifier: EMPTY_MODIFIER, value: EMPTY_MODIFIER }; 8];
+        assert_eq!(unsafe { non_empty_mask_8(all_empty.as_ptr()) }, 0);
     }
 }

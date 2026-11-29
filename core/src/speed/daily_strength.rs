@@ -24,7 +24,13 @@
 use super::modifier_set::ModifierSetView;
 use crate::base::called_by_game;
 use crate::native::hooks;
-use crate::native::objects::campaign::{classes::ARMY as ARMY_VTABLE, country, modifiers::OWN as MODIFIERS_OWN, regiment, tag, unit};
+use crate::native::objects::campaign::{
+    classes::ARMY as ARMY_VTABLE,
+    country,
+    modifiers::OWN as MODIFIERS_OWN,
+    regiment, tag, unit,
+    world::{COUNTRIES as WORLD_COUNTRIES_DATA, COUNTRIES_COUNT as WORLD_COUNTRIES_COUNT},
+};
 use crate::native::points::{Function, Point};
 use crate::native::speed_up::{self as speed, SpeedUp};
 use crate::speed::pool::{Work, WorkerPool};
@@ -68,8 +74,6 @@ const COUNTRY_LOOP_DONE: usize = 0x75b242;
 const COUNTRY_ARMY_STRENGTH: usize = 0x93c790;
 const STATIC_LOGGER_INIT: usize = 0x14d4c80;
 
-const WORLD_COUNTRIES_DATA: usize = 0x1d08;
-const WORLD_COUNTRIES_COUNT: usize = 0x1d14;
 const WORLD_AI_ACTIVE: usize = 0x7484;
 
 const COUNTRY_TAG_KIND: usize = country::TAG + 6;
@@ -556,7 +560,25 @@ mod tests {
         let after_strength = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
         assert_ne!(after_strength, base);
 
-        // Mutating a modifier invalidates the fingerprint.
+        // Mutating a modifier invalidates the fingerprint across every mod-4 lane and tail.
+        let mut mod_pairs_tail = [0x0001_0000_0000_0001u64; 11];
+        unsafe {
+            let mod_set = country_ptr + MODIFIERS_STATE + MODIFIERS_OWN;
+            *((mod_set + COUNT) as *mut i32) = mod_pairs_tail.len() as i32;
+            *((mod_set + PAIRS) as *mut usize) = mod_pairs_tail.as_ptr() as usize;
+        }
+        let base_tail = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
+        for lane in [0usize, 1, 2, 3, 7, 10] {
+            mod_pairs_tail[lane] ^= 1;
+            let changed = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
+            assert_ne!(changed, base_tail, "lane {lane} mutation missed");
+            mod_pairs_tail[lane] ^= 1;
+        }
+        unsafe {
+            let mod_set = country_ptr + MODIFIERS_STATE + MODIFIERS_OWN;
+            *((mod_set + COUNT) as *mut i32) = mod_pairs.len() as i32;
+            *((mod_set + PAIRS) as *mut usize) = mod_pairs.as_ptr() as usize;
+        }
         unsafe { *mod_pairs.as_mut_ptr().add(3) ^= 0x10 };
         let after_mod = unsafe { fingerprint_country(country_ptr, army_vtable) }.unwrap();
         assert_ne!(after_mod, after_strength);

@@ -29,6 +29,9 @@ pub mod globals {
     /// The religions ([`super::religions`]), made on first use and kept until
     /// the process ends.
     pub const RELIGIONS: usize = 0x242bd98;
+    /// Fixed-point zero army-strength constant used for attached units sharing
+    /// their leader's province.
+    pub const ZERO_STRENGTH_CONST: usize = 0x23582d0;
 }
 
 /// Classes, by vtable RVA.
@@ -70,6 +73,14 @@ pub mod functions {
     pub const ROUTE_QUERY: crate::native::points::GameFunction<8> = crate::native::points::GameFunction::at(0x96c520);
     /// `(country + MODIFIERS)`: the country's modifiers, brought up to date.
     pub const COUNTRY_MODIFIERS: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0x93d750);
+    /// `(papacy) -> curia`: the curia of the papacy's religion.
+    pub const PAPACY_CURIA: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0xa47db0);
+    /// `(unit, out_strength, ..., out_pips) -> *mut i64`: land army strength evaluation.
+    pub const ARMY_STRENGTH: crate::native::points::GameFunction<6> = crate::native::points::GameFunction::at(0xd46800);
+    /// `(p1, p2, width, height, spherical) -> i32`: squared planar or spherical map distance.
+    pub const MAP_DISTANCE_SQ: crate::native::points::GameFunction<5> = crate::native::points::GameFunction::at(0x88a390);
+    /// `(province, capital, check_sea) -> u8`: whether a province is separated (overseas) from a capital.
+    pub const IS_SEPARATED: crate::native::points::GameFunction<3> = crate::native::points::GameFunction::at(0x9fabe0);
     /// `()`: answers yes; answers no. Many classes' methods are one of them.
     pub const YES: usize = 0x8f440;
     pub const NO: usize = 0x8f450;
@@ -117,6 +128,9 @@ pub mod world {
     pub const IN_VIEW_VALID: usize = IN_VIEW + 7;
     /// The provinces, [`super::province::SIZE`] bytes each, by ID.
     pub const PROVINCES: usize = 0x1ca8;
+    /// Active countries array (pointers to countries) and its count (i32).
+    pub const COUNTRIES: usize = 0x1d08;
+    pub const COUNTRIES_COUNT: usize = 0x1d14;
     /// Whether each institution has appeared, a vector (begin, end) of i32
     /// by the institution's [`super::institution::INDEX`], nonzero once it
     /// has.
@@ -175,6 +189,8 @@ pub mod world {
 pub mod religion {
     /// Its index among the religions, from 1.
     pub const INDEX: usize = 0x70;
+    /// Its papacy, null for a religion without one (Catholicism has it).
+    pub const PAPACY: usize = 0x578;
 }
 
 /// The religions, at [`globals::RELIGIONS`].
@@ -1716,5 +1732,17 @@ pub fn points() -> Vec<Point> {
             .uses(&[map_manager::MENU, super::gui::window::OPEN]),
         Point::keep(map_manager::TAKE_WINDOW_OFF, "40 53 48 83 ec 20 48 8b d9 48 8b 89 90 00 00 00 48 85 c9", "take a window off the map manager's windows"),
         Point::keep(0x5cc282usize, "80 bf 81 74 00 00 00", "ironman exit save checks cloud flag").uses(&[world::CLOUD_IRONMAN]),
+        Point::keep(ARMY_STRENGTH, "44 88 4c 24 20 4c 89 44 24 18 48 89 4c 24 08 55", "army strength evaluation"),
+        Point::keep(MAP_DISTANCE_SQ, "40 53 48 81 ec 80 00 00 00 41 8b d8 4c 8b da 44", "squared map distance between two points"),
+        Point::keep(IS_SEPARATED, "48 83 ec 28 48 8b 82 60 05 00 00 48 39 81 60 05 00 00", "province capital separation predicate"),
+        Point::keep(
+            0xd1a671usize,
+            "48 8b 05 00 58 62 01 4c 8b a0 b0 1c 00 00 4c 8b b0 a8 1c 00 00 49 81 c6 10 2e 00 00",
+            "world province vector bounds",
+        )
+        .uses(&[WORLD, world::PROVINCES + 8, world::PROVINCES, province::SIZE]),
+        Point::keep(0x3528e4usize, "49 8b 8a 10 15 00 00 49 8b 82 18 15 00 00", "country relations vector bounds")
+            .uses(&[country::RELATIONS, country::RELATIONS + 8]),
+        Point::keep(0x1067e9usize, "4c 8b 05 e0 1a 25 02", "zero strength constant").uses(&[ZERO_STRENGTH_CONST]),
     ]
 }

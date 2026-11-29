@@ -9,18 +9,15 @@ use crate::{
     native::containers,
     native::game_string,
     native::memory::Memory,
-    native::objects::{campaign::country, map},
+    native::objects::{
+        campaign::{country, functions::PAPACY_CURIA as CURIA, religion::PAPACY as RELIGION_PAPACY},
+        map,
+    },
     native::points::{GameFunction, Point},
 };
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::religion::{args, ReligionOption};
 
-/// A religion's papacy, null for a religion without one (Catholicism has
-/// it).
-const RELIGION_PAPACY: usize = 0x578;
-/// `(papacy) -> curia`: the curia of the papacy's religion, which the
-/// world keeps with the religion's record.
-const CURIA: GameFunction<1> = GameFunction::at(0xa47db0);
 /// The papacy's actions, the game's own array of pointers (its data at
 /// `+0x18`, its count at `+0x24`), which the papal action command names
 /// one by its place in.

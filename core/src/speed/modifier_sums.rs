@@ -3,8 +3,8 @@
 //!
 //! Replaces `0x8ea420` and `0x8ea730` whole-function through
 //! [`super::modifier_set::sum_live`], keeping the `by_modifier` decoding,
-//! per-thread `FastIndex`, and native allocator/source-vector logic in one
-//! shared module.
+//! per-thread `FastIndex`, SSE2 empty-slot skipping, and native
+//! allocator/source-vector logic in one shared module.
 use super::modifier_set::{self, ADDED_CAP, ADDED_VEC_PUSH, CAP, PAIRS_OWNER};
 use crate::base::called_by_game;
 use crate::native::objects::campaign::modifier_set::{BY_MODIFIER, COUNT, PAIRS};

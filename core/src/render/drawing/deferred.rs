@@ -414,7 +414,7 @@ extern "C" fn owner_told(map: usize, province: i32) -> bool {
     if !deferring() {
         return false;
     }
-    defer(Deferred::OwnerTold { map, province });
+    DEFERRED.push_if_absent(Deferred::OwnerTold { map, province }, |d| matches!(d, Deferred::OwnerTold { map: m, province: p } if *m == map && *p == province));
     true
 }
 
