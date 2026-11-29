@@ -1120,6 +1120,7 @@ impl<H: UiHost> Shell<H> {
     }
 
     fn request_close_settings(&mut self, measure: &dyn Measure) {
+        self.cancel_interactions();
         if self.settings_dirty() {
             let preview = self.settings.as_ref().and_then(|s| s.preview_language);
             let w = |key: &str| host_words(&self.host, preview, key, &[]);
@@ -2594,5 +2595,36 @@ mod tests {
         shell.sync_frame(10, Some(2), false, (1920.0, 1080.0), 1.0);
         shell.tick(&FixedMeasure);
         assert!(!shell.modal());
+    }
+
+    #[test]
+    fn opening_discard_prompt_cancels_in_progress_settings_drag() {
+        let mut shell = Shell::new(FakeHost::default());
+        shell.sync_frame(1, Some(1), false, (1920.0, 1080.0), 1.0);
+        shell.open_settings(&FixedMeasure);
+        // Make settings dirty on Display page, then start dragging the title bar.
+        let (dx, dy) = side_pos(&shell.settings.as_ref().unwrap().window, Page::Display);
+        assert!(shell.event(&FixedMeasure, input::Event::Down(dx, dy)));
+        let (fx, fy) = text_pos(&shell.settings.as_ref().unwrap().window, "120");
+        assert!(shell.event(&FixedMeasure, input::Event::Down(fx, fy)));
+        assert!(shell.settings_dirty());
+        let (wx, wy) = {
+            let w = &shell.settings.as_ref().unwrap().window;
+            (w.x, w.y)
+        };
+        assert!(shell.event(&FixedMeasure, input::Event::Down(wx + 40.0, wy + 12.0)));
+        assert!(shell.settings.as_ref().unwrap().window.is_dragging());
+
+        // Press Esc while still holding the mouse button: discard prompt opens
+        // and clears the drag so dismissing it by Esc does not leave drag stuck.
+        assert!(shell.event(&FixedMeasure, input::Event::Escape));
+        assert!(shell.discard_prompt.is_some());
+        assert!(!shell.settings.as_ref().unwrap().window.is_dragging());
+        assert!(shell.event(&FixedMeasure, input::Event::Up(wx + 40.0, wy + 12.0)));
+        assert!(shell.event(&FixedMeasure, input::Event::Escape));
+        assert!(shell.discard_prompt.is_none());
+        assert!(shell.event(&FixedMeasure, input::Event::Move(wx + 200.0, wy + 150.0)));
+        let w = &shell.settings.as_ref().unwrap().window;
+        assert_eq!((w.x, w.y), (wx, wy));
     }
 }

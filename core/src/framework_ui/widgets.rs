@@ -332,6 +332,89 @@ impl Widget {
 /// A side list (GLOSSARY): a list down a window's left side, one row per
 /// item, one of them chosen, which a click chooses. The window's body is
 /// beside it. A list longer than the screen allows shows as many rows as fit
+/// Discrete row-list scroll state shared by sidebars and open dropdowns.
+/// Every read clamps against the current item and visible row counts so
+/// resizing or replacing options can never produce out-of-bounds indices or
+/// off-track scrollbar thumbs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ListScroll(usize);
+
+impl ListScroll {
+    fn offset(self, total: usize, visible: usize) -> usize {
+        self.0.min(total.saturating_sub(visible))
+    }
+
+    fn clamp(&mut self, total: usize, visible: usize) {
+        self.0 = self.offset(total, visible);
+    }
+
+    fn step(&mut self, notches: i32, total: usize, visible: usize) {
+        let last = total.saturating_sub(visible);
+        let current = self.offset(total, visible);
+        self.0 = (current as i64 - notches as i64).clamp(0, last as i64) as usize;
+    }
+
+    fn center_on(&mut self, selected: usize, total: usize, visible: usize) {
+        self.0 = selected.saturating_sub(visible / 2).min(total.saturating_sub(visible));
+    }
+
+    fn thumb(self, x: f32, top: f32, track_h: f32, total: usize, visible: usize, min_thumb: f32) -> Option<Rect> {
+        if total <= visible || total == 0 {
+            return None;
+        }
+        let scroll = self.offset(total, visible);
+        let thumb_h = (track_h * visible as f32 / total as f32).max(min_thumb).min(track_h);
+        let max_scroll = total.saturating_sub(visible).max(1) as f32;
+        let y = top + (track_h - thumb_h) * (scroll as f32 / max_scroll);
+        Some(Rect { x, y: y.round(), w: SCROLL_BAR, h: thumb_h.round() })
+    }
+}
+
+/// Known viewport bounds in GUI units (`None` before a screen size is set).
+/// Centralizes every width/height cap, drag clamp, and dropdown room query so
+/// layout methods never scatter sentinel checks (`1e9` / `f32::MAX`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Viewport(Option<(f32, f32)>);
+
+impl Viewport {
+    fn sized(w: f32, h: f32) -> Self {
+        Self(Some((w.max(0.0), h.max(0.0))))
+    }
+
+    fn max_window_width(self) -> Option<f32> {
+        let (w, _) = self.0?;
+        Some((w - 16.0).max(280.0).min(w.max(1.0)))
+    }
+
+    fn max_window_height(self) -> f32 {
+        match self.0 {
+            None => f32::MAX,
+            Some((_, h)) => (h * MAX_WINDOW_SHARE).max(240.0).min((h - 16.0).max(160.0)).round(),
+        }
+    }
+
+    fn clamp_origin(self, x: f32, y: f32, width: f32, height: f32) -> (f32, f32) {
+        match self.0 {
+            None => (x, y),
+            Some((w, h)) => (x.clamp(0.0, (w - width).max(0.0)), y.clamp(0.0, (h - height).max(0.0))),
+        }
+    }
+
+    fn side_room(self, stride: f32) -> usize {
+        match self.0 {
+            None => usize::MAX,
+            Some((_, h)) => ((h * SIDE_SHARE - TITLE - 2.0 * SIDE_INSET + SIDE_GAP) / stride).floor().max(3.0) as usize,
+        }
+    }
+
+    fn rows_below(self, control: Rect) -> usize {
+        match self.0 {
+            None => DROPDOWN_MAX_ROWS,
+            Some((_, h)) => ((h - (control.y + control.h + 4.0) - PAD - 2.0 * DROPDOWN_PAD) / DROPDOWN_ROW).floor().max(0.0) as usize,
+        }
+    }
+}
+
 /// and scrolls with the mouse wheel.
 pub struct Side {
     pub id: &'static str,
@@ -339,12 +422,12 @@ pub struct Side {
     pub selected: usize,
     pub width: f32,
     /// The first item shown.
-    scroll: usize,
+    scroll: ListScroll,
 }
 
 impl Side {
     pub fn new(id: &'static str, items: Vec<String>, width: f32) -> Self {
-        Self { id, items, selected: 0, width, scroll: 0 }
+        Self { id, items, selected: 0, width, scroll: ListScroll::default() }
     }
 }
 
@@ -431,12 +514,11 @@ pub struct Window {
     /// The dropdown whose list is open, by dropdown id.
     open: Option<&'static str>,
     /// The first option the open list shows.
-    scroll: usize,
+    scroll: ListScroll,
     /// Vertical scroll offset of the body area in GUI units.
     body_scroll: f32,
     /// Screen size in GUI units; caps window height, clamps drag, and bounds open lists.
-    screen_w: f32,
-    screen_h: f32,
+    viewport: Viewport,
     drag: Option<(f32, f32)>,
     /// The slider being dragged: its id, and its track's left edge and width.
     sliding: Option<(&'static str, f32, f32)>,
@@ -510,10 +592,9 @@ impl Window {
             preferred_width: width,
             preferred_side_width: None,
             open: None,
-            scroll: 0,
+            scroll: ListScroll::default(),
             body_scroll: 0.0,
-            screen_w: f32::MAX,
-            screen_h: f32::MAX,
+            viewport: Viewport::default(),
             drag: None,
             sliding: None,
             mouse: (-1.0, -1.0),
@@ -629,14 +710,13 @@ impl Window {
     /// Fits the window (and optional sidebar) inside narrow viewports so right-
     /// aligned controls such as Close, Save, and toggles never clip off-screen.
     fn fit_width(&mut self) {
-        if self.screen_w >= 1e9 {
+        let Some(max_w) = self.viewport.max_window_width() else {
             self.width = self.preferred_width;
             if let (Some(side), Some(preferred)) = (self.side.as_mut(), self.preferred_side_width) {
                 side.width = preferred;
             }
             return;
-        }
-        let max_w = (self.screen_w - 16.0).max(280.0).min(self.screen_w.max(1.0));
+        };
         self.width = self.preferred_width.min(max_w).round();
         if let (Some(side), Some(preferred)) = (self.side.as_mut(), self.preferred_side_width) {
             side.width = if self.width < self.preferred_width {
@@ -650,29 +730,25 @@ impl Window {
     /// Updates the known screen size (in GUI units) when the game window or
     /// GUI scale changes while this window is already open.
     pub fn set_screen(&mut self, screen_w: f32, screen_h: f32) {
-        self.screen_w = screen_w;
-        self.screen_h = screen_h;
+        self.viewport = Viewport::sized(screen_w, screen_h);
         self.fit_width();
+        self.clamp_side_scroll();
     }
 
     /// Clamps the window size and position inside the known screen bounds so
     /// the title bar and buttons cannot move off-screen.
     pub fn clamp_to_screen(&mut self, measure: &dyn Measure) {
         self.fit_width();
-        if self.screen_w < 1e9 {
-            let max_x = (self.screen_w - self.width).max(0.0);
-            self.x = self.x.clamp(0.0, max_x).round();
-        }
-        if self.screen_h < 1e9 {
-            let max_y = (self.screen_h - self.height(measure)).max(0.0);
-            self.y = self.y.clamp(0.0, max_y).round();
-        }
+        self.clamp_side_scroll();
+        let h = self.height(measure);
+        let (x, y) = self.viewport.clamp_origin(self.x, self.y, self.width, h);
+        self.x = x.round();
+        self.y = y.round();
     }
 
     /// Puts the window in the middle of a screen, clamped within bounds.
     pub fn center(&mut self, measure: &dyn Measure, screen_w: f32, screen_h: f32) {
-        self.screen_w = screen_w;
-        self.screen_h = screen_h;
+        self.viewport = Viewport::sized(screen_w, screen_h);
         self.fit_width();
         let h = self.height(measure);
         self.x = ((screen_w - self.width) / 2.0).round();
@@ -692,8 +768,7 @@ impl Window {
     pub fn restore_view_from(&mut self, previous: &Window, measure: &dyn Measure) {
         self.x = previous.x;
         self.y = previous.y;
-        self.screen_w = previous.screen_w;
-        self.screen_h = previous.screen_h;
+        self.viewport = previous.viewport;
         self.body_scroll = previous.body_scroll;
         self.mouse = previous.mouse;
         self.clamp_to_screen(measure);
@@ -911,9 +986,7 @@ impl Window {
     /// in its share of the screen (at least three).
     fn side_shown(&self) -> usize {
         let Some(side) = &self.side else { return 0 };
-        let stride = Self::side_stride();
-        let room = ((self.screen_h * SIDE_SHARE - TITLE - 2.0 * SIDE_INSET + SIDE_GAP) / stride).floor().max(3.0);
-        side.items.len().min(room as usize)
+        side.items.len().min(self.viewport.side_room(Self::side_stride()))
     }
 
     /// Where the side list's items sit inside the left sidebar pane.
@@ -924,12 +997,33 @@ impl Window {
         Some(Rect { x: self.x + SIDE_INSET, y: self.y + TITLE + 14.0, w: (side.width - 2.0 * SIDE_INSET).max(24.0), h })
     }
 
+    /// Clamped scroll offset of the side list for the current viewport height.
+    fn side_scroll(&self) -> usize {
+        let Some(side) = &self.side else { return 0 };
+        side.scroll.offset(side.items.len(), self.side_shown())
+    }
+
+    fn clamp_side_scroll(&mut self) {
+        let shown = self.side_shown();
+        if let Some(side) = &mut self.side {
+            side.scroll.clamp(side.items.len(), shown);
+        }
+    }
+
+    /// Clamped scroll offset of the open dropdown list for its current visible
+    /// row count and option count.
+    fn dropdown_scroll(&self, options_len: usize, rows: usize) -> usize {
+        self.scroll.offset(options_len, rows)
+    }
+
     /// The side list's rows that show, each with its item's index.
     fn side_rows(&self) -> Vec<(usize, Rect)> {
         let (Some(side), Some(area)) = (&self.side, self.side_area()) else { return Vec::new() };
-        let width = if side.items.len() > self.side_shown() { area.w - SCROLL_BAR - 4.0 } else { area.w };
+        let shown = self.side_shown();
+        let scroll = self.side_scroll();
+        let width = if side.items.len() > shown { area.w - SCROLL_BAR - 4.0 } else { area.w };
         let stride = Self::side_stride();
-        (0..self.side_shown()).map(|n| (side.scroll + n, Rect { x: area.x, y: area.y + n as f32 * stride, w: width, h: SIDE_ROW })).collect()
+        (0..shown).map(|n| (scroll + n, Rect { x: area.x, y: area.y + n as f32 * stride, w: width, h: SIDE_ROW })).collect()
     }
 
     /// How wide a toggle's label may be, left of its switch.
@@ -1136,10 +1230,7 @@ impl Window {
 
     /// Maximum height the window may take on the current screen.
     fn max_height(&self) -> f32 {
-        if self.screen_h >= 1e9 {
-            return f32::MAX;
-        }
-        (self.screen_h * MAX_WINDOW_SHARE).max(240.0).min((self.screen_h - 16.0).max(160.0)).round()
+        self.viewport.max_window_height()
     }
 
     fn body_top_pad() -> f32 {
@@ -1283,7 +1374,7 @@ impl Window {
 
     /// How many options an open list shows below or above `control`.
     fn rows_for(&self, control: Rect, options: usize) -> (usize, bool) {
-        let below = ((self.screen_h - (control.y + control.h + 4.0) - PAD - 2.0 * DROPDOWN_PAD) / DROPDOWN_ROW).floor().max(0.0) as usize;
+        let below = self.viewport.rows_below(control);
         let above = ((control.y - 4.0 - PAD - 2.0 * DROPDOWN_PAD) / DROPDOWN_ROW).floor().max(0.0) as usize;
         if below >= 3 || below >= above {
             (options.min(below.clamp(3, DROPDOWN_MAX_ROWS)), false)
@@ -1414,15 +1505,13 @@ impl Window {
             let (control, options, _) = self.find_dropdown(measure, open_id)?;
             let len = options.len();
             let (rows, _) = self.rows_for(control, len);
-            let last = len.saturating_sub(rows);
-            self.scroll = (self.scroll as i64 - notches as i64).clamp(0, last as i64) as usize;
+            self.scroll.step(notches, len, rows);
             return None;
         }
         let over_side = self.side_area().is_some_and(|r| r.contains(self.mouse.0, self.mouse.1));
         let shown = self.side_shown();
         if let (true, Some(side)) = (over_side, self.side.as_mut()) {
-            let last = side.items.len().saturating_sub(shown);
-            side.scroll = (side.scroll as i64 - notches as i64).clamp(0, last as i64) as usize;
+            side.scroll.step(notches, side.items.len(), shown);
             return None;
         }
         let (mx, my) = self.mouse;
@@ -1476,16 +1565,9 @@ impl Window {
     pub fn mouse_move(&mut self, x: f32, y: f32) -> Option<Action> {
         self.mouse = (x, y);
         if let Some((dx, dy)) = self.drag {
-            self.x = x - dx;
-            self.y = y - dy;
-            if self.screen_w < 1e9 {
-                let max_x = (self.screen_w - self.width).max(0.0);
-                self.x = self.x.clamp(0.0, max_x);
-            }
-            if self.screen_h < 1e9 {
-                let max_y = (self.screen_h - TITLE).max(0.0);
-                self.y = self.y.clamp(0.0, max_y);
-            }
+            let (nx, ny) = self.viewport.clamp_origin(x - dx, y - dy, self.width, TITLE);
+            self.x = nx;
+            self.y = ny;
             return None;
         }
         if let Some((id, track_x, track_w)) = self.sliding {
@@ -1560,7 +1642,7 @@ impl Window {
                 _ => return None,
             };
             let (rows, _) = self.rows_for(r, len);
-            self.scroll = selected.saturating_sub(rows / 2).min(len.saturating_sub(rows));
+            self.scroll.center_on(selected, len, rows);
             self.open = Some(id);
             return None;
         }
@@ -1617,14 +1699,14 @@ impl Window {
             if sub.family.contains(x, y) {
                 let (id, len, selected) = (*family_id, families.len(), *family_selected);
                 let (rows, _) = self.rows_for(sub.family, len);
-                self.scroll = selected.saturating_sub(rows / 2).min(len.saturating_sub(rows));
+                self.scroll.center_on(selected, len, rows);
                 self.open = Some(id);
                 return None;
             }
             if sub.weight.contains(x, y) && *weight_enabled {
                 let (id, len, selected) = (*weight_id, weights.len(), *weight_selected);
                 let (rows, _) = self.rows_for(sub.weight, len);
-                self.scroll = selected.saturating_sub(rows / 2).min(len.saturating_sub(rows));
+                self.scroll.center_on(selected, len, rows);
                 self.open = Some(id);
                 return None;
             }
@@ -1668,11 +1750,18 @@ impl Window {
     /// A left click at a point the window covers.
     pub fn mouse_down(&mut self, measure: &dyn Measure, x: f32, y: f32) -> Option<Action> {
         if let Some((list, open_id)) = self.open_list(measure) {
+            let scroll = self
+                .find_dropdown(measure, open_id)
+                .map(|(_, options, _)| {
+                    let rows = ((list.h - 2.0 * DROPDOWN_PAD) / DROPDOWN_ROW).round().max(1.0) as usize;
+                    self.dropdown_scroll(options.len(), rows)
+                })
+                .unwrap_or(0);
             self.open = None;
             if list.contains(x, y) {
                 let rel_y = y - (list.y + DROPDOWN_PAD);
                 if rel_y >= 0.0 {
-                    let index = self.scroll + (rel_y / DROPDOWN_ROW) as usize;
+                    let index = scroll + (rel_y / DROPDOWN_ROW) as usize;
                     if let Some(id) = self.set_body_dropdown_selected(open_id, index) {
                         return Some(Action::Chose(id, index));
                     }
@@ -2187,13 +2276,7 @@ impl Window {
                 out.push(Command::text(row.x + 12.0, row.y + ((row.h - TEXT_SIZE) / 2.0).round() - 2.0, text, TEXT_SIZE, color));
             }
             let (shown, all) = (self.side_shown(), side.items.len());
-            if all > shown {
-                let thumb = Rect {
-                    x: area.x + area.w - SCROLL_BAR,
-                    y: area.y + area.h * side.scroll as f32 / all as f32,
-                    w: SCROLL_BAR,
-                    h: (area.h * shown as f32 / all as f32).max(20.0),
-                };
+            if let Some(thumb) = side.scroll.thumb(area.x + area.w - SCROLL_BAR, area.y, area.h, all, shown, 20.0) {
                 out.push(Command::RoundFill { rect: thumb, color: BORDER_GOLD_SOFT, radius: SCROLL_BAR / 2.0 });
             }
         }
@@ -2259,9 +2342,10 @@ impl Window {
             if let Some((_, options, selected)) = self.find_dropdown(measure, open_id) {
                 let faces = self.option_faces.get(open_id);
                 let rows = ((list.h - 2.0 * DROPDOWN_PAD) / DROPDOWN_ROW).round() as usize;
+                let scroll = self.dropdown_scroll(options.len(), rows);
                 let has_bar = options.len() > rows;
                 let inner_w = if has_bar { list.w - SCROLL_BAR - 12.0 } else { list.w - 8.0 };
-                for (n, (index, option)) in options.iter().enumerate().skip(self.scroll).take(rows).enumerate() {
+                for (n, (index, option)) in options.iter().enumerate().skip(scroll).take(rows).enumerate() {
                     let row = Rect { x: list.x + 4.0, y: list.y + DROPDOWN_PAD + n as f32 * DROPDOWN_ROW, w: inner_w.max(16.0), h: DROPDOWN_ROW };
                     if hover(&row) || index == selected {
                         out.push(Command::RoundFill { rect: row, color: if hover(&row) { HOVER } else { NAV_ACTIVE }, radius: RADIUS_INNER });
@@ -2279,16 +2363,9 @@ impl Window {
                         outline: false,
                     });
                 }
-                if has_bar {
-                    let bar_h = (list.h - 2.0 * DROPDOWN_PAD).max(16.0);
-                    let thumb_h = (bar_h * rows as f32 / options.len() as f32).max(16.0).min(bar_h);
-                    let max_scroll = options.len().saturating_sub(rows).max(1) as f32;
-                    let thumb_y = list.y + DROPDOWN_PAD + (bar_h - thumb_h) * (self.scroll as f32 / max_scroll);
-                    out.push(Command::RoundFill {
-                        rect: Rect { x: list.x + list.w - SCROLL_BAR - 4.0, y: thumb_y.round(), w: SCROLL_BAR, h: thumb_h.round() },
-                        color: BORDER_GOLD_SOFT,
-                        radius: SCROLL_BAR / 2.0,
-                    });
+                let bar_h = (list.h - 2.0 * DROPDOWN_PAD).max(16.0);
+                if let Some(thumb) = self.scroll.thumb(list.x + list.w - SCROLL_BAR - 4.0, list.y + DROPDOWN_PAD, bar_h, options.len(), rows, 16.0) {
+                    out.push(Command::RoundFill { rect: thumb, color: BORDER_GOLD_SOFT, radius: SCROLL_BAR / 2.0 });
                 }
             }
         }
@@ -2838,5 +2915,52 @@ mod tests {
             w.clamp_to_screen(&Mono);
             let _ = w.draw(&Mono);
         }
+    }
+
+    #[test]
+    fn growing_viewport_clamps_side_and_dropdown_scroll_offsets() {
+        let items: Vec<String> = (1..=8).map(|i| format!("Page {i}")).collect();
+        let pages: Vec<Vec<Widget>> =
+            (1..=8).map(|i| vec![Widget::Dropdown { id: "dd", options: (1..=20).map(|n| format!("Option {i}-{n}")).collect(), selected: 0 }]).collect();
+        let mut w = Window::new("Settings", Vec::new(), 800.0).with_side(Side::new("page", items, 204.0)).with_pages(pages);
+        w.center(&Mono, 640.0, 360.0);
+
+        // Scroll the side list all the way down in the short viewport.
+        let side_area = w.side_area().expect("side area");
+        w.mouse_move(side_area.x + 8.0, side_area.y + 8.0);
+        w.wheel(&Mono, -20);
+        assert!(w.side_scroll() > 0);
+
+        // Open the dropdown and scroll it down too.
+        let (dx, dy) = spot(&w, "Option 1-1");
+        w.mouse_move(dx, dy);
+        w.mouse_down(&Mono, dx, dy);
+        assert_eq!(w.open, Some("dd"));
+        let (list, _) = w.open_list(&Mono).expect("open dropdown");
+        w.mouse_move(list.x + 8.0, list.y + 8.0);
+        w.wheel(&Mono, -20);
+        assert!(w.scroll.0 > 0);
+
+        // Resize across larger, tiny, and zero viewports without panicking or
+        // letting the dropdown thumb escape its list rectangle.
+        for &(sw, sh) in &[(1920.0, 1080.0), (1280.0, 720.0), (320.0, 200.0), (1920.0, 1080.0), (0.0, 0.0), (1920.0, 1080.0)] {
+            w.set_screen(sw, sh);
+            w.clamp_to_screen(&Mono);
+            let cmds = w.draw(&Mono);
+            if let Some((list, _)) = w.open_list(&Mono) {
+                for cmd in &cmds {
+                    if let Command::RoundFill { rect, color, .. } = cmd {
+                        if *color == BORDER_GOLD_SOFT && rect.x >= list.x && rect.x <= list.x + list.w {
+                            assert!(rect.y >= list.y && rect.y + rect.h <= list.y + list.h + 1.0, "thumb {rect:?} escaped {list:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // Clicking the last visible side row after growing must select a valid page.
+        let last_row = w.side_rows().last().unwrap().1;
+        w.open = None;
+        let action = w.mouse_down(&Mono, last_row.x + 8.0, last_row.y + 8.0);
+        assert_eq!(action, Some(Action::Chose("page", 7)));
     }
 }
