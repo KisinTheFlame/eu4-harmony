@@ -40,6 +40,7 @@ use crate::native::objects::campaign::{
         PRIMARY_CULTURE as COUNTRY_PRIMARY_CULTURE, RELATIONS as COUNTRY_RELATIONS, RELATION_SIZE as COUNTRY_RELATION_STRIDE,
         STATE_RELIGION as COUNTRY_RELIGION, TAG as COUNTRY_TAG,
     },
+    country_diplomacy::{SUBJECTS as DIPLO_SUBJECTS, SUBJECT_COUNT as DIPLO_SUBJECT_COUNT},
     functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA},
     geometry::ADJACENT as GEOM_ADJ_BEGIN,
     globals::{COUNTRY_MANAGER, WORLD},
@@ -89,7 +90,9 @@ const PROVINCE_BORDERS_TAG_FN: usize = 0xa1d330;
 
 const CULTURE_GROUP: usize = 0x88;
 const COUNTRY_IS_SUBJECT: usize = COUNTRY_OVERLORD + 7;
+const COUNTRY_RELATIONS_END: usize = COUNTRY_RELATIONS + 8;
 const SUBJECT_TYPE_EXTENDS_BORDER: usize = 0x121;
+const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
 
 const GEOM_ADJ_END: usize = GEOM_ADJ_BEGIN + 8;
 const PROVINCE_CORES_END: usize = PROVINCE_CORES_BEGIN + 8;
@@ -111,6 +114,7 @@ struct RefreshContext {
     papacy: usize,
     curia_tordesillas: usize,
     provinces_base: usize,
+    province_count: usize,
     border_candidates: FastMap<i16, Vec<usize>>,
     dirty_owners: Vec<i16>,
 }
@@ -129,6 +133,11 @@ fn tag_idx(t: u64) -> i16 {
     (t >> tag::INDEX) as i16
 }
 
+#[inline]
+fn tag_valid(t: u64) -> bool {
+    ((t >> tag::VALID) as u8) != 0
+}
+
 /// Checks whether subject `subject` has a subject-type flag `+0x121 != 0` with
 /// its overlord (`0xa1d330` logic).
 unsafe fn subject_extends_border(subject: usize) -> bool {
@@ -140,7 +149,9 @@ unsafe fn subject_extends_border(subject: usize) -> bool {
         return false;
     }
     let rel_base = unsafe { *((subject + COUNTRY_RELATIONS) as *const usize) };
-    if rel_base == 0 {
+    let rel_end = unsafe { *((subject + COUNTRY_RELATIONS_END) as *const usize) };
+    let rel_count = rel_end.saturating_sub(rel_base) / COUNTRY_RELATION_STRIDE;
+    if rel_base == 0 || (overlord_idx as usize) >= rel_count {
         return false;
     }
     let rel = rel_base + (overlord_idx as usize) * COUNTRY_RELATION_STRIDE;
@@ -149,8 +160,8 @@ unsafe fn subject_extends_border(subject: usize) -> bool {
         return false;
     }
     let target_kind = tag_idx(unsafe { *((rel + 0x10) as *const u64) }) as i32;
-    let pairs_ptr = unsafe { *((diplo_obj + 0x128) as *const *const i32) };
-    let pairs_count = unsafe { *((diplo_obj + 0x134) as *const i32) };
+    let pairs_ptr = unsafe { *((diplo_obj + DIPLO_SUBJECTS) as *const *const i32) };
+    let pairs_count = unsafe { *((diplo_obj + DIPLO_SUBJECT_COUNT) as *const i32) };
     if pairs_ptr.is_null() || pairs_count <= 0 {
         return false;
     }
@@ -214,7 +225,10 @@ unsafe fn init_header(m: &crate::native::memory::Memory, ctx: &mut RefreshContex
     } else {
         0
     };
-    ctx.provinces_base = unsafe { *((world + WORLD_PROVINCES) as *const usize) };
+    let provinces_base = unsafe { *((world + WORLD_PROVINCES) as *const usize) };
+    let provinces_end = unsafe { *((world + WORLD_PROVINCES_END) as *const usize) };
+    ctx.provinces_base = provinces_base;
+    ctx.province_count = if provinces_base != 0 { provinces_end.saturating_sub(provinces_base) / PROVINCE_SIZE } else { 0 };
 }
 
 unsafe fn prepare_context(m: &crate::native::memory::Memory, ctx: &mut RefreshContext, country_a: usize, world: usize) {
@@ -264,7 +278,7 @@ unsafe fn prepare_context(m: &crate::native::memory::Memory, ctx: &mut RefreshCo
         }
         for i in 0..(owned_count as usize) {
             let q_id = unsafe { *owned_ptr.add(i) };
-            if q_id < 0 {
+            if q_id < 0 || (q_id as usize) >= ctx.province_count {
                 continue;
             }
             let q = ctx.provinces_base + (q_id as usize) * PROVINCE_SIZE;
@@ -279,17 +293,22 @@ unsafe fn prepare_context(m: &crate::native::memory::Memory, ctx: &mut RefreshCo
                 let adj_type = unsafe { *((cur + ADJ_KIND) as *const i32) };
                 if adj_type != 3 {
                     let nbr_id = unsafe { *(cur as *const i32) };
-                    if nbr_id >= 0 {
+                    if nbr_id >= 0 && (nbr_id as usize) < ctx.province_count {
                         let p = ctx.provinces_base + (nbr_id as usize) * PROVINCE_SIZE;
                         let owner_tag = unsafe { *((p + PROVINCE_OWNER) as *const u64) };
-                        let owner_idx = tag_idx(owner_tag);
-                        if owner_idx != ctx.a_idx {
-                            let list = ctx.border_candidates.entry(owner_idx).or_default();
-                            if list.is_empty() {
-                                ctx.dirty_owners.push(owner_idx);
-                            }
-                            if !list.contains(&p) {
-                                list.push(p);
+                        // Skip uncolonized/wasteland/sea provinces (`tag::VALID == 0`), whose
+                        // `tag_idx == 0` would otherwise pollute `border_candidates[0]` and
+                        // falsely trigger `has_border` when `country_b` is `REB` (`b_idx == 0`).
+                        if tag_valid(owner_tag) {
+                            let owner_idx = tag_idx(owner_tag);
+                            if owner_idx != ctx.a_idx {
+                                let list = ctx.border_candidates.entry(owner_idx).or_default();
+                                if list.is_empty() {
+                                    ctx.dirty_owners.push(owner_idx);
+                                }
+                                if !list.contains(&p) {
+                                    list.push(p);
+                                }
                             }
                         }
                     }
@@ -362,7 +381,7 @@ unsafe fn eval_native_flags(m: &crate::native::memory::Memory, ctx: &RefreshCont
 
     for i in 0..(owned_count as usize) {
         let pid = unsafe { *owned_ptr.add(i) };
-        if pid < 0 {
+        if pid < 0 || (pid as usize) >= ctx.province_count {
             continue;
         }
         let prov = ctx.provinces_base + (pid as usize) * PROVINCE_SIZE;
@@ -445,7 +464,7 @@ unsafe fn eval_fast_flags(m: &crate::native::memory::Memory, ctx: &RefreshContex
     let mut has_claim = false;
     for i in 0..(owned_count as usize) {
         let pid = unsafe { *owned_ptr.add(i) };
-        if pid < 0 {
+        if pid < 0 || (pid as usize) >= ctx.province_count {
             continue;
         }
         let prov = ctx.provinces_base + (pid as usize) * PROVINCE_SIZE;

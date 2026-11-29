@@ -61,6 +61,7 @@ fn wire_all() {
         use session::sessions::Happening;
         match happening {
             Happening::Forgotten(_) => {
+                speed::on_world_reset();
                 capabilities::game::session_forgotten();
                 capabilities::game::signals::session_forgotten();
                 capabilities::game::map::reset_session();

@@ -34,6 +34,7 @@ use crate::native::objects::campaign::{
         CAPITAL as COUNTRY_CAPITAL, OWNED as COUNTRY_OWNED_DATA, OWNED_COUNT as COUNTRY_OWNED_COUNT, RELATIONS as COUNTRY_RELATIONS,
         RELATION_SIZE as COUNTRY_RELATION_STRIDE, TAG as COUNTRY_TAG,
     },
+    country_diplomacy::{SUBJECTS as DIPLO_SUBJECTS, SUBJECT_COUNT as DIPLO_SUBJECT_COUNT},
     functions::MAP_DISTANCE_SQ as MAP_STRAIGHT_DIST,
     globals::{MAP, WORLD},
     province::{
@@ -99,6 +100,11 @@ const WORLD_COUNTRY_ARRAY_END: usize = WORLD_COUNTRY_ARRAY + 8;
 
 const COUNTRY_GOV: usize = 0x1420;
 const COUNTRY_RELATIONS_END: usize = COUNTRY_RELATIONS + 8;
+const SUBJECT_TYPE_OBJ: usize = 0x40;
+const SUBJECT_TYPE_LENDS_TRADE_RANGE: usize = 0x11f;
+const GOV_REFORM_FLAG_OFFSET: usize = 0x38;
+const DEFAULT_GOV_1_OFFSET: usize = 0x78;
+const DEFAULT_GOV_2_OFFSET: usize = 0x58;
 
 const PROVINCE_CORES_END: usize = PROVINCE_CORES_BEGIN + 8;
 
@@ -195,8 +201,8 @@ unsafe fn relation_lends_range(country: usize, rel_idx: usize) -> bool {
         return false;
     }
     let target_kind = tag_idx(unsafe { *((rel + 0x10) as *const u64) }) as i32;
-    let pairs_ptr = unsafe { *((diplo_obj + 0x128) as *const *const i32) };
-    let pairs_count = unsafe { *((diplo_obj + 0x134) as *const i32) };
+    let pairs_ptr = unsafe { *((diplo_obj + DIPLO_SUBJECTS) as *const *const i32) };
+    let pairs_count = unsafe { *((diplo_obj + DIPLO_SUBJECT_COUNT) as *const i32) };
     if pairs_ptr.is_null() || pairs_count <= 0 {
         return false;
     }
@@ -205,8 +211,8 @@ unsafe fn relation_lends_range(country: usize, rel_idx: usize) -> bool {
         if unsafe { *entry } == target_kind {
             let obj = unsafe { *((entry as usize + 8) as *const usize) };
             if obj != 0 {
-                let stype = unsafe { *((obj + 0x40) as *const usize) };
-                return stype != 0 && unsafe { *((stype + 0x11f) as *const u8) } != 0;
+                let stype = unsafe { *((obj + SUBJECT_TYPE_OBJ) as *const usize) };
+                return stype != 0 && unsafe { *((stype + SUBJECT_TYPE_LENDS_TRADE_RANGE) as *const u8) } != 0;
             }
             return false;
         }
@@ -226,21 +232,21 @@ unsafe fn range_divisor(m: &crate::native::memory::Memory, country: usize, is_su
     } else {
         let gov = unsafe { *((country + COUNTRY_GOV) as *const usize) };
         let flag_obj = if gov != 0 {
-            gov + 0x38
+            gov + GOV_REFORM_FLAG_OFFSET
         } else {
             type DefGov1 = unsafe extern "C" fn() -> usize;
             type DefGov2 = unsafe extern "C" fn() -> usize;
             let f1: DefGov1 = unsafe { std::mem::transmute(m.at(DEFAULT_GOV_1)) };
             let g1 = unsafe { f1() };
             if g1 != 0 {
-                g1 + 0x78
+                g1 + DEFAULT_GOV_1_OFFSET
             } else {
                 let f2: DefGov2 = unsafe { std::mem::transmute(m.at(DEFAULT_GOV_2)) };
                 let g2 = unsafe { f2() };
                 if g2 == 0 {
                     return None;
                 }
-                g2 + 0x58
+                g2 + DEFAULT_GOV_2_OFFSET
             }
         };
         type GovFlagFn = unsafe extern "C" fn(usize) -> u8;
@@ -589,8 +595,22 @@ fn points() -> Vec<Point> {
         Point::keep(0x3527bc, "e8 5f fd f7 ff 44 8b 4b 20 41 8b 45 20 44 3b c8", "trade distance own-province call").uses(&[PROVINCE_ID]),
         Point::keep(0x3527d5, "4c 8b 05 fc d6 fe 01 41 0f b6 58 31 49 8b 90 c0 06 00 00 0f bf c8 48 69 c1 30 02 00 00", "trade distance map province data")
             .uses(&[MAP, MAP_SPHERICAL, MAP_PROVINCE_DATA, MAP_PROVINCE_STRIDE]),
+        Point::keep(0x3527f2, "8b 44 10 7c", "trade distance map province position").uses(&[MAP_PROVINCE_POS]),
+        Point::keep(0x352817, "45 8b 48 2c 45 8b 40 28", "trade distance map dimensions").uses(&[MAP_HEIGHT, MAP_WIDTH]),
         Point::keep(0x352899, "8b 3d 1d b8 fe 01 81 c7 e8 03 00 00", "trading city trade range boost define").uses(&[TRADING_CITY_RANGE_BOOST]),
+        Point::keep(
+            0x352962,
+            "48 8b 40 40 80 b8 1f 01 00 00 00 0f 84 f2 01 00 00 49 8b 83 e8 1c 00 00",
+            "subject trade range lending flag and world country array",
+        )
+        .uses(&[SUBJECT_TYPE_OBJ, SUBJECT_TYPE_LENDS_TRADE_RANGE, WORLD_COUNTRY_ARRAY]),
         Point::keep(0x352a17, "e8 04 fb f7 ff 44 8b 4b 20 41 8b 45 20 44 3b c8", "trade distance subject-province call").uses(&[PROVINCE_ID]),
+        Point::keep(
+            0x352afa,
+            "48 8d 4d 38 eb 14 48 85 c0 74 06 48 8d 48 78 eb 09 e8 b0 48 45 00 48 8d 48 58",
+            "subject government trading city reform offsets",
+        )
+        .uses(&[GOV_REFORM_FLAG_OFFSET, DEFAULT_GOV_1_OFFSET, DEFAULT_GOV_2_OFFSET]),
     ]
 }
 
