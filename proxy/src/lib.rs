@@ -17,21 +17,28 @@
 //! into `proxy.log` in the user folder's `eu4-harmony\logs\`, beside the
 //! core's log.
 //!
-//! DllMain runs under the loader lock, so it only loads the core and calls its
-//! bootstrap export; all further initialization is deferred by the core itself.
+//! DllMain runs under the Windows loader lock, so it avoids loading the core
+//! or enabling hooks there. Instead it patches the single `KERNEL32.dll`
+//! `GetStartupInfoW` IAT slot in `eu4.exe`, which MSVC's CRT calls during
+//! startup (`__acrt_initialize_lowio` / `__scrt_get_show_window_mode`)
+//! immediately after the loader releases the loader lock and before C++ static
+//! initializers and `WinMain`/`main` begin. That hook restores the IAT slot,
+//! invokes the real `GetStartupInfoW`, and then loads and bootstraps the core
+//! on the main thread with no loader lock held.
 use std::{
     ffi::c_void,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Mutex, OnceLock,
+        Mutex, Once, OnceLock,
     },
 };
 use windows_sys::Win32::{
     Foundation::{GetLastError, HMODULE},
     System::{
         Environment::GetCommandLineW,
-        LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW, GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH},
+        LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW, GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH},
+        Memory::{VirtualProtect, PAGE_READWRITE},
         SystemInformation::GetSystemDirectoryW,
         SystemServices::DLL_PROCESS_ATTACH,
         Threading::{GetCurrentProcess, TerminateProcess},
@@ -150,27 +157,151 @@ fn report(message: &str) {
     }
 }
 
-fn attach(instance: HMODULE) {
-    unsafe { DisableThreadLibraryCalls(instance) };
-    let mut buf = vec![0u16; 32768];
-    let n = unsafe { GetModuleFileNameW(instance, buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let own = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
-    let Some(dir) = own.parent().map(Path::to_path_buf) else { return };
-    let _ = GAME_DIR.set(dir.clone());
+/// Original `eu4.exe` IAT slot address and target for `KERNEL32!GetStartupInfoW`,
+/// used to defer core loading and MinHook installation until after `DllMain`
+/// exits and Windows releases the loader lock.
+static IAT_SLOT: AtomicUsize = AtomicUsize::new(0);
+static ORIG_GET_STARTUP_INFO_W: AtomicUsize = AtomicUsize::new(0);
+static BOOTSTRAP_ONCE: Once = Once::new();
 
-    // Other programs in the game folder (the launcher's helpers) can pull this
-    // DLL in too; they only get forwarding.
-    let n = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    let host = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
-    if !host.file_name().is_some_and(|f| f.eq_ignore_ascii_case("eu4.exe")) {
-        return;
+/// Reads a NUL-terminated ASCII C string starting at `base + rva` within an
+/// image of `image_size` bytes.
+unsafe fn image_cstr(base: usize, image_size: usize, rva: usize) -> Option<&'static [u8]> {
+    if rva == 0 || rva >= image_size {
+        return None;
     }
+    let max_len = (image_size - rva).min(512);
+    let bytes = std::slice::from_raw_parts((base + rva) as *const u8, max_len);
+    let len = bytes.iter().position(|&b| b == 0)?;
+    Some(&bytes[..len])
+}
 
+/// Locates the in-memory PE64 Import Address Table slot for `dll_name`!
+/// `fn_name` inside the mapped PE image at `module`.
+unsafe fn find_iat_slot(module: HMODULE, dll_name: &str, fn_name: &str) -> Option<*mut usize> {
+    let base = module as usize;
+    if base == 0 {
+        return None;
+    }
+    // DOS header: `e_magic == "MZ"` and `e_lfanew` at +0x3c.
+    if *(base as *const u16) != 0x5A4D {
+        return None;
+    }
+    let lfanew = *((base + 0x3c) as *const u32) as usize;
+    if !(0x40..=0x10_0000).contains(&lfanew) {
+        return None;
+    }
+    let nt = base + lfanew;
+    // PE signature "PE\0\0" and PE32+ OptionalHeader magic 0x20b.
+    if *(nt as *const u32) != 0x0000_4550 {
+        return None;
+    }
+    let opt = nt + 24;
+    if *(opt as *const u16) != 0x020b {
+        return None;
+    }
+    let image_size = *((opt + 0x38) as *const u32) as usize;
+    let num_dirs = *((opt + 0x6c) as *const u32) as usize;
+    if image_size < 0x1000 || num_dirs <= 1 {
+        return None;
+    }
+    // DataDirectory[1] is IMAGE_DIRECTORY_ENTRY_IMPORT (at OptionalHeader + 0x70 + 8).
+    let import_rva = *((opt + 0x78) as *const u32) as usize;
+    let import_size = *((opt + 0x7c) as *const u32) as usize;
+    if import_rva == 0 || import_size < 20 || import_rva.saturating_add(import_size) > image_size {
+        return None;
+    }
+    let mut desc = import_rva;
+    while desc + 20 <= image_size {
+        let orig_first_thunk = *((base + desc) as *const u32) as usize;
+        let name_rva = *((base + desc + 12) as *const u32) as usize;
+        let first_thunk = *((base + desc + 16) as *const u32) as usize;
+        if orig_first_thunk == 0 && name_rva == 0 && first_thunk == 0 {
+            break;
+        }
+        if name_rva != 0 && orig_first_thunk != 0 && first_thunk != 0 {
+            if let Some(name) = image_cstr(base, image_size, name_rva) {
+                if name.eq_ignore_ascii_case(dll_name.as_bytes()) {
+                    let mut idx = 0usize;
+                    while orig_first_thunk + idx * 8 + 8 <= image_size && first_thunk + idx * 8 + 8 <= image_size {
+                        let thunk = *((base + orig_first_thunk + idx * 8) as *const u64);
+                        if thunk == 0 {
+                            break;
+                        }
+                        // Skip ordinal imports (high bit set).
+                        if (thunk & (1u64 << 63)) == 0 {
+                            let hint_name_rva = thunk as usize;
+                            if let Some(sym) = image_cstr(base, image_size, hint_name_rva.saturating_add(2)) {
+                                if sym == fn_name.as_bytes() {
+                                    return Some((base + first_thunk + idx * 8) as *mut usize);
+                                }
+                            }
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+        }
+        desc += 20;
+    }
+    None
+}
+
+unsafe fn write_iat_slot(slot: *mut usize, value: usize) -> bool {
+    let mut old_protect = 0u32;
+    if VirtualProtect(slot as *const c_void, std::mem::size_of::<usize>(), PAGE_READWRITE, &mut old_protect) == 0 {
+        return false;
+    }
+    (*(slot as *const AtomicUsize)).store(value, Ordering::Release);
+    let _ = VirtualProtect(slot as *const c_void, std::mem::size_of::<usize>(), old_protect, &mut old_protect);
+    true
+}
+
+fn install_deferred_bootstrap() -> bool {
+    unsafe {
+        let exe = GetModuleHandleW(std::ptr::null());
+        let Some(slot) = find_iat_slot(exe, "KERNEL32.dll", "GetStartupInfoW") else {
+            return false;
+        };
+        let orig = (*(slot as *const AtomicUsize)).load(Ordering::Acquire);
+        if orig == 0 {
+            return false;
+        }
+        IAT_SLOT.store(slot as usize, Ordering::Release);
+        ORIG_GET_STARTUP_INFO_W.store(orig, Ordering::Release);
+        if !write_iat_slot(slot, deferred_get_startup_info_w as *const () as usize) {
+            IAT_SLOT.store(0, Ordering::Release);
+            ORIG_GET_STARTUP_INFO_W.store(0, Ordering::Release);
+            return false;
+        }
+        true
+    }
+}
+
+unsafe extern "system" fn deferred_get_startup_info_w(startup_info: *mut c_void) {
+    let orig = ORIG_GET_STARTUP_INFO_W.load(Ordering::Acquire);
+    let slot = IAT_SLOT.swap(0, Ordering::AcqRel);
+    if slot != 0 && orig != 0 {
+        let _ = write_iat_slot(slot as *mut usize, orig);
+    }
+    if orig != 0 {
+        let real: unsafe extern "system" fn(*mut c_void) = std::mem::transmute(orig);
+        real(startup_info);
+    }
+    let _ = std::panic::catch_unwind(load_core_once);
+}
+
+fn load_core_once() {
+    BOOTSTRAP_ONCE.call_once(load_core);
+}
+
+fn load_core() {
+    let Some(dir) = GAME_DIR.get() else { return };
     let named = switch(&command_line(), "harmony_core").map(PathBuf::from);
     let core_path = match &named {
         Some(path) => path.clone(),
         None => {
-            let places = eu4_harmony_folders::default_core_places(&dir);
+            let places = eu4_harmony_folders::default_core_places(dir);
             match places.iter().find(|p| p.is_file()) {
                 Some(found) => found.clone(),
                 None => {
@@ -198,6 +329,30 @@ fn attach(instance: HMODULE) {
     let code = bootstrap();
     if code != 0 {
         report(&format!("eu4_harmony_bootstrap of {} returned {code}", core_path.display()));
+    }
+}
+
+fn attach(instance: HMODULE) {
+    unsafe { DisableThreadLibraryCalls(instance) };
+    let mut buf = vec![0u16; 32768];
+    let n = unsafe { GetModuleFileNameW(instance, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let own = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    let Some(dir) = own.parent().map(Path::to_path_buf) else { return };
+    let _ = GAME_DIR.set(dir);
+
+    // Other programs in the game folder (the launcher's helpers) can pull this
+    // DLL in too; they only get forwarding.
+    let n = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let host = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    if !host.file_name().is_some_and(|f| f.eq_ignore_ascii_case("eu4.exe")) {
+        return;
+    }
+
+    // Defer core loading and MinHook installation until after DllMain exits and
+    // Windows releases the loader lock. Fall back to immediate loading only if
+    // the host PE does not import KERNEL32!GetStartupInfoW via its IAT.
+    if !install_deferred_bootstrap() {
+        load_core_once();
     }
 }
 
@@ -237,6 +392,25 @@ mod tests {
     fn the_proxy_offers_its_interface() {
         assert_eq!(super::eu4_harmony_proxy_interface(), super::INTERFACE);
         const { assert!(super::INTERFACE >= 1, "a proxy without the export is 0") };
+    }
+
+    /// The PE64 IAT walker locates live `KERNEL32.dll` imports in the running
+    /// executable and rejects missing imports or null handles.
+    #[test]
+    fn iat_walker_resolves_live_kernel32_slot_and_rejects_missing_symbols() {
+        unsafe {
+            assert!(super::find_iat_slot(std::ptr::null_mut(), "KERNEL32.dll", "GetCurrentProcessId").is_none());
+            let exe = super::GetModuleHandleW(std::ptr::null());
+            assert!(super::find_iat_slot(exe, "KERNEL32.dll", "NoSuchSymbol_EU4Harmony").is_none());
+            assert!(super::find_iat_slot(exe, "NONEXISTENT_EU4H.dll", "GetCurrentProcessId").is_none());
+
+            let k32_name: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+            let k32 = super::GetModuleHandleW(k32_name.as_ptr());
+            assert!(!k32.is_null());
+            let slot = super::find_iat_slot(exe, "KERNEL32.dll", "GetCurrentProcessId").expect("Rust test exe imports KERNEL32!GetCurrentProcessId");
+            let expected = super::GetProcAddress(k32, c"GetCurrentProcessId".as_ptr() as *const u8).unwrap() as usize;
+            assert_eq!(*slot, expected);
+        }
     }
 
     /// The names and ordinals the DLL at `path` exports, read from its file.

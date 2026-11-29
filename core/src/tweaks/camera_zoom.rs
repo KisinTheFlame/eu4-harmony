@@ -434,6 +434,38 @@ fn write_vec3(m: &Memory, at: usize, v: [f32; 3]) {
     let _ = m.write(at, &bytes);
 }
 
+/// Maximum horizontal displacement accepted from `FOCUS_AT_CURSOR` in a single
+/// wheel step; larger jumps indicate a near-horizon ray divergence (`0x10a0050`
+/// has no `t` cap).
+const MAX_FOCUS_SHIFT: f32 = 20_000.0;
+
+fn viewport_ready(m: &Memory) -> bool {
+    let Ok(graphics) = m.ptr(m.at(GRAPHICS)) else { return false };
+    if graphics == 0 {
+        return false;
+    }
+    let Ok(width) = m.i32(graphics + GRAPHICS_VIEWPORT) else { return false };
+    let Ok(height) = m.i32(graphics + GRAPHICS_VIEWPORT + 4) else { return false };
+    width > 0 && height > 0
+}
+
+/// Validates that `FOCUS_AT_CURSOR` actually updated `goal_pos` with finite
+/// coordinates, moved height (allowing `CLAMP_ON_MAP` to clamp upward to higher
+/// terrain at the new target up to `max_h`), and stayed within `MAX_FOCUS_SHIFT`.
+fn focus_result_valid(before: [f32; 3], after: [f32; 3], new_height: f32, max_h: f32) -> bool {
+    if !after.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    if (after[1] - before[1]).abs() < 1e-4 {
+        return false;
+    }
+    if after[1] < new_height - 1e-2 || after[1] > max_h.max(new_height) + 1e-2 {
+        return false;
+    }
+    let shift = (after[0] - before[0]).hypot(after[2] - before[2]);
+    shift.is_finite() && shift <= MAX_FOCUS_SHIFT
+}
+
 fn raycast_cursor(m: &Memory, camera: usize, cursor: [i32; 2]) -> Option<[f32; 3]> {
     let graphics = m.ptr(m.at(GRAPHICS)).ok()?;
     if graphics == 0 {
@@ -480,7 +512,7 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
 
         let cursor_px = unsafe { *cursor };
         let mut used_anchor = None;
-        if centered_zoom_in {
+        if centered_zoom_in && viewport_ready(&m) {
             let world_pt = {
                 let cached = state().cached_anchor(camera, goal_pos, cursor_px);
                 cached.or_else(|| raycast_cursor(&m, camera, cursor_px))
@@ -488,7 +520,9 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
             if let Some(world_pt) = world_pt {
                 let cursor_f32 = [cursor_px[0] as f32, cursor_px[1] as f32];
                 unsafe { FOCUS_AT_CURSOR.get()(camera, &world_pt, &cursor_f32, new_height, 0) };
-                used_anchor = Some(Anchor { cursor: cursor_px, world_pt });
+                if read_vec3(&m, camera + fields::GOAL_POSITION).is_some_and(|after| focus_result_valid(goal_pos, after, new_height, max_h_i32 as f32)) {
+                    used_anchor = Some(Anchor { cursor: cursor_px, world_pt });
+                }
             }
         }
 
@@ -681,5 +715,23 @@ mod tests {
         // Both edges overflow at high altitude: centers vertically.
         let both = north_south_clamp_dz(2848.0, -500.0, 3000.0, 50.0, 3000.0, 2048.0);
         assert!((both - (-150.0)).abs() < 1e-4, "{both}");
+    }
+
+    #[test]
+    fn focus_result_validation_rejects_failed_nan_and_horizon_fling_updates() {
+        let before = [500.0, 800.0, 600.0];
+        let new_h = 650.0;
+        let max_h = 3000.0;
+        // Normal anchored focus update succeeds.
+        assert!(focus_result_valid(before, [540.0, 650.0, 620.0], new_h, max_h));
+        // Upward terrain clamp at the new target remains valid (e.g. modded min height over mountains).
+        assert!(focus_result_valid(before, [540.0, 665.0, 620.0], new_h, max_h));
+        // Unchanged goal_pos (ray-plane miss in 0x109d540) falls back to vertical zoom.
+        assert!(!focus_result_valid(before, before, new_h, max_h));
+        // NaN or Inf output falls back to vertical zoom.
+        assert!(!focus_result_valid(before, [f32::NAN, new_h, 600.0], new_h, max_h));
+        assert!(!focus_result_valid(before, [f32::INFINITY, new_h, 600.0], new_h, max_h));
+        // Near-horizon horizontal fling beyond MAX_FOCUS_SHIFT falls back to vertical zoom.
+        assert!(!focus_result_valid(before, [500.0 + MAX_FOCUS_SHIFT + 1.0, new_h, 600.0], new_h, max_h));
     }
 }

@@ -148,6 +148,10 @@ pub mod world {
     pub const SETUP: usize = 0x23b4;
     /// The session is ironman, u8, as its save says.
     pub const IRONMAN: usize = 0x24d0;
+    /// Nonzero when the ironman session saves to Steam Cloud rather than local
+    /// disk (`0x5cc282`), u8. The world's own reset and in-game load leave it
+    /// unchanged (docs/game/interface/main-menu.md).
+    pub const CLOUD_IRONMAN: usize = 0x7481;
     /// The Empire's religious status, u32, which saves call
     /// `hre_religion_status`: 0 at a new start. The world's own reset leaves
     /// it (docs/game/interface/main-menu.md).
@@ -1711,5 +1715,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x81892dusize, "49 8b 87 f0 12 00 00 80 b8 f5 00 00 00 00", "in-game menu open check")
             .uses(&[map_manager::MENU, super::gui::window::OPEN]),
         Point::keep(map_manager::TAKE_WINDOW_OFF, "40 53 48 83 ec 20 48 8b d9 48 8b 89 90 00 00 00 48 85 c9", "take a window off the map manager's windows"),
+        Point::keep(0x5cc282usize, "80 bf 81 74 00 00 00", "ironman exit save checks cloud flag").uses(&[world::CLOUD_IRONMAN]),
     ]
 }

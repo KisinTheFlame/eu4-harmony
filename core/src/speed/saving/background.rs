@@ -84,6 +84,16 @@ fn points() -> Vec<Point> {
     points
 }
 
+/// Windows `ERROR_SHARING_VIOLATION` (32), returned when another reader (the
+/// game's save list, antivirus, OneDrive, or Steam Cloud) holds the file open
+/// without `FILE_SHARE_DELETE`. Rust maps this to `Uncategorized`, not
+/// `ErrorKind::PermissionDenied`.
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
+fn is_transient_rename_lock(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+}
+
 /// Removes the temporary files in `dir` the thread was writing when the
 /// process ended (the save beside each stays as the game wrote it); how many.
 fn remove_leftovers(dir: &Path) -> usize {
@@ -350,9 +360,7 @@ fn compact_file_with(path: &Path, waited_for: &AtomicBool, retry_delay: Duration
                 return Err("the file changed while it was compressed".to_string());
             }
             match std::fs::rename(&tmp, path) {
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tried < MOVE_TRIES && !waited_for.load(Ordering::SeqCst) => {
-                    std::thread::sleep(retry_delay)
-                }
+                Err(e) if is_transient_rename_lock(&e) && tried < MOVE_TRIES && !waited_for.load(Ordering::SeqCst) => std::thread::sleep(retry_delay),
                 done => return done.map_err(error),
             }
         }
@@ -632,5 +640,33 @@ mod tests {
         // Drop shuts down the worker thread cleanly before removing temp dir.
         drop(compactor);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn compact_retries_across_windows_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let dir = std::env::temp_dir().join(format!("eu4harmony-sharing-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ironman.eu4");
+        let raw = write(&texts().iter().map(|(n, d)| copied(n, d)).collect::<Vec<_>>());
+        std::fs::write(&path, &raw).unwrap();
+
+        // Hold a read handle WITHOUT FILE_SHARE_DELETE (matching PhysFS / AV /
+        // Steam Cloud) so rename fails with OS error 32 (ERROR_SHARING_VIOLATION).
+        let lock_holder = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&path).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            drop(lock_holder);
+        });
+
+        let waited = AtomicBool::new(false);
+        let result = compact_file_with(&path, &waited, Duration::from_millis(20)).unwrap();
+        release.join().unwrap();
+        let (before, after) = result.expect("save should compress once reader releases handle");
+        assert!(after < before / 4);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

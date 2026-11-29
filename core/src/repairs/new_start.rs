@@ -58,6 +58,10 @@ pub(super) fn as_a_new_start(m: &Memory, world: usize, with_achievements: bool) 
         m.write(world + world::HRE_RELIGION_STATUS, &0u32.to_le_bytes())?;
         found.push(format!("the Empire's religious status {status}"));
     }
+    if with_achievements && m.u8(world + world::CLOUD_IRONMAN)? != 0 {
+        m.write(world + world::CLOUD_IRONMAN, &[0])?;
+        found.push("the cloud ironman flag".to_string());
+    }
     let defined = *DEFINED_RELIGIONS.lock().unwrap_or_else(|e| e.into_inner());
     let manager = m.ptr(m.at(globals::RELIGIONS))?;
     if let (Some((hre, heretic)), true) = (defined, manager != 0) {

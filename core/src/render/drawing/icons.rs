@@ -39,6 +39,9 @@ const MINUS_HALF: usize = 0x1dc19fc;
 const SCREEN_SIZE: usize = 0x490;
 /// The window's slot that puts it at a place (`0x132e58c`).
 const SET_PLACE: usize = 0x30;
+/// `CFixedWindow`'s embedded `CGuiObject::dead` flag (`+0x30 + 0xc4 = +0xf4`),
+/// checked when retiring a map icon (`0x132e11d`).
+const ICON_DEAD: usize = 0xf4;
 
 /// One icon placed: its window, where the window was put originally, where the
 /// drawing thread last moved it, where the point showed on the screen, the
@@ -69,6 +72,7 @@ pub(super) fn points() -> Vec<Point> {
         // mov rax, [graphics]; ...; mov rbp, [rax + 0x490]: the screen's size.
         Point::keep(0x132e3d5, "48 8b 05 dc b0 01 01", "a map icon's place, the graphics").uses(&[GRAPHICS]),
         Point::keep(0x132e3fe, "48 8b a8 90 04 00 00", "a map icon's place, the screen's size").uses(&[SCREEN_SIZE]),
+        Point::keep(0x132e11d, "80 bb f4 00 00 00 00", "a retired map icon's dead flag").uses(&[ICON_DEAD]),
     ]
 }
 
@@ -83,11 +87,19 @@ extern "C" fn placed_stub() {
     );
 }
 
+/// Whether a map icon placement should be recorded for the drawing thread:
+/// only while the in-game idler has a prepared drawing-thread frame, so
+/// `CFrontEnd` (main menu / country select / lobby) and `CNudge` never grow
+/// `PLACING` unboundedly.
+fn should_record(on_main: bool, drawing_on: bool, has_prepared_idler: bool, window: usize) -> bool {
+    on_main && drawing_on && has_prepared_idler && window != 0
+}
+
 /// A map icon's window is put at its place, on the main thread; `frame` is
 /// the placing's stack.
 #[called_by_game]
 extern "C" fn placed(window: usize, frame: usize) {
-    if !super::on_main() || !super::drawing_on() {
+    if !should_record(super::on_main(), super::drawing_on(), super::has_prepared_idler(), window) {
         return;
     }
     let m = crate::native::hooked_memory();
@@ -169,7 +181,18 @@ pub(super) fn follow_camera(m: &Memory) -> crate::base::Result<bool> {
         if put == icon.last_put {
             continue;
         }
-        let set: unsafe extern "C" fn(usize, u64) = unsafe { std::mem::transmute(m.ptr(m.ptr(icon.window)? + SET_PLACE)?) };
+        if icon.window == 0 || m.u8(icon.window + ICON_DEAD)? != 0 {
+            continue;
+        }
+        let vtable = m.ptr(icon.window)?;
+        if vtable == 0 {
+            continue;
+        }
+        let set_addr = m.ptr(vtable + SET_PLACE)?;
+        if set_addr == 0 {
+            continue;
+        }
+        let set: unsafe extern "C" fn(usize, u64) = unsafe { std::mem::transmute(set_addr) };
         unsafe { set(icon.window, put[0] as u32 as u64 | (put[1] as u32 as u64) << 32) };
         icon.last_put = put;
         any_moved = true;
@@ -185,12 +208,21 @@ fn moved(put: i32, was: f32, now: f32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::moved;
+    use super::{moved, should_record};
 
     #[test]
     fn a_window_moves_by_what_its_point_moved() {
         assert_eq!(moved(100, 140.0, 140.0), 100);
         assert_eq!(moved(100, 140.0, 152.4), 112);
         assert_eq!(moved(-5, 10.0, 0.0), -15);
+    }
+
+    #[test]
+    fn front_end_and_null_windows_are_not_recorded_without_a_prepared_idler() {
+        assert!(!should_record(true, true, false, 0x1000));
+        assert!(!should_record(true, true, true, 0));
+        assert!(!should_record(false, true, true, 0x1000));
+        assert!(!should_record(true, false, true, 0x1000));
+        assert!(should_record(true, true, true, 0x1000));
     }
 }
