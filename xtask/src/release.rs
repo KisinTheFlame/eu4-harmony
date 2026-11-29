@@ -21,13 +21,33 @@ pub fn artifact_names(version: &str) -> (String, String) {
     (format!("eu4-harmony-{version}-windows-x64.zip"), format!("eu4-harmony-cli-{version}-windows-x64.zip"))
 }
 
-/// Three canonical decimal components, without a prefix or a prerelease.
-fn version_number(version: &str) -> bool {
-    let parts: Vec<_> = version.split('.').collect();
-    parts.len() == 3
+/// Three canonical decimal components, optionally followed by a prerelease
+/// identifier `-(alpha|beta|rc).<positive integer>` (for example `1.0.0-beta.1`).
+pub fn version_number(version: &str) -> bool {
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let parts: Vec<_> = core.split('.').collect();
+    let core_ok = parts.len() == 3
         && parts.iter().all(|part| {
             !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && (part.len() == 1 || !part.starts_with('0')) && part.parse::<u64>().is_ok()
-        })
+        });
+    if !core_ok {
+        return false;
+    }
+    let Some(pre) = pre else { return true };
+    let Some((label, num)) = pre.split_once('.') else { return false };
+    matches!(label, "alpha" | "beta" | "rc")
+        && !num.is_empty()
+        && !num.starts_with('0')
+        && num.bytes().all(|b| b.is_ascii_digit())
+        && num.parse::<u64>().is_ok()
+}
+
+/// Whether `version` is a canonical prerelease version (for example `1.0.0-beta.1`).
+pub fn is_prerelease(version: &str) -> bool {
+    version_number(version) && version.contains('-')
 }
 
 /// The version's own change note, never another version's prefix.
@@ -55,7 +75,7 @@ fn metadata(root: &Path) -> Result<Release> {
         .and_then(toml::Value::as_str)
         .ok_or("Cargo.toml has no workspace.package.version")?;
     if !version_number(version) {
-        return Err(format!("{version:?} is not a canonical X.Y.Z release version"));
+        return Err(format!("{version:?} is not a canonical X.Y.Z or X.Y.Z-(alpha|beta|rc).N release version"));
     }
     let codename = match manifest.get("workspace").and_then(|v| v.get("metadata")).and_then(|v| v.get("harmony")).and_then(|v| v.get("codename")) {
         Some(value) => {
@@ -208,15 +228,18 @@ mod tests {
 
     #[test]
     fn versions_and_change_notes_are_exact() {
-        for valid in ["0.2.0", "1.20.345"] {
-            assert!(version_number(valid));
+        for valid in ["0.2.0", "1.20.345", "1.0.0-alpha.1", "1.0.0-beta.1", "1.0.0-beta.12", "1.0.0-rc.1"] {
+            assert!(version_number(valid), "expected valid version {valid}");
         }
-        for invalid in ["v0.2.0", "0.2", "0.02.0", "0.2.0-rc.1", "0.2.0.1", "0.2.+0", "0.2. 0"] {
-            assert!(!version_number(invalid));
+        assert!(!is_prerelease("1.0.0"));
+        assert!(is_prerelease("1.0.0-beta.1"));
+        for invalid in ["v0.2.0", "0.2", "0.02.0", "0.2.0-rc", "0.2.0-rc.0", "0.2.0-rc.01", "0.2.0-dev.1", "0.2.0.1", "0.2.+0", "0.2. 0"] {
+            assert!(!version_number(invalid), "expected invalid version {invalid}");
         }
         let notes = "## 0.2.01\nWrong.\n## [0.2.0] (today)\n\n- Right.\n\n## 0.1.5\nEarlier.\n";
         assert_eq!(changelog_section(notes, "0.2.0").as_deref(), Some("- Right."));
         assert!(changelog_section("## 0.2.0\n\n## 0.1.5\nEarlier.", "0.2.0").is_none());
+        assert_eq!(changelog_section("## 1.0.0-beta.1\n\n- Beta.\n", "1.0.0-beta.1").as_deref(), Some("- Beta."));
     }
 
     #[test]

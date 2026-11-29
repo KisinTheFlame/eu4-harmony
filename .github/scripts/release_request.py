@@ -7,16 +7,32 @@ import subprocess
 import tomllib
 
 
+PRERELEASE_ORDER = {"alpha": 0, "beta": 1, "rc": 2}
+VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|rc)\.([1-9][0-9]*))?$")
+
+
+def parse_version(value):
+    if not isinstance(value, str):
+        raise ValueError("The workspace version must be a canonical X.Y.Z or X.Y.Z-(alpha|beta|rc).N version")
+    match = VERSION_RE.fullmatch(value)
+    if not match:
+        raise ValueError("The workspace version must be a canonical X.Y.Z or X.Y.Z-(alpha|beta|rc).N version")
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    label = match.group(4)
+    if label is None:
+        return (major, minor, patch, 1, 0, 0)
+    return (major, minor, patch, 0, PRERELEASE_ORDER[label], int(match.group(5)))
+
+
 def workspace_version(text):
     value = tomllib.loads(text)["workspace"]["package"]["version"]
-    if not isinstance(value, str) or not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value):
-        raise ValueError("The workspace version must be a canonical X.Y.Z version")
+    parse_version(value)
     return value
 
 
 def version_increased(before_text, after_text):
-    before = tuple(map(int, workspace_version(before_text).split(".")))
-    after = tuple(map(int, workspace_version(after_text).split(".")))
+    before = parse_version(workspace_version(before_text))
+    after = parse_version(workspace_version(after_text))
     if after < before:
         raise ValueError("A version PR must not lower the workspace version")
     return after > before
