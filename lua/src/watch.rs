@@ -161,6 +161,12 @@ pub fn resume(state: *const std::ffi::c_void) {
     all.push(Running { thread: here, state, also: None, since, hooked, coroutine: true });
 }
 
+/// Whether `state` currently has an active timeout hook recorded by the
+/// watcher.
+pub fn is_state_hooked(state: *const std::ffi::c_void) -> bool {
+    is_hooked(&running(), state as usize)
+}
+
 /// The coroutine `state` resumed has given control back, by yielding,
 /// returning or an error.
 pub fn resumed(state: *const std::ffi::c_void) {

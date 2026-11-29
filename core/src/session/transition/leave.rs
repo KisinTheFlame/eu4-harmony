@@ -440,6 +440,10 @@ pub(super) fn save_failed() {
 unsafe extern "C" fn in_game_load(request: usize) -> u32 {
     let Some(m) = crate::native::memory().copied() else { return ORIGINAL.get()(request) };
     crate::base::guarded("in-game load", || {
+        if LOADING_IN_GAME.load(Ordering::Acquire) {
+            log!("leave: refused a re-entrant in-game load while another load is already running");
+            return 1;
+        }
         if super::hooks().is_some_and(|h| (h.in_day)()) {
             log!("leave: refused an in-game load while a daily update is on the stack");
             return 1;

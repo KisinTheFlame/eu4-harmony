@@ -39,7 +39,7 @@ const SAVE_READ: usize = 0x5cf740;
 #[rustfmt::skip]
 const TIMED: [Timed; 10] = [
     Timed { rva: ENGINE_INIT, bytes: "48 89 5c 24 18 55 56 57 48 83 ec 50 48 8b d9", argc: 1, what: "the engine's Init", every_call: false },
-    Timed { rva: GFX, bytes: "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", argc: 2, what: "the gfx stage", every_call: false },
+    Timed { rva: GFX, bytes: "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", argc: 3, what: "the gfx stage", every_call: false },
     Timed { rva: MESHES, bytes: "48 89 5c 24 18 88 54 24 10 55 56 57 48 83 ec 30", argc: 2, what: "meshes and particles", every_call: false },
     Timed { rva: DATABASES, bytes: "40 53 56 57 41 54 41 55 41 56 41 57 b8 f0 f5 00 00", argc: 1, what: "the databases", every_call: false },
     Timed { rva: EVENTS, bytes: "48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54", argc: 2, what: "the events", every_call: false },
