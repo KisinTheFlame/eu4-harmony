@@ -275,13 +275,9 @@ pub fn upload(args: &Args) -> Result<()> {
 }
 
 /// Checks that the packed public item matches this clean tagged release;
-/// returns its change note from `CHANGELOG.md`. Prerelease versions are refused
-/// on the public Workshop channel.
+/// returns its change note from `CHANGELOG.md`.
 fn ready_to_update_public(item: &Path, id: u64) -> Result<String> {
     let version = version();
-    if crate::release::is_prerelease(version) {
-        return Err(format!("prerelease version {version} cannot be uploaded to the public Workshop channel; use --channel beta"));
-    }
     let release = crate::release::check(&repo(), Some(&format!("v{version}")))?;
     let packed_from = fs::read_to_string(packed().join(Channel::Public.stamp_name())).unwrap_or_default();
     validate_packed(item, &packed_from, version, &release.commit, id, Channel::Public)?;
@@ -313,11 +309,8 @@ fn ready_to_update_beta(item: &Path, id: u64, note: Option<&str>, allow_branch: 
     let text = match note.map(str::trim).filter(|s| !s.is_empty()) {
         Some(custom) => custom.to_string(),
         None => {
-            let changelog_note = crate::release::is_prerelease(version)
-                .then(|| fs::read_to_string(repo().join("CHANGELOG.md")).ok())
-                .flatten()
-                .and_then(|text| crate::release::changelog_section(&text, version));
-            if let Some(section) = changelog_note {
+            let unreleased = fs::read_to_string(repo().join("CHANGELOG.md")).ok().and_then(|text| crate::release::changelog_section(&text, "Unreleased"));
+            if let Some(section) = unreleased {
                 section
             } else {
                 let short = &commit[..commit.len().min(8)];
@@ -344,8 +337,41 @@ fn validate_packed(item: &Path, packed_from: &str, version: &str, commit: &str, 
     Ok(())
 }
 
-/// A changelog section as Steam's change note: Markdown lists as BBCode
-/// lists, the rest as it is.
+/// Converts inline Markdown (`**bold**` and `` `code` ``) in a changelog line
+/// into Steam Workshop BBCode (`[b]bold[/b]` and plain `code`).
+fn markdown_inline_to_bbcode(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while !rest.is_empty() {
+        if let Some(after_open) = rest.strip_prefix("**") {
+            if let Some((bold, tail)) = after_open.split_once("**") {
+                if !bold.is_empty() {
+                    out.push_str("[b]");
+                    out.push_str(&markdown_inline_to_bbcode(bold));
+                    out.push_str("[/b]");
+                    rest = tail;
+                    continue;
+                }
+            }
+        }
+        if let Some(after_tick) = rest.strip_prefix('`') {
+            if let Some((code, tail)) = after_tick.split_once('`') {
+                if !code.is_empty() {
+                    out.push_str(code);
+                    rest = tail;
+                    continue;
+                }
+            }
+        }
+        let ch = rest.chars().next().expect("nonempty");
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
+/// A changelog section as Steam's change note: Markdown lists as BBCode lists,
+/// `**bold**` as `[b]...[/b]`, and inline backticks stripped.
 fn change_note(section: &str) -> String {
     let mut out = Vec::new();
     let mut listing = false;
@@ -354,21 +380,21 @@ fn change_note(section: &str) -> String {
         match (item, listing) {
             (Some(item), false) => {
                 out.push("[list]".to_string());
-                out.push(format!("[*]{item}"));
+                out.push(format!("[*]{}", markdown_inline_to_bbcode(item)));
                 listing = true;
             }
-            (Some(item), true) => out.push(format!("[*]{item}")),
+            (Some(item), true) => out.push(format!("[*]{}", markdown_inline_to_bbcode(item))),
             (None, true) if line.starts_with("  ") => {
                 let last = out.last_mut().expect("a list item");
                 last.push(' ');
-                last.push_str(line.trim());
+                last.push_str(&markdown_inline_to_bbcode(line.trim()));
             }
             (None, true) => {
                 out.push("[/list]".to_string());
-                out.push(line.to_string());
+                out.push(markdown_inline_to_bbcode(line));
                 listing = false;
             }
-            (None, false) => out.push(line.to_string()),
+            (None, false) => out.push(markdown_inline_to_bbcode(line)),
         }
     }
     if listing {
@@ -414,9 +440,11 @@ impl Item<'_> {
     }
 }
 
-/// A value as a quoted VDF string holds it.
+/// A value as a quoted SteamCMD VDF string holds it: SteamCMD accepts raw
+/// newlines inside quoted values and renders escaped `\n` literally, so real
+/// newlines are preserved as `\n` while backslashes, quotes and tabs are escaped.
 fn vdf_escape(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t")
+    value.replace("\r\n", "\n").replace('\\', "\\\\").replace('"', "\\\"").replace('\t', "\\t")
 }
 
 /// The `publishedfileid` of a build file.
@@ -522,7 +550,7 @@ mod tests {
         assert_eq!(changelog_section(text, "0.1"), None);
         assert_eq!(changelog_section("## 0.3.0\n\n## 0.2.0\n- x\n", "0.3.0"), None, "an empty section is none");
         assert_eq!(change_note("First release.\n\n- One\n  two.\n- Three"), "First release.\n\n[list]\n[*]One two.\n[*]Three\n[/list]");
-        assert_eq!(change_note("- a\nAfter."), "[list]\n[*]a\n[/list]\nAfter.");
+        assert_eq!(change_note("- **Display** adds `version.dll` sync.\nAfter."), "[list]\n[*][b]Display[/b] adds version.dll sync.\n[/list]\nAfter.");
         let changelog = fs::read_to_string(repo().join("CHANGELOG.md")).unwrap();
         assert!(changelog_section(&changelog, version()).is_some(), "CHANGELOG.md has this version's section");
     }
@@ -543,7 +571,7 @@ mod tests {
              \t\"previewfile\"\t\t\"D:\\\\a \\\"b\\\"\\\\harmony\\\\thumbnail.png\"\n\
              \t\"visibility\"\t\t\"2\"\n\
              \t\"title\"\t\t\"Harmony\"\n\
-             \t\"changenote\"\t\t\"Line one\\n[list]\\n[*]x\\n[/list]\"\n\
+             \t\"changenote\"\t\t\"Line one\n[list]\n[*]x\n[/list]\"\n\
              }\n"
         );
         let update_vdf = Item { private: false, ..item }.vdf();

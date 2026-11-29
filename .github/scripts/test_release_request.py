@@ -9,29 +9,17 @@ def manifest(version):
 
 class ReleaseRequestTests(unittest.TestCase):
     def test_patch_minor_and_major_increases_request_publication(self):
-        for before, after in [
-            ("0.2.0", "0.2.1"),
-            ("0.2.9", "0.3.0"),
-            ("0.9.9", "1.0.0"),
-            ("0.2.9", "0.2.10"),
-            ("0.4.0", "1.0.0-beta.1"),
-            ("1.0.0-alpha.1", "1.0.0-beta.1"),
-            ("1.0.0-beta.1", "1.0.0-beta.2"),
-            ("1.0.0-beta.2", "1.0.0-beta.10"),
-            ("1.0.0-beta.10", "1.0.0-rc.1"),
-            ("1.0.0-rc.1", "1.0.0"),
-        ]:
-            self.assertTrue(version_increased(manifest(before), manifest(after)), f"{before} -> {after}")
+        for before, after in [("0.2.0", "0.2.1"), ("0.2.9", "0.3.0"), ("0.9.9", "1.0.0"), ("0.2.9", "0.2.10")]:
+            self.assertTrue(version_increased(manifest(before), manifest(after)))
 
     def test_ordinary_changes_do_not_request_publication(self):
         self.assertFalse(version_increased(manifest("0.2.0"), manifest("0.2.0") + '\n[profile.player]\ncodegen-units = 1\n'))
-        self.assertFalse(version_increased(manifest("1.0.0-beta.1"), manifest("1.0.0-beta.1")))
+        self.assertFalse(version_increased(manifest("1.0.0-beta.1"), manifest("0.4.0")))
 
     def test_lowering_or_malformed_versions_is_refused(self):
-        for before, after in [("0.2.0", "0.1.9"), ("1.0.0", "1.0.0-beta.1"), ("1.0.0-beta.2", "1.0.0-beta.1"), ("1.0.0-rc.1", "1.0.0-beta.9")]:
-            with self.assertRaisesRegex(ValueError, "must not lower"):
-                version_increased(manifest(before), manifest(after))
-        for version in ["v0.2.0", "0.2", "00.2.0", "1.0.0-beta", "1.0.0-beta.0", "1.0.0-beta.01", "1.0.0-dev.1"]:
+        with self.assertRaisesRegex(ValueError, "must not lower"):
+            version_increased(manifest("0.2.0"), manifest("0.1.9"))
+        for version in ["v0.2.0", "0.2", "00.2.0", "0.2.0-rc.1", "1.0.0-beta.1"]:
             with self.assertRaisesRegex(ValueError, "canonical"):
                 workspace_version(manifest(version))
 

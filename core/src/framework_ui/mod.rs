@@ -320,9 +320,37 @@ fn format_version_badge(version: &str, codename: Option<&str>, channel: eu4_harm
     }
 }
 
-/// The active build's version badge for the corner bar and About page.
+/// The active build's compact version badge for the corner bar (never includes
+/// the build commit hash so the bar stays compact).
 fn active_version_badge(words_with: mods_window::Words) -> String {
     format_version_badge(env!("CARGO_PKG_VERSION"), eu4_harmony_folders::VERSION_CODENAME, crate::base::paths::install_channel(), words_with)
+}
+
+/// Formats the About page version badge, appending the packaged short commit
+/// hash when present so beta testers can report the exact build.
+fn format_about_version_badge(
+    version: &str,
+    codename: Option<&str>,
+    channel: eu4_harmony_folders::InstallChannel,
+    commit: Option<&str>,
+    words_with: mods_window::Words,
+) -> String {
+    let badge = format_version_badge(version, codename, channel, words_with);
+    match commit.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sha) => format!("{badge} ({sha})"),
+        None => badge,
+    }
+}
+
+/// The active build's version badge for the About page.
+fn about_version_badge(words_with: mods_window::Words) -> String {
+    format_about_version_badge(
+        env!("CARGO_PKG_VERSION"),
+        eu4_harmony_folders::VERSION_CODENAME,
+        crate::base::paths::install_channel(),
+        crate::base::paths::build_commit(),
+        words_with,
+    )
 }
 
 /// The unified corner bar at the bottom right of the main menu and in-game
@@ -641,7 +669,7 @@ fn about_page(troubleshooting: &crate::base::troubleshooting::State, words: &dyn
         Widget::PageHeader(words("EU4HARMONY_SETTINGS_PAGE_ABOUT")),
         Widget::AboutHero {
             name: "Harmony".into(),
-            version: active_version_badge(words_with),
+            version: about_version_badge(words_with),
             link_id: OPEN_ISSUES,
             link_label: words_with("EU4HARMONY_ABOUT_ISSUES", &[("ISSUES", ISSUES)]),
         },
@@ -2009,6 +2037,14 @@ mod tests {
         );
         // Unlocalized future codename falls back cleanly to its English name.
         assert_eq!(format_version_badge("2.0.0", Some("Samarkand"), InstallChannel::Public, &in_lang(Language::SimpChinese)), "v2.0.0「Samarkand」");
+        assert_eq!(
+            format_about_version_badge("0.4.0", Some("Constantinople"), InstallChannel::Beta, Some("b1948552"), &in_lang(Language::SimpChinese)),
+            "v0.4.0「君士坦丁堡」 内测版 (b1948552)"
+        );
+        assert_eq!(
+            format_about_version_badge("1.0.0", Some("Constantinople"), InstallChannel::Public, None, &in_lang(Language::English)),
+            "v1.0.0 \"Constantinople\""
+        );
     }
 
     struct FixedMeasure;

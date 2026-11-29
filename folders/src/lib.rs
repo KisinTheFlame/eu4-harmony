@@ -48,6 +48,11 @@ pub const WORKSHOP_ITEM_IDS: [u64; 2] = [BETA_PUBLISHED_FILE_ID, PUBLISHED_FILE_
 /// the root `Cargo.toml` (for example `Some("Constantinople")`).
 pub const VERSION_CODENAME: Option<&str> = include!(concat!(env!("OUT_DIR"), "/version_codename.rs"));
 
+/// Optional 8-character Git commit hash passed only during `cargo xtask release`
+/// via `EU4_HARMONY_BUILD_COMMIT`, so beta and release logs/About pages identify
+/// the exact build without invalidating incremental development builds.
+pub const BUILD_COMMIT: Option<&str> = option_env!("EU4_HARMONY_BUILD_COMMIT");
+
 pub type Result<T> = std::result::Result<T, String>;
 
 /// File names written by the out-of-process Windows crash callback.
