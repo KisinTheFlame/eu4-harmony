@@ -110,12 +110,13 @@ pub fn install(args: &Args) -> Result<()> {
 /// build. Only they are built, so that this command's own program, which
 /// runs, is not built again.
 pub fn build(feature: Option<&str>) -> Result<()> {
-    build_in("release", feature)
+    build_in("release", feature, None)
 }
 
 /// Builds the player's packages in the Cargo profile `profile`, with the
-/// core's `feature` if there is one.
-fn build_in(profile: &str, feature: Option<&str>) -> Result<()> {
+/// core's `feature` if there is one and optional short Git `commit` hash
+/// embedded only for packaged builds.
+fn build_in(profile: &str, feature: Option<&str>, commit: Option<&str>) -> Result<()> {
     let mut build = cargo();
     build.args(["build", "--profile", profile, "--locked"]);
     for package in PLAYER_PACKAGES {
@@ -123,6 +124,9 @@ fn build_in(profile: &str, feature: Option<&str>) -> Result<()> {
     }
     if let Some(feature) = feature {
         build.args(["--features", feature]);
+    }
+    if let Some(commit) = commit.map(str::trim).filter(|s| !s.is_empty()) {
+        build.env("EU4_HARMONY_BUILD_COMMIT", commit);
     }
     run(build, &format!("cargo build --profile {profile}"))
 }
@@ -201,8 +205,10 @@ pub fn release(args: &Args) -> Result<()> {
     let out = args.value("out").map_or_else(|| repo().join("target").join("dist"), PathBuf::from);
     let out = std::path::absolute(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     // A profile of its own, without features: a developer build or CI's
-    // unoptimized release build is never packed.
-    build_in(PACKAGE_PROFILE, None)?;
+    // unoptimized release build is never packed. Embed the short commit hash
+    // so beta and release logs identify the exact source commit.
+    let commit = crate::release::git(&repo(), &["rev-parse", "--short=8", "HEAD"]).ok();
+    build_in(PACKAGE_PROFILE, None, commit.as_deref())?;
     let from = built_package();
     pack_from(&from, &fonts_dir(), &out, env!("CARGO_PKG_VERSION"))?;
     if !args.flag("no-workshop") {

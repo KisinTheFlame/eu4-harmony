@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { GitHub, ensureTag, isPrerelease, publishRelease, readArtifacts, releaseTitle, resolveTag, validateMetadata } from "./release.mjs";
+import { GitHub, ensureTag, publishRelease, readArtifacts, releaseTitle, resolveTag, validateMetadata } from "./release.mjs";
 
 const commit = "a".repeat(40);
 const metadata = {
@@ -297,13 +297,9 @@ test("tag creation failure leaves no draft or public release", async () => {
 test("malformed versions, codenames, source identities, notes and archive paths are refused", () => {
   assert.equal(releaseTitle(metadata), "Harmony 0.2.0");
   assert.equal(releaseTitle({ ...metadata, version: "1.0.0", codename: "Constantinople" }), 'Harmony 1.0.0 "Constantinople"');
-  assert.equal(isPrerelease("1.0.0"), false);
-  assert.equal(isPrerelease("1.0.0-beta.1"), true);
-  assert.equal(isPrerelease("1.0.0-rc.2"), true);
   for (const change of [
-    { version: "0.2.0-rc.0" },
-    { version: "0.2.0-beta" },
-    { version: "0.2.0-dev.1" },
+    { version: "0.2.0-rc.1" },
+    { version: "1.0.0-beta.1" },
     { version: "00.2.0" },
     { codename: "" },
     { codename: "   " },
@@ -323,29 +319,6 @@ test("release codename is included in the published GitHub Release title and tag
   assert.equal(result.release.name, 'Harmony 0.2.0 "Constantinople"');
   const tagPost = api.calls.find((call) => call.method === "POST" && call.route === "/git/tags");
   assert.equal(tagPost.body.message, 'Release Harmony 0.2.0 "Constantinople"');
-});
-
-test("prerelease versions publish as GitHub prereleases without displacing latest", async () => {
-  const betaMeta = {
-    version: "1.0.0-beta.1",
-    codename: "Constantinople",
-    tag: "v1.0.0-beta.1",
-    commit,
-    notes: "- Public beta preview.",
-    framework_asset: "eu4-harmony-1.0.0-beta.1-windows-x64.zip",
-    cli_asset: "eu4-harmony-cli-1.0.0-beta.1-windows-x64.zip",
-  };
-  const betaArtifacts = [betaMeta.framework_asset, betaMeta.cli_asset].map((name) => ({ name, data: Buffer.from("PK\x03\x04archive") }));
-  const api = new FakeGitHub();
-  api.tagObject = undefined;
-  const result = await publishRelease({ api, metadata: betaMeta, artifacts: betaArtifacts, createTag: true });
-  assert.equal(result.release.draft, false);
-  assert.equal(result.release.prerelease, true);
-  assert.equal(result.release.name, 'Harmony 1.0.0-beta.1 "Constantinople"');
-  assert.equal(publicationCalls(api)[0].body.make_latest, "false");
-  assert.equal(publicationCalls(api)[0].body.prerelease, true);
-  const tagPost = api.calls.find((call) => call.method === "POST" && call.route === "/git/tags");
-  assert.equal(tagPost.body.tag, "v1.0.0-beta.1");
 });
 
 test("only the two declared ZIP archives are loaded and manual dispatch cannot publish", async () => {

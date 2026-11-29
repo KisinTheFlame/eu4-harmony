@@ -91,12 +91,22 @@ pub fn install_channel() -> eu4_harmony_folders::InstallChannel {
     *CHANNEL.get_or_init(|| channel)
 }
 
-/// English version string with optional city codename, for logs and reports
-/// (for example `1.0.0 "Constantinople"` or `0.4.0`).
+/// Short Git commit hash embedded only during `cargo xtask release`, or `None`
+/// for ordinary local builds.
+pub fn build_commit() -> Option<&'static str> {
+    eu4_harmony_folders::BUILD_COMMIT.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// English version string with optional city codename and packaged build commit,
+/// for logs and reports (for example `1.0.0 "Constantinople" (b1948552)` or `0.4.0`).
 pub fn version_identity() -> String {
-    match eu4_harmony_folders::VERSION_CODENAME {
+    let base = match eu4_harmony_folders::VERSION_CODENAME {
         Some(codename) => format!("{} \"{codename}\"", env!("CARGO_PKG_VERSION")),
         None => env!("CARGO_PKG_VERSION").to_string(),
+    };
+    match build_commit() {
+        Some(commit) => format!("{base} ({commit})"),
+        None => base,
     }
 }
 
