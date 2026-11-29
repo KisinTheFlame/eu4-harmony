@@ -66,12 +66,6 @@ impl MainSide {
         self.holds
     }
 
-    /// Whether the lock was carried from the immediately preceding outermost
-    /// application frame.
-    pub(super) fn is_carried(&self) -> bool {
-        self.carried
-    }
-
     /// Whether a frame that runs no day may wait for the drawing thread to
     /// draw the last one: not while the main thread holds the lock (a frame
     /// inside another), is in a day, or is in an unlocked scope.
@@ -105,7 +99,6 @@ impl MainSide {
 
     /// An application frame has returned: the lock goes if that frame took
     /// it, with a crossing's.
-    #[cfg(test)]
     pub(super) fn frame_ends(&mut self, lock: &impl Lock) {
         self.frame_ends_or_carry(lock, false);
     }

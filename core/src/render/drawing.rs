@@ -203,15 +203,9 @@ impl DeviceHealth {
         self.is_lost_for_main_with(in_frame, present_ok)
     }
 
+    #[cfg(test)]
     fn can_carry_with(&self, in_frame: bool, present_ok: Option<bool>) -> bool {
         !in_frame && !self.needs_main_reset() && present_ok == Some(true)
-    }
-
-    /// Whether the last `Present` succeeded and no main-thread reset is
-    /// pending, so the presentation lock may carry across frames.
-    fn can_carry(&self, m: &Memory, in_frame: bool) -> bool {
-        let present_ok = (!in_frame && !self.needs_main_reset()).then(|| Self::present_status(m)).flatten();
-        self.can_carry_with(in_frame, present_ok)
     }
 }
 
@@ -800,10 +794,6 @@ impl FrameCoordinator {
         self.day_ran.store(true, Ordering::Release);
     }
 
-    fn day_ran(&self) -> bool {
-        self.day_ran.load(Ordering::Acquire)
-    }
-
     fn take_day_ran(&self) -> bool {
         self.day_ran.swap(false, Ordering::AcqRel)
     }
@@ -1218,13 +1208,8 @@ fn app_frame_before(_: &mut Call) {
     if !on_main() {
         return;
     }
-    let (may_pace, carried) = main_side(|s| (s.may_pace(), s.is_carried()));
-    if may_pace {
-        if !FRAMES.take_day_ran() {
-            pace();
-        }
-    } else if carried {
-        let _ = FRAMES.take_day_ran();
+    if main_side(|s| s.may_pace()) && !FRAMES.take_day_ran() {
+        pace();
     }
     main_side(|s| s.frame_begins(&MainLock));
     // Step 1 of an application frame can mutate or destroy GUI nodes while
@@ -1241,10 +1226,11 @@ fn app_frame_after(call: &mut Call) {
     let m = call.memory();
     let app = call.arg(0);
     let quits = [APP_QUITS, APP_PUMP_QUITS].iter().any(|&at| m.u8(app + at).is_ok_and(|b| b != 0));
-    let minimized = m.u8(app + APP_MINIMIZED).is_ok_and(|b| b != 0);
-    let in_frame = IN_FRAME.load(Ordering::Acquire);
-    let carry = !quits && !minimized && DEVICE.can_carry(&m, in_frame) && drawing_on() && FRAMES.is_active() && FRAMES.day_ran();
-    main_side(|s| s.frame_ends_or_carry(&MainLock, carry));
+    // Always release the presentation lock at the frame boundary: command
+    // execution and save writes run under the lock, so carrying it across the
+    // loop boundary would weld consecutive frames into one long lock hold and
+    // starve the drawing thread.
+    main_side(|s| s.frame_ends(&MainLock));
     if quits {
         stop();
     }

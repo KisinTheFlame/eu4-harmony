@@ -393,7 +393,7 @@ unsafe extern "C" fn map_text(idler: usize, province: u32, kind: usize, text: us
 #[called_by_game]
 unsafe extern "C" fn daily_refresh(interface: usize) -> usize {
     if deferring() {
-        defer(Deferred::DailyRefresh { interface });
+        DEFERRED.push_if_absent(Deferred::DailyRefresh { interface }, |d| matches!(d, Deferred::DailyRefresh { interface: i } if *i == interface));
         return 0;
     }
     unsafe { ORIGINAL_DAILY_REFRESH.get()(interface) }
@@ -402,7 +402,7 @@ unsafe extern "C" fn daily_refresh(interface: usize) -> usize {
 #[called_by_game]
 unsafe extern "C" fn monthly_refresh(interface: usize) -> usize {
     if deferring() {
-        defer(Deferred::MonthlyRefresh { interface });
+        DEFERRED.push_if_absent(Deferred::MonthlyRefresh { interface }, |d| matches!(d, Deferred::MonthlyRefresh { interface: i } if *i == interface));
         return 1;
     }
     unsafe { ORIGINAL_MONTHLY_REFRESH.get()(interface) }
@@ -414,7 +414,7 @@ extern "C" fn owner_told(map: usize, province: i32) -> bool {
     if !deferring() {
         return false;
     }
-    defer(Deferred::OwnerTold { map, province });
+    DEFERRED.push_if_absent(Deferred::OwnerTold { map, province }, |d| matches!(d, Deferred::OwnerTold { map: m, province: p } if *m == map && *p == province));
     true
 }
 
