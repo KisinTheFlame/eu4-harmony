@@ -81,8 +81,8 @@ Unsubscribe from Harmony and delete `version.dll` from the game folder (restore 
   Multiplayer support is on the way. Currently Harmony is single-player only and disables the main-menu Multiplayer button. To play multiplayer, unsubscribe from Harmony or temporarily move `version.dll` out of the game folder.
 - **Are my saves compatible if I remove Harmony later?**
   Harmony itself does not break save files, except that custom names you type with Harmony are stored in UTF-8 and display as garbled text without it. If you use a Harmony mod that saves its own extension data into saves, those saves are not guaranteed to load without Harmony.
-- **Why does the game sound quieter, or why did non-Ironman achievements not work on an existing save?**
-  Harmony uses a smooth quadratic volume curve so slider steps feel even; values below 100 sound quieter until you adjust them once. Non-Ironman achievements must be enabled before starting a new campaign — existing saves without a tracked achievement list cannot retroactively reconstruct starting conditions ([details](docs/game/countries/achievements.md#each-achievements-script-conditions)).
+- **Why did non-Ironman achievements not work on an existing save?**
+  Non-Ironman achievements must be enabled before starting a new campaign — existing saves without a tracked achievement list cannot retroactively reconstruct starting conditions ([details](docs/game/countries/achievements.md#each-achievements-script-conditions)).
 
 ### Troubleshooting
 

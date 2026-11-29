@@ -81,8 +81,8 @@ Steam 会自动保持 Harmony 最新。当更新包含新版 `version.dll` 时�
   Harmony 的多人游戏支持正在路上。目前仅支持单人游戏，且主菜单的多人游戏入口会自动禁用。如需联机，请取消订阅 Harmony 或暂时把游戏目录中的 `version.dll` 移走。
 - **以后卸载 Harmony，存档还能用吗？**
   仅使用 Harmony 本体不会破坏存档结构，但在游戏中手动输入的中日韩自定义名称按 UTF-8 保存，卸载后这些自定义名称会显示为乱码。若使用了向存档写入自有数据的 Harmony Mod，则不保证无 Harmony 时仍可读取。
-- **为什么游戏音量变轻了？为什么开了非铁人成就后旧档没生效？**
-  Harmony 将音量滑块改为更符合人耳听觉的平方曲线，原本低于 100 的刻度听起来会偏轻，调高一次即可。非铁人成就需要在开新局前启用，旧档缺少开局追踪列表，无法事后补建开局条件（[原因说明](docs/game/countries/achievements.md#each-achievements-script-conditions)）。
+- **为什么开了非铁人成就后旧档没生效？**
+  非铁人成就需要在开新局前启用，旧档缺少开局追踪列表，无法事后补建开局条件（[原因说明](docs/game/countries/achievements.md#each-achievements-script-conditions)）。
 
 ### 故障排查
 
