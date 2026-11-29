@@ -1573,9 +1573,69 @@ fn maybe_log_pace(base: usize, gaps: &mut Gaps, last_drawn: &mut u64, logged: &m
     *logged = Instant::now();
 }
 
+/// Detects whether a VSync-enabled Direct3D swap chain is actually pacing
+/// `Present` at the display refresh rate, so `FrameRateLimit::Display` can
+/// skip software `wait_until` sleeps (which otherwise beat against VSync and
+/// cause missed refresh slots) while falling back to software pacing if a
+/// driver override or occluded window lets `Present` return immediately.
+struct VsyncPacingGuard {
+    /// Ring buffer of the last 4 drawn-frame completion timestamps.
+    stamps: [Option<Instant>; 4],
+    cursor: usize,
+    /// True once 4 consecutive frames completed faster than 3.5 display
+    /// intervals, meaning `Present` is not pacing at the display rate.
+    software_fallback: bool,
+}
+
+impl VsyncPacingGuard {
+    const fn new() -> Self {
+        Self { stamps: [None; 4], cursor: 0, software_fallback: false }
+    }
+
+    fn reset(&mut self) {
+        self.stamps = [None; 4];
+        self.cursor = 0;
+        self.software_fallback = false;
+    }
+
+    fn should_software_pace(&self, chosen: u32, vsync_on: bool) -> bool {
+        if chosen == UNLIMITED {
+            return false;
+        }
+        if chosen == 0 && vsync_on && !self.software_fallback {
+            return false;
+        }
+        true
+    }
+
+    fn record_frame(&mut self, now: Instant, interval: Duration, present: Duration) {
+        let oldest = self.stamps[self.cursor];
+        self.stamps[self.cursor] = Some(now);
+        self.cursor = (self.cursor + 1) % self.stamps.len();
+        if let Some(oldest) = oldest {
+            let span = now.saturating_duration_since(oldest);
+            // 4 intervals between 5 timestamps (oldest..now is 4 frames).
+            // Compare against 3.5 * interval to allow minor DWM jitter without
+            // letting an unpaced Present run away above the display rate.
+            let threshold = interval.mul_f64(3.5);
+            if span < threshold {
+                self.software_fallback = true;
+            } else if self.software_fallback && present >= interval / 2 {
+                self.software_fallback = false;
+            }
+        }
+    }
+}
+
 /// The drawing thread.
 fn run() {
     crate::base::set_drawing_thread(crate::base::thread_id());
+    // Run one priority notch above normal so the drawing thread is not
+    // preempted by the 16-worker parallel AI burst or background save writers.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    }
     let m = crate::native::hooked_memory();
     crossings::seed_persistent_locks(&m);
     let mut display_rate = display_refresh_rate();
@@ -1588,11 +1648,13 @@ fn run() {
     let mut last_drawn = 0u64;
     let mut last_frame = Instant::now();
     let mut gaps = Gaps::default();
+    let mut vsync_guard = VsyncPacingGuard::new();
     loop {
         if !drawing_on() {
             CAMERA_MOVED_THERE.store(0, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(20));
             next = Instant::now();
+            vsync_guard.reset();
             continue;
         }
         if !FRAMES.is_active() || DEVICE.needs_main_reset() {
@@ -1606,6 +1668,7 @@ fn run() {
             display_checked = Instant::now();
             next = Instant::now();
             last_frame = next;
+            vsync_guard.reset();
             continue;
         }
         let chosen = PACING.chosen_limit();
@@ -1619,8 +1682,10 @@ fn run() {
             current_perf_rate = perf_rate;
             PACING.set_target_rate(perf_rate);
             next = Instant::now();
+            vsync_guard.reset();
         }
-        if chosen != UNLIMITED {
+        let software_paced = vsync_guard.should_software_pace(chosen, super::d3d9::vsync_enabled());
+        if software_paced {
             wait_until(next);
             next += interval;
             let now = Instant::now();
@@ -1679,11 +1744,16 @@ fn run() {
             IN_FRAME.store(false, Ordering::Release);
             STATS.record_drawn();
             FRAMES.note_drawn(seq);
-            gaps.drawn(Instant::now(), interval, drawing, present);
+            let done_at = Instant::now();
+            vsync_guard.record_frame(done_at, interval, present);
+            if !software_paced {
+                next = done_at + interval;
+            }
+            gaps.drawn(done_at, interval, drawing, present);
             drew = true;
         }
         drawing_side(|d| d.turn_ends(&DrawingLock));
-        if chosen == UNLIMITED && !drew {
+        if !software_paced && !drew {
             wait_until(Instant::now() + interval);
         }
         maybe_log_pace(m.at(0usize), &mut gaps, &mut last_drawn, &mut logged);
@@ -2069,5 +2139,39 @@ mod tests {
         reuse.begin_frame(2, 2, false);
         assert!(!reuse.can_reuse(0x2000, true));
         reuse.end_frame();
+    }
+
+    #[test]
+    fn vsync_pacing_guard_skips_software_wait_when_vsync_paces_and_falls_back_on_runaway() {
+        let mut guard = VsyncPacingGuard::new();
+        let interval = Duration::from_secs_f64(1.0 / 144.0);
+        let t0 = Instant::now();
+
+        // Explicit rate or VSync-off always software-paces; Unlimited never does.
+        assert!(!guard.should_software_pace(UNLIMITED, false));
+        assert!(!guard.should_software_pace(UNLIMITED, true));
+        assert!(guard.should_software_pace(0, false));
+        assert!(guard.should_software_pace(60, true));
+        assert!(!guard.should_software_pace(0, true));
+
+        // Normal VSync-paced frames (~1 interval apart) keep software pacing off.
+        for i in 0..8u32 {
+            guard.record_frame(t0 + interval * i, interval, Duration::from_millis(5));
+            assert!(!guard.should_software_pace(0, true));
+        }
+
+        // Unpaced runaway frames (e.g. driver override disabling VSync) engage fallback.
+        let runaway_start = t0 + interval * 8;
+        for i in 1..=5u32 {
+            guard.record_frame(runaway_start + Duration::from_millis(i as u64), interval, Duration::from_micros(200));
+        }
+        assert!(guard.should_software_pace(0, true));
+
+        // Once frames span >= 3.5 intervals again with a blocking Present, hand pacing back to VSync.
+        let recovered_start = runaway_start + Duration::from_millis(10);
+        for i in 1..=5u32 {
+            guard.record_frame(recovered_start + interval * i, interval, Duration::from_millis(5));
+        }
+        assert!(!guard.should_software_pace(0, true));
     }
 }
