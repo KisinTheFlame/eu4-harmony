@@ -351,7 +351,7 @@ pub(super) fn logged() -> u64 {
 /// return, world reset, device reset), calls must run immediately instead of
 /// queuing stale pointers across sessions.
 fn defer_active() -> bool {
-    drawing_on() && super::FRAMES.prepared_idler() != 0
+    drawing_on() && super::FRAMES.is_active()
 }
 
 /// Whether a call of the main thread's waits for the next frame's preparation.
@@ -588,8 +588,7 @@ static SLOT_MISMATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn defer_texture_upload_inner(slot_ptr: usize, renderer: usize, pixels: usize, width: u32, height: u32, texture: usize) -> bool {
     if !on_main()
-        || !drawing_on()
-        || super::FRAMES.prepared_idler() == 0
+        || !defer_active()
         || slot_ptr == 0
         || renderer == 0
         || pixels == 0
