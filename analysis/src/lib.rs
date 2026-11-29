@@ -470,12 +470,23 @@ pub fn functions(image: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> +
     entries(image).map(|(start, end, _)| start..end)
 }
 
-fn arg_index(register: Register) -> Option<u32> {
+#[derive(Clone, Copy)]
+enum ArgReg {
+    Gpr(usize),
+    Xmm(usize),
+}
+
+fn arg_reg(register: Register) -> Option<ArgReg> {
     match register.full_register() {
-        Register::RCX | Register::XMM0 => Some(1),
-        Register::RDX | Register::XMM1 => Some(2),
-        Register::R8 | Register::XMM2 => Some(3),
-        Register::R9 | Register::XMM3 => Some(4),
+        Register::RCX => Some(ArgReg::Gpr(1)),
+        Register::RDX => Some(ArgReg::Gpr(2)),
+        Register::R8 => Some(ArgReg::Gpr(3)),
+        Register::R9 => Some(ArgReg::Gpr(4)),
+        // `iced_x86` widens `XMM0..XMM3` to `ZMM0..ZMM3` in `full_register()`.
+        Register::ZMM0 => Some(ArgReg::Xmm(1)),
+        Register::ZMM1 => Some(ArgReg::Xmm(2)),
+        Register::ZMM2 => Some(ArgReg::Xmm(3)),
+        Register::ZMM3 => Some(ArgReg::Xmm(4)),
         _ => None,
     }
 }
@@ -490,7 +501,8 @@ pub fn arguments(code: &[u8], rva: usize) -> u32 {
     let mut frame: Option<(Register, i64)> = None;
     let mut in_prologue = true;
     let mut probe_size: Option<i64> = None;
-    let mut written = [false; 5];
+    let mut written_gpr = [false; 5];
+    let mut written_xmm = [false; 5];
     let mut before_first_call = true;
     let mut instruction = Instruction::default();
     while decoder.can_decode() {
@@ -498,17 +510,24 @@ pub fn arguments(code: &[u8], rva: usize) -> u32 {
         let used = info.info(&instruction);
         if before_first_call {
             for r in used.used_registers() {
-                if let Some(i) = arg_index(r.register()) {
+                if let Some(reg) = arg_reg(r.register()) {
                     let reads = matches!(r.access(), OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite);
-                    if reads && !written[i as usize] {
-                        needed = needed.max(i);
+                    let (i, written) = match reg {
+                        ArgReg::Gpr(i) => (i, written_gpr[i]),
+                        ArgReg::Xmm(i) => (i, written_xmm[i]),
+                    };
+                    if reads && !written {
+                        needed = needed.max(i as u32);
                     }
                 }
             }
             for r in used.used_registers() {
-                if let Some(i) = arg_index(r.register()) {
+                if let Some(reg) = arg_reg(r.register()) {
                     if matches!(r.access(), OpAccess::Write | OpAccess::ReadWrite) {
-                        written[i as usize] = true;
+                        match reg {
+                            ArgReg::Gpr(i) => written_gpr[i] = true,
+                            ArgReg::Xmm(i) => written_xmm[i] = true,
+                        }
                     }
                 }
             }
@@ -770,5 +789,20 @@ mod tests {
         // A call that is not the probe still ends what the arguments can be:
         // call; mov r13, rcx; ret
         assert_eq!(arguments(&[0xe8, 0, 0, 0, 0, 0x4c, 0x8b, 0xe9, 0xc3], 0x1000), 0);
+    }
+
+    #[test]
+    fn counts_xmm_arguments_independently_of_gpr_writes() {
+        // movaps xmm6, xmm1; ret -> reads 2nd arg (xmm1).
+        assert_eq!(arguments(&[0x0f, 0x28, 0xf1, 0xc3], 0x1000), 2);
+        // lea rdx, [rsp+8]; movaps xmm6, xmm1; ret -> writing rdx must not mask xmm1.
+        assert_eq!(arguments(&[0x48, 0x8d, 0x54, 0x24, 0x08, 0x0f, 0x28, 0xf1, 0xc3], 0x1000), 2);
+        // xorps xmm2, xmm2; mov rax, r8; ret -> zeroing xmm2 must not mask r8 (3rd arg)
+        // and must not itself count as reading xmm2.
+        assert_eq!(arguments(&[0x0f, 0x57, 0xd2, 0x49, 0x8b, 0xc0, 0xc3], 0x1000), 3);
+        // xorps xmm2, xmm2; ret -> pure zeroing idiom reads 0 arguments.
+        assert_eq!(arguments(&[0x0f, 0x57, 0xd2, 0xc3], 0x1000), 0);
+        // movss xmm0, xmm3; ret -> reads 4th arg (xmm3).
+        assert_eq!(arguments(&[0xf3, 0x0f, 0x10, 0xc3, 0xc3], 0x1000), 4);
     }
 }
