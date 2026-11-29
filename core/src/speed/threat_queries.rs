@@ -146,9 +146,12 @@ const UNIT_LEADER: usize = 0xd8;
 const UNIT_PATH_COUNT: usize = PATH + LIST_COUNT;
 const LEADER_FIRE_PIPS: usize = 0x4c;
 const LEADER_SHOCK_PIPS: usize = 0x50;
+const AI_STAGE_LIST_DATA: usize = 0x08;
+const AI_STAGE_LIST_COUNT: usize = 0x14;
 const AI_COUNTRY_TAG: usize = 0x20;
 const AI_EMA_TIME: usize = 0x88;
 const TERRAIN_INLAND_SEA: usize = 0x109;
+const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
 
 const COUNTRY_TAG_INDEX: usize = COUNTRY_TAG + 4;
 const COUNTRY_RELATION_FRIENDLY: usize = 0x1c;
@@ -934,8 +937,15 @@ unsafe fn build_snapshot(m: &crate::native::memory::Memory) -> Option<Box<Threat
     }
 
     let world = unsafe { *(m.at(WORLD) as *const usize) };
-    let provinces_base = if world != 0 { unsafe { *((world + WORLD_PROVINCES) as *const usize) } } else { 0 };
-    let province_count = if provinces_base != 0 { snap.land_offsets.len().saturating_sub(1) } else { 0 };
+    let (provinces_base, world_province_count) = if world != 0 {
+        let base = unsafe { *((world + WORLD_PROVINCES) as *const usize) };
+        let end = unsafe { *((world + WORLD_PROVINCES_END) as *const usize) };
+        let count = if base != 0 { end.saturating_sub(base) / PROVINCE_SIZE } else { 0 };
+        (base, count)
+    } else {
+        (0, 0)
+    };
+    let province_count = if provinces_base != 0 { snap.land_offsets.len().saturating_sub(1).min(world_province_count) } else { 0 };
 
     if snap.fort_zoc.len() == province_count {
         for slot in &snap.fort_zoc {
@@ -993,8 +1003,8 @@ unsafe fn prioritize_search_day_tasks(m: &crate::native::memory::Memory, list_ob
     if list_obj == 0 || countries == 0 || country_count == 0 {
         return;
     }
-    let count = unsafe { *((list_obj + 0x14) as *const i32) };
-    let data = unsafe { *((list_obj + 8) as *const *mut usize) };
+    let count = unsafe { *((list_obj + AI_STAGE_LIST_COUNT) as *const i32) };
+    let data = unsafe { *((list_obj + AI_STAGE_LIST_DATA) as *const *mut usize) };
     if count <= 1 || data.is_null() {
         return;
     }
@@ -1083,14 +1093,18 @@ impl Drop for SnapshotGuard {
 
 #[called_by_game]
 unsafe extern "C" fn ai_stage_hook(a0: usize, a1: usize) {
-    let has_tasks = a0 != 0 && unsafe { *((a0 + 0x14) as *const i32) } > 0;
+    let has_tasks = a0 != 0 && unsafe { *((a0 + AI_STAGE_LIST_COUNT) as *const i32) } > 0;
     let _guard = if has_tasks && SNAPSHOT_PTR.load(Ordering::Acquire) == 0 {
         let m = crate::native::hooked_memory();
         if let Some(snap) = unsafe { build_snapshot(&m) } {
             unsafe { prioritize_search_day_tasks(&m, a0, snap.countries, snap.country_count) };
             let raw = Box::into_raw(snap) as usize;
-            SNAPSHOT_PTR.store(raw, Ordering::Release);
-            SnapshotGuard { raw }
+            if SNAPSHOT_PTR.compare_exchange(0, raw, Ordering::Release, Ordering::Relaxed).is_ok() {
+                SnapshotGuard { raw }
+            } else {
+                drop(unsafe { Box::from_raw(raw as *mut ThreatSnapshot) });
+                SnapshotGuard { raw: 0 }
+            }
         } else {
             SnapshotGuard { raw: 0 }
         }
@@ -1773,6 +1787,14 @@ fn points() -> Vec<Point> {
             &ORIGINAL_PROV_UNITS_SCAN,
         ),
         Point::keep(0x75b543, "48 8d 0d b6 04 cd 01 e8 91 9b a3 ff", "AI phase updates global threat map").uses(&[THREAT_MAP]),
+        Point::keep(0x77d8c4, "83 79 14 00 0f 84 6a 02 00 00", "AI stage task list count").uses(&[AI_STAGE_LIST_COUNT]),
+        Point::keep(0x78616f, "48 8b 40 08 48 8b 3c c8", "AI stage task list data").uses(&[AI_STAGE_LIST_DATA]),
+        Point::keep(0x1950e6, "80 79 74 00 48 8b e9 0f 84 fc 02 00 00", "threat map initialized flag").uses(&[THREAT_MAP_INITIALIZED]),
+        Point::keep(0x1952ab, "4c 8d 75 18 44 0f b7 c6 49 8b d6 e8 45 01 00 00", "threat map naval buckets offset").uses(&[THREAT_MAP_NAVAL]),
+        Point::keep(0x195325, "48 8b 7d 38 48 8b 1f 48 3b df 0f 84", "threat map stamps head offset").uses(&[THREAT_MAP_STAMPS + 8]),
+        Point::keep(0x177f07, "ff 90 88 00 00 00 33 ff 84 c0", "unit is-fleet vtable slot").uses(&[UNIT_IS_FLEET_SLOT]),
+        Point::keep(0x177f32, "40 38 b8 09 01 00 00 74 04", "terrain inland sea flag").uses(&[TERRAIN_INLAND_SEA]),
+        Point::keep(0x199d79, "66 42 83 7c c0 1c 00 75 51", "country relation friendly count").uses(&[COUNTRY_RELATION_FRIENDLY]),
         Point::keep(0x177ff1, "48 8b 88 d8 00 00 00 8b 79 50 03 79 4c", "fleet strength leader fire and shock pips").uses(&[
             UNIT_LEADER,
             LEADER_FIRE_PIPS,

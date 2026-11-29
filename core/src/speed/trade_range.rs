@@ -112,6 +112,7 @@ const MAP_WIDTH: usize = 0x28;
 const MAP_HEIGHT: usize = 0x2c;
 const MAP_SPHERICAL: usize = 0x31;
 const MAP_PROVINCE_DATA: usize = 0x6c0;
+const MAP_PROVINCE_DATA_END: usize = MAP_PROVINCE_DATA + 8;
 const MAP_PROVINCE_STRIDE: usize = 0x230;
 const MAP_PROVINCE_POS: usize = 0x7c;
 
@@ -192,7 +193,7 @@ unsafe fn relation_lends_range(country: usize, rel_idx: usize) -> bool {
     let rel_begin = unsafe { *((country + COUNTRY_RELATIONS) as *const usize) };
     let rel_end = unsafe { *((country + COUNTRY_RELATIONS_END) as *const usize) };
     let rel_count = rel_end.saturating_sub(rel_begin) / COUNTRY_RELATION_STRIDE;
-    if rel_idx >= rel_count {
+    if rel_begin == 0 || rel_idx >= rel_count {
         return false;
     }
     let rel = rel_begin + rel_idx * COUNTRY_RELATION_STRIDE;
@@ -276,13 +277,15 @@ unsafe fn province_trade_distance(m: &crate::native::memory::Memory, owner_count
         }
         let spherical = unsafe { *((map + MAP_SPHERICAL) as *const u8) };
         let prov_data = unsafe { *((map + MAP_PROVINCE_DATA) as *const usize) };
-        if prov_data == 0 {
+        let prov_data_end = unsafe { *((map + MAP_PROVINCE_DATA_END) as *const usize) };
+        let map_prov_count = prov_data_end.saturating_sub(prov_data) / MAP_PROVINCE_STRIDE;
+        if prov_data == 0 || from_id < 0 || target_id < 0 || (from_id as usize) >= map_prov_count || (target_id as usize) >= map_prov_count {
             return None;
         }
         let width = unsafe { *((map + MAP_WIDTH) as *const u32) };
         let height = unsafe { *((map + MAP_HEIGHT) as *const u32) };
-        let target_pos = unsafe { *((prov_data + (target_id as i16 as i32 as u32 as usize) * MAP_PROVINCE_STRIDE + MAP_PROVINCE_POS) as *const u32) };
-        let from_pos = unsafe { *((prov_data + (from_id as i16 as i32 as u32 as usize) * MAP_PROVINCE_STRIDE + MAP_PROVINCE_POS) as *const u32) };
+        let target_pos = unsafe { *((prov_data + (target_id as usize) * MAP_PROVINCE_STRIDE + MAP_PROVINCE_POS) as *const u32) };
+        let from_pos = unsafe { *((prov_data + (from_id as usize) * MAP_PROVINCE_STRIDE + MAP_PROVINCE_POS) as *const u32) };
         type StraightDistFn = unsafe extern "C" fn(*const u32, *const u32, u32, u32, u8) -> i32;
         let straight_fn: StraightDistFn = unsafe { std::mem::transmute(m.at(MAP_STRAIGHT_DIST.rva())) };
         let raw = unsafe { straight_fn(&target_pos, &from_pos, width, height, spherical) };
@@ -422,7 +425,7 @@ unsafe fn find_witness(m: &crate::native::memory::Memory, q: &TradeQuery) -> Wal
     let rel_begin = unsafe { *((q.country + COUNTRY_RELATIONS) as *const usize) };
     let rel_end = unsafe { *((q.country + COUNTRY_RELATIONS_END) as *const usize) };
     let rel_count = rel_end.saturating_sub(rel_begin) / COUNTRY_RELATION_STRIDE;
-    if rel_count > 0 {
+    if rel_begin != 0 && rel_count > 0 {
         let Some((country_arr, country_count)) = (unsafe { world_countries_bounds(q.world) }) else {
             return WalkOutcome::Fallback;
         };
@@ -595,6 +598,8 @@ fn points() -> Vec<Point> {
         Point::keep(0x3527bc, "e8 5f fd f7 ff 44 8b 4b 20 41 8b 45 20 44 3b c8", "trade distance own-province call").uses(&[PROVINCE_ID]),
         Point::keep(0x3527d5, "4c 8b 05 fc d6 fe 01 41 0f b6 58 31 49 8b 90 c0 06 00 00 0f bf c8 48 69 c1 30 02 00 00", "trade distance map province data")
             .uses(&[MAP, MAP_SPHERICAL, MAP_PROVINCE_DATA, MAP_PROVINCE_STRIDE]),
+        Point::keep(0x87d29d, "48 8b b7 c8 06 00 00 48 8b 9f c0 06 00 00", "map static province data vector bounds")
+            .uses(&[MAP_PROVINCE_DATA_END, MAP_PROVINCE_DATA]),
         Point::keep(0x3527f2, "8b 44 10 7c", "trade distance map province position").uses(&[MAP_PROVINCE_POS]),
         Point::keep(0x352817, "45 8b 48 2c 45 8b 40 28", "trade distance map dimensions").uses(&[MAP_HEIGHT, MAP_WIDTH]),
         Point::keep(0x352899, "8b 3d 1d b8 fe 01 81 c7 e8 03 00 00", "trading city trade range boost define").uses(&[TRADING_CITY_RANGE_BOOST]),
@@ -604,6 +609,8 @@ fn points() -> Vec<Point> {
             "subject trade range lending flag and world country array",
         )
         .uses(&[SUBJECT_TYPE_OBJ, SUBJECT_TYPE_LENDS_TRADE_RANGE, WORLD_COUNTRY_ARRAY]),
+        Point::keep(0x3529c2, "4c 8b 83 98 04 00 00 48 8b 8b 90 04 00 00", "trade distance province core vector bounds")
+            .uses(&[PROVINCE_CORES_END, PROVINCE_CORES_BEGIN]),
         Point::keep(0x352a17, "e8 04 fb f7 ff 44 8b 4b 20 41 8b 45 20 44 3b c8", "trade distance subject-province call").uses(&[PROVINCE_ID]),
         Point::keep(
             0x352afa,

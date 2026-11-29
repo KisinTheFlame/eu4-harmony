@@ -1735,6 +1735,14 @@ pub fn points() -> Vec<Point> {
         Point::keep(ARMY_STRENGTH, "44 88 4c 24 20 4c 89 44 24 18 48 89 4c 24 08 55", "army strength evaluation"),
         Point::keep(MAP_DISTANCE_SQ, "40 53 48 81 ec 80 00 00 00 41 8b d8 4c 8b da 44", "squared map distance between two points"),
         Point::keep(IS_SEPARATED, "48 83 ec 28 48 8b 82 60 05 00 00 48 39 81 60 05 00 00", "province capital separation predicate"),
+        Point::keep(
+            0xd1a671usize,
+            "48 8b 05 00 58 62 01 4c 8b a0 b0 1c 00 00 4c 8b b0 a8 1c 00 00 49 81 c6 10 2e 00 00",
+            "world province vector bounds",
+        )
+        .uses(&[WORLD, world::PROVINCES + 8, world::PROVINCES, province::SIZE]),
+        Point::keep(0x3528e4usize, "49 8b 8a 10 15 00 00 49 8b 82 18 15 00 00", "country relations vector bounds")
+            .uses(&[country::RELATIONS, country::RELATIONS + 8]),
         Point::keep(0x1067e9usize, "4c 8b 05 e0 1a 25 02", "zero strength constant").uses(&[ZERO_STRENGTH_CONST]),
     ]
 }
