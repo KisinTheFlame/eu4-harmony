@@ -61,6 +61,7 @@ const REQUIRED_CHECKED: &[&str] = &[
     "modifier-sums",
     "regiment-upkeep",
     "daily-strength",
+    "country-knowledge",
     "country-distances",
     "flag-atlas",
     "token-lookup",

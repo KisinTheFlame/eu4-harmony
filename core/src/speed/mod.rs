@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) mod army_checks;
+pub(crate) mod country_knowledge;
 pub(crate) mod daily_strength;
 pub(crate) mod loading;
 pub(crate) mod loading_times;
