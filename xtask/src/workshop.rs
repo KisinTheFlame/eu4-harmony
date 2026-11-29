@@ -275,9 +275,13 @@ pub fn upload(args: &Args) -> Result<()> {
 }
 
 /// Checks that the packed public item matches this clean tagged release;
-/// returns its change note from `CHANGELOG.md`.
+/// returns its change note from `CHANGELOG.md`. Prerelease versions are refused
+/// on the public Workshop channel.
 fn ready_to_update_public(item: &Path, id: u64) -> Result<String> {
     let version = version();
+    if crate::release::is_prerelease(version) {
+        return Err(format!("prerelease version {version} cannot be uploaded to the public Workshop channel; use --channel beta"));
+    }
     let release = crate::release::check(&repo(), Some(&format!("v{version}")))?;
     let packed_from = fs::read_to_string(packed().join(Channel::Public.stamp_name())).unwrap_or_default();
     validate_packed(item, &packed_from, version, &release.commit, id, Channel::Public)?;
@@ -309,9 +313,17 @@ fn ready_to_update_beta(item: &Path, id: u64, note: Option<&str>, allow_branch: 
     let text = match note.map(str::trim).filter(|s| !s.is_empty()) {
         Some(custom) => custom.to_string(),
         None => {
-            let short = &commit[..commit.len().min(8)];
-            let subject = git(&["show", "-s", "--format=%s", "HEAD"])?;
-            format!("Beta build {version} ({short}): {subject}")
+            let changelog_note = crate::release::is_prerelease(version)
+                .then(|| fs::read_to_string(repo().join("CHANGELOG.md")).ok())
+                .flatten()
+                .and_then(|text| crate::release::changelog_section(&text, version));
+            if let Some(section) = changelog_note {
+                section
+            } else {
+                let short = &commit[..commit.len().min(8)];
+                let subject = git(&["show", "-s", "--format=%s", "HEAD"])?;
+                format!("Beta build {version} ({short}): {subject}")
+            }
         }
     };
     Ok(change_note(&text))

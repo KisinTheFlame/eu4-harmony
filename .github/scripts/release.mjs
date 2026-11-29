@@ -5,10 +5,15 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.([1-9]\d*))?$/;
+const STABLE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 function requireThat(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+export function isPrerelease(version) {
+  return typeof version === "string" && VERSION.test(version) && !STABLE_VERSION.test(version);
 }
 
 export function releaseTitle(metadata) {
@@ -101,7 +106,7 @@ async function list(api, route) {
 }
 
 function newerVersion(candidate, current) {
-  if (!VERSION.test(candidate)) return false;
+  if (!STABLE_VERSION.test(candidate) || !STABLE_VERSION.test(current)) return false;
   const left = candidate.split(".").map(BigInt);
   const right = current.split(".").map(BigInt);
   for (let i = 0; i < left.length; i++) {
@@ -113,7 +118,8 @@ function newerVersion(candidate, current) {
 function validateRelease(release, metadata) {
   requireThat(Number.isSafeInteger(release.id) && release.id > 0, "Invalid release identity");
   requireThat(release.tag_name === metadata.tag && release.target_commitish === metadata.commit, "The existing release names another source");
-  requireThat(!release.prerelease, "The existing release is a prerelease");
+  const expectedPrerelease = isPrerelease(metadata.version);
+  requireThat(Boolean(release.prerelease) === expectedPrerelease, expectedPrerelease ? "The existing release is not a prerelease" : "The existing release is a prerelease");
 }
 
 export async function publishRelease({ api, metadata, artifacts, createTag = false }) {
@@ -149,7 +155,7 @@ export async function publishRelease({ api, metadata, artifacts, createTag = fal
       name: releaseTitle(metadata),
       body: metadata.notes,
       draft: true,
-      prerelease: false,
+      prerelease: isPrerelease(metadata.version),
     });
   } else {
     release = await api.request("POST", "/releases", {
@@ -158,7 +164,7 @@ export async function publishRelease({ api, metadata, artifacts, createTag = fal
       name: releaseTitle(metadata),
       body: metadata.notes,
       draft: true,
-      prerelease: false,
+      prerelease: isPrerelease(metadata.version),
       make_latest: "false",
     });
   }
@@ -173,15 +179,21 @@ export async function publishRelease({ api, metadata, artifacts, createTag = fal
   // Check the tag again after uploads, before changing public state.
   requireThat(await resolveTag(api, metadata.tag) === metadata.commit, "The remote tag changed during preparation");
 
-  const currentReleases = await list(api, "/releases");
-  const hasNewer = currentReleases.some((candidate) => !candidate.draft && !candidate.prerelease
-    && candidate.tag_name?.startsWith("v") && newerVersion(candidate.tag_name.slice(1), metadata.version));
-  // GitHub documents legacy as choosing by creation date and higher semantic
-  // version. An already visible higher version explicitly keeps its place.
-  // https://docs.github.com/en/rest/releases/releases#update-a-release
+  const prerelease = isPrerelease(metadata.version);
+  let makeLatest = "false";
+  if (!prerelease) {
+    const currentReleases = await list(api, "/releases");
+    const hasNewer = currentReleases.some((candidate) => !candidate.draft && !candidate.prerelease
+      && candidate.tag_name?.startsWith("v") && newerVersion(candidate.tag_name.slice(1), metadata.version));
+    // GitHub documents legacy as choosing by creation date and higher semantic
+    // version. An already visible higher version explicitly keeps its place.
+    // https://docs.github.com/en/rest/releases/releases#update-a-release
+    makeLatest = hasNewer ? "false" : "legacy";
+  }
   const published = await api.request("PATCH", `/releases/${release.id}`, {
     draft: false,
-    make_latest: hasNewer ? "false" : "legacy",
+    prerelease,
+    make_latest: makeLatest,
   });
   validateRelease(published, metadata);
   requireThat(!published.draft, "GitHub did not publish the completed release");
