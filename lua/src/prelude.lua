@@ -74,6 +74,7 @@ end
 -- or the cancelled error). The host keeps the task while it waits, and wakes
 -- whoever awaits it once `ended` is set.
 local pack, unpack = table.pack, table.unpack
+local rawget, rawset, setmetatable = rawget, rawset, setmetatable
 
 local Cancelled = {
   __tostring = function(err)
@@ -87,15 +88,18 @@ end
 
 -- Each spawned task's handle by its thread, for a task that awaits itself.
 local handles = setmetatable({}, { __mode = "k" })
+-- Known task handles, so mods cannot spoof or tamper with Task metatables.
+local task_handles = setmetatable({}, { __mode = "k" })
 
 local Task = {}
 Task.__index = Task
 Task.__name = "eu4.Task"
+Task.__metatable = "eu4.Task"
 
 -- Whether `value` is a task's handle; raises the error at `level` for a
 -- function `name` given something else.
 local function check_task(name, value, level)
-  if getmetatable(value) ~= Task then
+  if not task_handles[value] then
     error(name .. " takes tasks, as spawn and async functions return them, not a " .. type(value), level + 1)
   end
 end
@@ -165,6 +169,7 @@ spawn = function(fn, ...)
   end
   local args = pack(...)
   local handle = setmetatable({}, Task)
+  task_handles[handle] = true
   start(handle, function()
     handles[running()] = handle
     return settle(handle, pcall(fn, unpack(args, 1, args.n)))
@@ -236,8 +241,9 @@ end
 -- A task dropped with its session: whoever awaits it later is told it was
 -- cancelled.
 local function dropped(handle)
-  if not handle.ended then
-    handle.ended, handle.error = true, cancelled()
+  if not rawget(handle, "ended") then
+    rawset(handle, "ended", true)
+    rawset(handle, "error", cancelled())
   end
 end
 
