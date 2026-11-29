@@ -257,6 +257,14 @@ pub fn clear(caller: Caller) -> GResult<()> {
     clear_extension(m, &ctx, extension)
 }
 
+/// Upper bound of known game map modes (including `0x4d` scorched earth,
+/// `0x4e` expand infrastructure, and `0x4f` parliament seats).
+const MAX_KNOWN_MODE: i32 = 0x4f;
+
+fn is_known_mode(mode: i32) -> bool {
+    (0..=MAX_KNOWN_MODE).contains(&mode)
+}
+
 /// Replaces `extension`'s coloring (memory order B, G, R, A per province).
 fn paint_extension(m: &Memory, ctx: &game::Ctx, extension: usize, colors: &[MapColor]) -> GResult<()> {
     if colors.is_empty() || colors.len() > game::MAX_PROVINCES {
@@ -270,7 +278,7 @@ fn paint_extension(m: &Memory, ctx: &game::Ctx, extension: usize, colors: &[MapC
             }
         } else {
             let mode = m.i32(manager + map_manager::MODE)?;
-            if !(0..=0x4c).contains(&mode) {
+            if !is_known_mode(mode) {
                 return Err(format!("unexpected map mode {mode}").into());
             }
             s.saved = Some((manager, mode));
@@ -321,7 +329,7 @@ pub fn reset_session() {
         if let Ok(current) = manager(m, &ctx) {
             let current_mode = m.i32(current + map_manager::MODE).unwrap_or(-1);
             let target = if current == old && current_mode == PAINT_MODE { old_mode } else { current_mode };
-            if (0..=0x4c).contains(&target) {
+            if is_known_mode(target) {
                 if let Err(e) = refresh(m, current, target, false) {
                     log!("map: restoring after session change failed: {}", e.message);
                 }
@@ -424,5 +432,15 @@ mod tests {
         assert_eq!(choose_restored_mode(PAINT_MODE, 1, Some(4)), 4);
         // Saved mode is ignored when the player already switched away from unrest mode.
         assert_eq!(choose_restored_mode(5, 1, Some(4)), 5);
+    }
+
+    #[test]
+    fn known_modes_cover_up_to_parliament_seats_and_keep_macrobuilder() {
+        for mode in [0, 1, 0x30, 0x4c, 0x4d, 0x4e, 0x4f] {
+            assert!(is_known_mode(mode), "mode {mode:#x} should be accepted");
+        }
+        for mode in [-1, 0x50, 0x55] {
+            assert!(!is_known_mode(mode), "mode {mode:#x} should be rejected");
+        }
     }
 }

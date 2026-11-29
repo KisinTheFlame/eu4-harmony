@@ -110,6 +110,12 @@ static COURSE: Course = Course::new();
 /// the main menu; consumed on the main thread's next main-menu frame.
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// Records that the game's file move (`0x1715bb0`) failed, so an in-flight
+/// ironman exit save does not treat a failed `.tmp -> .eu4` rename as success.
+pub(crate) fn note_file_move_failed() {
+    leave::note_file_move_failed();
+}
+
 /// Schedules a graceful restart of `eu4.exe -skiplauncher` on the next
 /// main-menu frame. Refuses when not in the main menu.
 pub(crate) fn request_restart() -> std::result::Result<(), String> {
@@ -346,7 +352,14 @@ impl course::Game for InGame<'_> {
     }
 
     fn end(&mut self, end: End) {
-        sessions::ending(end);
+        // An in-game load (`0x5d0580`) returns `Nothing` / `NoFile` before
+        // resetting the world when the save name is empty or missing. Defer
+        // `End::Load` until `RESET` (`0x826c20`) actually runs so a missed
+        // load never leaves the live session permanently ended.
+        match end {
+            End::Load => leave::defer_load_end(),
+            other => sessions::ending(other),
+        }
     }
 
     fn load(&mut self) -> u32 {

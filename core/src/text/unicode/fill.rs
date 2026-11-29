@@ -46,7 +46,7 @@ use super::game_text;
 use super::glyphs::{self, Glyph};
 use super::map_field::{self, Shading};
 use super::outline::Outline;
-use super::pages::{self, Drawn, Game, Made, NoRoom, Pages, Shared, Texture};
+use super::pages::{self, DrawError, Drawn, Game, Made, Pages, Shared, Texture};
 use super::system_font::{Face, SystemFonts};
 use super::tone::Tone;
 use crate::base::settings;
@@ -567,18 +567,24 @@ fn dense_line(line: i32, density: f32) -> Option<(i32, f32)> {
 
 /// Makes `font` draw from glyphs `density` times their size in GUI units.
 /// Only once: a font whose scale is no longer the 1.0 it was made with keeps
-/// it.
-fn scale_font(m: &Memory, font: usize, density: f32) -> crate::base::Result<()> {
-    if m.u32(font + objects::font::SCALE)? != 1.0f32.to_bits() {
-        return Ok(());
+/// Computes the scaled `(line_height, scale)` pair for `font` at `density`
+/// without mutating game memory, so a failure rolls back before any texture swap.
+fn plan_font_scale(m: &Memory, font: usize, density: f32) -> crate::base::Result<Option<(i32, f32)>> {
+    if density == 1.0 || m.u32(font + objects::font::SCALE)? != 1.0f32.to_bits() {
+        return Ok(None);
     }
     let line = m.i32(font + objects::font::LINE_HEIGHT)?;
     let (line, scale) = dense_line(line, density).ok_or_else(|| format!("no line height draws {line} GUI units at {density}"))?;
-    unsafe {
-        *((font + objects::font::LINE_HEIGHT) as *mut i32) = line;
-        *((font + objects::font::SCALE) as *mut f32) = scale;
+    Ok(Some((line, scale)))
+}
+
+fn apply_font_scale(font: usize, plan: Option<(i32, f32)>) {
+    if let Some((line, scale)) = plan {
+        unsafe {
+            *((font + objects::font::LINE_HEIGHT) as *mut i32) = line;
+            *((font + objects::font::SCALE) as *mut f32) = scale;
+        }
     }
-    Ok(())
 }
 
 /// How wide and tall the square page of a font that keeps its page's size
@@ -697,36 +703,72 @@ fn make_page(m: &Memory, font: usize, device: &IDirect3DDevice9, own: Option<&Ow
     Ok((Made { texture, size: (side, side), max, name, map }, look))
 }
 
-/// The font's glyphs for Windows-1252 characters become system glyphs,
-/// written into its own records (or records allocated as the game allocates
-/// them, which it frees with the font).
-fn replace_own_glyphs(m: &Memory, font: usize, wrapper: usize, pages: &mut Pages<PageTexture, Look>, tone: Tone) -> crate::base::Result<()> {
+/// Draws every printable Windows-1252 character for `tone` into the page at
+/// `wrapper` without mutating the font's own glyph records yet. Any upload or
+/// unrecoverable growth error is returned so the caller can roll back a newly
+/// created page before swapping the game's texture wrapper.
+fn prepare_own_glyphs(
+    m: &Memory,
+    wrapper: usize,
+    pages: &mut Pages<PageTexture, Look>,
+    tone: Tone,
+    committed: bool,
+) -> crate::base::Result<[Option<Glyph>; 256]> {
+    let mut prepared = [None; 256];
     for byte in 0x20u8..=0xff {
         let (c, _) = game_text::char_at(&[byte]);
         if c.is_control() {
             continue;
         }
-        let glyph = match pages.glyph_in(wrapper, c as u32, tone, draw) {
-            Ok(glyph) => glyph,
-            // These glyphs are the font's own records, which no later lookup
-            // fills: the page grows at once, as no text is being laid out
-            // on this thread while a font loads.
-            Err(NoRoom) => {
-                pages.grow(wrapper, &mut InGame { m })?;
-                pages.glyph_in(wrapper, c as u32, tone, draw).ok().flatten()
+        loop {
+            match pages.glyph_in_strict(wrapper, c as u32, tone, draw) {
+                Ok(glyph) => {
+                    prepared[byte as usize] = glyph;
+                    break;
+                }
+                Err(DrawError::Upload) => {
+                    return Err(format!("uploading glyph for {c:?} (0x{byte:02x}) failed"));
+                }
+                Err(DrawError::NoRoom) => {
+                    if !pages.can_grow(wrapper) {
+                        return Err(format!("font page has no room for {c:?} (0x{byte:02x})"));
+                    }
+                    if committed {
+                        pages.grow(wrapper, &mut InGame { m })?;
+                    } else {
+                        pages.grow_uncommitted(wrapper)?;
+                    }
+                }
             }
-        };
-        let Some(glyph) = glyph else { continue };
+        }
+    }
+    Ok(prepared)
+}
+
+/// Writes `prepared` system glyphs into `font`'s `OWN_GLYPHS` table. Any
+/// pre-existing `.fnt` record whose Windows-1252 character had no system glyph
+/// (for example under Proton/Wine without system fallback fonts) is overwritten
+/// with `?` (or an empty glyph for control slots) so stale bitmap UV coordinates
+/// can never sample random pixels from the new system page.
+fn commit_own_glyphs(m: &Memory, font: usize, prepared: &[Option<Glyph>; 256]) -> crate::base::Result<()> {
+    let fallback = prepared[b'?' as usize].unwrap_or_default();
+    for byte in 0x20u8..=0xff {
         let slot = font + OWN_GLYPHS + byte as usize * 8;
         let mut record = m.ptr(slot)?;
-        if record == 0 {
-            record = crate::native::game_heap::new(m, std::mem::size_of::<Glyph>())?;
+        if let Some(glyph) = prepared[byte as usize] {
             if record == 0 {
-                continue;
+                record = crate::native::game_heap::new(m, std::mem::size_of::<Glyph>())?;
+                if record == 0 {
+                    continue;
+                }
+                unsafe { *(slot as *mut usize) = record };
             }
-            unsafe { *(slot as *mut usize) = record };
+            unsafe { *(record as *mut Glyph) = glyph };
+        } else if record != 0 {
+            let (c, _) = game_text::char_at(&[byte]);
+            let replacement = if c.is_control() { Glyph::default() } else { fallback };
+            unsafe { *(record as *mut Glyph) = replacement };
         }
-        unsafe { *(record as *mut Glyph) = glyph };
     }
     Ok(())
 }
@@ -802,6 +844,7 @@ fn loaded(font: usize) -> bool {
             }
             mode
         };
+        let mut created_new_page = None;
         match mode {
             PageMode::KeepOriginal => {
                 log!("fill: font {name:?} ({kind:?}) keeps the game's original bitmap font");
@@ -825,19 +868,6 @@ fn loaded(font: usize) -> bool {
                     Some(_) => {}
                     None => {
                         let (made, look) = costs::PAGES.time(|| make_page(&m, font, &device(&m, manager)?, own.as_ref(), kind, face))?;
-                        // The wrapper holds the game's reference: it gets one of
-                        // ours, and its old texture is released.
-                        let old = m.ptr(wrapper)? as *mut c_void;
-                        let (width, height) = made.size;
-                        unsafe {
-                            *(wrapper as *mut *mut c_void) = made.texture.texture.clone().into_raw();
-                            *((entry + textures::ENTRY_SIZE) as *mut u32) = width;
-                            *((entry + textures::ENTRY_SIZE + 4) as *mut u32) = height;
-                        }
-                        notify_texture_replaced(wrapper, old);
-                        if !old.is_null() {
-                            unsafe { drop(IDirect3DTexture9::from_raw(old)) };
-                        }
                         let outline = look.outline.as_ref().map_or("none".to_string(), |o| format!("{:06x}, {} px", o.color, o.reach()));
                         let grows = made.max.map_or("keeps its size".to_string(), |(w, h)| format!("grows up to {w}x{h}"));
                         let holds = match (look.field, made.texture.mips) {
@@ -845,37 +875,65 @@ fn loaded(font: usize) -> bool {
                             (Some(spread), false) => format!("distance fields of spread {spread}, without mip levels: the card makes none"),
                             (None, _) => "colors".to_string(),
                         };
-                        log!(
-                            "fill: system page {width}x{height} ({grows}, holding {holds}) for font {name:?} ({kind:?}) in {0} at {1:.1} px (baseline {2:.0}), {3:.2} px a GUI unit, ink {4:06x}, outline {outline}",
-                            look.face,
-                            look.em,
-                            look.base,
-                            look.density,
-                            look.ink
-                        );
+                        let summary = (look.face.clone(), look.em, look.base, look.density, look.ink, grows, holds, outline);
                         pages.add(wrapper, made, look);
+                        created_new_page = Some(summary);
                     }
                 }
             }
         }
+        let prepared_result = (|| -> crate::base::Result<(_, _, [Option<Glyph>; 256])> {
+            let (ink, density) = {
+                let look = pages.with(wrapper).expect("just made");
+                (look.ink, look.density)
+            };
+            let shown = shown(ink, m.u32(font + objects::font::COLOR)?, kind);
+            let tone = Tone::of(shown);
+            let scale_plan = plan_font_scale(&m, font, density)?;
+            let prepared = prepare_own_glyphs(&m, wrapper, &mut pages, tone, created_new_page.is_none())?;
+            Ok((tone, scale_plan, prepared))
+        })();
+        let (tone, scale_plan, prepared) = match prepared_result {
+            Ok(ready) => ready,
+            Err(e) => {
+                if created_new_page.is_some() {
+                    pages.destroyed(wrapper);
+                }
+                return Err(e);
+            }
+        };
+        let (width, height) = pages.size(wrapper).expect("just made");
+        if let Some((face, em, base, density, ink, grows, holds, outline)) = created_new_page {
+            // All Windows-1252 glyphs are now uploaded on the new page; commit
+            // the texture wrapper swap and release the original bitmap texture.
+            let old = m.ptr(wrapper)? as *mut c_void;
+            let new_tex = pages.texture(wrapper).expect("just made").texture.clone().into_raw();
+            unsafe {
+                *(wrapper as *mut *mut c_void) = new_tex;
+                *((entry + textures::ENTRY_SIZE) as *mut u32) = width;
+                *((entry + textures::ENTRY_SIZE + 4) as *mut u32) = height;
+            }
+            notify_texture_replaced(wrapper, old);
+            if !old.is_null() {
+                unsafe { drop(IDirect3DTexture9::from_raw(old)) };
+            }
+            log!(
+                "fill: system page {width}x{height} ({grows}, holding {holds}) for font {name:?} ({kind:?}) in {face} at {em:.1} px (baseline {base:.0}), {density:.2} px a GUI unit, ink {ink:06x}, outline {outline}"
+            );
+        }
         let look = pages.with_mut(wrapper).expect("just made");
         let shown = shown(look.ink, m.u32(font + objects::font::COLOR)?, kind);
-        let tone = Tone::of(shown);
         if !look.tones.contains(&tone) {
             look.tones.push(tone);
             log!("fill: font {name:?} ({kind:?}) is the first to draw {tone:?} text, in {shown:06x}, from the page in {} at {:.1} px", look.face, look.em);
         }
-        let density = look.density;
-        let (width, height) = pages.size(wrapper).expect("just made");
         unsafe {
             *((font + objects::font::PAGE_SIZE) as *mut u32) = width;
             *((font + objects::font::PAGE_SIZE + 4) as *mut u32) = height;
         }
-        if density != 1.0 {
-            scale_font(&m, font, density)?;
-        }
+        apply_font_scale(font, scale_plan);
         pages.draws_from(font, wrapper, tone);
-        replace_own_glyphs(&m, font, wrapper, &mut pages, tone)?;
+        commit_own_glyphs(&m, font, &prepared)?;
         if let Some(framework_font) = framework_font {
             framework_fonts::drawn(framework_font);
         }
@@ -1126,5 +1184,34 @@ mod tests {
         // A page of no kind the framework reads.
         loading.begin(0x40);
         assert!(loading.finish(0x40).unwrap().is_none());
+    }
+
+    #[test]
+    fn commit_own_glyphs_replaces_stale_records_for_missing_and_control_bytes() {
+        use super::{commit_own_glyphs, Glyph, OWN_GLYPHS};
+        use crate::fake_game::buffers::{Image, Object};
+
+        let image = Image::new();
+        let m = image.memory();
+
+        let mut q_record = Glyph { x: 99, y: 88, width: 7, height: 11, advance: 8, ..Glyph::default() };
+        let mut missing_record = Glyph { x: 500, y: 400, width: 12, height: 14, advance: 12, ..Glyph::default() };
+        let mut control_record = Glyph { x: 300, y: 200, width: 6, height: 9, advance: 6, ..Glyph::default() };
+
+        let mut font = Object::new(OWN_GLYPHS + 256 * 8);
+        font = font
+            .u64(OWN_GLYPHS + b'?' as usize * 8, (&mut q_record as *mut Glyph) as usize as u64)
+            .u64(OWN_GLYPHS + 0x8a * 8, (&mut missing_record as *mut Glyph) as usize as u64)
+            .u64(OWN_GLYPHS + 0x7f * 8, (&mut control_record as *mut Glyph) as usize as u64);
+
+        let system_q = Glyph { x: 10, y: 20, width: 8, height: 12, advance: 9, ..Glyph::default() };
+        let mut prepared = [None; 256];
+        prepared[b'?' as usize] = Some(system_q);
+
+        commit_own_glyphs(m, font.at(), &prepared).unwrap();
+
+        assert_eq!(q_record, system_q);
+        assert_eq!(missing_record, system_q, "missing printable Win-1252 glyph must fall back to '?' instead of keeping stale .fnt UV");
+        assert_eq!(control_record, Glyph::default(), "pre-existing control slot must be cleared");
     }
 }

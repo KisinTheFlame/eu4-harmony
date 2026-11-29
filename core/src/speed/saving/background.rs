@@ -33,7 +33,7 @@ use eu4_harmony_folders::SAVE_GAMES;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// `(request)`: the local save and the local ironman save.
@@ -68,18 +68,24 @@ const TMP_SUFFIX: &str = ".eu4harmony-tmp";
 /// on the main thread, as before.
 pub const SPEED_UP: SpeedUp = SpeedUp::new("background-compression", "saving", points, false).with_shared(save_points);
 
+static ON_MOVE_FAILED: OnceLock<fn()> = OnceLock::new();
+
+/// Registers a callback invoked when the game's `MOVE_FILE` (`0x1715bb0`)
+/// returns `0` (failed to rename/replace the target file).
+pub(crate) fn set_on_move_failed(f: fn()) {
+    let _ = ON_MOVE_FAILED.set(f);
+}
+
 pub(crate) fn save_points() -> Vec<Point> {
     vec![
         Point::observe(LOCAL_SAVE, "48 89 5c 24 10 48 89 74 24 18 57 41 54 41 55", "local save", 1, Some(save_before), Some(save_after)),
         Point::observe(IRONMAN_SAVE, "48 89 5c 24 18 48 89 74 24 20 57 41 54 41 55", "local ironman save", 1, Some(save_before), Some(save_after)),
+        Point::observe(MOVE_FILE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20", "file move", 2, None, Some(moved)),
     ]
 }
 
 fn points() -> Vec<Point> {
-    let mut points = vec![
-        Point::observe(ADD_ENTRY, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "zip entry", 5, Some(entry_before), None),
-        Point::observe(MOVE_FILE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20", "file move", 2, None, Some(moved)),
-    ];
+    let mut points = vec![Point::observe(ADD_ENTRY, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "zip entry", 5, Some(entry_before), None)];
     points.extend(save_points());
     points
 }
@@ -134,10 +140,13 @@ fn entry_before(call: &mut Call) {
 
 fn moved(call: &mut Call) {
     if call.result_as::<u8>().unwrap_or(0) == 0 {
+        if let Some(f) = ON_MOVE_FAILED.get() {
+            f();
+        }
         return;
     }
     crate::speed::loading::listed::file_moved(call.arg(0) as *const std::ffi::c_char, call.arg(1) as *const std::ffi::c_char);
-    if call.arg(1) == 0 {
+    if crate::native::speed_up::game_path(&SPEED_UP) || call.arg(1) == 0 {
         return;
     }
     let to = unsafe { std::ffi::CStr::from_ptr(call.arg(1) as *const std::ffi::c_char) };

@@ -453,7 +453,7 @@ pub fn open(index: usize, m: &Mod, host: Arc<dyn Host>) -> Result<Arc<Extension>
         other if stopped => return Err(format!("main.lua {}; it returned {}", watch::STOPPED, other.type_name())),
         other => return Err(format!("main.lua returned {} instead of a table of handlers", other.type_name())),
     };
-    let mut windows = match handlers.get::<LuaValue>("windows").map_err(|e| e.to_string())? {
+    let mut windows = match handlers.raw_get::<LuaValue>("windows").map_err(|e| e.to_string())? {
         LuaValue::Nil => Vec::new(),
         declared => {
             let declared = values::to_json(&declared).map_err(|e| format!("main.lua's windows: {e}"))?;
@@ -632,7 +632,7 @@ impl Extension {
 
     /// Whether it has the handler `name` and is not stopped.
     pub fn has_handler(&self, name: &str) -> bool {
-        self.state().stopped.is_none() && matches!(self.handlers.get::<LuaValue>(name), Ok(LuaValue::Function(_)))
+        self.state().stopped.is_none() && matches!(self.handlers.raw_get::<LuaValue>(name), Ok(LuaValue::Function(_)))
     }
 
     /// Runs the handler `name` as a new task, with `args` after `game`. A
@@ -642,7 +642,7 @@ impl Extension {
         if self.state().stopped.is_some() {
             return;
         }
-        let Ok(LuaValue::Function(handler)) = self.handlers.get::<LuaValue>(name) else { return };
+        let Ok(LuaValue::Function(handler)) = self.handlers.raw_get::<LuaValue>(name) else { return };
         let started = (|| {
             let thread = self.lua.create_thread(handler)?;
             let mut all = MultiValue::from_iter([LuaValue::Table(self.game.clone())]);
@@ -722,6 +722,12 @@ impl Extension {
         task.key().is_some_and(|key| self.state().cancelling.remove(&key))
     }
 
+    fn stop_if_timed_out(&self) {
+        if self.state().timeouts >= TIMEOUTS {
+            self.stop(&format!("its handlers ran past the time limit ({} s) {TIMEOUTS} times in a row", watch::LIMIT.as_secs()));
+        }
+    }
+
     /// What follows a stretch: the task kept while it waits, unless it was
     /// cancelled; an error logged; the extension stopped after the time
     /// limit too often.
@@ -751,9 +757,7 @@ impl Extension {
                 self.error(from, &message);
             }
         }
-        if self.state().timeouts >= TIMEOUTS {
-            self.stop(&format!("its handlers ran past the time limit ({} s) {TIMEOUTS} times in a row", watch::LIMIT.as_secs()));
-        }
+        self.stop_if_timed_out();
     }
 
     /// Takes up every waiting task whose answer has come, and those
@@ -896,7 +900,7 @@ impl Extension {
         if self.state().stopped.is_some() {
             return None;
         }
-        let Ok(LuaValue::Function(save_data)) = self.handlers.get::<LuaValue>("save_data") else { return None };
+        let Ok(LuaValue::Function(save_data)) = self.handlers.raw_get::<LuaValue>("save_data") else { return None };
         let previous = CURRENT.with(|c| c.replace(Some(self.serial)));
         watch::start(self.main as *const std::ffi::c_void, None);
         let started = Instant::now();
@@ -909,7 +913,7 @@ impl Extension {
             eu4_harmony_remote::checks::save_data::size(v.to_string().len()).map_err(|r| r.message)?;
             Ok(v)
         });
-        Some(match value {
+        let outcome = match value {
             Ok(Value::Null) => Ok(None),
             Ok(v) => Ok(Some(v)),
             Err(message) => {
@@ -917,7 +921,9 @@ impl Extension {
                 self.error("save_data", &message);
                 Err(message)
             }
-        })
+        };
+        self.stop_if_timed_out();
+        Some(outcome)
     }
 
     /// Its stretches, the time spent in them, and whether it was stopped, as

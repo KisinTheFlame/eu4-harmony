@@ -183,7 +183,7 @@ fn complete_main_frame(hooks: Option<&FrameHooks>, screen: Option<(u32, u32)>, o
     if let Some(h) = hooks {
         (h.main_frame_done)();
     }
-    if let Some(screen) = screen {
+    if let Some(screen) = screen.filter(|&(w, h)| w > 0 && h > 0) {
         on_input(screen);
     }
 }
@@ -205,9 +205,10 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
                 (h.grow_font_pages)();
             }
             run_overlay_and_screenshot(hooks, backend, renderer, device);
-            let screen = device.map(|d| {
+            let screen = device.and_then(|d| {
                 let (w, h) = backend.screen_size(d);
-                (w as u32, h as u32)
+                let (w, h) = (w as u32, h as u32);
+                (w > 0 && h > 0).then_some((w, h))
             });
             complete_main_frame(hooks, screen, |size| backend.input(size));
             let submission = backend.submission_begins();
@@ -223,7 +224,10 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
             run_overlay_and_screenshot(hooks, backend, renderer, device);
             if let Some(d) = device {
                 let (width, height) = backend.screen_size(d);
-                backend.drawing_presented(width as u32, height as u32);
+                let (w, h) = (width as u32, height as u32);
+                if w > 0 && h > 0 {
+                    backend.drawing_presented(w, h);
+                }
             }
             let guard = DrawingPresentGuard::enter(backend);
             let submission = guard.backend.submission_begins();

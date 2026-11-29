@@ -77,33 +77,56 @@ fn hook(state: usize, on: bool) {
     }
 }
 
+/// Whether any active entry in `all` still requires the timeout hook on `state`.
+fn is_hooked(all: &[Running], state: usize) -> bool {
+    all.iter().any(|r| r.hooked && (r.state == state || r.also == Some(state)))
+}
+
+/// Clears the timeout hook on `state` only when no remaining active entry still
+/// requires it.
+fn unhook_if_clear(all: &[Running], state: usize) {
+    if !is_hooked(all, state) {
+        hook(state, false);
+    }
+}
+
 /// A stretch begins on the Lua thread `state` (a `lua_State*`), its error to
 /// be written on `also`: mlua writes it as text on the thread that resumed
 /// the stretch, which runs the error's `__tostring`, if it has one, there. A
 /// thread Lua made while the hook was set has it too, from its maker; it is
-/// taken off.
+/// taken off unless an enclosing entry still requires the hook on it.
 pub fn start(state: *const std::ffi::c_void, also: Option<*const std::ffi::c_void>) {
     static WATCHER: Once = Once::new();
     WATCHER.call_once(|| {
         let _ = std::thread::Builder::new().name("eu4-harmony lua watch".into()).spawn(watch);
     });
     let mut all = running();
-    let r = Running {
-        thread: std::thread::current().id(),
-        state: state as usize,
-        also: also.map(|also| also as usize),
-        since: Instant::now(),
-        hooked: false,
-        coroutine: false,
-    };
-    r.hook(false);
+    let here = std::thread::current().id();
+    let now = Instant::now();
+    // A nested stretch (such as `spawn` running until its first wait) shares
+    // its caller's synchronous turn on the game thread, so it inherits the
+    // outer deadline instead of resetting the time limit.
+    let outer = all.iter().rev().find(|r| r.thread == here);
+    let since = outer.map_or(now, |o| o.since.min(now));
+    let state = state as usize;
+    let also = also.map(|also| also as usize);
+    let hooked = outer.is_some_and(|o| o.hooked) || is_hooked(&all, state) || also.is_some_and(|a| is_hooked(&all, a));
+    let r = Running { thread: here, state, also, since, hooked, coroutine: false };
+    if hooked {
+        r.hook(true);
+    } else {
+        unhook_if_clear(&all, state);
+        if let Some(also) = also {
+            unhook_if_clear(&all, also);
+        }
+    }
     all.push(r);
 }
 
 /// The stretch has ended; whether the time limit stopped it. The hook, if
 /// set, is taken off here, before the state runs anything else, and not
 /// before; so is that of every coroutine it resumed that an error left
-/// behind.
+/// behind, provided no enclosing entry still requires a hook on that state.
 pub fn end() -> bool {
     let mut all = running();
     let here = std::thread::current().id();
@@ -111,7 +134,10 @@ pub fn end() -> bool {
     while let Some(at) = all.iter().rposition(|r| r.thread == here) {
         let r = all.remove(at);
         if r.hooked {
-            r.hook(false);
+            unhook_if_clear(&all, r.state);
+            if let Some(also) = r.also {
+                unhook_if_clear(&all, also);
+            }
             stopped = true;
         }
         if !r.coroutine {
@@ -123,14 +149,16 @@ pub fn end() -> bool {
 
 /// The running stretch resumes `state`, a coroutine of the mod's own, which
 /// is watched as the stretch, with the hook set on it when it is set on the
-/// stretch.
+/// stretch or already required by an enclosing entry for `state`.
 pub fn resume(state: *const std::ffi::c_void) {
     let mut all = running();
     let here = std::thread::current().id();
     let Some(outer) = all.iter().rev().find(|r| r.thread == here) else { return };
-    let (since, hooked) = (outer.since, outer.hooked);
-    hook(state as usize, hooked);
-    all.push(Running { thread: here, state: state as usize, also: None, since, hooked, coroutine: true });
+    let state = state as usize;
+    let since = outer.since;
+    let hooked = outer.hooked || is_hooked(&all, state);
+    hook(state, hooked);
+    all.push(Running { thread: here, state, also: None, since, hooked, coroutine: true });
 }
 
 /// The coroutine `state` resumed has given control back, by yielding,
@@ -138,9 +166,10 @@ pub fn resume(state: *const std::ffi::c_void) {
 pub fn resumed(state: *const std::ffi::c_void) {
     let mut all = running();
     let here = std::thread::current().id();
-    let Some(at) = all.iter().rposition(|r| r.thread == here && r.coroutine && r.state == state as usize) else { return };
+    let state = state as usize;
+    let Some(at) = all.iter().rposition(|r| r.thread == here && r.coroutine && r.state == state) else { return };
     if all.remove(at).hooked {
-        hook(state as usize, false);
+        unhook_if_clear(&all, state);
     }
 }
 

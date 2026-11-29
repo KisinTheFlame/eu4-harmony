@@ -1238,3 +1238,80 @@ fn coroutine_resume_error_unregisters_watcher_before_gc() {
     // Watch stack has no dangling coroutine entries left for this thread.
     assert!(!watch::end());
 }
+
+#[test]
+fn handlers_lookup_and_task_drop_ignore_metamethods() {
+    let main = r#"
+        local mt = {
+          __index = function()
+            while true do end
+          end,
+        }
+        return setmetatable({
+          on_day = function(game)
+            local h = spawn(function()
+              http.fetch("https://api.example.com/never")
+            end)
+            -- Task metatable is locked against tampering.
+            local ok = pcall(setmetatable, h, { __index = function() while true do end end, __newindex = function() while true do end end })
+            assert(not ok, "task metatable should be protected")
+            assert(type(getmetatable(h)) == "string")
+          end,
+        }, mt)
+    "#;
+    let e = load_one("meta-handlers", main, &[("eu4-harmony/manifest.toml", NETWORK)]).unwrap();
+    assert!(!e.has_handler("on_frame"));
+    assert!(e.has_handler("on_day"));
+    assert!(e.save_data().is_none());
+    e.handle("on_frame", &[]);
+    e.handle("on_day", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(e.waiting(), 1);
+    e.session_over();
+    assert_eq!(e.waiting(), 0);
+}
+
+#[test]
+fn nested_spawn_and_self_resume_cannot_clear_active_watch_hook() {
+    let e = load_one(
+        "watch-bypass",
+        r#"
+        return {
+          on_spawn_resume = function()
+            local outer = coroutine.running()
+            local t0 = os.clock()
+            while os.clock() - t0 < 0.6 do end
+            spawn(function()
+              local t1 = os.clock()
+              while os.clock() - t1 < 0.6 do end
+              coroutine.resume(outer)
+            end)
+            while true do end
+          end,
+          on_self_resume = function()
+            local me = coroutine.running()
+            while true do
+              coroutine.resume(me)
+            end
+          end,
+        }
+        "#,
+        &[],
+    )
+    .unwrap();
+    for handler in ["on_spawn_resume", "on_self_resume"] {
+        assert!(returns_in_time(&e, handler), "{handler}");
+        assert!(errors(&e).iter().any(|k| k.starts_with(handler) && k.contains(watch::STOPPED)), "{handler}: {:?}", errors(&e));
+    }
+}
+
+#[test]
+fn save_data_stops_extension_after_repeated_timeouts() {
+    let e = load_one("save-data-timeout", "return { save_data = function() while true do end end }", &[]).unwrap();
+    for i in 0..TIMEOUTS {
+        let res = e.save_data();
+        assert!(res.as_ref().is_some_and(|r| r.is_err()), "attempt {i}: {res:?}");
+    }
+    assert!(e.state().stopped.is_some());
+    assert!(e.save_data().is_none());
+}

@@ -235,6 +235,9 @@ impl State {
     /// beginning: else it would stay held, and its client was told it
     /// was taken.
     fn present(&mut self, size: (u32, u32)) -> Vec<(Step, Held, Held)> {
+        if size.0 == 0 || size.1 == 0 {
+            return Vec::new();
+        }
         self.presents += 1;
         self.frame = Some(size);
         let Some(q) = self.queue.front_mut() else { return Vec::new() };
@@ -290,7 +293,7 @@ const ANY_FRAME: (u32, u32) = (0, 0);
 /// pixels large: the middle of the pixels the screenshot's pixel stands for.
 fn scale_up((x, y): Position, frame: (u32, u32), scale: u32) -> Position {
     use super::screenshot::png::scaled;
-    let up = |v: u32, side: u32| ((2 * v as u64 + 1) * side as u64 / (2 * scaled(side, scale) as u64)).min(side as u64 - 1) as u32;
+    let up = |v: u32, side: u32| ((2 * v as u64 + 1) * side as u64 / (2 * scaled(side, scale) as u64)).min((side as u64).saturating_sub(1)) as u32;
     (up(x, frame.0), up(y, frame.1))
 }
 
@@ -314,8 +317,8 @@ pub fn take(caller: Caller, mut action: Action, scale: u32) -> GResult<Taken> {
     let positions = action.positions();
     let frame = match (s.frame, positions.is_empty()) {
         (_, true) => ANY_FRAME,
-        (Some(frame), false) => frame,
-        (None, false) => return fail(Status::NotReady, "the game has not presented a frame yet"),
+        (Some(frame), false) if frame.0 > 0 && frame.1 > 0 => frame,
+        (_, false) => return fail(Status::NotReady, "the game has not presented a frame yet"),
     };
     let image = (super::screenshot::png::scaled(frame.0, scale), super::screenshot::png::scaled(frame.1, scale));
     for at in positions {
@@ -575,5 +578,21 @@ mod tests {
         }
         assert_eq!(buttons, 2, "pressed and let go");
         assert_eq!(s.held, Held::default(), "the modifiers are let go after the click");
+    }
+
+    #[test]
+    fn zero_sized_presents_are_ignored_and_never_underflow_scale_up() {
+        let mut s = State::new();
+        assert!(s.present((0, 0)).is_empty());
+        assert_eq!(s.frame, None);
+        assert_eq!(s.presents, 0);
+        assert!(s.present((1920, 0)).is_empty());
+        assert_eq!(s.frame, None);
+
+        s.present((1920, 1080));
+        assert_eq!(s.frame, Some((1920, 1080)));
+        assert!(s.present((0, 0)).is_empty());
+        assert_eq!(s.frame, Some((1920, 1080)));
+        assert_eq!(scale_up((0, 0), (0, 0), 100), (0, 0));
     }
 }
