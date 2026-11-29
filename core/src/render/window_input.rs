@@ -301,8 +301,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         if message == WM_CAPTURECHANGED {
             CAPTURE_OWNED.store(false, Ordering::Relaxed);
         } else if is_mouse_button_down(message) && route == MessageRoute::Swallow {
-            SetCapture(window);
-            CAPTURE_OWNED.store(true, Ordering::Relaxed);
+            // Only mark capture as framework-owned when the window did not
+            // already hold capture (e.g. SDL mid-drag), so releasing our button
+            // does not prematurely drop the game's capture.
+            if SetCapture(window) != window {
+                CAPTURE_OWNED.store(true, Ordering::Relaxed);
+            }
         } else if ((is_mouse_button_up(message) && state.swallowed_buttons == 0) || matches!(message, WM_KILLFOCUS | WM_CANCELMODE))
             && CAPTURE_OWNED.swap(false, Ordering::Relaxed)
             && GetCapture() == window

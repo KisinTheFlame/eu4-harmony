@@ -1208,6 +1208,7 @@ impl<H: UiHost> Shell<H> {
         let body = mods_window::details(card, &ww, &mt);
         if let Some(mods) = self.mods.as_mut() {
             mods.window.body = body;
+            mods.window.reset_body_scroll();
         }
     }
 

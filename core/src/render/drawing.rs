@@ -1351,6 +1351,7 @@ impl StageOps for LiveStage<'_> {
 
     fn on_deactivated(&mut self) {
         CAMERA_MOVED_THERE.store(0, Ordering::Release);
+        crossings::clear();
     }
 
     fn clear_staged_artifacts(&mut self) {

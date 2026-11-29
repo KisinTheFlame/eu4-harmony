@@ -544,6 +544,13 @@ impl PendingTextures {
         }
     }
 
+    fn evict_slot(&mut self, slot_ptr: usize) {
+        if let Some(idx) = self.staged.iter().position(|p| p.slot_ptr == slot_ptr) {
+            let old = self.staged.swap_remove(idx);
+            self.return_buffer(old.pixels);
+        }
+    }
+
     fn stage(&mut self, m: &Memory, upload: TextureUpload) -> Result<bool, &'static str> {
         if !m.ptr(upload.slot_ptr).is_ok_and(|t| t == upload.texture) {
             return Err("slot pointer does not hold texture");
@@ -598,6 +605,12 @@ fn defer_texture_upload_inner(slot_ptr: usize, renderer: usize, pixels: usize, w
         || width > 8192
         || height > 8192
     {
+        // When falling back to a direct main-thread GPU upload (for example
+        // during `S_PRESENT_OCCLUDED` fallback), evict any older staged upload
+        // for the same slot so recovery cannot overwrite newer pixels.
+        if slot_ptr != 0 && on_main() {
+            PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).evict_slot(slot_ptr);
+        }
         return false;
     }
     let m = crate::native::hooked_memory();
@@ -1059,8 +1072,11 @@ mod tests {
         assert_eq!(map_colors_rbp_slot_probe(base), base + MAP_COLORS_TEXTURE);
     }
 
+    static TEX_DESC_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn evict_texture_desc_clears_matching_wrapper_or_texture_entries() {
+        let _guard = TEX_DESC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let desc = CachedTexDesc { width: 512, height: 512, format_and_bpp: Some((0xb, 4)) };
         {
             let mut cache = TEX_DESC_CACHE.write().unwrap_or_else(|e| e.into_inner());
@@ -1081,6 +1097,7 @@ mod tests {
 
     #[test]
     fn texture_desc_cache_skips_zero_results_and_stale_generations() {
+        let _guard = TEX_DESC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let valid = CachedTexDesc { width: 256, height: 128, format_and_bpp: Some((0xb, 4)) };
         let empty = CachedTexDesc { width: 0, height: 0, format_and_bpp: None };
         let gen = TEX_DESC_GEN.load(Ordering::Acquire);
@@ -1089,5 +1106,31 @@ mod tests {
         assert!(!cache_texture_desc_if_fresh((0x9100, 0xa100), valid, gen.wrapping_sub(1), || 0xa100));
         assert!(cache_texture_desc_if_fresh((0x9100, 0xa100), valid, gen, || 0xa100));
         evict_texture_desc(0x9100, 0xa100);
+    }
+
+    #[test]
+    fn pending_textures_evict_slot_drops_only_matching_slot() {
+        let mut pending = PendingTextures::new();
+        let tex_a = 0x100usize;
+        let tex_b = 0x200usize;
+        let pixels = [1u8, 2, 3, 4];
+        let m = Memory { base: 0 };
+        assert_eq!(
+            pending.stage(
+                &m,
+                TextureUpload { slot_ptr: &tex_a as *const usize as usize, renderer: 1, pixels: pixels.as_ptr() as usize, width: 1, height: 1, texture: tex_a }
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            pending.stage(
+                &m,
+                TextureUpload { slot_ptr: &tex_b as *const usize as usize, renderer: 1, pixels: pixels.as_ptr() as usize, width: 1, height: 1, texture: tex_b }
+            ),
+            Ok(true)
+        );
+        pending.evict_slot(&tex_a as *const usize as usize);
+        assert_eq!(pending.staged.len(), 1);
+        assert_eq!(pending.staged[0].slot_ptr, &tex_b as *const usize as usize);
     }
 }
