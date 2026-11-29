@@ -86,17 +86,17 @@ impl<'a> SpeedUpPlan<'a> {
 
     #[cfg(any(test, feature = "dev"))]
     fn place(&self, speed_up: &SpeedUp) -> Option<usize> {
-        self.list.iter().position(|s| s.name == speed_up.name)
+        self.list.iter().position(|s| std::ptr::eq(*s, speed_up)).or_else(|| self.list.iter().position(|s| s.name == speed_up.name))
     }
 
     #[cfg(any(test, feature = "dev"))]
     pub(crate) fn is_game_path(&self, speed_up: &SpeedUp) -> bool {
-        self.place(speed_up).is_some_and(|i| self.chosen.game_paths & (1u64 << i) != 0)
+        self.chosen.game_paths != 0 && self.place(speed_up).is_some_and(|i| self.chosen.game_paths & (1u64 << i) != 0)
     }
 
     #[cfg(any(test, feature = "dev"))]
     pub(crate) fn is_checked(&self, speed_up: &SpeedUp) -> bool {
-        self.place(speed_up).is_some_and(|i| self.chosen.checked & (1u64 << i) != 0)
+        self.chosen.checked != 0 && self.place(speed_up).is_some_and(|i| self.chosen.checked & (1u64 << i) != 0)
     }
 
     /// Every point declared by this list (including developer check-mode
@@ -146,12 +146,22 @@ impl<'a> SpeedUpPlan<'a> {
 }
 
 static PLAN: OnceLock<SpeedUpPlan<'static>> = OnceLock::new();
+#[cfg(feature = "dev")]
+static GAME_PATH_BITS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "dev")]
+static CHECKED_BITS: AtomicU64 = AtomicU64::new(0);
 
 /// Validates `game_paths` and `checked` against `all` and installs the active
 /// plan once at startup.
 pub(crate) fn init(all: &'static [&'static SpeedUp], game_paths: &[String], checked: &[String]) -> Result<()> {
     let plan = SpeedUpPlan::new(all, game_paths, checked)?;
-    let _ = PLAN.set(plan);
+    if PLAN.set(plan).is_ok() {
+        #[cfg(feature = "dev")]
+        {
+            GAME_PATH_BITS.store(plan.chosen.game_paths, Ordering::Release);
+            CHECKED_BITS.store(plan.chosen.checked, Ordering::Release);
+        }
+    }
     Ok(())
 }
 
@@ -190,7 +200,11 @@ fn named(all: &[&SpeedUp], names: &[String], list: &str, taking: impl Fn(&SpeedU
 /// Whether the speed-up is left to the game, which its points then are:
 /// asked by code of it the game may reach without them.
 #[cfg(feature = "dev")]
+#[inline]
 pub(crate) fn game_path(speed_up: &SpeedUp) -> bool {
+    if GAME_PATH_BITS.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
     PLAN.get().is_some_and(|p| p.is_game_path(speed_up))
 }
 
@@ -202,7 +216,11 @@ pub(crate) const fn game_path(_speed_up: &SpeedUp) -> bool {
 
 /// Whether what the speed-up answers is checked against the game's answer.
 #[cfg(feature = "dev")]
+#[inline]
 pub(crate) fn checked(speed_up: &SpeedUp) -> bool {
+    if CHECKED_BITS.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
     PLAN.get().is_some_and(|p| p.is_checked(speed_up))
 }
 
