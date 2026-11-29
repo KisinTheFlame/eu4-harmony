@@ -25,6 +25,7 @@ fn framework() -> Vec<Point> {
     all.extend(crate::text::points());
     all.extend(crate::render::points());
     all.extend(crate::speed::loading_times::points());
+    all.extend(crate::speed::saving::background::move_points());
     all
 }
 

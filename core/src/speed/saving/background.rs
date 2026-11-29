@@ -44,6 +44,11 @@ const ADD_ENTRY: usize = 0x153b9a0;
 /// `(from, to) -> bool`: the game's file move, both paths in the folder the
 /// game writes to.
 const MOVE_FILE: usize = 0x1715bb0;
+/// In `IRONMAN_SAVE` (`0x5c7ac0`): the primary `.tmp -> .eu4` rename call and
+/// its return address (`0x5c88f4`), distinct from the earlier backup rename at
+/// `0x5c5522` (`0x5c5170`) whose failure does not prevent the primary save.
+const IRONMAN_PRIMARY_MOVE_CALL: usize = 0x5c88ef;
+const IRONMAN_PRIMARY_MOVE_RET: usize = 0x5c88f4;
 
 /// The level the save asks for, and the one it gets during a local save,
 /// which the game's deflate copies at (`super::stored`).
@@ -70,17 +75,28 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("background-compression", "saving", p
 
 static ON_MOVE_FAILED: OnceLock<fn()> = OnceLock::new();
 
-/// Registers a callback invoked when the game's `MOVE_FILE` (`0x1715bb0`)
-/// returns `0` (failed to rename/replace the target file).
+/// Registers a callback invoked when the primary ironman save rename
+/// (`IRONMAN_PRIMARY_MOVE_CALL` -> `MOVE_FILE`) returns `0`.
 pub(crate) fn set_on_move_failed(f: fn()) {
     let _ = ON_MOVE_FAILED.set(f);
+}
+
+/// Unconditional framework points for observing `MOVE_FILE` so ironman primary
+/// rename failure tracking (`ON_MOVE_FAILED`) and `listed::file_moved` stay
+/// active even in `dev` builds where `background-compression` is in
+/// `game-paths` with `performance.enabled = false`.
+pub(crate) fn move_points() -> Vec<Point> {
+    vec![
+        Point::observe(MOVE_FILE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20", "file move", 2, None, Some(moved)),
+        Point::keep(IRONMAN_PRIMARY_MOVE_CALL, "e8 bc d2 14 01", "ironman primary save rename call"),
+        Point::keep(IRONMAN_PRIMARY_MOVE_RET, "84 c0 0f 85 da fb ff ff", "ironman primary save rename return"),
+    ]
 }
 
 pub(crate) fn save_points() -> Vec<Point> {
     vec![
         Point::observe(LOCAL_SAVE, "48 89 5c 24 10 48 89 74 24 18 57 41 54 41 55", "local save", 1, Some(save_before), Some(save_after)),
         Point::observe(IRONMAN_SAVE, "48 89 5c 24 18 48 89 74 24 20 57 41 54 41 55", "local ironman save", 1, Some(save_before), Some(save_after)),
-        Point::observe(MOVE_FILE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20", "file move", 2, None, Some(moved)),
     ]
 }
 
@@ -138,10 +154,17 @@ fn entry_before(call: &mut Call) {
     }
 }
 
+fn is_ironman_primary_move_caller(caller: usize, primary_return: usize) -> bool {
+    caller == primary_return
+}
+
 fn moved(call: &mut Call) {
     if call.result_as::<u8>().unwrap_or(0) == 0 {
-        if let Some(f) = ON_MOVE_FAILED.get() {
-            f();
+        let m = call.memory();
+        if is_ironman_primary_move_caller(call.caller(), m.at(IRONMAN_PRIMARY_MOVE_RET)) {
+            if let Some(f) = ON_MOVE_FAILED.get() {
+                f();
+            }
         }
         return;
     }
@@ -677,5 +700,16 @@ mod tests {
         let (before, after) = result.expect("save should compress once reader releases handle");
         assert!(after < before / 4);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_failure_filter_only_flags_primary_ironman_rename() {
+        let base = 0x1400_0000usize;
+        let backup_ret = base + 0x5c5527;
+        let primary_ret = base + IRONMAN_PRIMARY_MOVE_RET;
+        assert!(!is_ironman_primary_move_caller(backup_ret, primary_ret));
+        assert!(is_ironman_primary_move_caller(primary_ret, primary_ret));
+        assert!(move_points().iter().any(|p| matches!(p.place, crate::native::points::Place::Rva(MOVE_FILE))));
+        assert!(move_points().iter().any(|p| matches!(p.place, crate::native::points::Place::Rva(IRONMAN_PRIMARY_MOVE_RET))));
     }
 }
