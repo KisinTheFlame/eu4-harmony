@@ -468,7 +468,7 @@ fn spawn_detached_daemon(toolchain: &Toolchain, args: &[String], daemon_log: &Pa
         }
 
         fn as_ptr(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-            self.buf.as_ptr().cast::<std::ffi::c_void>() as LPPROC_THREAD_ATTRIBUTE_LIST
+            self.buf.as_ptr().cast::<std::ffi::c_void>().cast_mut()
         }
     }
     impl Drop for AttrList {

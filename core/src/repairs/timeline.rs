@@ -652,7 +652,7 @@ fn province_index(provinces_base: usize, count: usize, prov: usize) -> Option<us
 // --- Bugs 2, 3, 4, 6: Pure-Rust history reconstruction and CTimelineData build ---
 
 fn is_tag_valid(raw: u64) -> bool {
-    ((raw >> tag::VALID) as u8) != 0 && ((raw >> tag::INDEX) as i16) >= 0
+    ((raw >> tag::VALID) as u8) != 0 && ((raw >> tag::INDEX) as u16 as i16) >= 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

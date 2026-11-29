@@ -86,10 +86,10 @@ impl ModifierSetView {
     pub(crate) unsafe fn fingerprint_into(&self, mut hash: u64, mix: impl Fn(u64, u64) -> u64) -> u64 {
         hash = mix(hash, ((self.by_modifier_raw as u64) << 32) | (self.count as u64));
         if !self.pairs.is_null() && self.count > 0 {
-            let words = self.pairs.cast::<u64>();
             for i in 0..self.count {
-                // `Pair` has 4-byte alignment while `u64` requires 8-byte alignment.
-                hash = mix(hash, unsafe { words.add(i).read_unaligned() });
+                let pair = unsafe { *self.pairs.add(i) };
+                let word = (pair.modifier as u32 as u64) | ((pair.value as u32 as u64) << 32);
+                hash = mix(hash, word);
             }
         }
         hash
@@ -165,7 +165,7 @@ impl ModifierStorage for LiveModifierSet {
 
     #[inline]
     fn pairs_ptr(&self) -> *const Pair {
-        self.pairs as *const Pair
+        self.pairs.cast_const()
     }
 
     #[inline]

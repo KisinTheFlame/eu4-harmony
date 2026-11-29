@@ -263,11 +263,10 @@ fn forget(root: &Arc<DirectoryCache>) {
 
 /// The paths a buffer of `FILE_NOTIFY_INFORMATION` names, from the folder.
 fn changes(buffer: &[u32], bytes: usize) -> Vec<String> {
-    let base = buffer.as_ptr() as *const u8;
     let mut paths = Vec::new();
     let mut at = 0;
-    while at + std::mem::size_of::<FILE_NOTIFY_INFORMATION>() <= bytes {
-        let info = unsafe { &*(base.add(at) as *const FILE_NOTIFY_INFORMATION) };
+    while at + std::mem::size_of::<FILE_NOTIFY_INFORMATION>() <= bytes && at.is_multiple_of(4) {
+        let info = unsafe { &*buffer[at / 4..].as_ptr().cast::<FILE_NOTIFY_INFORMATION>() };
         let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), info.FileNameLength as usize / 2) };
         paths.push(String::from_utf16_lossy(name));
         if info.NextEntryOffset == 0 {
@@ -328,7 +327,7 @@ extern "C" fn ask(archive: usize, name: *const c_char, path: *const c_char, stat
     };
     if speed::checked(&SPEED_UP) {
         let game = GAME_STAT.get()(name, path, stat);
-        let game_kind = (game != 0).then(|| unsafe { (stat.add(STAT_TYPE) as *const u32).read() });
+        let game_kind = (game != 0).then(|| unsafe { (stat.add(STAT_TYPE) as *const u32).read_unaligned() });
         let ours = kind.map(|k| if k == Kind::Folder { TYPE_FOLDER } else { TYPE_FILE });
         speed::compared(&SPEED_UP, game_kind == ours, || {
             format!("{}{} is {game_kind:?} to the game's stat, {ours:?} to the listings", root.path(), unsafe { CStr::from_ptr(path) }.to_string_lossy())
@@ -337,7 +336,7 @@ extern "C" fn ask(archive: usize, name: *const c_char, path: *const c_char, stat
     }
     match kind {
         Some(kind) => {
-            unsafe { (stat.add(STAT_TYPE) as *mut u32).write(if kind == Kind::Folder { TYPE_FOLDER } else { TYPE_FILE }) };
+            unsafe { (stat.add(STAT_TYPE) as *mut u32).write_unaligned(if kind == Kind::Folder { TYPE_FOLDER } else { TYPE_FILE }) };
             1
         }
         None => {

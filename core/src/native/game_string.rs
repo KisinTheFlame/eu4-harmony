@@ -122,7 +122,7 @@ pub fn text_address(m: &Memory, string: usize) -> Result<usize> {
 /// `string` is a live `std::string` that nothing else changes while the
 /// slice is in use.
 pub unsafe fn text<'a>(string: *const u8) -> &'a [u8] {
-    text_mut(string as *mut u8)
+    text_mut(string.cast_mut())
 }
 
 /// [`text`], to change the text in place (not its length).
@@ -142,7 +142,7 @@ pub unsafe fn text_mut<'a>(string: *mut u8) -> &'a mut [u8] {
 /// `string` is a live `std::string` at least `size` long.
 pub unsafe fn truncate(string: *mut u8, size: usize) {
     *text_mut(string).as_mut_ptr().add(size) = 0;
-    *(string.add(SIZE) as *mut usize) = size;
+    (string.add(SIZE) as *mut usize).write_unaligned(size);
 }
 
 /// Makes the string at `string`, which holds its text inline, hold `text`.
@@ -154,7 +154,7 @@ pub unsafe fn set_inline(string: *mut u8, text: &[u8]) {
     debug_assert!(text.len() <= INLINE);
     std::ptr::copy_nonoverlapping(text.as_ptr(), string, text.len());
     *string.add(text.len()) = 0;
-    *(string.add(SIZE) as *mut usize) = text.len();
+    (string.add(SIZE) as *mut usize).write_unaligned(text.len());
 }
 
 /// An empty string, as a value to build in place.

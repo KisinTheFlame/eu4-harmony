@@ -86,13 +86,13 @@ fn ended(call: &mut Call) {
     let t = &TIMED[i];
     let fault = if call.faulted() { ", left through an exception" } else { "" };
     if t.every_call {
-        log!("loading: {} ({:#x}) from {} to {} s, {} s{fault}", t.what, t.rva, secs(start), secs(end), secs(end - start));
+        log!("loading: {} ({:#x}) from {} to {} s, {} s{fault}", t.what, t.rva, secs(start), secs(end), secs(end.saturating_sub(start)));
         return;
     }
     let (first_start, first_end) = &FIRST[i];
     if first_start.compare_exchange(0, micros(start), Ordering::AcqRel, Ordering::Acquire).is_ok() {
         first_end.store(micros(end), Ordering::Release);
-        log!("loading: {} ({:#x}) from {} to {} s, {} s{fault}", t.what, t.rva, secs(start), secs(end), secs(end - start));
+        log!("loading: {} ({:#x}) from {} to {} s, {} s{fault}", t.what, t.rva, secs(start), secs(end), secs(end.saturating_sub(start)));
     }
 }
 
