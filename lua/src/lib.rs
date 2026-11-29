@@ -289,6 +289,8 @@ pub struct Extension {
     /// The prelude's own function that marks a spawned task's handle
     /// cancelled, for a task dropped with its session.
     dropped: Function,
+    /// The prelude's own function that checks a task's private `ended` flag.
+    task_ended: Function,
     /// The sentinel a function that waits returns to its Lua wrapper.
     wait: LuaValue,
     /// What its tasks are to wait for, shared with its sandbox.
@@ -475,6 +477,7 @@ pub fn open(index: usize, m: &Mod, host: Arc<dyn Host>) -> Result<Arc<Extension>
         game: opened.game,
         press: opened.press,
         dropped: opened.dropped,
+        task_ended: opened.task_ended,
         wait: opened.wait,
         waits,
         state: Mutex::new(State::default()),
@@ -607,7 +610,14 @@ impl Extension {
         let timed_out = watch::end();
         CURRENT.with(|c| c.set(previous));
         TASK.with(|t| t.replace(previous_task));
-        self.count(elapsed, timed_out);
+        // Only top-level stretches update timing totals and consecutive
+        // timeout counts: nested `spawn` stretches share the enclosing turn,
+        // so counting them would double-count elapsed time, triple-increment
+        // a single timeout, or let a trivial `spawn(function() end)` reset
+        // `timeouts` to 0 before an infinite loop.
+        if previous.is_none() {
+            self.count(elapsed, timed_out);
+        }
         match result {
             Err(e) => Stretch::Failed(e.to_string()),
             Ok(_) if thread.status() != ThreadStatus::Resumable => Stretch::Done,
@@ -795,7 +805,7 @@ impl Extension {
                     None if now >= *deadline => Some(fetch::answer(&self.lua, Err(fetch::Failure::Timeout))),
                     None => None,
                 },
-                Waiting::Tasks(handles) => handles.iter().any(|h| h.raw_get::<bool>("ended").unwrap_or(false)).then(|| Ok(MultiValue::new())),
+                Waiting::Tasks(handles) => handles.iter().any(|h| self.task_ended.call::<bool>(h.clone()).unwrap_or(false)).then(|| Ok(MultiValue::new())),
             };
             match came {
                 None => still.push(task),
@@ -909,10 +919,14 @@ impl Extension {
         let timed_out = watch::end();
         CURRENT.with(|c| c.set(previous));
         self.count(elapsed, timed_out);
-        let value = returned.map_err(|err| err.to_string()).and_then(|v| values::to_json(&v)).and_then(|v| {
-            eu4_harmony_remote::checks::save_data::size(v.to_string().len()).map_err(|r| r.message)?;
-            Ok(v)
-        });
+        let value = if timed_out {
+            Err(returned.err().map_or_else(|| watch::STOPPED.to_string(), |err| err.to_string()))
+        } else {
+            returned.map_err(|err| err.to_string()).and_then(|v| values::to_json(&v)).and_then(|v| {
+                eu4_harmony_remote::checks::save_data::size(v.to_string().len()).map_err(|r| r.message)?;
+                Ok(v)
+            })
+        };
         let outcome = match value {
             Ok(Value::Null) => Ok(None),
             Ok(v) => Ok(Some(v)),
