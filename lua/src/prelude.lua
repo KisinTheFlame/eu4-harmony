@@ -69,12 +69,12 @@ end
 
 -- Tasks awaited as promises are (ADR tasks-are-awaited-like-promises).
 -- spawn(fn, ...) runs fn as a task of its own and returns its handle at once,
--- or as soon as fn first waits; the handle keeps how the task ended: `ended`,
--- then `results` (table.pack of what fn returned) or `error` (what it raised,
--- or the cancelled error). The host keeps the task while it waits, and wakes
--- whoever awaits it once `ended` is set.
+-- or as soon as fn first waits; each handle's internal state (`ended`,
+-- `results`, `error`) lives in a private weak-keyed table rather than on the
+-- public handle table, so mod scripts cannot tamper with scheduler state while
+-- still remaining free to attach their own custom fields to a handle.
 local pack, unpack = table.pack, table.unpack
-local rawget, rawset, setmetatable = rawget, rawset, setmetatable
+local setmetatable = setmetatable
 
 local Cancelled = {
   __tostring = function(err)
@@ -88,20 +88,23 @@ end
 
 -- Each spawned task's handle by its thread, for a task that awaits itself.
 local handles = setmetatable({}, { __mode = "k" })
--- Known task handles, so mods cannot spoof or tamper with Task metatables.
-local task_handles = setmetatable({}, { __mode = "k" })
+-- Private task state keyed weakly by handle, serving as both authenticity check
+-- and tamper-proof storage for `ended`, `results`, and `error`.
+local task_states = setmetatable({}, { __mode = "k" })
 
 local Task = {}
 Task.__index = Task
 Task.__name = "eu4.Task"
 Task.__metatable = "eu4.Task"
 
--- Whether `value` is a task's handle; raises the error at `level` for a
+-- Returns `value`'s private task state; raises the error at `level` for a
 -- function `name` given something else.
 local function check_task(name, value, level)
-  if not task_handles[value] then
+  local state = task_states[value]
+  if not state then
     error(name .. " takes tasks, as spawn and async functions return them, not a " .. type(value), level + 1)
   end
+  return state
 end
 
 -- The task gives up its turn until one of `tasks` has ended.
@@ -122,40 +125,40 @@ local function raise(err)
 end
 
 function Task:await()
-  check_task("await", self, 2)
-  while not self.ended do
+  local state = check_task("await", self, 2)
+  while not state.ended do
     await_some("await", { self }, 2)
   end
-  if self.error ~= nil then
-    raise(self.error)
+  if state.error ~= nil then
+    raise(state.error)
   end
-  return unpack(self.results, 1, self.results.n)
+  return unpack(state.results, 1, state.results.n)
 end
 
 function Task:cancel()
-  check_task("cancel", self, 2)
-  if self.ended then
+  local state = check_task("cancel", self, 2)
+  if state.ended then
     return
   end
-  self.ended, self.error = true, cancelled()
+  state.ended, state.error = true, cancelled()
   cancel_task(self)
 end
 
 function Task:done()
-  check_task("done", self, 2)
-  return self.ended == true
+  local state = check_task("done", self, 2)
+  return state.ended == true
 end
 
 -- How a task's run ended: its results kept, or its error kept and raised
 -- again, so that the host logs it as any task's. A task cancelled first
 -- keeps its cancellation.
-local function settle(handle, ok, ...)
-  if not handle.ended then
-    handle.ended = true
+local function settle(state, ok, ...)
+  if not state.ended then
+    state.ended = true
     if ok then
-      handle.results = pack(...)
+      state.results = pack(...)
     else
-      handle.error = (...)
+      state.error = (...)
     end
   end
   if not ok then
@@ -169,10 +172,11 @@ spawn = function(fn, ...)
   end
   local args = pack(...)
   local handle = setmetatable({}, Task)
-  task_handles[handle] = true
+  local state = { ended = false }
+  task_states[handle] = state
   start(handle, function()
     handles[running()] = handle
-    return settle(handle, pcall(fn, unpack(args, 1, args.n)))
+    return settle(state, pcall(fn, unpack(args, 1, args.n)))
   end)
   return handle
 end
@@ -202,10 +206,11 @@ await_all = function(tasks)
   while true do
     local running_still = {}
     for _, t in ipairs(tasks) do
-      if not t.ended then
+      local state = task_states[t]
+      if not state.ended then
         running_still[#running_still + 1] = t
-      elseif t.error ~= nil then
-        raise(t.error)
+      elseif state.error ~= nil then
+        raise(state.error)
       end
     end
     if #running_still == 0 then
@@ -215,7 +220,7 @@ await_all = function(tasks)
   end
   local results = {}
   for i, t in ipairs(tasks) do
-    results[i] = t.results[1]
+    results[i] = task_states[t].results[1]
   end
   return results
 end
@@ -227,11 +232,12 @@ await_any = function(tasks)
   end
   while true do
     for i, t in ipairs(tasks) do
-      if t.ended then
-        if t.error ~= nil then
-          raise(t.error)
+      local state = task_states[t]
+      if state.ended then
+        if state.error ~= nil then
+          raise(state.error)
         end
-        return i, unpack(t.results, 1, t.results.n)
+        return i, unpack(state.results, 1, state.results.n)
       end
     end
     await_some("await_any", tasks, 2)
@@ -241,9 +247,10 @@ end
 -- A task dropped with its session: whoever awaits it later is told it was
 -- cancelled.
 local function dropped(handle)
-  if not rawget(handle, "ended") then
-    rawset(handle, "ended", true)
-    rawset(handle, "error", cancelled())
+  local state = task_states[handle]
+  if state and not state.ended then
+    state.ended = true
+    state.error = cancelled()
   end
 end
 
@@ -363,4 +370,4 @@ local function press(number, button)
   end
 end
 
-return game, press, dropped
+return game, press, dropped, task_states

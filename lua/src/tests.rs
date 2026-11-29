@@ -1315,3 +1315,41 @@ fn save_data_stops_extension_after_repeated_timeouts() {
     assert!(e.state().stopped.is_some());
     assert!(e.save_data().is_none());
 }
+
+#[test]
+fn task_handle_field_writes_cannot_desynchronize_private_task_state() {
+    let main = r#"
+        return {
+          on_day = function()
+            local h = spawn(function()
+              local res = http.fetch("https://api.example.com/value")
+              return res.body
+            end)
+            -- Writing internal-looking names or custom fields on the public handle
+            -- must not affect scheduler state, while custom fields stay readable.
+            h.ended = true
+            h.results = { "forged" }
+            h.error = "forged-error"
+            h.tag = "custom-ok"
+            assert(not h:done(), "public h.ended write must not mark task done")
+            assert(h.tag == "custom-ok")
+            local got = h:await()
+            assert(h:done())
+            GOT = got .. ":" .. h.tag
+          end,
+        }
+    "#;
+    let (e, host) = load_with("task-private-state", main, &[("eu4-harmony/manifest.toml", NETWORK)]).unwrap();
+    e.handle("on_day", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    // Polling before the fetch completes must not wake the awaiter despite h.ended = true.
+    e.poll();
+    assert_eq!(e.waiting(), 2);
+    // Complete the fetch and verify the real result flows through untouched.
+    let answer = fetch::Response { status: 200, headers: Vec::new(), body: "real-body".into() };
+    *host.requests.lock().unwrap()[0].1.lock().unwrap() = Some(Ok(answer));
+    e.poll();
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(e.waiting(), 0);
+    assert_eq!(text(e.lua.globals().get("GOT").unwrap()), "real-body:custom-ok");
+}

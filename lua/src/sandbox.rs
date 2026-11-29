@@ -31,6 +31,9 @@ pub struct Opened {
     /// The prelude's own function that marks a dropped task's handle
     /// cancelled.
     pub dropped: Function,
+    /// Private weak-keyed table mapping each task handle to its internal state
+    /// (`ended`, `results`, `error`).
+    pub task_states: Table,
     pub wait: LuaValue,
     /// The state's main thread, for the time limit on plain calls.
     pub main_state: *const c_void,
@@ -252,7 +255,7 @@ pub fn open(at: &Opening) -> mlua::Result<Opened> {
         let text = at_tooltip.host.tooltip(at_tooltip.index, window.as_deref(), &widget).map_err(mlua::Error::runtime)?;
         text.to_lua(lua)
     })?;
-    let (game, press, dropped): (Table, Function, Function) = lua.load(include_str!("prelude.lua")).set_name("@prelude").call((
+    let (game, press, dropped, task_states): (Table, Function, Function, Table) = lua.load(include_str!("prelude.lua")).set_name("@prelude").call((
         call,
         wait.clone(),
         task,
@@ -286,7 +289,7 @@ pub fn open(at: &Opening) -> mlua::Result<Opened> {
     )?;
     game.set("map", map)?;
     let main_state = main_state(&lua);
-    Ok(Opened { lua, game, press, dropped, wait, main_state })
+    Ok(Opened { lua, game, press, dropped, task_states, wait, main_state })
 }
 
 /// The state's main thread, a `lua_State*`.
