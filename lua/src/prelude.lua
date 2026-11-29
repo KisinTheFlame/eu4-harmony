@@ -333,11 +333,12 @@ local actions = {}
 local function handle(number)
   return setmetatable({ number = number }, {
     __index = {
-      close = function(popup)
-        actions[popup.number] = nil
-        close_popup(popup.number)
+      close = function()
+        actions[number] = nil
+        close_popup(number)
       end,
     },
+    __metatable = "eu4.Popup",
   })
 end
 
