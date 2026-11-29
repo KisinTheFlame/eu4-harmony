@@ -238,31 +238,34 @@ impl SnapshotPin {
         if ptr == 0 {
             return None;
         }
-        LOCAL_READER.with(|slot| {
-            let slot_ptr: *const ReaderSlot = Arc::as_ptr(slot);
-            let prev = slot.pinned_ptr.load(Ordering::Relaxed);
-            if prev == ptr {
-                // Already pinned by an outer hook on this thread.
-                return Some(Self { slot: slot_ptr, prev, snap: ptr as *const ThreatSnapshot });
-            }
-            loop {
-                slot.pinned_ptr.store(ptr, Ordering::Relaxed);
-                // Asymmetric barrier paired with `FlushProcessWriteBuffers()`
-                // in `SnapshotGuard::drop`: zero CPU fence instructions on the
-                // hot reader path, while still guaranteeing either we see
-                // `SNAPSHOT_PTR == 0` or the dropper sees `pinned_ptr == ptr`.
-                compiler_fence(Ordering::SeqCst);
-                let confirm = SNAPSHOT_PTR.load(Ordering::Acquire);
-                if confirm == ptr {
+        LOCAL_READER
+            .try_with(|slot| {
+                let slot_ptr: *const ReaderSlot = Arc::as_ptr(slot);
+                let prev = slot.pinned_ptr.load(Ordering::Relaxed);
+                if prev == ptr {
+                    // Already pinned by an outer hook on this thread.
                     return Some(Self { slot: slot_ptr, prev, snap: ptr as *const ThreatSnapshot });
                 }
-                if confirm == 0 {
-                    slot.pinned_ptr.store(prev, Ordering::Release);
-                    return None;
+                loop {
+                    slot.pinned_ptr.store(ptr, Ordering::Relaxed);
+                    // Asymmetric barrier paired with `FlushProcessWriteBuffers()`
+                    // in `SnapshotGuard::drop`: zero CPU fence instructions on the
+                    // hot reader path, while still guaranteeing either we see
+                    // `SNAPSHOT_PTR == 0` or the dropper sees `pinned_ptr == ptr`.
+                    compiler_fence(Ordering::SeqCst);
+                    let confirm = SNAPSHOT_PTR.load(Ordering::Acquire);
+                    if confirm == ptr {
+                        return Some(Self { slot: slot_ptr, prev, snap: ptr as *const ThreatSnapshot });
+                    }
+                    if confirm == 0 {
+                        slot.pinned_ptr.store(prev, Ordering::Release);
+                        return None;
+                    }
+                    ptr = confirm;
                 }
-                ptr = confirm;
-            }
-        })
+            })
+            .ok()
+            .flatten()
     }
 
     #[inline]
@@ -1042,12 +1045,18 @@ impl Drop for SnapshotGuard {
             // that missed `SNAPSHOT_PTR == 0` has already published `self.raw`
             // to its `ReaderSlot`.
             unsafe { FlushProcessWriteBuffers() };
-            // Wait for any concurrent reader on any thread to release its
-            // hazard pin before reclaiming/recycling the snapshot storage.
-            let reclaimed = if let Ok(slots) = READER_SLOTS.lock() {
+            // Prune exited threads' slots and collect only slots currently
+            // pinning `self.raw` while holding the mutex, then drop the mutex
+            // before spinning so new threads entering `LOCAL_READER` are never
+            // blocked behind a parked reader.
+            let pending: Option<Vec<Arc<ReaderSlot>>> = READER_SLOTS.lock().ok().map(|mut slots| {
+                slots.retain(|s| Arc::strong_count(s) > 1 || s.pinned_ptr.load(Ordering::Acquire) != 0);
+                slots.iter().filter(|s| s.pinned_ptr.load(Ordering::Acquire) == self.raw).cloned().collect()
+            });
+            let reclaimed = if let Some(pending) = pending {
                 let mut spins = 0u32;
                 loop {
-                    let busy = slots.iter().any(|s| s.pinned_ptr.load(Ordering::Acquire) == self.raw);
+                    let busy = pending.iter().any(|s| s.pinned_ptr.load(Ordering::Acquire) == self.raw);
                     if !busy {
                         break true;
                     }
@@ -1074,7 +1083,8 @@ impl Drop for SnapshotGuard {
 
 #[called_by_game]
 unsafe extern "C" fn ai_stage_hook(a0: usize, a1: usize) {
-    let _guard = if SNAPSHOT_PTR.load(Ordering::Acquire) == 0 {
+    let has_tasks = a0 != 0 && unsafe { *((a0 + 0x14) as *const i32) } > 0;
+    let _guard = if has_tasks && SNAPSHOT_PTR.load(Ordering::Acquire) == 0 {
         let m = crate::native::hooked_memory();
         if let Some(snap) = unsafe { build_snapshot(&m) } {
             unsafe { prioritize_search_day_tasks(&m, a0, snap.countries, snap.country_count) };
@@ -1480,7 +1490,12 @@ unsafe extern "C" fn country_primitive_hook(country: usize) -> u8 {
         if let Some(pin) = SnapshotPin::acquire() {
             let snap = pin.get();
             let idx = unsafe { *((country + COUNTRY_TAG_INDEX) as *const i16) };
-            if idx >= 0 && (idx as usize) < snap.country_primitive.len() {
+            let matches_table = idx >= 0
+                && (idx as usize) < snap.country_primitive.len()
+                && (idx as usize) < snap.country_count
+                && snap.countries != 0
+                && unsafe { *((snap.countries + (idx as usize) * 8) as *const usize) } == country;
+            if matches_table {
                 let slot = unsafe { snap.country_primitive.get_unchecked(idx as usize) };
                 let cached = slot.load(Ordering::Relaxed);
                 let ours = if cached != PRIMITIVE_UNSET {
