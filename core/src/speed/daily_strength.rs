@@ -21,15 +21,10 @@
 //!
 //! Checked mode (`speed::checked`) verifies every cache hit against the game's
 //! own `0x93c790` on the main thread.
+use super::modifier_set::ModifierSetView;
 use crate::base::called_by_game;
 use crate::native::hooks;
-use crate::native::objects::campaign::{
-    classes::ARMY as ARMY_VTABLE,
-    country,
-    modifier_set::{BY_MODIFIER, COUNT, PAIRS},
-    modifiers::OWN as MODIFIERS_OWN,
-    regiment, tag, unit,
-};
+use crate::native::objects::campaign::{classes::ARMY as ARMY_VTABLE, country, modifiers::OWN as MODIFIERS_OWN, regiment, tag, unit};
 use crate::native::points::{Function, Point};
 use crate::native::speed_up::{self as speed, SpeedUp};
 use crate::speed::pool::{Work, WorkerPool};
@@ -185,15 +180,7 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
 
     // Country modifier set at `country + 0x28c8 + 8` (`country + 0x28d0`).
     let mod_set = country + MODIFIERS_STATE + MODIFIERS_OWN;
-    let by_mod = unsafe { *((mod_set + BY_MODIFIER) as *const u8) };
-    let mod_count = unsafe { *((mod_set + COUNT) as *const i32) }.max(0) as usize;
-    let mod_pairs = unsafe { *((mod_set + PAIRS) as *const *const u64) };
-    h = mix(h, ((by_mod as u64) << 32) | (mod_count as u64));
-    if !mod_pairs.is_null() && mod_count > 0 {
-        for i in 0..mod_count {
-            h = mix(h, unsafe { *mod_pairs.add(i) });
-        }
-    }
+    h = unsafe { ModifierSetView::from_native(mod_set).fingerprint_into(h, mix) };
 
     // Special-unit modifiers array at `country + 0x210` / `+0x21c` (`0xaedf20`).
     let special_count = unsafe { *((country + COUNTRY_SPECIAL_MODS_COUNT) as *const i32) }.max(0) as usize;
@@ -207,15 +194,7 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
                 let set = unsafe { *((entry + 0x30) as *const usize) };
                 h = mix(h, set as u64);
                 if set != 0 {
-                    let s_by_mod = unsafe { *((set + BY_MODIFIER) as *const u8) };
-                    let s_count = unsafe { *((set + COUNT) as *const i32) }.max(0) as usize;
-                    let s_pairs = unsafe { *((set + PAIRS) as *const *const u64) };
-                    h = mix(h, ((s_by_mod as u64) << 32) | (s_count as u64));
-                    if !s_pairs.is_null() && s_count > 0 {
-                        for j in 0..s_count {
-                            h = mix(h, unsafe { *s_pairs.add(j) });
-                        }
-                    }
+                    h = unsafe { ModifierSetView::from_native(set).fingerprint_into(h, mix) };
                 }
             }
         }
@@ -269,15 +248,7 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
             let lmods = unsafe { *((leader + LEADER_MODIFIERS) as *const usize) };
             h = mix(h, lmods as u64);
             if lmods != 0 {
-                let l_by_mod = unsafe { *((lmods + BY_MODIFIER) as *const u8) };
-                let l_count = unsafe { *((lmods + COUNT) as *const i32) }.max(0) as usize;
-                let l_pairs = unsafe { *((lmods + PAIRS) as *const *const u64) };
-                h = mix(h, ((l_by_mod as u64) << 32) | (l_count as u64));
-                if !l_pairs.is_null() && l_count > 0 {
-                    for j in 0..l_count {
-                        h = mix(h, unsafe { *l_pairs.add(j) });
-                    }
-                }
+                h = unsafe { ModifierSetView::from_native(lmods).fingerprint_into(h, mix) };
             }
         }
         h = mix(h, unsafe { *((u + UNIT_MERC_COMPANY) as *const usize) } as u64);
@@ -538,6 +509,7 @@ fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native::objects::campaign::modifier_set::{COUNT, PAIRS};
 
     #[test]
     fn fingerprint_detects_country_and_regiment_mutations() {

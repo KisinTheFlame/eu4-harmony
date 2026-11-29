@@ -18,12 +18,9 @@
 //! In checked mode (`speed::checked`), `0xd5474c` evaluates `0xaebeb0` before
 //! and after merging the remaining 638 country modifiers into `local_108` and
 //! verifies that every regiment's upkeep matches the game's answer.
-use super::modifier_sums::{self, append_pair, linear_search, Pair, CAP, EMPTY_MODIFIER};
+use super::modifier_set::{self, LiveModifierSet, ModifierSetView, ModifierStorage};
 use crate::base::called_by_game;
-use crate::native::objects::campaign::{
-    modifier_set::{BY_MODIFIER, COUNT, PAIRS},
-    modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES},
-};
+use crate::native::objects::campaign::modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES};
 use crate::native::points::Point;
 use crate::native::speed_up::{self as speed, SpeedUp};
 use std::cell::Cell;
@@ -56,11 +53,6 @@ thread_local! {
     static PENDING_CHECK_COUNTRY_MODS: Cell<usize> = const { Cell::new(0) };
 }
 
-#[inline]
-fn is_upkeep_modifier(id: i32) -> bool {
-    UPKEEP_MODIFIERS.contains(&id)
-}
-
 /// Returns true when every one of the 8 upkeep modifier definitions has a null
 /// `+0x40` transform object, guaranteeing `0xaebeb0` cannot read any other
 /// modifier ID from `param_2`.
@@ -80,40 +72,6 @@ unsafe fn upkeep_transforms_absent() -> bool {
     true
 }
 
-/// Merges only `UPKEEP_MODIFIERS` from `added_pairs` (a `by_modifier` array of
-/// `added_count` slots, at least `0x240`) into pair-mode `set`.
-unsafe fn merge_upkeep_modifiers(
-    set: usize,
-    set_pairs: &mut *mut Pair,
-    set_count: &mut usize,
-    set_cap: &mut i32,
-    added_pairs: *const Pair,
-    added_count: usize,
-) {
-    for &id in &UPKEEP_MODIFIERS {
-        let entry = unsafe { *added_pairs.add(id as usize) };
-        if entry.modifier == EMPTY_MODIFIER {
-            continue;
-        }
-        let val = if entry.modifier == id {
-            entry.value
-        } else if (0..EMPTY_MODIFIER).contains(&entry.modifier) && (entry.modifier as usize) < added_count {
-            unsafe { (*added_pairs.offset(entry.modifier as isize)).value }
-        } else {
-            entry.value
-        };
-        if val == 0 {
-            continue;
-        }
-        if let Some(place) = unsafe { linear_search(*set_pairs, *set_count, entry.modifier) } {
-            let dst = unsafe { &mut (*(*set_pairs).add(place)).value };
-            *dst = dst.wrapping_add(val);
-        } else {
-            unsafe { append_pair(set, set_pairs, set_count, set_cap, entry.modifier, val) };
-        }
-    }
-}
-
 #[called_by_game]
 unsafe extern "C" fn filter_country_modifiers(set: usize, country_mods: usize) {
     let checked = speed::checked(&SPEED_UP);
@@ -122,29 +80,18 @@ unsafe extern "C" fn filter_country_modifiers(set: usize, country_mods: usize) {
     }
     if set == 0 || country_mods == 0 || set == country_mods {
         PENDING_CHECK_COUNTRY_MODS.with(|c| c.set(0));
-        unsafe { modifier_sums::sum_sets(set, country_mods, false) };
+        unsafe { modifier_set::sum_live(set, country_mods, false, false, |_, _, _| {}) };
         return;
     }
-    let set_by_mod = unsafe { *((set + BY_MODIFIER) as *const u8) } != 0;
-    let added_by_mod = unsafe { *((country_mods + BY_MODIFIER) as *const u8) } != 0;
-    let added_count = unsafe { *((country_mods + COUNT) as *const i32) };
-    if set_by_mod || !added_by_mod || added_count <= 0x23f || !unsafe { upkeep_transforms_absent() } {
+    let mut dst = unsafe { LiveModifierSet::from_native(set) };
+    let src = unsafe { ModifierSetView::from_native(country_mods) };
+    if dst.by_modifier() || !src.by_modifier() || src.count() <= 0x23f || !src.has_pairs() || !unsafe { upkeep_transforms_absent() } {
         PENDING_CHECK_COUNTRY_MODS.with(|c| c.set(0));
-        unsafe { modifier_sums::sum_sets(set, country_mods, false) };
+        unsafe { modifier_set::sum_live(set, country_mods, false, false, |_, _, _| {}) };
         return;
     }
 
-    let mut set_pairs = unsafe { *((set + PAIRS) as *const *mut Pair) };
-    let mut set_count = unsafe { *((set + COUNT) as *const i32) }.max(0) as usize;
-    let mut set_cap = unsafe { *((set + CAP) as *const i32) };
-    let added_pairs = unsafe { *((country_mods + PAIRS) as *const *const Pair) };
-    if added_pairs.is_null() {
-        PENDING_CHECK_COUNTRY_MODS.with(|c| c.set(0));
-        unsafe { modifier_sums::sum_sets(set, country_mods, false) };
-        return;
-    }
-
-    unsafe { merge_upkeep_modifiers(set, &mut set_pairs, &mut set_count, &mut set_cap, added_pairs, added_count as usize) };
+    unsafe { modifier_set::merge_selected_by_modifier(&mut dst, src, &UPKEEP_MODIFIERS) };
     PENDING_CHECK_COUNTRY_MODS.with(|c| c.set(if checked { country_mods } else { 0 }));
 }
 
@@ -157,37 +104,12 @@ unsafe extern "C" fn checked_upkeep_calc(regiment: usize, set: usize) -> i32 {
     if country_mods != 0 && speed::checked(&SPEED_UP) {
         // Merge every non-upkeep country modifier into `set` and re-evaluate
         // `0xaebeb0` to verify that omitting them cannot change the answer.
-        let added_count = unsafe { *((country_mods + COUNT) as *const i32) }.max(0) as usize;
-        let added_pairs = unsafe { *((country_mods + PAIRS) as *const *const Pair) };
-        if added_pairs.is_null() {
+        let src = unsafe { ModifierSetView::from_native(country_mods) };
+        if !src.has_pairs() {
             return fast;
         }
-        let mut set_pairs = unsafe { *((set + PAIRS) as *const *mut Pair) };
-        let mut set_count = unsafe { *((set + COUNT) as *const i32) }.max(0) as usize;
-        let mut set_cap = unsafe { *((set + CAP) as *const i32) };
-        for i in 0..added_count {
-            if is_upkeep_modifier(i as i32) {
-                continue;
-            }
-            let entry = unsafe { *added_pairs.add(i) };
-            let modifier = entry.modifier;
-            if modifier == EMPTY_MODIFIER {
-                continue;
-            }
-            let val = if modifier == i as i32 {
-                entry.value
-            } else if (0..EMPTY_MODIFIER).contains(&modifier) && (modifier as usize) < added_count {
-                unsafe { (*added_pairs.offset(modifier as isize)).value }
-            } else {
-                entry.value
-            };
-            if let Some(place) = unsafe { linear_search(set_pairs, set_count, modifier) } {
-                let dst = unsafe { &mut (*set_pairs.add(place)).value };
-                *dst = dst.wrapping_add(val);
-            } else {
-                unsafe { append_pair(set, &mut set_pairs, &mut set_count, &mut set_cap, modifier, val) };
-            }
-        }
+        let mut dst = unsafe { LiveModifierSet::from_native(set) };
+        unsafe { modifier_set::merge_excluding_by_modifier(&mut dst, src, &UPKEEP_MODIFIERS) };
         let game = unsafe { upkeep(regiment, set, 0) };
         speed::compared(&SPEED_UP, fast == game, || format!("regiment upkeep for {regiment:#x}: filtered {fast}, full merge {game}"));
     }
@@ -261,8 +183,6 @@ fn points() -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     extern "C" fn capture_args(local_set: usize, country_mods: usize) -> usize {
         local_set ^ country_mods.rotate_left(17)
     }
@@ -279,10 +199,6 @@ mod tests {
                 "lea rdx, [rax + 8]",
                 call capture_args -> rax,
             ),
-            // Compute the same hash from `r10` and original `game_rax + 8` via caller verification:
-            // store `(actual - expected)` in rax by returning `actual ^ expected`? Even simpler:
-            // return `actual` vs `r10` difference in another probe. Here compare `rax` directly
-            // by packing `actual == (r10 ^ (game_rax+8).rotate_left(17))`.
             "lea r11, [rcx + 8]",
             "rol r11, 17",
             "xor r10, r11",
@@ -296,43 +212,5 @@ mod tests {
     #[test]
     fn stub_reads_game_rsp_plus_0x60_and_rax_plus_8_through_call_rust() {
         assert_eq!(stack_and_rax_probe(0x1234_5678_0000), 0);
-    }
-
-    #[test]
-    fn merge_upkeep_modifiers_copies_only_the_eight_upkeep_ids_and_preserves_existing_pairs() {
-        let mut country = vec![Pair { modifier: EMPTY_MODIFIER, value: 0 }; 0x287];
-        country[0x10] = Pair { modifier: 0x10, value: 9999 };
-        country[0x15b] = Pair { modifier: 0x15b, value: -150 };
-        country[0x1fa] = Pair { modifier: 0x1fa, value: 200 };
-        country[0x201] = Pair { modifier: 0x201, value: 0 };
-        country[0x23f] = Pair { modifier: 0x23f, value: 500 };
-        country[0x250] = Pair { modifier: 0x250, value: 7777 };
-
-        let mut dst_buf = [Pair { modifier: 0, value: 0 }; 8];
-        dst_buf[0] = Pair { modifier: 0x15b, value: 50 };
-        dst_buf[1] = Pair { modifier: 0x42, value: 12 };
-
-        let mut set_storage = [0u8; 0x80];
-        let set_addr = set_storage.as_mut_ptr() as usize;
-        unsafe {
-            *((set_addr + COUNT) as *mut i32) = 2;
-        }
-        let mut set_pairs = dst_buf.as_mut_ptr();
-        let mut set_count = 2usize;
-        let mut set_cap = 8i32;
-
-        unsafe {
-            merge_upkeep_modifiers(set_addr, &mut set_pairs, &mut set_count, &mut set_cap, country.as_ptr(), country.len());
-        }
-
-        assert_eq!(set_count, 4);
-        assert_eq!(dst_buf[0].modifier, 0x15b);
-        assert_eq!(dst_buf[0].value, -100, "added onto existing regiment pair");
-        assert_eq!(dst_buf[1].modifier, 0x42);
-        assert_eq!(dst_buf[1].value, 12);
-        assert_eq!(dst_buf[2].modifier, 0x1fa);
-        assert_eq!(dst_buf[2].value, 200);
-        assert_eq!(dst_buf[3].modifier, 0x23f);
-        assert_eq!(dst_buf[3].value, 500);
     }
 }
