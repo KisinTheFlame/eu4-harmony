@@ -34,7 +34,9 @@ pub fn middle(frame: Option<(u32, u32)>) -> Option<[i32; 2]> {
 /// A position in the frame, `frame` pixels large, in the client area.
 fn to_client((x, y): Position, frame: (u32, u32)) -> [i32; 2] {
     match client() {
-        Some((w, h)) if (w as u32, h as u32) != frame => [(x as i64 * w as i64 / frame.0 as i64) as i32, (y as i64 * h as i64 / frame.1 as i64) as i32],
+        Some((w, h)) if frame.0 > 0 && frame.1 > 0 && (w as u32, h as u32) != frame => {
+            [(x as i64 * w as i64 / frame.0 as i64) as i32, (y as i64 * h as i64 / frame.1 as i64) as i32]
+        }
         _ => [x as i32, y as i32],
     }
 }

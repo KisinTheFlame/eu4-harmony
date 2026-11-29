@@ -374,7 +374,7 @@ extern "C" fn renderer_entries() {
         "mov r11d, dword ptr gs:[0x48]",
         "cmp r11d, dword ptr [rip + {main}]",
         "jne 4f",
-        call_rust!("mov ecx, eax", call renderer_called),
+        call_rust!(called, "mov ecx, eax", call renderer_called),
         "4:",
         "lea r11, [rip + {originals}]",
         "jmp qword ptr [r11 + rax * 8]",
