@@ -347,6 +347,16 @@ mod tests {
     /// never probes `JUMP_STUBS`.
     #[test]
     fn non_jump_naked_stubs_use_called_call_rust() {
+        fn contains_ident(haystack: &str, ident: &str) -> bool {
+            let b = haystack.as_bytes();
+            let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+            haystack.match_indices(ident).any(|(i, _)| {
+                let left_ok = i == 0 || !is_ident(b[i - 1]);
+                let right_ok = i + ident.len() >= b.len() || !is_ident(b[i + ident.len()]);
+                left_ok && right_ok
+            })
+        }
+
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut stack = vec![src];
         let mut bad = Vec::new();
@@ -357,7 +367,7 @@ mod tests {
                     stack.push(path);
                 } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("stub.rs") {
                     let text = std::fs::read_to_string(&path).unwrap();
-                    let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+                    let prod = crate::native::points::strip_cfg_test_items(&text);
                     let mut search_from = 0usize;
                     while let Some(pos) = prod[search_from..].find("#[unsafe(naked)]") {
                         let start = search_from + pos;
@@ -378,6 +388,10 @@ mod tests {
                                 }
                             }
                         }
+                        if name.is_empty() {
+                            search_from = start + end;
+                            continue;
+                        }
                         let body = &rest[fn_pos + open..end];
                         let mut call_off = 0usize;
                         let mut uses_jump_call_rust = false;
@@ -391,9 +405,22 @@ mod tests {
                         }
                         if uses_jump_call_rust {
                             let registered_as_jump = prod.match_indices("Point::jump(").any(|(ji, _)| {
-                                let slice = &prod[ji..];
-                                let end_call = slice.find("),").or_else(|| slice.find(").")).unwrap_or(slice.len().min(400));
-                                slice[..end_call].contains(&name)
+                                let args_start = ji + "Point::jump(".len();
+                                let slice = &prod[args_start..];
+                                let mut paren = 1usize;
+                                let mut args_end = slice.len();
+                                for (k, ch) in slice.char_indices() {
+                                    if ch == '(' {
+                                        paren += 1;
+                                    } else if ch == ')' {
+                                        paren -= 1;
+                                        if paren == 0 {
+                                            args_end = k;
+                                            break;
+                                        }
+                                    }
+                                }
+                                contains_ident(&slice[..args_end], &name)
                             });
                             if !registered_as_jump {
                                 bad.push(format!("{}:{name}", path.display()));

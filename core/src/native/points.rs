@@ -649,6 +649,168 @@ pub fn install(m: Memory, points: &[Point]) -> Result<Installed> {
     }
 }
 
+/// Strips `#[cfg(test)]` attributes and the single item/statement each
+/// governs, while preserving comments/strings outside removed items and
+/// respecting comments and string literals when matching delimiters.
+#[cfg(test)]
+pub(crate) fn strip_cfg_test_items(src: &str) -> String {
+    fn is_ident_byte(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_'
+    }
+
+    fn skip_non_code(b: &[u8], i: usize) -> Option<usize> {
+        let n = b.len();
+        if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
+            let mut j = i + 2;
+            while j < n && b[j] != b'\n' {
+                j += 1;
+            }
+            return Some(j);
+        }
+        if i + 1 < n && b[i] == b'/' && b[i + 1] == b'*' {
+            let mut j = i + 2;
+            let mut depth = 1usize;
+            while j + 1 < n && depth > 0 {
+                if b[j] == b'/' && b[j + 1] == b'*' {
+                    depth += 1;
+                    j += 2;
+                } else if b[j] == b'*' && b[j + 1] == b'/' {
+                    depth -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            return Some(j);
+        }
+        if b[i] == b'r' && (i == 0 || !is_ident_byte(b[i - 1])) {
+            let mut j = i + 1;
+            let mut hashes = 0usize;
+            while j < n && b[j] == b'#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < n && b[j] == b'"' {
+                j += 1;
+                while j < n {
+                    if b[j] == b'"' && b[j + 1..].starts_with(&vec![b'#'; hashes]) {
+                        return Some(j + 1 + hashes);
+                    }
+                    j += 1;
+                }
+                return Some(n);
+            }
+        }
+        if b[i] == b'"' {
+            let mut j = i + 1;
+            while j < n {
+                if b[j] == b'\\' {
+                    j += 2;
+                    continue;
+                }
+                if b[j] == b'"' {
+                    return Some(j + 1);
+                }
+                j += 1;
+            }
+            return Some(n);
+        }
+        if b[i] == b'\'' {
+            if i + 2 < n && b[i + 1] == b'\\' {
+                let mut j = i + 2;
+                while j < n && b[j] != b'\'' && b[j] != b'\n' {
+                    j += 1;
+                }
+                if j < n && b[j] == b'\'' {
+                    return Some(j + 1);
+                }
+            } else if i + 2 < n && b[i + 2] == b'\'' {
+                return Some(i + 3);
+            }
+        }
+        None
+    }
+
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if let Some(next) = skip_non_code(b, i) {
+            out.extend_from_slice(&b[i..next]);
+            i = next;
+            continue;
+        }
+        if b[i..].starts_with(b"#[cfg(test)]") {
+            i += b"#[cfg(test)]".len();
+            loop {
+                while i < n && b[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if let Some(next) = skip_non_code(b, i) {
+                    i = next;
+                    continue;
+                }
+                if b[i..].starts_with(b"#[") {
+                    let mut br = 0usize;
+                    while i < n {
+                        if let Some(next) = skip_non_code(b, i) {
+                            i = next;
+                            continue;
+                        }
+                        if b[i] == b'[' {
+                            br += 1;
+                        } else if b[i] == b']' {
+                            br -= 1;
+                            if br == 0 {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                break;
+            }
+            let mut depth = 0usize;
+            let mut saw_brace = false;
+            while i < n {
+                if let Some(next) = skip_non_code(b, i) {
+                    i = next;
+                    continue;
+                }
+                match b[i] {
+                    b'{' => {
+                        saw_brace = true;
+                        depth += 1;
+                        i += 1;
+                    }
+                    b'}' => {
+                        i += 1;
+                        if depth > 0 {
+                            depth -= 1;
+                            if saw_brace && depth == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    b';' if !saw_brace && depth == 0 => {
+                        i += 1;
+                        break;
+                    }
+                    _ => i += 1,
+                }
+            }
+            out.push(b'\n');
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::hooks::Call;
@@ -1331,68 +1493,237 @@ mod tests {
         assert!(err.contains("c0000005"), "{err}");
     }
 
-    /// Collects all RVA constants (`>= IMAGE`) defined across `core/src`, plus
-    /// per-file local constants and `use ... as ALIAS` renamings, so static
-    /// checks can resolve every `.at(CONST)` call site to its exact RVA.
-    fn collect_rva_constants(files: &[std::path::PathBuf]) -> (std::collections::HashMap<String, usize>, std::collections::HashMap<String, Vec<usize>>) {
-        let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
-        let mut scalars = std::collections::HashMap::new();
-        let mut arrays = std::collections::HashMap::new();
-        for file in files {
-            let text = std::fs::read_to_string(file).unwrap();
-            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
-            for line in prod.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
-                let Some((_, rest)) = line.split_once("const ") else { continue };
-                if let Some((name, after)) = rest.split_once(": GameFunction<") {
-                    if let Some(at) = after.find("GameFunction::at(") {
-                        if let Some(val) = after[at + "GameFunction::at(".len()..].split(')').next().and_then(hex) {
-                            scalars.insert(name.trim().to_string(), val);
+    /// Strips `//` and `/* ... */` comments (preserving string literals) so
+    /// multi-line `.at(...)` and `.call(...)` scans ignore commented-out code.
+    fn strip_comments(src: &str) -> String {
+        let b = src.as_bytes();
+        let n = b.len();
+        let mut out = Vec::with_capacity(n);
+        let mut i = 0usize;
+        while i < n {
+            if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
+                while i < n && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if i + 1 < n && b[i] == b'/' && b[i + 1] == b'*' {
+                i += 2;
+                let mut depth = 1usize;
+                while i + 1 < n && depth > 0 {
+                    if b[i] == b'/' && b[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if b[i] == b'*' && b[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        if b[i] == b'\n' {
+                            out.push(b'\n');
+                        }
+                        i += 1;
+                    }
+                }
+                out.push(b' ');
+                continue;
+            }
+            if b[i] == b'"' {
+                out.push(b[i]);
+                i += 1;
+                while i < n {
+                    out.push(b[i]);
+                    if b[i] == b'\\' && i + 1 < n {
+                        out.push(b[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            out.push(b[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    struct RvaIndex {
+        /// Fully qualified module path (`a::b::CONST`) -> RVA.
+        qualified_scalars: std::collections::HashMap<String, usize>,
+        /// Unqualified name -> unique RVA (only populated when every definition
+        /// with that name across the crate has the exact same RVA).
+        unique_scalars: std::collections::HashMap<String, usize>,
+        /// Fully qualified module path -> array of RVAs.
+        qualified_arrays: std::collections::HashMap<String, Vec<usize>>,
+        /// Unqualified name -> unique array of RVAs.
+        unique_arrays: std::collections::HashMap<String, Vec<usize>>,
+        /// Qualified `GameFunction` constant paths -> RVA.
+        qualified_game_fns: std::collections::HashMap<String, usize>,
+        /// Unqualified `GameFunction` constant names -> unique RVA.
+        unique_game_fns: std::collections::HashMap<String, usize>,
+    }
+
+    impl RvaIndex {
+        fn build(root: &std::path::Path, files: &[std::path::PathBuf]) -> Self {
+            use std::collections::HashMap;
+            let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
+            let mut qualified_scalars = HashMap::new();
+            let mut scalar_sets: HashMap<String, std::collections::BTreeSet<usize>> = HashMap::new();
+            let mut qualified_arrays = HashMap::new();
+            let mut array_sets: HashMap<String, std::collections::BTreeSet<Vec<usize>>> = HashMap::new();
+            let mut qualified_game_fns = HashMap::new();
+            let mut game_fn_sets: HashMap<String, std::collections::BTreeSet<usize>> = HashMap::new();
+
+            for file in files {
+                let rel = file.strip_prefix(root).unwrap();
+                let mut file_mod: Vec<String> =
+                    rel.parent().map(|p| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+                let stem = rel.file_stem().unwrap().to_string_lossy();
+                if stem != "mod" && stem != "lib" {
+                    file_mod.push(stem.into_owned());
+                }
+
+                let text = std::fs::read_to_string(file).unwrap();
+                let prod = strip_comments(&strip_cfg_test_items(&text));
+                let mut mod_stack: Vec<(String, usize)> = Vec::new();
+                let mut brace_depth = 0usize;
+                for raw_line in prod.lines() {
+                    let line = raw_line.trim();
+                    // Track inline `mod foo { ... }` blocks so nested constants
+                    // get their exact qualified path (e.g. `campaign::functions::PAPACY_CURIA`).
+                    if let Some(after_mod) = line
+                        .strip_prefix("pub mod ")
+                        .or_else(|| line.strip_prefix("pub(crate) mod "))
+                        .or_else(|| line.strip_prefix("pub(super) mod "))
+                        .or_else(|| line.strip_prefix("mod "))
+                    {
+                        if line.contains('{') {
+                            let mname: String = after_mod.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                            if !mname.is_empty() {
+                                mod_stack.push((mname, brace_depth));
+                            }
                         }
                     }
-                    continue;
-                }
-                if let Some((head, values)) = rest.split_once("] = [").filter(|(kind, _)| kind.contains(": [usize; ")) {
-                    if let Some((name, _)) = head.split_once(':') {
-                        let vals: Vec<usize> = values.trim_end_matches("];").split(',').filter_map(|v| hex(v.trim())).filter(|&v| v >= IMAGE).collect();
-                        if !vals.is_empty() {
-                            arrays.insert(name.trim().to_string(), vals);
+
+                    if let Some((_, rest)) = line.split_once("const ") {
+                        let mut parts = file_mod.clone();
+                        parts.extend(mod_stack.iter().map(|(m, _)| m.clone()));
+                        let qual = |name: &str| {
+                            if parts.is_empty() {
+                                name.to_string()
+                            } else {
+                                format!("{}::{name}", parts.join("::"))
+                            }
+                        };
+                        if let Some((name, after)) = rest.split_once(": GameFunction<").or_else(|| rest.split_once(": crate::native::points::GameFunction<")) {
+                            if let Some(at) = after.find("GameFunction::at(") {
+                                if let Some(val) = after[at + "GameFunction::at(".len()..].split(')').next().and_then(hex) {
+                                    let name = name.trim();
+                                    let q = qual(name);
+                                    qualified_scalars.insert(q.clone(), val);
+                                    scalar_sets.entry(name.to_string()).or_default().insert(val);
+                                    qualified_game_fns.insert(q, val);
+                                    game_fn_sets.entry(name.to_string()).or_default().insert(val);
+                                }
+                            }
+                        } else if let Some((head, values)) = rest.split_once("] = [").filter(|(kind, _)| kind.contains(": [usize; ")) {
+                            if let Some((name, _)) = head.split_once(':') {
+                                let vals: Vec<usize> = values.trim_end_matches("];").split(',').filter_map(|v| hex(v.trim())).filter(|&v| v >= IMAGE).collect();
+                                if !vals.is_empty() {
+                                    let name = name.trim();
+                                    qualified_arrays.insert(qual(name), vals.clone());
+                                    array_sets.entry(name.to_string()).or_default().insert(vals);
+                                }
+                            }
+                        } else if let Some((name, value)) = rest.split_once(": usize = ") {
+                            if let Some(val) = hex(value.trim_end_matches(';').trim()) {
+                                if val >= IMAGE {
+                                    let name = name.trim();
+                                    qualified_scalars.insert(qual(name), val);
+                                    scalar_sets.entry(name.to_string()).or_default().insert(val);
+                                }
+                            }
                         }
                     }
-                    continue;
-                }
-                if let Some((name, value)) = rest.split_once(": usize = ") {
-                    if let Some(val) = hex(value.trim_end_matches(';').trim()) {
-                        if val >= IMAGE {
-                            scalars.insert(name.trim().to_string(), val);
+
+                    for ch in line.chars() {
+                        if ch == '{' {
+                            brace_depth += 1;
+                        } else if ch == '}' {
+                            brace_depth = brace_depth.saturating_sub(1);
+                            while mod_stack.last().is_some_and(|&(_, d)| brace_depth <= d) {
+                                mod_stack.pop();
+                            }
                         }
                     }
                 }
             }
+
+            let unique_scalars = scalar_sets.into_iter().filter_map(|(k, s)| (s.len() == 1).then(|| (k, *s.iter().next().unwrap()))).collect();
+            let unique_arrays = array_sets.into_iter().filter_map(|(k, s)| (s.len() == 1).then(|| (k, s.into_iter().next().unwrap()))).collect();
+            let unique_game_fns = game_fn_sets.into_iter().filter_map(|(k, s)| (s.len() == 1).then(|| (k, *s.iter().next().unwrap()))).collect();
+            Self { qualified_scalars, unique_scalars, qualified_arrays, unique_arrays, qualified_game_fns, unique_game_fns }
         }
-        (scalars, arrays)
+
+        fn resolve_qualified(map: &std::collections::HashMap<String, usize>, path: &str) -> Option<usize> {
+            let suffix = format!("::{path}");
+            let mut found: Option<usize> = None;
+            for (k, &v) in map {
+                if k == path || k.ends_with(&suffix) {
+                    if let Some(prev) = found {
+                        if prev != v {
+                            return None;
+                        }
+                    }
+                    found = Some(v);
+                }
+            }
+            found
+        }
+
+        fn resolve_qualified_array(map: &std::collections::HashMap<String, Vec<usize>>, path: &str) -> Option<Vec<usize>> {
+            let suffix = format!("::{path}");
+            let mut found: Option<Vec<usize>> = None;
+            for (k, v) in map {
+                if k == path || k.ends_with(&suffix) {
+                    if let Some(prev) = &found {
+                        if prev != v {
+                            return None;
+                        }
+                    }
+                    found = Some(v.clone());
+                }
+            }
+            found
+        }
     }
 
-    /// Parses every `m.at(...)` / `.at(...)` game-address lookup in `prod`
-    /// (excluding `GameFunction::at(...)` and `#[cfg(test)]` blocks) and
-    /// resolves it against local and crate-wide RVA constants.
-    fn memory_at_rvas(
-        prod: &str,
-        global_scalars: &std::collections::HashMap<String, usize>,
-        global_arrays: &std::collections::HashMap<String, Vec<usize>>,
-    ) -> Vec<(String, usize)> {
+    /// Parses every `m.at(...)` and `GAME_FN.call(...)` game-address lookup in
+    /// `prod` (already stripped of `#[cfg(test)]` items) and resolves it using
+    /// file-local constants first, then qualified module paths, then uniquely
+    /// named crate-wide constants.
+    fn memory_at_rvas(prod: &str, index: &RvaIndex) -> Vec<(String, usize)> {
+        let code = strip_comments(prod);
         let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
         // Collect file-local aliases (`Original as ALIAS`) and local constants.
         let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        for (idx, _) in prod.match_indices(" as ") {
-            let before = prod[..idx].trim_end();
-            let orig: String = before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>().chars().rev().collect();
-            let alias: String = prod[idx + 4..].trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-            if !orig.is_empty() && !alias.is_empty() && orig.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+        for (idx, _) in code.match_indices(" as ") {
+            let before = code[..idx].trim_end();
+            let orig: String =
+                before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect::<String>().chars().rev().collect();
+            let alias: String = code[idx + 4..].trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let orig_tail = orig.rsplit("::").next().unwrap_or(&orig);
+            if !orig_tail.is_empty() && !alias.is_empty() && orig_tail.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
                 aliases.insert(alias, orig);
             }
         }
         let mut local_scalars = std::collections::HashMap::new();
-        for line in prod.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
+        let mut local_game_fns = std::collections::HashMap::new();
+        for line in code.lines().map(str::trim) {
             let Some((_, rest)) = line.split_once("const ") else { continue };
             if let Some((name, value)) = rest.split_once(": usize = ") {
                 if let Some(val) = hex(value.trim_end_matches(';').trim()) {
@@ -1400,118 +1731,192 @@ mod tests {
                         local_scalars.insert(name.trim().to_string(), val);
                     }
                 }
-            } else if let Some((name, after)) = rest.split_once(": GameFunction<") {
+            } else if let Some((name, after)) = rest.split_once(": GameFunction<").or_else(|| rest.split_once(": crate::native::points::GameFunction<")) {
                 if let Some(at) = after.find("GameFunction::at(") {
                     if let Some(val) = after[at + "GameFunction::at(".len()..].split(')').next().and_then(hex) {
                         local_scalars.insert(name.trim().to_string(), val);
+                        local_game_fns.insert(name.trim().to_string(), val);
                     }
                 }
             }
         }
 
+        let resolve_scalar = |raw_path: &str| -> Option<usize> {
+            let clean = raw_path.trim().trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
+            if let Some(&v) = local_scalars.get(clean) {
+                return Some(v);
+            }
+            if !clean.contains("::") {
+                if let Some(orig) = aliases.get(clean) {
+                    let orig_clean = orig.trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
+                    if let Some(v) = RvaIndex::resolve_qualified(&index.qualified_scalars, orig_clean) {
+                        return Some(v);
+                    }
+                    let tail = orig_clean.rsplit("::").next().unwrap_or(orig_clean);
+                    if let Some(&v) = index.unique_scalars.get(tail) {
+                        return Some(v);
+                    }
+                }
+                return index.unique_scalars.get(clean).copied();
+            }
+            RvaIndex::resolve_qualified(&index.qualified_scalars, clean)
+        };
+
+        let resolve_game_fn = |raw_path: &str| -> Option<usize> {
+            let clean = raw_path.trim().trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
+            if let Some(&v) = local_game_fns.get(clean) {
+                return Some(v);
+            }
+            if !clean.contains("::") {
+                if let Some(orig) = aliases.get(clean) {
+                    let orig_clean = orig.trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
+                    if let Some(v) = RvaIndex::resolve_qualified(&index.qualified_game_fns, orig_clean) {
+                        return Some(v);
+                    }
+                    let tail = orig_clean.rsplit("::").next().unwrap_or(orig_clean);
+                    if let Some(&v) = index.unique_game_fns.get(tail) {
+                        return Some(v);
+                    }
+                }
+                return index.unique_game_fns.get(clean).copied();
+            }
+            RvaIndex::resolve_qualified(&index.qualified_game_fns, clean)
+        };
+
         let mut out = Vec::new();
-        for line in prod.lines() {
-            let code = line.split("//").next().unwrap_or("");
-            let mut off = 0usize;
-            while let Some(pos) = code[off..].find(".at(") {
-                let abs = off + pos;
-                let before = &code[..abs];
-                let after = &code[abs + 4..];
-                off = abs + 4;
-                // Skip `GameFunction::at(...)` constructors and `std`/collection helpers.
-                if before.ends_with("GameFunction:") || before.ends_with(':') {
-                    continue;
-                }
-                let mut depth = 1usize;
-                let mut arg_end = None;
-                for (i, ch) in after.char_indices() {
-                    if ch == '(' {
-                        depth += 1;
-                    } else if ch == ')' {
-                        depth -= 1;
-                        if depth == 0 {
-                            arg_end = Some(i);
-                            break;
-                        }
+        // 1. Multi-line `.at(...)` scan.
+        let mut off = 0usize;
+        while let Some(pos) = code[off..].find(".at(") {
+            let abs = off + pos;
+            let before = &code[..abs];
+            let after = &code[abs + 4..];
+            off = abs + 4;
+            if before.ends_with("GameFunction:") || before.ends_with(':') {
+                continue;
+            }
+            let mut depth = 1usize;
+            let mut arg_end = None;
+            for (i, ch) in after.char_indices() {
+                if ch == '(' {
+                    depth += 1;
+                } else if ch == ')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        arg_end = Some(i);
+                        break;
                     }
                 }
-                let Some(arg_end) = arg_end else { continue };
-                let expr = after[..arg_end].trim();
-                // Strip `.rva()` suffix and leading path (`foo::BAR` -> `BAR`).
-                let base = expr.strip_suffix(".rva()").unwrap_or(expr).trim();
-                if let Some(val) = hex(base.trim_end_matches("usize")) {
-                    if val >= IMAGE {
-                        out.push((expr.to_string(), val));
-                    }
-                    continue;
+            }
+            let Some(arg_end) = arg_end else { continue };
+            let expr: String = after[..arg_end].split_whitespace().collect::<Vec<_>>().join(" ");
+            let base = expr.strip_suffix(".rva()").unwrap_or(&expr).trim();
+            if let Some(val) = hex(base.trim_end_matches("usize")) {
+                if val >= IMAGE {
+                    out.push((expr, val));
                 }
-                // Indexed array lookup: `SPECIAL_COUNTRIES[0]`
-                if let Some((arr_part, idx_part)) = base.split_once('[').and_then(|(a, b)| b.strip_suffix(']').map(|i| (a, i))) {
-                    let ident = arr_part.rsplit("::").next().unwrap_or(arr_part).trim();
-                    let canonical = aliases.get(ident).map(String::as_str).unwrap_or(ident);
-                    if let (Some(vals), Ok(i)) = (global_arrays.get(canonical), idx_part.trim().parse::<usize>()) {
-                        if let Some(&val) = vals.get(i) {
-                            out.push((expr.to_string(), val));
-                        }
+                continue;
+            }
+            if let Some((arr_part, idx_part)) = base.split_once('[').and_then(|(a, b)| b.strip_suffix(']').map(|i| (a, i))) {
+                let clean = arr_part.trim().trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
+                let canonical = aliases.get(clean).map(String::as_str).unwrap_or(clean);
+                let arr = if canonical.contains("::") {
+                    RvaIndex::resolve_qualified_array(&index.qualified_arrays, canonical)
+                } else {
+                    index.unique_arrays.get(canonical).cloned()
+                };
+                if let (Some(vals), Ok(i)) = (arr, idx_part.trim().parse::<usize>()) {
+                    if let Some(&val) = vals.get(i) {
+                        out.push((expr, val));
                     }
-                    continue;
                 }
-                let ident = base.rsplit("::").next().unwrap_or(base).trim();
-                let canonical = aliases.get(ident).map(String::as_str).unwrap_or(ident);
-                if let Some(&val) = local_scalars.get(ident).or_else(|| global_scalars.get(canonical)) {
-                    out.push((expr.to_string(), val));
+                continue;
+            }
+            if let Some(val) = resolve_scalar(base) {
+                out.push((expr, val));
+            }
+        }
+
+        // 2. Multi-line `GAME_FN.call(...)` scan.
+        let mut call_off = 0usize;
+        while let Some(pos) = code[call_off..].find(".call(") {
+            let abs = call_off + pos;
+            call_off = abs + 6;
+            let before = code[..abs].trim_end();
+            let recv: String =
+                before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect::<String>().chars().rev().collect();
+            let tail = recv.rsplit("::").next().unwrap_or(&recv);
+            if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+                if let Some(val) = resolve_game_fn(&recv) {
+                    out.push((format!("{recv}.call"), val));
                 }
             }
         }
         out
     }
 
-    /// Every game address passed to `Memory::at(...)` anywhere in production
-    /// code must be covered by a dependency point in `this_build::declared()`.
-    /// Without this, a cold branch (e.g. a DLC-only define) can pass every test
-    /// and panic at runtime when a player first hits that branch.
+    /// Every game address passed to `Memory::at(...)` or `GameFunction::call(...)`
+    /// anywhere in production code must be covered by a dependency point in
+    /// `this_build::declared()`.
     #[test]
     fn every_memory_at_address_is_checked() {
         let (root, files) = sources();
-        let (scalars, arrays) = collect_rva_constants(&files);
+        let index = RvaIndex::build(&root, &files);
         let checked = Checked::of(&crate::app::this_build::declared());
         let mut unchecked = Vec::new();
         for file in &files {
             let text = std::fs::read_to_string(file).unwrap();
-            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            let prod = strip_cfg_test_items(&text);
             let rel = file.strip_prefix(&root).unwrap().display().to_string();
-            for (expr, rva) in memory_at_rvas(prod, &scalars, &arrays) {
+            for (expr, rva) in memory_at_rvas(&prod, &index) {
                 if !checked.contains(rva) {
-                    unchecked.push(format!("{rel}: .at({expr}) -> {rva:#x} is not covered by any dependency point"));
+                    unchecked.push(format!("{rel}: {expr} -> {rva:#x} is not covered by any dependency point"));
                 }
             }
         }
-        assert!(unchecked.is_empty(), "unchecked Memory::at addresses:\n{unchecked:#?}");
+        assert!(unchecked.is_empty(), "unchecked Memory::at / GameFunction::call addresses:\n{unchecked:#?}");
     }
 
     /// Every speed-up must remain self-contained with the always-installed
     /// base points (`this_build::base_points()` + its own `points()`): no
-    /// speed-up may rely on a `Memory::at(...)` RVA that is only checked by a
-    /// different speed-up (which `dev.toml`'s `game-paths` can disable).
+    /// speed-up may rely on a `Memory::at(...)` or `GameFunction::call(...)`
+    /// RVA that is only checked by a different speed-up (which `dev.toml`'s
+    /// `game-paths` can disable). Covers both single-file and directory-module
+    /// speed-ups.
     #[test]
     fn speed_ups_do_not_borrow_other_speed_ups_points() {
         let (root, files) = sources();
-        let (scalars, arrays) = collect_rva_constants(&files);
+        let index = RvaIndex::build(&root, &files);
         let base_checked = Checked::of(&crate::app::this_build::base_points());
-        let mut borrowed = Vec::new();
+        // Map each SpeedUp declaration file (and its sibling directory subtree
+        // when declared in `mod.rs`) to the speed-up name.
+        let mut decls: Vec<(std::path::PathBuf, Option<std::path::PathBuf>, String)> = Vec::new();
         for file in &files {
             let text = std::fs::read_to_string(file).unwrap();
-            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            let prod = strip_cfg_test_items(&text);
             let Some(at) = prod.find("SpeedUp::new(\"") else { continue };
             let rest = &prod[at + "SpeedUp::new(\"".len()..];
             let Some(end) = rest.find('"') else { continue };
-            let name = &rest[..end];
+            let name = rest[..end].to_string();
+            let dir_scope = (file.file_name().is_some_and(|n| n == "mod.rs")).then(|| file.parent().unwrap().to_path_buf());
+            decls.push((file.clone(), dir_scope, name));
+        }
+
+        let mut borrowed = Vec::new();
+        for (decl_file, dir_scope, name) in &decls {
             let Some(su_points) = crate::app::this_build::speed_up_points(name) else { continue };
             let own_checked = Checked::of(&su_points);
-            let rel = file.strip_prefix(&root).unwrap().display().to_string();
-            for (expr, rva) in memory_at_rvas(prod, &scalars, &arrays) {
-                if !base_checked.contains(rva) && !own_checked.contains(rva) {
-                    borrowed.push(format!("{rel} ({name}): .at({expr}) -> {rva:#x} is not checked by base points or `{name}` itself"));
+            for file in &files {
+                let in_scope = file == decl_file || dir_scope.as_ref().is_some_and(|d| file.starts_with(d));
+                if !in_scope {
+                    continue;
+                }
+                let text = std::fs::read_to_string(file).unwrap();
+                let prod = strip_cfg_test_items(&text);
+                let rel = file.strip_prefix(&root).unwrap().display().to_string();
+                for (expr, rva) in memory_at_rvas(&prod, &index) {
+                    if !base_checked.contains(rva) && !own_checked.contains(rva) {
+                        borrowed.push(format!("{rel} ({name}): {expr} -> {rva:#x} is not checked by base points or `{name}` itself"));
+                    }
                 }
             }
         }

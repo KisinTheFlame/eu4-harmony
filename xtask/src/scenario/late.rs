@@ -499,6 +499,95 @@ mod tests {
         use std::collections::BTreeSet;
         use std::path::Path;
 
+        fn strip_cfg_test_items(src: &str) -> String {
+            let b = src.as_bytes();
+            let n = b.len();
+            let mut out = Vec::with_capacity(n);
+            let mut i = 0usize;
+            while i < n {
+                if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
+                    while i < n && b[i] != b'\n' {
+                        out.push(b[i]);
+                        i += 1;
+                    }
+                    continue;
+                }
+                if b[i] == b'"' {
+                    out.push(b[i]);
+                    i += 1;
+                    while i < n {
+                        out.push(b[i]);
+                        if b[i] == b'\\' && i + 1 < n {
+                            out.push(b[i + 1]);
+                            i += 2;
+                            continue;
+                        }
+                        if b[i] == b'"' {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                if b[i..].starts_with(b"#[cfg(test)]") {
+                    i += b"#[cfg(test)]".len();
+                    loop {
+                        while i < n && b[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                        if b[i..].starts_with(b"#[") {
+                            let mut br = 0usize;
+                            while i < n {
+                                if b[i] == b'[' {
+                                    br += 1;
+                                } else if b[i] == b']' {
+                                    br -= 1;
+                                    if br == 0 {
+                                        i += 1;
+                                        break;
+                                    }
+                                }
+                                i += 1;
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                    let mut depth = 0usize;
+                    let mut saw_brace = false;
+                    while i < n {
+                        match b[i] {
+                            b'{' => {
+                                saw_brace = true;
+                                depth += 1;
+                                i += 1;
+                            }
+                            b'}' => {
+                                i += 1;
+                                if depth > 0 {
+                                    depth -= 1;
+                                    if saw_brace && depth == 0 {
+                                        break;
+                                    }
+                                }
+                            }
+                            b';' if !saw_brace && depth == 0 => {
+                                i += 1;
+                                break;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    out.push(b'\n');
+                    continue;
+                }
+                out.push(b[i]);
+                i += 1;
+            }
+            String::from_utf8_lossy(&out).into_owned()
+        }
+
         fn collect_checkable(dir: &Path, out: &mut BTreeSet<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -506,11 +595,11 @@ mod tests {
                     collect_checkable(&path, out);
                 } else if path.extension().is_some_and(|e| e == "rs") {
                     let text = std::fs::read_to_string(&path).unwrap();
-                    let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+                    let prod = strip_cfg_test_items(&text);
                     for (at, _) in prod.match_indices("SpeedUp::new(") {
                         let tail = &prod[at + "SpeedUp::new(".len()..];
                         let Some(end) = tail.find(')') else { continue };
-                        let args: Vec<&str> = tail[..end].split(',').map(str::trim).collect();
+                        let args: Vec<&str> = tail[..end].split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
                         if args.len() == 4 && args[3] == "true" {
                             if let Some(name) = args[0].strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
                                 out.insert(name.to_string());
