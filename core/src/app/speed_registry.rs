@@ -4,7 +4,7 @@ use crate::native::points::Point;
 use crate::native::speed_up::{self, SpeedUp};
 
 /// Every speed-up, in the order the report names them.
-pub(crate) static ALL: [&SpeedUp; 32] = [
+pub(crate) static ALL: [&SpeedUp; 33] = [
     &crate::speed::pops::SPEED_UP,
     &crate::render::drawing::SPEED_UP,
     &crate::speed::loading::music::SPEED_UP,
@@ -37,6 +37,7 @@ pub(crate) static ALL: [&SpeedUp; 32] = [
     &crate::speed::regiment_upkeep::SPEED_UP,
     &crate::speed::daily_strength::SPEED_UP,
     &crate::speed::country_knowledge::SPEED_UP,
+    &crate::speed::trade_range::SPEED_UP,
 ];
 
 /// Every speed-up's points: what the offline checks check and the framework
@@ -111,7 +112,8 @@ mod tests {
                 "modifier-sums",
                 "regiment-upkeep",
                 "daily-strength",
-                "country-knowledge"
+                "country-knowledge",
+                "trade-range"
             ]
             .iter()
             .fold(0, |b, n| b | bit(n))
@@ -143,7 +145,7 @@ mod tests {
         assert_eq!(
             lines(&ALL, chosen),
             [
-                "speed-ups left to the game: pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge",
+                "speed-ups left to the game: pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, trade-range",
                 "speed-ups checked against the game: army-checks"
             ]
         );

@@ -18,6 +18,7 @@ pub(crate) mod saving;
 pub(crate) mod settlement_growth;
 pub(crate) mod support_checks;
 pub(crate) mod threat_queries;
+pub(crate) mod trade_range;
 
 /// Monotonic campaign/world generation incremented whenever the game resets,
 /// reloads, or replaces the world (`Happening::WorldReset`,
