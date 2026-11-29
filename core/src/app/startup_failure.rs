@@ -175,6 +175,7 @@ fn find_conflicting_dlls(game_dir: &Path, modules: &[PathBuf]) -> Vec<String> {
     for module in modules {
         let norm = crate::base::paths::normalize_path(module);
         let Some(rel_lower) = norm.strip_prefix(&prefix) else { continue };
+        #[expect(clippy::case_sensitive_file_extension_comparisons, reason = "rel_lower is already lowercased by normalize_path")]
         if !rel_lower.ends_with(".dll") {
             continue;
         }

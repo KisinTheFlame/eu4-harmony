@@ -24,12 +24,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 pub use text::redact;
+#[cfg(not(miri))]
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
 use windows_sys::Win32::{
     Foundation::FILETIME,
-    System::{
-        SystemInformation::{GetLocalTime, GetTickCount64},
-        Threading::{GetCurrentProcess, GetCurrentThreadId, GetProcessTimes},
-    },
+    System::Threading::{GetCurrentProcess, GetCurrentThreadId, GetProcessTimes},
 };
 
 /// Limits apply to framework logs, never to game logs, dumps or saved zip files.
@@ -99,6 +98,14 @@ pub fn process_run_id(pid: u32, created: u64) -> String {
 
 /// Local wall clock, including its date. `up_ms` on each record is the
 /// monotonic system clock, so records remain orderable across a clock change.
+#[cfg(miri)]
+pub fn now() -> String {
+    "1970-01-01 00:00:00.000".to_string()
+}
+
+/// Local wall clock, including its date. `up_ms` on each record is the
+/// monotonic system clock, so records remain orderable across a clock change.
+#[cfg(not(miri))]
 pub fn now() -> String {
     let t = unsafe {
         let mut t = std::mem::zeroed();
@@ -108,6 +115,12 @@ pub fn now() -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds)
 }
 
+#[cfg(miri)]
+pub fn monotonic_ms() -> u64 {
+    0
+}
+
+#[cfg(not(miri))]
 pub fn monotonic_ms() -> u64 {
     unsafe { GetTickCount64() }
 }

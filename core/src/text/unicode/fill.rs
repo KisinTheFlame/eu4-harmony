@@ -813,7 +813,7 @@ fn loading(font: usize) {
 fn create_before(call: &mut Call) {
     let (description, levels, count) = (call.arg_as::<*const u8>(2), call.arg_as::<*const u8>(3), call.arg_as::<u32>(4));
     unsafe {
-        let at = |base: *const u8, offset: usize| *(base.add(offset) as *const u32);
+        let at = |base: *const u8, offset: usize| (base.add(offset) as *const u32).read_unaligned();
         LOADING.with(|l| {
             let mut l = l.borrow_mut();
             if !l.wants_page() {
@@ -829,7 +829,7 @@ fn create_before(call: &mut Call) {
                 _ => return,
             };
             let (width, height) = (at(levels, texture_level::WIDTH), at(levels, texture_level::HEIGHT));
-            let data = *(levels.add(texture_level::DATA) as *const *const u8);
+            let data = (levels.add(texture_level::DATA) as *const *const u8).read_unaligned();
             if data.is_null() || width == 0 || height == 0 || (compressed && (width % 4 != 0 || height % 4 != 0)) {
                 return;
             }

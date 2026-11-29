@@ -140,9 +140,9 @@ impl Backend {
                 return Err(e);
             }
             for row in 0..PAGE as usize {
-                let line = (locked.pBits as *mut u8).add(row * locked.Pitch as usize) as *mut u32;
+                let line = (locked.pBits as *mut u8).add(row * locked.Pitch as usize);
                 for col in 0..PAGE as usize {
-                    *line.add(col) = (alpha[row * PAGE as usize + col] as u32) << 24 | 0x00ff_ffff;
+                    (line.add(col * 4) as *mut u32).write_unaligned((alpha[row * PAGE as usize + col] as u32) << 24 | 0x00ff_ffff);
                 }
             }
             if let Err(e) = texture.UnlockRect(0) {

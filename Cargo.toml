@@ -37,6 +37,14 @@ linker_messages = "allow"
 [workspace.lints.clippy]
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
+cast_ptr_alignment = "warn"
+ptr_cast_constness = "warn"
+case_sensitive_file_extension_comparisons = "warn"
+unchecked_time_subtraction = "warn"
+invalid_upcast_comparisons = "warn"
+transmute_ptr_to_ptr = "warn"
+mut_mut = "warn"
+no_effect_underscore_binding = "warn"
 
 [profile.release]
 lto = "thin"

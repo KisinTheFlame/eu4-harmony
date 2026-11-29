@@ -322,7 +322,7 @@ unsafe extern "C" fn lookup_token(tree: usize, text: *const c_char) -> usize {
         let Some(rebuilt) = rebuild_table(&m, root, dyn_end) else {
             return ORIGINAL_LOOKUP.get()(tree, text);
         };
-        tbl = rebuilt as *mut FlatTokenTable;
+        tbl = rebuilt.cast_mut();
         LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
         STABLE_LOOKUPS.store(0, Ordering::Relaxed);
     }
@@ -343,7 +343,7 @@ unsafe extern "C" fn lookup_token(tree: usize, text: *const c_char) -> usize {
         if ready_to_rebuild {
             STABLE_LOOKUPS.store(0, Ordering::Relaxed);
             if let Some(rebuilt) = rebuild_table(&m, root, dyn_end) {
-                tbl = rebuilt as *mut FlatTokenTable;
+                tbl = rebuilt.cast_mut();
                 if fast == 0 {
                     fast = (*tbl).get(text as *const u8, hash, len);
                 }

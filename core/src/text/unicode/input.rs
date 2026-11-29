@@ -69,7 +69,7 @@ type Record = unsafe extern "C" fn(usize, u32, u32, usize) -> usize;
 extern "C" fn post_text(receiver: usize, recorder: usize, event: *const u8) {
     unsafe {
         let record: Record = std::mem::transmute(*(*(recorder as *const *const usize)).add(events::RECORD / 8));
-        record(recorder, 0x303, *(event.add(0x14) as *const u32), 0);
+        record(recorder, 0x303, (event.add(0x14) as *const u32).read_unaligned(), 0);
         let post: Post = std::mem::transmute(*(*(receiver as *const *const usize)).add(events::POST / 8));
         let constant = *(CONSTANT.load(Ordering::Acquire) as *const [u8; 16]);
         let raw = std::slice::from_raw_parts(event.add(0xc), 32);

@@ -121,6 +121,11 @@ usage:
       reads: the core's ignored tests, with EU4_GAME_DIR set, in a player's
       build and then in a developer build with every tool, whose points
       only it declares.
+  cargo xtask miri [filter...]
+      Runs Miri (-Zmiri-strict-provenance) on pure-Rust unsafe and state-machine
+      unit tests (modifier_set, window_input, unicode::pages, lua::watch), or on
+      the core unit tests matching the given filter(s). Requires the nightly
+      toolchain with the miri and rust-src components installed.
   cargo xtask scenario
   cargo xtask scenario <name>... --owner <name> [--out <dir>] [--jobs <n>]
                        [--game-dir <dir>] [--<name>.<parameter> <value>]...
@@ -306,6 +311,47 @@ fn with_game(arguments: &[&str], rest: &[String], what: &str) -> Result<()> {
     run(cargo, what)
 }
 
+/// Curated pure-Rust unsafe and state-machine test suites checked under Miri.
+const MIRI_SUITES: &[(&str, &str)] = &[
+    ("eu4-harmony-core", "speed::modifier_set::tests"),
+    ("eu4-harmony-core", "render::window_input::tests"),
+    ("eu4-harmony-core", "text::unicode::pages::tests"),
+    ("eu4-harmony-lua", "watch::tests"),
+];
+
+/// Runs Miri (`-Zmiri-strict-provenance`) on [`MIRI_SUITES`], or on
+/// `eu4-harmony-core --lib` filtered by `rest` when arguments are given.
+fn miri(rest: &[String]) -> Result<()> {
+    let check = std::process::Command::new("rustup").args(["run", "nightly", "cargo", "miri", "--version"]).output();
+    match check {
+        Ok(out) if out.status.success() => {}
+        _ => {
+            return Err(
+                "nightly toolchain with miri is not installed; run: rustup toolchain install nightly --profile minimal --component miri --component rust-src"
+                    .into(),
+            );
+        }
+    }
+    let mut flags = std::env::var("MIRIFLAGS").unwrap_or_default();
+    if !flags.contains("-Zmiri-strict-provenance") {
+        if !flags.is_empty() {
+            flags.push(' ');
+        }
+        flags.push_str("-Zmiri-strict-provenance");
+    }
+    if !rest.is_empty() {
+        let mut cmd = std::process::Command::new("rustup");
+        cmd.current_dir(repo()).env("MIRIFLAGS", &flags).args(["run", "nightly", "cargo", "miri", "test", "-p", "eu4-harmony-core", "--lib"]).args(rest);
+        return run(cmd, "miri tests");
+    }
+    for (package, filter) in MIRI_SUITES {
+        let mut cmd = std::process::Command::new("rustup");
+        cmd.current_dir(repo()).env("MIRIFLAGS", &flags).args(["run", "nightly", "cargo", "miri", "test", "-p", package, "--lib", filter]);
+        run(cmd, &format!("miri {package} {filter}"))?;
+    }
+    Ok(())
+}
+
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let rest = raw.get(1..).unwrap_or_default();
@@ -327,6 +373,7 @@ fn main() {
                 "the offline checks of the developer build",
             )
         }),
+        Some("miri") => miri(rest),
         Some("addresses") => Args::parse(rest, &[], &[]).and_then(|_| addresses::update(&repo())),
         Some("what") => Args::parse(rest, &[], &[]).and_then(|a| {
             if a.positional.is_empty() {

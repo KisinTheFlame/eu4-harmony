@@ -385,12 +385,13 @@ mod tests {
 
     #[test]
     fn returns_from_before_the_window_count_without_old_entry_or_update() {
-        let began = Instant::now();
+        let before = Instant::now();
+        let began = before + Duration::from_millis(1);
         let context = Context { session: 1, speed: 5, paused: true, target_us: None };
         let mut w = Window::new(2, began, 1, context, 20);
         w.push(0, Kind::Prepared { id: 1 });
         w.submission_ends(1_000, Submission(None), true, false);
-        let old_token = || Submission(Some(Started { generation: 1, at: began - Duration::from_millis(1), update: Some(1) }));
+        let old_token = || Submission(Some(Started { generation: 1, at: before, update: Some(1) }));
         w.submission_ends(2_000, old_token(), true, false);
         w.submission_ends(3_000, old_token(), false, false);
         let current = Submission(Some(Started { generation: 2, at: began + Duration::from_micros(3_500), update: Some(1) }));

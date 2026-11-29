@@ -222,22 +222,26 @@ async = function(fn)
   end
 end
 
--- The tasks a list holds, checked.
+-- A private sequential snapshot of the tasks a list holds, checked.
 local function task_list(name, tasks)
   if raw_type(tasks) ~= "table" then
     raw_error(name .. " takes a list of tasks, not a " .. raw_type(tasks), 3)
   end
+  local copy = {}
   for i = 1, #tasks do
-    check_task(name, tasks[i], 3)
+    local t = tasks[i]
+    check_task(name, t, 3)
+    copy[i] = t
   end
-  return tasks
+  return copy
 end
 
 await_all = function(tasks)
-  task_list("await_all", tasks)
+  local list = task_list("await_all", tasks)
   while true do
     local running_still = {}
-    for _, t in ipairs(tasks) do
+    for i = 1, #list do
+      local t = list[i]
       local st = task_state[t]
       if not st.ended then
         running_still[#running_still + 1] = t
@@ -251,20 +255,20 @@ await_all = function(tasks)
     await_some("await_all", running_still, 2)
   end
   local results = {}
-  for i, t in ipairs(tasks) do
-    results[i] = task_state[t].results[1]
+  for i = 1, #list do
+    results[i] = task_state[list[i]].results[1]
   end
   return results
 end
 
 await_any = function(tasks)
-  task_list("await_any", tasks)
-  if #tasks == 0 then
+  local list = task_list("await_any", tasks)
+  if #list == 0 then
     raw_error("await_any takes at least one task", 2)
   end
   while true do
-    for i, t in ipairs(tasks) do
-      local st = task_state[t]
+    for i = 1, #list do
+      local st = task_state[list[i]]
       if st.ended then
         if st.error ~= nil then
           raise(st.error)
@@ -272,7 +276,7 @@ await_any = function(tasks)
         return i, unpack(st.results, 1, st.results.n)
       end
     end
-    await_some("await_any", tasks, 2)
+    await_some("await_any", list, 2)
   end
 end
 
@@ -364,11 +368,12 @@ local actions = {}
 local function handle(number)
   return setmetatable({ number = number }, {
     __index = {
-      close = function(popup)
-        actions[popup.number] = nil
-        close_popup(popup.number)
+      close = function()
+        actions[number] = nil
+        close_popup(number)
       end,
     },
+    __metatable = "eu4.Popup",
   })
 end
 

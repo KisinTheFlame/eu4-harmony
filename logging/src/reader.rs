@@ -28,7 +28,8 @@ pub enum Artifact<'a> {
 }
 
 pub fn classify_file(name: &str) -> Artifact<'_> {
-    if name.ends_with(".new") && (name.ends_with(".snapshot.new") || name.contains(".snapshot-")) {
+    if std::path::Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("new")) && (name.ends_with(".snapshot.new") || name.contains(".snapshot-"))
+    {
         return Artifact::Staging;
     }
     if let Some(stem) = name.strip_suffix(".snapshot.txt").filter(|s| !s.is_empty()) {

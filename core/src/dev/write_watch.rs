@@ -321,9 +321,9 @@ fn let_go(a: &Arena, opened: usize) {
     }
 }
 
-fn reserve(bytes: usize, commit: bool) -> *mut u8 {
+fn reserve<T>(bytes: usize, commit: bool) -> *mut T {
     let kind = if commit { MEM_RESERVE | MEM_COMMIT } else { MEM_RESERVE };
-    unsafe { VirtualAlloc(std::ptr::null(), bytes, kind, PAGE_READWRITE) as *mut u8 }
+    unsafe { VirtualAlloc(std::ptr::null(), bytes, kind, PAGE_READWRITE).cast::<T>() }
 }
 
 /// Commits the arena's pages up to `bytes` past `start`, as a list grows.
@@ -335,13 +335,13 @@ fn arena() -> Option<&'static Arena> {
     if let Some(a) = ARENA.get() {
         return Some(a);
     }
-    let held = reserve(HELD * std::mem::size_of::<HANDLE>(), true) as *mut HANDLE;
-    let groups = reserve(GROUPS * std::mem::size_of::<Group>(), true) as *mut Group;
-    let pending = reserve(THREADS * std::mem::size_of::<Pending>(), true) as *mut Pending;
-    let blocks = reserve(BLOCKS_RESERVED, false) as *mut Block;
-    let ranges = reserve(RANGES_RESERVED, false) as *mut Range;
-    let seen = reserve(SEEN * std::mem::size_of::<AtomicU64>(), true) as *mut AtomicU64;
-    let pages = reserve(PAGES * std::mem::size_of::<AtomicU64>(), true) as *mut AtomicU64;
+    let held: *mut HANDLE = reserve(HELD * std::mem::size_of::<HANDLE>(), true);
+    let groups: *mut Group = reserve(GROUPS * std::mem::size_of::<Group>(), true);
+    let pending: *mut Pending = reserve(THREADS * std::mem::size_of::<Pending>(), true);
+    let blocks: *mut Block = reserve(BLOCKS_RESERVED, false);
+    let ranges: *mut Range = reserve(RANGES_RESERVED, false);
+    let seen: *mut AtomicU64 = reserve(SEEN * std::mem::size_of::<AtomicU64>(), true);
+    let pages: *mut AtomicU64 = reserve(PAGES * std::mem::size_of::<AtomicU64>(), true);
     if held.is_null() || groups.is_null() || pending.is_null() || blocks.is_null() || ranges.is_null() || seen.is_null() || pages.is_null() {
         return None;
     }

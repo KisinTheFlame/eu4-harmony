@@ -4,14 +4,22 @@
 //! committed. The difference between two moments shows how much of a change
 //! was the framework's own heap and how much the game's, Direct3D's or the
 //! driver's. Counting costs two relaxed atomic operations per allocation.
+#[cfg(not(miri))]
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::System::Memory::{GetProcessHeaps, HeapSummary, HEAP_SUMMARY};
+#[cfg(not(miri))]
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+#[cfg(not(miri))]
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+#[cfg(not(miri))]
 pub struct Counting;
 
+// Miri's Windows `std::alloc::System` over-aligned header wrapper conflicts
+// with Stacked Borrows when wrapped by a custom `#[global_allocator]`; let
+// Miri use its built-in allocator during UB checks.
+#[cfg(not(miri))]
 #[global_allocator]
 static HEAP: Counting = Counting;
 
@@ -19,11 +27,13 @@ static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static BLOCKS: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(not(miri))]
 fn grew(size: usize) {
     let now = LIVE.fetch_add(size, Ordering::Relaxed) + size;
     PEAK.fetch_max(now, Ordering::Relaxed);
 }
 
+#[cfg(not(miri))]
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let p = System.alloc(layout);
@@ -72,6 +82,13 @@ pub fn blocks() -> usize {
 }
 
 /// Bytes the whole process has committed for itself (private bytes).
+#[cfg(miri)]
+pub fn private_bytes() -> usize {
+    0
+}
+
+/// Bytes the whole process has committed for itself (private bytes).
+#[cfg(not(miri))]
 pub fn private_bytes() -> usize {
     let mut counters = PROCESS_MEMORY_COUNTERS_EX { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..unsafe { std::mem::zeroed() } };
     let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters as *mut _ as *mut PROCESS_MEMORY_COUNTERS, counters.cb) };

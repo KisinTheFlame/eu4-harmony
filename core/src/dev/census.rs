@@ -306,20 +306,21 @@ fn function_of(rva: u32) -> Option<u32> {
         return None;
     }
     let mut image = 0u64;
-    let mut entry = unsafe { RtlLookupFunctionEntry(base as u64 + rva as u64, &mut image, std::ptr::null_mut()) };
+    let entry = unsafe { RtlLookupFunctionEntry(base as u64 + rva as u64, &mut image, std::ptr::null_mut()) };
     if entry.is_null() || image as usize != base {
         return None;
     }
     // UNW_FLAG_CHAININFO: the unwind information ends with the entry this
     // one continues.
+    let mut current = unsafe { *entry };
     for _ in 0..32 {
-        let (begin, unwind) = unsafe { ((*entry).BeginAddress, (*entry).Anonymous.UnwindData) };
+        let (begin, unwind) = (current.BeginAddress, unsafe { current.Anonymous.UnwindData });
         let info = (base + unwind as usize) as *const u8;
         let (flags, codes) = unsafe { (*info >> 3, *info.add(2) as usize) };
         if flags & 4 == 0 {
             return Some(begin);
         }
-        entry = unsafe { info.add(4 + codes.div_ceil(2) * 4) } as *mut _;
+        current = unsafe { std::ptr::read_unaligned(info.add(4 + codes.div_ceil(2) * 4).cast()) };
     }
     None
 }

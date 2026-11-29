@@ -1,4 +1,4 @@
-﻿//! The Lua host (ADR extensions-are-lua-in-a-sandbox): runs a mod's extension,
+//! The Lua host (ADR extensions-are-lua-in-a-sandbox): runs a mod's extension,
 //! its Lua scripts, in a Lua state of its own, in the sandbox, and calls its
 //! handlers.
 //!
@@ -447,9 +447,9 @@ pub fn open(index: usize, m: &Mod, host: Arc<dyn Host>) -> Result<Arc<Extension>
     let source = std::fs::read_to_string(&main).map_err(|e| format!("cannot read {}: {e}", main.display()))?;
     // main.lua runs as a plain call: it cannot wait, and the time limit
     // holds for it too.
-    watch::start(opened.main_state, None);
+    let guard = watch::WatchGuard::start(opened.main_state, None);
     let ran = sandbox::chunk(&opened.lua, source, "main.lua").eval::<LuaValue>();
-    let stopped = watch::end();
+    let stopped = guard.finish();
     let handlers = match ran.map_err(|e| e.to_string())? {
         LuaValue::Table(t) => t,
         other if stopped => return Err(format!("main.lua {}; it returned {}", watch::STOPPED, other.type_name())),
@@ -596,36 +596,86 @@ enum Stretch {
     Failed(String),
 }
 
+/// RAII guard binding the thread-local active extension serial and task thread
+/// for one monitored Lua call, restoring both even on early return or unwind.
+struct ExecutionContext {
+    previous_serial: Option<u64>,
+    previous_task: Option<Thread>,
+}
+
+impl ExecutionContext {
+    fn enter(serial: u64, task: Option<Thread>) -> Self {
+        let previous_serial = CURRENT.with(|c| c.replace(Some(serial)));
+        let previous_task = TASK.with(|t| t.replace(task));
+        Self { previous_serial, previous_task }
+    }
+}
+
+impl Drop for ExecutionContext {
+    fn drop(&mut self) {
+        CURRENT.with(|c| c.set(self.previous_serial));
+        TASK.with(|t| t.replace(self.previous_task.take()));
+    }
+}
+
 impl Extension {
-    /// Runs one stretch of `thread` with `args`, as the running task.
-    fn stretch(&self, thread: &Thread, args: MultiValue) -> Stretch {
-        let previous = CURRENT.with(|c| c.replace(Some(self.serial)));
-        let previous_task = TASK.with(|t| t.replace(Some(thread.clone())));
+    /// Runs one monitored Lua call under the active extension context and time
+    /// limit, records its duration and timeout streak for top-level stretches,
+    /// passes the raw call result and timeout flag to `finish` (for error
+    /// logging or task queueing), and stops the extension if consecutive
+    /// timeouts reached the limit.
+    fn run_monitored<R, T>(&self, state: *const std::ffi::c_void, task: Option<Thread>, run: impl FnOnce() -> R, finish: impl FnOnce(R, bool) -> T) -> T {
+        let ctx = ExecutionContext::enter(self.serial, task);
+        let is_top_level = ctx.previous_serial.is_none();
         // A task `spawn` runs has its error written on the task that spawned
-        // it, which is watched already.
-        watch::start(thread.to_pointer(), previous.is_none().then_some(self.main as *const std::ffi::c_void));
+        // it, which is watched already; a top-level task writes errors on main.
+        let main = self.main as *const std::ffi::c_void;
+        let also = (is_top_level && state != main).then_some(main);
+        let guard = watch::WatchGuard::start(state, also);
         let started = Instant::now();
-        let result = thread.resume::<MultiValue>(args);
+        let ran = run();
         let elapsed = started.elapsed();
-        let timed_out = watch::end();
-        CURRENT.with(|c| c.set(previous));
-        TASK.with(|t| t.replace(previous_task));
+        let timed_out = guard.finish();
+        drop(ctx);
         // Only top-level stretches update timing totals and consecutive
         // timeout counts: nested `spawn` stretches share the enclosing turn,
         // so counting them would double-count elapsed time, triple-increment
         // a single timeout, or let a trivial `spawn(function() end)` reset
         // `timeouts` to 0 before an infinite loop.
-        if previous.is_none() {
+        if is_top_level {
             self.count(elapsed, timed_out);
         }
-        match result {
-            Err(e) => Stretch::Failed(e.to_string()),
-            Ok(_) if thread.status() != ThreadStatus::Resumable => Stretch::Done,
-            Ok(values) => match values.iter().collect::<Vec<_>>().as_slice() {
-                [first, LuaValue::Integer(number)] if **first == self.wait => Stretch::Waits(*number as u64),
-                _ => Stretch::Failed("yielded outside a coroutine of the mod's own; a handler gives up its turn only by waiting for a capability".into()),
+        let out = finish(ran, timed_out);
+        self.stop_if_timed_out();
+        out
+    }
+
+    /// Runs one stretch of `thread` with `args`, as the running task, then
+    /// records its outcome (`after`) and enforces consecutive timeout shutdown.
+    fn run_stretch(&self, from: &str, thread: Thread, args: MultiValue, handle: Option<Table>) {
+        let state = thread.to_pointer();
+        let task = thread.clone();
+        self.run_monitored(
+            state,
+            Some(task),
+            move || {
+                let result = thread.resume::<MultiValue>(args);
+                (thread, result)
             },
-        }
+            |(thread, result), _timed_out| {
+                let outcome = match result {
+                    Err(e) => Stretch::Failed(e.to_string()),
+                    Ok(_) if thread.status() != ThreadStatus::Resumable => Stretch::Done,
+                    Ok(values) => match values.iter().collect::<Vec<_>>().as_slice() {
+                        [first, LuaValue::Integer(number)] if **first == self.wait => Stretch::Waits(*number as u64),
+                        _ => {
+                            Stretch::Failed("yielded outside a coroutine of the mod's own; a handler gives up its turn only by waiting for a capability".into())
+                        }
+                    },
+                };
+                self.after(from, thread, outcome, handle);
+            },
+        );
     }
 
     /// Times a stretch, and counts stretches stopped in a row.
@@ -662,10 +712,7 @@ impl Extension {
             Ok::<_, mlua::Error>((thread, all))
         })();
         match started {
-            Ok((thread, all)) => {
-                let outcome = self.stretch(&thread, all);
-                self.after(name, thread, outcome, None);
-            }
+            Ok((thread, all)) => self.run_stretch(name, thread, all, None),
             Err(e) => self.error(name, &e.to_string()),
         }
     }
@@ -680,8 +727,8 @@ impl Extension {
         const FROM: &str = "a pop-up's button";
         match self.lua.create_thread(self.press.clone()) {
             Ok(thread) => {
-                let outcome = self.stretch(&thread, MultiValue::from_iter([LuaValue::Integer(popup.into()), LuaValue::Integer(button.into())]));
-                self.after(FROM, thread, outcome, None);
+                let args = MultiValue::from_iter([LuaValue::Integer(popup.into()), LuaValue::Integer(button.into())]);
+                self.run_stretch(FROM, thread, args, None);
             }
             Err(e) => self.error(FROM, &e.to_string()),
         }
@@ -709,8 +756,7 @@ impl Extension {
         let thread = self.lua.create_thread(runner)?;
         // spawn is called from a running stretch: the running task's state
         // is put back once the spawned one gives up its turn.
-        let outcome = self.stretch(&thread, MultiValue::new());
-        self.after("spawn", thread, outcome, Some(handle));
+        self.run_stretch("spawn", thread, MultiValue::new(), Some(handle));
         Ok(())
     }
 
@@ -767,7 +813,6 @@ impl Extension {
                 self.error(from, &message);
             }
         }
-        self.stop_if_timed_out();
     }
 
     /// Takes up every waiting task whose answer has come, and those
@@ -811,13 +856,12 @@ impl Extension {
                 None => still.push(task),
                 Some(answer) => {
                     took = true;
-                    // An answer that cannot be read is the task's error.
-                    let outcome = match answer {
-                        Ok(values) => self.stretch(&task.thread, values),
-                        Err(e) => Stretch::Failed(e.to_string()),
-                    };
                     let Task { thread, from, handle, .. } = task;
-                    self.after(&from, thread, outcome, handle);
+                    // An answer that cannot be read is the task's error.
+                    match answer {
+                        Ok(values) => self.run_stretch(&from, thread, values, handle),
+                        Err(e) => self.after(&from, thread, Stretch::Failed(e.to_string()), handle),
+                    }
                 }
             }
         }
@@ -911,32 +955,30 @@ impl Extension {
             return None;
         }
         let Ok(LuaValue::Function(save_data)) = self.handlers.raw_get::<LuaValue>("save_data") else { return None };
-        let previous = CURRENT.with(|c| c.replace(Some(self.serial)));
-        watch::start(self.main as *const std::ffi::c_void, None);
-        let started = Instant::now();
-        let returned = save_data.call::<LuaValue>(self.game.clone());
-        let elapsed = started.elapsed();
-        let timed_out = watch::end();
-        CURRENT.with(|c| c.set(previous));
-        self.count(elapsed, timed_out);
-        let value = if timed_out {
-            Err(returned.err().map_or_else(|| watch::STOPPED.to_string(), |err| err.to_string()))
-        } else {
-            returned.map_err(|err| err.to_string()).and_then(|v| values::to_json(&v)).and_then(|v| {
-                eu4_harmony_remote::checks::save_data::size(v.to_string().len()).map_err(|r| r.message)?;
-                Ok(v)
-            })
-        };
-        let outcome = match value {
-            Ok(Value::Null) => Ok(None),
-            Ok(v) => Ok(Some(v)),
-            Err(message) => {
-                let message = format!("{message}; no data is kept for the mod");
-                self.error("save_data", &message);
-                Err(message)
-            }
-        };
-        self.stop_if_timed_out();
+        let outcome = self.run_monitored(
+            self.main as *const std::ffi::c_void,
+            None,
+            || save_data.call::<LuaValue>(self.game.clone()),
+            |returned, timed_out| {
+                let value = if timed_out {
+                    Err(returned.err().map_or_else(|| watch::STOPPED.to_string(), |err| err.to_string()))
+                } else {
+                    returned.map_err(|err| err.to_string()).and_then(|v| values::to_json(&v)).and_then(|v| {
+                        eu4_harmony_remote::checks::save_data::size(v.to_string().len()).map_err(|r| r.message)?;
+                        Ok(v)
+                    })
+                };
+                match value {
+                    Ok(Value::Null) => Ok(None),
+                    Ok(v) => Ok(Some(v)),
+                    Err(message) => {
+                        let message = format!("{message}; no data is kept for the mod");
+                        self.error("save_data", &message);
+                        Err(message)
+                    }
+                }
+            },
+        );
         Some(outcome)
     }
 

@@ -840,7 +840,7 @@ mod tests {
         let elsewhere = Steps { page: 0, started: false, launch: true, ..accepted };
         assert_eq!(judge(&accepted, &elsewhere, false, second), Judged::Step);
         // No step for QUIET: given up.
-        assert_eq!(judge(&started, &started, false, QUIET - second), Judged::Wait);
+        assert_eq!(judge(&started, &started, false, QUIET.saturating_sub(second)), Judged::Wait);
         assert_eq!(judge(&started, &started, false, QUIET), Judged::Quiet);
         // The setup left before the start was accepted: the main menu is
         // open, unless a save is being read.
@@ -852,7 +852,7 @@ mod tests {
         // A game's map manager made, the main menu still showing: never open.
         let taken_over = Steps { idler: false, ..left };
         assert_eq!(judge(&left, &taken_over, false, second), Judged::Step);
-        assert_eq!(judge(&taken_over, &taken_over, false, QUIET - second), Judged::Wait);
+        assert_eq!(judge(&taken_over, &taken_over, false, QUIET.saturating_sub(second)), Judged::Wait);
     }
 
     #[test]

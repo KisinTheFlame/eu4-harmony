@@ -2517,7 +2517,7 @@ mod tests {
         w.mouse_move(0.0, 0.0);
         assert_eq!(fills(&w, ON), before);
         let (bar, from, since) = w.slide.unwrap();
-        w.slide = Some((bar, from, since - SLIDE));
+        w.slide = Some((bar, from, since.checked_sub(SLIDE).expect("test instant supports subtracting SLIDE")));
         let after = fills(&w, ON);
         assert!(after[0].x <= fx && fx < after[0].x + after[0].w, "{after:?}");
     }

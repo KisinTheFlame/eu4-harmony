@@ -1317,6 +1317,284 @@ fn save_data_stops_extension_after_repeated_timeouts() {
 }
 
 #[test]
+fn task_handle_field_writes_cannot_desynchronize_private_task_state() {
+    let main = r#"
+        return {
+          on_day = function()
+            local h = spawn(function()
+              local res = http.fetch("https://api.example.com/value")
+              return res.body
+            end)
+            -- Direct writes fail on read-only handles, and even rawset of internal-looking
+            -- names on the public handle must not affect scheduler state.
+            assert(not pcall(function() h.ended = true end))
+            rawset(h, "ended", true)
+            rawset(h, "results", { "forged" })
+            rawset(h, "error", "forged-error")
+            assert(not h:done(), "rawset h.ended must not mark task done")
+            local got = h:await()
+            assert(h:done())
+            GOT = got
+          end,
+        }
+    "#;
+    let (e, host) = load_with("task-private-state", main, &[("eu4-harmony/manifest.toml", NETWORK)]).unwrap();
+    e.handle("on_day", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    // Polling before the fetch completes must not wake the awaiter despite rawset(h, "ended", true).
+    e.poll();
+    assert_eq!(e.waiting(), 2);
+    // Complete the fetch and verify the real result flows through untouched.
+    let answer = fetch::Response { status: 200, headers: Vec::new(), body: "real-body".into() };
+    *host.requests.lock().unwrap()[0].1.lock().unwrap() = Some(Ok(answer));
+    e.poll();
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(e.waiting(), 0);
+    assert_eq!(text(e.lua.globals().get("GOT").unwrap()), "real-body");
+}
+
+#[test]
+fn await_all_and_await_any_snapshot_task_list_and_survive_tampering_gc_and_session_drop() {
+    let main = r#"
+        return {
+          on_day = function()
+            local h1 = spawn(function()
+              return http.fetch("https://api.example.com/1").body
+            end)
+            local h2 = spawn(function()
+              return http.fetch("https://api.example.com/2").body
+            end)
+            -- Rawset on the public tables and run GC before awaiting.
+            rawset(h1, "ended", true)
+            rawset(h2, "ended", true)
+            collectgarbage("collect")
+            local list = { h1, h2 }
+            local waiter = spawn(function()
+              local all = await_all(list)
+              ALL_GOT = all[1] .. "," .. all[2]
+            end)
+            local any_waiter = spawn(function()
+              local idx, val = await_any(list)
+              ANY_GOT = idx .. ":" .. val
+            end)
+            -- Mutating the caller's list after await_all/await_any suspended must not break them.
+            list[1] = "corrupted"
+            list[2] = {}
+            WAITERS = { waiter, any_waiter }
+          end,
+          on_drop = function()
+            local h = spawn(function()
+              return http.fetch("https://api.example.com/drop").body
+            end)
+            rawset(h, "ended", true)
+            DROPPED = h
+          end,
+          on_check_drop = function()
+            local ok, err = pcall(function() return DROPPED:await() end)
+            DROP_STATUS = tostring(ok) .. ":" .. tostring(err.code)
+          end,
+        }
+    "#;
+    let (e, host) = load_with("task-list-snapshot", main, &[("eu4-harmony/manifest.toml", NETWORK)]).unwrap();
+    e.handle("on_day", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    e.poll();
+    assert_eq!(e.waiting(), 4);
+
+    // Complete request 2 first, then request 1.
+    let ans2 = fetch::Response { status: 200, headers: Vec::new(), body: "two".into() };
+    *host.requests.lock().unwrap()[1].1.lock().unwrap() = Some(Ok(ans2));
+    e.poll();
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(text(e.lua.globals().get("ANY_GOT").unwrap()), "2:two");
+
+    let ans1 = fetch::Response { status: 200, headers: Vec::new(), body: "one".into() };
+    *host.requests.lock().unwrap()[0].1.lock().unwrap() = Some(Ok(ans1));
+    e.poll();
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(e.waiting(), 0);
+    assert_eq!(text(e.lua.globals().get("ALL_GOT").unwrap()), "one,two");
+
+    // Verify session_over cancels a handle even when the script wrote rawset(h, "ended", true).
+    e.handle("on_drop", &[]);
+    assert_eq!(e.waiting(), 1);
+    e.session_over();
+    assert_eq!(e.waiting(), 0);
+    e.handle("on_check_drop", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(text(e.lua.globals().get("DROP_STATUS").unwrap()), "false:cancelled");
+}
+
+#[test]
+fn adversarial_task_lists_with_custom_metamethods_and_spoofed_handles_are_rejected() {
+    let main = r#"
+        return {
+          on_day = function()
+            local real = spawn(function()
+              return http.fetch("https://api.example.com/ok").body
+            end)
+            -- Spoofed handle carrying a fake Task-like table and metatable.
+            local spoof = setmetatable({ ended = true, results = { "forged" } }, { __name = "eu4.Task" })
+            assert(not pcall(real.await, spoof))
+            assert(not pcall(real.done, spoof))
+            assert(not pcall(real.cancel, spoof))
+            assert(not pcall(await_all, { spoof }))
+            assert(not pcall(await_any, { spoof }))
+            assert(not pcall(await_all, 123))
+            assert(not pcall(await_any, "bad"))
+
+            -- Table whose __len disagrees with its array slot must not trigger internal @prelude errors.
+            local zero_len = setmetatable({ "not-a-task" }, { __len = function() return 0 end })
+            local empty_res = await_all(zero_len)
+            assert(#empty_res == 0)
+            local ok_any, err_any = pcall(await_any, zero_len)
+            assert(not ok_any and tostring(err_any):find("at least one task", 1, true))
+
+            -- Table whose __len claims more slots than valid tasks is cleanly rejected.
+            local hole_len = setmetatable({ real }, { __len = function() return 2 end })
+            local ok_hole, err_hole = pcall(await_all, hole_len)
+            assert(not ok_hole and tostring(err_hole):find("not a nil", 1, true))
+
+            -- Stateful __index that returns a real task on first read and garbage later:
+            -- task_list snapshots the element once, so awaiting succeeds cleanly.
+            local reads = 0
+            local shifting = setmetatable({}, {
+              __len = function() return 1 end,
+              __index = function()
+                reads = reads + 1
+                if reads == 1 then return real end
+                return "corrupted"
+              end,
+            })
+            local vals = await_all(shifting)
+            assert(reads == 1, "task_list should read each index exactly once")
+            ADV_OK = vals[1]
+          end,
+        }
+    "#;
+    let (e, host) = load_with("adv-task-lists", main, &[("eu4-harmony/manifest.toml", NETWORK)]).unwrap();
+    e.handle("on_day", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    let ans = fetch::Response { status: 200, headers: Vec::new(), body: "clean".into() };
+    *host.requests.lock().unwrap()[0].1.lock().unwrap() = Some(Ok(ans));
+    e.poll();
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(e.waiting(), 0);
+    assert_eq!(text(e.lua.globals().get("ADV_OK").unwrap()), "clean");
+}
+
+#[test]
+fn adversarial_popup_handle_tampering_and_spec_mutation_cannot_redirect_close_or_actions() {
+    let main = r#"
+        return {
+          on_day = function(game)
+            local spec = {
+              title = "TITLE",
+              text = "ASK",
+              buttons = {
+                { text = "OK", action = function() log("original-action"); return { close = false } end },
+              },
+            }
+            local p = game.popup(spec)
+            -- Mutating the spec after game.popup returns must not alter registered actions.
+            spec.buttons[1].action = function() log("mutated-action") end
+            -- Tampering with p.number or calling p.close on a fake table must still close popup 1.
+            p.number = 999
+            assert(not pcall(setmetatable, p, {}))
+            POPUP = p
+          end,
+          on_close = function()
+            POPUP:close()
+            POPUP.close({ number = 777 })
+          end,
+        }
+    "#;
+    let (e, host) = load_texts("adv-popup", main, &[("TITLE", "Title"), ("ASK", "Ask"), ("OK", "Ok")]).unwrap();
+    e.handle("on_day", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    e.press_popup(1, 1);
+    assert!(host.log.lock().unwrap().iter().any(|l| l == "original-action"));
+    assert!(!host.log.lock().unwrap().iter().any(|l| l == "mutated-action"));
+    e.handle("on_close", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(*host.closed.lock().unwrap(), vec![1, 1]);
+}
+
+#[test]
+fn adversarial_save_data_and_hostile_error_objects_fail_cleanly_without_panicking() {
+    let main = r#"
+        MODE = "cycle"
+        return {
+          save_data = function()
+            if MODE == "cycle" then
+              local t = {}
+              t.self = t
+              return t
+            elseif MODE == "nan" then
+              return { n = 0 / 0 }
+            elseif MODE == "fn" then
+              return { f = function() end }
+            end
+            return { ok = true }
+          end,
+          on_day = function()
+            -- Raising a table whose __tostring throws must be caught cleanly.
+            error(setmetatable({}, {
+              __tostring = function() error("tostring exploded") end,
+            }))
+          end,
+        }
+    "#;
+    let e = load_one("adv-save-err", main, &[]).unwrap();
+    for mode in ["cycle", "nan", "fn"] {
+        e.lua.globals().set("MODE", mode).unwrap();
+        let res = e.save_data();
+        assert!(res.as_ref().is_some_and(|r| r.is_err()), "mode {mode}: {res:?}");
+    }
+    // After bad save_data attempts, a valid save_data still succeeds.
+    e.lua.globals().set("MODE", "ok").unwrap();
+    assert_eq!(e.save_data(), Some(Ok(Some(serde_json::json!({ "ok": true })))));
+
+    // Hostile __tostring error is recorded without panicking or stopping the extension.
+    e.handle("on_day", &[]);
+    assert!(e.stopped().is_none());
+    assert!(!errors(&e).is_empty());
+}
+
+#[test]
+fn adversarial_bytecode_load_and_coroutine_error_churn_keep_sandbox_and_watcher_clean() {
+    let main = r#"
+        return {
+          on_day = function()
+            -- Attempting to override load's text-only mode with "b" or "bt" must still reject bytecode.
+            local f1, e1 = load("\27Lua\84\0", "x", "b")
+            local f2, e2 = load("\27Lua\84\0", "x", "bt")
+            assert(f1 == nil and type(e1) == "string")
+            assert(f2 == nil and type(e2) == "string")
+
+            -- Rapidly creating failing wrapped coroutines and GC'ing them must not leak watch entries.
+            for i = 1, 16 do
+              local w = coroutine.wrap(function()
+                coroutine.yield(i)
+                error("coro-fail-" .. i)
+              end)
+              assert(w() == i)
+              assert(not pcall(w))
+            end
+            collectgarbage("collect")
+            SANDBOX_OK = true
+          end,
+        }
+    "#;
+    let e = load_one("adv-sandbox-coro", main, &[]).unwrap();
+    e.handle("on_day", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(e.lua.globals().get::<LuaValue>("SANDBOX_OK").unwrap(), LuaValue::Boolean(true));
+    assert_eq!(e.waiting(), 0);
+    assert!(!watch::end());
+}
+
+#[test]
 fn xpcall_and_coroutine_close_respect_timeout_watch() {
     let e = load_one(
         "watch-xpcall-close",

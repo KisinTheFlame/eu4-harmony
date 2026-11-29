@@ -112,7 +112,9 @@ pub fn read(text: &str) -> Result<Index> {
 fn valid_notes(notes: &BTreeSet<String>) -> bool {
     !notes.is_empty()
         && notes.iter().all(|note| {
-            note.starts_with("game/") && note.ends_with(".md") && !note.contains('\\') && !note.split('/').any(|part| part == ".." || part.is_empty())
+            #[expect(clippy::case_sensitive_file_extension_comparisons, reason = "addresses.toml note paths are canonical lowercase .md links")]
+            let is_md = note.ends_with(".md");
+            note.starts_with("game/") && is_md && !note.contains('\\') && !note.split('/').any(|part| part == ".." || part.is_empty())
         })
 }
 

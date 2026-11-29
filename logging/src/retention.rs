@@ -196,7 +196,9 @@ pub(super) fn clean(dir: &Path, limits: Limits, now: SystemTime) -> io::Result<C
     // rather than rescanning the directory for every source.
     for entry in fs::read_dir(dir)?.flatten() {
         let name = entry.file_name();
-        let Some(name) = name.to_str().filter(|s| s.ends_with(".new")) else { continue };
+        let Some(name) = name.to_str().filter(|s| std::path::Path::new(s).extension().is_some_and(|e| e.eq_ignore_ascii_case("new"))) else {
+            continue;
+        };
         if let Some(registration) = name.split_once(".snapshot-").and_then(|(stem, _)| registrations.get_mut(stem)) {
             registration.paths.push(entry.path());
         }
@@ -214,8 +216,10 @@ pub(super) fn clean(dir: &Path, limits: Limits, now: SystemTime) -> io::Result<C
             // Unique staging names are never reopened. A closed staging
             // file can therefore be reclaimed even beside a live source.
             // On Windows the exclusive probe fails until its atomic rename.
-            let closed_staging =
-                cfg!(windows) && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(".snapshot-") && n.ends_with(".new")) && available(path);
+            let closed_staging = cfg!(windows)
+                && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("new"))
+                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(".snapshot-"))
+                && available(path);
             candidates.push(Candidate {
                 path: path.clone(),
                 size: metadata.len(),
