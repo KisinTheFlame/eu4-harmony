@@ -9,7 +9,7 @@
 //! the messages Windows would send ([`inject`]); a message Windows sends
 //! itself is first asked whether it hands the cursor back to the player.
 use crate::base::called_by_game;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -32,8 +32,7 @@ pub enum Event {
 }
 
 static ORIGINAL: AtomicIsize = AtomicIsize::new(0);
-/// A message [`inject`] hands over is going through the procedure.
-static INJECTING: AtomicBool = AtomicBool::new(false);
+static INPUT: WindowInput = WindowInput::new();
 
 /// Decides for each event whether the framework UI takes it.
 pub type Handler = fn(Event) -> bool;
@@ -53,12 +52,6 @@ pub(crate) fn set_hooks(hooks: InputHooks) {
 /// How far the wheel turns in a notch.
 const WHEEL_DELTA: i32 = 120;
 
-/// What the wheel turned of a notch since its last whole one, while a modal
-/// window is open: a precision touchpad turns it by fractions of a notch.
-static WHEEL_REST: AtomicI32 = AtomicI32::new(0);
-/// Whether a modal consumed `VK_ESCAPE` on key-down, so its auto-repeats and
-/// matching key-up are swallowed rather than leaking to the in-game menu.
-static ESCAPE_SWALLOWED: AtomicBool = AtomicBool::new(false);
 /// Mouse button bitmasks carried in `wParam` of Win32 mouse messages.
 const MK_LBUTTON_MASK: WPARAM = 0x0001;
 const MK_RBUTTON_MASK: WPARAM = 0x0002;
@@ -68,18 +61,210 @@ const MK_XBUTTON2_MASK: WPARAM = 0x0040;
 const XBUTTON1_ID: WPARAM = 1;
 const XBUTTON2_ID: WPARAM = 2;
 
-/// Bitmask of mouse buttons whose press was swallowed by the framework UI, so
-/// their matching button-up messages are swallowed and their `MK_*` bits are
-/// stripped from any forwarded `WM_MOUSEMOVE`/button-up `wParam` before SDL's
-/// `WIN_CheckWParamMouseButtons` can synthesize a phantom press.
-static SWALLOWED_BUTTONS: AtomicUsize = AtomicUsize::new(0);
-/// Whether the current Win32 mouse capture (`SetCapture`) was initiated by the
-/// framework UI rather than the game or an external overlay.
-static CAPTURE_OWNED: AtomicBool = AtomicBool::new(false);
-/// True while [`procedure`] is synchronously calling `ReleaseCapture()` itself,
-/// so the re-entrant `WM_CAPTURECHANGED` does not wipe other still-held
-/// `SWALLOWED_BUTTONS` or `ESCAPE_SWALLOWED` flags.
-static RELEASING_CAPTURE: AtomicBool = AtomicBool::new(false);
+/// What the window procedure should do with a Windows message after the
+/// framework UI has been offered its translated event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MessageRoute {
+    /// Consume the message and return `0` without passing it to the game.
+    Swallow,
+    /// Pass IME composition or system key messages to `DefWindowProcW` while a
+    /// modal window is open so typed text and shortcuts never reach SDL.
+    DefaultProc,
+    /// Forward the message to the game's original window procedure.
+    ForwardToGame,
+}
+
+/// Internal seam between [`WindowInput`] and the Win32 window/framework hooks.
+trait WindowOps {
+    fn filter_real_input(&self, message: u32) -> bool;
+    fn is_modal(&self) -> bool;
+    fn ui_event(&self, event: Event) -> bool;
+    fn on_wheel(&self, delta: i16);
+    fn has_capture(&self) -> bool;
+    fn set_capture(&self);
+    fn release_capture(&self);
+    fn def_proc(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
+    fn call_original(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
+}
+
+/// RAII depth guard for re-entrant flags (`injecting`, `releasing_capture`).
+struct DepthGuard<'a>(&'a AtomicU32);
+
+impl<'a> DepthGuard<'a> {
+    fn enter(counter: &'a AtomicU32) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(counter)
+    }
+}
+
+impl Drop for DepthGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Re-entrancy-safe window-input routing and Win32 capture state machine.
+///
+/// Each field is updated directly via atomics instead of copy-out/copy-back so
+/// synchronous Win32 re-entry (such as `ReleaseCapture()` firing
+/// `WM_CAPTURECHANGED` or a UI handler triggering a nested window message) can
+/// never have its state transitions overwritten by an enclosing frame.
+struct WindowInput {
+    /// Precision-touchpad wheel remainder accumulated while a modal window is
+    /// open.
+    wheel_rest: AtomicI32,
+    /// Whether a modal consumed `VK_ESCAPE` on key-down, so its auto-repeats
+    /// and matching key-up are swallowed rather than leaking to the in-game
+    /// menu.
+    escape_swallowed: AtomicBool,
+    /// Bitmask of mouse buttons whose press was swallowed by the framework UI,
+    /// so their matching button-up messages are swallowed and their `MK_*` bits
+    /// are stripped from forwarded mouse messages before SDL can synthesize a
+    /// phantom press.
+    swallowed_buttons: AtomicUsize,
+    /// Whether the current Win32 mouse capture (`SetCapture`) was initiated by
+    /// the framework UI rather than the game or an external overlay.
+    capture_owned: AtomicBool,
+    /// Nesting depth of messages currently being handed over by [`inject`].
+    injecting: AtomicU32,
+    /// Nesting depth of synchronous `ReleaseCapture()` calls initiated here, so
+    /// the re-entrant `WM_CAPTURECHANGED` does not wipe other still-held
+    /// suppression flags.
+    releasing_capture: AtomicU32,
+}
+
+impl WindowInput {
+    const fn new() -> Self {
+        Self {
+            wheel_rest: AtomicI32::new(0),
+            escape_swallowed: AtomicBool::new(false),
+            swallowed_buttons: AtomicUsize::new(0),
+            capture_owned: AtomicBool::new(false),
+            injecting: AtomicU32::new(0),
+            releasing_capture: AtomicU32::new(0),
+        }
+    }
+
+    /// Processes a Windows message through framework UI routing, mouse capture
+    /// ownership, and `MK_*` flag sanitization.
+    fn process_message(&self, ops: &impl WindowOps, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let injected = self.injecting.load(Ordering::Relaxed) > 0;
+        if !injected && ops.filter_real_input(message) {
+            return 0;
+        }
+        if message == WM_CAPTURECHANGED && self.releasing_capture.load(Ordering::Relaxed) > 0 {
+            self.capture_owned.store(false, Ordering::Relaxed);
+            return ops.call_original(message, wparam, lparam);
+        }
+        if matches!(message, WM_KILLFOCUS | WM_CAPTURECHANGED | WM_CANCELMODE) {
+            self.escape_swallowed.store(false, Ordering::Relaxed);
+            self.swallowed_buttons.store(0, Ordering::Relaxed);
+            let _ = ops.ui_event(Event::FocusLost);
+            if !injected {
+                if message == WM_CAPTURECHANGED {
+                    self.capture_owned.store(false, Ordering::Relaxed);
+                } else {
+                    self.release_owned_capture(ops);
+                }
+            }
+            return ops.call_original(message, wparam, lparam);
+        }
+        if wparam == 0x1b {
+            if message == WM_KEYDOWN && self.escape_swallowed.load(Ordering::Relaxed) {
+                return 0;
+            }
+            if message == WM_KEYUP && self.escape_swallowed.swap(false, Ordering::Relaxed) {
+                return 0;
+            }
+        }
+
+        let modal_before = ops.is_modal();
+        let event = self.translate_message(message, wparam, lparam, modal_before);
+        let (taken, modal_after) = match event {
+            Some(e) => (ops.ui_event(e), ops.is_modal()),
+            None => (false, modal_before),
+        };
+
+        if is_mouse_button_up(message) {
+            let mask = mouse_button_mask(message, wparam);
+            let route = if mask != 0 && (self.swallowed_buttons.fetch_and(!mask, Ordering::Relaxed) & mask) != 0 {
+                MessageRoute::Swallow
+            } else {
+                MessageRoute::ForwardToGame
+            };
+            if !injected && self.swallowed_buttons.load(Ordering::Relaxed) == 0 {
+                self.release_owned_capture(ops);
+            }
+            return self.finish_route(ops, route, message, wparam, lparam);
+        }
+
+        let route = route_message(message, taken, modal_after);
+        if message == WM_KEYDOWN && wparam == 0x1b && route == MessageRoute::Swallow {
+            self.escape_swallowed.store(true, Ordering::Relaxed);
+        }
+        if is_mouse_button_down(message) {
+            let mask = mouse_button_mask(message, wparam);
+            if route == MessageRoute::Swallow {
+                if mask != 0 {
+                    self.swallowed_buttons.fetch_or(mask, Ordering::Relaxed);
+                }
+                if !injected {
+                    ops.set_capture();
+                    self.capture_owned.store(true, Ordering::Relaxed);
+                }
+            } else if mask != 0 {
+                // A fresh game-bound press for this button proves any prior
+                // swallowed bit was orphaned (e.g. released outside the window).
+                self.swallowed_buttons.fetch_and(!mask, Ordering::Relaxed);
+            }
+        }
+        self.finish_route(ops, route, message, wparam, lparam)
+    }
+
+    /// Processes a synthetic remote-control message as if Windows sent it,
+    /// without handing real-input cursor ownership back or toggling capture.
+    fn inject(&self, ops: &impl WindowOps, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let _guard = DepthGuard::enter(&self.injecting);
+        self.process_message(ops, message, wparam, lparam)
+    }
+
+    fn release_owned_capture(&self, ops: &impl WindowOps) {
+        if self.capture_owned.swap(false, Ordering::Relaxed) && ops.has_capture() {
+            let _guard = DepthGuard::enter(&self.releasing_capture);
+            ops.release_capture();
+        }
+    }
+
+    fn translate_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM, modal: bool) -> Option<Event> {
+        match message {
+            WM_MOUSEMOVE => Some(Event::Move(position(lparam).0, position(lparam).1)),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => Some(Event::Down(position(lparam).0, position(lparam).1)),
+            WM_LBUTTONUP => Some(Event::Up(position(lparam).0, position(lparam).1)),
+            WM_MOUSEWHEEL => {
+                let mut rest = if modal { self.wheel_rest.load(Ordering::Relaxed) } else { 0 };
+                let turned = notches(&mut rest, (wparam >> 16) as u16 as i16 as i32);
+                self.wheel_rest.store(rest, Ordering::Relaxed);
+                (turned != 0).then_some(Event::Wheel(turned))
+            }
+            WM_KEYDOWN if wparam == 0x1b => Some(Event::Escape),
+            _ => None,
+        }
+    }
+
+    fn finish_route(&self, ops: &impl WindowOps, route: MessageRoute, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match route {
+            MessageRoute::Swallow => 0,
+            MessageRoute::DefaultProc => ops.def_proc(message, wparam, lparam),
+            MessageRoute::ForwardToGame => {
+                if message == WM_MOUSEWHEEL {
+                    ops.on_wheel((wparam >> 16) as u16 as i16);
+                }
+                let forwarded_wparam = sanitize_forwarded_wparam(message, wparam, self.swallowed_buttons.load(Ordering::Relaxed));
+                ops.call_original(message, forwarded_wparam, lparam)
+            }
+        }
+    }
+}
 
 /// The whole notches the wheel turned, `delta` in [`WHEEL_DELTA`]ths of one,
 /// with what `rest` kept of a notch; `rest` keeps what is left. A turn the
@@ -91,38 +276,6 @@ fn notches(rest: &mut i32, delta: i32) -> i32 {
     let turned = *rest + delta;
     *rest = turned % WHEEL_DELTA;
     turned / WHEEL_DELTA
-}
-
-/// What the window procedure should do with a Windows message after the
-/// framework UI has been offered its translated event.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MessageRoute {
-    /// Consume the message and return `0` without passing it to the game.
-    Swallow,
-    /// Pass IME composition messages to `DefWindowProcW` while a modal window
-    /// is open so typed text never reaches SDL.
-    DefaultProc,
-    /// Forward the message to the game's original window procedure.
-    ForwardToGame,
-}
-
-/// Translates a raw Windows message into a framework UI [`Event`], resetting
-/// accumulated precision-wheel fractions whenever no modal window is open.
-fn translate_message(message: u32, wparam: WPARAM, lparam: LPARAM, wheel_rest: &mut i32, modal: bool) -> Option<Event> {
-    match message {
-        WM_MOUSEMOVE => Some(Event::Move(position(lparam).0, position(lparam).1)),
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => Some(Event::Down(position(lparam).0, position(lparam).1)),
-        WM_LBUTTONUP => Some(Event::Up(position(lparam).0, position(lparam).1)),
-        WM_MOUSEWHEEL => {
-            if !modal {
-                *wheel_rest = 0;
-            }
-            let turned = notches(wheel_rest, (wparam >> 16) as u16 as i16 as i32);
-            (turned != 0).then_some(Event::Wheel(turned))
-        }
-        WM_KEYDOWN if wparam == 0x1b => Some(Event::Escape),
-        _ => None,
-    }
 }
 
 /// Decides whether `message` is swallowed, sent to `DefWindowProcW`, or
@@ -141,8 +294,8 @@ fn route_message(message: u32, taken: bool, modal: bool) -> MessageRoute {
     }
     // Key-up and non-swallowed mouse-up messages are forwarded even while a
     // modal is open so keys/buttons held before the modal appeared never stick
-    // inside SDL. Escape key-up and swallowed left-button releases are handled
-    // explicitly in `dispatch_message`.
+    // inside SDL. Escape key-up and swallowed button releases are handled in
+    // `WindowInput::process_message`.
     let modal_swallowed = matches!(
         message,
         WM_LBUTTONDOWN
@@ -167,14 +320,6 @@ fn route_message(message: u32, taken: bool, modal: bool) -> MessageRoute {
 
 fn position(lparam: LPARAM) -> (f32, f32) {
     ((lparam & 0xffff) as i16 as f32, ((lparam >> 16) & 0xffff) as i16 as f32)
-}
-
-/// Per-window message pairing state tracked across `procedure` calls.
-#[derive(Default)]
-struct InputState {
-    wheel_rest: i32,
-    escape_swallowed: bool,
-    swallowed_buttons: WPARAM,
 }
 
 fn mouse_button_mask(message: u32, wparam: WPARAM) -> WPARAM {
@@ -213,122 +358,63 @@ fn sanitize_forwarded_wparam(message: u32, wparam: WPARAM, swallowed_buttons: WP
     }
 }
 
-/// Handles Escape key-repeat/key-up suppression, mouse button press/release
-/// pairing, and focus-loss cancellation around [`translate_message`] and
-/// [`route_message`].
-fn dispatch_message(
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    state: &mut InputState,
-    modal_before: bool,
-    mut handle: impl FnMut(Event) -> (bool, bool),
-) -> MessageRoute {
-    if matches!(message, WM_KILLFOCUS | WM_CAPTURECHANGED | WM_CANCELMODE) {
-        state.escape_swallowed = false;
-        state.swallowed_buttons = 0;
-        let _ = handle(Event::FocusLost);
-        return MessageRoute::ForwardToGame;
+struct LiveWindow(HWND);
+
+impl WindowOps for LiveWindow {
+    fn filter_real_input(&self, message: u32) -> bool {
+        crate::base::guarded("input from Windows", || super::input::real(message))
     }
-    if wparam == 0x1b {
-        if message == WM_KEYDOWN && state.escape_swallowed {
-            return MessageRoute::Swallow;
-        }
-        if message == WM_KEYUP && state.escape_swallowed {
-            state.escape_swallowed = false;
-            return MessageRoute::Swallow;
+
+    fn is_modal(&self) -> bool {
+        HOOKS.get().is_some_and(|h| (h.is_modal)())
+    }
+
+    fn ui_event(&self, event: Event) -> bool {
+        match HANDLER.get().copied() {
+            Some(h) => crate::base::guarded("framework UI input", || h(event)),
+            None => false,
         }
     }
-    let event = translate_message(message, wparam, lparam, &mut state.wheel_rest, modal_before);
-    let (taken, modal_after) = match event {
-        Some(e) => handle(e),
-        None => (false, modal_before),
-    };
-    if is_mouse_button_up(message) {
-        let mask = mouse_button_mask(message, wparam);
-        if mask != 0 && (state.swallowed_buttons & mask) != 0 {
-            state.swallowed_buttons &= !mask;
-            return MessageRoute::Swallow;
-        }
-        return MessageRoute::ForwardToGame;
+
+    fn on_wheel(&self, delta: i16) {
+        crate::base::guarded("wheel reversal reset", || {
+            if let Some(h) = HOOKS.get() {
+                (h.on_wheel)(delta);
+            }
+        });
     }
-    let route = route_message(message, taken, modal_after);
-    if message == WM_KEYDOWN && wparam == 0x1b && route == MessageRoute::Swallow {
-        state.escape_swallowed = true;
+
+    fn has_capture(&self) -> bool {
+        unsafe { GetCapture() == self.0 }
     }
-    if is_mouse_button_down(message) {
-        let mask = mouse_button_mask(message, wparam);
-        if route == MessageRoute::Swallow {
-            state.swallowed_buttons |= mask;
-        } else if mask != 0 {
-            // A fresh game-bound press for this button proves any prior
-            // swallowed bit was orphaned (e.g. released outside the window).
-            state.swallowed_buttons &= !mask;
+
+    fn set_capture(&self) {
+        unsafe {
+            SetCapture(self.0);
         }
     }
-    route
+
+    fn release_capture(&self) {
+        unsafe {
+            ReleaseCapture();
+        }
+    }
+
+    fn def_proc(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(self.0, message, wparam, lparam) }
+    }
+
+    fn call_original(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        unsafe {
+            let original: WNDPROC = std::mem::transmute(ORIGINAL.load(Ordering::Acquire));
+            CallWindowProcW(original, self.0, message, wparam, lparam)
+        }
+    }
 }
 
 #[called_by_game]
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if !INJECTING.load(Ordering::Relaxed) && crate::base::guarded("input from Windows", || super::input::real(message)) {
-        return 0;
-    }
-    if message == WM_CAPTURECHANGED && RELEASING_CAPTURE.load(Ordering::Relaxed) {
-        CAPTURE_OWNED.store(false, Ordering::Relaxed);
-        let original: WNDPROC = std::mem::transmute(ORIGINAL.load(Ordering::Acquire));
-        return CallWindowProcW(original, window, message, wparam, lparam);
-    }
-    let handler = HANDLER.get().copied();
-    let is_modal = || HOOKS.get().is_some_and(|h| (h.is_modal)());
-    let mut state = InputState {
-        wheel_rest: WHEEL_REST.load(Ordering::Relaxed),
-        escape_swallowed: ESCAPE_SWALLOWED.load(Ordering::Relaxed),
-        swallowed_buttons: SWALLOWED_BUTTONS.load(Ordering::Relaxed),
-    };
-    let modal_before = is_modal();
-    let route = dispatch_message(message, wparam, lparam, &mut state, modal_before, |e| {
-        let taken = match handler {
-            Some(h) => crate::base::guarded("framework UI input", || h(e)),
-            None => false,
-        };
-        (taken, is_modal())
-    });
-    WHEEL_REST.store(state.wheel_rest, Ordering::Relaxed);
-    ESCAPE_SWALLOWED.store(state.escape_swallowed, Ordering::Relaxed);
-    SWALLOWED_BUTTONS.store(state.swallowed_buttons, Ordering::Relaxed);
-    if !INJECTING.load(Ordering::Relaxed) {
-        if message == WM_CAPTURECHANGED {
-            CAPTURE_OWNED.store(false, Ordering::Relaxed);
-        } else if is_mouse_button_down(message) && route == MessageRoute::Swallow {
-            SetCapture(window);
-            CAPTURE_OWNED.store(true, Ordering::Relaxed);
-        } else if ((is_mouse_button_up(message) && state.swallowed_buttons == 0) || matches!(message, WM_KILLFOCUS | WM_CANCELMODE))
-            && CAPTURE_OWNED.swap(false, Ordering::Relaxed)
-            && GetCapture() == window
-        {
-            RELEASING_CAPTURE.store(true, Ordering::Relaxed);
-            ReleaseCapture();
-            RELEASING_CAPTURE.store(false, Ordering::Relaxed);
-        }
-    }
-    // While a modal window is open the game gets no input at all.
-    match route {
-        MessageRoute::Swallow => 0,
-        MessageRoute::DefaultProc => DefWindowProcW(window, message, wparam, lparam),
-        MessageRoute::ForwardToGame => {
-            if message == WM_MOUSEWHEEL {
-                crate::base::guarded("wheel reversal reset", || {
-                    if let Some(h) = HOOKS.get() {
-                        (h.on_wheel)((wparam >> 16) as u16 as i16);
-                    }
-                });
-            }
-            let forwarded_wparam = sanitize_forwarded_wparam(message, wparam, state.swallowed_buttons);
-            let original: WNDPROC = std::mem::transmute(ORIGINAL.load(Ordering::Acquire));
-            CallWindowProcW(original, window, message, forwarded_wparam, lparam)
-        }
-    }
+    INPUT.process_message(&LiveWindow(window), message, wparam, lparam)
 }
 
 /// The class of the game's window, SDL's.
@@ -381,9 +467,7 @@ pub fn window() -> Option<HWND> {
 /// the procedure is in place.
 pub fn inject(message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
     let Some(window) = window() else { return false };
-    INJECTING.store(true, Ordering::Relaxed);
-    unsafe { procedure(window, message, wparam, lparam) };
-    INJECTING.store(false, Ordering::Relaxed);
+    INPUT.inject(&LiveWindow(window), message, wparam, lparam);
     true
 }
 
@@ -419,125 +503,395 @@ pub fn attach(handler: Handler) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
 
-    #[test]
-    fn a_wheel_turned_by_fractions_of_a_notch_adds_them_up() {
-        let mut rest = 0;
-        // A precision touchpad's small turns, up.
-        let turned: Vec<i32> = [40, 40, 30, 60, 8].iter().map(|d| notches(&mut rest, *d)).collect();
-        assert_eq!(turned, [0, 0, 0, 1, 0]);
-        assert_eq!(rest, 58);
-        // A turn the other way starts from nothing.
-        assert_eq!(notches(&mut rest, -60), 0);
-        assert_eq!(notches(&mut rest, -60), -1);
-        assert_eq!(rest, 0);
-        // A mouse's notches, and more than one at once.
-        assert_eq!(notches(&mut rest, 120), 1);
-        assert_eq!(notches(&mut rest, -360), -3);
-        assert_eq!(notches(&mut rest, -130), -1);
-        assert_eq!(rest, -10);
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Outcome {
+        DefProc(u32, WPARAM, LPARAM),
+        Original(u32, WPARAM, LPARAM),
     }
 
-    #[test]
-    fn modal_routing_swallows_input_defers_ime_and_preserves_unconsumed_mouse_move() {
-        assert_eq!(route_message(WM_LBUTTONDOWN, false, true), MessageRoute::Swallow);
-        assert_eq!(route_message(WM_KEYDOWN, false, true), MessageRoute::Swallow);
-        assert_eq!(route_message(WM_CHAR, false, true), MessageRoute::Swallow);
-        assert_eq!(route_message(WM_KEYUP, false, true), MessageRoute::ForwardToGame);
-        assert_eq!(route_message(WM_RBUTTONUP, false, true), MessageRoute::ForwardToGame);
-        assert_eq!(route_message(WM_MBUTTONUP, false, true), MessageRoute::ForwardToGame);
-        assert_eq!(route_message(WM_SYSKEYDOWN, false, true), MessageRoute::DefaultProc);
-        assert_eq!(route_message(WM_SYSKEYUP, false, true), MessageRoute::DefaultProc);
-        assert_eq!(route_message(WM_MOUSEMOVE, false, true), MessageRoute::ForwardToGame);
-        assert_eq!(route_message(WM_MOUSEMOVE, true, true), MessageRoute::Swallow);
+    type EventHook<'a> = Box<dyn FnMut(&FakeWindow<'a>, Event) -> bool + 'a>;
 
-        for ime in [WM_IME_STARTCOMPOSITION, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_CHAR] {
-            assert_eq!(route_message(ime, false, true), MessageRoute::DefaultProc);
-            assert_eq!(route_message(ime, false, false), MessageRoute::ForwardToGame);
+    struct FakeWindow<'a> {
+        input: &'a WindowInput,
+        modal: Cell<bool>,
+        captured: Cell<bool>,
+        filter_real: Cell<bool>,
+        reenter_on_release: Cell<bool>,
+        set_capture_calls: Cell<usize>,
+        release_capture_calls: Cell<usize>,
+        filter_calls: Cell<usize>,
+        events: RefCell<Vec<Event>>,
+        wheels: RefCell<Vec<i16>>,
+        routed: RefCell<Vec<Outcome>>,
+        on_event: RefCell<Option<EventHook<'a>>>,
+    }
+
+    impl<'a> FakeWindow<'a> {
+        fn new(input: &'a WindowInput) -> Self {
+            Self {
+                input,
+                modal: Cell::new(false),
+                captured: Cell::new(false),
+                filter_real: Cell::new(false),
+                reenter_on_release: Cell::new(true),
+                set_capture_calls: Cell::new(0),
+                release_capture_calls: Cell::new(0),
+                filter_calls: Cell::new(0),
+                events: RefCell::new(Vec::new()),
+                wheels: RefCell::new(Vec::new()),
+                routed: RefCell::new(Vec::new()),
+                on_event: RefCell::new(None),
+            }
         }
 
-        assert_eq!(route_message(WM_LBUTTONDOWN, true, false), MessageRoute::Swallow);
-        assert_eq!(route_message(WM_LBUTTONDOWN, false, false), MessageRoute::ForwardToGame);
+        fn set_on_event(&self, hook: impl FnMut(&FakeWindow<'a>, Event) -> bool + 'a) {
+            *self.on_event.borrow_mut() = Some(Box::new(hook));
+        }
+
+        fn send(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            self.input.process_message(self, message, wparam, lparam)
+        }
+
+        fn inject(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            self.input.inject(self, message, wparam, lparam)
+        }
+
+        fn take_routed(&self) -> Vec<Outcome> {
+            std::mem::take(&mut *self.routed.borrow_mut())
+        }
+
+        fn take_events(&self) -> Vec<Event> {
+            std::mem::take(&mut *self.events.borrow_mut())
+        }
+    }
+
+    impl WindowOps for FakeWindow<'_> {
+        fn filter_real_input(&self, _message: u32) -> bool {
+            self.filter_calls.set(self.filter_calls.get() + 1);
+            self.filter_real.get()
+        }
+
+        fn is_modal(&self) -> bool {
+            self.modal.get()
+        }
+
+        fn ui_event(&self, event: Event) -> bool {
+            self.events.borrow_mut().push(event);
+            let hook = self.on_event.borrow_mut().take();
+            match hook {
+                Some(mut f) => {
+                    let taken = f(self, event);
+                    *self.on_event.borrow_mut() = Some(f);
+                    taken
+                }
+                None => false,
+            }
+        }
+
+        fn on_wheel(&self, delta: i16) {
+            self.wheels.borrow_mut().push(delta);
+        }
+
+        fn has_capture(&self) -> bool {
+            self.captured.get()
+        }
+
+        fn set_capture(&self) {
+            self.set_capture_calls.set(self.set_capture_calls.get() + 1);
+            self.captured.set(true);
+        }
+
+        fn release_capture(&self) {
+            self.release_capture_calls.set(self.release_capture_calls.get() + 1);
+            self.captured.set(false);
+            if self.reenter_on_release.get() {
+                self.input.process_message(self, WM_CAPTURECHANGED, 0, 0);
+            }
+        }
+
+        fn def_proc(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            self.routed.borrow_mut().push(Outcome::DefProc(message, wparam, lparam));
+            11
+        }
+
+        fn call_original(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            self.routed.borrow_mut().push(Outcome::Original(message, wparam, lparam));
+            22
+        }
+    }
+
+    fn wheel_wparam(delta: i16) -> WPARAM {
+        ((delta as u16) as WPARAM) << 16
     }
 
     #[test]
-    fn wheel_translation_keeps_fractional_remainder_only_while_modal() {
-        let mut rest = 0;
-        let step = (60u16 as WPARAM) << 16;
-        assert_eq!(translate_message(WM_MOUSEWHEEL, step, 0, &mut rest, true), None);
-        assert_eq!(rest, 60);
-        // Closing the modal clears stale remainder before accumulating again.
-        assert_eq!(translate_message(WM_MOUSEWHEEL, step, 0, &mut rest, false), None);
-        assert_eq!(rest, 60);
-        assert_eq!(translate_message(WM_MOUSEWHEEL, step, 0, &mut rest, true), Some(Event::Wheel(1)));
-        assert_eq!(rest, 0);
+    fn wheel_accumulates_fractions_only_while_modal_and_notifies_game_only_when_forwarded() {
+        let input = WindowInput::new();
+        let win = FakeWindow::new(&input);
+        win.modal.set(true);
+
+        // Precision touchpad turns up, then reverses direction, then whole mouse notches.
+        for delta in [40i16, 40, 30, 60, 8, -60, -60, 120, -360, -130] {
+            assert_eq!(win.send(WM_MOUSEWHEEL, wheel_wparam(delta), 0), 0);
+        }
+        assert_eq!(win.take_events(), vec![Event::Wheel(1), Event::Wheel(-1), Event::Wheel(1), Event::Wheel(-3), Event::Wheel(-1)]);
+        assert!(win.take_routed().is_empty());
+        assert!(win.wheels.borrow().is_empty());
+
+        // Closing the modal clears stale remainder and forwards unconsumed wheels to the game.
+        win.modal.set(false);
+        assert_eq!(win.send(WM_MOUSEWHEEL, wheel_wparam(60), 0), 22);
+        assert!(win.take_events().is_empty());
+        assert_eq!(*win.wheels.borrow(), vec![60]);
+        assert_eq!(win.take_routed(), vec![Outcome::Original(WM_MOUSEWHEEL, wheel_wparam(60), 0)]);
+
+        // Re-opening the modal starts from the 60 carried from the previous turn and fires a notch on +60.
+        win.modal.set(true);
+        assert_eq!(win.send(WM_MOUSEWHEEL, wheel_wparam(60), 0), 0);
+        assert_eq!(win.take_events(), vec![Event::Wheel(1)]);
     }
 
     #[test]
-    fn escape_closing_a_modal_swallows_repeats_and_matching_key_up() {
-        let mut state = InputState::default();
-        // First Escape closes the modal and is swallowed.
-        assert_eq!(dispatch_message(WM_KEYDOWN, 0x1b, 0, &mut state, true, |_| (true, false)), MessageRoute::Swallow);
-        assert!(state.escape_swallowed);
-        // Auto-repeat before release stays swallowed without invoking the handler.
-        assert_eq!(dispatch_message(WM_KEYDOWN, 0x1b, 1 << 30, &mut state, false, |_| panic!("repeat must be suppressed")), MessageRoute::Swallow);
-        assert!(state.escape_swallowed);
-        // Matching key-up is swallowed and resets state.
-        assert_eq!(dispatch_message(WM_KEYUP, 0x1b, 0, &mut state, false, |_| (false, false)), MessageRoute::Swallow);
-        assert!(!state.escape_swallowed);
-        // Next Escape reaches the game (e.g. to close the in-game menu).
-        assert_eq!(dispatch_message(WM_KEYDOWN, 0x1b, 0, &mut state, false, |_| (false, false)), MessageRoute::ForwardToGame);
-        assert!(!state.escape_swallowed);
-        // Left-button release without a swallowed press reaches the game even while modal is open.
-        assert_eq!(dispatch_message(WM_LBUTTONUP, 0, 0, &mut state, true, |_| (true, true)), MessageRoute::ForwardToGame);
-        // Left-button press swallowed by modal pairs with its matching release.
-        assert_eq!(dispatch_message(WM_LBUTTONDOWN, 0, 0, &mut state, true, |_| (true, true)), MessageRoute::Swallow);
-        assert_eq!(state.swallowed_buttons, MK_LBUTTON_MASK);
-        assert_eq!(dispatch_message(WM_LBUTTONUP, 0, 0, &mut state, true, |_| (true, true)), MessageRoute::Swallow);
-        assert_eq!(state.swallowed_buttons, 0);
-        // Losing focus clears pending suppressions and notifies the framework UI.
-        state.escape_swallowed = true;
-        state.swallowed_buttons = MK_LBUTTON_MASK | MK_RBUTTON_MASK;
-        let mut got_focus_lost = false;
+    fn modal_routing_swallows_input_defers_ime_and_syskeys_and_forwards_unconsumed_releases() {
+        let input = WindowInput::new();
+        let win = FakeWindow::new(&input);
+        win.modal.set(true);
+
+        for msg in [WM_KEYDOWN, WM_CHAR, WM_UNICHAR, WM_MOUSEHWHEEL] {
+            assert_eq!(win.send(msg, 0x41, 0), 0);
+        }
+        assert!(win.take_routed().is_empty());
+
+        for msg in [WM_SYSKEYDOWN, WM_SYSKEYUP, WM_IME_STARTCOMPOSITION, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_CHAR] {
+            assert_eq!(win.send(msg, 0, 0), 11);
+        }
         assert_eq!(
-            dispatch_message(WM_KILLFOCUS, 0, 0, &mut state, true, |e| {
-                got_focus_lost = e == Event::FocusLost;
-                (false, true)
-            }),
-            MessageRoute::ForwardToGame
+            win.take_routed(),
+            vec![
+                Outcome::DefProc(WM_SYSKEYDOWN, 0, 0),
+                Outcome::DefProc(WM_SYSKEYUP, 0, 0),
+                Outcome::DefProc(WM_IME_STARTCOMPOSITION, 0, 0),
+                Outcome::DefProc(WM_IME_COMPOSITION, 0, 0),
+                Outcome::DefProc(WM_IME_ENDCOMPOSITION, 0, 0),
+                Outcome::DefProc(WM_IME_CHAR, 0, 0),
+            ]
         );
-        assert!(got_focus_lost);
-        assert!(!state.escape_swallowed);
-        assert_eq!(state.swallowed_buttons, 0);
+
+        // Releases without a prior swallowed press still reach SDL so held inputs cannot stick.
+        for msg in [WM_KEYUP, WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP] {
+            assert_eq!(win.send(msg, 0, 0), 22);
+        }
+        assert_eq!(
+            win.take_routed(),
+            vec![
+                Outcome::Original(WM_KEYUP, 0, 0),
+                Outcome::Original(WM_LBUTTONUP, 0, 0),
+                Outcome::Original(WM_RBUTTONUP, 0, 0),
+                Outcome::Original(WM_MBUTTONUP, 0, 0),
+            ]
+        );
+
+        // Unconsumed mouse moves reach the game; consumed ones are swallowed.
+        assert_eq!(win.send(WM_MOUSEMOVE, 0, 0), 22);
+        assert_eq!(win.take_routed(), vec![Outcome::Original(WM_MOUSEMOVE, 0, 0)]);
+
+        win.set_on_event(|_, _| true);
+        assert_eq!(win.send(WM_MOUSEMOVE, 0, 0), 0);
+        assert!(win.take_routed().is_empty());
+
+        // Outside a modal, IME messages go straight to the game.
+        win.modal.set(false);
+        win.set_on_event(|_, _| false);
+        for msg in [WM_IME_STARTCOMPOSITION, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_CHAR] {
+            assert_eq!(win.send(msg, 0, 0), 22);
+        }
+        assert_eq!(win.take_routed().len(), 4);
     }
 
     #[test]
-    fn closing_modal_on_down_strips_swallowed_mouse_bits_before_release() {
-        let mut state = InputState::default();
-        // Clicking Save/Close closes the modal on WM_LBUTTONDOWN.
-        assert_eq!(dispatch_message(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, &mut state, true, |_| (true, false)), MessageRoute::Swallow);
-        assert_eq!(state.swallowed_buttons, MK_LBUTTON_MASK);
-        // A 1 px mouse move before button-up forwards cursor movement with MK_LBUTTON
-        // stripped so SDL's WIN_CheckWParamMouseButtons cannot synthesize a phantom press.
-        assert_eq!(dispatch_message(WM_MOUSEMOVE, MK_LBUTTON_MASK, 0, &mut state, false, |_| (false, false)), MessageRoute::ForwardToGame);
-        assert_eq!(sanitize_forwarded_wparam(WM_MOUSEMOVE, MK_LBUTTON_MASK, state.swallowed_buttons), 0);
-        // A pre-modal right-button release still reaches SDL, with MK_LBUTTON stripped.
-        assert_eq!(dispatch_message(WM_RBUTTONUP, MK_LBUTTON_MASK, 0, &mut state, false, |_| (false, false)), MessageRoute::ForwardToGame);
-        assert_eq!(sanitize_forwarded_wparam(WM_RBUTTONUP, MK_LBUTTON_MASK, state.swallowed_buttons), 0);
-        // Matching left-button release is swallowed and clears the mask.
-        assert_eq!(dispatch_message(WM_LBUTTONUP, 0, 0, &mut state, false, |_| (false, false)), MessageRoute::Swallow);
-        assert_eq!(state.swallowed_buttons, 0);
+    fn escape_closing_modal_swallows_repeats_and_matching_key_up_until_released_or_focus_lost() {
+        let input = WindowInput::new();
+        let win = FakeWindow::new(&input);
+        win.modal.set(true);
+        win.set_on_event(|w, e| {
+            if e == Event::Escape && w.modal.get() {
+                w.modal.set(false);
+                return true;
+            }
+            false
+        });
+
+        // First Escape closes the modal and is swallowed.
+        assert_eq!(win.send(WM_KEYDOWN, 0x1b, 0), 0);
+        assert!(win.take_routed().is_empty());
+        assert_eq!(win.take_events(), vec![Event::Escape]);
+
+        // Auto-repeat before release stays swallowed without invoking the UI handler.
+        assert_eq!(win.send(WM_KEYDOWN, 0x1b, 1 << 30), 0);
+        assert!(win.take_events().is_empty());
+        assert!(win.take_routed().is_empty());
+
+        // Matching key-up is swallowed and clears suppression.
+        assert_eq!(win.send(WM_KEYUP, 0x1b, 0), 0);
+        assert!(win.take_routed().is_empty());
+
+        // Next Escape reaches the game (e.g. to close the in-game menu).
+        assert_eq!(win.send(WM_KEYDOWN, 0x1b, 0), 22);
+        assert_eq!(win.take_routed(), vec![Outcome::Original(WM_KEYDOWN, 0x1b, 0)]);
+
+        // Focus loss cancels pending Escape and button suppressions and releases owned capture.
+        win.modal.set(true);
+        win.set_on_event(|_, _| true);
+        assert_eq!(win.send(WM_KEYDOWN, 0x1b, 0), 0);
+        assert_eq!(win.send(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0), 0);
+        assert!(win.captured.get());
+        win.take_events();
+        win.take_routed();
+
+        assert_eq!(win.send(WM_KILLFOCUS, 0, 0), 22);
+        assert_eq!(win.take_events(), vec![Event::FocusLost]);
+        assert!(!win.captured.get());
+        assert_eq!(win.release_capture_calls.get(), 1);
+        // Synchronous WM_CAPTURECHANGED from ReleaseCapture and WM_KILLFOCUS both reached original.
+        assert_eq!(win.take_routed(), vec![Outcome::Original(WM_CAPTURECHANGED, 0, 0), Outcome::Original(WM_KILLFOCUS, 0, 0)]);
+        // Escape key-up now reaches the game because WM_KILLFOCUS cleared suppression.
+        assert_eq!(win.send(WM_KEYUP, 0x1b, 0), 22);
+    }
+
+    #[test]
+    fn closing_modal_on_down_strips_swallowed_mouse_bits_and_tracks_capture_through_release() {
+        let input = WindowInput::new();
+        let win = FakeWindow::new(&input);
+        win.modal.set(true);
+        win.set_on_event(|w, e| {
+            if matches!(e, Event::Down(_, _)) {
+                w.modal.set(false);
+                return true;
+            }
+            false
+        });
+
+        // Clicking Save/Close closes the modal on WM_LBUTTONDOWN and acquires capture.
+        assert_eq!(win.send(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0), 0);
+        assert!(win.captured.get());
+        assert_eq!(win.set_capture_calls.get(), 1);
+        assert!(win.take_routed().is_empty());
+
+        // 1 px move and pre-modal right-button release reach SDL with MK_LBUTTON stripped.
+        assert_eq!(win.send(WM_MOUSEMOVE, MK_LBUTTON_MASK | MK_RBUTTON_MASK, 0), 22);
+        assert_eq!(win.send(WM_RBUTTONUP, MK_LBUTTON_MASK, 0), 22);
+        assert_eq!(win.take_routed(), vec![Outcome::Original(WM_MOUSEMOVE, MK_RBUTTON_MASK, 0), Outcome::Original(WM_RBUTTONUP, 0, 0),]);
+        // Capture stays held while left button is still swallowed.
+        assert!(win.captured.get());
+
+        // Matching left-button release is swallowed and releases capture.
+        assert_eq!(win.send(WM_LBUTTONUP, 0, 0), 0);
+        assert!(!win.captured.get());
+        assert_eq!(win.release_capture_calls.get(), 1);
+        assert_eq!(win.take_routed(), vec![Outcome::Original(WM_CAPTURECHANGED, 0, 0)]);
+
         // Side buttons are swallowed while a modal is open and paired on release.
+        win.modal.set(true);
         let x1 = XBUTTON1_ID << 16;
-        assert_eq!(dispatch_message(WM_XBUTTONDOWN, x1 | MK_XBUTTON1_MASK, 0, &mut state, true, |_| (false, true)), MessageRoute::Swallow);
-        assert_eq!(state.swallowed_buttons, MK_XBUTTON1_MASK);
-        assert_eq!(dispatch_message(WM_XBUTTONUP, x1, 0, &mut state, true, |_| (false, true)), MessageRoute::Swallow);
-        assert_eq!(state.swallowed_buttons, 0);
-        // An orphaned swallowed bit (e.g. released outside window without capture)
-        // is cleared automatically on the next forwarded press for that button.
-        state.swallowed_buttons = MK_RBUTTON_MASK;
-        assert_eq!(dispatch_message(WM_RBUTTONDOWN, MK_RBUTTON_MASK, 0, &mut state, false, |_| (false, false)), MessageRoute::ForwardToGame);
-        assert_eq!(state.swallowed_buttons, 0);
-        assert_eq!(sanitize_forwarded_wparam(WM_RBUTTONDOWN, MK_RBUTTON_MASK, state.swallowed_buttons), MK_RBUTTON_MASK);
+        assert_eq!(win.send(WM_XBUTTONDOWN, x1 | MK_XBUTTON1_MASK, 0), 0);
+        assert!(win.captured.get());
+        assert_eq!(win.send(WM_XBUTTONUP, x1, 0), 0);
+        assert!(!win.captured.get());
+        win.take_routed();
+
+        // An orphaned swallowed bit (released outside window without capture) clears on next press.
+        win.reenter_on_release.set(false);
+        win.modal.set(true);
+        assert_eq!(win.send(WM_RBUTTONDOWN, MK_RBUTTON_MASK, 0), 0);
+        win.modal.set(false);
+        assert_eq!(win.send(WM_RBUTTONDOWN, MK_RBUTTON_MASK, 0), 22);
+        assert_eq!(win.take_routed(), vec![Outcome::Original(WM_RBUTTONDOWN, MK_RBUTTON_MASK, 0)]);
+    }
+
+    #[test]
+    fn synchronous_capturechanged_on_our_release_preserves_other_swallowed_flags_while_external_clears_them() {
+        let input = WindowInput::new();
+        let win = FakeWindow::new(&input);
+        win.modal.set(true);
+        win.set_on_event(|_, e| matches!(e, Event::Down(_, _) | Event::Escape));
+
+        // Hold both Escape and left mouse button swallowed.
+        assert_eq!(win.send(WM_KEYDOWN, 0x1b, 0), 0);
+        assert_eq!(win.send(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0), 0);
+        assert!(win.captured.get());
+        win.take_events();
+        win.take_routed();
+
+        // Releasing left button calls ReleaseCapture() -> synchronous WM_CAPTURECHANGED.
+        // That re-entrant message must NOT emit FocusLost or clear Escape suppression.
+        assert_eq!(win.send(WM_LBUTTONUP, 0, 0), 0);
+        assert!(!win.captured.get());
+        assert_eq!(win.take_events(), vec![Event::Up(0.0, 0.0)]);
+        assert_eq!(win.take_routed(), vec![Outcome::Original(WM_CAPTURECHANGED, 0, 0)]);
+
+        // Escape key-up is still swallowed because ReleaseCapture did not wipe it.
+        assert_eq!(win.send(WM_KEYUP, 0x1b, 0), 0);
+        assert!(win.take_routed().is_empty());
+
+        // Now trigger an external WM_CAPTURECHANGED (e.g. another window stole capture).
+        assert_eq!(win.send(WM_KEYDOWN, 0x1b, 0), 0);
+        assert_eq!(win.send(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0), 0);
+        win.take_events();
+        win.take_routed();
+
+        assert_eq!(win.send(WM_CAPTURECHANGED, 0, 0), 22);
+        assert_eq!(win.take_events(), vec![Event::FocusLost]);
+        assert_eq!(win.take_routed(), vec![Outcome::Original(WM_CAPTURECHANGED, 0, 0)]);
+        // External capture loss cleared Escape suppression so WM_KEYUP forwards to game.
+        assert_eq!(win.send(WM_KEYUP, 0x1b, 0), 22);
+    }
+
+    #[test]
+    fn reentrant_message_inside_ui_handler_is_not_overwritten_by_enclosing_call() {
+        let input = WindowInput::new();
+        let win = FakeWindow::new(&input);
+        win.modal.set(true);
+        win.set_on_event(|w, e| {
+            if matches!(e, Event::Move(_, _)) {
+                // Simulate a synchronous nested Escape message arriving while the UI handles Move.
+                w.send(WM_KEYDOWN, 0x1b, 0);
+            }
+            false
+        });
+
+        assert_eq!(win.send(WM_MOUSEMOVE, 0, 0), 22);
+        // The nested Escape suppression must survive the outer WM_MOUSEMOVE returning.
+        assert_eq!(win.send(WM_KEYUP, 0x1b, 0), 0);
+    }
+
+    #[test]
+    fn injected_messages_bypass_real_input_filter_and_win32_capture() {
+        let input = WindowInput::new();
+        let win = FakeWindow::new(&input);
+        win.filter_real.set(true);
+        win.modal.set(true);
+
+        // Real input is intercepted by the filter before reaching routing.
+        assert_eq!(win.send(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0), 0);
+        assert_eq!(win.filter_calls.get(), 1);
+        assert!(win.take_events().is_empty());
+
+        // Injected input bypasses filter_real_input and Win32 SetCapture/ReleaseCapture,
+        // while still routing through framework UI and button pairing.
+        assert_eq!(win.inject(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0), 0);
+        assert_eq!(win.filter_calls.get(), 1);
+        assert_eq!(win.set_capture_calls.get(), 0);
+        assert!(!win.captured.get());
+        assert_eq!(win.take_events(), vec![Event::Down(0.0, 0.0)]);
+
+        assert_eq!(win.inject(WM_LBUTTONUP, 0, 0), 0);
+        assert_eq!(win.release_capture_calls.get(), 0);
+        assert!(win.take_routed().is_empty());
+
+        // After inject returns, real input filtering is active again.
+        assert_eq!(win.send(WM_MOUSEMOVE, 0, 0), 0);
+        assert_eq!(win.filter_calls.get(), 2);
     }
 }
