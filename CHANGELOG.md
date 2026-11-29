@@ -2,6 +2,17 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.0.0-beta.1
+
+First public beta of Harmony 1.0.0 **"Constantinople"**, distributed through GitHub Pre-releases and the Steam Workshop Beta channel (`3837775887`) ahead of the synchronized 1.0.0 public release.
+
+- **Major-version codename & dual Workshop channels**: shows the localized `"Constantinople"` codename (and Beta channel badge when loaded from the beta Workshop item) in the corner bar, About page, framework logs, and GitHub Release title. A single `version.dll` proxy now searches local, beta, and public cores in priority order.
+- **Framework UI, fonts & settings overhaul**: Harmony's corner bar (`Harmony`, `Mods`, `Settings`) now appears in the in-game pause menu as well as the main menu; changing the framework UI language previews and applies immediately without restarting; added customizable game speeds 1–5; added an **Advanced** settings page with opt-in remote control and crash-dump controls; bundled free default Simplified Chinese, Japanese, and Korean fonts while keeping the game's original bitmap fonts by default in European languages.
+- **Measured startup, save-load & late-game speed-ups**: faster startup through parallel DLC verification, parallel InitGame trigger profiling, and throttled loading-screen redraws; faster save loading across province shapes, country distances, flag-atlas reuse, history insertions, and token lookups; reduced main-thread and drawing-thread lock contention and faster AI route, fort, regiment-upkeep, threat, and settlement-growth queries while strictly preserving vanilla game answers.
+- **Camera, rendering & stability hardening**: both zoom-in and zoom-out now anchor smoothly to the mouse cursor; deferred proxy core loading past `DllMain` via the host IAT slot; hardened Direct3D9 device reset, deferred texture uploads, in-game font-page growth, observer XMM register preservation, background save-compression synchronization on load and menu return, UI viewport clamping/input capture, and troubleshooting archive privacy; removed the separate `eu4-harmony-dump-writer.exe` helper from the framework package.
+
+Beta testers on Steam Workshop (`3837775887`) receive this build automatically on update (with `version.dll` self-updating at launch). Manual ZIP downloads from this GitHub Pre-release keep the same layout as 0.4.0 without `eu4-harmony-dump-writer.exe`.
+
 ## 0.4.0
 
 - Improved mouse-wheel map zooming: every wheel notch in a frame is accumulated, zoom steps scale multiplicatively with camera height, zooming in anchors to the cursor without drifting at minimum height, zooming out stays vertical, direction reversals take effect immediately, camera glide is frame-rate-independent, and zooming responds immediately in the single-player lobby. The settings window's **Display** page adds **Map zoom smoothing** and **Map zoom step** sliders that take effect immediately when saved.

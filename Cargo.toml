@@ -3,7 +3,7 @@ resolver = "2"
 members = ["analysis", "cli", "client", "core", "core/macros", "crash-dumps", "folders", "loc", "lua", "manifest", "logging", "proxy", "remote", "remote/derive", "xtask"]
 
 [workspace.package]
-version = "0.4.0"
+version = "1.0.0-beta.1"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -11,6 +11,7 @@ license = "MIT"
 [workspace.metadata.harmony]
 # Optional major-version city codename shown in the corner bar, About page,
 # logs and GitHub Release title (e.g. codename = "Constantinople" for 1.0.0).
+codename = "Constantinople"
 
 [workspace.dependencies]
 windows-sys = "=0.61.2"
