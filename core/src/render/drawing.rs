@@ -108,10 +108,114 @@ const CHECK_DEVICE_STATE_FN: usize = 0x1fd12e0;
 const CHECK_DEVICE: usize = 0x14df050;
 type CheckDevice = unsafe extern "C" fn(usize) -> u8;
 static ORIGINAL_CHECK_DEVICE: Function<CheckDevice> = Function::new();
-/// Set by the drawing thread when `check_device` observes a lost/not-reset
-/// device (even before `[graphics + 0x530]` clears to 0) so the main thread
-/// takes over on the next frame via [`main_draws`] and runs `Reset`.
-static DEVICE_NEEDS_MAIN_RESET: AtomicBool = AtomicBool::new(false);
+/// Tracks Direct3D 9 device health across the main thread and drawing thread.
+///
+/// `IDirect3DDevice9::Reset` must run on the device-creating main thread. When
+/// the drawing thread sees a failed `Present` or cooperative-level check, it
+/// latches `needs_main_reset` so the main thread takes over via [`main_draws`]
+/// and runs `Reset`.
+struct DeviceHealth {
+    needs_main_reset: AtomicBool,
+}
+
+impl DeviceHealth {
+    const fn new() -> Self {
+        Self { needs_main_reset: AtomicBool::new(false) }
+    }
+
+    fn needs_main_reset(&self) -> bool {
+        self.needs_main_reset.load(Ordering::Acquire)
+    }
+
+    fn mark_needs_reset(&self) {
+        self.needs_main_reset.store(true, Ordering::Release);
+    }
+
+    /// Clears the reset latch once the main thread's `check_device` succeeds.
+    /// Returns `true` if the device just recovered from a reset-needed state.
+    fn mark_recovered(&self) -> bool {
+        self.needs_main_reset.swap(false, Ordering::AcqRel)
+    }
+
+    fn present_status(m: &Memory) -> Option<bool> {
+        let graphics = m.ptr(m.at(GRAPHICS_GLOBAL)).ok()?;
+        if graphics == 0 {
+            return Some(true);
+        }
+        Some(m.u8(graphics + GRAPHICS_PRESENT_OK).ok()? != 0)
+    }
+
+    fn probe_with(&self, present_ok: bool, cooperative_level_ok: impl FnOnce() -> bool) -> bool {
+        if !present_ok || !cooperative_level_ok() {
+            self.mark_needs_reset();
+            return false;
+        }
+        true
+    }
+
+    /// Reads `[graphics + GRAPHICS_PRESENT_OK]` and invokes the renderer's
+    /// cooperative-level probe (`CHECK_DEVICE_STATE_FN`), latching
+    /// `needs_main_reset` if either reports a lost or unreset device.
+    fn probe_graphics(&self, m: &Memory, graphics: usize) -> bool {
+        let present_ok = m.u8(graphics + GRAPHICS_PRESENT_OK).is_ok_and(|b| b != 0);
+        if !present_ok {
+            self.mark_needs_reset();
+            return false;
+        }
+        let Ok(state_fn) = m.ptr(m.at(CHECK_DEVICE_STATE_FN)) else {
+            return false;
+        };
+        let Ok(renderer) = m.ptr(graphics + GRAPHICS_RENDERER) else {
+            return false;
+        };
+        self.probe_with(true, || {
+            if state_fn != 0 && renderer != 0 {
+                let check_state: unsafe extern "C" fn(usize) -> i32 = unsafe { std::mem::transmute(state_fn) };
+                unsafe { check_state(renderer) == 0 }
+            } else {
+                true
+            }
+        })
+    }
+
+    /// Whether the Direct3D 9 device is healthy and safe to accept deferred
+    /// texture uploads (`0x16d7e70`, which calls `GetSurfaceLevel` and
+    /// `Release` without checking `HRESULT`).
+    fn ready_for_upload(&self, m: &Memory) -> bool {
+        if self.needs_main_reset() {
+            return false;
+        }
+        let Ok(graphics) = m.ptr(m.at(GRAPHICS_GLOBAL)) else {
+            return false;
+        };
+        graphics != 0 && self.probe_graphics(m, graphics)
+    }
+
+    fn is_lost_for_main_with(&self, in_frame: bool, present_ok: Option<bool>) -> bool {
+        self.needs_main_reset() || (!in_frame && present_ok == Some(false))
+    }
+
+    /// Whether the main thread should treat the device as lost: either
+    /// `needs_main_reset` is latched or `[graphics + GRAPHICS_PRESENT_OK]` is
+    /// clear while no drawing frame is concurrently writing it.
+    fn is_lost_for_main(&self, m: &Memory, in_frame: bool) -> bool {
+        let present_ok = (!in_frame && !self.needs_main_reset()).then(|| Self::present_status(m)).flatten();
+        self.is_lost_for_main_with(in_frame, present_ok)
+    }
+
+    fn can_carry_with(&self, in_frame: bool, present_ok: Option<bool>) -> bool {
+        !in_frame && !self.needs_main_reset() && present_ok == Some(true)
+    }
+
+    /// Whether the last `Present` succeeded and no main-thread reset is
+    /// pending, so the presentation lock may carry across frames.
+    fn can_carry(&self, m: &Memory, in_frame: bool) -> bool {
+        let present_ok = (!in_frame && !self.needs_main_reset()).then(|| Self::present_status(m)).flatten();
+        self.can_carry_with(in_frame, present_ok)
+    }
+}
+
+static DEVICE: DeviceHealth = DeviceHealth::new();
 /// In `0x14dd010` (first GUI scene pass): `mov rcx, r14; call 0x14dcf90` right
 /// before clearing and walking the GUI tree (`0x14dd051..0x14dd2b1`), and
 /// `mov rdx, rdi; mov rcx, r14; call 0x14dd350` (`0x14dd2b2`), where the
@@ -286,13 +390,11 @@ static IN_FRAME: AtomicBool = AtomicBool::new(false);
 /// until it has. What was deferred is done before the idler goes.
 #[called_by_game]
 extern "C" fn idler_switches() {
-    deferred::clear_textures();
     let m = crate::native::hooked_memory();
     let mut stage = LiveStage(&m);
-    FRAMES.clear_across_deferred(&mut stage, |_| {
+    FRAMES.quiesce(&mut stage, true, |_| {
         main_side(|s| s.drawing_frame_ends(&MainLock, || IN_FRAME.load(Ordering::Acquire)));
     });
-    deferred::clear_textures();
     deferred::clear_texture_desc_cache();
     crossings::reset_lock_order(&m);
 }
@@ -306,27 +408,20 @@ pub fn pause_for_main_draw() {
 }
 
 fn pause_for_main_draw_inner(drain_deferred: bool) {
-    FRAMES.clear_idler();
-    deferred::clear_textures();
-    icons::clear();
-    if !is_drawing_thread() {
-        if on_main() {
-            main_side(|s| s.wait_for_drawing_frame(&MainLock, || IN_FRAME.load(Ordering::Acquire)));
-        } else {
-            while IN_FRAME.load(Ordering::Acquire) {
-                std::thread::yield_now();
+    let m = crate::native::hooked_memory();
+    let mut stage = LiveStage(&m);
+    let run_deferred = drain_deferred && on_main() && !is_drawing_thread();
+    FRAMES.quiesce(&mut stage, run_deferred, |_| {
+        if !is_drawing_thread() {
+            if on_main() {
+                main_side(|s| s.wait_for_drawing_frame(&MainLock, || IN_FRAME.load(Ordering::Acquire)));
+            } else {
+                while IN_FRAME.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
             }
         }
-    }
-    deferred::clear_textures();
-    icons::clear();
-    if drain_deferred && on_main() && !is_drawing_thread() {
-        let m = crate::native::hooked_memory();
-        deferred::done(&m);
-        deferred::clear_textures();
-        icons::clear();
-    }
-    GUI_REUSE_EPOCH.fetch_add(1, Ordering::Release);
+    });
 }
 
 /// Waits for any in-flight drawing-thread `Present` and invalidates cached
@@ -349,25 +444,14 @@ pub(crate) fn tooltip_invalidated(owner: usize) {
 #[called_by_game]
 unsafe extern "C" fn check_device(graphics: usize) -> u8 {
     if is_drawing_thread() && graphics != 0 {
-        let present_ok = unsafe { *((graphics + GRAPHICS_PRESENT_OK) as *const u8) };
-        if present_ok == 0 {
-            DEVICE_NEEDS_MAIN_RESET.store(true, Ordering::Release);
-            return 0;
-        }
         let m = crate::native::hooked_memory();
-        let state_fn = unsafe { *(m.at(CHECK_DEVICE_STATE_FN) as *const usize) };
-        let renderer = unsafe { *((graphics + GRAPHICS_RENDERER) as *const usize) };
-        if state_fn != 0 && renderer != 0 {
-            let check_state: unsafe extern "C" fn(usize) -> i32 = unsafe { std::mem::transmute(state_fn) };
-            if unsafe { check_state(renderer) } != 0 {
-                DEVICE_NEEDS_MAIN_RESET.store(true, Ordering::Release);
-                return 0;
-            }
+        if !DEVICE.probe_graphics(&m, graphics) {
+            return 0;
         }
     }
     let ok = unsafe { ORIGINAL_CHECK_DEVICE.get()(graphics) };
-    if !is_drawing_thread() && ok != 0 {
-        DEVICE_NEEDS_MAIN_RESET.store(false, Ordering::Release);
+    if !is_drawing_thread() && ok != 0 && DEVICE.mark_recovered() {
+        wake_drawing_thread();
     }
     ok
 }
@@ -384,9 +468,6 @@ static HEAD_AT: AtomicUsize = AtomicUsize::new(0);
 resume!(CAMERA_RESUME: CAMERA_LENGTH_TAKEN_AT = CAMERA_LENGTH_TAKEN);
 resume!(MAP_RESUME: MAP_LENGTH_TAKEN_AT = MAP_LENGTH_TAKEN);
 resume!(GUI_WALK_RESUME: GUI_WALK_START_AT = GUI_WALK_START, GUI_DRAW_LIST_CALL_AT = GUI_DRAW_LIST_CALL, GUI_SETUP_AT = SETUP_RENDER_STATE.rva());
-/// Monotonic invalidation epoch for drawing-thread GUI list reuse (bumped on
-/// main-thread fallback drawing, idler switches, and device resets).
-static GUI_REUSE_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 struct GuiReuseState {
@@ -686,14 +767,22 @@ impl turns::Lock for DrawingLock {
     }
 }
 
-/// Coordinates publication, invalidation, pacing, and drawing eligibility of
-/// prepared frames between the main thread and the drawing thread.
+/// Coordinates publication, invalidation, pacing, GUI list reuse invalidation,
+/// and drawing eligibility of prepared frames between the main thread and the
+/// drawing thread.
+///
+/// `prepared_idler == 0` is the single source of truth for "the drawing thread
+/// does not own an active frame" (including startup, main menu, idler
+/// switches, device resets, and main-thread fallback frames).
 struct FrameCoordinator {
     prepared_idler: AtomicUsize,
     prepared_seq: AtomicU64,
     drawn_seq: AtomicU64,
     day_ran: AtomicBool,
-    invalidated_by_main: AtomicBool,
+    /// Monotonic invalidation epoch for drawing-thread GUI list reuse (bumped
+    /// on application frames, day starts, main-thread fallback drawing, idler
+    /// switches, and device resets).
+    gui_reuse_epoch: AtomicU64,
 }
 
 impl FrameCoordinator {
@@ -703,7 +792,7 @@ impl FrameCoordinator {
             prepared_seq: AtomicU64::new(0),
             drawn_seq: AtomicU64::new(0),
             day_ran: AtomicBool::new(false),
-            invalidated_by_main: AtomicBool::new(false),
+            gui_reuse_epoch: AtomicU64::new(1),
         }
     }
 
@@ -723,44 +812,45 @@ impl FrameCoordinator {
         self.prepared_idler.load(Ordering::Acquire)
     }
 
+    fn is_active(&self) -> bool {
+        self.prepared_idler() != 0
+    }
+
+    fn gui_reuse_epoch(&self) -> u64 {
+        self.gui_reuse_epoch.load(Ordering::Acquire)
+    }
+
+    fn bump_gui_reuse_epoch(&self) {
+        self.gui_reuse_epoch.fetch_add(1, Ordering::Release);
+    }
+
     fn drawn_caught_up(&self, wanted: u64) -> bool {
         self.drawn_seq.load(Ordering::Acquire) >= wanted
     }
 
     fn pace_target(&self, drawing_on: bool, holding_back: bool, may_pace: bool) -> Option<u64> {
         let wanted = self.prepared_seq.load(Ordering::Acquire);
-        if !drawing_on
-            || holding_back
-            || !may_pace
-            || self.prepared_idler.load(Ordering::Acquire) == 0
-            || self.invalidated_by_main.load(Ordering::Acquire)
-            || self.drawn_caught_up(wanted)
-        {
+        if !drawing_on || holding_back || !may_pace || !self.is_active() || self.drawn_caught_up(wanted) {
             return None;
         }
         Some(wanted)
     }
 
-    fn main_draws_frame(&self) {
-        self.invalidated_by_main.store(true, Ordering::Release);
-    }
-
-    fn publish_prepared(&self, idler: usize) -> u64 {
-        self.invalidated_by_main.store(false, Ordering::Release);
-        self.prepared_idler.store(idler, Ordering::Release);
-        self.prepared_seq.fetch_add(1, Ordering::AcqRel) + 1
+    fn publish_prepared(&self, idler: usize) -> (u64, bool) {
+        let seq = self.prepared_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let prev = self.prepared_idler.swap(idler, Ordering::AcqRel);
+        (seq, prev == 0)
     }
 
     fn clear_idler(&self) {
-        GUI_REUSE_EPOCH.fetch_add(1, Ordering::Release);
         self.prepared_idler.store(0, Ordering::Release);
-        self.invalidated_by_main.store(false, Ordering::Release);
+        self.bump_gui_reuse_epoch();
     }
 
     fn drawable(&self, current_idler: usize, holding_back: Option<usize>, must_draw_here: bool) -> Option<(usize, u64)> {
         let idler = self.prepared_idler.load(Ordering::Acquire);
         let seq = self.prepared_seq.load(Ordering::Acquire);
-        if idler == 0 || current_idler != idler || holding_back.is_some() || must_draw_here || self.invalidated_by_main.load(Ordering::Acquire) {
+        if idler == 0 || current_idler != idler || holding_back.is_some() || must_draw_here {
             return None;
         }
         Some((idler, seq))
@@ -773,30 +863,43 @@ impl FrameCoordinator {
     fn stage_frame(&self, idler: usize, ops: &mut impl StageOps) {
         ops.run_deferred();
         if ops.draw_on_main_only() {
-            self.main_draws_frame();
+            self.clear_idler();
+            ops.on_deactivated();
             ops.draw_inline(idler, FallbackMode::BeforeTooltips);
             return;
         }
         if let Err((mode, reason)) = ops.prepare_for_drawing(idler) {
             self.clear_idler();
-            self.main_draws_frame();
+            ops.on_deactivated();
             ops.clear_staged_artifacts();
             ops.log(&format!("drawing: {reason}"));
             ops.draw_inline(idler, mode);
             return;
         }
-        let was_idle = self.prepared_idler() == 0;
-        self.publish_prepared(idler);
-        ops.commit_prepared(was_idle);
+        let (_, was_inactive) = self.publish_prepared(idler);
+        ops.commit_prepared(was_inactive);
     }
 
-    fn clear_across_deferred<S: StageOps>(&self, ops: &mut S, wait_drawing_end: impl FnOnce(&mut S)) {
+    /// Freezes new drawing-thread frames, discards staged artifacts and
+    /// textures, waits for any in-flight drawing frame to return, bumps the
+    /// GUI reuse epoch, and optionally drains deferred main-thread work before
+    /// re-clearing anything it staged.
+    fn quiesce<S: StageOps>(&self, ops: &mut S, drain_deferred: bool, wait_drawing_end: impl FnOnce(&mut S)) {
         self.clear_idler();
+        ops.on_deactivated();
         ops.clear_staged_artifacts();
+        ops.clear_staged_textures();
         wait_drawing_end(ops);
-        ops.run_deferred();
-        self.clear_idler();
+        self.bump_gui_reuse_epoch();
         ops.clear_staged_artifacts();
+        ops.clear_staged_textures();
+        if drain_deferred {
+            ops.run_deferred();
+            self.clear_idler();
+            ops.on_deactivated();
+            ops.clear_staged_artifacts();
+            ops.clear_staged_textures();
+        }
     }
 }
 
@@ -811,8 +914,10 @@ trait StageOps {
     fn draw_on_main_only(&self) -> bool;
     fn prepare_for_drawing(&mut self, idler: usize) -> Result<(), (FallbackMode, String)>;
     fn draw_inline(&mut self, idler: usize, mode: FallbackMode);
+    fn on_deactivated(&mut self);
     fn clear_staged_artifacts(&mut self);
-    fn commit_prepared(&mut self, was_idle: bool);
+    fn clear_staged_textures(&mut self);
+    fn commit_prepared(&mut self, was_inactive: bool);
     fn log(&mut self, line: &str);
 }
 
@@ -895,31 +1000,152 @@ impl Gaps {
 /// The drawing thread's ID, 0 until it runs; the head's stub compares it.
 use crate::base::runtime::DRAWING_THREAD;
 static FRAMES: FrameCoordinator = FrameCoordinator::new();
-/// Wakes the drawing thread when the first frame of a session is prepared (or
-/// when the game quits), so that it sleeps at startup and on the main menu.
+/// Wakes the drawing thread when a frame is prepared after an inactive period,
+/// when the device recovers on the main thread, or when the game quits, so
+/// that it sleeps at startup, on the main menu, and during main-thread
+/// fallbacks.
 static PREPARED_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+fn wake_drawing_thread() {
+    let _guard = PREPARED_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+    PREPARED_WAKE.1.notify_all();
+}
+
 /// The longest a frame waits so.
 const PACE_AT_MOST: Duration = Duration::from_millis(50);
-/// Whether the drawing thread draws the frames: its speed-up not left to the
-/// game.
-static ON: AtomicBool = AtomicBool::new(false);
-/// Sentinel in [`FRAME_RATE_LIMIT`] for unlimited drawing (no wait after a
-/// frame drawn).
+/// Sentinel in [`FramePacing::frame_rate_limit`] for unlimited drawing (no
+/// wait after a frame drawn).
 const UNLIMITED: u32 = u32::MAX;
-/// The frame rate limit chosen in the settings: 0 to follow the display's
-/// refresh rate, a rate within `FRAME_RATE_BOUNDS`, or [`UNLIMITED`].
-static FRAME_RATE_LIMIT: AtomicU32 = AtomicU32::new(0);
-/// The frames the drawing thread drew, for the log.
-static DRAWN: AtomicU64 = AtomicU64::new(0);
-/// The main thread's waits for a frame to be drawn, in microseconds.
-static PACED: AtomicU64 = AtomicU64::new(0);
 const AT_FRAME: usize = 0;
 const AT_CROSSING: usize = 1;
 const AT_DAY_END: usize = 2;
-/// The frames the main thread drew itself, the drawing thread not having.
-static HERE: AtomicU64 = AtomicU64::new(0);
-/// The back buffer's size, as the drawing thread's last frame presented it.
-static SCREEN: AtomicU64 = AtomicU64::new(0);
+
+/// Owns the drawing thread's enabled/stopped lifecycle flags and frame-rate
+/// pacing configuration.
+struct FramePacing {
+    /// Whether the drawing thread draws the frames (its speed-up not left to
+    /// the game).
+    on: AtomicBool,
+    /// Set when the game quits so the drawing thread draws no more ([`stop`]).
+    stopped: AtomicBool,
+    /// Frame rate limit chosen in settings: `0` to follow the display's
+    /// refresh rate, a rate within `FRAME_RATE_BOUNDS`, or [`UNLIMITED`].
+    frame_rate_limit: AtomicU32,
+    /// Resolved target frame rate reported to performance probes (`0` when
+    /// unlimited).
+    target_rate: AtomicU32,
+}
+
+impl FramePacing {
+    const fn new() -> Self {
+        Self { on: AtomicBool::new(false), stopped: AtomicBool::new(false), frame_rate_limit: AtomicU32::new(0), target_rate: AtomicU32::new(0) }
+    }
+
+    /// Resolves `(perf_rate, pace_rate)` for a stored `chosen` limit and the
+    /// current `display_rate`. `perf_rate` is `0` when unlimited; `pace_rate`
+    /// falls back to `display_rate` for backoff sleeps when a frame is skipped.
+    fn resolve_rates(chosen: u32, display_rate: u32) -> (u32, u32) {
+        match chosen {
+            0 => (display_rate, display_rate),
+            UNLIMITED => (0, display_rate),
+            rate => (rate, rate),
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        self.on.load(Ordering::Relaxed) && DRAWING_THREAD.load(Ordering::Relaxed) != 0 && !self.stopped.load(Ordering::Acquire)
+    }
+
+    fn set_on(&self, on: bool) {
+        self.on.store(on, Ordering::Relaxed);
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+
+    fn chosen_limit(&self) -> u32 {
+        self.frame_rate_limit.load(Ordering::Relaxed)
+    }
+
+    fn set_limit(&self, limit: crate::base::settings::FrameRateLimit, display_rate: u32) {
+        use crate::base::settings::FrameRateLimit;
+        let encoded = match limit {
+            FrameRateLimit::Display => 0,
+            FrameRateLimit::Hz(r) => r,
+            FrameRateLimit::Unlimited => UNLIMITED,
+        };
+        self.frame_rate_limit.store(encoded, Ordering::Relaxed);
+        let (perf_rate, _) = Self::resolve_rates(encoded, display_rate);
+        self.target_rate.store(perf_rate, Ordering::Relaxed);
+    }
+
+    fn set_target_rate(&self, rate: u32) {
+        self.target_rate.store(rate, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "dev")]
+    fn target_interval(&self) -> Option<Duration> {
+        let rate = self.target_rate.load(Ordering::Relaxed);
+        (self.is_running() && rate != 0).then(|| Duration::from_secs_f64(1.0 / rate as f64))
+    }
+}
+
+static PACING: FramePacing = FramePacing::new();
+
+/// Drawing-thread frame counters, main-thread pacing wait totals, and last
+/// presented back-buffer dimensions.
+struct DrawingStats {
+    /// Frames drawn by the drawing thread.
+    drawn: AtomicU64,
+    /// Main-thread waits for a frame to be drawn, in microseconds.
+    paced: AtomicU64,
+    /// Frames drawn inline by the main thread.
+    here: AtomicU64,
+    /// Back-buffer dimensions packed as `(width << 32) | height`.
+    screen: AtomicU64,
+}
+
+impl DrawingStats {
+    const fn new() -> Self {
+        Self { drawn: AtomicU64::new(0), paced: AtomicU64::new(0), here: AtomicU64::new(0), screen: AtomicU64::new(0) }
+    }
+
+    fn record_drawn(&self) {
+        self.drawn.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn drawn(&self) -> u64 {
+        self.drawn.load(Ordering::Relaxed)
+    }
+
+    fn add_paced(&self, elapsed: Duration) {
+        self.paced.fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    fn take_paced(&self) -> u64 {
+        self.paced.swap(0, Ordering::Relaxed)
+    }
+
+    fn record_here(&self) {
+        self.here.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn take_here(&self) -> u64 {
+        self.here.swap(0, Ordering::Relaxed)
+    }
+
+    fn set_screen(&self, width: u32, height: u32) {
+        self.screen.store((width as u64) << 32 | height as u64, Ordering::Relaxed);
+    }
+
+    fn screen(&self) -> Option<(u32, u32)> {
+        let screen = self.screen.load(Ordering::Relaxed);
+        (screen != 0).then_some(((screen >> 32) as u32, screen as u32))
+    }
+}
+
+static STATS: DrawingStats = DrawingStats::new();
 
 fn main_side<T>(f: impl FnOnce(&mut MainSide) -> T) -> T {
     PRESENTATION.with_main(f)
@@ -951,12 +1177,9 @@ pub(crate) fn main_owns_presentation() -> bool {
     on_main() && (!drawing_on() || main_holds())
 }
 
-/// The game quits, and the drawing thread draws no more ([`stop`]).
-static STOPPED: AtomicBool = AtomicBool::new(false);
-
 /// Whether the drawing thread draws the frames now.
 fn drawing_on() -> bool {
-    ON.load(Ordering::Relaxed) && DRAWING_THREAD.load(Ordering::Relaxed) != 0 && !STOPPED.load(Ordering::Acquire)
+    PACING.is_running()
 }
 
 fn on_main() -> bool {
@@ -973,26 +1196,14 @@ pub fn set(frame_rate_limit: crate::base::settings::FrameRateLimit) {
         FrameRateLimit::Hz(r) if !crate::base::settings::FRAME_RATE_BOUNDS.contains(&r) => FrameRateLimit::Display,
         other => other,
     };
-    let encoded = match limit {
-        FrameRateLimit::Display => 0,
-        FrameRateLimit::Hz(r) => r,
-        FrameRateLimit::Unlimited => UNLIMITED,
-    };
-    FRAME_RATE_LIMIT.store(encoded, Ordering::Relaxed);
-    TARGET_RATE.store(
-        match limit {
-            FrameRateLimit::Display => display_refresh_rate(),
-            FrameRateLimit::Hz(r) => r,
-            FrameRateLimit::Unlimited => 0,
-        },
-        Ordering::Relaxed,
-    );
-    ON.store(on, Ordering::Relaxed);
+    let display_rate = if matches!(limit, FrameRateLimit::Display) { display_refresh_rate() } else { 0 };
+    PACING.set_limit(limit, display_rate);
+    PACING.set_on(on);
     if on && DRAWING_THREAD.load(Ordering::Relaxed) == 0 {
         let spawned = std::thread::Builder::new().name("eu4-harmony drawing".into()).stack_size(32 << 20).spawn(|| crate::base::guarded("drawing thread", run));
         if let Err(e) = spawned {
             log!("drawing: no drawing thread ({e}): the main thread draws");
-            ON.store(false, Ordering::Relaxed);
+            PACING.set_on(false);
         }
     }
     let where_drawn = if on { "on a thread of its own" } else { "on the main thread" };
@@ -1020,7 +1231,7 @@ fn app_frame_before(_: &mut Call) {
     // holding the presentation lock before `frame_draws` advances `seq`.
     // Invalidate prior cached draw lists so an unlocked day/save draw cannot
     // reuse stale node pointers from the previous frame.
-    GUI_REUSE_EPOCH.fetch_add(1, Ordering::Release);
+    FRAMES.bump_gui_reuse_epoch();
 }
 
 fn app_frame_after(call: &mut Call) {
@@ -1032,8 +1243,7 @@ fn app_frame_after(call: &mut Call) {
     let quits = [APP_QUITS, APP_PUMP_QUITS].iter().any(|&at| m.u8(app + at).is_ok_and(|b| b != 0));
     let minimized = m.u8(app + APP_MINIMIZED).is_ok_and(|b| b != 0);
     let in_frame = IN_FRAME.load(Ordering::Acquire);
-    let present_ok = !in_frame && m.ptr(m.at(GRAPHICS_GLOBAL)).and_then(|g| if g == 0 { Ok(1) } else { m.u8(g + GRAPHICS_PRESENT_OK) }).is_ok_and(|b| b != 0);
-    let carry = !quits && !minimized && present_ok && drawing_on() && FRAMES.prepared_idler() != 0 && FRAMES.day_ran();
+    let carry = !quits && !minimized && DEVICE.can_carry(&m, in_frame) && drawing_on() && FRAMES.is_active() && FRAMES.day_ran();
     main_side(|s| s.frame_ends_or_carry(&MainLock, carry));
     if quits {
         stop();
@@ -1046,17 +1256,13 @@ fn app_frame_after(call: &mut Call) {
 /// thread keeps the lock to the end, so that a frame the drawing thread
 /// began to wait for before it was stopped never begins.
 fn stop() {
-    STOPPED.store(true, Ordering::Release);
-    deferred::clear_textures();
+    PACING.stop();
     let m = crate::native::hooked_memory();
     let mut stage = LiveStage(&m);
-    FRAMES.clear_across_deferred(&mut stage, |_| {
-        let _guard = PREPARED_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-        PREPARED_WAKE.1.notify_all();
-        drop(_guard);
+    FRAMES.quiesce(&mut stage, true, |_| {
+        wake_drawing_thread();
         main_side(|s| s.quits(&MainLock, || IN_FRAME.load(Ordering::Acquire)));
     });
-    deferred::clear_textures();
     log!("drawing: the game quits; the drawing thread draws no more");
 }
 
@@ -1071,7 +1277,7 @@ fn pace() {
     while !FRAMES.drawn_caught_up(wanted) && began.elapsed() < PACE_AT_MOST && drawing_on() {
         std::thread::sleep(Duration::from_micros(250));
     }
-    PACED.fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+    STATS.add_paced(began.elapsed());
 }
 
 pub(super) fn prepare_scene_hook(m: &Memory) -> crate::base::Result<()> {
@@ -1083,7 +1289,7 @@ pub fn day_begins() {
     if !on_main() || !drawing_on() {
         return;
     }
-    GUI_REUSE_EPOCH.fetch_add(1, Ordering::Release);
+    FRAMES.bump_gui_reuse_epoch();
     FRAMES.note_day_ran();
     crate::native::probes::drawing_day_begins(&crate::native::hooked_memory());
     main_side(|s| s.day_begins(&MainLock));
@@ -1143,6 +1349,10 @@ impl StageOps for LiveStage<'_> {
         }
     }
 
+    fn on_deactivated(&mut self) {
+        CAMERA_MOVED_THERE.store(0, Ordering::Release);
+    }
+
     fn clear_staged_artifacts(&mut self) {
         icons::clear();
         tooltip::clear();
@@ -1150,21 +1360,22 @@ impl StageOps for LiveStage<'_> {
         crossings::clear();
     }
 
-    fn commit_prepared(&mut self, was_idle: bool) {
+    fn clear_staged_textures(&mut self) {
+        deferred::clear_textures();
+    }
+
+    fn commit_prepared(&mut self, was_inactive: bool) {
         crossings::frame_prepared();
         icons::prepared();
         crate::native::probes::frame_prepared();
-        CAMERA_MOVED_THERE.store(1, Ordering::Relaxed);
-        if was_idle {
-            let _guard = PREPARED_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-            PREPARED_WAKE.1.notify_all();
+        CAMERA_MOVED_THERE.store(1, Ordering::Release);
+        if was_inactive {
+            wake_drawing_thread();
         }
         // Run main-thread frame-boundary maintenance (font page growth, safe
         // point, text costs, and remote input playback) through `present` so
         // inline main-thread frames and drawing-thread frames share one path.
-        let screen = SCREEN.load(Ordering::Relaxed);
-        let screen = (screen != 0).then_some(((screen >> 32) as u32, screen as u32));
-        super::present::main_frame_prepared(screen);
+        super::present::main_frame_prepared(STATS.screen());
     }
 
     fn log(&mut self, line: &str) {
@@ -1181,51 +1392,17 @@ extern "C" fn frame_draws(idler: usize) {
     FRAMES.stage_frame(idler, &mut stage);
 }
 
-/// Whether the Direct3D 9 device is currently healthy and safe to accept
-/// deferred texture uploads (`0x16d7e70`, which calls `GetSurfaceLevel` and
-/// `Release` without checking `HRESULT`). When the cooperative level reports
-/// lost/not-reset, marks `DEVICE_NEEDS_MAIN_RESET` so the main thread takes
-/// over and runs `IDirect3DDevice9::Reset`.
-fn device_ready_for_upload(m: &Memory) -> bool {
-    if DEVICE_NEEDS_MAIN_RESET.load(Ordering::Acquire) {
-        return false;
-    }
-    let Ok(graphics) = m.ptr(m.at(GRAPHICS_GLOBAL)) else {
-        return false;
-    };
-    if graphics == 0 {
-        return false;
-    }
-    if !m.u8(graphics + GRAPHICS_PRESENT_OK).is_ok_and(|b| b != 0) {
-        DEVICE_NEEDS_MAIN_RESET.store(true, Ordering::Release);
-        return false;
-    }
-    let Ok(state_fn) = m.ptr(m.at(CHECK_DEVICE_STATE_FN)) else {
-        return false;
-    };
-    let Ok(renderer) = m.ptr(graphics + GRAPHICS_RENDERER) else {
-        return false;
-    };
-    if state_fn != 0 && renderer != 0 {
-        let check_state: unsafe extern "C" fn(usize) -> i32 = unsafe { std::mem::transmute(state_fn) };
-        if unsafe { check_state(renderer) } != 0 {
-            DEVICE_NEEDS_MAIN_RESET.store(true, Ordering::Release);
-            return false;
-        }
-    }
-    true
-}
-
-/// Whether an in-game idler currently has a prepared drawing-thread frame.
+/// Whether an in-game idler currently has an active prepared drawing-thread
+/// frame.
 pub(super) fn has_prepared_idler() -> bool {
-    FRAMES.prepared_idler() != 0
+    FRAMES.is_active()
 }
 
 /// The drawing thread's `Present` returned failure (e.g. `D3DERR_DEVICELOST`):
 /// immediately hand control back to the main thread without waiting for the
 /// post-Present non-atomic write to `[graphics + GRAPHICS_PRESENT_OK]`.
 pub(super) fn drawing_present_failed() {
-    DEVICE_NEEDS_MAIN_RESET.store(true, Ordering::Release);
+    DEVICE.mark_needs_reset();
 }
 
 /// Whether the main thread draws this frame itself: the console's debug
@@ -1234,9 +1411,7 @@ pub(super) fn drawing_present_failed() {
 /// main thread.
 fn main_draws(m: &Memory) -> bool {
     let debug_text = m.ptr(m.at(DEBUG_COUNTRY)).ok().is_none_or(|c| c != 0);
-    let device_lost = DEVICE_NEEDS_MAIN_RESET.load(Ordering::Acquire)
-        || (!IN_FRAME.load(Ordering::Acquire)
-            && m.ptr(m.at(GRAPHICS_GLOBAL)).and_then(|g| if g == 0 { Ok(1) } else { m.u8(g + GRAPHICS_PRESENT_OK) }).is_ok_and(|b| b == 0));
+    let device_lost = DEVICE.is_lost_for_main(m, IN_FRAME.load(Ordering::Acquire));
     debug_text || super::present::holding() || device_lost
 }
 
@@ -1253,7 +1428,7 @@ pub fn is_drawing_thread() -> bool {
 
 /// The drawing thread presented a frame of `width` by `height`.
 pub fn presented(width: u32, height: u32) {
-    SCREEN.store((width as u64) << 32 | height as u64, Ordering::Relaxed);
+    STATS.set_screen(width, height);
 }
 
 /// The drawing thread's frame goes into Direct3D's Present (the framework's
@@ -1292,11 +1467,11 @@ fn draw_here(m: &Memory, idler: usize) {
     while IN_FRAME.load(Ordering::Acquire) {
         std::thread::yield_now();
     }
-    GUI_REUSE_EPOCH.fetch_add(1, Ordering::Release);
-    if device_ready_for_upload(m) {
+    FRAMES.bump_gui_reuse_epoch();
+    if DEVICE.ready_for_upload(m) {
         deferred::flush_textures(m);
     }
-    HERE.fetch_add(1, Ordering::Relaxed);
+    STATS.record_here();
     unsafe { direct1(m, DRAWING)(idler) };
 }
 
@@ -1311,14 +1486,11 @@ fn direct3(m: &Memory, function: GameFunction<3>) -> unsafe extern "C" fn(usize,
     unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize, usize, usize) -> usize>(m.at(function.rva())) }
 }
 
-static TARGET_RATE: AtomicU32 = AtomicU32::new(0);
-
 /// The actual target interval used by the drawing thread; the native
 /// main-thread path and unlimited drawing have no declared target.
 #[cfg(feature = "dev")]
 pub fn target_interval() -> Option<Duration> {
-    let rate = TARGET_RATE.load(Ordering::Relaxed);
-    (drawing_on() && rate != 0).then(|| Duration::from_secs_f64(1.0 / rate as f64))
+    PACING.target_interval()
 }
 
 /// The refresh rate of the display showing the game's window, or the primary
@@ -1378,19 +1550,19 @@ fn maybe_log_pace(base: usize, gaps: &mut Gaps, last_drawn: &mut u64, logged: &m
     if logged.elapsed() < Duration::from_secs(10) {
         return;
     }
-    let drawn = DRAWN.load(Ordering::Relaxed);
+    let drawn = STATS.drawn();
     let (crossings_taken, held_longest) = crossings::logged(base);
     let (main_waited, waited_at, drawing_waited) = PRESENTATION.swap_waits();
     log!(
         "drawing: {:.1} frames a second, {}; {} drawn by the main thread; the main thread waited {:.0} ms for the lock ({:.0} at frames, {:.0} at crossings, {:.0} at days' ends) and {:.0} ms for frames drawn, the drawing thread {:.0} ms; {} crossing(s), {} deferred, the frames held back longest by {}",
         (drawn - *last_drawn) as f64 / logged.elapsed().as_secs_f64(),
         gaps.told(base),
-        HERE.swap(0, Ordering::Relaxed),
+        STATS.take_here(),
         main_waited as f64 / 1000.0,
         waited_at[AT_FRAME] as f64 / 1000.0,
         waited_at[AT_CROSSING] as f64 / 1000.0,
         waited_at[AT_DAY_END] as f64 / 1000.0,
-        PACED.swap(0, Ordering::Relaxed) as f64 / 1000.0,
+        STATS.take_paced() as f64 / 1000.0,
         drawing_waited as f64 / 1000.0,
         crossings_taken,
         deferred::logged(),
@@ -1407,12 +1579,8 @@ fn run() {
     crossings::seed_persistent_locks(&m);
     let mut display_rate = display_refresh_rate();
     let mut display_checked = Instant::now();
-    let mut current_perf_rate = match FRAME_RATE_LIMIT.load(Ordering::Relaxed) {
-        0 => display_rate,
-        UNLIMITED => 0,
-        r => r,
-    };
-    TARGET_RATE.store(current_perf_rate, Ordering::Relaxed);
+    let (mut current_perf_rate, _) = FramePacing::resolve_rates(PACING.chosen_limit(), display_rate);
+    PACING.set_target_rate(current_perf_rate);
     log!("drawing: the drawing thread runs ({display_rate} Hz display)");
     let mut next = Instant::now();
     let mut logged = Instant::now();
@@ -1426,11 +1594,11 @@ fn run() {
             next = Instant::now();
             continue;
         }
-        if FRAMES.prepared_idler() == 0 {
+        if !FRAMES.is_active() || DEVICE.needs_main_reset() {
             CAMERA_MOVED_THERE.store(0, Ordering::Relaxed);
             maybe_log_pace(m.at(0usize), &mut gaps, &mut last_drawn, &mut logged);
             let guard = PREPARED_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-            if FRAMES.prepared_idler() == 0 && drawing_on() {
+            if (!FRAMES.is_active() || DEVICE.needs_main_reset()) && drawing_on() {
                 let _ = PREPARED_WAKE.1.wait_timeout(guard, Duration::from_millis(200));
             }
             display_rate = display_refresh_rate();
@@ -1439,24 +1607,16 @@ fn run() {
             last_frame = next;
             continue;
         }
-        let chosen = FRAME_RATE_LIMIT.load(Ordering::Relaxed);
+        let chosen = PACING.chosen_limit();
         if (chosen == 0 || chosen == UNLIMITED) && display_checked.elapsed() >= Duration::from_secs(1) {
             display_rate = display_refresh_rate();
             display_checked = Instant::now();
         }
-        let perf_rate = match chosen {
-            0 => display_rate,
-            UNLIMITED => 0,
-            r => r,
-        };
-        let pace_rate = match chosen {
-            0 | UNLIMITED => display_rate,
-            r => r,
-        };
+        let (perf_rate, pace_rate) = FramePacing::resolve_rates(chosen, display_rate);
         let interval = Duration::from_secs_f64(1.0 / pace_rate as f64);
         if perf_rate != current_perf_rate {
             current_perf_rate = perf_rate;
-            TARGET_RATE.store(perf_rate, Ordering::Relaxed);
+            PACING.set_target_rate(perf_rate);
             next = Instant::now();
         }
         if chosen != UNLIMITED {
@@ -1486,7 +1646,7 @@ fn run() {
             gaps.held_by(into);
         }
         let mut drew = false;
-        if let Some((idler, seq)) = FRAMES.drawable(current, held, must_draw_here(&m) || !device_ready_for_upload(&m)) {
+        if let Some((idler, seq)) = FRAMES.drawable(current, held, must_draw_here(&m) || !DEVICE.ready_for_upload(&m)) {
             DRAWING_LENGTH.store(length.to_bits(), Ordering::Relaxed);
             let icons_moved = match icons::follow_camera(&m) {
                 Ok(moved) => moved,
@@ -1502,7 +1662,7 @@ fn run() {
                     true
                 }
             };
-            let reuse_epoch = GUI_REUSE_EPOCH.load(Ordering::Acquire);
+            let reuse_epoch = FRAMES.gui_reuse_epoch();
             GUI_REUSE.with(|cell| cell.borrow_mut().begin_frame(seq, reuse_epoch, icons_moved || tooltip_moved));
             deferred::flush_textures(&m);
             IN_FRAME.store(true, Ordering::Release);
@@ -1516,7 +1676,7 @@ fn run() {
             drawing_side(DrawingSide::frame_ends);
             crate::native::probes::drawing_frame_ends(watched);
             IN_FRAME.store(false, Ordering::Release);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            STATS.record_drawn();
             FRAMES.note_drawn(seq);
             gaps.drawn(Instant::now(), interval, drawing, present);
             drew = true;
@@ -1568,25 +1728,32 @@ mod tests {
     fn frame_coordinator_handles_publication_pacing_main_fallback_and_idler_switches() {
         let frames = FrameCoordinator::new();
 
+        assert!(!frames.is_active());
         assert_eq!(frames.drawable(0x100, None, false), None);
-        let seq1 = frames.publish_prepared(0x100);
-        assert_eq!(seq1, 1);
+        let (seq1, was_inactive1) = frames.publish_prepared(0x100);
+        assert_eq!((seq1, was_inactive1), (1, true));
+        assert!(frames.is_active());
         assert_eq!(frames.pace_target(true, false, true), Some(1));
         assert_eq!(frames.drawable(0x100, None, false), Some((0x100, 1)));
 
         frames.note_drawn(1);
         assert_eq!(frames.pace_target(true, false, true), None);
 
-        let seq2 = frames.publish_prepared(0x100);
-        assert_eq!(seq2, 2);
+        let (seq2, was_inactive2) = frames.publish_prepared(0x100);
+        assert_eq!((seq2, was_inactive2), (2, false));
         assert_eq!(frames.drawable(0x100, Some(0x1400_1234), false), None);
         assert_eq!(frames.pace_target(true, true, true), None);
 
-        frames.main_draws_frame();
+        let epoch_before = frames.gui_reuse_epoch();
+        frames.clear_idler();
+        assert!(!frames.is_active());
+        assert_eq!(frames.prepared_idler(), 0);
+        assert!(frames.gui_reuse_epoch() > epoch_before);
         assert_eq!(frames.drawable(0x100, None, false), None);
         assert_eq!(frames.pace_target(true, false, true), None);
 
-        let seq3 = frames.publish_prepared(0x200);
+        let (seq3, was_inactive3) = frames.publish_prepared(0x200);
+        assert_eq!((seq3, was_inactive3), (3, true));
         assert_eq!(frames.drawable(0x200, None, false), Some((0x200, seq3)));
         frames.clear_idler();
         assert_eq!(frames.drawable(0x200, None, false), None);
@@ -1615,8 +1782,12 @@ mod tests {
         fail_with: Option<(FallbackMode, &'static str)>,
         dirty_on_deferred: bool,
         staged_dirty: bool,
+        textures_dirty: bool,
+        camera_on_drawing: bool,
         deferred_runs: usize,
         clears: usize,
+        texture_clears: usize,
+        deactivations: usize,
         logs: Vec<String>,
         drawn_inline: Vec<(usize, FallbackMode)>,
         commits: Vec<bool>,
@@ -1627,6 +1798,7 @@ mod tests {
             self.deferred_runs += 1;
             if self.dirty_on_deferred {
                 self.staged_dirty = true;
+                self.textures_dirty = true;
             }
         }
         fn draw_on_main_only(&self) -> bool {
@@ -1642,12 +1814,21 @@ mod tests {
         fn draw_inline(&mut self, idler: usize, mode: FallbackMode) {
             self.drawn_inline.push((idler, mode));
         }
+        fn on_deactivated(&mut self) {
+            self.camera_on_drawing = false;
+            self.deactivations += 1;
+        }
         fn clear_staged_artifacts(&mut self) {
             self.staged_dirty = false;
             self.clears += 1;
         }
-        fn commit_prepared(&mut self, was_idle: bool) {
-            self.commits.push(was_idle);
+        fn clear_staged_textures(&mut self) {
+            self.textures_dirty = false;
+            self.texture_clears += 1;
+        }
+        fn commit_prepared(&mut self, was_inactive: bool) {
+            self.camera_on_drawing = true;
+            self.commits.push(was_inactive);
         }
         fn log(&mut self, line: &str) {
             self.logs.push(line.to_string());
@@ -1655,15 +1836,18 @@ mod tests {
     }
 
     #[test]
-    fn stage_frame_clears_prepared_state_and_falls_back_when_prepare_fails() {
+    fn stage_frame_clears_prepared_state_and_preserves_textures_when_prepare_fails() {
         let frames = FrameCoordinator::new();
-        let mut stage = RecordingStage::default();
+        let mut stage = RecordingStage { dirty_on_deferred: true, ..Default::default() };
 
         frames.stage_frame(0x100, &mut stage);
         assert_eq!(frames.prepared_idler(), 0x100);
+        assert!(frames.is_active());
+        assert!(stage.camera_on_drawing);
         assert_eq!(stage.commits, [true]);
         assert_eq!(stage.deferred_runs, 1);
         assert!(stage.staged_dirty);
+        assert!(stage.textures_dirty);
         assert!(stage.drawn_inline.is_empty());
 
         frames.stage_frame(0x100, &mut stage);
@@ -1672,12 +1856,48 @@ mod tests {
         stage.fail_with = Some((FallbackMode::AfterTooltips, "the frame could not be prepared: missing idler pointer"));
         frames.stage_frame(0x100, &mut stage);
         assert_eq!(frames.prepared_idler(), 0);
+        assert!(!frames.is_active());
+        assert!(!stage.camera_on_drawing);
         assert_eq!(frames.drawable(0x100, None, false), None);
         assert_eq!(frames.pace_target(true, false, true), None);
         assert!(!stage.staged_dirty);
+        // Deferred work may have staged textures right before prepare failed;
+        // `draw_inline` flushes them on the main thread, so prepare failure
+        // must not discard staged textures.
+        assert!(stage.textures_dirty);
+        assert_eq!(stage.texture_clears, 0);
         assert_eq!(stage.drawn_inline, [(0x100, FallbackMode::AfterTooltips)]);
         assert_eq!(stage.logs.len(), 1);
         assert!(stage.logs[0].contains("missing idler pointer"));
+    }
+
+    #[test]
+    fn stage_frame_main_only_fallback_deactivates_drawing_and_wakes_on_recovery() {
+        let frames = FrameCoordinator::new();
+        let mut stage = RecordingStage::default();
+
+        frames.stage_frame(0x100, &mut stage);
+        assert!(frames.is_active());
+        assert!(stage.camera_on_drawing);
+        assert_eq!(stage.commits, [true]);
+
+        let epoch_before_fallback = frames.gui_reuse_epoch();
+        stage.main_only = true;
+        frames.stage_frame(0x100, &mut stage);
+        assert!(!frames.is_active());
+        assert_eq!(frames.prepared_idler(), 0);
+        assert!(!stage.camera_on_drawing);
+        assert!(frames.gui_reuse_epoch() > epoch_before_fallback);
+        assert_eq!(stage.drawn_inline, [(0x100, FallbackMode::BeforeTooltips)]);
+        assert_eq!(stage.commits, [true]);
+
+        // Recovering back to the drawing thread reports `was_inactive = true`
+        // so `PREPARED_WAKE` is notified and camera handoff resumes.
+        stage.main_only = false;
+        frames.stage_frame(0x100, &mut stage);
+        assert!(frames.is_active());
+        assert!(stage.camera_on_drawing);
+        assert_eq!(stage.commits, [true, true]);
     }
 
     #[test]
@@ -1696,25 +1916,111 @@ mod tests {
         assert_eq!(frames.prepared_idler(), 0);
         assert_eq!(frames.drawable(0x100, None, false), None);
         assert!(!scene_fail.staged_dirty);
+        assert!(!scene_fail.camera_on_drawing);
         assert_eq!(scene_fail.drawn_inline, [(0x100, FallbackMode::BeforeTooltips)]);
         assert!(scene_fail.logs.iter().any(|l| l.contains("missing GUI scene")));
     }
 
     #[test]
-    fn clear_across_deferred_reclears_artifacts_dirtied_during_deferred_work() {
+    fn quiesce_clears_artifacts_and_textures_with_and_without_deferred_drain() {
         let frames = FrameCoordinator::new();
         let mut stage = RecordingStage { dirty_on_deferred: true, ..Default::default() };
         frames.stage_frame(0x200, &mut stage);
+        let epoch_before = frames.gui_reuse_epoch();
         let mut waited = false;
 
-        frames.clear_across_deferred(&mut stage, |s| {
+        frames.quiesce(&mut stage, true, |s| {
             assert!(!s.staged_dirty, "artifacts must be cleared before waiting for the drawing thread");
+            assert!(!s.textures_dirty, "textures must be cleared before waiting for the drawing thread");
+            assert!(!s.camera_on_drawing, "camera handoff must clear before waiting");
             waited = true;
         });
         assert!(waited);
-        assert_eq!(frames.prepared_idler(), 0);
+        assert!(!frames.is_active());
         assert!(!stage.staged_dirty, "artifacts dirtied during deferred work must be cleared again");
-        assert!(stage.clears >= 2);
+        assert!(!stage.textures_dirty, "textures dirtied during deferred work must be cleared again");
+        assert_eq!(stage.deferred_runs, 2);
+        assert!(stage.clears >= 3);
+        assert!(stage.texture_clears >= 3);
+        assert!(frames.gui_reuse_epoch() > epoch_before);
+
+        // Without deferred drain (e.g. D3D9 device reset), deferred work is
+        // skipped while artifacts, textures, camera handoff, and epoch still
+        // reset around the wait.
+        let mut no_drain = RecordingStage { dirty_on_deferred: true, ..Default::default() };
+        frames.stage_frame(0x300, &mut no_drain);
+        let epoch_before_reset = frames.gui_reuse_epoch();
+        let mut epoch_during_wait = 0;
+        frames.quiesce(&mut no_drain, false, |s| {
+            assert!(!s.staged_dirty);
+            assert!(!s.textures_dirty);
+            epoch_during_wait = frames.gui_reuse_epoch();
+        });
+        assert_eq!(no_drain.deferred_runs, 1);
+        assert!(!frames.is_active());
+        assert!(!no_drain.camera_on_drawing);
+        assert!(epoch_during_wait > epoch_before_reset);
+        assert!(frames.gui_reuse_epoch() > epoch_during_wait, "epoch must bump again after the in-flight frame returns");
+    }
+
+    #[test]
+    fn device_health_tracks_reset_latch_and_present_status() {
+        let device = DeviceHealth::new();
+        assert!(!device.needs_main_reset());
+        assert!(!device.mark_recovered());
+
+        device.mark_needs_reset();
+        assert!(device.needs_main_reset());
+        assert!(device.mark_recovered());
+        assert!(!device.needs_main_reset());
+        assert!(!device.mark_recovered());
+
+        // Healthy Present allows carrying unless the drawing thread is in-frame.
+        assert!(!device.is_lost_for_main_with(false, Some(true)));
+        assert!(device.can_carry_with(false, Some(true)));
+        assert!(!device.can_carry_with(true, Some(true)));
+
+        // Unreadable graphics status is treated conservatively by `can_carry`
+        // without falsely marking the device lost.
+        assert!(!device.is_lost_for_main_with(false, None));
+        assert!(!device.can_carry_with(false, None));
+
+        // Clear Present status marks the device lost only when no drawing frame
+        // is concurrently writing `[graphics + GRAPHICS_PRESENT_OK]`.
+        assert!(device.is_lost_for_main_with(false, Some(false)));
+        assert!(!device.is_lost_for_main_with(true, Some(false)));
+        assert!(!device.can_carry_with(false, Some(false)));
+
+        // Latched `needs_main_reset` overrides both `in_frame` and `present_ok`.
+        device.mark_needs_reset();
+        assert!(device.is_lost_for_main_with(true, Some(true)));
+        assert!(!device.can_carry_with(false, Some(true)));
+        assert!(device.mark_recovered());
+
+        // `probe_with` latches `needs_main_reset` when either `present_ok` or
+        // the cooperative-level callback fails, and skips the callback if
+        // `present_ok` is already false.
+        assert!(device.probe_with(true, || true));
+        assert!(!device.needs_main_reset());
+
+        assert!(!device.probe_with(true, || false));
+        assert!(device.needs_main_reset());
+        assert!(device.mark_recovered());
+
+        let mut called = false;
+        assert!(!device.probe_with(false, || {
+            called = true;
+            true
+        }));
+        assert!(!called);
+        assert!(device.needs_main_reset());
+    }
+
+    #[test]
+    fn frame_pacing_resolves_display_hz_and_unlimited_rates() {
+        assert_eq!(FramePacing::resolve_rates(0, 144), (144, 144));
+        assert_eq!(FramePacing::resolve_rates(60, 144), (60, 60));
+        assert_eq!(FramePacing::resolve_rates(UNLIMITED, 144), (0, 144));
     }
 
     #[test]
