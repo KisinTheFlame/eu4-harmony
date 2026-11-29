@@ -649,86 +649,195 @@ pub fn install(m: Memory, points: &[Point]) -> Result<Installed> {
     }
 }
 
-/// Strips `#[cfg(test)]` attributes and the single item/statement each
-/// governs, while preserving comments/strings outside removed items and
-/// respecting comments and string literals when matching delimiters.
+/// Skips a Rust comment (`//`, nested `/* ... */`), string literal (`"..."`,
+/// `b"..."`, `c"..."`), raw string (`r#"..."#`, `br#"..."#`, `cr#"..."#`), or
+/// char/byte literal (`'x'`, `'\''`, `b'"'`) starting at `b[i]`.
+/// Returns `Some((next_index, is_comment))`.
 #[cfg(test)]
-pub(crate) fn strip_cfg_test_items(src: &str) -> String {
-    fn is_ident_byte(b: u8) -> bool {
-        b.is_ascii_alphanumeric() || b == b'_'
+fn skip_rust_non_code(b: &[u8], i: usize) -> Option<(usize, bool)> {
+    fn is_ident_byte(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || c == b'_'
     }
 
-    fn skip_non_code(b: &[u8], i: usize) -> Option<usize> {
-        let n = b.len();
-        if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
-            let mut j = i + 2;
-            while j < n && b[j] != b'\n' {
+    let n = b.len();
+    if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
+        let mut j = i + 2;
+        while j < n && b[j] != b'\n' {
+            j += 1;
+        }
+        return Some((j, true));
+    }
+    if i + 1 < n && b[i] == b'/' && b[i + 1] == b'*' {
+        let mut j = i + 2;
+        let mut depth = 1usize;
+        while j + 1 < n && depth > 0 {
+            if b[j] == b'/' && b[j + 1] == b'*' {
+                depth += 1;
+                j += 2;
+            } else if b[j] == b'*' && b[j + 1] == b'/' {
+                depth -= 1;
+                j += 2;
+            } else {
                 j += 1;
             }
-            return Some(j);
         }
-        if i + 1 < n && b[i] == b'/' && b[i + 1] == b'*' {
-            let mut j = i + 2;
-            let mut depth = 1usize;
-            while j + 1 < n && depth > 0 {
-                if b[j] == b'/' && b[j + 1] == b'*' {
-                    depth += 1;
-                    j += 2;
-                } else if b[j] == b'*' && b[j + 1] == b'/' {
-                    depth -= 1;
-                    j += 2;
-                } else {
-                    j += 1;
-                }
-            }
-            return Some(j);
-        }
-        if b[i] == b'r' && (i == 0 || !is_ident_byte(b[i - 1])) {
-            let mut j = i + 1;
-            let mut hashes = 0usize;
-            while j < n && b[j] == b'#' {
-                hashes += 1;
-                j += 1;
-            }
-            if j < n && b[j] == b'"' {
-                j += 1;
-                while j < n {
-                    if b[j] == b'"' && b[j + 1..].starts_with(&vec![b'#'; hashes]) {
-                        return Some(j + 1 + hashes);
-                    }
-                    j += 1;
-                }
-                return Some(n);
-            }
-        }
-        if b[i] == b'"' {
-            let mut j = i + 1;
-            while j < n {
-                if b[j] == b'\\' {
-                    j += 2;
-                    continue;
-                }
-                if b[j] == b'"' {
-                    return Some(j + 1);
-                }
-                j += 1;
-            }
-            return Some(n);
-        }
-        if b[i] == b'\'' {
-            if i + 2 < n && b[i + 1] == b'\\' {
-                let mut j = i + 2;
-                while j < n && b[j] != b'\'' && b[j] != b'\n' {
-                    j += 1;
-                }
-                if j < n && b[j] == b'\'' {
-                    return Some(j + 1);
-                }
-            } else if i + 2 < n && b[i + 2] == b'\'' {
-                return Some(i + 3);
-            }
-        }
+        return Some((j, true));
+    }
+    // Raw strings: `r"..."`, `r#"..."#`, `br"..."`, `br#"..."#`, `cr"..."`, `cr#"..."#`.
+    let raw_r = if b[i] == b'r' && (i == 0 || !is_ident_byte(b[i - 1])) {
+        Some(i)
+    } else if (b[i] == b'b' || b[i] == b'c') && i + 1 < n && b[i + 1] == b'r' && (i == 0 || !is_ident_byte(b[i - 1])) {
+        Some(i + 1)
+    } else {
         None
+    };
+    if let Some(r_pos) = raw_r {
+        let mut j = r_pos + 1;
+        let mut hashes = 0usize;
+        while j < n && b[j] == b'#' {
+            hashes += 1;
+            j += 1;
+        }
+        if j < n && b[j] == b'"' {
+            j += 1;
+            while j < n {
+                if b[j] == b'"' {
+                    let mut k = 0usize;
+                    while k < hashes && j + 1 + k < n && b[j + 1 + k] == b'#' {
+                        k += 1;
+                    }
+                    if k == hashes {
+                        return Some((j + 1 + hashes, false));
+                    }
+                }
+                j += 1;
+            }
+            return Some((n, false));
+        }
+    }
+    // Byte / C / normal strings: `b"..."`, `c"..."`, `"..."`.
+    let quote_pos = if b[i] == b'"' {
+        Some(i)
+    } else if (b[i] == b'b' || b[i] == b'c') && i + 1 < n && b[i + 1] == b'"' && (i == 0 || !is_ident_byte(b[i - 1])) {
+        Some(i + 1)
+    } else {
+        None
+    };
+    if let Some(q) = quote_pos {
+        let mut j = q + 1;
+        while j < n {
+            if b[j] == b'\\' {
+                j = (j + 2).min(n);
+                continue;
+            }
+            if b[j] == b'"' {
+                return Some((j + 1, false));
+            }
+            j += 1;
+        }
+        return Some((n, false));
+    }
+    // Byte / normal char literals: `b'x'`, `'x'`, `'\''`, `'\u{...}'`, skipping lifetimes `'a`.
+    let tick_pos = if b[i] == b'\'' {
+        Some(i)
+    } else if b[i] == b'b' && i + 1 < n && b[i + 1] == b'\'' && (i == 0 || !is_ident_byte(b[i - 1])) {
+        Some(i + 1)
+    } else {
+        None
+    };
+    if let Some(t) = tick_pos {
+        if t + 2 < n && b[t + 1] == b'\\' {
+            // Skip `\` and the escaped byte itself (critical for `'\''` / `b'\''`),
+            // then scan to the closing `'`.
+            let mut j = t + 3;
+            while j < n && b[j] != b'\'' && b[j] != b'\n' {
+                j += 1;
+            }
+            if j < n && b[j] == b'\'' {
+                return Some((j + 1, false));
+            }
+        } else if t + 2 < n && b[t + 2] == b'\'' {
+            return Some((t + 3, false));
+        }
+    }
+    None
+}
+
+/// Strips `#[cfg(test)]` (and `#[cfg(all(test, ...))]`) attributes and the
+/// single item/field/variant/statement each governs, handling comments, strings,
+/// raw strings, byte/char literals, comma-terminated items, and multi-brace
+/// `const`/`static` items.
+#[cfg(test)]
+pub(crate) fn strip_cfg_test_items(src: &str) -> String {
+    fn cfg_test_attr_end(b: &[u8], i: usize) -> Option<usize> {
+        let n = b.len();
+        if i + 2 >= n || b[i] != b'#' || b[i + 1] != b'[' {
+            return None;
+        }
+        let mut j = i + 2;
+        let mut br = 1usize;
+        while j < n && br > 0 {
+            if let Some((next, _)) = skip_rust_non_code(b, j) {
+                j = next;
+                continue;
+            }
+            if b[j] == b'[' {
+                br += 1;
+            } else if b[j] == b']' {
+                br -= 1;
+            }
+            j += 1;
+        }
+        if br != 0 {
+            return None;
+        }
+        let inner: String = std::str::from_utf8(&b[i + 2..j - 1]).ok()?.chars().filter(|c| !c.is_whitespace()).collect();
+        if inner == "cfg(test)" || inner.starts_with("cfg(all(test,") {
+            Some(j)
+        } else {
+            None
+        }
+    }
+
+    fn item_requires_semicolon(b: &[u8], mut i: usize) -> bool {
+        let n = b.len();
+        let read_word = |pos: &mut usize| -> Option<&[u8]> {
+            while *pos < n {
+                if b[*pos].is_ascii_whitespace() {
+                    *pos += 1;
+                } else if let Some((next, true)) = skip_rust_non_code(b, *pos) {
+                    *pos = next;
+                } else {
+                    break;
+                }
+            }
+            let start = *pos;
+            while *pos < n && (b[*pos].is_ascii_alphanumeric() || b[*pos] == b'_') {
+                *pos += 1;
+            }
+            (*pos > start).then_some(&b[start..*pos])
+        };
+        let Some(mut word) = read_word(&mut i) else { return false };
+        if word == b"pub" {
+            while i < n && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < n && b[i] == b'(' {
+                let mut p = 1usize;
+                i += 1;
+                while i < n && p > 0 {
+                    if b[i] == b'(' {
+                        p += 1;
+                    } else if b[i] == b')' {
+                        p -= 1;
+                    }
+                    i += 1;
+                }
+            }
+            let Some(next) = read_word(&mut i) else { return false };
+            word = next;
+        }
+        matches!(word, b"const" | b"static" | b"let" | b"use" | b"type")
     }
 
     let b = src.as_bytes();
@@ -736,25 +845,26 @@ pub(crate) fn strip_cfg_test_items(src: &str) -> String {
     let mut out = Vec::with_capacity(n);
     let mut i = 0usize;
     while i < n {
-        if let Some(next) = skip_non_code(b, i) {
+        if let Some((next, _)) = skip_rust_non_code(b, i) {
             out.extend_from_slice(&b[i..next]);
             i = next;
             continue;
         }
-        if b[i..].starts_with(b"#[cfg(test)]") {
-            i += b"#[cfg(test)]".len();
+        if let Some(after_cfg) = cfg_test_attr_end(b, i) {
+            i = after_cfg;
+            // Skip whitespace, comments (including `///` doc comments), and stacked attributes.
             loop {
                 while i < n && b[i].is_ascii_whitespace() {
                     i += 1;
                 }
-                if let Some(next) = skip_non_code(b, i) {
+                if let Some((next, true)) = skip_rust_non_code(b, i) {
                     i = next;
                     continue;
                 }
-                if b[i..].starts_with(b"#[") {
+                if i + 1 < n && b[i] == b'#' && b[i + 1] == b'[' {
                     let mut br = 0usize;
                     while i < n {
-                        if let Some(next) = skip_non_code(b, i) {
+                        if let Some((next, _)) = skip_rust_non_code(b, i) {
                             i = next;
                             continue;
                         }
@@ -773,29 +883,68 @@ pub(crate) fn strip_cfg_test_items(src: &str) -> String {
                 }
                 break;
             }
-            let mut depth = 0usize;
+            let needs_semi = item_requires_semicolon(b, i);
+            let mut brace = 0usize;
+            let mut paren = 0usize;
+            let mut bracket = 0usize;
             let mut saw_brace = false;
             while i < n {
-                if let Some(next) = skip_non_code(b, i) {
+                if let Some((next, _)) = skip_rust_non_code(b, i) {
                     i = next;
                     continue;
                 }
                 match b[i] {
                     b'{' => {
                         saw_brace = true;
-                        depth += 1;
+                        brace += 1;
                         i += 1;
                     }
                     b'}' => {
+                        if brace == 0 && paren == 0 && bracket == 0 {
+                            // Unmatched closing brace belongs to an enclosing enum/struct/match.
+                            break;
+                        }
                         i += 1;
-                        if depth > 0 {
-                            depth -= 1;
-                            if saw_brace && depth == 0 {
-                                break;
+                        brace = brace.saturating_sub(1);
+                        if !needs_semi && saw_brace && brace == 0 && paren == 0 && bracket == 0 {
+                            // Consume an optional trailing comma (e.g. `match` arm or struct variant).
+                            let mut k = i;
+                            while k < n && b[k].is_ascii_whitespace() {
+                                k += 1;
                             }
+                            if k < n && b[k] == b',' {
+                                i = k + 1;
+                            }
+                            break;
                         }
                     }
-                    b';' if !saw_brace && depth == 0 => {
+                    b'(' => {
+                        paren += 1;
+                        i += 1;
+                    }
+                    b')' => {
+                        if brace == 0 && paren == 0 && bracket == 0 {
+                            break;
+                        }
+                        paren = paren.saturating_sub(1);
+                        i += 1;
+                    }
+                    b'[' => {
+                        bracket += 1;
+                        i += 1;
+                    }
+                    b']' => {
+                        if brace == 0 && paren == 0 && bracket == 0 {
+                            break;
+                        }
+                        bracket = bracket.saturating_sub(1);
+                        i += 1;
+                    }
+                    b';' if brace == 0 && paren == 0 && bracket == 0 && (needs_semi || !saw_brace) => {
+                        i += 1;
+                        break;
+                    }
+                    b',' if !needs_semi && !saw_brace && brace == 0 && paren == 0 && bracket == 0 => {
                         i += 1;
                         break;
                     }
@@ -803,6 +952,69 @@ pub(crate) fn strip_cfg_test_items(src: &str) -> String {
                 }
             }
             out.push(b'\n');
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Strips `#[cfg(test)]` items and all comments while preserving string/char
+/// literals intact (using [`skip_rust_non_code`]).
+#[cfg(test)]
+pub(crate) fn strip_comments_and_cfg_test(src: &str) -> String {
+    let prod = strip_cfg_test_items(src);
+    let b = prod.as_bytes();
+    let n = b.len();
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if let Some((next, is_comment)) = skip_rust_non_code(b, i) {
+            if is_comment {
+                for &ch in &b[i..next] {
+                    out.push(if ch == b'\n' { b'\n' } else { b' ' });
+                }
+            } else {
+                out.extend_from_slice(&b[i..next]);
+            }
+            i = next;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Strips `#[cfg(test)]` items and replaces comments AND the interiors of
+/// string/char literals with spaces (preserving quotes and newlines), so naive
+/// delimiter scans (`{`, `}`, `(`, `)`) and identifier searches never match
+/// inside comments or literal text.
+#[cfg(test)]
+pub(crate) fn blank_non_code_after_cfg_test(src: &str) -> String {
+    let prod = strip_cfg_test_items(src);
+    let b = prod.as_bytes();
+    let n = b.len();
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if let Some((next, is_comment)) = skip_rust_non_code(b, i) {
+            if is_comment {
+                for &ch in &b[i..next] {
+                    out.push(if ch == b'\n' { b'\n' } else { b' ' });
+                }
+            } else {
+                // Keep outer quotes / literal boundary while blanking interior bytes.
+                out.push(b[i]);
+                for &ch in &b[i + 1..next.saturating_sub(1)] {
+                    out.push(if ch == b'\n' { b'\n' } else { b' ' });
+                }
+                if next > i + 1 {
+                    out.push(b[next - 1]);
+                }
+            }
+            i = next;
             continue;
         }
         out.push(b[i]);
@@ -1493,172 +1705,176 @@ mod tests {
         assert!(err.contains("c0000005"), "{err}");
     }
 
-    /// Strips `//` and `/* ... */` comments (preserving string literals) so
-    /// multi-line `.at(...)` and `.call(...)` scans ignore commented-out code.
-    fn strip_comments(src: &str) -> String {
-        let b = src.as_bytes();
-        let n = b.len();
-        let mut out = Vec::with_capacity(n);
-        let mut i = 0usize;
-        while i < n {
-            if i + 1 < n && b[i] == b'/' && b[i + 1] == b'/' {
-                while i < n && b[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if i + 1 < n && b[i] == b'/' && b[i + 1] == b'*' {
-                i += 2;
-                let mut depth = 1usize;
-                while i + 1 < n && depth > 0 {
-                    if b[i] == b'/' && b[i + 1] == b'*' {
-                        depth += 1;
-                        i += 2;
-                    } else if b[i] == b'*' && b[i + 1] == b'/' {
-                        depth -= 1;
-                        i += 2;
-                    } else {
-                        if b[i] == b'\n' {
-                            out.push(b'\n');
-                        }
-                        i += 1;
-                    }
-                }
-                out.push(b' ');
-                continue;
-            }
-            if b[i] == b'"' {
-                out.push(b[i]);
-                i += 1;
-                while i < n {
-                    out.push(b[i]);
-                    if b[i] == b'\\' && i + 1 < n {
-                        out.push(b[i + 1]);
-                        i += 2;
-                        continue;
-                    }
-                    if b[i] == b'"' {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-            out.push(b[i]);
-            i += 1;
+    fn file_module_path(root: &std::path::Path, file: &std::path::Path) -> Vec<String> {
+        let rel = file.strip_prefix(root).unwrap();
+        let mut parts: Vec<String> = rel.parent().map(|p| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        let stem = rel.file_stem().unwrap().to_string_lossy();
+        if stem != "mod" && stem != "lib" {
+            parts.push(stem.into_owned());
         }
-        String::from_utf8_lossy(&out).into_owned()
+        parts
+    }
+
+    /// Resolves `crate::`, `self::`, and nested `super::` prefixes against the
+    /// current module path `scope`.
+    fn qualify_path(raw: &str, scope: &[String]) -> String {
+        let trimmed = raw.trim();
+        if let Some(rest) = trimmed.strip_prefix("crate::") {
+            return rest.to_string();
+        }
+        if let Some(rest) = trimmed.strip_prefix("self::") {
+            return if scope.is_empty() { rest.to_string() } else { format!("{}::{rest}", scope.join("::")) };
+        }
+        let mut s = trimmed;
+        let mut ups = 0usize;
+        while let Some(rest) = s.strip_prefix("super::") {
+            ups += 1;
+            s = rest;
+        }
+        if ups > 0 {
+            let keep = scope.len().saturating_sub(ups);
+            return if keep == 0 { s.to_string() } else { format!("{}::{s}", scope[..keep].join("::")) };
+        }
+        trimmed.to_string()
     }
 
     struct RvaIndex {
-        /// Fully qualified module path (`a::b::CONST`) -> RVA.
         qualified_scalars: std::collections::HashMap<String, usize>,
-        /// Unqualified name -> unique RVA (only populated when every definition
-        /// with that name across the crate has the exact same RVA).
         unique_scalars: std::collections::HashMap<String, usize>,
-        /// Fully qualified module path -> array of RVAs.
         qualified_arrays: std::collections::HashMap<String, Vec<usize>>,
-        /// Unqualified name -> unique array of RVAs.
         unique_arrays: std::collections::HashMap<String, Vec<usize>>,
-        /// Qualified `GameFunction` constant paths -> RVA.
         qualified_game_fns: std::collections::HashMap<String, usize>,
-        /// Unqualified `GameFunction` constant names -> unique RVA.
         unique_game_fns: std::collections::HashMap<String, usize>,
     }
 
     impl RvaIndex {
         fn build(root: &std::path::Path, files: &[std::path::PathBuf]) -> Self {
-            use std::collections::HashMap;
+            use std::collections::{BTreeSet, HashMap};
             let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
             let mut qualified_scalars = HashMap::new();
-            let mut scalar_sets: HashMap<String, std::collections::BTreeSet<usize>> = HashMap::new();
+            let mut scalar_sets: HashMap<String, BTreeSet<usize>> = HashMap::new();
             let mut qualified_arrays = HashMap::new();
-            let mut array_sets: HashMap<String, std::collections::BTreeSet<Vec<usize>>> = HashMap::new();
+            let mut array_sets: HashMap<String, BTreeSet<Vec<usize>>> = HashMap::new();
             let mut qualified_game_fns = HashMap::new();
-            let mut game_fn_sets: HashMap<String, std::collections::BTreeSet<usize>> = HashMap::new();
+            let mut game_fn_sets: HashMap<String, BTreeSet<usize>> = HashMap::new();
+            let mut forwarded: Vec<(Vec<String>, String, String, bool)> = Vec::new();
 
             for file in files {
-                let rel = file.strip_prefix(root).unwrap();
-                let mut file_mod: Vec<String> =
-                    rel.parent().map(|p| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-                let stem = rel.file_stem().unwrap().to_string_lossy();
-                if stem != "mod" && stem != "lib" {
-                    file_mod.push(stem.into_owned());
-                }
-
+                let file_mod = file_module_path(root, file);
                 let text = std::fs::read_to_string(file).unwrap();
-                let prod = strip_comments(&strip_cfg_test_items(&text));
+                let code = blank_non_code_after_cfg_test(&text);
+                let bytes = code.as_bytes();
+                let n = bytes.len();
                 let mut mod_stack: Vec<(String, usize)> = Vec::new();
                 let mut brace_depth = 0usize;
-                for raw_line in prod.lines() {
-                    let line = raw_line.trim();
-                    // Track inline `mod foo { ... }` blocks so nested constants
-                    // get their exact qualified path (e.g. `campaign::functions::PAPACY_CURIA`).
-                    if let Some(after_mod) = line
-                        .strip_prefix("pub mod ")
-                        .or_else(|| line.strip_prefix("pub(crate) mod "))
-                        .or_else(|| line.strip_prefix("pub(super) mod "))
-                        .or_else(|| line.strip_prefix("mod "))
-                    {
-                        if line.contains('{') {
-                            let mname: String = after_mod.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-                            if !mname.is_empty() {
-                                mod_stack.push((mname, brace_depth));
-                            }
-                        }
-                    }
-
-                    if let Some((_, rest)) = line.split_once("const ") {
-                        let mut parts = file_mod.clone();
-                        parts.extend(mod_stack.iter().map(|(m, _)| m.clone()));
-                        let qual = |name: &str| {
-                            if parts.is_empty() {
-                                name.to_string()
-                            } else {
-                                format!("{}::{name}", parts.join("::"))
-                            }
-                        };
-                        if let Some((name, after)) = rest.split_once(": GameFunction<").or_else(|| rest.split_once(": crate::native::points::GameFunction<")) {
-                            if let Some(at) = after.find("GameFunction::at(") {
-                                if let Some(val) = after[at + "GameFunction::at(".len()..].split(')').next().and_then(hex) {
-                                    let name = name.trim();
-                                    let q = qual(name);
-                                    qualified_scalars.insert(q.clone(), val);
-                                    scalar_sets.entry(name.to_string()).or_default().insert(val);
-                                    qualified_game_fns.insert(q, val);
-                                    game_fn_sets.entry(name.to_string()).or_default().insert(val);
-                                }
-                            }
-                        } else if let Some((head, values)) = rest.split_once("] = [").filter(|(kind, _)| kind.contains(": [usize; ")) {
-                            if let Some((name, _)) = head.split_once(':') {
-                                let vals: Vec<usize> = values.trim_end_matches("];").split(',').filter_map(|v| hex(v.trim())).filter(|&v| v >= IMAGE).collect();
-                                if !vals.is_empty() {
-                                    let name = name.trim();
-                                    qualified_arrays.insert(qual(name), vals.clone());
-                                    array_sets.entry(name.to_string()).or_default().insert(vals);
-                                }
-                            }
-                        } else if let Some((name, value)) = rest.split_once(": usize = ") {
-                            if let Some(val) = hex(value.trim_end_matches(';').trim()) {
-                                if val >= IMAGE {
-                                    let name = name.trim();
-                                    qualified_scalars.insert(qual(name), val);
-                                    scalar_sets.entry(name.to_string()).or_default().insert(val);
-                                }
-                            }
-                        }
-                    }
-
-                    for ch in line.chars() {
-                        if ch == '{' {
+                let mut i = 0usize;
+                while i < n {
+                    match bytes[i] {
+                        b'{' => {
                             brace_depth += 1;
-                        } else if ch == '}' {
+                            i += 1;
+                            continue;
+                        }
+                        b'}' => {
                             brace_depth = brace_depth.saturating_sub(1);
                             while mod_stack.last().is_some_and(|&(_, d)| brace_depth <= d) {
                                 mod_stack.pop();
                             }
+                            i += 1;
+                            continue;
                         }
+                        _ => {}
+                    }
+                    let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'*');
+                    if prev_ok && brace_depth == mod_stack.len() && bytes[i..].starts_with(b"mod ") {
+                        let after = code[i + 4..].trim_start();
+                        let mname: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+                        let after_name = after[mname.len()..].trim_start();
+                        if !mname.is_empty() && after_name.starts_with('{') {
+                            mod_stack.push((mname, brace_depth));
+                            i += 4;
+                            continue;
+                        }
+                    }
+                    if prev_ok && brace_depth == mod_stack.len() && bytes[i..].starts_with(b"const ") && !bytes[i + 6..].starts_with(b"fn ") {
+                        let start = i + 6;
+                        let mut j = start;
+                        let mut d = 0usize;
+                        while j < n {
+                            match bytes[j] {
+                                b'{' | b'(' | b'[' => d += 1,
+                                b'}' | b')' | b']' => d = d.saturating_sub(1),
+                                b';' if d == 0 => break,
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                        if j < n && bytes[j] == b';' {
+                            let stmt: String = code[start..j].split_whitespace().collect::<Vec<_>>().join(" ");
+                            let mut scope = file_mod.clone();
+                            scope.extend(mod_stack.iter().map(|(m, _)| m.clone()));
+                            let qual = |name: &str| if scope.is_empty() { name.to_string() } else { format!("{}::{name}", scope.join("::")) };
+                            if let Some((name, after)) =
+                                stmt.split_once(": GameFunction<").or_else(|| stmt.split_once(": crate::native::points::GameFunction<"))
+                            {
+                                let name = name.trim();
+                                if let Some(at) = after.find("GameFunction::at(") {
+                                    if let Some(val) = after[at + "GameFunction::at(".len()..].split(')').next().and_then(|s| hex(s.trim())) {
+                                        let q = qual(name);
+                                        qualified_scalars.insert(q.clone(), val);
+                                        scalar_sets.entry(name.to_string()).or_default().insert(val);
+                                        qualified_game_fns.insert(q, val);
+                                        game_fn_sets.entry(name.to_string()).or_default().insert(val);
+                                    }
+                                } else if let Some((_, rhs)) = after.split_once('=') {
+                                    forwarded.push((scope.clone(), name.to_string(), rhs.trim().to_string(), true));
+                                }
+                            } else if let Some((head, values)) = stmt.split_once("] = [").filter(|(kind, _)| kind.contains(": [usize;")) {
+                                if let Some((name, _)) = head.split_once(':') {
+                                    let vals: Vec<usize> =
+                                        values.trim_end_matches(']').split(',').filter_map(|v| hex(v.trim())).filter(|&v| v >= IMAGE).collect();
+                                    if !vals.is_empty() {
+                                        let name = name.trim();
+                                        qualified_arrays.insert(qual(name), vals.clone());
+                                        array_sets.entry(name.to_string()).or_default().insert(vals);
+                                    }
+                                }
+                            } else if let Some((name, value)) = stmt.split_once(": usize =") {
+                                let name = name.trim();
+                                let rhs = value.trim();
+                                if let Some(val) = hex(rhs.trim_end_matches("usize").trim()) {
+                                    if val >= IMAGE {
+                                        qualified_scalars.insert(qual(name), val);
+                                        scalar_sets.entry(name.to_string()).or_default().insert(val);
+                                    }
+                                } else {
+                                    forwarded.push((scope.clone(), name.to_string(), rhs.to_string(), false));
+                                }
+                            }
+                            i = j + 1;
+                            continue;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+
+            for (scope, name, rhs, is_game_fn) in forwarded {
+                let target = rhs.strip_suffix(".rva()").unwrap_or(&rhs).trim();
+                if target.is_empty() || !target.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') {
+                    continue;
+                }
+                let q_target = qualify_path(target, &scope);
+                let val = Self::resolve_qualified(&qualified_scalars, &q_target).or_else(|| {
+                    (!q_target.contains("::")).then(|| scalar_sets.get(&q_target).filter(|s| s.len() == 1).map(|s| *s.iter().next().unwrap())).flatten()
+                });
+                if let Some(val) = val {
+                    let q = if scope.is_empty() { name.clone() } else { format!("{}::{name}", scope.join("::")) };
+                    qualified_scalars.insert(q.clone(), val);
+                    scalar_sets.entry(name.clone()).or_default().insert(val);
+                    if is_game_fn {
+                        qualified_game_fns.insert(q, val);
+                        game_fn_sets.entry(name).or_default().insert(val);
                     }
                 }
             }
@@ -1703,13 +1919,12 @@ mod tests {
     }
 
     /// Parses every `m.at(...)` and `GAME_FN.call(...)` game-address lookup in
-    /// `prod` (already stripped of `#[cfg(test)]` items) and resolves it using
-    /// file-local constants first, then qualified module paths, then uniquely
-    /// named crate-wide constants.
-    fn memory_at_rvas(prod: &str, index: &RvaIndex) -> Vec<(String, usize)> {
-        let code = strip_comments(prod);
+    /// `raw_src` and resolves it using `super::`/`self::`/`crate::`-aware paths,
+    /// file-local constants (including forwarded constants), qualified module
+    /// paths, and uniquely named crate-wide constants.
+    fn memory_at_rvas(raw_src: &str, file_mod: &[String], index: &RvaIndex) -> Vec<(String, usize)> {
+        let code = blank_non_code_after_cfg_test(raw_src);
         let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
-        // Collect file-local aliases (`Original as ALIAS`) and local constants.
         let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         for (idx, _) in code.match_indices(" as ") {
             let before = code[..idx].trim_end();
@@ -1721,70 +1936,59 @@ mod tests {
                 aliases.insert(alias, orig);
             }
         }
+        let prefix = if file_mod.is_empty() { String::new() } else { format!("{}::", file_mod.join("::")) };
         let mut local_scalars = std::collections::HashMap::new();
+        let mut local_arrays = std::collections::HashMap::new();
         let mut local_game_fns = std::collections::HashMap::new();
-        for line in code.lines().map(str::trim) {
-            let Some((_, rest)) = line.split_once("const ") else { continue };
-            if let Some((name, value)) = rest.split_once(": usize = ") {
-                if let Some(val) = hex(value.trim_end_matches(';').trim()) {
-                    if val >= IMAGE {
-                        local_scalars.insert(name.trim().to_string(), val);
-                    }
+        for (k, &v) in &index.qualified_scalars {
+            if let Some(tail) = k.strip_prefix(&prefix) {
+                if !tail.contains("::") {
+                    local_scalars.insert(tail.to_string(), v);
                 }
-            } else if let Some((name, after)) = rest.split_once(": GameFunction<").or_else(|| rest.split_once(": crate::native::points::GameFunction<")) {
-                if let Some(at) = after.find("GameFunction::at(") {
-                    if let Some(val) = after[at + "GameFunction::at(".len()..].split(')').next().and_then(hex) {
-                        local_scalars.insert(name.trim().to_string(), val);
-                        local_game_fns.insert(name.trim().to_string(), val);
-                    }
+            }
+        }
+        for (k, v) in &index.qualified_arrays {
+            if let Some(tail) = k.strip_prefix(&prefix) {
+                if !tail.contains("::") {
+                    local_arrays.insert(tail.to_string(), v.clone());
+                }
+            }
+        }
+        for (k, &v) in &index.qualified_game_fns {
+            if let Some(tail) = k.strip_prefix(&prefix) {
+                if !tail.contains("::") {
+                    local_game_fns.insert(tail.to_string(), v);
                 }
             }
         }
 
-        let resolve_scalar = |raw_path: &str| -> Option<usize> {
-            let clean = raw_path.trim().trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
-            if let Some(&v) = local_scalars.get(clean) {
-                return Some(v);
-            }
-            if !clean.contains("::") {
-                if let Some(orig) = aliases.get(clean) {
-                    let orig_clean = orig.trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
-                    if let Some(v) = RvaIndex::resolve_qualified(&index.qualified_scalars, orig_clean) {
+        let resolve_from = |raw_path: &str,
+                            locals: &std::collections::HashMap<String, usize>,
+                            qualified: &std::collections::HashMap<String, usize>,
+                            uniques: &std::collections::HashMap<String, usize>|
+         -> Option<usize> {
+            let trimmed = raw_path.trim();
+            if !trimmed.contains("::") {
+                if let Some(&v) = locals.get(trimmed) {
+                    return Some(v);
+                }
+                if let Some(orig) = aliases.get(trimmed) {
+                    let q = qualify_path(orig, file_mod);
+                    if let Some(v) = RvaIndex::resolve_qualified(qualified, &q) {
                         return Some(v);
                     }
-                    let tail = orig_clean.rsplit("::").next().unwrap_or(orig_clean);
-                    if let Some(&v) = index.unique_scalars.get(tail) {
+                    let tail = q.rsplit("::").next().unwrap_or(&q);
+                    if let Some(&v) = uniques.get(tail) {
                         return Some(v);
                     }
                 }
-                return index.unique_scalars.get(clean).copied();
+                return uniques.get(trimmed).copied();
             }
-            RvaIndex::resolve_qualified(&index.qualified_scalars, clean)
-        };
-
-        let resolve_game_fn = |raw_path: &str| -> Option<usize> {
-            let clean = raw_path.trim().trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
-            if let Some(&v) = local_game_fns.get(clean) {
-                return Some(v);
-            }
-            if !clean.contains("::") {
-                if let Some(orig) = aliases.get(clean) {
-                    let orig_clean = orig.trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
-                    if let Some(v) = RvaIndex::resolve_qualified(&index.qualified_game_fns, orig_clean) {
-                        return Some(v);
-                    }
-                    let tail = orig_clean.rsplit("::").next().unwrap_or(orig_clean);
-                    if let Some(&v) = index.unique_game_fns.get(tail) {
-                        return Some(v);
-                    }
-                }
-                return index.unique_game_fns.get(clean).copied();
-            }
-            RvaIndex::resolve_qualified(&index.qualified_game_fns, clean)
+            let q = qualify_path(trimmed, file_mod);
+            RvaIndex::resolve_qualified(qualified, &q)
         };
 
         let mut out = Vec::new();
-        // 1. Multi-line `.at(...)` scan.
         let mut off = 0usize;
         while let Some(pos) = code[off..].find(".at(") {
             let abs = off + pos;
@@ -1817,12 +2021,20 @@ mod tests {
                 continue;
             }
             if let Some((arr_part, idx_part)) = base.split_once('[').and_then(|(a, b)| b.strip_suffix(']').map(|i| (a, i))) {
-                let clean = arr_part.trim().trim_start_matches("crate::").trim_start_matches("super::").trim_start_matches("self::");
-                let canonical = aliases.get(clean).map(String::as_str).unwrap_or(clean);
-                let arr = if canonical.contains("::") {
-                    RvaIndex::resolve_qualified_array(&index.qualified_arrays, canonical)
+                let arr_trim = arr_part.trim();
+                let arr = if !arr_trim.contains("::") {
+                    local_arrays.get(arr_trim).cloned().or_else(|| {
+                        let canonical = aliases.get(arr_trim).map(String::as_str).unwrap_or(arr_trim);
+                        let q = qualify_path(canonical, file_mod);
+                        if q.contains("::") {
+                            RvaIndex::resolve_qualified_array(&index.qualified_arrays, &q)
+                        } else {
+                            index.unique_arrays.get(&q).cloned()
+                        }
+                    })
                 } else {
-                    index.unique_arrays.get(canonical).cloned()
+                    let q = qualify_path(arr_trim, file_mod);
+                    RvaIndex::resolve_qualified_array(&index.qualified_arrays, &q)
                 };
                 if let (Some(vals), Ok(i)) = (arr, idx_part.trim().parse::<usize>()) {
                     if let Some(&val) = vals.get(i) {
@@ -1831,12 +2043,11 @@ mod tests {
                 }
                 continue;
             }
-            if let Some(val) = resolve_scalar(base) {
+            if let Some(val) = resolve_from(base, &local_scalars, &index.qualified_scalars, &index.unique_scalars) {
                 out.push((expr, val));
             }
         }
 
-        // 2. Multi-line `GAME_FN.call(...)` scan.
         let mut call_off = 0usize;
         while let Some(pos) = code[call_off..].find(".call(") {
             let abs = call_off + pos;
@@ -1846,12 +2057,58 @@ mod tests {
                 before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect::<String>().chars().rev().collect();
             let tail = recv.rsplit("::").next().unwrap_or(&recv);
             if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
-                if let Some(val) = resolve_game_fn(&recv) {
+                if let Some(val) = resolve_from(&recv, &local_game_fns, &index.qualified_game_fns, &index.unique_game_fns) {
                     out.push((format!("{recv}.call"), val));
                 }
             }
         }
         out
+    }
+
+    fn declared_speed_up_name(raw_src: &str) -> Option<String> {
+        let prod = strip_comments_and_cfg_test(raw_src);
+        let at = prod.find("SpeedUp::new(")?;
+        let rest = prod[at + "SpeedUp::new(".len()..].trim_start();
+        let rest = rest.strip_prefix('"')?;
+        let end = rest.find('"')?;
+        Some(rest[..end].to_string())
+    }
+
+    #[test]
+    fn strip_cfg_test_items_handles_commas_escapes_raw_strings_and_doc_comments() {
+        let sample = r###"
+enum E {
+    #[cfg(test)]
+    TestOnly,
+    Live,
+}
+struct S {
+    #[cfg(test)]
+    /// helper; doc comment
+    rate: f64,
+    keep: usize,
+}
+#[cfg(test)]
+const MULTI: [usize; 2] = [{ 1 }, { 2 }];
+const CHARS: [char; 3] = ['\'', '"', '}'];
+const RAW: &str = r#""#[cfg(test)]" // not a comment"#;
+const BRAW: &[u8] = br#"\"#;
+fn kept() {}
+"###;
+        let stripped = strip_cfg_test_items(sample);
+        assert!(!stripped.contains("TestOnly"), "{stripped}");
+        assert!(!stripped.contains("rate: f64"), "{stripped}");
+        assert!(!stripped.contains("MULTI"), "{stripped}");
+        assert!(stripped.contains("Live,"), "{stripped}");
+        assert!(stripped.contains("keep: usize,"), "{stripped}");
+        assert!(stripped.contains("CHARS"), "{stripped}");
+        assert!(stripped.contains("RAW"), "{stripped}");
+        assert!(stripped.contains("BRAW"), "{stripped}");
+        assert!(stripped.contains("fn kept()"), "{stripped}");
+
+        let no_comments = strip_comments_and_cfg_test(sample);
+        assert!(no_comments.contains("fn kept()"), "{no_comments}");
+        assert!(no_comments.contains("r#\"\"#[cfg(test)]\" // not a comment\"#"), "{no_comments}");
     }
 
     /// Every game address passed to `Memory::at(...)` or `GameFunction::call(...)`
@@ -1865,9 +2122,9 @@ mod tests {
         let mut unchecked = Vec::new();
         for file in &files {
             let text = std::fs::read_to_string(file).unwrap();
-            let prod = strip_cfg_test_items(&text);
+            let file_mod = file_module_path(&root, file);
             let rel = file.strip_prefix(&root).unwrap().display().to_string();
-            for (expr, rva) in memory_at_rvas(&prod, &index) {
+            for (expr, rva) in memory_at_rvas(&text, &file_mod, &index) {
                 if !checked.contains(rva) {
                     unchecked.push(format!("{rel}: {expr} -> {rva:#x} is not covered by any dependency point"));
                 }
@@ -1880,24 +2137,25 @@ mod tests {
     /// base points (`this_build::base_points()` + its own `points()`): no
     /// speed-up may rely on a `Memory::at(...)` or `GameFunction::call(...)`
     /// RVA that is only checked by a different speed-up (which `dev.toml`'s
-    /// `game-paths` can disable). Covers both single-file and directory-module
-    /// speed-ups.
+    /// `game-paths` can disable). Covers single-file, `mod.rs`, and Rust 2018
+    /// `<stem>.rs` + `<stem>/` directory-module speed-ups.
     #[test]
     fn speed_ups_do_not_borrow_other_speed_ups_points() {
         let (root, files) = sources();
         let index = RvaIndex::build(&root, &files);
         let base_checked = Checked::of(&crate::app::this_build::base_points());
-        // Map each SpeedUp declaration file (and its sibling directory subtree
-        // when declared in `mod.rs`) to the speed-up name.
         let mut decls: Vec<(std::path::PathBuf, Option<std::path::PathBuf>, String)> = Vec::new();
+        let mut decl_files = std::collections::HashSet::new();
         for file in &files {
             let text = std::fs::read_to_string(file).unwrap();
-            let prod = strip_cfg_test_items(&text);
-            let Some(at) = prod.find("SpeedUp::new(\"") else { continue };
-            let rest = &prod[at + "SpeedUp::new(\"".len()..];
-            let Some(end) = rest.find('"') else { continue };
-            let name = rest[..end].to_string();
-            let dir_scope = (file.file_name().is_some_and(|n| n == "mod.rs")).then(|| file.parent().unwrap().to_path_buf());
+            let Some(name) = declared_speed_up_name(&text) else { continue };
+            let dir_scope = if file.file_name().is_some_and(|n| n == "mod.rs") {
+                Some(file.parent().unwrap().to_path_buf())
+            } else {
+                let sibling = file.with_extension("");
+                sibling.is_dir().then_some(sibling)
+            };
+            decl_files.insert(file.clone());
             decls.push((file.clone(), dir_scope, name));
         }
 
@@ -1906,14 +2164,14 @@ mod tests {
             let Some(su_points) = crate::app::this_build::speed_up_points(name) else { continue };
             let own_checked = Checked::of(&su_points);
             for file in &files {
-                let in_scope = file == decl_file || dir_scope.as_ref().is_some_and(|d| file.starts_with(d));
+                let in_scope = file == decl_file || (dir_scope.as_ref().is_some_and(|d| file.starts_with(d)) && !decl_files.contains(file));
                 if !in_scope {
                     continue;
                 }
                 let text = std::fs::read_to_string(file).unwrap();
-                let prod = strip_cfg_test_items(&text);
+                let file_mod = file_module_path(&root, file);
                 let rel = file.strip_prefix(&root).unwrap().display().to_string();
-                for (expr, rva) in memory_at_rvas(&prod, &index) {
+                for (expr, rva) in memory_at_rvas(&text, &file_mod, &index) {
                     if !base_checked.contains(rva) && !own_checked.contains(rva) {
                         borrowed.push(format!("{rel} ({name}): {expr} -> {rva:#x} is not checked by base points or `{name}` itself"));
                     }

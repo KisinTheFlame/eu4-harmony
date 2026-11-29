@@ -367,7 +367,11 @@ mod tests {
                     stack.push(path);
                 } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("stub.rs") {
                     let text = std::fs::read_to_string(&path).unwrap();
-                    let prod = crate::native::points::strip_cfg_test_items(&text);
+                    // Blank comments and string/char interiors so commented-out
+                    // `Point::jump`, description strings containing `(` / `)`,
+                    // or comments mentioning `fn ` / `call_rust!` cannot fool
+                    // the scanner.
+                    let prod = crate::native::points::blank_non_code_after_cfg_test(&text);
                     let mut search_from = 0usize;
                     while let Some(pos) = prod[search_from..].find("#[unsafe(naked)]") {
                         let start = search_from + pos;
