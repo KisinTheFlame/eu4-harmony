@@ -111,9 +111,10 @@ pub(crate) fn current_date(m: &Memory) -> Option<i32> {
     (date > 0).then_some(date)
 }
 
-/// Shared native army function RVAs used by repairs and capabilities.
+/// Shared native army function RVAs used by repairs, speed-ups, and capabilities.
 pub(crate) mod army_rva {
     use super::GameFunction;
+    pub(crate) const CAN_ENTER: GameFunction<9> = GameFunction::at(0x1a2280);
     pub(crate) const FIND_ID: GameFunction<1> = GameFunction::at(0x14cf730);
     pub(crate) const MORALE: GameFunction<3> = GameFunction::at(0xd4c060);
 }

@@ -66,6 +66,11 @@ const REQUIRED_CHECKED: &[&str] = &[
     "token-lookup",
 ];
 
+/// Checkable speed-ups intentionally excluded from [`REQUIRED_CHECKED`] because
+/// hidden/silent standard observe runs do not reliably trigger them.
+#[cfg(test)]
+const OMITTED_CHECKED: &[&str] = &["music", "dlc-verify"];
+
 /// Parses `<name>: <checked> answer(s) checked, <differed> differing from the game's`.
 fn parse_check_line(line: &str) -> Option<(String, u64, u64)> {
     let (name, rest) = line.split_once(':')?;
@@ -485,5 +490,49 @@ mod tests {
         assert!(md.contains("The slowest: year 2, to 1802.7.1, at 100.0 days a minute."), "{md}");
         assert!(md.contains("1810.7.1 (40.0 s)"), "{md}");
         assert!(md.contains("End-date boundary: reached 1821.1.3, resume refused after game over: true."), "{md}");
+    }
+
+    #[test]
+    fn every_checkable_speed_up_is_accounted_for_in_checked_scenario() {
+        use std::collections::BTreeSet;
+        use std::path::Path;
+
+        fn collect_checkable(dir: &Path, out: &mut BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    collect_checkable(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+                    for (at, _) in prod.match_indices("SpeedUp::new(") {
+                        let tail = &prod[at + "SpeedUp::new(".len()..];
+                        let Some(end) = tail.find(')') else { continue };
+                        let args: Vec<&str> = tail[..end].split(',').map(str::trim).collect();
+                        if args.len() == 4 && args[3] == "true" {
+                            if let Some(name) = args[0].strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                                out.insert(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let core_src = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("core").join("src");
+        let mut checkable = BTreeSet::new();
+        collect_checkable(&core_src, &mut checkable);
+        assert!(!checkable.is_empty(), "found no checkable SpeedUp declarations under {}", core_src.display());
+
+        let required: BTreeSet<String> = REQUIRED_CHECKED.iter().map(|s| (*s).to_string()).collect();
+        let omitted: BTreeSet<String> = OMITTED_CHECKED.iter().map(|s| (*s).to_string()).collect();
+        let overlap: Vec<_> = required.intersection(&omitted).cloned().collect();
+        assert!(overlap.is_empty(), "speed-ups listed in both REQUIRED_CHECKED and OMITTED_CHECKED: {overlap:?}");
+
+        let covered: BTreeSet<String> = required.union(&omitted).cloned().collect();
+        let missing: Vec<_> = checkable.difference(&covered).cloned().collect();
+        let stale: Vec<_> = covered.difference(&checkable).cloned().collect();
+        assert!(missing.is_empty(), "checkable speed-ups missing from REQUIRED_CHECKED or OMITTED_CHECKED: {missing:?}");
+        assert!(stale.is_empty(), "unknown or non-checkable speed-ups in REQUIRED_CHECKED/OMITTED_CHECKED: {stale:?}");
     }
 }

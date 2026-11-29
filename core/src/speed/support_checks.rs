@@ -22,8 +22,8 @@ use crate::native::game_heap::DELETE;
 use crate::native::objects::campaign::{
     countries,
     country::{TECHNOLOGY, UNITS},
-    functions::ROUTE_QUERY,
-    globals::{COUNTRY_MANAGER, MAP, ROUTE_POLICY, SPECIAL_COUNTRIES},
+    functions::{ARMY_STRENGTH, MAP_DISTANCE_SQ, ROUTE_QUERY},
+    globals::{COUNTRY_MANAGER, MAP, ROUTE_POLICY, SPECIAL_COUNTRIES, ZERO_STRENGTH_CONST},
     route_options, tag,
     unit::{ATTACHED_TO, LOCATION, OWNER, PATH, REGIMENTS, RETREATING, SIEGE, TASK},
 };
@@ -32,14 +32,11 @@ use crate::native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
 
 const SUPPORT_CHECK: usize = 0x106320;
-pub(super) const ARMY_STRENGTH: usize = 0xd46800;
 const ROLL_FACTOR: usize = 0x10cd80;
-const MAP_DISTANCE_SQ: usize = 0x88a390;
 const PROVINCE_BY_ID: usize = 0x9aa80;
 
 const BASE_FRIENDLY_STRENGTH: usize = 0x1fd3b38;
 const MAX_SUPPORT_DISTANCE: usize = 0x233fc7c;
-pub(super) const ZERO_STRENGTH_CONST: usize = 0x23582d0;
 
 const AGENT_COUNTRY_TAG: usize = 0x28;
 const COUNTRY_WAR_ALLIES: usize = 0x1bc0;
@@ -280,7 +277,7 @@ unsafe fn check_unit_eligible(m: &crate::native::memory::Memory, unit: usize, ch
                 let map_w = unsafe { *((p.map + MAP_WIDTH) as *const u32) };
                 let map_h = unsafe { *((p.map + MAP_HEIGHT) as *const u32) };
                 type DistSq = unsafe extern "C" fn(*const u32, *const u32, u32, u32, u8) -> i32;
-                let dist_fn: DistSq = unsafe { std::mem::transmute(m.at(MAP_DISTANCE_SQ)) };
+                let dist_fn: DistSq = unsafe { std::mem::transmute(m.at(MAP_DISTANCE_SQ.rva())) };
                 let raw = unsafe { dist_fn(&p_unit, &p_target, map_w, map_h, linear) };
                 if linear == 0 {
                     let s = (raw as f64).sqrt() as f32;
@@ -336,7 +333,7 @@ unsafe fn scaled_unit_strength(m: &crate::native::memory::Memory, unit: usize, d
     } else {
         let mut out = 0i64;
         type ArmyStr = unsafe extern "C" fn(usize, *mut i64, usize, u8, u8, *mut i32) -> *mut i64;
-        let f: ArmyStr = unsafe { std::mem::transmute(m.at(ARMY_STRENGTH)) };
+        let f: ArmyStr = unsafe { std::mem::transmute(m.at(ARMY_STRENGTH.rva())) };
         unsafe { f(unit, &mut out, p.target_province, 0, 1, &mut leader_pips) };
         out
     };
@@ -396,7 +393,7 @@ unsafe fn evaluate_support(m: &crate::native::memory::Memory, args: &SupportArgs
     if attached == 0 || unsafe { *((attached + LOCATION) as *const usize) } != unsafe { *((args.self_army + LOCATION) as *const usize) } {
         let mut dummy = 0i64;
         type ArmyStr = unsafe extern "C" fn(usize, *mut i64, usize, u8, u8, *mut i32) -> *mut i64;
-        let f: ArmyStr = unsafe { std::mem::transmute(m.at(ARMY_STRENGTH)) };
+        let f: ArmyStr = unsafe { std::mem::transmute(m.at(ARMY_STRENGTH.rva())) };
         unsafe { f(args.self_army, &mut dummy, args.target_province, 0, 1, &mut l_min) };
     }
 
@@ -694,13 +691,10 @@ fn points() -> Vec<Point> {
             support_check as SupportCheck,
             &ORIGINAL_SUPPORT_CHECK,
         ),
-        Point::keep(ARMY_STRENGTH, "44 88 4c 24 20 4c 89 44 24 18 48 89 4c 24 08 55", "army strength evaluation"),
         Point::keep(ROLL_FACTOR, "48 89 5c 24 08 48 89 7c 24 10 33 ff 47 8d 1c 00", "support check combat roll factor"),
-        Point::keep(MAP_DISTANCE_SQ, "40 53 48 81 ec 80 00 00 00 41 8b d8 4c 8b da 44", "squared map distance between two points"),
         Point::keep(PROVINCE_BY_ID, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8d", "province lookup by ID"),
         Point::keep(0x1063c7usize, "4c 8b 3d 6a d7 ec 01", "support check base friendly strength").uses(&[BASE_FRIENDLY_STRENGTH]),
         Point::keep(0x106638usize, "8b 0d 3e 96 23 02", "support check max distance define").uses(&[MAX_SUPPORT_DISTANCE]),
-        Point::keep(0x1067e9usize, "4c 8b 05 e0 1a 25 02", "support check zero strength constant").uses(&[ZERO_STRENGTH_CONST]),
         Point::keep(0x1068f9usize, "4d 8b b6 c0 1b 00 00", "country war allies list").uses(&[COUNTRY_WAR_ALLIES]),
         Point::keep(0x106e42usize, "4d 8b b6 88 1b 00 00", "country war enemies list").uses(&[COUNTRY_WAR_ENEMIES]),
     ]

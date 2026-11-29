@@ -32,7 +32,7 @@
 use crate::base::called_by_game;
 use crate::native::objects::campaign::{
     countries,
-    functions::SUBJECT_TYPE,
+    functions::{IS_SEPARATED, SUBJECT_TYPE},
     globals::{COUNTRY_MANAGER, MAP, WORLD},
 };
 use crate::native::points::{Function, Point};
@@ -42,7 +42,6 @@ use std::cell::RefCell;
 const REBUILD: usize = 0x2d0b30;
 const PRE_REBUILD: usize = 0x2d0a00;
 const STORE_BOTH: usize = 0x2d2120;
-const IS_SEPARATED: usize = 0x9fabe0;
 const RESIZE_U16_VEC: usize = 0x4167d0;
 
 const STATIC_PROV_STRIDE: usize = 0x230;
@@ -60,7 +59,6 @@ type WorldCountryCount = unsafe extern "C" fn(usize) -> i32;
 static ORIGINAL_REBUILD: Function<Rebuild> = Function::new();
 static PRE_REBUILD_FN: Function<PreRebuild> = Function::new();
 static STORE_BOTH_FN: Function<StoreBoth> = Function::new();
-static IS_SEPARATED_FN: Function<IsSeparated> = Function::new();
 static RESIZE_U16_VEC_FN: Function<ResizeU16Vec> = Function::new();
 
 pub const SPEED_UP: SpeedUp = SpeedUp::new("country-distances", "loading", points, true);
@@ -77,8 +75,6 @@ fn points() -> Vec<Point> {
         Point::keep(PRE_REBUILD, "40 53 56 57 41 56 41 57 48 83 ec 20 48 8b 81 38 23 00 00", "country distance pre-rebuild").recorded(PRE_REBUILD_FN.slot()),
         Point::keep(STORE_BOTH, "48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20 48 89 54 24 10", "store both country distance minima")
             .recorded(STORE_BOTH_FN.slot()),
-        Point::keep(IS_SEPARATED, "48 83 ec 28 48 8b 82 60 05 00 00 48 39 81 60 05 00 00", "province capital separation predicate")
-            .recorded(IS_SEPARATED_FN.slot()),
         Point::keep(RESIZE_U16_VEC, "40 53 48 83 ec 20 4c 8b 51 08 48 8b d9 4c 8b 01", "resize u16 distance table").recorded(RESIZE_U16_VEC_FN.slot()),
         Point::keep(0x2d0d22usize, "48 8b 41 08 48 85 c0 0f 84 19 04 00 00 48 8b 40 40", "country distance subject type check"),
     ]
@@ -345,6 +341,7 @@ unsafe fn static_prov_coord(static_provs: usize, id: i32) -> ProvCoord {
 /// native `0x2d2120`.
 unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scratch) -> bool {
     let m = crate::native::hooked_memory();
+    let is_separated: IsSeparated = unsafe { std::mem::transmute(m.at(IS_SEPARATED.rva())) };
     let world = read_usize(m.at(WORLD));
     let map = read_usize(m.at(MAP));
     let country_db = read_usize(m.at(COUNTRY_MANAGER));
@@ -443,7 +440,7 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
     for &p_id in &scratch.src_ids {
         let p_idx = p_id as u32 as usize;
         let runtime_p = runtime_begin + p_idx * RUNTIME_PROV_STRIDE;
-        let separated = self_capital != 0 && IS_SEPARATED_FN.get()(runtime_p, self_capital, 1) != 0;
+        let separated = self_capital != 0 && is_separated(runtime_p, self_capital, 1) != 0;
         let coord = static_prov_coord(static_provs, p_id);
         if !separated {
             scratch.src_near_mark[p_idx] = src_gen;
@@ -527,7 +524,7 @@ unsafe fn compute_distances(country: usize, record_only: bool, scratch: &mut Scr
                 for &q_id in &dst_ids_buf {
                     let q_idx = q_id as u32 as usize;
                     let runtime_q = runtime_begin + q_idx * RUNTIME_PROV_STRIDE;
-                    let sep_q = target_capital != 0 && IS_SEPARATED_FN.get()(runtime_q, target_capital, 1) != 0;
+                    let sep_q = target_capital != 0 && is_separated(runtime_q, target_capital, 1) != 0;
 
                     let (adj_near, adj_any) = check_target_adjacency(q_id, runtime_q, &scratch.src_mark, &scratch.src_near_mark, src_gen);
                     if adj_any {

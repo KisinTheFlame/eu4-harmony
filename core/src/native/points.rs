@@ -1330,4 +1330,191 @@ mod tests {
         let err = wrapped.call(m.base, &[1]).unwrap_err();
         assert!(err.contains("c0000005"), "{err}");
     }
+
+    /// Collects all RVA constants (`>= IMAGE`) defined across `core/src`, plus
+    /// per-file local constants and `use ... as ALIAS` renamings, so static
+    /// checks can resolve every `.at(CONST)` call site to its exact RVA.
+    fn collect_rva_constants(files: &[std::path::PathBuf]) -> (std::collections::HashMap<String, usize>, std::collections::HashMap<String, Vec<usize>>) {
+        let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
+        let mut scalars = std::collections::HashMap::new();
+        let mut arrays = std::collections::HashMap::new();
+        for file in files {
+            let text = std::fs::read_to_string(file).unwrap();
+            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            for line in prod.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
+                let Some((_, rest)) = line.split_once("const ") else { continue };
+                if let Some((name, after)) = rest.split_once(": GameFunction<") {
+                    if let Some(at) = after.find("GameFunction::at(") {
+                        if let Some(val) = after[at + "GameFunction::at(".len()..].split(')').next().and_then(hex) {
+                            scalars.insert(name.trim().to_string(), val);
+                        }
+                    }
+                    continue;
+                }
+                if let Some((head, values)) = rest.split_once("] = [").filter(|(kind, _)| kind.contains(": [usize; ")) {
+                    if let Some((name, _)) = head.split_once(':') {
+                        let vals: Vec<usize> = values.trim_end_matches("];").split(',').filter_map(|v| hex(v.trim())).filter(|&v| v >= IMAGE).collect();
+                        if !vals.is_empty() {
+                            arrays.insert(name.trim().to_string(), vals);
+                        }
+                    }
+                    continue;
+                }
+                if let Some((name, value)) = rest.split_once(": usize = ") {
+                    if let Some(val) = hex(value.trim_end_matches(';').trim()) {
+                        if val >= IMAGE {
+                            scalars.insert(name.trim().to_string(), val);
+                        }
+                    }
+                }
+            }
+        }
+        (scalars, arrays)
+    }
+
+    /// Parses every `m.at(...)` / `.at(...)` game-address lookup in `prod`
+    /// (excluding `GameFunction::at(...)` and `#[cfg(test)]` blocks) and
+    /// resolves it against local and crate-wide RVA constants.
+    fn memory_at_rvas(
+        prod: &str,
+        global_scalars: &std::collections::HashMap<String, usize>,
+        global_arrays: &std::collections::HashMap<String, Vec<usize>>,
+    ) -> Vec<(String, usize)> {
+        let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
+        // Collect file-local aliases (`Original as ALIAS`) and local constants.
+        let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for (idx, _) in prod.match_indices(" as ") {
+            let before = prod[..idx].trim_end();
+            let orig: String = before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>().chars().rev().collect();
+            let alias: String = prod[idx + 4..].trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if !orig.is_empty() && !alias.is_empty() && orig.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+                aliases.insert(alias, orig);
+            }
+        }
+        let mut local_scalars = std::collections::HashMap::new();
+        for line in prod.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
+            let Some((_, rest)) = line.split_once("const ") else { continue };
+            if let Some((name, value)) = rest.split_once(": usize = ") {
+                if let Some(val) = hex(value.trim_end_matches(';').trim()) {
+                    if val >= IMAGE {
+                        local_scalars.insert(name.trim().to_string(), val);
+                    }
+                }
+            } else if let Some((name, after)) = rest.split_once(": GameFunction<") {
+                if let Some(at) = after.find("GameFunction::at(") {
+                    if let Some(val) = after[at + "GameFunction::at(".len()..].split(')').next().and_then(hex) {
+                        local_scalars.insert(name.trim().to_string(), val);
+                    }
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        for line in prod.lines() {
+            let code = line.split("//").next().unwrap_or("");
+            let mut off = 0usize;
+            while let Some(pos) = code[off..].find(".at(") {
+                let abs = off + pos;
+                let before = &code[..abs];
+                let after = &code[abs + 4..];
+                off = abs + 4;
+                // Skip `GameFunction::at(...)` constructors and `std`/collection helpers.
+                if before.ends_with("GameFunction:") || before.ends_with(':') {
+                    continue;
+                }
+                let mut depth = 1usize;
+                let mut arg_end = None;
+                for (i, ch) in after.char_indices() {
+                    if ch == '(' {
+                        depth += 1;
+                    } else if ch == ')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            arg_end = Some(i);
+                            break;
+                        }
+                    }
+                }
+                let Some(arg_end) = arg_end else { continue };
+                let expr = after[..arg_end].trim();
+                // Strip `.rva()` suffix and leading path (`foo::BAR` -> `BAR`).
+                let base = expr.strip_suffix(".rva()").unwrap_or(expr).trim();
+                if let Some(val) = hex(base.trim_end_matches("usize")) {
+                    if val >= IMAGE {
+                        out.push((expr.to_string(), val));
+                    }
+                    continue;
+                }
+                // Indexed array lookup: `SPECIAL_COUNTRIES[0]`
+                if let Some((arr_part, idx_part)) = base.split_once('[').and_then(|(a, b)| b.strip_suffix(']').map(|i| (a, i))) {
+                    let ident = arr_part.rsplit("::").next().unwrap_or(arr_part).trim();
+                    let canonical = aliases.get(ident).map(String::as_str).unwrap_or(ident);
+                    if let (Some(vals), Ok(i)) = (global_arrays.get(canonical), idx_part.trim().parse::<usize>()) {
+                        if let Some(&val) = vals.get(i) {
+                            out.push((expr.to_string(), val));
+                        }
+                    }
+                    continue;
+                }
+                let ident = base.rsplit("::").next().unwrap_or(base).trim();
+                let canonical = aliases.get(ident).map(String::as_str).unwrap_or(ident);
+                if let Some(&val) = local_scalars.get(ident).or_else(|| global_scalars.get(canonical)) {
+                    out.push((expr.to_string(), val));
+                }
+            }
+        }
+        out
+    }
+
+    /// Every game address passed to `Memory::at(...)` anywhere in production
+    /// code must be covered by a dependency point in `this_build::declared()`.
+    /// Without this, a cold branch (e.g. a DLC-only define) can pass every test
+    /// and panic at runtime when a player first hits that branch.
+    #[test]
+    fn every_memory_at_address_is_checked() {
+        let (root, files) = sources();
+        let (scalars, arrays) = collect_rva_constants(&files);
+        let checked = Checked::of(&crate::app::this_build::declared());
+        let mut unchecked = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            let rel = file.strip_prefix(&root).unwrap().display().to_string();
+            for (expr, rva) in memory_at_rvas(prod, &scalars, &arrays) {
+                if !checked.contains(rva) {
+                    unchecked.push(format!("{rel}: .at({expr}) -> {rva:#x} is not covered by any dependency point"));
+                }
+            }
+        }
+        assert!(unchecked.is_empty(), "unchecked Memory::at addresses:\n{unchecked:#?}");
+    }
+
+    /// Every speed-up must remain self-contained with the always-installed
+    /// base points (`this_build::base_points()` + its own `points()`): no
+    /// speed-up may rely on a `Memory::at(...)` RVA that is only checked by a
+    /// different speed-up (which `dev.toml`'s `game-paths` can disable).
+    #[test]
+    fn speed_ups_do_not_borrow_other_speed_ups_points() {
+        let (root, files) = sources();
+        let (scalars, arrays) = collect_rva_constants(&files);
+        let base_checked = Checked::of(&crate::app::this_build::base_points());
+        let mut borrowed = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            let Some(at) = prod.find("SpeedUp::new(\"") else { continue };
+            let rest = &prod[at + "SpeedUp::new(\"".len()..];
+            let Some(end) = rest.find('"') else { continue };
+            let name = &rest[..end];
+            let Some(su_points) = crate::app::this_build::speed_up_points(name) else { continue };
+            let own_checked = Checked::of(&su_points);
+            let rel = file.strip_prefix(&root).unwrap().display().to_string();
+            for (expr, rva) in memory_at_rvas(prod, &scalars, &arrays) {
+                if !base_checked.contains(rva) && !own_checked.contains(rva) {
+                    borrowed.push(format!("{rel} ({name}): .at({expr}) -> {rva:#x} is not checked by base points or `{name}` itself"));
+                }
+            }
+        }
+        assert!(borrowed.is_empty(), "speed-ups borrowing another speed-up's dependency points:\n{borrowed:#?}");
+    }
 }
