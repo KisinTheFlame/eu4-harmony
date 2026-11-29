@@ -393,7 +393,7 @@ unsafe extern "C" fn map_text(idler: usize, province: u32, kind: usize, text: us
 #[called_by_game]
 unsafe extern "C" fn daily_refresh(interface: usize) -> usize {
     if deferring() {
-        DEFERRED.push_if_absent(Deferred::DailyRefresh { interface }, |d| matches!(d, Deferred::DailyRefresh { interface: i } if *i == interface));
+        defer(Deferred::DailyRefresh { interface });
         return 0;
     }
     unsafe { ORIGINAL_DAILY_REFRESH.get()(interface) }
@@ -402,7 +402,7 @@ unsafe extern "C" fn daily_refresh(interface: usize) -> usize {
 #[called_by_game]
 unsafe extern "C" fn monthly_refresh(interface: usize) -> usize {
     if deferring() {
-        DEFERRED.push_if_absent(Deferred::MonthlyRefresh { interface }, |d| matches!(d, Deferred::MonthlyRefresh { interface: i } if *i == interface));
+        defer(Deferred::MonthlyRefresh { interface });
         return 1;
     }
     unsafe { ORIGINAL_MONTHLY_REFRESH.get()(interface) }

@@ -85,11 +85,9 @@ const APP_FRAME: usize = 0x14c25a0;
 /// checks at `0x14c2dd0` and `0x14c2e18`): `+0x83`, set when the game quits,
 /// and `+0x2f8`, the event pump's answer that it is to (`0x14c267c`). The run
 /// then takes the game's interface and graphics down (`[app]+0x50` at
-/// `0x14c2e27`). `+0x2f9` is set while minimized (`0x14c2692`), where
-/// `0x14c25a0` sleeps 50 ms without calling the idler.
+/// `0x14c2e27`).
 const APP_QUITS: usize = 0x83;
 const APP_PUMP_QUITS: usize = 0x2f8;
-const APP_MINIMIZED: usize = 0x2f9;
 /// Graphics context global (`gui::globals::SCALE`) and its last-Present-succeeded byte (`0x14c26b3`).
 use crate::native::objects::gui::{
     functions::SETUP_RENDER_STATE,
@@ -202,11 +200,6 @@ impl DeviceHealth {
         let present_ok = (!in_frame && !self.needs_main_reset()).then(|| Self::present_status(m)).flatten();
         self.is_lost_for_main_with(in_frame, present_ok)
     }
-
-    #[cfg(test)]
-    fn can_carry_with(&self, in_frame: bool, present_ok: Option<bool>) -> bool {
-        !in_frame && !self.needs_main_reset() && present_ok == Some(true)
-    }
 }
 
 static DEVICE: DeviceHealth = DeviceHealth::new();
@@ -312,8 +305,6 @@ fn points() -> Vec<Point> {
             "graphics device cooperative-level check",
         )
         .uses(&[CHECK_DEVICE_STATE_FN, GRAPHICS_RENDERER]),
-        // cmp byte ptr [rdi + 0x2f9], 0; je: minimized sleep check in `0x14c25a0`.
-        Point::keep(0x14c2692, "80 bf f9 02 00 00 00 74 18", "the frame's minimized check").uses(&[APP_MINIMIZED]),
         // mov rcx, [graphics]; ...; movzx eax, byte ptr [rcx + 0x530]: Present status check in `0x14c25a0`.
         Point::keep(
             0x14c26b3,
@@ -1565,49 +1556,115 @@ fn maybe_log_pace(base: usize, gaps: &mut Gaps, last_drawn: &mut u64, logged: &m
 /// cause missed refresh slots) while falling back to software pacing if a
 /// driver override or occluded window lets `Present` return immediately.
 struct VsyncPacingGuard {
-    /// Ring buffer of the last 4 drawn-frame completion timestamps.
-    stamps: [Option<Instant>; 4],
+    /// Ring buffer of the last 8 drawn-frame completion timestamps.
+    stamps: [Option<Instant>; 8],
     cursor: usize,
-    /// True once 4 consecutive frames completed faster than 3.5 display
-    /// intervals, meaning `Present` is not pacing at the display rate.
+    /// Consecutive frames whose `Present` returned faster than half a display
+    /// interval, filtering out swap-chain drain bursts after a slow frame.
+    short_present_streak: u8,
+    /// True while software pacing has taken over after sustained runaway.
     software_fallback: bool,
+    /// True during a brief unpaced probe window used to test whether VSync has
+    /// resumed after entering `software_fallback`.
+    probing: bool,
+    /// Earliest time to start the next recovery probe while in fallback.
+    next_probe_at: Option<Instant>,
+    /// Backoff interval between recovery probes (doubles up to 10 s).
+    probe_backoff: Duration,
 }
 
 impl VsyncPacingGuard {
+    const WINDOW: usize = 8;
+    const INITIAL_PROBE_BACKOFF: Duration = Duration::from_secs(2);
+    const MAX_PROBE_BACKOFF: Duration = Duration::from_secs(10);
+
     const fn new() -> Self {
-        Self { stamps: [None; 4], cursor: 0, software_fallback: false }
+        Self {
+            stamps: [None; Self::WINDOW],
+            cursor: 0,
+            short_present_streak: 0,
+            software_fallback: false,
+            probing: false,
+            next_probe_at: None,
+            probe_backoff: Self::INITIAL_PROBE_BACKOFF,
+        }
     }
 
     fn reset(&mut self) {
-        self.stamps = [None; 4];
-        self.cursor = 0;
+        self.clear_window();
         self.software_fallback = false;
+        self.probing = false;
+        self.next_probe_at = None;
+        self.probe_backoff = Self::INITIAL_PROBE_BACKOFF;
     }
 
-    fn should_software_pace(&self, chosen: u32, vsync_on: bool) -> bool {
+    fn clear_window(&mut self) {
+        self.stamps = [None; Self::WINDOW];
+        self.cursor = 0;
+        self.short_present_streak = 0;
+    }
+
+    fn should_software_pace(&mut self, now: Instant, chosen: u32, vsync_on: bool) -> bool {
         if chosen == UNLIMITED {
             return false;
         }
-        if chosen == 0 && vsync_on && !self.software_fallback {
-            return false;
+        if chosen == 0 && vsync_on {
+            if !self.software_fallback {
+                return false;
+            }
+            if self.probing {
+                return false;
+            }
+            if self.next_probe_at.is_some_and(|at| now >= at) {
+                self.probing = true;
+                self.clear_window();
+                return false;
+            }
         }
         true
     }
 
-    fn record_frame(&mut self, now: Instant, interval: Duration, present: Duration) {
+    fn record_frame(&mut self, now: Instant, interval: Duration, present: Duration, software_paced: bool) {
+        if software_paced {
+            return;
+        }
+        if present < interval / 2 {
+            self.short_present_streak = self.short_present_streak.saturating_add(1);
+        } else {
+            self.short_present_streak = 0;
+            if self.probing {
+                // `Present` blocked for at least half an interval during a
+                // recovery probe: VSync pacing is back.
+                self.reset();
+                return;
+            }
+        }
         let oldest = self.stamps[self.cursor];
         self.stamps[self.cursor] = Some(now);
-        self.cursor = (self.cursor + 1) % self.stamps.len();
+        self.cursor = (self.cursor + 1) % Self::WINDOW;
         if let Some(oldest) = oldest {
             let span = now.saturating_duration_since(oldest);
-            // 4 intervals between 5 timestamps (oldest..now is 4 frames).
-            // Compare against 3.5 * interval to allow minor DWM jitter without
-            // letting an unpaced Present run away above the display rate.
-            let threshold = interval.mul_f64(3.5);
-            if span < threshold {
+            // 8 intervals between 9 timestamps (`oldest..now`). Even after a
+            // slow frame drains a 2–3 frame swap chain, 8 VSync-paced frames
+            // still span >= 5 display intervals; only a genuinely unpaced
+            // `Present` finishes 8 frames in < 5 intervals with all 8 Presents
+            // returning in < half an interval.
+            let runaway_threshold = interval.mul_f64(5.0);
+            if span < runaway_threshold && self.short_present_streak >= Self::WINDOW as u8 {
+                let backoff = if self.probing {
+                    (self.probe_backoff * 2).min(Self::MAX_PROBE_BACKOFF)
+                } else {
+                    Self::INITIAL_PROBE_BACKOFF
+                };
                 self.software_fallback = true;
-            } else if self.software_fallback && present >= interval / 2 {
-                self.software_fallback = false;
+                self.probing = false;
+                self.probe_backoff = backoff;
+                self.next_probe_at = Some(now + backoff);
+                self.clear_window();
+            } else if self.probing {
+                // Completed a full 8-frame unpaced probe without runaway: VSync
+                // is pacing again.
+                self.reset();
             }
         }
     }
@@ -1626,7 +1683,9 @@ fn run() {
     crossings::seed_persistent_locks(&m);
     let mut display_rate = display_refresh_rate();
     let mut display_checked = Instant::now();
-    let (mut current_perf_rate, _) = FramePacing::resolve_rates(PACING.chosen_limit(), display_rate);
+    let mut last_chosen = PACING.chosen_limit();
+    let mut last_vsync = super::d3d9::vsync_enabled();
+    let (mut current_perf_rate, _) = FramePacing::resolve_rates(last_chosen, display_rate);
     PACING.set_target_rate(current_perf_rate);
     log!("drawing: the drawing thread runs ({display_rate} Hz display)");
     let mut next = Instant::now();
@@ -1658,19 +1717,22 @@ fn run() {
             continue;
         }
         let chosen = PACING.chosen_limit();
+        let vsync_on = super::d3d9::vsync_enabled();
         if (chosen == 0 || chosen == UNLIMITED) && display_checked.elapsed() >= Duration::from_secs(1) {
             display_rate = display_refresh_rate();
             display_checked = Instant::now();
         }
         let (perf_rate, pace_rate) = FramePacing::resolve_rates(chosen, display_rate);
         let interval = Duration::from_secs_f64(1.0 / pace_rate as f64);
-        if perf_rate != current_perf_rate {
+        if perf_rate != current_perf_rate || chosen != last_chosen || vsync_on != last_vsync {
             current_perf_rate = perf_rate;
+            last_chosen = chosen;
+            last_vsync = vsync_on;
             PACING.set_target_rate(perf_rate);
             next = Instant::now();
             vsync_guard.reset();
         }
-        let software_paced = vsync_guard.should_software_pace(chosen, super::d3d9::vsync_enabled());
+        let software_paced = vsync_guard.should_software_pace(Instant::now(), chosen, vsync_on);
         if software_paced {
             wait_until(next);
             next += interval;
@@ -1731,7 +1793,7 @@ fn run() {
             STATS.record_drawn();
             FRAMES.note_drawn(seq);
             let done_at = Instant::now();
-            vsync_guard.record_frame(done_at, interval, present);
+            vsync_guard.record_frame(done_at, interval, present, software_paced);
             if !software_paced {
                 next = done_at + interval;
             }
@@ -2032,26 +2094,18 @@ mod tests {
         assert!(!device.needs_main_reset());
         assert!(!device.mark_recovered());
 
-        // Healthy Present allows carrying unless the drawing thread is in-frame.
+        // Healthy or unreadable graphics status does not falsely mark the device lost.
         assert!(!device.is_lost_for_main_with(false, Some(true)));
-        assert!(device.can_carry_with(false, Some(true)));
-        assert!(!device.can_carry_with(true, Some(true)));
-
-        // Unreadable graphics status is treated conservatively by `can_carry`
-        // without falsely marking the device lost.
         assert!(!device.is_lost_for_main_with(false, None));
-        assert!(!device.can_carry_with(false, None));
 
         // Clear Present status marks the device lost only when no drawing frame
         // is concurrently writing `[graphics + GRAPHICS_PRESENT_OK]`.
         assert!(device.is_lost_for_main_with(false, Some(false)));
         assert!(!device.is_lost_for_main_with(true, Some(false)));
-        assert!(!device.can_carry_with(false, Some(false)));
 
         // Latched `needs_main_reset` overrides both `in_frame` and `present_ok`.
         device.mark_needs_reset();
         assert!(device.is_lost_for_main_with(true, Some(true)));
-        assert!(!device.can_carry_with(false, Some(true)));
         assert!(device.mark_recovered());
 
         // `probe_with` latches `needs_main_reset` when either `present_ok` or
@@ -2128,36 +2182,69 @@ mod tests {
     }
 
     #[test]
-    fn vsync_pacing_guard_skips_software_wait_when_vsync_paces_and_falls_back_on_runaway() {
+    fn vsync_pacing_guard_tolerates_swap_chain_drain_and_recovers_via_probe() {
         let mut guard = VsyncPacingGuard::new();
         let interval = Duration::from_secs_f64(1.0 / 144.0);
         let t0 = Instant::now();
 
         // Explicit rate or VSync-off always software-paces; Unlimited never does.
-        assert!(!guard.should_software_pace(UNLIMITED, false));
-        assert!(!guard.should_software_pace(UNLIMITED, true));
-        assert!(guard.should_software_pace(0, false));
-        assert!(guard.should_software_pace(60, true));
-        assert!(!guard.should_software_pace(0, true));
+        assert!(!guard.should_software_pace(t0, UNLIMITED, false));
+        assert!(!guard.should_software_pace(t0, UNLIMITED, true));
+        assert!(guard.should_software_pace(t0, 0, false));
+        assert!(guard.should_software_pace(t0, 60, true));
+        assert!(!guard.should_software_pace(t0, 0, true));
 
-        // Normal VSync-paced frames (~1 interval apart) keep software pacing off.
-        for i in 0..8u32 {
-            guard.record_frame(t0 + interval * i, interval, Duration::from_millis(5));
-            assert!(!guard.should_software_pace(0, true));
+        // After a slow frame, 3 rapid swap-chain drain frames followed by normal
+        // VSync frames must NOT falsely engage software fallback.
+        let mut t = t0;
+        for _ in 0..3 {
+            t += Duration::from_millis(1);
+            let sw = guard.should_software_pace(t, 0, true);
+            assert!(!sw);
+            guard.record_frame(t, interval, Duration::from_micros(300), sw);
+        }
+        for _ in 0..8 {
+            t += interval;
+            let sw = guard.should_software_pace(t, 0, true);
+            assert!(!sw);
+            guard.record_frame(t, interval, Duration::from_millis(5), sw);
         }
 
-        // Unpaced runaway frames (e.g. driver override disabling VSync) engage fallback.
-        let runaway_start = t0 + interval * 8;
-        for i in 1..=5u32 {
-            guard.record_frame(runaway_start + Duration::from_millis(i as u64), interval, Duration::from_micros(200));
+        // Sustained runaway (e.g. driver override disabling VSync): 9 unpaced
+        // frames in 9 ms engage software fallback.
+        for _ in 0..9 {
+            t += Duration::from_millis(1);
+            let sw = guard.should_software_pace(t, 0, true);
+            guard.record_frame(t, interval, Duration::from_micros(200), sw);
         }
-        assert!(guard.should_software_pace(0, true));
+        assert!(guard.should_software_pace(t, 0, true));
 
-        // Once frames span >= 3.5 intervals again with a blocking Present, hand pacing back to VSync.
-        let recovered_start = runaway_start + Duration::from_millis(10);
-        for i in 1..=5u32 {
-            guard.record_frame(recovered_start + interval * i, interval, Duration::from_millis(5));
+        // While software pacing is active, software-paced frames with short
+        // `Present` do not get stuck or prematurely exit before the probe timer.
+        let before_probe = t + Duration::from_secs(1);
+        assert!(guard.should_software_pace(before_probe, 0, true));
+        guard.record_frame(before_probe, interval, Duration::from_micros(300), true);
+        assert!(guard.should_software_pace(before_probe, 0, true));
+
+        // Once the probe timer expires, a brief unpaced probe starts; if VSync
+        // is still missing, runaway re-engages fallback with doubled backoff.
+        let mut probe_t = t + Duration::from_secs(3);
+        assert!(!guard.should_software_pace(probe_t, 0, true));
+        for _ in 0..9 {
+            probe_t += Duration::from_millis(1);
+            let sw = guard.should_software_pace(probe_t, 0, true);
+            guard.record_frame(probe_t, interval, Duration::from_micros(200), sw);
         }
-        assert!(!guard.should_software_pace(0, true));
+        assert!(guard.should_software_pace(probe_t, 0, true));
+        // Still backed off at +3 s (backoff doubled to 4 s).
+        assert!(guard.should_software_pace(probe_t + Duration::from_secs(3), 0, true));
+
+        // After 4 s backoff, probe again; a blocking VSync Present immediately
+        // restores VSync pacing and exits software fallback.
+        let recover_t = probe_t + Duration::from_secs(5);
+        let sw = guard.should_software_pace(recover_t, 0, true);
+        assert!(!sw);
+        guard.record_frame(recover_t + interval, interval, Duration::from_millis(5), sw);
+        assert!(!guard.should_software_pace(recover_t + interval * 2, 0, true));
     }
 }
