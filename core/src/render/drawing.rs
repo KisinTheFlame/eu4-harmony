@@ -1651,11 +1651,7 @@ impl VsyncPacingGuard {
             // returning in < half an interval.
             let runaway_threshold = interval.mul_f64(5.0);
             if span < runaway_threshold && self.short_present_streak >= Self::WINDOW as u8 {
-                let backoff = if self.probing {
-                    (self.probe_backoff * 2).min(Self::MAX_PROBE_BACKOFF)
-                } else {
-                    Self::INITIAL_PROBE_BACKOFF
-                };
+                let backoff = if self.probing { (self.probe_backoff * 2).min(Self::MAX_PROBE_BACKOFF) } else { Self::INITIAL_PROBE_BACKOFF };
                 self.software_fallback = true;
                 self.probing = false;
                 self.probe_backoff = backoff;
