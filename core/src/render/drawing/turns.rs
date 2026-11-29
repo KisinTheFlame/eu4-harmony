@@ -42,9 +42,6 @@ pub(super) struct MainSide {
     holds: bool,
     /// For each application frame on the way, whether it took the lock.
     frames: Vec<bool>,
-    /// Whether the previous outermost frame kept the lock across the loop
-    /// boundary for the immediately following application frame.
-    carried: bool,
     /// For each unlocked non-UI scope on the way (commands, save writing),
     /// whether entering it released the lock.
     unlocked: Vec<bool>,
@@ -58,18 +55,12 @@ pub(super) struct MainSide {
 
 impl MainSide {
     pub(super) const fn new() -> Self {
-        Self { holds: false, frames: Vec::new(), carried: false, unlocked: Vec::new(), day_gave: false, in_day: false, crossing: false }
+        Self { holds: false, frames: Vec::new(), unlocked: Vec::new(), day_gave: false, in_day: false, crossing: false }
     }
 
     /// Whether the main thread holds the lock.
     pub(super) fn holds(&self) -> bool {
         self.holds
-    }
-
-    /// Whether the lock was carried from the immediately preceding outermost
-    /// application frame.
-    pub(super) fn is_carried(&self) -> bool {
-        self.carried
     }
 
     /// Whether a frame that runs no day may wait for the drawing thread to
@@ -94,36 +85,19 @@ impl MainSide {
     }
 
     /// An application frame begins: it holds the lock, taking it unless a
-    /// frame it is inside of holds it already or the previous outermost frame
-    /// carried it across the loop boundary.
+    /// frame it is inside of holds it already.
     pub(super) fn frame_begins(&mut self, lock: &impl Lock) {
-        let took = self.carried || !self.holds;
-        self.carried = false;
+        let took = !self.holds;
         self.take(lock, At::Frame);
         self.frames.push(took);
     }
 
     /// An application frame has returned: the lock goes if that frame took
     /// it, with a crossing's.
-    #[cfg(test)]
     pub(super) fn frame_ends(&mut self, lock: &impl Lock) {
-        self.frame_ends_or_carry(lock, false);
-    }
-
-    /// An application frame has returned: if `carry` is set on an active
-    /// outermost frame that holds the lock, keeps the lock across the
-    /// microsecond loop boundary into the next `frame_begins` so the main
-    /// thread does not hand the lock away and immediately stall on the next
-    /// frame's brief preamble before releasing it again in commands.
-    pub(super) fn frame_ends_or_carry(&mut self, lock: &impl Lock, carry: bool) {
         if self.frames.pop() == Some(true) {
             self.crossing = false;
-            if carry && self.frames.is_empty() && !self.in_day && self.unlocked.is_empty() && self.holds {
-                self.carried = true;
-            } else {
-                self.carried = false;
-                self.give(lock);
-            }
+            self.give(lock);
         }
     }
 
@@ -236,7 +210,6 @@ impl MainSide {
     /// The game quits: the main thread holds the lock to the end, once the
     /// drawing thread's frame, if it is in one, has ended.
     pub(super) fn quits(&mut self, lock: &impl Lock, in_frame: impl Fn() -> bool) {
-        self.carried = false;
         self.take(lock, At::Frame);
         self.drawing_frame_ends(lock, in_frame);
     }
@@ -547,10 +520,10 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_scope_releases_around_commands_and_coalesces_with_day_and_carry() {
+    fn unlocked_scope_releases_around_commands_and_coalesces_with_day() {
         let (lock, mut main) = (Recorder::default(), MainSide::new());
         // Frame 1 takes lock, releases for commands, runs day inside commands,
-        // re-takes once on command exit, and carries lock into Frame 2.
+        // re-takes once on command exit, and releases at frame end.
         main.frame_begins(&lock);
         assert_eq!(lock.done(), [Took(At::Frame)]);
 
@@ -567,15 +540,15 @@ mod tests {
         assert!(main.holds());
         assert_eq!(lock.done(), [Took(At::DayEnd)]);
 
-        main.frame_ends_or_carry(&lock, true);
-        assert!(main.holds(), "lock carried across loop boundary");
-        assert_eq!(lock.done(), []);
+        main.frame_ends(&lock);
+        assert!(!main.holds() && main.may_pace());
+        assert_eq!(lock.done(), [Gave]);
 
-        // Frame 2 inherits the carried lock without waiting, releases in commands,
-        // runs no day, and gives the lock back when Frame 2 ends without carry.
+        // Frame 2 takes lock, releases in commands, hits a crossing, and gives
+        // the lock back when Frame 2 ends.
         main.frame_begins(&lock);
         assert!(main.holds());
-        assert_eq!(lock.done(), []);
+        assert_eq!(lock.done(), [Took(At::Frame)]);
 
         main.unlocked_begins(&lock);
         assert_eq!(lock.done(), [Gave]);
@@ -585,13 +558,13 @@ mod tests {
         assert!(main.holds(), "crossing lock satisfies scope re-take");
         assert_eq!(lock.done(), []);
 
-        main.frame_ends_or_carry(&lock, false);
+        main.frame_ends(&lock);
         assert!(!main.holds() && main.may_pace());
         assert_eq!(lock.done(), [Gave]);
     }
 
     #[test]
-    fn unlocked_save_scope_inside_nested_frame_does_not_carry() {
+    fn unlocked_save_scope_inside_nested_frame_releases_at_frame_end() {
         let (lock, mut main) = (Recorder::default(), MainSide::new());
         main.frame_begins(&lock);
         main.unlocked_begins(&lock);
@@ -605,13 +578,13 @@ mod tests {
         assert_eq!(lock.done(), [Gave]);
         main.unlocked_ends(&lock, At::Frame);
         assert_eq!(lock.done(), [Took(At::Frame)]);
-        main.frame_ends_or_carry(&lock, true);
-        assert!(!main.holds(), "nested frame inside a day never carries");
+        main.frame_ends(&lock);
+        assert!(!main.holds());
         assert_eq!(lock.done(), [Gave]);
 
         main.day_ends(&lock);
         main.unlocked_ends(&lock, At::DayEnd);
-        main.frame_ends_or_carry(&lock, false);
+        main.frame_ends(&lock);
         assert_eq!(lock.done(), [Took(At::DayEnd), Gave]);
     }
 

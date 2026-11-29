@@ -1,40 +1,54 @@
 //! Read-only AI-stage snapshot for threat-map queries (`0x1998f0` and
-//! `0x199500`, `docs/game/ai/ai.md`).
+//! `0x199500`) and frozen-state army-search helpers (`0x177df0`, `0xd4c060`,
+//! `0xa273a0`, `0x40d2b0`, `0x368560`, `0x1a2280`, `0xedd00`, `0xed7f0`,
+//! `0x10d600`, `docs/game/ai/ai.md`).
 //!
 //! Right before `0x77d8a0` dispatches parallel AI workers in `0x75b4b0`,
 //! `0x1950e0` finishes updating the global threat map at `0x242ba00`. Throughout
 //! `0x77d8a0`, the threat map's land/naval province buckets (`+0x00`, `+0x18`),
-//! its unit-stamp hash map (`+0x30`), all live units, their strengths
-//! (`0x177df0` -> `0xd46800` / `0xd462b0`), country enemy lists (`+0x1548`), and
-//! diplomatic relations (`+0x1510`) remain read-only.
-//!
-//! Vanilla `0x1998f0` (army threat ratio, called from `0x198c70`) and
-//! `0x199500` (recruitment threat sum, called from `0x198b00`) repeatedly hash
-//! into `0x242ba00+0x30`, resolve every entry through `0x14cf730`, call
-//! `vtable+0x138` twice per entry, run an unrolled float power loop for
-//! `0.75^dist` / `0.5^dist`, and look up army strength in each AI country's
-//! separate `0x177df0` hash map.
+//! its unit-stamp hash map (`+0x30`), all live units, their positions and
+//! routes, their strengths (`0x177df0` -> `0xd46800` / `0xd462b0`), country
+//! enemy lists (`+0x1548`), diplomatic relations (`+0x1510`), military access,
+//! and province unit lists (`+0x350`) remain read-only.
 //!
 //! Building one immutable [`ThreatSnapshot`] on the main thread at `0x77d8a0`
-//! entry strips stale/dead entries from every bucket once (preserving exact
-//! bucket order so IEEE-754 summation matches bit for bit), resolves each live
-//! unit's pointer and owner tag once, shares lazy `OnceLock<i64>` strength
-//! across all AI workers, replaces the power loop with a bit-exact lookup
-//! table, and caches pure `0x197540` neutral-threat checks per worker thread.
+//! entry (reusing backing allocations across days via a recycled snapshot box
+//! guarded by per-thread hazard reader slots):
+//! - strips stale/dead entries from every bucket once into compact slices
+//!   (preserving exact bucket order so IEEE-754 summation matches bit for bit),
+//! - resolves each live unit's pointer and owner tag once into flat open-
+//!   addressed tables,
+//! - records per-province land-unit presence flags (standing land army /
+//!   incoming land army) so `0xedd00`, `0xed7f0`, and `0x10d600` return
+//!   immediately on empty provinces without walking neighbor lists or computing
+//!   travel times,
+//! - shares lazy `OnceLock<Option<(i64, i32)>>` strength, `AtomicI64` morale,
+//!   `AtomicUsize` highest-fort ZoC, and `AtomicU8` primitive-country flags
+//!   across all AI workers,
+//! - replaces the float power loop with a bit-exact lookup table,
+//! - and caches per-worker enemy bitsets, per-country threat-ratio bucket sums
+//!   (reused whenever `query_unit` is absent from the bucket), `0x197540`
+//!   neutral-threat checks, `0x368560` country access checks, and `0x1a2280`
+//!   live-army access queries.
 //!
 //! Checked mode (`speed::checked`) compares every query result against the
-//! game's original `0x1998f0` / `0x199500`.
-use super::support_checks::{ARMY_STRENGTH, ZERO_STRENGTH_CONST};
+//! game's original functions.
 use crate::base::called_by_game;
 use crate::native::objects::{
-    army_rva::{FIND_ID, MORALE as UNIT_MORALE_FN},
+    army_rva::{CAN_ENTER, FIND_ID, MORALE as UNIT_MORALE_FN},
     campaign::{
         countries,
-        functions::COUNTRY_MODIFIERS,
-        globals::{COUNTRY_MANAGER, SPECIAL_COUNTRIES, WORLD},
+        country::{
+            HOSTILE as COUNTRY_ENEMIES_PTR, HOSTILE_COUNT as COUNTRY_ENEMIES_COUNT, MODIFIERS as COUNTRY_CACHED_DATA, RELATIONS as COUNTRY_RELATIONS,
+            RELATION_SIZE as COUNTRY_RELATION_STRIDE, TAG as COUNTRY_TAG,
+        },
+        functions::{ARMY_STRENGTH, COUNTRY_MODIFIERS},
+        geometry::{TERRAIN as GEOM_FLAGS, TERRAIN_TYPE as GEOM_TERRAIN_TYPE},
+        globals::{COUNTRY_MANAGER, SPECIAL_COUNTRIES, WORLD, ZERO_STRENGTH_CONST},
         leader::REAL as LEADER_REAL_SLOT,
-        province::SIZE as PROVINCE_SIZE,
-        unit::{ATTACHED_TO, LOCATION, OWNER},
+        list::COUNT as LIST_COUNT,
+        province::{GEOMETRY as PROVINCE_GEOM, ID as PROVINCE_ID, SIZE as PROVINCE_SIZE, UNITS as PROVINCE_UNITS},
+        unit::{ATTACHED_TO, LOCATION, MILITARY_TAG as UNIT_OWNER_TAG_SLOT, OWNER, PATH},
         world::{DATE as WORLD_DATE, PROVINCES as WORLD_PROVINCES},
     },
 };
@@ -44,9 +58,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{
-    atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering},
-    LazyLock, OnceLock,
+    atomic::{compiler_fence, AtomicI64, AtomicU64, AtomicU8, AtomicUsize, Ordering},
+    Arc, LazyLock, Mutex, OnceLock,
 };
+
+unsafe extern "system" {
+    fn FlushProcessWriteBuffers();
+}
 
 #[derive(Default)]
 struct FastHash(u64);
@@ -71,8 +89,20 @@ impl Hasher for FastHash {
         self.0 = (self.0 ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
     #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0 ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.0 = (self.0 ^ (i as u32 as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
     fn write_i16(&mut self, i: i16) {
         self.0 = (self.0 ^ (i as u16 as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.0 = (self.0 ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
 }
 
@@ -85,6 +115,16 @@ const THREAT_RATIO_QUERY: usize = 0x1998f0;
 const THREAT_SUM_QUERY: usize = 0x199500;
 /// Pure province highest-fort ZoC neighbor lookup (`0xa273a0(province) -> province_or_null`), read-only during `0x77d8a0`.
 const PROVINCE_FORT_ZOC_FN: usize = 0xa273a0;
+/// Pure primitive-country check (`0x40d2b0(country) -> u8`), read-only during `0x77d8a0`.
+const COUNTRY_PRIMITIVE_FN: usize = 0x40d2b0;
+/// Pure country military-access check (`0x368560(country, target_tag, p3, p4, tooltip_out) -> u8`).
+const COUNTRY_ACCESS_FN: usize = 0x368560;
+/// Read-only hostile-army tag probe at a province and incoming neighbors (`0xedd00`).
+const HOSTILE_TAG_AT_FN: usize = 0xedd00;
+/// Read-only minimum arrival days of incoming hostile armies (`0xed7f0`).
+const MIN_INCOMING_ENEMY_DAYS_FN: usize = 0xed7f0;
+/// Read-only standing land-unit aggregator at a province (`0x10d600`, 23 args, no-op when no other land unit stands there).
+const PROV_UNITS_SCAN_FN: usize = 0x10d600;
 /// Date year and day-of-year helpers used by `0xeab50` to pick army-search days (`(day % 3) == (country_index % 3)`).
 const DATE_YEAR_FN: usize = 0xcfd70;
 const DATE_DAY_OF_YEAR_FN: usize = 0xcfe10;
@@ -98,34 +138,34 @@ const THREAT_MAP_INITIALIZED: usize = 0x74;
 const STRENGTH_EVAL_FN: usize = 0x177df0;
 /// Underlying pure naval strength evaluator called by `0x177df0`.
 const FLEET_STRENGTH: usize = 0xd462b0;
-const COUNTRY_CACHED_DATA: usize = 0x28c0;
 /// Pure neutral-country friendliness check called when `param_5[1] != 0`.
 const POTENTIAL_ALLY_FN: usize = 0x197540;
 
 const UNIT_IS_FLEET_SLOT: usize = 0x88;
-const UNIT_OWNER_TAG_SLOT: usize = 0x138;
 const UNIT_LEADER: usize = 0xd8;
+const UNIT_PATH_COUNT: usize = PATH + LIST_COUNT;
 const LEADER_FIRE_PIPS: usize = 0x4c;
 const LEADER_SHOCK_PIPS: usize = 0x50;
+const AI_STAGE_LIST_DATA: usize = 0x08;
+const AI_STAGE_LIST_COUNT: usize = 0x14;
 const AI_COUNTRY_TAG: usize = 0x20;
 const AI_EMA_TIME: usize = 0x88;
-const PROVINCE_GEOM: usize = 0x28;
-const GEOM_TERRAIN_TYPE: usize = 0x30;
 const TERRAIN_INLAND_SEA: usize = 0x109;
-const GEOM_FLAGS: usize = 0x228;
+const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
 
-const COUNTRY_TAG: usize = 0x20;
-const COUNTRY_TAG_INDEX: usize = 0x24;
-const COUNTRY_RELATIONS: usize = 0x1510;
-const COUNTRY_RELATION_STRIDE: usize = 0x48;
+const COUNTRY_TAG_INDEX: usize = COUNTRY_TAG + 4;
 const COUNTRY_RELATION_FRIENDLY: usize = 0x1c;
-const COUNTRY_ENEMIES_PTR: usize = 0x1548;
-const COUNTRY_ENEMIES_COUNT: usize = 0x1554;
 
 const BUCKET_STRIDE: usize = 0x18;
 const RAW_ENTRY_STRIDE: usize = 0x10;
 const MORALE_UNSET: i64 = i64::MIN;
 const FORT_ZOC_UNSET: usize = usize::MAX;
+const PRIMITIVE_UNSET: u8 = 0;
+const MAX_SNAPSHOT_UNITS: usize = 1_000_000;
+
+/// Per-province land-unit presence flags computed once at `0x77d8a0` entry.
+const PROV_HAS_STANDING_LAND: u8 = 1 << 0;
+const PROV_HAS_INCOMING_LAND: u8 = 1 << 1;
 
 /// Exact IEEE-754 constants loaded by `0x1998f0` and `0x199500`.
 const SCALE_Q15: f32 = f32::from_bits(0x3800_0000); // 1.0 / 32768.0
@@ -136,6 +176,12 @@ type ThreatQueryFn = unsafe extern "C" fn(*mut i32, usize, i32, usize, usize) ->
 type StrengthEvalFn = unsafe extern "C" fn(usize, *mut i64, usize, *mut i32) -> *mut i64;
 type UnitMoraleFn = unsafe extern "C" fn(usize, *mut i32, u8) -> *mut i32;
 type ProvinceFortZocFn = unsafe extern "C" fn(usize) -> usize;
+type CountryPrimitiveFn = unsafe extern "C" fn(usize) -> u8;
+type CountryAccessFn = unsafe extern "C" fn(usize, u64, u8, u8, usize) -> u8;
+type ArmyAccessFn = unsafe extern "C" fn(usize, usize, u8, u8, u8, u64, usize, u8, usize) -> u8;
+type HostileTagAtFn = unsafe extern "C" fn(*mut u64, usize, u64, usize);
+type MinIncomingEnemyDaysFn = unsafe extern "C" fn(usize, usize, i32) -> i32;
+type RawEntryFn = unsafe extern "C" fn();
 
 static ORIGINAL_AI_STAGE: Function<AiStageFn> = Function::new();
 static ORIGINAL_THREAT_RATIO: Function<ThreatQueryFn> = Function::new();
@@ -143,12 +189,100 @@ static ORIGINAL_THREAT_SUM: Function<ThreatQueryFn> = Function::new();
 static ORIGINAL_STRENGTH_EVAL: Function<StrengthEvalFn> = Function::new();
 static ORIGINAL_UNIT_MORALE: Function<UnitMoraleFn> = Function::new();
 static ORIGINAL_FORT_ZOC: Function<ProvinceFortZocFn> = Function::new();
+static ORIGINAL_COUNTRY_PRIMITIVE: Function<CountryPrimitiveFn> = Function::new();
+static ORIGINAL_COUNTRY_ACCESS: Function<CountryAccessFn> = Function::new();
+static ORIGINAL_ARMY_ACCESS: Function<ArmyAccessFn> = Function::new();
+static ORIGINAL_HOSTILE_TAG_AT: Function<HostileTagAtFn> = Function::new();
+static ORIGINAL_MIN_INCOMING_ENEMY_DAYS: Function<MinIncomingEnemyDaysFn> = Function::new();
+static ORIGINAL_PROV_UNITS_SCAN: Function<RawEntryFn> = Function::new();
 
 /// Active immutable snapshot for the current `0x77d8a0` AI stage (0 outside it).
-/// Written on the main thread before workers start and cleared after `0x77d8a0`
-/// joins all workers, so worker reads require only a single `Acquire` load.
+/// Protected against concurrent recycling by per-thread hazard [`ReaderSlot`]s:
+/// readers pin the pointer in their own cache-line-isolated slot before
+/// dereferencing, and [`SnapshotGuard::drop`] waits until no slot pins `raw`
+/// before recycling the box.
 static SNAPSHOT_PTR: AtomicUsize = AtomicUsize::new(0);
 static SNAPSHOT_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Recycled snapshot storage reused across days to avoid daily heap churn.
+static RECYCLED_SNAPSHOT: Mutex<Option<Box<ThreatSnapshot>>> = Mutex::new(None);
+
+/// Cache-line-isolated per-thread hazard slot recording the [`SNAPSHOT_PTR`]
+/// address currently borrowed by that thread (0 when idle).
+#[repr(align(64))]
+struct ReaderSlot {
+    pinned_ptr: AtomicUsize,
+}
+
+static READER_SLOTS: LazyLock<Mutex<Vec<Arc<ReaderSlot>>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+thread_local! {
+    static LOCAL_READER: Arc<ReaderSlot> = {
+        let slot = Arc::new(ReaderSlot { pinned_ptr: AtomicUsize::new(0) });
+        if let Ok(mut list) = READER_SLOTS.lock() {
+            list.push(Arc::clone(&slot));
+        }
+        slot
+    };
+}
+
+/// RAII hazard guard pinning the active [`ThreatSnapshot`] on the current
+/// thread. Supports nested acquisitions on the same thread (e.g. `0x1a2280`
+/// re-entering `0x368560`) by restoring the previous slot value on drop.
+struct SnapshotPin {
+    slot: *const ReaderSlot,
+    prev: usize,
+    snap: *const ThreatSnapshot,
+}
+
+impl SnapshotPin {
+    #[inline]
+    fn acquire() -> Option<Self> {
+        let mut ptr = SNAPSHOT_PTR.load(Ordering::Acquire);
+        if ptr == 0 {
+            return None;
+        }
+        LOCAL_READER
+            .try_with(|slot| {
+                let slot_ptr: *const ReaderSlot = Arc::as_ptr(slot);
+                let prev = slot.pinned_ptr.load(Ordering::Relaxed);
+                if prev == ptr {
+                    // Already pinned by an outer hook on this thread.
+                    return Some(Self { slot: slot_ptr, prev, snap: ptr as *const ThreatSnapshot });
+                }
+                loop {
+                    slot.pinned_ptr.store(ptr, Ordering::Relaxed);
+                    // Asymmetric barrier paired with `FlushProcessWriteBuffers()`
+                    // in `SnapshotGuard::drop`: zero CPU fence instructions on the
+                    // hot reader path, while still guaranteeing either we see
+                    // `SNAPSHOT_PTR == 0` or the dropper sees `pinned_ptr == ptr`.
+                    compiler_fence(Ordering::SeqCst);
+                    let confirm = SNAPSHOT_PTR.load(Ordering::Acquire);
+                    if confirm == ptr {
+                        return Some(Self { slot: slot_ptr, prev, snap: ptr as *const ThreatSnapshot });
+                    }
+                    if confirm == 0 {
+                        slot.pinned_ptr.store(prev, Ordering::Release);
+                        return None;
+                    }
+                    ptr = confirm;
+                }
+            })
+            .ok()
+            .flatten()
+    }
+
+    #[inline]
+    fn get(&self) -> &ThreatSnapshot {
+        unsafe { &*self.snap }
+    }
+}
+
+impl Drop for SnapshotPin {
+    #[inline]
+    fn drop(&mut self) {
+        unsafe { (*self.slot).pinned_ptr.store(self.prev, Ordering::Release) };
+    }
+}
 
 /// Precomputed `[factor_idx][shifted][dist]` table (`0 => 0.75`, `1 => 0.5`)
 /// generated with the exact `f32` multiplication sequence of `0x1998f0` / `0x199500`.
@@ -197,13 +331,142 @@ fn build_pow_table() -> [[[f32; 256]; 2]; 2] {
     table
 }
 
-#[repr(C)]
+#[inline]
+fn hash_u64(x: u64) -> usize {
+    (x.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize
+}
+
+/// Flat open-addressed table mapping `unit_id: u64 -> (stamp: u8, unit_idx: u32)`.
+/// Empty slots carry `unit_idx == u32::MAX`. Reused across days.
 #[derive(Clone, Copy)]
-struct CompactEntry {
-    days: i16,
-    dist: u8,
-    quarter_flag: u8,
+struct LiveIdSlot {
+    unit_id: u64,
     unit_idx: u32,
+    stamp: u8,
+}
+
+#[derive(Default)]
+struct LiveIdTable {
+    slots: Vec<LiveIdSlot>,
+    mask: usize,
+    len: usize,
+}
+
+impl LiveIdTable {
+    const EMPTY_IDX: u32 = u32::MAX;
+
+    fn reset(&mut self, expected: usize) {
+        let cap = expected.saturating_mul(2).max(16).next_power_of_two();
+        self.slots.clear();
+        self.slots.resize(cap, LiveIdSlot { unit_id: 0, unit_idx: Self::EMPTY_IDX, stamp: 0 });
+        self.mask = cap - 1;
+        self.len = 0;
+    }
+
+    #[inline]
+    fn insert(&mut self, unit_id: u64, stamp: u8, unit_idx: u32) {
+        if self.slots.is_empty() || self.len * 2 >= self.slots.len() {
+            return;
+        }
+        let mut idx = hash_u64(unit_id) & self.mask;
+        for _ in 0..self.slots.len() {
+            let slot = unsafe { self.slots.get_unchecked_mut(idx) };
+            if slot.unit_idx == Self::EMPTY_IDX {
+                *slot = LiveIdSlot { unit_id, unit_idx, stamp };
+                self.len += 1;
+                return;
+            }
+            if slot.unit_id == unit_id {
+                *slot = LiveIdSlot { unit_id, unit_idx, stamp };
+                return;
+            }
+            idx = (idx + 1) & self.mask;
+        }
+    }
+
+    #[inline]
+    fn get(&self, unit_id: u64) -> Option<(u8, u32)> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mut idx = hash_u64(unit_id) & self.mask;
+        for _ in 0..self.slots.len() {
+            let slot = unsafe { self.slots.get_unchecked(idx) };
+            if slot.unit_idx == Self::EMPTY_IDX {
+                return None;
+            }
+            if slot.unit_id == unit_id {
+                return Some((slot.stamp, slot.unit_idx));
+            }
+            idx = (idx + 1) & self.mask;
+        }
+        None
+    }
+}
+
+/// Flat open-addressed table mapping live `unit_ptr: usize -> unit_idx: u32`.
+/// Empty slots carry `ptr == 0`. Reused across days.
+#[derive(Clone, Copy)]
+struct PtrSlot {
+    ptr: usize,
+    unit_idx: u32,
+}
+
+#[derive(Default)]
+struct PtrIndexTable {
+    slots: Vec<PtrSlot>,
+    mask: usize,
+    len: usize,
+}
+
+impl PtrIndexTable {
+    fn reset(&mut self, expected: usize) {
+        let cap = expected.saturating_mul(2).max(16).next_power_of_two();
+        self.slots.clear();
+        self.slots.resize(cap, PtrSlot { ptr: 0, unit_idx: 0 });
+        self.mask = cap - 1;
+        self.len = 0;
+    }
+
+    #[inline]
+    fn insert(&mut self, ptr: usize, unit_idx: u32) {
+        if ptr == 0 || self.slots.is_empty() || self.len * 2 >= self.slots.len() {
+            return;
+        }
+        let mut idx = hash_u64((ptr as u64) >> 4) & self.mask;
+        for _ in 0..self.slots.len() {
+            let slot = unsafe { self.slots.get_unchecked_mut(idx) };
+            if slot.ptr == 0 {
+                *slot = PtrSlot { ptr, unit_idx };
+                self.len += 1;
+                return;
+            }
+            if slot.ptr == ptr {
+                slot.unit_idx = unit_idx;
+                return;
+            }
+            idx = (idx + 1) & self.mask;
+        }
+    }
+
+    #[inline]
+    fn get(&self, ptr: usize) -> Option<u32> {
+        if ptr == 0 || self.slots.is_empty() {
+            return None;
+        }
+        let mut idx = hash_u64((ptr as u64) >> 4) & self.mask;
+        for _ in 0..self.slots.len() {
+            let slot = unsafe { self.slots.get_unchecked(idx) };
+            if slot.ptr == 0 {
+                return None;
+            }
+            if slot.ptr == ptr {
+                return Some(slot.unit_idx);
+            }
+            idx = (idx + 1) & self.mask;
+        }
+        None
+    }
 }
 
 struct LiveUnit {
@@ -229,18 +492,28 @@ impl LiveUnit {
 
     #[inline]
     fn morale(&self, flag: u8) -> i32 {
-        let slot = usize::from(flag != 0);
-        let cached = self.morale[slot].load(Ordering::Relaxed);
+        let slot = &self.morale[usize::from(flag != 0)];
+        let cached = slot.load(Ordering::Relaxed);
         if cached != MORALE_UNSET {
-            return cached as i32;
+            cached as i32
+        } else {
+            let mut out = 0i32;
+            unsafe { ORIGINAL_UNIT_MORALE.get()(self.unit_ptr, &mut out, flag) };
+            slot.store(out as i64, Ordering::Relaxed);
+            out
         }
-        let mut out = 0i32;
-        unsafe { ORIGINAL_UNIT_MORALE.get()(self.unit_ptr, &mut out, flag) };
-        self.morale[slot].store(out as i64, Ordering::Relaxed);
-        out
     }
 }
 
+#[derive(Clone, Copy)]
+struct CompactEntry {
+    days: i16,
+    dist: u8,
+    quarter_flag: u8,
+    unit_idx: u32,
+}
+
+#[derive(Default)]
 struct ThreatSnapshot {
     generation: u64,
     stamp_map_addr: usize,
@@ -250,6 +523,8 @@ struct ThreatSnapshot {
     special: [i32; 3],
     provinces_base: usize,
     fort_zoc: Vec<AtomicUsize>,
+    country_primitive: Vec<AtomicU8>,
+    prov_unit_flags: Vec<u8>,
     land_begin: usize,
     land_end: usize,
     land_offsets: Vec<u32>,
@@ -259,51 +534,132 @@ struct ThreatSnapshot {
     naval_offsets: Vec<u32>,
     naval_entries: Vec<CompactEntry>,
     units: Vec<LiveUnit>,
-    unit_by_ptr: FastMap<usize, u32>,
+    live_map: LiveIdTable,
+    unit_by_ptr: PtrIndexTable,
 }
 
 impl ThreatSnapshot {
     #[inline]
-    fn is_special(&self, idx: i32) -> bool {
-        idx == self.special[0] || idx == self.special[1] || idx == self.special[2]
+    fn is_special(&self, country_idx: i32) -> bool {
+        country_idx == self.special[0] || country_idx == self.special[1] || country_idx == self.special[2]
     }
 
+    /// Returns `(bucket_key, entries)` where `bucket_key` uniquely identifies a
+    /// land (`bit 31 = 0`) or naval (`bit 31 = 1`) province bucket.
     #[inline]
-    fn bucket_entries(&self, bucket_ptr: usize) -> Option<&[CompactEntry]> {
+    fn bucket_entries(&self, bucket_ptr: usize) -> Option<(u32, &[CompactEntry])> {
         if bucket_ptr >= self.land_begin && bucket_ptr < self.land_end {
             let off = bucket_ptr - self.land_begin;
             if off.is_multiple_of(BUCKET_STRIDE) {
                 let idx = off / BUCKET_STRIDE;
                 let start = self.land_offsets[idx] as usize;
                 let end = self.land_offsets[idx + 1] as usize;
-                return Some(&self.land_entries[start..end]);
+                return Some((idx as u32, &self.land_entries[start..end]));
             }
-        } else if bucket_ptr >= self.naval_begin && bucket_ptr < self.naval_end {
+        }
+        if bucket_ptr >= self.naval_begin && bucket_ptr < self.naval_end {
             let off = bucket_ptr - self.naval_begin;
             if off.is_multiple_of(BUCKET_STRIDE) {
                 let idx = off / BUCKET_STRIDE;
                 let start = self.naval_offsets[idx] as usize;
                 let end = self.naval_offsets[idx + 1] as usize;
-                return Some(&self.naval_entries[start..end]);
+                return Some(((idx as u32) | 0x8000_0000, &self.naval_entries[start..end]));
             }
         }
         None
     }
+
+    /// Resolves `province` to its dense province index after checking it lies
+    /// in the campaign province array (one L1 load + one multiply vs division).
+    #[inline]
+    unsafe fn province_index(&self, province: usize) -> Option<usize> {
+        if self.provinces_base == 0 || province < self.provinces_base {
+            return None;
+        }
+        let id = unsafe { *((province + PROVINCE_ID) as *const i32) };
+        if id < 0 {
+            return None;
+        }
+        let idx = id as usize;
+        if idx < self.prov_unit_flags.len() && self.provinces_base + idx * PROVINCE_SIZE == province {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+}
+
+/// Cached bucket `(enemy_sum, friendly_sum)` for one country when no unit was
+/// excluded. Valid to reuse for any `query_unit` of the same country not
+/// present in `own_units[..own_count]` (with `own_count <= 4`).
+#[derive(Clone, Copy)]
+struct CachedBucketRatio {
+    enemy_sum: f32,
+    friendly_sum: f32,
+    own_units: [usize; 4],
+    own_count: u8,
 }
 
 #[derive(Default)]
 struct WorkerCache {
     generation: u64,
+    active_owner_idx: i16,
+    active_owner_valid: bool,
+    enemy_bits: Vec<u64>,
+    ratio_cache: FastMap<(u32, i32, u8), CachedBucketRatio>,
     ally: FastMap<(i16, i16), bool>,
+    country_access: FastMap<(usize, u64, u8), u8>,
+    army_access: FastMap<(usize, i32, u8, u64), u8>,
 }
 
 impl WorkerCache {
     #[inline]
     fn sync_generation(&mut self, generation: u64) {
         if self.generation != generation {
+            self.active_owner_valid = false;
+            self.ratio_cache.clear();
             self.ally.clear();
+            self.country_access.clear();
+            self.army_access.clear();
             self.generation = generation;
         }
+    }
+
+    #[inline]
+    unsafe fn sync_owner_enemies(&mut self, generation: u64, owner_idx: i16, enemies_ptr: usize, enemies_count: i32) {
+        self.sync_generation(generation);
+        if self.active_owner_valid && self.active_owner_idx == owner_idx {
+            return;
+        }
+        self.active_owner_idx = owner_idx;
+        self.active_owner_valid = true;
+        self.ratio_cache.clear();
+        self.enemy_bits.fill(0);
+        if enemies_count > 0 && enemies_ptr != 0 {
+            let mut cur = enemies_ptr;
+            let end = enemies_ptr + (enemies_count as usize) * 16;
+            while cur != end {
+                let id = unsafe { *(cur as *const i32) };
+                if id >= 0 {
+                    let word = (id as usize) >> 6;
+                    if word >= self.enemy_bits.len() {
+                        self.enemy_bits.resize(word + 1, 0);
+                    }
+                    self.enemy_bits[word] |= 1u64 << ((id as usize) & 63);
+                }
+                cur += 16;
+            }
+        }
+    }
+
+    #[inline]
+    fn is_enemy(&self, target_idx: i16) -> bool {
+        if target_idx < 0 {
+            return false;
+        }
+        let idx = target_idx as usize;
+        let word = idx >> 6;
+        word < self.enemy_bits.len() && ((self.enemy_bits[word] >> (idx & 63)) & 1) != 0
     }
 }
 
@@ -312,72 +668,49 @@ thread_local! {
 }
 
 #[inline]
-unsafe fn potential_ally_cached(
-    m: &crate::native::memory::Memory,
-    generation: u64,
-    q_owner_idx: i16,
-    q_country: usize,
-    target_idx: i16,
-    countries: usize,
-    country_count: usize,
-) -> Option<bool> {
+unsafe fn call_potential_ally(m: &crate::native::memory::Memory, q_country: usize, target_idx: i16, countries: usize, country_count: usize) -> Option<bool> {
     if target_idx < 0 || (target_idx as usize) >= country_count || countries == 0 {
         return None;
     }
-    WORKER_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        cache.sync_generation(generation);
-        if let Some(&val) = cache.ally.get(&(q_owner_idx, target_idx)) {
-            return Some(val);
-        }
-        let target_country = unsafe { *((countries as isize + (target_idx as isize) * 8) as *const usize) };
-        if target_country == 0 {
-            return None;
-        }
-        type PotentialAlly = unsafe extern "C" fn(usize, usize) -> u8;
-        let f: PotentialAlly = unsafe { std::mem::transmute(m.at(POTENTIAL_ALLY_FN)) };
-        let val = unsafe { f(q_country, target_country) } != 0;
-        cache.ally.insert((q_owner_idx, target_idx), val);
-        Some(val)
-    })
+    let target_country = unsafe { *((countries + (target_idx as usize) * 8) as *const usize) };
+    if target_country == 0 {
+        return None;
+    }
+    type PotentialAlly = unsafe extern "C" fn(usize, usize) -> u8;
+    let f: PotentialAlly = unsafe { std::mem::transmute(m.at(POTENTIAL_ALLY_FN)) };
+    let val = unsafe { f(q_country, target_country) };
+    Some(val != 0)
 }
 
 #[inline]
-unsafe fn unit_owner_tag(unit: usize) -> u64 {
-    let mut tag = 0u64;
+unsafe fn unit_owner_tag(unit: usize) -> Option<u64> {
     let vtable = unsafe { *(unit as *const usize) };
+    if vtable == 0 {
+        return None;
+    }
+    let mut tag = 0u64;
     let get_tag: unsafe extern "C" fn(usize, *mut u64) -> *mut u64 = unsafe { std::mem::transmute(*((vtable + UNIT_OWNER_TAG_SLOT) as *const usize)) };
     unsafe { get_tag(unit, &mut tag) };
-    tag
+    Some(tag)
 }
 
 #[inline]
-unsafe fn is_enemy_in_list(enemies_ptr: usize, enemies_count: i32, target_idx: i16) -> bool {
-    if enemies_count <= 0 {
-        return false;
+unsafe fn unit_is_fleet(unit: usize) -> Option<bool> {
+    let vtable = unsafe { *(unit as *const usize) };
+    if vtable == 0 {
+        return None;
     }
-    let target = target_idx as i32;
-    let mut cur = enemies_ptr;
-    let end = enemies_ptr + (enemies_count as usize) * 16;
-    while cur != end {
-        if unsafe { *(cur as *const i32) } == target {
-            return true;
-        }
-        cur += 16;
-    }
-    false
+    let is_fleet: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((vtable + UNIT_IS_FLEET_SLOT) as *const usize)) };
+    let val = unsafe { is_fleet(unit) };
+    Some(val != 0)
 }
 
 /// Pure unit strength and leader-pip computation matching `0x177df0` for both
 /// land and naval units. Returns `None` if an unexpected null or negative
 /// index is encountered so the caller can fall back to the game's function.
 unsafe fn compute_unit_strength_and_pips(m: &crate::native::memory::Memory, unit: usize) -> Option<(i64, i32)> {
-    let vtable = unsafe { *(unit as *const usize) };
-    if vtable == 0 {
-        return None;
-    }
-    let is_fleet: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(*((vtable + UNIT_IS_FLEET_SLOT) as *const usize)) };
-    if unsafe { is_fleet(unit) } == 0 {
+    let is_fleet = unsafe { unit_is_fleet(unit) }?;
+    if !is_fleet {
         let attached = unsafe { *((unit + ATTACHED_TO) as *const usize) };
         let loc = unsafe { *((unit + LOCATION) as *const usize) };
         if attached != 0 && unsafe { *((attached + LOCATION) as *const usize) } == loc {
@@ -386,7 +719,7 @@ unsafe fn compute_unit_strength_and_pips(m: &crate::native::memory::Memory, unit
             let mut out = 0i64;
             let mut pips = 0i32;
             type ArmyStr = unsafe extern "C" fn(usize, *mut i64, usize, u8, u8, *mut i32) -> *mut i64;
-            let f: ArmyStr = unsafe { std::mem::transmute(m.at(ARMY_STRENGTH)) };
+            let f: ArmyStr = unsafe { std::mem::transmute(m.at(ARMY_STRENGTH.rva())) };
             unsafe { f(unit, &mut out, 0, 1, 1, &mut pips) };
             Some((out, pips))
         }
@@ -415,7 +748,7 @@ unsafe fn compute_unit_strength_and_pips(m: &crate::native::memory::Memory, unit
                 0
             }
         };
-        let owner_idx = ((unsafe { *((unit + OWNER) as *const u64) }) >> 32) as i16 as isize;
+        let owner_idx = ((unsafe { *((unit + OWNER) as *const u64) }) >> 32) as i16;
         if owner_idx < 0 {
             return None;
         }
@@ -424,7 +757,7 @@ unsafe fn compute_unit_strength_and_pips(m: &crate::native::memory::Memory, unit
         if (owner_idx as usize) >= country_count {
             return None;
         }
-        let owner_country = unsafe { *((countries as isize + owner_idx * 8) as *const usize) };
+        let owner_country = unsafe { *((countries + (owner_idx as usize) * 8) as *const usize) };
         if owner_country == 0 {
             return None;
         }
@@ -452,11 +785,12 @@ unsafe fn compute_unit_strength_and_pips(m: &crate::native::memory::Memory, unit
 }
 
 /// Compacts one province-bucket vector (`land` or `naval`) into dense live
-/// entries, preserving exact per-bucket order.
-unsafe fn compact_buckets(begin: usize, end: usize, live_map: &FastMap<u64, (u8, u32)>) -> (Vec<u32>, Vec<CompactEntry>) {
+/// entries, preserving exact per-bucket order and reusing existing vectors.
+unsafe fn compact_buckets_into(begin: usize, end: usize, live_map: &LiveIdTable, offsets: &mut Vec<u32>, entries: &mut Vec<CompactEntry>) {
     let count = end.saturating_sub(begin) / BUCKET_STRIDE;
-    let mut offsets = Vec::with_capacity(count + 1);
-    let mut entries = Vec::with_capacity(count * 4);
+    offsets.clear();
+    offsets.reserve(count + 1);
+    entries.clear();
     offsets.push(0);
     for idx in 0..count {
         let bucket = begin + idx * BUCKET_STRIDE;
@@ -467,7 +801,7 @@ unsafe fn compact_buckets(begin: usize, end: usize, live_map: &FastMap<u64, (u8,
         for _ in 0..n {
             let unit_id = unsafe { std::ptr::read_unaligned((cur + 4) as *const u64) };
             let stamp = unsafe { *((cur + 3) as *const u8) };
-            if let Some(&(live_stamp, unit_idx)) = live_map.get(&unit_id) {
+            if let Some((live_stamp, unit_idx)) = live_map.get(unit_id) {
                 if stamp == live_stamp {
                     let days = unsafe { *(cur as *const i16) };
                     let dist = unsafe { *((cur + 2) as *const u8) };
@@ -479,7 +813,39 @@ unsafe fn compact_buckets(begin: usize, end: usize, live_map: &FastMap<u64, (u8,
         }
         offsets.push(entries.len() as u32);
     }
-    (offsets, entries)
+}
+
+/// Scans every province's unit list (`prov + 0x350`) once to record which
+/// provinces have any standing land army or any moving land army heading into
+/// them.
+unsafe fn build_province_unit_flags(provinces_base: usize, province_count: usize, flags: &mut Vec<u8>) {
+    flags.clear();
+    flags.resize(province_count, 0);
+    if provinces_base == 0 || province_count == 0 {
+        return;
+    }
+    for idx in 0..province_count {
+        let prov = provinces_base + idx * PROVINCE_SIZE;
+        let mut node = unsafe { *((prov + PROVINCE_UNITS) as *const usize) };
+        while node != 0 {
+            let unit = unsafe { *(node as *const usize) };
+            node = unsafe { *((node + 0x10) as *const usize) };
+            if unit == 0 || unsafe { unit_is_fleet(unit) }.unwrap_or(true) {
+                continue;
+            }
+            flags[idx] |= PROV_HAS_STANDING_LAND;
+            let path_count = unsafe { *((unit + UNIT_PATH_COUNT) as *const i32) };
+            if path_count > 0 {
+                let head = unsafe { *((unit + PATH) as *const usize) };
+                if head != 0 {
+                    let next_id = unsafe { *(head as *const i32) };
+                    if next_id >= 0 && (next_id as usize) < province_count {
+                        flags[next_id as usize] |= PROV_HAS_INCOMING_LAND;
+                    }
+                }
+            }
+        }
+    }
 }
 
 unsafe fn build_snapshot(m: &crate::native::memory::Memory) -> Option<Box<ThreatSnapshot>> {
@@ -504,45 +870,58 @@ unsafe fn build_snapshot(m: &crate::native::memory::Memory) -> Option<Box<Threat
     let stamp_map = threat_map + THREAT_MAP_STAMPS;
     let sentinel = unsafe { *((stamp_map + 8) as *const usize) };
     let map_size = unsafe { *((stamp_map + 0x10) as *const usize) };
-    if sentinel == 0 {
+    if sentinel == 0 || map_size > MAX_SNAPSHOT_UNITS {
         return None;
     }
 
     type FindId = unsafe extern "C" fn(*const u64) -> usize;
     let find_id: FindId = unsafe { std::mem::transmute(m.at(FIND_ID.rva())) };
 
-    let mut units = Vec::with_capacity(map_size);
-    let mut live_map: FastMap<u64, (u8, u32)> = FastMap::with_capacity_and_hasher(map_size, Default::default());
-    let mut unit_by_ptr: FastMap<usize, u32> = FastMap::with_capacity_and_hasher(map_size, Default::default());
+    let mut snap = RECYCLED_SNAPSHOT.lock().ok().and_then(|mut g| g.take()).unwrap_or_default();
+    snap.units.clear();
+    snap.units.reserve(map_size);
+    snap.live_map.reset(map_size);
+    snap.unit_by_ptr.reset(map_size);
 
     let mut node = unsafe { *(sentinel as *const usize) };
+    let mut walked = 0usize;
     while node != 0 && node != sentinel {
+        if walked >= map_size {
+            // Corrupt or inconsistent stamp map: put the recycled box back and
+            // fall back to the game's functions for this stage.
+            if let Ok(mut recycled) = RECYCLED_SNAPSHOT.lock() {
+                *recycled = Some(snap);
+            }
+            return None;
+        }
+        walked += 1;
         let unit_id = unsafe { *((node + 0x10) as *const u64) };
         let stamp = unsafe { *((node + 0x18) as *const u8) };
         let found = unsafe { find_id(&unit_id) };
         if found != 0 {
             let unit_ptr = found - 0x10;
-            let raw_owner = ((unsafe { *((unit_ptr + OWNER) as *const u64) }) >> 32) as i16 as i32;
-            let factor_idx = u8::from(is_special(raw_owner));
-            let tag = unsafe { unit_owner_tag(unit_ptr) };
-            let owner_idx = (tag >> 32) as i16;
-            let owner_b6 = (tag >> 48) as u8;
-            let owner_b7 = (tag >> 56) as u8;
-            let owner_is_special = is_special(owner_idx as i32);
-            let owner_can_shift = owner_b7 != 0 && owner_b6 != 7 && !owner_is_special;
+            if let Some(tag) = unsafe { unit_owner_tag(unit_ptr) } {
+                let raw_owner = ((unsafe { *((unit_ptr + OWNER) as *const u64) }) >> 32) as i16 as i32;
+                let factor_idx = u8::from(is_special(raw_owner));
+                let owner_idx = (tag >> 32) as i16;
+                let owner_b6 = (tag >> 48) as u8;
+                let owner_b7 = (tag >> 56) as u8;
+                let owner_is_special = is_special(owner_idx as i32);
+                let owner_can_shift = owner_b7 != 0 && owner_b6 != 7 && !owner_is_special;
 
-            let unit_idx = units.len() as u32;
-            units.push(LiveUnit {
-                unit_ptr,
-                owner_idx,
-                owner_is_special,
-                owner_can_shift,
-                factor_idx,
-                strength_and_pips: OnceLock::new(),
-                morale: [AtomicI64::new(MORALE_UNSET), AtomicI64::new(MORALE_UNSET)],
-            });
-            live_map.insert(unit_id, (stamp, unit_idx));
-            unit_by_ptr.insert(unit_ptr, unit_idx);
+                let unit_idx = snap.units.len() as u32;
+                snap.units.push(LiveUnit {
+                    unit_ptr,
+                    owner_idx,
+                    owner_is_special,
+                    owner_can_shift,
+                    factor_idx,
+                    strength_and_pips: OnceLock::new(),
+                    morale: [AtomicI64::new(MORALE_UNSET), AtomicI64::new(MORALE_UNSET)],
+                });
+                snap.live_map.insert(unit_id, stamp, unit_idx);
+                snap.unit_by_ptr.insert(unit_ptr, unit_idx);
+            }
         }
         node = unsafe { *(node as *const usize) };
     }
@@ -552,38 +931,57 @@ unsafe fn build_snapshot(m: &crate::native::memory::Memory) -> Option<Box<Threat
     let naval_begin = unsafe { *((threat_map + THREAT_MAP_NAVAL) as *const usize) };
     let naval_end = unsafe { *((threat_map + THREAT_MAP_NAVAL + 8) as *const usize) };
 
-    let (land_offsets, land_entries) = unsafe { compact_buckets(land_begin, land_end, &live_map) };
-    let (naval_offsets, naval_entries) = unsafe { compact_buckets(naval_begin, naval_end, &live_map) };
+    unsafe {
+        compact_buckets_into(land_begin, land_end, &snap.live_map, &mut snap.land_offsets, &mut snap.land_entries);
+        compact_buckets_into(naval_begin, naval_end, &snap.live_map, &mut snap.naval_offsets, &mut snap.naval_entries);
+    }
 
     let world = unsafe { *(m.at(WORLD) as *const usize) };
-    let provinces_base = if world != 0 { unsafe { *((world + WORLD_PROVINCES) as *const usize) } } else { 0 };
-    let province_count = if provinces_base != 0 { land_offsets.len().saturating_sub(1) } else { 0 };
-    let fort_zoc = (0..province_count).map(|_| AtomicUsize::new(FORT_ZOC_UNSET)).collect();
+    let (provinces_base, world_province_count) = if world != 0 {
+        let base = unsafe { *((world + WORLD_PROVINCES) as *const usize) };
+        let end = unsafe { *((world + WORLD_PROVINCES_END) as *const usize) };
+        let count = if base != 0 { end.saturating_sub(base) / PROVINCE_SIZE } else { 0 };
+        (base, count)
+    } else {
+        (0, 0)
+    };
+    let province_count = if provinces_base != 0 { snap.land_offsets.len().saturating_sub(1).min(world_province_count) } else { 0 };
+
+    if snap.fort_zoc.len() == province_count {
+        for slot in &snap.fort_zoc {
+            slot.store(FORT_ZOC_UNSET, Ordering::Relaxed);
+        }
+    } else {
+        snap.fort_zoc = (0..province_count).map(|_| AtomicUsize::new(FORT_ZOC_UNSET)).collect();
+    }
+
+    if snap.country_primitive.len() == country_count {
+        for slot in &snap.country_primitive {
+            slot.store(PRIMITIVE_UNSET, Ordering::Relaxed);
+        }
+    } else {
+        snap.country_primitive = (0..country_count).map(|_| AtomicU8::new(PRIMITIVE_UNSET)).collect();
+    }
+
+    unsafe { build_province_unit_flags(provinces_base, province_count, &mut snap.prov_unit_flags) };
 
     let generation = SNAPSHOT_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     // Ensure POW_TABLE is initialized before parallel workers start reading it.
     let _ = &*POW_TABLE;
 
-    Some(Box::new(ThreatSnapshot {
-        generation,
-        stamp_map_addr: stamp_map,
-        strength_fn_addr: m.at(STRENGTH_EVAL_FN),
-        countries,
-        country_count,
-        special,
-        provinces_base,
-        fort_zoc,
-        land_begin,
-        land_end,
-        land_offsets,
-        land_entries,
-        naval_begin,
-        naval_end,
-        naval_offsets,
-        naval_entries,
-        units,
-        unit_by_ptr,
-    }))
+    snap.generation = generation;
+    snap.stamp_map_addr = stamp_map;
+    snap.strength_fn_addr = m.at(STRENGTH_EVAL_FN);
+    snap.countries = countries;
+    snap.country_count = country_count;
+    snap.special = special;
+    snap.provinces_base = provinces_base;
+    snap.land_begin = land_begin;
+    snap.land_end = land_end;
+    snap.naval_begin = naval_begin;
+    snap.naval_end = naval_end;
+
+    Some(snap)
 }
 
 /// Priority score for parallel AI task dispatch (non-`-seed` mode only):
@@ -605,8 +1003,8 @@ unsafe fn prioritize_search_day_tasks(m: &crate::native::memory::Memory, list_ob
     if list_obj == 0 || countries == 0 || country_count == 0 {
         return;
     }
-    let count = unsafe { *((list_obj + 0x14) as *const i32) };
-    let data = unsafe { *((list_obj + 8) as *const *mut usize) };
+    let count = unsafe { *((list_obj + AI_STAGE_LIST_COUNT) as *const i32) };
+    let data = unsafe { *((list_obj + AI_STAGE_LIST_DATA) as *const *mut usize) };
     if count <= 1 || data.is_null() {
         return;
     }
@@ -653,20 +1051,60 @@ impl Drop for SnapshotGuard {
     fn drop(&mut self) {
         if self.raw != 0 {
             SNAPSHOT_PTR.store(0, Ordering::Release);
-            unsafe { drop(Box::from_raw(self.raw as *mut ThreatSnapshot)) };
+            // Force every CPU core to drain its store buffer so any reader
+            // that missed `SNAPSHOT_PTR == 0` has already published `self.raw`
+            // to its `ReaderSlot`.
+            unsafe { FlushProcessWriteBuffers() };
+            // Prune exited threads' slots and collect only slots currently
+            // pinning `self.raw` while holding the mutex, then drop the mutex
+            // before spinning so new threads entering `LOCAL_READER` are never
+            // blocked behind a parked reader.
+            let pending: Option<Vec<Arc<ReaderSlot>>> = READER_SLOTS.lock().ok().map(|mut slots| {
+                slots.retain(|s| Arc::strong_count(s) > 1 || s.pinned_ptr.load(Ordering::Acquire) != 0);
+                slots.iter().filter(|s| s.pinned_ptr.load(Ordering::Acquire) == self.raw).cloned().collect()
+            });
+            let reclaimed = if let Some(pending) = pending {
+                let mut spins = 0u32;
+                loop {
+                    let busy = pending.iter().any(|s| s.pinned_ptr.load(Ordering::Acquire) == self.raw);
+                    if !busy {
+                        break true;
+                    }
+                    spins += 1;
+                    if spins > 10_000 {
+                        // A non-AI thread stayed parked while holding a pin:
+                        // leak this box rather than risking a use-after-free.
+                        break false;
+                    }
+                    std::thread::yield_now();
+                }
+            } else {
+                false
+            };
+            if reclaimed {
+                let snap = unsafe { Box::from_raw(self.raw as *mut ThreatSnapshot) };
+                if let Ok(mut recycled) = RECYCLED_SNAPSHOT.lock() {
+                    *recycled = Some(snap);
+                }
+            }
         }
     }
 }
 
 #[called_by_game]
 unsafe extern "C" fn ai_stage_hook(a0: usize, a1: usize) {
-    let _guard = if SNAPSHOT_PTR.load(Ordering::Acquire) == 0 {
+    let has_tasks = a0 != 0 && unsafe { *((a0 + AI_STAGE_LIST_COUNT) as *const i32) } > 0;
+    let _guard = if has_tasks && SNAPSHOT_PTR.load(Ordering::Acquire) == 0 {
         let m = crate::native::hooked_memory();
         if let Some(snap) = unsafe { build_snapshot(&m) } {
             unsafe { prioritize_search_day_tasks(&m, a0, snap.countries, snap.country_count) };
             let raw = Box::into_raw(snap) as usize;
-            SNAPSHOT_PTR.store(raw, Ordering::Release);
-            SnapshotGuard { raw }
+            if SNAPSHOT_PTR.compare_exchange(0, raw, Ordering::Release, Ordering::Relaxed).is_ok() {
+                SnapshotGuard { raw }
+            } else {
+                drop(unsafe { Box::from_raw(raw as *mut ThreatSnapshot) });
+                SnapshotGuard { raw: 0 }
+            }
         } else {
             SnapshotGuard { raw: 0 }
         }
@@ -685,6 +1123,17 @@ unsafe fn eval_strength_fn_matches(snap: &ThreatSnapshot, eval_obj: usize) -> bo
     vtable != 0 && unsafe { *((vtable + 8) as *const usize) } == snap.strength_fn_addr
 }
 
+/// Matches MSVC x64 `cvttss2si` (`(int)f`): out-of-range and NaN produce
+/// `i32::MIN` (`0x8000_0000`) rather than Rust's saturating `as i32`.
+#[inline]
+fn f32_to_i32_cvtt(v: f32) -> i32 {
+    if (-2_147_483_648.0_f32..2_147_483_648.0_f32).contains(&v) {
+        v as i32
+    } else {
+        i32::MIN
+    }
+}
+
 #[inline]
 fn round_threat_ratio(enemy_sum: f32, friendly_sum: f32, self_strength: f32) -> i32 {
     if self_strength <= 0.0_f32 {
@@ -693,7 +1142,7 @@ fn round_threat_ratio(enemy_sum: f32, friendly_sum: f32, self_strength: f32) -> 
         let ratio = enemy_sum / (friendly_sum + self_strength);
         let scaled = ratio * 1000.0_f32 + 0.5_f32;
         let rounded = if ratio < 0.0_f32 { scaled.floor() } else { scaled };
-        rounded as i32
+        f32_to_i32_cvtt(rounded)
     }
 }
 
@@ -701,10 +1150,17 @@ fn round_threat_ratio(enemy_sum: f32, friendly_sum: f32, self_strength: f32) -> 
 fn round_threat_sum(threat_sum: f32) -> i32 {
     let scaled = threat_sum * 1000.0_f32 + 0.5_f32;
     let rounded = if threat_sum < 0.0_f32 { scaled.floor() } else { scaled };
-    rounded as i32
+    f32_to_i32_cvtt(rounded)
 }
 
-unsafe fn eval_threat_ratio(m: &crate::native::memory::Memory, snap: &ThreatSnapshot, entries: &[CompactEntry], max_days: i32, ctx: usize) -> Option<i32> {
+unsafe fn eval_threat_ratio(
+    m: &crate::native::memory::Memory,
+    snap: &ThreatSnapshot,
+    bucket_key: u32,
+    entries: &[CompactEntry],
+    max_days: i32,
+    ctx: usize,
+) -> Option<i32> {
     let self_strength = unsafe { *((ctx + 0x18) as *const f32) };
     if entries.is_empty() {
         return Some(round_threat_ratio(0.0, 0.0, self_strength));
@@ -715,12 +1171,15 @@ unsafe fn eval_threat_ratio(m: &crate::native::memory::Memory, snap: &ThreatSnap
     }
     let include_neutral_quarter = unsafe { *((ctx + 8) as *const u8) } != 0;
 
-    let q_tag = unsafe { unit_owner_tag(query_unit) };
-    let q_owner_idx = (q_tag >> 32) as i16;
+    let q_owner_idx = if let Some(idx) = snap.unit_by_ptr.get(query_unit) {
+        snap.units[idx as usize].owner_idx
+    } else {
+        (unsafe { unit_owner_tag(query_unit) }? >> 32) as i16
+    };
     if q_owner_idx < 0 || (q_owner_idx as usize) >= snap.country_count {
         return None;
     }
-    let q_country = unsafe { *((snap.countries as isize + (q_owner_idx as isize) * 8) as *const usize) };
+    let q_country = unsafe { *((snap.countries + (q_owner_idx as usize) * 8) as *const usize) };
     if q_country == 0 {
         return None;
     }
@@ -731,59 +1190,107 @@ unsafe fn eval_threat_ratio(m: &crate::native::memory::Memory, snap: &ThreatSnap
     let enemies_count = unsafe { *((q_country + COUNTRY_ENEMIES_COUNT) as *const i32) };
     let enemies_ptr = if enemies_count > 0 { unsafe { *((q_country + COUNTRY_ENEMIES_PTR) as *const usize) } } else { 0 };
 
-    let pow = &*POW_TABLE;
-    let mut enemy_sum = 0.0_f32;
-    let mut friendly_sum = 0.0_f32;
-    let mut last_owner = i16::MIN;
-    let mut last_enemy = false;
+    let cache_key = (bucket_key, max_days, u8::from(include_neutral_quarter));
 
-    for entry in entries {
-        if (entry.days as i32) > max_days {
-            continue;
-        }
-        let u = &snap.units[entry.unit_idx as usize];
-        if u.unit_ptr == query_unit {
-            continue;
-        }
-        let enemy_or_special = if u.owner_idx == last_owner {
-            last_enemy
-        } else {
-            let v = u.owner_idx != q_country_tag_idx
-                && (u.owner_is_special || q_is_special || unsafe { is_enemy_in_list(enemies_ptr, enemies_count, u.owner_idx) });
-            last_owner = u.owner_idx;
-            last_enemy = v;
-            v
-        };
-        let shifted = u.owner_can_shift && enemy_or_special;
-        let mut weight = pow[u.factor_idx as usize][usize::from(shifted)][entry.dist as usize];
-        if entry.quarter_flag != 0 {
-            weight *= 0.25_f32;
-        }
-        let strength = u.strength(m)?;
-        let contrib = ((strength as f32) * SCALE_Q15) * weight;
+    WORKER_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        unsafe { cache.sync_owner_enemies(snap.generation, q_owner_idx, enemies_ptr, enemies_count) };
 
-        if enemy_or_special {
-            enemy_sum += contrib;
-        } else {
-            let is_friendly = if q_owner_idx == u.owner_idx {
-                true
-            } else {
-                if u.owner_idx < 0 || (u.owner_idx as usize) >= snap.country_count || relations_ptr == 0 {
-                    return None;
-                }
-                unsafe { *((relations_ptr + COUNTRY_RELATION_FRIENDLY + (u.owner_idx as usize) * COUNTRY_RELATION_STRIDE) as *const i16) != 0 }
-            };
-            if is_friendly {
-                friendly_sum += contrib;
-            } else if include_neutral_quarter
-                && !unsafe { potential_ally_cached(m, snap.generation, q_owner_idx, q_country, u.owner_idx, snap.countries, snap.country_count)? }
-            {
-                enemy_sum += contrib * 0.25_f32;
+        if let Some(cached) = cache.ratio_cache.get(&cache_key) {
+            let n = cached.own_count as usize;
+            if n <= 4 && !cached.own_units[..n].contains(&query_unit) {
+                return Some(round_threat_ratio(cached.enemy_sum, cached.friendly_sum, self_strength));
             }
         }
-    }
 
-    Some(round_threat_ratio(enemy_sum, friendly_sum, self_strength))
+        let pow = &*POW_TABLE;
+        let mut enemy_sum = 0.0_f32;
+        let mut friendly_sum = 0.0_f32;
+        let mut last_owner = i16::MIN;
+        let mut last_enemy = false;
+        let mut excluded_query = false;
+        let mut own_units = [0usize; 4];
+        let mut own_count = 0u8;
+
+        for entry in entries {
+            if (entry.days as i32) > max_days {
+                continue;
+            }
+            let u = &snap.units[entry.unit_idx as usize];
+            if u.unit_ptr == query_unit {
+                excluded_query = true;
+                continue;
+            }
+            if u.owner_idx == q_owner_idx {
+                if (own_count as usize) < 4 {
+                    own_units[own_count as usize] = u.unit_ptr;
+                    own_count += 1;
+                } else {
+                    own_count = 5;
+                }
+            }
+            let enemy_or_special = if u.owner_idx == last_owner {
+                last_enemy
+            } else {
+                let v = u.owner_idx != q_country_tag_idx && (u.owner_is_special || q_is_special || cache.is_enemy(u.owner_idx));
+                last_owner = u.owner_idx;
+                last_enemy = v;
+                v
+            };
+            let shifted = u.owner_can_shift && enemy_or_special;
+            let mut weight = pow[u.factor_idx as usize][usize::from(shifted)][entry.dist as usize];
+            if entry.quarter_flag != 0 {
+                weight *= 0.25_f32;
+            }
+            let strength = if let Some(opt) = u.strength_and_pips.get() {
+                (*opt)?.0
+            } else {
+                drop(cache);
+                let s = u.strength(m);
+                cache = cell.borrow_mut();
+                unsafe { cache.sync_owner_enemies(snap.generation, q_owner_idx, enemies_ptr, enemies_count) };
+                s?
+            };
+            let contrib = ((strength as f32) * SCALE_Q15) * weight;
+
+            if enemy_or_special {
+                enemy_sum += contrib;
+            } else {
+                let is_friendly = if q_owner_idx == u.owner_idx {
+                    true
+                } else {
+                    if u.owner_idx < 0 || (u.owner_idx as usize) >= snap.country_count || relations_ptr == 0 {
+                        return None;
+                    }
+                    unsafe { *((relations_ptr + COUNTRY_RELATION_FRIENDLY + (u.owner_idx as usize) * COUNTRY_RELATION_STRIDE) as *const i16) != 0 }
+                };
+                if is_friendly {
+                    friendly_sum += contrib;
+                } else if include_neutral_quarter {
+                    let is_ally = if let Some(&val) = cache.ally.get(&(q_owner_idx, u.owner_idx)) {
+                        val
+                    } else {
+                        drop(cache);
+                        let val = unsafe { call_potential_ally(m, q_country, u.owner_idx, snap.countries, snap.country_count) };
+                        cache = cell.borrow_mut();
+                        unsafe { cache.sync_owner_enemies(snap.generation, q_owner_idx, enemies_ptr, enemies_count) };
+                        let val = val?;
+                        cache.ally.insert((q_owner_idx, u.owner_idx), val);
+                        val
+                    };
+                    if !is_ally {
+                        enemy_sum += contrib * 0.25_f32;
+                    }
+                }
+            }
+        }
+
+        if !excluded_query && own_count <= 4 {
+            cache.ratio_cache.insert(cache_key, CachedBucketRatio { enemy_sum, friendly_sum, own_units, own_count });
+        }
+
+        Some(round_threat_ratio(enemy_sum, friendly_sum, self_strength))
+    })
 }
 
 unsafe fn eval_threat_sum(m: &crate::native::memory::Memory, snap: &ThreatSnapshot, entries: &[CompactEntry], max_days: i32, ctx: usize) -> Option<i32> {
@@ -795,7 +1302,7 @@ unsafe fn eval_threat_sum(m: &crate::native::memory::Memory, snap: &ThreatSnapsh
         return None;
     }
     let include_neutral_quarter = unsafe { *((ctx + 8) as *const u8) } != 0;
-    let q_country = unsafe { *((snap.countries as isize + (q_owner_idx as isize) * 8) as *const usize) };
+    let q_country = unsafe { *((snap.countries + (q_owner_idx as usize) * 8) as *const usize) };
     if q_country == 0 {
         return None;
     }
@@ -805,53 +1312,75 @@ unsafe fn eval_threat_sum(m: &crate::native::memory::Memory, snap: &ThreatSnapsh
     let enemies_count = unsafe { *((q_country + COUNTRY_ENEMIES_COUNT) as *const i32) };
     let enemies_ptr = if enemies_count > 0 { unsafe { *((q_country + COUNTRY_ENEMIES_PTR) as *const usize) } } else { 0 };
 
-    let pow = &*POW_TABLE;
-    let mut threat_sum = 0.0_f32;
-    let mut last_owner = i16::MIN;
-    let mut last_hostile = false;
+    WORKER_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        unsafe { cache.sync_owner_enemies(snap.generation, q_owner_idx, enemies_ptr, enemies_count) };
 
-    for entry in entries {
-        if (entry.days as i32) > max_days {
-            continue;
-        }
-        let u = &snap.units[entry.unit_idx as usize];
-        let mut weight = pow[u.factor_idx as usize][0][entry.dist as usize];
-        if entry.quarter_flag != 0 {
-            weight *= 0.25_f32;
-        }
-        let strength = u.strength(m)?;
-        let contrib = (((strength as f32) * SCALE_Q15) * SCALE_001) * weight;
+        let pow = &*POW_TABLE;
+        let mut threat_sum = 0.0_f32;
+        let mut last_owner = i16::MIN;
+        let mut last_hostile = false;
 
-        let is_hostile = if u.owner_idx == last_owner {
-            last_hostile
-        } else {
-            let v = u.owner_idx != q_country_tag_idx
-                && (u.owner_is_special || q_is_special || unsafe { is_enemy_in_list(enemies_ptr, enemies_count, u.owner_idx) });
-            last_owner = u.owner_idx;
-            last_hostile = v;
-            v
-        };
-        if is_hostile {
-            threat_sum += contrib;
-        } else if include_neutral_quarter
-            && !unsafe { potential_ally_cached(m, snap.generation, q_owner_idx, q_country, u.owner_idx, snap.countries, snap.country_count)? }
-        {
-            threat_sum += contrib * 0.25_f32;
-        }
-    }
+        for entry in entries {
+            if (entry.days as i32) > max_days {
+                continue;
+            }
+            let u = &snap.units[entry.unit_idx as usize];
+            let mut weight = pow[u.factor_idx as usize][0][entry.dist as usize];
+            if entry.quarter_flag != 0 {
+                weight *= 0.25_f32;
+            }
+            let strength = if let Some(opt) = u.strength_and_pips.get() {
+                (*opt)?.0
+            } else {
+                drop(cache);
+                let s = u.strength(m);
+                cache = cell.borrow_mut();
+                unsafe { cache.sync_owner_enemies(snap.generation, q_owner_idx, enemies_ptr, enemies_count) };
+                s?
+            };
+            let contrib = (((strength as f32) * SCALE_Q15) * SCALE_001) * weight;
 
-    Some(round_threat_sum(threat_sum))
+            let is_hostile = if u.owner_idx == last_owner {
+                last_hostile
+            } else {
+                let v = u.owner_idx != q_country_tag_idx && (u.owner_is_special || q_is_special || cache.is_enemy(u.owner_idx));
+                last_owner = u.owner_idx;
+                last_hostile = v;
+                v
+            };
+            if is_hostile {
+                threat_sum += contrib;
+            } else if include_neutral_quarter {
+                let is_ally = if let Some(&val) = cache.ally.get(&(q_owner_idx, u.owner_idx)) {
+                    val
+                } else {
+                    drop(cache);
+                    let val = unsafe { call_potential_ally(m, q_country, u.owner_idx, snap.countries, snap.country_count) };
+                    cache = cell.borrow_mut();
+                    unsafe { cache.sync_owner_enemies(snap.generation, q_owner_idx, enemies_ptr, enemies_count) };
+                    let val = val?;
+                    cache.ally.insert((q_owner_idx, u.owner_idx), val);
+                    val
+                };
+                if !is_ally {
+                    threat_sum += contrib * 0.25_f32;
+                }
+            }
+        }
+
+        Some(round_threat_sum(threat_sum))
+    })
 }
 
 #[called_by_game]
 unsafe extern "C" fn threat_ratio_query(out: *mut i32, bucket_ptr: usize, max_days: i32, stamp_map: usize, ctx: usize) -> *mut i32 {
-    let ptr = SNAPSHOT_PTR.load(Ordering::Acquire);
-    if ptr != 0 {
-        let snap = unsafe { &*(ptr as *const ThreatSnapshot) };
+    if let Some(pin) = SnapshotPin::acquire() {
+        let snap = pin.get();
         if stamp_map == snap.stamp_map_addr && unsafe { eval_strength_fn_matches(snap, *((ctx + 0x10) as *const usize)) } {
-            if let Some(entries) = snap.bucket_entries(bucket_ptr) {
+            if let Some((bucket_key, entries)) = snap.bucket_entries(bucket_ptr) {
                 let m = crate::native::hooked_memory();
-                if let Some(ours) = unsafe { eval_threat_ratio(&m, snap, entries, max_days, ctx) } {
+                if let Some(ours) = unsafe { eval_threat_ratio(&m, snap, bucket_key, entries, max_days, ctx) } {
                     if speed::checked(&SPEED_UP) {
                         let mut game = 0i32;
                         unsafe { ORIGINAL_THREAT_RATIO.get()(&mut game, bucket_ptr, max_days, stamp_map, ctx) };
@@ -870,11 +1399,10 @@ unsafe extern "C" fn threat_ratio_query(out: *mut i32, bucket_ptr: usize, max_da
 
 #[called_by_game]
 unsafe extern "C" fn threat_sum_query(out: *mut i32, bucket_ptr: usize, max_days: i32, stamp_map: usize, ctx: usize) -> *mut i32 {
-    let ptr = SNAPSHOT_PTR.load(Ordering::Acquire);
-    if ptr != 0 {
-        let snap = unsafe { &*(ptr as *const ThreatSnapshot) };
+    if let Some(pin) = SnapshotPin::acquire() {
+        let snap = pin.get();
         if stamp_map == snap.stamp_map_addr && unsafe { eval_strength_fn_matches(snap, *((ctx + 0x10) as *const usize)) } {
-            if let Some(entries) = snap.bucket_entries(bucket_ptr) {
+            if let Some((_, entries)) = snap.bucket_entries(bucket_ptr) {
                 let m = crate::native::hooked_memory();
                 if let Some(ours) = unsafe { eval_threat_sum(&m, snap, entries, max_days, ctx) } {
                     if speed::checked(&SPEED_UP) {
@@ -895,30 +1423,31 @@ unsafe extern "C" fn threat_sum_query(out: *mut i32, bucket_ptr: usize, max_days
 
 #[called_by_game]
 unsafe extern "C" fn strength_eval_hook(eval_obj: usize, out_strength: *mut i64, unit: usize, in_out_pips: *mut i32) -> *mut i64 {
-    let ptr = SNAPSHOT_PTR.load(Ordering::Acquire);
-    if ptr != 0 && unit != 0 && !out_strength.is_null() && !in_out_pips.is_null() {
-        let snap = unsafe { &*(ptr as *const ThreatSnapshot) };
-        // Cache only live units anchored in the stage snapshot; transient
-        // stack/heap units constructed during AI planning can reuse raw
-        // addresses across evaluations within the same stage.
-        if let Some(&idx) = snap.unit_by_ptr.get(&unit) {
-            let m = crate::native::hooked_memory();
-            if let Some((strength, pips)) = snap.units[idx as usize].strength_and_pips(&m) {
-                let orig_pips = unsafe { *in_out_pips };
-                let new_pips = orig_pips.max(pips);
-                if speed::checked(&SPEED_UP) {
-                    let mut game_str = 0i64;
-                    let mut game_pips = orig_pips;
-                    unsafe { ORIGINAL_STRENGTH_EVAL.get()(eval_obj, &mut game_str, unit, &mut game_pips) };
-                    speed::compared(&SPEED_UP, strength == game_str && new_pips == game_pips, || {
-                        format!("strength eval unit {unit:#x}: snapshot=({strength}, {new_pips}), game=({game_str}, {game_pips})")
-                    });
+    if unit != 0 && !out_strength.is_null() && !in_out_pips.is_null() {
+        if let Some(pin) = SnapshotPin::acquire() {
+            let snap = pin.get();
+            // Cache only live units anchored in the stage snapshot; transient
+            // stack/heap units constructed during AI planning can reuse raw
+            // addresses across evaluations within the same stage.
+            if let Some(idx) = snap.unit_by_ptr.get(unit) {
+                let m = crate::native::hooked_memory();
+                if let Some((strength, pips)) = snap.units[idx as usize].strength_and_pips(&m) {
+                    let orig_pips = unsafe { *in_out_pips };
+                    let new_pips = orig_pips.max(pips);
+                    if speed::checked(&SPEED_UP) {
+                        let mut game_str = 0i64;
+                        let mut game_pips = orig_pips;
+                        unsafe { ORIGINAL_STRENGTH_EVAL.get()(eval_obj, &mut game_str, unit, &mut game_pips) };
+                        speed::compared(&SPEED_UP, strength == game_str && new_pips == game_pips, || {
+                            format!("strength eval unit {unit:#x}: snapshot=({strength}, {new_pips}), game=({game_str}, {game_pips})")
+                        });
+                    }
+                    unsafe {
+                        *in_out_pips = new_pips;
+                        *out_strength = strength;
+                    }
+                    return out_strength;
                 }
-                unsafe {
-                    *in_out_pips = new_pips;
-                    *out_strength = strength;
-                }
-                return out_strength;
             }
         }
     }
@@ -927,18 +1456,19 @@ unsafe extern "C" fn strength_eval_hook(eval_obj: usize, out_strength: *mut i64,
 
 #[called_by_game]
 unsafe extern "C" fn unit_morale_hook(unit: usize, out: *mut i32, flag: u8) -> *mut i32 {
-    let ptr = SNAPSHOT_PTR.load(Ordering::Acquire);
-    if ptr != 0 && unit != 0 && !out.is_null() {
-        let snap = unsafe { &*(ptr as *const ThreatSnapshot) };
-        if let Some(&idx) = snap.unit_by_ptr.get(&unit) {
-            let ours = snap.units[idx as usize].morale(flag);
-            if speed::checked(&SPEED_UP) {
-                let mut game = 0i32;
-                unsafe { ORIGINAL_UNIT_MORALE.get()(unit, &mut game, flag) };
-                speed::compared(&SPEED_UP, ours == game, || format!("unit morale unit {unit:#x} (flag={flag}): snapshot={ours}, game={game}"));
+    if unit != 0 && !out.is_null() {
+        if let Some(pin) = SnapshotPin::acquire() {
+            let snap = pin.get();
+            if let Some(idx) = snap.unit_by_ptr.get(unit) {
+                let ours = snap.units[idx as usize].morale(flag);
+                if speed::checked(&SPEED_UP) {
+                    let mut game = 0i32;
+                    unsafe { ORIGINAL_UNIT_MORALE.get()(unit, &mut game, flag) };
+                    speed::compared(&SPEED_UP, ours == game, || format!("unit morale unit {unit:#x} (flag={flag}): snapshot={ours}, game={game}"));
+                }
+                unsafe { *out = ours };
+                return out;
             }
-            unsafe { *out = ours };
-            return out;
         }
     }
     unsafe { ORIGINAL_UNIT_MORALE.get()(unit, out, flag) }
@@ -946,36 +1476,233 @@ unsafe extern "C" fn unit_morale_hook(unit: usize, out: *mut i32, flag: u8) -> *
 
 #[called_by_game]
 unsafe extern "C" fn province_fort_zoc_hook(province: usize) -> usize {
-    let ptr = SNAPSHOT_PTR.load(Ordering::Acquire);
-    if ptr != 0 {
-        let snap = unsafe { &*(ptr as *const ThreatSnapshot) };
-        if snap.provinces_base != 0 && province >= snap.provinces_base {
-            let off = province - snap.provinces_base;
-            if off.is_multiple_of(PROVINCE_SIZE) {
-                let idx = off / PROVINCE_SIZE;
-                if let Some(slot) = snap.fort_zoc.get(idx) {
-                    let cached = slot.load(Ordering::Relaxed);
-                    let ours = if cached != FORT_ZOC_UNSET {
-                        cached
-                    } else {
-                        let val = unsafe { ORIGINAL_FORT_ZOC.get()(province) };
-                        slot.store(val, Ordering::Relaxed);
-                        val
-                    };
-                    if speed::checked(&SPEED_UP) {
-                        let game = unsafe { ORIGINAL_FORT_ZOC.get()(province) };
-                        speed::compared(&SPEED_UP, ours == game, || format!("province fort ZoC {province:#x} (idx={idx}): snapshot={ours:#x}, game={game:#x}"));
-                    }
-                    return ours;
-                }
+    if let Some(pin) = SnapshotPin::acquire() {
+        let snap = pin.get();
+        if let Some(idx) = unsafe { snap.province_index(province) } {
+            let slot = unsafe { snap.fort_zoc.get_unchecked(idx) };
+            let cached = slot.load(Ordering::Relaxed);
+            let ours = if cached != FORT_ZOC_UNSET {
+                cached
+            } else {
+                let val = unsafe { ORIGINAL_FORT_ZOC.get()(province) };
+                slot.store(val, Ordering::Relaxed);
+                val
+            };
+            if speed::checked(&SPEED_UP) {
+                let game = unsafe { ORIGINAL_FORT_ZOC.get()(province) };
+                speed::compared(&SPEED_UP, ours == game, || format!("province fort ZoC {province:#x} (idx={idx}): snapshot={ours:#x}, game={game:#x}"));
             }
+            return ours;
         }
     }
     unsafe { ORIGINAL_FORT_ZOC.get()(province) }
 }
 
+#[called_by_game]
+unsafe extern "C" fn country_primitive_hook(country: usize) -> u8 {
+    if country != 0 {
+        if let Some(pin) = SnapshotPin::acquire() {
+            let snap = pin.get();
+            let idx = unsafe { *((country + COUNTRY_TAG_INDEX) as *const i16) };
+            let matches_table = idx >= 0
+                && (idx as usize) < snap.country_primitive.len()
+                && (idx as usize) < snap.country_count
+                && snap.countries != 0
+                && unsafe { *((snap.countries + (idx as usize) * 8) as *const usize) } == country;
+            if matches_table {
+                let slot = unsafe { snap.country_primitive.get_unchecked(idx as usize) };
+                let cached = slot.load(Ordering::Relaxed);
+                let ours = if cached != PRIMITIVE_UNSET {
+                    cached - 1
+                } else {
+                    let val = u8::from(unsafe { ORIGINAL_COUNTRY_PRIMITIVE.get()(country) } != 0);
+                    slot.store(val + 1, Ordering::Relaxed);
+                    val
+                };
+                if speed::checked(&SPEED_UP) {
+                    let game = u8::from(unsafe { ORIGINAL_COUNTRY_PRIMITIVE.get()(country) } != 0);
+                    speed::compared(&SPEED_UP, ours == game, || format!("country primitive {country:#x} (idx={idx}): snapshot={ours}, game={game}"));
+                }
+                return ours;
+            }
+        }
+    }
+    unsafe { ORIGINAL_COUNTRY_PRIMITIVE.get()(country) }
+}
+
+#[called_by_game]
+unsafe extern "C" fn country_access_hook(country: usize, target_tag: u64, p3: u8, p4: u8, tooltip: usize) -> u8 {
+    if tooltip == 0 && country != 0 {
+        if let Some(pin) = SnapshotPin::acquire() {
+            let snap = pin.get();
+            let flags = u8::from(p3 != 0) | (u8::from(p4 != 0) << 1);
+            let key = (country, target_tag, flags);
+            let cached = WORKER_CACHE.with(|cell| {
+                let mut cache = cell.borrow_mut();
+                cache.sync_generation(snap.generation);
+                cache.country_access.get(&key).copied()
+            });
+            let (ours, hit) = if let Some(v) = cached {
+                (v, true)
+            } else {
+                let v = u8::from(unsafe { ORIGINAL_COUNTRY_ACCESS.get()(country, target_tag, p3, p4, 0) } != 0);
+                WORKER_CACHE.with(|cell| {
+                    let mut cache = cell.borrow_mut();
+                    cache.sync_generation(snap.generation);
+                    cache.country_access.insert(key, v);
+                });
+                (v, false)
+            };
+            if hit && speed::checked(&SPEED_UP) {
+                let game = u8::from(unsafe { ORIGINAL_COUNTRY_ACCESS.get()(country, target_tag, p3, p4, 0) } != 0);
+                speed::compared(&SPEED_UP, ours == game, || {
+                    format!("country access {country:#x} -> {target_tag:#x} (flags={flags}): cached={ours}, game={game}")
+                });
+            }
+            return ours;
+        }
+    }
+    unsafe { ORIGINAL_COUNTRY_ACCESS.get()(country, target_tag, p3, p4, tooltip) }
+}
+
+#[called_by_game]
+unsafe extern "C" fn army_access_hook(army: usize, province: usize, p3: u8, p4: u8, p5: u8, p6: u64, tooltip: usize, p8: u8, access_map: usize) -> u8 {
+    if tooltip == 0 && army != 0 && province != 0 {
+        if let Some(pin) = SnapshotPin::acquire() {
+            let snap = pin.get();
+            // Cache only live armies anchored in the stage snapshot; transient
+            // stack/heap units can reuse raw addresses within the same stage.
+            if snap.unit_by_ptr.get(army).is_some() {
+                let prov_id = unsafe { *((province + PROVINCE_ID) as *const i32) };
+                let flags = u8::from(p3 != 0) | (u8::from(p4 != 0) << 1) | (u8::from(p5 != 0) << 2) | (u8::from(p8 != 0) << 3);
+                let norm_p6 = if (p6 >> 56) == 0 { 0 } else { p6 };
+                let key = (army, prov_id, flags, norm_p6);
+                let cached = WORKER_CACHE.with(|cell| {
+                    let mut cache = cell.borrow_mut();
+                    cache.sync_generation(snap.generation);
+                    cache.army_access.get(&key).copied()
+                });
+                let (ours, hit) = if let Some(v) = cached {
+                    (v, true)
+                } else {
+                    let v = u8::from(unsafe { ORIGINAL_ARMY_ACCESS.get()(army, province, p3, p4, p5, p6, 0, p8, access_map) } != 0);
+                    WORKER_CACHE.with(|cell| {
+                        let mut cache = cell.borrow_mut();
+                        cache.sync_generation(snap.generation);
+                        cache.army_access.insert(key, v);
+                    });
+                    (v, false)
+                };
+                if hit && speed::checked(&SPEED_UP) {
+                    let game = u8::from(unsafe { ORIGINAL_ARMY_ACCESS.get()(army, province, p3, p4, p5, p6, 0, p8, access_map) } != 0);
+                    speed::compared(&SPEED_UP, ours == game, || format!("army access {army:#x} -> prov {prov_id} (flags={flags}): cached={ours}, game={game}"));
+                }
+                return ours;
+            }
+        }
+    }
+    unsafe { ORIGINAL_ARMY_ACCESS.get()(army, province, p3, p4, p5, p6, tooltip, p8, access_map) }
+}
+
+#[called_by_game]
+unsafe extern "C" fn hostile_tag_at_hook(out_tag: *mut u64, army: usize, country_tag: u64, province: usize) {
+    if province != 0 {
+        if let Some(pin) = SnapshotPin::acquire() {
+            let snap = pin.get();
+            if let Some(idx) = unsafe { snap.province_index(province) } {
+                if (snap.prov_unit_flags[idx] & (PROV_HAS_STANDING_LAND | PROV_HAS_INCOMING_LAND)) == 0 {
+                    if speed::checked(&SPEED_UP) && !out_tag.is_null() {
+                        let orig = unsafe { *out_tag };
+                        let mut game = orig;
+                        unsafe { ORIGINAL_HOSTILE_TAG_AT.get()(&mut game, army, country_tag, province) };
+                        speed::compared(&SPEED_UP, game == orig, || format!("hostile tag at prov {idx}: snapshot skipped ({orig:#x}), game wrote {game:#x}"));
+                    }
+                    return;
+                }
+            }
+        }
+    }
+    unsafe { ORIGINAL_HOSTILE_TAG_AT.get()(out_tag, army, country_tag, province) }
+}
+
+#[called_by_game]
+unsafe extern "C" fn min_incoming_enemy_days_hook(army: usize, province: usize, min_regs: i32) -> i32 {
+    if province != 0 {
+        if let Some(pin) = SnapshotPin::acquire() {
+            let snap = pin.get();
+            if let Some(idx) = unsafe { snap.province_index(province) } {
+                if (snap.prov_unit_flags[idx] & PROV_HAS_INCOMING_LAND) == 0 {
+                    if speed::checked(&SPEED_UP) {
+                        let game = unsafe { ORIGINAL_MIN_INCOMING_ENEMY_DAYS.get()(army, province, min_regs) };
+                        speed::compared(&SPEED_UP, game == 10000, || format!("min incoming enemy days prov {idx}: snapshot=10000, game={game}"));
+                    }
+                    return 10000;
+                }
+            }
+        }
+    }
+    unsafe { ORIGINAL_MIN_INCOMING_ENEMY_DAYS.get()(army, province, min_regs) }
+}
+
+/// Returns `0` when `0x10d600` is guaranteed to do nothing (no other land army
+/// stands in `province`), or the original `0x10d600` entry address to tail-jump
+/// to otherwise.
+#[called_by_game]
+unsafe extern "C" fn prov_units_scan_target(province: usize, army: usize) -> usize {
+    if province != 0 {
+        if let Some(pin) = SnapshotPin::acquire() {
+            let snap = pin.get();
+            if let Some(idx) = unsafe { snap.province_index(province) } {
+                let mut skip = (snap.prov_unit_flags[idx] & PROV_HAS_STANDING_LAND) == 0;
+                if !skip {
+                    // Fast check for the common case where the only standing unit is `army` itself.
+                    let head = unsafe { *((province + PROVINCE_UNITS) as *const usize) };
+                    if head != 0 && unsafe { *(head as *const usize) } == army && unsafe { *((head + 0x10) as *const usize) } == 0 {
+                        skip = true;
+                    }
+                }
+                if skip {
+                    if speed::checked(&SPEED_UP) {
+                        let mut node = unsafe { *((province + PROVINCE_UNITS) as *const usize) };
+                        let mut has_other_land = false;
+                        while node != 0 {
+                            let u = unsafe { *(node as *const usize) };
+                            node = unsafe { *((node + 0x10) as *const usize) };
+                            if u != 0 && u != army && !unsafe { unit_is_fleet(u) }.unwrap_or(true) {
+                                has_other_land = true;
+                                break;
+                            }
+                        }
+                        speed::compared(&SPEED_UP, !has_other_land, || format!("prov units scan prov {idx}: snapshot skipped but live land unit exists"));
+                    }
+                    return 0;
+                }
+            }
+        }
+    }
+    ORIGINAL_PROV_UNITS_SCAN.get() as usize
+}
+
+/// Naked wrapper for `0x10d600` (23 arguments) that skips the function with
+/// zero stack copying when no other land unit stands in `rcx` (`province`), and
+/// otherwise tail-jumps to the original with all register and stack arguments
+/// untouched.
+#[unsafe(naked)]
+unsafe extern "C" fn prov_units_scan_hook() {
+    std::arch::naked_asm!(
+        call_rust!(called, call prov_units_scan_target -> rax),
+        "test rax, rax",
+        "jz 2f",
+        "jmp rax",
+        "2:",
+        "ret",
+        prov_units_scan_target = sym prov_units_scan_target,
+    );
+}
+
 /// Checked, every snapshot query (threat queries, shared unit strength, unit
-/// morale, and province fort ZoC) is compared against the game's original
+/// morale, province fort ZoC, primitive-country, military access, and empty-
+/// province army-search skips) is compared against the game's original
 /// functions.
 pub const SPEED_UP: SpeedUp = SpeedUp::new("threat-queries", "ai", points, true);
 
@@ -1017,7 +1744,57 @@ fn points() -> Vec<Point> {
             province_fort_zoc_hook as ProvinceFortZocFn,
             &ORIGINAL_FORT_ZOC,
         ),
+        Point::replace(
+            COUNTRY_PRIMITIVE_FN,
+            "40 53 48 83 ec 20 48 8b d9 48 8d 05 60 78 bc 01",
+            "country primitive check",
+            country_primitive_hook as CountryPrimitiveFn,
+            &ORIGINAL_COUNTRY_PRIMITIVE,
+        ),
+        Point::replace(
+            COUNTRY_ACCESS_FN,
+            "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41 55",
+            "country military access check",
+            country_access_hook as CountryAccessFn,
+            &ORIGINAL_COUNTRY_ACCESS,
+        ),
+        Point::replace(
+            CAN_ENTER.rva(),
+            "48 89 5c 24 08 48 89 6c 24 10 56 57 41 56 48 83 ec 70",
+            "army province access query",
+            army_access_hook as ArmyAccessFn,
+            &ORIGINAL_ARMY_ACCESS,
+        ),
+        Point::replace(
+            HOSTILE_TAG_AT_FN,
+            "48 89 54 24 10 48 89 4c 24 08 53 55 56 57 41 54",
+            "AI hostile army tag probe at province",
+            hostile_tag_at_hook as HostileTagAtFn,
+            &ORIGINAL_HOSTILE_TAG_AT,
+        ),
+        Point::replace(
+            MIN_INCOMING_ENEMY_DAYS_FN,
+            "44 89 44 24 18 55 56 41 54 41 55 41 57 48 83 ec 50",
+            "AI incoming enemy arrival days probe",
+            min_incoming_enemy_days_hook as MinIncomingEnemyDaysFn,
+            &ORIGINAL_MIN_INCOMING_ENEMY_DAYS,
+        ),
+        Point::replace(
+            PROV_UNITS_SCAN_FN,
+            "48 89 5c 24 18 4c 89 4c 24 20 48 89 4c 24 08 55 56 57",
+            "AI province standing land-unit aggregator",
+            prov_units_scan_hook as RawEntryFn,
+            &ORIGINAL_PROV_UNITS_SCAN,
+        ),
         Point::keep(0x75b543, "48 8d 0d b6 04 cd 01 e8 91 9b a3 ff", "AI phase updates global threat map").uses(&[THREAT_MAP]),
+        Point::keep(0x77d8c4, "83 79 14 00 0f 84 6a 02 00 00", "AI stage task list count").uses(&[AI_STAGE_LIST_COUNT]),
+        Point::keep(0x78616f, "48 8b 40 08 48 8b 3c c8", "AI stage task list data").uses(&[AI_STAGE_LIST_DATA]),
+        Point::keep(0x1950e6, "80 79 74 00 48 8b e9 0f 84 fc 02 00 00", "threat map initialized flag").uses(&[THREAT_MAP_INITIALIZED]),
+        Point::keep(0x1952ab, "4c 8d 75 18 44 0f b7 c6 49 8b d6 e8 45 01 00 00", "threat map naval buckets offset").uses(&[THREAT_MAP_NAVAL]),
+        Point::keep(0x195325, "48 8b 7d 38 48 8b 1f 48 3b df 0f 84", "threat map stamps head offset").uses(&[THREAT_MAP_STAMPS + 8]),
+        Point::keep(0x177f07, "ff 90 88 00 00 00 33 ff 84 c0", "unit is-fleet vtable slot").uses(&[UNIT_IS_FLEET_SLOT]),
+        Point::keep(0x177f32, "40 38 b8 09 01 00 00 74 04", "terrain inland sea flag").uses(&[TERRAIN_INLAND_SEA]),
+        Point::keep(0x199d79, "66 42 83 7c c0 1c 00 75 51", "country relation friendly count").uses(&[COUNTRY_RELATION_FRIENDLY]),
         Point::keep(0x177ff1, "48 8b 88 d8 00 00 00 8b 79 50 03 79 4c", "fleet strength leader fire and shock pips").uses(&[
             UNIT_LEADER,
             LEADER_FIRE_PIPS,
@@ -1047,24 +1824,49 @@ mod tests {
                 }
             }
         }
-        // Shifted at distance 0 keeps 1.0 (because `dist - 1 == -1 < 0`).
         assert_eq!(table[0][1][0], 1.0_f32);
         assert_eq!(table[1][1][0], 1.0_f32);
-        // Shifted at distance 1 uses `factor * 0.5 + 0.5`.
         assert_eq!(table[0][1][1], 0.875_f32);
         assert_eq!(table[1][1][1], 0.75_f32);
     }
 
     #[test]
-    fn rounding_matches_game_positive_negative_and_zero_self_strength_cases() {
+    fn rounding_matches_game_positive_negative_overflow_and_nan_cases() {
         assert_eq!(round_threat_ratio(10.0, 5.0, 0.0), 1_000_000_000);
         assert_eq!(round_threat_ratio(10.0, 5.0, -1.0), 1_000_000_000);
         assert_eq!(round_threat_ratio(0.0, 0.0, 10.0), 0);
         assert_eq!(round_threat_ratio(5.0, 5.0, 5.0), 500);
         assert_eq!(round_threat_ratio(-1.0, 0.0, 2.0), -500);
+        assert_eq!(round_threat_ratio(1.0e12, 0.0, 1.0), i32::MIN);
+        assert_eq!(round_threat_ratio(f32::NAN, 0.0, 1.0), i32::MIN);
         assert_eq!(round_threat_sum(0.0), 0);
         assert_eq!(round_threat_sum(1.2346), 1235);
         assert_eq!(round_threat_sum(-1.2346), -1235);
+        assert_eq!(round_threat_sum(1.0e12), i32::MIN);
+        assert_eq!(round_threat_sum(f32::NAN), i32::MIN);
+    }
+
+    #[test]
+    fn flat_tables_insert_lookup_and_reset_cleanly() {
+        let mut live = LiveIdTable::default();
+        live.reset(4);
+        live.insert(1, 7, 10);
+        live.insert(2, 2, 20);
+        assert_eq!(live.get(1), Some((7, 10)));
+        assert_eq!(live.get(2), Some((2, 20)));
+        assert_eq!(live.get(99), None);
+
+        live.reset(4);
+        assert_eq!(live.get(1), None);
+
+        let mut ptrs = PtrIndexTable::default();
+        ptrs.reset(4);
+        ptrs.insert(0x1000, 3);
+        ptrs.insert(0x2000, 4);
+        assert_eq!(ptrs.get(0x1000), Some(3));
+        assert_eq!(ptrs.get(0x2000), Some(4));
+        assert_eq!(ptrs.get(0x3000), None);
+        assert_eq!(ptrs.get(0), None);
     }
 
     #[test]
@@ -1095,13 +1897,16 @@ mod tests {
             RawBucket { begin: b0_entries.as_ptr() as usize, end: unsafe { b0_entries.as_ptr().add(b0_entries.len()) } as usize, cap: 0 },
             RawBucket { begin: 0, end: 0, cap: 0 },
         ];
-        let mut live = FastMap::default();
-        live.insert(1u64, (7u8, 10u32));
-        live.insert(2u64, (2u8, 20u32));
+        let mut live = LiveIdTable::default();
+        live.reset(4);
+        live.insert(1u64, 7u8, 10u32);
+        live.insert(2u64, 2u8, 20u32);
 
         let begin = buckets.as_ptr() as usize;
         let end = unsafe { buckets.as_ptr().add(buckets.len()) } as usize;
-        let (offsets, compact) = unsafe { compact_buckets(begin, end, &live) };
+        let mut offsets = Vec::new();
+        let mut compact = Vec::new();
+        unsafe { compact_buckets_into(begin, end, &live, &mut offsets, &mut compact) };
         assert_eq!(offsets, vec![0, 2, 2]);
         assert_eq!(compact.len(), 2);
         assert_eq!((compact[0].days, compact[0].dist, compact[0].quarter_flag, compact[0].unit_idx), (5, 2, 0, 10));

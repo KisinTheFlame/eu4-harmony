@@ -61,6 +61,7 @@ fn wire_all() {
         use session::sessions::Happening;
         match happening {
             Happening::Forgotten(_) => {
+                speed::on_world_reset();
                 capabilities::game::session_forgotten();
                 capabilities::game::signals::session_forgotten();
                 capabilities::game::map::reset_session();
@@ -75,11 +76,13 @@ fn wire_all() {
                 base::log::checkpoint();
             }
             Happening::CampaignChanges => {
+                speed::on_world_reset();
                 capabilities::game::signals::load_begin();
                 capabilities::game::orders::world_replaced();
                 remote::campaign_changes();
             }
             Happening::WorldReset(world_ptr) => {
+                speed::on_world_reset();
                 repairs::world_reset(&native::hooked_memory(), world_ptr);
                 dev::world_reset();
             }
@@ -88,6 +91,7 @@ fn wire_all() {
                 base::report::write();
             }
             Happening::ResetWithHistory => {
+                speed::on_world_reset();
                 capabilities::game::signals::world_reset();
                 capabilities::game::orders::world_replaced();
                 repairs::after_history(&native::hooked_memory());

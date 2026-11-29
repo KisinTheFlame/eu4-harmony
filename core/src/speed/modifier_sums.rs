@@ -254,9 +254,48 @@ unsafe fn push_added_source(set: usize, added: usize) {
     }
 }
 
+/// Returns a 4-bit mask where bit `k` is set iff `(pairs + k)->modifier != EMPTY_MODIFIER`.
+///
+/// Uses SSE2 (baseline on x86_64) to pack all four `i32` modifier IDs out of
+/// two 16-byte loads (`[m0, v0, m1, v1]` and `[m2, v2, m3, v3]`), compare
+/// against `EMPTY_MODIFIER`, and turn non-empty lanes into a bitmask so empty
+/// runs skip 4–8 slots per step without inspecting individual values.
+#[inline]
+unsafe fn non_empty_mask_4(pairs: *const Pair) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::{_mm_castps_si128, _mm_castsi128_ps, _mm_cmpeq_epi32, _mm_loadu_si128, _mm_movemask_ps, _mm_set1_epi32, _mm_shuffle_ps};
+        let v0 = unsafe { _mm_loadu_si128(pairs as *const _) };
+        let v1 = unsafe { _mm_loadu_si128(pairs.add(2) as *const _) };
+        // Shuffle lanes (0, 2) from v0 and (0, 2) from v1 => [m0, m1, m2, m3].
+        let mods = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(v0), _mm_castsi128_ps(v1), 0x88));
+        let empty = _mm_set1_epi32(EMPTY_MODIFIER);
+        let eq = _mm_cmpeq_epi32(mods, empty);
+        let eq_mask = _mm_movemask_ps(_mm_castsi128_ps(eq)) as u32;
+        (!eq_mask) & 0x0f
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let mut mask = 0u32;
+        for k in 0..4 {
+            if unsafe { (*pairs.add(k)).modifier } != EMPTY_MODIFIER {
+                mask |= 1u32 << k;
+            }
+        }
+        mask
+    }
+}
+
+/// Returns an 8-bit mask (one full 64-byte cache line of 8 `Pair`s) where bit
+/// `k` is set iff `(pairs + k)->modifier != EMPTY_MODIFIER`.
+#[inline]
+unsafe fn non_empty_mask_8(pairs: *const Pair) -> u32 {
+    unsafe { non_empty_mask_4(pairs) | (non_empty_mask_4(pairs.add(4)) << 4) }
+}
+
 /// Fast path for merging a non-aliased `by_modifier` source into a `by_modifier`
-/// destination (`0x286` slots, ~85-90% empty): hoists `subtract` and skips four
-/// empty slots per step.
+/// destination (`0x286` slots, ~85-90% empty): hoists `subtract` and skips
+/// empty slots a cache line (8 pairs) at a time using SSE2 bitmasks.
 #[inline]
 unsafe fn sum_by_modifier_into_by_modifier<const SUBTRACT: bool>(
     set: usize,
@@ -267,23 +306,14 @@ unsafe fn sum_by_modifier_into_by_modifier<const SUBTRACT: bool>(
     added_count: usize,
 ) {
     let mut i = 0;
-    while i + 4 <= added_count {
-        let p = unsafe { added_pairs.add(i) };
-        let m0 = unsafe { (*p).modifier };
-        let m1 = unsafe { (*p.add(1)).modifier };
-        let m2 = unsafe { (*p.add(2)).modifier };
-        let m3 = unsafe { (*p.add(3)).modifier };
-        if (m0 == EMPTY_MODIFIER) & (m1 == EMPTY_MODIFIER) & (m2 == EMPTY_MODIFIER) & (m3 == EMPTY_MODIFIER) {
-            i += 4;
-            continue;
-        }
-        for k in 0..4 {
+    while i + 8 <= added_count {
+        let mut mask = unsafe { non_empty_mask_8(added_pairs.add(i)) };
+        while mask != 0 {
+            let k = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
             let idx = i + k;
             let entry = unsafe { *added_pairs.add(idx) };
             let modifier = entry.modifier;
-            if modifier == EMPTY_MODIFIER {
-                continue;
-            }
             let raw = if modifier == idx as i32 {
                 entry.value
             } else if (0..EMPTY_MODIFIER).contains(&modifier) {
@@ -303,7 +333,7 @@ unsafe fn sum_by_modifier_into_by_modifier<const SUBTRACT: bool>(
                 unsafe { append_pair(set, set_pairs, set_count, set_cap, modifier, val) };
             }
         }
-        i += 4;
+        i += 8;
     }
     while i < added_count {
         let entry = unsafe { *added_pairs.add(i) };
@@ -364,7 +394,8 @@ unsafe fn sum_pairs_into_by_modifier<const SUBTRACT: bool>(
 }
 
 /// Fast path for merging a non-aliased `by_modifier` source into a small
-/// pair-mode destination, skipping four empty slots per step.
+/// pair-mode destination, skipping empty slots a cache line (8 pairs) at a time
+/// using SSE2 bitmasks.
 #[inline]
 unsafe fn sum_by_modifier_into_pairs<const SUBTRACT: bool>(
     set: usize,
@@ -375,23 +406,14 @@ unsafe fn sum_by_modifier_into_pairs<const SUBTRACT: bool>(
     added_count: usize,
 ) {
     let mut i = 0;
-    while i + 4 <= added_count {
-        let p = unsafe { added_pairs.add(i) };
-        let m0 = unsafe { (*p).modifier };
-        let m1 = unsafe { (*p.add(1)).modifier };
-        let m2 = unsafe { (*p.add(2)).modifier };
-        let m3 = unsafe { (*p.add(3)).modifier };
-        if (m0 == EMPTY_MODIFIER) & (m1 == EMPTY_MODIFIER) & (m2 == EMPTY_MODIFIER) & (m3 == EMPTY_MODIFIER) {
-            i += 4;
-            continue;
-        }
-        for k in 0..4 {
+    while i + 8 <= added_count {
+        let mut mask = unsafe { non_empty_mask_8(added_pairs.add(i)) };
+        while mask != 0 {
+            let k = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
             let idx = i + k;
             let entry = unsafe { *added_pairs.add(idx) };
             let modifier = entry.modifier;
-            if modifier == EMPTY_MODIFIER {
-                continue;
-            }
             let raw = if modifier == idx as i32 {
                 entry.value
             } else if (0..EMPTY_MODIFIER).contains(&modifier) {
@@ -407,7 +429,7 @@ unsafe fn sum_by_modifier_into_pairs<const SUBTRACT: bool>(
                 unsafe { append_pair(set, set_pairs, set_count, set_cap, modifier, val) };
             }
         }
-        i += 4;
+        i += 8;
     }
     while i < added_count {
         let entry = unsafe { *added_pairs.add(i) };
@@ -468,18 +490,13 @@ pub(super) unsafe fn sum_sets(set: usize, added: usize, subtract: bool) -> usize
                 let mut i = 0;
                 while i < added_count_usize {
                     let added_pairs = if aliased { set_pairs as *const Pair } else { unsafe { *((added + PAIRS) as *const *const Pair) } };
-                    if added_by_mod && !aliased && i + 4 <= added_count_usize {
-                        let p = unsafe { added_pairs.add(i) };
-                        let all_empty = unsafe {
-                            ((*p).modifier == EMPTY_MODIFIER)
-                                & ((*p.add(1)).modifier == EMPTY_MODIFIER)
-                                & ((*p.add(2)).modifier == EMPTY_MODIFIER)
-                                & ((*p.add(3)).modifier == EMPTY_MODIFIER)
-                        };
-                        if all_empty {
-                            i += 4;
+                    if added_by_mod && !aliased && i + 8 <= added_count_usize {
+                        let mask = unsafe { non_empty_mask_8(added_pairs.add(i)) };
+                        if mask == 0 {
+                            i += 8;
                             continue;
                         }
+                        i += mask.trailing_zeros() as usize;
                     }
                     let entry = unsafe { *added_pairs.add(i) };
                     let modifier = entry.modifier;
@@ -678,5 +695,19 @@ mod tests {
         }
         assert_eq!(dst.last().unwrap().modifier, -5);
         assert_eq!(dst.last().unwrap().value, 11);
+    }
+
+    #[test]
+    fn simd_empty_mask_ignores_value_equal_to_empty_sentinel() {
+        let mut arr = [Pair { modifier: EMPTY_MODIFIER, value: EMPTY_MODIFIER }; 11];
+        arr[0] = Pair { modifier: 0, value: EMPTY_MODIFIER };
+        arr[3] = Pair { modifier: 3, value: 0 };
+        arr[7] = Pair { modifier: 7, value: -EMPTY_MODIFIER };
+        arr[8] = Pair { modifier: 8, value: 42 };
+        assert_eq!(unsafe { non_empty_mask_4(arr.as_ptr()) }, 0b1001);
+        assert_eq!(unsafe { non_empty_mask_8(arr.as_ptr()) }, 0b1000_1001);
+
+        let all_empty = [Pair { modifier: EMPTY_MODIFIER, value: EMPTY_MODIFIER }; 8];
+        assert_eq!(unsafe { non_empty_mask_8(all_empty.as_ptr()) }, 0);
     }
 }
