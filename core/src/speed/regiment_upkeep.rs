@@ -18,7 +18,7 @@
 //! In checked mode (`speed::checked`), `0xd5474c` evaluates `0xaebeb0` before
 //! and after merging the remaining 638 country modifiers into `local_108` and
 //! verifies that every regiment's upkeep matches the game's answer.
-use super::modifier_set::{self, LiveModifierSet, ModifierSetView, ModifierStorage};
+use super::modifier_set::{self, LiveModifierSet, MergeSource, ModifierSetView, ModifierStorage};
 use crate::base::called_by_game;
 use crate::native::objects::campaign::modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES};
 use crate::native::points::Point;
@@ -78,7 +78,11 @@ unsafe extern "C" fn filter_country_modifiers(set: usize, country_mods: usize) {
     if checked {
         CHECKED_FLAG.store(1, Ordering::Relaxed);
     }
-    if set == 0 || country_mods == 0 || set == country_mods {
+    if set == 0 || country_mods == 0 {
+        PENDING_CHECK_COUNTRY_MODS.with(|c| c.set(0));
+        return;
+    }
+    if set == country_mods {
         PENDING_CHECK_COUNTRY_MODS.with(|c| c.set(0));
         unsafe { modifier_set::sum_live(set, country_mods, false, false, |_, _, _| {}) };
         return;
@@ -87,7 +91,7 @@ unsafe extern "C" fn filter_country_modifiers(set: usize, country_mods: usize) {
     let src = unsafe { ModifierSetView::from_native(country_mods) };
     if dst.by_modifier() || !src.by_modifier() || src.count() <= 0x23f || !src.has_pairs() || !unsafe { upkeep_transforms_absent() } {
         PENDING_CHECK_COUNTRY_MODS.with(|c| c.set(0));
-        unsafe { modifier_set::sum_live(set, country_mods, false, false, |_, _, _| {}) };
+        unsafe { modifier_set::merge_into(&mut dst, MergeSource::Other(src), false, false, |_, _, _| {}) };
         return;
     }
 

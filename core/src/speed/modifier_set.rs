@@ -88,7 +88,8 @@ impl ModifierSetView {
         if !self.pairs.is_null() && self.count > 0 {
             let words = self.pairs.cast::<u64>();
             for i in 0..self.count {
-                hash = mix(hash, unsafe { *words.add(i) });
+                // `Pair` has 4-byte alignment while `u64` requires 8-byte alignment.
+                hash = mix(hash, unsafe { words.add(i).read_unaligned() });
             }
         }
         hash
@@ -266,7 +267,7 @@ unsafe fn resolve_by_modifier_value(added_pairs: *const Pair, added_count: usize
     let modifier = entry.modifier;
     if modifier == idx as i32 {
         entry.value
-    } else if (0..EMPTY_MODIFIER).contains(&modifier) && (modifier as usize) < added_count {
+    } else if (modifier as usize) < (EMPTY_MODIFIER as usize).min(added_count) {
         unsafe { (*added_pairs.offset(modifier as isize)).value }
     } else {
         entry.value
@@ -290,7 +291,8 @@ unsafe fn add_to_pairs_linear<S: ModifierStorage>(set: &mut S, modifier: i32, va
 /// search/append for out-of-range IDs.
 #[inline]
 unsafe fn add_to_by_modifier_slot<S: ModifierStorage>(set: &mut S, modifier: i32, val: i32) {
-    if (0..EMPTY_MODIFIER).contains(&modifier) && (modifier as usize) < set.count() && !set.pairs_ptr().is_null() {
+    let limit = (EMPTY_MODIFIER as usize).min(set.count());
+    if (modifier as usize) < limit && !set.pairs_ptr().is_null() {
         let slot = unsafe { &mut *set.pairs_mut_ptr().offset(modifier as isize) };
         slot.modifier = modifier;
         slot.value = slot.value.wrapping_add(val);
@@ -644,6 +646,7 @@ pub(crate) unsafe fn sum_live(set: usize, added: usize, subtract: bool, checked:
 /// `source` must be a readable `by_modifier` view whose count covers every ID
 /// in `ids` (out-of-bounds IDs are ignored defensively).
 pub(crate) unsafe fn merge_selected_by_modifier<S: ModifierStorage>(set: &mut S, source: ModifierSetView, ids: &[i32]) {
+    debug_assert!(!set.by_modifier());
     if !source.has_pairs() {
         return;
     }
@@ -672,6 +675,7 @@ pub(crate) unsafe fn merge_selected_by_modifier<S: ModifierStorage>(set: &mut S,
 /// # Safety
 /// `source` must be a readable `by_modifier` view.
 pub(crate) unsafe fn merge_excluding_by_modifier<S: ModifierStorage>(set: &mut S, source: ModifierSetView, excluded: &[i32]) {
+    debug_assert!(!set.by_modifier());
     if !source.has_pairs() {
         return;
     }

@@ -893,5 +893,26 @@ mod tests {
         // After inject returns, real input filtering is active again.
         assert_eq!(win.send(WM_MOUSEMOVE, 0, 0), 0);
         assert_eq!(win.filter_calls.get(), 2);
+
+        // Nested inject preserves injecting depth until the outermost inject exits.
+        win.set_on_event(|w, e| {
+            if matches!(e, Event::Move(_, _)) {
+                w.inject(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0);
+            }
+            false
+        });
+        assert_eq!(win.inject(WM_MOUSEMOVE, 0, 0), 22);
+        assert_eq!(win.filter_calls.get(), 2, "neither outer nor nested inject should invoke real-input filter");
+        assert_eq!(win.set_capture_calls.get(), 0);
+        assert_eq!(win.send(WM_MOUSEMOVE, 0, 0), 0);
+        assert_eq!(win.filter_calls.get(), 3, "outer inject restored injecting depth to 0");
+
+        // Non-modal UI consuming Event::Wheel swallows the message without calling on_wheel.
+        win.filter_real.set(false);
+        win.modal.set(false);
+        win.wheels.borrow_mut().clear();
+        win.set_on_event(|_, e| matches!(e, Event::Wheel(_)));
+        assert_eq!(win.send(WM_MOUSEWHEEL, wheel_wparam(120), 0), 0);
+        assert!(win.wheels.borrow().is_empty());
     }
 }

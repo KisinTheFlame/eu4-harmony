@@ -1353,3 +1353,74 @@ fn task_handle_field_writes_cannot_desynchronize_private_task_state() {
     assert_eq!(e.waiting(), 0);
     assert_eq!(text(e.lua.globals().get("GOT").unwrap()), "real-body:custom-ok");
 }
+
+#[test]
+fn await_all_and_await_any_snapshot_task_list_and_survive_tampering_gc_and_session_drop() {
+    let main = r#"
+        return {
+          on_day = function()
+            local h1 = spawn(function()
+              return http.fetch("https://api.example.com/1").body
+            end)
+            local h2 = spawn(function()
+              return http.fetch("https://api.example.com/2").body
+            end)
+            -- Mutate the public tables and run GC before awaiting.
+            h1.ended, h2.ended = true, true
+            collectgarbage("collect")
+            local list = { h1, h2 }
+            local waiter = spawn(function()
+              local all = await_all(list)
+              ALL_GOT = all[1] .. "," .. all[2]
+            end)
+            local any_waiter = spawn(function()
+              local idx, val = await_any(list)
+              ANY_GOT = idx .. ":" .. val
+            end)
+            -- Mutating the caller's list after await_all/await_any suspended must not break them.
+            list[1] = "corrupted"
+            list[2] = {}
+            WAITERS = { waiter, any_waiter }
+          end,
+          on_drop = function()
+            local h = spawn(function()
+              return http.fetch("https://api.example.com/drop").body
+            end)
+            h.ended = true
+            DROPPED = h
+          end,
+          on_check_drop = function()
+            local ok, err = pcall(function() return DROPPED:await() end)
+            DROP_STATUS = tostring(ok) .. ":" .. tostring(err.code)
+          end,
+        }
+    "#;
+    let (e, host) = load_with("task-list-snapshot", main, &[("eu4-harmony/manifest.toml", NETWORK)]).unwrap();
+    e.handle("on_day", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    e.poll();
+    assert_eq!(e.waiting(), 4);
+
+    // Complete request 2 first, then request 1.
+    let ans2 = fetch::Response { status: 200, headers: Vec::new(), body: "two".into() };
+    *host.requests.lock().unwrap()[1].1.lock().unwrap() = Some(Ok(ans2));
+    e.poll();
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(text(e.lua.globals().get("ANY_GOT").unwrap()), "2:two");
+
+    let ans1 = fetch::Response { status: 200, headers: Vec::new(), body: "one".into() };
+    *host.requests.lock().unwrap()[0].1.lock().unwrap() = Some(Ok(ans1));
+    e.poll();
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(e.waiting(), 0);
+    assert_eq!(text(e.lua.globals().get("ALL_GOT").unwrap()), "one,two");
+
+    // Verify session_over cancels a handle even when the script wrote h.ended = true.
+    e.handle("on_drop", &[]);
+    assert_eq!(e.waiting(), 1);
+    e.session_over();
+    assert_eq!(e.waiting(), 0);
+    e.handle("on_check_drop", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+    assert_eq!(text(e.lua.globals().get("DROP_STATUS").unwrap()), "false:cancelled");
+}

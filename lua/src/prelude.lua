@@ -190,22 +190,28 @@ async = function(fn)
   end
 end
 
--- The tasks a list holds, checked.
+-- Validates every element of `tasks` and returns a private sequential copy so
+-- mutations to the caller's table while suspended (or a custom `__len`) cannot
+-- desynchronize `await_all` / `await_any`.
 local function task_list(name, tasks)
   if type(tasks) ~= "table" then
     error(name .. " takes a list of tasks, not a " .. type(tasks), 3)
   end
+  local copy = {}
   for i = 1, #tasks do
-    check_task(name, tasks[i], 3)
+    local t = tasks[i]
+    check_task(name, t, 3)
+    copy[i] = t
   end
-  return tasks
+  return copy
 end
 
 await_all = function(tasks)
-  task_list("await_all", tasks)
+  local list = task_list("await_all", tasks)
   while true do
     local running_still = {}
-    for _, t in ipairs(tasks) do
+    for i = 1, #list do
+      local t = list[i]
       local state = task_states[t]
       if not state.ended then
         running_still[#running_still + 1] = t
@@ -219,20 +225,20 @@ await_all = function(tasks)
     await_some("await_all", running_still, 2)
   end
   local results = {}
-  for i, t in ipairs(tasks) do
-    results[i] = task_states[t].results[1]
+  for i = 1, #list do
+    results[i] = task_states[list[i]].results[1]
   end
   return results
 end
 
 await_any = function(tasks)
-  task_list("await_any", tasks)
-  if #tasks == 0 then
+  local list = task_list("await_any", tasks)
+  if #list == 0 then
     error("await_any takes at least one task", 2)
   end
   while true do
-    for i, t in ipairs(tasks) do
-      local state = task_states[t]
+    for i = 1, #list do
+      local state = task_states[list[i]]
       if state.ended then
         if state.error ~= nil then
           raise(state.error)
@@ -240,7 +246,7 @@ await_any = function(tasks)
         return i, unpack(state.results, 1, state.results.n)
       end
     end
-    await_some("await_any", tasks, 2)
+    await_some("await_any", list, 2)
   end
 end
 

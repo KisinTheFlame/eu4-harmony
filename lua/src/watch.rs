@@ -380,4 +380,16 @@ mod tests {
         assert!(ledger.end(1, &mut |s, on| hooks.hook(s, on)));
         assert!(!hooks.is_on(0x100));
     }
+
+    #[test]
+    fn watch_guard_drop_clears_entry_even_without_finish() {
+        let lua = mlua::Lua::new();
+        let main = crate::sandbox::main_state(&lua);
+        {
+            let _guard = WatchGuard::start(main, None);
+            assert!(ledger().running.iter().any(|r| r.state == main as usize));
+        }
+        assert!(!ledger().running.iter().any(|r| r.state == main as usize));
+        assert!(!end());
+    }
 }
