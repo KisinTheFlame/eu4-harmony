@@ -357,12 +357,24 @@ pub mod diplomacy_dialog {
 pub mod edit_box {
     /// Its keyboard listener interface, [`super::classes::EDIT_BOX_LISTENER`].
     pub const LISTENER: usize = 0x1d0;
+    /// Its text drawing node (`CTextBoxRenderer` or standalone text node).
+    pub const TEXT_NODE: usize = 0x1e8;
     /// Its caret's sprite.
     pub const CARET_SPRITE: usize = 0x1f0;
     /// Its text editor (see [`super::editor`]).
     pub const EDITOR: usize = 0xc8;
+    /// Arguments passed to [`TEXT_NODE`]'s [`TEXT_NODE_SET_TEXT`] method.
+    pub const TEXTURE_NAME: usize = 0x200;
+    pub const FONT_NAME: usize = 0x220;
+    pub const TEXT_SIZE_X: usize = 0x258;
+    pub const TEXT_SIZE_Y: usize = 0x25c;
     /// Whether it has the keyboard, u8.
     pub const FOCUSED: usize = 0x260;
+    /// Whether it masks characters with `*`, u8.
+    pub const PASSWORD: usize = 0x262;
+    /// Length fields of its custom mask and masked-text strings (0 for ordinary boxes).
+    pub const MASK_LEN: usize = 0x2d0;
+    pub const MASKED_TEXT_LEN: usize = 0x2f0;
     /// Where UpdateCaret takes the caret's place from, relative to the box's
     /// parent: two insets for x and two for y (i32 each), and at
     /// `[box + SHIFT_HOLDER] + SHIFT` a shift (x, y).
@@ -370,8 +382,10 @@ pub mod edit_box {
     pub const INSET_Y: [usize; 2] = [0x290, 0x244];
     pub const SHIFT_HOLDER: usize = 0x1e0;
     pub const SHIFT: usize = 0x32604;
-    /// The method that gives its place on screen (x, y).
+    /// Methods, by vtable offset: its place on screen (x, y), and the text
+    /// node's method that updates its displayed string.
     pub const PLACE: usize = 0xd8;
+    pub const TEXT_NODE_SET_TEXT: usize = 0x1b8;
 }
 
 /// A text editor, [`classes::EDITOR`].
@@ -381,8 +395,28 @@ pub mod editor {
     /// The caret: byte column within its line and line, u16 each.
     pub const COLUMN: usize = 0x54;
     pub const LINE: usize = 0x56;
+    /// The inner drawing area (size minus border), u16 each.
+    pub const WIDTH: usize = 0x68;
+    pub const HEIGHT: usize = 0x6a;
+    /// Selection anchor: byte column within its line and line, u16 each.
+    pub const SELECTION_COLUMN: usize = 0x92;
+    pub const SELECTION_LINE: usize = 0x94;
     /// The font it draws with.
     pub const FONT: usize = 0x98;
+    /// Cached caret and selection pixel offsets (packed x low16 | y high16) and
+    /// their (col, line) cache keys.
+    pub const CARET_OFFSET_CACHE: usize = 0xa2;
+    pub const SELECTION_OFFSET_CACHE: usize = 0xa6;
+    pub const CARET_CACHE_KEY: usize = 0xaa;
+    pub const SELECTION_CACHE_KEY: usize = 0xae;
+    /// Editor behavior flags: Enter inserts newline, multiline layout, disable
+    /// width wrapping, line cap (-1 for unlimited), and whether font formatting
+    /// codes are parsed when measuring width.
+    pub const NEWLINE_ON_ENTER: usize = 0xd8;
+    pub const MULTILINE: usize = 0xd9;
+    pub const NO_WRAP: usize = 0xda;
+    pub const MAX_LINES: usize = 0xdc;
+    pub const FORMATTING: usize = 0xe4;
     /// Methods, by vtable offset: select one character to the left or the
     /// right, and "the caret moved", which Up and Down call last.
     pub const SELECT_LEFT: usize = 0xd0;
@@ -528,10 +562,45 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x15342adusize, "44 8b bf 8c 02 00 00 44 03 bf 40 02 00 00 44 03 7d 30 45 03 fb", "edit box caret x")
             .uses(&[edit_box::INSET_X[0], edit_box::INSET_X[1]]),
         Point::keep(0x15342c2usize, "8b 87 90 02 00 00 03 87 44 02 00 00 03 45 34", "edit box caret y").uses(&[edit_box::INSET_Y[0], edit_box::INSET_Y[1]]),
+        Point::keep(
+            0x1534eccusize,
+            "49 8b 8e e8 01 00 00 48 8b 01 4c 8b 90 b8 01 00 00 4d 8d 8e 20 02 00 00 4d 8d 86 00 02 00 00 c6 44 24 40 00 44 89 64 24 38 49 8b 86 40 02 00 00 48 89 44 24 30 41 8b 86 5c 02 00 00 89 44 24 28 41 8b 86 58 02 00 00 89 44 24 20 48 8d 55 d7 41 ff d2",
+            "edit box text node update",
+        )
+        .uses(&[
+            edit_box::TEXT_NODE,
+            edit_box::TEXT_NODE_SET_TEXT,
+            edit_box::FONT_NAME,
+            edit_box::TEXTURE_NAME,
+            edit_box::INSET_X[1],
+            edit_box::TEXT_SIZE_Y,
+            edit_box::TEXT_SIZE_X,
+        ]),
+        Point::keep(0x1534e83usize, "41 80 be 62 02 00 00 00", "edit box password flag").uses(&[edit_box::PASSWORD]),
+        Point::keep(0x15334ebusize, "4d 89 a6 d0 02 00 00", "edit box mask length").uses(&[edit_box::MASK_LEN]),
+        Point::keep(0x15343c8usize, "48 83 bf f0 02 00 00 00", "edit box masked text length").uses(&[edit_box::MASKED_TEXT_LEN]),
         // Editor.
         Point::keep(0x1537020usize, "48 83 c1 30", "editor text").uses(&[editor::TEXT]),
         Point::keep(0x1538e42usize, "66 3b 47 56 75 06 66 3b 47 54", "editor caret line and column").uses(&[editor::LINE, editor::COLUMN]),
         Point::keep(0x15360bcusize, "48 8b 89 98 00 00 00", "editor font").uses(&[editor::FONT]),
+        Point::keep(0x153361eusize, "66 41 89 77 68 66 41 89 4f 6a", "editor inner width and height").uses(&[editor::WIDTH, editor::HEIGHT]),
+        Point::keep(
+            0x1536088usize,
+            "0f b7 81 ac 00 00 00 66 39 41 56 75 1a 0f b7 81 aa 00 00 00 66 39 41 54 75 0d 8b 81 a2 00 00 00 89 02 e9 13 01 00 00",
+            "editor caret pixel offset cache",
+        )
+        .uses(&[editor::CARET_CACHE_KEY, editor::CARET_CACHE_KEY + 2, editor::CARET_OFFSET_CACHE]),
+        Point::keep(
+            0x1535ed8usize,
+            "0f b7 81 b0 00 00 00 66 39 81 94 00 00 00 75 1d 0f b7 81 ae 00 00 00 66 39 81 92 00 00 00 75 0d 8b 81 a6 00 00 00 89 02 e9 29 01 00 00",
+            "editor selection anchor and pixel offset cache",
+        )
+        .uses(&[editor::SELECTION_COLUMN, editor::SELECTION_LINE, editor::SELECTION_CACHE_KEY, editor::SELECTION_CACHE_KEY + 2, editor::SELECTION_OFFSET_CACHE]),
+        Point::keep(0x15367cbusize, "80 bf d8 00 00 00 00", "editor newline on enter").uses(&[editor::NEWLINE_ON_ENTER]),
+        Point::keep(0x1536de4usize, "80 bf d9 00 00 00 00 75 72 66 83 7f 6a 00 76", "editor multiline and height check").uses(&[editor::MULTILINE, editor::HEIGHT]),
+        Point::keep(0x15374d2usize, "45 38 a5 da 00 00 00", "editor no wrap flag").uses(&[editor::NO_WRAP]),
+        Point::keep(0x1536e35usize, "8b 8f dc 00 00 00 83 f9 ff 74", "editor max lines").uses(&[editor::MAX_LINES]),
+        Point::keep(0x15360feusize, "44 0f b6 a6 e4 00 00 00", "editor width formatting flag").uses(&[editor::FORMATTING]),
         // Classes, where their constructors set them.
         Point::keep(0x10b55fcusize, "48 8d 05 15 2c ca 00 49 89 04 24 48 8d 05 ea 2b ca 00", "button and signal classes")
             .uses(&[classes::BUTTON, classes::SIGNAL]),

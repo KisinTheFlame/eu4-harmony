@@ -4922,7 +4922,7 @@
 "0x141548f" = { kind = "code", name = "ordinary tooltip hit return", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415703" = { kind = "code", name = "submit the final tooltip aggregate", notes = ["game/interface/panel-entry-text.md"] }
 "0x14159d2" = { kind = "code", name = "the tooltip's place worked out", notes = ["game/interface/frame-lifecycle.md"] }
-"0x1415bf0" = { kind = "function", name = "prepare the final tooltip content", notes = ["game/interface/main-menu.md", "game/interface/panel-entry-text.md"] }
+"0x1415bf0" = { kind = "function", name = "prepare the final tooltip content", notes = ["game/interface/main-menu.md", "game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
 "0x14164a0" = { kind = "function", name = "offset the tooltip and keep it wholly on screen", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1417b90" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
 "0x1418e70" = { kind = "function", notes = ["game/military/units.md", "game/provinces/trade-range-and-naval-supply.md"] }
@@ -4989,6 +4989,7 @@
 "0x1462aa0" = { kind = "function", notes = ["game/interface/interface-bindings.md", "game/provinces/map-modes.md"] }
 "0x1462e20" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
 "0x1463eed" = { kind = "code", notes = ["game/military/units.md"] }
+"0x1465090" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x1465e20" = { kind = "function", notes = ["game/military/units.md"] }
 "0x1465f60" = { kind = "function", notes = ["game/military/units.md"] }
 "0x146c7aa" = { kind = "code", notes = ["game/military/units.md"] }
@@ -5242,7 +5243,7 @@
 "0x14ddec0" = { kind = "function", name = "merge GUI input candidates from sampled points", notes = ["game/interface/window-ordering.md"] }
 "0x14de440" = { kind = "function", name = "collect reverse-order GUI hits at sampled points", notes = ["game/interface/window-ordering.md"] }
 "0x14deaf0" = { kind = "function", notes = ["game/interface/window-activation.md", "game/interface/window-construction.md"] }
-"0x14debe0" = { kind = "function", name = "select the visible element under the cursor", notes = ["game/interface/panel-entry-text.md"] }
+"0x14debe0" = { kind = "function", name = "select the visible element under the cursor", notes = ["game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
 "0x14dee60" = { kind = "function", name = "flush retired GUI scene nodes", notes = ["game/interface/window-input-refresh.md"] }
 "0x14defd0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x14df050" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/program/headless.md", "game/program/loading.md"] }
@@ -5394,14 +5395,19 @@
 "0x153320c" = { kind = "leaf", name = "hide a list through its visual interface", notes = ["game/interface/panel-entry-text.md"] }
 "0x1533224" = { kind = "leaf", name = "show a list through its visual interface", notes = ["game/interface/panel-entry-text.md"] }
 "0x1533360" = { kind = "function", notes = ["game/interface/text-input.md"] }
+"0x1533d90" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x1534190" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x15343bc" = { kind = "code", name = "edit box caret position", notes = ["game/interface/text-input.md"] }
-"0x1534bb0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
+"0x1534560" = { kind = "function", notes = ["game/interface/text-input.md"] }
+"0x1534bb0" = { kind = "function", notes = ["game/interface/text-input.md", "game/interface/window-activation.md"] }
 "0x1535250" = { kind = "function", notes = ["game/interface/text-input.md", "game/interface/window-activation.md"] }
 "0x153539b" = { kind = "code", notes = ["game/interface/text-input.md"] }
+"0x15353f0" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x15354e0" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x15355f7" = { kind = "code", name = "edit box character", notes = ["game/interface/text-input.md"] }
 "0x153560a" = { kind = "code", name = "edit box inserts the character", notes = ["game/interface/text-input.md"] }
+"0x1535eb0" = { kind = "function", notes = ["game/interface/text-input.md"] }
+"0x1536060" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x153646f" = { kind = "code", name = "editor click", notes = ["game/interface/text-input.md"] }
 "0x15366c0" = { kind = "function", notes = ["game/interface/text-input.md", "game/interface/window-activation.md"] }
 "0x1536a31" = { kind = "code", name = "editor Shift with Left or Right", notes = ["game/interface/text-input.md"] }
@@ -5733,7 +5739,7 @@
 "0x159b113" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x159b470" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159b68b" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
-"0x159b7c0" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x159b7c0" = { kind = "function", notes = ["game/interface/text-input.md", "game/interface/unicode-text.md"] }
 "0x159c600" = { kind = "function", notes = ["game/interface/gui-drawing.md", "game/interface/unicode-text.md"] }
 "0x159c837" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159cec9" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
@@ -6716,6 +6722,7 @@
 "0x1d91358" = { kind = "data", notes = ["game/interface/window-activation.md"] }
 "0x1d917d8" = { kind = "data", notes = ["game/interface/text-input.md"] }
 "0x1d91810" = { kind = "data", notes = ["game/interface/interface-bindings.md"] }
+"0x1d91a88" = { kind = "data", notes = ["game/interface/text-input.md"] }
 "0x1d91cd0" = { kind = "data", notes = ["game/program/saves.md"] }
 "0x1d92200" = { kind = "data", notes = ["game/program/saves.md"] }
 "0x1d92408" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }

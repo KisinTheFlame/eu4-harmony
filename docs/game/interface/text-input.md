@@ -41,24 +41,33 @@ The outer edit box's constructor is `0x1533360` (vtable 0x1d91358). The text edi
 | +0x90 | Has a selection (`0x1539010` reads only this byte) |
 | +0x92 / +0x94 | Column / line of the selection's start |
 | +0x98 | Font |
+| +0xa2 / +0xa6 | Cached caret / selection pixel offset (`x | y << 16`, u32) |
+| +0xaa / +0xae | Cached `(column, line)` keys for caret / selection pixel offset |
 | +0xb8 | Forbidden characters |
-| +0xd8 / +0xd9 | Enter inserts a line break / multi-line |
+| +0xd8 / +0xd9 | Enter inserts a line break / multi-line (`0x1533360` sets `+0xd9` to 0) |
+| +0xda | Disable width wrapping (`0x1537480` splits only on `\n` when non-zero) |
 | +0xdc | Line limit (-1 for no limit) |
 | +0xe0 | Byte limit (default 1,000,000; the edit box constructor sets it to 250) |
-| +0xe4 | Formatting characters not allowed |
+| +0xe4 | Formatting flag passed to `font->vt[0x60]` (`0x159b7c0`) and checked by OnChar's `"§¤£@{}` filter |
 
-The outer edit box: `+0x1d0` keyboard listener interface, `+0x1f0` caret sprite, `+0x260` has focus, `+0x261` disabled, `+0x262` password box.
+The outer edit box: `+0x1d0` keyboard listener interface, `+0x1e8` text drawing node (its `+0x118` owner points back to the edit box for cursor hits in `0x14debe0`), `+0x1f0` caret sprite, `+0x1f8` selection highlight sprite, `+0x200` / `+0x220` / `+0x240` / `+0x258` / `+0x25c` texture/font/border/size arguments passed to `text_node->vt[0x1b8]`, `+0x260` has focus, `+0x261` disabled, `+0x262` password box, `+0x2c0` (`+0x2d0` len) custom mask string, `+0x2e0` (`+0x2f0` len) masked text string.
 
 **Methods used**:
 
 | Method | RVA |
 |---|---|
+| Edit box destructor | 0x1533d90 |
+| Edit box per-frame update `vt[0x40]` | 0x1534ad0 |
+| Edit box click `(edit_box, i32[2]* pos)` | 0x1534560 |
+| Edit box update displayed text | 0x1534bb0 |
+| Edit box focus `vt[0xb8]` / blur `vt[0xc0]` | 0x1535250 / 0x15353f0 |
 | Line and column to index `(inner, line, column) → index` | 0x153aa90 |
 | Set the caret by index `(inner, index)` | 0x1536f50 |
 | Delete one byte `(inner, index)` | 0x153ab90 |
 | Insert text `vt[0xa0]`(inner, std::string*) | 0x1536b80 |
 | Set text `vt[0x80]` (clear, then insert) | 0x1536610 |
 | The caret's pixel offset in the text `vt[0x58]` | 0x1536060 |
+| The selection anchor's pixel offset in the text `vt[0x1c0]` | 0x1535eb0 |
 | Select a word to the left `vt[0x128]` (Ctrl+Backspace calls it first, then cuts) | 0x1538a70 |
 | Cut `vt[0x178]` / delete the selection `vt[0x188]` | 0x1539090 / 0x1539320 |
 | Left / Right | 0x15384d0 / 0x15385a0 |
@@ -85,6 +94,15 @@ The outer edit box: `+0x1d0` keyboard listener interface, `+0x1f0` caret sprite,
   - The line splitter `0x1537480` first looks for the first space: if there is none, or the first word does not fit, it breaks right at `0x1537210`'s result; otherwise it uses `0x1539820` to find the last space in the part that fits and breaks there. Chinese has no spaces, so a Latin-script name inside Chinese text gets cut apart.
   - The country history window (the "History" button beside the minimap) lays out its text in a hidden multi-line text component (built at `0x1044e97`, its width the window's width minus 0x28), then splits it at line breaks into separate `king_entry_text` entries, so it takes this path too.
   - While text remains to be placed, the framework moves `0x1537210`'s result further back to the last place where a line may break (Unicode rules). With spaces, the result does not change: the place after a space was already a break.
+
+**Single-line edit box display, ellipsis, and horizontal scroll**:
+
+- `CEditBox::UpdateText` (`0x1534bb0`) always sends only a single line (`lines[min(caret_line, lines.size() - 1)]`) to `text_node->vt[0x1b8]`. Meanwhile `0x1537480` wraps text whenever `font->GetWidth(line) + width("O") > inner.width` (unless `+0xda` is set), and `0x1465090` (army panel `unitname`, 130x22 px) populates `SetText` and calls `0x1534bb0` *before* setting `max_lines = 1` at `+0x1a4`. Because `22 / line_height < 1` is false for 2 lines, line 1 survives and the caret sits at its end; `0x1534bb0` then displays only line 1 (for example, `"团"` alone for `"弗里斯兰自由佣兵团"`).
+- Across all 102 `editBoxType` definitions, only tall multi-line inputs (such as chat inputs and `idea_desc_box`, with `max_lines > 1` or `inner.height >= 3 * line_height`) are meant to hold multiple lines.
+- **What the framework does** (for single-line, non-password, unmasked `CEditBox` instances without `\n`, excluding standalone `0x1d91a88` editors):
+  - `0x1537480` temporarily sets `+0xda` (`no_wrap`) so `inner.text` stays intact on line 0 and `max_lines = 1` never backspaces characters out of `inner.text`.
+  - When unfocused, `0x1534bb0` measures against the full `inner.width` (without subtracting `width("O")`) and, if wider, truncates on a character boundary with `"..."`. While truncated and hovered, the native tooltip seam (`0x1415bf0`) merges the full text into the main tooltip string (`+0x00`) without touching any delayed string (`+0x20`) or flags.
+  - When focused, `0x1534bb0` tracks a character-aligned horizontal viewport (`scroll_byte`) that follows the caret and pulls left on deletion, keeping `0x1536060` (caret/IME offset), `0x1535eb0` (selection highlight anchor), and `0x1534560` (click positioning) synchronized. Focus (`0x1535250`) and blur (`0x15353f0`) refresh the display immediately, and `0x1533d90` clears tracked state on destruction.
 
 **Key handling**: `0x15366c0`(inner, event) is inner's `vt[0xa8]`. The outer edit box's `vt[0x48]` (0x1534190) hands keys to it while the box has focus; the return value says whether the key was handled. Keys that were not handled go on to other parts of the interface, the map for example.
 
