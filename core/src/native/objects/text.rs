@@ -4,13 +4,21 @@
 
 /// A font (vtable 0x1d99120).
 pub mod font {
+    /// Its vtable, by RVA.
+    pub const CLASS: usize = 0x1d99120;
     /// Its name in the `.gfx` files (`vic_18`), a `std::string`: the game
     /// looks fonts up by it.
     pub const NAME: usize = 0x18;
+    /// Pixel offsets added to caret and selection positions, i32 each.
+    pub const OFFSET_X: usize = 0x38;
+    pub const OFFSET_Y: usize = 0x3c;
     /// The color its text is drawn in, 0xAARRGGBB, from the `color` its
     /// `.gfx` files give it (0 when they give none): its page is tinted with
     /// it.
     pub const COLOR: usize = 0x58;
+    /// Methods, by vtable offset: width of a byte slice `(font, text, len, formatting)`.
+    pub const GET_WIDTH: usize = 0x60;
+    pub const GET_WIDTH_FN: usize = 0x159b7c0;
     /// 256 pointers to glyph records, by byte (the font's own table).
     pub const OWN_GLYPHS: usize = 0x120;
     /// The line height, i32; times [`SCALE`] it is the line in GUI units.
@@ -131,6 +139,13 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1595cf2usize, "49 89 84 ff 20 01 00 00", "font own glyph table").uses(&[font::OWN_GLYPHS]),
         Point::keep(0x159ba20usize, "66 0f 6e 81 60 09 00 00 0f 5b c0 f3 0f 59 81 68 09 00 00", "font line height and scale")
             .uses(&[font::LINE_HEIGHT, font::SCALE]),
+        Point::method(font::CLASS, font::GET_WIDTH, font::GET_WIDTH_FN, "font text width method"),
+        Point::keep(
+            0x153618cusize,
+            "48 8b 96 98 00 00 00 41 0f b7 0e 03 4a 38 8b c5 85 c9 66 0f 4f c1 66 41 89 06 41 0f b7 46 02 03 42 3c",
+            "font caret pixel offsets",
+        )
+        .uses(&[font::OFFSET_X, font::OFFSET_Y]),
         // Made 1.0, through the glyph table in rdi.
         Point::keep(0x1594663usize, "c7 87 48 08 00 00 00 00 80 3f", "font scale made").uses(&[font::SCALE_FROM_GLYPHS]),
         // The page load reads the interface scale through the context.

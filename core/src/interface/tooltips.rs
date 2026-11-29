@@ -1,7 +1,9 @@
 //! One native tooltip presentation seam. The game still picks its element,
 //! times delayed text, lays out colors and line breaks, rebuilds only changed
-//! text, and places the tooltip within the screen. Only a framework-owned
-//! target replaces the final content (research/panel-entry-text.md).
+//! text, and places the tooltip within the screen. Framework-owned targets
+//! replace the final content (research/panel-entry-text.md), and ellipsized
+//! single-line edit boxes merge their full text into the main string while
+//! keeping any native delayed text and flags intact.
 use crate::{base::Result, native::game_string, native::hooks::Call, native::memory::Memory, native::points::Point};
 mod drawing;
 mod handoff;
@@ -58,25 +60,51 @@ fn content_before(call: &mut Call) {
     }
     let framework = super::framework_tooltip_at();
     let content = with_handoff(|handoff| handoff.content(framework));
+    let m = call.memory();
+    let aggregate = call.arg(1);
     let text = match content {
         Some(Content::Framework(text)) => {
-            if let Err(e) = drawing::showing(&call.memory(), call.arg(0), &text) {
+            if let Err(e) = drawing::showing(&m, call.arg(0), &text) {
                 drawing::clear();
                 log!("native self-drawn tooltip binding: {e}");
             }
             Some(text)
         }
-        Some(Content::Managed(target)) => crate::interface::windows::managed_tooltip(target)
-            .or_else(|| crate::interface::ui::managed_tooltip(target))
-            .or_else(|| super::multiplayer_tooltip(target)),
+        Some(Content::Managed(target)) => {
+            let managed = crate::interface::windows::managed_tooltip(target)
+                .or_else(|| crate::interface::ui::managed_tooltip(target))
+                .or_else(|| super::multiplayer_tooltip(target));
+            if managed.is_none() {
+                if let Some(full) = crate::text::unicode::edit_box_view::truncated_tooltip(&m, target) {
+                    let existing = game_string::read(&m, aggregate).unwrap_or_default();
+                    if let Some(merged) = crate::text::unicode::edit_box_view::merge_tooltip(&full, &existing) {
+                        if let Err(e) = replace_main(&m, aggregate, &merged) {
+                            log!("edit box tooltip merge failed: {e}");
+                        }
+                    }
+                }
+                return;
+            }
+            managed
+        }
         None => None,
     };
     // None is an unmanaged hit: preserve both native strings and every flag.
     // Some(empty) is an explicitly empty or hidden managed target.
     let Some(text) = text else { return };
-    if let Err(e) = replace(&call.memory(), call.arg(1), &text) {
+    if let Err(e) = replace(&m, aggregate, &text) {
         log!("tooltip content replacement failed: {e}");
     }
+}
+
+fn replace_main(m: &Memory, aggregate: usize, text: &[u8]) -> Result<()> {
+    let empty = game_string::empty().map(usize::to_le_bytes);
+    game_string::destroy_checked(m, aggregate)?;
+    m.write(aggregate, empty.as_flattened())?;
+    if !text.is_empty() {
+        game_string::append_checked(m, aggregate, text)?;
+    }
+    Ok(())
 }
 
 fn replace(m: &Memory, aggregate: usize, text: &[u8]) -> Result<()> {

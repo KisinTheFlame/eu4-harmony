@@ -9,6 +9,7 @@ mod costs;
 mod distance;
 mod dxt;
 mod edit_box;
+pub(crate) mod edit_box_view;
 mod fill;
 mod fitted_text;
 mod floating_text;
@@ -81,6 +82,7 @@ pub fn points() -> Vec<Point> {
     points.extend(text_width::points());
     points.extend(input::points());
     points.extend(edit_box::points());
+    points.extend(edit_box_view::points());
     points.extend(pixels::points());
     points
 }
