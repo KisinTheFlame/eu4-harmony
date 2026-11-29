@@ -289,9 +289,8 @@ pub struct Extension {
     /// The prelude's own function that marks a spawned task's handle
     /// cancelled, for a task dropped with its session.
     dropped: Function,
-    /// Private weak-keyed table mapping each task handle to its internal state
-    /// (`ended`, `results`, `error`).
-    task_states: Table,
+    /// The prelude's own function that checks a task's private `ended` flag.
+    task_ended: Function,
     /// The sentinel a function that waits returns to its Lua wrapper.
     wait: LuaValue,
     /// What its tasks are to wait for, shared with its sandbox.
@@ -478,7 +477,7 @@ pub fn open(index: usize, m: &Mod, host: Arc<dyn Host>) -> Result<Arc<Extension>
         game: opened.game,
         press: opened.press,
         dropped: opened.dropped,
-        task_states: opened.task_states,
+        task_ended: opened.task_ended,
         wait: opened.wait,
         waits,
         state: Mutex::new(State::default()),
@@ -621,23 +620,32 @@ impl Drop for ExecutionContext {
 
 impl Extension {
     /// Runs one monitored Lua call under the active extension context and time
-    /// limit, records its duration and timeout streak, passes the raw call
-    /// result to `finish` (for error logging or task queueing), and stops the
-    /// extension if consecutive timeouts reached the limit.
-    fn run_monitored<R, T>(&self, state: *const std::ffi::c_void, task: Option<Thread>, run: impl FnOnce() -> R, finish: impl FnOnce(R) -> T) -> T {
+    /// limit, records its duration and timeout streak for top-level stretches,
+    /// passes the raw call result and timeout flag to `finish` (for error
+    /// logging or task queueing), and stops the extension if consecutive
+    /// timeouts reached the limit.
+    fn run_monitored<R, T>(&self, state: *const std::ffi::c_void, task: Option<Thread>, run: impl FnOnce() -> R, finish: impl FnOnce(R, bool) -> T) -> T {
         let ctx = ExecutionContext::enter(self.serial, task);
+        let is_top_level = ctx.previous_serial.is_none();
         // A task `spawn` runs has its error written on the task that spawned
         // it, which is watched already; a top-level task writes errors on main.
         let main = self.main as *const std::ffi::c_void;
-        let also = (ctx.previous_serial.is_none() && state != main).then_some(main);
+        let also = (is_top_level && state != main).then_some(main);
         let guard = watch::WatchGuard::start(state, also);
         let started = Instant::now();
         let ran = run();
         let elapsed = started.elapsed();
         let timed_out = guard.finish();
         drop(ctx);
-        self.count(elapsed, timed_out);
-        let out = finish(ran);
+        // Only top-level stretches update timing totals and consecutive
+        // timeout counts: nested `spawn` stretches share the enclosing turn,
+        // so counting them would double-count elapsed time, triple-increment
+        // a single timeout, or let a trivial `spawn(function() end)` reset
+        // `timeouts` to 0 before an infinite loop.
+        if is_top_level {
+            self.count(elapsed, timed_out);
+        }
+        let out = finish(ran, timed_out);
         self.stop_if_timed_out();
         out
     }
@@ -654,7 +662,7 @@ impl Extension {
                 let result = thread.resume::<MultiValue>(args);
                 (thread, result)
             },
-            |(thread, result)| {
+            |(thread, result), _timed_out| {
                 let outcome = match result {
                     Err(e) => Stretch::Failed(e.to_string()),
                     Ok(_) if thread.status() != ThreadStatus::Resumable => Stretch::Done,
@@ -842,17 +850,7 @@ impl Extension {
                     None if now >= *deadline => Some(fetch::answer(&self.lua, Err(fetch::Failure::Timeout))),
                     None => None,
                 },
-                Waiting::Tasks(handles) => handles
-                    .iter()
-                    .any(|h| {
-                        self.task_states
-                            .raw_get::<Option<Table>>(h.clone())
-                            .ok()
-                            .flatten()
-                            .and_then(|state| state.raw_get::<bool>("ended").ok())
-                            .unwrap_or(false)
-                    })
-                    .then(|| Ok(MultiValue::new())),
+                Waiting::Tasks(handles) => handles.iter().any(|h| self.task_ended.call::<bool>(h.clone()).unwrap_or(false)).then(|| Ok(MultiValue::new())),
             };
             match came {
                 None => still.push(task),
@@ -961,11 +959,15 @@ impl Extension {
             self.main as *const std::ffi::c_void,
             None,
             || save_data.call::<LuaValue>(self.game.clone()),
-            |returned| {
-                let value = returned.map_err(|err| err.to_string()).and_then(|v| values::to_json(&v)).and_then(|v| {
-                    eu4_harmony_remote::checks::save_data::size(v.to_string().len()).map_err(|r| r.message)?;
-                    Ok(v)
-                });
+            |returned, timed_out| {
+                let value = if timed_out {
+                    Err(returned.err().map_or_else(|| watch::STOPPED.to_string(), |err| err.to_string()))
+                } else {
+                    returned.map_err(|err| err.to_string()).and_then(|v| values::to_json(&v)).and_then(|v| {
+                        eu4_harmony_remote::checks::save_data::size(v.to_string().len()).map_err(|r| r.message)?;
+                        Ok(v)
+                    })
+                };
                 match value {
                     Ok(Value::Null) => Ok(None),
                     Ok(v) => Ok(Some(v)),

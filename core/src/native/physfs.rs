@@ -112,6 +112,10 @@ impl VirtualFs {
     }
 
     fn check_open(&mut self, handle: usize, normalized: &str) -> OpenCheck {
+        // A newly returned `PHYSFS_File*` cannot legally alias an active entry;
+        // drop any stale record left by a handle closed outside `PHYSFS_close`
+        // (such as `PHYSFS_deinit` or an unclosed error path).
+        self.open.remove(&handle);
         if let Some(data) = self.served.get(normalized).cloned() {
             let len = data.len();
             self.open.insert(handle, Spliced { data, cursor: 0 });
@@ -122,6 +126,10 @@ impl VirtualFs {
         } else {
             OpenCheck::Passthrough
         }
+    }
+
+    fn clear_open(&mut self) {
+        self.open.clear();
     }
 
     fn additions_for(&self, normalized: &str, data: &[u8]) -> Vec<Addition> {
@@ -351,7 +359,12 @@ fn dispatch_init(once: &Once, succeeded: bool, on_first_init: impl FnOnce(), mou
 #[called_by_game]
 unsafe extern "C" fn init_detour(argv0: *const c_char) -> i32 {
     let result = ORIG_INIT.get()(argv0);
-    crate::base::guarded("PHYSFS_init", || dispatch_init(&INIT_ONCE, result != 0, run_first_init, mount_cached_archive));
+    crate::base::guarded("PHYSFS_init", || {
+        dispatch_init(&INIT_ONCE, result != 0, run_first_init, || {
+            STATE.lock().unwrap_or_else(|e| e.into_inner()).clear_open();
+            mount_cached_archive();
+        });
+    });
     result
 }
 
@@ -803,5 +816,24 @@ mod tests {
         let ptrs = mounted_ptrs.borrow();
         assert_eq!(ptrs.len(), 2);
         assert_eq!(ptrs[0], ptrs[1]);
+    }
+
+    #[test]
+    fn reused_handle_address_evicts_stale_open_entry_on_passthrough_or_unchanged() {
+        let mut fs = VirtualFs::default();
+        fs.serve("interface/served.gui", b"old-served".to_vec());
+        let mutex = Mutex::new(fs);
+
+        assert!(matches!(open_handle(&mutex, 0x1000, "interface/served.gui", || unreachable!(), || unreachable!()), OpenOutcome::Served(10)));
+        assert_eq!(mutex.lock().unwrap().file_length(0x1000), Some(10));
+
+        // Simulate handle address reuse without `PHYSFS_close` (e.g. after `PHYSFS_deinit`).
+        assert!(matches!(open_handle(&mutex, 0x1000, "common/plain.txt", || unreachable!(), || unreachable!()), OpenOutcome::Passthrough));
+        assert_eq!(mutex.lock().unwrap().file_length(0x1000), None);
+
+        // `clear_open` drops all entries on re-init.
+        assert!(matches!(open_handle(&mutex, 0x2000, "interface/served.gui", || unreachable!(), || unreachable!()), OpenOutcome::Served(10)));
+        mutex.lock().unwrap().clear_open();
+        assert_eq!(mutex.lock().unwrap().file_length(0x2000), None);
     }
 }

@@ -1325,24 +1325,23 @@ fn task_handle_field_writes_cannot_desynchronize_private_task_state() {
               local res = http.fetch("https://api.example.com/value")
               return res.body
             end)
-            -- Writing internal-looking names or custom fields on the public handle
-            -- must not affect scheduler state, while custom fields stay readable.
-            h.ended = true
-            h.results = { "forged" }
-            h.error = "forged-error"
-            h.tag = "custom-ok"
-            assert(not h:done(), "public h.ended write must not mark task done")
-            assert(h.tag == "custom-ok")
+            -- Direct writes fail on read-only handles, and even rawset of internal-looking
+            -- names on the public handle must not affect scheduler state.
+            assert(not pcall(function() h.ended = true end))
+            rawset(h, "ended", true)
+            rawset(h, "results", { "forged" })
+            rawset(h, "error", "forged-error")
+            assert(not h:done(), "rawset h.ended must not mark task done")
             local got = h:await()
             assert(h:done())
-            GOT = got .. ":" .. h.tag
+            GOT = got
           end,
         }
     "#;
     let (e, host) = load_with("task-private-state", main, &[("eu4-harmony/manifest.toml", NETWORK)]).unwrap();
     e.handle("on_day", &[]);
     assert!(errors(&e).is_empty(), "{:?}", errors(&e));
-    // Polling before the fetch completes must not wake the awaiter despite h.ended = true.
+    // Polling before the fetch completes must not wake the awaiter despite rawset(h, "ended", true).
     e.poll();
     assert_eq!(e.waiting(), 2);
     // Complete the fetch and verify the real result flows through untouched.
@@ -1351,7 +1350,7 @@ fn task_handle_field_writes_cannot_desynchronize_private_task_state() {
     e.poll();
     assert!(errors(&e).is_empty(), "{:?}", errors(&e));
     assert_eq!(e.waiting(), 0);
-    assert_eq!(text(e.lua.globals().get("GOT").unwrap()), "real-body:custom-ok");
+    assert_eq!(text(e.lua.globals().get("GOT").unwrap()), "real-body");
 }
 
 #[test]
@@ -1365,8 +1364,9 @@ fn await_all_and_await_any_snapshot_task_list_and_survive_tampering_gc_and_sessi
             local h2 = spawn(function()
               return http.fetch("https://api.example.com/2").body
             end)
-            -- Mutate the public tables and run GC before awaiting.
-            h1.ended, h2.ended = true, true
+            -- Rawset on the public tables and run GC before awaiting.
+            rawset(h1, "ended", true)
+            rawset(h2, "ended", true)
             collectgarbage("collect")
             local list = { h1, h2 }
             local waiter = spawn(function()
@@ -1386,7 +1386,7 @@ fn await_all_and_await_any_snapshot_task_list_and_survive_tampering_gc_and_sessi
             local h = spawn(function()
               return http.fetch("https://api.example.com/drop").body
             end)
-            h.ended = true
+            rawset(h, "ended", true)
             DROPPED = h
           end,
           on_check_drop = function()
@@ -1415,7 +1415,7 @@ fn await_all_and_await_any_snapshot_task_list_and_survive_tampering_gc_and_sessi
     assert_eq!(e.waiting(), 0);
     assert_eq!(text(e.lua.globals().get("ALL_GOT").unwrap()), "one,two");
 
-    // Verify session_over cancels a handle even when the script wrote h.ended = true.
+    // Verify session_over cancels a handle even when the script wrote rawset(h, "ended", true).
     e.handle("on_drop", &[]);
     assert_eq!(e.waiting(), 1);
     e.session_over();
@@ -1592,4 +1592,200 @@ fn adversarial_bytecode_load_and_coroutine_error_churn_keep_sandbox_and_watcher_
     assert_eq!(e.lua.globals().get::<LuaValue>("SANDBOX_OK").unwrap(), LuaValue::Boolean(true));
     assert_eq!(e.waiting(), 0);
     assert!(!watch::end());
+}
+
+#[test]
+fn xpcall_and_coroutine_close_respect_timeout_watch() {
+    let e = load_one(
+        "watch-xpcall-close",
+        r#"
+        local dead_timed_out
+        return {
+          on_xpcall_timeout = function()
+            xpcall(
+              function() while true do end end,
+              function() while true do end end
+            )
+          end,
+          on_xpcall_ok = function()
+            local ok, v = xpcall(function(x) return x + 1 end, function(e) return "handled:" .. tostring(e) end, 41)
+            assert(ok and v == 42)
+            local ok2, v2 = xpcall(function() error("boom", 0) end, function(e) return "handled:" .. e end)
+            assert(not ok2 and v2 == "handled:boom")
+          end,
+          on_close_loop = function()
+            local co = coroutine.create(function()
+              local x <close> = setmetatable({}, { __close = function() while true do end end })
+              coroutine.yield()
+            end)
+            coroutine.resume(co)
+            coroutine.close(co)
+          end,
+          on_wrap_close_loop = function()
+            coroutine.wrap(function()
+              local x <close> = setmetatable({}, { __close = function() while true do end end })
+              error("boom")
+            end)()
+          end,
+          on_kill_coro = function()
+            dead_timed_out = coroutine.create(function()
+              local x <close> = setmetatable({}, { __close = function() while true do end end })
+              while true do end
+            end)
+            coroutine.resume(dead_timed_out)
+          end,
+          on_close_killed_coro = function()
+            local ok, err = coroutine.close(dead_timed_out)
+            assert(not ok and tostring(err):find("time limit", 1, true), tostring(err))
+          end,
+        }
+        "#,
+        &[],
+    )
+    .unwrap();
+
+    e.handle("on_xpcall_ok", &[]);
+    assert!(errors(&e).is_empty(), "{:?}", errors(&e));
+
+    assert!(returns_in_time(&e, "on_xpcall_timeout"));
+    assert!(errors(&e).iter().any(|k| k.starts_with("on_xpcall_timeout") && k.contains(watch::STOPPED)), "{:?}", errors(&e));
+
+    let e2 = load_one(
+        "watch-close-only",
+        r#"
+        return {
+          on_close_loop = function()
+            local co = coroutine.create(function()
+              local x <close> = setmetatable({}, { __close = function() while true do end end })
+              coroutine.yield()
+            end)
+            coroutine.resume(co)
+            coroutine.close(co)
+          end,
+          on_wrap_close_loop = function()
+            coroutine.wrap(function()
+              local x <close> = setmetatable({}, { __close = function() while true do end end })
+              error("boom")
+            end)()
+          end,
+        }
+        "#,
+        &[],
+    )
+    .unwrap();
+    assert!(returns_in_time(&e2, "on_close_loop"));
+    assert!(errors(&e2).iter().any(|k| k.starts_with("on_close_loop") && k.contains(watch::STOPPED)));
+    assert!(returns_in_time(&e2, "on_wrap_close_loop"));
+    assert!(errors(&e2).iter().any(|k| k.starts_with("on_wrap_close_loop") && k.contains(watch::STOPPED)));
+
+    // Two-frame attack: coroutine dies from timeout on frame 1 (allowhook == 0),
+    // frame 2 calls coroutine.close(co) and must be refused instead of hanging.
+    let e3 = load_one(
+        "watch-dead-coro-close",
+        r#"
+        local dead_co
+        return {
+          on_kill = function()
+            dead_co = coroutine.create(function()
+              local x <close> = setmetatable({}, { __close = function() while true do end end })
+              while true do end
+            end)
+            coroutine.resume(dead_co)
+          end,
+          on_close_dead = function()
+            local ok, err = coroutine.close(dead_co)
+            assert(not ok and tostring(err):find("time limit", 1, true), tostring(err))
+          end,
+        }
+        "#,
+        &[],
+    )
+    .unwrap();
+    assert!(returns_in_time(&e3, "on_kill"));
+    assert!(returns_in_time(&e3, "on_close_dead"));
+    assert!(errors(&e3).iter().all(|k| !k.starts_with("on_close_dead")), "{:?}", errors(&e3));
+}
+
+#[test]
+fn nested_spawn_timeout_counting_task_immutability_and_save_data_pcall() {
+    // 1. Single timeout inside two nested spawns increments `timeouts` only once.
+    let nested = load_one(
+        "nested-spawn-count",
+        r#"
+        return {
+          on_frame = function()
+            spawn(function()
+              spawn(function()
+                while true do end
+              end)
+            end)
+          end,
+        }
+        "#,
+        &[],
+    )
+    .unwrap();
+    assert!(returns_in_time(&nested, "on_frame"));
+    assert_eq!(nested.state().timeouts, 1);
+    assert!(nested.state().stopped.is_none());
+
+    // 2. A fast `spawn(function() end)` before an infinite loop cannot reset
+    //    `timeouts` to evade stopping after `TIMEOUTS` consecutive timeouts.
+    let evader = load_one(
+        "spawn-reset-evade",
+        r#"
+        return {
+          on_frame = function()
+            spawn(function() end)
+            while true do end
+          end,
+        }
+        "#,
+        &[],
+    )
+    .unwrap();
+    for _ in 0..TIMEOUTS {
+        assert!(returns_in_time(&evader, "on_frame"));
+    }
+    assert!(evader.state().stopped.is_some());
+
+    // 3. Task handles are read-only and ignore `rawset(h, "ended", false)` so
+    //    `State::cancelling` cannot be leaked.
+    let immutable = load_one(
+        "task-immutable",
+        r#"
+        return {
+          on_frame = function()
+            local h = spawn(function() return 1 end)
+            assert(h:done())
+            local ok = pcall(function() h.ended = false end)
+            assert(not ok, "task handle writes must fail")
+            rawset(h, "ended", false)
+            assert(h:done(), "rawset must not affect private task state")
+            h:cancel()
+          end,
+        }
+        "#,
+        &[],
+    )
+    .unwrap();
+    immutable.handle("on_frame", &[]);
+    assert!(errors(&immutable).is_empty(), "{:?}", errors(&immutable));
+    assert!(immutable.state().cancelling.is_empty(), "cancelling set must stay empty");
+
+    // 4. Tail-call `pcall` inside `save_data` cannot turn a timeout into `Ok(Some(Bool(false)))`.
+    let save_pcall = load_one(
+        "save-data-pcall-timeout",
+        r#"
+        return {
+          save_data = function()
+            return pcall(function() while true do end end)
+          end,
+        }
+        "#,
+        &[],
+    )
+    .unwrap();
+    let res = save_pcall.save_data();
+    assert!(res.as_ref().is_some_and(|r| r.is_err()), "{res:?}");
 }

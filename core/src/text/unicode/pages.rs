@@ -360,9 +360,21 @@ impl<T: Texture, L> Pages<T, L> {
     /// texture with its glyphs where they were, which the game takes
     /// through `game`; and its waiting glyphs are asked for again.
     pub fn grow(&mut self, wrapper: usize, game: &mut impl Game<T>) -> crate::base::Result<()> {
-        self.grow_classified(wrapper, game).map_err(|e| match e {
-            GrowError::Transient(msg) | GrowError::Permanent(msg) => msg,
-        })
+        match self.grow_classified(wrapper, game) {
+            Ok(()) => Ok(()),
+            Err(GrowError::Transient(msg)) => {
+                // Keep `wants_room` armed and clear `waiting` so subsequent
+                // frames retry growth automatically instead of leaving the
+                // shared page stalled.
+                if let Some((page, _)) = self.pages.get_mut(&wrapper) {
+                    page.wants_room = true;
+                    page.waiting.clear();
+                    self.due |= GROW;
+                }
+                Err(msg)
+            }
+            Err(GrowError::Permanent(msg)) => Err(msg),
+        }
     }
 
     fn grow_classified(&mut self, wrapper: usize, game: &mut impl Game<T>) -> Result<(), GrowError> {
@@ -937,5 +949,29 @@ mod tests {
         p.grow_uncommitted(WRAPPER).unwrap();
         assert_eq!(p.size(WRAPPER), Some((32, 64)));
         assert!(p.glyph_in_strict(WRAPPER, 'e' as u32, Tone::Light, square(&draws)).unwrap().is_some());
+    }
+
+    #[test]
+    fn direct_grow_rearms_wants_room_and_clears_waiting_on_transient_failure() {
+        let pages = pages((32, 32), Some((64, 64)), false);
+        let mut world = World::default();
+        let draws = Cell::new(0);
+        for c in 0..4u32 {
+            assert!(glyph(&pages, 'a' as u32 + c, &draws).is_some());
+        }
+        assert_eq!(glyph(&pages, 'e' as u32, &draws), None);
+        {
+            let mut guard = pages.lock();
+            guard.pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_grow = true;
+            assert!(guard.grow(WRAPPER, &mut world).is_err());
+            let page = &guard.pages.pages[&WRAPPER].0;
+            assert!(page.wants_room, "transient direct grow failure must keep wants_room armed");
+            assert!(page.waiting.is_empty(), "waiting glyphs must be cleared for retry");
+            assert_ne!(guard.pages.due & super::GROW, 0);
+            guard.pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_grow = false;
+        }
+        present(&pages, &mut world);
+        assert_eq!(pages.lock().size(WRAPPER), Some((32, 64)));
+        assert!(glyph(&pages, 'e' as u32, &draws).is_some());
     }
 }

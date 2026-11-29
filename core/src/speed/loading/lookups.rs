@@ -92,7 +92,7 @@ impl Lookups {
     fn missing(&self, path: &[u8]) -> Option<bool> {
         let text = std::str::from_utf8(path).ok()?;
         let lower = text.replace('/', "\\").to_ascii_lowercase();
-        if self.excluded.iter().any(|dir| lower.starts_with(dir.as_str())) {
+        if self.excluded.iter().any(|dir| lower.starts_with(dir.as_str()) || lower == dir.trim_end_matches('\\')) {
             return None;
         }
         let root = self.roots.iter().find(|r| lower.starts_with(r.lower()))?;
@@ -171,16 +171,25 @@ mod tests {
         assert_eq!(lookups.missing(b"C:\\elsewhere\\file.txt"), None);
 
         // User folder inside game_dir (e.g. userdir.txt = "./userdata") is excluded
-        // from negative caching so newly written saves/flags are never hidden.
-        let nested_user = dir.join("userdata");
+        // from negative caching so newly written saves/flags are never hidden,
+        // including bare directory stats without a trailing separator.
+        let nested_user = dir.join("./userdata");
         let nested = Lookups::new(&dir, &nested_user);
         assert_eq!(nested.missing(format!("{root}\\gfx\\interface\\other.dds").as_bytes()), Some(true));
         assert_eq!(nested.missing(format!("{root}\\userdata\\save games\\ironman.eu4.tmp").as_bytes()), None);
+        assert_eq!(nested.missing(format!("{root}\\userdata").as_bytes()), None);
+        assert_eq!(nested.missing(format!("{root}\\eu4-harmony").as_bytes()), None);
 
-        // User folder equal to game_dir (e.g. userdir.txt = ".") disables caching of game_dir altogether.
-        let same = Lookups::new(&dir, &dir);
+        // User folder equal to game_dir (e.g. userdir.txt = ".") or an ancestor
+        // (e.g. userdir.txt = "..") disables caching of game_dir altogether.
+        let same_dot = dir.join(".");
+        let same = Lookups::new(&dir, &same_dot);
         assert_eq!(same.missing(format!("{root}\\save games\\ironman.eu4.tmp").as_bytes()), None);
         assert_eq!(same.missing(format!("{root}\\gfx\\interface\\other.dds").as_bytes()), None);
+
+        let ancestor = dir.join("..");
+        let parent_user = Lookups::new(&dir, &ancestor);
+        assert_eq!(parent_user.missing(format!("{root}\\gfx\\interface\\other.dds").as_bytes()), None);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

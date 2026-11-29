@@ -27,14 +27,54 @@ enum Folder {
     Unknown,
 }
 
-/// Normalizes a filesystem folder path to lower-case backslash form ending in `\`.
+/// Normalizes a filesystem folder path to lower-case backslash form ending in `\`,
+/// lexically folding `.` and `..` segments.
 pub(super) fn normalize_dir(path: &Path) -> String {
     normalize_dir_str(&path.to_string_lossy())
 }
 
-/// Normalizes a folder path string to lower-case backslash form ending in `\`.
+/// Normalizes a folder path string to lower-case backslash form ending in `\`,
+/// lexically folding `.` and `..` segments.
 pub(super) fn normalize_dir_str(path: &str) -> String {
-    format!("{}\\", path.trim_end_matches(['\\', '/']).replace('/', "\\").to_ascii_lowercase())
+    use std::path::Component;
+    let lowered = path.replace('/', "\\").to_ascii_lowercase();
+    let mut prefix: Option<String> = None;
+    let mut rooted = false;
+    let mut parts: Vec<String> = Vec::new();
+    for component in Path::new(&lowered).components() {
+        match component {
+            Component::Prefix(p) => prefix = Some(p.as_os_str().to_string_lossy().into_owned()),
+            Component::RootDir => rooted = true,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if let Some(last) = parts.last() {
+                    if last != ".." {
+                        parts.pop();
+                        continue;
+                    }
+                }
+                if !rooted && prefix.is_none() {
+                    parts.push("..".to_string());
+                }
+            }
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+        }
+    }
+    let mut out = String::new();
+    if let Some(p) = prefix {
+        out.push_str(&p);
+    }
+    if rooted {
+        out.push('\\');
+    }
+    for part in parts {
+        out.push_str(&part);
+        out.push('\\');
+    }
+    if out.is_empty() {
+        out.push('\\');
+    }
+    out
 }
 
 /// Normalizes a relative path into `out` in lower case, separated by `/`, if

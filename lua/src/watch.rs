@@ -231,6 +231,12 @@ pub fn resume(state: *const std::ffi::c_void) {
     all.resume(here, state as usize, &mut native_hook);
 }
 
+/// Whether `state` currently has an active timeout hook recorded by the
+/// watcher.
+pub fn is_state_hooked(state: *const std::ffi::c_void) -> bool {
+    ledger().is_hooked(state as usize)
+}
+
 /// The coroutine `state` resumed has given control back, by yielding,
 /// returning or an error.
 pub fn resumed(state: *const std::ffi::c_void) {

@@ -31,9 +31,9 @@ pub struct Opened {
     /// The prelude's own function that marks a dropped task's handle
     /// cancelled.
     pub dropped: Function,
-    /// Private weak-keyed table mapping each task handle to its internal state
-    /// (`ended`, `results`, `error`).
-    pub task_states: Table,
+    /// The prelude's own function that reports whether a task's private state
+    /// has ended (immune to user writes on the handle proxy table).
+    pub task_ended: Function,
     pub wait: LuaValue,
     /// The state's main thread, for the time limit on plain calls.
     pub main_state: *const c_void,
@@ -215,32 +215,54 @@ pub fn open(at: &Opening) -> mlua::Result<Opened> {
         }
         at_close.host.close_popup(at_close.index, popup).map_err(|e| mlua::Error::runtime(format!("closing a pop-up: {e}")))
     })?;
-    // Wrap `coroutine.resume` for thread arguments in a Rust C closure so the
-    // resumed coroutine stays strongly rooted on the Rust stack and is always
-    // unregistered via `watch::resumed` before it can be garbage-collected,
-    // even if the outer thread's timeout hook fires right as `raw_resume`
-    // returns (a Lua `<close>` handler can itself be interrupted by the outer
-    // thread's `LUA_MASKCOUNT` hook on its first bytecode).
-    let raw_resume: Function = lua.globals().get::<Table>("coroutine")?.get("resume")?;
+    // Wrap `coroutine.resume` and `coroutine.close` for thread arguments in
+    // Rust C closures so the coroutine stays strongly rooted on the Rust stack
+    // and is always registered/unregistered via `watch::resume`/`resumed`,
+    // including `<close>` finalizers run during `coroutine.close` or
+    // `coroutine.wrap` error cleanup. Coroutines that died from a timeout leave
+    // Lua's `L->allowhook == 0`, so we record them in a weak-keyed table and
+    // refuse to run their `<close>` handlers later under `allowhook == 0`.
+    struct CoroutineWatchGuard {
+        _co: Thread,
+        ptr: *const std::ffi::c_void,
+    }
+    impl Drop for CoroutineWatchGuard {
+        fn drop(&mut self) {
+            super::watch::resumed(self.ptr);
+        }
+    }
+    let timed_out_coros = lua.create_table()?;
+    let weak_mt = lua.create_table()?;
+    weak_mt.set("__mode", "k")?;
+    timed_out_coros.set_metatable(Some(weak_mt))?;
+
+    let coroutine_lib: Table = lua.globals().get("coroutine")?;
+    let raw_resume: Function = coroutine_lib.get("resume")?;
+    let timed_out_on_resume = timed_out_coros.clone();
     let resume_watched = lua.create_function(move |_, (co, rest): (Thread, MultiValue)| {
-        struct CoroutineWatchGuard {
-            _co: Thread,
-            ptr: *const std::ffi::c_void,
-        }
-        impl Drop for CoroutineWatchGuard {
-            fn drop(&mut self) {
-                super::watch::resumed(self.ptr);
-            }
-        }
         let ptr = co.to_pointer();
         super::watch::resume(ptr);
         let _guard = CoroutineWatchGuard { _co: co.clone(), ptr };
         let mut forward = MultiValue::with_capacity(rest.len() + 1);
-        forward.push_back(LuaValue::Thread(co));
+        forward.push_back(LuaValue::Thread(co.clone()));
         for v in rest {
             forward.push_back(v);
         }
-        raw_resume.call::<MultiValue>(forward)
+        let result = raw_resume.call::<MultiValue>(forward);
+        if co.status() == mlua::ThreadStatus::Error && super::watch::is_state_hooked(ptr) {
+            let _ = timed_out_on_resume.raw_set(co, true);
+        }
+        result
+    })?;
+    let raw_close: Function = coroutine_lib.get("close")?;
+    let close_watched = lua.create_function(move |lua, co: Thread| {
+        if timed_out_coros.raw_get::<bool>(co.clone()).unwrap_or(false) {
+            return Ok(MultiValue::from_iter([LuaValue::Boolean(false), LuaValue::String(lua.create_string(super::watch::STOPPED)?)]));
+        }
+        let ptr = co.to_pointer();
+        super::watch::resume(ptr);
+        let _guard = CoroutineWatchGuard { _co: co.clone(), ptr };
+        raw_close.call::<MultiValue>(co)
     })?;
     // Waiting for any of some tasks to end: the wait sentinel and its number.
     let at_await = calling.clone();
@@ -255,7 +277,7 @@ pub fn open(at: &Opening) -> mlua::Result<Opened> {
         let text = at_tooltip.host.tooltip(at_tooltip.index, window.as_deref(), &widget).map_err(mlua::Error::runtime)?;
         text.to_lua(lua)
     })?;
-    let (game, press, dropped, task_states): (Table, Function, Function, Table) = lua.load(include_str!("prelude.lua")).set_name("@prelude").call((
+    let (game, press, dropped, task_ended): (Table, Function, Function, Function) = lua.load(include_str!("prelude.lua")).set_name("@prelude").call((
         call,
         wait.clone(),
         task,
@@ -263,6 +285,7 @@ pub fn open(at: &Opening) -> mlua::Result<Opened> {
         set_element,
         fetch,
         resume_watched,
+        close_watched,
         window,
         popup,
         close_popup,
@@ -289,7 +312,7 @@ pub fn open(at: &Opening) -> mlua::Result<Opened> {
     )?;
     game.set("map", map)?;
     let main_state = main_state(&lua);
-    Ok(Opened { lua, game, press, dropped, task_states, wait, main_state })
+    Ok(Opened { lua, game, press, dropped, task_ended, wait, main_state })
 }
 
 /// The state's main thread, a `lua_State*`.

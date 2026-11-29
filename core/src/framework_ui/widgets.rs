@@ -735,11 +735,18 @@ impl Window {
         self.clamp_side_scroll();
     }
 
+    /// Resets the body scroll offset to the top (for example when replacing the
+    /// body with another item's details).
+    pub fn reset_body_scroll(&mut self) {
+        self.body_scroll = 0.0;
+    }
+
     /// Clamps the window size and position inside the known screen bounds so
     /// the title bar and buttons cannot move off-screen.
     pub fn clamp_to_screen(&mut self, measure: &dyn Measure) {
         self.fit_width();
         self.clamp_side_scroll();
+        self.body_scroll = self.clamped_body_scroll(measure);
         let h = self.height(measure);
         let (x, y) = self.viewport.clamp_origin(self.x, self.y, self.width, h);
         self.x = x.round();
@@ -1545,7 +1552,10 @@ impl Window {
             }
             let max_scroll = self.max_body_scroll(measure);
             if max_scroll > 0.0 {
-                self.body_scroll = (self.body_scroll - notches as f32 * BODY_WHEEL_STEP).clamp(0.0, max_scroll);
+                let current = self.clamped_body_scroll(measure);
+                self.body_scroll = (current - notches as f32 * BODY_WHEEL_STEP).clamp(0.0, max_scroll);
+            } else {
+                self.body_scroll = 0.0;
             }
         }
         None
@@ -1750,20 +1760,23 @@ impl Window {
     /// A left click at a point the window covers.
     pub fn mouse_down(&mut self, measure: &dyn Measure, x: f32, y: f32) -> Option<Action> {
         if let Some((list, open_id)) = self.open_list(measure) {
-            let scroll = self
+            let (rows, scroll) = self
                 .find_dropdown(measure, open_id)
                 .map(|(_, options, _)| {
                     let rows = ((list.h - 2.0 * DROPDOWN_PAD) / DROPDOWN_ROW).round().max(1.0) as usize;
-                    self.dropdown_scroll(options.len(), rows)
+                    (rows, self.dropdown_scroll(options.len(), rows))
                 })
-                .unwrap_or(0);
+                .unwrap_or((0, 0));
             self.open = None;
             if list.contains(x, y) {
                 let rel_y = y - (list.y + DROPDOWN_PAD);
                 if rel_y >= 0.0 {
-                    let index = scroll + (rel_y / DROPDOWN_ROW) as usize;
-                    if let Some(id) = self.set_body_dropdown_selected(open_id, index) {
-                        return Some(Action::Chose(id, index));
+                    let row = (rel_y / DROPDOWN_ROW) as usize;
+                    if row < rows {
+                        let index = scroll + row;
+                        if let Some(id) = self.set_body_dropdown_selected(open_id, index) {
+                            return Some(Action::Chose(id, index));
+                        }
                     }
                 }
                 return None;
@@ -2962,5 +2975,34 @@ mod tests {
         w.open = None;
         let action = w.mouse_down(&Mono, last_row.x + 8.0, last_row.y + 8.0);
         assert_eq!(action, Some(Action::Chose("page", 7)));
+    }
+
+    #[test]
+    fn body_scroll_clamps_on_resize_and_dropdown_padding_does_not_pick_offscreen_row() {
+        let mut body: Vec<Widget> = (0..18).map(|i| Widget::Label(format!("Row {i}"))).collect();
+        body.insert(0, Widget::Dropdown { id: "dd", options: (0..20).map(|i| format!("Opt {i}")).collect(), selected: 0 });
+        let mut w = Window::new("Settings", body, 600.0);
+        w.center(&Mono, 640.0, 360.0);
+
+        // Scroll body to the bottom in the short viewport.
+        let vp = w.body_viewport(&Mono);
+        w.mouse_move(vp.x + 8.0, vp.y + 8.0);
+        w.wheel(&Mono, -40);
+        let bottom_short = w.body_scroll;
+        assert!(bottom_short > 100.0);
+
+        // Grow viewport so body no longer overflows; `clamp_to_screen` must clamp `body_scroll` to 0.
+        w.set_screen(1920.0, 1080.0);
+        w.clamp_to_screen(&Mono);
+        assert_eq!(w.body_scroll, 0.0);
+
+        // Open the dropdown and click inside its bottom 4px padding: must not select off-screen row `rows`.
+        let (dx, dy) = spot(&w, "Opt 0");
+        w.mouse_move(dx, dy);
+        w.mouse_down(&Mono, dx, dy);
+        let (list, _) = w.open_list(&Mono).expect("open dropdown");
+        let bottom_pad_y = list.y + list.h - 1.0;
+        assert!(list.contains(list.x + 8.0, bottom_pad_y));
+        assert_eq!(w.mouse_down(&Mono, list.x + 8.0, bottom_pad_y), None);
     }
 }

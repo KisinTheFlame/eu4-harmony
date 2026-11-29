@@ -81,7 +81,9 @@ trait WindowOps {
     fn ui_event(&self, event: Event) -> bool;
     fn on_wheel(&self, delta: i16);
     fn has_capture(&self) -> bool;
-    fn set_capture(&self);
+    /// Acquires Win32 mouse capture on the game window. Returns `true` when
+    /// capture was newly acquired (the window did not already hold capture).
+    fn set_capture(&self) -> bool;
     fn release_capture(&self);
     fn def_proc(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
     fn call_original(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
@@ -208,8 +210,10 @@ impl WindowInput {
                 if mask != 0 {
                     self.swallowed_buttons.fetch_or(mask, Ordering::Relaxed);
                 }
-                if !injected {
-                    ops.set_capture();
+                // Only mark capture as framework-owned when the window did not
+                // already hold capture (e.g. SDL mid-drag), so releasing our
+                // button does not prematurely drop the game's capture.
+                if !injected && ops.set_capture() {
                     self.capture_owned.store(true, Ordering::Relaxed);
                 }
             } else if mask != 0 {
@@ -388,10 +392,8 @@ impl WindowOps for LiveWindow {
         unsafe { GetCapture() == self.0 }
     }
 
-    fn set_capture(&self) {
-        unsafe {
-            SetCapture(self.0);
-        }
+    fn set_capture(&self) -> bool {
+        unsafe { SetCapture(self.0) != self.0 }
     }
 
     fn release_capture(&self) {
@@ -598,9 +600,9 @@ mod tests {
             self.captured.get()
         }
 
-        fn set_capture(&self) {
+        fn set_capture(&self) -> bool {
             self.set_capture_calls.set(self.set_capture_calls.get() + 1);
-            self.captured.set(true);
+            !self.captured.replace(true)
         }
 
         fn release_capture(&self) {
@@ -914,5 +916,23 @@ mod tests {
         win.set_on_event(|_, e| matches!(e, Event::Wheel(_)));
         assert_eq!(win.send(WM_MOUSEWHEEL, wheel_wparam(120), 0), 0);
         assert!(win.wheels.borrow().is_empty());
+    }
+
+    #[test]
+    fn existing_game_capture_is_not_claimed_or_released_by_swallowed_button() {
+        let input = WindowInput::new();
+        let win = FakeWindow::new(&input);
+        win.modal.set(true);
+        // Simulate SDL already holding mouse capture mid-drag before our UI swallows a button.
+        win.captured.set(true);
+
+        assert_eq!(win.send(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0), 0);
+        assert_eq!(win.set_capture_calls.get(), 1);
+        assert!(win.captured.get());
+
+        // Releasing our swallowed button must not drop the game's pre-existing capture.
+        assert_eq!(win.send(WM_LBUTTONUP, 0, 0), 0);
+        assert_eq!(win.release_capture_calls.get(), 0);
+        assert!(win.captured.get());
     }
 }
