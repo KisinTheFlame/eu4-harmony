@@ -41,6 +41,8 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Kernel",
     "Win32_System_Diagnostics_ToolHelp",
+    # Loading steam_api64.dll for Workshop uploads, and holding DLLs in tests.
+    "Win32_System_LibraryLoader",
     # The profiler: where a thread's stack ends.
     "Win32_System_Memory",
     "Win32_System_ProcessStatus",
@@ -54,8 +56,6 @@ windows-sys = { workspace = true, features = [
 # The pipe tests' own server, which stands in for the game in the scenario
 # runner's tests.
 eu4-harmony-client = { path = "../client", features = ["testing"] }
-# Holding a DLL loaded, as a test game holds the game folder's version.dll.
-windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
 
 [lints]
 workspace = true

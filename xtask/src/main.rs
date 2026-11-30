@@ -14,6 +14,7 @@ mod profile;
 mod release;
 mod saves;
 mod scenario;
+mod steam_ugc;
 mod workshop;
 
 use std::{
@@ -81,17 +82,28 @@ usage:
       or --channel beta for the beta item), unless --no-workshop is given.
       GitHub publication uses --no-workshop and needs neither the game nor
       Steam.
-  cargo xtask workshop-upload --user <steam login> [--channel public|beta] [--create] [--note <text>] [--allow-branch]
+  cargo xtask workshop-upload [--channel public|beta] [--create] [--sync-page] [--note <text>] [--allow-branch] [--game-dir <dir>]
       Uploads target\\workshop\\harmony\\ (or harmony-beta\\ for --channel beta)
-      to Harmony's Workshop item with SteamCMD (STEAMCMD, else on PATH), which
-      asks for the password itself, leaving localized page titles and
-      descriptions untouched on updates. Public updates need clean source
-      merged into master, the existing local and remote vX.Y.Z tag at HEAD, a
-      CHANGELOG.md section and the matching packed item. Beta updates accept
-      any clean commit merged into master (or any clean branch with
-      --allow-branch) without requiring a version tag, using --note or the
-      commit subject as the change note. --create makes the channel's item,
-      private, and records its id in workshop\\item.toml (docs/dev-tools.md).
+      to Harmony's Workshop item through the game folder's steam_api64.dll and
+      the signed-in desktop Steam client, without displacing its session. By
+      default updates leave localized page titles, descriptions, showcase
+      slides and tags untouched; pass --sync-page to sync them alongside the
+      upload. Public updates need clean source merged into master, the existing
+      local and remote vX.Y.Z tag at HEAD, a CHANGELOG.md section and the
+      matching packed item. Beta updates accept any clean commit merged into
+      master (or any clean branch with --allow-branch) without requiring a
+      version tag, using --note or the commit subject as the change note.
+      --create makes the channel's item, private, and records its id in
+      workshop\\item.toml (docs/dev-tools.md).
+  cargo xtask workshop-sync-page [--channel public|beta] [--game-dir <dir>]
+      Syncs the 5 localized titles (workshop\\item.toml [titles]), BBCode
+      descriptions (workshop\\description.<lang>.bbcode), tags
+      (workshop\\descriptor.mod), cover image and 5 showcase slides
+      (target\\workshop-media\\) to the channel's Workshop item without
+      uploading new mod files or changing visibility.
+  cargo xtask workshop-status [--channel public|beta] [--game-dir <dir>]
+      Queries the signed-in Steam account and live Workshop item metadata
+      (owner, title, visibility, tags, timestamps, additional previews).
   cargo xtask disasm [--module <file>] [--game-dir <dir>] <arg>...
       Reads the installed game's code (xtask/src/disasm.rs, whose arguments
       docs/dev-tools.md describes), without building the core or changing its
@@ -361,7 +373,11 @@ fn main() {
         Some("game") => claim::run(rest),
         Some("release") => Args::parse(rest, &["no-workshop"], &["out", "channel"]).and_then(|a| files::release(&a)),
         Some("release-check") => Args::parse(rest, &[], &["tag", "out"]).and_then(|a| release::run(&a)),
-        Some("workshop-upload") => Args::parse(rest, &["create", "allow-branch"], &["user", "channel", "note"]).and_then(|a| workshop::upload(&a)),
+        Some("workshop-upload") => {
+            Args::parse(rest, &["create", "sync-page", "allow-branch"], &["channel", "note", "game-dir"]).and_then(|a| workshop::upload(&a))
+        }
+        Some("workshop-sync-page") => Args::parse(rest, &[], &["channel", "game-dir"]).and_then(|a| workshop::sync_page(&a)),
+        Some("workshop-status") => Args::parse(rest, &[], &["channel", "game-dir"]).and_then(|a| workshop::status(&a)),
         Some("disasm") => disasm::run(rest),
         Some("decompile") => decompile::run(rest),
         // A player's build's points, then a developer build's with every
