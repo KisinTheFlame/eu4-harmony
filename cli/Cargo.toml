@@ -17,9 +17,11 @@ eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-lua = { path = "../lua" }
 eu4-harmony-manifest = { path = "../manifest" }
 eu4-harmony-remote = { path = "../remote" }
+eu4-harmony-steam-ugc = { path = "../steam-ugc" }
 mlua = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+toml = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Win32_Globalization",
     "Win32_System_SystemInformation",

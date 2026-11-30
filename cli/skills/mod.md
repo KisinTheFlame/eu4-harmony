@@ -42,6 +42,9 @@ steps:
 7. Package it: eu4-harmony package. Done when it reports the package
    folder; it refuses a mod eu4-harmony check finds problems in, and lists
    them.
+8. Publish it: eu4-harmony skills workshop. Uploads the packaged folder
+   through the running desktop Steam client (with optional localized titles,
+   descriptions, showcase slides, tags and required items).
 
 A newer eu4-harmony: run eu4-harmony types for its type definitions, and
 check api_version in eu4-harmony wiki.

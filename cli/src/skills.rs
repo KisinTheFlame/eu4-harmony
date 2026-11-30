@@ -16,6 +16,7 @@ const GUIDES: &[(&str, &str)] = &[
     ("localisation", include_str!("../skills/localisation.md")),
     ("testing", include_str!("../skills/testing.md")),
     ("game", include_str!("../skills/game.md")),
+    ("workshop", include_str!("../skills/workshop.md")),
 ];
 
 /// The guide for `topics`, or why there is none.

@@ -163,9 +163,11 @@ dependencies = [
  "eu4-harmony-lua",
  "eu4-harmony-manifest",
  "eu4-harmony-remote",
+ "eu4-harmony-steam-ugc",
  "mlua",
  "serde",
  "serde_json",
+ "toml",
  "windows-sys",
 ]
 
@@ -287,6 +289,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "eu4-harmony-steam-ugc"
+version = "0.4.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]
@@ -1643,6 +1652,7 @@ dependencies = [
  "eu4-harmony-logging",
  "eu4-harmony-manifest",
  "eu4-harmony-remote",
+ "eu4-harmony-steam-ugc",
  "iced-x86",
  "miniz_oxide",
  "reqwest",
