@@ -165,7 +165,7 @@ Windows 10 (1903+) x64, [rustup](https://rustup.rs/)([rust-toolchain.toml](rust-
 cargo build --release
 cargo test
 cargo xtask offline-check          # EU4 1.37.5 필요 (Steam 또는 EU4_GAME_DIR)
-cargo xtask release --no-workshop  # SteamCMD 없이 GitHub 릴리스 ZIP 생성
+cargo xtask release --no-workshop  # Steam 없이 GitHub 릴리스 ZIP 생성
 ```
 
 로컬 격리 테스트 게임 및 시나리오 검증(Steam 실행, EU4 1.37.5 전체 DLC 기준):

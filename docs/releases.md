@@ -30,7 +30,7 @@ After those checks it creates the annotated version tag at the selected commit, 
 
 The tag and Release are created in the same workflow. A tag created with GitHub's normal workflow token does not trigger another push workflow. Only the publication job has contents-write permission; no personal token, Steam credentials or self-hosted runner is required.
 
-CI runs formatting, builds, tests and both clippy configurations. It does not have EU4 and cannot perform offline dependency-point checks or running-game scenarios. The actual packages use the optimized `player` profile, separate from CI's unoptimized release-profile checks. GitHub packaging needs neither the game nor SteamCMD.
+CI runs formatting, builds, tests and both clippy configurations. It does not have EU4 and cannot perform offline dependency-point checks or running-game scenarios. The actual packages use the optimized `player` profile, separate from CI's unoptimized release-profile checks. GitHub packaging needs neither the game nor Steam.
 
 ## Optional preparation
 
@@ -56,12 +56,12 @@ Do not move a version tag. A fix to source used for publication, including workf
 
 `cargo xtask release` creates the two ZIPs in `target/dist`, preserving that metadata, and also packs `target/workshop/harmony` (or `target/workshop/harmony-beta` with `--channel beta`). Use `--out <folder>` for another package folder or `--no-workshop` to skip the Workshop item. Every archive is checked for its exact file set and bytes against the player build.
 
-Workshop upload is independent of GitHub publication. For the public channel, from a clean checkout of the automatically created version tag, build the media covers, pack the item and upload locally:
+Workshop upload is independent of GitHub publication. For the public channel, from a clean checkout of the automatically created version tag, build the media covers, pack the item and upload locally through the signed-in desktop Steam client:
 
 ```bash
 python workshop/media/build.py
 cargo xtask release
-cargo xtask workshop-upload --user <steam-login>
+cargo xtask workshop-upload
 ```
 
 For the beta channel (`beta_published_file_id` in `workshop/item.toml`), no version tag is required: pack and upload any clean commit merged into `origin/master` (or any clean branch with `--allow-branch`), optionally passing `--note "..."`:
@@ -69,26 +69,25 @@ For the beta channel (`beta_published_file_id` in `workshop/item.toml`), no vers
 ```bash
 python workshop/media/build.py
 cargo xtask release --channel beta
-cargo xtask workshop-upload --user <steam-login> --channel beta
+cargo xtask workshop-upload --channel beta
 ```
 
-SteamCMD handles authentication locally. Public uploads require the existing local and remote tag to select HEAD, that commit merged into master, and the packed stamp, version, channel and item id to match. A detached checkout is supported. Upload never creates or moves a tag. Initial creation of a channel's Workshop item uses `--create` (with `--channel public` or `--channel beta`) and records its id in `workshop/item.toml`; see [development tools](dev-tools.md#the-first-upload).
+Authentication reuses the running desktop Steam client via EU4's `steam_api64.dll` (`ISteamUGC` v016) without displacing the desktop session. Pass `--sync-page` alongside `workshop-upload`, or run `cargo xtask workshop-sync-page [--channel beta]` independently, to sync all 5 localized titles (`workshop/item.toml` `[titles]`), BBCode descriptions, tags, cover image and 5 showcase slides without touching visibility. Use `cargo xtask workshop-status [--channel beta]` for a read-only check of the signed-in account and live item metadata. Public uploads require the existing local and remote tag to select HEAD, that commit merged into master, and the packed stamp, version, channel and item id to match. A detached checkout is supported. Upload never creates or moves a tag. Initial creation of a channel's Workshop item uses `--create` (with `--channel public` or `--channel beta`) and records its id in `workshop/item.toml`; see [development tools](dev-tools.md#the-first-upload).
 
 ## Synchronized major-release trio launch
 
 Harmony (`eu4-harmony`) and its two first-party companion extensions ([eu4-regional-combat](https://github.com/KisinTheFlame/eu4-regional-combat) and [eu4-convenience-tools](https://github.com/KisinTheFlame/eu4-convenience-tools)) each maintain an existing beta Workshop item and defer creation of their new public Workshop items until launch day so all three enter Steam's newly-published discovery window together with zero broken cross-links.
 
 1. **Create the three private public items on launch day** (do not flip visibility to Public yet):
-   - In `eu4-harmony`: run `python workshop/media/build.py`, `cargo xtask release`, and `cargo xtask workshop-upload --user <steam-login> --create` to obtain Harmony's new public `published_file_id`.
+   - In `eu4-harmony`: run `python workshop/media/build.py`, `cargo xtask release`, and `cargo xtask workshop-upload --create` to obtain Harmony's new public `published_file_id`.
    - In `eu4-regional-combat` and `eu4-convenience-tools`: run `.\workshop\upload.ps1 -Channel public -User <steam-login> -Create` in each repository (visibility `2`, private) to obtain and automatically record their new public `published_file_id` values in `workshop/item.toml`.
 2. **Backfill all three public IDs and bump Harmony's version**:
    - In `eu4-harmony`: set `workspace.package.version = "1.0.0"`, `[workspace.metadata.harmony].codename = "Constantinople"` in `Cargo.toml`, update `Cargo.lock` and `CHANGELOG.md`, update `published_file_id` and `[featured_mods]` in `workshop/item.toml`, and update the Workshop IDs in `README*.md` and `workshop/description.*.bbcode`. Merge the version PR so GitHub publishes the `v1.0.0` tag and ZIPs.
    - In `eu4-regional-combat` and `eu4-convenience-tools`: record the new `published_file_id`, `required_public_item`, and companion mod ID in each repository's `workshop/item.toml`, update `workshop/description.*.bbcode` and `README*.md`, and update `minimum_harmony_version` if needed.
 3. **Upload the final public packages with baked IDs**:
-   - In `eu4-harmony`: from a clean checkout of `v1.0.0`, rebuild media (`python workshop/media/build.py`), run `cargo xtask release`, and run `cargo xtask workshop-upload --user <steam-login>` so `version.dll` ships with both the new public ID and the beta ID whitelisted.
+   - In `eu4-harmony`: from a clean checkout of `v1.0.0`, rebuild media (`python workshop/media/build.py`), run `cargo xtask release`, and run `cargo xtask workshop-upload --sync-page` so `version.dll` ships with both the new public ID and the beta ID whitelisted and all 5 localized titles, BBCode descriptions, tags and showcase slides are synced automatically.
    - In both companion repositories: run `.\workshop\upload.ps1 -Channel public -User <steam-login> -Note "Initial public release for Harmony 1.0.0"` (which rebuilds showcase media, checks/packages `mod/`, stamps the public `descriptor.mod`, and uploads via SteamCMD).
-4. **Configure Steam Workshop pages and cross-links while still Private**:
-   - Paste all 5 localized titles and BBCode descriptions (`english`, `schinese`, `tchinese`, `japanese`, `korean`) and upload each item's 16:9 showcase slides from `target/workshop-media/`.
-   - On Regional Combat and Convenience Tools, add Harmony's new public item under **Add/Remove Required Items**.
+4. **Configure remaining Steam Workshop pages and cross-links while still Private**:
+   - On Regional Combat and Convenience Tools, paste their 5 localized titles and BBCode descriptions, upload their 16:9 showcase slides from `target/workshop-media/`, and add Harmony's new public item under **Add/Remove Required Items**.
    - Create an official **EU4 Harmony Collection** containing all three public items so players can subscribe in one click.
-5. **Flip all three items and the Collection to Public together**, then update the three older Beta items' covers (`thumbnail-beta.png`), titles (`(Beta)`), and top notices pointing players to the new public releases.
+5. **Flip all three items and the Collection to Public together**, then update the three older Beta items' covers (`thumbnail-beta.png`), titles (`(Beta)`), and top notices pointing players to the new public releases (`cargo xtask workshop-sync-page --channel beta` updates Harmony's beta page).

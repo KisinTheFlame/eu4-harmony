@@ -1,5 +1,7 @@
 version="{version}"
 tags={
+	"Gameplay"
+	"Fixes"
 	"Utilities"
 }
 name="Harmony"

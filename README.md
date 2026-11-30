@@ -165,7 +165,7 @@ Requires Windows 10 (1903+) x64, [rustup](https://rustup.rs/) (reads [rust-toolc
 cargo build --release
 cargo test
 cargo xtask offline-check          # requires EU4 1.37.5 (Steam or EU4_GAME_DIR)
-cargo xtask release --no-workshop  # pack GitHub release ZIPs without SteamCMD
+cargo xtask release --no-workshop  # pack GitHub release ZIPs without Steam
 ```
 
 To run isolated test games and scenarios locally (Steam running, EU4 1.37.5 with full DLCs):

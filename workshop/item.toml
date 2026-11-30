@@ -10,3 +10,12 @@ beta_published_file_id = 3837775887
 [featured_mods]
 convenience_tools_id = 3838535796
 regional_combat_id = 3837793510
+
+# Localized Steam Workshop titles synced by `cargo xtask workshop-sync-page`
+# (and `cargo xtask workshop-upload --sync-page`). Beta uploads append " (Beta)".
+[titles]
+english = "Harmony — HD CJK Fonts, No-Restart Menu, Performance & Mod Framework"
+schinese = "和鸣 Harmony — 高清字体 · 免重启回主菜单 · 性能优化 · 扩展框架"
+tchinese = "和鳴 Harmony — 高清字型 · 免重啟回主選單 · 效能最佳化 · 擴充框架"
+japanese = "Harmony — 高精細フォント・再起動なし復帰・動作高速化"
+korean = "Harmony — 선명한 한·중·일 글꼴 · 재시작 없는 복귀 · 성능 향상"

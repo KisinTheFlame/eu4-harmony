@@ -165,7 +165,7 @@ eu4-harmony game menu return               # 返回主菜单
 cargo build --release
 cargo test
 cargo xtask offline-check          # 需要 EU4 1.37.5（通过 Steam 或 EU4_GAME_DIR 查找）
-cargo xtask release --no-workshop  # 打包 GitHub 发布 ZIP，不依赖 SteamCMD
+cargo xtask release --no-workshop  # 打包 GitHub 发布 ZIP，不依赖 Steam
 ```
 
 本地运行隔离测试游戏与场景测试（需保持 Steam 运行且拥有 EU4 1.37.5 全 DLC）：
