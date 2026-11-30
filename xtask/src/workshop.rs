@@ -936,7 +936,7 @@ mod tests {
     fn the_repository_template_is_filled_in() {
         let template = fs::read_to_string(sources().join("descriptor.mod")).unwrap();
         let text = descriptor(&template, "1.2.3", 0, Channel::Public);
-        assert!(text.contains("version=\"1.2.3\"") && text.contains("name=\"Harmony\"") && text.contains("supported_version=\"v1.37.5\""));
+        assert!(text.contains("version=\"1.2.3\"") && text.contains("name=\"Harmony\"") && text.contains("supported_version=\"v1.37.5.0\""));
         assert!(!text.contains("{version}") && !text.contains("remote_file_id"));
         let item_toml = fs::read_to_string(sources().join("item.toml")).unwrap();
         assert!(eu4_harmony_folders::parse_published_file_id(&item_toml).is_some());
