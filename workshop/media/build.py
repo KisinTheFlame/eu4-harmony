@@ -386,6 +386,19 @@ def build_banner_zh() -> Path:
     return out
 
 
+STEAM_PREVIEW_MAX_BYTES = 1024 * 1024
+
+
+def save_slide(img: Image.Image, out: Path) -> Path:
+    """Save a showcase slide under Steam ISteamUGC's 1 MiB preview limit."""
+    img.save(out, optimize=True)
+    if out.stat().st_size >= STEAM_PREVIEW_MAX_BYTES:
+        quantized = img.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+        quantized.save(out, optimize=True)
+    assert out.stat().st_size < STEAM_PREVIEW_MAX_BYTES, f"{out.name} exceeds 1 MiB: {out.stat().st_size}"
+    return out
+
+
 def build_01_cjk_fonts() -> Path:
     """1920x1080 real Before/After 1:1 native-pixel comparison + bundled CJK defaults strip."""
     img = make_gradient_canvas(1920, 1080)
@@ -468,9 +481,7 @@ def build_01_cjk_fonts() -> Path:
         d.text((cx + 28, strip_y + 98), map_line, font=f_head, fill=TEXT_PRIMARY)
         d.text((cx + 28, strip_y + 156), body_line, font=f_body, fill=(210, 222, 234))
 
-    out = OUT / "01-cjk-fonts.png"
-    img.save(out, optimize=True)
-    return out
+    return save_slide(img, OUT / "01-cjk-fonts.png")
 
 
 def build_02_settings_ui() -> Path:
@@ -514,9 +525,7 @@ def build_02_settings_ui() -> Path:
             d.text((rx + 30, ly), line, font=bf, fill=TEXT_MUTED)
             ly += 31
 
-    out = OUT / "02-settings-ui.png"
-    img.save(out, optimize=True)
-    return out
+    return save_slide(img, OUT / "02-settings-ui.png")
 
 
 def build_03_performance() -> Path:
@@ -644,9 +653,7 @@ def build_03_performance() -> Path:
     )
     d.text((80, 996), foot, font=font_sans(17), fill=(124, 142, 162))
 
-    out = OUT / "03-performance.png"
-    img.save(out, optimize=True)
-    return out
+    return save_slide(img, OUT / "03-performance.png")
 
 
 def build_04_qol_features() -> Path:
@@ -745,9 +752,7 @@ def build_04_qol_features() -> Path:
             d.text((mx + 30, ly), line, font=bf, fill=TEXT_MUTED)
             ly += 31
 
-    out = OUT / "04-qol-features.png"
-    img.save(out, optimize=True)
-    return out
+    return save_slide(img, OUT / "04-qol-features.png")
 
 
 def build_05_install_guide() -> Path:
@@ -878,9 +883,7 @@ def build_05_install_guide() -> Path:
     tb = d.textbbox((0, 0), trust, font=tf)
     d.text(((1920 - (tb[2] - tb[0])) // 2, trust_y + 28), trust, font=tf, fill=TEXT_PRIMARY)
 
-    out = OUT / "05-install-guide.png"
-    img.save(out, optimize=True)
-    return out
+    return save_slide(img, OUT / "05-install-guide.png")
 
 
 def main() -> None:

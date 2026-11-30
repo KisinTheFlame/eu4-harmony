@@ -15,6 +15,7 @@ mod templates;
 mod test;
 mod types;
 mod wiki;
+mod workshop;
 mod world;
 
 use std::{
@@ -63,6 +64,11 @@ usage:
       nothing. Lists each problem, and fails when there is one.
   eu4-harmony package [<mod dir>] [--out <dir>]
       Writes a clean folder for upload, once eu4-harmony check passes.
+  eu4-harmony workshop upload | sync-page | status ...
+      Creates, uploads, syncs localized titles/descriptions/slides/tags/required
+      items, and inspects any EU4 Steam Workshop mod through the running desktop
+      Steam client (eu4-harmony workshop -h lists every option; eu4-harmony
+      skills workshop walks through publishing).
   eu4-harmony backup <new dir> [--user-dir <EU4 user dir>] [--game-dir <game dir>]
       Backs up the player's files a run of the game may change, before a
       test that loads a save: save games\\, the framework's eu4-harmony\\ and
@@ -133,6 +139,10 @@ impl Args {
     fn value(&self, key: &str) -> Option<&str> {
         self.options.get(key).and_then(|v| v.as_deref())
     }
+
+    fn flag(&self, key: &str) -> bool {
+        self.options.contains_key(key)
+    }
 }
 
 /// The options that name the game's folders.
@@ -144,6 +154,7 @@ fn main() {
         Some("new") => Args::parse(&raw[1..], &[], &["name", "dir", "languages"]).and_then(|a| cmd_new(&a)),
         Some("link") => Args::parse(&raw[1..], &[], &FOLDERS).and_then(|a| cmd_link(&a)),
         Some("package") => Args::parse(&raw[1..], &[], &["out"]).and_then(|a| cmd_package(&a)),
+        Some("workshop") => workshop::run(&raw[1..]),
         Some("check") => Args::parse(&raw[1..], &[], &[]).and_then(|a| cmd_check(&a)),
         Some("types") => Args::parse(&raw[1..], &[], &[]).and_then(|a| cmd_types(&a)),
         Some("test") => Args::parse(&raw[1..], &[], &[]).and_then(|a| cmd_test(&a)),
@@ -501,7 +512,7 @@ fn cmd_package(args: &Args) -> Result<()> {
     let files = package_mod(&root, &out)?;
     let bytes: u64 = files.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum();
     println!("packaged {} file(s), {:.1} MB, into {}", files.len(), bytes as f64 / 1e6, out.display());
-    println!("upload that folder with the Paradox launcher's mod tools");
+    println!("upload that folder with: eu4-harmony workshop upload {} [--create]", out.display());
     Ok(())
 }
 

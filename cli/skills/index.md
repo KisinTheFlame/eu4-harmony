@@ -18,3 +18,4 @@ topics:
   localisation   texts in the player language
   testing        tests against a fake game, run by eu4-harmony test
   game           trying the mod in the running game through remote control
+  workshop       publishing a mod to the Steam Workshop without SteamCMD

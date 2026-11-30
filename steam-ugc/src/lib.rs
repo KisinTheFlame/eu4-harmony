@@ -3,8 +3,7 @@
 //!
 //! Loading the game's own `steam_api64.dll` via `LoadLibraryW` keeps Valve's
 //! proprietary binaries out of the repository and reuses the running desktop
-//! Steam client's login session without displacing it (unlike SteamCMD).
-use crate::Result;
+//! Steam client's login session without displacing it.
 use std::{
     ffi::{c_char, c_void, CString, OsStr},
     mem::{size_of, MaybeUninit},
@@ -18,6 +17,20 @@ use windows_sys::Win32::{
     Foundation::{FreeLibrary, HMODULE},
     System::LibraryLoader::{GetProcAddress, LoadLibraryW},
 };
+
+pub type Result<T> = std::result::Result<T, String>;
+
+/// Steam's `k_cchPublishedDocumentTitleMax` is 129 bytes including the NUL terminator.
+pub const STEAM_TITLE_MAX_BYTES: usize = 128;
+
+/// Steam's `k_cchPublishedDocumentDescriptionMax` (UTF-8 bytes with CRLF line endings).
+pub const STEAM_DESCRIPTION_MAX_BYTES: usize = 8000;
+
+/// Steam's `ISteamUGC` per-file size limit for cover and additional preview images.
+pub const STEAM_PREVIEW_MAX_BYTES: u64 = 1024 * 1024;
+
+/// Steam Workshop legal agreement URL shown whenever Steam flags a pending acceptance.
+pub const LEGAL_AGREEMENT_URL: &str = "https://steamcommunity.com/sharedfiles/workshoplegalagreement";
 
 type HSteamPipe = i32;
 type HSteamUser = i32;
@@ -36,10 +49,13 @@ const CALLBACK_STEAM_API_CALL_COMPLETED: i32 = 703;
 const CALLBACK_UGC_QUERY_COMPLETED: i32 = 3401;
 const CALLBACK_CREATE_ITEM_RESULT: i32 = 3403;
 const CALLBACK_SUBMIT_ITEM_UPDATE_RESULT: i32 = 3404;
+const CALLBACK_ADD_UGC_DEPENDENCY_RESULT: i32 = 3412;
+const CALLBACK_REMOVE_UGC_DEPENDENCY_RESULT: i32 = 3413;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
 const CREATE_TIMEOUT: Duration = Duration::from_secs(60);
+const DEPENDENCY_TIMEOUT: Duration = Duration::from_secs(60);
 const SUBMIT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// `CallbackMsg_t` from Steamworks' manual-dispatch C ABI (Windows x64 pack 8).
@@ -89,6 +105,15 @@ struct SubmitItemUpdateResult {
     result: i32,
     needs_legal_agreement: bool,
     published_file_id: u64,
+}
+
+/// `AddUGCDependencyResult_t` (`3412`) and `RemoveUGCDependencyResult_t` (`3413`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DependencyResult {
+    result: i32,
+    published_file_id: u64,
+    child_published_file_id: u64,
 }
 
 /// `SteamParamStringArray_t`.
@@ -141,6 +166,17 @@ pub enum Visibility {
 }
 
 impl Visibility {
+    /// Parses a CLI `--visibility` value (`public`, `friends`, `private`, `unlisted`).
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "public" => Ok(Self::Public),
+            "friends" | "friends-only" | "friends_only" => Ok(Self::FriendsOnly),
+            "private" => Ok(Self::Private),
+            "unlisted" => Ok(Self::Unlisted),
+            _ => Err(format!("unknown visibility {value:?}: expected \"public\", \"friends\", \"private\", or \"unlisted\"")),
+        }
+    }
+
     fn from_raw(value: i32) -> Option<Self> {
         match value {
             0 => Some(Self::Public),
@@ -205,6 +241,7 @@ pub struct ItemDetails {
     pub time_updated: u32,
     pub tags: Vec<String>,
     pub additional_previews: Vec<AdditionalPreview>,
+    pub required_items: Vec<u64>,
 }
 
 /// Result of `CreateItem`.
@@ -296,6 +333,25 @@ pub fn plan_preview_ops(existing: &[AdditionalPreview], desired: &[PathBuf]) -> 
     ops
 }
 
+/// Plans `(to_add, to_remove)` mutations to make a Workshop item's required
+/// items match `desired` (deduplicated, preserving order).
+pub fn plan_dependency_ops(existing: &[u64], desired: &[u64]) -> (Vec<u64>, Vec<u64>) {
+    let mut desired_unique = Vec::new();
+    for &id in desired {
+        if id != 0 && !desired_unique.contains(&id) {
+            desired_unique.push(id);
+        }
+    }
+    let to_add: Vec<u64> = desired_unique.iter().copied().filter(|id| !existing.contains(id)).collect();
+    let mut to_remove = Vec::new();
+    for &id in existing {
+        if !desired_unique.contains(&id) && !to_remove.contains(&id) {
+            to_remove.push(id);
+        }
+    }
+    (to_add, to_remove)
+}
+
 /// Fields to set inside one `StartItemUpdate` / `SubmitItemUpdate` transaction.
 /// Omitted (`None` / empty) fields are left untouched on Steam.
 #[derive(Default, Debug)]
@@ -339,12 +395,16 @@ struct Api {
     ugc_remove_item_preview: unsafe extern "C" fn(*mut c_void, UgcUpdateHandle, u32) -> bool,
     ugc_submit_item_update: unsafe extern "C" fn(*mut c_void, UgcUpdateHandle, *const c_char) -> SteamApiCall,
     ugc_get_item_update_progress: unsafe extern "C" fn(*mut c_void, UgcUpdateHandle, *mut u64, *mut u64) -> i32,
+    ugc_add_dependency: unsafe extern "C" fn(*mut c_void, u64, u64) -> SteamApiCall,
+    ugc_remove_dependency: unsafe extern "C" fn(*mut c_void, u64, u64) -> SteamApiCall,
     ugc_create_query_details: unsafe extern "C" fn(*mut c_void, *const u64, u32) -> UgcQueryHandle,
     ugc_set_return_additional_previews: unsafe extern "C" fn(*mut c_void, UgcQueryHandle, bool) -> bool,
+    ugc_set_return_children: unsafe extern "C" fn(*mut c_void, UgcQueryHandle, bool) -> bool,
     ugc_set_return_long_description: unsafe extern "C" fn(*mut c_void, UgcQueryHandle, bool) -> bool,
     ugc_set_language: unsafe extern "C" fn(*mut c_void, UgcQueryHandle, *const c_char) -> bool,
     ugc_send_query: unsafe extern "C" fn(*mut c_void, UgcQueryHandle) -> SteamApiCall,
     ugc_get_query_result: unsafe extern "C" fn(*mut c_void, UgcQueryHandle, u32, *mut RawSteamUgcDetails) -> bool,
+    ugc_get_query_children: unsafe extern "C" fn(*mut c_void, UgcQueryHandle, u32, *mut u64, u32) -> bool,
     ugc_get_query_num_additional_previews: unsafe extern "C" fn(*mut c_void, UgcQueryHandle, u32) -> u32,
     ugc_get_query_additional_preview: unsafe extern "C" fn(*mut c_void, UgcQueryHandle, u32, u32, *mut c_char, u32, *mut c_char, u32, *mut i32) -> bool,
     ugc_release_query: unsafe extern "C" fn(*mut c_void, UgcQueryHandle) -> bool,
@@ -437,7 +497,7 @@ impl SteamUgc {
         unsafe { (self.api.user_get_steam_id)(self.user) }
     }
 
-    /// Queries metadata and additional previews for one Workshop item.
+    /// Queries metadata, additional previews, and required items for one Workshop item.
     pub fn query_item(&self, published_file_id: u64, language: Option<&str>) -> Result<ItemDetails> {
         // SAFETY: `published_file_id` lives for the call and count is 1.
         let query = unsafe { (self.api.ugc_create_query_details)(self.ugc, &published_file_id, 1) };
@@ -456,10 +516,12 @@ impl SteamUgc {
         // SAFETY: `query` is a valid query handle owned by this function.
         unsafe {
             (self.api.ugc_set_return_additional_previews)(self.ugc, query, true);
+            (self.api.ugc_set_return_children)(self.ugc, query, true);
             (self.api.ugc_set_return_long_description)(self.ugc, query, true);
         }
         if let Some(lang) = language {
-            let c_lang = to_cstring(lang, "language")?;
+            let api_lang = normalize_steam_language(lang)?;
+            let c_lang = to_cstring(api_lang, "language")?;
             // SAFETY: `query` and `c_lang` are valid.
             unsafe { (self.api.ugc_set_language)(self.ugc, query, c_lang.as_ptr()) };
         }
@@ -487,6 +549,15 @@ impl SteamUgc {
         let raw = unsafe { raw.assume_init() };
         if raw.result != ERESULT_OK {
             return Err(format!("Workshop item {published_file_id} returned {}", format_eresult(raw.result)));
+        }
+
+        let mut required_items = Vec::new();
+        if raw.num_children > 0 {
+            let mut buf = vec![0u64; raw.num_children as usize];
+            // SAFETY: `buf` has length `raw.num_children` and `query` holds result index 0.
+            if unsafe { (self.api.ugc_get_query_children)(self.ugc, query, 0, buf.as_mut_ptr(), raw.num_children) } {
+                required_items = buf.into_iter().filter(|&id| id != 0).collect();
+            }
         }
 
         // SAFETY: `query` is still live and holds result index 0.
@@ -533,6 +604,7 @@ impl SteamUgc {
             time_updated: raw.time_updated,
             tags,
             additional_previews,
+            required_items,
         })
     }
 
@@ -553,6 +625,34 @@ impl SteamUgc {
         Ok(CreateOutcome { published_file_id: outcome.published_file_id, needs_legal_agreement: outcome.needs_legal_agreement })
     }
 
+    /// Adds `child_id` as a required Workshop item of `parent_id`.
+    pub fn add_dependency(&self, parent_id: u64, child_id: u64) -> Result<()> {
+        // SAFETY: `self.ugc` is a valid ISteamUGC v016 interface pointer.
+        let call = unsafe { (self.api.ugc_add_dependency)(self.ugc, parent_id, child_id) };
+        if call == INVALID_CALL {
+            return Err(format!("Steam refused AddDependency({parent_id} -> {child_id})"));
+        }
+        let outcome: DependencyResult = self.wait_call_result(call, CALLBACK_ADD_UGC_DEPENDENCY_RESULT, DEPENDENCY_TIMEOUT, || {})?;
+        if outcome.result != ERESULT_OK {
+            return Err(format!("AddDependency({parent_id} -> {child_id}) failed: {}", format_eresult(outcome.result)));
+        }
+        Ok(())
+    }
+
+    /// Removes `child_id` from the required Workshop items of `parent_id`.
+    pub fn remove_dependency(&self, parent_id: u64, child_id: u64) -> Result<()> {
+        // SAFETY: `self.ugc` is a valid ISteamUGC v016 interface pointer.
+        let call = unsafe { (self.api.ugc_remove_dependency)(self.ugc, parent_id, child_id) };
+        if call == INVALID_CALL {
+            return Err(format!("Steam refused RemoveDependency({parent_id} -> {child_id})"));
+        }
+        let outcome: DependencyResult = self.wait_call_result(call, CALLBACK_REMOVE_UGC_DEPENDENCY_RESULT, DEPENDENCY_TIMEOUT, || {})?;
+        if outcome.result != ERESULT_OK {
+            return Err(format!("RemoveDependency({parent_id} -> {child_id}) failed: {}", format_eresult(outcome.result)));
+        }
+        Ok(())
+    }
+
     /// Applies `update` to `published_file_id` and waits until Steam commits it.
     pub fn update_item(
         &self,
@@ -568,10 +668,11 @@ impl SteamUgc {
         }
 
         if let Some(lang) = update.language {
-            let c = to_cstring(lang, "language")?;
+            let api_lang = normalize_steam_language(lang)?;
+            let c = to_cstring(api_lang, "language")?;
             // SAFETY: `handle` and `c` are valid.
             if !unsafe { (self.api.ugc_set_item_update_language)(self.ugc, handle, c.as_ptr()) } {
-                return Err(format!("SetItemUpdateLanguage({lang:?}) failed"));
+                return Err(format!("SetItemUpdateLanguage({api_lang:?}) failed"));
             }
         }
         if let Some(title) = update.title {
@@ -614,6 +715,7 @@ impl SteamUgc {
             }
         }
         if let Some(preview) = update.preview_file {
+            check_preview_size(preview)?;
             let c = path_to_cstring(preview, "preview file")?;
             // SAFETY: `handle` and `c` are valid.
             if !unsafe { (self.api.ugc_set_item_preview)(self.ugc, handle, c.as_ptr()) } {
@@ -623,6 +725,7 @@ impl SteamUgc {
         for op in update.preview_ops {
             match op {
                 PreviewOp::Update { index, path } => {
+                    check_preview_size(path)?;
                     let c = path_to_cstring(path, "additional preview file")?;
                     // SAFETY: `handle` and `c` are valid.
                     if !unsafe { (self.api.ugc_update_item_preview_file)(self.ugc, handle, *index, c.as_ptr()) } {
@@ -630,6 +733,7 @@ impl SteamUgc {
                     }
                 }
                 PreviewOp::Add { path } => {
+                    check_preview_size(path)?;
                     let c = path_to_cstring(path, "additional preview file")?;
                     // SAFETY: `handle` and `c` are valid; 0 = k_EItemPreviewType_Image.
                     if !unsafe { (self.api.ugc_add_item_preview_file)(self.ugc, handle, c.as_ptr(), 0) } {
@@ -739,6 +843,132 @@ impl SteamUgc {
     }
 }
 
+/// Prints concise, deduplicated stage and percentage progress during uploads.
+pub struct ProgressPrinter {
+    last_stage: Option<UpdateStage>,
+    last_pct: Option<u64>,
+}
+
+impl Default for ProgressPrinter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProgressPrinter {
+    pub fn new() -> Self {
+        Self { last_stage: None, last_pct: None }
+    }
+
+    pub fn report(&mut self, progress: UpdateProgress) {
+        if matches!(progress.stage, UpdateStage::Invalid) {
+            return;
+        }
+        let pct = progress.processed.saturating_mul(100).checked_div(progress.total).map(|p| p.min(100));
+        let stage_changed = self.last_stage != Some(progress.stage);
+        let pct_changed = pct.is_some() && pct != self.last_pct;
+        if stage_changed || pct_changed {
+            self.last_stage = Some(progress.stage);
+            self.last_pct = pct;
+            match pct {
+                Some(p) => println!("  {}: {p}% ({} / {} bytes)", progress.stage.label(), progress.processed, progress.total),
+                None => println!("  {}...", progress.stage.label()),
+            }
+        }
+    }
+}
+
+/// Formats one additional preview entry for terminal status output.
+pub fn format_preview_line(preview: &AdditionalPreview) -> String {
+    let kind = match preview.kind {
+        PreviewKind::Image => "image".to_string(),
+        PreviewKind::YouTubeVideo => "youtube".to_string(),
+        PreviewKind::Other(code) => format!("other({code})"),
+    };
+    if !preview.original_file_name.is_empty() {
+        format!("{kind}: {}", preview.original_file_name)
+    } else if !preview.url_or_video_id.is_empty() {
+        format!("{kind}: {}", preview.url_or_video_id)
+    } else {
+        kind
+    }
+}
+
+/// Formats a Unix timestamp in seconds as `YYYY-MM-DD HH:MM:SS UTC` using
+/// Howard Hinnant's civil-from-days formula.
+pub fn format_unix_utc(secs: u32) -> String {
+    let s = u64::from(secs);
+    let days = (s / 86_400) as i64;
+    let rem = s % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{m:02}-{d:02} {hour:02}:{minute:02}:{second:02} UTC")
+}
+
+/// Normalizes a Workshop description and checks Steam's 8,000-byte CRLF limit.
+pub fn normalize_description(raw: &str, name: &str) -> Result<String> {
+    let normalized = raw.trim_end().replace("\r\n", "\n");
+    let crlf_bytes = normalized.len() + normalized.bytes().filter(|&b| b == b'\n').count();
+    if crlf_bytes > STEAM_DESCRIPTION_MAX_BYTES {
+        return Err(format!("{name} is {crlf_bytes} UTF-8 bytes with CRLF (limit {STEAM_DESCRIPTION_MAX_BYTES})"));
+    }
+    Ok(normalized)
+}
+
+/// Parses `tags={ "Gameplay" "Utilities" ... }` from a Paradox `descriptor.mod`.
+/// Returns an empty list when no `tags` block is present.
+pub fn parse_descriptor_tags(descriptor: &str) -> Result<Vec<String>> {
+    let mut in_tags = false;
+    let mut tags = Vec::new();
+    for raw in descriptor.lines() {
+        let line = raw.split('#').next().unwrap_or("");
+        let mut rest = if in_tags {
+            line
+        } else if let Some((_, after)) = line.split_once("tags") {
+            let trimmed = after.trim_start();
+            let Some(after_eq) = trimmed.strip_prefix('=') else { continue };
+            let Some(after_brace) = after_eq.trim_start().strip_prefix('{') else { continue };
+            in_tags = true;
+            after_brace
+        } else {
+            continue;
+        };
+        let mut closed = false;
+        if let Some((before_close, _)) = rest.split_once('}') {
+            rest = before_close;
+            closed = true;
+        }
+        while let Some((_, after_open)) = rest.split_once('"') {
+            let Some((tag, tail)) = after_open.split_once('"') else {
+                return Err("unterminated quote in descriptor.mod `tags`".into());
+            };
+            let tag = tag.trim();
+            if !tag.is_empty() {
+                tags.push(tag.to_string());
+            }
+            rest = tail;
+        }
+        if closed {
+            break;
+        }
+    }
+    Ok(tags)
+}
+
 /// Resolves one C function pointer export from `module`.
 ///
 /// # Safety
@@ -792,12 +1022,16 @@ fn load_api(module: HMODULE) -> Result<Api> {
         ugc_remove_item_preview: sym!("SteamAPI_ISteamUGC_RemoveItemPreview"),
         ugc_submit_item_update: sym!("SteamAPI_ISteamUGC_SubmitItemUpdate"),
         ugc_get_item_update_progress: sym!("SteamAPI_ISteamUGC_GetItemUpdateProgress"),
+        ugc_add_dependency: sym!("SteamAPI_ISteamUGC_AddDependency"),
+        ugc_remove_dependency: sym!("SteamAPI_ISteamUGC_RemoveDependency"),
         ugc_create_query_details: sym!("SteamAPI_ISteamUGC_CreateQueryUGCDetailsRequest"),
         ugc_set_return_additional_previews: sym!("SteamAPI_ISteamUGC_SetReturnAdditionalPreviews"),
+        ugc_set_return_children: sym!("SteamAPI_ISteamUGC_SetReturnChildren"),
         ugc_set_return_long_description: sym!("SteamAPI_ISteamUGC_SetReturnLongDescription"),
         ugc_set_language: sym!("SteamAPI_ISteamUGC_SetLanguage"),
         ugc_send_query: sym!("SteamAPI_ISteamUGC_SendQueryUGCRequest"),
         ugc_get_query_result: sym!("SteamAPI_ISteamUGC_GetQueryUGCResult"),
+        ugc_get_query_children: sym!("SteamAPI_ISteamUGC_GetQueryUGCChildren"),
         ugc_get_query_num_additional_previews: sym!("SteamAPI_ISteamUGC_GetQueryUGCNumAdditionalPreviews"),
         ugc_get_query_additional_preview: sym!("SteamAPI_ISteamUGC_GetQueryUGCAdditionalPreview"),
         ugc_release_query: sym!("SteamAPI_ISteamUGC_ReleaseQueryUGCRequest"),
@@ -810,6 +1044,62 @@ fn wide_nul(os: &OsStr) -> Vec<u16> {
 
 fn to_cstring(text: &str, what: &str) -> Result<CString> {
     CString::new(text).map_err(|_| format!("{what} contains an interior NUL byte"))
+}
+
+/// Maps a Steam language name (or common alias such as `"korean"`) to the exact
+/// Steamworks API language code accepted by `SetItemUpdateLanguage` /
+/// `SetLanguage`. Unknown names are refused upfront so Steam cannot silently
+/// fall back and overwrite the item's default English slot.
+pub fn normalize_steam_language(lang: &str) -> Result<&'static str> {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "arabic" => Ok("arabic"),
+        "bulgarian" => Ok("bulgarian"),
+        "schinese" | "simp_chinese" | "zh-cn" => Ok("schinese"),
+        "tchinese" | "trad_chinese" | "zh-tw" => Ok("tchinese"),
+        "czech" => Ok("czech"),
+        "danish" => Ok("danish"),
+        "dutch" => Ok("dutch"),
+        "english" | "en" => Ok("english"),
+        "finnish" => Ok("finnish"),
+        "french" | "fr" => Ok("french"),
+        "german" | "de" => Ok("german"),
+        "greek" => Ok("greek"),
+        "hungarian" => Ok("hungarian"),
+        "indonesian" => Ok("indonesian"),
+        "italian" | "it" => Ok("italian"),
+        "japanese" | "ja" => Ok("japanese"),
+        "koreana" | "korean" | "ko" => Ok("koreana"),
+        "norwegian" => Ok("norwegian"),
+        "polish" | "pl" => Ok("polish"),
+        "portuguese" | "pt" => Ok("portuguese"),
+        "brazilian" | "pt-br" => Ok("brazilian"),
+        "romanian" => Ok("romanian"),
+        "russian" | "ru" => Ok("russian"),
+        "spanish" | "es" => Ok("spanish"),
+        "latam" => Ok("latam"),
+        "swedish" => Ok("swedish"),
+        "thai" => Ok("thai"),
+        "turkish" | "tr" => Ok("turkish"),
+        "ukrainian" | "uk" => Ok("ukrainian"),
+        "vietnamese" | "vi" => Ok("vietnamese"),
+        other => Err(format!("unknown Steam Workshop language {other:?} (use Steamworks API codes such as english, schinese, tchinese, japanese, koreana)")),
+    }
+}
+
+fn check_preview_size(path: &Path) -> Result<()> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("cannot read preview {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("preview {} is not a file", path.display()));
+    }
+    if meta.len() >= STEAM_PREVIEW_MAX_BYTES {
+        return Err(format!(
+            "preview {} is {} bytes ({:.1} KiB), which exceeds Steam's 1 MiB ({STEAM_PREVIEW_MAX_BYTES}-byte) preview limit",
+            path.display(),
+            meta.len(),
+            meta.len() as f64 / 1024.0
+        ));
+    }
+    Ok(())
 }
 
 fn path_to_cstring(path: &Path, what: &str) -> Result<CString> {
@@ -857,6 +1147,7 @@ mod tests {
         assert_eq!(size_of::<UgcQueryCompleted>(), 280);
         assert_eq!(size_of::<CreateItemResult>(), 24);
         assert_eq!(size_of::<SubmitItemUpdateResult>(), 16);
+        assert_eq!(size_of::<DependencyResult>(), 24);
         assert_eq!(size_of::<SteamParamStringArray>(), 16);
         assert_eq!(size_of::<RawSteamUgcDetails>(), 9776);
         assert_eq!(offset_of!(RawSteamUgcDetails, title), 24);
@@ -870,6 +1161,7 @@ mod tests {
         assert_eq!(offset_of!(RawSteamUgcDetails, file_name), 9232);
         assert_eq!(offset_of!(RawSteamUgcDetails, url), 9500);
         assert_eq!(offset_of!(RawSteamUgcDetails, votes_up), 9756);
+        assert_eq!(offset_of!(RawSteamUgcDetails, num_children), 9768);
     }
 
     #[test]
@@ -878,21 +1170,44 @@ mod tests {
         let img = |index: u32| AdditionalPreview { index, kind: PreviewKind::Image, url_or_video_id: String::new(), original_file_name: String::new() };
         let vid = |index: u32| AdditionalPreview { index, kind: PreviewKind::YouTubeVideo, url_or_video_id: "abc".into(), original_file_name: String::new() };
 
-        // Empty -> adds all desired images in order.
         assert_eq!(plan_preview_ops(&[], &[p("a.png"), p("b.png")]), vec![PreviewOp::Add { path: p("a.png") }, PreviewOp::Add { path: p("b.png") }]);
 
-        // Mixed images and video, growing -> updates only image slots then adds remainder.
         let existing = [img(0), vid(1), img(2)];
         assert_eq!(
             plan_preview_ops(&existing, &[p("1.png"), p("2.png"), p("3.png")]),
             vec![PreviewOp::Update { index: 0, path: p("1.png") }, PreviewOp::Update { index: 2, path: p("2.png") }, PreviewOp::Add { path: p("3.png") },]
         );
 
-        // Mixed images and video, shrinking -> updates first image, removes excess image slots in descending order, keeps video.
         let existing = [img(0), vid(1), img(2), img(3)];
         assert_eq!(
             plan_preview_ops(&existing, &[p("only.png")]),
             vec![PreviewOp::Update { index: 0, path: p("only.png") }, PreviewOp::Remove { index: 3 }, PreviewOp::Remove { index: 2 }]
         );
+    }
+
+    #[test]
+    fn dependency_plan_adds_missing_removes_extra_and_deduplicates() {
+        assert_eq!(plan_dependency_ops(&[10, 20], &[20, 30, 30, 0]), (vec![30], vec![10]));
+        assert_eq!(plan_dependency_ops(&[10, 20], &[]), (vec![], vec![10, 20]));
+        assert_eq!(plan_dependency_ops(&[], &[10, 20]), (vec![10, 20], vec![]));
+    }
+
+    #[test]
+    fn parses_visibility_and_formats_utc() {
+        assert_eq!(Visibility::parse("public").unwrap(), Visibility::Public);
+        assert_eq!(Visibility::parse("friends").unwrap(), Visibility::FriendsOnly);
+        assert_eq!(Visibility::parse("private").unwrap(), Visibility::Private);
+        assert_eq!(Visibility::parse("unlisted").unwrap(), Visibility::Unlisted);
+        assert!(Visibility::parse("hidden").is_err());
+
+        assert_eq!(format_unix_utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(format_unix_utc(1_700_000_000), "2023-11-14 22:13:20 UTC");
+        assert_eq!(format_unix_utc(1_796_040_000), "2026-11-30 12:00:00 UTC");
+
+        assert_eq!(normalize_steam_language("english").unwrap(), "english");
+        assert_eq!(normalize_steam_language("korean").unwrap(), "koreana");
+        assert_eq!(normalize_steam_language("koreana").unwrap(), "koreana");
+        assert_eq!(normalize_steam_language("schinese").unwrap(), "schinese");
+        assert!(normalize_steam_language("klingon").is_err());
     }
 }
