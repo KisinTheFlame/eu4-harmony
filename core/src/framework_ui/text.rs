@@ -124,8 +124,20 @@ impl UiFont {
     fn draw(&self, requested: Option<&Face>, c: char, size: f32) -> Option<Placed> {
         let default = self.face.borrow().clone();
         let target = requested.unwrap_or(&default);
-        let face = self.fonts.face_for_language(target, c as u32, self.language.get())?;
-        let mut bitmap = self.fonts.rasterize(&face, c as u32, size).ok()?;
+        let face = match self.fonts.face_for_language(target, c as u32, self.language.get()) {
+            Some(face) => face,
+            None => {
+                log_once!("framework UI: no font in fallback chain for {:?} has U+{:04X}", target.family, c as u32);
+                return None;
+            }
+        };
+        let mut bitmap = match self.fonts.rasterize(&face, c as u32, size) {
+            Ok(bitmap) => bitmap,
+            Err(e) => {
+                log_once!("framework UI: DirectWrite rasterize failed for {:?} U+{:04X} (size={size}): {e}", face.family, c as u32);
+                return None;
+            }
+        };
         Tone::Light.apply(&mut bitmap.alpha);
         let mut cache = self.cache.borrow_mut();
         // A full page starts over only between layouts ([`Self::layout_frame`]):
@@ -225,11 +237,13 @@ impl Measure for UiFont {
         }
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
-            let breaks: Vec<usize> = crate::base::icu::load()
-                .ok()
-                .and_then(|icu| icu.line_breaks(paragraph).ok())
-                .map(|b| b.into_iter().map(|b| b.offset).collect())
-                .unwrap_or_else(|| vec![paragraph.len()]);
+            let breaks: Vec<usize> = match crate::base::icu::load().and_then(|icu| icu.line_breaks(paragraph)) {
+                Ok(b) => b.into_iter().map(|b| b.offset).collect(),
+                Err(e) => {
+                    log_once!("framework UI: ICU line breaking failed, leaving paragraph unwrapped: {e}");
+                    vec![paragraph.len()]
+                }
+            };
             let fits = |from: usize, to: usize| self.width(paragraph[from..to].trim_end(), size) <= width;
             let before = lines.len();
             // `fit` is the furthest break the current line can end at.

@@ -372,8 +372,12 @@ pub(crate) fn frame() {
             live.report(e);
         }
         if !pending_entries.is_empty() {
-            if let Ok(idler) = idler(m) {
-                entries::sync(m, live, idler, &pending_entries);
+            match idler(m) {
+                Ok(idler) => entries::sync(m, live, idler, &pending_entries),
+                Err(e) => {
+                    STRIP_DIRTY.store(true, Ordering::Release);
+                    log_once!("windows: cannot resolve idler for deferred strip sync: {e}");
+                }
             }
         }
         events

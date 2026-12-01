@@ -82,8 +82,14 @@ impl Transform {
     fn of(device: &IDirect3DDevice9) -> Option<Self> {
         let (mut m, mut viewport) = ([0f32; 16], D3DVIEWPORT9::default());
         unsafe {
-            device.GetVertexShaderConstantF(0, m.as_mut_ptr(), 4).ok()?;
-            device.GetViewport(&mut viewport).ok()?;
+            if let Err(e) = device.GetVertexShaderConstantF(0, m.as_mut_ptr(), 4) {
+                log_once!("text pixels: GetVertexShaderConstantF failed, text snapping skipped: {e}");
+                return None;
+            }
+            if let Err(e) = device.GetViewport(&mut viewport) {
+                log_once!("text pixels: GetViewport failed, text snapping skipped: {e}");
+                return None;
+            }
         }
         Self::new(&m, &viewport)
     }
@@ -293,11 +299,19 @@ unsafe extern "C" fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
         let raw = *(wrapper as *const *mut c_void);
         let Some(texture) = IDirect3DTexture9::from_raw_borrowed(&raw) else { return };
         let (mut desc, mut viewport) = (D3DSURFACE_DESC::default(), D3DVIEWPORT9::default());
-        if texture.GetLevelDesc(0, &mut desc).is_err() {
+        if let Err(e) = texture.GetLevelDesc(0, &mut desc) {
+            log_once!("text pixels: GetLevelDesc failed in texture_shown: {e}");
             return;
         }
-        let Ok(device) = texture.GetDevice() else { return };
-        if device.GetViewport(&mut viewport).is_err() {
+        let device = match texture.GetDevice() {
+            Ok(d) => d,
+            Err(e) => {
+                log_once!("text pixels: GetDevice failed in texture_shown: {e}");
+                return;
+            }
+        };
+        if let Err(e) = device.GetViewport(&mut viewport) {
+            log_once!("text pixels: GetViewport failed in texture_shown: {e}");
             return;
         }
         let m = &mut *matrix;

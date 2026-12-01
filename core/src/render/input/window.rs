@@ -96,15 +96,23 @@ fn at(p: [i32; 2]) -> isize {
 /// the cursor left it, with Windows' own cursor then.
 pub fn give(step: &Step, before: &Held, after: &Held, frame: (u32, u32), cursor: Option<[i32; 2]>) -> Option<([i32; 2], Option<[i32; 2]>)> {
     // Before the framework UI has the window, nothing reaches the game.
-    window()?;
+    let Some(hwnd) = window() else {
+        log_once!("input: dropping remote input step because game window hook is not attached");
+        return None;
+    };
     let here = cursor.unwrap_or_else(|| {
-        let (w, h) = client().unwrap_or((frame.0 as i32, frame.1 as i32));
+        let (w, h) = client().unwrap_or_else(|| {
+            log_once!("input: GetClientRect unavailable; using frame size {frame:?}");
+            (frame.0 as i32, frame.1 as i32)
+        });
         [w / 2, h / 2]
     });
     match *step {
         Step::Move(x, y) => {
             let to = to_client((x, y), frame);
-            inject(WM_MOUSEMOVE, flags(after), at(to));
+            if !inject(WM_MOUSEMOVE, flags(after), at(to)) {
+                log_once!("input: failed to inject WM_MOUSEMOVE");
+            }
             return Some((to, real_cursor()));
         }
         Step::Button(button, down) => {
@@ -116,7 +124,9 @@ pub fn give(step: &Step, before: &Held, after: &Held, frame: (u32, u32), cursor:
                 (Button::Middle, true) => WM_MBUTTONDOWN,
                 (Button::Middle, false) => WM_MBUTTONUP,
             };
-            inject(message, flags(after), at(here));
+            if !inject(message, flags(after), at(here)) {
+                log_once!("input: failed to inject mouse button message {message:#x}");
+            }
             // Without a move first, the cursor is where the click was.
             if cursor.is_none() {
                 return Some((here, real_cursor()));
@@ -131,8 +141,12 @@ pub fn give(step: &Step, before: &Held, after: &Held, frame: (u32, u32), cursor:
             };
             // The wheel's messages carry a position on the screen.
             let mut p = POINT { x: here[0], y: here[1] };
-            unsafe { ClientToScreen(window()?, &mut p) };
-            inject(message, ((delta as u16 as usize) << 16) | flags(after), at([p.x, p.y]));
+            if unsafe { ClientToScreen(hwnd, &mut p) } == 0 {
+                log_once!("input: ClientToScreen failed for wheel event");
+            }
+            if !inject(message, ((delta as u16 as usize) << 16) | flags(after), at([p.x, p.y])) {
+                log_once!("input: failed to inject wheel message {message:#x}");
+            }
         }
         Step::Key(key, down) => {
             // With alt held, or for alt itself, Windows sends the system key

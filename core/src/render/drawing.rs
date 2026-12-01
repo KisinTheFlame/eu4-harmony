@@ -1512,6 +1512,7 @@ fn wait_until(until: Instant) {
     }
     let timer = TIMER.with(|t| *t);
     if timer == 0 {
+        log_once!("drawing: high-resolution waitable timer unavailable; falling back to std::thread::sleep");
         std::thread::sleep(until - now);
         return;
     }
@@ -1520,6 +1521,9 @@ fn wait_until(until: Instant) {
     unsafe {
         if SetWaitableTimer(timer as _, &due, 0, None, std::ptr::null(), 0) != 0 {
             WaitForSingleObject(timer as _, INFINITE);
+        } else {
+            log_once!("drawing: SetWaitableTimer failed ({}); falling back to std::thread::sleep", std::io::Error::last_os_error());
+            std::thread::sleep(until - now);
         }
     }
 }

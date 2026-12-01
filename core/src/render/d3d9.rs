@@ -67,7 +67,8 @@ pub(crate) fn last_device() -> *mut c_void {
 pub(crate) unsafe fn screen(device: *mut c_void) -> (f32, f32) {
     let Some(device) = IDirect3DDevice9::from_raw_borrowed(&device) else { return (0.0, 0.0) };
     let mut viewport = D3DVIEWPORT9::default();
-    if device.GetViewport(&mut viewport).is_err() {
+    if let Err(e) = device.GetViewport(&mut viewport) {
+        log_once!("render: IDirect3DDevice9::GetViewport failed: {e}");
         return (0.0, 0.0);
     }
     (viewport.Width as f32, viewport.Height as f32)

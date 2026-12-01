@@ -210,10 +210,13 @@ extern "C" fn caret_at(edit_box: usize, offset: u32) {
         }
         let context = ImmGetContext(window);
         if context.is_null() {
+            log_once!("ime: ImmGetContext returned null; IME window will not track caret");
             return;
         }
         let composition = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: POINT { x: px, y: py }, rcArea: RECT { left: 0, top: 0, right: 0, bottom: 0 } };
-        ImmSetCompositionWindow(context, &composition);
+        if ImmSetCompositionWindow(context, &composition) == 0 {
+            log_once!("ime: ImmSetCompositionWindow failed");
+        }
         // Below the line, never over it.
         let candidates = CANDIDATEFORM {
             dwIndex: 0,
@@ -221,7 +224,9 @@ extern "C" fn caret_at(edit_box: usize, offset: u32) {
             ptCurrentPos: POINT { x: px, y: py + ph },
             rcArea: RECT { left: px, top: py, right: px + 1, bottom: py + ph },
         };
-        ImmSetCandidateWindow(context, &candidates);
+        if ImmSetCandidateWindow(context, &candidates) == 0 {
+            log_once!("ime: ImmSetCandidateWindow failed");
+        }
         ImmReleaseContext(window, context);
     }
 }

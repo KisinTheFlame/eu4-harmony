@@ -376,15 +376,25 @@ fn defer_or_cross(caller_matches: bool, crossing_at: usize) -> bool {
 unsafe extern "C" fn map_text(idler: usize, province: u32, kind: usize, text: usize, number: usize, last: usize) -> usize {
     if deferring() {
         let m = crate::native::hooked_memory();
-        if let (Ok(kind_text), Ok(text_text)) = (game_string::read(&m, kind), game_string::read(&m, text)) {
-            // The strings are the call's to destroy.
-            let destroy: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(game_string::DESTROY_AT.rva())) };
-            unsafe {
-                destroy(kind);
-                destroy(text);
+        match (game_string::read(&m, kind), game_string::read(&m, text)) {
+            (Ok(kind_text), Ok(text_text)) => {
+                // The strings are the call's to destroy.
+                let destroy: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(game_string::DESTROY_AT.rva())) };
+                unsafe {
+                    destroy(kind);
+                    destroy(text);
+                }
+                defer(Deferred::MapText { idler, province, kind: kind_text, text: text_text, number, last });
+                return 0;
             }
-            defer(Deferred::MapText { idler, province, kind: kind_text, text: text_text, number, last });
-            return 0;
+            (k, t) => {
+                log_once!(
+                    "drawing deferred: cannot read map_text strings while deferring (kind={:?}, text={:?}); taking crossing before original call",
+                    k.err(),
+                    t.err()
+                );
+                super::crossings::crossing(m.at(MAP_TEXT));
+            }
         }
     }
     unsafe { ORIGINAL_MAP_TEXT.get()(idler, province, kind, text, number, last) }
@@ -558,7 +568,8 @@ impl PendingTextures {
         let len = (upload.width as usize) * (upload.height as usize) * 4;
         if let Some(idx) = self.staged.iter().position(|p| p.slot_ptr == upload.slot_ptr) {
             let mut buf = self.take_buffer(len);
-            if m.read_into(upload.pixels, &mut buf).is_err() {
+            if let Err(e) = m.read_into(upload.pixels, &mut buf) {
+                log_once!("drawing deferred: cannot read replacement texture pixels at {:#x} ({}x{}): {e}", upload.pixels, upload.width, upload.height);
                 self.return_buffer(buf);
                 let old = self.staged.swap_remove(idx);
                 self.return_buffer(old.pixels);
@@ -574,7 +585,8 @@ impl PendingTextures {
             return Ok(true);
         }
         let mut buf = self.take_buffer(len);
-        if m.read_into(upload.pixels, &mut buf).is_err() {
+        if let Err(e) = m.read_into(upload.pixels, &mut buf) {
+            log_once!("drawing deferred: cannot read texture pixels at {:#x} ({}x{}): {e}", upload.pixels, upload.width, upload.height);
             self.return_buffer(buf);
             return Ok(false);
         }
@@ -882,9 +894,27 @@ pub(super) fn done(m: &Memory) {
     let Some((deferred, _doing)) = DEFERRED.take_for_execution() else {
         return;
     };
-    let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
-    let interface = m.ptr(m.at(WORLD)).and_then(|world| m.ptr(world + WORLD_INTERFACE)).unwrap_or(0);
-    let map = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_MAP)).unwrap_or(0);
+    let idler = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)) {
+        Ok(v) => v,
+        Err(e) => {
+            log_once!("drawing deferred: cannot read current idler in done(): {e}");
+            0
+        }
+    };
+    let interface = match m.ptr(m.at(WORLD)).and_then(|world| m.ptr(world + WORLD_INTERFACE)) {
+        Ok(v) => v,
+        Err(e) => {
+            log_once!("drawing deferred: cannot read current interface in done(): {e}");
+            0
+        }
+    };
+    let map = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_MAP)) {
+        Ok(v) => v,
+        Err(e) => {
+            log_once!("drawing deferred: cannot read current map in done(): {e}");
+            0
+        }
+    };
     for d in deferred {
         match d {
             Deferred::MapText { idler: of, province, kind, text, number, last } if of == idler => unsafe {

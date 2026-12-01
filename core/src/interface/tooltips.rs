@@ -48,8 +48,9 @@ fn hit_after(call: &mut Call) {
         && !call.faulted()
         && call.caller() == call.memory().at(HIT_RETURN)
     {
-        if let Ok(element) = call.memory().ptr(call.arg(1) + HIT_ELEMENT) {
-            hit(element);
+        match call.memory().ptr(call.arg(1) + HIT_ELEMENT) {
+            Ok(element) => hit(element),
+            Err(e) => log_once!("tooltips: cannot read hit element during tooltip presentation: {e}"),
         }
     }
 }

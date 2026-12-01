@@ -210,7 +210,13 @@ pub(super) fn frame(m: &Memory, idler: usize) -> crate::base::Result<()> {
 
 /// Whether the map's names are due, or cannot be read.
 pub(super) fn names_due(m: &Memory) -> bool {
-    m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_MAP)).and_then(|map| m.u8(map + MAP_NAMES_DUE)).ok().is_none_or(|due| due != 0)
+    match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_MAP)).and_then(|map| m.u8(map + MAP_NAMES_DUE)) {
+        Ok(due) => due != 0,
+        Err(e) => {
+            log_once!("drawing prepare: cannot read MAP_NAMES_DUE, falling back to main-thread draw: {e}");
+            true
+        }
+    }
 }
 
 /// The drawing's first steps, as the drawing does them (`0x8185e7`–`0x81865c`).
@@ -249,7 +255,13 @@ fn passes(m: &Memory, idler: usize) -> crate::base::Result<()> {
     if map == 0 || camera == 0 {
         return Ok(());
     }
-    let asked = [0usize, 1, 2, 4, 5].iter().any(|&i| m.u8(idler + IDLER_PASSES + i).is_ok_and(|b| b != 0));
+    let mut asked = false;
+    for i in [0usize, 1, 2, 4, 5] {
+        if m.u8(idler + IDLER_PASSES + i)? != 0 {
+            asked = true;
+            break;
+        }
+    }
     if !asked {
         return Ok(());
     }

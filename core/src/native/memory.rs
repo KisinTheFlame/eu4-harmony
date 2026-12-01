@@ -114,7 +114,9 @@ impl Memory {
         }
         let written = self.write(addr, bytes);
         let mut ignored = 0;
-        unsafe { VirtualProtect(addr as _, bytes.len(), old, &mut ignored) };
+        if unsafe { VirtualProtect(addr as _, bytes.len(), old, &mut ignored) } == 0 {
+            log_once!("memory: failed to restore page protection at {addr:#x}+{} to {old:#x}: {}", bytes.len(), std::io::Error::last_os_error());
+        }
         written
     }
 

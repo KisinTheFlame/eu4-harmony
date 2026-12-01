@@ -106,11 +106,15 @@ impl StripNative for GameStrip<'_> {
     }
 
     fn place(&mut self, button: usize, background: usize, at: (i32, i32)) -> Result<()> {
-        if self.m.vslot(button, element::PLACE)? == self.m.at(functions::BUTTON_PLACE.rva()) {
-            functions::BUTTON_PLACE.call(self.m, [button, super::pack(at)])?;
+        if self.m.vslot(button, element::PLACE)? != self.m.at(functions::BUTTON_PLACE.rva()) {
+            return Err("entry button position method changed".into());
         }
-        let place = if background != 0 { self.m.vslot(background, element::PLACE)? } else { 0 };
-        if background != 0 && functions::ICON_PLACES.iter().any(|&k| self.m.at(k) == place) {
+        functions::BUTTON_PLACE.call(self.m, [button, super::pack(at)])?;
+        if background != 0 {
+            let place = self.m.vslot(background, element::PLACE)?;
+            if !functions::ICON_PLACES.iter().any(|&k| self.m.at(k) == place) {
+                return Err("entry background position method changed".into());
+            }
             let mut resolved = 0u64;
             functions::PLACED.call(self.m, [button, &mut resolved as *mut u64 as usize])?;
             let (x, y) = super::unpack(resolved);

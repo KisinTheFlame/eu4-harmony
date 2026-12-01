@@ -163,6 +163,7 @@ fn call_present<B: PresentBackend>(backend: &mut B, renderer: usize, device: Opt
         return backend.original_present(renderer);
     }
     let Some(device) = device.filter(|p| !p.is_null()) else {
+        log_once!("render: unattended present missing D3D9 device; falling back to game Present");
         return backend.original_present(renderer);
     };
     let ok = u8::from(backend.d3d9_present(device));
@@ -289,7 +290,16 @@ impl PresentBackend for LiveBackend {
     type Token = probes::Submission;
 
     fn device_of(&mut self, renderer: usize) -> Option<*mut c_void> {
-        crate::base::guarded("frame present", || crate::native::memory().and_then(|m| m.ptr(renderer + DEVICE).ok()).map(|device| device as *mut c_void))
+        crate::base::guarded("frame present", || {
+            let m = crate::native::memory()?;
+            match m.ptr(renderer + DEVICE) {
+                Ok(device) => Some(device as *mut c_void),
+                Err(e) => {
+                    log_once!("render: cannot read D3D9 device from renderer {renderer:#x}: {e}");
+                    None
+                }
+            }
+        })
     }
 
     fn record_device(&mut self, device: *mut c_void) {
@@ -336,12 +346,20 @@ impl PresentBackend for LiveBackend {
     }
 
     fn d3d9_present(&mut self, device: *mut c_void) -> bool {
-        unsafe { d3d9::present(device).is_ok() }
+        match unsafe { d3d9::present(device) } {
+            Ok(()) => true,
+            Err(e) => {
+                log_once!("render: unattended IDirect3DDevice9::Present failed: {e}");
+                false
+            }
+        }
     }
 
     fn write_presented_flag(&mut self, renderer: usize, ok: u8) {
         if let Some(m) = crate::native::memory() {
-            let _ = m.write(renderer + RENDERER_PRESENTED, &[ok]);
+            if let Err(e) = m.write(renderer + RENDERER_PRESENTED, &[ok]) {
+                log_once!("render: cannot write renderer presented flag at {renderer:#x}: {e}");
+            }
         }
     }
 

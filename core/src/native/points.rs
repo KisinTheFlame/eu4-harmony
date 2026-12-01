@@ -611,7 +611,14 @@ fn name_jump_stubs(points: &[Point], addresses: &[usize]) {
         })
         .collect();
     pairs.sort_unstable_by_key(|&(stub, _)| stub);
-    pairs.truncate(JUMP_STUBS_KEPT);
+    if pairs.len() > JUMP_STUBS_KEPT {
+        static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        crate::base::broken_invariant(
+            &REPORTED,
+            format_args!("points: {} jump stubs exceed JUMP_STUBS_KEPT ({JUMP_STUBS_KEPT}); truncating unwind table", pairs.len()),
+        );
+        pairs.truncate(JUMP_STUBS_KEPT);
+    }
     JUMP_STUBS.count.store(0, Ordering::Release);
     for (i, &(stub, at)) in pairs.iter().enumerate() {
         JUMP_STUBS.stubs[i][0].store(stub, Ordering::Relaxed);

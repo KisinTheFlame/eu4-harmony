@@ -161,7 +161,13 @@ struct Look {
     tones: Vec<Tone>,
 }
 
-static SYSTEM: LazyLock<Option<SystemFonts>> = LazyLock::new(|| SystemFonts::new().ok());
+static SYSTEM: LazyLock<Option<SystemFonts>> = LazyLock::new(|| match SystemFonts::new() {
+    Ok(fonts) => Some(fonts),
+    Err(e) => {
+        log!("fonts: DirectWrite initialization failed; falling back to original bitmap fonts: {e}");
+        None
+    }
+});
 static PAGES: LazyLock<Shared<PageTexture, Look>> = LazyLock::new(Default::default);
 static ON_TEXTURE_REPLACED: OnceLock<fn(usize, usize)> = OnceLock::new();
 /// Texture wrappers kept as the game's original bitmap pages, so a later font
@@ -397,8 +403,17 @@ fn record(bitmap: &super::system_font::Bitmap, (x, y): (u32, u32), base: f32) ->
 /// character.
 fn draw(look: &Look, scalar: u32, tone: Tone) -> Option<Drawn> {
     let fonts = SYSTEM.as_ref()?;
-    let face = fonts.face_for(&look.face, scalar)?;
-    let mut bitmap = fonts.rasterize(&face, scalar, look.em).ok()?;
+    let Some(face) = fonts.face_for(&look.face, scalar) else {
+        log_once!("fonts: no system font in fallback chain for {:?} has U+{scalar:04X}", look.face.family);
+        return None;
+    };
+    let mut bitmap = match fonts.rasterize(&face, scalar, look.em) {
+        Ok(bitmap) => bitmap,
+        Err(e) => {
+            log_once!("fonts: DirectWrite rasterize failed for {:?} U+{scalar:04X} (em={}): {e}", face.family, look.em);
+            return None;
+        }
+    };
     tone.apply(&mut bitmap.alpha);
     let drawn = bitmap.width > 0 && bitmap.height > 0;
     let (bitmap, pixels) = match (look.field, &look.outline) {
@@ -780,6 +795,7 @@ fn commit_own_glyphs(m: &Memory, font: usize, prepared: &[Option<Glyph>; 256]) -
             if record == 0 {
                 record = crate::native::game_heap::new(m, std::mem::size_of::<Glyph>())?;
                 if record == 0 {
+                    log_once!("fonts: game_heap::new returned null while committing own glyph 0x{byte:02x}");
                     continue;
                 }
                 unsafe { *(slot as *mut usize) = record };
@@ -848,16 +864,26 @@ fn abandoned(font: usize) {
 /// font now draws every character from the system font, so that the glyphs
 /// its file brought no longer apply.
 fn loaded(font: usize) -> bool {
-    let Some(own) = LOADING.with(|l| l.borrow_mut().finish(font)) else { return false };
+    let Some(own) = LOADING.with(|l| l.borrow_mut().finish(font)) else {
+        log_once!("fonts: loaded({font:#x}) had no matching loading() entry; keeping original bitmap page");
+        return false;
+    };
     let m = crate::native::hooked_memory();
     let result = (|| -> crate::base::Result<bool> {
         let (manager, entry) = page_entry(&m, font)?;
         let wrapper = m.ptr(entry)?;
         if wrapper == 0 || m.ptr(wrapper)? == 0 {
+            log_once!("fonts: font {font:#x} has null texture wrapper ({wrapper:#x}); keeping original bitmap page");
             return Ok(false);
         }
         // A name that cannot be read goes by the line.
-        let name = game_string::read(&m, font + objects::font::NAME).unwrap_or_default();
+        let name = match game_string::read(&m, font + objects::font::NAME) {
+            Ok(name) => name,
+            Err(e) => {
+                log_once!("fonts: cannot read font {font:#x} name, classifying by line height: {e}");
+                Vec::new()
+            }
+        };
         let kind = kind(&name, m.i32(font + objects::font::LINE_HEIGHT)?);
         let framework_font = framework_fonts::named(&name);
         let name = String::from_utf8_lossy(&name);
