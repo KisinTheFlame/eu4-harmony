@@ -84,6 +84,7 @@ pub fn start() {
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = done;
     });
     if let Err(e) = spawned {
+        log!("troubleshooting files not saved: failed to spawn worker thread: {e}");
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = State::Failed(e.to_string());
     }
 }
@@ -527,11 +528,15 @@ fn collect_with_cap_and_redactor<W: std::io::Write>(
         let original = file.metadata()?.len();
         let mut truncated_tail = false;
         let to_read = if original > MAX_TEXT_READ_BYTES {
-            if file.seek(SeekFrom::Start(original - MAX_TEXT_READ_BYTES)).is_ok() {
-                truncated_tail = true;
-                MAX_TEXT_READ_BYTES
-            } else {
-                original.min(MAX_TEXT_READ_BYTES)
+            match file.seek(SeekFrom::Start(original - MAX_TEXT_READ_BYTES)) {
+                Ok(_) => {
+                    truncated_tail = true;
+                    MAX_TEXT_READ_BYTES
+                }
+                Err(e) => {
+                    log!("troubleshooting: cannot seek to tail of {}: {e}; reading leading bytes instead", source.name);
+                    original.min(MAX_TEXT_READ_BYTES)
+                }
             }
         } else {
             original

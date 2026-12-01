@@ -55,12 +55,10 @@ pub(crate) fn status() -> io::Result<Configuration> {
     match status {
         ERROR_SUCCESS => {
             unsafe { RegCloseKey(key) };
-            let Ok(own) = read_folder_single(HKEY_LOCAL_MACHINE, &game_key()) else {
-                return Ok(Configuration::External);
-            };
-            let expected = harmony_wer_folder();
-            match (own, expected) {
-                (Some(folder), Some(expected)) if same_folder(&folder, &expected) => Ok(Configuration::Harmony),
+            let own = read_folder_single(HKEY_LOCAL_MACHINE, &game_key())?;
+            let expected = harmony_wer_folder().ok_or_else(|| io::Error::other("LOCALAPPDATA is unset or not an absolute path"))?;
+            match own {
+                Some(folder) if same_folder(&folder, &expected) => Ok(Configuration::Harmony),
                 _ => Ok(Configuration::External),
             }
         }

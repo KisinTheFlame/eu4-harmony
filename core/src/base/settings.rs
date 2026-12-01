@@ -555,29 +555,37 @@ impl Setting {
     }
 
     /// Takes `value`, as the file keeps it without quotes, into `settings`;
-    /// one it cannot read leaves `settings` as they are.
-    fn parse(&self, settings: &mut Settings, value: &str) {
+    /// returns whether `value` was understood.
+    fn parse(&self, settings: &mut Settings, value: &str) -> bool {
         match self.shows {
-            Shows::Toggle { field, .. } => {
-                if let Some(on) = yes(value) {
+            Shows::Toggle { field, .. } => match yes(value) {
+                Some(on) => {
                     (field.set)(settings, on);
+                    true
                 }
-            }
-            Shows::FrameRate { field, .. } => {
-                if let Some(limit) = frame_rate(value) {
+                None => false,
+            },
+            Shows::FrameRate { field, .. } => match frame_rate(value) {
+                Some(limit) => {
                     (field.set)(settings, limit);
+                    true
                 }
-            }
-            Shows::Slider { min, max, scale, field, .. } => {
-                if let Some(parsed) = slider_value(value, min, max, scale) {
+                None => false,
+            },
+            Shows::Slider { min, max, scale, field, .. } => match slider_value(value, min, max, scale) {
+                Some(parsed) => {
                     (field.set)(settings, parsed);
+                    true
                 }
-            }
-            Shows::GameSpeed { field, .. } => {
-                if let Some(speed) = game_speed(value) {
+                None => false,
+            },
+            Shows::GameSpeed { field, .. } => match game_speed(value) {
+                Some(speed) => {
                     (field.set)(settings, speed);
+                    true
                 }
-            }
+                None => false,
+            },
         }
     }
 
@@ -839,8 +847,14 @@ impl Settings {
 
 impl Settings {
     /// Reads `key="value"` lines; anything unknown or malformed keeps its default.
+    #[cfg(test)]
     pub fn parse(text: &str) -> Self {
+        Self::parse_with_warnings(text).0
+    }
+
+    fn parse_with_warnings(text: &str) -> (Self, Vec<String>) {
         let mut settings = Self::default();
+        let mut warnings = Vec::new();
         // A weight may come before its font.
         let mut families: [Option<String>; 4] = Default::default();
         let mut weights: [Option<u16>; 4] = Default::default();
@@ -848,17 +862,29 @@ impl Settings {
             if let Some(i) = Role::ALL.iter().position(|r| key.strip_prefix(r.key()) == Some("_font")) {
                 if !value.is_empty() {
                     families[i] = Some(value.to_string());
+                } else {
+                    warnings.push(format!("ignoring empty value for {key:?}"));
                 }
                 continue;
             }
             if let Some(i) = Role::ALL.iter().position(|r| key.strip_prefix(r.key()) == Some("_weight")) {
-                weights[i] = weight(value).or(weights[i]);
+                match weight(value) {
+                    Some(w) => weights[i] = Some(w),
+                    None => warnings.push(format!("ignoring invalid weight {value:?} for {key:?}")),
+                }
                 continue;
             }
             if key == "language" {
-                settings.language = Language::from_id(value).or(settings.language);
+                match Language::from_id(value) {
+                    Some(lang) => settings.language = Some(lang),
+                    None => warnings.push(format!("ignoring unknown language {value:?}")),
+                }
             } else if let Some(setting) = SETTINGS.iter().find(|s| s.key == key) {
-                setting.parse(&mut settings, value);
+                if !setting.parse(&mut settings, value) {
+                    warnings.push(format!("ignoring invalid value {value:?} for {key:?}"));
+                }
+            } else {
+                warnings.push(format!("ignoring unknown setting {key:?}"));
             }
         }
         for (i, role) in Role::ALL.into_iter().enumerate() {
@@ -869,7 +895,7 @@ impl Settings {
                 *settings.chosen_mut(role) = Some(face);
             }
         }
-        settings
+        (settings, warnings)
     }
 
     pub fn render(&self) -> String {
@@ -983,7 +1009,7 @@ enum Stored {
     /// There is no file.
     Missing,
     /// The file's settings; `exact` is false when it is not UTF-8.
-    Read { settings: Settings, exact: bool },
+    Read { settings: Box<Settings>, exact: bool, warnings: Vec<String> },
     /// The file is there, but could not be read.
     Unreadable(String),
 }
@@ -991,12 +1017,18 @@ enum Stored {
 fn stored(path: &Path) -> Stored {
     match std::fs::read(path) {
         Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => Stored::Read { settings: Settings::parse(&text), exact: true },
+            Ok(text) => {
+                let (settings, warnings) = Settings::parse_with_warnings(&text);
+                Stored::Read { settings: Box::new(settings), exact: true, warnings }
+            }
             // A file the player saved in the code page of Windows: the keys
             // and most values are ASCII, so the rest of the settings are
             // read past the bytes UTF-8 cannot; a font named in other
             // characters is then not installed, and drawn in its default.
-            Err(e) => Stored::Read { settings: Settings::parse(&String::from_utf8_lossy(e.as_bytes())), exact: false },
+            Err(e) => {
+                let (settings, warnings) = Settings::parse_with_warnings(&String::from_utf8_lossy(e.as_bytes()));
+                Stored::Read { settings: Box::new(settings), exact: false, warnings }
+            }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stored::Missing,
         Err(e) => Stored::Unreadable(format!("{}: {e}", path.display())),
@@ -1006,9 +1038,22 @@ fn stored(path: &Path) -> Stored {
 /// Reads the settings in the user directory without keeping them, for a
 /// startup that failed: what can be read of them, else defaults.
 pub fn read(user_dir: &Path) -> Settings {
-    match stored(&path(user_dir)) {
-        Stored::Read { settings, .. } => settings,
-        Stored::Missing | Stored::Unreadable(_) => Settings::default(),
+    let file = path(user_dir);
+    match stored(&file) {
+        Stored::Read { settings, exact, warnings } => {
+            if !exact {
+                log!("settings: {} is not UTF-8; read lossily", file.display());
+            }
+            for warning in warnings {
+                log!("settings: {warning}");
+            }
+            *settings
+        }
+        Stored::Missing => Settings::default(),
+        Stored::Unreadable(e) => {
+            log!("settings: not read, using defaults: {e}");
+            Settings::default()
+        }
     }
 }
 
@@ -1031,8 +1076,19 @@ pub fn load(user_dir: &Path) -> Settings {
 fn read_for_session(path: &Path, windows: impl FnOnce() -> Language) -> Settings {
     let (mut current, kept) = match stored(path) {
         Stored::Missing => (Settings::default(), None),
-        Stored::Read { settings, exact: true } => (settings, None),
-        Stored::Read { settings, exact: false } => (settings, Some(format!("{} is not UTF-8", path.display()))),
+        Stored::Read { settings, exact: true, warnings } => {
+            for warning in warnings {
+                log!("settings: {warning}");
+            }
+            (*settings, None)
+        }
+        Stored::Read { settings, exact: false, warnings } => {
+            log!("settings: {} is not UTF-8; read lossily and left untouched on disk", path.display());
+            for warning in warnings {
+                log!("settings: {warning}");
+            }
+            (*settings, Some(format!("{} is not UTF-8", path.display())))
+        }
         Stored::Unreadable(e) => {
             log!("settings: not read, defaults this session: {e}");
             (Settings::default(), Some(e))

@@ -74,7 +74,10 @@ impl Drop for Operation<'_> {
 pub fn rotate(path: &Path) {
     if path.exists() {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("log");
-        let _ = fs::rename(path, path.with_extension(format!("prev.{ext}")));
+        let prev = path.with_extension(format!("prev.{ext}"));
+        if let Err(e) = fs::rename(path, &prev) {
+            write(format_args!("log: cannot rotate {} to {}: {e}", path.display(), prev.display()));
+        }
     }
 }
 
@@ -95,7 +98,10 @@ pub fn open(path: &Path) -> std::io::Result<()> {
     }
     sink.file = Some(file);
     drop(sink);
-    *EMERGENCY.lock().unwrap_or_else(|e| e.into_inner()) = Journal::open(dir, eu4_harmony_logging::CORE_EMERGENCY).ok();
+    match Journal::open(dir, eu4_harmony_logging::CORE_EMERGENCY) {
+        Ok(journal) => *EMERGENCY.lock().unwrap_or_else(|e| e.into_inner()) = Some(journal),
+        Err(e) => write(format_args!("log: emergency log unavailable: {e}")),
+    }
     Ok(())
 }
 
@@ -232,18 +238,23 @@ pub fn poll() {
 }
 
 pub fn checkpoint() {
-    if let Ok(mut sink) = SINK.try_lock() {
-        if let Some(file) = sink.file.as_mut() {
-            let _ = file.write(
-                Kind::Event,
-                &format!(
-                    "logging status: lock_timeouts={} emergency_failures={} missed_operation_updates={}",
-                    LOCK_TIMEOUTS.load(Ordering::Relaxed),
-                    EMERGENCY_FAILURES.load(Ordering::Relaxed),
-                    MISSED_OPERATIONS.load(Ordering::Relaxed)
-                ),
-            );
-            let _ = file.checkpoint();
+    match SINK.try_lock() {
+        Ok(mut sink) => {
+            if let Some(file) = sink.file.as_mut() {
+                let _ = file.write(
+                    Kind::Event,
+                    &format!(
+                        "logging status: lock_timeouts={} emergency_failures={} missed_operation_updates={}",
+                        LOCK_TIMEOUTS.load(Ordering::Relaxed),
+                        EMERGENCY_FAILURES.load(Ordering::Relaxed),
+                        MISSED_OPERATIONS.load(Ordering::Relaxed)
+                    ),
+                );
+                let _ = file.checkpoint();
+            }
+        }
+        Err(_) => {
+            LOCK_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
         }
     }
     if let Some(maintain) = MAINTENANCE.get() {
@@ -253,6 +264,15 @@ pub fn checkpoint() {
 
 macro_rules! log {
     ($($arg:tt)*) => { $crate::base::log::write(format_args!($($arg)*)) };
+}
+
+macro_rules! log_once {
+    ($($arg:tt)*) => {{
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            $crate::base::log::write(format_args!($($arg)*));
+        }
+    }};
 }
 
 #[cfg(test)]

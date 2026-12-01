@@ -2,7 +2,7 @@
 //! exception. The saved exception and registers already live in this process.
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write as _};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -92,6 +92,28 @@ fn prune(dir: &Path) {
     });
 }
 
+const MAX_ERROR_LOG_BYTES: u64 = 64 * 1024;
+
+fn note_error(detail: &str) {
+    let Some(root) = eu4_harmony_folders::windows_dump_root() else { return };
+    let dir = root.join("eu4-harmony");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("wer-callback-errors.log");
+    let truncate = fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_ERROR_LOG_BYTES);
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true);
+    if truncate {
+        opts.truncate(true);
+    } else {
+        opts.append(true);
+    }
+    if let Ok(mut file) = opts.open(&path) {
+        let _ = writeln!(file, "{detail}");
+    }
+}
+
 // Windows requires these three export names. Declining ownership lets the
 // normal Windows reporting and any existing LocalDumps policy continue.
 #[no_mangle]
@@ -107,8 +129,15 @@ unsafe extern "system" fn OutOfProcessExceptionEventCallback(
         return E_INVALIDARG;
     }
     *claimed = 0;
-    if (*info).dwSize as usize >= std::mem::size_of::<WER_RUNTIME_EXCEPTION_INFORMATION>() && (*info).bIsFatal != 0 {
-        let _ = write_dump(&*info);
+    let size = (*info).dwSize as usize;
+    let expected = std::mem::size_of::<WER_RUNTIME_EXCEPTION_INFORMATION>();
+    if size < expected {
+        note_error(&format!("WER_RUNTIME_EXCEPTION_INFORMATION too small: got {size}, expected at least {expected}"));
+    } else if (*info).bIsFatal != 0 {
+        if let Err(e) = write_dump(&*info) {
+            let pid = GetProcessId((*info).hProcess);
+            note_error(&format!("pid {pid}: write_dump failed: {e}"));
+        }
     }
     S_OK
 }

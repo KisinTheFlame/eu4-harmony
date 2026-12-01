@@ -97,8 +97,20 @@ struct Evidence {
 /// Must never be called under the Windows loader lock.
 pub(crate) fn diagnose(game_dir: &Path, stage: FailureStage) -> Option<Diagnosis> {
     let settings = read_launcher_settings(game_dir);
-    let exe_path = crate::base::paths::current_exe().ok().unwrap_or_else(|| game_dir.join("eu4.exe"));
-    let exe_matches_vanilla = sha256_file(&exe_path).ok().map(|digest| digest == VANILLA_1_37_5_SHA256);
+    let exe_path = match crate::base::paths::current_exe() {
+        Ok(path) => path,
+        Err(e) => {
+            log!("startup diagnosis: cannot determine current exe path ({e}); using {}/eu4.exe", game_dir.display());
+            game_dir.join("eu4.exe")
+        }
+    };
+    let exe_matches_vanilla = match sha256_file(&exe_path) {
+        Ok(digest) => Some(digest == VANILLA_1_37_5_SHA256),
+        Err(e) => {
+            log!("startup diagnosis: cannot hash {}: {e}", exe_path.display());
+            None
+        }
+    };
     let conflicting_dlls = find_conflicting_dlls(game_dir, &loaded_module_paths());
     classify(stage, &Evidence { settings, exe_matches_vanilla, conflicting_dlls })
 }

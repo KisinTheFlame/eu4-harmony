@@ -264,12 +264,23 @@ fn report_header(game_dir: Option<&std::path::Path>) {
 fn fail_startup(reason: String, mut told: Option<notice::Message>, outdated_proxy: bool, triage: Option<startup_failure::FailureStage>) {
     let game_dir = base::game_dir().map(std::path::Path::to_path_buf);
     std::thread::spawn(move || {
-        let user_dir = game_dir.as_deref().and_then(|d| paths::user_dir(d).ok());
+        let (user_dir, user_dir_err) = match game_dir.as_deref() {
+            Some(d) => match paths::user_dir(d) {
+                Ok(dir) => (Some(dir), None),
+                Err(e) => (None, Some(e)),
+            },
+            None => (None, None),
+        };
         match &user_dir {
             Some(dir) => {
                 base::open_logs(dir);
             }
-            None => base::open_fallback_log(),
+            None => {
+                base::open_fallback_log();
+                if let Some(e) = user_dir_err {
+                    log!("startup failure: user folder unavailable ({e}); using fallback log");
+                }
+            }
         }
         if let Some(dir) = &user_dir {
             lang::decide(dir, settings::read(dir).language);

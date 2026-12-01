@@ -117,8 +117,12 @@ pub(crate) fn sync_and_restart(game_dir: &Path, user_dir: Option<&Path>) -> Outc
     if interface(game_dir).is_none() {
         return Outcome::Unchanged;
     }
-    let Ok(core_dir) = crate::base::paths::core_dir() else {
-        return Outcome::Unchanged;
+    let core_dir = match crate::base::paths::core_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            log!("proxy: skipping self-update check: cannot locate core folder: {e}");
+            return Outcome::Unchanged;
+        }
     };
     let command_line = crate::base::paths::command_line();
     let Some(source_dir) = source_dir_for_core(game_dir, &core_dir, command_line) else {
@@ -166,9 +170,18 @@ impl Host for LiveHost<'_> {
     fn prepare_feedback(&mut self) {
         // Resolve the user directory only once an update actually happened:
         // normal starts never touch settings or logs before `startup::run`.
-        let user = self.user_dir.map(Path::to_path_buf).or_else(|| crate::base::paths::user_dir(self.game_dir).ok());
+        let (user, user_err) = match self.user_dir {
+            Some(dir) => (Some(dir.to_path_buf()), None),
+            None => match crate::base::paths::user_dir(self.game_dir) {
+                Ok(dir) => (Some(dir), None),
+                Err(e) => (None, Some(e)),
+            },
+        };
         if !crate::base::log::is_open() {
             crate::base::reopen_log(user.as_deref());
+        }
+        if let Some(e) = user_err {
+            log!("proxy: user folder unavailable ({e}); using fallback log");
         }
         if let Some(dir) = user.as_deref() {
             crate::base::lang::decide(dir, crate::base::settings::read(dir).language);
