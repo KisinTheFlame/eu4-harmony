@@ -23,7 +23,7 @@
 //! data, which the memory limit bounds.
 use mlua::ffi;
 use std::{
-    sync::{Mutex, Once},
+    sync::Mutex,
     thread::ThreadId,
     time::{Duration, Instant},
 };
@@ -197,16 +197,27 @@ impl Drop for WatchGuard {
     }
 }
 
+/// Ensures the background Lua time-limit watcher thread is running.
+/// Returns an I/O error if spawning the thread fails so callers can log it;
+/// subsequent calls retry spawning instead of permanently disabling the limit.
+pub fn ensure_started() -> std::io::Result<()> {
+    static STARTED: Mutex<bool> = Mutex::new(false);
+    let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    if *started {
+        return Ok(());
+    }
+    std::thread::Builder::new().name("eu4-harmony lua watch".into()).spawn(watch)?;
+    *started = true;
+    Ok(())
+}
+
 /// A stretch begins on the Lua thread `state` (a `lua_State*`), its error to
 /// be written on `also`: mlua writes it as text on the thread that resumed
 /// the stretch, which runs the error's `__tostring`, if it has one, there. A
 /// thread Lua made while the hook was set has it too, from its maker; it is
 /// taken off unless an enclosing entry still requires the hook on it.
 pub fn start(state: *const std::ffi::c_void, also: Option<*const std::ffi::c_void>) {
-    static WATCHER: Once = Once::new();
-    WATCHER.call_once(|| {
-        let _ = std::thread::Builder::new().name("eu4-harmony lua watch".into()).spawn(watch);
-    });
+    let _ = ensure_started();
     let mut all = ledger();
     let here = std::thread::current().id();
     all.start(here, state as usize, also.map(|p| p as usize), Instant::now(), &mut native_hook);

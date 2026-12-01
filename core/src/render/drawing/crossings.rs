@@ -406,7 +406,14 @@ const LOCK_ORDER_CAPACITY: usize = 256;
 static LOCK_ORDER: LockOrder<LOCK_ORDER_CAPACITY> = LockOrder::new();
 
 fn persistent_locks(m: &crate::native::memory::Memory) -> [usize; 1] {
-    [m.ptr(m.at(TEXTURE_MANAGER_LOCK)).ok().unwrap_or(0)]
+    match m.ptr(m.at(TEXTURE_MANAGER_LOCK)) {
+        Ok(lock) => [lock],
+        Err(e) => {
+            static REPORTED: AtomicBool = AtomicBool::new(false);
+            crate::base::broken_invariant(&REPORTED, format_args!("drawing crossings: cannot read TEXTURE_MANAGER_LOCK: {e}"));
+            [0]
+        }
+    }
 }
 
 /// Seeds long-lived heap locks known to be taken by the drawing thread so the
@@ -430,6 +437,8 @@ pub(super) fn reset_lock_order(m: &crate::native::memory::Memory) {
     if let Some(end) = m.base.checked_add(image_size).filter(|&end| end > m.base) {
         LOCK_ORDER.retain_range(m.base, end, &persistent);
     } else {
+        static REPORTED: AtomicBool = AtomicBool::new(false);
+        crate::base::broken_invariant(&REPORTED, format_args!("drawing crossings: cannot determine image size for base {:#x}; static locks evicted", m.base));
         LOCK_ORDER.retain_range(0, 0, &persistent);
     }
 }
@@ -516,15 +525,27 @@ const MOST_UNHELD_LOGGED: u32 = 20;
 
 fn place_reset(call: &mut Call) {
     let m = call.memory();
-    if call.arg(1) as u8 != 0 && m.ptr(call.arg(0) + PLACE_MODEL).is_ok_and(|model| model != 0) {
-        crossing(call.observed().unwrap_or(0));
+    if call.arg(1) as u8 != 0 {
+        match m.ptr(call.arg(0) + PLACE_MODEL) {
+            Ok(model) if model != 0 => crossing(call.observed().unwrap_or(0)),
+            Ok(_) => {}
+            Err(e) => {
+                static REPORTED: AtomicBool = AtomicBool::new(false);
+                crate::base::broken_invariant(&REPORTED, format_args!("drawing crossings: place_reset cannot read PLACE_MODEL: {e}"));
+            }
+        }
     }
 }
 
 fn unit_destroyed(call: &mut Call) {
     let m = call.memory();
-    if m.ptr(call.arg(0) + UNIT_PLACE).and_then(|place| if place == 0 { Ok(0) } else { m.ptr(place + PLACE_MODEL) }).is_ok_and(|model| model != 0) {
-        crossing(call.observed().unwrap_or(0));
+    match m.ptr(call.arg(0) + UNIT_PLACE).and_then(|place| if place == 0 { Ok(0) } else { m.ptr(place + PLACE_MODEL) }) {
+        Ok(model) if model != 0 => crossing(call.observed().unwrap_or(0)),
+        Ok(_) => {}
+        Err(e) => {
+            static REPORTED: AtomicBool = AtomicBool::new(false);
+            crate::base::broken_invariant(&REPORTED, format_args!("drawing crossings: unit_destroyed cannot read model: {e}"));
+        }
     }
 }
 

@@ -59,7 +59,7 @@ impl Input {
         let Some(bytes) = crate::native::physfs::text_snapshot(file)? else { return Ok(None) };
         let at = m.call(m.vslot(original, 0x80)?, &[original])?;
         if at > bytes.len() {
-            return Ok(None);
+            return Err(format!("stream offset {at} exceeds snapshot length {}", bytes.len()));
         }
         let mut stream = Stream([0; stream::SIZE]);
         MAKE_STREAM.call(m, [stream.0.as_mut_ptr() as usize, bytes.as_ptr() as usize, bytes.len(), 0, 1, 0, 0, 0])?;

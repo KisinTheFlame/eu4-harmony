@@ -158,9 +158,22 @@ unsafe extern "C" fn step(generator: usize) -> u32 {
 fn phase_begins(call: &mut Call) {
     let m = call.memory();
     let world_at = m.at(globals::WORLD);
-    let game_draws = game_shares_ai_draws() || m.u8(m.at(SEEDED)).unwrap_or(0) != 0;
+    let seeded = match m.u8(m.at(SEEDED)) {
+        Ok(v) => v != 0,
+        Err(e) => {
+            log_once!("repair: ai-draws cannot read SEEDED flag: {e}");
+            false
+        }
+    };
+    let game_draws = game_shares_ai_draws() || seeded;
     GAME_DRAWS.store(game_draws, Ordering::Relaxed);
-    let world = m.ptr(world_at).unwrap_or(0);
+    let world = match m.ptr(world_at) {
+        Ok(w) => w,
+        Err(e) => {
+            log_once!("repair: ai-draws cannot read WORLD pointer: {e}");
+            0
+        }
+    };
     if game_draws || world == 0 {
         ACTIVE.store(false, Ordering::Release);
         return;
@@ -186,7 +199,13 @@ fn phase_ended(_: &mut Call) {
 /// country's index.
 fn task_begins(call: &mut Call) {
     let stream = ACTIVE.load(Ordering::Acquire).then(|| {
-        let tag = call.memory().u64(call.arg(0) + AI_TAG).unwrap_or(0);
+        let tag = match call.memory().u64(call.arg(0) + AI_TAG) {
+            Ok(tag) => tag,
+            Err(e) => {
+                log_once!("repair: ai-draws cannot read AI task tag, defaulting to 0: {e}");
+                0
+            }
+        };
         Stream::of(STAGE_SEED.load(Ordering::Relaxed), (tag >> 32) as u16 as u64)
     });
     let _ = TASK_STREAMS.try_with(|streams| streams.borrow_mut().push(stream));

@@ -257,38 +257,55 @@ unsafe fn write_iat_slot(slot: *mut usize, value: usize) -> bool {
     true
 }
 
-fn install_deferred_bootstrap() -> bool {
+fn install_deferred_bootstrap() -> Result<(), String> {
     unsafe {
         let exe = GetModuleHandleW(std::ptr::null());
+        if exe.is_null() {
+            return Err(format!("GetModuleHandleW(null) failed: error {}", GetLastError()));
+        }
         let Some(slot) = find_iat_slot(exe, "KERNEL32.dll", "GetStartupInfoW") else {
-            return false;
+            return Err("KERNEL32.dll!GetStartupInfoW not found in host IAT".into());
         };
         let orig = (*(slot as *const AtomicUsize)).load(Ordering::Acquire);
         if orig == 0 {
-            return false;
+            return Err("KERNEL32.dll!GetStartupInfoW IAT slot is null".into());
         }
         IAT_SLOT.store(slot as usize, Ordering::Release);
         ORIG_GET_STARTUP_INFO_W.store(orig, Ordering::Release);
         if !write_iat_slot(slot, deferred_get_startup_info_w as *const () as usize) {
+            let err = GetLastError();
             IAT_SLOT.store(0, Ordering::Release);
             ORIG_GET_STARTUP_INFO_W.store(0, Ordering::Release);
-            return false;
+            return Err(format!("VirtualProtect on IAT slot failed: error {err}"));
         }
-        true
+        Ok(())
     }
+}
+
+fn report_panic(where_: &str, payload: Box<dyn std::any::Any + Send>) {
+    let detail = if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
+    };
+    report(&format!("proxy panicked in {where_}: {detail}"));
 }
 
 unsafe extern "system" fn deferred_get_startup_info_w(startup_info: *mut c_void) {
     let orig = ORIG_GET_STARTUP_INFO_W.load(Ordering::Acquire);
     let slot = IAT_SLOT.swap(0, Ordering::AcqRel);
-    if slot != 0 && orig != 0 {
-        let _ = write_iat_slot(slot as *mut usize, orig);
+    if slot != 0 && orig != 0 && !write_iat_slot(slot as *mut usize, orig) {
+        report(&format!("failed to restore GetStartupInfoW IAT slot: error {}", GetLastError()));
     }
     if orig != 0 {
         let real: unsafe extern "system" fn(*mut c_void) = std::mem::transmute(orig);
         real(startup_info);
     }
-    let _ = std::panic::catch_unwind(load_core_once);
+    if let Err(payload) = std::panic::catch_unwind(load_core_once) {
+        report_panic("deferred bootstrap", payload);
+    }
 }
 
 fn load_core_once() {
@@ -343,6 +360,10 @@ fn attach(instance: HMODULE) {
     // Other programs in the game folder (the launcher's helpers) can pull this
     // DLL in too; they only get forwarding.
     let n = unsafe { GetModuleFileNameW(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 {
+        report(&format!("failed to query host executable path: error {}", unsafe { GetLastError() }));
+        return;
+    }
     let host = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
     if !host.file_name().is_some_and(|f| f.eq_ignore_ascii_case("eu4.exe")) {
         return;
@@ -351,7 +372,8 @@ fn attach(instance: HMODULE) {
     // Defer core loading and MinHook installation until after DllMain exits and
     // Windows releases the loader lock. Fall back to immediate loading only if
     // the host PE does not import KERNEL32!GetStartupInfoW via its IAT.
-    if !install_deferred_bootstrap() {
+    if let Err(why) = install_deferred_bootstrap() {
+        report(&format!("deferred bootstrap unavailable ({why}); falling back to loading core under loader lock"));
         load_core_once();
     }
 }
@@ -373,7 +395,9 @@ fn switch(line: &str, name: &str) -> Option<String> {
 pub extern "system" fn DllMain(instance: HMODULE, reason: u32, _reserved: *mut c_void) -> i32 {
     if reason == DLL_PROCESS_ATTACH {
         // Never let a panic unwind into the loader.
-        let _ = std::panic::catch_unwind(|| attach(instance));
+        if let Err(payload) = std::panic::catch_unwind(|| attach(instance)) {
+            report_panic("DllMain", payload);
+        }
     }
     1
 }

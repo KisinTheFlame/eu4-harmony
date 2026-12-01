@@ -85,10 +85,19 @@ fn drawing_thread_cursor() -> Option<[i32; 2]> {
         return None;
     }
     let m = crate::native::hooked_memory();
-    if m.u8(m.at(WINDOWS_CURSOR)).ok()? == 0 {
-        return None;
+    match m.u8(m.at(WINDOWS_CURSOR)) {
+        Ok(0) => return None,
+        Ok(_) => {}
+        Err(e) => {
+            log_once!("input: cannot read WINDOWS_CURSOR on drawing thread; falling back to game cursor: {e}");
+            return None;
+        }
     }
-    window::client_cursor()
+    let cursor = window::client_cursor();
+    if cursor.is_none() {
+        log_once!("input: drawing thread client_cursor() unavailable; falling back to game cursor");
+    }
+    cursor
 }
 
 /// The cursor as the drawing thread keeps what follows it between the

@@ -162,7 +162,10 @@ pub fn presenting(device: *mut c_void) {
     if capture.asked.is_empty() && matches!(capture.stage, Stage::Idle) {
         return;
     }
-    let Some(device) = (unsafe { d3d9::device(&device) }) else { return };
+    let Some(device) = (unsafe { d3d9::device(&device) }) else {
+        log_once!("screenshot: D3D9 device is null while screenshot request is pending");
+        return;
+    };
     unsafe { capture.step(device) };
 }
 

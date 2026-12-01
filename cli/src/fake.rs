@@ -152,7 +152,10 @@ impl FakeMod {
         if !report.problems.is_empty() {
             return Err(report.problems.join("\n"));
         }
-        let (texts, _) = eu4_harmony_loc::load_dir(&harmony.join("localisation"));
+        let (texts, loc_problems) = eu4_harmony_loc::load_dir(&harmony.join("localisation"));
+        if !loc_problems.is_empty() {
+            return Err(loc_problems.join("\n"));
+        }
         let fake = Arc::new(Fake::new(texts, tests.map(Lua::weak)));
         let m = Mod { id: &source.manifest.id, name: &source.name, harmony, permissions: &source.manifest.permissions, data: Some(data.clone()) };
         let extension = eu4_harmony_lua::open(0, &m, fake.clone())?;

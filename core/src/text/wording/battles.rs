@@ -62,7 +62,10 @@ extern "C" fn battle_name(combat: usize, out: *mut u8) -> *mut u8 {
         let words = {
             let mut words = WORDS.lock().unwrap_or_else(|e| e.into_inner());
             if words.is_none() {
-                *words = KINDS.iter().map(|&(key, _)| localisation(key)).collect::<crate::base::Result<Vec<_>>>().ok();
+                match KINDS.iter().map(|&(key, _)| localisation(key)).collect::<crate::base::Result<Vec<_>>>() {
+                    Ok(loaded) => *words = Some(loaded),
+                    Err(e) => log_once!("wording: cannot load battle-name localisation keys, keeping game word order: {e}"),
+                }
             }
             let Some(words) = words.clone() else { return };
             words

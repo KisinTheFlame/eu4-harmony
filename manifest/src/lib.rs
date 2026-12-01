@@ -147,15 +147,15 @@ pub fn layout(harmony: &Path) -> Layout {
     let extension = harmony.join(EXTENSION).is_file().then(|| EXTENSION.to_string());
     let mut ui = Vec::new();
     let mut misplaced = Vec::new();
-    for (window, path) in entries(&harmony.join("ui")) {
+    for (window, path) in entries(&harmony.join("ui"), "ui", &mut misplaced) {
         if !path.is_dir() {
             misplaced.push(format!("ui/{window}"));
             continue;
         }
         let mut buttons = Vec::new();
-        for (name, inner) in entries(&path) {
+        for (name, inner) in entries(&path, &format!("ui/{window}"), &mut misplaced) {
             if inner.is_dir() && name == "buttons" {
-                for (button, at) in entries(&inner) {
+                for (button, at) in entries(&inner, &format!("ui/{window}/buttons"), &mut misplaced) {
                     if at.is_file() && is_gui(&button) {
                         buttons.push(UiFragment { file: format!("ui/{window}/buttons/{button}"), into: window.clone(), area: Some("buttons".into()) });
                     } else {
@@ -177,10 +177,24 @@ fn is_gui(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".gui")
 }
 
-/// A folder's entries by name, in name order; none when it cannot be read.
-fn entries(dir: &Path) -> Vec<(String, PathBuf)> {
-    let mut found: Vec<(String, PathBuf)> =
-        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect();
+/// A folder's entries by name, in name order; records non-`NotFound` read
+/// failures into `problems`.
+fn entries(dir: &Path, label: &str, problems: &mut Vec<String>) -> Vec<(String, PathBuf)> {
+    let read = match std::fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            problems.push(format!("{label} (cannot read directory: {e})"));
+            return Vec::new();
+        }
+    };
+    let mut found = Vec::new();
+    for entry in read {
+        match entry {
+            Ok(e) => found.push((e.file_name().to_string_lossy().into_owned(), e.path())),
+            Err(e) => problems.push(format!("{label} (cannot read entry: {e})")),
+        }
+    }
     found.sort();
     found
 }
@@ -375,6 +389,17 @@ impl Playset {
 
     pub fn read_or_default(path: &Path) -> Self {
         Self::read(path).unwrap_or_default()
+    }
+
+    /// Reads `path` when present; returns `Ok(Self::default())` only if the
+    /// file does not exist, propagating I/O or JSON parse errors.
+    pub fn read_if_exists(path: &Path) -> Result<Self, String> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("read {}: {e}", path.display())),
+        };
+        Self::parse(&text).map_err(|e| format!("parse {}: {e}", path.display()))
     }
 
     pub fn enabled(&self) -> Vec<String> {

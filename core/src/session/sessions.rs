@@ -411,7 +411,13 @@ pub(crate) fn in_game_menu_open(m: &crate::native::memory::Memory) -> bool {
     if loading() {
         return false;
     }
-    in_game_menu_visible(m).unwrap_or(false)
+    match in_game_menu_visible(m) {
+        Ok(visible) => visible,
+        Err(e) => {
+            log_once!("sessions: cannot inspect in-game menu visibility, assuming closed: {e}");
+            false
+        }
+    }
 }
 
 fn in_game_menu_visible(m: &crate::native::memory::Memory) -> crate::base::Result<bool> {

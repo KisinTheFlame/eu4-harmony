@@ -684,10 +684,32 @@ pub(super) fn wars_of(m: &Memory, ctx: &impl InWorld, country: Tag) -> GResult<V
 /// The tags of a war's attackers and defenders, not yet checked; None when
 /// `war` is no war or its sides cannot be read.
 pub(super) fn sides(m: &Memory, war: usize) -> Option<(Vec<Tag>, Vec<Tag>)> {
-    if war == 0 || m.ptr(war).ok()? != m.at(classes::WAR) {
+    if war == 0 {
         return None;
     }
-    Some((vector_tags(m, war + war::ATTACKERS).ok()?, vector_tags(m, war + war::DEFENDERS).ok()?))
+    match m.ptr(war) {
+        Ok(vtable) if vtable == m.at(classes::WAR) => {}
+        Ok(_) => return None,
+        Err(e) => {
+            log_once!("countries: cannot read war vtable at {war:#x}: {e}");
+            return None;
+        }
+    }
+    let attackers = match vector_tags(m, war + war::ATTACKERS) {
+        Ok(tags) => tags,
+        Err(e) => {
+            log_once!("countries: cannot read war attackers at {war:#x}: {}", e.message);
+            return None;
+        }
+    };
+    let defenders = match vector_tags(m, war + war::DEFENDERS) {
+        Ok(tags) => tags,
+        Err(e) => {
+            log_once!("countries: cannot read war defenders at {war:#x}: {}", e.message);
+            return None;
+        }
+    };
+    Some((attackers, defenders))
 }
 
 pub fn current_governing_capacity(

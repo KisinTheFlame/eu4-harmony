@@ -305,7 +305,9 @@ impl course::Game for InGame<'_> {
     }
 
     fn not_continuing(&mut self) {
-        let _ = self.m.write(self.frontend + main_menu::CONTINUING, &[0]);
+        if let Err(e) = self.m.write(self.frontend + main_menu::CONTINUING, &[0]) {
+            log!("transition: cannot clear main menu continuing flag: {e}");
+        }
     }
 
     fn reads(&self) -> Reads {
@@ -406,12 +408,26 @@ fn steps(m: &Memory, frontend: usize) -> Result<Steps> {
 }
 
 fn back_to_first_page(m: &Memory, frontend: usize) {
-    let _ = m.write(frontend + main_menu::CONTINUING, &[0]);
-    if m.u8(frontend + main_menu::LAUNCH).is_ok_and(|launch| launch == 0) {
-        let _ = m.write(frontend + main_menu::LAUNCH_ACCEPTED, &[0]);
+    if let Err(e) = m.write(frontend + main_menu::CONTINUING, &[0]) {
+        log!("transition: rollback cannot clear continuing flag: {e}");
     }
-    if m.u32(frontend + main_menu::PAGE).is_ok_and(|page| page == main_menu::SETUP_PAGE) {
-        let _ = SHOW_PAGE.call(m, [frontend, main_menu::FIRST_PAGE as usize, 1]);
+    match m.u8(frontend + main_menu::LAUNCH) {
+        Ok(0) => {
+            if let Err(e) = m.write(frontend + main_menu::LAUNCH_ACCEPTED, &[0]) {
+                log!("transition: rollback cannot clear launch_accepted flag: {e}");
+            }
+        }
+        Ok(_) => {}
+        Err(e) => log!("transition: rollback cannot read launch flag: {e}"),
+    }
+    match m.u32(frontend + main_menu::PAGE) {
+        Ok(page) if page == main_menu::SETUP_PAGE => {
+            if let Err(e) = SHOW_PAGE.call(m, [frontend, main_menu::FIRST_PAGE as usize, 1]) {
+                log!("transition: rollback cannot return main menu to first page: {e}");
+            }
+        }
+        Ok(_) => {}
+        Err(e) => log!("transition: rollback cannot read main menu page: {e}"),
     }
 }
 
@@ -438,7 +454,9 @@ fn start_now(m: &Memory, frontend: usize, letters: [u8; 3]) -> Result<()> {
     let shown = SHOW_PAGE.call(m, [frontend, main_menu::SETUP_PAGE as usize, 0]);
     let left = game_string::read(m, start_tag);
     if left.as_ref().map_or(true, |text| !text.is_empty()) {
-        let _ = set_text(m, start_tag, b"");
+        if let Err(e) = set_text(m, start_tag, b"") {
+            log!("transition: failed to clear leftover START_TAG: {e}");
+        }
     }
     shown?;
     let page = setup(m, frontend)?;

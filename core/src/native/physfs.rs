@@ -585,7 +585,9 @@ pub(crate) const NOT_FOUND: usize = 0xb;
 
 /// Sets PhysFS's thread-local error code to `PHYSFS_ERR_NOT_FOUND`.
 pub(crate) fn set_not_found(m: &Memory) {
-    let _ = SET_ERROR.call(m, [NOT_FOUND]);
+    if let Err(e) = SET_ERROR.call(m, [NOT_FOUND]) {
+        log_once!("physfs: failed to set PHYSFS_ERR_NOT_FOUND: {e}");
+    }
 }
 
 /// Every PhysFS function the core detours, observes or calls, by export name.

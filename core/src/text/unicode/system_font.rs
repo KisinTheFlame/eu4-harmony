@@ -150,8 +150,17 @@ fn is_font_file(path: &Path) -> bool {
 }
 
 /// Font files directly inside `dir`, sorted by path for deterministic loading.
-fn font_files_in(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+fn font_files_in(dir: &Path, log_load: bool) -> Vec<PathBuf> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            if log_load {
+                log!("fonts: cannot read bundled font directory {}: {e}", dir.display());
+            }
+            return Vec::new();
+        }
+    };
     let mut files: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| path.is_file() && is_font_file(path)).collect();
     files.sort();
     files
@@ -160,13 +169,29 @@ fn font_files_in(dir: &Path) -> Vec<PathBuf> {
 /// Builds a private DirectWrite font collection from every readable font file
 /// in `dir`; None when `dir` has none or DirectWrite lacks `IDWriteFactory5`.
 fn load_bundled(factory: &IDWriteFactory2, dir: &Path, log_load: bool) -> Option<IDWriteFontCollection> {
-    let files = font_files_in(dir);
+    let files = font_files_in(dir, log_load);
     if files.is_empty() {
         return None;
     }
     unsafe {
-        let factory5: IDWriteFactory5 = factory.cast().ok()?;
-        let builder = factory5.CreateFontSetBuilder().ok()?;
+        let factory5: IDWriteFactory5 = match factory.cast() {
+            Ok(f) => f,
+            Err(e) => {
+                if log_load {
+                    log!("fonts: DirectWrite lacks IDWriteFactory5; skipping bundled fonts in {}: {e}", dir.display());
+                }
+                return None;
+            }
+        };
+        let builder = match factory5.CreateFontSetBuilder() {
+            Ok(b) => b,
+            Err(e) => {
+                if log_load {
+                    log!("fonts: CreateFontSetBuilder failed; skipping bundled fonts: {e}");
+                }
+                return None;
+            }
+        };
         let mut added = 0usize;
         for path in &files {
             let wide = HSTRING::from(path.as_os_str());
@@ -179,12 +204,36 @@ fn load_bundled(factory: &IDWriteFactory2, dir: &Path, log_load: bool) -> Option
         if added == 0 {
             return None;
         }
-        let set = builder.CreateFontSet().ok()?;
-        let collection = factory5.CreateFontCollectionFromFontSet(&set).ok()?;
+        let set = match builder.CreateFontSet() {
+            Ok(s) => s,
+            Err(e) => {
+                if log_load {
+                    log!("fonts: CreateFontSet failed for bundled fonts: {e}");
+                }
+                return None;
+            }
+        };
+        let collection = match factory5.CreateFontCollectionFromFontSet(&set) {
+            Ok(c) => c,
+            Err(e) => {
+                if log_load {
+                    log!("fonts: CreateFontCollectionFromFontSet failed for bundled fonts: {e}");
+                }
+                return None;
+            }
+        };
         if log_load {
             log!("fonts: loaded {added} bundled font file(s) from {}", dir.display());
         }
-        collection.cast().ok()
+        match collection.cast() {
+            Ok(c) => Some(c),
+            Err(e) => {
+                if log_load {
+                    log!("fonts: failed to cast bundled font collection: {e}");
+                }
+                None
+            }
+        }
     }
 }
 
@@ -273,9 +322,17 @@ unsafe impl Sync for SystemFonts {}
 
 impl SystemFonts {
     pub fn new() -> Result<Self> {
-        let dir = crate::base::paths::core_dir().ok().map(|d| d.join("fonts"));
         let mut log_load = false;
         LOGGED_BUNDLED.call_once(|| log_load = true);
+        let dir = match crate::base::paths::core_dir() {
+            Ok(d) => Some(d.join("fonts")),
+            Err(e) => {
+                if log_load {
+                    log!("fonts: cannot locate core folder for bundled fonts: {e}");
+                }
+                None
+            }
+        };
         Self::open(dir.as_deref(), log_load)
     }
 

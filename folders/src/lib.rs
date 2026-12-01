@@ -171,10 +171,10 @@ fn installed_in(exe: &Path) -> Option<PathBuf> {
 /// `userdir.txt` in the game folder names, and otherwise
 /// `Documents\Paradox Interactive\Europa Universalis IV`.
 pub fn user_dir(game_dir: Option<&Path>) -> Result<PathBuf> {
-    match game_dir.and_then(named_user_dir) {
-        Some(dir) => Ok(dir),
-        None => Ok(documents()?.join("Paradox Interactive").join("Europa Universalis IV")),
+    if let Some(dir) = game_dir.map(named_user_dir).transpose()?.flatten() {
+        return Ok(dir);
     }
+    Ok(documents()?.join("Paradox Interactive").join("Europa Universalis IV"))
 }
 
 /// The user directory of the game started with `command_line`: the folder
@@ -331,15 +331,21 @@ pub fn same_switch(switch: &str, name: &str) -> bool {
 }
 
 /// The folder `userdir.txt` in the game folder names, absolute or relative to
-/// the game folder; none when there is no such file or it is empty.
-fn named_user_dir(game_dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(game_dir.join("userdir.txt")).ok()?;
+/// the game folder; `Ok(None)` when there is no such file or it is empty, and
+/// `Err` when the file exists but cannot be read as UTF-8.
+fn named_user_dir(game_dir: &Path) -> Result<Option<PathBuf>> {
+    let file = game_dir.join("userdir.txt");
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
     let text = text.trim_start_matches('\u{feff}').trim();
     if text.is_empty() {
-        return None;
+        return Ok(None);
     }
     let path = PathBuf::from(text);
-    Some(if path.is_absolute() { path } else { game_dir.join(path) })
+    Ok(Some(if path.is_absolute() { path } else { game_dir.join(path) }))
 }
 
 /// The game's saves, in the user folder.
@@ -514,14 +520,17 @@ mod tests {
     #[test]
     fn userdir_txt_names_the_user_folder() {
         let game = scratch("userdir");
-        assert_eq!(named_user_dir(&game), None);
+        assert_eq!(named_user_dir(&game), Ok(None));
         for (text, expected) in [("\u{feff}  D:\\EU4 user\r\n", Some(PathBuf::from(r"D:\EU4 user"))), ("user", Some(game.join("user"))), (" \r\n", None)] {
             fs::write(game.join("userdir.txt"), text).unwrap();
-            assert_eq!(named_user_dir(&game), expected, "{text:?}");
+            assert_eq!(named_user_dir(&game), Ok(expected.clone()), "{text:?}");
             if let Some(dir) = expected {
                 assert_eq!(user_dir(Some(&game)).unwrap(), dir);
             }
         }
+        fs::write(game.join("userdir.txt"), [0xff, 0xfe]).unwrap();
+        assert!(named_user_dir(&game).is_err());
+        assert!(user_dir(Some(&game)).is_err());
         let _ = fs::remove_dir_all(game);
     }
 

@@ -234,8 +234,9 @@ pub(crate) fn reopen_log(user_dir: Option<&Path>) {
     match user_dir {
         Some(dir) => {
             let user = eu4_harmony_folders::UserFolder::new(dir);
-            if log::open(&user.core_log()).is_err() {
+            if let Err(e) = log::open(&user.core_log()) {
                 open_fallback_log();
+                log!("cannot reopen {}: {e}", user.core_log().display());
             }
         }
         None => open_fallback_log(),

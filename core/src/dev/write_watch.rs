@@ -769,6 +769,9 @@ fn start_on(m: &Memory, w: Watch) -> Result<String, String> {
     let a = arena().ok_or("no memory for the arena")?;
     static HANDLER: OnceLock<usize> = OnceLock::new();
     let entry = *HANDLER.get_or_init(|| unsafe { AddVectoredExceptionHandler(1, Some(handler)) } as usize);
+    if entry == 0 {
+        return Err(format!("AddVectoredExceptionHandler failed: {}", std::io::Error::last_os_error()));
+    }
     // The handler's entry in the process's list is a heap block, whose count
     // of the calls under way the dispatch of every exception writes, holding
     // the list's lock: read-only, the first exception waits on itself. The

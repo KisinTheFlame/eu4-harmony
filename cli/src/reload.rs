@@ -51,15 +51,36 @@ fn look(dirs: &[PathBuf]) -> BTreeMap<PathBuf, (SystemTime, u64)> {
     let mut seen = BTreeMap::new();
     let mut stack: Vec<PathBuf> = dirs.to_vec();
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                eprintln!("warning: cannot read {}: {e}", dir.display());
+                continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    eprintln!("warning: cannot read entry in {}: {e}", dir.display());
+                    continue;
+                }
+            };
             let path = entry.path();
             match entry.metadata() {
                 Ok(m) if m.is_dir() => stack.push(path),
                 Ok(m) => {
-                    seen.insert(path, (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+                    let modified = match m.modified() {
+                        Ok(t) => t,
+                        Err(e) => {
+                            eprintln!("warning: cannot read mtime of {}: {e}", path.display());
+                            SystemTime::UNIX_EPOCH
+                        }
+                    };
+                    seen.insert(path, (modified, m.len()));
                 }
-                Err(_) => {}
+                Err(e) => eprintln!("warning: cannot read metadata of {}: {e}", path.display()),
             }
         }
     }

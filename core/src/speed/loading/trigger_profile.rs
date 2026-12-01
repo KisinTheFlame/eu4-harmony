@@ -568,12 +568,14 @@ extern "C" fn run_batch(registry: usize) -> bool {
         }
         let manager = unsafe { ORIGINAL_GET_MANAGER.get()() };
         let Some(index) = (unsafe { index_for(manager) }) else {
+            log_once!("trigger-profile: cannot build profile index for manager {manager:#x}; falling back to game batch");
             return false;
         };
         let list1 = unsafe { *((registry + REGISTRY_LIST1) as *const usize) };
         let list2 = unsafe { *((registry + REGISTRY_LIST2) as *const usize) };
         let mut triggers = Vec::new();
         if !unsafe { collect_list(list1, &mut triggers) } || !unsafe { collect_list(list2, &mut triggers) } {
+            log_once!("trigger-profile: failed to collect registered trigger lists; falling back to game batch");
             return false;
         }
         // Deduplicating guarantees disjoint writes to `[trigger + 0x58]` and
@@ -617,7 +619,9 @@ unsafe fn free_detached_registry(reg: usize) {
         ORIGINAL_FREE_BUCKETS.get()(reg + REGISTRY_BUCKETS1);
         ORIGINAL_FREE_LIST.get()(reg + REGISTRY_LIST1);
     }
-    let _ = crate::native::game_heap::delete(&crate::native::hooked_memory(), reg, REGISTRY_SIZE);
+    if let Err(e) = crate::native::game_heap::delete(&crate::native::hooked_memory(), reg, REGISTRY_SIZE) {
+        log_once!("trigger-profile: failed to free detached registry {reg:#x}: {e}");
+    }
 }
 
 #[called_by_game]
@@ -640,7 +644,10 @@ unsafe extern "C" fn free_registered() {
             Ok(handle) => {
                 *BG_FREE.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
             }
-            Err(_) => unsafe { free_detached_registry(reg) },
+            Err(e) => {
+                log!("trigger-profile: failed to spawn background free thread, freeing synchronously: {e}");
+                unsafe { free_detached_registry(reg) };
+            }
         }
     });
 }
@@ -649,6 +656,7 @@ unsafe extern "C" fn free_registered() {
 unsafe extern "C" fn lookup(manager: usize, trigger: usize) -> u64 {
     crate::base::guarded("trigger profile lookup", || {
         let Some(index) = (unsafe { index_for(manager) }) else {
+            log_once!("trigger-profile: cannot build profile index in lookup for manager {manager:#x}; falling back to game");
             return unsafe { ORIGINAL_LOOKUP.get()(manager, trigger) };
         };
         let ours = MEMO.with(|m| {

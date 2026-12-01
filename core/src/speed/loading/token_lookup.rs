@@ -239,6 +239,7 @@ unsafe fn collect_tst(root: usize, out: &mut Vec<(Vec<u8>, usize)>) -> bool {
                 }
                 visited += 1;
                 if visited > MAX_TST_VISITS {
+                    log_once!("token-lookup: TST exceeded {MAX_TST_VISITS} nodes; falling back to game");
                     return false;
                 }
                 let value = (node as *const usize).read();

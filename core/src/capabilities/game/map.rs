@@ -325,16 +325,35 @@ pub fn reset_session() {
         s.saved.take()
     });
     let Some(m) = crate::native::memory() else { return };
-    if let (Some((old, old_mode)), Ok(ctx)) = (saved, game::context(m)) {
-        if let Ok(current) = manager(m, &ctx) {
-            let current_mode = m.i32(current + map_manager::MODE).unwrap_or(-1);
-            let target = if current == old && current_mode == PAINT_MODE { old_mode } else { current_mode };
-            if is_known_mode(target) {
-                if let Err(e) = refresh(m, current, target, false) {
-                    log!("map: restoring after session change failed: {}", e.message);
-                }
-            }
+    let Some((old, old_mode)) = saved else { return };
+    let ctx = match game::context(m) {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            log!("map: cannot restore map mode after session change (context unavailable): {}", e.message);
+            return;
         }
+    };
+    let current = match manager(m, &ctx) {
+        Ok(current) => current,
+        Err(e) => {
+            log!("map: cannot restore map mode after session change (manager unavailable): {}", e.message);
+            return;
+        }
+    };
+    let current_mode = match m.i32(current + map_manager::MODE) {
+        Ok(mode) => mode,
+        Err(e) => {
+            log!("map: cannot read current map mode after session change: {e}");
+            return;
+        }
+    };
+    let target = if current == old && current_mode == PAINT_MODE { old_mode } else { current_mode };
+    if is_known_mode(target) {
+        if let Err(e) = refresh(m, current, target, false) {
+            log!("map: restoring after session change failed: {}", e.message);
+        }
+    } else {
+        log!("map: cannot restore unknown map mode {target} after session change");
     }
 }
 

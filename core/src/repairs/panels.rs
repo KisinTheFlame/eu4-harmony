@@ -89,10 +89,14 @@ fn setup_going(call: &mut Call) {
         }
         m.write(setup + SETUP_START_PANEL, &0usize.to_le_bytes())?;
         let chooser = m.ptr(panel + START_PANEL_IRONMAN_CHOOSER)?;
-        if chooser != 0 && m.ptr(chooser)? == m.at(IRONMAN_CHOOSER) {
-            m.write(panel + START_PANEL_IRONMAN_CHOOSER, &0usize.to_le_bytes())?;
-            IRONMAN_CHOOSER_DELETE.call(m, [chooser, 1])?;
-            KILLED.fetch_add(1, Ordering::Relaxed);
+        if chooser != 0 {
+            if m.ptr(chooser)? != m.at(IRONMAN_CHOOSER) {
+                log_once!("repair: start panel ironman chooser {chooser:#x} has unexpected vtable; skipping delete");
+            } else {
+                m.write(panel + START_PANEL_IRONMAN_CHOOSER, &0usize.to_le_bytes())?;
+                IRONMAN_CHOOSER_DELETE.call(m, [chooser, 1])?;
+                KILLED.fetch_add(1, Ordering::Relaxed);
+            }
         }
         START_PANEL_DELETE.call(m, [panel, 1])?;
         KILLED.fetch_add(1, Ordering::Relaxed);
@@ -161,10 +165,13 @@ fn build_interface_going(call: &mut Call) {
     going(call.memory(), "the building interface's tabs", |m| {
         let begin = m.ptr(interface + BUILD_TABS)?;
         let end = m.ptr(interface + BUILD_TABS + 8)?;
-        if begin == 0 || end <= begin || (end - begin) / 8 > BUILD_TAB_SIZES.len() {
+        if begin == 0 || end <= begin {
             return Ok(());
         }
         let count = (end - begin) / 8;
+        if count > BUILD_TAB_SIZES.len() {
+            return Err(format!("unexpected building interface tab count {count} (max {})", BUILD_TAB_SIZES.len()));
+        }
         let mut tabs = Vec::new();
         for (i, size) in BUILD_TAB_SIZES.iter().enumerate().take(count) {
             let tab = m.ptr(begin + i * 8)?;

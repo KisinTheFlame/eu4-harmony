@@ -90,6 +90,13 @@ unsafe extern "C" fn filter_country_modifiers(set: usize, country_mods: usize) {
     let mut dst = unsafe { LiveModifierSet::from_native(set) };
     let src = unsafe { ModifierSetView::from_native(country_mods) };
     if dst.by_modifier() || !src.by_modifier() || src.count() <= 0x23f || !src.has_pairs() || !unsafe { upkeep_transforms_absent() } {
+        log_once!(
+            "regiment-upkeep: fast path skipped (dst_by_mod={}, src_by_mod={}, src_count={}, has_pairs={}); falling back to full modifier sum",
+            dst.by_modifier(),
+            src.by_modifier(),
+            src.count(),
+            src.has_pairs()
+        );
         PENDING_CHECK_COUNTRY_MODS.with(|c| c.set(0));
         unsafe { modifier_set::merge_into(&mut dst, MergeSource::Other(src), false, false, |_, _, _| {}) };
         return;

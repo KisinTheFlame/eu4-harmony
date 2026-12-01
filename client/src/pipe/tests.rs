@@ -511,7 +511,7 @@ fn main_menu_retries_across_restarts_until_ready_stopped_or_deadline() {
         |until| {
             looks += 1;
             look_deadlines.push(until.duration_since(start));
-            (looks == 3).then_some("menu")
+            Ok((looks == 3).then_some("menu"))
         },
     )
     .unwrap();
@@ -520,8 +520,13 @@ fn main_menu_retries_across_restarts_until_ready_stopped_or_deadline() {
     assert_eq!(look_deadlines, [MENU_LOOK, MENU_EVERY + MENU_LOOK, MENU_EVERY * 2 + MENU_LOOK]);
 
     let mut waiter = FakeWaiter::new();
-    let stopped = main_menu_with(waiter.now + PLENTY, &mut waiter, || Err(3), |_| Some("menu"));
+    let stopped = main_menu_with(waiter.now + PLENTY, &mut waiter, || Err(3), |_| Ok(Some("menu")));
     assert_eq!(stopped, Err(NoMainMenu::Stopped(3)));
+    assert!(waiter.slept.is_empty());
+
+    let mut waiter = FakeWaiter::new();
+    let failed = main_menu_with(waiter.now + PLENTY, &mut waiter, || Ok::<(), u32>(()), |_| Err::<Option<&str>, _>("access denied".into()));
+    assert_eq!(failed, Err(NoMainMenu::Failed("access denied".into())));
     assert!(waiter.slept.is_empty());
 
     let mut waiter = FakeWaiter::new();
@@ -534,7 +539,7 @@ fn main_menu_retries_across_restarts_until_ready_stopped_or_deadline() {
         || Ok::<(), u32>(()),
         |until| {
             capped.push(until.duration_since(start));
-            None::<()>
+            Ok(None::<()>)
         },
     );
     assert_eq!(timed_out, Err(NoMainMenu::TimedOut));

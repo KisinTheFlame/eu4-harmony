@@ -113,7 +113,13 @@ static KEPT_MUSIC: Mutex<Option<HashMap<(String, String), Kept>>> = Mutex::new(N
 #[called_by_game]
 extern "C" fn read_whole(sound: usize) -> usize {
     let m = crate::native::hooked_memory();
-    let read = || READ.call(&m, [sound, 1]).unwrap_or(0);
+    let read = || match READ.call(&m, [sound, 1]) {
+        Ok(decoder) => decoder,
+        Err(e) => {
+            log_once!("music: native read call faulted: {e}");
+            0
+        }
+    };
     crate::base::guarded("music", || {
         let name = unsafe { CStr::from_ptr((sound + SOUND_NAME) as *const c_char) };
         let Some((place, print)) = place_of(name) else { return read() };
@@ -203,13 +209,22 @@ fn put(sound: usize, k: &Kept) {
 
 fn taken(sound: usize, print: Print) -> Option<Kept> {
     let m = crate::native::hooked_memory();
-    Some(Kept {
-        print,
-        samples: m.u64(sound + SOUND_SAMPLES).ok()?,
-        nanoseconds: m.u64(sound + SOUND_NANOSECONDS).ok()?,
-        channels: m.u32(sound + SOUND_CHANNELS).ok()?,
-        rate: m.u32(sound + SOUND_RATE).ok()?,
-    })
+    let read = (|| -> crate::base::Result<Kept> {
+        Ok(Kept {
+            print,
+            samples: m.u64(sound + SOUND_SAMPLES)?,
+            nanoseconds: m.u64(sound + SOUND_NANOSECONDS)?,
+            channels: m.u32(sound + SOUND_CHANNELS)?,
+            rate: m.u32(sound + SOUND_RATE)?,
+        })
+    })();
+    match read {
+        Ok(kept) => Some(kept),
+        Err(e) => {
+            log_once!("music: cannot read decoded sound metadata: {e}");
+            None
+        }
+    }
 }
 
 fn file() -> Option<PathBuf> {
@@ -217,7 +232,15 @@ fn file() -> Option<PathBuf> {
 }
 
 fn load() -> HashMap<(String, String), Kept> {
-    file().and_then(|f| std::fs::read_to_string(f).ok()).map(|t| parse(&t)).unwrap_or_default()
+    let Some(path) = file() else { return HashMap::new() };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+        Err(e) => {
+            log!("music: {} cannot be read, rebuilding cache: {e}", path.display());
+            HashMap::new()
+        }
+    }
 }
 
 fn save(kept: &HashMap<(String, String), Kept>) {

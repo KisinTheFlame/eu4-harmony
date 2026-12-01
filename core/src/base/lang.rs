@@ -53,7 +53,21 @@ pub fn from_windows() -> Language {
 /// settings, else Windows'. Later calls return the first decision.
 pub(crate) fn decide(user_dir: &Path, chosen: Option<Language>) -> &'static Decision {
     DECISION.get_or_init(|| {
-        let settings = std::fs::read_to_string(user_dir.join("settings.txt")).unwrap_or_default();
+        let settings_path = user_dir.join("settings.txt");
+        let settings = match std::fs::read(&settings_path) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => text,
+                Err(e) => {
+                    log!("language: {} is not UTF-8; reading lossily", settings_path.display());
+                    String::from_utf8_lossy(e.as_bytes()).into_owned()
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                log!("language: cannot read {}, assuming English game language: {e}", settings_path.display());
+                String::new()
+            }
+        };
         let game = game_language(&settings);
         let (player, why) = match chosen {
             Some(chosen) => (chosen, "chosen in the framework settings"),

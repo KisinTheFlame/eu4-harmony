@@ -169,10 +169,22 @@ impl Frame {
     pub fn filter(&mut self, current: impl FnOnce() -> Option<Current>, native: &impl Native, graphics: usize, list: usize) -> Option<usize> {
         self.filters.push(None);
         let display = current()?.display()?;
-        if native.ready(&display) != Ok(true) {
-            return None;
+        match native.ready(&display) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                log_once!("late native tooltip: ready check failed, leaving in ordinary draw pass: {e}");
+                return None;
+            }
         }
-        let filter = Box::new(native.without_node(list, display.node).ok()??);
+        let filter = match native.without_node(list, display.node) {
+            Ok(Some(filter)) => Box::new(filter),
+            Ok(None) => return None,
+            Err(e) => {
+                log_once!("late native tooltip: without_node failed, leaving in ordinary draw pass: {e}");
+                return None;
+            }
+        };
         let header = filter.header();
         *self.filters.last_mut().expect("this native draw has a frame") = Some(filter);
         self.pending = Some(Pending { display, graphics });

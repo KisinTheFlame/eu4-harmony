@@ -134,7 +134,14 @@ const MAIN_MENU_INTRO_ELAPSED: usize = 0x720;
 
 /// Whether the session is ironman.
 pub(super) fn ironman(m: &Memory) -> bool {
-    super::world_now(m).and_then(|w| m.u8(w + world::IRONMAN)).is_ok_and(|b| b != 0)
+    match super::world_now(m).and_then(|w| m.u8(w + world::IRONMAN)) {
+        Ok(b) => b != 0,
+        Err(e) => {
+            static REPORTED: AtomicBool = AtomicBool::new(false);
+            crate::base::broken_invariant(&REPORTED, format_args!("leave: cannot read ironman flag: {e}"));
+            false
+        }
+    }
 }
 
 /// Tracks native `WRITE_SAVE` (`0x5cbde0`) results together with `MOVE_FILE`
@@ -333,8 +340,21 @@ impl Drop for InGameLoadScope {
 /// go, and a successful load restores the player's map mode that `0x5d05ce`
 /// reset to terrain. What it answered.
 pub(super) fn load(m: &Memory, request: usize) -> u32 {
-    let manager = m.ptr(request + load_request::MAP_MANAGER).ok().filter(|&p| p != 0);
-    let request_cloud = m.u8(request + load_request::CLOUD).ok();
+    let manager = match m.ptr(request + load_request::MAP_MANAGER) {
+        Ok(0) => None,
+        Ok(p) => Some(p),
+        Err(e) => {
+            log!("leave: cannot read load request map manager: {e}");
+            None
+        }
+    };
+    let request_cloud = match m.u8(request + load_request::CLOUD) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            log!("leave: cannot read load request cloud flag: {e}");
+            None
+        }
+    };
     let saved_mode = manager.and_then(|manager| super::hooks().and_then(|h| (h.mode_before_load)(m, manager)));
     let scope = InGameLoadScope::enter();
     // `0x5d0580` opens the target `.eu4` file (`0x1710440`) before resetting
@@ -349,10 +369,14 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
     let restore_mode = match outcome {
         LoadOutcome::Succeeded { setup_save_waited } => {
             if let Some(cloud) = request_cloud {
-                if let Ok(world_ptr) = m.ptr(m.at(crate::native::objects::campaign::globals::WORLD)) {
-                    if world_ptr != 0 {
-                        let _ = m.write(world_ptr + world::CLOUD_IRONMAN, &[u8::from(cloud != 0)]);
+                match m.ptr(m.at(crate::native::objects::campaign::globals::WORLD)) {
+                    Ok(world_ptr) if world_ptr != 0 => {
+                        if let Err(e) = m.write(world_ptr + world::CLOUD_IRONMAN, &[u8::from(cloud != 0)]) {
+                            log!("leave: cannot update world cloud-ironman flag after load: {e}");
+                        }
                     }
+                    Ok(_) => log!("leave: world pointer null after successful load; cloud-ironman flag not synced"),
+                    Err(e) => log!("leave: cannot read world pointer after load to sync cloud-ironman flag: {e}"),
                 }
             }
             if setup_save_waited {
@@ -418,15 +442,23 @@ pub(super) fn request_restart_from_main_menu(m: &Memory, frontend: usize) -> Res
     let args = [arg_ptr, arg_ptr + game_string::OBJECT, arg_ptr + game_string::OBJECT];
     sessions::restarting();
     restart_game(app, args.as_ptr() as usize);
-    let _ = game_string::destroy_checked(m, arg_ptr);
+    if let Err(e) = game_string::destroy_checked(m, arg_ptr) {
+        log!("leave: failed to destroy restart argument string: {e}");
+    }
     log!("leave: requested graceful restart from the main menu");
     Ok(())
 }
 
 /// The session stays: the map manager no longer returns.
 pub(super) fn stay(m: &Memory) {
-    if let Ok(Some(manager)) = map_manager(m) {
-        let _ = m.write(manager + manager_fields::RETURN, &[0]);
+    match map_manager(m) {
+        Ok(Some(manager)) => {
+            if let Err(e) = m.write(manager + manager_fields::RETURN, &[0]) {
+                log!("leave: cannot clear map manager return flag: {e}");
+            }
+        }
+        Ok(None) => log!("leave: map manager unavailable while clearing return flag"),
+        Err(e) => log!("leave: cannot locate map manager to clear return flag: {e}"),
     }
 }
 

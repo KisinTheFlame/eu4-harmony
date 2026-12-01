@@ -855,6 +855,7 @@ unsafe fn build_snapshot(m: &crate::native::memory::Memory) -> Option<Box<Threat
     }
     let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
     if country_mgr == 0 {
+        log_once!("threat-queries: COUNTRY_MANAGER is null during AI stage; falling back to game");
         return None;
     }
     let Some((countries, country_count)) = (unsafe { countries::list_and_count(country_mgr) }) else {
@@ -871,6 +872,7 @@ unsafe fn build_snapshot(m: &crate::native::memory::Memory) -> Option<Box<Threat
     let sentinel = unsafe { *((stamp_map + 8) as *const usize) };
     let map_size = unsafe { *((stamp_map + 0x10) as *const usize) };
     if sentinel == 0 || map_size > MAX_SNAPSHOT_UNITS {
+        log_once!("threat-queries: invalid threat map stamp sentinel/size (sentinel={sentinel:#x}, map_size={map_size}); falling back to game");
         return None;
     }
 
@@ -1109,6 +1111,7 @@ unsafe extern "C" fn ai_stage_hook(a0: usize, a1: usize) {
             SnapshotGuard { raw: 0 }
         }
     } else {
+        log_once!("threat-queries: reentrant ai_stage_hook while snapshot is already active");
         SnapshotGuard { raw: 0 }
     };
     unsafe { ORIGINAL_AI_STAGE.get()(a0, a1) };

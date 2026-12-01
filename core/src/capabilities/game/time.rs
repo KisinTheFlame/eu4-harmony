@@ -283,10 +283,27 @@ pub(super) fn day_passed(m: &Memory) {
     if crate::session::sessions::loading() {
         return;
     }
-    let Ok(ctx) = world_context_any(m) else { return };
     let session = crate::session::sessions::number();
-    let asked = || context_any(m).is_ok_and(|player| questions::count(m, &player).is_ok_and(|waiting| waiting > 0));
-    let due = stops(|s| s.reach(session, ctx.date)) || (stops(|s| s.advancing(session)) && asked());
+    let advancing = stops(|s| s.advancing(session));
+    let ctx = match world_context_any(m) {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            if advancing {
+                log_once!("time: cannot read world context at day_passed while advancing: {}", e.message);
+            }
+            return;
+        }
+    };
+    let asked = || match context_any(m).and_then(|player| questions::count(m, &player)) {
+        Ok(waiting) => waiting > 0,
+        Err(e) => {
+            if e.status != crate::base::status::Status::NoCountry {
+                log_once!("time: cannot check pending questions while advancing: {}", e.message);
+            }
+            false
+        }
+    };
+    let due = stops(|s| s.reach(session, ctx.date)) || (advancing && asked());
     if due {
         if let Err(e) = pause_game(m, &ctx) {
             log!("time: cannot pause the advance: {}", e.message);

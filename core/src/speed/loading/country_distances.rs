@@ -670,11 +670,13 @@ unsafe extern "C" fn rebuild_distances(country: usize, arg2: u8) {
 
     let ok = SCRATCH.with(|cell| {
         let Ok(mut s) = cell.try_borrow_mut() else {
+            log_once!("country-distances: reentrant SCRATCH borrow in rebuild_distances; falling back to game");
             return false;
         };
         compute_distances(country, false, &mut s)
     });
     if !ok {
+        log_once!("country-distances: fast rebuild declined for country {country:#x}; falling back to game");
         ORIGINAL_REBUILD.get()(country, arg2);
     }
 }

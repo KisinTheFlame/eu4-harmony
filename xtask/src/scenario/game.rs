@@ -448,6 +448,7 @@ impl Game {
             Ok(()) => Ok(()),
             Err(NoMainMenu::Stopped(stop)) => Err(stop),
             Err(NoMainMenu::TimedOut) => Err(Stop::Hung(format!("the main menu did not come up in {} s", self.menu_wait.as_secs()))),
+            Err(NoMainMenu::Failed(why)) => Err(Stop::Hung(format!("the main menu pipe failed: {why}"))),
         }
     }
 

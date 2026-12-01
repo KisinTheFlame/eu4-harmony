@@ -46,7 +46,7 @@ use std::{
 pub use eu4_harmony_manifest::Permissions;
 pub use sandbox::install_require;
 pub use times::{Times, SLOW};
-pub use watch::LIMIT;
+pub use watch::{ensure_started as start_watcher, LIMIT};
 pub use windows::{Popup, Property, WindowChange};
 
 /// The same error at the same place is written in full this many times in a

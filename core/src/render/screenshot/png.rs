@@ -103,11 +103,10 @@ impl Picture {
                 let want = (bytes.len() - done).min(u32::MAX as usize) as u32;
                 stream.Read(bytes[done..].as_mut_ptr().cast(), want, Some(&mut read)).ok()?;
                 if read == 0 {
-                    break;
+                    return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL));
                 }
                 done += read as usize;
             }
-            bytes.truncate(done);
             Ok((bytes, width, height))
         }
     }

@@ -101,6 +101,7 @@ unsafe extern "C" fn cached_best_dev(ai: usize, cost_ptr: *const i32, dev_type: 
     }
     let cost = if cost_ptr.is_null() { -1 } else { unsafe { *cost_ptr } };
     if cost != 0 || Scope::slot_of(dev_type).is_none() {
+        log_once!("settlement-growth: bypassing cache inside scan (cost_ptr_null={}, cost={cost}, dev_type={dev_type})", cost_ptr.is_null());
         return unsafe { original(ai, cost_ptr, dev_type) };
     }
     let cached = ACTIVE.with(|stack| stack.borrow().last().and_then(|s| s.get(ai, dev_type)));

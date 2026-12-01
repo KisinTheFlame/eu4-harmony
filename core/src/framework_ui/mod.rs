@@ -164,7 +164,13 @@ impl UiHost for LiveHost {
     }
 
     fn font_system(&self) -> Self::Fonts {
-        SystemFonts::new().ok()
+        match SystemFonts::new() {
+            Ok(fonts) => Some(fonts),
+            Err(e) => {
+                log!("framework UI: DirectWrite font system unavailable for settings: {e}");
+                None
+            }
+        }
     }
 
     fn mod_cards(&self) -> &[mods_window::Card] {
@@ -1578,7 +1584,10 @@ pub fn still(key: &str) {
     }
     let device = crate::render::d3d9::last_device();
     let mut guard = UI.lock().unwrap_or_else(|e| e.into_inner());
-    let (Some(ui), false) = (guard.as_mut(), device.is_null()) else { return };
+    let (Some(ui), false) = (guard.as_mut(), device.is_null()) else {
+        log!("framework UI: cannot show still notice {key}: ui_ready={}, device_null={}", guard.is_some(), device.is_null());
+        return;
+    };
     ui.sync_font_language();
     let commands = ui.shell.still_commands(&ui.font, words(key));
     let shown = unsafe { ui.backend.draw(device, &ui.font, &commands, ui.shell.scale) }.and_then(|()| unsafe { crate::render::d3d9::present(device) });

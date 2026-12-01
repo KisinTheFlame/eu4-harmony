@@ -387,24 +387,29 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
     // Step 4: allocate the 32-byte list node from the game's heap (outside the
     // RefCell borrow).
     let m = crate::native::hooked_memory();
-    let Ok(new_node) = game_heap::new(&m, NODE_SIZE) else {
-        INDEXES.with(|cell| {
-            if let Ok(mut map) = cell.try_borrow_mut() {
-                map.remove(&parent);
-            }
-        });
-        ORIGINAL_ADD.get()(parent, child);
-        return;
+    let new_node = match game_heap::new(&m, NODE_SIZE) {
+        Ok(node) if node != 0 => node,
+        Ok(_) => {
+            log_once!("children: game_heap::new returned null; falling back to game");
+            INDEXES.with(|cell| {
+                if let Ok(mut map) = cell.try_borrow_mut() {
+                    map.remove(&parent);
+                }
+            });
+            ORIGINAL_ADD.get()(parent, child);
+            return;
+        }
+        Err(e) => {
+            log_once!("children: game_heap::new failed ({e}); falling back to game");
+            INDEXES.with(|cell| {
+                if let Ok(mut map) = cell.try_borrow_mut() {
+                    map.remove(&parent);
+                }
+            });
+            ORIGINAL_ADD.get()(parent, child);
+            return;
+        }
     };
-    if new_node == 0 {
-        INDEXES.with(|cell| {
-            if let Ok(mut map) = cell.try_borrow_mut() {
-                map.remove(&parent);
-            }
-        });
-        ORIGINAL_ADD.get()(parent, child);
-        return;
-    }
 
     // Step 5: splice the node in O(1) and update the index.
     let linked = INDEXES.with(|cell| {
@@ -423,7 +428,10 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
     });
 
     if !linked {
-        let _ = game_heap::delete(&m, new_node, NODE_SIZE);
+        log_once!("children: failed to link allocated node into index; freeing and falling back to game");
+        if let Err(e) = game_heap::delete(&m, new_node, NODE_SIZE) {
+            log_once!("children: failed to free unused node {new_node:#x}: {e}");
+        }
         ORIGINAL_ADD.get()(parent, child);
     }
 }

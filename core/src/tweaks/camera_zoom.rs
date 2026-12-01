@@ -490,16 +490,37 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
             return;
         }
         let m = crate::native::hooked_memory();
-        let Ok(map) = m.ptr(m.at(MAP)) else { return };
+        let map = match m.ptr(m.at(MAP)) {
+            Ok(map) => map,
+            Err(e) => {
+                log_once!("camera-zoom: cannot read MAP pointer: {e}");
+                return;
+            }
+        };
         if map == 0 || m.u8(map + MAP_READY).unwrap_or(0) == 0 {
             return;
         }
-        let Ok(settings) = m.ptr(m.at(SETTINGS)) else { return };
+        let settings = match m.ptr(m.at(SETTINGS)) {
+            Ok(s) => s,
+            Err(e) => {
+                log_once!("camera-zoom: cannot read SETTINGS pointer: {e}");
+                return;
+            }
+        };
         if settings == 0 {
             return;
         }
-        let Some(goal_pos) = read_vec3(&m, camera + fields::GOAL_POSITION) else { return };
-        let Ok(max_h_i32) = m.i32(camera + fields::MAX_HEIGHT) else { return };
+        let Some(goal_pos) = read_vec3(&m, camera + fields::GOAL_POSITION) else {
+            log_once!("camera-zoom: cannot read camera GOAL_POSITION");
+            return;
+        };
+        let max_h_i32 = match m.i32(camera + fields::MAX_HEIGHT) {
+            Ok(v) => v,
+            Err(e) => {
+                log_once!("camera-zoom: cannot read camera MAX_HEIGHT: {e}");
+                return;
+            }
+        };
         let zoom_speed = m.u32(settings + SETTINGS_ZOOM_SPEED).map(f32::from_bits).unwrap_or(50.0);
         let centered_zoom_in = m.u8(settings + SETTINGS_CENTERED_ZOOM_IN).unwrap_or(1) != 0;
         let camera_tilt = m.u32(settings + SETTINGS_CAMERA_TILT).map(f32::from_bits).unwrap_or(100.0);
@@ -522,6 +543,8 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
                 unsafe { FOCUS_AT_CURSOR.get()(camera, &world_pt, &cursor_f32, new_height, 0) };
                 if read_vec3(&m, camera + fields::GOAL_POSITION).is_some_and(|after| focus_result_valid(goal_pos, after, new_height, max_h_i32 as f32)) {
                     used_anchor = Some(Anchor { cursor: cursor_px, world_pt });
+                } else {
+                    log_once!("camera-zoom: cursor-centered focus produced invalid goal; falling back to vertical zoom");
                 }
             }
         }

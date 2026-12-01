@@ -482,6 +482,7 @@ pub fn attach(handler: Handler) -> bool {
     let _ = HANDLER.set(handler);
     let mut found = FoundWindows { game: std::ptr::null_mut(), fallback: std::ptr::null_mut() };
     unsafe { EnumWindows(Some(find), &mut found as *mut FoundWindows as LPARAM) };
+    let used_fallback = found.game.is_null() && !found.fallback.is_null();
     let window = if !found.game.is_null() { found.game } else { found.fallback };
     if window.is_null() {
         return false;
@@ -489,16 +490,22 @@ pub fn attach(handler: Handler) -> bool {
     // The game's procedure is known before a message can reach ours.
     let game = unsafe { GetWindowLongPtrW(window, GWLP_WNDPROC) };
     if game == 0 {
+        log_once!("framework UI: GetWindowLongPtrW(GWLP_WNDPROC) failed for {window:?}: {}", std::io::Error::last_os_error());
         return false;
     }
     ORIGINAL.store(game, Ordering::Release);
     let previous = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, procedure as *const () as isize) };
     if previous == 0 {
+        log_once!("framework UI: SetWindowLongPtrW(GWLP_WNDPROC) failed for {window:?}: {}", std::io::Error::last_os_error());
         return false;
     }
     ORIGINAL.store(previous, Ordering::Release);
     crate::base::set_game_window(window);
-    log!("framework UI: input attached to window {window:?}");
+    if used_fallback {
+        log!("framework UI: input attached to fallback window {window:?} (SDL_app window not found)");
+    } else {
+        log!("framework UI: input attached to window {window:?}");
+    }
     true
 }
 

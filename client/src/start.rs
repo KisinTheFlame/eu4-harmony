@@ -117,8 +117,12 @@ impl Start {
 /// Whether the file at `path` has `text` in it: a switch a build of the
 /// framework knows.
 pub fn knows(path: &Path, text: &str) -> bool {
-    let file = std::fs::read(path).unwrap_or_default();
-    file.windows(text.len()).any(|w| w == text.as_bytes())
+    knows_checked(path, text).unwrap_or(false)
+}
+
+fn knows_checked(path: &Path, text: &str) -> Result<bool> {
+    let file = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(file.windows(text.len()).any(|w| w == text.as_bytes()))
 }
 
 /// What a start needs of the framework in `game_dir` and of a test game's
@@ -131,14 +135,14 @@ fn framework_has(game_dir: &Path, start: &Start) -> Result<()> {
     let proxy = game_dir.join("version.dll");
     let core = match &start.test_game {
         Some(game) => {
-            if !knows(&proxy, "-harmony_core") {
+            if !knows_checked(&proxy, "-harmony_core")? {
                 return Err(format!(
                     "the framework's proxy in {} cannot load a test game's core: install a build from this one on (cargo xtask install, with no game running)",
                     game_dir.display()
                 ));
             }
             // Only a core with the test games' pipes has this line of its log.
-            if !knows(&game.core, "serving the test game's own pipe") {
+            if !knows_checked(&game.core, "serving the test game's own pipe")? {
                 return Err(format!("{} has no test games' pipes: build it with --features eu4-harmony-core/dev-test-games", game.core.display()));
             }
             game.core.clone()
@@ -154,13 +158,13 @@ fn framework_has(game_dir: &Path, start: &Start) -> Result<()> {
             })?
         }
     };
-    if start.hidden && !knows(&core, "-harmony_hidden") {
+    if start.hidden && !knows_checked(&core, "-harmony_hidden")? {
         return Err(format!(
             "the framework in {} has no hidden start: install a build that has it (cargo xtask install), or start the game shown",
             game_dir.display()
         ));
     }
-    if start.mute && !knows(&core, "-harmony_mute") {
+    if start.mute && !knows_checked(&core, "-harmony_mute")? {
         return Err(format!("the framework in {} does not support -harmony_mute: rebuild or install a current build, or start with sound", game_dir.display()));
     }
     Ok(())
@@ -175,10 +179,11 @@ pub fn start(game_dir: &Path, log: &Path, start: &Start, wait: Duration) -> std:
     let pipe = start.pipe()?;
     match &start.test_game {
         None => crate::game::not_running()?,
-        Some(game) if pipe::connect(&pipe, pipe::GAME, Instant::now()).is_ok() => {
-            return Err(format!("the test game {} runs already: its pipe is served", game.name).into());
-        }
-        Some(_) => {}
+        Some(game) => match pipe::connect(&pipe, pipe::GAME, Instant::now()) {
+            Ok(_) => return Err(format!("the test game {} runs already: its pipe is served", game.name).into()),
+            Err(pipe::Failure::NotOpen) => {}
+            Err(e) => return Err(format!("cannot check the test game {}'s pipe {pipe}: {e}", game.name).into()),
+        },
     }
     framework_has(game_dir, start)?;
     crate::game::steam_ready()?;
@@ -207,10 +212,17 @@ pub fn start(game_dir: &Path, log: &Path, start: &Start, wait: Duration) -> std:
             let message = format!("the game ended (exit code {code}) before its main menu: {why}");
             Err(Failed { message, ended: Some(Ended { id, started: game.started(), code }) })
         }
-        Err(NoMainMenu::TimedOut) if start.test_game.is_some() => {
-            let _ = crate::game::end_game(id);
-            Err(format!("the test game (process {id}) had not reached its main menu after {} s; it was ended", wait.as_secs()).into())
-        }
+        Err(NoMainMenu::Failed(why)) if start.test_game.is_some() => match crate::game::end_game(id) {
+            Ok(()) => Err(format!("the test game (process {id}) pipe check failed ({why}); it was ended").into()),
+            Err(end_err) => Err(format!("the test game (process {id}) pipe check failed ({why}); failed to end it: {end_err}").into()),
+        },
+        Err(NoMainMenu::Failed(why)) => Err(format!("the game (process {id}) pipe check failed ({why}); it still runs").into()),
+        Err(NoMainMenu::TimedOut) if start.test_game.is_some() => match crate::game::end_game(id) {
+            Ok(()) => Err(format!("the test game (process {id}) had not reached its main menu after {} s; it was ended", wait.as_secs()).into()),
+            Err(end_err) => {
+                Err(format!("the test game (process {id}) had not reached its main menu after {} s; failed to end it: {end_err}", wait.as_secs()).into())
+            }
+        },
         Err(NoMainMenu::TimedOut) => Err(format!("the game (process {id}) had not reached its main menu after {} s; it still runs", wait.as_secs()).into()),
     }
 }
