@@ -144,7 +144,12 @@ pub fn configure(speeds: [GameSpeed; 5]) {
 }
 
 fn day_interval_at(index: i32) -> f32 {
-    let idx = if (0..=4).contains(&index) { index as usize } else { 0 };
+    let idx = if (0..=4).contains(&index) {
+        index as usize
+    } else {
+        log_once!("game-speed: out-of-range speed index {index}; falling back to speed 1");
+        0
+    };
     f32::from_bits(DAY_INTERVAL_BITS[idx].load(Ordering::Relaxed))
 }
 
@@ -155,10 +160,24 @@ extern "C" fn advance_accumulator(world_ptr: usize) {
             return;
         }
         let m = crate::native::hooked_memory();
-        let speed = m.i32(world_ptr + world::SPEED).unwrap_or(0);
-        let accum = m.u32(world_ptr + WORLD_ACCUM).map(f32::from_bits).unwrap_or(0.0);
+        let speed = match m.i32(world_ptr + world::SPEED) {
+            Ok(v) => v,
+            Err(e) => {
+                log_once!("game-speed: cannot read world speed: {e}");
+                0
+            }
+        };
+        let accum = match m.u32(world_ptr + WORLD_ACCUM) {
+            Ok(bits) => f32::from_bits(bits),
+            Err(e) => {
+                log_once!("game-speed: cannot read world accumulator: {e}");
+                0.0
+            }
+        };
         let next = next_accumulator(accum, day_interval_at(speed));
-        let _ = m.write(world_ptr + WORLD_ACCUM, &next.to_le_bytes());
+        if let Err(e) = m.write(world_ptr + WORLD_ACCUM, &next.to_le_bytes()) {
+            log_once!("game-speed: cannot write world accumulator: {e}");
+        }
     });
 }
 

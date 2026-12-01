@@ -215,6 +215,8 @@ unsafe fn drain_stash() {
         for handle in leftover {
             destroy(handle);
         }
+    } else {
+        log_once!("flag-atlas: DestroyTexture slot is null; leaking {} stashed texture handle(s)", leftover.len());
     }
 }
 

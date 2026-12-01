@@ -148,6 +148,7 @@ unsafe fn collect_dlcs(mgr: usize) -> Vec<usize> {
     while cur != 0 && cur != head {
         steps += 1;
         if steps > 10_000 {
+            log_once!("dlc-verify: DLC RB-tree walk exceeded 10000 steps; falling back to sequential game hashing");
             out.clear();
             return out;
         }

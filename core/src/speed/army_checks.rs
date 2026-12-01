@@ -128,6 +128,10 @@ fn search_scope() -> SearchGuard {
         return SearchGuard { pushed: false };
     }
     let pushed = SCOPES.with(|s| s.borrow_mut().push());
+    if !pushed {
+        static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        crate::base::broken_invariant(&REPORTED, "army-checks: nested search depth exceeded MAX_SCOPE_DEPTH");
+    }
     SearchGuard { pushed }
 }
 

@@ -57,14 +57,17 @@ impl WorkerPool {
                 let ids = ids.clone();
                 let inner = inner.clone();
                 let init = init.clone();
-                std::thread::Builder::new()
-                    .name(format!("{name_prefix} {i}"))
-                    .spawn(move || {
-                        ids.lock().unwrap_or_else(|e| e.into_inner()).push(crate::base::thread_id());
-                        init();
-                        batch_worker(&inner, guard_label);
-                    })
-                    .ok()
+                match std::thread::Builder::new().name(format!("{name_prefix} {i}")).spawn(move || {
+                    ids.lock().unwrap_or_else(|e| e.into_inner()).push(crate::base::thread_id());
+                    init();
+                    batch_worker(&inner, guard_label);
+                }) {
+                    Ok(handle) => Some(handle),
+                    Err(e) => {
+                        log!("worker pool {name_prefix:?}: failed to spawn worker {i}: {e}");
+                        None
+                    }
+                }
             })
             .collect();
         let worker_count = handles.len();
@@ -104,6 +107,7 @@ impl WorkerPool {
     /// or the pool has timed out.
     pub(crate) fn begin(&self, work: Arc<dyn Work>) -> bool {
         if self.in_use.swap(true, Ordering::SeqCst) {
+            log_once!("worker pool: reentrant or contended begin(); falling back to serial execution");
             return false;
         }
         if self.is_broken() {

@@ -274,7 +274,15 @@ impl BackgroundCompactor {
             }
             let began = save.began.take();
             let moved = std::mem::take(&mut save.moved);
-            let paths = save.folder.as_ref().map(|folder| moved.into_iter().map(|p| folder.join(p)).collect::<Vec<_>>()).unwrap_or_default();
+            let paths = match save.folder.as_ref() {
+                Some(folder) => moved.into_iter().map(|p| folder.join(p)).collect::<Vec<_>>(),
+                None => {
+                    if !moved.is_empty() {
+                        log!("saves: {} saved file(s) stay uncompressed: save folder is unknown", moved.len());
+                    }
+                    Vec::new()
+                }
+            };
             (began, paths)
         };
         if let Some(began) = began {
@@ -325,7 +333,8 @@ impl BackgroundCompactor {
         });
         let Some(sender) = handle.sender.as_ref() else { return };
         *handle.shared.pending.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        if sender.send(path).is_err() {
+        if let Err(mpsc::SendError(path)) = sender.send(path) {
+            log!("saves: {} stays uncompressed: background compression worker disconnected", path.display());
             let mut count = handle.shared.pending.lock().unwrap_or_else(|e| e.into_inner());
             *count -= 1;
         }

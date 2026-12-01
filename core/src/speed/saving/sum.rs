@@ -69,7 +69,11 @@ extern "C" fn sum(stream: usize, count: i32) -> u32 {
     let m = crate::native::hooked_memory();
     let count = match counted(m, stream, count) {
         Ok(count) if count > 0 && count as usize >= FEWEST => count,
-        _ => return ORIGINAL_SUM.get()(stream, count),
+        Ok(_) => return ORIGINAL_SUM.get()(stream, count),
+        Err(e) => {
+            log_once!("saves: the save checksum's count failed, falling back to game: {e}");
+            return ORIGINAL_SUM.get()(stream, count);
+        }
     };
     crate::base::guarded("save checksum sum", || match take(m, stream, count) {
         Ok(sums) => sums.value(),

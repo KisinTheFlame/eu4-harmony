@@ -118,7 +118,14 @@ struct RootTable {
 static ROOTS: RwLock<Option<RootTable>> = RwLock::new(None);
 
 fn root(name: *const c_char) -> Option<Arc<DirectoryCache>> {
-    let path = unsafe { CStr::from_ptr(name) }.to_str().ok()?;
+    let cstr = unsafe { CStr::from_ptr(name) };
+    let path = match cstr.to_str() {
+        Ok(s) => s,
+        Err(_) => {
+            log_once!("listed-folders: non-UTF-8 root {:?} left to the game's stat", cstr.to_string_lossy());
+            return None;
+        }
+    };
     if let Some((cached_path, found)) = ROOTS.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.by_ptr.get(&(name as usize))) {
         if cached_path == path {
             return found.clone();
@@ -226,6 +233,7 @@ fn watch(root: Arc<DirectoryCache>) -> bool {
             }
             if !ask(&mut w) {
                 root.invalidate_all();
+                log!("listed-folders: re-arming watch on {:?} failed ({}); left to the game's stat from now", root.path(), std::io::Error::last_os_error());
                 forget(&root);
                 return;
             }

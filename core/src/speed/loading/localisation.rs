@@ -344,26 +344,34 @@ extern "C" fn replace_search_stub() {
 /// Whether `category` has a logger registered in `[0x2349598]`, as `0x15632d0`
 /// looks it up (`category % buckets`).
 fn category_logged(m: &Memory, category: u32) -> bool {
-    let Ok(table_obj) = m.ptr(m.at(LOGGERS)) else { return false };
-    if table_obj == 0 {
-        return false;
-    }
-    let Ok(buckets) = m.u32(table_obj + LOGGERS_BUCKETS) else { return false };
-    let Ok(table) = m.ptr(table_obj + LOGGERS_TABLE) else { return false };
-    if buckets == 0 || table == 0 {
-        return false;
-    }
-    let bucket = (category % buckets) as usize;
-    let mut node = m.ptr(table + bucket * 8).unwrap_or(0);
-    while node != 0 {
-        if let Ok(entry) = m.ptr(node) {
-            if entry != 0 && m.u32(entry).ok() == Some(category) && m.ptr(entry + 8).unwrap_or(0) != 0 {
-                return true;
-            }
+    let result = (|| -> crate::base::Result<bool> {
+        let table_obj = m.ptr(m.at(LOGGERS))?;
+        if table_obj == 0 {
+            return Ok(false);
         }
-        node = m.ptr(node + 8).unwrap_or(0);
+        let buckets = m.u32(table_obj + LOGGERS_BUCKETS)?;
+        let table = m.ptr(table_obj + LOGGERS_TABLE)?;
+        if buckets == 0 || table == 0 {
+            return Ok(false);
+        }
+        let bucket = (category % buckets) as usize;
+        let mut node = m.ptr(table + bucket * 8)?;
+        while node != 0 {
+            let entry = m.ptr(node)?;
+            if entry != 0 && m.u32(entry)? == category && m.ptr(entry + 8)? != 0 {
+                return Ok(true);
+            }
+            node = m.ptr(node + 8)?;
+        }
+        Ok(false)
+    })();
+    match result {
+        Ok(v) => v,
+        Err(e) => {
+            log_once!("localisation: failed to inspect logger table, assuming category {category} not logged: {e}");
+            false
+        }
     }
-    false
 }
 
 /// Whether any collection in `[0x2357b20]` has two adjacent entries in its
@@ -406,8 +414,15 @@ unsafe extern "C" fn check_collisions() -> u8 {
     if FORCE_GAME.with(Cell::get) || category_logged(&m, TEXT_LOG_CATEGORY) {
         return unsafe { ORIGINAL_CHECK_COLLISIONS.get()() };
     }
-    let store = m.ptr(m.at(LOCALISATION)).unwrap_or(0);
+    let store = match m.ptr(m.at(LOCALISATION)) {
+        Ok(store) => store,
+        Err(e) => {
+            log_once!("localisation: failed to read localisation store pointer, falling back to game: {e}");
+            return unsafe { ORIGINAL_CHECK_COLLISIONS.get()() };
+        }
+    };
     let Some(ours) = (unsafe { any_adjacent_equal_hash(store) }) else {
+        log_once!("localisation: malformed collection bounds in store {store:#x}, falling back to game");
         return unsafe { ORIGINAL_CHECK_COLLISIONS.get()() };
     };
     if speed::checked(&SPEED_UP) {

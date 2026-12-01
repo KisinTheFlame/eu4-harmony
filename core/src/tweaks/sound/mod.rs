@@ -224,14 +224,33 @@ extern "C" fn theme_stub() {
 fn mix(device: *mut i16, source: *const i16, format: u32, bytes: u32, volume: i32, voice: usize, gain: f32, first: bool) {
     crate::base::guarded("mix a voice", || {
         let memory = crate::native::hooked_memory();
-        let sound = memory.ptr(voice + SOUND).unwrap_or(0);
-        let stream = sound != 0 && memory.u32(sound + KIND).is_ok_and(|kind| kind == STREAM);
+        let sound = match memory.ptr(voice + SOUND) {
+            Ok(s) => s,
+            Err(e) => {
+                log_once!("sound: cannot read voice sound pointer, falling back to original mixer: {e}");
+                0
+            }
+        };
+        let stream = sound != 0
+            && match memory.u32(sound + KIND) {
+                Ok(kind) => kind == STREAM,
+                Err(e) => {
+                    log_once!("sound: cannot read sound kind, falling back to original mixer: {e}");
+                    false
+                }
+            };
         if stream && format == AUDIO_S16LSB {
             let samples = bytes as usize / 2;
             let (source, device) = unsafe { (std::slice::from_raw_parts(source, samples), std::slice::from_raw_parts_mut(device, samples)) };
             if mix_music(voice, sound, source, device, f64::from(gain), first) {
-                let position = memory.i32(voice + POSITION).unwrap_or(0);
-                let _ = memory.write(voice + POSITION, &(position - bytes as i32).to_le_bytes());
+                match memory.i32(voice + POSITION) {
+                    Ok(position) => {
+                        if let Err(e) = memory.write(voice + POSITION, &(position - bytes as i32).to_le_bytes()) {
+                            log_once!("sound: cannot rewind held music voice position: {e}");
+                        }
+                    }
+                    Err(e) => log_once!("sound: cannot read held music voice position: {e}"),
+                }
             }
         } else {
             unsafe { ORIGINAL_MIX.get()(device, source, format, bytes, volume) };

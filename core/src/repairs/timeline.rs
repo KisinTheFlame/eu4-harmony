@@ -428,8 +428,12 @@ fn should_refresh_names_policy(speed: f32, timer: f32, native_months: f32, timel
 
 fn schedule_immediate_timeline_colors(m: &Memory, idler: usize) {
     if idler != 0 && m.u32(idler + IDLER_MAP_MODE).ok() == Some(TIMELINE_MAP_MODE) {
-        let _ = m.write(idler + IDLER_COLORS_DUE, &[1]);
-        let _ = m.write(idler + IDLER_COLORS_AT, &0i64.to_le_bytes());
+        if let Err(e) = m.write(idler + IDLER_COLORS_DUE, &[1]) {
+            log_once!("repair: timeline cannot write IDLER_COLORS_DUE: {e}");
+        }
+        if let Err(e) = m.write(idler + IDLER_COLORS_AT, &0i64.to_le_bytes()) {
+            log_once!("repair: timeline cannot write IDLER_COLORS_AT: {e}");
+        }
     }
 }
 
@@ -458,15 +462,29 @@ extern "C" fn on_timeline_update(updated: u8, idler: usize) -> u32 {
     if applied {
         schedule_immediate_timeline_colors(&m, idler);
     }
-    let Ok(should_refresh) = timeline_should_refresh_names(&m, applied) else {
-        if applied {
-            NAMES_STALE.store(true, Ordering::Relaxed);
-            return 0;
+    let should_refresh = match timeline_should_refresh_names(&m, applied) {
+        Ok(v) => v,
+        Err(e) => {
+            log_once!("repair: timeline name refresh check failed: {e}");
+            if applied {
+                NAMES_STALE.store(true, Ordering::Relaxed);
+                return 0;
+            }
+            return 2;
         }
-        return 2;
     };
     if applied {
-        let refreshed_now = should_refresh && mark_map_names_due(&m, idler).is_ok();
+        let refreshed_now = if should_refresh {
+            match mark_map_names_due(&m, idler) {
+                Ok(()) => true,
+                Err(e) => {
+                    log_once!("repair: timeline cannot mark map names due: {e}");
+                    false
+                }
+            }
+        } else {
+            false
+        };
         NAMES_STALE.store(!refreshed_now, Ordering::Relaxed);
         return 0;
     }
@@ -585,8 +603,14 @@ extern "C" fn state_border_owners_stub() {
 #[called_by_game]
 extern "C" fn timeline_border_owners(prov1: usize, prov2: usize, out1: *mut u64, out2: *mut u64) -> u32 {
     let m = crate::native::hooked_memory();
-    let Ok(Some((t1, t2))) = read_timeline_pair(&m, prov1, prov2) else {
-        return 0;
+    let (t1, t2) = match read_timeline_pair(&m, prov1, prov2) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return 0,
+        Err(e) => {
+            static REPORTED: AtomicBool = AtomicBool::new(false);
+            crate::base::broken_invariant(&REPORTED, format_args!("repair: timeline border owners read failed, falling back to live owners: {e}"));
+            return 0;
+        }
     };
     unsafe {
         out1.write_unaligned(normalize_border_tag(t1));
@@ -598,8 +622,14 @@ extern "C" fn timeline_border_owners(prov1: usize, prov2: usize, out1: *mut u64,
 #[called_by_game]
 extern "C" fn timeline_border_both_owned(prov1: usize, prov2: usize) -> i32 {
     let m = crate::native::hooked_memory();
-    let Ok(Some((t1, t2))) = read_timeline_pair(&m, prov1, prov2) else {
-        return -1;
+    let (t1, t2) = match read_timeline_pair(&m, prov1, prov2) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return -1,
+        Err(e) => {
+            static REPORTED: AtomicBool = AtomicBool::new(false);
+            crate::base::broken_invariant(&REPORTED, format_args!("repair: timeline border ownership check failed, falling back to live owners: {e}"));
+            return -1;
+        }
     };
     i32::from(is_tag_valid(t1) && is_tag_valid(t2))
 }

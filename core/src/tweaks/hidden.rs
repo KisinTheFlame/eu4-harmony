@@ -110,8 +110,11 @@ pub fn read_switches() {
     if switches.mute {
         let name: Vec<u16> = "SDL_AUDIODRIVER\0".encode_utf16().collect();
         let value: Vec<u16> = "dummy\0".encode_utf16().collect();
-        unsafe { SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) };
-        log!("audio muted (-harmony_mute)");
+        if unsafe { SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) } != 0 {
+            log!("audio muted (-harmony_mute)");
+        } else {
+            log!("audio mute (-harmony_mute) failed to set SDL_AUDIODRIVER: {}", std::io::Error::last_os_error());
+        }
     }
     if is_unattended {
         full_speed();

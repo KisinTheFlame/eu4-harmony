@@ -41,10 +41,10 @@ fn main_menu_shown(m: &Memory) {
         }
         Ok((m.ptr(manager + religions::ORIGINAL_HRE)?, m.ptr(manager + religions::ORIGINAL_HRE_HERETIC)?))
     })();
-    if let Ok((hre, heretic)) = read {
-        if hre != 0 && heretic != 0 {
-            *defined = Some((hre, heretic));
-        }
+    match read {
+        Ok((hre, heretic)) if hre != 0 && heretic != 0 => *defined = Some((hre, heretic)),
+        Ok((hre, heretic)) => log_once!("repair: main menu showed null HRE religions (hre={hre:#x}, heretic={heretic:#x}); HRE religion restore skipped"),
+        Err(e) => log_once!("repair: cannot capture HRE religions at main menu: {e}"),
     }
 }
 

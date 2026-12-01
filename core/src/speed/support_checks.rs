@@ -647,6 +647,7 @@ unsafe fn evaluate_support(m: &crate::native::memory::Memory, args: &SupportArgs
         // Guard against division by zero if negative modded strengths cancel out
         // `ENEMY_BASE_STRENGTH`; fall back to the game's original routine.
         if bounds.b_min <= 0 {
+            log_once!("support-checks: non-positive enemy strength bound ({}); falling back to game", bounds.b_min);
             return None;
         }
         let factor = roll_factor(bounds.l_min - bounds.e_min, ctx.neg_terrain);
@@ -668,6 +669,7 @@ unsafe extern "C" fn support_check(
     let m = crate::native::hooked_memory();
     let args = SupportArgs { agent, target_province: province, self_army: army, strength_ptr, share_ptr, route_arg, only_enemies };
     let Some(ours) = (unsafe { evaluate_support(&m, &args) }) else {
+        log_once!("support-checks: fast path returned None (army={army:#x}, province={province:#x}); falling back to game");
         return unsafe { ORIGINAL_SUPPORT_CHECK.get()(agent, province, army, strength_ptr, share_ptr, route_arg, only_enemies, a7) };
     };
     if speed::checked(&SPEED_UP) {
