@@ -83,7 +83,7 @@ A game started through its holder's claim with a user folder, core and pipe of i
 _Avoid_: instance (a window's), game copy, slot, sandbox
 
 **Claim**:
-A holder's ownership of one test game until release, which keeps its logs and removes its private runtime files.
+A holder's ownership of one test game for the lifetime of that game (created automatically by `cargo xtask game start` and released automatically when the game ends or via `cargo xtask game stop`, or held for a multi-launch scenario run until the run finishes), which keeps its logs and removes its private runtime files on release.
 _Avoid_: lock (it survives only in the name of the mutex that guards the claims' record), reservation
 
 **Memory account**:

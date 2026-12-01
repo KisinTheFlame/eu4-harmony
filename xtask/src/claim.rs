@@ -1,6 +1,6 @@
-//! `cargo xtask game`: claims of test games (GLOSSARY), each holder with a
-//! test game of its own until it releases it, and starting and stopping it
-//! within the claim (docs/dev-tools.md#test-games).
+//! `cargo xtask game`: isolated test games (GLOSSARY), whose claims follow the
+//! test game's lifetime — created automatically by `game start` and released
+//! automatically when the game ends or by `game stop` (docs/dev-tools.md#test-games).
 //!
 //! The claim's course is `course.rs`, over the computer as `machine.rs`
 //! reaches it; its record and the decisions over it are `record.rs`. This
@@ -59,7 +59,7 @@ pub fn game_named(name: &str) -> Option<u32> {
 
 /// `cargo xtask game <command>`.
 pub fn run(raw: &[String]) -> Result<()> {
-    let (command, rest) = raw.split_first().ok_or("cargo xtask game claim | start | stop | release | status")?;
+    let (command, rest) = raw.split_first().ok_or("cargo xtask game start | stop | status")?;
     if command == "follow" {
         return follow(rest);
     }
@@ -70,21 +70,31 @@ pub fn run(raw: &[String]) -> Result<()> {
         &["save", "mod"],
     )?;
     match command.as_str() {
-        "claim" => course::claim(&ThisComputer, &owner(&args)?, args.value("purpose").unwrap_or(""), &args.game_dir()?).map(|_| ()),
-        "release" => course::release(&ThisComputer, &owner(&args)?),
         "status" => course::status(&ThisComputer),
         "start" => start(&args).map(|_| ()),
-        "stop" => course::stop(&ThisComputer, &owner(&args)?),
+        "stop" => course::stop_and_release(&ThisComputer, &owner(&args)?),
+        "claim" | "release" => Err(format!(
+            "game {command} was removed: `cargo xtask game start` claims automatically and the claim is released when the game ends or by `cargo xtask game stop`"
+        )),
         other => Err(format!("unknown command game {other:?}; cargo xtask --help lists them")),
     }
 }
 
-/// `cargo xtask game follow <folder> <id> <pipe>`: what a claim's
-/// `follow.exe` runs, started by `game start`.
+/// `cargo xtask game follow <folder> <id> <pipe> [<owner> <auto|keep>]`: what
+/// a claim's `follow.exe` runs, started by `game start`.
 fn follow(rest: &[String]) -> Result<()> {
-    let [folder, id, pipe] = rest else { return Err("cargo xtask game follow <folder> <process id> <pipe>".into()) };
-    let id = id.parse().map_err(|_| format!("{id}: a process id"))?;
-    machine::follow_games(Path::new(folder), id, pipe)
+    match rest {
+        [folder, id, pipe, owner, mode] => {
+            let id = id.parse().map_err(|_| format!("{id}: a process id"))?;
+            let auto_release = mode == "auto";
+            machine::follow_games(Path::new(folder), id, pipe, Some(owner.as_str()), auto_release)
+        }
+        [folder, id, pipe] => {
+            let id = id.parse().map_err(|_| format!("{id}: a process id"))?;
+            machine::follow_games(Path::new(folder), id, pipe, None, false)
+        }
+        _ => Err("cargo xtask game follow <folder> <process id> <pipe> [<owner> <auto|keep>]".into()),
+    }
 }
 
 /// Claims a test game for a run, as the scenario runner's, which the run
@@ -139,7 +149,7 @@ impl<M: machine::Machine> RunGame for InClaim<'_, M> {
     }
 
     fn stop(&self) -> Result<()> {
-        course::stop(self.m, &self.owner)
+        course::stop_game(self.m, &self.owner)
     }
 
     fn ends(&self) -> Vec<GameEnd> {
@@ -169,22 +179,17 @@ pub fn recorded_run_game<'m>(m: &'m recorded::Recorded, owner: &str) -> InClaim<
     InClaim { m, owner: owner.into(), game_dir: recorded::GAME_DIR.into(), given_up: || false }
 }
 
-/// Starts `owner`'s test game hidden, with this checkout's built core,
-/// waiting for a place to run in while the most test games run, then up to
-/// `wait` for its main menu. The seconds it took.
-pub fn start_game_as(owner: &str, game_dir: &Path, starting: &Starting, wait: Duration) -> Result<f64> {
-    course::start_game(&ThisComputer, owner, game_dir, starting, wait, &|| false)
-}
-
-/// `cargo xtask game start`: starts this owner's test game (hidden and muted
-/// by default) and waits for its main menu. `--visible` starts with its window
-/// shown from launch (still allowing `desktop.hide` / `desktop.show` later),
-/// and `--sound` keeps its sound; the two flags are independent. `--player`
-/// copies the player's game settings, framework settings and active playset
-/// into the test game's user folder (`--player-settings`,
-/// `--player-framework-settings` and `--player-playset` choose them
-/// individually). `--seed` starts it with the game's own `-seed`; each
-/// `--save` copies a save (explicit path or name in
+/// `cargo xtask game start`: automatically claims an isolated test game for
+/// `--owner`, starts it (hidden and muted by default) and waits for its main
+/// menu; the claim is released automatically when the game ends or via
+/// `cargo xtask game stop`. `--purpose` records a short note for `status`.
+/// `--visible` starts with its window shown from launch (still allowing
+/// `desktop.hide` / `desktop.show` later), and `--sound` keeps its sound; the
+/// two flags are independent. `--player` copies the player's game settings,
+/// framework settings and active playset into the test game's user folder
+/// (`--player-settings`, `--player-framework-settings` and `--player-playset`
+/// choose them individually). `--seed` starts it with the game's own `-seed`;
+/// each `--save` copies a save (explicit path or name in
 /// `%LOCALAPPDATA%\eu4-harmony-dev\saves\`) into the test game's user folder
 /// first, and each `--mod` puts a mod's folder in its playset, as a scenario's
 /// test mods are.
@@ -193,8 +198,9 @@ fn start(args: &Args) -> Result<f64> {
         .value("timeout")
         .map_or(Ok(eu4_harmony_client::start::WAIT), |v| v.parse().map(Duration::from_secs).map_err(|_| format!("--timeout {v}: seconds")))?;
     let owner = owner(args)?;
+    let purpose = args.value("purpose").unwrap_or("");
     let starting = starting_from_args(args)?;
-    start_game_as(&owner, &args.game_dir()?, &starting, wait)
+    course::launch(&ThisComputer, &owner, purpose, &args.game_dir()?, &starting, wait, &|| false)
 }
 
 fn starting_from_args(args: &Args) -> Result<Starting> {
@@ -245,5 +251,13 @@ mod tests {
         let playset_only = parse_start("--owner a --player-playset --mod D:\\mods\\extra");
         assert!(!playset_only.player_settings && !playset_only.player_framework_settings && playset_only.player_playset);
         assert_eq!(playset_only.mods, [std::path::PathBuf::from(r"D:\mods\extra")]);
+    }
+
+    #[test]
+    fn removed_claim_and_release_commands_point_to_start_and_stop() {
+        for sub in ["claim", "release"] {
+            let err = run(&[sub.into(), "--owner".into(), "a".into()]).unwrap_err();
+            assert!(err.contains("was removed") && err.contains("game start") && err.contains("game stop"), "{err}");
+        }
     }
 }

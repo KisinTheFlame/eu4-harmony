@@ -2,9 +2,11 @@
 //! them: the decisions, without the files, the mutex or the clock
 //! (docs/dev-tools.md#test-games).
 //!
-//! The record is `claims.json`: each claim, with its test game's folder. A
-//! claim holds its test game until it is released, and any number are held
-//! at once; at most [`AT_ONCE`] of their games run at once.
+//! The record is `claims.json`: each active claim, with its test game's folder.
+//! A standalone test game's claim lives for that game's run (created by
+//! `game start` and released automatically when the game ends or by
+//! `game stop`); a multi-launch run such as `scenario` keeps its claim while
+//! its runner process lives. At most [`AT_ONCE`] test games run at once.
 use serde_json::{json, Value};
 
 /// How many test games run at once at most, counting those being started:
@@ -114,6 +116,17 @@ pub struct Claim {
     /// one of the [`AT_ONCE`] places from before its game runs, and gives it
     /// up if its process ends.
     pub starting: Option<Process>,
+    /// The runner process holding this claim across starts/restarts (such as
+    /// `cargo xtask scenario` or `cargo xtask saves generate`). `None` means
+    /// the claim is bound directly to one test game's lifetime and is released
+    /// automatically when that game ends.
+    pub runner: Option<Process>,
+    /// The claim's detached `follow.exe` process while it monitors the game
+    /// (including checking for a vanilla restart or auto-releasing).
+    pub follower: Option<Process>,
+    /// The process currently releasing this claim (copying logs to `kept\`
+    /// and removing private runtime files), preventing concurrent release.
+    pub releasing: Option<Process>,
 }
 
 impl Claim {
@@ -129,6 +142,9 @@ impl Claim {
             ready: value["ready"].as_bool().unwrap_or(false),
             game: Process::from_json(&value["game"]),
             starting: Process::from_json(&value["starting"]),
+            runner: Process::from_json(&value["runner"]),
+            follower: Process::from_json(&value["follower"]),
+            releasing: Process::from_json(&value["releasing"]),
         })
     }
 
@@ -143,6 +159,9 @@ impl Claim {
             "ready": self.ready,
             "game": self.game.map(Process::to_json),
             "starting": self.starting.map(Process::to_json),
+            "runner": self.runner.map(Process::to_json),
+            "follower": self.follower.map(Process::to_json),
+            "releasing": self.releasing.map(Process::to_json),
         })
     }
 
@@ -151,9 +170,40 @@ impl Claim {
         !self.ready && self.maker.is_none_or(|p| p != seen.me && !(seen.alive)(&p))
     }
 
+    /// Whether no live process (maker, starter, runner, follower, releaser or
+    /// the game itself) keeps this ready claim alive anymore.
+    pub fn orphaned(&self, seen: &Seen, game_running: bool) -> bool {
+        if !self.ready || game_running {
+            return false;
+        }
+        let live = |p: Option<Process>| p.is_some_and(|p| p == seen.me || (seen.alive)(&p));
+        !live(self.maker) && !live(self.starting) && !live(self.runner) && !live(self.follower) && !live(self.releasing)
+    }
+
+    /// Whether another live process is currently releasing this claim.
+    pub fn releasing_by_other(&self, seen: &Seen) -> bool {
+        self.releasing.is_some_and(|p| p != seen.me && (seen.alive)(&p))
+    }
+
+    /// Whether this ready claim's game has ended and another process
+    /// (`follow.exe` or a concurrent `stop`) is still finishing its release or
+    /// checking for a vanilla restart.
+    pub fn finishing(&self, seen: &Seen, game_running: bool) -> bool {
+        if !self.ready || game_running {
+            return false;
+        }
+        let live_other = |p: Option<Process>| p.is_some_and(|p| p != seen.me && (seen.alive)(&p));
+        let live = |p: Option<Process>| p.is_some_and(|p| p == seen.me || (seen.alive)(&p));
+        live_other(self.releasing) || (!live(self.runner) && !live(self.maker) && !live(self.starting) && live_other(self.follower))
+    }
+
     /// Who holds the test game and for what, in a line.
     pub fn describe(&self) -> String {
-        format!("{} since {} ({})", self.owner, self.since, self.purpose)
+        if self.purpose.is_empty() {
+            format!("{} since {}", self.owner, self.since)
+        } else {
+            format!("{} since {} ({})", self.owner, self.since, self.purpose)
+        }
     }
 }
 
@@ -230,6 +280,9 @@ mod tests {
             ready: true,
             game: None,
             starting: None,
+            runner: None,
+            follower: None,
+            releasing: None,
         }
     }
 
@@ -253,10 +306,40 @@ mod tests {
         held.game = Some(OTHER);
         held.maker = Some(ME);
         held.starting = Some(ME);
+        held.runner = Some(ME);
+        held.follower = Some(OTHER);
+        held.releasing = Some(GONE);
         let s = State { claims: vec![held] };
         assert_eq!(State::from_json(&s.to_json()), s);
         let older = json!({ "claims": [{ "owner": "b", "folder": "C:\\b", "renewed": 5, "leaseMinutes": 30, "ready": true }], "waiting": [] });
-        assert_eq!(State::from_json(&older).claims.len(), 1);
+        let parsed = State::from_json(&older);
+        assert_eq!(parsed.claims.len(), 1);
+        assert!(parsed.claims[0].runner.is_none() && parsed.claims[0].follower.is_none() && parsed.claims[0].releasing.is_none());
+    }
+
+    #[test]
+    fn orphaned_and_finishing_reflect_live_process_ownership() {
+        let s = seen();
+        let mut c = claim("a");
+        assert!(c.orphaned(&s, false));
+        assert!(!c.orphaned(&s, true));
+        assert!(!c.finishing(&s, false));
+
+        c.runner = Some(OTHER);
+        assert!(!c.orphaned(&s, false) && !c.finishing(&s, false));
+        c.runner = Some(GONE);
+        assert!(c.orphaned(&s, false));
+
+        c.runner = None;
+        c.follower = Some(OTHER);
+        assert!(!c.orphaned(&s, false) && c.finishing(&s, false) && !c.finishing(&s, true));
+        c.follower = Some(GONE);
+        assert!(c.orphaned(&s, false) && !c.finishing(&s, false));
+
+        c.releasing = Some(OTHER);
+        assert!(!c.orphaned(&s, false) && c.releasing_by_other(&s) && c.finishing(&s, false));
+        c.releasing = Some(GONE);
+        assert!(c.orphaned(&s, false) && !c.releasing_by_other(&s));
     }
 
     /// A test game goes to whoever asks, however many are held already.
