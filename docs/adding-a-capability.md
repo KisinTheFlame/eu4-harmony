@@ -4,7 +4,7 @@ How a capability reaches both extensions and remote clients, layer by layer, and
 
 ## Before writing code
 
-- **Find it in the game first.** What the panel's button checks, the reasons its tooltip gives, the command it posts and that command's written form, the fields the panel reads. The command log of a developer build ([dev-tools.md](dev-tools.md)) shows a button's command in its written form when the player presses it in the game; `cargo xtask disasm` finds the code. Record the established native logic in its `docs/game/` topic, with RVAs into the 1.37.5 baseline, before or with the code. Keep a separate investigation only for independently useful evidence.
+- **Find it in the game first.** What the panel's button checks, the reasons its tooltip gives, the command it posts and that command's written form, the fields the panel reads. The command log of a developer build ([dev-tools.md](dev-tools.md)) shows a button's command in its written form when the player presses it in the game; use [.agents/skills/game-analysis](../.agents/skills/game-analysis/SKILL.md) to locate and read the native code. Record the established native logic in its `docs/game/` topic, with RVAs into the 1.37.5 baseline, before or with the code. Keep a separate investigation only for independently useful evidence.
 - **Name it after what the player sees and does**, in the group of the panel it is on: `estate.grant_privilege`, not after the command (`grant_privilege`) or a field. What the player chooses among is named by its content key.
 
 ## The layers
