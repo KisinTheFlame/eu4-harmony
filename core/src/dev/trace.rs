@@ -103,15 +103,24 @@ fn write_times() {
         }
     };
     log!("trace: timing every call into {}", path.display());
-    let _ = file.write_all(TIMES_HEADER.as_bytes());
+    if let Err(e) = file.write_all(TIMES_HEADER.as_bytes()) {
+        log!("trace: failed writing header to {}: {e}; stopping trace writer", path.display());
+        return;
+    }
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let times = std::mem::take(&mut *TIMES.lock().unwrap_or_else(|e| e.into_inner()));
         let main = crate::base::main_thread();
         for t in &times {
-            let _ = file.write_all(time_line(t, main).as_bytes());
+            if let Err(e) = file.write_all(time_line(t, main).as_bytes()) {
+                log!("trace: failed writing to {}: {e}; stopping trace writer", path.display());
+                return;
+            }
         }
-        let _ = file.flush();
+        if let Err(e) = file.flush() {
+            log!("trace: failed flushing {}: {e}; stopping trace writer", path.display());
+            return;
+        }
     }
 }
 

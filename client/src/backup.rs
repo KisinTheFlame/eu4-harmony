@@ -82,8 +82,15 @@ pub fn restore(user: &Path, dir: &Path, keep: bool, keep_crashes: bool) -> Resul
 
     // What was backed up, and the files the run added at the top.
     let items: BTreeSet<String> = read_lines(&dir.join("items.txt"))?.into_iter().chain(top_files(user)?).collect();
-    // A backup made before `copied.txt` is taken as its copies are.
-    let copied: Option<BTreeSet<String>> = read_lines(&dir.join("copied.txt")).ok().map(|lines| lines.into_iter().collect());
+    // A backup made before `copied.txt` is taken as its copies are; an existing
+    // `copied.txt` that cannot be read aborts restore instead of bypassing verification.
+    let copied: Option<BTreeSet<String>> = match read_optional_lines(&dir.join("copied.txt"))? {
+        Some(lines) => Some(lines.into_iter().collect()),
+        None => {
+            eprintln!("warning: {} is missing; skipping backup completeness check", dir.join("copied.txt").display());
+            None
+        }
+    };
     let mut backed_up = BTreeMap::new();
     for item in &items {
         let before = files(&saved, item)?;
@@ -142,13 +149,19 @@ pub fn restore(user: &Path, dir: &Path, keep: bool, keep_crashes: bool) -> Resul
     }
     remove_tree(&stage)?;
 
-    let known = read_lines(&dir.join("crashes.txt")).unwrap_or_default();
-    for path in UserFolder::new(user).new_crash_folders(&known) {
-        if keep_crashes {
-            println!("  crash folder left: {}", path.display());
-        } else {
-            remove_tree(&path)?;
-            println!("  crash folder removed: {}", path.display());
+    match read_optional_lines(&dir.join("crashes.txt"))? {
+        Some(known) => {
+            for path in UserFolder::new(user).new_crash_folders(&known) {
+                if keep_crashes {
+                    println!("  crash folder left: {}", path.display());
+                } else {
+                    remove_tree(&path)?;
+                    println!("  crash folder removed: {}", path.display());
+                }
+            }
+        }
+        None => {
+            eprintln!("warning: {} is missing; leaving existing crash folders untouched", dir.join("crashes.txt").display());
         }
     }
 
@@ -265,6 +278,16 @@ fn write_lines(path: &Path, lines: &[String]) -> Result<()> {
 fn read_lines(path: &Path) -> Result<Vec<String>> {
     let text = fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Ok(text.trim_start_matches('\u{feff}').lines().map(str::trim_end).filter(|l| !l.is_empty()).map(String::from).collect())
+}
+
+/// Like [`read_lines`], returning `Ok(None)` only when the file does not exist.
+/// Any other I/O or UTF-8 error is returned as `Err`.
+fn read_optional_lines(path: &Path) -> Result<Option<Vec<String>>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text.trim_start_matches('\u{feff}').lines().map(str::trim_end).filter(|l| !l.is_empty()).map(String::from).collect())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
 }
 
 #[cfg(test)]

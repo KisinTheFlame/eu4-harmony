@@ -72,10 +72,26 @@ pub fn saves(_: Caller) -> GResult<Vec<Save>> {
         Err(e) => return Err(format!("{}: {e}", dir.display()).into()),
     };
     let mut saves = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(file) = entry.file_name().into_string() else { continue };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                log_once!("menu: cannot read entry in save directory {}: {e}", dir.display());
+                continue;
+            }
+        };
+        let Ok(file) = entry.file_name().into_string() else {
+            log_once!("menu: skipping non-UTF-8 file name in save directory");
+            continue;
+        };
         let Some(name) = save_name(&file) else { continue };
-        let Ok(meta) = entry.metadata() else { continue };
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(e) => {
+                log_once!("menu: cannot read metadata for save {file:?}: {e}");
+                continue;
+            }
+        };
         if !meta.is_file() {
             continue;
         }
@@ -97,9 +113,16 @@ fn header(path: &Path, bytes: u64, modified: u64) -> save_file::Header {
     if let Some(header) = READ.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).get(&key) {
         return header.clone();
     }
-    let header = save_file::read(path).unwrap_or_default();
-    READ.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(key, header.clone());
-    header
+    match save_file::read(path) {
+        Ok(header) => {
+            READ.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(key, header.clone());
+            header
+        }
+        Err(e) => {
+            log_once!("menu: cannot read save header of {}: {e}", path.display());
+            save_file::Header::default()
+        }
+    }
 }
 
 fn missing_mods(header: &save_file::Header, playset: &[String]) -> Vec<String> {

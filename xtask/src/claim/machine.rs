@@ -741,7 +741,7 @@ fn place_mods(folder: &Path, player: Option<&UserFolder>, mods: &[PathBuf], mut 
             inherited
         }
         None => {
-            let mut clean = Playset::read_or_default(&playset_path);
+            let mut clean = Playset::read_if_exists(&playset_path)?;
             // Keep test games purely isolated: every start without
             // `--player-playset` enables only the test mods explicitly given.
             clean.retain(|_| false);

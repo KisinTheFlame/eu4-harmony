@@ -339,6 +339,8 @@ pub enum NoMainMenu<E> {
     Stopped(E),
     /// The main menu had not come up by the deadline.
     TimedOut,
+    /// Connecting to or verifying the pipe failed permanently (e.g. access denied or wrong peer).
+    Failed(String),
 }
 
 /// How long one look for the main menu waits for the pipe and its answer.
@@ -350,12 +352,12 @@ fn main_menu_with<C, E>(
     deadline: Instant,
     waiter: &mut impl Waiter,
     mut going_on: impl FnMut() -> Result<(), E>,
-    mut look: impl FnMut(Instant) -> Option<C>,
+    mut look: impl FnMut(Instant) -> Result<Option<C>, String>,
 ) -> Result<C, NoMainMenu<E>> {
     loop {
         going_on().map_err(NoMainMenu::Stopped)?;
         let until = deadline.min(waiter.now() + MENU_LOOK);
-        if let Some(client) = look(until) {
+        if let Some(client) = look(until).map_err(NoMainMenu::Failed)? {
             return Ok(client);
         }
         if waiter.now() >= deadline {
@@ -375,9 +377,17 @@ fn main_menu_with<C, E>(
 pub fn main_menu<E>(name: &str, game: &str, deadline: Instant, going_on: impl FnMut() -> Result<(), E>) -> Result<Client, NoMainMenu<E>> {
     use eu4_harmony_remote::menu::{Menu, MenuRequest, Place};
     main_menu_with(deadline, &mut RealWaiter, going_on, |look| {
-        let mut client = connect(name, game, look).ok()?;
-        let menu = client.ask_for::<_, Menu>(&MenuRequest::State {}, Some(look)).ok()?.ok()?;
-        (menu.place == Place::MainMenu).then_some(client)
+        let mut client = match connect(name, game, look) {
+            Ok(client) => client,
+            Err(Failure::NotOpen | Failure::TimedOut | Failure::Broken | Failure::Io(_)) => return Ok(None),
+            Err(e @ (Failure::Denied | Failure::NotTheGame(_) | Failure::Unknown(_))) => return Err(e.to_string()),
+        };
+        let menu = match client.ask_for::<_, Menu>(&MenuRequest::State {}, Some(look)) {
+            Ok(Ok(menu)) => menu,
+            Ok(Err(_)) | Err(Failure::NotOpen | Failure::TimedOut | Failure::Broken | Failure::Io(_)) => return Ok(None),
+            Err(e @ (Failure::Denied | Failure::NotTheGame(_) | Failure::Unknown(_))) => return Err(e.to_string()),
+        };
+        Ok((menu.place == Place::MainMenu).then_some(client))
     })
 }
 

@@ -171,7 +171,15 @@ pub fn hear(extensions: &[Arc<Extension>], heard: &Heard, feed: &mut dyn Feed) {
             }
         }
         kind => {
-            let Some(args) = eu4_harmony_remote::lua::handler_args(kind, &heard.fields) else { return };
+            let Some(args) = eu4_harmony_remote::lua::handler_args(kind, &heard.fields) else {
+                for e in extensions {
+                    e.host.log(e.id(), &format!("signal {} dropped: missing expected fields", kind.handler()));
+                    if kind == Kind::SessionEnded {
+                        e.session_over();
+                    }
+                }
+                return;
+            };
             let args: Vec<Arg> = args.into_iter().map(Arg::Json).collect();
             for e in extensions {
                 e.handle(kind.handler(), &args);

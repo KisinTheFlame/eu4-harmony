@@ -292,8 +292,26 @@ impl Catalog {
 pub fn load_dir(dir: &Path) -> (Catalog, Vec<String>) {
     let mut catalog = Catalog::default();
     let mut problems = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return (catalog, problems) };
-    let mut files: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "yml")).collect();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (catalog, problems),
+        Err(e) => {
+            problems.push(format!("{}: {e}", dir.display()));
+            return (catalog, problems);
+        }
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(e) => {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "yml") {
+                    files.push(p);
+                }
+            }
+            Err(e) => problems.push(format!("{}: cannot read entry: {e}", dir.display())),
+        }
+    }
     files.sort();
     for path in files {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();

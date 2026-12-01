@@ -293,6 +293,11 @@ impl<S: Surface> ExtensionRuntime<S> {
         };
         let host_dyn: Arc<dyn Host> = host.clone();
         let supported = host.surface.supported();
+        if mods.iter().any(|m| m.layout.extension.is_some()) {
+            if let Err(e) = eu4_harmony_lua::start_watcher() {
+                log!("lua: failed to start time-limit watcher thread (extensions will retry on entry): {e}");
+            }
+        }
         let mut loaded = Vec::new();
         let mut outcomes = Vec::new();
         for m in mods {
@@ -626,15 +631,25 @@ impl<S: Surface> Host for LuaHost<S> {
     }
 
     fn maintain_logs(&self, checkpoint: bool) {
-        if let Ok(mut open) = self.open.try_lock() {
-            for (id, state) in open.iter_mut() {
-                if let Some(file) = state.file.as_mut() {
-                    let _ = if checkpoint { file.checkpoint() } else { file.maintain() };
-                }
-                if checkpoint && state.unconfirmed != 0 {
-                    log!("extension log {id:?}: {} records not confirmed persisted", state.unconfirmed);
+        match self.open.try_lock() {
+            Ok(mut open) => {
+                for (id, state) in open.iter_mut() {
+                    if let Some(file) = state.file.as_mut() {
+                        let res = if checkpoint { file.checkpoint() } else { file.maintain() };
+                        if let Err(e) = res {
+                            state.unconfirmed = state.unconfirmed.saturating_add(1);
+                            log_once!("extension log {id:?}: maintenance/checkpoint failed: {e}");
+                        }
+                    }
+                    if checkpoint && state.unconfirmed != 0 {
+                        log!("extension log {id:?}: {} records not confirmed persisted", state.unconfirmed);
+                    }
                 }
             }
+            Err(_) if checkpoint => {
+                log_once!("extension logs: checkpoint skipped because log table lock was contended");
+            }
+            Err(_) => {}
         }
     }
 

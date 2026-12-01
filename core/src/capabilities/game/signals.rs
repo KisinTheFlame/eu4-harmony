@@ -231,6 +231,8 @@ fn record(change: Change) {
         b.invalidate();
         if b.changes.len() < 10_000 {
             b.changes.push(change);
+        } else {
+            log_once!("signals: per-frame change buffer reached 10000 entries; dropping excess signals");
         }
     });
 }

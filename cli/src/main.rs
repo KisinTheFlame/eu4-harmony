@@ -357,7 +357,18 @@ fn link_mod(root: &Path, user_dir: &Path) -> Result<PathBuf> {
 fn user_dir(args: &Args) -> Result<PathBuf> {
     match args.value("user-dir") {
         Some(d) => Ok(PathBuf::from(d)),
-        None => eu4_harmony_folders::user_dir(game_dir(args).ok().as_deref()),
+        None => {
+            let explicit_game = args.value("game-dir").is_some() || std::env::var_os("EU4_GAME_DIR").is_some();
+            let game = match game_dir(args) {
+                Ok(dir) => Some(dir),
+                Err(e) if explicit_game => return Err(e),
+                Err(e) => {
+                    eprintln!("warning: could not locate game folder ({e}); using default user folder");
+                    None
+                }
+            };
+            eu4_harmony_folders::user_dir(game.as_deref())
+        }
     }
 }
 
