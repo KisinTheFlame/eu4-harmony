@@ -60,9 +60,9 @@ The Rust version is the one [rust-toolchain.toml](rust-toolchain.toml) names, wh
 
 ## Testing in the game
 
-- Try things in a test game of your own ([docs/dev-tools.md#test-games](docs/dev-tools.md#test-games)): claim it before you use it, start it only through the claim and hidden unless the user asks to see it, and release it as soon as you are done. [.claude/skills/game-test](.claude/skills/game-test/SKILL.md) says how.
+- Try things in a test game of your own ([docs/dev-tools.md#test-games](docs/dev-tools.md#test-games)): start it only through `cargo xtask game start` (which automatically creates its claim before starting and releases it when the game ends), hidden unless the user asks to see it, and stop it with `cargo xtask game stop` as soon as you are done. [.claude/skills/game-test](.claude/skills/game-test/SKILL.md) says how.
 - A test game is started from the game folder with a user folder, a core and a pipe of its own: it never touches the player's files or the framework installed in the game folder, and never ends a game that is not its own. Never install into the game folder while the player or a test game runs, and only when the user asks.
-- Leave nothing behind: scratch files, and test games still held.
+- Leave nothing behind: scratch files, and test games still running.
 - Report routine validation in the PR; retain durable evidence only under the documentation rules above.
 
 ## Commits

@@ -32,33 +32,32 @@ usage:
       library that holds Europa Universalis IV. Every command that needs the
       game finds it so; game, install and scenario take --game-dir for
       another.
-  cargo xtask game claim --owner <name> --purpose <text>
-  cargo xtask game start --owner <name> [--save <name>]... [--mod <folder>]... [--visible] [--sound] [--player | --player-settings | --player-framework-settings | --player-playset] [--seed <n>] [--timeout <seconds>]
-  cargo xtask game stop | release --owner <name>
+  cargo xtask game start --owner <name> [--purpose <text>] [--save <name>]... [--mod <folder>]... [--visible] [--sound] [--player | --player-settings | --player-framework-settings | --player-playset] [--seed <n>] [--timeout <seconds>] [--game-dir <dir>]
+  cargo xtask game stop --owner <name>
   cargo xtask game status
-      Claims of test games: games started from the game folder with a pure,
-      isolated user folder, a core and a pipe of their own, any number at once
-      (docs/dev-tools.md#test-games). claim makes the claim's folder with a
-      clean synthetic user folder (1920x1080 borderless English settings,
-      empty playset, clean framework defaults), and prints it. start copies
-      this checkout's built core, which needs --features
-      eu4-harmony-core/dev-test-games, and dev.toml into the test game, and
-      each --save (an explicit .eu4 file path, or a save name in
-      %LOCALAPPDATA%\\eu4-harmony-dev\\saves\\), then starts it hidden
-      and without sound and waits for its main menu, ending a start that
-      does not get there; --visible shows its window from startup, --sound keeps
+      Isolated test games started from the game folder with a pure synthetic
+      user folder, a core and a pipe of their own (docs/dev-tools.md#test-games).
+      Each test game's claim follows the game's lifetime: start creates the
+      claim folder with a clean synthetic user folder (1920x1080 borderless
+      English settings, empty playset, clean framework defaults), copies this
+      checkout's built core (which needs --features eu4-harmony-core/dev-test-games),
+      dev.toml and each --save (an explicit .eu4 file path, or a save name in
+      %LOCALAPPDATA%\\eu4-harmony-dev\\saves\\), then starts the game hidden and
+      without sound and waits for its main menu, releasing automatically if
+      the start fails; --visible shows its window from startup, --sound keeps
       its sound, --player copies the player's current game settings, framework
       settings and active playset (relocated descriptors, without copying mod
       trees) into the test game's user folder (--player-settings,
       --player-framework-settings and --player-playset select them
       individually), --seed passes the game its own -seed=<n>, and each --mod
       <folder> enables a test mod. Its pipe is the owner's:
-      eu4-harmony game --test-game <owner>, or
-      EU4_HARMONY_TEST_GAME. stop ends it. release ends it, keeps its logs
-      and crash folders in the claim's kept\\ and removes the rest; a claim
-      holds its test game until then. status lists the test games and the
-      eu4.exe no test game's. --owner names the test game and its pipe;
-      it has no default, so that no two runs share a test game.
+      eu4-harmony game --test-game <owner>, or EU4_HARMONY_TEST_GAME. When the
+      game ends (on quit, crash, or via stop), its claim is released
+      automatically, keeping logs and crash folders in kept\\ for 7 days and
+      removing the rest. status lists active test games and any eu4.exe that
+      belongs to no test game, cleaning up any ended claims left behind.
+      --owner names the test game and its pipe; it has no default, so that no
+      two runs share a test game.
   cargo xtask install [--uninstall] [--game-dir <dir>]
       With no game running, copies the files the game loads as last built, a
       player build or a developer build, into the game folder: version.dll in

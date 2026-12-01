@@ -43,6 +43,15 @@ impl StartedGame for Process {
     }
 }
 
+/// Result of archiving a released claim's logs and removing its runtime files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// Whether any logs, crash folders or exit records were copied into `kept\`.
+    pub any: bool,
+    /// Whether the claim's user folder contained any game crash folders.
+    pub crashed: bool,
+}
+
 /// State of `version.dll` in the game folder before claiming a test game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProxyStatus {
@@ -97,8 +106,13 @@ pub trait Machine {
     fn start_game(&self, game_dir: &Path, log: &Path, start: &Start, wait: Duration) -> std::result::Result<(Self::Started, f64), Failed>;
     /// Starts the claim's `follow.exe`, holding `started` open until the
     /// follower holds the process too, so concurrent scenario starts never
-    /// clobber one another's handle or lose an early exit code.
-    fn follow(&self, folder: &Path, started: Self::Started, pipe: &str) -> Result<()>;
+    /// clobber one another's handle or lose an early exit code. When
+    /// `auto_release` is set, the follower releases the claim automatically
+    /// once the game (and any vanilla restart it spawns) ends.
+    fn follow(&self, folder: &Path, owner: &str, started: Self::Started, pipe: &str, auto_release: bool) -> Result<Option<Process>>;
+    /// Marks the claim's folder as being released so `follow.exe` stops
+    /// waiting for restarts and skips auto-release when the game exits.
+    fn mark_released(&self, folder: &Path);
     /// Tells the claim's `follow.exe` that the claim is released, and waits
     /// for it to end, a few seconds at most.
     fn stop_following(&self, folder: &Path);
@@ -109,9 +123,9 @@ pub trait Machine {
     /// followed.
     fn record_end(&self, folder: &Path, game: Process, code: u32);
     /// Keeps the test game's logs and crash folders in the claim's `kept\`
-    /// and removes the rest of its folder, the junction first; whether there
-    /// was a crash folder.
-    fn keep_and_remove(&self, folder: &Path) -> Result<bool>;
+    /// and removes the rest of its folder, the junction first; removes the
+    /// whole folder if nothing was kept.
+    fn keep_and_remove(&self, folder: &Path) -> Result<Kept>;
     /// Removes a claim's folder, if it is there, the junction first.
     fn remove_folder(&self, folder: &Path) -> Result<()>;
     /// The claims' folders no claim in `state` refers to that still have a
@@ -161,9 +175,14 @@ const KEEP_DAYS: u64 = 7;
 const ENDS: &str = "game-ends.tsv";
 /// What the release leaves for `follow.exe`, which ends when it sees it.
 const RELEASED: &str = "released";
-/// How long `follow.exe` waits for the game a test game restarts in its
-/// place to open the pipe.
-const RESTART_WAIT: Duration = Duration::from_secs(90);
+/// How long `follow.exe` looks for a replacement `eu4.exe` after a clean
+/// exit (code 0). Vanilla restarts spawn their replacement `eu4.exe` before
+/// the old process exits, so a real restart is spotted immediately while a
+/// normal quit auto-releases promptly.
+const RESTART_WAIT: Duration = Duration::from_secs(3);
+/// How long directory removal retries after a game exits if Windows or
+/// antivirus briefly holds a handle on a just-closed file.
+const REMOVE_RETRY: Duration = Duration::from_secs(5);
 /// What `follow.exe` leaves once it holds the game it follows.
 const FOLLOWING: &str = "following";
 /// How long a start waits for `follow.exe` to hold the game.
@@ -333,7 +352,7 @@ impl Machine for ThisComputer {
         Ok((game, began.elapsed().as_secs_f64()))
     }
 
-    fn follow(&self, folder: &Path, started: Game, pipe: &str) -> Result<()> {
+    fn follow(&self, folder: &Path, owner: &str, started: Game, pipe: &str, auto_release: bool) -> Result<Option<Process>> {
         let id = started.id();
         // One follower a claim: the one of a game that ended may still be
         // looking for the game a restart starts, and would follow this one
@@ -350,8 +369,9 @@ impl Machine for ThisComputer {
             copy(&me, &follower)?;
         }
         let _ = fs::remove_file(folder.join(FOLLOWING));
-        let words = ["game".to_string(), "follow".into(), folder.display().to_string(), id.to_string(), pipe.to_string()];
-        spawn_detached(&follower, &words)?;
+        let mode = if auto_release { "auto" } else { "keep" };
+        let words = ["game".to_string(), "follow".into(), folder.display().to_string(), id.to_string(), pipe.to_string(), owner.to_string(), mode.into()];
+        let follower_proc = spawn_detached(&follower, &words)?;
         // Hold this start's `Game` handle locally until `follow.exe` holds the
         // process too, without sharing a process-wide slot across workers.
         let began = std::time::Instant::now();
@@ -359,11 +379,15 @@ impl Machine for ThisComputer {
             std::thread::sleep(Duration::from_millis(50));
         }
         drop(started);
-        Ok(())
+        Ok(Some(follower_proc))
+    }
+
+    fn mark_released(&self, folder: &Path) {
+        let _ = fs::write(folder.join(RELEASED), "");
     }
 
     fn stop_following(&self, folder: &Path) {
-        let _ = fs::write(folder.join(RELEASED), "");
+        self.mark_released(folder);
         let follower = folder.join("follow.exe");
         for _ in 0..30 {
             // A program that runs cannot be removed.
@@ -382,10 +406,14 @@ impl Machine for ThisComputer {
         write_end(folder, &GameEnd { game, seen: local_time(), code });
     }
 
-    fn keep_and_remove(&self, folder: &Path) -> Result<bool> {
+    fn keep_and_remove(&self, folder: &Path) -> Result<Kept> {
         let crashed = keep(folder);
         self.remove_rest(folder)?;
-        Ok(crashed)
+        let any = folder.join("kept").is_dir();
+        if !any {
+            let _ = fs::remove_dir(folder);
+        }
+        Ok(Kept { any, crashed })
     }
 
     fn remove_folder(&self, folder: &Path) -> Result<()> {
@@ -394,12 +422,14 @@ impl Machine for ThisComputer {
         }
         eu4_harmony_folders::windows_crash_callback::forget(&folder.join("core"))?;
         unlink_mods(&folder.join("user"))?;
-        fs::remove_dir_all(folder).map_err(|e| format!("cannot remove {}: {e}", folder.display()))
+        remove_dir_all_retrying(folder)
     }
 
     fn leftovers(&self, state: &State) -> Result<Vec<String>> {
+        let claims = self.claims()?;
+        forget_old(&claims);
         let mut lines = Vec::new();
-        if let Ok(entries) = fs::read_dir(self.claims()?) {
+        if let Ok(entries) = fs::read_dir(&claims) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let held = state.claims.iter().any(|c| Path::new(&c.folder) == path);
@@ -422,15 +452,34 @@ impl ThisComputer {
         let user = folder.join("user");
         eu4_harmony_folders::windows_crash_callback::forget(&folder.join("core"))?;
         unlink_mods(&user)?;
-        for dir in [user, folder.join("core")] {
+        for dir in [user, folder.join("core"), folder.join(TEST_MODS)] {
             if dir.exists() {
-                fs::remove_dir_all(&dir).map_err(|e| format!("cannot remove {}: {e}", dir.display()))?;
+                remove_dir_all_retrying(&dir)?;
             }
         }
         for file in ["follow.exe", RELEASED, ENDS, FOLLOWING] {
             let _ = fs::remove_file(folder.join(file));
         }
         Ok(())
+    }
+}
+
+/// Removes `dir`, retrying briefly if Windows or antivirus still holds a
+/// handle on a file from a game process that just exited.
+fn remove_dir_all_retrying(dir: &Path) -> Result<()> {
+    let began = std::time::Instant::now();
+    loop {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e)
+                if began.elapsed() < REMOVE_RETRY
+                    && (matches!(e.kind(), std::io::ErrorKind::PermissionDenied) || matches!(e.raw_os_error(), Some(5 | 32 | 33 | 145))) =>
+            {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            Err(e) => return Err(format!("cannot remove {}: {e}", dir.display())),
+        }
     }
 }
 
@@ -763,16 +812,22 @@ fn place_mods(folder: &Path, player: Option<&UserFolder>, mods: &[PathBuf], mut 
 }
 
 /// Removes the claims' folders whose `kept\` is older than [`KEEP_DAYS`]
-/// and that hold no test game's files.
+/// and that hold no test game's files, and cleans up any exited `follow.exe`
+/// left behind by an auto-release.
 fn forget_old(claims: &Path) {
     let Ok(entries) = fs::read_dir(claims) else { return };
     let limit = Duration::from_secs(KEEP_DAYS * 24 * 3600);
     for entry in entries.flatten() {
         let path = entry.path();
         let only_kept = path.join("kept").is_dir() && !path.join("user").exists() && !path.join("core").exists();
+        if !only_kept {
+            continue;
+        }
         let old = fs::metadata(path.join("kept")).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > limit);
-        if only_kept && old {
+        if old {
             let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(path.join("follow.exe"));
         }
     }
 }
@@ -816,10 +871,10 @@ fn ends_in(folder: &Path) -> Vec<GameEnd> {
 /// Starts `program` with `words`, with no console and none of this
 /// process's handles: a handle of a pipe this command's output goes to would
 /// keep whoever reads it waiting until the program ends.
-fn spawn_detached(program: &Path, words: &[String]) -> Result<()> {
+fn spawn_detached(program: &Path, words: &[String]) -> Result<Process> {
     use windows_sys::Win32::{
-        Foundation::CloseHandle,
-        System::Threading::{CreateProcessW, DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW},
+        Foundation::{CloseHandle, FILETIME},
+        System::Threading::{CreateProcessW, GetProcessTimes, DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW},
     };
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let quoted = std::iter::once(program.display().to_string()).chain(words.iter().cloned()).map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ");
@@ -844,11 +899,55 @@ fn spawn_detached(program: &Path, words: &[String]) -> Result<()> {
     if made == 0 {
         return Err(format!("cannot start {}: {}", program.display(), std::io::Error::last_os_error()));
     }
-    unsafe {
+    let started = unsafe {
+        let mut times: [FILETIME; 4] = std::mem::zeroed();
+        let [created, exited, kernel, user] = &mut times;
+        let read = GetProcessTimes(info.hProcess, created, exited, kernel, user) != 0;
         CloseHandle(info.hThread);
         CloseHandle(info.hProcess);
+        if read {
+            (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+        } else {
+            0
+        }
+    };
+    Ok(Process { id: info.dwProcessId, started })
+}
+
+/// Finds a live `eu4.exe` spawned directly by `previous` (as vanilla's
+/// return-to-main-menu restart does via `CreateProcessA` before exiting).
+fn child_eu4(previous: Process) -> Option<u32> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS},
+    };
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot.is_null() || snapshot as isize == -1 {
+            return None;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        if Process32FirstW(snapshot, &mut entry) != 0 {
+            loop {
+                if entry.th32ParentProcessID == previous.id && entry.th32ProcessID != previous.id {
+                    let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                    if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(game::EXE)
+                        && process(entry.th32ProcessID).is_some_and(|child| child.started >= previous.started)
+                    {
+                        found = Some(entry.th32ProcessID);
+                        break;
+                    }
+                }
+                if Process32NextW(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+        found
     }
-    Ok(())
 }
 
 /// The local time, `HH:MM:SS`.
@@ -873,15 +972,20 @@ fn write_end(folder: &Path, end: &GameEnd) {
 trait FollowEnv {
     type Handle;
     fn open(&mut self, id: u32) -> Option<(Self::Handle, u64)>;
-    fn note_following(&mut self, id: u32);
+    fn note_following(&mut self, id: u32, started: u64);
     fn wait_exit(&mut self, handle: Self::Handle) -> Option<u32>;
     fn record_end(&mut self, game: Process, code: u32);
-    fn next_restarted(&mut self, previous_id: u32) -> Option<u32>;
+    fn next_restarted(&mut self, previous: Process) -> Option<u32>;
+    fn was_released(&self) -> bool;
+    fn auto_release(&mut self);
 }
 
 struct FolderFollow<'a> {
     folder: &'a Path,
     pipe: &'a str,
+    owner: Option<&'a str>,
+    auto_release: bool,
+    first_pid: u32,
 }
 
 impl FollowEnv for FolderFollow<'_> {
@@ -893,8 +997,17 @@ impl FollowEnv for FolderFollow<'_> {
         Some((held, started))
     }
 
-    fn note_following(&mut self, id: u32) {
+    fn note_following(&mut self, id: u32, started: u64) {
         let _ = fs::write(self.folder.join(FOLLOWING), id.to_string());
+        if id != self.first_pid {
+            if let Some(owner) = self.owner {
+                let _ = ThisComputer.locked(|s| {
+                    if let Some(c) = s.claims.iter_mut().find(|c| c.owner == owner && Path::new(&c.folder) == self.folder) {
+                        c.game = Some(Process { id, started });
+                    }
+                });
+            }
+        }
     }
 
     fn wait_exit(&mut self, handle: Game) -> Option<u32> {
@@ -905,41 +1018,65 @@ impl FollowEnv for FolderFollow<'_> {
         write_end(self.folder, &GameEnd { game, seen: local_time(), code });
     }
 
-    fn next_restarted(&mut self, previous_id: u32) -> Option<u32> {
+    fn next_restarted(&mut self, previous: Process) -> Option<u32> {
         let began = std::time::Instant::now();
-        while began.elapsed() < RESTART_WAIT && !self.folder.join(RELEASED).exists() {
-            if let Some(again) = serving(self.pipe).filter(|&again| again != previous_id) {
+        loop {
+            if self.was_released() {
+                return None;
+            }
+            if let Some(child) = child_eu4(previous) {
+                return Some(child);
+            }
+            if let Some(again) = serving(self.pipe).filter(|&again| again != previous.id) {
                 return Some(again);
             }
-            std::thread::sleep(Duration::from_secs(1));
+            if began.elapsed() >= RESTART_WAIT {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-        None
+    }
+
+    fn was_released(&self) -> bool {
+        self.folder.join(RELEASED).exists()
+    }
+
+    fn auto_release(&mut self) {
+        if self.auto_release {
+            if let Some(owner) = self.owner {
+                let _ = super::course::auto_release(&ThisComputer, owner, self.folder);
+            }
+        }
     }
 }
 
 fn run_follower<E: FollowEnv>(env: &mut E, first: u32) {
     let mut next = Some(first);
     while let Some(id) = next.take() {
-        let Some((held, started)) = env.open(id) else { return };
-        env.note_following(id);
-        let Some(code) = env.wait_exit(held) else { return };
-        env.record_end(Process { id, started }, code);
+        let Some((held, started)) = env.open(id) else { break };
+        env.note_following(id, started);
+        let Some(code) = env.wait_exit(held) else { break };
+        let game = Process { id, started };
+        env.record_end(game, code);
         // A restart ends the game with 0; one ended by these commands, or a
         // crash, starts nothing in its place.
-        if code == 0 {
-            next = env.next_restarted(id);
+        if code == 0 && !env.was_released() {
+            next = env.next_restarted(game);
         }
+    }
+    if !env.was_released() {
+        env.auto_release();
     }
 }
 
-/// `follow.exe`'s work, `cargo xtask game follow <folder> <id> <pipe>`:
+/// `follow.exe`'s work, `cargo xtask game follow <folder> <id> <pipe> [<owner> <auto|keep>]`:
 /// follows the game `id` to its end and writes how it ended into the
-/// claim's `game-ends.tsv`; then, when it ended with 0, as a restart does,
-/// and unless the claim is released, follows the game the test game
-/// restarts in its place, the one that opens its pipe within
-/// [`RESTART_WAIT`].
-pub fn follow_games(folder: &Path, first: u32, pipe: &str) -> Result<()> {
-    run_follower(&mut FolderFollow { folder, pipe }, first);
+/// claim's `game-ends.tsv`; when it ended with 0, as a vanilla restart does,
+/// and unless the claim is already being released, follows the replacement
+/// `eu4.exe`. Once no replacement starts and `auto_release` is set, releases
+/// the claim automatically (keeping logs and crash folders in `kept\`).
+pub fn follow_games(folder: &Path, first: u32, pipe: &str, owner: Option<&str>, auto_release: bool) -> Result<()> {
+    run_follower(&mut FolderFollow { folder, pipe, owner, auto_release, first_pid: first }, first);
     Ok(())
 }
 
@@ -1126,13 +1263,26 @@ mod tests {
         s.write("claim\\user\\eu4-harmony\\logs\\core.log", "the core's log");
         s.write("claim\\user\\crashes\\eu4_1\\exception.txt", "a crash");
         s.write("claim\\core\\eu4_harmony_core.dll", "the core");
+        s.write("claim\\test-mods\\qa-steady\\descriptor.mod", "name=\"QA\"");
         s.write("claim\\game-ends.tsv", "1\t2\t03:00:00\t0x1\n");
-        assert!(ThisComputer.keep_and_remove(&folder).unwrap());
-        assert!(!user.exists() && !folder.join("core").exists());
+        assert_eq!(ThisComputer.keep_and_remove(&folder).unwrap(), Kept { any: true, crashed: true });
+        assert!(!user.exists() && !folder.join("core").exists() && !folder.join(TEST_MODS).exists());
         let kept = folder.join("kept");
         assert_eq!(fs::read_to_string(kept.join("eu4-harmony-logs\\core.log")).unwrap(), "the core's log");
         assert!(kept.join("crashes\\eu4_1\\exception.txt").is_file());
         assert_eq!(fs::read_to_string(kept.join("game-ends.tsv")).unwrap(), "1\t2\t03:00:00\t0x1\n");
+
+        // `forget_old` removes a leftover `follow.exe` from a recent `kept`-only folder.
+        s.write("claim\\follow.exe", "old follower");
+        forget_old(&s.0);
+        assert!(!folder.join("follow.exe").exists());
+        assert!(kept.is_dir());
+
+        // When no logs, crashes or exit records exist, `keep_and_remove` removes the whole folder.
+        let empty = s.0.join("empty-claim");
+        make_user_folder(&empty.join("user")).unwrap();
+        assert_eq!(ThisComputer.keep_and_remove(&empty).unwrap(), Kept { any: false, crashed: false });
+        assert!(!empty.exists());
     }
 
     /// An unmarked `mod` folder that is no junction stops removal and mutation:
@@ -1147,13 +1297,15 @@ mod tests {
     }
 
     #[test]
-    fn follower_records_restart_chains_and_stops_on_non_zero_exit_or_release() {
+    fn follower_records_restart_chains_and_auto_releases_when_not_explicitly_released() {
         #[derive(Default)]
         struct Scripted {
             runs: std::collections::VecDeque<(u32, u64, u32)>,
             restarts: std::collections::VecDeque<Option<u32>>,
             following: Vec<u32>,
             recorded: Vec<(Process, u32)>,
+            released: bool,
+            auto_released: usize,
         }
         impl FollowEnv for Scripted {
             type Handle = u32;
@@ -1161,7 +1313,7 @@ mod tests {
                 let &(expected, started, _) = self.runs.front()?;
                 (expected == id).then_some((id, started))
             }
-            fn note_following(&mut self, id: u32) {
+            fn note_following(&mut self, id: u32, _started: u64) {
                 self.following.push(id);
             }
             fn wait_exit(&mut self, id: u32) -> Option<u32> {
@@ -1171,18 +1323,24 @@ mod tests {
             fn record_end(&mut self, game: Process, code: u32) {
                 self.recorded.push((game, code));
             }
-            fn next_restarted(&mut self, previous: u32) -> Option<u32> {
+            fn next_restarted(&mut self, previous: Process) -> Option<u32> {
                 while let Some(candidate) = self.restarts.pop_front() {
                     let id = candidate?;
-                    if id != previous {
+                    if id != previous.id {
                         return Some(id);
                     }
                 }
                 None
             }
+            fn was_released(&self) -> bool {
+                self.released
+            }
+            fn auto_release(&mut self) {
+                self.auto_released += 1;
+            }
         }
 
-        // Restart (0) -> same PID ignored -> new PID (200) -> crash (0xc0000005) -> stops without polling restarts.
+        // Restart (0) -> same PID ignored -> new PID (200) -> crash (0xc0000005) -> auto-releases once.
         let mut env = Scripted {
             runs: [(100, 10, 0), (200, 20, 0xc000_0005), (300, 30, 1)].into(),
             restarts: [Some(100), Some(200), Some(300)].into(),
@@ -1191,10 +1349,18 @@ mod tests {
         run_follower(&mut env, 100);
         assert_eq!(env.following, [100, 200]);
         assert_eq!(env.recorded, [(Process { id: 100, started: 10 }, 0), (Process { id: 200, started: 20 }, 0xc000_0005)]);
+        assert_eq!(env.auto_released, 1);
 
-        // Released during restart wait (None) ends cleanly after recording exit 0.
-        let mut released = Scripted { runs: [(100, 10, 0)].into(), restarts: [None].into(), ..Default::default() };
-        run_follower(&mut released, 100);
-        assert_eq!(released.recorded, [(Process { id: 100, started: 10 }, 0)]);
+        // Normal quit (0) with no restart auto-releases once.
+        let mut quit = Scripted { runs: [(100, 10, 0)].into(), restarts: [None].into(), ..Default::default() };
+        run_follower(&mut quit, 100);
+        assert_eq!(quit.recorded, [(Process { id: 100, started: 10 }, 0)]);
+        assert_eq!(quit.auto_released, 1);
+
+        // Explicitly stopped/released before exit skips restart wait and auto-release.
+        let mut stopped = Scripted { runs: [(100, 10, 1)].into(), released: true, ..Default::default() };
+        run_follower(&mut stopped, 100);
+        assert_eq!(stopped.recorded, [(Process { id: 100, started: 10 }, 1)]);
+        assert_eq!(stopped.auto_released, 0);
     }
 }

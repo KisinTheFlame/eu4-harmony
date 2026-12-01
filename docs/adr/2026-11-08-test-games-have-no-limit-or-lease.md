@@ -1,5 +1,5 @@
 ---
-status: superseded in part by checkouts-before-test-games-are-not-held-back and at-most-four-test-games-run-at-once
+status: superseded in part by checkouts-before-test-games-are-not-held-back, at-most-four-test-games-run-at-once and claim-follows-test-game-lifetime
 ---
 
 # Test games have no limit and no lease
