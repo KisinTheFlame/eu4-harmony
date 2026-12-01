@@ -96,6 +96,20 @@ def font_mono(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     return load_font(names, size)
 
 
+def font_zh_serif(size: int, bold: bool = True) -> ImageFont.FreeTypeFont:
+    names = (
+        [FONTS / "simp_chinese_default_heading.ttf", "msyhbd.ttc", "simhei.ttf"]
+        if bold
+        else [FONTS / "simp_chinese_default_body.ttf", "msyh.ttc", "simsun.ttc"]
+    )
+    return load_font(names, size)
+
+
+def font_zh_sans(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+    names = ["msyhbd.ttc", FONTS / "simp_chinese_default_heading.ttf"] if bold else ["msyh.ttc", FONTS / "simp_chinese_default_body.ttf"]
+    return load_font(names, size)
+
+
 def make_gradient_canvas(w: int, h: int) -> Image.Image:
     """Smooth vertical dark-slate gradient with subtle teal/gold corner glow."""
     img = Image.new("RGB", (w, h), BG_TOP)
@@ -117,21 +131,42 @@ def make_gradient_canvas(w: int, h: int) -> Image.Image:
     return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
 
 
-def draw_header(draw: ImageDraw.ImageDraw, title: str, subtitle: str, badge: str = "HARMONY  ·  EU4 1.37.5") -> None:
+def draw_bilingual_header(
+    draw: ImageDraw.ImageDraw,
+    en_title: str,
+    zh_title: str,
+    en_sub: str,
+    zh_sub: str,
+    badge: str = "HARMONY  ·  EU4 1.37.5",
+) -> None:
     # Subtle top accent bar
     draw.rectangle((0, 0, 1920, 6), fill=TEAL)
     draw.rectangle((0, 0, 620, 6), fill=GOLD)
 
     # Small uppercase kicker badge on the right
-    bf = font_sans(19, "semibold")
+    bf = font_sans(18, "semibold")
     bw = draw.textlength(badge, font=bf)
-    bx = 1920 - 80 - int(bw) - 36
-    draw.rounded_rectangle((bx, 46, 1920 - 80, 86), radius=20, fill=(24, 42, 58), outline=CARD_BORDER, width=2)
-    draw.text((bx + 18, 54), badge, font=bf, fill=GOLD)
+    bx = 1920 - 80 - int(bw) - 34
+    draw.rounded_rectangle((bx, 42, 1920 - 80, 82), radius=20, fill=(24, 42, 58), outline=CARD_BORDER, width=2)
+    draw.text((bx + 17, 50), badge, font=bf, fill=GOLD)
 
-    # Main title & subtitle
-    draw.text((80, 38), title, font=font_serif(46, bold=True), fill=TEXT_PRIMARY)
-    draw.text((80, 100), subtitle, font=font_sans(24), fill=TEXT_MUTED)
+    # Main bilingual title: English serif bold + gold separator + Chinese serif bold
+    ef = font_serif(42, bold=True)
+    zf = font_zh_serif(38, bold=True)
+    draw.text((80, 38), en_title, font=ef, fill=TEXT_PRIMARY)
+    ew = int(draw.textlength(en_title, font=ef))
+    sep = "  ·  "
+    draw.text((80 + ew, 38), sep, font=ef, fill=GOLD)
+    sw = int(draw.textlength(sep, font=ef))
+    draw.text((80 + ew + sw, 40), zh_title, font=zf, fill=GOLD)
+
+    # Bilingual subtitle: concise Chinese + subtle divider + English
+    zsf = font_zh_sans(21)
+    esf = font_sans(20)
+    draw.text((80, 99), zh_sub, font=zsf, fill=(214, 224, 236))
+    zw = int(draw.textlength(zh_sub, font=zsf))
+    draw.text((80 + zw + 16, 100), "|", font=esf, fill=(84, 106, 130))
+    draw.text((80 + zw + 36, 101), en_sub, font=esf, fill=TEXT_MUTED)
     draw.line((80, 144, 1840, 144), fill=(44, 62, 84), width=2)
 
 
@@ -146,8 +181,9 @@ def draw_pill(
     size: int = 20,
     pad_x: int = 18,
     pad_y: int = 8,
+    cjk: bool = False,
 ) -> tuple[int, int]:
-    f = font_sans(size, "semibold")
+    f = font_zh_sans(size, bold=True) if cjk else font_sans(size, "semibold")
     bbox = draw.textbbox((0, 0), text, font=f)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
     w, h = tw + pad_x * 2, th + pad_y * 2 + 2
@@ -399,37 +435,46 @@ def save_slide(img: Image.Image, out: Path) -> Path:
     return out
 
 
+def fit_cover(im: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    src_ratio = im.width / im.height
+    dst_ratio = target_w / target_h
+    if src_ratio > dst_ratio:
+        new_w = int(im.height * dst_ratio)
+        x0 = (im.width - new_w) // 2
+        im = im.crop((x0, 0, x0 + new_w, im.height))
+    else:
+        new_h = int(im.width / dst_ratio)
+        y0 = (im.height - new_h) // 2
+        im = im.crop((0, y0, im.width, y0 + new_h))
+    return im.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+
 def build_01_cjk_fonts() -> Path:
-    """1920x1080 real Before/After 1:1 native-pixel comparison + bundled CJK defaults strip."""
+    """1920x1080 bilingual Native UTF-8 showcase: 4K 2x UI scale + SDF map zoom clarity & IME input."""
     img = make_gradient_canvas(1920, 1080)
     d = ImageDraw.Draw(img)
-    draw_header(
+    draw_bilingual_header(
         d,
-        "CRISP NATIVE FONTS & MAP OUTLINES",
-        "Native UTF-8 rendering with sharp system fonts & free bundled SC / JP / KR defaults — zero blurry bitmap mods",
+        "NATIVE UTF-8 & CRISP FONTS",
+        "原生 UTF-8 与高清字体",
+        "Pixel-sharp at 2x UI scale & close map zoom — plus native CJK IME typing",
+        "4K 缩放与近景地图依然锐利 · 全场景原生中文输入",
     )
 
     before = Image.open(RAW / "capture-map-before-zh.png").convert("RGB")
     after = Image.open(RAW / "capture-map-harmony-zh.png").convert("RGB")
 
-    # Raw captures are 1600x1120 centered on the Ming event popup + Liaodong/Bohai/Korea map names.
-    # Take an identical 800x540 native-pixel region showing the full event popup + dark-background map names.
-    crop_box = (220, 175, 1020, 715)
-    left_crop = before.crop(crop_box)
-    right_crop = after.crop(crop_box)
-
-    frame_w, frame_h = 860, 580
-    top_y = 176
+    frame_w, frame_h = 860, 560
+    top_y = 172
     lx, rx = 80, 980
 
-    for x0, crop, label, tag_bg, border in [
-        (lx, left_crop, "BEFORE  ·  Legacy Bitmap Fonts", BEFORE_TAG, (118, 70, 68)),
-        (rx, right_crop, "AFTER  ·  Harmony Native + Outlined Map", TEAL_DARK, TEAL),
+    for x0, shot, label, tag_bg, border in [
+        (lx, before, "BEFORE · 旧版位图（2x 缩放发糊）", BEFORE_TAG, (118, 70, 68)),
+        (rx, after, "AFTER · Harmony 高清矢量 + SDF 地图字", TEAL_DARK, TEAL),
     ]:
         d.rounded_rectangle((x0 - 4, top_y - 4, x0 + frame_w + 4, top_y + frame_h + 4), radius=18, fill=CARD_BG, outline=border, width=3)
-        paste_rounded(img, crop.resize((frame_w, frame_h), Image.Resampling.LANCZOS), (x0, top_y), radius=14)
-        # Top-left pill tag with dark scrim behind it
-        draw_pill(d, x0 + 18, top_y + 18, label, bg=tag_bg, fg=TEXT_PRIMARY, outline=border, size=20, pad_x=16, pad_y=7)
+        paste_rounded(img, fit_cover(shot, frame_w, frame_h), (x0, top_y), radius=14)
+        draw_pill(d, x0 + 18, top_y + 18, label, bg=tag_bg, fg=TEXT_PRIMARY, outline=border, size=18, pad_x=15, pad_y=6, cjk=True)
 
     # Highlight arrow badge centered between left & right frames
     mid_x, mid_y = 960, top_y + frame_h // 2
@@ -438,107 +483,135 @@ def build_01_cjk_fonts() -> Path:
     ab = d.textbbox((0, 0), "→", font=af)
     d.text((mid_x - (ab[2] - ab[0]) // 2, mid_y - (ab[3] - ab[1]) // 2 - ab[1] - 2), "→", font=af, fill=BG_TOP)
 
-    # Bottom 3-column strip showcasing the real bundled free CJK fonts rendered directly from fonts/
-    strip_y = 796
-    strip_h = 228
-    col_w = 560
-    gap = 40
-    samples = [
-        (
-            "SIMPLIFIED CHINESE",
-            "Built-in Default Fonts",
-            FONTS / "simp_chinese_default_body.ttf",
-            FONTS / "simp_chinese_default_map.ttf",
-            "大明 · 奥斯曼 · 法兰西",
-            "江山如画，盛世长明。1444年11月11日",
-        ),
-        (
-            "JAPANESE",
-            "Source Han Serif JP (SIL OFL 1.1)",
-            FONTS / "japanese_default_body.otf",
-            FONTS / "japanese_default_heading.otf",
-            "日本 · オスマン · フランス",
-            "帝国の繁栄と均衡の時代。1444年11月11日",
-        ),
-        (
-            "KOREAN",
-            "Godo M / Godo B (Free License)",
-            FONTS / "korean_default_body.ttf",
-            FONTS / "korean_default_heading.ttf",
-            "조선 · 오스만 · 프랑스",
-            "제국의 번영과 균형의 시대. 1444년 11월 11일",
-        ),
+    # Bottom 2-panel strip: Left = Native UTF-8 in-game input superpowers, Right = Built-in free CJK fonts
+    strip_y = 764
+    strip_h = 264
+
+    # Left card: Native UTF-8 & IME input highlights (bilingual)
+    lw = 860
+    d.rounded_rectangle((lx, strip_y, lx + lw, strip_y + strip_h), radius=16, fill=CARD_BG, outline=GOLD_SOFT, width=2)
+    pw, _ = draw_pill(d, lx + 24, strip_y + 20, "NATIVE UTF-8 · 原生全场景中文输入", bg=TEAL_DARK, fg=GOLD, outline=GOLD_SOFT, size=16, pad_x=14, pad_y=5, cjk=True)
+    d.text((lx + 24 + pw + 16, strip_y + 25), "直连现有汉化与旧档 · Works with existing mods", font=font_zh_sans(16), fill=TEXT_MUTED)
+    utf8_points = [
+        ("Rename in CJK", "省份 / 部队 / 舰队 / 存档直接中文改名", "Type Chinese, Japanese or Korean directly with your Windows OS IME.", GOLD),
+        ("Search & Console", "F 键中文搜省与控制台流畅编辑", "Proper cursor, backspace, copy & paste with zero garbled text or crashes.", TEAL),
+        ("East Asian Format", "本地日期与自然战报格式", "Shows 1444年11月11日 dates, family-first names & natural battle titles.", GOLD),
     ]
-    for i, (lang_tag, font_note, body_fp, head_fp, map_line, body_line) in enumerate(samples):
-        cx = 80 + i * (col_w + gap)
-        d.rounded_rectangle((cx, strip_y, cx + col_w, strip_y + strip_h), radius=16, fill=CARD_BG, outline=CARD_BORDER, width=2)
-        d.rectangle((cx + 24, strip_y + 22, cx + 28, strip_y + 52), fill=TEAL if i > 0 else GOLD)
-        d.text((cx + 42, strip_y + 18), lang_tag, font=font_sans(18, "bold"), fill=GOLD if i == 0 else TEAL)
-        d.text((cx + 42, strip_y + 42), font_note, font=font_sans(17), fill=TEXT_MUTED)
-        d.line((cx + 24, strip_y + 78, cx + col_w - 24, strip_y + 78), fill=(42, 60, 80), width=1)
-        f_head = load_font([head_fp], 32)
-        f_body = load_font([body_fp], 23)
-        d.text((cx + 28, strip_y + 98), map_line, font=f_head, fill=TEXT_PRIMARY)
-        d.text((cx + 28, strip_y + 156), body_line, font=f_body, fill=(210, 222, 234))
+    py = strip_y + 74
+    for en_t, zh_t, desc, accent in utf8_points:
+        draw_check(d, lx + 28, py + 5, 16, accent, width=3)
+        ef_t = font_sans(20, "bold")
+        zf_t = font_zh_sans(19, bold=True)
+        d.text((lx + 56, py), en_t, font=ef_t, fill=TEXT_PRIMARY)
+        tw = int(d.textlength(en_t, font=ef_t))
+        d.text((lx + 56 + tw + 10, py), "·", font=ef_t, fill=accent)
+        d.text((lx + 56 + tw + 26, py - 1), zh_t, font=zf_t, fill=accent)
+        d.text((lx + 56, py + 28), desc, font=font_zh_sans(16), fill=TEXT_MUTED)
+        py += 60
+
+    # Right card: Built-in free CJK default fonts rendered live from fonts/
+    rw = 860
+    d.rounded_rectangle((rx, strip_y, rx + rw, strip_y + strip_h), radius=16, fill=CARD_BG, outline=CARD_BORDER, width=2)
+    pw2, _ = draw_pill(d, rx + 24, strip_y + 20, "BUILT-IN FONTS · 免费内置三语字体", bg=CARD_BG_ALT, fg=TEAL, outline=TEAL, size=16, pad_x=14, pad_y=5, cjk=True)
+    d.text((rx + 24 + pw2 + 16, strip_y + 25), "或任选 Windows 字体实时预览 · Live preview", font=font_zh_sans(16), fill=TEXT_MUTED)
+    samples = [
+        ("简体中文", FONTS / "simp_chinese_default_map.ttf", FONTS / "simp_chinese_default_body.ttf", "大明 · 奥斯曼 · 法兰西", "天命所归 · 1444年11月11日", GOLD),
+        ("日本語", FONTS / "japanese_default_heading.otf", FONTS / "japanese_default_body.otf", "日本 · オスマン · フランス", "帝国の繁栄 · 1444年11月11日", TEAL),
+        ("한국어", FONTS / "korean_default_heading.ttf", FONTS / "korean_default_body.ttf", "조선 · 오스만 · 프랑스", "제국의 번영 · 1444년 11월 11일", GOLD),
+    ]
+    sy = strip_y + 76
+    for idx, (tag, head_fp, body_fp, map_line, body_line, accent) in enumerate(samples):
+        if idx > 0:
+            d.line((rx + 24, sy - 8, rx + rw - 24, sy - 8), fill=(42, 60, 80), width=1)
+        d.rounded_rectangle((rx + 24, sy + 4, rx + 28, sy + 44), radius=2, fill=accent)
+        d.text((rx + 40, sy + 12), tag, font=load_font([body_fp], 20), fill=accent)
+        d.text((rx + 148, sy + 7), map_line, font=load_font([head_fp], 22), fill=TEXT_PRIMARY)
+        bf_cjk = load_font([body_fp], 18)
+        bw = int(d.textlength(body_line, font=bf_cjk))
+        d.text((rx + rw - 28 - bw, sy + 12), body_line, font=bf_cjk, fill=(205, 218, 232))
+        sy += 60
 
     return save_slide(img, OUT / "01-cjk-fonts.png")
 
 
 def build_02_settings_ui() -> Path:
-    """1920x1080 real Harmony Settings window capture + key UI callouts."""
+    """1920x1080 bilingual Harmony Settings capture + 4 clear gameplay QoL highlights."""
     img = make_gradient_canvas(1920, 1080)
     d = ImageDraw.Draw(img)
-    draw_header(
+    draw_bilingual_header(
         d,
-        "MODERN IN-GAME SETTINGS & LIVE PREVIEW",
-        "Self-drawn framework UI with real-time font preview, per-page reset, and transparent mod permissions",
+        "IN-GAME SETTINGS & QOL",
+        "游戏内设置与实用优化",
+        "Customize fonts, game speeds, achievements & camera anytime in game",
+        "主菜单与局内随时调节，所见即所得 · 无需重启修改",
     )
 
     shot = Image.open(RAW / "capture-settings-en.png").convert("RGB")
-    # Place crisp capture on the left (1080x840 fits nicely in 1080x840 -> scale gently to 1054x820)
     sw, sh = 1054, 820
     sx, sy = 80, 184
     d.rounded_rectangle((sx - 4, sy - 4, sx + sw + 4, sy + sh + 4), radius=20, fill=CARD_BG, outline=GOLD_SOFT, width=3)
     paste_rounded(img, shot.resize((sw, sh), Image.Resampling.LANCZOS), (sx, sy), radius=16)
-    draw_pill(d, sx + 22, sy + 20, "LIVE CAPTURE  ·  Harmony Settings", bg=(20, 34, 48), fg=GOLD, outline=GOLD_SOFT, size=18, pad_x=14, pad_y=6)
+    draw_pill(d, sx + 22, sy + 20, "LIVE CAPTURE · 游戏内实时设置界面", bg=(20, 34, 48), fg=GOLD, outline=GOLD_SOFT, size=17, pad_x=14, pad_y=6, cjk=True)
 
-    # Right column: 4 clean highlight cards
+    # Right column: 4 clean bilingual player-value cards
     rx = 1176
     rw = 664
     card_h = 186
     gap = 25
     cards = [
-        ("Live Font & Weight Preview", "Pick any Windows font or built-in CJK default for body, headings, map names, and console — see instant live samples before saving.", TEAL),
-        ("Change Settings Mid-Campaign", "Adjust game speeds, FPS cap, map zoom, ironman auto-save, and audio loudness right from the in-game Esc menu.", GOLD),
-        ("Transparent Mod Permissions", "Inspect every Harmony mod in the Mods window to see whether it requests real clock, local files, or network access.", TEAL),
-        ("Opt-In Remote & Private Diagnostics", "Remote control stays off by default under Advanced. One-click troubleshooting zip redacts username paths and slims crash dumps.", GOLD),
+        (
+            "Any Font, Live Preview",
+            "任意系统字体 · 实时效果预览",
+            "Pick any Windows font or built-in CJK default for body, headings & map — preview live before saving.",
+            TEAL,
+        ),
+        (
+            "Achievements & Ironman Freedom",
+            "放宽成就条件 · 铁人局内直接读档",
+            "Optionally unlock achievements outside Ironman or with mods, and load saves directly inside Ironman.",
+            GOLD,
+        ),
+        (
+            "Custom Speeds, Zoom & Audio",
+            "自定义 1–5 档速度 · 镜头缩放 · 音乐音量均衡",
+            "Tune speeds 1–5, cap FPS to your display, smooth cursor zoom, and balance music track loudness.",
+            TEAL,
+        ),
+        (
+            "Classic EU4 Bugs Fixed",
+            "修复经典原版缺陷（含结档时间线）",
+            "Fixes Timeline borders & colors, duplicate heir names, reload memory leaks & crashes — rules unchanged.",
+            GOLD,
+        ),
     ]
-    for i, (heading, body, accent) in enumerate(cards):
+    for i, (en_h, zh_h, body, accent) in enumerate(cards):
         cy = sy + i * (card_h + gap)
         d.rounded_rectangle((rx, cy, rx + rw, cy + card_h), radius=16, fill=CARD_BG, outline=CARD_BORDER, width=2)
         d.rounded_rectangle((rx, cy + 20, rx + 7, cy + card_h - 20), radius=3, fill=accent)
-        d.text((rx + 30, cy + 22), heading, font=font_sans(25, "bold"), fill=TEXT_PRIMARY)
-        bf = font_sans(20)
+        d.text((rx + 30, cy + 18), en_h, font=font_sans(24, "bold"), fill=TEXT_PRIMARY)
+        d.text((rx + 30, cy + 52), zh_h, font=font_zh_sans(20, bold=True), fill=accent)
+        bf = font_sans(19)
         lines = wrap_text(d, body, bf, rw - 56)
-        ly = cy + 66
+        ly = cy + 92
         for line in lines[:3]:
             d.text((rx + 30, ly), line, font=bf, fill=TEXT_MUTED)
-            ly += 31
+            ly += 28
 
     return save_slide(img, OUT / "02-settings-ui.png")
 
 
 def build_03_performance() -> Path:
-    """1920x1080 measured benchmark comparison chart from docs/performance.md."""
+    """1920x1080 bilingual performance comparison chart (big numbers, zero engine jargon)."""
     img = make_gradient_canvas(1920, 1080)
     d = ImageDraw.Draw(img)
-    draw_header(
+    draw_bilingual_header(
         d,
-        "MEASURED PERFORMANCE GAINS",
-        "Shorter save freezes, smoother speed-5 frames, faster large-mod startup — with vanilla game rules intact",
+        "FASTER SAVES, SMOOTHER SPEED 5",
+        "性能加速与免重启",
+        "Less waiting, smoother late game & instant main menu — vanilla rules untouched",
+        "铁人存档不卡屏 · 后期五速更丝滑 · 2 秒直返主菜单",
     )
 
-    # Left column: 3 horizontal Before/After bar cards
     lx, lw = 80, 1180
     top_y = 186
     card_h = 228
@@ -546,223 +619,217 @@ def build_03_performance() -> Path:
 
     metrics = [
         (
-            "Ironman Local Save Pause (55 MB save)",
-            "Multi-threaded province & country serialization cuts the freeze to ~1/3",
-            "Vanilla EU4",
+            "Ironman Save Freeze (55 MB)",
+            "铁人存档画面停顿",
+            "告别每几个月自动存档卡屏  ·  Saves in a blink instead of locking the screen",
+            "Vanilla 原版",
             "~1.20 s",
             1.0,
             "Harmony",
             "~0.35 s",
             0.29,
             "-70%",
-            "shorter freeze",
+            "shorter / 更短",
             GOLD,
         ),
         (
-            "Speed-5 Frame Submission Stutter (P99)",
-            "Tighter presentation lock scopes keep map panning responsive at speed 5",
-            "Before",
+            "Late-Game Speed-5 Stutter",
+            "后期五速拖动卡顿",
+            "五速跑图也能丝滑拖动缩放  ·  Pan & zoom smoothly even at max speed",
+            "Vanilla 原版",
             "44.1 ms",
             1.0,
             "Harmony",
             "13.2 ms",
             0.30,
             "-70%",
-            "lower P99 lag",
+            "smoother / 更顺",
             TEAL,
         ),
         (
-            "Large-Mod Startup Time (333 loc replace files)",
-            "Fast localisation & parameterized script passes cut startup wait by ~1/3",
-            "Vanilla EU4",
+            "Big-Mod Startup Time",
+            "大型 Mod 启动耗时",
+            "挂大型整合包快三分之一进游戏  ·  Reach the main menu a third faster",
+            "Vanilla 原版",
             "31.1 s",
             1.0,
             "Harmony",
             "20.2 s",
             0.65,
             "-35%",
-            "faster startup",
+            "faster / 更快",
             TEAL,
         ),
     ]
 
-    for i, (title, desc, b_lbl, b_val, b_ratio, a_lbl, a_val, a_ratio, stat, stat_sub, accent) in enumerate(metrics):
+    for i, (en_t, zh_t, desc, b_lbl, b_val, b_ratio, a_lbl, a_val, a_ratio, stat, stat_sub, accent) in enumerate(metrics):
         cy = top_y + i * (card_h + gap)
         d.rounded_rectangle((lx, cy, lx + lw, cy + card_h), radius=18, fill=CARD_BG, outline=CARD_BORDER, width=2)
-        d.text((lx + 32, cy + 22), title, font=font_sans(26, "bold"), fill=TEXT_PRIMARY)
-        d.text((lx + 32, cy + 58), desc, font=font_sans(19), fill=TEXT_MUTED)
+        ef_t = font_sans(25, "bold")
+        d.text((lx + 32, cy + 20), en_t, font=ef_t, fill=TEXT_PRIMARY)
+        tw = int(d.textlength(en_t, font=ef_t))
+        d.text((lx + 32 + tw + 12, cy + 20), "·", font=ef_t, fill=accent)
+        d.text((lx + 32 + tw + 30, cy + 20), zh_t, font=font_zh_sans(23, bold=True), fill=accent)
+        d.text((lx + 32, cy + 58), desc, font=font_zh_sans(18), fill=TEXT_MUTED)
 
-        bar_x = lx + 178
-        bar_max_w = 650
+        bar_x = lx + 186
+        bar_max_w = 640
         bar_h = 30
 
-        # Before bar
-        y1 = cy + 108
-        d.text((lx + 32, y1 + 3), b_lbl, font=font_sans(20, "semibold"), fill=TEXT_MUTED)
+        y1 = cy + 110
+        d.text((lx + 32, y1 + 3), b_lbl, font=font_zh_sans(18, bold=True), fill=TEXT_MUTED)
         d.rounded_rectangle((bar_x, y1, bar_x + int(bar_max_w * b_ratio), y1 + bar_h), radius=8, fill=MUTED_BAR)
         d.text((bar_x + int(bar_max_w * b_ratio) + 16, y1 + 2), b_val, font=font_sans(21, "semibold"), fill=TEXT_MUTED)
 
-        # After bar
-        y2 = cy + 158
+        y2 = cy + 160
         d.text((lx + 32, y2 + 3), a_lbl, font=font_sans(20, "bold"), fill=accent)
         d.rounded_rectangle((bar_x, y2, bar_x + int(bar_max_w * a_ratio), y2 + bar_h), radius=8, fill=accent)
         d.text((bar_x + int(bar_max_w * a_ratio) + 16, y2 + 2), a_val, font=font_sans(22, "bold"), fill=TEXT_PRIMARY)
 
-        # Right-side callout badge
         sx0 = lx + lw - 216
         d.rounded_rectangle((sx0, cy + 36, lx + lw - 28, cy + card_h - 36), radius=14, fill=CARD_BG_ALT, outline=accent, width=2)
         sf = font_serif(52, bold=True)
         sb = d.textbbox((0, 0), stat, font=sf)
-        d.text((sx0 + (188 - (sb[2] - sb[0])) // 2, cy + 62), stat, font=sf, fill=accent)
-        ssf = font_sans(18, "semibold")
+        d.text((sx0 + (188 - (sb[2] - sb[0])) // 2, cy + 60), stat, font=sf, fill=accent)
+        ssf = font_zh_sans(17, bold=True)
         ssb = d.textbbox((0, 0), stat_sub, font=ssf)
         d.text((sx0 + (188 - (ssb[2] - ssb[0])) // 2, cy + 138), stat_sub, font=ssf, fill=TEXT_MUTED)
 
-    # Right hero column: No-Restart Return + Memory savings
     rx, rw = 1300, 540
     # Card 1: No-Restart Return
     d.rounded_rectangle((rx, top_y, rx + rw, top_y + 420), radius=18, fill=(22, 46, 56), outline=GOLD_SOFT, width=3)
-    draw_pill(d, rx + 32, top_y + 30, "INSTANT MAIN MENU", bg=TEAL_DARK, fg=GOLD, outline=GOLD_SOFT, size=18)
-    d.text((rx + 32, top_y + 92), "No More Full", font=font_serif(44, bold=True), fill=TEXT_PRIMARY)
-    d.text((rx + 32, top_y + 146), "Game Restarts", font=font_serif(44, bold=True), fill=GOLD)
-    d.line((rx + 32, top_y + 216, rx + rw - 32, top_y + 216), fill=(62, 92, 108), width=2)
-    d.text((rx + 32, top_y + 240), "Vanilla EU4", font=font_sans(20, "semibold"), fill=TEXT_MUTED)
-    d.text((rx + 32, top_y + 268), "Closes & relaunches eu4.exe (~20–30 s)", font=font_sans(22), fill=(205, 145, 138))
-    d.text((rx + 32, top_y + 322), "With Harmony", font=font_sans(20, "bold"), fill=TEAL)
-    d.text((rx + 32, top_y + 350), "In-process reset in ~2 seconds", font=font_sans(25, "bold"), fill=TEXT_PRIMARY)
+    draw_pill(d, rx + 32, top_y + 28, "INSTANT MAIN MENU · 免重启回主菜单", bg=TEAL_DARK, fg=GOLD, outline=GOLD_SOFT, size=16, pad_x=14, pad_y=6, cjk=True)
+    d.text((rx + 32, top_y + 84), "Back to Menu in 2s", font=font_serif(42, bold=True), fill=TEXT_PRIMARY)
+    d.text((rx + 32, top_y + 144), "2 秒无重启直返主菜单", font=font_zh_serif(34, bold=True), fill=GOLD)
+    d.line((rx + 32, top_y + 206, rx + rw - 32, top_y + 206), fill=(62, 92, 108), width=2)
+    d.text((rx + 32, top_y + 220), "Vanilla EU4 · 原版游戏", font=font_zh_sans(17, bold=True), fill=TEXT_MUTED)
+    d.text((rx + 32, top_y + 247), "关闭并重开整个游戏 (~20–30 s)", font=font_zh_sans(20), fill=(205, 145, 138))
+    d.text((rx + 32, top_y + 276), "Closes & relaunches EU4 (~20–30 s)", font=font_sans(17), fill=(182, 132, 128))
+    d.text((rx + 32, top_y + 314), "With Harmony · 开启和鸣", font=font_zh_sans(17, bold=True), fill=TEAL)
+    d.text((rx + 32, top_y + 341), "2 秒瞬间返回 · 保留当前地图模式", font=font_zh_sans(21, bold=True), fill=TEXT_PRIMARY)
+    d.text((rx + 32, top_y + 372), "Instant return — keeps your map mode", font=font_sans(17), fill=TEXT_MUTED)
 
     # Card 2: Memory & Rule integrity
     m_y = top_y + 448
     m_h = 292
     d.rounded_rectangle((rx, m_y, rx + rw, m_y + m_h), radius=18, fill=CARD_BG, outline=CARD_BORDER, width=2)
-    d.text((rx + 32, m_y + 24), "AND LESS MEMORY OVERHEAD", font=font_sans(19, "bold"), fill=TEAL)
-    d.text((rx + 32, m_y + 56), "~410 MB", font=font_serif(50, bold=True), fill=TEXT_PRIMARY)
-    mf = font_sans(20)
-    for idx, mline in enumerate(wrap_text(d, "less RAM with CJK system fonts vs. legacy bitmap font atlases.", mf, rw - 64)):
-        d.text((rx + 32, m_y + 118 + idx * 28), mline, font=mf, fill=TEXT_MUTED)
-    d.line((rx + 32, m_y + 188, rx + rw - 32, m_y + 188), fill=(48, 66, 86), width=1)
-    draw_check(d, rx + 34, m_y + 210, 18, GOLD, width=3)
-    d.text((rx + 64, m_y + 206), "100% vanilla simulation answers preserved", font=font_sans(20, "semibold"), fill=GOLD)
-    draw_check(d, rx + 34, m_y + 246, 18, TEAL, width=3)
-    d.text((rx + 64, m_y + 242), "Dedicated drawing thread + smart FPS cap", font=font_sans(20, "semibold"), fill=TEXT_PRIMARY)
+    d.text((rx + 32, m_y + 22), "LIGHTER & 100% FAIR · 更省内存 · 规则零改动", font=font_zh_sans(17, bold=True), fill=TEAL)
+    d.text((rx + 32, m_y + 56), "~410 MB", font=font_serif(48, bold=True), fill=TEXT_PRIMARY)
+    d.text((rx + 32, m_y + 116), "较传统位图字库 Mod 节省约 410 MB 内存", font=font_zh_sans(19), fill=(210, 222, 234))
+    d.text((rx + 32, m_y + 146), "less RAM vs old CJK bitmap font mods", font=font_sans(18), fill=TEXT_MUTED)
+    d.line((rx + 32, m_y + 186, rx + rw - 32, m_y + 186), fill=(48, 66, 86), width=1)
+    draw_check(d, rx + 34, m_y + 208, 17, GOLD, width=3)
+    d.text((rx + 62, m_y + 203), "原版规则数值零改动 · Vanilla rules untouched", font=font_zh_sans(18, bold=True), fill=GOLD)
+    draw_check(d, rx + 34, m_y + 246, 17, TEAL, width=3)
+    d.text((rx + 62, m_y + 241), "读档与后期整体提速 · Faster loads & late game", font=font_zh_sans(18, bold=True), fill=TEXT_PRIMARY)
 
-    # Rigorous benchmark footnote
-    foot = (
-        "Measured on Steam Windows EU4 1.37.5 (Ryzen 7 9700X; 55 MB Ironman save & 333-file large-mod benchmarks in docs/performance.md). "
-        "Actual gains vary by hardware and playset."
-    )
-    d.text((80, 996), foot, font=font_sans(17), fill=(124, 142, 162))
+    foot = "实测于 Steam Windows EU4 1.37.5（55 MB 铁人档与大型 Mod 基准） · Measured on Steam Windows EU4 1.37.5; gains vary by PC & mod list."
+    d.text((80, 996), foot, font=font_zh_sans(16), fill=(128, 146, 166))
 
     return save_slide(img, OUT / "03-performance.png")
 
 
 def build_04_qol_features() -> Path:
-    """1920x1080 2x2 QoL grid + Featured Harmony Mods ecosystem strip."""
+    """1920x1080 bilingual real in-game screenshot showcase of Harmony's flagship companion mods."""
     img = make_gradient_canvas(1920, 1080)
     d = ImageDraw.Draw(img)
-    draw_header(
+    draw_bilingual_header(
         d,
-        "QUALITY OF LIFE & MOD ECOSYSTEM",
-        "Engine fixes, audio & camera polish, achievement options, and Lua-powered mods beyond Paradox scripts",
+        "NEW MODS BEYOND VANILLA",
+        "突破原版限制的新生态",
+        "Native-style panels & smart helpers that regular EU4 scripts can't build",
+        "原生风格窗口与智能辅助模组 · 普通脚本无法实现的新玩法",
     )
 
-    # Top 2x2 QoL grid
-    gx, gy = 80, 184
-    cw, ch = 860, 224
-    gap_x, gap_y = 40, 28
-    qol = [
-        (
-            "01",
-            "Return Without Restart & Ironman Loading",
-            "Leave a campaign back to the main menu in seconds without restarting EU4. Load another save directly inside Ironman, with optional automatic backup save before switching.",
-            TEAL,
-        ),
-        (
-            "02",
-            "Engine Bug & Memory Leak Repairs",
-            "Fixes the duplicate heir-name overflow, frees session memory leaked across world resets, and prevents stale reformation-center crashes — keeping vanilla balance untouched.",
-            GOLD,
-        ),
-        (
-            "03",
-            "Balanced Audio, Custom Speeds & Smooth Zoom",
-            "Play every music track at consistent loudness, enjoy natural quadratic volume sliders, customize game speeds 1–5, cap menu FPS, and zoom the map smoothly to your cursor.",
-            GOLD,
-        ),
-        (
-            "04",
-            "Optional Relaxed Achievement Rules",
-            "Toggle achievements outside Ironman or with any mod right from Harmony settings. Your existing translation mods and saves work as they are.",
-            TEAL,
-        ),
-    ]
-    for idx, (num, title, desc, accent) in enumerate(qol):
-        col, row = idx % 2, idx // 2
-        x0 = gx + col * (cw + gap_x)
-        y0 = gy + row * (ch + gap_y)
-        d.rounded_rectangle((x0, y0, x0 + cw, y0 + ch), radius=18, fill=CARD_BG, outline=CARD_BORDER, width=2)
-        # Number circle badge
-        d.rounded_rectangle((x0 + 28, y0 + 28, x0 + 88, y0 + 88), radius=14, fill=CARD_BG_ALT, outline=accent, width=2)
-        nf = font_serif(28, bold=True)
-        nb = d.textbbox((0, 0), num, font=nf)
-        d.text((x0 + 58 - (nb[2] - nb[0]) // 2, y0 + 58 - (nb[3] - nb[1]) // 2 - nb[1] - 1), num, font=nf, fill=accent)
+    ct_shot = Image.open(RAW / "capture-convenience-tools-en.png").convert("RGB")
+    rc_raw = Image.open(RAW / "capture-regional-combat-en.png").convert("RGB")
+    # Crop Regional Combat cleanly to show single_unitpanel, glowing Zone button, Radius 5 dialog & green France zone
+    rc_shot = rc_raw.crop((12, 130, 1212, 955)) if rc_raw.size == (1920, 1080) else rc_raw
 
-        d.text((x0 + 112, y0 + 36), title, font=font_sans(26, "bold"), fill=TEXT_PRIMARY)
-        bf = font_sans(21)
-        lines = wrap_text(d, desc, bf, cw - 144)
-        ly = y0 + 84
-        for line in lines[:4]:
-            d.text((x0 + 112, ly), line, font=bf, fill=TEXT_MUTED)
-            ly += 32
-
-    # Bottom Ecosystem showcase strip
-    eco_y = 694
-    eco_h = 318
-    d.rounded_rectangle((80, eco_y, 1840, eco_y + eco_h), radius=20, fill=(19, 34, 48), outline=GOLD_SOFT, width=2)
-    draw_pill(d, 112, eco_y + 26, "BUILT ON HARMONY  ·  FEATURED MODS", bg=TEAL_DARK, fg=GOLD, outline=GOLD_SOFT, size=18)
-    d.text((510, eco_y + 32), "Sandboxed Lua extensions & native-style panels — subscribe alongside Harmony", font=font_sans(21), fill=TEXT_MUTED)
-
-    mods = [
+    cards = [
         (
+            80,
             "Convenience Tools",
-            f"Workshop ID {CONVENIENCE_TOOLS_ID}",
-            "One-click country-wide Make States, Abandon States, and Raze in a native EU4 panel — strictly obeying vanilla governing capacity, trade company, and raze rules.",
+            "便捷工具",
+            f"ID {CONVENIENCE_TOOLS_ID}",
+            "IN-GAME PANEL",
+            ct_shot,
+            "一键全国批量建州、弃州与烧地，严格遵守原版行政容量与贸易公司规则。",
+            "One-click country-wide Make States, Abandon States & Raze — strictly following vanilla rules.",
             TEAL,
         ),
         (
+            980,
             "Regional Combat",
-            f"Workshop ID {REGIONAL_COMBAT_ID}",
-            "Assign an army an operating radius: automatically pursues visible enemies inside its zone, retakes lost provinces, and returns to base when idle.",
+            "区域战斗",
+            f"ID {REGIONAL_COMBAT_ID}",
+            "DEFENSE ZONE",
+            rc_shot,
+            "为部队划定作战半径，自动追击防区内可见敌军、收复失地并在空闲时回防。",
+            "Assign a defense radius — automatically hunts enemies in zone, retakes provinces & returns to base.",
             GOLD,
         ),
     ]
-    mw = 824
-    mh = 192
-    for i, (mname, mid, mdesc, accent) in enumerate(mods):
-        mx = 112 + i * (mw + 48)
-        my = eco_y + 94
-        d.rounded_rectangle((mx, my, mx + mw, my + mh), radius=16, fill=CARD_BG, outline=CARD_BORDER, width=2)
-        d.rounded_rectangle((mx, my + 24, mx + 8, my + mh - 24), radius=4, fill=accent)
-        d.text((mx + 30, my + 24), mname, font=font_serif(30, bold=True), fill=TEXT_PRIMARY)
-        d.text((mx + 30 + int(d.textlength(mname, font=font_serif(30, bold=True))) + 18, my + 34), mid, font=font_mono(18), fill=accent)
-        bf = font_sans(20)
-        lines = wrap_text(d, mdesc, bf, mw - 60)
-        ly = my + 78
-        for line in lines[:3]:
-            d.text((mx + 30, ly), line, font=bf, fill=TEXT_MUTED)
-            ly += 31
+
+    card_y = 178
+    card_w = 860
+    card_h = 746
+    shot_w = 804
+    shot_h = 524
+
+    for x0, en_title, zh_title, wid, pill_txt, shot, zh_desc, en_desc, accent in cards:
+        d.rounded_rectangle((x0, card_y, x0 + card_w, card_y + card_h), radius=20, fill=CARD_BG, outline=accent, width=2)
+        # Card top bar: bilingual title + compact Workshop ID + right-aligned badge
+        ef_c = font_serif(31, bold=True)
+        zf_c = font_zh_serif(27, bold=True)
+        d.text((x0 + 28, card_y + 22), en_title, font=ef_c, fill=TEXT_PRIMARY)
+        tw = int(d.textlength(en_title, font=ef_c))
+        d.text((x0 + 28 + tw + 10, card_y + 22), "·", font=ef_c, fill=accent)
+        d.text((x0 + 28 + tw + 28, card_y + 24), zh_title, font=zf_c, fill=accent)
+        zw = int(d.textlength(zh_title, font=zf_c))
+        d.text((x0 + 28 + tw + 28 + zw + 16, card_y + 32), wid, font=font_mono(17), fill=TEXT_MUTED)
+
+        pf = font_sans(15, "bold")
+        pb = d.textbbox((0, 0), pill_txt, font=pf)
+        pw = (pb[2] - pb[0]) + 24
+        draw_pill(d, x0 + card_w - 28 - pw, card_y + 26, pill_txt, bg=CARD_BG_ALT, fg=accent, outline=accent, size=15, pad_x=12, pad_y=5)
+
+        # Framed live gameplay screenshot (100% unobstructed)
+        sx = x0 + (card_w - shot_w) // 2
+        sy = card_y + 78
+        d.rounded_rectangle((sx - 3, sy - 3, sx + shot_w + 3, sy + shot_h + 3), radius=15, fill=CARD_BG_ALT, outline=CARD_BORDER, width=2)
+        paste_rounded(img, fit_cover(shot, shot_w, shot_h), (sx, sy), radius=12)
+
+        # Bilingual description under screenshot (1 clean Chinese line + 2 concise English lines)
+        ly = sy + shot_h + 20
+        d.text((x0 + 28, ly), zh_desc, font=font_zh_sans(19, bold=True), fill=(224, 232, 240))
+        bf = font_sans(19)
+        ly += 34
+        for line in wrap_text(d, en_desc, bf, card_w - 56)[:2]:
+            d.text((x0 + 28, ly), line, font=bf, fill=TEXT_MUTED)
+            ly += 27
+
+    # Bottom slim bilingual trust strip
+    ty = 950
+    d.rounded_rectangle((80, ty, 1840, 1026), radius=14, fill=(20, 34, 48), outline=CARD_BORDER, width=2)
+    trust = "透明展示权限 Transparent Permissions   ·   播放集照常启用 Normal Playset   ·   原版规则不变 Zero Rule Changes"
+    tf = font_zh_sans(19, bold=True)
+    tb = d.textbbox((0, 0), trust, font=tf)
+    d.text(((1920 - (tb[2] - tb[0])) // 2, ty + 25), trust, font=tf, fill=TEXT_PRIMARY)
 
     return save_slide(img, OUT / "04-qol-features.png")
 
 
 def build_05_install_guide() -> Path:
-    """1920x1080 clean 3-step visual install diagram (no personal filesystem paths)."""
+    """1920x1080 bilingual 3-step visual install diagram (no personal filesystem paths)."""
     img = make_gradient_canvas(1920, 1080)
     d = ImageDraw.Draw(img)
-    draw_header(
+    draw_bilingual_header(
         d,
         "INSTALL ONCE IN 30 SECONDS",
-        "Subscribing alone does not activate Harmony — copy version.dll once; Steam handles all future updates",
+        "30 秒一次性安装",
+        "Subscribing alone does not activate Harmony — copy version.dll once; Steam handles updates",
+        "光点订阅不生效 · 仅需复制 1 个文件一次，后续 Steam 自动更新",
     )
 
     top_y = 190
@@ -771,33 +838,38 @@ def build_05_install_guide() -> Path:
     # Step 1 (left, narrow)
     s1x, s1w = 80, 420
     d.rounded_rectangle((s1x, top_y, s1x + s1w, top_y + col_h), radius=20, fill=CARD_BG, outline=CARD_BORDER, width=2)
-    draw_pill(d, s1x + 28, top_y + 28, "STEP 1", bg=GOLD, fg=BG_TOP, size=20, pad_x=18, pad_y=6)
-    d.text((s1x + 28, top_y + 88), "Subscribe on", font=font_serif(34, bold=True), fill=TEXT_PRIMARY)
-    d.text((s1x + 28, top_y + 132), "Steam Workshop", font=font_serif(34, bold=True), fill=GOLD)
-    for i, line in enumerate(wrap_text(d, "Click Subscribe on this page and let Steam finish downloading Harmony.", font_sans(22), s1w - 56)):
-        d.text((s1x + 28, top_y + 202 + i * 34), line, font=font_sans(22), fill=TEXT_MUTED)
+    draw_pill(d, s1x + 28, top_y + 28, "STEP 1 · 订阅", bg=GOLD, fg=BG_TOP, size=18, pad_x=16, pad_y=6, cjk=True)
+    d.text((s1x + 28, top_y + 84), "Subscribe on Steam", font=font_serif(32, bold=True), fill=TEXT_PRIMARY)
+    d.text((s1x + 28, top_y + 130), "在创意工坊点击订阅", font=font_zh_serif(28, bold=True), fill=GOLD)
+    d.text((s1x + 28, top_y + 190), "点击本页「订阅」并等待 Steam 下载完成。", font=font_zh_sans(19), fill=(214, 224, 236))
+    for i, line in enumerate(wrap_text(d, "Click Subscribe on this page and let Steam finish downloading Harmony.", font_sans(19), s1w - 56)):
+        d.text((s1x + 28, top_y + 230 + i * 28), line, font=font_sans(19), fill=TEXT_MUTED)
     # Visual mock Subscribe button
     bx0, by0 = s1x + 48, top_y + 390
     d.rounded_rectangle((bx0, by0, bx0 + 324, by0 + 78), radius=12, fill=(92, 138, 26), outline=(146, 206, 62), width=3)
-    bf = font_sans(28, "bold")
-    bb = d.textbbox((0, 0), "Subscribed", font=bf)
+    bf = font_zh_sans(24, bold=True)
+    btn_txt = "Subscribed · 已订阅"
+    bb = d.textbbox((0, 0), btn_txt, font=bf)
     tw = bb[2] - bb[0]
-    total_w = 24 + 14 + tw
+    total_w = 22 + 12 + tw
     sx_btn = bx0 + (324 - total_w) // 2
-    draw_check(d, sx_btn, by0 + 27, 24, (255, 255, 255), width=4)
-    d.text((sx_btn + 38, by0 + 22), "Subscribed", font=bf, fill=(255, 255, 255))
-    d.text((s1x + 28, top_y + 528), "Workshop ID:", font=font_sans(19, "semibold"), fill=TEXT_MUTED)
+    draw_check(d, sx_btn, by0 + 27, 22, (255, 255, 255), width=4)
+    d.text((sx_btn + 34, by0 + 23), btn_txt, font=bf, fill=(255, 255, 255))
+    d.text((s1x + 28, top_y + 526), "Workshop ID · 工坊编号:", font=font_zh_sans(18, bold=True), fill=TEXT_MUTED)
     d.text((s1x + 28, top_y + 558), ACTIVE_WORKSHOP_ID, font=font_mono(26, bold=True), fill=TEAL)
 
     # Step 2 (center, wide — hero visual)
     s2x, s2w = 536, 868
     d.rounded_rectangle((s2x, top_y, s2x + s2w, top_y + col_h), radius=20, fill=CARD_BG, outline=TEAL, width=3)
-    draw_pill(d, s2x + 28, top_y + 28, "STEP 2  ·  ONLY ONCE", bg=TEAL, fg=BG_TOP, size=20, pad_x=18, pad_y=6)
-    d.text((s2x + 28, top_y + 88), "Copy version.dll next to eu4.exe", font=font_serif(34, bold=True), fill=TEXT_PRIMARY)
+    draw_pill(d, s2x + 28, top_y + 28, "STEP 2 · ONLY ONCE · 仅需复制一次", bg=TEAL, fg=BG_TOP, size=18, pad_x=16, pad_y=6, cjk=True)
+    ef_s2 = font_serif(30, bold=True)
+    t_s2 = "Copy version.dll next to eu4.exe"
+    d.text((s2x + 28, top_y + 84), t_s2, font=ef_s2, fill=TEXT_PRIMARY)
+    d.text((s2x + 28, top_y + 124), "将 version.dll 复制到 eu4.exe 同级目录", font=font_zh_sans(21, bold=True), fill=TEAL)
 
     # Two mock Explorer windows side-by-side with clear copy arrow
-    win_y = top_y + 158
-    win_h = 310
+    win_y = top_y + 168
+    win_h = 300
     win_w = 356
     w1x = s2x + 32
     w2x = s2x + s2w - 32 - win_w
@@ -806,16 +878,16 @@ def build_05_install_guide() -> Path:
     d.rounded_rectangle((w1x, win_y, w1x + win_w, win_y + win_h), radius=12, fill=CARD_BG_ALT, outline=CARD_BORDER, width=2)
     d.rounded_rectangle((w1x, win_y, w1x + win_w, win_y + 44), radius=12, fill=(32, 48, 68))
     d.rectangle((w1x, win_y + 32, w1x + win_w, win_y + 44), fill=(32, 48, 68))
-    d.text((w1x + 16, win_y + 11), "Harmony Workshop Folder", font=font_sans(18, "semibold"), fill=GOLD)
-    d.text((w1x + 16, win_y + 56), f"...\\workshop\\content\\236850\\{ACTIVE_WORKSHOP_ID}", font=font_mono(14), fill=TEXT_MUTED)
+    d.text((w1x + 16, win_y + 11), "Workshop Folder · 工坊文件夹", font=font_zh_sans(16, bold=True), fill=GOLD)
+    d.text((w1x + 16, win_y + 54), f"...\\workshop\\content\\236850\\{ACTIVE_WORKSHOP_ID}", font=font_mono(14), fill=TEXT_MUTED)
     for j, (fname, hl) in enumerate([("eu4-harmony\\", False), ("descriptor.mod", False), ("version.dll", True), ("thumbnail.png", False)]):
-        fy = win_y + 96 + j * 48
+        fy = win_y + 92 + j * 47
         if hl:
-            d.rounded_rectangle((w1x + 14, fy - 6, w1x + win_w - 14, fy + 34), radius=8, fill=TEAL_DARK, outline=TEAL, width=2)
+            d.rounded_rectangle((w1x + 14, fy - 6, w1x + win_w - 14, fy + 33), radius=8, fill=TEAL_DARK, outline=TEAL, width=2)
         d.text((w1x + 26, fy + 2), fname, font=font_mono(20, bold=hl), fill=TEXT_PRIMARY if hl else TEXT_MUTED)
 
     # Arrow between folders
-    ax0, ax1, ay = w1x + win_w + 14, w2x - 14, win_y + 204
+    ax0, ax1, ay = w1x + win_w + 14, w2x - 14, win_y + 198
     d.line((ax0, ay, ax1 - 14, ay), fill=TEAL, width=6)
     d.polygon([(ax1, ay), (ax1 - 22, ay - 14), (ax1 - 22, ay + 14)], fill=TEAL)
     d.text((ax0 + 6, ay - 36), "COPY", font=font_sans(18, "bold"), fill=TEAL)
@@ -824,62 +896,66 @@ def build_05_install_guide() -> Path:
     d.rounded_rectangle((w2x, win_y, w2x + win_w, win_y + win_h), radius=12, fill=CARD_BG_ALT, outline=CARD_BORDER, width=2)
     d.rounded_rectangle((w2x, win_y, w2x + win_w, win_y + 44), radius=12, fill=(32, 48, 68))
     d.rectangle((w2x, win_y + 32, w2x + win_w, win_y + 44), fill=(32, 48, 68))
-    d.text((w2x + 16, win_y + 11), "EU4 Game Folder", font=font_sans(18, "semibold"), fill=GOLD)
-    d.text((w2x + 16, win_y + 56), "...\\common\\Europa Universalis IV\\", font=font_mono(14), fill=TEXT_MUTED)
-    for j, (fname, hl) in enumerate([("dlc\\", False), ("eu4.exe", False), ("version.dll   ← paste here", True), ("steam_api64.dll", False)]):
-        fy = win_y + 96 + j * 48
+    d.text((w2x + 16, win_y + 11), "EU4 Game Folder · 游戏目录", font=font_zh_sans(16, bold=True), fill=GOLD)
+    d.text((w2x + 16, win_y + 54), "...\\common\\Europa Universalis IV\\", font=font_mono(14), fill=TEXT_MUTED)
+    for j, (fname, hl) in enumerate([("dlc\\", False), ("eu4.exe", False), ("version.dll   ← 粘贴至此", True), ("steam_api64.dll", False)]):
+        fy = win_y + 92 + j * 47
         if hl:
-            d.rounded_rectangle((w2x + 14, fy - 6, w2x + win_w - 14, fy + 34), radius=8, fill=TEAL_DARK, outline=TEAL, width=2)
-        d.text((w2x + 26, fy + 2), fname, font=font_mono(19, bold=hl), fill=TEXT_PRIMARY if hl else TEXT_MUTED)
+            d.rounded_rectangle((w2x + 14, fy - 6, w2x + win_w - 14, fy + 33), radius=8, fill=TEAL_DARK, outline=TEAL, width=2)
+            d.text((w2x + 26, fy + 2), "version.dll", font=font_mono(19, bold=True), fill=TEXT_PRIMARY)
+            d.text((w2x + 162, fy + 2), "← 粘贴至此", font=font_zh_sans(17, bold=True), fill=GOLD)
+        else:
+            d.text((w2x + 26, fy + 2), fname, font=font_mono(19, bold=False), fill=TEXT_MUTED)
 
     # Option A PowerShell hint bar below the mock folders
-    ps_y = win_y + win_h + 28
+    ps_y = win_y + win_h + 24
     d.rounded_rectangle((s2x + 32, ps_y, s2x + s2w - 32, top_y + col_h - 28), radius=12, fill=(18, 29, 42), outline=GOLD_SOFT, width=2)
-    d.text((s2x + 52, ps_y + 18), "OR FASTEST OPTION (1-LINE POWERSHELL)", font=font_sans(18, "bold"), fill=GOLD)
-    d.text((s2x + 52, ps_y + 50), "Copy & paste the local one-line command in the description below.", font=font_sans(21), fill=TEXT_PRIMARY)
-    d.text((s2x + 52, ps_y + 84), "Auto-finds Steam libraries, backs up old version.dll to .bak, downloads nothing.", font=font_sans(19), fill=TEXT_MUTED)
+    d.text((s2x + 52, ps_y + 16), "FASTEST OPTION · 最快方式（一行本地 PowerShell 命令）", font=font_zh_sans(17, bold=True), fill=GOLD)
+    d.text((s2x + 52, ps_y + 48), "复制简介中的一行命令自动完成：定位 Steam 库、备份旧文件为 .bak、绝不联网下载。", font=font_zh_sans(18), fill=TEXT_PRIMARY)
+    d.text((s2x + 52, ps_y + 82), "Paste the 1-line command from description — auto-finds Steam, backs up .bak, downloads nothing.", font=font_sans(17), fill=TEXT_MUTED)
 
     # Step 3 (right, narrow)
     s3x, s3w = 1440, 400
     d.rounded_rectangle((s3x, top_y, s3x + s3w, top_y + col_h), radius=20, fill=CARD_BG, outline=CARD_BORDER, width=2)
-    draw_pill(d, s3x + 28, top_y + 28, "STEP 3", bg=GOLD, fg=BG_TOP, size=20, pad_x=18, pad_y=6)
-    d.text((s3x + 28, top_y + 88), "Launch EU4", font=font_serif(34, bold=True), fill=TEXT_PRIMARY)
-    d.text((s3x + 28, top_y + 132), "As Usual", font=font_serif(34, bold=True), fill=TEAL)
+    draw_pill(d, s3x + 28, top_y + 28, "STEP 3 · 启动", bg=GOLD, fg=BG_TOP, size=18, pad_x=16, pad_y=6, cjk=True)
+    d.text((s3x + 28, top_y + 84), "Launch EU4", font=font_serif(32, bold=True), fill=TEXT_PRIMARY)
+    d.text((s3x + 28, top_y + 130), "照常启动游戏", font=font_zh_serif(28, bold=True), fill=TEAL)
     step3_notes = [
-        "• No need to add Harmony to your playset",
-        "• Enable mods built on Harmony normally",
-        "• Look for the corner bar at bottom-right:",
+        ("• 无需将和鸣加入播放集", "No need to add Harmony to playset"),
+        ("• 伴生 Mod 照常在合集启用", "Enable Harmony mods normally"),
+        ("• 右下角出现角标即已生效：", "Look for bottom-right corner bar:"),
     ]
-    ly = top_y + 206
-    for note in step3_notes:
-        for line in wrap_text(d, note, font_sans(21), s3w - 56):
-            d.text((s3x + 28, ly), line, font=font_sans(21), fill=TEXT_MUTED)
-            ly += 31
-        ly += 10
+    ly = top_y + 188
+    for zh_n, en_n in step3_notes:
+        d.text((s3x + 28, ly), zh_n, font=font_zh_sans(19, bold=True), fill=(220, 230, 240))
+        d.text((s3x + 42, ly + 28), en_n, font=font_sans(17), fill=TEXT_MUTED)
+        ly += 68
 
     # Mock bottom-right Harmony corner bar
-    cb_y = top_y + 426
-    d.rounded_rectangle((s3x + 24, cb_y, s3x + s3w - 24, cb_y + 58), radius=10, fill=(17, 25, 36), outline=GOLD_SOFT, width=2)
+    cb_y = top_y + 412
+    d.rounded_rectangle((s3x + 24, cb_y, s3x + s3w - 24, cb_y + 56), radius=10, fill=(17, 25, 36), outline=GOLD_SOFT, width=2)
     ver_label = f'Harmony v{VERSION} "{CODENAME}"' if CODENAME else f"Harmony v{VERSION}"
     cb_txt = f"{ver_label}  |  Mods  |  Settings"
-    cb_size = 19
+    cb_size = 18
     cbf = font_sans(cb_size, "semibold")
     cbb = d.textbbox((0, 0), cb_txt, font=cbf)
     while (cbb[2] - cbb[0]) > (s3w - 68) and cb_size > 13:
         cb_size -= 1
         cbf = font_sans(cb_size, "semibold")
         cbb = d.textbbox((0, 0), cb_txt, font=cbf)
-    d.text((s3x + (s3w - (cbb[2] - cbb[0])) // 2, cb_y + (58 - (cbb[3] - cbb[1])) // 2 - cbb[1] - 1), cb_txt, font=cbf, fill=TEXT_PRIMARY)
+    d.text((s3x + (s3w - (cbb[2] - cbb[0])) // 2, cb_y + (56 - (cbb[3] - cbb[1])) // 2 - cbb[1] - 1), cb_txt, font=cbf, fill=TEXT_PRIMARY)
 
-    d.text((s3x + 28, top_y + 528), "Future Updates:", font=font_sans(19, "semibold"), fill=GOLD)
-    for i, line in enumerate(wrap_text(d, "Steam updates Harmony automatically; newer version.dll syncs itself on launch.", font_sans(19), s3w - 56)):
-        d.text((s3x + 28, top_y + 558 + i * 28), line, font=font_sans(19), fill=TEXT_MUTED)
+    d.text((s3x + 28, top_y + 506), "Future Updates · 后续自动更新:", font=font_zh_sans(17, bold=True), fill=GOLD)
+    d.text((s3x + 28, top_y + 536), "Steam 自动更新和鸣；启动时自动同步", font=font_zh_sans(17), fill=(210, 222, 234))
+    d.text((s3x + 28, top_y + 564), "新版 version.dll，无需再次手动复制。", font=font_zh_sans(17), fill=(210, 222, 234))
+    for i, line in enumerate(wrap_text(d, "Steam updates Harmony automatically; newer version.dll syncs itself on launch.", font_sans(16), s3w - 56)):
+        d.text((s3x + 28, top_y + 598 + i * 22), line, font=font_sans(16), fill=TEXT_MUTED)
 
-    # Bottom trust banner
+    # Bottom bilingual trust banner
     trust_y = 918
     d.rounded_rectangle((80, trust_y, 1840, 1004), radius=16, fill=(20, 34, 48), outline=CARD_BORDER, width=2)
-    trust = "100% Open Source (MIT)   ·   Steam Windows EU4 1.37.5   ·   Single Player   ·   Vanilla Rules Unchanged   ·   Unsubscribe Anytime"
-    tf = font_sans(22, "semibold")
+    trust = "MIT 完全开源 Open Source   ·   Steam Windows EU4 1.37.5   ·   单人模式 Single Player   ·   随时卸载 Unsubscribe Anytime"
+    tf = font_zh_sans(20, bold=True)
     tb = d.textbbox((0, 0), trust, font=tf)
     d.text(((1920 - (tb[2] - tb[0])) // 2, trust_y + 28), trust, font=tf, fill=TEXT_PRIMARY)
 
