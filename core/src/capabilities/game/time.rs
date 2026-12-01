@@ -297,7 +297,9 @@ pub(super) fn day_passed(m: &Memory) {
     let asked = || match context_any(m).and_then(|player| questions::count(m, &player)) {
         Ok(waiting) => waiting > 0,
         Err(e) => {
-            log_once!("time: cannot check pending questions while advancing: {}", e.message);
+            if e.status != crate::base::status::Status::NoCountry {
+                log_once!("time: cannot check pending questions while advancing: {}", e.message);
+            }
             false
         }
     };
