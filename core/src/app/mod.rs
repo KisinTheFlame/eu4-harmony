@@ -36,7 +36,9 @@ fn wire_all() {
         settings::Listener::Achievements => tweaks::achievements::follow(current),
         settings::Listener::Sound => tweaks::sound::choose(current),
         settings::Listener::Drawing => render::drawing::set(current.frame_rate_limit),
-        settings::Listener::CameraZoom => tweaks::camera_zoom::configure(current.zoom_smoothing, current.zoom_step),
+        settings::Listener::CameraZoom => {
+            tweaks::camera_zoom::configure(current.zoom_smoothing, current.zoom_step, current.zoom_in_center, current.zoom_out_center)
+        }
     });
     native::physfs::set_init_hook(deferred_init);
     render::set_frame_hooks(render::FrameHooks {

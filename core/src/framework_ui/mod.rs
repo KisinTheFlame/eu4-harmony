@@ -15,7 +15,7 @@ pub mod software;
 pub mod text;
 pub mod widgets;
 
-use crate::base::settings::{self, FrameRateLimit, GameSpeed, Page, Settings, Shows};
+use crate::base::settings::{self, FrameRateLimit, GameSpeed, Page, Settings, Shows, ZoomCenter};
 use crate::base::troubleshooting::local_dumps;
 use crate::render::window_input as input;
 use crate::text::unicode::system_font::SystemFonts;
@@ -519,6 +519,20 @@ fn setting_widgets(page: Page, shown: &Settings, options_base: &Settings, displa
                 status: None,
                 control: Box::new(Widget::Slider { id: setting.key, min, max, value: (field.get)(shown).clamp(min, max), format: SliderFormat::Fn(format) }),
             },
+            Shows::ZoomCenter { label, field } => {
+                let options = ZoomCenter::ALL
+                    .iter()
+                    .map(|choice| match choice {
+                        ZoomCenter::Cursor => words("EU4HARMONY_SETTINGS_ZOOM_CENTER_CURSOR"),
+                        ZoomCenter::Screen => words("EU4HARMONY_SETTINGS_ZOOM_CENTER_SCREEN"),
+                    })
+                    .collect();
+                Widget::Labeled {
+                    label: words(label),
+                    status: None,
+                    control: Box::new(Widget::Choice { id: setting.key, options, tooltips: Vec::new(), selected: (field.get)(shown).choice_index() }),
+                }
+            }
             Shows::GameSpeed { label, field } => {
                 let current = (field.get)(shown);
                 let index = current.slider_index();
@@ -757,6 +771,11 @@ fn read_back(w: &Window, next: &Settings, display_hz: u32, in_game: bool, chosen
             Shows::Slider { field, .. } => {
                 if let Some(value) = w.value(setting.key) {
                     (field.set)(chosen, value);
+                }
+            }
+            Shows::ZoomCenter { field, .. } => {
+                if let Some(center) = w.selected(setting.key).and_then(ZoomCenter::from_choice_index) {
+                    (field.set)(chosen, center);
                 }
             }
             Shows::GameSpeed { field, .. } => {
@@ -1130,6 +1149,7 @@ impl<H: UiHost> Shell<H> {
                 Shows::Toggle { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
                 Shows::FrameRate { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
                 Shows::Slider { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
+                Shows::ZoomCenter { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
                 Shows::GameSpeed { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
             }
         }
@@ -1721,10 +1741,12 @@ mod tests {
         for (page, widgets) in Page::ALL.into_iter().zip(&pages) {
             let content: Vec<&Widget> = widgets.iter().filter(|w| !matches!(w, Widget::PageHeader(_) | Widget::Divider)).collect();
             if page == Page::Display {
-                assert_eq!(content.len(), 3);
+                assert_eq!(content.len(), 5);
                 assert!(matches!(content[0], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "frame_rate_limit", .. })));
                 assert!(matches!(content[1], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_smoothing", .. })));
                 assert!(matches!(content[2], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_step", .. })));
+                assert!(matches!(content[3], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_in_center", .. })));
+                assert!(matches!(content[4], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_out_center", .. })));
             } else if page == Page::GameSpeed {
                 assert_eq!(content.len(), 5);
                 for (i, widget) in content.iter().enumerate() {
@@ -1901,6 +1923,10 @@ mod tests {
             "EU4HARMONY_SETTINGS_FRAME_RATE_LIMIT" => "Frame rate limit".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_SMOOTHING" => "Map zoom smoothing".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_STEP" => "Map zoom step".to_string(),
+            "EU4HARMONY_SETTINGS_ZOOM_IN_CENTER" => "Map zoom-in center".to_string(),
+            "EU4HARMONY_SETTINGS_ZOOM_OUT_CENTER" => "Map zoom-out center".to_string(),
+            "EU4HARMONY_SETTINGS_ZOOM_CENTER_CURSOR" => "Mouse cursor".to_string(),
+            "EU4HARMONY_SETTINGS_ZOOM_CENTER_SCREEN" => "Screen center".to_string(),
             _ => key.to_string(),
         };
 
@@ -1968,6 +1994,27 @@ mod tests {
         let saved = chosen_settings(&window, &current, &page, 180, false);
         assert_eq!(saved.zoom_smoothing, 0);
         assert_eq!(saved.zoom_step, 200);
+        assert_eq!(saved.zoom_in_center, ZoomCenter::Cursor);
+        assert_eq!(saved.zoom_out_center, ZoomCenter::Cursor);
+
+        let _ = text_pos(&window, "Map zoom-in center");
+        let _ = text_pos(&window, "Map zoom-out center");
+        let screen_positions: Vec<(f32, f32)> = window
+            .draw(&Mono)
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::Text { x, y, text, .. } if text == "Screen center" => Some((x + 2.0, y + 8.0)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(screen_positions.len(), 2);
+        assert_eq!(window.mouse_down(&Mono, screen_positions[0].0, screen_positions[0].1), Some(Action::Chose("zoom_in_center", 1)));
+        assert_eq!(window.mouse_down(&Mono, screen_positions[1].0, screen_positions[1].1), Some(Action::Chose("zoom_out_center", 1)));
+        window.footer_mut()[RESTART_LINE] = footer_notice(&window, &current, &current, &page, 180, false, &short_words);
+        assert_eq!(restart_shown(&mut window), "");
+        let saved = chosen_settings(&window, &current, &page, 180, false);
+        assert_eq!(saved.zoom_in_center, ZoomCenter::Screen);
+        assert_eq!(saved.zoom_out_center, ZoomCenter::Screen);
     }
 
     fn has_action_button(page: &[Widget], target: &str) -> bool {
