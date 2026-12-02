@@ -337,6 +337,18 @@ pub(super) fn wait_background_save() {
     }
 }
 
+/// Polls live Lua `save_data` handlers on the OS main thread right before
+/// dispatching an asynchronous local autosave to the simulation thread.
+pub(crate) fn poll_live() {
+    if crate::base::thread_id() != crate::base::main_thread() {
+        return;
+    }
+    if with_data(|d| d.should_poll_live(true)) {
+        let polled = SAVE_HOOKS.get().map_or_else(Vec::new, |h| (h.collect_save_data)());
+        let _ = with_data(|d| d.apply_polled(polled));
+    }
+}
+
 /// Writes the entry with the game's writer, after the world's game state and
 /// before the checksum is taken of it.
 fn write_entry(m: Memory, writer: usize) -> Result<()> {
@@ -344,8 +356,10 @@ fn write_entry(m: Memory, writer: usize) -> Result<()> {
     // has delivered `on_session` (ADR save-data-is-asked-for-by-save-data).
     // Before `on_session` (an ironman setup save on load) or off the main
     // thread, the authoritative `current` map is written without polling Lua.
+    // For simulation-thread local autosaves, `poll_live()` was already called
+    // on the OS main thread immediately before dispatching the save job.
     let on_main = crate::base::thread_id() == crate::base::main_thread();
-    if !on_main {
+    if !on_main && !crate::base::is_sim_thread() {
         log!("saves: the world is written off the main thread; the data from each extension's last save_data is written");
     }
     let data = if with_data(|d| d.should_poll_live(on_main)) {

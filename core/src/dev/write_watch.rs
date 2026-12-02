@@ -641,14 +641,22 @@ fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
         return;
     }
     let main = if who_wrote {
-        if thread == MAIN.load(Ordering::Relaxed) {
-            if crate::render::drawing::main_holds() {
+        if crate::base::is_sim_thread() {
+            if crate::render::drawing::sim_holds_presentation() {
                 MAIN_LOCKED
             } else {
                 MAIN_UNLOCKED
             }
-        } else if crate::render::drawing::is_drawing_thread() {
-            DRAWING_THREAD
+        } else if thread == crate::base::main_thread() {
+            if crate::base::sim_thread() != 0 {
+                // Under the inverted two-thread model, the OS main thread is
+                // the presenting thread whose reads were captured.
+                DRAWING_THREAD
+            } else if crate::render::drawing::main_holds() {
+                MAIN_LOCKED
+            } else {
+                MAIN_UNLOCKED
+            }
         } else {
             OTHER_THREAD
         }
@@ -977,14 +985,14 @@ fn report(rva: usize, call: usize, reads: bool) {
     // others.
     if who_wrote {
         for (code, who) in [
-            (MAIN_UNLOCKED, "the main thread without the lock"),
+            (MAIN_UNLOCKED, "the simulation thread without the lock"),
             (OTHER_THREAD, "other threads"),
-            (MAIN_LOCKED, "the main thread with the lock"),
-            (DRAWING_THREAD, "the drawing thread"),
+            (MAIN_LOCKED, "the simulation thread with the lock"),
+            (DRAWING_THREAD, "the presenting thread"),
         ] {
             let of: Vec<&&Group> = groups.iter().filter(|g| g.main == code).collect();
             let writes: u64 = of.iter().map(|g| g.count.load(Ordering::Relaxed)).sum();
-            log!("write watch {rva:#x} #{call}: {writes} writes by {who} to what the drawing read, in {} groups", of.len());
+            log!("write watch {rva:#x} #{call}: {writes} writes by {who} to what presentation read, in {} groups", of.len());
         }
     }
     let listed = if who_wrote {
@@ -995,11 +1003,11 @@ fn report(rva: usize, call: usize, reads: bool) {
     for g in groups.into_iter().take(listed) {
         let class = ["static", "block", "new"][g.class as usize];
         let thread = match (who_wrote, g.main) {
-            (true, MAIN_UNLOCKED) => "main-unlocked",
-            (true, MAIN_LOCKED) => "main-locked",
-            (true, DRAWING_THREAD) => "drawing",
+            (true, MAIN_UNLOCKED) => "sim-unlocked",
+            (true, MAIN_LOCKED) => "sim-locked",
+            (true, DRAWING_THREAD) => "presenting",
             (true, _) => "other",
-            (false, 1) => "main",
+            (false, 1) => "watched",
             (false, _) => "other",
         };
         let kind = if g.kind == READ { "read" } else { "write" };
@@ -1044,12 +1052,15 @@ fn begun(w: &Watched, m: &Memory) -> bool {
     begun
 }
 
+static WATCHING_THREAD: AtomicU32 = AtomicU32::new(0);
+
 fn before(call: &mut Call) {
     // While a watch is on, a call of the watched function within itself only
     // counts; the observed function is looked up in the hooks' registry, a
     // read of the heap the watch may record.
+    let tid = crate::base::thread_id();
     if WATCHING.load(Ordering::SeqCst) != NONE {
-        if crate::base::thread_id() == crate::base::main_thread() && call.observed() == Some(WATCHING_ADDRESS.load(Ordering::SeqCst)) {
+        if tid == WATCHING_THREAD.load(Ordering::Acquire) && call.observed() == Some(WATCHING_ADDRESS.load(Ordering::SeqCst)) {
             DEPTH.fetch_add(1, Ordering::SeqCst);
         }
         return;
@@ -1058,7 +1069,7 @@ fn before(call: &mut Call) {
     let Some(address) = call.observed() else { return };
     let Some(index) = w.index(address) else { return };
     let m = call.memory();
-    if crate::base::thread_id() != crate::base::main_thread() || !begun(w, &m) || CALLS.load(Ordering::SeqCst) >= w.calls {
+    if !crate::base::is_world_thread() || !begun(w, &m) || CALLS.load(Ordering::SeqCst) >= w.calls {
         return;
     }
     let done = READ_DONE.load(Ordering::SeqCst);
@@ -1070,6 +1081,7 @@ fn before(call: &mut Call) {
     if !reads && w.reads() && done == 0 {
         return;
     }
+    WATCHING_THREAD.store(tid, Ordering::Release);
     WATCHING.store(index, Ordering::SeqCst);
     WATCHING_ADDRESS.store(address, Ordering::SeqCst);
     DEPTH.store(0, Ordering::SeqCst);
@@ -1079,6 +1091,7 @@ fn before(call: &mut Call) {
         Err(e) => {
             stop();
             WATCHING.store(NONE, Ordering::SeqCst);
+            WATCHING_THREAD.store(0, Ordering::Release);
             log!("write watch {:#x} #{}: not watched: {e}", w.rvas[index], CALLS.load(Ordering::SeqCst));
         }
     }
@@ -1088,7 +1101,8 @@ fn after(call: &mut Call) {
     // Before anything else, so that the framework's own work here is not
     // watched; a return from within the watched call only counts.
     let index = WATCHING.load(Ordering::SeqCst);
-    if index == NONE || crate::base::thread_id() != crate::base::main_thread() || call.observed() != Some(WATCHING_ADDRESS.load(Ordering::SeqCst)) {
+    if index == NONE || crate::base::thread_id() != WATCHING_THREAD.load(Ordering::Acquire) || call.observed() != Some(WATCHING_ADDRESS.load(Ordering::SeqCst))
+    {
         return;
     }
     if DEPTH.load(Ordering::SeqCst) > 0 {
@@ -1097,6 +1111,7 @@ fn after(call: &mut Call) {
     }
     stop();
     WATCHING.store(NONE, Ordering::SeqCst);
+    WATCHING_THREAD.store(0, Ordering::Release);
     let Some(w) = WATCHED.get() else { return };
     let number = CALLS.load(Ordering::SeqCst);
     report(w.rvas[index], number, index > 0);

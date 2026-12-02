@@ -100,7 +100,7 @@ const AFTER: usize = 0x70;
 const TICK_LIMIT: u32 = 0x7fff;
 /// The flag that forbids the random generator, set to a command's
 /// [`ONE_MACHINE`] while it executes.
-const RANDOM_FORBIDDEN: usize = 0x1fd10c4;
+use crate::native::objects::campaign::globals::RANDOM_FORBIDDEN;
 /// The function object the execution runs a command through, a
 /// `std::function` of 0x40 bytes: its vtable, whose `+0x10` is [`EXECUTE`]
 /// and `+0x20` destroys it (`(object, 0)` for one in place), the command at

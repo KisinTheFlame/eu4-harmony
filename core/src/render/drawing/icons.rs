@@ -1,18 +1,24 @@
-//! The map icons follow the drawing's camera (docs/plans/README.md#drawing,
-//! T3a). The interface places each map icon's window (a unit's flag and
-//! number, a trade node's, a siege's and the rest) where its point on the
-//! map shows with the camera of its update (`0x132e300`,
-//! docs/game/interface/frame-lifecycle.md, "Where the map icons are
-//! placed"); the drawing thread moves the camera between updates, and the
-//! icons stayed behind the map. Each placing is kept as the game makes it,
-//! and handed on with the frame prepared; before it draws, the drawing
-//! thread works each point out again with the camera as it is then, and
-//! moves the window by the difference.
+//! Map icons following the live camera on L1 frames. The interface places each
+//! map icon's window (unit flags, trade nodes, sieges, etc.) where its 3D map
+//! point projects during the full/L2 update (`0x132e300`,
+//! docs/game/interface/frame-lifecycle.md, "Where the map icons are placed").
+//! While a day runs on the simulation thread, the OS main thread moves the
+//! camera on L1 frames and re-projects each recorded icon across the camera's
+//! active views, parking behind-camera icons off-screen.
+use super::IDLER_CAMERA;
 use crate::base::called_by_game;
 use crate::native::memory::Memory;
+use crate::native::objects::camera::CameraViews;
 use crate::native::objects::gui::globals::SCALE as GRAPHICS;
 use crate::native::points::Point;
 use std::sync::Mutex;
+
+/// Off-screen park coordinates used when an icon moves behind the camera
+/// plane (`w <= 0` or clip depth outside `[0, 1]`) during L1 panning so it is
+/// neither mirror-projected back onto the screen nor frozen on-screen.
+const OFF_SCREEN_PUT: [i32; 2] = [-100_000, -100_000];
+/// Minimum positive clip-space `w` accepted for perspective division.
+const MIN_CLIP_W: f32 = 1e-3;
 
 /// In the placing, the window put at its place: `mov rdx, [rsp + 0xb8]`, the
 /// place's two i32, before `call r8`, the window's slot `+0x30`. Here
@@ -99,7 +105,7 @@ fn should_record(on_main: bool, drawing_on: bool, has_prepared_idler: bool, wind
 /// the placing's stack.
 #[called_by_game]
 extern "C" fn placed(window: usize, frame: usize) {
-    if !should_record(super::on_main(), super::drawing_on(), super::has_prepared_idler(), window) {
+    if !should_record(super::on_main(), super::drawing_on(), super::recording_icons(), window) {
         return;
     }
     let m = crate::native::hooked_memory();
@@ -141,10 +147,61 @@ pub(super) fn clear() {
     PREPARED.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
-/// Before the drawing thread draws a frame, under the lock: each icon of the
-/// frame prepared moved to where its point shows now. Returns whether any icon
-/// changed position.
-pub(super) fn follow_camera(m: &Memory) -> crate::base::Result<bool> {
+fn read_view_matrix(m: &Memory, view_addr: usize) -> crate::base::Result<[[f32; 4]; 4]> {
+    let mut raw = [0u8; 64];
+    m.read_into(view_addr + MATRIX, &mut raw)?;
+    Ok(std::array::from_fn(|r| {
+        std::array::from_fn(|c| {
+            let at = (r * 4 + c) * 4;
+            f32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]])
+        })
+    }))
+}
+
+/// Projects a 3D map point through one camera view matrix into screen GUI
+/// coordinates, rejecting points behind the camera (`w <= MIN_CLIP_W`), outside
+/// Direct3D 9 clip depth `[0.0, 1.0]`, or with extreme/non-finite coordinates.
+fn project_point(row: &[[f32; 4]; 4], point: [f32; 3], half: f32, minus_half: f32, width: f32, height: f32) -> Option<[f32; 2]> {
+    let [x, y, z] = point;
+    let v: [f32; 4] = std::array::from_fn(|c| x * row[0][c] + y * row[1][c] + z * row[2][c] + row[3][c]);
+    if !v[3].is_finite() || v[3] <= MIN_CLIP_W {
+        return None;
+    }
+    let inv_w = 1.0 / v[3];
+    let depth = v[2] * inv_w;
+    if !depth.is_finite() || !(0.0..=1.0).contains(&depth) {
+        return None;
+    }
+    let sx = (v[0] * inv_w * half + half) * width;
+    let sy = (v[1] * inv_w * minus_half + half) * height;
+    if !sx.is_finite() || !sy.is_finite() || sx.abs() > 1_000_000.0 || sy.abs() > 1_000_000.0 {
+        return None;
+    }
+    Some([sx, sy])
+}
+
+/// Projects `point` across all active views of the camera and selects the
+/// valid projection closest to the horizontal center of the viewport so icons
+/// track seamlessly across horizontal world-wrap seams.
+fn project_across_views(views: &[[[f32; 4]; 4]], point: [f32; 3], half: f32, minus_half: f32, width: f32, height: f32) -> Option<[f32; 2]> {
+    let center_x = width * 0.5;
+    let mut best: Option<([f32; 2], f32)> = None;
+    for row in views {
+        if let Some(screen) = project_point(row, point, half, minus_half, width, height) {
+            let dist = (screen[0] - center_x).abs();
+            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
+                best = Some((screen, dist));
+            }
+        }
+    }
+    best.map(|(screen, _)| screen)
+}
+
+/// Before an L1 frame draws, under the presentation lock: moves each icon of
+/// the prepared frame to where its map point projects under the live camera
+/// (across all active world-wrap views), parking behind-camera icons off-screen.
+/// Returns whether any icon changed position.
+pub(super) fn follow_camera(m: &Memory, idler: usize) -> crate::base::Result<bool> {
     let mut icons = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
     if icons.is_empty() {
         return Ok(false);
@@ -153,31 +210,39 @@ pub(super) fn follow_camera(m: &Memory) -> crate::base::Result<bool> {
     let (half, minus_half) = (f32_at(m.at(HALF))?, f32_at(m.at(MINUS_HALF))?);
     let size = m.u64(m.ptr(m.at(GRAPHICS))? + SCREEN_SIZE)?;
     let (width, height) = (size as u32 as i32 as f32, (size >> 32) as u32 as i32 as f32);
-    let mut cached_matrix: Option<(usize, [[f32; 4]; 4])> = None;
+
+    let camera = m.ptr(idler + IDLER_CAMERA)?;
+    let mut camera_view_addrs = [0usize; 3];
+    let mut active_views = Vec::with_capacity(3);
+    if camera != 0 {
+        let views = CameraViews::read(m, camera)?;
+        camera_view_addrs = views.all_addrs();
+        let (addrs, count) = views.active_addrs();
+        for &view_addr in &addrs[..count] {
+            active_views.push(read_view_matrix(m, view_addr)?);
+        }
+    }
+
+    let mut cached_other: Option<(usize, [[f32; 4]; 4])> = None;
     let mut any_moved = false;
     for icon in icons.iter_mut() {
-        let row = match cached_matrix {
-            Some((addr, row)) if addr == icon.matrix => row,
-            _ => {
-                let mut raw = [0u8; 64];
-                m.read_into(icon.matrix + MATRIX, &mut raw)?;
-                let row: [[f32; 4]; 4] = std::array::from_fn(|r| {
-                    std::array::from_fn(|c| {
-                        let at = (r * 4 + c) * 4;
-                        f32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]])
-                    })
-                });
-                cached_matrix = Some((icon.matrix, row));
-                row
-            }
+        let projected = if !active_views.is_empty() && camera_view_addrs.contains(&icon.matrix) {
+            project_across_views(&active_views, icon.point, half, minus_half, width, height)
+        } else {
+            let row = match cached_other {
+                Some((addr, row)) if addr == icon.matrix => row,
+                _ => {
+                    let row = read_view_matrix(m, icon.matrix)?;
+                    cached_other = Some((icon.matrix, row));
+                    row
+                }
+            };
+            project_point(&row, icon.point, half, minus_half, width, height)
         };
-        let [x, y, z] = icon.point;
-        let v: [f32; 4] = std::array::from_fn(|c| x * row[0][c] + y * row[1][c] + z * row[2][c] + row[3][c]);
-        if v[3] == 0.0 {
-            continue;
-        }
-        let screen = [(v[0] / v[3] * half + half) * width, (v[1] / v[3] * minus_half + half) * height];
-        let put = [moved(icon.put[0], icon.screen[0], screen[0]), moved(icon.put[1], icon.screen[1], screen[1])];
+        let put = match projected {
+            Some(screen) => [moved(icon.put[0], icon.screen[0], screen[0]), moved(icon.put[1], icon.screen[1], screen[1])],
+            None => OFF_SCREEN_PUT,
+        };
         if put == icon.last_put {
             continue;
         }
@@ -208,7 +273,7 @@ fn moved(put: i32, was: f32, now: f32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{moved, should_record};
+    use super::{moved, project_across_views, project_point, should_record};
 
     #[test]
     fn a_window_moves_by_what_its_point_moved() {
@@ -224,5 +289,31 @@ mod tests {
         assert!(!should_record(false, true, true, 0x1000));
         assert!(!should_record(true, false, true, 0x1000));
         assert!(should_record(true, true, true, 0x1000));
+    }
+
+    #[test]
+    fn projection_rejects_behind_camera_and_out_of_depth_points() {
+        // Simple identity-like clip matrix where v = (x, y, z, w_bias + z).
+        let mat = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.5, 1.0], [0.0, 0.0, 0.0, 0.0]];
+        // In front: w = 2.0, depth = 0.5 -> valid screen center.
+        let front = project_point(&mat, [0.0, 0.0, 2.0], 0.5, -0.5, 1920.0, 1080.0);
+        assert_eq!(front, Some([960.0, 540.0]));
+        // Behind camera: w = -2.0 -> rejected (no perspective mirror flip!).
+        assert_eq!(project_point(&mat, [0.5, 0.5, -2.0], 0.5, -0.5, 1920.0, 1080.0), None);
+        // Near clip plane zero w -> rejected.
+        assert_eq!(project_point(&mat, [0.5, 0.5, 0.0001], 0.5, -0.5, 1920.0, 1080.0), None);
+        // Depth > 1.0 -> rejected.
+        let past_far = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.5, 1.0], [0.0, 0.0, 0.0, 0.0]];
+        assert_eq!(project_point(&past_far, [0.0, 0.0, 2.0], 0.5, -0.5, 1920.0, 1080.0), None);
+    }
+
+    #[test]
+    fn world_wrap_selects_active_view_closest_to_viewport_center() {
+        // View 0 shifted far off-screen to the left (ndc x = -3.0);
+        // View 1 wrapped onto the screen center (ndc x = 0.1).
+        let view0 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.5, 0.0], [-3.0, 0.0, 0.5, 1.0]];
+        let view1 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.5, 0.0], [0.1, 0.0, 0.5, 1.0]];
+        let chosen = project_across_views(&[view0, view1], [0.0, 0.0, 0.0], 0.5, -0.5, 1000.0, 1000.0).unwrap();
+        assert!((chosen[0] - 550.0).abs() < 1e-3, "expected wrapped view x=550, got {}", chosen[0]);
     }
 }

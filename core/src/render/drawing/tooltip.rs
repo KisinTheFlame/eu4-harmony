@@ -1,18 +1,17 @@
-//! The tooltip with the drawing thread. The in-game frame updates the
-//! tooltips after its drawing (`0x6eb6e0` → `0x1414ef0`): the element under
-//! the cursor, its tooltip built again when its text changed, which draws the
-//! text into a texture in a scene of the renderer's, and the tooltip put
-//! where the cursor is. The main thread does that update before the frame is
-//! prepared instead ([`update`]), so that its scene comes before the frame is
-//! handed on; and between updates, which at speed 5 come once a day, the
-//! drawing thread keeps the tooltip at the cursor ([`follow_cursor`]), as it
-//! does the map icons at the camera (docs/game/interface/frame-lifecycle.md,
-//! "Frames late at speed 5").
+//! Tooltip preparation and L1 cursor-following under the simulation-thread
+//! model. The in-game frame normally updates tooltips after its drawing
+//! (`0x6eb6e0` → `0x1414ef0`). For staged frames, the OS main thread runs
+//! [`update`] while holding `WorldGate` before staging and skips the post-draw
+//! `0x6eb6e0` call; between full/L2 frames, L1 frames move the prepared tooltip
+//! window with the live cursor ([`follow_cursor`]). For inline/paused frames,
+//! `0x815946` runs `0x6eb6e0` natively after `0xe1ac80` clears temporary map
+//! highlights so hovered highlights stay visible.
 use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::base::called_by_game;
 use crate::native::memory::Memory;
 use crate::native::objects::gui::element;
 use crate::native::points::Point;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const WINDOW_DEAD: usize = 0xc4;
@@ -20,16 +19,26 @@ const WINDOW_DEAD: usize = 0xc4;
 pub(super) fn points() -> Vec<Point> {
     vec![
         // mov rax, [r13 + 0x11c0]; cmp byte ptr [rax + 0x530], 0; je;
-        // movss xmm1, [r13 + 0x310]; mov rcx, r13: the tooltips' update's
-        // condition and arguments, after the drawing.
+        // movss xmm1, [r13 + 0x310]: the tooltips' update's condition and time,
+        // after the drawing.
         Point::keep(
             0x81592d,
-            "49 8b 85 c0 11 00 00 80 b8 30 05 00 00 00 74 11 f3 41 0f 10 8d 10 03 00 00 49 8b cd",
+            "49 8b 85 c0 11 00 00 80 b8 30 05 00 00 00 74 11 f3 41 0f 10 8d 10 03 00 00",
             "the tooltips updated after the drawing, the condition",
         )
         .uses(&[IDLER_MAP, MAP_TOOLTIPS_ON, IDLER_TOOLTIPS_TIME]),
-        // call 0x6eb6e0 (UPDATE), its target in the bytes kept.
-        Point::write(UPDATE_AFTER_DRAWING, "e8 92 5d ed ff", "the tooltips updated after the drawing", "0f 1f 44 00 00"),
+        // mov rcx, r13; call 0x6eb6e0 (UPDATE): skipped only when this frame
+        // was staged and already ran `tooltip::update`; inline/paused frames
+        // still run `0x6eb6e0` here (after `0xe1ac80`) so tooltip-driven
+        // temporary map highlights stay visible.
+        Point::jump(
+            UPDATE_AFTER_DRAWING,
+            "49 8b cd e8 92 5d ed ff",
+            "the tooltips updated after the drawing",
+            update_after_drawing_stub as *const () as usize,
+            &UPDATE_AFTER_RESUME,
+        ),
+        Point::keep(UPDATE_AFTER_DONE, "41 c6 45 70 01", "after the tooltips updated after the drawing"),
         // mov rcx, [rcx + 0x3b0]; test rcx, rcx: the idler's tooltips.
         Point::keep(UPDATE, "48 8b 89 b0 03 00 00 48 85 c9", "the tooltips' update"),
         Point::jump(PLACED, "4c 8b 5e 08 48 8b 85 a0 00 00 00", "the tooltip's place worked out", placed_stub as *const () as usize, &PLACED_RESUME),
@@ -74,14 +83,42 @@ pub(super) fn points() -> Vec<Point> {
 /// scene after the frame was prepared, and held the drawing thread back to
 /// the next update; at speed 5 the text under the cursor changes every day.
 /// That call after the drawing is taken out: when staging for the drawing
-/// thread, `prepare::scene` first rebuilds `scene+0x298` (`DRAW_LIST`), which
+/// thread, `present::prepare_scene` first rebuilds `scene+0x298` (`DRAW_LIST`), which
 /// tooltip hit-testing (`0x14debe0` / `0x14de440` → `0x14dda50`) reads; when
 /// falling back to main-thread drawing, `draw_here` (`0x14dd010`) rebuilds it
 /// before `update` runs. Its only caller in the game is `0x815949`.
 const UPDATE: usize = 0x6eb6e0;
 /// The idler's tooltips, which the update reads first (`0x6eb6e0`).
 const IDLER_TOOLTIPS: usize = 0x3b0;
-const UPDATE_AFTER_DRAWING: usize = 0x815949;
+const UPDATE_AFTER_DRAWING: usize = 0x815946;
+const UPDATE_AFTER_DONE: usize = 0x81594e;
+resume!(UPDATE_AFTER_RESUME: UPDATE_AT = UPDATE, UPDATE_AFTER_DONE_AT = UPDATE_AFTER_DONE);
+/// Set by `staged::stage_or_fallback` when a staged frame already ran `tooltip::update`
+/// before staging, telling `update_after_drawing_stub` to skip the post-draw
+/// `0x6eb6e0` call on that frame while letting inline/paused frames run it
+/// after `0xe1ac80` in vanilla order.
+static SKIP_AFTER_DRAW: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn mark_updated_before_draw(skip: bool) {
+    SKIP_AFTER_DRAW.store(skip, Ordering::Release);
+}
+
+#[unsafe(naked)]
+extern "C" fn update_after_drawing_stub() {
+    std::arch::naked_asm!(
+        "xor eax, eax",
+        "xchg byte ptr [rip + {skip}], al",
+        "test al, al",
+        "jne 2f",
+        "mov rcx, r13",
+        "call qword ptr [rip + {update}]",
+        "2:",
+        "jmp qword ptr [rip + {done}]",
+        skip = sym SKIP_AFTER_DRAW,
+        update = sym UPDATE_AT,
+        done = sym UPDATE_AFTER_DONE_AT,
+    );
+}
 const IDLER_TOOLTIPS_TIME: usize = 0x310;
 const MAP_TOOLTIPS_ON: usize = 0x530;
 /// In the tooltip's build and placing (`0x1415390`, `rsi` the tooltips,

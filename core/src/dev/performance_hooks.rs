@@ -27,7 +27,9 @@ fn refresh_context() -> game::GResult<()> {
     if !(0..=4).contains(&index) {
         return Err("invalid game speed during performance collection".to_string().into());
     }
-    performance::context(crate::session::sessions::number(), index as u32 + 1, game::paused(m, &world)?, crate::render::drawing::target_interval());
+    let paused = game::paused(m, &world)?;
+    let target = if paused { None } else { crate::render::drawing::target_interval() };
+    performance::context(crate::session::sessions::number(), index as u32 + 1, paused, target);
     Ok(())
 }
 
@@ -63,10 +65,11 @@ pub fn day_ends(call: &Call) {
 }
 
 pub fn main_draws(_: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
-        // The native path has no separately published frame: its interface
-        // is ready when the in-game drawing is entered. This includes the
-        // main-thread fallback and the drawing-thread speed-up left off.
+    if crate::base::thread_id() == crate::base::main_thread() && !crate::render::drawing::is_prepared_draw() {
+        // The native/inline path has no separately published frame: its
+        // interface is ready when the in-game drawing is entered. Prepared
+        // full/L2 frames call `probes::frame_prepared()` during staging, and
+        // L1 presentation-only draws reuse the last prepared frame.
         performance::prepared();
     }
 }

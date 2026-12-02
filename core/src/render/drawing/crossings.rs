@@ -1,12 +1,12 @@
-//! The crossings (GLOSSARY): where the main thread changes what the drawing
-//! thread reads and cannot wait for the frame's preparation (what can is
-//! [`super::deferred`]). Each is caught where the game's code enters it, some
-//! at the bottom whatever path led there (a scene of the renderer's begun, a
-//! mesh object let go that is not deferred): in a day the main thread takes the lock there, and the
-//! frame prepared is marked changed, so that the drawing thread draws nothing
-//! until the next update finishes what the crossing began. Also the count,
-//! for the log, of the crossings and of how long each held the frames back.
-use super::{drawing_on, is_drawing_thread, main_side, on_main, MainLock};
+//! The crossings (GLOSSARY): where the simulation thread changes what the OS
+//! main thread's concurrent L1/prepared drawing reads and cannot wait for the
+//! next full frame's preparation (what can is [`super::deferred`]). Each is
+//! caught where the game's code enters it, some at the bottom whatever path
+//! led there (a scene of the renderer's begun, a mesh object let go that is
+//! not deferred): in a day the simulation thread takes the presentation lock
+//! there, and the prepared frame is marked changed so L1 drawing holds back
+//! until the next full update finishes what the crossing began.
+use super::{drawing_on, on_sim, sim_holds, GATE};
 use crate::base::called_by_game;
 use crate::native::hooks::Call;
 use crate::native::points::Point;
@@ -38,41 +38,25 @@ impl CrossingsTracker {
         }
     }
 
-    /// Runs a main-thread crossing through [`super::turns::MainSide`],
-    /// promoting transient lock-order ownership and recording hold-back only
-    /// while threaded drawing is active.
-    fn record_main_crossing(
-        &self,
-        drawing_on: bool,
-        on_main: bool,
-        into: usize,
-        now: Instant,
-        main: &mut super::turns::MainSide,
-        lock: &impl super::turns::Lock,
-    ) -> bool {
-        if !on_main || !drawing_on {
+    /// Runs a simulation-thread crossing through [`super::sim::TwoThreadGate`],
+    /// taking the presentation lock and recording hold-back while simulation
+    /// concurrency is active.
+    fn record_sim_crossing(&self, drawing_on: bool, on_sim: bool, into: usize, now: Instant, gate: &super::sim::TwoThreadGate) -> bool {
+        if !on_sim || !drawing_on {
             return false;
         }
-        let took = main.crossing(lock);
+        let took = gate.sim_cross_presentation();
         self.record_crossing(into, now, took);
         true
     }
 
-    /// Runs a main-thread renderer call: skips work when `main` already holds
-    /// the presentation lock, and otherwise records a crossing.
-    fn renderer_call(
-        &self,
-        drawing_on: bool,
-        on_main: bool,
-        into: usize,
-        now: Instant,
-        main: &mut super::turns::MainSide,
-        lock: &impl super::turns::Lock,
-    ) -> bool {
-        if !on_main || !drawing_on || main.holds() {
+    /// Runs a simulation-thread renderer call: skips work when simulation
+    /// already holds the presentation lock, and otherwise records a crossing.
+    fn renderer_call(&self, drawing_on: bool, on_sim: bool, into: usize, now: Instant, gate: &super::sim::TwoThreadGate) -> bool {
+        if !on_sim || !drawing_on || gate.sim_holds_presentation() {
             return false;
         }
-        self.record_main_crossing(drawing_on, on_main, into, now, main, lock)
+        self.record_sim_crossing(drawing_on, on_sim, into, now, gate)
     }
 
     fn record_lock_order(&self, into: usize, took_lock: bool) {
@@ -285,10 +269,10 @@ pub(crate) const SCENE_BEGINS: usize = 0x16d4e00;
 const RENDERER_DECLARATION: usize = 0x108;
 
 fn scene_begins(call: &mut Call) {
-    if on_main() {
+    if on_sim() {
         renderer_crossing(call.observed().unwrap_or(0));
-    } else if drawing_on() && !is_drawing_thread() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
-        log!("drawing: thread {} began a scene of the renderer, which the drawing thread may be drawing with", crate::base::thread_id());
+    } else if drawing_on() && super::staged::is_active() && !super::on_main() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
+        log!("drawing: thread {} began a scene of the renderer while the main thread may be drawing", crate::base::thread_id());
     }
 }
 
@@ -316,7 +300,7 @@ const RENDERER_TABLE: [usize; 81] = [
     0x16d4f00, 0x16d4e70, 0x16d6990, 0x16d6fc0, 0x16d65d0, 0x16d6640, 0x16d6890, 0x16d5e00, 0x16d5f20, 0x16d79b0, 0x16d76d0, 0x16d7760, 0x16d7930, 0x16d22e0,
     0x16d73e0, 0x16d70d0, 0x16d71b0, 0x16d8560, 0x16d50e0, 0, 0x16d4e90, 0x16d5f10, 0x16d7110, 0, 0x16dab80, 0x16d8e60, 0x16d8e50, 0x16d8990, 0, 0x16d8080, 0,
     0x16d7dd0, 0x16d4c50, 0x16d8eb0, 0x16d7030, 0x16d4da0, 0x16d8820, 0x16d4e00, 0x16d4e50, 0x16d8ea0, 0x16d8d30, 0, 0x16d8d70, 0, 0, 0x16d4c10, 0x16d8ed0,
-    0x16d8e20, 0x16d96f0, 0x16d4b20, 0x16d4a40, 0x16d4db0, 0x16d4bb0, 0x16d8d20, 0x16d66f0, 0x16d7de0, 0x16d7f30, 0x16d80f0, 0x16d4fa0, 0x16d9750, 0x16d7770,
+    0x16d8e20, 0x16d96f0, 0x16d4b20, 0x16d4a40, 0x16d4db0, 0x16d4bb0, 0x16d8d20, 0x16d66f0, 0x16d7de0, 0, 0x16d80f0, 0x16d4fa0, 0x16d9750, 0x16d7770,
     0x16d79c0, 0x16d88c0, 0x16d8ca0, 0x16d4c80, 0x16d82b0, 0x16d7e70,
 ];
 static RENDERER_ORIGINALS: [AtomicUsize; 81] = [const { AtomicUsize::new(0) }; 81];
@@ -336,21 +320,19 @@ const RENDERER_ENTRY_LEN: usize = 16;
 /// drawing"): held back each time, the frame was never drawn.
 #[called_by_game]
 extern "C" fn renderer_called(slot: usize) {
-    if !drawing_on() || super::main_holds() {
+    if !drawing_on() || sim_holds() {
         return;
     }
     renderer_crossing(crate::native::hooked_memory().at(RENDERER_TABLE[slot]));
 }
 
-fn renderer_crossing(into: usize) {
-    if !on_main() || !drawing_on() || super::main_holds() {
+pub(super) fn renderer_crossing(into: usize) {
+    if !drawing_on() || !on_sim() {
         return;
     }
-    main_side(|s| {
-        if TRACKER.renderer_call(true, true, into, Instant::now(), s, &MainLock) {
-            crate::native::probes::frame_invalidated();
-        }
-    });
+    if TRACKER.renderer_call(true, true, into, Instant::now(), &GATE) {
+        crate::native::probes::frame_invalidated();
+    }
 }
 
 macro_rules! renderer_entries {
@@ -362,8 +344,8 @@ macro_rules! renderer_entries {
 
 /// One entry for each slot of the table, [`RENDERER_ENTRY_LEN`] bytes apart:
 /// the slot's number in `eax`, in which a call through a pointer passes
-/// nothing, then what every entry does: on the main thread (the thread's id
-/// at `gs:[0x48]`), tell [`renderer_called`], keeping every register an
+/// nothing, then what every entry does: on the simulation thread (the thread's
+/// id at `gs:[0x48]`), tell [`renderer_called`], keeping every register an
 /// argument may be in; then go on to the slot's function as if the game had
 /// called it.
 #[unsafe(naked)]
@@ -372,13 +354,13 @@ extern "C" fn renderer_entries() {
         renderer_entries!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39
             40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80),
         "mov r11d, dword ptr gs:[0x48]",
-        "cmp r11d, dword ptr [rip + {main}]",
+        "cmp r11d, dword ptr [rip + {sim}]",
         "jne 4f",
         call_rust!(called, "mov ecx, eax", call renderer_called),
         "4:",
         "lea r11, [rip + {originals}]",
         "jmp qword ptr [r11 + rax * 8]",
-        main = sym crate::base::MAIN_THREAD,
+        sim = sym crate::base::SIM_THREAD,
         renderer_called = sym renderer_called,
         originals = sym RENDERER_ORIGINALS,
     );
@@ -416,9 +398,10 @@ fn persistent_locks(m: &crate::native::memory::Memory) -> [usize; 1] {
     }
 }
 
-/// Seeds long-lived heap locks known to be taken by the drawing thread so the
-/// very first session's initial frames do not have an AB-BA window before the
-/// drawing thread enters them. Must be called on the drawing thread.
+/// Seeds long-lived heap locks known to be taken during concurrent main-thread
+/// presentation so the very first session's initial frames do not have an
+/// AB-BA window before the OS main thread enters them. Must be called on the
+/// OS main thread before the simulation thread runs.
 pub(super) fn seed_persistent_locks(m: &crate::native::memory::Memory) {
     for lock in persistent_locks(m) {
         if lock != 0 {
@@ -427,8 +410,8 @@ pub(super) fn seed_persistent_locks(m: &crate::native::memory::Memory) {
     }
 }
 
-/// Drops transient heap locks from [`LOCK_ORDER`] once the drawing thread has
-/// stopped drawing the previous idler, while keeping static locks inside the
+/// Drops transient heap locks from [`LOCK_ORDER`] once the simulation thread
+/// has been quiesced for an idler switch, while keeping static locks inside the
 /// game image and long-lived heap locks (like `*TEXTURE_MANAGER_LOCK`) so the
 /// next session's first frames do not reopen an AB-BA window.
 pub(super) fn reset_lock_order(m: &crate::native::memory::Memory) {
@@ -461,21 +444,18 @@ fn lock_taken(lock: usize, by: usize) {
     if !drawing_on() || lock == crate::native::hooked_memory().at(STREAM_LOCALE_LOCK) {
         return;
     }
-    let tid = crate::base::thread_id();
-    let on_drawing = tid == super::DRAWING_THREAD.load(Ordering::Relaxed);
-    let on_main_unheld = !on_drawing && tid == crate::base::main_thread() && !super::main_holds();
-    if !on_drawing && !on_main_unheld {
+    let on_drawing = super::is_learning_presentation_locks();
+    let on_sim_unheld = !on_drawing && on_sim() && !sim_holds();
+    if !on_drawing && !on_sim_unheld {
         return;
     }
-    match LOCK_ORDER.observe(lock, on_drawing, on_main_unheld) {
+    match LOCK_ORDER.observe(lock, on_drawing, on_sim_unheld) {
         LockAction::WarnOverflow => {
-            log!("drawing: the drawing thread took more than {LOCK_ORDER_CAPACITY} of the game's locks; the rest are not kept in order");
+            log!("drawing: concurrent drawing took more than {LOCK_ORDER_CAPACITY} of the game's locks; the rest are not kept in order");
         }
         LockAction::TakePresentationFirst => {
-            main_side(|s| {
-                let took = s.crossing(&MainLock);
-                TRACKER.record_lock_order(crate::native::hooked_memory().at(by), took);
-            });
+            let took = GATE.sim_cross_presentation();
+            TRACKER.record_lock_order(crate::native::hooked_memory().at(by), took);
         }
         LockAction::None => {}
     }
@@ -491,14 +471,17 @@ pub(super) fn mesh_let_go(into: usize) {
     if !drawing_on() {
         return;
     }
-    let held = if on_main() {
+    if super::on_main() {
+        return;
+    }
+    let held = if on_sim() {
         crossing(into);
-        main_side(|s| s.holds())
+        sim_holds()
     } else {
         false
     };
-    // Let go with the lock not held, the drawing thread may draw it: which
-    // thread, and from where, the first few times.
+    // Let go with the lock not held, concurrent main-thread drawing may draw it:
+    // record which thread and call stack the first few times.
     if !held && UNHELD_LOGGED.fetch_add(1, Ordering::Relaxed) < MOST_UNHELD_LOGGED {
         let mut frames = [std::ptr::null_mut(); 16];
         let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(1, 16, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
@@ -508,13 +491,7 @@ pub(super) fn mesh_let_go(into: usize) {
             .map(|&f| f as usize)
             .map(|f| if f >= base && f < base + 0x3000000 { format!("{:#x}", f - base) } else { format!("!{f:#x}") })
             .collect();
-        let thread = if is_drawing_thread() {
-            "the drawing thread"
-        } else if on_main() {
-            "the main thread"
-        } else {
-            "another thread"
-        };
+        let thread = if on_sim() { "the simulation thread" } else { "another thread" };
         log!("drawing: {thread} let a mesh object go without the lock: {}", stack.join(" < "));
     }
 }
@@ -555,14 +532,12 @@ static TRACKER: CrossingsTracker = CrossingsTracker::new();
 /// `into`: the lock first, kept until the next check for a frame inside the
 /// day.
 pub(super) fn crossing(into: usize) {
-    if !on_main() || !drawing_on() {
+    if !drawing_on() || !on_sim() {
         return;
     }
-    main_side(|s| {
-        if TRACKER.record_main_crossing(true, true, into, Instant::now(), s, &MainLock) {
-            crate::native::probes::frame_invalidated();
-        }
-    });
+    if TRACKER.record_sim_crossing(true, true, into, Instant::now(), &GATE) {
+        crate::native::probes::frame_invalidated();
+    }
 }
 
 /// The crossing that holds the frame prepared back, if one does (0 when it
@@ -592,19 +567,6 @@ pub(super) fn logged(base: usize) -> (u64, String) {
 mod tests {
     use super::*;
     use std::time::Duration;
-
-    #[derive(Default)]
-    struct TestLock(Mutex<Vec<&'static str>>);
-
-    impl super::super::turns::Lock for TestLock {
-        fn take(&self, _: super::super::turns::At) -> Duration {
-            self.0.lock().unwrap().push("take");
-            Duration::ZERO
-        }
-        fn give(&self) {
-            self.0.lock().unwrap().push("give");
-        }
-    }
 
     #[test]
     fn lock_order_learns_drawing_locks_warns_once_on_overflow_and_orders_unheld_main_thread() {
@@ -639,25 +601,28 @@ mod tests {
     }
 
     #[test]
-    fn renderer_call_skips_when_drawing_off_or_main_holds_and_crosses_when_unheld() {
-        let lock = TestLock::default();
-        let mut main = super::super::turns::MainSide::new();
+    fn renderer_call_skips_when_drawing_off_or_sim_holds_and_crosses_when_unheld() {
+        let gate = super::super::sim::TwoThreadGate::new();
         let tracker = CrossingsTracker::new();
         let now = Instant::now();
 
-        main.day_begins(&lock);
-        assert!(!tracker.renderer_call(false, true, 0x1000, now, &mut main, &lock));
-        assert!(!main.holds());
+        let turn = gate.begin_main_turn(true, None);
+        gate.end_main_turn(turn, Some(super::super::sim::SimJob { app: 1, session: 1, run_autosave: false, run_session_update: true }));
+        let _ = gate.sim_take_job().expect("job");
+
+        assert!(!tracker.renderer_call(false, true, 0x1000, now, &gate));
+        assert!(!gate.sim_holds_presentation());
         assert_eq!(tracker.holding_back(), None);
 
-        assert!(tracker.renderer_call(true, true, 0x2000, now, &mut main, &lock));
-        assert!(main.holds());
+        assert!(tracker.renderer_call(true, true, 0x2000, now, &gate));
+        assert!(gate.sim_holds_presentation());
         assert_eq!(tracker.holding_back(), Some(0x2000));
 
-        assert!(!tracker.renderer_call(true, true, 0x3000, now, &mut main, &lock));
+        assert!(!tracker.renderer_call(true, true, 0x3000, now, &gate));
 
-        main.frame_check(&lock);
-        assert!(!main.holds());
+        gate.sim_frame_check();
+        assert!(!gate.sim_holds_presentation());
+        gate.sim_finish_job();
     }
 
     #[test]

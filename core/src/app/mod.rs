@@ -55,6 +55,7 @@ fn wire_all() {
         },
     });
     render::window_input::set_hooks(render::window_input::InputHooks { is_modal: framework_ui::modal, on_wheel: tweaks::camera_zoom::before_sdl_wheel });
+    render::drawing::set_poll_save_data(session::saves::poll_live);
     text::unicode::set_on_texture_replaced(render::drawing::evict_texture_desc);
     tweaks::hidden::set_hooks(tweaks::hidden::HiddenHooks { on_early_sync: proxy::sync_once });
     session::sessions::set_listener(|happening| {
@@ -76,12 +77,14 @@ fn wire_all() {
                 base::log::checkpoint();
             }
             Happening::CampaignChanges => {
+                render::drawing::pause_for_main_draw();
                 speed::on_world_reset();
                 capabilities::game::signals::load_begin();
                 capabilities::game::orders::world_replaced();
                 remote::campaign_changes();
             }
             Happening::WorldReset(world_ptr) => {
+                render::drawing::pause_for_main_draw();
                 speed::on_world_reset();
                 repairs::world_reset(&native::hooked_memory(), world_ptr);
                 dev::world_reset();
@@ -97,6 +100,7 @@ fn wire_all() {
                 repairs::after_history(&native::hooked_memory());
             }
             Happening::Restarting => {
+                render::drawing::pause_for_main_draw();
                 speed::saving::background::wait();
                 remote::restarting();
             }

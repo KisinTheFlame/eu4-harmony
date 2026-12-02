@@ -5,7 +5,7 @@
 //! [`super::modifier_set::sum_live`], keeping the `by_modifier` decoding,
 //! per-thread `FastIndex`, SSE2 empty-slot skipping, and native
 //! allocator/source-vector logic in one shared module.
-use super::modifier_set::{self, ADDED_CAP, ADDED_VEC_PUSH, CAP, PAIRS_OWNER};
+use super::modifier_set::{self, ADDED_CAP, CAP, PAIRS_OWNER};
 use crate::base::called_by_game;
 use crate::native::objects::campaign::modifier_set::{BY_MODIFIER, COUNT, PAIRS};
 use crate::native::points::{Function, Point};
@@ -48,7 +48,6 @@ fn points() -> Vec<Point> {
         Point::replace(ADD, "40 55 41 55 48 83 ec 48 4c 63 4a 64 45 33 c0 4c", "modifiers added to a set", add as Sum, &ORIGINAL_ADD).uses(&[COUNT]),
         Point::replace(TAKE_AWAY, "40 55 41 55 48 83 ec 48 4c 63 4a 64 45 33 c0 4c", "modifiers taken from a set", take_away as Sum, &ORIGINAL_TAKE_AWAY)
             .uses(&[COUNT]),
-        Point::keep(ADDED_VEC_PUSH, "48 89 5c 24 20 55 56 41 54 48 83 ec 20 48 8b 41 08", "modifier set's source vector push"),
         Point::keep(0x8ea4a6, "80 7d 10 00 74 24", "set kept by modifier, added to").uses(&[BY_MODIFIER]),
         Point::keep(0x8ea4f4, "8b 45 64 8b 4d 60 ff c0 3b c1", "set's pair capacity check").uses(&[COUNT, CAP]),
         Point::keep(0x8ea558, "48 8b 45 50 48 8d 4d 50 ff 50 10", "set's old pairs released").uses(&[PAIRS_OWNER]),

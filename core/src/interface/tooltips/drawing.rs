@@ -127,8 +127,7 @@ fn filter_before(call: &mut Call) {
         return;
     }
     let m = call.memory();
-    let eligible = (crate::base::thread_id() == crate::base::main_thread() || crate::render::drawing::is_drawing_thread())
-        && [m.at(DRAW_FIRST_RETURN), m.at(DRAW_SECOND_RETURN)].contains(&call.caller());
+    let eligible = crate::base::thread_id() == crate::base::main_thread() && [m.at(DRAW_FIRST_RETURN), m.at(DRAW_SECOND_RETURN)].contains(&call.caller());
     let filtered = FRAME.with_borrow_mut(|frame| frame.filter(|| eligible.then(current), &Game(&m), call.arg(0), call.arg(1)));
     if let Some(header) = filtered {
         call.set_arg(1, header);

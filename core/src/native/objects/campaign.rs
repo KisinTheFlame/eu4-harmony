@@ -32,6 +32,9 @@ pub mod globals {
     /// Fixed-point zero army-strength constant used for attached units sharing
     /// their leader's province.
     pub const ZERO_STRENGTH_CONST: usize = 0x23582d0;
+    /// Global random-forbidden flag (`u8`) toggled around `CSession::Update`
+    /// and mid-day frames.
+    pub const RANDOM_FORBIDDEN: usize = 0x1fd10c4;
 }
 
 /// Classes, by vtable RVA.
@@ -84,6 +87,11 @@ pub mod functions {
     /// `()`: answers yes; answers no. Many classes' methods are one of them.
     pub const YES: usize = 0x8f440;
     pub const NO: usize = 0x8f450;
+    /// `CInGameIdler::Update(idler, is_normal)`: the in-game frame method
+    /// (`MAP_MANAGER` vtable slot `+0x20`).
+    pub const MAP_MANAGER_FRAME: usize = 0x8137c0;
+    /// `(pause_state)`: whether the session is currently paused.
+    pub const IS_PAUSED: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0x7e01b0);
 }
 
 /// A country tag, a u64: three letters, then at these bit positions the

@@ -9,7 +9,7 @@
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.
-use super::{drawing_on, on_main, APP, APP_IDLER, APP_MAP};
+use super::{drawing_on, on_main, on_sim, APP, APP_IDLER, APP_MAP};
 use crate::base::called_by_game;
 use crate::native::game_string;
 use crate::native::memory::Memory;
@@ -37,7 +37,7 @@ impl<T> Drop for DoingGuard<'_, T> {
     }
 }
 
-/// Deferral rule for a hookable call while threaded drawing runs.
+/// Deferral rule for a hookable call while the simulation thread is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeferPolicy {
     /// Defer during the day; while replaying `done()`, run inline.
@@ -46,10 +46,6 @@ enum DeferPolicy {
     /// otherwise record a crossing during the day. While replaying `done()`,
     /// run inline.
     DeferOrCross { caller_matches: bool },
-    /// Always defer on the main thread while threaded drawing runs, even
-    /// during replay (for mesh frees whose objects are still drawn until the
-    /// next frame update).
-    AlwaysDefer,
 }
 
 /// Decision for a hookable call that may be deferred until frame preparation.
@@ -69,18 +65,15 @@ impl<T> DeferredQueue<T> {
         self.doing.load(Ordering::Acquire)
     }
 
-    fn decide(&self, on_main: bool, drawing_on: bool, policy: DeferPolicy) -> DeferredAction {
-        if !on_main || !drawing_on {
+    fn decide(&self, on_sim: bool, active: bool, policy: DeferPolicy) -> DeferredAction {
+        if !on_sim || !active {
             return DeferredAction::RunNow;
         }
         if self.is_doing() {
-            return match policy {
-                DeferPolicy::AlwaysDefer => DeferredAction::Defer,
-                DeferPolicy::DeferOnly | DeferPolicy::DeferOrCross { .. } => DeferredAction::RunNow,
-            };
+            return DeferredAction::RunNow;
         }
         match policy {
-            DeferPolicy::DeferOnly | DeferPolicy::AlwaysDefer | DeferPolicy::DeferOrCross { caller_matches: true } => DeferredAction::Defer,
+            DeferPolicy::DeferOnly | DeferPolicy::DeferOrCross { caller_matches: true } => DeferredAction::Defer,
             DeferPolicy::DeferOrCross { caller_matches: false } => DeferredAction::RunWithCrossing,
         }
     }
@@ -194,6 +187,36 @@ pub(super) fn points() -> Vec<Point> {
         // mov rcx, [rsi + 0x1e00]; mov rax, [rcx]; call [rax + 0x2b0]: the
         // day's call of the interface's monthly refresh (`0x81e280`).
         Point::keep(0x758c1f, "48 8b 8e 00 1e 00 00 48 8b 01 ff 90 b0 02 00 00", "the day's monthly refresh of the interface").uses(&[WORLD_INTERFACE, 0x2b0]),
+        Point::replace(
+            SAVE_ERROR_POPUP,
+            "48 89 5c 24 08 55 48 8b ec 48 83 ec 60 33 db 48",
+            "save error popup window",
+            save_error_popup as SaveErrorPopup,
+            &ORIGINAL_SAVE_ERROR_POPUP,
+        ),
+        Point::jump(
+            SAVE_POST_UI,
+            "48 8b 0d 1c 3e d7 01",
+            "post-save dialog hide and camera unlock",
+            save_post_ui_stub as *const () as usize,
+            &SAVE_POST_RESUME,
+        )
+        .uses(&[WORLD]),
+        Point::keep(SAVE_POST_GOES_ON, "48 8b b9 00 1e 00 00 48 8b 17 48 8b cf ff 92 88 03 00 00 84 c0 74 22", "post-save interface load and in-game check")
+            .uses(&[WORLD_INTERFACE, IDLER_IS_IN_GAME_SLOT]),
+        Point::keep(
+            0x5cc073,
+            "48 8b 8f f0 12 00 00 48 83 c1 30 48 8b 11 ff 92 90 00 00 00 48 8b 87 00 12 00 00 c6 80 58 07 00 00 00",
+            "post-save dialog hide and camera unlock body",
+        )
+        .uses(&[
+            crate::native::objects::campaign::map_manager::MENU,
+            SAVE_DIALOG_GUI,
+            SAVE_DIALOG_HIDE,
+            super::IDLER_CAMERA,
+            crate::native::objects::camera::camera::LOCKED,
+        ]),
+        Point::keep(SAVE_POST_SKIP, "48 8d 4d d8 e8 c2 8d ac ff", "post-save cleanup resume"),
     ]
 }
 
@@ -320,6 +343,21 @@ static ORIGINAL_TEXTURE_RELEASE: Function<TextureReleaseFn> = Function::new();
 const MESH_LET_GO: usize = 0x153e560;
 type MeshLetGo = unsafe extern "C" fn(usize, u32) -> usize;
 static ORIGINAL_MESH_LET_GO: Function<MeshLetGo> = Function::new();
+/// Save error popup dialog (`0x5cb110(error_code)`): deferred to the OS main
+/// thread if a simulation-thread autosave fails.
+const SAVE_ERROR_POPUP: usize = 0x5cb110;
+type SaveErrorPopup = unsafe extern "C" fn(u32);
+static ORIGINAL_SAVE_ERROR_POPUP: Function<SaveErrorPopup> = Function::new();
+/// Post-save UI cleanup in `0x5cbee0` (`0x5cc055..0x5cc095`): hides the
+/// in-game save dialog (`[idler + MENU] + 0x30`, vtable `+0x90`) and clears
+/// `camera + LOCKED`. Deferred when `0x5cbee0` runs on the simulation thread.
+const SAVE_POST_UI: usize = 0x5cc055;
+const SAVE_POST_GOES_ON: usize = 0x5cc05c;
+const SAVE_POST_SKIP: usize = 0x5cc095;
+const IDLER_IS_IN_GAME_SLOT: usize = 0x388;
+const SAVE_DIALOG_GUI: usize = 0x30;
+const SAVE_DIALOG_HIDE: usize = 0x90;
+resume!(SAVE_POST_RESUME: SAVE_POST_GOES_ON_AT = SAVE_POST_GOES_ON, SAVE_POST_SKIP_AT = SAVE_POST_SKIP);
 
 /// What the day asked of the interface and waits for nothing of: done at the
 /// next application frame, before its update (docs/plans/README.md#drawing,
@@ -332,10 +370,14 @@ enum Deferred {
     Minimap { idler: usize, minimap: usize, flag: u32 },
     MapMode { idler: usize, mode: u32, first: u32, second: u32 },
     PortModel { entry: usize, province: usize, map: usize, flag: u32 },
-    MeshLetGo { mesh: usize, free: u32 },
+    SaveErrorPopup { code: u32 },
+    SavePostUi { interface: usize },
 }
 
 static DEFERRED: DeferredQueue<Deferred> = DeferredQueue::new();
+/// Mesh object deletions (`0x153e560`) deferred until after the next in-game
+/// update (`0x10a6d00`) has removed their pointers from map marker lists.
+static MESH_FREES: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
 
 fn defer(call: Deferred) {
     DEFERRED.push(call);
@@ -346,23 +388,24 @@ pub(super) fn logged() -> u64 {
     DEFERRED.logged()
 }
 
-/// Whether threaded in-game drawing currently has an active prepared idler.
-/// Outside an active prepared frame (main menu, idler switches, in-process
-/// return, world reset, device reset), calls must run immediately instead of
-/// queuing stale pointers across sessions.
+/// Whether simulation-thread deferrals are active. Only simulation-thread calls
+/// (`on_sim()`) enter the queue, so this stays active throughout a running day
+/// even if a mid-day L2 yield falls back to an inline draw and clears `FRAMES`.
 fn defer_active() -> bool {
-    drawing_on() && super::FRAMES.is_active()
+    drawing_on()
 }
 
-/// Whether a call of the main thread's waits for the next frame's preparation.
+/// Whether a call from the simulation thread waits for the OS main thread's
+/// next full frame turn.
 fn deferring() -> bool {
-    DEFERRED.decide(on_main(), defer_active(), DeferPolicy::DeferOnly) == DeferredAction::Defer
+    DEFERRED.decide(on_sim(), defer_active(), DeferPolicy::DeferOnly) == DeferredAction::Defer
 }
 
-/// Decides a call that may either be deferred to frame preparation or cross
-/// immediately when called from another site while threaded drawing runs.
+/// Decides a call that may either be deferred to the OS main thread's next
+/// full frame turn or cross immediately when called from another site on the
+/// simulation thread.
 fn defer_or_cross(caller_matches: bool, crossing_at: usize) -> bool {
-    match DEFERRED.decide(on_main(), defer_active(), DeferPolicy::DeferOrCross { caller_matches }) {
+    match DEFERRED.decide(on_sim(), defer_active(), DeferPolicy::DeferOrCross { caller_matches }) {
         DeferredAction::Defer => true,
         DeferredAction::RunWithCrossing => {
             super::crossings::crossing(crate::native::hooked_memory().at(crossing_at));
@@ -606,7 +649,7 @@ static PENDING_TEXTURES: Mutex<PendingTextures> = Mutex::new(PendingTextures::ne
 static SLOT_MISMATCH_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn defer_texture_upload_inner(slot_ptr: usize, renderer: usize, pixels: usize, width: u32, height: u32, texture: usize) -> bool {
-    if !on_main()
+    if !on_sim()
         || !defer_active()
         || slot_ptr == 0
         || renderer == 0
@@ -812,6 +855,9 @@ unsafe extern "C" fn get_texture_desc(wrapper: usize, out: *mut u32) {
         }
         return;
     }
+    if on_sim() && drawing_on() {
+        super::crossings::renderer_crossing(crate::native::hooked_memory().at(TEXTURE_DESC_FN));
+    }
     const UNSET: u32 = u32::MAX;
     let mut probe = [0u32, 0u32, UNSET, UNSET];
     unsafe { ORIGINAL_TEXTURE_DESC.get()(wrapper, probe.as_mut_ptr()) };
@@ -871,19 +917,71 @@ extern "C" fn minimap_stub() {
     );
 }
 
-/// A mesh object freed waits for the next frame's preparation, also when a
-/// deferred call frees it as the deferred calls are done: they are done after
-/// the update that would take it off the map's markers' lists, so that only
-/// the next update does, and the frame prepared meanwhile still draws it.
+/// A mesh object freed waits until after the next in-game update (`0x10a6d00`)
+/// has removed its pointer from the map's marker lists (both when freed on the
+/// simulation thread and when freed during [`done`] replay before `0x10a6d00`).
 #[called_by_game]
 unsafe extern "C" fn mesh_let_go(mesh: usize, free: u32) -> usize {
-    if free & 1 != 0 && DEFERRED.decide(on_main(), defer_active(), DeferPolicy::AlwaysDefer) == DeferredAction::Defer {
-        defer(Deferred::MeshLetGo { mesh, free });
+    if free & 1 != 0 && defer_active() && (on_sim() || DEFERRED.is_doing()) {
+        MESH_FREES.lock().unwrap_or_else(|e| e.into_inner()).push((mesh, free));
         return mesh;
     }
     let m = crate::native::hooked_memory();
     super::crossings::mesh_let_go(m.at(MESH_LET_GO));
     unsafe { ORIGINAL_MESH_LET_GO.get()(mesh, free) }
+}
+
+/// Frees deferred mesh objects after the in-game update (`0x10a6d00`) has
+/// dropped their pointers from map marker lists, or during quiesce/shutdown.
+pub(super) fn free_meshes() {
+    let freed = {
+        let mut queue = MESH_FREES.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.is_empty() {
+            return;
+        }
+        std::mem::take(&mut *queue)
+    };
+    for (mesh, free) in freed {
+        unsafe { ORIGINAL_MESH_LET_GO.get()(mesh, free) };
+    }
+}
+
+#[called_by_game]
+unsafe extern "C" fn save_error_popup(code: u32) {
+    if deferring() {
+        defer(Deferred::SaveErrorPopup { code });
+        return;
+    }
+    unsafe { ORIGINAL_SAVE_ERROR_POPUP.get()(code) };
+}
+
+#[called_by_game]
+extern "C" fn save_post_ui() -> usize {
+    let m = crate::native::hooked_memory();
+    let world = m.ptr(m.at(WORLD)).unwrap_or(0);
+    if deferring() {
+        let interface = if world != 0 { m.ptr(world + WORLD_INTERFACE).unwrap_or(0) } else { 0 };
+        if interface != 0 {
+            DEFERRED.push_if_absent(Deferred::SavePostUi { interface }, |d| matches!(d, Deferred::SavePostUi { interface: i } if *i == interface));
+        }
+        return 0;
+    }
+    world
+}
+
+#[unsafe(naked)]
+extern "C" fn save_post_ui_stub() {
+    std::arch::naked_asm!(
+        call_rust!(call save_post_ui -> rcx),
+        "test rcx, rcx",
+        "je 2f",
+        "jmp qword ptr [rip + {goes_on}]",
+        "2:",
+        "jmp qword ptr [rip + {skip}]",
+        save_post_ui = sym save_post_ui,
+        goes_on = sym SAVE_POST_GOES_ON_AT,
+        skip = sym SAVE_POST_SKIP_AT,
+    );
 }
 
 /// The calls deferred, done as the game would have done them, by the main
@@ -947,9 +1045,24 @@ pub(super) fn done(m: &Memory) {
                 let model: unsafe extern "C" fn(usize, usize, usize, u32) = std::mem::transmute(m.at(PORT_MODEL));
                 model(entry, province, of, flag);
             },
-            Deferred::MeshLetGo { mesh, free } => unsafe {
-                ORIGINAL_MESH_LET_GO.get()(mesh, free);
+            Deferred::SaveErrorPopup { code } => unsafe {
+                ORIGINAL_SAVE_ERROR_POPUP.get()(code);
             },
+            Deferred::SavePostUi { interface: of } if of == interface => {
+                if let Ok(is_in_game_fn) = m.vslot(of, IDLER_IS_IN_GAME_SLOT) {
+                    if m.call(is_in_game_fn, &[of]).is_ok_and(|r| (r as u8) != 0) {
+                        if let Some(dialog) = m.ptr(of + crate::native::objects::campaign::map_manager::MENU).ok().filter(|&p| p != 0) {
+                            let elem = dialog + SAVE_DIALOG_GUI;
+                            if let Ok(hide_fn) = m.vslot(elem, SAVE_DIALOG_HIDE) {
+                                let _ = m.call(hide_fn, &[elem]);
+                            }
+                        }
+                        if let Some(camera) = m.ptr(of + super::IDLER_CAMERA).ok().filter(|&p| p != 0) {
+                            let _ = m.write(camera + crate::native::objects::camera::camera::LOCKED, &[0]);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -987,14 +1100,12 @@ mod tests {
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOnly), DeferredAction::Defer);
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: true }), DeferredAction::Defer);
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunWithCrossing);
-        assert_eq!(queue.decide(true, true, DeferPolicy::AlwaysDefer), DeferredAction::Defer);
 
         queue.push(1);
         let (_items, _guard) = queue.take_for_execution().unwrap();
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOnly), DeferredAction::RunNow);
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: true }), DeferredAction::RunNow);
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
-        assert_eq!(queue.decide(true, true, DeferPolicy::AlwaysDefer), DeferredAction::Defer);
     }
 
     #[test]

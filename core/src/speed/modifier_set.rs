@@ -13,7 +13,7 @@ use crate::native::objects::campaign::modifier_set::{BY_MODIFIER, COUNT, NONE, P
 use std::cell::RefCell;
 
 /// `std::vector<CModifier*>::_Emplace_reallocate(vec, end, &added)` for `set + 0x38`.
-pub(crate) const ADDED_VEC_PUSH: usize = 0x8f0e0;
+pub(crate) const ADDED_VEC_PUSH: usize = game_heap::PTR_VEC_EMPLACE_REALLOC.rva();
 
 pub(crate) const ADDED_VEC: usize = 0x38;
 pub(crate) const ADDED_END: usize = 0x40;

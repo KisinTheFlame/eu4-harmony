@@ -16,7 +16,7 @@ use crate::native::{
     containers,
     memory::Memory,
     objects::campaign::{self, countries as country_list, country as country_fields, globals, map, map_manager, pause, province, tag},
-    points::{GameFunction, Point},
+    points::Point,
 };
 
 pub(crate) use crate::base::status::{fail, view, As, Caller, Fail, GResult, Status, View};
@@ -259,7 +259,7 @@ pub fn command_session(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
     Ok(session)
 }
 
-pub(crate) const IS_PAUSED: GameFunction<1> = GameFunction::at(0x7e01b0);
+pub(crate) use crate::native::objects::campaign::functions::IS_PAUSED;
 
 pub(crate) fn named(tag: Tag) -> eu4_harmony_remote::CountryTag {
     eu4_harmony_remote::CountryTag(tag.letters())

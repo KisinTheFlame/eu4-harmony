@@ -43,7 +43,7 @@ pub fn in_day() -> bool {
     DAILY_DEPTH.load(Ordering::Acquire) != 0
 }
 
-const MANAGER_FRAME: usize = 0x8137c0;
+use crate::native::objects::campaign::functions::MAP_MANAGER_FRAME as MANAGER_FRAME;
 const FOW_REFRESH: usize = 0x8275e0;
 const VISIBILITY: usize = 0xa0b150;
 const DAILY: usize = 0x758430;
@@ -219,11 +219,11 @@ fn daily_before(call: &mut Call) {
 fn daily_after(call: &mut Call) {
     DAILY_DEPTH.fetch_update(Ordering::AcqRel, Ordering::Acquire, |d| Some(d.saturating_sub(1))).ok();
     crate::native::probes::day_ends(call);
-    crate::render::drawing::day_ends();
     crate::session::transition::day_ran();
     if !call.faulted() {
         super::time::day_passed(&call.memory());
     }
+    crate::render::drawing::day_ends();
 }
 
 fn record(change: Change) {
@@ -500,12 +500,20 @@ pub fn take_frame(world: &World, fog: u8) -> (bool, Vec<Change>) {
 
 /// A proof holds for the campaign it was made of, at its date, until
 /// anything since could have changed what the fog of war shows: a daily
-/// update, another campaign, a refresh on another thread.
+/// update, another campaign, or an overlapping refresh on another thread.
+/// Under ADR simulation-runs-off-the-main-thread, a daily update's fog-of-war
+/// refresh runs on the simulation thread while holding `WorldGate`, so a proof
+/// completed on either the calling main thread or the simulation thread is
+/// valid at the subsequent day-boundary safe frame.
 fn proof_valid(b: &Boundary, ctx: &World, fog: u8) -> bool {
+    proof_matches(b, ctx, fog, crate::base::thread_id(), crate::base::sim_thread())
+}
+
+fn proof_matches(b: &Boundary, ctx: &World, fog: u8, tid: u32, sim: u32) -> bool {
     b.proof.is_some_and(|p| {
         b.depth == 0
             && p.revision == b.revision
-            && p.thread == crate::base::thread_id()
+            && (p.thread == tid || (sim != 0 && p.thread == sim))
             && p.world == ctx.world
             && p.date == ctx.date
             && p.player == ctx.player.seen_as().0
@@ -552,5 +560,29 @@ mod tests {
         assert!(!should_run_game_frame(false, true, true));
         // Faulted frame: never a safe point.
         assert!(!should_run_game_frame(true, true, false));
+    }
+
+    #[test]
+    fn proof_accepts_main_and_sim_thread_only() {
+        let player = crate::world::player::Player::Plays(Tag(0x1122_3344));
+        let world = World { world: 0x1000, date: 50_000, countries: 0x2000, player };
+        let make_boundary = |thread: u32| Boundary {
+            revision: 7,
+            depth: 0,
+            refresh_thread: 0,
+            before: None,
+            proof: Some(Proof { world: 0x1000, date: 50_000, player: 0x1122_3344, revision: 7, thread, fog: 1 }),
+            changes: Vec::new(),
+        };
+
+        // Main thread proof matches main thread regardless of sim thread.
+        assert!(proof_matches(&make_boundary(100), &world, 1, 100, 0));
+        assert!(proof_matches(&make_boundary(100), &world, 1, 100, 200));
+        // Simulation thread proof matches when sim thread is registered.
+        assert!(proof_matches(&make_boundary(200), &world, 1, 100, 200));
+        // Unrelated worker thread is rejected.
+        assert!(!proof_matches(&make_boundary(300), &world, 1, 100, 200));
+        // When sim thread is unregistered (`0`), a proof with thread `0` is not accepted.
+        assert!(!proof_matches(&make_boundary(0), &world, 1, 100, 0));
     }
 }

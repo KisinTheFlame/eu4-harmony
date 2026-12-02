@@ -61,7 +61,7 @@ unsafe extern "C" fn cursor_at(out: *mut [i32; 2], full_screen: u8, borderless: 
         if crate::base::is_hidden() && state().cursor.is_none() {
             hold(None);
         }
-        state().cursor.or_else(drawing_thread_cursor)
+        state().cursor
     };
     match crate::base::guarded("virtual cursor", held) {
         Some(at) => {
@@ -72,35 +72,7 @@ unsafe extern "C" fn cursor_at(out: *mut [i32; 2], full_screen: u8, borderless: 
     }
 }
 
-/// The drawing thread's camera update reads the cursor too, at the drawing
-/// thread's own pace, and the game's read of Windows' cursor takes the
-/// window's corner from the calling thread's active window
-/// (`GetActiveWindow`), which the drawing thread has none of: its read would
-/// lie wherever an unset rectangle puts it, and the camera would scroll
-/// toward that edge. On the drawing thread Windows' cursor is read against
-/// the game's window itself; SDL's, which the game reads otherwise, needs no
-/// window (docs/game/interface/frame-lifecycle.md).
-fn drawing_thread_cursor() -> Option<[i32; 2]> {
-    if !crate::render::drawing::is_drawing_thread() {
-        return None;
-    }
-    let m = crate::native::hooked_memory();
-    match m.u8(m.at(WINDOWS_CURSOR)) {
-        Ok(0) => return None,
-        Ok(_) => {}
-        Err(e) => {
-            log_once!("input: cannot read WINDOWS_CURSOR on drawing thread; falling back to game cursor: {e}");
-            return None;
-        }
-    }
-    let cursor = window::client_cursor();
-    if cursor.is_none() {
-        log_once!("input: drawing thread client_cursor() unavailable; falling back to game cursor");
-    }
-    cursor
-}
-
-/// The cursor as the drawing thread keeps what follows it between the
+/// The cursor as the presentation path keeps what follows it between the
 /// game's reads: the one remote control holds, or else Windows' cursor in
 /// the game's window, in pixels of the frame.
 pub fn cursor_now() -> Option<[i32; 2]> {

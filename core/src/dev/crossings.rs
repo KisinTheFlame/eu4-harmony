@@ -21,7 +21,6 @@
 //! the framework log (`report-every`), each the stacks counted since the
 //! start, most first.
 use crate::base::called_by_game;
-use crate::native::hooks::Call;
 use crate::native::memory::PAGE;
 use crate::native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -72,6 +71,7 @@ static FAULTS: AtomicU64 = AtomicU64::new(0);
 static STRETCHES: AtomicU64 = AtomicU64::new(0);
 static DATE: AtomicU32 = AtomicU32::new(0);
 static BASE: AtomicUsize = AtomicUsize::new(0);
+static SIM_CONFLICT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn report_every() -> usize {
     super::options::options().crossings.report_every.max(1)
@@ -186,7 +186,15 @@ fn end() {
 
 /// The daily update begins (`game::events`).
 pub fn day_begins(m: &crate::native::memory::Memory) {
-    if crate::base::thread_id() != crate::base::main_thread() {
+    if !crate::base::is_world_thread() {
+        return;
+    }
+    if crate::base::is_sim_thread() {
+        // Process-wide PAGE_READONLY would fault the OS main thread during
+        // concurrent L1 drawing and hide real simulation-thread crossings.
+        if !SIM_CONFLICT_LOGGED.swap(true, Ordering::Relaxed) {
+            log!("crossings: disabled while the simulation thread runs concurrently; add \"drawing-thread\" to dev.toml [game-paths] to count day crossings");
+        }
         return;
     }
     if let Ok(w) = crate::world::world_context_any(m) {
@@ -198,7 +206,7 @@ pub fn day_begins(m: &crate::native::memory::Memory) {
 
 /// The daily update has returned (`game::events`).
 pub fn day_ends() {
-    if crate::base::thread_id() != crate::base::main_thread() {
+    if !crate::base::is_world_thread() || crate::base::is_sim_thread() {
         return;
     }
     end();
@@ -209,16 +217,16 @@ pub fn day_ends() {
     }
 }
 
-/// The check for a frame inside a day begins (`drawing`, which observes it).
-pub fn check_before(_: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
+/// The check for a frame inside a day begins (`drawing`, which hooks it).
+pub fn check_before() {
+    if crate::base::is_world_thread() {
         end();
     }
 }
 
 /// The check for a frame inside a day returns.
-pub fn check_after(_: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
+pub fn check_after() {
+    if crate::base::is_world_thread() {
         begin();
     }
 }
@@ -226,6 +234,7 @@ pub fn check_after(_: &mut Call) {
 fn report(days: usize) {
     let stacks = STACKS_SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let main = crate::base::main_thread();
+    let sim = crate::base::sim_thread();
     let mut order: Vec<&Stack> = stacks.iter().collect();
     order.sort_by_key(|s| std::cmp::Reverse(s.count));
     log!(
@@ -235,7 +244,13 @@ fn report(days: usize) {
         STRETCHES.load(Ordering::Relaxed)
     );
     for s in order {
-        let thread = if s.thread == main { "main".to_string() } else { format!("thread {}", s.thread) };
+        let thread = if s.thread == main {
+            "main".to_string()
+        } else if sim != 0 && s.thread == sim {
+            "sim".to_string()
+        } else {
+            format!("thread {}", s.thread)
+        };
         let date = eu4_harmony_remote::Date(s.date).to_string();
         log!("crossing: {} time(s), {thread}, first {date}: {}", s.count, crate::base::stack::describe(&s.frames));
     }

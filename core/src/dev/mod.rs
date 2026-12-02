@@ -52,14 +52,14 @@ pub(crate) fn install_probes() {
                 crossings::day_ends();
             }
         },
-        frame_check_before: |call| {
+        frame_check_before: || {
             if options::options().crossings.enabled {
-                crossings::check_before(call);
+                crossings::check_before();
             }
         },
-        frame_check_after: |call| {
+        frame_check_after: || {
             if options::options().crossings.enabled {
-                crossings::check_after(call);
+                crossings::check_after();
             }
         },
     });

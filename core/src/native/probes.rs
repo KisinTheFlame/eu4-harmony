@@ -18,8 +18,8 @@ pub(crate) struct Submission;
 pub(crate) struct DayProbes {
     pub(crate) day_begins: fn(&Call),
     pub(crate) day_ends: fn(&Call),
-    pub(crate) frame_check_before: fn(&mut Call),
-    pub(crate) frame_check_after: fn(&mut Call),
+    pub(crate) frame_check_before: fn(),
+    pub(crate) frame_check_after: fn(),
 }
 
 #[cfg(feature = "dev")]
@@ -106,24 +106,24 @@ pub(crate) fn drawing_day_begins(m: &Memory) {
 pub(crate) fn drawing_day_begins(_m: &Memory) {}
 
 #[cfg(feature = "dev")]
-pub(crate) fn frame_check_before(call: &mut Call) {
+pub(crate) fn frame_check_before() {
     if let Some(h) = DAY.get() {
-        (h.frame_check_before)(call);
+        (h.frame_check_before)();
     }
 }
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
-pub(crate) fn frame_check_before(_call: &mut Call) {}
+pub(crate) fn frame_check_before() {}
 
 #[cfg(feature = "dev")]
-pub(crate) fn frame_check_after(call: &mut Call) {
+pub(crate) fn frame_check_after() {
     if let Some(h) = DAY.get() {
-        (h.frame_check_after)(call);
+        (h.frame_check_after)();
     }
 }
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
-pub(crate) fn frame_check_after(_call: &mut Call) {}
+pub(crate) fn frame_check_after() {}
 
 #[cfg(feature = "dev")]
 pub(crate) fn frame_prepared() {
