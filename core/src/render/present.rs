@@ -50,6 +50,13 @@ pub(crate) struct FrameHooks {
     /// Prepares GUI window ordering on the OS main thread while staging a
     /// prepared frame.
     pub(crate) prepare_scene: fn(&Memory) -> crate::base::Result<()>,
+    /// Refreshes GUI scene hit lists at `client_cursor` before a frame
+    /// dispatches a pending mouse-wheel event when the cursor moved since the
+    /// last prepared draw.
+    pub(crate) prepare_scene_for_wheel: fn(&Memory, [i32; 2]) -> crate::base::Result<()>,
+    /// Returns the foremost live, visible GUI owner in the scene's prepared
+    /// hit list, if any.
+    pub(crate) hit_list_top_owner: fn(&Memory) -> crate::base::Result<Option<usize>>,
     /// Clears tooltips and framework UI resources before D3D9 device reset.
     pub(crate) before_reset: fn(),
 }
@@ -215,6 +222,25 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
 /// grows font pages on the main thread, then prepares native window ordering.
 pub(super) fn prepare_scene(m: &Memory) -> crate::base::Result<()> {
     prepare_scene_with(HOOKS.get(), m)
+}
+
+/// Main-thread entry used by `drawing` right before `CInGameIdler::Update`
+/// dispatches a pending mouse-wheel event, ensuring `HIT_LIST` matches the
+/// current cursor position after L1 frames that skipped GUI walks.
+pub(super) fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> crate::base::Result<()> {
+    let Some(h) = HOOKS.get() else {
+        return Ok(());
+    };
+    (h.prepare_scene_for_wheel)(m, client_cursor)
+}
+
+/// Returns the foremost live, visible GUI owner in the scene's prepared hit
+/// list, if any.
+pub(super) fn hit_list_top_owner(m: &Memory) -> crate::base::Result<Option<usize>> {
+    let Some(h) = HOOKS.get() else {
+        return Ok(None);
+    };
+    (h.hit_list_top_owner)(m)
 }
 
 /// Runs main-frame completion (`safe_point::presented`, text costs, and queued
@@ -383,6 +409,8 @@ mod tests {
                 record("prepare_scene");
                 Ok(())
             },
+            prepare_scene_for_wheel: |_, _| Ok(()),
+            hit_list_top_owner: |_| Ok(None),
             before_reset: || record("before_reset"),
         }
     }

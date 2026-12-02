@@ -1007,6 +1007,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         if let Some(orig) = self.orig {
+            refresh_gui_hits_for_wheel(self.m, idler);
             let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE);
             unsafe { orig(idler, is_normal) };
         }
@@ -1171,13 +1172,34 @@ fn event_list_has_arrow(m: &Memory, events_addr: usize) -> bool {
     false
 }
 
-/// Whether the GUI manager's currently hovered element intercepts mouse-wheel
+/// Refreshes the native GUI scene's `HIT_LIST` before `CInGameIdler::Update`
+/// dispatches a pending wheel event when the cursor moved while L1 frames were
+/// reusing GUI draw lists.
+fn refresh_gui_hits_for_wheel(m: &Memory, idler: usize) {
+    if !staged::is_active() || !event_list_has_wheel(m, idler + IDLER_EVENTS) {
+        return;
+    }
+    let Some(cursor) = super::input::cursor_now() else {
+        return;
+    };
+    if let Err(e) = super::present::prepare_scene_for_wheel(m, cursor) {
+        log!("drawing: GUI wheel hits could not be refreshed: {e}");
+    }
+}
+
+/// Whether the GUI manager's currently hovered element (or the foremost live,
+/// visible owner in the freshly prepared `HIT_LIST`) intercepts mouse-wheel
 /// scrolling (so wheel input scrolls a panel/list rather than zooming the map).
 fn gui_blocks_wheel(m: &Memory) -> bool {
-    m.ptr(m.at(GUI_MANAGER))
+    let hovered_blocks = m
+        .ptr(m.at(GUI_MANAGER))
         .and_then(|gui| if gui == 0 { Ok(0) } else { m.ptr(gui + GUI_HOVERED) })
         .and_then(|elem| if elem == 0 { Ok(false) } else { Ok(m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL)? == 0) })
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if hovered_blocks {
+        return true;
+    }
+    super::present::hit_list_top_owner(m).ok().flatten().is_some_and(|elem| m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL).is_ok_and(|v| v == 0))
 }
 
 /// Whether a GUI edit box currently holds keyboard focus (`[GUI_MANAGER + 0x210]`).
@@ -1208,7 +1230,8 @@ fn refresh_gui_input_hints(m: &Memory) {
 /// mid-day L2 yield when required.
 pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam: isize) {
     let prepared_active = drawing_on() && staged::is_active();
-    let request_l2 = INPUT_PACING.with(|p| p.borrow_mut().on_forwarded_input(message, forwarded_wparam, lparam, prepared_active, Instant::now()));
+    let wheel_cursor = (message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL && prepared_active).then(super::input::cursor_now).flatten();
+    let request_l2 = INPUT_PACING.with(|p| p.borrow_mut().on_forwarded_input(message, forwarded_wparam, lparam, wheel_cursor, prepared_active, Instant::now()));
     if request_l2 {
         request_l2_yield();
     }

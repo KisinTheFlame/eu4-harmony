@@ -210,7 +210,15 @@ impl InputPacingPolicy {
     /// Classifies one game-bound Win32 message forwarded by `window_input`,
     /// updating cursor-motion and left-drag throttle state. Returns `true`
     /// when a cooperative mid-day L2 yield should be requested.
-    pub(super) fn on_forwarded_input(&mut self, message: u32, forwarded_wparam: WPARAM, lparam: LPARAM, prepared_active: bool, now: Instant) -> bool {
+    pub(super) fn on_forwarded_input(
+        &mut self,
+        message: u32,
+        forwarded_wparam: WPARAM,
+        lparam: LPARAM,
+        wheel_cursor: Option<[i32; 2]>,
+        prepared_active: bool,
+        now: Instant,
+    ) -> bool {
         if message == WM_MOUSEMOVE && prepared_active {
             let x = (lparam & 0xffff) as u16 as i16 as i32;
             let y = ((lparam >> 16) & 0xffff) as u16 as i16 as i32;
@@ -226,7 +234,13 @@ impl InputPacingPolicy {
             return true;
         }
         if message == WM_MOUSEWHEEL {
-            return prepared_active && self.hints.wheel_needs_l2();
+            if prepared_active {
+                if let Some([x, y]) = wheel_cursor {
+                    self.hints.note_cursor_moved(x, y);
+                }
+                return self.hints.wheel_needs_l2();
+            }
+            return false;
         }
         if message == WM_MOUSEMOVE {
             if (forwarded_wparam & MK_LBUTTON_MASK) != 0 {
@@ -406,44 +420,50 @@ mod tests {
         let repeat_lparam: LPARAM = 1 << 30;
 
         // Discrete clicks, keys, IME, horizontal wheel, and initial modifier press yield immediately.
-        assert!(policy.on_forwarded_input(WM_RBUTTONDOWN, 0, 0, true, t0));
-        assert!(policy.on_forwarded_input(WM_XBUTTONDOWN, 0, 0, true, t0));
-        assert!(policy.on_forwarded_input(WM_MOUSEHWHEEL, 0, 0, true, t0));
-        assert!(policy.on_forwarded_input(WM_KEYDOWN, VK_SPACE as usize, 0, true, t0));
-        assert!(policy.on_forwarded_input(WM_KEYDOWN, VK_F15 as usize, 0, true, t0));
-        assert!(policy.on_forwarded_input(WM_CHAR, 'a' as usize, 0, true, t0));
-        assert!(policy.on_forwarded_input(WM_IME_STARTCOMPOSITION, 0, 0, true, t0));
-        assert!(policy.on_forwarded_input(WM_KEYDOWN, VK_SHIFT as usize, 0, true, t0));
-        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_SHIFT as usize, repeat_lparam, true, t0));
+        assert!(policy.on_forwarded_input(WM_RBUTTONDOWN, 0, 0, None, true, t0));
+        assert!(policy.on_forwarded_input(WM_XBUTTONDOWN, 0, 0, None, true, t0));
+        assert!(policy.on_forwarded_input(WM_MOUSEHWHEEL, 0, 0, None, true, t0));
+        assert!(policy.on_forwarded_input(WM_KEYDOWN, VK_SPACE as usize, 0, None, true, t0));
+        assert!(policy.on_forwarded_input(WM_KEYDOWN, VK_F15 as usize, 0, None, true, t0));
+        assert!(policy.on_forwarded_input(WM_CHAR, 'a' as usize, 0, None, true, t0));
+        assert!(policy.on_forwarded_input(WM_IME_STARTCOMPOSITION, 0, 0, None, true, t0));
+        assert!(policy.on_forwarded_input(WM_KEYDOWN, VK_SHIFT as usize, 0, None, true, t0));
+        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_SHIFT as usize, repeat_lparam, None, true, t0));
 
         // Map panning (middle button, plain mouse move, arrows without edit box) stays on L1.
         policy.refresh_hints(false, false, Some([500, 400]));
-        assert!(!policy.on_forwarded_input(WM_MBUTTONDOWN, 0, 0, true, t0));
-        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_LEFT as usize, 0, true, t0));
-        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_UP as usize, 0, true, t0));
-        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_RIGHT as usize, 0, true, t0));
-        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_DOWN as usize, 0, true, t0));
+        assert!(!policy.on_forwarded_input(WM_MBUTTONDOWN, 0, 0, None, true, t0));
+        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_LEFT as usize, 0, None, true, t0));
+        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_UP as usize, 0, None, true, t0));
+        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_RIGHT as usize, 0, None, true, t0));
+        assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_DOWN as usize, 0, None, true, t0));
 
         // Sub-4px jitter keeps map wheel on L1; >= 4px motion onto a panel triggers one L2 wheel yield.
-        assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, 0, pack_lparam(501, 401), true, t0));
-        assert!(!policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, true, t0));
-        assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, 0, pack_lparam(520, 400), true, t0));
+        assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, 0, pack_lparam(501, 401), None, true, t0));
+        assert!(!policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some([501, 401]), true, t0));
+        assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, 0, pack_lparam(520, 400), None, true, t0));
         assert!(policy.wheel_cursor_moved());
-        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, true, t0));
+        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some([520, 400]), true, t0));
+
+        // Wheel at a moved cursor without a prior WM_MOUSEMOVE also triggers L2.
+        policy.refresh_hints(false, false, Some([500, 400]));
+        assert!(!policy.wheel_cursor_moved());
+        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some([900, 600]), true, t0));
+        assert!(policy.wheel_cursor_moved());
 
         // Refreshing over a scrollable panel + focused edit box keeps wheel and arrow keys on L2.
         policy.refresh_hints(true, true, Some([520, 400]));
         assert!(!policy.wheel_cursor_moved());
-        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, true, t0));
-        assert!(policy.on_forwarded_input(WM_KEYDOWN, VK_LEFT as usize, 0, true, t0));
-        assert!(policy.on_forwarded_input(WM_KEYUP, VK_RIGHT as usize, 0, true, t0));
+        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some([520, 400]), true, t0));
+        assert!(policy.on_forwarded_input(WM_KEYDOWN, VK_LEFT as usize, 0, None, true, t0));
+        assert!(policy.on_forwarded_input(WM_KEYUP, VK_RIGHT as usize, 0, None, true, t0));
 
         // Left-button drag throttles L2 yields to 8 ms and resets on release or focus loss.
-        assert!(policy.on_forwarded_input(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, true, t0));
-        assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, MK_LBUTTON_MASK, pack_lparam(525, 400), true, t0 + Duration::from_millis(3)));
-        assert!(policy.on_forwarded_input(WM_MOUSEMOVE, MK_LBUTTON_MASK, pack_lparam(530, 400), true, t0 + L2_DRAG_YIELD_INTERVAL));
-        assert!(policy.on_forwarded_input(WM_LBUTTONUP, 0, 0, true, t0 + Duration::from_millis(12)));
-        assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, 0, pack_lparam(535, 400), true, t0 + Duration::from_millis(25)));
+        assert!(policy.on_forwarded_input(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, None, true, t0));
+        assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, MK_LBUTTON_MASK, pack_lparam(525, 400), None, true, t0 + Duration::from_millis(3)));
+        assert!(policy.on_forwarded_input(WM_MOUSEMOVE, MK_LBUTTON_MASK, pack_lparam(530, 400), None, true, t0 + L2_DRAG_YIELD_INTERVAL));
+        assert!(policy.on_forwarded_input(WM_LBUTTONUP, 0, 0, None, true, t0 + Duration::from_millis(12)));
+        assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, 0, pack_lparam(535, 400), None, true, t0 + Duration::from_millis(25)));
     }
 
     #[test]
@@ -468,7 +488,7 @@ mod tests {
 
         // Starting a left-button drag caps the L1 wait at last_drag + 8 ms and returns SkipDraw when reached.
         let drag_start = t0 + Duration::from_millis(3);
-        assert!(policy.on_forwarded_input(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, true, drag_start));
+        assert!(policy.on_forwarded_input(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, None, true, drag_start));
         let drag_deadline = drag_start + L2_DRAG_YIELD_INTERVAL;
         let (drag_plan, _) = policy.plan_wait(60, drag_start + Duration::from_millis(1), true, false, || 60);
         assert_eq!(drag_plan, WaitPlan::Wait { until: drag_deadline, wake_mode: MsgWakeMode::AllInput, capped_for_drag: true });
@@ -484,7 +504,7 @@ mod tests {
         // Presenting clears `last_msg_wake_until` and re-anchors after a long full frame.
         let full_start = t0 + Duration::from_millis(40);
         let _ = policy.note_presented(60, full_start, full_start + Duration::from_millis(2), || 60);
-        assert!(policy.on_forwarded_input(WM_LBUTTONUP, 0, 0, true, full_start + Duration::from_millis(2)));
+        assert!(policy.on_forwarded_input(WM_LBUTTONUP, 0, 0, None, true, full_start + Duration::from_millis(2)));
         let (reanchored, _) = policy.plan_wait(60, full_start + Duration::from_millis(3), true, false, || 60);
         assert_eq!(reanchored, WaitPlan::Wait { until: full_start + interval, wake_mode: MsgWakeMode::AllInput, capped_for_drag: false });
 

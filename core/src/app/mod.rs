@@ -48,6 +48,8 @@ fn wire_all() {
         overlay_before_present: before_any_present,
         discard_late: interface::tooltips::discard_late,
         prepare_scene: interface::window_ordering::prepare_scene,
+        prepare_scene_for_wheel: interface::window_ordering::prepare_scene_for_wheel,
+        hit_list_top_owner: interface::window_ordering::hit_list_top_owner,
         before_reset: || {
             interface::tooltips::clear();
             framework_ui::device_reset();
