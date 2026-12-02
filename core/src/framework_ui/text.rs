@@ -63,13 +63,26 @@ pub struct UiFont {
 }
 
 impl UiFont {
+    #[cfg(test)]
     pub fn new(face: &Face) -> crate::base::Result<Self> {
         let fonts = SystemFonts::new()?;
+        Ok(Self::from_parts(fonts, face, crate::base::lang::ui()))
+    }
+
+    /// Creates a UI font matching `settings` (its language and configured body
+    /// face), opening `SystemFonts` once.
+    pub fn for_settings(settings: &Settings) -> crate::base::Result<Self> {
+        let fonts = SystemFonts::new()?;
+        let face = settings.ui_face(|family| fonts.has_family(family));
+        Ok(Self::from_parts(fonts, &face, settings.language()))
+    }
+
+    fn from_parts(fonts: SystemFonts, face: &Face, language: Language) -> Self {
         let face = if fonts.has_family(&face.family) { face.clone() } else { Face::new(settings::LAST_RESORT, face.weight) };
-        Ok(Self {
+        Self {
             fonts,
             face: RefCell::new(face),
-            language: Cell::new(crate::base::lang::ui()),
+            language: Cell::new(language),
             cache: RefCell::new(Cache {
                 glyphs: HashMap::new(),
                 page: Page::new(PAGE, PAGE),
@@ -80,7 +93,7 @@ impl UiFont {
                 told: false,
             }),
             scale: Cell::new(1.0),
-        })
+        }
     }
 
     /// Sets how many pixels a GUI unit takes.
@@ -216,6 +229,12 @@ impl UiFont {
     pub fn take_page(&self) -> Option<Vec<u8>> {
         let mut cache = self.cache.borrow_mut();
         std::mem::take(&mut cache.dirty).then(|| cache.pixels.clone())
+    }
+
+    /// Borrows the current glyph coverage page (`PAGE * PAGE` bytes) without copying.
+    pub fn with_page<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        let cache = self.cache.borrow();
+        f(&cache.pixels)
     }
 }
 

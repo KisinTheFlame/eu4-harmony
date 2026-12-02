@@ -527,6 +527,8 @@ pub struct Window {
     slide: Option<(&'static str, usize, Instant)>,
     /// Optional per-option font faces for dropdown lists (e.g. font family selectors).
     option_faces: HashMap<&'static str, Vec<Option<Face>>>,
+    /// Whether the title bar includes a close button (`×`).
+    closable: bool,
 }
 
 /// One laid-out piece of a window.
@@ -600,7 +602,15 @@ impl Window {
             mouse: (-1.0, -1.0),
             slide: None,
             option_faces: HashMap::new(),
+            closable: true,
         }
+    }
+
+    /// Removes the title bar close button (`×`), for transient non-dismissible
+    /// windows such as the proxy restart notice.
+    pub fn without_close(mut self) -> Self {
+        self.closable = false;
+        self
     }
 
     /// The window with a list down its left side.
@@ -1782,7 +1792,7 @@ impl Window {
                 return None;
             }
         }
-        if self.close_box().contains(x, y) {
+        if self.closable && self.close_box().contains(x, y) {
             return Some(Action::Closed);
         }
         if (Rect { x: self.x, y: self.y, w: self.width, h: TITLE }).contains(x, y) {
@@ -2295,18 +2305,20 @@ impl Window {
         }
 
         // Subtle hover-only close button.
-        let close = self.close_box();
-        if hover(&close) {
-            out.push(Command::RoundFill { rect: close, color: NAV_HOVER, radius: RADIUS_CTRL });
+        if self.closable {
+            let close = self.close_box();
+            if hover(&close) {
+                out.push(Command::RoundFill { rect: close, color: NAV_HOVER, radius: RADIUS_CTRL });
+            }
+            let close_w = measure.width("×", TEXT_SIZE);
+            out.push(Command::text(
+                close.x + ((close.w - close_w) / 2.0).round(),
+                close.y + ((close.h - TEXT_SIZE) / 2.0).round() - 2.0,
+                "×".into(),
+                TEXT_SIZE,
+                if hover(&close) { TEXT } else { MUTED_TEXT },
+            ));
         }
-        let close_w = measure.width("×", TEXT_SIZE);
-        out.push(Command::text(
-            close.x + ((close.w - close_w) / 2.0).round(),
-            close.y + ((close.h - TEXT_SIZE) / 2.0).round() - 2.0,
-            "×".into(),
-            TEXT_SIZE,
-            if hover(&close) { TEXT } else { MUTED_TEXT },
-        ));
 
         // Scrollable body area clipped cleanly to its viewport.
         let viewport = self.body_viewport(measure);
@@ -2603,6 +2615,14 @@ mod tests {
         w.mouse_up();
         w.mouse_move(tx + 100.0, ty + 100.0);
         assert_eq!((w.x, w.y), (tx + 50.0 - 20.0, ty + 30.0 - 10.0));
+    }
+
+    #[test]
+    fn without_close_omits_close_button_and_hit_test() {
+        let mut w = Window::new("Harmony", vec![Widget::Label("Restarting".into())], 460.0).without_close();
+        assert!(!w.draw(&Mono).iter().any(|c| matches!(c, Command::Text { text, .. } if text == "×")));
+        let close = w.close_box();
+        assert_eq!(w.mouse_down(&Mono, close.x + close.w / 2.0, close.y + close.h / 2.0), None);
     }
 
     #[test]
