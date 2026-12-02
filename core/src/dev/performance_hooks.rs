@@ -10,9 +10,9 @@ pub fn answer(request: PerformanceRequest) -> game::GResult<PerformanceAnswer> {
         return Err(game::Fail::new(game::Status::Unavailable, "performance collection is off: set [performance] enabled = true in dev.toml"));
     }
     match request {
-        PerformanceRequest::Begin { seconds } => {
+        PerformanceRequest::Begin { seconds, input_probe } => {
             refresh_context()?;
-            performance::begin(seconds)?;
+            performance::begin(seconds, input_probe.unwrap_or(false))?;
             Ok(PerformanceAnswer::Begin(()))
         }
         PerformanceRequest::End {} => performance::end().map(PerformanceAnswer::End),
@@ -82,6 +82,18 @@ pub fn save_ends(call: &mut Call) {
     performance::interruption(if call.faulted() { "local save faulted" } else { "local save ends" });
 }
 
+fn input_consumed(_: &mut Call) {
+    if crate::base::thread_id() == crate::base::main_thread() {
+        performance::input_consumed();
+    }
+}
+
+/// In-game input dispatcher (`0x830fd0`, reads `idler` in `rcx`).
+const IN_GAME_INPUT: usize = 0x830fd0;
+
 pub fn points() -> Vec<Point> {
-    vec![crate::render::drawing::main_draw_point(main_draws)]
+    vec![
+        crate::render::drawing::main_draw_point(main_draws),
+        Point::observe(IN_GAME_INPUT, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57", "performance: in-game input consumed", 1, None, Some(input_consumed)),
+    ]
 }

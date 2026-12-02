@@ -35,6 +35,7 @@ pub(crate) struct PerformanceProbes {
     pub(crate) frame_invalidated: fn(),
     pub(crate) submission_begins: fn() -> Submission,
     pub(crate) submission_ends: fn(Submission, bool, bool),
+    pub(crate) input_pumped: fn(u32, usize),
     pub(crate) device_reset: fn(),
     pub(crate) save_begins: fn(&mut Call),
     pub(crate) save_ends: fn(&mut Call),
@@ -184,6 +185,16 @@ pub(crate) fn submission_ends(submission: Submission, success: bool, main_thread
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
 pub(crate) fn submission_ends(_submission: Submission, _success: bool, _main_thread: bool) {}
+
+#[cfg(feature = "dev")]
+pub(crate) fn input_pumped(message: u32, wparam: usize) {
+    if let Some(h) = PERFORMANCE.get() {
+        (h.input_pumped)(message, wparam);
+    }
+}
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub(crate) fn input_pumped(_message: u32, _wparam: usize) {}
 
 #[cfg(feature = "dev")]
 pub(crate) fn device_reset() {

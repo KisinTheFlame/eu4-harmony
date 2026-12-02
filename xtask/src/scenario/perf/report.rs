@@ -96,10 +96,122 @@ pub(super) fn metrics(name: &str, report: &Report) -> Vec<String> {
                 number(s.interface.age.max_ms)
             ),
         ]);
+        if let Some(input) = &s.input {
+            md.extend([
+                String::new(),
+                format!("Input probe: {} posted, {} completed, {} pending.", input.posted, input.completed, input.pending),
+                String::new(),
+                "| Input latency stage, ms | Samples | Mean | P50 | P95 | P99 | Maximum |".into(),
+                "| --- | --- | --- | --- | --- | --- | --- |".into(),
+                distribution("Queue wait (Post -> WndProc)", &input.queue_wait),
+                distribution("Pump to consume (WndProc -> 0x830fd0)", &input.pump_to_consume),
+                distribution("Input to consume (Post -> 0x830fd0)", &input.to_consume),
+                distribution("Consume to prepare (0x830fd0 -> prepared)", &input.consume_to_prepare),
+                distribution("Prepare to submit (prepared -> Present)", &input.prepare_to_submit),
+                distribution("Total input to submit (Post -> Present)", &input.total),
+            ]);
+        }
         if !s.interruptions.is_empty() {
             md.extend([String::new(), "Interruptions (offsets from the window's start):".into(), String::new()]);
             md.extend(s.interruptions.iter().map(|v| format!("- {:.3} s: {}", v.at_ms / 1000.0, v.kind)));
         }
     }
     md
+}
+
+#[cfg(test)]
+mod tests {
+    use super::metrics;
+    use eu4_harmony_remote::performance::{Age, Days, Distribution, Drawing, InputLatency, Interface, Observed, Report, Segment};
+
+    fn sample_report(input: Option<InputLatency>) -> Report {
+        Report {
+            schema_version: 1,
+            requested_seconds: 10,
+            elapsed_ms: 10_000.0,
+            reached_deadline: true,
+            complete: true,
+            recorded_events: 10,
+            dropped_events: 0,
+            recorded_ms: 10_000.0,
+            observed: Observed::default(),
+            warnings: Vec::new(),
+            segments: vec![Segment {
+                start_ms: 0.0,
+                elapsed_ms: 10_000.0,
+                session: 1,
+                speed: 5,
+                paused: false,
+                target_interval_ms: Some(16.667),
+                days: Days {
+                    completed: 0,
+                    faulted: 0,
+                    completed_per_minute: 0.0,
+                    first_completed_date: None,
+                    last_completed_date: None,
+                    duration: Distribution::default(),
+                    ordinary_duration: Distribution::default(),
+                    month_start_duration: Distribution::default(),
+                    year_start_duration: Distribution::default(),
+                    completion_interval: Distribution::default(),
+                    unfinished_completion_gap_ms: None,
+                    unfinished_day_ms: None,
+                },
+                drawing: Drawing {
+                    successful_submissions: 0,
+                    main_thread_submissions: 0,
+                    failed_submissions: 0,
+                    submissions_per_second: 0.0,
+                    interval: Distribution::default(),
+                    call_duration: Distribution::default(),
+                    over_twice_target: None,
+                    over_twice_target_per_minute: None,
+                    long_gap_time_fraction: None,
+                    over_50_ms: 0,
+                    over_50_ms_per_minute: 0.0,
+                    over_100_ms: 0,
+                    over_100_ms_per_minute: 0.0,
+                    unfinished_gap_ms: None,
+                    initial_submission_wait_ms: 0.0,
+                    unattributed_submissions: 0,
+                },
+                interface: Interface {
+                    updates: 0,
+                    updates_inside_days: 0,
+                    updates_per_second: 0.0,
+                    ready_interval: Distribution::default(),
+                    first_submission_delay: Distribution::default(),
+                    submitted_updates: 0,
+                    superseded_updates: 0,
+                    invalidated_updates: 0,
+                    pending_updates: 0,
+                    unfinished_ready_gap_ms: None,
+                    pending_oldest_ms: None,
+                    age: Age { known_ms: 0.0, unknown_ms: 0.0, mean_ms: None, p50_ms: None, p95_ms: None, p99_ms: None, max_ms: None },
+                },
+                input,
+                interruptions: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn renders_input_latency_table_for_completed_and_pending_probes() {
+        let with_samples = sample_report(Some(InputLatency {
+            posted: 5,
+            completed: 4,
+            pending: 1,
+            queue_wait: Distribution { samples: 4, mean_ms: Some(0.5), p50_ms: Some(0.4), p95_ms: Some(0.9), p99_ms: Some(0.9), max_ms: Some(1.0) },
+            total: Distribution { samples: 4, mean_ms: Some(4.2), p50_ms: Some(3.8), p95_ms: Some(6.1), p99_ms: Some(6.1), max_ms: Some(6.5) },
+            ..InputLatency::default()
+        }));
+        let md = metrics("running", &with_samples).join("\n");
+        assert!(md.contains("Input probe: 5 posted, 4 completed, 1 pending."));
+        assert!(md.contains("| Total input to submit (Post -> Present) | 4 | 4.200 | 3.800 | 6.100 | 6.100 | 6.500 |"));
+
+        let all_pending = sample_report(Some(InputLatency { posted: 2, completed: 0, pending: 2, ..InputLatency::default() }));
+        let md_pending = metrics("running", &all_pending).join("\n");
+        assert!(md_pending.contains("Input probe: 2 posted, 0 completed, 2 pending."));
+        assert!(md_pending.contains("| Total input to submit (Post -> Present) | 0 | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |"));
+    }
 }

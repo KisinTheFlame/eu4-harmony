@@ -99,12 +99,17 @@ impl Scenario for PerfRun {
     }
 
     fn parameters(&self) -> &'static [Parameter] {
-        const EARLY_PARAMS: [Parameter; 7] = [
+        const EARLY_PARAMS: [Parameter; 8] = [
             Parameter { name: "menu_only", default: "false", about: "CPU at the idle main menu instead of in-game performance windows" },
             Parameter {
                 name: "collect",
                 default: "true",
                 about: "collect in-process metrics; false uses the same build with collection off for overhead comparisons",
+            },
+            Parameter {
+                name: "input_probe",
+                default: "false",
+                about: "post asynchronous input-probe key messages during windows to measure input-to-submission latency",
             },
             Parameter { name: "paused_seconds", default: "30", about: "seconds in the paused window (1 to 600)" },
             Parameter { name: "running_seconds", default: "120", about: "seconds in the speed-5 window (1 to 600)" },
@@ -116,13 +121,18 @@ impl Scenario for PerfRun {
                 about: "the speed-ups left to the game, by name, group or all, by commas: plays a build with the test switches",
             },
         ];
-        const LATE_PARAMS: [Parameter; 8] = [
+        const LATE_PARAMS: [Parameter; 9] = [
             Parameter { name: "save", default: DEFAULT_LATE_SAVE, about: "the late-game save to measure (bare save name or explicit .eu4 path)" },
             Parameter { name: "country", default: "auto", about: "country put in view in observe mode; auto selects the save's rank-1 great power at start" },
             Parameter {
                 name: "collect",
                 default: "true",
                 about: "collect in-process metrics; false uses the same build with collection off for overhead comparisons",
+            },
+            Parameter {
+                name: "input_probe",
+                default: "false",
+                about: "post asynchronous input-probe key messages during windows to measure input-to-submission latency",
             },
             Parameter { name: "paused_seconds", default: "30", about: "seconds in the paused window (1 to 600)" },
             Parameter { name: "running_seconds", default: "120", about: "seconds in the speed-5 window (1 to 600)" },
@@ -143,6 +153,7 @@ impl Scenario for PerfRun {
 
     fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
         let collect = parameters.flag("collect")?;
+        let input_probe = parameters.flag("input_probe")?;
         let paused_seconds = window_seconds(parameters, "paused_seconds")?;
         let running_seconds = window_seconds(parameters, "running_seconds")?;
         let menu_only = !self.late && parameters.flag("menu_only")?;
@@ -176,6 +187,7 @@ impl Scenario for PerfRun {
             "scenario": self.name(),
             "build": self.build(parameters).name(),
             "collection": collect,
+            "input_probe": input_probe,
             "visibility": "hidden",
             "mode": "observe",
             "save": save_spec,
@@ -185,7 +197,11 @@ impl Scenario for PerfRun {
             "game_paths": left_to_the_game(parameters),
             "paused_seconds": paused_seconds,
             "running_seconds": running_seconds,
-            "unmeasured": ["physical display latency", "action response", "pure interface work duration", "GPU time"]
+            "unmeasured": if input_probe {
+                vec!["physical display latency", "pure interface work duration", "GPU time"]
+            } else {
+                vec!["physical display latency", "action response", "pure interface work duration", "GPU time"]
+            }
         });
 
         record["menu_seconds"] = rounded(game.restart()?, 1);
@@ -236,7 +252,7 @@ impl Scenario for PerfRun {
 
         pause(10);
         record["camera"] = json!(game.ask::<Camera>(&CameraRequest::Get {})?);
-        record["paused"] = measure(game, &process, paused_seconds, collect)?;
+        record["paused"] = measure(game, &process, paused_seconds, collect, input_probe)?;
         let kinds: Vec<String> = parameters.text("signals").split(',').map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect();
         let since = if kinds.is_empty() {
             None
@@ -249,7 +265,7 @@ impl Scenario for PerfRun {
         let () = game.ask(&TimeRequest::SetSpeed { speed: 5 })?;
         let running = Instant::now();
         let () = game.ask(&TimeRequest::Resume {})?;
-        record["running"] = measure(game, &process, running_seconds, collect)?;
+        record["running"] = measure(game, &process, running_seconds, collect, input_probe)?;
         let () = game.ask(&TimeRequest::Pause {})?;
         let ran = running.elapsed().as_secs_f64();
         let after: Time = game.ask(&TimeRequest::Get {})?;
@@ -297,6 +313,9 @@ impl Scenario for PerfRun {
         };
         row("Build", text(&record["measurement"]["build"]));
         row("In-process collection", text(&record["measurement"]["collection"]));
+        if record["measurement"]["input_probe"].is_boolean() {
+            row("Input probe", if record["measurement"]["input_probe"].as_bool() == Some(true) { "on" } else { "off" }.into());
+        }
         row("Visibility", text(&record["measurement"]["visibility"]));
         row("Mode", text(&record["measurement"]["mode"]));
         row("Save", text(&record["measurement"]["save"]));
@@ -352,7 +371,14 @@ impl Scenario for PerfRun {
             }
         }
         md.push(String::new());
-        md.push("CPU and memory bracket the window from the client; the in-process metrics use their own exact deadline. Submission is the game's Present wrapper returning success, not monitor display. Pure interface work, action response and GPU time are unmeasured.".into());
+        let unmeasured_note = if record["measurement"]["input_probe"].as_bool() == Some(true) {
+            "Pure interface work and GPU time are unmeasured."
+        } else {
+            "Pure interface work, action response and GPU time are unmeasured."
+        };
+        md.push(format!(
+            "CPU and memory bracket the window from the client; the in-process metrics use their own exact deadline. Submission is the game's Present wrapper returning success, not monitor display. {unmeasured_note}"
+        ));
         for name in ["paused", "running"] {
             if !record[name]["metrics"].is_null() {
                 match serde_json::from_value::<Report>(record[name]["metrics"].clone()) {
@@ -377,11 +403,11 @@ fn window_seconds(parameters: &Parameters, name: &str) -> Played<u32> {
 
 /// No polling during collection: its in-process deadline is independent of
 /// the time the pipe takes to answer the final request.
-fn measure(game: &mut Game, process: &Process, seconds: u32, collect: bool) -> Played<Value> {
+fn measure(game: &mut Game, process: &Process, seconds: u32, collect: bool, input_probe: bool) -> Played<Value> {
     let a = process.sample()?;
     let began = Instant::now();
     if collect {
-        let () = game.ask(&PerformanceRequest::Begin { seconds })?;
+        let () = game.ask(&PerformanceRequest::Begin { seconds, input_probe: input_probe.then_some(true) })?;
     }
     pause(seconds as u64);
     let b = process.sample()?;

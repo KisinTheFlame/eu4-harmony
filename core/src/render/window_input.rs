@@ -76,6 +76,7 @@ enum MessageRoute {
 
 /// Internal seam between [`WindowInput`] and the Win32 window/framework hooks.
 trait WindowOps {
+    fn on_real_input(&self, _message: u32, _wparam: WPARAM) {}
     fn filter_real_input(&self, message: u32) -> bool;
     fn is_modal(&self) -> bool;
     fn ui_event(&self, event: Event) -> bool;
@@ -151,8 +152,11 @@ impl WindowInput {
     /// ownership, and `MK_*` flag sanitization.
     fn process_message(&self, ops: &impl WindowOps, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let injected = self.injecting.load(Ordering::Relaxed) > 0;
-        if !injected && ops.filter_real_input(message) {
-            return 0;
+        if !injected {
+            ops.on_real_input(message, wparam);
+            if ops.filter_real_input(message) {
+                return 0;
+            }
         }
         if message == WM_CAPTURECHANGED && self.releasing_capture.load(Ordering::Relaxed) > 0 {
             self.capture_owned.store(false, Ordering::Relaxed);
@@ -365,6 +369,10 @@ fn sanitize_forwarded_wparam(message: u32, wparam: WPARAM, swallowed_buttons: WP
 struct LiveWindow(HWND);
 
 impl WindowOps for LiveWindow {
+    fn on_real_input(&self, message: u32, wparam: WPARAM) {
+        crate::native::probes::input_pumped(message, wparam);
+    }
+
     fn filter_real_input(&self, message: u32) -> bool {
         crate::base::guarded("input from Windows", || super::input::real(message))
     }

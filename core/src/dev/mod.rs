@@ -75,6 +75,7 @@ pub(crate) fn install_probes() {
         frame_invalidated: performance::invalidated,
         submission_begins: performance::probe_submission_begins,
         submission_ends: performance::probe_submission_ends,
+        input_pumped: performance::input_pumped,
         device_reset: || performance::interruption("device reset"),
         save_begins: performance_hooks::save_begins,
         save_ends: performance_hooks::save_ends,

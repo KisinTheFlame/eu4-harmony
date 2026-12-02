@@ -2,7 +2,7 @@
 //! conversion to the report's milliseconds happens only at the boundary.
 use super::{Context, Kind, Window};
 use eu4_harmony_remote::{
-    performance::{Age, Days, Distribution, Drawing, Interface, Interruption, Report, Segment},
+    performance::{Age, Days, Distribution, Drawing, InputLatency, Interface, Interruption, Report, Segment},
     Date,
 };
 use std::collections::BTreeMap;
@@ -84,6 +84,22 @@ struct Update {
     superseded: bool,
 }
 
+#[derive(Default)]
+struct Inputs {
+    entries: BTreeMap<u64, InputRecord>,
+}
+
+struct InputRecord {
+    session: u64,
+    posted: u64,
+    pumped: Option<u64>,
+    consumed: Option<u64>,
+    prepared: Option<u64>,
+    target_update: Option<u64>,
+    submitted: Option<u64>,
+    timed_out: bool,
+}
+
 struct Account {
     start: u64,
     context: Context,
@@ -113,6 +129,7 @@ struct Account {
     submitted_ready: Option<u64>,
     age_at: u64,
     age_ranges: Vec<(u64, u64)>,
+    inputs: Vec<u64>,
     interruptions: Vec<Interruption>,
     malformed: bool,
 }
@@ -148,6 +165,7 @@ impl Account {
             submitted_ready: None,
             age_at: start,
             age_ranges: Vec::new(),
+            inputs: Vec::new(),
             interruptions: Vec::new(),
             malformed: false,
         }
@@ -166,7 +184,7 @@ impl Account {
         }
     }
 
-    fn apply(&mut self, at: u64, kind: Kind, updates: &mut Updates) {
+    fn apply(&mut self, at: u64, kind: Kind, updates: &mut Updates, inputs: &mut Inputs) {
         match kind {
             Kind::Context(_) => unreachable!("context changes start a new account"),
             Kind::DayBegins { date } => {
@@ -216,6 +234,12 @@ impl Account {
                 if updates.entries.insert(id, update).is_some() {
                     self.malformed = true;
                 }
+                for record in inputs.entries.values_mut() {
+                    if !record.timed_out && record.session == self.context.session && record.consumed.is_some() && record.prepared.is_none() {
+                        record.prepared = Some(at);
+                        record.target_update = Some(id);
+                    }
+                }
             }
             Kind::Invalidated { id } => {
                 if let Some(update) = updates.entries.get_mut(&id).filter(|u| u.session == self.context.session) {
@@ -248,12 +272,58 @@ impl Account {
                 if self.submitted_ready.is_none() {
                     self.unattributed += 1;
                 }
+                if let Some(sub_id) = update {
+                    for record in inputs.entries.values_mut() {
+                        if !record.timed_out
+                            && record.session == self.context.session
+                            && record.submitted.is_none()
+                            && record.target_update.is_some_and(|target| sub_id >= target)
+                        {
+                            record.submitted = Some(at);
+                        }
+                    }
+                }
+            }
+            Kind::InputPosted { id } => {
+                self.inputs.push(id);
+                inputs.entries.insert(
+                    id,
+                    InputRecord {
+                        session: self.context.session,
+                        posted: at,
+                        pumped: None,
+                        consumed: None,
+                        prepared: None,
+                        target_update: None,
+                        submitted: None,
+                        timed_out: false,
+                    },
+                );
+            }
+            Kind::InputPostFailed { id } => {
+                self.inputs.retain(|&seen| seen != id);
+                inputs.entries.remove(&id);
+            }
+            Kind::InputPumped { id } => {
+                if let Some(record) = inputs.entries.get_mut(&id).filter(|r| !r.timed_out && r.session == self.context.session) {
+                    record.pumped.get_or_insert(at);
+                }
+            }
+            Kind::InputConsumed { id } => {
+                if let Some(record) = inputs.entries.get_mut(&id).filter(|r| !r.timed_out && r.session == self.context.session && r.pumped.is_some()) {
+                    record.consumed.get_or_insert(at);
+                }
+            }
+            Kind::InputTimedOut { id } => {
+                if let Some(record) = inputs.entries.get_mut(&id) {
+                    record.timed_out = true;
+                }
             }
             Kind::Interruption(kind) => self.marker(at, kind),
         }
     }
 
-    fn finish(mut self, end: u64, updates: &Updates, collection_end: u64) -> (Segment, bool) {
+    fn finish(mut self, end: u64, updates: &Updates, inputs: &Inputs, collection_end: u64) -> (Segment, bool) {
         self.advance_age(end);
         let elapsed = end - self.start;
         let unfinished_gap = self.last_submission.map(|last| end - last);
@@ -286,6 +356,46 @@ impl Account {
                 pending_oldest = Some(pending_oldest.map_or(age, |old: u64| old.max(age)));
             }
         }
+        let input = (!self.inputs.is_empty()).then(|| {
+            let mut completed = 0u64;
+            let mut pending = 0u64;
+            let mut queue_wait = Vec::new();
+            let mut pump_to_consume = Vec::new();
+            let mut to_consume = Vec::new();
+            let mut consume_to_prepare = Vec::new();
+            let mut prepare_to_submit = Vec::new();
+            let mut total = Vec::new();
+            for record in self.inputs.iter().filter_map(|id| inputs.entries.get(id)) {
+                if let Some(pumped) = record.pumped {
+                    queue_wait.push(pumped.saturating_sub(record.posted));
+                    if let Some(consumed) = record.consumed {
+                        pump_to_consume.push(consumed.saturating_sub(pumped));
+                        to_consume.push(consumed.saturating_sub(record.posted));
+                        if let Some(prepared) = record.prepared {
+                            consume_to_prepare.push(prepared.saturating_sub(consumed));
+                            if let Some(submitted) = record.submitted {
+                                prepare_to_submit.push(submitted.saturating_sub(prepared));
+                                total.push(submitted.saturating_sub(record.posted));
+                                completed += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                pending += 1;
+            }
+            InputLatency {
+                posted: self.inputs.len() as u64,
+                completed,
+                pending,
+                queue_wait: distribution(queue_wait),
+                pump_to_consume: distribution(pump_to_consume),
+                to_consume: distribution(to_consume),
+                consume_to_prepare: distribution(consume_to_prepare),
+                prepare_to_submit: distribution(prepare_to_submit),
+                total: distribution(total),
+            }
+        });
         let segment = Segment {
             start_ms: ms(self.start),
             elapsed_ms: ms(elapsed),
@@ -339,6 +449,7 @@ impl Account {
                 pending_oldest_ms: pending_oldest.map(ms),
                 age: age(&self.age_ranges, elapsed),
             },
+            input,
             interruptions: self.interruptions,
         };
         (segment, self.malformed)
@@ -354,6 +465,7 @@ pub(super) fn report(mut window: Window, elapsed: u64) -> Report {
     let mut account = Account::new(0, window.initial);
     let mut accounts = Vec::new();
     let mut updates = Updates::default();
+    let mut inputs = Inputs::default();
     for event in window.events.into_iter().filter(|event| event.at < retained_end) {
         if let Kind::Context(context) = event.kind {
             account.advance_age(event.at);
@@ -368,7 +480,7 @@ pub(super) fn report(mut window: Window, elapsed: u64) -> Report {
             accounts.push((account, event.at));
             account = next;
         } else {
-            account.apply(event.at, event.kind, &mut updates);
+            account.apply(event.at, event.kind, &mut updates, &mut inputs);
         }
     }
     accounts.push((account, retained_end));
@@ -378,7 +490,7 @@ pub(super) fn report(mut window: Window, elapsed: u64) -> Report {
     let mut segments = Vec::new();
     let mut malformed = false;
     for (account, end) in accounts {
-        let (segment, bad) = account.finish(end, &updates, retained_end);
+        let (segment, bad) = account.finish(end, &updates, &inputs, retained_end);
         if segment.elapsed_ms > 0.0 {
             segments.push(segment);
         }
@@ -410,6 +522,9 @@ pub(super) fn report(mut window: Window, elapsed: u64) -> Report {
     if in_game.iter().any(|s| !s.paused) && in_game.iter().map(|s| s.days.completed).sum::<u64>() == 0 {
         warnings.push("No completed day was observed while time was running.".into());
     }
+    if window.input_probe && in_game.iter().filter_map(|s| s.input.as_ref()).map(|i| i.completed).sum::<u64>() == 0 {
+        warnings.push("Input probe was enabled, but no probe completed.".into());
+    }
     Report {
         schema_version: 1,
         requested_seconds: window.seconds,
@@ -434,7 +549,7 @@ mod tests {
         Context { session: 1, speed: 5, paused: false, target_us: Some(10_000) }
     }
     fn window(events: &[(u64, Kind)]) -> Window {
-        let mut w = Window::new(1, Instant::now(), 1, context(), 100);
+        let mut w = Window::new(1, Instant::now(), 1, false, context(), 100);
         for &(at, kind) in events {
             w.push(at, kind);
         }
@@ -684,7 +799,7 @@ mod tests {
 
     #[test]
     fn overflow_preserves_whole_window_counts_and_does_not_invent_the_missing_tail() {
-        let mut w = Window::new(1, Instant::now(), 1, context(), 2);
+        let mut w = Window::new(1, Instant::now(), 1, false, context(), 2);
         w.push(0, Kind::Prepared { id: 1 });
         w.push(10_000, submit(10_000, Some(1)));
         w.push(20_000, Kind::Prepared { id: 2 });
@@ -738,5 +853,85 @@ mod tests {
         assert_eq!(d.over_50_ms, 2);
         assert_eq!(d.over_100_ms, 1);
         assert_eq!(d.interval.samples, 3);
+    }
+
+    #[test]
+    fn input_probe_stages_correlate_across_updates_and_ignore_older_submissions() {
+        let r = report(
+            window(&[
+                (1_000, Kind::Prepared { id: 1 }),
+                (10_000, Kind::InputPosted { id: 1 }),
+                (15_000, Kind::InputPumped { id: 1 }),
+                (25_000, Kind::InputConsumed { id: 1 }),
+                (27_000, Kind::Prepared { id: 2 }),
+                // Submission of older update 1 must not complete input 1.
+                (28_000, submit(28_000, Some(1))),
+                // Update 2 is invalidated; submission of update 3 (>= 2) completes input 1.
+                (29_000, Kind::Invalidated { id: 2 }),
+                (31_000, Kind::Prepared { id: 3 }),
+                (35_000, submit(35_000, Some(3))),
+                // Second probe stays pending when the window ends.
+                (40_000, Kind::InputPosted { id: 2 }),
+                (42_000, Kind::InputPumped { id: 2 }),
+            ]),
+            50_000,
+        );
+        let input = r.segments[0].input.as_ref().expect("input probe stats");
+        assert_eq!(input.posted, 2);
+        assert_eq!(input.completed, 1);
+        assert_eq!(input.pending, 1);
+        assert_eq!(input.queue_wait.samples, 2);
+        assert_eq!(input.queue_wait.p50_ms, Some(2.0));
+        assert_eq!(input.queue_wait.max_ms, Some(5.0));
+        assert_eq!(input.pump_to_consume.p50_ms, Some(10.0));
+        assert_eq!(input.to_consume.p50_ms, Some(15.0));
+        assert_eq!(input.consume_to_prepare.p50_ms, Some(2.0));
+        assert_eq!(input.prepare_to_submit.p50_ms, Some(8.0));
+        assert_eq!(input.total.p50_ms, Some(25.0));
+    }
+
+    #[test]
+    fn input_probe_post_failure_timeout_and_zero_completed_warning() {
+        // Post failure removes the record; timeout marks the probe pending and
+        // prevents later consume/prepare/submit events from completing it.
+        let r = report(
+            window(&[
+                (1_000, Kind::DayBegins { date: date(1, 1) }),
+                (2_000, Kind::InputPosted { id: 1 }),
+                (2_500, Kind::InputPostFailed { id: 1 }),
+                (5_000, Kind::InputPosted { id: 2 }),
+                (6_000, Kind::InputPumped { id: 2 }),
+                (10_000, Kind::InputTimedOut { id: 2 }),
+                // Probe 2 timed out, so later consume/prepare/submit for it do not complete it.
+                (11_000, Kind::InputConsumed { id: 2 }),
+                (12_000, Kind::Prepared { id: 1 }),
+                (13_000, submit(13_000, Some(1))),
+                // Probe 3 completes cleanly without being contaminated by probe 2.
+                (20_000, Kind::InputPosted { id: 3 }),
+                (22_000, Kind::InputPumped { id: 3 }),
+                (25_000, Kind::InputConsumed { id: 3 }),
+                (27_000, Kind::Prepared { id: 2 }),
+                (30_000, submit(30_000, Some(2))),
+                (35_000, Kind::DayEnds { date: date(1, 2), faulted: false }),
+            ]),
+            40_000,
+        );
+        let input = r.segments[0].input.as_ref().expect("input probe stats");
+        assert_eq!(input.posted, 2);
+        assert_eq!(input.completed, 1);
+        assert_eq!(input.pending, 1);
+        assert_eq!(input.total.samples, 1);
+        assert_eq!(input.total.p50_ms, Some(10.0));
+
+        // When `input_probe` is enabled on the window but 0 probes complete,
+        // the report emits a warning and is marked incomplete.
+        let mut w = Window::new(1, Instant::now(), 1, true, context(), 100);
+        w.push(0, Kind::DayBegins { date: date(1, 1) });
+        w.push(1_000, Kind::Prepared { id: 1 });
+        w.push(2_000, submit(2_000, Some(1)));
+        w.push(5_000, Kind::DayEnds { date: date(1, 2), faulted: false });
+        let incomplete = report(w, 10_000);
+        assert!(!incomplete.complete);
+        assert!(incomplete.warnings.iter().any(|m| m.contains("Input probe was enabled")));
     }
 }

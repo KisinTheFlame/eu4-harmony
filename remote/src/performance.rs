@@ -11,10 +11,13 @@ group! {
     remote_world Begin "begin" {
         /// Window length in seconds, from 1 to 600.
         seconds: u32,
+        /// When true, asynchronously posts input-probe key messages to the game
+        /// window's Windows message queue to measure input-to-submission latency.
+        input_probe: Option<bool>,
     } -> (), "nothing; collection stops at its in-process deadline, including when the client collects it later";
     /// Ends and collects the current window, or collects one whose deadline
     /// already passed. Ending early reports the shorter elapsed window.
-    remote_anywhere End "end" {} -> Report, "schema_version; requested_seconds; elapsed_ms; reached_deadline; complete and warnings; recorded_events and dropped_events; segments by session, speed, pause state and target interval, with days, drawing and interface measurements";
+    remote_anywhere End "end" {} -> Report, "schema_version; requested_seconds; elapsed_ms; reached_deadline; complete and warnings; recorded_events and dropped_events; segments by session, speed, pause state and target interval, with days, drawing, interface and optional input latency measurements";
 }
 
 /// One bounded collection. No field describes monitor display latency.
@@ -60,8 +63,33 @@ pub struct Segment {
     pub days: Days,
     pub drawing: Drawing,
     pub interface: Interface,
+    /// Input-to-submission latency measured via asynchronous window messages
+    /// when `input_probe` is enabled for the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<InputLatency>,
     /// Explicit markers, including submission failures and device resets.
     pub interruptions: Vec<Interruption>,
+}
+
+/// Asynchronous input-to-submission latency breakdown for probe key messages
+/// posted to the game window's Windows message queue.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, crate::shape::Shaped)]
+pub struct InputLatency {
+    pub posted: u64,
+    pub completed: u64,
+    pub pending: u64,
+    /// PostMessageW -> WndProc received on the main thread.
+    pub queue_wait: Distribution,
+    /// WndProc received -> in-game input handler (`0x830fd0`) returned.
+    pub pump_to_consume: Distribution,
+    /// PostMessageW -> in-game input handler (`0x830fd0`) returned.
+    pub to_consume: Distribution,
+    /// In-game input handler returned -> frame prepared for drawing.
+    pub consume_to_prepare: Distribution,
+    /// Frame prepared -> first successful Present carrying that update (or newer).
+    pub prepare_to_submit: Distribution,
+    /// End-to-end CPU latency: PostMessageW -> first successful Present return.
+    pub total: Distribution,
 }
 
 /// Exact nearest-rank quantiles over the recorded event intervals.
