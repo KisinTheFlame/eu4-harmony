@@ -225,12 +225,6 @@ pub fn core_places_for(game_dir: &Path, published_file_ids: &[u64]) -> Vec<PathB
     places
 }
 
-/// Where the framework looks for `eu4_harmony_core.dll` for a single Workshop
-/// item id: `<game>\eu4-harmony\` first, then that Workshop item.
-pub fn core_places(game_dir: &Path, published_file_id: u64) -> Vec<PathBuf> {
-    core_places_for(game_dir, &[published_file_id])
-}
-
 /// Where the framework looks for `eu4_harmony_core.dll` using the configured
 /// official Workshop channels ([`WORKSHOP_ITEM_IDS`]).
 pub fn default_core_places(game_dir: &Path) -> Vec<PathBuf> {
@@ -560,7 +554,7 @@ mod tests {
         let game = root.join("SteamLibrary").join("steamapps").join("common").join("Europa Universalis IV");
         fs::create_dir_all(&game).unwrap();
         assert_eq!(
-            core_places(&game, 3_123_456_789),
+            core_places_for(&game, &[3_123_456_789]),
             [
                 game.join("eu4-harmony").join("eu4_harmony_core.dll"),
                 root.join("SteamLibrary")
@@ -574,7 +568,7 @@ mod tests {
             ]
         );
         assert_eq!(workshop_item(&game, 0), None);
-        assert_eq!(core_places(&game, 0).len(), 1);
+        assert_eq!(core_places_for(&game, &[0]).len(), 1);
         assert_eq!(workshop_item(Path::new(r"D:\Games\eu4"), 7), None);
 
         // Dual-channel priority: local -> beta -> public (skipping 0 and duplicates).

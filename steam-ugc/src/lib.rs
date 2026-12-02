@@ -6,7 +6,7 @@
 //! Steam client's login session without displacing it.
 use std::{
     ffi::{c_char, c_void, CString, OsStr},
-    mem::{size_of, MaybeUninit},
+    mem::MaybeUninit,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,

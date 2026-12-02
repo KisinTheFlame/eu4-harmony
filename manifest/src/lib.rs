@@ -387,10 +387,6 @@ impl Playset {
         Self::parse(&text).map_err(|e| format!("parse {}: {e}", path.display()))
     }
 
-    pub fn read_or_default(path: &Path) -> Self {
-        Self::read(path).unwrap_or_default()
-    }
-
     /// Reads `path` when present; returns `Ok(Self::default())` only if the
     /// file does not exist, propagating I/O or JSON parse errors.
     pub fn read_if_exists(path: &Path) -> Result<Self, String> {

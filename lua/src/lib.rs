@@ -516,11 +516,6 @@ impl Extension {
         &self.images
     }
 
-    /// Its Lua state, for tests.
-    pub fn lua(&self) -> &Lua {
-        &self.lua
-    }
-
     /// How many tasks wait.
     pub fn waiting(&self) -> usize {
         self.state().tasks.len()
