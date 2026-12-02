@@ -128,7 +128,7 @@ pub(crate) fn sync_and_restart(game_dir: &Path, user_dir: Option<&Path>) -> Outc
     let Some(source_dir) = source_dir_for_core(game_dir, &core_dir, command_line) else {
         return Outcome::Unchanged;
     };
-    let mut host = LiveHost { game_dir, user_dir, command_line, resolved_user: None };
+    let mut host = LiveHost { game_dir, user_dir, command_line, resolved_user: None, resolved_settings: None };
     run_sync(game_dir, &source_dir, already_restarted(), &mut host)
 }
 
@@ -160,6 +160,7 @@ struct LiveHost<'a> {
     user_dir: Option<&'a Path>,
     command_line: &'a str,
     resolved_user: Option<PathBuf>,
+    resolved_settings: Option<crate::base::settings::Settings>,
 }
 
 impl Host for LiveHost<'_> {
@@ -183,17 +184,21 @@ impl Host for LiveHost<'_> {
         if let Some(e) = user_err {
             log!("proxy: user folder unavailable ({e}); using fallback log");
         }
-        if let Some(dir) = user.as_deref() {
-            crate::base::lang::decide(dir, crate::base::settings::read(dir).language);
-        }
+        let settings = user.as_deref().map(|dir| {
+            let loaded = crate::base::settings::read(dir);
+            crate::base::lang::decide(dir, loaded.language);
+            loaded
+        });
         self.resolved_user = user;
+        self.resolved_settings = settings;
     }
 
     fn restart_with_notice(&mut self) -> Option<Result<(), String>> {
         let game_dir = self.game_dir;
         let command_line = self.command_line;
         let resolved_user = self.resolved_user.as_deref();
-        updating::with_restart_notice(|| {
+        let resolved_settings = self.resolved_settings.as_ref();
+        updating::with_restart_notice(resolved_settings, || {
             log!("proxy: restarting eu4.exe to load the updated version.dll");
             let exe = crate::base::paths::current_exe()?;
             // Release log leases before spawning the replacement process so it

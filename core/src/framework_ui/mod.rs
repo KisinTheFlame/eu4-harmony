@@ -11,6 +11,7 @@
 mod d3d9;
 pub mod fonts_page;
 pub mod mods_window;
+pub mod software;
 pub mod text;
 pub mod widgets;
 
@@ -444,6 +445,7 @@ fn draw_tooltip(out: &mut Vec<Command>, measure: &dyn Measure, screen: (f32, f32
 /// The settings window's width, and its side list's, which chooses among
 /// its pages.
 const SETTINGS_WIDTH: f32 = 800.0;
+pub(crate) const NOTICE_WIDTH: f32 = 460.0;
 const SETTINGS_LIST: f32 = 204.0;
 
 /// Tooltip and footer key for settings that cannot be changed during a game.
@@ -1265,7 +1267,7 @@ impl<H: UiHost> Shell<H> {
                 }
             }
             (Some(showing), _) => {
-                let mut window = Window::new(showing.title, vec![Widget::Label(showing.text)], 460.0);
+                let mut window = Window::new(showing.title, vec![Widget::Label(showing.text)], NOTICE_WIDTH);
                 window.center(measure, self.screen.0, self.screen.1);
                 window.y = ((self.screen.1 * 0.6 - window.height(measure)) / 2.0).max(0.0).round();
                 window.clamp_to_screen(measure);
@@ -1552,8 +1554,7 @@ impl<H: UiHost> Shell<H> {
 impl FrameworkUi {
     fn new() -> crate::base::Result<Self> {
         let ui_settings = Settings { language: Some(lang::ui()), ..settings::current() };
-        let face = SystemFonts::new().map(|fonts| ui_settings.ui_face(|f| fonts.has_family(f)))?;
-        let font = text::UiFont::new(&face)?;
+        let font = text::UiFont::for_settings(&ui_settings)?;
         Ok(Self { font, backend: d3d9::Backend::default(), shell: Shell::new(LiveHost::new()) })
     }
 

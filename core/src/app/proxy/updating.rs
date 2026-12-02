@@ -3,10 +3,19 @@
 //! relaunching `eu4.exe` (ADR auto-update-workshop-proxy).
 //!
 //! Proxy updates run before `eu4.exe` creates its window or Direct3D device,
-//! so there is no game window to guard and no framework UI yet. This module
-//! hides the Win32 console handler, shutdown gate, and native topmost notice
-//! behind two scoped functions: [`guard_swap`] and [`with_restart_notice`].
-use crate::{base::called_by_game, base::lang, base::loc};
+//! so there is no game window to guard and no D3D9 backend yet. This module
+//! renders the notice through [`crate::framework_ui::software::render_notice`]
+//! into a per-pixel-alpha Win32 layered window so it shares the exact in-game
+//! Harmony UI style, falling back to GDI with the same Scheme A palette if
+//! layered rendering is unavailable.
+use crate::{
+    base::{called_by_game, lang, loc, settings::Settings},
+    framework_ui::{
+        software::{self, Bitmap},
+        widgets::{self, Color},
+        NOTICE_WIDTH,
+    },
+};
 use std::{
     sync::{Condvar, LazyLock, Mutex},
     thread::JoinHandle,
@@ -15,10 +24,11 @@ use std::{
 use windows_sys::{
     core::BOOL,
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, GetDC, GetDeviceCaps, ReleaseDC, SelectObject,
-            SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
+            BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect,
+            GetDC, GetDeviceCaps, ReleaseDC, SelectObject, SetBkMode, SetTextColor, UpdateWindow, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+            BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
             DT_WORDBREAK, FF_DONTCARE, FW_NORMAL, FW_SEMIBOLD, HFONT, LOGPIXELSY, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
         },
         System::{
@@ -27,8 +37,9 @@ use windows_sys::{
         },
         UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics, PostMessageW, PostQuitMessage,
-            RegisterClassExW, ShowWindow, TranslateMessage, CS_NOCLOSE, MSG, SC_CLOSE, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNA, WM_APP, WM_CLOSE, WM_CREATE,
-            WM_ERASEBKGND, WM_PAINT, WM_QUERYENDSESSION, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+            RegisterClassExW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_NOCLOSE, MSG, SC_CLOSE, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNA, ULW_ALPHA,
+            WM_APP, WM_CLOSE, WM_CREATE, WM_ERASEBKGND, WM_PAINT, WM_QUERYENDSESSION, WM_SYSCOMMAND, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
         },
     },
 };
@@ -43,11 +54,23 @@ const NOTICE_DURATION: Duration = Duration::from_millis(1000);
 const WM_APP_CLOSE: u32 = WM_APP + 1;
 const WINDOW_CLASS: &str = "HarmonyProxyRestartingWindow";
 
-/// Harmony's own palette (`framework_ui::widgets`), in Win32 `0x00BBGGRR` COLORREF.
-const COLOR_BG: u32 = 0x0026_201c;
-const COLOR_TITLE_BAR: u32 = 0x004a_3a2b;
-const COLOR_BORDER: u32 = 0x00a8_8a6b;
-const COLOR_TEXT: u32 = 0x00e8_e8e8;
+/// Blends an ARGB `framework_ui::widgets::Color` over opaque `bg` into a Win32
+/// `0x00BBGGRR` COLORREF, keeping the GDI fallback bound to the same palette.
+const fn colorref_over(fg: Color, bg: Color) -> u32 {
+    let a = (fg >> 24) & 0xff;
+    let inv = 255 - a;
+    let r = (((fg >> 16) & 0xff) * a + ((bg >> 16) & 0xff) * inv + 127) / 255;
+    let g = (((fg >> 8) & 0xff) * a + ((bg >> 8) & 0xff) * inv + 127) / 255;
+    let b = ((fg & 0xff) * a + (bg & 0xff) * inv + 127) / 255;
+    (b << 16) | (g << 8) | r
+}
+
+const COLOR_BG: u32 = colorref_over(widgets::BACKGROUND | 0xff00_0000, widgets::BACKGROUND);
+const COLOR_ACCENT: u32 = colorref_over(widgets::BORDER, widgets::BACKGROUND);
+const COLOR_DIVIDER: u32 = colorref_over(widgets::BORDER_SUBTLE, widgets::BACKGROUND);
+const COLOR_BORDER: u32 = colorref_over(widgets::BORDER_WINDOW, widgets::BACKGROUND);
+const COLOR_TITLE_TEXT: u32 = colorref_over(widgets::TITLE_TEXT, widgets::BACKGROUND);
+const COLOR_TEXT: u32 = colorref_over(widgets::TEXT, widgets::BACKGROUND);
 
 struct ShutdownGate {
     state: Mutex<GateState>,
@@ -139,7 +162,7 @@ impl ShutdownGate {
 }
 
 static GATE: LazyLock<ShutdownGate> = LazyLock::new(ShutdownGate::new);
-static NOTICE_TEXT: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
+static FALLBACK_COPY: LazyLock<Mutex<(String, String)>> = LazyLock::new(|| Mutex::new((String::new(), String::new())));
 
 #[called_by_game]
 unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> BOOL {
@@ -180,20 +203,29 @@ pub(super) fn guard_swap<T>(swap: impl FnOnce() -> T) -> (T, bool) {
     (result, shutdown_requested)
 }
 
+struct NoticePayload {
+    title: String,
+    message: String,
+    settings: Settings,
+}
+
 /// Shows the localized "Harmony has been updated. Restarting…" notice (unless
 /// this run is unattended), waits briefly so the player sees it, and runs
 /// `after_notice` while the notice remains visible before closing it cleanly.
 /// Returns `None` without calling `after_notice` if a shutdown signal arrived
 /// during the wait.
-pub(super) fn with_restart_notice<T>(after_notice: impl FnOnce() -> T) -> Option<T> {
+pub(super) fn with_restart_notice<T>(settings: Option<&Settings>, after_notice: impl FnOnce() -> T) -> Option<T> {
     if crate::tweaks::hidden::unattended() {
         return Some(after_notice());
     }
     let _handler = ConsoleRegistration::install();
-    let message = loc::framework(lang::ui(), "EU4HARMONY_PROXY_RESTARTING", &[]);
-    *NOTICE_TEXT.lock().unwrap_or_else(|e| e.into_inner()) = message;
+    let language = lang::ui();
+    let title = loc::framework(language, "EU4HARMONY_NOTICE_TITLE", &[]);
+    let message = loc::framework(language, "EU4HARMONY_PROXY_RESTARTING", &[]);
+    let ui_settings = Settings { language: Some(language), ..settings.cloned().unwrap_or_default() };
+    *FALLBACK_COPY.lock().unwrap_or_else(|e| e.into_inner()) = (title.clone(), message.clone());
 
-    let _window = NoticeWindow::spawn();
+    let _window = NoticeWindow::spawn(NoticePayload { title, message, settings: ui_settings });
     if GATE.wait_unless_requested(NOTICE_DURATION) {
         return None;
     }
@@ -212,13 +244,13 @@ struct NoticeWindow {
 }
 
 impl NoticeWindow {
-    fn spawn() -> Option<Self> {
+    fn spawn(payload: NoticePayload) -> Option<Self> {
         let state = std::sync::Arc::new((Mutex::new(NoticeState::default()), Condvar::new()));
         let state_worker = state.clone();
-        let thread = std::thread::Builder::new().name("harmony-proxy-restarting".into()).spawn(move || run_notice_window(state_worker)).ok()?;
+        let thread = std::thread::Builder::new().name("harmony-proxy-restarting".into()).spawn(move || run_notice_window(state_worker, payload)).ok()?;
 
         let (lock, cvar) = &*state;
-        let deadline = Instant::now() + Duration::from_millis(250);
+        let deadline = Instant::now() + Duration::from_millis(500);
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         while guard.hwnd.is_none() {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -268,14 +300,85 @@ fn dpi_scale() -> f32 {
     }
 }
 
-fn run_notice_window(state: std::sync::Arc<(Mutex<NoticeState>, Condvar)>) {
+fn centered_origin(width: i32, height: i32) -> (i32, i32) {
     unsafe {
-        if state.0.lock().unwrap_or_else(|e| e.into_inner()).closing {
-            let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
-            guard.hwnd = Some(0);
-            state.1.notify_all();
-            return;
+        let x = ((GetSystemMetrics(SM_CXSCREEN) - width) / 2).max(0);
+        let y = ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0);
+        (x, y)
+    }
+}
+
+unsafe fn present_layered(hwnd: HWND, x: i32, y: i32, bitmap: &Bitmap) -> bool {
+    let screen_dc = GetDC(std::ptr::null_mut());
+    if screen_dc.is_null() {
+        return false;
+    }
+    let mem_dc = CreateCompatibleDC(screen_dc);
+    if mem_dc.is_null() {
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
+        return false;
+    }
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: bitmap.width as i32,
+            biHeight: -(bitmap.height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        },
+        bmiColors: [std::mem::zeroed()],
+    };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(screen_dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if dib.is_null() || bits.is_null() {
+        if !dib.is_null() {
+            DeleteObject(dib);
         }
+        DeleteDC(mem_dc);
+        ReleaseDC(std::ptr::null_mut(), screen_dc);
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(bitmap.bgra_premul.as_ptr(), bits as *mut u8, bitmap.bgra_premul.len());
+    let old = SelectObject(mem_dc, dib);
+    let dst_pt = POINT { x, y };
+    let size = SIZE { cx: bitmap.width as i32, cy: bitmap.height as i32 };
+    let src_pt = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    let ok = UpdateLayeredWindow(hwnd, screen_dc, &dst_pt, &size, mem_dc, &src_pt, 0, &blend, ULW_ALPHA) != 0;
+    SelectObject(mem_dc, old);
+    DeleteObject(dib);
+    DeleteDC(mem_dc);
+    ReleaseDC(std::ptr::null_mut(), screen_dc);
+    ok
+}
+
+fn run_notice_window(state: std::sync::Arc<(Mutex<NoticeState>, Condvar)>, payload: NoticePayload) {
+    let abort_before_window = || {
+        let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.hwnd = Some(0);
+        state.1.notify_all();
+    };
+    if state.0.lock().unwrap_or_else(|e| e.into_inner()).closing {
+        abort_before_window();
+        return;
+    }
+
+    let scale = dpi_scale();
+    let rendered = match software::render_notice(&payload.title, &payload.message, &payload.settings, scale) {
+        Ok(bitmap) => Some(bitmap),
+        Err(e) => {
+            log!("proxy: falling back to GDI for restart notice: {e}");
+            None
+        }
+    };
+    if state.0.lock().unwrap_or_else(|e| e.into_inner()).closing {
+        abort_before_window();
+        return;
+    }
+
+    unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
         let class_name = wide(WINDOW_CLASS);
         let wc = WNDCLASSEXW {
@@ -288,27 +391,56 @@ fn run_notice_window(state: std::sync::Arc<(Mutex<NoticeState>, Condvar)>) {
         };
         RegisterClassExW(&wc);
 
-        let scale = dpi_scale();
-        let width = (420.0 * scale).round() as i32;
-        let height = (116.0 * scale).round() as i32;
-        let x = ((GetSystemMetrics(SM_CXSCREEN) - width) / 2).max(0);
-        let y = ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0);
+        let title = wide(&payload.title);
+        let mut layered_hwnd: HWND = std::ptr::null_mut();
+        if let Some(bitmap) = rendered.as_ref() {
+            let (x, y) = centered_origin(bitmap.width as i32, bitmap.height as i32);
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                x,
+                y,
+                bitmap.width as i32,
+                bitmap.height as i32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            );
+            if !hwnd.is_null() {
+                if present_layered(hwnd, x, y, bitmap) {
+                    layered_hwnd = hwnd;
+                } else {
+                    DestroyWindow(hwnd);
+                }
+            }
+        }
 
-        let title = wide("Harmony");
-        let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            class_name.as_ptr(),
-            title.as_ptr(),
-            WS_POPUP | WS_VISIBLE,
-            x,
-            y,
-            width,
-            height,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            instance,
-            std::ptr::null(),
-        );
+        let is_layered = !layered_hwnd.is_null();
+        let hwnd = if is_layered {
+            layered_hwnd
+        } else {
+            let width = (NOTICE_WIDTH * scale).round() as i32;
+            let height = (116.0 * scale).round() as i32;
+            let (x, y) = centered_origin(width, height);
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP | WS_VISIBLE,
+                x,
+                y,
+                width,
+                height,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                instance,
+                std::ptr::null(),
+            )
+        };
+
         let already_closing = {
             let (lock, cvar) = &*state;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -325,7 +457,9 @@ fn run_notice_window(state: std::sync::Arc<(Mutex<NoticeState>, Condvar)>) {
             return;
         }
         ShowWindow(hwnd, SW_SHOWNA);
-        UpdateWindow(hwnd);
+        if !is_layered {
+            UpdateWindow(hwnd);
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -359,6 +493,8 @@ unsafe extern "system" fn notice_window_proc(hwnd: HWND, msg: u32, wparam: WPARA
     }
 }
 
+/// GDI fallback matching the Scheme A integrated title bar layout when layered
+/// software rendering is unavailable.
 unsafe fn paint_notice_window(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let hdc = BeginPaint(hwnd, &mut ps);
@@ -368,21 +504,29 @@ unsafe fn paint_notice_window(hwnd: HWND) {
     let mut client: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut client);
     let scale = dpi_scale();
-    let title_h = (34.0 * scale).round() as i32;
-    let pad_x = (20.0 * scale).round() as i32;
+    let title_h = (42.0 * scale).round() as i32;
+    let pad_x = (24.0 * scale).round() as i32;
     let pad_y = (16.0 * scale).round() as i32;
 
     let bg_brush = CreateSolidBrush(COLOR_BG);
-    let title_brush = CreateSolidBrush(COLOR_TITLE_BAR);
+    let accent_brush = CreateSolidBrush(COLOR_ACCENT);
+    let divider_brush = CreateSolidBrush(COLOR_DIVIDER);
     let border_brush = CreateSolidBrush(COLOR_BORDER);
 
     FillRect(hdc, &client, bg_brush);
-    let title_rect = RECT { left: client.left, top: client.top, right: client.right, bottom: (client.top + title_h).min(client.bottom) };
-    FillRect(hdc, &title_rect, title_brush);
+    let divider_y = (client.top + title_h - 1).min(client.bottom);
+    let divider_rect =
+        RECT { left: client.left + 1, top: divider_y, right: (client.right - 1).max(client.left + 1), bottom: (divider_y + 1).min(client.bottom) };
+    FillRect(hdc, &divider_rect, divider_brush);
+    let mark_x = client.left + (18.0 * scale).round() as i32;
+    let mark_w = (3.0 * scale).round().max(2.0) as i32;
+    let mark_h = (14.0 * scale).round().max(10.0) as i32;
+    let mark_y = client.top + (title_h - mark_h) / 2;
+    let mark_rect = RECT { left: mark_x, top: mark_y, right: mark_x + mark_w, bottom: mark_y + mark_h };
+    FillRect(hdc, &mark_rect, accent_brush);
     FrameRect(hdc, &client, border_brush);
 
     SetBkMode(hdc, TRANSPARENT as i32);
-    SetTextColor(hdc, COLOR_TEXT);
 
     let font_face = wide("Segoe UI");
     let make_font = |height: f32, weight: u32| -> HFONT {
@@ -403,25 +547,30 @@ unsafe fn paint_notice_window(hwnd: HWND) {
             font_face.as_ptr(),
         )
     };
-    let title_font = make_font(15.0, FW_SEMIBOLD);
-    let body_font = make_font(14.0, FW_NORMAL);
+    let title_font = make_font(16.0, FW_SEMIBOLD);
+    let body_font = make_font(16.0, FW_NORMAL);
+
+    let (title_str, message_str) = FALLBACK_COPY.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
     let old_font = SelectObject(hdc, title_font);
-    let mut title_text_rect = RECT { left: title_rect.left + pad_x, top: title_rect.top, right: title_rect.right - pad_x, bottom: title_rect.bottom };
-    let title_text = wide("Harmony");
+    SetTextColor(hdc, COLOR_TITLE_TEXT);
+    let title_left = client.left + (28.0 * scale).round() as i32;
+    let mut title_text_rect = RECT { left: title_left, top: client.top, right: client.right - pad_x, bottom: (client.top + title_h).min(client.bottom) };
+    let title_text = wide(&title_str);
     DrawTextW(hdc, title_text.as_ptr(), (title_text.len() - 1) as i32, &mut title_text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, body_font);
-    let message = NOTICE_TEXT.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let body_text = wide(&message);
-    let mut body_rect = RECT { left: client.left + pad_x, top: title_rect.bottom + pad_y, right: client.right - pad_x, bottom: client.bottom - pad_y };
+    SetTextColor(hdc, COLOR_TEXT);
+    let body_text = wide(&message_str);
+    let mut body_rect = RECT { left: client.left + pad_x, top: client.top + title_h + pad_y, right: client.right - pad_x, bottom: client.bottom - pad_y };
     DrawTextW(hdc, body_text.as_ptr(), (body_text.len() - 1) as i32, &mut body_rect, DT_LEFT | DT_WORDBREAK);
 
     SelectObject(hdc, old_font);
     DeleteObject(title_font);
     DeleteObject(body_font);
     DeleteObject(bg_brush);
-    DeleteObject(title_brush);
+    DeleteObject(accent_brush);
+    DeleteObject(divider_brush);
     DeleteObject(border_brush);
     EndPaint(hwnd, &ps);
 }
@@ -474,11 +623,25 @@ mod tests {
     fn notice_window_drop_before_worker_ready_does_not_deadlock() {
         let state = Arc::new((Mutex::new(NoticeState::default()), Condvar::new()));
         let worker_state = state.clone();
+        let payload = NoticePayload { title: "Harmony".into(), message: "Restarting…".into(), settings: Settings::default() };
         let thread = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(30));
-            run_notice_window(worker_state);
+            run_notice_window(worker_state, payload);
         });
         let window = NoticeWindow { state, thread: Some(thread) };
         drop(window);
+    }
+
+    /// Fallback COLORREF constants stay derived from the active `framework_ui`
+    /// Scheme A palette (deep navy background, warm gold title/accent/border).
+    #[test]
+    fn fallback_palette_derives_from_framework_ui() {
+        let rgb = |colorref: u32| (colorref & 0xff, (colorref >> 8) & 0xff, (colorref >> 16) & 0xff);
+        let (bg_r, _, bg_b) = rgb(COLOR_BG);
+        assert!(bg_b > bg_r, "background should be deep navy: {COLOR_BG:#08x}");
+        let (title_r, _, title_b) = rgb(COLOR_TITLE_TEXT);
+        assert!(title_r > title_b, "title should be warm gold: {COLOR_TITLE_TEXT:#08x}");
+        let (border_r, _, border_b) = rgb(COLOR_BORDER);
+        assert!(border_r > border_b, "border should be warm gold: {COLOR_BORDER:#08x}");
     }
 }
