@@ -224,10 +224,7 @@ impl Drop for Game {
 /// started by these commands: it is the player's, and may want them to log in
 /// or wait for an update.
 pub fn steam_ready() -> Result<()> {
-    use windows_sys::Win32::System::{
-        Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
-        Threading::PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     let read = |name: &str| -> u32 {
         let key: Vec<u16> = "Software\\Valve\\Steam\\ActiveProcess\0".encode_utf16().collect();
         let name: Vec<u16> = name.encode_utf16().chain([0]).collect();

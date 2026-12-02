@@ -60,15 +60,14 @@ pub struct Export {
     pub rva: u32,
 }
 
-/// A checked view over a PE64 image, either as an unmapped file on disk
-/// ([`PeImage::from_file`]) or already laid out at its RVAs
-/// ([`PeImage::from_mapped`]).
+/// A checked view over an unmapped PE64 file on disk ([`PeImage::from_file`]),
+/// translating RVAs through its section table without allocating a full virtual
+/// image.
 #[derive(Clone, Debug, Default)]
 pub struct PeImage {
     data: Vec<u8>,
     pe_offset: usize,
     sections: Vec<Section>,
-    mapped: bool,
 }
 
 impl PeImage {
@@ -76,20 +75,13 @@ impl PeImage {
     /// section table without allocating a full virtual image.
     pub fn from_file(data: Vec<u8>) -> Option<Self> {
         let (pe_offset, sections) = parse_headers(&data)?;
-        Some(Self { data, pe_offset, sections, mapped: false })
-    }
-
-    /// Wraps a PE64 image already laid out at its RVAs (for example from
-    /// [`map_file`]).
-    pub fn from_mapped(data: Vec<u8>) -> Option<Self> {
-        let (pe_offset, sections) = parse_headers(&data)?;
-        Some(Self { data, pe_offset, sections, mapped: true })
+        Some(Self { data, pe_offset, sections })
     }
 
     /// Constructs a synthetic image directly from backing bytes and explicit
     /// section mappings, for unit tests that build minimal unwind tables.
     pub fn from_sections(data: Vec<u8>, sections: Vec<Section>) -> Self {
-        Self { data, pe_offset: 0, sections, mapped: false }
+        Self { data, pe_offset: 0, sections }
     }
 
     /// Reads `len` bytes starting at `rva`, returning `None` if out of bounds.
@@ -107,9 +99,6 @@ impl PeImage {
     }
 
     fn rva_to_offset(&self, rva: u32) -> Option<usize> {
-        if self.mapped {
-            return Some(rva as usize);
-        }
         let section = self.sections.iter().find(|s| {
             let end = s.rva.saturating_add(s.rva_size());
             s.rva <= rva && rva < end
@@ -705,25 +694,21 @@ mod tests {
         let mapped = map_file(&raw);
 
         let file_img = PeImage::from_file(raw).unwrap();
-        let mapped_img = PeImage::from_mapped(mapped.clone()).unwrap();
 
-        for img in [&file_img, &mapped_img] {
-            assert_eq!(img.section_bounds(b".text"), Some(0x1000..0x1400));
-            assert_eq!(img.section_bounds(b".nope"), None);
-            assert_eq!(img.export("alpha"), Some(0x1000));
-            assert_eq!(img.export("beta"), Some(0x1100));
-            assert_eq!(img.export("missing"), None);
-            assert_eq!(
-                img.exports(),
-                vec![Export { name: "alpha".into(), ordinal: 11, rva: 0x1000 }, Export { name: "beta".into(), ordinal: 10, rva: 0x1100 },]
-            );
-        }
+        assert_eq!(file_img.section_bounds(b".text"), Some(0x1000..0x1400));
+        assert_eq!(file_img.section_bounds(b".nope"), None);
+        assert_eq!(file_img.export("alpha"), Some(0x1000));
+        assert_eq!(file_img.export("beta"), Some(0x1100));
+        assert_eq!(file_img.export("missing"), None);
+        assert_eq!(
+            file_img.exports(),
+            vec![Export { name: "alpha".into(), ordinal: 11, rva: 0x1000 }, Export { name: "beta".into(), ordinal: 10, rva: 0x1100 },]
+        );
 
         let from_file = ExceptionTable::from_image(&file_img).unwrap();
-        let from_mapped_img = ExceptionTable::from_image(&mapped_img).unwrap();
         let from_mapped_slice = ExceptionTable::from_mapped(&mapped).unwrap();
 
-        for table in [&from_file, &from_mapped_img, &from_mapped_slice] {
+        for table in [&from_file, &from_mapped_slice] {
             // Primary entry A and its contiguous chained chunk A1 both resolve to A.
             assert_eq!(table.primary(0x1000), Some(0x1000));
             assert_eq!(table.primary(0x1020), Some(0x1000));

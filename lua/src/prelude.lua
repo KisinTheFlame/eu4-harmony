@@ -103,7 +103,7 @@ end
 -- or the cancelled error). The host keeps the task while it waits, and wakes
 -- whoever awaits it once `ended` is set.
 local pack, unpack = table.pack, table.unpack
-local rawget, rawset, setmetatable = rawget, rawset, setmetatable
+local setmetatable = setmetatable
 
 local Cancelled = {
   __tostring = function(err)
