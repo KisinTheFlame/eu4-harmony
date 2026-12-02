@@ -117,7 +117,7 @@ impl Scenario for Long {
 
     fn minutes(&self) -> u32 {
         if self.checked {
-            4
+            7
         } else {
             15
         }
@@ -146,7 +146,7 @@ impl Scenario for Long {
         const CHECKED_PARAMS: [Parameter; 6] = [
             Parameter { name: "years", default: "2", about: "early-game years to run from 1444.11.11" },
             Parameter { name: "late_save", default: "observer-1800.7.1", about: "late-game save to check after the early phase (empty to skip)" },
-            Parameter { name: "late_years", default: "1", about: "late-game years to run on late_save" },
+            Parameter { name: "late_years", default: "5", about: "late-game years to run on late_save" },
             Parameter { name: "save_every", default: "1", about: "years between autosaves loaded in the game" },
             Parameter { name: "memory_mb", default: "8000", about: "the game's private bytes, in MB, it must stay under" },
             Parameter {
