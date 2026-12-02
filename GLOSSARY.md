@@ -183,19 +183,19 @@ A sensitive capability as a mod's manifest declares it. In this version the play
 _Avoid_: grant, right, access
 
 **Frame inside a day**:
-A whole frame the game runs while a day is still being worked out, once the day has taken longer than an interval since the last one: 50 ms at the fastest speed. It executes no commands and draws no random numbers. With the drawing thread it takes the input and updates the interface, and draws nothing.
+A whole frame (`is_normal = 0`) the game runs while a day is still being worked out. It executes no commands and draws no random numbers. With the simulation thread, the OS main thread runs one cooperatively when discrete input arrives (parking the simulation thread briefly at `0x769ea0`) to update the interface and stage the frame.
 _Avoid_: inserted frame, nested frame
 
-**Drawing thread**:
-A thread of the framework's that draws the frames at a pace of its own — the display's refresh rate, the frame rate limit chosen in the framework settings, or with no limit — while the main thread goes on with the day: the map with a camera that the drawing thread keeps and moves from the mouse and the keys, and the interface's windows as their last update left them (docs/plans/README.md#drawing). The interface's update stays on the main thread.
-_Avoid_: render thread, graphics thread
+**Simulation thread**:
+The framework thread that runs single-player daily updates (`CWorld::DailyUpdate`) and local autosaves off the OS main thread (ADR simulation-runs-off-the-main-thread). The OS main thread keeps the Win32 window, message pump, input handling, interface updates and Direct3D 9 drawing (`Present` and `Reset`), pacing L1 presentation-only frames at the display's refresh rate or configured frame rate limit while a day is in flight.
+_Avoid_: worker thread (for the simulation thread), drawing thread (retired)
 
 **Crossing**:
-A place where the day's code goes into the interface's or the graphics' own state, such as a popup made, the map mode set again or a unit's model let go. The day takes the presentation lock at each crossing, or, where it reads nothing back, has the call made at the next frame instead.
+A place where the simulation thread's day code reaches into the interface's or the graphics' own state, such as a popup made, the map mode set again or a unit's model let go. The simulation thread takes the presentation lock at each crossing, or, where it reads nothing back, defers the call to the OS main thread's next frame instead.
 _Avoid_: callback, UI hook
 
 **Presentation lock**:
-The one lock between the main thread and the drawing thread: the drawing thread holds it for each frame it draws but for the frame's Present, the main thread for each update of the interface and each crossing, so that the interface's own objects are never used by both at once.
+The one lock between the OS main thread and the simulation thread: the OS main thread holds it for each interface update, frame preparation and draw up to `Present`, and the simulation thread takes it only at an un-deferred crossing or ordered game lock, so that the interface's and renderer's objects are never used by both at once.
 _Avoid_: render lock, UI mutex
 
 **Performance window**:
