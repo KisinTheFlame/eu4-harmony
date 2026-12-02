@@ -127,7 +127,7 @@ fn drawn_apart() -> Option<u32> {
             Some(n)
         }
         Some(None) => None,
-        None if crate::base::thread_id() == crate::base::main_thread() => None,
+        None if crate::base::is_world_thread() => None,
         None => OWN
             .try_with(|own| {
                 let mut stream = own.get().unwrap_or_else(|| Stream::of(STAGE_SEED.load(Ordering::Relaxed), u64::from(crate::base::thread_id()) | 1 << 48));

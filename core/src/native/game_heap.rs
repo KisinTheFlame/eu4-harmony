@@ -12,11 +12,14 @@ use crate::{
 pub const NEW: GameFunction<1> = GameFunction::at(0x1a332d4);
 /// `(block, size)`: the game's `operator delete`.
 pub(crate) const DELETE: GameFunction<2> = GameFunction::at(0x17394f0);
+/// `(vector, end, &value)`: `std::vector<void*>::_Emplace_reallocate`.
+pub const PTR_VEC_EMPLACE_REALLOC: GameFunction<3> = GameFunction::at(0x8f0e0);
 
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(NEW, "40 53 48 83 ec 20 48 8b d9 eb 0f 48 8b cb e8 95", "operator new"),
         Point::keep(DELETE, "e9 2b 45 02 00 cc cc cc cc cc cc cc cc cc cc cc", "operator delete"),
+        Point::keep(PTR_VEC_EMPLACE_REALLOC, "48 89 5c 24 20 55 56 41 54 48 83 ec 20 48 8b 41 08", "pointer vector emplace reallocation"),
     ]
 }
 

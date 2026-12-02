@@ -137,7 +137,7 @@ fn save_before(call: &mut Call) {
     if crate::native::speed_up::game_path(&SPEED_UP) {
         return;
     }
-    COMPACTOR.save_begins(crate::base::thread_id() == crate::base::main_thread());
+    COMPACTOR.save_begins(crate::base::is_world_thread());
 }
 
 fn save_after(call: &mut Call) {
@@ -149,7 +149,7 @@ fn save_after(call: &mut Call) {
 }
 
 fn entry_before(call: &mut Call) {
-    if let Some(level) = COMPACTOR.copy_level(crate::base::thread_id() == crate::base::main_thread(), call.arg(3) as u32, call.arg(4) as u32) {
+    if let Some(level) = COMPACTOR.copy_level(crate::base::is_world_thread(), call.arg(3) as u32, call.arg(4) as u32) {
         call.set_arg(4, level);
     }
 }

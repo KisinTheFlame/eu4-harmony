@@ -52,14 +52,14 @@ pub(crate) fn install_probes() {
                 crossings::day_ends();
             }
         },
-        frame_check_before: |call| {
+        frame_check_before: || {
             if options::options().crossings.enabled {
-                crossings::check_before(call);
+                crossings::check_before();
             }
         },
-        frame_check_after: |call| {
+        frame_check_after: || {
             if options::options().crossings.enabled {
-                crossings::check_after(call);
+                crossings::check_after();
             }
         },
     });
@@ -75,6 +75,7 @@ pub(crate) fn install_probes() {
         frame_invalidated: performance::invalidated,
         submission_begins: performance::probe_submission_begins,
         submission_ends: performance::probe_submission_ends,
+        input_pumped: performance::input_pumped,
         device_reset: || performance::interruption("device reset"),
         save_begins: performance_hooks::save_begins,
         save_ends: performance_hooks::save_ends,

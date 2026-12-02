@@ -13,6 +13,14 @@ At speed 5, eligible checkpoints attempt an intervening frame after 50 ms; a lon
 
 Such a frame does not feed the day: the random-forbidden flag is set (a draw gives 0 and is logged), and the session does not execute commands inside it ("Update within execution. Skipping.", [architecture.md](../program/architecture.md)). The player's input it takes is posted as commands, executed at the next frame between days.
 
+### Off-main-thread single-player simulation (ADR simulation-runs-off-the-main-thread)
+
+When `drawing-thread` is active in single-player, Harmony moves `CSession::Update` (`0x14ca360`, which drains queued session commands and runs `CWorld::DailyUpdate` `0x758430`) onto a dedicated framework simulation thread registered via `0x171e7e0`, while the OS main thread keeps the Win32 window, message pump, input handling, interface updates, framework UI, and Direct3D 9 drawing (`Present` and `Reset`).
+
+- **Cooperative L2 yield at `0x769ea0`**: On the simulation thread, `0x769ea0` does not run a nested `0x14c25a0(app, 0)` on the simulation thread. Instead it checks an atomic yield request set by the OS main thread only when discrete L2 input (button clicks, key presses, active left-drags, or wheel over a scrollable GUI element) is pending. When requested, the simulation thread releases any crossing presentation lock and parks outside `WorldGate`, letting the OS main thread execute one `0x8137c0(idler, 0)` update and prepare the updated scene before simulation resumes. When no discrete L2 input is pending, the simulation thread runs uninterrupted.
+- **L1 presentation and Win32 wakeup pacing**: While simulation runs, the OS main thread runs L1 presentation frames under `PresentationLock` without acquiring `WorldGate`: updating the camera (`0x109bee0`), sliding visible moveable windows, re-projecting recorded map icons across active views, refreshing tooltips, and presenting. Between L1 frames it waits on the simulation idle event and Win32 message queue (`QS_ALLINPUT | MWMO_INPUTAVAILABLE` on the first wait per deadline so Windows never marks the window ghosted, then `QS_KEY | QS_MOUSEBUTTON | QS_HOTKEY | QS_SENDMESSAGE` on subsequent waits to wake immediately for discrete input without spinning on bare mouse motion).
+- **World-replacing transitions**: In-game loads (`0x5d0580`), idler switches (`0x14c2839`), return to main menu / restart (`0x14c2500`), and shutdown quiesce and drain the simulation thread before proceeding.
+
 ## POPS waits on the main thread
 
 `pops_api.dll` (Paradox's account, social and telemetry services; SHA-256 `2f9e2b56…`) is served twice in every application frame: by the frame itself (`0x14ada90`) and by the GUI update (`0x14c5810`). Both reach `pops_api.dll+0x6bd70`, read with Ghidra:

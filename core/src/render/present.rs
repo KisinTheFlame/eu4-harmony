@@ -1,19 +1,17 @@
 //! Presentation and frame-boundary lifecycle around Direct3D 9 `Present`,
-//! device reset (`0x16d4db0` and `0x16d4bb0`), and the drawing thread's
-//! prepared-frame handoff.
+//! device reset (`0x16d4db0` and `0x16d4bb0`), and prepared-frame presentation
+//! on the OS main thread.
 //!
 //! Owns frame holding (`hold` / `let_go` / `holding`), unattended-run
 //! `S_PRESENT_OCCLUDED` handling, device tracking (`super::d3d9`), and the
-//! single frame-lifecycle contract shared by main-thread presentation and
-//! drawing-thread presentation:
-//! - main-thread-only work (font page growth per ADR font-pages-grow, safe
-//!   point, periodic text costs, remote input playback) runs on every
-//!   main-thread frame boundary, whether presented inline or handed off to the
-//!   drawing thread;
-//! - presenting-thread work (framework UI overlay, late native tooltips,
-//!   screenshot readback) runs before every `Present` on whichever thread
-//!   presents, without ever running main-thread-only work on the drawing
-//!   thread.
+//! single frame-lifecycle contract on the OS main thread:
+//! - every Direct3D 9 `Present` runs on the OS main thread (no separate
+//!   drawing thread);
+//! - when presenting a prepared frame (`drawing::is_prepared_draw()`), the
+//!   presentation lock is released right before `Present` so simulation
+//!   crossings never wait behind VSync, and no world-reading hooks
+//!   (`grow_font_pages`, `main_frame_done`, `input::presenting`) run inside
+//!   `Present` (they run under `WorldGate` before releasing the world lock).
 use super::{d3d9, drawing};
 use crate::base::called_by_game;
 use crate::native::hooks::Call;
@@ -29,8 +27,9 @@ const PRESENT: usize = 0x16d4db0;
 const PRESENT_OCCLUDED: usize = 0x16d4ddb;
 const RENDERER_PRESENTED: usize = 0x132;
 /// `CGraphics::OnLostDevice` (`0x14ddc70`), which releases default-pool buffers
-/// and tail-calls `BEFORE_RESET` (`0x16d4bb0`). Observing it drains the drawing
-/// thread and releases framework resources before native buffers are torn down.
+/// and tail-calls `BEFORE_RESET` (`0x16d4bb0`). Observing it quiesces the
+/// simulation thread and releases framework resources before native buffers are
+/// torn down.
 const ON_LOST_DEVICE: usize = 0x14ddc70;
 const BEFORE_RESET: usize = 0x16d4bb0;
 
@@ -48,8 +47,16 @@ pub(crate) struct FrameHooks {
     pub(crate) overlay_before_present: unsafe fn(usize, Option<*mut c_void>),
     /// Discards late native tooltips when a held main-thread frame is skipped.
     pub(crate) discard_late: fn(),
-    /// Prepares GUI window ordering on the main thread before drawing-thread staging.
+    /// Prepares GUI window ordering on the OS main thread while staging a
+    /// prepared frame.
     pub(crate) prepare_scene: fn(&Memory) -> crate::base::Result<()>,
+    /// Refreshes GUI scene hit lists at `client_cursor` before a frame
+    /// dispatches a pending mouse-wheel event when the cursor moved since the
+    /// last prepared draw.
+    pub(crate) prepare_scene_for_wheel: fn(&Memory, [i32; 2]) -> crate::base::Result<()>,
+    /// Returns the foremost live, visible GUI owner in the scene's prepared
+    /// hit list, if any.
+    pub(crate) hit_list_top_owner: fn(&Memory) -> crate::base::Result<Option<usize>>,
     /// Clears tooltips and framework UI resources before D3D9 device reset.
     pub(crate) before_reset: fn(),
 }
@@ -116,46 +123,25 @@ pub(crate) fn holding() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PresentThread {
     Main,
-    Drawing,
     Other,
 }
 
 /// Narrow native/Direct3D adapter underneath the frame-lifecycle coordinator.
 trait PresentBackend {
     type Token;
+    fn is_prepared_draw(&self) -> bool;
     fn device_of(&mut self, renderer: usize) -> Option<*mut c_void>;
     fn record_device(&mut self, device: *mut c_void);
     fn screen_size(&mut self, device: *mut c_void) -> (f32, f32);
     fn screenshot(&mut self, device: *mut c_void);
     fn input(&mut self, screen: (u32, u32));
-    fn drawing_presented(&mut self, width: u32, height: u32);
-    fn drawing_present_begins(&mut self);
-    fn drawing_present_ends(&mut self);
+    fn release_presentation_before_present(&mut self);
     fn submission_begins(&mut self) -> Self::Token;
     fn submission_ends(&mut self, token: Self::Token, success: bool, main_thread: bool);
     fn unattended(&self) -> bool;
     fn d3d9_present(&mut self, device: *mut c_void) -> bool;
     fn write_presented_flag(&mut self, renderer: usize, ok: u8);
     fn original_present(&mut self, renderer: usize) -> u8;
-}
-
-/// Ensures `drawing_present_ends` always runs when the drawing thread leaves
-/// `Present`, including on panic unwind.
-struct DrawingPresentGuard<'a, B: PresentBackend> {
-    backend: &'a mut B,
-}
-
-impl<'a, B: PresentBackend> DrawingPresentGuard<'a, B> {
-    fn enter(backend: &'a mut B) -> Self {
-        backend.drawing_present_begins();
-        Self { backend }
-    }
-}
-
-impl<B: PresentBackend> Drop for DrawingPresentGuard<'_, B> {
-    fn drop(&mut self) {
-        self.backend.drawing_present_ends();
-    }
 }
 
 fn call_present<B: PresentBackend>(backend: &mut B, renderer: usize, device: Option<*mut c_void>) -> u8 {
@@ -192,7 +178,8 @@ fn complete_main_frame(hooks: Option<&FrameHooks>, screen: Option<(u32, u32)>, o
 fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks: Option<&FrameHooks>, backend: &mut B, renderer: usize) -> u8 {
     match thread {
         PresentThread::Main => {
-            if hold.take_held() {
+            let prepared = backend.is_prepared_draw();
+            if !prepared && hold.take_held() {
                 if let Some(h) = hooks {
                     (h.discard_late)();
                 }
@@ -202,38 +189,26 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
             if let Some(d) = device {
                 backend.record_device(d);
             }
-            if let Some(h) = hooks {
-                (h.grow_font_pages)();
+            if !prepared {
+                if let Some(h) = hooks {
+                    (h.grow_font_pages)();
+                }
             }
             run_overlay_and_screenshot(hooks, backend, renderer, device);
-            let screen = device.and_then(|d| {
-                let (w, h) = backend.screen_size(d);
-                let (w, h) = (w as u32, h as u32);
-                (w > 0 && h > 0).then_some((w, h))
-            });
-            complete_main_frame(hooks, screen, |size| backend.input(size));
+            if !prepared {
+                let screen = device.and_then(|d| {
+                    let (w, h) = backend.screen_size(d);
+                    let (w, h) = (w as u32, h as u32);
+                    (w > 0 && h > 0).then_some((w, h))
+                });
+                complete_main_frame(hooks, screen, |size| backend.input(size));
+            }
+            if prepared {
+                backend.release_presentation_before_present();
+            }
             let submission = backend.submission_begins();
             let presented = call_present(backend, renderer, device);
             backend.submission_ends(submission, presented != 0, true);
-            presented
-        }
-        PresentThread::Drawing => {
-            let device = backend.device_of(renderer);
-            if let Some(d) = device {
-                backend.record_device(d);
-            }
-            run_overlay_and_screenshot(hooks, backend, renderer, device);
-            if let Some(d) = device {
-                let (width, height) = backend.screen_size(d);
-                let (w, h) = (width as u32, height as u32);
-                if w > 0 && h > 0 {
-                    backend.drawing_presented(w, h);
-                }
-            }
-            let guard = DrawingPresentGuard::enter(backend);
-            let submission = guard.backend.submission_begins();
-            let presented = call_present(guard.backend, renderer, device);
-            guard.backend.submission_ends(submission, presented != 0, false);
             presented
         }
         PresentThread::Other => {
@@ -243,10 +218,44 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
     }
 }
 
-/// Main-thread entry used by `drawing::prepare` before staging a GUI scene:
+/// Main-thread entry used by `drawing::staged` before staging a GUI scene:
 /// grows font pages on the main thread, then prepares native window ordering.
 pub(super) fn prepare_scene(m: &Memory) -> crate::base::Result<()> {
     prepare_scene_with(HOOKS.get(), m)
+}
+
+/// Main-thread entry used by `drawing` right before `CInGameIdler::Update`
+/// dispatches a pending mouse-wheel event, ensuring `HIT_LIST` matches the
+/// current cursor position after L1 frames that skipped GUI walks.
+pub(super) fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> crate::base::Result<()> {
+    let Some(h) = HOOKS.get() else {
+        return Ok(());
+    };
+    (h.prepare_scene_for_wheel)(m, client_cursor)
+}
+
+/// Returns the foremost live, visible GUI owner in the scene's prepared hit
+/// list, if any.
+pub(super) fn hit_list_top_owner(m: &Memory) -> crate::base::Result<Option<usize>> {
+    let Some(h) = HOOKS.get() else {
+        return Ok(None);
+    };
+    (h.hit_list_top_owner)(m)
+}
+
+/// Runs main-frame completion (`safe_point::presented`, text costs, and queued
+/// remote input playback) for a prepared full frame while `WorldGate` is still
+/// held, before releasing the world lock to a concurrent `SimJob`.
+pub(super) fn complete_prepared_full_frame() {
+    let device = d3d9::last_device();
+    let screen = if device.is_null() {
+        None
+    } else {
+        let (w, h) = crate::base::guarded("screen size", || unsafe { d3d9::screen(device) });
+        let (w, h) = (w as u32, h as u32);
+        (w > 0 && h > 0).then_some((w, h))
+    };
+    complete_main_frame(HOOKS.get(), screen, |size| crate::base::guarded("input", || super::input::presenting(size)));
 }
 
 fn prepare_scene_with(hooks: Option<&FrameHooks>, m: &Memory) -> crate::base::Result<()> {
@@ -257,28 +266,9 @@ fn prepare_scene_with(hooks: Option<&FrameHooks>, m: &Memory) -> crate::base::Re
     (h.prepare_scene)(m)
 }
 
-/// Main-thread entry used by `drawing` when a prepared frame is handed off to
-/// the drawing thread (so the main thread will not enter `Present` for it):
-/// runs the same main-thread-only font page growth, safe point, text costs,
-/// and remote input playback as an inline main-thread frame.
-pub(super) fn main_frame_prepared(screen: Option<(u32, u32)>) {
-    main_frame_prepared_with(HOOKS.get(), screen, |size| {
-        crate::base::guarded("input", || super::input::presenting(size));
-    });
-}
-
-fn main_frame_prepared_with(hooks: Option<&FrameHooks>, screen: Option<(u32, u32)>, on_input: impl FnOnce((u32, u32))) {
-    if let Some(h) = hooks {
-        (h.grow_font_pages)();
-    }
-    complete_main_frame(hooks, screen, on_input);
-}
-
 fn current_thread() -> PresentThread {
     if crate::base::thread_id() == crate::base::main_thread() {
         PresentThread::Main
-    } else if crate::base::is_drawing_thread() {
-        PresentThread::Drawing
     } else {
         PresentThread::Other
     }
@@ -288,6 +278,10 @@ struct LiveBackend;
 
 impl PresentBackend for LiveBackend {
     type Token = probes::Submission;
+
+    fn is_prepared_draw(&self) -> bool {
+        drawing::is_prepared_draw()
+    }
 
     fn device_of(&mut self, renderer: usize) -> Option<*mut c_void> {
         crate::base::guarded("frame present", || {
@@ -318,16 +312,8 @@ impl PresentBackend for LiveBackend {
         crate::base::guarded("input", || super::input::presenting(screen));
     }
 
-    fn drawing_presented(&mut self, width: u32, height: u32) {
-        drawing::presented(width, height);
-    }
-
-    fn drawing_present_begins(&mut self) {
+    fn release_presentation_before_present(&mut self) {
         drawing::present_begins();
-    }
-
-    fn drawing_present_ends(&mut self) {
-        drawing::present_ends();
     }
 
     fn submission_begins(&mut self) -> Self::Token {
@@ -335,9 +321,6 @@ impl PresentBackend for LiveBackend {
     }
 
     fn submission_ends(&mut self, token: Self::Token, success: bool, main_thread: bool) {
-        if !main_thread && !success {
-            drawing::drawing_present_failed();
-        }
         probes::submission_ends(token, success, main_thread);
     }
 
@@ -426,19 +409,20 @@ mod tests {
                 record("prepare_scene");
                 Ok(())
             },
+            prepare_scene_for_wheel: |_, _| Ok(()),
+            hit_list_top_owner: |_| Ok(None),
             before_reset: || record("before_reset"),
         }
     }
 
     struct FakeBackend {
+        prepared: bool,
         hidden: bool,
         device: Option<*mut c_void>,
         screen: (f32, f32),
         d3d9_ok: bool,
         orig_ret: u8,
-        panic_on_present: bool,
         presented_flag: Option<u8>,
-        drawing_size: Option<(u32, u32)>,
         input_size: Option<(u32, u32)>,
         submissions: Vec<(bool, bool)>,
     }
@@ -446,14 +430,13 @@ mod tests {
     impl FakeBackend {
         fn new() -> Self {
             Self {
+                prepared: false,
                 hidden: false,
                 device: Some(0x1000 as *mut c_void),
                 screen: (1920.0, 1080.0),
                 d3d9_ok: true,
                 orig_ret: 1,
-                panic_on_present: false,
                 presented_flag: None,
-                drawing_size: None,
                 input_size: None,
                 submissions: Vec::new(),
             }
@@ -462,6 +445,9 @@ mod tests {
 
     impl PresentBackend for FakeBackend {
         type Token = u32;
+        fn is_prepared_draw(&self) -> bool {
+            self.prepared
+        }
         fn device_of(&mut self, _renderer: usize) -> Option<*mut c_void> {
             self.device
         }
@@ -478,15 +464,8 @@ mod tests {
             self.input_size = Some(screen);
             record("input");
         }
-        fn drawing_presented(&mut self, width: u32, height: u32) {
-            self.drawing_size = Some((width, height));
-            record("drawing_presented");
-        }
-        fn drawing_present_begins(&mut self) {
-            record("drawing_begins");
-        }
-        fn drawing_present_ends(&mut self) {
-            record("drawing_ends");
+        fn release_presentation_before_present(&mut self) {
+            record("release_presentation");
         }
         fn submission_begins(&mut self) -> u32 {
             1
@@ -499,9 +478,6 @@ mod tests {
         }
         fn d3d9_present(&mut self, _device: *mut c_void) -> bool {
             record("d3d9_present");
-            if self.panic_on_present {
-                panic!("simulated Present fault");
-            }
             self.d3d9_ok
         }
         fn write_presented_flag(&mut self, _renderer: usize, ok: u8) {
@@ -509,9 +485,6 @@ mod tests {
         }
         fn original_present(&mut self, _renderer: usize) -> u8 {
             record("original_present");
-            if self.panic_on_present {
-                panic!("simulated Present fault");
-            }
             self.orig_ret
         }
     }
@@ -530,33 +503,27 @@ mod tests {
     }
 
     #[test]
-    fn main_thread_and_drawing_thread_paths_preserve_main_only_parity() {
+    fn inline_prepared_and_l1_main_thread_paths_follow_frame_lifecycle() {
         let _ = take_events();
         let hold = HoldState::new();
         let hooks = test_hooks();
 
-        // Main-thread inline present runs font growth, overlay, screenshot, main maintenance, input, Present.
-        let mut main = FakeBackend::new();
-        assert_eq!(run_present(PresentThread::Main, &hold, Some(&hooks), &mut main, 0x2000), 1);
+        // Inline main-thread present runs font growth, overlay, screenshot, main maintenance, input, Present.
+        let mut inline = FakeBackend::new();
+        assert_eq!(run_present(PresentThread::Main, &hold, Some(&hooks), &mut inline, 0x2000), 1);
         assert_eq!(take_events(), ["record_device", "grow_font_pages", "overlay", "screenshot", "main_frame_done", "input", "original_present"]);
-        assert_eq!(main.input_size, Some((1920, 1080)));
-        assert_eq!(main.submissions, [(true, true)]);
+        assert_eq!(inline.input_size, Some((1920, 1080)));
+        assert_eq!(inline.submissions, [(true, true)]);
 
-        // Drawing-thread present runs overlay and screenshot, never font growth or main_frame_done.
-        let mut draw = FakeBackend::new();
-        assert_eq!(run_present(PresentThread::Drawing, &hold, Some(&hooks), &mut draw, 0x2000), 1);
-        assert_eq!(take_events(), ["record_device", "overlay", "screenshot", "drawing_presented", "drawing_begins", "original_present", "drawing_ends"]);
-        assert_eq!(draw.drawing_size, Some((1920, 1080)));
-        assert_eq!(draw.submissions, [(true, false)]);
-
-        // Main-thread prepared handoff runs the exact same main-thread maintenance (font growth, safe point, input).
-        let mut prepared_input = None;
-        main_frame_prepared_with(Some(&hooks), draw.drawing_size, |size| {
-            prepared_input = Some(size);
-            record("input");
-        });
-        assert_eq!(take_events(), ["grow_font_pages", "main_frame_done", "input"]);
-        assert_eq!(prepared_input, Some((1920, 1080)));
+        // Prepared draws (post-dispatch full, mid-day L2, and L1) release
+        // PresentationLock before Present and never run world-touching hooks
+        // (`grow_font_pages`, `main_frame_done`, `input`) outside WorldGate.
+        let mut prepared = FakeBackend::new();
+        prepared.prepared = true;
+        assert_eq!(run_present(PresentThread::Main, &hold, Some(&hooks), &mut prepared, 0x2000), 1);
+        assert_eq!(take_events(), ["record_device", "overlay", "screenshot", "release_presentation", "original_present"]);
+        assert_eq!(prepared.input_size, None);
+        assert_eq!(prepared.submissions, [(true, true)]);
 
         // Scene preparation grows font pages on the main thread before preparing window ordering.
         prepare_scene_with(Some(&hooks), &Memory { base: 0 }).unwrap();
@@ -576,19 +543,5 @@ mod tests {
         assert_eq!(backend.presented_flag, Some(1));
         assert!(events.contains(&"d3d9_present"));
         assert!(!events.contains(&"original_present"));
-    }
-
-    #[test]
-    fn drawing_present_ends_even_when_present_panics() {
-        let _ = take_events();
-        let hold = HoldState::new();
-        let hooks = test_hooks();
-        let mut draw = FakeBackend::new();
-        draw.panic_on_present = true;
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_present(PresentThread::Drawing, &hold, Some(&hooks), &mut draw, 0x2000);
-        }));
-        assert!(panicked.is_err());
-        assert_eq!(take_events().last(), Some(&"drawing_ends"));
     }
 }

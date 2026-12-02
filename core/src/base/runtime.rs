@@ -31,8 +31,8 @@ pub(crate) use eu4_harmony_core_macros::called_by_game;
 
 static GAME_DIR: OnceLock<PathBuf> = OnceLock::new();
 pub(crate) static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
-/// Thread ID of the framework's drawing thread, 0 while none is running.
-pub(crate) static DRAWING_THREAD: AtomicU32 = AtomicU32::new(0);
+/// Thread ID of the framework's simulation thread, 0 while none is running.
+pub(crate) static SIM_THREAD: AtomicU32 = AtomicU32::new(0);
 /// When the proxy called the bootstrap, as the game's process began.
 static BOOTSTRAP: OnceLock<std::time::Instant> = OnceLock::new();
 /// The game's Win32 window handle, once attached.
@@ -69,20 +69,36 @@ pub(crate) fn thread_id() -> u32 {
     unsafe { GetCurrentThreadId() }
 }
 
-/// The thread that started the process, which runs the game's UI and updates.
+/// The thread that started the process, which runs the game's window, input,
+/// interface and drawing.
 pub(crate) fn main_thread() -> u32 {
     MAIN_THREAD.load(Ordering::Relaxed)
 }
 
-/// Records the active drawing thread's OS thread ID (0 when stopped).
-pub(crate) fn set_drawing_thread(id: u32) {
-    DRAWING_THREAD.store(id, Ordering::Release);
+/// Records the active simulation thread's OS thread ID (0 when stopped).
+pub(crate) fn set_sim_thread(id: u32) {
+    SIM_THREAD.store(id, Ordering::Release);
 }
 
-/// Whether the current thread is the framework's drawing thread.
-pub(crate) fn is_drawing_thread() -> bool {
-    let id = DRAWING_THREAD.load(Ordering::Acquire);
+/// The active simulation thread's OS thread ID (0 when stopped).
+pub(crate) fn sim_thread() -> u32 {
+    SIM_THREAD.load(Ordering::Acquire)
+}
+
+/// Whether the current thread is the framework's simulation thread.
+pub(crate) fn is_sim_thread() -> bool {
+    let id = SIM_THREAD.load(Ordering::Acquire);
     id != 0 && thread_id() == id
+}
+
+/// Whether the current thread is allowed to execute sequential world logic
+/// (either the OS main thread or the dedicated simulation thread).
+pub(crate) fn is_world_thread() -> bool {
+    let tid = thread_id();
+    tid == main_thread() || {
+        let sim = SIM_THREAD.load(Ordering::Acquire);
+        sim != 0 && tid == sim
+    }
 }
 
 /// Records the game's Win32 window handle once the window procedure attaches.

@@ -285,12 +285,18 @@ pub(super) fn day_passed(m: &Memory) {
     }
     let session = crate::session::sessions::number();
     let advancing = stops(|s| s.advancing(session));
+    if !advancing {
+        return;
+    }
+    // Remote-control `advance` is active: acquire the presentation lock on the
+    // simulation thread before reading UI question state or toggling pause so
+    // it cannot race with concurrent OS main-thread L1 drawing. `drawing::day_ends`
+    // releases it immediately afterward.
+    crate::render::drawing::cross_presentation_for_sim();
     let ctx = match world_context_any(m) {
         Ok(ctx) => ctx,
         Err(e) => {
-            if advancing {
-                log_once!("time: cannot read world context at day_passed while advancing: {}", e.message);
-            }
+            log_once!("time: cannot read world context at day_passed while advancing: {}", e.message);
             return;
         }
     };

@@ -9,7 +9,7 @@
 //! country bitset. No pointer in a game object is changed; the game's other
 //! readers and writers continue to use its arrays, including during Present.
 //! See docs/game/interface/map-drawing-reads.md, "The frame's temporary highlights".
-use super::{is_drawing_thread, on_main};
+use super::{is_prepared_draw, on_main};
 use crate::base::called_by_game;
 use crate::native::memory::Memory;
 use crate::native::points::Point;
@@ -179,7 +179,7 @@ fn prepared_reader(m: &Memory, idler: usize, reader: &mut Reader, kept: &Kept) -
 
 #[called_by_game]
 extern "C" fn border_reader(idler: usize) -> usize {
-    if !is_drawing_thread() {
+    if !is_prepared_draw() {
         return idler;
     }
     let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());

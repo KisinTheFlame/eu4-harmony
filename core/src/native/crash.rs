@@ -78,8 +78,8 @@ fn thread() -> String {
     let id = crate::base::thread_id();
     if id == crate::base::main_thread() {
         format!("the main thread ({id})")
-    } else if crate::base::is_drawing_thread() {
-        format!("the drawing thread ({id})")
+    } else if crate::base::is_sim_thread() {
+        format!("the simulation thread ({id})")
     } else {
         format!("thread {id}")
     }

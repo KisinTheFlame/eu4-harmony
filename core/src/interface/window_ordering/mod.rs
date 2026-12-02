@@ -274,6 +274,18 @@ pub(crate) fn prepare_scene(m: &Memory) -> Result<()> {
     native::prepare_lists(m)
 }
 
+/// Refreshes the first scene's prepared lists for an incoming mouse-wheel event
+/// when the cursor has moved since the last prepared draw.
+pub(crate) fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> Result<()> {
+    native::prepare_lists_if_cursor_moved(m, client_cursor)
+}
+
+/// Returns the foremost visible, live GUI owner in the scene's prepared hit
+/// list, if any.
+pub(crate) fn hit_list_top_owner(m: &Memory) -> Result<Option<usize>> {
+    native::hit_list_top_owner(m)
+}
+
 fn mouse_before(call: &mut Call) {
     checked(live().mouse_before(&call.memory(), call.arg(1), &mut LiveScene));
 }

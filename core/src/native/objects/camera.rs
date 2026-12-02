@@ -16,6 +16,15 @@ pub const IN_MAP_MANAGER: usize = 0x1200;
 /// The camera's own fields. A point is three f32: x, y (the height) and z.
 #[expect(clippy::module_inception, reason = "named after its class, as the object modules' field modules are")]
 pub mod camera {
+    /// Camera view structs (`+0x80..+0xbf` holds the 4×4 projection matrix):
+    /// main view and the two horizontal world-wrap views.
+    pub const MAIN_VIEW: usize = 0x30;
+    pub const LEFT_WRAP_VIEW: usize = 0x248;
+    pub const RIGHT_WRAP_VIEW: usize = 0x460;
+    /// Nonzero while the left/right world-wrap view is active for the current
+    /// frame (u8, gated by [`WRAPS`]).
+    pub const LEFT_WRAP_ACTIVE: usize = 0x678;
+    pub const RIGHT_WRAP_ACTIVE: usize = 0x679;
     /// Where the camera is and the point it looks at, as drawn now.
     pub const POSITION: usize = 0x67c;
     pub const LOOK_AT: usize = 0x688;
@@ -37,6 +46,59 @@ pub mod camera {
     /// Nonzero when the map wraps around from its right edge to its left
     /// (u8). The map manager makes its camera with it set (`0x80a16d`).
     pub const WRAPS: usize = 0x778;
+}
+
+/// Live view addresses and world-wrap activation flags read from one `CCamera`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraViews {
+    pub main: usize,
+    pub left: usize,
+    pub right: usize,
+    pub left_active: bool,
+    pub right_active: bool,
+}
+
+impl CameraViews {
+    pub fn read(m: &crate::native::memory::Memory, camera_ptr: usize) -> crate::base::Result<Self> {
+        let wraps = m.u8(camera_ptr + camera::WRAPS)? != 0;
+        let left_active = wraps && m.u8(camera_ptr + camera::LEFT_WRAP_ACTIVE)? != 0;
+        let right_active = wraps && m.u8(camera_ptr + camera::RIGHT_WRAP_ACTIVE)? != 0;
+        Ok(Self {
+            main: camera_ptr + camera::MAIN_VIEW,
+            left: camera_ptr + camera::LEFT_WRAP_VIEW,
+            right: camera_ptr + camera::RIGHT_WRAP_VIEW,
+            left_active,
+            right_active,
+        })
+    }
+
+    /// All three view addresses `[main, left, right]`.
+    pub const fn all_addrs(self) -> [usize; 3] {
+        [self.main, self.left, self.right]
+    }
+
+    /// Active view addresses in priority order (main first, then active wrap
+    /// views) together with the valid count (`1..=3`).
+    pub const fn active_addrs(self) -> ([usize; 3], usize) {
+        let mut out = [self.main, 0, 0];
+        let mut len = 1;
+        if self.left_active {
+            out[len] = self.left;
+            len += 1;
+        }
+        if self.right_active {
+            out[len] = self.right;
+            len += 1;
+        }
+        (out, len)
+    }
+
+    /// Camera view pointer for each of the 3 mesh render lists: uses the wrap
+    /// view when active and falls back to the main view when inactive so
+    /// uninitialized wrap transforms never feed LOD selection.
+    pub const fn mesh_submission_views(self) -> [usize; 3] {
+        [self.main, if self.left_active { self.left } else { self.main }, if self.right_active { self.right } else { self.main }]
+    }
 }
 
 /// The map (`campaign::globals::MAP`): the province at each pixel.

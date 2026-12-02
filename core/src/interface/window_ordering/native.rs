@@ -15,14 +15,17 @@ const QUALIFY: GameFunction<1> = GameFunction::at(0x14defd0);
 const COUNT: usize = 0x23494d0;
 use crate::native::objects::{
     campaign::functions::YES,
-    gui::{globals::OTHER_CAMERA, scene::FIRST_SCENE_WALK_START},
+    gui::{element::VISIBLE, globals::OTHER_CAMERA, scene::FIRST_SCENE_WALK_START},
 };
 const DRAW_LIST: usize = 0x298;
 const HIT_LIST: usize = 0x58;
 const OWNER_LIST: usize = 0x70;
 const CURSOR: usize = 0x48;
 const PREPARED_CURSOR: usize = 0x50;
+const CURSOR_SCALE_X: usize = 0x4d8;
+const CURSOR_SCALE_Y: usize = 0x4dc;
 const OWNER: usize = 0x118;
+const DEAD: usize = 0xc4;
 const HIT_STATE: usize = 0x8f;
 const CURRENT_HIT: usize = 0x130;
 pub(super) const ROOT: usize = 0x110;
@@ -200,7 +203,14 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[HIT_LIST, DRAW_LIST, OWNER_LIST]),
         Point::keep(0x14dd23fusize, "48 8b 02 4d 8d 46 48 48 89 42 08 4c 8b ca 49 8b 00 48 8b d7 49 8b ce 49 89 46 50", "current and prepared GUI cursor")
             .uses(&[CURSOR, PREPARED_CURSOR]),
+        Point::keep(0x14e9ad6usize, "f3 0f 59 8b dc 04 00 00 f3 0f 59 83 d8 04 00 00", "GUI cursor scaling factors").uses(&[CURSOR_SCALE_Y, CURSOR_SCALE_X]),
         Point::keep(0x14dd27cusize, "48 83 b9 18 01 00 00 00", "scene node GUI owner").uses(&[OWNER]),
+        Point::keep(
+            0x14deb39usize,
+            "48 8b 82 18 01 00 00 48 85 c0 74 16 80 b8 c5 00 00 00 00 74 0d 80 b8 c4 00 00 00 00 75 04",
+            "GUI hit-list owner visibility and liveness check",
+        )
+        .uses(&[OWNER, VISIBLE, DEAD]),
         Point::keep(0x14e9a9dusize, "4c 89 a1 30 01 00 00", "GUI manager current hit reset").uses(&[CURRENT_HIT]),
         Point::keep(0x14e9e87usize, "c6 83 8f 00 00 00 00", "GUI hit state reset").uses(&[HIT_STATE]),
         Point::keep(0x14dd098usize, "49 8d 9e 10 01 00 00", "first GUI scene root").uses(&[ROOT]),
@@ -285,6 +295,70 @@ pub(super) fn prepare_lists(m: &Memory) -> Result<()> {
     rebuild_lists(m, scene, None)
 }
 
+/// Scales a client-pixel cursor into GUI scene coordinates using the same
+/// truncation as `0x14e9ad6..0x14e9b16`.
+fn scale_cursor_to_gui(client_cursor: [i32; 2], scale_x: f32, scale_y: f32) -> [f32; 2] {
+    [(client_cursor[0] as f32 * scale_x) as i32 as f32, (client_cursor[1] as f32 * scale_y) as i32 as f32]
+}
+
+/// Rebuilds the first scene's prepared lists at `client_cursor` when that
+/// scaled GUI point differs from the scene's last prepared cursor
+/// (`PREPARED_CURSOR`).
+///
+/// `0x14e9a70` updates `CURSOR` and immediately runs `0x14defd0` against the
+/// previous draw's `HIT_LIST`, and `0x14ea3d0` explicitly skips `0x14dda50`
+/// for wheel events (`button == 4`). While L1 frames reuse GUI draw lists
+/// without running `0x14dd010`, moving the cursor onto a scrollable window and
+/// scrolling before the next full frame would otherwise dispatch the first
+/// wheel notch against the stale hit list and leak it to map zoom.
+pub(super) fn prepare_lists_if_cursor_moved(m: &Memory, client_cursor: [i32; 2]) -> Result<()> {
+    if m.u8(m.at(OTHER_CAMERA))? != 0 {
+        return Ok(());
+    }
+    let Some((_, scene)) = scene(m)? else {
+        return Ok(());
+    };
+    let scale_x = f32::from_bits(m.u32(scene + CURSOR_SCALE_X)?);
+    let scale_y = f32::from_bits(m.u32(scene + CURSOR_SCALE_Y)?);
+    let scaled = scale_cursor_to_gui(client_cursor, scale_x, scale_y);
+    let prev_x = f32::from_bits(m.u32(scene + PREPARED_CURSOR)?);
+    let prev_y = f32::from_bits(m.u32(scene + PREPARED_CURSOR + 4)?);
+    if scaled[0].to_bits() == prev_x.to_bits() && scaled[1].to_bits() == prev_y.to_bits() {
+        return Ok(());
+    }
+    let mut bytes = [0u8; 8];
+    bytes[..4].copy_from_slice(&scaled[0].to_le_bytes());
+    bytes[4..].copy_from_slice(&scaled[1].to_le_bytes());
+    m.write(scene + CURSOR, &bytes)?;
+    rebuild_lists(m, scene, None)
+}
+
+/// Returns the foremost live, visible GUI owner in the scene's prepared
+/// `HIT_LIST` (`0x58`), mirroring `0x14deaf0`'s reverse-order eligibility check.
+pub(super) fn hit_list_top_owner(m: &Memory) -> Result<Option<usize>> {
+    let Some((_, scene)) = scene(m)? else {
+        return Ok(None);
+    };
+    top_owner_in_hit_list(m, scene + HIT_LIST)
+}
+
+fn top_owner_in_hit_list(m: &Memory, hit_list: usize) -> Result<Option<usize>> {
+    let nodes = containers::pointers(m, hit_list, 100_000)?;
+    for node in nodes.into_iter().rev() {
+        if node == 0 {
+            continue;
+        }
+        let owner = m.ptr(node + OWNER)?;
+        if owner == 0 {
+            continue;
+        }
+        if m.u8(owner + VISIBLE)? != 0 && m.u8(owner + DEAD)? == 0 {
+            return Ok(Some(owner));
+        }
+    }
+    Ok(None)
+}
+
 fn rebuild_lists(m: &Memory, scene: usize, manager_for_input_reset: Option<usize>) -> Result<()> {
     let saved_count = m.bytes(m.at(COUNT), 4)?;
     let result = (|| {
@@ -346,5 +420,40 @@ mod tests {
         append_all(&m, vector, &[0xaa, 0xbb]).unwrap();
         assert_eq!(header[1], begin + 2 * std::mem::size_of::<usize>());
         assert_eq!(&storage[..2], &[0xaa, 0xbb]);
+    }
+
+    #[test]
+    fn scale_cursor_to_gui_truncates_like_native_gui_update() {
+        assert_eq!(scale_cursor_to_gui([1920, 1100], 0.5, 0.5), [960.0, 550.0]);
+        assert_eq!(scale_cursor_to_gui([1921, 1101], 0.5, 0.5), [960.0, 550.0]);
+        assert_eq!(scale_cursor_to_gui([536, 286], 1.0, 1.0), [536.0, 286.0]);
+    }
+
+    #[test]
+    fn top_owner_in_hit_list_returns_foremost_visible_live_owner() {
+        let m = Memory { base: 0 };
+        let mut live_back = vec![0u8; 0x100];
+        live_back[VISIBLE] = 1;
+        let mut hidden_front = vec![0u8; 0x100];
+        hidden_front[VISIBLE] = 0;
+        let mut dead_front = vec![0u8; 0x100];
+        dead_front[VISIBLE] = 1;
+        dead_front[DEAD] = 1;
+
+        let make_node = |owner: usize| {
+            let mut node = vec![0u8; 0x130];
+            node[OWNER..OWNER + 8].copy_from_slice(&owner.to_le_bytes());
+            node
+        };
+        let n_back = make_node(live_back.as_ptr() as usize);
+        let n_hidden = make_node(hidden_front.as_ptr() as usize);
+        let n_dead = make_node(dead_front.as_ptr() as usize);
+        let n_empty = make_node(0);
+
+        let storage = [n_back.as_ptr() as usize, n_hidden.as_ptr() as usize, n_dead.as_ptr() as usize, n_empty.as_ptr() as usize];
+        let begin = storage.as_ptr() as usize;
+        let end = begin + storage.len() * std::mem::size_of::<usize>();
+        let header = [begin, end, end];
+        assert_eq!(top_owner_in_hit_list(&m, header.as_ptr() as usize).unwrap(), Some(live_back.as_ptr() as usize));
     }
 }

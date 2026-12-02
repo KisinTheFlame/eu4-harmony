@@ -1,62 +1,129 @@
-//! The drawing thread (GLOSSARY): the
-//! in-game frame's drawing done by a thread of the framework's, at a pace of
-//! its own, while the main thread goes on with the day.
+//! Single-player simulation thread and OS main-thread presentation coordinator
+//! (ADR simulation-runs-off-the-main-thread).
 //!
-//! The in-game frame calls its drawing (`0x8183b0`) last, right after the
-//! GUI's update. With the drawing thread on, the main thread does there only
-//! what of the drawing reads the world or draws into the interface's textures
-//! ([`prepare`]); then it notes the frame as prepared, and goes on. The
-//! drawing thread draws the prepared frame again and again, at the display's
-//! refresh rate, the frame rate limit chosen in the settings, or with no
-//! limit, through the game's own drawing, whose first steps it skips, with the
-//! map icons moved to its camera ([`icons`]).
+//! Keeps the Win32 window, message pump, input handling, interface updates,
+//! framework UI, and Direct3D 9 drawing (`Present` and `Reset`) on the OS
+//! main thread, while running single-player `CSession::Update` (`0x14ca360` ->
+//! `CWorld::DailyUpdate` `0x758430`) on a dedicated simulation thread.
 //!
-//! The two take turns through the presentation lock (GLOSSARY), a lock that
-//! serves whoever asked first. The drawing thread holds it for each frame it
-//! draws, but for Direct3D's Present, which may wait for the display. The
-//! main thread holds it through each application frame, but lets it go while
-//! the daily update runs, taking it again for a frame inside the day, at the
-//! day's end, and at each crossing (GLOSSARY) the day reaches, which keeps it
-//! until the next of the game's checks for a frame inside a day. So the
-//! interface's own objects are never used by both at once ([`turns`]: the
-//! hooks here tell it the moments). After a crossing
-//! the drawing thread draws nothing until the next update, which finishes
-//! what the crossing began ([`crossings`]).
+//! Locking hierarchy (strictly monotonic, deadlock-free):
+//!   `WorldGate` (world lock) -> `PresentationLock` -> game locks (`LOCK_ORDER`).
 //!
-//! The day's calls into the interface that answer nothing the day reads are
-//! deferred to the day's end or the next application frame, so that the day
-//! neither waits for the lock there nor holds the frames back ([`deferred`]).
-//!
-//! The game's frames are paced by Present; a frame that runs no day waits
-//! for the drawing thread to draw the last one instead.
-//!
-//! The main thread draws a frame itself, as the game does, when the
-//! drawing thread is off, when the map's names are to be made again (which
-//! reads the countries), when the console's debug text is on (which works a
-//! country's values out as it is drawn), and while the framework holds frames
-//! back.
+//! - When simulation is `Idle` (paused or at a day boundary), the OS main
+//!   thread acquires the world lock immediately, replays deferred simulation
+//!   UI calls, runs the in-game frame (`0x8137c0`), and—if single-player time
+//!   is running with queued commands—releases the world lock to dispatch
+//!   `CSession::Update` to the simulation thread before presenting the
+//!   prepared frame concurrently on the OS main thread.
+//! - While simulation is `Running`, the OS main thread runs L1 presentation-only
+//!   frames (camera zoom/drag/arrow/edge-scroll, map icon & tooltip following,
+//!   texture flushes, and Direct3D 9 `Present`) under `PresentationLock`
+//!   without acquiring the world lock or interrupting simulation.
+//! - When discrete L2 input arrives (button clicks, key presses, or wheel over
+//!   a scrollable GUI element), the OS main thread requests a cooperative
+//!   yield; the simulation thread checks a single atomic at `0x769ea0`, parks
+//!   outside `WorldGate` and `PresentationLock`, lets the OS main thread run
+//!   one `is_normal = 0` frame, and immediately resumes.
+mod coordinator;
 mod crossings;
 mod deferred;
 mod icons;
 mod marks;
+mod pacing;
 mod prepare;
+mod sim;
+mod slides;
+mod staged;
 mod tooltip;
-mod turns;
 
 pub(crate) use crossings::SCENE_BEGINS;
 
 use crate::base::called_by_game;
 use crate::native::hooks::Call;
 use crate::native::memory::Memory;
+use crate::native::objects::application::MAP as APP_MAP;
+use crate::native::objects::campaign::{
+    classes::MAP_MANAGER,
+    functions::{IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},
+    globals::{RANDOM_FORBIDDEN, WORLD},
+    map_manager, world as world_fields,
+};
+use crate::native::objects::gui::{
+    classes::EDIT_BOX_LISTENER,
+    edit_box,
+    functions::SETUP_RENDER_STATE,
+    globals::{MANAGER as GUI_MANAGER, OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
+    manager::FOCUSED_LISTENER,
+    scene::FIRST_SCENE_WALK_START as GUI_WALK_START,
+};
 use crate::native::points::{Function, GameFunction, Point};
 use crate::native::speed_up::SpeedUp;
+use coordinator::{AutosaveCheckAction, FrameHost, FrameTurnCoordinator, MidDayYieldState};
+use pacing::{DeadlineWake, FrameRateConfig, InputPacingPolicy, MsgWakeMode, PaceOutcome, WaitPlan};
+use sim::{MainWorldTurn, SimJob, TwoThreadGate};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use turns::{At, DrawingSide, MainSide};
 
 pub const SPEED_UP: SpeedUp = SpeedUp::new("drawing-thread", "frames", points, false);
+
+/// `CInGameIdler` (`MAP_MANAGER`) vtable slot `+0x20` (`INGAME_FRAME`).
+const INGAME_FRAME_SLOT: usize = 0x20;
+type InGameFrame = unsafe extern "C" fn(usize, u8);
+static ORIGINAL_INGAME_FRAME: AtomicUsize = AtomicUsize::new(0);
+
+/// `CSession::Update` (`0x14ca360`): drains and executes queued session
+/// commands, including `DailyTick` -> `CWorld::DailyUpdate`.
+const SESSION_UPDATE: usize = 0x14ca360;
+type SessionUpdate = unsafe extern "C" fn(usize) -> u8;
+static ORIGINAL_SESSION_UPDATE: Function<SessionUpdate> = Function::new();
+
+/// Engine helper (`0x171e7e0`) that registers the calling thread as `"Main Thread"`
+/// (`entry+0x20 = 1`) in the lock-free thread registry `0x23268b0`.
+const REGISTER_MAIN_THREAD: usize = 0x171e7e0;
+
+/// Session command callback wired by `0x20f810` around `0x14ca360`.
+const SESSION_COMMAND_CALLBACK: usize = 0x74c170;
+const SESSION_CALLBACK_CTX: usize = 0x830;
+const SESSION_CALLBACK_FN: usize = 0x838;
+const SESSION_HANDLER: usize = 0x58;
+const LOCAL_HANDLER_VTABLE: usize = 0x1d96178;
+const LOCAL_HANDLER_QUEUE: usize = 0x118;
+const LOCAL_HANDLER_LIST_COUNT: usize = 0xd8;
+const TBB_QUEUE_HEAD: usize = 0x0;
+const TBB_QUEUE_TAIL: usize = 0x80;
+const TBB_QUEUE_INVALID: usize = 0x110;
+
+/// World field toggled around mid-day frames (`0x769efb`, `0x769f24`).
+const WORLD_IN_MID_DAY: usize = 0x1e18;
+const IDLER_EVENTS: usize = 0x1208;
+const EVENT_KIND: usize = 0x50;
+const EVENT_SUBTYPE: usize = 0x18;
+const EVENT_NEXT: usize = 0x60;
+const GUI_HOVERED: usize = 0x130;
+const GUI_ELEMENT_ALLOWS_WHEEL: usize = 0x8a;
+
+/// `CInGameIdler::CheckAutoSave` (`0x826bc0`), called at `0x8152e5` inside
+/// `CInGameIdler::Update`: shows `"AUTOSAVING"` for one frame (`idler+0x59c`)
+/// and then tail-calls `DO_AUTOSAVE` (`0x5cbb00`).
+const AUTOSAVE_CHECK: usize = 0x826bc0;
+type AutoSaveCheck = unsafe extern "C" fn(usize);
+static ORIGINAL_AUTOSAVE_CHECK: Function<AutoSaveCheck> = Function::new();
+const DO_AUTOSAVE: GameFunction<0> = GameFunction::at(0x5cbb00);
+const SESSION_ACTIVE_A: usize = 0x54;
+const SESSION_ACTIVE_B: usize = 0x55;
+const IDLER_AUTOSAVE_REQUESTED: usize = 0x588;
+const IDLER_AUTOSAVE_SHOWING: usize = 0x59c;
+const SETTINGS_CLOUD_AUTOSAVE: usize = 0x289;
+
+static POLL_SAVE_DATA: OnceLock<fn()> = OnceLock::new();
+
+/// Registers the OS main-thread callback that polls live Lua `save_data`
+/// handlers right before dispatching a local autosave to the simulation thread.
+pub(crate) fn set_poll_save_data(f: fn()) {
+    let _ = POLL_SAVE_DATA.set(f);
+}
 
 /// The in-game frame's call of its drawing: `mov rcx, r13; call 0x8183b0`,
 /// `r13` the in-game idler.
@@ -71,175 +138,42 @@ const HEAD_GOES_ON: usize = 0x8185ee;
 const HEAD_END: usize = 0x818661;
 /// The settings' global, which the head's first instruction reads.
 pub(crate) const SETTINGS: usize = 0x242bde8;
-/// The application, and its graphical map.
+/// The application, its graphical map, session, and current idler.
 const APP: usize = 0x242bf50;
-const APP_MAP: usize = 0x360;
-/// The application's current idler.
 const APP_IDLER: usize = 0x40;
+const APP_QUITS: usize = 0x83;
+const APP_FOCUS: usize = 0xb8;
+const APP_PUMP_QUITS: usize = 0x2f8;
+const APP_MINIMIZED: usize = 0x2f9;
+const APP_SESSION: usize = 0x370;
+const GRAPHICS_PRESENT_OK: usize = 0x530;
 /// The console's debug country, whose values the debug text works out.
 const DEBUG_COUNTRY: usize = 0x2340040;
 /// The application's frame: the application and whether it is a normal one
 /// (0 for a frame inside a day).
 const APP_FRAME: usize = 0x14c25a0;
-/// What ends the application's run after a frame (`0x14c2d00`, its loop's
-/// checks at `0x14c2dd0` and `0x14c2e18`): `+0x83`, set when the game quits,
-/// and `+0x2f8`, the event pump's answer that it is to (`0x14c267c`). The run
-/// then takes the game's interface and graphics down (`[app]+0x50` at
-/// `0x14c2e27`).
-const APP_QUITS: usize = 0x83;
-const APP_PUMP_QUITS: usize = 0x2f8;
-/// Graphics context global (`gui::globals::SCALE`) and its last-Present-succeeded byte (`0x14c26b3`).
-use crate::native::objects::gui::{
-    functions::SETUP_RENDER_STATE,
-    globals::{OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
-    scene::FIRST_SCENE_WALK_START as GUI_WALK_START,
-};
-const GRAPHICS_RENDERER: usize = 0x88;
-const GRAPHICS_PRESENT_OK: usize = 0x530;
-/// Function pointer slot (`[0x1fd12e0]`) called by `0x14df050` with
-/// `[graphics + 0x88]` to query the renderer's cooperative level (`0 = OK`,
-/// non-zero = lost or needs reset).
-const CHECK_DEVICE_STATE_FN: usize = 0x1fd12e0;
-/// Graphics device cooperative-level check and reset (`0x14df050`, called from
-/// `0x8187da` during drawing). `IDirect3DDevice9::Reset` must run on the main
-/// thread that created the device, never on the drawing thread.
-const CHECK_DEVICE: usize = 0x14df050;
-type CheckDevice = unsafe extern "C" fn(usize) -> u8;
-static ORIGINAL_CHECK_DEVICE: Function<CheckDevice> = Function::new();
-/// Tracks Direct3D 9 device health across the main thread and drawing thread.
-///
-/// `IDirect3DDevice9::Reset` must run on the device-creating main thread. When
-/// the drawing thread sees a failed `Present` or cooperative-level check, it
-/// latches `needs_main_reset` so the main thread takes over via [`main_draws`]
-/// and runs `Reset`.
-struct DeviceHealth {
-    needs_main_reset: AtomicBool,
-}
-
-impl DeviceHealth {
-    const fn new() -> Self {
-        Self { needs_main_reset: AtomicBool::new(false) }
-    }
-
-    fn needs_main_reset(&self) -> bool {
-        self.needs_main_reset.load(Ordering::Acquire)
-    }
-
-    fn mark_needs_reset(&self) {
-        self.needs_main_reset.store(true, Ordering::Release);
-    }
-
-    /// Clears the reset latch once the main thread's `check_device` succeeds.
-    /// Returns `true` if the device just recovered from a reset-needed state.
-    fn mark_recovered(&self) -> bool {
-        self.needs_main_reset.swap(false, Ordering::AcqRel)
-    }
-
-    fn present_status(m: &Memory) -> Option<bool> {
-        let graphics = m.ptr(m.at(GRAPHICS_GLOBAL)).ok()?;
-        if graphics == 0 {
-            return Some(true);
-        }
-        Some(m.u8(graphics + GRAPHICS_PRESENT_OK).ok()? != 0)
-    }
-
-    fn probe_with(&self, present_ok: bool, cooperative_level_ok: impl FnOnce() -> bool) -> bool {
-        if !present_ok || !cooperative_level_ok() {
-            self.mark_needs_reset();
-            return false;
-        }
-        true
-    }
-
-    /// Reads `[graphics + GRAPHICS_PRESENT_OK]` and invokes the renderer's
-    /// cooperative-level probe (`CHECK_DEVICE_STATE_FN`), latching
-    /// `needs_main_reset` if either reports a lost or unreset device.
-    fn probe_graphics(&self, m: &Memory, graphics: usize) -> bool {
-        let present_ok = m.u8(graphics + GRAPHICS_PRESENT_OK).is_ok_and(|b| b != 0);
-        if !present_ok {
-            self.mark_needs_reset();
-            return false;
-        }
-        let Ok(state_fn) = m.ptr(m.at(CHECK_DEVICE_STATE_FN)) else {
-            return false;
-        };
-        let Ok(renderer) = m.ptr(graphics + GRAPHICS_RENDERER) else {
-            return false;
-        };
-        self.probe_with(true, || {
-            if state_fn != 0 && renderer != 0 {
-                let check_state: unsafe extern "C" fn(usize) -> i32 = unsafe { std::mem::transmute(state_fn) };
-                unsafe { check_state(renderer) == 0 }
-            } else {
-                true
-            }
-        })
-    }
-
-    /// Whether the Direct3D 9 device is healthy and safe to accept deferred
-    /// texture uploads (`0x16d7e70`, which calls `GetSurfaceLevel` and
-    /// `Release` without checking `HRESULT`).
-    fn ready_for_upload(&self, m: &Memory) -> bool {
-        if self.needs_main_reset() {
-            return false;
-        }
-        let Ok(graphics) = m.ptr(m.at(GRAPHICS_GLOBAL)) else {
-            return false;
-        };
-        graphics != 0 && self.probe_graphics(m, graphics)
-    }
-
-    fn is_lost_for_main_with(&self, in_frame: bool, present_ok: Option<bool>) -> bool {
-        self.needs_main_reset() || (!in_frame && present_ok == Some(false))
-    }
-
-    /// Whether the main thread should treat the device as lost: either
-    /// `needs_main_reset` is latched or `[graphics + GRAPHICS_PRESENT_OK]` is
-    /// clear while no drawing frame is concurrently writing it.
-    fn is_lost_for_main(&self, m: &Memory, in_frame: bool) -> bool {
-        let present_ok = (!in_frame && !self.needs_main_reset()).then(|| Self::present_status(m)).flatten();
-        self.is_lost_for_main_with(in_frame, present_ok)
-    }
-}
-
-static DEVICE: DeviceHealth = DeviceHealth::new();
-/// In `0x14dd010` (first GUI scene pass): `mov rcx, r14; call 0x14dcf90` right
-/// before clearing and walking the GUI tree (`0x14dd051..0x14dd2b1`), and
-/// `mov rdx, rdi; mov rcx, r14; call 0x14dd350` (`0x14dd2b2`), where the
-/// prepared draw list at `r14 + 0x298` is drawn. On repeated drawing-thread
-/// frames of the same prepared `seq` with no icon or tooltip movement, the
-/// tree and input lists are unchanged and the CPU walk is skipped.
+/// First GUI scene pass walk gate (`0x14dd049`).
 const GUI_WALK_GATE: usize = 0x14dd049;
 const GUI_DRAW_LIST_CALL: usize = 0x14dd2b2;
 const GUI_DRAW_LIST_OFFSET: usize = 0x298;
-/// The game's check for a frame inside a day, between the day's phases.
+/// The game's check for a frame inside a day (`0x769ea0`).
 const FRAME_CHECK: usize = 0x769ea0;
-/// The camera's update in the in-game frame's input (docs/plans/README.md#drawing,
-/// T2): `movss xmm0, [r14 + 0x1658]`, the frame's length it is given, and
-/// where it is stored as the update's fifth argument.
+type FrameCheck = unsafe extern "C" fn(usize, u8, usize, u32);
+static ORIGINAL_FRAME_CHECK: Function<FrameCheck> = Function::new();
+/// The camera's update (`0x109bee0`) and its frame-length load at `0x831192`
+/// (`movss xmm0, [r14 + 0x1658]`) inside `CInGameIdler::HandleInput`.
 const CAMERA_LENGTH: usize = 0x831192;
 const CAMERA_LENGTH_TAKEN: usize = 0x83119b;
-/// The camera's update: the camera, the idler's `+0x68` and `+0x60`, the
-/// frame's events, and the frame's length in seconds (a float, on the stack).
 const CAMERA_UPDATE: GameFunction<5> = GameFunction::at(0x109bee0);
 const IDLER_FRAME_LENGTH: usize = 0x1658;
-/// The in-game idler's camera and graphical map.
-const IDLER_CAMERA: usize = 0x1200;
+pub(super) const IDLER_CAMERA: usize = 0x1200;
 const IDLER_MAP: usize = 0x11c0;
-/// In the drawing: `movss xmm3, [r15 + 0x1658]`, the frame's length the 3D
-/// map is given, by which it moves its fades on (`0x10a59a0`: the map's
-/// layers by the camera's height, the time at its `+0xf8`), and where it
-/// goes on.
 const MAP_LENGTH: usize = 0x8188f4;
 const MAP_LENGTH_TAKEN: usize = 0x8188fd;
 const IDLER_CAMERA_A: usize = 0x68;
 const IDLER_CAMERA_B: usize = 0x60;
-/// What keeps the camera from being updated: the idler's `[+0x1b80]+0x18`
-/// and `[+0x3b0]+0xc8`, a global switch for another camera, and the
-/// application's focus (`+0xb8`).
 const IDLER_HOLDS_CAMERA: usize = 0x1b80;
 const IDLER_HOLDS_CAMERA_2: usize = 0x3b0;
-const APP_FOCUS: usize = 0xb8;
 
 #[cfg(feature = "dev")]
 pub fn main_draw_point(before: fn(&mut Call)) -> Point {
@@ -248,13 +182,66 @@ pub fn main_draw_point(before: fn(&mut Call)) -> Point {
 
 fn points() -> Vec<Point> {
     vec![
+        Point::method(MAP_MANAGER, INGAME_FRAME_SLOT, INGAME_FRAME, "in-game idler frame")
+            .redirected(ingame_frame_hook as *const () as usize, &ORIGINAL_INGAME_FRAME),
+        Point::replace(
+            SESSION_UPDATE,
+            "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55",
+            "session update",
+            session_update_hook as SessionUpdate,
+            &ORIGINAL_SESSION_UPDATE,
+        ),
+        Point::replace(
+            FRAME_CHECK,
+            "48 8b c4 48 89 58 10 4c 89 40 18 55 56 57 41 54",
+            "the check for a frame inside a day",
+            frame_check_hook as FrameCheck,
+            &ORIGINAL_FRAME_CHECK,
+        ),
+        Point::keep(REGISTER_MAIN_THREAD, "40 53 48 83 ec 20 48 8d 54 24 30 c6 05 12 83 d3", "register thread as main thread in engine registry"),
+        Point::keep(
+            0x20f847,
+            "48 89 88 30 08 00 00 48 8d 0d 1b c9 53 00 eb 0d 48 c7 80 30 08 00 00 00 00 00 00 33 c9 48 89 88 38 08 00 00",
+            "session command callback setup",
+        )
+        .uses(&[SESSION_CALLBACK_CTX, SESSION_COMMAND_CALLBACK, SESSION_CALLBACK_FN]),
+        Point::keep(0x769efb, "c6 81 18 1e 00 00 01", "world mid-day frame flag").uses(&[WORLD_IN_MID_DAY]),
+        Point::keep(0x769fb7, "48 8b 87 70 03 00 00 48 8b 48 58", "session command handler pointer").uses(&[APP_SESSION, SESSION_HANDLER]),
+        Point::keep(0x831005, "4c 8d b9 08 12 00 00 49 8b 17", "in-game idler event list").uses(&[IDLER_EVENTS]),
+        Point::keep(0x109e7a1, "8b 43 50 85 c0 75 3d 8b 43 18 83 f8 04", "camera input event kind and wheel subtype").uses(&[EVENT_KIND, EVENT_SUBTYPE]),
+        Point::keep(
+            0x109e7e5,
+            "83 f8 01 75 54 8b 03 85 c0 74 4e 83 7b 08 ff 74 48 3d 52 00 00 40",
+            "camera input keyboard event arrow-key check",
+        ),
+        Point::keep(0x109e83e, "48 8b 43 60 48 8b d8", "camera input event list next pointer").uses(&[EVENT_NEXT]),
+        Point::keep(0x109ebf6, "48 8b 05 f3 a8 2a 01 48 8b 88 30 01 00 00 48 85 c9 74 0b 38 91 8a 00 00 00", "hovered GUI element wheel guard")
+            .uses(&[GUI_MANAGER, GUI_HOVERED, GUI_ELEMENT_ALLOWS_WHEEL]),
+        Point::keep(0x15801e0, "48 8b 95 18 01 00 00 48 8b 8a 80 00 00 00 90 4c 8b 02 90 48 8b 82 80 00", "local command handler concurrent queue")
+            .uses(&[LOCAL_HANDLER_QUEUE, TBB_QUEUE_TAIL, TBB_QUEUE_HEAD]),
+        Point::keep(0x1580200, "48 8b 82 10 01 00 00 90 49 03 c0 48 3b c8", "local command handler concurrent queue invalid count")
+            .uses(&[TBB_QUEUE_INVALID]),
+        Point::keep(0x158030b, "8b 95 d8 00 00 00 48 89 85 d0 00 00", "local command handler queued list count").uses(&[LOCAL_HANDLER_LIST_COUNT]),
+        Point::method(LOCAL_HANDLER_VTABLE, 0x0, 0x15800d0, "local command handler vtable"),
+        Point::replace(
+            AUTOSAVE_CHECK,
+            "48 8b 81 30 03 00 00 48 8b 90 70 03 00 00 80 7a 54 00 75 15 80 7a 55 00",
+            "in-game autosave check",
+            autosave_check_hook as AutoSaveCheck,
+            &ORIGINAL_AUTOSAVE_CHECK,
+        )
+        .uses(&[crate::native::objects::application::idler::APPLICATION, APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B]),
+        Point::keep(
+            0x826be9,
+            "80 b9 88 05 00 00 00 74 24 80 b9 9c 05 00 00 00 75 08 c6 81 9c 05 00 00 01 c3 c6 81 88 05 00 00 00 c6 81 9c 05 00 00 00 e9 ea 4e da ff c3",
+            "in-game autosave flags and tail-call",
+        )
+        .uses(&[IDLER_AUTOSAVE_REQUESTED, IDLER_AUTOSAVE_SHOWING]),
+        Point::keep(DO_AUTOSAVE, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83", "autosave runner"),
+        Point::keep(0x5cbb4c, "48 8b 05 95 02 e6 01 44 38 b0 89 02 00 00 74 24", "autosave cloud setting check")
+            .uses(&[SETTINGS, SETTINGS_CLOUD_AUTOSAVE]),
         Point::jump(FRAME_DRAWS, "49 8b cd e8 8f 2a 00 00", "the in-game frame calls its drawing", frame_draws_stub as *const () as usize, &FRAME_RESUME),
         Point::keep(DRAWING, "48 8b c4 48 89 58 08 55 56 57 41 54 41 55 41 56 41 57", "the in-game frame's drawing"),
-        // After Present (`[0x1fd1300]`), `0x14ddc40` only stores `al` into
-        // `[map+0x530]` and returns, and `0x8183b0` only clears the screenshot
-        // toast flag `[idler+0x1608]` and records frame time into `[0x2458f00]`.
-        // Neither touches shared simulation or UI state, so the drawing thread
-        // does not re-acquire the presentation lock after Present.
         Point::keep(
             0x14ddc40,
             "40 53 48 83 ec 20 80 b9 30 05 00 00 00 48 8b d9 74 16 48 8b 05 a7 36 af 00 48 8b 89 88 00 00 00 ff d0 88 83 30 05 00 00 48 83 c4 20 5b c3",
@@ -269,7 +256,6 @@ fn points() -> Vec<Point> {
             .uses(&[SETTINGS])
             .recorded(&HEAD_AT),
         Point::keep(HEAD_END, "49 8b 8f f8 11 00 00", "where the drawing's first steps end"),
-        // mov rcx, [debug country]: where the debug text begins.
         Point::keep(0x818aff, "48 8b 0d 3a 75 b2 01", "the debug text's country").uses(&[DEBUG_COUNTRY]),
         Point::jump(
             CAMERA_LENGTH,
@@ -277,54 +263,27 @@ fn points() -> Vec<Point> {
             "the frame's length the camera's update is given",
             camera_length_stub as *const () as usize,
             &CAMERA_RESUME,
-        ),
+        )
+        .uses(&[IDLER_FRAME_LENGTH]),
         Point::keep(CAMERA_LENGTH_TAKEN, "f3 0f 11 44 24 20", "the camera's update's frame length stored"),
         Point::jump(MAP_LENGTH, "f3 41 0f 10 9f 58 16 00 00", "the frame's length the 3D map is given", map_length_stub as *const () as usize, &MAP_RESUME)
             .uses(&[IDLER_FRAME_LENGTH]),
         Point::keep(MAP_LENGTH_TAKEN, "4d 8b 87 00 12 00 00", "the camera the 3D map is given"),
         Point::keep(CAMERA_UPDATE, "48 89 5c 24 08 57 48 83 ec 70", "the camera's update"),
-        // mov rcx, [r14 + 0x1b80]; cmp byte ptr [rcx + 0x18], 0; ...;
-        // mov rax, [r14 + 0x3b0]; cmp byte ptr [rax + 0xc8], 0; ...;
-        // cmp byte ptr [other camera], 0
         Point::keep(0x831137, "49 8b 8e 80 1b 00 00 80 79 18 00", "what holds the camera, first").uses(&[IDLER_HOLDS_CAMERA]),
         Point::keep(0x831144, "49 8b 86 b0 03 00 00 80 b8 c8 00 00 00 00", "what holds the camera, second").uses(&[IDLER_HOLDS_CAMERA_2]),
         Point::keep(0x831154, "80 3d f4 ed b0 01 00", "the other camera's switch").uses(&[OTHER_CAMERA]),
-        // mov rcx, [application]: the in-game frame's GUI update takes it.
         Point::keep(0x81590d, "48 8b 0d 3c 66 c1 01", "the application, in the in-game frame").uses(&[APP]),
-        Point::observe(APP_FRAME, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "the application's frame", 2, Some(app_frame_before), Some(app_frame_after)),
-        Point::replace(
-            CHECK_DEVICE,
-            "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55",
-            "graphics device check and reset",
-            check_device as CheckDevice,
-            &ORIGINAL_CHECK_DEVICE,
-        ),
-        Point::keep(
-            0x14df094,
-            "48 8b 05 45 22 af 00 48 8b 8f 88 00 00 00 ff d0 85 c0",
-            "graphics device cooperative-level check",
-        )
-        .uses(&[CHECK_DEVICE_STATE_FN, GRAPHICS_RENDERER]),
-        // mov rcx, [graphics]; ...; movzx eax, byte ptr [rcx + 0x530]: Present status check in `0x14c25a0`.
+        Point::observe(APP_FRAME, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "the application's frame", 2, None, Some(app_frame_after)),
+        Point::keep(0x14c2692, "80 bf f9 02 00 00 00 74 18", "the frame's minimized check").uses(&[APP_MINIMIZED]),
         Point::keep(
             0x14c26b3,
             "48 8b 0d fe 6d e8 00 b0 01 0f 29 7c 24 50 48 85 c9 74 07 0f b6 81 30 05 00 00",
             "the frame's Present status check",
         )
         .uses(&[GRAPHICS_GLOBAL, GRAPHICS_PRESENT_OK]),
-        // cmp [rsi + 0x2f8], r14b; cmp [rsi + 0x83], r14b: the run's loop.
         Point::keep(0x14c2dd0, "44 38 b6 f8 02 00 00 75 48", "the run's loop, the pump's quit").uses(&[APP_PUMP_QUITS]),
         Point::keep(0x14c2e18, "44 38 b6 83 00 00 00 74 af", "the run's loop, the quit").uses(&[APP_QUITS]),
-        Point::observe(
-            FRAME_CHECK,
-            "48 8b c4 48 89 58 10 4c 89 40 18 55 56 57",
-            "the check for a frame inside a day",
-            4,
-            Some(frame_check_before),
-            Some(frame_check_after),
-        ),
-        // lea rbx, [rdi + 0x78]; cmp rbx, rsi: the application's frame
-        // switches its idler, the pending one at hand.
         Point::jump(IDLER_SWITCH, "48 8d 5f 78 48 3b de", "the application switches its idler", idler_switch_stub as *const () as usize, &SWITCH_RESUME),
         Point::keep(IDLER_SWITCH_GOES_ON, "74 19 48 8b 06", "the idler switch goes on"),
         Point::jump(
@@ -343,12 +302,10 @@ fn points() -> Vec<Point> {
     .chain(deferred::points())
     .chain(tooltip::points())
     .chain(icons::points())
+    .chain(slides::points())
     .collect()
 }
 
-/// The application's frame switching its idler (docs/game/interface/main-menu.md,
-/// "The application's idler switch"), which lets the current one go: and
-/// where it goes on.
 const IDLER_SWITCH: usize = 0x14c2839;
 const IDLER_SWITCH_GOES_ON: usize = 0x14c2840;
 resume!(SWITCH_RESUME: IDLER_SWITCH_GOES_ON_AT = IDLER_SWITCH_GOES_ON);
@@ -365,88 +322,6 @@ extern "C" fn idler_switch_stub() {
     );
 }
 
-/// The drawing thread is in a frame of its own, from the lock taken for it
-/// to its drawing's return.
-static IN_FRAME: AtomicBool = AtomicBool::new(false);
-
-/// The idler is about to be switched, by the main thread holding the lock. A
-/// frame of the drawing thread's may be in Present, without the lock, and is
-/// to end with the idler it began with: the main thread lets the lock go
-/// until it has. What was deferred is done before the idler goes.
-#[called_by_game]
-extern "C" fn idler_switches() {
-    let m = crate::native::hooked_memory();
-    let mut stage = LiveStage(&m);
-    FRAMES.quiesce(&mut stage, true, |_| {
-        main_side(|s| s.drawing_frame_ends(&MainLock, || IN_FRAME.load(Ordering::Acquire)));
-    });
-    deferred::clear_texture_desc_cache();
-    crossings::reset_lock_order(&m);
-}
-
-/// Freezes new drawing-thread frames, drains any in-flight `Present` (and its
-/// post-Present tail), discards staged texture uploads, and flushes deferred
-/// main-thread calls before the main thread draws directly (such as a still
-/// transition notice).
-pub fn pause_for_main_draw() {
-    pause_for_main_draw_inner(true);
-}
-
-fn pause_for_main_draw_inner(drain_deferred: bool) {
-    let m = crate::native::hooked_memory();
-    let mut stage = LiveStage(&m);
-    let run_deferred = drain_deferred && on_main() && !is_drawing_thread();
-    FRAMES.quiesce(&mut stage, run_deferred, |_| {
-        if !is_drawing_thread() {
-            if on_main() {
-                main_side(|s| s.wait_for_drawing_frame(&MainLock, || IN_FRAME.load(Ordering::Acquire)));
-            } else {
-                while IN_FRAME.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
-            }
-        }
-    });
-}
-
-/// Waits for any in-flight drawing-thread `Present` and invalidates cached
-/// GUI draw lists, staged textures, and texture descriptors before a Direct3D
-/// device reset.
-pub(super) fn device_reset() {
-    pause_for_main_draw_inner(false);
-    deferred::clear_texture_desc_cache();
-}
-
-/// Clears cached cursor-following tooltip state when the game invalidates or
-/// destroys a tooltip owner/holder.
-pub(crate) fn tooltip_invalidated(owner: usize) {
-    tooltip::owner_invalidated(owner);
-}
-
-/// Refuses to run `IDirect3DDevice9::Reset` (or the 1 s lost-device sleep) from
-/// the drawing thread: D3D9 requires `Reset` on the device-creating main
-/// thread, which takes over on the next frame via [`main_draws`].
-#[called_by_game]
-unsafe extern "C" fn check_device(graphics: usize) -> u8 {
-    if is_drawing_thread() && graphics != 0 {
-        let m = crate::native::hooked_memory();
-        if !DEVICE.probe_graphics(&m, graphics) {
-            return 0;
-        }
-    }
-    let ok = unsafe { ORIGINAL_CHECK_DEVICE.get()(graphics) };
-    if !is_drawing_thread() && ok != 0 && DEVICE.mark_recovered() {
-        wake_drawing_thread();
-    }
-    ok
-}
-
-/// Evicts cached texture descriptors when framework code replaces `*wrapper`
-/// without going through `0x16d8080`.
-pub(crate) fn evict_texture_desc(wrapper: usize, d3d_tex: usize) {
-    deferred::evict_texture_desc(wrapper, d3d_tex);
-}
-
 resume!(FRAME_RESUME: FRAME_DRAWN_AT = FRAME_DRAWN);
 resume!(HEAD_RESUME: HEAD_GOES_ON_AT = HEAD_GOES_ON, HEAD_END_AT = HEAD_END);
 static HEAD_AT: AtomicUsize = AtomicUsize::new(0);
@@ -454,38 +329,63 @@ resume!(CAMERA_RESUME: CAMERA_LENGTH_TAKEN_AT = CAMERA_LENGTH_TAKEN);
 resume!(MAP_RESUME: MAP_LENGTH_TAKEN_AT = MAP_LENGTH_TAKEN);
 resume!(GUI_WALK_RESUME: GUI_WALK_START_AT = GUI_WALK_START, GUI_DRAW_LIST_CALL_AT = GUI_DRAW_LIST_CALL, GUI_SETUP_AT = SETUP_RENDER_STATE.rva());
 
-#[derive(Default)]
-struct GuiReuseState {
-    current: Option<(u64, u64, bool)>,
-    walked: Option<(usize, u64, u64, bool)>,
-}
-
-impl GuiReuseState {
-    fn begin_frame(&mut self, seq: u64, epoch: u64, dirty: bool) {
-        if dirty {
-            self.walked = None;
-        }
-        self.current = Some((seq, epoch, dirty));
-    }
-
-    fn end_frame(&mut self) {
-        self.current = None;
-    }
-
-    fn can_reuse(&mut self, graphics: usize, other_camera: bool) -> bool {
-        let Some((seq, epoch, dirty)) = self.current else {
-            return false;
-        };
-        if !dirty && self.walked == Some((graphics, seq, epoch, other_camera)) {
-            return true;
-        }
-        self.walked = Some((graphics, seq, epoch, other_camera));
-        false
-    }
-}
+/// Thread ID currently executing a prepared concurrent/L1 `0x8183b0` draw
+/// (either `main_thread()` or `0`). Checked by `head_stub` and `map_length_stub`.
+static PREPARED_DRAW_THREAD: AtomicU32 = AtomicU32::new(0);
+/// Non-zero while the OS main thread is inside a concurrent L1 or prepared-draw
+/// presentation section holding `PresentationLock` (covering `move_camera_l1`,
+/// L1 icon/tooltip/slide updates, `flush_textures`, and `0x8183b0`), so
+/// `LOCK_ORDER` learns every game lock taken concurrently with simulation.
+static PRESENTATION_LOCK_LEARNING: AtomicU32 = AtomicU32::new(0);
+/// Frame delta in seconds (`f32::to_bits()`) fed to `0x10a59a0` during
+/// prepared/L1 draws.
+static DRAWING_LENGTH: AtomicU32 = AtomicU32::new(0);
+/// Non-zero while `camera_length_stub` should replace `[r14 + 0x1658]` with
+/// `CAMERA_LENGTH_VALUE` (wall-clock `dt` since the previous camera update).
+static CAMERA_LENGTH_OVERRIDE: AtomicU32 = AtomicU32::new(0);
+/// Wall-clock delta in seconds (`f32::to_bits()`) fed to `0x109bee0` on full
+/// and L2 frames so camera pan/zoom speed stays strictly 1.0x wall-clock time.
+static CAMERA_LENGTH_VALUE: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    static GUI_REUSE: RefCell<GuiReuseState> = RefCell::new(GuiReuseState::default());
+    /// Coordinates the active full/L2 frame turn and re-entrant hook state.
+    static TURN: FrameTurnCoordinator = const { FrameTurnCoordinator::new() };
+    /// Tracks main-thread L1/L2 input policy and frame-rate pacing.
+    static INPUT_PACING: RefCell<InputPacingPolicy> = RefCell::new(InputPacingPolicy::new(Instant::now()));
+    /// Tracks main-thread frame-time delta and periodic log counters.
+    static MAIN_LOOP: RefCell<MainLoopState> = RefCell::new(MainLoopState::new());
+}
+
+struct MainLoopState {
+    last_frame: Instant,
+    logged: Instant,
+    last_l1_drawn: u64,
+    last_full_drawn: u64,
+}
+
+impl MainLoopState {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self { last_frame: now, logged: now, last_l1_drawn: 0, last_full_drawn: 0 }
+    }
+}
+
+/// RAII scope marking the OS main thread as executing concurrent presentation
+/// work under `PresentationLock` so `LOCK_ORDER` records every game lock it
+/// acquires (including `move_camera_l1`, L1 updates, `flush_textures`, and draw).
+struct LearnLocksGuard(u32);
+
+impl LearnLocksGuard {
+    fn enter() -> Self {
+        let prev = PRESENTATION_LOCK_LEARNING.swap(crate::base::thread_id(), Ordering::AcqRel);
+        Self(prev)
+    }
+}
+
+impl Drop for LearnLocksGuard {
+    fn drop(&mut self) {
+        PRESENTATION_LOCK_LEARNING.store(self.0, Ordering::Release);
+    }
 }
 
 #[unsafe(naked)]
@@ -509,19 +409,31 @@ extern "C" fn gui_walk_gate_stub() {
 
 #[called_by_game]
 extern "C" fn reuse_gui_lists(graphics: usize) -> bool {
-    if !is_drawing_thread() {
+    if !is_prepared_draw() {
         return false;
     }
     let m = crate::native::hooked_memory();
     let other_camera = m.u8(m.at(OTHER_CAMERA)).is_ok_and(|b| b != 0);
-    GUI_REUSE.with(|cell| cell.borrow_mut().can_reuse(graphics, other_camera))
+    staged::can_reuse_gui_lists(graphics, other_camera)
 }
-/// The length of the drawing thread's frame, in seconds (a float's bits).
-static DRAWING_LENGTH: AtomicU32 = AtomicU32::new(0);
 
-/// The frame's length for the 3D map: the drawing thread's own on the
-/// drawing thread, which draws one update's frame many times. `rax` holds the
-/// application, which the drawing goes on to read.
+#[unsafe(naked)]
+extern "C" fn camera_length_stub() {
+    std::arch::naked_asm!(
+        "cmp dword ptr [rip + {active}], 0",
+        "jne 2f",
+        "movss xmm0, dword ptr [r14 + {length}]",
+        "jmp qword ptr [rip + {taken}]",
+        "2:",
+        "movss xmm0, dword ptr [rip + {own}]",
+        "jmp qword ptr [rip + {taken}]",
+        active = sym CAMERA_LENGTH_OVERRIDE,
+        length = const IDLER_FRAME_LENGTH,
+        own = sym CAMERA_LENGTH_VALUE,
+        taken = sym CAMERA_LENGTH_TAKEN_AT,
+    );
+}
+
 #[unsafe(naked)]
 extern "C" fn map_length_stub() {
     std::arch::naked_asm!(
@@ -535,54 +447,13 @@ extern "C" fn map_length_stub() {
         "2:",
         "movss xmm3, dword ptr [rip + {own}]",
         "jmp qword ptr [rip + {taken}]",
-        drawing = sym DRAWING_THREAD,
+        drawing = sym PREPARED_DRAW_THREAD,
         length = const IDLER_FRAME_LENGTH,
         own = sym DRAWING_LENGTH,
         taken = sym MAP_LENGTH_TAKEN_AT,
     );
 }
-/// Set while the drawing thread moves the camera: the main thread's update of
-/// it then takes the frame's events with no time passed.
-static CAMERA_MOVED_THERE: AtomicU32 = AtomicU32::new(0);
 
-/// The frame's length for the main thread's camera update: none while the
-/// drawing thread moves the camera.
-#[unsafe(naked)]
-extern "C" fn camera_length_stub() {
-    std::arch::naked_asm!(
-        "cmp dword ptr [rip + {there}], 0",
-        "jne 2f",
-        "movss xmm0, dword ptr [r14 + {length}]",
-        "jmp qword ptr [rip + {taken}]",
-        "2:",
-        "xorps xmm0, xmm0",
-        "jmp qword ptr [rip + {taken}]",
-        there = sym CAMERA_MOVED_THERE,
-        length = const IDLER_FRAME_LENGTH,
-        taken = sym CAMERA_LENGTH_TAKEN_AT,
-    );
-}
-
-/// An event queue with no events, for the drawing thread's camera update.
-static NO_EVENTS: [usize; 2] = [0, 0];
-
-/// The camera's update on the drawing thread, with its own frame's length
-/// and no events, as the in-game frame's input does it (`0x831137`–`0x8311b3`).
-fn move_camera(m: &Memory, idler: usize, length: f32) -> crate::base::Result<()> {
-    let holds = m.u8(m.ptr(idler + IDLER_HOLDS_CAMERA)? + 0x18)? != 0 || m.u8(m.ptr(idler + IDLER_HOLDS_CAMERA_2)? + 0xc8)? != 0;
-    let other = m.u8(m.at(OTHER_CAMERA))? != 0;
-    let focus = m.u8(m.ptr(m.at(APP))? + APP_FOCUS)? != 0;
-    if holds || other || !focus {
-        return Ok(());
-    }
-    let camera = m.ptr(idler + IDLER_CAMERA)?;
-    let update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(m.at(CAMERA_UPDATE.rva())) };
-    let (a, b) = (m.ptr(idler + IDLER_CAMERA_A)?, m.ptr(idler + IDLER_CAMERA_B)?);
-    unsafe { update(camera, a, b, NO_EVENTS.as_ptr() as usize, length) };
-    Ok(())
-}
-
-/// Replaces the in-game frame's call of its drawing.
 #[unsafe(naked)]
 extern "C" fn frame_draws_stub() {
     std::arch::naked_asm!(
@@ -593,10 +464,6 @@ extern "C" fn frame_draws_stub() {
     );
 }
 
-/// The drawing's first steps: skipped on the drawing thread, as the game's
-/// elsewhere. The thread's ID is the TEB's at `gs:[0x48]`; the settings'
-/// global is reached from the head's own address, as its `mov rax,
-/// [rip + rel32]` did.
 #[unsafe(naked)]
 extern "C" fn head_stub() {
     std::arch::naked_asm!(
@@ -609,7 +476,7 @@ extern "C" fn head_stub() {
         "jmp qword ptr [rip + {goes_on}]",
         "2:",
         "jmp qword ptr [rip + {end}]",
-        drawing = sym DRAWING_THREAD,
+        drawing = sym PREPARED_DRAW_THREAD,
         head = sym HEAD_AT,
         to_settings = const SETTINGS - HEAD,
         goes_on = sym HEAD_GOES_ON_AT,
@@ -617,548 +484,45 @@ extern "C" fn head_stub() {
     );
 }
 
-/// The lock between the main thread and the drawing thread, which serves
-/// whoever asked first.
-struct Tickets {
-    tickets: Mutex<(u64, u64)>,
-    turn: Condvar,
-}
+static GATE: TwoThreadGate = TwoThreadGate::new();
+static PACING: FrameRateConfig = FrameRateConfig::new();
 
-impl Tickets {
-    const fn new() -> Self {
-        Self { tickets: Mutex::new((0, 0)), turn: Condvar::new() }
-    }
-
-    fn take(&self) -> Duration {
-        let began = Instant::now();
-        let mut t = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
-        let mine = t.0;
-        t.0 += 1;
-        while t.1 != mine {
-            t = self.turn.wait(t).unwrap_or_else(|e| e.into_inner());
-        }
-        began.elapsed()
-    }
-
-    fn give(&self) {
-        let mut t = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
-        t.1 += 1;
-        self.turn.notify_all();
-    }
-}
-
-/// Owns the fair ticket presentation lock, the main thread's lock state, its
-/// lock-free atomic mirror (`main_holds`), and lock wait accounting in one
-/// place so the mirror never drifts from `MainSide`.
-struct PresentationLock {
-    tickets: Tickets,
-    main: Mutex<MainSide>,
-    main_holds: AtomicBool,
-    main_waited: AtomicU64,
-    waited_at: [AtomicU64; 3],
-    drawing_waited: AtomicU64,
-}
-
-impl PresentationLock {
-    const fn new() -> Self {
-        Self {
-            tickets: Tickets::new(),
-            main: Mutex::new(MainSide::new()),
-            main_holds: AtomicBool::new(false),
-            main_waited: AtomicU64::new(0),
-            waited_at: [const { AtomicU64::new(0) }; 3],
-            drawing_waited: AtomicU64::new(0),
-        }
-    }
-
-    fn take_main(&self, at: At) -> Duration {
-        let waited = self.tickets.take();
-        let place = match at {
-            At::Crossing => AT_CROSSING,
-            At::DayEnd => AT_DAY_END,
-            At::Frame | At::DrawingFrame => AT_FRAME,
-        };
-        let micros = waited.as_micros() as u64;
-        self.main_waited.fetch_add(micros, Ordering::Relaxed);
-        self.waited_at[place].fetch_add(micros, Ordering::Relaxed);
-        self.main_holds.store(true, Ordering::Release);
-        waited
-    }
-
-    fn give_main(&self) {
-        self.main_holds.store(false, Ordering::Release);
-        self.tickets.give();
-    }
-
-    fn take_drawing(&self) -> Duration {
-        let waited = self.tickets.take();
-        self.drawing_waited.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
-        waited
-    }
-
-    fn give_drawing(&self) {
-        self.tickets.give();
-    }
-
-    fn with_main<T>(&self, f: impl FnOnce(&mut MainSide) -> T) -> T {
-        let mut guard = self.main.lock().unwrap_or_else(|e| e.into_inner());
-        let out = f(&mut guard);
-        self.main_holds.store(guard.holds(), Ordering::Release);
-        out
-    }
-
-    fn main_holds(&self) -> bool {
-        self.main_holds.load(Ordering::Acquire)
-    }
-
-    fn swap_waits(&self) -> (u64, [u64; 3], u64) {
-        (
-            self.main_waited.swap(0, Ordering::Relaxed),
-            [
-                self.waited_at[AT_FRAME].swap(0, Ordering::Relaxed),
-                self.waited_at[AT_CROSSING].swap(0, Ordering::Relaxed),
-                self.waited_at[AT_DAY_END].swap(0, Ordering::Relaxed),
-            ],
-            self.drawing_waited.swap(0, Ordering::Relaxed),
-        )
-    }
-}
-
-static PRESENTATION: PresentationLock = PresentationLock::new();
-
-/// The main thread's way to the lock ([`turns::Lock`]).
-struct MainLock;
-
-impl turns::Lock for MainLock {
-    fn take(&self, at: At) -> Duration {
-        PRESENTATION.take_main(at)
-    }
-
-    fn give(&self) {
-        PRESENTATION.give_main();
-    }
-}
-
-/// The drawing thread's way to the lock.
-struct DrawingLock;
-
-impl turns::Lock for DrawingLock {
-    fn take(&self, _: At) -> Duration {
-        PRESENTATION.take_drawing()
-    }
-
-    fn give(&self) {
-        PRESENTATION.give_drawing();
-    }
-}
-
-/// Coordinates publication, invalidation, pacing, GUI list reuse invalidation,
-/// and drawing eligibility of prepared frames between the main thread and the
-/// drawing thread.
-///
-/// `prepared_idler == 0` is the single source of truth for "the drawing thread
-/// does not own an active frame" (including startup, main menu, idler
-/// switches, device resets, and main-thread fallback frames).
-struct FrameCoordinator {
-    prepared_idler: AtomicUsize,
-    prepared_seq: AtomicU64,
-    drawn_seq: AtomicU64,
-    day_ran: AtomicBool,
-    /// Monotonic invalidation epoch for drawing-thread GUI list reuse (bumped
-    /// on application frames, day starts, main-thread fallback drawing, idler
-    /// switches, and device resets).
-    gui_reuse_epoch: AtomicU64,
-}
-
-impl FrameCoordinator {
-    const fn new() -> Self {
-        Self {
-            prepared_idler: AtomicUsize::new(0),
-            prepared_seq: AtomicU64::new(0),
-            drawn_seq: AtomicU64::new(0),
-            day_ran: AtomicBool::new(false),
-            gui_reuse_epoch: AtomicU64::new(1),
-        }
-    }
-
-    fn note_day_ran(&self) {
-        self.day_ran.store(true, Ordering::Release);
-    }
-
-    fn take_day_ran(&self) -> bool {
-        self.day_ran.swap(false, Ordering::AcqRel)
-    }
-
-    fn prepared_idler(&self) -> usize {
-        self.prepared_idler.load(Ordering::Acquire)
-    }
-
-    fn is_active(&self) -> bool {
-        self.prepared_idler() != 0
-    }
-
-    fn gui_reuse_epoch(&self) -> u64 {
-        self.gui_reuse_epoch.load(Ordering::Acquire)
-    }
-
-    fn bump_gui_reuse_epoch(&self) {
-        self.gui_reuse_epoch.fetch_add(1, Ordering::Release);
-    }
-
-    fn drawn_caught_up(&self, wanted: u64) -> bool {
-        self.drawn_seq.load(Ordering::Acquire) >= wanted
-    }
-
-    fn pace_target(&self, drawing_on: bool, holding_back: bool, may_pace: bool) -> Option<u64> {
-        let wanted = self.prepared_seq.load(Ordering::Acquire);
-        if !drawing_on || holding_back || !may_pace || !self.is_active() || self.drawn_caught_up(wanted) {
-            return None;
-        }
-        Some(wanted)
-    }
-
-    fn publish_prepared(&self, idler: usize) -> (u64, bool) {
-        let seq = self.prepared_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let prev = self.prepared_idler.swap(idler, Ordering::AcqRel);
-        (seq, prev == 0)
-    }
-
-    fn clear_idler(&self) {
-        self.prepared_idler.store(0, Ordering::Release);
-        self.bump_gui_reuse_epoch();
-    }
-
-    fn drawable(&self, current_idler: usize, holding_back: Option<usize>, must_draw_here: bool) -> Option<(usize, u64)> {
-        let idler = self.prepared_idler.load(Ordering::Acquire);
-        let seq = self.prepared_seq.load(Ordering::Acquire);
-        if idler == 0 || current_idler != idler || holding_back.is_some() || must_draw_here {
-            return None;
-        }
-        Some((idler, seq))
-    }
-
-    fn note_drawn(&self, seq: u64) {
-        self.drawn_seq.store(seq, Ordering::Release);
-    }
-
-    fn stage_frame(&self, idler: usize, ops: &mut impl StageOps) {
-        ops.run_deferred();
-        if ops.draw_on_main_only() {
-            self.clear_idler();
-            ops.on_deactivated();
-            ops.draw_inline(idler, FallbackMode::BeforeTooltips);
-            return;
-        }
-        if let Err((mode, reason)) = ops.prepare_for_drawing(idler) {
-            self.clear_idler();
-            ops.on_deactivated();
-            ops.clear_staged_artifacts();
-            ops.log(&format!("drawing: {reason}"));
-            ops.draw_inline(idler, mode);
-            return;
-        }
-        let (_, was_inactive) = self.publish_prepared(idler);
-        ops.commit_prepared(was_inactive);
-    }
-
-    /// Freezes new drawing-thread frames, discards staged artifacts and
-    /// textures, waits for any in-flight drawing frame to return, bumps the
-    /// GUI reuse epoch, and optionally drains deferred main-thread work before
-    /// re-clearing anything it staged.
-    fn quiesce<S: StageOps>(&self, ops: &mut S, drain_deferred: bool, wait_drawing_end: impl FnOnce(&mut S)) {
-        self.clear_idler();
-        ops.on_deactivated();
-        ops.clear_staged_artifacts();
-        ops.clear_staged_textures();
-        wait_drawing_end(ops);
-        self.bump_gui_reuse_epoch();
-        ops.clear_staged_artifacts();
-        ops.clear_staged_textures();
-        if drain_deferred {
-            ops.run_deferred();
-            self.clear_idler();
-            ops.on_deactivated();
-            ops.clear_staged_artifacts();
-            ops.clear_staged_textures();
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FallbackMode {
-    BeforeTooltips,
-    AfterTooltips,
-}
-
-trait StageOps {
-    fn run_deferred(&mut self);
-    fn draw_on_main_only(&self) -> bool;
-    fn prepare_for_drawing(&mut self, idler: usize) -> Result<(), (FallbackMode, String)>;
-    fn draw_inline(&mut self, idler: usize, mode: FallbackMode);
-    fn on_deactivated(&mut self);
-    fn clear_staged_artifacts(&mut self);
-    fn clear_staged_textures(&mut self);
-    fn commit_prepared(&mut self, was_inactive: bool);
-    fn log(&mut self, line: &str);
-}
-
-const LATE_BY: [&str; 5] = ["held back", "the lock before", "drawing", "Present", "other"];
-
-/// Late-frame gap accounting across ten-second windows.
-#[derive(Default)]
-struct Gaps {
-    last: Option<Instant>,
-    held: Option<usize>,
-    parts: [Duration; 3],
-    late: [u32; 5],
-    by: Vec<(usize, u32)>,
-    longest: Duration,
-    drawing: (Duration, u32, Duration),
-}
-
-impl Gaps {
-    fn held_by(&mut self, into: usize) {
-        self.held.get_or_insert(into);
-    }
-
-    fn waited(&mut self, waited: Duration) {
-        self.parts[0] += waited;
-    }
-
-    fn drawn(&mut self, now: Instant, interval: Duration, drawing: Duration, present: Duration) {
-        let own = drawing.saturating_sub(present);
-        self.parts[1] += own;
-        self.drawing = (self.drawing.0 + own, self.drawing.1 + 1, self.drawing.2.max(own));
-        self.parts[2] += present;
-        if let Some(last) = self.last.replace(now) {
-            let gap = now.saturating_duration_since(last);
-            if gap > interval * 2 {
-                let rest = gap.saturating_sub(self.parts.iter().sum());
-                let why = match self.held {
-                    Some(_) => 0,
-                    None => {
-                        let parts = [self.parts[0], self.parts[1], self.parts[2], rest];
-                        1 + (0..parts.len()).max_by_key(|&i| parts[i]).unwrap_or(3)
-                    }
-                };
-                self.late[why] += 1;
-                if let Some(into) = self.held {
-                    match self.by.iter_mut().find(|b| b.0 == into) {
-                        Some(b) => b.1 += 1,
-                        None => self.by.push((into, 1)),
-                    }
-                }
-            }
-            self.longest = self.longest.max(gap);
-        }
-        self.held = None;
-        self.parts = [Duration::ZERO; 3];
-    }
-
-    fn told(&mut self, base: usize) -> String {
-        self.by.sort_by_key(|b| std::cmp::Reverse(b.1));
-        let by: Vec<String> = self.by.iter().take(3).map(|(into, n)| format!("{:#x} {n}", into.wrapping_sub(base))).collect();
-        let others: Vec<String> = (1..LATE_BY.len()).map(|i| format!("{} {}", LATE_BY[i], self.late[i])).collect();
-        let (all, frames, longest) = self.drawing;
-        let told = format!(
-            "{} late (held back {} by {}, {}), the longest gap {:.0} ms; a frame's drawing {:.1} ms, the longest {:.1} ms",
-            self.late.iter().sum::<u32>(),
-            self.late[0],
-            by.join(", "),
-            others.join(", "),
-            self.longest.as_secs_f64() * 1000.0,
-            all.as_secs_f64() * 1000.0 / frames.max(1) as f64,
-            longest.as_secs_f64() * 1000.0
-        );
-        self.drawing = Default::default();
-        self.late = [0; 5];
-        self.by.clear();
-        self.longest = Duration::ZERO;
-        told
-    }
-}
-
-/// The drawing thread's ID, 0 until it runs; the head's stub compares it.
-use crate::base::runtime::DRAWING_THREAD;
-static FRAMES: FrameCoordinator = FrameCoordinator::new();
-/// Wakes the drawing thread when a frame is prepared after an inactive period,
-/// when the device recovers on the main thread, or when the game quits, so
-/// that it sleeps at startup, on the main menu, and during main-thread
-/// fallbacks.
-static PREPARED_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
-
-fn wake_drawing_thread() {
-    let _guard = PREPARED_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-    PREPARED_WAKE.1.notify_all();
-}
-
-/// The longest a frame waits so.
-const PACE_AT_MOST: Duration = Duration::from_millis(50);
-/// Sentinel in [`FramePacing::frame_rate_limit`] for unlimited drawing (no
-/// wait after a frame drawn).
-const UNLIMITED: u32 = u32::MAX;
-const AT_FRAME: usize = 0;
-const AT_CROSSING: usize = 1;
-const AT_DAY_END: usize = 2;
-
-/// Owns the drawing thread's enabled/stopped lifecycle flags and frame-rate
-/// pacing configuration.
-struct FramePacing {
-    /// Whether the drawing thread draws the frames (its speed-up not left to
-    /// the game).
-    on: AtomicBool,
-    /// Set when the game quits so the drawing thread draws no more ([`stop`]).
-    stopped: AtomicBool,
-    /// Frame rate limit chosen in settings: `0` to follow the display's
-    /// refresh rate, a rate within `FRAME_RATE_BOUNDS`, or [`UNLIMITED`].
-    frame_rate_limit: AtomicU32,
-    /// Resolved target frame rate reported to performance probes (`0` when
-    /// unlimited).
-    target_rate: AtomicU32,
-}
-
-impl FramePacing {
-    const fn new() -> Self {
-        Self { on: AtomicBool::new(false), stopped: AtomicBool::new(false), frame_rate_limit: AtomicU32::new(0), target_rate: AtomicU32::new(0) }
-    }
-
-    /// Resolves `(perf_rate, pace_rate)` for a stored `chosen` limit and the
-    /// current `display_rate`. `perf_rate` is `0` when unlimited; `pace_rate`
-    /// falls back to `display_rate` for backoff sleeps when a frame is skipped.
-    fn resolve_rates(chosen: u32, display_rate: u32) -> (u32, u32) {
-        match chosen {
-            0 => (display_rate, display_rate),
-            UNLIMITED => (0, display_rate),
-            rate => (rate, rate),
-        }
-    }
-
-    fn is_running(&self) -> bool {
-        self.on.load(Ordering::Relaxed) && DRAWING_THREAD.load(Ordering::Relaxed) != 0 && !self.stopped.load(Ordering::Acquire)
-    }
-
-    fn set_on(&self, on: bool) {
-        self.on.store(on, Ordering::Relaxed);
-    }
-
-    fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
-    }
-
-    fn chosen_limit(&self) -> u32 {
-        self.frame_rate_limit.load(Ordering::Relaxed)
-    }
-
-    fn set_limit(&self, limit: crate::base::settings::FrameRateLimit, display_rate: u32) {
-        use crate::base::settings::FrameRateLimit;
-        let encoded = match limit {
-            FrameRateLimit::Display => 0,
-            FrameRateLimit::Hz(r) => r,
-            FrameRateLimit::Unlimited => UNLIMITED,
-        };
-        self.frame_rate_limit.store(encoded, Ordering::Relaxed);
-        let (perf_rate, _) = Self::resolve_rates(encoded, display_rate);
-        self.target_rate.store(perf_rate, Ordering::Relaxed);
-    }
-
-    fn set_target_rate(&self, rate: u32) {
-        self.target_rate.store(rate, Ordering::Relaxed);
-    }
-
-    #[cfg(feature = "dev")]
-    fn target_interval(&self) -> Option<Duration> {
-        let rate = self.target_rate.load(Ordering::Relaxed);
-        (self.is_running() && rate != 0).then(|| Duration::from_secs_f64(1.0 / rate as f64))
-    }
-}
-
-static PACING: FramePacing = FramePacing::new();
-
-/// Drawing-thread frame counters, main-thread pacing wait totals, and last
-/// presented back-buffer dimensions.
 struct DrawingStats {
-    /// Frames drawn by the drawing thread.
-    drawn: AtomicU64,
-    /// Main-thread waits for a frame to be drawn, in microseconds.
-    paced: AtomicU64,
-    /// Frames drawn inline by the main thread.
-    here: AtomicU64,
-    /// Back-buffer dimensions packed as `(width << 32) | height`.
-    screen: AtomicU64,
+    l1_drawn: AtomicU64,
+    full_drawn: AtomicU64,
+    inline_drawn: AtomicU64,
+    async_saves: AtomicU64,
 }
 
 impl DrawingStats {
     const fn new() -> Self {
-        Self { drawn: AtomicU64::new(0), paced: AtomicU64::new(0), here: AtomicU64::new(0), screen: AtomicU64::new(0) }
-    }
-
-    fn record_drawn(&self) {
-        self.drawn.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn drawn(&self) -> u64 {
-        self.drawn.load(Ordering::Relaxed)
-    }
-
-    fn add_paced(&self, elapsed: Duration) {
-        self.paced.fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
-    }
-
-    fn take_paced(&self) -> u64 {
-        self.paced.swap(0, Ordering::Relaxed)
-    }
-
-    fn record_here(&self) {
-        self.here.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn take_here(&self) -> u64 {
-        self.here.swap(0, Ordering::Relaxed)
-    }
-
-    fn set_screen(&self, width: u32, height: u32) {
-        self.screen.store((width as u64) << 32 | height as u64, Ordering::Relaxed);
-    }
-
-    fn screen(&self) -> Option<(u32, u32)> {
-        let screen = self.screen.load(Ordering::Relaxed);
-        (screen != 0).then_some(((screen >> 32) as u32, screen as u32))
+        Self { l1_drawn: AtomicU64::new(0), full_drawn: AtomicU64::new(0), inline_drawn: AtomicU64::new(0), async_saves: AtomicU64::new(0) }
     }
 }
 
 static STATS: DrawingStats = DrawingStats::new();
 
-fn main_side<T>(f: impl FnOnce(&mut MainSide) -> T) -> T {
-    PRESENTATION.with_main(f)
+fn sim_holds() -> bool {
+    GATE.sim_holds_presentation()
 }
 
-thread_local! {
-    /// The drawing thread's side of the lock ([`turns`]).
-    static DRAWING_SIDE: RefCell<DrawingSide> = RefCell::new(DrawingSide::default());
-}
-
-fn drawing_side<T>(f: impl FnOnce(&mut DrawingSide) -> T) -> T {
-    DRAWING_SIDE.with(|d| f(&mut d.borrow_mut()))
-}
-
-/// The drawing's RVA, for the write watch's report.
-#[cfg(feature = "dev")]
-pub const fn drawing_rva() -> usize {
-    DRAWING.rva()
-}
-
-/// Whether the main thread holds the presentation lock now.
 pub fn main_holds() -> bool {
-    PRESENTATION.main_holds()
+    GATE.main_holds_presentation()
 }
 
-/// Whether the current main-thread operation excludes concurrent drawing.
-/// The game's drawing path needs no presentation lock; threaded drawing does.
+/// Whether the simulation thread currently holds `PresentationLock` (for
+/// write-watch classification).
+#[cfg(feature = "dev")]
+pub(crate) fn sim_holds_presentation() -> bool {
+    GATE.sim_holds_presentation()
+}
+
+/// Whether the current main-thread operation excludes concurrent simulation
+/// presentation crossings.
 pub(crate) fn main_owns_presentation() -> bool {
     on_main() && (!drawing_on() || main_holds())
 }
 
-/// Whether the drawing thread draws the frames now.
 fn drawing_on() -> bool {
     PACING.is_running()
 }
@@ -1167,9 +531,53 @@ fn on_main() -> bool {
     crate::base::thread_id() == crate::base::main_thread()
 }
 
-/// Tells the drawing thread the setting it runs with: at startup, and when
-/// settings are saved. Starts the thread the first time, unless the speed-up
-/// is left to the game, whose points are then not installed.
+fn on_sim() -> bool {
+    crate::base::is_sim_thread()
+}
+
+/// Whether the current thread is executing an already-prepared (`0x8183b0`)
+/// draw pass (either right after releasing `WorldGate` on a full/L2 frame, or
+/// on an L1 presentation-only frame).
+pub(crate) fn is_prepared_draw() -> bool {
+    let tid = PREPARED_DRAW_THREAD.load(Ordering::Acquire);
+    tid != 0 && tid == crate::base::thread_id()
+}
+
+/// Whether the current OS main thread is inside a concurrent presentation
+/// section holding `PresentationLock` whose acquired game locks must be
+/// recorded in `LOCK_ORDER`.
+pub(super) fn is_learning_presentation_locks() -> bool {
+    let tid = PRESENTATION_LOCK_LEARNING.load(Ordering::Acquire);
+    tid != 0 && tid == crate::base::thread_id()
+}
+
+/// Acquires `PresentationLock` on the simulation thread (released by
+/// [`day_ends`]) before touching UI/pause state during remote-control `advance`.
+pub(crate) fn cross_presentation_for_sim() {
+    if on_sim() && drawing_on() && !sim_holds() {
+        let _ = GATE.sim_cross_presentation();
+    }
+}
+
+fn recording_icons() -> bool {
+    TURN.with(FrameTurnCoordinator::recording_icons)
+}
+
+/// Signals that discrete L2 input (mouse click, non-arrow key press, or
+/// scrollable GUI wheel) arrived on the OS main thread and needs a cooperative
+/// mid-day yield if simulation is currently running.
+pub(crate) fn request_l2_yield() {
+    if drawing_on() {
+        GATE.request_l2_input();
+    }
+}
+
+static SIM_SPAWNED: AtomicBool = AtomicBool::new(false);
+static SIM_HANDLE: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+static STOPPED_ONCE: AtomicBool = AtomicBool::new(false);
+
+/// Configures frame-rate pacing and starts the simulation thread the first time
+/// the speed-up is enabled.
 pub fn set(frame_rate_limit: crate::base::settings::FrameRateLimit) {
     use crate::base::settings::FrameRateLimit;
     let on = !crate::native::speed_up::game_path(&SPEED_UP);
@@ -1180,34 +588,807 @@ pub fn set(frame_rate_limit: crate::base::settings::FrameRateLimit) {
     let display_rate = if matches!(limit, FrameRateLimit::Display) { display_refresh_rate() } else { 0 };
     PACING.set_limit(limit, display_rate);
     PACING.set_on(on);
-    if on && DRAWING_THREAD.load(Ordering::Relaxed) == 0 {
-        let spawned = std::thread::Builder::new().name("eu4-harmony drawing".into()).stack_size(32 << 20).spawn(|| crate::base::guarded("drawing thread", run));
-        if let Err(e) = spawned {
-            log!("drawing: no drawing thread ({e}): the main thread draws");
-            PACING.set_on(false);
+    if on && !PACING.is_stopped() && SIM_SPAWNED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        // Seed long-lived heap locks on the OS main thread before the
+        // simulation thread exists so `LOCK_ORDER` keeps a single writer.
+        if let Some(m) = crate::native::memory() {
+            crossings::seed_persistent_locks(m);
+        }
+        let spawned =
+            std::thread::Builder::new().name("eu4-harmony simulation".into()).stack_size(32 << 20).spawn(|| crate::base::guarded("simulation thread", run_sim));
+        match spawned {
+            Ok(handle) => {
+                *SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+            }
+            Err(e) => {
+                SIM_SPAWNED.store(false, Ordering::Release);
+                log!("drawing: no simulation thread ({e}): simulation stays on the main thread");
+                PACING.set_on(false);
+            }
         }
     }
-    let where_drawn = if on { "on a thread of its own" } else { "on the main thread" };
+    let where_sim = if on { "off the main thread" } else { "on the main thread" };
     match limit {
-        FrameRateLimit::Display => log!("drawing: {where_drawn}, at the display's refresh rate"),
-        FrameRateLimit::Hz(rate) => log!("drawing: {where_drawn}, up to {rate} frames a second"),
-        FrameRateLimit::Unlimited => log!("drawing: {where_drawn}, no limit"),
+        FrameRateLimit::Display => log!("drawing: simulation {where_sim}, presentation at the display's refresh rate"),
+        FrameRateLimit::Hz(rate) => log!("drawing: simulation {where_sim}, presentation up to {rate} frames a second"),
+        FrameRateLimit::Unlimited => log!("drawing: simulation {where_sim}, presentation unlimited"),
     }
 }
 
-fn app_frame_before(_: &mut Call) {
-    if !on_main() {
+/// Dedicated single-player simulation thread entry point.
+fn run_sim() {
+    let m = crate::native::hooked_memory();
+    // Register this thread in the game's lock-free thread registry (`0x23268b0`)
+    // so `CSession::Update` (`0x14ca360`) accepts it as an authorized simulation
+    // thread, then keep OS thread priority at Normal so the OS main thread
+    // (Above Normal) always wins scheduling for Win32 input and presentation.
+    let register: unsafe extern "C" fn() = unsafe { std::mem::transmute(m.at(REGISTER_MAIN_THREAD)) };
+    unsafe { register() };
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL};
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    }
+    crate::base::set_sim_thread(crate::base::thread_id());
+    log!("drawing: simulation thread started (tid {})", crate::base::thread_id());
+
+    while let Some(job) = GATE.sim_take_job() {
+        if job.run_autosave {
+            let save_fn: unsafe extern "C" fn() = unsafe { std::mem::transmute(m.at(DO_AUTOSAVE.rva())) };
+            unsafe { save_fn() };
+            STATS.async_saves.fetch_add(1, Ordering::Relaxed);
+            GATE.sim_release_crossing();
+        }
+        if job.run_session_update {
+            run_session_update_on_sim(&m, job);
+        }
+        GATE.sim_finish_job();
+    }
+
+    crate::base::set_sim_thread(0);
+    log!("drawing: simulation thread exited");
+}
+
+/// Runs the `CSession::Update` slice of `0x20f810` on the simulation thread,
+/// matching `0x20f81d..0x20f8a4` verbatim while holding the world lock.
+fn run_session_update_on_sim(m: &Memory, job: SimJob) {
+    let session = job.session;
+    if session == 0 {
         return;
     }
-    if main_side(|s| s.may_pace()) && !FRAMES.take_day_ran() {
-        pace();
+    let rand_flag_at = m.at(RANDOM_FORBIDDEN);
+    let saved_rand = m.u8(rand_flag_at).unwrap_or(1);
+    let _ = m.write(rand_flag_at, &[0]);
+
+    let world = m.ptr(m.at(WORLD)).unwrap_or(0);
+    let callback = if world != 0 { m.at(SESSION_COMMAND_CALLBACK) } else { 0 };
+    let _ = m.write(session + SESSION_CALLBACK_CTX, &world.to_le_bytes());
+    let _ = m.write(session + SESSION_CALLBACK_FN, &callback.to_le_bytes());
+
+    unsafe {
+        ORIGINAL_SESSION_UPDATE.get()(session);
     }
-    main_side(|s| s.frame_begins(&MainLock));
-    // Step 1 of an application frame can mutate or destroy GUI nodes while
-    // holding the presentation lock before `frame_draws` advances `seq`.
-    // Invalidate prior cached draw lists so an unlocked day/save draw cannot
-    // reuse stale node pointers from the previous frame.
-    FRAMES.bump_gui_reuse_epoch();
+
+    if m.ptr(m.at(WORLD)).unwrap_or(0) != 0 {
+        let zero = 0usize.to_le_bytes();
+        let _ = m.write(session + SESSION_CALLBACK_CTX, &zero);
+        let _ = m.write(session + SESSION_CALLBACK_FN, &zero);
+    }
+    let _ = m.write(rand_flag_at, &[saved_rand]);
+}
+
+/// Hook on `CInGameIdler::CheckAutoSave` (`0x826bc0`).
+///
+/// - During a mid-day L2 yielded frame (`is_normal = 0`), returns immediately
+///   without clearing the autosave flags so the save never stalls L2 input and
+///   instead runs cleanly at the imminent day boundary.
+/// - During an unpaused single-player day-boundary frame on desktop Windows,
+///   when Frame 2 of a **local** autosave (regular or ironman) is ready, clears
+///   the flags, polls live Lua `save_data` on the OS main thread, and hands the
+///   actual `0x5cbb00` serialization/file write to the simulation thread.
+#[called_by_game]
+unsafe extern "C" fn autosave_check_hook(idler: usize) {
+    if on_main() {
+        let action = TURN.with(|t| {
+            t.on_autosave_check(|| {
+                let m = crate::native::hooked_memory();
+                if should_offload_local_autosave(&m, idler) {
+                    let _ = m.write(idler + IDLER_AUTOSAVE_REQUESTED, &[0]);
+                    let _ = m.write(idler + IDLER_AUTOSAVE_SHOWING, &[0]);
+                    true
+                } else {
+                    false
+                }
+            })
+        });
+        if matches!(action, AutosaveCheckAction::DeferMidDay | AutosaveCheckAction::Offloaded) {
+            return;
+        }
+    }
+    unsafe { ORIGINAL_AUTOSAVE_CHECK.get()(idler) };
+}
+
+fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
+    if single_player_session(m, idler).is_none() || is_game_paused(m, idler) {
+        return false;
+    }
+    let Ok(app) = m.ptr(idler + crate::native::objects::application::idler::APPLICATION) else {
+        return false;
+    };
+    if app == 0 {
+        return false;
+    }
+    let Ok(session) = m.ptr(app + APP_SESSION) else {
+        return false;
+    };
+    if session == 0 {
+        return false;
+    }
+    let active = m.u8(session + SESSION_ACTIVE_A).is_ok_and(|b| b != 0) || m.u8(session + SESSION_ACTIVE_B).is_ok_and(|b| b != 0);
+    if !active {
+        return false;
+    }
+    if m.u8(idler + IDLER_AUTOSAVE_REQUESTED).unwrap_or(0) == 0 || m.u8(idler + IDLER_AUTOSAVE_SHOWING).unwrap_or(0) == 0 {
+        return false;
+    }
+    // Tablet mode (`OTHER_CAMERA != 0`) draws/presents inside `0x470980`.
+    if m.u8(m.at(OTHER_CAMERA)).unwrap_or(1) != 0 {
+        return false;
+    }
+    let Ok(world) = m.ptr(m.at(WORLD)) else {
+        return false;
+    };
+    if world == 0 {
+        return false;
+    }
+    let ironman = m.u8(world + world_fields::IRONMAN).unwrap_or(0) != 0;
+    if ironman {
+        m.u8(world + world_fields::CLOUD_IRONMAN).is_ok_and(|b| b == 0)
+    } else {
+        m.ptr(m.at(SETTINGS)).and_then(|s| if s == 0 { Ok(1) } else { m.u8(s + SETTINGS_CLOUD_AUTOSAVE) }).is_ok_and(|b| b == 0)
+    }
+}
+
+/// Hook on `CSession::Update` (`0x14ca360`). When the OS main thread is running
+/// a full single-player frame while unpaused, skips inline command execution so
+/// `0x20f810` still performs its texture-cache and achievement tail on the main
+/// thread while the simulation thread executes `0x14ca360` concurrently once
+/// the main thread releases `WorldGate`.
+#[called_by_game]
+unsafe extern "C" fn session_update_hook(session: usize) -> u8 {
+    if on_main() && TURN.with(FrameTurnCoordinator::should_skip_session_update) {
+        return 1;
+    }
+    unsafe { ORIGINAL_SESSION_UPDATE.get()(session) }
+}
+
+/// Hook on `CWorld::CheckFrame` (`0x769ea0`).
+///
+/// On the simulation thread:
+/// - releases any crossing presentation lock;
+/// - fast-paths out on a single atomic load when no L2 input is waiting;
+/// - otherwise parks outside `WorldGate` and `PresentationLock` while the OS
+///   main thread runs one `is_normal = 0` L2 frame.
+#[called_by_game]
+unsafe extern "C" fn frame_check_hook(world: usize, flag: u8, third: usize, fourth: u32) {
+    crate::native::probes::frame_check_before();
+    if on_sim() {
+        GATE.sim_frame_check();
+        crate::native::probes::frame_check_after();
+        return;
+    }
+    unsafe { ORIGINAL_FRAME_CHECK.get()(world, flag, third, fourth) };
+    crate::native::probes::frame_check_after();
+}
+
+/// Checks whether the current session is single-player with the native local
+/// command handler (`0x1d96178`), and returns `(app, session)`.
+fn single_player_session(m: &Memory, idler: usize) -> Option<(usize, usize)> {
+    let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
+    if m.i32(world + world_fields::MULTIPLAYER).ok()? != 0 {
+        return None;
+    }
+    let app = m.ptr(m.at(APP)).ok().filter(|&a| a != 0)?;
+    if [APP_QUITS, APP_PUMP_QUITS, APP_MINIMIZED].iter().any(|&at| m.u8(app + at).is_ok_and(|b| b != 0)) {
+        return None;
+    }
+    if m.u8(idler + map_manager::RETURN).is_ok_and(|b| b != 0) {
+        return None;
+    }
+    let session = m.ptr(app + APP_SESSION).ok().filter(|&s| s != 0)?;
+    let handler = m.ptr(session + SESSION_HANDLER).ok().filter(|&h| h != 0)?;
+    let vtable = m.ptr(handler).ok()?;
+    if vtable != m.at(LOCAL_HANDLER_VTABLE) {
+        return None;
+    }
+    Some((app, session))
+}
+
+/// Whether the single-player session is currently paused (player pause or
+/// pausing popup).
+fn is_game_paused(m: &Memory, idler: usize) -> bool {
+    let Ok(pause_ptr) = m.ptr(idler + map_manager::PAUSE) else {
+        return true;
+    };
+    if pause_ptr == 0 {
+        return true;
+    }
+    let query: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(m.at(PAUSE_QUERY.rva())) };
+    unsafe { query(pause_ptr) != 0 }
+}
+
+/// Lock-free read of the local command handler's `tbb::concurrent_queue` and
+/// staging list (`0x15801e0..0x158020e`, `0x158030b`) to check whether any
+/// command (`DailyTick` or player/AI order) is queued.
+fn local_command_queue_nonempty(m: &Memory, session: usize) -> bool {
+    let Ok(handler) = m.ptr(session + SESSION_HANDLER) else {
+        return false;
+    };
+    if handler == 0 {
+        return false;
+    }
+    if m.u32(handler + LOCAL_HANDLER_LIST_COUNT).is_ok_and(|n| n > 0) {
+        return true;
+    }
+    let Ok(queue) = m.ptr(handler + LOCAL_HANDLER_QUEUE) else {
+        return false;
+    };
+    if queue == 0 {
+        return false;
+    }
+    let Ok(tail1) = m.u64(queue + TBB_QUEUE_TAIL) else {
+        return false;
+    };
+    let Ok(head) = m.u64(queue + TBB_QUEUE_HEAD) else {
+        return false;
+    };
+    let Ok(tail2) = m.u64(queue + TBB_QUEUE_TAIL) else {
+        return false;
+    };
+    if tail1 != tail2 {
+        return true;
+    }
+    let Ok(invalid) = m.u64(queue + TBB_QUEUE_INVALID) else {
+        return false;
+    };
+    tail1 != head.wrapping_add(invalid)
+}
+
+/// Replacement for `CInGameIdler::Update` (`0x1cb8460` vtable slot `+0x20`,
+/// `0x8137c0`). Dispatches between:
+/// - **L1 presentation-only frame** when the simulation thread is running and
+///   no discrete L2 input is waiting;
+/// - **L2 cooperative-yield frame** (`is_normal = 0`) when the simulation
+///   thread is running and discrete L2 input arrived;
+/// - **Day-boundary / paused full frame** (`is_normal = 1`) when the simulation
+///   thread is idle.
+#[called_by_game]
+unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
+    let orig: InGameFrame = unsafe { std::mem::transmute(ORIGINAL_INGAME_FRAME.load(Ordering::Acquire)) };
+    if !on_main() || !drawing_on() || is_normal == 0 {
+        unsafe { orig(idler, is_normal) };
+        return;
+    }
+
+    let m = crate::native::hooked_memory();
+    let can_l1 = staged::is_active() && !main_draws(&m);
+    let need_world = GATE.take_l2_pending() || !can_l1;
+    let max_wait = can_l1.then_some(Duration::from_millis(6));
+
+    match GATE.begin_main_turn(need_world, max_wait) {
+        MainWorldTurn::BusySkip => {
+            run_l1_frame(&m, idler, false);
+        }
+        MainWorldTurn::YieldWaitFallback => {
+            run_l1_frame(&m, idler, true);
+        }
+        MainWorldTurn::YieldedInDay => {
+            run_l2_yielded_frame(&m, orig, idler);
+        }
+        MainWorldTurn::Idle => {
+            run_idle_full_frame(&m, orig, idler);
+        }
+    }
+    maybe_log_stats(m.base);
+}
+
+/// Runs an L1 presentation-only frame on the OS main thread while the
+/// simulation thread continues executing `CWorld::DailyUpdate` or an autosave
+/// undisturbed.
+fn run_l1_frame(m: &Memory, idler: usize, skip_pacing: bool) {
+    if !skip_pacing && matches!(pace_l1_frame(), PaceOutcome::SkipDraw) {
+        return;
+    }
+
+    let draw_started = Instant::now();
+    let _pres = GATE.acquire_presentation();
+    let _learn = LearnLocksGuard::enter();
+    let current = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
+    if current == idler {
+        if let Err(e) = move_camera_l1(m, idler) {
+            log!("drawing: L1 camera update failed: {e}");
+        }
+    }
+    if !skip_pacing && (GATE.has_l2_pending() || !GATE.is_sim_busy()) {
+        return;
+    }
+    let held = crossings::holding_back();
+    let mut drew = false;
+    if let Some((draw_idler, seq)) = staged::drawable(current, held, must_draw_here(m)) {
+        let length = MAIN_LOOP.with(|s| {
+            let mut s = s.borrow_mut();
+            let dt = s.last_frame.elapsed().as_secs_f32().min(0.1);
+            s.last_frame = draw_started;
+            dt
+        });
+        run_prepared_draw(m, draw_idler, seq, length, true);
+        STATS.l1_drawn.fetch_add(1, Ordering::Relaxed);
+        drew = true;
+    }
+    drop(_learn);
+    drop(_pres);
+    // Advance L1 pacing even when held back by a crossing so the Above-Normal
+    // OS main thread paces cleanly instead of spinning at 100% CPU against the
+    // simulation thread.
+    if drew || held.is_some() {
+        note_frame_presented(draw_started);
+    }
+}
+
+struct LiveHost<'a> {
+    m: &'a Memory,
+    orig: Option<InGameFrame>,
+}
+
+impl FrameHost for LiveHost<'_> {
+    fn replay_deferred(&mut self) {
+        deferred::done(self.m);
+        staged::bump_gui_reuse_epoch();
+    }
+
+    fn world_ptr(&self) -> usize {
+        self.m.ptr(self.m.at(WORLD)).unwrap_or(0)
+    }
+
+    fn single_player_session(&self, idler: usize) -> Option<(usize, usize)> {
+        single_player_session(self.m, idler)
+    }
+
+    fn is_game_paused(&self, idler: usize) -> bool {
+        is_game_paused(self.m, idler)
+    }
+
+    fn main_draws(&self) -> bool {
+        main_draws(self.m)
+    }
+
+    fn same_live_world(&self, idler: usize, world_before: usize, quiesced: bool) -> bool {
+        same_live_world(self.m, idler, world_before, quiesced)
+    }
+
+    fn prepared_idler(&self) -> usize {
+        staged::prepared_idler()
+    }
+
+    fn local_command_queue_nonempty(&self, session: usize) -> bool {
+        local_command_queue_nonempty(self.m, session)
+    }
+
+    fn enter_mid_day_flags(&mut self, world: usize) -> MidDayYieldState {
+        let rand_at = self.m.at(RANDOM_FORBIDDEN);
+        let saved_rand = self.m.u8(rand_at).unwrap_or(1);
+        let saved_daily = if world != 0 { self.m.u8(world + world_fields::DAILY_UPDATE).unwrap_or(0) } else { 0 };
+        let _ = self.m.write(rand_at, &[1]);
+        if world != 0 {
+            let _ = self.m.write(world + world_fields::DAILY_UPDATE, &[1]);
+            let _ = self.m.write(world + WORLD_IN_MID_DAY, &[1]);
+        }
+        MidDayYieldState { world, saved_rand, saved_daily }
+    }
+
+    fn restore_mid_day_flags_for_resume(&mut self, state: MidDayYieldState) {
+        if state.world != 0 {
+            let _ = self.m.write(state.world + world_fields::DAILY_UPDATE, &[state.saved_daily]);
+            let _ = self.m.write(state.world + WORLD_IN_MID_DAY, &[0]);
+        }
+        let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[state.saved_rand]);
+    }
+
+    fn restore_mid_day_flags_for_quiesce(&mut self, state: MidDayYieldState) {
+        if state.world != 0 {
+            let _ = self.m.write(state.world + world_fields::DAILY_UPDATE, &[state.saved_daily]);
+            let _ = self.m.write(state.world + WORLD_IN_MID_DAY, &[0]);
+        }
+        let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[0]);
+    }
+
+    fn restore_random_forbidden(&mut self, saved_rand: u8) {
+        let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[saved_rand]);
+    }
+
+    fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
+        if let Some(orig) = self.orig {
+            refresh_gui_hits_for_wheel(self.m, idler);
+            let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE);
+            unsafe { orig(idler, is_normal) };
+        }
+    }
+
+    fn run_session_update_sync(&mut self, job: SimJob) {
+        run_session_update_on_sim(self.m, job);
+    }
+
+    fn poll_save_data(&mut self) {
+        if let Some(poll) = POLL_SAVE_DATA.get() {
+            crate::base::guarded("poll save data", poll);
+        }
+    }
+
+    fn run_autosave_sync(&mut self) {
+        let save_fn: unsafe extern "C" fn() = unsafe { std::mem::transmute(self.m.at(DO_AUTOSAVE.rva())) };
+        unsafe { save_fn() };
+    }
+
+    fn refresh_gui_input_hints(&mut self) {
+        refresh_gui_input_hints(self.m);
+    }
+
+    fn complete_prepared_full_frame(&mut self) {
+        super::present::complete_prepared_full_frame();
+    }
+
+    fn end_main_turn(&mut self, turn: MainWorldTurn, dispatch: Option<SimJob>) {
+        GATE.end_main_turn(turn, dispatch);
+    }
+
+    fn draw_staged_full(&mut self, idler: usize) {
+        let draw_started = Instant::now();
+        let seq = staged::prepared_seq();
+        let length = MAIN_LOOP.with(|s| {
+            let mut s = s.borrow_mut();
+            let dt = s.last_frame.elapsed().as_secs_f32().min(0.1);
+            s.last_frame = draw_started;
+            dt
+        });
+        run_prepared_draw(self.m, idler, seq, length, false);
+        STATS.full_drawn.fetch_add(1, Ordering::Relaxed);
+        note_frame_presented(draw_started);
+    }
+
+    fn quiesce_gate(&mut self, on_main: bool) {
+        GATE.quiesce(on_main);
+    }
+
+    fn cleanup_after_quiesce(&mut self, on_main: bool, drain_deferred: bool) {
+        staged::reset_all(self.m, on_main);
+        if on_main {
+            INPUT_PACING.with(|p| p.borrow_mut().clear());
+        }
+        if drain_deferred && on_main {
+            let _pres = GATE.acquire_presentation();
+            deferred::done(self.m);
+            deferred::free_meshes();
+        }
+    }
+}
+
+/// Runs one mid-day L2 input/UI frame (`is_normal = 0`) while the simulation
+/// thread is parked at `0x769ea0`.
+fn run_l2_yielded_frame(m: &Memory, orig: InGameFrame, idler: usize) {
+    let _pres = GATE.acquire_presentation();
+    let mut host = LiveHost { m, orig: Some(orig) };
+    TURN.with(|t| t.run_l2_yielded(&mut host, idler));
+}
+
+/// Checks whether the in-game world and application are still the same live,
+/// non-quitting, non-returning session as at the start of the frame.
+fn same_live_world(m: &Memory, idler: usize, world_before: usize, frame_quiesced: bool) -> bool {
+    if frame_quiesced || world_before == 0 {
+        return false;
+    }
+    if m.ptr(m.at(WORLD)).ok() != Some(world_before) {
+        return false;
+    }
+    if m.u8(idler + map_manager::RETURN).is_ok_and(|b| b != 0) {
+        return false;
+    }
+    m.ptr(m.at(APP)).ok().is_some_and(|app| app != 0 && [APP_QUITS, APP_PUMP_QUITS].iter().all(|&at| m.u8(app + at).is_ok_and(|b| b == 0)))
+}
+
+/// Runs a full `is_normal = 1` frame while simulation is `Idle` (paused or at a
+/// day boundary).
+fn run_idle_full_frame(m: &Memory, orig: InGameFrame, idler: usize) {
+    let _pres = GATE.acquire_presentation();
+    let mut host = LiveHost { m, orig: Some(orig) };
+    TURN.with(|t| t.run_idle_full(&mut host, idler));
+}
+
+/// Runs `0x8183b0(idler)` on the OS main thread with `HEAD` and `PASSES`
+/// rebuilds skipped (already performed during `prepare`), while holding
+/// `PresentationLock` up to `Present`.
+fn run_prepared_draw(m: &Memory, idler: usize, seq: u64, length: f32, is_l1: bool) {
+    let _learn = LearnLocksGuard::enter();
+    staged::draw_prepared(m, idler, seq, length, is_l1);
+}
+
+/// Hook at `0x815919` (`call 0x8183b0` inside `0x8137c0`).
+///
+/// Runs after `0x10a6d00` (map markers update), so deferred mesh deletions are
+/// freed here before staging or inline drawing.
+#[called_by_game]
+extern "C" fn frame_draws(idler: usize) {
+    let m = crate::native::hooked_memory();
+    deferred::free_meshes();
+    let allow_stage = TURN.with(FrameTurnCoordinator::should_stage_draw) && !main_draws(&m);
+    if staged::stage_or_fallback(&m, idler, allow_stage) {
+        TURN.with(|t| t.record_staged_draw(idler));
+    } else {
+        STATS.inline_drawn.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// An empty event list handed to `CAMERA_UPDATE` when a GUI element or focused
+/// edit box needs the pending wheel/arrow event instead of the L1 map camera.
+static NO_EVENTS: [usize; 2] = [0, 0];
+
+/// Checks whether the in-game idler's pending event list (`idler + 0x1208`)
+/// contains a mouse-wheel event (`kind == 0`, `subtype == 4`).
+fn event_list_has_wheel(m: &Memory, events_addr: usize) -> bool {
+    let Ok(mut node) = m.ptr(events_addr) else {
+        return false;
+    };
+    let mut visited = 0usize;
+    while node != 0 && visited < 256 {
+        let kind = m.i32(node + EVENT_KIND).unwrap_or(-1);
+        let subtype = m.i32(node + EVENT_SUBTYPE).unwrap_or(-1);
+        if kind == 0 && subtype == 4 {
+            return true;
+        }
+        node = m.ptr(node + EVENT_NEXT).unwrap_or(0);
+        visited += 1;
+    }
+    false
+}
+
+/// Checks whether the in-game idler's pending event list (`idler + 0x1208`)
+/// contains an arrow-key event (`kind == 1`, `SDLK_RIGHT..=SDLK_UP` at `+0`).
+fn event_list_has_arrow(m: &Memory, events_addr: usize) -> bool {
+    const SDLK_RIGHT: u32 = 0x4000_004f;
+    const SDLK_UP: u32 = 0x4000_0052;
+    let Ok(mut node) = m.ptr(events_addr) else {
+        return false;
+    };
+    let mut visited = 0usize;
+    while node != 0 && visited < 256 {
+        let kind = m.i32(node + EVENT_KIND).unwrap_or(-1);
+        if kind == 1 {
+            let key = m.u32(node).unwrap_or(0);
+            if (SDLK_RIGHT..=SDLK_UP).contains(&key) {
+                return true;
+            }
+        }
+        node = m.ptr(node + EVENT_NEXT).unwrap_or(0);
+        visited += 1;
+    }
+    false
+}
+
+/// Refreshes the native GUI scene's `HIT_LIST` before `CInGameIdler::Update`
+/// dispatches a pending wheel event when the cursor moved while L1 frames were
+/// reusing GUI draw lists.
+fn refresh_gui_hits_for_wheel(m: &Memory, idler: usize) {
+    if !staged::is_active() || !event_list_has_wheel(m, idler + IDLER_EVENTS) {
+        return;
+    }
+    let Some(cursor) = super::input::cursor_now() else {
+        return;
+    };
+    if let Err(e) = super::present::prepare_scene_for_wheel(m, cursor) {
+        log!("drawing: GUI wheel hits could not be refreshed: {e}");
+    }
+}
+
+/// Whether the GUI manager's currently hovered element (or the foremost live,
+/// visible owner in the freshly prepared `HIT_LIST`) intercepts mouse-wheel
+/// scrolling (so wheel input scrolls a panel/list rather than zooming the map).
+fn gui_blocks_wheel(m: &Memory) -> bool {
+    let hovered_blocks = m
+        .ptr(m.at(GUI_MANAGER))
+        .and_then(|gui| if gui == 0 { Ok(0) } else { m.ptr(gui + GUI_HOVERED) })
+        .and_then(|elem| if elem == 0 { Ok(false) } else { Ok(m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL)? == 0) })
+        .unwrap_or(false);
+    if hovered_blocks {
+        return true;
+    }
+    super::present::hit_list_top_owner(m).ok().flatten().is_some_and(|elem| m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL).is_ok_and(|v| v == 0))
+}
+
+/// Whether a GUI edit box currently holds keyboard focus (`[GUI_MANAGER + 0x210]`).
+fn gui_edit_box_focused(m: &Memory) -> bool {
+    let focused = || -> crate::base::Result<bool> {
+        let gui = m.ptr(m.at(GUI_MANAGER))?;
+        if gui == 0 {
+            return Ok(false);
+        }
+        let listener = m.ptr(gui + FOCUSED_LISTENER)?;
+        if listener == 0 || m.ptr(listener)? != m.at(EDIT_BOX_LISTENER) {
+            return Ok(false);
+        }
+        Ok(m.u8(listener - edit_box::LISTENER + edit_box::FOCUSED)? != 0)
+    };
+    focused().unwrap_or(false)
+}
+
+fn refresh_gui_input_hints(m: &Memory) {
+    let blocks_wheel = gui_blocks_wheel(m);
+    let edit_focused = gui_edit_box_focused(m);
+    let cursor = super::input::cursor_now();
+    INPUT_PACING.with(|p| p.borrow_mut().refresh_hints(blocks_wheel, edit_focused, cursor));
+}
+
+/// Single unidirectional entry called by `window_input` for every game-bound
+/// Win32 message: updates cursor-motion/drag state and requests a cooperative
+/// mid-day L2 yield when required.
+pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam: isize) {
+    let prepared_active = drawing_on() && staged::is_active();
+    let wheel_cursor = (message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL && prepared_active).then(super::input::cursor_now).flatten();
+    let request_l2 = INPUT_PACING.with(|p| p.borrow_mut().on_forwarded_input(message, forwarded_wparam, lparam, wheel_cursor, prepared_active, Instant::now()));
+    if request_l2 {
+        request_l2_yield();
+    }
+}
+
+/// L1 camera update on the OS main thread: consumes wheel, middle-drag, arrow
+/// keys, and screen-edge scrolling directly from `idler + 0x1208` via native
+/// `0x109bee0` while leaving all L2 clicks/hotkeys untouched in the list.
+fn move_camera_l1(m: &Memory, idler: usize) -> crate::base::Result<()> {
+    let hold_a = m.ptr(idler + IDLER_HOLDS_CAMERA)?;
+    let hold_b = m.ptr(idler + IDLER_HOLDS_CAMERA_2)?;
+    let holds = (hold_a != 0 && m.u8(hold_a + 0x18)? != 0) || (hold_b != 0 && m.u8(hold_b + 0xc8)? != 0);
+    let other = m.u8(m.at(OTHER_CAMERA))? != 0;
+    let focus = m.u8(m.ptr(m.at(APP))? + APP_FOCUS)? != 0;
+    if holds || other || !focus {
+        staged::reset_camera_dt();
+        return Ok(());
+    }
+    let events_addr = idler + IDLER_EVENTS;
+    let cursor_moved_for_wheel = INPUT_PACING.with(|p| p.borrow().wheel_cursor_moved());
+    let wheel_for_gui = (gui_blocks_wheel(m) || cursor_moved_for_wheel) && event_list_has_wheel(m, events_addr);
+    let arrow_for_edit = gui_edit_box_focused(m) && event_list_has_arrow(m, events_addr);
+    let event_list = if wheel_for_gui || arrow_for_edit {
+        GATE.request_l2_input();
+        NO_EVENTS.as_ptr() as usize
+    } else {
+        events_addr
+    };
+    let dt = staged::take_camera_l1_dt(Instant::now()).unwrap_or(0.0);
+    let camera = m.ptr(idler + IDLER_CAMERA)?;
+    let (a, b) = (m.ptr(idler + IDLER_CAMERA_A)?, m.ptr(idler + IDLER_CAMERA_B)?);
+    let update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(m.at(CAMERA_UPDATE.rva())) };
+    unsafe { update(camera, a, b, event_list, dt) };
+    Ok(())
+}
+
+fn note_frame_presented(draw_started: Instant) {
+    let chosen = PACING.chosen_limit();
+    if let Some(perf_rate) = INPUT_PACING.with(|p| p.borrow_mut().note_presented(chosen, draw_started, Instant::now(), display_refresh_rate)) {
+        PACING.set_target_rate(perf_rate);
+    }
+}
+
+/// Paces L1 frames on the OS main thread according to `FrameRateLimit`, waking
+/// immediately via `MsgWaitForMultipleObjectsEx` whenever the simulation thread
+/// finishes a day (`idle_event`) or Win32 window messages arrive.
+fn pace_l1_frame() -> PaceOutcome {
+    let chosen = PACING.chosen_limit();
+    let (plan, perf_rate) =
+        INPUT_PACING.with(|p| p.borrow_mut().plan_wait(chosen, Instant::now(), GATE.is_sim_busy(), GATE.has_l2_pending(), display_refresh_rate));
+    if let Some(rate) = perf_rate {
+        PACING.set_target_rate(rate);
+    }
+    match plan {
+        WaitPlan::SkipDraw => PaceOutcome::SkipDraw,
+        WaitPlan::DrawNow => PaceOutcome::Draw,
+        WaitPlan::Wait { until, wake_mode, capped_for_drag } => {
+            let wake = wait_for_l1_deadline(until, wake_mode);
+            INPUT_PACING.with(|p| p.borrow_mut().apply_wake(until, wake_mode, capped_for_drag, wake, GATE.is_sim_busy(), GATE.has_l2_pending()))
+        }
+    }
+}
+
+fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT, QS_HOTKEY, QS_KEY, QS_MOUSEBUTTON, QS_SENDMESSAGE,
+    };
+    thread_local! {
+        static TIMER: isize = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) } as isize;
+    }
+    let idle_event = GATE.idle_event_handle();
+    let timer = TIMER.with(|t| *t);
+    let (wake_mask, wait_flags) = match wake_mode {
+        MsgWakeMode::AllInput => (QS_ALLINPUT, MWMO_INPUTAVAILABLE),
+        MsgWakeMode::AllNewInput => (QS_ALLINPUT, 0),
+        MsgWakeMode::DiscreteInputOnly => (QS_KEY | QS_MOUSEBUTTON | QS_HOTKEY | QS_SENDMESSAGE, 0),
+    };
+    while Instant::now() < until {
+        if GATE.has_l2_pending() || !GATE.is_sim_busy() {
+            return DeadlineWake::SimIdle;
+        }
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if timer == 0 || idle_event == 0 {
+            std::thread::sleep(remaining.min(Duration::from_millis(1)));
+            continue;
+        }
+        let due = -((remaining.as_nanos() as i64 / 100).max(1));
+        let ok = unsafe { SetWaitableTimer(timer as _, &due, 0, None, std::ptr::null(), 0) } != 0;
+        if !ok {
+            std::thread::sleep(remaining.min(Duration::from_millis(1)));
+            continue;
+        }
+        let handles = [timer as _, idle_event as _];
+        let result = unsafe { MsgWaitForMultipleObjectsEx(handles.len() as u32, handles.as_ptr(), INFINITE, wake_mask, wait_flags) };
+        if result == WAIT_OBJECT_0 {
+            return DeadlineWake::Reached;
+        }
+        if result == WAIT_OBJECT_0 + 1 {
+            return DeadlineWake::SimIdle;
+        }
+        if result == WAIT_OBJECT_0 + handles.len() as u32 {
+            return DeadlineWake::MessageArrived;
+        }
+    }
+    DeadlineWake::Reached
+}
+
+/// Quiesces the simulation thread back to `Idle` and clears staged presentation
+/// artifacts before world-replacing transitions, idler switches, device resets,
+/// or shutdown.
+///
+/// Releases `PresentationLock` temporarily while waiting on `WorldGate` so a
+/// simulation crossing can never AB-BA deadlock against the OS main thread. If
+/// called inside a yielded mid-day L2 frame, restores the simulation thread's
+/// live world flags before waking it to finish the day cleanly.
+fn quiesce_simulation(drain_deferred: bool) {
+    if on_sim() {
+        return;
+    }
+    let m = crate::native::hooked_memory();
+    let mut host = LiveHost { m: &m, orig: None };
+    TURN.with(|t| t.quiesce(&mut host, on_main(), drain_deferred));
+}
+
+#[called_by_game]
+extern "C" fn idler_switches() {
+    let m = crate::native::hooked_memory();
+    quiesce_simulation(true);
+    deferred::clear_texture_desc_cache();
+    crossings::reset_lock_order(&m);
+}
+
+/// Quiesces any in-flight simulation day and flushes deferred main-thread calls
+/// before the OS main thread draws directly (such as a transition notice or
+/// in-game load).
+pub fn pause_for_main_draw() {
+    quiesce_simulation(true);
+}
+
+/// Quiesces simulation and invalidates texture descriptor caches before a
+/// Direct3D 9 device reset on the OS main thread.
+pub(super) fn device_reset() {
+    quiesce_simulation(false);
+    deferred::clear_texture_desc_cache();
+}
+
+pub(crate) fn tooltip_invalidated(owner: usize) {
+    tooltip::owner_invalidated(owner);
+}
+
+pub(crate) fn evict_texture_desc(wrapper: usize, d3d_tex: usize) {
+    deferred::evict_texture_desc(wrapper, d3d_tex);
 }
 
 fn app_frame_after(call: &mut Call) {
@@ -1217,258 +1398,81 @@ fn app_frame_after(call: &mut Call) {
     let m = call.memory();
     let app = call.arg(0);
     let quits = [APP_QUITS, APP_PUMP_QUITS].iter().any(|&at| m.u8(app + at).is_ok_and(|b| b != 0));
-    // Always release the presentation lock at the frame boundary: command
-    // execution and save writes run under the lock, so carrying it across the
-    // loop boundary would weld consecutive frames into one long lock hold and
-    // starve the drawing thread.
-    main_side(|s| s.frame_ends(&MainLock));
     if quits {
         stop();
     }
 }
 
-/// The game quits: its run takes the interface and the graphics down after
-/// this frame, which the drawing thread must not draw meanwhile. It ends the
-/// frame it is in, as at an idler's switch, and draws no more; the main
-/// thread keeps the lock to the end, so that a frame the drawing thread
-/// began to wait for before it was stopped never begins.
 fn stop() {
+    if STOPPED_ONCE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // Wait for any in-flight day/autosave to finish and join the simulation
+    // thread BEFORE clearing `PACING` so deferrals and crossings stay active
+    // until the simulation thread has completely exited.
+    GATE.stop(on_main());
+    if let Some(handle) = SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = handle.join();
+    }
     PACING.stop();
     let m = crate::native::hooked_memory();
-    let mut stage = LiveStage(&m);
-    FRAMES.quiesce(&mut stage, true, |_| {
-        wake_drawing_thread();
-        main_side(|s| s.quits(&MainLock, || IN_FRAME.load(Ordering::Acquire)));
-    });
-    log!("drawing: the game quits; the drawing thread draws no more");
+    let mut host = LiveHost { m: &m, orig: None };
+    TURN.with(|t| t.finish_stop(&mut host, on_main()));
+    log!("drawing: the game quits; the simulation thread stopped");
 }
 
-/// Waits for the drawing thread to draw the last frame prepared, unless it
-/// cannot (a crossing or main-drawn frame invalidated what it draws) or the
-/// main thread holds the lock (a frame inside another).
-fn pace() {
-    let Some(wanted) = FRAMES.pace_target(drawing_on(), crossings::holding_back().is_some(), main_side(|s| s.may_pace())) else {
-        return;
-    };
-    let began = Instant::now();
-    while !FRAMES.drawn_caught_up(wanted) && began.elapsed() < PACE_AT_MOST && drawing_on() {
-        std::thread::sleep(Duration::from_micros(250));
-    }
-    STATS.add_paced(began.elapsed());
-}
-
-pub(super) fn prepare_scene_hook(m: &Memory) -> crate::base::Result<()> {
-    super::present::prepare_scene(m)
-}
-
-/// The daily update begins (`game::events`): it lets the lock go.
+/// Called from `signals::daily_before`.
 pub fn day_begins() {
-    if !on_main() || !drawing_on() {
+    if !on_sim() || !drawing_on() {
         return;
     }
-    FRAMES.bump_gui_reuse_epoch();
-    FRAMES.note_day_ran();
+    staged::bump_gui_reuse_epoch();
     crate::native::probes::drawing_day_begins(&crate::native::hooked_memory());
-    main_side(|s| s.day_begins(&MainLock));
 }
 
-/// The daily update has returned (`game::events`): the frame it ran in has
-/// the lock again. What the day deferred is done as that frame is prepared.
+/// Called from `signals::daily_after`.
 pub fn day_ends() {
-    if !on_main() {
+    if !on_sim() {
         return;
     }
-    main_side(|s| s.day_ends(&MainLock));
+    GATE.sim_release_crossing();
 }
 
-fn frame_check_before(call: &mut Call) {
-    crate::native::probes::frame_check_before(call);
-    if on_main() {
-        main_side(|s| s.frame_check(&MainLock));
-    }
-}
-
-fn frame_check_after(call: &mut Call) {
-    crate::native::probes::frame_check_after(call);
-}
-
-struct LiveStage<'a>(&'a Memory);
-
-impl StageOps for LiveStage<'_> {
-    fn run_deferred(&mut self) {
-        deferred::done(self.0);
-    }
-
-    fn draw_on_main_only(&self) -> bool {
-        !drawing_on() || main_draws(self.0)
-    }
-
-    fn prepare_for_drawing(&mut self, idler: usize) -> std::result::Result<(), (FallbackMode, String)> {
-        if let Err(e) = prepare::scene(self.0) {
-            return Err((FallbackMode::BeforeTooltips, format!("the GUI scene could not be prepared: {e}")));
-        }
-        prepare::tooltips(self.0, idler);
-        if let Err(e) = prepare::frame(self.0, idler) {
-            return Err((FallbackMode::AfterTooltips, format!("the frame could not be prepared: {e}")));
-        }
-        if let Err(e) = marks::keep(self.0, idler) {
-            log!("drawing: the frame's temporary map highlights could not be kept: {e}");
-        }
-        Ok(())
-    }
-
-    fn draw_inline(&mut self, idler: usize, mode: FallbackMode) {
-        icons::discard_placing();
-        draw_here(self.0, idler);
-        if mode == FallbackMode::BeforeTooltips {
-            prepare::tooltips(self.0, idler);
-            tooltip::clear();
-        }
-    }
-
-    fn on_deactivated(&mut self) {
-        CAMERA_MOVED_THERE.store(0, Ordering::Release);
-        crossings::clear();
-    }
-
-    fn clear_staged_artifacts(&mut self) {
-        icons::clear();
-        tooltip::clear();
-        marks::clear();
-        crossings::clear();
-    }
-
-    fn clear_staged_textures(&mut self) {
-        deferred::clear_textures();
-    }
-
-    fn commit_prepared(&mut self, was_inactive: bool) {
-        crossings::frame_prepared();
-        icons::prepared();
-        crate::native::probes::frame_prepared();
-        CAMERA_MOVED_THERE.store(1, Ordering::Release);
-        if was_inactive {
-            wake_drawing_thread();
-        }
-        // Run main-thread frame-boundary maintenance (font page growth, safe
-        // point, text costs, and remote input playback) through `present` so
-        // inline main-thread frames and drawing-thread frames share one path.
-        super::present::main_frame_prepared(STATS.screen());
-    }
-
-    fn log(&mut self, line: &str) {
-        log!("{line}");
-    }
-}
-
-/// The in-game frame calls its drawing, on the main thread, which holds the
-/// lock.
-#[called_by_game]
-extern "C" fn frame_draws(idler: usize) {
-    let m = crate::native::hooked_memory();
-    let mut stage = LiveStage(&m);
-    FRAMES.stage_frame(idler, &mut stage);
-}
-
-/// Whether an in-game idler currently has an active prepared drawing-thread
-/// frame.
-pub(super) fn has_prepared_idler() -> bool {
-    FRAMES.is_active()
-}
-
-/// The drawing thread's `Present` returned failure (e.g. `D3DERR_DEVICELOST`):
-/// immediately hand control back to the main thread without waiting for the
-/// post-Present non-atomic write to `[graphics + GRAPHICS_PRESENT_OK]`.
-pub(super) fn drawing_present_failed() {
-    DEVICE.mark_needs_reset();
-}
-
-/// Whether the main thread draws this frame itself: the console's debug
-/// text, which works a country's values out as it is drawn, the framework
-/// holding frames back, or a lost Direct3D device that must be reset on the
-/// main thread.
+/// Whether the frame must be drawn inline synchronously without staging:
+/// console debug text or framework frame holding.
 fn main_draws(m: &Memory) -> bool {
     let debug_text = m.ptr(m.at(DEBUG_COUNTRY)).ok().is_none_or(|c| c != 0);
-    let device_lost = DEVICE.is_lost_for_main(m, IN_FRAME.load(Ordering::Acquire));
-    debug_text || super::present::holding() || device_lost
+    debug_text || super::present::holding()
 }
 
-/// Whether the drawing thread must not draw the frame prepared: what makes
-/// the main thread draw, or the map's names due since, which reads the world.
 fn must_draw_here(m: &Memory) -> bool {
-    prepare::names_due(m) || main_draws(m)
+    main_draws(m)
 }
 
-/// Whether the current thread is the drawing thread.
-pub fn is_drawing_thread() -> bool {
-    crate::base::is_drawing_thread()
-}
-
-/// The drawing thread presented a frame of `width` by `height`.
-pub fn presented(width: u32, height: u32) {
-    STATS.set_screen(width, height);
-}
-
-/// The drawing thread's frame goes into Direct3D's Present (the framework's
-/// Present observer, `framework_ui::hook`): it lets the lock go for the rest of
-/// the frame, as the frame is drawn and Present touches only the device, which
-/// serves several threads.
-pub fn present_begins() {
-    PRESENT.with(|p| p.began.set(Some(Instant::now())));
-    drawing_side(|d| d.present_begins(&DrawingLock));
-}
-
-/// Present has returned: records its duration for [`Gaps`] without re-taking
-/// the presentation lock.
-pub fn present_ends() {
-    PRESENT.with(|p| {
-        if let Some(began) = p.began.take() {
-            p.spent.set(p.spent.get() + began.elapsed());
-        }
-    });
-}
-
-/// The drawing thread's time in Present in the frame drawn now, for [`Gaps`].
-#[derive(Default)]
-struct PresentTimes {
-    began: std::cell::Cell<Option<Instant>>,
-    spent: std::cell::Cell<Duration>,
-}
-
-thread_local! {
-    static PRESENT: PresentTimes = PresentTimes::default();
-}
-
-/// The main thread draws a frame of its own: once the drawing thread's frame
-/// (including Present and its post-Present timing tail) has returned.
-fn draw_here(m: &Memory, idler: usize) {
-    while IN_FRAME.load(Ordering::Acquire) {
-        std::thread::yield_now();
+/// Releases `PresentationLock` right before Direct3D 9 `Present` on the OS main
+/// thread so simulation crossings never wait behind VSync.
+pub(super) fn present_begins() {
+    if on_main() {
+        GATE.release_presentation_before_present();
     }
-    FRAMES.bump_gui_reuse_epoch();
-    if DEVICE.ready_for_upload(m) {
-        deferred::flush_textures(m);
-    }
-    STATS.record_here();
-    unsafe { direct1(m, DRAWING)(idler) };
 }
 
-/// A game function the drawing calls, called as the game calls it, with no
-/// guard: a fault in it ends the game as the game's own would.
+#[cfg(feature = "dev")]
+pub const fn drawing_rva() -> usize {
+    DRAWING.rva()
+}
+
+#[cfg(feature = "dev")]
+pub fn target_interval() -> Option<Duration> {
+    PACING.target_interval()
+}
+
 fn direct1(m: &Memory, function: GameFunction<1>) -> unsafe extern "C" fn(usize) -> usize {
     unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize) -> usize>(m.at(function.rva())) }
 }
 
-/// [`direct1`], for a function of three arguments.
 fn direct3(m: &Memory, function: GameFunction<3>) -> unsafe extern "C" fn(usize, usize, usize) -> usize {
     unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize, usize, usize) -> usize>(m.at(function.rva())) }
-}
-
-/// The actual target interval used by the drawing thread; the native
-/// main-thread path and unlimited drawing have no declared target.
-#[cfg(feature = "dev")]
-pub fn target_interval() -> Option<Duration> {
-    PACING.target_interval()
 }
 
 /// The refresh rate of the display showing the game's window, or the primary
@@ -1498,783 +1502,35 @@ pub(crate) fn display_refresh_rate() -> u32 {
     rate_of(std::ptr::null()).unwrap_or(60)
 }
 
-/// Waits until `until`, to the tenth of a millisecond.
-fn wait_until(until: Instant) {
-    use windows_sys::Win32::System::Threading::{
-        CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
-    };
-    thread_local! {
-        static TIMER: isize = unsafe { CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS) } as isize;
-    }
-    let now = Instant::now();
-    if until <= now {
-        return;
-    }
-    let timer = TIMER.with(|t| *t);
-    if timer == 0 {
-        log_once!("drawing: high-resolution waitable timer unavailable; falling back to std::thread::sleep");
-        std::thread::sleep(until - now);
-        return;
-    }
-    // Relative, in 100 ns.
-    let due = -((until - now).as_nanos() as i64 / 100);
-    unsafe {
-        if SetWaitableTimer(timer as _, &due, 0, None, std::ptr::null(), 0) != 0 {
-            WaitForSingleObject(timer as _, INFINITE);
-        } else {
-            log_once!("drawing: SetWaitableTimer failed ({}); falling back to std::thread::sleep", std::io::Error::last_os_error());
-            std::thread::sleep(until - now);
-        }
-    }
-}
-
-fn maybe_log_pace(base: usize, gaps: &mut Gaps, last_drawn: &mut u64, logged: &mut Instant) {
-    if logged.elapsed() < Duration::from_secs(10) {
-        return;
-    }
-    let drawn = STATS.drawn();
-    let (crossings_taken, held_longest) = crossings::logged(base);
-    let (main_waited, waited_at, drawing_waited) = PRESENTATION.swap_waits();
-    log!(
-        "drawing: {:.1} frames a second, {}; {} drawn by the main thread; the main thread waited {:.0} ms for the lock ({:.0} at frames, {:.0} at crossings, {:.0} at days' ends) and {:.0} ms for frames drawn, the drawing thread {:.0} ms; {} crossing(s), {} deferred, the frames held back longest by {}",
-        (drawn - *last_drawn) as f64 / logged.elapsed().as_secs_f64(),
-        gaps.told(base),
-        STATS.take_here(),
-        main_waited as f64 / 1000.0,
-        waited_at[AT_FRAME] as f64 / 1000.0,
-        waited_at[AT_CROSSING] as f64 / 1000.0,
-        waited_at[AT_DAY_END] as f64 / 1000.0,
-        STATS.take_paced() as f64 / 1000.0,
-        drawing_waited as f64 / 1000.0,
-        crossings_taken,
-        deferred::logged(),
-        held_longest
-    );
-    *last_drawn = drawn;
-    *logged = Instant::now();
-}
-
-/// Detects whether a VSync-enabled Direct3D swap chain is actually pacing
-/// `Present` at the display refresh rate, so `FrameRateLimit::Display` can
-/// skip software `wait_until` sleeps (which otherwise beat against VSync and
-/// cause missed refresh slots) while falling back to software pacing if a
-/// driver override or occluded window lets `Present` return immediately.
-struct VsyncPacingGuard {
-    /// Ring buffer of the last 8 drawn-frame completion timestamps.
-    stamps: [Option<Instant>; 8],
-    cursor: usize,
-    /// Consecutive frames whose `Present` returned faster than half a display
-    /// interval, filtering out swap-chain drain bursts after a slow frame.
-    short_present_streak: u8,
-    /// True while software pacing has taken over after sustained runaway.
-    software_fallback: bool,
-    /// True during a brief unpaced probe window used to test whether VSync has
-    /// resumed after entering `software_fallback`.
-    probing: bool,
-    /// Earliest time to start the next recovery probe while in fallback.
-    next_probe_at: Option<Instant>,
-    /// Backoff interval between recovery probes (doubles up to 10 s).
-    probe_backoff: Duration,
-}
-
-impl VsyncPacingGuard {
-    const WINDOW: usize = 8;
-    const INITIAL_PROBE_BACKOFF: Duration = Duration::from_secs(2);
-    const MAX_PROBE_BACKOFF: Duration = Duration::from_secs(10);
-
-    const fn new() -> Self {
-        Self {
-            stamps: [None; Self::WINDOW],
-            cursor: 0,
-            short_present_streak: 0,
-            software_fallback: false,
-            probing: false,
-            next_probe_at: None,
-            probe_backoff: Self::INITIAL_PROBE_BACKOFF,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.clear_window();
-        self.software_fallback = false;
-        self.probing = false;
-        self.next_probe_at = None;
-        self.probe_backoff = Self::INITIAL_PROBE_BACKOFF;
-    }
-
-    fn clear_window(&mut self) {
-        self.stamps = [None; Self::WINDOW];
-        self.cursor = 0;
-        self.short_present_streak = 0;
-    }
-
-    /// Discards the in-progress sample window after a skipped draw (`!drew`),
-    /// so software sleeps on idle frames cannot masquerade as VSync pacing.
-    fn note_skipped_frame(&mut self) {
-        self.clear_window();
-    }
-
-    fn should_software_pace(&mut self, now: Instant, chosen: u32, vsync_on: bool) -> bool {
-        if chosen == UNLIMITED {
-            return false;
-        }
-        if chosen == 0 && vsync_on {
-            if !self.software_fallback {
-                return false;
-            }
-            if self.probing {
-                return false;
-            }
-            if self.next_probe_at.is_some_and(|at| now >= at) {
-                self.probing = true;
-                self.clear_window();
-                return false;
-            }
-        }
-        true
-    }
-
-    fn record_frame(&mut self, now: Instant, interval: Duration, present: Duration, software_paced: bool) {
-        if software_paced {
+fn maybe_log_stats(base: usize) {
+    MAIN_LOOP.with(|s| {
+        let mut s = s.borrow_mut();
+        let elapsed = s.logged.elapsed();
+        if elapsed < Duration::from_secs(10) {
             return;
         }
-        let blocking_threshold = interval / 4;
-        if present < blocking_threshold {
-            self.short_present_streak = self.short_present_streak.saturating_add(1);
-        } else {
-            self.short_present_streak = 0;
-            if self.probing {
-                // `Present` blocked for at least a quarter interval during a
-                // recovery probe: VSync pacing is demonstrably back.
-                self.reset();
-                return;
-            }
-        }
-        let oldest = self.stamps[self.cursor];
-        self.stamps[self.cursor] = Some(now);
-        self.cursor = (self.cursor + 1) % Self::WINDOW;
-        if let Some(oldest) = oldest {
-            let span = now.saturating_duration_since(oldest);
-            // 8 intervals between 9 timestamps (`oldest..now`). Even after a
-            // slow frame drains a 2–3 frame swap chain, 8 VSync-paced frames
-            // still span >= 5 display intervals; only a genuinely unpaced
-            // `Present` finishes 8 frames in < 5 intervals with all 8 Presents
-            // returning below `blocking_threshold`.
-            let runaway_threshold = interval.mul_f64(5.0);
-            if span < runaway_threshold && self.short_present_streak >= Self::WINDOW as u8 {
-                let backoff = if self.probing { (self.probe_backoff * 2).min(Self::MAX_PROBE_BACKOFF) } else { Self::INITIAL_PROBE_BACKOFF };
-                self.software_fallback = true;
-                self.probing = false;
-                self.probe_backoff = backoff;
-                self.next_probe_at = Some(now + backoff);
-                self.clear_window();
-            } else if self.probing {
-                // Probe finished 8 frames without observing a blocking Present
-                // (e.g. lock stalls stretched `span` past `runaway_threshold`):
-                // stay in fallback at the current backoff instead of falsely
-                // claiming VSync recovered.
-                self.software_fallback = true;
-                self.probing = false;
-                self.next_probe_at = Some(now + self.probe_backoff);
-                self.clear_window();
-            }
-        }
-    }
-}
-
-/// The drawing thread.
-fn run() {
-    crate::base::set_drawing_thread(crate::base::thread_id());
-    // Run one priority notch above normal so the drawing thread is not
-    // preempted by the 16-worker parallel AI burst or background save writers.
-    unsafe {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    }
-    let m = crate::native::hooked_memory();
-    crossings::seed_persistent_locks(&m);
-    let mut display_rate = display_refresh_rate();
-    let mut display_checked = Instant::now();
-    let mut last_chosen = PACING.chosen_limit();
-    let mut last_vsync = super::d3d9::vsync_enabled();
-    let (mut current_perf_rate, _) = FramePacing::resolve_rates(last_chosen, display_rate);
-    PACING.set_target_rate(current_perf_rate);
-    log!("drawing: the drawing thread runs ({display_rate} Hz display)");
-    let mut next = Instant::now();
-    let mut logged = Instant::now();
-    let mut last_drawn = 0u64;
-    let mut last_frame = Instant::now();
-    let mut gaps = Gaps::default();
-    let mut vsync_guard = VsyncPacingGuard::new();
-    loop {
-        if !drawing_on() {
-            CAMERA_MOVED_THERE.store(0, Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(20));
-            next = Instant::now();
-            vsync_guard.reset();
-            continue;
-        }
-        if !FRAMES.is_active() || DEVICE.needs_main_reset() {
-            CAMERA_MOVED_THERE.store(0, Ordering::Relaxed);
-            maybe_log_pace(m.at(0usize), &mut gaps, &mut last_drawn, &mut logged);
-            let guard = PREPARED_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-            if (!FRAMES.is_active() || DEVICE.needs_main_reset()) && drawing_on() {
-                let _ = PREPARED_WAKE.1.wait_timeout(guard, Duration::from_millis(200));
-            }
-            display_rate = display_refresh_rate();
-            display_checked = Instant::now();
-            next = Instant::now();
-            last_frame = next;
-            vsync_guard.reset();
-            continue;
-        }
-        let chosen = PACING.chosen_limit();
-        let vsync_on = super::d3d9::vsync_enabled();
-        if (chosen == 0 || chosen == UNLIMITED) && display_checked.elapsed() >= Duration::from_secs(1) {
-            display_rate = display_refresh_rate();
-            display_checked = Instant::now();
-        }
-        let (perf_rate, pace_rate) = FramePacing::resolve_rates(chosen, display_rate);
-        let interval = Duration::from_secs_f64(1.0 / pace_rate as f64);
-        if perf_rate != current_perf_rate || chosen != last_chosen || vsync_on != last_vsync {
-            current_perf_rate = perf_rate;
-            last_chosen = chosen;
-            last_vsync = vsync_on;
-            PACING.set_target_rate(perf_rate);
-            next = Instant::now();
-            vsync_guard.reset();
-        }
-        let software_paced = vsync_guard.should_software_pace(Instant::now(), chosen, vsync_on);
-        if software_paced {
-            wait_until(next);
-            next += interval;
-            let now = Instant::now();
-            if next < now {
-                next = now;
-            }
-        }
-        let waited = drawing_side(|d| d.turn_begins(&DrawingLock));
-        gaps.waited(waited);
-        let idler = FRAMES.prepared_idler();
-        let current = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
-        // This frame's length, for the camera and the map's fades.
-        let length = last_frame.elapsed().as_secs_f32().min(0.1);
-        last_frame = Instant::now();
-        // The camera moves at this thread's pace, also while a frame waits
-        // for its update; the main thread's update of it then passes no time.
-        if idler != 0 && current == idler && CAMERA_MOVED_THERE.load(Ordering::Relaxed) != 0 {
-            if let Err(e) = move_camera(&m, idler, length) {
-                log!("drawing: the camera's update could not read the game: {e}");
-            }
-        }
-        let held = crossings::holding_back();
-        if let Some(into) = held {
-            gaps.held_by(into);
-        }
-        let mut drew = false;
-        if let Some((idler, seq)) = FRAMES.drawable(current, held, must_draw_here(&m) || !DEVICE.ready_for_upload(&m)) {
-            DRAWING_LENGTH.store(length.to_bits(), Ordering::Relaxed);
-            let icons_moved = match icons::follow_camera(&m) {
-                Ok(moved) => moved,
-                Err(e) => {
-                    log!("drawing: the map icons could not follow the camera: {e}");
-                    true
-                }
-            };
-            let tooltip_moved = match tooltip::follow_cursor(&m, idler) {
-                Ok(moved) => moved,
-                Err(e) => {
-                    log!("drawing: the tooltip could not follow the cursor: {e}");
-                    true
-                }
-            };
-            let reuse_epoch = FRAMES.gui_reuse_epoch();
-            GUI_REUSE.with(|cell| cell.borrow_mut().begin_frame(seq, reuse_epoch, icons_moved || tooltip_moved));
-            deferred::flush_textures(&m);
-            IN_FRAME.store(true, Ordering::Release);
-            let watched = crate::native::probes::drawing_frame_begins(&m);
-            drawing_side(|d| d.frame_begins(watched));
-            let began = Instant::now();
-            unsafe { direct1(&m, DRAWING)(idler) };
-            let drawing = began.elapsed();
-            GUI_REUSE.with(|cell| cell.borrow_mut().end_frame());
-            let present = PRESENT.with(|p| p.spent.take());
-            drawing_side(DrawingSide::frame_ends);
-            crate::native::probes::drawing_frame_ends(watched);
-            IN_FRAME.store(false, Ordering::Release);
-            STATS.record_drawn();
-            FRAMES.note_drawn(seq);
-            let done_at = Instant::now();
-            if chosen == 0 && vsync_on {
-                vsync_guard.record_frame(done_at, interval, present, software_paced);
-            }
-            if !software_paced {
-                next = done_at + interval;
-            }
-            gaps.drawn(done_at, interval, drawing, present);
-            drew = true;
-        }
-        drawing_side(|d| d.turn_ends(&DrawingLock));
-        if !software_paced && !drew {
-            if chosen == 0 && vsync_on {
-                vsync_guard.note_skipped_frame();
-            }
-            wait_until(Instant::now() + interval);
-        }
-        maybe_log_pace(m.at(0usize), &mut gaps, &mut last_drawn, &mut logged);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn presentation_lock_keeps_atomic_mirrors_in_sync_with_main_side() {
-        struct LocalLock<'a>(&'a PresentationLock);
-        impl turns::Lock for LocalLock<'_> {
-            fn take(&self, at: At) -> Duration {
-                self.0.take_main(at)
-            }
-            fn give(&self) {
-                self.0.give_main();
-            }
-        }
-
-        let lock = PresentationLock::new();
-        let adapter = LocalLock(&lock);
-        assert!(!lock.main_holds());
-
-        lock.with_main(|s| s.frame_begins(&adapter));
-        assert!(lock.main_holds());
-
-        lock.with_main(|s| s.day_begins(&adapter));
-        assert!(!lock.main_holds());
-
-        lock.with_main(|s| {
-            assert!(s.crossing(&adapter));
-        });
-        assert!(lock.main_holds());
-
-        lock.with_main(|s| s.frame_check(&adapter));
-        assert!(!lock.main_holds());
-    }
-
-    #[test]
-    fn frame_coordinator_handles_publication_pacing_main_fallback_and_idler_switches() {
-        let frames = FrameCoordinator::new();
-
-        assert!(!frames.is_active());
-        assert_eq!(frames.drawable(0x100, None, false), None);
-        let (seq1, was_inactive1) = frames.publish_prepared(0x100);
-        assert_eq!((seq1, was_inactive1), (1, true));
-        assert!(frames.is_active());
-        assert_eq!(frames.pace_target(true, false, true), Some(1));
-        assert_eq!(frames.drawable(0x100, None, false), Some((0x100, 1)));
-
-        frames.note_drawn(1);
-        assert_eq!(frames.pace_target(true, false, true), None);
-
-        let (seq2, was_inactive2) = frames.publish_prepared(0x100);
-        assert_eq!((seq2, was_inactive2), (2, false));
-        assert_eq!(frames.drawable(0x100, Some(0x1400_1234), false), None);
-        assert_eq!(frames.pace_target(true, true, true), None);
-
-        let epoch_before = frames.gui_reuse_epoch();
-        frames.clear_idler();
-        assert!(!frames.is_active());
-        assert_eq!(frames.prepared_idler(), 0);
-        assert!(frames.gui_reuse_epoch() > epoch_before);
-        assert_eq!(frames.drawable(0x100, None, false), None);
-        assert_eq!(frames.pace_target(true, false, true), None);
-
-        let (seq3, was_inactive3) = frames.publish_prepared(0x200);
-        assert_eq!((seq3, was_inactive3), (3, true));
-        assert_eq!(frames.drawable(0x200, None, false), Some((0x200, seq3)));
-        frames.clear_idler();
-        assert_eq!(frames.drawable(0x200, None, false), None);
-    }
-
-    #[test]
-    fn gaps_attributes_late_frames_to_crossing_or_dominant_stage() {
-        let mut gaps = Gaps::default();
-        let t0 = Instant::now();
-        let interval = Duration::from_millis(10);
-        gaps.drawn(t0, interval, Duration::from_millis(2), Duration::from_millis(1));
-
-        gaps.held_by(0x1400_0500);
-        gaps.drawn(t0 + Duration::from_millis(30), interval, Duration::from_millis(3), Duration::from_millis(1));
-
-        gaps.drawn(t0 + Duration::from_millis(65), interval, Duration::from_millis(28), Duration::from_millis(25));
-
-        let line = gaps.told(0x1400_0000);
-        assert!(line.starts_with("2 late (held back 1 by 0x500 1,"), "{line}");
-        assert!(line.contains("Present 1"), "{line}");
-    }
-
-    #[derive(Default)]
-    struct RecordingStage {
-        main_only: bool,
-        fail_with: Option<(FallbackMode, &'static str)>,
-        dirty_on_deferred: bool,
-        staged_dirty: bool,
-        textures_dirty: bool,
-        camera_on_drawing: bool,
-        deferred_runs: usize,
-        clears: usize,
-        texture_clears: usize,
-        deactivations: usize,
-        logs: Vec<String>,
-        drawn_inline: Vec<(usize, FallbackMode)>,
-        commits: Vec<bool>,
-    }
-
-    impl StageOps for RecordingStage {
-        fn run_deferred(&mut self) {
-            self.deferred_runs += 1;
-            if self.dirty_on_deferred {
-                self.staged_dirty = true;
-                self.textures_dirty = true;
-            }
-        }
-        fn draw_on_main_only(&self) -> bool {
-            self.main_only
-        }
-        fn prepare_for_drawing(&mut self, _: usize) -> Result<(), (FallbackMode, String)> {
-            self.staged_dirty = true;
-            match self.fail_with {
-                Some((mode, reason)) => Err((mode, reason.into())),
-                None => Ok(()),
-            }
-        }
-        fn draw_inline(&mut self, idler: usize, mode: FallbackMode) {
-            self.drawn_inline.push((idler, mode));
-        }
-        fn on_deactivated(&mut self) {
-            self.camera_on_drawing = false;
-            self.deactivations += 1;
-        }
-        fn clear_staged_artifacts(&mut self) {
-            self.staged_dirty = false;
-            self.clears += 1;
-        }
-        fn clear_staged_textures(&mut self) {
-            self.textures_dirty = false;
-            self.texture_clears += 1;
-        }
-        fn commit_prepared(&mut self, was_inactive: bool) {
-            self.camera_on_drawing = true;
-            self.commits.push(was_inactive);
-        }
-        fn log(&mut self, line: &str) {
-            self.logs.push(line.to_string());
-        }
-    }
-
-    #[test]
-    fn stage_frame_clears_prepared_state_and_preserves_textures_when_prepare_fails() {
-        let frames = FrameCoordinator::new();
-        let mut stage = RecordingStage { dirty_on_deferred: true, ..Default::default() };
-
-        frames.stage_frame(0x100, &mut stage);
-        assert_eq!(frames.prepared_idler(), 0x100);
-        assert!(frames.is_active());
-        assert!(stage.camera_on_drawing);
-        assert_eq!(stage.commits, [true]);
-        assert_eq!(stage.deferred_runs, 1);
-        assert!(stage.staged_dirty);
-        assert!(stage.textures_dirty);
-        assert!(stage.drawn_inline.is_empty());
-
-        frames.stage_frame(0x100, &mut stage);
-        assert_eq!(stage.commits, [true, false]);
-
-        stage.fail_with = Some((FallbackMode::AfterTooltips, "the frame could not be prepared: missing idler pointer"));
-        frames.stage_frame(0x100, &mut stage);
-        assert_eq!(frames.prepared_idler(), 0);
-        assert!(!frames.is_active());
-        assert!(!stage.camera_on_drawing);
-        assert_eq!(frames.drawable(0x100, None, false), None);
-        assert_eq!(frames.pace_target(true, false, true), None);
-        assert!(!stage.staged_dirty);
-        // Deferred work may have staged textures right before prepare failed;
-        // `draw_inline` flushes them on the main thread, so prepare failure
-        // must not discard staged textures.
-        assert!(stage.textures_dirty);
-        assert_eq!(stage.texture_clears, 0);
-        assert_eq!(stage.drawn_inline, [(0x100, FallbackMode::AfterTooltips)]);
-        assert_eq!(stage.logs.len(), 1);
-        assert!(stage.logs[0].contains("missing idler pointer"));
-    }
-
-    #[test]
-    fn stage_frame_main_only_fallback_deactivates_drawing_and_wakes_on_recovery() {
-        let frames = FrameCoordinator::new();
-        let mut stage = RecordingStage::default();
-
-        frames.stage_frame(0x100, &mut stage);
-        assert!(frames.is_active());
-        assert!(stage.camera_on_drawing);
-        assert_eq!(stage.commits, [true]);
-
-        let epoch_before_fallback = frames.gui_reuse_epoch();
-        stage.main_only = true;
-        frames.stage_frame(0x100, &mut stage);
-        assert!(!frames.is_active());
-        assert_eq!(frames.prepared_idler(), 0);
-        assert!(!stage.camera_on_drawing);
-        assert!(frames.gui_reuse_epoch() > epoch_before_fallback);
-        assert_eq!(stage.drawn_inline, [(0x100, FallbackMode::BeforeTooltips)]);
-        assert_eq!(stage.commits, [true]);
-
-        // Recovering back to the drawing thread reports `was_inactive = true`
-        // so `PREPARED_WAKE` is notified and camera handoff resumes.
-        stage.main_only = false;
-        frames.stage_frame(0x100, &mut stage);
-        assert!(frames.is_active());
-        assert!(stage.camera_on_drawing);
-        assert_eq!(stage.commits, [true, true]);
-    }
-
-    #[test]
-    fn stage_frame_draws_inline_before_tooltips_on_main_only_and_scene_failure() {
-        let frames = FrameCoordinator::new();
-        let mut main_only = RecordingStage { main_only: true, ..Default::default() };
-        frames.stage_frame(0x100, &mut main_only);
-        assert_eq!(frames.prepared_idler(), 0);
-        assert_eq!(main_only.drawn_inline, [(0x100, FallbackMode::BeforeTooltips)]);
-        assert!(main_only.commits.is_empty());
-
-        let mut scene_fail = RecordingStage::default();
-        frames.stage_frame(0x100, &mut scene_fail);
-        scene_fail.fail_with = Some((FallbackMode::BeforeTooltips, "the GUI scene could not be prepared: missing GUI scene"));
-        frames.stage_frame(0x100, &mut scene_fail);
-        assert_eq!(frames.prepared_idler(), 0);
-        assert_eq!(frames.drawable(0x100, None, false), None);
-        assert!(!scene_fail.staged_dirty);
-        assert!(!scene_fail.camera_on_drawing);
-        assert_eq!(scene_fail.drawn_inline, [(0x100, FallbackMode::BeforeTooltips)]);
-        assert!(scene_fail.logs.iter().any(|l| l.contains("missing GUI scene")));
-    }
-
-    #[test]
-    fn quiesce_clears_artifacts_and_textures_with_and_without_deferred_drain() {
-        let frames = FrameCoordinator::new();
-        let mut stage = RecordingStage { dirty_on_deferred: true, ..Default::default() };
-        frames.stage_frame(0x200, &mut stage);
-        let epoch_before = frames.gui_reuse_epoch();
-        let mut waited = false;
-
-        frames.quiesce(&mut stage, true, |s| {
-            assert!(!s.staged_dirty, "artifacts must be cleared before waiting for the drawing thread");
-            assert!(!s.textures_dirty, "textures must be cleared before waiting for the drawing thread");
-            assert!(!s.camera_on_drawing, "camera handoff must clear before waiting");
-            waited = true;
-        });
-        assert!(waited);
-        assert!(!frames.is_active());
-        assert!(!stage.staged_dirty, "artifacts dirtied during deferred work must be cleared again");
-        assert!(!stage.textures_dirty, "textures dirtied during deferred work must be cleared again");
-        assert_eq!(stage.deferred_runs, 2);
-        assert!(stage.clears >= 3);
-        assert!(stage.texture_clears >= 3);
-        assert!(frames.gui_reuse_epoch() > epoch_before);
-
-        // Without deferred drain (e.g. D3D9 device reset), deferred work is
-        // skipped while artifacts, textures, camera handoff, and epoch still
-        // reset around the wait.
-        let mut no_drain = RecordingStage { dirty_on_deferred: true, ..Default::default() };
-        frames.stage_frame(0x300, &mut no_drain);
-        let epoch_before_reset = frames.gui_reuse_epoch();
-        let mut epoch_during_wait = 0;
-        frames.quiesce(&mut no_drain, false, |s| {
-            assert!(!s.staged_dirty);
-            assert!(!s.textures_dirty);
-            epoch_during_wait = frames.gui_reuse_epoch();
-        });
-        assert_eq!(no_drain.deferred_runs, 1);
-        assert!(!frames.is_active());
-        assert!(!no_drain.camera_on_drawing);
-        assert!(epoch_during_wait > epoch_before_reset);
-        assert!(frames.gui_reuse_epoch() > epoch_during_wait, "epoch must bump again after the in-flight frame returns");
-    }
-
-    #[test]
-    fn device_health_tracks_reset_latch_and_present_status() {
-        let device = DeviceHealth::new();
-        assert!(!device.needs_main_reset());
-        assert!(!device.mark_recovered());
-
-        device.mark_needs_reset();
-        assert!(device.needs_main_reset());
-        assert!(device.mark_recovered());
-        assert!(!device.needs_main_reset());
-        assert!(!device.mark_recovered());
-
-        // Healthy or unreadable graphics status does not falsely mark the device lost.
-        assert!(!device.is_lost_for_main_with(false, Some(true)));
-        assert!(!device.is_lost_for_main_with(false, None));
-
-        // Clear Present status marks the device lost only when no drawing frame
-        // is concurrently writing `[graphics + GRAPHICS_PRESENT_OK]`.
-        assert!(device.is_lost_for_main_with(false, Some(false)));
-        assert!(!device.is_lost_for_main_with(true, Some(false)));
-
-        // Latched `needs_main_reset` overrides both `in_frame` and `present_ok`.
-        device.mark_needs_reset();
-        assert!(device.is_lost_for_main_with(true, Some(true)));
-        assert!(device.mark_recovered());
-
-        // `probe_with` latches `needs_main_reset` when either `present_ok` or
-        // the cooperative-level callback fails, and skips the callback if
-        // `present_ok` is already false.
-        assert!(device.probe_with(true, || true));
-        assert!(!device.needs_main_reset());
-
-        assert!(!device.probe_with(true, || false));
-        assert!(device.needs_main_reset());
-        assert!(device.mark_recovered());
-
-        let mut called = false;
-        assert!(!device.probe_with(false, || {
-            called = true;
-            true
-        }));
-        assert!(!called);
-        assert!(device.needs_main_reset());
-    }
-
-    #[test]
-    fn frame_pacing_resolves_display_hz_and_unlimited_rates() {
-        assert_eq!(FramePacing::resolve_rates(0, 144), (144, 144));
-        assert_eq!(FramePacing::resolve_rates(60, 144), (60, 60));
-        assert_eq!(FramePacing::resolve_rates(UNLIMITED, 144), (0, 144));
-    }
-
-    #[test]
-    fn gui_reuse_state_walks_once_per_seq_and_invalidates_on_dirty_or_epoch_change() {
-        let mut reuse = GuiReuseState::default();
-        // Outside a drawing-thread frame, never reuse.
-        assert!(!reuse.can_reuse(0x1000, false));
-
-        // First draw of seq 1 walks once and records (graphics, seq, epoch, other_camera).
-        reuse.begin_frame(1, 1, false);
-        assert!(!reuse.can_reuse(0x1000, false));
-        reuse.end_frame();
-
-        // Second draw of seq 1 with no movement reuses.
-        reuse.begin_frame(1, 1, false);
-        assert!(reuse.can_reuse(0x1000, false));
-        reuse.end_frame();
-
-        // Movement marks frame dirty -> walks once, then subsequent still frame reuses again.
-        reuse.begin_frame(1, 1, true);
-        assert!(!reuse.can_reuse(0x1000, false));
-        reuse.end_frame();
-        reuse.begin_frame(1, 1, false);
-        assert!(reuse.can_reuse(0x1000, false));
-        reuse.end_frame();
-
-        // An early return before `can_reuse` on a dirty frame must not lose the
-        // invalidation on the next still frame.
-        reuse.begin_frame(1, 1, true);
-        reuse.end_frame();
-        reuse.begin_frame(1, 1, false);
-        assert!(!reuse.can_reuse(0x1000, false));
-        reuse.end_frame();
-
-        // New seq, epoch bump, different graphics, or other_camera toggle forces a walk.
-        reuse.begin_frame(2, 1, false);
-        assert!(!reuse.can_reuse(0x1000, false));
-        reuse.end_frame();
-        reuse.begin_frame(2, 2, false);
-        assert!(!reuse.can_reuse(0x1000, false));
-        reuse.end_frame();
-        reuse.begin_frame(2, 2, false);
-        assert!(!reuse.can_reuse(0x2000, false));
-        reuse.end_frame();
-        reuse.begin_frame(2, 2, false);
-        assert!(!reuse.can_reuse(0x2000, true));
-        reuse.end_frame();
-    }
-
-    #[test]
-    fn vsync_pacing_guard_tolerates_swap_chain_drain_and_recovers_via_probe() {
-        let mut guard = VsyncPacingGuard::new();
-        let interval = Duration::from_secs_f64(1.0 / 144.0);
-        let t0 = Instant::now();
-
-        // Explicit rate or VSync-off always software-paces; Unlimited never does.
-        assert!(!guard.should_software_pace(t0, UNLIMITED, false));
-        assert!(!guard.should_software_pace(t0, UNLIMITED, true));
-        assert!(guard.should_software_pace(t0, 0, false));
-        assert!(guard.should_software_pace(t0, 60, true));
-        assert!(!guard.should_software_pace(t0, 0, true));
-
-        // After a slow frame, 3 rapid swap-chain drain frames followed by normal
-        // VSync frames must NOT falsely engage software fallback.
-        let mut t = t0;
-        for _ in 0..3 {
-            t += Duration::from_millis(1);
-            let sw = guard.should_software_pace(t, 0, true);
-            assert!(!sw);
-            guard.record_frame(t, interval, Duration::from_micros(300), sw);
-        }
-        for _ in 0..8 {
-            t += interval;
-            let sw = guard.should_software_pace(t, 0, true);
-            assert!(!sw);
-            guard.record_frame(t, interval, Duration::from_millis(5), sw);
-        }
-
-        // Sustained runaway (e.g. driver override disabling VSync): 9 unpaced
-        // frames in 9 ms engage software fallback.
-        for _ in 0..9 {
-            t += Duration::from_millis(1);
-            let sw = guard.should_software_pace(t, 0, true);
-            guard.record_frame(t, interval, Duration::from_micros(200), sw);
-        }
-        assert!(guard.should_software_pace(t, 0, true));
-
-        // While software pacing is active, software-paced frames with short
-        // `Present` do not get stuck or prematurely exit before the probe timer.
-        let before_probe = t + Duration::from_secs(1);
-        assert!(guard.should_software_pace(before_probe, 0, true));
-        guard.record_frame(before_probe, interval, Duration::from_micros(300), true);
-        assert!(guard.should_software_pace(before_probe, 0, true));
-
-        // Once the probe timer expires, a brief unpaced probe starts; if VSync
-        // is still missing, runaway re-engages fallback with doubled backoff.
-        let mut probe_t = t + Duration::from_secs(3);
-        assert!(!guard.should_software_pace(probe_t, 0, true));
-        for _ in 0..9 {
-            probe_t += Duration::from_millis(1);
-            let sw = guard.should_software_pace(probe_t, 0, true);
-            guard.record_frame(probe_t, interval, Duration::from_micros(200), sw);
-        }
-        assert!(guard.should_software_pace(probe_t, 0, true));
-        // Still backed off at +3 s (backoff doubled to 4 s).
-        assert!(guard.should_software_pace(probe_t + Duration::from_secs(3), 0, true));
-
-        // After 4 s backoff, probe again; lock stalls that stretch `span` past
-        // 5 intervals while every `Present` stays non-blocking must NOT falsely
-        // exit fallback or reset the 4 s backoff.
-        let mut stall_t = probe_t + Duration::from_secs(5);
-        assert!(!guard.should_software_pace(stall_t, 0, true));
-        for _ in 0..9 {
-            stall_t += interval * 2;
-            let sw = guard.should_software_pace(stall_t, 0, true);
-            guard.record_frame(stall_t, interval, Duration::from_micros(200), sw);
-        }
-        assert!(guard.should_software_pace(stall_t, 0, true));
-        assert!(guard.should_software_pace(stall_t + Duration::from_secs(3), 0, true));
-
-        // After another 4 s backoff, a blocking VSync Present immediately
-        // restores VSync pacing and exits software fallback.
-        let recover_t = stall_t + Duration::from_secs(5);
-        let sw = guard.should_software_pace(recover_t, 0, true);
-        assert!(!sw);
-        guard.record_frame(recover_t + interval, interval, Duration::from_millis(5), sw);
-        assert!(!guard.should_software_pace(recover_t + interval * 2, 0, true));
-    }
+        let l1 = STATS.l1_drawn.load(Ordering::Relaxed);
+        let full = STATS.full_drawn.load(Ordering::Relaxed);
+        let inline = STATS.inline_drawn.swap(0, Ordering::Relaxed);
+        let async_saves = STATS.async_saves.swap(0, Ordering::Relaxed);
+        let l1_fps = (l1 - s.last_l1_drawn) as f64 / elapsed.as_secs_f64();
+        let full_fps = (full - s.last_full_drawn) as f64 / elapsed.as_secs_f64();
+        let (crossings_taken, held_longest) = crossings::logged(base);
+        let (sim_waited, draw_waited) = GATE.swap_presentation_waits();
+        let (yields, yield_wait) = GATE.take_yield_stats();
+        log!(
+            "drawing: {:.1} L1 fps + {:.1} full fps ({inline} inline); L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}",
+            l1_fps,
+            full_fps,
+            yield_wait.as_secs_f64() * 1000.0,
+            sim_waited as f64 / 1000.0,
+            draw_waited as f64 / 1000.0,
+            crossings_taken,
+            deferred::logged(),
+            held_longest,
+        );
+        s.last_l1_drawn = l1;
+        s.last_full_drawn = full;
+        s.logged = Instant::now();
+    });
 }
