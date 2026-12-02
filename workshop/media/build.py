@@ -268,8 +268,7 @@ def _compose_bilingual_thumbnail(out: Path, *, beta: bool) -> Path:
 
     zh_title_font = load_font(["STFANGSO.TTF", "simfang.ttf", FONTS / "simp_chinese_default_body.ttf"], int(188 * s))
     en_title_font = load_font(["GARA.TTF", "pala.ttf", "georgia.ttf"], int(124 * s))
-    sub_zh_font = load_font(["STFANGSO.TTF", "simfang.ttf", FONTS / "simp_chinese_default_body.ttf"], int(40 * s))
-    sub_en_font = load_font(["GARAIT.TTF", "palai.ttf", "georgiai.ttf"], int(42 * s))
+    sub_en_font = load_font(["GARAIT.TTF", "palai.ttf", "georgiai.ttf"], int(46 * s))
 
     def draw_centered(d: ImageDraw.ImageDraw, y: float, text: str, font: ImageFont.FreeTypeFont, fill: tuple[int, int, int, int]) -> None:
         b = d.textbbox((0, 0), text, font=font)
@@ -283,21 +282,7 @@ def _compose_bilingual_thumbnail(out: Path, *, beta: bool) -> Path:
     ) -> None:
         draw_centered(d, 132 * s, "和  鸣", zh_title_font, zh_fill)
         draw_centered(d, 336 * s, "Harmony", en_title_font, en_fill)
-
-        # Centered bilingual game line: "欧陆风云 IV · EU4 1.37.5"
-        p1, p3 = "欧陆风云 IV", "EU4 1.37.5"
-        b1 = d.textbbox((0, 0), p1, font=sub_zh_font)
-        b3 = d.textbbox((0, 0), p3, font=sub_en_font)
-        w1, h1 = b1[2] - b1[0], b1[3] - b1[1]
-        w3, h3 = b3[2] - b3[0], b3[3] - b3[1]
-        gap = int(42 * s)
-        x = w / 2 - (w1 + gap + w3) / 2
-        sy = 478 * s
-        d.text((x - b1[0], sy - b1[1]), p1, font=sub_zh_font, fill=sub_fill)
-        dot_x, dot_y = x + w1 + gap / 2, sy + h1 / 2
-        dr = max(2.5, 3.5 * s)
-        d.ellipse((dot_x - dr, dot_y - dr, dot_x + dr, dot_y + dr), fill=sub_fill)
-        d.text((x + w1 + gap - b3[0], sy + (h1 - h3) / 2 - b3[1] + int(2 * s)), p3, font=sub_en_font, fill=sub_fill)
+        draw_centered(d, 476 * s, "for Europa Universalis IV 1.37.5", sub_en_font, sub_fill)
 
     halo = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw_wordmark(ImageDraw.Draw(halo), (255, 250, 235, 225), (255, 250, 235, 215), (255, 250, 235, 205))
