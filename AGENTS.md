@@ -24,8 +24,8 @@ These rules hold for everyone who changes this repository, people and coding age
 ```powershell
 cargo fmt --all
 cargo build --release
-cargo test
-cargo test --features eu4-harmony-core/dev
+cargo test -q
+cargo test -q --features eu4-harmony-core/dev
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --features eu4-harmony-core/dev-test-games -- -D warnings
 cargo clippy --workspace --all-targets --features eu4-harmony-core/dev -- -D warnings
