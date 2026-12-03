@@ -4,7 +4,7 @@ use crate::native::points::Point;
 use crate::native::speed_up::{self, SpeedUp};
 
 /// Every speed-up, in the order the report names them.
-pub(crate) static ALL: [&SpeedUp; 33] = [
+pub(crate) static ALL: [&SpeedUp; 43] = [
     &crate::speed::pops::SPEED_UP,
     &crate::render::drawing::SPEED_UP,
     &crate::speed::loading::music::SPEED_UP,
@@ -12,12 +12,20 @@ pub(crate) static ALL: [&SpeedUp; 33] = [
     &crate::speed::loading::children::SPEED_UP,
     &crate::speed::loading::province_shapes::SPEED_UP,
     &crate::speed::loading::country_distances::SPEED_UP,
+    &crate::speed::loading::discovery_spread::SPEED_UP,
+    &crate::speed::loading::province_modifiers::SPEED_UP,
+    &crate::speed::loading::ui_textures::SPEED_UP,
     &crate::speed::loading::flag_atlas::SPEED_UP,
     &crate::speed::loading::token_lookup::SPEED_UP,
     &crate::speed::loading::opens::SPEED_UP,
     &crate::speed::loading::listed::SPEED_UP,
     &crate::speed::loading::transfer::SPEED_UP,
     &crate::speed::loading::save_input::SPEED_UP,
+    &crate::speed::loading::save_list::SPEED_UP,
+    &crate::speed::loading::stack_walks::SPEED_UP,
+    &crate::speed::loading::naval_supply::SPEED_UP,
+    &crate::speed::loading::save_switch_reset::SPEED_UP,
+    &crate::speed::loading::save_parse::SPEED_UP,
     &crate::speed::loading::distance_scratch::SPEED_UP,
     &crate::speed::loading::parameters::SPEED_UP,
     &crate::speed::loading::localisation::SPEED_UP,
@@ -29,6 +37,7 @@ pub(crate) static ALL: [&SpeedUp; 33] = [
     &crate::speed::saving::parallel::SPEED_UP,
     &crate::speed::saving::sum::SPEED_UP,
     &crate::speed::saving::update_thread::SPEED_UP,
+    &crate::speed::ai_strategy::SPEED_UP,
     &crate::speed::army_checks::SPEED_UP,
     &crate::speed::support_checks::SPEED_UP,
     &crate::speed::settlement_growth::SPEED_UP,
@@ -37,6 +46,7 @@ pub(crate) static ALL: [&SpeedUp; 33] = [
     &crate::speed::regiment_upkeep::SPEED_UP,
     &crate::speed::daily_strength::SPEED_UP,
     &crate::speed::country_knowledge::SPEED_UP,
+    &crate::speed::opinion_cache::SPEED_UP,
     &crate::speed::trade_range::SPEED_UP,
 ];
 
@@ -97,6 +107,7 @@ mod tests {
                 "music",
                 "lookups",
                 "country-distances",
+                "discovery-spread",
                 "flag-atlas",
                 "token-lookup",
                 "listed-folders",
@@ -104,6 +115,9 @@ mod tests {
                 "localisation",
                 "trigger-profile",
                 "dlc-verify",
+                "save-list-sort",
+                "naval-supply",
+                "save-parse",
                 "parallel-saves",
                 "army-checks",
                 "support-checks",
@@ -113,6 +127,7 @@ mod tests {
                 "regiment-upkeep",
                 "daily-strength",
                 "country-knowledge",
+                "opinion-cache",
                 "trade-range"
             ]
             .iter()
@@ -125,6 +140,7 @@ mod tests {
                 bit("music"),
                 bit("lookups")
                     | bit("country-distances")
+                    | bit("discovery-spread")
                     | bit("flag-atlas")
                     | bit("token-lookup")
                     | bit("listed-folders")
@@ -132,6 +148,9 @@ mod tests {
                     | bit("localisation")
                     | bit("trigger-profile")
                     | bit("dlc-verify")
+                    | bit("save-list-sort")
+                    | bit("naval-supply")
+                    | bit("save-parse")
             )
         );
         assert!(Chosen::of_list(&ALL, &[], &strings(&["children"])).unwrap_err().contains("cannot be checked"));
@@ -145,7 +164,7 @@ mod tests {
         assert_eq!(
             lines(&ALL, chosen),
             [
-                "speed-ups left to the game: pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, trade-range",
+                "speed-ups left to the game: pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, opinion-cache, trade-range",
                 "speed-ups checked against the game: army-checks"
             ]
         );

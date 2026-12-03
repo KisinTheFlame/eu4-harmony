@@ -1,23 +1,35 @@
 //! A local text save read once, then parsed through the game's memory stream.
-//! The original stream and its file remain owned by the native in-game load;
-//! only its save description's borrowed input changes during `0x74b8a0`.
+//! The original stream and its file remain owned by the native caller;
+//! only its save description's borrowed input changes during `0x74b8a0` (full
+//! load) or `0xb28ee0` (save-list meta parse).
 //! See docs/game/program/saves.md, "File position queries while parsing text".
 use crate::{
     base::called_by_game,
     base::Result,
     native::memory::Memory,
     native::objects::stream,
-    native::points::{GameFunction, Point},
+    native::points::{Function, GameFunction, Point},
     native::speed_up::SpeedUp,
 };
 
 const LOAD: GameFunction<2> = GameFunction::at(0x74b8a0);
+const PARSE_META: usize = 0xb28ee0;
 const MAKE_STREAM: GameFunction<8> = GameFunction::at(0x171ebc0);
 use crate::native::objects::stream::FILE_VTABLE as FILE_STREAM;
 const FILE_HOLDER: usize = 0x38;
 const ZIPPED: usize = 0x28;
 const LOAD_CALL: usize = 0x5d0c78;
 const LOAD_NEXT: usize = 0x5d0c7d;
+/// Unknown-token branch in `0xb28ee0` that copies the token name into a
+/// stack-local `std::string` and immediately frees it before looping.
+const META_UNKNOWN_TOKEN: usize = 0xb2981c;
+const META_LOOP_CONTINUE: usize = 0xb295b1;
+/// Maximum prefix buffered for a plain-text save's meta header before falling
+/// back to the full text snapshot.
+const META_PREFIX_LIMIT: usize = 8 * 1024 * 1024;
+
+type ParseMeta = unsafe extern "C" fn(usize, usize) -> u8;
+static ORIGINAL_PARSE_META: Function<ParseMeta> = Function::new();
 
 pub const SPEED_UP: SpeedUp = SpeedUp::new("save-input", "loading", points, false);
 
@@ -25,6 +37,21 @@ fn points() -> Vec<Point> {
     vec![
         Point::jump(LOAD_CALL, "e8 23 ac 17 00", "in-game load reads a text save from memory", load_stub as *const () as usize, &LOAD_RESUME),
         Point::keep(LOAD_NEXT, "90 48 8b 4c 24 78", "in-game load releases its entry streams"),
+        Point::replace(
+            PARSE_META,
+            "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55 41 54 41 55 41 56 41 57",
+            "save meta parser reads a plain text save from memory",
+            parse_meta as ParseMeta,
+            &ORIGINAL_PARSE_META,
+        ),
+        Point::jump(
+            META_UNKNOWN_TOKEN,
+            "80 3d 0d e3 82 01 00",
+            "skip dead unknown-token string copy in save meta parser",
+            skip_meta_unknown as *const () as usize,
+            &META_UNKNOWN_RESUME,
+        ),
+        Point::keep(META_LOOP_CONTINUE, "49 8b 4f 08 48 8b 01 ff 50 58", "save meta parser loop condition"),
         Point::keep(LOAD, "48 8b c4 53 56 57 48 83 ec 60 48 8b fa 48 8b f1", "world loads a save description"),
         Point::keep(0x74ba03usize, "48 c7 86 c8 74 00 00 00 00 00 00", "world stops borrowing the save description"),
         Point::keep(0x5ccff2usize, "48 89 11 33 c0 48 89 41 08 48 89 41 10 48 89 41 18 48 89 41 20 88 41 28", "save description borrows its source stream")
@@ -44,19 +71,11 @@ struct Input {
     _bytes: Vec<u8>,
     stream: Stream,
     original: usize,
+    reached_eof: bool,
 }
 
 impl Input {
-    fn prepare(m: &Memory, save: usize) -> Result<Option<Self>> {
-        if m.u8(save + ZIPPED)? != 0 {
-            return Ok(None);
-        }
-        let original = m.ptr(save)?;
-        if m.ptr(original)? != m.at(FILE_STREAM) {
-            return Ok(None);
-        }
-        let file = m.ptr(m.ptr(original + FILE_HOLDER)?)?;
-        let Some(bytes) = crate::native::physfs::text_snapshot(file)? else { return Ok(None) };
+    fn from_bytes(m: &Memory, original: usize, bytes: Vec<u8>, reached_eof: bool) -> Result<Self> {
         let at = m.call(m.vslot(original, 0x80)?, &[original])?;
         if at > bytes.len() {
             return Err(format!("stream offset {at} exceeds snapshot length {}", bytes.len()));
@@ -68,8 +87,78 @@ impl Input {
         // through a native destructor; only Rust's byte allocation is owned.
         m.read_into(original + stream::LINE, &mut stream.0[stream::LINE..stream::GROWING])?;
         stream.0[stream::AT..stream::AT + 4].copy_from_slice(&(at as u32).to_le_bytes());
-        Ok(Some(Self { _bytes: bytes, stream, original }))
+        Ok(Self { _bytes: bytes, stream, original, reached_eof })
     }
+
+    fn prepare(m: &Memory, save: usize) -> Result<Option<Self>> {
+        if m.u8(save + ZIPPED)? != 0 {
+            return Ok(None);
+        }
+        let original = m.ptr(save)?;
+        if m.ptr(original)? != m.at(FILE_STREAM) {
+            return Ok(None);
+        }
+        let file = m.ptr(m.ptr(original + FILE_HOLDER)?)?;
+        let Some(bytes) = crate::native::physfs::text_snapshot(file)? else { return Ok(None) };
+        Self::from_bytes(m, original, bytes, true).map(Some)
+    }
+
+    fn prepare_meta(m: &Memory, save: usize) -> Result<Option<Self>> {
+        if m.u8(save + ZIPPED)? != 0 {
+            return Ok(None);
+        }
+        let original = m.ptr(save)?;
+        if m.ptr(original)? != m.at(FILE_STREAM) {
+            return Ok(None);
+        }
+        let file = m.ptr(m.ptr(original + FILE_HOLDER)?)?;
+        if let Some((bytes, reached_eof)) = crate::native::physfs::text_prefix_snapshot(file, META_PREFIX_LIMIT)? {
+            return Self::from_bytes(m, original, bytes, reached_eof).map(Some);
+        }
+        let Some(bytes) = crate::native::physfs::text_snapshot(file)? else { return Ok(None) };
+        Self::from_bytes(m, original, bytes, true).map(Some)
+    }
+
+    fn consumed_to_end(&self) -> bool {
+        let pos = u32::from_le_bytes(self.stream.0[stream::AT..stream::AT + 4].try_into().unwrap()) as usize;
+        pos + 16 >= self._bytes.len()
+    }
+}
+
+#[called_by_game]
+unsafe extern "C" fn parse_meta(meta: usize, save: usize) -> u8 {
+    crate::base::guarded("text save meta input", || {
+        let m = crate::native::hooked_memory();
+        let mut input = match Input::prepare_meta(&m, save) {
+            Ok(input) => input,
+            Err(e) => {
+                log!("loading: using the original save meta input: {e}");
+                None
+            }
+        };
+        let Some(input) = input.as_mut() else {
+            return ORIGINAL_PARSE_META.get()(meta, save);
+        };
+        let stream_ptr = input.stream.0.as_mut_ptr() as usize;
+        (save as *mut usize).write(stream_ptr);
+        let result = ORIGINAL_PARSE_META.get()(meta, save);
+        (save as *mut usize).write(input.original);
+        // If our prefix stopped before true EOF and the parser ran all the way
+        // to the end of the prefix (e.g. a stop marker inside a quoted string),
+        // retry against a full in-memory snapshot before falling back to the
+        // file stream (`0xb28ee0` calls `0xb29980(meta)` to reset `meta`).
+        if !input.reached_eof && input.consumed_to_end() {
+            if let Ok(Some(mut full)) = Input::prepare(&m, save) {
+                let full_ptr = full.stream.0.as_mut_ptr() as usize;
+                (save as *mut usize).write(full_ptr);
+                let full_res = ORIGINAL_PARSE_META.get()(meta, save);
+                (save as *mut usize).write(full.original);
+                return full_res;
+            }
+            return ORIGINAL_PARSE_META.get()(meta, save);
+        }
+        result
+    })
 }
 
 #[called_by_game]
@@ -103,6 +192,7 @@ extern "C" fn load(world: usize, save: usize) -> usize {
 }
 
 resume!(LOAD_RESUME: LOAD_CONTINUE = LOAD_NEXT);
+resume!(META_UNKNOWN_RESUME: META_UNKNOWN_CONTINUE = META_LOOP_CONTINUE);
 
 #[unsafe(naked)]
 extern "C" fn load_stub() {
@@ -111,5 +201,13 @@ extern "C" fn load_stub() {
         "jmp qword ptr [rip + {next}]",
         load = sym load,
         next = sym LOAD_CONTINUE,
+    );
+}
+
+#[unsafe(naked)]
+extern "C" fn skip_meta_unknown() {
+    std::arch::naked_asm!(
+        "jmp qword ptr [rip + {next}]",
+        next = sym META_UNKNOWN_CONTINUE,
     );
 }

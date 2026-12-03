@@ -41,7 +41,7 @@ use crate::native::objects::campaign::{
         STATE_RELIGION as COUNTRY_RELIGION, TAG as COUNTRY_TAG,
     },
     country_diplomacy::{SUBJECTS as DIPLO_SUBJECTS, SUBJECT_COUNT as DIPLO_SUBJECT_COUNT},
-    functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA},
+    functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA, SUBJECT_TYPE as SUBJECT_TYPE_FN},
     geometry::ADJACENT as GEOM_ADJ_BEGIN,
     globals::{COUNTRY_MANAGER, WORLD},
     province::{
@@ -50,9 +50,9 @@ use crate::native::objects::campaign::{
     },
     religion::PAPACY as RELIGION_PAPACY,
     tag,
-    world::{COUNTRIES_COUNT as WORLD_COUNTRIES_COUNT, PROVINCES as WORLD_PROVINCES},
+    world::{COUNTRIES as WORLD_COUNTRIES, COUNTRIES_COUNT as WORLD_COUNTRIES_COUNT, PROVINCES as WORLD_PROVINCES},
 };
-use crate::native::points::Point;
+use crate::native::points::{Function, Point};
 use crate::native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -85,6 +85,14 @@ const OUTER_LOOP_ENTRY_DONE: usize = 0x94146e;
 const LOOP_START: usize = 0x941dc7;
 const LOOP_DONE: usize = 0x941fd7;
 
+// New-game country-init loop (`0x773b20` L535..L600): wraps the per-country
+// `0x772800` calls in a batch world inverted index.
+const SETUP_BATCH_ENTER: usize = 0x7743d7;
+const SETUP_BATCH_ENTER_DONE: usize = 0x7743e6;
+const SETUP_BATCH_EXIT: usize = 0x774928;
+const SETUP_BATCH_EXIT_DONE: usize = 0x77493b;
+const POST_SETUP_1B6300: usize = 0x1b6300;
+
 const OVERLORD_TAG_FN: usize = 0x3d7c00;
 const PROVINCE_BORDERS_TAG_FN: usize = 0xa1d330;
 
@@ -92,17 +100,36 @@ const CULTURE_GROUP: usize = 0x88;
 const COUNTRY_IS_SUBJECT: usize = COUNTRY_OVERLORD + 7;
 const COUNTRY_RELATIONS_END: usize = COUNTRY_RELATIONS + 8;
 const SUBJECT_TYPE_EXTENDS_BORDER: usize = 0x121;
+const SUBJECT_TYPE_COLONIAL_CORES: usize = 0x143;
 const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
 
 const GEOM_ADJ_END: usize = GEOM_ADJ_BEGIN + 8;
 const PROVINCE_CORES_END: usize = PROVINCE_CORES_BEGIN + 8;
 const PROVINCE_COLONIAL_REGION: usize = 0x8a0;
+const PROVINCE_CONTINENT: usize = 0x560;
+const PROVINCE_LANDMASS: usize = 0x340;
 const CURIA_TORDESILLAS_ARRAY: usize = 0x78;
 
 const FLAG_SAME_CULTURE_GROUP: u32 = 1 << 0;
 const FLAG_HAS_CORE: u32 = 1 << 1;
 const FLAG_HAS_BORDER: u32 = 1 << 2;
 const FLAG_HAS_CLAIM: u32 = 1 << 3;
+
+type PostSetupFn = unsafe extern "C" fn(usize);
+static POST_SETUP_FN: Function<PostSetupFn> = Function::new();
+
+#[derive(Default)]
+struct WorldBatchIndex {
+    active: bool,
+    built: bool,
+    max_countries: usize,
+    country_by_idx: Vec<usize>,
+    border_subjects_by_overlord: Vec<Vec<usize>>,
+    cg_owners: FastMap<usize, Vec<i16>>,
+    core_owners: Vec<Vec<i16>>,
+    claim_owners: Vec<Vec<i16>>,
+    tordesillas_provs: Vec<Vec<(i16, usize)>>,
+}
 
 #[derive(Default)]
 struct RefreshContext {
@@ -117,11 +144,15 @@ struct RefreshContext {
     province_count: usize,
     border_candidates: FastMap<i16, Vec<usize>>,
     dirty_owners: Vec<i16>,
+    batch_table_ready: bool,
+    flags_by_b: Vec<u8>,
+    dirty_b: Vec<usize>,
 }
 
 #[derive(Default)]
 struct RefreshStack {
     ctx: RefreshContext,
+    batch: WorldBatchIndex,
 }
 
 thread_local! {
@@ -231,16 +262,202 @@ unsafe fn init_header(m: &crate::native::memory::Memory, ctx: &mut RefreshContex
     ctx.province_count = if provinces_base != 0 { provinces_end.saturating_sub(provinces_base) / PROVINCE_SIZE } else { 0 };
 }
 
-unsafe fn prepare_context(m: &crate::native::memory::Memory, ctx: &mut RefreshContext, country_a: usize, world: usize) {
+#[inline]
+unsafe fn fast_province_overseas(m: &crate::native::memory::Memory, prov: usize, capital: usize) -> bool {
+    if prov != 0 && capital != 0 {
+        if unsafe { *((prov + PROVINCE_CONTINENT) as *const usize) } == unsafe { *((capital + PROVINCE_CONTINENT) as *const usize) } {
+            return false;
+        }
+        let lm_p = unsafe { *((prov + PROVINCE_LANDMASS) as *const usize) };
+        let lm_c = unsafe { *((capital + PROVINCE_LANDMASS) as *const usize) };
+        if lm_p != 0 && lm_p == lm_c {
+            return false;
+        }
+    }
+    unsafe { province_overseas(m, prov, capital) }
+}
+
+unsafe fn rebuild_batch_cores(batch: &mut WorldBatchIndex, world: usize, provinces_base: usize, province_count: usize) {
+    for v in &mut batch.core_owners {
+        v.clear();
+    }
+    let active_ptr = unsafe { *((world + WORLD_COUNTRIES) as *const *const usize) };
+    let active_count = unsafe { *((world + WORLD_COUNTRIES_COUNT) as *const i32) };
+    if active_ptr.is_null() || active_count <= 0 {
+        return;
+    }
+    for ci in 0..(active_count as usize) {
+        let b = unsafe { *active_ptr.add(ci) };
+        if b == 0 {
+            continue;
+        }
+        let owned_ptr = unsafe { *((b + COUNTRY_OWNED_DATA) as *const *const i32) };
+        let owned_count = unsafe { *((b + COUNTRY_OWNED_COUNT) as *const i32) };
+        if owned_ptr.is_null() || owned_count <= 0 {
+            continue;
+        }
+        let b_idx = tag_idx(unsafe { *((b + COUNTRY_TAG) as *const u64) });
+        if b_idx < 0 {
+            continue;
+        }
+        for i in 0..(owned_count as usize) {
+            let pid = unsafe { *owned_ptr.add(i) };
+            if pid < 0 || (pid as usize) >= province_count {
+                continue;
+            }
+            let prov = provinces_base + (pid as usize) * PROVINCE_SIZE;
+            let mut cur = unsafe { *((prov + PROVINCE_CORES_BEGIN) as *const *const u64) };
+            let end = unsafe { *((prov + PROVINCE_CORES_END) as *const *const u64) };
+            while cur != end {
+                let c_idx = tag_idx(unsafe { *cur });
+                if c_idx >= 0 && (c_idx as usize) < batch.core_owners.len() {
+                    let list = &mut batch.core_owners[c_idx as usize];
+                    if list.last().copied() != Some(b_idx) {
+                        list.push(b_idx);
+                    }
+                }
+                cur = unsafe { cur.add(1) };
+            }
+        }
+    }
+}
+
+unsafe fn build_batch_index(m: &crate::native::memory::Memory, batch: &mut WorldBatchIndex, world: usize, provinces_base: usize, province_count: usize) {
+    batch.country_by_idx.clear();
+    batch.border_subjects_by_overlord.clear();
+    batch.cg_owners.clear();
+    batch.core_owners.clear();
+    batch.claim_owners.clear();
+    batch.tordesillas_provs.clear();
+
+    let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
+    let max_countries = unsafe { countries::list_and_count(country_mgr) }.map(|(_, n)| n).unwrap_or(0);
+    batch.max_countries = max_countries;
+    batch.country_by_idx.resize(max_countries, 0);
+    batch.border_subjects_by_overlord.resize_with(max_countries, Vec::new);
+    batch.core_owners.resize_with(max_countries, Vec::new);
+    batch.claim_owners.resize_with(max_countries, Vec::new);
+
+    if let Some((countries_data, countries_count)) = unsafe { countries::list_and_count(country_mgr) } {
+        let countries_data = countries_data as *const usize;
+        for i in 0..countries_count {
+            let c = unsafe { *countries_data.add(i) };
+            if c == 0 {
+                continue;
+            }
+            let c_idx = tag_idx(unsafe { *((c + COUNTRY_TAG) as *const u64) });
+            if c_idx >= 0 && (c_idx as usize) < max_countries {
+                batch.country_by_idx[c_idx as usize] = c;
+            }
+            if unsafe { *((c + COUNTRY_IS_SUBJECT) as *const u8) } != 0 {
+                let ov_idx = tag_idx(unsafe { *((c + COUNTRY_OVERLORD) as *const u64) });
+                if ov_idx >= 0 && (ov_idx as usize) < max_countries && unsafe { subject_extends_border(c) } {
+                    batch.border_subjects_by_overlord[ov_idx as usize].push(c);
+                }
+            }
+        }
+    }
+
+    let active_ptr = unsafe { *((world + WORLD_COUNTRIES) as *const *const usize) };
+    let active_count = unsafe { *((world + WORLD_COUNTRIES_COUNT) as *const i32) };
+    if !active_ptr.is_null() && active_count > 0 {
+        for ci in 0..(active_count as usize) {
+            let b = unsafe { *active_ptr.add(ci) };
+            if b == 0 {
+                continue;
+            }
+            let owned_ptr = unsafe { *((b + COUNTRY_OWNED_DATA) as *const *const i32) };
+            let owned_count = unsafe { *((b + COUNTRY_OWNED_COUNT) as *const i32) };
+            if owned_ptr.is_null() || owned_count <= 0 {
+                continue;
+            }
+            let b_idx = tag_idx(unsafe { *((b + COUNTRY_TAG) as *const u64) });
+            if b_idx < 0 || (b_idx as usize) >= max_countries {
+                continue;
+            }
+            batch.country_by_idx[b_idx as usize] = b;
+
+            for i in 0..(owned_count as usize) {
+                let pid = unsafe { *owned_ptr.add(i) };
+                if pid < 0 || (pid as usize) >= province_count {
+                    continue;
+                }
+                let prov = provinces_base + (pid as usize) * PROVINCE_SIZE;
+
+                let cult = unsafe { *((prov + PROVINCE_CULTURE) as *const usize) };
+                if cult != 0 {
+                    let cg = unsafe { *((cult + CULTURE_GROUP) as *const usize) };
+                    let list = batch.cg_owners.entry(cg).or_default();
+                    if list.last().copied() != Some(b_idx) {
+                        list.push(b_idx);
+                    }
+                }
+
+                let mut cur = unsafe { *((prov + PROVINCE_CORES_BEGIN) as *const *const u64) };
+                let end = unsafe { *((prov + PROVINCE_CORES_END) as *const *const u64) };
+                while cur != end {
+                    let c_idx = tag_idx(unsafe { *cur });
+                    if c_idx >= 0 && (c_idx as usize) < max_countries {
+                        let list = &mut batch.core_owners[c_idx as usize];
+                        if list.last().copied() != Some(b_idx) {
+                            list.push(b_idx);
+                        }
+                    }
+                    cur = unsafe { cur.add(1) };
+                }
+
+                let mut node = unsafe { *((prov + PROVINCE_CLAIMS_HEAD) as *const usize) };
+                while node != 0 {
+                    let c_idx = tag_idx(unsafe { *(node as *const u64) });
+                    if c_idx >= 0 && (c_idx as usize) < max_countries {
+                        let list = &mut batch.claim_owners[c_idx as usize];
+                        if list.last().copied() != Some(b_idx) {
+                            list.push(b_idx);
+                        }
+                    }
+                    node = unsafe { *((node + 0x10) as *const usize) };
+                }
+
+                let col = unsafe { *((prov + PROVINCE_COLONIAL_REGION) as *const usize) };
+                if col != 0 {
+                    let inner = unsafe { *((col + 0x10) as *const usize) };
+                    if inner != 0 {
+                        let region_idx = unsafe { *((inner + 0x10) as *const u32) } as usize;
+                        if region_idx >= batch.tordesillas_provs.len() {
+                            batch.tordesillas_provs.resize_with(region_idx + 1, Vec::new);
+                        }
+                        batch.tordesillas_provs[region_idx].push((b_idx, prov));
+                    }
+                }
+            }
+        }
+    }
+
+    batch.built = true;
+}
+
+unsafe fn is_colonial_core_subject(m: &crate::native::memory::Memory, country: usize) -> bool {
+    if unsafe { *((country + COUNTRY_IS_SUBJECT) as *const u8) } == 0 || unsafe { *((country + COUNTRY_OWNED_COUNT) as *const i32) } <= 0 {
+        return false;
+    }
+    type SubjectTypeFn = unsafe extern "C" fn(usize) -> usize;
+    let f: SubjectTypeFn = unsafe { std::mem::transmute(m.at(SUBJECT_TYPE_FN.rva())) };
+    let stype = unsafe { f(country) };
+    stype != 0 && unsafe { *((stype + SUBJECT_TYPE_COLONIAL_CORES) as *const u8) } != 0
+}
+
+unsafe fn prepare_context(m: &crate::native::memory::Memory, st: &mut RefreshStack, country_a: usize, world: usize) {
+    let ctx = &mut st.ctx;
     unsafe { init_header(m, ctx, country_a, world) };
+    ctx.batch_table_ready = false;
     for owner in ctx.dirty_owners.drain(..) {
         if let Some(v) = ctx.border_candidates.get_mut(&owner) {
             v.clear();
         }
     }
     // Tag index 0 (`REB` / `---`) is shared by every uncolonized, wasteland,
-    // and sea province, which are not listed in `COUNTRY_OWNED_DATA`. Fall back
-    // to the exact per-province scan for `a_idx == 0`.
+    // and sea province, which are not listed in `COUNTRY_OWNED_DATA`. Handled
+    // by `eval_reb_flags` with hoisted overlord & fast continent/landmass checks.
     if ctx.a_idx == 0 {
         return;
     }
@@ -253,19 +470,35 @@ unsafe fn prepare_context(m: &crate::native::memory::Memory, ctx: &mut RefreshCo
     let mut sources = Vec::with_capacity(8);
     sources.push(country_a);
 
-    let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
-    if let Some((countries_data, countries_count)) = unsafe { countries::list_and_count(country_mgr) } {
-        let countries_data = countries_data as *const usize;
-        for i in 0..countries_count {
-            let c = unsafe { *countries_data.add(i) };
-            if c == 0 || c == country_a {
-                continue;
+    if st.batch.active {
+        if !st.batch.built {
+            unsafe { build_batch_index(m, &mut st.batch, world, ctx.provinces_base, ctx.province_count) };
+        } else if unsafe { is_colonial_core_subject(m, country_a) } {
+            // `0x2e64f0` just added colonial-subject cores and removed overlord cores on A's provinces.
+            unsafe { rebuild_batch_cores(&mut st.batch, world, ctx.provinces_base, ctx.province_count) };
+        }
+        if ctx.a_idx >= 0 && (ctx.a_idx as usize) < st.batch.border_subjects_by_overlord.len() {
+            for &sub in &st.batch.border_subjects_by_overlord[ctx.a_idx as usize] {
+                if sub != country_a {
+                    sources.push(sub);
+                }
             }
-            if unsafe { *((c + COUNTRY_IS_SUBJECT) as *const u8) } != 0
-                && tag_idx(unsafe { *((c + COUNTRY_OVERLORD) as *const u64) }) == ctx.a_idx
-                && unsafe { subject_extends_border(c) }
-            {
-                sources.push(c);
+        }
+    } else {
+        let country_mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
+        if let Some((countries_data, countries_count)) = unsafe { countries::list_and_count(country_mgr) } {
+            let countries_data = countries_data as *const usize;
+            for i in 0..countries_count {
+                let c = unsafe { *countries_data.add(i) };
+                if c == 0 || c == country_a {
+                    continue;
+                }
+                if unsafe { *((c + COUNTRY_IS_SUBJECT) as *const u8) } != 0
+                    && tag_idx(unsafe { *((c + COUNTRY_OVERLORD) as *const u64) }) == ctx.a_idx
+                    && unsafe { subject_extends_border(c) }
+                {
+                    sources.push(c);
+                }
             }
         }
     }
@@ -316,6 +549,96 @@ unsafe fn prepare_context(m: &crate::native::memory::Memory, ctx: &mut RefreshCo
                 cur += ADJ_STRIDE;
             }
         }
+    }
+
+    if st.batch.active && st.batch.built && ctx.a_idx >= 0 && (ctx.a_idx as usize) < st.batch.max_countries {
+        for b in ctx.dirty_b.drain(..) {
+            ctx.flags_by_b[b] = 0;
+        }
+        if ctx.flags_by_b.len() < st.batch.max_countries {
+            ctx.flags_by_b.resize(st.batch.max_countries, 0);
+        }
+        let mark = |flags_by_b: &mut [u8], dirty_b: &mut Vec<usize>, b_idx: i16, bit: u8| {
+            let u = b_idx as usize;
+            if b_idx >= 0 && u < flags_by_b.len() {
+                if flags_by_b[u] == 0 {
+                    dirty_b.push(u);
+                }
+                flags_by_b[u] |= bit;
+            }
+        };
+
+        if let Some(owners) = st.batch.cg_owners.get(&ctx.a_culture_group) {
+            for &b_idx in owners {
+                mark(&mut ctx.flags_by_b, &mut ctx.dirty_b, b_idx, FLAG_SAME_CULTURE_GROUP as u8);
+            }
+        }
+        for &b_idx in &st.batch.core_owners[ctx.a_idx as usize] {
+            mark(&mut ctx.flags_by_b, &mut ctx.dirty_b, b_idx, FLAG_HAS_CORE as u8);
+        }
+        for &b_idx in &st.batch.claim_owners[ctx.a_idx as usize] {
+            mark(&mut ctx.flags_by_b, &mut ctx.dirty_b, b_idx, FLAG_HAS_CLAIM as u8);
+        }
+
+        // Border candidates (only actual neighbors of A or A's `0x121`-subjects).
+        for &b_idx in &ctx.dirty_owners {
+            if b_idx < 0 || (b_idx as usize) >= st.batch.country_by_idx.len() {
+                continue;
+            }
+            let country_b = st.batch.country_by_idx[b_idx as usize];
+            if country_b == 0 {
+                continue;
+            }
+            let Some(cands) = ctx.border_candidates.get(&b_idx) else {
+                continue;
+            };
+            if cands.is_empty() {
+                continue;
+            }
+            if unsafe { overlord_matches(m, country_b, ctx.a_idx) } {
+                continue;
+            }
+            let b_tag = unsafe { *((country_b + COUNTRY_TAG) as *const u64) };
+            let b_kind = (b_tag >> tag::KIND) as u8;
+            let b_capital = unsafe { *((country_b + COUNTRY_CAPITAL) as *const usize) };
+            for &prov in cands {
+                if (b_kind == 1 || unsafe { fast_province_overseas(m, prov, b_capital) })
+                    && unsafe { fast_province_overseas(m, prov, ctx.a_capital) }
+                    && unsafe { province_borders_tag(m, prov, ctx.a_tag) }
+                {
+                    mark(&mut ctx.flags_by_b, &mut ctx.dirty_b, b_idx, FLAG_HAS_BORDER as u8);
+                    break;
+                }
+            }
+        }
+
+        // Treaty of Tordesillas (only for Catholic A that holds a colonial region).
+        if ctx.curia_tordesillas != 0 {
+            for (region_idx, provs) in st.batch.tordesillas_provs.iter().enumerate() {
+                let holder_tag = unsafe { *((ctx.curia_tordesillas + region_idx * 8) as *const u64) };
+                if tag_idx(holder_tag) != ctx.a_idx {
+                    continue;
+                }
+                for &(b_idx, prov) in provs {
+                    let u = b_idx as usize;
+                    if b_idx < 0 || u >= st.batch.country_by_idx.len() || (ctx.flags_by_b[u] & FLAG_HAS_BORDER as u8) != 0 {
+                        continue;
+                    }
+                    let country_b = st.batch.country_by_idx[u];
+                    if country_b == 0 || unsafe { overlord_matches(m, country_b, ctx.a_idx) } {
+                        continue;
+                    }
+                    let b_tag = unsafe { *((country_b + COUNTRY_TAG) as *const u64) };
+                    let b_kind = (b_tag >> tag::KIND) as u8;
+                    let b_capital = unsafe { *((country_b + COUNTRY_CAPITAL) as *const usize) };
+                    if (b_kind == 1 || unsafe { fast_province_overseas(m, prov, b_capital) }) && unsafe { fast_province_overseas(m, prov, ctx.a_capital) } {
+                        mark(&mut ctx.flags_by_b, &mut ctx.dirty_b, b_idx, FLAG_HAS_BORDER as u8);
+                    }
+                }
+            }
+        }
+
+        ctx.batch_table_ready = true;
     }
 }
 
@@ -418,9 +741,62 @@ fn pack_flags(same_cg: bool, has_core: bool, has_border: bool, has_claim: bool) 
         | (if has_claim { FLAG_HAS_CLAIM } else { 0 })
 }
 
+/// Fast path for `a_idx == 0` (`REB` / `---`), hoisting the per-country
+/// overlord check out of the province loop and pruning same-continent /
+/// same-landmass provinces before calling `0x9fabe0` or `0xa1d330`.
+unsafe fn eval_reb_flags(m: &crate::native::memory::Memory, ctx: &RefreshContext, country_b: usize) -> u32 {
+    let owned_ptr = unsafe { *((country_b + COUNTRY_OWNED_DATA) as *const *const i32) };
+    let owned_count = unsafe { *((country_b + COUNTRY_OWNED_COUNT) as *const i32) };
+    if owned_ptr.is_null() || owned_count <= 0 {
+        return 0;
+    }
+    let b_tag = unsafe { *((country_b + COUNTRY_TAG) as *const u64) };
+    let b_kind = (b_tag >> tag::KIND) as u8;
+    let b_capital = unsafe { *((country_b + COUNTRY_CAPITAL) as *const usize) };
+    let b_is_a_subject = unsafe { overlord_matches(m, country_b, ctx.a_idx) };
+
+    let mut same_cg = false;
+    let mut has_core = false;
+    let mut has_claim = false;
+    let mut has_border = false;
+
+    for i in 0..(owned_count as usize) {
+        let pid = unsafe { *owned_ptr.add(i) };
+        if pid < 0 || (pid as usize) >= ctx.province_count {
+            continue;
+        }
+        let prov = ctx.provinces_base + (pid as usize) * PROVINCE_SIZE;
+        if !same_cg {
+            let cult = unsafe { *((prov + PROVINCE_CULTURE) as *const usize) };
+            if cult != 0 && unsafe { *((cult + CULTURE_GROUP) as *const usize) } == ctx.a_culture_group {
+                same_cg = true;
+            }
+        }
+        if !has_core && unsafe { province_has_core_of(prov, ctx.a_idx) } {
+            has_core = true;
+        }
+        if !has_claim && unsafe { province_has_claim_of(prov, ctx.a_idx) } {
+            has_claim = true;
+        }
+        if !has_border
+            && !b_is_a_subject
+            && (b_kind == 1 || unsafe { fast_province_overseas(m, prov, b_capital) })
+            && unsafe { fast_province_overseas(m, prov, ctx.a_capital) }
+            && (unsafe { province_is_tordesillas_of(ctx, prov) } || unsafe { province_borders_tag(m, prov, ctx.a_tag) })
+        {
+            has_border = true;
+        }
+        if same_cg && has_core && has_claim && (b_is_a_subject || has_border) {
+            break;
+        }
+    }
+
+    pack_flags(same_cg, has_core, has_border, has_claim)
+}
+
 unsafe fn eval_fast_flags(m: &crate::native::memory::Memory, ctx: &RefreshContext, country_b: usize) -> u32 {
     if ctx.a_idx == 0 {
-        return unsafe { eval_native_flags(m, ctx, country_b) };
+        return unsafe { eval_reb_flags(m, ctx, country_b) };
     }
     let owned_ptr = unsafe { *((country_b + COUNTRY_OWNED_DATA) as *const *const i32) };
     let owned_count = unsafe { *((country_b + COUNTRY_OWNED_COUNT) as *const i32) };
@@ -429,6 +805,9 @@ unsafe fn eval_fast_flags(m: &crate::native::memory::Memory, ctx: &RefreshContex
     }
     let b_tag = unsafe { *((country_b + COUNTRY_TAG) as *const u64) };
     let b_idx = tag_idx(b_tag);
+    if ctx.batch_table_ready && b_idx >= 0 && (b_idx as usize) < ctx.flags_by_b.len() {
+        return ctx.flags_by_b[b_idx as usize] as u32;
+    }
     let b_kind = (b_tag >> tag::KIND) as u8;
     let b_capital = unsafe { *((country_b + COUNTRY_CAPITAL) as *const usize) };
 
@@ -443,8 +822,8 @@ unsafe fn eval_fast_flags(m: &crate::native::memory::Memory, ctx: &RefreshContex
             b_is_a_subject = unsafe { overlord_matches(m, country_b, ctx.a_idx) };
             if !b_is_a_subject {
                 for &prov in cands {
-                    if (b_kind == 1 || unsafe { province_overseas(m, prov, b_capital) })
-                        && unsafe { province_overseas(m, prov, ctx.a_capital) }
+                    if (b_kind == 1 || unsafe { fast_province_overseas(m, prov, b_capital) })
+                        && unsafe { fast_province_overseas(m, prov, ctx.a_capital) }
                         && unsafe { province_borders_tag(m, prov, ctx.a_tag) }
                     {
                         has_border = true;
@@ -485,7 +864,10 @@ unsafe fn eval_fast_flags(m: &crate::native::memory::Memory, ctx: &RefreshContex
                 checked_overlord = true;
                 b_is_a_subject = unsafe { overlord_matches(m, country_b, ctx.a_idx) };
             }
-            if !b_is_a_subject && (b_kind == 1 || unsafe { province_overseas(m, prov, b_capital) }) && unsafe { province_overseas(m, prov, ctx.a_capital) } {
+            if !b_is_a_subject
+                && (b_kind == 1 || unsafe { fast_province_overseas(m, prov, b_capital) })
+                && unsafe { fast_province_overseas(m, prov, ctx.a_capital) }
+            {
                 has_border = true;
             }
         }
@@ -495,6 +877,40 @@ unsafe fn eval_fast_flags(m: &crate::native::memory::Memory, ctx: &RefreshContex
     }
 
     pack_flags(same_cg, has_core, has_border, has_claim)
+}
+
+#[called_by_game]
+extern "C" fn enter_knowledge_batch() {
+    crate::base::guarded("country knowledge batch enter", || {
+        STATE.with(|cell| {
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                st.batch.active = true;
+                st.batch.built = false;
+                st.ctx.active_country = 0;
+            }
+        });
+    });
+}
+
+#[called_by_game]
+unsafe extern "C" fn leave_knowledge_batch_and_post(world: usize) {
+    crate::base::guarded("country knowledge batch exit", || {
+        STATE.with(|cell| {
+            if let Ok(mut st) = cell.try_borrow_mut() {
+                st.batch.active = false;
+                st.batch.built = false;
+                st.batch.country_by_idx.clear();
+                st.batch.border_subjects_by_overlord.clear();
+                st.batch.cg_owners.clear();
+                st.batch.core_owners.clear();
+                st.batch.claim_owners.clear();
+                st.batch.tordesillas_provs.clear();
+                st.ctx.active_country = 0;
+                st.ctx.batch_table_ready = false;
+            }
+        });
+        unsafe { POST_SETUP_FN.get()(world + 0x1c20) };
+    });
 }
 
 #[called_by_game]
@@ -522,7 +938,7 @@ unsafe extern "C" fn relation_flags_for_stub(country_a: usize, country_b: usize)
             return unsafe { eval_native_flags(&m, &tmp, country_b) };
         };
         if st.ctx.active_country != country_a {
-            unsafe { prepare_context(&m, &mut st.ctx, country_a, world) };
+            unsafe { prepare_context(&m, &mut st, country_a, world) };
         }
         let ours = unsafe { eval_fast_flags(&m, &st.ctx, country_b) };
         if speed::checked(&SPEED_UP) {
@@ -538,6 +954,36 @@ unsafe extern "C" fn relation_flags_for_stub(country_a: usize, country_b: usize)
 
 resume!(OUTER_LOOP_RESUME: OUTER_LOOP_ENTRY_DONE_AT = OUTER_LOOP_ENTRY_DONE);
 resume!(RELATION_FLAGS_RESUME: RELATION_FLAGS_DONE_AT = LOOP_DONE);
+resume!(SETUP_BATCH_ENTER_RESUME: SETUP_BATCH_ENTER_DONE_AT = SETUP_BATCH_ENTER_DONE);
+resume!(SETUP_BATCH_EXIT_RESUME: SETUP_BATCH_EXIT_DONE_AT = SETUP_BATCH_EXIT_DONE);
+
+#[unsafe(naked)]
+extern "C" fn setup_batch_enter_stub() {
+    std::arch::naked_asm!(
+        "mov rcx, rdi",
+        "mov [rsp + 0x60], rcx",
+        "cdqe",
+        "mov [rsp + 0x48], rax",
+        call_rust!(call enter_knowledge_batch),
+        "jmp qword ptr [rip + {done}]",
+        enter_knowledge_batch = sym enter_knowledge_batch,
+        done = sym SETUP_BATCH_ENTER_DONE_AT,
+    );
+}
+
+#[unsafe(naked)]
+extern "C" fn setup_batch_exit_stub() {
+    std::arch::naked_asm!(
+        call_rust!(
+            "mov rcx, r13",
+            call leave_knowledge_batch_and_post,
+        ),
+        "lea rcx, [r13 + 0x1c20]",
+        "jmp qword ptr [rip + {done}]",
+        leave_knowledge_batch_and_post = sym leave_knowledge_batch_and_post,
+        done = sym SETUP_BATCH_EXIT_DONE_AT,
+    );
+}
 
 #[unsafe(naked)]
 extern "C" fn outer_loop_entry_stub() {
@@ -619,6 +1065,27 @@ fn points() -> Vec<Point> {
         Point::keep(0x941ea8, "48 8b 86 c0 04 00 00 48 85 c0", "country knowledge province claim scan").uses(&[PROVINCE_CLAIMS_HEAD]),
         Point::keep(0x941f45, "4c 8b b6 a0 08 00 00", "country knowledge province colonial region").uses(&[PROVINCE_COLONIAL_REGION]),
         Point::keep(0x941f66, "49 8b 4e 10 8b 51 10 48 8b 40 78", "country knowledge curia tordesillas array").uses(&[CURIA_TORDESILLAS_ARRAY]),
+        Point::jump(
+            SETUP_BATCH_ENTER,
+            "48 8b cf 48 89 4c 24 60 48 98 48 89 44 24 48",
+            "new-game country-init knowledge batch entry",
+            setup_batch_enter_stub as *const () as usize,
+            &SETUP_BATCH_ENTER_RESUME,
+        ),
+        Point::keep(SETUP_BATCH_ENTER_DONE, "48 85 c0 0f 8e 39 05 00 00", "new-game country-init loop count check"),
+        Point::jump(
+            SETUP_BATCH_EXIT,
+            "49 8d 8d 20 1c 00 00 e8 cc 19 a4 ff 49 8d 8d 20 1c 00 00",
+            "new-game country-init knowledge batch exit",
+            setup_batch_exit_stub as *const () as usize,
+            &SETUP_BATCH_EXIT_RESUME,
+        ),
+        Point::keep(SETUP_BATCH_EXIT_DONE, "e8 70 1c a4 ff e8 2b ea ff ff", "after new-game country-init loop"),
+        Point::keep(POST_SETUP_1B6300, "40 57 41 54 41 55 41 56 48 83 ec 38 48 8b 05 65", "post country-init helper").recorded(POST_SETUP_FN.slot()),
+        Point::keep(0x9fabe4, "48 8b 82 60 05 00 00 48 39 81 60 05 00 00", "province continent check in is_separated").uses(&[PROVINCE_CONTINENT]),
+        Point::keep(0x9fabfd, "48 8b 81 40 03 00 00 48 85 c0 74 30 4c 8b 82 40 03 00 00 4d 85 c0 74 24", "province landmass check in is_separated")
+            .uses(&[PROVINCE_LANDMASS]),
+        Point::keep(0x774481, "80 b8 43 01 00 00 00", "colonial-core subject type flag").uses(&[SUBJECT_TYPE_COLONIAL_CORES]),
     ]
 }
 

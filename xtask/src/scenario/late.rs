@@ -45,8 +45,10 @@ fn loads_after(year: u32, years: u32, save_every: u32) -> bool {
 
 /// The checkable speed-ups that must check at least one answer during `checked`
 /// (hidden, silent, early + late observe runs with autosaves). `music` is omitted
-/// because silent hidden runs do not necessarily stream music tracks, and
-/// `dlc-verify` is omitted because it only runs on a `dlc_signature` miss.
+/// because silent hidden runs do not necessarily stream music tracks,
+/// `dlc-verify` is omitted because it only runs on a `dlc_signature` miss, and
+/// `save-list-sort` is omitted because remote `menu.load` does not open the
+/// Saved Games UI tab.
 const REQUIRED_CHECKED: &[&str] = &[
     "lookups",
     "listed-folders",
@@ -66,12 +68,16 @@ const REQUIRED_CHECKED: &[&str] = &[
     "country-distances",
     "flag-atlas",
     "token-lookup",
+    "naval-supply",
+    "save-parse",
+    "discovery-spread",
+    "opinion-cache",
 ];
 
 /// Checkable speed-ups intentionally excluded from [`REQUIRED_CHECKED`] because
 /// hidden/silent standard observe runs do not reliably trigger them.
 #[cfg(test)]
-const OMITTED_CHECKED: &[&str] = &["music", "dlc-verify"];
+const OMITTED_CHECKED: &[&str] = &["music", "dlc-verify", "save-list-sort"];
 
 /// Parses `<name>: <checked> answer(s) checked, <differed> differing from the game's`.
 fn parse_check_line(line: &str) -> Option<(String, u64, u64)> {
