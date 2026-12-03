@@ -18,6 +18,17 @@ fn sensitive(key: &str) -> bool {
         || key.ends_with("_ticket")
 }
 
+fn is_eu4_script_object_token(text: &str, start: usize, key: &str, command: bool, query: bool, quoted_key: bool) -> bool {
+    const PREFIX: &[u8] = b"script object ";
+    !command
+        && !query
+        && !quoted_key
+        && key.eq_ignore_ascii_case("token")
+        && start >= PREFIX.len()
+        && text.as_bytes()[start - PREFIX.len()..start].eq_ignore_ascii_case(PREFIX)
+        && (start == PREFIX.len() || !text.as_bytes()[start - PREFIX.len() - 1].is_ascii_alphanumeric())
+}
+
 /// Redacts known credential fields without printing or persisting their value.
 /// Noncredential switches such as `-userdir` and `-harmony_core` remain useful.
 pub fn redact(text: &str) -> String {
@@ -41,13 +52,24 @@ pub fn redact(text: &str) -> String {
         let query = start > 0 && matches!(bytes[start - 1], b'?' | b'&');
         let quoted_key = bytes.get(at).is_some_and(|b| matches!(b, b'"' | b'\''));
         let key = text[start..at].trim_start_matches('-');
+        if is_eu4_script_object_token(text, start, key, command, query, quoted_key) {
+            continue;
+        }
         let authorization = ["authorization", "proxy-authorization", "proxy_authorization"].iter().any(|field| key.eq_ignore_ascii_case(field));
         let mut next = at;
-        if bytes.get(next).is_some_and(|b| matches!(b, b'"' | b'\'')) {
+        if quoted_key {
             next += 1;
         }
-        let separated = bytes.get(next).is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'=' | b':'));
-        if !separated {
+        let sep_start = next;
+        while bytes.get(next).is_some_and(|b| matches!(b, b' ' | b'\t')) {
+            next += 1;
+        }
+        let has_punct_sep = bytes.get(next).is_some_and(|b| matches!(b, b'=' | b':'));
+        let has_space_sep = next > sep_start;
+        // Whitespace alone separates a key from its value only for command-line
+        // flags (such as `-ticket four`). In prose and game logs, require `=` or
+        // `:` so words like `tokens with` or `shared_trade_secrets name` stay intact.
+        if !has_punct_sep && !(command && has_space_sep) {
             continue;
         }
         while bytes.get(next).is_some_and(|b| matches!(b, b' ' | b'\t' | b'=' | b':')) {
@@ -145,5 +167,23 @@ mod tests {
             "eu4.exe --pdx-launcher-session-token [redacted] --paradox-account-userid [redacted]"
         );
         assert_eq!(redact("a normal error in rendering"), "a normal error in rendering");
+    }
+
+    #[test]
+    fn noncredential_prose_and_eu4_script_object_tokens_are_preserved() {
+        let script_error =
+            r#"[triggerimplementation.cpp:27226]: Script error! Script Object Token: "is_great_power", Error: Trigger condition set on the wrong scope"#;
+        assert_eq!(redact(script_error), script_error);
+
+        let unicode_summary = "229713 script and save tokens with legacy escapes";
+        assert_eq!(redact(unicode_summary), unicode_summary);
+
+        let opinion_modifier = "[opinion_modifier.cpp:339]: Opinion Modifier #640 tag = shared_trade_secrets name = Shared Trade Secrets";
+        assert_eq!(redact(opinion_modifier), opinion_modifier);
+
+        // Actual token key-value fields remain redacted even when unquoted or spaced.
+        assert_eq!(redact(r#"Token: "secret-value", Error: invalid"#), r#"Token: "[redacted]", Error: invalid"#);
+        assert_eq!(redact("access_token = secret-value"), "access_token = [redacted]");
+        assert_eq!(redact(r#"{"token" : "secret-value"}"#), r#"{"token" : "[redacted]"}"#);
     }
 }
