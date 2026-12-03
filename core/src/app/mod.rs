@@ -148,6 +148,8 @@ fn wire_all() {
         answer_memory: dev::answer_memory,
         #[cfg(feature = "dev")]
         answer_performance: dev::answer_performance,
+        #[cfg(feature = "dev")]
+        answer_framework_ui: framework_ui::answer_debug,
     });
 }
 

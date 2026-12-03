@@ -1687,6 +1687,107 @@ pub fn device_reset() {
     }
 }
 
+/// Read-only inspection of the live framework UI layout and state for
+/// developer builds (`dev` feature). Never mutates UI state or bypasses input.
+#[cfg(feature = "dev")]
+pub(crate) fn answer_debug(
+    request: eu4_harmony_remote::framework_ui::FrameworkUiRequest,
+) -> std::result::Result<eu4_harmony_remote::framework_ui::FrameworkUiAnswer, eu4_harmony_remote::Error> {
+    use eu4_harmony_remote::{
+        framework_ui::{Control, FrameworkUiAnswer, FrameworkUiRequest, PixelRect, UiState},
+        Code, Error,
+    };
+
+    let FrameworkUiRequest::State {} = request;
+    let guard = UI.lock().unwrap_or_else(|e| e.into_inner());
+    let ui = guard.as_ref().ok_or_else(|| Error::new(Code::NotReady, "framework UI has not rendered a frame yet"))?;
+    let shell = &ui.shell;
+    let scale = shell.scale;
+    let to_px = |r: Rect| PixelRect { x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale };
+
+    let ctx = shell.corner_context();
+    let corner_context = match ctx {
+        CornerContext::None => "none",
+        CornerContext::MainMenu => "main_menu",
+        CornerContext::InGameMenu => "in_game_menu",
+    }
+    .to_string();
+
+    let corner_items = if ctx != CornerContext::None && !shell.modal() {
+        let w = |key: &str, args: &[(&str, &str)]| shell.host.words(key, args);
+        corner(ctx, shell.screen, &ui.font, &w)
+            .into_iter()
+            .map(|item| Control {
+                id: match item.opens {
+                    Opens::About => "about",
+                    Opens::Mods => "mods",
+                    Opens::Settings => "settings",
+                }
+                .into(),
+                kind: "corner".into(),
+                label: item.label,
+                enabled: true,
+                selected: None,
+                in_viewport: true,
+                rect: to_px(item.rect),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let active_modal = if shell.discard_prompt.is_some() {
+        "discard_prompt"
+    } else if shell.restart_prompt.is_some() {
+        "restart_prompt"
+    } else if shell.mods.is_some() {
+        "mods"
+    } else if shell.settings.is_some() {
+        "settings"
+    } else {
+        "none"
+    }
+    .to_string();
+
+    let settings_page = shell.settings.as_ref().and_then(|s| s.window.side.as_ref()).and_then(|side| Page::ALL.get(side.selected)).map(|p| {
+        match p {
+            Page::LanguageFonts => "language_fonts",
+            Page::Sessions => "sessions",
+            Page::GameSpeed => "game_speed",
+            Page::Achievements => "achievements",
+            Page::Display => "display",
+            Page::Sound => "sound",
+            Page::Advanced => "advanced",
+            Page::About => "about",
+        }
+        .to_string()
+    });
+
+    let inspected_window = shell.active_modal().or_else(|| shell.notice.as_ref().map(|(_, w)| w));
+    let (window, controls) = match inspected_window {
+        Some(w) => {
+            let (bounds, controls) = w.debug_controls(&ui.font, scale);
+            (Some(bounds), controls)
+        }
+        None => (None, Vec::new()),
+    };
+
+    Ok(FrameworkUiAnswer::State(UiState {
+        width: shell.screen.0 * scale,
+        height: shell.screen.1 * scale,
+        scale,
+        corner_context,
+        active_modal,
+        settings_page,
+        language: shell.display_language().id().to_string(),
+        notice_visible: shell.notice.is_some(),
+        notice_title: shell.notice.as_ref().map(|(_, w)| w.title.clone()),
+        corner_items,
+        window,
+        controls,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

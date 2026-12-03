@@ -342,6 +342,12 @@ macro_rules! capability_groups {
                     .map_or_else(|| Err(Error::new(Code::Unavailable, "dev performance capability unavailable")), |h| (h.answer_performance)(request).map_err(Error::from))
                     .map(Answer::Performance),
             ),
+            #[cfg(feature = "dev")]
+            FrameworkUi => Outcome::Done(
+                crate::capabilities::hooks()
+                    .map_or_else(|| Err(Error::new(Code::Unavailable, "dev framework_ui capability unavailable")), |h| (h.answer_framework_ui)(request))
+                    .map(Answer::FrameworkUi),
+            ),
             Input(input: External) => input::run(request, game),
             Desktop(desktop),
             Decision(decisions),
