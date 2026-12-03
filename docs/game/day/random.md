@@ -14,6 +14,8 @@
 
 **The count** `[0x23494b0]` is read by 48 functions, among them the day's checksum record that multiplayer compares (`0x743aa0`), the world's save (`0x74ff30`) and the game's start (`0x8757e0`). A load sets the generator from the save's seed and count ([late-game.md](../ai/work-scheduling.md), "Whether a game repeats its days"); with `-seed` the first load of a process sets the seed to the switch's and the count to 0.
 
+**New-game seed pick** `0xad0880()` (called from main-menu page show `0x10daf60`, single-player setup start `0x1120280`, `0x111fe10`, `0x11281c0`, and `0x1410e20`) resets `[0x23494b0] = 0` and writes the new seed to `[0x23494b4]` (from `[0x23581c4]` when `[0x23581c0]` is set, otherwise from the clock `[0x23494a8]`). The seed command handler `0x847960` copies `seed`/`count` into `[0x23494b4]`/`[0x23494b0]` and initializes `&0x2325220` via `0x14c6f50(&0x2325220, seed)`.
+
 ## How the game's own parallel stages draw
 
 `0x14c74c0`(location, line, table) fills a table of 1000 numbers from the global generator and adds 1000 to the count; three phases call it on the main thread before their stages: the day's body (`0x75bbe0`), the provinces' passes (`0x75b2d0`) and the monthly update (`0x75d690`).

@@ -137,6 +137,10 @@ pub struct TestSwitches {
     /// that a page growing in a game, the names on the map built again with
     /// it, can be tried (`core/src/text/unicode/fill.rs`).
     pub grow_pages: bool,
+    /// Fixes the new-game RNG seed chosen in `0xad0880` without setting EU4's
+    /// `-seed` flag (`[0x23581c0]`), keeping multi-threaded AI active
+    /// (`core/src/dev/fixed_rng.rs`).
+    pub fixed_rng_seed: Option<u32>,
 }
 
 /// The test switch `agents-order`.
@@ -280,7 +284,7 @@ impl Options {
         });
         let switches = &self.test_switches;
         lines.push(format!(
-            "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}",
+            "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, fixed-rng-seed {}",
             on(switches.fail_startup),
             on(switches.test_notice),
             on(switches.crash),
@@ -291,7 +295,8 @@ impl Options {
             on(switches.game_shares_ai_draws),
             format!("{:?}", switches.agents_order).to_lowercase(),
             switches.post.len(),
-            on(switches.grow_pages)
+            on(switches.grow_pages),
+            switches.fixed_rng_seed.map_or_else(|| "off".to_string(), |s| s.to_string())
         ));
         lines.push(match self.crossings.enabled {
             true => format!("crossings: on (a report every {} day(s))", self.crossings.report_every),

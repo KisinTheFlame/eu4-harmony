@@ -773,7 +773,10 @@ unsafe extern "C" fn build_timeline_data(this: usize, world: usize, base: usize)
     reset_playback_state();
     let m = crate::native::hooked_memory();
     match try_build_timeline_data(&m, this, world, base) {
-        Ok(()) => this,
+        Ok(()) => {
+            log!("repair: timeline built cleanly");
+            this
+        }
         Err(err) => {
             log!("repair: timeline build fell back to native builder: {err}");
             unsafe { ORIGINAL_BUILD.get()(this, world, base) }

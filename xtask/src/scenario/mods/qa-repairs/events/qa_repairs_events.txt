@@ -43,3 +43,21 @@ province_event = {
 		remove_reform_center = protestant
 	}
 }
+
+# Gives FRA's subject ORL three independence supporters and then ends the
+# subject relation so `supporters` teardown (`0xa61900`) walks a multi-node list.
+country_event = {
+	id = qa_repairs.4
+	title = "qa_repairs.4.t"
+	desc = "qa_repairs.4.d"
+	picture = DIPLOMACY_eventPicture
+	is_triggered_only = yes
+
+	option = {
+		name = "qa_repairs.4.a"
+		ENG = { support_independence_of = ORL }
+		BUR = { support_independence_of = ORL }
+		CAS = { support_independence_of = ORL }
+		free_vassal = ORL
+	}
+}

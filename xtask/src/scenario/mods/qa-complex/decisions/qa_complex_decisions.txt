@@ -1,0 +1,50 @@
+country_decisions = {
+	qa_complex_decision_1 = {
+		potential = {
+			ai = no
+			is_year = 1444
+			stability = -3
+			always = no
+		}
+		allow = {
+			adm_power = 10
+			dip_power = 10
+			mil_power = 10
+		}
+		effect = {
+			add_prestige = 1
+		}
+	}
+	qa_complex_decision_2 = {
+		potential = {
+			ai = no
+			is_year = 1444
+			stability = -3
+			always = no
+		}
+		allow = {
+			adm_power = 10
+			dip_power = 10
+			mil_power = 10
+		}
+		effect = {
+			add_prestige = 1
+		}
+	}
+	qa_complex_decision_3 = {
+		potential = {
+			ai = no
+			is_year = 1444
+			stability = -3
+			always = no
+		}
+		allow = {
+			adm_power = 10
+			dip_power = 10
+			mil_power = 10
+		}
+		effect = {
+			add_prestige = 1
+		}
+	}
+}

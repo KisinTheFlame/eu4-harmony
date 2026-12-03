@@ -49,7 +49,7 @@ fn swept(c: &Capability) -> bool {
     let name = c.name();
     let left_out = matches!(name.as_str(), "menu.load" | "menu.start" | "menu.return" | "desktop.show");
     let input = c.group == "input" && name != "input.get";
-    !left_out && !input && !matches!(c.group, "memory" | "performance")
+    !left_out && !input && !matches!(c.group, "memory" | "performance" | "framework_ui")
 }
 
 /// A place the capabilities are asked in.

@@ -2128,9 +2128,13 @@ fn kept() {}
         let checked = Checked::of(&crate::app::this_build::declared());
         let mut unchecked = Vec::new();
         for file in &files {
+            let rel = file.strip_prefix(&root).unwrap().display().to_string();
+            // `dev/` modules are only compiled and declared in `dev` builds.
+            if !cfg!(feature = "dev") && (rel.starts_with("dev\\") || rel.starts_with("dev/")) {
+                continue;
+            }
             let text = std::fs::read_to_string(file).unwrap();
             let file_mod = file_module_path(&root, file);
-            let rel = file.strip_prefix(&root).unwrap().display().to_string();
             for (expr, rva) in memory_at_rvas(&text, &file_mod, &index) {
                 if !checked.contains(rva) {
                     unchecked.push(format!("{rel}: {expr} -> {rva:#x} is not covered by any dependency point"));

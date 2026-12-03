@@ -392,8 +392,9 @@ pub(crate) fn restore_after_load(m: &Memory, manager: usize, mode: i32) {
     if !is_restorable_mode(mode) || manager == 0 || m.vslot(manager, map_manager::REFRESH).ok() != Some(m.at(REFRESH)) {
         return;
     }
-    if let Err(e) = REFRESH.call(m, [manager, mode as usize, 0, 1]) {
-        log!("map: restoring map mode {mode} after in-game load failed: {e}");
+    match REFRESH.call(m, [manager, mode as usize, 0, 1]) {
+        Ok(_) => log!("map: restored map mode {mode} after in-game load"),
+        Err(e) => log!("map: restoring map mode {mode} after in-game load failed: {e}"),
     }
 }
 

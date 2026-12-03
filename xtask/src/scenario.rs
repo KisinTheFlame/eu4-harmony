@@ -11,17 +11,27 @@
 //! (docs/dev-tools.md#test-games). Only cargo, for the builds, and the game run as
 //! programs of their own.
 mod achievements;
+mod campaign;
+mod cli;
+mod concurrency;
+mod coverage;
 mod crash_dumps;
 mod extensions;
+mod features;
 mod font_growth;
+mod framework_ui;
 mod game;
 mod late;
 mod leak;
 mod logs;
 mod perf;
+mod quarantine;
 mod repairs;
 mod sessions;
+mod snapshot;
 mod sweep;
+mod text;
+mod visual;
 mod windows;
 
 pub use game::{days_between, Game, Played, Stop};
@@ -149,6 +159,11 @@ pub trait Scenario: Sync {
     fn expects_crash(&self) -> bool {
         false
     }
+    /// Substrings of framework log lines intentionally produced and validated
+    /// by this scenario (ignored by the global zero-tolerance log audit).
+    fn expected_log_patterns(&self) -> &'static [&'static str] {
+        &[]
+    }
     fn parameters(&self) -> &'static [Parameter];
     /// Plays the game, handed at its main menu, keeping in `record` what it
     /// found as it goes: a scenario that ends early keeps what it had.
@@ -177,12 +192,19 @@ fn all() -> Vec<&'static dyn Scenario> {
     vec![
         &sweep::Sweep,
         &sessions::Sessions,
+        &campaign::Campaign,
+        &features::Features,
+        &text::Text,
+        &concurrency::Concurrency,
+        &framework_ui::FrameworkUi,
         &achievements::Achievements,
         &extensions::Extensions,
         &windows::Windows,
         &repairs::Repairs,
+        &quarantine::Quarantine,
         &font_growth::FontGrowth,
         &crash_dumps::CrashDumps,
+        &cli::Cli,
         &late::LONG_1800,
         &late::CHECKED,
         &perf::PERF_EARLY,
@@ -216,7 +238,25 @@ const SETS: &[Set] = &[
     Set {
         name: "release",
         about: "the release gate: end-to-end framework regression checks across the real game",
-        scenarios: &["sweep", "sessions", "achievements", "extensions", "windows", "repairs", "font-growth", "crash-dumps", "long-1800", "checked"],
+        scenarios: &[
+            "sweep",
+            "sessions",
+            "campaign",
+            "features",
+            "text",
+            "concurrency",
+            "framework-ui",
+            "achievements",
+            "extensions",
+            "windows",
+            "repairs",
+            "quarantine",
+            "font-growth",
+            "crash-dumps",
+            "cli",
+            "long-1800",
+            "checked",
+        ],
         jobs: claim::AT_ONCE,
     },
     Set {
@@ -645,18 +685,25 @@ fn play(scenario: &dyn Scenario, parameters: &Parameters, game: &mut Game, owner
         Err(Stop::Hung(_)) => game.end(),
         _ => {}
     }
-    let mut troubles = match (&user, &logs_before) {
-        (Ok(user), Some(mark)) => mark.troubles(user),
-        _ => Vec::new(),
-    };
+    let loaded_mods: Vec<String> = scenario.mods(parameters).into_iter().filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(String::from)).collect();
+    let mut expected_patterns: Vec<&str> = scenario.expected_log_patterns().to_vec();
     if scenario.expects_crash() {
-        // Expected controlled-crash scenarios validate their own `crash:` lines;
-        // unexpected panics or fatal framework errors still fail them.
-        troubles.retain(|line| !line.contains("crash:"));
+        expected_patterns.push("crash:");
     }
+    let audit = match (&user, &logs_before) {
+        (Ok(user), Some(mark)) => mark.audit(user, &expected_patterns, &loaded_mods),
+        _ => logs::HealthAudit::default(),
+    };
+    let troubles = audit.framework_issues;
+    let game_error_issues = audit.game_error_issues;
+    let unexpected_crashes = if !scenario.expects_crash() { user.as_ref().ok().map(|u| u.new_crash_folders(&crashes)).unwrap_or_default() } else { Vec::new() };
     if ended.is_ok() {
-        if let Some(line) = troubles.first() {
+        if let Some(folder) = unexpected_crashes.first() {
+            ended = Err(Stop::Failed(format!("unexpected crash folder created: {}", folder.display())));
+        } else if let Some(line) = troubles.first() {
             ended = Err(Stop::Failed(format!("the framework logged: {line}")));
+        } else if let Some(line) = game_error_issues.first() {
+            ended = Err(Stop::Failed(format!("EU4 error.log reported: {line}")));
         }
     }
     let (outcome, why) = match &ended {
@@ -672,6 +719,12 @@ fn play(scenario: &dyn Scenario, parameters: &Parameters, game: &mut Game, owner
     entry["alone"] = json!(scenario.alone());
     if !troubles.is_empty() {
         entry["framework_troubles"] = json!(troubles);
+    }
+    if !game_error_issues.is_empty() {
+        entry["game_error_log_issues"] = json!(game_error_issues);
+    }
+    if !unexpected_crashes.is_empty() {
+        entry["unexpected_crashes"] = json!(unexpected_crashes.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
     }
     if let Some(mut crash_entry) = crash_value {
         if !troubles.is_empty() {
@@ -783,6 +836,12 @@ fn markdown(report: &Value) -> String {
                 md.extend(logged);
                 md.push("```".into());
             }
+        }
+        let game_errors: Vec<String> = s["game_error_log_issues"].as_array().into_iter().flatten().map(text).collect();
+        if !game_errors.is_empty() {
+            md.extend([String::new(), "### EU4 error.log records".into(), String::new(), "```text".into()]);
+            md.extend(game_errors);
+            md.push("```".into());
         }
         if let Some(scenario) = find_reporter(&text(&s["name"])) {
             let record = &s["record"];
@@ -953,13 +1012,14 @@ mod tests {
         let sess = find("sessions").unwrap();
         let sess_params = Parameters::of(sess, &[]).unwrap();
         let missing = missing_saves(&[(sess, sess_params)], &dir);
-        assert_eq!(missing.len(), 3);
+        assert_eq!(missing.len(), 4);
         assert!(missing.iter().all(|m| m.starts_with("sessions:") && m.contains("cargo xtask saves fetch")));
 
         let custom = dir.join("custom.eu4");
         std::fs::write(&custom, b"custom").unwrap();
         std::fs::write(dir.join("test-中文-1444.eu4"), b"utf8").unwrap();
         std::fs::write(dir.join("test-ironman-1444.eu4"), b"ironman").unwrap();
+        std::fs::write(dir.join("observer-1800.7.1.eu4"), b"late").unwrap();
         let overridden = Parameters::of(sess, &[("sessions".into(), "first_save".into(), custom.display().to_string())]).unwrap();
         assert!(missing_saves(&[(sess, overridden)], &dir).is_empty());
 
