@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub(crate) mod ai_strategy;
 pub(crate) mod army_checks;
 pub(crate) mod country_knowledge;
 pub(crate) mod daily_strength;
@@ -12,6 +13,7 @@ pub(crate) mod loading;
 pub(crate) mod loading_times;
 pub(crate) mod modifier_set;
 pub(crate) mod modifier_sums;
+pub(crate) mod opinion_cache;
 pub(crate) mod pool;
 pub(crate) mod pops;
 pub(crate) mod regiment_upkeep;

@@ -46,9 +46,11 @@
 //! `folder` is shared by `lookups` and `listed`: a folder's listing and the
 //! names Windows reads as they are written, written once.
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub mod children;
 pub mod country_distances;
+pub mod discovery_spread;
 pub mod distance_scratch;
 pub mod dlc_verify;
 pub mod flag_atlas;
@@ -58,17 +60,36 @@ pub mod loading_screen;
 pub mod localisation;
 pub mod lookups;
 pub mod music;
+pub mod naval_supply;
 pub mod opens;
 pub mod parameters;
+pub mod province_modifiers;
 pub mod province_shapes;
 pub mod save_input;
+pub mod save_list;
+pub mod save_parse;
+pub mod save_switch_reset;
+pub mod stack_walks;
 pub mod token_lookup;
 pub mod transfer;
 pub mod trigger_profile;
+pub mod ui_textures;
+
+/// Shared reusable worker pool for parallel loading/recalculation speed-ups
+/// (`country_distances`, `naval_supply`). Lazily initialized on first batch use.
+pub(crate) fn pool() -> &'static crate::speed::pool::WorkerPool {
+    static POOL: OnceLock<crate::speed::pool::WorkerPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map(usize::from).unwrap_or(4);
+        let wanted = cores.saturating_sub(1).clamp(1, 7);
+        crate::speed::pool::WorkerPool::new("eu4-harmony loading", "loading pool", wanted, || {})
+    })
+}
 
 /// Where the game and the player's files are, once known; before the game
 /// reads its music.
 pub fn set_folders(game_dir: &Path, user_dir: &Path) {
     music::set_folder(user_dir);
     lookups::set_roots(game_dir, user_dir);
+    save_list::set_user_dir(user_dir);
 }
