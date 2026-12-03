@@ -7,8 +7,20 @@
 //! 2. Reformation-center conversion reference cleanup when a province being
 //!    converted by center A becomes center B and center A is then removed,
 //!    verified through continued daily updates, save state and in-game reload.
-use super::{game::set_setting, text, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+//! 3. Independence-supporter teardown (`repairs/supporters.rs`) when a vassal
+//!    with multiple supporters is released (`qa_repairs.4`), verified through
+//!    daily ticks, save and reload.
+//! 4. Timeline history playback (`repairs/timeline.rs`) on a late save
+//!    (`observer-1800.7.1`), verifying clean builder completion, playback frame
+//!    progression and clean exit back to the session.
+use super::{
+    game::{read_setting, set_setting},
+    logs::Mark,
+    text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop,
+};
 use eu4_harmony_remote::{
+    countries::{Country, CountryRequest, RelationKind},
+    input::{Button, InputRequest},
     menu::MenuRequest,
     mercenaries::{Company, MercenaryRequest},
     questions::{Question, QuestionRequest},
@@ -36,7 +48,7 @@ impl Scenario for Repairs {
     }
 
     fn about(&self) -> &'static str {
-        "targeted native repairs: UTF-8 mercenary color-code removal and reformation-center conversion detach across saves and reloads"
+        "targeted native repairs: UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown and timeline history playback"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -44,18 +56,23 @@ impl Scenario for Repairs {
     }
 
     fn minutes(&self) -> u32 {
-        1
+        3
     }
 
     fn parameters(&self) -> &'static [Parameter] {
-        &[]
+        &[Parameter { name: "late_save", default: "observer-1800.7.1", about: "late save used for timeline history playback verification" }]
+    }
+
+    fn saves(&self, parameters: &Parameters) -> Vec<String> {
+        vec![parameters.text("late_save")]
     }
 
     fn mods(&self, _: &Parameters) -> Vec<PathBuf> {
         vec![crate::repo().join("xtask/src/scenario/mods").join(MOD)]
     }
 
-    fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
+    fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
+        let late_save = crate::saves::save_name(&parameters.text("late_save"));
         let user = game.user()?;
         game.end();
         set_setting(&user.path().join("settings.txt"), "compress_autosave", "no")?;
@@ -123,6 +140,91 @@ impl Scenario for Repairs {
             "center_b_target_after_10_days": b_present.and_then(|c| c.target),
             "reloaded_and_advanced": true,
         });
+
+        // 3. Independence-supporter teardown when a supported vassal (ORL) is released.
+        let fra_before: Country = game.ask(&CountryRequest::Get { country: CountryTag(*b"FRA") })?;
+        let orl_was_subject = fra_before.relations.iter().any(|r| r.kind == RelationKind::Subject && r.country == CountryTag(*b"ORL"));
+        game.check(orl_was_subject, "expected ORL to be a subject of FRA before qa_repairs.4")?;
+        fire_event(game, "event qa_repairs.4")?;
+        let fra_after: Country = game.ask(&CountryRequest::Get { country: CountryTag(*b"FRA") })?;
+        let orl_released = !fra_after.relations.iter().any(|r| r.kind == RelationKind::Subject && r.country == CountryTag(*b"ORL"));
+        game.check(orl_released, "ORL was still listed as a FRA subject after qa_repairs.4")?;
+        game.run(10)?;
+        let _ = write_complete_autosave(game)?;
+        let _: Session = game.ask(&MenuRequest::Load { save: "autosave".into() })?;
+        game.run(5)?;
+        record["supporters"] = json!({
+            "subject": "ORL",
+            "was_subject": orl_was_subject,
+            "released": orl_released,
+            "reloaded_and_advanced": true,
+        });
+
+        // 4. Timeline history playback on a late save (`repairs/timeline.rs`).
+        let core_mark = Mark::of(&user);
+        let _: Session = game.ask(&MenuRequest::Load { save: late_save.clone() })?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        // Switch out of observe mode into a living country so the regular
+        // `speed_controls` bar with `button_timeline` is shown and enabled.
+        game.console("tag SWE")?;
+        std::thread::sleep(Duration::from_millis(400));
+        let () = game.ask(&TimeRequest::Pause {})?;
+        answer_all_questions(game)?;
+        let ui_scale = read_setting(&user.path().join("settings.txt"), "game_ui_scale")
+            .or_else(|| read_setting(&user.path().join("settings.txt"), "gui_scale"))
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|&s| s > 0.25 && s <= 4.0)
+            .unwrap_or(1.0);
+        let full_frame = visual::capture(game, None)?;
+        full_frame.assert_not_blank(game, "pre-timeline late save")?;
+
+        // `button_timeline` in `interface/speed_controls.gui` is UPPER_RIGHT at
+        // (-252, 18) with a 25x25 frame; `timeline_controls` is UPPER_LEFT with
+        // 42x42 `timeline_pause` at (69, 53) and `timeline_veryfast` at (237, 53).
+        let timeline_btn_x = (full_frame.width as f64 + (-252.0 + 12.0) * ui_scale).round().clamp(0.0, (full_frame.width - 1) as f64) as u32;
+        let timeline_btn_y = ((18.0 + 12.0) * ui_scale).round().clamp(0.0, (full_frame.height - 1) as f64) as u32;
+        let veryfast_x = ((237.0 + 21.0) * ui_scale).round() as u32;
+        let veryfast_y = ((53.0 + 21.0) * ui_scale).round() as u32;
+        let pause_x = ((69.0 + 21.0) * ui_scale).round() as u32;
+        let pause_y = ((53.0 + 21.0) * ui_scale).round() as u32;
+
+        let () =
+            game.ask(&InputRequest::Click { x: timeline_btn_x, y: timeline_btn_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let msgs = core_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+            if let Some(fallback) = msgs.iter().find(|m| m.contains("repair: timeline build fell back")) {
+                return Err(Stop::Failed(format!("timeline repair fell back to native builder: {fallback}")));
+            }
+            if msgs.iter().any(|m| m.contains("repair: timeline built cleanly")) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(Stop::Failed("timeline repair did not log clean build within 20 s after clicking button_timeline".into()));
+            }
+            let _: Session = game.session()?;
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        let opened = visual::capture(game, Some(50))?;
+        opened.assert_not_blank(game, "timeline opened")?;
+        let () = game.ask(&InputRequest::Click { x: veryfast_x, y: veryfast_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+        std::thread::sleep(Duration::from_millis(1800));
+        let playing = visual::capture(game, Some(50))?;
+        playing.assert_not_blank(game, "timeline playback")?;
+        let diff = visual::assert_frames_changed(game, &opened, &playing, 0.0005, "timeline playback")?;
+        let () = game.ask(&InputRequest::Click { x: pause_x, y: pause_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+        std::thread::sleep(Duration::from_millis(200));
+        let () =
+            game.ask(&InputRequest::Click { x: timeline_btn_x, y: timeline_btn_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+        std::thread::sleep(Duration::from_millis(400));
+        let _: Session = game.session()?;
+        record["timeline"] = json!({
+            "save": late_save,
+            "ui_scale": ui_scale,
+            "built_cleanly": true,
+            "playback_diff_ratio": (diff * 10000.0).round() / 10000.0,
+        });
         game.return_to_menu()
     }
 
@@ -143,6 +245,18 @@ impl Scenario for Repairs {
                 text(&record["reformation_center"]["center_a_removed"]),
                 text(&record["reformation_center"]["center_b_target_after_10_days"]),
                 text(&record["reformation_center"]["reloaded_and_advanced"])
+            ),
+            format!(
+                "Independence-supporter teardown ({}): released {}, reloaded & advanced {}.",
+                text(&record["supporters"]["subject"]),
+                text(&record["supporters"]["released"]),
+                text(&record["supporters"]["reloaded_and_advanced"])
+            ),
+            format!(
+                "Timeline playback ({}): built cleanly {}, playback frame diff ratio {}.",
+                text(&record["timeline"]["save"]),
+                text(&record["timeline"]["built_cleanly"]),
+                text(&record["timeline"]["playback_diff_ratio"])
             ),
         ]
     }

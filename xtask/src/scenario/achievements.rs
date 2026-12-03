@@ -3,7 +3,7 @@
 //! either `achievements_with_changed_checksum` or `achievements_outside_ironman`
 //! is off. The game's date never advances, so the scenario does not
 //! deliberately unlock an achievement on the platform.
-use super::{game::set_setting, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+use super::{game::set_setting, logs::Mark, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_remote::{menu::MenuRequest, session::Session, time::TimeRequest, CountryTag};
 use serde_json::{json, Value};
 use std::{
@@ -14,13 +14,15 @@ use std::{
 
 pub struct Achievements;
 
+const IRONMAN_SAVE: &str = "test-ironman-1444";
+
 impl Scenario for Achievements {
     fn name(&self) -> &'static str {
         "achievements"
     }
 
     fn about(&self) -> &'static str {
-        "non-ironman achievement tracking with a checksum-changing mod, an in-game load and both settings off"
+        "non-ironman achievement tracking with a checksum-changing mod, in-game loads (regular and ironman save checksum), and both settings off"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -28,11 +30,15 @@ impl Scenario for Achievements {
     }
 
     fn minutes(&self) -> u32 {
-        2
+        3
     }
 
     fn parameters(&self) -> &'static [Parameter] {
         &[]
+    }
+
+    fn saves(&self, _: &Parameters) -> Vec<String> {
+        vec![IRONMAN_SAVE.into()]
     }
 
     fn mods(&self, _: &Parameters) -> Vec<PathBuf> {
@@ -48,6 +54,7 @@ impl Scenario for Achievements {
         set_setting(&settings, "achievements_with_changed_checksum", "yes")?;
         set_setting(&settings, "achievements_outside_ironman", "yes")?;
         game.restart()?;
+        let core_mark = Mark::of(&user);
         let country = CountryTag(*b"CAS");
         let began: Session = game.ask(&MenuRequest::Start { country: Some(country) })?;
         let () = game.ask(&TimeRequest::Pause {})?;
@@ -63,6 +70,32 @@ impl Scenario for Achievements {
         record["after_load"] = after.json();
         game.check(!after.ironman && after.eligible, "the in-game load lost non-ironman modded achievement eligibility")?;
         game.check(after.tracked == before.tracked, "the in-game load changed the tracked achievement list while paused")?;
+
+        // Also exercise in-game load of an ironman save (`repairs/save_checksum.rs`
+        // + changed-checksum ironman load path).
+        game.return_to_menu()?;
+        let ironman_start: Session = game.ask(&MenuRequest::Load { save: IRONMAN_SAVE.into() })?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let ironman_reload: Session = game.ask(&MenuRequest::Load { save: IRONMAN_SAVE.into() })?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        game.check(
+            ironman_reload.date == ironman_start.date && ironman_reload.player == ironman_start.player,
+            format!(
+                "ironman in-game load changed date or player: {:?}/{} -> {:?}/{}",
+                ironman_start.player, ironman_start.date, ironman_reload.player, ironman_reload.date
+            ),
+        )?;
+        let checksum_fallback = core_mark
+            .messages(&user.core_log(), eu4_harmony_logging::CORE)
+            .into_iter()
+            .any(|m| m.contains("the save checksum of a file is summed by the game"));
+        game.check(!checksum_fallback, "save_checksum repair fell back to the game's file stream sum during in-game load")?;
+        record["ironman_in_game_load"] = json!({
+            "save": IRONMAN_SAVE,
+            "player": ironman_reload.player.map(|p| p.to_string()),
+            "date": ironman_reload.date.to_string(),
+            "save_checksum_repaired": !checksum_fallback,
+        });
 
         game.end();
         set_setting(&settings, "achievements_with_changed_checksum", "no")?;
@@ -103,6 +136,13 @@ impl Scenario for Achievements {
             if let Some(step) = record.get(key) {
                 lines.push(format!("| {label} | {} | {} | {} |", step["ironman"], step["eligible"], step["tracked_count"]));
             }
+        }
+        if let Some(im) = record.get("ironman_in_game_load") {
+            lines.push(String::new());
+            lines.push(format!(
+                "Ironman in-game load ({}): player {}, date {}, save_checksum repaired {}.",
+                im["save"], im["player"], im["date"], im["save_checksum_repaired"]
+            ));
         }
         lines
     }

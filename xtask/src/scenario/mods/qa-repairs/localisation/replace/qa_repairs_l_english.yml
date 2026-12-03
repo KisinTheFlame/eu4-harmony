@@ -9,3 +9,6 @@
  qa_repairs.3.t:0 "QA Remove Center A"
  qa_repairs.3.d:0 "Removes Protestant center A."
  qa_repairs.3.a:0 "OK"
+ qa_repairs.4.t:0 "QA Supporters Teardown"
+ qa_repairs.4.d:0 "Adds independence supporters for Orleans and frees Orleans."
+ qa_repairs.4.a:0 "OK"

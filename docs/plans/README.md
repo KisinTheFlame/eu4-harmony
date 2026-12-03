@@ -22,6 +22,10 @@ Choose work from a measured cost, explain the native reads/writes/shared state, 
 
 The accepted direction keeps the simulation and live GUI in one process; the separate drawing thread remains a fixed framework part. Full world double buffering and simulation relocation are not built. Any further separation needs a new ownership and synchronization argument, not the old aspiration that every role should never wait. See the [simulation/interface decision](../adr/2026-11-10-simulation-and-interface-take-turns.md) and [native frame lifecycle](../game/interface/frame-lifecycle.md).
 
+## Release QA
+
+Systematic upgrade of `cargo xtask scenario release` (global health audit, player-centric equivalence snapshots, 17-scenario topology, and anti-drift coverage guards) is tracked in [release-qa.md](release-qa.md).
+
 ## Other validation limits
 
 Test-game isolation still needs a deliberately concurrent launch through the player's Steam/launcher and a focused check for leakage into the player's user folder. Unicode shaping was deferred; floating/chat text and accent-insensitive place search lacked complete in-game examples. Workshop uninstall was not exercised in the historical first-install test. These are open checks, not reasons to keep routine build transcripts or screenshots.

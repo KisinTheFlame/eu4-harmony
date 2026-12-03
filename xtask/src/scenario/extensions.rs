@@ -76,6 +76,10 @@ impl Scenario for Extensions {
         MODS.iter().map(|m| crate::repo().join("xtask").join("src").join("scenario").join("mods").join(m)).collect()
     }
 
+    fn expected_log_patterns(&self) -> &'static [&'static str] {
+        &["qa-failing: on purpose", "extension \"qa-looping\": error in on_month: runtime error: stopped: it ran for more than 1 s", "qa-tasks boom on purpose"]
+    }
+
     fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
         let country = parameters.text("country");
         let tag = CountryTag::parse(&country).ok_or_else(|| Stop::Failed(format!("no country tag {country:?}")))?;

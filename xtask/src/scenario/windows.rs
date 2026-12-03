@@ -152,10 +152,29 @@ impl Scenario for Windows {
         wait_for_log(game, &ord_mark, ORDERING_MOD, "qa-ordering-pointer passed", Duration::from_secs(20))?;
 
         // 2c. Select an army so `single_unitpanel` opens with its attached button and
-        // glow icon, then advance 20 days (covering the derived-window hide path).
-        let selected = select_land_army(game)?;
+        // glow icon, then sweep cursor hover across the army panel and outliner while
+        // running at speed 5 (covering the derived-window hide path and 0.3.1 stale
+        // scrollbar scene-list regression).
+        let (selected, width, height) = select_land_army(game)?;
         let before = game.session()?.date;
-        let after = game.run(20)?;
+        let () = game.ask(&TimeRequest::SetSpeed { speed: 5 })?;
+        let () = game.ask(&TimeRequest::Resume {})?;
+        let mut hover_moves = 0u32;
+        for step in 0..12u32 {
+            let (gx, gy) = if step % 2 == 0 {
+                (120.0 + f64::from((step / 2) * 50), 360.0 + f64::from((step / 2) * 45))
+            } else {
+                ((width as f64 / ui_scale) - 120.0, 220.0 + f64::from((step / 2) * 50))
+            };
+            let px = (gx * ui_scale).round().clamp(0.0, width.saturating_sub(1) as f64) as u32;
+            let py = (gy * ui_scale).round().clamp(0.0, height.saturating_sub(1) as f64) as u32;
+            let () = game.ask(&InputRequest::Move { x: px, y: py, modifiers: None, scale: None })?;
+            hover_moves += 1;
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let mid = game.session()?.date;
+        let after = if mid.0 < before.0 + 20 { game.run((before.0 + 20 - mid.0) as u32)? } else { mid };
         game.check(after.0 > before.0, format!("time did not advance with army panel open: {before} -> {after}"))?;
 
         let ord_lines = ord_mark.extension_messages(&user, ORDERING_MOD);
@@ -176,6 +195,7 @@ impl Scenario for Windows {
             "ui_scale": ui_scale,
             "click": [click_x, click_y],
             "selected_army": selected.0.to_string(),
+            "hover_moves": hover_moves,
             "advanced_from": before.to_string(),
             "advanced_to": after.to_string(),
             "errors": ord_failures,
@@ -336,8 +356,9 @@ fn extension_failures(lines: &[String]) -> Vec<String> {
 }
 
 /// Centers the camera on one of the player's land armies and box-selects it
-/// around the viewport center, confirming selection through `army.selected`.
-fn select_land_army(game: &mut Game) -> Played<ArmyId> {
+/// around the viewport center, confirming selection through `army.selected`, and
+/// returns the selected army along with the viewport dimensions in pixels.
+fn select_land_army(game: &mut Game) -> Played<(ArmyId, u32, u32)> {
     let armies: Vec<Army> = game.ask(&ArmyRequest::List {})?;
     let land: Vec<&Army> = armies.iter().filter(|a| a.kind == ArmyKind::Army).collect();
     game.check(!land.is_empty(), "the country has no land army to select")?;
@@ -362,7 +383,7 @@ fn select_land_army(game: &mut Game) -> Played<ArmyId> {
             })?;
             std::thread::sleep(Duration::from_millis(250));
             if let Ok(selected) = game.try_ask::<ArmyId>(&ArmyRequest::Selected {}, Duration::from_secs(15))? {
-                return Ok(selected);
+                return Ok((selected, width, height));
             }
         }
     }
