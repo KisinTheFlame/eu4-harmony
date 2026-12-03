@@ -17,6 +17,8 @@ mod command_log;
 #[cfg(feature = "dev")]
 mod crossings;
 #[cfg(feature = "dev")]
+mod fixed_rng;
+#[cfg(feature = "dev")]
 mod memory_account;
 #[cfg(any(test, feature = "dev"))]
 pub(crate) mod options;
@@ -192,6 +194,7 @@ pub(crate) fn points() -> Vec<Point> {
     all.extend(crossings::points());
     all.extend(performance_hooks::points());
     all.extend(agents_order::points());
+    all.extend(fixed_rng::points());
     all
 }
 
@@ -218,6 +221,9 @@ pub(crate) fn installed_points(m: Memory, all: &mut Vec<Point>) {
     }
     if agents_order::chosen() {
         all.extend(agents_order::points());
+    }
+    if fixed_rng::chosen() {
+        all.extend(fixed_rng::points());
     }
     let watch = write_watch::chosen(&m);
     all.extend(watch.points());

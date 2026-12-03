@@ -93,6 +93,10 @@ post = []
 # a page growing in a game, the names on the map built again with it, can be
 # tried.
 grow-pages = false
+# Optional fixed u32 seed applied whenever a new game picks its global RNG seed
+# (`0xad0880`), without setting `-seed` (`[0x23581c0]`), keeping multi-threaded
+# AI active. Omit or leave commented out for normal clock-based seeds.
+# fixed-rng-seed = 1444
 
 # Logs what a game function writes to memory that was there before it was
 # called: the heap's blocks and eu4.exe's data, by the instruction and the
