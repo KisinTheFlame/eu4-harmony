@@ -27,6 +27,7 @@ use crate::native::hooks;
 use crate::native::objects::campaign::{
     classes::ARMY as ARMY_VTABLE,
     country,
+    functions::{COUNTRY_ARMY_STRENGTH, STATIC_LOGGER_INIT},
     modifiers::OWN as MODIFIERS_OWN,
     regiment, tag, unit,
     world::{COUNTRIES as WORLD_COUNTRIES_DATA, COUNTRIES_COUNT as WORLD_COUNTRIES_COUNT},
@@ -71,8 +72,6 @@ const COUNTRIES_PHASE: usize = 0x75b0d0;
 const COUNTRY_LOOP_ENTRY: usize = 0x75b1f3;
 const COUNTRY_LOOP_BODY: usize = 0x75b1fc;
 const COUNTRY_LOOP_DONE: usize = 0x75b242;
-const COUNTRY_ARMY_STRENGTH: usize = 0x93c790;
-const STATIC_LOGGER_INIT: usize = 0x14d4c80;
 
 const WORLD_AI_ACTIVE: usize = 0x7484;
 
@@ -388,8 +387,7 @@ extern "C" fn precompute_daily_strengths(world_ptr: usize) {
     // initialized once on the main thread before workers call `0x93c790`.
     let m = crate::native::hooked_memory();
     if !LOGGER_READY.swap(true, Ordering::Relaxed) {
-        let init_logger: unsafe extern "C" fn() -> usize = unsafe { std::mem::transmute(m.at(STATIC_LOGGER_INIT)) };
-        unsafe { init_logger() };
+        let _ = STATIC_LOGGER_INIT.call(&m, []);
     }
 
     MAIN_THREAD_ID.store(crate::base::thread_id(), Ordering::Relaxed);
@@ -506,7 +504,6 @@ fn points() -> Vec<Point> {
         Point::keep(0xd46bf1, "49 8b 8f d8 00 00 00", "army strength reads unit leader").uses(&[UNIT_LEADER]),
         Point::keep(0xaedf36, "48 8b ba 10 02 00 00 48 63 82 1c 02 00 00", "special unit modifiers array")
             .uses(&[COUNTRY_SPECIAL_MODS, COUNTRY_SPECIAL_MODS_COUNT]),
-        Point::keep(STATIC_LOGGER_INIT, "48 83 ec 28 65 48 8b 04 25 58 00 00 00 ba 08 00", "country army strength static logger init"),
     ]
 }
 

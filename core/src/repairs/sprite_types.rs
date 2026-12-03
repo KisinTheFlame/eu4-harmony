@@ -4,13 +4,9 @@
 //! graphics, stays loaded.
 use crate::base::called_by_game;
 use crate::{
-    native::objects::gui::{classes as gui_classes, sprite_type},
+    native::objects::gui::{classes as gui_classes, functions::SPRITE_TYPE_UNLOAD, sprite_type},
     native::points::{Function, Point},
 };
-
-/// `(sprite type)`: unloads a sprite type with its group of graphics
-/// (`0x14dc240`), letting its textures go; its [`sprite_type::UNLOAD`].
-const SPRITE_TYPE_UNLOAD: usize = 0x156d730;
 
 type SpriteTypeUnload = unsafe extern "C" fn(usize);
 static ORIGINAL_SPRITE_TYPE_UNLOAD: Function<SpriteTypeUnload> = Function::new();

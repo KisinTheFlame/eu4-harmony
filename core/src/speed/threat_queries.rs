@@ -42,7 +42,7 @@ use crate::native::objects::{
             HOSTILE as COUNTRY_ENEMIES_PTR, HOSTILE_COUNT as COUNTRY_ENEMIES_COUNT, MODIFIERS as COUNTRY_CACHED_DATA, RELATIONS as COUNTRY_RELATIONS,
             RELATION_SIZE as COUNTRY_RELATION_STRIDE, TAG as COUNTRY_TAG,
         },
-        functions::{ARMY_STRENGTH, COUNTRY_MODIFIERS},
+        functions::{ARMY_STRENGTH, COUNTRY_MODIFIERS, IS_PRIMITIVE as COUNTRY_PRIMITIVE_FN},
         geometry::{TERRAIN as GEOM_FLAGS, TERRAIN_TYPE as GEOM_TERRAIN_TYPE},
         globals::{COUNTRY_MANAGER, SPECIAL_COUNTRIES, WORLD, ZERO_STRENGTH_CONST},
         leader::REAL as LEADER_REAL_SLOT,
@@ -115,8 +115,6 @@ const THREAT_RATIO_QUERY: usize = 0x1998f0;
 const THREAT_SUM_QUERY: usize = 0x199500;
 /// Pure province highest-fort ZoC neighbor lookup (`0xa273a0(province) -> province_or_null`), read-only during `0x77d8a0`.
 const PROVINCE_FORT_ZOC_FN: usize = 0xa273a0;
-/// Pure primitive-country check (`0x40d2b0(country) -> u8`), read-only during `0x77d8a0`.
-const COUNTRY_PRIMITIVE_FN: usize = 0x40d2b0;
 /// Pure country military-access check (`0x368560(country, target_tag, p3, p4, tooltip_out) -> u8`).
 const COUNTRY_ACCESS_FN: usize = 0x368560;
 /// Read-only hostile-army tag probe at a province and incoming neighbors (`0xedd00`).
