@@ -1,13 +1,13 @@
 //! Reading the map's provinces and the countries: the provinces' graph,
 //! fog of war and discovery, and who is at war with whom. One army or fleet is
 //! read by [`super::army`].
-use super::{country, fail, player::Eyes, special_countries, Ctx, GResult, InWorld, Status, Tag};
+use super::{country, fail, player::Eyes, special_countries, GResult, InWorld, Status, Tag};
 use crate::native::{
     memory::Memory,
     objects::campaign::{adjacency, countries as countries_fields, country as country_fields, geometry, globals, province},
     points::{GameFunction, Point},
 };
-const STRAIT_BLOCKED: GameFunction<2> = GameFunction::at(0x96f650);
+pub(super) const STRAIT_BLOCKED: GameFunction<2> = GameFunction::at(0x96f650);
 /// The game's getters of a province's base tax, production and manpower, as
 /// triggers and the province window read them: (unused, out, province).
 const BASE_TAX: GameFunction<3> = GameFunction::at(0x6de7a0);
@@ -85,7 +85,7 @@ pub(super) fn development(m: &Memory, province: usize) -> GResult<i32> {
     tax.checked_add(production).and_then(|sum| sum.checked_add(manpower)).ok_or_else(|| "province development overflow".to_string().into())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Edge {
     to: u32,
     through: i32,
@@ -184,17 +184,28 @@ fn read_node(m: &Memory, first: usize, id: usize, count: usize) -> GResult<Node>
     })
 }
 
-/// Re-reads a cached node's identity and adjacency so a changed map is never
-/// served from the cache.
-fn validate_node(m: &Memory, n: &Node, count: usize) -> GResult<()> {
-    let fresh = read_node(m, n.address - n.id as usize * province::SIZE, n.id as usize, count)?;
-    if fresh.geometry != n.geometry
-        || fresh.adjacent != n.adjacent
-        || fresh.adjacent_end != n.adjacent_end
-        || fresh.land != n.land
-        || fresh.lake != n.lake
-        || fresh.impassable != n.impassable
-        || fresh.edges != n.edges
+/// Re-reads a cached node's identity, terrain flags and adjacency vector header
+/// so a changed map is never served from the cache. EU4 populates
+/// `geometry::ADJACENT` once at map load (`0x87fa10`) and does not mutate
+/// individual edge records in place, so `[adjacent, adjacent_end)` contents are
+/// not re-decoded on every lookup.
+fn validate_node(m: &Memory, n: &Node) -> GResult<()> {
+    if m.u32(n.address + province::ID)? != n.id {
+        return Err("cached map data changed".to_string().into());
+    }
+    let geometry = m.ptr(n.address + province::GEOMETRY)?;
+    if geometry != n.geometry || m.u32(geometry + geometry::ID)? != n.id {
+        return Err("cached map data changed".to_string().into());
+    }
+    let adjacent = m.ptr(geometry + geometry::ADJACENT)?;
+    let adjacent_end = m.ptr(geometry + geometry::ADJACENT + 8)?;
+    let terrain = m.u8(geometry + geometry::TERRAIN)?;
+    let impassable = m.u8(geometry + geometry::CLIMATE)? & geometry::IMPASSABLE != 0;
+    if adjacent != n.adjacent
+        || adjacent_end != n.adjacent_end
+        || (terrain & geometry::LAND != 0) != n.land
+        || (terrain & geometry::LAKE != 0) != n.lake
+        || impassable != n.impassable
     {
         return Err("cached map data changed".to_string().into());
     }
@@ -219,22 +230,26 @@ impl Geography {
         Ok(&self.entry.as_ref().unwrap().1)
     }
 
-    fn node(&mut self, m: &Memory, ctx: &impl InWorld, id: u32) -> GResult<Node> {
-        let nodes = self.nodes(m, ctx)?;
-        let count = nodes.len();
-        let Some(node) = nodes.get(id as usize).cloned() else {
-            return Err(eu4_harmony_remote::checks::provinces::not_found(id).into());
+    fn node_and_all(&mut self, m: &Memory, ctx: &impl InWorld, id: u32) -> GResult<(&Node, &[Node])> {
+        let idx = id as usize;
+        let valid = {
+            let nodes = self.nodes(m, ctx)?;
+            let Some(node) = nodes.get(idx) else {
+                return Err(eu4_harmony_remote::checks::provinces::not_found(id).into());
+            };
+            validate_node(m, node)
         };
-        if let Err(e) = validate_node(m, &node, count) {
+        if let Err(e) = valid {
             self.clear();
             return Err(e);
         }
-        Ok(node)
+        let nodes = self.entry.as_ref().unwrap().1.as_slice();
+        Ok((&nodes[idx], nodes))
     }
 
     /// Address of a province object.
     pub fn province_address(&mut self, m: &Memory, ctx: &impl InWorld, id: u32) -> GResult<usize> {
-        Ok(self.node(m, ctx, id)?.address)
+        Ok(self.node_and_all(m, ctx, id)?.0.address)
     }
 
     pub fn provinces(&mut self, m: &Memory, ctx: &impl InWorld, visibility_current: bool) -> GResult<Vec<Province>> {
@@ -264,11 +279,10 @@ impl Geography {
 
     /// Land connections between passable land provinces.
     pub fn neighbors(&mut self, m: &Memory, ctx: &impl InWorld, id: u32) -> GResult<Vec<Neighbor>> {
-        let node = self.node(m, ctx, id)?;
+        let (node, nodes) = self.node_and_all(m, ctx, id)?;
         if !node.admissible() {
             return Ok(Vec::new());
         }
-        let nodes = self.nodes(m, ctx)?;
         Ok(node
             .edges
             .iter()
@@ -277,24 +291,29 @@ impl Geography {
             .collect())
     }
 
-    /// Whether a country fighting under `military` may cross from `from` to
-    /// the neighbor `to`; for straits this asks the game about blockades.
-    pub fn strait_open(&mut self, m: &Memory, ctx: &Ctx, military: Tag, from: u32, to: u32) -> GResult<bool> {
-        let node = self.node(m, ctx, from)?;
-        let Some(edge) = node.edges.iter().find(|e| e.to == to && by_land(e.kind)) else {
+    /// Resolves the land connection from `from` to `to`: `None` for a plain land
+    /// or river neighbor, or `Some(edge_address)` for a strait whose crossed sea
+    /// zone has been verified. Call [`strait_open`] outside the geography state
+    /// lock to query live blockades.
+    pub fn strait_edge(&mut self, m: &Memory, ctx: &impl InWorld, from: u32, to: u32) -> GResult<Option<usize>> {
+        let (node, nodes) = self.node_and_all(m, ctx, from)?;
+        let Some(&edge) = node.edges.iter().find(|e| e.to == to && by_land(e.kind)) else {
             return fail(Status::NotFound, format!("{to} is not a land neighbor of {from}"));
         };
         if edge.kind != adjacency::STRAIT {
-            return Ok(true);
+            return Ok(None);
         }
-        if edge.through != 0 {
-            let nodes = self.nodes(m, ctx)?;
-            if edge.through < 0 || !nodes.get(edge.through as usize).is_some_and(|n| !n.land && !n.lake) {
-                return Err("strait crosses an invalid province".to_string().into());
-            }
+        if edge.through != 0 && (edge.through < 0 || !nodes.get(edge.through as usize).is_some_and(|n| !n.land && !n.lake)) {
+            return Err("strait crosses an invalid province".to_string().into());
         }
-        Ok(STRAIT_BLOCKED.call(m, [military.0 as usize, edge.address])? as u8 == 0)
+        Ok(Some(edge.address))
     }
+}
+
+/// Whether the strait connection at `edge_address` is open to a country fighting
+/// under `military`.
+pub fn strait_open(m: &Memory, military: Tag, edge_address: usize) -> GResult<bool> {
+    Ok(STRAIT_BLOCKED.call(m, [military.0 as usize, edge_address])? as u8 == 0)
 }
 
 /// A province's owner, controller and fog now, with its cached map data.
@@ -370,4 +389,53 @@ pub fn at_war(m: &Memory, ctx: &impl InWorld, a: Tag, b: Tag) -> GResult<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capabilities::game::{
+        buffers::{self, Image, Object, Provinces},
+        As, Caller,
+    };
+    use crate::fake_game::buffers::tur;
+    use crate::native::objects::campaign::country as country_fields;
+
+    #[test]
+    fn cached_node_header_change_invalidates_geography_cache() {
+        let image = Image::new();
+        let m = image.memory();
+        let provinces = Provinces::new(&image, 3);
+        let player = Object::country(tur(), country_fields::UNITS + 8);
+        let countries = Object::countries(&[&player]);
+        let session = buffers::session(m, provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
+        let mut geo = Geography::default();
+
+        assert_eq!(geo.province_address(m, &session.ctx, 1).unwrap(), provinces.province(1));
+        assert!(geo.entry.as_ref().unwrap().1[1].land);
+
+        // 1. Mutate cached terrain flag and confirm lookup rejects stale cache, clears it, and rebuilds with updated terrain.
+        let geom = m.ptr(provinces.province(1) + province::GEOMETRY).unwrap();
+        m.write(geom + geometry::TERRAIN, &[0]).unwrap();
+        let err = geo.province_address(m, &session.ctx, 1).unwrap_err();
+        assert_eq!(err.message, "cached map data changed");
+        assert!(geo.entry.is_none());
+
+        assert_eq!(geo.province_address(m, &session.ctx, 1).unwrap(), provinces.province(1));
+        assert!(!geo.entry.as_ref().unwrap().1[1].land);
+
+        // 2. Mutate adjacency vector header (`adjacent_end`) and confirm cache invalidates.
+        m.write(geom + geometry::ADJACENT + 8, &8u64.to_le_bytes()).unwrap();
+        let err = geo.province_address(m, &session.ctx, 1).unwrap_err();
+        assert_eq!(err.message, "cached map data changed");
+        assert!(geo.entry.is_none());
+        m.write(geom + geometry::ADJACENT + 8, &0u64.to_le_bytes()).unwrap();
+
+        // 3. Populate cache again, then null out province::GEOMETRY and confirm short-circuit without fault.
+        assert_eq!(geo.province_address(m, &session.ctx, 1).unwrap(), provinces.province(1));
+        m.write(provinces.province(1) + province::GEOMETRY, &0u64.to_le_bytes()).unwrap();
+        let err = geo.province_address(m, &session.ctx, 1).unwrap_err();
+        assert_eq!(err.message, "cached map data changed");
+        assert!(geo.entry.is_none());
+    }
 }
