@@ -24,7 +24,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 /// letters; Simplified Chinese; Traditional Chinese; Japanese; Korean; the
 /// rest of Unicode.
 const LETTERS: &[&str] = &["Segoe UI"];
-const SIMPLIFIED: &[&str] = &["Microsoft YaHei", "SimSun", "SimSun-ExtB", "SimSun-ExtG", "FZPingXianYaSongS-R-GB"];
+const SIMPLIFIED: &[&str] = &["Microsoft YaHei", "SimSun", "SimSun-ExtB", "SimSun-ExtG", "HarmonySerifSC-Body"];
 const TRADITIONAL: &[&str] = &["Microsoft JhengHei", "MingLiU", "MingLiU-ExtB"];
 const JAPANESE: &[&str] = &["Yu Gothic", "Meiryo", "Source Han Serif JP"];
 const KOREAN: &[&str] = &["Malgun Gothic", "Godo M"];
@@ -629,8 +629,8 @@ mod tests {
         let fonts = SystemFonts::open(Some(&dir), false).unwrap();
         let bundled = fonts.bundled.as_ref().expect("bundled font collection loaded from repo fonts/");
         let expected = [
-            (Role::Body, "FZPingXianYaSongS-R-GB", "方正屏显雅宋简体"),
-            (Role::Heading, "FZYaSongS-B-GB", "方正粗雅宋简体"),
+            (Role::Body, "HarmonySerifSC-Body", "HarmonySerifSC-Body"),
+            (Role::Heading, "HarmonySerifSC-Heading", "HarmonySerifSC-Heading"),
             (Role::Map, "FZShengShiKaiShuS-EB-GB", "方正盛世楷书简体_大"),
         ];
         let mut bundled_families = Vec::new();
@@ -684,7 +684,7 @@ mod tests {
         std::fs::copy(&real, scratch.join("simp_chinese_default_body.ttf")).unwrap();
         let mixed = SystemFonts::open(Some(&scratch), false).unwrap();
         let bundled = mixed.bundled.as_ref().expect("valid font loads beside a corrupt one");
-        assert!(load_from(bundled, "FZPingXianYaSongS-R-GB").is_some());
+        assert!(load_from(bundled, "HarmonySerifSC-Body").is_some());
         drop(mixed);
         let _ = std::fs::remove_dir_all(&scratch);
     }
