@@ -181,9 +181,16 @@ impl Scenario for Sessions {
         steps = Steps { last: 0, process: game.ask::<Menu>(&MenuRequest::State {})?.process, record: steps.record };
 
         // 2a. save_ironman_before_load = yes preserves advanced date and snapshot.
+        // Run 20 days from 1444.11.11 to land on 1444.12.1 right after the monthly
+        // tick (`0x75d690` -> `0x2f6480` -> `CalculateModifier` `0x327dc0`). Stopping
+        // mid-month right after the 1444.11.25 random event pulse can catch vanilla
+        // EU4's stale modifier cache (e.g. event 738's `add_prestige = -10` calls
+        // `CCountry::AddPrestige` `0x333650` without recalculating modifiers or
+        // setting the daily dirty flag at `country+0x2882`, whereas reloading the
+        // save immediately runs `CalculateModifier`).
         steps.load(game, &ironman)?;
         let ironman_yes_start = game.session()?.date;
-        game.run(15)?;
+        game.run(20)?;
         let () = game.ask(&TimeRequest::Pause {})?;
         let ironman_yes_mid = game.session()?.date;
         let before_im_save = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
