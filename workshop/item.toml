@@ -2,14 +2,13 @@
 # that it loads the core from Harmony's own items and no other (ADR
 # the-framework-ships-on-the-workshop), preferring the beta item when both are
 # subscribed. 0 means an item has not been created yet.
-published_file_id = 0
+published_file_id = 3850559443
 beta_published_file_id = 3837775887
 
-# Featured companion mods referenced by workshop/media/build.py (updated on
-# launch day alongside the descriptions when public items are created).
+# Featured companion mods referenced by workshop/media/build.py.
 [featured_mods]
-convenience_tools_id = 3838535796
-regional_combat_id = 3837793510
+convenience_tools_id = 3850559528
+regional_combat_id = 3850559487
 
 # Localized Steam Workshop titles synced by `cargo xtask workshop-sync-page`
 # (and `cargo xtask workshop-upload --sync-page`). Beta uploads append " (Beta)".

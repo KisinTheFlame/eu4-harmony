@@ -43,13 +43,13 @@
 按 **Win + X** → 打开 **终端**（或 **Windows PowerShell**），粘贴下方整行命令并回车。该命令仅在本机查找 Steam 库目录、将已有 `version.dll` 自动备份为 `version.dll.bak` 并复制新文件，不联网下载任何内容：
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3837775887\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### 方法 B：纯鼠标手动复制（3 步）
 
 1. 在 Steam 里右键《欧陆风云4》→ **管理 → 浏览本地文件**，打开游戏目录。
-2. 打开 Paradox 启动器 → **Mod 库** → 找到 **Harmony** → 点右侧 **… → 在文件夹中显示**（也可在 Steam 库直接打开 `steamapps\workshop\content\236850\3837775887\`）。
+2. 打开 Paradox 启动器 → **Mod 库** → 找到 **Harmony** → 点右侧 **… → 在文件夹中显示**（也可在 Steam 库直接打开 `steamapps\workshop\content\236850\3850559443\`）。
 3. 将 `version.dll` 复制到游戏目录，和 `eu4.exe` 放在一起。（Windows 默认可能隐藏后缀，显示为 `version` 和 `eu4`。若已有旧版 `version.dll` 可直接替换，或先改名备份。）
 
 照常从 Paradox 启动器启动游戏即可。Harmony 不需要放进播放集；基于 Harmony 的 Mod 照常在播放集里启用。生效后，主菜单与局内菜单右下角会出现 **Harmony v…**、**Mod 列表** 和 **设置**。
@@ -66,8 +66,8 @@ Steam 会自动保持 Harmony 最新。当更新包含新版 `version.dll` 时�
 
 ### 精选 Harmony 生态 Mod
 
-- **[Convenience Tools（便捷工具）](https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796)**（[GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)）— 一键全国批量设立/取消直辖州与焚掠，原生风格面板，严格遵守原版规则。
-- **[Regional Combat（区域战斗）](https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510)**（[GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)）— 为部队划定作战半径，自动追击区域内敌军、收复失陷省份并在空闲时返回驻守。
+- **[Convenience Tools（便捷工具）](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528)**（[GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)）— 一键全国批量设立/取消直辖州与焚掠，原生风格面板，严格遵守原版规则。
+- **[Regional Combat（区域战斗）](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487)**（[GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)）— 为部队划定作战半径，自动追击区域内敌军、收复失陷省份并在空闲时返回驻守。
 
 ### 常见问题（FAQ）
 

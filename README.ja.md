@@ -43,13 +43,13 @@
 **Win + X** → **ターミナル**（または **Windows PowerShell**）を開き、下の 1 行を貼り付けて Enter を押してください。ローカルの Steam ライブラリ検索、既存 `version.dll` の `version.dll.bak` への退避、およびコピーのみを行います（通信・ダウンロードは一切行いません）：
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3837775887\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### 方法 B：マウスのみで手動コピー（3 ステップ）
 
 1. Steam で **Europa Universalis IV** を右クリック → **管理 → ローカルファイルを閲覧** でゲームフォルダを開きます。
-2. Paradox ランチャー → **Mod ライブラリ** → **Harmony** → 右側の **… → フォルダで表示** をクリックします（Steam ライブラリ内の `steamapps\workshop\content\236850\3837775887\` でも開けます）。
+2. Paradox ランチャー → **Mod ライブラリ** → **Harmony** → 右側の **… → フォルダで表示** をクリックします（Steam ライブラリ内の `steamapps\workshop\content\236850\3850559443\` でも開けます）。
 3. `version.dll` をゲームフォルダの `eu4.exe` の隣へコピーします。（拡張子非表示の場合は `version`・`eu4` と表示されます。旧 `version.dll` があれば置き換えるか先に退避してください。）
 
 通常通り Paradox ランチャーから起動してください。Harmony 自体はプレイセットに追加不要です（Harmony 対応 Mod は通常通りプレイセットで有効化します）。有効化されるとメインメニューとゲーム内メニュー右下に **Harmony v…**・**Mod一覧**・**設定** が表示されます。
@@ -66,8 +66,8 @@ Harmony のサブスクライブを解除し、ゲームフォルダの `version
 
 ### おすすめの Harmony 対応 Mod
 
-- **[Convenience Tools（便利ツール）](https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796)**（[GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)）— ワンクリックで全国一括ステート化・解除・破壊（Raze）をバニラ規則準拠で実行。
-- **[Regional Combat（地域戦闘）](https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510)**（[GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)）— 部隊に作戦半径を指定し、範囲内の敵軍追撃・失地奪還・待機帰還を自動化。
+- **[Convenience Tools（便利ツール）](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528)**（[GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)）— ワンクリックで全国一括ステート化・解除・破壊（Raze）をバニラ規則準拠で実行。
+- **[Regional Combat（地域戦闘）](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487)**（[GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)）— 部隊に作戦半径を指定し、範囲内の敵軍追撃・失地奪還・待機帰還を自動化。
 
 ### よくある質問（FAQ）
 

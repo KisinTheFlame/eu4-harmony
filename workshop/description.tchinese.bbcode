@@ -48,20 +48,20 @@
 
 [b]方法 A：一行 PowerShell 指令自動複製（最快，選用）[/b]
 按 [b]Win + X[/b] → [b]終端機[/b]（或 PowerShell），貼上並按 Enter。僅在本機尋找 Steam 收藏庫、自動將既有 [b]version.dll[/b] 備份為 [b]version.dll.bak[/b] 並複製檔案（不連線下載）：
-[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3837775887\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
+[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
 
 [b]方法 B：純滑鼠手動複製（3 步）[/b]
 [olist]
 [*]Steam 右鍵[b]《歐陸風雲 IV》[/b] → [b]管理 → 瀏覽本機檔案[/b]。
-[*]Paradox 啟動器 → [b]Mod 庫[/b] → [b]Harmony[/b] → [b]… → 在資料夾中顯示[/b]（或開啟 [b]steamapps\workshop\content\236850\3837775887[/b]）。
+[*]Paradox 啟動器 → [b]Mod 庫[/b] → [b]Harmony[/b] → [b]… → 在資料夾中顯示[/b]（或開啟 [b]steamapps\workshop\content\236850\3850559443[/b]）。
 [*]複製 [b]version.dll[/b] 到 [b]eu4.exe[/b] 旁（若隱藏副檔名會顯示為 [b]version[/b] 與 [b]eu4[/b]；已有舊檔可取代或先備份）。
 [/olist]
 照常啟動即可，Harmony [b]不需要[/b]放進播放清單（基於 Harmony 的 Mod 才需在清單啟用）。生效後主選單右下角會顯示 [b]Harmony v…[/b]、[b]Mod 列表[/b] 與 [b]設定[/b]。後續新版 [b]version.dll[/b] 會在啟動時自動更新並重啟。
 
 [h2]精選 Harmony 生態 Mod[/h2]
 [list]
-[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796][b]Convenience Tools（便捷工具）[/b][/url] — 一鍵全國批次設立／取消直轄州與焚掠，原生風格面板，嚴格遵守原版規則。
-[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510][b]Regional Combat（區域戰鬥）[/b][/url] — 為部隊劃定作戰半徑，自動追擊區域內敵軍、收復失陷省份並於空閒時返回駐守。
+[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528][b]Convenience Tools（便捷工具）[/b][/url] — 一鍵全國批次設立／取消直轄州與焚掠，原生風格面板，嚴格遵守原版規則。
+[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487][b]Regional Combat（區域戰鬥）[/b][/url] — 為部隊劃定作戰半徑，自動追擊區域內敵軍、收復失陷省份並於空閒時返回駐守。
 [/list]
 
 [h2]執行需求與常見問題[/h2]

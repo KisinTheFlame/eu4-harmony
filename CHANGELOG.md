@@ -2,6 +2,17 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.0.0
+
+First public Steam Workshop release of Harmony (**Constantinople**) alongside its first-party companion extensions, **Regional Combat** and **Convenience Tools**.
+
+- **Harmony Serif SC bundled Simplified Chinese fonts**: replaced the bundled Simplified Chinese body, heading, and map defaults with Harmony Serif SC for sharper, period-appropriate typography at 1080p and 4K UI scales.
+- **Armies with attached followers**: extensions and remote control can now issue orders to armies that have allied or subject armies attached as followers, while still refusing to override armies attached to another leader.
+- **Settings UI & five-language storefront polish**: widened font role labels in **Harmony settings** so `Game console font` and longer localized labels never truncate; updated troubleshooting archive redaction (`lastplayer` / `lasthost` in `settings.txt` without over-redacting normal log text); aligned five-language READMEs, Workshop descriptions, and showcase media.
+- **Public Workshop channel baked into `version.dll`**: `version.dll` now includes Harmony's official public Steam Workshop item (`3850559443`) alongside the friends-only beta channel (`3837775887`), searching local, beta, and public cores in priority order.
+
+Subscribe on the Steam Workshop and copy `version.dll` next to `eu4.exe` once, or extract the Windows x64 framework ZIP beside `eu4.exe` with the game closed.
+
 ## 0.5.0
 
 - **Off-main-thread single-player simulation & lower input latency**: single-player daily simulation and local autosaves now run off the main thread, keeping map panning, zooming, hovering and clicks responsive even at speed 5, with GUI hit-list refresh before scroll dispatch.

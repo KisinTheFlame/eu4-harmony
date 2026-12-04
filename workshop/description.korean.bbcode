@@ -48,20 +48,20 @@
 
 [b]방법 A — PowerShell 1줄 명령 (가장 빠름, 선택)[/b]
 [b]Win + X[/b] → [b]터미널[/b](또는 PowerShell)에 붙여넣고 Enter. 로컬 Steam 라이브러리 검색, 기존 [b]version.dll[/b]의 [b]version.dll.bak[/b] 백업 및 복사만 수행(다운로드 없음):
-[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3837775887\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
+[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
 
 [b]방법 B — 마우스 수동 복사 (3단계)[/b]
 [olist]
 [*]Steam에서 [b]Europa Universalis IV[/b] 우클릭 → [b]관리 → 로컬 파일 보기[/b].
-[*]런처 → [b]모드 라이브러리[/b] → [b]Harmony[/b] → [b]… → 폴더에서 보기[/b] (또는 [b]steamapps\workshop\content\236850\3837775887[/b]).
+[*]런처 → [b]모드 라이브러리[/b] → [b]Harmony[/b] → [b]… → 폴더에서 보기[/b] (또는 [b]steamapps\workshop\content\236850\3850559443[/b]).
 [*][b]version.dll[/b]을 [b]eu4.exe[/b] 옆에 복사(확장자 숨김 시 [b]version[/b], [b]eu4[/b]; 기존 파일은 덮어쓰기 또는 백업).
 [/olist]
 평소처럼 실행하세요. Harmony 본체는 플레이세트에 넣을 필요 없습니다(기반 모드만 활성화). 적용 시 오른쪽 아래에 [b]Harmony v…[/b], [b]모드 목록[/b], [b]설정[/b]이 표시됩니다. 새 [b]version.dll[/b]은 실행 시 자동 갱신 후 재시작됩니다.
 
 [h2]추천 Harmony 기반 모드[/h2]
 [list]
-[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796][b]Convenience Tools (편의 도구)[/b][/url] — 바닐라 규칙을 지키면서 클릭 한 번으로 전국 주(State) 일괄 지정·해제 및 초토화(Raze) 실행.
-[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510][b]Regional Combat (지역 전투)[/b][/url] — 부대에 작전 반경을 지정해 구역 내 적군 추격, 실지 탈환 및 유휴 복귀를 자동화.
+[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528][b]Convenience Tools (편의 도구)[/b][/url] — 바닐라 규칙을 지키면서 클릭 한 번으로 전국 주(State) 일괄 지정·해제 및 초토화(Raze) 실행.
+[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487][b]Regional Combat (지역 전투)[/b][/url] — 부대에 작전 반경을 지정해 구역 내 적군 추격, 실지 탈환 및 유휴 복귀를 자동화.
 [/list]
 
 [h2]요구 사항 · FAQ · 문제 제보[/h2]
