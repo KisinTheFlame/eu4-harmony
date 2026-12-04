@@ -165,7 +165,6 @@ impl Army {
             exiled: is(Blocked::Exiled),
             movement_locked: is(Blocked::MovementLocked),
             attached: is(Blocked::Attached),
-            has_followers: is(Blocked::HasFollowers),
             busy: is(Blocked::Busy),
             regiments: self.regiments,
         }
