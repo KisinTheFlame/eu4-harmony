@@ -117,7 +117,7 @@ impl UnitKind {
     }
 }
 
-const MILITARY_TAG: GameFunction<2> = GameFunction::at(0x1a8d20);
+pub(super) const MILITARY_TAG: GameFunction<2> = GameFunction::at(0x1a8d20);
 const CAN_ATTACK: GameFunction<2> = GameFunction::at(0xd54a60);
 /// The game's lookup of an object by its ID (the type, u32, then the number).
 pub(crate) use crate::native::objects::army_rva::{CAN_ENTER, FIND_ID, MORALE};

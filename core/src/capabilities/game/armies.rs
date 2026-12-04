@@ -6,7 +6,7 @@
 //! army back from the extension that was moving it, and extensions hear that
 //! the player gave the army an order, exactly once
 //! (ADR remote-control-uses-capabilities).
-use super::{army, orders, signals, thousandths, with_state, Caller, GResult, Session};
+use super::{army, geography, orders, signals, thousandths, with_state, Caller, GResult, Session};
 use crate::{native::memory::Memory, native::objects::campaign::unit};
 use eu4_harmony_remote::checks::armies as checks;
 use eu4_harmony_remote::armies::{self as remote, args, ArmyKind, Blocked, RouteBy};
@@ -161,21 +161,6 @@ pub fn in_province(session: Session, args::At { province: ProvinceId(province) }
         .collect()
 }
 
-/// Whether an own land army may enter a province now (military access and
-/// terrain; forts are not considered).
-pub fn can_enter(Session { m, ctx, .. }: Session, id: u64, province: u32) -> GResult<bool> {
-    let army = army::own_land(m, &ctx, id)?;
-    let address = with_state(|s| s.geography.province_address(m, &ctx, province))?;
-    army::can_enter(m, army, address)
-}
-
-/// Whether the strait between two neighboring provinces is open to the army.
-pub fn strait_open(Session { m, ctx, .. }: Session, id: u64, from: u32, to: u32) -> GResult<bool> {
-    let army = army::own_land(m, &ctx, id)?;
-    let military = army::military_tag(m, &ctx, army)?;
-    with_state(|s| s.geography.strait_open(m, &ctx, military, from, to))
-}
-
 /// Whether an own land army may attack an army the player sees, wherever
 /// that is.
 pub fn can_attack_seen(Session { m, ctx, .. }: Session, args::CanAttack { army: ArmyId(army), target: ArmyId(target) }: args::CanAttack) -> GResult<bool> {
@@ -190,8 +175,17 @@ pub fn can_attack_seen(Session { m, ctx, .. }: Session, args::CanAttack { army: 
 /// Whether an own land army may go from a province to a neighboring one
 /// now: the neighbor is open to it (military access and terrain; forts are
 /// not considered), and so is the strait between them, if any.
-pub fn can_step(session: Session, args::CanStep { army: ArmyId(id), from: ProvinceId(from), to: ProvinceId(to) }: args::CanStep) -> GResult<bool> {
-    Ok(can_enter(session, id, to)? && strait_open(session, id, from, to)?)
+pub fn can_step(Session { m, ctx, .. }: Session, args::CanStep { army: ArmyId(id), from: ProvinceId(from), to: ProvinceId(to) }: args::CanStep) -> GResult<bool> {
+    let army = army::own_land(m, &ctx, id)?;
+    let to_address = with_state(|s| s.geography.province_address(m, &ctx, to))?;
+    if !army::can_enter(m, army, to_address)? {
+        return Ok(false);
+    }
+    let Some(strait) = with_state(|s| s.geography.strait_edge(m, &ctx, from, to))? else {
+        return Ok(true);
+    };
+    let military = army::military_tag(m, &ctx, army)?;
+    geography::strait_open(m, military, strait)
 }
 
 /// The route the game itself would choose for an own land army; empty when
@@ -438,5 +432,143 @@ mod tests {
         assert_eq!(refused(move_to(units(0, false).session, ordered(11, 1))), (Status::Rejected, "army has no regiments".into()));
 
         assert!(record::posted().is_empty());
+    }
+
+    #[test]
+    fn can_step_reuses_army_lookup_and_resolves_military_tag_only_for_straits() {
+        use crate::native::objects::campaign::{adjacency, geometry, province};
+        use std::cell::Cell;
+
+        thread_local! {
+            static FIND_CALLS: Cell<u32> = const { Cell::new(0) };
+            static MILITARY_CALLS: Cell<u32> = const { Cell::new(0) };
+            static STRAIT_CALLS: Cell<u32> = const { Cell::new(0) };
+            static LAST_ENTER_ARGS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+            static LAST_STRAIT_ARGS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+            static ENTER_ALLOWED: Cell<bool> = const { Cell::new(true) };
+            static STRAIT_IS_BLOCKED: Cell<bool> = const { Cell::new(false) };
+        }
+        extern "C" fn counted_find_id(key: *const u64) -> usize {
+            FIND_CALLS.with(|c| c.set(c.get() + 1));
+            find_id(key)
+        }
+        extern "C" fn fake_can_enter(army: usize, prov: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) -> usize {
+            LAST_ENTER_ARGS.with(|c| c.set((army, prov)));
+            usize::from(ENTER_ALLOWED.with(Cell::get))
+        }
+        extern "C" fn fake_military_tag(_: usize, out: *mut u64) -> *mut u64 {
+            MILITARY_CALLS.with(|c| c.set(c.get() + 1));
+            unsafe { *out = tur().0 };
+            out
+        }
+        extern "C" fn fake_strait_blocked(military: usize, edge: usize) -> usize {
+            STRAIT_CALLS.with(|c| c.set(c.get() + 1));
+            LAST_STRAIT_ARGS.with(|c| c.set((military, edge)));
+            usize::from(STRAIT_IS_BLOCKED.with(Cell::get))
+        }
+
+        let image = Image::new();
+        let m = image.memory();
+        image.function(army::FIND_ID.rva(), counted_find_id as *const ());
+        image.function(army::CAN_ENTER.rva(), fake_can_enter as *const ());
+        image.function(army::MILITARY_TAG.rva(), fake_military_tag as *const ());
+        image.function(geography::STRAIT_BLOCKED.rva(), fake_strait_blocked as *const ());
+        image.u64(classes::ARMY + unit::CAN_ENTER, m.at(army::CAN_ENTER) as u64);
+        image.u64(classes::ARMY + unit::MILITARY_TAG, m.at(army::MILITARY_TAG) as u64);
+        for rva in globals::SPECIAL_COUNTRIES {
+            image.i32(rva, 0);
+        }
+
+        // Provinces 1, 2, 3, 5 are land; province 4 is the sea crossed by the strait 1 -> 3.
+        let provinces = Provinces::new(&image, 6);
+        provinces.owner(1, tur()).owner(2, tur()).owner(3, byz()).owner(5, tur());
+        let sea_geom = m.ptr(provinces.province(4) + province::GEOMETRY).unwrap();
+        m.write(sea_geom + geometry::TERRAIN, &[0]).unwrap();
+
+        let mut edges = vec![0u8; adjacency::SIZE * 3];
+        let write_edge = |buf: &mut [u8], to: u32, from: u32, through: i32, kind: i32| {
+            buf[adjacency::TO..adjacency::TO + 4].copy_from_slice(&to.to_le_bytes());
+            buf[adjacency::FROM..adjacency::FROM + 4].copy_from_slice(&from.to_le_bytes());
+            buf[adjacency::THROUGH..adjacency::THROUGH + 4].copy_from_slice(&through.to_le_bytes());
+            buf[adjacency::KIND..adjacency::KIND + 4].copy_from_slice(&kind.to_le_bytes());
+        };
+        write_edge(&mut edges[..adjacency::SIZE], 2, 1, 0, adjacency::LAND);
+        write_edge(&mut edges[adjacency::SIZE..adjacency::SIZE * 2], 3, 1, 4, adjacency::STRAIT);
+        write_edge(&mut edges[adjacency::SIZE * 2..], 5, 1, 0, adjacency::RIVER);
+        let edge_buf = Object::new(edges.len());
+        edge_buf.set(0, &edges);
+        let geom1 = m.ptr(provinces.province(1) + province::GEOMETRY).unwrap();
+        m.write(geom1 + geometry::ADJACENT, &(edge_buf.at() as u64).to_le_bytes()).unwrap();
+        m.write(geom1 + geometry::ADJACENT + 8, &((edge_buf.at() + edges.len()) as u64).to_le_bytes()).unwrap();
+
+        let army_obj = Object::new(0x240)
+            .u64(0, m.at(classes::ARMY) as u64)
+            .u64(unit::ID, 11)
+            .u64(unit::OWNER, tur().0)
+            .u64(unit::LOCATION, provinces.province(1) as u64);
+        let fleet_obj = Object::new(0x240)
+            .u64(0, m.at(classes::FLEET) as u64)
+            .u64(unit::ID, 12)
+            .u64(unit::OWNER, tur().0)
+            .u64(unit::LOCATION, provinces.province(4) as u64);
+        UNITS.with(|u| *u.borrow_mut() = vec![(11, army_obj.at()), (12, fleet_obj.at())]);
+        let player = Object::country(tur(), country::UNITS + 8);
+        let countries = Object::countries(&[&player]);
+        let session = buffers::session(m, provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
+
+        let reset = || {
+            FIND_CALLS.with(|c| c.set(0));
+            MILITARY_CALLS.with(|c| c.set(0));
+            STRAIT_CALLS.with(|c| c.set(0));
+            LAST_ENTER_ARGS.with(|c| c.set((0, 0)));
+            LAST_STRAIT_ARGS.with(|c| c.set((0, 0)));
+        };
+
+        // Plain land neighbor: one army lookup, exact CAN_ENTER args, zero military_tag/strait calls.
+        ENTER_ALLOWED.with(|c| c.set(true));
+        reset();
+        assert!(can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(1), to: ProvinceId(2) }).unwrap());
+        assert_eq!((FIND_CALLS.with(Cell::get), MILITARY_CALLS.with(Cell::get), STRAIT_CALLS.with(Cell::get)), (1, 0, 0));
+        assert_eq!(LAST_ENTER_ARGS.with(Cell::get), (army_obj.at(), provinces.province(2)));
+
+        // River neighbor: also skips military_tag and strait blockade checks.
+        reset();
+        assert!(can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(1), to: ProvinceId(5) }).unwrap());
+        assert_eq!((FIND_CALLS.with(Cell::get), MILITARY_CALLS.with(Cell::get), STRAIT_CALLS.with(Cell::get)), (1, 0, 0));
+        assert_eq!(LAST_ENTER_ARGS.with(Cell::get), (army_obj.at(), provinces.province(5)));
+
+        // Open strait neighbor: resolves military_tag and queries strait blockade once with exact edge address.
+        STRAIT_IS_BLOCKED.with(|c| c.set(false));
+        reset();
+        assert!(can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(1), to: ProvinceId(3) }).unwrap());
+        assert_eq!((FIND_CALLS.with(Cell::get), MILITARY_CALLS.with(Cell::get), STRAIT_CALLS.with(Cell::get)), (1, 1, 1));
+        assert_eq!(LAST_STRAIT_ARGS.with(Cell::get), (tur().0 as usize, edge_buf.at() + adjacency::SIZE));
+
+        // Blocked strait neighbor returns false.
+        STRAIT_IS_BLOCKED.with(|c| c.set(true));
+        reset();
+        assert!(!can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(1), to: ProvinceId(3) }).unwrap());
+        assert_eq!((FIND_CALLS.with(Cell::get), MILITARY_CALLS.with(Cell::get), STRAIT_CALLS.with(Cell::get)), (1, 1, 1));
+
+        // Denied entry short-circuits before checking adjacency or straits.
+        ENTER_ALLOWED.with(|c| c.set(false));
+        reset();
+        assert!(!can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(1), to: ProvinceId(4) }).unwrap());
+        assert_eq!((FIND_CALLS.with(Cell::get), MILITARY_CALLS.with(Cell::get), STRAIT_CALLS.with(Cell::get)), (1, 0, 0));
+
+        // Non-neighbor with entry allowed returns NotFound without touching military_tag/straits.
+        ENTER_ALLOWED.with(|c| c.set(true));
+        reset();
+        let err = can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(1), to: ProvinceId(4) }).unwrap_err();
+        assert_eq!(err.status, Status::NotFound);
+        assert_eq!((FIND_CALLS.with(Cell::get), MILITARY_CALLS.with(Cell::get), STRAIT_CALLS.with(Cell::get)), (1, 0, 0));
+
+        // Non-land unit (fleet) and out-of-range provinces are refused cleanly.
+        let err = can_step(session, args::CanStep { army: ArmyId(12), from: ProvinceId(1), to: ProvinceId(2) }).unwrap_err();
+        assert_eq!(err.status, Status::InvalidArgument);
+        let err = can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(1), to: ProvinceId(99) }).unwrap_err();
+        assert_eq!(err.status, Status::NotFound);
+        let err = can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(99), to: ProvinceId(2) }).unwrap_err();
+        assert_eq!(err.status, Status::NotFound);
     }
 }
