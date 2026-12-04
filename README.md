@@ -16,7 +16,7 @@ English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국�
 
 | | Unmodified game | With Harmony |
 | --- | :-: | :-: |
-| Crisp Chinese, Japanese and Korean text with system fonts plus free bundled defaults (Simplified Chinese, Japanese, Korean) and live font preview (no double-byte patch or bitmap font mod) | ✗ | ✓ |
+| Crisp Chinese, Japanese and Korean text with system fonts plus free bundled defaults (Simplified Chinese, Japanese, Korean) and live font preview — while keeping EU4's original bitmap fonts by default in European languages (no double-byte patch or bitmap font mod) | ✗ | ✓ |
 | Return to the main menu in seconds without restarting the game | ✗ | ✓ |
 | Load another save directly from an Ironman campaign | ✗ | ✓ |
 | Smoother map panning and zooming even at speed 5, with less late-game stutter | ✗ | ✓ |
@@ -135,7 +135,7 @@ Where to learn more:
 
 ### Remote control & automation
 
-A program or AI can drive the game as a player (or headless in the background) via `eu4-harmony game <capability> [<arguments>]`, returning JSON:
+A program or AI can drive the game as a player (or hidden in the background) via `eu4-harmony game <capability> [<arguments>]`, returning JSON:
 
 ```powershell
 eu4-harmony start --hidden                 # launch hidden; Steam must be running
@@ -147,7 +147,7 @@ eu4-harmony game screenshot --out shot.png
 eu4-harmony game menu return               # return to the main menu
 ```
 
-In observe mode (`menu start` without a tag), use `session view FRA` / `session leave_view` to switch perspectives ([docs/game/countries/countries.md](docs/game/countries/countries.md)). Remote control is off by default: `eu4-harmony start` enables it for that session automatically, or you can enable **Enable remote control** in **Harmony settings → Advanced** and restart the game. When enabled, it listens only for the active Windows user on localhost; add `--as-game` for omniscient/script-level access ([ADR requests-act-as-the-player-or-as-the-game](docs/adr/2026-11-11-requests-act-as-the-player-or-as-the-game.md)). Run `eu4-harmony wiki remote` for details.
+In observe mode (`menu start` without a tag), use `session view FRA` / `session leave_view` to switch perspectives ([docs/game/countries/countries.md](docs/game/countries/countries.md)). Remote control is off by default: `eu4-harmony start` enables it for that session automatically, or you can enable **Enable remote control** in **Harmony settings → Advanced** and restart the game. When enabled, it listens only for the active Windows user on localhost; add `--as-game` for game-level access ([ADR requests-act-as-the-player-or-as-the-game](docs/adr/2026-11-11-requests-act-as-the-player-or-as-the-game.md)). Run `eu4-harmony wiki remote` for details.
 
 ---
 

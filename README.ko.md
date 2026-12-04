@@ -62,11 +62,11 @@ Steam이 Harmony를 자동으로 최신 상태로 유지합니다. 새 `version.
 
 #### 제거 방법
 
-Harmony 구독을 취소하고 게임 폴더의 `version.dll`을 삭제하세요(`version.dll.bak` 백업이 있다면 복원). **Harmony 설정 → 고급**에서 Windows 충돌 덤프를 활성화했다면 먼저 해당 화면에서 **비활성화** 버튼을 눌러 정리해 주세요.
+Harmony 구독을 취소하고 게임 폴더의 `version.dll`을 삭제하세요(`version.dll.bak` 백업이 있다면 복원). **Harmony 설정 → 고급**에서 Windows 충돌 덤프를 활성화했다면 먼저 해당 화면에서 **EU4용 Windows 충돌 덤프 비활성화 (관리자)** 버튼을 눌러 정리해 주세요.
 
 ### 추천 Harmony 기반 모드
 
-- **[Convenience Tools (편의 도구)](https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796)** ([GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)) — 바닐라 규칙을 지키면서 클릭 한 번으로 전국 주(State) 일괄 지정·해제 및 약탈(Raze) 실행.
+- **[Convenience Tools (편의 도구)](https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796)** ([GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)) — 바닐라 규칙을 지키면서 클릭 한 번으로 전국 주(State) 일괄 지정·해제 및 초토화(Raze) 실행.
 - **[Regional Combat (지역 전투)](https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510)** ([GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)) — 부대에 작전 반경을 지정해 구역 내 적군 추격, 실지 탈환 및 유휴 복귀를 자동화.
 
 ### 자주 묻는 질문 (FAQ)
@@ -147,7 +147,7 @@ eu4-harmony game screenshot --out shot.png
 eu4-harmony game menu return               # 메인 메뉴로 복귀
 ```
 
-관전 모드(국가 태그 없이 `menu start`)에서는 `session view FRA` / `session leave_view`로 시점을 전환할 수 있습니다([docs/game/countries/countries.md](docs/game/countries/countries.md)). 원격 제어는 기본적으로 꺼져 있습니다. `eu4-harmony start`로 실행하면 해당 세션에서 자동으로 활성화되며, 일반 실행에서 사용하려면 **Harmony 설정 → 고급**에서 **원격 제어 활성화**를 켜고 재시작하세요. 활성화 시 로컬 Windows 사용자에게만 열려 있습니다. 자세한 내용은 `eu4-harmony wiki remote`를 참고하세요.
+관전 모드(국가 태그 없이 `menu start`)에서는 `session view FRA` / `session leave_view`로 시점을 전환할 수 있습니다([docs/game/countries/countries.md](docs/game/countries/countries.md)). 원격 제어는 기본적으로 꺼져 있습니다. `eu4-harmony start`로 실행하면 해당 세션에서 자동으로 활성화되며, 일반 실행에서 사용하려면 **Harmony 설정 → 고급**에서 **원격 제어 활성화**를 켜고 재시작하세요. 활성화 시 로컬 Windows 사용자에게만 열려 있으며, `--as-game`을 추가하면 게임 권한으로 접근할 수 있습니다([ADR requests-act-as-the-player-or-as-the-game](docs/adr/2026-11-11-requests-act-as-the-player-or-as-the-game.md)). 자세한 내용은 `eu4-harmony wiki remote`를 참고하세요.
 
 ---
 

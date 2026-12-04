@@ -687,7 +687,7 @@ def build_03_performance() -> Path:
             "~0.35 s",
             0.29,
             "-70%",
-            "shorter / 更短",
+            "freeze / 停顿缩短",
             GOLD,
         ),
         (
@@ -701,7 +701,7 @@ def build_03_performance() -> Path:
             "13.2 ms",
             0.30,
             "-70%",
-            "smoother / 更顺",
+            "stutter / 卡顿骤降",
             TEAL,
         ),
         (
@@ -715,7 +715,7 @@ def build_03_performance() -> Path:
             "20.2 s",
             0.65,
             "-35%",
-            "faster / 更快",
+            "load time / 启动提速",
             TEAL,
         ),
     ]
@@ -812,7 +812,7 @@ def build_04_qol_features() -> Path:
             f"ID {CONVENIENCE_TOOLS_ID}",
             "IN-GAME PANEL",
             ct_shot,
-            "一键全国批量建州、弃州与烧地，严格遵守原版行政容量与贸易公司规则。",
+            "一键全国设立直辖州、取消直辖州与焚掠，严格遵守原版行政容量与贸易公司规则。",
             "One-click country-wide Make States, Abandon States & Raze — strictly following vanilla rules.",
             TEAL,
         ),
@@ -961,7 +961,7 @@ def build_05_install_guide() -> Path:
         if hl:
             d.rounded_rectangle((w2x + 14, fy - 6, w2x + win_w - 14, fy + 33), radius=8, fill=TEAL_DARK, outline=TEAL, width=2)
             d.text((w2x + 26, fy + 2), "version.dll", font=font_mono(19, bold=True), fill=TEXT_PRIMARY)
-            d.text((w2x + 162, fy + 2), "← 粘贴至此", font=font_zh_sans(17, bold=True), fill=GOLD)
+            d.text((w2x + 158, fy + 3), "← paste / 粘贴", font=font_zh_sans(16, bold=True), fill=GOLD)
         else:
             d.text((w2x + 26, fy + 2), fname, font=font_mono(19, bold=False), fill=TEXT_MUTED)
 
@@ -980,7 +980,7 @@ def build_05_install_guide() -> Path:
     d.text((s3x + 28, top_y + 130), "照常启动游戏", font=font_zh_serif(28, bold=True), fill=TEAL)
     step3_notes = [
         ("• 无需将和鸣加入播放集", "No need to add Harmony to playset"),
-        ("• 伴生 Mod 照常在合集启用", "Enable Harmony mods normally"),
+        ("• 伴生 Mod 照常在播放集启用", "Enable Harmony mods normally"),
         ("• 右下角出现角标即已生效：", "Look for bottom-right corner bar:"),
     ]
     ly = top_y + 188

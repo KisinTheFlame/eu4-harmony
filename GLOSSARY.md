@@ -137,7 +137,7 @@ The two `crash:` lines the framework writes into `core.log` as the game's crash 
 _Avoid_: crash log, crash report (the game's crash reporter is its own program)
 
 **Troubleshooting files**:
-The one zip file the About page of the settings window saves on the player's desktop: complete framework and game logs, all existing game crash folders including their dumps, Harmony minidumps, Windows crash events and matched Windows minidumps, the settings and the playset, and a summary of where they came from; no saves. Collection has no file-size, total-size or file-count limit.
+The one zip file the About page of the settings window saves on the player's desktop (under 24 MiB, no saves): framework logs, allowlisted game logs (excluding account, multiplayer and chat logs), recent game crash folders and slimmed Harmony/Windows minidumps with module paths redacted, settings and playset (with username paths and player identifiers redacted), and a summary of where they came from.
 _Avoid_: diagnostics, dump (a dump is the game's `minidump.dmp`)
 
 **Baseline**:
