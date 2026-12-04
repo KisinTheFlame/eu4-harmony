@@ -73,7 +73,6 @@ fn shown(a: &Army, detail: Detail, route: Vec<ProvinceId>, source: RouteSource) 
         (a.exiled, Blocked::Exiled),
         (a.movement_locked, Blocked::MovementLocked),
         (a.attached, Blocked::Attached),
-        (a.has_followers, Blocked::HasFollowers),
         (a.busy, Blocked::Busy),
     ];
     remote::Army {
@@ -152,7 +151,7 @@ pub fn in_province(session: Session, args::At { province: ProvinceId(province) }
     let Session { m, ctx, view, .. } = session;
     let address = with_state(|s| s.geography.province_address(m, &ctx, province))?;
     let seen = |a: Army| match !session.sees_all_of(a.owner) {
-        true => Army { exiled: false, movement_locked: false, attached: false, has_followers: false, busy: false, ..a },
+        true => Army { exiled: false, movement_locked: false, attached: false, busy: false, ..a },
         false => a,
     };
     army::in_province(m, &ctx, address, view)?
@@ -570,5 +569,26 @@ mod tests {
         assert_eq!(err.status, Status::NotFound);
         let err = can_step(session, args::CanStep { army: ArmyId(11), from: ProvinceId(99), to: ProvinceId(2) }).unwrap_err();
         assert_eq!(err.status, Status::NotFound);
+    }
+
+    #[test]
+    fn an_army_with_followers_is_orderable_while_an_attached_follower_is_blocked() {
+        let some = units(2, false);
+        let m = some.session.m;
+        let leader = UNITS.with(|u| u.borrow().iter().find(|(id, _)| *id == 11).unwrap().1);
+        let follower_node = Object::new(list::NODE_SIZE);
+        // Mark army 11 as having attached followers: it must not report blocked and remains orderable.
+        m.write(leader + unit::FOLLOWERS, &(follower_node.at() as u64).to_le_bytes()).unwrap();
+        let shown_leader = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
+        assert!(shown_leader.blocked.is_empty(), "{:?}", shown_leader.blocked);
+        stop(some.session, args::Stop { army: ArmyId(11) }).unwrap();
+        move_to(some.session, ordered(11, 1)).unwrap();
+
+        // Mark army 11 as attached to another army: it must still report Blocked::Attached and be refused.
+        m.write(leader + unit::FOLLOWERS, &0u64.to_le_bytes()).unwrap();
+        m.write(leader + unit::ATTACHED_TO, &(follower_node.at() as u64).to_le_bytes()).unwrap();
+        let shown_attached = get(some.session, args::Get { army: ArmyId(11) }).unwrap();
+        assert_eq!(shown_attached.blocked, [Blocked::Attached]);
+        assert_eq!(refused(stop(some.session, args::Stop { army: ArmyId(11) })), (Status::Rejected, "army is attached to another army".into()));
     }
 }

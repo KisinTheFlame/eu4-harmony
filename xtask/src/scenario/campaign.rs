@@ -13,7 +13,7 @@ use super::{
 };
 use eu4_harmony_remote::{
     advisors::{AdvisorOption, AdvisorRequest, HiredAdvisor},
-    armies::{Army, ArmyKind, ArmyRequest},
+    armies::{Army, ArmyKind, ArmyRequest, Blocked},
     buildings::{BuildingOptions, BuildingRequest},
     camera::{Camera, CameraRequest},
     countries::{Country, CountryRequest},
@@ -26,7 +26,7 @@ use eu4_harmony_remote::{
     session::Session,
     signals::{Signal, Signals, SignalsRequest},
     time::TimeRequest,
-    CountryTag, ProvinceId,
+    ArmyId, ArmyList, CountryTag, ProvinceId,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -136,13 +136,13 @@ impl Scenario for Campaign {
         let has_construction = paris_snap.constructions.as_ref().is_some_and(|c| !c.is_empty());
         game.check(has_construction, "expected Paris constructions queue to be nonempty after building/recruiting")?;
 
-        // 4. Army movement semantic loop + monthly tick sanity.
+        // 4. Army movement + attached-follower semantic loop & monthly tick sanity.
         let armies: Vec<Army> = game.ask(&ArmyRequest::List {})?;
         let mover = armies
             .iter()
-            .find(|a| a.kind == ArmyKind::Army && a.province.is_some() && a.blocked.is_empty())
+            .find(|a| a.kind == ArmyKind::Army && a.province.is_some() && a.blocked.is_empty() && a.regiments >= 2)
             .cloned()
-            .ok_or_else(|| Stop::Failed("FRA has no idle land army to move".into()))?;
+            .ok_or_else(|| Stop::Failed("FRA has no idle land army with >= 2 regiments to split and move".into()))?;
         let start_prov = mover.province.expect("checked above");
         let neighbors: Vec<Neighbor> = game.ask(&ProvinceRequest::Neighbors { province: start_prov })?;
         let mut move_dest = None;
@@ -155,19 +155,66 @@ impl Scenario for Campaign {
             }
         }
         let move_dest = move_dest.ok_or_else(|| Stop::Failed(format!("no FRA-owned neighbor found from province {}", start_prov.0)))?;
+        let follower_id: ArmyId = game.ask(&ArmyRequest::Split { army: mover.id })?;
+        let () = game.ask(&ArmyRequest::Attach { army: follower_id, target: mover.id })?;
+        let leader_attached: Army = game.ask(&ArmyRequest::Get { army: mover.id })?;
+        let follower_attached: Army = game.ask(&ArmyRequest::Get { army: follower_id })?;
+        game.check(
+            leader_attached.blocked.is_empty(),
+            format!("lead army {} was blocked after follower {} attached: {:?}", mover.id.0, follower_id.0, leader_attached.blocked),
+        )?;
+        game.check(
+            follower_attached.blocked.contains(&Blocked::Attached),
+            format!("attached follower {} missing Blocked::Attached: {:?}", follower_id.0, follower_attached.blocked),
+        )?;
+        let follower_move = game.try_ask::<()>(&ArmyRequest::Move { army: follower_id, province: move_dest, transports: None }, Duration::from_secs(15))?;
+        game.check(follower_move.is_err(), format!("attached follower {} unexpectedly accepted army.move", follower_id.0))?;
+        let leader_route: Vec<ProvinceId> = game.ask(&ArmyRequest::RouteTo { army: mover.id, province: move_dest })?;
+        game.check(!leader_route.is_empty(), format!("army.route_to {} -> {} with follower returned empty route", start_prov.0, move_dest.0))?;
+
         let () = game.ask(&ArmyRequest::Move { army: mover.id, province: move_dest, transports: None })?;
         let moving: Army = game.ask(&ArmyRequest::Get { army: mover.id })?;
-        game.check(!moving.route.is_empty(), format!("army.move {} -> {} left route empty", start_prov.0, move_dest.0))?;
+        let follower_moving: Army = game.ask(&ArmyRequest::Get { army: follower_id })?;
+        game.check(!moving.route.is_empty(), format!("army.move {} -> {} left leader route empty", start_prov.0, move_dest.0))?;
+        game.check(
+            !follower_moving.route.is_empty(),
+            format!("army.move {} -> {} did not propagate route to follower {}", start_prov.0, move_dest.0, follower_id.0),
+        )?;
 
+        let () = game.ask(&ArmyRequest::Stop { army: mover.id })?;
+        let leader_stopped: Army = game.ask(&ArmyRequest::Get { army: mover.id })?;
+        let follower_stopped: Army = game.ask(&ArmyRequest::Get { army: follower_id })?;
+        game.check(leader_stopped.route.is_empty(), format!("army.stop {} left leader route non-empty: {:?}", mover.id.0, leader_stopped.route))?;
+        game.check(
+            follower_stopped.route.is_empty(),
+            format!("army.stop {} left follower {} route non-empty: {:?}", mover.id.0, follower_id.0, follower_stopped.route),
+        )?;
+
+        let () = game.ask(&ArmyRequest::Move { army: mover.id, province: move_dest, transports: None })?;
         let power_before_month = after_loan.power.ok_or_else(|| Stop::Failed("FRA power missing".into()))?;
         // Advance 35 days from 1444.11.12 -> ~1444.12.17 (crosses Dec 1 monthly tick
         // AND Dec 11 first-month war-declaration unlock AND completes short move).
         let after_month_date = game.run(35)?;
         let moved: Army = game.ask(&ArmyRequest::Get { army: mover.id })?;
+        let follower_moved: Army = game.ask(&ArmyRequest::Get { army: follower_id })?;
         game.check(
             moved.province == Some(move_dest),
             format!("army {} did not arrive at {} after 35 days (at {:?}, route={:?})", mover.id.0, move_dest.0, moved.province, moved.route),
         )?;
+        game.check(
+            follower_moved.province == Some(move_dest),
+            format!(
+                "attached follower {} did not arrive at {} with leader {} after 35 days (at {:?}, route={:?})",
+                follower_id.0, move_dest.0, mover.id.0, follower_moved.province, follower_moved.route
+            ),
+        )?;
+        let () = game.ask(&ArmyRequest::Detach { army: follower_id })?;
+        let follower_detached: Army = game.ask(&ArmyRequest::Get { army: follower_id })?;
+        game.check(
+            !follower_detached.blocked.contains(&Blocked::Attached),
+            format!("follower {} stayed Blocked::Attached after detach: {:?}", follower_id.0, follower_detached.blocked),
+        )?;
+        let () = game.ask(&ArmyRequest::Merge { armies: ArmyList(vec![mover.id, follower_id]) })?;
         let after_month: Country = game.ask(&CountryRequest::Get { country: fra })?;
         let power_after_month = after_month.power.ok_or_else(|| Stop::Failed("FRA power missing after monthly tick".into()))?;
         game.check(

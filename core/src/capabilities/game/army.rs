@@ -30,8 +30,6 @@ pub struct Army {
     pub movement_locked: bool,
     /// Attached to another army.
     pub attached: bool,
-    /// Other armies are attached to this one.
-    pub has_followers: bool,
     /// Running a native task (for example hunting rebels) or otherwise not idle.
     pub busy: bool,
     pub regiments: u32,
@@ -51,7 +49,6 @@ impl Army {
             exiled: self.exiled,
             movement_locked: self.movement_locked,
             attached: self.attached,
-            has_followers: self.has_followers,
             busy: self.busy,
             regiments: self.regiments,
         }
@@ -329,7 +326,6 @@ pub fn record(m: &Memory, specials: &[i32; 3], unit: usize) -> GResult<Army> {
         exiled: owner.kind() != tag::REBELS && !specials.contains(&(owner.index() as i32)) && m.u8(unit + unit::EXILED)? != 0,
         movement_locked: m.u8(unit + unit::MOVEMENT_LOCKED)? != 0,
         attached: present(unit::ATTACHED_TO)?,
-        has_followers: present(unit::FOLLOWERS)?,
         busy: present(unit::CONTEXTS[0])? || present(unit::CONTEXTS[1])? || m.ptr(unit + vector)? != m.ptr(unit + vector + 8)? || busy_mission(m, unit)?,
         regiments: regiments(m, unit)?,
         province: location(m, unit)?,
