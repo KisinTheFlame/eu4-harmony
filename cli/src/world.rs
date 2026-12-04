@@ -722,6 +722,8 @@ mod tests {
                 {"id": 4, "owner": "CAS", "province": 219, "regiments": 4, "blocked": ["sieging"]},
                 {"id": 5, "owner": "GRA", "province": 300, "regiments": 3},
                 {"id": 6, "owner": "CAS", "province": 217},
+                {"id": 7, "owner": "CAS", "province": 217, "regiments": 4, "blocked": ["attached"]},
+                {"id": 8, "owner": "CAS", "province": 217, "regiments": 4, "blocked": ["has_followers"]},
             ],
         }))
         .unwrap();
@@ -736,9 +738,16 @@ mod tests {
         assert_eq!(refused("army.move", json!({"army": 3, "province": 217})), words(army_checks::not_land()));
         assert_eq!(refused("army.move", json!({"army": 4, "province": 217})).1, "army is sieging");
         assert_eq!(refused("army.stop", json!({"army": 6})).1, "army has no regiments");
+        assert_eq!(refused("army.move", json!({"army": 7, "province": 219})).1, "army is attached to another army");
+        assert_eq!(refused("army.stop", json!({"army": 7})).1, "army is attached to another army");
         assert_eq!(refused("army.route_to", json!({"army": 1, "province": 1300})), words(army_checks::no_route(1300)));
         assert_eq!(refused("army.can_attack", json!({"army": 1, "target": 5})), words(army_checks::not_seen(5)));
         assert_eq!(refused("army.selected", json!({})), words(army_checks::panel_not_open()));
+        // Legacy has_followers wire values do not block ordering the lead army.
+        ask(&mut w, "army.move", json!({"army": 8, "province": 219})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 8})).unwrap()["route"], json!([219]));
+        ask(&mut w, "army.stop", json!({"army": 8})).unwrap();
+        assert_eq!(ask(&mut w, "army.get", json!({"army": 8})).unwrap()["route"], json!([]));
         // Under fog the player sees no army there.
         assert_eq!(ask(&mut w, "army.at", json!({"province": 300})).unwrap(), json!([]));
         assert_eq!(ask(&mut w, "army.can_attack", json!({"army": 1, "target": 2})).unwrap(), json!(true));
