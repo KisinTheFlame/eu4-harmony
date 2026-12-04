@@ -1067,8 +1067,8 @@ impl Window {
         let inner_x = r.x + FONT_CARD_PAD_X;
         let inner_w = (r.w - 2.0 * FONT_CARD_PAD_X).max(120.0);
         let top_y = r.y + FONT_CARD_PAD_Y;
-        let role_w = (inner_w * 0.24).clamp(64.0, 134.0).round();
-        let weight_w = (inner_w * 0.24).clamp(92.0, 124.0).round();
+        let role_w = (inner_w * 0.30).clamp(64.0, 172.0).round();
+        let weight_w = (inner_w * 0.22).clamp(92.0, 118.0).round();
         let family_w = (inner_w - role_w - 8.0 - weight_w - 8.0).max(80.0).round();
         let role = Rect { x: inner_x, y: top_y, w: role_w, h: FONT_CARD_TOP_H };
         let family = Rect { x: role.x + role.w + 8.0, y: top_y, w: family_w, h: FONT_CARD_TOP_H };
