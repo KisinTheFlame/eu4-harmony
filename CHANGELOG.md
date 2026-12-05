@@ -2,6 +2,15 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.1.0
+
+- **System font size calibration & per-role size sliders**: calibrated 100% optical sizing for body, heading, and console system fonts so different Windows typefaces sit consistently inside EU4's line boxes, and added 75%–135% size sliders (in 5% steps with live preview and click-to-reset) on the **Language and fonts** settings page.
+- **Legacy CJK mod family-first surname support (`¿` prefix)**: supported legacy `¿`-prefixed surnames used by CJK mods (such as *Celestial Empire*) across rulers, heirs, consorts, leaders, advisors, diplomats, dynasty tooltips, and dynasty map mode without mutating dynasty strings in memory or affecting Spanish punctuation.
+- **Map font page-growth fix on the main menu & lobby**: rebuilding map country names now also triggers when a map font page grows on the main menu or single-player lobby, preventing missing or stale map glyphs before entering a session.
+- **One-time in-game release notes**: Harmony now displays a localized summary once on the main menu after an update (with a toggle to turn automatic popups on or off and an **About** button to reopen the current version's notes anytime; fresh installs remain uninterrupted).
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.0.1.
+
 ## 1.0.1
 
 - **Fixed blank or corrupted popup buttons with overlays**: kept the presentation lock held through Direct3D 9 `Present` so third-party overlays (such as Steam Overlay or GPU overlays) cannot overlap off-main-thread popup button rendering and leave buttons blank or showing recycled textures.

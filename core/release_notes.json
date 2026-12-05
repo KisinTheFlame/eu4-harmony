@@ -1,4 +1,173 @@
 {
-  "version": null,
-  "languages": {}
+  "version": "1.1.0",
+  "languages": {
+    "english": {
+      "summary": "Calibrated system font sizing with per-role size sliders, legacy CJK mod surname compatibility, and one-time in-game update notes.",
+      "highlights": [
+        {
+          "title": "System font size calibration & per-role sliders",
+          "detail": "Body, heading, and console fonts now calibrate their 100% optical size across Windows typefaces. Fine-tune each role from 75% to 135% with live preview in Language and fonts."
+        },
+        {
+          "title": "Legacy CJK mod family-first surname support",
+          "detail": "Surnames prefixed with ¿ in older CJK mods now display cleanly in family-first order across rulers, leaders, advisors, and dynasty map mode without breaking script triggers or Spanish text."
+        },
+        {
+          "title": "Map font refresh in the main menu & lobby",
+          "detail": "Country names on the map now rebuild cleanly when a map font atlas grows before starting a game."
+        },
+        {
+          "title": "In-game release notes after updates",
+          "detail": "See what changed once on the main menu after Harmony updates, or reopen this summary anytime from About."
+        }
+      ]
+    },
+    "french": {
+      "summary": "Calibrage de la taille des polices système avec curseurs par rôle, compatibilité avec les noms des mods CJK et notes de mise à jour en jeu.",
+      "highlights": [
+        {
+          "title": "Calibrage et curseurs de taille de police",
+          "detail": "Les polices du corps, des titres et de la console sont calibrées optiquement à 100 % selon les polices Windows. Ajustez chaque rôle de 75 % à 135 % avec aperçu en direct dans Langue et polices."
+        },
+        {
+          "title": "Compatibilité avec les noms de famille des mods CJK",
+          "detail": "Les noms préfixés par ¿ dans les anciens mods CJK s'affichent désormais proprement (nom de famille d'abord) pour les souverains, généraux, conseillers et sur la carte des dynasties, sans affecter les scripts ni l'espagnol."
+        },
+        {
+          "title": "Actualisation des noms sur la carte au menu principal",
+          "detail": "Les noms de pays sur la carte se reconstruisent désormais proprement lorsque la page de police de carte s'agrandit dans le menu principal ou le salon."
+        },
+        {
+          "title": "Notes de mise à jour intégrées",
+          "detail": "Consultez les nouveautés une fois sur le menu principal après une mise à jour, ou rouvrez ce résumé à tout moment depuis À propos."
+        }
+      ]
+    },
+    "german": {
+      "summary": "Kalibrierte Systemschriftgrößen mit Schiebereglern pro Rolle, Kompatibilität für CJK-Mod-Familiennamen sowie einmalige Update-Hinweise im Spiel.",
+      "highlights": [
+        {
+          "title": "Schriftgrößen-Kalibrierung & Schieberegler",
+          "detail": "Fließtext-, Überschrifts- und Konsolenschriften kalibrieren ihre optische 100-%-Größe für Windows-Schriften. Jede Rolle lässt sich unter Sprache und Schriftarten von 75 % bis 135 % mit Live-Vorschau anpassen."
+        },
+        {
+          "title": "Kompatibilität für ältere CJK-Mod-Nachnamen",
+          "detail": "Mit ¿ markierte Familiennamen aus älteren CJK-Mods werden nun bei Herrschern, Anführern, Beratern und auf der Dynastiekarte sauber vorangestellt, ohne Skript-Trigger oder Spanisch zu beeinträchtigen."
+        },
+        {
+          "title": "Kartenschrift-Aktualisierung im Hauptmenü & in der Lobby",
+          "detail": "Ländernamen auf der Karte werden nun auch im Hauptmenü und in der Lobby sauber neu aufgebaut, wenn eine Kartenschriftseite wächst."
+        },
+        {
+          "title": "Update-Hinweise direkt im Spiel",
+          "detail": "Nach einem Harmony-Update erscheinen die wichtigsten Änderungen einmalig im Hauptmenü und lassen sich jederzeit unter Über erneut öffnen."
+        }
+      ]
+    },
+    "spanish": {
+      "summary": "Calibración del tamaño de fuentes del sistema con deslizadores por rol, compatibilidad con apellidos de mods CJK y notas de actualización en el juego.",
+      "highlights": [
+        {
+          "title": "Calibración de tamaño y deslizadores por rol",
+          "detail": "Las fuentes de cuerpo, títulos y consola calibran ahora su tamaño óptico al 100 % en Windows. Ajusta cada rol del 75 % al 135 % con vista previa en vivo en Idioma y fuentes."
+        },
+        {
+          "title": "Compatibilidad con apellidos de mods CJK antiguos",
+          "detail": "Los apellidos con prefijo ¿ de mods CJK antiguos se muestran ahora limpios y en orden apellido-nombre para monarcas, líderes, consejeros y el mapa de dinastías, sin afectar scripts ni el español."
+        },
+        {
+          "title": "Actualización de fuentes del mapa en menú y sala",
+          "detail": "Los nombres de países en el mapa ahora se reconstruyen correctamente cuando crece el atlas de fuentes del mapa en el menú principal o la sala."
+        },
+        {
+          "title": "Notas de versión dentro del juego",
+          "detail": "Consulta los cambios una sola vez en el menú principal tras actualizar Harmony, o vuelve a abrir este resumen cuando quieras desde Acerca de."
+        }
+      ]
+    },
+    "simp_chinese": {
+      "summary": "新增系统字体视觉字号校准与分角色字号滑块、兼容传统中文 Mod 姓氏前置标记，并加入升级后局内一次性更新说明。",
+      "highlights": [
+        {
+          "title": "系统字体字号校准与分角色字号滑块",
+          "detail": "正文、标题与控制台字体按实际字形自动校准 100% 视觉大小，换不同系统字体不再忽大忽小；在「语言与字体」中可按角色以 75%–135% 调节并实时预览。"
+        },
+        {
+          "title": "兼容传统中文 Mod 的「¿」姓氏前置标记",
+          "detail": "君主、储君、将领、顾问、外交官与王朝地图模式现已正确隐藏「¿」并按姓在前显示（同时保留脚本触发器与存档兼容，不影响西班牙语标点）。"
+        },
+        {
+          "title": "修复主菜单与选国大厅地图字库扩容刷新",
+          "detail": "主菜单或大厅中地图字库纹理页扩容时会自动重建地图国名，避免进局前出现缺字或残留。"
+        },
+        {
+          "title": "版本更新后一次性局内更新提示",
+          "detail": "Harmony 更新后会在主菜单弹出一次更新要点，之后也可随时在「关于」页面重新查看。"
+        }
+      ]
+    },
+    "trad_chinese": {
+      "summary": "新增系統字型視覺字級校準與分角色字級滑桿、相容傳統中文 Mod 姓氏前置標記，並加入升級後局內一次性更新說明。",
+      "highlights": [
+        {
+          "title": "系統字型字級校準與分角色字級滑桿",
+          "detail": "正文、標題與主控台字型依實際字形自動校準 100% 視覺大小，切換不同系統字型不再忽大忽小；在「語言與字型」中可依角色於 75%–135% 調整並即時預覽。"
+        },
+        {
+          "title": "相容傳統中文 Mod 的「¿」姓氏前置標記",
+          "detail": "君主、儲君、將領、顧問、外交官與王朝地圖模式現已正確隱藏「¿」並依姓氏在前顯示（保留腳本觸發器與存檔相容性，不影響西班牙語標點）。"
+        },
+        {
+          "title": "修正主選單與大廳地圖字庫擴容重整",
+          "detail": "主選單或大廳中地圖字庫貼圖頁擴容時會自動重建地圖國名，避免開局前出現缺字或殘留。"
+        },
+        {
+          "title": "版本更新後一次性局內更新提示",
+          "detail": "Harmony 更新後會在主選單顯示一次更新重點，之後也可隨時在「關於」頁面重新檢視。"
+        }
+      ]
+    },
+    "japanese": {
+      "summary": "システムフォントの視認サイズ自動調整とロール別サイズスライダー、従来 CJK Mod の姓前置マーク対応、ゲーム内更新案内を追加しました。",
+      "highlights": [
+        {
+          "title": "システムフォントのサイズ調整とスライダー",
+          "detail": "本文・見出し・コンソール用フォントの 100% 視認サイズを自動補正し、「言語とフォント」で各ロールを 75%〜135% の範囲でリアルタイムプレビュー調整できるようになりました。"
+        },
+        {
+          "title": "従来 CJK Mod の「¿」付き姓前置表記に対応",
+          "detail": "古い CJK Mod で姓の先頭に付く ¿ を君主・将軍・顧問・王朝マップ上で自然に非表示・姓先頭表示し、スクリプト判定やスペイン語表記への影響もありません。"
+        },
+        {
+          "title": "メインメニュー・ロビーでのマップフォント更新修正",
+          "detail": "ゲーム開始前にマップフォントのアトラスが拡張された際も、マップ上の国名が正しく再構築されるようになりました。"
+        },
+        {
+          "title": "アップデート後のゲーム内更新内容モーダル",
+          "detail": "Harmony 更新後にメインメニューで変更点を一度だけ表示します。いつでも「情報」ページから再度確認できます。"
+        }
+      ]
+    },
+    "korean": {
+      "summary": "시스템 글꼴 시각 크기 보정 및 역할별 크기 슬라이더, 기존 CJK 모드 성씨 앞표시 호환성, 업데이트 후 인게임 변경 사항 안내를 추가했습니다.",
+      "highlights": [
+        {
+          "title": "시스템 글꼴 크기 보정 및 역할별 슬라이더",
+          "detail": "본문·제목·콘솔 글꼴의 100% 시각 크기를 자동 보정하며, 언어 및 글꼴 설정에서 각 역할을 75%~135% 범위로 실시간 미리보기와 함께 조절할 수 있습니다."
+        },
+        {
+          "title": "기존 CJK 모드의 ¿ 성씨 앞표시 호환 지원",
+          "detail": "군주·장군·조언가·왕조 지도 모드에서 구형 CJK 모드의 ¿ 접두 성씨를 자연스럽게 성-이름 순으로 표시하며 스크립트 조건과 스페인어 문장부호를 유지합니다."
+        },
+        {
+          "title": "메인 메뉴 및 로비 지도 글꼴 갱신 수정",
+          "detail": "게임 시작 전 지도 글꼴 페이지가 확장될 때도 지도 위 국가명이 깨지거나 누락되지 않고 정상적으로 다시 그려집니다."
+        },
+        {
+          "title": "업데이트 후 인게임 업데이트 내용 안내",
+          "detail": "Harmony 업데이트 후 메인 메뉴에서 변경 사항을 한 번 표시하며, 정보 페이지에서 언제든 다시 확인할 수 있습니다."
+        }
+      ]
+    }
+  }
 }
