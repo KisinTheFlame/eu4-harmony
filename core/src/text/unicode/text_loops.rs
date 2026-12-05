@@ -51,13 +51,36 @@ pub fn glyph(font: usize, c: char) -> *const Glyph {
     }
 }
 
+/// Whether `bytes` starts with a legacy `¿` surname marker immediately
+/// followed by a CJK character (as when a tooltip or diplomacy label reads a
+/// `CDynasty` name like `"¿朱"` directly). Spanish inverted question marks
+/// (`"¿Seguro?"`) are followed by non-CJK text and keep their glyph.
+///
+/// Limitation: as a render-time fallback, if a single-line ellipsis box
+/// (`0x159ec30`) truncates right between `¿` and the following CJK character,
+/// the orphaned `¿` precedes `.` and is no longer hidden; primary name paths
+/// (`names.rs`) strip `¿` ahead of rendering.
+fn hidden_legacy_marker(bytes: &[u8]) -> bool {
+    let Some(rest) = game_text::strip_family_first_marker(bytes) else {
+        return false;
+    };
+    let (next, len) = game_text::char_at(rest);
+    len > 0 && game_text::is_cjk(next)
+}
+
 /// The character starting at `text` (read no further than its NUL) and the
 /// glyph `font` draws for it, with the character's length.
 ///
 /// # Safety
-/// `text` points at NUL-terminated bytes, or at least four readable ones.
+/// `text` points at NUL-terminated bytes, or at least six readable ones (up to
+/// a two-byte UTF-8 `¿` plus a four-byte following character). Every game text
+/// loop caller passes a `std::string` buffer, which is NUL-terminated.
 pub unsafe fn glyph_at(font: usize, text: *const u8) -> (*const Glyph, usize) {
-    let (c, len) = game_text::char_at(game_text::up_to_nul(text, 4));
+    let bytes = game_text::up_to_nul(text, 6);
+    let (c, len) = game_text::char_at(bytes);
+    if c == '¿' && hidden_legacy_marker(bytes) {
+        return (std::ptr::null(), len.max(1));
+    }
     (glyph(font, c), len.max(1))
 }
 
@@ -80,8 +103,12 @@ pub unsafe extern "C" fn char_glyph(font: usize, text: *const u8, len: *mut usiz
 #[called_by_game]
 pub unsafe extern "C" fn glyph_in(font: usize, text: *const u8, index: u32, end: u32, len: *mut usize) -> *const Glyph {
     let all = unsafe { std::slice::from_raw_parts(text, end as usize) };
-    let (c, n) = game_text::char_at(all.get(index as usize..).unwrap_or_default());
+    let rest = all.get(index as usize..).unwrap_or_default();
+    let (c, n) = game_text::char_at(rest);
     unsafe { *len = n.max(1) };
+    if c == '¿' && hidden_legacy_marker(rest) {
+        return std::ptr::null();
+    }
     glyph(font, c)
 }
 
@@ -176,5 +203,43 @@ mod tests {
         let mut full = [0u8; 2];
         unsafe { layout_char_in(font, text.as_ptr(), 1, text.len() as u32, full.as_mut_ptr(), 1, 2, &mut len) };
         assert_eq!((len, full), (3, [0, 0]));
+    }
+
+    #[test]
+    fn hides_legacy_inverted_question_mark_only_before_cjk() {
+        let (inv_q, s_glyph) = (record(3), record(4));
+        let mut font = vec![0usize; OWN_GLYPHS / 8 + 256];
+        font[OWN_GLYPHS / 8 + 0xbf] = &inv_q as *const Glyph as usize;
+        font[OWN_GLYPHS / 8 + b'S' as usize] = &s_glyph as *const Glyph as usize;
+        let font = font.as_ptr() as usize;
+
+        let mut cjk_marked = game_text::from_str("¿朱");
+        cjk_marked.push(0);
+        assert_eq!(unsafe { glyph_at(font, cjk_marked.as_ptr()) }, (std::ptr::null(), 1));
+        let mut len = 0;
+        assert!(unsafe { glyph_in(font, cjk_marked.as_ptr(), 0, (cjk_marked.len() - 1) as u32, &mut len) }.is_null());
+        assert_eq!(len, 1);
+
+        // Two-byte UTF-8 `¿` before CJK is also hidden and reports length 2.
+        let utf8_marked = "¿朱\0";
+        assert_eq!(unsafe { glyph_at(font, utf8_marked.as_ptr()) }, (std::ptr::null(), 2));
+        assert!(unsafe { glyph_in(font, utf8_marked.as_ptr(), 0, (utf8_marked.len() - 1) as u32, &mut len) }.is_null());
+        assert_eq!(len, 2);
+
+        // Color-coded `"§Y¿朱§!"` hides `¿` at its offset.
+        let colored = game_text::from_str("§Y¿朱§!");
+        assert!(unsafe { glyph_in(font, colored.as_ptr(), 2, colored.len() as u32, &mut len) }.is_null());
+        assert_eq!(len, 1);
+
+        // Lone `¿` at end of string and Spanish `"¿Seguro?"` keep their glyph.
+        let lone = [0xbfu8, 0];
+        let (g_end, n_end) = unsafe { glyph_at(font, lone.as_ptr()) };
+        assert_eq!((unsafe { *g_end }.x, n_end), (3, 1));
+        let mut spanish = game_text::from_str("¿Seguro?");
+        spanish.push(0);
+        let (g, n) = unsafe { glyph_at(font, spanish.as_ptr()) };
+        assert_eq!((unsafe { *g }.x, n), (3, 1));
+        let g_in = unsafe { glyph_in(font, spanish.as_ptr(), 0, (spanish.len() - 1) as u32, &mut len) };
+        assert_eq!((unsafe { *g_in }.x, len), (3, 1));
     }
 }

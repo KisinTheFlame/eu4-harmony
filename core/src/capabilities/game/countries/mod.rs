@@ -406,12 +406,15 @@ fn person_at(m: &Memory, field: usize) -> GResult<Option<Person>> {
     }
     let dynasty = m.ptr(p + person::DYNASTY)?;
     let dynasty = if dynasty != 0 && m.call(m.vslot(dynasty, person::DYNASTY_VALID)?, &[dynasty])? & 0xff != 0 {
-        Some(game_string::shown(m, dynasty + person::DYNASTY_NAME)?)
+        let raw = game_string::shown(m, dynasty + person::DYNASTY_NAME)?;
+        Some(raw.strip_prefix('¿').map_or(raw.as_str(), |s| s.trim_end_matches(' ')).to_string())
     } else {
         None
     };
+    let name_raw = game_string::shown(m, p + person::GIVEN_NAME)?;
+    let name = name_raw.strip_prefix('¿').unwrap_or(&name_raw).to_string();
     Ok(Some(Person {
-        name: game_string::shown(m, p + person::GIVEN_NAME)?,
+        name,
         dynasty,
         adm: m.i32(p + person::ADM)?,
         dip: m.i32(p + person::DIP)?,
@@ -778,14 +781,28 @@ mod tests {
                 .i32(person::BIRTH, age)
         };
         let dynasty = answering(person::DYNASTY_VALID, yes, person::DYNASTY_NAME + game_string::OBJECT).string(person::DYNASTY_NAME, "de Valois");
+        let marked_dynasty =
+            answering(person::DYNASTY_VALID, yes, person::DYNASTY_NAME + game_string::OBJECT).string(person::DYNASTY_NAME, "\u{bf}爱新觉罗 ");
+        let han_dynasty = answering(person::DYNASTY_VALID, yes, person::DYNASTY_NAME + game_string::OBJECT).string(person::DYNASTY_NAME, "\u{bf}朱");
         let ruler = person("Louis XI", dynasty, [4, 5, 2], 30);
         let heir = person("Charles", answering(person::DYNASTY_VALID, no, 16), [1, 0, 3], 0);
         let consort = answering(person::PRESENT, no, 8);
+        let marked_ruler = person("努尔哈赤", marked_dynasty, [6, 5, 6], 40);
+        let stray_heir = person("\u{bf}季犛", han_dynasty, [1, 2, 2], 20);
         let country = Object::new(fields::CONSORT + 8).points_to(fields::RULER, ruler).points_to(fields::HEIR, heir).points_to(fields::CONSORT, consort);
+        let marked_country = Object::new(fields::HEIR + 8).points_to(fields::RULER, marked_ruler).points_to(fields::HEIR, stray_heir);
         let read = |field: usize| person_at(m, country.at() + field).unwrap();
         assert_eq!(read(fields::RULER), Some(Person { name: "Louis XI".into(), dynasty: Some("de Valois".into()), adm: 4, dip: 5, mil: 2, age: 30 }));
         assert_eq!(read(fields::HEIR), Some(Person { name: "Charles".into(), dynasty: None, adm: 1, dip: 0, mil: 3, age: 0 }));
         assert_eq!(read(fields::CONSORT), None);
+        assert_eq!(
+            person_at(m, marked_country.at() + fields::RULER).unwrap(),
+            Some(Person { name: "努尔哈赤".into(), dynasty: Some("爱新觉罗".into()), adm: 6, dip: 5, mil: 6, age: 40 })
+        );
+        assert_eq!(
+            person_at(m, marked_country.at() + fields::HEIR).unwrap(),
+            Some(Person { name: "季犛".into(), dynasty: Some("朱".into()), adm: 1, dip: 2, mil: 2, age: 20 })
+        );
     }
 
     /// Wars between countries 1 to 3, one with a tag that is no country's,

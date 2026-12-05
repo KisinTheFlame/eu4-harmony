@@ -186,6 +186,22 @@ pub unsafe fn up_to_nul<'a>(text: *const u8, most: usize) -> &'a [u8] {
     std::slice::from_raw_parts(text, len)
 }
 
+/// Whether `c` is a Chinese, Japanese or Korean character (ideographs, kana,
+/// Hangul, and compatibility / extension blocks).
+pub fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0x20000..=0x3ffff)
+}
+
+/// Strips a leading inverted question mark (`¿`, single byte 0xBF or UTF-8),
+/// which older CJK mods put at the start of a surname to request family-first
+/// order. Returns the remaining bytes when present.
+pub fn strip_family_first_marker(text: &[u8]) -> Option<&[u8]> {
+    match char_at(text) {
+        ('¿', len) => Some(&text[len..]),
+        _ => None,
+    }
+}
+
 /// Text the game keeps, as UTF-8.
 pub fn to_utf8(text: &[u8]) -> String {
     chars(text).map(|(c, _)| c).collect()
@@ -283,5 +299,18 @@ mod tests {
     fn european_text_and_codes_are_single_bytes() {
         assert_eq!(from_str("§YGröße€ …"), b"\xa7YGr\xf6\xdfe\x80 \x85");
         assert_eq!(from_str("§Y中文£gold£"), b"\xa7Y\xe4\xb8\xad\xe6\x96\x87\xa3gold\xa3");
+    }
+
+    #[test]
+    fn strips_single_byte_and_utf8_family_first_markers() {
+        assert_eq!(strip_family_first_marker(&from_str("¿朱")), Some("朱".as_bytes()));
+        assert_eq!(strip_family_first_marker("¿朱".as_bytes()), Some("朱".as_bytes()));
+        assert_eq!(strip_family_first_marker("朱".as_bytes()), None);
+        assert_eq!(strip_family_first_marker(b""), None);
+        assert!(is_cjk('朱'));
+        assert!(is_cjk('の'));
+        assert!(is_cjk('한'));
+        assert!(!is_cjk('A'));
+        assert!(!is_cjk('¿'));
     }
 }
