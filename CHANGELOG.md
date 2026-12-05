@@ -2,6 +2,14 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.0.1
+
+- **Fixed blank or corrupted popup buttons with overlays**: kept the presentation lock held through Direct3D 9 `Present` so third-party overlays (such as Steam Overlay or GPU overlays) cannot overlap off-main-thread popup button rendering and leave buttons blank or showing recycled textures.
+- **Fixed Steam & Epic Rich Presence non-ASCII text**: converted game text passed to Steam and Epic Rich Presence cleanly to UTF-8 so localized country names, ruler titles, and war enemies no longer appear garbled or truncated.
+- **For mod authors**: `eu4-harmony workshop sync-page` (and `cargo xtask workshop-sync-page`) now replaces Workshop carousel preview images via remove-and-add instead of `ISteamUGC::UpdateItemPreviewFile`, preventing Steam from breaking existing preview image URLs on page syncs.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.0.0.
+
 ## 1.0.0
 
 First public Steam Workshop release of Harmony (**Constantinople**) alongside its first-party companion extensions, **Regional Combat** and **Convenience Tools**.
