@@ -8,6 +8,9 @@
 //! - **Save file name transliteration** (`0x1705180`): transliterates
 //!   Windows-1252 bytes through the game's ASCII table (`0x1c37af0`) while
 //!   leaving UTF-8 sequences intact for PhysFS.
+//! - **Platform UTF-8 conversion** (`0x1706010`): converts game text (mixed
+//!   Windows-1252 single bytes and UTF-8 sequences) to UTF-8 for Steam and
+//!   Epic Rich Presence instead of double-encoding UTF-8 bytes as Latin-1.
 use super::game_text;
 use crate::base::called_by_game;
 use crate::native::game_string;
@@ -118,6 +121,19 @@ unsafe extern "C" fn transliterate_string(string: *mut u8) {
     transliterate(game_string::text_mut(string), table);
 }
 
+// ---------- platform UTF-8 conversion ----------
+
+const TO_UTF8: usize = 0x1706010;
+type ToUtf8 = unsafe extern "C" fn(*mut u8, *const u8) -> *mut u8;
+static TO_UTF8_ORIGINAL: Function<ToUtf8> = Function::new();
+
+#[called_by_game]
+unsafe extern "C" fn to_utf8(out: *mut u8, source: *const u8) -> *mut u8 {
+    let utf8 = game_text::to_utf8(game_string::text(source));
+    game_string::construct(out, utf8.as_bytes());
+    out
+}
+
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::replace(
@@ -136,6 +152,13 @@ pub(super) fn points() -> Vec<Point> {
             &TRANSLITERATE_ORIGINAL,
         ),
         Point::keep(TABLE, "3f 3f 3f 3f 3f 3f 3f 3f 3f 3f 3f 3f 3f 3f 3f 3f", "ASCII table for bytes from 0x80").recorded(&TABLE_AT),
+        Point::replace(
+            TO_UTF8,
+            "48 8b c4 48 89 58 08 48 89 68 10 48 89 70 18 57 48 83 ec 40",
+            "game text to UTF-8 for platform rich presence",
+            to_utf8 as ToUtf8,
+            &TO_UTF8_ORIGINAL,
+        ),
     ]
 }
 
@@ -181,5 +204,13 @@ mod tests {
         let mut expected = b"Cafe t".to_vec();
         expected.extend_from_slice("中国".as_bytes());
         assert_eq!(name, expected);
+    }
+
+    #[test]
+    fn converts_game_text_for_rich_presence_to_utf8_without_double_encoding_or_truncation() {
+        for text in ["明", "大明皇帝", "Île-de-France · 巴黎", "Österreich — “Wien”…", "日本語 한국어", "Main Menu", ""] {
+            let encoded = game_text::from_str(text);
+            assert_eq!(game_text::to_utf8(&encoded), text);
+        }
     }
 }
