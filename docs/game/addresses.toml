@@ -1852,6 +1852,7 @@
 "0x72d330" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x72dc50" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0x72e4a0" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x7341c0" = { kind = "function", name = "update Epic rich presence", notes = ["game/interface/unicode-text.md"] }
 "0x735030" = { kind = "leaf", name = "fervor effect cost", notes = ["game/provinces/religion.md"] }
 "0x735120" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x735500" = { kind = "function", notes = ["game/provinces/religion.md"] }
@@ -2438,7 +2439,7 @@
 "0x833360" = { kind = "function", notes = ["game/interface/rendering-architecture.md"] }
 "0x8333e4" = { kind = "code", notes = ["game/interface/camera.md"] }
 "0x83342a" = { kind = "code", notes = ["game/interface/camera.md"] }
-"0x8339f0" = { kind = "function", name = "the interface's daily refresh", notes = ["game/day/time-architecture.md", "game/interface/frame-lifecycle.md"] }
+"0x8339f0" = { kind = "function", name = "the interface's daily refresh", notes = ["game/day/time-architecture.md", "game/interface/frame-lifecycle.md", "game/interface/unicode-text.md"] }
 "0x833b82" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x8363b0" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
 "0x8363d0" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
@@ -3194,6 +3195,7 @@
 "0xa81770" = { kind = "function", name = "filter and rank religious conversion targets", notes = ["game/provinces/reformation-centers.md"] }
 "0xa82ee0" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0xa855b0" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
+"0xa90010" = { kind = "function", name = "update Steam rich presence", notes = ["game/interface/unicode-text.md"] }
 "0xa929f0" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xa94922" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0xa94970" = { kind = "function", notes = ["game/countries/countries.md"] }
@@ -3956,6 +3958,8 @@
 "0xdbf5e0" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0xdbf750" = { kind = "function", name = "may pick golden bull", notes = ["game/provinces/religion.md"] }
 "0xdc3453" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0xdc3cc0" = { kind = "function", name = "build rich presence key-value map", notes = ["game/interface/unicode-text.md"] }
+"0xdc4850" = { kind = "function", name = "format rich presence status string", notes = ["game/interface/unicode-text.md"] }
 "0xdc8000" = { kind = "code", notes = ["game/program/architecture.md"] }
 "0xdd3ca0" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
 "0xdd4050" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
@@ -4430,7 +4434,7 @@
 "0x10d2952" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d2971" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d29e9" = { kind = "code", notes = ["game/interface/camera.md"] }
-"0x10d2e80" = { kind = "function", name = "main menu frame", notes = ["game/day/frame-and-idlers.md", "game/day/safe-points.md", "game/interface/camera.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
+"0x10d2e80" = { kind = "function", name = "main menu frame", notes = ["game/day/frame-and-idlers.md", "game/day/safe-points.md", "game/interface/camera.md", "game/interface/main-menu.md", "game/interface/unicode-text.md", "game/interface/window-construction.md"] }
 "0x10d2f3b" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d30ed" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d3165" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -4489,12 +4493,13 @@
 "0x110d760" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/save-transfer-copy.md"] }
 "0x110dda0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x110e844" = { kind = "code", notes = ["game/program/headless.md"] }
+"0x110e930" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x110f670" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x110ff46" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x1110573" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x1111bae" = { kind = "code", notes = ["game/interface/camera.md"] }
 "0x11175e0" = { kind = "leaf", notes = ["game/interface/main-menu.md"] }
-"0x1117670" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1117670" = { kind = "function", notes = ["game/interface/main-menu.md", "game/interface/unicode-text.md"] }
 "0x11192d5" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x111bfa0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x111ca30" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -6034,6 +6039,7 @@
 "0x17059e0" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x1705e00" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x1705ec0" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x1706010" = { kind = "function", name = "Latin-1 string to UTF-8", notes = ["game/interface/unicode-text.md"] }
 "0x17068b0" = { kind = "function", notes = ["game/interface/gui-loading.md", "game/program/saves.md", "game/scripts/commands.md", "game/scripts/parameterized-script.md", "game/scripts/runtime.md"] }
 "0x1707670" = { kind = "function", notes = ["game/scripts/commands.md"] }
 "0x17079f0" = { kind = "function", notes = ["game/countries/countries.md"] }
