@@ -6,8 +6,8 @@
 //! samples. Unchosen roles follow the new language's defaults; custom fonts
 //! that cover the new language are preserved, while custom fonts lacking its
 //! glyphs reset to the new language default.
-use super::widgets::{Widget, Window};
-use crate::base::settings::{self, DrawnFont, Role, Settings};
+use super::widgets::{FontSizeSlider, Widget, Window, TEXT_SIZE};
+use crate::base::settings::{self, DrawnFont, Role, Settings, DEFAULT_FONT_SIZE, FONT_SIZE_MAX, FONT_SIZE_MIN, FONT_SIZE_STEP};
 use crate::text::unicode::system_font::{self, Face, SystemFonts, REGULAR};
 use eu4_harmony_loc::Language;
 
@@ -46,6 +46,17 @@ pub trait FontSystem {
         let have: Vec<u16> = self.weights(&face.family).into_iter().map(|(w, _)| w).collect();
         system_font::drawn_in(&have, face)
     }
+
+    /// Uncalibrated line metrics for `face`, straight from its font metrics.
+    fn line_metrics(&self, _face: &Face) -> Option<system_font::LineMetrics> {
+        None
+    }
+
+    /// Optically calibrated 100% line metrics for `face` in `language`, used
+    /// so live previews match the game's `fill::metrics` sizing.
+    fn optical_line_metrics(&self, face: &Face, _language: Language) -> Option<system_font::LineMetrics> {
+        self.line_metrics(face)
+    }
 }
 
 impl FontSystem for SystemFonts {
@@ -59,6 +70,14 @@ impl FontSystem for SystemFonts {
 
     fn has_family(&self, family: &str) -> bool {
         SystemFonts::has_family(self, family)
+    }
+
+    fn line_metrics(&self, face: &Face) -> Option<system_font::LineMetrics> {
+        SystemFonts::line_metrics(self, face)
+    }
+
+    fn optical_line_metrics(&self, face: &Face, language: Language) -> Option<system_font::LineMetrics> {
+        SystemFonts::optical_line_metrics(self, face, language)
     }
 }
 
@@ -76,6 +95,14 @@ impl<F: FontSystem> FontSystem for Option<F> {
     fn has_family(&self, family: &str) -> bool {
         self.as_ref().is_some_and(|f| f.has_family(family))
     }
+
+    fn line_metrics(&self, face: &Face) -> Option<system_font::LineMetrics> {
+        self.as_ref().and_then(|f| f.line_metrics(face))
+    }
+
+    fn optical_line_metrics(&self, face: &Face, language: Language) -> Option<system_font::LineMetrics> {
+        self.as_ref().and_then(|f| f.optical_line_metrics(face, language))
+    }
 }
 
 /// A font role's widget IDs: (family dropdown, weight dropdown, preview box).
@@ -88,13 +115,25 @@ fn ids(role: Role) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-/// The keys of the words over a font role's drop-down lists and preview sample.
+/// The widget ID of a font role's size stepper, when the role exposes one.
+fn size_id(role: Role) -> Option<&'static str> {
+    match role {
+        Role::Body => Some("body_size"),
+        Role::Heading => Some("heading_size"),
+        Role::Map => None,
+        Role::Console => Some("console_size"),
+    }
+}
+
+/// The keys of the words over a font role's drop-down lists and preview sample,
+/// and the representative in-game line height (in GUI units) used to render a
+/// WYSIWYG preview matching `fill.rs`.
 fn labels(role: Role) -> (&'static str, &'static str, &'static str, f32) {
     match role {
-        Role::Body => ("EU4HARMONY_SETTINGS_BODY_FONT", "EU4HARMONY_SETTINGS_BODY_WEIGHT", "EU4HARMONY_PREVIEW_BODY", 16.0),
-        Role::Heading => ("EU4HARMONY_SETTINGS_HEADING_FONT", "EU4HARMONY_SETTINGS_HEADING_WEIGHT", "EU4HARMONY_PREVIEW_HEADING", 20.0),
-        Role::Map => ("EU4HARMONY_SETTINGS_MAP_FONT", "EU4HARMONY_SETTINGS_MAP_WEIGHT", "EU4HARMONY_PREVIEW_MAP", 20.0),
-        Role::Console => ("EU4HARMONY_SETTINGS_CONSOLE_FONT", "EU4HARMONY_SETTINGS_CONSOLE_WEIGHT", "EU4HARMONY_PREVIEW_CONSOLE", 15.0),
+        Role::Body => ("EU4HARMONY_SETTINGS_BODY_FONT", "EU4HARMONY_SETTINGS_BODY_WEIGHT", "EU4HARMONY_PREVIEW_BODY", 18.0),
+        Role::Heading => ("EU4HARMONY_SETTINGS_HEADING_FONT", "EU4HARMONY_SETTINGS_HEADING_WEIGHT", "EU4HARMONY_PREVIEW_HEADING", 22.0),
+        Role::Map => ("EU4HARMONY_SETTINGS_MAP_FONT", "EU4HARMONY_SETTINGS_MAP_WEIGHT", "EU4HARMONY_PREVIEW_MAP", 22.0),
+        Role::Console => ("EU4HARMONY_SETTINGS_CONSOLE_FONT", "EU4HARMONY_SETTINGS_CONSOLE_WEIGHT", "EU4HARMONY_PREVIEW_CONSOLE", 14.0),
     }
 }
 
@@ -118,8 +157,14 @@ struct Lists {
     current: DrawnFont,
     /// Current custom override (`None` = follows `language` default).
     custom: Option<Face>,
-    /// Whether this role has been explicitly changed since the page opened.
+    /// Whether this role's family/weight has been explicitly changed since the page opened.
     dirty: bool,
+    /// Initial font size scale when the page was built, in percent.
+    shown_size: u16,
+    /// Current font size scale in the UI, in percent (`100` for roles without a size scale).
+    size: u16,
+    /// Whether this role's font size has been explicitly changed since the page opened.
+    size_dirty: bool,
 }
 
 impl Lists {
@@ -230,7 +275,23 @@ impl<F: FontSystem> FontsPage<F> {
                     DrawnFont::GameOriginal => Vec::new(),
                     DrawnFont::System(face) => weight_options(&self.fonts, face, &|k| k.to_string()).0,
                 };
-                Lists { families, names, top, weights, current: shown.clone(), shown, custom: source.chosen(role).cloned(), dirty }
+                let size = match &shown {
+                    DrawnFont::GameOriginal => DEFAULT_FONT_SIZE,
+                    DrawnFont::System(_) => source.font_size(role),
+                };
+                Lists {
+                    families,
+                    names,
+                    top,
+                    weights,
+                    current: shown.clone(),
+                    shown,
+                    custom: source.chosen(role).cloned(),
+                    dirty,
+                    shown_size: size,
+                    size,
+                    size_dirty: dirty,
+                }
             })
             .collect()
     }
@@ -268,28 +329,50 @@ impl<F: FontSystem> FontsPage<F> {
         out
     }
 
+    fn preview_em(&self, role: Role, face: &Face, size_percent: u16) -> f32 {
+        let (_, _, _, line) = labels(role);
+        let scale = if role.has_size() { size_percent as f32 / 100.0 } else { 1.0 };
+        let metrics = if role.has_size() { self.fonts.optical_line_metrics(face, self.language) } else { self.fonts.line_metrics(face) };
+        system_font::scaled_metrics(metrics, line, scale).0
+    }
+
     fn role_card(&self, role: Role, next: &Settings, words: &dyn Fn(&str) -> String, words_in: &dyn Fn(Language, &str) -> String) -> Widget {
         let (family_id, weight_id, preview_id) = ids(role);
-        let (family_label, _, preview_key, preview_size) = labels(role);
+        let (family_label, _, preview_key, _) = labels(role);
         let lists = self.lists(role);
         let options = lists.display_options(words);
-        let (family_selected, weights, weight_selected, weight_enabled, preview_text, preview_face, preview_outline, outline_enabled) = match &lists.current {
-            DrawnFont::GameOriginal => (0, vec![NO_WEIGHT.to_string()], 0, false, NO_WEIGHT.to_string(), None, false, false),
-            DrawnFont::System(face) => {
-                let (_, weight_names, weight_selected) = weight_options(&self.fonts, face, words);
-                let family_selected = lists.families.iter().position(|f| *f == face.family).unwrap_or(0);
-                (
-                    family_selected,
-                    weight_names,
-                    weight_selected,
-                    true,
-                    words_in(self.language, preview_key),
-                    Some(face.clone()),
-                    role == Role::Map && self.map_outline,
-                    true,
-                )
-            }
-        };
+        let (family_selected, weights, weight_selected, weight_enabled, preview_text, preview_face, preview_size, preview_outline, outline_enabled) =
+            match &lists.current {
+                DrawnFont::GameOriginal => (0, vec![NO_WEIGHT.to_string()], 0, false, NO_WEIGHT.to_string(), None, TEXT_SIZE, false, false),
+                DrawnFont::System(face) => {
+                    let (_, weight_names, weight_selected) = weight_options(&self.fonts, face, words);
+                    let family_selected = lists.families.iter().position(|f| *f == face.family).unwrap_or(0);
+                    let preview_size = self.preview_em(role, face, lists.size);
+                    (
+                        family_selected,
+                        weight_names,
+                        weight_selected,
+                        true,
+                        words_in(self.language, preview_key),
+                        Some(face.clone()),
+                        preview_size,
+                        role == Role::Map && self.map_outline,
+                        true,
+                    )
+                }
+            };
+        let size_slider = size_id(role).map(|id| {
+            Box::new(FontSizeSlider {
+                id,
+                label: words("EU4HARMONY_SETTINGS_FONT_SIZE"),
+                value: lists.size,
+                min: FONT_SIZE_MIN,
+                max: FONT_SIZE_MAX,
+                step: FONT_SIZE_STEP,
+                default: DEFAULT_FONT_SIZE,
+                enabled: weight_enabled,
+            })
+        });
         let outline_toggle = (role == Role::Map).then(|| ("map_outline", words("EU4HARMONY_SETTINGS_MAP_OUTLINE"), next.map_outline));
         Widget::FontGroup {
             role_label: words(family_label),
@@ -305,6 +388,7 @@ impl<F: FontSystem> FontsPage<F> {
             preview_face,
             preview_size,
             preview_outline,
+            size_slider,
             outline_toggle,
             outline_enabled,
         }
@@ -314,7 +398,20 @@ impl<F: FontSystem> FontsPage<F> {
     pub fn set_map_outline(&mut self, window: &mut Window, outline: bool) {
         self.map_outline = outline;
         let show_outline = outline && self.lists(Role::Map).current != DrawnFont::GameOriginal;
-        window.set_preview(ids(Role::Map).2, None, None, Some(show_outline));
+        window.set_preview(ids(Role::Map).2, None, None, None, Some(show_outline));
+    }
+
+    /// Handles a change to any font role's size slider in `window`.
+    pub fn set_size(&mut self, window: &mut Window, id: &str, value: u32) {
+        let Some(role) = Role::ALL.into_iter().find(|&role| size_id(role) == Some(id)) else { return };
+        let idx = at(role);
+        let DrawnFont::System(face) = self.roles[idx].current.clone() else { return };
+        let clamped = (value as u16).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+        self.roles[idx].size = clamped;
+        self.roles[idx].size_dirty = true;
+        let preview_size = self.preview_em(role, &face, clamped);
+        window.set_font_size(id, clamped, true);
+        window.set_preview(ids(role).2, None, None, Some(preview_size), None);
     }
 
     /// Resets the four font roles and map outline to defaults while preserving
@@ -343,7 +440,10 @@ impl<F: FontSystem> FontsPage<F> {
                     window.set_option_faces(family_id, faces);
                     window.set_options(weight_id, vec![NO_WEIGHT.to_string()], 0);
                     window.set_enabled(weight_id, false);
-                    window.set_preview(preview_id, Some(NO_WEIGHT.to_string()), Some(None), Some(false));
+                    if let Some(sid) = size_id(role) {
+                        window.set_font_size(sid, DEFAULT_FONT_SIZE, false);
+                    }
+                    window.set_preview(preview_id, Some(NO_WEIGHT.to_string()), Some(None), Some(TEXT_SIZE), Some(false));
                     if role == Role::Map {
                         window.set_enabled("map_outline", false);
                     }
@@ -351,12 +451,24 @@ impl<F: FontSystem> FontsPage<F> {
                 DrawnFont::System(face) => {
                     let family_selected = lists.families.iter().position(|f| *f == face.family).unwrap_or(0);
                     let (weights, weight_names, weight_selected) = weight_options(&self.fonts, &face, words);
+                    let size = lists.size;
                     lists.weights = weights;
+                    let metrics = if role.has_size() { self.fonts.optical_line_metrics(&face, self.language) } else { self.fonts.line_metrics(&face) };
+                    let preview_size = system_font::scaled_metrics(metrics, labels(role).3, if role.has_size() { size as f32 / 100.0 } else { 1.0 }).0;
                     window.set_options(family_id, options, family_selected);
                     window.set_option_faces(family_id, faces);
                     window.set_options(weight_id, weight_names, weight_selected);
                     window.set_enabled(weight_id, true);
-                    window.set_preview(preview_id, Some(words_in(self.language, preview_key)), Some(Some(face)), Some(role == Role::Map && self.map_outline));
+                    if let Some(sid) = size_id(role) {
+                        window.set_font_size(sid, size, true);
+                    }
+                    window.set_preview(
+                        preview_id,
+                        Some(words_in(self.language, preview_key)),
+                        Some(Some(face)),
+                        Some(preview_size),
+                        Some(role == Role::Map && self.map_outline),
+                    );
                     if role == Role::Map {
                         window.set_enabled("map_outline", true);
                     }
@@ -384,6 +496,7 @@ impl<F: FontSystem> FontsPage<F> {
                 |raw: &[(String, String)], family: &str| raw.iter().any(|(english, _)| !settings::is_bundled_default_family(english) && english == family);
             let mut next = Settings { language: Some(new_lang), map_outline: self.map_outline, ..Settings::default() };
             let mut dirty_flags = [false; 4];
+            let mut size_dirty_flags = [false; 4];
             for role in Role::ALL {
                 let idx = at(role);
                 let prev = &self.roles[idx];
@@ -391,20 +504,36 @@ impl<F: FontSystem> FontsPage<F> {
                 if let Some(custom) = &prev.custom {
                     if supports(raw, &custom.family) {
                         *next.chosen_mut(role) = Some(custom.clone());
+                        next.set_font_size(role, prev.size);
                         dirty_flags[idx] = prev.dirty;
+                        size_dirty_flags[idx] = prev.size_dirty;
                     } else {
                         // Custom font lacks glyphs for the new language: reset to default.
                         *next.chosen_mut(role) = None;
                         dirty_flags[idx] = true;
+                        size_dirty_flags[idx] = true;
                     }
                 } else {
                     *next.chosen_mut(role) = None;
                     dirty_flags[idx] = prev.dirty;
+                    let new_default = settings::default_font(new_lang, role, |f| self.fonts.has_family(f));
+                    let same_family = match (&prev.current, &new_default) {
+                        (DrawnFont::System(a), DrawnFont::System(b)) => a.family == b.family,
+                        (DrawnFont::GameOriginal, DrawnFont::GameOriginal) => true,
+                        _ => false,
+                    };
+                    if same_family {
+                        next.set_font_size(role, prev.size);
+                        size_dirty_flags[idx] = prev.size_dirty;
+                    } else {
+                        size_dirty_flags[idx] = true;
+                    }
                 }
             }
             let mut rebuilt = self.build_roles_with(new_lang, &next, false, written_raw, latin_raw);
-            for (role, dirty) in rebuilt.iter_mut().zip(dirty_flags) {
+            for ((role, dirty), size_dirty) in rebuilt.iter_mut().zip(dirty_flags).zip(size_dirty_flags) {
                 role.dirty = dirty;
+                role.size_dirty = size_dirty;
             }
             self.roles = rebuilt;
             self.sync_window(window, words, words_in);
@@ -419,15 +548,24 @@ impl<F: FontSystem> FontsPage<F> {
                 self.roles[idx].current = DrawnFont::GameOriginal;
                 self.roles[idx].custom = None;
                 self.roles[idx].dirty = true;
+                self.roles[idx].size = DEFAULT_FONT_SIZE;
+                self.roles[idx].size_dirty = true;
                 window.set_options(weight_id, vec![NO_WEIGHT.to_string()], 0);
                 window.set_enabled(weight_id, false);
-                window.set_preview(preview_id, Some(NO_WEIGHT.to_string()), Some(None), Some(false));
+                if let Some(sid) = size_id(role) {
+                    window.set_font_size(sid, DEFAULT_FONT_SIZE, false);
+                }
+                window.set_preview(preview_id, Some(NO_WEIGHT.to_string()), Some(None), Some(TEXT_SIZE), Some(false));
                 if role == Role::Map {
                     window.set_enabled("map_outline", false);
                 }
                 return;
             }
             let Some(family) = self.roles[idx].families.get(index).cloned() else { return };
+            let family_changed = match &self.roles[idx].current {
+                DrawnFont::System(cur) => cur.family != family,
+                DrawnFont::GameOriginal => true,
+            };
             let prev_weight = if self.roles[idx].weights.is_empty() {
                 REGULAR
             } else {
@@ -443,7 +581,22 @@ impl<F: FontSystem> FontsPage<F> {
             self.roles[idx].current = DrawnFont::System(face.clone());
             self.roles[idx].custom = if is_bundled_default { None } else { Some(face.clone()) };
             self.roles[idx].dirty = true;
-            window.set_preview(preview_id, Some(words_in(self.language, preview_key)), Some(Some(face)), Some(role == Role::Map && self.map_outline));
+            if family_changed {
+                self.roles[idx].size = DEFAULT_FONT_SIZE;
+                self.roles[idx].size_dirty = true;
+            }
+            let size = self.roles[idx].size;
+            if let Some(sid) = size_id(role) {
+                window.set_font_size(sid, size, true);
+            }
+            let preview_size = self.preview_em(role, &face, size);
+            window.set_preview(
+                preview_id,
+                Some(words_in(self.language, preview_key)),
+                Some(Some(face)),
+                Some(preview_size),
+                Some(role == Role::Map && self.map_outline),
+            );
             if role == Role::Map {
                 window.set_enabled("map_outline", true);
             }
@@ -460,7 +613,8 @@ impl<F: FontSystem> FontsPage<F> {
             self.roles[idx].current = DrawnFont::System(face.clone());
             self.roles[idx].custom = if is_bundled_default { None } else { Some(face.clone()) };
             self.roles[idx].dirty = true;
-            window.set_preview(preview_id, None, Some(Some(face)), None);
+            let preview_size = self.preview_em(role, &face, self.roles[idx].size);
+            window.set_preview(preview_id, None, Some(Some(face)), Some(preview_size), None);
         }
     }
 
@@ -474,6 +628,9 @@ impl<F: FontSystem> FontsPage<F> {
         for role in Role::ALL {
             let (family_id, weight_id, _) = ids(role);
             let lists = self.lists(role);
+            if role.has_size() && (lists.size_dirty || lists.size != lists.shown_size) {
+                chosen.set_font_size(role, lists.size);
+            }
             if lists.dirty {
                 *chosen.chosen_mut(role) = lists.custom.clone();
                 continue;
@@ -779,9 +936,13 @@ pub mod tests {
                 assert_eq!(preview(&window, preview_id), (NO_WEIGHT.to_string(), None, false));
             }
             assert_eq!(window.is_enabled("map_outline"), Some(false));
+            assert_eq!(window.is_enabled("body_size"), Some(false));
+            assert_eq!(window.is_enabled("heading_size"), Some(false));
+            assert_eq!(window.is_enabled("map_size"), None);
             // Console stays a system font without Game original.
             assert!(!options(&window, "console").contains(&"EU4HARMONY_SETTINGS_FONT_GAME_ORIGINAL".to_string()));
             assert_eq!(window.is_enabled("console_weight"), Some(true));
+            assert_eq!(window.is_enabled("console_size"), Some(true));
             // Saving unchanged keeps all fonts following the language.
             let mut unchanged = settings.clone();
             page.read_back(&window, &mut unchanged);
@@ -927,5 +1088,51 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn size_stepper_updates_preview_resets_on_family_switch_and_round_trips() {
+        let polish = Settings { language: Some(Language::Polish), body_size: 115, ..Settings::default() };
+        let (mut page, mut window) = opened(&polish);
+        assert_eq!(window.value("body_size"), Some(115));
+        assert_eq!(window.value("heading_size"), Some(100));
+        assert_eq!(window.value("console_size"), Some(100));
+        assert_eq!(window.value("map_size"), None);
+        let preview_size = |w: &Window, id: &str| {
+            w.body
+                .iter()
+                .find_map(|widget| match widget {
+                    Widget::FontGroup { preview_id, preview_size, .. } if *preview_id == id => Some(*preview_size),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let initial_em = preview_size(&window, "preview_body");
+        page.set_size(&mut window, "body_size", 125);
+        assert_eq!(window.value("body_size"), Some(125));
+        assert!(preview_size(&window, "preview_body") > initial_em);
+        let mut saved = polish.clone();
+        page.read_back(&window, &mut saved);
+        assert_eq!(saved.body_size, 125);
+        assert_eq!(saved.body_font, None);
+
+        // Changing weight keeps size; changing family resets size to 100%.
+        let bold = select(&mut window, "body_weight", "EU4HARMONY_WEIGHT_700");
+        page.chose(&mut window, "body_weight", bold, &keys, &keys_in);
+        assert_eq!(window.value("body_size"), Some(125));
+        let georgia = select(&mut window, "body", "Georgia");
+        page.chose(&mut window, "body", georgia, &keys, &keys_in);
+        assert_eq!(window.value("body_size"), Some(100));
+        page.read_back(&window, &mut saved);
+        assert_eq!(saved.body_size, 100);
+        assert_eq!(saved.body_font, Some(Face::new("Georgia", 700)));
+
+        // Reset defaults returns all sizes to 100%.
+        page.set_size(&mut window, "body_size", 120);
+        page.set_size(&mut window, "console_size", 90);
+        page.reset_defaults(&mut window, &keys, &keys_in);
+        assert_eq!((window.value("body_size"), window.value("console_size")), (Some(100), Some(100)));
+        page.read_back(&window, &mut saved);
+        assert_eq!((saved.body_size, saved.console_size), (100, 100));
     }
 }

@@ -41,6 +41,7 @@ l_english:
  EU4HARMONY_SETTINGS_MAP_FONT:0 "Map font"
  EU4HARMONY_SETTINGS_MAP_WEIGHT:0 "Map font weight"
  EU4HARMONY_SETTINGS_MAP_OUTLINE:0 "Outline the names on the map"
+ EU4HARMONY_SETTINGS_FONT_SIZE:0 "Font size"
  EU4HARMONY_SETTINGS_CONSOLE_FONT:0 "Game console font"
  EU4HARMONY_SETTINGS_CONSOLE_WEIGHT:0 "Game console font weight"
  EU4HARMONY_SETTINGS_RESTART:0 "Some changes take effect the next time the game starts."

@@ -452,11 +452,13 @@ pub fn device_of(font: usize) -> Option<IDirect3DDevice9> {
     pages.texture(wrapper).map(|texture| texture.device.clone())
 }
 
-/// The em size and baseline that fit `face` to a line of `line` pixels.
-fn metrics(fonts: &SystemFonts, face: &Face, line: f32) -> (f32, f32) {
-    let (ascent, descent) = fonts.line_metrics(face).unwrap_or((0.9, 0.25));
-    let em = line / (ascent + descent);
-    (em, em * ascent)
+/// The em size and baseline that fit `face` to a line of `line` pixels,
+/// scaled by `scale`. Non-map roles use optically calibrated 100% metrics
+/// measured for `language` so different system fonts share a consistent visual
+/// size without clipping; map fonts stay on raw font line metrics.
+fn metrics(fonts: &SystemFonts, face: &Face, kind: Kind, language: eu4_harmony_loc::Language, line: f32, scale: f32) -> (f32, f32) {
+    let m = if kind == Kind::Map { fonts.line_metrics(face) } else { fonts.optical_line_metrics(face, language) };
+    super::system_font::scaled_metrics(m, line, scale)
 }
 
 /// Whether a font with lines `line` pixels tall is one of the map's.
@@ -634,17 +636,20 @@ fn shown(ink: u32, color: u32, kind: Kind) -> u32 {
     channel(16) | channel(8) | channel(0)
 }
 
-/// The system font and weight fonts of `kind` draw in: `Some(face)` when a
-/// system font draws them, `None` when the game's original bitmap fonts keep
-/// drawing them.
-fn chosen_face(kind: Kind) -> Option<Face> {
-    let role = match kind {
+fn role(kind: Kind) -> settings::Role {
+    match kind {
         Kind::Body => settings::Role::Body,
         Kind::Heading => settings::Role::Heading,
         Kind::Map => settings::Role::Map,
         Kind::Console => settings::Role::Console,
-    };
-    match settings::current().font(role, |family| SYSTEM.as_ref().is_some_and(|fonts| fonts.has_family(family))) {
+    }
+}
+
+/// The system font and weight fonts of `kind` draw in: `Some(face)` when a
+/// system font draws them, `None` when the game's original bitmap fonts keep
+/// drawing them.
+fn chosen_face(kind: Kind) -> Option<Face> {
+    match settings::current().font(role(kind), |family| SYSTEM.as_ref().is_some_and(|fonts| fonts.has_family(family))) {
         settings::DrawnFont::System(face) => Some(face),
         settings::DrawnFont::GameOriginal => None,
     }
@@ -703,11 +708,12 @@ fn make_page(
     // The map's names are drawn on the map, which the interface scale does
     // not stretch.
     let density = if map { 1.0 } else { density(m, font) };
-    let (em, base) = metrics(fonts, &face, line as f32 * density);
+    let size_scale = current.font_scale(role(kind));
+    let (em, base) = metrics(fonts, &face, kind, current.language(), line as f32 * density, size_scale);
     let mut caps = D3DCAPS9::default();
     unsafe { device.GetDeviceCaps(&mut caps) }.map_err(|e| format!("device caps: {e}"))?;
     let reach = field.unwrap_or_else(|| outline.as_ref().map_or(0, |o| o.reach()));
-    let growth = (line as f32 * density + 2.0 * reach as f32) / line as f32;
+    let growth = (line as f32 * density * size_scale.max(1.0) + 2.0 * reach as f32) / line as f32;
     let max = (caps.MaxTextureWidth.min(LARGEST), caps.MaxTextureHeight.min(LARGEST));
     let side = page_side(line, growth, max);
     // A page grows by copying it into its next one, a texture to a texture.
@@ -1065,16 +1071,22 @@ impl Game<PageTexture> for InGame<'_> {
 }
 
 /// The names on the map are built again from the map's fonts' pages as they
-/// are now, when a game is going on; returns whether they were.
+/// are now, while either the main menu / lobby or a game owns the map; returns
+/// whether they were.
 fn rebuild_map_names(m: &Memory) -> crate::base::Result<bool> {
-    use crate::native::objects::{application, campaign, text::map};
+    use crate::native::objects::{application, campaign, gui, text::map};
     let world = m.ptr(m.at(campaign::globals::WORLD))?;
-    let manager = if world == 0 { 0 } else { m.ptr(world + campaign::world::MAP_MANAGER)? };
-    if manager == 0 || m.ptr(manager)? != m.at(campaign::classes::MAP_MANAGER) {
+    let idler = if world == 0 { 0 } else { m.ptr(world + campaign::world::MAP_MANAGER)? };
+    if idler == 0 {
         return Ok(false);
     }
-    let map = m.ptr(m.ptr(manager + campaign::map_manager::APPLICATION)? + application::MAP)?;
-    if map == 0 {
+    let vtable = m.ptr(idler)?;
+    if vtable != m.at(campaign::classes::MAP_MANAGER) && vtable != m.at(gui::classes::MAIN_MENU) {
+        return Ok(false);
+    }
+    let app = m.ptr(idler + application::idler::APPLICATION)?;
+    let map = if app == 0 { 0 } else { m.ptr(app + application::MAP)? };
+    if map == 0 || m.ptr(map + map::NAMES_FONT)? == 0 {
         return Ok(false);
     }
     let building = std::time::Instant::now();

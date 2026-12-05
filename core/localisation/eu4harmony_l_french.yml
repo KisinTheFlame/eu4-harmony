@@ -41,6 +41,7 @@ l_french:
  EU4HARMONY_SETTINGS_MAP_FONT:0 "Police de la carte"
  EU4HARMONY_SETTINGS_MAP_WEIGHT:0 "Graisse de la police de la carte"
  EU4HARMONY_SETTINGS_MAP_OUTLINE:0 "Contourer les noms sur la carte"
+ EU4HARMONY_SETTINGS_FONT_SIZE:0 "Taille de la police"
  EU4HARMONY_SETTINGS_CONSOLE_FONT:0 "Police de la console"
  EU4HARMONY_SETTINGS_CONSOLE_WEIGHT:0 "Graisse de la police de la console"
  EU4HARMONY_SETTINGS_RESTART:0 "Certaines modifications prendront effet au prochain démarrage du jeu."
