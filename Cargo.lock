@@ -148,14 +148,14 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-analysis"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "iced-x86",
 ]
 
 [[package]]
 name = "eu4-harmony-cli"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "eu4-harmony-client",
  "eu4-harmony-folders",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-client"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "eu4-harmony-folders",
  "eu4-harmony-logging",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "cc",
  "eu4-harmony-analysis",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-base"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "eu4-harmony-core-macros",
  "eu4-harmony-folders",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-core-macros"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-crash-dumps"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "eu4-harmony-folders",
  "windows-sys",
@@ -240,25 +240,25 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-folders"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "eu4-harmony-loc"
-version = "1.0.1"
+version = "1.1.0"
 
 [[package]]
 name = "eu4-harmony-logging"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "eu4-harmony-lua"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "eu4-harmony-loc",
  "eu4-harmony-manifest",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-manifest"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -279,7 +279,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-proxy"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-folders",
@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-remote"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "eu4-harmony-remote-derive",
  "serde",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-remote-derive"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -307,7 +307,7 @@ dependencies = [
 
 [[package]]
 name = "eu4-harmony-steam-ugc"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "windows-sys",
 ]
@@ -1658,7 +1658,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-client",
