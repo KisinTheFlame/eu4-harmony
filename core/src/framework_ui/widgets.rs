@@ -199,6 +199,19 @@ pub enum Widget {
         link_id: &'static str,
         link_label: String,
     },
+    /// Brand header card for the update notes modal: name, version pill, and
+    /// one-line release summary.
+    ReleaseHeader {
+        name: String,
+        version: String,
+        summary: String,
+    },
+    /// One update highlight entry: gold accent mark, gold title, and wrapped
+    /// body description underneath.
+    Highlight {
+        title: String,
+        detail: String,
+    },
     /// Room between two parts of a window's body.
     Gap,
     Button {
@@ -511,6 +524,9 @@ const FONT_CARD_TOGGLE_H: f32 = 26.0;
 const FONT_SLIDER_VALUE_W: f32 = 44.0;
 const HERO_PAD_X: f32 = 16.0;
 const HERO_PAD_Y: f32 = 14.0;
+const HIGHLIGHT_INDENT: f32 = 14.0;
+const HIGHLIGHT_DETAIL_SIZE: f32 = 14.5;
+const HIGHLIGHT_DETAIL_LINE: f32 = HIGHLIGHT_DETAIL_SIZE + 6.0;
 
 pub struct Window {
     pub title: String,
@@ -1430,6 +1446,25 @@ impl Window {
                     slots.push(Slot::Control(i, Rect { x: self.left(), y, w: self.inner(), h }));
                     y += h + 12.0;
                 }
+                Widget::ReleaseHeader { summary, .. } => {
+                    let inner_w = (self.inner() - 2.0 * HERO_PAD_X).max(80.0);
+                    let summary_h = if summary.is_empty() { 0.0 } else { 8.0 + measure.wrap(summary, TEXT_SIZE, inner_w).len().max(1) as f32 * LINE };
+                    let h = HERO_PAD_Y + HEADING_LINE + summary_h + HERO_PAD_Y;
+                    slots.push(Slot::Control(i, Rect { x: self.left(), y, w: self.inner(), h }));
+                    y += h + 14.0;
+                }
+                Widget::Highlight { title, detail } => {
+                    let text_w = (self.inner() - HIGHLIGHT_INDENT).max(80.0);
+                    let title_h = measure.wrap(title, TEXT_SIZE, text_w).len().max(1) as f32 * LINE;
+                    let detail_h = if detail.is_empty() {
+                        0.0
+                    } else {
+                        3.0 + measure.wrap(detail, HIGHLIGHT_DETAIL_SIZE, text_w).len().max(1) as f32 * HIGHLIGHT_DETAIL_LINE
+                    };
+                    let h = title_h + detail_h;
+                    slots.push(Slot::Control(i, Rect { x: self.left(), y, w: self.inner(), h }));
+                    y += h + 12.0;
+                }
                 Widget::Gap => y += GAP,
                 Widget::Button { label, .. } => {
                     let w = (measure.width(label, TEXT_SIZE) + 28.0).max(108.0).min(self.inner()).round();
@@ -1893,6 +1928,8 @@ impl Window {
             | Widget::Gap
             | Widget::Toggle { .. }
             | Widget::AboutHero { .. }
+            | Widget::ReleaseHeader { .. }
+            | Widget::Highlight { .. }
             | Widget::Labeled { .. }
             | Widget::FontGroup { .. }
             | Widget::Managed { .. } => None,
@@ -2220,6 +2257,48 @@ impl Window {
                 let _ = i;
                 out.push(Command::Fill { rect: r, color: BORDER_SUBTLE });
             }
+            Slot::Control(i, r) if matches!(self.widget(i), Widget::ReleaseHeader { .. }) => {
+                let Widget::ReleaseHeader { name, version, summary } = self.widget(i) else { return };
+                out.push(Command::RoundFill { rect: r, color: SURFACE, radius: RADIUS_CARD });
+                out.push(Command::RoundStroke { rect: r, color: BORDER_SUBTLE, radius: RADIUS_CARD, thickness: 1.0 });
+                let tx = r.x + HERO_PAD_X;
+                let ty = r.y + HERO_PAD_Y;
+                out.push(Command::text(tx, ty, name.clone(), HEADING_SIZE, TITLE_TEXT));
+                let name_w = measure.width(name, HEADING_SIZE);
+                let pill_x = tx + name_w + 10.0;
+                let max_pill_w = (r.x + r.w - HERO_PAD_X - pill_x).max(40.0);
+                let pill_w = (measure.width(version, STATUS_SIZE) + 16.0).min(max_pill_w);
+                let pill_h = 22.0;
+                let pill = Rect { x: pill_x, y: ty + 2.0, w: pill_w, h: pill_h };
+                let version_shown = elide_with(measure, None, version, STATUS_SIZE, (pill_w - 16.0).max(16.0));
+                out.push(Command::RoundFill { rect: pill, color: 0x28c9a14a, radius: pill_h / 2.0 });
+                out.push(Command::RoundStroke { rect: pill, color: 0x60c9a14a, radius: pill_h / 2.0, thickness: 1.0 });
+                out.push(Command::text(pill.x + 8.0, pill.y + ((pill_h - STATUS_SIZE) / 2.0).round() - 1.0, version_shown, STATUS_SIZE, TITLE_TEXT));
+                if !summary.is_empty() {
+                    let inner_w = (r.w - 2.0 * HERO_PAD_X).max(80.0);
+                    let sy = ty + HEADING_LINE + 8.0;
+                    for (n, line) in measure.wrap(summary, TEXT_SIZE, inner_w).into_iter().enumerate() {
+                        out.push(Command::text(tx, sy + n as f32 * LINE, line, TEXT_SIZE, TEXT));
+                    }
+                }
+            }
+            Slot::Control(i, r) if matches!(self.widget(i), Widget::Highlight { .. }) => {
+                let Widget::Highlight { title, detail } = self.widget(i) else { return };
+                let text_x = r.x + HIGHLIGHT_INDENT;
+                let text_w = (r.w - HIGHLIGHT_INDENT).max(80.0);
+                let title_lines = measure.wrap(title, TEXT_SIZE, text_w);
+                let title_h = title_lines.len().max(1) as f32 * LINE;
+                out.push(Command::RoundFill { rect: Rect { x: r.x + 2.0, y: r.y + 3.0, w: 3.0, h: (title_h - 6.0).max(12.0) }, color: BORDER, radius: 1.5 });
+                for (n, line) in title_lines.into_iter().enumerate() {
+                    out.push(Command::text(text_x, r.y + n as f32 * LINE, line, TEXT_SIZE, TITLE_TEXT));
+                }
+                if !detail.is_empty() {
+                    let dy = r.y + title_h + 3.0;
+                    for (n, line) in measure.wrap(detail, HIGHLIGHT_DETAIL_SIZE, text_w).into_iter().enumerate() {
+                        out.push(Command::text(text_x, dy + n as f32 * HIGHLIGHT_DETAIL_LINE, line, HIGHLIGHT_DETAIL_SIZE, TEXT));
+                    }
+                }
+            }
             Slot::Control(i, r) if matches!(self.widget(i), Widget::AboutHero { .. }) => {
                 let Widget::AboutHero { name, version, link_label, .. } = self.widget(i) else { return };
                 out.push(Command::RoundFill { rect: r, color: SURFACE, radius: RADIUS_CARD });
@@ -2444,6 +2523,8 @@ impl Window {
                     | Widget::Divider
                     | Widget::Item(_)
                     | Widget::AboutHero { .. }
+                    | Widget::ReleaseHeader { .. }
+                    | Widget::Highlight { .. }
                     | Widget::Gap
                     | Widget::ButtonRow(_)
                     | Widget::Toggle { .. }

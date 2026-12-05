@@ -2,8 +2,32 @@
 //! publishing. Tags select an immutable source already merged into master;
 //! master's tip may advance without changing that selection.
 use crate::{repo, Args, Result};
-use serde::Serialize;
-use std::{fs, path::Path, process::Command};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
+
+/// Framework UI language ids required in `core/release_notes.json` for every
+/// release after `1.0.1`.
+const RELEASE_NOTES_LANGUAGES: [&str; 8] = ["english", "french", "german", "spanish", "simp_chinese", "trad_chinese", "japanese", "korean"];
+
+#[derive(Deserialize)]
+struct ReleaseNotesFile {
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    languages: BTreeMap<String, LocalizedReleaseNotes>,
+}
+
+#[derive(Deserialize)]
+struct LocalizedReleaseNotes {
+    summary: String,
+    highlights: Vec<ReleaseHighlight>,
+}
+
+#[derive(Deserialize)]
+struct ReleaseHighlight {
+    title: String,
+    detail: String,
+}
 
 #[derive(Debug, Serialize)]
 pub struct Release {
@@ -21,13 +45,63 @@ pub fn artifact_names(version: &str) -> (String, String) {
     (format!("eu4-harmony-{version}-windows-x64.zip"), format!("eu4-harmony-cli-{version}-windows-x64.zip"))
 }
 
+/// Parses a canonical three-part `X.Y.Z` release version without prefix or prerelease.
+fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.split('.');
+    let parse_part = |part: &str| {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) || (part.len() > 1 && part.starts_with('0')) {
+            return None;
+        }
+        part.parse::<u64>().ok()
+    };
+    let major = parse_part(parts.next()?)?;
+    let minor = parse_part(parts.next()?)?;
+    let patch = parse_part(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
 /// Three canonical decimal components, without a prefix or a prerelease.
 fn version_number(version: &str) -> bool {
-    let parts: Vec<_> = version.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|part| {
-            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) && (part.len() == 1 || !part.starts_with('0')) && part.parse::<u64>().is_ok()
-        })
+    parse_version(version).is_some()
+}
+
+/// Validates `core/release_notes.json` for releases after `1.0.1`.
+fn check_release_notes(root: &Path, version: &str) -> Result<()> {
+    if parse_version(version).is_none_or(|v| v <= (1, 0, 1)) {
+        return Ok(());
+    }
+    let text = read(root, "core/release_notes.json")?;
+    let parsed: ReleaseNotesFile = serde_json::from_str(&text).map_err(|e| format!("core/release_notes.json: {e}"))?;
+    if parsed.version.as_deref() != Some(version) {
+        return Err(format!("core/release_notes.json version {:?} does not match workspace version {version}", parsed.version));
+    }
+    for lang in RELEASE_NOTES_LANGUAGES {
+        let Some(notes) = parsed.languages.get(lang) else {
+            return Err(format!("core/release_notes.json is missing language {lang:?} for {version}"));
+        };
+        if notes.summary.trim().is_empty() {
+            return Err(format!("core/release_notes.json: {lang} summary is empty"));
+        }
+        if notes.highlights.is_empty() {
+            return Err(format!("core/release_notes.json: {lang} has no highlights"));
+        }
+        for (idx, item) in notes.highlights.iter().enumerate() {
+            if item.title.trim().is_empty() || item.detail.trim().is_empty() {
+                return Err(format!("core/release_notes.json: {lang} highlight {idx} has an empty title or detail"));
+            }
+        }
+        if matches!(lang, "simp_chinese" | "trad_chinese") {
+            for field in std::iter::once(notes.summary.as_str()).chain(notes.highlights.iter().flat_map(|h| [h.title.as_str(), h.detail.as_str()])) {
+                if field.chars().any(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’')) {
+                    return Err(format!("core/release_notes.json: {lang} must use corner brackets 「」/『』 instead of quotes"));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The version's own change note, never another version's prefix.
@@ -81,6 +155,7 @@ fn metadata(root: &Path) -> Result<Release> {
         return Err("Cargo.lock has no internal packages".into());
     }
     let notes = changelog_section(&read(root, "CHANGELOG.md")?, version).ok_or_else(|| format!("CHANGELOG.md has no nonempty section for {version}"))?;
+    check_release_notes(root, version)?;
     let (framework_asset, cli_asset) = artifact_names(version);
     Ok(Release { version: version.into(), codename, tag: format!("v{version}"), commit: String::new(), notes, framework_asset, cli_asset })
 }
@@ -269,5 +344,45 @@ mod tests {
         assert_eq!(check(&f.root, Some("v0.2.0")).unwrap().commit, before.commit);
         git(&f.root, &["push", "origin", ":refs/tags/v0.2.0"]).unwrap();
         assert!(check(&f.root, Some("v0.2.0")).unwrap_err().contains("origin's v0.2.0 is missing"));
+    }
+
+    #[test]
+    fn releases_after_1_0_1_require_matching_eight_language_release_notes() {
+        let f = Fixture::new();
+        // 1.0.1 is allowed to ship without in-game release notes.
+        fs::write(f.root.join("Cargo.toml"), "[workspace.package]\nversion = \"1.0.1\"\n").unwrap();
+        fs::write(f.root.join("Cargo.lock"), "version = 4\n[[package]]\nname = \"xtask\"\nversion = \"1.0.1\"\n").unwrap();
+        fs::write(f.root.join("CHANGELOG.md"), "# Changelog\n\n## 1.0.1\n\n- Fixes.\n").unwrap();
+        assert!(metadata(&f.root).is_ok());
+
+        // 1.0.2 requires core/release_notes.json with matching version and all 8 languages.
+        fs::write(f.root.join("Cargo.toml"), "[workspace.package]\nversion = \"1.0.2\"\n").unwrap();
+        fs::write(f.root.join("Cargo.lock"), "version = 4\n[[package]]\nname = \"xtask\"\nversion = \"1.0.2\"\n").unwrap();
+        fs::write(f.root.join("CHANGELOG.md"), "# Changelog\n\n## 1.0.2\n\n- Fixes.\n").unwrap();
+        assert!(metadata(&f.root).unwrap_err().contains("core/release_notes.json"));
+
+        fs::create_dir_all(f.root.join("core")).unwrap();
+        fs::write(f.root.join("core").join("release_notes.json"), "{\n  \"version\": null,\n  \"languages\": {}\n}\n").unwrap();
+        assert!(metadata(&f.root).unwrap_err().contains("does not match workspace version 1.0.2"));
+
+        let mut langs = serde_json::Map::new();
+        for lang in RELEASE_NOTES_LANGUAGES {
+            langs.insert(
+                lang.to_string(),
+                serde_json::json!({
+                    "summary": "Summary.",
+                    "highlights": [{ "title": "Title", "detail": "Detail." }]
+                }),
+            );
+        }
+        let valid = serde_json::json!({ "version": "1.0.2", "languages": langs });
+        fs::write(f.root.join("core").join("release_notes.json"), serde_json::to_string_pretty(&valid).unwrap()).unwrap();
+        assert!(metadata(&f.root).is_ok());
+
+        // Straight quotes in Simplified Chinese are rejected.
+        let mut bad = valid.clone();
+        bad["languages"]["simp_chinese"]["summary"] = serde_json::json!("包含\"引号\"的摘要。");
+        fs::write(f.root.join("core").join("release_notes.json"), serde_json::to_string_pretty(&bad).unwrap()).unwrap();
+        assert!(metadata(&f.root).unwrap_err().contains("corner brackets"));
     }
 }
