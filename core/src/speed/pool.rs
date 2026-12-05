@@ -26,8 +26,6 @@ struct BatchState {
 /// alongside the pool threads (`saving::parallel`, `saving::stored`, `saving::sum`).
 pub(crate) struct WorkerPool {
     worker_count: usize,
-    #[cfg(feature = "dev")]
-    threads: Vec<u32>,
     handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
     inner: Arc<BatchInner>,
     in_use: AtomicBool,
@@ -58,7 +56,10 @@ impl WorkerPool {
                 let inner = inner.clone();
                 let init = init.clone();
                 match std::thread::Builder::new().name(format!("{name_prefix} {i}")).spawn(move || {
-                    ids.lock().unwrap_or_else(|e| e.into_inner()).push(crate::base::thread_id());
+                    let tid = crate::base::thread_id();
+                    #[cfg(feature = "dev")]
+                    let _worker_guard = crate::base::WorkerThreadGuard::register(tid);
+                    ids.lock().unwrap_or_else(|e| e.into_inner()).push(tid);
                     init();
                     batch_worker(&inner, guard_label);
                 }) {
@@ -75,17 +76,7 @@ impl WorkerPool {
         while ids.lock().unwrap_or_else(|e| e.into_inner()).len() < worker_count && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
-        #[cfg(feature = "dev")]
-        let threads = ids.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        Self {
-            worker_count,
-            #[cfg(feature = "dev")]
-            threads,
-            handles: Mutex::new(handles),
-            inner,
-            in_use: AtomicBool::new(false),
-            broken: AtomicBool::new(false),
-        }
+        Self { worker_count, handles: Mutex::new(handles), inner, in_use: AtomicBool::new(false), broken: AtomicBool::new(false) }
     }
 
     pub(crate) fn is_broken(&self) -> bool {
@@ -95,12 +86,6 @@ impl WorkerPool {
     /// Total concurrency: worker threads plus the submitting thread.
     pub(crate) fn width(&self) -> usize {
         self.worker_count + 1
-    }
-
-    /// OS thread IDs of the pool's worker threads.
-    #[cfg(feature = "dev")]
-    pub(crate) fn thread_ids(&self) -> &[u32] {
-        &self.threads
     }
 
     /// Hands `work` to the pool's workers unless another batch is in progress

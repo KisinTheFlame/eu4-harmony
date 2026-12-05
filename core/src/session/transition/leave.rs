@@ -35,7 +35,8 @@
 //! game too, goes back the same way.
 //!
 //! What the game's world reset and the map manager's destructor leave of a
-//! session, the framework's repairs put right (`crate::repairs`).
+//! session, the framework's repairs put right (wired through
+//! [`super::TransitionHooks::around_in_process_reset`]).
 //!
 //! The steps are laid out and taken as a whole by `super::course`, over what
 //! each does in the game; here are the game's own steps and the hooks that
@@ -53,7 +54,6 @@ use crate::{
         gui,
     },
     native::points::{Function, GameFunction, Point},
-    repairs,
     session::sessions,
 };
 use std::sync::{
@@ -585,18 +585,20 @@ unsafe extern "C" fn restart(app: usize, argument: usize) -> usize {
 /// switches the application to it.
 fn in_process_return(m: &Memory, app: usize) -> crate::base::Result<()> {
     let manager = map_manager(m)?.ok_or("no game is going on")?;
-    let interface = repairs::SessionInterface::before_reset(m, manager)?;
-    take_the_interface_down(m, manager)?;
-    // The in-game load's world reset, here with the history, so the main
-    // menu is made on a world as a new start has it, as at startup. With its
-    // second argument clear it writes no ironman exit save, which was
-    // written already. It still uses the session's interface, which goes
-    // with the map manager.
-    let took = Took::begin();
-    RESET.call(m, [manager, 0])?;
-    log!("leave: the world reset with the history, {}", took.end());
-    sessions::reset_with_history();
-    interface.let_go_with_map_manager(m)?;
+    let hooks = super::hooks().ok_or("session transition hooks are not wired")?;
+    (hooks.around_in_process_reset)(m, manager, &mut || {
+        take_the_interface_down(m, manager)?;
+        // The in-game load's world reset, here with the history, so the main
+        // menu is made on a world as a new start has it, as at startup. With its
+        // second argument clear it writes no ironman exit save, which was
+        // written already. It still uses the session's interface, which goes
+        // with the map manager.
+        let took = Took::begin();
+        RESET.call(m, [manager, 0])?;
+        log!("leave: the world reset with the history, {}", took.end());
+        sessions::reset_with_history();
+        Ok(())
+    })?;
     main_menu(m, app)
 }
 

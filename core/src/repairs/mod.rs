@@ -35,7 +35,7 @@ mod timeline;
 mod trade_nodes;
 mod waiting;
 
-pub use session_interface::SessionInterface;
+pub(crate) use session_interface::around_in_process_reset;
 
 use crate::{
     base::called_by_game,

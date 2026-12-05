@@ -274,8 +274,7 @@ fn open_threads(a: &Arena) -> usize {
         // The threads that write a save's countries and provinces or
         // precompute daily army strengths with the main thread go on, and
         // their writes are watched too.
-        let framework_worker =
-            crate::speed::saving::parallel::threads().contains(&entry.th32ThreadID) || crate::speed::daily_strength::threads().contains(&entry.th32ThreadID);
+        let framework_worker = crate::base::is_worker_thread(entry.th32ThreadID);
         if entry.th32OwnerProcessID == process && entry.th32ThreadID != me && entry.th32ThreadID != watchdog && !framework_worker {
             let h = unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, entry.th32ThreadID) };
             // A thread of a module `let-run` names goes on, what it reads and

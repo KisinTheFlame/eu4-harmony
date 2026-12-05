@@ -4,7 +4,8 @@
 //!
 //! All session-transition hooks and state machines live here beside
 //! [`super::sessions`] so `capabilities::game::menu` stays a thin capability
-//! front-end and `capabilities` needs no dependency on `repairs`.
+//! front-end and `session` stays decoupled from `repairs`, `render`,
+//! `framework_ui`, and `capabilities`.
 mod course;
 mod leave;
 
@@ -50,12 +51,18 @@ const SELECT: GameFunction<3> = GameFunction::at(0x111cb80);
 /// `(setup)`: starts the game from the single player setup.
 const START: GameFunction<1> = GameFunction::at(0x1120280);
 
+/// Callback bracketing an in-process return's interface teardown and world
+/// reset so `repairs` can snapshot and clear session-interface popups around
+/// it without `session` depending on `repairs`.
+pub(crate) type AroundInProcessReset = fn(&Memory, usize, &mut dyn FnMut() -> Result<()>) -> Result<()>;
+
 /// Callbacks wired once by `app` so `session::transition` never depends on
-/// `framework_ui`, `render`, or `capabilities`.
+/// `framework_ui`, `render`, `repairs`, or `capabilities`.
 pub(crate) struct TransitionHooks {
     pub(crate) ui_still: fn(&'static str),
     pub(crate) hold_present: fn(),
     pub(crate) release_present: fn() -> u64,
+    pub(crate) around_in_process_reset: AroundInProcessReset,
     pub(crate) in_day: fn() -> bool,
     pub(crate) mode_before_load: fn(&Memory, usize) -> Option<i32>,
     pub(crate) restore_after_load: fn(&Memory, usize, i32),
