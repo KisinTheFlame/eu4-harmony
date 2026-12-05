@@ -30,7 +30,7 @@ After those checks it creates the annotated version tag at the selected commit, 
 
 The tag and Release are created in the same workflow. A tag created with GitHub's normal workflow token does not trigger another push workflow. Only the publication job has contents-write permission; no personal token, Steam credentials or self-hosted runner is required.
 
-CI runs formatting, builds, tests and both clippy configurations. It does not have EU4 and cannot perform offline dependency-point checks or running-game scenarios. The actual packages use the optimized `player` profile, separate from CI's unoptimized release-profile checks. GitHub packaging needs neither the game nor Steam.
+CI runs formatting, builds, tests and all clippy configurations. It does not have EU4 and cannot perform offline dependency-point checks or running-game scenarios. The actual packages use the optimized `player` profile, separate from CI's unoptimized release-profile checks. GitHub packaging needs neither the game nor Steam.
 
 ## Optional preparation
 
