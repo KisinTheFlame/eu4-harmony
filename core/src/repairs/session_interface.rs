@@ -31,7 +31,7 @@ const INTERFACE_BUILD: usize = 0x81af10;
 /// The session's interface the map manager's destructor leaves, as an
 /// in-process return takes the session down
 /// (ADR return-to-the-main-menu-in-process).
-pub struct SessionInterface {
+struct SessionInterface {
     manager: usize,
     /// Those of the session's windows open as popups, the end-of-game
     /// summary the player left from say, which the world reset lets go.
@@ -51,7 +51,7 @@ impl SessionInterface {
     /// the popups of the message windows that are not closed, which the
     /// in-game load marks as closed, go first, unless open, which go with
     /// the other popups.
-    pub fn before_reset(m: &Memory, manager: usize) -> crate::base::Result<Self> {
+    fn before_reset(m: &Memory, manager: usize) -> crate::base::Result<Self> {
         let popups = crate::native::containers::items(m, manager + manager_fields::POPUPS, crate::native::containers::MOST)?;
         let mut node = m.ptr(manager + manager_fields::MESSAGE_WINDOWS + list::HEAD)?;
         while node != 0 {
@@ -71,7 +71,7 @@ impl SessionInterface {
 
     /// After that reset: the interface is let go as the map manager goes
     /// ([`let_session_interface_go`]), but for the popups the reset let go.
-    pub fn let_go_with_map_manager(self, m: &Memory) -> crate::base::Result<()> {
+    fn let_go_with_map_manager(self, m: &Memory) -> crate::base::Result<()> {
         for field in manager_fields::SESSION_WINDOWS {
             if self.popups.contains(&m.ptr(self.manager + field)?) {
                 log!("repair: the reset let the popup at {field:#x} go");
@@ -81,6 +81,16 @@ impl SessionInterface {
         LEAVING.store(self.manager, Ordering::Relaxed);
         Ok(())
     }
+}
+
+/// Brackets an in-process return's teardown and world reset: releases
+/// message-window popups and snapshots open popups before `reset` runs, then
+/// clears reset-freed popup pointers and arms the map manager destructor
+/// repair once `reset` succeeds.
+pub(crate) fn around_in_process_reset(m: &Memory, manager: usize, reset: &mut dyn FnMut() -> crate::base::Result<()>) -> crate::base::Result<()> {
+    let interface = SessionInterface::before_reset(m, manager)?;
+    reset()?;
+    interface.let_go_with_map_manager(m)
 }
 
 /// The map manager's destructor begins: after an in-process return, what

@@ -61,7 +61,7 @@ fn wire_all() {
     render::window_input::set_hooks(render::window_input::InputHooks { is_modal: framework_ui::modal, on_wheel: tweaks::camera_zoom::before_sdl_wheel });
     render::drawing::set_poll_save_data(session::saves::poll_live);
     text::unicode::set_on_texture_replaced(render::drawing::evict_texture_desc);
-    tweaks::hidden::set_hooks(tweaks::hidden::HiddenHooks { on_early_sync: proxy::sync_once });
+    tweaks::hidden::set_hooks(tweaks::hidden::HiddenHooks { on_early_sync: proxy::sync_once, hold_cursor: render::input::hold });
     session::sessions::set_listener(|happening| {
         use session::sessions::Happening;
         match happening {
@@ -123,6 +123,7 @@ fn wire_all() {
         },
         hold_present: render::present::hold,
         release_present: render::present::let_go,
+        around_in_process_reset: repairs::around_in_process_reset,
         in_day: capabilities::game::signals::in_day,
         mode_before_load: capabilities::game::map::mode_before_load,
         restore_after_load: capabilities::game::map::restore_after_load,

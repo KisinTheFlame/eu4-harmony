@@ -86,12 +86,19 @@ static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct HiddenHooks {
     pub(crate) on_early_sync: fn(),
+    pub(crate) hold_cursor: fn(Option<[i32; 2]>),
 }
 
 static HOOKS: OnceLock<HiddenHooks> = OnceLock::new();
 
 pub(crate) fn set_hooks(hooks: HiddenHooks) {
     let _ = HOOKS.set(hooks);
+}
+
+fn hold_cursor(at: Option<[i32; 2]>) {
+    if let Some(h) = HOOKS.get() {
+        (h.hold_cursor)(at);
+    }
 }
 
 /// Reads the switches from the game's command line, once as the framework
@@ -203,7 +210,7 @@ pub fn show() -> Result<(), Refused> {
 pub fn hide() -> Result<(), Refused> {
     let window = window()?;
     if !crate::base::swap_hidden(true) {
-        crate::render::input::hold(None);
+        hold_cursor(None);
         conceal(window, true);
         log!("hidden start: the window is hidden again");
     }
@@ -401,7 +408,7 @@ unsafe extern "C" fn warp(device: usize, at: *const [i32; 2]) {
     if hidden() {
         let at = *at;
         crate::base::guarded("warp cursor", || {
-            crate::render::input::hold(Some(at));
+            hold_cursor(Some(at));
         });
     } else {
         ORIGINAL_WARP.get()(device, at);

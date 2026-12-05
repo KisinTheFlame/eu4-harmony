@@ -54,3 +54,62 @@ pub(crate) fn init_dev_loc() {
 
 #[cfg(not(feature = "dev"))]
 pub(crate) fn init_dev_loc() {}
+
+/// Lock-free registry of live framework worker-pool OS thread IDs so
+/// `dev::write_watch` can leave framework workers running without depending on
+/// `speed` or taking a mutex while suspending threads.
+#[cfg(feature = "dev")]
+mod workers {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const SLOTS: usize = 64;
+    static IDS: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
+
+    pub(crate) struct WorkerThreadGuard(Option<usize>);
+
+    impl WorkerThreadGuard {
+        pub(crate) fn register(tid: u32) -> Self {
+            if tid == 0 {
+                return Self(None);
+            }
+            for (index, slot) in IDS.iter().enumerate() {
+                if slot.compare_exchange(0, tid, Ordering::Release, Ordering::Relaxed).is_ok() {
+                    return Self(Some(index));
+                }
+            }
+            log_once!("workers: thread registry full ({SLOTS} slots); worker tid {tid} will not be tracked");
+            Self(None)
+        }
+    }
+
+    impl Drop for WorkerThreadGuard {
+        fn drop(&mut self) {
+            if let Some(index) = self.0 {
+                IDS[index].store(0, Ordering::Release);
+            }
+        }
+    }
+
+    pub(crate) fn is_worker_thread(tid: u32) -> bool {
+        tid != 0 && IDS.iter().any(|slot| slot.load(Ordering::Acquire) == tid)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn worker_thread_guard_registers_and_clears_on_drop() {
+            let sentinel = u32::MAX - 17;
+            assert!(!is_worker_thread(sentinel));
+            {
+                let _guard = WorkerThreadGuard::register(sentinel);
+                assert!(is_worker_thread(sentinel));
+            }
+            assert!(!is_worker_thread(sentinel));
+        }
+    }
+}
+
+#[cfg(feature = "dev")]
+pub(crate) use workers::{is_worker_thread, WorkerThreadGuard};

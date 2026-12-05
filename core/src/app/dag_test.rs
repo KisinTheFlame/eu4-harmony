@@ -23,14 +23,14 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("repairs", &["base", "native"]),
     ("speed", &["base", "native"]),
     ("world", &["base", "native"]),
-    ("tweaks", &["base", "native", "render"]),
-    ("session", &["base", "native", "repairs"]),
+    ("tweaks", &["base", "native"]),
+    ("session", &["base", "native"]),
     ("interface", &["base", "native", "render", "world"]),
     ("capabilities", &["base", "native", "render", "tweaks", "session", "interface", "world"]),
     ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
     ("framework_ui", &["base", "text", "render"]),
-    ("dev", &["base", "native", "render", "speed", "world"]),
+    ("dev", &["base", "native", "render", "world"]),
     (
         "app",
         &[

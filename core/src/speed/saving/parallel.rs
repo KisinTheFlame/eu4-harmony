@@ -786,12 +786,6 @@ pub fn start() {
     let _ = pool();
 }
 
-/// The pool's threads, which the write watch leaves running.
-#[cfg(feature = "dev")]
-pub fn threads() -> &'static [u32] {
-    POOL.get().map_or(&[], WorkerPool::thread_ids)
-}
-
 /// `f` of each of `0..count`, taken in turn by the pool's threads and this
 /// one; None when there is no pool, it is in use, or a part was not done.
 /// What `f` reads must stay as it is until this returns: the parts are done

@@ -134,13 +134,6 @@ fn pool() -> Option<&'static WorkerPool> {
     (!pool.is_broken() && pool.width() >= 2).then_some(pool)
 }
 
-/// The pool's worker thread IDs, which write-watch leaves running alongside
-/// the main thread during `0x75b0d0`.
-#[cfg(feature = "dev")]
-pub(crate) fn threads() -> &'static [u32] {
-    POOL.get().map_or(&[], WorkerPool::thread_ids)
-}
-
 fn mxcsr() -> u32 {
     let mut value = 0u32;
     unsafe { std::arch::asm!("stmxcsr [{}]", in(reg) &mut value, options(nostack)) };
