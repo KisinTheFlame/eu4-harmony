@@ -39,11 +39,20 @@ struct Slot {
     _private: [u8; 0],
 }
 
-/// Arguments and result of an observed call, as the native code fills them
-/// in; `fault` is 1 when the original left through an exception, in which
-/// case `result` is meaningless. The original is called with `args` as the
-/// "before" observer leaves them. `observers` is the `Observers` of the
-/// observed function, 0 in a test's frame.
+/// Maximum number of observers combined on one target function, matching
+/// `kObserverStates` in `native.cpp` so each observer has its own per-call
+/// state word on the stack.
+pub const MAX_OBSERVERS: usize = 8;
+
+/// Byte length of each runtime observer stub emitted by `eu4h_observer_new`,
+/// matching `kStub` in `native.cpp`.
+pub const OBSERVER_STUB_LEN: usize = 32;
+
+/// Arguments, result, and per-observer call state of an observed call, as the
+/// native code fills them in; `fault` is 1 when the original left through an
+/// exception, in which case `result` is meaningless. The original is called
+/// with `args` as the "before" observers leave them. `observers` is the
+/// `Observers` of the observed function, 0 in a test's frame.
 #[repr(C)]
 pub struct HookFrame {
     args: [usize; 12],
@@ -51,6 +60,7 @@ pub struct HookFrame {
     return_address: usize,
     observers: usize,
     fault: usize,
+    state: [usize; MAX_OBSERVERS],
 }
 
 #[cfg(test)]
@@ -59,7 +69,7 @@ impl HookFrame {
     pub fn new(args: &[usize]) -> Self {
         let mut all = [0; 12];
         all[..args.len()].copy_from_slice(args);
-        Self { args: all, result: 0, return_address: 0, observers: 0, fault: 0 }
+        Self { args: all, result: 0, return_address: 0, observers: 0, fault: 0, state: [0; MAX_OBSERVERS] }
     }
 
     /// The same call, returned from the original with `result`.
@@ -125,12 +135,18 @@ impl<T> Word for *mut T {
 pub struct Call<'a> {
     frame: &'a mut HookFrame,
     memory: Memory,
+    slot: usize,
 }
 
 impl<'a> Call<'a> {
     /// A call of a function in the game whose image is `memory`.
+    #[cfg(test)]
     pub fn new(frame: &'a mut HookFrame, memory: Memory) -> Self {
-        Self { frame, memory }
+        Self::at_slot(frame, memory, 0)
+    }
+
+    fn at_slot(frame: &'a mut HookFrame, memory: Memory, slot: usize) -> Self {
+        Self { frame, memory, slot }
     }
 
     /// The game's memory.
@@ -152,6 +168,19 @@ impl<'a> Call<'a> {
     /// a "before" observer's change reaches the original.
     pub fn set_arg(&mut self, index: usize, value: usize) {
         self.frame.args[index] = value;
+    }
+
+    /// This observer's per-call state word on the stack, zero-initialized on
+    /// entry and isolated from other observers sharing the same target.
+    pub fn state(&self) -> usize {
+        self.frame.state[self.slot]
+    }
+
+    /// Stores a per-call state word for this observer's paired "after"
+    /// callback (which always runs via `__finally`, even if the original
+    /// unwinds through an exception).
+    pub fn set_state(&mut self, value: usize) {
+        self.frame.state[self.slot] = value;
     }
 
     /// What the original returned, `None` when it left through an exception;
@@ -189,14 +218,20 @@ pub type Observer = fn(&mut Call);
 /// What the native code calls: the seam's own two functions.
 type Native = extern "C" fn(*mut HookFrame);
 
-/// The observers of one function, the function, the game it is in, and what
-/// they are for the log. Never freed, as the native code's slot is not.
+/// One observer attached to a target function.
+#[derive(Clone, Copy)]
+pub struct ObservedEntry {
+    pub what: &'static str,
+    pub before: Option<Observer>,
+    pub after: Option<Observer>,
+}
+
+/// The observers of one function, the function, and the game it is in.
+/// Never freed, as the native code's slot is not.
 struct Observers {
-    before: Option<Observer>,
-    after: Option<Observer>,
+    entries: &'static [ObservedEntry],
     target: usize,
     base: usize,
-    what: &'static str,
 }
 
 impl HookFrame {
@@ -206,25 +241,39 @@ impl HookFrame {
 }
 
 /// Runs `observer` on one call, guarded.
+#[cfg(test)]
 pub fn run(what: &str, frame: &mut HookFrame, memory: Memory, observer: Observer) {
     crate::base::guarded(what, || observer(&mut Call::new(frame, memory)));
 }
 
-fn dispatch(frame: *mut HookFrame, which: fn(&Observers) -> Option<Observer>) {
-    let frame = unsafe { &mut *frame };
-    let Some(observers) = frame.observers() else { return };
-    let Some(observer) = which(observers) else { return };
-    run(observers.what, frame, Memory { base: observers.base }, observer);
+fn run_slot(what: &str, frame: &mut HookFrame, memory: Memory, slot: usize, observer: Observer) {
+    crate::base::guarded(what, || observer(&mut Call::at_slot(frame, memory, slot)));
 }
 
 #[called_by_game]
 extern "C" fn before(frame: *mut HookFrame) {
-    dispatch(frame, |o| o.before);
+    let frame = unsafe { &mut *frame };
+    let Some(observers) = frame.observers() else { return };
+    let memory = Memory { base: observers.base };
+    for (slot, entry) in observers.entries.iter().enumerate() {
+        if let Some(observer) = entry.before {
+            run_slot(entry.what, frame, memory, slot, observer);
+        }
+    }
 }
 
 #[called_by_game]
 extern "C" fn after(frame: *mut HookFrame) {
-    dispatch(frame, |o| o.after);
+    let frame = unsafe { &mut *frame };
+    let Some(observers) = frame.observers() else { return };
+    let memory = Memory { base: observers.base };
+    // Run after-observers in reverse (LIFO) order so paired before/after
+    // observers nest cleanly like stack frames.
+    for (slot, entry) in observers.entries.iter().enumerate().rev() {
+        if let Some(observer) = entry.after {
+            run_slot(entry.what, frame, memory, slot, observer);
+        }
+    }
 }
 
 struct Registry {
@@ -262,21 +311,29 @@ pub fn create(target: usize, detour: usize) -> Result<usize> {
 }
 
 /// Observes a game function taking `argc` integer/pointer arguments, in the
-/// game whose image is `memory`; `what` names it in the log.
-pub fn observe(target: usize, argc: u32, memory: Memory, what: &'static str, before: Option<Observer>, after: Option<Observer>) -> Result<()> {
+/// game whose image is `memory`, with one or more combined observers.
+pub fn observe_many(target: usize, argc: u32, memory: Memory, entries: &[ObservedEntry]) -> Result<()> {
     if argc > 12 {
         return Err(format!("an observer forwards at most 12 arguments, not {argc}"));
     }
+    if entries.is_empty() {
+        return Err("cannot observe a function with no observers".into());
+    }
+    if entries.len() > MAX_OBSERVERS {
+        return Err(format!("at most {MAX_OBSERVERS} observers can share one target, not {}", entries.len()));
+    }
     let mut registry = registry();
-    let observers: &'static Observers = Box::leak(Box::new(Observers { before, after, target, base: memory.base, what }));
+    let entries: &'static [ObservedEntry] = Box::leak(entries.to_vec().into_boxed_slice());
+    let observers: &'static Observers = Box::leak(Box::new(Observers { entries, target, base: memory.base }));
     let mut thunk = 0;
     let slot = unsafe { eu4h_observer_new(argc, observers as *const Observers as usize, &mut thunk) };
     if slot.is_null() {
         return Err("cannot make an observer's stub".into());
     }
     let original = create_locked(&mut registry, target, thunk)?;
-    let native = |observer: Option<Observer>, seam: Native| observer.map(|_| seam);
-    unsafe { eu4h_observer_setup(slot, original, native(before, self::before), native(after, self::after)) };
+    let has_before = entries.iter().any(|e| e.before.is_some());
+    let has_after = entries.iter().any(|e| e.after.is_some());
+    unsafe { eu4h_observer_setup(slot, original, has_before.then_some(self::before), has_after.then_some(self::after)) };
     Ok(())
 }
 
@@ -320,7 +377,7 @@ mod tests {
     /// The frame the native observers fill in is laid out as Rust reads it.
     #[test]
     fn the_hook_frame_is_the_native_code_s() {
-        let mut native = [0usize; 5];
+        let mut native = [0usize; 7];
         unsafe { eu4h_hook_frame_layout(native.as_mut_ptr()) };
         use std::mem::{offset_of, size_of};
         let ours = [
@@ -329,8 +386,43 @@ mod tests {
             offset_of!(HookFrame, return_address),
             offset_of!(HookFrame, observers),
             offset_of!(HookFrame, fault),
+            offset_of!(HookFrame, state),
+            OBSERVER_STUB_LEN,
         ];
         assert_eq!(native, ours);
+    }
+
+    #[test]
+    fn combined_observers_run_before_in_order_after_in_reverse_with_isolated_state() {
+        static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn first_before(call: &mut Call) {
+            assert_eq!(call.state(), 0);
+            call.set_state(100 + call.arg(0));
+            EVENTS.lock().unwrap().push(format!("first_before:{}", call.state()));
+        }
+        fn first_after(call: &mut Call) {
+            EVENTS.lock().unwrap().push(format!("first_after:{}", call.state()));
+        }
+        fn second_before(call: &mut Call) {
+            assert_eq!(call.state(), 0);
+            call.set_state(200 + call.arg(0));
+            EVENTS.lock().unwrap().push(format!("second_before:{}", call.state()));
+        }
+        fn second_after(call: &mut Call) {
+            EVENTS.lock().unwrap().push(format!("second_after:{}", call.state()));
+        }
+
+        EVENTS.lock().unwrap().clear();
+        let entries = Box::leak(Box::new([
+            ObservedEntry { what: "first", before: Some(first_before), after: Some(first_after) },
+            ObservedEntry { what: "second", before: Some(second_before), after: Some(second_after) },
+        ]));
+        let observers = Box::leak(Box::new(Observers { entries, target: 0x1000, base: 0 }));
+        let mut frame = HookFrame::new(&[7]);
+        frame.observers = observers as *const Observers as usize;
+        before(&mut frame);
+        after(&mut frame);
+        assert_eq!(*EVENTS.lock().unwrap(), ["first_before:107", "second_before:207", "second_after:207", "first_after:107"]);
     }
 
     fn reads(call: &mut Call) {

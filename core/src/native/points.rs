@@ -5,10 +5,11 @@
 //! every point or none, and [`Memory::at`] gives the address of only what a
 //! point checks. [`this_build`] gathers every point of a build.
 use super::{
-    hooks::{self, Observer},
+    hooks::{self, ObservedEntry, Observer},
     memory::Memory,
 };
 use crate::base::Result;
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -412,14 +413,29 @@ fn malformed(point: &Point) -> Vec<String> {
     problems
 }
 
-/// Refuses two points that change the same bytes, given their addresses.
+/// Refuses two points that change the same bytes, except multiple
+/// [`Action::Observe`] points at the exact same address (up to
+/// [`hooks::MAX_OBSERVERS`]), which [`apply`] combines into one hook.
 fn disjoint(points: &[Point], addresses: &[usize]) -> Result<()> {
-    let mut changed: Vec<(usize, usize, &Point)> = points
-        .iter()
-        .zip(addresses)
-        .map(|(p, &at)| (at, at + changed_len(p, p.bytes.split_whitespace().count()), p))
-        .filter(|(start, end, _)| end > start)
-        .collect();
+    let mut observe_counts: HashMap<usize, (usize, &Point)> = HashMap::new();
+    let mut changed: Vec<(usize, usize, &Point)> = Vec::new();
+    for (p, &at) in points.iter().zip(addresses) {
+        let len = changed_len(p, p.bytes.split_whitespace().count());
+        if len == 0 {
+            continue;
+        }
+        if matches!(p.action, Action::Observe { .. }) {
+            let entry = observe_counts.entry(at).or_insert((0, p));
+            entry.0 += 1;
+            if entry.0 == 1 {
+                changed.push((at, at + len, p));
+            } else if entry.0 > hooks::MAX_OBSERVERS {
+                return Err(format!("{} exceeds the limit of {} combined observers at {at:#x}", describe(p), hooks::MAX_OBSERVERS));
+            }
+        } else {
+            changed.push((at, at + len, p));
+        }
+    }
     changed.sort_by_key(|&(start, _, _)| start);
     for pair in changed.windows(2) {
         if pair[1].0 < pair[0].1 {
@@ -539,7 +555,17 @@ impl Undo {
 #[cfg(test)]
 static FAIL_BEFORE_ENABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+struct ObserveGroup {
+    at: usize,
+    argc: u32,
+    first_desc: String,
+    entries: Vec<ObservedEntry>,
+}
+
 fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> Result<()> {
+    let mut observe_groups: Vec<ObserveGroup> = Vec::new();
+    let mut observe_index: HashMap<usize, usize> = HashMap::new();
+
     for (point, &at) in points.iter().zip(addresses) {
         if let Some(slot) = point.record {
             slot.store(at, Ordering::Release);
@@ -547,7 +573,18 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
         let made = |r: Result<()>| r.map_err(|e| format!("{}: {e}", describe(point)));
         match &point.action {
             Action::Keep | Action::Write(_) | Action::Redirect { .. } => continue,
-            Action::Observe { argc, before, after } => made(hooks::observe(at, *argc, m, point.what, *before, *after))?,
+            Action::Observe { argc, before, after } => {
+                let entry = ObservedEntry { what: point.what, before: *before, after: *after };
+                if let Some(&idx) = observe_index.get(&at) {
+                    let group = &mut observe_groups[idx];
+                    group.argc = group.argc.max(*argc);
+                    group.entries.push(entry);
+                } else {
+                    observe_index.insert(at, observe_groups.len());
+                    observe_groups.push(ObserveGroup { at, argc: *argc, first_desc: describe(point), entries: vec![entry] });
+                }
+                continue;
+            }
             Action::Replace { with, original } => made(hooks::create(at, *with).map(|t| original.store(t, Ordering::Release)))?,
             Action::Jump { stub, resume } => {
                 made(hooks::create(at, *stub).map(|_| ()))?;
@@ -558,6 +595,12 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
         }
         undo.hooks.push(at);
     }
+
+    for group in observe_groups {
+        hooks::observe_many(group.at, group.argc, m, &group.entries).map_err(|e| format!("{}: {e}", group.first_desc))?;
+        undo.hooks.push(group.at);
+    }
+
     for (point, &at) in points.iter().zip(addresses) {
         if let Action::Write(bytes) = point.action {
             let replacement = hex(bytes)?;
@@ -1665,6 +1708,56 @@ mod tests {
         assert_eq!(err, "injected failure");
         assert_eq!(call(written, 0), 1);
         assert_eq!(hooked.bytes(hooked.base, 16).unwrap(), hex(ADDER).unwrap());
+    }
+
+    #[test]
+    fn combined_observers_share_one_hook_with_lifo_after_and_isolated_state() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        static TRACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn first_before(call: &mut hooks::Call) {
+            call.set_state(call.arg(0) + 10);
+            TRACE.lock().unwrap().push(format!("a_before:{}", call.state()));
+        }
+        fn first_after(call: &mut hooks::Call) {
+            TRACE.lock().unwrap().push(format!("a_after:{}:{}", call.state(), call.result().unwrap()));
+        }
+        fn second_before(call: &mut hooks::Call) {
+            call.set_state(call.arg(0) + 20);
+            TRACE.lock().unwrap().push(format!("b_before:{}", call.state()));
+        }
+        fn second_after(call: &mut hooks::Call) {
+            TRACE.lock().unwrap().push(format!("b_after:{}:{}", call.state(), call.result().unwrap()));
+        }
+
+        TRACE.lock().unwrap().clear();
+        let target = code(ADDER, PAGE_EXECUTE_READWRITE);
+        let points = [
+            Point::observe(target.base, "48 89 c8 48 83 c0 01", "first observer", 1, Some(first_before), Some(first_after)),
+            Point::observe(target.base, "48 89 c8 48 83 c0 01 48 83 c0 02", "second observer", 2, Some(second_before), Some(second_after)),
+        ];
+        let installed = install(ANYWHERE, &points).unwrap();
+        assert_eq!(installed, Installed { checked: 2, hooks: 1, writes: 0 });
+        assert_eq!(call(target, 5), 12);
+        assert_eq!(*TRACE.lock().unwrap(), ["a_before:15", "b_before:25", "b_after:25:12", "a_after:15:12"]);
+    }
+
+    #[test]
+    fn disjoint_refuses_observe_limit_mixed_actions_and_offset_overlaps() {
+        let too_many: Vec<Point> = (0..=hooks::MAX_OBSERVERS).map(|_| Point::observe(0usize, "48 89 c8 48 83 c0 01", "obs", 1, None, None)).collect();
+        let addrs = vec![0x1000usize; too_many.len()];
+        let err = disjoint(&too_many, &addrs).unwrap_err();
+        assert!(err.contains("exceeds the limit"), "{err}");
+
+        static ORIG: Function<extern "C" fn()> = Function::new();
+        extern "C" fn dummy() {}
+        let mixed = [
+            Point::observe(0usize, "48 89 c8 48 83 c0 01", "obs", 1, None, None),
+            Point::replace(0usize, "48 89 c8 48 83 c0 01", "rep", dummy as extern "C" fn(), &ORIG),
+        ];
+        assert!(disjoint(&mixed, &[0x1000, 0x1000]).is_err());
+
+        let offset = [Point::observe(0usize, "48 89 c8 48 83 c0 01", "obs1", 1, None, None), Point::observe(2usize, "c8 48 83 c0 01", "obs2", 1, None, None)];
+        assert!(disjoint(&offset, &[0x1000, 0x1002]).is_err());
     }
 
     resume!(SEH_JUMP_RESUME: SEH_JUMP_NEXT = 15);
