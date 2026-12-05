@@ -65,7 +65,7 @@ fn descriptions_state_the_limits_kept() {
 
 #[test]
 fn every_capability_is_described_and_can_be_called_from_its_description() {
-    let all = capabilities();
+    let all = capabilities_with_dev(true);
     let mut names: Vec<String> = all.iter().map(Capability::name).collect();
     names.sort();
     names.dedup();
@@ -81,13 +81,20 @@ fn every_capability_is_described_and_can_be_called_from_its_description() {
                 assert!(!prose(arg.about).is_empty(), "{name} {} is not described", arg.name);
                 fields.insert(arg.name.into(), sample(arg.kind));
             }
-            let decoded = request(Value::Object(fields.clone())).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let decoded = request_from_fields_with_dev(fields.clone(), true).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(decoded.name(), name);
             assert_eq!(decoded.in_game(), capability.in_game, "{name}");
             // Written back, it is the same object.
             assert_eq!(serde_json::to_value(&decoded).unwrap(), Value::Object(fields), "{name}");
         }
     }
+    // Player-facing API excludes developer-only groups while dev-enabled API accepts them.
+    assert!(!capabilities().iter().any(|c| c.group == "memory" || c.group == "performance"));
+    assert!(!groups().iter().any(|g| g.name == "memory" || g.name == "performance"));
+    assert_eq!(sent_from_json(r#"{"capability": "memory"}"#).unwrap_err().code, Code::BadRequest);
+    assert_eq!(sent_from_json(r#"{"capability": "performance.end"}"#).unwrap_err().code, Code::BadRequest);
+    assert!(sent_from_json_with_dev(r#"{"capability": "memory"}"#, true).is_ok());
+    assert!(sent_from_json_with_dev(r#"{"capability": "performance.end"}"#, true).is_ok());
 }
 
 #[test]

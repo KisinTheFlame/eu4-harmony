@@ -29,7 +29,7 @@
 //! The transport only reads and writes: it hands the engine typed requests and
 //! never touches game state.
 use crate::remote::Reply;
-use eu4_harmony_remote::{response_json, sent_from_json, As, Code, Error, Request, Response};
+use eu4_harmony_remote::{response_json, sent_from_json_with_dev, As, Code, Error, Request, Response};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read as _, Write as _},
@@ -258,7 +258,9 @@ fn serve_client(pipe: &Pipe, instance: &File, number: u64) {
         };
         let request = match line {
             Line::Text(text) if text.iter().all(u8::is_ascii_whitespace) => continue,
-            Line::Text(text) => std::str::from_utf8(&text).map_err(|_| Error::new(Code::BadRequest, "a request is UTF-8 text")).and_then(sent_from_json),
+            Line::Text(text) => std::str::from_utf8(&text)
+                .map_err(|_| Error::new(Code::BadRequest, "a request is UTF-8 text"))
+                .and_then(|s| sent_from_json_with_dev(s, cfg!(feature = "dev"))),
             Line::TooLong => Err(Error::new(Code::BadRequest, format!("a request is one line of at most {LONGEST_LINE} bytes"))),
         };
         // The reply is kept until the answer is written and read: the

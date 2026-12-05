@@ -14,10 +14,5 @@ eu4-harmony-remote-derive = { path = "derive" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-[features]
-# Development-only capability groups (memory and performance), available only
-# in a developer build.
-dev = []
-
 [lints]
 workspace = true

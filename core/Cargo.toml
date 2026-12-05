@@ -97,7 +97,7 @@ toml = { workspace = true }
 dev-test-games = []
 # A developer build with all development tools included, configured in dev.toml
 # (src/dev/mod.rs, docs/dev-tools.md). A player build has none of them.
-dev = ["dev-test-games", "dep:eu4-harmony-analysis", "dep:toml", "eu4-harmony-remote/dev"]
+dev = ["dev-test-games", "dep:eu4-harmony-analysis", "dep:toml"]
 
 [lints]
 workspace = true

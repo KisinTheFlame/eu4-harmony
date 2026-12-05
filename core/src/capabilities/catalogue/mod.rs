@@ -336,12 +336,22 @@ macro_rules! capability_groups {
                     .map_or_else(|| Err(Error::new(Code::Unavailable, "dev memory capability unavailable")), |h| (h.answer_memory)(request))
                     .map(Answer::Memory),
             ),
+            #[cfg(not(feature = "dev"))]
+            Memory => Outcome::Done({
+                let _ = request;
+                Err(Error::new(Code::Unavailable, "dev memory capability unavailable in player build"))
+            }),
             #[cfg(feature = "dev")]
             Performance => Outcome::Done(
                 crate::capabilities::hooks()
                     .map_or_else(|| Err(Error::new(Code::Unavailable, "dev performance capability unavailable")), |h| (h.answer_performance)(request).map_err(Error::from))
                     .map(Answer::Performance),
             ),
+            #[cfg(not(feature = "dev"))]
+            Performance => Outcome::Done({
+                let _ = request;
+                Err(Error::new(Code::Unavailable, "dev performance capability unavailable in player build"))
+            }),
             Input(input: External) => input::run(request, game),
             Desktop(desktop),
             Decision(decisions),
@@ -821,7 +831,7 @@ impl<'a> Poll<'a> {
 mod tests {
     use super::*;
     use crate::fake_game::fake;
-    use eu4_harmony_remote::{capabilities, result_shape};
+    use eu4_harmony_remote::result_shape;
     use serde_json::Value;
 
     #[test]
@@ -937,14 +947,14 @@ mod tests {
     #[test]
     fn answers_have_the_shapes_their_capabilities_describe() {
         let mut shaped = Vec::new();
-        for capability in capabilities() {
+        for capability in eu4_harmony_remote::capabilities_with_dev(cfg!(feature = "dev")) {
             let mut fields = serde_json::Map::new();
             fields.insert("capability".into(), capability.name().into());
             for arg in capability.args.iter().filter(|a| !a.optional) {
                 let value = if arg.name == "country" { serde_json::json!("BYZ") } else { arg.kind.json(arg.kind.example()).unwrap() };
                 fields.insert(arg.name.into(), value);
             }
-            let request = eu4_harmony_remote::request_from_json(&Value::Object(fields).to_string()).unwrap();
+            let request = eu4_harmony_remote::request_from_json_with_dev(&Value::Object(fields).to_string(), cfg!(feature = "dev")).unwrap();
             let name = request.name();
             match fake::Fake::default().run(request, game::As::Game, Some(&signals::Buffer::new()), Instant::now()) {
                 Outcome::Done(Ok(answer)) | Outcome::Held(Ok(answer), _) => {
