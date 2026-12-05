@@ -20,6 +20,14 @@ use std::sync::{Mutex, OnceLock};
 /// The weight a font's regular face has.
 pub const REGULAR: u16 = 400;
 
+/// Default per-role font size scale, in percent (`100` = 1.0×).
+pub const DEFAULT_FONT_SIZE: u16 = 100;
+/// Minimum and maximum per-role font size scale, in percent.
+pub const FONT_SIZE_MIN: u16 = 75;
+pub const FONT_SIZE_MAX: u16 = 135;
+/// Step size used by the settings UI font-size stepper, in percent.
+pub const FONT_SIZE_STEP: u16 = 5;
+
 /// A system font in one weight (GLOSSARY): what text asks to be drawn in.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Face {
@@ -251,6 +259,12 @@ pub struct Settings {
     pub map_font: Option<Face>,
     /// The system font and weight chosen for the game console (GLOSSARY).
     pub console_font: Option<Face>,
+    /// Per-role system font size scales, in percent (`FONT_SIZE_MIN..=FONT_SIZE_MAX`,
+    /// `DEFAULT_FONT_SIZE` = 100%). Map names auto-fit their territory curves in
+    /// the engine, so only UI text roles carry a size scale.
+    pub body_size: u16,
+    pub heading_size: u16,
+    pub console_size: u16,
     /// Whether system glyphs on the map get the outline the map font's own
     /// glyphs have.
     pub map_outline: bool,
@@ -735,7 +749,8 @@ pub enum Role {
 impl Role {
     pub const ALL: [Role; 4] = [Role::Body, Role::Heading, Role::Map, Role::Console];
 
-    /// Its name in the settings file: `body` for `body_font` and `body_weight`.
+    /// Its name in the settings file: `body` for `body_font`, `body_weight`
+    /// and `body_size`.
     fn key(self) -> &'static str {
         match self {
             Role::Body => "body",
@@ -743,6 +758,13 @@ impl Role {
             Role::Map => "map",
             Role::Console => "console",
         }
+    }
+
+    /// Whether this role exposes a user-configurable font size scale. Map
+    /// names scale to fit their territory curves (`0xfd5b70`), so changing the
+    /// map font's em size does not reliably resize country names.
+    pub const fn has_size(self) -> bool {
+        !matches!(self, Role::Map)
     }
 }
 
@@ -830,6 +852,9 @@ impl Default for Settings {
             heading_font: None,
             map_font: None,
             console_font: None,
+            body_size: DEFAULT_FONT_SIZE,
+            heading_size: DEFAULT_FONT_SIZE,
+            console_size: DEFAULT_FONT_SIZE,
             map_outline: true,
             return_without_restart: true,
             save_ironman_before_load: true,
@@ -875,6 +900,34 @@ impl Settings {
             Role::Map => &mut self.map_font,
             Role::Console => &mut self.console_font,
         }
+    }
+
+    /// The font size scale configured for `role`, in percent (`100` for roles
+    /// without a size scale).
+    pub fn font_size(&self, role: Role) -> u16 {
+        match role {
+            Role::Body => self.body_size,
+            Role::Heading => self.heading_size,
+            Role::Map => DEFAULT_FONT_SIZE,
+            Role::Console => self.console_size,
+        }
+    }
+
+    /// Sets the font size scale for `role`, clamped to
+    /// `FONT_SIZE_MIN..=FONT_SIZE_MAX`. No-op for roles without a size scale.
+    pub fn set_font_size(&mut self, role: Role, percent: u16) {
+        let clamped = percent.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+        match role {
+            Role::Body => self.body_size = clamped,
+            Role::Heading => self.heading_size = clamped,
+            Role::Map => {}
+            Role::Console => self.console_size = clamped,
+        }
+    }
+
+    /// The font size scale multiplier for `role` (`1.0` at `100%`).
+    pub fn font_scale(&self, role: Role) -> f32 {
+        self.font_size(role).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX) as f32 / 100.0
     }
 
     /// The language these settings show texts in: the one chosen, else English.
@@ -945,6 +998,13 @@ impl Settings {
                 }
                 continue;
             }
+            if let Some(&role) = Role::ALL.iter().find(|r| r.has_size() && key.strip_prefix(r.key()) == Some("_size")) {
+                match font_size_percent(value) {
+                    Some(size) => settings.set_font_size(role, size),
+                    None => warnings.push(format!("ignoring invalid font size {value:?} for {key:?}")),
+                }
+                continue;
+            }
             if key == "language" {
                 match Language::from_id(value) {
                     Some(lang) => settings.language = Some(lang),
@@ -977,6 +1037,9 @@ impl Settings {
         for role in Role::ALL {
             if let Some(face) = self.chosen(role) {
                 out.push_str(&format!("{0}_font=\"{1}\"\n{0}_weight={2}\n", role.key(), face.family, face.weight));
+            }
+            if role.has_size() && self.font_size(role) != DEFAULT_FONT_SIZE {
+                out.push_str(&format!("{}_size={}\n", role.key(), self.font_size(role).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)));
             }
         }
         for setting in &SETTINGS {
@@ -1027,6 +1090,11 @@ fn zoom_center(value: &str) -> Option<ZoomCenter> {
 /// A weight as the file keeps it: its number, from 1 to 999.
 fn weight(value: &str) -> Option<u16> {
     value.parse().ok().filter(|w| (1..=999).contains(w))
+}
+
+/// A per-role font size scale as the file keeps it, in percent.
+fn font_size_percent(value: &str) -> Option<u16> {
+    value.parse().ok().filter(|s| (FONT_SIZE_MIN..=FONT_SIZE_MAX).contains(s))
 }
 
 /// A frame rate limit as the file keeps it: its number within
@@ -1311,6 +1379,9 @@ mod tests {
             heading_font: Some(Face::new("Microsoft YaHei", 700)),
             map_font: Some(Face::new("KaiTi", 290)),
             console_font: Some(Face::new("Cascadia Mono", 600)),
+            body_size: 115,
+            heading_size: 90,
+            console_size: 110,
             map_outline: false,
             return_without_restart: false,
             save_ironman_before_load: false,
@@ -1331,12 +1402,14 @@ mod tests {
             remote_control: true,
         };
         assert_eq!(Settings::parse(&custom.render()), custom);
-        assert!(custom.render().starts_with("language=\"braz_por\"\nbody_font=\"SimSun\"\nbody_weight=700\n"));
+        assert!(custom.render().starts_with("language=\"braz_por\"\nbody_font=\"SimSun\"\nbody_weight=700\nbody_size=115\n"));
         assert!(custom.render().ends_with(
             "\nachievements_with_changed_checksum=yes\nframe_rate_limit=120\nzoom_smoothing=75\nzoom_step=1.45\nzoom_in_center=screen\nzoom_out_center=screen\nmusic_loudness=no\nmusic_leveling=yes\nremote_control=yes\n"
         ));
-        assert!(custom.render().contains("\nheading_font=\"Microsoft YaHei\"\nheading_weight=700\n"));
-        assert!(custom.render().contains("\nconsole_font=\"Cascadia Mono\"\nconsole_weight=600\nmap_outline=no\nreturn_without_restart=no\n"));
+        assert!(custom.render().contains("\nheading_font=\"Microsoft YaHei\"\nheading_weight=700\nheading_size=90\n"));
+        assert!(custom
+            .render()
+            .contains("\nconsole_font=\"Cascadia Mono\"\nconsole_weight=600\nconsole_size=110\nmap_outline=no\nreturn_without_restart=no\n"));
         let unlimited = Settings { frame_rate_limit: FrameRateLimit::Unlimited, ..Settings::default() };
         assert!(unlimited.render().contains("frame_rate_limit=unlimited\n"));
         assert_eq!(Settings::parse(&unlimited.render()), unlimited);
@@ -1349,8 +1422,15 @@ mod tests {
             "language=\"english\"\nmap_outline=yes\nreturn_without_restart=yes\nsave_ironman_before_load=yes\ngame_speed_1=0.5\ngame_speed_2=1\ngame_speed_3=2\ngame_speed_4=5\ngame_speed_5=unlimited\nachievements_outside_ironman=no\nachievements_with_changed_checksum=no\nzoom_smoothing=50\nzoom_step=1.30\nzoom_in_center=cursor\nzoom_out_center=cursor\nmusic_loudness=yes\nmusic_leveling=no\nremote_control=no\n"
         );
         assert!(!following.render().contains("_font"));
+        assert!(!following.render().contains("_size"));
         assert!(!following.render().contains("frame_rate_limit"));
         assert_eq!(Settings::parse(&following.render()), following);
+        // Font size scales work independently of choosing a custom family, and
+        // reject out-of-range or unsupported (map) values.
+        let sized_default = Settings::parse("language=\"simp_chinese\"\nbody_size=120\nheading_size=\"85\"\nconsole_size=105\nmap_size=120\n");
+        assert_eq!((sized_default.body_font.as_ref(), sized_default.body_size, sized_default.heading_size, sized_default.console_size), (None, 120, 85, 105));
+        assert_eq!(Settings::parse(&sized_default.render()), sized_default);
+        assert_eq!(Settings::parse("body_size=74\nheading_size=136\nconsole_size=big\n"), Settings::default());
         // A removed drawing_unlimited line is ignored and falls back to following the display's refresh rate.
         assert_eq!(Settings::parse("drawing_unlimited=yes\n"), Settings::default());
         assert_eq!(Settings::parse("frame_rate_limit=23\n").frame_rate_limit, FrameRateLimit::Display);

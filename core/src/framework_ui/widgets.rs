@@ -154,6 +154,23 @@ impl SliderFormat {
     }
 }
 
+/// Slider row placed below the preview inside [`Widget::FontGroup`] for
+/// adjusting a font role's size percentage (`75%..=135%` in `step` increments).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontSizeSlider {
+    pub id: &'static str,
+    pub label: String,
+    pub value: u16,
+    pub min: u16,
+    pub max: u16,
+    pub step: u16,
+    pub default: u16,
+    pub enabled: bool,
+}
+
+/// Compact typography card: role label + paired family/weight dropdowns on
+/// one row, recessed live preview strip underneath, and optional font size
+/// slider or map outline toggle row at the bottom.
 pub enum Widget {
     /// Presentation state belongs to this visual element, not its layout
     /// parent. The native tooltip adapter consumes the same text description
@@ -247,6 +264,7 @@ pub enum Widget {
         preview_face: Option<Face>,
         preview_size: f32,
         preview_outline: bool,
+        size_slider: Option<Box<FontSizeSlider>>,
         outline_toggle: Option<(&'static str, String, bool)>,
         outline_enabled: bool,
     },
@@ -450,7 +468,7 @@ const ROW: f32 = 32.0;
 const SIDE_ROW: f32 = 34.0;
 const SIDE_GAP: f32 = 4.0;
 const SIDE_INSET: f32 = 10.0;
-const PREVIEW_H: f32 = 34.0;
+const PREVIEW_H: f32 = 36.0;
 const TITLE: f32 = 42.0;
 const CLOSE: f32 = 28.0;
 const SWITCH_W: f32 = 38.0;
@@ -490,6 +508,7 @@ const FONT_CARD_PAD_X: f32 = 12.0;
 const FONT_CARD_PAD_Y: f32 = 10.0;
 const FONT_CARD_TOP_H: f32 = 30.0;
 const FONT_CARD_TOGGLE_H: f32 = 26.0;
+const FONT_SLIDER_VALUE_W: f32 = 44.0;
 const HERO_PAD_X: f32 = 16.0;
 const HERO_PAD_Y: f32 = 14.0;
 
@@ -563,12 +582,23 @@ impl Style {
     }
 }
 
+/// Sub-rectangles inside a [`Widget::FontGroup`] size slider row.
+#[derive(Clone, Copy)]
+struct FontSliderRects {
+    row: Rect,
+    label: Rect,
+    track_hit: Rect,
+    track: Rect,
+    value: Rect,
+}
+
 /// Sub-rectangles inside a [`Widget::FontGroup`] card.
 struct FontGroupRects {
     role: Rect,
     family: Rect,
     weight: Rect,
     preview: Rect,
+    slider: Option<FontSliderRects>,
     outline: Option<Rect>,
 }
 
@@ -826,6 +856,7 @@ impl Window {
                 Widget::Slider { id: i, value, .. } if *i == id => Some(*value),
                 _ => None,
             },
+            Widget::FontGroup { size_slider: Some(slider), .. } if slider.id == id => Some(slider.value as u32),
             _ => None,
         })
     }
@@ -885,9 +916,9 @@ impl Window {
     }
 
     /// Updates a [`Widget::FontGroup`] preview by id.
-    pub fn set_preview(&mut self, id: &str, text: Option<String>, face: Option<Option<Face>>, outline: Option<bool>) {
+    pub fn set_preview(&mut self, id: &str, text: Option<String>, face: Option<Option<Face>>, size: Option<f32>, outline: Option<bool>) {
         for w in self.body.iter_mut().chain(self.pages.iter_mut().flatten()).chain(&mut self.footer) {
-            if let Widget::FontGroup { preview_id: i, preview_text: t, preview_face: f, preview_outline: o, .. } = w.kind_mut() {
+            if let Widget::FontGroup { preview_id: i, preview_text: t, preview_face: f, preview_size: s, preview_outline: o, .. } = w.kind_mut() {
                 if *i == id {
                     if let Some(text) = text {
                         *t = text;
@@ -895,8 +926,27 @@ impl Window {
                     if let Some(face) = face {
                         *f = face;
                     }
+                    if let Some(size) = size {
+                        *s = size;
+                    }
                     if let Some(outline) = outline {
                         *o = outline;
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Updates a [`Widget::FontGroup`] size slider's value and enabled state by id.
+    pub fn set_font_size(&mut self, id: &str, value: u16, enabled: bool) {
+        for w in self.body.iter_mut().chain(self.pages.iter_mut().flatten()).chain(&mut self.footer) {
+            if let Widget::FontGroup { size_slider: Some(slider), .. } = w.kind_mut() {
+                if slider.id == id {
+                    slider.value = value.clamp(slider.min, slider.max);
+                    slider.enabled = enabled;
+                    if !enabled && self.sliding.is_some_and(|(s, ..)| s == id) {
+                        self.sliding = None;
                     }
                     return;
                 }
@@ -929,13 +979,22 @@ impl Window {
                 }
                 return;
             }
-            if let Widget::FontGroup { weight_id, weight_enabled, outline_toggle, outline_enabled, .. } = w.kind_mut() {
+            if let Widget::FontGroup { weight_id, weight_enabled, size_slider, outline_toggle, outline_enabled, .. } = w.kind_mut() {
                 if *weight_id == id {
                     *weight_enabled = enabled;
                     if !enabled && self.open == Some(*weight_id) {
                         self.open = None;
                     }
                     return;
+                }
+                if let Some(slider) = size_slider {
+                    if slider.id == id {
+                        slider.enabled = enabled;
+                        if !enabled && self.sliding.is_some_and(|(s, ..)| s == id) {
+                            self.sliding = None;
+                        }
+                        return;
+                    }
                 }
                 if outline_toggle.as_ref().is_some_and(|(oid, ..)| *oid == id) {
                     *outline_enabled = enabled;
@@ -953,9 +1012,14 @@ impl Window {
             if w.id() == Some(id) {
                 return Some(w.enabled());
             }
-            if let Widget::FontGroup { weight_id, weight_enabled, outline_toggle, outline_enabled, .. } = w.kind() {
+            if let Widget::FontGroup { weight_id, weight_enabled, size_slider, outline_toggle, outline_enabled, .. } = w.kind() {
                 if *weight_id == id {
                     return Some(w.enabled() && *weight_enabled);
+                }
+                if let Some(slider) = size_slider {
+                    if slider.id == id {
+                        return Some(w.enabled() && slider.enabled);
+                    }
                 }
                 if outline_toggle.as_ref().is_some_and(|(oid, ..)| *oid == id) {
                     return Some(w.enabled() && *outline_enabled);
@@ -1063,7 +1127,7 @@ impl Window {
     }
 
     /// Sub-rectangles for a [`Widget::FontGroup`] card.
-    fn font_group_rects(r: Rect, has_outline: bool) -> FontGroupRects {
+    fn font_group_rects(r: Rect, has_slider: bool, has_outline: bool) -> FontGroupRects {
         let inner_x = r.x + FONT_CARD_PAD_X;
         let inner_w = (r.w - 2.0 * FONT_CARD_PAD_X).max(120.0);
         let top_y = r.y + FONT_CARD_PAD_Y;
@@ -1073,18 +1137,44 @@ impl Window {
         let role = Rect { x: inner_x, y: top_y, w: role_w, h: FONT_CARD_TOP_H };
         let family = Rect { x: role.x + role.w + 8.0, y: top_y, w: family_w, h: FONT_CARD_TOP_H };
         let weight = Rect { x: family.x + family.w + 8.0, y: top_y, w: weight_w, h: FONT_CARD_TOP_H };
-        let preview = Rect { x: inner_x, y: top_y + FONT_CARD_TOP_H + 8.0, w: inner_w, h: PREVIEW_H };
-        let outline = has_outline.then_some(Rect { x: inner_x, y: preview.y + preview.h + 8.0, w: inner_w, h: FONT_CARD_TOGGLE_H });
-        FontGroupRects { role, family, weight, preview, outline }
+        let preview_y = top_y + FONT_CARD_TOP_H + 8.0;
+        let preview = Rect { x: inner_x, y: preview_y, w: inner_w, h: PREVIEW_H };
+        let mut next_y = preview.y + preview.h + 8.0;
+        let slider = if has_slider {
+            let row = Rect { x: inner_x, y: next_y, w: inner_w, h: FONT_CARD_TOGGLE_H };
+            let label = Rect { x: inner_x, y: next_y, w: role_w, h: FONT_CARD_TOGGLE_H };
+            let value = Rect { x: inner_x + inner_w - FONT_SLIDER_VALUE_W, y: next_y, w: FONT_SLIDER_VALUE_W, h: FONT_CARD_TOGGLE_H };
+            let track_x = family.x;
+            let track_w = (value.x - SLIDER_GAP - track_x).max(SLIDER_THUMB_W);
+            let track_hit = Rect { x: track_x, y: next_y, w: track_w, h: FONT_CARD_TOGGLE_H };
+            let track = Rect { x: track_x, y: next_y + ((FONT_CARD_TOGGLE_H - SLIDER_TRACK_H) / 2.0).round(), w: track_w, h: SLIDER_TRACK_H };
+            next_y += FONT_CARD_TOGGLE_H + 8.0;
+            Some(FontSliderRects { row, label, track_hit, track, value })
+        } else {
+            None
+        };
+        let outline = has_outline.then_some(Rect { x: inner_x, y: next_y, w: inner_w, h: FONT_CARD_TOGGLE_H });
+        FontGroupRects { role, family, weight, preview, slider, outline }
     }
 
-    fn font_group_height(has_outline: bool) -> f32 {
-        let base = FONT_CARD_PAD_Y + FONT_CARD_TOP_H + 8.0 + PREVIEW_H + FONT_CARD_PAD_Y;
-        if has_outline {
-            base + 8.0 + FONT_CARD_TOGGLE_H
-        } else {
-            base
+    fn font_group_height(has_slider: bool, has_outline: bool) -> f32 {
+        let mut h = FONT_CARD_PAD_Y + FONT_CARD_TOP_H + 8.0 + PREVIEW_H + FONT_CARD_PAD_Y;
+        if has_slider {
+            h += 8.0 + FONT_CARD_TOGGLE_H;
         }
+        if has_outline {
+            h += 8.0 + FONT_CARD_TOGGLE_H;
+        }
+        h
+    }
+
+    /// Snaps `raw` onto the nearest `step` increment starting at `min`, clamped
+    /// to `min..=max`.
+    fn snap_step(raw: u32, min: u32, max: u32, step: u32) -> u32 {
+        let step = step.max(1);
+        let offset = raw.saturating_sub(min);
+        let snapped = min + ((offset + step / 2) / step) * step;
+        snapped.clamp(min, max)
     }
 
     /// Compact width for the right-aligned control inside [`Widget::Labeled`].
@@ -1361,8 +1451,8 @@ impl Window {
                     slots.push(Slot::Control(i, Rect { x: self.left(), y, w: self.inner(), h }));
                     y += h + 2.0;
                 }
-                Widget::FontGroup { outline_toggle, .. } => {
-                    let h = Self::font_group_height(outline_toggle.is_some());
+                Widget::FontGroup { size_slider, outline_toggle, .. } => {
+                    let h = Self::font_group_height(size_slider.is_some(), outline_toggle.is_some());
                     slots.push(Slot::Control(i, Rect { x: self.left(), y, w: self.inner(), h }));
                     y += h + 10.0;
                 }
@@ -1422,13 +1512,13 @@ impl Window {
                         }
                     }
                 }
-                Widget::FontGroup { family_id, families, family_selected, weight_id, weights, weight_selected, outline_toggle, .. } => {
+                Widget::FontGroup { family_id, families, family_selected, weight_id, weights, weight_selected, size_slider, outline_toggle, .. } => {
                     if *family_id == target_id {
-                        let sub = Self::font_group_rects(r, outline_toggle.is_some());
+                        let sub = Self::font_group_rects(r, size_slider.is_some(), outline_toggle.is_some());
                         return Some((sub.family, families, *family_selected));
                     }
                     if *weight_id == target_id {
-                        let sub = Self::font_group_rects(r, outline_toggle.is_some());
+                        let sub = Self::font_group_rects(r, size_slider.is_some(), outline_toggle.is_some());
                         return Some((sub.weight, weights, *weight_selected));
                     }
                 }
@@ -1508,6 +1598,15 @@ impl Window {
                         }
                     }
                 }
+                Widget::FontGroup { size_slider: Some(slider), .. } if slider.enabled && slider.id == target_id => {
+                    let raw = update(slider.value as u32, slider.min as u32, slider.max as u32);
+                    let next = Self::snap_step(raw, slider.min as u32, slider.max as u32, slider.step as u32) as u16;
+                    if next != slider.value {
+                        slider.value = next;
+                        return Some(Action::Slid(slider.id, next as u32));
+                    }
+                    return None;
+                }
                 _ => {}
             }
         }
@@ -1534,22 +1633,29 @@ impl Window {
         let (mx, my) = self.mouse;
         let viewport = self.body_viewport(measure);
         if viewport.contains(mx, my) {
-            let mut hit_slider: Option<&'static str> = None;
+            let mut hit_slider: Option<(&'static str, u32)> = None;
             for slot in self.body_slots(measure) {
                 if let Slot::Control(i, r) = slot {
                     if r.contains(mx, my) && self.raw_widget(i).enabled() {
                         match self.widget(i) {
                             Widget::Slider { id, .. } => {
-                                hit_slider = Some(*id);
+                                hit_slider = Some((*id, 1));
                                 break;
                             }
                             Widget::Labeled { label, status, control } if control.enabled() => {
                                 if let Widget::Slider { id, .. } = control.kind() {
                                     let layout = Self::labeled_rects(measure, r, label, status.as_deref(), control);
                                     if layout.control.contains(mx, my) || r.contains(mx, my) {
-                                        hit_slider = Some(*id);
+                                        hit_slider = Some((*id, 1));
                                         break;
                                     }
+                                }
+                            }
+                            Widget::FontGroup { size_slider: Some(slider), outline_toggle, .. } if slider.enabled => {
+                                let sub = Self::font_group_rects(r, true, outline_toggle.is_some());
+                                if sub.slider.is_some_and(|sr| sr.row.contains(mx, my)) {
+                                    hit_slider = Some((slider.id, slider.step.max(1) as u32));
+                                    break;
                                 }
                             }
                             _ => {}
@@ -1557,8 +1663,9 @@ impl Window {
                     }
                 }
             }
-            if let Some(id) = hit_slider {
-                return self.update_slider(id, |v, min, max| (v as i64 + notches as i64).clamp(min as i64, max as i64) as u32);
+            if let Some((id, step)) = hit_slider {
+                let delta = notches as i64 * step as i64;
+                return self.update_slider(id, |v, min, max| (v as i64 + delta).clamp(min as i64, max as i64) as u32);
             }
             let max_scroll = self.max_body_scroll(measure);
             if max_scroll > 0.0 {
@@ -1710,12 +1817,13 @@ impl Window {
             weights,
             weight_selected,
             weight_enabled,
+            size_slider,
             outline_toggle,
             outline_enabled,
             ..
         } = self.widget(i)
         {
-            let sub = Self::font_group_rects(r, outline_toggle.is_some());
+            let sub = Self::font_group_rects(r, size_slider.is_some(), outline_toggle.is_some());
             if sub.family.contains(x, y) {
                 let (id, len, selected) = (*family_id, families.len(), *family_selected);
                 let (rows, _) = self.rows_for(sub.family, len);
@@ -1729,6 +1837,30 @@ impl Window {
                 self.scroll.center_on(selected, len, rows);
                 self.open = Some(id);
                 return None;
+            }
+            if let (Some(sr), Some(slider)) = (sub.slider, size_slider) {
+                if slider.enabled {
+                    let (id, min, max, step, default, cur) = (slider.id, slider.min, slider.max, slider.step, slider.default, slider.value);
+                    if sr.value.contains(x, y) {
+                        if cur != default {
+                            if let Widget::FontGroup { size_slider: Some(slot), .. } = self.widget_mut(i) {
+                                slot.value = default;
+                                return Some(Action::Slid(id, default as u32));
+                            }
+                        }
+                        return None;
+                    }
+                    if sr.track_hit.contains(x, y) {
+                        let raw = Self::slider_value_at(x, sr.track.x, sr.track.w, min as u32, max as u32);
+                        let next = Self::snap_step(raw, min as u32, max as u32, step as u32) as u16;
+                        let changed = next != cur;
+                        if let Widget::FontGroup { size_slider: Some(slot), .. } = self.widget_mut(i) {
+                            slot.value = next;
+                        }
+                        self.sliding = Some((id, sr.track.x, sr.track.w));
+                        return changed.then_some(Action::Slid(id, next as u32));
+                    }
+                }
             }
             if let Some(outline_rect) = sub.outline {
                 if outline_rect.contains(x, y) && *outline_enabled {
@@ -2171,6 +2303,7 @@ impl Window {
                     preview_face,
                     preview_size,
                     preview_outline,
+                    size_slider,
                     outline_toggle,
                     outline_enabled,
                     ..
@@ -2180,7 +2313,7 @@ impl Window {
                 };
                 out.push(Command::RoundFill { rect: r, color: SURFACE, radius: RADIUS_CARD });
                 out.push(Command::RoundStroke { rect: r, color: BORDER_SUBTLE, radius: RADIUS_CARD, thickness: 1.0 });
-                let sub = Self::font_group_rects(r, outline_toggle.is_some());
+                let sub = Self::font_group_rects(r, size_slider.is_some(), outline_toggle.is_some());
                 let role_shown = elide(measure, role_label, sub.role.w - 4.0);
                 let role_color = if enabled { TITLE_TEXT } else { DISABLED_TEXT };
                 out.push(Command::text(sub.role.x, sub.role.y + ((sub.role.h - TEXT_SIZE) / 2.0).round() - 2.0, role_shown, TEXT_SIZE, role_color));
@@ -2200,6 +2333,69 @@ impl Window {
                     face: preview_face.clone(),
                     outline: *preview_outline && preview_face.is_some(),
                 });
+                if let (Some(sr), Some(slider)) = (sub.slider, size_slider) {
+                    let active = enabled && slider.enabled;
+                    out.push(Command::Fill { rect: Rect { x: sr.row.x, y: sr.row.y - 4.0, w: sr.row.w, h: 1.0 }, color: BORDER_SUBTLE });
+                    let label_shown = elide(measure, &slider.label, (sr.label.w - 4.0).max(24.0));
+                    out.push(Command::text(
+                        sr.label.x,
+                        sr.label.y + ((sr.label.h - TEXT_SIZE) / 2.0).round() - 2.0,
+                        label_shown,
+                        TEXT_SIZE,
+                        if active { TEXT } else { DISABLED_TEXT },
+                    ));
+                    let dragging = self.sliding.is_some_and(|(s, ..)| s == slider.id);
+                    let track_active = active && (dragging || hover(&sr.track_hit));
+                    let track_color = if !active {
+                        DISABLED_CONTROL
+                    } else if track_active {
+                        HOVER
+                    } else {
+                        CONTROL
+                    };
+                    out.push(Command::RoundFill { rect: sr.track, color: track_color, radius: SLIDER_TRACK_H / 2.0 });
+                    let span = (sr.track.w - SLIDER_THUMB_W).max(0.0);
+                    let range = slider.max.saturating_sub(slider.min);
+                    if range > 0 && slider.default >= slider.min && slider.default <= slider.max {
+                        let dt = (slider.default - slider.min) as f32 / range as f32;
+                        let tick_x = (sr.track.x + SLIDER_THUMB_W / 2.0 + dt * span - 1.0).round();
+                        let tick_y = sr.row.y + ((sr.row.h - 10.0) / 2.0).round();
+                        out.push(Command::Fill {
+                            rect: Rect { x: tick_x, y: tick_y, w: 2.0, h: 10.0 },
+                            color: if active { BORDER_CONTROL } else { BORDER_SUBTLE },
+                        });
+                    }
+                    let t = if range > 0 { (slider.value.clamp(slider.min, slider.max) - slider.min) as f32 / range as f32 } else { 0.0 };
+                    let thumb_x = (sr.track.x + t * span).round();
+                    let fill_w = (thumb_x + SLIDER_THUMB_W / 2.0 - sr.track.x).round().max(0.0);
+                    if fill_w > 0.0 {
+                        let fill_color = if !active {
+                            DISABLED_ON
+                        } else if track_active {
+                            ON_HOVER
+                        } else {
+                            ON
+                        };
+                        out.push(Command::RoundFill { rect: Rect { w: fill_w, ..sr.track }, color: fill_color, radius: SLIDER_TRACK_H / 2.0 });
+                    }
+                    let thumb = Rect { x: thumb_x, y: sr.row.y + ((sr.row.h - SLIDER_THUMB_H) / 2.0).round(), w: SLIDER_THUMB_W, h: SLIDER_THUMB_H };
+                    out.push(Command::RoundFill { rect: thumb, color: if active { TITLE_TEXT } else { DISABLED_KNOB }, radius: SLIDER_THUMB_H / 2.0 });
+                    let changed = slider.value != slider.default;
+                    if active && changed && hover(&sr.value) {
+                        out.push(Command::RoundFill { rect: sr.value, color: HOVER, radius: RADIUS_INNER });
+                    }
+                    let val_label = if slider.enabled { format!("{}%", slider.value) } else { "—".into() };
+                    let val_color = if !active {
+                        DISABLED_TEXT
+                    } else if changed {
+                        TITLE_TEXT
+                    } else {
+                        MUTED_TEXT
+                    };
+                    let tw = measure.width(&val_label, TEXT_SIZE);
+                    let tx = (sr.value.x + sr.value.w - tw).max(sr.value.x);
+                    out.push(Command::text(tx, sr.value.y + ((sr.value.h - TEXT_SIZE) / 2.0).round() - 2.0, val_label, TEXT_SIZE, val_color));
+                }
                 if let (Some(or), Some((_, toggle_label, on))) = (sub.outline, outline_toggle) {
                     let outline_active = enabled && *outline_enabled;
                     out.push(Command::Fill { rect: Rect { x: or.x, y: or.y - 4.0, w: or.w, h: 1.0 }, color: BORDER_SUBTLE });
@@ -2522,11 +2718,12 @@ impl Window {
                         weights,
                         weight_selected,
                         weight_enabled,
+                        size_slider,
                         outline_toggle,
                         outline_enabled,
                         ..
                     } => {
-                        let sub = Self::font_group_rects(r, outline_toggle.is_some());
+                        let sub = Self::font_group_rects(r, size_slider.is_some(), outline_toggle.is_some());
                         out.push(Control {
                             id: (*family_id).into(),
                             kind: "dropdown".into(),
@@ -2545,6 +2742,17 @@ impl Window {
                             in_viewport: clip.is_none_or(|vp| center_in(sub.weight, vp)),
                             rect: to_px(sub.weight),
                         });
+                        if let (Some(slider), Some(sr)) = (size_slider, sub.slider) {
+                            out.push(Control {
+                                id: slider.id.into(),
+                                kind: "slider".into(),
+                                label: if slider.enabled { format!("{}%", slider.value) } else { "—".into() },
+                                enabled: raw_enabled && slider.enabled,
+                                selected: None,
+                                in_viewport: clip.is_none_or(|vp| center_in(sr.row, vp)),
+                                rect: to_px(sr.row),
+                            });
+                        }
                         if let (Some((oid, olabel, on)), Some(orect)) = (outline_toggle, sub.outline) {
                             out.push(Control {
                                 id: (*oid).into(),
@@ -3057,6 +3265,7 @@ mod tests {
                 preview_face: Some(Face::regular("Georgia")),
                 preview_size: 18.0,
                 preview_outline: true,
+                size_slider: None,
                 outline_toggle: Some(("map_outline", "Outline".into(), true)),
                 outline_enabled: true,
             }],
@@ -3076,6 +3285,67 @@ mod tests {
         let (ox, oy) = spot(&w, "Outline");
         assert_eq!(w.mouse_down(&Mono, ox, oy), Some(Action::Switched("map_outline", false)));
         assert_eq!(w.is_on("map_outline"), Some(false));
+    }
+
+    #[test]
+    fn font_group_size_slider_snaps_drags_wheels_resets_and_respects_disabled() {
+        let mut w = Window::new(
+            "Fonts",
+            vec![Widget::FontGroup {
+                role_label: "Body".into(),
+                family_id: "body",
+                families: vec!["Segoe UI".into()],
+                family_selected: 0,
+                weight_id: "body_weight",
+                weights: vec!["Regular".into()],
+                weight_selected: 0,
+                weight_enabled: true,
+                preview_id: "preview_body",
+                preview_text: "Sample".into(),
+                preview_face: Some(Face::regular("Segoe UI")),
+                preview_size: 15.0,
+                preview_outline: false,
+                size_slider: Some(Box::new(FontSizeSlider {
+                    id: "body_size",
+                    label: "Font size".into(),
+                    value: 100,
+                    min: 75,
+                    max: 135,
+                    step: 5,
+                    default: 100,
+                    enabled: true,
+                })),
+                outline_toggle: None,
+                outline_enabled: false,
+            }],
+            560.0,
+        );
+        w.center(&Mono, 1000.0, 800.0);
+        let Slot::Control(_, card) = w.body_slots(&Mono)[0] else { panic!("expected FontGroup slot") };
+        let sr = Window::font_group_rects(card, true, false).slider.unwrap();
+        // Clicking near the right end of the track snaps to 135% and begins dragging.
+        assert_eq!(w.mouse_down(&Mono, sr.track.x + sr.track.w - 1.0, sr.track_hit.y + sr.track_hit.h / 2.0), Some(Action::Slid("body_size", 135)));
+        assert_eq!(w.value("body_size"), Some(135));
+        assert!(w.is_dragging());
+        // Dragging to the left end snaps to 75%.
+        assert_eq!(w.mouse_move(sr.track.x + 1.0, sr.track_hit.y + sr.track_hit.h / 2.0), Some(Action::Slid("body_size", 75)));
+        assert_eq!(w.value("body_size"), Some(75));
+        w.mouse_up();
+        assert!(!w.is_dragging());
+        // Mouse wheel over the slider row steps by 5% per notch.
+        w.mouse_move(sr.row.x + sr.row.w / 2.0, sr.row.y + sr.row.h / 2.0);
+        assert_eq!(w.wheel(&Mono, 2), Some(Action::Slid("body_size", 85)));
+        assert_eq!(w.value("body_size"), Some(85));
+        // Clicking the readout resets to 100%; clicking again at 100% is a no-op.
+        let (vx, vy) = (sr.value.x + sr.value.w / 2.0, sr.value.y + sr.value.h / 2.0);
+        assert_eq!(w.mouse_down(&Mono, vx, vy), Some(Action::Slid("body_size", 100)));
+        assert_eq!(w.value("body_size"), Some(100));
+        assert_eq!(w.mouse_down(&Mono, vx, vy), None);
+        // Disabled ignores clicks and wheel.
+        w.set_font_size("body_size", 100, false);
+        assert_eq!(w.is_enabled("body_size"), Some(false));
+        assert_eq!(w.mouse_down(&Mono, sr.track.x + sr.track.w - 1.0, sr.track_hit.y + sr.track_hit.h / 2.0), None);
+        assert_eq!(w.wheel(&Mono, 1), None);
     }
 
     #[test]

@@ -41,6 +41,7 @@ l_german:
  EU4HARMONY_SETTINGS_MAP_FONT:0 "Schriftart für die Karte"
  EU4HARMONY_SETTINGS_MAP_WEIGHT:0 "Schriftstärke für die Karte"
  EU4HARMONY_SETTINGS_MAP_OUTLINE:0 "Namen auf der Karte umranden"
+ EU4HARMONY_SETTINGS_FONT_SIZE:0 "Schriftgröße"
  EU4HARMONY_SETTINGS_CONSOLE_FONT:0 "Schriftart für die Konsole"
  EU4HARMONY_SETTINGS_CONSOLE_WEIGHT:0 "Schriftstärke für die Konsole"
  EU4HARMONY_SETTINGS_RESTART:0 "Einige Änderungen werden erst beim nächsten Spielstart wirksam."

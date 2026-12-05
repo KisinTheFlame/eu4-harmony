@@ -41,6 +41,7 @@ l_spanish:
  EU4HARMONY_SETTINGS_MAP_FONT:0 "Fuente del mapa"
  EU4HARMONY_SETTINGS_MAP_WEIGHT:0 "Grosor de la fuente del mapa"
  EU4HARMONY_SETTINGS_MAP_OUTLINE:0 "Contornear los nombres del mapa"
+ EU4HARMONY_SETTINGS_FONT_SIZE:0 "Tamaño de fuente"
  EU4HARMONY_SETTINGS_CONSOLE_FONT:0 "Fuente de la consola"
  EU4HARMONY_SETTINGS_CONSOLE_WEIGHT:0 "Grosor de la fuente de la consola"
  EU4HARMONY_SETTINGS_RESTART:0 "Algunos cambios surtirán efecto la próxima vez que se inicie el juego."

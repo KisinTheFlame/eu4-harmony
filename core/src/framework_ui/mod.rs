@@ -1127,6 +1127,15 @@ impl<H: UiHost> Shell<H> {
         self.settings_changed();
     }
 
+    fn settings_slid(&mut self, id: &str, value: u32) {
+        if let Some(settings) = self.settings.as_mut() {
+            if !settings.in_game {
+                settings.fonts.set_size(&mut settings.window, id, value);
+            }
+        }
+        self.settings_changed();
+    }
+
     fn settings_changed(&mut self) {
         let current = self.host.current_settings();
         let Some(settings) = self.settings.as_mut() else { return };
@@ -1386,7 +1395,7 @@ impl<H: UiHost> Shell<H> {
                     self.settings_changed();
                 }
                 Some(Action::Switched(id, on)) => self.settings_switched(id, on),
-                Some(Action::Slid(..)) => self.settings_changed(),
+                Some(Action::Slid(id, value)) => self.settings_slid(id, value),
                 Some(Action::Pressed(SAVE)) => self.save_and_close_settings(measure),
                 Some(Action::Pressed(RESET_PAGE)) => self.reset_active_page(),
                 Some(Action::Pressed(OPEN_ISSUES)) => {
