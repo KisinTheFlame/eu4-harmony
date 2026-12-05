@@ -8,10 +8,12 @@
 //! - every Direct3D 9 `Present` runs on the OS main thread (no separate
 //!   drawing thread);
 //! - when presenting a prepared frame (`drawing::is_prepared_draw()`), the
-//!   presentation lock is released right before `Present` so simulation
-//!   crossings never wait behind VSync, and no world-reading hooks
-//!   (`grow_font_pages`, `main_frame_done`, `input::presenting`) run inside
-//!   `Present` (they run under `WorldGate` before releasing the world lock).
+//!   presentation lock stays held through `Present` so third-party `Present`
+//!   hooks (such as Steam or GPU overlays that run `BeginScene..EndScene`
+//!   inside `Present`) never overlap simulation-thread crossings, and no
+//!   world-reading hooks (`grow_font_pages`, `main_frame_done`,
+//!   `input::presenting`) run inside `Present` (they run under `WorldGate`
+//!   before releasing the world lock).
 use super::{d3d9, drawing};
 use crate::base::called_by_game;
 use crate::native::hooks::Call;
@@ -135,7 +137,6 @@ trait PresentBackend {
     fn screen_size(&mut self, device: *mut c_void) -> (f32, f32);
     fn screenshot(&mut self, device: *mut c_void);
     fn input(&mut self, screen: (u32, u32));
-    fn release_presentation_before_present(&mut self);
     fn submission_begins(&mut self) -> Self::Token;
     fn submission_ends(&mut self, token: Self::Token, success: bool, main_thread: bool);
     fn unattended(&self) -> bool;
@@ -202,9 +203,6 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
                     (w > 0 && h > 0).then_some((w, h))
                 });
                 complete_main_frame(hooks, screen, |size| backend.input(size));
-            }
-            if prepared {
-                backend.release_presentation_before_present();
             }
             let submission = backend.submission_begins();
             let presented = call_present(backend, renderer, device);
@@ -310,10 +308,6 @@ impl PresentBackend for LiveBackend {
 
     fn input(&mut self, screen: (u32, u32)) {
         crate::base::guarded("input", || super::input::presenting(screen));
-    }
-
-    fn release_presentation_before_present(&mut self) {
-        drawing::present_begins();
     }
 
     fn submission_begins(&mut self) -> Self::Token {
@@ -464,9 +458,6 @@ mod tests {
             self.input_size = Some(screen);
             record("input");
         }
-        fn release_presentation_before_present(&mut self) {
-            record("release_presentation");
-        }
         fn submission_begins(&mut self) -> u32 {
             1
         }
@@ -515,13 +506,15 @@ mod tests {
         assert_eq!(inline.input_size, Some((1920, 1080)));
         assert_eq!(inline.submissions, [(true, true)]);
 
-        // Prepared draws (post-dispatch full, mid-day L2, and L1) release
-        // PresentationLock before Present and never run world-touching hooks
-        // (`grow_font_pages`, `main_frame_done`, `input`) outside WorldGate.
+        // Prepared draws (post-dispatch full, mid-day L2, and L1) keep
+        // PresentationLock held through Present (protecting third-party
+        // Present overlay hooks from overlapping simulation crossings) and
+        // never run world-touching hooks (`grow_font_pages`, `main_frame_done`,
+        // `input`) outside WorldGate.
         let mut prepared = FakeBackend::new();
         prepared.prepared = true;
         assert_eq!(run_present(PresentThread::Main, &hold, Some(&hooks), &mut prepared, 0x2000), 1);
-        assert_eq!(take_events(), ["record_device", "overlay", "screenshot", "release_presentation", "original_present"]);
+        assert_eq!(take_events(), ["record_device", "overlay", "screenshot", "original_present"]);
         assert_eq!(prepared.input_size, None);
         assert_eq!(prepared.submissions, [(true, true)]);
 
