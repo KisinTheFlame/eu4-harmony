@@ -110,6 +110,22 @@ fn read_exception(m: &Memory, pointers: usize) -> Option<(u32, u64, Vec<u64>, Co
     Some((code, address, parameters, context))
 }
 
+/// Formats a crash address with any installed dependency-point or stub attribution.
+fn describe_place(address: u64) -> String {
+    let base = crate::base::stack::place(address);
+    let entry = crate::base::stack::function_entry(address);
+    match crate::native::points::annotate(address as usize, entry) {
+        Some(note) => format!("{base} [{note}]"),
+        None => base,
+    }
+}
+
+/// Formats walked crash frames, innermost first, annotating frames that hit an
+/// installed dependency point, observer stub, jump stub, or trampoline.
+fn describe_frames(frames: &[u64]) -> String {
+    frames.iter().take_while(|&&f| f != 0).map(|&f| describe_place(f)).collect::<Vec<_>>().join(" < ")
+}
+
 /// The game's crash handling begins to write a crash's files.
 fn crashed(call: &mut Call) {
     let m = call.memory();
@@ -122,7 +138,7 @@ fn crashed(call: &mut Call) {
     let line = match read_exception(&m, call.arg(1)) {
         Some((code, address, parameters, context)) => {
             crate::base::stack::walk(&context.0, &mut frames);
-            format!("{what}: {} at {}", exception(code, &parameters), crate::base::stack::place(address))
+            format!("{what}: {} at {}", exception(code, &parameters), describe_place(address))
         }
         None => {
             // No exception: the calls that came to the crash handling.
@@ -131,7 +147,7 @@ fn crashed(call: &mut Call) {
         }
     };
     crate::base::log::write_within(format_args!("crash: {line}, on {}{date}", thread()), LOG_WAIT);
-    crate::base::log::write_within(format_args!("crash: in the calls {}", crate::base::stack::describe(&frames)), LOG_WAIT);
+    crate::base::log::write_within(format_args!("crash: in the calls {}", describe_frames(&frames)), LOG_WAIT);
 }
 
 #[cfg(test)]
@@ -163,5 +179,11 @@ mod tests {
         let (code, address, parameters, read) = read_exception(&m, pointers.as_ptr() as usize).unwrap();
         assert_eq!((code, address, parameters, read.0.Rip), (0xc000_0005, 0x5678, vec![1, 0x10], 0x1234));
         assert!(read_exception(&m, 0).is_none(), "no pointers, no exception");
+    }
+
+    #[test]
+    fn describe_frames_leaves_unhooked_addresses_plain() {
+        assert_eq!(describe_place(0x10), "0x10");
+        assert_eq!(describe_frames(&[0x10, 0x20, 0]), "0x10 < 0x20");
     }
 }

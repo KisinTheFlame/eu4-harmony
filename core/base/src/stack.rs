@@ -87,6 +87,18 @@ pub fn place(address: u64) -> String {
     format!("{file}+{offset:#x}")
 }
 
+/// Returns the start address of the x64 function containing `address` from its
+/// PE `.pdata` unwind table, or `None` for leaf functions and dynamic code.
+pub fn function_entry(address: u64) -> Option<usize> {
+    let mut image = 0u64;
+    let entry = unsafe { RtlLookupFunctionEntry(address, &mut image, std::ptr::null_mut()) };
+    if entry.is_null() {
+        return None;
+    }
+    let begin = unsafe { (*entry).BeginAddress } as u64;
+    Some((image + begin) as usize)
+}
+
 /// The addresses `walk` found, each named, the innermost first.
 pub fn describe(frames: &[u64]) -> String {
     frames.iter().take_while(|&&f| f != 0).map(|&f| place(f)).collect::<Vec<_>>().join(" < ")
@@ -128,5 +140,13 @@ mod tests {
     #[test]
     fn an_address_in_no_module_is_given_as_it_is() {
         assert_eq!(place(0x10), "0x10");
+        assert_eq!(function_entry(0x10), None);
+    }
+
+    #[test]
+    fn function_entry_finds_start_of_this_frame() {
+        let frames = walked();
+        let entry = function_entry(frames[0]).expect("walked should have unwind info");
+        assert!(entry <= frames[0] as usize);
     }
 }

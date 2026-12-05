@@ -12,7 +12,7 @@ use crate::base::Result;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use windows_sys::Win32::System::{
     Diagnostics::Debug::FlushInstructionCache,
@@ -555,6 +555,92 @@ impl Undo {
 #[cfg(test)]
 static FAIL_BEFORE_ENABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// MinHook x64 trampoline slot size (`MEMORY_SLOT_SIZE` in `vendor/minhook/src/buffer.h`).
+const TRAMPOLINE_LEN: usize = 64;
+
+/// Maximum span assumed for a naked jump stub (`jump_stub_index` uses the same bound).
+const JUMP_STUB_LEN: usize = 0x400;
+
+/// One installed hook or patch range recorded for lock-free crash-stack attribution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InstalledRange {
+    start: usize,
+    end: usize,
+    label: String,
+}
+
+/// One hooked function entry recorded for attributing crash frames inside its body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InstalledFunction {
+    entry: usize,
+    label: String,
+}
+
+/// Snapshot of installed dependency points published once after [`install`] succeeds.
+struct InstalledSites {
+    ranges: Vec<InstalledRange>,
+    functions: Vec<InstalledFunction>,
+}
+
+static INSTALLED_SITES: AtomicPtr<InstalledSites> = AtomicPtr::new(std::ptr::null_mut());
+
+fn publish_sites(mut ranges: Vec<InstalledRange>, mut functions: Vec<InstalledFunction>) {
+    ranges.sort_unstable_by_key(|r| (r.start, r.end));
+    // Trim any jump-stub upper bound that would overlap the next recorded range.
+    for i in 0..ranges.len().saturating_sub(1) {
+        let next_start = ranges[i + 1].start;
+        if ranges[i].end > next_start && next_start > ranges[i].start {
+            ranges[i].end = next_start;
+        }
+    }
+    functions.sort_unstable_by_key(|f| f.entry);
+    let mut merged: Vec<InstalledFunction> = Vec::with_capacity(functions.len());
+    for f in functions {
+        if let Some(last) = merged.last_mut().filter(|last| last.entry == f.entry) {
+            if last.label != f.label {
+                last.label.push_str(" + ");
+                last.label.push_str(&f.label);
+            }
+        } else {
+            merged.push(f);
+        }
+    }
+    let leaked = Box::into_raw(Box::new(InstalledSites { ranges, functions: merged }));
+    INSTALLED_SITES.store(leaked, Ordering::Release);
+}
+
+fn format_place_rva(m: Memory, at: usize) -> String {
+    if m.base != 0 && at >= m.base {
+        format!("{:#x}", at - m.base)
+    } else {
+        format!("{at:#x}")
+    }
+}
+
+/// Annotates a crash stack address using the installed dependency points,
+/// observer stubs, jump stubs, and MinHook trampolines. Lock-free and safe to
+/// call during crash handling.
+pub(crate) fn annotate(address: usize, function_entry: Option<usize>) -> Option<String> {
+    let ptr = INSTALLED_SITES.load(Ordering::Acquire);
+    if ptr.is_null() {
+        return None;
+    }
+    let sites = unsafe { &*ptr };
+    let pos = sites.ranges.partition_point(|r| r.start <= address);
+    if let Some(i) = pos.checked_sub(1) {
+        let r = &sites.ranges[i];
+        if address < r.end {
+            return Some(r.label.clone());
+        }
+    }
+    if let Some(entry) = function_entry {
+        if let Ok(i) = sites.functions.binary_search_by_key(&entry, |f| f.entry) {
+            return Some(sites.functions[i].label.clone());
+        }
+    }
+    None
+}
+
 struct ObserveGroup {
     at: usize,
     argc: u32,
@@ -562,9 +648,11 @@ struct ObserveGroup {
     entries: Vec<ObservedEntry>,
 }
 
-fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> Result<()> {
+fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> Result<(Vec<InstalledRange>, Vec<InstalledFunction>)> {
     let mut observe_groups: Vec<ObserveGroup> = Vec::new();
     let mut observe_index: HashMap<usize, usize> = HashMap::new();
+    let mut ranges = Vec::new();
+    let mut functions = Vec::new();
 
     for (point, &at) in points.iter().zip(addresses) {
         if let Some(slot) = point.record {
@@ -585,20 +673,41 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
                 }
                 continue;
             }
-            Action::Replace { with, original } => made(hooks::create(at, *with).map(|t| original.store(t, Ordering::Release)))?,
+            Action::Replace { with, original } => {
+                let trampoline = hooks::create(at, *with).map_err(|e| format!("{}: {e}", describe(point)))?;
+                original.store(trampoline, Ordering::Release);
+                let place = format_place_rva(m, at);
+                ranges.push(InstalledRange { start: at, end: at + HOOK_LEN, label: format!("replaced: {}", point.what) });
+                ranges.push(InstalledRange { start: trampoline, end: trampoline + TRAMPOLINE_LEN, label: format!("trampoline for {} at {place}", point.what) });
+                functions.push(InstalledFunction { entry: at, label: format!("in replaced: {}", point.what) });
+            }
             Action::Jump { stub, resume } => {
                 made(hooks::create(at, *stub).map(|_| ()))?;
                 for r in *resume {
                     r.address.store(m.base + r.rva, Ordering::Release);
                 }
+                let len = point.bytes.split_whitespace().count();
+                let place = format_place_rva(m, at);
+                ranges.push(InstalledRange { start: at, end: at + len, label: format!("jump: {}", point.what) });
+                ranges.push(InstalledRange {
+                    start: *stub,
+                    end: stub.saturating_add(JUMP_STUB_LEN),
+                    label: format!("jump stub for {} at {place}", point.what),
+                });
             }
         }
         undo.hooks.push(at);
     }
 
     for group in observe_groups {
-        hooks::observe_many(group.at, group.argc, m, &group.entries).map_err(|e| format!("{}: {e}", group.first_desc))?;
+        let hook = hooks::observe_many(group.at, group.argc, m, &group.entries).map_err(|e| format!("{}: {e}", group.first_desc))?;
         undo.hooks.push(group.at);
+        let names = group.entries.iter().map(|e| e.what).collect::<Vec<_>>().join(" + ");
+        let place = format_place_rva(m, group.at);
+        ranges.push(InstalledRange { start: group.at, end: group.at + HOOK_LEN, label: format!("observed: {names}") });
+        ranges.push(InstalledRange { start: hook.thunk, end: hook.thunk + hooks::OBSERVER_STUB_LEN, label: format!("observer stub for {names} at {place}") });
+        ranges.push(InstalledRange { start: hook.original, end: hook.original + TRAMPOLINE_LEN, label: format!("trampoline for {names} at {place}") });
+        functions.push(InstalledFunction { entry: group.at, label: format!("in observed: {names}") });
     }
 
     for (point, &at) in points.iter().zip(addresses) {
@@ -607,20 +716,24 @@ fn apply(m: Memory, points: &[Point], addresses: &[usize], undo: &mut Undo) -> R
             let original = m.bytes(at, replacement.len())?;
             write_code(m, at, &replacement).map_err(|e| format!("{}: {e}", describe(point)))?;
             undo.writes.push((at, original));
+            ranges.push(InstalledRange { start: at, end: at + replacement.len(), label: format!("written: {}", point.what) });
         }
         if let Action::Redirect { with, original } = point.action {
             let held = m.bytes(at, 8)?;
-            original.store(u64::from_le_bytes(held.as_slice().try_into().map_err(|_| "a method's slot is 8 bytes".to_string())?) as usize, Ordering::Release);
+            let target_fn = u64::from_le_bytes(held.as_slice().try_into().map_err(|_| "a method's slot is 8 bytes".to_string())?) as usize;
+            original.store(target_fn, Ordering::Release);
             // An import's slot is in read-only data.
             m.write_read_only(at, &(with as u64).to_le_bytes()).map_err(|e| format!("{}: {e}", describe(point)))?;
             undo.writes.push((at, held));
+            functions.push(InstalledFunction { entry: target_fn, label: format!("in redirected: {}", point.what) });
         }
     }
     #[cfg(test)]
     if FAIL_BEFORE_ENABLE.load(Ordering::SeqCst) {
         return Err("injected failure".into());
     }
-    hooks::enable(&undo.hooks)
+    hooks::enable(&undo.hooks)?;
+    Ok((ranges, functions))
 }
 
 /// How many jump stubs [`JUMP_STUBS`] can name.
@@ -688,8 +801,9 @@ pub fn install(m: Memory, points: &[Point]) -> Result<Installed> {
     let addresses = check(m, points, &Lookup { export: &game_export, module: &game_module })?;
     let mut undo = Undo::default();
     match apply(m, points, &addresses, &mut undo) {
-        Ok(()) => {
+        Ok((ranges, functions)) => {
             name_jump_stubs(points, &addresses);
+            publish_sites(ranges, functions);
             Ok(Installed { checked: points.len(), hooks: undo.hooks.len(), writes: undo.writes.len() })
         }
         Err(e) => {
@@ -1711,7 +1825,7 @@ mod tests {
     }
 
     #[test]
-    fn combined_observers_share_one_hook_with_lifo_after_and_isolated_state() {
+    fn combined_observers_share_one_hook_with_lifo_after_isolated_state_and_attribution() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         static TRACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
         fn first_before(call: &mut hooks::Call) {
@@ -1739,6 +1853,11 @@ mod tests {
         assert_eq!(installed, Installed { checked: 2, hooks: 1, writes: 0 });
         assert_eq!(call(target, 5), 12);
         assert_eq!(*TRACE.lock().unwrap(), ["a_before:15", "b_before:25", "b_after:25:12", "a_after:15:12"]);
+
+        // Attribution recognizes both the hooked entry and offsets inside the function body.
+        assert_eq!(annotate(target.base, None).as_deref(), Some("observed: first observer + second observer"));
+        assert_eq!(annotate(target.base + 0x20, Some(target.base)).as_deref(), Some("in observed: first observer + second observer"));
+        assert_eq!(annotate(target.base + 0x20, None), None);
     }
 
     #[test]

@@ -226,6 +226,13 @@ pub struct ObservedEntry {
     pub after: Option<Observer>,
 }
 
+/// Addresses produced when installing an observer hook on one target function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObservedHook {
+    pub thunk: usize,
+    pub original: usize,
+}
+
 /// The observers of one function, the function, and the game it is in.
 /// Never freed, as the native code's slot is not.
 struct Observers {
@@ -312,7 +319,7 @@ pub fn create(target: usize, detour: usize) -> Result<usize> {
 
 /// Observes a game function taking `argc` integer/pointer arguments, in the
 /// game whose image is `memory`, with one or more combined observers.
-pub fn observe_many(target: usize, argc: u32, memory: Memory, entries: &[ObservedEntry]) -> Result<()> {
+pub fn observe_many(target: usize, argc: u32, memory: Memory, entries: &[ObservedEntry]) -> Result<ObservedHook> {
     if argc > 12 {
         return Err(format!("an observer forwards at most 12 arguments, not {argc}"));
     }
@@ -334,7 +341,7 @@ pub fn observe_many(target: usize, argc: u32, memory: Memory, entries: &[Observe
     let has_before = entries.iter().any(|e| e.before.is_some());
     let has_after = entries.iter().any(|e| e.after.is_some());
     unsafe { eu4h_observer_setup(slot, original, has_before.then_some(self::before), has_after.then_some(self::after)) };
-    Ok(())
+    Ok(ObservedHook { thunk, original })
 }
 
 /// Enables the hooks on `targets` in one step, with the game's threads
