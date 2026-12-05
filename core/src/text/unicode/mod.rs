@@ -15,7 +15,6 @@ mod fitted_text;
 mod floating_text;
 mod font_load;
 mod framework_fonts;
-pub(crate) use crate::native::game_text;
 mod glyphs;
 mod ingest;
 mod input;

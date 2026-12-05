@@ -119,8 +119,8 @@ impl Elements {
         Shown {
             visible: state.visible,
             enabled: state.enabled,
-            text: state.text.as_ref().map(|text| crate::text::unicode::game_text::from_str(&resolve_text(&owner, text))),
-            tooltip: Some(crate::text::unicode::game_text::from_str(&resolve_text(&owner, &state.tooltip))),
+            text: state.text.as_ref().map(|text| crate::native::game_text::from_str(&resolve_text(&owner, text))),
+            tooltip: Some(crate::native::game_text::from_str(&resolve_text(&owner, &state.tooltip))),
             ..Shown::default()
         }
     }

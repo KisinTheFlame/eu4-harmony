@@ -18,8 +18,9 @@ use crate::base::called_by_game;
 use crate::base::lang;
 use crate::base::loc;
 use crate::native::game_string;
-use crate::native::points::{Function, GameFunction, Point};
-use crate::text::unicode::game_text;
+use crate::native::game_text;
+use crate::native::objects::campaign::functions::NEXT_MONTH_YEAR;
+use crate::native::points::{Function, Point};
 use eu4_harmony_loc::Language;
 
 /// A date as the game keeps it: hours since 1 January 5000 BC (0xcfd70).
@@ -122,10 +123,6 @@ extern "C" fn next_month_year(date: *const i32, out: *mut u8, extra: usize) -> *
 extern "C" fn year_month_day(date: *const i32, out: *mut u8, extra: usize) -> *mut u8 {
     unsafe { write(&ORIGINAL_DAY, date, out, extra, |date| Some((Shape::Day, date))) }
 }
-
-/// The date as month and year, moved on to the first of the next month,
-/// with a comma: `(&date, out string)`, which the framework replaces.
-pub const NEXT_MONTH_YEAR: GameFunction<2> = GameFunction::at(0x6e5b40);
 
 pub fn points() -> Vec<Point> {
     let f = |f: extern "C" fn(*const i32, *mut u8, usize) -> *mut u8| f as DateText;

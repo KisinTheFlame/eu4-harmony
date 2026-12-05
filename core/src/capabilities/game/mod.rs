@@ -163,6 +163,10 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
 
 static RECALL: Mutex<frame::Recall> = Mutex::new(frame::Recall::new());
 
+pub(crate) fn supported() -> bool {
+    crate::native::memory().is_some()
+}
+
 pub fn session_forgotten() {
     with_state(|s| {
         s.geography.clear();

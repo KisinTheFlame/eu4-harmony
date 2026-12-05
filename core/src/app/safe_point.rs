@@ -213,6 +213,11 @@ pub fn game_frame() {
             sessions::frame_ran();
             if frame.new_session() {
                 crate::dev::new_session();
+                #[cfg(feature = "dev")]
+                if crate::dev::grow_pages() {
+                    log!("test switch grow-pages: every font page grows");
+                    crate::text::unicode::want_room_everywhere();
+                }
             }
             let mut heard = game::signal_costs::SIGNALS.time(|| frame.heard());
             // The pop-ups extensions showed since the last frame.

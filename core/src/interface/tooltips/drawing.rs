@@ -21,7 +21,7 @@ use std::{
 const DRAW: GameFunction<2> = GameFunction::at(0x14dd350);
 const DRAW_FIRST_RETURN: usize = 0x14dd2bd;
 const DRAW_SECOND_RETURN: usize = 0x14dd742;
-const BEGIN: GameFunction<1> = GameFunction::at(crate::render::drawing::SCENE_BEGINS);
+const BEGIN: GameFunction<1> = GameFunction::at(crate::native::objects::text::renderer::SCENE_BEGINS);
 const END: GameFunction<1> = GameFunction::at(0x16d4e50);
 const INVALIDATE: usize = 0x1414e50;
 const DELETE_OWNER: usize = 0x1414b60;

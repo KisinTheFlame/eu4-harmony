@@ -11,9 +11,9 @@
 //! - **Platform UTF-8 conversion** (`0x1706010`): converts game text (mixed
 //!   Windows-1252 single bytes and UTF-8 sequences) to UTF-8 for Steam and
 //!   Epic Rich Presence instead of double-encoding UTF-8 bytes as Latin-1.
-use super::game_text;
 use crate::base::called_by_game;
 use crate::native::game_string;
+use crate::native::game_text;
 use crate::native::points::{Function, Point};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

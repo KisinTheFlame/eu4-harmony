@@ -36,8 +36,6 @@ mod slides;
 mod staged;
 mod tooltip;
 
-pub(crate) use crossings::SCENE_BEGINS;
-
 use crate::base::called_by_game;
 use crate::native::hooks::Call;
 use crate::native::memory::Memory;
@@ -137,7 +135,7 @@ const HEAD: usize = 0x8185e7;
 const HEAD_GOES_ON: usize = 0x8185ee;
 const HEAD_END: usize = 0x818661;
 /// The settings' global, which the head's first instruction reads.
-pub(crate) const SETTINGS: usize = 0x242bde8;
+use crate::native::objects::application::globals::SETTINGS;
 /// The application, its graphical map, session, and current idler.
 const APP: usize = 0x242bf50;
 const APP_IDLER: usize = 0x40;

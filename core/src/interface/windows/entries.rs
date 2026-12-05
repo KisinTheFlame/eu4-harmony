@@ -8,12 +8,12 @@ use crate::{
         bound_element::{BoundElement, Hears, LiveElements, Look, Shown},
         native_gui,
     },
+    native::game_text,
     native::memory::Memory,
     native::objects::{
         campaign::map_manager,
         gui::{classes, element, functions, window},
     },
-    text::unicode::game_text,
 };
 use eu4_harmony_lua::windows::ResolvedEntry;
 

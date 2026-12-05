@@ -23,9 +23,10 @@
 //! rule for one- and two-letter names (0xfd3ef5, `ebx` = 1000) blends in
 //! another direction instead, but reads it from a vector of doubles as floats
 //! (0xfd45d4, 0xfd464b), so whatever it gives is arbitrary.
-use super::{breaks, game_text, text_loops};
+use super::{breaks, text_loops};
 use crate::base::called_by_game;
 use crate::native::game_string;
+use crate::native::game_text;
 use crate::native::objects::text::font::{OWN_GLYPHS, SCALE, SCALE_FROM_GLYPHS};
 use crate::native::points::Point;
 

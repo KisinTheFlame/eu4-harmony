@@ -121,15 +121,19 @@ fn wire_all() {
             render::drawing::pause_for_main_draw();
             framework_ui::still(key);
         },
+        hold_present: render::present::hold,
+        release_present: render::present::let_go,
         in_day: capabilities::game::signals::in_day,
         mode_before_load: capabilities::game::map::mode_before_load,
         restore_after_load: capabilities::game::map::restore_after_load,
         pause_game: capabilities::game::menu::pause_for_transition,
         is_still: capabilities::game::menu::is_still_for_transition,
     });
+    framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
+            text::unicode::log_once();
             safe_point::main_menu_frame(frontend);
             speed::loading_times::log_main_menu();
             if show_corner {
@@ -137,6 +141,7 @@ fn wire_all() {
             }
         },
         framework_tooltip_at: framework_ui::tooltip_at,
+        edit_box_tooltip: text::unicode::edit_box_view::merged_tooltip,
     });
     capabilities::set_hooks(capabilities::CapabilityHooks {
         on_safe_frame: safe_point::game_frame,
@@ -156,7 +161,11 @@ fn wire_all() {
 unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_void>) {
     base::guarded("framework UI frame", || {
         if let Some(device) = device {
-            unsafe { framework_ui::frame(device) }
+            // The framework UI is as large as the game's own, whatever its scale.
+            let mem = native::memory();
+            let scale = mem.and_then(native::objects::gui_scale).map_or(1.0, |(across, _)| across.clamp(0.5, 4.0));
+            let in_game_menu = mem.is_some_and(session::sessions::in_game_menu_open);
+            unsafe { framework_ui::frame(device, scale, in_game_menu) }
         }
     });
     base::guarded("native tooltip over framework UI", || interface::tooltips::draw_late(renderer));
@@ -169,7 +178,13 @@ fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
     if dev::fail_startup() {
         return Err("fail-startup is on in dev.toml's [test-switches]".to_string().into());
     }
-    repairs::configure(dev::repair_config());
+    let switches = dev::repair_switches();
+    repairs::configure(repairs::Config {
+        log_stats: switches.log_stats,
+        check_repairs: switches.check_repairs,
+        game_ends_dependencies: switches.game_ends_dependencies,
+        game_shares_ai_draws: switches.game_shares_ai_draws,
+    });
     let (game_paths, checked) = dev::speed_switches();
     speed_registry::init(game_paths, checked)?;
     points::register_checked(&this_build::declared());

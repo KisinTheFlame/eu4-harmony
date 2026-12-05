@@ -363,7 +363,10 @@ pub fn take_lost() -> Vec<usize> {
 }
 
 /// Releases a stopped extension's coloring.
-pub fn release(m: &Memory, extension: usize) {
+pub fn release(extension: usize) {
+    let Some(m) = crate::native::memory() else {
+        return;
+    };
     if let Ok(ctx) = game::context(m) {
         if let Err(e) = clear_extension(m, &ctx, extension) {
             log!("map: release failed: {}", e.message);
