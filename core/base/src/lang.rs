@@ -51,7 +51,7 @@ pub fn from_windows() -> Language {
 
 /// Decides the language for this session: `chosen` in the framework
 /// settings, else Windows'. Later calls return the first decision.
-pub(crate) fn decide(user_dir: &Path, chosen: Option<Language>) -> &'static Decision {
+pub fn decide(user_dir: &Path, chosen: Option<Language>) -> &'static Decision {
     DECISION.get_or_init(|| {
         let settings_path = user_dir.join("settings.txt");
         let settings = match std::fs::read(&settings_path) {

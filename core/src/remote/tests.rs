@@ -13,7 +13,6 @@ const ARMY: u64 = 4_294_967_377;
 const FLEET: u64 = 4_294_967_400;
 use eu4_harmony_remote::{
     armies::{ArmyAnswer, ArmyRequest},
-    capabilities,
     console::{ConsoleAnswer, ConsoleRequest},
     response_json,
     session::SessionRequest,
@@ -101,13 +100,13 @@ fn example(capability: &eu4_harmony_remote::Capability) -> Request {
     for arg in capability.args.iter().filter(|a| !a.optional) {
         request.insert(arg.name.into(), arg.kind.json(arg.kind.example()).unwrap());
     }
-    eu4_harmony_remote::request_from_json(&Value::Object(request).to_string()).unwrap()
+    eu4_harmony_remote::request_from_json_with_dev(&Value::Object(request).to_string(), cfg!(feature = "dev")).unwrap()
 }
 
 #[test]
 fn every_capability_runs_where_its_kind_says() {
     let not_in_game = Error::new(Code::NotInGame, "the main menu is open");
-    let all: Vec<Request> = capabilities().iter().map(example).collect();
+    let all: Vec<Request> = eu4_harmony_remote::capabilities_with_dev(cfg!(feature = "dev")).iter().map(example).collect();
     assert!(all.len() > 250, "only {} capabilities", all.len());
     let ran = |game: &Scripted, request: &Request| game.ran.contains(&request.name());
     // Each acting as it may: what no player could do, as the game.
@@ -157,7 +156,7 @@ fn every_capability_runs_where_its_kind_says() {
 
 #[test]
 fn what_no_player_could_do_is_refused_to_a_request_as_the_player_wherever_the_game_is() {
-    let as_game: Vec<Request> = capabilities().iter().filter(|c| c.as_game).map(example).collect();
+    let as_game: Vec<Request> = eu4_harmony_remote::capabilities_with_dev(cfg!(feature = "dev")).iter().filter(|c| c.as_game).map(example).collect();
     assert!(!as_game.is_empty());
     for place in [Place::Outside(Some(Error::new(Code::NotInGame, "the main menu is open"))), Place::Outside(None), Place::Game] {
         let engine = Engine::new(fake::quiet);

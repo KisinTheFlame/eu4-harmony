@@ -31,7 +31,7 @@ static MISSED_OPERATIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Bounded aggregate metadata for commands the framework posts. No arguments
 /// or per-command file records are kept. A busy logger is never waited on.
-pub(crate) struct Operation<'a> {
+pub struct Operation<'a> {
     name: &'a str,
     recorded: bool,
     succeeded: bool,
@@ -192,7 +192,7 @@ fn put(sink: &mut Sink, kind: Kind, mut message: String) -> bool {
     }
     // The bounded startup buffer records its original time and thread, which
     // precede the eventual file's open time. Redact before retaining text.
-    message = format!("buffered_at={} tid={} {}", now(), crate::base::thread_id(), eu4_harmony_logging::redact(&message));
+    message = format!("buffered_at={} tid={} {}", now(), crate::thread_id(), eu4_harmony_logging::redact(&message));
     if message.len() > PENDING_BYTES {
         sink.dropped += 1;
         return false;
@@ -215,7 +215,7 @@ fn put(sink: &mut Sink, kind: Kind, mut message: String) -> bool {
 /// framework log without coupling `base` to `lua`.
 static MAINTENANCE: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
 
-pub(crate) fn set_maintenance(hook: fn(bool)) {
+pub fn set_maintenance(hook: fn(bool)) {
     let _ = MAINTENANCE.set(hook);
 }
 
@@ -262,15 +262,17 @@ pub fn checkpoint() {
     }
 }
 
+#[macro_export]
 macro_rules! log {
-    ($($arg:tt)*) => { $crate::base::log::write(format_args!($($arg)*)) };
+    ($($arg:tt)*) => { $crate::log::write(format_args!($($arg)*)) };
 }
 
+#[macro_export]
 macro_rules! log_once {
     ($($arg:tt)*) => {{
-        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            $crate::base::log::write(format_args!($($arg)*));
+        static LOGGED: ::std::sync::atomic::AtomicBool = ::std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true, ::std::sync::atomic::Ordering::Relaxed) {
+            $crate::log::write(format_args!($($arg)*));
         }
     }};
 }

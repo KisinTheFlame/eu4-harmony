@@ -218,6 +218,7 @@ impl From<String> for Failure {
 }
 
 fn bootstrap() -> std::result::Result<(), Failure> {
+    base::init_runtime();
     base::mark_bootstrap();
     base::log_panics();
     wire_all();

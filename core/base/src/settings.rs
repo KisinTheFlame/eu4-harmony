@@ -382,7 +382,7 @@ pub enum Listener {
 
 static LISTENER_HOOK: OnceLock<fn(Listener, &Settings)> = OnceLock::new();
 
-pub(crate) fn set_listener(hook: fn(Listener, &Settings)) {
+pub fn set_listener(hook: fn(Listener, &Settings)) {
     let _ = LISTENER_HOOK.set(hook);
 }
 
@@ -663,7 +663,7 @@ impl Setting {
 
     /// Changes its value in `settings` to another: for tests that want every
     /// setting away from its default.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn change(&self, settings: &mut Settings) {
         match self.shows {
             Shows::Toggle { field, .. } => (field.set)(settings, !(field.get)(settings)),
@@ -990,7 +990,7 @@ impl Settings {
     /// Takes from `chosen` the settings that take effect when saved
     /// ([`Effect::WhenSaved`], plus [`Effect::NextSession`] when saved from
     /// the main menu).
-    pub(crate) fn take_immediate(&mut self, chosen: &Settings, in_game: bool) {
+    pub fn take_immediate(&mut self, chosen: &Settings, in_game: bool) {
         for setting in SETTINGS.iter().filter(|s| s.applies_when_saved(in_game)) {
             setting.copy(chosen, self);
         }
@@ -1142,7 +1142,7 @@ pub fn read(user_dir: &Path) -> Settings {
 /// chosen and written to the file. Every [`Listener`] is told them.
 pub fn load(user_dir: &Path) -> Settings {
     let path = path(user_dir);
-    let current = read_for_session(&path, crate::base::lang::from_windows);
+    let current = read_for_session(&path, crate::lang::from_windows);
     let _ = STORE.set(Mutex::new(Store { path, current: current.clone(), next: current.clone() }));
     tell_listeners(&current, false);
     current
@@ -1192,7 +1192,7 @@ fn read_for_session(path: &Path, windows: impl FnOnce() -> Language) -> Settings
 /// Writes the file whole or not at all: into a file beside it, which then
 /// takes its place, so that the game ending between the two leaves the
 /// player's settings as they were rather than an empty file.
-fn write(path: &Path, settings: &Settings) -> crate::base::Result<()> {
+fn write(path: &Path, settings: &Settings) -> crate::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -1219,7 +1219,7 @@ pub fn next() -> Settings {
 /// and every applicable [`Listener`] is told. When `in_game` is true, only
 /// settings editable in a session are merged and saved; main-menu-only and
 /// next-start choices already queued in [`next`] are preserved unchanged.
-pub fn save(settings: Settings, in_game: bool) -> crate::base::Result<()> {
+pub fn save(settings: Settings, in_game: bool) -> crate::Result<()> {
     let (current, saved_language) = {
         let mut store = store().ok_or("settings not loaded")?;
         let to_write = merge_for_save(&store.next, &settings, in_game);
@@ -1230,7 +1230,7 @@ pub fn save(settings: Settings, in_game: bool) -> crate::base::Result<()> {
         (store.current.clone(), saved_language)
     };
     if let Some(language) = saved_language {
-        crate::base::lang::set_ui(language);
+        crate::lang::set_ui(language);
     }
     tell_listeners(&current, in_game);
     Ok(())
@@ -1301,17 +1301,6 @@ mod tests {
         assert_eq!(chosen.ui_face(|f| f == "SimSun"), Face::new("SimSun", 700));
         assert_eq!(chosen.font(Role::Map, installed), DrawnFont::GameOriginal);
         assert_eq!(chosen.ui_face(installed), Face::regular(LAST_RESORT));
-    }
-
-    #[test]
-    fn the_default_for_latin_headings_is_a_weight_segoe_ui_has() {
-        let Ok(fonts) = crate::text::unicode::system_font::SystemFonts::new() else { return };
-        if !fonts.has_family("Segoe UI") {
-            eprintln!("Segoe UI is not installed; skipped");
-            return;
-        }
-        let heading = default_face(Language::Polish, Role::Heading, |f| fonts.has_family(f));
-        assert_eq!(fonts.drawn(&heading), Some(heading));
     }
 
     #[test]

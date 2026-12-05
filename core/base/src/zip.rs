@@ -7,7 +7,7 @@
 //! continue box's save header (`crate::session::saves::file`), the saves compressed
 //! in the background (`crate::speed::saving::background`), the framework files and
 //! the music cache (`crate::speed::loading::music`).
-use crate::base::Result;
+use crate::Result;
 use std::io::{Read, Seek, SeekFrom};
 
 /// An entry's method: its data as it is.

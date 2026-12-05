@@ -23,7 +23,7 @@ fn game_key() -> String {
 
 /// Ownership state of the Windows LocalDumps rule for `eu4.exe`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Configuration {
+pub enum Configuration {
     /// No per-application `eu4.exe` rule exists.
     NotConfigured,
     /// Configured with Harmony's dedicated `eu4-harmony-wer` folder.
@@ -36,7 +36,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-pub(crate) fn harmony_wer_folder() -> Option<PathBuf> {
+pub fn harmony_wer_folder() -> Option<PathBuf> {
     eu4_harmony_folders::windows_dump_root().map(|p| p.join("eu4-harmony-wer"))
 }
 
@@ -49,7 +49,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
-pub(crate) fn status() -> io::Result<Configuration> {
+pub fn status() -> io::Result<Configuration> {
     let mut key = null_mut();
     let status = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, wide(&game_key()).as_ptr(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &mut key) };
     match status {
@@ -174,12 +174,12 @@ fn launch_system_tool(window: HWND, tool: &str, verb: PCWSTR, parameters: &[u16]
     Ok(())
 }
 
-pub(crate) fn enable() -> io::Result<Configuration> {
+pub fn enable() -> io::Result<Configuration> {
     let current = status()?;
     if current != Configuration::NotConfigured {
         return Ok(current);
     }
-    run_system_tool(crate::base::game_window().unwrap_or(null_mut()), r"\cmd.exe", w!("runas"), &enable_cmd_arguments(&format!(r"HKLM\{}", game_key())))?;
+    run_system_tool(crate::game_window().unwrap_or(null_mut()), r"\cmd.exe", w!("runas"), &enable_cmd_arguments(&format!(r"HKLM\{}", game_key())))?;
     let expected = harmony_wer_folder();
     let after = status()?;
     let matches_expected = matches!((dump_folder()?, expected.as_ref()), (Some(actual), Some(exp)) if same_folder(&actual, exp));
@@ -192,7 +192,7 @@ pub(crate) fn enable() -> io::Result<Configuration> {
 /// Removes Harmony's own `LocalDumps\eu4.exe` rule and clears old dumps inside
 /// `%LOCALAPPDATA%\CrashDumps\eu4-harmony-wer`. Refuses to delete rules
 /// configured externally.
-pub(crate) fn disable() -> io::Result<Configuration> {
+pub fn disable() -> io::Result<Configuration> {
     match status()? {
         Configuration::NotConfigured => {
             clear_harmony_wer_dumps();
@@ -203,7 +203,7 @@ pub(crate) fn disable() -> io::Result<Configuration> {
         }
         Configuration::Harmony => {}
     }
-    run_system_tool(crate::base::game_window().unwrap_or(null_mut()), r"\reg.exe", w!("runas"), &delete_key_arguments(&format!(r"HKLM\{}", game_key())))?;
+    run_system_tool(crate::game_window().unwrap_or(null_mut()), r"\reg.exe", w!("runas"), &delete_key_arguments(&format!(r"HKLM\{}", game_key())))?;
     let after = status()?;
     if after != Configuration::NotConfigured {
         return Err(io::Error::other("Windows did not remove the EU4 dump rule"));

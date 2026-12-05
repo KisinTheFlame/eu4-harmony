@@ -220,23 +220,85 @@ macro_rules! group {
         pub const ABOUT: &str = concat!($($about),*);
 
         $(#[doc = $about])*
-        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-        #[serde(tag = "capability", deny_unknown_fields)]
+        #[derive(Clone, Debug, PartialEq)]
         pub enum $Request {
             $(
                 $(#[doc = $doc])*
-                #[serde(rename = $action)]
                 $Variant {
-                    $( $(#[doc = $arg_doc])* #[serde(skip_serializing_if = "crate::ArgKind::absent")] $arg: $Ty, )*
+                    $( $(#[doc = $arg_doc])* $arg: $Ty, )*
                 },
             )*
         }
 
+        impl serde::Serialize for $Request {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> ::std::result::Result<S::Ok, S::Error> {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(None)?;
+                map.serialize_entry("capability", self.action())?;
+                match self {
+                    $(
+                        Self::$Variant { $($arg),* } => {
+                            $(
+                                if !$crate::ArgKind::absent($arg) {
+                                    map.serialize_entry(stringify!($arg), $arg)?;
+                                }
+                            )*
+                        }
+                    )*
+                }
+                map.end()
+            }
+        }
+
+        impl $Request {
+            /// Builds a request of this group from its action name and JSON
+            /// argument map (with `"capability"` already removed), rejecting
+            /// unknown fields.
+            pub(crate) fn from_action_fields<E: serde::de::Error>(
+                action: &str,
+                fields: &mut serde_json::Map<::std::string::String, serde_json::Value>,
+            ) -> ::std::result::Result<Self, E> {
+                match action {
+                    $(
+                        $action => {
+                            $(
+                                let $arg: $Ty = $crate::take_arg(fields, stringify!($arg))?;
+                            )*
+                            if let Some(unknown) = fields.keys().next() {
+                                return Err(E::custom(format!("unknown field `{unknown}`")));
+                            }
+                            Ok(Self::$Variant { $($arg),* })
+                        }
+                    )*
+                    _ => Err(E::custom(format!("no capability {}", $crate::full_name(GROUP, action)))),
+                }
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $Request {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> ::std::result::Result<Self, D::Error> {
+                let mut fields = serde_json::Map::<::std::string::String, serde_json::Value>::deserialize(deserializer)?;
+                let action = match fields.remove("capability") {
+                    Some(serde_json::Value::String(name)) => name,
+                    Some(_) => return Err(serde::de::Error::custom("the capability is not a text")),
+                    None => return Err(serde::de::Error::missing_field("capability")),
+                };
+                Self::from_action_fields(&action, &mut fields)
+            }
+        }
+
         /// The answer to each capability of the group, by capability.
-        #[derive(Clone, Debug, PartialEq, serde::Serialize)]
-        #[serde(untagged)]
+        #[derive(Clone, Debug, PartialEq)]
         pub enum $Answer {
             $( $Variant($Result), )*
+        }
+
+        impl serde::Serialize for $Answer {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> ::std::result::Result<S::Ok, S::Error> {
+                match self {
+                    $( Self::$Variant(value) => serde::Serialize::serialize(value, serializer), )*
+                }
+            }
         }
 
         /// Each capability's arguments, by name, as the core's capability
@@ -360,40 +422,58 @@ macro_rules! group {
     };
 }
 
+/// Whether a group declared in [`groups!`] is developer-only (`@dev`).
+macro_rules! is_dev_group {
+    (dev) => {
+        true
+    };
+    () => {
+        false
+    };
+}
+
 /// Declares the groups: [`Request`] and [`Answer`] with a variant for each,
-/// the JSON form of a request, and [`capabilities`]. A group with
-/// `#[cfg(...)]` before it is a capability only in builds that meet it; its
-/// module, the types of its requests and answers, is in every build, for the
-/// clients that ask it of a game that has it.
+/// the JSON form of a request, and [`capabilities`]. A group marked `@dev` is
+/// a developer-only capability: its types and variants live in every build so
+/// switching `eu4-harmony-core/dev` never rebuilds `eu4-harmony-remote` or its
+/// downstream crates, while [`capabilities`], [`groups`], and default JSON
+/// parsing expose player capabilities unless `include_dev` is requested.
 macro_rules! groups {
-    ($( $(#[cfg($cfg:meta)])? $(#[doc = $doc:literal])* $Group:ident($module:ident::$Request:ident, $Answer:ident), )*) => {
+    ($( $(@$dev:ident)? $(#[doc = $doc:literal])* $Group:ident($module:ident::$Request:ident, $Answer:ident), )*) => {
         $( pub mod $module; )*
 
         /// A request to remote control: one capability and its arguments.
         #[derive(Clone, Debug, PartialEq)]
         pub enum Request {
-            $( $(#[cfg($cfg)])? $(#[doc = $doc])* $Group($module::$Request), )*
+            $( $(#[doc = $doc])* $Group($module::$Request), )*
         }
 
         /// What a capability answers, by group and capability.
-        #[derive(Clone, Debug, PartialEq, Serialize)]
-        #[serde(untagged)]
+        #[derive(Clone, Debug, PartialEq)]
         pub enum Answer {
-            $( $(#[cfg($cfg)])? $Group($module::$Answer), )*
+            $( $Group($module::$Answer), )*
+        }
+
+        impl Serialize for Answer {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                match self {
+                    $( Self::$Group(answer) => Serialize::serialize(answer, serializer), )*
+                }
+            }
         }
 
         impl Request {
             /// The capability's full name, such as `army.move`.
             pub fn name(&self) -> String {
                 match self {
-                    $( $(#[cfg($cfg)])? Self::$Group(r) => full_name($module::GROUP, r.action()), )*
+                    $( Self::$Group(r) => full_name($module::GROUP, r.action()), )*
                 }
             }
 
             /// Whether it runs only while a game is going on.
             pub fn in_game(&self) -> bool {
                 match self {
-                    $( $(#[cfg($cfg)])? Self::$Group(r) => r.in_game(), )*
+                    $( Self::$Group(r) => r.in_game(), )*
                 }
             }
 
@@ -401,37 +481,57 @@ macro_rules! groups {
             /// view.
             pub fn country(&self) -> bool {
                 match self {
-                    $( $(#[cfg($cfg)])? Self::$Group(r) => r.country(), )*
+                    $( Self::$Group(r) => r.country(), )*
                 }
             }
 
             /// Whether a remote client asks for it only as the game.
             pub fn as_game(&self) -> bool {
                 match self {
-                    $( $(#[cfg($cfg)])? Self::$Group(r) => r.as_game(), )*
+                    $( Self::$Group(r) => r.as_game(), )*
                 }
             }
 
             /// The request's arguments and its `"capability"` as the group sees it.
             fn inner(&self) -> serde_json::Result<Value> {
                 match self {
-                    $( $(#[cfg($cfg)])? Self::$Group(r) => serde_json::to_value(r), )*
+                    $( Self::$Group(r) => serde_json::to_value(r), )*
                 }
             }
 
-            /// The request of `group` from its arguments and its own name.
-            fn from_group<E: de::Error>(group: &str, fields: Map<String, Value>) -> Result<Self, E> {
+            /// The request of `group` from its action name and arguments.
+            fn from_group<E: de::Error>(group: &str, action: &str, fields: &mut Map<String, Value>) -> Result<Self, E> {
                 match group {
-                    $( $(#[cfg($cfg)])? $module::GROUP => serde_json::from_value(Value::Object(fields)).map(Self::$Group).map_err(E::custom), )*
+                    $( $module::GROUP => $module::$Request::from_action_fields(action, fields).map(Self::$Group), )*
                     _ => Err(E::custom(format!("no group {group}"))),
                 }
             }
         }
 
-        /// Every capability remote control has, described, group by group.
+        /// Every player capability remote control has, described, group by group.
         pub fn capabilities() -> Vec<Capability> {
+            capabilities_with_dev(false)
+        }
+
+        /// Every capability remote control has, optionally including
+        /// developer-only groups (`memory`, `performance`).
+        pub fn capabilities_with_dev(include_dev: bool) -> Vec<Capability> {
             let mut all = Vec::new();
-            $( $(#[cfg($cfg)])? all.extend_from_slice($module::CAPABILITIES); )*
+            $(
+                if include_dev || !is_dev_group!($($dev)?) {
+                    all.extend_from_slice($module::CAPABILITIES);
+                }
+            )*
+            all
+        }
+
+        /// Every capability together with whether its group is developer-only.
+        fn all_capabilities_tagged() -> Vec<(Capability, bool)> {
+            let mut all = Vec::new();
+            $(
+                let dev = is_dev_group!($($dev)?);
+                all.extend($module::CAPABILITIES.iter().cloned().map(|c| (c, dev)));
+            )*
             all
         }
 
@@ -439,15 +539,18 @@ macro_rules! groups {
         /// has it.
         pub fn result_shape(name: &str) -> Option<shape::Shape> {
             let mut all = Vec::new();
-            $( $(#[cfg($cfg)])? all.extend($module::result_shapes()); )*
+            $( all.extend($module::result_shapes()); )*
             all.into_iter().find(|(n, _)| *n == name).map(|(_, s)| s)
         }
 
-        /// Every group, by name and what it is about.
-        #[expect(clippy::vec_init_then_push, reason = "a group may be left out of the build, which vec! cannot do")]
+        /// Every player group, by name and what it is about.
         pub fn groups() -> Vec<Group> {
             let mut all = Vec::new();
-            $( $(#[cfg($cfg)])? all.push(Group { name: $module::GROUP, about: $module::ABOUT }); )*
+            $(
+                if !is_dev_group!($($dev)?) {
+                    all.push(Group { name: $module::GROUP, about: $module::ABOUT });
+                }
+            )*
             all
         }
     };
@@ -500,14 +603,14 @@ groups! {
     Diplomacy(diplomacy::DiplomacyRequest, DiplomacyAnswer),
     /// The mods' extensions: reloading one in the running game.
     Extension(extensions::ExtensionRequest, ExtensionAnswer),
-    #[cfg(feature = "dev")]
+    @dev
     /// What the game holds in memory, and what the heap census found: a
     /// developer build's (docs/dev-tools.md).
     Memory(memory::MemoryRequest, MemoryAnswer),
-    #[cfg(feature = "dev")]
+    @dev
     /// Bounded in-process performance measurements in a developer build.
     Performance(performance::PerformanceRequest, PerformanceAnswer),
-    #[cfg(feature = "dev")]
+    @dev
     /// Read-only framework UI layout and state inspection in a developer build.
     FrameworkUi(framework_ui::FrameworkUiRequest, FrameworkUiAnswer),
     /// Mouse and keyboard input at screen positions, as the player gives it.
@@ -670,21 +773,32 @@ impl<'de> Deserialize<'de> for Request {
 impl Request {
     /// The request the JSON object `fields` writes, its capability by its
     /// full name in `capability`.
-    fn from_fields<E: de::Error>(mut fields: Map<String, Value>) -> Result<Self, E> {
-        let known = match fields.get("capability") {
-            Some(Value::String(name)) => capability(name).ok_or_else(|| E::custom(format!("no capability {name}")))?,
+    fn from_fields<E: de::Error>(fields: Map<String, Value>) -> Result<Self, E> {
+        Self::from_fields_with_dev(fields, false)
+    }
+
+    /// The request the JSON object `fields` writes, optionally accepting
+    /// developer-only capability groups.
+    fn from_fields_with_dev<E: de::Error>(mut fields: Map<String, Value>, include_dev: bool) -> Result<Self, E> {
+        let known = match fields.remove("capability") {
+            Some(Value::String(name)) => capability_with_dev(&name, include_dev).ok_or_else(|| E::custom(format!("no capability {name}")))?,
             Some(_) => return Err(E::custom("the capability is not a text")),
             None => return Err(E::custom("no capability named")),
         };
-        fields.insert("capability".into(), Value::String(known.action.into()));
-        Self::from_group(known.group, fields)
+        Self::from_group(known.group, known.action, &mut fields)
     }
 }
 
-/// The capability named `name` (such as `army.move`), from an index made once.
+/// The player capability named `name` (such as `army.move`), from an index made once.
 pub fn capability(name: &str) -> Option<&'static Capability> {
-    static INDEX: std::sync::OnceLock<std::collections::HashMap<String, Capability>> = std::sync::OnceLock::new();
-    INDEX.get_or_init(|| capabilities().into_iter().map(|c| (c.name(), c)).collect()).get(name)
+    capability_with_dev(name, false)
+}
+
+/// The capability named `name`, optionally including developer-only groups.
+pub fn capability_with_dev(name: &str, include_dev: bool) -> Option<&'static Capability> {
+    static INDEX: std::sync::OnceLock<std::collections::HashMap<String, (Capability, bool)>> = std::sync::OnceLock::new();
+    let (cap, dev) = INDEX.get_or_init(|| all_capabilities_tagged().into_iter().map(|(c, d)| (c.name(), (c, d))).collect()).get(name)?;
+    (include_dev || !*dev).then_some(cap)
 }
 
 /// Declares every kind of argument once, one line each: its name as a
@@ -842,6 +956,17 @@ pub trait ArgKind {
     /// Whether the value is an optional argument left out.
     fn absent(&self) -> bool {
         false
+    }
+}
+
+/// Extracts argument `name` from a request's JSON object `fields`.
+/// Optional arguments deserialize from `Value::Null` when absent; required
+/// arguments fail with `missing field`.
+pub(crate) fn take_arg<T: ArgKind + de::DeserializeOwned, E: de::Error>(fields: &mut Map<String, Value>, name: &'static str) -> Result<T, E> {
+    match fields.remove(name) {
+        Some(value) => serde_json::from_value(value).map_err(E::custom),
+        None if T::OPTIONAL => serde_json::from_value(Value::Null).map_err(E::custom),
+        None => Err(E::missing_field(name)),
     }
 }
 
@@ -1148,7 +1273,14 @@ pub type Response = Result<Answer, Error>;
 /// A request from its JSON form; one that cannot be read is a
 /// [`Code::BadRequest`] error.
 pub fn request_from_json(text: &str) -> Result<Request, Error> {
-    serde_json::from_str(text).map_err(|e| Error::new(Code::BadRequest, e.to_string()))
+    request_from_json_with_dev(text, false)
+}
+
+/// A request from its JSON form, optionally accepting developer-only capability
+/// groups.
+pub fn request_from_json_with_dev(text: &str, include_dev: bool) -> Result<Request, Error> {
+    let fields: Map<String, Value> = serde_json::from_str(text).map_err(|e| Error::new(Code::BadRequest, e.to_string()))?;
+    request_from_fields_with_dev(fields, include_dev)
 }
 
 /// How a remote client's request acts (GLOSSARY: As the player, As the
@@ -1170,18 +1302,30 @@ pub enum As {
 /// `"game"`, as the player when absent. One that cannot be read is a
 /// [`Code::BadRequest`] error.
 pub fn sent_from_json(text: &str) -> Result<(Request, As), Error> {
+    sent_from_json_with_dev(text, false)
+}
+
+/// Like [`sent_from_json`], optionally accepting developer-only capability
+/// groups.
+pub fn sent_from_json_with_dev(text: &str, include_dev: bool) -> Result<(Request, As), Error> {
     let mut fields: Map<String, Value> = serde_json::from_str(text).map_err(|e| Error::new(Code::BadRequest, e.to_string()))?;
     let acting = match fields.remove("as") {
         None => As::Player,
         Some(value) => serde_json::from_value(value).map_err(|_| Error::new(Code::BadRequest, "\"as\" is \"player\" or \"game\""))?,
     };
-    Ok((request_from_fields(fields)?, acting))
+    Ok((request_from_fields_with_dev(fields, include_dev)?, acting))
 }
 
 /// The request a JSON object already read writes, as [`request_from_json`]
 /// takes it from text.
 pub fn request_from_fields(fields: Map<String, Value>) -> Result<Request, Error> {
-    Request::from_fields(fields).map_err(|e: serde_json::Error| Error::new(Code::BadRequest, e.to_string()))
+    request_from_fields_with_dev(fields, false)
+}
+
+/// Like [`request_from_fields`], optionally accepting developer-only capability
+/// groups.
+pub fn request_from_fields_with_dev(fields: Map<String, Value>, include_dev: bool) -> Result<Request, Error> {
+    Request::from_fields_with_dev(fields, include_dev).map_err(|e: serde_json::Error| Error::new(Code::BadRequest, e.to_string()))
 }
 
 /// The JSON form of a response: `{"ok": true, "result": ...}` or

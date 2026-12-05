@@ -8,7 +8,7 @@
 //! never packed. Valid minidumps are always slimmed in memory to
 //! `MiniDumpNormal`-equivalent stacks/modules with module paths redacted,
 //! without modifying the original files on disk.
-use crate::base::zip;
+use crate::zip;
 use eu4_harmony_folders::UserFolder;
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-pub(crate) mod local_dumps;
+pub mod local_dumps;
 mod minidump;
 mod windows_crashes;
 mod windows_dumps;
@@ -308,7 +308,7 @@ fn format_bytes(bytes: u64) -> String {
 
 /// Recent crash folders (up to [`MAX_CRASH_FOLDERS`], newest first) and logs/settings.
 /// Saves are never enumerated. Returns `(sources, omitted_crash_folder_count)`.
-fn sources(user: &UserFolder) -> crate::base::Result<(Vec<Source>, usize)> {
+fn sources(user: &UserFolder) -> crate::Result<(Vec<Source>, usize)> {
     let mut out = Vec::new();
     files_in(&user.logs(), "harmony-logs", &mut out).map_err(|e| format!("cannot list framework logs: {e}"))?;
     files_in_matching(&user.game_logs(), "game-logs", |name| ALLOWED_GAME_LOGS.iter().any(|allowed| name.eq_ignore_ascii_case(allowed)), &mut out)
@@ -348,13 +348,13 @@ fn sources(user: &UserFolder) -> crate::base::Result<(Vec<Source>, usize)> {
 
 /// This core, when and where it runs, the command line and the playset.
 fn about(user: &UserFolder, now: &str) -> Vec<String> {
-    let channel = crate::base::paths::channel_tag(crate::base::paths::install_channel()).map_or(String::new(), |c| format!(", {c}"));
+    let channel = crate::paths::channel_tag(crate::paths::install_channel()).map_or(String::new(), |c| format!(", {c}"));
     let mut lines = vec![
-        format!("Harmony {} (api {}{channel})", crate::base::paths::version_identity(), eu4_harmony_remote::API_VERSION),
+        format!("Harmony {} (api {}{channel})", crate::paths::version_identity(), crate::api_version()),
         format!("packed {now}"),
-        format!("game: {}", crate::base::game_dir().map_or("not known".into(), |d| d.display().to_string())),
+        format!("game: {}", crate::game_dir().map_or("not known".into(), |d| d.display().to_string())),
         format!("user folder: {}", user.path().display()),
-        format!("command line: {}", eu4_harmony_logging::redact(crate::base::paths::command_line())),
+        format!("command line: {}", eu4_harmony_logging::redact(crate::paths::command_line())),
         format!("run: {}", eu4_harmony_logging::run_id()),
         format!(
             "collection: framework logs, allowlisted game logs, settings, up to {MAX_CRASH_FOLDERS} recent crash folders and {MAX_WINDOWS_DUMPS} matched Windows minidumps within {} MiB cap; minidumps slimmed in-memory with module paths redacted without changing disk files; text credentials, player names and user profile paths redacted; no saves",
@@ -362,7 +362,7 @@ fn about(user: &UserFolder, now: &str) -> Vec<String> {
         ),
         "playset:".into(),
     ];
-    lines.extend(crate::base::mods::playset().iter().map(|m| format!("  {m}")));
+    lines.extend(crate::mods::playset().iter().map(|m| format!("  {m}")));
     lines
 }
 
@@ -374,7 +374,7 @@ fn dos_time(t: &windows_sys::Win32::Foundation::SYSTEMTIME) -> (u16, u16) {
 }
 
 /// The desktop, where the player finds the file.
-fn desktop() -> crate::base::Result<PathBuf> {
+fn desktop() -> crate::Result<PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath};
     let mut path = std::ptr::null_mut();
@@ -657,16 +657,16 @@ fn collect_with_cap_and_redactor<W: std::io::Write>(
 }
 
 /// Packs the troubleshooting files onto the desktop; returns `(path, archive_bytes)`.
-fn pack() -> crate::base::Result<(PathBuf, u64)> {
-    let game = crate::base::game_dir().ok_or("the game folder is not known")?;
-    let user = UserFolder::new(crate::base::paths::user_dir(game)?);
+fn pack() -> crate::Result<(PathBuf, u64)> {
+    let game = crate::game_dir().ok_or("the game folder is not known")?;
+    let user = UserFolder::new(crate::paths::user_dir(game)?);
     let t = unsafe {
         let mut t = std::mem::zeroed();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
         t
     };
     let now = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    crate::base::log::checkpoint();
+    crate::log::checkpoint();
     let mut summary = about(&user, &now);
     let (mut sources, omitted_crashes) = sources(&user)?;
     if omitted_crashes > 0 {

@@ -487,7 +487,7 @@ fn inspect_troubleshooting_zip(game: &Game, path: &Path) -> Played<Value> {
 }
 
 /// Minimal ZIP central-directory reader supporting stored (0), deflate (8),
-/// and ZIP64 extra fields (written by `core/src/base/zip/stream.rs`) via `miniz_oxide`.
+/// and ZIP64 extra fields (written by `core/base/src/zip/stream.rs`) via `miniz_oxide`.
 fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let eocd = bytes.windows(4).rposition(|w| w == b"PK\x05\x06").ok_or_else(|| "missing ZIP end-of-central-directory signature".to_string())?;
     if eocd + 22 > bytes.len() {

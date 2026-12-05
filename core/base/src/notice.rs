@@ -116,7 +116,7 @@ pub fn post(key: &str, repeat: Repeat, message: Message) {
 
 /// What the notice window shows now.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Showing {
+pub struct Showing {
     /// Which notice it is: the window stays where the player put it while
     /// this stays the same, though the title changes as more notices wait.
     pub number: u64,
@@ -126,7 +126,7 @@ pub(crate) struct Showing {
 
 /// What the notice window shows now; takes the next notice from the queue
 /// when none is showing.
-pub(crate) fn current() -> Option<Showing> {
+pub fn current() -> Option<Showing> {
     let mut n = notices();
     if n.mode != Mode::Window {
         return None;
@@ -143,13 +143,13 @@ pub(crate) fn current() -> Option<Showing> {
 }
 
 /// The player closed the notice window.
-pub(crate) fn dismiss() {
+pub fn dismiss() {
     notices().current = None;
 }
 
 /// The notice window cannot be drawn this session: shows the current and
 /// queued notices in message boxes, and sends later notices there too.
-pub(crate) fn fall_back(reason: &str) {
+pub fn fall_back(reason: &str) {
     let mut n = notices();
     if n.mode == Mode::MessageBox {
         return;
@@ -178,7 +178,7 @@ fn message_box(message: &Message) {
 /// Shows `message` in a message box and waits until the player closes it. For
 /// a failed startup and a fatal error, where there is no notice window and no
 /// game to keep running alongside it.
-pub(crate) fn tell_and_wait(message: &Message) {
+pub fn tell_and_wait(message: &Message) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_TOPMOST};
     log!("notice: {}", message.words(Language::English).replace('\n', " "));
     show(message, MB_ICONERROR | MB_TOPMOST);

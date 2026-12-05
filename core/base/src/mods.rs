@@ -4,7 +4,7 @@
 //! entry names a `.mod` descriptor whose `path=` points at the mod directory.
 //! A mod is a Harmony mod when it has `eu4-harmony/manifest.toml`; where its
 //! other files are says the rest (ADR manifest-in-toml-layout-by-convention).
-use crate::{base::notice::Message, base::Result};
+use crate::{notice::Message, Result};
 use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -35,7 +35,7 @@ pub struct Skipped {
 }
 
 impl Skipped {
-    pub(crate) fn other(text: String) -> Self {
+    pub fn other(text: String) -> Self {
         Self { text, notice: None }
     }
 }

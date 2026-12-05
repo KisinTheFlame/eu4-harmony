@@ -1,6 +1,6 @@
 //! Game and user directories, resolved the way the game itself does, the
 //! game's command line, and the folder this core was loaded from.
-use crate::base::Result;
+use crate::Result;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
@@ -84,7 +84,7 @@ pub fn install_channel() -> eu4_harmony_folders::InstallChannel {
     if let Some(&channel) = CHANNEL.get() {
         return channel;
     }
-    let Some(game) = crate::base::game_dir() else {
+    let Some(game) = crate::game_dir() else {
         return eu4_harmony_folders::InstallChannel::Other;
     };
     let channel = core_dir().map_or(eu4_harmony_folders::InstallChannel::Other, |core| eu4_harmony_folders::install_channel(game, &core));

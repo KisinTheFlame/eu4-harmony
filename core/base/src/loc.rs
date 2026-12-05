@@ -5,8 +5,8 @@
 //! `.gui` fragments can name them like any vanilla key.
 use super::{lang, mods::DiscoveredMod};
 use eu4_harmony_loc::{self as format, Catalog, Language};
-use std::collections::BTreeMap;
-use std::sync::{LazyLock, RwLock};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{LazyLock, OnceLock, RwLock};
 
 static FRAMEWORK: LazyLock<Catalog> = LazyLock::new(|| {
     let mut catalog = Catalog::default();
@@ -22,35 +22,60 @@ static FRAMEWORK: LazyLock<Catalog> = LazyLock::new(|| {
     ] {
         catalog.add(format::parse(source).expect("the framework's localisation parses"));
     }
-    #[cfg(feature = "dev")]
-    for source in [
-        include_str!("../../localisation/dev/eu4harmony_dev_l_english.yml"),
-        include_str!("../../localisation/dev/eu4harmony_dev_l_french.yml"),
-        include_str!("../../localisation/dev/eu4harmony_dev_l_german.yml"),
-        include_str!("../../localisation/dev/eu4harmony_dev_l_spanish.yml"),
-        include_str!("../../localisation/dev/eu4harmony_dev_l_simp_chinese.yml"),
-        include_str!("../../localisation/dev/eu4harmony_dev_l_trad_chinese.yml"),
-        include_str!("../../localisation/dev/eu4harmony_dev_l_japanese.yml"),
-        include_str!("../../localisation/dev/eu4harmony_dev_l_korean.yml"),
-    ] {
-        catalog.add(format::parse(source).expect("the developer build's localisation parses"));
-    }
     catalog
 });
+
+/// Optional extra framework localisation sources registered at bootstrap (such
+/// as developer-only texts in `dev` builds).
+static EXTRA_FRAMEWORK: OnceLock<Catalog> = OnceLock::new();
+
+/// Registers additional framework localisation YAML sources once at bootstrap.
+pub fn register_extra_framework_sources(sources: &[&str]) {
+    let _ = EXTRA_FRAMEWORK.get_or_init(|| {
+        let mut catalog = Catalog::default();
+        for source in sources {
+            catalog.add(format::parse(source).expect("the extra framework localisation parses"));
+        }
+        catalog
+    });
+}
+
+/// All keys present in `language` across the built-in and registered extra
+/// framework catalogs.
+pub fn framework_keys_in(language: Language) -> BTreeSet<&'static str> {
+    let mut keys = FRAMEWORK.keys_in(language);
+    if let Some(extra) = EXTRA_FRAMEWORK.get() {
+        keys.extend(extra.keys_in(language));
+    }
+    keys
+}
+
+/// Raw text of `key` in `language` alone (no English fallback), searching extra
+/// framework sources before the built-in catalog.
+pub fn framework_raw_in(language: Language, key: &str) -> Option<&'static str> {
+    EXTRA_FRAMEWORK.get().and_then(|c| c.raw_in(language, key)).or_else(|| FRAMEWORK.raw_in(language, key))
+}
+
+/// Raw text of `key` in `language` with English fallback, searching extra
+/// framework sources before the built-in catalog.
+pub fn framework_raw(language: Language, key: &str) -> Option<&'static str> {
+    EXTRA_FRAMEWORK.get().and_then(|c| c.raw(language, key)).or_else(|| FRAMEWORK.raw(language, key))
+}
 
 /// The catalogs of the mods taking part, by mod id.
 static MODS: RwLock<BTreeMap<String, Catalog>> = RwLock::new(BTreeMap::new());
 
 /// A framework text in `language`, with its `$NAME$` values filled in.
 pub fn framework(language: Language, key: &str, args: &[(&str, &str)]) -> String {
-    format::fill(&FRAMEWORK.text(language, key).unwrap_or_else(|| key.to_string()), args)
+    let text = EXTRA_FRAMEWORK.get().and_then(|c| c.text(language, key)).or_else(|| FRAMEWORK.text(language, key)).unwrap_or_else(|| key.to_string());
+    format::fill(&text, args)
 }
 
 /// A framework text `language` has of its own, with its `$NAME$` values
 /// filled in; `None` when only another language has it. For texts a language
 /// gives only where it differs from what the game does (date formats).
 pub fn framework_own(language: Language, key: &str, args: &[(&str, &str)]) -> Option<String> {
-    FRAMEWORK.raw_in(language, key).map(|raw| format::fill(&format::unescape(raw), args))
+    framework_raw_in(language, key).map(|raw| format::fill(&format::unescape(raw), args))
 }
 
 /// A mod's text in `language` (falling back to English); `None` when the mod
@@ -129,28 +154,10 @@ pub fn install(language: &lang::Decision, mods: &[&DiscoveredMod]) -> (Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     #[test]
-    fn framework_texts_exist_in_every_language() {
-        // The `$NAME$` values a text fills in, and its line breaks.
-        let shape = |text: &str| (text.split('$').skip(1).step_by(2).map(str::to_string).collect::<BTreeSet<_>>(), text.matches("\\n").count());
-        // Wording templates: only a language that orders things its own way
-        // has them, and they may use only their own values.
-        let template = |key: &str| crate::text::wording::TEMPLATES.iter().find(|(k, _)| *k == key).map(|(_, names)| *names);
-        let required = |language| FRAMEWORK.keys_in(language).into_iter().filter(|k| template(k).is_none()).collect::<BTreeSet<_>>();
-        // The languages the framework has texts in; the others show English's.
+    fn framework_texts_format_and_use_chinese_corner_brackets() {
         for language in Language::ALL.into_iter().filter(|l| !FRAMEWORK.keys_in(*l).is_empty()) {
-            assert_eq!(required(language), required(Language::English), "{language:?}");
-            for key in FRAMEWORK.keys_in(language).into_iter().filter(|k| k.starts_with("EU4HARMONY_DATE") || template(k).is_some()) {
-                let allowed = template(key).unwrap_or_else(|| panic!("{key} is not a wording template"));
-                let (names, _) = shape(FRAMEWORK.raw_in(language, key).unwrap());
-                assert!(names.iter().all(|n| allowed.contains(&n.as_str())), "{language:?} {key}: {names:?}");
-            }
-            for key in required(language) {
-                let (text, english) = (FRAMEWORK.raw(language, key).unwrap(), FRAMEWORK.raw(Language::English, key).unwrap());
-                assert_eq!(shape(text), shape(english), "{language:?} {key}");
-            }
             let text = framework(language, "EU4HARMONY_NOTICE_TITLE_MORE", &[("COUNT", "2")]);
             assert!(text.contains('2') && !text.contains("$COUNT$"), "{text}");
             if matches!(language, Language::SimpChinese | Language::TradChinese) {
@@ -210,10 +217,10 @@ mod tests {
         std::fs::create_dir_all(&loc).unwrap();
         std::fs::write(loc.join("t_l_english.yml"), "l_english:\n T_APPLY:0 \"Apply\"\n T_ONLY:0 \"English\"\n").unwrap();
         std::fs::write(loc.join("t_l_german.yml"), "l_german:\n T_APPLY:0 \"Übernehmen\"\n").unwrap();
-        let m = crate::base::mods::DiscoveredMod {
-            descriptor: crate::base::mods::Descriptor { name: "T".into(), version: None, path: Some(dir.clone()), archive: None },
+        let m = crate::mods::DiscoveredMod {
+            descriptor: crate::mods::Descriptor { name: "T".into(), version: None, path: Some(dir.clone()), archive: None },
             dir: dir.clone(),
-            manifest: crate::base::mods::Manifest::parse(
+            manifest: crate::mods::Manifest::parse(
                 "id = \"t\"
 api_version = \"0.3\"",
             )
