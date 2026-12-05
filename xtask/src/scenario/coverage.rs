@@ -9,8 +9,8 @@ mod tests {
     use crate::scenario::{expanded, find};
 
     /// Scenarios planned for the `release` set in `docs/plans/release-qa.md`
-    /// that are not yet wired into `SETS["release"]`. All 17 planned scenarios
-    /// are now active.
+    /// that are not yet wired into `SETS["release"]`. All planned scenarios
+    /// are active.
     const PENDING_SCENARIOS: &[&str] = &[];
 
     #[derive(Clone, Copy)]

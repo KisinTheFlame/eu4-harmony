@@ -18,7 +18,7 @@ use eu4_harmony_remote::{
     questions::{Question, QuestionRequest},
     session::{Session, SessionRequest},
     time::{Advanced, Stop as AdvanceStop, Time, TimeRequest},
-    Code, Date, Error, GroupRequest,
+    As, Code, Date, Error, GroupRequest,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -268,11 +268,21 @@ impl Game {
         self.ask_within(request, self.step)
     }
 
+    /// Asks `request` acting as the game (ADR requests-act-as-the-player-or-as-the-game)
+    /// and reads its answer within [`STEP`].
+    pub fn ask_as_game<T: DeserializeOwned>(&mut self, request: &impl GroupRequest) -> Played<T> {
+        let name = request.full_name();
+        match self.exchange_as(request, Some(As::Game), self.step)? {
+            Ok(answer) => answer.map_err(|refused| Stop::Failed(format!("{name}: {refused}"))),
+            Err(failure) => Err(self.why(&name, &failure, self.step)),
+        }
+    }
+
     /// Asks `request` and reads its answer, within `step`; the game is
     /// started first if the scenario has not had it yet.
     pub fn ask_within<T: DeserializeOwned>(&mut self, request: &impl GroupRequest, step: Duration) -> Played<T> {
         let name = request.full_name();
-        match self.exchange(request, step)? {
+        match self.exchange_as(request, None, step)? {
             Ok(answer) => answer.map_err(|refused| Stop::Failed(format!("{name}: {refused}"))),
             Err(failure) => Err(self.why(&name, &failure, step)),
         }
@@ -282,7 +292,7 @@ impl Game {
     /// as it came: a refusal is an answer here, not the scenario's end.
     pub fn try_ask<T: DeserializeOwned>(&mut self, request: &impl GroupRequest, step: Duration) -> Played<Result<T, Error>> {
         let name = request.full_name();
-        match self.exchange(request, step)? {
+        match self.exchange_as(request, None, step)? {
             Ok(answer) => Ok(answer),
             Err(failure) => Err(self.why(&name, &failure, step)),
         }
@@ -290,10 +300,24 @@ impl Game {
 
     /// Sends `request` and reads its answer, or why none came.
     fn exchange<T: DeserializeOwned>(&mut self, request: &impl GroupRequest, step: Duration) -> Played<Result<Result<T, Error>, Failure>> {
+        self.exchange_as(request, None, step)
+    }
+
+    /// Sends `request` (optionally with an explicit `"as"` role) and reads its answer.
+    fn exchange_as<T: DeserializeOwned>(
+        &mut self,
+        request: &impl GroupRequest,
+        acting: Option<As>,
+        step: Duration,
+    ) -> Played<Result<Result<T, Error>, Failure>> {
         self.not_interrupted()?;
         self.started()?;
         let deadline = Instant::now() + step;
-        let line = serde_json::to_string(&eu4_harmony_remote::request_json(request)).expect("a request is JSON");
+        let mut value = eu4_harmony_remote::request_json(request);
+        if let Some(acting) = acting {
+            value["as"] = serde_json::to_value(acting).expect("As is JSON");
+        }
+        let line = serde_json::to_string(&value).expect("a request is JSON");
         let answer_line = match self.transport.ask_line(&line, deadline) {
             Ok(line) => line,
             Err(failure) => return Ok(Err(failure)),
