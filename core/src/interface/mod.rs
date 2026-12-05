@@ -32,12 +32,17 @@ const MENU_FRAME: usize = 0x10d2e80;
 /// (all button states keep the panel's original colors).
 pub(super) const FIXED_BACKGROUND_SPRITE: &str = "GFX_eu4harmony_fixed_window_background";
 
+/// Callback resolving a truncated single-line `CEditBox` tooltip against a lazy
+/// reader for the native tooltip's existing main string.
+pub(crate) type EditBoxTooltip = fn(&Memory, usize, &mut dyn FnMut() -> Vec<u8>) -> Option<Vec<u8>>;
+
 /// Callbacks wired by top-level `app` so `interface` never depends on
-/// `lua`, `speed`, or `framework_ui`.
+/// `lua`, `speed`, `text`, or `framework_ui`.
 pub(crate) struct InterfaceHooks {
     pub(crate) mod_id: fn(usize) -> Option<String>,
     pub(crate) on_main_menu_frame: fn(usize, bool),
     pub(crate) framework_tooltip_at: fn() -> Option<Vec<u8>>,
+    pub(crate) edit_box_tooltip: EditBoxTooltip,
 }
 
 static HOOKS: OnceLock<InterfaceHooks> = OnceLock::new();
@@ -66,6 +71,10 @@ fn on_main_menu_frame(frontend: usize, show_corner: bool) {
 
 pub(super) fn framework_tooltip_at() -> Option<Vec<u8>> {
     HOOKS.get().and_then(|h| (h.framework_tooltip_at)())
+}
+
+pub(super) fn edit_box_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Vec<u8>) -> Option<Vec<u8>> {
+    HOOKS.get().and_then(|h| (h.edit_box_tooltip)(m, target, existing))
 }
 
 pub(super) fn player_letters(m: &Memory) -> Option<String> {
@@ -106,7 +115,7 @@ pub(super) fn multiplayer_tooltip(target: usize) -> Option<Vec<u8>> {
         return None;
     }
     let words = crate::base::loc::framework(crate::base::lang::player(), "EU4HARMONY_MULTIPLAYER_UNSUPPORTED", &[]);
-    Some(crate::text::unicode::game_text::from_str(&words))
+    Some(crate::native::game_text::from_str(&words))
 }
 
 /// Finds `multi_player_button` inside page 0's `mainmenu_panel_bottom` and
@@ -164,7 +173,6 @@ fn menu_after(call: &mut Call) {
     if call.faulted() || crate::base::thread_id() != crate::base::main_thread() {
         return;
     }
-    crate::text::unicode::log_once();
     let show_corner = match main_menu_page(&m, call.arg(0)) {
         Ok(page) => page,
         // The corner button then shows on every page of the main menu.

@@ -89,12 +89,14 @@ fn every_capability_is_described_and_can_be_called_from_its_description() {
         }
     }
     // Player-facing API excludes developer-only groups while dev-enabled API accepts them.
-    assert!(!capabilities().iter().any(|c| c.group == "memory" || c.group == "performance"));
-    assert!(!groups().iter().any(|g| g.name == "memory" || g.name == "performance"));
+    assert!(!capabilities().iter().any(|c| matches!(c.group, "memory" | "performance" | "framework_ui")));
+    assert!(!groups().iter().any(|g| matches!(g.name, "memory" | "performance" | "framework_ui")));
     assert_eq!(sent_from_json(r#"{"capability": "memory"}"#).unwrap_err().code, Code::BadRequest);
     assert_eq!(sent_from_json(r#"{"capability": "performance.end"}"#).unwrap_err().code, Code::BadRequest);
+    assert_eq!(sent_from_json(r#"{"capability": "framework_ui"}"#).unwrap_err().code, Code::BadRequest);
     assert!(sent_from_json_with_dev(r#"{"capability": "memory"}"#, true).is_ok());
     assert!(sent_from_json_with_dev(r#"{"capability": "performance.end"}"#, true).is_ok());
+    assert!(sent_from_json_with_dev(r#"{"capability": "framework_ui"}"#, true).is_ok());
 }
 
 #[test]

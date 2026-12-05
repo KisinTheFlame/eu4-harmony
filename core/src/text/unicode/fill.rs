@@ -42,7 +42,6 @@
 use super::costs;
 use super::dxt;
 use super::framework_fonts;
-use super::game_text;
 use super::glyphs::{self, Glyph};
 use super::map_field::{self, Shading};
 use super::outline::Outline;
@@ -51,6 +50,7 @@ use super::system_font::{Face, SystemFonts};
 use super::tone::Tone;
 use crate::base::settings;
 use crate::native::game_string;
+use crate::native::game_text;
 use crate::native::hooks::Call;
 use crate::native::memory::Memory;
 use crate::native::objects::text::{self as objects, font::OWN_GLYPHS, texture_description, texture_level, textures};

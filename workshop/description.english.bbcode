@@ -2,9 +2,9 @@
 [b]Europa Universalis IV, made better from within.[/b] Crisp CJK & system fonts, instant no-restart returns to the main menu, measurably faster saves and ticks, and engine bug fixes — with vanilla rules untouched.
 
 [list]
-[*][b]Sharp CJK & system fonts:[/b] Native UTF-8 rendering with free bundled defaults for Simplified Chinese, Japanese and Korean plus live font preview — works directly with existing translation mods and saves.
+[*][b]Sharp CJK & system fonts:[/b] Native UTF-8 rendering with free bundled defaults for Simplified Chinese, Japanese and Korean plus live font preview — keeping EU4's original bitmap fonts by default in European languages, and working directly with existing translation mods and saves.
 [*][b]No-restart main menu & Ironman loading:[/b] Return to the main menu in seconds instead of restarting the game; load saves directly inside Ironman (with optional auto-save first).
-[*][b]Measured speed-ups:[/b] 55 MB Ironman save freeze cut from ~1.2 s to ~0.35 s (~2/3 shorter), speed-5 frame stutter P99 reduced by ~70%, large-mod startup ~1/3 faster, smoother map zoom.
+[*][b]Measured speed-ups:[/b] 55 MB Ironman save freeze cut from ~1.2 s to ~0.35 s (~2/3 shorter), worst-case speed-5 frame stutters cut by ~70%, large-mod startup ~1/3 faster, smoother map zoom.
 [*][b]Vanilla balance intact & open source:[/b] Fixes duplicate heir names and reload memory leaks, equalizes music loudness, optional relaxed achievements; 100% MIT open source.
 [/list]
 [i]Quick note: after subscribing, follow Installing below to copy [b]version.dll[/b] once — all future updates are automatic.[/i]
@@ -19,7 +19,7 @@
 [tr]
 [td][b]CJK & fonts[/b][/td]
 [td]Broken CJK without old patches; blurry bitmap fonts and broken wraps.[/td]
-[td]Native UTF-8 with system fonts + free bundled SC/JP/KR defaults, live preview, IME input and East Asian dates/names.[/td]
+[td]Native UTF-8 with system fonts + free bundled SC/JP/KR defaults (original bitmap fonts kept by default in European languages), live preview, IME input and East Asian dates/names.[/td]
 [/tr]
 [tr]
 [td][b]Return & load[/b][/td]
@@ -48,20 +48,20 @@
 
 [b]Option A — One-line PowerShell copy (fastest, optional)[/b]
 Press [b]Win + X[/b] → [b]Terminal[/b] (or PowerShell), paste and press Enter. Runs purely locally: finds your Steam libraries, backs up any existing [b]version.dll[/b] to [b]version.dll.bak[/b], and copies the file (nothing is downloaded):
-[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3837775887\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
+[code]$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"[/code]
 
 [b]Option B — Manual copy (mouse only, 3 steps)[/b]
 [olist]
 [*]In Steam, right-click [b]Europa Universalis IV[/b] → [b]Manage → Browse local files[/b].
-[*]Paradox Launcher → [b]Mod library[/b] → [b]Harmony[/b] → [b]… → Show in folder[/b] (or open [b]steamapps\workshop\content\236850\3837775887[/b]).
+[*]Paradox Launcher → [b]Mod library[/b] → [b]Harmony[/b] → [b]… → Show in folder[/b] (or open [b]steamapps\workshop\content\236850\3850559443[/b]).
 [*]Copy [b]version.dll[/b] next to [b]eu4.exe[/b] (if extensions are hidden, they show as [b]version[/b] / [b]eu4[/b]; replace or back up any old copy).
 [/olist]
 Launch EU4 normally. Harmony does [b]not[/b] need to be in a playset (enable mods built on Harmony in your playset as usual). When active, the main menu shows [b]Harmony v…[/b], [b]Mods[/b] and [b]Settings[/b] at bottom-right. Future [b]version.dll[/b] updates apply and restart automatically.
 
 [h2]Featured Harmony mods[/h2]
 [list]
-[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796][b]Convenience Tools[/b][/url] — One-click country-wide Make States, Abandon States, and Raze in a native-style panel following vanilla rules.
-[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510][b]Regional Combat[/b][/url] — Assign an army an operating radius to automatically pursue enemies, retake lost provinces, and return when idle.
+[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528][b]Convenience Tools[/b][/url] — One-click country-wide Make States, Abandon States, and Raze in a native-style panel following vanilla rules.
+[*][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487][b]Regional Combat[/b][/url] — Assign an army an operating radius to automatically pursue enemies, retake lost provinces, and return when idle.
 [/list]
 
 [h2]Requirements & FAQ[/h2]

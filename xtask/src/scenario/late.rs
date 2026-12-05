@@ -10,16 +10,27 @@
 //!
 //! Each records, for each stretch, how many game days a minute it ran and
 //! the game's working set and private bytes after it.
-use super::{game::days_between, logs::Mark, perf::Process, text, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+use super::{
+    game::days_between,
+    logs::Mark,
+    perf::Process,
+    snapshot::{self, DEFAULT_COUNTRIES, DEFAULT_PROVINCES},
+    text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop,
+};
 use eu4_harmony_remote::{
+    camera::{Camera, CameraRequest},
     menu::MenuRequest,
     questions::{Question, QuestionRequest},
     session::Session,
     time::{Stop as AdvanceStop, TimeRequest},
-    Code, Date, Error,
+    Code, CountryTag, Date, Error, ProvinceId,
 };
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 pub struct Long {
     /// The speed-ups checked against the game: `checked`; or late-to-end run: `long-1800`.
@@ -43,11 +54,11 @@ fn loads_after(year: u32, years: u32, save_every: u32) -> bool {
     year < years && (year.is_multiple_of(save_every) || (years <= save_every && year == years.div_ceil(2)))
 }
 
-/// The checkable speed-ups that must check at least one answer during `checked`
-/// (hidden, silent, early + late observe runs with autosaves). `music` is omitted
-/// because silent hidden runs do not necessarily stream music tracks, and
-/// `dlc-verify` is omitted because it only runs on a `dlc_signature` miss.
+/// Checkable speed-ups (19/20) that must check at least one answer during
+/// `checked`: `music` is triggered by restarting once `music.txt` has been
+/// written, and `localisation`/`trigger-profile` are exercised via `qa-complex`.
 const REQUIRED_CHECKED: &[&str] = &[
+    "music",
     "lookups",
     "listed-folders",
     "script-parameters",
@@ -68,10 +79,22 @@ const REQUIRED_CHECKED: &[&str] = &[
     "token-lookup",
 ];
 
-/// Checkable speed-ups intentionally excluded from [`REQUIRED_CHECKED`] because
-/// hidden/silent standard observe runs do not reliably trigger them.
+/// `dlc-verify` is omitted because direct `CreateProcessW` test-game launches
+/// (outside the Steam/Paradox launcher) set `[dlc_manager + 0xe0] = 1` in
+/// vanilla `0x877517` -> `0x15058c0`, causing `0x150b8d0` to return before
+/// calling `0x150ae80` even when `dlc_signature` is absent.
 #[cfg(test)]
-const OMITTED_CHECKED: &[&str] = &["music", "dlc-verify"];
+const OMITTED_CHECKED: &[&str] = &["dlc-verify"];
+
+/// Fixed opening RNG seed used by `checked` (without setting EU4's `-seed`
+/// single-threaded AI flag) so vanilla vs Harmony paused snapshots match
+/// strictly across both deterministic and RNG-dependent fields.
+const CHECKED_RNG_SEED: u32 = 1444;
+
+/// Late-game great powers and sample provinces used for `long-1800` AI world
+/// liveness assertions.
+const LATE_LIVENESS_COUNTRIES: [&str; 7] = ["TUR", "FRA", "GBR", "RUS", "HAB", "SPA", "MNG"];
+const LATE_LIVENESS_PROVINCES: [u32; 10] = [151, 183, 236, 295, 134, 217, 1816, 50, 118, 121];
 
 /// Parses `<name>: <checked> answer(s) checked, <differed> differing from the game's`.
 fn parse_check_line(line: &str) -> Option<(String, u64, u64)> {
@@ -112,12 +135,20 @@ impl Scenario for Long {
     }
 
     fn options(&self, _: &Parameters) -> Option<String> {
-        Some(if self.checked { "[test-switches]\nchecked = [\"all\"]\n".to_string() } else { String::new() })
+        Some(if self.checked { format!("[test-switches]\nchecked = [\"all\"]\nfixed-rng-seed = {CHECKED_RNG_SEED}\n") } else { String::new() })
+    }
+
+    fn mods(&self, _: &Parameters) -> Vec<PathBuf> {
+        if self.checked {
+            vec![crate::repo().join("xtask/src/scenario/mods/qa-complex")]
+        } else {
+            Vec::new()
+        }
     }
 
     fn minutes(&self) -> u32 {
         if self.checked {
-            7
+            10
         } else {
             15
         }
@@ -141,14 +172,14 @@ impl Scenario for Long {
         const LONG_1800_PARAMS: [Parameter; 3] = [
             Parameter { name: "save", default: "observer-1800.7.1", about: "the late save to play to the game's end date (1821.1.2)" },
             Parameter { name: "save_every", default: "10", about: "the years between two autosaves loaded in the game; at least one is" },
-            Parameter { name: "memory_mb", default: "8000", about: "the game's private bytes, in MB, it must stay under" },
+            Parameter { name: "memory_mb", default: "6000", about: "the game's private bytes, in MB, it must stay under" },
         ];
         const CHECKED_PARAMS: [Parameter; 6] = [
             Parameter { name: "years", default: "2", about: "early-game years to run from 1444.11.11" },
             Parameter { name: "late_save", default: "observer-1800.7.1", about: "late-game save to check after the early phase (empty to skip)" },
             Parameter { name: "late_years", default: "5", about: "late-game years to run on late_save" },
             Parameter { name: "save_every", default: "1", about: "years between autosaves loaded in the game" },
-            Parameter { name: "memory_mb", default: "8000", about: "the game's private bytes, in MB, it must stay under" },
+            Parameter { name: "memory_mb", default: "6000", about: "the game's private bytes, in MB, it must stay under" },
             Parameter {
                 name: "may_differ",
                 default: "",
@@ -224,9 +255,43 @@ fn play_long_1800(game: &mut Game, parameters: &Parameters, record: &mut Value) 
     let session = game.observe_with_no_country()?;
     game.check(session.observing && session.player.is_none(), format!("the game began in observe mode with no country in view, answered {session:?}"))?;
 
+    // Start-of-run AI world liveness + visual liveness baseline.
+    let liveness_start = snapshot::capture_liveness(game, &LATE_LIVENESS_COUNTRIES, &LATE_LIVENESS_PROVINCES)?;
+    let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(ProvinceId(151)), x: None, y: None, glide: Some(false) })?;
+    std::thread::sleep(Duration::from_millis(200));
+    let start_frame = visual::capture(game, Some(25))?;
+    start_frame.assert_not_blank(game, "long-1800 start frame")?;
+
     let lengths = stretches(days_between(session.date, end));
-    *record = json!({ "began": session.date.to_string(), "years": [], "loads": [] });
-    run_phase(game, "year", &lengths, save_every, memory_mb, record)?;
+    let mid_idx = lengths.len() / 2;
+    *record = json!({ "began": session.date.to_string(), "years": [], "loads": [], "liveness": [liveness_start] });
+    run_phase_with_mid(game, "year", &lengths, save_every, memory_mb, Some(mid_idx), record)?;
+
+    // End-of-run AI world liveness + visual liveness check.
+    let liveness_end = snapshot::capture_liveness(game, &LATE_LIVENESS_COUNTRIES, &LATE_LIVENESS_PROVINCES)?;
+    record["liveness"].as_array_mut().expect("liveness").push(json!(liveness_end));
+    let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(ProvinceId(183)), x: None, y: None, glide: Some(false) })?;
+    std::thread::sleep(Duration::from_millis(200));
+    let end_frame = visual::capture(game, Some(25))?;
+    end_frame.assert_not_blank(game, "long-1800 end frame")?;
+    visual::assert_frames_changed(game, &start_frame, &end_frame, 0.03, "long-1800 start vs end visual liveness")?;
+
+    let samples = record["liveness"].as_array().cloned().unwrap_or_default();
+    let any_wars = samples.iter().any(|s| s["sample_wars"].as_u64().unwrap_or(0) > 0);
+    game.check(
+        liveness_end.land_provinces_owned >= 2000 && liveness_end.distinct_owners >= 50,
+        format!("long-1800 world collapsed: {} owned land provinces across {} owners", liveness_end.land_provinces_owned, liveness_end.distinct_owners),
+    )?;
+    game.check(
+        liveness_end.sample_tech_sum >= liveness_start.sample_tech_sum && liveness_end.sample_tech_sum > 0,
+        format!("long-1800 tech regressed: {} -> {}", liveness_start.sample_tech_sum, liveness_end.sample_tech_sum),
+    )?;
+    game.check(liveness_end.sample_total_manpower > 0, format!("long-1800 sample total manpower collapsed to {}", liveness_end.sample_total_manpower))?;
+    let evolved = liveness_end.owner_fingerprint != liveness_start.owner_fingerprint
+        || liveness_end.sample_tech_sum > liveness_start.sample_tech_sum
+        || liveness_end.sample_total_manpower != liveness_start.sample_total_manpower
+        || any_wars;
+    game.check(evolved, "long-1800 AI world showed no observable evolution over 20 years")?;
 
     // Advance one day past END_DATE (1821.1.2 -> 1821.1.3) to verify EU4's
     // end-of-game boundary and confirm resuming is refused once the game is over.
@@ -240,6 +305,18 @@ fn play_long_1800(game: &mut Game, parameters: &Parameters, record: &mut Value) 
     game.return_to_menu()
 }
 
+fn read_checked_report(user: &eu4_harmony_folders::UserFolder) -> Vec<(String, u64, u64)> {
+    let report = std::fs::read_to_string(user.report()).unwrap_or_default();
+    report
+        .lines()
+        .skip_while(|l| !l.starts_with("Speed-ups checked against the game"))
+        .skip(1)
+        .map(|l| l.trim().to_string())
+        .take_while(|l| !l.is_empty())
+        .filter_map(|line| parse_check_line(&line))
+        .collect()
+}
+
 fn play_checked(game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
     let early_years = parameters.number("years")?;
     let late_save = parameters.text("late_save");
@@ -248,21 +325,91 @@ fn play_checked(game: &mut Game, parameters: &Parameters, record: &mut Value) ->
     let memory_mb = parameters.number("memory_mb")? as u64;
     let user = game.user()?;
     let mark = Mark::of(&user);
+    let fra = CountryTag(*b"FRA");
 
-    *record = json!({ "began": "1444.11.11", "years": [], "loads": [] });
+    *record = json!({ "began": "1444.11.11", "years": [], "loads": [], "vanilla_equivalence": {} });
 
-    // Phase 1: early game (new game from 1444.11.11).
+    // Phase 0: Vanilla reference snapshots (`game-paths = ["all"]`) with
+    // `fixed-rng-seed` (keeping multi-threaded AI active, never using `-seed`).
+    game.end();
+    game.options(Some(format!("[test-switches]\ngame-paths = [\"all\"]\nfixed-rng-seed = {CHECKED_RNG_SEED}\n")));
+    game.restart()?;
+
+    let _: Session = game.ask(&MenuRequest::Start { country: Some(fra) })?;
+    let () = game.ask(&TimeRequest::Pause {})?;
+    let vanilla_1444 = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+    game.return_to_menu()?;
+
+    let vanilla_1800 = if !late_save.is_empty() {
+        let save_name = crate::saves::save_name(&late_save);
+        game.ask::<Session>(&MenuRequest::Load { save: save_name })?;
+        game.observe_with_no_country()?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let snap = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        game.return_to_menu()?;
+        Some(snap)
+    } else {
+        None
+    };
+
+    // Phase 1a: Cold Harmony launch with `checked = ["all"]`, cleared
+    // `dlc_signature` (forces `dlc-verify`), cleared `shadercache` (nested-dir
+    // cache invalidation), and cleared `music.txt` (warmed for launch 2).
+    game.end();
+    let _ = std::fs::remove_file(user.path().join("dlc_signature"));
+    let _ = std::fs::remove_dir_all(user.path().join("shadercache"));
+    let _ = std::fs::remove_file(user.harmony().join("music.txt"));
+    game.options(Some(format!("[test-switches]\nchecked = [\"all\"]\nfixed-rng-seed = {CHECKED_RNG_SEED}\n")));
+    game.restart()?;
+
+    // Compare cold 1444 Harmony snapshot against vanilla reference (100% full fields).
+    let _: Session = game.ask(&MenuRequest::Start { country: Some(fra) })?;
+    let () = game.ask(&TimeRequest::Pause {})?;
+    let harmony_cold_1444 = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+    let diff_1444 = snapshot::diff_full(&vanilla_1444, &harmony_cold_1444);
+    record["vanilla_equivalence"]["cold_1444_diffs"] = json!(diff_1444);
+    game.check(diff_1444.is_empty(), format!("1444.11.11 Harmony cold start differed from vanilla paths: {diff_1444:?}"))?;
+    game.return_to_menu()?;
+    let launch1_parsed = read_checked_report(&user);
+
+    // Phase 1b: Second Harmony launch (now `music.txt` is populated, exercising
+    // `music` speed-up checks alongside all remaining 19 checkable speed-ups).
+    game.restart()?;
+
+    if let Some(vanilla_1800) = &vanilla_1800 {
+        let save_name = crate::saves::save_name(&late_save);
+        game.ask::<Session>(&MenuRequest::Load { save: save_name })?;
+        game.observe_with_no_country()?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let harmony_1800 = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        let diff_1800 = snapshot::diff_full(vanilla_1800, &harmony_1800);
+        record["vanilla_equivalence"]["load_1800_diffs"] = json!(diff_1800);
+        game.check(diff_1800.is_empty(), format!("1800 save Harmony load differed from vanilla paths: {diff_1800:?}"))?;
+
+        // Advance 5 days in 1800, return in-process, and verify fresh 1444 start
+        // with the same `fixed-rng-seed` still matches vanilla 100% full fields.
+        game.run(5)?;
+        game.return_to_menu()?;
+        let _: Session = game.ask(&MenuRequest::Start { country: Some(fra) })?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let harmony_warm_1444 = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        let diff_warm = snapshot::diff_full(&vanilla_1444, &harmony_warm_1444);
+        record["vanilla_equivalence"]["post_1800_return_1444_diffs"] = json!(diff_warm);
+        game.check(diff_warm.is_empty(), format!("post-1800 return 1444 start differed from vanilla paths: {diff_warm:?}"))?;
+        game.return_to_menu()?;
+    }
+
+    // Phase 2: early game (new game from 1444.11.11 in observe mode).
     if early_years > 0 {
         let session: Session = game.ask(&MenuRequest::Start { country: None })?;
         game.check(session.observing && session.player.is_none(), format!("the game began in observe mode with no country in view, answered {session:?}"))?;
         record["began"] = json!(session.date.to_string());
         let lengths = vec![YEAR; early_years as usize];
-        run_phase(game, "early year", &lengths, save_every, memory_mb, record)?;
+        run_phase_with_mid(game, "early year", &lengths, save_every, memory_mb, None, record)?;
         game.return_to_menu()?;
     }
 
-    // Phase 2: late game (observer-1800.7.1) to exercise large-map speed-ups
-    // (country-distances, army-checks, support-checks, modifier-sums, parallel-saves, token-lookup).
+    // Phase 3: late game (observer-1800.7.1) to exercise large-map speed-ups.
     if !late_save.is_empty() && late_years > 0 {
         let save_name = crate::saves::save_name(&late_save);
         game.ask::<Session>(&MenuRequest::Load { save: save_name })?;
@@ -272,9 +419,8 @@ fn play_checked(game: &mut Game, parameters: &Parameters, record: &mut Value) ->
             record["began"] = json!(session.date.to_string());
         }
         let lengths = vec![YEAR; late_years as usize];
-        run_phase(game, "late year", &lengths, save_every, memory_mb, record)?;
+        run_phase_with_mid(game, "late year", &lengths, save_every, memory_mb, None, record)?;
         if late_years == 1 {
-            // Ensure late-game autosave write + reload + post-reload days are checked too.
             let after = game.session()?.date;
             let began = Instant::now();
             let again = game.autosave_and_load()?;
@@ -284,31 +430,36 @@ fn play_checked(game: &mut Game, parameters: &Parameters, record: &mut Value) ->
             let stretch = Stretch::run(game, 30, "late post-reload (30 days)")?;
             record["years"].as_array_mut().expect("years").push(stretch);
         }
+        // Deterministically exercise AI `settlement-growth` (`0x1b5170` ->
+        // `0xbde10`) after the clean 1800 phase finishes: grant free colonists
+        // and tax surplus to several large AI nations via the trigger-only
+        // `qa_complex.10` event and advance 60 days so at least one idle
+        // colonizer scans its domestic provinces regardless of AI war RNG.
+        for tag in ["TUR", "FRA", "MNG", "RUS"] {
+            let _ = game.console(&format!("event qa_complex.10 {tag}"));
+        }
+        game.run(60)?;
         game.return_to_menu()?;
     }
 
     let differences: Vec<String> = mark.since(&user.core_log()).into_iter().filter(|l| l.contains(" differs from the game's: ")).collect();
-    let report = std::fs::read_to_string(user.report()).unwrap_or_default();
-    let checks: Vec<String> = report
-        .lines()
-        .skip_while(|l| !l.starts_with("Speed-ups checked against the game"))
-        .skip(1)
-        .map(|l| l.trim().to_string())
-        .take_while(|l| !l.is_empty())
-        .collect();
-    // A speed-up whose differences have their reasons may differ; the others
-    // must not, in a single answer, and every speed-up expected to run in this
-    // campaign must check at least one answer.
+    let launch2_parsed = read_checked_report(&user);
+    let mut totals: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for (name, checked, differed) in launch1_parsed.into_iter().chain(launch2_parsed) {
+        let entry = totals.entry(name).or_default();
+        entry.0 += checked;
+        entry.1 += differed;
+    }
+    let checks: Vec<String> =
+        totals.iter().map(|(name, (checked, differed))| format!("{name}: {checked} answer(s) checked, {differed} differing from the game's")).collect();
     let may_differ = listed(&parameters.text("may_differ"));
     let of = |line: &str| line.split("speed-up ").nth(1).and_then(|rest| rest.split(':').next()).unwrap_or("").to_string();
     let wrong: Vec<&String> = differences.iter().filter(|l| !may_differ.contains(&of(l))).collect();
-    let parsed: Vec<(String, u64, u64)> = checks.iter().filter_map(|line| parse_check_line(line)).collect();
-    let unexercised: Vec<&str> =
-        REQUIRED_CHECKED.iter().copied().filter(|name| parsed.iter().find(|(n, _, _)| n == name).is_none_or(|(_, checked, _)| *checked == 0)).collect();
-    let reported_diffs: Vec<String> = parsed
+    let unexercised: Vec<&str> = REQUIRED_CHECKED.iter().copied().filter(|name| totals.get(*name).is_none_or(|(checked, _)| *checked == 0)).collect();
+    let reported_diffs: Vec<String> = totals
         .iter()
-        .filter(|(name, _, differed)| *differed > 0 && !may_differ.contains(name))
-        .map(|(name, checked, differed)| format!("{name}: {differed} of {checked} differed"))
+        .filter(|(name, (_, differed))| *differed > 0 && !may_differ.contains(*name))
+        .map(|(name, (checked, differed))| format!("{name}: {differed} of {checked} differed"))
         .collect();
     record["checks"] = json!(checks);
     record["may_differ"] = json!(may_differ);
@@ -327,9 +478,17 @@ fn play_checked(game: &mut Game, parameters: &Parameters, record: &mut Value) ->
     )
 }
 
-fn run_phase(game: &mut Game, label: &str, lengths: &[u32], save_every: u32, memory_mb: u64, record: &mut Value) -> Played<()> {
+fn run_phase_with_mid(
+    game: &mut Game,
+    label: &str,
+    lengths: &[u32],
+    save_every: u32,
+    memory_mb: u64,
+    mid_liveness_after: Option<usize>,
+    record: &mut Value,
+) -> Played<()> {
     let years = lengths.len() as u32;
-    for (year, &days) in (1..=years).zip(lengths) {
+    for (idx, (year, &days)) in (1..=years).zip(lengths).enumerate() {
         let before = game.session()?.date;
         let stretch = Stretch::run(game, days, &format!("{label} {year}"))?;
         let after = game.session()?.date;
@@ -337,6 +496,10 @@ fn run_phase(game: &mut Game, label: &str, lengths: &[u32], save_every: u32, mem
         let private = stretch["priv"].as_u64().unwrap_or(0);
         record["years"].as_array_mut().expect("years").push(stretch);
         game.check(private < memory_mb, format!("the game's private bytes are {private} MB on {after}, over {memory_mb} MB"))?;
+        if mid_liveness_after == Some(idx) {
+            let mid = snapshot::capture_liveness(game, &LATE_LIVENESS_COUNTRIES, &LATE_LIVENESS_PROVINCES)?;
+            record["liveness"].as_array_mut().expect("liveness").push(json!(mid));
+        }
         if loads_after(year, years, save_every) {
             let began = Instant::now();
             let again = game.autosave_and_load()?;

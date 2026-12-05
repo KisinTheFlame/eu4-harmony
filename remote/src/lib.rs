@@ -610,6 +610,9 @@ groups! {
     @dev
     /// Bounded in-process performance measurements in a developer build.
     Performance(performance::PerformanceRequest, PerformanceAnswer),
+    @dev
+    /// Read-only framework UI layout and state inspection in a developer build.
+    FrameworkUi(framework_ui::FrameworkUiRequest, FrameworkUiAnswer),
     /// Mouse and keyboard input at screen positions, as the player gives it.
     Input(input::InputRequest, InputAnswer),
     /// The game on the player's desktop: a hidden start, showing and hiding it.

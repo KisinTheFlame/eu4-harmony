@@ -11,10 +11,11 @@
 mod d3d9;
 pub mod fonts_page;
 pub mod mods_window;
+pub mod software;
 pub mod text;
 pub mod widgets;
 
-use crate::base::settings::{self, FrameRateLimit, GameSpeed, Page, Settings, Shows};
+use crate::base::settings::{self, FrameRateLimit, GameSpeed, Page, Settings, Shows, ZoomCenter};
 use crate::base::troubleshooting::local_dumps;
 use crate::render::window_input as input;
 use crate::text::unicode::system_font::SystemFonts;
@@ -23,8 +24,19 @@ use eu4_harmony_loc::Language;
 use fonts_page::{FontSystem, FontsPage};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use widgets::{Action, ButtonStyle, Command, Measure, Rect, RowButton, Side, SliderFormat, Widget, Window};
+
+/// Callbacks wired once by `app` so `framework_ui` never depends on `session`.
+pub(crate) struct FrameworkUiHooks {
+    pub(crate) request_restart: fn() -> Result<(), String>,
+}
+
+static HOOKS: OnceLock<FrameworkUiHooks> = OnceLock::new();
+
+pub(crate) fn set_hooks(hooks: FrameworkUiHooks) {
+    let _ = HOOKS.set(hooks);
+}
 
 fn words(key: &str) -> String {
     loc::framework(lang::ui(), key, &[])
@@ -235,7 +247,7 @@ impl UiHost for LiveHost {
     }
 
     fn request_restart(&mut self) -> Result<(), String> {
-        crate::session::transition::request_restart()
+        HOOKS.get().map_or_else(|| Err("restart is unavailable".into()), |h| (h.request_restart)())
     }
 }
 
@@ -444,6 +456,7 @@ fn draw_tooltip(out: &mut Vec<Command>, measure: &dyn Measure, screen: (f32, f32
 /// The settings window's width, and its side list's, which chooses among
 /// its pages.
 const SETTINGS_WIDTH: f32 = 800.0;
+pub(crate) const NOTICE_WIDTH: f32 = 460.0;
 const SETTINGS_LIST: f32 = 204.0;
 
 /// Tooltip and footer key for settings that cannot be changed during a game.
@@ -517,6 +530,20 @@ fn setting_widgets(page: Page, shown: &Settings, options_base: &Settings, displa
                 status: None,
                 control: Box::new(Widget::Slider { id: setting.key, min, max, value: (field.get)(shown).clamp(min, max), format: SliderFormat::Fn(format) }),
             },
+            Shows::ZoomCenter { label, field } => {
+                let options = ZoomCenter::ALL
+                    .iter()
+                    .map(|choice| match choice {
+                        ZoomCenter::Cursor => words("EU4HARMONY_SETTINGS_ZOOM_CENTER_CURSOR"),
+                        ZoomCenter::Screen => words("EU4HARMONY_SETTINGS_ZOOM_CENTER_SCREEN"),
+                    })
+                    .collect();
+                Widget::Labeled {
+                    label: words(label),
+                    status: None,
+                    control: Box::new(Widget::Choice { id: setting.key, options, tooltips: Vec::new(), selected: (field.get)(shown).choice_index() }),
+                }
+            }
             Shows::GameSpeed { label, field } => {
                 let current = (field.get)(shown);
                 let index = current.slider_index();
@@ -755,6 +782,11 @@ fn read_back(w: &Window, next: &Settings, display_hz: u32, in_game: bool, chosen
             Shows::Slider { field, .. } => {
                 if let Some(value) = w.value(setting.key) {
                     (field.set)(chosen, value);
+                }
+            }
+            Shows::ZoomCenter { field, .. } => {
+                if let Some(center) = w.selected(setting.key).and_then(ZoomCenter::from_choice_index) {
+                    (field.set)(chosen, center);
                 }
             }
             Shows::GameSpeed { field, .. } => {
@@ -1128,6 +1160,7 @@ impl<H: UiHost> Shell<H> {
                 Shows::Toggle { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
                 Shows::FrameRate { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
                 Shows::Slider { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
+                Shows::ZoomCenter { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
                 Shows::GameSpeed { field, .. } => (field.set)(&mut settings.opened_next, (field.get)(&defaults)),
             }
         }
@@ -1265,7 +1298,7 @@ impl<H: UiHost> Shell<H> {
                 }
             }
             (Some(showing), _) => {
-                let mut window = Window::new(showing.title, vec![Widget::Label(showing.text)], 460.0);
+                let mut window = Window::new(showing.title, vec![Widget::Label(showing.text)], NOTICE_WIDTH);
                 window.center(measure, self.screen.0, self.screen.1);
                 window.y = ((self.screen.1 * 0.6 - window.height(measure)) / 2.0).max(0.0).round();
                 window.clamp_to_screen(measure);
@@ -1552,8 +1585,7 @@ impl<H: UiHost> Shell<H> {
 impl FrameworkUi {
     fn new() -> crate::base::Result<Self> {
         let ui_settings = Settings { language: Some(lang::ui()), ..settings::current() };
-        let face = SystemFonts::new().map(|fonts| ui_settings.ui_face(|f| fonts.has_family(f)))?;
-        let font = text::UiFont::new(&face)?;
+        let font = text::UiFont::for_settings(&ui_settings)?;
         Ok(Self { font, backend: d3d9::Backend::default(), shell: Shell::new(LiveHost::new()) })
     }
 
@@ -1612,11 +1644,12 @@ fn handle(event: input::Event) -> bool {
 
 /// Draws the framework UI on `device` (an `IDirect3DDevice9*`); called on the
 /// main thread once a frame, after the game's scene has ended, just before it
-/// presents.
+/// presents. `scale` is the game's clamped GUI scale and `in_game_menu` says
+/// whether the pause/ESC menu is currently open.
 ///
 /// # Safety
 /// `device` is null or the game's live device.
-pub unsafe fn frame(device: *mut c_void) {
+pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool) {
     let frame_number = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
     if FAILED.load(Ordering::Relaxed) || device.is_null() {
         return;
@@ -1636,14 +1669,11 @@ pub unsafe fn frame(device: *mut c_void) {
     }
     let ui = guard.as_mut().expect("just made");
     input::attach(handle);
-    // The framework UI is as large as the game's own, whatever its scale.
-    let scale = crate::native::memory().and_then(crate::native::objects::gui_scale).map_or(1.0, |(across, _)| across.clamp(0.5, 4.0));
     let pixels = unsafe { crate::render::d3d9::screen(device) };
     if pixels.0 <= 0.0 || pixels.1 <= 0.0 {
         return;
     }
     let menu = MAIN_MENU_FRAME.load(Ordering::Relaxed);
-    let in_game_menu = crate::native::memory().is_some_and(crate::session::sessions::in_game_menu_open);
     ui.font.set_scale(scale);
     ui.sync_font_language();
     if ui.shell.sync_frame(frame_number, (menu != u64::MAX).then_some(menu), in_game_menu, pixels, scale) {
@@ -1664,6 +1694,107 @@ pub fn device_reset() {
     if let Some(ui) = UI.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         ui.backend.release();
     }
+}
+
+/// Read-only inspection of the live framework UI layout and state for
+/// developer builds (`dev` feature). Never mutates UI state or bypasses input.
+#[cfg(feature = "dev")]
+pub(crate) fn answer_debug(
+    request: eu4_harmony_remote::framework_ui::FrameworkUiRequest,
+) -> std::result::Result<eu4_harmony_remote::framework_ui::FrameworkUiAnswer, eu4_harmony_remote::Error> {
+    use eu4_harmony_remote::{
+        framework_ui::{Control, FrameworkUiAnswer, FrameworkUiRequest, PixelRect, UiState},
+        Code, Error,
+    };
+
+    let FrameworkUiRequest::State {} = request;
+    let guard = UI.lock().unwrap_or_else(|e| e.into_inner());
+    let ui = guard.as_ref().ok_or_else(|| Error::new(Code::NotReady, "framework UI has not rendered a frame yet"))?;
+    let shell = &ui.shell;
+    let scale = shell.scale;
+    let to_px = |r: Rect| PixelRect { x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale };
+
+    let ctx = shell.corner_context();
+    let corner_context = match ctx {
+        CornerContext::None => "none",
+        CornerContext::MainMenu => "main_menu",
+        CornerContext::InGameMenu => "in_game_menu",
+    }
+    .to_string();
+
+    let corner_items = if ctx != CornerContext::None && !shell.modal() {
+        let w = |key: &str, args: &[(&str, &str)]| shell.host.words(key, args);
+        corner(ctx, shell.screen, &ui.font, &w)
+            .into_iter()
+            .map(|item| Control {
+                id: match item.opens {
+                    Opens::About => "about",
+                    Opens::Mods => "mods",
+                    Opens::Settings => "settings",
+                }
+                .into(),
+                kind: "corner".into(),
+                label: item.label,
+                enabled: true,
+                selected: None,
+                in_viewport: true,
+                rect: to_px(item.rect),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let active_modal = if shell.discard_prompt.is_some() {
+        "discard_prompt"
+    } else if shell.restart_prompt.is_some() {
+        "restart_prompt"
+    } else if shell.mods.is_some() {
+        "mods"
+    } else if shell.settings.is_some() {
+        "settings"
+    } else {
+        "none"
+    }
+    .to_string();
+
+    let settings_page = shell.settings.as_ref().and_then(|s| s.window.side.as_ref()).and_then(|side| Page::ALL.get(side.selected)).map(|p| {
+        match p {
+            Page::LanguageFonts => "language_fonts",
+            Page::Sessions => "sessions",
+            Page::GameSpeed => "game_speed",
+            Page::Achievements => "achievements",
+            Page::Display => "display",
+            Page::Sound => "sound",
+            Page::Advanced => "advanced",
+            Page::About => "about",
+        }
+        .to_string()
+    });
+
+    let inspected_window = shell.active_modal().or_else(|| shell.notice.as_ref().map(|(_, w)| w));
+    let (window, controls) = match inspected_window {
+        Some(w) => {
+            let (bounds, controls) = w.debug_controls(&ui.font, scale);
+            (Some(bounds), controls)
+        }
+        None => (None, Vec::new()),
+    };
+
+    Ok(FrameworkUiAnswer::State(UiState {
+        width: shell.screen.0 * scale,
+        height: shell.screen.1 * scale,
+        scale,
+        corner_context,
+        active_modal,
+        settings_page,
+        language: shell.display_language().id().to_string(),
+        notice_visible: shell.notice.is_some(),
+        notice_title: shell.notice.as_ref().map(|(_, w)| w.title.clone()),
+        corner_items,
+        window,
+        controls,
+    }))
 }
 
 #[cfg(test)]
@@ -1720,10 +1851,12 @@ mod tests {
         for (page, widgets) in Page::ALL.into_iter().zip(&pages) {
             let content: Vec<&Widget> = widgets.iter().filter(|w| !matches!(w, Widget::PageHeader(_) | Widget::Divider)).collect();
             if page == Page::Display {
-                assert_eq!(content.len(), 3);
+                assert_eq!(content.len(), 5);
                 assert!(matches!(content[0], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "frame_rate_limit", .. })));
                 assert!(matches!(content[1], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_smoothing", .. })));
                 assert!(matches!(content[2], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Slider { id: "zoom_step", .. })));
+                assert!(matches!(content[3], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_in_center", .. })));
+                assert!(matches!(content[4], Widget::Labeled { control, .. } if matches!(control.as_ref(), Widget::Choice { id: "zoom_out_center", .. })));
             } else if page == Page::GameSpeed {
                 assert_eq!(content.len(), 5);
                 for (i, widget) in content.iter().enumerate() {
@@ -1900,6 +2033,10 @@ mod tests {
             "EU4HARMONY_SETTINGS_FRAME_RATE_LIMIT" => "Frame rate limit".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_SMOOTHING" => "Map zoom smoothing".to_string(),
             "EU4HARMONY_SETTINGS_ZOOM_STEP" => "Map zoom step".to_string(),
+            "EU4HARMONY_SETTINGS_ZOOM_IN_CENTER" => "Map zoom-in center".to_string(),
+            "EU4HARMONY_SETTINGS_ZOOM_OUT_CENTER" => "Map zoom-out center".to_string(),
+            "EU4HARMONY_SETTINGS_ZOOM_CENTER_CURSOR" => "Mouse cursor".to_string(),
+            "EU4HARMONY_SETTINGS_ZOOM_CENTER_SCREEN" => "Screen center".to_string(),
             _ => key.to_string(),
         };
 
@@ -1967,6 +2104,27 @@ mod tests {
         let saved = chosen_settings(&window, &current, &page, 180, false);
         assert_eq!(saved.zoom_smoothing, 0);
         assert_eq!(saved.zoom_step, 200);
+        assert_eq!(saved.zoom_in_center, ZoomCenter::Cursor);
+        assert_eq!(saved.zoom_out_center, ZoomCenter::Cursor);
+
+        let _ = text_pos(&window, "Map zoom-in center");
+        let _ = text_pos(&window, "Map zoom-out center");
+        let screen_positions: Vec<(f32, f32)> = window
+            .draw(&Mono)
+            .into_iter()
+            .filter_map(|c| match c {
+                Command::Text { x, y, text, .. } if text == "Screen center" => Some((x + 2.0, y + 8.0)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(screen_positions.len(), 2);
+        assert_eq!(window.mouse_down(&Mono, screen_positions[0].0, screen_positions[0].1), Some(Action::Chose("zoom_in_center", 1)));
+        assert_eq!(window.mouse_down(&Mono, screen_positions[1].0, screen_positions[1].1), Some(Action::Chose("zoom_out_center", 1)));
+        window.footer_mut()[RESTART_LINE] = footer_notice(&window, &current, &current, &page, 180, false, &short_words);
+        assert_eq!(restart_shown(&mut window), "");
+        let saved = chosen_settings(&window, &current, &page, 180, false);
+        assert_eq!(saved.zoom_in_center, ZoomCenter::Screen);
+        assert_eq!(saved.zoom_out_center, ZoomCenter::Screen);
     }
 
     fn has_action_button(page: &[Widget], target: &str) -> bool {

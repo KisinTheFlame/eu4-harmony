@@ -12,7 +12,7 @@
 //!   RAII, flushes staged textures, and invokes `0x8183b0`;
 //! - [`reset_all`]: clears all staged presentation artifacts and wall-clock
 //!   anchors in one place on quiesce, idler switch, or shutdown.
-use super::{crossings, deferred, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, GATE, PREPARED_DRAW_THREAD};
+use super::{crossings, deferred, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD};
 use crate::native::memory::Memory;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -306,14 +306,12 @@ impl PresentationSubs for LiveSubs<'_> {
         impl Drop for DrawGuard {
             fn drop(&mut self) {
                 PREPARED_DRAW_THREAD.store(0, Ordering::Release);
-                GATE.end_draw_frame();
             }
         }
         PREPARED_DRAW_THREAD.store(crate::base::thread_id(), Ordering::Release);
         let _guard = DrawGuard;
 
         let watched = crate::native::probes::drawing_frame_begins(self.m);
-        GATE.begin_draw_frame(watched);
         unsafe { direct1(self.m, DRAWING)(idler) };
         crate::native::probes::drawing_frame_ends(watched);
     }

@@ -1,0 +1,4 @@
+qa_settlement_growth_boost = {
+	colonists = 2
+	global_tax_income = 60
+}

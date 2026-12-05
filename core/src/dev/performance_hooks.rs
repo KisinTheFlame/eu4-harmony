@@ -29,7 +29,7 @@ fn refresh_context() -> game::GResult<()> {
     }
     let paused = game::paused(m, &world)?;
     let target = if paused { None } else { crate::render::drawing::target_interval() };
-    performance::context(crate::session::sessions::number(), index as u32 + 1, paused, target);
+    performance::context(crate::base::runtime::session_number(), index as u32 + 1, paused, target);
     Ok(())
 }
 

@@ -16,7 +16,7 @@ English | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국�
 
 | | Unmodified game | With Harmony |
 | --- | :-: | :-: |
-| Crisp Chinese, Japanese and Korean text with system fonts plus free bundled defaults (Simplified Chinese, Japanese, Korean) and live font preview (no double-byte patch or bitmap font mod) | ✗ | ✓ |
+| Crisp Chinese, Japanese and Korean text with system fonts plus free bundled defaults (Simplified Chinese, Japanese, Korean) and live font preview — while keeping EU4's original bitmap fonts by default in European languages (no double-byte patch or bitmap font mod) | ✗ | ✓ |
 | Return to the main menu in seconds without restarting the game | ✗ | ✓ |
 | Load another save directly from an Ironman campaign | ✗ | ✓ |
 | Smoother map panning and zooming even at speed 5, with less late-game stutter | ✗ | ✓ |
@@ -43,13 +43,13 @@ First, subscribe to **Harmony** on the Steam Workshop and let Steam finish downl
 Press **Win + X** → **Terminal** (or **Windows PowerShell**), paste this line and press Enter. It only searches your local Steam libraries, backs up any existing `version.dll` to `version.dll.bak`, and copies Harmony's `version.dll` (nothing is downloaded):
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3837775887\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### Option B — Manual copy (mouse only, 3 steps)
 
 1. In Steam, right-click **Europa Universalis IV** → **Manage → Browse local files** to open the game folder.
-2. Open the Paradox launcher → **Mod library** → find **Harmony** → click **… → Show in folder** (or open `steamapps\workshop\content\236850\3837775887\` in your Steam library).
+2. Open the Paradox launcher → **Mod library** → find **Harmony** → click **… → Show in folder** (or open `steamapps\workshop\content\236850\3850559443\` in your Steam library).
 3. Copy `version.dll` into the game folder next to `eu4.exe`. (Windows may hide file extensions, showing `version` and `eu4`. Replace any older `version.dll`, or back it up first if you want to switch back later.)
 
 Start EU4 from the Paradox launcher as usual. Harmony needs no place in your playset; mods built on it are enabled in your playset like any mod. The main menu and in-game menu now show **Harmony v…**, **Mods** and **Settings** in the bottom-right corner.
@@ -66,8 +66,8 @@ Unsubscribe from Harmony and delete `version.dll` from the game folder (restore 
 
 ### Featured Harmony Mods
 
-- **[Convenience Tools](https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796)** ([GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)) — One-click country-wide Make States, Abandon States, and Raze in a native-style panel following vanilla rules.
-- **[Regional Combat](https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510)** ([GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)) — Assign an army an operating radius to automatically pursue enemies, retake lost provinces, and return when idle.
+- **[Convenience Tools](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528)** ([GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)) — One-click country-wide Make States, Abandon States, and Raze in a native-style panel following vanilla rules.
+- **[Regional Combat](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487)** ([GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)) — Assign an army an operating radius to automatically pursue enemies, retake lost provinces, and return when idle.
 
 ### FAQ
 
@@ -135,7 +135,7 @@ Where to learn more:
 
 ### Remote control & automation
 
-A program or AI can drive the game as a player (or headless in the background) via `eu4-harmony game <capability> [<arguments>]`, returning JSON:
+A program or AI can drive the game as a player (or hidden in the background) via `eu4-harmony game <capability> [<arguments>]`, returning JSON:
 
 ```powershell
 eu4-harmony start --hidden                 # launch hidden; Steam must be running
@@ -147,7 +147,7 @@ eu4-harmony game screenshot --out shot.png
 eu4-harmony game menu return               # return to the main menu
 ```
 
-In observe mode (`menu start` without a tag), use `session view FRA` / `session leave_view` to switch perspectives ([docs/game/countries/countries.md](docs/game/countries/countries.md)). Remote control is off by default: `eu4-harmony start` enables it for that session automatically, or you can enable **Enable remote control** in **Harmony settings → Advanced** and restart the game. When enabled, it listens only for the active Windows user on localhost; add `--as-game` for omniscient/script-level access ([ADR requests-act-as-the-player-or-as-the-game](docs/adr/2026-11-11-requests-act-as-the-player-or-as-the-game.md)). Run `eu4-harmony wiki remote` for details.
+In observe mode (`menu start` without a tag), use `session view FRA` / `session leave_view` to switch perspectives ([docs/game/countries/countries.md](docs/game/countries/countries.md)). Remote control is off by default: `eu4-harmony start` enables it for that session automatically, or you can enable **Enable remote control** in **Harmony settings → Advanced** and restart the game. When enabled, it listens only for the active Windows user on localhost; add `--as-game` for game-level access ([ADR requests-act-as-the-player-or-as-the-game](docs/adr/2026-11-11-requests-act-as-the-player-or-as-the-game.md)). Run `eu4-harmony wiki remote` for details.
 
 ---
 

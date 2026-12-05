@@ -527,6 +527,8 @@ pub struct Window {
     slide: Option<(&'static str, usize, Instant)>,
     /// Optional per-option font faces for dropdown lists (e.g. font family selectors).
     option_faces: HashMap<&'static str, Vec<Option<Face>>>,
+    /// Whether the title bar includes a close button (`×`).
+    closable: bool,
 }
 
 /// One laid-out piece of a window.
@@ -600,7 +602,15 @@ impl Window {
             mouse: (-1.0, -1.0),
             slide: None,
             option_faces: HashMap::new(),
+            closable: true,
         }
+    }
+
+    /// Removes the title bar close button (`×`), for transient non-dismissible
+    /// windows such as the proxy restart notice.
+    pub fn without_close(mut self) -> Self {
+        self.closable = false;
+        self
     }
 
     /// The window with a list down its left side.
@@ -1057,8 +1067,8 @@ impl Window {
         let inner_x = r.x + FONT_CARD_PAD_X;
         let inner_w = (r.w - 2.0 * FONT_CARD_PAD_X).max(120.0);
         let top_y = r.y + FONT_CARD_PAD_Y;
-        let role_w = (inner_w * 0.24).clamp(64.0, 134.0).round();
-        let weight_w = (inner_w * 0.24).clamp(92.0, 124.0).round();
+        let role_w = (inner_w * 0.30).clamp(64.0, 172.0).round();
+        let weight_w = (inner_w * 0.22).clamp(92.0, 118.0).round();
         let family_w = (inner_w - role_w - 8.0 - weight_w - 8.0).max(80.0).round();
         let role = Rect { x: inner_x, y: top_y, w: role_w, h: FONT_CARD_TOP_H };
         let family = Rect { x: role.x + role.w + 8.0, y: top_y, w: family_w, h: FONT_CARD_TOP_H };
@@ -1782,7 +1792,7 @@ impl Window {
                 return None;
             }
         }
-        if self.close_box().contains(x, y) {
+        if self.closable && self.close_box().contains(x, y) {
             return Some(Action::Closed);
         }
         if (Rect { x: self.x, y: self.y, w: self.width, h: TITLE }).contains(x, y) {
@@ -2295,18 +2305,20 @@ impl Window {
         }
 
         // Subtle hover-only close button.
-        let close = self.close_box();
-        if hover(&close) {
-            out.push(Command::RoundFill { rect: close, color: NAV_HOVER, radius: RADIUS_CTRL });
+        if self.closable {
+            let close = self.close_box();
+            if hover(&close) {
+                out.push(Command::RoundFill { rect: close, color: NAV_HOVER, radius: RADIUS_CTRL });
+            }
+            let close_w = measure.width("×", TEXT_SIZE);
+            out.push(Command::text(
+                close.x + ((close.w - close_w) / 2.0).round(),
+                close.y + ((close.h - TEXT_SIZE) / 2.0).round() - 2.0,
+                "×".into(),
+                TEXT_SIZE,
+                if hover(&close) { TEXT } else { MUTED_TEXT },
+            ));
         }
-        let close_w = measure.width("×", TEXT_SIZE);
-        out.push(Command::text(
-            close.x + ((close.w - close_w) / 2.0).round(),
-            close.y + ((close.h - TEXT_SIZE) / 2.0).round() - 2.0,
-            "×".into(),
-            TEXT_SIZE,
-            if hover(&close) { TEXT } else { MUTED_TEXT },
-        ));
 
         // Scrollable body area clipped cleanly to its viewport.
         let viewport = self.body_viewport(measure);
@@ -2383,6 +2395,210 @@ impl Window {
             }
         }
         out
+    }
+
+    /// Read-only inspection of the window's bounds and interactive controls in
+    /// physical pixels (`gui * scale`), for developer-build QA verification.
+    #[cfg(feature = "dev")]
+    pub fn debug_controls(
+        &self,
+        measure: &dyn Measure,
+        scale: f32,
+    ) -> (eu4_harmony_remote::framework_ui::PixelRect, Vec<eu4_harmony_remote::framework_ui::Control>) {
+        use eu4_harmony_remote::framework_ui::{Control, PixelRect};
+
+        let to_px = |r: Rect| PixelRect { x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale };
+        let center_in = |r: Rect, clip: Rect| clip.contains(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let bounds = self.bounds(measure);
+        let body_vp = self.body_viewport(measure);
+        let mut out = Vec::new();
+
+        if self.closable {
+            let r = self.close_box();
+            out.push(Control {
+                id: "close".into(), kind: "close".into(), label: "×".into(), enabled: true, selected: None, in_viewport: true, rect: to_px(r)
+            });
+        }
+
+        if let Some(side) = &self.side {
+            for (index, r) in self.side_rows() {
+                if let Some(label) = side.items.get(index) {
+                    out.push(Control {
+                        id: format!("side:{index}"),
+                        kind: "side".into(),
+                        label: label.clone(),
+                        enabled: true,
+                        selected: Some(index == side.selected),
+                        in_viewport: true,
+                        rect: to_px(r),
+                    });
+                }
+            }
+        }
+
+        let push_leaf = |out: &mut Vec<Control>, w: &Widget, r: Rect, enabled: bool, in_vp: bool| match w.kind() {
+            Widget::Button { id, label, .. } => {
+                out.push(Control {
+                    id: (*id).into(),
+                    kind: "button".into(),
+                    label: label.clone(),
+                    enabled,
+                    selected: None,
+                    in_viewport: in_vp,
+                    rect: to_px(r),
+                });
+            }
+            Widget::Dropdown { id, options, selected } => {
+                let label = options.get(*selected).cloned().unwrap_or_default();
+                out.push(Control { id: (*id).into(), kind: "dropdown".into(), label, enabled, selected: None, in_viewport: in_vp, rect: to_px(r) });
+            }
+            Widget::Choice { id, options, selected, .. } => {
+                for (idx, (opt, seg)) in options.iter().zip(Self::segments(r, options.len())).enumerate() {
+                    out.push(Control {
+                        id: format!("{id}:{idx}"),
+                        kind: "choice".into(),
+                        label: opt.clone(),
+                        enabled,
+                        selected: Some(idx == *selected),
+                        in_viewport: in_vp,
+                        rect: to_px(seg),
+                    });
+                }
+            }
+            Widget::Slider { id, min, value, format, .. } => {
+                out.push(Control {
+                    id: (*id).into(),
+                    kind: "slider".into(),
+                    label: format.text(*min, *value),
+                    enabled,
+                    selected: None,
+                    in_viewport: in_vp,
+                    rect: to_px(r),
+                });
+            }
+            _ => {}
+        };
+
+        let mut push_slots = |slots: Vec<Slot>, clip: Option<Rect>| {
+            for slot in slots {
+                let Slot::Control(i, r) = slot else { continue };
+                let raw_enabled = self.raw_widget(i).enabled();
+                let in_vp = clip.is_none_or(|vp| center_in(r, vp));
+                match self.widget(i) {
+                    Widget::Toggle { id, label, on } => {
+                        out.push(Control {
+                            id: (*id).into(),
+                            kind: "toggle".into(),
+                            label: label.clone(),
+                            enabled: raw_enabled,
+                            selected: Some(*on),
+                            in_viewport: in_vp,
+                            rect: to_px(r),
+                        });
+                    }
+                    Widget::AboutHero { link_id, link_label, .. } => {
+                        let link_top = r.y + HERO_PAD_Y + HEADING_LINE + 4.0;
+                        let link_rect = Rect { x: r.x + HERO_PAD_X, y: link_top, w: (r.w - 2.0 * HERO_PAD_X).max(16.0), h: (r.y + r.h - link_top).max(16.0) };
+                        out.push(Control {
+                            id: (*link_id).into(),
+                            kind: "link".into(),
+                            label: link_label.clone(),
+                            enabled: raw_enabled,
+                            selected: None,
+                            in_viewport: in_vp,
+                            rect: to_px(link_rect),
+                        });
+                    }
+                    Widget::Labeled { label, status, control } => {
+                        let layout = Self::labeled_rects(measure, r, label, status.as_deref(), control);
+                        let c_in_vp = clip.is_none_or(|vp| center_in(layout.control, vp));
+                        push_leaf(&mut out, control, layout.control, raw_enabled && control.enabled(), c_in_vp);
+                    }
+                    Widget::FontGroup {
+                        family_id,
+                        families,
+                        family_selected,
+                        weight_id,
+                        weights,
+                        weight_selected,
+                        weight_enabled,
+                        outline_toggle,
+                        outline_enabled,
+                        ..
+                    } => {
+                        let sub = Self::font_group_rects(r, outline_toggle.is_some());
+                        out.push(Control {
+                            id: (*family_id).into(),
+                            kind: "dropdown".into(),
+                            label: families.get(*family_selected).cloned().unwrap_or_default(),
+                            enabled: raw_enabled,
+                            selected: None,
+                            in_viewport: clip.is_none_or(|vp| center_in(sub.family, vp)),
+                            rect: to_px(sub.family),
+                        });
+                        out.push(Control {
+                            id: (*weight_id).into(),
+                            kind: "dropdown".into(),
+                            label: weights.get(*weight_selected).cloned().unwrap_or_default(),
+                            enabled: raw_enabled && *weight_enabled,
+                            selected: None,
+                            in_viewport: clip.is_none_or(|vp| center_in(sub.weight, vp)),
+                            rect: to_px(sub.weight),
+                        });
+                        if let (Some((oid, olabel, on)), Some(orect)) = (outline_toggle, sub.outline) {
+                            out.push(Control {
+                                id: (*oid).into(),
+                                kind: "toggle".into(),
+                                label: olabel.clone(),
+                                enabled: raw_enabled && *outline_enabled,
+                                selected: Some(*on),
+                                in_viewport: clip.is_none_or(|vp| center_in(orect, vp)),
+                                rect: to_px(orect),
+                            });
+                        }
+                    }
+                    Widget::ButtonRow(buttons) => {
+                        for (button, rect) in buttons.iter().zip(Self::row_button_rects(measure, r, buttons)) {
+                            out.push(Control {
+                                id: button.id.into(),
+                                kind: "button".into(),
+                                label: button.label.clone(),
+                                enabled: raw_enabled && button.enabled,
+                                selected: None,
+                                in_viewport: clip.is_none_or(|vp| center_in(rect, vp)),
+                                rect: to_px(rect),
+                            });
+                        }
+                    }
+                    other => push_leaf(&mut out, other, r, raw_enabled, in_vp),
+                }
+            }
+        };
+
+        push_slots(self.body_slots(measure), Some(body_vp));
+        push_slots(self.footer_slots(measure), None);
+
+        if let Some((list, open_id)) = self.open_list(measure) {
+            if let Some((_, options, selected)) = self.find_dropdown(measure, open_id) {
+                let rows = ((list.h - 2.0 * DROPDOWN_PAD) / DROPDOWN_ROW).round().max(1.0) as usize;
+                let scroll = self.dropdown_scroll(options.len(), rows);
+                let row_w = if options.len() > rows { list.w - SCROLL_BAR - 12.0 } else { list.w - 8.0 };
+                for (slot, index) in (scroll..options.len()).take(rows).enumerate() {
+                    let row = Rect { x: list.x + 4.0, y: list.y + DROPDOWN_PAD + slot as f32 * DROPDOWN_ROW, w: row_w, h: DROPDOWN_ROW };
+                    out.push(Control {
+                        id: format!("{open_id}:{index}"),
+                        kind: "dropdown_option".into(),
+                        label: options[index].clone(),
+                        enabled: true,
+                        selected: Some(index == selected),
+                        in_viewport: true,
+                        rect: to_px(row),
+                    });
+                }
+            }
+        }
+
+        (to_px(bounds), out)
     }
 }
 
@@ -2603,6 +2819,14 @@ mod tests {
         w.mouse_up();
         w.mouse_move(tx + 100.0, ty + 100.0);
         assert_eq!((w.x, w.y), (tx + 50.0 - 20.0, ty + 30.0 - 10.0));
+    }
+
+    #[test]
+    fn without_close_omits_close_button_and_hit_test() {
+        let mut w = Window::new("Harmony", vec![Widget::Label("Restarting".into())], 460.0).without_close();
+        assert!(!w.draw(&Mono).iter().any(|c| matches!(c, Command::Text { text, .. } if text == "×")));
+        let close = w.close_box();
+        assert_eq!(w.mouse_down(&Mono, close.x + close.w / 2.0, close.y + close.h / 2.0), None);
     }
 
     #[test]

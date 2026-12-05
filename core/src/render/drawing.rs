@@ -36,8 +36,6 @@ mod slides;
 mod staged;
 mod tooltip;
 
-pub(crate) use crossings::SCENE_BEGINS;
-
 use crate::base::called_by_game;
 use crate::native::hooks::Call;
 use crate::native::memory::Memory;
@@ -137,7 +135,7 @@ const HEAD: usize = 0x8185e7;
 const HEAD_GOES_ON: usize = 0x8185ee;
 const HEAD_END: usize = 0x818661;
 /// The settings' global, which the head's first instruction reads.
-pub(crate) const SETTINGS: usize = 0x242bde8;
+use crate::native::objects::application::globals::SETTINGS;
 /// The application, its graphical map, session, and current idler.
 const APP: usize = 0x242bf50;
 const APP_IDLER: usize = 0x40;
@@ -1104,7 +1102,7 @@ fn run_idle_full_frame(m: &Memory, orig: InGameFrame, idler: usize) {
 
 /// Runs `0x8183b0(idler)` on the OS main thread with `HEAD` and `PASSES`
 /// rebuilds skipped (already performed during `prepare`), while holding
-/// `PresentationLock` up to `Present`.
+/// `PresentationLock` through `Present`.
 fn run_prepared_draw(m: &Memory, idler: usize, seq: u64, length: f32, is_l1: bool) {
     let _learn = LearnLocksGuard::enter();
     staged::draw_prepared(m, idler, seq, length, is_l1);
@@ -1447,14 +1445,6 @@ fn main_draws(m: &Memory) -> bool {
 
 fn must_draw_here(m: &Memory) -> bool {
     main_draws(m)
-}
-
-/// Releases `PresentationLock` right before Direct3D 9 `Present` on the OS main
-/// thread so simulation crossings never wait behind VSync.
-pub(super) fn present_begins() {
-    if on_main() {
-        GATE.release_presentation_before_present();
-    }
 }
 
 #[cfg(feature = "dev")]

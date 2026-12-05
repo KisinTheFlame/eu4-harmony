@@ -36,7 +36,7 @@ Steam:
   content = "dist/my-mod"
   cover = "media/thumbnail.png"
   tags = ["Gameplay", "Utilities"]
-  required_items = [3837775887]  # e.g. Harmony's Workshop item id
+  required_items = [3850559443]  # e.g. Harmony's Workshop item id
   slides = ["media/01.png", "media/02.png"]
 
   [titles]

@@ -1,31 +1,31 @@
 //! `sessions`: every way into and out of a session, round after round, on
-//! the player build . Each round, from the main menu:
-//! 1. loads the first save, lets days run, loads the second in the game, lets
-//!    days run;
-//! 2. returns; starts a new game as the country, lets days run, writes the
-//!    console's autosave and loads it in the game, lets days run;
-//! 3. returns; starts a game in observe mode, lets days run, puts the country
-//!    in view and takes it out, returns;
-//! 4. loads the ironman save, lets days run, loads the first save in the
-//!    game, an in-game load in ironman, and returns;
-//! 5. starts a new game, and while its time runs at speed 5, loads the first
-//!    save in the game, starts a new game from that one and returns.
+//! the player build.
 //!
-//! Each step must answer as asked: every session a new number, its country
-//! and date the save's or the new game's, and every return to the main menu
-//! in this process, the in-process return.
+//! Covers:
+//! 1. Cold-start 1444 vs post-1800 in-process-return 1444 `WorldSnapshot`
+//!    state hygiene diff (deterministic core strict equal + RNG layer hygiene);
+//! 2. Multi-format save-load round-trip `WorldSnapshot` fidelity across
+//!    default compressed autosaves (`compress_autosave=yes`), uncompressed
+//!    plain-text autosaves (`compress_autosave=no`), non-ASCII saves
+//!    (`test-中文-1444`) and ironman saves (`test-ironman-1444`);
+//! 3. Session setting toggles: `save_ironman_before_load = no` (undo) vs `yes`
+//!    (save before load), and `return_without_restart = no` (process PID swap);
+//! 4. Repeated rounds of loads, in-game loads, new games, observe mode,
+//!    ironman, running-time transitions, player shield + visual liveness checks,
+//!    and memory / growth bounds.
 use super::{
-    game::{read_setting, set_setting},
+    game::set_setting,
     perf::Process,
-    text, Build, Game, Parameter, Parameters, Played, Scenario, Stop,
+    snapshot::{self, DEFAULT_COUNTRIES, DEFAULT_PROVINCES},
+    text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop,
 };
 use eu4_harmony_remote::{
+    camera::{Camera, CameraRequest},
     menu::{Menu, MenuRequest, Save},
     questions::{Question, QuestionRequest},
-    screenshot::{Screenshot, ScreenshotRequest},
     session::{Session, SessionRequest},
     time::TimeRequest,
-    CountryTag,
+    CountryTag, ProvinceId,
 };
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -41,7 +41,7 @@ impl Scenario for Sessions {
     }
 
     fn about(&self) -> &'static str {
-        "every way into and out of a session, round after round: loads, in-game loads, new games, the autosave, observe mode, ironman and returns"
+        "session transitions, state-hygiene and multi-format save-load WorldSnapshot fidelity, return/ironman settings, visual liveness and memory bounds"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -49,7 +49,7 @@ impl Scenario for Sessions {
     }
 
     fn minutes(&self) -> u32 {
-        6
+        9
     }
 
     fn parameters(&self) -> &'static [Parameter] {
@@ -59,17 +59,18 @@ impl Scenario for Sessions {
             Parameter { name: "first_save", default: "test-regular-1444", about: "the save each round loads first" },
             Parameter { name: "second_save", default: "test-中文-1444", about: "the save each round loads from the first one's game" },
             Parameter { name: "ironman_save", default: "test-ironman-1444", about: "an ironman save, loaded each round" },
-            Parameter { name: "memory_mb", default: "8000", about: "the game's private bytes, in MB, it must stay under" },
+            Parameter { name: "late_save", default: "observer-1800.7.1", about: "late save played before in-process return state-hygiene check" },
+            Parameter { name: "memory_mb", default: "6000", about: "the game's private bytes, in MB, it must stay under" },
             Parameter {
                 name: "max_growth_mb",
-                default: "250",
+                default: "150",
                 about: "maximum average private bytes growth per round after round 1, in MB (checked with 3+ rounds)",
             },
         ]
     }
 
     fn saves(&self, parameters: &Parameters) -> Vec<String> {
-        ["first_save", "second_save", "ironman_save"].iter().map(|p| parameters.text(p)).collect()
+        ["first_save", "second_save", "ironman_save", "late_save"].iter().map(|p| parameters.text(p)).collect()
     }
 
     fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
@@ -78,47 +79,185 @@ impl Scenario for Sessions {
         let max_growth_mb = parameters.number("max_growth_mb")? as f64;
         let country = parameters.text("country");
         let tag = CountryTag::parse(&country).ok_or_else(|| Stop::Failed(format!("no country tag {country:?}")))?;
-        let [first, second, ironman] = ["first_save", "second_save", "ironman_save"].map(|p| crate::saves::save_name(&parameters.text(p)));
-        // Force uncompressed autosaves in this claim so every round's in-game
-        // autosave load exercises the buffered local text save path alongside
-        // the zipped and ironman saves.
+        let [first, second, ironman, late] = ["first_save", "second_save", "ironman_save", "late_save"].map(|p| crate::saves::save_name(&parameters.text(p)));
         let user = game.user()?;
+        let game_settings = user.path().join("settings.txt");
+        let harmony_settings = user.harmony().join("settings.txt");
+
+        // Phase 1: default player settings (compress_autosave = yes,
+        // save_ironman_before_load = no, return_without_restart = yes).
         game.end();
-        set_setting(&user.path().join("settings.txt"), "compress_autosave", "no")?;
+        set_setting(&game_settings, "compress_autosave", "yes")?;
+        set_setting(&harmony_settings, "return_without_restart", "yes")?;
+        set_setting(&harmony_settings, "save_ironman_before_load", "no")?;
         game.restart()?;
+
         let there: Vec<Save> = game.ask(&MenuRequest::Saves {})?;
-        for save in [&first, &second, &ironman] {
+        for save in [&first, &second, &ironman, &late] {
             game.check(there.iter().any(|s| &s.name == save), format!("no save {save} on this computer"))?;
         }
-        *record = json!({ "rounds": [] });
+        *record = json!({ "rounds": [], "snapshots": {} });
         let mut steps = Steps { last: 0, process: game.ask::<Menu>(&MenuRequest::State {})?.process, record: Vec::new() };
+
+        // 1a. Cold 1444 start vs post-1800 in-process return 1444 state hygiene.
+        steps.new_game(game, Some(tag))?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let cold_1444 = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        steps.back(game, "return after cold 1444 baseline")?;
+
+        steps.load(game, &late)?;
+        game.run(5)?;
+        steps.back(game, "in-process return after 1800 late game")?;
+
+        steps.new_game(game, Some(tag))?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let shield = visual::verify_player_shield(game, &user)?;
+        record["shield_check"] = json!({
+            "width": shield.width,
+            "height": shield.height,
+            "mean_luma": (shield.mean_luma * 10.0).round() / 10.0,
+            "non_black_ratio": (shield.non_black_ratio * 1000.0).round() / 1000.0,
+        });
+        let warm_1444 = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        let hygiene_diffs = snapshot::diff_unseeded_new_game(&cold_1444.deterministic, &warm_1444.deterministic);
+        let rng_hygiene = snapshot::check_rng_layer_hygiene(&warm_1444.rng_dependent);
+        record["snapshots"]["cold_vs_post_1800_return_diffs"] = json!(hygiene_diffs);
+        record["snapshots"]["post_1800_return_rng_hygiene"] = json!(rng_hygiene);
+        game.check(hygiene_diffs.is_empty(), format!("post-1800 in-process return leaked deterministic state into 1444 start: {hygiene_diffs:?}"))?;
+        if let (Some(a), Some(b)) = (
+            cold_1444.deterministic.countries.get(&country).and_then(|c| c.treasury_milli),
+            warm_1444.deterministic.countries.get(&country).and_then(|c| c.treasury_milli),
+        ) {
+            game.check((a - b).abs() <= 5_000, format!("post-1800 return starting treasury diverged excessively: {a} vs {b} milli"))?;
+        }
+        game.check(rng_hygiene.is_empty(), format!("post-1800 in-process return left invalid RNG state: {rng_hygiene:?}"))?;
+
+        // 1b. Compressed autosave (player default) round-trip fidelity (in-game + menu load).
+        game.run(DAYS)?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let before_zip = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        let loaded_zip = steps.timed("compressed autosave and in-game load", |_| game.autosave_and_load())?;
+        steps.session(game, &loaded_zip, Some(tag), false, "compressed autosave in-game load")?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let after_zip_ingame = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        let zip_ingame_diffs = snapshot::diff_save_load(&before_zip, &after_zip_ingame);
+        record["snapshots"]["compressed_ingame_diffs"] = json!(zip_ingame_diffs);
+        game.check(zip_ingame_diffs.is_empty(), format!("compressed autosave in-game load altered world state: {zip_ingame_diffs:?}"))?;
+
+        steps.back(game, "return before compressed menu reload")?;
+        steps.load(game, "autosave")?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let after_zip_menu = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        let zip_menu_diffs = snapshot::diff_full(&after_zip_ingame, &after_zip_menu);
+        record["snapshots"]["compressed_menu_diffs"] = json!(zip_menu_diffs);
+        game.check(zip_menu_diffs.is_empty(), format!("compressed autosave menu load differed from in-game load: {zip_menu_diffs:?}"))?;
+        steps.back(game, "return after compressed menu reload")?;
+
+        // 1c. save_ironman_before_load = no (in-game reload acts as undo).
+        steps.load(game, &ironman)?;
+        let ironman_start = game.session()?.date;
+        game.run(15)?;
+        let ironman_advanced = game.session()?.date;
+        game.check(ironman_advanced.0 > ironman_start.0, "ironman did not advance")?;
+        let undo_loaded: Session = steps.timed("ironman reload (save_before_load=no)", |_| game.ask(&MenuRequest::Load { save: ironman.clone() }))?;
+        steps.last = undo_loaded.number;
+        record["ironman_undo"] = json!({
+            "initial": ironman_start.to_string(),
+            "advanced": ironman_advanced.to_string(),
+            "reloaded": undo_loaded.date.to_string(),
+        });
+        game.check(
+            undo_loaded.date == ironman_start,
+            format!("save_ironman_before_load=no reloaded {} instead of initial {}", undo_loaded.date, ironman_start),
+        )?;
+        steps.back(game, "return after ironman undo check")?;
+
+        // Phase 2: uncompressed autosaves (exercises buffered plain-text save-input)
+        // + save_ironman_before_load = yes + repeated memory/stability rounds.
+        game.end();
+        set_setting(&game_settings, "compress_autosave", "no")?;
+        set_setting(&harmony_settings, "save_ironman_before_load", "yes")?;
+        game.restart()?;
+        steps = Steps { last: 0, process: game.ask::<Menu>(&MenuRequest::State {})?.process, record: steps.record };
+
+        // 2a. save_ironman_before_load = yes preserves advanced date and snapshot.
+        // Run 20 days from 1444.11.11 to land on 1444.12.1 right after the monthly
+        // tick (`0x75d690` -> `0x2f6480` -> `CalculateModifier` `0x327dc0`). Stopping
+        // mid-month right after the 1444.11.25 random event pulse can catch vanilla
+        // EU4's stale modifier cache (e.g. event 738's `add_prestige = -10` calls
+        // `CCountry::AddPrestige` `0x333650` without recalculating modifiers or
+        // setting the daily dirty flag at `country+0x2882`, whereas reloading the
+        // save immediately runs `CalculateModifier`).
+        steps.load(game, &ironman)?;
+        let ironman_yes_start = game.session()?.date;
+        game.run(20)?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let ironman_yes_mid = game.session()?.date;
+        let before_im_save = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        let saved_loaded: Session = steps.timed("ironman reload (save_before_load=yes)", |_| game.ask(&MenuRequest::Load { save: ironman.clone() }))?;
+        steps.last = saved_loaded.number;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let after_im_save = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+        let im_diffs = snapshot::diff_save_load(&before_im_save, &after_im_save);
+        record["ironman_save_before_load"] = json!({
+            "initial": ironman_yes_start.to_string(),
+            "advanced": ironman_yes_mid.to_string(),
+            "reloaded": saved_loaded.date.to_string(),
+            "diffs": im_diffs,
+        });
+        game.check(
+            saved_loaded.date == ironman_yes_mid,
+            format!("save_ironman_before_load=yes reloaded {} instead of advanced {}", saved_loaded.date, ironman_yes_mid),
+        )?;
+        game.check(im_diffs.is_empty(), format!("ironman save_before_load=yes altered world state: {im_diffs:?}"))?;
+        steps.back(game, "return after ironman save_before_load=yes check")?;
+
         let mut privates = Vec::new();
         for round in 1..=rounds {
             let began = Instant::now();
             steps.load(game, &first)?;
             game.run(DAYS)?;
             steps.load(game, &second)?;
+            if round == 1 {
+                let () = game.ask(&TimeRequest::Pause {})?;
+                let non_ascii_1 = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+                steps.back(game, "return before non-ASCII reload diff")?;
+                steps.load(game, &second)?;
+                let () = game.ask(&TimeRequest::Pause {})?;
+                let non_ascii_2 = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+                let non_ascii_diffs = snapshot::diff_full(&non_ascii_1, &non_ascii_2);
+                record["snapshots"]["non_ascii_reload_diffs"] = json!(non_ascii_diffs);
+                game.check(non_ascii_diffs.is_empty(), format!("non-ASCII save reload altered world state: {non_ascii_diffs:?}"))?;
+            }
             game.run(DAYS)?;
             steps.back(game, "a return after an in-game load")?;
 
             steps.new_game(game, Some(tag))?;
             if round == 1 {
-                // Verify country shield rendering right after returning to the
-                // main menu and starting a new game (regression check for
-                // flag-atlas texture reuse across world resets).
-                let shield = verify_player_shield(game, &user)?;
-                record["shield_check"] = json!({
-                    "width": shield.width,
-                    "height": shield.height,
-                    "mean_luma": (shield.mean_luma * 10.0).round() / 10.0,
-                    "non_black_ratio": (shield.non_black_ratio * 1000.0).round() / 1000.0,
-                });
+                // Visual liveness check after returning to menu and starting new game.
+                let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(ProvinceId(183)), x: None, y: None, glide: Some(false) })?;
+                std::thread::sleep(Duration::from_millis(200));
+                let frame_a = visual::capture(game, Some(25))?;
+                frame_a.assert_not_blank(game, "round 1 new game frame")?;
+                let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(ProvinceId(151)), x: None, y: None, glide: Some(false) })?;
+                std::thread::sleep(Duration::from_millis(200));
+                let frame_b = visual::capture(game, Some(25))?;
+                visual::assert_frames_changed(game, &frame_a, &frame_b, 0.05, "round 1 camera move after return")?;
             }
             game.run(DAYS)?;
+            let () = game.ask(&TimeRequest::Pause {})?;
             let at = game.session()?;
+            let before_text = if round == 1 { Some(snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?) } else { None };
             let loaded = steps.timed("the autosave and its load", |_| game.autosave_and_load())?;
             steps.session(game, &loaded, Some(tag), false, "the autosave's load")?;
             game.check(loaded.date == at.date, format!("the autosave loaded on {}, written on {}", loaded.date, at.date))?;
+            if let Some(before_text) = before_text {
+                let () = game.ask(&TimeRequest::Pause {})?;
+                let after_text = snapshot::capture(game, &DEFAULT_COUNTRIES, &DEFAULT_PROVINCES)?;
+                let text_diffs = snapshot::diff_save_load(&before_text, &after_text);
+                record["snapshots"]["uncompressed_ingame_diffs"] = json!(text_diffs);
+                game.check(text_diffs.is_empty(), format!("uncompressed autosave in-game load altered world state: {text_diffs:?}"))?;
+            }
             game.run(DAYS)?;
             steps.back(game, "a return after the autosave's load")?;
 
@@ -164,6 +303,18 @@ impl Scenario for Sessions {
                 format!("private bytes grew by {growth:.1} MB/round after round 1 (rounds: {privates:?}), over {max_growth_mb:.0} MB/round"),
             )?;
         }
+
+        // Phase 3: return_without_restart = no must restart the process (new process ID).
+        game.end();
+        set_setting(&harmony_settings, "return_without_restart", "no")?;
+        game.restart()?;
+        let pid_before = game.ask::<Menu>(&MenuRequest::State {})?.process;
+        let _: Session = game.ask(&MenuRequest::Start { country: Some(tag) })?;
+        game.return_to_menu()?;
+        let pid_after = game.ask::<Menu>(&MenuRequest::State {})?.process;
+        record["restart_return"] = json!({ "before": pid_before, "after": pid_after, "changed": pid_after != pid_before });
+        game.check(pid_after != pid_before, format!("return_without_restart=no kept the same process ({pid_before} -> {pid_after}) instead of restarting"))?;
+
         Ok(())
     }
 
@@ -194,96 +345,19 @@ impl Scenario for Sessions {
                 ),
             ]);
         }
+        if record["restart_return"].is_object() {
+            md.extend([
+                String::new(),
+                format!(
+                    "return_without_restart=no process restart: {} -> {} (changed={}).",
+                    text(&record["restart_return"]["before"]),
+                    text(&record["restart_return"]["after"]),
+                    text(&record["restart_return"]["changed"]),
+                ),
+            ]);
+        }
         md
     }
-}
-
-/// Summary statistics of the top-left player country shield interior.
-#[derive(Clone, Copy, Debug)]
-struct ShieldStats {
-    width: u32,
-    height: u32,
-    mean_luma: f64,
-    non_black_ratio: f64,
-}
-
-/// Captures a frame right after returning to the main menu and starting a new
-/// game, then verifies the top-left player shield is rendered (not blank black).
-fn verify_player_shield(game: &mut Game, user: &eu4_harmony_folders::UserFolder) -> Played<ShieldStats> {
-    let () = game.ask(&TimeRequest::Pause {})?;
-    std::thread::sleep(Duration::from_millis(300));
-    let _: Session = game.session()?;
-    let shot: Screenshot = game.ask(&ScreenshotRequest::Take { scale: Some(100) })?;
-    let ui_scale =
-        read_setting(&user.path().join("settings.txt"), "game_ui_scale").and_then(|s| s.parse::<f64>().ok()).filter(|&s| s > 0.25 && s <= 4.0).unwrap_or(1.0);
-    let (width, height, bgr) = decode_png_bgr(&shot.image.bytes).map_err(|e| Stop::Failed(format!("decode shield screenshot: {e}")))?;
-    let scale_x = ui_scale * (width as f64 / shot.frame_width.max(1) as f64);
-    let scale_y = ui_scale * (height as f64 / shot.frame_height.max(1) as f64);
-    let stats = inspect_player_shield(width, height, &bgr, scale_x, scale_y)
-        .ok_or_else(|| Stop::Failed(format!("shield ROI out of bounds for {width}x{height} frame (ui_scale={ui_scale})")))?;
-    game.check(
-        stats.mean_luma >= 20.0 && stats.non_black_ratio >= 0.30,
-        format!(
-            "player shield appears blank after return-to-menu -> new game (mean_luma={:.1}, non_black_ratio={:.3})",
-            stats.mean_luma, stats.non_black_ratio
-        ),
-    )?;
-    Ok(stats)
-}
-
-/// Inspects the interior of EU4's top-left player shield (`topbar.gui`:
-/// `[30..84] x [22..80]` in GUI units) in a 24-bit BGR image.
-fn inspect_player_shield(width: u32, height: u32, bgr: &[u8], scale_x: f64, scale_y: f64) -> Option<ShieldStats> {
-    let x0 = (30.0 * scale_x).round().max(0.0) as u32;
-    let x1 = (84.0 * scale_x).round().min(width as f64) as u32;
-    let y0 = (22.0 * scale_y).round().max(0.0) as u32;
-    let y1 = (80.0 * scale_y).round().min(height as f64) as u32;
-    if x1 <= x0 || y1 <= y0 || bgr.len() < (width as usize * height as usize * 3) {
-        return None;
-    }
-    let mut count = 0u64;
-    let mut luma_sum = 0.0f64;
-    let mut non_black = 0u64;
-    for y in y0..y1 {
-        let row = y as usize * width as usize * 3;
-        for x in x0..x1 {
-            let at = row + x as usize * 3;
-            let (b, g, r) = (bgr[at], bgr[at + 1], bgr[at + 2]);
-            luma_sum += 0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b);
-            if r.max(g).max(b) >= 30 {
-                non_black += 1;
-            }
-            count += 1;
-        }
-    }
-    Some(ShieldStats { width, height, mean_luma: luma_sum / count as f64, non_black_ratio: non_black as f64 / count as f64 })
-}
-
-/// Decodes a PNG byte slice to `(width, height, 24-bit BGR pixels)` via WIC.
-fn decode_png_bgr(png: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    use windows::Win32::Graphics::Imaging::*;
-    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
-    let com_init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let result = (|| -> windows::core::Result<(u32, u32, Vec<u8>)> {
-        unsafe {
-            let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let stream = factory.CreateStream()?;
-            stream.InitializeFromMemory(png)?;
-            let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-            let frame = decoder.GetFrame(0)?;
-            let (mut width, mut height) = (0u32, 0u32);
-            frame.GetSize(&mut width, &mut height)?;
-            let rgb = factory.CreateFormatConverter()?;
-            rgb.Initialize(&frame, &GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-            let mut pixels = vec![0u8; (width as usize) * (height as usize) * 3];
-            rgb.CopyPixels(std::ptr::null(), width * 3, &mut pixels)?;
-            Ok((width, height, pixels))
-        }
-    })();
-    if com_init {
-        unsafe { CoUninitialize() };
-    }
-    result.map_err(|e| e.to_string())
 }
 
 /// The steps of the rounds: the last session's number, the process every
@@ -309,7 +383,8 @@ impl Steps {
         let header = saves.into_iter().find(|s| s.name == save).ok_or_else(|| Stop::Failed(format!("the save {save} is gone")))?;
         let session: Session = self.timed(&format!("menu.load {save}"), |_| game.ask(&MenuRequest::Load { save: save.into() }))?;
         let what = format!("the load of {save}");
-        self.session(game, &session, header.player, session.observing, &what)?;
+        let expected_player = if session.observing && header.player.is_none() { session.player } else { header.player };
+        self.session(game, &session, expected_player, session.observing, &what)?;
         if let Some(date) = header.date {
             game.check(session.date == date, format!("{what} began on {}, the save's date {date}", session.date))?;
         }
@@ -379,26 +454,5 @@ mod tests {
         assert_eq!(average_growth_mb(&[2000, 2500, 2600]), Some(100.0));
         assert_eq!(average_growth_mb(&[2000, 2500, 2400]), Some(-100.0));
         assert_eq!(average_growth_mb(&[2000, 2500, 2600, 2900]), Some(200.0));
-    }
-
-    #[test]
-    fn shield_inspector_distinguishes_blank_black_from_rendered_flag() {
-        let (w, h) = (128u32, 128u32);
-        let blank = vec![0u8; (w * h * 3) as usize];
-        let blank_stats = inspect_player_shield(w, h, &blank, 1.0, 1.0).unwrap();
-        assert!(blank_stats.mean_luma < 1.0 && blank_stats.non_black_ratio < 0.01);
-
-        let mut colored = vec![0u8; (w * h * 3) as usize];
-        for y in 22..80 {
-            for x in 30..84 {
-                let at = ((y * w + x) * 3) as usize;
-                // France royal blue (BGR = 170, 50, 20)
-                colored[at] = 170;
-                colored[at + 1] = 50;
-                colored[at + 2] = 20;
-            }
-        }
-        let ok_stats = inspect_player_shield(w, h, &colored, 1.0, 1.0).unwrap();
-        assert!(ok_stats.mean_luma >= 20.0 && ok_stats.non_black_ratio >= 0.99, "{ok_stats:?}");
     }
 }

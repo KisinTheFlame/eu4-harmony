@@ -20,7 +20,7 @@ pub(super) const GAME_FILES: [(&str, &str); 3] = [
 
 /// Default fonts and third-party font licenses bundled beside the core: each
 /// file's name in `fonts/` and its path in the game folder and packages.
-pub(super) const BUNDLED_FONTS: [(&str, &str); 9] = [
+pub(super) const BUNDLED_FONTS: [(&str, &str); 10] = [
     ("simp_chinese_default_body.ttf", "eu4-harmony\\fonts\\simp_chinese_default_body.ttf"),
     ("simp_chinese_default_heading.ttf", "eu4-harmony\\fonts\\simp_chinese_default_heading.ttf"),
     ("simp_chinese_default_map.ttf", "eu4-harmony\\fonts\\simp_chinese_default_map.ttf"),
@@ -28,6 +28,7 @@ pub(super) const BUNDLED_FONTS: [(&str, &str); 9] = [
     ("japanese_default_heading.otf", "eu4-harmony\\fonts\\japanese_default_heading.otf"),
     ("korean_default_body.ttf", "eu4-harmony\\fonts\\korean_default_body.ttf"),
     ("korean_default_heading.ttf", "eu4-harmony\\fonts\\korean_default_heading.ttf"),
+    ("LICENSE-HarmonySerifSC.txt", "eu4-harmony\\fonts\\LICENSE-HarmonySerifSC.txt"),
     ("LICENSE-SourceHanSerif.txt", "eu4-harmony\\fonts\\LICENSE-SourceHanSerif.txt"),
     ("LICENSE-Godo.txt", "eu4-harmony\\fonts\\LICENSE-Godo.txt"),
 ];

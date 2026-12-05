@@ -22,15 +22,15 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("render", &["base", "native"]),
     ("repairs", &["base", "native"]),
     ("speed", &["base", "native"]),
+    ("world", &["base", "native"]),
     ("tweaks", &["base", "native", "render"]),
-    ("session", &["base", "native", "text", "render", "repairs", "world"]),
-    ("world", &["base", "native", "text"]),
-    ("interface", &["base", "native", "text", "render", "session", "world"]),
-    ("capabilities", &["base", "native", "text", "render", "tweaks", "session", "interface", "world"]),
-    ("lua", &["base", "native", "interface", "session", "world", "capabilities"]),
+    ("session", &["base", "native", "repairs"]),
+    ("interface", &["base", "native", "render", "world"]),
+    ("capabilities", &["base", "native", "render", "tweaks", "session", "interface", "world"]),
+    ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
-    ("framework_ui", &["base", "native", "text", "render", "tweaks", "session"]),
-    ("dev", &["base", "native", "text", "render", "session", "repairs", "speed", "world"]),
+    ("framework_ui", &["base", "text", "render"]),
+    ("dev", &["base", "native", "render", "speed", "world"]),
     (
         "app",
         &[
@@ -409,6 +409,35 @@ fn production_imports_respect_dag_edges() {
         }
     }
     assert!(violations.is_empty(), "DAG dependency violations:\n{}", violations.join("\n"));
+}
+
+#[test]
+fn production_dag_has_no_unused_edges() {
+    let root = src_root();
+    let mut unused = Vec::new();
+    for &(node, allowed_list) in PRODUCTION_DAG {
+        let mut files = Vec::new();
+        collect_rs(&root.join(node), &mut files);
+        let mut used = BTreeSet::new();
+        for file in files {
+            if is_test_only_file(&file) {
+                continue;
+            }
+            let text = fs::read_to_string(&file).unwrap();
+            let cleaned = strip_non_production(&text);
+            for target in crate_targets(&cleaned) {
+                if target != node {
+                    used.insert(target);
+                }
+            }
+        }
+        for &dep in allowed_list {
+            if !used.contains(dep) {
+                unused.push(format!("{node} -> {dep}"));
+            }
+        }
+    }
+    assert!(unused.is_empty(), "unused declared DAG edges:\n{}", unused.join("\n"));
 }
 
 #[test]

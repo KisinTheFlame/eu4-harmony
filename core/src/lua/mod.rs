@@ -114,7 +114,7 @@ impl Surface for CoreSurface {
     type LocBackup = crate::base::loc::Earlier;
 
     fn supported(&self) -> bool {
-        crate::native::memory().is_some()
+        game::supported()
     }
 
     fn with_catalogue(&self, caller: Caller, f: &mut dyn FnMut(&mut dyn Catalogue)) {
@@ -162,7 +162,7 @@ impl Surface for CoreSurface {
     }
 
     fn window(&self, extension: usize, change: WindowChange) -> Result<(), String> {
-        crate::interface::windows::change(extension, change)
+        crate::interface::windows::change(extension, change, crate::session::sessions::going_on())
     }
 
     fn tooltip(&self, extension: usize, window: Option<&str>, widget: &str) -> Result<eu4_harmony_lua::Text, String> {
@@ -173,7 +173,7 @@ impl Surface for CoreSurface {
     }
 
     fn popup(&self, extension: usize, popup: Popup) -> Result<u32, String> {
-        crate::interface::windows::popup(extension, popup)
+        crate::interface::windows::popup(extension, popup, crate::session::sessions::going_on())
     }
 
     fn close_popup(&self, extension: usize, popup: u32) -> Result<(), String> {
@@ -200,9 +200,7 @@ impl Surface for CoreSurface {
                 crate::interface::windows::forget(extension);
             }
         }
-        if let Some(m) = crate::native::memory() {
-            map::release(m, extension);
-        }
+        map::release(extension);
     }
 
     fn take_frame_inputs(&self) -> FrameInputs {

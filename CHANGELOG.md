@@ -2,16 +2,35 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
-## Unreleased
+## 1.0.1
 
-Changes since 0.4.0, currently being tested on the Steam Workshop Beta channel (`3837775887`) ahead of the synchronized 1.0.0 **"Constantinople"** public release.
+- **Fixed blank or corrupted popup buttons with overlays**: kept the presentation lock held through Direct3D 9 `Present` so third-party overlays (such as Steam Overlay or GPU overlays) cannot overlap off-main-thread popup button rendering and leave buttons blank or showing recycled textures.
+- **Fixed Steam & Epic Rich Presence non-ASCII text**: converted game text passed to Steam and Epic Rich Presence cleanly to UTF-8 so localized country names, ruler titles, and war enemies no longer appear garbled or truncated.
+- **For mod authors**: `eu4-harmony workshop sync-page` (and `cargo xtask workshop-sync-page`) now replaces Workshop carousel preview images via remove-and-add instead of `ISteamUGC::UpdateItemPreviewFile`, preventing Steam from breaking existing preview image URLs on page syncs.
 
-- **Major-version codename & dual Workshop channels**: shows the localized `"Constantinople"` codename (and Beta channel badge when loaded from the beta Workshop item) in the corner bar, About page, framework logs, and GitHub Release title. A single `version.dll` proxy now searches local, beta, and public cores in priority order.
-- **Framework UI, fonts & settings overhaul**: Harmony's corner bar (`Harmony`, `Mods`, `Settings`) now appears in the in-game pause menu as well as the main menu; changing the framework UI language previews and applies immediately without restarting; added customizable game speeds 1–5; added an **Advanced** settings page with opt-in remote control and crash-dump controls; bundled free default Simplified Chinese, Japanese, and Korean fonts while keeping the game's original bitmap fonts by default in European languages.
-- **Measured startup, save-load & late-game speed-ups**: faster startup through parallel DLC verification, parallel InitGame trigger profiling, and throttled loading-screen redraws; faster save loading across province shapes, country distances, flag-atlas reuse, history insertions, and token lookups; reduced main-thread and drawing-thread lock contention and faster AI route, fort, regiment-upkeep, threat, and settlement-growth queries while strictly preserving vanilla game answers.
-- **Camera, rendering & stability hardening**: both zoom-in and zoom-out now anchor smoothly to the mouse cursor; deferred proxy core loading past `DllMain` via the host IAT slot; hardened Direct3D9 device reset, deferred texture uploads, in-game font-page growth, observer XMM register preservation, background save-compression synchronization on load and menu return, UI viewport clamping/input capture, and troubleshooting archive privacy; removed the separate `eu4-harmony-dump-writer.exe` helper from the framework package.
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.0.0.
 
-Beta testers on Steam Workshop (`3837775887`) receive these updates automatically on launch (with `version.dll` self-updating at startup).
+## 1.0.0
+
+First public Steam Workshop release of Harmony (**Constantinople**) alongside its first-party companion extensions, **Regional Combat** and **Convenience Tools**.
+
+- **Harmony Serif SC bundled Simplified Chinese fonts**: replaced the bundled Simplified Chinese body, heading, and map defaults with Harmony Serif SC for sharper, period-appropriate typography at 1080p and 4K UI scales.
+- **Armies with attached followers**: extensions and remote control can now issue orders to armies that have allied or subject armies attached as followers, while still refusing to override armies attached to another leader.
+- **Settings UI & five-language storefront polish**: widened font role labels in **Harmony settings** so `Game console font` and longer localized labels never truncate; updated troubleshooting archive redaction (`lastplayer` / `lasthost` in `settings.txt` without over-redacting normal log text); aligned five-language READMEs, Workshop descriptions, and showcase media.
+- **Public Workshop channel baked into `version.dll`**: `version.dll` now includes Harmony's official public Steam Workshop item (`3850559443`) alongside the friends-only beta channel (`3837775887`), searching local, beta, and public cores in priority order.
+
+Subscribe on the Steam Workshop and copy `version.dll` next to `eu4.exe` once, or extract the Windows x64 framework ZIP beside `eu4.exe` with the game closed.
+
+## 0.5.0
+
+- **Off-main-thread single-player simulation & lower input latency**: single-player daily simulation and local autosaves now run off the main thread, keeping map panning, zooming, hovering and clicks responsive even at speed 5, with GUI hit-list refresh before scroll dispatch.
+- **Framework UI, fonts & settings overhaul**: Harmony's corner bar (`Harmony`, `Mods`, `Settings`) now appears in the in-game pause menu as well as the main menu; changing the framework UI language previews and applies immediately without restarting; added customizable game speeds 1–5; added separate **Map zoom-in center** and **Map zoom-out center** options on the **Display** page; added an **Advanced** settings page with opt-in remote control and crash-dump controls; bundled free default Simplified Chinese, Japanese, and Korean fonts while keeping the game's original bitmap fonts by default in European languages; unfocused single-line text boxes now ellipsize cleanly and scroll horizontally while editing; the `version.dll` restart notice now renders in the framework UI style.
+- **Measured startup, save-load & late-game speed-ups**: faster startup through parallel DLC verification, parallel InitGame trigger profiling, and throttled loading-screen redraws; faster save loading across province shapes, country distances, flag-atlas reuse, history insertions, and token lookups; faster daily simulation hotspots, tighter presentation frame pacing, and reduced lock contention while strictly preserving vanilla game answers.
+- **Major-version codename & dual Workshop channels**: shows the localized `"Constantinople"` codename (and Beta channel badge when loaded from the beta Workshop item) in the corner bar, About page, framework logs, and GitHub Release title. A single `version.dll` proxy searches local, beta, and public cores in priority order.
+- **Camera, rendering & stability hardening**: deferred proxy core loading past `DllMain` via the host IAT slot; hardened Direct3D9 device reset, deferred texture uploads, in-game font-page growth, observer XMM register preservation, background save-compression synchronization on load and menu return, UI viewport clamping/input capture, and troubleshooting archive privacy; removed the separate `eu4-harmony-dump-writer.exe` helper from the framework package.
+- **For mod authors**: added `eu4-harmony workshop` (`upload`, `sync-page`, `status`) backed by EU4's `steam_api64.dll` (`ISteamUGC`) for publishing EU4 mods directly through the running desktop Steam client, and matched EU4's four-part `rawVersion` in mod descriptors.
+
+The core updates through Steam Workshop automatically on launch (with `version.dll` self-updating at startup). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 0.4.0.
 
 ## 0.4.0
 

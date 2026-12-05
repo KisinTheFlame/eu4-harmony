@@ -177,8 +177,7 @@ pub fn forget(extension: usize) {
 }
 
 /// A change an extension makes to its windows, checked by the Lua host.
-pub fn change(extension: usize, change: WindowChange) -> Result<(), String> {
-    let in_game = crate::session::sessions::going_on();
+pub fn change(extension: usize, change: WindowChange, in_game: bool) -> Result<(), String> {
     with(|all| all.wanted.change(extension, change, in_game))
 }
 
@@ -188,8 +187,7 @@ pub fn tooltip(extension: usize, window: &str, widget: &str) -> Result<eu4_harmo
 }
 
 /// Shows a pop-up of `extension`'s, and gives its number.
-pub fn popup(extension: usize, popup: Popup) -> Result<u32, String> {
-    let in_game = crate::session::sessions::going_on();
+pub fn popup(extension: usize, popup: Popup, in_game: bool) -> Result<u32, String> {
     with(|all| all.wanted.popup(extension, popup, in_game))
 }
 
@@ -207,7 +205,7 @@ pub fn popups() -> Vec<eu4_harmony_remote::popups::Popup> {
         crate::native::memory()
             .and_then(|m| crate::native::game_string::unformatted(m, key).ok())
             .filter(|w| !w.is_empty())
-            .map(|w| crate::text::unicode::game_text::chars(&w).map(|(c, _)| c).collect())
+            .map(|w| crate::native::game_text::chars(&w).map(|(c, _)| c).collect())
             .unwrap_or_else(|| key.to_string())
     };
     let open: Vec<(u32, usize, Popup)> = with(|all| all.wanted.popups().iter().map(|p| (p.number, p.extension, p.popup.clone())).collect());

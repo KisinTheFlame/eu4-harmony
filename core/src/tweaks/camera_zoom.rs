@@ -23,21 +23,23 @@
 //!   fractional wheel remainder (`0x23349e8`) on direction reversal.
 //! - Replaces `0x109ec30` with a multiplicative height curve scaled by the
 //!   game's `zoom_speed` setting, using `0x109d540` to keep the hovered map
-//!   point pinned under the cursor for both zoom-in and zoom-out (when
-//!   `centered_zoom_in` is on, falling back to vertical zoom otherwise).
+//!   point pinned under the cursor for zoom-in and zoom-out independently
+//!   according to the framework's `zoom_in_center` and `zoom_out_center`
+//!   settings (defaulting both to the cursor, and falling back to vertical
+//!   zoom around the screen center when set to `screen`).
 //! - Wraps `0x109f6d0` to apply exact exponential smoothing
 //!   (`1 - exp(-k * dt)`), with a snappy convergence rate while a wheel zoom
 //!   is settling and vanilla's rate (made frame-rate-independent) for other
 //!   camera moves such as menu sweeps and province jumps.
 use crate::base::called_by_game;
-use crate::base::settings::{DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, ZOOM_SMOOTHING_BOUNDS, ZOOM_STEP_BOUNDS};
+use crate::base::settings::{ZoomCenter, DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, ZOOM_SMOOTHING_BOUNDS, ZOOM_STEP_BOUNDS};
 use crate::native::memory::Memory;
+use crate::native::objects::application::globals::SETTINGS;
 use crate::native::objects::camera::{camera as fields, grid};
 use crate::native::objects::campaign::globals::MAP;
 use crate::native::objects::gui::globals::SCALE as GRAPHICS;
 use crate::native::points::{Function, Point};
-use crate::render::drawing::SETTINGS;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 /// Inside `0x109e750`: `mov [r14], eax` stores the wheel delta into the
@@ -72,7 +74,6 @@ const SCREEN_RAY_RVA: usize = 0x1581ff0;
 const SETTINGS_ZOOM_SPEED: usize = 0xd0;
 const SETTINGS_CAMERA_SPEED: usize = 0x278;
 const SETTINGS_CAMERA_TILT: usize = 0x27c;
-const SETTINGS_CENTERED_ZOOM_IN: usize = 0x280;
 
 /// Viewport size (`[i32; 2]` width, height) on `[GRAPHICS]`.
 const GRAPHICS_VIEWPORT: usize = 0x488;
@@ -111,14 +112,19 @@ const GOAL_MATCH_TOLERANCE: f32 = 0.5;
 
 static ZOOM_SMOOTHING: AtomicU32 = AtomicU32::new(DEFAULT_ZOOM_SMOOTHING);
 static ZOOM_STEP: AtomicU32 = AtomicU32::new(DEFAULT_ZOOM_STEP);
+static ZOOM_IN_CENTER: AtomicU8 = AtomicU8::new(ZoomCenter::Cursor.choice_index() as u8);
+static ZOOM_OUT_CENTER: AtomicU8 = AtomicU8::new(ZoomCenter::Cursor.choice_index() as u8);
 
-/// Updates the wheel zoom's smoothing (`0..=100`) and per-notch step
-/// (`105..=200` hundredths of the height ratio) from framework settings.
-pub fn configure(smoothing: u32, step: u32) {
+/// Updates the wheel zoom's smoothing (`0..=100`), per-notch step
+/// (`105..=200` hundredths of the height ratio), and zoom-in / zoom-out
+/// centers from framework settings.
+pub fn configure(smoothing: u32, step: u32, zoom_in_center: ZoomCenter, zoom_out_center: ZoomCenter) {
     let smoothing = smoothing.clamp(*ZOOM_SMOOTHING_BOUNDS.start(), *ZOOM_SMOOTHING_BOUNDS.end());
     let step = step.clamp(*ZOOM_STEP_BOUNDS.start(), *ZOOM_STEP_BOUNDS.end());
     ZOOM_SMOOTHING.store(smoothing, Ordering::Relaxed);
     ZOOM_STEP.store(step, Ordering::Relaxed);
+    ZOOM_IN_CENTER.store(zoom_in_center.choice_index() as u8, Ordering::Relaxed);
+    ZOOM_OUT_CENTER.store(zoom_out_center.choice_index() as u8, Ordering::Relaxed);
 }
 
 fn current_smoothing() -> u32 {
@@ -127,6 +133,21 @@ fn current_smoothing() -> u32 {
 
 fn current_step() -> u32 {
     ZOOM_STEP.load(Ordering::Relaxed)
+}
+
+fn current_zoom_in_center() -> ZoomCenter {
+    ZoomCenter::from_choice_index(ZOOM_IN_CENTER.load(Ordering::Relaxed) as usize).unwrap_or_default()
+}
+
+fn current_zoom_out_center() -> ZoomCenter {
+    ZoomCenter::from_choice_index(ZOOM_OUT_CENTER.load(Ordering::Relaxed) as usize).unwrap_or_default()
+}
+
+/// Whether a wheel zoom of `notches` (positive zooms in, negative zooms out)
+/// anchors the hovered map point under the mouse cursor.
+pub fn should_anchor_at_cursor(notches: f32, zoom_in_center: ZoomCenter, zoom_out_center: ZoomCenter) -> bool {
+    let center = if notches > 0.0 { zoom_in_center } else { zoom_out_center };
+    center == ZoomCenter::Cursor
 }
 
 /// Exponential glide rate (1/s) while a wheel zoom is settling for a
@@ -179,7 +200,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(SCREEN_RAY_RVA, "48 89 5c 24 08 57 48 83 ec 60 48 8d 99 80 01 00 00", "camera view ray from screen point").recorded(SCREEN_RAY.slot()),
         // Field and global checks inside the camera functions and SDL's WndProc.
         Point::keep(0x109ee1a, "48 8b 05 c7 cf 38 01 f3 0f 59 88 d0 00 00 00", "settings zoom_speed").uses(&[SETTINGS, SETTINGS_ZOOM_SPEED]),
-        Point::keep(0x109ee4f, "80 b8 80 02 00 00 00", "settings centered_zoom_in").uses(&[SETTINGS_CENTERED_ZOOM_IN]),
         Point::keep(0x109eead, "f3 0f 10 80 7c 02 00 00", "settings camera_tilt").uses(&[SETTINGS_CAMERA_TILT]),
         Point::keep(0x109f881, "f3 0f 5c 80 78 02 00 00", "settings camera_speed").uses(&[SETTINGS_CAMERA_SPEED]),
         Point::keep(0x109f89f, "f3 0f 59 87 74 07 00 00", "camera speed multiplier").uses(&[CAMERA_SPEED_MULT]),
@@ -522,7 +542,6 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
             }
         };
         let zoom_speed = m.u32(settings + SETTINGS_ZOOM_SPEED).map(f32::from_bits).unwrap_or(50.0);
-        let centered_zoom_in = m.u8(settings + SETTINGS_CENTERED_ZOOM_IN).unwrap_or(1) != 0;
         let camera_tilt = m.u32(settings + SETTINGS_CAMERA_TILT).map(f32::from_bits).unwrap_or(100.0);
 
         let min_h = unsafe { MIN_GROUND_HEIGHT.get()(camera, &goal_pos, map) };
@@ -532,8 +551,9 @@ unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32
         }
 
         let cursor_px = unsafe { *cursor };
+        let anchor_at_cursor = should_anchor_at_cursor(notches, current_zoom_in_center(), current_zoom_out_center());
         let mut used_anchor = None;
-        if centered_zoom_in && viewport_ready(&m) {
+        if anchor_at_cursor && viewport_ready(&m) {
             let world_pt = {
                 let cached = state().cached_anchor(camera, goal_pos, cursor_px);
                 cached.or_else(|| raycast_cursor(&m, camera, cursor_px))
@@ -756,5 +776,23 @@ mod tests {
         assert!(!focus_result_valid(before, [f32::INFINITY, new_h, 600.0], new_h, max_h));
         // Near-horizon horizontal fling beyond MAX_FOCUS_SHIFT falls back to vertical zoom.
         assert!(!focus_result_valid(before, [500.0 + MAX_FOCUS_SHIFT + 1.0, new_h, 600.0], new_h, max_h));
+    }
+
+    #[test]
+    fn zoom_in_and_zoom_out_cursor_anchoring_are_independent() {
+        use ZoomCenter::*;
+        assert!(should_anchor_at_cursor(1.0, Cursor, Cursor));
+        assert!(should_anchor_at_cursor(-1.0, Cursor, Cursor));
+        assert!(should_anchor_at_cursor(1.0, Cursor, Screen));
+        assert!(!should_anchor_at_cursor(-1.0, Cursor, Screen));
+        assert!(!should_anchor_at_cursor(1.0, Screen, Cursor));
+        assert!(should_anchor_at_cursor(-1.0, Screen, Cursor));
+        assert!(!should_anchor_at_cursor(1.0, Screen, Screen));
+        assert!(!should_anchor_at_cursor(-1.0, Screen, Screen));
+
+        configure(DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, Screen, Cursor);
+        assert_eq!((current_zoom_in_center(), current_zoom_out_center()), (Screen, Cursor));
+        configure(DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, Cursor, Cursor);
+        assert_eq!((current_zoom_in_center(), current_zoom_out_center()), (Cursor, Cursor));
     }
 }

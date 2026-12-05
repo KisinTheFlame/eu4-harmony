@@ -119,6 +119,8 @@ pub type Played<T> = Result<T, Stop>;
 
 pub struct Game {
     run: Box<dyn RunGame>,
+    /// The claim owner / `-harmony_test_game` pipe suffix; none in unit tests.
+    owner: Option<String>,
     /// The test game's user folder; none in the tests of this module.
     user: Option<UserFolder>,
     /// Remote-control transport (named pipe in production, scripted in tests).
@@ -152,8 +154,14 @@ pub struct Game {
 impl Game {
     pub fn new(owner: &str, game_dir: &Path) -> crate::Result<Self> {
         let mut game = Self::with(Box::new(claim::run_game(owner, game_dir, super::interrupted)), &claim::pipe_of(owner)?, pipe::GAME);
+        game.owner = Some(owner.to_string());
         game.user = Some(UserFolder::new(claim::user_dir(owner)?));
         Ok(game)
+    }
+
+    /// The claim owner / `-harmony_test_game` pipe suffix.
+    pub fn owner(&self) -> Played<&str> {
+        self.owner.as_deref().ok_or_else(|| Stop::Failed("the test game has no owner name".into()))
     }
 
     /// The test game `run` reaches, asked down the pipe `name` served by
@@ -166,6 +174,7 @@ impl Game {
     pub fn with_transport(run: Box<dyn RunGame>, transport: Box<dyn Transport>) -> Self {
         Self {
             run,
+            owner: None,
             user: None,
             transport,
             saves: Vec::new(),

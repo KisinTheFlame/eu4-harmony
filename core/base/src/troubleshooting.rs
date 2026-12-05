@@ -38,7 +38,7 @@ const ALLOWED_GAME_LOGS: &[&str] = &["error.log", "game.log", "system.log", "set
 /// as well as any unexpected binary or save files.
 const ALLOWED_CRASH_FILES: &[&str] = &["exception.txt", "minidump.dmp", "meta.yml", "settings.txt", "dlc_load.json"];
 /// Keys in EU4's `settings.txt` whose values are redacted before packing.
-const REDACTED_GAME_SETTINGS_KEYS: &[&str] = &["last_player_name", "last_server", "server_ip", "last_host_ip"];
+const REDACTED_GAME_SETTINGS_KEYS: &[&str] = &["lastplayer", "lasthost", "last_player_name", "last_server", "server_ip", "last_host_ip"];
 
 /// Where the packing is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -939,7 +939,10 @@ mod tests {
             &log_path,
             "loaded C:\\Users\\Alice\\Documents\\Paradox\\eu4\nunix c:/users/alice/mod.txt\ndebug \"C:\\\\Users\\\\Alice\\\\Documents\\\\mod\"\nother C:\\Users\\AliceSmith\\keep.txt\n",
         );
-        put(&settings_path, "gui_scale=1.0\nlast_player_name=\"SecretNick\"\n  server_ip=192.0.2.42\nlast_server=\"lobby.example\"\nlanguage=\"l_english\"\n");
+        put(
+            &settings_path,
+            "gui_scale=1.0\nlastplayer=\"RealPlayer\"\nlasthost=\"MY-LAPTOP\"\nlast_player_name=\"SecretNick\"\n  server_ip=192.0.2.42\nlast_server=\"lobby.example\"\nlanguage=\"l_english\"\n",
+        );
         let candidates = vec![Source::new("harmony-logs/core.log".into(), log_path), Source::new("settings/settings.txt".into(), settings_path)];
         let redactor = UserRedactor::new(Some(r"C:\Users\Alice"), Some("Alice"));
         let summary = vec![
@@ -967,9 +970,13 @@ mod tests {
         assert!(!log_text.contains(r"C:\\Users\\Alice\\"));
 
         let settings_text = String::from_utf8(zip::find(&mut archive, b"settings/settings.txt", 4096).unwrap()).unwrap();
+        assert!(!settings_text.contains("RealPlayer"), "{settings_text}");
+        assert!(!settings_text.contains("MY-LAPTOP"), "{settings_text}");
         assert!(!settings_text.contains("SecretNick"), "{settings_text}");
         assert!(!settings_text.contains("192.0.2.42"), "{settings_text}");
         assert!(!settings_text.contains("lobby.example"), "{settings_text}");
+        assert!(settings_text.contains("lastplayer=\"[redacted]\""), "{settings_text}");
+        assert!(settings_text.contains("lasthost=\"[redacted]\""), "{settings_text}");
         assert!(settings_text.contains("last_player_name=\"[redacted]\""), "{settings_text}");
         assert!(settings_text.contains("language=\"l_english\""), "{settings_text}");
 

@@ -20,9 +20,10 @@
 //!   converted to and from the game's encoding on the way;
 //! - keys (0x15366c0): plain Home and End move instead of selecting, and
 //!   Shift with Left or Right selects a character.
-use super::{breaks, game_text};
+use super::breaks;
 use crate::base::called_by_game;
 use crate::native::game_string;
+use crate::native::game_text;
 use crate::native::hooks::Call;
 use crate::native::objects::gui::{
     editor::{CARET_MOVED, COLUMN, LINE, SELECT_LEFT, SELECT_RIGHT, TEXT},

@@ -352,6 +352,17 @@ macro_rules! capability_groups {
                 let _ = request;
                 Err(Error::new(Code::Unavailable, "dev performance capability unavailable in player build"))
             }),
+            #[cfg(feature = "dev")]
+            FrameworkUi => Outcome::Done(
+                crate::capabilities::hooks()
+                    .map_or_else(|| Err(Error::new(Code::Unavailable, "dev framework_ui capability unavailable")), |h| (h.answer_framework_ui)(request))
+                    .map(Answer::FrameworkUi),
+            ),
+            #[cfg(not(feature = "dev"))]
+            FrameworkUi => Outcome::Done({
+                let _ = request;
+                Err(Error::new(Code::Unavailable, "dev framework_ui capability unavailable in player build"))
+            }),
             Input(input: External) => input::run(request, game),
             Desktop(desktop),
             Decision(decisions),

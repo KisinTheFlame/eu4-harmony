@@ -175,7 +175,7 @@ impl Native for Game<'_> {
     }
     fn popup_text(&mut self, root: usize, text: &str) -> Result<()> {
         let text_box = live::find(self.m, root, Some(&Kind::Text { text: None, font: layout::Font::Body, align: layout::Align::Start }), gui::TEXT)?;
-        native_gui::write_text(self.m, text_box, &crate::text::unicode::game_text::from_str(text))
+        native_gui::write_text(self.m, text_box, &crate::native::game_text::from_str(text))
     }
     fn country(&mut self, object: usize, tag: &str) -> Result<()> {
         native_gui::set_country(self.m, object, tag)

@@ -224,79 +224,137 @@ def draw_check(d: ImageDraw.ImageDraw, x: int, y: int, size: int, color: tuple[i
 
 
 def build_thumbnail() -> Path:
-    """Compose the public Workshop cover from the clean text-free watercolor base."""
-    return _compose_english_thumbnail(OUT / "thumbnail.png", beta=False)
+    """Compose the public bilingual Workshop cover from the clean text-free watercolor base."""
+    return _compose_bilingual_thumbnail(OUT / "thumbnail.png", beta=False)
 
 
 def build_thumbnail_beta() -> Path:
-    """Compose the beta Workshop cover with a clear BETA badge from the text-free base."""
-    return _compose_english_thumbnail(OUT / "thumbnail-beta.png", beta=True)
+    """Compose the beta bilingual Workshop cover with a clear BETA badge from the text-free base."""
+    return _compose_bilingual_thumbnail(OUT / "thumbnail-beta.png", beta=True)
 
 
-def _compose_english_thumbnail(out: Path, *, beta: bool) -> Path:
+def _draw_dot_separated_row(
+    d: ImageDraw.ImageDraw,
+    cx: float,
+    y: float,
+    parts: list[str],
+    font: ImageFont.FreeTypeFont,
+    fill: tuple[int, int, int, int],
+    dot_fill: tuple[int, int, int, int],
+    gap: float,
+    dot_radius: float,
+) -> None:
+    """Draw a horizontally centered row of text segments separated by crisp vector dots."""
+    boxes = [d.textbbox((0, 0), part, font=font) for part in parts]
+    widths = [b[2] - b[0] for b in boxes]
+    heights = [b[3] - b[1] for b in boxes]
+    row_h = max(heights)
+    total_w = sum(widths) + gap * max(0, len(parts) - 1)
+    x = cx - total_w / 2
+    for idx, (part, b, pw, ph) in enumerate(zip(parts, boxes, widths, heights)):
+        ty = y + (row_h - ph) / 2 - b[1]
+        d.text((x - b[0], ty), part, font=font, fill=fill)
+        if idx < len(parts) - 1:
+            dot_x = x + pw + gap / 2
+            dot_y = y + row_h / 2
+            d.ellipse((dot_x - dot_radius, dot_y - dot_radius, dot_x + dot_radius, dot_y + dot_radius), fill=dot_fill)
+        x += pw + gap
+
+
+def _compose_bilingual_thumbnail(out: Path, *, beta: bool) -> Path:
     base = Image.open(RAW / "thumbnail-base.png").convert("RGBA")
     w, h = base.size  # 1254x1254 native artwork; compose at native resolution then downsample to 1024x1024
     s = w / 1254.0
 
-    # Garamond wordmark + soft warm halo matching the original Harmony branding
-    title_font = load_font(["GARA.TTF", "pala.ttf", "georgia.ttf"], int(230 * s))
-    sub_font = load_font(["GARAIT.TTF", "palai.ttf", "georgiai.ttf"], int(52 * s))
+    zh_title_font = load_font(["STFANGSO.TTF", "simfang.ttf", FONTS / "simp_chinese_default_body.ttf"], int(188 * s))
+    en_title_font = load_font(["GARA.TTF", "pala.ttf", "georgia.ttf"], int(124 * s))
+    sub_en_font = load_font(["GARAIT.TTF", "palai.ttf", "georgiai.ttf"], int(46 * s))
 
-    def draw_wordmark(d: ImageDraw.ImageDraw, title_fill: tuple[int, int, int, int], sub_fill: tuple[int, int, int, int]) -> None:
-        tb = d.textbbox((0, 0), "Harmony", font=title_font)
-        tx = w / 2 - (tb[2] - tb[0]) / 2 - tb[0]
-        ty = 236 * s - tb[1]
-        d.text((tx, ty), "Harmony", font=title_font, fill=title_fill)
+    def draw_centered(d: ImageDraw.ImageDraw, y: float, text: str, font: ImageFont.FreeTypeFont, fill: tuple[int, int, int, int]) -> None:
+        b = d.textbbox((0, 0), text, font=font)
+        d.text((w / 2 - (b[2] - b[0]) / 2 - b[0], y - b[1]), text, font=font, fill=fill)
 
-        sub = "for Europa Universalis IV 1.37.5"
-        sb = d.textbbox((0, 0), sub, font=sub_font)
-        sx = w / 2 - (sb[2] - sb[0]) / 2 - sb[0]
-        sy = 454 * s - sb[1]
-        d.text((sx, sy), sub, font=sub_font, fill=sub_fill)
+    def draw_wordmark(
+        d: ImageDraw.ImageDraw,
+        zh_fill: tuple[int, int, int, int],
+        en_fill: tuple[int, int, int, int],
+        sub_fill: tuple[int, int, int, int],
+    ) -> None:
+        draw_centered(d, 132 * s, "和  鸣", zh_title_font, zh_fill)
+        draw_centered(d, 336 * s, "Harmony", en_title_font, en_fill)
+        draw_centered(d, 476 * s, "for Europa Universalis IV 1.37.5", sub_en_font, sub_fill)
 
     halo = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    draw_wordmark(ImageDraw.Draw(halo), (255, 250, 235, 210), (255, 250, 235, 200))
+    draw_wordmark(ImageDraw.Draw(halo), (255, 250, 235, 225), (255, 250, 235, 215), (255, 250, 235, 205))
     halo = halo.filter(ImageFilter.GaussianBlur(radius=10))
     composed = Image.alpha_composite(base, halo)
 
     layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    draw_wordmark(d, (24, 84, 80, 255), (42, 96, 90, 245))
+    draw_wordmark(d, (24, 84, 80, 255), (28, 92, 86, 255), (48, 98, 92, 248))
+
+    # Flanking gold rules & diamonds beside "Harmony"
+    eb = d.textbbox((0, 0), "Harmony", font=en_title_font)
+    ew = eb[2] - eb[0]
+    cx, ly = w // 2, int(394 * s)
+    gap_in, gap_out = int(ew / 2 + 28 * s), int(ew / 2 + 166 * s)
+    d.line((cx - gap_out, ly, cx - gap_in, ly), fill=(198, 162, 92, 220), width=max(2, int(2.5 * s)))
+    d.line((cx + gap_in, ly, cx + gap_out, ly), fill=(198, 162, 92, 220), width=max(2, int(2.5 * s)))
+    r = int(6.5 * s)
+    for dx in (-gap_in, gap_in):
+        d.polygon([(cx + dx, ly - r), (cx + dx + r, ly), (cx + dx, ly + r), (cx + dx - r, ly)], fill=(198, 162, 92, 240))
 
     if beta:
-        bf = font_sans(int(36 * s), "bold")
-        btxt = "BETA CHANNEL"
+        bf = font_zh_sans(int(30 * s), bold=True)
+        btxt = "BETA · 测试版"
         bb = d.textbbox((0, 0), btxt, font=bf)
         bw, bh = bb[2] - bb[0], bb[3] - bb[1]
-        bpw, bph = bw + int(60 * s), int(62 * s)
-        bx0, by0 = (w - bpw) // 2, int(112 * s)
-        d.rounded_rectangle((bx0, by0, bx0 + bpw, by0 + bph), radius=bph // 2, fill=(168, 92, 24, 238), outline=(238, 198, 122, 240), width=max(3, int(3 * s)))
-        d.text((bx0 + (bpw - bw) // 2, by0 + (bph - bh) // 2 - bb[1] - 1), btxt, font=bf, fill=(255, 248, 236, 255))
+        bpw, bph = bw + int(52 * s), int(52 * s)
+        bx0, by0 = (w - bpw) // 2, int(48 * s)
+        d.rounded_rectangle(
+            (bx0, by0, bx0 + bpw, by0 + bph),
+            radius=bph // 2,
+            fill=(168, 92, 24, 238),
+            outline=(238, 198, 122, 244),
+            width=max(3, int(3 * s)),
+        )
+        d.text((bx0 + (bpw - bw) // 2 - bb[0], by0 + (bph - bh) // 2 - bb[1] - 1), btxt, font=bf, fill=(255, 248, 236, 255))
 
-    # Crisp gold divider lines flanking a small diamond
-    cx, dy = int(w / 2), int(536 * s)
-    d.line((cx - int(290 * s), dy, cx - int(22 * s), dy), fill=(198, 162, 92, 210), width=max(2, int(2.5 * s)))
-    d.line((cx + int(22 * s), dy, cx + int(290 * s), dy), fill=(198, 162, 92, 210), width=max(2, int(2.5 * s)))
-    r = int(9 * s)
-    d.polygon([(cx, dy - r), (cx + r, dy), (cx, dy + r), (cx - r, dy)], fill=(198, 162, 92, 235))
-
-    # High-contrast dark-teal rounded pill for the 3 headline hooks (readable even at 200px)
-    hook = "HD CJK Fonts   ·   No-Restart   ·   Faster Ticks"
-    hf = font_sans(int(38 * s), "semibold")
-    hb = d.textbbox((0, 0), hook, font=hf)
-    hw, hh = hb[2] - hb[0], hb[3] - hb[1]
-    pill_w = hw + int(82 * s)
-    pill_h = int(84 * s)
+    # High-contrast dark-teal dual-row pill with tightened symmetric dot spacing
+    pill_w, pill_h = int(980 * s), int(146 * s)
     px0 = (w - pill_w) // 2
-    py0 = int(572 * s)
+    py0 = int(560 * s)
     d.rounded_rectangle(
         (px0, py0, px0 + pill_w, py0 + pill_h),
-        radius=pill_h // 2,
-        fill=(21, 66, 63, 234),
-        outline=(206, 171, 102, 232),
+        radius=int(38 * s),
+        fill=(21, 66, 63, 236),
+        outline=(206, 171, 102, 238),
         width=max(3, int(3.5 * s)),
     )
-    d.text((px0 + (pill_w - hw) // 2, py0 + (pill_h - hh) // 2 - hb[1] - 1), hook, font=hf, fill=(249, 244, 233, 255))
+    zf = load_font([FONTS / "simp_chinese_default_heading.ttf", "msyhbd.ttc"], int(42 * s))
+    ef = font_sans(int(27 * s), "semibold")
+    _draw_dot_separated_row(
+        d,
+        w / 2,
+        py0 + int(24 * s),
+        ["高清字体", "免重启回主菜单", "性能优化"],
+        zf,
+        fill=(250, 245, 234, 255),
+        dot_fill=(214, 182, 114, 240),
+        gap=54 * s,
+        dot_radius=max(3.0, 3.8 * s),
+    )
+    _draw_dot_separated_row(
+        d,
+        w / 2,
+        py0 + int(90 * s),
+        ["Native UTF-8", "No-Restart", "Faster & Smoother"],
+        ef,
+        fill=(232, 204, 146, 252),
+        dot_fill=(206, 174, 112, 220),
+        gap=42 * s,
+        dot_radius=max(2.2, 2.7 * s),
+    )
 
     composed = Image.alpha_composite(composed, layer).convert("RGB").resize((1024, 1024), Image.Resampling.LANCZOS)
     # Indexed-PNG compression keeps the 1024x1024 cover well under Steam's 1 MiB cap.
@@ -629,7 +687,7 @@ def build_03_performance() -> Path:
             "~0.35 s",
             0.29,
             "-70%",
-            "shorter / 更短",
+            "freeze / 停顿缩短",
             GOLD,
         ),
         (
@@ -643,7 +701,7 @@ def build_03_performance() -> Path:
             "13.2 ms",
             0.30,
             "-70%",
-            "smoother / 更顺",
+            "stutter / 卡顿骤降",
             TEAL,
         ),
         (
@@ -657,7 +715,7 @@ def build_03_performance() -> Path:
             "20.2 s",
             0.65,
             "-35%",
-            "faster / 更快",
+            "load time / 启动提速",
             TEAL,
         ),
     ]
@@ -754,7 +812,7 @@ def build_04_qol_features() -> Path:
             f"ID {CONVENIENCE_TOOLS_ID}",
             "IN-GAME PANEL",
             ct_shot,
-            "一键全国批量建州、弃州与烧地，严格遵守原版行政容量与贸易公司规则。",
+            "一键全国设立直辖州、取消直辖州与焚掠，严格遵守原版行政容量与贸易公司规则。",
             "One-click country-wide Make States, Abandon States & Raze — strictly following vanilla rules.",
             TEAL,
         ),
@@ -903,7 +961,7 @@ def build_05_install_guide() -> Path:
         if hl:
             d.rounded_rectangle((w2x + 14, fy - 6, w2x + win_w - 14, fy + 33), radius=8, fill=TEAL_DARK, outline=TEAL, width=2)
             d.text((w2x + 26, fy + 2), "version.dll", font=font_mono(19, bold=True), fill=TEXT_PRIMARY)
-            d.text((w2x + 162, fy + 2), "← 粘贴至此", font=font_zh_sans(17, bold=True), fill=GOLD)
+            d.text((w2x + 158, fy + 3), "← paste / 粘贴", font=font_zh_sans(16, bold=True), fill=GOLD)
         else:
             d.text((w2x + 26, fy + 2), fname, font=font_mono(19, bold=False), fill=TEXT_MUTED)
 
@@ -922,7 +980,7 @@ def build_05_install_guide() -> Path:
     d.text((s3x + 28, top_y + 130), "照常启动游戏", font=font_zh_serif(28, bold=True), fill=TEAL)
     step3_notes = [
         ("• 无需将和鸣加入播放集", "No need to add Harmony to playset"),
-        ("• 伴生 Mod 照常在合集启用", "Enable Harmony mods normally"),
+        ("• 伴生 Mod 照常在播放集启用", "Enable Harmony mods normally"),
         ("• 右下角出现角标即已生效：", "Look for bottom-right corner bar:"),
     ]
     ly = top_y + 188

@@ -43,13 +43,13 @@
 **Win + X** → **ターミナル**（または **Windows PowerShell**）を開き、下の 1 行を貼り付けて Enter を押してください。ローカルの Steam ライブラリ検索、既存 `version.dll` の `version.dll.bak` への退避、およびコピーのみを行います（通信・ダウンロードは一切行いません）：
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3837775887\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### 方法 B：マウスのみで手動コピー（3 ステップ）
 
 1. Steam で **Europa Universalis IV** を右クリック → **管理 → ローカルファイルを閲覧** でゲームフォルダを開きます。
-2. Paradox ランチャー → **Mod ライブラリ** → **Harmony** → 右側の **… → フォルダで表示** をクリックします（Steam ライブラリ内の `steamapps\workshop\content\236850\3837775887\` でも開けます）。
+2. Paradox ランチャー → **Mod ライブラリ** → **Harmony** → 右側の **… → フォルダで表示** をクリックします（Steam ライブラリ内の `steamapps\workshop\content\236850\3850559443\` でも開けます）。
 3. `version.dll` をゲームフォルダの `eu4.exe` の隣へコピーします。（拡張子非表示の場合は `version`・`eu4` と表示されます。旧 `version.dll` があれば置き換えるか先に退避してください。）
 
 通常通り Paradox ランチャーから起動してください。Harmony 自体はプレイセットに追加不要です（Harmony 対応 Mod は通常通りプレイセットで有効化します）。有効化されるとメインメニューとゲーム内メニュー右下に **Harmony v…**・**Mod一覧**・**設定** が表示されます。
@@ -62,12 +62,12 @@ $s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]
 
 #### アンインストール
 
-Harmony のサブスクライブを解除し、ゲームフォルダの `version.dll` を削除してください（`version.dll.bak` があれば戻します）。**Harmony 設定 → 詳細設定** で Windows クラッシュダンプを有効にしていた場合は、先に同画面の **無効にする** ボタンを押してください。
+Harmony のサブスクライブを解除し、ゲームフォルダの `version.dll` を削除してください（`version.dll.bak` があれば戻します）。**Harmony 設定 → 詳細設定** で Windows クラッシュダンプを有効にしていた場合は、先に同画面の **EU4 の Windows クラッシュダンプを無効にする（管理者）** ボタンを押してください。
 
 ### おすすめの Harmony 対応 Mod
 
-- **[Convenience Tools（便利ツール）](https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796)**（[GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)）— ワンクリックで全国一括ステート化・解除・略奪（Raze）をバニラ規則準拠で実行。
-- **[Regional Combat（地域戦闘）](https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510)**（[GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)）— 部隊に作戦半径を指定し、範囲内の敵軍追撃・失地奪還・待機帰還を自動化。
+- **[Convenience Tools（便利ツール）](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528)**（[GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)）— ワンクリックで全国一括ステート化・解除・破壊（Raze）をバニラ規則準拠で実行。
+- **[Regional Combat（地域戦闘）](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487)**（[GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)）— 部隊に作戦半径を指定し、範囲内の敵軍追撃・失地奪還・待機帰還を自動化。
 
 ### よくある質問（FAQ）
 
@@ -147,7 +147,7 @@ eu4-harmony game screenshot --out shot.png
 eu4-harmony game menu return               # メインメニューへ復帰
 ```
 
-観戦モード（国タグなしで `menu start`）では `session view FRA` / `session leave_view` で視点を切り替えられます（[docs/game/countries/countries.md](docs/game/countries/countries.md)）。リモート制御は既定で無効です。`eu4-harmony start` で起動した場合はそのセッションで自動的に有効化され、通常起動で使う場合は **Harmony 設定 → 詳細設定** で **リモートコントロールを有効にする** をオンにして再起動してください。有効時もローカルの実行ユーザー専用です。詳細は `eu4-harmony wiki remote` を参照してください。
+観戦モード（国タグなしで `menu start`）では `session view FRA` / `session leave_view` で視点を切り替えられます（[docs/game/countries/countries.md](docs/game/countries/countries.md)）。リモート制御は既定で無効です。`eu4-harmony start` で起動した場合はそのセッションで自動的に有効化され、通常起動で使う場合は **Harmony 設定 → 詳細設定** で **リモートコントロールを有効にする** をオンにして再起動してください。有効時もローカルの実行ユーザー専用です。`--as-game` を付けるとゲーム側権限でアクセスできます（[ADR requests-act-as-the-player-or-as-the-game](docs/adr/2026-11-11-requests-act-as-the-player-or-as-the-game.md)）。詳細は `eu4-harmony wiki remote` を参照してください。
 
 ---
 

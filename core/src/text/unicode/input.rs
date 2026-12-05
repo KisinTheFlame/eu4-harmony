@@ -24,8 +24,8 @@
 //! deleted text. While an edit box has the keyboard, such presses go to the
 //! input method alone. Elsewhere they still reach the game, so its shortcuts
 //! keep working with a Chinese input method switched on.
-use super::game_text;
 use crate::base::called_by_game;
+use crate::native::game_text;
 use crate::native::objects::{
     gui::{self, edit_box, editor, events, manager},
     text::font,

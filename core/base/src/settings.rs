@@ -110,6 +110,34 @@ pub const ZOOM_STEP_BOUNDS: std::ops::RangeInclusive<u32> = 105..=200;
 /// Default map zoom step (`130` = `1.30×` per wheel notch).
 pub const DEFAULT_ZOOM_STEP: u32 = 130;
 
+/// What a mouse-wheel map zoom stays centered on while zooming in or out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ZoomCenter {
+    /// Keep the hovered map point pinned under the mouse cursor.
+    #[default]
+    Cursor,
+    /// Zoom vertically around the center of the screen.
+    Screen,
+}
+
+impl ZoomCenter {
+    /// Choices offered on the Display page's choice bar, left to right.
+    pub const ALL: [Self; 2] = [Self::Cursor, Self::Screen];
+
+    /// Index of `self` in [`Self::ALL`].
+    pub const fn choice_index(self) -> usize {
+        match self {
+            Self::Cursor => 0,
+            Self::Screen => 1,
+        }
+    }
+
+    /// Choice at `index` in [`Self::ALL`].
+    pub fn from_choice_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+}
+
 /// Minimum and maximum finite game speeds accepted from `settings.txt`, in
 /// days per second.
 pub const GAME_SPEED_MIN_DAYS_PER_SEC: f32 = 0.01;
@@ -253,6 +281,10 @@ pub struct Settings {
     /// How much one mouse-wheel notch scales the camera's height above the map,
     /// in hundredths of the ratio (`105..=200` for `1.05×..=2.00×`).
     pub zoom_step: u32,
+    /// What zooming in with the mouse wheel stays centered on (`cursor` or `screen`).
+    pub zoom_in_center: ZoomCenter,
+    /// What zooming out with the mouse wheel stays centered on (`cursor` or `screen`).
+    pub zoom_out_center: ZoomCenter,
     /// Whether every track is brought to the same loudness (GLOSSARY:
     /// Loudness normalization; docs/game/program/loading.md).
     pub music_loudness: bool,
@@ -307,6 +339,9 @@ pub enum Shows {
     /// its right; in the file, `scale == 1` writes the integer (`50`) and
     /// `scale == 100` writes hundredths (`1.30`).
     Slider { label: &'static str, min: u32, max: u32, scale: u32, format: fn(u32) -> String, field: Field<u32> },
+    /// A choice bar picking between [`ZoomCenter::Cursor`] and [`ZoomCenter::Screen`]
+    /// (`cursor` or `screen` in the file).
+    ZoomCenter { label: &'static str, field: Field<ZoomCenter> },
     /// A piecewise-preset slider for one game speed level (days per second or
     /// `unlimited` in the file).
     GameSpeed { label: &'static str, field: Field<GameSpeed> },
@@ -401,7 +436,7 @@ impl Page {
 /// Every [`Setting`], in the order the file writes them and each page of
 /// the settings window shows them; those on the language and fonts page show
 /// after the map's font. Their defaults are [`Settings::default`]'s.
-pub static SETTINGS: [Setting; 16] = [
+pub static SETTINGS: [Setting; 18] = [
     Setting {
         key: "map_outline",
         page: Page::LanguageFonts,
@@ -499,6 +534,18 @@ pub static SETTINGS: [Setting; 16] = [
         effect: Effect::WhenSaved { tells: Some(Listener::CameraZoom) },
     },
     Setting {
+        key: "zoom_in_center",
+        page: Page::Display,
+        shows: Shows::ZoomCenter { label: "EU4HARMONY_SETTINGS_ZOOM_IN_CENTER", field: field!(zoom_in_center) },
+        effect: Effect::WhenSaved { tells: Some(Listener::CameraZoom) },
+    },
+    Setting {
+        key: "zoom_out_center",
+        page: Page::Display,
+        shows: Shows::ZoomCenter { label: "EU4HARMONY_SETTINGS_ZOOM_OUT_CENTER", field: field!(zoom_out_center) },
+        effect: Effect::WhenSaved { tells: Some(Listener::CameraZoom) },
+    },
+    Setting {
         key: "music_loudness",
         page: Page::Sound,
         shows: Shows::Toggle { label: "EU4HARMONY_SETTINGS_MUSIC_LOUDNESS", field: field!(music_loudness) },
@@ -547,6 +594,13 @@ impl Setting {
                 let value = (field.get)(settings).clamp(min, max);
                 Some(if scale == 1 { value.to_string() } else { format!("{:.2}", value as f64 / scale as f64) })
             }
+            Shows::ZoomCenter { field, .. } => Some(
+                match (field.get)(settings) {
+                    ZoomCenter::Cursor => "cursor",
+                    ZoomCenter::Screen => "screen",
+                }
+                .to_string(),
+            ),
             Shows::GameSpeed { field, .. } => Some(match (field.get)(settings) {
                 GameSpeed::Unlimited => "unlimited".to_string(),
                 GameSpeed::DaysPerSecond(bits) => GameSpeed::format_rate(f32::from_bits(bits)),
@@ -579,6 +633,13 @@ impl Setting {
                 }
                 None => false,
             },
+            Shows::ZoomCenter { field, .. } => match zoom_center(value) {
+                Some(center) => {
+                    (field.set)(settings, center);
+                    true
+                }
+                None => false,
+            },
             Shows::GameSpeed { field, .. } => match game_speed(value) {
                 Some(speed) => {
                     (field.set)(settings, speed);
@@ -595,6 +656,7 @@ impl Setting {
             Shows::Toggle { field, .. } => (field.set)(to, (field.get)(from)),
             Shows::FrameRate { field, .. } => (field.set)(to, (field.get)(from)),
             Shows::Slider { field, .. } => (field.set)(to, (field.get)(from)),
+            Shows::ZoomCenter { field, .. } => (field.set)(to, (field.get)(from)),
             Shows::GameSpeed { field, .. } => (field.set)(to, (field.get)(from)),
         }
     }
@@ -616,6 +678,13 @@ impl Setting {
                 let next = if (field.get)(settings) == max { min } else { max };
                 (field.set)(settings, next);
             }
+            Shows::ZoomCenter { field, .. } => (field.set)(
+                settings,
+                match (field.get)(settings) {
+                    ZoomCenter::Cursor => ZoomCenter::Screen,
+                    ZoomCenter::Screen => ZoomCenter::Cursor,
+                },
+            ),
             Shows::GameSpeed { field, .. } => {
                 let next = match (field.get)(settings) {
                     GameSpeed::Unlimited => GameSpeed::days_per_second(15.0),
@@ -682,8 +751,8 @@ impl Role {
 /// the top of its font list rather than under its real family name.
 pub fn bundled_default_family(role: Role) -> Option<&'static str> {
     match role {
-        Role::Body => Some("FZPingXianYaSongS-R-GB"),
-        Role::Heading => Some("FZYaSongS-B-GB"),
+        Role::Body => Some("HarmonySerifSC-Body"),
+        Role::Heading => Some("HarmonySerifSC-Heading"),
         Role::Map => Some("FZShengShiKaiShuS-EB-GB"),
         Role::Console => None,
     }
@@ -714,8 +783,8 @@ pub fn defaults(language: Language, role: Role) -> &'static [(&'static str, u16)
     use Language::*;
     match (role, language) {
         (Role::Console, _) => &[("Consolas", REGULAR)],
-        (Role::Body, SimpChinese) => &[("FZPingXianYaSongS-R-GB", REGULAR), ("Microsoft YaHei", REGULAR)],
-        (Role::Heading, SimpChinese) => &[("FZYaSongS-B-GB", REGULAR), ("Microsoft YaHei", REGULAR)],
+        (Role::Body, SimpChinese) => &[("HarmonySerifSC-Body", REGULAR), ("Microsoft YaHei", REGULAR)],
+        (Role::Heading, SimpChinese) => &[("HarmonySerifSC-Heading", REGULAR), ("Microsoft YaHei", REGULAR)],
         (Role::Map, SimpChinese) => &[("FZShengShiKaiShuS-EB-GB", REGULAR), ("KaiTi", REGULAR)],
         (Role::Body | Role::Heading, TradChinese) => &[("Microsoft JhengHei", REGULAR)],
         (Role::Map, TradChinese) => &[("DFKai-SB", REGULAR)],
@@ -774,6 +843,8 @@ impl Default for Settings {
             frame_rate_limit: FrameRateLimit::Display,
             zoom_smoothing: DEFAULT_ZOOM_SMOOTHING,
             zoom_step: DEFAULT_ZOOM_STEP,
+            zoom_in_center: ZoomCenter::Cursor,
+            zoom_out_center: ZoomCenter::Cursor,
             music_loudness: true,
             music_leveling: false,
             remote_control: false,
@@ -940,6 +1011,15 @@ fn yes(value: &str) -> Option<bool> {
     match value {
         "yes" => Some(true),
         "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// A map zoom center as the file keeps it: `cursor` or `screen`.
+fn zoom_center(value: &str) -> Option<ZoomCenter> {
+    match value {
+        "cursor" => Some(ZoomCenter::Cursor),
+        "screen" => Some(ZoomCenter::Screen),
         _ => None,
     }
 }
@@ -1189,7 +1269,7 @@ mod tests {
         let installed = |f: &str| ["Microsoft YaHei", "KaiTi", "Segoe UI", "Georgia", "Consolas", "Yu Gothic UI"].contains(&f);
         let chinese = Settings { language: Some(Language::SimpChinese), ..Settings::default() };
         assert_eq!(chinese.font(Role::Body, installed), DrawnFont::System(Face::regular("Microsoft YaHei")));
-        assert_eq!(chinese.font(Role::Body, |_| true), DrawnFont::System(Face::regular("FZPingXianYaSongS-R-GB")));
+        assert_eq!(chinese.font(Role::Body, |_| true), DrawnFont::System(Face::regular("HarmonySerifSC-Body")));
         assert_eq!(chinese.font(Role::Map, installed), DrawnFont::System(Face::regular("KaiTi")));
         assert_eq!(chinese.ui_face(installed), Face::regular("Microsoft YaHei"));
         // Vanilla languages keep the game's original bitmap fonts for body,
@@ -1244,6 +1324,8 @@ mod tests {
             frame_rate_limit: FrameRateLimit::Hz(120),
             zoom_smoothing: 75,
             zoom_step: 145,
+            zoom_in_center: ZoomCenter::Screen,
+            zoom_out_center: ZoomCenter::Screen,
             music_loudness: false,
             music_leveling: true,
             remote_control: true,
@@ -1251,7 +1333,7 @@ mod tests {
         assert_eq!(Settings::parse(&custom.render()), custom);
         assert!(custom.render().starts_with("language=\"braz_por\"\nbody_font=\"SimSun\"\nbody_weight=700\n"));
         assert!(custom.render().ends_with(
-            "\nachievements_with_changed_checksum=yes\nframe_rate_limit=120\nzoom_smoothing=75\nzoom_step=1.45\nmusic_loudness=no\nmusic_leveling=yes\nremote_control=yes\n"
+            "\nachievements_with_changed_checksum=yes\nframe_rate_limit=120\nzoom_smoothing=75\nzoom_step=1.45\nzoom_in_center=screen\nzoom_out_center=screen\nmusic_loudness=no\nmusic_leveling=yes\nremote_control=yes\n"
         ));
         assert!(custom.render().contains("\nheading_font=\"Microsoft YaHei\"\nheading_weight=700\n"));
         assert!(custom.render().contains("\nconsole_font=\"Cascadia Mono\"\nconsole_weight=600\nmap_outline=no\nreturn_without_restart=no\n"));
@@ -1264,7 +1346,7 @@ mod tests {
         assert_eq!(following.render().lines().next(), Some("language=\"english\""));
         assert_eq!(
             following.render(),
-            "language=\"english\"\nmap_outline=yes\nreturn_without_restart=yes\nsave_ironman_before_load=yes\ngame_speed_1=0.5\ngame_speed_2=1\ngame_speed_3=2\ngame_speed_4=5\ngame_speed_5=unlimited\nachievements_outside_ironman=no\nachievements_with_changed_checksum=no\nzoom_smoothing=50\nzoom_step=1.30\nmusic_loudness=yes\nmusic_leveling=no\nremote_control=no\n"
+            "language=\"english\"\nmap_outline=yes\nreturn_without_restart=yes\nsave_ironman_before_load=yes\ngame_speed_1=0.5\ngame_speed_2=1\ngame_speed_3=2\ngame_speed_4=5\ngame_speed_5=unlimited\nachievements_outside_ironman=no\nachievements_with_changed_checksum=no\nzoom_smoothing=50\nzoom_step=1.30\nzoom_in_center=cursor\nzoom_out_center=cursor\nmusic_loudness=yes\nmusic_leveling=no\nremote_control=no\n"
         );
         assert!(!following.render().contains("_font"));
         assert!(!following.render().contains("frame_rate_limit"));
@@ -1484,6 +1566,8 @@ mod tests {
         }
         assert_eq!(Settings::parse("zoom_smoothing=101\nzoom_step=1.04\nzoom_step=2.01\n"), Settings::default());
         assert_eq!(Settings::parse("zoom_step=1.2\n").zoom_step, 120);
+        assert_eq!(Settings::parse("zoom_in_center=\"screen\"\nzoom_out_center=cursor\n").zoom_in_center, ZoomCenter::Screen);
+        assert_eq!(Settings::parse("zoom_in_center=CURSOR\nzoom_out_center=center\n"), Settings::default());
         assert_eq!(Settings::parse("game_speed_1=0\ngame_speed_2=0.009\ngame_speed_3=1001\ngame_speed_4=NaN\ngame_speed_5=inf\n"), Settings::default());
         assert_eq!(Settings::parse("game_speed_3=7.5\ngame_speed_5=\"unlimited\"\n").game_speed_3, GameSpeed::days_per_second(7.5));
         assert_eq!(Settings::parse("unknown=yes\nmap_outlines=no\n"), Settings::default());

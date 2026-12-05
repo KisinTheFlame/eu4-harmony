@@ -19,6 +19,9 @@ pub(crate) struct CapabilityHooks {
     #[cfg(feature = "dev")]
     pub(crate) answer_performance:
         fn(eu4_harmony_remote::performance::PerformanceRequest) -> crate::world::GResult<eu4_harmony_remote::performance::PerformanceAnswer>,
+    #[cfg(feature = "dev")]
+    pub(crate) answer_framework_ui:
+        fn(eu4_harmony_remote::framework_ui::FrameworkUiRequest) -> Result<eu4_harmony_remote::framework_ui::FrameworkUiAnswer, eu4_harmony_remote::Error>,
 }
 
 static HOOKS: OnceLock<CapabilityHooks> = OnceLock::new();

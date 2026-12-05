@@ -1,4 +1,4 @@
-﻿//! Logs calls of game functions, for finding out what the game passes them
+//! Logs calls of game functions, for finding out what the game passes them
 //! (a developer build: a player build has none of this). The
 //! functions are the RVAs `functions` in dev.toml's `[call-trace]` lists, say
 //! `["0x15988e0", "0x159c600"]`. Each function's first calls (`calls`, 20 by
@@ -19,10 +19,10 @@
 //! The count comes from the function's code ([`eu4_harmony_analysis::arguments`]);
 //! `RVA:N` gives it for a function the exception directory has no entry for
 //! (a leaf), or overrides it.
+use crate::native::game_text;
 use crate::native::hooks::Call;
 use crate::native::memory::Memory;
 use crate::native::points::Point;
-use crate::text::unicode::game_text;
 use eu4_harmony_analysis as analysis;
 use std::cell::RefCell;
 use std::io::Write as _;

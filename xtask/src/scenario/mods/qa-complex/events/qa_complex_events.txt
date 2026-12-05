@@ -1,0 +1,20 @@
+namespace = qa_complex
+
+# Triggered explicitly by `checked` via console after the 1800 observation
+# phase so large AI countries deterministically hold free colonists with
+# positive monthly surplus and exercise `settlement-growth` (`0x1b5170`).
+country_event = {
+	id = qa_complex.10
+	title = "qa_complex_10_title"
+	desc = "qa_complex_10_desc"
+	picture = COLONIZATION_eventPicture
+	is_triggered_only = yes
+
+	option = {
+		name = "qa_complex_10_opt"
+		add_country_modifier = {
+			name = qa_settlement_growth_boost
+			duration = 3650
+		}
+	}
+}

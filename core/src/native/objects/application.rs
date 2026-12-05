@@ -3,6 +3,19 @@
 //! docs/game/interface/window-construction.md). Every idler keeps it at
 //! [`idler::APPLICATION`].
 
+/// Globals, by RVA.
+pub mod globals {
+    /// `CEU4Settings` global pointer.
+    pub const SETTINGS: usize = 0x242bde8;
+}
+
+/// Shared engine functions, by RVA.
+pub mod functions {
+    /// The game's spin lock helper (`SwitchToThread`), used by parallel stages
+    /// and PhysFS opens.
+    pub const SPIN: usize = 0x1581820;
+}
+
 /// An idler, what the application's frame runs: the main menu, or a game's
 /// map manager.
 pub mod idler {

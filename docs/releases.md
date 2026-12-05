@@ -19,6 +19,14 @@ Raise `workspace.package.version` in `Cargo.toml` (and optionally set `[workspac
 
 Complete the local game-dependent checks appropriate to the runtime changes and merge the version PR. That merge is the release approval. The Release workflow compares the workspace version before and after the merge. It publishes an increase, skips an unchanged version and refuses a lowered or malformed version.
 
+### Manual pre-release checklist
+
+Automated `cargo xtask scenario release` runs hidden, muted, and unattended. Before publishing a release with relevant runtime changes, spot-check only the desktop-dependent items that automation cannot observe:
+
+- **Audio perception**: launch visibly with sound (`cargo xtask game start --visible --sound --owner <name>`) and confirm music loudness normalization, leveling, and volume sliders sound clean without clipping or silence.
+- **Window & desktop transitions**: minimize/restore and Alt-Tab in borderless and fullscreen modes (plus multi-monitor DPI changes when available) to confirm Direct3D9 recovery, cursor confinement, and Framework UI sharpness.
+- **Visual CJK & Workshop spot-check**: glance at live CJK typography (body, headings, map names, edit boxes) and rendered Steam Workshop cover/showcase slides.
+
 The workflow then requires:
 
 - matching workspace and internal lockfile versions, and a nonempty change note;

@@ -14,8 +14,6 @@ pub struct Condition {
     pub movement_locked: bool,
     /// Attached to another army.
     pub attached: bool,
-    /// Other armies are attached to this one.
-    pub has_followers: bool,
     /// Running a native task (for example hunting rebels) or otherwise not
     /// idle.
     pub busy: bool,
@@ -23,9 +21,10 @@ pub struct Condition {
 }
 
 /// Refuses an army the game would not let the framework order reliably: in
-/// battle, sieging, retreating, exiled, its movement locked, attached or
-/// with armies attached, busy with a task of the game's, or with no
-/// regiments; asked in that order.
+/// battle, sieging, retreating, exiled, its movement locked, attached to
+/// another army, busy with a task of the game's, or with no regiments; asked
+/// in that order. Having followers attached to this army does not block orders
+/// because EU4's native move and stop commands propagate to followers.
 pub fn orderable(army: &Condition) -> Checked {
     for (on, reason) in [
         (army.in_battle, "army is in battle"),
@@ -34,7 +33,6 @@ pub fn orderable(army: &Condition) -> Checked {
         (army.exiled, "army is exiled"),
         (army.movement_locked, "army movement is locked"),
         (army.attached, "army is attached to another army"),
-        (army.has_followers, "other armies are attached to this army"),
         (army.busy, "army has a native task"),
         (army.regiments == 0, "army has no regiments"),
     ] {
@@ -117,6 +115,6 @@ mod tests {
         let refused = |army: Condition| orderable(&army).map_err(|r| (r.code, r.message));
         assert_eq!(refused(Condition { regiments: 0, ..ready }), Err((Code::Rejected, "army has no regiments".into())));
         assert_eq!(refused(Condition { sieging: true, busy: true, regiments: 0, ..ready }), Err((Code::Rejected, "army is sieging".into())));
-        assert_eq!(refused(Condition { has_followers: true, ..ready }), Err((Code::Rejected, "other armies are attached to this army".into())));
+        assert_eq!(refused(Condition { attached: true, ..ready }), Err((Code::Rejected, "army is attached to another army".into())));
     }
 }

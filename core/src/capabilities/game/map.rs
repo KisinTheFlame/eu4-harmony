@@ -363,7 +363,10 @@ pub fn take_lost() -> Vec<usize> {
 }
 
 /// Releases a stopped extension's coloring.
-pub fn release(m: &Memory, extension: usize) {
+pub fn release(extension: usize) {
+    let Some(m) = crate::native::memory() else {
+        return;
+    };
     if let Ok(ctx) = game::context(m) {
         if let Err(e) = clear_extension(m, &ctx, extension) {
             log!("map: release failed: {}", e.message);
@@ -392,8 +395,9 @@ pub(crate) fn restore_after_load(m: &Memory, manager: usize, mode: i32) {
     if !is_restorable_mode(mode) || manager == 0 || m.vslot(manager, map_manager::REFRESH).ok() != Some(m.at(REFRESH)) {
         return;
     }
-    if let Err(e) = REFRESH.call(m, [manager, mode as usize, 0, 1]) {
-        log!("map: restoring map mode {mode} after in-game load failed: {e}");
+    match REFRESH.call(m, [manager, mode as usize, 0, 1]) {
+        Ok(_) => log!("map: restored map mode {mode} after in-game load"),
+        Err(e) => log!("map: restoring map mode {mode} after in-game load failed: {e}"),
     }
 }
 

@@ -24,9 +24,10 @@
 //! of older Chinese language mods also keep `“ ” … —`; a system font (`fill`); the
 //! font's own `?`. Null only where the font's own table is and nothing else
 //! has the character (control characters), as the loops expect.
+use super::fill;
 use super::glyphs::{self, Glyph};
-use super::{fill, game_text};
 use crate::base::called_by_game;
+use crate::native::game_text;
 use crate::native::objects::text::font::OWN_GLYPHS;
 
 /// The glyph `font` draws for `c`.

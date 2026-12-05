@@ -313,22 +313,17 @@ pub enum PreviewOp {
 
 /// Plans idempotent mutations to make the item's additional image previews
 /// match `desired` in order while leaving non-image previews (such as YouTube
-/// videos) untouched. Removals are emitted in descending index order so earlier
-/// indices remain valid.
+/// videos) untouched. Removes existing image previews in descending index order
+/// and re-adds `desired` instead of calling `ISteamUGC::UpdateItemPreviewFile`,
+/// which leaves broken preview image URLs on Steam's backend.
 pub fn plan_preview_ops(existing: &[AdditionalPreview], desired: &[PathBuf]) -> Vec<PreviewOp> {
     let image_indices: Vec<u32> = existing.iter().filter(|p| p.kind.is_image()).map(|p| p.index).collect();
-    let mut ops = Vec::new();
-    for (&index, path) in image_indices.iter().zip(desired.iter()) {
-        ops.push(PreviewOp::Update { index, path: path.clone() });
+    let mut ops = Vec::with_capacity(image_indices.len() + desired.len());
+    for &index in image_indices.iter().rev() {
+        ops.push(PreviewOp::Remove { index });
     }
-    if desired.len() > image_indices.len() {
-        for path in &desired[image_indices.len()..] {
-            ops.push(PreviewOp::Add { path: path.clone() });
-        }
-    } else if image_indices.len() > desired.len() {
-        for &index in image_indices[desired.len()..].iter().rev() {
-            ops.push(PreviewOp::Remove { index });
-        }
+    for path in desired {
+        ops.push(PreviewOp::Add { path: path.clone() });
     }
     ops
 }
@@ -1175,13 +1170,19 @@ mod tests {
         let existing = [img(0), vid(1), img(2)];
         assert_eq!(
             plan_preview_ops(&existing, &[p("1.png"), p("2.png"), p("3.png")]),
-            vec![PreviewOp::Update { index: 0, path: p("1.png") }, PreviewOp::Update { index: 2, path: p("2.png") }, PreviewOp::Add { path: p("3.png") },]
+            vec![
+                PreviewOp::Remove { index: 2 },
+                PreviewOp::Remove { index: 0 },
+                PreviewOp::Add { path: p("1.png") },
+                PreviewOp::Add { path: p("2.png") },
+                PreviewOp::Add { path: p("3.png") },
+            ]
         );
 
         let existing = [img(0), vid(1), img(2), img(3)];
         assert_eq!(
             plan_preview_ops(&existing, &[p("only.png")]),
-            vec![PreviewOp::Update { index: 0, path: p("only.png") }, PreviewOp::Remove { index: 3 }, PreviewOp::Remove { index: 2 }]
+            vec![PreviewOp::Remove { index: 3 }, PreviewOp::Remove { index: 2 }, PreviewOp::Remove { index: 0 }, PreviewOp::Add { path: p("only.png") }]
         );
     }
 

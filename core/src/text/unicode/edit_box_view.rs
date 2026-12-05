@@ -18,9 +18,9 @@
 //! - maintains a character-aligned horizontal viewport (`scroll_byte`) while
 //!   focused, keeping display text (`0x1534bb0`), caret position (`0x1536060`),
 //!   selection highlight (`0x1535eb0`), and click mapping (`0x1534560`) in sync.
-use super::game_text;
 use crate::base::called_by_game;
 use crate::native::game_string;
+use crate::native::game_text;
 use crate::native::hooks::Call;
 use crate::native::memory::Memory;
 use crate::native::objects::{
@@ -500,10 +500,19 @@ fn destroy_before(call: &mut Call) {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).remove(&call.arg(0));
 }
 
+/// Returns the merged native tooltip text when `target` is a live, visible,
+/// unfocused, non-password single-line `CEditBox` whose displayed text is
+/// currently ellipsized; `existing` is evaluated only when `target` is
+/// truncated.
+pub(crate) fn merged_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Vec<u8>) -> Option<Vec<u8>> {
+    let full = truncated_tooltip(m, target)?;
+    merge_tooltip(&full, &existing())
+}
+
 /// Returns the full text of `target` when it is a live, visible, unfocused,
 /// non-password single-line `CEditBox` whose displayed text is currently
 /// ellipsized.
-pub(crate) fn truncated_tooltip(m: &Memory, target: usize) -> Option<Vec<u8>> {
+fn truncated_tooltip(m: &Memory, target: usize) -> Option<Vec<u8>> {
     let truncated = STATE.lock().unwrap_or_else(|e| e.into_inner()).get(&target).is_some_and(|s| s.truncated);
     if !truncated {
         return None;

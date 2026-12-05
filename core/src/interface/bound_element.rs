@@ -15,11 +15,11 @@
 use super::native_gui::{self, Callback, Subscription};
 use crate::{
     base::{called_by_game, Result},
+    native::game_text,
     native::{
         memory::Memory,
         objects::gui::{element, functions, list_box},
     },
-    text::unicode::game_text,
 };
 use eu4_harmony_lua::Property;
 use std::collections::BTreeMap;

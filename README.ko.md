@@ -43,13 +43,13 @@
 **Win + X** → **터미널**(또는 **Windows PowerShell**)을 열고 아래 1줄을 붙여넣어 Enter를 누르세요. 로컬 Steam 라이브러리 검색, 기존 `version.dll`의 `version.dll.bak` 백업 및 복사만 수행합니다(인터넷 다운로드 없음):
 
 ```powershell
-$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3837775887\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
+$s=(gp HKCU:\Software\Valve\Steam).SteamPath; $libs=@($s)+((sls '"path"\s+"([^"]+)"' "$s\steamapps\libraryfolders.vdf" -EA 0|%{$_.Matches[0].Groups[1].Value -replace '\\\\','\'})|?{$_}); $g=$libs|%{"$_\steamapps\common\Europa Universalis IV"}|?{Test-Path "$_\eu4.exe"}|select -First 1; $src=$libs|%{"$_\steamapps\workshop\content\236850\3850559443\version.dll"}|?{Test-Path $_}|select -First 1; if(!$g -or !$src){throw "Not found (subscribe in Steam first): game='$g' workshop='$src'"}; $dst="$g\version.dll"; if((Test-Path $dst) -and !(Test-Path "$dst.bak") -and (Get-FileHash $dst).Hash -ne (Get-FileHash $src).Hash){Copy-Item $dst "$dst.bak"}; Copy-Item $src $dst -Force; "Installed to $dst"
 ```
 
 #### 방법 B — 마우스만으로 수동 복사 (3단계)
 
 1. Steam에서 **Europa Universalis IV** 우클릭 → **관리 → 로컬 파일 보기**로 게임 폴더를 엽니다.
-2. Paradox 런처 → **모드 라이브러리** → **Harmony** → 오른쪽 **… → 폴더에서 보기**를 클릭합니다(Steam 라이브러리의 `steamapps\workshop\content\236850\3837775887\` 폴더를 직접 열어도 됩니다).
+2. Paradox 런처 → **모드 라이브러리** → **Harmony** → 오른쪽 **… → 폴더에서 보기**를 클릭합니다(Steam 라이브러리의 `steamapps\workshop\content\236850\3850559443\` 폴더를 직접 열어도 됩니다).
 3. `version.dll`을 게임 폴더의 `eu4.exe` 옆에 복사합니다. (확장자가 숨겨져 `version`, `eu4`로 보일 수 있으며, 기존 `version.dll`이 있다면 덮어쓰거나 먼저 백업해 두세요.)
 
 평소처럼 Paradox 런처에서 게임을 실행하면 됩니다. Harmony 자체는 플레이세트에 추가할 필요가 없으며, Harmony 기반 모드만 플레이세트에서 활성화하면 됩니다. 적용 후 메인 메뉴와 게임 내 메뉴 오른쪽 아래에 **Harmony v…**, **모드 목록**, **설정**이 표시됩니다.
@@ -62,12 +62,12 @@ Steam이 Harmony를 자동으로 최신 상태로 유지합니다. 새 `version.
 
 #### 제거 방법
 
-Harmony 구독을 취소하고 게임 폴더의 `version.dll`을 삭제하세요(`version.dll.bak` 백업이 있다면 복원). **Harmony 설정 → 고급**에서 Windows 충돌 덤프를 활성화했다면 먼저 해당 화면에서 **비활성화** 버튼을 눌러 정리해 주세요.
+Harmony 구독을 취소하고 게임 폴더의 `version.dll`을 삭제하세요(`version.dll.bak` 백업이 있다면 복원). **Harmony 설정 → 고급**에서 Windows 충돌 덤프를 활성화했다면 먼저 해당 화면에서 **EU4용 Windows 충돌 덤프 비활성화 (관리자)** 버튼을 눌러 정리해 주세요.
 
 ### 추천 Harmony 기반 모드
 
-- **[Convenience Tools (편의 도구)](https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796)** ([GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)) — 바닐라 규칙을 지키면서 클릭 한 번으로 전국 주(State) 일괄 지정·해제 및 약탈(Raze) 실행.
-- **[Regional Combat (지역 전투)](https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510)** ([GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)) — 부대에 작전 반경을 지정해 구역 내 적군 추격, 실지 탈환 및 유휴 복귀를 자동화.
+- **[Convenience Tools (편의 도구)](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528)** ([GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)) — 바닐라 규칙을 지키면서 클릭 한 번으로 전국 주(State) 일괄 지정·해제 및 초토화(Raze) 실행.
+- **[Regional Combat (지역 전투)](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487)** ([GitHub](https://github.com/KisinTheFlame/eu4-regional-combat)) — 부대에 작전 반경을 지정해 구역 내 적군 추격, 실지 탈환 및 유휴 복귀를 자동화.
 
 ### 자주 묻는 질문 (FAQ)
 
@@ -147,7 +147,7 @@ eu4-harmony game screenshot --out shot.png
 eu4-harmony game menu return               # 메인 메뉴로 복귀
 ```
 
-관전 모드(국가 태그 없이 `menu start`)에서는 `session view FRA` / `session leave_view`로 시점을 전환할 수 있습니다([docs/game/countries/countries.md](docs/game/countries/countries.md)). 원격 제어는 기본적으로 꺼져 있습니다. `eu4-harmony start`로 실행하면 해당 세션에서 자동으로 활성화되며, 일반 실행에서 사용하려면 **Harmony 설정 → 고급**에서 **원격 제어 활성화**를 켜고 재시작하세요. 활성화 시 로컬 Windows 사용자에게만 열려 있습니다. 자세한 내용은 `eu4-harmony wiki remote`를 참고하세요.
+관전 모드(국가 태그 없이 `menu start`)에서는 `session view FRA` / `session leave_view`로 시점을 전환할 수 있습니다([docs/game/countries/countries.md](docs/game/countries/countries.md)). 원격 제어는 기본적으로 꺼져 있습니다. `eu4-harmony start`로 실행하면 해당 세션에서 자동으로 활성화되며, 일반 실행에서 사용하려면 **Harmony 설정 → 고급**에서 **원격 제어 활성화**를 켜고 재시작하세요. 활성화 시 로컬 Windows 사용자에게만 열려 있으며, `--as-game`을 추가하면 게임 권한으로 접근할 수 있습니다([ADR requests-act-as-the-player-or-as-the-game](docs/adr/2026-11-11-requests-act-as-the-player-or-as-the-game.md)). 자세한 내용은 `eu4-harmony wiki remote`를 참고하세요.
 
 ---
 
