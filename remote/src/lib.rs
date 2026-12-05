@@ -220,23 +220,85 @@ macro_rules! group {
         pub const ABOUT: &str = concat!($($about),*);
 
         $(#[doc = $about])*
-        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-        #[serde(tag = "capability", deny_unknown_fields)]
+        #[derive(Clone, Debug, PartialEq)]
         pub enum $Request {
             $(
                 $(#[doc = $doc])*
-                #[serde(rename = $action)]
                 $Variant {
-                    $( $(#[doc = $arg_doc])* #[serde(skip_serializing_if = "crate::ArgKind::absent")] $arg: $Ty, )*
+                    $( $(#[doc = $arg_doc])* $arg: $Ty, )*
                 },
             )*
         }
 
+        impl serde::Serialize for $Request {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> ::std::result::Result<S::Ok, S::Error> {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(None)?;
+                map.serialize_entry("capability", self.action())?;
+                match self {
+                    $(
+                        Self::$Variant { $($arg),* } => {
+                            $(
+                                if !$crate::ArgKind::absent($arg) {
+                                    map.serialize_entry(stringify!($arg), $arg)?;
+                                }
+                            )*
+                        }
+                    )*
+                }
+                map.end()
+            }
+        }
+
+        impl $Request {
+            /// Builds a request of this group from its action name and JSON
+            /// argument map (with `"capability"` already removed), rejecting
+            /// unknown fields.
+            pub(crate) fn from_action_fields<E: serde::de::Error>(
+                action: &str,
+                fields: &mut serde_json::Map<::std::string::String, serde_json::Value>,
+            ) -> ::std::result::Result<Self, E> {
+                match action {
+                    $(
+                        $action => {
+                            $(
+                                let $arg: $Ty = $crate::take_arg(fields, stringify!($arg))?;
+                            )*
+                            if let Some(unknown) = fields.keys().next() {
+                                return Err(E::custom(format!("unknown field `{unknown}`")));
+                            }
+                            Ok(Self::$Variant { $($arg),* })
+                        }
+                    )*
+                    _ => Err(E::custom(format!("no capability {}", $crate::full_name(GROUP, action)))),
+                }
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $Request {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> ::std::result::Result<Self, D::Error> {
+                let mut fields = serde_json::Map::<::std::string::String, serde_json::Value>::deserialize(deserializer)?;
+                let action = match fields.remove("capability") {
+                    Some(serde_json::Value::String(name)) => name,
+                    Some(_) => return Err(serde::de::Error::custom("the capability is not a text")),
+                    None => return Err(serde::de::Error::missing_field("capability")),
+                };
+                Self::from_action_fields(&action, &mut fields)
+            }
+        }
+
         /// The answer to each capability of the group, by capability.
-        #[derive(Clone, Debug, PartialEq, serde::Serialize)]
-        #[serde(untagged)]
+        #[derive(Clone, Debug, PartialEq)]
         pub enum $Answer {
             $( $Variant($Result), )*
+        }
+
+        impl serde::Serialize for $Answer {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> ::std::result::Result<S::Ok, S::Error> {
+                match self {
+                    $( Self::$Variant(value) => serde::Serialize::serialize(value, serializer), )*
+                }
+            }
         }
 
         /// Each capability's arguments, by name, as the core's capability
@@ -387,10 +449,17 @@ macro_rules! groups {
         }
 
         /// What a capability answers, by group and capability.
-        #[derive(Clone, Debug, PartialEq, Serialize)]
-        #[serde(untagged)]
+        #[derive(Clone, Debug, PartialEq)]
         pub enum Answer {
             $( $Group($module::$Answer), )*
+        }
+
+        impl Serialize for Answer {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                match self {
+                    $( Self::$Group(answer) => Serialize::serialize(answer, serializer), )*
+                }
+            }
         }
 
         impl Request {
@@ -430,10 +499,10 @@ macro_rules! groups {
                 }
             }
 
-            /// The request of `group` from its arguments and its own name.
-            fn from_group<E: de::Error>(group: &str, fields: Map<String, Value>) -> Result<Self, E> {
+            /// The request of `group` from its action name and arguments.
+            fn from_group<E: de::Error>(group: &str, action: &str, fields: &mut Map<String, Value>) -> Result<Self, E> {
                 match group {
-                    $( $module::GROUP => serde_json::from_value(Value::Object(fields)).map(Self::$Group).map_err(E::custom), )*
+                    $( $module::GROUP => $module::$Request::from_action_fields(action, fields).map(Self::$Group), )*
                     _ => Err(E::custom(format!("no group {group}"))),
                 }
             }
@@ -708,13 +777,12 @@ impl Request {
     /// The request the JSON object `fields` writes, optionally accepting
     /// developer-only capability groups.
     fn from_fields_with_dev<E: de::Error>(mut fields: Map<String, Value>, include_dev: bool) -> Result<Self, E> {
-        let known = match fields.get("capability") {
-            Some(Value::String(name)) => capability_with_dev(name, include_dev).ok_or_else(|| E::custom(format!("no capability {name}")))?,
+        let known = match fields.remove("capability") {
+            Some(Value::String(name)) => capability_with_dev(&name, include_dev).ok_or_else(|| E::custom(format!("no capability {name}")))?,
             Some(_) => return Err(E::custom("the capability is not a text")),
             None => return Err(E::custom("no capability named")),
         };
-        fields.insert("capability".into(), Value::String(known.action.into()));
-        Self::from_group(known.group, fields)
+        Self::from_group(known.group, known.action, &mut fields)
     }
 }
 
@@ -885,6 +953,17 @@ pub trait ArgKind {
     /// Whether the value is an optional argument left out.
     fn absent(&self) -> bool {
         false
+    }
+}
+
+/// Extracts argument `name` from a request's JSON object `fields`.
+/// Optional arguments deserialize from `Value::Null` when absent; required
+/// arguments fail with `missing field`.
+pub(crate) fn take_arg<T: ArgKind + de::DeserializeOwned, E: de::Error>(fields: &mut Map<String, Value>, name: &'static str) -> Result<T, E> {
+    match fields.remove(name) {
+        Some(value) => serde_json::from_value(value).map_err(E::custom),
+        None if T::OPTIONAL => serde_json::from_value(Value::Null).map_err(E::custom),
+        None => Err(E::missing_field(name)),
     }
 }
 
