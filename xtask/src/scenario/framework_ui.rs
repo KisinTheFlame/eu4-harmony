@@ -174,11 +174,30 @@ impl Scenario for FrameworkUi {
         click_control(game, find_control(&discard.controls, "discard_confirm")?)?;
         let _ = wait_state(game, Duration::from_secs(10), "discarded settings closed", |s| s.active_modal == "none")?;
 
-        // 5. About page troubleshooting ZIP export, inspection and cleanup.
+        // 5. About page update notes (when shipped for this version) and troubleshooting ZIP export.
         let ready = wait_state(game, Duration::from_secs(10), "main menu before about export", |s| s.corner_items.len() == 3)?;
         click_control(game, find_control(&ready.corner_items, "about")?)?;
         let about =
             wait_state(game, Duration::from_secs(10), "about page open", |s| s.active_modal == "settings" && s.settings_page.as_deref() == Some("about"))?;
+        if let Some(view_notes) = about.controls.iter().find(|c| c.id == "view_update_notes") {
+            click_control(game, view_notes)?;
+            let notes_modal = wait_state(game, Duration::from_secs(10), "update_notes modal open", |s| s.active_modal == "update_notes")?;
+            assert_window_fits(game, &notes_modal, "update_notes modal (1.0x)")?;
+            let auto_toggle = find_control(&notes_modal.controls, "auto_show_update_notes")?;
+            let initial_auto = auto_toggle.selected.unwrap_or(true);
+            click_control(game, auto_toggle)?;
+            let toggled = wait_state(game, Duration::from_secs(10), "auto_show_update_notes toggled", |s| {
+                s.controls.iter().any(|c| c.id == "auto_show_update_notes" && c.selected == Some(!initial_auto))
+            })?;
+            click_control(game, find_control(&toggled.controls, "auto_show_update_notes")?)?;
+            let restored = wait_state(game, Duration::from_secs(10), "auto_show_update_notes restored", |s| {
+                s.controls.iter().any(|c| c.id == "auto_show_update_notes" && c.selected == Some(initial_auto))
+            })?;
+            click_control(game, find_control(&restored.controls, "update_notes_close")?)?;
+            let _ = wait_state(game, Duration::from_secs(10), "returned to about page after update_notes", |s| {
+                s.active_modal == "settings" && s.settings_page.as_deref() == Some("about")
+            })?;
+        }
         let log_mark = Mark::of(&user);
         click_control(game, find_control(&about.controls, "troubleshooting")?)?;
         let zip_path = wait_troubleshooting_zip(game, &user, &log_mark, Duration::from_secs(30))?;

@@ -61,6 +61,11 @@ struct ModsState {
     in_game: bool,
 }
 
+struct UpdateNotesState {
+    window: Window,
+    in_game: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CornerContext {
     None,
@@ -100,6 +105,13 @@ trait UiHost {
     fn open_url(&mut self, url: &str) -> Result<(), String>;
     fn open_logs_folder(&mut self) -> Result<(), String>;
     fn request_restart(&mut self) -> Result<(), String>;
+    fn update_notes_for(&self, language: Language) -> Option<crate::base::update_notes::LocalizedNotes>;
+    fn has_update_notes(&self) -> bool {
+        self.update_notes_for(Language::English).is_some()
+    }
+    fn update_notes_auto_show(&self) -> bool;
+    fn set_update_notes_auto_show(&mut self, enabled: bool) -> Result<(), String>;
+    fn take_pending_update_notes(&mut self) -> bool;
 }
 
 struct LiveHost {
@@ -249,6 +261,26 @@ impl UiHost for LiveHost {
     fn request_restart(&mut self) -> Result<(), String> {
         HOOKS.get().map_or_else(|| Err("restart is unavailable".into()), |h| (h.request_restart)())
     }
+
+    fn update_notes_for(&self, language: Language) -> Option<crate::base::update_notes::LocalizedNotes> {
+        crate::base::update_notes::notes_for(language).cloned()
+    }
+
+    fn has_update_notes(&self) -> bool {
+        crate::base::update_notes::has_current_notes()
+    }
+
+    fn update_notes_auto_show(&self) -> bool {
+        crate::base::update_notes::auto_show()
+    }
+
+    fn set_update_notes_auto_show(&mut self, enabled: bool) -> Result<(), String> {
+        crate::base::update_notes::set_auto_show(enabled)
+    }
+
+    fn take_pending_update_notes(&mut self) -> bool {
+        crate::base::update_notes::take_pending_auto_show()
+    }
 }
 
 /// Self-contained framework UI shell: owns screen/scale/mouse, menu
@@ -267,6 +299,7 @@ struct Shell<H: UiHost> {
     notice: Option<(u64, Window)>,
     settings: Option<SettingsState<H::Fonts>>,
     mods: Option<ModsState>,
+    update_notes: Option<UpdateNotesState>,
     restart_prompt: Option<Window>,
     discard_prompt: Option<Window>,
     dumps_status: DumpStatus,
@@ -456,6 +489,7 @@ fn draw_tooltip(out: &mut Vec<Command>, measure: &dyn Measure, screen: (f32, f32
 /// The settings window's width, and its side list's, which chooses among
 /// its pages.
 const SETTINGS_WIDTH: f32 = 800.0;
+const UPDATE_NOTES_WIDTH: f32 = 580.0;
 pub(crate) const NOTICE_WIDTH: f32 = 460.0;
 const SETTINGS_LIST: f32 = 204.0;
 
@@ -593,6 +627,9 @@ const ISSUES: &str = "https://github.com/KisinTheFlame/eu4-harmony/issues";
 
 /// Interactive widget IDs on the Advanced/About pages and settings/confirmation dialogs.
 const OPEN_ISSUES: &str = "open_issues";
+const VIEW_UPDATE_NOTES: &str = "view_update_notes";
+const UPDATE_NOTES_AUTO_SHOW: &str = "auto_show_update_notes";
+const UPDATE_NOTES_CLOSE: &str = "update_notes_close";
 const OPEN_LOGS: &str = "open_logs";
 const TROUBLESHOOTING: &str = "troubleshooting";
 const ENABLE_DUMPS: &str = "enable_windows_dumps";
@@ -696,9 +733,15 @@ fn advanced_page(
 }
 
 /// The About page: brand hero card with version badge and clickable issue
-/// tracker link, compact troubleshooting export button, and privacy note.
-fn about_page(troubleshooting: &crate::base::troubleshooting::State, words: &dyn Fn(&str) -> String, words_with: mods_window::Words) -> Vec<Widget> {
-    vec![
+/// tracker link, optional current-version release notes button, compact
+/// troubleshooting export button, and privacy note.
+fn about_page(
+    troubleshooting: &crate::base::troubleshooting::State,
+    has_update_notes: bool,
+    words: &dyn Fn(&str) -> String,
+    words_with: mods_window::Words,
+) -> Vec<Widget> {
+    let mut page = vec![
         Widget::PageHeader(words("EU4HARMONY_SETTINGS_PAGE_ABOUT")),
         Widget::AboutHero {
             name: "Harmony".into(),
@@ -706,11 +749,17 @@ fn about_page(troubleshooting: &crate::base::troubleshooting::State, words: &dyn
             link_id: OPEN_ISSUES,
             link_label: words_with("EU4HARMONY_ABOUT_ISSUES", &[("ISSUES", ISSUES)]),
         },
+    ];
+    if has_update_notes {
+        page.push(Widget::Button { id: VIEW_UPDATE_NOTES, label: words("EU4HARMONY_ABOUT_UPDATE_NOTES"), style: ButtonStyle::Normal });
+    }
+    page.extend([
         Widget::Button { id: TROUBLESHOOTING, label: words("EU4HARMONY_ABOUT_TROUBLESHOOTING"), style: ButtonStyle::Normal },
         Widget::Label(troubleshooting_line(troubleshooting, words_with)),
         Widget::Gap,
         Widget::Label(words("EU4HARMONY_ABOUT_TROUBLESHOOTING_PRIVACY")),
-    ]
+    ]);
+    page
 }
 
 /// What the troubleshooting files' packing has come to, as the line under
@@ -817,6 +866,7 @@ fn settings_window(
     display_hz: u32,
     dumps: &DumpStatus,
     troubleshooting: &crate::base::troubleshooting::State,
+    has_update_notes: bool,
     in_game: bool,
     initial_page: Option<Page>,
     words_with: mods_window::Words,
@@ -835,7 +885,7 @@ fn settings_window(
                 }
             }
             Page::Advanced => advanced_page(draft, display_hz, dumps, in_game, &words, words_with),
-            Page::About => about_page(troubleshooting, &words, words_with),
+            Page::About => about_page(troubleshooting, has_update_notes, &words, words_with),
             _ => settings_page(page, draft, opened_next, display_hz, in_game, words_with),
         })
         .collect();
@@ -874,6 +924,26 @@ fn restart_prompt_window(words: &dyn Fn(&str) -> String) -> Window {
         RowButton { id: RESTART_NOW, label: words("EU4HARMONY_RESTART_NOW"), style: ButtonStyle::Primary, enabled: true, align_right: true },
     ])];
     Window::new(words("EU4HARMONY_RESTART_PROMPT_TITLE"), body, 460.0).with_footer(footer)
+}
+
+/// Modal showing player-facing highlights for the current Harmony version,
+/// shown once automatically after an update and re-openable from Settings → About.
+fn update_notes_window(notes: &crate::base::update_notes::LocalizedNotes, auto_show: bool, words_with: mods_window::Words) -> Window {
+    let mut body = vec![Widget::ReleaseHeader { name: "Harmony".into(), version: active_version_badge(words_with), summary: notes.summary.clone() }];
+    for highlight in &notes.highlights {
+        body.push(Widget::Highlight { title: highlight.title.clone(), detail: highlight.detail.clone() });
+    }
+    let footer = vec![
+        Widget::Toggle { id: UPDATE_NOTES_AUTO_SHOW, label: words_with("EU4HARMONY_UPDATE_NOTES_AUTO_SHOW", &[]), on: auto_show },
+        Widget::ButtonRow(vec![RowButton {
+            id: UPDATE_NOTES_CLOSE,
+            label: words_with("EU4HARMONY_UPDATE_NOTES_CLOSE", &[]),
+            style: ButtonStyle::Primary,
+            enabled: true,
+            align_right: true,
+        }]),
+    ];
+    Window::new(words_with("EU4HARMONY_UPDATE_NOTES_TITLE", &[]), body, UPDATE_NOTES_WIDTH).with_footer(footer)
 }
 
 /// Modal confirmation dialog shown when closing Settings with unsaved changes.
@@ -929,6 +999,7 @@ impl<H: UiHost> Shell<H> {
             notice: None,
             settings: None,
             mods: None,
+            update_notes: None,
             restart_prompt: None,
             discard_prompt: None,
             dumps_status: DumpStatus::NotConfigured,
@@ -937,13 +1008,18 @@ impl<H: UiHost> Shell<H> {
     }
 
     fn modal(&self) -> bool {
-        self.restart_prompt.is_some() || self.discard_prompt.is_some() || self.mods.is_some() || self.settings.is_some()
+        self.restart_prompt.is_some() || self.discard_prompt.is_some() || self.update_notes.is_some() || self.mods.is_some() || self.settings.is_some()
     }
 
     /// Single source of truth for the topmost modal window, shared by drawing,
     /// event dispatch, and tooltip hit-testing.
     fn active_modal(&self) -> Option<&Window> {
-        self.restart_prompt.as_ref().or(self.discard_prompt.as_ref()).or(self.mods.as_ref().map(|m| &m.window)).or(self.settings.as_ref().map(|s| &s.window))
+        self.restart_prompt
+            .as_ref()
+            .or(self.discard_prompt.as_ref())
+            .or(self.update_notes.as_ref().map(|u| &u.window))
+            .or(self.mods.as_ref().map(|m| &m.window))
+            .or(self.settings.as_ref().map(|s| &s.window))
     }
 
     fn in_main_menu(&self) -> bool {
@@ -977,6 +1053,9 @@ impl<H: UiHost> Shell<H> {
             if let Some(mods) = self.mods.as_mut() {
                 mods.window.set_screen(next_screen.0, next_screen.1);
             }
+            if let Some(notes) = self.update_notes.as_mut() {
+                notes.window.set_screen(next_screen.0, next_screen.1);
+            }
             if let Some(prompt) = self.restart_prompt.as_mut() {
                 prompt.set_screen(next_screen.0, next_screen.1);
             }
@@ -997,6 +1076,9 @@ impl<H: UiHost> Shell<H> {
         }
         if let Some(mods) = self.mods.as_mut() {
             mods.window.clamp_to_screen(measure);
+        }
+        if let Some(notes) = self.update_notes.as_mut() {
+            notes.window.clamp_to_screen(measure);
         }
         if let Some(prompt) = self.restart_prompt.as_mut() {
             prompt.clamp_to_screen(measure);
@@ -1029,9 +1111,11 @@ impl<H: UiHost> Shell<H> {
         };
         self.dumps_status = dumps.clone();
         let troubleshooting = self.host.troubleshooting_state();
+        let has_update_notes = self.host.has_update_notes();
         let ww = |key: &str, args: &[(&str, &str)]| self.host.words(key, args);
         let wi = |language: Language, key: &str| self.host.words_in(language, key, &[]);
-        let mut window = settings_window(&current, &next, &next, &fonts, display_hz, &dumps, &troubleshooting, in_game, initial_page, &ww, &wi);
+        let mut window =
+            settings_window(&current, &next, &next, &fonts, display_hz, &dumps, &troubleshooting, has_update_notes, in_game, initial_page, &ww, &wi);
         window.center(measure, self.screen.0, self.screen.1);
         let opened_draft = chosen_settings(&window, &next, &fonts, display_hz, in_game);
         self.settings = Some(SettingsState { window, opened_next: next, opened_draft, fonts, preview_language: None, display_hz, in_game });
@@ -1056,6 +1140,7 @@ impl<H: UiHost> Shell<H> {
     fn rebuild_settings_window(&mut self, measure: &dyn Measure, draft: &Settings, active_page: Option<Page>) {
         let current = self.host.current_settings();
         let troubleshooting = self.host.troubleshooting_state();
+        let has_update_notes = self.host.has_update_notes();
         let dumps = self.dumps_status.clone();
         let Some(settings) = self.settings.as_mut() else { return };
         let preview = settings.preview_language;
@@ -1070,6 +1155,7 @@ impl<H: UiHost> Shell<H> {
             settings.display_hz,
             &dumps,
             &troubleshooting,
+            has_update_notes,
             settings.in_game,
             active_page,
             &ww,
@@ -1264,6 +1350,22 @@ impl<H: UiHost> Shell<H> {
         self.mods = None;
     }
 
+    fn open_update_notes(&mut self, measure: &dyn Measure) {
+        let in_game = self.corner_context() == CornerContext::InGameMenu;
+        let preview = self.settings.as_ref().and_then(|s| s.preview_language);
+        let language = preview.unwrap_or_else(|| self.host.ui_language());
+        let Some(notes) = self.host.update_notes_for(language) else { return };
+        let auto_show = self.host.update_notes_auto_show();
+        let ww = |key: &str, args: &[(&str, &str)]| host_words(&self.host, preview, key, args);
+        let mut window = update_notes_window(&notes, auto_show, &ww);
+        window.center(measure, self.screen.0, self.screen.1);
+        self.update_notes = Some(UpdateNotesState { window, in_game });
+    }
+
+    fn close_update_notes(&mut self) {
+        self.update_notes = None;
+    }
+
     fn cancel_interactions(&mut self) {
         if let Some((_, window)) = self.notice.as_mut() {
             window.cancel_interaction();
@@ -1273,6 +1375,9 @@ impl<H: UiHost> Shell<H> {
         }
         if let Some(mods) = self.mods.as_mut() {
             mods.window.cancel_interaction();
+        }
+        if let Some(notes) = self.update_notes.as_mut() {
+            notes.window.cancel_interaction();
         }
         if let Some(prompt) = self.restart_prompt.as_mut() {
             prompt.cancel_interaction();
@@ -1292,6 +1397,9 @@ impl<H: UiHost> Shell<H> {
         }
         if self.mods.as_ref().is_some_and(|m| (m.in_game && !self.in_game_menu) || (!m.in_game && left_main_menu)) {
             self.close_mods();
+        }
+        if self.update_notes.as_ref().is_some_and(|u| (u.in_game && !self.in_game_menu) || (!u.in_game && left_main_menu)) {
+            self.close_update_notes();
         }
         if left_main_menu {
             self.restart_prompt = None;
@@ -1313,6 +1421,9 @@ impl<H: UiHost> Shell<H> {
                 window.clamp_to_screen(measure);
                 self.notice = Some((showing.number, window));
             }
+        }
+        if self.in_main_menu() && !self.modal() && self.notice.is_none() && self.host.take_pending_update_notes() {
+            self.open_update_notes(measure);
         }
         if let Some((action, result)) = self.host.poll_dump_op() {
             if let Err(ref e) = result {
@@ -1379,6 +1490,18 @@ impl<H: UiHost> Shell<H> {
             }
             return true;
         }
+        if let Some(notes) = self.update_notes.as_mut() {
+            match Self::modal_event(&mut notes.window, measure, event) {
+                Some(Action::Switched(UPDATE_NOTES_AUTO_SHOW, on)) => {
+                    if let Err(e) = self.host.set_update_notes_auto_show(on) {
+                        log!("framework UI: failed to save auto_show_update_notes: {e}");
+                    }
+                }
+                Some(Action::Pressed(UPDATE_NOTES_CLOSE)) | Some(Action::Closed) => self.close_update_notes(),
+                _ => {}
+            }
+            return true;
+        }
         if let Some(mods) = self.mods.as_mut() {
             match Self::modal_event(&mut mods.window, measure, event) {
                 Some(Action::Chose("mods", index)) => self.mod_chosen(index),
@@ -1403,6 +1526,7 @@ impl<H: UiHost> Shell<H> {
                         log!("framework UI: failed to open {ISSUES}: {e}");
                     }
                 }
+                Some(Action::Pressed(VIEW_UPDATE_NOTES)) => self.open_update_notes(measure),
                 Some(Action::Pressed(OPEN_LOGS)) => {
                     if let Err(e) = self.host.open_logs_folder() {
                         log!("framework UI: failed to open log folder: {e}");
@@ -1758,6 +1882,8 @@ pub(crate) fn answer_debug(
         "discard_prompt"
     } else if shell.restart_prompt.is_some() {
         "restart_prompt"
+    } else if shell.update_notes.is_some() {
+        "update_notes"
     } else if shell.mods.is_some() {
         "mods"
     } else if shell.settings.is_some() {
@@ -1938,6 +2064,7 @@ mod tests {
                             180,
                             &DumpStatus::NotConfigured,
                             &crate::base::troubleshooting::State::Idle,
+                            false,
                             in_game,
                             None,
                             &keys_with,
@@ -1963,6 +2090,7 @@ mod tests {
             &DumpStatus::NotConfigured,
             &crate::base::troubleshooting::State::Idle,
             false,
+            false,
             None,
             &keys_with,
             &keys_in,
@@ -1985,11 +2113,11 @@ mod tests {
         let current = Settings { language: Some(Language::English), ..Settings::default() };
         let page = FontsPage::new(Some(fonts_page::tests::installed()), &current);
         let idle = crate::base::troubleshooting::State::Idle;
-        let mut window = settings_window(&current, &current, &current, &page, 60, &DumpStatus::NotConfigured, &idle, false, None, &keys_with, &keys_in);
+        let mut window = settings_window(&current, &current, &current, &page, 60, &DumpStatus::NotConfigured, &idle, false, false, None, &keys_with, &keys_in);
         assert_eq!(restart_shown(&mut window), "");
         let mut sound = current.clone();
         sound.music_loudness = !sound.music_loudness;
-        let mut window = settings_window(&current, &sound, &sound, &page, 60, &DumpStatus::NotConfigured, &idle, false, None, &keys_with, &keys_in);
+        let mut window = settings_window(&current, &sound, &sound, &page, 60, &DumpStatus::NotConfigured, &idle, false, false, None, &keys_with, &keys_in);
         assert_eq!(restart_shown(&mut window), "");
         let mut outline = current.clone();
         outline.map_outline = !outline.map_outline;
@@ -2002,12 +2130,13 @@ mod tests {
             &DumpStatus::NotConfigured,
             &idle,
             false,
+            false,
             None,
             &keys_with,
             &keys_in,
         );
         assert_eq!(restart_shown(&mut window), "EU4HARMONY_SETTINGS_RESTART");
-        let mut window = settings_window(&current, &current, &current, &page, 60, &DumpStatus::NotConfigured, &idle, false, None, &keys_with, &keys_in);
+        let mut window = settings_window(&current, &current, &current, &page, 60, &DumpStatus::NotConfigured, &idle, false, false, None, &keys_with, &keys_in);
         let languages = Language::ALL.iter().map(|l| l.native_name().to_string()).collect();
         let korean = Language::ALL.iter().position(|&l| l == Language::Korean).unwrap();
         window.set_options("language", languages, korean);
@@ -2060,6 +2189,7 @@ mod tests {
             180,
             &DumpStatus::NotConfigured,
             &crate::base::troubleshooting::State::Idle,
+            false,
             false,
             None,
             &short_words_with,
@@ -2189,6 +2319,7 @@ mod tests {
             &DumpStatus::NotConfigured,
             &crate::base::troubleshooting::State::Idle,
             false,
+            false,
             None,
             &keys_with,
             &keys_in,
@@ -2196,8 +2327,25 @@ mod tests {
         let about = Page::ALL.iter().position(|&p| p == Page::About).unwrap();
         let version = active_version_badge(&keys_with);
         assert!(matches!(&window.pages[about][1], Widget::AboutHero { version: v, link_id: OPEN_ISSUES, .. } if *v == version));
+        assert!(!has_action_button(&window.pages[about], VIEW_UPDATE_NOTES));
         window.set_label_after(TROUBLESHOOTING, troubleshooting_line(&crate::base::troubleshooting::State::Saved("a.zip".into()), &keys_with));
         assert!(has_status_text(&window.pages[about], "EU4HARMONY_ABOUT_SAVED FILE=a.zip"));
+
+        let with_notes = settings_window(
+            &current,
+            &current,
+            &current,
+            &page,
+            60,
+            &DumpStatus::NotConfigured,
+            &crate::base::troubleshooting::State::Idle,
+            true,
+            false,
+            None,
+            &keys_with,
+            &keys_in,
+        );
+        assert!(has_action_button(&with_notes.pages[about], VIEW_UPDATE_NOTES));
     }
 
     #[test]
@@ -2253,6 +2401,9 @@ mod tests {
         opened_urls: Vec<String>,
         opened_logs: usize,
         restarts: usize,
+        update_notes: std::collections::BTreeMap<Language, crate::base::update_notes::LocalizedNotes>,
+        update_notes_auto_show: bool,
+        pending_update_notes: bool,
     }
 
     impl Default for FakeHost {
@@ -2275,6 +2426,9 @@ mod tests {
                 opened_urls: Vec::new(),
                 opened_logs: 0,
                 restarts: 0,
+                update_notes: std::collections::BTreeMap::new(),
+                update_notes_auto_show: true,
+                pending_update_notes: false,
             }
         }
     }
@@ -2382,6 +2536,19 @@ mod tests {
         fn request_restart(&mut self) -> Result<(), String> {
             self.restarts += 1;
             Ok(())
+        }
+        fn update_notes_for(&self, language: Language) -> Option<crate::base::update_notes::LocalizedNotes> {
+            self.update_notes.get(&language).or_else(|| self.update_notes.get(&Language::English)).cloned()
+        }
+        fn update_notes_auto_show(&self) -> bool {
+            self.update_notes_auto_show
+        }
+        fn set_update_notes_auto_show(&mut self, enabled: bool) -> Result<(), String> {
+            self.update_notes_auto_show = enabled;
+            Ok(())
+        }
+        fn take_pending_update_notes(&mut self) -> bool {
+            std::mem::take(&mut self.pending_update_notes)
         }
     }
 
@@ -2839,5 +3006,69 @@ mod tests {
         assert!(shell.event(&FixedMeasure, input::Event::Move(wx + 200.0, wy + 150.0)));
         let w = &shell.settings.as_ref().unwrap().window;
         assert_eq!((w.x, w.y), (wx, wy));
+    }
+
+    #[test]
+    fn update_notes_auto_show_waits_for_clear_main_menu_and_persists_toggle() {
+        use crate::base::update_notes::{Highlight, LocalizedNotes};
+        let mut host = FakeHost { real_loc: true, pending_update_notes: true, ..FakeHost::default() };
+        host.update_notes.insert(
+            Language::English,
+            LocalizedNotes {
+                summary: "English summary.".into(),
+                highlights: vec![Highlight { title: "Faster saves".into(), detail: "Saves are faster.".into() }],
+            },
+        );
+        host.update_notes.insert(
+            Language::SimpChinese,
+            LocalizedNotes {
+                summary: "中文摘要。".into(), highlights: vec![Highlight { title: "存档更快".into(), detail: "存档保存更迅速。".into() }]
+            },
+        );
+        host.notice = Some(crate::base::notice::Showing { number: 1, title: "Notice".into(), text: "Wait".into() });
+        let mut shell = Shell::new(host);
+        shell.sync_frame(1, Some(1), false, (1920.0, 1080.0), 1.0);
+        shell.tick(&FixedMeasure);
+        assert!(shell.update_notes.is_none(), "notice blocks automatic update notes popup");
+        assert!(shell.host.pending_update_notes, "pending flag stays queued until shown");
+
+        // Once the notice clears, the next main menu tick shows the update modal once.
+        shell.host.notice = None;
+        shell.tick(&FixedMeasure);
+        assert!(shell.update_notes.is_some());
+        assert!(!shell.host.pending_update_notes);
+        assert_eq!(shell.update_notes.as_ref().unwrap().window.is_on(UPDATE_NOTES_AUTO_SHOW), Some(true));
+
+        // Toggling the footer switch persists immediately; Got it closes the modal.
+        let toggle_label = loc::framework(Language::English, "EU4HARMONY_UPDATE_NOTES_AUTO_SHOW", &[]);
+        let (tx, ty) = text_pos(&shell.update_notes.as_ref().unwrap().window, &toggle_label);
+        assert!(shell.event(&FixedMeasure, input::Event::Down(tx, ty)));
+        assert!(!shell.host.update_notes_auto_show);
+        assert_eq!(shell.update_notes.as_ref().unwrap().window.is_on(UPDATE_NOTES_AUTO_SHOW), Some(false));
+
+        let close_label = loc::framework(Language::English, "EU4HARMONY_UPDATE_NOTES_CLOSE", &[]);
+        let (cx, cy) = text_pos(&shell.update_notes.as_ref().unwrap().window, &close_label);
+        assert!(shell.event(&FixedMeasure, input::Event::Down(cx, cy)));
+        assert!(shell.update_notes.is_none());
+
+        // Re-opening from Settings -> About respects language preview and returns to Settings without losing edits.
+        shell.open_settings(&FixedMeasure);
+        let zh_idx = Language::ALL.iter().position(|&l| l == Language::SimpChinese).unwrap();
+        shell.settings_chose(&FixedMeasure, "language", zh_idx);
+        let (ax, ay) = side_pos(&shell.settings.as_ref().unwrap().window, Page::About);
+        assert!(shell.event(&FixedMeasure, input::Event::Down(ax, ay)));
+        let btn_label = loc::framework(Language::SimpChinese, "EU4HARMONY_ABOUT_UPDATE_NOTES", &[]);
+        let (bx, by) = text_pos(&shell.settings.as_ref().unwrap().window, &btn_label);
+        assert!(shell.event(&FixedMeasure, input::Event::Down(bx, by)));
+        let notes_win = &shell.update_notes.as_ref().unwrap().window;
+        assert_eq!(notes_win.title, loc::framework(Language::SimpChinese, "EU4HARMONY_UPDATE_NOTES_TITLE", &[]));
+        assert!(notes_win.body.iter().any(|w| matches!(w, Widget::ReleaseHeader { summary, .. } if summary == "中文摘要。")));
+        assert_eq!(notes_win.is_on(UPDATE_NOTES_AUTO_SHOW), Some(false));
+
+        // Pressing Esc closes only the update notes modal and keeps Settings open with preview active.
+        assert!(shell.event(&FixedMeasure, input::Event::Escape));
+        assert!(shell.update_notes.is_none());
+        assert!(shell.settings.is_some());
+        assert_eq!(shell.display_language(), Language::SimpChinese);
     }
 }

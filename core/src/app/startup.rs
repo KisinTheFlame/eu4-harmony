@@ -8,8 +8,8 @@
 use crate::framework_ui::mods_window::Card;
 use crate::native::splice::{Element, Plan};
 use crate::{
-    base::lang, base::loc, base::mods, base::notice, base::report, base::settings, interface::ui, lua, native::physfs, native::splice, remote::pipe,
-    session::saves, speed::loading, speed::saving, text::unicode,
+    base::lang, base::loc, base::mods, base::notice, base::report, base::settings, base::update_notes, interface::ui, lua, native::physfs, native::splice,
+    remote::pipe, session::saves, speed::loading, speed::saving, text::unicode,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -128,7 +128,9 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     crate::native::crash::register_windows_dumps();
     super::report_header(Some(&game_dir));
     log!("user dir {}", user_dir.display());
+    let had_prior_install = user_dir.join("eu4-harmony").join("settings.txt").is_file();
     let chosen = settings::load(&user_dir);
+    update_notes::load(&user_dir, had_prior_install);
     let language = lang::decide(&user_dir, chosen.language);
     log!("settings: {chosen:?}");
     saving::background::set_folder(&user_dir);
