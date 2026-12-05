@@ -8,9 +8,9 @@
 //! 3. **Script & binary lexers** (`0x170e700`, `0x170ebf0`): decodes legacy
 //!    escapes in place on each newly produced token buffer so the rest of the
 //!    game sees only game text.
-use super::game_text;
 use crate::base::called_by_game;
 use crate::native::game_string;
+use crate::native::game_text;
 use crate::native::points::{Function, Point};
 use std::sync::atomic::{AtomicU64, Ordering};
 

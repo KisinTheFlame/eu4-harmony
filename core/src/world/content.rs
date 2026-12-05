@@ -2,7 +2,7 @@
 //! key and its name, the game's arrays its databases keep, and a check's
 //! reasons (docs/adding-a-capability.md).
 use super::GResult;
-use crate::{native::game_string, native::memory::Memory, text::unicode::game_text};
+use crate::{native::game_string, native::game_text, native::memory::Memory};
 
 /// The game's text for the localisation key `key`, in the player language,
 /// without color codes. A `$NAME$` in it that names another key, as

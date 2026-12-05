@@ -18,9 +18,10 @@
 //! text's breaks depend on its characters alone (ICU's rules are those of the
 //! process's locale, which does not change), so a kept text answers what ICU
 //! would.
-use super::{costs, game_text};
+use super::costs;
 use crate::base::called_by_game;
 use crate::base::icu::{self, LineBreak, LineBreaker};
+use crate::native::game_text;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;

@@ -137,14 +137,14 @@ pub(crate) fn is_hidden() -> bool {
     HIDDEN_NOW.load(Ordering::Relaxed)
 }
 
-/// Updates the session number mirror used by notices.
+/// Updates the session number mirror used by notices and dev diagnostics.
 pub(crate) fn set_session_number(number: u64) {
-    SESSION_NUMBER.store(number, Ordering::Relaxed);
+    SESSION_NUMBER.store(number, Ordering::Release);
 }
 
 /// The current session number (0 before any session starts).
 pub(crate) fn session_number() -> u64 {
-    SESSION_NUMBER.load(Ordering::Relaxed)
+    SESSION_NUMBER.load(Ordering::Acquire)
 }
 
 /// Runs framework code. A panic there is a framework bug, not something to

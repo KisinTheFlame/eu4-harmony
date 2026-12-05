@@ -16,7 +16,7 @@ use crate::{
         memory::Memory,
         objects::{
             application,
-            campaign::{classes as campaign_classes, countries as country_list, country as country_fields, globals, map_manager as manager_fields, world},
+            campaign::{classes as campaign_classes, countries as country_list, country as country_fields, globals, map_manager as manager_fields, world, Tag},
             gui::{classes as gui_classes, main_menu},
             setup,
         },
@@ -26,7 +26,6 @@ use crate::{
         saves::file as save_file,
         sessions::{self, At, End},
     },
-    world::Tag,
 };
 use course::{Action, Course, Reads, Rules, Steps};
 use std::sync::{
@@ -52,9 +51,11 @@ const SELECT: GameFunction<3> = GameFunction::at(0x111cb80);
 const START: GameFunction<1> = GameFunction::at(0x1120280);
 
 /// Callbacks wired once by `app` so `session::transition` never depends on
-/// `framework_ui` or `capabilities`.
+/// `framework_ui`, `render`, or `capabilities`.
 pub(crate) struct TransitionHooks {
     pub(crate) ui_still: fn(&'static str),
+    pub(crate) hold_present: fn(),
+    pub(crate) release_present: fn() -> u64,
     pub(crate) in_day: fn() -> bool,
     pub(crate) mode_before_load: fn(&Memory, usize) -> Option<i32>,
     pub(crate) restore_after_load: fn(&Memory, usize, i32),

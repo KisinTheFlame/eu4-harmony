@@ -24,8 +24,19 @@ use eu4_harmony_loc::Language;
 use fonts_page::{FontSystem, FontsPage};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use widgets::{Action, ButtonStyle, Command, Measure, Rect, RowButton, Side, SliderFormat, Widget, Window};
+
+/// Callbacks wired once by `app` so `framework_ui` never depends on `session`.
+pub(crate) struct FrameworkUiHooks {
+    pub(crate) request_restart: fn() -> Result<(), String>,
+}
+
+static HOOKS: OnceLock<FrameworkUiHooks> = OnceLock::new();
+
+pub(crate) fn set_hooks(hooks: FrameworkUiHooks) {
+    let _ = HOOKS.set(hooks);
+}
 
 fn words(key: &str) -> String {
     loc::framework(lang::ui(), key, &[])
@@ -236,7 +247,7 @@ impl UiHost for LiveHost {
     }
 
     fn request_restart(&mut self) -> Result<(), String> {
-        crate::session::transition::request_restart()
+        HOOKS.get().map_or_else(|| Err("restart is unavailable".into()), |h| (h.request_restart)())
     }
 }
 
@@ -1633,11 +1644,12 @@ fn handle(event: input::Event) -> bool {
 
 /// Draws the framework UI on `device` (an `IDirect3DDevice9*`); called on the
 /// main thread once a frame, after the game's scene has ended, just before it
-/// presents.
+/// presents. `scale` is the game's clamped GUI scale and `in_game_menu` says
+/// whether the pause/ESC menu is currently open.
 ///
 /// # Safety
 /// `device` is null or the game's live device.
-pub unsafe fn frame(device: *mut c_void) {
+pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool) {
     let frame_number = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
     if FAILED.load(Ordering::Relaxed) || device.is_null() {
         return;
@@ -1657,14 +1669,11 @@ pub unsafe fn frame(device: *mut c_void) {
     }
     let ui = guard.as_mut().expect("just made");
     input::attach(handle);
-    // The framework UI is as large as the game's own, whatever its scale.
-    let scale = crate::native::memory().and_then(crate::native::objects::gui_scale).map_or(1.0, |(across, _)| across.clamp(0.5, 4.0));
     let pixels = unsafe { crate::render::d3d9::screen(device) };
     if pixels.0 <= 0.0 || pixels.1 <= 0.0 {
         return;
     }
     let menu = MAIN_MENU_FRAME.load(Ordering::Relaxed);
-    let in_game_menu = crate::native::memory().is_some_and(crate::session::sessions::in_game_menu_open);
     ui.font.set_scale(scale);
     ui.sync_font_language();
     if ui.shell.sync_frame(frame_number, (menu != u64::MAX).then_some(menu), in_game_menu, pixels, scale) {

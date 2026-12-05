@@ -168,10 +168,18 @@ pub(crate) const fn keep_shared_speed_points() -> bool {
     false
 }
 
+/// Repair-related developer switches forwarded to `repairs::Config` by `app`.
+pub(crate) struct RepairSwitches {
+    pub(crate) log_stats: bool,
+    pub(crate) check_repairs: bool,
+    pub(crate) game_ends_dependencies: bool,
+    pub(crate) game_shares_ai_draws: bool,
+}
+
 #[cfg(feature = "dev")]
-pub(crate) fn repair_config() -> crate::repairs::Config {
+pub(crate) fn repair_switches() -> RepairSwitches {
     let opts = options::options();
-    crate::repairs::Config {
+    RepairSwitches {
         log_stats: true,
         check_repairs: opts.heap_census.enabled,
         game_ends_dependencies: opts.test_switches.game_ends_dependencies,
@@ -181,8 +189,13 @@ pub(crate) fn repair_config() -> crate::repairs::Config {
 
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
-pub(crate) const fn repair_config() -> crate::repairs::Config {
-    crate::repairs::Config { log_stats: false, check_repairs: false, game_ends_dependencies: false, game_shares_ai_draws: false }
+pub(crate) const fn repair_switches() -> RepairSwitches {
+    RepairSwitches { log_stats: false, check_repairs: false, game_ends_dependencies: false, game_shares_ai_draws: false }
+}
+
+#[cfg(feature = "dev")]
+pub(crate) fn grow_pages() -> bool {
+    options::options().test_switches.grow_pages
 }
 
 /// All static dependency points declared by development tools, checked by the
@@ -262,10 +275,6 @@ pub(crate) fn new_session() {
             Ok(()) => log!("test command carried out: {text}"),
             Err(refused) => log!("test command not posted ({refused:?}): {text}"),
         }
-    }
-    if switches.grow_pages {
-        log!("test switch grow-pages: every font page grows");
-        crate::text::unicode::want_room_everywhere();
     }
     if switches.crash {
         log!("test switch crash: crashing the game");

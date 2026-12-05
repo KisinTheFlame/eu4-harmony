@@ -14,12 +14,12 @@
 use super::{command_session, context, game, world_context, Fail, GResult};
 use crate::{
     native::game_string,
+    native::game_text,
     native::hooks::Call,
     native::memory::Memory,
     native::objects::session::{self, fields as session_fields},
     native::objects::stream,
     native::points::{GameFunction, Point},
-    text::unicode::game_text,
 };
 #[cfg(feature = "dev")]
 use std::cell::OnceCell;

@@ -32,6 +32,7 @@ use crate::{
         bound_element::{self, BoundElement, ElementOps, Hears, Look},
         native_gui::{self, Callback},
     },
+    native::game_text,
     native::hooks::Call,
     native::memory::Memory,
     native::objects::{
@@ -39,7 +40,6 @@ use crate::{
         gui::{classes, element, functions, list_box, manager, scene, window},
     },
     native::points::{GameFunction, Point},
-    text::unicode::game_text,
 };
 use eu4_harmony_lua::windows::Wanted;
 use eu4_harmony_lua::{

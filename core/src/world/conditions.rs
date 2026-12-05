@@ -7,9 +7,9 @@
 use super::{GResult, Tag};
 use crate::{
     native::game_string,
+    native::game_text,
     native::memory::Memory,
     native::points::{GameFunction, Point},
-    text::unicode::game_text,
 };
 
 /// Makes a scope: `(scope, country tag by value, province, 0)`.
@@ -180,7 +180,7 @@ fn strip(text: &[u8], mark: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::lines;
-    use crate::text::unicode::game_text;
+    use crate::native::game_text;
 
     #[test]
     fn a_condition_s_lines_lose_their_marks_and_indent() {

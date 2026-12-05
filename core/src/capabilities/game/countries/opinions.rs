@@ -8,7 +8,7 @@ use crate::{
     native::memory::Memory,
     native::objects::campaign::{country as fields, country_diplomacy, opinion_modifier},
     native::points::{GameFunction, Point},
-    text::unicode::game_text,
+    native::game_text,
 };
 use eu4_harmony_remote::{
     countries::{args, Opinion, OpinionOf, OpinionPart},

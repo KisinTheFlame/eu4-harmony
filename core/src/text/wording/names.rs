@@ -16,9 +16,9 @@ use crate::base::called_by_game;
 use crate::base::lang;
 use crate::base::loc;
 use crate::native::game_string;
+use crate::native::game_text;
 use crate::native::memory::Memory;
 use crate::native::points::{Function, Point};
-use crate::text::unicode::game_text;
 use eu4_harmony_loc::Language;
 
 // A ruler, heir or consort: their given name (a `std::string`, regnal number

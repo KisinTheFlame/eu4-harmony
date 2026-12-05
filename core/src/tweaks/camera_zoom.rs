@@ -34,11 +34,11 @@
 use crate::base::called_by_game;
 use crate::base::settings::{ZoomCenter, DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, ZOOM_SMOOTHING_BOUNDS, ZOOM_STEP_BOUNDS};
 use crate::native::memory::Memory;
+use crate::native::objects::application::globals::SETTINGS;
 use crate::native::objects::camera::{camera as fields, grid};
 use crate::native::objects::campaign::globals::MAP;
 use crate::native::objects::gui::globals::SCALE as GRAPHICS;
 use crate::native::points::{Function, Point};
-use crate::render::drawing::SETTINGS;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 

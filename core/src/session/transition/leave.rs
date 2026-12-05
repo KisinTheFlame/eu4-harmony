@@ -44,6 +44,7 @@ use crate::base::called_by_game;
 use crate::{
     base::notice::Message,
     native::game_string,
+    native::game_text,
     native::hooks::Call,
     native::memory::Memory,
     native::objects::{
@@ -54,7 +55,6 @@ use crate::{
     native::points::{Function, GameFunction, Point},
     repairs,
     session::sessions,
-    text::unicode::game_text,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -684,14 +684,17 @@ fn arm_skip_intro(m: &Memory, frontend: usize) -> crate::base::Result<()> {
 fn taking_over(call: &mut Call) {
     let frontend = call.arg(0);
     if frontend != 0 && RETURNED.load(Ordering::Relaxed) == frontend {
-        crate::render::present::hold();
+        if let Some(h) = super::hooks() {
+            (h.hold_present)();
+        }
     }
 }
 
 fn took_over(call: &mut Call) {
     let frontend = call.arg(0);
     if frontend != 0 && RETURNED.compare_exchange(frontend, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-        log!("leave: the main menu took over, {} of its presents held back", crate::render::present::let_go());
+        let held = super::hooks().map_or(0, |h| (h.release_present)());
+        log!("leave: the main menu took over, {held} of its presents held back");
         if !call.faulted() {
             if let Err(e) = arm_skip_intro(&call.memory(), frontend) {
                 log!("leave: keeping the main menu's intro: {e}");
