@@ -195,7 +195,7 @@ A place where the simulation thread's day code reaches into the interface's or t
 _Avoid_: callback, UI hook
 
 **Presentation lock**:
-The one lock between the OS main thread and the simulation thread: the OS main thread holds it for each interface update, frame preparation and draw up to `Present`, and the simulation thread takes it only at an un-deferred crossing or ordered game lock, so that the interface's and renderer's objects are never used by both at once.
+The one lock between the OS main thread and the simulation thread: the OS main thread holds it for each interface update, frame preparation, draw and `Present`, and the simulation thread takes it only at an un-deferred crossing or ordered game lock, so that the interface's and renderer's objects are never used by both at once.
 _Avoid_: render lock, UI mutex
 
 **Performance window**:

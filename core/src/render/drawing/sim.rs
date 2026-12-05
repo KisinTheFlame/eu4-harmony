@@ -134,14 +134,11 @@ impl SimPresentation {
 struct MainPresentation {
     depth: u32,
     held: bool,
-    /// Keeps the presentation lock through `Present` while the write watch
-    /// holds every other thread for that frame.
-    keep_through_present: bool,
 }
 
 impl MainPresentation {
     const fn new() -> Self {
-        Self { depth: 0, held: false, keep_through_present: false }
+        Self { depth: 0, held: false }
     }
 }
 
@@ -554,7 +551,6 @@ impl TwoThreadGate {
             let mut mp = self.main_pres.lock().unwrap_or_else(|e| e.into_inner());
             mp.depth = mp.depth.saturating_sub(1);
             if mp.depth == 0 {
-                mp.keep_through_present = false;
                 if mp.held {
                     mp.held = false;
                     true
@@ -568,34 +564,6 @@ impl TwoThreadGate {
         if should_give {
             self.give_draw_ticket();
         }
-    }
-
-    /// OS main thread: marks whether the upcoming `Present` must keep the
-    /// presentation lock held (used by the write watch).
-    pub(super) fn begin_draw_frame(&self, keep_through_present: bool) {
-        self.main_pres.lock().unwrap_or_else(|e| e.into_inner()).keep_through_present = keep_through_present;
-    }
-
-    /// OS main thread: releases the presentation lock right before Direct3D 9
-    /// `Present` so simulation crossings never wait behind VSync.
-    pub(super) fn release_presentation_before_present(&self) {
-        let should_give = {
-            let mut mp = self.main_pres.lock().unwrap_or_else(|e| e.into_inner());
-            if mp.held && !mp.keep_through_present {
-                mp.held = false;
-                true
-            } else {
-                false
-            }
-        };
-        if should_give {
-            self.give_draw_ticket();
-        }
-    }
-
-    /// OS main thread: ends the inner drawing scope.
-    pub(super) fn end_draw_frame(&self) {
-        self.main_pres.lock().unwrap_or_else(|e| e.into_inner()).keep_through_present = false;
     }
 
     fn with_main_presentation_suspended<T>(&self, on_main: bool, f: impl FnOnce() -> T) -> T {
@@ -810,8 +778,24 @@ mod tests {
     }
 
     #[test]
-    fn main_presentation_releases_before_present_unless_kept_and_handles_nesting() {
-        let gate = TwoThreadGate::new();
+    fn main_presentation_stays_held_until_outer_guard_drops_and_blocks_sim_crossing() {
+        let gate = Arc::new(TwoThreadGate::new());
+        let crossing_ready = Arc::new(Barrier::new(2));
+        let sim_crossed = Arc::new(AtomicBool::new(false));
+
+        let g2 = Arc::clone(&gate);
+        let ready2 = Arc::clone(&crossing_ready);
+        let crossed2 = Arc::clone(&sim_crossed);
+        let sim = std::thread::spawn(move || {
+            let _ = g2.sim_take_job().expect("job");
+            ready2.wait();
+            assert!(g2.sim_cross_presentation());
+            crossed2.store(true, Ordering::Release);
+            g2.sim_finish_job();
+        });
+
+        assert_eq!(gate.begin_main_turn(true, None), MainWorldTurn::Idle);
+        gate.end_main_turn(MainWorldTurn::Idle, Some(SimJob { app: 1, session: 2, run_autosave: false, run_session_update: true }));
 
         {
             let _outer = gate.acquire_presentation();
@@ -820,22 +804,18 @@ mod tests {
                 let _inner = gate.acquire_presentation();
                 assert!(gate.main_holds_presentation());
             }
+            assert!(gate.main_holds_presentation(), "inner guard drop must keep outer presentation lock");
+            crossing_ready.wait();
+            // Simulate a Present() (with overlay BeginScene..EndScene) running
+            // while the outer presentation guard is held: sim crossings must wait.
+            std::thread::sleep(Duration::from_millis(10));
+            assert!(!sim_crossed.load(Ordering::Acquire), "sim crossing must wait until main presentation turn ends");
             assert!(gate.main_holds_presentation());
-            gate.begin_draw_frame(false);
-            gate.release_presentation_before_present();
-            assert!(!gate.main_holds_presentation());
-            gate.end_draw_frame();
         }
         assert!(!gate.main_holds_presentation());
-
-        {
-            let _pres = gate.acquire_presentation();
-            gate.begin_draw_frame(true);
-            gate.release_presentation_before_present();
-            assert!(gate.main_holds_presentation(), "write watch keeps lock through Present");
-            gate.end_draw_frame();
-        }
-        assert!(!gate.main_holds_presentation());
+        gate.stop(true);
+        sim.join().unwrap();
+        assert!(sim_crossed.load(Ordering::Acquire));
     }
 
     #[test]

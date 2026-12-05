@@ -238,8 +238,8 @@ enum Kind {
     Interruption(&'static str),
 }
 
-/// An in-flight submission's attribution, captured before releasing the
-/// presentation lock. A later preparation cannot change this association.
+/// An in-flight submission's attribution, captured right before `Present`.
+/// A later preparation cannot change this association.
 pub struct Submission(Option<Started>);
 struct Started {
     generation: u64,
@@ -705,8 +705,8 @@ pub fn submission_begins() -> Submission {
     COLLECTOR.submission_begins()
 }
 
-/// Call immediately after the actual submission returns and before reacquiring
-/// the presentation lock. Waiting for this module's lock is excluded as well.
+/// Call immediately after the actual submission returns. Waiting for this
+/// module's lock is excluded as well.
 pub fn submission_ends(submission: Submission, success: bool, main_thread: bool) {
     COLLECTOR.submission_ends(submission, success, main_thread);
 }

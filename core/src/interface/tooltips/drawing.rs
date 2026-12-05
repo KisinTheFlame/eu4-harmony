@@ -145,7 +145,7 @@ pub(crate) fn discard_late() {
 }
 
 /// Finish the current frame after the UI mutex and its D3D state block have
-/// been released, before screenshot/Present release the presentation lock.
+/// been released, before screenshot and `Present`.
 pub(crate) fn draw_late(renderer: usize) {
     let Some(m) = crate::native::memory() else {
         discard_late();

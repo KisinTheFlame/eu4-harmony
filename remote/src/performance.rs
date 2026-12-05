@@ -1,6 +1,6 @@
 //! Bounded, on-demand performance measurements in a developer build.
 //! Submission timing ends at the observed Present wrapper's CPU return,
-//! before presentation-lock reacquisition, not at display.
+//! not at display.
 use serde::{Deserialize, Serialize};
 
 group! {
