@@ -46,7 +46,7 @@ pub fn session_ended() {
     }
 }
 
-pub fn day_begins(call: &Call) {
+fn day_begins(call: &mut Call) {
     if performance::active() {
         match call.memory().i32(call.arg(0) + crate::native::objects::campaign::world::DATE) {
             Ok(date) => performance::day_begins(date),
@@ -55,7 +55,7 @@ pub fn day_begins(call: &Call) {
     }
 }
 
-pub fn day_ends(call: &Call) {
+fn day_ends(call: &mut Call) {
     if performance::active() {
         match call.memory().i32(call.arg(0) + crate::native::objects::campaign::world::DATE) {
             Ok(date) => performance::day_ends(date, call.faulted()),
@@ -74,11 +74,11 @@ pub fn main_draws(_: &mut Call) {
     }
 }
 
-pub fn save_begins(_: &mut Call) {
+fn save_begins(_: &mut Call) {
     performance::interruption("local save begins");
 }
 
-pub fn save_ends(call: &mut Call) {
+fn save_ends(call: &mut Call) {
     performance::interruption(if call.faulted() { "local save faulted" } else { "local save ends" });
 }
 
@@ -92,8 +92,12 @@ fn input_consumed(_: &mut Call) {
 const IN_GAME_INPUT: usize = 0x830fd0;
 
 pub fn points() -> Vec<Point> {
+    use crate::native::objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES, IRONMAN_SAVE, IRONMAN_SAVE_BYTES, LOCAL_SAVE, LOCAL_SAVE_BYTES};
     vec![
         crate::render::drawing::main_draw_point(main_draws),
+        Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "performance: daily update", 1, Some(day_begins), Some(day_ends)),
+        Point::observe(LOCAL_SAVE, LOCAL_SAVE_BYTES, "performance: local save", 1, Some(save_begins), Some(save_ends)),
+        Point::observe(IRONMAN_SAVE, IRONMAN_SAVE_BYTES, "performance: local ironman save", 1, Some(save_begins), Some(save_ends)),
         Point::observe(IN_GAME_INPUT, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57", "performance: in-game input consumed", 1, None, Some(input_consumed)),
     ]
 }

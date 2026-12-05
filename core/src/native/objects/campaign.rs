@@ -90,6 +90,19 @@ pub mod functions {
     /// `CInGameIdler::Update(idler, is_normal)`: the in-game frame method
     /// (`MAP_MANAGER` vtable slot `+0x20`).
     pub const MAP_MANAGER_FRAME: usize = 0x8137c0;
+    /// `CWorld::DailyUpdate(world)`: advances the campaign by one day.
+    pub const DAILY_UPDATE: usize = 0x758430;
+    pub const DAILY_UPDATE_BYTES: &str = "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57 48";
+    /// Local non-ironman save (`(save_context)`).
+    pub const LOCAL_SAVE: usize = 0x5c6500;
+    pub const LOCAL_SAVE_BYTES: &str = "48 89 5c 24 10 48 89 74 24 18 57 41 54 41 55";
+    /// Local ironman save (`(save_context)`).
+    pub const IRONMAN_SAVE: usize = 0x5c7ac0;
+    pub const IRONMAN_SAVE_BYTES: &str = "48 89 5c 24 18 48 89 74 24 20 57 41 54 41 55";
+    /// `(from, to) -> bool`: the game's file move, both paths in the folder the
+    /// game writes to.
+    pub const MOVE_FILE: usize = 0x1715bb0;
+    pub const MOVE_FILE_BYTES: &str = "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20";
     /// `(pause_state)`: whether the session is currently paused.
     pub const IS_PAUSED: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0x7e01b0);
     /// The date as month and year, moved on to the first of the next month,

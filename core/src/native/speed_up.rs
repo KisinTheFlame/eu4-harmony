@@ -27,25 +27,16 @@ pub struct SpeedUp {
     /// a developer build (also applied when gathering declared points for
     /// offline checks).
     pub compare_points: Option<fn(&mut Vec<Point>)>,
-    /// Optional observation points retained even when this speed-up is left to
-    /// the game, whenever an active tool needs them (e.g., performance save
-    /// observation while background compression is left to the game).
-    pub shared_points: Option<fn() -> Vec<Point>>,
 }
 
 impl SpeedUp {
     pub const fn new(name: &'static str, group: &'static str, points: fn() -> Vec<Point>, checkable: bool) -> Self {
-        Self { name, group, points, checkable, compare_points: None, shared_points: None }
+        Self { name, group, points, checkable, compare_points: None }
     }
 
     #[cfg(any(test, feature = "dev"))]
     pub const fn with_compare(mut self, compare_points: fn(&mut Vec<Point>)) -> Self {
         self.compare_points = Some(compare_points);
-        self
-    }
-
-    pub const fn with_shared(mut self, shared_points: fn() -> Vec<Point>) -> Self {
-        self.shared_points = Some(shared_points);
         self
     }
 }
@@ -119,9 +110,8 @@ impl<'a> SpeedUpPlan<'a> {
     }
 
     /// Points to install for this plan: every speed-up not left to the game,
-    /// plus `compare_points` for checked speed-ups and `shared_points` when
-    /// `keep_shared` is set.
-    pub(crate) fn installed_points(&self, keep_shared: bool) -> Vec<Point> {
+    /// plus `compare_points` for checked speed-ups.
+    pub(crate) fn installed_points(&self) -> Vec<Point> {
         let mut all = Vec::new();
         for (i, s) in self.list.iter().enumerate() {
             if self.chosen.game_paths & (1u64 << i) == 0 {
@@ -130,10 +120,6 @@ impl<'a> SpeedUpPlan<'a> {
                     if let Some(replace) = s.compare_points {
                         replace(&mut all);
                     }
-                }
-            } else if keep_shared {
-                if let Some(shared) = s.shared_points {
-                    all.extend(shared());
                 }
             }
         }
@@ -171,10 +157,10 @@ pub(crate) fn declared_points(all: &[&SpeedUp]) -> Vec<Point> {
 }
 
 /// The points startup installs for the initialized plan.
-pub(crate) fn installed_points(all: &[&SpeedUp], keep_shared: bool) -> Vec<Point> {
+pub(crate) fn installed_points(all: &[&SpeedUp]) -> Vec<Point> {
     match PLAN.get() {
-        Some(plan) => plan.installed_points(keep_shared),
-        None => SpeedUpPlan { list: all, chosen: Chosen::default() }.installed_points(keep_shared),
+        Some(plan) => plan.installed_points(),
+        None => SpeedUpPlan { list: all, chosen: Chosen::default() }.installed_points(),
     }
 }
 
@@ -312,30 +298,25 @@ mod tests {
     fn p_main() -> Vec<Point> {
         vec![Point::keep(0x1000usize, "90", "main")]
     }
-    fn p_shared() -> Vec<Point> {
-        vec![Point::keep(0x2000usize, "90", "shared")]
-    }
     fn replace_cmp(points: &mut Vec<Point>) {
         points.push(Point::keep(0x3000usize, "90", "compare"));
     }
 
     static S_A: SpeedUp = SpeedUp::new("alpha", "saving", p_main, true).with_compare(replace_cmp);
-    static S_B: SpeedUp = SpeedUp::new("beta", "saving", p_main, false).with_shared(p_shared);
+    static S_B: SpeedUp = SpeedUp::new("beta", "saving", p_main, false);
 
     #[test]
-    fn plan_assembles_installed_compare_and_shared_points_without_globals() {
+    fn plan_assembles_installed_and_compare_points_without_globals() {
         let list = [&S_A, &S_B];
         // Both enabled, alpha checked -> alpha gets compare points, beta gets main points.
         let plan = SpeedUpPlan::new(&list, &[], &["alpha".into()]).unwrap();
         assert!(!plan.is_game_path(&S_A) && plan.is_checked(&S_A));
-        let whats: Vec<_> = plan.installed_points(false).into_iter().map(|p| p.what).collect();
+        let whats: Vec<_> = plan.installed_points().into_iter().map(|p| p.what).collect();
         assert_eq!(whats, ["main", "compare", "main"]);
 
-        // Both left to game, keep_shared=true -> only beta's shared observation points stay.
+        // Both left to game -> no speed-up points installed.
         let left = SpeedUpPlan::new(&list, &["saving".into()], &[]).unwrap();
         assert!(left.is_game_path(&S_A) && left.is_game_path(&S_B));
-        assert!(left.installed_points(false).is_empty());
-        let shared: Vec<_> = left.installed_points(true).into_iter().map(|p| p.what).collect();
-        assert_eq!(shared, ["shared"]);
+        assert!(left.installed_points().is_empty());
     }
 }

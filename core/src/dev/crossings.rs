@@ -21,7 +21,9 @@
 //! the framework log (`report-every`), each the stacks counted since the
 //! start, most first.
 use crate::base::called_by_game;
+use crate::native::hooks::Call;
 use crate::native::memory::PAGE;
+use crate::native::objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES};
 use crate::native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -184,8 +186,18 @@ fn end() {
     }
 }
 
-/// The daily update begins (`game::events`).
-pub fn day_begins(m: &crate::native::memory::Memory) {
+/// The daily update begins (`DAILY_UPDATE`).
+fn daily_before(call: &mut Call) {
+    day_begins(&call.memory());
+}
+
+/// The daily update has returned (`DAILY_UPDATE`).
+fn daily_after(_call: &mut Call) {
+    day_ends();
+}
+
+/// The daily update begins.
+fn day_begins(m: &crate::native::memory::Memory) {
     if !crate::base::is_world_thread() {
         return;
     }
@@ -204,8 +216,8 @@ pub fn day_begins(m: &crate::native::memory::Memory) {
     begin();
 }
 
-/// The daily update has returned (`game::events`).
-pub fn day_ends() {
+/// The daily update has returned.
+fn day_ends() {
     if !crate::base::is_world_thread() || crate::base::is_sim_thread() {
         return;
     }
@@ -266,10 +278,10 @@ pub fn start() {
     log!("crossings: watching the day's calls into {} code ranges, a report every {} day(s)", ranges().len(), report_every());
 }
 
-/// No points of its own: the check for a frame inside a day is observed by
-/// the drawing thread's speed-up, which calls [`check_before`] and
-/// [`check_after`], so the drawing thread's speed-up must not be left to the
-/// game while crossings are counted.
+/// Observes the daily update directly (combined with `session::day`'s observer
+/// on `DAILY_UPDATE`). The check for a frame inside a day is still observed via
+/// `probes` by the drawing thread's speed-up, which calls [`check_before`] and
+/// [`check_after`].
 pub fn points() -> Vec<Point> {
-    Vec::new()
+    vec![Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "crossings: daily update", 1, Some(daily_before), Some(daily_after))]
 }

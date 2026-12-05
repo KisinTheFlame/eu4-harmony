@@ -5,13 +5,15 @@
 //! drive `render::drawing` frame synchronization, `session::transition`, or
 //! `capabilities::game::time`. Top-level `app` wires [`DayHooks`] to dispatch
 //! day begin/end notifications in the exact required order.
-use crate::native::{hooks::Call, points::Point};
+use crate::native::{
+    hooks::Call,
+    objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES},
+    points::Point,
+};
 use std::sync::{
     atomic::{AtomicU32, Ordering},
     OnceLock,
 };
-
-const DAILY: usize = 0x758430;
 
 /// Nesting depth of `CWorld::DailyUpdate` (`0x758430`).
 /// While nonzero, `0x769ea0` may call `APP_FRAME(app, 0)` -> `MANAGER_FRAME(idler, 0)`
@@ -22,7 +24,7 @@ static DAILY_DEPTH: AtomicU32 = AtomicU32::new(0);
 /// Callbacks wired once by `app` so `session::day` stays a leaf module without
 /// depending on `render`, `capabilities`, or `session::transition`.
 pub(crate) struct DayHooks {
-    pub(crate) on_begin: fn(&Call),
+    pub(crate) on_begin: fn(),
     pub(crate) on_end: fn(&Call),
 }
 
@@ -37,10 +39,10 @@ pub fn in_day() -> bool {
     DAILY_DEPTH.load(Ordering::Acquire) != 0
 }
 
-fn daily_before(call: &mut Call) {
+fn daily_before(_call: &mut Call) {
     DAILY_DEPTH.fetch_add(1, Ordering::AcqRel);
     if let Some(h) = HOOKS.get() {
-        (h.on_begin)(call);
+        (h.on_begin)();
     }
 }
 
@@ -52,5 +54,5 @@ fn daily_after(call: &mut Call) {
 }
 
 pub(crate) fn points() -> Vec<Point> {
-    vec![Point::observe(DAILY, "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57 48", "daily update", 1, Some(daily_before), Some(daily_after))]
+    vec![Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "daily update", 1, Some(daily_before), Some(daily_after))]
 }
