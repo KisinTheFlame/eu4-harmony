@@ -1071,16 +1071,22 @@ impl Game<PageTexture> for InGame<'_> {
 }
 
 /// The names on the map are built again from the map's fonts' pages as they
-/// are now, when a game is going on; returns whether they were.
+/// are now, while either the main menu / lobby or a game owns the map; returns
+/// whether they were.
 fn rebuild_map_names(m: &Memory) -> crate::base::Result<bool> {
-    use crate::native::objects::{application, campaign, text::map};
+    use crate::native::objects::{application, campaign, gui, text::map};
     let world = m.ptr(m.at(campaign::globals::WORLD))?;
-    let manager = if world == 0 { 0 } else { m.ptr(world + campaign::world::MAP_MANAGER)? };
-    if manager == 0 || m.ptr(manager)? != m.at(campaign::classes::MAP_MANAGER) {
+    let idler = if world == 0 { 0 } else { m.ptr(world + campaign::world::MAP_MANAGER)? };
+    if idler == 0 {
         return Ok(false);
     }
-    let map = m.ptr(m.ptr(manager + campaign::map_manager::APPLICATION)? + application::MAP)?;
-    if map == 0 {
+    let vtable = m.ptr(idler)?;
+    if vtable != m.at(campaign::classes::MAP_MANAGER) && vtable != m.at(gui::classes::MAIN_MENU) {
+        return Ok(false);
+    }
+    let app = m.ptr(idler + application::idler::APPLICATION)?;
+    let map = if app == 0 { 0 } else { m.ptr(app + application::MAP)? };
+    if map == 0 || m.ptr(map + map::NAMES_FONT)? == 0 {
         return Ok(false);
     }
     let building = std::time::Instant::now();

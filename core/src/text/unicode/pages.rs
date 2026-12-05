@@ -5,7 +5,7 @@
 //! waits, asked for again only once the page has grown, which it does at the
 //! next frame the main thread presents ([`present`]), or at once while a
 //! font loads. A page grown in a map font leaves the names on the map to be
-//! built again, at the first frame of a game.
+//! built again, as soon as the main menu / lobby or a game owns the map.
 //!
 //! A page reaches its texture through [`Texture`] and the game's objects
 //! through [`Game`]: `fill` gives them Direct3D and the game's fonts, and the
@@ -519,10 +519,9 @@ impl<T, L> Drop for Guard<'_, T, L> {
 /// glyph for is kept with only some of its glyphs on a page's new size. Only
 /// a frame with a page to grow or to give its mip levels takes the pages'
 /// lock. With the pages free, since building the names on the map draws
-/// their glyphs, the names are built again, once a game is going on: outside
-/// a game the map shows no names, but a game started from the main menu
-/// draws those it built there (tested: a page grown at the main menu left a
-/// new game's country names out).
+/// their glyphs, the names are built again once either the main menu / lobby
+/// or a game owns the map (including single-player country selection, where
+/// the map already renders country names).
 pub fn present<T: Texture, L>(shared: &Shared<T, L>, game: &mut impl Game<T>) {
     if shared.due.fetch_and(!GROW, Ordering::AcqRel) & GROW != 0 {
         shared.lock().presented(game);
