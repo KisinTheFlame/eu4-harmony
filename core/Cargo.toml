@@ -12,6 +12,7 @@ name = "eu4_harmony_core"
 crate-type = ["cdylib"]
 
 [dependencies]
+eu4-harmony-core-base = { path = "base" }
 eu4-harmony-core-macros = { path = "macros" }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-loc = { path = "../loc" }
@@ -86,6 +87,7 @@ cc = { workspace = true }
 
 [dev-dependencies]
 eu4-harmony-analysis = { path = "../analysis" }
+eu4-harmony-core-base = { path = "base", features = ["testing"] }
 toml = { workspace = true }
 
 [features]

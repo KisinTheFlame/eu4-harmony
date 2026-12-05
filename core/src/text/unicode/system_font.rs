@@ -688,4 +688,16 @@ mod tests {
         drop(mixed);
         let _ = std::fs::remove_dir_all(&scratch);
     }
+
+    #[test]
+    fn the_default_for_latin_headings_is_a_weight_segoe_ui_has() {
+        use crate::base::settings::{default_face, Role};
+        let Ok(fonts) = SystemFonts::new() else { return };
+        if !fonts.has_family("Segoe UI") {
+            eprintln!("Segoe UI is not installed; skipped");
+            return;
+        }
+        let heading = default_face(Language::Polish, Role::Heading, |f| fonts.has_family(f));
+        assert_eq!(fonts.drawn(&heading), Some(heading));
+    }
 }

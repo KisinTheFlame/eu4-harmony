@@ -16,13 +16,6 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 #[cfg(not(miri))]
 pub struct Counting;
 
-// Miri's Windows `std::alloc::System` over-aligned header wrapper conflicts
-// with Stacked Borrows when wrapped by a custom `#[global_allocator]`; let
-// Miri use its built-in allocator during UB checks.
-#[cfg(not(miri))]
-#[global_allocator]
-static HEAP: Counting = Counting;
-
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static BLOCKS: AtomicUsize = AtomicUsize::new(0);
@@ -76,7 +69,6 @@ pub fn live() -> usize {
 }
 
 /// How many blocks the framework's heap holds now.
-#[cfg(feature = "dev")]
 pub fn blocks() -> usize {
     BLOCKS.load(Ordering::Relaxed)
 }

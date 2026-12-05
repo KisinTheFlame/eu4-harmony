@@ -1,29 +1,54 @@
-//! Process-level foundation with zero dependencies on any other core node:
-//! logging, paths, settings persistence, localisation, mod discovery, notices,
-//! troubleshooting archive collection, zip utilities, developer build options,
-//! and core runtime primitives.
+//! Thin core-side adapter over [`eu4_harmony_core_base`]: re-exports the
+//! shared process-level foundation, keeps capability `status` (which shares
+//! `eu4_harmony_remote` types) local to `core` so `eu4-harmony-core-base`
+//! stays decoupled from `eu4-harmony-remote`, and registers build-specific
+//! metadata (`API_VERSION`, `dev` localisation, `dev-test-games` invariant
+//! panics) at bootstrap.
 
-#[macro_use]
-pub(crate) mod log;
-pub(crate) mod cost;
-pub(crate) mod heap;
-pub(crate) mod icu;
-pub(crate) mod lang;
-pub(crate) mod loc;
-pub(crate) mod mods;
-pub(crate) mod notice;
-pub(crate) mod paths;
-pub(crate) mod report;
-pub(crate) mod runtime;
-pub(crate) mod settings;
-pub(crate) mod stack;
 pub(crate) mod status;
-pub(crate) mod troubleshooting;
-pub(crate) mod zip;
 
-pub(crate) use eu4_harmony_manifest::{hosts, pdx};
-pub(crate) use runtime::{
-    broken_invariant, build_label, called_by_game, fatal, game_dir, game_window, guarded, is_hidden, is_sim_thread, is_world_thread, log_panics, main_thread,
-    mark_bootstrap, open_fallback_log, open_logs, reopen_log, set_game_dir, set_game_window, set_hidden, set_session_number, set_sim_thread, set_unattended,
-    sim_thread, since_bootstrap, swap_hidden, thread_id, unattended, Result, MAIN_THREAD, SIM_THREAD,
+pub(crate) use eu4_harmony_core_base::{
+    broken_invariant, called_by_game, cost, fatal, game_dir, game_window, guarded, heap, hosts, icu, is_hidden, is_sim_thread, is_world_thread, lang, loc, log,
+    log_panics, main_thread, mark_bootstrap, mods, notice, open_fallback_log, open_logs, paths, pdx, reopen_log, report, set_api_version, set_game_dir,
+    set_game_window, set_hidden, set_session_number, set_sim_thread, set_unattended, settings, sim_thread, since_bootstrap, stack, swap_hidden, thread_id,
+    troubleshooting, unattended, zip, Result, MAIN_THREAD, SIM_THREAD,
 };
+
+/// What this build is, appended after the version and API version in logs and
+/// the startup report; `None` for a player build.
+pub(crate) fn build_label() -> Option<&'static str> {
+    #[cfg(feature = "dev")]
+    return Some("developer build");
+    #[cfg(all(feature = "dev-test-games", not(feature = "dev")))]
+    return Some("test games' pipes");
+    #[cfg(not(feature = "dev-test-games"))]
+    return None;
+}
+
+/// Registers core-level build metadata with [`eu4_harmony_core_base`] at the
+/// start of bootstrap: API version, `dev-test-games` broken-invariant panics,
+/// and developer-only localisation texts.
+pub(crate) fn init_runtime() {
+    set_api_version(eu4_harmony_remote::API_VERSION);
+    #[cfg(feature = "dev-test-games")]
+    eu4_harmony_core_base::set_panic_on_broken_invariant(true);
+    init_dev_loc();
+}
+
+/// Developer-only framework localisation sources (`dev` builds only).
+#[cfg(feature = "dev")]
+pub(crate) fn init_dev_loc() {
+    loc::register_extra_framework_sources(&[
+        include_str!("../../localisation/dev/eu4harmony_dev_l_english.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_french.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_german.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_spanish.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_simp_chinese.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_trad_chinese.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_japanese.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_korean.yml"),
+    ]);
+}
+
+#[cfg(not(feature = "dev"))]
+pub(crate) fn init_dev_loc() {}

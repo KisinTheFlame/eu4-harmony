@@ -22,7 +22,7 @@ struct SectionProviders {
 static REPORT: Mutex<Report> = Mutex::new(Report { path: None, lines: Vec::new() });
 static PROVIDERS: OnceLock<SectionProviders> = OnceLock::new();
 
-pub(crate) fn set_providers(timing: fn() -> Vec<String>, speed_checks: fn() -> Vec<String>) {
+pub fn set_providers(timing: fn() -> Vec<String>, speed_checks: fn() -> Vec<String>) {
     let _ = PROVIDERS.set(SectionProviders { timing, speed_checks });
 }
 
