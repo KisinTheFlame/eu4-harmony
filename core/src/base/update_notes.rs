@@ -2,16 +2,20 @@
 //! once-per-update modal state (`eu4-harmony/state.txt` in the user folder).
 //!
 //! Releases after `1.0.1` ship localized highlights in `core/release_notes.json`
-//! matching `Cargo.toml`'s version. Builds without notes for the current version
-//! (including `1.0.1`) hide the modal and the About-page entry while still
-//! recording the seen version so the next release detects the upgrade cleanly.
+//! as a newest-first `releases` list whose first entry matches `Cargo.toml`'s
+//! version. Builds without notes for the current version (including `1.0.1`)
+//! hide the modal and the About-page entry while still recording the seen
+//! version so the next release detects the upgrade cleanly.
 //!
 //! Fresh installations record the current version without interrupting the
 //! player. Upgrading from an earlier Harmony version (including pre-state
 //! installs that already have `eu4-harmony/settings.txt`) queues a one-time
-//! modal for the main menu, unless the player disabled automatic update notes.
-//! The seen version is persisted only when the modal actually appears on the
-//! main menu so an interrupted startup or proxy auto-restart never swallows it.
+//! modal for the main menu showing every release newer than `last_seen_version`
+//! (capped at [`MAX_RECENT_RELEASES`]), unless the player disabled automatic
+//! update notes. Opening the modal manually from Settings → About displays all
+//! recent bundled releases up to the running version. The seen version is
+//! persisted only when the modal actually appears on the main menu so an
+//! interrupted startup or proxy auto-restart never swallows it.
 use eu4_harmony_loc::Language;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -22,6 +26,9 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 /// subsequent version must provide localized notes in `core/release_notes.json`.
 #[cfg(test)]
 pub const BASELINE_WITHOUT_NOTES: (u64, u64, u64) = (1, 0, 1);
+
+/// Maximum number of recent releases shown together in the update notes modal.
+pub const MAX_RECENT_RELEASES: usize = 5;
 
 /// One player-facing highlight entry inside the update notes modal.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -37,29 +44,83 @@ pub struct LocalizedNotes {
     pub highlights: Vec<Highlight>,
 }
 
-/// Compiled-in release notes from `core/release_notes.json`.
+/// One version's localized release notes inside `core/release_notes.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct ReleaseNotes {
-    #[serde(default)]
-    pub version: Option<String>,
+pub struct ReleaseEntry {
+    pub version: String,
     #[serde(default)]
     pub languages: BTreeMap<String, LocalizedNotes>,
 }
 
-impl ReleaseNotes {
-    /// Localized notes for `language`, falling back to English, when this file
-    /// carries non-empty notes for `current_version`.
-    pub fn for_version(&self, current_version: &str, language: Language) -> Option<&LocalizedNotes> {
-        if self.version.as_deref() != Some(current_version) {
-            return None;
-        }
+/// Compiled-in recent release notes from `core/release_notes.json` (newest first).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ReleaseNotes {
+    #[serde(default)]
+    pub releases: Vec<ReleaseEntry>,
+}
+
+/// One localized release ready to render in the update notes modal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VersionNotes {
+    pub version: String,
+    pub notes: LocalizedNotes,
+}
+
+/// Pending automatic update-notes display captured when upgrading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingUpdateNotes {
+    /// Last version the player had already seen (`None` for pre-state installs).
+    pub previous_seen: Option<String>,
+}
+
+impl ReleaseEntry {
+    fn localized(&self, language: Language) -> Option<&LocalizedNotes> {
         let localized = self.languages.get(language.id()).or_else(|| self.languages.get(Language::English.id()))?;
         (!localized.summary.trim().is_empty() && !localized.highlights.is_empty()).then_some(localized)
     }
+}
 
-    /// Whether this file carries valid notes for `current_version`.
+impl ReleaseNotes {
+    /// Whether this file's newest entry carries valid notes for `current_version`.
     pub fn has_for_version(&self, current_version: &str) -> bool {
-        self.for_version(current_version, Language::English).is_some()
+        self.releases.first().is_some_and(|entry| entry.version == current_version && entry.localized(Language::English).is_some())
+    }
+
+    /// Recent localized releases for `current_version` in `language` (falling
+    /// back to English per entry), newest first, capped at [`MAX_RECENT_RELEASES`].
+    ///
+    /// When `since` is `Some(previous_seen)`, only releases strictly newer than
+    /// `previous_seen` (and at most `current_version`) are returned so players
+    /// upgrading across multiple releases see everything they missed without
+    /// repeating versions they already saw. When `since` is `None`, all recent
+    /// releases up to `current_version` are returned.
+    pub fn recent_for(&self, current_version: &str, language: Language, since: Option<&str>) -> Vec<VersionNotes> {
+        if !self.has_for_version(current_version) {
+            return Vec::new();
+        }
+        let Some(current) = parse_version(current_version) else {
+            return Vec::new();
+        };
+        let since_ver = since.and_then(parse_version);
+        let mut out = Vec::new();
+        for entry in &self.releases {
+            let Some(ver) = parse_version(&entry.version) else { continue };
+            if ver > current {
+                continue;
+            }
+            if let Some(prev) = since_ver {
+                if ver <= prev {
+                    continue;
+                }
+            }
+            if let Some(notes) = entry.localized(language) {
+                out.push(VersionNotes { version: entry.version.clone(), notes: notes.clone() });
+                if out.len() >= MAX_RECENT_RELEASES {
+                    break;
+                }
+            }
+        }
+        out
     }
 }
 
@@ -76,10 +137,10 @@ pub fn has_current_notes() -> bool {
     notes().has_for_version(env!("CARGO_PKG_VERSION"))
 }
 
-/// Localized notes for the running build in `language`, falling back to English,
-/// or `None` when this build ships no release notes (such as `1.0.1`).
-pub fn notes_for(language: Language) -> Option<&'static LocalizedNotes> {
-    notes().for_version(env!("CARGO_PKG_VERSION"), language)
+/// Recent localized releases for the running build in `language`, optionally
+/// filtered to versions strictly newer than `since`.
+pub fn notes_for(language: Language, since: Option<&str>) -> Vec<VersionNotes> {
+    notes().recent_for(env!("CARGO_PKG_VERSION"), language, since)
 }
 
 /// Parses a canonical three-part `X.Y.Z` version number for upgrade comparisons.
@@ -267,18 +328,20 @@ pub fn set_auto_show(enabled: bool) -> crate::base::Result<()> {
 }
 
 /// Consumes a pending automatic update-notes popup when the main menu is ready,
-/// persisting the current version as seen so it only appears once per update.
-pub fn take_pending_auto_show() -> bool {
-    let Some(mut s) = store() else { return false };
+/// returning the previous seen version and persisting the current version as
+/// seen so it only appears once per update.
+pub fn take_pending_auto_show() -> Option<PendingUpdateNotes> {
+    let mut s = store()?;
     if !s.pending_auto_show {
-        return false;
+        return None;
     }
+    let previous_seen = s.state.last_seen_version.clone();
     s.pending_auto_show = false;
     s.state.last_seen_version = Some(s.current_version.clone());
     if let Err(e) = write_state(&s.path, &s.state) {
         log!("update notes: could not record seen version: {e}");
     }
-    true
+    Some(PendingUpdateNotes { previous_seen })
 }
 
 #[cfg(test)]
@@ -287,7 +350,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     fn validate_notes_for(all: &ReleaseNotes, version: &str) {
-        assert_eq!(all.version.as_deref(), Some(version), "core/release_notes.json version must match Cargo.toml ({version})");
+        let first = all.releases.first().expect("core/release_notes.json must contain at least one release");
+        assert_eq!(first.version, version, "core/release_notes.json newest release must match Cargo.toml ({version})");
         let expected_langs: BTreeSet<&str> = [
             Language::English,
             Language::French,
@@ -301,22 +365,35 @@ mod tests {
         .into_iter()
         .map(Language::id)
         .collect();
-        let actual_langs: BTreeSet<&str> = all.languages.keys().map(String::as_str).collect();
-        assert_eq!(actual_langs, expected_langs, "release notes languages must match the 8 framework UI languages");
 
-        for (lang_id, localized) in &all.languages {
-            assert!(!localized.summary.trim().is_empty(), "{lang_id} summary is empty");
-            assert!(!localized.highlights.is_empty(), "{lang_id} has no highlights");
-            for (idx, item) in localized.highlights.iter().enumerate() {
-                assert!(!item.title.trim().is_empty(), "{lang_id} highlight {idx} title is empty");
-                assert!(!item.detail.trim().is_empty(), "{lang_id} highlight {idx} detail is empty");
+        let mut previous: Option<(u64, u64, u64)> = None;
+        for entry in &all.releases {
+            let parsed = parse_version(&entry.version).unwrap_or_else(|| panic!("invalid release_notes version {:?}", entry.version));
+            if let Some(prev) = previous {
+                assert!(prev > parsed, "core/release_notes.json releases must be strictly descending (found {} after {:?})", entry.version, prev);
             }
-            if matches!(lang_id.as_str(), "simp_chinese" | "trad_chinese") {
-                for text in std::iter::once(localized.summary.as_str()).chain(localized.highlights.iter().flat_map(|h| [h.title.as_str(), h.detail.as_str()])) {
-                    assert!(
-                        !text.chars().any(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’')),
-                        "{lang_id} uses quotes instead of corner brackets 「」/『』: {text}"
-                    );
+            previous = Some(parsed);
+
+            let actual_langs: BTreeSet<&str> = entry.languages.keys().map(String::as_str).collect();
+            assert_eq!(actual_langs, expected_langs, "release notes languages for {} must match the 8 framework UI languages", entry.version);
+
+            for (lang_id, localized) in &entry.languages {
+                assert!(!localized.summary.trim().is_empty(), "{} {lang_id} summary is empty", entry.version);
+                assert!(!localized.highlights.is_empty(), "{} {lang_id} has no highlights", entry.version);
+                for (idx, item) in localized.highlights.iter().enumerate() {
+                    assert!(!item.title.trim().is_empty(), "{} {lang_id} highlight {idx} title is empty", entry.version);
+                    assert!(!item.detail.trim().is_empty(), "{} {lang_id} highlight {idx} detail is empty", entry.version);
+                }
+                if matches!(lang_id.as_str(), "simp_chinese" | "trad_chinese") {
+                    for text in
+                        std::iter::once(localized.summary.as_str()).chain(localized.highlights.iter().flat_map(|h| [h.title.as_str(), h.detail.as_str()]))
+                    {
+                        assert!(
+                            !text.chars().any(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’')),
+                            "{} {lang_id} uses quotes instead of corner brackets 「」/『』: {text}",
+                            entry.version
+                        );
+                    }
                 }
             }
         }
@@ -329,38 +406,91 @@ mod tests {
         if requires_notes(current) {
             validate_notes_for(all, current);
             assert!(has_current_notes());
-            assert_eq!(notes_for(Language::Russian), notes_for(Language::English));
+            assert_eq!(notes_for(Language::Russian, None), notes_for(Language::English, None));
         } else {
-            assert_eq!(all.version, None, "versions up to 1.0.1 intentionally ship without in-game update notes");
-            assert!(all.languages.is_empty());
+            assert!(all.releases.is_empty(), "versions up to 1.0.1 intentionally ship without in-game update notes");
             assert!(!has_current_notes());
-            assert_eq!(notes_for(Language::English), None);
+            assert!(notes_for(Language::English, None).is_empty());
         }
     }
 
     #[test]
-    fn release_notes_lookup_matches_version_and_falls_back_to_english() {
+    fn multi_version_lookup_filters_since_seen_and_caps_recent_releases() {
         let sample: ReleaseNotes = serde_json::from_str(
             r#"{
-                "version": "1.1.0",
-                "languages": {
-                    "english": {
-                        "summary": "Faster saves and smoother camera.",
-                        "highlights": [{ "title": "Faster saves", "detail": "Saves finish quicker." }]
+                "releases": [
+                    {
+                        "version": "1.1.1",
+                        "languages": {
+                            "english": {
+                                "summary": "Deadband optical font baseline.",
+                                "highlights": [{ "title": "Font baseline", "detail": "Well-proportioned fonts stay untouched." }]
+                            },
+                            "simp_chinese": {
+                                "summary": "优化系统字体 100% 基准死区。",
+                                "highlights": [{ "title": "字体基准", "detail": "比例合适的字体保持原样。" }]
+                            }
+                        }
                     },
-                    "simp_chinese": {
-                        "summary": "更快的存档与更顺滑的镜头。",
-                        "highlights": [{ "title": "存档更快", "detail": "存档保存耗时显著降低。" }]
+                    {
+                        "version": "1.1.0",
+                        "languages": {
+                            "english": {
+                                "summary": "Font sliders and CJK surname support.",
+                                "highlights": [{ "title": "Font sliders", "detail": "Adjust per-role sizes." }]
+                            },
+                            "simp_chinese": {
+                                "summary": "字号滑块与传统中文 Mod 姓氏支持。",
+                                "highlights": [{ "title": "字号滑块", "detail": "按角色调节字号。" }]
+                            }
+                        }
                     }
-                }
+                ]
             }"#,
         )
         .unwrap();
-        assert!(sample.has_for_version("1.1.0"));
-        assert!(!sample.has_for_version("1.0.0"));
-        assert_eq!(sample.for_version("1.0.0", Language::English), None);
-        assert_eq!(sample.for_version("1.1.0", Language::SimpChinese).unwrap().summary, "更快的存档与更顺滑的镜头。");
-        assert_eq!(sample.for_version("1.1.0", Language::Russian), sample.for_version("1.1.0", Language::English));
+
+        assert!(sample.has_for_version("1.1.1"));
+        assert!(!sample.has_for_version("1.1.0"));
+        assert!(sample.recent_for("1.1.0", Language::English, None).is_empty());
+
+        // Upgrading from 1.0.1 -> 1.1.1 shows both 1.1.1 and 1.1.0 in newest-first order.
+        let jumped = sample.recent_for("1.1.1", Language::SimpChinese, Some("1.0.1"));
+        let jumped_versions: Vec<&str> = jumped.iter().map(|v| v.version.as_str()).collect();
+        assert_eq!(jumped_versions, vec!["1.1.1", "1.1.0"]);
+        assert_eq!(jumped[0].notes.summary, "优化系统字体 100% 基准死区。");
+        assert_eq!(jumped[1].notes.summary, "字号滑块与传统中文 Mod 姓氏支持。");
+
+        // Upgrading from 1.1.0 -> 1.1.1 shows only 1.1.1.
+        let single = sample.recent_for("1.1.1", Language::English, Some("1.1.0"));
+        let single_versions: Vec<&str> = single.iter().map(|v| v.version.as_str()).collect();
+        assert_eq!(single_versions, vec!["1.1.1"]);
+
+        // Manual About open (since = None) shows all recent releases and falls back to English for unsupported UI languages.
+        let manual = sample.recent_for("1.1.1", Language::Russian, None);
+        assert_eq!(manual, sample.recent_for("1.1.1", Language::English, None));
+        assert_eq!(manual.len(), 2);
+
+        // Cap at MAX_RECENT_RELEASES.
+        let many = ReleaseNotes {
+            releases: (1..=8)
+                .rev()
+                .map(|patch| ReleaseEntry {
+                    version: format!("1.1.{patch}"),
+                    languages: BTreeMap::from([(
+                        "english".to_string(),
+                        LocalizedNotes {
+                            summary: format!("Summary {patch}."),
+                            highlights: vec![Highlight { title: format!("H{patch}"), detail: "Detail.".into() }],
+                        },
+                    )]),
+                })
+                .collect(),
+        };
+        let capped = many.recent_for("1.1.8", Language::English, None);
+        assert_eq!(capped.len(), MAX_RECENT_RELEASES);
+        assert_eq!(capped.first().unwrap().version, "1.1.8");
+        assert_eq!(capped.last().unwrap().version, "1.1.4");
     }
 
     #[test]

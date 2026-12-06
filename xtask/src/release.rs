@@ -12,7 +12,12 @@ const RELEASE_NOTES_LANGUAGES: [&str; 8] = ["english", "french", "german", "span
 #[derive(Deserialize)]
 struct ReleaseNotesFile {
     #[serde(default)]
-    version: Option<String>,
+    releases: Vec<ReleaseNotesEntry>,
+}
+
+#[derive(Deserialize)]
+struct ReleaseNotesEntry {
+    version: String,
     #[serde(default)]
     languages: BTreeMap<String, LocalizedReleaseNotes>,
 }
@@ -75,28 +80,43 @@ fn check_release_notes(root: &Path, version: &str) -> Result<()> {
     }
     let text = read(root, "core/release_notes.json")?;
     let parsed: ReleaseNotesFile = serde_json::from_str(&text).map_err(|e| format!("core/release_notes.json: {e}"))?;
-    if parsed.version.as_deref() != Some(version) {
-        return Err(format!("core/release_notes.json version {:?} does not match workspace version {version}", parsed.version));
+    let Some(first) = parsed.releases.first() else {
+        return Err(format!("core/release_notes.json has no releases entry matching workspace version {version}"));
+    };
+    if first.version != version {
+        return Err(format!("core/release_notes.json newest release {:?} does not match workspace version {version}", first.version));
     }
-    for lang in RELEASE_NOTES_LANGUAGES {
-        let Some(notes) = parsed.languages.get(lang) else {
-            return Err(format!("core/release_notes.json is missing language {lang:?} for {version}"));
+    let mut previous: Option<(u64, u64, u64)> = None;
+    for entry in &parsed.releases {
+        let Some(ver) = parse_version(&entry.version) else {
+            return Err(format!("core/release_notes.json: {:?} is not a canonical X.Y.Z version", entry.version));
         };
-        if notes.summary.trim().is_empty() {
-            return Err(format!("core/release_notes.json: {lang} summary is empty"));
-        }
-        if notes.highlights.is_empty() {
-            return Err(format!("core/release_notes.json: {lang} has no highlights"));
-        }
-        for (idx, item) in notes.highlights.iter().enumerate() {
-            if item.title.trim().is_empty() || item.detail.trim().is_empty() {
-                return Err(format!("core/release_notes.json: {lang} highlight {idx} has an empty title or detail"));
+        if let Some(prev) = previous {
+            if prev <= ver {
+                return Err(format!("core/release_notes.json: releases must be strictly descending (found {:?} after {prev:?})", entry.version));
             }
         }
-        if matches!(lang, "simp_chinese" | "trad_chinese") {
-            for field in std::iter::once(notes.summary.as_str()).chain(notes.highlights.iter().flat_map(|h| [h.title.as_str(), h.detail.as_str()])) {
-                if field.chars().any(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’')) {
-                    return Err(format!("core/release_notes.json: {lang} must use corner brackets 「」/『』 instead of quotes"));
+        previous = Some(ver);
+        for lang in RELEASE_NOTES_LANGUAGES {
+            let Some(notes) = entry.languages.get(lang) else {
+                return Err(format!("core/release_notes.json: {} is missing language {lang:?}", entry.version));
+            };
+            if notes.summary.trim().is_empty() {
+                return Err(format!("core/release_notes.json: {} {lang} summary is empty", entry.version));
+            }
+            if notes.highlights.is_empty() {
+                return Err(format!("core/release_notes.json: {} {lang} has no highlights", entry.version));
+            }
+            for (idx, item) in notes.highlights.iter().enumerate() {
+                if item.title.trim().is_empty() || item.detail.trim().is_empty() {
+                    return Err(format!("core/release_notes.json: {} {lang} highlight {idx} has an empty title or detail", entry.version));
+                }
+            }
+            if matches!(lang, "simp_chinese" | "trad_chinese") {
+                for field in std::iter::once(notes.summary.as_str()).chain(notes.highlights.iter().flat_map(|h| [h.title.as_str(), h.detail.as_str()])) {
+                    if field.chars().any(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’')) {
+                        return Err(format!("core/release_notes.json: {} {lang} must use corner brackets 「」/『』 instead of quotes", entry.version));
+                    }
                 }
             }
         }
@@ -362,8 +382,8 @@ mod tests {
         assert!(metadata(&f.root).unwrap_err().contains("core/release_notes.json"));
 
         fs::create_dir_all(f.root.join("core")).unwrap();
-        fs::write(f.root.join("core").join("release_notes.json"), "{\n  \"version\": null,\n  \"languages\": {}\n}\n").unwrap();
-        assert!(metadata(&f.root).unwrap_err().contains("does not match workspace version 1.0.2"));
+        fs::write(f.root.join("core").join("release_notes.json"), "{\n  \"releases\": []\n}\n").unwrap();
+        assert!(metadata(&f.root).unwrap_err().contains("matching workspace version 1.0.2"));
 
         let mut langs = serde_json::Map::new();
         for lang in RELEASE_NOTES_LANGUAGES {
@@ -375,13 +395,28 @@ mod tests {
                 }),
             );
         }
-        let valid = serde_json::json!({ "version": "1.0.2", "languages": langs });
+        let valid = serde_json::json!({
+            "releases": [
+                { "version": "1.0.2", "languages": langs.clone() },
+                { "version": "1.0.1", "languages": langs.clone() }
+            ]
+        });
         fs::write(f.root.join("core").join("release_notes.json"), serde_json::to_string_pretty(&valid).unwrap()).unwrap();
         assert!(metadata(&f.root).is_ok());
 
+        // Non-descending release order is rejected.
+        let unsorted = serde_json::json!({
+            "releases": [
+                { "version": "1.0.2", "languages": langs.clone() },
+                { "version": "1.0.3", "languages": langs.clone() }
+            ]
+        });
+        fs::write(f.root.join("core").join("release_notes.json"), serde_json::to_string_pretty(&unsorted).unwrap()).unwrap();
+        assert!(metadata(&f.root).unwrap_err().contains("strictly descending"));
+
         // Straight quotes in Simplified Chinese are rejected.
         let mut bad = valid.clone();
-        bad["languages"]["simp_chinese"]["summary"] = serde_json::json!("包含\"引号\"的摘要。");
+        bad["releases"][0]["languages"]["simp_chinese"]["summary"] = serde_json::json!("包含\"引号\"的摘要。");
         fs::write(f.root.join("core").join("release_notes.json"), serde_json::to_string_pretty(&bad).unwrap()).unwrap();
         assert!(metadata(&f.root).unwrap_err().contains("corner brackets"));
     }
