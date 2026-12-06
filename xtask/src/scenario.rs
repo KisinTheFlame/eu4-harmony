@@ -16,6 +16,7 @@ mod cli;
 mod concurrency;
 mod coverage;
 mod crash_dumps;
+mod extension_actions;
 mod extensions;
 mod features;
 mod font_growth;
@@ -198,6 +199,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &concurrency::Concurrency,
         &framework_ui::FrameworkUi,
         &achievements::Achievements,
+        &extension_actions::ExtensionActions,
         &extensions::Extensions,
         &windows::Windows,
         &repairs::Repairs,
@@ -247,6 +249,7 @@ const SETS: &[Set] = &[
             "concurrency",
             "framework-ui",
             "achievements",
+            "extension-actions",
             "extensions",
             "windows",
             "repairs",
@@ -257,6 +260,12 @@ const SETS: &[Set] = &[
             "long-1800",
             "checked",
         ],
+        jobs: claim::AT_ONCE,
+    },
+    Set {
+        name: "smoke",
+        about: "fast daily real-game check: player campaign actions plus live extension actions and signals",
+        scenarios: &["campaign", "extension-actions"],
         jobs: claim::AT_ONCE,
     },
     Set {
@@ -923,16 +932,21 @@ mod tests {
     #[test]
     fn release_is_the_single_gate_set_and_excludes_diagnostics() {
         let set_names: Vec<&str> = SETS.iter().map(|set| set.name).collect();
-        assert_eq!(set_names, ["release", "perf"]);
+        assert_eq!(set_names, ["release", "smoke", "perf"]);
         assert_eq!(SETS[0].jobs, claim::AT_ONCE);
-        assert_eq!(SETS[1].jobs, 1);
+        assert_eq!(SETS[1].jobs, claim::AT_ONCE);
+        assert_eq!(SETS[2].jobs, 1);
         let alone: Vec<&str> = all().iter().filter(|s| s.alone()).map(|s| s.name()).collect();
         assert_eq!(alone, ["perf-early", "perf-late"]);
         let release = expanded(&words("release"));
         assert!(release.iter().all(|s| find(s).is_some()), "{release:?}");
-        for required in ["sweep", "sessions", "achievements", "extensions", "windows", "repairs", "font-growth", "crash-dumps", "long-1800", "checked"] {
+        for required in
+            ["sweep", "sessions", "achievements", "extension-actions", "extensions", "windows", "repairs", "font-growth", "crash-dumps", "long-1800", "checked"]
+        {
             assert!(release.iter().any(|s| s == required), "{required} missing from release: {release:?}");
         }
+        let smoke = expanded(&words("smoke"));
+        assert_eq!(smoke, ["campaign", "extension-actions"]);
         let perf = expanded(&words("perf"));
         assert_eq!(perf, ["perf-early", "perf-late"]);
         for diagnostic in ["perf-early", "perf-late", "growth", "leak"] {
