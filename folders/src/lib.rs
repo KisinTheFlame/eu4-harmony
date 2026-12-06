@@ -191,6 +191,16 @@ pub fn user_dir_of(command_line: &str, game_dir: Option<&Path>) -> Result<PathBu
     user_dir(game_dir)
 }
 
+/// The folder Steam keeps the Workshop item `published_file_id` in under a
+/// Steam library root (`<library>\steamapps\workshop\content\236850\<id>`);
+/// none while the id is `0`.
+pub fn workshop_item_in_library(library: &Path, published_file_id: u64) -> Option<PathBuf> {
+    if published_file_id == 0 {
+        return None;
+    }
+    Some(library.join("steamapps").join("workshop").join("content").join(APP_ID).join(published_file_id.to_string()))
+}
+
 /// The folder Steam keeps the Workshop item `published_file_id` in, for the
 /// game in `game_dir`: `<library>\steamapps\workshop\content\236850\<id>`
 /// when the game is `<library>\steamapps\common\<game>`; none while the id is
@@ -206,11 +216,36 @@ pub fn workshop_item(game_dir: &Path, published_file_id: u64) -> Option<PathBuf>
         .then(|| steamapps.join("workshop").join("content").join(APP_ID).join(published_file_id.to_string()))
 }
 
+/// All Workshop folders for `published_file_id`, preferring the library holding
+/// `game_dir` and falling back to any other Steam libraries in `libraries`
+/// (deduplicated by normalized path).
+fn workshop_items_in(game_dir: &Path, published_file_id: u64, libraries: &[PathBuf]) -> Vec<PathBuf> {
+    let mut items = Vec::new();
+    let mut seen = Vec::new();
+    let mut push = |item: PathBuf| {
+        let key = normalized_dir(&item);
+        if !seen.contains(&key) {
+            seen.push(key);
+            items.push(item);
+        }
+    };
+    if let Some(item) = workshop_item(game_dir, published_file_id) {
+        push(item);
+    }
+    for library in libraries {
+        if let Some(item) = workshop_item_in_library(library, published_file_id) {
+            push(item);
+        }
+    }
+    items
+}
+
 /// Where the framework looks for `eu4_harmony_core.dll` when no explicit
 /// `-harmony_core` is given: `<game>\eu4-harmony\` first, then each non-zero
 /// official Workshop item in `published_file_ids` (in priority order, skipping
-/// duplicates).
-pub fn core_places_for(game_dir: &Path, published_file_ids: &[u64]) -> Vec<PathBuf> {
+/// duplicates), checking the game's own Steam library first and falling back
+/// to `steam_libraries`.
+pub fn core_places_in(game_dir: &Path, published_file_ids: &[u64], steam_libraries: &[PathBuf]) -> Vec<PathBuf> {
     let mut places = vec![game_dir.join(HARMONY).join("eu4_harmony_core.dll")];
     let mut seen = Vec::new();
     for &id in published_file_ids {
@@ -218,21 +253,38 @@ pub fn core_places_for(game_dir: &Path, published_file_ids: &[u64]) -> Vec<PathB
             continue;
         }
         seen.push(id);
-        if let Some(item) = workshop_item(game_dir, id) {
+        for item in workshop_items_in(game_dir, id, steam_libraries) {
             places.push(item.join(HARMONY).join("eu4_harmony_core.dll"));
         }
     }
     places
 }
 
+/// Where the framework looks for `eu4_harmony_core.dll` using only `game_dir`
+/// and its own Steam library (without consulting the registry for other Steam
+/// libraries).
+pub fn core_places_for(game_dir: &Path, published_file_ids: &[u64]) -> Vec<PathBuf> {
+    core_places_in(game_dir, published_file_ids, &[])
+}
+
 /// Where the framework looks for `eu4_harmony_core.dll` using the configured
-/// official Workshop channels ([`WORKSHOP_ITEM_IDS`]).
+/// official Workshop channels ([`WORKSHOP_ITEM_IDS`]), including fallback
+/// Steam libraries from `libraryfolders.vdf`.
 pub fn default_core_places(game_dir: &Path) -> Vec<PathBuf> {
-    core_places_for(game_dir, &WORKSHOP_ITEM_IDS)
+    core_places_in(game_dir, &WORKSHOP_ITEM_IDS, &steam_libraries())
+}
+
+/// The first existing core DLL in [`core_places_in`].
+pub fn active_core_in(game_dir: &Path, published_file_ids: &[u64], steam_libraries: &[PathBuf]) -> Option<PathBuf> {
+    core_places_in(game_dir, published_file_ids, steam_libraries).into_iter().find(|p| p.is_file())
 }
 
 /// The first existing core DLL in [`default_core_places`].
 pub fn active_core(game_dir: &Path) -> Option<PathBuf> {
+    let local = game_dir.join(HARMONY).join("eu4_harmony_core.dll");
+    if local.is_file() {
+        return Some(local);
+    }
     default_core_places(game_dir).into_iter().find(|p| p.is_file())
 }
 
@@ -257,24 +309,35 @@ fn normalized_dir(path: &Path) -> String {
 }
 
 /// Identifies which channel `core_dir` (the folder containing
-/// `eu4_harmony_core.dll`) belongs to for `game_dir`.
-pub fn install_channel_for(game_dir: &Path, core_dir: &Path, beta_id: u64, public_id: u64) -> InstallChannel {
+/// `eu4_harmony_core.dll`) belongs to for `game_dir`, checking `game_dir`'s
+/// own Steam library and any fallback `steam_libraries`.
+pub fn install_channel_in(game_dir: &Path, core_dir: &Path, beta_id: u64, public_id: u64, steam_libraries: &[PathBuf]) -> InstallChannel {
     let actual = normalized_dir(core_dir);
     if actual == normalized_dir(&game_dir.join(HARMONY)) {
         return InstallChannel::Local;
     }
-    if beta_id != 0 && workshop_item(game_dir, beta_id).is_some_and(|item| actual == normalized_dir(&item.join(HARMONY))) {
+    if beta_id != 0 && workshop_items_in(game_dir, beta_id, steam_libraries).into_iter().any(|item| actual == normalized_dir(&item.join(HARMONY))) {
         return InstallChannel::Beta;
     }
-    if public_id != 0 && workshop_item(game_dir, public_id).is_some_and(|item| actual == normalized_dir(&item.join(HARMONY))) {
+    if public_id != 0 && workshop_items_in(game_dir, public_id, steam_libraries).into_iter().any(|item| actual == normalized_dir(&item.join(HARMONY))) {
         return InstallChannel::Public;
     }
     InstallChannel::Other
 }
 
-/// Identifies the active channel using the compiled-in Workshop ids.
+/// Identifies which channel `core_dir` belongs to using only `game_dir` and
+/// its own Steam library.
+pub fn install_channel_for(game_dir: &Path, core_dir: &Path, beta_id: u64, public_id: u64) -> InstallChannel {
+    install_channel_in(game_dir, core_dir, beta_id, public_id, &[])
+}
+
+/// Identifies the active channel using the compiled-in Workshop ids, falling
+/// back to other Steam libraries when the core lives in another library.
 pub fn install_channel(game_dir: &Path, core_dir: &Path) -> InstallChannel {
-    install_channel_for(game_dir, core_dir, BETA_PUBLISHED_FILE_ID, PUBLISHED_FILE_ID)
+    match install_channel_in(game_dir, core_dir, BETA_PUBLISHED_FILE_ID, PUBLISHED_FILE_ID, &[]) {
+        InstallChannel::Other => install_channel_in(game_dir, core_dir, BETA_PUBLISHED_FILE_ID, PUBLISHED_FILE_ID, &steam_libraries()),
+        channel => channel,
+    }
 }
 
 /// The words of a Windows command line, split at spaces and tabs outside
@@ -435,16 +498,39 @@ impl UserFolder {
     }
 }
 
+fn steam_libraries_from(steam: PathBuf, vdf: Option<&str>) -> Vec<PathBuf> {
+    let mut libraries = Vec::new();
+    let mut seen = Vec::new();
+    let mut push = |path: PathBuf| {
+        let key = normalized_dir(&path);
+        if !key.is_empty() && !seen.contains(&key) {
+            seen.push(key);
+            libraries.push(path);
+        }
+    };
+    push(steam);
+    if let Some(text) = vdf {
+        for path in library_paths(text) {
+            push(path);
+        }
+    }
+    libraries
+}
+
+/// All Steam library roots configured on this machine: Steam's own folder
+/// followed by every library listed in `steamapps\libraryfolders.vdf`,
+/// deduplicated by normalized path. Safe to call under the Windows loader lock.
+pub fn steam_libraries() -> Vec<PathBuf> {
+    let Some(steam) = steam_path() else { return Vec::new() };
+    let vdf = std::fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")).ok();
+    steam_libraries_from(steam, vdf.as_deref())
+}
+
 /// The game folder Steam installed the game in: under Steam's own folder or
 /// one of the libraries its `steamapps\libraryfolders.vdf` lists, the first
 /// that holds `eu4.exe`.
 fn steam_game_dir() -> Option<PathBuf> {
-    let steam = steam_path()?;
-    let mut libraries = vec![steam.clone()];
-    if let Ok(text) = std::fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")) {
-        libraries.extend(library_paths(&text));
-    }
-    libraries.into_iter().map(|l| l.join("steamapps").join("common").join("Europa Universalis IV")).find(|game| game.join("eu4.exe").is_file())
+    steam_libraries().into_iter().map(|l| l.join("steamapps").join("common").join("Europa Universalis IV")).find(|game| game.join("eu4.exe").is_file())
 }
 
 /// The `"path"` values of a `libraryfolders.vdf`, with its doubled
@@ -532,6 +618,11 @@ mod tests {
     fn library_paths_reads_every_path_with_single_backslashes() {
         let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"E:\\\\SteamLibrary\"\n\t}\n}\n";
         assert_eq!(library_paths(vdf), [PathBuf::from(r"C:\Program Files (x86)\Steam"), PathBuf::from(r"E:\SteamLibrary")]);
+        // Steam's registry SteamPath often uses forward slashes and duplicates entry "0".
+        assert_eq!(
+            steam_libraries_from(PathBuf::from("c:/program files (x86)/steam/"), Some(vdf)),
+            [PathBuf::from("c:/program files (x86)/steam/"), PathBuf::from(r"E:\SteamLibrary")]
+        );
     }
 
     #[test]
@@ -583,15 +674,43 @@ mod tests {
 
         if let Some(workshop_dir) = WORKSHOP_ITEM_IDS.into_iter().find_map(|id| workshop_item(&game, id)) {
             let workshop_core = workshop_dir.join("eu4-harmony").join("eu4_harmony_core.dll");
-            assert_eq!(active_core(&game), None);
+            assert_eq!(active_core_in(&game, &WORKSHOP_ITEM_IDS, &[]), None);
             fs::create_dir_all(workshop_core.parent().unwrap()).unwrap();
             fs::write(&workshop_core, b"").unwrap();
-            assert_eq!(active_core(&game).as_deref(), Some(workshop_core.as_path()));
+            assert_eq!(active_core_in(&game, &WORKSHOP_ITEM_IDS, &[]).as_deref(), Some(workshop_core.as_path()));
             let local_core = game.join("eu4-harmony").join("eu4_harmony_core.dll");
             fs::create_dir_all(local_core.parent().unwrap()).unwrap();
             fs::write(&local_core, b"").unwrap();
+            assert_eq!(active_core_in(&game, &WORKSHOP_ITEM_IDS, &[]).as_deref(), Some(local_core.as_path()));
             assert_eq!(active_core(&game).as_deref(), Some(local_core.as_path()));
         }
+
+        // Cross-library fallback: finds Workshop core in another Steam library
+        // (and when the game folder itself is outside `steamapps\common\`),
+        // deduplicates the game's own library, and identifies the channel.
+        let lib_a = root.join("SteamLibrary");
+        let lib_b = root.join("OtherLibrary");
+        let non_steam_game = root.join("PortableEU4");
+        fs::create_dir_all(&non_steam_game).unwrap();
+        let fallback_beta = workshop_item_in_library(&lib_b, 1001).unwrap().join("eu4-harmony").join("eu4_harmony_core.dll");
+        let fallback_public = workshop_item_in_library(&lib_b, 2002).unwrap().join("eu4-harmony").join("eu4_harmony_core.dll");
+        assert_eq!(
+            core_places_in(&game, &[1001, 2002], &[lib_a.clone(), lib_b.clone()]),
+            [game.join("eu4-harmony").join("eu4_harmony_core.dll"), beta_core.clone(), fallback_beta.clone(), public_core.clone(), fallback_public.clone()]
+        );
+        let only_b = [lib_b];
+        assert_eq!(
+            core_places_in(&non_steam_game, &[1001, 2002], &only_b),
+            [non_steam_game.join("eu4-harmony").join("eu4_harmony_core.dll"), fallback_beta.clone(), fallback_public.clone()]
+        );
+        fs::create_dir_all(fallback_public.parent().unwrap()).unwrap();
+        fs::write(&fallback_public, b"").unwrap();
+        assert_eq!(active_core_in(&non_steam_game, &[1001, 2002], &only_b).as_deref(), Some(fallback_public.as_path()));
+        assert_eq!(install_channel_in(&non_steam_game, fallback_public.parent().unwrap(), 1001, 2002, &only_b), InstallChannel::Public);
+        fs::create_dir_all(fallback_beta.parent().unwrap()).unwrap();
+        fs::write(&fallback_beta, b"").unwrap();
+        assert_eq!(active_core_in(&non_steam_game, &[1001, 2002], &only_b).as_deref(), Some(fallback_beta.as_path()));
+        assert_eq!(install_channel_in(&non_steam_game, fallback_beta.parent().unwrap(), 1001, 2002, &only_b), InstallChannel::Beta);
         let _ = fs::remove_dir_all(root);
     }
 

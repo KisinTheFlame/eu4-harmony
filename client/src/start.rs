@@ -132,6 +132,10 @@ fn knows_checked(path: &Path, text: &str) -> Result<bool> {
 /// test game; for a hidden start a core that knows `-harmony_hidden`; and for
 /// a muted start a core that knows `-harmony_mute`.
 fn framework_has(game_dir: &Path, start: &Start) -> Result<()> {
+    framework_has_in(game_dir, start, &eu4_harmony_folders::steam_libraries())
+}
+
+fn framework_has_in(game_dir: &Path, start: &Start, steam_libraries: &[PathBuf]) -> Result<()> {
     let proxy = game_dir.join("version.dll");
     let core = match &start.test_game {
         Some(game) => {
@@ -151,8 +155,8 @@ fn framework_has(game_dir: &Path, start: &Start) -> Result<()> {
             if !proxy.is_file() {
                 return Err(format!("Harmony is not installed in {}: {} is missing", game_dir.display(), proxy.display()));
             }
-            eu4_harmony_folders::active_core(game_dir).ok_or_else(|| {
-                let places = eu4_harmony_folders::default_core_places(game_dir);
+            eu4_harmony_folders::active_core_in(game_dir, &eu4_harmony_folders::WORKSHOP_ITEM_IDS, steam_libraries).ok_or_else(|| {
+                let places = eu4_harmony_folders::core_places_in(game_dir, &eu4_harmony_folders::WORKSHOP_ITEM_IDS, steam_libraries);
                 let looked: Vec<String> = places.iter().map(|p| p.display().to_string()).collect();
                 format!("Harmony's core DLL was not found; looked at {}", looked.join(", "))
             })?
@@ -282,11 +286,11 @@ mod tests {
 
         // Missing proxy fails even for shown start.
         let shown = Start::default();
-        assert!(framework_has(&game, &shown).unwrap_err().contains("version.dll is missing"));
+        assert!(framework_has_in(&game, &shown, &[]).unwrap_err().contains("version.dll is missing"));
 
         // Proxy present but no core anywhere fails.
         std::fs::write(game.join("version.dll"), b"").unwrap();
-        assert!(framework_has(&game, &shown).unwrap_err().contains("core DLL was not found"));
+        assert!(framework_has_in(&game, &shown, &[]).unwrap_err().contains("core DLL was not found"));
 
         // Workshop core satisfies shown start, hidden start once it carries `-harmony_hidden`,
         // and muted start once it carries `-harmony_mute`.
@@ -294,16 +298,16 @@ mod tests {
             let core = workshop_dir.join("eu4-harmony").join("eu4_harmony_core.dll");
             std::fs::create_dir_all(core.parent().unwrap()).unwrap();
             std::fs::write(&core, b"plain core").unwrap();
-            assert!(framework_has(&game, &shown).is_ok());
+            assert!(framework_has_in(&game, &shown, &[]).is_ok());
 
             let hidden = Start { hidden: true, ..Default::default() };
-            assert!(framework_has(&game, &hidden).unwrap_err().contains("has no hidden start"));
+            assert!(framework_has_in(&game, &hidden, &[]).unwrap_err().contains("has no hidden start"));
             let muted = Start { mute: true, ..Default::default() };
-            assert!(framework_has(&game, &muted).unwrap_err().contains("-harmony_mute"));
+            assert!(framework_has_in(&game, &muted, &[]).unwrap_err().contains("-harmony_mute"));
 
             std::fs::write(&core, b"core supporting -harmony_hidden and -harmony_mute").unwrap();
-            assert!(framework_has(&game, &hidden).is_ok());
-            assert!(framework_has(&game, &muted).is_ok());
+            assert!(framework_has_in(&game, &hidden, &[]).is_ok());
+            assert!(framework_has_in(&game, &muted, &[]).is_ok());
         }
         let _ = std::fs::remove_dir_all(root);
     }
