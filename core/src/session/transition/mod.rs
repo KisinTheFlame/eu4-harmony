@@ -63,7 +63,6 @@ pub(crate) struct TransitionHooks {
     pub(crate) hold_present: fn(),
     pub(crate) release_present: fn() -> u64,
     pub(crate) around_in_process_reset: AroundInProcessReset,
-    pub(crate) in_day: fn() -> bool,
     pub(crate) mode_before_load: fn(&Memory, usize) -> Option<i32>,
     pub(crate) restore_after_load: fn(&Memory, usize, i32),
     pub(crate) pause_game: fn(&Memory) -> GResult<bool>,

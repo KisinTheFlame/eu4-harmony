@@ -116,6 +116,21 @@ fn wire_all() {
         join_parallel_save: speed::saving::parallel::join,
         wait_background_save: speed::saving::background::wait,
     });
+    session::day::set_hooks(session::day::DayHooks {
+        on_begin: |call| {
+            capabilities::game::signals::day_begins();
+            render::drawing::day_begins();
+            native::probes::day_begins(call);
+        },
+        on_end: |call| {
+            native::probes::day_ends(call);
+            session::transition::day_ran();
+            if !call.faulted() {
+                capabilities::game::time::day_passed(&call.memory(), render::drawing::cross_presentation_for_sim);
+            }
+            render::drawing::day_ends();
+        },
+    });
     session::transition::set_hooks(session::transition::TransitionHooks {
         ui_still: |key| {
             render::drawing::pause_for_main_draw();
@@ -124,7 +139,6 @@ fn wire_all() {
         hold_present: render::present::hold,
         release_present: render::present::let_go,
         around_in_process_reset: repairs::around_in_process_reset,
-        in_day: capabilities::game::signals::in_day,
         mode_before_load: capabilities::game::map::mode_before_load,
         restore_after_load: capabilities::game::map::restore_after_load,
         pause_game: capabilities::game::menu::pause_for_transition,

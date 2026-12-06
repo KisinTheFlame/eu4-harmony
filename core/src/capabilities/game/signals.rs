@@ -12,9 +12,7 @@
 //!
 //! Hook callbacks only touch `BOUNDARY` and their thread's `ROUTES`; they
 //! never take the runtime state, since some fire inside game functions that
-//! capabilities call. The one exception is the end of the daily update, which
-//! no capability runs: there `time` pauses the game at a date remote control
-//! advances it to.
+//! capabilities call.
 use super::{army, context_any, fail, orders, world_context, world_context_any, GResult, InWorld, Status, Tag, World};
 use crate::native::containers;
 use crate::{
@@ -27,26 +25,11 @@ use crate::{
 use eu4_harmony_remote::signals::Kind;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::sync::{
-    atomic::{AtomicU32, Ordering},
-    Mutex,
-};
-
-/// Nesting depth of `CWorld::DailyUpdate` (`0x758430`) on the main thread.
-/// While nonzero, `0x769ea0` may call `APP_FRAME(app, 0)` -> `MANAGER_FRAME(idler, 0)`
-/// as a nested frame inside the day while the old `CWorld` is still live on the
-/// stack (docs/game/day/safe-points.md).
-static DAILY_DEPTH: AtomicU32 = AtomicU32::new(0);
-
-/// Whether the game's daily update (`0x758430`) is currently on the call stack.
-pub fn in_day() -> bool {
-    DAILY_DEPTH.load(Ordering::Acquire) != 0
-}
+use std::sync::Mutex;
 
 use crate::native::objects::campaign::functions::MAP_MANAGER_FRAME as MANAGER_FRAME;
 const FOW_REFRESH: usize = 0x8275e0;
 const VISIBILITY: usize = 0xa0b150;
-const DAILY: usize = 0x758430;
 const DEFEAT_A: usize = 0x22bea0;
 const DEFEAT_B: usize = 0x22b5a0;
 /// `(combat, winner index)`: a combat's results, which both settlements
@@ -207,23 +190,10 @@ fn visibility_before(_: &mut Call) {
     })
 }
 
-fn daily_before(call: &mut Call) {
-    DAILY_DEPTH.fetch_add(1, Ordering::AcqRel);
+/// Called at the start of a daily update (`session::day`, wired by `app`) to
+/// invalidate fog-of-war visibility proofs before world state mutates.
+pub(crate) fn day_begins() {
     boundary(Boundary::invalidate);
-    crate::render::drawing::day_begins();
-    crate::native::probes::day_begins(call);
-}
-
-/// The day is over: time stops here when remote control advances it to this
-/// date (`time`).
-fn daily_after(call: &mut Call) {
-    DAILY_DEPTH.fetch_update(Ordering::AcqRel, Ordering::Acquire, |d| Some(d.saturating_sub(1))).ok();
-    crate::native::probes::day_ends(call);
-    crate::session::transition::day_ran();
-    if !call.faulted() {
-        super::time::day_passed(&call.memory());
-    }
-    crate::render::drawing::day_ends();
 }
 
 fn record(change: Change) {
@@ -436,19 +406,18 @@ fn should_run_game_frame(faulted: bool, normal: bool, in_day: bool) -> bool {
 }
 
 fn manager_after(call: &mut Call) {
-    if should_run_game_frame(call.faulted(), call.arg_as::<bool>(1), in_day()) {
+    if should_run_game_frame(call.faulted(), call.arg_as::<bool>(1), crate::session::day::in_day()) {
         if let Some(h) = crate::capabilities::hooks() {
             (h.on_safe_frame)();
         }
     }
 }
 
-/// The frame, fog, daily and command functions that drive signals.
+/// The frame, fog, and command functions that drive signals.
 pub fn points() -> Vec<Point> {
     vec![
         Point::observe(FOW_REFRESH, "48 89 5c 24 08 55 56 57 41 54 41 55 41 56 41 57", "fog of war refresh", 0, Some(fow_before), Some(fow_after)),
         Point::observe(VISIBILITY, "48 89 5c 24 10 57 48 83 ec 20 4c 8b 41 28 0f b6", "visibility update", 2, Some(visibility_before), None),
-        Point::observe(DAILY, "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57 48", "daily update", 1, Some(daily_before), Some(daily_after)),
         Point::observe(orders::MOVE, "48 89 5c 24 20 44 88 44 24 18 48 89 54 24 10 55", "army move", 4, Some(route_before), Some(route_after)),
         Point::observe(orders::STOP, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57", "army stop", 3, Some(route_before), Some(route_after)),
         Point::observe(DEFEAT_A, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57", "battle defeat", 4, Some(defeat_before), None),

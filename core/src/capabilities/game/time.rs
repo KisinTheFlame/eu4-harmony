@@ -274,12 +274,12 @@ pub fn stop_at(caller: Caller, date: i32) -> GResult<Stop> {
     Ok(Stop { number, released: false })
 }
 
-/// After the daily update (`signals`' observer): pauses the game with the
-/// player's pause when a stop's date is reached, or when a question came up
-/// on the day while an advance runs, so that the next frame begins no other
-/// day, and a window that holds the game paused too (an event window, a
+/// After the daily update (`session::day`, wired by `app`): pauses the game
+/// with the player's pause when a stop's date is reached, or when a question
+/// came up on the day while an advance runs, so that the next frame begins no
+/// other day, and a window that holds the game paused too (an event window, a
 /// message set to pause) does not let it run on once it closes.
-pub(super) fn day_passed(m: &Memory) {
+pub(crate) fn day_passed(m: &Memory, cross_presentation: fn()) {
     if crate::session::sessions::loading() {
         return;
     }
@@ -292,7 +292,7 @@ pub(super) fn day_passed(m: &Memory) {
     // simulation thread before reading UI question state or toggling pause so
     // it cannot race with concurrent OS main-thread L1 drawing. `drawing::day_ends`
     // releases it immediately afterward.
-    crate::render::drawing::cross_presentation_for_sim();
+    cross_presentation();
     let ctx = match world_context_any(m) {
         Ok(ctx) => ctx,
         Err(e) => {
