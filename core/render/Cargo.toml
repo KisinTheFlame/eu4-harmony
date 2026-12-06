@@ -36,7 +36,6 @@ eu4-harmony-core-native = { path = "../native", features = ["testing"] }
 
 [features]
 dev = ["eu4-harmony-core-native/dev"]
-testing = []
 
 [lints]
 workspace = true

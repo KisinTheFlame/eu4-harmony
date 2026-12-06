@@ -88,9 +88,6 @@ toml = { workspace = true, optional = true }
 eu4-harmony-analysis = { path = "../analysis" }
 eu4-harmony-core-base = { path = "base", features = ["testing"] }
 eu4-harmony-core-native = { path = "native", features = ["testing"] }
-eu4-harmony-core-render = { path = "render", features = ["testing"] }
-eu4-harmony-core-repairs = { path = "repairs", features = ["testing"] }
-eu4-harmony-core-speed = { path = "speed", features = ["testing"] }
 eu4-harmony-core-text = { path = "text", features = ["testing"] }
 toml = { workspace = true }
 

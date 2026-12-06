@@ -267,12 +267,14 @@ pub fn points() -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(miri))]
     fn declared_for_tests() -> Vec<super::Point> {
         let mut all = super::points();
         all.extend(eu4_harmony_core_native::objects::points());
         all
     }
 
+    #[cfg(not(miri))]
     extern "C" fn register_test_points_provider() {
         eu4_harmony_core_native::points::set_fallback_declared(declared_for_tests);
     }

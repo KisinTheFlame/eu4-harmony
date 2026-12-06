@@ -159,3 +159,14 @@ pub fn countries(m: &Memory) -> Result<Vec<usize>> {
     }
     Ok(array(m, manager + countries::ARRAY, MOST_COUNTRIES)?.into_iter().filter(|&c| c != 0).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{bounded, span, MOST};
+
+    #[test]
+    fn span_and_bounded_refuse_invalid_ranges() {
+        assert!(span(16, 8, 8, MOST).is_err() && span(0, 12, 8, MOST).is_err());
+        assert!(bounded(-1, MOST).is_err() && bounded(3, 2).is_err());
+    }
+}

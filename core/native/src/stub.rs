@@ -61,28 +61,28 @@ pub extern "C" fn eu4h_resolve_stub(return_address: usize) -> u32 {
 #[macro_export]
 macro_rules! call_rust {
     (called, $($arg:literal,)* call $f:ident -> $ret:ident $(, $then:literal)* $(,)?) => {
-        call_rust!(@emit "eu4h_call_rust_called" [$($arg),*] $f [call_rust!(@load_ret $ret), $($then),*])
+        $crate::call_rust!(@emit "eu4h_call_rust_called" [$($arg),*] $f [$crate::call_rust!(@load_ret $ret), $($then),*])
     };
     (called, $($arg:literal,)* call $f:ident => bool $(, $then:literal)* $(,)?) => {
-        call_rust!(@emit "eu4h_call_rust_called" [$($arg),*] $f ["cmp byte ptr [rsp + 0x48], 0", $($then),*])
+        $crate::call_rust!(@emit "eu4h_call_rust_called" [$($arg),*] $f ["cmp byte ptr [rsp + 0x48], 0", $($then),*])
     };
     (called, $($arg:literal,)* call $f:ident => u32 $(, $then:literal)* $(,)?) => {
-        call_rust!(@emit "eu4h_call_rust_called" [$($arg),*] $f ["cmp dword ptr [rsp + 0x48], 0", $($then),*])
+        $crate::call_rust!(@emit "eu4h_call_rust_called" [$($arg),*] $f ["cmp dword ptr [rsp + 0x48], 0", $($then),*])
     };
     (called, $($arg:literal,)* call $f:ident $(, $then:literal)* $(,)?) => {
-        call_rust!(@emit "eu4h_call_rust_called" [$($arg),*] $f [$($then),*])
+        $crate::call_rust!(@emit "eu4h_call_rust_called" [$($arg),*] $f [$($then),*])
     };
     ($($arg:literal,)* call $f:ident -> $ret:ident $(, $then:literal)* $(,)?) => {
-        call_rust!(@emit "eu4h_call_rust" [$($arg),*] $f [call_rust!(@load_ret $ret), $($then),*])
+        $crate::call_rust!(@emit "eu4h_call_rust" [$($arg),*] $f [$crate::call_rust!(@load_ret $ret), $($then),*])
     };
     ($($arg:literal,)* call $f:ident => bool $(, $then:literal)* $(,)?) => {
-        call_rust!(@emit "eu4h_call_rust" [$($arg),*] $f ["cmp byte ptr [rsp + 0x48], 0", $($then),*])
+        $crate::call_rust!(@emit "eu4h_call_rust" [$($arg),*] $f ["cmp byte ptr [rsp + 0x48], 0", $($then),*])
     };
     ($($arg:literal,)* call $f:ident => u32 $(, $then:literal)* $(,)?) => {
-        call_rust!(@emit "eu4h_call_rust" [$($arg),*] $f ["cmp dword ptr [rsp + 0x48], 0", $($then),*])
+        $crate::call_rust!(@emit "eu4h_call_rust" [$($arg),*] $f ["cmp dword ptr [rsp + 0x48], 0", $($then),*])
     };
     ($($arg:literal,)* call $f:ident $(, $then:literal)* $(,)?) => {
-        call_rust!(@emit "eu4h_call_rust" [$($arg),*] $f [$($then),*])
+        $crate::call_rust!(@emit "eu4h_call_rust" [$($arg),*] $f [$($then),*])
     };
     (@load_ret rax) => { "mov rax, [rsp + 0x48]" };
     (@load_ret rbx) => { "mov rbx, [rsp + 0x48]" };

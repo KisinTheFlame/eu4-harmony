@@ -37,10 +37,10 @@ mod tests {
         }
     }
 
-    /// Extracts every `key: "..."` declared in `core/src/base/settings.rs` `SETTINGS`.
+    /// Extracts every `key: "..."` declared in `core/base/src/settings.rs` `SETTINGS`.
     fn declared_settings() -> Vec<String> {
         let src = include_str!("../../../core/base/src/settings.rs");
-        let start = src.find("pub static SETTINGS:").expect("SETTINGS table in core/src/base/settings.rs");
+        let start = src.find("pub static SETTINGS:").expect("SETTINGS table in core/base/src/settings.rs");
         let table = &src[start..];
         let end = table.find("];").expect("end of SETTINGS table");
         let mut keys: Vec<String> = table[..end]

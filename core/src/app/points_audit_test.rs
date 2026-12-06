@@ -44,7 +44,7 @@ pub(super) struct CoreSource {
 
 impl CoreSource {
     pub(super) fn rel_display(&self) -> String {
-        let rel = self.path.strip_prefix(&self.root).unwrap().display().to_string();
+        let rel = self.path.strip_prefix(&self.root).unwrap().display().to_string().replace('\\', "/");
         match &self.prefix {
             Some(p) => format!("{p}/{rel}"),
             None => rel,
@@ -873,7 +873,7 @@ fn every_function_the_game_calls_is_guarded() {
                 let matched = parents.iter().filter_map(|p| std::fs::read_to_string(p).ok()).any(|text| {
                     let lines: Vec<&str> = text.lines().map(str::trim).collect();
                     lines.windows(2).any(|w| {
-                        w[0] == "#[cfg(test)]"
+                        (w[0] == "#[cfg(test)]" || w[0] == "#[cfg(any(test, feature = \"testing\"))]")
                             && [format!("mod {stem};"), format!("pub mod {stem};"), format!("pub(crate) mod {stem};"), format!("pub(super) mod {stem};")]
                                 .iter()
                                 .any(|d| w[1] == d)

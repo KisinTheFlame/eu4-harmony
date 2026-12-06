@@ -1280,20 +1280,7 @@ mod tests {
     #[test]
     fn commit_own_glyphs_replaces_stale_records_for_missing_and_control_bytes() {
         use super::{commit_own_glyphs, Glyph, OWN_GLYPHS};
-
-        struct Object(Box<[u8]>);
-        impl Object {
-            fn new(size: usize) -> Self {
-                Self(vec![0u8; size].into_boxed_slice())
-            }
-            fn u64(mut self, offset: usize, value: u64) -> Self {
-                self.0[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
-                self
-            }
-            fn at(&self) -> usize {
-                self.0.as_ptr() as usize
-            }
-        }
+        use eu4_harmony_core_native::test_image::Object;
 
         let m = eu4_harmony_core_native::memory::Memory { base: 0 };
 

@@ -127,7 +127,7 @@ fn describe_frames(frames: &[u64]) -> String {
 }
 
 /// Formats a packed EU4 date (`hours` since `-5000.1.1`, non-leap 365-day year)
-/// as `YYYY.MM.DD` without pulling `eu4-harmony-remote` into `core-native`.
+/// as `Y.M.D` without pulling `eu4-harmony-remote` into `core-native`.
 fn format_date(raw: i32) -> String {
     const MONTH_DAYS: [i32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     const EPOCH_YEAR: i32 = -5000;

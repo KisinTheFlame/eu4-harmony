@@ -121,7 +121,7 @@ pub struct TestSwitches {
     /// Every AI country draws from the world's one random generator as the
     /// game's do, on several threads at once, instead of from a stream of its
     /// own, so that the repair can be measured against it
-    /// (`core/src/repairs/ai_draws.rs`).
+    /// (`core/repairs/src/ai_draws.rs`).
     pub game_shares_ai_draws: bool,
     /// The order in which an AI country's top agent has its agents do their
     /// day: `game` leaves the game's walks, `forward` and
@@ -135,7 +135,7 @@ pub struct TestSwitches {
     pub post: Vec<String>,
     /// Every filled font's page grows at the first frame of every game, so
     /// that a page growing in a game, the names on the map built again with
-    /// it, can be tried (`core/src/text/unicode/fill.rs`).
+    /// it, can be tried (`core/text/src/unicode/fill.rs`).
     pub grow_pages: bool,
     /// Fixes the new-game RNG seed chosen in `0xad0880` without setting EU4's
     /// `-seed` flag (`[0x23581c0]`), keeping multi-threaded AI active

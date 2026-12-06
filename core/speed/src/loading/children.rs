@@ -439,24 +439,7 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Object(Box<[u8]>);
-
-    impl Object {
-        fn new(size: usize) -> Self {
-            Self(vec![0u8; size].into_boxed_slice())
-        }
-        fn u32(mut self, offset: usize, value: u32) -> Self {
-            self.0[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-            self
-        }
-        fn set(&mut self, offset: usize, bytes: &[u8]) {
-            self.0[offset..offset + bytes.len()].copy_from_slice(bytes);
-        }
-        fn at(&self) -> usize {
-            self.0.as_ptr() as usize
-        }
-    }
+    use eu4_harmony_core_native::test_image::Object;
 
     fn make_item(date: i32, child_count: i32) -> Object {
         Object::new(0x40).u32(0x10, date as u32).u32(0x30, child_count as u32)
