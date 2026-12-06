@@ -57,10 +57,10 @@ mod tests {
         keys
     }
 
-    /// Extracts every `mod <name>;` listed in `core/src/repairs/mod.rs` `REPAIRS`.
+    /// Extracts every `mod <name>;` listed in `core/repairs/src/lib.rs` `REPAIRS`.
     fn declared_repairs() -> Vec<String> {
-        let src = include_str!("../../../core/src/repairs/mod.rs");
-        let start = src.find("const REPAIRS:").expect("REPAIRS table in core/src/repairs/mod.rs");
+        let src = include_str!("../../../core/repairs/src/lib.rs");
+        let start = src.find("const REPAIRS:").expect("REPAIRS table in core/repairs/src/lib.rs");
         let table = &src[start..];
         let end = table.find("];").expect("end of REPAIRS table");
         table[..end]
