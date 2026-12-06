@@ -21,7 +21,7 @@ pub trait Layer {
 
 impl Layer for super::Live {
     fn take(&mut self, action: Action, scale: u32) -> game::GResult<Taken> {
-        input::take(self.0, action, scale)
+        input::take(matches!(self.0, game::Caller::Remote(_)), action, scale).map_err(Into::into)
     }
 
     fn handled(&mut self, taken: Taken) -> bool {
@@ -29,7 +29,7 @@ impl Layer for super::Live {
     }
 
     fn cursor(&mut self) -> game::GResult<input::Cursor> {
-        input::cursor(self.0)
+        input::cursor(matches!(self.0, game::Caller::Remote(_))).map_err(Into::into)
     }
 }
 

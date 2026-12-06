@@ -20,10 +20,10 @@
 //!   the first steps, skip map-name rebuilds, and run off-screen passes with no
 //!   rebuilds requested.
 use super::{direct1, direct3, is_prepared_draw, APP, APP_MAP, IDLER_CAMERA, IDLER_MAP, SETTINGS};
-use crate::base::called_by_game;
-use crate::native::memory::Memory;
-use crate::native::objects::camera::{camera as cam_fields, CameraViews};
-use crate::native::points::{GameFunction, Point};
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::camera::{camera as cam_fields, CameraViews};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub(super) fn points() -> Vec<Point> {
@@ -141,7 +141,7 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 /// The graphical map's flag that its names are to be made again.
-use crate::native::objects::text::map::NAMES_DUE as MAP_NAMES_DUE;
+use eu4_harmony_core_native::objects::text::map::NAMES_DUE as MAP_NAMES_DUE;
 /// The graphical map's names' level, which the names are made for.
 const MAP_NAMES_LEVEL: usize = 0x638;
 /// The map's names made again (rcx the graphical map, edx the level, r8b
@@ -178,7 +178,7 @@ const VOLUME_FLOOR: usize = 0x1dc19d8;
 /// The ambient sound: the idler's sound object, the graphical map, the camera.
 const AMBIENT: GameFunction<3> = GameFunction::at(0x6e7a50);
 /// The map mode's colors: the graphical map, the map mode, a second value.
-const COLORS: GameFunction<3> = GameFunction::at(crate::native::objects::map_rva::RENDERER);
+const COLORS: GameFunction<3> = GameFunction::at(eu4_harmony_core_native::objects::map_rva::RENDERER);
 /// The clock the colors' refresh is timed by: writes the time at its
 /// argument and returns it.
 const CLOCK: GameFunction<1> = GameFunction::at(0x5bf840);
@@ -281,7 +281,7 @@ extern "C" fn drawing_thread_passes() -> bool {
 /// order: the first steps, the off-screen passes' rebuilds, the map's names,
 /// and retaining always-visible ambient map-frame meshes across all three
 /// camera views so L1 panning never exposes the red out-of-bounds strip.
-pub(super) fn frame(m: &Memory, idler: usize) -> crate::base::Result<()> {
+pub(super) fn frame(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     first_steps(m, idler)?;
     passes(m, idler)?;
     make_names(m)?;
@@ -289,7 +289,7 @@ pub(super) fn frame(m: &Memory, idler: usize) -> crate::base::Result<()> {
 }
 
 /// The drawing's first steps, as the drawing does them (`0x8185e7`–`0x81865c`).
-fn first_steps(m: &Memory, idler: usize) -> crate::base::Result<()> {
+fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let settings = m.ptr(m.at(SETTINGS))?;
     let volume = f32::from_bits(m.u32(settings + MASTER_VOLUME)?);
     let floor = f32::from_bits(m.u32(m.at(VOLUME_FLOOR))?);
@@ -318,7 +318,7 @@ fn first_steps(m: &Memory, idler: usize) -> crate::base::Result<()> {
 /// state and is skipped, and when a rebuild runs, `passes_suffix_stub` skips
 /// the camera-dependent suffix (`0x12dac1d..0x12dac7a`) so the drawing thread
 /// runs it once without colliding with `Present`.
-fn passes(m: &Memory, idler: usize) -> crate::base::Result<()> {
+fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
     let camera = m.ptr(idler + IDLER_CAMERA)?;
     if map == 0 || camera == 0 {
@@ -340,7 +340,7 @@ fn passes(m: &Memory, idler: usize) -> crate::base::Result<()> {
             SKIP_PASSES_SUFFIX_THREAD.store(0, Ordering::Release);
         }
     }
-    SKIP_PASSES_SUFFIX_THREAD.store(crate::base::thread_id(), Ordering::Release);
+    SKIP_PASSES_SUFFIX_THREAD.store(eu4_harmony_core_base::thread_id(), Ordering::Release);
     let _guard = SkipSuffixGuard;
     let byte = |i: usize| (idler + IDLER_PASSES + i) as *mut u8;
     type Passes = unsafe extern "C" fn(usize, usize, *mut u8, *mut u8, *mut u8, *mut u8, *mut u8);
@@ -351,7 +351,7 @@ fn passes(m: &Memory, idler: usize) -> crate::base::Result<()> {
 
 /// The map's names made again when they are due, as the 3D map's drawing
 /// makes them.
-fn make_names(m: &Memory) -> crate::base::Result<()> {
+fn make_names(m: &Memory) -> eu4_harmony_core_base::Result<()> {
     let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
     if map == 0 || m.u8(map + MAP_NAMES_DUE)? == 0 {
         return Ok(());
@@ -414,7 +414,7 @@ const MESH_SUBMIT: GameFunction<3> = GameFunction::at(0x15400a0);
 /// Ensures every non-hidden `always_visible = yes` ambient object is spawned
 /// and submitted to all three camera views (`0..3`) before releasing
 /// `WorldGate` to concurrent/L1 presentation.
-fn keep_map_frame_meshes(m: &Memory, idler: usize) -> crate::base::Result<()> {
+fn keep_map_frame_meshes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
     let camera = m.ptr(idler + IDLER_CAMERA)?;
     if map == 0 || camera == 0 {
@@ -428,7 +428,7 @@ fn within_spawn_limit(max_instances: i32, current_instances: i32) -> bool {
     max_instances <= 0 || current_instances <= max_instances
 }
 
-fn pre_spawn_always_visible_ambient(m: &Memory, map: usize) -> crate::base::Result<()> {
+fn pre_spawn_always_visible_ambient(m: &Memory, map: usize) -> eu4_harmony_core_base::Result<()> {
     for bucket_idx in 0..MAP_AMBIENT_BUCKET_COUNT {
         let bucket = map + MAP_AMBIENT_BUCKETS + bucket_idx * AMBIENT_BUCKET_STRIDE;
         let begin = m.ptr(bucket + AMBIENT_BUCKET_OBJECTS)?;
@@ -454,7 +454,7 @@ fn pre_spawn_always_visible_ambient(m: &Memory, map: usize) -> crate::base::Resu
             if !within_spawn_limit(max_instances, cur_instances) {
                 continue;
             }
-            let mem = crate::native::game_heap::new(m, AMBIENT_INSTANCE_SIZE)?;
+            let mem = eu4_harmony_core_native::game_heap::new(m, AMBIENT_INSTANCE_SIZE)?;
             if mem == 0 {
                 continue;
             }
@@ -469,7 +469,7 @@ fn pre_spawn_always_visible_ambient(m: &Memory, map: usize) -> crate::base::Resu
     Ok(())
 }
 
-fn push_ptr_vec(m: &Memory, vec_addr: usize, value: usize) -> crate::base::Result<()> {
+fn push_ptr_vec(m: &Memory, vec_addr: usize, value: usize) -> eu4_harmony_core_base::Result<()> {
     let end = m.ptr(vec_addr + 8)?;
     let cap = m.ptr(vec_addr + 16)?;
     if end != 0 && end < cap {
@@ -477,12 +477,12 @@ fn push_ptr_vec(m: &Memory, vec_addr: usize, value: usize) -> crate::base::Resul
         m.write(vec_addr + 8, &(end + 8).to_le_bytes())?;
     } else {
         let mut slot = value;
-        unsafe { direct3(m, crate::native::game_heap::PTR_VEC_EMPLACE_REALLOC)(vec_addr, end, &mut slot as *mut usize as usize) };
+        unsafe { direct3(m, eu4_harmony_core_native::game_heap::PTR_VEC_EMPLACE_REALLOC)(vec_addr, end, &mut slot as *mut usize as usize) };
     }
     Ok(())
 }
 
-fn submit_always_visible_ambient_meshes(m: &Memory, map: usize, camera: usize) -> crate::base::Result<()> {
+fn submit_always_visible_ambient_meshes(m: &Memory, map: usize, camera: usize) -> eu4_harmony_core_base::Result<()> {
     let begin = m.ptr(map + MAP_AMBIENT_INSTANCES)?;
     let end = m.ptr(map + MAP_AMBIENT_INSTANCES + 8)?;
     if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
@@ -526,7 +526,7 @@ fn submit_always_visible_ambient_meshes(m: &Memory, map: usize, camera: usize) -
     Ok(())
 }
 
-fn collect_view_meshes(m: &Memory, view_idx: usize) -> crate::base::Result<std::collections::HashSet<usize>> {
+fn collect_view_meshes(m: &Memory, view_idx: usize) -> eu4_harmony_core_base::Result<std::collections::HashSet<usize>> {
     let offset = view_idx * MESH_VIEW_STRIDE;
     let mut meshes = std::collections::HashSet::new();
     collect_mesh_list(m, m.at(MESH_OPAQUE_LISTS) + offset, &mut meshes)?;
@@ -534,7 +534,7 @@ fn collect_view_meshes(m: &Memory, view_idx: usize) -> crate::base::Result<std::
     Ok(meshes)
 }
 
-fn collect_mesh_list(m: &Memory, vec_addr: usize, out: &mut std::collections::HashSet<usize>) -> crate::base::Result<()> {
+fn collect_mesh_list(m: &Memory, vec_addr: usize, out: &mut std::collections::HashSet<usize>) -> eu4_harmony_core_base::Result<()> {
     let begin = m.ptr(vec_addr)?;
     let end = m.ptr(vec_addr + 8)?;
     let Some(count) = mesh_list_item_count(begin, end) else {

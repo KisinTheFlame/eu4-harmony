@@ -36,17 +36,18 @@ mod slides;
 mod staged;
 mod tooltip;
 
-use crate::base::called_by_game;
-use crate::native::hooks::Call;
-use crate::native::memory::Memory;
-use crate::native::objects::application::MAP as APP_MAP;
-use crate::native::objects::campaign::{
+use coordinator::{AutosaveCheckAction, FrameHost, FrameTurnCoordinator, MidDayYieldState};
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::application::MAP as APP_MAP;
+use eu4_harmony_core_native::objects::campaign::{
     classes::MAP_MANAGER,
     functions::{IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},
     globals::{RANDOM_FORBIDDEN, WORLD},
     map_manager, world as world_fields,
 };
-use crate::native::objects::gui::{
+use eu4_harmony_core_native::objects::gui::{
     classes::EDIT_BOX_LISTENER,
     edit_box,
     functions::SETUP_RENDER_STATE,
@@ -54,9 +55,8 @@ use crate::native::objects::gui::{
     manager::FOCUSED_LISTENER,
     scene::FIRST_SCENE_WALK_START as GUI_WALK_START,
 };
-use crate::native::points::{Function, GameFunction, Point};
-use crate::native::speed_up::SpeedUp;
-use coordinator::{AutosaveCheckAction, FrameHost, FrameTurnCoordinator, MidDayYieldState};
+use eu4_harmony_core_native::points::{Function, GameFunction, Point};
+use eu4_harmony_core_native::speed_up::SpeedUp;
 use pacing::{DeadlineWake, FrameRateConfig, InputPacingPolicy, MsgWakeMode, PaceOutcome, WaitPlan};
 use sim::{MainWorldTurn, SimJob, TwoThreadGate};
 use std::cell::RefCell;
@@ -119,7 +119,7 @@ static POLL_SAVE_DATA: OnceLock<fn()> = OnceLock::new();
 
 /// Registers the OS main-thread callback that polls live Lua `save_data`
 /// handlers right before dispatching a local autosave to the simulation thread.
-pub(crate) fn set_poll_save_data(f: fn()) {
+pub fn set_poll_save_data(f: fn()) {
     let _ = POLL_SAVE_DATA.set(f);
 }
 
@@ -135,7 +135,7 @@ const HEAD: usize = 0x8185e7;
 const HEAD_GOES_ON: usize = 0x8185ee;
 const HEAD_END: usize = 0x818661;
 /// The settings' global, which the head's first instruction reads.
-use crate::native::objects::application::globals::SETTINGS;
+use eu4_harmony_core_native::objects::application::globals::SETTINGS;
 /// The application, its graphical map, session, and current idler.
 const APP: usize = 0x242bf50;
 const APP_IDLER: usize = 0x40;
@@ -228,7 +228,7 @@ fn points() -> Vec<Point> {
             autosave_check_hook as AutoSaveCheck,
             &ORIGINAL_AUTOSAVE_CHECK,
         )
-        .uses(&[crate::native::objects::application::idler::APPLICATION, APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B]),
+        .uses(&[eu4_harmony_core_native::objects::application::idler::APPLICATION, APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B]),
         Point::keep(
             0x826be9,
             "80 b9 88 05 00 00 00 74 24 80 b9 9c 05 00 00 00 75 08 c6 81 9c 05 00 00 01 c3 c6 81 88 05 00 00 00 c6 81 9c 05 00 00 00 e9 ea 4e da ff c3",
@@ -375,7 +375,7 @@ struct LearnLocksGuard(u32);
 
 impl LearnLocksGuard {
     fn enter() -> Self {
-        let prev = PRESENTATION_LOCK_LEARNING.swap(crate::base::thread_id(), Ordering::AcqRel);
+        let prev = PRESENTATION_LOCK_LEARNING.swap(eu4_harmony_core_base::thread_id(), Ordering::AcqRel);
         Self(prev)
     }
 }
@@ -410,7 +410,7 @@ extern "C" fn reuse_gui_lists(graphics: usize) -> bool {
     if !is_prepared_draw() {
         return false;
     }
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let other_camera = m.u8(m.at(OTHER_CAMERA)).is_ok_and(|b| b != 0);
     staged::can_reuse_gui_lists(graphics, other_camera)
 }
@@ -511,13 +511,13 @@ pub fn main_holds() -> bool {
 /// Whether the simulation thread currently holds `PresentationLock` (for
 /// write-watch classification).
 #[cfg(feature = "dev")]
-pub(crate) fn sim_holds_presentation() -> bool {
+pub fn sim_holds_presentation() -> bool {
     GATE.sim_holds_presentation()
 }
 
 /// Whether the current main-thread operation excludes concurrent simulation
 /// presentation crossings.
-pub(crate) fn main_owns_presentation() -> bool {
+pub fn main_owns_presentation() -> bool {
     on_main() && (!drawing_on() || main_holds())
 }
 
@@ -526,19 +526,19 @@ fn drawing_on() -> bool {
 }
 
 fn on_main() -> bool {
-    crate::base::thread_id() == crate::base::main_thread()
+    eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread()
 }
 
 fn on_sim() -> bool {
-    crate::base::is_sim_thread()
+    eu4_harmony_core_base::is_sim_thread()
 }
 
 /// Whether the current thread is executing an already-prepared (`0x8183b0`)
 /// draw pass (either right after releasing `WorldGate` on a full/L2 frame, or
 /// on an L1 presentation-only frame).
-pub(crate) fn is_prepared_draw() -> bool {
+pub fn is_prepared_draw() -> bool {
     let tid = PREPARED_DRAW_THREAD.load(Ordering::Acquire);
-    tid != 0 && tid == crate::base::thread_id()
+    tid != 0 && tid == eu4_harmony_core_base::thread_id()
 }
 
 /// Whether the current OS main thread is inside a concurrent presentation
@@ -546,12 +546,12 @@ pub(crate) fn is_prepared_draw() -> bool {
 /// recorded in `LOCK_ORDER`.
 pub(super) fn is_learning_presentation_locks() -> bool {
     let tid = PRESENTATION_LOCK_LEARNING.load(Ordering::Acquire);
-    tid != 0 && tid == crate::base::thread_id()
+    tid != 0 && tid == eu4_harmony_core_base::thread_id()
 }
 
 /// Acquires `PresentationLock` on the simulation thread (released by
 /// [`day_ends`]) before touching UI/pause state during remote-control `advance`.
-pub(crate) fn cross_presentation_for_sim() {
+pub fn cross_presentation_for_sim() {
     if on_sim() && drawing_on() && !sim_holds() {
         let _ = GATE.sim_cross_presentation();
     }
@@ -564,7 +564,7 @@ fn recording_icons() -> bool {
 /// Signals that discrete L2 input (mouse click, non-arrow key press, or
 /// scrollable GUI wheel) arrived on the OS main thread and needs a cooperative
 /// mid-day yield if simulation is currently running.
-pub(crate) fn request_l2_yield() {
+pub fn request_l2_yield() {
     if drawing_on() {
         GATE.request_l2_input();
     }
@@ -576,11 +576,11 @@ static STOPPED_ONCE: AtomicBool = AtomicBool::new(false);
 
 /// Configures frame-rate pacing and starts the simulation thread the first time
 /// the speed-up is enabled.
-pub fn set(frame_rate_limit: crate::base::settings::FrameRateLimit) {
-    use crate::base::settings::FrameRateLimit;
-    let on = !crate::native::speed_up::game_path(&SPEED_UP);
+pub fn set(frame_rate_limit: eu4_harmony_core_base::settings::FrameRateLimit) {
+    use eu4_harmony_core_base::settings::FrameRateLimit;
+    let on = !eu4_harmony_core_native::speed_up::game_path(&SPEED_UP);
     let limit = match frame_rate_limit {
-        FrameRateLimit::Hz(r) if !crate::base::settings::FRAME_RATE_BOUNDS.contains(&r) => FrameRateLimit::Display,
+        FrameRateLimit::Hz(r) if !eu4_harmony_core_base::settings::FRAME_RATE_BOUNDS.contains(&r) => FrameRateLimit::Display,
         other => other,
     };
     let display_rate = if matches!(limit, FrameRateLimit::Display) { display_refresh_rate() } else { 0 };
@@ -589,11 +589,13 @@ pub fn set(frame_rate_limit: crate::base::settings::FrameRateLimit) {
     if on && !PACING.is_stopped() && SIM_SPAWNED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         // Seed long-lived heap locks on the OS main thread before the
         // simulation thread exists so `LOCK_ORDER` keeps a single writer.
-        if let Some(m) = crate::native::memory() {
+        if let Some(m) = eu4_harmony_core_native::memory() {
             crossings::seed_persistent_locks(m);
         }
-        let spawned =
-            std::thread::Builder::new().name("eu4-harmony simulation".into()).stack_size(32 << 20).spawn(|| crate::base::guarded("simulation thread", run_sim));
+        let spawned = std::thread::Builder::new()
+            .name("eu4-harmony simulation".into())
+            .stack_size(32 << 20)
+            .spawn(|| eu4_harmony_core_base::guarded("simulation thread", run_sim));
         match spawned {
             Ok(handle) => {
                 *SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
@@ -615,7 +617,7 @@ pub fn set(frame_rate_limit: crate::base::settings::FrameRateLimit) {
 
 /// Dedicated single-player simulation thread entry point.
 fn run_sim() {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     // Register this thread in the game's lock-free thread registry (`0x23268b0`)
     // so `CSession::Update` (`0x14ca360`) accepts it as an authorized simulation
     // thread, then keep OS thread priority at Normal so the OS main thread
@@ -626,8 +628,8 @@ fn run_sim() {
         use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_NORMAL};
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     }
-    crate::base::set_sim_thread(crate::base::thread_id());
-    log!("drawing: simulation thread started (tid {})", crate::base::thread_id());
+    eu4_harmony_core_base::set_sim_thread(eu4_harmony_core_base::thread_id());
+    log!("drawing: simulation thread started (tid {})", eu4_harmony_core_base::thread_id());
 
     while let Some(job) = GATE.sim_take_job() {
         if job.run_autosave {
@@ -642,7 +644,7 @@ fn run_sim() {
         GATE.sim_finish_job();
     }
 
-    crate::base::set_sim_thread(0);
+    eu4_harmony_core_base::set_sim_thread(0);
     log!("drawing: simulation thread exited");
 }
 
@@ -688,7 +690,7 @@ unsafe extern "C" fn autosave_check_hook(idler: usize) {
     if on_main() {
         let action = TURN.with(|t| {
             t.on_autosave_check(|| {
-                let m = crate::native::hooked_memory();
+                let m = eu4_harmony_core_native::hooked_memory();
                 if should_offload_local_autosave(&m, idler) {
                     let _ = m.write(idler + IDLER_AUTOSAVE_REQUESTED, &[0]);
                     let _ = m.write(idler + IDLER_AUTOSAVE_SHOWING, &[0]);
@@ -709,7 +711,7 @@ fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
     if single_player_session(m, idler).is_none() || is_game_paused(m, idler) {
         return false;
     }
-    let Ok(app) = m.ptr(idler + crate::native::objects::application::idler::APPLICATION) else {
+    let Ok(app) = m.ptr(idler + eu4_harmony_core_native::objects::application::idler::APPLICATION) else {
         return false;
     };
     if app == 0 {
@@ -768,14 +770,14 @@ unsafe extern "C" fn session_update_hook(session: usize) -> u8 {
 ///   main thread runs one `is_normal = 0` L2 frame.
 #[called_by_game]
 unsafe extern "C" fn frame_check_hook(world: usize, flag: u8, third: usize, fourth: u32) {
-    crate::native::probes::frame_check_before();
+    eu4_harmony_core_native::probes::frame_check_before();
     if on_sim() {
         GATE.sim_frame_check();
-        crate::native::probes::frame_check_after();
+        eu4_harmony_core_native::probes::frame_check_after();
         return;
     }
     unsafe { ORIGINAL_FRAME_CHECK.get()(world, flag, third, fourth) };
-    crate::native::probes::frame_check_after();
+    eu4_harmony_core_native::probes::frame_check_after();
 }
 
 /// Checks whether the current session is single-player with the native local
@@ -867,7 +869,7 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
         return;
     }
 
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let can_l1 = staged::is_active() && !main_draws(&m);
     let need_world = GATE.take_l2_pending() || !can_l1;
     let max_wait = can_l1.then_some(Duration::from_millis(6));
@@ -1017,7 +1019,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn poll_save_data(&mut self) {
         if let Some(poll) = POLL_SAVE_DATA.get() {
-            crate::base::guarded("poll save data", poll);
+            eu4_harmony_core_base::guarded("poll save data", poll);
         }
     }
 
@@ -1114,7 +1116,7 @@ fn run_prepared_draw(m: &Memory, idler: usize, seq: u64, length: f32, is_l1: boo
 /// freed here before staging or inline drawing.
 #[called_by_game]
 extern "C" fn frame_draws(idler: usize) {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     deferred::free_meshes();
     let allow_stage = TURN.with(FrameTurnCoordinator::should_stage_draw) && !main_draws(&m);
     if staged::stage_or_fallback(&m, idler, allow_stage) {
@@ -1202,7 +1204,7 @@ fn gui_blocks_wheel(m: &Memory) -> bool {
 
 /// Whether a GUI edit box currently holds keyboard focus (`[GUI_MANAGER + 0x210]`).
 fn gui_edit_box_focused(m: &Memory) -> bool {
-    let focused = || -> crate::base::Result<bool> {
+    let focused = || -> eu4_harmony_core_base::Result<bool> {
         let gui = m.ptr(m.at(GUI_MANAGER))?;
         if gui == 0 {
             return Ok(false);
@@ -1238,7 +1240,7 @@ pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam
 /// L1 camera update on the OS main thread: consumes wheel, middle-drag, arrow
 /// keys, and screen-edge scrolling directly from `idler + 0x1208` via native
 /// `0x109bee0` while leaving all L2 clicks/hotkeys untouched in the list.
-fn move_camera_l1(m: &Memory, idler: usize) -> crate::base::Result<()> {
+fn move_camera_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let hold_a = m.ptr(idler + IDLER_HOLDS_CAMERA)?;
     let hold_b = m.ptr(idler + IDLER_HOLDS_CAMERA_2)?;
     let holds = (hold_a != 0 && m.u8(hold_a + 0x18)? != 0) || (hold_b != 0 && m.u8(hold_b + 0xc8)? != 0);
@@ -1354,14 +1356,14 @@ fn quiesce_simulation(drain_deferred: bool) {
     if on_sim() {
         return;
     }
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: None };
     TURN.with(|t| t.quiesce(&mut host, on_main(), drain_deferred));
 }
 
 #[called_by_game]
 extern "C" fn idler_switches() {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     quiesce_simulation(true);
     deferred::clear_texture_desc_cache();
     crossings::reset_lock_order(&m);
@@ -1381,11 +1383,11 @@ pub(super) fn device_reset() {
     deferred::clear_texture_desc_cache();
 }
 
-pub(crate) fn tooltip_invalidated(owner: usize) {
+pub fn tooltip_invalidated(owner: usize) {
     tooltip::owner_invalidated(owner);
 }
 
-pub(crate) fn evict_texture_desc(wrapper: usize, d3d_tex: usize) {
+pub fn evict_texture_desc(wrapper: usize, d3d_tex: usize) {
     deferred::evict_texture_desc(wrapper, d3d_tex);
 }
 
@@ -1413,7 +1415,7 @@ fn stop() {
         let _ = handle.join();
     }
     PACING.stop();
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: None };
     TURN.with(|t| t.finish_stop(&mut host, on_main()));
     log!("drawing: the game quits; the simulation thread stopped");
@@ -1425,7 +1427,7 @@ pub fn day_begins() {
         return;
     }
     staged::bump_gui_reuse_epoch();
-    crate::native::probes::drawing_day_begins(&crate::native::hooked_memory());
+    eu4_harmony_core_native::probes::drawing_day_begins(&eu4_harmony_core_native::hooked_memory());
 }
 
 /// Called from `session::day` (wired by `app`).
@@ -1467,7 +1469,7 @@ fn direct3(m: &Memory, function: GameFunction<3>) -> unsafe extern "C" fn(usize,
 
 /// The refresh rate of the display showing the game's window, or the primary
 /// display's before the window exists; 60 when Windows does not say.
-pub(crate) fn display_refresh_rate() -> u32 {
+pub fn display_refresh_rate() -> u32 {
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
     };
@@ -1475,9 +1477,9 @@ pub(crate) fn display_refresh_rate() -> u32 {
         let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
         mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
         let ok = unsafe { EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut mode) } != 0;
-        (ok && crate::base::settings::FRAME_RATE_BOUNDS.contains(&mode.dmDisplayFrequency)).then_some(mode.dmDisplayFrequency)
+        (ok && eu4_harmony_core_base::settings::FRAME_RATE_BOUNDS.contains(&mode.dmDisplayFrequency)).then_some(mode.dmDisplayFrequency)
     };
-    if let Some(window) = crate::base::game_window() {
+    if let Some(window) = eu4_harmony_core_base::game_window() {
         let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
         if !monitor.is_null() {
             let mut info = MONITORINFOEXW::default();

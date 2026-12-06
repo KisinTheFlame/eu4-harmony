@@ -15,12 +15,12 @@
 //!   `input::presenting`) run inside `Present` (they run under `WorldGate`
 //!   before releasing the world lock).
 use super::{d3d9, drawing};
-use crate::base::called_by_game;
-use crate::native::hooks::Call;
-use crate::native::memory::Memory;
-use crate::native::objects::text::renderer::DEVICE;
-use crate::native::points::{Function, Point};
-use crate::native::probes;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::text::renderer::DEVICE;
+use eu4_harmony_core_native::points::{Function, Point};
+use eu4_harmony_core_native::probes;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -40,32 +40,32 @@ type Present = unsafe extern "C" fn(usize) -> u8;
 static ORIGINAL_PRESENT: Function<Present> = Function::new();
 
 /// External callbacks wired once by `app` into the `render` frame lifecycle.
-pub(crate) struct FrameHooks {
+pub struct FrameHooks {
     /// Main-thread-only font page growth (ADR font-pages-grow).
-    pub(crate) grow_font_pages: fn(),
+    pub grow_font_pages: fn(),
     /// Main-thread frame-boundary maintenance (safe point and text costs).
-    pub(crate) main_frame_done: fn(),
+    pub main_frame_done: fn(),
     /// Framework UI overlay and late native tooltips drawn on the presenting thread.
-    pub(crate) overlay_before_present: unsafe fn(usize, Option<*mut c_void>),
+    pub overlay_before_present: unsafe fn(usize, Option<*mut c_void>),
     /// Discards late native tooltips when a held main-thread frame is skipped.
-    pub(crate) discard_late: fn(),
+    pub discard_late: fn(),
     /// Prepares GUI window ordering on the OS main thread while staging a
     /// prepared frame.
-    pub(crate) prepare_scene: fn(&Memory) -> crate::base::Result<()>,
+    pub prepare_scene: fn(&Memory) -> eu4_harmony_core_base::Result<()>,
     /// Refreshes GUI scene hit lists at `client_cursor` before a frame
     /// dispatches a pending mouse-wheel event when the cursor moved since the
     /// last prepared draw.
-    pub(crate) prepare_scene_for_wheel: fn(&Memory, [i32; 2]) -> crate::base::Result<()>,
+    pub prepare_scene_for_wheel: fn(&Memory, [i32; 2]) -> eu4_harmony_core_base::Result<()>,
     /// Returns the foremost live, visible GUI owner in the scene's prepared
     /// hit list, if any.
-    pub(crate) hit_list_top_owner: fn(&Memory) -> crate::base::Result<Option<usize>>,
+    pub hit_list_top_owner: fn(&Memory) -> eu4_harmony_core_base::Result<Option<usize>>,
     /// Clears tooltips and framework UI resources before D3D9 device reset.
-    pub(crate) before_reset: fn(),
+    pub before_reset: fn(),
 }
 
 static HOOKS: OnceLock<FrameHooks> = OnceLock::new();
 
-pub(crate) fn set_hooks(hooks: FrameHooks) {
+pub fn set_hooks(hooks: FrameHooks) {
     let _ = HOOKS.set(hooks);
 }
 
@@ -107,18 +107,18 @@ impl HoldState {
 static HOLD: HoldState = HoldState::new();
 
 /// Holds back the frames the main thread presents from now on.
-pub(crate) fn hold() {
+pub fn hold() {
     HOLD.hold();
 }
 
 /// Lets the frames the main thread presents through again; answers how many
 /// were held back.
-pub(crate) fn let_go() -> u64 {
+pub fn let_go() -> u64 {
     HOLD.let_go()
 }
 
 /// Whether frames are held back now, without counting one.
-pub(crate) fn holding() -> bool {
+pub fn holding() -> bool {
     HOLD.holding()
 }
 
@@ -218,14 +218,14 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
 
 /// Main-thread entry used by `drawing::staged` before staging a GUI scene:
 /// grows font pages on the main thread, then prepares native window ordering.
-pub(super) fn prepare_scene(m: &Memory) -> crate::base::Result<()> {
+pub(super) fn prepare_scene(m: &Memory) -> eu4_harmony_core_base::Result<()> {
     prepare_scene_with(HOOKS.get(), m)
 }
 
 /// Main-thread entry used by `drawing` right before `CInGameIdler::Update`
 /// dispatches a pending mouse-wheel event, ensuring `HIT_LIST` matches the
 /// current cursor position after L1 frames that skipped GUI walks.
-pub(super) fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> crate::base::Result<()> {
+pub(super) fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> eu4_harmony_core_base::Result<()> {
     let Some(h) = HOOKS.get() else {
         return Ok(());
     };
@@ -234,7 +234,7 @@ pub(super) fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> cr
 
 /// Returns the foremost live, visible GUI owner in the scene's prepared hit
 /// list, if any.
-pub(super) fn hit_list_top_owner(m: &Memory) -> crate::base::Result<Option<usize>> {
+pub(super) fn hit_list_top_owner(m: &Memory) -> eu4_harmony_core_base::Result<Option<usize>> {
     let Some(h) = HOOKS.get() else {
         return Ok(None);
     };
@@ -249,14 +249,14 @@ pub(super) fn complete_prepared_full_frame() {
     let screen = if device.is_null() {
         None
     } else {
-        let (w, h) = crate::base::guarded("screen size", || unsafe { d3d9::screen(device) });
+        let (w, h) = eu4_harmony_core_base::guarded("screen size", || unsafe { d3d9::screen(device) });
         let (w, h) = (w as u32, h as u32);
         (w > 0 && h > 0).then_some((w, h))
     };
-    complete_main_frame(HOOKS.get(), screen, |size| crate::base::guarded("input", || super::input::presenting(size)));
+    complete_main_frame(HOOKS.get(), screen, |size| eu4_harmony_core_base::guarded("input", || super::input::presenting(size)));
 }
 
-fn prepare_scene_with(hooks: Option<&FrameHooks>, m: &Memory) -> crate::base::Result<()> {
+fn prepare_scene_with(hooks: Option<&FrameHooks>, m: &Memory) -> eu4_harmony_core_base::Result<()> {
     let Some(h) = hooks else {
         return Ok(());
     };
@@ -265,7 +265,7 @@ fn prepare_scene_with(hooks: Option<&FrameHooks>, m: &Memory) -> crate::base::Re
 }
 
 fn current_thread() -> PresentThread {
-    if crate::base::thread_id() == crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         PresentThread::Main
     } else {
         PresentThread::Other
@@ -282,8 +282,8 @@ impl PresentBackend for LiveBackend {
     }
 
     fn device_of(&mut self, renderer: usize) -> Option<*mut c_void> {
-        crate::base::guarded("frame present", || {
-            let m = crate::native::memory()?;
+        eu4_harmony_core_base::guarded("frame present", || {
+            let m = eu4_harmony_core_native::memory()?;
             match m.ptr(renderer + DEVICE) {
                 Ok(device) => Some(device as *mut c_void),
                 Err(e) => {
@@ -299,15 +299,15 @@ impl PresentBackend for LiveBackend {
     }
 
     fn screen_size(&mut self, device: *mut c_void) -> (f32, f32) {
-        crate::base::guarded("screen size", || unsafe { d3d9::screen(device) })
+        eu4_harmony_core_base::guarded("screen size", || unsafe { d3d9::screen(device) })
     }
 
     fn screenshot(&mut self, device: *mut c_void) {
-        crate::base::guarded("screenshot", || super::screenshot::presenting(device));
+        eu4_harmony_core_base::guarded("screenshot", || super::screenshot::presenting(device));
     }
 
     fn input(&mut self, screen: (u32, u32)) {
-        crate::base::guarded("input", || super::input::presenting(screen));
+        eu4_harmony_core_base::guarded("input", || super::input::presenting(screen));
     }
 
     fn submission_begins(&mut self) -> Self::Token {
@@ -319,7 +319,7 @@ impl PresentBackend for LiveBackend {
     }
 
     fn unattended(&self) -> bool {
-        crate::base::unattended()
+        eu4_harmony_core_base::unattended()
     }
 
     fn d3d9_present(&mut self, device: *mut c_void) -> bool {
@@ -333,7 +333,7 @@ impl PresentBackend for LiveBackend {
     }
 
     fn write_presented_flag(&mut self, renderer: usize, ok: u8) {
-        if let Some(m) = crate::native::memory() {
+        if let Some(m) = eu4_harmony_core_native::memory() {
             if let Err(e) = m.write(renderer + RENDERER_PRESENTED, &[ok]) {
                 log_once!("render: cannot write renderer presented flag at {renderer:#x}: {e}");
             }

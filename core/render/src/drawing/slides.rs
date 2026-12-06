@@ -15,9 +15,9 @@
 //! matching wall-clock delta since the last L1/L2/full step so slides progress
 //! at uniform wall-clock speed and complete cleanly under `WorldGate`.
 use super::staged::{DtOverrideGuard, WallClockDt};
-use crate::native::memory::Memory;
-use crate::native::objects::gui::functions::SET_POSITION as WINDOW_SET_POSITION;
-use crate::native::points::Point;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::gui::functions::SET_POSITION as WINDOW_SET_POSITION;
+use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
 use std::sync::atomic::AtomicU32;
 use std::time::Instant;
@@ -142,7 +142,7 @@ fn safe_l1_slide_step(elapsed: f32, duration: f32, dt: f32) -> Option<f32> {
 /// Advances in-flight `CWindow` slide animations on `idler + 0x90` during an
 /// L1 frame (under `PresentationLock`). Returns `true` if any window changed
 /// its packed `(x, y)` position so the caller marks the GUI scene dirty.
-pub(super) fn advance_l1(m: &Memory, idler: usize) -> crate::base::Result<bool> {
+pub(super) fn advance_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
     let Some(dt) = SLIDE_CLOCK.with(|c| c.borrow_mut().take_l1(Instant::now())) else {
         return Ok(false);
     };

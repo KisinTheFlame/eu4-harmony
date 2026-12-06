@@ -6,11 +6,11 @@
 //! camera on L1 frames and re-projects each recorded icon across the camera's
 //! active views, parking behind-camera icons off-screen.
 use super::IDLER_CAMERA;
-use crate::base::called_by_game;
-use crate::native::memory::Memory;
-use crate::native::objects::camera::CameraViews;
-use crate::native::objects::gui::globals::SCALE as GRAPHICS;
-use crate::native::points::Point;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::camera::CameraViews;
+use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
+use eu4_harmony_core_native::points::Point;
 use std::sync::Mutex;
 
 /// Off-screen park coordinates used when an icon moves behind the camera
@@ -108,8 +108,8 @@ extern "C" fn placed(window: usize, frame: usize) {
     if !should_record(super::on_main(), super::drawing_on(), super::recording_icons(), window) {
         return;
     }
-    let m = crate::native::hooked_memory();
-    let read = || -> crate::base::Result<Icon> {
+    let m = eu4_harmony_core_native::hooked_memory();
+    let read = || -> eu4_harmony_core_base::Result<Icon> {
         let put = m.u64(frame + 0xb8)?;
         let point_at = m.ptr(frame + 0xd8)?;
         let put = [put as u32 as i32, (put >> 32) as u32 as i32];
@@ -147,7 +147,7 @@ pub(super) fn clear() {
     PREPARED.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
-fn read_view_matrix(m: &Memory, view_addr: usize) -> crate::base::Result<[[f32; 4]; 4]> {
+fn read_view_matrix(m: &Memory, view_addr: usize) -> eu4_harmony_core_base::Result<[[f32; 4]; 4]> {
     let mut raw = [0u8; 64];
     m.read_into(view_addr + MATRIX, &mut raw)?;
     Ok(std::array::from_fn(|r| {
@@ -201,7 +201,7 @@ fn project_across_views(views: &[[[f32; 4]; 4]], point: [f32; 3], half: f32, min
 /// the prepared frame to where its map point projects under the live camera
 /// (across all active world-wrap views), parking behind-camera icons off-screen.
 /// Returns whether any icon changed position.
-pub(super) fn follow_camera(m: &Memory, idler: usize) -> crate::base::Result<bool> {
+pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
     let mut icons = PREPARED.lock().unwrap_or_else(|e| e.into_inner());
     if icons.is_empty() {
         return Ok(false);

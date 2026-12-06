@@ -11,6 +11,12 @@ use windows::Win32::System::Com::{
 /// COM on the current thread, for as long as it lives.
 pub struct Com(bool);
 
+impl Default for Com {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Com {
     pub fn new() -> Self {
         // S_FALSE, already initialized, is balanced by an uninitialize too;

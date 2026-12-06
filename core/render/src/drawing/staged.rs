@@ -13,7 +13,7 @@
 //! - [`reset_all`]: clears all staged presentation artifacts and wall-clock
 //!   anchors in one place on quiesce, idler switch, or shutdown.
 use super::{crossings, deferred, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD};
-use crate::native::memory::Memory;
+use eu4_harmony_core_native::memory::Memory;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -181,9 +181,9 @@ thread_local! {
 /// staging, inline fallback, L1 draw orchestration, and full reset can be
 /// tested deterministically without live game memory.
 trait PresentationSubs {
-    fn prepare_scene(&mut self) -> crate::base::Result<()>;
+    fn prepare_scene(&mut self) -> eu4_harmony_core_base::Result<()>;
     fn update_tooltips(&mut self, idler: usize);
-    fn prepare_frame(&mut self, idler: usize) -> crate::base::Result<()>;
+    fn prepare_frame(&mut self, idler: usize) -> eu4_harmony_core_base::Result<()>;
     fn keep_marks(&mut self, idler: usize);
     fn mark_crossings_prepared(&mut self);
     fn mark_icons_prepared(&mut self);
@@ -207,7 +207,7 @@ struct LiveSubs<'a> {
 }
 
 impl PresentationSubs for LiveSubs<'_> {
-    fn prepare_scene(&mut self) -> crate::base::Result<()> {
+    fn prepare_scene(&mut self) -> eu4_harmony_core_base::Result<()> {
         super::super::present::prepare_scene(self.m)
     }
 
@@ -217,7 +217,7 @@ impl PresentationSubs for LiveSubs<'_> {
         }
     }
 
-    fn prepare_frame(&mut self, idler: usize) -> crate::base::Result<()> {
+    fn prepare_frame(&mut self, idler: usize) -> eu4_harmony_core_base::Result<()> {
         prepare::frame(self.m, idler)
     }
 
@@ -236,7 +236,7 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn notify_frame_prepared(&mut self) {
-        crate::native::probes::frame_prepared();
+        eu4_harmony_core_native::probes::frame_prepared();
     }
 
     fn mark_tooltip_before_draw(&mut self, updated: bool) {
@@ -308,12 +308,12 @@ impl PresentationSubs for LiveSubs<'_> {
                 PREPARED_DRAW_THREAD.store(0, Ordering::Release);
             }
         }
-        PREPARED_DRAW_THREAD.store(crate::base::thread_id(), Ordering::Release);
+        PREPARED_DRAW_THREAD.store(eu4_harmony_core_base::thread_id(), Ordering::Release);
         let _guard = DrawGuard;
 
-        let watched = crate::native::probes::drawing_frame_begins(self.m);
+        let watched = eu4_harmony_core_native::probes::drawing_frame_begins(self.m);
         unsafe { direct1(self.m, DRAWING)(idler) };
-        crate::native::probes::drawing_frame_ends(watched);
+        eu4_harmony_core_native::probes::drawing_frame_ends(watched);
     }
 
     fn reset_slides(&mut self) {
@@ -469,7 +469,7 @@ mod tests {
     }
 
     impl PresentationSubs for MockSubs {
-        fn prepare_scene(&mut self) -> crate::base::Result<()> {
+        fn prepare_scene(&mut self) -> eu4_harmony_core_base::Result<()> {
             self.events.push("prepare_scene");
             if self.fail_scene {
                 Err("scene error".into())
@@ -480,7 +480,7 @@ mod tests {
         fn update_tooltips(&mut self, _: usize) {
             self.events.push("update_tooltips");
         }
-        fn prepare_frame(&mut self, _: usize) -> crate::base::Result<()> {
+        fn prepare_frame(&mut self, _: usize) -> eu4_harmony_core_base::Result<()> {
             self.events.push("prepare_frame");
             if self.fail_frame {
                 Err("frame error".into())

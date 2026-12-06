@@ -1,21 +1,5 @@
-//! Presentation and rendering infrastructure: Direct3D 9 device primitives,
-//! the separate drawing thread (presentation lock, crossings, deferred calls),
-//! `Present`/`Reset` orchestration, virtual input playback, GPU screenshot
-//! readback, and the Win32 `WndProc` hook.
+//! Thin core-side re-export shim over [`eu4_harmony_core_render`], keeping
+//! `crate::render::*` paths unchanged across the core while `core/render`
+//! compiles as an independent workspace crate.
 
-pub(crate) mod d3d9;
-pub(crate) mod drawing;
-pub(crate) mod input;
-pub(crate) mod present;
-pub(crate) mod screenshot;
-pub(crate) mod window_input;
-
-pub(crate) use present::{set_hooks as set_frame_hooks, FrameHooks};
-
-use crate::native::points::Point;
-
-pub(crate) fn points() -> Vec<Point> {
-    let mut all = present::points();
-    all.extend(input::points());
-    all
-}
+pub(crate) use eu4_harmony_core_render::{d3d9, drawing, input, points, present, screenshot, set_frame_hooks, window_input, FrameHooks};

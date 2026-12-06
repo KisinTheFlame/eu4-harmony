@@ -8,7 +8,7 @@
 //! Remote control's input (`crate::capabilities::game::input`) comes through here too, as
 //! the messages Windows would send ([`inject`]); a message Windows sends
 //! itself is first asked whether it hands the cursor back to the player.
-use crate::base::called_by_game;
+use eu4_harmony_core_base::called_by_game;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -38,14 +38,14 @@ static INPUT: WindowInput = WindowInput::new();
 pub type Handler = fn(Event) -> bool;
 static HANDLER: std::sync::OnceLock<Handler> = std::sync::OnceLock::new();
 
-pub(crate) struct InputHooks {
-    pub(crate) is_modal: fn() -> bool,
-    pub(crate) on_wheel: fn(i16),
+pub struct InputHooks {
+    pub is_modal: fn() -> bool,
+    pub on_wheel: fn(i16),
 }
 
 static HOOKS: std::sync::OnceLock<InputHooks> = std::sync::OnceLock::new();
 
-pub(crate) fn set_hooks(hooks: InputHooks) {
+pub fn set_hooks(hooks: InputHooks) {
     let _ = HOOKS.set(hooks);
 }
 
@@ -370,11 +370,11 @@ struct LiveWindow(HWND);
 
 impl WindowOps for LiveWindow {
     fn on_real_input(&self, message: u32, wparam: WPARAM) {
-        crate::native::probes::input_pumped(message, wparam);
+        eu4_harmony_core_native::probes::input_pumped(message, wparam);
     }
 
     fn filter_real_input(&self, message: u32) -> bool {
-        crate::base::guarded("input from Windows", || super::input::real(message))
+        eu4_harmony_core_base::guarded("input from Windows", || super::input::real(message))
     }
 
     fn is_modal(&self) -> bool {
@@ -383,13 +383,13 @@ impl WindowOps for LiveWindow {
 
     fn ui_event(&self, event: Event) -> bool {
         match HANDLER.get().copied() {
-            Some(h) => crate::base::guarded("framework UI input", || h(event)),
+            Some(h) => eu4_harmony_core_base::guarded("framework UI input", || h(event)),
             None => false,
         }
     }
 
     fn on_wheel(&self, delta: i16) {
-        crate::base::guarded("wheel reversal reset", || {
+        eu4_harmony_core_base::guarded("wheel reversal reset", || {
             if let Some(h) = HOOKS.get() {
                 (h.on_wheel)(delta);
             }
@@ -457,7 +457,7 @@ unsafe extern "system" fn find(window: HWND, found: LPARAM) -> BOOL {
     let visible = IsWindowVisible(window) != 0;
     let is_game = of_game_class(window);
     let out = &mut *(found as *mut FoundWindows);
-    if is_game && (visible || crate::base::unattended()) {
+    if is_game && (visible || eu4_harmony_core_base::unattended()) {
         out.game = window;
         return 0;
     }
@@ -470,7 +470,7 @@ unsafe extern "system" fn find(window: HWND, found: LPARAM) -> BOOL {
 /// The game's window, once the framework's procedure is in front of the
 /// game's.
 pub fn window() -> Option<HWND> {
-    crate::base::game_window()
+    eu4_harmony_core_base::game_window()
 }
 
 /// Hands the window procedure a message as Windows would send it, on the
@@ -485,7 +485,7 @@ pub fn inject(message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
 /// Puts the framework's window procedure in front of the game's, once the
 /// game has its window. Returns whether it is in place.
 pub fn attach(handler: Handler) -> bool {
-    if crate::base::game_window().is_some() {
+    if eu4_harmony_core_base::game_window().is_some() {
         return true;
     }
     let _ = HANDLER.set(handler);
@@ -509,7 +509,7 @@ pub fn attach(handler: Handler) -> bool {
         return false;
     }
     ORIGINAL.store(previous, Ordering::Release);
-    crate::base::set_game_window(window);
+    eu4_harmony_core_base::set_game_window(window);
     if used_fallback {
         log!("framework UI: input attached to fallback window {window:?} (SDL_app window not found)");
     } else {

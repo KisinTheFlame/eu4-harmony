@@ -7,10 +7,10 @@
 //! `0x815946` runs `0x6eb6e0` natively after `0xe1ac80` clears temporary map
 //! highlights so hovered highlights stay visible.
 use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
-use crate::base::called_by_game;
-use crate::native::memory::Memory;
-use crate::native::objects::gui::element;
-use crate::native::points::Point;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::gui::element;
+use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -169,7 +169,7 @@ pub(super) fn clear() {
 
 /// At every in-game frame, as it calls its drawing, by the main thread: the
 /// tooltips updated as the frame would after its drawing ([`UPDATE`]).
-pub(super) fn update(m: &Memory, idler: usize) -> crate::base::Result<()> {
+pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let map = m.ptr(idler + IDLER_MAP)?;
     if map == 0 || m.u8(map + MAP_TOOLTIPS_ON)? == 0 {
         return Ok(());
@@ -200,8 +200,8 @@ extern "C" fn placed(tooltips: usize, cursor: usize, place_at: usize) {
     if !on_main() || !drawing_on() {
         return;
     }
-    let m = crate::native::hooked_memory();
-    let pair = |at: usize| -> crate::base::Result<[i32; 2]> { Ok([m.u32(at)? as i32, m.u32(at + 4)? as i32]) };
+    let m = eu4_harmony_core_native::hooked_memory();
+    let pair = |at: usize| -> eu4_harmony_core_base::Result<[i32; 2]> { Ok([m.u32(at)? as i32, m.u32(at + 4)? as i32]) };
     match (pair(cursor), pair(place_at)) {
         (Ok(cursor), Ok(place)) => *PLACING.lock().unwrap_or_else(|e| e.into_inner()) = Some((Placed { tooltips, cursor, place }, place)),
         _ => log!("drawing: the tooltip's place could not be read"),
@@ -221,7 +221,7 @@ pub(super) fn owner_invalidated(owner: usize) {
     }
 }
 
-pub(super) fn follow_cursor(m: &Memory, idler: usize) -> crate::base::Result<bool> {
+pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((placed, set)) = placing.as_mut() else {
         return Ok(false);
@@ -236,7 +236,7 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> crate::base::Result<boo
     if m.u8(m.at(OTHER_CAMERA))? != 0 {
         return Ok(false);
     }
-    let Some(now) = crate::render::input::cursor_now() else {
+    let Some(now) = crate::input::cursor_now() else {
         return Ok(false);
     };
     let manager = m.ptr(placed.tooltips + TOOLTIPS_MANAGER)?;

@@ -7,9 +7,9 @@
 //! there, and the prepared frame is marked changed so L1 drawing holds back
 //! until the next full update finishes what the crossing began.
 use super::{drawing_on, on_sim, sim_holds, GATE};
-use crate::base::called_by_game;
-use crate::native::hooks::Call;
-use crate::native::points::Point;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -266,14 +266,14 @@ const UNIT_DESTROYED: usize = 0xd3b130;
 /// begins in a day (drawing into a texture) is a crossing, whatever led
 /// there; the drawing thread's own scenes are its frames. One the main
 /// thread begins with the lock held is not ([`renderer_called`]).
-use crate::native::objects::text::renderer::SCENE_BEGINS;
+use eu4_harmony_core_native::objects::text::renderer::SCENE_BEGINS;
 const RENDERER_DECLARATION: usize = 0x108;
 
 fn scene_begins(call: &mut Call) {
     if on_sim() {
         renderer_crossing(call.observed().unwrap_or(0));
     } else if drawing_on() && super::staged::is_active() && !super::on_main() && !OTHER_SCENE_LOGGED.swap(true, Ordering::Relaxed) {
-        log!("drawing: thread {} began a scene of the renderer while the main thread may be drawing", crate::base::thread_id());
+        log!("drawing: thread {} began a scene of the renderer while the main thread may be drawing", eu4_harmony_core_base::thread_id());
     }
 }
 
@@ -324,7 +324,7 @@ extern "C" fn renderer_called(slot: usize) {
     if !drawing_on() || sim_holds() {
         return;
     }
-    renderer_crossing(crate::native::hooked_memory().at(RENDERER_TABLE[slot]));
+    renderer_crossing(eu4_harmony_core_native::hooked_memory().at(RENDERER_TABLE[slot]));
 }
 
 pub(super) fn renderer_crossing(into: usize) {
@@ -332,7 +332,7 @@ pub(super) fn renderer_crossing(into: usize) {
         return;
     }
     if TRACKER.renderer_call(true, true, into, Instant::now(), &GATE) {
-        crate::native::probes::frame_invalidated();
+        eu4_harmony_core_native::probes::frame_invalidated();
     }
 }
 
@@ -361,7 +361,7 @@ extern "C" fn renderer_entries() {
         "4:",
         "lea r11, [rip + {originals}]",
         "jmp qword ptr [r11 + rax * 8]",
-        sim = sym crate::base::SIM_THREAD,
+        sim = sym eu4_harmony_core_base::SIM_THREAD,
         renderer_called = sym renderer_called,
         originals = sym RENDERER_ORIGINALS,
     );
@@ -388,12 +388,12 @@ static ORIGINAL_ACQUIRE_SRW: AtomicUsize = AtomicUsize::new(0);
 const LOCK_ORDER_CAPACITY: usize = 256;
 static LOCK_ORDER: LockOrder<LOCK_ORDER_CAPACITY> = LockOrder::new();
 
-fn persistent_locks(m: &crate::native::memory::Memory) -> [usize; 1] {
+fn persistent_locks(m: &eu4_harmony_core_native::memory::Memory) -> [usize; 1] {
     match m.ptr(m.at(TEXTURE_MANAGER_LOCK)) {
         Ok(lock) => [lock],
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
-            crate::base::broken_invariant(&REPORTED, format_args!("drawing crossings: cannot read TEXTURE_MANAGER_LOCK: {e}"));
+            eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: cannot read TEXTURE_MANAGER_LOCK: {e}"));
             [0]
         }
     }
@@ -403,7 +403,7 @@ fn persistent_locks(m: &crate::native::memory::Memory) -> [usize; 1] {
 /// presentation so the very first session's initial frames do not have an
 /// AB-BA window before the OS main thread enters them. Must be called on the
 /// OS main thread before the simulation thread runs.
-pub(super) fn seed_persistent_locks(m: &crate::native::memory::Memory) {
+pub(super) fn seed_persistent_locks(m: &eu4_harmony_core_native::memory::Memory) {
     for lock in persistent_locks(m) {
         if lock != 0 {
             let _ = LOCK_ORDER.observe(lock, true, false);
@@ -415,14 +415,17 @@ pub(super) fn seed_persistent_locks(m: &crate::native::memory::Memory) {
 /// has been quiesced for an idler switch, while keeping static locks inside the
 /// game image and long-lived heap locks (like `*TEXTURE_MANAGER_LOCK`) so the
 /// next session's first frames do not reopen an AB-BA window.
-pub(super) fn reset_lock_order(m: &crate::native::memory::Memory) {
+pub(super) fn reset_lock_order(m: &eu4_harmony_core_native::memory::Memory) {
     let persistent = persistent_locks(m);
     let image_size = m.u32(m.base + 0x3c).ok().and_then(|pe| m.u32(m.base.checked_add(pe as usize)?.checked_add(0x50)?).ok()).map_or(0, |size| size as usize);
     if let Some(end) = m.base.checked_add(image_size).filter(|&end| end > m.base) {
         LOCK_ORDER.retain_range(m.base, end, &persistent);
     } else {
         static REPORTED: AtomicBool = AtomicBool::new(false);
-        crate::base::broken_invariant(&REPORTED, format_args!("drawing crossings: cannot determine image size for base {:#x}; static locks evicted", m.base));
+        eu4_harmony_core_base::broken_invariant(
+            &REPORTED,
+            format_args!("drawing crossings: cannot determine image size for base {:#x}; static locks evicted", m.base),
+        );
         LOCK_ORDER.retain_range(0, 0, &persistent);
     }
 }
@@ -442,7 +445,7 @@ unsafe extern "system" fn srw_taken(lock: usize) {
 }
 
 fn lock_taken(lock: usize, by: usize) {
-    if !drawing_on() || lock == crate::native::hooked_memory().at(STREAM_LOCALE_LOCK) {
+    if !drawing_on() || lock == eu4_harmony_core_native::hooked_memory().at(STREAM_LOCALE_LOCK) {
         return;
     }
     let on_drawing = super::is_learning_presentation_locks();
@@ -456,7 +459,7 @@ fn lock_taken(lock: usize, by: usize) {
         }
         LockAction::TakePresentationFirst => {
             let took = GATE.sim_cross_presentation();
-            TRACKER.record_lock_order(crate::native::hooked_memory().at(by), took);
+            TRACKER.record_lock_order(eu4_harmony_core_native::hooked_memory().at(by), took);
         }
         LockAction::None => {}
     }
@@ -486,7 +489,7 @@ pub(super) fn mesh_let_go(into: usize) {
     if !held && UNHELD_LOGGED.fetch_add(1, Ordering::Relaxed) < MOST_UNHELD_LOGGED {
         let mut frames = [std::ptr::null_mut(); 16];
         let n = unsafe { windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace(1, 16, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
-        let base = crate::native::hooked_memory().at(0usize);
+        let base = eu4_harmony_core_native::hooked_memory().at(0usize);
         let stack: Vec<String> = frames[..n]
             .iter()
             .map(|&f| f as usize)
@@ -509,7 +512,7 @@ fn place_reset(call: &mut Call) {
             Ok(_) => {}
             Err(e) => {
                 static REPORTED: AtomicBool = AtomicBool::new(false);
-                crate::base::broken_invariant(&REPORTED, format_args!("drawing crossings: place_reset cannot read PLACE_MODEL: {e}"));
+                eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: place_reset cannot read PLACE_MODEL: {e}"));
             }
         }
     }
@@ -522,7 +525,7 @@ fn unit_destroyed(call: &mut Call) {
         Ok(_) => {}
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
-            crate::base::broken_invariant(&REPORTED, format_args!("drawing crossings: unit_destroyed cannot read model: {e}"));
+            eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: unit_destroyed cannot read model: {e}"));
         }
     }
 }
@@ -537,7 +540,7 @@ pub(super) fn crossing(into: usize) {
         return;
     }
     if TRACKER.record_sim_crossing(true, true, into, Instant::now(), &GATE) {
-        crate::native::probes::frame_invalidated();
+        eu4_harmony_core_native::probes::frame_invalidated();
     }
 }
 

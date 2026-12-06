@@ -14,7 +14,7 @@
 pub mod d3d9;
 pub mod png;
 
-use crate::base::status::{fail, Caller, Fail, GResult, Status};
+use eu4_harmony_remote::{Code, Error};
 use std::ffi::c_void;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -37,7 +37,7 @@ pub struct Image {
 /// looks at it later; dropping it gives it up.
 pub struct Shot {
     percent: u32,
-    taken: Mutex<Option<GResult<Image>>>,
+    taken: Mutex<Option<Result<Image, Error>>>,
 }
 
 impl Shot {
@@ -51,12 +51,12 @@ impl Shot {
         self.percent
     }
 
-    pub fn finish(&self, result: GResult<Image>) {
+    pub fn finish(&self, result: Result<Image, Error>) {
         *self.taken.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
     }
 
     /// The image, or why there is none, once taken (handed out once).
-    pub fn taken(&self) -> Option<GResult<Image>> {
+    pub fn taken(&self) -> Option<Result<Image, Error>> {
         self.taken.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
@@ -67,19 +67,19 @@ impl Shot {
 }
 
 /// Refuses an image size that is not 1 to 100 percent of the frame's.
-pub fn check_scale(percent: u32) -> GResult<()> {
+pub fn check_scale(percent: u32) -> Result<(), Error> {
     use eu4_harmony_remote::screenshot::SCALES;
     if !SCALES.contains(&percent) {
-        return fail(Status::InvalidArgument, format!("scale is a percent from {} to {}; {percent} is not one", SCALES.start(), SCALES.end()));
+        return Err(Error::new(Code::InvalidArgument, format!("scale is a percent from {} to {}; {percent} is not one", SCALES.start(), SCALES.end())));
     }
     Ok(())
 }
 
 /// Asks for a screenshot of the next frame the main thread presents, at
 /// `percent` of its size (1 to 100).
-pub fn screenshot(caller: Caller, percent: u32) -> GResult<Arc<Shot>> {
-    if let Caller::Extension(_) = caller {
-        return fail(Status::Unavailable, "only remote control takes screenshots");
+pub fn screenshot(from_remote: bool, percent: u32) -> Result<Arc<Shot>, Error> {
+    if !from_remote {
+        return Err(Error::new(Code::Unavailable, "only remote control takes screenshots"));
     }
     check_scale(percent)?;
     let shot = Shot::new(percent);
@@ -148,7 +148,7 @@ fn capture() -> std::sync::MutexGuard<'static, Capture> {
     CAPTURE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn finish_all(shots: Vec<Arc<Shot>>, fail: &Fail) {
+fn finish_all(shots: Vec<Arc<Shot>>, fail: &Error) {
     log!("screenshot failed: {}", fail.message);
     for shot in shots {
         shot.finish(Err(fail.clone()));
@@ -252,13 +252,15 @@ unsafe fn lock(copy: d3d9::FrameCopy, reading: d3d9::Reading, shots: Vec<Arc<Sho
             let kept: Vec<Weak<Shot>> = shots.iter().map(Arc::downgrade).collect();
             let thread = {
                 let out = out.clone();
-                std::thread::Builder::new().name("eu4-harmony screenshot".into()).spawn(move || crate::base::guarded("screenshot", || frame.take(shots, &out)))
+                std::thread::Builder::new()
+                    .name("eu4-harmony screenshot".into())
+                    .spawn(move || eu4_harmony_core_base::guarded("screenshot", || frame.take(shots, &out)))
             };
             match thread {
                 Ok(_) => Stage::CopyingOut { locked, memory, out, shape: copy.shape, spent: spent.add(started) },
                 Err(e) => {
                     let waiting = kept.iter().filter_map(Weak::upgrade).collect();
-                    finish_all(waiting, &Fail { status: Status::Unavailable, message: format!("no thread to encode the frame: {e}") });
+                    finish_all(waiting, &Error::new(Code::Unavailable, format!("no thread to encode the frame: {e}")));
                     Stage::Idle
                 }
             }
@@ -317,7 +319,7 @@ impl Frame {
         out.store(true, Ordering::Release);
         let picture = match picture {
             Ok(picture) => picture,
-            Err(e) => return finish_all(shots, &Fail { status: Status::Unavailable, message: format!("the frame's pixels cannot be held: {e}") }),
+            Err(e) => return finish_all(shots, &Error::new(Code::Unavailable, format!("the frame's pixels cannot be held: {e}"))),
         };
         log!("screenshot: the {width}x{height} frame's pixels copied out in {:.1} ms", ms(started.elapsed()));
         for shot in shots {
@@ -333,7 +335,7 @@ impl Frame {
                 }
                 Err(e) => {
                     log!("screenshot at {}%: cannot be encoded: {e}", shot.percent);
-                    Err(Fail { status: Status::Unavailable, message: format!("the frame cannot be encoded as PNG: {e}") })
+                    Err(Error::new(Code::Unavailable, format!("the frame cannot be encoded as PNG: {e}")))
                 }
             };
             shot.finish(result);
@@ -345,17 +347,16 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::status::As;
 
     #[test]
     fn only_remote_control_takes_screenshots_from_1_to_100_percent() {
-        assert_eq!(screenshot(Caller::Extension(0), 50).err().map(|f| f.status), Some(Status::Unavailable));
+        assert_eq!(screenshot(false, 50).err().map(|f| f.code), Some(Code::Unavailable));
         for wrong in [0, 101] {
-            let fail = screenshot(Caller::Remote(As::Player), wrong).err().unwrap();
-            assert_eq!(fail.status, Status::InvalidArgument);
+            let fail = screenshot(true, wrong).err().unwrap();
+            assert_eq!(fail.code, Code::InvalidArgument);
             assert!(fail.message.contains(&wrong.to_string()), "{}", fail.message);
         }
-        let shot = screenshot(Caller::Remote(As::Player), 50).unwrap();
+        let shot = screenshot(true, 50).unwrap();
         assert_eq!(shot.percent(), 50);
         assert!(shot.taken().is_none());
         assert!(capture().asked.iter().any(|asked| Arc::ptr_eq(asked, &shot)));

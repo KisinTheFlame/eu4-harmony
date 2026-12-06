@@ -21,9 +21,9 @@
 pub mod plan;
 mod window;
 
-use crate::base::called_by_game;
-use crate::base::status::{fail, Caller, GResult, Status};
-use crate::native::points::{Function, Point};
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::points::{Function, Point};
+use eu4_harmony_remote::{Code, Error};
 use plan::{Held, Step};
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -58,12 +58,12 @@ unsafe extern "C" fn cursor_at(out: *mut [i32; 2], full_screen: u8, borderless: 
     let held = || {
         // No player's mouse moves a hidden game's cursor: remote control
         // holds it from the start.
-        if crate::base::is_hidden() && state().cursor.is_none() {
+        if eu4_harmony_core_base::is_hidden() && state().cursor.is_none() {
             hold(None);
         }
         state().cursor
     };
-    match crate::base::guarded("virtual cursor", held) {
+    match eu4_harmony_core_base::guarded("virtual cursor", held) {
         Some(at) => {
             *out = at;
             out
@@ -280,9 +280,9 @@ fn scale_up((x, y): Position, frame: (u32, u32), scale: u32) -> Position {
 
 /// Takes an input: checks it against the frame presented last and queues it.
 /// `action`'s positions are in a screenshot at `scale` percent of the frame.
-pub fn take(caller: Caller, mut action: Action, scale: u32) -> GResult<Taken> {
-    if let Caller::Extension(_) = caller {
-        return fail(Status::Unavailable, "only remote control gives input");
+pub fn take(from_remote: bool, mut action: Action, scale: u32) -> Result<Taken, Error> {
+    if !from_remote {
+        return Err(Error::new(Code::Unavailable, "only remote control gives input"));
     }
     super::screenshot::check_scale(scale)?;
     match &action {
@@ -299,7 +299,7 @@ pub fn take(caller: Caller, mut action: Action, scale: u32) -> GResult<Taken> {
     let frame = match (s.frame, positions.is_empty()) {
         (_, true) => ANY_FRAME,
         (Some(frame), false) if frame.0 > 0 && frame.1 > 0 => frame,
-        (_, false) => return fail(Status::NotReady, "the game has not presented a frame yet"),
+        (_, false) => return Err(Error::new(Code::NotReady, "the game has not presented a frame yet")),
     };
     let image = (super::screenshot::png::scaled(frame.0, scale), super::screenshot::png::scaled(frame.1, scale));
     for at in positions {
@@ -321,9 +321,9 @@ pub fn handled(taken: Taken) -> bool {
 }
 
 /// Where the game takes the cursor to be, and what remote control holds.
-pub fn cursor(caller: Caller) -> GResult<Cursor> {
-    if let Caller::Extension(_) = caller {
-        return fail(Status::Unavailable, "only remote control gives input");
+pub fn cursor(from_remote: bool) -> Result<Cursor, Error> {
+    if !from_remote {
+        return Err(Error::new(Code::Unavailable, "only remote control gives input"));
     }
     let s = state();
     let at = s.frame.and_then(|frame| window::cursor(s.cursor, frame));
@@ -335,7 +335,7 @@ pub fn cursor(caller: Caller) -> GResult<Cursor> {
 /// keys given reach the window procedure without passing through the
 /// message queue whose keys `GetKeyState` follows. A modifier is pressed a
 /// frame before the click it modifies and let go a frame after it.
-pub(crate) fn modifiers_held() -> (bool, bool) {
+pub fn modifiers_held() -> (bool, bool) {
     let s = state();
     (s.held.key("shift"), s.held.key("ctrl"))
 }
@@ -415,62 +415,62 @@ pub fn real(message: u32) -> bool {
 
 /// The refusals the framework words itself of input at screen positions.
 pub mod checks {
-    use crate::base::status::{Fail, GResult, Status};
+    use eu4_harmony_remote::{Code, Error};
 
     /// Refuses a position off an image `(width, height)` pixels large: the frame,
     /// or a screenshot of it at `scale` percent.
-    pub fn position(x: u32, y: u32, (width, height): (u32, u32), scale: u32) -> GResult<()> {
+    pub fn position(x: u32, y: u32, (width, height): (u32, u32), scale: u32) -> Result<(), Error> {
         if x >= width || y >= height {
             let image = if scale == 100 { "the frame".to_string() } else { format!("a screenshot at scale {scale}") };
-            return Err(Fail::new(Status::InvalidArgument, format!("{x}, {y} is off {image}, which is {width} by {height} pixels")));
+            return Err(Error::new(Code::InvalidArgument, format!("{x}, {y} is off {image}, which is {width} by {height} pixels")));
         }
         Ok(())
     }
 
     /// Refuses a number of clicks that is not 1 to 3.
-    pub fn count(count: u32) -> GResult<()> {
+    pub fn count(count: u32) -> Result<(), Error> {
         within("count", count, 3, "clicks")
     }
 
     /// Refuses a number of notches that is not 1 to 100.
-    pub fn amount(amount: u32) -> GResult<()> {
+    pub fn amount(amount: u32) -> Result<(), Error> {
         within("amount", amount, 100, "notches")
     }
 
     /// Refuses a number of presses that is not 1 to 100.
-    pub fn repeat(repeat: u32) -> GResult<()> {
+    pub fn repeat(repeat: u32) -> Result<(), Error> {
         within("repeat", repeat, 100, "presses")
     }
 
-    fn within(name: &str, value: u32, most: u32, what: &str) -> GResult<()> {
+    fn within(name: &str, value: u32, most: u32, what: &str) -> Result<(), Error> {
         if !(1..=most).contains(&value) {
-            return Err(Fail::new(Status::InvalidArgument, format!("{name} is 1 to {most} {what}; {value} is not")));
+            return Err(Error::new(Code::InvalidArgument, format!("{name} is 1 to {most} {what}; {value} is not")));
         }
         Ok(())
     }
 
     /// Refuses empty text.
-    pub fn text(text: &str) -> GResult<()> {
+    pub fn text(text: &str) -> Result<(), Error> {
         if text.is_empty() {
-            return Err(Fail::new(Status::InvalidArgument, "the text is empty"));
+            return Err(Error::new(Code::InvalidArgument, "the text is empty"));
         }
         Ok(())
     }
 
     /// Refuses more than one key where one is held or let go.
-    pub fn one_key(names: &[&str]) -> GResult<()> {
+    pub fn one_key(names: &[&str]) -> Result<(), Error> {
         if names.len() != 1 {
-            return Err(Fail::new(Status::InvalidArgument, format!("one key, not {}", names.join("+"))));
+            return Err(Error::new(Code::InvalidArgument, format!("one key, not {}", names.join("+"))));
         }
         Ok(())
     }
 
     /// Refuses a modifier that is not ctrl, shift, alt or win (`modifier` says
     /// whether the key named is one).
-    pub fn modifiers<'a>(keys: impl IntoIterator<Item = (&'a str, bool)>) -> GResult<()> {
+    pub fn modifiers<'a>(keys: impl IntoIterator<Item = (&'a str, bool)>) -> Result<(), Error> {
         for (name, modifier) in keys {
             if !modifier {
-                return Err(Fail::new(Status::InvalidArgument, format!("{name} is no modifier; the modifiers are ctrl, shift, alt and win")));
+                return Err(Error::new(Code::InvalidArgument, format!("{name} is no modifier; the modifiers are ctrl, shift, alt and win")));
             }
         }
         Ok(())
@@ -487,7 +487,7 @@ pub mod checks {
             assert_eq!(position(5, 540, (960, 540), 50).unwrap_err().message, "5, 540 is off a screenshot at scale 50, which is 960 by 540 pixels");
             assert!(count(1).is_ok() && count(3).is_ok());
             assert_eq!(count(4).unwrap_err().message, "count is 1 to 3 clicks; 4 is not");
-            assert_eq!(amount(0).unwrap_err().status, Status::InvalidArgument);
+            assert_eq!(amount(0).unwrap_err().code, Code::InvalidArgument);
             assert!(repeat(100).is_ok() && repeat(101).is_err());
             assert_eq!(text("").unwrap_err().message, "the text is empty");
             assert_eq!(one_key(&["ctrl", "s"]).unwrap_err().message, "one key, not ctrl+s");

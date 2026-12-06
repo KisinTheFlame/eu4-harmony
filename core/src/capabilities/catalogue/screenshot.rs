@@ -5,13 +5,17 @@ use super::{Outcome, Poll, Wait};
 use crate::render::screenshot::{self as layer, Shot};
 use eu4_harmony_remote::{
     screenshot::{Screenshot, ScreenshotAnswer, ScreenshotRequest},
-    Answer, Binary, Error, Response,
+    Answer, Binary, Response,
 };
 use std::sync::Arc;
 
+fn take_screenshot(caller: crate::capabilities::game::Caller, percent: u32) -> crate::capabilities::game::GResult<Arc<Shot>> {
+    layer::screenshot(matches!(caller, crate::capabilities::game::Caller::Remote(_)), percent).map_err(Into::into)
+}
+
 layer! {
     /// Asks for the next frame at `percent` of its size.
-    fn screenshot(percent: u32) -> Arc<Shot> = caller layer::screenshot;
+    fn screenshot(percent: u32) -> Arc<Shot> = caller take_screenshot;
 }
 
 pub fn run(request: ScreenshotRequest, game: &mut (impl Layer + ?Sized)) -> Outcome {
@@ -33,7 +37,7 @@ struct Taking(Arc<Shot>);
 
 impl Taking {
     fn answer(&mut self) -> Option<Response> {
-        let image = self.0.taken()?.map_err(Error::from);
+        let image = self.0.taken()?;
         Some(image.map(|image| {
             Answer::Screenshot(ScreenshotAnswer::Take(Screenshot {
                 image: Binary::new("image/png", image.png),
@@ -57,8 +61,8 @@ mod tests {
     use super::super::{Place, Request};
     use crate::fake_game::fake::{answer, quiet, Fake};
     use super::*;
-    use crate::capabilities::game::{Fail, Status};
     use crate::render::screenshot::Image;
+    use eu4_harmony_remote::Error;
     use crate::remote::Engine;
 
     use serde_json::{json, Value};
@@ -95,7 +99,7 @@ mod tests {
     fn a_screenshot_that_fails_says_why() {
         let engine = Engine::new(quiet);
         let failed = Shot::new(100);
-        failed.finish(Err(Fail { status: Status::NotReady, message: "the device is lost".into() }));
+        failed.finish(Err(Error::new(eu4_harmony_remote::Code::NotReady, "the device is lost")));
         let mut game = Fake { shot: Some(failed), ..Default::default() };
         let reply = engine.submit(take(None));
         engine.run(&mut game, &Place::Game, Duration::from_secs(10));

@@ -22,12 +22,14 @@
 //! The main thread waits for the GPU only when a step is not done after
 //! [`PATIENCE`] presents. Everything here runs on the thread that
 //! presents.
-use crate::base::status::{Fail, GResult, Status};
+use eu4_harmony_remote::{Code, Error as RemoteError};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 use windows::core::{Error, Interface, HRESULT};
 use windows::Win32::Foundation::S_FALSE;
 use windows::Win32::Graphics::Direct3D9::*;
+
+pub type RenderResult<T> = std::result::Result<T, RemoteError>;
 
 /// Presents after which the main thread waits for the GPU after all.
 pub const PATIENCE: u32 = 8;
@@ -38,16 +40,16 @@ const D3DERR_DEVICENOTRESET: HRESULT = HRESULT(0x8876_0869_u32 as i32);
 
 /// A failed step, `what` saying which: not ready while the device is lost,
 /// as when another program has the screen, unavailable otherwise.
-fn failed(what: &'static str) -> impl Fn(Error) -> Fail {
+fn failed(what: &'static str) -> impl Fn(Error) -> RemoteError {
     move |e| {
         let lost = matches!(e.code(), D3DERR_DEVICELOST | D3DERR_DEVICENOTRESET);
-        let status = if lost { Status::NotReady } else { Status::Unavailable };
-        Fail { status, message: format!("{what}: {e}") }
+        let code = if lost { Code::NotReady } else { Code::Unavailable };
+        RemoteError::new(code, format!("{what}: {e}"))
     }
 }
 
-fn missing(what: &'static str) -> Fail {
-    Fail { status: Status::Unavailable, message: format!("{what}: none made") }
+fn missing(what: &'static str) -> RemoteError {
+    RemoteError::new(Code::Unavailable, format!("{what}: none made"))
 }
 
 /// The device the game presents with.
@@ -89,14 +91,14 @@ impl FrameCopy {
     ///
     /// # Safety
     /// On the main thread, at a present of `device`.
-    pub unsafe fn start(device: &IDirect3DDevice9) -> GResult<Self> {
+    pub unsafe fn start(device: &IDirect3DDevice9) -> RenderResult<Self> {
         let back = device.GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO).map_err(failed("the back buffer"))?;
         let mut desc = D3DSURFACE_DESC::default();
         back.GetDesc(&mut desc).map_err(failed("the back buffer's description"))?;
         let shape = Shape { width: desc.Width, height: desc.Height, format: desc.Format, multisample: desc.MultiSampleType };
         if !shape.readable() {
             let message = format!("the frame's pixel format is D3DFORMAT {}, which a screenshot cannot read", desc.Format.0);
-            return Err(Fail { status: Status::Unavailable, message });
+            return Err(RemoteError::new(Code::Unavailable, message));
         }
         let mut target = None;
         device
@@ -114,7 +116,7 @@ impl FrameCopy {
     ///
     /// # Safety
     /// On the main thread, at a present.
-    pub unsafe fn ready(&mut self) -> GResult<bool> {
+    pub unsafe fn ready(&mut self) -> RenderResult<bool> {
         self.frames += 1;
         Ok(passed(&self.done).map_err(failed("waiting for the frame's copy"))? || self.frames >= PATIENCE)
     }
@@ -124,7 +126,7 @@ impl FrameCopy {
     ///
     /// # Safety
     /// On the main thread, at a present of `device`.
-    pub unsafe fn read(&mut self, device: &IDirect3DDevice9, kept: Option<Memory>) -> GResult<Reading> {
+    pub unsafe fn read(&mut self, device: &IDirect3DDevice9, kept: Option<Memory>) -> RenderResult<Reading> {
         let started = Instant::now();
         let (memory, made) = match kept.filter(|kept| kept.fits(&self.shape)) {
             Some(kept) => (kept, None),
@@ -199,7 +201,7 @@ impl Reading {
     ///
     /// # Safety
     /// On the main thread, at a present.
-    pub unsafe fn lock(mut self) -> GResult<Lock> {
+    pub unsafe fn lock(mut self) -> RenderResult<Lock> {
         self.tries += 1;
         let started = Instant::now();
         let patient = self.tries < PATIENCE;

@@ -10,9 +10,9 @@
 //! readers and writers continue to use its arrays, including during Present.
 //! See docs/game/interface/map-drawing-reads.md, "The frame's temporary highlights".
 use super::{is_prepared_draw, on_main};
-use crate::base::called_by_game;
-use crate::native::memory::Memory;
-use crate::native::points::Point;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
 use std::sync::Mutex;
 
@@ -77,7 +77,7 @@ struct Kept {
 
 static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 
-fn array(m: &Memory, idler: usize, pointer: usize, count: usize, width: usize, bytes: &mut Vec<u8>) -> crate::base::Result<usize> {
+fn array(m: &Memory, idler: usize, pointer: usize, count: usize, width: usize, bytes: &mut Vec<u8>) -> eu4_harmony_core_base::Result<usize> {
     let count = m.u32(idler + count)? as i32;
     let address = m.ptr(idler + pointer)?;
     if count < 0 || (count > 0 && address == 0) {
@@ -92,7 +92,7 @@ fn array(m: &Memory, idler: usize, pointer: usize, count: usize, width: usize, b
 
 /// Keep the frame's inputs after preparation, before publishing its idler.
 /// On an error, invalidate the previous frame without freeing its buffers.
-pub(super) fn keep(m: &Memory, idler: usize) -> crate::base::Result<()> {
+pub(super) fn keep(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     if !on_main() {
         return Ok(());
     }
@@ -107,7 +107,7 @@ pub(super) fn clear() {
     }
 }
 
-fn capture_into(m: &Memory, idler: usize, kept: &mut Kept) -> crate::base::Result<()> {
+fn capture_into(m: &Memory, idler: usize, kept: &mut Kept) -> eu4_harmony_core_base::Result<()> {
     kept.valid = false;
     let provinces_at = array(m, idler, PROVINCES, PROVINCE_COUNT, 1, &mut kept.provinces)?;
     let countries_at = array(m, idler, COUNTRIES, COUNTRY_WORDS, 4, &mut kept.countries)?;
@@ -148,7 +148,7 @@ fn pointer(prefix: &mut [u8], at: usize, value: usize) {
     prefix[at..at + 8].copy_from_slice(&(value as u64).to_le_bytes());
 }
 
-fn prepared_reader(m: &Memory, idler: usize, reader: &mut Reader, kept: &Kept) -> crate::base::Result<bool> {
+fn prepared_reader(m: &Memory, idler: usize, reader: &mut Reader, kept: &Kept) -> eu4_harmony_core_base::Result<bool> {
     if !kept.valid
         || kept.idler != idler
         || m.ptr(idler + PROVINCES)? != kept.provinces_at
@@ -184,7 +184,7 @@ extern "C" fn border_reader(idler: usize) -> usize {
     }
     let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     let Some(kept) = kept.as_ref() else { return idler };
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     READER.with(|r| {
         let mut r = r.borrow_mut();
         match prepared_reader(&m, idler, &mut r, kept) {
@@ -214,7 +214,7 @@ extern "C" fn reader_stub() {
 mod tests {
     use super::*;
 
-    fn capture(m: &Memory, idler: usize) -> crate::base::Result<Kept> {
+    fn capture(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Kept> {
         let mut kept = Kept::default();
         capture_into(m, idler, &mut kept)?;
         Ok(kept)

@@ -10,11 +10,11 @@
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.
 use super::{drawing_on, on_main, on_sim, APP, APP_IDLER, APP_MAP};
-use crate::base::called_by_game;
-use crate::native::game_string;
-use crate::native::memory::Memory;
-use crate::native::objects::campaign::globals::WORLD;
-use crate::native::points::{Function, Point};
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::globals::WORLD;
+use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -210,11 +210,11 @@ pub(super) fn points() -> Vec<Point> {
             "post-save dialog hide and camera unlock body",
         )
         .uses(&[
-            crate::native::objects::campaign::map_manager::MENU,
+            eu4_harmony_core_native::objects::campaign::map_manager::MENU,
             SAVE_DIALOG_GUI,
             SAVE_DIALOG_HIDE,
             super::IDLER_CAMERA,
-            crate::native::objects::camera::camera::LOCKED,
+            eu4_harmony_core_native::objects::camera::camera::LOCKED,
         ]),
         Point::keep(SAVE_POST_SKIP, "48 8d 4d d8 e8 c2 8d ac ff", "post-save cleanup resume"),
     ]
@@ -269,7 +269,7 @@ const MINIMAP: usize = 0x10b6c50;
 /// is deferred, to the frame's preparation, known by where it returns to. It
 /// is entered through a stub that keeps every register, and goes on at its
 /// third instruction.
-const MAP_MODE_SET: usize = crate::native::objects::map_rva::REFRESH.rva();
+const MAP_MODE_SET: usize = eu4_harmony_core_native::objects::map_rva::REFRESH.rva();
 const MAP_MODE_GOES_ON: usize = 0x821ffa;
 const MAP_MODE_FROM_CAPITAL: usize = 0xa1a194;
 resume!(MAP_MODE_RESUME: MAP_MODE_GOES_ON_AT = MAP_MODE_GOES_ON);
@@ -408,7 +408,7 @@ fn defer_or_cross(caller_matches: bool, crossing_at: usize) -> bool {
     match DEFERRED.decide(on_sim(), defer_active(), DeferPolicy::DeferOrCross { caller_matches }) {
         DeferredAction::Defer => true,
         DeferredAction::RunWithCrossing => {
-            super::crossings::crossing(crate::native::hooked_memory().at(crossing_at));
+            super::crossings::crossing(eu4_harmony_core_native::hooked_memory().at(crossing_at));
             false
         }
         DeferredAction::RunNow => false,
@@ -418,7 +418,7 @@ fn defer_or_cross(caller_matches: bool, crossing_at: usize) -> bool {
 #[called_by_game]
 unsafe extern "C" fn map_text(idler: usize, province: u32, kind: usize, text: usize, number: usize, last: usize) -> usize {
     if deferring() {
-        let m = crate::native::hooked_memory();
+        let m = eu4_harmony_core_native::hooked_memory();
         match (game_string::read(&m, kind), game_string::read(&m, text)) {
             (Ok(kind_text), Ok(text_text)) => {
                 // The strings are the call's to destroy.
@@ -493,7 +493,7 @@ extern "C" fn minimap(minimap: usize, flag: u32) -> bool {
     if !defer_or_cross(true, MINIMAP) {
         return false;
     }
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
     let flag = flag & 0xff;
     let due = Deferred::Minimap { idler, minimap, flag };
@@ -504,7 +504,7 @@ extern "C" fn minimap(minimap: usize, flag: u32) -> bool {
 /// Whether the map mode's set waits for the next frame: from a moved capital.
 #[called_by_game]
 extern "C" fn map_mode_set(idler: usize, mode: u32, first: u32, second: u32, from: usize) -> bool {
-    if !defer_or_cross(from == crate::native::hooked_memory().at(MAP_MODE_FROM_CAPITAL), MAP_MODE_SET) {
+    if !defer_or_cross(from == eu4_harmony_core_native::hooked_memory().at(MAP_MODE_FROM_CAPITAL), MAP_MODE_SET) {
         return false;
     }
     defer(Deferred::MapMode { idler, mode, first: first & 0xff, second: second & 0xff });
@@ -532,7 +532,7 @@ extern "C" fn map_mode_stub() {
 /// lock immediately before `frame_draws`.
 #[called_by_game]
 extern "C" fn port_model(entry: usize, province: usize, map: usize, flag: u32, from: usize) -> bool {
-    let base = crate::native::hooked_memory().base;
+    let base = eu4_harmony_core_native::hooked_memory().base;
     let rva = from.wrapping_sub(base);
     if matches!(rva, PORT_MODEL_FROM_MARKERS_A | PORT_MODEL_FROM_MARKERS_B | PORT_MODEL_FROM_MARKERS_C) {
         return false;
@@ -668,7 +668,7 @@ fn defer_texture_upload_inner(slot_ptr: usize, renderer: usize, pixels: usize, w
         }
         return false;
     }
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let staged = {
         let mut state = PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
         state.stage(&m, TextureUpload { slot_ptr, renderer, pixels, width, height, texture })
@@ -676,7 +676,10 @@ fn defer_texture_upload_inner(slot_ptr: usize, renderer: usize, pixels: usize, w
     match staged {
         Ok(staged) => staged,
         Err(reason) => {
-            crate::base::broken_invariant(&SLOT_MISMATCH_LOGGED, format_args!("drawing texture upload ({reason}): slot={slot_ptr:#x} texture={texture:#x}"));
+            eu4_harmony_core_base::broken_invariant(
+                &SLOT_MISMATCH_LOGGED,
+                format_args!("drawing texture upload ({reason}): slot={slot_ptr:#x} texture={texture:#x}"),
+            );
             false
         }
     }
@@ -856,7 +859,7 @@ unsafe extern "C" fn get_texture_desc(wrapper: usize, out: *mut u32) {
         return;
     }
     if on_sim() && drawing_on() {
-        super::crossings::renderer_crossing(crate::native::hooked_memory().at(TEXTURE_DESC_FN));
+        super::crossings::renderer_crossing(eu4_harmony_core_native::hooked_memory().at(TEXTURE_DESC_FN));
     }
     const UNSET: u32 = u32::MAX;
     let mut probe = [0u32, 0u32, UNSET, UNSET];
@@ -926,7 +929,7 @@ unsafe extern "C" fn mesh_let_go(mesh: usize, free: u32) -> usize {
         MESH_FREES.lock().unwrap_or_else(|e| e.into_inner()).push((mesh, free));
         return mesh;
     }
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     super::crossings::mesh_let_go(m.at(MESH_LET_GO));
     unsafe { ORIGINAL_MESH_LET_GO.get()(mesh, free) }
 }
@@ -957,7 +960,7 @@ unsafe extern "C" fn save_error_popup(code: u32) {
 
 #[called_by_game]
 extern "C" fn save_post_ui() -> usize {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let world = m.ptr(m.at(WORLD)).unwrap_or(0);
     if deferring() {
         let interface = if world != 0 { m.ptr(world + WORLD_INTERFACE).unwrap_or(0) } else { 0 };
@@ -1051,14 +1054,14 @@ pub(super) fn done(m: &Memory) {
             Deferred::SavePostUi { interface: of } if of == interface => {
                 if let Ok(is_in_game_fn) = m.vslot(of, IDLER_IS_IN_GAME_SLOT) {
                     if m.call(is_in_game_fn, &[of]).is_ok_and(|r| (r as u8) != 0) {
-                        if let Some(dialog) = m.ptr(of + crate::native::objects::campaign::map_manager::MENU).ok().filter(|&p| p != 0) {
+                        if let Some(dialog) = m.ptr(of + eu4_harmony_core_native::objects::campaign::map_manager::MENU).ok().filter(|&p| p != 0) {
                             let elem = dialog + SAVE_DIALOG_GUI;
                             if let Ok(hide_fn) = m.vslot(elem, SAVE_DIALOG_HIDE) {
                                 let _ = m.call(hide_fn, &[elem]);
                             }
                         }
                         if let Some(camera) = m.ptr(of + super::IDLER_CAMERA).ok().filter(|&p| p != 0) {
-                            let _ = m.write(camera + crate::native::objects::camera::camera::LOCKED, &[0]);
+                            let _ = m.write(camera + eu4_harmony_core_native::objects::camera::camera::LOCKED, &[0]);
                         }
                     }
                 }

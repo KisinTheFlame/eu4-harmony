@@ -49,7 +49,7 @@ impl FrameRateConfig {
     }
 
     pub(super) fn is_running(&self) -> bool {
-        self.on.load(Ordering::Relaxed) && crate::base::sim_thread() != 0 && !self.stopped.load(Ordering::Acquire)
+        self.on.load(Ordering::Relaxed) && eu4_harmony_core_base::sim_thread() != 0 && !self.stopped.load(Ordering::Acquire)
     }
 
     pub(super) fn set_on(&self, on: bool) {
@@ -68,8 +68,8 @@ impl FrameRateConfig {
         self.frame_rate_limit.load(Ordering::Relaxed)
     }
 
-    pub(super) fn set_limit(&self, limit: crate::base::settings::FrameRateLimit, display_rate: u32) {
-        use crate::base::settings::FrameRateLimit;
+    pub(super) fn set_limit(&self, limit: eu4_harmony_core_base::settings::FrameRateLimit, display_rate: u32) {
+        use eu4_harmony_core_base::settings::FrameRateLimit;
         let encoded = match limit {
             FrameRateLimit::Display => 0,
             FrameRateLimit::Hz(r) => r,
