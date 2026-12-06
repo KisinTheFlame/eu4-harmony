@@ -186,8 +186,23 @@ impl ExitSaveTracker {
 
 static EXIT_SAVES: ExitSaveTracker = ExitSaveTracker::new();
 
-pub(super) fn note_file_move_failed() {
-    EXIT_SAVES.record_move_failed();
+/// In `IRONMAN_SAVE` (`0x5c7ac0`): the primary `.tmp -> .eu4` rename call and
+/// its return address (`0x5c88f4`), distinct from the earlier backup rename at
+/// `0x5c5522` (`0x5c5170`) whose failure does not prevent the primary save.
+const IRONMAN_PRIMARY_MOVE_CALL: usize = 0x5c88ef;
+const IRONMAN_PRIMARY_MOVE_RET: usize = 0x5c88f4;
+
+fn is_ironman_primary_move_caller(caller: usize, primary_return: usize) -> bool {
+    caller == primary_return
+}
+
+fn file_move_after(call: &mut Call) {
+    if call.result_as::<u8>().unwrap_or(0) == 0 {
+        let m = call.memory();
+        if is_ironman_primary_move_caller(call.caller(), m.at(IRONMAN_PRIMARY_MOVE_RET)) {
+            EXIT_SAVES.record_move_failed();
+        }
+    }
 }
 
 fn save_written(call: &mut Call) {
@@ -837,6 +852,16 @@ pub fn points() -> Vec<Point> {
         Point::jump(SETUP_BACK_RESTART, "66 c7 83 83 00 00 00 01 01", "setup back restart", setup_back_stub as *const () as usize, &SETUP_BACK_RESUME),
         Point::keep(SETUP_BACK_RESTART_DONE, "48 8d 8b 88 00 00 00", "setup back restart argument"),
         Point::observe(WRITE_SAVE, "48 89 5c 24 10 57 48 83 ec 20 48 8b f9", "save write", 1, None, Some(save_written)),
+        Point::observe(
+            crate::native::objects::campaign::functions::MOVE_FILE,
+            crate::native::objects::campaign::functions::MOVE_FILE_BYTES,
+            "ironman save file move",
+            2,
+            None,
+            Some(file_move_after),
+        ),
+        Point::keep(IRONMAN_PRIMARY_MOVE_CALL, "e8 bc d2 14 01", "ironman primary save rename call"),
+        Point::keep(IRONMAN_PRIMARY_MOVE_RET, "84 c0 0f 85 da fb ff ff", "ironman primary save rename return"),
         // A save that was not written answers other than 0, and is reported.
         Point::keep(0x5cbe8dusize, "80 7f 40 00 74 0c 85 db 74 08", "save write result"),
         Point::keep(AFTER_LOAD, "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 40 48 8b f9", "after in-game load"),
@@ -991,5 +1016,16 @@ mod tests {
         assert!(!QUIET_RESET.load(Ordering::Relaxed));
         assert!(!LOADING_IN_GAME.load(Ordering::Relaxed));
         assert!(!SETUP_SAVE_WAITED.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn move_failure_filter_only_flags_primary_ironman_rename() {
+        let base = 0x1400_0000usize;
+        let backup_ret = base + 0x5c5527;
+        let primary_ret = base + IRONMAN_PRIMARY_MOVE_RET;
+        assert!(!is_ironman_primary_move_caller(backup_ret, primary_ret));
+        assert!(is_ironman_primary_move_caller(primary_ret, primary_ret));
+        assert!(points().iter().any(|p| matches!(p.place, crate::native::points::Place::Rva(crate::native::objects::campaign::functions::MOVE_FILE))));
+        assert!(points().iter().any(|p| matches!(p.place, crate::native::points::Place::Rva(IRONMAN_PRIMARY_MOVE_RET))));
     }
 }

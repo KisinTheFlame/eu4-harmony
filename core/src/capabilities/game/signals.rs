@@ -10,7 +10,7 @@
 //!   army's route as it was is not one. Changes made by the core itself are
 //!   ignored.
 //!
-//! Hook callbacks only touch `BOUNDARY` and their thread's `ROUTES`; they
+//! Hook callbacks only touch `BOUNDARY` and their own `Call` stack state; they
 //! never take the runtime state, since some fire inside game functions that
 //! capabilities call.
 use super::{army, context_any, fail, orders, world_context, world_context_any, GResult, InWorld, Status, Tag, World};
@@ -23,7 +23,6 @@ use crate::{
     native::points::Point,
 };
 use eu4_harmony_remote::signals::Kind;
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -227,25 +226,17 @@ fn own_army_id(m: &Memory, address: usize) -> Option<u64> {
 /// the call, when it could be read.
 type Watched = (u64, Option<orders::Path>);
 
-thread_local! {
-    /// For each move or stop of the game's still running, innermost last:
-    /// the function observed, and what it is watched for, or nothing when it is
-    /// not.
-    static ROUTES: RefCell<Vec<(Option<usize>, Option<Watched>)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// The game moves or stops an army: an own army's route is kept, to see
-/// afterwards whether the call changed it.
+/// The game moves or stops an army: an own army's route is kept in this
+/// observer's per-call stack state, to see afterwards whether the call
+/// changed it. Non-player moves leave the state slot 0 with zero allocation.
 fn route_before(call: &mut Call) {
     let (m, army) = (&call.memory(), call.arg(0));
-    let watched = (|| {
-        if orders::own_mutation_thread() == crate::base::thread_id() || crate::session::sessions::loading() {
-            return None;
-        }
-        let id = own_army_id(m, army)?;
-        Some((id, orders::read_path(m, army + unit::PATH).ok()))
-    })();
-    ROUTES.with(|r| r.borrow_mut().push((call.observed(), watched)));
+    if orders::own_mutation_thread() == crate::base::thread_id() || crate::session::sessions::loading() {
+        return;
+    }
+    let Some(id) = own_army_id(m, army) else { return };
+    let watched: Watched = (id, orders::read_path(m, army + unit::PATH).ok());
+    call.set_state(Box::into_raw(Box::new(watched)) as usize);
 }
 
 /// An order is heard when the call left the army on another route, not when
@@ -253,16 +244,12 @@ fn route_before(call: &mut Call) {
 /// the game took it, and one the game takes but cannot carry out (a move onto
 /// the sea with no fleet there) changes nothing (docs/game/military/army-orders.md).
 fn route_after(call: &mut Call) {
-    let observed = call.observed();
-    let entry = ROUTES.with(|r| {
-        let mut r = r.borrow_mut();
-        if r.last().is_some_and(|(function, _)| *function == observed) {
-            r.pop()
-        } else {
-            None
-        }
-    });
-    let Some((_, Some((id, before)))) = entry else { return };
+    let ptr = call.state() as *mut Watched;
+    if ptr.is_null() {
+        return;
+    }
+    call.set_state(0);
+    let (id, before) = *unsafe { Box::from_raw(ptr) };
     let after = call.result().and_then(|_| orders::read_path(&call.memory(), call.arg(0) + unit::PATH).ok());
     if route_changed(before.as_ref(), after.as_ref()) {
         record(Change::Ordered(id));

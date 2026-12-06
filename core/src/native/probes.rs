@@ -4,7 +4,7 @@
 //! inlined no-op. In a developer build (`feature = "dev"`), `dev` installs
 //! concrete adapters for each domain once at bootstrap so lower nodes never
 //! depend on `dev`.
-use super::{hooks::Call, memory::Memory};
+use super::memory::Memory;
 
 /// Opaque token carried across a frame's `Present` call for performance timing.
 /// Its payload lives inside `dev::performance`, never leaked across this seam.
@@ -16,8 +16,6 @@ pub(crate) struct Submission;
 
 #[cfg(feature = "dev")]
 pub(crate) struct DayProbes {
-    pub(crate) day_begins: fn(&Call),
-    pub(crate) day_ends: fn(&Call),
     pub(crate) frame_check_before: fn(),
     pub(crate) frame_check_after: fn(),
 }
@@ -37,8 +35,6 @@ pub(crate) struct PerformanceProbes {
     pub(crate) submission_ends: fn(Submission, bool, bool),
     pub(crate) input_pumped: fn(u32, usize),
     pub(crate) device_reset: fn(),
-    pub(crate) save_begins: fn(&mut Call),
-    pub(crate) save_ends: fn(&mut Call),
 }
 
 #[cfg(feature = "dev")]
@@ -75,26 +71,6 @@ pub(crate) fn install_performance(probes: PerformanceProbes) {
 pub(crate) fn install_quarantine(probes: QuarantineProbes) {
     let _ = QUARANTINE.set(probes);
 }
-
-#[cfg(feature = "dev")]
-pub(crate) fn day_begins(call: &Call) {
-    if let Some(h) = DAY.get() {
-        (h.day_begins)(call);
-    }
-}
-#[cfg(not(feature = "dev"))]
-#[inline(always)]
-pub(crate) fn day_begins(_call: &Call) {}
-
-#[cfg(feature = "dev")]
-pub(crate) fn day_ends(call: &Call) {
-    if let Some(h) = DAY.get() {
-        (h.day_ends)(call);
-    }
-}
-#[cfg(not(feature = "dev"))]
-#[inline(always)]
-pub(crate) fn day_ends(_call: &Call) {}
 
 #[cfg(feature = "dev")]
 pub(crate) fn drawing_day_begins(m: &Memory) {
@@ -205,26 +181,6 @@ pub(crate) fn device_reset() {
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
 pub(crate) fn device_reset() {}
-
-#[cfg(feature = "dev")]
-pub(crate) fn save_begins(call: &mut Call) {
-    if let Some(h) = PERFORMANCE.get() {
-        (h.save_begins)(call);
-    }
-}
-#[cfg(not(feature = "dev"))]
-#[inline(always)]
-pub(crate) fn save_begins(_call: &mut Call) {}
-
-#[cfg(feature = "dev")]
-pub(crate) fn save_ends(call: &mut Call) {
-    if let Some(h) = PERFORMANCE.get() {
-        (h.save_ends)(call);
-    }
-}
-#[cfg(not(feature = "dev"))]
-#[inline(always)]
-pub(crate) fn save_ends(_call: &mut Call) {}
 
 #[cfg(feature = "dev")]
 pub(crate) fn quarantine_begin(repair: &'static str) {

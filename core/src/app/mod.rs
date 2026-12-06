@@ -110,20 +110,17 @@ fn wire_all() {
             }
         }
     });
-    speed::saving::background::set_on_move_failed(session::transition::note_file_move_failed);
     session::saves::set_hooks(session::saves::SaveHooks {
         collect_save_data: lua::collect_save_data,
         join_parallel_save: speed::saving::parallel::join,
         wait_background_save: speed::saving::background::wait,
     });
     session::day::set_hooks(session::day::DayHooks {
-        on_begin: |call| {
+        on_begin: || {
             capabilities::game::signals::day_begins();
             render::drawing::day_begins();
-            native::probes::day_begins(call);
         },
         on_end: |call| {
-            native::probes::day_ends(call);
             session::transition::day_ran();
             if !call.faulted() {
                 capabilities::game::time::day_passed(&call.memory(), render::drawing::cross_presentation_for_sim);

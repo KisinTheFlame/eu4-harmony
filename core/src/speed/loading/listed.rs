@@ -91,6 +91,14 @@ fn points() -> Vec<Point> {
         Point::observe(OPEN_WRITE, "40 55 41 56 41 57 48 83 ec 30 48 8d 6c 24 20 48", "PhysFS opens to write", 2, None, Some(written)),
         Point::observe(c"PHYSFS_mkdir", "40 55 41 54 41 55 41 56 41 57 48 83 ec 60 48 8d", "PhysFS makes a folder", 1, None, Some(written)),
         Point::observe(c"PHYSFS_delete", "40 55 48 83 ec 30 48 8d 6c 24 20 48 89 5d 20 48", "PhysFS removes a file", 1, None, Some(written)),
+        Point::observe(
+            crate::native::objects::campaign::functions::MOVE_FILE,
+            crate::native::objects::campaign::functions::MOVE_FILE_BYTES,
+            "listed-folders: file move",
+            2,
+            None,
+            Some(moved),
+        ),
         Point::keep(c"PHYSFS_getWriteDir", "40 53 48 83 ec 20 48 8b 0d db 1a 94 00 33 db e8", "PhysFS's write folder").recorded(WRITE_DIR.slot()),
     ]
 }
@@ -312,9 +320,11 @@ fn written(call: &mut Call) {
 /// Called after the game's file move (`0x1715bb0`) renames `from` to `to`
 /// inside the write folder via `_wrename` (bypassing PhysFS's own write hooks),
 /// closing the race window before `ReadDirectoryChangesW` fires.
-pub(crate) fn file_moved(from: *const c_char, to: *const c_char) {
-    invalidate_relative(from);
-    invalidate_relative(to);
+fn moved(call: &mut Call) {
+    if call.result_as::<u8>().unwrap_or(0) != 0 {
+        invalidate_relative(call.arg(0) as *const c_char);
+        invalidate_relative(call.arg(1) as *const c_char);
+    }
 }
 
 /// Answers PhysFS's question to an entry of the search path, if it is a

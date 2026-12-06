@@ -18,12 +18,14 @@
 #include <utility>
 
 using Word = uintptr_t;
+constexpr size_t kObserverStates = 8;
 struct HookFrame {
     Word args[12];
     Word result;
     Word return_address;
     Word observers;
     Word fault;
+    Word state[kObserverStates];
 };
 using Callback = void (*)(HookFrame*);
 // One observed function. `observers` is the Rust side's, handed back in every
@@ -55,7 +57,7 @@ extern "C" Word eu4h_invoke_original(Word target, const Word* args, void* xmms);
 // passed in, the four registers spilled into their home space and then the
 // stack. `xmms` points to the 16-byte-aligned spill area holding `xmm0..xmm3`.
 extern "C" Word eu4h_observe(const Slot* slot, const Word* stack, void* xmms) {
-    HookFrame frame{{}, 0, stack[0], slot->observers, 0};
+    HookFrame frame{{}, 0, stack[0], slot->observers, 0, {}};
     for (unsigned i = 0; i < slot->argc; ++i) frame.args[i] = stack[1 + i];
     if (slot->before) slot->before(&frame);
     __try {
@@ -135,14 +137,16 @@ extern "C" void eu4h_observer_seal() {
     stub_used = kStubPage;
     ReleaseSRWLockExclusive(&stub_lock);
 }
-// The HookFrame's size and where its fields after args lie, for the Rust side
-// to check its own against.
-extern "C" void eu4h_hook_frame_layout(size_t out[5]) {
+// The HookFrame's size, where its fields after args lie, and the stub length,
+// for the Rust side to check its own against.
+extern "C" void eu4h_hook_frame_layout(size_t out[7]) {
     out[0] = sizeof(HookFrame);
     out[1] = offsetof(HookFrame, result);
     out[2] = offsetof(HookFrame, return_address);
     out[3] = offsetof(HookFrame, observers);
     out[4] = offsetof(HookFrame, fault);
+    out[5] = offsetof(HookFrame, state);
+    out[6] = kStub;
 }
 
 // Where a fault happened: the instruction, and for an access violation the

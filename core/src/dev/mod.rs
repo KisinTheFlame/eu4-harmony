@@ -42,18 +42,6 @@ pub(crate) fn install_probes() {
     use crate::native::probes::{self, DayProbes, DrawingProbes, PerformanceProbes, QuarantineProbes};
 
     probes::install_day(DayProbes {
-        day_begins: |call| {
-            if options::options().crossings.enabled {
-                crossings::day_begins(&call.memory());
-            }
-            performance_hooks::day_begins(call);
-        },
-        day_ends: |call| {
-            performance_hooks::day_ends(call);
-            if options::options().crossings.enabled {
-                crossings::day_ends();
-            }
-        },
         frame_check_before: || {
             if options::options().crossings.enabled {
                 crossings::check_before();
@@ -79,8 +67,6 @@ pub(crate) fn install_probes() {
         submission_ends: performance::probe_submission_ends,
         input_pumped: performance::input_pumped,
         device_reset: || performance::interruption("device reset"),
-        save_begins: performance_hooks::save_begins,
-        save_ends: performance_hooks::save_ends,
     });
 
     probes::install_quarantine(QuarantineProbes {
@@ -155,17 +141,6 @@ pub(crate) fn speed_switches() -> (&'static [String], &'static [String]) {
 #[inline(always)]
 pub(crate) fn speed_switches() -> (&'static [String], &'static [String]) {
     (&[], &[])
-}
-
-#[cfg(feature = "dev")]
-pub(crate) fn keep_shared_speed_points() -> bool {
-    options::options().performance.enabled
-}
-
-#[cfg(not(feature = "dev"))]
-#[inline(always)]
-pub(crate) const fn keep_shared_speed_points() -> bool {
-    false
 }
 
 /// Repair-related developer switches forwarded to `repairs::Config` by `app`.

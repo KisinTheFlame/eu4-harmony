@@ -25,7 +25,6 @@ fn framework() -> Vec<Point> {
     all.extend(crate::text::points());
     all.extend(crate::render::points());
     all.extend(crate::speed::loading_times::points());
-    all.extend(crate::speed::saving::background::move_points());
     all
 }
 
@@ -48,7 +47,7 @@ pub(crate) fn speed_up_points(name: &str) -> Option<Vec<Point>> {
 
 pub(crate) fn installed(m: Memory) -> Vec<Point> {
     let mut all = framework();
-    all.extend(super::speed_registry::installed(crate::dev::keep_shared_speed_points()));
+    all.extend(super::speed_registry::installed());
     crate::dev::installed_points(m, &mut all);
     all
 }

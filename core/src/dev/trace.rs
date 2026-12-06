@@ -24,7 +24,6 @@ use crate::native::hooks::Call;
 use crate::native::memory::Memory;
 use crate::native::points::Point;
 use eu4_harmony_analysis as analysis;
-use std::cell::RefCell;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -66,11 +65,6 @@ struct Time {
     date: Option<i32>,
     argument: usize,
     field: Option<u64>,
-}
-
-thread_local! {
-    /// This thread's traced calls still running, innermost last.
-    static RUNNING: RefCell<Vec<Running>> = const { RefCell::new(Vec::new()) };
 }
 
 const TIMES_HEADER: &str = "function\tthread\tstart\tend\tdate\targument\tfield\n";
@@ -168,7 +162,10 @@ fn before(call: &mut Call) {
             field: traced.field.and_then(|f| m.u64(argument.wrapping_add(f)).ok()),
         }
     });
-    RUNNING.with(|r| r.borrow_mut().push(Running { logged: logged.then_some(n), time }));
+    if logged || time.is_some() {
+        let running = Running { logged: logged.then_some(n), time };
+        call.set_state(Box::into_raw(Box::new(running)) as usize);
+    }
     if !logged {
         if n == limit {
             log!("trace {:#x}: later calls not logged", traced.rva);
@@ -187,9 +184,13 @@ fn before(call: &mut Call) {
 }
 
 fn after(call: &mut Call) {
+    let ptr = call.state() as *mut Running;
+    if ptr.is_null() {
+        return;
+    }
+    call.set_state(0);
+    let running = *unsafe { Box::from_raw(ptr) };
     let Some((traced, m)) = traced(call) else { return };
-    // The call returning is this thread's innermost traced one.
-    let Some(running) = RUNNING.with(|r| r.borrow_mut().pop()) else { return };
     if let (Some(mut time), Some(origin)) = (running.time, TIMED.get()) {
         time.end = origin.elapsed();
         TIMES.lock().unwrap_or_else(|e| e.into_inner()).push(time);

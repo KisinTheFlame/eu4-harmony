@@ -47,8 +47,8 @@ pub(crate) fn points() -> Vec<Point> {
 }
 
 /// The points startup installs: those of the speed-ups not left to the game.
-pub(crate) fn installed(keep_shared: bool) -> Vec<Point> {
-    speed_up::installed_points(&ALL, keep_shared)
+pub(crate) fn installed() -> Vec<Point> {
+    speed_up::installed_points(&ALL)
 }
 
 /// Validates `dev.toml`'s speed-up switches and installs the plan once.
