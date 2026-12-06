@@ -202,7 +202,6 @@ dependencies = [
  "eu4-harmony-manifest",
  "eu4-harmony-remote",
  "lewton",
- "miniz_oxide",
  "reqwest",
  "serde",
  "serde_json",
