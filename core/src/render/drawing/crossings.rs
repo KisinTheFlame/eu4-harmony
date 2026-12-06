@@ -229,7 +229,7 @@ pub(super) fn points() -> Vec<Point> {
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches", "An event's window, met half made"): the RVA, its first
 /// bytes, what it is, the arguments it reads.
-const CROSSINGS_AT: [(usize, &str, &str, u32); 8] = [
+const CROSSINGS_AT: [(usize, &str, &str, u32); 9] = [
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
@@ -238,6 +238,7 @@ const CROSSINGS_AT: [(usize, &str, &str, u32); 8] = [
     (0xe428b0, "48 89 5c 24 08", "a country's window to the player", 4),
     (0x123f800, "48 89 5c 24 10", "an item of the message list", 4),
     (0x828c00, "48 89 5c 24 08", "an event's window shown to the player", 4),
+    (0x78f040, "48 89 5c 24 08", "canal map graphics updated", 1),
 ];
 
 fn crossed(call: &mut Call) {
