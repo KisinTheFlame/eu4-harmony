@@ -1419,7 +1419,7 @@ fn stop() {
     log!("drawing: the game quits; the simulation thread stopped");
 }
 
-/// Called from `signals::daily_before`.
+/// Called from `session::day` (wired by `app`).
 pub fn day_begins() {
     if !on_sim() || !drawing_on() {
         return;
@@ -1428,7 +1428,7 @@ pub fn day_begins() {
     crate::native::probes::drawing_day_begins(&crate::native::hooked_memory());
 }
 
-/// Called from `signals::daily_after`.
+/// Called from `session::day` (wired by `app`).
 pub fn day_ends() {
     if !on_sim() {
         return;

@@ -476,7 +476,7 @@ unsafe extern "C" fn in_game_load(request: usize) -> u32 {
             log!("leave: refused a re-entrant in-game load while another load is already running");
             return 1;
         }
-        if super::hooks().is_some_and(|h| (h.in_day)()) {
+        if crate::session::day::in_day() {
             log!("leave: refused an in-game load while a daily update is on the stack");
             return 1;
         }

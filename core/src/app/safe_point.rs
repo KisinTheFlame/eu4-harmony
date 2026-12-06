@@ -282,7 +282,7 @@ pub fn presented() {
     // `0x14c25a0(app, 0)`) leave `CWorld::DailyUpdate` live on the stack:
     // wait for the enclosing normal frame instead of running remote requests
     // or flipping `sessions::at` mid-day.
-    match decide_presented(game::signals::in_day(), &GAME_FRAME, &MAIN_MENU) {
+    match decide_presented(crate::session::day::in_day(), &GAME_FRAME, &MAIN_MENU) {
         PresentedAction::SkipInDay | PresentedAction::GameFrameRan => {}
         PresentedAction::MainMenu(frontend) => {
             let Some(m) = crate::native::memory() else { return };
