@@ -5,7 +5,6 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 description = "EU4 Harmony core: discovers mods, splices their UI and runs their extensions"
-build = "build.rs"
 
 [lib]
 name = "eu4_harmony_core"
@@ -14,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 eu4-harmony-core-base = { path = "base" }
 eu4-harmony-core-macros = { path = "macros" }
+eu4-harmony-core-native-sys = { path = "native-sys" }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-logging = { path = "../logging" }
@@ -81,9 +81,6 @@ windows = { workspace = true, features = [
 eu4-harmony-analysis = { path = "../analysis", optional = true }
 # A developer build's options, in dev.toml (src/base/dev_options.rs).
 toml = { workspace = true, optional = true }
-
-[build-dependencies]
-cc = { workspace = true }
 
 [dev-dependencies]
 eu4-harmony-analysis = { path = "../analysis" }
