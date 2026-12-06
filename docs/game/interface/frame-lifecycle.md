@@ -61,6 +61,7 @@ What they are, by the strings they load and the source files their asserts name:
 | A unit made | a native uprising (`0x75f630`) and others → the unit's constructor (`0xd3acd0`, `unit.cpp`) → `0x1448880` | `0x1094e30`, `0x1095870`, `0x1326c60` (_inferred_: the unit's model on the map) |
 | A government reform | `0x2ee280` → `0x7b0670` (`government_reform_stack.cpp`) → `0x7b1e10` → `0x1323560` | `idle` (_inferred_: an animation's state) |
 | A new age | the month (`0x75d690`) → `0x771000` (`new_age`) | Its window (`0xded0f0`, `new_age_objectives_entry`) |
+| A canal added or removed | `add_canal` (`0x681690`) / `remove_canal` (`0x681f90`) → `0x78fb30` → `0x78f040` | Loading-font text (`0x10b3600`, `CANAL_CONSTRUCTION`), `CGraphicalMap` ambient-object hidden flags (`0x78ee30`), the canal bitmap (`[0x233fed8] + 0x300`, via `0x8869e0`), and `pdxmap + 0x11e8` canal river-layer geometry (`0x12e0dd0` → `0x12e18b0` → `0x12e1cd0` + `0x12e15e0`) |
 | The frames inside a day | `0x758430` → `0x769ea0` → `0x14c25a0` | A whole frame, its drawing included |
 
 Through pointers, and so not in the graph, the day also calls the in-game idler's daily refresh (slot `+0x2a8`, `0x8339f0`, which calls the minimap `0x10b6c50` and the date's text among 17 functions) and its monthly refresh (`+0x2b0`, `0x81e280`) ([architecture.md](../program/architecture.md), "Time"); and the commands, executed in the same frame as the day, reach the interface as the player's own actions do.
