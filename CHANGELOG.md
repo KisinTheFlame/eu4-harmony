@@ -2,6 +2,14 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.1.2
+
+- **Canal construction crash**: Fixed an issue where building or removing a canal (such as the Suez, Kiel, or Panama Canal) could crash the game while updating canal map graphics.
+- **Multi-library Steam detection & startup warning**: Fixed an issue where Harmony could silently fail to load when EU4 and Steam Workshop content lived in different Steam libraries, and added a localized warning dialog before launch if the Harmony core is missing or cannot load (re-copy `version.dll` from the Workshop folder once to get this update on an existing install).
+- **More readable crash records**: Crash call stacks in `core.log` now include readable Harmony labels to make troubleshooting reports faster to diagnose.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.1.1.
+
 ## 1.1.1
 
 - **Deadband 100% optical calibration for system fonts**: kept well-proportioned fonts (such as bundled Harmony Serif SC, Arial, and Georgia) bit-for-bit unchanged at `100%` while still lifting heavily padded Windows fonts (such as Microsoft YaHei, LXGW WenKai, Source Han Serif JP, Meiryo, Segoe UI, and Calibri) and calming overly tight fonts (such as SimHei and SimSun) without clipping.

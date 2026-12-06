@@ -1,6 +1,115 @@
 {
   "releases": [
     {
+      "version": "1.1.2",
+      "languages": {
+        "english": {
+          "summary": "Fixed a crash when building or removing canals, and improved Steam library detection and startup warnings.",
+          "highlights": [
+            {
+              "title": "Fixed a crash when building or removing canals",
+              "detail": "Fixed an issue where building or removing a canal (such as the Suez, Kiel, or Panama Canal) could crash the game while updating the map."
+            },
+            {
+              "title": "Better multi-library Steam support and startup warnings",
+              "detail": "Fixed an issue where Harmony could silently fail to load when EU4 and Workshop files were in different Steam libraries, and added a clear startup warning if the core file is missing. Copy version.dll again from the Workshop folder once to get this update."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Correction d'un plantage lié aux canaux, meilleure détection des bibliothèques Steam et avertissements de démarrage plus clairs.",
+          "highlights": [
+            {
+              "title": "Plantage corrigé lors de la construction ou suppression d'un canal",
+              "detail": "Correction d'un problème qui pouvait faire planter le jeu lors de la construction ou de la suppression d'un canal (Suez, Kiel ou Panama) pendant la mise à jour de la carte."
+            },
+            {
+              "title": "Meilleure prise en charge multi-bibliothèques Steam et alertes claires",
+              "detail": "Correction d'un problème qui empêchait silencieusement Harmony de se charger lorsque EU4 et le Workshop se trouvaient dans des bibliothèques Steam différentes, avec désormais un avertissement clair si le fichier principal manque. Recopiez version.dll une fois depuis le dossier Workshop pour en profiter."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Absturz bei Kanälen behoben sowie bessere Erkennung mehrerer Steam-Bibliotheken und klarere Startwarnungen.",
+          "highlights": [
+            {
+              "title": "Absturz beim Bau oder Abriss von Kanälen behoben",
+              "detail": "Ein Problem wurde behoben, das beim Bau oder Entfernen eines Kanals (wie Suez-, Nord-Ostsee- oder Panamakanal) während der Kartenaktualisierung zum Absturz führen konnte."
+            },
+            {
+              "title": "Bessere Steam-Bibliothekserkennung und Startwarnung",
+              "detail": "Ein Problem wurde behoben, durch das Harmony stillschweigend nicht geladen wurde, wenn EU4 und Workshop-Inhalte in verschiedenen Steam-Bibliotheken lagen. Fehlt die Kerndatei, erscheint nun vor dem Start eine klare Warnung. Kopiere version.dll dafür einmal neu aus dem Workshop-Ordner."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Se corrigió un cierre inesperado con canales y se mejoró la detección de bibliotecas de Steam y los avisos al iniciar.",
+          "highlights": [
+            {
+              "title": "Cierre inesperado corregido al construir o eliminar canales",
+              "detail": "Se corrigió un problema que podía cerrar el juego al construir o eliminar un canal (como el de Suez, Kiel o Panamá) mientras se actualizaba el mapa."
+            },
+            {
+              "title": "Mejor compatibilidad con varias bibliotecas de Steam y avisos claros",
+              "detail": "Se corrigió un problema por el que Harmony podía no cargarse sin avisar si EU4 y el Workshop estaban en distintas bibliotecas de Steam, y ahora muestra un aviso claro si falta el archivo principal. Vuelve a copiar version.dll una vez desde la carpeta del Workshop para aplicar esta mejora."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复修建或拆除运河时可能闪退的问题，并改进多 Steam 游戏库查找与缺失核心时的启动提醒。",
+          "highlights": [
+            {
+              "title": "修复修建或拆除运河时可能闪退",
+              "detail": "修复了一个问题，曾导致修建或拆除运河（如苏伊士、基尔或巴拿马运河）刷新地图画面时游戏可能闪退。"
+            },
+            {
+              "title": "支持跨 Steam 游戏库查找并在缺失核心时弹窗提醒",
+              "detail": "修复了一个问题，曾导致游戏本体与创意工坊不在同一个 Steam 库时 Harmony 静默失效；如果核心文件缺失或无法加载，现在启动前会弹出中文提示告知处理方法。已有用户从工坊目录重新复制一次 version.dll 即可生效。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復修建或拆除運河時可能閃退的問題，並改進多 Steam 遊戲庫尋找與缺少核心時的啟動提醒。",
+          "highlights": [
+            {
+              "title": "修復修建或拆除運河時可能閃退",
+              "detail": "修復了一個問題，曾導致修建或拆除運河（如蘇伊士、基爾或巴拿馬運河）更新地圖畫面時遊戲可能閃退。"
+            },
+            {
+              "title": "支援跨 Steam 遊戲庫尋找並在缺少核心時顯示提醒",
+              "detail": "修復了一個問題，曾導致遊戲本體與工作坊不在同一個 Steam 庫時 Harmony 靜默失效；若核心檔案遺失或無法載入，現在啟動前會跳出提醒告知處理方式。現有使用者從工作坊資料夾重新複製一次 version.dll 即可生效。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "運河の建設・撤去時のクラッシュを修正し、複数 Steam ライブラリの検出と起動時の警告表示を改善しました。",
+          "highlights": [
+            {
+              "title": "運河の建設・撤去時のクラッシュを修正",
+              "detail": "スエズ・キール・パナマなどの運河を建設または撤去して地図表示を更新する際、ゲームがクラッシュすることがあった問題を修正しました。"
+            },
+            {
+              "title": "複数 Steam ライブラリ対応と起動時の分かりやすい警告",
+              "detail": "EU4 本体とワークショップが別の Steam ライブラリにある場合に Harmony が無言で読み込まれない問題を修正し、コアファイルが見つからない時は起動前に警告を表示するようにしました。既存環境ではワークショップフォルダから version.dll を一度コピーし直すと反映されます。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "운하 건설·철거 시 발생하던 충돌을 수정하고, 여러 Steam 라이브러리 검색과 시작 시 경고 안내를 개선했습니다.",
+          "highlights": [
+            {
+              "title": "운하 건설·철거 시 충돌 수정",
+              "detail": "수에즈·킬·파나마 같은 운하를 건설하거나 철거하며 지도를 갱신할 때 게임이 충돌할 수 있던 문제를 수정했습니다."
+            },
+            {
+              "title": "여러 Steam 라이브러리 지원 및 시작 시 경고 표시",
+              "detail": "EU4 본체와 창작마당이 서로 다른 Steam 라이브러리에 있을 때 Harmony가 안내 없이 불러와지지 않던 문제를 수정하고, 핵심 파일이 없거나 불러오지 못할 때 시작 전 명확한 경고를 표시합니다. 기존 설치에서는 창작마당 폴더의 version.dll을 한 번 다시 복사하면 적용됩니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.1.1",
       "languages": {
         "english": {
