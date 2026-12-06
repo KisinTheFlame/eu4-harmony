@@ -8,7 +8,7 @@ use super::{
     hooks::{self, ObservedEntry, Observer},
     memory::Memory,
 };
-use crate::base::Result;
+use eu4_harmony_core_base::Result;
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::marker::PhantomData;
@@ -70,11 +70,12 @@ pub struct Resume {
 /// Declares the places a jump stub continues at: a slot for each, which the
 /// stub jumps through (`jmp qword ptr [rip + {slot}]`), and the list its
 /// [`Point::jump`] takes.
+#[macro_export]
 macro_rules! resume {
     ($list:ident: $($slot:ident = $rva:expr),+ $(,)?) => {
-        $(static $slot: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);)+
-        static $list: [$crate::native::points::Resume; [$(stringify!($slot)),+].len()] =
-            [$($crate::native::points::Resume { rva: $rva, address: &$slot }),+];
+        $(static $slot: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);)+
+        static $list: [$crate::points::Resume; [$(stringify!($slot)),+].len()] =
+            [$($crate::points::Resume { rva: $rva, address: &$slot }),+];
     };
 }
 
@@ -84,6 +85,12 @@ macro_rules! resume {
 pub struct Function<F> {
     address: AtomicUsize,
     kind: PhantomData<F>,
+}
+
+impl<F: Copy> Default for Function<F> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<F: Copy> Function<F> {
@@ -255,10 +262,10 @@ impl Point {
 /// last: each point's bytes and the address right after them, where a call
 /// among them returns or a jump stub continues; a method's function; and the
 /// numbers a point's bytes use, which a test finds in them.
-struct Checked(Vec<(usize, usize)>);
+pub struct Checked(Vec<(usize, usize)>);
 
 impl Checked {
-    fn of(points: &[Point]) -> Self {
+    pub fn of(points: &[Point]) -> Self {
         let mut ranges = Vec::new();
         for point in points {
             let Place::Rva(rva) = point.place else { continue };
@@ -279,30 +286,44 @@ impl Checked {
         Self(merged)
     }
 
-    fn contains(&self, rva: usize) -> bool {
+    pub fn contains(&self, rva: usize) -> bool {
         let after = self.0.partition_point(|&(start, _)| start <= rva);
         after > 0 && rva <= self.0[after - 1].1
     }
 }
 
 static CHECKED: OnceLock<Checked> = OnceLock::new();
+static FALLBACK_DECLARED: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Records the declared dependency points once at startup so [`checks`]
 /// recognizes every verified RVA without a back-channel provider.
-pub(crate) fn register_checked(points: &[Point]) {
+pub fn register_checked(points: &[Point]) {
     let _ = CHECKED.set(Checked::of(points));
+}
+
+/// Registers a lazy fallback provider of declared points for downstream test
+/// binaries (such as `eu4-harmony-core`'s unit tests) before [`register_checked`]
+/// is called. Allocation-free so it is safe to call from `.CRT$XCU`.
+#[cfg(any(test, feature = "testing"))]
+pub fn set_fallback_declared(provider: fn() -> Vec<Point>) {
+    FALLBACK_DECLARED.store(provider as *mut (), Ordering::Release);
 }
 
 /// Whether a dependency point checks the game's bytes at `rva`, or a point's
 /// bytes use it: one of the points this build declares, which the offline
 /// checks check.
-pub(crate) fn checks(rva: usize) -> bool {
+pub fn checks(rva: usize) -> bool {
     CHECKED
         .get_or_init(|| {
-            #[cfg(test)]
-            let points = crate::app::this_build::declared();
-            #[cfg(not(test))]
-            let points: Vec<Point> = Vec::new();
+            let raw = FALLBACK_DECLARED.load(Ordering::Acquire);
+            let points = if raw.is_null() {
+                Vec::new()
+            } else {
+                // SAFETY: `FALLBACK_DECLARED` is written only by `set_fallback_declared`
+                // with a `fn() -> Vec<Point>` function pointer.
+                let provider: fn() -> Vec<Point> = unsafe { std::mem::transmute(raw) };
+                provider()
+            };
             Checked::of(&points)
         })
         .contains(rva)
@@ -319,7 +340,7 @@ pub struct Installed {
 /// A JMP rel32, which is what a hook writes at its target.
 const HOOK_LEN: usize = 5;
 
-fn hex(text: &str) -> Result<Vec<u8>> {
+pub fn hex(text: &str) -> Result<Vec<u8>> {
     text.split_whitespace().map(|b| u8::from_str_radix(b, 16).ok().filter(|_| b.len() == 2).ok_or_else(|| format!("{b:?} is not a byte in hex"))).collect()
 }
 
@@ -329,9 +350,9 @@ fn spaced(bytes: &[u8]) -> String {
 
 /// Finds what a place names outside `eu4.exe`'s RVAs: a function it exports
 /// by name, and where another module is loaded.
-struct Lookup<'a> {
-    export: &'a dyn Fn(&CStr) -> Result<usize>,
-    module: &'a dyn Fn(Module) -> Result<usize>,
+pub struct Lookup<'a> {
+    pub export: &'a dyn Fn(&CStr) -> Result<usize>,
+    pub module: &'a dyn Fn(Module) -> Result<usize>,
 }
 
 /// `eu4.exe`'s own exports, in the running game.
@@ -360,7 +381,7 @@ fn resolve(m: Memory, place: Place, lookup: &Lookup) -> Result<usize> {
     }
 }
 
-fn describe(point: &Point) -> String {
+pub fn describe(point: &Point) -> String {
     match point.place {
         Place::Rva(rva) => format!("{} at {rva:#x}", point.what),
         Place::Export(name) => format!("{} ({})", point.what, name.to_string_lossy()),
@@ -381,7 +402,7 @@ fn changed_len(point: &Point, expected: usize) -> usize {
 
 /// What is wrong with how a point is written, whatever the game holds: bytes
 /// that do not parse, a replacement of another length, too little to hook.
-fn malformed(point: &Point) -> Vec<String> {
+pub fn malformed(point: &Point) -> Vec<String> {
     if point.method.is_some() || point.import.is_some() {
         let keeps = point.bytes.is_empty() && matches!(point.action, Action::Keep | Action::Redirect { .. });
         return if keeps { Vec::new() } else { vec![format!("{}: a method or an import only names its function", describe(point))] };
@@ -416,7 +437,7 @@ fn malformed(point: &Point) -> Vec<String> {
 /// Refuses two points that change the same bytes, except multiple
 /// [`Action::Observe`] points at the exact same address (up to
 /// [`hooks::MAX_OBSERVERS`]), which [`apply`] combines into one hook.
-fn disjoint(points: &[Point], addresses: &[usize]) -> Result<()> {
+pub fn disjoint(points: &[Point], addresses: &[usize]) -> Result<()> {
     let mut observe_counts: HashMap<usize, (usize, &Point)> = HashMap::new();
     let mut changed: Vec<(usize, usize, &Point)> = Vec::new();
     for (p, &at) in points.iter().zip(addresses) {
@@ -446,7 +467,7 @@ fn disjoint(points: &[Point], addresses: &[usize]) -> Result<()> {
 }
 
 /// Resolves every point and compares its bytes, reporting every mismatch.
-fn check(m: Memory, points: &[Point], lookup: &Lookup) -> Result<Vec<usize>> {
+pub fn check(m: Memory, points: &[Point], lookup: &Lookup) -> Result<Vec<usize>> {
     let mut addresses = Vec::with_capacity(points.len());
     let mut problems = Vec::new();
     for point in points {
@@ -620,7 +641,7 @@ fn format_place_rva(m: Memory, at: usize) -> String {
 /// Annotates a crash stack address using the installed dependency points,
 /// observer stubs, jump stubs, and MinHook trampolines. Lock-free and safe to
 /// call during crash handling.
-pub(crate) fn annotate(address: usize, function_entry: Option<usize>) -> Option<String> {
+pub fn annotate(address: usize, function_entry: Option<usize>) -> Option<String> {
     let ptr = INSTALLED_SITES.load(Ordering::Acquire);
     if ptr.is_null() {
         return None;
@@ -769,7 +790,7 @@ fn name_jump_stubs(points: &[Point], addresses: &[usize]) {
     pairs.sort_unstable_by_key(|&(stub, _)| stub);
     if pairs.len() > JUMP_STUBS_KEPT {
         static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        crate::base::broken_invariant(
+        eu4_harmony_core_base::broken_invariant(
             &REPORTED,
             format_args!("points: {} jump stubs exceed JUMP_STUBS_KEPT ({JUMP_STUBS_KEPT}); truncating unwind table", pairs.len()),
         );
@@ -786,7 +807,7 @@ fn name_jump_stubs(points: &[Point], addresses: &[usize]) {
 
 /// Returns the 1-based entry index in [`JUMP_STUBS`] whose stub contains
 /// `return_address`, for `eu4h_call_rust`'s machine-frame unwind lookup.
-pub(crate) fn jump_stub_index(return_address: usize) -> Option<u32> {
+pub fn jump_stub_index(return_address: usize) -> Option<u32> {
     const STUB_SIZE: usize = 0x400;
     let count = JUMP_STUBS.count.load(Ordering::Acquire).min(JUMP_STUBS_KEPT);
     let i = (0..count).collect::<Vec<_>>();
@@ -817,7 +838,7 @@ pub fn install(m: Memory, points: &[Point]) -> Result<Installed> {
 /// `b"..."`, `c"..."`), raw string (`r#"..."#`, `br#"..."#`, `cr#"..."#`), or
 /// char/byte literal (`'x'`, `'\''`, `b'"'`) starting at `b[i]`.
 /// Returns `Some((next_index, is_comment))`.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 fn skip_rust_non_code(b: &[u8], i: usize) -> Option<(usize, bool)> {
     fn is_ident_byte(c: u8) -> bool {
         c.is_ascii_alphanumeric() || c == b'_'
@@ -931,8 +952,8 @@ fn skip_rust_non_code(b: &[u8], i: usize) -> Option<(usize, bool)> {
 /// single item/field/variant/statement each governs, handling comments, strings,
 /// raw strings, byte/char literals, comma-terminated items, and multi-brace
 /// `const`/`static` items.
-#[cfg(test)]
-pub(crate) fn strip_cfg_test_items(src: &str) -> String {
+#[cfg(any(test, feature = "testing"))]
+pub fn strip_cfg_test_items(src: &str) -> String {
     fn cfg_test_attr_end(b: &[u8], i: usize) -> Option<usize> {
         let n = b.len();
         if i + 2 >= n || b[i] != b'#' || b[i + 1] != b'[' {
@@ -1126,8 +1147,8 @@ pub(crate) fn strip_cfg_test_items(src: &str) -> String {
 
 /// Strips `#[cfg(test)]` items and all comments while preserving string/char
 /// literals intact (using [`skip_rust_non_code`]).
-#[cfg(test)]
-pub(crate) fn strip_comments_and_cfg_test(src: &str) -> String {
+#[cfg(any(test, feature = "testing"))]
+pub fn strip_comments_and_cfg_test(src: &str) -> String {
     let prod = strip_cfg_test_items(src);
     let b = prod.as_bytes();
     let n = b.len();
@@ -1155,8 +1176,8 @@ pub(crate) fn strip_comments_and_cfg_test(src: &str) -> String {
 /// string/char literals with spaces (preserving quotes and newlines), so naive
 /// delimiter scans (`{`, `}`, `(`, `)`) and identifier searches never match
 /// inside comments or literal text.
-#[cfg(test)]
-pub(crate) fn blank_non_code_after_cfg_test(src: &str) -> String {
+#[cfg(any(test, feature = "testing"))]
+pub fn blank_non_code_after_cfg_test(src: &str) -> String {
     let prod = strip_cfg_test_items(src);
     let b = prod.as_bytes();
     let n = b.len();
@@ -1405,239 +1426,6 @@ mod tests {
         assert_eq!(call(good, 10), 34);
     }
 
-    /// How every point is written, without the game: its bytes parse, a
-    /// replacement keeps their length, a hook has room, and no two points
-    /// change the same bytes.
-    #[test]
-    fn every_point_is_well_formed() {
-        let points = crate::app::this_build::declared();
-        let problems: Vec<String> = points.iter().flat_map(malformed).collect();
-        assert!(problems.is_empty(), "{problems:#?}");
-        // Exports are far from the image and from each other.
-        let addresses: Vec<usize> = points
-            .iter()
-            .enumerate()
-            .map(|(i, p)| match p.place {
-                Place::Rva(rva) => rva,
-                Place::Export(_) => 0x1_0000_0000 + 0x1000 * i,
-                // Another module lies far from the image and from exports.
-                Place::In(_, rva) => 0x10_0000_0000 + rva,
-            })
-            .collect();
-        disjoint(&points, &addresses).unwrap();
-    }
-
-    /// A jump stub continues where a point checks the code: inside one's
-    /// bytes, or right after them, where the jump's own bytes end.
-    #[test]
-    fn every_jump_resumes_at_code_a_point_checks() {
-        let points = crate::app::this_build::declared();
-        let checked: Vec<(usize, usize)> = points
-            .iter()
-            .filter(|p| p.method.is_none())
-            .filter_map(|p| match p.place {
-                Place::Rva(rva) => Some((rva, rva + p.bytes.split_whitespace().count())),
-                Place::Export(_) | Place::In(..) => None,
-            })
-            .collect();
-        let mut loose = Vec::new();
-        for point in &points {
-            if let Action::Jump { resume, .. } = point.action {
-                for r in resume.iter().filter(|r| !checked.iter().any(|&(start, end)| (start..=end).contains(&r.rva))) {
-                    loose.push(format!("{} resumes at {:#x}, which no point checks", describe(point), r.rva));
-                }
-            }
-        }
-        assert!(loose.is_empty(), "{loose:#?}");
-    }
-
-    /// Every point carries in its own bytes, decoded where they lie, the
-    /// numbers it says it uses: a named field or global and the instruction
-    /// kept for it cannot drift apart.
-    #[test]
-    fn every_point_uses_what_it_names() {
-        let mut wrong = Vec::new();
-        for point in crate::app::this_build::declared().iter().filter(|p| !p.uses.is_empty()) {
-            let Place::Rva(rva) = point.place else { continue };
-            let code = eu4_harmony_analysis::instructions(&hex(point.bytes).unwrap(), rva);
-            let carried: Vec<u64> = code.iter().flat_map(eu4_harmony_analysis::values).collect();
-            for &value in point.uses {
-                if !carried.contains(&(value as u64)) {
-                    wrong.push(format!("{} does not use {value:#x}", describe(point)));
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "{wrong:#?}");
-    }
-
-    /// The least RVA a constant counts as an address from: above every
-    /// field's offset (the largest, 0x32604, is the interface's), below the
-    /// game's code.
-    const IMAGE: usize = 1 << 18;
-
-    /// The game addresses a source file names: the constants of at least
-    /// `IMAGE`, and the places its points are given, as a number or as one
-    /// of its constants.
-    fn addresses_named(text: &str) -> std::collections::BTreeSet<usize> {
-        let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
-        let mut constants = std::collections::HashMap::new();
-        let mut named = std::collections::BTreeSet::new();
-        for line in text.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
-            // A game function, wherever it is declared: its RVA.
-            for (at, _) in line.match_indices("GameFunction::at(") {
-                let value = line[at + "GameFunction::at(".len()..].split(')').next().and_then(hex);
-                if let Some(value) = value {
-                    named.insert(value);
-                    if let Some((name, _)) = line.split_once("const ").and_then(|(_, rest)| rest.split_once(": GameFunction<")) {
-                        constants.insert(name.to_string(), value);
-                    }
-                }
-            }
-            let Some((_, rest)) = line.split_once("const ") else { continue };
-            // An array of them: each of its numbers.
-            if let Some((_, values)) = rest.split_once("] = [").filter(|(kind, _)| kind.contains(": [usize; ")) {
-                named.extend(values.trim_end_matches("];").split(',').filter_map(|v| hex(v.trim())).filter(|&v| v >= IMAGE));
-                continue;
-            }
-            let Some((name, value)) = rest.split_once(": usize = ") else { continue };
-            if let Some(value) = hex(value.trim_end_matches(';')) {
-                constants.insert(name.to_string(), value);
-                if value >= IMAGE {
-                    named.insert(value);
-                }
-            }
-        }
-        let word = |text: &str| -> String { text.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect() };
-        let number = |token: &str| {
-            let token = token.trim_end_matches("usize");
-            hex(token).or_else(|| token.parse().ok()).or_else(|| constants.get(token).copied())
-        };
-        for (i, _) in text.match_indices("Point::") {
-            let Some(open) = text[i..].find('(') else { continue };
-            let after = text[i + open + 1..].trim_start();
-            let first = word(after);
-            let Some(mut place) = number(&first) else { continue };
-            // A place written as an offset from another: `NAME + 0x41`.
-            let rest = after[first.len()..].trim_start();
-            if let Some((sign, operand)) = rest.strip_prefix('+').map(|r| (1, r)).or_else(|| rest.strip_prefix('-').map(|r| (-1, r))) {
-                if let Some(offset) = number(&word(operand)) {
-                    place = if sign > 0 { place + offset } else { place - offset };
-                }
-            }
-            named.insert(place);
-        }
-        named
-    }
-
-    /// Each function, global and place of the game's code is named in one
-    /// file, which every part that relies on it reads it from: a second
-    /// declaration of it is a second understanding of it, which a fix would
-    /// not reach.
-    #[test]
-    fn every_game_address_is_named_in_one_file() {
-        let (root, files) = sources();
-        let mut by_address: std::collections::BTreeMap<usize, Vec<String>> = std::collections::BTreeMap::new();
-        for file in &files {
-            let name = file.strip_prefix(&root).unwrap().display().to_string();
-            for address in addresses_named(&std::fs::read_to_string(file).unwrap()) {
-                by_address.entry(address).or_default().push(name.clone());
-            }
-        }
-        let twice: Vec<String> = by_address.iter().filter(|(_, files)| files.len() > 1).map(|(a, files)| format!("{a:#x}: {}", files.join(", "))).collect();
-        assert!(twice.is_empty(), "{twice:#?}");
-    }
-
-    /// Every `Place::Rva` `Action::Keep` dependency point across the build is
-    /// declared at most once (ADR framework-succeeds-or-fails-as-a-whole):
-    /// shared RVAs belong in `native::objects::points()`, not re-declared by
-    /// each consumer.
-    #[test]
-    fn every_rva_keep_point_is_declared_once() {
-        let mut by_rva: std::collections::BTreeMap<usize, Vec<&'static str>> = std::collections::BTreeMap::new();
-        for point in crate::app::this_build::declared() {
-            if let (Place::Rva(rva), Action::Keep) = (point.place, point.action) {
-                by_rva.entry(rva).or_default().push(point.what);
-            }
-        }
-        let twice: Vec<String> = by_rva.iter().filter(|(_, whats)| whats.len() > 1).map(|(rva, whats)| format!("{rva:#x}: {}", whats.join(", "))).collect();
-        assert!(twice.is_empty(), "duplicate Point::keep RVAs:\n{twice:#?}");
-    }
-
-    /// A field of the game's objects that more than one module reads is
-    /// named in `objects`, and no other file names it again. A field is
-    /// told by its name and its offset together: small offsets are shared
-    /// by many unrelated objects, so only those of at least `0x100` count,
-    /// where the same name at the same offset is the same field. The same
-    /// field under two names is not found here.
-    #[test]
-    fn every_field_is_named_in_one_file() {
-        const LEAST: usize = 0x100;
-        let (root, files) = sources();
-        let mut by_field: std::collections::BTreeMap<(String, usize), std::collections::BTreeSet<String>> = std::collections::BTreeMap::new();
-        for file in &files {
-            let name = file.strip_prefix(&root).unwrap().display().to_string();
-            for line in std::fs::read_to_string(file).unwrap().lines().map(str::trim).filter(|l| !l.starts_with("//")) {
-                let Some((field, value)) = line.split_once("const ").and_then(|(_, rest)| rest.split_once(": usize = 0x")) else { continue };
-                let Ok(offset) = usize::from_str_radix(&value.trim_end_matches(';').replace('_', ""), 16) else { continue };
-                if (LEAST..IMAGE).contains(&offset) {
-                    by_field.entry((field.to_string(), offset)).or_default().insert(name.clone());
-                }
-            }
-        }
-        let twice: Vec<String> = by_field
-            .iter()
-            .filter(|(_, files)| files.len() > 1)
-            .map(|((field, offset), files)| format!("{field} = {offset:#x}: {}", files.iter().cloned().collect::<Vec<_>>().join(", ")))
-            .collect();
-        assert!(twice.is_empty(), "{twice:#?}");
-    }
-
-    /// The core's source files, and the folder they are in.
-    fn sources() -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
-        fn under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap().map(std::result::Result::unwrap) {
-                let path = entry.path();
-                if path.is_dir() {
-                    under(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        under(&root, &mut files);
-        (root, files)
-    }
-
-    /// A game function is called through its [`GameFunction`], which says
-    /// how many arguments it takes, never at its address: what is called at
-    /// an address is a method or a pointer the game keeps.
-    #[test]
-    fn game_functions_are_called_through_their_handles() {
-        let (root, files) = sources();
-        let mut found = Vec::new();
-        for file in &files {
-            let text = std::fs::read_to_string(file).unwrap();
-            for (i, _) in text.match_indices(".call(") {
-                let first = text[i + ".call(".len()..].split([',', ')']).next().unwrap_or("");
-                if first.contains(".at(") {
-                    found.push(format!("{}: {}", file.strip_prefix(&root).unwrap().display(), text[i..].lines().next().unwrap()));
-                }
-            }
-        }
-        assert!(found.is_empty(), "{found:#?}");
-    }
-
-    #[test]
-    fn addresses_are_read_from_constants_and_points() {
-        let text = "const FIELD: usize = 0x28c0;\nconst F: usize = 0x93d750;\n// const OLD: usize = 0x200000;\n\
-                    const SITE: usize = 0x9a1f0;\nconst BOTH: [usize; 2] = [0x300000, 0x300010];\nPoint::keep(SITE, \"c3\", \"x\");\nPoint::keep(\n    0xcd1db1usize, \"c3\", \"y\");\nPoint::keep(FIELD + 1, \"c3\", \"z\");\n\
-                    const CALLED: GameFunction<2> = GameFunction::at(0x500000);\nPoint::keep(CALLED, \"c3\", \"w\");\n\
-                    const TABLE: [(usize, GameFunction<1>); 1] = [(0x10, GameFunction::at(0x600000))];";
-        assert_eq!(addresses_named(text), [0x28c1, 0x9a1f0, 0x93d750, 0xcd1db1, 0x300000, 0x300010, 0x500000, 0x600000].into());
-    }
-
     #[test]
     fn a_point_checks_its_bytes_what_they_use_and_a_method_its_function() {
         let points = [
@@ -1697,93 +1485,6 @@ mod tests {
         assert_eq!(problems.len(), 4, "{problems:#?}");
         for (problem, what) in problems.iter().zip(["not hex", "run together", "short replacement", "too short to hook"]) {
             assert!(problem.starts_with(what), "{problem}");
-        }
-    }
-
-    /// Maps a module from disk the way the loader lays it out, without running
-    /// it, and returns where.
-    fn map_module(path: &std::path::Path) -> usize {
-        let image = eu4_harmony_analysis::map_file(&std::fs::read(path).unwrap()).leak();
-        eu4_harmony_analysis::relocate(image, image.as_ptr() as u64);
-        image.as_ptr() as usize
-    }
-
-    /// The game's files, mapped: `eu4.exe` and the other modules points are
-    /// in. Calls `with` with the image and what to look places up with.
-    fn with_game(with: impl FnOnce(Memory, &Lookup)) {
-        let dir = std::path::PathBuf::from(std::env::var("EU4_GAME_DIR").expect("set EU4_GAME_DIR"));
-        let (m, exports) = map_game(&dir.join("eu4.exe"));
-        let pops = map_module(&dir.join(Module::Pops.file()));
-        let export = |name: &CStr| exports.get(name.to_str().unwrap()).map(|&rva| m.base + rva).ok_or_else(|| format!("no export {name:?}"));
-        let module = |module: Module| match module {
-            Module::Pops => Ok(pops),
-        };
-        with(m, &Lookup { export: &export, module: &module });
-    }
-
-    /// Maps `eu4.exe` from disk the way the loader lays it out, without running
-    /// it, and returns it with its exports.
-    fn map_game(path: &std::path::Path) -> (Memory, std::collections::HashMap<String, usize>) {
-        let image = eu4_harmony_analysis::map_file(&std::fs::read(path).unwrap()).leak();
-        eu4_harmony_analysis::relocate(image, image.as_ptr() as u64);
-        let rd = |rva: usize| u32::from_le_bytes(image[rva..rva + 4].try_into().unwrap()) as usize;
-        let export_dir = rd(rd(0x3c) + 24 + 112);
-        let (names, ordinals, functions) = (rd(export_dir + 32), rd(export_dir + 36), rd(export_dir + 28));
-        let mut exports = std::collections::HashMap::new();
-        for i in 0..rd(export_dir + 24) {
-            let name_rva = rd(names + 4 * i);
-            let end = image[name_rva..].iter().position(|&b| b == 0).unwrap();
-            let name = String::from_utf8_lossy(&image[name_rva..name_rva + end]).into_owned();
-            let ordinal = u16::from_le_bytes(image[ordinals + 2 * i..ordinals + 2 * i + 2].try_into().unwrap()) as usize;
-            exports.insert(name, rd(functions + 4 * ordinal));
-        }
-        (Memory { base: image.as_ptr() as usize }, exports)
-    }
-
-    /// Every dependency point against the installed game:
-    /// `EU4_GAME_DIR=<install dir> cargo test -p eu4-harmony-core -- --ignored`
-    #[test]
-    #[ignore]
-    fn every_point_matches_the_installed_game() {
-        with_game(|m, lookup| {
-            assert_eq!(crate::native::baseline::recognize(&m).unwrap(), "1.37.5");
-            let points = crate::app::this_build::declared();
-            let addresses = check(m, &points, lookup).unwrap();
-            assert_eq!(addresses.len(), points.len());
-        });
-    }
-
-    /// Every observe point forwards at least as many arguments as its function
-    /// reads, by the function's code: same environment variable as above.
-    #[test]
-    #[ignore]
-    fn observers_forward_every_argument_their_function_reads() {
-        let mut found = None;
-        with_game(|m, lookup| found = Some((m, check(m, &crate::app::this_build::declared(), lookup).unwrap())));
-        let (m, addresses) = found.unwrap();
-        let points = crate::app::this_build::declared();
-        let image = unsafe { eu4_harmony_analysis::loaded(m.base) };
-        let mut short = Vec::new();
-        for (point, &at) in points.iter().zip(&addresses) {
-            let (Place::Rva(_) | Place::Export(_), Action::Observe { argc, .. }) = (point.place, &point.action) else { continue };
-            let argc = *argc;
-            let rva = at - m.base;
-            // Exports (PhysFS) live outside the game's code; their arity is
-            // the library's documented one.
-            let Some(range) = eu4_harmony_analysis::bounds(image, rva) else { continue };
-            let needed = eu4_harmony_analysis::arguments(&image[range.clone()], rva);
-            if needed > argc {
-                short.push(format!("{} at {rva:#x}: forwards {argc}, reads {needed}", point.what));
-            }
-        }
-        assert!(short.is_empty(), "{short:#?}");
-        // The check sees stack arguments: the main text method takes eleven,
-        // the button text method fifteen (forwarding fewer once crashed the game).
-        // The map's markers' update reads its first argument only in the
-        // body the compiler split from its prologue.
-        for (rva, count) in [(0x15988e0, 11), (0x1596660, 15), (0x10a6d00, 4)] {
-            let range = eu4_harmony_analysis::bounds(image, rva).unwrap();
-            assert_eq!(eu4_harmony_analysis::arguments(&image[range], rva), count, "{rva:#x}");
         }
     }
 
@@ -1886,9 +1587,9 @@ mod tests {
         unsafe extern "C" {
             fn eu4h_test_access_violation() -> usize;
         }
-        let ctx = crate::base::stack::Context::capture();
+        let ctx = eu4_harmony_core_base::stack::Context::capture();
         let mut frames = [0u64; 16];
-        crate::base::stack::walk(&ctx.0, &mut frames);
+        eu4_harmony_core_base::stack::walk(&ctx.0, &mut frames);
         *JUMP_SEH_FRAMES.lock().unwrap_or_else(|e| e.into_inner()) = frames.into_iter().take_while(|&f| f != 0).collect();
         if trigger > 1 {
             unsafe { eu4h_test_access_violation() };
@@ -1922,375 +1623,6 @@ mod tests {
 
         let err = wrapped.call(m.base, &[1]).unwrap_err();
         assert!(err.contains("c0000005"), "{err}");
-    }
-
-    fn file_module_path(root: &std::path::Path, file: &std::path::Path) -> Vec<String> {
-        let rel = file.strip_prefix(root).unwrap();
-        let mut parts: Vec<String> = rel.parent().map(|p| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-        let stem = rel.file_stem().unwrap().to_string_lossy();
-        if stem != "mod" && stem != "lib" {
-            parts.push(stem.into_owned());
-        }
-        parts
-    }
-
-    /// Resolves `crate::`, `self::`, and nested `super::` prefixes against the
-    /// current module path `scope`.
-    fn qualify_path(raw: &str, scope: &[String]) -> String {
-        let trimmed = raw.trim();
-        if let Some(rest) = trimmed.strip_prefix("crate::") {
-            return rest.to_string();
-        }
-        if let Some(rest) = trimmed.strip_prefix("self::") {
-            return if scope.is_empty() { rest.to_string() } else { format!("{}::{rest}", scope.join("::")) };
-        }
-        let mut s = trimmed;
-        let mut ups = 0usize;
-        while let Some(rest) = s.strip_prefix("super::") {
-            ups += 1;
-            s = rest;
-        }
-        if ups > 0 {
-            let keep = scope.len().saturating_sub(ups);
-            return if keep == 0 { s.to_string() } else { format!("{}::{s}", scope[..keep].join("::")) };
-        }
-        trimmed.to_string()
-    }
-
-    struct RvaIndex {
-        qualified_scalars: std::collections::HashMap<String, usize>,
-        unique_scalars: std::collections::HashMap<String, usize>,
-        qualified_arrays: std::collections::HashMap<String, Vec<usize>>,
-        unique_arrays: std::collections::HashMap<String, Vec<usize>>,
-        qualified_game_fns: std::collections::HashMap<String, usize>,
-        unique_game_fns: std::collections::HashMap<String, usize>,
-    }
-
-    impl RvaIndex {
-        fn build(root: &std::path::Path, files: &[std::path::PathBuf]) -> Self {
-            use std::collections::{BTreeSet, HashMap};
-            let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
-            let mut qualified_scalars = HashMap::new();
-            let mut scalar_sets: HashMap<String, BTreeSet<usize>> = HashMap::new();
-            let mut qualified_arrays = HashMap::new();
-            let mut array_sets: HashMap<String, BTreeSet<Vec<usize>>> = HashMap::new();
-            let mut qualified_game_fns = HashMap::new();
-            let mut game_fn_sets: HashMap<String, BTreeSet<usize>> = HashMap::new();
-            let mut forwarded: Vec<(Vec<String>, String, String, bool)> = Vec::new();
-
-            for file in files {
-                let file_mod = file_module_path(root, file);
-                let text = std::fs::read_to_string(file).unwrap();
-                let code = blank_non_code_after_cfg_test(&text);
-                let bytes = code.as_bytes();
-                let n = bytes.len();
-                let mut mod_stack: Vec<(String, usize)> = Vec::new();
-                let mut brace_depth = 0usize;
-                let mut i = 0usize;
-                while i < n {
-                    match bytes[i] {
-                        b'{' => {
-                            brace_depth += 1;
-                            i += 1;
-                            continue;
-                        }
-                        b'}' => {
-                            brace_depth = brace_depth.saturating_sub(1);
-                            while mod_stack.last().is_some_and(|&(_, d)| brace_depth <= d) {
-                                mod_stack.pop();
-                            }
-                            i += 1;
-                            continue;
-                        }
-                        _ => {}
-                    }
-                    let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'*');
-                    if prev_ok && brace_depth == mod_stack.len() && bytes[i..].starts_with(b"mod ") {
-                        let after = code[i + 4..].trim_start();
-                        let mname: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-                        let after_name = after[mname.len()..].trim_start();
-                        if !mname.is_empty() && after_name.starts_with('{') {
-                            mod_stack.push((mname, brace_depth));
-                            i += 4;
-                            continue;
-                        }
-                    }
-                    if prev_ok && brace_depth == mod_stack.len() && bytes[i..].starts_with(b"const ") && !bytes[i + 6..].starts_with(b"fn ") {
-                        let start = i + 6;
-                        let mut j = start;
-                        let mut d = 0usize;
-                        while j < n {
-                            match bytes[j] {
-                                b'{' | b'(' | b'[' => d += 1,
-                                b'}' | b')' | b']' => d = d.saturating_sub(1),
-                                b';' if d == 0 => break,
-                                _ => {}
-                            }
-                            j += 1;
-                        }
-                        if j < n && bytes[j] == b';' {
-                            let stmt: String = code[start..j].split_whitespace().collect::<Vec<_>>().join(" ");
-                            let mut scope = file_mod.clone();
-                            scope.extend(mod_stack.iter().map(|(m, _)| m.clone()));
-                            let qual = |name: &str| if scope.is_empty() { name.to_string() } else { format!("{}::{name}", scope.join("::")) };
-                            if let Some((name, after)) =
-                                stmt.split_once(": GameFunction<").or_else(|| stmt.split_once(": crate::native::points::GameFunction<"))
-                            {
-                                let name = name.trim();
-                                if let Some(at) = after.find("GameFunction::at(") {
-                                    if let Some(val) = after[at + "GameFunction::at(".len()..].split(')').next().and_then(|s| hex(s.trim())) {
-                                        let q = qual(name);
-                                        qualified_scalars.insert(q.clone(), val);
-                                        scalar_sets.entry(name.to_string()).or_default().insert(val);
-                                        qualified_game_fns.insert(q, val);
-                                        game_fn_sets.entry(name.to_string()).or_default().insert(val);
-                                    }
-                                } else if let Some((_, rhs)) = after.split_once('=') {
-                                    forwarded.push((scope.clone(), name.to_string(), rhs.trim().to_string(), true));
-                                }
-                            } else if let Some((head, values)) = stmt.split_once("] = [").filter(|(kind, _)| kind.contains(": [usize;")) {
-                                if let Some((name, _)) = head.split_once(':') {
-                                    let vals: Vec<usize> =
-                                        values.trim_end_matches(']').split(',').filter_map(|v| hex(v.trim())).filter(|&v| v >= IMAGE).collect();
-                                    if !vals.is_empty() {
-                                        let name = name.trim();
-                                        qualified_arrays.insert(qual(name), vals.clone());
-                                        array_sets.entry(name.to_string()).or_default().insert(vals);
-                                    }
-                                }
-                            } else if let Some((name, value)) = stmt.split_once(": usize =") {
-                                let name = name.trim();
-                                let rhs = value.trim();
-                                if let Some(val) = hex(rhs.trim_end_matches("usize").trim()) {
-                                    if val >= IMAGE {
-                                        qualified_scalars.insert(qual(name), val);
-                                        scalar_sets.entry(name.to_string()).or_default().insert(val);
-                                    }
-                                } else {
-                                    forwarded.push((scope.clone(), name.to_string(), rhs.to_string(), false));
-                                }
-                            }
-                            i = j + 1;
-                            continue;
-                        }
-                    }
-                    i += 1;
-                }
-            }
-
-            for (scope, name, rhs, is_game_fn) in forwarded {
-                let target = rhs.strip_suffix(".rva()").unwrap_or(&rhs).trim();
-                if target.is_empty() || !target.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') {
-                    continue;
-                }
-                let q_target = qualify_path(target, &scope);
-                let val = Self::resolve_qualified(&qualified_scalars, &q_target).or_else(|| {
-                    (!q_target.contains("::")).then(|| scalar_sets.get(&q_target).filter(|s| s.len() == 1).map(|s| *s.iter().next().unwrap())).flatten()
-                });
-                if let Some(val) = val {
-                    let q = if scope.is_empty() { name.clone() } else { format!("{}::{name}", scope.join("::")) };
-                    qualified_scalars.insert(q.clone(), val);
-                    scalar_sets.entry(name.clone()).or_default().insert(val);
-                    if is_game_fn {
-                        qualified_game_fns.insert(q, val);
-                        game_fn_sets.entry(name).or_default().insert(val);
-                    }
-                }
-            }
-
-            let unique_scalars = scalar_sets.into_iter().filter_map(|(k, s)| (s.len() == 1).then(|| (k, *s.iter().next().unwrap()))).collect();
-            let unique_arrays = array_sets.into_iter().filter_map(|(k, s)| (s.len() == 1).then(|| (k, s.into_iter().next().unwrap()))).collect();
-            let unique_game_fns = game_fn_sets.into_iter().filter_map(|(k, s)| (s.len() == 1).then(|| (k, *s.iter().next().unwrap()))).collect();
-            Self { qualified_scalars, unique_scalars, qualified_arrays, unique_arrays, qualified_game_fns, unique_game_fns }
-        }
-
-        fn resolve_qualified(map: &std::collections::HashMap<String, usize>, path: &str) -> Option<usize> {
-            let suffix = format!("::{path}");
-            let mut found: Option<usize> = None;
-            for (k, &v) in map {
-                if k == path || k.ends_with(&suffix) {
-                    if let Some(prev) = found {
-                        if prev != v {
-                            return None;
-                        }
-                    }
-                    found = Some(v);
-                }
-            }
-            found
-        }
-
-        fn resolve_qualified_array(map: &std::collections::HashMap<String, Vec<usize>>, path: &str) -> Option<Vec<usize>> {
-            let suffix = format!("::{path}");
-            let mut found: Option<Vec<usize>> = None;
-            for (k, v) in map {
-                if k == path || k.ends_with(&suffix) {
-                    if let Some(prev) = &found {
-                        if prev != v {
-                            return None;
-                        }
-                    }
-                    found = Some(v.clone());
-                }
-            }
-            found
-        }
-    }
-
-    /// Parses every `m.at(...)` and `GAME_FN.call(...)` game-address lookup in
-    /// `raw_src` and resolves it using `super::`/`self::`/`crate::`-aware paths,
-    /// file-local constants (including forwarded constants), qualified module
-    /// paths, and uniquely named crate-wide constants.
-    fn memory_at_rvas(raw_src: &str, file_mod: &[String], index: &RvaIndex) -> Vec<(String, usize)> {
-        let code = blank_non_code_after_cfg_test(raw_src);
-        let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
-        let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        for (idx, _) in code.match_indices(" as ") {
-            let before = code[..idx].trim_end();
-            let orig: String =
-                before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect::<String>().chars().rev().collect();
-            let alias: String = code[idx + 4..].trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-            let orig_tail = orig.rsplit("::").next().unwrap_or(&orig);
-            if !orig_tail.is_empty() && !alias.is_empty() && orig_tail.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
-                aliases.insert(alias, orig);
-            }
-        }
-        let prefix = if file_mod.is_empty() { String::new() } else { format!("{}::", file_mod.join("::")) };
-        let mut local_scalars = std::collections::HashMap::new();
-        let mut local_arrays = std::collections::HashMap::new();
-        let mut local_game_fns = std::collections::HashMap::new();
-        for (k, &v) in &index.qualified_scalars {
-            if let Some(tail) = k.strip_prefix(&prefix) {
-                if !tail.contains("::") {
-                    local_scalars.insert(tail.to_string(), v);
-                }
-            }
-        }
-        for (k, v) in &index.qualified_arrays {
-            if let Some(tail) = k.strip_prefix(&prefix) {
-                if !tail.contains("::") {
-                    local_arrays.insert(tail.to_string(), v.clone());
-                }
-            }
-        }
-        for (k, &v) in &index.qualified_game_fns {
-            if let Some(tail) = k.strip_prefix(&prefix) {
-                if !tail.contains("::") {
-                    local_game_fns.insert(tail.to_string(), v);
-                }
-            }
-        }
-
-        let resolve_from = |raw_path: &str,
-                            locals: &std::collections::HashMap<String, usize>,
-                            qualified: &std::collections::HashMap<String, usize>,
-                            uniques: &std::collections::HashMap<String, usize>|
-         -> Option<usize> {
-            let trimmed = raw_path.trim();
-            if !trimmed.contains("::") {
-                if let Some(&v) = locals.get(trimmed) {
-                    return Some(v);
-                }
-                if let Some(orig) = aliases.get(trimmed) {
-                    let q = qualify_path(orig, file_mod);
-                    if let Some(v) = RvaIndex::resolve_qualified(qualified, &q) {
-                        return Some(v);
-                    }
-                    let tail = q.rsplit("::").next().unwrap_or(&q);
-                    if let Some(&v) = uniques.get(tail) {
-                        return Some(v);
-                    }
-                }
-                return uniques.get(trimmed).copied();
-            }
-            let q = qualify_path(trimmed, file_mod);
-            RvaIndex::resolve_qualified(qualified, &q)
-        };
-
-        let mut out = Vec::new();
-        let mut off = 0usize;
-        while let Some(pos) = code[off..].find(".at(") {
-            let abs = off + pos;
-            let before = &code[..abs];
-            let after = &code[abs + 4..];
-            off = abs + 4;
-            if before.ends_with("GameFunction:") || before.ends_with(':') {
-                continue;
-            }
-            let mut depth = 1usize;
-            let mut arg_end = None;
-            for (i, ch) in after.char_indices() {
-                if ch == '(' {
-                    depth += 1;
-                } else if ch == ')' {
-                    depth -= 1;
-                    if depth == 0 {
-                        arg_end = Some(i);
-                        break;
-                    }
-                }
-            }
-            let Some(arg_end) = arg_end else { continue };
-            let expr: String = after[..arg_end].split_whitespace().collect::<Vec<_>>().join(" ");
-            let base = expr.strip_suffix(".rva()").unwrap_or(&expr).trim();
-            if let Some(val) = hex(base.trim_end_matches("usize")) {
-                if val >= IMAGE {
-                    out.push((expr, val));
-                }
-                continue;
-            }
-            if let Some((arr_part, idx_part)) = base.split_once('[').and_then(|(a, b)| b.strip_suffix(']').map(|i| (a, i))) {
-                let arr_trim = arr_part.trim();
-                let arr = if !arr_trim.contains("::") {
-                    local_arrays.get(arr_trim).cloned().or_else(|| {
-                        let canonical = aliases.get(arr_trim).map(String::as_str).unwrap_or(arr_trim);
-                        let q = qualify_path(canonical, file_mod);
-                        if q.contains("::") {
-                            RvaIndex::resolve_qualified_array(&index.qualified_arrays, &q)
-                        } else {
-                            index.unique_arrays.get(&q).cloned()
-                        }
-                    })
-                } else {
-                    let q = qualify_path(arr_trim, file_mod);
-                    RvaIndex::resolve_qualified_array(&index.qualified_arrays, &q)
-                };
-                if let (Some(vals), Ok(i)) = (arr, idx_part.trim().parse::<usize>()) {
-                    if let Some(&val) = vals.get(i) {
-                        out.push((expr, val));
-                    }
-                }
-                continue;
-            }
-            if let Some(val) = resolve_from(base, &local_scalars, &index.qualified_scalars, &index.unique_scalars) {
-                out.push((expr, val));
-            }
-        }
-
-        let mut call_off = 0usize;
-        while let Some(pos) = code[call_off..].find(".call(") {
-            let abs = call_off + pos;
-            call_off = abs + 6;
-            let before = code[..abs].trim_end();
-            let recv: String =
-                before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':').collect::<String>().chars().rev().collect();
-            let tail = recv.rsplit("::").next().unwrap_or(&recv);
-            if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
-                if let Some(val) = resolve_from(&recv, &local_game_fns, &index.qualified_game_fns, &index.unique_game_fns) {
-                    out.push((format!("{recv}.call"), val));
-                }
-            }
-        }
-        out
-    }
-
-    fn declared_speed_up_name(raw_src: &str) -> Option<String> {
-        let prod = strip_comments_and_cfg_test(raw_src);
-        let at = prod.find("SpeedUp::new(")?;
-        let rest = prod[at + "SpeedUp::new(".len()..].trim_start();
-        let rest = rest.strip_prefix('"')?;
-        let end = rest.find('"')?;
-        Some(rest[..end].to_string())
     }
 
     #[test]
@@ -2328,79 +1660,5 @@ fn kept() {}
         let no_comments = strip_comments_and_cfg_test(sample);
         assert!(no_comments.contains("fn kept()"), "{no_comments}");
         assert!(no_comments.contains("r#\"\"#[cfg(test)]\" // not a comment\"#"), "{no_comments}");
-    }
-
-    /// Every game address passed to `Memory::at(...)` or `GameFunction::call(...)`
-    /// anywhere in production code must be covered by a dependency point in
-    /// `this_build::declared()`.
-    #[test]
-    fn every_memory_at_address_is_checked() {
-        let (root, files) = sources();
-        let index = RvaIndex::build(&root, &files);
-        let checked = Checked::of(&crate::app::this_build::declared());
-        let mut unchecked = Vec::new();
-        for file in &files {
-            let rel = file.strip_prefix(&root).unwrap().display().to_string();
-            // `dev/` modules are only compiled and declared in `dev` builds.
-            if !cfg!(feature = "dev") && (rel.starts_with("dev\\") || rel.starts_with("dev/")) {
-                continue;
-            }
-            let text = std::fs::read_to_string(file).unwrap();
-            let file_mod = file_module_path(&root, file);
-            for (expr, rva) in memory_at_rvas(&text, &file_mod, &index) {
-                if !checked.contains(rva) {
-                    unchecked.push(format!("{rel}: {expr} -> {rva:#x} is not covered by any dependency point"));
-                }
-            }
-        }
-        assert!(unchecked.is_empty(), "unchecked Memory::at / GameFunction::call addresses:\n{unchecked:#?}");
-    }
-
-    /// Every speed-up must remain self-contained with the always-installed
-    /// base points (`this_build::base_points()` + its own `points()`): no
-    /// speed-up may rely on a `Memory::at(...)` or `GameFunction::call(...)`
-    /// RVA that is only checked by a different speed-up (which `dev.toml`'s
-    /// `game-paths` can disable). Covers single-file, `mod.rs`, and Rust 2018
-    /// `<stem>.rs` + `<stem>/` directory-module speed-ups.
-    #[test]
-    fn speed_ups_do_not_borrow_other_speed_ups_points() {
-        let (root, files) = sources();
-        let index = RvaIndex::build(&root, &files);
-        let base_checked = Checked::of(&crate::app::this_build::base_points());
-        let mut decls: Vec<(std::path::PathBuf, Option<std::path::PathBuf>, String)> = Vec::new();
-        let mut decl_files = std::collections::HashSet::new();
-        for file in &files {
-            let text = std::fs::read_to_string(file).unwrap();
-            let Some(name) = declared_speed_up_name(&text) else { continue };
-            let dir_scope = if file.file_name().is_some_and(|n| n == "mod.rs") {
-                Some(file.parent().unwrap().to_path_buf())
-            } else {
-                let sibling = file.with_extension("");
-                sibling.is_dir().then_some(sibling)
-            };
-            decl_files.insert(file.clone());
-            decls.push((file.clone(), dir_scope, name));
-        }
-
-        let mut borrowed = Vec::new();
-        for (decl_file, dir_scope, name) in &decls {
-            let Some(su_points) = crate::app::this_build::speed_up_points(name) else { continue };
-            let own_checked = Checked::of(&su_points);
-            for file in &files {
-                let in_scope = file == decl_file || (dir_scope.as_ref().is_some_and(|d| file.starts_with(d)) && !decl_files.contains(file));
-                if !in_scope {
-                    continue;
-                }
-                let text = std::fs::read_to_string(file).unwrap();
-                let file_mod = file_module_path(&root, file);
-                let rel = file.strip_prefix(&root).unwrap().display().to_string();
-                for (expr, rva) in memory_at_rvas(&text, &file_mod, &index) {
-                    if !base_checked.contains(rva) && !own_checked.contains(rva) {
-                        borrowed.push(format!("{rel} ({name}): {expr} -> {rva:#x} is not checked by base points or `{name}` itself"));
-                    }
-                }
-            }
-        }
-        assert!(borrowed.is_empty(), "speed-ups borrowing another speed-up's dependency points:\n{borrowed:#?}");
     }
 }

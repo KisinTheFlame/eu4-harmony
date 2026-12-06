@@ -13,7 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 eu4-harmony-core-base = { path = "base" }
 eu4-harmony-core-macros = { path = "macros" }
-eu4-harmony-core-native-sys = { path = "native-sys" }
+eu4-harmony-core-native = { path = "native" }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-logging = { path = "../logging" }
@@ -85,6 +85,7 @@ toml = { workspace = true, optional = true }
 [dev-dependencies]
 eu4-harmony-analysis = { path = "../analysis" }
 eu4-harmony-core-base = { path = "base", features = ["testing"] }
+eu4-harmony-core-native = { path = "native", features = ["testing"] }
 toml = { workspace = true }
 
 [features]
@@ -94,7 +95,7 @@ toml = { workspace = true }
 dev-test-games = []
 # A developer build with all development tools included, configured in dev.toml
 # (src/dev/mod.rs, docs/dev-tools.md). A player build has none of them.
-dev = ["dev-test-games", "dep:eu4-harmony-analysis", "dep:toml"]
+dev = ["dev-test-games", "eu4-harmony-core-native/dev", "dep:eu4-harmony-analysis", "dep:toml"]
 
 [lints]
 workspace = true

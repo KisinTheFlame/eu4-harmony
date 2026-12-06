@@ -1,4 +1,4 @@
-﻿//! A crash's record in the framework log. As the game's crash handling
+//! A crash's record in the framework log. As the game's crash handling
 //! begins to write a crash's files (`0x1654250`), the log gets what it is,
 //! where it happened, on which thread, the game's date, and the calls it was
 //! in, so that a player's logs say where the game crashed when its crash
@@ -9,19 +9,19 @@
 //! virtual function's call (`0x1654ac0`) and from `abort` (`0x1654b50`),
 //! each once a process. What ends the game without its filter, as the
 //! heap's own end of a corrupted heap does, is not recorded.
-use crate::base::stack::Context;
-use crate::native::hooks::Call;
-use crate::native::memory::Memory;
-use crate::native::points::Point;
+use crate::hooks::Call;
+use crate::memory::Memory;
+use crate::points::Point;
+use eu4_harmony_core_base::stack::Context;
 use std::time::Duration;
 use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, CONTEXT, SEM_NOGPFAULTERRORBOX};
 
-pub(crate) fn register_windows_dumps() {
+pub fn register_windows_dumps() {
     let pruned = eu4_harmony_folders::prune_harmony_dumps();
     if pruned > 0 {
         log!("Windows crash minidumps: pruned {pruned} old dump(s)");
     }
-    let ready = crate::base::paths::core_dir().and_then(|core| eu4_harmony_folders::windows_crash_callback::register(&core));
+    let ready = eu4_harmony_core_base::paths::core_dir().and_then(|core| eu4_harmony_folders::windows_crash_callback::register(&core));
     match ready {
         Ok(()) if unsafe { GetErrorMode() } & SEM_NOGPFAULTERRORBOX != 0 => {
             log!("Windows crash minidumps: registered, but this process's error mode suppresses Windows Error Reporting");
@@ -75,10 +75,10 @@ fn exception(code: u32, parameters: &[u64]) -> String {
 
 /// The thread a crash is recorded on.
 fn thread() -> String {
-    let id = crate::base::thread_id();
-    if id == crate::base::main_thread() {
+    let id = eu4_harmony_core_base::thread_id();
+    if id == eu4_harmony_core_base::main_thread() {
         format!("the main thread ({id})")
-    } else if crate::base::is_sim_thread() {
+    } else if eu4_harmony_core_base::is_sim_thread() {
         format!("the simulation thread ({id})")
     } else {
         format!("thread {id}")
@@ -112,9 +112,9 @@ fn read_exception(m: &Memory, pointers: usize) -> Option<(u32, u64, Vec<u64>, Co
 
 /// Formats a crash address with any installed dependency-point or stub attribution.
 fn describe_place(address: u64) -> String {
-    let base = crate::base::stack::place(address);
-    let entry = crate::base::stack::function_entry(address);
-    match crate::native::points::annotate(address as usize, entry) {
+    let base = eu4_harmony_core_base::stack::place(address);
+    let entry = eu4_harmony_core_base::stack::function_entry(address);
+    match crate::points::annotate(address as usize, entry) {
         Some(note) => format!("{base} [{note}]"),
         None => base,
     }
@@ -126,28 +126,44 @@ fn describe_frames(frames: &[u64]) -> String {
     frames.iter().take_while(|&&f| f != 0).map(|&f| describe_place(f)).collect::<Vec<_>>().join(" < ")
 }
 
+/// Formats a packed EU4 date (`hours` since `-5000.1.1`, non-leap 365-day year)
+/// as `YYYY.MM.DD` without pulling `eu4-harmony-remote` into `core-native`.
+fn format_date(raw: i32) -> String {
+    const MONTH_DAYS: [i32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    const EPOCH_YEAR: i32 = -5000;
+    let days = raw.div_euclid(24);
+    let mut day = days.rem_euclid(365);
+    let year = days.div_euclid(365) + EPOCH_YEAR;
+    let mut month = 0usize;
+    while day >= MONTH_DAYS[month] {
+        day -= MONTH_DAYS[month];
+        month += 1;
+    }
+    format!("{year}.{}.{}", month + 1, day + 1)
+}
+
 /// The game's crash handling begins to write a crash's files.
 fn crashed(call: &mut Call) {
     let m = call.memory();
     let what = text(&m, call.arg(0));
-    let date = match crate::native::objects::current_date(&m) {
-        Some(date) => format!(", the game at {}", eu4_harmony_remote::Date(date)),
+    let date = match crate::objects::current_date(&m) {
+        Some(date) => format!(", the game at {}", format_date(date)),
         None => String::new(),
     };
     let mut frames = [0u64; FRAMES];
     let line = match read_exception(&m, call.arg(1)) {
         Some((code, address, parameters, context)) => {
-            crate::base::stack::walk(&context.0, &mut frames);
+            eu4_harmony_core_base::stack::walk(&context.0, &mut frames);
             format!("{what}: {} at {}", exception(code, &parameters), describe_place(address))
         }
         None => {
             // No exception: the calls that came to the crash handling.
-            crate::base::stack::walk(&Context::capture().0, &mut frames);
+            eu4_harmony_core_base::stack::walk(&Context::capture().0, &mut frames);
             what
         }
     };
-    crate::base::log::write_within(format_args!("crash: {line}, on {}{date}", thread()), LOG_WAIT);
-    crate::base::log::write_within(format_args!("crash: in the calls {}", describe_frames(&frames)), LOG_WAIT);
+    eu4_harmony_core_base::log::write_within(format_args!("crash: {line}, on {}{date}", thread()), LOG_WAIT);
+    eu4_harmony_core_base::log::write_within(format_args!("crash: in the calls {}", describe_frames(&frames)), LOG_WAIT);
 }
 
 #[cfg(test)]

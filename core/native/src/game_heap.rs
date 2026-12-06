@@ -3,15 +3,15 @@
 //! part of the framework that allocates or frees the game's memory does it
 //! through here.
 use crate::{
-    base::Result,
-    native::memory::Memory,
-    native::points::{GameFunction, Point},
+    memory::Memory,
+    points::{GameFunction, Point},
 };
+use eu4_harmony_core_base::Result;
 
 /// `(size)`: the game's `operator new`.
 pub const NEW: GameFunction<1> = GameFunction::at(0x1a332d4);
 /// `(block, size)`: the game's `operator delete`.
-pub(crate) const DELETE: GameFunction<2> = GameFunction::at(0x17394f0);
+pub const DELETE: GameFunction<2> = GameFunction::at(0x17394f0);
 /// `(vector, end, &value)`: `std::vector<void*>::_Emplace_reallocate`.
 pub const PTR_VEC_EMPLACE_REALLOC: GameFunction<3> = GameFunction::at(0x8f0e0);
 

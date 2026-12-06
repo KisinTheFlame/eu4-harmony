@@ -2,23 +2,23 @@
 //! through the C++ SEH boundary, which turns a fault into an error
 //! (ADR game-memory-is-read-in-process-under-seh); writes go through
 //! WriteProcessMemory on our own process.
-use crate::base::Result;
+use eu4_harmony_core_base::Result;
 use std::sync::OnceLock;
 
 static MEMORY: OnceLock<Memory> = OnceLock::new();
 
-pub(crate) fn set_memory(m: Memory) {
+pub fn set_memory(m: Memory) {
     let _ = MEMORY.set(m);
 }
 
 /// The game image, once startup has begun.
-pub(crate) fn memory() -> Option<&'static Memory> {
+pub fn memory() -> Option<&'static Memory> {
     MEMORY.get()
 }
 
 /// The game image, for code only hooks run: startup records it before it
 /// installs them.
-pub(crate) fn hooked_memory() -> Memory {
+pub fn hooked_memory() -> Memory {
     *MEMORY.get().expect("hooks run after startup")
 }
 use windows_sys::Win32::System::{
@@ -33,7 +33,7 @@ extern "C" {
 }
 
 /// A page of memory, as Windows commits, protects and watches it.
-#[cfg(any(test, feature = "dev"))]
+#[cfg(any(test, feature = "dev", feature = "testing"))]
 pub const PAGE: usize = 0x1000;
 
 /// The game image, by its load address.
@@ -51,7 +51,7 @@ impl Memory {
     /// points adds the base itself.
     pub fn at(&self, rva: impl Into<usize>) -> usize {
         let rva = rva.into();
-        assert!(crate::native::points::checks(rva), "the framework used {rva:#x}, which no dependency point checks");
+        assert!(crate::points::checks(rva), "the framework used {rva:#x}, which no dependency point checks");
         self.base + rva
     }
 

@@ -71,19 +71,19 @@ pub mod classes {
 pub mod functions {
     /// The subject type a country is to its overlord: `(country)`, null for
     /// none.
-    pub const SUBJECT_TYPE: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0x3d79f0);
+    pub const SUBJECT_TYPE: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x3d79f0);
     /// The A* route query for an army or fleet.
-    pub const ROUTE_QUERY: crate::native::points::GameFunction<8> = crate::native::points::GameFunction::at(0x96c520);
+    pub const ROUTE_QUERY: crate::points::GameFunction<8> = crate::points::GameFunction::at(0x96c520);
     /// `(country + MODIFIERS)`: the country's modifiers, brought up to date.
-    pub const COUNTRY_MODIFIERS: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0x93d750);
+    pub const COUNTRY_MODIFIERS: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x93d750);
     /// `(papacy) -> curia`: the curia of the papacy's religion.
-    pub const PAPACY_CURIA: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0xa47db0);
+    pub const PAPACY_CURIA: crate::points::GameFunction<1> = crate::points::GameFunction::at(0xa47db0);
     /// `(unit, out_strength, ..., out_pips) -> *mut i64`: land army strength evaluation.
-    pub const ARMY_STRENGTH: crate::native::points::GameFunction<6> = crate::native::points::GameFunction::at(0xd46800);
+    pub const ARMY_STRENGTH: crate::points::GameFunction<6> = crate::points::GameFunction::at(0xd46800);
     /// `(p1, p2, width, height, spherical) -> i32`: squared planar or spherical map distance.
-    pub const MAP_DISTANCE_SQ: crate::native::points::GameFunction<5> = crate::native::points::GameFunction::at(0x88a390);
+    pub const MAP_DISTANCE_SQ: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x88a390);
     /// `(province, capital, check_sea) -> u8`: whether a province is separated (overseas) from a capital.
-    pub const IS_SEPARATED: crate::native::points::GameFunction<3> = crate::native::points::GameFunction::at(0x9fabe0);
+    pub const IS_SEPARATED: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x9fabe0);
     /// `()`: answers yes; answers no. Many classes' methods are one of them.
     pub const YES: usize = 0x8f440;
     pub const NO: usize = 0x8f450;
@@ -104,10 +104,10 @@ pub mod functions {
     pub const MOVE_FILE: usize = 0x1715bb0;
     pub const MOVE_FILE_BYTES: &str = "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20";
     /// `(pause_state)`: whether the session is currently paused.
-    pub const IS_PAUSED: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0x7e01b0);
+    pub const IS_PAUSED: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x7e01b0);
     /// The date as month and year, moved on to the first of the next month,
     /// with a comma: `(&date, out string)`.
-    pub const NEXT_MONTH_YEAR: crate::native::points::GameFunction<2> = crate::native::points::GameFunction::at(0x6e5b40);
+    pub const NEXT_MONTH_YEAR: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6e5b40);
 }
 
 /// A country tag, a u64: three letters, then at these bit positions the
@@ -648,13 +648,13 @@ pub mod subject_relation {
 
 /// A kind of subject, one that `common/subject_types` defines.
 pub mod subject_type {
-    /// Its key there (`vassal`), a `std::string` (`crate::native::game_string`).
+    /// Its key there (`vassal`), a `std::string` (`crate::game_string`).
     pub const KEY: usize = 0x10;
 }
 
 /// A war going on, of [`classes::WAR`].
 pub mod war {
-    /// Its name, a `std::string` (`crate::native::game_string`).
+    /// Its name, a `std::string` (`crate::game_string`).
     pub const NAME: usize = 0x28;
     /// The tags of its attackers and of its defenders, each a vector (begin,
     /// end); the first of each side is the side's leader.
@@ -1021,7 +1021,7 @@ pub mod map_manager {
     /// The map mode before the current one, i32.
     pub const PREVIOUS_MODE: usize = 0x30;
     /// The application, as every idler keeps it.
-    pub use crate::native::objects::application::idler::APPLICATION;
+    pub use crate::objects::application::idler::APPLICATION;
     /// Its pause state (see [`super::pause`]).
     pub const PAUSE: usize = 0x418;
     /// Its methods, by vtable offset: the refresh, and the one that answers
@@ -1065,15 +1065,15 @@ pub mod map_manager {
     pub const SESSION_WINDOWS: [usize; 19] =
         [0x12e0, 0x558, 0x1450, 0x11b8, 0x11b0, 0x1b80, 0x5ba0, 0x1280, 0x1288, 0x1290, 0x1270, 0x1278, 0x12c0, 0x12a8, 0x12b0, 0x1228, 0x1230, 0x1408, 0x1458];
     /// Lets its outliner go: `(outliner)`.
-    pub const LET_OUTLINER_GO: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0x81dc30);
+    pub const LET_OUTLINER_GO: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x81dc30);
     /// Lets its map modes' panel go: `(panel)`.
-    pub const LET_MAP_MODES_GO: crate::native::points::GameFunction<1> = crate::native::points::GameFunction::at(0x81de20);
+    pub const LET_MAP_MODES_GO: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x81de20);
     /// `(map manager, window)`: takes a window off the map manager's windows.
-    pub const TAKE_WINDOW_OFF: crate::native::points::GameFunction<2> = crate::native::points::GameFunction::at(0x6ecc80);
+    pub const TAKE_WINDOW_OFF: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6ecc80);
     /// Two more, which the game lets go with a function of their own (the
     /// rebuild calls it before it makes them again): the field and the
     /// function.
-    pub const SESSION_OBJECTS: [(usize, crate::native::points::GameFunction<1>); 2] = [(0x1418, LET_OUTLINER_GO), (0x2448, LET_MAP_MODES_GO)];
+    pub const SESSION_OBJECTS: [(usize, crate::points::GameFunction<1>); 2] = [(0x1418, LET_OUTLINER_GO), (0x2448, LET_MAP_MODES_GO)];
     /// The size of [`MESSAGE_ICON_HOLDER`], which its function `0xdffca0`
     /// empties of its icons without freeing it.
     pub const MESSAGE_ICON_HOLDER_SIZE: usize = 0x7000;
@@ -1249,7 +1249,7 @@ pub mod event_window {
 }
 
 pub use super::list;
-use crate::native::points::Point;
+use crate::points::Point;
 
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*, *};
@@ -1517,8 +1517,8 @@ pub fn points() -> Vec<Point> {
         .uses(&[
             classes::WAR,
             war::NAME,
-            war::NAME + crate::native::game_string::SIZE,
-            war::NAME + crate::native::game_string::CAPACITY,
+            war::NAME + crate::game_string::SIZE,
+            war::NAME + crate::game_string::CAPACITY,
             war::ATTACKERS,
             war::ATTACKERS + 8,
             war::DEFENDERS,

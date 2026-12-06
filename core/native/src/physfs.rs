@@ -9,14 +9,13 @@
 //!
 //! The detours run on whichever thread the game reads files from (GUI
 //! definitions load on the game's LoadingThread) and never call extension code.
-use crate::base::called_by_game;
 use crate::{
-    base::Result,
-    native::hooks::Call,
-    native::memory::Memory,
-    native::points::{Function, GameFunction, Point},
-    native::splice::{self, Addition, Plan},
+    hooks::Call,
+    memory::Memory,
+    points::{Function, GameFunction, Point},
+    splice::{self, Addition, Plan},
 };
+use eu4_harmony_core_base::{called_by_game, Result};
 use std::{
     collections::HashMap,
     ffi::{c_char, c_void, CStr},
@@ -272,7 +271,7 @@ static ON_FIRST_INIT: OnceLock<fn()> = OnceLock::new();
 
 /// Registers the startup callback invoked once on the first PhysFS call
 /// (before mounting the framework's in-memory archive).
-pub(crate) fn set_init_hook(on_first_init: fn()) {
+pub fn set_init_hook(on_first_init: fn()) {
     let _ = ON_FIRST_INIT.set(on_first_init);
 }
 
@@ -293,7 +292,7 @@ pub fn set_plan(plan: Plan) {
 
 /// Packs and caches the framework's in-memory files once. Every successful
 /// `PHYSFS_init` mounts this same archive slice into PhysFS.
-pub(crate) fn set_framework_files(files: &[File]) {
+pub fn set_framework_files(files: &[File]) {
     let _ = ARCHIVE.set(Archive::pack(files));
 }
 
@@ -313,8 +312,8 @@ fn mount_cached_archive() {
 
 /// The files packed as a zip archive, each stored as it is.
 fn zip(files: &[File]) -> Vec<u8> {
-    let entries: Vec<_> = files.iter().map(|f| crate::base::zip::Entry::stored(f.path.as_bytes(), &f.data)).collect();
-    crate::base::zip::write(entries.iter().zip(files).map(|(e, f)| (e, f.data.as_slice())))
+    let entries: Vec<_> = files.iter().map(|f| eu4_harmony_core_base::zip::Entry::stored(f.path.as_bytes(), &f.data)).collect();
+    eu4_harmony_core_base::zip::write(entries.iter().zip(files).map(|(e, f)| (e, f.data.as_slice())))
 }
 
 /// Serves the file at `path`, one PhysFS finds (a framework file), with
@@ -325,11 +324,11 @@ pub fn serve(path: &str, data: Vec<u8>) {
 }
 
 /// The archive or folder PhysFS reads `path` from, as it names it.
-pub(crate) fn real_dir(path: *const c_char) -> Option<String> {
+pub fn real_dir(path: &CStr) -> Option<String> {
     if GET_REAL_DIR.address() == 0 {
         return None;
     }
-    let dir = unsafe { GET_REAL_DIR.get()(path) };
+    let dir = unsafe { GET_REAL_DIR.get()(path.as_ptr()) };
     (!dir.is_null()).then(|| c_str(dir))
 }
 
@@ -359,7 +358,7 @@ fn dispatch_init(once: &Once, succeeded: bool, on_first_init: impl FnOnce(), mou
 #[called_by_game]
 unsafe extern "C" fn init_detour(argv0: *const c_char) -> i32 {
     let result = ORIG_INIT.get()(argv0);
-    crate::base::guarded("PHYSFS_init", || {
+    eu4_harmony_core_base::guarded("PHYSFS_init", || {
         dispatch_init(&INIT_ONCE, result != 0, run_first_init, || {
             STATE.lock().unwrap_or_else(|e| e.into_inner()).clear_open();
             mount_cached_archive();
@@ -371,7 +370,7 @@ unsafe extern "C" fn init_detour(argv0: *const c_char) -> i32 {
 #[called_by_game]
 unsafe extern "C" fn open_read_detour(path: *const c_char) -> Handle {
     let handle = ORIG_OPEN_READ.get()(path);
-    crate::base::guarded("PHYSFS_openRead", || {
+    eu4_harmony_core_base::guarded("PHYSFS_openRead", || {
         INIT_ONCE.call_once(run_first_init);
         if handle.is_null() {
             return;
@@ -416,7 +415,7 @@ fn read_handle_bytes(handle: Handle) -> Result<Vec<u8>> {
 /// Reads a file the game opened, `handle`, from its start, as the game would
 /// read it: `count` bytes, or all of them with None, handed to `chunk` a piece
 /// at a time. The file is left at the end of what was read.
-pub(crate) fn read_from_start(handle: usize, count: Option<u64>, mut chunk: impl FnMut(&[u8])) -> Result<()> {
+pub fn read_from_start(handle: usize, count: Option<u64>, mut chunk: impl FnMut(&[u8])) -> Result<()> {
     let handle = handle as Handle;
     if unsafe { seek_detour(handle, 0) } == 0 {
         return Err("the file could not be rewound".into());
@@ -440,7 +439,7 @@ pub(crate) fn read_from_start(handle: usize, count: Option<u64>, mut chunk: impl
 
 /// A snapshot of a text save through the already open file, leaving its
 /// position unchanged even after a failed read. The file stays open.
-pub(crate) fn text_snapshot(handle: usize) -> Result<Option<Vec<u8>>> {
+pub fn text_snapshot(handle: usize) -> Result<Option<Vec<u8>>> {
     snapshot(&mut Input(handle as Handle)).map_err(|e| format!("the text save could not be buffered: {e}"))
 }
 
@@ -505,7 +504,7 @@ fn snapshot(input: &mut (impl std::io::Read + std::io::Seek)) -> std::io::Result
 /// Reads the whole of a file in the game's file system, as the game sees it
 /// (a mod's file over the game's, a DLC's archive among them), without the
 /// framework's splicing. Any thread may call it.
-pub(crate) fn read(path: &str) -> Result<Vec<u8>> {
+pub fn read(path: &str) -> Result<Vec<u8>> {
     let name = std::ffi::CString::new(path).map_err(|_| format!("{path:?} holds a NUL"))?;
     let file = unsafe { ORIG_OPEN_READ.get()(name.as_ptr()) };
     if file.is_null() {
@@ -579,12 +578,12 @@ fn close_before(call: &mut Call) {
 
 /// `PHYSFS_setErrorCode(code)`: shared by loading speed-ups that answer a
 /// missing file without calling Windows.
-pub(crate) const SET_ERROR: GameFunction<1> = GameFunction::at(0x19f8510);
+pub const SET_ERROR: GameFunction<1> = GameFunction::at(0x19f8510);
 /// `PHYSFS_ERR_NOT_FOUND`.
-pub(crate) const NOT_FOUND: usize = 0xb;
+pub const NOT_FOUND: usize = 0xb;
 
 /// Sets PhysFS's thread-local error code to `PHYSFS_ERR_NOT_FOUND`.
-pub(crate) fn set_not_found(m: &Memory) {
+pub fn set_not_found(m: &Memory) {
     if let Err(e) = SET_ERROR.call(m, [NOT_FOUND]) {
         log_once!("physfs: failed to set PHYSFS_ERR_NOT_FOUND: {e}");
     }
@@ -616,7 +615,7 @@ pub fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::{normalize, open_handle, Archive, File, OpenOutcome, VirtualFs};
-    use crate::native::splice::{Addition, Plan};
+    use crate::splice::{Addition, Plan};
     use std::io::Cursor;
     use std::sync::Mutex;
 
@@ -633,7 +632,7 @@ mod tests {
             vec![File { path: "interface/a.gfx".into(), data: b"bitmapfonts = {}".to_vec() }, File { path: "gfx/fonts/b.tga".into(), data: vec![0; 50] }];
         let archive = Archive::pack(&files);
         assert_eq!(archive.paths, vec!["interface/a.gfx", "gfx/fonts/b.tga"]);
-        let find = |path: &str| crate::base::zip::find(&mut Cursor::new(&archive.bytes), path.as_bytes(), archive.bytes.len());
+        let find = |path: &str| eu4_harmony_core_base::zip::find(&mut Cursor::new(&archive.bytes), path.as_bytes(), archive.bytes.len());
         assert_eq!(find("interface/a.gfx").unwrap(), b"bitmapfonts = {}");
         assert_eq!(find("gfx/fonts/b.tga").unwrap(), [0u8; 50]);
         assert!(find("c").is_err());

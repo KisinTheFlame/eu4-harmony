@@ -1,6 +1,6 @@
 //! Turns the discovered mods' UI declarations into per-file splice text and
 //! the list of elements the UI layer binds at runtime.
-use crate::{base::mods::DiscoveredMod, base::pdx, base::Result};
+use eu4_harmony_core_base::{mods::DiscoveredMod, pdx, Result};
 pub use eu4_harmony_manifest::ui::{prefix, ElementKind};
 use std::collections::HashMap;
 
@@ -12,7 +12,7 @@ pub struct Element {
     /// The vanilla `windowType` it was spliced into.
     pub window: String,
     /// What binds it there.
-    pub host: crate::base::hosts::Host,
+    pub host: eu4_harmony_core_base::hosts::Host,
     pub name: String,
     pub prefixed: String,
     pub kind: ElementKind,
@@ -89,7 +89,7 @@ impl Plan {
 }
 
 /// Applies `additions` to the text of a game file, failing on the first error.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn apply(text: &str, additions: &[Addition]) -> Result<String> {
     let mut text = text.to_string();
     for addition in additions {

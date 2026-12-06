@@ -59,7 +59,7 @@ pub struct CameraViews {
 }
 
 impl CameraViews {
-    pub fn read(m: &crate::native::memory::Memory, camera_ptr: usize) -> crate::base::Result<Self> {
+    pub fn read(m: &crate::memory::Memory, camera_ptr: usize) -> eu4_harmony_core_base::Result<Self> {
         let wraps = m.u8(camera_ptr + camera::WRAPS)? != 0;
         let left_active = wraps && m.u8(camera_ptr + camera::LEFT_WRAP_ACTIVE)? != 0;
         let right_active = wraps && m.u8(camera_ptr + camera::RIGHT_WRAP_ACTIVE)? != 0;
@@ -112,7 +112,7 @@ pub mod grid {
 }
 
 use super::campaign::globals::MAP;
-use crate::native::points::Point;
+use crate::points::Point;
 
 pub fn points() -> Vec<Point> {
     use self::{camera::*, grid::*};

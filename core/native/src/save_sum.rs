@@ -5,23 +5,23 @@
 /// The sum of bytes the save checksum is taken of, as a memory stream sums
 /// them: its two halves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SaveSum {
-    pub(crate) a: u32,
-    pub(crate) b: u32,
+pub struct SaveSum {
+    pub a: u32,
+    pub b: u32,
 }
 
 impl SaveSum {
-    pub(crate) fn add(&mut self, bytes: &[u8]) {
+    pub fn add(&mut self, bytes: &[u8]) {
         *self = serial(*self, bytes);
     }
 
-    pub(crate) fn value(&self) -> u32 {
+    pub fn value(&self) -> u32 {
         self.a << 16 | self.b
     }
 }
 
 /// One byte, as the game's sum takes it.
-pub(crate) fn step(s: SaveSum, byte: u8) -> SaveSum {
+pub fn step(s: SaveSum, byte: u8) -> SaveSum {
     let a = s.a + byte as u32;
     let a = if a > 0xffff { a >> 16 } else { a };
     let b = s.b + a;
@@ -29,7 +29,7 @@ pub(crate) fn step(s: SaveSum, byte: u8) -> SaveSum {
 }
 
 /// The bytes summed one after another, as the game sums them.
-pub(crate) fn serial(mut s: SaveSum, data: &[u8]) -> SaveSum {
+pub fn serial(mut s: SaveSum, data: &[u8]) -> SaveSum {
     for &byte in data {
         s = step(s, byte);
     }

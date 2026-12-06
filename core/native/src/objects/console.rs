@@ -15,7 +15,7 @@ pub mod result {
     pub const SIZE: usize = 0x28;
 }
 
-use crate::native::points::Point;
+use crate::points::Point;
 
 pub fn points() -> Vec<Point> {
     vec![

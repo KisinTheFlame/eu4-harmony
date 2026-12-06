@@ -1,4 +1,4 @@
-//! MinHook binding, used only by [`points`](crate::native::points): hooks are created
+//! MinHook binding, used only by [`points`](crate::points): hooks are created
 //! from dependency point declarations, enabled together, and removed again
 //! only when startup is undone. Once startup succeeds they stay for the life of
 //! the game process.
@@ -10,12 +10,13 @@
 //!
 //! An observer is the seam's: a plain Rust function given a [`Call`], the
 //! observed call's arguments and result and the game's memory. The seam runs
-//! it under [`guarded`](crate::base::guarded), so a panic in it is logged, the
+//! it under [`guarded`](eu4_harmony_core_base::guarded), so a panic in it is logged, the
 //! player is told and the game ends, and never crosses into the game's code
 //! (ADR framework-succeeds-or-fails-as-a-whole). Every other function the
 //! game calls is marked `#[called_by_game]`, which does the same.
-use crate::base::called_by_game;
-use crate::{base::Result, native::memory::Memory};
+use crate::memory::Memory;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_base::Result;
 use std::sync::Mutex;
 
 extern "C" {
@@ -63,7 +64,7 @@ pub struct HookFrame {
     state: [usize; MAX_OBSERVERS],
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl HookFrame {
     /// A call with these arguments, as a test gives an observer.
     pub fn new(args: &[usize]) -> Self {
@@ -140,7 +141,7 @@ pub struct Call<'a> {
 
 impl<'a> Call<'a> {
     /// A call of a function in the game whose image is `memory`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn new(frame: &'a mut HookFrame, memory: Memory) -> Self {
         Self::at_slot(frame, memory, 0)
     }
@@ -248,13 +249,13 @@ impl HookFrame {
 }
 
 /// Runs `observer` on one call, guarded.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn run(what: &str, frame: &mut HookFrame, memory: Memory, observer: Observer) {
-    crate::base::guarded(what, || observer(&mut Call::new(frame, memory)));
+    eu4_harmony_core_base::guarded(what, || observer(&mut Call::new(frame, memory)));
 }
 
 fn run_slot(what: &str, frame: &mut HookFrame, memory: Memory, slot: usize, observer: Observer) {
-    crate::base::guarded(what, || observer(&mut Call::at_slot(frame, memory, slot)));
+    eu4_harmony_core_base::guarded(what, || observer(&mut Call::at_slot(frame, memory, slot)));
 }
 
 #[called_by_game]
@@ -463,7 +464,7 @@ mod tests {
     }
 
     /// "C-unwind", so that the test's fatal path, which panics, may leave it.
-    #[crate::base::called_by_game]
+    #[eu4_harmony_core_base::called_by_game]
     extern "C-unwind" fn halves(value: usize) -> usize {
         assert!(value.is_multiple_of(2), "{value} is odd");
         value / 2
@@ -474,92 +475,6 @@ mod tests {
     fn a_panic_in_a_function_the_game_calls_is_fatal() {
         assert_eq!(halves(8), 4);
         let payload = std::panic::catch_unwind(|| halves(3)).unwrap_err();
-        assert_eq!(payload.downcast_ref::<String>().map(String::as_str), Some("fatal: eu4_harmony_core::native::hooks::tests::halves: 3 is odd"));
-    }
-
-    /// Every function with a body that the game's code may call, an
-    /// `extern` one, is marked `#[called_by_game]`, or is a naked stub that
-    /// calls one through `call_rust!`: none can let a panic into the game's
-    /// code. The proxy's bootstrap catches its own, as under the loader lock
-    /// it cannot tell the player.
-    #[test]
-    fn every_function_the_game_calls_is_guarded() {
-        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap().map(std::result::Result::unwrap) {
-                let path = entry.path();
-                if path.is_dir() {
-                    sources(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
-        /// Whether `file` is a module built only for tests, such as the game's
-        /// memory as a test lays it out: declared under `#[cfg(test)]` in
-        /// its parent, whose stand-ins for the game's functions the game never
-        /// calls.
-        fn for_tests(src: &std::path::Path, file: &std::path::Path) -> bool {
-            let mut cur = file;
-            while let Some(dir) = cur.parent() {
-                let stem = if cur.file_name().and_then(|s| s.to_str()) == Some("mod.rs") {
-                    dir.file_name().and_then(|s| s.to_str())
-                } else {
-                    cur.file_stem().and_then(|s| s.to_str())
-                };
-                let search_dir = if cur.file_name().and_then(|s| s.to_str()) == Some("mod.rs") { dir.parent() } else { Some(dir) };
-                if let (Some(parent_dir), Some(stem)) = (search_dir, stem) {
-                    let parents = [parent_dir.join("mod.rs"), parent_dir.join("lib.rs"), parent_dir.with_extension("rs")];
-                    let matched = parents.iter().filter_map(|p| std::fs::read_to_string(p).ok()).any(|text| {
-                        let lines: Vec<&str> = text.lines().map(str::trim).collect();
-                        lines.windows(2).any(|w| {
-                            w[0] == "#[cfg(test)]"
-                                && [format!("mod {stem};"), format!("pub mod {stem};"), format!("pub(crate) mod {stem};"), format!("pub(super) mod {stem};")]
-                                    .iter()
-                                    .any(|d| w[1] == d)
-                        })
-                    });
-                    if matched {
-                        return true;
-                    }
-                }
-                if dir == src {
-                    break;
-                }
-                cur = dir;
-            }
-            false
-        }
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        sources(&src, &mut files);
-        let mut bare = Vec::new();
-        for file in files.into_iter().filter(|f| !for_tests(&src, f)) {
-            let text = std::fs::read_to_string(&file).unwrap();
-            let lines: Vec<&str> = text.lines().collect();
-            // A file's tests, at its end, call nothing of the game's.
-            let tests = lines.windows(2).position(|w| w[0].trim() == "#[cfg(test)]" && w[1].starts_with("mod tests")).unwrap_or(lines.len());
-            for (n, line) in lines[..tests].iter().enumerate() {
-                let code = line.trim_start();
-                let code = match code.strip_prefix("pub") {
-                    Some(rest) if rest.starts_with('(') => rest.split_once(") ").map_or(code, |(_, after)| after),
-                    Some(rest) => rest.trim_start(),
-                    None => code,
-                };
-                let code = code.strip_prefix("unsafe ").unwrap_or(code);
-                if !(code.starts_with("extern \"C\" fn ") || code.starts_with("extern \"system\" fn ")) || code.contains("eu4_harmony_bootstrap") {
-                    continue;
-                }
-                // A declaration has no body.
-                let ends = lines[n..].iter().find(|l| l.trim_end().ends_with('{') || l.trim_end().ends_with(';'));
-                if ends.is_some_and(|l| l.trim_end().ends_with(';')) {
-                    continue;
-                }
-                let attributes = lines[..n].iter().rev().map(|l| l.trim()).take_while(|l| l.starts_with("#[") || l.starts_with("//"));
-                if !attributes.into_iter().any(|a| a == "#[called_by_game]" || a == "#[unsafe(naked)]") {
-                    bare.push(format!("{}:{}", file.display(), n + 1));
-                }
-            }
-        }
-        assert!(bare.is_empty(), "functions the game calls that are not #[called_by_game]: {bare:#?}");
+        assert_eq!(payload.downcast_ref::<String>().map(String::as_str), Some("fatal: eu4_harmony_core_native::hooks::tests::halves: 3 is odd"));
     }
 }

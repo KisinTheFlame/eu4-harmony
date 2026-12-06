@@ -6,10 +6,10 @@
 //! append, so the game frees them as usual.
 use super::game_text;
 use crate::{
-    base::Result,
-    native::memory::Memory,
-    native::points::{Function, GameFunction, Point},
+    memory::Memory,
+    points::{Function, GameFunction, Point},
 };
+use eu4_harmony_core_base::Result;
 
 pub const SIZE: usize = 0x10;
 pub const CAPACITY: usize = 0x18;
@@ -24,28 +24,28 @@ const MOST: usize = 1 << 20;
 type Append = unsafe extern "C" fn(usize, *const u8, usize) -> usize;
 
 /// The game's `append(this, bytes, count)`, recorded at startup.
-pub(crate) static APPEND: Function<Append> = Function::new();
+pub static APPEND: Function<Append> = Function::new();
 const APPEND_AT: usize = 0x932f0;
 /// The game's destructor, which frees the text when it is not inline.
-pub(crate) const DESTROY_AT: GameFunction<1> = GameFunction::at(0x95660);
+pub const DESTROY_AT: GameFunction<1> = GameFunction::at(0x95660);
 /// The game's localisation lookup: (out, key, values, count); out is a
 /// `std::string` slot it constructs, key a C string.
-pub(crate) const LOCALIZE_AT: GameFunction<4> = GameFunction::at(0x14b34a0);
+pub const LOCALIZE_AT: GameFunction<4> = GameFunction::at(0x14b34a0);
 /// A value the lookup puts into a text where `$NAME$` stands, 0x68 bytes:
 /// the name (a C string) at `+0`, its kind at `+0x28` (1 for text), the
 /// text a `std::string` at `+0x30`. The game's constructor and destructor
 /// of one, as its callers build an array of them on the stack.
-pub(crate) const VALUE_NEW: GameFunction<1> = GameFunction::at(0x8f670);
-pub(crate) const VALUE_DESTROY: GameFunction<1> = GameFunction::at(0x8ee90);
-pub(crate) const VALUE: usize = 0x68;
+pub const VALUE_NEW: GameFunction<1> = GameFunction::at(0x8f670);
+pub const VALUE_DESTROY: GameFunction<1> = GameFunction::at(0x8ee90);
+pub const VALUE: usize = 0x68;
 const VALUE_KIND: usize = 0x28;
-pub(crate) const VALUE_TEXT: usize = 0x30;
+pub const VALUE_TEXT: usize = 0x30;
 /// [`VALUE_KIND`] of a value given as text.
 const TEXT_KIND: u64 = 1;
 /// The localisation, and its lookup `(table, hash)` of a key's text, which
 /// [`LOCALIZE_AT`] calls first.
-pub(crate) const LOCALISATION: usize = 0x2357b20;
-pub(crate) const FIND_TEXT: GameFunction<2> = GameFunction::at(0x16fb030);
+pub const LOCALISATION: usize = 0x2357b20;
+pub const FIND_TEXT: GameFunction<2> = GameFunction::at(0x16fb030);
 
 pub fn points() -> Vec<Point> {
     // The append itself: the size and capacity, the inline test, the text.
@@ -165,7 +165,7 @@ pub fn empty() -> [usize; OBJECT / 8] {
 }
 
 /// Whether the string at `string` is empty and has never grown.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub fn untouched(m: &Memory, string: usize) -> Result<bool> {
     Ok(m.u64(string + SIZE)? == 0 && m.u64(string + CAPACITY)? == INLINE as u64)
 }

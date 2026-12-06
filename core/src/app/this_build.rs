@@ -55,18 +55,16 @@ pub(crate) fn installed(m: Memory) -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
 
-    /// A source file's module path from the crate's root, `lib.rs` none.
-    fn module_of(root: &Path, file: &Path) -> Vec<String> {
-        let mut path: Vec<String> = file.strip_prefix(root).unwrap().iter().map(|p| p.to_string_lossy().into_owned()).collect();
-        let last = path.pop().unwrap();
-        match last.trim_end_matches(".rs") {
-            "lib" | "mod" => {}
-            name => path.push(name.to_string()),
-        }
-        path
+    #[cfg(not(miri))]
+    extern "C" fn register_test_points_provider() {
+        crate::native::points::set_fallback_declared(super::declared);
     }
+
+    #[cfg(not(miri))]
+    #[used]
+    #[unsafe(link_section = ".CRT$XCU")]
+    static REGISTER_TEST_POINTS: extern "C" fn() = register_test_points_provider;
 
     /// Each module that declares points has them collected: by its parent
     /// module (or, for a repair, its `REPAIR` that names them; for a
@@ -77,25 +75,13 @@ mod tests {
     /// would fail only when the framework first used one of them.
     #[test]
     fn every_module_s_points_are_collected() {
-        fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap().map(std::result::Result::unwrap) {
-                let path = entry.path();
-                if path.is_dir() {
-                    sources(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        sources(&root, &mut files);
+        let files = crate::app::points_audit_test::all_core_sources();
         // Each module's text, by its path, an inline module's apart.
         let mut texts: BTreeMap<Vec<String>, String> = BTreeMap::new();
         let mut declaring = Vec::new();
-        for file in &files {
-            let text = std::fs::read_to_string(file).unwrap();
-            let module = module_of(&root, file);
+        for src in &files {
+            let text = std::fs::read_to_string(&src.path).unwrap();
+            let module = src.module_path();
             let mut inline: Option<(String, Vec<String>)> = None;
             let mut previous = "";
             for line in text.lines() {

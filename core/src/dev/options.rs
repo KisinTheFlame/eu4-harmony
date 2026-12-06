@@ -107,7 +107,7 @@ pub struct TestSwitches {
     pub panic: bool,
     /// The speed-ups left to the game, by name, group or `all`: their points
     /// are not installed, so that the game's own code can be measured against
-    /// them (`core/src/native/speed_up.rs`).
+    /// them (`core/native/src/speed_up.rs`).
     pub game_paths: Vec<String>,
     /// The speed-ups whose answers are checked against the game's, by name,
     /// group or `all`: each difference logged and both counted in the

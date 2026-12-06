@@ -5,6 +5,8 @@
 //! and coordinate safe points. No other production submodule may depend on `app`.
 #[cfg(test)]
 mod dag_test;
+#[cfg(test)]
+mod points_audit_test;
 mod proxy;
 mod safe_point;
 mod speed_registry;

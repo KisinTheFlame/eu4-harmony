@@ -9,14 +9,14 @@
 pub(crate) mod status;
 pub(crate) mod update_notes;
 
-#[cfg(feature = "dev")]
-pub(crate) use eu4_harmony_core_base::runtime;
 pub(crate) use eu4_harmony_core_base::{
     broken_invariant, called_by_game, cost, fatal, game_dir, game_window, guarded, heap, hosts, icu, is_hidden, is_sim_thread, is_world_thread, lang, loc, log,
     log_panics, main_thread, mark_bootstrap, mods, notice, open_fallback_log, open_logs, paths, pdx, reopen_log, report, set_api_version, set_game_dir,
-    set_game_window, set_hidden, set_session_number, set_sim_thread, set_unattended, settings, sim_thread, since_bootstrap, stack, swap_hidden, thread_id,
+    set_game_window, set_hidden, set_session_number, set_sim_thread, set_unattended, settings, sim_thread, since_bootstrap, swap_hidden, thread_id,
     troubleshooting, unattended, zip, Result, MAIN_THREAD, SIM_THREAD,
 };
+#[cfg(feature = "dev")]
+pub(crate) use eu4_harmony_core_base::{runtime, stack};
 
 /// What this build is, appended after the version and API version in logs and
 /// the startup report; `None` for a player build.

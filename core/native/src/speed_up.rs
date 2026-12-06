@@ -7,7 +7,7 @@
 //! `game-paths` and `checked` lists once at startup against the full speed-up
 //! list and installs the resolved [`SpeedUpPlan`].
 use super::points::Point;
-use crate::base::Result;
+use eu4_harmony_core_base::Result;
 #[cfg(feature = "dev")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -46,15 +46,15 @@ const MAX_SPEED_UPS: usize = 64;
 /// The speed-ups `dev.toml` leaves to the game and checks, each a bit of its
 /// place in the registered speed-up list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Chosen {
-    pub(crate) game_paths: u64,
-    pub(crate) checked: u64,
+pub struct Chosen {
+    pub game_paths: u64,
+    pub checked: u64,
 }
 
 impl Chosen {
     /// From `dev.toml`'s lists: a speed-up's name, its group or `all`; a
     /// speed-up both left to the game and checked is left to the game.
-    pub(crate) fn of_list(list: &[&SpeedUp], game_paths: &[String], checked: &[String]) -> Result<Self> {
+    pub fn of_list(list: &[&SpeedUp], game_paths: &[String], checked: &[String]) -> Result<Self> {
         let game_paths = named(list, game_paths, "game-paths", |_| true)?;
         let checked = named(list, checked, "checked", |s| s.checkable)? & !game_paths;
         Ok(Self { game_paths, checked })
@@ -63,13 +63,13 @@ impl Chosen {
 
 /// A validated speed-up plan for one run (or test).
 #[derive(Clone, Copy)]
-pub(crate) struct SpeedUpPlan<'a> {
+pub struct SpeedUpPlan<'a> {
     list: &'a [&'a SpeedUp],
     chosen: Chosen,
 }
 
 impl<'a> SpeedUpPlan<'a> {
-    pub(crate) fn new(list: &'a [&'a SpeedUp], game_paths: &[String], checked: &[String]) -> Result<Self> {
+    pub fn new(list: &'a [&'a SpeedUp], game_paths: &[String], checked: &[String]) -> Result<Self> {
         assert!(list.len() <= MAX_SPEED_UPS, "more than {MAX_SPEED_UPS} speed-ups");
         let chosen = Chosen::of_list(list, game_paths, checked)?;
         Ok(Self { list, chosen })
@@ -81,18 +81,18 @@ impl<'a> SpeedUpPlan<'a> {
     }
 
     #[cfg(any(test, feature = "dev"))]
-    pub(crate) fn is_game_path(&self, speed_up: &SpeedUp) -> bool {
+    pub fn is_game_path(&self, speed_up: &SpeedUp) -> bool {
         self.chosen.game_paths != 0 && self.place(speed_up).is_some_and(|i| self.chosen.game_paths & (1u64 << i) != 0)
     }
 
     #[cfg(any(test, feature = "dev"))]
-    pub(crate) fn is_checked(&self, speed_up: &SpeedUp) -> bool {
+    pub fn is_checked(&self, speed_up: &SpeedUp) -> bool {
         self.chosen.checked != 0 && self.place(speed_up).is_some_and(|i| self.chosen.checked & (1u64 << i) != 0)
     }
 
     /// Every point declared by this list (including developer check-mode
     /// replacements), for offline byte verification.
-    pub(crate) fn declared_points(list: &[&SpeedUp]) -> Vec<Point> {
+    pub fn declared_points(list: &[&SpeedUp]) -> Vec<Point> {
         #[cfg(feature = "dev")]
         {
             let mut all: Vec<Point> = list.iter().flat_map(|s| (s.points)()).collect();
@@ -111,7 +111,7 @@ impl<'a> SpeedUpPlan<'a> {
 
     /// Points to install for this plan: every speed-up not left to the game,
     /// plus `compare_points` for checked speed-ups.
-    pub(crate) fn installed_points(&self) -> Vec<Point> {
+    pub fn installed_points(&self) -> Vec<Point> {
         let mut all = Vec::new();
         for (i, s) in self.list.iter().enumerate() {
             if self.chosen.game_paths & (1u64 << i) == 0 {
@@ -126,7 +126,7 @@ impl<'a> SpeedUpPlan<'a> {
         all
     }
 
-    pub(crate) fn report_lines(&self) -> Vec<String> {
+    pub fn report_lines(&self) -> Vec<String> {
         lines(self.list, self.chosen)
     }
 }
@@ -139,7 +139,7 @@ static CHECKED_BITS: AtomicU64 = AtomicU64::new(0);
 
 /// Validates `game_paths` and `checked` against `all` and installs the active
 /// plan once at startup.
-pub(crate) fn init(all: &'static [&'static SpeedUp], game_paths: &[String], checked: &[String]) -> Result<()> {
+pub fn init(all: &'static [&'static SpeedUp], game_paths: &[String], checked: &[String]) -> Result<()> {
     let plan = SpeedUpPlan::new(all, game_paths, checked)?;
     if PLAN.set(plan).is_ok() {
         #[cfg(feature = "dev")]
@@ -152,12 +152,12 @@ pub(crate) fn init(all: &'static [&'static SpeedUp], game_paths: &[String], chec
 }
 
 /// Every speed-up's declared points (for offline checks and `Memory::at`).
-pub(crate) fn declared_points(all: &[&SpeedUp]) -> Vec<Point> {
+pub fn declared_points(all: &[&SpeedUp]) -> Vec<Point> {
     SpeedUpPlan::declared_points(all)
 }
 
 /// The points startup installs for the initialized plan.
-pub(crate) fn installed_points(all: &[&SpeedUp]) -> Vec<Point> {
+pub fn installed_points(all: &[&SpeedUp]) -> Vec<Point> {
     match PLAN.get() {
         Some(plan) => plan.installed_points(),
         None => SpeedUpPlan { list: all, chosen: Chosen::default() }.installed_points(),
@@ -187,7 +187,7 @@ fn named(all: &[&SpeedUp], names: &[String], list: &str, taking: impl Fn(&SpeedU
 /// asked by code of it the game may reach without them.
 #[cfg(feature = "dev")]
 #[inline]
-pub(crate) fn game_path(speed_up: &SpeedUp) -> bool {
+pub fn game_path(speed_up: &SpeedUp) -> bool {
     if GAME_PATH_BITS.load(Ordering::Relaxed) == 0 {
         return false;
     }
@@ -196,14 +196,14 @@ pub(crate) fn game_path(speed_up: &SpeedUp) -> bool {
 
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
-pub(crate) const fn game_path(_speed_up: &SpeedUp) -> bool {
+pub const fn game_path(_speed_up: &SpeedUp) -> bool {
     false
 }
 
 /// Whether what the speed-up answers is checked against the game's answer.
 #[cfg(feature = "dev")]
 #[inline]
-pub(crate) fn checked(speed_up: &SpeedUp) -> bool {
+pub fn checked(speed_up: &SpeedUp) -> bool {
     if CHECKED_BITS.load(Ordering::Relaxed) == 0 {
         return false;
     }
@@ -212,7 +212,7 @@ pub(crate) fn checked(speed_up: &SpeedUp) -> bool {
 
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
-pub(crate) const fn checked(_speed_up: &SpeedUp) -> bool {
+pub const fn checked(_speed_up: &SpeedUp) -> bool {
     false
 }
 
@@ -227,7 +227,7 @@ const LOGGED: u64 = 20;
 /// The speed-up's answer was checked against the game's: `same` when they
 /// agreed, `what` saying what differed when they did not.
 #[cfg(feature = "dev")]
-pub(crate) fn compared(speed_up: &SpeedUp, same: bool, what: impl FnOnce() -> String) {
+pub fn compared(speed_up: &SpeedUp, same: bool, what: impl FnOnce() -> String) {
     let Some(i) = PLAN.get().and_then(|p| p.place(speed_up)) else { return };
     let counts = &COUNTS[i];
     let checked = counts[0].fetch_add(1, Ordering::Relaxed) + 1;
@@ -242,12 +242,12 @@ pub(crate) fn compared(speed_up: &SpeedUp, same: bool, what: impl FnOnce() -> St
 
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
-pub(crate) fn compared(_speed_up: &SpeedUp, _same: bool, _what: impl FnOnce() -> String) {}
+pub fn compared(_speed_up: &SpeedUp, _same: bool, _what: impl FnOnce() -> String) {}
 
 /// How many of the speed-up's answers were checked, and how many of those
 /// differed from the game's.
 #[cfg(feature = "dev")]
-pub(crate) fn differences(speed_up: &SpeedUp) -> (u64, u64) {
+pub fn differences(speed_up: &SpeedUp) -> (u64, u64) {
     let Some(i) = PLAN.get().and_then(|p| p.place(speed_up)) else { return (0, 0) };
     let counts = &COUNTS[i];
     (counts[0].load(Ordering::Relaxed), counts[1].load(Ordering::Relaxed))
@@ -255,11 +255,11 @@ pub(crate) fn differences(speed_up: &SpeedUp) -> (u64, u64) {
 
 /// The startup report's lines: the speed-ups left to the game and checked;
 /// none when every speed-up is on and none is checked.
-pub(crate) fn report_lines() -> Vec<String> {
+pub fn report_lines() -> Vec<String> {
     PLAN.get().map_or_else(Vec::new, SpeedUpPlan::report_lines)
 }
 
-pub(crate) fn lines(list: &[&SpeedUp], chosen: Chosen) -> Vec<String> {
+pub fn lines(list: &[&SpeedUp], chosen: Chosen) -> Vec<String> {
     let names = |bits: u64| list.iter().enumerate().filter(|(i, _)| bits & (1u64 << i) != 0).map(|(_, s)| s.name).collect::<Vec<_>>().join(", ");
     let mut lines = Vec::new();
     if chosen.game_paths != 0 {
@@ -273,7 +273,7 @@ pub(crate) fn lines(list: &[&SpeedUp], chosen: Chosen) -> Vec<String> {
 
 /// What came of the checks so far, one line a speed-up checked.
 #[cfg(feature = "dev")]
-pub(crate) fn check_lines() -> Vec<String> {
+pub fn check_lines() -> Vec<String> {
     let Some(plan) = PLAN.get() else { return Vec::new() };
     plan.list
         .iter()
@@ -287,7 +287,7 @@ pub(crate) fn check_lines() -> Vec<String> {
 }
 
 #[cfg(not(feature = "dev"))]
-pub(crate) fn check_lines() -> Vec<String> {
+pub fn check_lines() -> Vec<String> {
     Vec::new()
 }
 

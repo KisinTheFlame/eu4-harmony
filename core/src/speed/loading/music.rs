@@ -153,7 +153,7 @@ extern "C" fn read_whole(sound: usize) -> usize {
 
 /// Where the game reads the file from, and what tells the file as it is.
 fn place_of(name: &CStr) -> Option<(String, Print)> {
-    let place = crate::native::physfs::real_dir(name.as_ptr())?;
+    let place = crate::native::physfs::real_dir(name)?;
     let path = Path::new(&place);
     let print = if path.is_dir() {
         let meta = std::fs::metadata(path.join(name.to_str().ok()?)).ok()?;

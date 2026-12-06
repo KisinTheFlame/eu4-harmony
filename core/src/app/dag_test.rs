@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 /// Explicit allowed dependency list for each of the 16 production DAG nodes.
 const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
-    ("native", &["base"]),
+    ("native", &[]),
     ("text", &["base", "native"]),
     ("render", &["base", "native"]),
     ("repairs", &["base", "native"]),

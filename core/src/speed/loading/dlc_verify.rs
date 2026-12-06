@@ -220,7 +220,7 @@ fn archive_size(dlc: usize) -> u64 {
         return 0;
     }
     let Ok(cstr) = CString::new(rel.as_str()) else { return 0 };
-    let Some(dir) = crate::native::physfs::real_dir(cstr.as_ptr()) else { return 0 };
+    let Some(dir) = crate::native::physfs::real_dir(&cstr) else { return 0 };
     std::fs::metadata(Path::new(&dir).join(rel)).map_or(0, |m| m.len())
 }
 
