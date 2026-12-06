@@ -3,11 +3,11 @@
 //! leader, a country's rebel factions and the agents its AI started are let
 //! go with them.
 use super::LettingGo;
-use crate::{
-    native::hooks::Call,
-    native::memory::Memory,
-    native::objects::campaign::{ai_king, classes, country, functions, leader, mercenary_company},
-    native::points::Point,
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::campaign::{ai_king, classes, country, functions, leader, mercenary_company},
+    points::Point,
 };
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -66,9 +66,9 @@ fn country_going(call: &mut Call) {
         if bytes != 0 {
             m.write(country + country::ENTRY_BYTES, &0usize.to_le_bytes())?;
             let _letting_go = LettingGo::new("country's array of bytes");
-            crate::native::game_heap::delete(&m, bytes, 0)?;
+            eu4_harmony_core_native::game_heap::delete(&m, bytes, 0)?;
         }
-        crate::base::Result::Ok(())
+        eu4_harmony_core_base::Result::Ok(())
     })();
     if let Err(e) = freed {
         log!("repair: a country's array of bytes was not freed: {e}");
@@ -92,7 +92,7 @@ fn company_going(call: &mut Call) {
         let _letting_go = LettingGo::new("mercenary company's leader");
         m.call(m.vslot(leader, 0)?, &[leader, 1])?;
         LEADERS.fetch_add(1, Ordering::Relaxed);
-        crate::base::Result::Ok(())
+        eu4_harmony_core_base::Result::Ok(())
     })();
     if let Err(e) = deleted {
         log!("repair: a mercenary company's leader was not deleted: {e}");
@@ -109,10 +109,10 @@ fn company_going(call: &mut Call) {
 /// leaves its provinces be.
 fn delete_rebel_factions(m: &Memory) {
     let deleted = (|| {
-        for country in crate::native::containers::countries(m)? {
+        for country in eu4_harmony_core_native::containers::countries(m)? {
             let vector = country + country::REBEL_FACTIONS;
             let (begin, end) = (m.ptr(vector)?, m.ptr(vector + 8)?);
-            let factions = (begin..end).step_by(8).map(|at| m.ptr(at)).collect::<crate::base::Result<Vec<_>>>()?;
+            let factions = (begin..end).step_by(8).map(|at| m.ptr(at)).collect::<eu4_harmony_core_base::Result<Vec<_>>>()?;
             for faction in factions.into_iter().filter(|&f| f != 0) {
                 let _letting_go = LettingGo::new("rebel faction");
                 m.call(m.vslot(faction, 0)?, &[faction, 1])?;
@@ -121,7 +121,7 @@ fn delete_rebel_factions(m: &Memory) {
             // Each took itself off; none is left for the clear.
             m.write(vector + 8, &m.ptr(vector)?.to_le_bytes())?;
         }
-        crate::base::Result::Ok(())
+        eu4_harmony_core_base::Result::Ok(())
     })();
     if let Err(e) = deleted {
         log!("repair: the rebel factions were not deleted: {e}");
@@ -129,8 +129,8 @@ fn delete_rebel_factions(m: &Memory) {
 }
 
 /// The items of one of the game's lists.
-fn list_items(m: &Memory, header: usize) -> crate::base::Result<Vec<usize>> {
-    crate::native::containers::items(m, header, crate::native::containers::MOST)
+fn list_items(m: &Memory, header: usize) -> eu4_harmony_core_base::Result<Vec<usize>> {
+    eu4_harmony_core_native::containers::items(m, header, eu4_harmony_core_native::containers::MOST)
 }
 
 /// The agent at the top of a country's AI is being deleted: the agents it
@@ -147,7 +147,7 @@ fn ai_king_going(call: &mut Call) {
         let mut agents = list_items(&m, king + ai_king::AGENTS)?;
         agents.extend(list_items(&m, king + ai_king::RETIRED)?);
         agents.retain(|&a| a != 0);
-        crate::base::Result::Ok(agents)
+        eu4_harmony_core_base::Result::Ok(agents)
     })();
     match kept {
         Ok(agents) => AGENTS_LEFT.lock().unwrap_or_else(|e| e.into_inner()).push((king, agents)),

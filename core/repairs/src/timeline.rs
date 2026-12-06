@@ -45,18 +45,18 @@
 //!    (`min(0.25, 24.0 / speed)`) rather than waiting `24 / speed` real
 //!    seconds.
 
-use crate::{
-    base::{called_by_game, Result},
-    native::game_heap::{self, delete},
-    native::game_string,
-    native::hooks::Call,
-    native::memory::Memory,
-    native::objects::{
+use eu4_harmony_core_base::{called_by_game, Result};
+use eu4_harmony_core_native::{
+    game_heap::{self, delete},
+    game_string,
+    hooks::Call,
+    memory::Memory,
+    objects::{
         application,
         campaign::{country, globals, map_manager, province, tag, world},
         text,
     },
-    native::points::{Function, GameFunction, Point},
+    points::{Function, GameFunction, Point},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -457,7 +457,7 @@ fn mark_map_names_due(m: &Memory, idler: usize) -> Result<()> {
 /// 2 to skip directly to `UPDATE_DONE`.
 #[called_by_game]
 extern "C" fn on_timeline_update(updated: u8, idler: usize) -> u32 {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let applied = updated != 0;
     if applied {
         schedule_immediate_timeline_colors(&m, idler);
@@ -602,13 +602,13 @@ extern "C" fn state_border_owners_stub() {
 
 #[called_by_game]
 extern "C" fn timeline_border_owners(prov1: usize, prov2: usize, out1: *mut u64, out2: *mut u64) -> u32 {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let (t1, t2) = match read_timeline_pair(&m, prov1, prov2) {
         Ok(Some(pair)) => pair,
         Ok(None) => return 0,
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
-            crate::base::broken_invariant(&REPORTED, format_args!("repair: timeline border owners read failed, falling back to live owners: {e}"));
+            eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("repair: timeline border owners read failed, falling back to live owners: {e}"));
             return 0;
         }
     };
@@ -621,13 +621,16 @@ extern "C" fn timeline_border_owners(prov1: usize, prov2: usize, out1: *mut u64,
 
 #[called_by_game]
 extern "C" fn timeline_border_both_owned(prov1: usize, prov2: usize) -> i32 {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let (t1, t2) = match read_timeline_pair(&m, prov1, prov2) {
         Ok(Some(pair)) => pair,
         Ok(None) => return -1,
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
-            crate::base::broken_invariant(&REPORTED, format_args!("repair: timeline border ownership check failed, falling back to live owners: {e}"));
+            eu4_harmony_core_base::broken_invariant(
+                &REPORTED,
+                format_args!("repair: timeline border ownership check failed, falling back to live owners: {e}"),
+            );
             return -1;
         }
     };
@@ -771,7 +774,7 @@ unsafe extern "C" fn build_timeline_data(this: usize, world: usize, base: usize)
         return unsafe { ORIGINAL_BUILD.get()(this, world, base) };
     }
     reset_playback_state();
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     match try_build_timeline_data(&m, this, world, base) {
         Ok(()) => {
             log!("repair: timeline built cleanly");

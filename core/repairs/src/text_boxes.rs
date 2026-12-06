@@ -3,10 +3,10 @@
 //! animations, and the text box takes off them while it does not play. It
 //! is put back on them, owned, as the text box goes.
 use super::LettingGo;
-use crate::{
-    native::hooks::Call,
-    native::objects::gui::{classes as gui_classes, element, text_box},
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::{
+    hooks::Call,
+    objects::gui::{classes as gui_classes, element, text_box},
+    points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -47,7 +47,7 @@ fn text_box_going(call: &mut Call) {
             OWN_ANIMATION.call(&m, [boxed, animation])?;
             TEXT_BOX_ANIMATIONS.fetch_add(1, Ordering::Relaxed);
         }
-        crate::base::Result::Ok(())
+        eu4_harmony_core_base::Result::Ok(())
     })();
     if let Err(e) = owned {
         log!("repair: a text box's animation was not handed to its element: {e}");

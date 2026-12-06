@@ -5,14 +5,14 @@
 //! it is gone after pass for what its interface may show until then
 //! ([`super::waiting`]).
 use super::LettingGo;
-use crate::{
-    native::hooks::Call,
-    native::memory::Memory,
-    native::objects::{
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::{
         campaign::{map_manager as manager_fields, message_window},
         list,
     },
-    native::points::{GameFunction, Point},
+    points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -51,8 +51,8 @@ impl SessionInterface {
     /// the popups of the message windows that are not closed, which the
     /// in-game load marks as closed, go first, unless open, which go with
     /// the other popups.
-    fn before_reset(m: &Memory, manager: usize) -> crate::base::Result<Self> {
-        let popups = crate::native::containers::items(m, manager + manager_fields::POPUPS, crate::native::containers::MOST)?;
+    fn before_reset(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<Self> {
+        let popups = eu4_harmony_core_native::containers::items(m, manager + manager_fields::POPUPS, eu4_harmony_core_native::containers::MOST)?;
         let mut node = m.ptr(manager + manager_fields::MESSAGE_WINDOWS + list::HEAD)?;
         while node != 0 {
             let window = m.ptr(node + list::ITEM)?;
@@ -71,7 +71,7 @@ impl SessionInterface {
 
     /// After that reset: the interface is let go as the map manager goes
     /// ([`let_session_interface_go`]), but for the popups the reset let go.
-    fn let_go_with_map_manager(self, m: &Memory) -> crate::base::Result<()> {
+    fn let_go_with_map_manager(self, m: &Memory) -> eu4_harmony_core_base::Result<()> {
         for field in manager_fields::SESSION_WINDOWS {
             if self.popups.contains(&m.ptr(self.manager + field)?) {
                 log!("repair: the reset let the popup at {field:#x} go");
@@ -87,7 +87,7 @@ impl SessionInterface {
 /// message-window popups and snapshots open popups before `reset` runs, then
 /// clears reset-freed popup pointers and arms the map manager destructor
 /// repair once `reset` succeeds.
-pub(crate) fn around_in_process_reset(m: &Memory, manager: usize, reset: &mut dyn FnMut() -> crate::base::Result<()>) -> crate::base::Result<()> {
+pub fn around_in_process_reset(m: &Memory, manager: usize, reset: &mut dyn FnMut() -> eu4_harmony_core_base::Result<()>) -> eu4_harmony_core_base::Result<()> {
     let interface = SessionInterface::before_reset(m, manager)?;
     reset()?;
     interface.let_go_with_map_manager(m)
@@ -130,10 +130,10 @@ fn map_manager_gone(_: &mut Call) {
 /// the main menu, its buttons calling into the map manager that went: what
 /// it never lets go is let go first, the last made first, as the game lets
 /// its windows go.
-fn let_session_interface_go(m: &Memory, manager: usize) -> crate::base::Result<usize> {
+fn let_session_interface_go(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<usize> {
     let _letting_go = LettingGo::new("session's interface");
     let mut gone = 0;
-    let mut take = |field: usize| -> crate::base::Result<usize> {
+    let mut take = |field: usize| -> eu4_harmony_core_base::Result<usize> {
         let object = m.ptr(manager + field)?;
         if object != 0 {
             m.write(manager + field, &0usize.to_le_bytes())?;
@@ -167,10 +167,10 @@ fn let_session_interface_go(m: &Memory, manager: usize) -> crate::base::Result<u
 
 /// A message icon holder goes as the idler switch lets it go: emptied of its
 /// icons, then destroyed, which lets its alerts' texts go, then freed.
-fn let_message_icons_go(m: &Memory, holder: usize) -> crate::base::Result<()> {
+fn let_message_icons_go(m: &Memory, holder: usize) -> eu4_harmony_core_base::Result<()> {
     EMPTY_MESSAGE_ICONS.call(m, [holder])?;
     MESSAGE_ICON_HOLDER_DESTRUCTOR.call(m, [holder])?;
-    crate::native::game_heap::delete(m, holder, manager_fields::MESSAGE_ICON_HOLDER_SIZE)
+    eu4_harmony_core_native::game_heap::delete(m, holder, manager_fields::MESSAGE_ICON_HOLDER_SIZE)
 }
 
 /// The map manager's interface is built again, at an in-game load: the

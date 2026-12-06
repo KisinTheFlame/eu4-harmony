@@ -3,9 +3,9 @@
 //! stream sums its bytes otherwise than the memory stream the save was
 //! written from, so such a save never matched and turned achievements off.
 //! The file is summed as the save was.
-use crate::base::called_by_game;
-use crate::native::points::Point;
-use crate::native::save_sum::SaveSum;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::save_sum::SaveSum;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// In the save checksum (`0x14e3390(out, stream, cut, salt, salt length)`),
@@ -15,7 +15,7 @@ const SAVE_CHECKSUM_SUM: usize = 0x14e33f9;
 const SAVE_CHECKSUM_SUM_DONE: usize = 0x14e3403;
 /// A file's stream (vtable [`FILE_STREAM`]): its sum of its bytes, its
 /// method at `+0x98`, and where it keeps the file.
-use crate::native::objects::stream::FILE_VTABLE as FILE_STREAM;
+use eu4_harmony_core_native::objects::stream::FILE_VTABLE as FILE_STREAM;
 const FILE_STREAM_SUM: usize = 0x1710c00;
 const FILE_STREAM_SUM_METHOD: usize = 0x98;
 const FILE_STREAM_FILE: usize = 0x38;
@@ -28,12 +28,12 @@ static FILE_STREAM_SUM_AT: AtomicUsize = AtomicUsize::new(0);
 /// the file cannot be read.
 #[called_by_game]
 unsafe extern "C" fn file_stream_sum(stream: usize, count: i32) -> u32 {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let mut sum = SaveSum::default();
     let read = m
         .ptr(stream + FILE_STREAM_FILE)
         .and_then(|holder| m.ptr(holder))
-        .and_then(|file| crate::native::physfs::read_from_start(file, u64::try_from(count).ok(), |bytes| sum.add(bytes)));
+        .and_then(|file| eu4_harmony_core_native::physfs::read_from_start(file, u64::try_from(count).ok(), |bytes| sum.add(bytes)));
     match read {
         Ok(()) => sum.value(),
         Err(e) => {

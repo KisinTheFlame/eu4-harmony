@@ -4,10 +4,8 @@
 //! and leaves a dangling pointer (docs/game/provinces/reformation-centers.md).
 //! Complete that detach at the two writes, before the new center is installed,
 //! using the game's setter so conversion progress and map colors follow it.
-use crate::{
-    base::called_by_game,
-    native::points::{GameFunction, Point},
-};
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 
 const CREATE_DETACH: usize = 0xdae38f;
 const CREATE_DETACHED: usize = 0xdae397;
@@ -27,7 +25,7 @@ pub(super) const REPAIR: super::Repair = super::Repair { points, ..super::Repair
 #[called_by_game]
 extern "C" fn detached(province: usize) {
     let progress = 0i32;
-    if let Err(e) = SET_CONVERSION.call(&crate::native::hooked_memory(), [province, (&raw const progress) as usize, 0]) {
+    if let Err(e) = SET_CONVERSION.call(&eu4_harmony_core_native::hooked_memory(), [province, (&raw const progress) as usize, 0]) {
         log!("repair: a new conversion center's source was not detached from its old conversion: {e}");
     }
 }

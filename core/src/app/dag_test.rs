@@ -20,7 +20,7 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("native", &[]),
     ("text", &[]),
     ("render", &[]),
-    ("repairs", &["base", "native"]),
+    ("repairs", &[]),
     ("speed", &[]),
     ("world", &["base", "native"]),
     ("tweaks", &["base", "native"]),

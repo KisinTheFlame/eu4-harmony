@@ -3,10 +3,10 @@
 //! to, and IDs pass from texture to texture as they load again. The buffer
 //! is let go before a texture smaller than it is written to it.
 use super::LettingGo;
-use crate::{
-    native::hooks::Call,
-    native::objects::gui::transparency_mask,
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::{
+    hooks::Call,
+    objects::gui::transparency_mask,
+    points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -50,7 +50,7 @@ fn mask_resizing(call: &mut Call) {
         let _letting_go = LettingGo::new("transparency mask");
         WORDS_DESTRUCTOR.call(&m, [mask + transparency_mask::WORDS])?;
         m.write(mask + transparency_mask::BITS, &0usize.to_le_bytes())?;
-        crate::base::Result::Ok(capacity - begin)
+        eu4_harmony_core_base::Result::Ok(capacity - begin)
     })();
     match let_go {
         Ok(bytes) => {

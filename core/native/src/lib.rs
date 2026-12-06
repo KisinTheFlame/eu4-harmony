@@ -25,5 +25,7 @@ pub mod probes;
 pub mod save_sum;
 pub mod speed_up;
 pub mod splice;
+#[cfg(any(test, feature = "testing"))]
+pub mod test_image;
 
 pub use memory::{hooked_memory, memory, set_memory};

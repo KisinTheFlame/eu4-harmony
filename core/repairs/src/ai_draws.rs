@@ -21,10 +21,10 @@
 //! stage, are stepped as the game steps them. With `-seed`, and in a
 //! developer build with the test switch `game-shares-ai-draws`, every draw is
 //! the game's.
-use crate::base::called_by_game;
-use crate::native::hooks::Call;
-use crate::native::objects::campaign::globals;
-use crate::native::points::{Function, Point};
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::campaign::globals;
+use eu4_harmony_core_native::points::{Function, Point};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -127,10 +127,11 @@ fn drawn_apart() -> Option<u32> {
             Some(n)
         }
         Some(None) => None,
-        None if crate::base::is_world_thread() => None,
+        None if eu4_harmony_core_base::is_world_thread() => None,
         None => OWN
             .try_with(|own| {
-                let mut stream = own.get().unwrap_or_else(|| Stream::of(STAGE_SEED.load(Ordering::Relaxed), u64::from(crate::base::thread_id()) | 1 << 48));
+                let mut stream =
+                    own.get().unwrap_or_else(|| Stream::of(STAGE_SEED.load(Ordering::Relaxed), u64::from(eu4_harmony_core_base::thread_id()) | 1 << 48));
                 let n = stream.draw();
                 own.set(Some(stream));
                 OWN_DRAWS.fetch_add(1, Ordering::Relaxed);

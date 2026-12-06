@@ -14,10 +14,10 @@
 //! return has taken the session's interface down after they began to wait
 //! ([`super::waiting`]).
 use super::waiting::{Kind, Moment, Waiting};
-use crate::{
-    native::hooks::Call,
-    native::memory::Memory,
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -59,7 +59,7 @@ fn replacing(call: &mut Call) {
             return Ok(Vec::new());
         }
         let (begin, end) = (m.ptr(database + NODES)?, m.ptr(database + NODES + 8)?);
-        (begin..end).step_by(8).map(|at| m.ptr(at)).filter(|n| !matches!(n, Ok(0))).collect::<crate::base::Result<Vec<_>>>()
+        (begin..end).step_by(8).map(|at| m.ptr(at)).filter(|n| !matches!(n, Ok(0))).collect::<eu4_harmony_core_base::Result<Vec<_>>>()
     })();
     match nodes {
         Ok(nodes) => {
@@ -99,7 +99,7 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_game::buffers::{Image, Object};
+    use eu4_harmony_core_native::test_image::{Image, Object};
     use std::sync::Mutex;
 
     /// The nodes the test's deleting destructor was called with, and its

@@ -3,9 +3,9 @@
 //! of the units selected, which it never kills, and the outliner's entries,
 //! which it never deletes.
 use super::LettingGo;
-use crate::{
-    native::hooks::Call,
-    native::objects::{
+use eu4_harmony_core_native::{
+    hooks::Call,
+    objects::{
         campaign::{
             classes,
             map_manager::{LET_MAP_MODES_GO, LET_OUTLINER_GO, TAKE_WINDOW_OFF},
@@ -14,7 +14,7 @@ use crate::{
         gui::window as gui_window,
         list,
     },
-    native::points::Point,
+    points::Point,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -69,7 +69,7 @@ fn unit_view_going(call: &mut Call) {
         m.write(view + unit_view::SELECTION_BAR, &0usize.to_le_bytes())?;
         TAKE_WINDOW_OFF.call(&m, [m.ptr(view + unit_view::MAP_MANAGER)?, bar])?;
         m.call(m.vslot(bar, gui_window::KILL)?, &[bar])?;
-        crate::base::Result::Ok(())
+        eu4_harmony_core_base::Result::Ok(())
     })();
     if let Err(e) = killed {
         log!("repair: the unit view's selection bar was not killed: {e}");
@@ -103,7 +103,7 @@ fn outliner_going(call: &mut Call) {
                 node = m.ptr(node + list::NEXT)?;
             }
         }
-        crate::base::Result::Ok(deleted)
+        eu4_harmony_core_base::Result::Ok(deleted)
     })();
     match deleted {
         Ok(n) => log!("repair: {n} entries of the outliner were deleted as it went"),

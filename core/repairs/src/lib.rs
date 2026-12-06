@@ -1,0 +1,299 @@
+//! Repairs (GLOSSARY): the game's own defects the framework puts right, each
+//! where the game goes wrong, so that they hold in vanilla's paths too
+//! (docs/game/interface/main-menu.md). One file each, which says what it puts
+//! right and declares the repair as its `REPAIR`; [`REPAIRS`] holds them all.
+//!
+//! Here is what they share: letting the game's memory go ([`LettingGo`]),
+//! what waits to be let go until the game can no longer use it
+//! ([`waiting`]), and the moments of the sessions a repair acts on, which the
+//! sessions tell (`crate::session::sessions`) and a repair declares: the main menu
+//! shown, the world's clear, the world's reset, after which all say what they
+//! did, the history read after it, the first frame after it, and the map
+//! manager tearing down on an in-process return.
+
+#[macro_use]
+extern crate eu4_harmony_core_base;
+#[macro_use]
+extern crate eu4_harmony_core_native;
+
+mod ai_draws;
+mod canal_text;
+mod coalitions;
+mod estates;
+mod histories;
+mod history_lists;
+mod interface_parts;
+mod list_entries;
+mod masks;
+mod modifiers;
+mod names;
+mod new_start;
+mod pages;
+mod panels;
+mod reformation_centers;
+mod reset_leaks;
+mod save_checksum;
+mod session_interface;
+mod sprite_types;
+mod supporters;
+mod text_boxes;
+mod timeline;
+mod trade_nodes;
+mod waiting;
+
+pub use session_interface::around_in_process_reset;
+
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::{memory::Memory, objects::campaign::world, points::Point};
+use std::sync::OnceLock;
+
+/// Where the world's own reset begins to clear the world (`0x74a260`), as
+/// it marks it as being cleared (`mov byte ptr [rsi + world::CLEARING], 1`);
+/// and what follows. Its clear then clears every country.
+const WORLD_CLEARING: usize = 0x74a289;
+const WORLD_CLEARING_DONE: usize = 0x74a290;
+
+/// Optional developer-build switches passed in once at startup so repairs never
+/// read `dev.toml` directly.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Config {
+    pub log_stats: bool,
+    pub check_repairs: bool,
+    pub game_ends_dependencies: bool,
+    pub game_shares_ai_draws: bool,
+}
+
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+pub fn configure(config: Config) {
+    let _ = CONFIG.set(config);
+}
+
+pub(crate) fn config() -> Config {
+    CONFIG.get().copied().unwrap_or_default()
+}
+
+/// While it lives, `repair` lets the game's memory go on this thread: a
+/// developer build's quarantine keeps what is freed then, while it is on
+/// (docs/dev-tools.md, M4). What the game frees later, as the GUI's sweep
+/// frees a window a repair killed, is not kept.
+struct LettingGo;
+
+impl LettingGo {
+    fn new(repair: &'static str) -> Self {
+        Self::begin(repair);
+        Self
+    }
+
+    /// Manual quarantine entry for repairs whose teardown spans separate
+    /// `before` and `after` hook callbacks.
+    fn begin(repair: &'static str) {
+        eu4_harmony_core_native::probes::quarantine_begin(repair);
+    }
+
+    /// Paired manual quarantine exit for [`Self::begin`].
+    fn end() {
+        eu4_harmony_core_native::probes::quarantine_end();
+    }
+}
+
+impl Drop for LettingGo {
+    fn drop(&mut self) {
+        Self::end();
+    }
+}
+
+/// The first safe frame after a world reset (`crate::session::sessions`), of the main
+/// menu or of the session it began: each repair lets go what had to wait
+/// for it.
+pub fn first_frame_after_reset(m: &Memory) {
+    for repair in REPAIRS {
+        if let Some(act) = repair.first_frame_after_reset {
+            act(m);
+        }
+    }
+}
+
+/// A frame of the main menu ran (`crate::safe_point`): each repair acts on
+/// it in turn.
+pub fn main_menu_shown(m: &Memory) {
+    for repair in REPAIRS {
+        if let Some(act) = repair.main_menu_shown {
+            act(m);
+        }
+    }
+}
+
+/// The world's own reset begins to clear the world, before any country is
+/// cleared: each repair acts on it in turn.
+#[called_by_game]
+extern "C" fn world_clearing_hook() {
+    let m = eu4_harmony_core_native::hooked_memory();
+    for repair in REPAIRS {
+        if let Some(act) = repair.world_clearing {
+            act(&m);
+        }
+    }
+}
+
+resume!(WORLD_CLEARING_RESUME: WORLD_CLEARING_NEXT = WORLD_CLEARING_DONE);
+
+/// Replaces the world's clear marking the world as being cleared: marks it,
+/// then dispatches `world_clearing` across [`REPAIRS`].
+#[unsafe(naked)]
+extern "C" fn world_clearing_stub() {
+    std::arch::naked_asm!(
+        "mov byte ptr [rsi + {clearing}], 1",
+        call_rust!(call clearing_fn),
+        "jmp qword ptr [rip + {next}]",
+        clearing = const world::CLEARING,
+        clearing_fn = sym world_clearing_hook,
+        next = sym WORLD_CLEARING_NEXT,
+    );
+}
+
+/// An in-process return is tearing down the leaving map manager: each repair
+/// that cleans up map-manager-owned panels acts on it in turn.
+fn map_manager_going(m: &Memory, manager: usize) {
+    for repair in REPAIRS {
+        if let Some(act) = repair.map_manager_going {
+            act(m, manager);
+        }
+    }
+}
+
+/// After every world reset (`crate::session::sessions`), of the world `world`: what
+/// waited for it to end is due, each repair acts on it, and all say what
+/// they let go since the last.
+pub fn world_reset(m: &Memory, world: usize) {
+    waiting::Moment::Reset.passed();
+    for repair in REPAIRS {
+        if let Some(act) = repair.world_reset {
+            act(m, world);
+        }
+    }
+    log!("repair: since the last world reset, {}", since_reset());
+}
+
+/// After a world reset that read the game's history (`crate::session::sessions`):
+/// each repair acts on it in turn.
+pub fn after_history(m: &Memory) {
+    for repair in REPAIRS {
+        if let Some(act) = repair.after_history {
+            act(m);
+        }
+    }
+}
+
+/// A repair as the sessions and startup see it, which its own file declares
+/// as its `REPAIR`: its dependency points, what it says it let go since the
+/// last world reset, taking its counts, if it counts any, and the moments of
+/// the sessions it acts on.
+struct Repair {
+    points: fn() -> Vec<Point>,
+    since_reset: Option<fn() -> String>,
+    /// At every frame of the main menu.
+    main_menu_shown: Option<fn(&Memory)>,
+    /// As the world's own reset begins to clear the world, before any
+    /// country is cleared.
+    world_clearing: Option<fn(&Memory)>,
+    /// As the map manager torn down by an in-process return enters its destructor.
+    map_manager_going: Option<fn(&Memory, usize)>,
+    /// After every world reset, of the world given.
+    world_reset: Option<fn(&Memory, usize)>,
+    /// After a world reset that read the game's history.
+    after_history: Option<fn(&Memory)>,
+    /// The first safe frame after a world reset.
+    first_frame_after_reset: Option<fn(&Memory)>,
+}
+
+impl Repair {
+    /// A repair with no points that counts nothing and acts at no moment, to
+    /// declare one from.
+    const NONE: Repair = Repair {
+        points: Vec::new,
+        since_reset: None,
+        main_menu_shown: None,
+        world_clearing: None,
+        map_manager_going: None,
+        world_reset: None,
+        after_history: None,
+        first_frame_after_reset: None,
+    };
+}
+
+/// Every repair, in the order they act at each moment.
+const REPAIRS: &[Repair] = &[
+    save_checksum::REPAIR,
+    canal_text::REPAIR,
+    masks::REPAIR,
+    coalitions::REPAIR,
+    ai_draws::REPAIR,
+    names::REPAIR,
+    supporters::REPAIR,
+    reformation_centers::REPAIR,
+    reset_leaks::REPAIR,
+    modifiers::REPAIR,
+    histories::REPAIR,
+    history_lists::REPAIR,
+    session_interface::REPAIR,
+    interface_parts::REPAIR,
+    panels::REPAIR,
+    text_boxes::REPAIR,
+    sprite_types::REPAIR,
+    trade_nodes::REPAIR,
+    estates::REPAIR,
+    list_entries::REPAIR,
+    new_start::REPAIR,
+    pages::REPAIR,
+    timeline::REPAIR,
+];
+
+/// What every repair that counts let go since the last world reset, one
+/// after another; their counts start again.
+fn since_reset() -> String {
+    REPAIRS.iter().filter_map(|r| r.since_reset).map(|said| said()).collect::<Vec<_>>().join("; ")
+}
+
+pub fn points() -> Vec<Point> {
+    let mut all = vec![
+        Point::jump(WORLD_CLEARING, "c6 86 85 74 00 00 01", "world clearing", world_clearing_stub as *const () as usize, &WORLD_CLEARING_RESUME)
+            .uses(&[world::CLEARING]),
+        Point::keep(WORLD_CLEARING_DONE, "c7 44 24 50 65 01 00 00", "world clearing marked"),
+    ];
+    all.extend(REPAIRS.iter().flat_map(|r| (r.points)()));
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    fn declared_for_tests() -> Vec<super::Point> {
+        let mut all = super::points();
+        all.extend(eu4_harmony_core_native::objects::points());
+        all
+    }
+
+    extern "C" fn register_test_points_provider() {
+        eu4_harmony_core_native::points::set_fallback_declared(declared_for_tests);
+    }
+
+    #[cfg(not(miri))]
+    #[used]
+    #[unsafe(link_section = ".CRT$XCU")]
+    static REGISTER_TEST_POINTS: extern "C" fn() = register_test_points_provider;
+
+    /// Each repair's file is among [`super::REPAIRS`], which alone gives it
+    /// its moments and its points: one left out would neither act nor be
+    /// hooked.
+    #[test]
+    fn every_repair_is_among_the_repairs() {
+        let text = include_str!("lib.rs");
+        let repairs = &text[text.find("const REPAIRS").unwrap()..];
+        let repairs = &repairs[..repairs.find("];").unwrap()];
+        let modules: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("mod ").and_then(|r| r.strip_suffix(';'))).collect();
+        assert!(modules.len() > 10, "the repairs' modules were not found");
+        for module in modules.into_iter().filter(|&m| m != "waiting") {
+            assert!(repairs.contains(&format!("{module}::REPAIR,")), "the repair {module} is not among REPAIRS");
+        }
+    }
+}

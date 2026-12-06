@@ -37,7 +37,7 @@
 //! held it, as it does with one the diplomacy would not take, is not waited
 //! for.
 use super::waiting::{self, Moment, Waiting};
-use crate::native::{hooks::Call, memory::Memory, objects::army_rva::FIND_ID, points::Point};
+use eu4_harmony_core_native::{hooks::Call, memory::Memory, objects::army_rva::FIND_ID, points::Point};
 use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -154,7 +154,7 @@ fn since_reset() -> String {
 
 /// Reads the objects a deleted history record leaves behind, filtering out
 /// null persons and relations the game already deleted (`gone`).
-fn record_left(m: &Memory, record: usize, gone: Option<&HashSet<usize>>) -> crate::base::Result<Vec<(usize, Left)>> {
+fn record_left(m: &Memory, record: usize, gone: Option<&HashSet<usize>>) -> eu4_harmony_core_base::Result<Vec<(usize, Left)>> {
     let class = m.ptr(record)?;
     if class == m.at(BATTLE_RECORD) {
         let battle = m.ptr(record + BATTLE)?;
@@ -238,7 +238,7 @@ fn world_clearing(m: &Memory) {
     }
 }
 
-fn clear_due_relations(m: &Memory, waiting: &Waiting<Left>, deleted: &AtomicUsize, kept: &AtomicUsize) -> crate::base::Result<()> {
+fn clear_due_relations(m: &Memory, waiting: &Waiting<Left>, deleted: &AtomicUsize, kept: &AtomicUsize) -> eu4_harmony_core_base::Result<()> {
     for (relation, _) in waiting.take_due(Moment::Return) {
         if m.u8(relation + GIVEN)? != 0 {
             kept.fetch_add(1, Ordering::Relaxed);
@@ -260,7 +260,13 @@ fn let_go(m: &Memory) {
     }
 }
 
-fn let_go_due(m: &Memory, waiting: &Waiting<Left>, persons: &AtomicUsize, persons_kept: &AtomicUsize, battles: &AtomicUsize) -> crate::base::Result<()> {
+fn let_go_due(
+    m: &Memory,
+    waiting: &Waiting<Left>,
+    persons: &AtomicUsize,
+    persons_kept: &AtomicUsize,
+    battles: &AtomicUsize,
+) -> eu4_harmony_core_base::Result<()> {
     let due = waiting.take_due(Moment::Reset);
     if due.is_empty() {
         return Ok(());
@@ -289,20 +295,20 @@ fn let_go_due(m: &Memory, waiting: &Waiting<Left>, persons: &AtomicUsize, person
 }
 
 /// The game's null persons.
-fn null_persons(m: &Memory) -> crate::base::Result<[usize; 3]> {
+fn null_persons(m: &Memory) -> eu4_harmony_core_base::Result<[usize; 3]> {
     Ok([m.ptr(m.at(NULL_PERSONS[0]))?, m.ptr(m.at(NULL_PERSONS[1]))?, m.ptr(m.at(NULL_PERSONS[2]))?])
 }
 
 /// The persons the game still has by more than their records: those on the
 /// vector of all persons, the null ones, and every country's monarch, heir
 /// and queen.
-fn in_use(m: &Memory) -> crate::base::Result<HashSet<usize>> {
+fn in_use(m: &Memory) -> eu4_harmony_core_base::Result<HashSet<usize>> {
     let mut found: HashSet<usize> = null_persons(m)?.into_iter().collect();
     let (begin, end) = (m.ptr(m.at(ALL_PERSONS))?, m.ptr(m.at(ALL_PERSONS) + 8)?);
     for at in (begin..end).step_by(8) {
         found.insert(m.ptr(at)?);
     }
-    for country in crate::native::containers::countries(m)? {
+    for country in eu4_harmony_core_native::containers::countries(m)? {
         for field in COUNTRY_PERSONS {
             found.insert(m.ptr(country + field)?);
         }
@@ -413,9 +419,9 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_game::buffers::{Image, Object};
-    use crate::native::containers::{ARRAY_COUNT, ARRAY_DATA};
-    use crate::native::objects::campaign::{countries, globals};
+    use eu4_harmony_core_native::containers::{ARRAY_COUNT, ARRAY_DATA};
+    use eu4_harmony_core_native::objects::campaign::{countries, globals};
+    use eu4_harmony_core_native::test_image::{Image, Object};
     use std::cell::RefCell;
 
     thread_local! {

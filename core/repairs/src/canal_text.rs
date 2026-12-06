@@ -7,7 +7,7 @@
 //! canals is loaded from the main menu, the next loading screen draws its GUI
 //! over that back buffer without clearing it (`0x11bb450`), leaving that text
 //! in the middle of the loading screen. The out-of-scene draw is skipped.
-use crate::native::points::Point;
+use eu4_harmony_core_native::points::Point;
 
 /// In the map's canal update (`0x78f040`), the branch that skips the
 /// out-of-scene status text when the change list is empty:

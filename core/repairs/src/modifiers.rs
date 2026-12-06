@@ -2,11 +2,11 @@
 //! too: the sets of modifiers they copy, which they alone own. Those they
 //! are copied over from their own set still lists, and go with them.
 use super::LettingGo;
-use crate::{
-    native::hooks::Call,
-    native::memory::Memory,
-    native::objects::campaign::{classes, modifiers},
-    native::points::Point,
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::campaign::{classes, modifiers},
+    points::Point,
 };
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -57,7 +57,7 @@ impl Tracker {
         )
     }
 
-    fn keep_left(&self, modifiers: usize, sets: crate::base::Result<Vec<usize>>) {
+    fn keep_left(&self, modifiers: usize, sets: eu4_harmony_core_base::Result<Vec<usize>>) {
         match sets {
             Ok(sets) if sets.is_empty() => {}
             Ok(sets) => self.left.lock().unwrap_or_else(|e| e.into_inner()).push((modifiers, sets)),
@@ -144,7 +144,7 @@ fn since_reset() -> String {
 }
 
 /// The sets a country's modifiers copied, which nothing else points to.
-fn modifier_copies(m: &Memory, modifiers: usize) -> crate::base::Result<Vec<usize>> {
+fn modifier_copies(m: &Memory, modifiers: usize) -> eu4_harmony_core_base::Result<Vec<usize>> {
     let (begin, end) = (m.ptr(modifiers + modifiers::COPIES)?, m.ptr(modifiers + modifiers::COPIES + 8)?);
     let mut sets = Vec::new();
     if end > begin {
@@ -190,7 +190,7 @@ fn modifiers_copied(call: &mut Call) {
 /// heap census is enabled, of what the repair takes the game to do.
 fn check_listed(m: &Memory, modifiers: usize, lost: &[usize]) {
     let listed = (|| {
-        let added = modifiers + modifiers::OWN + crate::native::objects::campaign::modifier_set::ADDED;
+        let added = modifiers + modifiers::OWN + eu4_harmony_core_native::objects::campaign::modifier_set::ADDED;
         let (begin, end) = (m.ptr(added)?, m.ptr(added + 8)?);
         let mut sets = Vec::new();
         if end > begin {
@@ -198,7 +198,7 @@ fn check_listed(m: &Memory, modifiers: usize, lost: &[usize]) {
                 sets.push(m.ptr(at)?);
             }
         }
-        crate::base::Result::Ok(sets)
+        eu4_harmony_core_base::Result::Ok(sets)
     })();
     match listed {
         Ok(listed) => {
@@ -238,7 +238,7 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_game::buffers::{Image, Object};
+    use eu4_harmony_core_native::test_image::{Image, Object};
     use std::cell::RefCell;
 
     thread_local! {

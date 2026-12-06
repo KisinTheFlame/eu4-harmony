@@ -16,10 +16,10 @@
 //! the caches end as the game's last refresh in the walk leaves them. Every
 //! other refresh, and every other thread's, is the game's.
 use super::LettingGo;
-use crate::base::called_by_game;
-use crate::{
-    native::objects::campaign::country,
-    native::points::{Function, Point},
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::{
+    objects::campaign::country,
+    points::{Function, Point},
 };
 use std::cell::RefCell;
 
@@ -165,7 +165,7 @@ extern "C" fn walk_ended() {
 
 /// A country's tag, from its three letters.
 fn tag(country: usize) -> String {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     match m.u64(country + country::TAG) {
         Ok(tag) => String::from_utf8_lossy(&tag.to_le_bytes()[..3]).into_owned(),
         Err(_) => "?".into(),
@@ -174,7 +174,7 @@ fn tag(country: usize) -> String {
 
 /// The tags in a country's `support_independence` list, the first 32.
 fn listed(country: usize) -> String {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let mut tags = Vec::new();
     let mut node = m.ptr(country + country::SUPPORT_INDEPENDENCE).unwrap_or(0);
     while node != 0 && tags.len() < 32 {
