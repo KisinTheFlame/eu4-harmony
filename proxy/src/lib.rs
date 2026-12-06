@@ -10,12 +10,13 @@
 //! names, as a test game runs a core of its own (docs/dev-tools.md#test-games); a
 //! core named there that does not load ends the game, which would otherwise
 //! run without the core it was started for. Else it is the first there is of
-//! `eu4-harmony\eu4_harmony_core.dll` beside this DLL, where a developer
-//! installs it, and the same file in Harmony's own Workshop item, where
-//! players get it and Steam updates it (ADR the-framework-ships-on-the-workshop);
-//! without either the game runs unmodified. The proxy logs what goes wrong
-//! into `proxy.log` in the user folder's `eu4-harmony\logs\`, beside the
-//! core's log.
+//! `eu4-harmony\eu4_harmony_core.dll` beside this DLL, where a developer or
+//! manual archive installs it, and the same file in Harmony's own Workshop
+//! items across Steam libraries, where players get it and Steam updates it
+//! (ADR the-framework-ships-on-the-workshop). If no core is found or it fails
+//! to load, the proxy logs the failure into `proxy.log` in the user folder's
+//! `eu4-harmony\logs\`, shows a warning dialog (unless running unattended),
+//! and lets the game run unmodified.
 //!
 //! DllMain runs under the Windows loader lock, so it avoids loading the core
 //! or enabling hooks there. Instead it patches the single `KERNEL32.dll`
@@ -44,6 +45,8 @@ use windows_sys::Win32::{
         Threading::{GetCurrentProcess, TerminateProcess},
     },
 };
+
+mod notice;
 
 include!(concat!(env!("OUT_DIR"), "/stubs.rs"));
 
@@ -303,43 +306,55 @@ unsafe extern "system" fn deferred_get_startup_info_w(startup_info: *mut c_void)
         let real: unsafe extern "system" fn(*mut c_void) = std::mem::transmute(orig);
         real(startup_info);
     }
-    if let Err(payload) = std::panic::catch_unwind(load_core_once) {
+    if let Err(payload) = std::panic::catch_unwind(|| load_core_once(false)) {
         report_panic("deferred bootstrap", payload);
     }
 }
 
-fn load_core_once() {
-    BOOTSTRAP_ONCE.call_once(load_core);
+fn load_core_once(under_loader_lock: bool) {
+    BOOTSTRAP_ONCE.call_once(|| load_core(under_loader_lock));
 }
 
-fn load_core() {
+fn load_core(under_loader_lock: bool) {
     let Some(dir) = GAME_DIR.get() else { return };
-    let named = switch(&command_line(), "harmony_core").map(PathBuf::from);
+    let cmd = command_line();
+    let named = switch(&cmd, "harmony_core").map(PathBuf::from);
     let core_path = match &named {
         Some(path) => path.clone(),
         None => {
-            let places = eu4_harmony_folders::default_core_places(dir);
-            match places.iter().find(|p| p.is_file()) {
-                Some(found) => found.clone(),
-                None => {
-                    let looked: Vec<String> = places.iter().map(|p| p.display().to_string()).collect();
-                    report(&format!("no core found, so the game runs without Harmony; looked at {}", looked.join(", ")));
-                    return;
+            let local = dir.join(eu4_harmony_folders::HARMONY).join("eu4_harmony_core.dll");
+            if local.is_file() {
+                local
+            } else {
+                let places = eu4_harmony_folders::default_core_places(dir);
+                match places.iter().find(|p| p.is_file()) {
+                    Some(found) => found.clone(),
+                    None => {
+                        let looked: Vec<String> = places.iter().map(|p| p.display().to_string()).collect();
+                        report(&format!("no core found, so the game runs without Harmony; looked at {}", looked.join(", ")));
+                        notice::tell(dir, &cmd, notice::CoreProblem::Missing, under_loader_lock);
+                        return;
+                    }
                 }
             }
         }
     };
     let core = unsafe { LoadLibraryExW(wide(&core_path).as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
     if core.is_null() {
-        report(&format!("failed to load {}: error {}", core_path.display(), unsafe { GetLastError() }));
+        let error = unsafe { GetLastError() };
+        report(&format!("failed to load {}: error {error}", core_path.display()));
         if named.is_some() {
             report("ending the game: the core -harmony_core names did not load");
             unsafe { TerminateProcess(GetCurrentProcess(), 3) };
         }
+        notice::tell(dir, &cmd, notice::CoreProblem::LoadFailed { path: &core_path, error }, under_loader_lock);
         return;
     }
     let Some(bootstrap) = (unsafe { GetProcAddress(core, c"eu4_harmony_bootstrap".as_ptr() as *const u8) }) else {
         report(&format!("{} has no eu4_harmony_bootstrap export", core_path.display()));
+        if named.is_none() {
+            notice::tell(dir, &cmd, notice::CoreProblem::MissingBootstrap { path: &core_path }, under_loader_lock);
+        }
         return;
     };
     let bootstrap: extern "system" fn() -> u32 = unsafe { std::mem::transmute(bootstrap) };
@@ -374,7 +389,7 @@ fn attach(instance: HMODULE) {
     // the host PE does not import KERNEL32!GetStartupInfoW via its IAT.
     if let Err(why) = install_deferred_bootstrap() {
         report(&format!("deferred bootstrap unavailable ({why}); falling back to loading core under loader lock"));
-        load_core_once();
+        load_core_once(true);
     }
 }
 

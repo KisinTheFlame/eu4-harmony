@@ -95,7 +95,7 @@ l_japanese:
  EU4HARMONY_MODS_NETWORK:0 "$HOSTS$ とインターネット経由でデータを送受信する"
  EU4HARMONY_MODS_DECLARED:0 "これらは Mod 自身が宣言した権限であり、実行できる範囲を示すものです。"
  EU4HARMONY_MODS_NOTHING_BEYOND:0 "この Mod はゲームの外部にアクセスしません。"
- EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Harmony のマルチプレイ対応は現在開発中です。今はシングルプレイのみ対応しています。マルチプレイを遊ぶには、Harmony のサブスクライブを解除するか、ゲームフォルダ内の version.dll を一時的に移動してください。"
+ EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Harmony のマルチプレイ対応は現在開発中です。今はシングルプレイのみ対応しています。マルチプレイを遊ぶには、ゲームフォルダ内の version.dll を一時的に移動してください。"
  EU4HARMONY_WEIGHT_100:0 "極細"
  EU4HARMONY_WEIGHT_200:0 "特細"
  EU4HARMONY_WEIGHT_300:0 "細字"

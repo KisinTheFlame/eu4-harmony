@@ -13,9 +13,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 eu4-harmony-folders = { path = "../folders" }
+eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-logging = { path = "../logging" }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_System_Environment",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

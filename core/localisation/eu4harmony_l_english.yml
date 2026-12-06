@@ -95,7 +95,7 @@ l_english:
  EU4HARMONY_MODS_NETWORK:0 "send and receive data over the internet, with $HOSTS$"
  EU4HARMONY_MODS_DECLARED:0 "The mod declares these itself: they say what it can do, not what it does."
  EU4HARMONY_MODS_NOTHING_BEYOND:0 "This mod does nothing beyond the game."
- EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Harmony's multiplayer support is on the way. Harmony currently supports single player only; to play multiplayer, unsubscribe from Harmony or temporarily move version.dll out of the game folder."
+ EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Harmony's multiplayer support is on the way. Harmony currently supports single player only; to play multiplayer, temporarily move version.dll out of the game folder."
  EU4HARMONY_WEIGHT_100:0 "Thin"
  EU4HARMONY_WEIGHT_200:0 "Extra Light"
  EU4HARMONY_WEIGHT_300:0 "Light"
