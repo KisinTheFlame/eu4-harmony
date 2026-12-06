@@ -2,6 +2,13 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.1.1
+
+- **Deadband 100% optical calibration for system fonts**: kept well-proportioned fonts (such as bundled Harmony Serif SC, Arial, and Georgia) bit-for-bit unchanged at `100%` while still lifting heavily padded Windows fonts (such as Microsoft YaHei, LXGW WenKai, Source Han Serif JP, Meiryo, Segoe UI, and Calibri) and calming overly tight fonts (such as SimHei and SimSun) without clipping.
+- **Multi-version in-game update notes**: the update notes modal now displays every release newer than your last seen version when upgrading across consecutive releases (and shows recent releases up to 5 versions when reopened from **Settings → About**).
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.1.0.
+
 ## 1.1.0
 
 - **System font size calibration & per-role size sliders**: calibrated 100% optical sizing for body, heading, and console system fonts so different Windows typefaces sit consistently inside EU4's line boxes, and added 75%–135% size sliders (in 5% steps with live preview and click-to-reset) on the **Language and fonts** settings page.
