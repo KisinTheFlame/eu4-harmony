@@ -105,13 +105,13 @@ trait UiHost {
     fn open_url(&mut self, url: &str) -> Result<(), String>;
     fn open_logs_folder(&mut self) -> Result<(), String>;
     fn request_restart(&mut self) -> Result<(), String>;
-    fn update_notes_for(&self, language: Language) -> Option<crate::base::update_notes::LocalizedNotes>;
+    fn update_notes_for(&self, language: Language, since: Option<&str>) -> Vec<crate::base::update_notes::VersionNotes>;
     fn has_update_notes(&self) -> bool {
-        self.update_notes_for(Language::English).is_some()
+        !self.update_notes_for(Language::English, None).is_empty()
     }
     fn update_notes_auto_show(&self) -> bool;
     fn set_update_notes_auto_show(&mut self, enabled: bool) -> Result<(), String>;
-    fn take_pending_update_notes(&mut self) -> bool;
+    fn take_pending_update_notes(&mut self) -> Option<crate::base::update_notes::PendingUpdateNotes>;
 }
 
 struct LiveHost {
@@ -262,8 +262,8 @@ impl UiHost for LiveHost {
         HOOKS.get().map_or_else(|| Err("restart is unavailable".into()), |h| (h.request_restart)())
     }
 
-    fn update_notes_for(&self, language: Language) -> Option<crate::base::update_notes::LocalizedNotes> {
-        crate::base::update_notes::notes_for(language).cloned()
+    fn update_notes_for(&self, language: Language, since: Option<&str>) -> Vec<crate::base::update_notes::VersionNotes> {
+        crate::base::update_notes::notes_for(language, since)
     }
 
     fn has_update_notes(&self) -> bool {
@@ -278,7 +278,7 @@ impl UiHost for LiveHost {
         crate::base::update_notes::set_auto_show(enabled)
     }
 
-    fn take_pending_update_notes(&mut self) -> bool {
+    fn take_pending_update_notes(&mut self) -> Option<crate::base::update_notes::PendingUpdateNotes> {
         crate::base::update_notes::take_pending_auto_show()
     }
 }
@@ -926,12 +926,20 @@ fn restart_prompt_window(words: &dyn Fn(&str) -> String) -> Window {
     Window::new(words("EU4HARMONY_RESTART_PROMPT_TITLE"), body, 460.0).with_footer(footer)
 }
 
-/// Modal showing player-facing highlights for the current Harmony version,
-/// shown once automatically after an update and re-openable from Settings → About.
-fn update_notes_window(notes: &crate::base::update_notes::LocalizedNotes, auto_show: bool, words_with: mods_window::Words) -> Window {
-    let mut body = vec![Widget::ReleaseHeader { name: "Harmony".into(), version: active_version_badge(words_with), summary: notes.summary.clone() }];
-    for highlight in &notes.highlights {
-        body.push(Widget::Highlight { title: highlight.title.clone(), detail: highlight.detail.clone() });
+/// Modal showing player-facing highlights for one or more recent Harmony
+/// releases, shown once automatically after an update and re-openable from
+/// Settings → About.
+fn update_notes_window(entries: &[crate::base::update_notes::VersionNotes], auto_show: bool, words_with: mods_window::Words) -> Window {
+    let mut body = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx > 0 {
+            body.push(Widget::Divider);
+        }
+        let version = if entry.version == env!("CARGO_PKG_VERSION") { active_version_badge(words_with) } else { format!("v{}", entry.version) };
+        body.push(Widget::ReleaseHeader { name: "Harmony".into(), version, summary: entry.notes.summary.clone() });
+        for highlight in &entry.notes.highlights {
+            body.push(Widget::Highlight { title: highlight.title.clone(), detail: highlight.detail.clone() });
+        }
     }
     let footer = vec![
         Widget::Toggle { id: UPDATE_NOTES_AUTO_SHOW, label: words_with("EU4HARMONY_UPDATE_NOTES_AUTO_SHOW", &[]), on: auto_show },
@@ -1350,14 +1358,17 @@ impl<H: UiHost> Shell<H> {
         self.mods = None;
     }
 
-    fn open_update_notes(&mut self, measure: &dyn Measure) {
+    fn open_update_notes(&mut self, measure: &dyn Measure, since: Option<&str>) {
         let in_game = self.corner_context() == CornerContext::InGameMenu;
         let preview = self.settings.as_ref().and_then(|s| s.preview_language);
         let language = preview.unwrap_or_else(|| self.host.ui_language());
-        let Some(notes) = self.host.update_notes_for(language) else { return };
+        let entries = self.host.update_notes_for(language, since);
+        if entries.is_empty() {
+            return;
+        }
         let auto_show = self.host.update_notes_auto_show();
         let ww = |key: &str, args: &[(&str, &str)]| host_words(&self.host, preview, key, args);
-        let mut window = update_notes_window(&notes, auto_show, &ww);
+        let mut window = update_notes_window(&entries, auto_show, &ww);
         window.center(measure, self.screen.0, self.screen.1);
         self.update_notes = Some(UpdateNotesState { window, in_game });
     }
@@ -1422,8 +1433,10 @@ impl<H: UiHost> Shell<H> {
                 self.notice = Some((showing.number, window));
             }
         }
-        if self.in_main_menu() && !self.modal() && self.notice.is_none() && self.host.take_pending_update_notes() {
-            self.open_update_notes(measure);
+        if self.in_main_menu() && !self.modal() && self.notice.is_none() {
+            if let Some(pending) = self.host.take_pending_update_notes() {
+                self.open_update_notes(measure, pending.previous_seen.as_deref());
+            }
         }
         if let Some((action, result)) = self.host.poll_dump_op() {
             if let Err(ref e) = result {
@@ -1526,7 +1539,7 @@ impl<H: UiHost> Shell<H> {
                         log!("framework UI: failed to open {ISSUES}: {e}");
                     }
                 }
-                Some(Action::Pressed(VIEW_UPDATE_NOTES)) => self.open_update_notes(measure),
+                Some(Action::Pressed(VIEW_UPDATE_NOTES)) => self.open_update_notes(measure, None),
                 Some(Action::Pressed(OPEN_LOGS)) => {
                     if let Err(e) = self.host.open_logs_folder() {
                         log!("framework UI: failed to open log folder: {e}");
@@ -2401,9 +2414,9 @@ mod tests {
         opened_urls: Vec<String>,
         opened_logs: usize,
         restarts: usize,
-        update_notes: std::collections::BTreeMap<Language, crate::base::update_notes::LocalizedNotes>,
+        update_notes: std::collections::BTreeMap<Language, Vec<crate::base::update_notes::VersionNotes>>,
         update_notes_auto_show: bool,
-        pending_update_notes: bool,
+        pending_update_notes: Option<crate::base::update_notes::PendingUpdateNotes>,
     }
 
     impl Default for FakeHost {
@@ -2428,7 +2441,7 @@ mod tests {
                 restarts: 0,
                 update_notes: std::collections::BTreeMap::new(),
                 update_notes_auto_show: true,
-                pending_update_notes: false,
+                pending_update_notes: None,
             }
         }
     }
@@ -2537,8 +2550,12 @@ mod tests {
             self.restarts += 1;
             Ok(())
         }
-        fn update_notes_for(&self, language: Language) -> Option<crate::base::update_notes::LocalizedNotes> {
-            self.update_notes.get(&language).or_else(|| self.update_notes.get(&Language::English)).cloned()
+        fn update_notes_for(&self, language: Language, since: Option<&str>) -> Vec<crate::base::update_notes::VersionNotes> {
+            let entries = self.update_notes.get(&language).or_else(|| self.update_notes.get(&Language::English)).cloned().unwrap_or_default();
+            let Some(prev) = since.and_then(crate::base::update_notes::parse_version) else {
+                return entries;
+            };
+            entries.into_iter().filter(|e| crate::base::update_notes::parse_version(&e.version).is_some_and(|v| v > prev)).collect()
         }
         fn update_notes_auto_show(&self) -> bool {
             self.update_notes_auto_show
@@ -2547,8 +2564,8 @@ mod tests {
             self.update_notes_auto_show = enabled;
             Ok(())
         }
-        fn take_pending_update_notes(&mut self) -> bool {
-            std::mem::take(&mut self.pending_update_notes)
+        fn take_pending_update_notes(&mut self) -> Option<crate::base::update_notes::PendingUpdateNotes> {
+            self.pending_update_notes.take()
         }
     }
 
@@ -3010,34 +3027,71 @@ mod tests {
 
     #[test]
     fn update_notes_auto_show_waits_for_clear_main_menu_and_persists_toggle() {
-        use crate::base::update_notes::{Highlight, LocalizedNotes};
-        let mut host = FakeHost { real_loc: true, pending_update_notes: true, ..FakeHost::default() };
+        use crate::base::update_notes::{Highlight, LocalizedNotes, PendingUpdateNotes, VersionNotes};
+        let mut host =
+            FakeHost { real_loc: true, pending_update_notes: Some(PendingUpdateNotes { previous_seen: Some("1.0.1".into()) }), ..FakeHost::default() };
         host.update_notes.insert(
             Language::English,
-            LocalizedNotes {
-                summary: "English summary.".into(),
-                highlights: vec![Highlight { title: "Faster saves".into(), detail: "Saves are faster.".into() }],
-            },
+            vec![
+                VersionNotes {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    notes: LocalizedNotes {
+                        summary: "English summary.".into(),
+                        highlights: vec![Highlight { title: "Faster saves".into(), detail: "Saves are faster.".into() }],
+                    },
+                },
+                VersionNotes {
+                    version: "1.0.9".into(),
+                    notes: LocalizedNotes {
+                        summary: "Earlier release summary.".into(),
+                        highlights: vec![Highlight { title: "Earlier fix".into(), detail: "Fixed something earlier.".into() }],
+                    },
+                },
+            ],
         );
         host.update_notes.insert(
             Language::SimpChinese,
-            LocalizedNotes {
-                summary: "中文摘要。".into(), highlights: vec![Highlight { title: "存档更快".into(), detail: "存档保存更迅速。".into() }]
-            },
+            vec![
+                VersionNotes {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    notes: LocalizedNotes {
+                        summary: "中文摘要。".into(),
+                        highlights: vec![Highlight { title: "存档更快".into(), detail: "存档保存更迅速。".into() }],
+                    },
+                },
+                VersionNotes {
+                    version: "1.0.9".into(),
+                    notes: LocalizedNotes {
+                        summary: "上一版本中文摘要。".into(),
+                        highlights: vec![Highlight { title: "早期修复".into(), detail: "修复了早期问题。".into() }],
+                    },
+                },
+            ],
         );
         host.notice = Some(crate::base::notice::Showing { number: 1, title: "Notice".into(), text: "Wait".into() });
         let mut shell = Shell::new(host);
         shell.sync_frame(1, Some(1), false, (1920.0, 1080.0), 1.0);
         shell.tick(&FixedMeasure);
         assert!(shell.update_notes.is_none(), "notice blocks automatic update notes popup");
-        assert!(shell.host.pending_update_notes, "pending flag stays queued until shown");
+        assert!(shell.host.pending_update_notes.is_some(), "pending flag stays queued until shown");
 
-        // Once the notice clears, the next main menu tick shows the update modal once.
+        // Once the notice clears, the next main menu tick shows every missed release since 1.0.1.
         shell.host.notice = None;
         shell.tick(&FixedMeasure);
         assert!(shell.update_notes.is_some());
-        assert!(!shell.host.pending_update_notes);
-        assert_eq!(shell.update_notes.as_ref().unwrap().window.is_on(UPDATE_NOTES_AUTO_SHOW), Some(true));
+        assert!(shell.host.pending_update_notes.is_none());
+        let auto_win = &shell.update_notes.as_ref().unwrap().window;
+        assert_eq!(auto_win.is_on(UPDATE_NOTES_AUTO_SHOW), Some(true));
+        let headers: Vec<&str> = auto_win
+            .body
+            .iter()
+            .filter_map(|w| match w {
+                Widget::ReleaseHeader { summary, .. } => Some(summary.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headers, vec!["English summary.", "Earlier release summary."]);
+        assert!(auto_win.body.iter().any(|w| matches!(w, Widget::Divider)));
 
         // Toggling the footer switch persists immediately; Got it closes the modal.
         let toggle_label = loc::framework(Language::English, "EU4HARMONY_UPDATE_NOTES_AUTO_SHOW", &[]);
@@ -3051,7 +3105,7 @@ mod tests {
         assert!(shell.event(&FixedMeasure, input::Event::Down(cx, cy)));
         assert!(shell.update_notes.is_none());
 
-        // Re-opening from Settings -> About respects language preview and returns to Settings without losing edits.
+        // Re-opening from Settings -> About respects language preview and shows recent releases.
         shell.open_settings(&FixedMeasure);
         let zh_idx = Language::ALL.iter().position(|&l| l == Language::SimpChinese).unwrap();
         shell.settings_chose(&FixedMeasure, "language", zh_idx);
@@ -3062,7 +3116,15 @@ mod tests {
         assert!(shell.event(&FixedMeasure, input::Event::Down(bx, by)));
         let notes_win = &shell.update_notes.as_ref().unwrap().window;
         assert_eq!(notes_win.title, loc::framework(Language::SimpChinese, "EU4HARMONY_UPDATE_NOTES_TITLE", &[]));
-        assert!(notes_win.body.iter().any(|w| matches!(w, Widget::ReleaseHeader { summary, .. } if summary == "中文摘要。")));
+        let zh_headers: Vec<&str> = notes_win
+            .body
+            .iter()
+            .filter_map(|w| match w {
+                Widget::ReleaseHeader { summary, .. } => Some(summary.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(zh_headers, vec!["中文摘要。", "上一版本中文摘要。"]);
         assert_eq!(notes_win.is_on(UPDATE_NOTES_AUTO_SHOW), Some(false));
 
         // Pressing Esc closes only the update notes modal and keeps Settings open with preview active.
