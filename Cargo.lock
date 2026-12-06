@@ -193,6 +193,7 @@ dependencies = [
  "eu4-harmony-core-native",
  "eu4-harmony-core-render",
  "eu4-harmony-core-speed",
+ "eu4-harmony-core-text",
  "eu4-harmony-folders",
  "eu4-harmony-loc",
  "eu4-harmony-logging",
@@ -269,6 +270,17 @@ dependencies = [
  "eu4-harmony-core-native",
  "eu4-harmony-folders",
  "miniz_oxide",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-text"
+version = "1.1.1"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-loc",
+ "windows",
  "windows-sys",
 ]
 

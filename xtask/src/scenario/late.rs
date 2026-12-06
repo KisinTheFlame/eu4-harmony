@@ -932,10 +932,17 @@ mod tests {
             }
         }
 
-        let core_src = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("core").join("src");
+        let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("core");
         let mut checkable = BTreeSet::new();
-        collect_checkable(&core_src, &mut checkable);
-        assert!(!checkable.is_empty(), "found no checkable SpeedUp declarations under {}", core_src.display());
+        collect_checkable(&core_dir.join("src"), &mut checkable);
+        for entry in std::fs::read_dir(&core_dir).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            let sub_src = path.join("src");
+            if path.is_dir() && path.join("Cargo.toml").is_file() && sub_src.is_dir() {
+                collect_checkable(&sub_src, &mut checkable);
+            }
+        }
+        assert!(!checkable.is_empty(), "found no checkable SpeedUp declarations under {}", core_dir.display());
 
         let required: BTreeSet<String> = REQUIRED_CHECKED.iter().map(|s| (*s).to_string()).collect();
         let omitted: BTreeSet<String> = OMITTED_CHECKED.iter().map(|s| (*s).to_string()).collect();

@@ -329,7 +329,7 @@ fn with_game(arguments: &[&str], rest: &[String], what: &str) -> Result<()> {
 const MIRI_SUITES: &[(&str, &str)] = &[
     ("eu4-harmony-core-speed", "modifier_set::tests"),
     ("eu4-harmony-core-render", "window_input::tests"),
-    ("eu4-harmony-core", "text::unicode::pages::tests"),
+    ("eu4-harmony-core-text", "unicode::pages::tests"),
     ("eu4-harmony-lua", "watch::tests"),
 ];
 

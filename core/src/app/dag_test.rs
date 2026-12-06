@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
     ("native", &[]),
-    ("text", &["base", "native"]),
+    ("text", &[]),
     ("render", &[]),
     ("repairs", &["base", "native"]),
     ("speed", &[]),
