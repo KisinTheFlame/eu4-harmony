@@ -73,19 +73,18 @@ impl LineMetrics {
 /// Fallback line metrics when a font's metrics cannot be read.
 pub const DEFAULT_LINE_METRICS: LineMetrics = LineMetrics::from_ascent_descent(0.9, 0.25);
 
-/// Maximum fraction of the line height that the measured vertical ink envelope
-/// may occupy at 100% scale, keeping top/bottom breathing room without clipping.
-const MAX_ENVELOPE_FILL: f32 = 0.96;
-/// Sanity lower bounds and clamp on optical measurement to guard against
-/// corrupt or symbol-only fonts.
-const MIN_BODY_HEIGHT: f32 = 0.25;
+/// Maximum vertical padding (in ems) kept above the measured ink ascent or
+/// below the measured ink descent when trimming excess `OS/2` win padding.
+/// Fonts whose `usWinAscent`/`usWinDescent` already sit within this margin of
+/// their ink stay bit-for-bit unchanged; heavily padded fonts have only the
+/// excess dead air trimmed.
+const MAX_PADDING_EM: f32 = 0.05;
+/// Sanity lower bound on measured ink span to guard against corrupt/empty fonts.
 const MIN_ENVELOPE_SPAN: f32 = 0.40;
-const MIN_EM_PER_LINE: f32 = 0.50;
-const MAX_EM_PER_LINE: f32 = 1.80;
 /// Reference em size (in pixels) used when querying glyph ink bounds from DirectWrite.
 const OPTICAL_PROBE_EM: f32 = 200.0;
 
-/// Script buckets for measuring optical 100% sizing in the player's language.
+/// Script buckets for measuring the vertical ink envelope in the player's language.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ScriptGroup {
     SimpChinese,
@@ -108,18 +107,20 @@ impl ScriptGroup {
         }
     }
 
-    /// Target fraction of line height for the primary body glyphs at 100%:
-    /// CJK matches HarmonySerifSC / Godo M (~14.4 px in an 18 px line);
-    /// Latin/Cyrillic matches EU4's original `vic_18` cap height (~10.4 px).
-    const fn target_body(self) -> f32 {
+    /// Upper bound on primary-body ink height as a fraction of line height at
+    /// 100%, reigning in overly tight fonts (such as SimSun / SimHei at
+    /// `usWin = 1.00`) while leaving well-proportioned fonts untouched.
+    const fn max_body(self) -> f32 {
         match self {
-            Self::SimpChinese | Self::TradChinese | Self::Japanese | Self::Korean => 0.80,
-            Self::Cyrillic | Self::Latin => 0.58,
+            Self::SimpChinese | Self::TradChinese | Self::Japanese | Self::Korean => 0.84,
+            Self::Cyrillic | Self::Latin => 0.65,
         }
     }
 
-    /// Representative body glyphs whose average ink height sets visual size.
-    const fn body_sample(self) -> &'static str {
+    /// Representative primary-script glyphs whose average ink height checks
+    /// [`Self::max_body`]; if the font lacks all of them (for example a Latin
+    /// console font in a CJK language), measurement falls back to Latin.
+    const fn primary_sample(self) -> &'static str {
         match self {
             Self::SimpChinese => "永国中汉",
             Self::TradChinese => "永國中華",
@@ -130,8 +131,8 @@ impl ScriptGroup {
         }
     }
 
-    /// Tallest and deepest glyphs commonly drawn in this script, capping scale
-    /// so diacritics and descenders never clip at 100%.
+    /// Tallest and deepest glyphs commonly drawn in this script, ensuring
+    /// calibrated line metrics never clip accented letters or descenders at 100%.
     const fn envelope_sample(self) -> &'static str {
         match self {
             Self::SimpChinese => "永国中汉Hgpy",
@@ -144,23 +145,32 @@ impl ScriptGroup {
     }
 }
 
-/// Computes optical [`LineMetrics`] from measured primary-body height and
-/// vertical ink envelope (all in ems), targeting `target_body` of the line
-/// while keeping the full envelope within [`MAX_ENVELOPE_FILL`].
-pub fn optical_metrics_from_ink(body_height: f32, env_ascent: f32, env_descent: f32, target_body: f32) -> Option<LineMetrics> {
+/// Calibrates `raw` (`usWinAscent`/`usWinDescent`) with a deadband so fonts
+/// already well-proportioned stay bit-for-bit unchanged:
+/// 1. Trims excess vertical padding beyond `(env_ascent, env_descent) + MAX_PADDING_EM`
+///    (lifts heavily padded fonts that otherwise look too small).
+/// 2. Caps `em_per_line` when `body_height / (ascent + descent)` exceeds `max_body`
+///    (reigns in tightly packed `usWin = 1.00` fonts that otherwise crowd lines).
+pub fn calibrate_line_metrics(raw: LineMetrics, body_height: f32, env_ascent: f32, env_descent: f32, max_body: f32) -> Option<LineMetrics> {
     let span = env_ascent + env_descent;
     if !body_height.is_finite()
         || !env_ascent.is_finite()
         || !env_descent.is_finite()
-        || body_height < MIN_BODY_HEIGHT
+        || body_height < 0.25
         || env_ascent < 0.0
         || env_descent < 0.0
         || span < MIN_ENVELOPE_SPAN
     {
         return None;
     }
-    let em_per_line = (target_body / body_height).min(MAX_ENVELOPE_FILL / span).clamp(MIN_EM_PER_LINE, MAX_EM_PER_LINE);
-    Some(LineMetrics { em_per_line, ascent: env_ascent, descent: env_descent })
+    let ascent = raw.ascent.min(env_ascent + MAX_PADDING_EM);
+    let descent = raw.descent.min(env_descent + MAX_PADDING_EM);
+    let trimmed_span = ascent + descent;
+    if trimmed_span <= 0.0 {
+        return None;
+    }
+    let em_per_line = (1.0 / trimmed_span).min(max_body / body_height);
+    Some(LineMetrics { em_per_line, ascent, descent })
 }
 
 /// The em size and baseline (in pixels from the line top) that fit a font with
@@ -570,39 +580,42 @@ impl SystemFonts {
             .then(|| LineMetrics::from_ascent_descent(metrics.ascent as f32 / em, metrics.descent as f32 / em))
     }
 
-    /// Optically calibrated 100% line metrics for `face` in `language`,
-    /// measured from actual glyph ink bounds and cached per face and script.
+    /// Calibrated 100% line metrics for `face` in `language`, trimming excess
+    /// `usWinAscent`/`usWinDescent` dead air beyond the measured ink envelope
+    /// plus [`MAX_PADDING_EM`] and cached per face and script.
     ///
-    /// Fonts whose `usWinAscent`/`usWinDescent` include large vertical padding
-    /// (such as Microsoft YaHei, Source Han Serif, Meiryo, LXGW WenKai, or
-    /// Segoe UI) are normalized to a consistent visual height while capping
-    /// scale so accented letters and descenders never clip. If `face` lacks
-    /// glyphs for `language`'s script (for example a Latin console font in a
-    /// CJK language), measurement falls back to Latin glyphs and finally to
-    /// [`Self::line_metrics`].
+    /// Fonts whose `usWin` metrics already fit closely around their glyphs
+    /// (such as bundled HarmonySerifSC, Arial, Georgia, or Times New Roman)
+    /// stay unchanged; heavily padded fonts (such as Microsoft YaHei, Source
+    /// Han Serif, Meiryo, LXGW WenKai, or Segoe UI) have only the excess
+    /// padding trimmed while keeping accented letters and descenders unclipped.
+    /// If `face` lacks glyphs for `language`'s script (for example a Latin
+    /// console font in a CJK language), measurement falls back to Latin glyphs
+    /// and finally to [`Self::line_metrics`].
     pub fn optical_line_metrics(&self, face: &Face, language: Language) -> Option<LineMetrics> {
         let group = ScriptGroup::for_language(language);
         let key = (face.family.clone(), face.weight, group);
         if let Some(&cached) = self.optical.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return cached;
         }
-        let measured = self.measure_optical(face, group).or_else(|| self.line_metrics(face));
+        let raw = self.line_metrics(face);
+        let measured = raw.and_then(|raw| self.measure_optical(face, raw, group)).or(raw);
         self.optical.lock().unwrap_or_else(|e| e.into_inner()).insert(key, measured);
         measured
     }
 
-    fn measure_optical(&self, face: &Face, group: ScriptGroup) -> Option<LineMetrics> {
+    fn measure_optical(&self, face: &Face, raw: LineMetrics, group: ScriptGroup) -> Option<LineMetrics> {
         let font = self.font(face)?;
         let font_face = unsafe { font.CreateFontFace() }.ok()?;
-        self.measure_group(&font_face, group).or_else(|| (group != ScriptGroup::Latin).then(|| self.measure_group(&font_face, ScriptGroup::Latin)).flatten())
+        self.measure_group(&font_face, raw, group)
+            .or_else(|| (group != ScriptGroup::Latin).then(|| self.measure_group(&font_face, raw, ScriptGroup::Latin)).flatten())
     }
 
-    fn measure_group(&self, font_face: &IDWriteFontFace, group: ScriptGroup) -> Option<LineMetrics> {
+    fn measure_group(&self, font_face: &IDWriteFontFace, raw: LineMetrics, group: ScriptGroup) -> Option<LineMetrics> {
         let mut body_sum = 0.0f32;
         let mut body_count = 0u32;
-        for ch in group.body_sample().chars() {
-            if let Some((top, bot, height)) = self.glyph_ink_em(font_face, ch) {
-                let _ = (top, bot);
+        for ch in group.primary_sample().chars() {
+            if let Some((_, _, height)) = self.glyph_ink_em(font_face, ch) {
                 body_sum += height;
                 body_count += 1;
             }
@@ -623,7 +636,7 @@ impl SystemFonts {
         if !any_env {
             return None;
         }
-        optical_metrics_from_ink(body_sum / body_count as f32, max_ascent, max_descent, group.target_body())
+        calibrate_line_metrics(raw, body_sum / body_count as f32, max_ascent, max_descent, group.max_body())
     }
 
     /// Ink reach `(ascent, descent, height)` in ems for `ch` in `font_face`,
@@ -954,18 +967,25 @@ mod tests {
         let bottom_small = base_small + em_small * 0.2;
         assert!((top_small - 1.8).abs() < 1e-4 && (bottom_small - 16.2).abs() < 1e-4);
 
-        // Optical metrics hit target body height while capping envelope fill at 96%.
-        let opt = optical_metrics_from_ink(0.90, 0.84, 0.26, 0.80).unwrap();
-        let (em_opt, base_opt) = scaled_metrics(Some(opt), 18.0, 1.0);
-        assert!(em_opt * (0.84 + 0.26) <= 18.0 * MAX_ENVELOPE_FILL + 1e-4);
-        let env_top = base_opt - em_opt * 0.84;
-        let env_bot = base_opt + em_opt * 0.26;
-        assert!((env_top - (18.0 - env_bot)).abs() < 1e-4, "centered: {env_top} vs {env_bot}");
-        assert!(env_top > 0.0 && env_bot < 18.0, "no clipping: {env_top}..{env_bot}");
+        // Well-proportioned metrics inside the deadband stay bit-for-bit unchanged.
+        let fitted = LineMetrics::from_ascent_descent(0.89, 0.27);
+        assert_eq!(calibrate_line_metrics(fitted, 0.93, 0.85, 0.27, 0.84), Some(fitted));
+
+        // Heavily padded metrics trim excess dead air above/below ink.
+        let padded = LineMetrics::from_ascent_descent(1.15, 0.35);
+        let trimmed = calibrate_line_metrics(padded, 0.92, 0.84, 0.26, 0.84).unwrap();
+        assert!((trimmed.ascent - (0.84 + MAX_PADDING_EM)).abs() < 1e-5);
+        assert!((trimmed.descent - (0.26 + MAX_PADDING_EM)).abs() < 1e-5);
+
+        // Tightly packed metrics (usWin = 1.00, body > 84% of line) are reigned in to max_body.
+        let tight = LineMetrics::from_ascent_descent(0.86, 0.14);
+        let calmed = calibrate_line_metrics(tight, 0.91, 0.83, 0.13, 0.84).unwrap();
+        assert!((calmed.em_per_line - 0.84 / 0.91).abs() < 1e-5);
+        assert!(calmed.em_per_line < tight.em_per_line);
 
         // Reject degenerate ink measurements.
-        assert!(optical_metrics_from_ink(0.1, 0.8, 0.2, 0.80).is_none());
-        assert!(optical_metrics_from_ink(0.8, 0.1, 0.1, 0.80).is_none());
+        assert!(calibrate_line_metrics(padded, 0.1, 0.8, 0.2, 0.84).is_none());
+        assert!(calibrate_line_metrics(padded, 0.9, 0.1, 0.1, 0.84).is_none());
 
         // Missing metrics fall back to DEFAULT_LINE_METRICS.
         let (fallback_em, _) = scaled_metrics(None, 23.0, 1.0);
@@ -977,19 +997,22 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("fonts");
         let fonts = SystemFonts::open(Some(&dir), false).unwrap();
 
-        // Bundled Source Han Serif JP has large usWin padding (1.44); optical calibration lifts it
-        // near HarmonySerifSC's ~15.4 px em in an 18 px line while keeping the ink envelope inside [0, 18].
+        // Bundled Source Han Serif JP has large usWin padding (1.44); trimming excess padding
+        // lifts it near HarmonySerifSC's ~15.4 px em in an 18 px line without clipping.
         let jp_face = Face::regular("Source Han Serif JP");
-        let jp_raw = scaled_metrics(fonts.line_metrics(&jp_face), 18.0, 1.0).0;
+        let jp_raw_m = fonts.line_metrics(&jp_face).expect("raw JP metrics");
+        let jp_raw = scaled_metrics(Some(jp_raw_m), 18.0, 1.0).0;
         let jp_opt_m = fonts.optical_line_metrics(&jp_face, Language::Japanese).expect("optical JP metrics");
         let (jp_opt, jp_base) = scaled_metrics(Some(jp_opt_m), 18.0, 1.0);
-        assert!(jp_opt > jp_raw + 2.0, "optical ({jp_opt:.2}) should lift padded JP font above raw ({jp_raw:.2})");
-        assert!(jp_base - jp_opt * jp_opt_m.ascent > 0.0 && jp_base + jp_opt * jp_opt_m.descent < 18.0);
+        assert!(jp_opt > jp_raw + 2.0, "trimmed ({jp_opt:.2}) should lift padded JP font above raw ({jp_raw:.2})");
+        assert!(jp_opt_m.ascent < jp_raw_m.ascent && (jp_base - jp_opt * jp_opt_m.ascent).abs() < 1e-4);
 
-        // Bundled HarmonySerifSC stays close to its existing tuned ~15.5 px em.
-        let zh_face = Face::regular("HarmonySerifSC-Body");
-        let zh_opt = scaled_metrics(fonts.optical_line_metrics(&zh_face, Language::SimpChinese), 18.0, 1.0).0;
-        assert!((14.5..=16.5).contains(&zh_opt), "HarmonySerifSC optical em {zh_opt:.2}");
+        // Bundled HarmonySerifSC defaults have tight OS/2 metrics and stay bit-for-bit unchanged
+        // naturally (with no special-casing).
+        for family in ["HarmonySerifSC-Body", "HarmonySerifSC-Heading"] {
+            let zh_face = Face::regular(family);
+            assert_eq!(fonts.optical_line_metrics(&zh_face, Language::SimpChinese), fonts.line_metrics(&zh_face));
+        }
 
         // A Latin-only font (Consolas) in a CJK language falls back to Latin ink measurement cleanly.
         if fonts.has_family("Consolas") {
@@ -999,12 +1022,20 @@ mod tests {
             assert_eq!(con_zh, con_en);
         }
 
+        // Tightly packed CJK fonts (SimHei / SimSun at usWin = 1.00) are reigned in from 18 px.
+        if fonts.has_family("SimHei") {
+            let hei = Face::regular("SimHei");
+            let hei_raw = scaled_metrics(fonts.line_metrics(&hei), 18.0, 1.0).0;
+            let hei_cal = scaled_metrics(fonts.optical_line_metrics(&hei, Language::SimpChinese), 18.0, 1.0).0;
+            assert!(hei_cal < hei_raw - 0.8, "SimHei calibrated ({hei_cal:.2}) < raw ({hei_raw:.2})");
+        }
+
         // Segoe UI in English gets lifted from padded ~13.5 px while keeping accented caps unclipped.
         if fonts.has_family("Segoe UI") {
             let ui = Face::regular("Segoe UI");
             let ui_raw = scaled_metrics(fonts.line_metrics(&ui), 18.0, 1.0).0;
             let ui_opt = scaled_metrics(fonts.optical_line_metrics(&ui, Language::English), 18.0, 1.0).0;
-            assert!(ui_opt > ui_raw + 0.8, "Segoe UI optical ({ui_opt:.2}) > raw ({ui_raw:.2})");
+            assert!(ui_opt > ui_raw + 0.8, "Segoe UI trimmed ({ui_opt:.2}) > raw ({ui_raw:.2})");
         }
     }
 }
