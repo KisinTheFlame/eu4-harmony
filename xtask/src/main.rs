@@ -328,7 +328,7 @@ fn with_game(arguments: &[&str], rest: &[String], what: &str) -> Result<()> {
 /// Core workspace packages that declare `#[ignore]` game-file offline checks.
 /// Every core crate with an ignored test must appear here (verified by
 /// `tests::offline_check_covers_every_ignored_core_test`).
-const OFFLINE_CHECK_PLAYER_PACKAGES: &[&str] = &["eu4-harmony-core", "eu4-harmony-core-text"];
+const OFFLINE_CHECK_PLAYER_PACKAGES: &[&str] = &["eu4-harmony-core", "eu4-harmony-core-text", "eu4-harmony-core-tweaks"];
 
 fn offline_check(rest: &[String]) -> Result<()> {
     let mut player_args = vec!["test", "--release"];

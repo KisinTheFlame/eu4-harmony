@@ -31,14 +31,14 @@
 //!   (`1 - exp(-k * dt)`), with a snappy convergence rate while a wheel zoom
 //!   is settling and vanilla's rate (made frame-rate-independent) for other
 //!   camera moves such as menu sweeps and province jumps.
-use crate::base::called_by_game;
-use crate::base::settings::{ZoomCenter, DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, ZOOM_SMOOTHING_BOUNDS, ZOOM_STEP_BOUNDS};
-use crate::native::memory::Memory;
-use crate::native::objects::application::globals::SETTINGS;
-use crate::native::objects::camera::{camera as fields, grid};
-use crate::native::objects::campaign::globals::MAP;
-use crate::native::objects::gui::globals::SCALE as GRAPHICS;
-use crate::native::points::{Function, Point};
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_base::settings::{ZoomCenter, DEFAULT_ZOOM_SMOOTHING, DEFAULT_ZOOM_STEP, ZOOM_SMOOTHING_BOUNDS, ZOOM_STEP_BOUNDS};
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::application::globals::SETTINGS;
+use eu4_harmony_core_native::objects::camera::{camera as fields, grid};
+use eu4_harmony_core_native::objects::campaign::globals::MAP;
+use eu4_harmony_core_native::objects::gui::globals::SCALE as GRAPHICS;
+use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 
@@ -311,7 +311,7 @@ pub fn before_sdl_wheel(delta: i16) {
     if delta == 0 {
         return;
     }
-    let Some(m) = crate::native::memory() else { return };
+    let Some(m) = eu4_harmony_core_native::memory() else { return };
     let at = m.at(SDL_WHEEL_ACCUM);
     if let Ok(raw) = m.u16(at) {
         let accum = raw as i16;
@@ -505,11 +505,11 @@ fn raycast_cursor(m: &Memory, camera: usize, cursor: [i32; 2]) -> Option<[f32; 3
 
 #[called_by_game]
 unsafe extern "C" fn wheel_zoom(camera: usize, notches: f32, cursor: *const [i32; 2]) {
-    crate::base::guarded("camera wheel zoom", || {
+    eu4_harmony_core_base::guarded("camera wheel zoom", || {
         if camera == 0 || cursor.is_null() || !notches.is_finite() || notches == 0.0 {
             return;
         }
-        let m = crate::native::hooked_memory();
+        let m = eu4_harmony_core_native::hooked_memory();
         let map = match m.ptr(m.at(MAP)) {
             Ok(map) => map,
             Err(e) => {
@@ -598,7 +598,7 @@ fn prepare_glide_dt(camera: usize, dt: f32) -> f32 {
     if camera == 0 || !dt.is_finite() || dt <= 0.0 {
         return dt;
     }
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let Ok(settings) = m.ptr(m.at(SETTINGS)) else { return dt };
     if settings == 0 {
         return dt;
@@ -616,7 +616,7 @@ fn finish_glide(camera: usize, dt: f32) {
     if camera == 0 {
         return;
     }
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let moving = m.u8(camera + CAMERA_MOVING).unwrap_or(0) != 0;
     if let Some(goal) = read_vec3(&m, camera + fields::GOAL_POSITION) {
         state().after_glide(camera, dt, moving, goal);
@@ -625,9 +625,9 @@ fn finish_glide(camera: usize, dt: f32) {
 
 #[called_by_game]
 unsafe extern "C" fn glide(camera: usize, dt: f32) {
-    let effective_dt = crate::base::guarded("camera glide", || prepare_glide_dt(camera, dt));
+    let effective_dt = eu4_harmony_core_base::guarded("camera glide", || prepare_glide_dt(camera, dt));
     unsafe { ORIGINAL_GLIDE.get()(camera, effective_dt) };
-    crate::base::guarded("camera glide after", || finish_glide(camera, dt));
+    eu4_harmony_core_base::guarded("camera glide after", || finish_glide(camera, dt));
 }
 
 #[cfg(test)]

@@ -15,11 +15,10 @@
 //! The settings are followed as they are loaded and saved from the main menu;
 //! in a session those toggles are disabled so the next session is the first to
 //! see a change.
-use crate::base::called_by_game;
-use crate::{
-    base::settings::Settings,
-    native::objects::campaign::{achievements, world},
-    native::points::{Function, Point},
+use eu4_harmony_core_base::{called_by_game, settings::Settings};
+use eu4_harmony_core_native::{
+    objects::campaign::{achievements, world},
+    points::{Function, Point},
 };
 use std::{
     cell::Cell,
@@ -68,7 +67,7 @@ pub fn follow(settings: &Settings) {
     // Once startup has taken the game checksum, the game keeps the answer
     // and reads it again only from where it keeps it.
     let found = GAME_CHECKSUM.load(Ordering::Acquire);
-    let Some(m) = crate::native::memory().filter(|_| found != 0) else { return };
+    let Some(m) = eu4_harmony_core_native::memory().filter(|_| found != 0) else { return };
     let answer = taken_as_vanilla(found == VANILLA);
     let at = KEPT_IN.load(Ordering::Acquire) + achievements::VANILLA_GAME_CHECKSUM;
     if let Err(e) = m.write(at, &[answer as u8]) {

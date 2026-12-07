@@ -24,7 +24,7 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("repairs", &[]),
     ("speed", &[]),
     ("world", &["base", "native"]),
-    ("tweaks", &["base", "native"]),
+    ("tweaks", &[]),
     ("session", &["base", "native", "world"]),
     ("interface", &["base", "native", "render", "world"]),
     ("capabilities", &["base", "native", "render", "session", "interface", "world"]),
@@ -610,6 +610,7 @@ const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
     ("repairs", &["base", "native"]),
     ("speed", &["base", "native"]),
     ("text", &["base", "fonts", "native"]),
+    ("tweaks", &["base", "native"]),
 ];
 
 #[test]

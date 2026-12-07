@@ -20,8 +20,8 @@ mod analysis;
 pub mod loudness;
 pub mod music;
 
-use crate::base::called_by_game;
-use crate::native::points::{Function, Point};
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::points::{Function, Point};
 use music::{Choices, Track};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -222,8 +222,8 @@ extern "C" fn theme_stub() {
 /// call, which moves it on by `bytes` after.
 #[expect(clippy::too_many_arguments, reason = "the game's call's arguments, the voice and its gain, and which of the two calls it is")]
 fn mix(device: *mut i16, source: *const i16, format: u32, bytes: u32, volume: i32, voice: usize, gain: f32, first: bool) {
-    crate::base::guarded("mix a voice", || {
-        let memory = crate::native::hooked_memory();
+    eu4_harmony_core_base::guarded("mix a voice", || {
+        let memory = eu4_harmony_core_native::hooked_memory();
         let sound = match memory.ptr(voice + SOUND) {
             Ok(s) => s,
             Err(e) => {
@@ -362,7 +362,7 @@ fn mix_music(voice: usize, sound: usize, source: &[i16], device: &mut [i16], gai
 
 /// The path of a sound's file in the game's files, as the sound keeps it.
 fn path_of(sound: usize) -> String {
-    let bytes = crate::native::hooked_memory().bytes(sound + PATH, PATH_LENGTH).unwrap_or_default();
+    let bytes = eu4_harmony_core_native::hooked_memory().bytes(sound + PATH, PATH_LENGTH).unwrap_or_default();
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
@@ -375,7 +375,7 @@ fn analyze(path: String) -> Analysis {
     let result = cell.clone();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let loudness = crate::native::physfs::read(&path).map_err(|e| e.to_string()).and_then(|data| analysis::loudness(&data));
+        let loudness = eu4_harmony_core_native::physfs::read(&path).map_err(|e| e.to_string()).and_then(|data| analysis::loudness(&data));
         let took = started.elapsed().as_secs_f64();
         match &loudness {
             Ok(Some(loudness)) => log!("music: {path} is {loudness:.1} LUFS, analyzed in {took:.2} s"),
@@ -388,7 +388,7 @@ fn analyze(path: String) -> Analysis {
 }
 
 /// Takes the player's choices, at startup and when the settings are saved.
-pub fn choose(settings: &crate::base::settings::Settings) {
+pub fn choose(settings: &eu4_harmony_core_base::settings::Settings) {
     NORMALIZE.store(settings.music_loudness, Ordering::Relaxed);
     LEVEL.store(settings.music_leveling, Ordering::Relaxed);
 }

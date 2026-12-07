@@ -19,6 +19,7 @@ eu4-harmony-core-render = { path = "render" }
 eu4-harmony-core-repairs = { path = "repairs" }
 eu4-harmony-core-speed = { path = "speed" }
 eu4-harmony-core-text = { path = "text" }
+eu4-harmony-core-tweaks = { path = "tweaks" }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-logging = { path = "../logging" }
@@ -28,7 +29,6 @@ eu4-harmony-remote = { path = "../remote" }
 # http.fetch (src/lua/http.rs): the system's proxy and, through SChannel, its
 # certificates; one tokio thread sends every request.
 reqwest = { workspace = true }
-lewton = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

@@ -23,10 +23,10 @@
 //! drives both unit-movement smoothing and the mid-day frame interval from the
 //! configured pace (`<= 10` days/s stays smooth / `20 ms`; `> 10` days/s or
 //! unlimited switches to instant unit jumps / `50 ms`).
-use crate::base::called_by_game;
-use crate::base::settings::GameSpeed;
-use crate::native::objects::campaign::world;
-use crate::native::points::Point;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_base::settings::GameSpeed;
+use eu4_harmony_core_native::objects::campaign::world;
+use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 /// World frame-time accumulator (`f32` seconds since last posted `DailyTick`).
@@ -155,11 +155,11 @@ fn day_interval_at(index: i32) -> f32 {
 
 #[called_by_game]
 extern "C" fn advance_accumulator(world_ptr: usize) {
-    crate::base::guarded("game speed accumulator", || {
+    eu4_harmony_core_base::guarded("game speed accumulator", || {
         if world_ptr == 0 {
             return;
         }
-        let m = crate::native::hooked_memory();
+        let m = eu4_harmony_core_native::hooked_memory();
         let speed = match m.i32(world_ptr + world::SPEED) {
             Ok(v) => v,
             Err(e) => {
@@ -333,7 +333,7 @@ pub fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::settings::DEFAULT_GAME_SPEEDS;
+    use eu4_harmony_core_base::settings::DEFAULT_GAME_SPEEDS;
 
     #[test]
     fn vanilla_defaults_match_game_tables_and_fast_threshold() {
