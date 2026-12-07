@@ -3,21 +3,21 @@
 //! running game and failure-injecting process tests.
 use super::{ElementOps, Entry, Live, STRIP_BACKGROUND, STRIP_FIRST, STRIP_SLOTS, STRIP_STEP, TEXT_HIDE, TEXT_PLACE, TEXT_PLACE_SLOT, TEXT_SHOW};
 use crate::{
-    base::Result,
-    interface::{
-        bound_element::{BoundElement, Hears, LiveElements, Look, Shown},
-        native_gui,
-    },
-    native::game_text,
-    native::memory::Memory,
-    native::objects::{
+    bound_element::{BoundElement, Hears, LiveElements, Look, Shown},
+    native_gui,
+};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_text,
+    memory::Memory,
+    objects::{
         campaign::map_manager,
         gui::{classes, element, functions, window},
     },
 };
 use eu4_harmony_lua::windows::ResolvedEntry;
 
-pub(crate) struct EntrySpec {
+pub struct EntrySpec {
     pub extension: usize,
     pub id: String,
     pub window: String,

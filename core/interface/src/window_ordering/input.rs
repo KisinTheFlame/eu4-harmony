@@ -69,7 +69,7 @@ impl Input {
     pub fn pop_capture(&mut self, handled: bool) {
         static NESTING_BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let Some(entry) = self.captures.pop() else {
-            crate::base::broken_invariant(&NESTING_BROKEN, format_args!("native GUI dispatch nesting"));
+            eu4_harmony_core_base::broken_invariant(&NESTING_BROKEN, format_args!("native GUI dispatch nesting"));
             return;
         };
         let Some(capture) = entry.filter(|_| handled) else { return };

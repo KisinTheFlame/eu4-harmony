@@ -26,7 +26,7 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("world", &[]),
     ("tweaks", &[]),
     ("session", &[]),
-    ("interface", &["base", "native", "render", "world"]),
+    ("interface", &[]),
     ("capabilities", &["base", "native", "render", "session", "interface", "world"]),
     ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
@@ -580,7 +580,8 @@ fn session_submodules_are_strictly_acyclic() {
 
 #[test]
 fn interface_submodules_are_strictly_acyclic() {
-    assert_submodules_acyclic(&src_root().join("interface"), b"crate::interface::", "interface");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("interface").join("src");
+    assert_submodules_acyclic(&root, b"crate::", "interface");
 }
 
 #[test]
@@ -604,6 +605,7 @@ const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
     ("fonts", &["base"]),
     ("framework_ui", &["base", "fonts", "render"]),
+    ("interface", &["base", "native", "render", "world"]),
     ("native", &["base"]),
     ("render", &["base", "native"]),
     ("repairs", &["base", "native"]),

@@ -1,7 +1,7 @@
 //! One tooltip's handoff from the native list to drawing after framework UI.
 //! Presentation scope, invalidation and the pending frame meet here. Native
 //! observers supply facts; both the game and the tests drive this same process.
-use crate::base::Result;
+use eu4_harmony_core_base::Result;
 use std::cell::Cell;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -18,14 +18,14 @@ struct Presentation {
     self_drawn: bool,
 }
 
-pub(in crate::interface) enum Content {
+pub(crate) enum Content {
     Framework(Vec<u8>),
     Managed(usize),
 }
 
 /// Shared by presentation on the main thread and the drawing thread. A saved
 /// frame is usable only while this exact presentation is still current.
-pub(in crate::interface) struct Handoff {
+pub(crate) struct Handoff {
     generation: u64,
     display: Option<Display>,
     presentation: Option<Presentation>,
@@ -380,11 +380,11 @@ mod tests {
         let mut native = Recorder::new(&drawing);
         showing(&mut state, b"Save");
         let header = frame.filter(|| Some(current(&state)), &native, 7, 0).unwrap();
-        assert_eq!(crate::native::containers::pointers(&crate::native::memory::Memory { base: 0 }, header, 10).unwrap(), [11, 33]);
+        assert_eq!(eu4_harmony_core_native::containers::pointers(&eu4_harmony_core_native::memory::Memory { base: 0 }, header, 10).unwrap(), [11, 33]);
         // An unrelated nested draw must not free the outer replacement list.
         assert!(frame.filter(|| None, &native, 7, 0).is_none());
         frame.returned();
-        assert_eq!(crate::native::containers::pointers(&crate::native::memory::Memory { base: 0 }, header, 10).unwrap(), [11, 33]);
+        assert_eq!(eu4_harmony_core_native::containers::pointers(&eu4_harmony_core_native::memory::Memory { base: 0 }, header, 10).unwrap(), [11, 33]);
         frame.returned();
         frame.finish(|| current(&state), &mut native, 44, &drawing).unwrap();
         frame.finish(|| current(&state), &mut native, 44, &drawing).unwrap();
@@ -571,7 +571,7 @@ mod tests {
         // The after observer pairs with the failed before observer, rather
         // than retiring the outer native call's still-borrowed list.
         frame.returned();
-        assert_eq!(crate::native::containers::pointers(&crate::native::memory::Memory { base: 0 }, header, 10).unwrap(), [11, 33]);
+        assert_eq!(eu4_harmony_core_native::containers::pointers(&eu4_harmony_core_native::memory::Memory { base: 0 }, header, 10).unwrap(), [11, 33]);
         frame.returned();
         frame.finish(|| current(&state), &mut native, 44, &drawing).unwrap();
         assert_eq!(native.scenes(), [At::Begin, At::Setup, At::Draw, At::End]);

@@ -3,15 +3,15 @@
 //! draw it once after the framework UI, before the presentation lock opens.
 //! See research/panel-entry-text.md and research/gui-drawing.md.
 use super::handoff::{Current, Display, Filter, Frame, Handoff, Native};
-use crate::{
-    base::Result,
-    native::hooks::Call,
-    native::memory::Memory,
-    native::objects::{
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::{
         gui::{element, functions::SETUP_RENDER_STATE as SETUP},
         text::text_texture,
     },
-    native::points::{GameFunction, Point},
+    points::{GameFunction, Point},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -21,7 +21,7 @@ use std::{
 const DRAW: GameFunction<2> = GameFunction::at(0x14dd350);
 const DRAW_FIRST_RETURN: usize = 0x14dd2bd;
 const DRAW_SECOND_RETURN: usize = 0x14dd742;
-const BEGIN: GameFunction<1> = GameFunction::at(crate::native::objects::text::renderer::SCENE_BEGINS);
+const BEGIN: GameFunction<1> = GameFunction::at(eu4_harmony_core_native::objects::text::renderer::SCENE_BEGINS);
 const END: GameFunction<1> = GameFunction::at(0x16d4e50);
 const INVALIDATE: usize = 0x1414e50;
 const DELETE_OWNER: usize = 0x1414b60;
@@ -35,15 +35,15 @@ const GRAPHICS_RENDERER: usize = 0x88;
 
 static HANDOFF: Mutex<Handoff> = Mutex::new(Handoff::new());
 
-pub(in crate::interface) fn with_handoff<T>(f: impl FnOnce(&mut Handoff) -> T) -> T {
+pub(crate) fn with_handoff<T>(f: impl FnOnce(&mut Handoff) -> T) -> T {
     f(&mut HANDOFF.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-pub(crate) fn clear() {
+pub fn clear() {
     with_handoff(Handoff::clear);
 }
 
-pub(in crate::interface) fn showing(m: &Memory, owner: usize, text: &[u8]) -> Result<()> {
+pub(crate) fn showing(m: &Memory, owner: usize, text: &[u8]) -> Result<()> {
     let holder = m.ptr(owner + OWNER_HOLDER)?;
     let node = if holder != 0 && !text.is_empty() { m.ptr(holder + HOLDER_NODE)? } else { 0 };
     with_handoff(|handoff| handoff.showing(owner, holder, node, text));
@@ -68,7 +68,7 @@ fn ready(m: &Memory, display: &Display) -> Result<bool> {
 }
 
 fn without_node(m: &Memory, header: usize, node: usize) -> Result<Option<Filter>> {
-    let nodes = crate::native::containers::pointers(m, header, 16384)?;
+    let nodes = eu4_harmony_core_native::containers::pointers(m, header, 16384)?;
     if !nodes.contains(&node) {
         return Ok(None);
     }
@@ -127,7 +127,8 @@ fn filter_before(call: &mut Call) {
         return;
     }
     let m = call.memory();
-    let eligible = crate::base::thread_id() == crate::base::main_thread() && [m.at(DRAW_FIRST_RETURN), m.at(DRAW_SECOND_RETURN)].contains(&call.caller());
+    let eligible = eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread()
+        && [m.at(DRAW_FIRST_RETURN), m.at(DRAW_SECOND_RETURN)].contains(&call.caller());
     let filtered = FRAME.with_borrow_mut(|frame| frame.filter(|| eligible.then(current), &Game(&m), call.arg(0), call.arg(1)));
     if let Some(header) = filtered {
         call.set_arg(1, header);
@@ -140,14 +141,14 @@ fn filter_after(_: &mut Call) {
     }
 }
 
-pub(crate) fn discard_late() {
+pub fn discard_late() {
     FRAME.with_borrow_mut(Frame::discard);
 }
 
 /// Finish the current frame after the UI mutex and its D3D state block have
 /// been released, before screenshot and `Present`.
-pub(crate) fn draw_late(renderer: usize) {
-    let Some(m) = crate::native::memory() else {
+pub fn draw_late(renderer: usize) {
+    let Some(m) = eu4_harmony_core_native::memory() else {
         discard_late();
         return;
     };
@@ -160,15 +161,15 @@ pub(crate) fn draw_late(renderer: usize) {
 fn owner_invalidated(call: &mut Call) {
     let owner = call.arg(0);
     with_handoff(|handoff| handoff.owner_invalidated(owner));
-    crate::render::drawing::tooltip_invalidated(owner);
+    eu4_harmony_core_render::drawing::tooltip_invalidated(owner);
 }
 
 fn holder_deleted(call: &mut Call) {
     with_handoff(|handoff| handoff.holder_deleted(call.arg(0)));
-    crate::render::drawing::tooltip_invalidated(0);
+    eu4_harmony_core_render::drawing::tooltip_invalidated(0);
 }
 
-pub(in crate::interface) fn points() -> Vec<Point> {
+pub(crate) fn points() -> Vec<Point> {
     vec![
         Point::observe(0x14dd010usize, "48 8b c4 55 53 41 56 48 8d 68 a1 48 81 ec d0 00 00 00", "native tooltip frame starts", 1, Some(frame_before), None),
         Point::keep(0x14dd2b8usize, "e8 93 00 00 00 e8 4e ab", "native tooltip first GUI draw scope"),
@@ -205,7 +206,7 @@ mod tests {
 
     #[test]
     fn a_ready_tooltip_needs_no_hit_target_but_must_have_its_current_holder_and_texture() {
-        use crate::fake_game::buffers::Object;
+        use eu4_harmony_core_native::test_image::Object;
         let m = Memory { base: 0 };
         let texture = Object::new(8);
         // The tooltip owner deliberately clears the node's hit-target pointer.
@@ -230,17 +231,17 @@ mod tests {
     #[test]
     fn the_native_vector_is_filtered_without_changing_its_storage_or_other_nodes() {
         let m = Memory { base: 0 };
-        let original = crate::fake_game::buffers::Object::new(24).vector(0, &[11, 22, 33]);
+        let original = eu4_harmony_core_native::test_image::Object::new(24).vector(0, &[11, 22, 33]);
         let filtered = without_node(&m, original.at(), 22).unwrap().unwrap();
-        assert_eq!(crate::native::containers::pointers(&m, filtered.header(), 10).unwrap(), [11, 33]);
-        assert_eq!(crate::native::containers::pointers(&m, original.at(), 10).unwrap(), [11, 22, 33]);
+        assert_eq!(eu4_harmony_core_native::containers::pointers(&m, filtered.header(), 10).unwrap(), [11, 33]);
+        assert_eq!(eu4_harmony_core_native::containers::pointers(&m, original.at(), 10).unwrap(), [11, 22, 33]);
         assert!(without_node(&m, original.at(), 44).unwrap().is_none());
     }
 
     #[test]
     fn the_native_node_class_and_draw_returns_are_checked_before_runtime_use() {
         for rva in [NODE_CLASS, DRAW_FIRST_RETURN, DRAW_SECOND_RETURN] {
-            assert!(crate::native::points::checks(rva), "unchecked tooltip address {rva:#x}");
+            assert!(eu4_harmony_core_native::points::checks(rva), "unchecked tooltip address {rva:#x}");
         }
     }
 }

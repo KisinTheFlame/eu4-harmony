@@ -4,19 +4,17 @@
 //! Holding native method addresses, string/lookup helpers, and button click
 //! subscriptions in one leaf module eliminates internal cycles between
 //! `bound_element`, `ui`, and `windows`.
-use crate::{
-    base::Result,
-    native::{
-        game_string,
-        hooks::Call,
-        memory::Memory,
-        objects::{
-            campaign::tag,
-            gui::{button, callback, classes, element, functions, mouse_input, signal, window, window_gui},
-            list,
-        },
-        points::{GameFunction, Point},
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_string,
+    hooks::Call,
+    memory::Memory,
+    objects::{
+        campaign::tag,
+        gui::{button, callback, classes, element, functions, mouse_input, signal, window, window_gui},
+        list,
     },
+    points::{GameFunction, Point},
 };
 use std::sync::Mutex;
 
@@ -134,7 +132,7 @@ impl Subscription {
     }
 
     pub(super) fn subscribed(&self, m: &Memory) -> Result<bool> {
-        Ok(crate::native::containers::items(m, self.signal + signal::LISTENERS, 512)?.contains(&self.context()))
+        Ok(eu4_harmony_core_native::containers::items(m, self.signal + signal::LISTENERS, 512)?.contains(&self.context()))
     }
 
     /// Subscribes it, and has the button report right and double clicks.
@@ -326,7 +324,7 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_game::buffers::{Image, Object};
+    use eu4_harmony_core_native::test_image::{Image, Object};
     use std::cell::Cell;
 
     #[test]

@@ -4,16 +4,17 @@ use super::{
     course::{Course, Key, Role, Token},
     native, placement,
 };
-use crate::{base::Result, native::memory::Memory};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::memory::Memory;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Identity {
+pub enum Identity {
     Window(usize, String),
     Popup(u32),
 }
 
-pub(crate) struct Owned {
+pub struct Owned {
     pub identity: Identity,
     pub root: usize,
     pub appearance: u64,
@@ -320,7 +321,7 @@ impl Registry {
         if self.backdrop_roots.contains_key(&root) {
             return Ok(());
         }
-        if m.ptr(root + crate::native::objects::gui::window::GUI)? != m.at(crate::native::objects::gui::classes::WINDOW_GUI) {
+        if m.ptr(root + eu4_harmony_core_native::objects::gui::window::GUI)? != m.at(eu4_harmony_core_native::objects::gui::classes::WINDOW_GUI) {
             return Ok(());
         }
         let Some((_, scene)) = native::scene(m)? else {
@@ -399,7 +400,7 @@ impl Registry {
         }
         // Derived windows also enter the shared display methods. Only an
         // ordinary GUI interface permits adopting its container into a scope.
-        if m.ptr(root + crate::native::objects::gui::window::GUI)? != m.at(crate::native::objects::gui::classes::WINDOW_GUI) {
+        if m.ptr(root + eu4_harmony_core_native::objects::gui::window::GUI)? != m.at(eu4_harmony_core_native::objects::gui::classes::WINDOW_GUI) {
             return Ok(());
         }
         let node = native::window_node(m, root)?;

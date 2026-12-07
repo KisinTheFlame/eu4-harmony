@@ -7,24 +7,22 @@
 //! Extensions state what they want (visible, enabled, text, tooltip) and each
 //! host's update hook applies it, so state survives the game rebuilding the
 //! window and never needs a callback inside the game's UI code. Low-level
-//! native GUI primitives live in `crate::interface::native_gui` and element
-//! state/click handling in `crate::interface::bound_element`.
+//! native GUI primitives live in `crate::native_gui` and element
+//! state/click handling in `crate::bound_element`.
 use super::{
     bound_element::{self, BoundElement, ElementOps, Hears, LiveElements, Look, Shown},
     native_gui::{self, Callback},
 };
-use crate::{
-    base::{
-        hosts::{self, Host},
-        notice, Result,
-    },
-    native::{
-        hooks::Call,
-        memory::Memory,
-        objects::gui::{army_panel, classes, functions, window},
-        points::Point,
-        splice::{Addition, Element, ElementKind, Plan},
-    },
+use eu4_harmony_core_base::{
+    hosts::{self, Host},
+    notice, Result,
+};
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::gui::{army_panel, classes, functions, window},
+    points::Point,
+    splice::{Addition, Element, ElementKind, Plan},
 };
 use eu4_harmony_lua::windows::HostedElements;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -58,7 +56,7 @@ fn button_area_frame(area: &hosts::ButtonArea, count: i32) -> String {
 
 /// Inserts each host button area's background frame first in its window so it
 /// draws under every spliced element, returning the hosts that received a frame.
-pub(crate) fn splice_frames(plan: &mut Plan, slots: &HashMap<&'static str, i32>) -> Vec<Host> {
+pub fn splice_frames(plan: &mut Plan, slots: &HashMap<&'static str, i32>) -> Vec<Host> {
     let mut frames = Vec::new();
     for window in hosts::WINDOWS {
         let (Some(area), Some(&count)) = (window.buttons, slots.get(window.name)) else { continue };
@@ -119,8 +117,8 @@ impl Elements {
         Shown {
             visible: state.visible,
             enabled: state.enabled,
-            text: state.text.as_ref().map(|text| crate::native::game_text::from_str(&resolve_text(&owner, text))),
-            tooltip: Some(crate::native::game_text::from_str(&resolve_text(&owner, &state.tooltip))),
+            text: state.text.as_ref().map(|text| eu4_harmony_core_native::game_text::from_str(&resolve_text(&owner, text))),
+            tooltip: Some(eu4_harmony_core_native::game_text::from_str(&resolve_text(&owner, &state.tooltip))),
             ..Shown::default()
         }
     }
@@ -170,7 +168,7 @@ struct Ui {
 /// Code that holds this calls the game: to look elements up, subscribe and
 /// unsubscribe, show, hide, enable and set text. What the game calls back
 /// with takes it only with `try_lock` (tooltips; clicks are only queued,
-/// `crate::interface::bound_element`), except the destruction hooks, which
+/// `crate::bound_element`), except the destruction hooks, which
 /// must detach; none of those calls destroys a panel, button or window, so
 /// a destruction hook never runs under the lock.
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -243,11 +241,11 @@ impl HostNative for GameHost<'_> {
     }
 
     fn attach_ordering(&mut self, host: Host, root: usize, frame: Option<usize>, controls: &[(usize, Look)]) -> Result<()> {
-        crate::interface::window_ordering::attach(self.0, host, root, frame, controls)
+        crate::window_ordering::attach(self.0, host, root, frame, controls)
     }
 
     fn detach_ordering(&mut self, root: usize) {
-        crate::interface::window_ordering::detach_host(root);
+        crate::window_ordering::detach_host(root);
     }
 
     fn element_visible(&self, element: &BoundElement) -> Result<bool> {
@@ -263,7 +261,7 @@ impl HostNative for GameHost<'_> {
     }
 
     fn resolve_text(&self, owner: &str, text: &eu4_harmony_lua::Text) -> String {
-        text.resolve(|key| crate::base::loc::mod_text(owner, key))
+        text.resolve(|key| eu4_harmony_core_base::loc::mod_text(owner, key))
     }
 
     fn take_clicks(&mut self) -> Vec<bound_element::Clicked> {
@@ -456,7 +454,7 @@ fn bind_frame(m: &Memory, root: usize) -> Result<usize> {
 
 fn panel_after(call: &mut Call) {
     let m = call.memory();
-    if call.faulted() || crate::base::thread_id() != crate::base::main_thread() || !super::in_game(&m) {
+    if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !super::in_game(&m) {
         return;
     }
     let panel = call.arg(0);
@@ -504,14 +502,14 @@ pub(super) fn window_gone(m: Memory, window: usize) {
 
 /// The actual native hit, for the shared presentation adapter.
 fn tooltip_after(call: &mut Call) {
-    if call.result() == Some(call.arg(1)) && crate::base::thread_id() == crate::base::main_thread() {
-        crate::interface::tooltip_state::hit(call.arg(2));
+    if call.result() == Some(call.arg(1)) && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        crate::tooltip_state::hit(call.arg(2));
     }
 }
 
 /// Every bound visual element participates, whether it listens for clicks or
 /// not. An empty managed value still replaces the native content.
-pub(crate) fn managed_tooltip(element: usize) -> Option<Vec<u8>> {
+pub fn managed_tooltip(element: usize) -> Option<Vec<u8>> {
     let guard = UI.try_lock().ok()?;
     let ui = guard.as_ref()?;
     let bound = ui.bindings.iter().flat_map(|b| &b.bound).find(|b| b.element.object == element)?;
@@ -530,7 +528,7 @@ pub fn points() -> Vec<Point> {
 
 pub fn take_clicks() -> Vec<Click> {
     with_ui(|ui| {
-        if let Some(m) = crate::native::memory() {
+        if let Some(m) = eu4_harmony_core_native::memory() {
             ui.hear_clicks(&mut GameHost(m));
         }
         std::mem::take(&mut ui.clicks)
@@ -557,13 +555,13 @@ pub fn hide_extension(extension: usize) {
 }
 
 /// Outcome of reading the native army pointer shown in the open single-army panel.
-pub(crate) enum SelectedArmyPanel {
+pub enum SelectedArmyPanel {
     Open(usize),
     NotOpen,
 }
 
 /// The native army object shown in the open single-army panel, if open.
-pub(crate) fn selected_army_ptr(m: &Memory) -> Result<SelectedArmyPanel> {
+pub fn selected_army_ptr(m: &Memory) -> Result<SelectedArmyPanel> {
     let Some((panel, root)) = with_ui(|ui| ui.bindings.iter().find(|b| b.host == Host::ArmyPanel).map(|b| (b.holder, b.root))) else {
         return Ok(SelectedArmyPanel::NotOpen);
     };
@@ -724,7 +722,7 @@ mod tests {
         let frames = splice_frames(&mut plan, &slots);
         assert_eq!(frames, [Host::ArmyPanel]);
         let file = "guiTypes = { windowType = { name = \"single_unitpanel\" } }";
-        let out = crate::native::splice::apply(file, &plan.for_file("interface/unitpanel_main.gui", file.as_bytes())).unwrap();
+        let out = eu4_harmony_core_native::splice::apply(file, &plan.for_file("interface/unitpanel_main.gui", file.as_bytes())).unwrap();
         let (frame, button) = (out.find("eu4h_button_area").unwrap(), out.find("BUTTON").unwrap());
         assert!(frame < button, "{out}");
         assert!(out.contains("position = { x = 504 y = 69 } size = { x = 116 y = 392 }"), "two columns: {out}");

@@ -1,9 +1,7 @@
 use super::*;
-use crate::{
-    fake_game::buffers::{Image, Object},
-    interface::bound_element::Look,
-    native::objects::gui::{classes, globals, mouse_input, window},
-};
+use crate::bound_element::Look;
+use eu4_harmony_core_native::objects::gui::{classes, globals, mouse_input, window};
+use eu4_harmony_core_native::test_image::{Image, Object};
 
 struct Tree {
     image: Image,

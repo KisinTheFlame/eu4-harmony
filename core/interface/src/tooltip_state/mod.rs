@@ -5,14 +5,14 @@
 mod drawing;
 mod handoff;
 
-pub(crate) use drawing::{clear, discard_late, draw_late};
+pub use drawing::{clear, discard_late, draw_late};
 pub(super) use drawing::{points, showing, with_handoff};
 pub(super) use handoff::{Content, Handoff};
 
 /// Records the hovered element hit during tooltip presentation (including the
 /// alternative camera path whose scene lookup differs from normal cursor hits).
 pub(super) fn hit(element: usize) {
-    if crate::base::thread_id() == crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         with_handoff(|handoff| handoff.hit(element));
     }
 }

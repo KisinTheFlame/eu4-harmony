@@ -6,10 +6,11 @@ mod native;
 mod placement;
 mod registry;
 
-use crate::{base::Result, native::hooks::Call, native::memory::Memory, native::points::Point};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
 use input::Input;
 use registry::Registry;
-pub(crate) use registry::{Identity, Owned};
+pub use registry::{Identity, Owned};
 use std::{
     collections::BTreeSet,
     sync::{
@@ -23,11 +24,11 @@ static ACTIVATION_BROKEN_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn checked(result: Result<()>) {
     if let Err(error) = result {
-        crate::base::broken_invariant(&ORDERING_BROKEN_LOGGED, format_args!("native window ordering: {error}"));
+        eu4_harmony_core_base::broken_invariant(&ORDERING_BROKEN_LOGGED, format_args!("native window ordering: {error}"));
     }
 }
 
-pub(crate) struct Reconciliation(Arc<Mutex<Registry>>);
+pub struct Reconciliation(Arc<Mutex<Registry>>);
 impl Drop for Reconciliation {
     fn drop(&mut self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).release_hold();
@@ -44,7 +45,7 @@ trait SceneOps {
 struct LiveScene;
 impl SceneOps for LiveScene {
     fn owns_presentation(&self) -> bool {
-        crate::render::drawing::main_owns_presentation()
+        eu4_harmony_core_render::drawing::main_owns_presentation()
     }
 
     fn snapshot(&self, m: &Memory, parent: usize) -> Result<Vec<usize>> {
@@ -100,10 +101,10 @@ impl Orderer {
     fn attach(
         &self,
         m: &Memory,
-        host: crate::base::hosts::Host,
+        host: eu4_harmony_core_base::hosts::Host,
         root: usize,
         frame: Option<usize>,
-        controls: &[(usize, crate::interface::bound_element::Look)],
+        controls: &[(usize, crate::bound_element::Look)],
     ) -> Result<()> {
         let (floor, nodes) = native::host_nodes(m, root, frame, controls)?;
         self.with_registry(|state| {
@@ -232,57 +233,57 @@ fn live() -> &'static Orderer {
 }
 
 /// Retains logical placement through technical native teardown/reconstruction.
-pub(crate) fn begin_owned(wanted: &BTreeSet<Identity>) -> Reconciliation {
+pub fn begin_owned(wanted: &BTreeSet<Identity>) -> Reconciliation {
     live().begin_owned(wanted)
 }
 
-pub(crate) fn bind_owned(m: &Memory, seen: &[Owned]) -> Result<()> {
+pub fn bind_owned(m: &Memory, seen: &[Owned]) -> Result<()> {
     live().bind_owned(m, seen)
 }
 
-pub(crate) fn retire(root: usize) {
+pub fn retire(root: usize) {
     live().retire(root);
 }
-pub(crate) fn detach_host(root: usize) {
+pub fn detach_host(root: usize) {
     live().detach_host(root);
 }
-pub(crate) fn clear() {
+pub fn clear() {
     live().clear();
 }
 
 /// Complete attached node groups, from the existing host binding.
-pub(in crate::interface) fn attach(
+pub(crate) fn attach(
     m: &Memory,
-    host: crate::base::hosts::Host,
+    host: eu4_harmony_core_base::hosts::Host,
     root: usize,
     frame: Option<usize>,
-    controls: &[(usize, crate::interface::bound_element::Look)],
+    controls: &[(usize, crate::bound_element::Look)],
 ) -> Result<()> {
     live().attach(m, host, root, frame, controls)
 }
 
 /// Called at a frame seam and before/after individual native input walks.
 /// Never call from inside a show visitor, a GUI handler, or scene traversal.
-pub(crate) fn flush(m: &Memory) -> Result<()> {
+pub fn flush(m: &Memory) -> Result<()> {
     live().flush(m, &mut LiveScene)
 }
 
 /// Rebuilds the first scene's prepared `DRAW_LIST`, `HIT_LIST`, and `OWNER_LIST`
 /// from live tree nodes under presentation ownership without resetting
 /// hover/input ranks.
-pub(crate) fn prepare_scene(m: &Memory) -> Result<()> {
+pub fn prepare_scene(m: &Memory) -> Result<()> {
     native::prepare_lists(m)
 }
 
 /// Refreshes the first scene's prepared lists for an incoming mouse-wheel event
 /// when the cursor has moved since the last prepared draw.
-pub(crate) fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> Result<()> {
+pub fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> Result<()> {
     native::prepare_lists_if_cursor_moved(m, client_cursor)
 }
 
 /// Returns the foremost visible, live GUI owner in the scene's prepared hit
 /// list, if any.
-pub(crate) fn hit_list_top_owner(m: &Memory) -> Result<Option<usize>> {
+pub fn hit_list_top_owner(m: &Memory) -> Result<Option<usize>> {
     native::hit_list_top_owner(m)
 }
 
@@ -297,7 +298,7 @@ fn event_after(call: &mut Call) {
 }
 fn handler_before(call: &mut Call) {
     if let Err(error) = live().handler_before(&call.memory(), call.arg(0), call.arg(1)) {
-        crate::base::broken_invariant(&ACTIVATION_BROKEN_LOGGED, format_args!("native window activation: {error}"));
+        eu4_harmony_core_base::broken_invariant(&ACTIVATION_BROKEN_LOGGED, format_args!("native window activation: {error}"));
     }
 }
 fn handler_after(call: &mut Call) {
@@ -305,19 +306,19 @@ fn handler_after(call: &mut Call) {
 }
 
 fn gui_visibility_before(call: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
-        if let Some(root) = call.arg(0).checked_sub(crate::native::objects::gui::window::GUI) {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        if let Some(root) = call.arg(0).checked_sub(eu4_harmony_core_native::objects::gui::window::GUI) {
             checked(live().before_visibility(&call.memory(), root));
         }
     }
 }
 fn root_visibility_before(call: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         checked(live().before_visibility(&call.memory(), call.arg(0)));
     }
 }
 fn visibility_after(call: &mut Call) {
-    if !call.faulted() && crate::base::thread_id() == crate::base::main_thread() {
+    if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         checked(live().visibility_after(&call.memory()));
     }
 }
@@ -325,18 +326,18 @@ fn destroyed(call: &mut Call) {
     retire(call.arg(0));
 }
 fn map_markers_before(_: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         live().map_markers_before();
     }
 }
 fn map_markers_after(_: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         live().map_markers_after();
     }
 }
 fn prepend_to_first_root_before(call: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
-        if let Some(root) = call.arg(0).checked_sub(crate::native::objects::gui::window::GUI) {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        if let Some(root) = call.arg(0).checked_sub(eu4_harmony_core_native::objects::gui::window::GUI) {
             checked(live().prepend_backdrop(&call.memory(), root));
         }
     }
@@ -345,7 +346,7 @@ fn batch_after(call: &mut Call) {
     checked(live().batch_after(&call.memory(), call.faulted(), &mut LiveScene));
 }
 
-pub(crate) fn points() -> Vec<Point> {
+pub fn points() -> Vec<Point> {
     let mut points = native::points();
     points.extend(placement::points());
     points.extend([
@@ -383,7 +384,7 @@ pub(crate) fn points() -> Vec<Point> {
         ),
         Point::observe(0x14e9a70usize, "4c 8b dc 53 41 56 48 81 ec b8 00 00 00", "native window order after input batch", 4, None, Some(batch_after)),
         Point::observe(
-            crate::native::objects::gui::functions::WINDOW_SHOW,
+            eu4_harmony_core_native::objects::gui::functions::WINDOW_SHOW,
             "40 53 48 83 ec 30 80 b9 c5 00 00 00 00 48 8b d9",
             "window GUI shown",
             1,
@@ -391,7 +392,7 @@ pub(crate) fn points() -> Vec<Point> {
             Some(visibility_after),
         ),
         Point::observe(
-            crate::native::objects::gui::functions::WINDOW_HIDE,
+            eu4_harmony_core_native::objects::gui::functions::WINDOW_HIDE,
             "48 89 5c 24 10 57 48 83 ec 30 48 8b f9 48 8b 89 00 0a 00 00",
             "window GUI hidden",
             1,

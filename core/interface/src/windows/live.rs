@@ -3,17 +3,17 @@
 //! window-elements.md).
 //!
 //! The definitions [`super::gui`] writes are served as framework files
-//! (`crate::native::physfs::serve`) and read with the game's own reread of an
+//! (`eu4_harmony_core_native::physfs::serve`) and read with the game's own reread of an
 //! interface file, which takes new names after startup: an extension
 //! reload's windows are named afresh, and each pop-up has a name of its own.
 //! A window is built with the game's CreateWindow, placed, shown and bound:
-//! its buttons' clicks subscribed as the army panel's are (`crate::interface::ui`), its
+//! its buttons' clicks subscribed as the army panel's are (`crate::ui`), its
 //! elements set as what the extension wants changes. The framework kills
 //! it when it is to close, and hears when the game kills it itself, as the
 //! game's `ui` observer of Kill tells [`killed`]; one still wanted open is
 //! built again at the next frame.
 //!
-//! How each element is set and its clicks heard is `crate::interface::bound_element`'s,
+//! How each element is set and its clicks heard is `crate::bound_element`'s,
 //! which the elements spliced into vanilla windows share.
 //!
 //! Locks: [`LIVE`] is held while the framework calls the game, so what the
@@ -27,19 +27,19 @@ mod lifecycle;
 
 use super::{gui, with};
 use crate::{
-    base::Result,
-    interface::{
-        bound_element::{self, BoundElement, ElementOps, Hears, Look},
-        native_gui::{self, Callback},
-    },
-    native::game_text,
-    native::hooks::Call,
-    native::memory::Memory,
-    native::objects::{
+    bound_element::{self, BoundElement, ElementOps, Hears, Look},
+    native_gui::{self, Callback},
+};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_text,
+    hooks::Call,
+    memory::Memory,
+    objects::{
         campaign,
         gui::{classes, element, functions, list_box, manager, scene, window},
     },
-    native::points::{GameFunction, Point},
+    points::{GameFunction, Point},
 };
 use eu4_harmony_lua::windows::Wanted;
 use eu4_harmony_lua::{
@@ -257,7 +257,7 @@ fn place(window: &Window, (sw, sh): (i32, i32)) -> (i32, i32) {
 /// Reads the definitions file `path`, served with `text`, into the game.
 fn read_definitions(m: &Memory, mgr: usize, path: &str, text: String) -> Result<()> {
     log!("windows: reading {} bytes of definitions from {path}", text.len());
-    crate::native::physfs::serve(path, game_text::from_str(&text));
+    eu4_harmony_core_native::physfs::serve(path, game_text::from_str(&text));
     native_gui::with_string(m, path.as_bytes(), |p| functions::READ_DEFINITIONS.call(m, [mgr, p]).map(|_| ()))
 }
 
@@ -350,16 +350,16 @@ fn wants(last_read: Option<u64>) -> Wants {
     with(|all| {
         all.snapshot(last_read, &|id| {
             let owned = id.to_string();
-            std::sync::Arc::new(move |key| crate::base::loc::mod_text(&owned, key))
+            std::sync::Arc::new(move |key| eu4_harmony_core_base::loc::mod_text(&owned, key))
         })
     })
 }
 
 /// At every safe frame of a game, after the extensions: the game's windows
 /// made to show what extensions want.
-pub(crate) fn frame() {
-    let Some(m) = crate::native::memory() else { return };
-    if crate::base::thread_id() != crate::base::main_thread() {
+pub fn frame() {
+    let Some(m) = eu4_harmony_core_native::memory() else { return };
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return;
     }
     clicks(m);
@@ -422,7 +422,7 @@ fn open_diplomacy(m: &Memory, number: u32, side: usize) -> Result<()> {
 /// built, its subscriptions are let go while its elements are alive, and
 /// one still wanted open is built again at the next frame. Ignored while
 /// the framework kills it itself, holding the lock.
-pub(crate) fn killed(m: &Memory, root: usize) {
+pub fn killed(m: &Memory, root: usize) {
     let Ok(mut guard) = LIVE.try_lock() else { return };
     let Some(live) = guard.as_mut() else { return };
     if let Err(e) = entries::retire(m, live, |entry| entry.strip == root) {
@@ -435,10 +435,10 @@ pub(crate) fn killed(m: &Memory, root: usize) {
 
 /// The session ended: every window and pop-up is killed, and the state
 /// forgets them.
-pub(crate) fn session_ended() {
-    crate::interface::tooltip_state::clear();
+pub fn session_ended() {
+    crate::tooltip_state::clear();
     STRIP_DIRTY.store(false, Ordering::Release);
-    if let Some(m) = crate::native::memory() {
+    if let Some(m) = eu4_harmony_core_native::memory() {
         with_live(|live| {
             if let Err(e) = entries::retire(m, live, |_| true) {
                 live.report(format!("entry buttons at the session's end: {e}"));
@@ -449,7 +449,7 @@ pub(crate) fn session_ended() {
         });
     }
     with(|all| all.end_session());
-    crate::interface::window_ordering::clear();
+    crate::window_ordering::clear();
 }
 
 // ---------- the game's big panels and tooltips ----------
@@ -465,12 +465,12 @@ fn panels_closing(_: &mut Call) {
 
 /// Passes the actual hit to the shared native presentation adapter.
 fn tooltip_after(call: &mut Call) {
-    if !call.faulted() && crate::base::thread_id() == crate::base::main_thread() {
-        crate::interface::tooltip_state::hit(call.arg(2));
+    if !call.faulted() && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        crate::tooltip_state::hit(call.arg(2));
     }
 }
 
-pub(crate) fn managed_tooltip(element: usize) -> Option<Vec<u8>> {
+pub fn managed_tooltip(element: usize) -> Option<Vec<u8>> {
     let guard = LIVE.try_lock().ok()?;
     guard.as_ref()?.managed_tooltip(element)
 }
@@ -480,7 +480,7 @@ pub(crate) fn managed_tooltip(element: usize) -> Option<Vec<u8>> {
 /// The element names of an entry button, by its mod's prefix: the button
 /// and its background.
 pub fn entry_names(id: &str, window: &str) -> (String, String) {
-    let prefix = crate::native::splice::prefix(id);
+    let prefix = eu4_harmony_core_native::splice::prefix(id);
     (format!("{prefix}entry_{window}"), format!("{prefix}entry_{window}_background"))
 }
 
@@ -497,13 +497,13 @@ pub fn entry_fragment(id: &str, window: &str, entry: &layout::Entry) -> String {
 }
 
 fn entry_specs() -> Vec<entries::EntrySpec> {
-    with(|all| all.entry_specs(&crate::base::loc::mod_text))
+    with(|all| all.entry_specs(&eu4_harmony_core_base::loc::mod_text))
 }
 
 /// After the game laid out its panel button strip: each entry button that
 /// shows is placed in the next slot, left of the game's own.
 fn strip_after(call: &mut Call) {
-    if call.faulted() || crate::base::thread_id() != crate::base::main_thread() {
+    if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return;
     }
     let m = call.memory();
@@ -559,7 +559,7 @@ pub fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interface::bound_element::{Clicked, Shown};
+    use crate::bound_element::{Clicked, Shown};
     use eu4_harmony_lua::WindowChange;
     use serde_json::json;
 

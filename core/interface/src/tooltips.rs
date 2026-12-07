@@ -5,8 +5,9 @@
 //! single-line edit boxes merge their full text into the main string while
 //! keeping any native delayed text and flags intact.
 use super::tooltip_state::{self, with_handoff, Content, Handoff};
-use crate::{base::Result, native::game_string, native::hooks::Call, native::memory::Memory, native::points::Point};
-pub(crate) use tooltip_state::{clear, discard_late, draw_late};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{game_string, hooks::Call, memory::Memory, points::Point};
+pub use tooltip_state::{clear, discard_late, draw_late};
 
 const PRESENT: usize = 0x1415390;
 const HIT: usize = 0x14debe0;
@@ -15,19 +16,19 @@ const CONTENT: usize = 0x1415bf0;
 const HIT_ELEMENT: usize = 8;
 
 fn before(_: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         with_handoff(Handoff::begin);
     }
 }
 
 fn after(call: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         with_handoff(|handoff| handoff.end(call.faulted()));
     }
 }
 
 fn hit_after(call: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread()
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread()
         && with_handoff(|handoff| handoff.presenting())
         && !call.faulted()
         && call.caller() == call.memory().at(HIT_RETURN)
@@ -40,7 +41,7 @@ fn hit_after(call: &mut Call) {
 }
 
 fn content_before(call: &mut Call) {
-    if crate::base::thread_id() != crate::base::main_thread() || !with_handoff(|handoff| handoff.presenting()) {
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() || !with_handoff(|handoff| handoff.presenting()) {
         return;
     }
     let framework = super::framework_tooltip_at();
@@ -56,9 +57,7 @@ fn content_before(call: &mut Call) {
             Some(text)
         }
         Some(Content::Managed(target)) => {
-            let managed = crate::interface::windows::managed_tooltip(target)
-                .or_else(|| crate::interface::ui::managed_tooltip(target))
-                .or_else(|| super::multiplayer_tooltip(target));
+            let managed = crate::windows::managed_tooltip(target).or_else(|| crate::ui::managed_tooltip(target)).or_else(|| super::multiplayer_tooltip(target));
             if managed.is_none() {
                 if let Some(merged) = super::edit_box_tooltip(&m, target, &mut || game_string::read(&m, aggregate).unwrap_or_default()) {
                     if let Err(e) = replace_main(&m, aggregate, &merged) {

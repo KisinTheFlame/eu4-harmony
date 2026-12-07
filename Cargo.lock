@@ -191,6 +191,7 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-fonts",
  "eu4-harmony-core-framework-ui",
+ "eu4-harmony-core-interface",
  "eu4-harmony-core-macros",
  "eu4-harmony-core-native",
  "eu4-harmony-core-render",
@@ -251,6 +252,20 @@ dependencies = [
  "serde",
  "serde_json",
  "windows",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-interface"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-core-render",
+ "eu4-harmony-core-world",
+ "eu4-harmony-lua",
+ "eu4-harmony-remote",
+ "serde_json",
  "windows-sys",
 ]
 

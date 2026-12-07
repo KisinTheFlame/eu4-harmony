@@ -5,10 +5,10 @@
 //! this module owns neither their logical identity nor their lifetime.
 //! Internal GUI child lists and manager registration vectors are left unchanged.
 //! Evidence: docs/game/interface/window-placement.md.
-use crate::{
-    base::Result,
-    native::memory::Memory,
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    memory::Memory,
+    points::{GameFunction, Point},
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 

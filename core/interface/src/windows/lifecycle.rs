@@ -7,15 +7,15 @@
 use super::gui;
 use super::{self as live, Bound, Built, ElementOps, Key, Live, WantWindow, Wants};
 use crate::{
-    base::Result,
-    interface::{
-        bound_element::{BoundElement, Hears, LiveElements, Look, Shown},
-        native_gui,
-        window_ordering::{self, Identity, Owned},
-    },
-    native::game_heap,
-    native::memory::Memory,
-    native::objects::gui::{functions, globals, list_box, list_entry, window},
+    bound_element::{BoundElement, Hears, LiveElements, Look, Shown},
+    native_gui,
+    window_ordering::{self, Identity, Owned},
+};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_heap,
+    memory::Memory,
+    objects::gui::{functions, globals, list_box, list_entry, window},
 };
 use eu4_harmony_lua::{
     layout::{self, Kind, Placed},
@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// State changes observed during native reconciliation that belong to
 /// [`super::super::Windows`] and are applied after [`live::LIVE`] is dropped.
 #[derive(Default, Debug, PartialEq, Eq)]
-pub(crate) struct Events {
+pub struct Events {
     pub dragged: Vec<(usize, String, (i32, i32))>,
     pub lost_popups: Vec<u32>,
 }
@@ -175,7 +175,7 @@ impl Native for Game<'_> {
     }
     fn popup_text(&mut self, root: usize, text: &str) -> Result<()> {
         let text_box = live::find(self.m, root, Some(&Kind::Text { text: None, font: layout::Font::Body, align: layout::Align::Start }), gui::TEXT)?;
-        native_gui::write_text(self.m, text_box, &crate::native::game_text::from_str(text))
+        native_gui::write_text(self.m, text_box, &eu4_harmony_core_native::game_text::from_str(text))
     }
     fn country(&mut self, object: usize, tag: &str) -> Result<()> {
         native_gui::set_country(self.m, object, tag)

@@ -1,6 +1,6 @@
 //! A game element the framework has bound, in a vanilla window that hosts an
-//! extension's elements (`crate::interface::ui`) or in an extension window or pop-up
-//! (`crate::interface::windows`): how the framework makes it show what is wanted of it,
+//! extension's elements (`crate::ui`) or in an extension window or pop-up
+//! (`crate::windows`): how the framework makes it show what is wanted of it,
 //! and how it hears the element's clicks.
 //!
 //! What it shows is set only where it differs from what was set before, each
@@ -8,15 +8,15 @@
 //! for its look, and a fault or a method it does not know is an error. Window
 //! text boxes hide by showing no text, while independent floating numbers on
 //! the panel button strip use text-box show and hide (`windows::entries`). The
-//! tooltip is kept, and given to the game by [`crate::interface::tooltips`] at its native
+//! tooltip is kept, and given to the game by [`crate::tooltips`] at its native
 //! presentation seam. A clicked button is heard into a bounded queue of its
 //! owner's ([`Hears`]), with the keys held down with the click, and taken up
 //! at the next frame.
 use super::native_gui::{self, Callback, Subscription};
-use crate::{
-    base::{called_by_game, Result},
-    native::game_text,
-    native::{
+use eu4_harmony_core_base::{called_by_game, Result};
+use eu4_harmony_core_native::{
+    game_text,
+    {
         memory::Memory,
         objects::gui::{element, functions, list_box},
     },
@@ -28,7 +28,7 @@ use std::sync::Mutex;
 /// What kind of game element it is, which says which methods it is set
 /// with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Look {
+pub enum Look {
     /// A text box: its text, which is empty while it is hidden.
     Text,
     /// A button: shown, enabled, its frame, its tooltip.
@@ -47,7 +47,7 @@ pub(crate) enum Look {
 /// What is wanted of an element: each property, or none for what is left as
 /// it is. Text is game text.
 #[derive(Clone, Default, Debug, PartialEq)]
-pub(crate) struct Shown {
+pub struct Shown {
     pub visible: Option<bool>,
     pub enabled: Option<bool>,
     pub text: Option<Vec<u8>>,
@@ -61,7 +61,7 @@ pub(crate) struct Shown {
 
 impl Shown {
     /// What a game widget's properties, as an extension sets them, want.
-    pub(crate) fn of(properties: &BTreeMap<&'static str, Property>) -> Self {
+    pub fn of(properties: &BTreeMap<&'static str, Property>) -> Self {
         let mut shown = Self::default();
         for property in properties.values() {
             match property {
@@ -79,7 +79,7 @@ impl Shown {
     }
 
     /// The text a text box is to show, if any: none while it is hidden.
-    pub(crate) fn text_box(&self) -> Option<Vec<u8>> {
+    pub fn text_box(&self) -> Option<Vec<u8>> {
         if self.visible == Some(false) {
             Some(Vec::new())
         } else {
@@ -89,10 +89,10 @@ impl Shown {
 }
 
 /// Whose queue a bound button's clicks are heard into: the elements spliced
-/// into vanilla windows' (`crate::interface::ui`), or the extension windows' and
-/// pop-ups' (`crate::interface::windows`).
+/// into vanilla windows' (`crate::ui`), or the extension windows' and
+/// pop-ups' (`crate::windows`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Hears {
+pub enum Hears {
     Panels = 0,
     Windows = 1,
 }
@@ -101,7 +101,7 @@ pub(crate) enum Hears {
 /// it was a right click, and the keys held down with it
 /// ([`native_gui::modifiers`]), read as it came, while they still are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Clicked {
+pub struct Clicked {
     pub context: usize,
     pub button: usize,
     pub right: bool,
@@ -136,7 +136,7 @@ extern "system" fn right_click<const Q: usize>(context: usize, button: usize) {
 }
 
 /// The clicks `hears` heard since they were last taken.
-pub(crate) fn take_clicks(hears: Hears) -> Vec<Clicked> {
+pub fn take_clicks(hears: Hears) -> Vec<Clicked> {
     std::mem::take(&mut *CLICKED[hears as usize].lock().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -151,7 +151,7 @@ fn listener(m: &Memory, object: usize, hears: Hears) -> Result<Subscription> {
 }
 
 /// A game element the framework has bound.
-pub(crate) struct BoundElement {
+pub struct BoundElement {
     pub object: usize,
     look: Look,
     /// For a button: the listener on its clicks.
@@ -165,40 +165,40 @@ pub(crate) struct BoundElement {
 
 impl BoundElement {
     /// The element `object`, of `look`, which nothing was set on yet.
-    pub(crate) fn new(object: usize, look: Look) -> Self {
+    pub fn new(object: usize, look: Look) -> Self {
         Self { object, look, subscription: None, applied: Shown::default(), tooltip: Vec::new() }
     }
 
     /// [`BoundElement::new`], hearing its clicks into the queue of `hears`
     /// once [`BoundElement::link`]ed.
-    pub(crate) fn listening(m: &Memory, object: usize, look: Look, hears: Hears) -> Result<Self> {
+    pub fn listening(m: &Memory, object: usize, look: Look, hears: Hears) -> Result<Self> {
         Ok(Self { subscription: Some(listener(m, object, hears)?), ..Self::new(object, look) })
     }
 
     #[cfg(test)]
-    pub(crate) fn test_listening(object: usize, look: Look) -> Self {
+    pub fn test_listening(object: usize, look: Look) -> Self {
         Self { subscription: Some(Subscription::for_test(object)), ..Self::new(object, look) }
     }
 
     #[cfg(test)]
-    pub(crate) fn set_linked_for_test(&mut self, linked: bool) {
+    pub fn set_linked_for_test(&mut self, linked: bool) {
         if let Some(sub) = &mut self.subscription {
             sub.set_linked_for_test(linked);
         }
     }
 
     #[cfg(test)]
-    pub(crate) fn context_for_test(&self) -> Option<usize> {
+    pub fn context_for_test(&self) -> Option<usize> {
         self.subscription.as_ref().map(Subscription::context)
     }
 
     /// Subscribes its listener, if it has one.
-    pub(crate) fn link(&mut self, m: &Memory) -> Result<()> {
+    pub fn link(&mut self, m: &Memory) -> Result<()> {
         self.subscription.as_mut().map_or(Ok(()), |s| s.link(m))
     }
 
     /// Unsubscribes its listener while the element is still alive.
-    pub(crate) fn unlink(&mut self, m: &Memory) -> Result<()> {
+    pub fn unlink(&mut self, m: &Memory) -> Result<()> {
         self.subscription.as_mut().map_or(Ok(()), |s| s.unlink(m))
     }
 
@@ -209,33 +209,33 @@ impl BoundElement {
     }
 
     /// Whether `clicked` is a click it heard.
-    pub(crate) fn heard(&self, clicked: &Clicked) -> bool {
+    pub fn heard(&self, clicked: &Clicked) -> bool {
         self.applied.visible != Some(false)
             && self.applied.enabled != Some(false)
             && clicked.button == self.object
             && self.subscription.as_ref().is_some_and(|s| s.linked() && s.context() == clicked.context)
     }
 
-    pub(crate) fn subscribed(&self, m: &Memory) -> Result<bool> {
+    pub fn subscribed(&self, m: &Memory) -> Result<bool> {
         self.subscription.as_ref().map_or(Ok(false), |s| s.subscribed(m))
     }
 
     /// Whether it is shown now, as the game has it.
-    pub(crate) fn visible(&self, m: &Memory) -> Result<bool> {
+    pub fn visible(&self, m: &Memory) -> Result<bool> {
         Ok(m.u8(self.native_object() + element::VISIBLE)? != 0)
     }
 
-    pub(crate) fn wanted_visible(&self) -> bool {
+    pub fn wanted_visible(&self) -> bool {
         self.applied.visible != Some(false)
     }
 
     /// Its tooltip, if it has one.
-    pub(crate) fn tooltip(&self) -> Option<&[u8]> {
+    pub fn tooltip(&self) -> Option<&[u8]> {
         Some(self.tooltip.as_slice()).filter(|t| !t.is_empty() && self.applied.visible != Some(false))
     }
 
     #[cfg(test)]
-    pub(crate) fn record_for_test(&mut self, want: &Shown) {
+    pub fn record_for_test(&mut self, want: &Shown) {
         if let Some(tooltip) = &want.tooltip {
             self.tooltip.clone_from(tooltip);
         }
@@ -252,7 +252,7 @@ impl BoundElement {
 
     /// Makes it show `want`: what differs from what was set before, and
     /// whether it is shown where the game shows it otherwise.
-    pub(crate) fn apply(&mut self, m: &Memory, want: &Shown) -> Result<()> {
+    pub fn apply(&mut self, m: &Memory, want: &Shown) -> Result<()> {
         if let Some(tooltip) = &want.tooltip {
             self.tooltip.clone_from(tooltip);
         }
@@ -380,10 +380,8 @@ impl ElementOps for LiveElements<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        fake_game::buffers::{Image, Object},
-        native::game_string,
-    };
+    use eu4_harmony_core_native::game_string;
+    use eu4_harmony_core_native::test_image::{Image, Object};
     use std::cell::RefCell;
 
     thread_local! {
