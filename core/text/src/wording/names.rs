@@ -1,25 +1,27 @@
 //! People's names family name first where their culture writes them so (East
-//! Asian), when the player language asks for it, or where a mod marks the
-//! family name with a leading `¿` (docs/game/countries/names.md).
+//! Asian and Manchu), when the player language asks for it, or where a mod
+//! marks the family name with a leading `¿` (docs/game/countries/names.md).
 //! The game always joins a person's given name, a space and their dynasty:
 //! "Qizhen Zhu", "祁镇 朱". It does so for rulers, heirs and consorts in
-//! 0xa4b2c0, which the court view, their tooltips and most messages use, and
-//! in place for the heir in the lines on what follows the ruler's death
-//! (0x318870).
+//! 0xa4b2c0, which the court view, their tooltips and most messages use, in
+//! place for the heir in the lines on what follows the ruler's death
+//! (0x318870), and when naming generated leaders, advisors and envoys
+//! (0x313f40, 0x868a20).
 //!
 //! The player language's template (`EU4HARMONY_NAME_FAMILY_FIRST`, with
-//! `$FAMILY$` and `$GIVEN$`) words unmarked East Asian names, and a space left
-//! between two Chinese, Japanese or Korean characters is dropped: "朱祁镇",
-//! but "Zhu Qizhen". Older CJK mods prefix surnames in `dynasty_names`,
-//! `leader_names` and country histories with `¿` (0xBF) — without a trailing
-//! space for Han/Japanese/Korean surnames (`"¿朱"`) and with a trailing space
-//! for Manchu/Mongol ones (`"¿爱新觉罗 "`). Marked surnames are reordered for
-//! any culture by stripping `¿` and placing the surname directly before the
-//! given name, keeping any trailing space on the surname; generated leaders
-//! and advisors (`0x313f40`) handle marked surnames the same way, while
-//! `[...Dynasty.GetName]` (`0x5b9be0`) and the dynasty map mode (`0x10a9be0`)
-//! strip the marker from standalone dynasty names without touching `CDynasty`
-//! in memory so script triggers like `dynasty = "¿朱"` and saves keep matching.
+//! `$FAMILY$` and `$GIVEN$`) words unmarked family-first names: a space left
+//! between two Chinese, Japanese or Korean characters is dropped for Han,
+//! Japanese, Korean and Vietnamese cultures ("朱祁镇", but "Zhu Qizhen"), and
+//! kept for Manchu cultures ("爱新觉罗 努尔哈赤"). Older CJK mods prefix
+//! surnames in `dynasty_names`, `leader_names` and country histories with `¿`
+//! (0xBF) — without a trailing space for Han/Japanese/Korean surnames (`"¿朱"`)
+//! and with a trailing space for Manchu/Mongol ones (`"¿爱新觉罗 "`). Marked
+//! surnames are reordered for any culture by stripping `¿` and placing the
+//! surname directly before the given name, keeping any trailing space on the
+//! surname; `[...Dynasty.GetName]` (`0x5b9be0`) and the dynasty map mode
+//! (`0x10a9be0`) strip the marker from standalone dynasty names without
+//! touching `CDynasty` in memory so script triggers like `dynasty = "¿朱"` and
+//! saves keep matching.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::lang;
 use eu4_harmony_core_base::loc;
@@ -38,25 +40,57 @@ const CULTURE_KEY: usize = 0x48;
 const CULTURE_GROUP: usize = 0x88;
 const GROUP_KEY: usize = 0x38;
 
-/// Culture groups whose people put their family name first, the cultures in
-/// them that do not, and cultures elsewhere that do (common/cultures).
-const GROUPS: &[&str] = &["east_asian", "korean_g", "japanese_g"];
-const EXCEPT: &[&str] = &["tibetan_new", "altaic_new", "zhuang_new", "manchu_new"];
-const CULTURES: &[&str] = &["vietnamese"];
-
-fn family_first(culture: &[u8], group: &[u8]) -> bool {
-    let listed = |list: &[&str], key: &[u8]| list.iter().any(|k| k.as_bytes() == key);
-    listed(CULTURES, culture) || (listed(GROUPS, group) && !listed(EXCEPT, culture))
+/// How a culture orders family and given names when the player language asks
+/// for family-first wording (`EU4HARMONY_NAME_FAMILY_FIRST`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NameOrder {
+    /// Family name first, closing any space between two CJK characters
+    /// ("朱祁镇", "Zhu Qizhen").
+    FamilyFirstClosed,
+    /// Family name first, keeping the space between family and given names
+    /// ("爱新觉罗 努尔哈赤", "Aisin Gioro Nurhachi").
+    FamilyFirstSpaced,
 }
 
-/// Whether the person at `person` is of such a culture.
-fn writes_family_first(m: &Memory, person: usize) -> bool {
-    let read = || -> eu4_harmony_core_base::Result<bool> {
-        let culture = m.ptr(person + CULTURE)?;
+/// Culture groups whose people put their family name first without a CJK space,
+/// the cultures in them that do not, cultures elsewhere that do, and cultures
+/// that write family name first with a separating space (common/cultures).
+const GROUPS: &[&str] = &["east_asian", "korean_g", "japanese_g"];
+const EXCEPT: &[&str] = &["tibetan_new", "altaic_new", "zhuang_new"];
+const CULTURES: &[&str] = &["vietnamese"];
+const SPACED_CULTURES: &[&str] = &["manchu", "manchu_new"];
+
+fn name_order(culture: &[u8], group: &[u8]) -> Option<NameOrder> {
+    let listed = |list: &[&str], key: &[u8]| list.iter().any(|k| k.as_bytes() == key);
+    if listed(SPACED_CULTURES, culture) {
+        Some(NameOrder::FamilyFirstSpaced)
+    } else if listed(CULTURES, culture) || (listed(GROUPS, group) && !listed(EXCEPT, culture)) {
+        Some(NameOrder::FamilyFirstClosed)
+    } else {
+        None
+    }
+}
+
+/// Family-first ordering for `culture` (`CCulture*`), if its culture writes
+/// family name first.
+fn culture_order(m: &Memory, culture: usize) -> Option<NameOrder> {
+    if culture == 0 {
+        return None;
+    }
+    let read = || -> eu4_harmony_core_base::Result<Option<NameOrder>> {
         let group = m.ptr(culture + CULTURE_GROUP)?;
-        Ok(family_first(&game_string::read(m, culture + CULTURE_KEY)?, &game_string::read(m, group + GROUP_KEY)?))
+        if group == 0 {
+            return Ok(None);
+        }
+        Ok(name_order(&game_string::read(m, culture + CULTURE_KEY)?, &game_string::read(m, group + GROUP_KEY)?))
     };
-    read().unwrap_or(false)
+    read().unwrap_or(None)
+}
+
+/// Family-first ordering for the person at `person`.
+fn person_order(m: &Memory, person: usize) -> Option<NameOrder> {
+    let culture = m.ptr(person + CULTURE).ok()?;
+    culture_order(m, culture)
 }
 
 /// Drops each space that stands between two Chinese, Japanese or Korean
@@ -123,15 +157,45 @@ fn copy_dynasty_map_bytes(dst: &mut [u8], formatted: &[u8]) {
     dst[copy_len..].fill(0);
 }
 
+/// Formats `family` and `given` (game text) in `language`'s family-first order
+/// according to `order`; None when either part is empty or the language keeps
+/// the game's order.
+fn reordered_parts(language: Language, order: NameOrder, given: &[u8], family: &[u8]) -> Option<Vec<u8>> {
+    if given.is_empty() || family.is_empty() {
+        return None;
+    }
+    let (family, given) = (game_text::to_utf8(family), game_text::to_utf8(given));
+    let family = family.trim();
+    if family.is_empty() {
+        return None;
+    }
+    let name = loc::framework_own(language, "EU4HARMONY_NAME_FAMILY_FIRST", &[("FAMILY", family), ("GIVEN", &given)])?;
+    let name = match order {
+        NameOrder::FamilyFirstClosed => close_cjk_spaces(&name),
+        NameOrder::FamilyFirstSpaced => name,
+    };
+    Some(game_text::from_str(&name))
+}
+
 /// `text` (game text) with `given`, a space and `family` at its start put in
 /// `language`'s family-first order; None when it does not start so or the
 /// language keeps the game's order.
-fn reordered(language: Language, text: &[u8], given: &[u8], family: &[u8]) -> Option<Vec<u8>> {
+fn reordered(language: Language, order: NameOrder, text: &[u8], given: &[u8], family: &[u8]) -> Option<Vec<u8>> {
     let prefix = [given, b" ", family].concat();
     let rest = text.strip_prefix(prefix.as_slice())?;
-    let (family, given) = (game_text::to_utf8(family), game_text::to_utf8(given));
-    let name = loc::framework_own(language, "EU4HARMONY_NAME_FAMILY_FIRST", &[("FAMILY", &family), ("GIVEN", &given)])?;
-    Some([game_text::from_str(&close_cjk_spaces(&name)).as_slice(), rest].concat())
+    let name = reordered_parts(language, order, given, family)?;
+    Some([name.as_slice(), rest].concat())
+}
+
+/// Reorders a generated leader, advisor or envoy name (`given_with_space` may
+/// end with `" "` as in `0x313f40`, or have no trailing space as in `0x868a20`)
+/// when `family` carries `¿` or `order` is family-first for `language`.
+fn leader_reordered_name(language: Language, order: Option<NameOrder>, given_with_space: &[u8], family: &[u8]) -> Option<Vec<u8>> {
+    if let Some(marked) = leader_marked_name(given_with_space, family) {
+        return Some(marked);
+    }
+    let given = given_with_space.strip_suffix(b" ").unwrap_or(given_with_space);
+    reordered_parts(language, order?, given, family)
 }
 
 type FullName = unsafe extern "C" fn(usize, *mut u8) -> *mut u8;
@@ -156,12 +220,10 @@ extern "C" fn full_name(person: usize, out: *mut u8) -> *mut u8 {
                 return None;
             }
             let marked = game_text::strip_family_first_marker(&family).is_some();
-            if !marked && !writes_family_first(m, person) {
-                return None;
-            }
+            let order = if marked { None } else { Some(person_order(m, person)?) };
             let given = game_string::read(m, person + GIVEN_NAME).ok()?;
             let text = unsafe { game_string::text(out) };
-            let name = if marked { reordered_marked(text, &given, &family)? } else { reordered(lang::player(), text, &given, &family)? };
+            let name = if marked { reordered_marked(text, &given, &family)? } else { reordered(lang::player(), order?, text, &given, &family)? };
             unsafe { game_string::assign(out, &name) };
             Some(())
         };
@@ -186,10 +248,8 @@ extern "C" fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usiz
                 return Some(marked);
             }
             let m = eu4_harmony_core_native::memory()?;
-            if !writes_family_first(m, heir) {
-                return None;
-            }
-            reordered(lang::player(), &text, given, family)
+            let order = person_order(m, heir)?;
+            reordered(lang::player(), order, &text, given, family)
         };
         match family_first_name() {
             Some(text) => game_string::assign(name, &text),
@@ -198,14 +258,19 @@ extern "C" fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usiz
     }
 }
 
-/// Where a generated leader's or advisor's given name in `name` (`given + " "`)
-/// gets `family` appended (`0x3142f7`): reorders when `family` carries the
-/// legacy `¿` marker, else appends as the game does.
+/// Where a generated leader's, advisor's or envoy's given name in `name`
+/// (`given + " "`) gets `family` appended (`0x3142f7`): reorders when `family`
+/// carries the legacy `¿` marker or `culture` writes family name first, else
+/// appends as the game does.
 #[called_by_game]
-extern "C" fn leader_name(name: *mut u8, family: *const u8, len: usize) {
+extern "C" fn leader_name(name: *mut u8, family: *const u8, len: usize, culture: usize) {
     unsafe {
         let family = std::slice::from_raw_parts(family, len);
-        match leader_marked_name(game_string::text(name), family) {
+        let reordered = eu4_harmony_core_base::guarded("leader name", || {
+            let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, culture));
+            leader_reordered_name(lang::player(), order, game_string::text(name), family)
+        });
+        match reordered {
             Some(text) => game_string::assign(name, &text),
             None => game_string::append(name as usize, family),
         }
@@ -215,14 +280,50 @@ extern "C" fn leader_name(name: *mut u8, family: *const u8, len: usize) {
 resume!(LEADER_RESUME: LEADER_DONE = 0x3142fc);
 
 /// Replaces `call append` (0x932f0) at `0x3142f7` in `0x313f40` where the
-/// leader or advisor family name (`rdx`, `r8` bytes) is appended to `rcx`.
+/// leader, advisor or envoy family name (`rdx`, `r8` bytes) is appended to
+/// `rcx`; the culture (`CCulture*`) is in `r14`.
 #[unsafe(naked)]
 extern "C" fn leader_name_stub() {
     std::arch::naked_asm!(
-        call_rust!(call leader),
+        call_rust!("mov r9, r14", call leader),
         "jmp qword ptr [rip + {done}]",
         leader = sym leader_name,
         done = sym LEADER_DONE,
+    );
+}
+
+/// Where a generated mercenary company leader's given name in `name` gets
+/// `suffix` (`" " + family`) appended (`0x868c0f` in `0x868a20`): reorders
+/// when `family` carries `¿` or `culture` writes family name first, else
+/// appends as the game does.
+#[called_by_game]
+extern "C" fn merc_leader_name(name: *mut u8, suffix: *const u8, len: usize, culture: usize) {
+    unsafe {
+        let suffix = std::slice::from_raw_parts(suffix, len);
+        let reordered = eu4_harmony_core_base::guarded("mercenary leader name", || {
+            let family = suffix.strip_prefix(b" ")?;
+            let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, culture));
+            leader_reordered_name(lang::player(), order, game_string::text(name), family)
+        });
+        match reordered {
+            Some(text) => game_string::assign(name, &text),
+            None => game_string::append(name as usize, suffix),
+        }
+    }
+}
+
+resume!(MERC_LEADER_RESUME: MERC_LEADER_DONE = 0x868c14);
+
+/// Replaces `call append` (0x932f0) at `0x868c0f` in `0x868a20` where `" " +
+/// family` (`rdx`, `r8` bytes) is appended to `rcx`; the culture (`CCulture*`)
+/// is in `r14`.
+#[unsafe(naked)]
+extern "C" fn merc_leader_name_stub() {
+    std::arch::naked_asm!(
+        call_rust!("mov r9, r14", call leader),
+        "jmp qword ptr [rip + {done}]",
+        leader = sym merc_leader_name,
+        done = sym MERC_LEADER_DONE,
     );
 }
 
@@ -317,9 +418,16 @@ pub fn points() -> Vec<Point> {
         Point::jump(0x319257usize, "e8 94 a0 d7 ff", "heir name and dynasty for succession", stub(heir_succeeds_stub), &SUCCEEDS_RESUME),
         Point::keep(0x31931fusize, "48 8d 4c 24 40", "heir name for regency"),
         Point::jump(0x319324usize, "e8 c7 9f d7 ff", "heir name and dynasty for regency", stub(heir_regency_stub), &REGENCY_RESUME),
-        // Generated leaders and advisors (0x313f40): given + " " gets family appended.
+        // Generated leaders, advisors and envoys (0x313f40): given + " " gets family appended; culture is in r14.
+        Point::keep(0x313f68usize, "4d 8b f0", "generated leader culture saved"),
+        Point::keep(0x3142causize, "49 8b d6 e8 be f1 47 00", "generated leader culture lookup"),
         Point::keep(0x3142f2usize, "48 8d 4c 24 30", "generated leader given name"),
         Point::jump(0x3142f7usize, "e8 f4 ef d7 ff", "generated leader family name append", stub(leader_name_stub), &LEADER_RESUME),
+        // Generated mercenary company leaders (0x868a20): given gets " " + family appended; culture is in r14.
+        Point::keep(0x868a49usize, "4c 8b f1", "mercenary leader culture saved"),
+        Point::keep(0x868b61usize, "49 8b d6 48 8d 8b 28 25 00 00 e8 20 a9 f2 ff", "mercenary leader culture lookup"),
+        Point::keep(0x868c0busize, "48 8d 4d e0", "mercenary leader given name"),
+        Point::jump(0x868c0fusize, "e8 dc a6 82 ff", "mercenary leader family name append", stub(merc_leader_name_stub), &MERC_LEADER_RESUME),
         // `[...Dynasty.GetName]` scope property.
         Point::replace(
             0x5b9be0usize,
@@ -340,27 +448,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn east_asian_cultures_put_the_family_first() {
-        assert!(family_first(b"chihan", b"east_asian"));
-        assert!(family_first(b"korean", b"korean_g"));
-        assert!(family_first(b"japanese", b"japanese_g"));
-        assert!(family_first(b"vietnamese", b"southeastasian_group"));
-        assert!(!family_first(b"tibetan_new", b"east_asian"));
-        assert!(!family_first(b"khmer", b"southeastasian_group"));
-        assert!(!family_first(b"english", b"british"));
+    fn east_asian_and_manchu_cultures_put_the_family_first() {
+        assert_eq!(name_order(b"chihan", b"east_asian"), Some(NameOrder::FamilyFirstClosed));
+        assert_eq!(name_order(b"korean", b"korean_g"), Some(NameOrder::FamilyFirstClosed));
+        assert_eq!(name_order(b"japanese", b"japanese_g"), Some(NameOrder::FamilyFirstClosed));
+        assert_eq!(name_order(b"vietnamese", b"southeastasian_group"), Some(NameOrder::FamilyFirstClosed));
+        assert_eq!(name_order(b"manchu", b"evenks"), Some(NameOrder::FamilyFirstSpaced));
+        assert_eq!(name_order(b"manchu_new", b"east_asian"), Some(NameOrder::FamilyFirstSpaced));
+        assert_eq!(name_order(b"tibetan_new", b"east_asian"), None);
+        assert_eq!(name_order(b"khmer", b"southeastasian_group"), None);
+        assert_eq!(name_order(b"hungarian", b"carpathian"), None);
+        assert_eq!(name_order(b"english", b"british"), None);
     }
 
     #[test]
     fn chinese_puts_the_family_first_and_closes_the_gap_between_characters() {
         let chinese = Language::SimpChinese;
-        assert_eq!(reordered(chinese, b"Qizhen Zhu", b"Qizhen", b"Zhu").as_deref(), Some(&b"Zhu Qizhen"[..]));
+        assert_eq!(reordered(chinese, NameOrder::FamilyFirstClosed, b"Qizhen Zhu", b"Qizhen", b"Zhu").as_deref(), Some(&b"Zhu Qizhen"[..]));
         let cjk = game_text::from_str("祁镇 朱");
         let (given, family) = (game_text::from_str("祁镇"), game_text::from_str("朱"));
-        assert_eq!(reordered(chinese, &cjk, &given, &family), Some(game_text::from_str("朱祁镇")));
+        assert_eq!(reordered(chinese, NameOrder::FamilyFirstClosed, &cjk, &given, &family), Some(game_text::from_str("朱祁镇")));
+        // Manchu keeps the space between family and given names.
+        let manchu = game_text::from_str("充善 爱新觉罗");
+        assert_eq!(
+            reordered(chinese, NameOrder::FamilyFirstSpaced, &manchu, &game_text::from_str("充善"), &game_text::from_str("爱新觉罗")),
+            Some(game_text::from_str("爱新觉罗 充善"))
+        );
         // A regency's title after the name stays where it is.
-        assert_eq!(reordered(chinese, b"Qizhen Zhu (Regent)", b"Qizhen", b"Zhu").as_deref(), Some(&b"Zhu Qizhen (Regent)"[..]));
-        assert_eq!(reordered(chinese, b"Qizhen", b"Qizhen", b"Zhu"), None);
-        assert_eq!(reordered(Language::English, b"Qizhen Zhu", b"Qizhen", b"Zhu"), None);
+        assert_eq!(reordered(chinese, NameOrder::FamilyFirstClosed, b"Qizhen Zhu (Regent)", b"Qizhen", b"Zhu").as_deref(), Some(&b"Zhu Qizhen (Regent)"[..]));
+        assert_eq!(reordered(chinese, NameOrder::FamilyFirstClosed, b"Qizhen", b"Qizhen", b"Zhu"), None);
+        assert_eq!(reordered(Language::English, NameOrder::FamilyFirstClosed, b"Qizhen Zhu", b"Qizhen", b"Zhu"), None);
     }
 
     #[test]
@@ -387,16 +504,64 @@ mod tests {
     }
 
     #[test]
-    fn generated_leaders_reorder_marked_surnames_and_keep_unmarked_ones() {
-        assert_eq!(leader_marked_name(&game_text::from_str("尚烈 "), &game_text::from_str("¿朱")), Some(game_text::from_str("朱尚烈")));
+    fn generated_leaders_reorder_marked_and_family_first_cultures() {
+        // Legacy `¿` works for any culture and any player language.
         assert_eq!(
-            leader_marked_name(&game_text::from_str("哈剌 旭烈兀 "), &game_text::from_str("¿苏伦 赤那 ")),
+            leader_reordered_name(Language::English, None, &game_text::from_str("尚烈 "), &game_text::from_str("¿朱")),
+            Some(game_text::from_str("朱尚烈"))
+        );
+        assert_eq!(
+            leader_reordered_name(Language::English, None, &game_text::from_str("哈剌 旭烈兀 "), &game_text::from_str("¿苏伦 赤那 ")),
             Some(game_text::from_str("苏伦 赤那 哈剌 旭烈兀"))
         );
         assert_eq!(leader_marked_name(&game_text::from_str("尚烈"), &game_text::from_str("¿朱")), Some(game_text::from_str("朱尚烈")));
         assert_eq!(leader_marked_name(&game_text::from_str("¿季犛 "), &game_text::from_str("¿胡")), Some(game_text::from_str("胡季犛")));
         assert_eq!(leader_marked_name(b"", &game_text::from_str("¿爱新觉罗 ")), Some(game_text::from_str("爱新觉罗")));
         assert_eq!(leader_marked_name(&game_text::from_str("尚烈 "), &game_text::from_str("朱")), None);
+
+        // Unmarked East Asian / Manchu leaders reorder under CJK player languages.
+        assert_eq!(
+            leader_reordered_name(Language::SimpChinese, Some(NameOrder::FamilyFirstClosed), &game_text::from_str("长芳 "), &game_text::from_str("袁")),
+            Some(game_text::from_str("袁长芳"))
+        );
+        assert_eq!(
+            leader_reordered_name(Language::SimpChinese, Some(NameOrder::FamilyFirstClosed), &game_text::from_str("长芳"), &game_text::from_str("袁")),
+            Some(game_text::from_str("袁长芳"))
+        );
+        assert_eq!(leader_reordered_name(Language::SimpChinese, Some(NameOrder::FamilyFirstClosed), b"Changfang ", b"Yuan"), Some(b"Yuan Changfang".to_vec()));
+        assert_eq!(
+            leader_reordered_name(Language::SimpChinese, Some(NameOrder::FamilyFirstSpaced), &game_text::from_str("塔克世 "), &game_text::from_str("爱新觉罗")),
+            Some(game_text::from_str("爱新觉罗 塔克世"))
+        );
+        // Unmarked trailing-space surname does not produce a double space.
+        assert_eq!(
+            leader_reordered_name(Language::SimpChinese, Some(NameOrder::FamilyFirstSpaced), &game_text::from_str("充善 "), &game_text::from_str("爱新觉罗 ")),
+            Some(game_text::from_str("爱新觉罗 充善"))
+        );
+        assert_eq!(
+            leader_reordered_name(Language::SimpChinese, Some(NameOrder::FamilyFirstClosed), &game_text::from_str("祁镇 "), &game_text::from_str("朱 ")),
+            Some(game_text::from_str("朱祁镇"))
+        );
+        // Legacy `¿` takes precedence on Manchu cultures too without adding a second space.
+        assert_eq!(
+            leader_reordered_name(
+                Language::SimpChinese,
+                Some(NameOrder::FamilyFirstSpaced),
+                &game_text::from_str("努尔哈赤 "),
+                &game_text::from_str("¿爱新觉罗 ")
+            ),
+            Some(game_text::from_str("爱新觉罗 努尔哈赤"))
+        );
+        assert_eq!(
+            leader_reordered_name(Language::English, Some(NameOrder::FamilyFirstSpaced), &game_text::from_str("努尔哈赤 "), &game_text::from_str("¿爱新觉罗 ")),
+            Some(game_text::from_str("爱新觉罗 努尔哈赤"))
+        );
+        // Non-family-first cultures or English player language stay given-first.
+        assert_eq!(leader_reordered_name(Language::SimpChinese, None, &game_text::from_str("亚诺什 "), &game_text::from_str("匈雅提")), None);
+        assert_eq!(
+            leader_reordered_name(Language::English, Some(NameOrder::FamilyFirstClosed), &game_text::from_str("长芳 "), &game_text::from_str("袁")),
+            None
+        );
     }
 
     #[test]

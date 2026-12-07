@@ -89,10 +89,11 @@ pub fn points() -> Vec<Point> {
 pub fn log_once() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let (kept, legacy, left) = ingest::localisation_counts();
+        let (kept, legacy, left, bomless) = ingest::localisation_counts();
+        let (decoded, normalized, bom_skipped) = ingest::token_counts();
         let (loaded, duplicates) = font_load::loaded();
         let (sets, shared) = glyphs::shared_sets();
-        log!("unicode: {kept} localisation entries kept ({legacy} with legacy escapes, {left} left to the game); {loaded} font glyphs above 0xFF ({duplicates} duplicates), kept as {sets} shared sets of {shared} in all; {} script and save tokens had legacy escapes", ingest::decoded_tokens());
+        log!("unicode: {kept} localisation entries kept ({legacy} with legacy escapes, {bomless} BOM-less UTF-8 files, {left} left to the game); {loaded} font glyphs above 0xFF ({duplicates} duplicates), kept as {sets} shared sets of {shared} in all; {bom_skipped} script UTF-8 BOMs skipped, {decoded} tokens with legacy escapes, {normalized} UTF-8 tokens normalized");
         costs::log_now();
         log!("memory at the main menu: {}", eu4_harmony_core_base::heap::summary());
     });

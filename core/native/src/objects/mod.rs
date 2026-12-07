@@ -69,11 +69,16 @@ pub mod stream {
 
     pub(super) fn points() -> Vec<crate::points::Point> {
         use crate::points::Point;
-        vec![Point::keep(
-            0x171ec8fusize,
-            "48 8d 05 c2 16 6a 00 48 89 03 48 89 73 38 48 89 6b 40 4c 89 73 48 89 7b 50 c6 43 54 00 0f b6 84 24 80 00 00 00 88 43 55 0f b6 84 24 88 00 00 00 88 43 56",
-            "memory stream made",
-        ).uses(&[VTABLE, GROWING, BUFFER, KEPT, CAPACITY, FULL, OWNS_BUFFER, OWNS_GROWING])]
+        vec![
+            Point::keep(
+                0x171ec8fusize,
+                "48 8d 05 c2 16 6a 00 48 89 03 48 89 73 38 48 89 6b 40 4c 89 73 48 89 7b 50 c6 43 54 00 0f b6 84 24 80 00 00 00 88 43 55 0f b6 84 24 88 00 00 00 88 43 56",
+                "memory stream made",
+            )
+            .uses(&[VTABLE, GROWING, BUFFER, KEPT, CAPACITY, FULL, OWNS_BUFFER, OWNS_GROWING]),
+            Point::method(FILE_VTABLE, 0, 0x1710510, "file stream destructor"),
+            Point::method(FILE_VTABLE, 0x80, 0x1710c10, "file stream position"),
+        ]
     }
 }
 
