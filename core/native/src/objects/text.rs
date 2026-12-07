@@ -85,21 +85,6 @@ pub mod map {
     pub const REBUILD_NAMES: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x10a4680);
 }
 
-/// What the renderer's texture creation is told: the format (a
-/// `D3DFORMAT`) and the kind, 0 for a 2D texture (u32 each).
-pub mod texture_description {
-    pub const FORMAT: usize = 0xc;
-    pub const KIND: usize = 0x10;
-}
-
-/// A mip level the texture creation fills the texture with: its width and
-/// height (u32 each) and its pixels.
-pub mod texture_level {
-    pub const WIDTH: usize = 8;
-    pub const HEIGHT: usize = 0xc;
-    pub const DATA: usize = 0x18;
-}
-
 /// An element that shows its text through a texture of its own, as buttons,
 /// instant text boxes and tooltips do: 0x1550e90 draws the text into the
 /// texture, 0x1552040 builds the mesh that shows it and 0x1551840 draws the
@@ -180,19 +165,6 @@ pub fn points() -> Vec<Point> {
         // Presenting a frame through the renderer's device.
         Point::keep(0x16d4db6usize, "48 8b d9 48 c7 44 24 20 00 00 00 00 48 8b 49 08 45 33 c9 45 33 c0 33 d2 48 8b 01 ff 90 88 00 00 00", "renderer device")
             .uses(&[renderer::DEVICE]),
-        // Creating a texture: the description's format and kind, then the
-        // mip levels' sizes and pixels.
-        Point::keep(0x16d7ab7usize, "49 8b f9 49 8b f0 4c 8b f2 4c 8b d9 33 db 89 5a 0c 45 8b 50 0c", "texture format").uses(&[texture_description::FORMAT]),
-        Point::keep(0x16d7b2dusize, "8b 56 10 85 d2", "texture kind").uses(&[texture_description::KIND]),
-        // From here rdi points at the level's width.
-        Point::keep(
-            0x16d7bceusize,
-            "48 83 c7 08 8b e9 ba 10 00 00 00 0f 1f 80 00 00 00 00 4c 8b 7f 10 45 84 ed 74 1d 8b 46 0c ff c8 b9 08 00 00 00 83 f8 01 \
-             0f 47 ca 8b 1f 83 c3 03 c1 eb 02 0f af d9 eb 08 8b d8 0f af 1f c1 eb 03",
-            "texture level width and pixels",
-        )
-        .uses(&[texture_level::WIDTH, texture_level::DATA - texture_level::WIDTH]),
-        Point::keep(0x16d7c2cusize, "33 c9 48 89 4c 24 50 8b 47 04", "texture level height").uses(&[texture_level::HEIGHT - texture_level::WIDTH]),
         // Showing an element's text texture: the texture set for the draw,
         // the size the mesh is built from, and the first vertex and the
         // extent the mesh builder keeps.

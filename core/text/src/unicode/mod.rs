@@ -7,7 +7,6 @@ mod breaks;
 mod buttons;
 mod costs;
 mod distance;
-mod dxt;
 mod edit_box;
 pub mod edit_box_view;
 mod fill;

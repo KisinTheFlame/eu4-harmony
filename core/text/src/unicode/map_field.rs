@@ -5,8 +5,8 @@
 //! names blur (research/map-name-shader.md). So the map font's page holds, for
 //! each glyph, the signed distance from its ink's edge, and the shader,
 //! changed as the game reads it, draws the ink from it, anti-aliased over one
-//! pixel of the screen at any zoom, and the outline the player chose by its
-//! distance from the ink, as the font's own page draws it (`outline`).
+//! pixel of the screen at any zoom, and the fixed map outline when enabled,
+//! by its distance from the ink (`outline`).
 //!
 //! The page is made when the font loads, before the map's setup reads the
 //! shader; it holds distances only when the shader as the game will read it
@@ -240,9 +240,10 @@ mod tests {
     #[test]
     fn the_spread_reaches_past_the_outline() {
         assert_eq!(spread(None), 4);
-        let outline = Outline::measure(&[0xff00_0000, 0x4080_8080, 0x2080_8080, 0x1080_8080, 0x0880_8080], 5, 1, 0);
-        assert_eq!(outline.as_ref().map(Outline::reach), Some(4));
-        assert_eq!(spread(outline.as_ref()), 6);
+        let outline = Outline::new(0x80_8080, &[0x40, 0x20, 0x10, 0x08]);
+        assert_eq!(outline.reach(), 4);
+        assert_eq!(spread(Some(&outline)), 6);
+        assert_eq!(spread(Some(&Outline::map_default())), 8);
     }
 
     #[test]
@@ -263,8 +264,8 @@ mod tests {
 
     #[test]
     fn the_outline_falls_off_as_its_page_draws_it() {
-        let outline = Outline::measure(&[0xff10_0c10, 0xbe83_8283, 0x8d83_8283, 0x0883_8283], 4, 1, 0x10_0c10).unwrap();
-        let text = decoder(&Shading { spread: spread(Some(&outline)), ink: 0x10_0c10, outline: Some(outline) });
+        let outline = Outline::map_default();
+        let text = decoder(&Shading { spread: spread(Some(&outline)), ink: super::super::outline::MAP_INK, outline: Some(outline) });
         assert!(text.contains("vBand += 0.7451f * saturate( 1.0f - abs( t - 1.0f ) );"), "{text}");
         assert!(text.contains("vBand += 0.5529f * saturate( 1.0f - abs( t - 2.0f ) );"), "{text}");
         assert!(text.contains("float3( 0.5137f, 0.5098f, 0.5137f )"), "{text}");
