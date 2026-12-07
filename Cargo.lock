@@ -190,6 +190,7 @@ dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-core-base",
  "eu4-harmony-core-fonts",
+ "eu4-harmony-core-framework-ui",
  "eu4-harmony-core-macros",
  "eu4-harmony-core-native",
  "eu4-harmony-core-render",
@@ -208,7 +209,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "toml",
- "windows",
  "windows-sys",
 ]
 
@@ -232,6 +232,24 @@ dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-loc",
  "windows",
+]
+
+[[package]]
+name = "eu4-harmony-core-framework-ui"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-fonts",
+ "eu4-harmony-core-render",
+ "eu4-harmony-folders",
+ "eu4-harmony-loc",
+ "eu4-harmony-lua",
+ "eu4-harmony-manifest",
+ "eu4-harmony-remote",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-sys",
 ]
 
 [[package]]

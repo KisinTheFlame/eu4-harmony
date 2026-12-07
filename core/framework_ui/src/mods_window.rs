@@ -5,7 +5,7 @@
 //! (ADR sensitive-capabilities-are-declared), each in words a player
 //! understands. It shows; it decides nothing.
 use super::widgets::{Side, Widget, Window};
-use crate::base::mods::Permissions;
+use eu4_harmony_core_base::mods::Permissions;
 use std::sync::OnceLock;
 
 /// The window's width, and its list's.

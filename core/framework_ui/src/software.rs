@@ -8,12 +8,12 @@
 use super::text::{Quad, UiFont, PAGE};
 use super::widgets::{Color, Command, Rect, Widget, Window};
 use super::NOTICE_WIDTH;
-use crate::base::settings::Settings;
+use eu4_harmony_core_base::settings::Settings;
 
 /// A top-down 32-bit premultiplied BGRA bitmap ready for Win32
 /// `CreateDIBSection` + `UpdateLayeredWindow`.
 #[derive(Clone, Debug)]
-pub(crate) struct Bitmap {
+pub struct Bitmap {
     pub width: u32,
     pub height: u32,
     pub bgra_premul: Vec<u8>,
@@ -212,8 +212,8 @@ impl Canvas {
 
 /// Rasterizes `commands` (in GUI units, at `scale` pixels per GUI unit) into a
 /// `width × height` premultiplied BGRA bitmap using `font`.
-pub(crate) fn rasterize(commands: &[Command], font: &UiFont, width: u32, height: u32, scale: f32) -> Bitmap {
-    let texts: Vec<(Option<&crate::base::settings::Face>, &str, f32, f32, f32)> = commands
+pub fn rasterize(commands: &[Command], font: &UiFont, width: u32, height: u32, scale: f32) -> Bitmap {
+    let texts: Vec<(Option<&eu4_harmony_core_base::settings::Face>, &str, f32, f32, f32)> = commands
         .iter()
         .filter_map(|c| match c {
             Command::Text { x, y, text, size, face, .. } => Some((face.as_ref(), text.as_str(), *size, *x, *y)),
@@ -275,7 +275,7 @@ pub(crate) fn rasterize(commands: &[Command], font: &UiFont, width: u32, height:
 
 /// Renders a non-closable Harmony framework UI notice window (`title` +
 /// wrapped `message`) at `scale` into a premultiplied BGRA bitmap.
-pub(crate) fn render_notice(title: &str, message: &str, settings: &Settings, scale: f32) -> crate::base::Result<Bitmap> {
+pub fn render_notice(title: &str, message: &str, settings: &Settings, scale: f32) -> eu4_harmony_core_base::Result<Bitmap> {
     let scale = scale.clamp(1.0, 3.0);
     let font = UiFont::for_settings(settings)?;
     font.set_scale(scale);
@@ -290,7 +290,7 @@ pub(crate) fn render_notice(title: &str, message: &str, settings: &Settings, sca
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::framework_ui::widgets::{BACKGROUND, BORDER};
+    use crate::widgets::{BACKGROUND, BORDER};
     use eu4_harmony_loc::Language;
 
     fn pixel_at(bitmap: &Bitmap, x: u32, y: u32) -> [u8; 4] {

@@ -8,8 +8,8 @@
 use crate::framework_ui::mods_window::Card;
 use crate::native::splice::{Element, Plan};
 use crate::{
-    base::lang, base::loc, base::mods, base::notice, base::report, base::settings, base::update_notes, interface::ui, lua, native::physfs, native::splice,
-    remote::pipe, session::saves, speed::loading, speed::saving, text::unicode,
+    base::lang, base::loc, base::mods, base::notice, base::report, base::settings, framework_ui::update_notes, interface::ui, lua, native::physfs,
+    native::splice, remote::pipe, session::saves, speed::loading, speed::saving, text::unicode,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

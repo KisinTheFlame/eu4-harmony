@@ -30,7 +30,7 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("capabilities", &["base", "native", "render", "session", "interface", "world"]),
     ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
-    ("framework_ui", &["base", "fonts", "render"]),
+    ("framework_ui", &[]),
     ("dev", &["base", "native", "render", "world"]),
     (
         "app",
@@ -605,6 +605,7 @@ fn crate_root_exposes_only_bootstrap() {
 const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
     ("fonts", &["base"]),
+    ("framework_ui", &["base", "fonts", "render"]),
     ("native", &["base"]),
     ("render", &["base", "native"]),
     ("repairs", &["base", "native"]),
@@ -648,7 +649,7 @@ fn extracted_core_crates_respect_dag_edges() {
             if let Some((pkg, _)) = line.split_once('=') {
                 if let Some(sub) = pkg.trim().strip_prefix("eu4-harmony-core-") {
                     if !matches!(sub, "macros" | "native-sys") {
-                        actual.insert(sub.to_string());
+                        actual.insert(sub.replace('-', "_"));
                     }
                 }
             }

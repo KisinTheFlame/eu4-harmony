@@ -1,18 +1,16 @@
 //! Thin core-side adapter over [`eu4_harmony_core_base`]: re-exports the
 //! shared process-level foundation, keeps capability `status` (which shares
-//! `eu4_harmony_remote` types) and `update_notes` (which reads
-//! `core/release_notes.json` via `serde_json`) local to `core` so
-//! `eu4-harmony-core-base` stays decoupled from `eu4-harmony-remote` and
-//! `serde`, and registers build-specific metadata (`API_VERSION`, `dev`
-//! localisation, `dev-test-games` invariant panics) at bootstrap.
+//! `eu4_harmony_remote` types) local to `core` so `eu4-harmony-core-base`
+//! stays decoupled from `eu4-harmony-remote` and `serde`, and registers
+//! build-specific metadata (`API_VERSION`, `dev` localisation,
+//! `dev-test-games` invariant panics) at bootstrap.
 
 pub(crate) mod status;
-pub(crate) mod update_notes;
 
 pub(crate) use eu4_harmony_core_base::{
     broken_invariant, called_by_game, cost, game_dir, guarded, heap, hosts, icu, is_sim_thread, lang, loc, log, log_panics, main_thread, mark_bootstrap, mods,
     notice, open_fallback_log, open_logs, paths, reopen_log, report, set_api_version, set_game_dir, set_session_number, settings, sim_thread, switches,
-    thread_id, troubleshooting, unattended, zip, Result, MAIN_THREAD,
+    thread_id, zip, Result, MAIN_THREAD,
 };
 #[cfg(feature = "dev")]
 pub(crate) use eu4_harmony_core_base::{is_worker_thread, is_world_thread, runtime, stack};

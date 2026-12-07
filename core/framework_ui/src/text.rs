@@ -4,10 +4,10 @@
 //! drawn at the size in pixels the game's GUI scale gives them, in the tone
 //! of light text, which is all the framework UI draws (`fonts::tone`).
 use super::widgets::{Measure, Rect};
-use crate::base::settings::{self, Settings};
-use crate::fonts::atlas::Page;
-use crate::fonts::system_font::{Face, SystemFonts};
-use crate::fonts::tone::Tone;
+use eu4_harmony_core_base::settings::{self, Settings};
+use eu4_harmony_core_fonts::atlas::Page;
+use eu4_harmony_core_fonts::system_font::{Face, SystemFonts};
+use eu4_harmony_core_fonts::tone::Tone;
 use eu4_harmony_loc::Language;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -64,14 +64,14 @@ pub struct UiFont {
 
 impl UiFont {
     #[cfg(test)]
-    pub fn new(face: &Face) -> crate::base::Result<Self> {
+    pub fn new(face: &Face) -> eu4_harmony_core_base::Result<Self> {
         let fonts = SystemFonts::new()?;
-        Ok(Self::from_parts(fonts, face, crate::base::lang::ui()))
+        Ok(Self::from_parts(fonts, face, eu4_harmony_core_base::lang::ui()))
     }
 
     /// Creates a UI font matching `settings` (its language and configured body
     /// face), opening `SystemFonts` once.
-    pub fn for_settings(settings: &Settings) -> crate::base::Result<Self> {
+    pub fn for_settings(settings: &Settings) -> eu4_harmony_core_base::Result<Self> {
         let fonts = SystemFonts::new()?;
         let face = settings.ui_face(|family| fonts.has_family(family));
         Ok(Self::from_parts(fonts, &face, settings.language()))
@@ -256,7 +256,7 @@ impl Measure for UiFont {
         }
         let mut lines = Vec::new();
         for paragraph in text.split('\n') {
-            let breaks: Vec<usize> = match crate::base::icu::load().and_then(|icu| icu.line_breaks(paragraph)) {
+            let breaks: Vec<usize> = match eu4_harmony_core_base::icu::load().and_then(|icu| icu.line_breaks(paragraph)) {
                 Ok(b) => b.into_iter().map(|b| b.offset).collect(),
                 Err(e) => {
                     log_once!("framework UI: ICU line breaking failed, leaving paragraph unwrapped: {e}");
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn chinese_wraps_between_characters_and_english_at_spaces() {
-        if !crate::fonts::system_font::chinese_installed() {
+        if !eu4_harmony_core_fonts::system_font::chinese_installed() {
             return;
         }
         let font = UiFont::new(&Face::regular("Microsoft YaHei")).unwrap();
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn layout_places_glyphs_left_to_right_and_fills_the_page() {
-        if !crate::fonts::system_font::chinese_installed() {
+        if !eu4_harmony_core_fonts::system_font::chinese_installed() {
             return;
         }
         let font = UiFont::new(&Face::regular("Microsoft YaHei")).unwrap();
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn a_frame_draws_from_the_page_it_uploads_when_the_page_fills() {
-        if !crate::fonts::system_font::chinese_installed() {
+        if !eu4_harmony_core_fonts::system_font::chinese_installed() {
             return;
         }
         let font = UiFont::new(&Face::regular("Microsoft YaHei")).unwrap();

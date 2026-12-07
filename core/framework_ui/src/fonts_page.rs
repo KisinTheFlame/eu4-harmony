@@ -7,8 +7,8 @@
 //! that cover the new language are preserved, while custom fonts lacking its
 //! glyphs reset to the new language default.
 use super::widgets::{FontSizeSlider, Widget, Window, TEXT_SIZE};
-use crate::base::settings::{self, DrawnFont, Role, Settings, DEFAULT_FONT_SIZE, FONT_SIZE_STEP};
-use crate::fonts::system_font::{self, Face, SystemFonts, REGULAR};
+use eu4_harmony_core_base::settings::{self, DrawnFont, Role, Settings, DEFAULT_FONT_SIZE, FONT_SIZE_STEP};
+use eu4_harmony_core_fonts::system_font::{self, Face, SystemFonts, REGULAR};
 use eu4_harmony_loc::Language;
 
 /// Placeholder shown in a disabled weight drop-down and preview strip while

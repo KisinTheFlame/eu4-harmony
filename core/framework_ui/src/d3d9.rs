@@ -238,7 +238,7 @@ impl Backend {
 
     unsafe fn draw_scene(&mut self, device: &IDirect3DDevice9, font: &UiFont, commands: &[Command], scale: f32) -> windows::core::Result<()> {
         // Lay out text first, so the page holds every glyph before it is uploaded.
-        let texts: Vec<(Option<&crate::base::settings::Face>, &str, f32, f32, f32)> = commands
+        let texts: Vec<(Option<&eu4_harmony_core_base::settings::Face>, &str, f32, f32, f32)> = commands
             .iter()
             .filter_map(|c| match c {
                 Command::Text { x, y, text, size, face, .. } => Some((face.as_ref(), text.as_str(), *size, *x, *y)),

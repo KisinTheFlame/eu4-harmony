@@ -1,7 +1,7 @@
 //! Widgets (GLOSSARY) and the windows that hold them: layout, what the mouse
 //! hits, and the drawing commands for a frame. Nothing here touches the game
 //! or Direct3D; [`Measure`] stands in for the fonts.
-use crate::base::settings::Face;
+use eu4_harmony_core_base::settings::Face;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 

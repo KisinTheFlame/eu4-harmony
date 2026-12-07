@@ -129,7 +129,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Clippy on the developer build
-        run: cargo clippy --locked -p eu4-harmony-core -p eu4-harmony-core-native -p eu4-harmony-core-speed -p eu4-harmony-core-render -p eu4-harmony-core-text -p eu4-harmony-core-repairs --all-targets --features eu4-harmony-core/dev -- -D warnings
+        run: cargo clippy --locked -p eu4-harmony-core -p eu4-harmony-core-framework-ui -p eu4-harmony-core-native -p eu4-harmony-core-speed -p eu4-harmony-core-render -p eu4-harmony-core-text -p eu4-harmony-core-repairs --all-targets --features eu4-harmony-core/dev -- -D warnings
 
   release-tests:
     runs-on: ubuntu-latest

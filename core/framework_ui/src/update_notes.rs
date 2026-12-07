@@ -278,7 +278,7 @@ fn read_state(path: &Path) -> Option<State> {
     }
 }
 
-fn write_state(path: &Path, state: &State) -> crate::base::Result<()> {
+fn write_state(path: &Path, state: &State) -> eu4_harmony_core_base::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -299,7 +299,7 @@ pub fn load(user_dir: &Path, had_prior_install: bool) {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     // Unattended test games pre-create `eu4-harmony/settings.txt` before launch,
     // so only treat an explicit `state.txt` with an older version as an upgrade.
-    let had_prior_install = had_prior_install && !crate::base::unattended();
+    let had_prior_install = had_prior_install && !eu4_harmony_core_base::unattended();
     let decision = decide_startup(stored, had_prior_install, &current_version, has_current_notes());
     if decision.write_now {
         if let Err(e) = write_state(&file, &decision.state) {
@@ -318,7 +318,7 @@ pub fn auto_show() -> bool {
 }
 
 /// Updates and persists whether update notes appear automatically after updates.
-pub fn set_auto_show(enabled: bool) -> crate::base::Result<()> {
+pub fn set_auto_show(enabled: bool) -> eu4_harmony_core_base::Result<()> {
     let mut s = store().ok_or("update notes state not loaded")?;
     if s.state.auto_show == enabled {
         return Ok(());
