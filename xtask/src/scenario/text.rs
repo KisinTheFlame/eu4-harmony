@@ -8,7 +8,7 @@
 //! 3. UTF-8 edit-box navigation, deletion, special `0xA7`-continuation bytes,
 //!    long-string horizontal scrolling and unfocused ellipsizing;
 //! 4. Custom system fonts (`body_font`, `heading_font`, `map_font`,
-//!    `console_font`) and `map_outline = no` vs `yes`.
+//!    `console_font`), `map_outline = no` vs `yes`, and `map_size` scaling.
 use super::{game::set_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
 use eu4_harmony_remote::{
     input::{InputRequest, Keys},
@@ -28,7 +28,7 @@ impl Scenario for Text {
     }
 
     fn about(&self) -> &'static str {
-        "original bitmap fonts in English, bundled CJK fonts (zh/ja/ko), custom system fonts + map_outline, and UTF-8 edit-box navigation/scrolling"
+        "original bitmap fonts in English, bundled CJK fonts (zh/ja/ko), custom system fonts + map_outline + map_size, and UTF-8 edit-box navigation/scrolling"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -112,8 +112,8 @@ impl Scenario for Text {
             game.check(pages > 0, format!("{lang_id} default did not create bundled system font pages"))?;
         }
 
-        // Phase 4: Custom system fonts (body, heading, map, console) + map_outline off/on.
-        for outline in [false, true] {
+        // Phase 4: Custom system fonts (body, heading, map, console), map_outline off/on, and map_size scaling.
+        for (outline, map_size) in [(false, 100u16), (true, 70u16)] {
             game.end();
             let _ = std::fs::remove_file(&harmony_settings);
             set_setting(&harmony_settings, "body_font", "\"Segoe UI\"")?;
@@ -121,12 +121,15 @@ impl Scenario for Text {
             set_setting(&harmony_settings, "map_font", "\"Georgia\"")?;
             set_setting(&harmony_settings, "console_font", "\"Consolas\"")?;
             set_setting(&harmony_settings, "map_outline", if outline { "yes" } else { "no" })?;
+            if map_size != 100 {
+                set_setting(&harmony_settings, "map_size", &map_size.to_string())?;
+            }
             let mark_out = Mark::of(&user);
             game.restart()?;
             let _: Session = game.ask(&MenuRequest::Start { country: Some(fra) })?;
             let () = game.ask(&TimeRequest::Pause {})?;
             let f = visual::capture(game, Some(25))?;
-            f.assert_not_blank(game, &format!("custom font frame (map_outline={outline})"))?;
+            f.assert_not_blank(game, &format!("custom font frame (map_outline={outline}, map_size={map_size})"))?;
             let lines = mark_out.since(&user.core_log());
             // `core/text/src/unicode/fill.rs` logs `outline none` when `map_outline=no`
             // and `outline <rrggbb>, <reach> px` when `map_outline=yes`.
@@ -137,6 +140,11 @@ impl Scenario for Text {
             });
             record[format!("map_outline_{outline}")] = json!(matched);
             game.check(matched, format!("map font system page did not match expected outline log for map_outline={outline}"))?;
+            if map_size != 100 {
+                let scale_logged = lines.iter().any(|l| l.contains(&format!("fill: map name scale set to {map_size}%")));
+                record["map_size_scaled"] = json!(scale_logged);
+                game.check(scale_logged, format!("map font scale log missing for map_size={map_size}"))?;
+            }
             game.return_to_menu()?;
         }
 
@@ -155,10 +163,11 @@ impl Scenario for Text {
                 text(&record["korean_system_pages"]),
             ),
             format!(
-                "UTF-8 edit box exercised: {}. Custom fonts map_outline=false: {}, map_outline=true: {}.",
+                "UTF-8 edit box exercised: {}. Custom fonts map_outline=false: {}, map_outline=true: {}, map_size=70%: {}.",
                 text(&record["edit_box_utf8_exercised"]),
                 text(&record["map_outline_false"]),
                 text(&record["map_outline_true"]),
+                text(&record["map_size_scaled"]),
             ),
         ]
     }
