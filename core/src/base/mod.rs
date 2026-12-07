@@ -4,12 +4,11 @@
 //! bootstrap.
 
 pub(crate) use eu4_harmony_core_base::{
-    broken_invariant, called_by_game, cost, game_dir, guarded, heap, hosts, icu, is_sim_thread, lang, loc, log, log_panics, main_thread, mark_bootstrap, mods,
-    notice, open_fallback_log, open_logs, paths, reopen_log, report, set_api_version, set_game_dir, set_session_number, settings, sim_thread, switches,
-    thread_id, zip, Result, MAIN_THREAD,
+    broken_invariant, called_by_game, cost, game_dir, guarded, heap, hosts, icu, lang, loc, log, log_panics, main_thread, mark_bootstrap, mods, notice,
+    open_fallback_log, open_logs, paths, reopen_log, report, set_api_version, set_game_dir, settings, sim_thread, switches, thread_id, Result, MAIN_THREAD,
 };
 #[cfg(feature = "dev")]
-pub(crate) use eu4_harmony_core_base::{is_worker_thread, is_world_thread, runtime, stack};
+pub(crate) use eu4_harmony_core_base::{is_sim_thread, is_worker_thread, is_world_thread, runtime, stack};
 
 /// What this build is, appended after the version and API version in logs and
 /// the startup report; `None` for a player build.

@@ -14,6 +14,7 @@
 
 #[macro_use]
 extern crate eu4_harmony_core_base;
+#[cfg(feature = "dev")]
 #[macro_use]
 extern crate eu4_harmony_core_native;
 

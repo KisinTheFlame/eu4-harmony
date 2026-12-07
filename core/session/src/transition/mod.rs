@@ -10,25 +10,23 @@ mod course;
 mod leave;
 
 use crate::{
-    base::Result,
-    native::{
-        game_string,
-        memory::Memory,
-        objects::{
-            application,
-            campaign::{classes as campaign_classes, countries as country_list, country as country_fields, globals, map_manager as manager_fields, world, Tag},
-            gui::{classes as gui_classes, main_menu},
-            setup,
-        },
-        points::{GameFunction, Point},
-    },
-    session::{
-        saves::file as save_file,
-        sessions::{self, At, End},
-    },
-    world::status::{fail, GResult, Status},
+    saves::file as save_file,
+    sessions::{self, At, End},
 };
 use course::{Action, Course, Reads, Rules, Steps};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_string,
+    memory::Memory,
+    objects::{
+        application,
+        campaign::{classes as campaign_classes, countries as country_list, country as country_fields, globals, map_manager as manager_fields, world, Tag},
+        gui::{classes as gui_classes, main_menu},
+        setup,
+    },
+    points::{GameFunction, Point},
+};
+use eu4_harmony_core_world::status::{fail, GResult, Status};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     OnceLock,
@@ -54,22 +52,22 @@ const START: GameFunction<1> = GameFunction::at(0x1120280);
 /// Callback bracketing an in-process return's interface teardown and world
 /// reset so `repairs` can snapshot and clear session-interface popups around
 /// it without `session` depending on `repairs`.
-pub(crate) type AroundInProcessReset = fn(&Memory, usize, &mut dyn FnMut() -> Result<()>) -> Result<()>;
+pub type AroundInProcessReset = fn(&Memory, usize, &mut dyn FnMut() -> Result<()>) -> Result<()>;
 
 /// Callbacks wired once by `app` so `session::transition` never depends on
 /// `framework_ui`, `render`, `repairs`, or `capabilities`.
-pub(crate) struct TransitionHooks {
-    pub(crate) ui_still: fn(&'static str),
-    pub(crate) hold_present: fn(),
-    pub(crate) release_present: fn() -> u64,
-    pub(crate) around_in_process_reset: AroundInProcessReset,
-    pub(crate) mode_before_load: fn(&Memory, usize) -> Option<i32>,
-    pub(crate) restore_after_load: fn(&Memory, usize, i32),
+pub struct TransitionHooks {
+    pub ui_still: fn(&'static str),
+    pub hold_present: fn(),
+    pub release_present: fn() -> u64,
+    pub around_in_process_reset: AroundInProcessReset,
+    pub mode_before_load: fn(&Memory, usize) -> Option<i32>,
+    pub restore_after_load: fn(&Memory, usize, i32),
 }
 
 static HOOKS: OnceLock<TransitionHooks> = OnceLock::new();
 
-pub(crate) fn set_hooks(hooks: TransitionHooks) {
+pub fn set_hooks(hooks: TransitionHooks) {
     let _ = HOOKS.set(hooks);
 }
 
@@ -117,7 +115,7 @@ static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// Schedules a graceful restart of `eu4.exe -skiplauncher` on the next
 /// main-menu frame. Refuses when not in the main menu.
-pub(crate) fn request_restart() -> std::result::Result<(), String> {
+pub fn request_restart() -> std::result::Result<(), String> {
     if !matches!(sessions::at(), At::MainMenu(_)) {
         return Err("restart is only available from the main menu".into());
     }
@@ -126,73 +124,77 @@ pub(crate) fn request_restart() -> std::result::Result<(), String> {
 }
 
 /// Where the game is.
-pub(crate) fn place(m: &Memory) -> Place {
+pub fn place(m: &Memory) -> Place {
     let at = sessions::at();
     COURSE.place(at, &mut InGame::at(m, at))
 }
 
 /// Whether a game is being started from the main menu `frontend`.
-pub(crate) fn starting(m: &Memory, frontend: usize) -> bool {
+pub fn starting(m: &Memory, frontend: usize) -> bool {
     COURSE.starting(&mut InGame { frontend, ..InGame::new(m) })
 }
 
 /// Whether an in-game load is already pending or running.
-pub(crate) fn loading_in_game() -> bool {
+pub fn loading_in_game() -> bool {
     COURSE.loading_in_game()
 }
 
 /// Queues a load from the main menu or in-game.
-pub(crate) fn ask_load(in_game: bool, save_name: String, path: String, player: Tag) {
+pub fn ask_load(in_game: bool, save_name: String, path: String, player: Tag) {
     COURSE.ask(if in_game { Action::LoadInGame(save_name) } else { Action::Load(path, player) });
 }
 
 /// Queues a new game start from the main menu.
-pub(crate) fn ask_start(letters: [u8; 3]) {
+pub fn ask_start(letters: [u8; 3]) {
     COURSE.ask(Action::Start(letters));
 }
 
 /// Starts a new game from an active session (returns in-process, then starts).
-pub(crate) fn new_game_from_session(m: &Memory, letters: [u8; 3], check_country: impl FnOnce() -> GResult<()>) -> GResult<u64> {
+pub fn new_game_from_session(m: &Memory, letters: [u8; 3], check_country: impl FnOnce() -> GResult<()>) -> GResult<u64> {
     COURSE.new_game_from_session(&mut InGame::new(m), letters, check_country)
 }
 
 /// The last load or start asked for, to query [`launch`] about.
-pub(crate) fn last() -> u64 {
+pub fn last() -> u64 {
     COURSE.last()
 }
 
 /// What came of the load or start `number`.
-pub(crate) fn launch(number: u64) -> Launch {
+pub fn launch(number: u64) -> Launch {
     COURSE.outcome(number, reads())
 }
 
 /// Returns to the main menu from an active session.
-pub(crate) fn return_to_main_menu(m: &Memory) -> GResult<Option<u64>> {
+pub fn return_to_main_menu(m: &Memory) -> GResult<Option<u64>> {
     COURSE.return_to_main_menu(&mut InGame::new(m))
 }
 
 /// What came of the return asked for as `number`.
-pub(crate) fn returned(number: u64) -> Returned {
-    COURSE.returned(number, || crate::native::memory().is_some_and(|m| place(m) == Place::MainMenu))
+pub fn returned(number: u64) -> Returned {
+    COURSE.returned(number, || eu4_harmony_core_native::memory().is_some_and(|m| place(m) == Place::MainMenu))
 }
 
 /// At a game frame, after the map manager's: runs any pending in-game load.
-pub(crate) fn game_frame(m: &Memory) -> bool {
+pub fn game_frame(m: &Memory) -> bool {
     COURSE.game_frame(&mut InGame::new(m))
 }
 
 /// A daily update just finished: resets the stillness count before leaving.
-pub(crate) fn day_ran() {
+pub fn day_ran() {
     COURSE.day_ran();
 }
 
 /// At the end of the main menu's frame: runs any pending restart, load, or start.
-pub(crate) fn main_menu_frame(m: &Memory, frontend: usize) {
+pub fn main_menu_frame(m: &Memory, frontend: usize) {
     leave::main_menu_frame(frontend);
     if RESTART_REQUESTED.swap(false, Ordering::AcqRel) {
         if let Err(e) = leave::request_restart_from_main_menu(m, frontend) {
             log!("leave: graceful restart from main menu failed: {e}");
-            crate::base::notice::post("restart failed", crate::base::notice::Repeat::Always, crate::base::notice::Message::new("EU4HARMONY_RESTART_FAILED"));
+            eu4_harmony_core_base::notice::post(
+                "restart failed",
+                eu4_harmony_core_base::notice::Repeat::Always,
+                eu4_harmony_core_base::notice::Message::new("EU4HARMONY_RESTART_FAILED"),
+            );
         }
         return;
     }
@@ -200,7 +202,7 @@ pub(crate) fn main_menu_frame(m: &Memory, frontend: usize) {
 }
 
 /// The main menu at this safe point, on its first page, with nothing starting.
-pub(crate) fn first_page(m: &Memory) -> GResult<usize> {
+pub fn first_page(m: &Memory) -> GResult<usize> {
     let At::MainMenu(frontend) = sessions::at() else {
         return fail(Status::Unavailable, "only in the main menu");
     };
@@ -217,7 +219,7 @@ pub(crate) fn first_page(m: &Memory) -> GResult<usize> {
 }
 
 /// The world, when there is one.
-pub(crate) fn world_now(m: &Memory) -> Result<usize> {
+pub fn world_now(m: &Memory) -> Result<usize> {
     let world = m.ptr(m.at(globals::WORLD))?;
     if world == 0 {
         return Err("no world".into());
@@ -233,7 +235,7 @@ pub(super) fn map_manager(m: &Memory) -> Result<Option<usize>> {
 }
 
 /// The country whose tag is `letters`, among the countries the world has.
-pub(crate) fn find_country(m: &Memory, letters: [u8; 3]) -> GResult<Tag> {
+pub fn find_country(m: &Memory, letters: [u8; 3]) -> GResult<Tag> {
     let manager = m.ptr(m.at(globals::COUNTRY_MANAGER))?;
     if manager == 0 {
         return fail(Status::NotReady, "no countries yet");
@@ -334,11 +336,11 @@ impl course::Game for InGame<'_> {
     }
 
     fn pause(&mut self) -> GResult<bool> {
-        crate::world::pause_for_transition(self.m)
+        eu4_harmony_core_world::pause_for_transition(self.m)
     }
 
     fn still(&mut self) -> bool {
-        crate::world::is_still(self.m)
+        eu4_harmony_core_world::is_still(self.m)
     }
 
     fn load_in_game(&mut self, name: &str) -> std::result::Result<u32, String> {
@@ -490,7 +492,7 @@ fn observe_now(m: &Memory, frontend: usize) -> Result<()> {
 fn load_now(m: &Memory, frontend: usize, path: &str, player: Tag) -> Result<()> {
     // Wait for any background compression before `CHOOSE_SAVE` (`0x1132ca0`)
     // opens the save file via PhysFS.
-    crate::session::saves::wait_background_save();
+    crate::saves::wait_background_save();
     let world = world_now(m)?;
     m.write(world + world::MULTIPLAYER, &0i32.to_le_bytes())?;
     m.write(world + world::SETUP, &1i32.to_le_bytes())?;
@@ -528,7 +530,7 @@ fn ask_return(m: &Memory) -> GResult<()> {
     Ok(())
 }
 
-pub(crate) fn points() -> Vec<Point> {
+pub fn points() -> Vec<Point> {
     let mut points = leave::points();
     points.extend([
         Point::keep(SHOW_PAGE, "48 89 5c 24 10 48 89 74 24 20 55 57 41 54 41 56 41 57 48 8d 6c 24 e0 48", "main menu show page"),

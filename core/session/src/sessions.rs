@@ -4,7 +4,7 @@
 //!
 //! The hooks that see a session begin or end call in here, and only here:
 //! the safe points (`crate::safe_point`) with each frame and where the
-//! safe point is, the save loader (`crate::session::saves`) as it begins and ends to
+//! safe point is, the save loader (`crate::saves`) as it begins and ends to
 //! read a save, the world's own reset (observed here), leaving a session
 //! (`crate::capabilities::game::menu::leave`) as the session ends and as the world is reset
 //! with its history, and the game's restart (`crate::capabilities::game::time`). A
@@ -53,7 +53,7 @@
 //!   reset is done.
 //! - The game restarts: the saves compressed in the background are put in
 //!   their place, and remote control answers every request while it can.
-use crate::native::{hooks::Call, points::Point};
+use eu4_harmony_core_native::{hooks::Call, points::Point};
 use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
@@ -280,22 +280,22 @@ impl Lifecycle {
     }
 
     #[cfg(test)]
-    pub(crate) fn is_going_on(&self) -> bool {
+    pub fn is_going_on(&self) -> bool {
         self.going_on.is_some()
     }
 
     #[cfg(test)]
-    pub(crate) fn loads_count(&self) -> usize {
+    pub fn loads_count(&self) -> usize {
         self.loads
     }
 
     #[cfg(test)]
-    pub(crate) fn is_loading(&self) -> bool {
+    pub fn is_loading(&self) -> bool {
         self.reading > 0
     }
 
     #[cfg(test)]
-    pub(crate) fn last_read_ok(&self) -> bool {
+    pub fn last_read_ok(&self) -> bool {
         self.last_read
     }
 }
@@ -315,14 +315,14 @@ fn lifecycle<T>(f: impl FnOnce(&mut Lifecycle) -> T) -> T {
 static LISTENER: OnceLock<fn(Happening)> = OnceLock::new();
 
 /// Registers the top-level dispatcher invoked for each [`Happening`] in order.
-pub(crate) fn set_listener(listener: fn(Happening)) {
+pub fn set_listener(listener: fn(Happening)) {
     let _ = LISTENER.set(listener);
 }
 
 /// Hands each happening to the registered listener, in order.
 fn tell(happened: Vec<Happening>) {
     for happening in happened {
-        crate::base::log::event(format_args!("sessions: {happening:?}"));
+        eu4_harmony_core_base::log::event(format_args!("sessions: {happening:?}"));
         if let Some(listener) = LISTENER.get() {
             listener(happening);
         }
@@ -335,10 +335,10 @@ fn tell(happened: Vec<Happening>) {
 /// (ADR observe-mode-acts-as-the-country-in-view).
 pub fn frame_read(world: usize, own_tag: u64, context_line: impl FnOnce() -> String) -> Seen {
     let (seen, happened) = lifecycle(|l| l.frame_read((world, own_tag)));
-    crate::base::set_session_number(seen.session);
+    eu4_harmony_core_base::set_session_number(seen.session);
     tell(happened);
     if seen.new_session {
-        crate::base::log::event(format_args!("session {} context: {}", seen.session, context_line()));
+        eu4_harmony_core_base::log::event(format_args!("session {} context: {}", seen.session, context_line()));
     }
     seen
 }
@@ -360,14 +360,14 @@ pub fn load_began() {
         let h = l.load_began();
         (l.number, h)
     });
-    crate::base::set_session_number(number);
+    eu4_harmony_core_base::set_session_number(number);
     tell(happened);
 }
 
 /// The game read the save it is reading into its world, or not.
 pub fn load_read(read: bool) {
     lifecycle(|l| l.load_read(read));
-    crate::base::log::event(format_args!("save read completed: success={read}"));
+    eu4_harmony_core_base::log::event(format_args!("save read completed: success={read}"));
 }
 
 /// The game is done reading a save, whatever came of it.
@@ -389,7 +389,7 @@ pub fn reset_with_history() {
         let h = l.reset_with_history();
         (l.number, h)
     });
-    crate::base::set_session_number(number);
+    eu4_harmony_core_base::set_session_number(number);
     tell(happened);
 }
 
@@ -406,7 +406,7 @@ fn world_reset(call: &mut Call) {
 /// (`menu` and its `menu_panel` subwindow both open and alive). Returns false
 /// when a sub-panel such as Load, Save, Game Options, or Message Settings has
 /// hidden `menu_panel`, or outside a session.
-pub(crate) fn in_game_menu_open(m: &crate::native::memory::Memory) -> bool {
+pub fn in_game_menu_open(m: &eu4_harmony_core_native::memory::Memory) -> bool {
     if loading() {
         return false;
     }
@@ -419,8 +419,8 @@ pub(crate) fn in_game_menu_open(m: &crate::native::memory::Memory) -> bool {
     }
 }
 
-fn in_game_menu_visible(m: &crate::native::memory::Memory) -> crate::base::Result<bool> {
-    use crate::native::objects::{
+fn in_game_menu_visible(m: &eu4_harmony_core_native::memory::Memory) -> eu4_harmony_core_base::Result<bool> {
+    use eu4_harmony_core_native::objects::{
         campaign::{classes as campaign_classes, globals, map_manager as manager_fields, world},
         gui::{classes as gui_classes, window},
     };
@@ -435,10 +435,10 @@ fn in_game_menu_visible(m: &crate::native::memory::Memory) -> crate::base::Resul
     }
     let begin = m.ptr(menu + window::SUBWINDOWS)?;
     let end = m.ptr(menu + window::SUBWINDOWS_END)?;
-    let count = crate::native::containers::span(begin, end, window::SUBWINDOW_ENTRY, 64)?;
+    let count = eu4_harmony_core_native::containers::span(begin, end, window::SUBWINDOW_ENTRY, 64)?;
     for i in 0..count {
         let entry = begin + i * window::SUBWINDOW_ENTRY;
-        if crate::native::game_string::read(m, entry)? == b"menu_panel" {
+        if eu4_harmony_core_native::game_string::read(m, entry)? == b"menu_panel" {
             let panel = m.ptr(entry + window::SUBWINDOW_PTR)?;
             return Ok(panel != 0 && m.ptr(panel)? == m.at(gui_classes::WINDOW) && m.u8(panel + window::DEAD)? == 0 && m.u8(panel + window::OPEN)? != 0);
         }
@@ -637,11 +637,11 @@ mod tests {
 
     #[test]
     fn in_game_menu_visible_requires_live_menu_and_open_menu_panel() {
-        use crate::fake_game::buffers::{Image, Object};
-        use crate::native::objects::{
+        use eu4_harmony_core_native::objects::{
             campaign::{classes as campaign_classes, globals, map_manager as manager_fields, world},
             gui::{classes as gui_classes, window},
         };
+        use eu4_harmony_core_native::test_image::{Image, Object};
 
         let image = Image::new();
         let m = image.memory();

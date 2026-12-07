@@ -18,6 +18,7 @@ eu4-harmony-core-macros = { path = "macros" }
 eu4-harmony-core-native = { path = "native" }
 eu4-harmony-core-render = { path = "render" }
 eu4-harmony-core-repairs = { path = "repairs" }
+eu4-harmony-core-session = { path = "session" }
 eu4-harmony-core-speed = { path = "speed" }
 eu4-harmony-core-text = { path = "text" }
 eu4-harmony-core-tweaks = { path = "tweaks" }

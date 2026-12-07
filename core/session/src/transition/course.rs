@@ -24,11 +24,9 @@
 //! capabilities only hand over what they hold (`super`'s `InGame`); the
 //! tests record the game instead.
 use super::{Launch, Place, Returned};
-use crate::{
-    native::objects::campaign::Tag,
-    session::sessions::{At, End},
-    world::status::{fail, GResult, Status},
-};
+use crate::sessions::{At, End};
+use eu4_harmony_core_native::objects::campaign::Tag;
+use eu4_harmony_core_world::status::{fail, GResult, Status};
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
@@ -92,7 +90,7 @@ impl Steps {
     }
 }
 
-/// What the game's save loader has done (`crate::session::sessions`).
+/// What the game's save loader has done (`crate::sessions`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Reads {
     /// The saves the game began to read since it started.
@@ -118,7 +116,7 @@ pub enum Step {
     /// written, and the session goes on.
     ExitSave,
     /// The session ends, and everything that keeps something of it hears
-    /// why (`crate::session::sessions::ending`): after the exit save, once leaving is
+    /// why (`crate::sessions::ending`): after the exit save, once leaving is
     /// certain.
     Ended(End),
     /// The game's in-game load: it resets the world and reads the save.
@@ -140,7 +138,7 @@ pub struct Rules {
 
 impl Rules {
     pub fn now() -> Self {
-        let settings = crate::base::settings::current();
+        let settings = eu4_harmony_core_base::settings::current();
         Self { return_without_restart: settings.return_without_restart, save_ironman_before_load: settings.save_ironman_before_load }
     }
 }
@@ -242,7 +240,7 @@ pub(super) trait Game {
     fn load_in_game(&mut self, name: &str) -> Result<u32, String>;
     /// Writes the ironman exit save, or says why it was not written.
     fn exit_save(&mut self) -> Result<(), String>;
-    /// The session ends, for `end` (`crate::session::sessions::ending`).
+    /// The session ends, for `end` (`crate::sessions::ending`).
     fn end(&mut self, end: End);
     /// The game's own in-game load, inside [`Course::in_game_load`], and
     /// what it answered.
@@ -1548,7 +1546,7 @@ mod tests {
     /// session endings, and history resets are verified together.
     #[test]
     fn course_and_lifecycle_stay_in_sync_across_in_game_load_and_return() {
-        use crate::session::sessions::{Happening, Lifecycle};
+        use crate::sessions::{Happening, Lifecycle};
 
         struct Joint<'a> {
             course: &'a Course,

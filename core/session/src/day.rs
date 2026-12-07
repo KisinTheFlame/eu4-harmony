@@ -5,7 +5,7 @@
 //! drive `render::drawing` frame synchronization, `session::transition`, or
 //! `capabilities::game::time`. Top-level `app` wires [`DayHooks`] to dispatch
 //! day begin/end notifications in the exact required order.
-use crate::native::{
+use eu4_harmony_core_native::{
     hooks::Call,
     objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES},
     points::Point,
@@ -23,14 +23,14 @@ static DAILY_DEPTH: AtomicU32 = AtomicU32::new(0);
 
 /// Callbacks wired once by `app` so `session::day` stays a leaf module without
 /// depending on `render`, `capabilities`, or `session::transition`.
-pub(crate) struct DayHooks {
-    pub(crate) on_begin: fn(),
-    pub(crate) on_end: fn(&Call),
+pub struct DayHooks {
+    pub on_begin: fn(),
+    pub on_end: fn(&Call),
 }
 
 static HOOKS: OnceLock<DayHooks> = OnceLock::new();
 
-pub(crate) fn set_hooks(hooks: DayHooks) {
+pub fn set_hooks(hooks: DayHooks) {
     let _ = HOOKS.set(hooks);
 }
 
@@ -53,6 +53,6 @@ fn daily_after(call: &mut Call) {
     }
 }
 
-pub(crate) fn points() -> Vec<Point> {
+pub fn points() -> Vec<Point> {
     vec![Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "daily update", 1, Some(daily_before), Some(daily_after))]
 }

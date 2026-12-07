@@ -6,15 +6,15 @@
 //! How the game writes and reads saves is in docs/game/program/saves.md.
 //!
 //! The save loader is observed as well, which tells the sessions
-//! (`crate::session::sessions`) when a save is being read and whether it was.
+//! (`crate::sessions`) when a save is being read and whether it was.
 pub mod file;
 
-use crate::base::called_by_game;
-use crate::{
-    base::Result,
-    native::hooks::Call,
-    native::memory::Memory,
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    points::{GameFunction, Point},
 };
 use eu4_harmony_remote::binary as base64;
 use serde_json::Value;
@@ -33,7 +33,7 @@ const NO_AI: usize = 0x751c98;
 /// The game's writer: one token as given; `{` and `}`, each with a line
 /// break; a quoted string, with a line break; a line break; a line's indent.
 /// Line breaks and indents are written in text saves only.
-pub(crate) use crate::native::objects::saves_rva::{GameToken, EQUALS, NUMBER, TOKEN_TEXT_LEN, WRITER_DEPTH, WRITE_CLOSE, WRITE_TOKEN};
+pub use eu4_harmony_core_native::objects::saves_rva::{GameToken, EQUALS, NUMBER, TOKEN_TEXT_LEN, WRITER_DEPTH, WRITE_CLOSE, WRITE_TOKEN};
 const WRITE_OPEN: GameFunction<1> = GameFunction::at(0x1708750);
 const WRITE_QUOTED: GameFunction<4> = GameFunction::at(0x1707d90);
 const WRITE_LINE_BREAK: GameFunction<1> = GameFunction::at(0x17084a0);
@@ -317,15 +317,15 @@ fn decode(tokens: &[Token]) -> Result<BTreeMap<String, Value>> {
 
 // `GameToken` is declared in `native::objects::saves_rva`.
 
-pub(crate) struct SaveHooks {
-    pub(crate) collect_save_data: fn() -> Vec<(String, Option<serde_json::Value>)>,
-    pub(crate) join_parallel_save: fn(usize),
-    pub(crate) wait_background_save: fn(),
+pub struct SaveHooks {
+    pub collect_save_data: fn() -> Vec<(String, Option<serde_json::Value>)>,
+    pub join_parallel_save: fn(usize),
+    pub wait_background_save: fn(),
 }
 
 static SAVE_HOOKS: std::sync::OnceLock<SaveHooks> = std::sync::OnceLock::new();
 
-pub(crate) fn set_hooks(hooks: SaveHooks) {
+pub fn set_hooks(hooks: SaveHooks) {
     let _ = SAVE_HOOKS.set(hooks);
 }
 
@@ -339,8 +339,8 @@ pub(super) fn wait_background_save() {
 
 /// Polls live Lua `save_data` handlers on the OS main thread right before
 /// dispatching an asynchronous local autosave to the simulation thread.
-pub(crate) fn poll_live() {
-    if crate::base::thread_id() != crate::base::main_thread() {
+pub fn poll_live() {
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return;
     }
     if with_data(|d| d.should_poll_live(true)) {
@@ -358,8 +358,8 @@ fn write_entry(m: Memory, writer: usize) -> Result<()> {
     // thread, the authoritative `current` map is written without polling Lua.
     // For simulation-thread local autosaves, `poll_live()` was already called
     // on the OS main thread immediately before dispatching the save job.
-    let on_main = crate::base::thread_id() == crate::base::main_thread();
-    if !on_main && !crate::base::is_sim_thread() {
+    let on_main = eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread();
+    if !on_main && !eu4_harmony_core_base::is_sim_thread() {
         log!("saves: the world is written off the main thread; the data from each extension's last save_data is written");
     }
     let data = if with_data(|d| d.should_poll_live(on_main)) {
@@ -396,13 +396,13 @@ fn write_entry(m: Memory, writer: usize) -> Result<()> {
 
 #[called_by_game]
 extern "C" fn game_state_written(writer: usize) {
-    crate::base::guarded("parallel save", || {
+    eu4_harmony_core_base::guarded("parallel save", || {
         if let Some(h) = SAVE_HOOKS.get() {
             (h.join_parallel_save)(writer);
         }
     });
-    crate::base::guarded("save data writer", || {
-        if let Err(e) = write_entry(crate::native::hooked_memory(), writer) {
+    eu4_harmony_core_base::guarded("save data writer", || {
+        if let Err(e) = write_entry(eu4_harmony_core_native::hooked_memory(), writer) {
             log!("saves: {e}");
         }
     });
@@ -475,12 +475,12 @@ fn block_tokens(m: Memory, reader: usize) -> Result<Vec<Token>> {
 /// says whether it did; the game then goes on as if it had read it itself.
 #[called_by_game]
 extern "C" fn take_entry(reader: usize) -> bool {
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let read = match our_entry(m, reader) {
         Ok(false) => return false,
         Ok(true) => block_tokens(m, reader).and_then(|tokens| decode(&tokens)),
         // The game skips the entry, as one it does not know.
-        Err(e) if !crate::session::sessions::loading() => {
+        Err(e) if !crate::sessions::loading() => {
             log!("saves: {e}");
             return false;
         }
@@ -519,7 +519,7 @@ extern "C" fn entry_stub() {
 }
 
 fn world_state(m: &Memory) -> Result<(usize, u8)> {
-    use crate::native::objects::campaign::{globals, world};
+    use eu4_harmony_core_native::objects::campaign::{globals, world};
     let at = m.ptr(m.at(globals::WORLD))?;
     if at == 0 {
         return Err("no world".into());

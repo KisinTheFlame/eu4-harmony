@@ -41,20 +41,19 @@
 //! The steps are laid out and taken as a whole by `super::course`, over what
 //! each does in the game; here are the game's own steps and the hooks that
 //! hand them over (`super`'s `InGame`).
-use crate::base::called_by_game;
-use crate::{
-    base::notice::Message,
-    native::game_string,
-    native::game_text,
-    native::hooks::Call,
-    native::memory::Memory,
-    native::objects::{
+use crate::sessions;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_base::notice::Message;
+use eu4_harmony_core_native::{
+    game_string, game_text,
+    hooks::Call,
+    memory::Memory,
+    objects::{
         application,
         campaign::{load_request, map_manager as manager_fields, world},
         gui,
     },
-    native::points::{Function, GameFunction, Point},
-    session::sessions,
+    points::{Function, GameFunction, Point},
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -138,7 +137,7 @@ pub(super) fn ironman(m: &Memory) -> bool {
         Ok(b) => b != 0,
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
-            crate::base::broken_invariant(&REPORTED, format_args!("leave: cannot read ironman flag: {e}"));
+            eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("leave: cannot read ironman flag: {e}"));
             false
         }
     }
@@ -242,7 +241,7 @@ pub(super) fn defer_load_end() {
 
 fn reset_before(_call: &mut Call) {
     if DEFERRED_LOAD_END.swap(false, Ordering::AcqRel) {
-        sessions::ending(crate::session::sessions::End::Load);
+        sessions::ending(crate::sessions::End::Load);
     }
 }
 
@@ -375,16 +374,16 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
     // `0x5d0580` opens the target `.eu4` file (`0x1710440`) before resetting
     // the world or calling `0x5cdc60`. Wait for any in-flight background
     // compression first so its rename does not collide with that open handle.
-    crate::session::saves::wait_background_save();
+    crate::saves::wait_background_save();
     let took = Took::begin();
     let code = unsafe { ORIGINAL.get()(request) };
     let loaded = Loaded::of(code);
     let outcome = scope.finish(loaded, sessions::last_load_read());
-    log!("leave: the in-game load answered {loaded:?}, {}; {}", took.end(), crate::base::heap::split());
+    log!("leave: the in-game load answered {loaded:?}, {}; {}", took.end(), eu4_harmony_core_base::heap::split());
     let restore_mode = match outcome {
         LoadOutcome::Succeeded { setup_save_waited } => {
             if let Some(cloud) = request_cloud {
-                match m.ptr(m.at(crate::native::objects::campaign::globals::WORLD)) {
+                match m.ptr(m.at(eu4_harmony_core_native::objects::campaign::globals::WORLD)) {
                     Ok(world_ptr) if world_ptr != 0 => {
                         if let Err(e) = m.write(world_ptr + world::CLOUD_IRONMAN, &[u8::from(cloud != 0)]) {
                             log!("leave: cannot update world cloud-ironman flag after load: {e}");
@@ -425,7 +424,7 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
 pub(super) fn return_in_process(m: &Memory, app: usize) -> Result<(), String> {
     match in_process_return(m, app) {
         Ok(()) => {
-            log!("leave: the main menu takes over at the application's next switch; {}", crate::base::heap::split());
+            log!("leave: the main menu takes over at the application's next switch; {}", eu4_harmony_core_base::heap::split());
             Ok(())
         }
         Err(why) => {
@@ -479,19 +478,19 @@ pub(super) fn stay(m: &Memory) {
 
 /// The player hears that the ironman exit save failed.
 pub(super) fn save_failed() {
-    crate::base::notice::post("ironman save failed", crate::base::notice::Repeat::Always, Message::new("EU4HARMONY_IRONMAN_SAVE_FAILED"));
+    eu4_harmony_core_base::notice::post("ironman save failed", eu4_harmony_core_base::notice::Repeat::Always, Message::new("EU4HARMONY_IRONMAN_SAVE_FAILED"));
 }
 
 /// Every in-game load: its steps, around the game's own (`super::course`).
 #[called_by_game]
 unsafe extern "C" fn in_game_load(request: usize) -> u32 {
-    let Some(m) = crate::native::memory().copied() else { return ORIGINAL.get()(request) };
-    crate::base::guarded("in-game load", || {
+    let Some(m) = eu4_harmony_core_native::memory().copied() else { return ORIGINAL.get()(request) };
+    eu4_harmony_core_base::guarded("in-game load", || {
         if LOADING_IN_GAME.load(Ordering::Acquire) {
             log!("leave: refused a re-entrant in-game load while another load is already running");
             return 1;
         }
-        if crate::session::day::in_day() {
+        if crate::day::in_day() {
             log!("leave: refused an in-game load while a daily update is on the stack");
             return 1;
         }
@@ -507,8 +506,8 @@ unsafe extern "C" fn in_game_load(request: usize) -> u32 {
 /// a C string of game text.
 #[called_by_game]
 extern "C" fn question_text(out: usize, key: usize, values: usize, name: usize) {
-    let m = crate::native::hooked_memory();
-    if let Err(e) = crate::native::game_string::localize_into(&m, out, key, values, 1) {
+    let m = eu4_harmony_core_native::hooked_memory();
+    if let Err(e) = eu4_harmony_core_native::game_string::localize_into(&m, out, key, values, 1) {
         log!("leave: the load question's text: {e}");
         return;
     }
@@ -518,7 +517,7 @@ extern "C" fn question_text(out: usize, key: usize, values: usize, name: usize) 
     let saved = (|| {
         let end = (0..1024).find(|&i| m.u8(name + i).is_ok_and(|b| b == 0)).ok_or("the save's name has no end")?;
         let name: String = game_text::chars(&m.bytes(name, end)?).map(|(c, _)| c).collect();
-        let words = crate::base::loc::framework(crate::base::lang::player(), "EU4HARMONY_CONFIRM_LOAD_IRONMAN", &[("NAME", &name)]);
+        let words = eu4_harmony_core_base::loc::framework(eu4_harmony_core_base::lang::player(), "EU4HARMONY_CONFIRM_LOAD_IRONMAN", &[("NAME", &name)]);
         game_string::read(&m, out)?;
         unsafe { game_string::truncate(out as *mut u8, 0) };
         game_string::append_checked(&m, out, &game_text::from_str(&words))
@@ -572,7 +571,7 @@ extern "C" fn returning() {
     if let Some(h) = super::hooks() {
         (h.ui_still)("EU4HARMONY_STILL_RETURN");
     }
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     COURSE.returning(&mut InGame::new(&m));
 }
 
@@ -591,14 +590,14 @@ static ORIGINAL_RESTART: Function<Restart> = Function::new();
 /// restarts, or returns in process, or stays in the session.
 #[called_by_game]
 unsafe extern "C" fn restart(app: usize, argument: usize) -> usize {
-    let Some(m) = crate::native::memory().copied() else { return ORIGINAL_RESTART.get()(app, argument) };
-    crate::base::guarded("return to the main menu", || COURSE.restart(&mut InGame { app, argument, ..InGame::new(&m) }))
+    let Some(m) = eu4_harmony_core_native::memory().copied() else { return ORIGINAL_RESTART.get()(app, argument) };
+    eu4_harmony_core_base::guarded("return to the main menu", || COURSE.restart(&mut InGame { app, argument, ..InGame::new(&m) }))
 }
 
 /// Takes the session down as the in-game load does before it reads a save,
 /// with the game's history, then makes a main menu as startup does and
 /// switches the application to it.
-fn in_process_return(m: &Memory, app: usize) -> crate::base::Result<()> {
+fn in_process_return(m: &Memory, app: usize) -> eu4_harmony_core_base::Result<()> {
     let manager = map_manager(m)?.ok_or("no game is going on")?;
     let hooks = super::hooks().ok_or("session transition hooks are not wired")?;
     (hooks.around_in_process_reset)(m, manager, &mut || {
@@ -623,7 +622,7 @@ fn in_process_return(m: &Memory, app: usize) -> crate::base::Result<()> {
 /// message icons let go (docs/game/interface/main-menu.md). The game's in-game load
 /// does that before it looks at its save's name, and given none stops there
 /// and answers 1 (`0x5d06c4`): so it is called with no name.
-fn take_the_interface_down(m: &Memory, manager: usize) -> crate::base::Result<()> {
+fn take_the_interface_down(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<()> {
     let mut request = [0usize; load_request::SIZE / 8];
     request[(load_request::NAME + game_string::CAPACITY) / 8] = game_string::INLINE;
     request[load_request::MAP_MANAGER / 8] = manager;
@@ -637,9 +636,9 @@ fn take_the_interface_down(m: &Memory, manager: usize) -> crate::base::Result<()
 /// Makes a main menu as startup does, switches the application to it at its
 /// next frame, which lets the idler it leaves go, and reads the continue
 /// information again.
-fn main_menu(m: &Memory, app: usize) -> crate::base::Result<()> {
+fn main_menu(m: &Memory, app: usize) -> eu4_harmony_core_base::Result<()> {
     let (first, second) = (m.ptr(app + application::MAIN_MENU_ARGS.0)?, m.ptr(app + application::MAIN_MENU_ARGS.1)?);
-    let memory = crate::native::game_heap::new(m, MAIN_MENU_SIZE)?;
+    let memory = eu4_harmony_core_native::game_heap::new(m, MAIN_MENU_SIZE)?;
     if memory == 0 {
         return Err("no memory for the main menu".into());
     }
@@ -654,7 +653,7 @@ fn main_menu(m: &Memory, app: usize) -> crate::base::Result<()> {
     }
     // Wait for any background compression (e.g. an ironman exit save) before
     // `0x212810` opens the newest save to refresh the continue box.
-    crate::session::saves::wait_background_save();
+    crate::saves::wait_background_save();
     CONTINUE.call(m, [app])?;
     Ok(())
 }
@@ -680,7 +679,7 @@ fn intro_elapsed(fade_in_done: f32, gui_start_move: f32) -> f32 {
 }
 
 /// Configures `frontend` to skip its intro fade and reach `ShowPage` on Frame 1.
-fn arm_skip_intro(m: &Memory, frontend: usize) -> crate::base::Result<()> {
+fn arm_skip_intro(m: &Memory, frontend: usize) -> eu4_harmony_core_base::Result<()> {
     if m.ptr(frontend)? != m.at(gui::classes::MAIN_MENU) {
         return Err("unexpected main menu object".into());
     }
@@ -725,7 +724,7 @@ fn took_over(call: &mut Call) {
 /// page 0 (with its panel slide-in) on that frame.
 #[called_by_game]
 unsafe extern "C" fn slide_load_screen(dt: f32) -> u8 {
-    if crate::base::thread_id() == crate::base::main_thread() && SKIP_INTRO.swap(0, Ordering::Relaxed) != 0 {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() && SKIP_INTRO.swap(0, Ordering::Relaxed) != 0 {
         log!("leave: skipped the main menu's fade and loading screen");
         return 0;
     }
@@ -753,7 +752,7 @@ extern "C" fn setup_back(app: usize) -> bool {
     if let Some(h) = super::hooks() {
         (h.ui_still)("EU4HARMONY_STILL_RETURN");
     }
-    let m = crate::native::hooked_memory();
+    let m = eu4_harmony_core_native::hooked_memory();
     let took = Took::begin();
     let back = RESET_GAME.call(&m, [app, 0]).and_then(|_| {
         log!("leave: the single player setup was left; the world reset with the history, {}", took.end());
@@ -789,12 +788,12 @@ extern "C" fn setup_back_stub() {
 /// How long a piece of leaving took, and what it did to memory, for the log.
 struct Took {
     at: std::time::Instant,
-    memory: crate::base::heap::Change,
+    memory: eu4_harmony_core_base::heap::Change,
 }
 
 impl Took {
     fn begin() -> Self {
-        Self { at: std::time::Instant::now(), memory: crate::base::heap::Change::begin() }
+        Self { at: std::time::Instant::now(), memory: eu4_harmony_core_base::heap::Change::begin() }
     }
 
     fn end(&self) -> String {
@@ -853,8 +852,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(SETUP_BACK_RESTART_DONE, "48 8d 8b 88 00 00 00", "setup back restart argument"),
         Point::observe(WRITE_SAVE, "48 89 5c 24 10 57 48 83 ec 20 48 8b f9", "save write", 1, None, Some(save_written)),
         Point::observe(
-            crate::native::objects::campaign::functions::MOVE_FILE,
-            crate::native::objects::campaign::functions::MOVE_FILE_BYTES,
+            eu4_harmony_core_native::objects::campaign::functions::MOVE_FILE,
+            eu4_harmony_core_native::objects::campaign::functions::MOVE_FILE_BYTES,
             "ironman save file move",
             2,
             None,
@@ -918,7 +917,7 @@ pub fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_game::buffers::{Image, Object};
+    use eu4_harmony_core_native::test_image::{Image, Object};
 
     #[test]
     fn intro_elapsed_clears_fade_and_slide_thresholds() {
@@ -1025,7 +1024,9 @@ mod tests {
         let primary_ret = base + IRONMAN_PRIMARY_MOVE_RET;
         assert!(!is_ironman_primary_move_caller(backup_ret, primary_ret));
         assert!(is_ironman_primary_move_caller(primary_ret, primary_ret));
-        assert!(points().iter().any(|p| matches!(p.place, crate::native::points::Place::Rva(crate::native::objects::campaign::functions::MOVE_FILE))));
-        assert!(points().iter().any(|p| matches!(p.place, crate::native::points::Place::Rva(IRONMAN_PRIMARY_MOVE_RET))));
+        assert!(points()
+            .iter()
+            .any(|p| matches!(p.place, eu4_harmony_core_native::points::Place::Rva(eu4_harmony_core_native::objects::campaign::functions::MOVE_FILE))));
+        assert!(points().iter().any(|p| matches!(p.place, eu4_harmony_core_native::points::Place::Rva(IRONMAN_PRIMARY_MOVE_RET))));
     }
 }
