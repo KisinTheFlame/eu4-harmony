@@ -2,17 +2,24 @@
 //!
 //! 1. **Legacy escapes**: three-byte escapes (`0x10..=0x13` + low/high UTF-16
 //!    bytes) used by older CJK language mods and saves are decoded to UTF-8.
-//! 2. **Localisation import** (`0x16fd650` -> `0x16fa8d0`): intercepts UTF-8
-//!    entries before the game narrows them to Windows-1252, decoding legacy
-//!    escapes when present.
-//! 3. **Script & binary lexers** (`0x170e700`, `0x170ebf0`): decodes legacy
-//!    escapes in place on each newly produced token buffer so the rest of the
-//!    game sees only game text.
+//! 2. **Localisation YAML parser & import** (`0x16fc3d0`, `0x16fd650` ->
+//!    `0x16fa8d0`): wraps BOM-less valid UTF-8 `.yml` buffers with a leading
+//!    UTF-8 BOM so the game parses them, then intercepts UTF-8 entries before
+//!    the game narrows them to Windows-1252, decoding legacy escapes when
+//!    present.
+//! 3. **Script & binary lexers** (`0x170e700`, `0x170ebf0`): skips a leading
+//!    UTF-8 BOM on text script streams, decodes legacy escapes, and normalizes
+//!    valid UTF-8 tokens into game text in place so the rest of the game sees
+//!    only game text.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
+use eu4_harmony_core_native::objects::stream::{FILE_VTABLE as FILE_STREAM_VTABLE, VTABLE as MEMORY_STREAM_VTABLE};
 use eu4_harmony_core_native::points::{Function, Point};
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
 
 // ---------- legacy escapes ----------
 
@@ -50,17 +57,57 @@ pub(super) fn decode_legacy(text: &[u8]) -> Option<Vec<u8>> {
     found.then_some(out)
 }
 
-// ---------- localisation import ----------
+// ---------- localisation YAML parser & import ----------
 
+const PARSE_LOCALISATION: usize = 0x16fc3d0;
 const IMPORT: usize = 0x16fd650;
 const REGISTER: usize = 0x16fa8d0;
 
+static PARSE_LOCALISATION_ORIGINAL: Function<ParseLocalisation> = Function::new();
 static IMPORT_ORIGINAL: Function<Import> = Function::new();
 static REGISTER_AT: Function<Register> = Function::new();
 static KEPT: AtomicU64 = AtomicU64::new(0);
 /// Entries that are not UTF-8, left to the game's own conversion.
 static LEFT: AtomicU64 = AtomicU64::new(0);
 static LEGACY: AtomicU64 = AtomicU64::new(0);
+static BOMLESS_LOCALISATION: AtomicU64 = AtomicU64::new(0);
+
+type ParseLocalisation = unsafe extern "C" fn(usize, *const [usize; 3], *const u8, usize, usize, usize);
+
+/// Prepends a UTF-8 BOM to a non-empty BOM-less valid UTF-8 localisation
+/// buffer so `0x16fc3d0` parses it instead of rejecting it.
+fn wrap_bomless_utf8(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.is_empty() || bytes.starts_with(&UTF8_BOM) || std::str::from_utf8(bytes).is_err() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(UTF8_BOM.len() + bytes.len());
+    out.extend_from_slice(&UTF8_BOM);
+    out.extend_from_slice(bytes);
+    Some(out)
+}
+
+#[called_by_game]
+unsafe extern "C" fn parse_localisation(out_doc: usize, bytes_vec: *const [usize; 3], filename: *const u8, on_lang: usize, on_entry: usize, context: usize) {
+    let original = PARSE_LOCALISATION_ORIGINAL.get();
+    let wrapped = eu4_harmony_core_base::guarded("localisation BOM wrapper", || {
+        if bytes_vec.is_null() {
+            return None;
+        }
+        let [begin, end, _] = *bytes_vec;
+        if begin == 0 || end <= begin {
+            return None;
+        }
+        wrap_bomless_utf8(std::slice::from_raw_parts(begin as *const u8, end - begin))
+    });
+    if let Some(with_bom) = wrapped {
+        BOMLESS_LOCALISATION.fetch_add(1, Ordering::Relaxed);
+        let ptr = with_bom.as_ptr() as usize;
+        let fake = [ptr, ptr + with_bom.len(), ptr + with_bom.capacity()];
+        original(out_doc, &raw const fake, filename, on_lang, on_entry, context);
+    } else {
+        original(out_doc, bytes_vec, filename, on_lang, on_entry, context);
+    }
+}
 
 #[repr(C)]
 struct Context {
@@ -102,74 +149,228 @@ unsafe extern "C" fn import(key: *const u8, value: *const u8, version: u32, unus
     }
 }
 
-/// Entries converted here, of them those with legacy escapes, and entries
-/// left to the game's conversion.
-pub(super) fn localisation_counts() -> (u64, u64, u64) {
-    (KEPT.load(Ordering::Relaxed), LEGACY.load(Ordering::Relaxed), LEFT.load(Ordering::Relaxed))
+/// Entries converted here, of them those with legacy escapes, entries left to
+/// the game's conversion, and BOM-less UTF-8 localisation files wrapped.
+pub(super) fn localisation_counts() -> (u64, u64, u64, u64) {
+    (KEPT.load(Ordering::Relaxed), LEGACY.load(Ordering::Relaxed), LEFT.load(Ordering::Relaxed), BOMLESS_LOCALISATION.load(Ordering::Relaxed))
 }
 
 // ---------- script & binary lexers ----------
 
 const TEXT_TOKEN: usize = 0x170e700;
 const BINARY_TOKEN: usize = 0x170ebf0;
+const LEXER_STREAM: usize = 0x08;
 const TEXT: usize = 0x18;
 const TEXT_SIZE: usize = 0x200;
 const PEEKED: usize = 0x21c;
 
+const STREAM_LAST_CHAR: usize = 0x0c;
+const STREAM_READ_BYTES: usize = 0x20;
+const STREAM_SEEK: usize = 0x60;
+const STREAM_POSITION: usize = 0x80;
+
 static TEXT_ORIGINAL: Function<NextToken> = Function::new();
 static BINARY_ORIGINAL: Function<NextToken> = Function::new();
 static DECODED: AtomicU64 = AtomicU64::new(0);
+static NORMALIZED: AtomicU64 = AtomicU64::new(0);
+static BOM_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
 type NextToken = unsafe extern "C" fn(usize) -> i32;
+type StreamReadBytes = unsafe extern "C" fn(usize, *mut u8, i32) -> u8;
+type StreamSeek = unsafe extern "C" fn(usize, i32) -> u8;
+type StreamPosition = unsafe extern "C" fn(usize) -> i64;
 
-/// Decodes the escapes in a finished token's text, in place; the decoded
-/// text is never longer.
-unsafe fn decode_token(lexer: usize) {
-    let text = (lexer + TEXT) as *mut u8;
-    let len = (0..TEXT_SIZE).position(|i| *text.add(i) == 0).unwrap_or(TEXT_SIZE - 1);
+thread_local! {
+    /// Recursion depth in `next_token`: `0x170e700` skips comment lines (`#`,
+    /// `!`, `;`) by tail-recursing through vtable `+0x08`, so only the
+    /// outermost call may skip a BOM or normalize the finished token (preventing
+    /// non-idempotent double normalization after comments).
+    static NEXT_TOKEN_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Advances past a leading UTF-8 BOM at offset 0 of a `CMemoryStream` or
+/// `CFile` without disturbing line counts, putback state or EOF flags.
+/// Alternate `CMemoryStream` vtable `0x1d92200` is used only for Steam Cloud
+/// saves written by the game itself (no BOM) and is intentionally skipped.
+unsafe fn skip_utf8_bom(stream: usize, mem_vtable: usize, file_vtable: usize) -> bool {
+    if stream == 0 || *((stream + STREAM_LAST_CHAR) as *const u16) != 0 {
+        return false;
+    }
+    let vtable = *(stream as *const usize);
+    if vtable != mem_vtable && vtable != file_vtable {
+        return false;
+    }
+    let get_pos: StreamPosition = std::mem::transmute(*((vtable + STREAM_POSITION) as *const usize));
+    if get_pos(stream) != 0 {
+        return false;
+    }
+    let read_bytes: StreamReadBytes = std::mem::transmute(*((vtable + STREAM_READ_BYTES) as *const usize));
+    let mut buf = [0u8; 3];
+    if read_bytes(stream, buf.as_mut_ptr(), 3) != 0 && buf == UTF8_BOM {
+        return true;
+    }
+    let seek: StreamSeek = std::mem::transmute(*((vtable + STREAM_SEEK) as *const usize));
+    let _ = seek(stream, 0);
+    false
+}
+
+/// Whether valid UTF-8 `s` contains any non-ASCII character that has a
+/// single-byte Windows-1252 form in game text (avoiding allocation for pure
+/// CJK UTF-8 tokens).
+fn has_utf8_win1252(s: &str) -> bool {
+    s.chars().any(|c| (c as u32) >= 0x80 && game_text::single_byte(c as u32).is_some())
+}
+
+/// Normalizes a token's raw bytes into game text: converts valid UTF-8
+/// characters that have a single-byte Windows-1252 form (such as `·`, `§`,
+/// `é`, `—`, `…`) and decodes legacy three-byte escapes when present (including
+/// tokens that mix both). Returns `None` when the bytes already are game text.
+fn normalize_token(bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        let has_1252 = has_utf8_win1252(s);
+        let has_legacy = bytes.iter().any(|b| (0x10..=0x13).contains(b));
+        if !has_1252 && !has_legacy {
+            return None;
+        }
+        if has_1252 {
+            let text = game_text::from_str(s);
+            if let Some(decoded) = decode_legacy(&text) {
+                return Some((decoded, true));
+            }
+            return Some((text, false));
+        }
+        return decode_legacy(bytes).map(|decoded| (decoded, true));
+    }
+    let decoded = decode_legacy(bytes)?;
+    if let Ok(s) = std::str::from_utf8(&decoded) {
+        if has_utf8_win1252(s) {
+            return Some((game_text::from_str(s), true));
+        }
+    }
+    Some((decoded, true))
+}
+
+/// Scans a NUL-terminated token buffer in a single pass, returning its byte
+/// length and whether any byte could need legacy decoding or UTF-8
+/// normalization (`>= 0x80` or `0x10..=0x13`).
+unsafe fn scan_token(text: *const u8) -> (usize, bool) {
+    let mut i = 0;
+    let mut needs_work = false;
+    while i < TEXT_SIZE - 1 {
+        let b = *text.add(i);
+        if b == 0 {
+            break;
+        }
+        if b >= 0x80 || (0x10..=0x13).contains(&b) {
+            needs_work = true;
+        }
+        i += 1;
+    }
+    (i, needs_work)
+}
+
+/// Decodes legacy escapes or normalizes UTF-8 in a finished token's text, in
+/// place; the result is never longer than the input.
+unsafe fn decode_token_slice(text: *mut u8, len: usize) {
     let bytes = std::slice::from_raw_parts(text, len);
-    if let Some(decoded) = decode_legacy(bytes) {
-        if decoded.len() <= len {
-            std::ptr::copy_nonoverlapping(decoded.as_ptr(), text, decoded.len());
-            *text.add(decoded.len()) = 0;
-            DECODED.fetch_add(1, Ordering::Relaxed);
+    if let Some((converted, was_legacy)) = normalize_token(bytes) {
+        if converted.len() <= len {
+            std::ptr::copy_nonoverlapping(converted.as_ptr(), text, converted.len());
+            *text.add(converted.len()) = 0;
+            if was_legacy {
+                DECODED.fetch_add(1, Ordering::Relaxed);
+            } else {
+                NORMALIZED.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
 
-unsafe fn next_token(lexer: usize, original: &Function<NextToken>) -> i32 {
+unsafe fn next_token_with(lexer: usize, original: NextToken, skip_bom: bool) -> i32 {
     // A peeked token was decoded when it was read.
     let peeked = *((lexer + PEEKED) as *const u8) != 0;
-    let next = original.get();
-    let result = next(lexer);
-    if result != 0 && !peeked {
-        eu4_harmony_core_base::guarded("legacy escapes in a token", || decode_token(lexer));
+    let outer = NEXT_TOKEN_DEPTH.with(|d| {
+        let cur = d.get();
+        d.set(cur + 1);
+        cur == 0
+    });
+    struct DepthGuard;
+    impl Drop for DepthGuard {
+        fn drop(&mut self) {
+            NEXT_TOKEN_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+    let _guard = DepthGuard;
+
+    if outer && skip_bom && !peeked {
+        let stream = *((lexer + LEXER_STREAM) as *const usize);
+        if stream != 0 && *((stream + STREAM_LAST_CHAR) as *const u16) == 0 {
+            eu4_harmony_core_base::guarded("script UTF-8 BOM", || {
+                let m = eu4_harmony_core_native::hooked_memory();
+                if skip_utf8_bom(stream, m.at(MEMORY_STREAM_VTABLE), m.at(FILE_STREAM_VTABLE)) {
+                    BOM_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+    }
+
+    let result = original(lexer);
+    if outer && result != 0 && !peeked {
+        let text = (lexer + TEXT) as *mut u8;
+        let (len, needs_work) = scan_token(text);
+        if needs_work {
+            eu4_harmony_core_base::guarded("script token normalization", || decode_token_slice(text, len));
+        }
     }
     result
 }
 
 #[called_by_game]
 unsafe extern "C" fn text_token(lexer: usize) -> i32 {
-    next_token(lexer, &TEXT_ORIGINAL)
+    next_token_with(lexer, TEXT_ORIGINAL.get(), true)
 }
 
 #[called_by_game]
 unsafe extern "C" fn binary_token(lexer: usize) -> i32 {
-    next_token(lexer, &BINARY_ORIGINAL)
+    next_token_with(lexer, BINARY_ORIGINAL.get(), false)
 }
 
-/// How many tokens had legacy escapes, for the log.
-pub(super) fn decoded_tokens() -> u64 {
-    DECODED.load(Ordering::Relaxed)
+/// Counts for the startup log: tokens with legacy escapes, UTF-8 tokens
+/// normalized to game text, and script streams whose leading UTF-8 BOM was
+/// skipped.
+pub(super) fn token_counts() -> (u64, u64, u64) {
+    (DECODED.load(Ordering::Relaxed), NORMALIZED.load(Ordering::Relaxed), BOM_SKIPPED.load(Ordering::Relaxed))
 }
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace(
+            PARSE_LOCALISATION,
+            "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48",
+            "localisation YAML parser",
+            parse_localisation as ParseLocalisation,
+            &PARSE_LOCALISATION_ORIGINAL,
+        ),
+        Point::keep(
+            0x16fc40fusize,
+            "48 8b 02 80 38 ef 0f 85 d9 0f 00 00 80 78 01 bb 0f 85 cf 0f 00 00 80 78 02 bf 0f 85 c5 0f 00 00",
+            "localisation YAML BOM check",
+        ),
+        Point::keep(0x16fc4d5usize, "49 8b 45 08 49 2b 45 00", "localisation YAML buffer length"),
         Point::replace(IMPORT, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "localisation entry import", import as Import, &IMPORT_ORIGINAL),
         Point::keep(REGISTER, "44 89 4c 24 20 4c 89 44 24 18 53 57 41 55 41 56", "localisation entry registration").recorded(REGISTER_AT.slot()),
         // How the import reads its context and calls the registration.
         Point::keep(0x16fd720usize, "48 8b 84 24 a0 00 00 00 48 8b 48 10 44 8b 08 0f b6 50 04 eb 2d", "localisation import context"),
         Point::replace(TEXT_TOKEN, "40 57 48 83 ec 40 80 b9 1c 02 00 00 01 48 8b f9", "script lexer next token", text_token as NextToken, &TEXT_ORIGINAL),
+        Point::keep(0x170e727usize, "48 8b 59 08 48 8b cb 48 89 6c 24 58 48 8b 03 ff 50 08", "script lexer stream read").uses(&[LEXER_STREAM]),
+        Point::keep(0x171ee10usize, "0f b6 41 0c 48 8b d1 3c 0a 75 03 ff 41 08 80 79 0d 00", "memory stream last char and putback").uses(&[STREAM_LAST_CHAR]),
+        Point::keep(0x1710680usize, "40 53 48 83 ec 20 0f b6 41 0c 48 8b d9 3c 0a 75 03 ff 41 08 80 79 0d 00", "file stream last char and putback")
+            .uses(&[STREAM_LAST_CHAR]),
+        Point::method(MEMORY_STREAM_VTABLE, STREAM_READ_BYTES, 0x171eed0, "memory stream ReadBytes"),
+        Point::method(MEMORY_STREAM_VTABLE, STREAM_SEEK, 0x171efb0, "memory stream Seek"),
+        Point::method(MEMORY_STREAM_VTABLE, STREAM_POSITION, 0x153d4a0, "memory stream GetPosition"),
+        Point::method(FILE_STREAM_VTABLE, STREAM_READ_BYTES, 0x17106f0, "file stream ReadBytes"),
+        Point::method(FILE_STREAM_VTABLE, STREAM_SEEK, 0x1710b00, "file stream Seek"),
         Point::replace(
             BINARY_TOKEN,
             "48 89 5c 24 20 55 56 57 48 8b ec 48 83 ec 40 48",
@@ -205,8 +406,186 @@ mod tests {
         let mut lexer = vec![0u8; 0x220];
         let escaped = b"\x10\x4a\x53\x10\x4a\x53 x";
         lexer[TEXT..TEXT + escaped.len()].copy_from_slice(escaped);
-        unsafe { decode_token(lexer.as_ptr() as usize) };
+        let text = unsafe { lexer.as_mut_ptr().add(TEXT) };
+        let (len, needs_work) = unsafe { scan_token(text) };
+        assert!(needs_work);
+        assert_eq!(len, escaped.len());
+        unsafe { decode_token_slice(text, len) };
         let end = lexer[TEXT..].iter().position(|&b| b == 0).unwrap();
         assert_eq!(&lexer[TEXT..TEXT + end], "半半 x".as_bytes());
+    }
+
+    #[test]
+    fn utf8_tokens_normalize_win1252_chars_in_place_and_leave_raw_1252_alone() {
+        // UTF-8 middle dot, color code, Latin accented letter, em-dash, ellipsis.
+        let mut lexer = vec![0u8; 0x220];
+        let utf8 = "路易·菲利普 §Yé—…§!".as_bytes();
+        lexer[TEXT..TEXT + utf8.len()].copy_from_slice(utf8);
+        let text = unsafe { lexer.as_mut_ptr().add(TEXT) };
+        let (len, needs_work) = unsafe { scan_token(text) };
+        assert!(needs_work);
+        unsafe { decode_token_slice(text, len) };
+        let end = lexer[TEXT..].iter().position(|&b| b == 0).unwrap();
+        assert_eq!(&lexer[TEXT..TEXT + end], game_text::from_str("路易·菲利普 §Yé—…§!").as_slice());
+
+        // Pure ASCII needs no work in the hot-path scanner.
+        let mut ascii = vec![0u8; 0x220];
+        ascii[TEXT..TEXT + 10].copy_from_slice(b"government");
+        let (alen, aneeds) = unsafe { scan_token(ascii.as_ptr().add(TEXT)) };
+        assert_eq!((alen, aneeds), (10, false));
+
+        // Pure CJK UTF-8 (no Win-1252 chars) already is game text -> no rewrite needed.
+        assert_eq!(normalize_token("朱祁镇".as_bytes()), None);
+        // Supplementary-plane CJK (e.g. U+241FC) stays intact UTF-8.
+        assert_eq!(normalize_token("陈𤇼".as_bytes()), None);
+        // Raw Windows-1252 (invalid UTF-8) is left untouched.
+        assert_eq!(normalize_token(b"J\xe1nos \xb7 \xa7Y"), None);
+    }
+
+    #[test]
+    fn mixed_legacy_escapes_and_utf8_win1252_both_convert() {
+        // UTF-8 color code §Y + legacy escape 半.
+        let mixed_color = b"\xc2\xa7Y\x10\x4a\x53";
+        assert_eq!(normalize_token(mixed_color), Some((game_text::from_str("§Y半"), true)));
+        // Legacy escape 半 + UTF-8 middle dot ·.
+        let mixed_dot = b"\x10\x4a\x53\xc2\xb7";
+        assert_eq!(normalize_token(mixed_dot), Some((game_text::from_str("半·"), true)));
+        // Legacy escape whose payload bytes are UTF-8 of Win-1252 (as in .yml): U+5380 -> \x10 \x80 \x53.
+        let utf8_escaped = "\x10\u{20ac}S".as_bytes();
+        assert_eq!(normalize_token(utf8_escaped), Some(("\u{5380}".as_bytes().to_vec(), true)));
+    }
+
+    #[test]
+    fn recursive_comment_next_token_normalizes_only_once() {
+        // Simulate 0x170e700 tail-recursing on comment lines: inner call writes
+        // UTF-8 "Ã©" (C3 83 C2 A9) which normalizes once to b"\xc3\xa9". A
+        // second normalization pass would corrupt it into b"\xe9".
+        unsafe extern "C" fn fake_comment_lexer(lexer: usize) -> i32 {
+            let depth = NEXT_TOKEN_DEPTH.with(Cell::get);
+            if depth < 3 {
+                return next_token_with(lexer, fake_comment_lexer, false);
+            }
+            let raw = "Ã©".as_bytes();
+            let text = (lexer + TEXT) as *mut u8;
+            std::ptr::copy_nonoverlapping(raw.as_ptr(), text, raw.len());
+            *text.add(raw.len()) = 0;
+            1
+        }
+        let mut lexer = vec![0u8; 0x220];
+        let res = unsafe { next_token_with(lexer.as_mut_ptr() as usize, fake_comment_lexer, false) };
+        assert_eq!(res, 1);
+        assert_eq!(NEXT_TOKEN_DEPTH.with(Cell::get), 0);
+        let end = lexer[TEXT..].iter().position(|&b| b == 0).unwrap();
+        assert_eq!(&lexer[TEXT..TEXT + end], b"\xc3\xa9");
+    }
+
+    #[test]
+    fn wraps_bomless_valid_utf8_localisation_only() {
+        let plain = "l_english:\n KEY:0 \"值\"\n".as_bytes();
+        let wrapped = wrap_bomless_utf8(plain).unwrap();
+        assert!(wrapped.starts_with(&UTF8_BOM));
+        assert_eq!(&wrapped[3..], plain);
+
+        // Short (<3 byte) valid UTF-8 is wrapped too (avoiding OOB BOM read).
+        assert_eq!(wrap_bomless_utf8(b"a"), Some(b"\xef\xbb\xbfa".to_vec()));
+
+        let with_bom = [&UTF8_BOM[..], plain].concat();
+        assert_eq!(wrap_bomless_utf8(&with_bom), None);
+        assert_eq!(wrap_bomless_utf8(b""), None);
+        assert_eq!(wrap_bomless_utf8(b"\xff"), None);
+        assert_eq!(wrap_bomless_utf8(b"l_english:\n K:0 \"J\xe1nos\"\n"), None);
+    }
+
+    #[repr(C)]
+    struct FakeStream {
+        vtable: *const [usize; 17],
+        line: i32,
+        last_char: u8,
+        putback: u8,
+        _pad: u16,
+        data: *const u8,
+        len: usize,
+        pos: usize,
+    }
+
+    unsafe extern "C" fn fake_read(stream: usize, dst: *mut u8, count: i32) -> u8 {
+        let s = &mut *(stream as *mut FakeStream);
+        let n = count.max(0) as usize;
+        if s.pos + n > s.len {
+            // Simulate CFile advancing partially on short reads.
+            let avail = s.len.saturating_sub(s.pos);
+            std::ptr::copy_nonoverlapping(s.data.add(s.pos), dst, avail);
+            s.pos += avail;
+            return 0;
+        }
+        std::ptr::copy_nonoverlapping(s.data.add(s.pos), dst, n);
+        s.pos += n;
+        1
+    }
+
+    unsafe extern "C" fn fake_seek(stream: usize, pos: i32) -> u8 {
+        let s = &mut *(stream as *mut FakeStream);
+        s.pos = pos.max(0) as usize;
+        1
+    }
+
+    unsafe extern "C" fn fake_pos(stream: usize) -> i64 {
+        let s = &*(stream as *const FakeStream);
+        s.pos as i64
+    }
+
+    #[test]
+    fn skips_leading_utf8_bom_and_rewinds_otherwise() {
+        let mut vtable = [0usize; 17];
+        vtable[STREAM_READ_BYTES / 8] = fake_read as *const () as usize;
+        vtable[STREAM_SEEK / 8] = fake_seek as *const () as usize;
+        vtable[STREAM_POSITION / 8] = fake_pos as *const () as usize;
+        let vt_addr = &raw const vtable as usize;
+
+        let make =
+            |bytes: &[u8]| FakeStream { vtable: &raw const vtable, line: 1, last_char: 0, putback: 0, _pad: 0, data: bytes.as_ptr(), len: bytes.len(), pos: 0 };
+
+        // Stream with UTF-8 BOM advances to byte 3.
+        let mut with_bom = make(b"\xef\xbb\xbfgovernment = monarchy");
+        assert!(unsafe { skip_utf8_bom(&raw mut with_bom as usize, vt_addr, 0) });
+        assert_eq!(with_bom.pos, 3);
+        // Second call sees pos != 0 and does not touch the stream.
+        assert!(!unsafe { skip_utf8_bom(&raw mut with_bom as usize, vt_addr, 0) });
+        assert_eq!(with_bom.pos, 3);
+
+        // Stream without BOM rewinds cleanly to 0.
+        let mut no_bom = make(b"government = monarchy");
+        assert!(!unsafe { skip_utf8_bom(&raw mut no_bom as usize, vt_addr, 0) });
+        assert_eq!(no_bom.pos, 0);
+
+        // Short (<3 byte) and empty streams rewind cleanly to 0 even after a partial read.
+        let mut short = make(b"\xef\xbb");
+        assert!(!unsafe { skip_utf8_bom(&raw mut short as usize, vt_addr, 0) });
+        assert_eq!(short.pos, 0);
+
+        let mut empty = make(b"");
+        assert!(!unsafe { skip_utf8_bom(&raw mut empty as usize, vt_addr, 0) });
+        assert_eq!(empty.pos, 0);
+
+        // Exact 3-byte BOM-only stream advances to 3.
+        let mut bom_only = make(b"\xef\xbb\xbf");
+        assert!(unsafe { skip_utf8_bom(&raw mut bom_only as usize, vt_addr, 0) });
+        assert_eq!(bom_only.pos, 3);
+
+        // Non-zero last_char or putback short-circuits without touching stream.
+        let mut already_read = make(b"\xef\xbb\xbfabc");
+        already_read.last_char = b'x';
+        assert!(!unsafe { skip_utf8_bom(&raw mut already_read as usize, vt_addr, 0) });
+        assert_eq!(already_read.pos, 0);
+
+        let mut putback = make(b"\xef\xbb\xbfabc");
+        putback.putback = 1;
+        assert!(!unsafe { skip_utf8_bom(&raw mut putback as usize, vt_addr, 0) });
+        assert_eq!(putback.pos, 0);
+
+        // Unrecognized vtable is ignored without touching position.
+        let mut unknown = make(b"\xef\xbb\xbfabc");
+        assert!(!unsafe { skip_utf8_bom(&raw mut unknown as usize, vt_addr + 8, vt_addr + 16) });
+        assert_eq!(unknown.pos, 0);
     }
 }

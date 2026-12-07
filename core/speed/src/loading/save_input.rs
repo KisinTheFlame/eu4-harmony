@@ -28,8 +28,6 @@ fn points() -> Vec<Point> {
         Point::keep(0x74ba03usize, "48 c7 86 c8 74 00 00 00 00 00 00", "world stops borrowing the save description"),
         Point::keep(0x5ccff2usize, "48 89 11 33 c0 48 89 41 08 48 89 41 10 48 89 41 18 48 89 41 20 88 41 28", "save description borrows its source stream")
             .uses(&[ZIPPED]),
-        Point::method(FILE_STREAM, 0x80, 0x1710c10, "file stream position"),
-        Point::method(FILE_STREAM, 0, 0x1710510, "file stream destructor"),
         Point::keep(0x1710c10usize, "48 83 ec 28 48 8b 49 38 48 8b 09 e8 00 80 2e 00", "file stream's file holder").uses(&[FILE_HOLDER]),
         Point::keep(MAKE_STREAM, "4c 8b dc 49 89 5b 08 49 89 6b 10 49 89 73 18 49 89 7b 20", "memory stream constructor"),
     ]
