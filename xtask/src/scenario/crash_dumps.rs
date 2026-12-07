@@ -2,7 +2,9 @@
 //! startup-failure and non-fatal recovery paths on the `dev` build:
 //! 1. Controlled access violation (`[test-switches] crash = true`):
 //!    non-zero crash exit code, `crash:` exception line (`0xc0000005`),
-//!    `crashes\*\minidump.dmp`, and `dbgeng` readable stack.
+//!    `crashes\*\minidump.dmp`, `dbgeng` readable raw stack, and end-to-end
+//!    verification that troubleshooting's `slim_minidump` shrinks the real
+//!    EU4 dump while preserving `.ecxr` / `kn` and multi-thread `~*kn` stacks.
 //! 2. Controlled Rust panic (`[test-switches] panic = true`):
 //!    guarded panic log (`fatal error, ending the game:`) and exit code 3.
 //! 3. Controlled startup failure (`[test-switches] fail-startup = true`):
@@ -98,19 +100,69 @@ impl Scenario for CrashDumps {
         let crash_lines: Vec<String> = log_mark.since(&user.core_log()).into_iter().filter(|l| l.contains("crash:")).collect();
 
         let symbols: Vec<_> = game.build_dir().map(|p| vec![p.to_path_buf()]).unwrap_or_default();
-        let stack = dump
+        let raw_output = dump
             .as_deref()
-            .map(|dump_path| {
-                crate::crash_dump::read_tail(dump_path, &user.logs().join("crash-dumps-check.log"), &symbols, &[".ecxr", "kn 20"], READING_A_DUMP, 24)
+            .and_then(|dump_path| {
+                crate::crash_dump::read_all(
+                    dump_path,
+                    &user.logs().join("crash-dumps-check.log"),
+                    &symbols,
+                    &[".ecxr", "kn 20", ".echo ===THREADS===", "~*kn 6"],
+                    READING_A_DUMP,
+                )
             })
             .unwrap_or_default();
+        let raw_summary = parse_dump_analysis(&raw_output);
+        let stack = raw_summary.exception_tail(24);
 
         let has_exception_log = crash_lines.iter().any(|l| l.contains("0xc0000005"));
-        let stack_readable = stack.iter().any(|l| l.contains("eu4_harmony_core") || l.contains("eu4+"));
+        let stack_readable = raw_summary.exception_readable;
         game.check(ended.as_ref().is_some_and(|e| e.code != 0), format!("expected non-zero crash exit code, saw {ended:?}"))?;
         game.check(has_exception_log, format!("core.log missing 0xc0000005 crash record: {crash_lines:?}"))?;
         game.check(dump.is_some() && dump_bytes > 0, "no game minidump.dmp written in crashes\\")?;
         game.check(stack_readable, format!("minidump stack was not readable: {stack:?}"))?;
+
+        // Slim the real EU4 dump via the production troubleshooting slimmer and
+        // confirm dbgeng still resolves both the faulting exception stack and
+        // the other threads' stacks.
+        let dump_path = dump.as_deref().ok_or_else(|| Stop::Failed("missing minidump.dmp".into()))?;
+        let slim_bytes_buf = eu4_harmony_core_base::troubleshooting::slim_minidump(dump_path)
+            .map_err(|e| Stop::Failed(format!("troubleshooting::slim_minidump failed on {}: {e}", dump_path.display())))?;
+        let slim_dump_bytes = slim_bytes_buf.len() as u64;
+        let slim_dump_path = user.logs().join("crash-dumps-slim.dmp");
+        fs::write(&slim_dump_path, &slim_bytes_buf).map_err(|e| Stop::Failed(format!("write slimmed minidump {}: {e}", slim_dump_path.display())))?;
+        let slim_output = crate::crash_dump::read_all(
+            &slim_dump_path,
+            &user.logs().join("crash-dumps-slim-check.log"),
+            &symbols,
+            &[".ecxr", "kn 20", ".echo ===THREADS===", "~*kn 6"],
+            READING_A_DUMP,
+        )
+        .unwrap_or_default();
+        let slim_summary = parse_dump_analysis(&slim_output);
+        game.check(
+            slim_dump_bytes > 0 && slim_dump_bytes < dump_bytes,
+            format!("slimmed minidump did not shrink raw dump (raw {dump_bytes} bytes, slim {slim_dump_bytes} bytes)"),
+        )?;
+        game.check(
+            dump_bytes <= 8 * 1024 * 1024 || slim_dump_bytes < dump_bytes / 2,
+            format!("slimmed minidump remained too large (raw {dump_bytes} bytes, slim {slim_dump_bytes} bytes)"),
+        )?;
+        game.check(
+            slim_summary.exception_readable && slim_summary.exception_frames >= 2,
+            format!("slimmed minidump faulting stack lost readability (frames={}): {:?}", slim_summary.exception_frames, slim_summary.exception_tail(24)),
+        )?;
+        game.check(
+            slim_summary.threads_total == raw_summary.threads_total && slim_summary.threads_total >= 2,
+            format!("slimmed minidump thread count mismatch (raw {}, slim {})", raw_summary.threads_total, slim_summary.threads_total),
+        )?;
+        game.check(
+            slim_summary.threads_with_multiframe >= raw_summary.threads_with_multiframe && slim_summary.threads_with_multiframe >= 2,
+            format!(
+                "slimmed minidump dropped thread stacks (raw {}/{} multi-frame threads, slim {}/{})",
+                raw_summary.threads_with_multiframe, raw_summary.threads_total, slim_summary.threads_with_multiframe, slim_summary.threads_total
+            ),
+        )?;
 
         // Phase 2: controlled Rust panic (`panic = true`) -> guarded fatal exit code 3.
         let panic_mark = Mark::of(&user);
@@ -191,6 +243,14 @@ impl Scenario for CrashDumps {
             "crash_log_lines": crash_lines,
             "stack": stack,
             "stack_readable": stack_readable,
+            "slim_minidump": {
+                "bytes": slim_dump_bytes,
+                "stack_readable": slim_summary.exception_readable,
+                "exception_frames": slim_summary.exception_frames,
+                "threads_total": slim_summary.threads_total,
+                "threads_with_multiframe": slim_summary.threads_with_multiframe,
+                "raw_threads_with_multiframe": raw_summary.threads_with_multiframe,
+            },
             "panic": {
                 "exit_code": panic_ended.as_ref().map(|e| e.code),
                 "fatal_logged": saw_fatal_log,
@@ -217,6 +277,15 @@ impl Scenario for CrashDumps {
                 text(&record["minidump"]),
                 text(&record["dump_bytes"]),
                 text(&record["stack_readable"])
+            ),
+            format!(
+                "Slimmed troubleshooting minidump: {} bytes, stack readable: {} ({} frames), multi-frame threads: {}/{} (raw {}).",
+                text(&record["slim_minidump"]["bytes"]),
+                text(&record["slim_minidump"]["stack_readable"]),
+                text(&record["slim_minidump"]["exception_frames"]),
+                text(&record["slim_minidump"]["threads_with_multiframe"]),
+                text(&record["slim_minidump"]["threads_total"]),
+                text(&record["slim_minidump"]["raw_threads_with_multiframe"]),
             ),
             format!(
                 "Guarded panic: exit code {}, fatal logged {}. Fail-startup: exit code {}, report.txt recorded {}.",
@@ -246,5 +315,100 @@ struct RemoveDirOnDrop(PathBuf);
 impl Drop for RemoveDirOnDrop {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Debug, Default)]
+struct DumpAnalysis {
+    exception_lines: Vec<String>,
+    exception_readable: bool,
+    exception_frames: usize,
+    threads_total: usize,
+    threads_with_multiframe: usize,
+}
+
+impl DumpAnalysis {
+    fn exception_tail(&self, n: usize) -> Vec<String> {
+        let start = self.exception_lines.len().saturating_sub(n);
+        self.exception_lines[start..].to_vec()
+    }
+}
+
+fn is_stack_frame_line(line: &str) -> bool {
+    let b = line.trim_start().as_bytes();
+    b.len() >= 3 && b[0].is_ascii_hexdigit() && b[1].is_ascii_hexdigit() && b[2] == b' '
+}
+
+fn is_thread_header_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let starts_thread = trimmed.starts_with('.') || trimmed.starts_with('#') || trimmed.bytes().next().is_some_and(|b| b.is_ascii_digit());
+    starts_thread && trimmed.contains(" Id: ") && trimmed.contains(" Teb: ")
+}
+
+fn parse_dump_analysis(output: &str) -> DumpAnalysis {
+    let (exc_part, threads_part) = match output.split_once("===THREADS===") {
+        Some((a, b)) => (a, b),
+        None => (output, ""),
+    };
+    let exception_lines: Vec<String> = exc_part.lines().map(ToOwned::to_owned).collect();
+    let exception_frames = exception_lines.iter().filter(|l| is_stack_frame_line(l)).count();
+    let exception_readable = exception_lines.iter().any(|l| l.contains("eu4_harmony_core") || l.contains("eu4+"));
+
+    let mut threads_total = 0usize;
+    let mut threads_with_multiframe = 0usize;
+    let mut current_frames: Option<usize> = None;
+    for line in threads_part.lines() {
+        if is_thread_header_line(line) {
+            if let Some(frames) = current_frames.take() {
+                if frames >= 2 {
+                    threads_with_multiframe += 1;
+                }
+            }
+            threads_total += 1;
+            current_frames = Some(0);
+        } else if let Some(frames) = current_frames.as_mut() {
+            if is_stack_frame_line(line) {
+                *frames += 1;
+            }
+        }
+    }
+    if let Some(frames) = current_frames {
+        if frames >= 2 {
+            threads_with_multiframe += 1;
+        }
+    }
+
+    DumpAnalysis { exception_lines, exception_readable, exception_frames, threads_total, threads_with_multiframe }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dbgeng_exception_and_thread_stacks() {
+        let sample = "\
+Minidump doesn't have an exception context
+rax=0000000000000000
+00 00000000`0014f100 00007ff6`12345678 eu4_harmony_core!crash_switch+0x12
+01 00000000`0014f140 00007ff6`12349999 eu4+0x769ea0
+===THREADS===
+.  0  Id: 1234.5678 Suspend: 0 Teb: 00000000`00200000 Unfrozen
+ # Child-SP          RetAddr           Call Site
+00 00000000`0014f100 00007ff6`12345678 eu4_harmony_core!crash_switch+0x12
+01 00000000`0014f140 00007ff6`12349999 eu4+0x769ea0
+   1  Id: 1234.5679 Suspend: 0 Teb: 00000000`00202000 Unfrozen
+ # Child-SP          RetAddr           Call Site
+00 00000000`0100f000 00007ffd`11111111 ntdll!NtWaitForSingleObject+0x14
+01 00000000`0100f008 00007ffd`22222222 KERNELBASE!WaitForSingleObjectEx+0x8e
+   2  Id: 1234.567a Suspend: 0 Teb: 00000000`00204000 Unfrozen
+ # Child-SP          RetAddr           Call Site
+00 00000000`0200f000 00000000`00000000 0x0
+";
+        let parsed = parse_dump_analysis(sample);
+        assert!(parsed.exception_readable);
+        assert_eq!(parsed.exception_frames, 2);
+        assert_eq!(parsed.threads_total, 3);
+        assert_eq!(parsed.threads_with_multiframe, 2);
     }
 }
