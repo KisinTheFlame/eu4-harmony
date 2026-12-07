@@ -184,7 +184,7 @@ impl UiHost for LiveHost {
     }
 
     fn display_refresh_rate(&self) -> u32 {
-        crate::render::drawing::display_refresh_rate()
+        crate::render::d3d9::display_refresh_rate()
     }
 
     fn font_system(&self) -> Self::Fonts {
@@ -1778,7 +1778,7 @@ pub fn still(key: &str) {
     }
 }
 
-fn handle(event: input::Event) -> bool {
+pub(crate) fn handle_input(event: input::Event) -> bool {
     let mut guard = UI.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ui) = guard.as_mut() else { return false };
     ui.sync_font_language();
@@ -1814,7 +1814,6 @@ pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool) {
         }
     }
     let ui = guard.as_mut().expect("just made");
-    input::attach(handle);
     let pixels = unsafe { crate::render::d3d9::screen(device) };
     if pixels.0 <= 0.0 || pixels.1 <= 0.0 {
         return;

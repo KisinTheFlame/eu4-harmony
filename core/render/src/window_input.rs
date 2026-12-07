@@ -34,12 +34,9 @@ pub enum Event {
 static ORIGINAL: AtomicIsize = AtomicIsize::new(0);
 static INPUT: WindowInput = WindowInput::new();
 
-/// Decides for each event whether the framework UI takes it.
-pub type Handler = fn(Event) -> bool;
-static HANDLER: std::sync::OnceLock<Handler> = std::sync::OnceLock::new();
-
 pub struct InputHooks {
     pub is_modal: fn() -> bool,
+    pub on_event: fn(Event) -> bool,
     pub on_wheel: fn(i16),
 }
 
@@ -382,8 +379,8 @@ impl WindowOps for LiveWindow {
     }
 
     fn ui_event(&self, event: Event) -> bool {
-        match HANDLER.get().copied() {
-            Some(h) => eu4_harmony_core_base::guarded("framework UI input", || h(event)),
+        match HOOKS.get() {
+            Some(h) => eu4_harmony_core_base::guarded("framework UI input", || (h.on_event)(event)),
             None => false,
         }
     }
@@ -484,11 +481,10 @@ pub fn inject(message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
 
 /// Puts the framework's window procedure in front of the game's, once the
 /// game has its window. Returns whether it is in place.
-pub fn attach(handler: Handler) -> bool {
+pub(super) fn attach() -> bool {
     if eu4_harmony_core_base::game_window().is_some() {
         return true;
     }
-    let _ = HANDLER.set(handler);
     let mut found = FoundWindows { game: std::ptr::null_mut(), fallback: std::ptr::null_mut() };
     unsafe { EnumWindows(Some(find), &mut found as *mut FoundWindows as LPARAM) };
     let used_fallback = found.game.is_null() && !found.fallback.is_null();

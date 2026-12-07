@@ -60,7 +60,11 @@ fn wire_all() {
             speed::loading::flag_atlas::on_device_reset();
         },
     });
-    render::window_input::set_hooks(render::window_input::InputHooks { is_modal: framework_ui::modal, on_wheel: tweaks::camera_zoom::before_sdl_wheel });
+    render::window_input::set_hooks(render::window_input::InputHooks {
+        is_modal: framework_ui::modal,
+        on_event: framework_ui::handle_input,
+        on_wheel: tweaks::camera_zoom::before_sdl_wheel,
+    });
     render::drawing::set_poll_save_data(session::saves::poll_live);
     text::unicode::set_on_texture_replaced(render::drawing::evict_texture_desc);
     render::hidden::set_early_sync(proxy::sync_once);
