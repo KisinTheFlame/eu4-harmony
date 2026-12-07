@@ -65,8 +65,6 @@ pub(crate) struct TransitionHooks {
     pub(crate) around_in_process_reset: AroundInProcessReset,
     pub(crate) mode_before_load: fn(&Memory, usize) -> Option<i32>,
     pub(crate) restore_after_load: fn(&Memory, usize, i32),
-    pub(crate) pause_game: fn(&Memory) -> GResult<bool>,
-    pub(crate) is_still: fn(&Memory) -> bool,
 }
 
 static HOOKS: OnceLock<TransitionHooks> = OnceLock::new();
@@ -336,14 +334,11 @@ impl course::Game for InGame<'_> {
     }
 
     fn pause(&mut self) -> GResult<bool> {
-        match hooks() {
-            Some(h) => (h.pause_game)(self.m),
-            None => Ok(false),
-        }
+        crate::world::pause_for_transition(self.m)
     }
 
     fn still(&mut self) -> bool {
-        hooks().is_some_and(|h| (h.is_still)(self.m))
+        crate::world::is_still(self.m)
     }
 
     fn load_in_game(&mut self, name: &str) -> std::result::Result<u32, String> {

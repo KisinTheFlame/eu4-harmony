@@ -296,6 +296,9 @@ impl PresentBackend for LiveBackend {
 
     fn record_device(&mut self, device: *mut c_void) {
         d3d9::record_device(device);
+        eu4_harmony_core_base::guarded("attach window input", || {
+            super::window_input::attach();
+        });
     }
 
     fn screen_size(&mut self, device: *mut c_void) -> (f32, f32) {

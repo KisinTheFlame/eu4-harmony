@@ -49,3 +49,30 @@ pub unsafe fn present(device: *mut c_void) -> windows::core::Result<()> {
     let Some(device) = IDirect3DDevice9::from_raw_borrowed(&device) else { return Ok(()) };
     device.Present(std::ptr::null(), std::ptr::null(), windows::Win32::Foundation::HWND::default(), std::ptr::null())
 }
+
+/// The refresh rate of the display showing the game's window, or the primary
+/// display's before the window exists; 60 when Windows does not say.
+pub fn display_refresh_rate() -> u32 {
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    };
+    let rate_of = |device: *const u16| -> Option<u32> {
+        let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        let ok = unsafe { EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut mode) } != 0;
+        (ok && eu4_harmony_core_base::settings::FRAME_RATE_BOUNDS.contains(&mode.dmDisplayFrequency)).then_some(mode.dmDisplayFrequency)
+    };
+    if let Some(window) = eu4_harmony_core_base::game_window() {
+        let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+        if !monitor.is_null() {
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+            if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } != 0 {
+                if let Some(rate) = rate_of(info.szDevice.as_ptr()) {
+                    return rate;
+                }
+            }
+        }
+    }
+    rate_of(std::ptr::null()).unwrap_or(60)
+}

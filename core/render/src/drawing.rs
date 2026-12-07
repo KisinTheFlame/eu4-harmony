@@ -583,7 +583,7 @@ pub fn set(frame_rate_limit: eu4_harmony_core_base::settings::FrameRateLimit) {
         FrameRateLimit::Hz(r) if !eu4_harmony_core_base::settings::FRAME_RATE_BOUNDS.contains(&r) => FrameRateLimit::Display,
         other => other,
     };
-    let display_rate = if matches!(limit, FrameRateLimit::Display) { display_refresh_rate() } else { 0 };
+    let display_rate = if matches!(limit, FrameRateLimit::Display) { super::d3d9::display_refresh_rate() } else { 0 };
     PACING.set_limit(limit, display_rate);
     PACING.set_on(on);
     if on && !PACING.is_stopped() && SIM_SPAWNED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
@@ -1270,7 +1270,7 @@ fn move_camera_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()>
 
 fn note_frame_presented(draw_started: Instant) {
     let chosen = PACING.chosen_limit();
-    if let Some(perf_rate) = INPUT_PACING.with(|p| p.borrow_mut().note_presented(chosen, draw_started, Instant::now(), display_refresh_rate)) {
+    if let Some(perf_rate) = INPUT_PACING.with(|p| p.borrow_mut().note_presented(chosen, draw_started, Instant::now(), super::d3d9::display_refresh_rate)) {
         PACING.set_target_rate(perf_rate);
     }
 }
@@ -1281,7 +1281,7 @@ fn note_frame_presented(draw_started: Instant) {
 fn pace_l1_frame() -> PaceOutcome {
     let chosen = PACING.chosen_limit();
     let (plan, perf_rate) =
-        INPUT_PACING.with(|p| p.borrow_mut().plan_wait(chosen, Instant::now(), GATE.is_sim_busy(), GATE.has_l2_pending(), display_refresh_rate));
+        INPUT_PACING.with(|p| p.borrow_mut().plan_wait(chosen, Instant::now(), GATE.is_sim_busy(), GATE.has_l2_pending(), super::d3d9::display_refresh_rate));
     if let Some(rate) = perf_rate {
         PACING.set_target_rate(rate);
     }
@@ -1465,33 +1465,6 @@ fn direct1(m: &Memory, function: GameFunction<1>) -> unsafe extern "C" fn(usize)
 
 fn direct3(m: &Memory, function: GameFunction<3>) -> unsafe extern "C" fn(usize, usize, usize) -> usize {
     unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize, usize, usize) -> usize>(m.at(function.rva())) }
-}
-
-/// The refresh rate of the display showing the game's window, or the primary
-/// display's before the window exists; 60 when Windows does not say.
-pub fn display_refresh_rate() -> u32 {
-    use windows_sys::Win32::Graphics::Gdi::{
-        EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromWindow, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
-    };
-    let rate_of = |device: *const u16| -> Option<u32> {
-        let mut mode: DEVMODEW = unsafe { std::mem::zeroed() };
-        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
-        let ok = unsafe { EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut mode) } != 0;
-        (ok && eu4_harmony_core_base::settings::FRAME_RATE_BOUNDS.contains(&mode.dmDisplayFrequency)).then_some(mode.dmDisplayFrequency)
-    };
-    if let Some(window) = eu4_harmony_core_base::game_window() {
-        let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
-        if !monitor.is_null() {
-            let mut info = MONITORINFOEXW::default();
-            info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-            if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } != 0 {
-                if let Some(rate) = rate_of(info.szDevice.as_ptr()) {
-                    return rate;
-                }
-            }
-        }
-    }
-    rate_of(std::ptr::null()).unwrap_or(60)
 }
 
 fn maybe_log_stats(base: usize) {

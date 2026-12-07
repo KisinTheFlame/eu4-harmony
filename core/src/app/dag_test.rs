@@ -7,8 +7,8 @@
 //! 2. The declared production dependency graph is strictly acyclic.
 //! 3. Production code in each node only imports `crate::<target>` from its
 //!    declared allowed dependency list (unit tests are relaxed).
-//! 4. Production modules under `capabilities/game/` form a strictly acyclic
-//!    internal dependency graph.
+//! 4. Production modules under `capabilities/game/` and `session/` form strictly
+//!    acyclic internal dependency graphs.
 //! 5. `lib.rs` keeps all top-level submodules private (`mod`, never `pub mod`).
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -25,7 +25,7 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("speed", &[]),
     ("world", &["base", "native"]),
     ("tweaks", &["base", "native"]),
-    ("session", &["base", "native"]),
+    ("session", &["base", "native", "world"]),
     ("interface", &["base", "native", "render", "world"]),
     ("capabilities", &["base", "native", "render", "session", "interface", "world"]),
     ("lua", &["base", "interface", "session", "capabilities"]),
@@ -490,11 +490,13 @@ fn fake_game_imports_respect_its_allowlist() {
     assert!(violations.is_empty(), "fake_game dependency violations:\n{}", violations.join("\n"));
 }
 
-#[test]
-fn capabilities_game_submodules_are_strictly_acyclic() {
-    let game_root = src_root().join("capabilities").join("game");
+fn assert_submodules_acyclic(rel_parts: &[&str], crate_prefix: &[u8], label: &str) {
+    let mut sub_root = src_root();
+    for part in rel_parts {
+        sub_root = sub_root.join(part);
+    }
     let mut modules: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for entry in fs::read_dir(&game_root).unwrap().map(Result::unwrap) {
+    for entry in fs::read_dir(&sub_root).unwrap().map(Result::unwrap) {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == "mod.rs" {
@@ -516,15 +518,15 @@ fn capabilities_game_submodules_are_strictly_acyclic() {
                 continue;
             }
             let cleaned = strip_non_production(&fs::read_to_string(file).unwrap());
-            // Count directory depth below `capabilities/game/` to determine which `super::` chain resolves to `capabilities::game`.
-            let rel = file.strip_prefix(&game_root).unwrap();
+            // Count directory depth below `sub_root` to determine which `super::` chain resolves to it.
+            let rel = file.strip_prefix(&sub_root).unwrap();
             let depth = rel.components().count();
-            // `foo.rs` (depth 1) or `foo/mod.rs` (depth 2, file_name == "mod.rs"): 1 `super::` reaches `capabilities::game`.
-            // `foo/bar.rs` (depth 2, file_name != "mod.rs"): 2 `super::` reach `capabilities::game`.
+            // `foo.rs` (depth 1) or `foo/mod.rs` (depth 2, file_name == "mod.rs"): 1 `super::` reaches `sub_root`.
+            // `foo/bar.rs` (depth 2, file_name != "mod.rs"): 2 `super::` reach `sub_root`.
             let supers = if file.file_name().is_some_and(|n| n == "mod.rs") { depth - 1 } else { depth };
             let super_prefix = "super::".repeat(supers);
             let mut targets = prefixed_targets(&cleaned, super_prefix.as_bytes());
-            targets.extend(prefixed_targets(&cleaned, b"crate::capabilities::game::"));
+            targets.extend(prefixed_targets(&cleaned, crate_prefix));
             for target in targets {
                 if target != *module && all_nodes.contains(&target) {
                     edges.get_mut(module).unwrap().insert(target);
@@ -564,8 +566,18 @@ fn capabilities_game_submodules_are_strictly_acyclic() {
                 format!("  {n} -> {deps:?}")
             })
             .collect();
-        panic!("capabilities/game submodules contain a cycle:\n{}", remaining.join("\n"));
+        panic!("{label} submodules contain a cycle:\n{}", remaining.join("\n"));
     }
+}
+
+#[test]
+fn capabilities_game_submodules_are_strictly_acyclic() {
+    assert_submodules_acyclic(&["capabilities", "game"], b"crate::capabilities::game::", "capabilities/game");
+}
+
+#[test]
+fn session_submodules_are_strictly_acyclic() {
+    assert_submodules_acyclic(&["session"], b"crate::session::", "session");
 }
 
 #[test]
