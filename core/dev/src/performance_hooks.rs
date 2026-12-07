@@ -2,7 +2,8 @@
 //! docs/game/interface/frame-lifecycle.md, headless.md and time.md establishes
 //! these sites; no sampling reads live world state on the drawing thread.
 use super::performance;
-use crate::{native::hooks::Call, native::points::Point, world as game};
+use eu4_harmony_core_native::{hooks::Call, points::Point};
+use eu4_harmony_core_world as game;
 use eu4_harmony_remote::performance::{PerformanceAnswer, PerformanceRequest};
 
 pub fn answer(request: PerformanceRequest) -> game::GResult<PerformanceAnswer> {
@@ -21,15 +22,15 @@ pub fn answer(request: PerformanceRequest) -> game::GResult<PerformanceAnswer> {
 
 /// Only the main thread reads the world, including at frames inside a day.
 fn refresh_context() -> game::GResult<()> {
-    let m = crate::native::memory().ok_or_else(|| game::Fail { status: game::Status::NotReady, message: "game memory is unavailable".into() })?;
+    let m = eu4_harmony_core_native::memory().ok_or_else(|| game::Fail { status: game::Status::NotReady, message: "game memory is unavailable".into() })?;
     let world = game::world_context_any(m)?;
-    let index = m.i32(world.world + crate::native::objects::campaign::world::SPEED)?;
+    let index = m.i32(world.world + eu4_harmony_core_native::objects::campaign::world::SPEED)?;
     if !(0..=4).contains(&index) {
         return Err("invalid game speed during performance collection".to_string().into());
     }
     let paused = game::paused(m, &world)?;
-    let target = if paused { None } else { crate::render::drawing::target_interval() };
-    performance::context(crate::base::runtime::session_number(), index as u32 + 1, paused, target);
+    let target = if paused { None } else { eu4_harmony_core_render::drawing::target_interval() };
+    performance::context(eu4_harmony_core_base::runtime::session_number(), index as u32 + 1, paused, target);
     Ok(())
 }
 
@@ -48,7 +49,7 @@ pub fn session_ended() {
 
 fn day_begins(call: &mut Call) {
     if performance::active() {
-        match call.memory().i32(call.arg(0) + crate::native::objects::campaign::world::DATE) {
+        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::campaign::world::DATE) {
             Ok(date) => performance::day_begins(date),
             Err(_) => performance::interruption("day date unavailable"),
         }
@@ -57,7 +58,7 @@ fn day_begins(call: &mut Call) {
 
 fn day_ends(call: &mut Call) {
     if performance::active() {
-        match call.memory().i32(call.arg(0) + crate::native::objects::campaign::world::DATE) {
+        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::campaign::world::DATE) {
             Ok(date) => performance::day_ends(date, call.faulted()),
             Err(_) => performance::interruption("day date unavailable"),
         }
@@ -65,7 +66,7 @@ fn day_ends(call: &mut Call) {
 }
 
 pub fn main_draws(_: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() && !crate::render::drawing::is_prepared_draw() {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() && !eu4_harmony_core_render::drawing::is_prepared_draw() {
         // The native/inline path has no separately published frame: its
         // interface is ready when the in-game drawing is entered. Prepared
         // full/L2 frames call `probes::frame_prepared()` during staging, and
@@ -83,7 +84,7 @@ fn save_ends(call: &mut Call) {
 }
 
 fn input_consumed(_: &mut Call) {
-    if crate::base::thread_id() == crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
         performance::input_consumed();
     }
 }
@@ -92,9 +93,11 @@ fn input_consumed(_: &mut Call) {
 const IN_GAME_INPUT: usize = 0x830fd0;
 
 pub fn points() -> Vec<Point> {
-    use crate::native::objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES, IRONMAN_SAVE, IRONMAN_SAVE_BYTES, LOCAL_SAVE, LOCAL_SAVE_BYTES};
+    use eu4_harmony_core_native::objects::campaign::functions::{
+        DAILY_UPDATE, DAILY_UPDATE_BYTES, IRONMAN_SAVE, IRONMAN_SAVE_BYTES, LOCAL_SAVE, LOCAL_SAVE_BYTES,
+    };
     vec![
-        crate::render::drawing::main_draw_point(main_draws),
+        eu4_harmony_core_render::drawing::main_draw_point(main_draws),
         Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "performance: daily update", 1, Some(day_begins), Some(day_ends)),
         Point::observe(LOCAL_SAVE, LOCAL_SAVE_BYTES, "performance: local save", 1, Some(save_begins), Some(save_ends)),
         Point::observe(IRONMAN_SAVE, IRONMAN_SAVE_BYTES, "performance: local ironman save", 1, Some(save_begins), Some(save_ends)),

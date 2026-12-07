@@ -189,6 +189,7 @@ version = "1.1.2"
 dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-core-base",
+ "eu4-harmony-core-dev",
  "eu4-harmony-core-fonts",
  "eu4-harmony-core-framework-ui",
  "eu4-harmony-core-interface",
@@ -211,7 +212,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "toml",
  "windows-sys",
 ]
 
@@ -225,6 +225,22 @@ dependencies = [
  "eu4-harmony-logging",
  "eu4-harmony-manifest",
  "miniz_oxide",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-dev"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-analysis",
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-core-render",
+ "eu4-harmony-core-world",
+ "eu4-harmony-folders",
+ "eu4-harmony-remote",
+ "serde",
+ "toml",
  "windows-sys",
 ]
 

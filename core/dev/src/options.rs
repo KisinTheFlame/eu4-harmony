@@ -5,7 +5,7 @@
 //! `performance`) are off unless their section sets `enabled = true`, while
 //! `memory-account`, `test-switches`, `call-trace` and `write-watch` act only
 //! when configured or requested (`core/dev.toml.example` shows every option).
-use crate::base::Result;
+use eu4_harmony_core_base::Result;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 #[cfg(feature = "dev")]
@@ -362,7 +362,7 @@ static SOURCE: OnceLock<String> = OnceLock::new();
 /// in a test game's own folder; with no such file every tool takes its
 /// defaults. A file that cannot be read or validated fails startup.
 #[cfg(feature = "dev")]
-pub(crate) fn load(core_dir: &Path) -> Result<()> {
+pub fn load(core_dir: &Path) -> Result<()> {
     let path = core_dir.join("dev.toml");
     let (options, source) = match std::fs::read_to_string(&path) {
         Ok(text) => (Options::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?, path.display().to_string()),
@@ -376,14 +376,14 @@ pub(crate) fn load(core_dir: &Path) -> Result<()> {
 
 /// The options; the defaults until [`load`].
 #[cfg(feature = "dev")]
-pub(crate) fn options() -> &'static Options {
+pub fn options() -> &'static Options {
     OPTIONS.get_or_init(Options::default)
 }
 
 /// The report's lines on the tools' options, which are none when `dev.toml`
 /// could not be read.
 #[cfg(feature = "dev")]
-pub(crate) fn report_lines() -> Vec<String> {
+pub fn report_lines() -> Vec<String> {
     let (Some(options), Some(source)) = (OPTIONS.get(), SOURCE.get()) else {
         return vec!["developer tools' options: dev.toml was not read".to_string()];
     };

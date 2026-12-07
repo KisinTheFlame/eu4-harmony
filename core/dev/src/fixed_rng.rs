@@ -3,7 +3,7 @@
 //! flag (`[0x23581c0]`), so the AI stage stays multi-threaded and Harmony's
 //! per-country AI streams stay active (docs/game/day/random.md).
 use super::options;
-use crate::native::{hooks::Call, points::Point};
+use eu4_harmony_core_native::{hooks::Call, points::Point};
 
 /// `0xad0880()`: picks a new campaign's global RNG seed (`[0x23494b4]`) and
 /// resets the global draw count (`[0x23494b0] = 0`).
@@ -24,13 +24,13 @@ fn after_pick_seed(call: &mut Call) {
 }
 
 /// Whether `fixed-rng-seed` is configured in `dev.toml`.
-pub(crate) fn chosen() -> bool {
+pub fn chosen() -> bool {
     options::options().test_switches.fixed_rng_seed.is_some()
 }
 
 /// Dependency points for `fixed-rng-seed`, verified in every developer build's
 /// offline check.
-pub(crate) fn points() -> Vec<Point> {
+pub fn points() -> Vec<Point> {
     vec![
         Point::observe(PICK_SEED, "48 83 ec 28 80 3d 35 79 88 01 00 74 1b 8b 05 31", "new-game RNG seed pick", 0, None, Some(after_pick_seed)),
         Point::keep(0xad0893, "89 05 1b 8c 87 01 c7 05 0d 8c 87 01 00 00 00 00", "new-game RNG seed and count stores").uses(&[GLOBAL_SEED, GLOBAL_COUNT]),

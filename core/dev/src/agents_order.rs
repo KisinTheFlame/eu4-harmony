@@ -16,8 +16,8 @@
 //! plays the same days in either order if no agent reads what another of
 //! its country wrote that day.
 use super::options::{self, AgentsOrder};
-use crate::base::called_by_game;
-use crate::native::points::Point;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::points::Point;
 
 // In the top agent's step `0x14b370`, once it has thought, the walk of its
 // children (`WALKS`: `mov rbx, [rdi + 0x40]; test rbx, rbx; je`, `rdi` the
@@ -27,7 +27,7 @@ use crate::native::points::Point;
 const WALKS: usize = 0x14b622;
 const ARMIES_WALK: usize = 0x14b645;
 const WALKED: usize = 0x14b675;
-use crate::native::objects::{
+use eu4_harmony_core_native::objects::{
     campaign::ai_king::{AGENTS as ARMIES, CHILDREN},
     list::{NEXT, PREVIOUS, TAIL as LAST},
 };

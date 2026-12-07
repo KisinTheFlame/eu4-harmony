@@ -11,7 +11,7 @@
 //! Both window collection and asynchronous input-probe state live inside one
 //! [`Collector`] so the entire lifecycle is driven and verified through one
 //! interface all the way to [`Report`].
-use crate::world::{fail, GResult, Status};
+use eu4_harmony_core_world::{fail, GResult, Status};
 use eu4_harmony_remote::performance::{Observed, Report};
 use std::{
     sync::{
@@ -251,13 +251,13 @@ thread_local! {
     static IN_FLIGHT: std::cell::RefCell<Vec<Option<Started>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub(crate) fn probe_submission_begins() -> crate::native::probes::Submission {
+pub fn probe_submission_begins() -> eu4_harmony_core_native::probes::Submission {
     let sub = submission_begins();
     IN_FLIGHT.with(|stack| stack.borrow_mut().push(sub.0));
-    crate::native::probes::Submission(true)
+    eu4_harmony_core_native::probes::Submission(true)
 }
 
-pub(crate) fn probe_submission_ends(probe: crate::native::probes::Submission, success: bool, main_thread: bool) {
+pub fn probe_submission_ends(probe: eu4_harmony_core_native::probes::Submission, success: bool, main_thread: bool) {
     let started = if probe.0 { IN_FLIGHT.with(|stack| stack.borrow_mut().pop()).flatten() } else { None };
     submission_ends(Submission(started), success, main_thread);
 }
@@ -624,7 +624,7 @@ fn start_probe_worker(generation: u64) {
     if let Some(handle) = PROBE_WORKER.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = handle.join();
     }
-    let Some(hwnd) = crate::render::window_input::window() else {
+    let Some(hwnd) = eu4_harmony_core_render::window_input::window() else {
         COLLECTOR.deactivate_probe();
         return;
     };

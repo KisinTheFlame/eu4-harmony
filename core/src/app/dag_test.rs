@@ -31,7 +31,7 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
     ("framework_ui", &[]),
-    ("dev", &["base", "native", "render", "world"]),
+    ("dev", &[]),
     (
         "app",
         &[
@@ -603,6 +603,7 @@ fn crate_root_exposes_only_bootstrap() {
 /// crate graph aligned with the core DAG.
 const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
+    ("dev", &["base", "native", "render", "world"]),
     ("fonts", &["base"]),
     ("framework_ui", &["base", "fonts", "render"]),
     ("interface", &["base", "native", "render", "world"]),

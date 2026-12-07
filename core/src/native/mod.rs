@@ -2,8 +2,6 @@
 //! `crate::native::*` paths unchanged across the core while `core/native`
 //! compiles as an independent workspace crate.
 
-#[cfg(feature = "dev")]
-pub(crate) use eu4_harmony_core_native::probes;
 pub(crate) use eu4_harmony_core_native::{
     baseline, containers, crash, game_heap, game_string, game_text, hooked_memory, hooks, memory, objects, physfs, points, set_memory, speed_up, splice,
 };

@@ -20,11 +20,11 @@
 //! dev.toml's `[crossings]` says how many days pass between two reports in
 //! the framework log (`report-every`), each the stacks counted since the
 //! start, most first.
-use crate::base::called_by_game;
-use crate::native::hooks::Call;
-use crate::native::memory::PAGE;
-use crate::native::objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES};
-use crate::native::points::Point;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::memory::PAGE;
+use eu4_harmony_core_native::objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES};
+use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::EXCEPTION_ACCESS_VIOLATION;
@@ -48,7 +48,7 @@ const GAME_RANGES: [(usize, usize); 4] = [(0xde6000, 0x14a6000), (0x14d9000, 0x1
 /// stages and the flags take, a clock, a string's helper, a number's
 /// formatting, and a table of the tick profiler's. A call into them opens
 /// their page and is not counted.
-const NOT_PRESENTATION: [usize; 5] = [crate::native::objects::application::functions::SPIN, 0x15e4f00, 0x16f7a20, 0x125b470, 0x1580370];
+const NOT_PRESENTATION: [usize; 5] = [eu4_harmony_core_native::objects::application::functions::SPIN, 0x15e4f00, 0x16f7a20, 0x125b470, 0x1580370];
 /// Modules whose code is the graphics' too.
 const MODULES: [&str; 2] = ["d3d9.dll", "d3dx9_43.dll"];
 
@@ -127,7 +127,7 @@ fn watched(address: usize) -> bool {
 /// first.
 fn frames(context: &CONTEXT) -> [u64; FRAMES] {
     let mut out = [0u64; FRAMES];
-    crate::base::stack::walk(context, &mut out);
+    eu4_harmony_core_base::stack::walk(context, &mut out);
     out
 }
 
@@ -197,11 +197,11 @@ fn daily_after(_call: &mut Call) {
 }
 
 /// The daily update begins.
-fn day_begins(m: &crate::native::memory::Memory) {
-    if !crate::base::is_world_thread() {
+fn day_begins(m: &eu4_harmony_core_native::memory::Memory) {
+    if !eu4_harmony_core_base::is_world_thread() {
         return;
     }
-    if crate::base::is_sim_thread() {
+    if eu4_harmony_core_base::is_sim_thread() {
         // Process-wide PAGE_READONLY would fault the OS main thread during
         // concurrent L1 drawing and hide real simulation-thread crossings.
         if !SIM_CONFLICT_LOGGED.swap(true, Ordering::Relaxed) {
@@ -209,7 +209,7 @@ fn day_begins(m: &crate::native::memory::Memory) {
         }
         return;
     }
-    if let Ok(w) = crate::world::world_context_any(m) {
+    if let Ok(w) = eu4_harmony_core_world::world_context_any(m) {
         DATE.store(w.date as u32, Ordering::Relaxed);
     }
     IN_DAY.store(true, Ordering::Release);
@@ -218,7 +218,7 @@ fn day_begins(m: &crate::native::memory::Memory) {
 
 /// The daily update has returned.
 fn day_ends() {
-    if !crate::base::is_world_thread() || crate::base::is_sim_thread() {
+    if !eu4_harmony_core_base::is_world_thread() || eu4_harmony_core_base::is_sim_thread() {
         return;
     }
     end();
@@ -231,22 +231,22 @@ fn day_ends() {
 
 /// The check for a frame inside a day begins (`drawing`, which hooks it).
 pub fn check_before() {
-    if crate::base::is_world_thread() {
+    if eu4_harmony_core_base::is_world_thread() {
         end();
     }
 }
 
 /// The check for a frame inside a day returns.
 pub fn check_after() {
-    if crate::base::is_world_thread() {
+    if eu4_harmony_core_base::is_world_thread() {
         begin();
     }
 }
 
 fn report(days: usize) {
     let stacks = STACKS_SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let main = crate::base::main_thread();
-    let sim = crate::base::sim_thread();
+    let main = eu4_harmony_core_base::main_thread();
+    let sim = eu4_harmony_core_base::sim_thread();
     let mut order: Vec<&Stack> = stacks.iter().collect();
     order.sort_by_key(|s| std::cmp::Reverse(s.count));
     log!(
@@ -264,7 +264,7 @@ fn report(days: usize) {
             format!("thread {}", s.thread)
         };
         let date = eu4_harmony_remote::Date(s.date).to_string();
-        log!("crossing: {} time(s), {thread}, first {date}: {}", s.count, crate::base::stack::describe(&s.frames));
+        log!("crossing: {} time(s), {thread}, first {date}: {}", s.count, eu4_harmony_core_base::stack::describe(&s.frames));
     }
 }
 

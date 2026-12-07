@@ -19,11 +19,11 @@
 //! The count comes from the function's code ([`eu4_harmony_analysis::arguments`]);
 //! `RVA:N` gives it for a function the exception directory has no entry for
 //! (a leaf), or overrides it.
-use crate::native::game_text;
-use crate::native::hooks::Call;
-use crate::native::memory::Memory;
-use crate::native::points::Point;
 use eu4_harmony_analysis as analysis;
+use eu4_harmony_core_native::game_text;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::points::Point;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -81,7 +81,7 @@ fn time_line(t: &Time, main: u32) -> String {
 /// Writes the timed calls once a second into `call-times.tsv` in the logs
 /// folder, a new file each run.
 fn write_times() {
-    let path = match crate::base::paths::game_dir().and_then(|dir| crate::base::paths::user_dir(&dir)) {
+    let path = match eu4_harmony_core_base::paths::game_dir().and_then(|dir| eu4_harmony_core_base::paths::user_dir(&dir)) {
         Ok(dir) => eu4_harmony_folders::UserFolder::new(dir).logs().join("call-times.tsv"),
         Err(e) => {
             log!("trace: the times are not written: {e}");
@@ -104,7 +104,7 @@ fn write_times() {
     loop {
         std::thread::sleep(Duration::from_secs(1));
         let times = std::mem::take(&mut *TIMES.lock().unwrap_or_else(|e| e.into_inner()));
-        let main = crate::base::main_thread();
+        let main = eu4_harmony_core_base::main_thread();
         for t in &times {
             if let Err(e) = file.write_all(time_line(t, main).as_bytes()) {
                 log!("trace: failed writing to {}: {e}; stopping trace writer", path.display());
@@ -125,7 +125,7 @@ fn text_at(m: &Memory, p: usize) -> Option<String> {
         let text = game_text::to_utf8(bytes);
         (text.chars().count() >= 2 && !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t')).then_some(text)
     };
-    use crate::native::game_string::{CAPACITY, INLINE, SIZE};
+    use eu4_harmony_core_native::game_string::{CAPACITY, INLINE, SIZE};
     if let (Ok(size), Ok(capacity)) = (m.u64(p + SIZE), m.u64(p + CAPACITY)) {
         if (INLINE as u64..1 << 20).contains(&capacity) && size <= capacity {
             let data = if capacity <= INLINE as u64 { Some(p) } else { m.ptr(p).ok() };
@@ -154,10 +154,10 @@ fn before(call: &mut Call) {
         let argument = call.arg(0);
         Time {
             rva: traced.rva,
-            thread: crate::base::thread_id(),
+            thread: eu4_harmony_core_base::thread_id(),
             start: origin.elapsed(),
             end: Duration::ZERO,
-            date: crate::world::world_context_any(&m).ok().map(|w| w.date),
+            date: eu4_harmony_core_world::world_context_any(&m).ok().map(|w| w.date),
             argument,
             field: traced.field.and_then(|f| m.u64(argument.wrapping_add(f)).ok()),
         }
@@ -275,7 +275,7 @@ impl Chosen {
             return;
         }
         if options.times && TIMED.set(Instant::now()).is_ok() {
-            let writer = std::thread::Builder::new().name("eu4-harmony call times".into()).spawn(|| crate::base::guarded("trace", write_times));
+            let writer = std::thread::Builder::new().name("eu4-harmony call times".into()).spawn(|| eu4_harmony_core_base::guarded("trace", write_times));
             if let Err(e) = writer {
                 log!("trace: the times are not written: {e}");
             }

@@ -38,12 +38,12 @@
 //! is for finding out, not for play.
 pub mod drawing;
 
-use crate::base::called_by_game;
-use crate::native::hooks::Call;
-use crate::native::memory::Memory;
-use crate::native::objects::campaign;
-use crate::native::points::Point;
 use eu4_harmony_analysis as analysis;
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign;
+use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
@@ -62,7 +62,7 @@ use windows_sys::Win32::System::Threading::{
     THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
 };
 
-use crate::native::memory::PAGE;
+use eu4_harmony_core_native::memory::PAGE;
 /// A heap entry that is an allocated block (winnt.h).
 const PROCESS_HEAP_ENTRY_BUSY: u32 = 4;
 /// The groups the table holds; writes past them are only counted.
@@ -274,7 +274,7 @@ fn open_threads(a: &Arena) -> usize {
         // The threads that write a save's countries and provinces or
         // precompute daily army strengths with the main thread go on, and
         // their writes are watched too.
-        let framework_worker = crate::base::is_worker_thread(entry.th32ThreadID);
+        let framework_worker = eu4_harmony_core_base::is_worker_thread(entry.th32ThreadID);
         if entry.th32OwnerProcessID == process && entry.th32ThreadID != me && entry.th32ThreadID != watchdog && !framework_worker {
             let h = unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, entry.th32ThreadID) };
             // A thread of a module `let-run` names goes on, what it reads and
@@ -640,18 +640,18 @@ fn record(a: &Arena, context: &CONTEXT, address: usize, thread: u32, kind: u8) {
         return;
     }
     let main = if who_wrote {
-        if crate::base::is_sim_thread() {
-            if crate::render::drawing::sim_holds_presentation() {
+        if eu4_harmony_core_base::is_sim_thread() {
+            if eu4_harmony_core_render::drawing::sim_holds_presentation() {
                 MAIN_LOCKED
             } else {
                 MAIN_UNLOCKED
             }
-        } else if thread == crate::base::main_thread() {
-            if crate::base::sim_thread() != 0 {
+        } else if thread == eu4_harmony_core_base::main_thread() {
+            if eu4_harmony_core_base::sim_thread() != 0 {
                 // Under the inverted two-thread model, the OS main thread is
                 // the presenting thread whose reads were captured.
                 DRAWING_THREAD
-            } else if crate::render::drawing::main_holds() {
+            } else if eu4_harmony_core_render::drawing::main_holds() {
                 MAIN_LOCKED
             } else {
                 MAIN_UNLOCKED
@@ -758,7 +758,7 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 /// of what was read, emptied first at the round's first reading call; or
 /// its writes, those to what the round's reading calls read marked.
 fn start(m: &Memory, reads: bool, first_read: bool) -> Result<String, String> {
-    start_on(m, Watch { reads, first_read, thread: crate::base::main_thread(), hold: true, only_seen: false })
+    start_on(m, Watch { reads, first_read, thread: eu4_harmony_core_base::main_thread(), hold: true, only_seen: false })
 }
 
 /// What a watch watches: reads or writes, the thread it is for, whether the
@@ -785,7 +785,7 @@ fn start_on(m: &Memory, w: Watch) -> Result<String, String> {
     // count lies in the entry or, in some Windows versions, in a block of its
     // own the entry points to at +0x10.
     let mut kept = vec![entry & !(PAGE - 1), (entry + 0x30) & !(PAGE - 1)];
-    if let Ok(count) = crate::native::memory().ok_or(()).and_then(|m| m.ptr(entry + 0x10).map_err(|_| ())) {
+    if let Ok(count) = eu4_harmony_core_native::memory().ok_or(()).and_then(|m| m.ptr(entry + 0x10).map_err(|_| ())) {
         if count != 0 {
             kept.extend([count & !(PAGE - 1), (count + 8) & !(PAGE - 1)]);
         }
@@ -1057,7 +1057,7 @@ fn before(call: &mut Call) {
     // While a watch is on, a call of the watched function within itself only
     // counts; the observed function is looked up in the hooks' registry, a
     // read of the heap the watch may record.
-    let tid = crate::base::thread_id();
+    let tid = eu4_harmony_core_base::thread_id();
     if WATCHING.load(Ordering::SeqCst) != NONE {
         if tid == WATCHING_THREAD.load(Ordering::Acquire) && call.observed() == Some(WATCHING_ADDRESS.load(Ordering::SeqCst)) {
             DEPTH.fetch_add(1, Ordering::SeqCst);
@@ -1068,7 +1068,7 @@ fn before(call: &mut Call) {
     let Some(address) = call.observed() else { return };
     let Some(index) = w.index(address) else { return };
     let m = call.memory();
-    if !crate::base::is_world_thread() || !begun(w, &m) || CALLS.load(Ordering::SeqCst) >= w.calls {
+    if !eu4_harmony_core_base::is_world_thread() || !begun(w, &m) || CALLS.load(Ordering::SeqCst) >= w.calls {
         return;
     }
     let done = READ_DONE.load(Ordering::SeqCst);
@@ -1100,7 +1100,9 @@ fn after(call: &mut Call) {
     // Before anything else, so that the framework's own work here is not
     // watched; a return from within the watched call only counts.
     let index = WATCHING.load(Ordering::SeqCst);
-    if index == NONE || crate::base::thread_id() != WATCHING_THREAD.load(Ordering::Acquire) || call.observed() != Some(WATCHING_ADDRESS.load(Ordering::SeqCst))
+    if index == NONE
+        || eu4_harmony_core_base::thread_id() != WATCHING_THREAD.load(Ordering::Acquire)
+        || call.observed() != Some(WATCHING_ADDRESS.load(Ordering::SeqCst))
     {
         return;
     }
