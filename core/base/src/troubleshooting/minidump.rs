@@ -13,6 +13,7 @@ const STREAM_MODULE_LIST: u32 = 4;
 const STREAM_MEMORY_LIST: u32 = 5;
 const STREAM_EXCEPTION: u32 = 6;
 const STREAM_SYSTEM_INFO: u32 = 7;
+const STREAM_MEMORY64_LIST: u32 = 9;
 const STREAM_UNLOADED_MODULE_LIST: u32 = 14;
 const STREAM_MISC_INFO: u32 = 15;
 const STREAM_SYSTEM_MEMORY_INFO: u32 = 21;
@@ -20,9 +21,25 @@ const STREAM_SYSTEM_MEMORY_INFO: u32 = 21;
 /// Maximum single chunk we copy from a dump while slimming (guards against
 /// corrupt length fields).
 const MAX_THREAD_STACK_BYTES: u32 = 2 * 1024 * 1024;
+/// Stack window recovered from source `MemoryListStream`/`Memory64ListStream`
+/// when a thread's `MINIDUMP_THREAD.Stack` descriptor is empty or when
+/// `ExceptionStream.ThreadContext.Rsp` lies outside captured thread stacks.
+const FALLBACK_STACK_BYTES: u32 = 64 * 1024;
 const MAX_SMALL_BLOB: u32 = 256 * 1024;
 const MAX_SLIM_BLOB_POOL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_STREAMS: u32 = 4096;
+const MAX_MEMORY_LIST_BYTES: u32 = 16 * 1024 * 1024;
+
+const PROCESSOR_ARCHITECTURE_AMD64: u16 = 9;
+const AMD64_CONTEXT_MIN_SIZE: usize = 0x100;
+const AMD64_CONTEXT_RSP_OFFSET: usize = 0x98;
+
+#[derive(Clone, Copy)]
+struct SourceMemRange {
+    va: u64,
+    size: u64,
+    file_off: u64,
+}
 
 #[derive(Clone, Copy)]
 struct DirEntry {
@@ -46,12 +63,137 @@ fn read_at(file: &mut (impl Read + Seek), rva: u64, size: u32, file_len: u64) ->
     Ok(buf)
 }
 
+fn u16_le(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes(bytes[at..at + 2].try_into().expect("2 bytes"))
+}
+
 fn u32_le(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"))
 }
 
 fn u64_le(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"))
+}
+
+fn context_rsp(ctx: &[u8], is_amd64: bool) -> Option<u64> {
+    if !is_amd64 || ctx.len() < AMD64_CONTEXT_MIN_SIZE {
+        return None;
+    }
+    let rsp = u64_le(ctx, AMD64_CONTEXT_RSP_OFFSET);
+    (rsp != 0).then_some(rsp)
+}
+
+/// Indexes source `MemoryListStream` (5) and `Memory64ListStream` (9) ranges so
+/// missing thread stacks and the exception context stack can be recovered
+/// without keeping the rest of a bloated dump.
+fn read_source_memory_ranges<F: Read + Seek>(file: &mut F, file_len: u64, dirs: &[DirEntry]) -> io::Result<Vec<SourceMemRange>> {
+    let mut ranges = Vec::new();
+    let find = |kind: u32| dirs.iter().copied().find(|d| d.kind == kind && d.size > 0);
+
+    if let Some(dir) = find(STREAM_MEMORY_LIST) {
+        if dir.size >= 4 && dir.size <= MAX_MEMORY_LIST_BYTES {
+            let data = read_at(file, u64::from(dir.rva), dir.size, file_len)?;
+            let count = u32_le(&data, 0) as usize;
+            let entries = count.min((data.len() - 4) / 16);
+            for i in 0..entries {
+                let base = 4 + i * 16;
+                let va = u64_le(&data, base);
+                let size = u64::from(u32_le(&data, base + 8));
+                let rva = u64::from(u32_le(&data, base + 12));
+                if size > 0 && rva > 0 && rva.checked_add(size).is_some_and(|end| end <= file_len) {
+                    ranges.push(SourceMemRange { va, size, file_off: rva });
+                }
+            }
+        }
+    }
+
+    if let Some(dir) = find(STREAM_MEMORY64_LIST) {
+        if dir.size >= 16 && dir.size <= MAX_MEMORY_LIST_BYTES {
+            let data = read_at(file, u64::from(dir.rva), dir.size, file_len)?;
+            let count = usize::try_from(u64_le(&data, 0)).unwrap_or(usize::MAX);
+            let mut cursor = u64_le(&data, 8);
+            let entries = count.min((data.len() - 16) / 16);
+            for i in 0..entries {
+                let base = 16 + i * 16;
+                let va = u64_le(&data, base);
+                let size = u64_le(&data, base + 8);
+                let Some(next_cursor) = cursor.checked_add(size) else {
+                    break;
+                };
+                if next_cursor > file_len {
+                    break;
+                }
+                if size > 0 {
+                    ranges.push(SourceMemRange { va, size, file_off: cursor });
+                }
+                cursor = next_cursor;
+            }
+        }
+    }
+
+    ranges.sort_by_key(|r| r.va);
+    Ok(ranges)
+}
+
+/// Reads up to `max_bytes` of contiguous stack memory starting at `start_va`
+/// from the source dump's memory streams.
+fn read_source_stack_slice<F: Read + Seek>(
+    file: &mut F,
+    file_len: u64,
+    source_memory: &[SourceMemRange],
+    start_va: u64,
+    max_bytes: u32,
+) -> io::Result<Option<Vec<u8>>> {
+    if start_va == 0 || max_bytes == 0 || source_memory.is_empty() {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    let mut cur_va = start_va;
+    let mut remaining = u64::from(max_bytes);
+    while remaining > 0 {
+        let Some(seg) = source_memory.iter().find(|r| r.va <= cur_va && cur_va.saturating_sub(r.va) < r.size) else {
+            break;
+        };
+        let seg_off = cur_va - seg.va;
+        let take = (seg.size - seg_off).min(remaining) as u32;
+        if take == 0 {
+            break;
+        }
+        let chunk = read_at(file, seg.file_off + seg_off, take, file_len)?;
+        out.extend_from_slice(&chunk);
+        cur_va = cur_va.saturating_add(u64::from(take));
+        remaining -= u64::from(take);
+    }
+    Ok((!out.is_empty()).then_some(out))
+}
+
+/// Sorts memory descriptors by virtual address and trims any overlapping prefix
+/// so the rebuilt `MemoryListStream` contains strictly non-overlapping ranges.
+fn normalize_memory_ranges(ranges: &mut Vec<(u64, u32, u32)>) {
+    ranges.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let mut out: Vec<(u64, u32, u32)> = Vec::with_capacity(ranges.len());
+    for (va, size, blob_off) in ranges.drain(..) {
+        if size == 0 {
+            continue;
+        }
+        if let Some(&(prev_va, prev_size, _)) = out.last() {
+            let prev_end = prev_va.saturating_add(u64::from(prev_size));
+            if prev_end > va {
+                let overlap = prev_end - va;
+                if overlap >= u64::from(size) {
+                    continue;
+                }
+                let trim = overlap as u32;
+                let Some(new_blob_off) = blob_off.checked_add(trim) else {
+                    continue;
+                };
+                out.push((prev_end, size - trim, new_blob_off));
+                continue;
+            }
+        }
+        out.push((va, size, blob_off));
+    }
+    *ranges = out;
 }
 
 fn put_u32(buf: &mut [u8], at: usize, value: u32) {
@@ -208,6 +350,11 @@ pub(super) fn slim<F: Read + Seek>(file: &mut F, redact_path: &dyn Fn(&str) -> S
     // Track unique stack memory ranges to build MemoryListStream:
     // (start_va, size, blob_offset_in_pool)
     let mut memory_ranges: Vec<(u64, u32, u32)> = Vec::new();
+    let is_amd64 = find(STREAM_SYSTEM_INFO)
+        .filter(|d| d.size >= 2)
+        .and_then(|d| read_at(file, u64::from(d.rva), 2, file_len).ok())
+        .is_none_or(|b| u16_le(&b, 0) == PROCESSOR_ARCHITECTURE_AMD64);
+    let source_memory = read_source_memory_ranges(file, file_len, &dirs)?;
 
     // 1. ThreadListStream (3): 4-byte count + N * 48-byte MINIDUMP_THREAD
     if let Some(dir) = find(STREAM_THREAD_LIST) {
@@ -218,27 +365,55 @@ pub(super) fn slim<F: Read + Seek>(file: &mut F, redact_path: &dyn Fn(&str) -> S
                 let stream_idx = out_streams.len();
                 for i in 0..count {
                     let base = 4 + i * 48;
+                    // ThreadContext: MINIDUMP_LOCATION_DESCRIPTOR at +40 (DataSize: u32, Rva: u32)
+                    let ctx_size = u32_le(&data, base + 40);
+                    let ctx_rva = u32_le(&data, base + 44);
+                    let mut thread_rsp = None;
+                    if let Some(off) = copy_blob(file, file_len, &mut blob_pool, &mut blob_dedup, ctx_rva, ctx_size, MAX_SMALL_BLOB)? {
+                        rva_patches.push((stream_idx, base + 44, off));
+                        let start = off as usize;
+                        let end = start + ctx_size as usize;
+                        if end <= blob_pool.len() {
+                            thread_rsp = context_rsp(&blob_pool[start..end], is_amd64);
+                        }
+                    } else {
+                        put_u32(&mut data, base + 40, 0);
+                        put_u32(&mut data, base + 44, 0);
+                    }
                     // Stack: MINIDUMP_MEMORY_DESCRIPTOR at +24 (StartOfMemoryRange: u64, DataSize: u32, Rva: u32)
                     let stack_va = u64_le(&data, base + 24);
                     let stack_size = u32_le(&data, base + 32);
                     let stack_rva = u32_le(&data, base + 36);
-                    if let Some(off) = copy_blob(file, file_len, &mut blob_pool, &mut blob_dedup, stack_rva, stack_size, MAX_THREAD_STACK_BYTES)? {
+                    let capped_size = stack_size.min(MAX_THREAD_STACK_BYTES);
+                    if let Some(off) = copy_blob(file, file_len, &mut blob_pool, &mut blob_dedup, stack_rva, capped_size, MAX_THREAD_STACK_BYTES)? {
+                        put_u32(&mut data, base + 32, capped_size);
                         rva_patches.push((stream_idx, base + 36, off));
-                        if !memory_ranges.iter().any(|&(va, sz, _)| va == stack_va && sz == stack_size) {
-                            memory_ranges.push((stack_va, stack_size, off));
-                        }
+                        memory_ranges.push((stack_va, capped_size, off));
                     } else {
+                        let mut recovered = None;
+                        if stack_va != 0 {
+                            if let Some(bytes) = read_source_stack_slice(file, file_len, &source_memory, stack_va, FALLBACK_STACK_BYTES)? {
+                                recovered = Some((stack_va, bytes));
+                            }
+                        }
+                        if recovered.is_none() {
+                            if let Some(rsp) = thread_rsp.filter(|&r| r != stack_va) {
+                                if let Some(bytes) = read_source_stack_slice(file, file_len, &source_memory, rsp, FALLBACK_STACK_BYTES)? {
+                                    recovered = Some((rsp, bytes));
+                                }
+                            }
+                        }
+                        if let Some((va, bytes)) = recovered {
+                            let recovered_size = bytes.len() as u32;
+                            let off = alloc_blob(&mut blob_pool, &bytes)?;
+                            put_u64(&mut data, base + 24, va);
+                            put_u32(&mut data, base + 32, recovered_size);
+                            rva_patches.push((stream_idx, base + 36, off));
+                            memory_ranges.push((va, recovered_size, off));
+                            continue;
+                        }
                         put_u32(&mut data, base + 32, 0);
                         put_u32(&mut data, base + 36, 0);
-                    }
-                    // ThreadContext: MINIDUMP_LOCATION_DESCRIPTOR at +40 (DataSize: u32, Rva: u32)
-                    let ctx_size = u32_le(&data, base + 40);
-                    let ctx_rva = u32_le(&data, base + 44);
-                    if let Some(off) = copy_blob(file, file_len, &mut blob_pool, &mut blob_dedup, ctx_rva, ctx_size, MAX_SMALL_BLOB)? {
-                        rva_patches.push((stream_idx, base + 44, off));
-                    } else {
-                        put_u32(&mut data, base + 40, 0);
-                        put_u32(&mut data, base + 44, 0);
                     }
                 }
                 out_streams.push((STREAM_THREAD_LIST, data));
@@ -291,6 +466,7 @@ pub(super) fn slim<F: Read + Seek>(file: &mut F, redact_path: &dyn Fn(&str) -> S
     }
 
     // 3. ExceptionStream (6): 168 bytes; ThreadContext at +160 (DataSize: u32, Rva: u32)
+    let mut exception_rsp = None;
     if let Some(dir) = find(STREAM_EXCEPTION) {
         if dir.size >= 168 && dir.size <= MAX_SMALL_BLOB {
             let mut data = read_at(file, u64::from(dir.rva), dir.size, file_len)?;
@@ -299,6 +475,11 @@ pub(super) fn slim<F: Read + Seek>(file: &mut F, redact_path: &dyn Fn(&str) -> S
             let ctx_rva = u32_le(&data, 164);
             if let Some(off) = copy_blob(file, file_len, &mut blob_pool, &mut blob_dedup, ctx_rva, ctx_size, MAX_SMALL_BLOB)? {
                 rva_patches.push((stream_idx, 164, off));
+                let start = off as usize;
+                let end = start + ctx_size as usize;
+                if end <= blob_pool.len() {
+                    exception_rsp = context_rsp(&blob_pool[start..end], is_amd64);
+                }
             } else {
                 put_u32(&mut data, 160, 0);
                 put_u32(&mut data, 164, 0);
@@ -364,6 +545,22 @@ pub(super) fn slim<F: Read + Seek>(file: &mut F, redact_path: &dyn Fn(&str) -> S
             }
         }
     }
+
+    // Ensure the faulting context's stack is preserved even when the crashing
+    // thread's ThreadListStream entry only recorded an exception-handler stack
+    // or an empty stack descriptor.
+    if let Some(rsp) = exception_rsp {
+        let covered = memory_ranges.iter().any(|&(va, sz, _)| va <= rsp && rsp.saturating_sub(va) < u64::from(sz));
+        if !covered {
+            if let Some(bytes) = read_source_stack_slice(file, file_len, &source_memory, rsp, FALLBACK_STACK_BYTES)? {
+                let recovered_size = bytes.len() as u32;
+                let off = alloc_blob(&mut blob_pool, &bytes)?;
+                memory_ranges.push((rsp, recovered_size, off));
+            }
+        }
+    }
+
+    normalize_memory_ranges(&mut memory_ranges);
 
     // 7. Rebuilt MemoryListStream (5): 4-byte count + N * 16-byte MINIDUMP_MEMORY_DESCRIPTOR
     if !memory_ranges.is_empty() {
@@ -599,5 +796,169 @@ mod tests {
             }
         }
         assert!(saw_exc && saw_stack && saw_mod && saw_misc);
+    }
+
+    fn amd64_context_with_rsp(rsp: u64) -> Vec<u8> {
+        let mut ctx = vec![0u8; AMD64_CONTEXT_MIN_SIZE];
+        put_u64(&mut ctx, AMD64_CONTEXT_RSP_OFFSET, rsp);
+        ctx
+    }
+
+    fn parse_slimmed_memory_list(slimmed: &[u8]) -> Vec<(u64, Vec<u8>)> {
+        let count = u32_le(slimmed, 8) as usize;
+        let dir_rva = u32_le(slimmed, 12) as usize;
+        for i in 0..count {
+            let base = dir_rva + i * 12;
+            if u32_le(slimmed, base) == STREAM_MEMORY_LIST {
+                let rva = u32_le(slimmed, base + 8) as usize;
+                let mem_count = u32_le(slimmed, rva) as usize;
+                let mut out = Vec::with_capacity(mem_count);
+                for j in 0..mem_count {
+                    let entry = rva + 4 + j * 16;
+                    let va = u64_le(slimmed, entry);
+                    let sz = u32_le(slimmed, entry + 8) as usize;
+                    let data_rva = u32_le(slimmed, entry + 12) as usize;
+                    out.push((va, slimmed[data_rva..data_rva + sz].to_vec()));
+                }
+                return out;
+            }
+        }
+        Vec::new()
+    }
+
+    fn build_dump(streams_data: Vec<(u32, Vec<u8>)>, payload: &[u8]) -> Vec<u8> {
+        let dir_size = streams_data.len() * 12;
+        let base_rva = 32 + dir_size;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"MDMP");
+        out.extend_from_slice(&0xA793u32.to_le_bytes());
+        out.extend_from_slice(&(streams_data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&32u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&1_794_926_671u32.to_le_bytes());
+        out.extend_from_slice(&0x2u64.to_le_bytes()); // MiniDumpWithFullMemory
+        let mut body = Vec::new();
+        let mut entries = Vec::new();
+        for (kind, data) in streams_data {
+            let rva = (base_rva + payload.len() + body.len()) as u32;
+            entries.push((kind, data.len() as u32, rva));
+            body.extend_from_slice(&data);
+        }
+        for (kind, size, rva) in entries {
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&rva.to_le_bytes());
+        }
+        out.extend_from_slice(payload);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn slim_recovers_missing_thread_and_exception_stacks_from_memory_list() {
+        let mut payload = Vec::new();
+        let base_rva = 32 + 3 * 12; // ThreadList, Exception, MemoryList
+        let alloc = |pool: &mut Vec<u8>, bytes: &[u8]| -> u32 {
+            let rva = (base_rva + pool.len()) as u32;
+            pool.extend_from_slice(bytes);
+            rva
+        };
+
+        let sim_rsp = 0x0000_0029_43BF_B6A8u64;
+        let exc_rsp = 0x0000_0029_40FF_CF30u64;
+        let sim_ctx = amd64_context_with_rsp(sim_rsp);
+        let sim_ctx_rva = alloc(&mut payload, &sim_ctx);
+        let exc_ctx = amd64_context_with_rsp(exc_rsp);
+        let exc_ctx_rva = alloc(&mut payload, &exc_ctx);
+
+        let sim_stack_blob = b"SIM-THREAD-STACK-FRAMES-12345678";
+        let sim_region_va = sim_rsp - 0x20;
+        let mut sim_region = vec![0x11u8; 0x20];
+        sim_region.extend_from_slice(sim_stack_blob);
+        let sim_region_rva = alloc(&mut payload, &sim_region);
+
+        let exc_stack_blob = b"FAULTING-MAIN-THREAD-STACK-99999";
+        let exc_region_rva = alloc(&mut payload, exc_stack_blob);
+
+        // ThreadListStream: 1 thread whose Stack descriptor has size=0, rva=0
+        let mut threads = vec![0u8; 4 + 48];
+        put_u32(&mut threads, 0, 1);
+        put_u32(&mut threads, 4, 20080);
+        put_u64(&mut threads, 4 + 24, sim_rsp);
+        put_u32(&mut threads, 4 + 32, 0);
+        put_u32(&mut threads, 4 + 36, 0);
+        put_u32(&mut threads, 4 + 40, sim_ctx.len() as u32);
+        put_u32(&mut threads, 4 + 44, sim_ctx_rva);
+
+        // ExceptionStream: faulting context on main thread (different RSP)
+        let mut exc = vec![0u8; 168];
+        put_u32(&mut exc, 0, 9588);
+        put_u32(&mut exc, 8, 0xC000_0005);
+        put_u32(&mut exc, 160, exc_ctx.len() as u32);
+        put_u32(&mut exc, 164, exc_ctx_rva);
+
+        // Source MemoryListStream holds both stack regions
+        let mut mem = vec![0u8; 4 + 2 * 16];
+        put_u32(&mut mem, 0, 2);
+        put_u64(&mut mem, 4, sim_region_va);
+        put_u32(&mut mem, 12, sim_region.len() as u32);
+        put_u32(&mut mem, 16, sim_region_rva);
+        put_u64(&mut mem, 20, exc_rsp);
+        put_u32(&mut mem, 28, exc_stack_blob.len() as u32);
+        put_u32(&mut mem, 32, exc_region_rva);
+
+        let raw = build_dump(vec![(STREAM_THREAD_LIST, threads), (STREAM_EXCEPTION, exc), (STREAM_MEMORY_LIST, mem)], &payload);
+        let slimmed = slim(&mut Cursor::new(&raw), &|s| s.to_string()).unwrap();
+
+        let ranges = parse_slimmed_memory_list(&slimmed);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0], (exc_rsp, exc_stack_blob.to_vec()));
+        assert_eq!(ranges[1], (sim_rsp, sim_stack_blob.to_vec()));
+    }
+
+    #[test]
+    fn slim_recovers_missing_thread_stack_from_memory64_list_and_normalizes_overlap() {
+        let mut payload = Vec::new();
+        let base_rva = 32 + 2 * 12; // ThreadList, Memory64List
+        let alloc = |pool: &mut Vec<u8>, bytes: &[u8]| -> u32 {
+            let rva = (base_rva + pool.len()) as u32;
+            pool.extend_from_slice(bytes);
+            rva
+        };
+
+        let rsp1 = 0x0000_0010_0000_1000u64;
+        let rsp2 = rsp1 + 16; // overlaps thread 1's recovered range
+        let ctx1 = amd64_context_with_rsp(rsp1);
+        let ctx1_rva = alloc(&mut payload, &ctx1);
+        let ctx2 = amd64_context_with_rsp(rsp2);
+        let ctx2_rva = alloc(&mut payload, &ctx2);
+
+        let full_mem: Vec<u8> = (0..64u8).collect();
+        let mem64_base_rva = u64::from(alloc(&mut payload, &full_mem));
+
+        // 2 threads, both with empty Stack descriptors
+        let mut threads = vec![0u8; 4 + 2 * 48];
+        put_u32(&mut threads, 0, 2);
+        put_u32(&mut threads, 4, 1);
+        put_u32(&mut threads, 4 + 40, ctx1.len() as u32);
+        put_u32(&mut threads, 4 + 44, ctx1_rva);
+        put_u32(&mut threads, 4 + 48, 2);
+        put_u32(&mut threads, 4 + 48 + 40, ctx2.len() as u32);
+        put_u32(&mut threads, 4 + 48 + 44, ctx2_rva);
+
+        // Memory64ListStream (header 16 bytes + 1 entry of 16 bytes)
+        let mut mem64 = vec![0u8; 32];
+        put_u64(&mut mem64, 0, 1);
+        put_u64(&mut mem64, 8, mem64_base_rva);
+        put_u64(&mut mem64, 16, rsp1);
+        put_u64(&mut mem64, 24, full_mem.len() as u64);
+
+        let raw = build_dump(vec![(STREAM_THREAD_LIST, threads), (STREAM_MEMORY64_LIST, mem64)], &payload);
+        let slimmed = slim(&mut Cursor::new(&raw), &|s| s.to_string()).unwrap();
+
+        let ranges = parse_slimmed_memory_list(&slimmed);
+        // Overlapping range from thread 2 is fully covered by thread 1 and deduplicated.
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], (rsp1, full_mem));
     }
 }
