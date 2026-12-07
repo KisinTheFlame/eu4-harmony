@@ -3,7 +3,6 @@
 //! the rest of the framework, all or none
 //! (ADR framework-succeeds-or-fails-as-a-whole).
 mod achievements;
-pub mod atlas;
 mod breaks;
 mod buttons;
 mod costs;
@@ -26,11 +25,9 @@ mod outline;
 mod pages;
 mod pixels;
 mod strings;
-pub mod system_font;
 mod text_height;
 mod text_loops;
 mod text_width;
-pub mod tone;
 
 use eu4_harmony_core_native::{physfs::File, points::Point, splice::Plan};
 

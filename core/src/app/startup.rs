@@ -144,7 +144,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     // Remote control is opt-in (ADR remote-control-is-opt-in): enabled in
     // settings or for this run via `-harmony_remote` / `-harmony_hidden` /
     // `-harmony_test_game`.
-    if chosen.remote_control || crate::tweaks::hidden::remote_requested() {
+    if chosen.remote_control || crate::base::switches::remote_requested() {
         pipe::start();
     } else {
         log!("remote pipe: disabled (enable in Harmony settings -> Advanced or pass -harmony_remote)");
@@ -185,7 +185,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
 /// (ADR framework-succeeds-or-fails-as-a-whole). A weight its font no longer
 /// has draws in the one below it, which only the log tells.
 fn tell_missing_fonts(chosen: &settings::Settings) {
-    let fonts = match unicode::system_font::SystemFonts::new() {
+    let fonts = match crate::fonts::system_font::SystemFonts::new() {
         Ok(fonts) => fonts,
         Err(e) => {
             log!("settings: skipping missing-font check because DirectWrite failed: {e}");

@@ -17,6 +17,7 @@ pub mod report;
 pub mod runtime;
 pub mod settings;
 pub mod stack;
+pub mod switches;
 pub mod troubleshooting;
 pub mod zip;
 

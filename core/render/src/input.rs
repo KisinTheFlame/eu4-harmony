@@ -366,7 +366,7 @@ pub fn presenting(size: (u32, u32)) {
 /// Remote control holds the cursor at `at`, in pixels of the window's client
 /// area; with none, where it holds it already, or else in the middle of the
 /// window, where it does not scroll the map. For a
-/// hidden game, whose cursor no player's mouse moves (`crate::tweaks::hidden`).
+/// hidden game, whose cursor no player's mouse moves (`crate::hidden`).
 pub fn hold(at: Option<[i32; 2]>) {
     let mut s = state();
     let Some(at) = at.or(s.cursor).or_else(|| window::middle(s.frame)) else { return };

@@ -11,6 +11,7 @@ name = "eu4_harmony_core_text"
 
 [dependencies]
 eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-fonts = { path = "../fonts" }
 eu4-harmony-core-native = { path = "../native" }
 eu4-harmony-loc = { path = "../../loc" }
 windows-sys = { workspace = true, features = [
@@ -22,9 +23,7 @@ windows-sys = { workspace = true, features = [
 ] }
 windows = { workspace = true, features = [
     "Win32_Foundation",
-    "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D9",
-    "Win32_Graphics_DirectWrite",
 ] }
 
 [dev-dependencies]

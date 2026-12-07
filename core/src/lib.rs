@@ -30,6 +30,7 @@ mod capabilities;
 mod dev;
 #[cfg(test)]
 mod fake_game;
+mod fonts;
 mod framework_ui;
 mod interface;
 mod lua;

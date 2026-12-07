@@ -46,9 +46,9 @@ use super::glyphs::{self, Glyph};
 use super::map_field::{self, Shading};
 use super::outline::Outline;
 use super::pages::{self, DrawError, Drawn, Game, Made, Pages, Shared, Texture};
-use super::system_font::{Face, SystemFonts};
-use super::tone::Tone;
 use eu4_harmony_core_base::settings;
+use eu4_harmony_core_fonts::system_font::{Face, SystemFonts};
+use eu4_harmony_core_fonts::tone::Tone;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
@@ -385,7 +385,7 @@ fn letter(m: &Memory, font: usize, own: &Own) -> Option<Letter> {
 
 /// The game's record for `bitmap` drawn at (`x`, `y`) of the page, on lines
 /// whose baseline is `base` pixels down.
-fn record(bitmap: &super::system_font::Bitmap, (x, y): (u32, u32), base: f32) -> Glyph {
+fn record(bitmap: &eu4_harmony_core_fonts::system_font::Bitmap, (x, y): (u32, u32), base: f32) -> Glyph {
     Glyph {
         x: x as u16,
         y: y as u16,
@@ -458,7 +458,7 @@ pub fn device_of(font: usize) -> Option<IDirect3DDevice9> {
 /// size without clipping; map fonts stay on raw font line metrics.
 fn metrics(fonts: &SystemFonts, face: &Face, kind: Kind, language: eu4_harmony_loc::Language, line: f32, scale: f32) -> (f32, f32) {
     let m = if kind == Kind::Map { fonts.line_metrics(face) } else { fonts.optical_line_metrics(face, language) };
-    super::system_font::scaled_metrics(m, line, scale)
+    eu4_harmony_core_fonts::system_font::scaled_metrics(m, line, scale)
 }
 
 /// Whether a font with lines `line` pixels tall is one of the map's.
@@ -1158,8 +1158,8 @@ pub fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::{decide_page_mode, dense_line, draws_the_map, first_side, kind, page_side, record, shown, Kind, Loading, Own, PageMode, BODY, HEADINGS};
-    use crate::unicode::system_font::Bitmap;
-    use crate::unicode::tone::Tone;
+    use eu4_harmony_core_fonts::system_font::Bitmap;
+    use eu4_harmony_core_fonts::tone::Tone;
 
     #[test]
     fn shared_page_wrapper_follows_first_loaded_font_mode() {

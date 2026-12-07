@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["analysis", "cli", "client", "core", "core/base", "core/macros", "core/native", "core/native-sys", "core/render", "core/repairs", "core/speed", "core/text", "crash-dumps", "folders", "loc", "lua", "manifest", "logging", "proxy", "remote", "remote/derive", "steam-ugc", "xtask"]
+members = ["analysis", "cli", "client", "core", "core/base", "core/fonts", "core/macros", "core/native", "core/native-sys", "core/render", "core/repairs", "core/speed", "core/text", "crash-dumps", "folders", "loc", "lua", "manifest", "logging", "proxy", "remote", "remote/derive", "steam-ugc", "xtask"]
 
 [workspace.package]
 version = "1.1.2"

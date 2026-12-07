@@ -1,10 +1,9 @@
-//! Window visibility and audio mute switches (GLOSSARY): `-harmony_hidden`
-//! starts the game with nothing of its window on the player's desktop, and
-//! `-harmony_mute` disables audio independently via SDL's `dummy` audio driver
-//! (docs/game/program/headless.md). Both switches are read once as the
-//! framework starts; an unattended run (`-harmony_hidden` or, in a test-games
-//! build, `-harmony_test_game=<name>`) keeps dialogs and power throttling out
-//! of the way and allows toggling visibility through remote control:
+//! Hidden-window presentation control and unattended-run window hooks
+//! (GLOSSARY, docs/game/program/headless.md).
+//!
+//! Command-line switch parsing lives in [`eu4_harmony_core_base::switches`];
+//! this module owns the game-window visibility state, DWM cloaking, and the
+//! native hooks that keep a hidden or unattended game off the desktop:
 //!
 //! - when `-harmony_hidden` is given, the window is made with
 //!   `SDL_WINDOW_HIDDEN`, without which SDL shows it, and the application's
@@ -21,163 +20,25 @@
 //! - while the window is hidden, the input device moves remote control's held
 //!   cursor instead of Windows' cursor, and after a crash the window is not
 //!   minimized, which would put it on the taskbar.
-//!
-//! Muting needs no point: when `-harmony_mute` is given, before SDL's audio
-//! starts, the `dummy` driver is chosen through the environment, which SDL
-//! reads then (docs/game/program/headless.md).
-//!
-//! Windows throttles a process whose windows the player cannot see
-//! (EcoQoS): its threads run seldom and slowly, and its timer resolution
-//! requests are ignored, so a sleep of a millisecond takes a tick of 15.6 ms.
-//! A hidden game got 5% of a core where it needed a whole one
-//! (docs/research/performance-evidence.md). So an unattended run opts the
-//! process out of both, once as the framework starts. A game shown at startup
-//! or later stays opted out: it is a game started for remote control or a
-//! test, which is to run as fast when its window is behind others, and a
-//! shown window is throttled by Windows as any other then anyway.
-use crate::base::called_by_game;
-use crate::native::points::{Function, Point};
+use eu4_harmony_core_base::{called_by_game, switches};
+use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-/// The visibility, audio, remote-control and test-game switches on the game's
-/// command line.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Switches {
-    /// `-harmony_hidden`: start with the game window hidden.
-    pub hidden: bool,
-    /// `-harmony_mute`: silence audio via SDL's `dummy` driver.
-    pub mute: bool,
-    /// `-harmony_remote`: enable the remote-control named pipe for this run
-    /// without changing saved settings (ADR remote-control-is-opt-in).
-    pub remote: bool,
-    /// `-harmony_test_game=<name>`: isolated test game (only in `dev-test-games` builds).
-    pub test_game: bool,
-}
-
-impl Switches {
-    /// The switches among a command line's words, in any case and with one
-    /// dash or two, as the game writes them again when it restarts.
-    pub fn of(command_line: &str) -> Self {
-        let words = eu4_harmony_folders::command_words(command_line);
-        let has = |switch: &str| words.iter().any(|word| eu4_harmony_folders::same_switch(word, switch));
-        #[cfg(feature = "dev-test-games")]
-        let test_game = eu4_harmony_folders::switch_value(command_line, "-harmony_test_game").is_some();
-        #[cfg(not(feature = "dev-test-games"))]
-        let test_game = false;
-        Self { hidden: has("-harmony_hidden"), mute: has("-harmony_mute"), remote: has("-harmony_remote"), test_game }
-    }
-
-    /// Whether this run is unattended (a hidden start or a test game).
-    pub fn unattended(self) -> bool {
-        self.hidden || self.test_game
-    }
-
-    /// Whether the command line requests remote control for this run
-    /// (`-harmony_remote`, `-harmony_hidden`, or `-harmony_test_game`).
-    pub fn remote_requested(self) -> bool {
-        self.remote || self.hidden || self.test_game
-    }
-}
-
-static SWITCHES: OnceLock<Switches> = OnceLock::new();
 /// Whether the game created its window in exclusive fullscreen mode.
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
-pub(crate) struct HiddenHooks {
-    pub(crate) on_early_sync: fn(),
-    pub(crate) hold_cursor: fn(Option<[i32; 2]>),
-}
+/// Early startup callback run from `main` step 3 (`suppress`), wired by `app`
+/// for Workshop proxy synchronization before the game window is created.
+static EARLY_SYNC: OnceLock<fn()> = OnceLock::new();
 
-static HOOKS: OnceLock<HiddenHooks> = OnceLock::new();
-
-pub(crate) fn set_hooks(hooks: HiddenHooks) {
-    let _ = HOOKS.set(hooks);
-}
-
-fn hold_cursor(at: Option<[i32; 2]>) {
-    if let Some(h) = HOOKS.get() {
-        (h.hold_cursor)(at);
-    }
-}
-
-/// Reads the switches from the game's command line, once as the framework
-/// starts, turning audio off for `-harmony_mute`, starting hidden for
-/// `-harmony_hidden`, and opting unattended runs out of Windows power throttling.
-pub fn read_switches() {
-    use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
-    let switches = Switches::of(crate::base::paths::command_line());
-    let _ = SWITCHES.set(switches);
-    let is_unattended = switches.unattended();
-    crate::base::set_unattended(is_unattended);
-    if switches.hidden {
-        crate::base::set_hidden(true);
-        log!("hidden start: the window starts hidden");
-    }
-    if switches.mute {
-        let name: Vec<u16> = "SDL_AUDIODRIVER\0".encode_utf16().collect();
-        let value: Vec<u16> = "dummy\0".encode_utf16().collect();
-        if unsafe { SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) } != 0 {
-            log!("audio muted (-harmony_mute)");
-        } else {
-            log!("audio mute (-harmony_mute) failed to set SDL_AUDIODRIVER: {}", std::io::Error::last_os_error());
-        }
-    }
-    if is_unattended {
-        full_speed();
-    }
-}
-
-/// What a hidden game asks of Windows' power throttling: the execution
-/// speed and the timer resolution controlled, and neither throttled.
-fn not_throttled() -> windows_sys::Win32::System::Threading::PROCESS_POWER_THROTTLING_STATE {
-    use windows_sys::Win32::System::Threading::{
-        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        PROCESS_POWER_THROTTLING_STATE,
-    };
-    PROCESS_POWER_THROTTLING_STATE {
-        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        StateMask: 0,
-    }
-}
-
-/// Opts the process out of Windows' power throttling; a refusal is logged.
-fn full_speed() {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation};
-    let state = not_throttled();
-    let size = std::mem::size_of_val(&state) as u32;
-    if unsafe { SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state as *const _ as *const _, size) } != 0 {
-        log!("hidden start: opted out of Windows' power throttling");
-    } else {
-        log!("hidden start: Windows' power throttling stays: {}", std::io::Error::last_os_error());
-    }
-}
-
-/// Whether the game was started with `-harmony_hidden`.
-pub fn hidden_start() -> bool {
-    SWITCHES.get().is_some_and(|s| s.hidden)
-}
-
-/// Whether this run is unattended (`-harmony_hidden` or `-harmony_test_game`).
-pub fn unattended() -> bool {
-    SWITCHES.get().is_some_and(|s| s.unattended())
-}
-
-/// Whether the command line requests remote control for this run
-/// (`-harmony_remote`, `-harmony_hidden`, or `-harmony_test_game`).
-pub fn remote_requested() -> bool {
-    SWITCHES.get().is_some_and(|s| s.remote_requested())
-}
-
-/// Whether the game plays sound (`false` when started with `-harmony_mute`).
-pub fn sound() -> bool {
-    SWITCHES.get().is_none_or(|s| !s.mute)
+pub fn set_early_sync(f: fn()) {
+    let _ = EARLY_SYNC.set(f);
 }
 
 /// Whether the game's window is hidden now.
 pub fn hidden() -> bool {
-    crate::base::is_hidden()
+    eu4_harmony_core_base::is_hidden()
 }
 
 /// What [`show`] and [`hide`] refuse.
@@ -196,7 +57,7 @@ pub enum Refused {
 pub fn show() -> Result<(), Refused> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
     let window = window()?;
-    if crate::base::swap_hidden(false) {
+    if eu4_harmony_core_base::swap_hidden(false) {
         conceal(window, false);
         // Shown already, unless Init has not shown it yet.
         unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
@@ -209,8 +70,8 @@ pub fn show() -> Result<(), Refused> {
 /// hidden start.
 pub fn hide() -> Result<(), Refused> {
     let window = window()?;
-    if !crate::base::swap_hidden(true) {
-        hold_cursor(None);
+    if !eu4_harmony_core_base::swap_hidden(true) {
+        super::input::hold(None);
         conceal(window, true);
         log!("hidden start: the window is hidden again");
     }
@@ -245,13 +106,13 @@ fn conceal(window: windows_sys::Win32::Foundation::HWND, on: bool) {
 }
 
 fn window() -> Result<windows_sys::Win32::Foundation::HWND, Refused> {
-    if !unattended() {
+    if !switches::unattended() {
         return Err(Refused::NotControllable);
     }
     if FULLSCREEN.load(Ordering::Relaxed) {
         return Err(Refused::Fullscreen);
     }
-    crate::base::game_window().ok_or(Refused::NoWindow)
+    eu4_harmony_core_base::game_window().ok_or(Refused::NoWindow)
 }
 
 const SDL_WINDOW_FULLSCREEN: u32 = 0x1;
@@ -333,7 +194,7 @@ extern "C" fn window_flags(flags: u32) -> u32 {
         return flags;
     }
     if is_fullscreen {
-        crate::base::fatal("a hidden start needs a windowed or borderless game, and the settings have it full screen");
+        eu4_harmony_core_base::fatal("a hidden start needs a windowed or borderless game, and the settings have it full screen");
     }
     flags & !SDL_WINDOW_SHOWN | SDL_WINDOW_HIDDEN
 }
@@ -381,11 +242,11 @@ extern "C" fn init_shows_stub() {
 /// worker pools or the game window are created).
 #[called_by_game]
 extern "C" fn suppress(asked: u8) {
-    let on = asked != 0 || unattended();
-    unsafe { *(crate::native::hooked_memory().at(SUPPRESS_ERROR_MESSAGES) as *mut u8) = on as u8 };
-    crate::base::guarded("proxy sync", || {
-        if let Some(h) = HOOKS.get() {
-            (h.on_early_sync)();
+    let on = asked != 0 || switches::unattended();
+    unsafe { *(eu4_harmony_core_native::hooked_memory().at(SUPPRESS_ERROR_MESSAGES) as *mut u8) = on as u8 };
+    eu4_harmony_core_base::guarded("proxy sync", || {
+        if let Some(on_early_sync) = EARLY_SYNC.get() {
+            on_early_sync();
         }
     });
 }
@@ -407,8 +268,8 @@ extern "C" fn suppress_stub() {
 unsafe extern "C" fn warp(device: usize, at: *const [i32; 2]) {
     if hidden() {
         let at = *at;
-        crate::base::guarded("warp cursor", || {
-            hold_cursor(Some(at));
+        eu4_harmony_core_base::guarded("warp cursor", || {
+            super::input::hold(Some(at));
         });
     } else {
         ORIGINAL_WARP.get()(device, at);
@@ -439,51 +300,9 @@ extern "C" fn crash_minimizes_stub() {
 /// the game's crash handling, so it takes no lock.
 #[called_by_game]
 unsafe extern "C" fn start_crash_reporter(handler: usize, folder: usize) -> usize {
-    if unattended() {
+    if switches::unattended() {
         0
     } else {
         ORIGINAL_REPORTER.get()(handler, folder)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_hidden_game_asks_for_neither_throttling() {
-        let state = not_throttled();
-        assert_eq!((state.Version, state.ControlMask, state.StateMask), (1, 1 | 4, 0));
-    }
-
-    #[test]
-    fn the_switches_are_words_of_the_command_line_in_any_case() {
-        let both = Switches::of(r#""E:\Steam\Europa Universalis IV\eu4.exe" -harmony_hidden -HARMONY_MUTE"#);
-        assert_eq!(both, Switches { hidden: true, mute: true, remote: false, test_game: false });
-        assert!(both.unattended() && both.remote_requested());
-
-        assert_eq!(Switches::of(r#""E:\eu4.exe" "-harmony_hidden""#), Switches { hidden: true, mute: false, remote: false, test_game: false });
-        assert_eq!(Switches::of(r#""E:\eu4.exe" -harmony_mute"#), Switches { hidden: false, mute: true, remote: false, test_game: false });
-        assert!(!Switches::of(r#""E:\eu4.exe" -harmony_mute"#).unattended());
-        assert!(!Switches::of(r#""E:\eu4.exe" -harmony_mute"#).remote_requested());
-        let remote = Switches::of(r#""E:\eu4.exe" --HARMONY_REMOTE"#);
-        assert_eq!(remote, Switches { hidden: false, mute: false, remote: true, test_game: false });
-        assert!(!remote.unattended() && remote.remote_requested());
-        assert_eq!(Switches::of(r#""E:\harmony_hidden\eu4.exe" -harmony_hiddenx -harmony_mutex -harmony_remotex -debug"#), Switches::default());
-        assert_eq!(Switches::of(r#""E:\eu4.exe" -userdir="D:\EU4 -harmony_remote -harmony_hidden -harmony_mute\data""#), Switches::default());
-        assert_eq!(
-            Switches::of(r#"--E:\eu4.exe --harmony_hidden --harmony_mute --harmony_remote --userdir="E:\u" -skiplauncher"#),
-            Switches { hidden: true, mute: true, remote: true, test_game: false }
-        );
-
-        let test_game = Switches::of(r#""E:\eu4.exe" -harmony_mute -harmony_test_game=qa"#);
-        #[cfg(feature = "dev-test-games")]
-        assert_eq!(test_game, Switches { hidden: false, mute: true, remote: false, test_game: true });
-        #[cfg(feature = "dev-test-games")]
-        assert!(test_game.unattended() && test_game.remote_requested());
-        #[cfg(not(feature = "dev-test-games"))]
-        assert_eq!(test_game, Switches { hidden: false, mute: true, remote: false, test_game: false });
-        #[cfg(not(feature = "dev-test-games"))]
-        assert!(!test_game.unattended() && !test_game.remote_requested());
     }
 }
