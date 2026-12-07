@@ -1,7 +1,7 @@
 //! Reads the installed game's code, for finding dependency points:
 //!
 //! ```text
-//! cargo xtask disasm [--module <file>] [--game-dir <dir>] ARG...
+//! cargo xtask disasm [--module <file>] [--game-dir <dir>] [--no-stack] ARG...
 //! ```
 //!
 //! Each ARG is one of
@@ -50,7 +50,7 @@
 //! text. For `eu4.exe`, a target named by `docs/game/addresses.toml` gets its
 //! name in parentheses.
 use eu4_harmony_analysis as analysis;
-use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter, Mnemonic, OpKind};
+use iced_x86::{Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter, Mnemonic, OpKind, Register};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -72,12 +72,14 @@ pub fn validate_module_name(name: &str) -> crate::Result<&str> {
 struct ParsedArgs {
     module: String,
     game_dir: Option<PathBuf>,
+    no_stack: bool,
     commands: Vec<String>,
 }
 
 fn parse_args(args: &[String]) -> crate::Result<ParsedArgs> {
     let mut module = String::from("eu4.exe");
     let mut game_dir = None;
+    let mut no_stack = false;
     let mut commands = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -92,13 +94,41 @@ fn parse_args(args: &[String]) -> crate::Result<ParsedArgs> {
                 game_dir = Some(PathBuf::from(value));
                 i += 2;
             }
+            "--no-stack" => {
+                no_stack = true;
+                i += 1;
+            }
             _ => {
                 commands.push(args[i].clone());
                 i += 1;
             }
         }
     }
-    Ok(ParsedArgs { module, game_dir, commands })
+    Ok(ParsedArgs { module, game_dir, no_stack, commands })
+}
+
+/// Whether `instruction` references `value` solely as a displacement off `rsp`
+/// or `rbp` (a stack-frame local slot rather than a struct field or global).
+fn is_stack_offset_ref(instruction: &Instruction, value: u64) -> bool {
+    let is_stack_base = matches!(instruction.memory_base(), Register::RSP | Register::RBP | Register::ESP | Register::EBP);
+    if !is_stack_base || instruction.is_ip_rel_memory_operand() {
+        return false;
+    }
+    let has_mem_disp = instruction.op_kinds().any(|k| k == OpKind::Memory) && instruction.memory_displacement64() == value;
+    if !has_mem_disp {
+        return false;
+    }
+    // Keep instructions that also carry `value` as an explicit immediate.
+    let has_imm = (0..instruction.op_count()).any(|idx| match instruction.op_kind(idx) {
+        OpKind::Immediate8 | OpKind::Immediate8to16 | OpKind::Immediate8to32 | OpKind::Immediate8to64 => {
+            instruction.immediate8() as u64 == value || instruction.immediate8to64() as u64 == value
+        }
+        OpKind::Immediate16 => instruction.immediate16() as u64 == value,
+        OpKind::Immediate32 | OpKind::Immediate32to64 => instruction.immediate32() as u64 == value || instruction.immediate32to64() as u64 == value,
+        OpKind::Immediate64 => instruction.immediate64() == value,
+        _ => false,
+    });
+    !has_imm
 }
 
 /// The text at `rva`, when there is some: printable bytes up to a NUL.
@@ -660,14 +690,26 @@ pub fn run(args: &[String]) -> crate::Result<()> {
                 let limit = rest.first().map_or(Ok(20), |n| hex(n))?;
                 let mut formatter = formatter();
                 println!("--- refs {value:#x}{}", named(&names, value as usize));
-                let hits = analysis::functions(&image).flat_map(|range| {
-                    analysis::instructions(&image[range.clone()], range.start)
-                        .into_iter()
-                        .filter(|i| analysis::values(i).contains(&value))
-                        .map(move |i| (range.start, i))
-                });
-                for (start, instruction) in hits.take(limit) {
-                    println!("{} (in {start:#x}{})", with_bytes(&image, &mut formatter, &instruction), named(&names, start));
+                let mut shown = 0usize;
+                let mut skipped_stack = 0usize;
+                'refs: for range in analysis::functions(&image) {
+                    for instruction in analysis::instructions(&image[range.clone()], range.start) {
+                        if !analysis::values(&instruction).contains(&value) {
+                            continue;
+                        }
+                        if parsed.no_stack && is_stack_offset_ref(&instruction, value) {
+                            skipped_stack += 1;
+                            continue;
+                        }
+                        println!("{} (in {:#x}{})", with_bytes(&image, &mut formatter, &instruction), range.start, named(&names, range.start));
+                        shown += 1;
+                        if shown == limit {
+                            break 'refs;
+                        }
+                    }
+                }
+                if skipped_stack > 0 {
+                    println!("  ({skipped_stack} stack-frame [rsp/rbp] ref(s) omitted; drop --no-stack to show)");
                 }
             }
             ["slots", vtable, offsets @ ..] => {
@@ -892,5 +934,29 @@ mod tests {
         let (total_w, matches_w) = find_wide_strings(&img, "Path").unwrap();
         assert_eq!(total_w, 1);
         assert_eq!(matches_w, [(0x2030, "WidePath".into())]);
+    }
+
+    #[test]
+    fn no_stack_filter_distinguishes_stack_slots_from_struct_fields_and_immediates() {
+        let parsed = parse_args(&["--no-stack".into(), "refs:0x11e8:10".into()]).unwrap();
+        assert!(parsed.no_stack);
+        assert_eq!(parsed.commands, ["refs:0x11e8:10"]);
+
+        // lea rdx, [rbp+0x11e8]  -> 48 8d 95 e8 11 00 00 (stack slot)
+        // mov rax, [rsp+0x11e8]  -> 48 8b 84 24 e8 11 00 00 (stack slot)
+        // lea rcx, [rbx+0x11e8]  -> 48 8d 8b e8 11 00 00 (struct field)
+        // mov eax, 0x11e8        -> b8 e8 11 00 00 (immediate)
+        let bytes = [
+            0x48, 0x8d, 0x95, 0xe8, 0x11, 0x00, 0x00, // lea rdx, [rbp+0x11e8]
+            0x48, 0x8b, 0x84, 0x24, 0xe8, 0x11, 0x00, 0x00, // mov rax, [rsp+0x11e8]
+            0x48, 0x8d, 0x8b, 0xe8, 0x11, 0x00, 0x00, // lea rcx, [rbx+0x11e8]
+            0xb8, 0xe8, 0x11, 0x00, 0x00, // mov eax, 0x11e8
+        ];
+        let insns = analysis::instructions(&bytes, 0x1000);
+        assert_eq!(insns.len(), 4);
+        assert!(is_stack_offset_ref(&insns[0], 0x11e8));
+        assert!(is_stack_offset_ref(&insns[1], 0x11e8));
+        assert!(!is_stack_offset_ref(&insns[2], 0x11e8));
+        assert!(!is_stack_offset_ref(&insns[3], 0x11e8));
     }
 }

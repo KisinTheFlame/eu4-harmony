@@ -104,10 +104,11 @@ usage:
   cargo xtask workshop-status [--channel public|beta] [--game-dir <dir>]
       Queries the signed-in Steam account and live Workshop item metadata
       (owner, titles, visibility, tags, required items, timestamps, previews).
-  cargo xtask disasm [--module <file>] [--game-dir <dir>] <arg>...
+  cargo xtask disasm [--module <file>] [--game-dir <dir>] [--no-stack] <arg>...
       Reads the installed game's code (xtask/src/disasm.rs, whose arguments
       docs/dev-tools.md describes), without building the core or changing its
-      build artifacts. Finds the game through EU4_GAME_DIR or Steam.
+      build artifacts. Finds the game through EU4_GAME_DIR or Steam. --no-stack
+      skips [rsp/rbp + offset] stack-slot accesses in refs:.
   cargo xtask decompile --init [--rebuild] [--module <file>] [--game-dir <dir>]
   cargo xtask decompile --status | --stop [--module <file>]
   cargo xtask decompile [--module <file>] [--game-dir <dir>] [--timeout <seconds>] [--oneshot] <rva>...
@@ -123,10 +124,11 @@ usage:
       that name it, each name kept, and its kind (a function begins there,
       code inside one, data) from the game's eu4.exe when it is found
       (docs/game/README.md).
-  cargo xtask what <rva | search terms>...
-      The index's entry of an address, and of the function it is in, and each
-      line of the notes, the game's pages and the code that names either; or,
-      when given search terms, every matching entry in docs/game/addresses.toml.
+  cargo xtask what [--brief] <rva... | search terms>
+      The index's entry of one or more addresses, and of the functions they are
+      in, and each line of the notes, the game's pages and the code that names
+      either; or, when given search terms, every matching entry in
+      docs/game/addresses.toml. --brief prints only function/index summaries.
   cargo xtask offline-check
       Compares every dependency point's bytes with the game's eu4.exe, and
       checks that each observer forwards at least the arguments its function
@@ -391,11 +393,11 @@ fn main() {
         }),
         Some("miri") => miri(rest),
         Some("addresses") => Args::parse(rest, &[], &[]).and_then(|_| addresses::update(&repo())),
-        Some("what") => Args::parse(rest, &[], &[]).and_then(|a| {
+        Some("what") => Args::parse(rest, &["brief"], &[]).and_then(|a| {
             if a.positional.is_empty() {
                 Err(format!("what takes an address or search terms\n\n{USAGE}"))
             } else {
-                addresses::what(&repo(), &a.positional)
+                addresses::what(&repo(), &a.positional, a.flag("brief"))
             }
         }),
         Some("saves") => saves::run(rest),
