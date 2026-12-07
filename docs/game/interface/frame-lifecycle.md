@@ -51,7 +51,7 @@ What they are, by the strings they load and the source files their asserts name:
 
 | What the day does | Its path from the day | What it changes of the interface or the graphics |
 | --- | --- | --- |
-| A message, and its popup | a country's month (`0x2f36c0`) → the message handler (`0x8c07b0`, `messagehandler.cpp`) → `0x8c1430` → `0x8c1f80` | Popups by name (`DefaultPopup`, `EndOfLandCombatPopup`, `EndOfNavalCombatPopup`, `NewColonialCountryPopup`, `NewClientVassalPopup`, `NameHeirDialog`, …) through the dialog machinery (`0x10a03f0`, `0x10a06c0`: `AgreeButton`, `DeclineButton`, `popup`); the combat result (`0x8c7790`) → `0xde6300` (`3dcombatresult.cpp`), which sets a render target and makes and destroys textures; the message list's items (`0x123f800`, `MessageInterfaceListItem`) |
+| A message, and its popup | a country's month (`0x2f36c0`) → the message handler (`0x8c07b0`, `messagehandler.cpp`) → `0x8c1430` → `0x8c1f80`, or → `0x1241af0` → `0x1240490` | Popups by name (`DefaultPopup`, `EndOfLandCombatPopup`, `EndOfNavalCombatPopup`, `NewColonialCountryPopup`, `NewClientVassalPopup`, `NameHeirDialog`, …) through the dialog machinery (`0x10a03f0`, `0x10a06c0`: `AgreeButton`, `DeclineButton`, `popup`); the combat result (`0x8c7790`) → `0xde6300` (`3dcombatresult.cpp`), which sets a render target and makes and destroys textures; the message list's items (`0x123f800`, `MessageInterfaceListItem`); the message log's `"logtext"` rows (`0x1240490` → `0x1240060` → `0x152df80` → `0x1543f80`, followed by old-row eviction in `0x1241ed0` above 100 entries) |
 | A dialog to the player from a country's day | each country's daily update (`0x2ee280`) → `0xe428b0` (`Title`, `Description`) → `0x10a03f0` → … → the window class's constructor (`0x1543f80`) | A window made, and the textures it makes; the loans' dialog (`0x33d6c0` → `0x11bc630`, `EXTENDLOAN`, `REPAYLOAN`); a new client state or colonial nation (`0x481f90`, `dynamiccountries.cpp` → `0xe2baa0`, `CS_NEW_STATE_DESC`, `CustomizeColony`) |
 | A dialog from the battles' step | `0x75bbe0` → `0x2485b0` (`combatmanager.cpp`) → … → `0xd429e0` | `MOVE_AUTO_TRANSPORT_DIALOG`, and exploring (`0x10c22c0`, `CONFIRM_EXPLORE_COAST`) |
 | The map mode set again | a province's construction (`0xa1a010`) → the capital moved (`0x3041b0`, `CAPITALMOVED`) → the in-game idler's map mode (`0x821ff0`, its slot `+0xc8`) | The map mode's colors (`0x10a8c30`: a texture made), the map's names (`0x10a9be0`: their meshes), and others (`0x10af270`, `0x12dd0c0`) |
@@ -199,6 +199,11 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x10a7f87` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x10af990` | leaf | the map told of a province's new owner |
 | `0x10ba1a0` | function | Referenced while examining an event's window, met half made (found 2026-11-12); complete role not established |
+| `0x1240060` | function | construct a `"logtext"` message log row widget (`0x152df80`) |
+| `0x1240490` | function | format and insert a `"logtext"` row into the live message log listbox |
+| `0x1240e50` | function | read-only country filter predicate for the message log |
+| `0x1241af0` | function | add a message to the message log (`0x1240e50` filter, `0x1240490` GUI row insertion, `0x1241ed0` row-cap eviction) |
+| `0x1241ed0` | function | evict and delete oldest message log GUI rows when count exceeds 100 |
 | `0x1248900` | function | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x125b470` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x12db1e4` | code | Referenced while examining what the map's drawing writes for the next update (watched 2026-11-09); complete role not established |

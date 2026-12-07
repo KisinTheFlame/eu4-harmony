@@ -9,6 +9,7 @@ description = "The repository's development commands, run as cargo xtask: instal
 [dependencies]
 eu4-harmony-analysis = { path = "../analysis" }
 eu4-harmony-client = { path = "../client" }
+eu4-harmony-core-base = { path = "../core/base" }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-logging = { path = "../logging" }
 eu4-harmony-manifest = { path = "../manifest" }

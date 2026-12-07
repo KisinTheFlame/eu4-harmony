@@ -56,6 +56,15 @@ pub fn state() -> State {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Slims a Windows minidump on disk using the same in-memory slimmer and user
+/// path redaction used when packing troubleshooting archives, without modifying
+/// the source file.
+pub fn slim_minidump(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let redactor = UserRedactor::from_env();
+    minidump::slim(&mut file, &|text| redactor.redact(text))
+}
+
 /// Begins packing, unless it is already.
 pub fn start() {
     {

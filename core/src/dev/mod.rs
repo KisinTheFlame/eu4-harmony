@@ -220,7 +220,11 @@ pub(crate) fn installed_points(m: Memory, all: &mut Vec<Point>) {
     all.extend(traced.points());
     traced.start();
     if opts.crossings.enabled {
+        eu4_harmony_core_render::drawing::set_disable_sim_offload(true);
         crossings::start();
+    }
+    if opts.crossings.log_renderer_fallbacks {
+        eu4_harmony_core_render::drawing::set_log_renderer_fallbacks(true);
     }
 }
 

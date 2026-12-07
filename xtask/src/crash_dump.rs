@@ -60,11 +60,11 @@ pub fn read(dump: &str, log: &str, builds: &[PathBuf], symbols: &str, commands: 
 }
 
 /// Runs `commands` on `dump` with `dbgeng` up to `limit`, writing the full
-/// debugger output to `log`, and returns the last `tail_lines` lines if the
-/// read finished in time.
-pub fn read_tail(dump: &Path, log: &Path, builds: &[PathBuf], commands: &[&str], limit: Duration, tail_lines: usize) -> Vec<String> {
+/// debugger output to `log`, and returns the full output if the read finished
+/// in time.
+pub fn read_all(dump: &Path, log: &Path, builds: &[PathBuf], commands: &[&str], limit: Duration) -> Option<String> {
     if !dump.is_file() {
-        return Vec::new();
+        return None;
     }
     let dump_text = dump.display().to_string();
     let log_text = log.display().to_string();
@@ -76,13 +76,19 @@ pub fn read_tail(dump: &Path, log: &Path, builds: &[PathBuf], commands: &[&str],
     while !reading.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(250));
     }
-    if !reading.is_finished() {
-        return Vec::new();
+    if !reading.is_finished() || reading.join().is_err() {
+        return None;
     }
-    if reading.join().is_err() {
+    std::fs::read_to_string(log).ok()
+}
+
+/// Runs `commands` on `dump` with `dbgeng` up to `limit`, writing the full
+/// debugger output to `log`, and returns the last `tail_lines` lines if the
+/// read finished in time.
+pub fn read_tail(dump: &Path, log: &Path, builds: &[PathBuf], commands: &[&str], limit: Duration, tail_lines: usize) -> Vec<String> {
+    let Some(output) = read_all(dump, log, builds, commands, limit) else {
         return Vec::new();
-    }
-    let output = std::fs::read_to_string(log).unwrap_or_default();
+    };
     let lines: Vec<&str> = output.lines().collect();
     lines[lines.len().saturating_sub(tail_lines)..].iter().map(|l| (*l).to_string()).collect()
 }

@@ -229,7 +229,7 @@ pub(super) fn points() -> Vec<Point> {
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches", "An event's window, met half made"): the RVA, its first
 /// bytes, what it is, the arguments it reads.
-const CROSSINGS_AT: [(usize, &str, &str, u32); 9] = [
+const CROSSINGS_AT: [(usize, &str, &str, u32); 10] = [
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
@@ -237,6 +237,7 @@ const CROSSINGS_AT: [(usize, &str, &str, u32); 9] = [
     (0xde6300, "48 89 5c 24 10", "a combat's result drawn into a texture", 2),
     (0xe428b0, "48 89 5c 24 08", "a country's window to the player", 4),
     (0x123f800, "48 89 5c 24 10", "an item of the message list", 4),
+    (0x1240490, "48 8b c4 48 89 58 10", "a row added to the message log", 4),
     (0x828c00, "48 89 5c 24 08", "an event's window shown to the player", 4),
     (0x78f040, "48 89 5c 24 08", "canal map graphics updated", 1),
 ];
@@ -332,8 +333,59 @@ pub(super) fn renderer_crossing(into: usize) {
         return;
     }
     if TRACKER.renderer_call(true, true, into, Instant::now(), &GATE) {
+        #[cfg(feature = "dev")]
+        log_unheld_renderer_call(into);
         eu4_harmony_core_native::probes::frame_invalidated();
     }
+}
+
+#[cfg(feature = "dev")]
+static LOG_RENDERER_FALLBACKS: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "dev")]
+static RENDERER_FALLBACK_STACKS: Mutex<Vec<(usize, [u64; 12])>> = Mutex::new(Vec::new());
+#[cfg(feature = "dev")]
+const MAX_RENDERER_FALLBACK_STACKS: usize = 256;
+
+#[cfg(feature = "dev")]
+pub(super) fn set_log_renderer_fallbacks(enabled: bool) {
+    LOG_RENDERER_FALLBACKS.store(enabled, Ordering::Release);
+}
+
+#[cfg(feature = "dev")]
+fn log_unheld_renderer_call(into: usize) {
+    if !LOG_RENDERER_FALLBACKS.load(Ordering::Acquire) {
+        return;
+    }
+    let context = eu4_harmony_core_base::stack::Context::capture();
+    let mut raw = [0u64; 24];
+    eu4_harmony_core_base::stack::walk(&context.0, &mut raw);
+    let base = eu4_harmony_core_native::hooked_memory().at(0usize) as u64;
+    let into_rva = into.wrapping_sub(base as usize);
+    let mut frames = [0u64; 12];
+    let mut count = 0usize;
+    for &addr in &raw {
+        if addr == 0 {
+            break;
+        }
+        // Keep game-image frames (and skip our own core DLL trampoline frames)
+        // so deduplication and audit matching stay stable across core rebuilds.
+        if addr >= base && addr < base.saturating_add(0x400_0000) {
+            frames[count] = addr;
+            count += 1;
+            if count == frames.len() {
+                break;
+            }
+        }
+    }
+    {
+        let mut seen = RENDERER_FALLBACK_STACKS.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= MAX_RENDERER_FALLBACK_STACKS || seen.iter().any(|&(rva, s)| rva == into_rva && s == frames) {
+            return;
+        }
+        seen.push((into_rva, frames));
+    }
+    let described = if count > 0 { eu4_harmony_core_base::stack::describe(&frames[..count]) } else { eu4_harmony_core_base::stack::describe(&raw) };
+    log!("drawing: unheld renderer fallback {into_rva:#x}: {described}");
 }
 
 macro_rules! renderer_entries {
@@ -556,7 +608,20 @@ pub(super) fn frame_prepared() {
     TRACKER.frame_prepared(Instant::now());
 }
 
+#[cfg(feature = "dev")]
+static SUMMARY_LOGGED_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 pub(super) fn clear() {
+    #[cfg(feature = "dev")]
+    if LOG_RENDERER_FALLBACKS.load(Ordering::Acquire) {
+        let by = TRACKER.by_crossing.lock().unwrap_or_else(|e| e.into_inner());
+        let total: u64 = by.iter().map(|&(_, times, _)| times).sum();
+        if total > 0 && SUMMARY_LOGGED_TOTAL.swap(total, Ordering::Relaxed) != total {
+            let base = eu4_harmony_core_native::hooked_memory().at(0usize);
+            let summary: Vec<String> = by.iter().map(|&(into, times, _)| format!("{:#x} {times}x", into.wrapping_sub(base))).collect();
+            log!("drawing: crossings summary: {}", summary.join(", "));
+        }
+    }
     TRACKER.clear();
 }
 
