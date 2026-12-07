@@ -2,6 +2,7 @@
 //! draws and takes input of text as UTF-8. Its dependency points install with
 //! the rest of the framework, all or none
 //! (ADR framework-succeeds-or-fails-as-a-whole).
+mod achievements;
 pub(crate) mod atlas;
 mod breaks;
 mod buttons;
@@ -76,6 +77,7 @@ pub fn points() -> Vec<Point> {
     points.extend(floating_text::points());
     points.extend(text_height::points());
     points.extend(strings::points());
+    points.extend(achievements::points());
     points.extend(map_names::points());
     points.extend(map_field::points());
     points.extend(text_width::points());
