@@ -505,7 +505,7 @@ pub(super) fn window_gone(m: Memory, window: usize) {
 /// The actual native hit, for the shared presentation adapter.
 fn tooltip_after(call: &mut Call) {
     if call.result() == Some(call.arg(1)) && crate::base::thread_id() == crate::base::main_thread() {
-        crate::interface::tooltips::hit(call.arg(2));
+        crate::interface::tooltip_state::hit(call.arg(2));
     }
 }
 

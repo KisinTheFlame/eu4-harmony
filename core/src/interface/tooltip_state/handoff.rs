@@ -18,14 +18,14 @@ struct Presentation {
     self_drawn: bool,
 }
 
-pub(super) enum Content {
+pub(in crate::interface) enum Content {
     Framework(Vec<u8>),
     Managed(usize),
 }
 
 /// Shared by presentation on the main thread and the drawing thread. A saved
 /// frame is usable only while this exact presentation is still current.
-pub(super) struct Handoff {
+pub(in crate::interface) struct Handoff {
     generation: u64,
     display: Option<Display>,
     presentation: Option<Presentation>,
@@ -95,7 +95,7 @@ impl Handoff {
         }
     }
 
-    pub fn current(&self, text: Option<Vec<u8>>) -> Current {
+    pub(super) fn current(&self, text: Option<Vec<u8>>) -> Current {
         Current { display: self.display.clone(), text }
     }
 }

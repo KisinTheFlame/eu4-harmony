@@ -7,8 +7,8 @@
 //! 2. The declared production dependency graph is strictly acyclic.
 //! 3. Production code in each node only imports `crate::<target>` from its
 //!    declared allowed dependency list (unit tests are relaxed).
-//! 4. Production modules under `capabilities/game/` and `session/` form strictly
-//!    acyclic internal dependency graphs.
+//! 4. Production modules under `capabilities/game/`, `session/`, and
+//!    `interface/` form strictly acyclic internal dependency graphs.
 //! 5. `lib.rs` keeps all top-level submodules private (`mod`, never `pub mod`).
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -578,6 +578,11 @@ fn capabilities_game_submodules_are_strictly_acyclic() {
 #[test]
 fn session_submodules_are_strictly_acyclic() {
     assert_submodules_acyclic(&["session"], b"crate::session::", "session");
+}
+
+#[test]
+fn interface_submodules_are_strictly_acyclic() {
+    assert_submodules_acyclic(&["interface"], b"crate::interface::", "interface");
 }
 
 #[test]
