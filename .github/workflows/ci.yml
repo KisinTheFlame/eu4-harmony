@@ -129,7 +129,19 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Clippy on the developer build
-        run: cargo clippy --locked -p eu4-harmony-core -p eu4-harmony-core-dev -p eu4-harmony-core-framework-ui -p eu4-harmony-core-native -p eu4-harmony-core-speed -p eu4-harmony-core-render -p eu4-harmony-core-text -p eu4-harmony-core-repairs -p eu4-harmony-core-world --all-targets --features eu4-harmony-core/dev -- -D warnings
+        shell: pwsh
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $names = @(
+            $meta.packages |
+              Where-Object { $_.name -eq 'eu4-harmony-core' -or ($_.name -like 'eu4-harmony-core-*' -and $null -ne $_.features.dev) } |
+              Sort-Object name |
+              ForEach-Object { $_.name }
+          )
+          if ($names.Count -eq 0) { throw 'No developer-feature core packages found' }
+          Write-Host "Checking dev feature on: $($names -join ', ')"
+          $pkgArgs = $names | ForEach-Object { '-p', $_ }
+          cargo clippy --locked @pkgArgs --all-targets --features eu4-harmony-core/dev -- -D warnings
 
   release-tests:
     runs-on: ubuntu-latest
