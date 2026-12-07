@@ -44,6 +44,7 @@ use super::dxt;
 use super::framework_fonts;
 use super::glyphs::{self, Glyph};
 use super::map_field::{self, Shading};
+use super::map_names;
 use super::outline::Outline;
 use super::pages::{self, DrawError, Drawn, Game, Made, Pages, Shared, Texture};
 use eu4_harmony_core_base::settings;
@@ -453,11 +454,12 @@ pub fn device_of(font: usize) -> Option<IDirect3DDevice9> {
 }
 
 /// The em size and baseline that fit `face` to a line of `line` pixels,
-/// scaled by `scale`. Non-map roles use optically calibrated 100% metrics
-/// measured for `language` so different system fonts share a consistent visual
-/// size without clipping; map fonts stay on raw font line metrics.
+/// scaled by `scale`. UI roles use optically calibrated 100% metrics measured
+/// for `language`; map fonts use [`SystemFonts::map_optical_line_metrics`],
+/// which preserves the bundled Simplified Chinese map font uncalibrated as the
+/// 100% reference standard and aligns other map fonts to it.
 fn metrics(fonts: &SystemFonts, face: &Face, kind: Kind, language: eu4_harmony_loc::Language, line: f32, scale: f32) -> (f32, f32) {
-    let m = if kind == Kind::Map { fonts.line_metrics(face) } else { fonts.optical_line_metrics(face, language) };
+    let m = if kind == Kind::Map { fonts.map_optical_line_metrics(face, language) } else { fonts.optical_line_metrics(face, language) };
     eu4_harmony_core_fonts::system_font::scaled_metrics(m, line, scale)
 }
 
@@ -706,9 +708,11 @@ fn make_page(
         .and_then(Result::ok)
         .map(|()| map_field::spread(outline.as_ref()));
     // The map's names are drawn on the map, which the interface scale does
-    // not stretch.
+    // not stretch. Map size scaling (`map_size`) is applied to the map name
+    // meshes in `map_names.rs` so the distance-field page keeps full resolution
+    // and proportional outline thickness across all sizes.
     let density = if map { 1.0 } else { density(m, font) };
-    let size_scale = current.font_scale(role(kind));
+    let size_scale = if map { 1.0 } else { current.font_scale(role(kind)) };
     let (em, base) = metrics(fonts, &face, kind, current.language(), line as f32 * density, size_scale);
     let mut caps = D3DCAPS9::default();
     unsafe { device.GetDeviceCaps(&mut caps) }.map_err(|e| format!("device caps: {e}"))?;
@@ -1019,6 +1023,13 @@ fn loaded(font: usize) -> bool {
         }
         pages.draws_from(font, wrapper, tone);
         commit_own_glyphs(&m, font, &prepared)?;
+        if kind == Kind::Map && name.as_bytes() == map_field::MAP_FONT {
+            let map_scale = settings::current().font_scale(settings::Role::Map);
+            map_names::set_scale(map_scale);
+            if (map_scale - 1.0).abs() > f32::EPSILON {
+                log!("fill: map name scale set to {:.0}%", map_scale * 100.0);
+            }
+        }
         if let Some(framework_font) = framework_font {
             framework_fonts::drawn(framework_font);
         }

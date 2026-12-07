@@ -36,7 +36,12 @@ The font's vtable is at `0x1d99120`. The methods that walk text byte by byte:
 | `+0x78` | `0x159e510` | Map name measuring and wrapping | `map_names.rs` |
 | `+0x80` | `0x159f510` | As above, and can also insert line breaks by width (11 parameters); every traced call comes from text box layout `0x15f440f` (loading tips, the music list, the macro builder's descriptions) | `fitted_text.rs` |
 
-Besides these, `0x159da60` builds the meshes for map names (called from country name placement around `0xfd7200` and `0xfd63a0`), and `0xfd7342` counts the visible characters in a country name; both are taken over in `map_names.rs`. The `0xb7f578` listed earlier looks up an array on the stack, not the glyph table.
+Besides these, `0x159da60` builds the meshes for map names from only two call sites (`0xfd6c85` in `0xfd5b70` for curved country names and horizontal province names, and `0xfd74a7` in `0xfd7200` for rotated province and sea names), and `0xfd7342` / `0xfd6bcf` count visible characters; all are taken over in `map_names.rs`. The `0xb7f578` listed earlier looks up an array on the stack, not the glyph table.
+
+Map name scaling (`0xfd5b70` and `0xfd7200`):
+
+- **Curved country names and horizontal province names (`0xfd5b70`)**: computes a width-fit scale (`axis_length * 0.7 / text_width`) and a height-fit cap (`(area / axis_length) * 0.5 / line_height`), inserting spaces between characters when height-capped, and optionally quantizing the scale into a caller-supplied table (`param_1 + 0x38`, e.g. the 16 tiers `0.01..3.20` at `0x1c357e0` for horizontal province names). Once the finalized non-zero scale sits in `xmm12` at `0xfd6a6a`, it drives both the vertical centering offset (`0xfd6b5a`) and `0x159da60`'s `param_7 = xmm12 * 20.0` (`0xfd6c3f`); `0xfd3850` reads each glyph quad's dimensions back from `0x159da60`'s vertex buffer when bending along the territory curve. Scaling `xmm12` at `0xfd6a6a` scales every curved and horizontal map name proportionally while preserving centering and curve alignment.
+- **Rotated province and sea names (`0xfd7200`)**: does not auto-fit territory bounds; `0xfd7457` loads the province's `positions.txt` text scale (`[rax + 0x6b0]`) into `xmm2` and passes it directly as `0x159da60`'s `param_7`. Scaling `xmm2` at `0xfd7457` scales every rotated province and sea name proportionally.
 
 Bending a country name along its curve (`0xfd3850`):
 

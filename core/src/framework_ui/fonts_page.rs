@@ -7,7 +7,7 @@
 //! that cover the new language are preserved, while custom fonts lacking its
 //! glyphs reset to the new language default.
 use super::widgets::{FontSizeSlider, Widget, Window, TEXT_SIZE};
-use crate::base::settings::{self, DrawnFont, Role, Settings, DEFAULT_FONT_SIZE, FONT_SIZE_MAX, FONT_SIZE_MIN, FONT_SIZE_STEP};
+use crate::base::settings::{self, DrawnFont, Role, Settings, DEFAULT_FONT_SIZE, FONT_SIZE_STEP};
 use crate::fonts::system_font::{self, Face, SystemFonts, REGULAR};
 use eu4_harmony_loc::Language;
 
@@ -57,6 +57,12 @@ pub trait FontSystem {
     fn optical_line_metrics(&self, face: &Face, _language: Language) -> Option<system_font::LineMetrics> {
         self.line_metrics(face)
     }
+
+    /// Optically calibrated 100% line metrics for map fonts (`Role::Map`) in
+    /// `language`, matching `fill::metrics`.
+    fn map_optical_line_metrics(&self, face: &Face, _language: Language) -> Option<system_font::LineMetrics> {
+        self.line_metrics(face)
+    }
 }
 
 impl FontSystem for SystemFonts {
@@ -78,6 +84,10 @@ impl FontSystem for SystemFonts {
 
     fn optical_line_metrics(&self, face: &Face, language: Language) -> Option<system_font::LineMetrics> {
         SystemFonts::optical_line_metrics(self, face, language)
+    }
+
+    fn map_optical_line_metrics(&self, face: &Face, language: Language) -> Option<system_font::LineMetrics> {
+        SystemFonts::map_optical_line_metrics(self, face, language)
     }
 }
 
@@ -103,6 +113,10 @@ impl<F: FontSystem> FontSystem for Option<F> {
     fn optical_line_metrics(&self, face: &Face, language: Language) -> Option<system_font::LineMetrics> {
         self.as_ref().and_then(|f| f.optical_line_metrics(face, language))
     }
+
+    fn map_optical_line_metrics(&self, face: &Face, language: Language) -> Option<system_font::LineMetrics> {
+        self.as_ref().and_then(|f| f.map_optical_line_metrics(face, language))
+    }
 }
 
 /// A font role's widget IDs: (family dropdown, weight dropdown, preview box).
@@ -115,13 +129,13 @@ fn ids(role: Role) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-/// The widget ID of a font role's size stepper, when the role exposes one.
-fn size_id(role: Role) -> Option<&'static str> {
+/// The widget ID of a font role's size slider.
+fn size_id(role: Role) -> &'static str {
     match role {
-        Role::Body => Some("body_size"),
-        Role::Heading => Some("heading_size"),
-        Role::Map => None,
-        Role::Console => Some("console_size"),
+        Role::Body => "body_size",
+        Role::Heading => "heading_size",
+        Role::Map => "map_size",
+        Role::Console => "console_size",
     }
 }
 
@@ -132,7 +146,7 @@ fn labels(role: Role) -> (&'static str, &'static str, &'static str, f32) {
     match role {
         Role::Body => ("EU4HARMONY_SETTINGS_BODY_FONT", "EU4HARMONY_SETTINGS_BODY_WEIGHT", "EU4HARMONY_PREVIEW_BODY", 18.0),
         Role::Heading => ("EU4HARMONY_SETTINGS_HEADING_FONT", "EU4HARMONY_SETTINGS_HEADING_WEIGHT", "EU4HARMONY_PREVIEW_HEADING", 22.0),
-        Role::Map => ("EU4HARMONY_SETTINGS_MAP_FONT", "EU4HARMONY_SETTINGS_MAP_WEIGHT", "EU4HARMONY_PREVIEW_MAP", 22.0),
+        Role::Map => ("EU4HARMONY_SETTINGS_MAP_FONT", "EU4HARMONY_SETTINGS_MAP_WEIGHT", "EU4HARMONY_PREVIEW_MAP", 20.0),
         Role::Console => ("EU4HARMONY_SETTINGS_CONSOLE_FONT", "EU4HARMONY_SETTINGS_CONSOLE_WEIGHT", "EU4HARMONY_PREVIEW_CONSOLE", 14.0),
     }
 }
@@ -161,7 +175,7 @@ struct Lists {
     dirty: bool,
     /// Initial font size scale when the page was built, in percent.
     shown_size: u16,
-    /// Current font size scale in the UI, in percent (`100` for roles without a size scale).
+    /// Current font size scale in the UI, in percent (`100` while using `GameOriginal`).
     size: u16,
     /// Whether this role's font size has been explicitly changed since the page opened.
     size_dirty: bool,
@@ -331,8 +345,9 @@ impl<F: FontSystem> FontsPage<F> {
 
     fn preview_em(&self, role: Role, face: &Face, size_percent: u16) -> f32 {
         let (_, _, _, line) = labels(role);
-        let scale = if role.has_size() { size_percent as f32 / 100.0 } else { 1.0 };
-        let metrics = if role.has_size() { self.fonts.optical_line_metrics(face, self.language) } else { self.fonts.line_metrics(face) };
+        let scale = size_percent as f32 / 100.0;
+        let metrics =
+            if role == Role::Map { self.fonts.map_optical_line_metrics(face, self.language) } else { self.fonts.optical_line_metrics(face, self.language) };
         system_font::scaled_metrics(metrics, line, scale).0
     }
 
@@ -361,18 +376,17 @@ impl<F: FontSystem> FontsPage<F> {
                     )
                 }
             };
-        let size_slider = size_id(role).map(|id| {
-            Box::new(FontSizeSlider {
-                id,
-                label: words("EU4HARMONY_SETTINGS_FONT_SIZE"),
-                value: lists.size,
-                min: FONT_SIZE_MIN,
-                max: FONT_SIZE_MAX,
-                step: FONT_SIZE_STEP,
-                default: DEFAULT_FONT_SIZE,
-                enabled: weight_enabled,
-            })
-        });
+        let (min, max) = role.size_bounds();
+        let size_slider = Some(Box::new(FontSizeSlider {
+            id: size_id(role),
+            label: words("EU4HARMONY_SETTINGS_FONT_SIZE"),
+            value: lists.size,
+            min,
+            max,
+            step: FONT_SIZE_STEP,
+            default: DEFAULT_FONT_SIZE,
+            enabled: weight_enabled,
+        }));
         let outline_toggle = (role == Role::Map).then(|| ("map_outline", words("EU4HARMONY_SETTINGS_MAP_OUTLINE"), next.map_outline));
         Widget::FontGroup {
             role_label: words(family_label),
@@ -403,10 +417,11 @@ impl<F: FontSystem> FontsPage<F> {
 
     /// Handles a change to any font role's size slider in `window`.
     pub fn set_size(&mut self, window: &mut Window, id: &str, value: u32) {
-        let Some(role) = Role::ALL.into_iter().find(|&role| size_id(role) == Some(id)) else { return };
+        let Some(role) = Role::ALL.into_iter().find(|&role| size_id(role) == id) else { return };
         let idx = at(role);
         let DrawnFont::System(face) = self.roles[idx].current.clone() else { return };
-        let clamped = (value as u16).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+        let (min, max) = role.size_bounds();
+        let clamped = u16::try_from(value).unwrap_or(u16::MAX).clamp(min, max);
         self.roles[idx].size = clamped;
         self.roles[idx].size_dirty = true;
         let preview_size = self.preview_em(role, &face, clamped);
@@ -440,9 +455,7 @@ impl<F: FontSystem> FontsPage<F> {
                     window.set_option_faces(family_id, faces);
                     window.set_options(weight_id, vec![NO_WEIGHT.to_string()], 0);
                     window.set_enabled(weight_id, false);
-                    if let Some(sid) = size_id(role) {
-                        window.set_font_size(sid, DEFAULT_FONT_SIZE, false);
-                    }
+                    window.set_font_size(size_id(role), DEFAULT_FONT_SIZE, false);
                     window.set_preview(preview_id, Some(NO_WEIGHT.to_string()), Some(None), Some(TEXT_SIZE), Some(false));
                     if role == Role::Map {
                         window.set_enabled("map_outline", false);
@@ -453,15 +466,17 @@ impl<F: FontSystem> FontsPage<F> {
                     let (weights, weight_names, weight_selected) = weight_options(&self.fonts, &face, words);
                     let size = lists.size;
                     lists.weights = weights;
-                    let metrics = if role.has_size() { self.fonts.optical_line_metrics(&face, self.language) } else { self.fonts.line_metrics(&face) };
-                    let preview_size = system_font::scaled_metrics(metrics, labels(role).3, if role.has_size() { size as f32 / 100.0 } else { 1.0 }).0;
+                    let metrics = if role == Role::Map {
+                        self.fonts.map_optical_line_metrics(&face, self.language)
+                    } else {
+                        self.fonts.optical_line_metrics(&face, self.language)
+                    };
+                    let preview_size = system_font::scaled_metrics(metrics, labels(role).3, size as f32 / 100.0).0;
                     window.set_options(family_id, options, family_selected);
                     window.set_option_faces(family_id, faces);
                     window.set_options(weight_id, weight_names, weight_selected);
                     window.set_enabled(weight_id, true);
-                    if let Some(sid) = size_id(role) {
-                        window.set_font_size(sid, size, true);
-                    }
+                    window.set_font_size(size_id(role), size, true);
                     window.set_preview(
                         preview_id,
                         Some(words_in(self.language, preview_key)),
@@ -552,9 +567,7 @@ impl<F: FontSystem> FontsPage<F> {
                 self.roles[idx].size_dirty = true;
                 window.set_options(weight_id, vec![NO_WEIGHT.to_string()], 0);
                 window.set_enabled(weight_id, false);
-                if let Some(sid) = size_id(role) {
-                    window.set_font_size(sid, DEFAULT_FONT_SIZE, false);
-                }
+                window.set_font_size(size_id(role), DEFAULT_FONT_SIZE, false);
                 window.set_preview(preview_id, Some(NO_WEIGHT.to_string()), Some(None), Some(TEXT_SIZE), Some(false));
                 if role == Role::Map {
                     window.set_enabled("map_outline", false);
@@ -586,9 +599,7 @@ impl<F: FontSystem> FontsPage<F> {
                 self.roles[idx].size_dirty = true;
             }
             let size = self.roles[idx].size;
-            if let Some(sid) = size_id(role) {
-                window.set_font_size(sid, size, true);
-            }
+            window.set_font_size(size_id(role), size, true);
             let preview_size = self.preview_em(role, &face, size);
             window.set_preview(
                 preview_id,
@@ -628,7 +639,7 @@ impl<F: FontSystem> FontsPage<F> {
         for role in Role::ALL {
             let (family_id, weight_id, _) = ids(role);
             let lists = self.lists(role);
-            if role.has_size() && (lists.size_dirty || lists.size != lists.shown_size) {
+            if lists.size_dirty || lists.size != lists.shown_size {
                 chosen.set_font_size(role, lists.size);
             }
             if lists.dirty {
@@ -938,7 +949,7 @@ pub mod tests {
             assert_eq!(window.is_enabled("map_outline"), Some(false));
             assert_eq!(window.is_enabled("body_size"), Some(false));
             assert_eq!(window.is_enabled("heading_size"), Some(false));
-            assert_eq!(window.is_enabled("map_size"), None);
+            assert_eq!(window.is_enabled("map_size"), Some(false));
             // Console stays a system font without Game original.
             assert!(!options(&window, "console").contains(&"EU4HARMONY_SETTINGS_FONT_GAME_ORIGINAL".to_string()));
             assert_eq!(window.is_enabled("console_weight"), Some(true));
@@ -949,11 +960,12 @@ pub mod tests {
             assert_eq!(unchanged, settings);
 
             // Switching map from Game original to a system font enables weight
-            // (defaulting to Regular), live preview, and map_outline; switching
-            // back disables them again.
+            // (defaulting to Regular), live preview, map_size, and map_outline;
+            // switching back disables them again.
             let segoe = select(&mut window, "map", "Segoe UI");
             page.chose(&mut window, "map", segoe, &keys, &keys_in);
             assert_eq!(window.is_enabled("map_weight"), Some(true));
+            assert_eq!(window.is_enabled("map_size"), Some(true));
             assert_eq!(window.is_enabled("map_outline"), Some(true));
             assert_eq!(
                 (options(&window, "map_weight"), window.selected("map_weight")),
@@ -968,20 +980,25 @@ pub mod tests {
             assert_eq!(original, 0);
             page.chose(&mut window, "map", original, &keys, &keys_in);
             assert_eq!(window.is_enabled("map_weight"), Some(false));
+            assert_eq!(window.is_enabled("map_size"), Some(false));
             assert_eq!(window.is_enabled("map_outline"), Some(false));
             assert_eq!(options(&window, "map_weight"), [NO_WEIGHT]);
             assert_eq!(preview(&window, "preview_map"), (NO_WEIGHT.to_string(), None, false));
 
-            let mut back_to_original = Settings { map_font: Some(Face::regular("Segoe UI")), ..settings.clone() };
+            let mut back_to_original = Settings { map_font: Some(Face::regular("Segoe UI")), map_size: 70, ..settings.clone() };
             let (mut page_from_system, mut window_from_system) = opened(&back_to_original);
             assert_eq!(window_from_system.is_enabled("map_weight"), Some(true));
+            assert_eq!(window_from_system.is_enabled("map_size"), Some(true));
+            assert_eq!(window_from_system.value("map_size"), Some(70));
             assert_eq!(window_from_system.is_enabled("map_outline"), Some(true));
             let original = select(&mut window_from_system, "map", "EU4HARMONY_SETTINGS_FONT_GAME_ORIGINAL");
             page_from_system.chose(&mut window_from_system, "map", original, &keys, &keys_in);
             assert_eq!(window_from_system.is_enabled("map_weight"), Some(false));
+            assert_eq!(window_from_system.is_enabled("map_size"), Some(false));
+            assert_eq!(window_from_system.value("map_size"), Some(100));
             assert_eq!(window_from_system.is_enabled("map_outline"), Some(false));
             page_from_system.read_back(&window_from_system, &mut back_to_original);
-            assert_eq!(back_to_original.map_font, None);
+            assert_eq!((back_to_original.map_font, back_to_original.map_size), (None, 100));
         }
 
         // Non-vanilla languages never offer Game original.
@@ -1096,8 +1113,8 @@ pub mod tests {
         let (mut page, mut window) = opened(&polish);
         assert_eq!(window.value("body_size"), Some(115));
         assert_eq!(window.value("heading_size"), Some(100));
+        assert_eq!(window.value("map_size"), Some(100));
         assert_eq!(window.value("console_size"), Some(100));
-        assert_eq!(window.value("map_size"), None);
         let preview_size = |w: &Window, id: &str| {
             w.body
                 .iter()
@@ -1108,13 +1125,27 @@ pub mod tests {
                 .unwrap()
         };
         let initial_em = preview_size(&window, "preview_body");
+        let initial_map_em = preview_size(&window, "preview_map");
         page.set_size(&mut window, "body_size", 125);
+        page.set_size(&mut window, "map_size", 65);
         assert_eq!(window.value("body_size"), Some(125));
+        assert_eq!(window.value("map_size"), Some(65));
         assert!(preview_size(&window, "preview_body") > initial_em);
+        assert!(preview_size(&window, "preview_map") < initial_map_em);
         let mut saved = polish.clone();
         page.read_back(&window, &mut saved);
         assert_eq!(saved.body_size, 125);
+        assert_eq!(saved.map_size, 65);
         assert_eq!(saved.body_font, None);
+
+        // Map size clamps to its wider 50..=150 range.
+        page.set_size(&mut window, "map_size", 145);
+        assert_eq!(window.value("map_size"), Some(145));
+        assert!(preview_size(&window, "preview_map") > initial_map_em);
+        page.set_size(&mut window, "map_size", 200);
+        assert_eq!(window.value("map_size"), Some(150));
+        page.set_size(&mut window, "map_size", 10);
+        assert_eq!(window.value("map_size"), Some(50));
 
         // Changing weight keeps size; changing family resets size to 100%.
         let bold = select(&mut window, "body_weight", "EU4HARMONY_WEIGHT_700");
@@ -1129,10 +1160,11 @@ pub mod tests {
 
         // Reset defaults returns all sizes to 100%.
         page.set_size(&mut window, "body_size", 120);
+        page.set_size(&mut window, "map_size", 70);
         page.set_size(&mut window, "console_size", 90);
         page.reset_defaults(&mut window, &keys, &keys_in);
-        assert_eq!((window.value("body_size"), window.value("console_size")), (Some(100), Some(100)));
+        assert_eq!((window.value("body_size"), window.value("map_size"), window.value("console_size")), (Some(100), Some(100), Some(100)));
         page.read_back(&window, &mut saved);
-        assert_eq!((saved.body_size, saved.console_size), (100, 100));
+        assert_eq!((saved.body_size, saved.map_size, saved.console_size), (100, 100, 100));
     }
 }

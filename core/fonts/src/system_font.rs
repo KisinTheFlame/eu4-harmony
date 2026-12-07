@@ -95,6 +95,13 @@ enum ScriptGroup {
     Latin,
 }
 
+/// Whether optical calibration targets UI text boxes or the 3D map font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum OpticalTarget {
+    Ui,
+    Map,
+}
+
 impl ScriptGroup {
     fn for_language(language: Language) -> Self {
         match language {
@@ -108,12 +115,16 @@ impl ScriptGroup {
     }
 
     /// Upper bound on primary-body ink height as a fraction of line height at
-    /// 100%, reigning in overly tight fonts (such as SimSun / SimHei at
-    /// `usWin = 1.00`) while leaving well-proportioned fonts untouched.
-    const fn max_body(self) -> f32 {
-        match self {
-            Self::SimpChinese | Self::TradChinese | Self::Japanese | Self::Korean => 0.84,
-            Self::Cyrillic | Self::Latin => 0.65,
+    /// 100%. UI roles cap CJK at `0.84` to rein in tightly packed `usWin = 1.00`
+    /// fonts while leaving well-proportioned UI fonts untouched; map fonts cap
+    /// CJK at `0.76`, matching the visual ink height of the bundled Simplified
+    /// Chinese map font (`FZShengShiKaiShuS-EB-GB`) as the cross-language 100%
+    /// reference standard.
+    const fn max_body(self, target: OpticalTarget) -> f32 {
+        match (self, target) {
+            (Self::SimpChinese | Self::TradChinese | Self::Japanese | Self::Korean, OpticalTarget::Ui) => 0.84,
+            (Self::SimpChinese | Self::TradChinese | Self::Japanese | Self::Korean, OpticalTarget::Map) => 0.76,
+            (Self::Cyrillic | Self::Latin, _) => 0.65,
         }
     }
 
@@ -268,6 +279,9 @@ struct Weight {
     font: IDWriteFont,
 }
 
+/// Cache key for optically calibrated line metrics.
+type OpticalKey = (String, u16, ScriptGroup, OpticalTarget);
+
 pub struct SystemFonts {
     factory: IDWriteFactory2,
     collection: IDWriteFontCollection,
@@ -276,8 +290,8 @@ pub struct SystemFonts {
     bundled: Option<IDWriteFontCollection>,
     /// Each family's weights, lightest first; None when it is not available.
     families: Mutex<HashMap<String, Option<Vec<Weight>>>>,
-    /// Cached optical line metrics keyed by `(family, weight, script group)`.
-    optical: Mutex<HashMap<(String, u16, ScriptGroup), Option<LineMetrics>>>,
+    /// Cached optical line metrics keyed by `(family, weight, script group, target)`.
+    optical: Mutex<HashMap<OpticalKey, Option<LineMetrics>>>,
 }
 
 /// Logs bundled font loading once per process instead of every time the
@@ -593,25 +607,43 @@ impl SystemFonts {
     /// console font in a CJK language), measurement falls back to Latin glyphs
     /// and finally to [`Self::line_metrics`].
     pub fn optical_line_metrics(&self, face: &Face, language: Language) -> Option<LineMetrics> {
+        self.optical_for(face, language, OpticalTarget::Ui)
+    }
+
+    /// Calibrated 100% line metrics for map fonts (`tahoma_60`) in `language`.
+    ///
+    /// The bundled Simplified Chinese map font (`FZShengShiKaiShuS-EB-GB`) is
+    /// kept explicitly uncalibrated as the reference 100% standard; all other
+    /// map fonts calibrate against its visual ink proportion (`0.76` for CJK,
+    /// `0.65` for Latin/Cyrillic) so switching map fonts across languages stays
+    /// consistent at 100%.
+    pub fn map_optical_line_metrics(&self, face: &Face, language: Language) -> Option<LineMetrics> {
+        if eu4_harmony_core_base::settings::bundled_default_family(eu4_harmony_core_base::settings::Role::Map) == Some(face.family.as_str()) {
+            return self.line_metrics(face);
+        }
+        self.optical_for(face, language, OpticalTarget::Map)
+    }
+
+    fn optical_for(&self, face: &Face, language: Language, target: OpticalTarget) -> Option<LineMetrics> {
         let group = ScriptGroup::for_language(language);
-        let key = (face.family.clone(), face.weight, group);
+        let key = (face.family.clone(), face.weight, group, target);
         if let Some(&cached) = self.optical.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return cached;
         }
         let raw = self.line_metrics(face);
-        let measured = raw.and_then(|raw| self.measure_optical(face, raw, group)).or(raw);
+        let measured = raw.and_then(|raw| self.measure_optical(face, raw, group, target)).or(raw);
         self.optical.lock().unwrap_or_else(|e| e.into_inner()).insert(key, measured);
         measured
     }
 
-    fn measure_optical(&self, face: &Face, raw: LineMetrics, group: ScriptGroup) -> Option<LineMetrics> {
+    fn measure_optical(&self, face: &Face, raw: LineMetrics, group: ScriptGroup, target: OpticalTarget) -> Option<LineMetrics> {
         let font = self.font(face)?;
         let font_face = unsafe { font.CreateFontFace() }.ok()?;
-        self.measure_group(&font_face, raw, group)
-            .or_else(|| (group != ScriptGroup::Latin).then(|| self.measure_group(&font_face, raw, ScriptGroup::Latin)).flatten())
+        self.measure_group(&font_face, raw, group, target)
+            .or_else(|| (group != ScriptGroup::Latin).then(|| self.measure_group(&font_face, raw, ScriptGroup::Latin, target)).flatten())
     }
 
-    fn measure_group(&self, font_face: &IDWriteFontFace, raw: LineMetrics, group: ScriptGroup) -> Option<LineMetrics> {
+    fn measure_group(&self, font_face: &IDWriteFontFace, raw: LineMetrics, group: ScriptGroup, target: OpticalTarget) -> Option<LineMetrics> {
         let mut body_sum = 0.0f32;
         let mut body_count = 0u32;
         for ch in group.primary_sample().chars() {
@@ -636,7 +668,7 @@ impl SystemFonts {
         if !any_env {
             return None;
         }
-        calibrate_line_metrics(raw, body_sum / body_count as f32, max_ascent, max_descent, group.max_body())
+        calibrate_line_metrics(raw, body_sum / body_count as f32, max_ascent, max_descent, group.max_body(target))
     }
 
     /// Ink reach `(ascent, descent, height)` in ems for `ch` in `font_face`,
@@ -1036,6 +1068,46 @@ mod tests {
             let ui_raw = scaled_metrics(fonts.line_metrics(&ui), 18.0, 1.0).0;
             let ui_opt = scaled_metrics(fonts.optical_line_metrics(&ui, Language::English), 18.0, 1.0).0;
             assert!(ui_opt > ui_raw + 0.8, "Segoe UI trimmed ({ui_opt:.2}) > raw ({ui_raw:.2})");
+        }
+    }
+
+    #[test]
+    fn map_optical_line_metrics_preserves_bundled_simp_chinese_and_calibrates_others() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().join("fonts");
+        let fonts = SystemFonts::open(Some(&dir), false).unwrap();
+
+        // Bundled Simplified Chinese map font is explicitly preserved uncalibrated
+        // as the 100% reference standard.
+        let zh_map = Face::regular("FZShengShiKaiShuS-EB-GB");
+        assert_eq!(fonts.map_optical_line_metrics(&zh_map, Language::SimpChinese), fonts.line_metrics(&zh_map));
+
+        // Bundled Korean map font (`Godo B`) calibrates cleanly to the 0.76 ink cap
+        // rather than inflating above its raw size, and keeps its UI and Map cache
+        // entries distinct on the same `SystemFonts` instance.
+        let ko_map = Face::regular("Godo B");
+        let ko_raw = scaled_metrics(fonts.line_metrics(&ko_map), 100.0, 1.0).0;
+        let ko_ui = fonts.optical_line_metrics(&ko_map, Language::Korean).expect("Godo B UI metrics");
+        let ko_map_m = fonts.map_optical_line_metrics(&ko_map, Language::Korean).expect("Godo B map metrics");
+        let ko_opt = scaled_metrics(Some(ko_map_m), 100.0, 1.0).0;
+        assert!(ko_map_m.em_per_line < ko_ui.em_per_line, "Map ({:?}) must stay distinct from UI ({:?})", ko_map_m, ko_ui);
+        assert!(ko_opt <= ko_raw, "Godo B calibrated ({ko_opt:.2}) should not exceed raw ({ko_raw:.2})");
+        assert!(ko_opt > 75.0, "Godo B calibrated ({ko_opt:.2}) stays near the reference standard");
+
+        // Bundled Japanese map font (`Source Han Serif JP` 600) lifts from its
+        // heavily padded raw em (~69.6 px) up toward the 0.76 reference standard,
+        // while staying below its 0.84 UI target on the same `SystemFonts` cache.
+        let jp_map = Face::new("Source Han Serif JP", 600);
+        let jp_raw = scaled_metrics(fonts.line_metrics(&jp_map), 100.0, 1.0).0;
+        let jp_ui = fonts.optical_line_metrics(&jp_map, Language::Japanese).expect("JP 600 UI metrics");
+        let jp_map_m = fonts.map_optical_line_metrics(&jp_map, Language::Japanese).expect("JP 600 map metrics");
+        let jp_opt = scaled_metrics(Some(jp_map_m), 100.0, 1.0).0;
+        assert!(jp_map_m.em_per_line < jp_ui.em_per_line, "JP Map ({:?}) must stay distinct from UI ({:?})", jp_map_m, jp_ui);
+        assert!(jp_opt > jp_raw + 8.0, "Source Han Serif JP map calibrated ({jp_opt:.2}) > raw ({jp_raw:.2})");
+
+        // Georgia (Latin map default) stays bit-for-bit unchanged.
+        if fonts.has_family("Georgia") {
+            let en_map = Face::regular("Georgia");
+            assert_eq!(fonts.map_optical_line_metrics(&en_map, Language::English), fonts.line_metrics(&en_map));
         }
     }
 }

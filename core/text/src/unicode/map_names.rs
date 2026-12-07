@@ -29,12 +29,28 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::objects::text::font::{OWN_GLYPHS, SCALE, SCALE_FROM_GLYPHS};
 use eu4_harmony_core_native::points::Point;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// User-configured multiplier applied to map name mesh scale in `0xfd5b70`
+/// (country names and horizontal province names) and `0xfd7200` (rotated
+/// province and sea names), stored as IEEE-754 `f32` bits. Kept at `1.0` until
+/// `fill.rs` commits a system font page for `tahoma_60`.
+static MAP_NAME_SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+/// Sets the map name scale multiplier applied when map name meshes are built.
+pub fn set_scale(scale: f32) {
+    if scale.is_finite() && scale > 0.0 {
+        MAP_NAME_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+    }
+}
 
 resume!(LAYOUT_RESUME: LAYOUT_DONE = 0x159dc13);
 resume!(DRAW_RESUME: DRAW_DONE = 0x159df9a);
 resume!(MEASURE_RESUME: MEASURE_DONE = 0x159e775);
 resume!(STRAIGHT_COUNT_RESUME: STRAIGHT_COUNT_DONE = 0xfd734d);
+resume!(STRAIGHT_SCALE_RESUME: STRAIGHT_SCALE_DONE = 0xfd745f);
 resume!(CURVED_COUNT_RESUME: CURVED_COUNT_DONE = 0xfd6bda);
+resume!(CURVED_SCALE_RESUME: CURVED_SCALE_DONE = 0xfd6a72);
 resume!(SPACED_RESUME: SPACED_DONE = 0xfd6727);
 resume!(LENGTH_RESUME: LENGTH_DONE = 0xfd3ef5);
 resume!(BEND_RESUME: BEND_DONE = 0xfd3f57);
@@ -307,6 +323,34 @@ extern "C" fn upright_stub() {
     );
 }
 
+/// Scales finalized curved/horizontal map name scale (`xmm12` in `0xfd5b70`)
+/// right after the zero check and discrete bucket quantization, before both
+/// vertical centering (`0xfd6b5a`) and mesh generation (`0xfd6c3f` -> `0x159da60`).
+#[unsafe(naked)]
+extern "C" fn curved_scale_stub() {
+    std::arch::naked_asm!(
+        "mulss xmm12, dword ptr [rip + {scale}]",
+        "mov rax, [r12 + 0x30]",
+        "mov [rdi], rax",
+        "jmp qword ptr [rip + {done}]",
+        scale = sym MAP_NAME_SCALE,
+        done = sym CURVED_SCALE_DONE,
+    );
+}
+
+/// Scales rotated province/sea map name scale (`xmm2` from `[rax+0x6b0]` in
+/// `0xfd7200`) before passing it as `param_7` to `0x159da60`.
+#[unsafe(naked)]
+extern "C" fn straight_scale_stub() {
+    std::arch::naked_asm!(
+        "movss xmm2, dword ptr [rax + 0x6b0]",
+        "mulss xmm2, dword ptr [rip + {scale}]",
+        "jmp qword ptr [rip + {done}]",
+        scale = sym MAP_NAME_SCALE,
+        done = sym STRAIGHT_SCALE_DONE,
+    );
+}
+
 pub fn points() -> Vec<Point> {
     let stub = |f: extern "C" fn()| f as *const () as usize;
     vec![
@@ -347,6 +391,10 @@ pub fn points() -> Vec<Point> {
         ),
         Point::keep(0xfd734dusize, "74 09", "straight map name count skip"),
         Point::keep(0xfd7358usize, "48 ff c1 49 3b c8 7c d0", "straight map name count next byte"),
+        Point::jump(0xfd7457usize, "f3 0f 10 90 b0 06 00 00", "straight map name scale", stub(straight_scale_stub), &STRAIGHT_SCALE_RESUME),
+        Point::keep(0xfd745fusize, "4c 8d 4d 50", "straight map name scale next"),
+        Point::jump(0xfd6a6ausize, "49 8b 44 24 30 48 89 07", "curved map name scale", stub(curved_scale_stub), &CURVED_SCALE_RESUME),
+        Point::keep(0xfd6a72usize, "f3 44 0f 10 55 5c", "curved map name scale next"),
         Point::jump(0xfd6bcfusize, "0f b6 04 08 49 8b 14 c6 48 85 d2", "country name glyph count", stub(curved_count_stub), &CURVED_COUNT_RESUME),
         Point::keep(0xfd6bdausize, "74 0a", "country name count skip"),
         Point::keep(0xfd6be6usize, "48 ff c1 49 3b c8 7c d2", "country name count next byte"),

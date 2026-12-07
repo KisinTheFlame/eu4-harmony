@@ -155,7 +155,7 @@ impl SliderFormat {
 }
 
 /// Slider row placed below the preview inside [`Widget::FontGroup`] for
-/// adjusting a font role's size percentage (`75%..=135%` in `step` increments).
+/// adjusting a font role's size percentage (`min..=max` in `step` increments).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontSizeSlider {
     pub id: &'static str,
@@ -170,7 +170,7 @@ pub struct FontSizeSlider {
 
 /// Compact typography card: role label + paired family/weight dropdowns on
 /// one row, recessed live preview strip underneath, and optional font size
-/// slider or map outline toggle row at the bottom.
+/// slider and/or map outline toggle rows at the bottom.
 pub enum Widget {
     /// Presentation state belongs to this visual element, not its layout
     /// parent. The native tooltip adapter consumes the same text description
@@ -3427,6 +3427,60 @@ mod tests {
         assert_eq!(w.is_enabled("body_size"), Some(false));
         assert_eq!(w.mouse_down(&Mono, sr.track.x + sr.track.w - 1.0, sr.track_hit.y + sr.track_hit.h / 2.0), None);
         assert_eq!(w.wheel(&Mono, 1), None);
+    }
+
+    #[test]
+    fn font_group_stacks_size_slider_and_outline_toggle_without_overlap() {
+        let mut w = Window::new(
+            "Fonts",
+            vec![Widget::FontGroup {
+                role_label: "Map".into(),
+                family_id: "map",
+                families: vec!["Georgia".into()],
+                family_selected: 0,
+                weight_id: "map_weight",
+                weights: vec!["Regular".into()],
+                weight_selected: 0,
+                weight_enabled: true,
+                preview_id: "preview_map",
+                preview_text: "MING".into(),
+                preview_face: Some(Face::regular("Georgia")),
+                preview_size: 18.0,
+                preview_outline: true,
+                size_slider: Some(Box::new(FontSizeSlider {
+                    id: "map_size",
+                    label: "Font size".into(),
+                    value: 100,
+                    min: 50,
+                    max: 150,
+                    step: 5,
+                    default: 100,
+                    enabled: true,
+                })),
+                outline_toggle: Some(("map_outline", "Outline".into(), true)),
+                outline_enabled: true,
+            }],
+            560.0,
+        );
+        w.center(&Mono, 1000.0, 800.0);
+        let Slot::Control(_, card) = w.body_slots(&Mono)[0] else { panic!("expected FontGroup slot") };
+        assert_eq!(card.h, Window::font_group_height(true, true));
+        let sub = Window::font_group_rects(card, true, true);
+        let sr = sub.slider.expect("slider rects");
+        let outline = sub.outline.expect("outline rect");
+        assert!(sub.preview.y + sub.preview.h < sr.row.y);
+        assert!(sr.row.y + sr.row.h < outline.y);
+        assert!(outline.y + outline.h <= card.y + card.h);
+
+        // Drag slider to extremes (50%..=150%), wheel, reset on value click, and toggle outline independently.
+        assert_eq!(w.mouse_down(&Mono, sr.track.x + 1.0, sr.track_hit.y + sr.track_hit.h / 2.0), Some(Action::Slid("map_size", 50)));
+        assert_eq!(w.mouse_move(sr.track.x + sr.track.w - 1.0, sr.track_hit.y + sr.track_hit.h / 2.0), Some(Action::Slid("map_size", 150)));
+        w.mouse_up();
+        w.mouse_move(sr.row.x + sr.row.w / 2.0, sr.row.y + sr.row.h / 2.0);
+        assert_eq!(w.wheel(&Mono, -2), Some(Action::Slid("map_size", 140)));
+        assert_eq!(w.mouse_down(&Mono, sr.value.x + sr.value.w / 2.0, sr.value.y + sr.value.h / 2.0), Some(Action::Slid("map_size", 100)));
+        assert_eq!(w.mouse_down(&Mono, outline.x + outline.w / 2.0, outline.y + outline.h / 2.0), Some(Action::Switched("map_outline", false)));
+        assert_eq!((w.value("map_size"), w.is_on("map_outline")), (Some(100), Some(false)));
     }
 
     #[test]
