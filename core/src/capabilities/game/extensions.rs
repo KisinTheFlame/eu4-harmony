@@ -9,6 +9,9 @@ pub fn points() -> Vec<crate::native::points::Point> {
 }
 
 fn reload(caller: Caller, args: eu4_harmony_remote::extensions::args::Reload) -> GResult<Reloaded> {
+    if let Caller::Extension(_) = caller {
+        return fail(Status::Unavailable, "only remote control reloads extensions");
+    }
     match crate::capabilities::hooks() {
         Some(h) => (h.reload_extension)(caller, args),
         None => fail(Status::Unavailable, "extension host unavailable"),

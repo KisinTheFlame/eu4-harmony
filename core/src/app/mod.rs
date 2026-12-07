@@ -29,7 +29,15 @@ use windows_sys::Win32::System::{
 /// What startup installed, for the report.
 static STARTUP: OnceLock<String> = OnceLock::new();
 
+/// Wires every cross-module runtime hook once at bootstrap, grouped by role:
+/// 1. Process/diagnostics providers and settings listeners.
+/// 2. Game-hook entrypoints (IoC): native hook sites hand control up to `app`
+///    and sibling domains (invoked outside the caller's internal locks).
+/// 3. Lifecycle broadcasts and leaf-only invalidation callbacks: `sessions`
+///    notifies outside its state lock; `on_texture_replaced` only evicts a
+///    leaf cache entry before the old D3D9 texture is dropped.
 fn wire_all() {
+    // 1. Diagnostics, logging, report providers, and settings listeners.
     dev::install_probes();
     log::set_maintenance(lua::maintain_logs);
     report::set_providers(lua::timing_lines, native::speed_up::check_lines);
@@ -42,7 +50,11 @@ fn wire_all() {
             tweaks::camera_zoom::configure(current.zoom_smoothing, current.zoom_step, current.zoom_in_center, current.zoom_out_center)
         }
     });
+
+    // 2. Game-hook entrypoints (IoC): startup, frame presentation, window input,
+    //    safe frames, main menu, and host queries.
     native::physfs::set_init_hook(deferred_init);
+    render::hidden::set_early_sync(proxy::sync_once);
     render::set_frame_hooks(render::FrameHooks {
         grow_font_pages: || base::guarded("font pages", text::unicode::grow_pages),
         main_frame_done: || {
@@ -66,8 +78,36 @@ fn wire_all() {
         on_wheel: tweaks::camera_zoom::before_sdl_wheel,
     });
     render::drawing::set_poll_save_data(session::saves::poll_live);
+    framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
+    interface::set_hooks(interface::InterfaceHooks {
+        mod_id: lua::mod_id,
+        on_main_menu_frame: |frontend, show_corner| {
+            text::unicode::log_once();
+            safe_point::main_menu_frame(frontend);
+            speed::loading_times::log_main_menu();
+            if show_corner {
+                framework_ui::main_menu_frame();
+            }
+        },
+        framework_tooltip_at: framework_ui::tooltip_at,
+        edit_box_tooltip: text::unicode::edit_box_view::merged_tooltip,
+    });
+    capabilities::set_hooks(capabilities::CapabilityHooks {
+        on_safe_frame: safe_point::game_frame,
+        reload_extension: |caller, args| {
+            let r = lua::reload(caller, args)?;
+            Ok(eu4_harmony_remote::extensions::Reloaded { session: r.session, lost: r.lost })
+        },
+        #[cfg(feature = "dev")]
+        answer_memory: dev::answer_memory,
+        #[cfg(feature = "dev")]
+        answer_performance: dev::answer_performance,
+        #[cfg(feature = "dev")]
+        answer_framework_ui: framework_ui::answer_debug,
+    });
+
+    // 3. Leaf-only invalidation and lock-free lifecycle broadcasts.
     text::unicode::set_on_texture_replaced(render::drawing::evict_texture_desc);
-    render::hidden::set_early_sync(proxy::sync_once);
     session::sessions::set_listener(|happening| {
         use session::sessions::Happening;
         match happening {
@@ -94,6 +134,7 @@ fn wire_all() {
                 remote::campaign_changes();
             }
             Happening::WorldReset(world_ptr) => {
+                session::saves::clear_session();
                 render::drawing::pause_for_main_draw();
                 speed::on_world_reset();
                 repairs::world_reset(&native::hooked_memory(), world_ptr);
@@ -144,33 +185,6 @@ fn wire_all() {
         around_in_process_reset: repairs::around_in_process_reset,
         mode_before_load: capabilities::game::map::mode_before_load,
         restore_after_load: capabilities::game::map::restore_after_load,
-    });
-    framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
-    interface::set_hooks(interface::InterfaceHooks {
-        mod_id: lua::mod_id,
-        on_main_menu_frame: |frontend, show_corner| {
-            text::unicode::log_once();
-            safe_point::main_menu_frame(frontend);
-            speed::loading_times::log_main_menu();
-            if show_corner {
-                framework_ui::main_menu_frame();
-            }
-        },
-        framework_tooltip_at: framework_ui::tooltip_at,
-        edit_box_tooltip: text::unicode::edit_box_view::merged_tooltip,
-    });
-    capabilities::set_hooks(capabilities::CapabilityHooks {
-        on_safe_frame: safe_point::game_frame,
-        reload_extension: |caller, args| {
-            let r = lua::reload(caller, args)?;
-            Ok(eu4_harmony_remote::extensions::Reloaded { session: r.session, lost: r.lost })
-        },
-        #[cfg(feature = "dev")]
-        answer_memory: dev::answer_memory,
-        #[cfg(feature = "dev")]
-        answer_performance: dev::answer_performance,
-        #[cfg(feature = "dev")]
-        answer_framework_ui: framework_ui::answer_debug,
     });
 }
 

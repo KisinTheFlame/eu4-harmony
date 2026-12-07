@@ -399,7 +399,6 @@ const WORLD_RESET: usize = 0x749020;
 /// After every world reset.
 fn world_reset(call: &mut Call) {
     let world = call.arg(0);
-    super::saves::clear_session();
     tell(lifecycle(|l| l.world_reset(world)));
 }
 
