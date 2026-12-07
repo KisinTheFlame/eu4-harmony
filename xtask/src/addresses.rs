@@ -196,20 +196,31 @@ pub fn load(repo: &Path) -> Result<Index> {
     read(&std::fs::read_to_string(repo.join(INDEX)).map_err(|e| format!("cannot read {INDEX}: {e}"))?)
 }
 
-/// `cargo xtask what <rva | search terms>`: looks up one address (and its
-/// containing function) or searches the index by name and documentation path.
-pub fn what(repo: &Path, query: &[String]) -> Result<()> {
+/// `cargo xtask what [--brief] <rva... | search terms>`: looks up one or more
+/// addresses (and their containing functions) or searches the index by name
+/// and documentation path. `brief` prints only the function/index summary
+/// without expanding documentation paragraphs or source references.
+pub fn what(repo: &Path, query: &[String], brief: bool) -> Result<()> {
     let index = load(repo)?;
-    if let Some(rva) = is_rva_query(query) {
-        return what_rva(repo, &index, rva);
+    if let Some(rvas) = parse_rva_queries(query) {
+        let image = crate::game::dir().ok().and_then(|dir| Image::read(&dir.join("eu4.exe")).ok());
+        for (i, rva) in rvas.iter().copied().enumerate() {
+            if rvas.len() > 1 && !brief {
+                if i > 0 {
+                    println!();
+                }
+                println!("=== {rva:#x} ===");
+            }
+            what_rva(repo, &index, image.as_ref(), rva, brief)?;
+        }
+        return Ok(());
     }
-    what_search(repo, &index, query)
+    what_search(repo, &index, query, brief)
 }
 
-/// Parses `query` as a single RVA (`0x...`, `0X...`, or 5–7 hex digits).
-/// Shorter bare hex words such as `cafe` or `dead` are treated as search terms.
-pub fn is_rva_query(query: &[String]) -> Option<u64> {
-    let [raw] = query else { return None };
+/// Parses one token as an RVA (`0x...`, `0X...`, or 5–7 hex digits).
+/// Shorter bare hex words such as `cafe` or `dead` return `None`.
+fn parse_single_rva(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
     if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
         if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -221,6 +232,22 @@ pub fn is_rva_query(query: &[String]) -> Option<u64> {
         return u64::from_str_radix(trimmed, 16).ok();
     }
     None
+}
+
+/// Parses `query` as a single RVA (`0x...`, `0X...`, or 5–7 hex digits).
+/// Shorter bare hex words such as `cafe` or `dead` are treated as search terms.
+#[cfg(test)]
+pub fn is_rva_query(query: &[String]) -> Option<u64> {
+    let [raw] = query else { return None };
+    parse_single_rva(raw)
+}
+
+/// Parses `query` as one or more RVAs when every argument is a valid RVA.
+pub fn parse_rva_queries(query: &[String]) -> Option<Vec<u64>> {
+    if query.is_empty() {
+        return None;
+    }
+    query.iter().map(|part| parse_single_rva(part)).collect()
 }
 
 /// Splits `query` on whitespace into ASCII-lowercased search terms.
@@ -245,14 +272,17 @@ fn matching_entries<'a>(index: &'a Index, terms: &[String]) -> Vec<(u64, &'a Ent
         .collect()
 }
 
-fn what_search(repo: &Path, index: &Index, query: &[String]) -> Result<()> {
+fn what_search(repo: &Path, index: &Index, query: &[String], brief: bool) -> Result<()> {
     const LIMIT: usize = 50;
     let terms = search_terms(query)?;
     let joined = query.join(" ");
     let matches = matching_entries(index, &terms);
     match matches.as_slice() {
         [] => println!("no address matches {joined:?}"),
-        [(rva, _)] => return what_rva(repo, index, *rva),
+        [(rva, _)] if !brief => {
+            let image = crate::game::dir().ok().and_then(|dir| Image::read(&dir.join("eu4.exe")).ok());
+            return what_rva(repo, index, image.as_ref(), *rva, false);
+        }
         _ => {
             println!("{} address(es) match {joined:?}:", matches.len());
             for (rva, entry) in matches.iter().take(LIMIT) {
@@ -273,8 +303,8 @@ fn what_search(repo: &Path, index: &Index, query: &[String]) -> Result<()> {
 /// Looks up one RVA in the index, its explanations in the game's system
 /// pages, and then code references. Investigations are reached through the
 /// system pages.
-fn what_rva(repo: &Path, index: &Index, rva: u64) -> Result<()> {
-    let function = crate::game::dir().ok().and_then(|dir| Image::read(&dir.join("eu4.exe")).ok()).and_then(|i| i.function(rva));
+fn what_rva(repo: &Path, index: &Index, image: Option<&Image>, rva: u64, brief: bool) -> Result<()> {
+    let function = image.and_then(|i| i.function(rva));
     let mut asked = vec![rva];
     match function {
         Some(f) if f != rva => {
@@ -293,6 +323,9 @@ fn what_rva(repo: &Path, index: &Index, rva: u64) -> Result<()> {
             ),
             None => println!("{a:#x}: not in the index"),
         }
+    }
+    if brief {
+        return Ok(());
     }
     let needles: Vec<String> = asked.iter().map(|a| format!("{a:#x}")).collect();
     let pages: BTreeSet<&String> = asked.iter().filter_map(|a| index.get(a)).flat_map(|e| &e.notes).collect();
@@ -504,6 +537,9 @@ mod tests {
         assert_eq!(is_rva_query(&s("12345678")), None);
         assert_eq!(is_rva_query(&["0x8f450".into(), "extra".into()]), None);
         assert_eq!(is_rva_query(&["color".into(), "fill".into()]), None);
+        assert_eq!(parse_rva_queries(&["0x12e0f37".into(), "0x12db339".into(), "818913".into()]), Some(vec![0x12e0f37, 0x12db339, 0x818913]));
+        assert_eq!(parse_rva_queries(&["0x8f450".into(), "extra".into()]), None);
+        assert_eq!(parse_rva_queries(&[]), None);
     }
 
     #[test]

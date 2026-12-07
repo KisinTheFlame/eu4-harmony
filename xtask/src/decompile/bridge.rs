@@ -160,14 +160,20 @@ pub fn init_project(toolchain: &Toolchain, layout: &ProjectLayout, module_path: 
 }
 
 /// Decompiles a batch of targets through the persistent warm server (auto-starting it if needed).
+///
+/// Serializes warm-server access per project with [`ProjectMutex`] because the
+/// Ghidra bridge daemon handles one TCP request at a time; holding the mutex
+/// across the request prevents a concurrent `cargo xtask decompile` from seeing
+/// a busy daemon time out on `ping` and killing it mid-decompilation.
 pub fn decompile_warm(
     toolchain: &Toolchain,
     layout: &ProjectLayout,
     targets: &[DecompileTarget],
     timeout_seconds: u32,
 ) -> Result<(u64, Vec<DecompileItemResult>)> {
+    let _guard = ProjectMutex::lock(&layout.key)?;
     ensure_bridge_script(layout)?;
-    let server = ensure_warm_server(toolchain, layout)?;
+    let server = ensure_warm_server_locked(toolchain, layout)?;
     let req = DaemonRequest { token: &server.token, op: "decompile", timeout_seconds: Some(timeout_seconds), requests: Some(targets) };
     let io_timeout = Duration::from_secs((u64::from(timeout_seconds) * (targets.len().max(1) as u64)).saturating_add(45));
     let reply = send_tcp_request(server.port, &req, io_timeout)?;
@@ -324,14 +330,7 @@ fn stop_server_at(server_path: &Path) -> Result<bool> {
     Ok(had_live)
 }
 
-fn ensure_warm_server(toolchain: &Toolchain, layout: &ProjectLayout) -> Result<ServerInfo> {
-    if let Some(info) = layout.read_server() {
-        if is_process_alive(info.pid) && ping_server(&info).is_ok() {
-            return Ok(info);
-        }
-    }
-
-    let _guard = ProjectMutex::lock(&layout.key)?;
+fn ensure_warm_server_locked(toolchain: &Toolchain, layout: &ProjectLayout) -> Result<ServerInfo> {
     if let Some(info) = layout.read_server() {
         if is_process_alive(info.pid) && ping_server(&info).is_ok() {
             return Ok(info);

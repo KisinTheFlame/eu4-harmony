@@ -1,6 +1,6 @@
 ---
 name: game-analysis
-description: Analyze eu4.exe and game DLLs: look up known addresses (what), decompile functions to read logic (decompile), and search callers, strings, vtables, or exact bytes (disasm). Use before reading game code, finding dependency points, or calling external decompilers on eu4.exe.
+description: Analyze eu4.exe, game DLLs, and crash reports/minidumps: inspect dumps (crash-dump), look up known addresses (what), decompile functions to read logic (decompile), and search callers, strings, vtables, or exact bytes (disasm). Use before reading game code, triaging troubleshooting zips or minidumps, finding dependency points, or calling external decompilers on eu4.exe.
 ---
 
 # Analyzing the game binary
@@ -16,16 +16,20 @@ Do **not** open `eu4.exe` through REA's ephemeral Ghidra session: REA runs a fre
 
 ## Workflow
 
+0. **Triage crash reports and minidumps first (`crash-dump`)**:
+   - In a troubleshooting zip, read `about.txt` and the `crash:` lines in `harmony-logs/core.log` / `core.prev.log` first (exact `eu4.exe` RVAs and `eu4_harmony_core.dll` offsets).
+   - Inspect `minidump.dmp` with `cargo xtask crash-dump <dump> <log> '.ecxr' 'r' 'kn 30' '~*k 10'` (uses Windows `dbgeng.dll` with local build + Microsoft symbols, no debugger install needed) instead of parsing MDMP bytes by hand.
+   - Map the entire crash stack in one call with `cargo xtask what --brief <rva1> <rva2> ...`, then decompile the faulting function and callers.
 1. **Check prior knowledge first (`what`)**:
-   - By RVA: `cargo xtask what 0x8fa80` — shows the index entry (and containing function), matching paragraphs from `docs/game/`, and references in `analysis/src`, `core/src`, and `xtask/src`.
-   - By keywords: `cargo xtask what color fill` or `cargo xtask what advisor` — case-insensitive AND search over `name` and `notes` in `docs/game/addresses.toml`. Single hits expand automatically.
+   - By RVA(s): `cargo xtask what 0x8fa80` (full notes + code references) or `cargo xtask what --brief 0x12e0f37 0x12db339 0x10a5c03` (compact containing-function & doc summary for a whole stack in one invocation).
+   - By keywords: `cargo xtask what color fill` or `cargo xtask what advisor` — case-insensitive AND search over `name` and `notes` in `docs/game/addresses.toml`. Single hits expand automatically unless `--brief` is passed.
 2. **Locate addresses, callers, vtables, and strings (`disasm`)**:
-   - Use pure-Rust lookup (`--module <file>` switches from `eu4.exe` to another game DLL such as `pops_api.dll`; non-`eu4.exe` modules do not apply `eu4.exe` names):
+   - Use pure-Rust lookup (`--module <file>` switches from `eu4.exe` to another game DLL such as `pops_api.dll`; non-`eu4.exe` modules do not apply `eu4.exe` names; `--no-stack` omits `[rsp/rbp+offset]` stack-slot hits in `refs:`):
      - `str:TEXT` / `stri:TEXT` / `wstr:TEXT`: ASCII, case-insensitive ASCII, and UTF-16LE string searches with code references.
      - `callers:RVA[:N]` / `callees:RVA[:depth]`: direct callers/vtables and outgoing call trees (default depth 1, max 5).
      - `vtable:RVA[:N]` / `slots:VTABLE:OFF...`: inspect vtable slots (auto-stops at non-code pointers or the next code-referenced table, capped at 128).
      - `data:RVA[:N]`: hex/ASCII dump with relocated image pointers and string previews.
-     - `refs:VALUE[:N]`, `chain:GLOBAL:OFFSET[:N]`: instruction scans for globals, vtables, and pointer chains.
+     - `refs:VALUE[:N]`, `chain:GLOBAL:OFFSET[:N]`: instruction scans for globals, vtables, struct offsets (pair `refs:` with `--no-stack` for field offsets), and pointer chains.
    - Once you have a target function RVA, switch to `decompile` to read its logic.
 3. **Read function logic (`decompile` — default)**:
    - Query one or more RVAs (function starts or interior addresses):
