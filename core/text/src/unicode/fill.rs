@@ -5,8 +5,9 @@
 //! every character is drawn from the system font and the font's own glyphs are
 //! replaced. A glyph is drawn into it before its first use: the font's
 //! Windows-1252 characters as it loads, the rest the first time they are
-//! needed (docs/game/interface/font-textures.md). The font's own page is read only
-//! for how its `H` looks: the color of its ink and its outline.
+//! needed (docs/game/interface/font-textures.md). Interface pages draw white
+//! ink (tinted by the game at draw time); map pages draw fixed dark ink and,
+//! when `map_outline` is enabled, a fixed outline profile (`outline`).
 //!
 //! A page starts small and grows as it fills (ADR font-pages-grow): a page
 //! three quarters full, or without room for a glyph, gets a texture twice as
@@ -26,8 +27,8 @@
 //! sharp as the system font draws them ([`density`]).
 //!
 //! Fonts with lines taller than 48 pixels are the map's and draw in the map
-//! font, inside the outline the font's own glyphs have when the player keeps
-//! it (`outline`); framework fonts ([`framework_fonts`]) in the system font
+//! font, inside the fixed map outline when the player keeps it (`outline`);
+//! framework fonts ([`framework_fonts`]) in the system font
 //! of their own kind, such as the game console's; the rest in the heading
 //! font or the body text font, as their names say ([`kind`]). Light text and dark text get glyphs of their
 //! own (`tone`): the fonts that load one page may draw in either, as
@@ -40,12 +41,11 @@
 //! locked a band at a time made Direct3D keep several copies of each, 425 MB
 //! for the map's.
 use super::costs;
-use super::dxt;
 use super::framework_fonts;
 use super::glyphs::{self, Glyph};
 use super::map_field::{self, Shading};
 use super::map_names;
-use super::outline::Outline;
+use super::outline::{self, Outline};
 use super::pages::{self, DrawError, Drawn, Game, Made, Pages, Shared, Texture};
 use eu4_harmony_core_base::settings;
 use eu4_harmony_core_fonts::system_font::{Face, SystemFonts};
@@ -54,9 +54,8 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::text::{self as objects, font::OWN_GLYPHS, texture_description, texture_level, textures};
+use eu4_harmony_core_native::objects::text::{self as objects, font::OWN_GLYPHS, textures};
 use eu4_harmony_core_native::points::Point;
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -64,39 +63,9 @@ use windows::core::Interface;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct3D9::*;
 
-/// Creates a texture: renderer, wrapper, description, mip levels, count.
-const CREATE_TEXTURE: usize = 0x16d7aa0;
 /// Releases a texture and frees its wrapper (wrapper).
 const DESTROY_TEXTURE: usize = 0x16d80f0;
-/// The engine's format numbers for a 32-bit page (A8R8G8B8) and a DXT5 one
-/// (0x16f9850 maps them to Direct3D's).
-const ARGB: u32 = 0xb;
-const DXT5: [u32; 2] = [5, 6];
 const MAP_LINE: i32 = 48;
-
-/// A font's own page as the game decoded it, its first level only: read for
-/// how its glyphs look.
-struct Own {
-    width: u32,
-    height: u32,
-    /// DXT5 blocks; A8R8G8B8 rows otherwise.
-    compressed: bool,
-    data: Vec<u8>,
-}
-
-impl Own {
-    /// The pixel at (x, y) as 0xAARRGGBB.
-    fn pixel(&self, x: u32, y: u32) -> u32 {
-        if self.compressed {
-            let at = ((y / 4) * self.width.div_ceil(4) + x / 4) as usize * dxt::BLOCK;
-            let block: &[u8; dxt::BLOCK] = self.data[at..at + dxt::BLOCK].try_into().expect("a whole block");
-            dxt::decode(block)[((y % 4) * 4 + x % 4) as usize]
-        } else {
-            let at = ((y * self.width + x) * 4) as usize;
-            u32::from_le_bytes(self.data[at..at + 4].try_into().expect("a whole pixel"))
-        }
-    }
-}
 
 /// A page's texture in video memory, on the game's device, written through
 /// a system-memory texture.
@@ -190,47 +159,6 @@ fn notify_texture_replaced(wrapper: usize, old: *mut c_void) {
 /// The largest page: glyphs' places are read as signed 16-bit numbers.
 const LARGEST: u32 = 16384;
 
-thread_local! {
-    /// The font whose page is loading on this thread, and the page once the
-    /// game has decoded it.
-    static LOADING: RefCell<Loading> = const { RefCell::new(Loading { font: None, page: None }) };
-}
-
-/// The page a font is loading on this thread: begun when the font's method
-/// that loads its page (0x15953c0) starts, given the pixels of the first
-/// texture the game creates inside that call, and taken when the method
-/// returns. A texture created outside that call, or after the first, is not
-/// the font's page.
-struct Loading {
-    font: Option<usize>,
-    page: Option<Own>,
-}
-
-impl Loading {
-    fn begin(&mut self, font: usize) {
-        *self = Loading { font: Some(font), page: None };
-    }
-
-    /// Whether a texture created now would be the loading font's page.
-    fn wants_page(&self) -> bool {
-        self.font.is_some() && self.page.is_none()
-    }
-
-    fn give(&mut self, page: Own) {
-        if self.wants_page() {
-            self.page = Some(page);
-        }
-    }
-
-    /// The page `font` loaded, when it was `font` that was loading (None
-    /// otherwise); the inner None when the game made no page of a kind the
-    /// framework can read.
-    fn finish(&mut self, font: usize) -> Option<Option<Own>> {
-        let done = std::mem::replace(self, Loading { font: None, page: None });
-        (done.font == Some(font)).then_some(done.page)
-    }
-}
-
 /// The texture manager's entry for `font`'s page.
 fn page_entry(m: &Memory, font: usize) -> eu4_harmony_core_base::Result<(usize, usize)> {
     let index = m.i32(font + objects::font::PAGE_INDEX)?;
@@ -255,15 +183,6 @@ fn device(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<IDirect3D
         return Err("the device is not multithreaded".into());
     }
     Ok(device)
-}
-
-/// The bytes of one row of a `width`-pixel page: of pixels, or of blocks.
-fn row_bytes(compressed: bool, width: u32) -> usize {
-    if compressed {
-        width.div_ceil(4) as usize * dxt::BLOCK
-    } else {
-        width as usize * 4
-    }
 }
 
 /// A system-memory texture to write a page through.
@@ -356,32 +275,16 @@ fn inked(alpha: &[u8], ink: u32) -> Vec<u32> {
     alpha.iter().map(|&a| (a as u32) << 24 | ink).collect()
 }
 
-/// What the font's own `H` shows, read from its page.
-struct Letter {
-    /// The colour of its most opaque pixel. Body text is drawn tinted, so
-    /// its pages are white; the map draws its names in the page's colour,
-    /// black in the fonts the game ships.
-    ink: u32,
-    /// The outline around it, if it has one.
-    outline: Option<Outline>,
-}
-
-/// What the font's own `H` shows; None when none of it is at least half
-/// opaque.
-fn letter(m: &Memory, font: usize, own: &Own) -> Option<Letter> {
-    let record = m.ptr(font + OWN_GLYPHS + b'H' as usize * 8).ok().filter(|&r| r != 0)?;
-    let bytes = m.bytes(record, std::mem::size_of::<Glyph>()).ok()?;
-    let h = unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const Glyph) };
-    let width = (h.width as u32).min(own.width.saturating_sub(h.x as u32));
-    let height = (h.height as u32).min(own.height.saturating_sub(h.y as u32));
-    let pixels: Vec<u32> = (0..height).flat_map(|y| (0..width).map(move |x| own.pixel(h.x as u32 + x, h.y as u32 + y))).collect();
-    let (mut best, mut ink) = (0, 0);
-    for &pixel in &pixels {
-        if pixel >> 24 > best {
-            (best, ink) = (pixel >> 24, pixel & 0x00ff_ffff);
-        }
+/// The ink color (0x00RRGGBB) and optional outline for a system page of `kind`.
+/// Interface pages use white ink so the game can tint them by `font+0x58`;
+/// map pages use fixed dark ink and, when `map_outline` is enabled, the fixed
+/// map outline regardless of what bitmap page any mod loaded.
+fn page_style(kind: Kind, map_outline: bool) -> (u32, Option<Outline>) {
+    if kind == Kind::Map {
+        (outline::MAP_INK, map_outline.then(Outline::map_default))
+    } else {
+        (0x00ff_ffff, None)
     }
-    (best >= 0x80).then(|| Letter { ink, outline: Outline::measure(&pixels, width, height, ink) })
 }
 
 /// The game's record for `bitmap` drawn at (`x`, `y`) of the page, on lines
@@ -679,15 +582,13 @@ fn decide_page_mode(has_system_page: bool, has_original_page: bool, wanted_syste
     }
 }
 
-/// An empty page for `font`, which draws `kind` in `face`, in the ink and the
-/// outline of its own page (`own`, when the game decoded it). Returns any
+/// An empty page for `font`, which draws `kind` in `face`. Returns any
 /// deferred [`Shading`] for the map shader so callers only activate SDF shader
 /// decoding once the page is committed to the game's texture wrapper.
 fn make_page(
     m: &Memory,
     font: usize,
     device: &IDirect3DDevice9,
-    own: Option<&Own>,
     kind: Kind,
     face: Face,
 ) -> eu4_harmony_core_base::Result<(Made<PageTexture>, Look, Option<Shading>)> {
@@ -695,8 +596,7 @@ fn make_page(
     let line = m.i32(font + objects::font::LINE_HEIGHT)?.max(1);
     let current = settings::current();
     let map = kind == Kind::Map;
-    let letter = own.and_then(|own| letter(m, font, own));
-    let outline = letter.as_ref().and_then(|l| l.outline.clone()).filter(|_| map && current.map_outline);
+    let (ink, outline) = page_style(kind, current.map_outline);
     let name = String::from_utf8_lossy(&game_string::read(m, font + objects::font::NAME).unwrap_or_default()).into_owned();
     // The map's own font holds distance fields when the map's shader can
     // draw from them.
@@ -727,9 +627,7 @@ fn make_page(
     let creating = eu4_harmony_core_base::heap::Change::begin();
     let texture = page_texture(device, side, side, mips)?;
     log!("fill: {side}x{side} page texture: creating it {}", creating.end());
-    // Without the page's pixels: black for a map font, white otherwise.
-    let ink = letter.as_ref().map_or(if map { 0 } else { 0x00ff_ffff }, |l| l.ink);
-    let shading = field.map(|spread| Shading { spread, ink, outline: outline.clone() });
+    let shading = field.map(|spread| Shading { spread, ink, outline });
     let texture = PageTexture { device: device.clone(), texture, staging: None, mips };
     let look = Look { face, ink, outline, field, em, base, density, tones: Vec::new() };
     Ok((Made { texture, size: (side, side), max, name, map }, look, shading))
@@ -831,53 +729,10 @@ const LOAD: usize = 0x15953c0;
 /// Frees a font's own glyph table as the font goes (the table).
 const DESTROY_TABLE: usize = 0x1594360;
 
-/// `font` starts loading on this thread (see [`Loading`]).
-fn loading(font: usize) {
-    LOADING.with(|l| l.borrow_mut().begin(font));
-}
-
-fn create_before(call: &mut Call) {
-    let (description, levels, count) = (call.arg_as::<*const u8>(2), call.arg_as::<*const u8>(3), call.arg_as::<u32>(4));
-    unsafe {
-        let at = |base: *const u8, offset: usize| (base.add(offset) as *const u32).read_unaligned();
-        LOADING.with(|l| {
-            let mut l = l.borrow_mut();
-            if !l.wants_page() {
-                return;
-            }
-            // A 2D 32-bit or DXT5 page, its first level first.
-            if description.is_null() || at(description, texture_description::KIND) != 0 || count == 0 {
-                return;
-            }
-            let compressed = match at(description, texture_description::FORMAT) {
-                ARGB => false,
-                f if DXT5.contains(&f) => true,
-                _ => return,
-            };
-            let (width, height) = (at(levels, texture_level::WIDTH), at(levels, texture_level::HEIGHT));
-            let data = (levels.add(texture_level::DATA) as *const *const u8).read_unaligned();
-            if data.is_null() || width == 0 || height == 0 || (compressed && (width % 4 != 0 || height % 4 != 0)) {
-                return;
-            }
-            let size = height as usize / if compressed { 4 } else { 1 } * row_bytes(compressed, width);
-            l.give(Own { width, height, compressed, data: std::slice::from_raw_parts(data, size).to_vec() });
-        });
-    }
-}
-
-/// A font's load ended in a fault: nothing is filled in for it.
-fn abandoned(font: usize) {
-    LOADING.with(|l| l.borrow_mut().finish(font));
-}
-
 /// `font` has loaded: gives it a page of system glyphs. Returns whether the
 /// font now draws every character from the system font, so that the glyphs
 /// its file brought no longer apply.
 fn loaded(font: usize) -> bool {
-    let Some(own) = LOADING.with(|l| l.borrow_mut().finish(font)) else {
-        log_once!("fonts: loaded({font:#x}) had no matching loading() entry; keeping original bitmap page");
-        return false;
-    };
     let m = eu4_harmony_core_native::hooked_memory();
     let result = (|| -> eu4_harmony_core_base::Result<bool> {
         let (manager, entry) = page_entry(&m, font)?;
@@ -930,7 +785,7 @@ fn loaded(font: usize) -> bool {
                     }
                     Some(_) => {}
                     None => {
-                        let made_result = device(&m, manager).and_then(|dev| costs::PAGES.time(|| make_page(&m, font, &dev, own.as_ref(), kind, face)));
+                        let made_result = device(&m, manager).and_then(|dev| costs::PAGES.time(|| make_page(&m, font, &dev, kind, face)));
                         let (made, look, shading) = match made_result {
                             Ok(created) => created,
                             Err(e) => {
@@ -1130,17 +985,12 @@ fn forget(font: usize) {
     PAGES.lock().forget(font);
 }
 
-fn font_load_before(call: &mut Call) {
-    loading(call.arg(0));
-}
-
 fn font_load_after(call: &mut Call) {
-    let font = call.arg(0);
     // A load that faulted left no font to fill in or seal.
     if call.faulted() {
-        abandoned(font);
         return;
     }
+    let font = call.arg(0);
     // The font's file has been parsed: its glyphs above 0xFF are all in.
     glyphs::seal(font);
     if loaded(font) {
@@ -1157,9 +1007,8 @@ fn font_table_destroy_before(call: &mut Call) {
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::observe(LOAD, "48 89 5c 24 08 57 48 81 ec 80 00 00 00 48 8b f9", "font load", 1, Some(font_load_before), Some(font_load_after)),
+        Point::observe(LOAD, "48 89 5c 24 08 57 48 81 ec 80 00 00 00 48 8b f9", "font load", 1, None, Some(font_load_after)),
         Point::observe(DESTROY_TABLE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48", "font table destructor", 1, Some(font_table_destroy_before), None),
-        Point::observe(CREATE_TEXTURE, "48 89 5c 24 20 55 56 57 41 54 41 55 41 56 41 57", "texture creation", 5, Some(create_before), None),
         Point::observe(DESTROY_TEXTURE, "40 53 48 83 ec 20 48 8b d9 ff 15 51 91 8f 00 48", "texture destruction", 1, Some(destroy_before), None),
         // The `.fnt` loader allocates its 16-byte glyph records with it.
         Point::keep(0x1595cadusize, "b9 10 00 00 00 e8 1d d6 49 00", "glyph record allocation"),
@@ -1168,7 +1017,9 @@ pub fn points() -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decide_page_mode, dense_line, draws_the_map, first_side, kind, page_side, record, shown, Kind, Loading, Own, PageMode, BODY, HEADINGS};
+    use super::{
+        decide_page_mode, dense_line, draws_the_map, first_side, kind, outline, page_side, page_style, record, shown, Kind, Outline, PageMode, BODY, HEADINGS,
+    };
     use eu4_harmony_core_fonts::system_font::Bitmap;
     use eu4_harmony_core_fonts::tone::Tone;
 
@@ -1264,28 +1115,14 @@ mod tests {
         assert_eq!((glyph.x_offset, glyph.y_offset, glyph.advance), (1, 2, 14));
     }
 
-    fn page(width: u32) -> Own {
-        Own { width, height: 4, compressed: false, data: vec![0; width as usize * 16] }
-    }
-
     #[test]
-    fn a_font_gets_the_first_texture_made_while_it_loads() {
-        let mut loading = Loading { font: None, page: None };
-        // Outside a font's load: no font's page.
-        loading.give(page(1));
-        assert!(loading.finish(0x10).is_none());
-        loading.begin(0x10);
-        loading.give(page(2));
-        loading.give(page(3));
-        assert_eq!(loading.finish(0x10).unwrap().unwrap().width, 2);
-        // Taken once.
-        assert!(loading.finish(0x10).is_none());
-        // Another font's return does not take this one's page.
-        loading.begin(0x20);
-        assert!(loading.finish(0x30).is_none());
-        // A page of no kind the framework reads.
-        loading.begin(0x40);
-        assert!(loading.finish(0x40).unwrap().is_none());
+    fn page_style_uses_fixed_map_ink_and_outline() {
+        assert_eq!(page_style(Kind::Map, true), (outline::MAP_INK, Some(Outline::map_default())));
+        assert_eq!(page_style(Kind::Map, false), (outline::MAP_INK, None));
+        for role in [Kind::Body, Kind::Heading, Kind::Console] {
+            assert_eq!(page_style(role, true), (0x00ff_ffff, None));
+            assert_eq!(page_style(role, false), (0x00ff_ffff, None));
+        }
     }
 
     #[test]
