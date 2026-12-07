@@ -33,7 +33,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_EXECUTE_READ, PAGE_READONLY};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
-const FRAMES: usize = 10;
+const FRAMES: usize = 20;
 const STACKS: usize = 4096;
 
 /// The code of the interface and the graphics in `eu4.exe`, as RVAs: the

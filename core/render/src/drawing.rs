@@ -780,9 +780,33 @@ unsafe extern "C" fn frame_check_hook(world: usize, flag: u8, third: usize, four
     eu4_harmony_core_native::probes::frame_check_after();
 }
 
+#[cfg(feature = "dev")]
+static DISABLE_SIM_OFFLOAD: AtomicBool = AtomicBool::new(false);
+
+/// Disables offloading single-player `CSession::Update` to the simulation
+/// thread so process-wide main-thread dev tools (`[crossings] enabled = true`)
+/// can protect graphics code pages without racing concurrent L1 drawing while
+/// still keeping `frame_check_hook` (`0x769ea0`) active for day stretches.
+#[cfg(feature = "dev")]
+pub fn set_disable_sim_offload(disabled: bool) {
+    DISABLE_SIM_OFFLOAD.store(disabled, Ordering::Release);
+}
+
+/// Enables logging deduplicated call stacks whenever the simulation thread hits
+/// a low-level renderer fallback (`RENDERER_TABLE` / `BeginScene`) without
+/// already holding the presentation lock from an enclosing high-level crossing.
+#[cfg(feature = "dev")]
+pub fn set_log_renderer_fallbacks(enabled: bool) {
+    crossings::set_log_renderer_fallbacks(enabled);
+}
+
 /// Checks whether the current session is single-player with the native local
 /// command handler (`0x1d96178`), and returns `(app, session)`.
 fn single_player_session(m: &Memory, idler: usize) -> Option<(usize, usize)> {
+    #[cfg(feature = "dev")]
+    if DISABLE_SIM_OFFLOAD.load(Ordering::Acquire) {
+        return None;
+    }
     let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
     if m.i32(world + world_fields::MULTIPLAYER).ok()? != 0 {
         return None;

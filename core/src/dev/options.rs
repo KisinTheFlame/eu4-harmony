@@ -221,11 +221,15 @@ pub struct Crossings {
     pub enabled: bool,
     /// How many game days pass between two reports in the framework log.
     pub report_every: usize,
+    /// Logs deduplicated call stacks whenever the concurrent simulation thread
+    /// reaches a low-level renderer fallback (`RENDERER_TABLE` / `BeginScene`)
+    /// without already holding the presentation lock.
+    pub log_renderer_fallbacks: bool,
 }
 
 impl Default for Crossings {
     fn default() -> Self {
-        Self { enabled: false, report_every: 30 }
+        Self { enabled: false, report_every: 30, log_renderer_fallbacks: false }
     }
 }
 
@@ -241,9 +245,15 @@ impl Options {
         if self.heap_census.enabled && self.write_watch.active() {
             return Err("[heap-census] and [write-watch] cannot both be enabled: suspended threads may hold a census lock".into());
         }
+        if self.crossings.enabled && self.crossings.log_renderer_fallbacks {
+            return Err("[crossings] enabled = true and log-renderer-fallbacks = true cannot both be enabled: enabled runs single-threaded while log-renderer-fallbacks observes the concurrent simulation thread".into());
+        }
         let drawing_left_to_game = self.test_switches.game_paths.iter().any(|name| matches!(name.as_str(), "drawing-thread" | "frames" | "all"));
         if drawing_left_to_game && self.crossings.enabled {
             return Err("[crossings] requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
+        }
+        if drawing_left_to_game && self.crossings.log_renderer_fallbacks {
+            return Err("[crossings] log-renderer-fallbacks requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
         }
         if drawing_left_to_game && self.write_watch.drawing {
             return Err("[write-watch] drawing = true requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
@@ -298,9 +308,10 @@ impl Options {
             on(switches.grow_pages),
             switches.fixed_rng_seed.map_or_else(|| "off".to_string(), |s| s.to_string())
         ));
-        lines.push(match self.crossings.enabled {
-            true => format!("crossings: on (a report every {} day(s))", self.crossings.report_every),
-            false => "crossings: off".to_string(),
+        lines.push(match (self.crossings.enabled, self.crossings.log_renderer_fallbacks) {
+            (true, _) => format!("crossings: on (a report every {} day(s))", self.crossings.report_every),
+            (false, true) => "crossings: logging unheld renderer fallbacks".to_string(),
+            (false, false) => "crossings: off".to_string(),
         });
         let watch = &self.write_watch;
         lines.push(match watch.function.is_empty() {
@@ -447,6 +458,8 @@ mod tests {
     fn drawing_tools_are_refused_when_drawing_thread_is_left_to_the_game() {
         assert!(Options::parse("[crossings]\nenabled = true\n[test-switches]\ngame-paths = [\"drawing-thread\"]\n").is_err());
         assert!(Options::parse("[crossings]\nenabled = true\n[test-switches]\ngame-paths = [\"frames\"]\n").is_err());
+        assert!(Options::parse("[crossings]\nlog-renderer-fallbacks = true\n[test-switches]\ngame-paths = [\"drawing-thread\"]\n").is_err());
+        assert!(Options::parse("[crossings]\nenabled = true\nlog-renderer-fallbacks = true\n").is_err());
         assert!(Options::parse("[write-watch]\ndrawing = true\n[test-switches]\ngame-paths = [\"all\"]\n").is_err());
     }
 

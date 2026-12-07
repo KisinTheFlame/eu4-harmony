@@ -1,0 +1,87 @@
+namespace = qa_drawing_crossings
+
+# Entry trigger called by the `drawing-crossings` scenario right before
+# unpausing. Schedules the repeating daily-update pulse strictly inside
+# `CWorld::DailyUpdate` (not on the main-thread console command).
+country_event = {
+	id = qa_drawing_crossings.100
+	title = "qa_drawing_crossings.100.t"
+	desc = "qa_drawing_crossings.100.d"
+	picture = GREAT_BUILDING_eventPicture
+	hidden = yes
+	is_triggered_only = yes
+
+	immediate = {
+		set_variable = { which = qa_dc_tick value = 0 }
+		country_event = { id = qa_drawing_crossings.1 days = 1 }
+	}
+
+	option = {
+		name = "qa_drawing_crossings.100.a"
+	}
+}
+
+# Repeating mid-day pulse that alternates rare map/visual state mutations from
+# 0 -> 1 -> 0 -> 1 so concurrent L1 drawing and `[crossings]` observe them:
+# - canal creation/removal (`add_canal` / `remove_canal` on Kiel, 1775)
+# - great project tier changes (`versailles` in Paris, 183)
+# - building models & center-of-trade level (`fort_15th`, `marketplace`, 183)
+# - reformation center spawn/teardown (province 50)
+# - capital marker relocation (`183` <-> `184`)
+# - province ownership border/name refresh (`185`, FRA <-> ORL)
+# - devastation map overlay (`183`)
+country_event = {
+	id = qa_drawing_crossings.1
+	title = "qa_drawing_crossings.1.t"
+	desc = "qa_drawing_crossings.1.d"
+	picture = GREAT_BUILDING_eventPicture
+	hidden = yes
+	is_triggered_only = yes
+
+	immediate = {
+		change_variable = { which = qa_dc_tick value = 1 }
+		if = {
+			limit = { has_country_flag = qa_dc_odd }
+			clr_country_flag = qa_dc_odd
+			1775 = { remove_canal = kiel_canal }
+			183 = {
+				add_great_project_tier = { type = versailles tier = -1 }
+				remove_building = fort_15th
+				remove_building = marketplace
+				add_center_of_trade_level = -1
+				add_devastation = -50
+			}
+			50 = {
+				remove_reform_center = protestant
+				change_religion = catholic
+			}
+			set_capital = 183
+			185 = { cede_province = FRA }
+		}
+		else = {
+			set_country_flag = qa_dc_odd
+			1775 = { add_canal = kiel_canal }
+			183 = {
+				add_great_project_tier = { type = versailles tier = 1 }
+				add_building = fort_15th
+				add_building = marketplace
+				add_center_of_trade_level = 1
+				add_devastation = 50
+			}
+			50 = {
+				change_religion = protestant
+				add_reform_center = protestant
+			}
+			set_capital = 184
+			185 = { cede_province = ORL }
+		}
+		if = {
+			limit = { NOT = { check_variable = { which = qa_dc_tick value = 24 } } }
+			country_event = { id = qa_drawing_crossings.1 days = 1 }
+		}
+	}
+
+	option = {
+		name = "qa_drawing_crossings.1.a"
+	}
+}

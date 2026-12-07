@@ -130,3 +130,7 @@ drawing-days = 3
 enabled = false
 # How many game days pass between two reports in the framework log.
 report-every = 30
+# Logs deduplicated call stacks whenever the concurrent simulation thread hits
+# a low-level renderer fallback (RENDERER_TABLE / BeginScene) without already
+# holding the presentation lock. Cannot run alongside enabled = true.
+log-renderer-fallbacks = false

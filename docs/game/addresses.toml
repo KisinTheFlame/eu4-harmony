@@ -4653,6 +4653,11 @@
 "0x123fed9" = { kind = "code", notes = ["game/interface/window-visibility.md"] }
 "0x123fedc" = { kind = "code", notes = ["game/interface/window-visibility.md"] }
 "0x123ff50" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1240060" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1240490" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1240e50" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1241af0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1241ed0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1243500" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x1244500" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x12449a0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/provinces/map-modes.md"] }
@@ -5437,7 +5442,7 @@
 "0x152dce0" = { kind = "leaf", name = "a place turned by an orientation", notes = ["game/interface/extension-windows.md", "game/interface/panel-entry-text.md"] }
 "0x152df00" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x152df34" = { kind = "code", notes = ["game/interface/main-menu.md"] }
-"0x152df80" = { kind = "function", name = "list row", notes = ["game/interface/main-menu.md", "game/interface/window-elements.md"] }
+"0x152df80" = { kind = "function", name = "list row", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/window-elements.md"] }
 "0x152dfbd" = { kind = "code", notes = ["game/interface/window-elements.md"] }
 "0x152dfc7" = { kind = "code", notes = ["game/interface/window-elements.md"] }
 "0x152e030" = { kind = "function", name = "window holder destructor", notes = ["game/interface/main-menu.md", "game/interface/window-elements.md"] }

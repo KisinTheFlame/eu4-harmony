@@ -1,0 +1,429 @@
+//! `drawing-crossings`: two-phase rendering-concurrency crossing audit driven
+//! by the `qa-drawing-crossings` test mod (rare map/visual mutations executed
+//! inside `CWorld::DailyUpdate`, including `0 -> 1 -> 0` canal rebuilds,
+//! monument tiers, buildings, centers of trade, reformation centers, capital
+//! relocation, province ceding, and devastation):
+//!
+//! 1. **Concurrent phase (`[crossings] log-renderer-fallbacks = true`)**:
+//!    runs speed-5 single-player simulation alongside L1 main-thread drawing
+//!    and fails deterministically on any unallowlisted simulation-thread call
+//!    that reaches `RENDERER_TABLE` / `BeginScene` without already holding the
+//!    presentation lock (or drops a mesh object without the lock), even if no
+//!    crash happened to occur during the race window. Also verifies that
+//!    `0x78f040` (canal map graphics update) actually executed under
+//!    concurrency.
+//! 2. **Full day-crossing scan (`[crossings] enabled = true`)**:
+//!    restarts with the page-protection crossing scanner enabled across the
+//!    same scripted day mutations and resolves every reported `crossing:` call
+//!    stack against `eu4.exe`'s `.pdata` unwind table, failing if any stack
+//!    entering graphics/UI code lacks a frame in `CROSSINGS_AT`, the deferred
+//!    hook table, or an explicitly audited safe allowlist.
+use super::{logs::Mark, text, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+use eu4_harmony_analysis::{ExceptionTable, PeImage};
+use eu4_harmony_remote::{
+    menu::MenuRequest,
+    questions::{Question, QuestionRequest},
+    session::Session,
+    time::TimeRequest,
+    CountryTag,
+};
+use serde_json::{json, Value};
+use std::{collections::BTreeSet, fs, path::PathBuf, time::Duration};
+
+pub struct DrawingCrossings;
+
+const MOD: &str = "qa-drawing-crossings";
+
+/// Audited simulation-thread renderer fallback entries (resolved primary
+/// function RVAs on the call stack) that are explicitly verified safe to cross
+/// at `RENDERER_TABLE` without an enclosing high-level `CROSSINGS_AT` entry.
+///
+/// Every entry MUST state why CPU-side render state cannot be observed
+/// half-mutated before the `RENDERER_TABLE` call. Start empty and add only
+/// after reading the game code end-to-end.
+const AUDITED_RENDERER_FALLBACK_CALLERS: &[(u32, &str)] = &[];
+
+/// Audited leaf day-crossing function RVAs (matched ONLY against the innermost
+/// faulting function `primaries[0]`, never masking deeper callees) that enter
+/// `GAME_RANGES` during `CWorld::DailyUpdate` without mutating concurrent
+/// L1-drawn state.
+///
+/// Every entry MUST document its game logic and why concurrent L1 drawing is
+/// safe.
+const AUDITED_SAFE_DAY_CROSSINGS: &[(u32, &str)] = &[
+    (0x1580370, "tick profiler table helper (already in dev/crossings NOT_PRESENTATION)"),
+    (0x1580ff0, "tick profiler helper called by 0x1580370"),
+    (0x15632d0, "CLog::Write game log writer in clausewitzlib (not graphics/UI)"),
+    (0x15cc050, "DbgHelp module/symbol diagnostic helper called by CProvince::AddAdjacency (0xa41570)"),
+    (0x15cb6b0, "DbgHelp GetModuleInfo helper called by 0x15cc050"),
+    (0x1570230, "pure integer Bresenham line rasterizer writing only into a caller stack buffer"),
+    (0x1054a20, "read-only CInGameIdler visibility/flag getter (no mutations)"),
+    (0x10a10f0, "read-only vtable+0x2f0 visibility predicate called by 0x1054a20"),
+    (0x10b3b20, "read-only single-field getter returning *(param_1 + 0x220)"),
+    (0x1241af0, "CMessageLog::AddMessage entry; live GUI row insertion is guarded at 0x1240490"),
+    (0x1240e50, "read-only CMessageLog country filter predicate called by 0x1241af0"),
+    (0x1241ed0, "CMessageLog row-cap check; evictions only follow a 0x1240490 crossing holding the presentation lock"),
+];
+
+impl Scenario for DrawingCrossings {
+    fn name(&self) -> &'static str {
+        "drawing-crossings"
+    }
+
+    fn about(&self) -> &'static str {
+        "concurrent rendering crossing audit: rare map/visual effects under unheld renderer-fallback and day-crossing coverage checks"
+    }
+
+    fn build(&self, _: &Parameters) -> Build {
+        Build::Dev
+    }
+
+    fn minutes(&self) -> u32 {
+        3
+    }
+
+    fn options(&self, _: &Parameters) -> Option<String> {
+        Some("[crossings]\nlog-renderer-fallbacks = true\n".into())
+    }
+
+    fn parameters(&self) -> &'static [Parameter] {
+        &[Parameter { name: "days", default: "18", about: "game days run in each audit phase" }]
+    }
+
+    fn mods(&self, _: &Parameters) -> Vec<PathBuf> {
+        vec![crate::repo().join("xtask/src/scenario/mods").join(MOD)]
+    }
+
+    fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
+        let days = parameters.number("days")?.max(6);
+        let exceptions = load_game_exceptions()?;
+        let guarded = declared_guarded_rvas();
+        let user = game.user()?;
+
+        // Phase 1: concurrent L1 drawing with unheld renderer-fallback stack logging.
+        let p1_mark = Mark::of(&user);
+        let _: Session = game.ask(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) })?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        answer_all_questions(game)?;
+        game.console("event qa_drawing_crossings.100")?;
+        std::thread::sleep(Duration::from_millis(200));
+        answer_all_questions(game)?;
+        game.run(days)?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        answer_all_questions(game)?;
+        game.return_to_menu()?;
+        // Wait briefly for the drawing summary line (`drawing: ... crossings`)
+        // to flush on session exit.
+        std::thread::sleep(Duration::from_millis(300));
+
+        let p1_msgs = p1_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+        let canal_crossing_logged = p1_msgs.iter().any(|m| m.contains("0x78f040 "));
+        let message_log_crossing_logged = p1_msgs.iter().any(|m| m.contains("0x1240490 "));
+        let mesh_unheld: Vec<String> = p1_msgs.iter().filter(|m| m.contains("let a mesh object go without the lock")).cloned().collect();
+        let renderer_fallbacks: Vec<ParsedStack> = p1_msgs.iter().filter_map(|m| parse_renderer_fallback_line(m, &exceptions)).collect();
+        let unexpected_fallbacks: Vec<String> =
+            renderer_fallbacks.iter().filter(|s| !is_allowlisted(&s.primaries, AUDITED_RENDERER_FALLBACK_CALLERS)).map(ParsedStack::describe).collect();
+
+        // Phase 2: single-threaded day scan with `[crossings] enabled = true`.
+        game.end();
+        game.options(Some(format!("[crossings]\nenabled = true\nreport-every = {days}\n")));
+        game.restart()?;
+
+        let p2_mark = Mark::of(&user);
+        let _: Session = game.ask(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) })?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        answer_all_questions(game)?;
+        game.console("event qa_drawing_crossings.100")?;
+        std::thread::sleep(Duration::from_millis(200));
+        answer_all_questions(game)?;
+        game.run(days)?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        answer_all_questions(game)?;
+        game.return_to_menu()?;
+        std::thread::sleep(Duration::from_millis(300));
+
+        let p2_msgs = p2_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+        let p2_report_seen = p2_msgs.iter().any(|m| m.contains("crossings after "));
+        let mut background_thread_stacks = 0usize;
+        let mut day_crossings = Vec::new();
+        for msg in &p2_msgs {
+            if let Some((is_world_thread, stack)) = parse_day_crossing_line(msg, &exceptions) {
+                if is_world_thread {
+                    day_crossings.push(stack);
+                } else {
+                    background_thread_stacks += 1;
+                }
+            }
+        }
+        let uncovered_day_crossings: Vec<String> =
+            day_crossings.iter().filter(|s| !is_guarded_day_crossing(&s.primaries, &guarded, AUDITED_SAFE_DAY_CROSSINGS)).map(ParsedStack::describe).collect();
+
+        *record = json!({
+            "days": days,
+            "phase1": {
+                "canal_crossing_logged": canal_crossing_logged,
+                "message_log_crossing_logged": message_log_crossing_logged,
+                "mesh_unheld_count": mesh_unheld.len(),
+                "mesh_unheld": mesh_unheld,
+                "renderer_fallbacks_total": renderer_fallbacks.len(),
+                "unexpected_renderer_fallbacks": unexpected_fallbacks,
+            },
+            "phase2": {
+                "report_seen": p2_report_seen,
+                "world_stacks_total": day_crossings.len(),
+                "background_thread_stacks_ignored": background_thread_stacks,
+                "uncovered_count": uncovered_day_crossings.len(),
+                "uncovered": uncovered_day_crossings,
+            },
+        });
+
+        game.check(
+            canal_crossing_logged,
+            "Phase 1 core.log did not record 0x78f040 (canal map graphics crossing); qa_drawing_crossings pulse may not have run concurrently",
+        )?;
+        game.check(
+            message_log_crossing_logged,
+            "Phase 1 core.log did not record 0x1240490 (message log row crossing); expected daily message log activity under concurrency",
+        )?;
+        game.check(mesh_unheld.is_empty(), format!("Phase 1 recorded unheld mesh drops during concurrent drawing: {mesh_unheld:#?}"))?;
+        game.check(
+            unexpected_fallbacks.is_empty(),
+            format!(
+                "Phase 1 recorded {} unallowlisted unheld RENDERER_TABLE/BeginScene fallback stack(s) on the simulation thread:\n{}",
+                unexpected_fallbacks.len(),
+                unexpected_fallbacks.join("\n")
+            ),
+        )?;
+        game.check(p2_report_seen && !day_crossings.is_empty(), "Phase 2 [crossings] scanner did not emit any crossing stacks")?;
+        game.check(
+            uncovered_day_crossings.is_empty(),
+            format!(
+                "Phase 2 [crossings] scanner found {} day-crossing stack(s) entering graphics/UI code without a CROSSINGS_AT, deferred, or audited frame:\n{}",
+                uncovered_day_crossings.len(),
+                uncovered_day_crossings.join("\n")
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn report(&self, record: &Value) -> Vec<String> {
+        vec![
+            "### Drawing crossings concurrency audit".into(),
+            String::new(),
+            format!(
+                "Phase 1 (concurrent, {} days): 0x78f040 logged {}, 0x1240490 logged {}, unheld mesh drops {}, renderer fallbacks {} (unexpected {}).",
+                text(&record["days"]),
+                text(&record["phase1"]["canal_crossing_logged"]),
+                text(&record["phase1"]["message_log_crossing_logged"]),
+                text(&record["phase1"]["mesh_unheld_count"]),
+                text(&record["phase1"]["renderer_fallbacks_total"]),
+                record["phase1"]["unexpected_renderer_fallbacks"].as_array().map_or(0, Vec::len),
+            ),
+            format!(
+                "Phase 2 ([crossings] page scan, {} days): report seen {}, world-thread stacks {}, background-thread stacks ignored {}, uncovered {}.",
+                text(&record["days"]),
+                text(&record["phase2"]["report_seen"]),
+                text(&record["phase2"]["world_stacks_total"]),
+                text(&record["phase2"]["background_thread_stacks_ignored"]),
+                text(&record["phase2"]["uncovered_count"]),
+            ),
+        ]
+    }
+}
+
+fn answer_all_questions(game: &mut Game) -> Played<()> {
+    let questions: Vec<Question> = game.ask(&QuestionRequest::List {})?;
+    for q in questions {
+        if let Some(first) = q.options.first() {
+            let () = game.ask(&QuestionRequest::Answer { question: q.id, option: first.option })?;
+        }
+    }
+    Ok(())
+}
+
+fn load_game_exceptions() -> Played<ExceptionTable> {
+    let exe = crate::game::dir().map_err(|e| Stop::Failed(format!("locate eu4.exe: {e}")))?.join("eu4.exe");
+    let bytes = fs::read(&exe).map_err(|e| Stop::Failed(format!("read {}: {e}", exe.display())))?;
+    let pe = PeImage::from_file(bytes).ok_or_else(|| Stop::Failed(format!("parse PE image {}", exe.display())))?;
+    ExceptionTable::from_image(&pe).ok_or_else(|| Stop::Failed(format!("read .pdata exception directory from {}", exe.display())))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedStack {
+    raw_line: String,
+    primaries: Vec<u32>,
+}
+
+impl ParsedStack {
+    fn describe(&self) -> String {
+        let funcs: Vec<String> = self.primaries.iter().map(|rva| format!("{rva:#x}")).collect();
+        format!("{}  [functions: {}]", self.raw_line, funcs.join(" < "))
+    }
+}
+
+/// Parses a `drawing: unheld renderer fallback <into>: <f0> < <f1> ...` line.
+fn parse_renderer_fallback_line(msg: &str, exceptions: &ExceptionTable) -> Option<ParsedStack> {
+    let rest = msg.strip_prefix("drawing: unheld renderer fallback ")?;
+    let (_, stack_part) = rest.split_once(": ")?;
+    let primaries = resolve_stack_primaries(stack_part, exceptions);
+    Some(ParsedStack { raw_line: msg.to_string(), primaries })
+}
+
+/// Parses a `crossing: <n> time(s), <thread>, first <date>: <f0> < <f1> ...` line,
+/// returning `(is_world_thread, stack)`. Process-wide `PAGE_READONLY` also
+/// faults EU4's background audio threads (`thread <tid>`), which are not
+/// daily-update crossings.
+fn parse_day_crossing_line(msg: &str, exceptions: &ExceptionTable) -> Option<(bool, ParsedStack)> {
+    let rest = msg.strip_prefix("crossing: ")?;
+    let (meta, stack_part) = rest.split_once(": ")?;
+    let is_world_thread = meta.contains(", main, ") || meta.contains(", sim, ");
+    let primaries = resolve_stack_primaries(stack_part, exceptions);
+    Some((is_world_thread, ParsedStack { raw_line: msg.to_string(), primaries }))
+}
+
+/// Extracts bare `eu4.exe` RVAs (`0x...`) from `stack::describe` output and
+/// resolves each to its primary `.pdata` function entry RVA (preserving order,
+/// deduplicating adjacent duplicates).
+fn resolve_stack_primaries(stack_text: &str, exceptions: &ExceptionTable) -> Vec<u32> {
+    let mut out = Vec::new();
+    for token in stack_text.split(" < ") {
+        let token = token.trim();
+        let Some(hex) = token.strip_prefix("0x") else { continue };
+        let Ok(rva) = u32::from_str_radix(hex, 16) else { continue };
+        let primary = exceptions.primary(rva).unwrap_or(rva);
+        if out.last().copied() != Some(primary) {
+            out.push(primary);
+        }
+    }
+    out
+}
+
+fn is_allowlisted(primaries: &[u32], allowlist: &[(u32, &str)]) -> bool {
+    primaries.iter().any(|rva| allowlist.iter().any(|(allowed, _)| allowed == rva))
+}
+
+fn is_guarded_day_crossing(primaries: &[u32], guarded: &BTreeSet<u32>, allowlist: &[(u32, &str)]) -> bool {
+    primaries.iter().any(|rva| guarded.contains(rva)) || primaries.first().is_some_and(|leaf| allowlist.iter().any(|(allowed, _)| allowed == leaf))
+}
+
+/// Collects every function RVA guarded by `core/render/src/drawing/crossings.rs`
+/// (`CROSSINGS_AT`, `PLACE_RESET`, `UNIT_DESTROYED`) and
+/// `core/render/src/drawing/deferred.rs` directly from source so the audit
+/// cannot drift from the runtime hook tables.
+fn declared_guarded_rvas() -> BTreeSet<u32> {
+    let mut rvas = BTreeSet::new();
+
+    let crossings_src = include_str!("../../../core/render/src/drawing/crossings.rs");
+    if let Some(start) = crossings_src.find("const CROSSINGS_AT:") {
+        let table = &crossings_src[start..];
+        if let Some(end) = table.find("];") {
+            for line in table[..end].lines() {
+                if let Some(rest) = line.trim().strip_prefix("(0x") {
+                    if let Some(hex) = rest.split(',').next() {
+                        if let Ok(rva) = u32::from_str_radix(hex.trim(), 16) {
+                            rvas.insert(rva);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for name in ["PLACE_RESET", "UNIT_DESTROYED"] {
+        if let Some(rva) = parse_const_hex(crossings_src, name) {
+            rvas.insert(rva);
+        }
+    }
+
+    let deferred_src = include_str!("../../../core/render/src/drawing/deferred.rs");
+    for name in [
+        "MAP_TEXT",
+        "DAILY_REFRESH",
+        "MONTHLY_REFRESH",
+        "OWNER_TOLD",
+        "MINIMAP",
+        "PORT_MODEL",
+        "PROVINCE_MAP_UPLOAD_FN",
+        "TEXTURE_UPLOAD_FN",
+        "TEXTURE_DESC_FN",
+        "TEXTURE_RELEASE_FN",
+        "MESH_LET_GO",
+        "SAVE_ERROR_POPUP",
+    ] {
+        if let Some(rva) = parse_const_hex(deferred_src, name) {
+            rvas.insert(rva);
+        }
+    }
+    // `MAP_MODE_SET` delegates to `objects::map_rva::REFRESH` (`0x821ff0`).
+    let objects_src = include_str!("../../../core/native/src/objects/mod.rs");
+    if let Some(start) = objects_src.find("pub const REFRESH:") {
+        if let Some(rest) = objects_src[start..].split("GameFunction::at(0x").nth(1) {
+            if let Some(hex) = rest.split(')').next() {
+                if let Ok(rva) = u32::from_str_radix(hex.trim(), 16) {
+                    rvas.insert(rva);
+                }
+            }
+        }
+    }
+
+    rvas
+}
+
+fn parse_const_hex(src: &str, name: &str) -> Option<u32> {
+    let prefix = format!("const {name}: usize = 0x");
+    for line in src.lines() {
+        if let Some(rest) = line.trim().strip_prefix(&prefix) {
+            let hex = rest.split(';').next()?.trim();
+            return u32::from_str_radix(hex, 16).ok();
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_analysis::ExceptionEntry;
+
+    #[test]
+    fn declared_guarded_rvas_includes_crossings_and_deferred_hooks() {
+        let rvas = declared_guarded_rvas();
+        // High-level CROSSINGS_AT entries (including the canal graphics fix)
+        assert!(rvas.contains(&0x78f040), "missing canal crossing 0x78f040");
+        assert!(rvas.contains(&0x828c00), "missing event window crossing 0x828c00");
+        assert!(rvas.contains(&0x1448880), "missing PLACE_RESET");
+        assert!(rvas.contains(&0xd3b130), "missing UNIT_DESTROYED");
+        // Deferred hook entries
+        assert!(rvas.contains(&0x153e560), "missing MESH_LET_GO");
+        assert!(rvas.contains(&0x8339f0), "missing DAILY_REFRESH");
+        assert!(rvas.contains(&0x10af990), "missing OWNER_TOLD");
+        assert!(rvas.contains(&0x821ff0), "missing MAP_MODE_SET (map_rva::REFRESH)");
+    }
+
+    #[test]
+    fn resolves_crossing_and_renderer_fallback_stacks_via_pdata() {
+        let dir = ExceptionTable::from_entries(vec![
+            ExceptionEntry { begin: 0x78f040, end: 0x78f400, unwind: 0, primary: 0x78f040 },
+            ExceptionEntry { begin: 0x12e0dd0, end: 0x12e0e40, unwind: 0, primary: 0x12e0dd0 },
+            ExceptionEntry { begin: 0x12e1cd0, end: 0x12e1ff0, unwind: 0, primary: 0x12e1cd0 },
+        ]);
+        let fallback = parse_renderer_fallback_line("drawing: unheld renderer fallback 0x16d7030: 0x12e1d55 < 0x12e0df2 < 0x78f288", &dir).unwrap();
+        assert_eq!(fallback.primaries, vec![0x12e1cd0, 0x12e0dd0, 0x78f040]);
+
+        let (is_world, crossing) =
+            parse_day_crossing_line("crossing: 4 time(s), main, first 1444.11.12: 0x12e0dd0 < 0x78f288 < d3d9.dll+0x1234", &dir).unwrap();
+        assert!(is_world);
+        assert_eq!(crossing.primaries, vec![0x12e0dd0, 0x78f040]);
+
+        let (bg_is_world, _) = parse_day_crossing_line("crossing: 10 time(s), thread 7828, first 1444.11.11: 0x16a6b6e", &dir).unwrap();
+        assert!(!bg_is_world);
+
+        let guarded = declared_guarded_rvas();
+        assert!(guarded.contains(&0x1240490), "missing message log crossing 0x1240490");
+        assert!(is_guarded_day_crossing(&crossing.primaries, &guarded, &[]));
+        assert!(!is_guarded_day_crossing(&[0x12e0dd0, 0x12e1cd0], &guarded, &[]));
+        // Leaf-only allowlist must match the faulting leaf (primaries[0]) and
+        // never mask an unguarded deeper callee.
+        assert!(is_guarded_day_crossing(&[0x1241af0, 0x8c07b0], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
+        assert!(!is_guarded_day_crossing(&[0x1543f80, 0x1241af0], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
+    }
+}

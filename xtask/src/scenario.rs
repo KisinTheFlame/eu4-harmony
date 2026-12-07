@@ -16,6 +16,7 @@ mod cli;
 mod concurrency;
 mod coverage;
 mod crash_dumps;
+mod drawing_crossings;
 mod extension_actions;
 mod extensions;
 mod features;
@@ -197,6 +198,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &features::Features,
         &text::Text,
         &concurrency::Concurrency,
+        &drawing_crossings::DrawingCrossings,
         &framework_ui::FrameworkUi,
         &achievements::Achievements,
         &extension_actions::ExtensionActions,
@@ -247,6 +249,7 @@ const SETS: &[Set] = &[
             "features",
             "text",
             "concurrency",
+            "drawing-crossings",
             "framework-ui",
             "achievements",
             "extension-actions",
