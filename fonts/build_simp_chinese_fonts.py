@@ -118,6 +118,7 @@ class FontSpec:
     sx_hanzi: float
     sy_hanzi: float
     digits: DigitStyle
+    space_adv: int
     ascent: int = 890
     descent: int = -270
 
@@ -157,9 +158,10 @@ SPECS: tuple[FontSpec, ...] = (
         dy_cjk=7.5,
         dx_latin=1.0,
         dy_latin=3.0,
-        sx_hanzi=0.99,
-        sy_hanzi=1.00,
+        sx_hanzi=1.03,
+        sy_hanzi=1.04,
         digits=BODY_DIGITS,
+        space_adv=333,
     ),
     FontSpec(
         filename="simp_chinese_default_heading.ttf",
@@ -169,9 +171,12 @@ SPECS: tuple[FontSpec, ...] = (
         dy_cjk=8.0,
         dx_latin=2.0,
         dy_latin=4.0,
-        sx_hanzi=0.975,
+        sx_hanzi=0.99,
         sy_hanzi=1.00,
         digits=HEADING_DIGITS,
+        space_adv=500,
+        ascent=905,
+        descent=-295,
     ),
 )
 
@@ -970,6 +975,11 @@ def build_font(source: Path, out_dir: Path, spec: FontSpec, workers: int) -> Pat
         g = _contours_to_tt_glyph(contours)
         glyf[gname] = g
         hmtx[gname] = (adv, g.xMin if g.numberOfContours > 0 else 0)
+
+    # Match word-space advance width to the Chinese language mod's bitmap fonts.
+    for space_cp in (0x0020, 0x00A0):
+        if space_cp in cmap:
+            hmtx[cmap[space_cp]] = (spec.space_adv, 0)
 
     _set_metadata(font, spec)
 
