@@ -665,22 +665,6 @@ impl Convert<eu4_harmony_remote::session::Session> for game::session::Session {
     }
 }
 
-impl From<game::Fail> for Error {
-    fn from(fail: game::Fail) -> Self {
-        let code = match fail.status {
-            game::Status::NotInGame => Code::NotInGame,
-            game::Status::NoCountry => Code::NoCountry,
-            game::Status::NotReady => Code::NotReady,
-            game::Status::NotFound => Code::NotFound,
-            game::Status::Rejected => Code::Rejected,
-            game::Status::InvalidArgument => Code::InvalidArgument,
-            game::Status::Unavailable => Code::Unavailable,
-            game::Status::WrongContext | game::Status::Internal => Code::Internal,
-        };
-        Error::new(code, fail.message)
-    }
-}
-
 /// The game process remote control answers for: when it started, in
 /// milliseconds since 1970. A restart starts the game again, as a new
 /// process, in which sessions and signals are numbered from 1 again; a

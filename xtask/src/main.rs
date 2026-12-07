@@ -325,16 +325,69 @@ fn with_game(arguments: &[&str], rest: &[String], what: &str) -> Result<()> {
     run(cargo, what)
 }
 
-/// Core workspace packages that declare `#[ignore]` game-file offline checks.
-/// Every core crate with an ignored test must appear here (verified by
-/// `tests::offline_check_covers_every_ignored_core_test`).
-const OFFLINE_CHECK_PLAYER_PACKAGES: &[&str] = &["eu4-harmony-core", "eu4-harmony-core-text"];
+fn has_ignored_test(dir: &Path) -> Result<bool> {
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?.path();
+        if path.is_dir() {
+            if has_ignored_test(&path)? {
+                return Ok(true);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            if text.lines().any(|line| {
+                let trimmed = line.trim_start();
+                trimmed.starts_with("#[ignore]") || trimmed.starts_with("#[ignore =") || trimmed.starts_with("#[ignore=")
+            }) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Discovers every `core` or `core/*` crate declaring at least one `#[ignore]`
+/// game-file offline check so new extracted crates are picked up automatically.
+fn offline_check_player_packages(repo_root: &Path) -> Result<Vec<String>> {
+    let core_root = repo_root.join("core");
+    let mut crate_dirs = vec![core_root.clone()];
+    for entry in std::fs::read_dir(&core_root).map_err(|e| format!("cannot read {}: {e}", core_root.display()))? {
+        let path = entry.map_err(|e| format!("cannot read {}: {e}", core_root.display()))?.path();
+        if path.is_dir() && path.join("Cargo.toml").is_file() {
+            crate_dirs.push(path);
+        }
+    }
+    let mut found = Vec::new();
+    for dir in crate_dirs {
+        if !has_ignored_test(&dir.join("src"))? {
+            continue;
+        }
+        let manifest_path = dir.join("Cargo.toml");
+        let manifest: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&manifest_path).map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?)
+                .map_err(|e| format!("cannot parse {}: {e}", manifest_path.display()))?;
+        let name = manifest
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| format!("{} is missing package.name", manifest_path.display()))?;
+        found.push(name.to_string());
+    }
+    found.sort();
+    Ok(found)
+}
 
 fn offline_check(rest: &[String]) -> Result<()> {
-    let mut player_args = vec!["test", "--release"];
-    for pkg in OFFLINE_CHECK_PLAYER_PACKAGES {
+    let packages = offline_check_player_packages(&repo())?;
+    if packages.is_empty() {
+        return Err("no core packages with #[ignore] offline checks were discovered".into());
+    }
+    let mut player_args: Vec<&str> = vec!["test", "--release"];
+    for pkg in &packages {
         player_args.push("-p");
-        player_args.push(pkg);
+        player_args.push(pkg.as_str());
     }
     player_args.extend(["--", "--ignored"]);
     with_game(&player_args, rest, "the offline checks")?;
@@ -454,54 +507,11 @@ mod tests {
         assert!(Args::parse(&words("--rounds x"), &[], &["rounds"]).unwrap().number("rounds", 1).unwrap_err().contains("whole number"));
     }
 
-    fn has_ignored_test(dir: &Path) -> bool {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return false;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                if has_ignored_test(&path) {
-                    return true;
-                }
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                let text = std::fs::read_to_string(&path).expect("read rust source");
-                if text.lines().any(|line| {
-                    let trimmed = line.trim_start();
-                    trimmed.starts_with("#[ignore]") || trimmed.starts_with("#[ignore =")
-                }) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
     #[test]
-    fn offline_check_covers_every_ignored_core_test() {
-        let core_root = repo().join("core");
-        let mut crate_dirs = vec![core_root.clone()];
-        for entry in std::fs::read_dir(&core_root).expect("read core/").flatten() {
-            let path = entry.path();
-            if path.is_dir() && path.join("Cargo.toml").is_file() {
-                crate_dirs.push(path);
-            }
-        }
-        let mut found = Vec::new();
-        for dir in crate_dirs {
-            if !has_ignored_test(&dir.join("src")) {
-                continue;
-            }
-            let manifest: toml::Value = toml::from_str(&std::fs::read_to_string(dir.join("Cargo.toml")).expect("read Cargo.toml")).expect("parse Cargo.toml");
-            let name = manifest.get("package").and_then(|p| p.get("name")).and_then(toml::Value::as_str).expect("package.name").to_string();
-            found.push(name);
-        }
-        found.sort();
-        let mut covered: Vec<String> = OFFLINE_CHECK_PLAYER_PACKAGES.iter().map(|s| (*s).to_string()).collect();
-        covered.sort();
-        assert_eq!(
-            covered, found,
-            "OFFLINE_CHECK_PLAYER_PACKAGES must list every core crate with #[ignore] tests so `cargo xtask offline-check` never silently drops them"
-        );
+    fn offline_check_discovers_ignored_core_packages() {
+        let found = offline_check_player_packages(&repo()).unwrap();
+        assert!(found.contains(&"eu4-harmony-core".to_string()), "missing eu4-harmony-core in {found:?}");
+        assert!(found.contains(&"eu4-harmony-core-text".to_string()), "missing eu4-harmony-core-text in {found:?}");
+        assert!(found.contains(&"eu4-harmony-core-tweaks".to_string()), "missing eu4-harmony-core-tweaks in {found:?}");
     }
 }

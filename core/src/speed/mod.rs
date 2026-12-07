@@ -9,7 +9,7 @@ pub(crate) use eu4_harmony_core_speed::{
 
 #[cfg(test)]
 mod tests {
-    use crate::base::zip;
+    use eu4_harmony_core_base::zip;
 
     #[test]
     fn the_frameworks_reader_reads_what_was_compressed() {

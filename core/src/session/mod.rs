@@ -1,18 +1,3 @@
-//! Session lifecycle state machine, session transitions (in-game load,
-//! in-process return, main-menu launch, restart), and extension save-data
-//! persistence hooks.
+//! Thin re-export of `eu4-harmony-core-session`.
 
-pub(crate) mod day;
-pub(crate) mod saves;
-pub(crate) mod sessions;
-pub(crate) mod transition;
-
-use crate::native::points::Point;
-
-pub(crate) fn points() -> Vec<Point> {
-    let mut all = day::points();
-    all.extend(sessions::points());
-    all.extend(saves::points());
-    all.extend(transition::points());
-    all
-}
+pub(crate) use eu4_harmony_core_session::{day, points, saves, sessions, transition};

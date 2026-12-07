@@ -1,0 +1,26 @@
+[package]
+name = "eu4-harmony-core-interface"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Native game .gui interface integration: host-window binding, extension windows, window ordering, and late tooltips"
+
+[dependencies]
+eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-core-render = { path = "../render" }
+eu4-harmony-core-world = { path = "../world" }
+eu4-harmony-lua = { path = "../../lua" }
+eu4-harmony-remote = { path = "../../remote" }
+windows-sys = { workspace = true, features = [
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+eu4-harmony-core-native = { path = "../native", features = ["testing"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

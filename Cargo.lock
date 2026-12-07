@@ -189,26 +189,28 @@ version = "1.1.2"
 dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-core-base",
+ "eu4-harmony-core-dev",
  "eu4-harmony-core-fonts",
- "eu4-harmony-core-macros",
+ "eu4-harmony-core-framework-ui",
+ "eu4-harmony-core-interface",
  "eu4-harmony-core-native",
  "eu4-harmony-core-render",
  "eu4-harmony-core-repairs",
+ "eu4-harmony-core-session",
  "eu4-harmony-core-speed",
  "eu4-harmony-core-text",
+ "eu4-harmony-core-tweaks",
+ "eu4-harmony-core-world",
  "eu4-harmony-folders",
  "eu4-harmony-loc",
  "eu4-harmony-logging",
  "eu4-harmony-lua",
  "eu4-harmony-manifest",
  "eu4-harmony-remote",
- "lewton",
  "reqwest",
  "serde",
  "serde_json",
  "tokio",
- "toml",
- "windows",
  "windows-sys",
 ]
 
@@ -226,12 +228,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "eu4-harmony-core-dev"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-analysis",
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-core-render",
+ "eu4-harmony-core-world",
+ "eu4-harmony-folders",
+ "eu4-harmony-remote",
+ "serde",
+ "toml",
+ "windows-sys",
+]
+
+[[package]]
 name = "eu4-harmony-core-fonts"
 version = "1.1.2"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-loc",
  "windows",
+]
+
+[[package]]
+name = "eu4-harmony-core-framework-ui"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-fonts",
+ "eu4-harmony-core-render",
+ "eu4-harmony-folders",
+ "eu4-harmony-loc",
+ "eu4-harmony-lua",
+ "eu4-harmony-manifest",
+ "eu4-harmony-remote",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-interface"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-core-render",
+ "eu4-harmony-core-world",
+ "eu4-harmony-lua",
+ "eu4-harmony-remote",
+ "serde_json",
+ "windows-sys",
 ]
 
 [[package]]
@@ -282,6 +332,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "eu4-harmony-core-session"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-core-world",
+ "eu4-harmony-manifest",
+ "eu4-harmony-remote",
+ "serde_json",
+]
+
+[[package]]
 name = "eu4-harmony-core-speed"
 version = "1.1.2"
 dependencies = [
@@ -302,6 +364,24 @@ dependencies = [
  "eu4-harmony-loc",
  "windows",
  "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-tweaks"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "lewton",
+]
+
+[[package]]
+name = "eu4-harmony-core-world"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-remote",
 ]
 
 [[package]]

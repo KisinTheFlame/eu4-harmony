@@ -14,8 +14,6 @@
 
 #[macro_use]
 extern crate eu4_harmony_core_base;
-#[macro_use]
-extern crate eu4_harmony_core_native;
 
 // Miri's Windows `std::alloc::System` over-aligned header wrapper conflicts
 // with Stacked Borrows when wrapped by a custom `#[global_allocator]`; let

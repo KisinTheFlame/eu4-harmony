@@ -1,0 +1,42 @@
+[package]
+name = "eu4-harmony-core-framework-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Framework-drawn Direct3D 9 framework UI for EU4 Harmony core: corner bar, settings, mods, update notes, and notice windows"
+
+[lib]
+name = "eu4_harmony_core_framework_ui"
+
+[dependencies]
+eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-fonts = { path = "../fonts" }
+eu4-harmony-core-render = { path = "../render" }
+eu4-harmony-folders = { path = "../../folders" }
+eu4-harmony-loc = { path = "../../loc" }
+eu4-harmony-lua = { path = "../../lua" }
+eu4-harmony-manifest = { path = "../../manifest" }
+eu4-harmony-remote = { path = "../../remote", optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D9",
+] }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+eu4-harmony-core-fonts = { path = "../fonts", features = ["testing"] }
+
+[features]
+dev = ["dep:eu4-harmony-remote"]
+
+[lints]
+workspace = true

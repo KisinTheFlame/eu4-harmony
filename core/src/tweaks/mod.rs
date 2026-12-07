@@ -1,19 +1,5 @@
-//! Standalone vanilla behavior tweaks: achievement rules, customizable game
-//! speeds, music loudness and volume curve, and smooth camera zoom.
+//! Thin core-side re-export shim over [`eu4_harmony_core_tweaks`], keeping
+//! `crate::tweaks::*` paths unchanged across the core while `core/tweaks`
+//! compiles as an independent workspace crate.
 
-pub(crate) mod achievements;
-pub(crate) mod camera_zoom;
-pub(crate) mod game_speed;
-mod main_thread;
-pub(crate) mod sound;
-
-use crate::native::points::Point;
-
-pub(crate) fn points() -> Vec<Point> {
-    let mut all = achievements::points();
-    all.extend(game_speed::points());
-    all.extend(sound::points());
-    all.extend(camera_zoom::points());
-    all.extend(main_thread::points());
-    all
-}
+pub(crate) use eu4_harmony_core_tweaks::{achievements, camera_zoom, game_speed, points, sound};

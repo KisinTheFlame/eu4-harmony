@@ -23,15 +23,15 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("render", &[]),
     ("repairs", &[]),
     ("speed", &[]),
-    ("world", &["base", "native"]),
-    ("tweaks", &["base", "native"]),
-    ("session", &["base", "native", "world"]),
-    ("interface", &["base", "native", "render", "world"]),
+    ("world", &[]),
+    ("tweaks", &[]),
+    ("session", &[]),
+    ("interface", &[]),
     ("capabilities", &["base", "native", "render", "session", "interface", "world"]),
     ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
-    ("framework_ui", &["base", "fonts", "render"]),
-    ("dev", &["base", "native", "render", "world"]),
+    ("framework_ui", &[]),
+    ("dev", &[]),
     (
         "app",
         &[
@@ -490,27 +490,24 @@ fn fake_game_imports_respect_its_allowlist() {
     assert!(violations.is_empty(), "fake_game dependency violations:\n{}", violations.join("\n"));
 }
 
-fn assert_submodules_acyclic(rel_parts: &[&str], crate_prefix: &[u8], label: &str) {
-    let mut sub_root = src_root();
-    for part in rel_parts {
-        sub_root = sub_root.join(part);
-    }
+fn assert_submodules_acyclic(sub_root: &Path, crate_prefix: &[u8], label: &str) {
     let mut modules: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for entry in fs::read_dir(&sub_root).unwrap().map(Result::unwrap) {
+    for entry in fs::read_dir(sub_root).unwrap().map(Result::unwrap) {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "mod.rs" {
+        if matches!(name.as_str(), "mod.rs" | "lib.rs") {
             continue;
         }
         if path.is_dir() {
             let mut files = Vec::new();
             collect_rs(&path, &mut files);
-            modules.insert(name, files);
+            modules.entry(name).or_default().extend(files);
         } else if let Some(stem) = name.strip_suffix(".rs") {
-            modules.insert(stem.to_string(), vec![path]);
+            modules.entry(stem.to_string()).or_default().push(path);
         }
     }
     let all_nodes: BTreeSet<String> = modules.keys().cloned().collect();
+    assert!(!all_nodes.is_empty(), "{label} has no submodules under {}", sub_root.display());
     let mut edges: BTreeMap<String, BTreeSet<String>> = all_nodes.iter().map(|n| (n.clone(), BTreeSet::new())).collect();
     for (module, files) in &modules {
         for file in files {
@@ -519,7 +516,7 @@ fn assert_submodules_acyclic(rel_parts: &[&str], crate_prefix: &[u8], label: &st
             }
             let cleaned = strip_non_production(&fs::read_to_string(file).unwrap());
             // Count directory depth below `sub_root` to determine which `super::` chain resolves to it.
-            let rel = file.strip_prefix(&sub_root).unwrap();
+            let rel = file.strip_prefix(sub_root).unwrap();
             let depth = rel.components().count();
             // `foo.rs` (depth 1) or `foo/mod.rs` (depth 2, file_name == "mod.rs"): 1 `super::` reaches `sub_root`.
             // `foo/bar.rs` (depth 2, file_name != "mod.rs"): 2 `super::` reach `sub_root`.
@@ -572,17 +569,19 @@ fn assert_submodules_acyclic(rel_parts: &[&str], crate_prefix: &[u8], label: &st
 
 #[test]
 fn capabilities_game_submodules_are_strictly_acyclic() {
-    assert_submodules_acyclic(&["capabilities", "game"], b"crate::capabilities::game::", "capabilities/game");
+    assert_submodules_acyclic(&src_root().join("capabilities").join("game"), b"crate::capabilities::game::", "capabilities/game");
 }
 
 #[test]
 fn session_submodules_are_strictly_acyclic() {
-    assert_submodules_acyclic(&["session"], b"crate::session::", "session");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("session").join("src");
+    assert_submodules_acyclic(&root, b"crate::", "session");
 }
 
 #[test]
 fn interface_submodules_are_strictly_acyclic() {
-    assert_submodules_acyclic(&["interface"], b"crate::interface::", "interface");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("interface").join("src");
+    assert_submodules_acyclic(&root, b"crate::", "interface");
 }
 
 #[test]
@@ -604,12 +603,18 @@ fn crate_root_exposes_only_bootstrap() {
 /// crate graph aligned with the core DAG.
 const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
+    ("dev", &["base", "native", "render", "world"]),
     ("fonts", &["base"]),
+    ("framework_ui", &["base", "fonts", "render"]),
+    ("interface", &["base", "native", "render", "world"]),
     ("native", &["base"]),
     ("render", &["base", "native"]),
     ("repairs", &["base", "native"]),
+    ("session", &["base", "native", "world"]),
     ("speed", &["base", "native"]),
     ("text", &["base", "fonts", "native"]),
+    ("tweaks", &["base", "native"]),
+    ("world", &["base", "native"]),
 ];
 
 #[test]
@@ -647,7 +652,7 @@ fn extracted_core_crates_respect_dag_edges() {
             if let Some((pkg, _)) = line.split_once('=') {
                 if let Some(sub) = pkg.trim().strip_prefix("eu4-harmony-core-") {
                     if !matches!(sub, "macros" | "native-sys") {
-                        actual.insert(sub.to_string());
+                        actual.insert(sub.replace('-', "_"));
                     }
                 }
             }

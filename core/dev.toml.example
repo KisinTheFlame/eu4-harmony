@@ -1,4 +1,4 @@
-# The options of a developer build's tools (core/src/dev/options.rs). Copy this
+# The options of a developer build's tools (core/dev/src/options.rs). Copy this
 # file to dev.toml at the top of the repository; cargo xtask install puts it in
 # the game folder's eu4-harmony\ next to the core. A section left out takes the
 # defaults shown here. Tools with runtime hooks or listeners (performance,
