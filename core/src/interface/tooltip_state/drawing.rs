@@ -35,15 +35,15 @@ const GRAPHICS_RENDERER: usize = 0x88;
 
 static HANDOFF: Mutex<Handoff> = Mutex::new(Handoff::new());
 
-pub(super) fn with_handoff<T>(f: impl FnOnce(&mut Handoff) -> T) -> T {
+pub(in crate::interface) fn with_handoff<T>(f: impl FnOnce(&mut Handoff) -> T) -> T {
     f(&mut HANDOFF.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-pub(super) fn clear() {
+pub(crate) fn clear() {
     with_handoff(Handoff::clear);
 }
 
-pub(super) fn showing(m: &Memory, owner: usize, text: &[u8]) -> Result<()> {
+pub(in crate::interface) fn showing(m: &Memory, owner: usize, text: &[u8]) -> Result<()> {
     let holder = m.ptr(owner + OWNER_HOLDER)?;
     let node = if holder != 0 && !text.is_empty() { m.ptr(holder + HOLDER_NODE)? } else { 0 };
     with_handoff(|handoff| handoff.showing(owner, holder, node, text));
@@ -168,7 +168,7 @@ fn holder_deleted(call: &mut Call) {
     crate::render::drawing::tooltip_invalidated(0);
 }
 
-pub(super) fn points() -> Vec<Point> {
+pub(in crate::interface) fn points() -> Vec<Point> {
     vec![
         Point::observe(0x14dd010usize, "48 8b c4 55 53 41 56 48 8d 68 a1 48 81 ec d0 00 00 00", "native tooltip frame starts", 1, Some(frame_before), None),
         Point::keep(0x14dd2b8usize, "e8 93 00 00 00 e8 4e ab", "native tooltip first GUI draw scope"),

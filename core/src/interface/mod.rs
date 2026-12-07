@@ -3,6 +3,7 @@
 
 pub(super) mod bound_element;
 mod native_gui;
+mod tooltip_state;
 pub(crate) mod tooltips;
 pub(crate) mod ui;
 pub(crate) mod window_ordering;

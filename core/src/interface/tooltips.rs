@@ -4,17 +4,9 @@
 //! replace the final content (research/panel-entry-text.md), and ellipsized
 //! single-line edit boxes merge their full text into the main string while
 //! keeping any native delayed text and flags intact.
+use super::tooltip_state::{self, with_handoff, Content, Handoff};
 use crate::{base::Result, native::game_string, native::hooks::Call, native::memory::Memory, native::points::Point};
-mod drawing;
-mod handoff;
-use drawing::with_handoff;
-pub(crate) use drawing::{discard_late, draw_late};
-use handoff::{Content, Handoff};
-pub(crate) fn clear() {
-    // Invalidating shared content cancels every thread's pending frame. The
-    // saved pointers are never read again unless the handoff is still current.
-    drawing::clear();
-}
+pub(crate) use tooltip_state::{clear, discard_late, draw_late};
 
 const PRESENT: usize = 0x1415390;
 const HIT: usize = 0x14debe0;
@@ -34,14 +26,6 @@ fn after(call: &mut Call) {
     }
 }
 
-/// The view callback also supplies the actual hit in the alternative camera
-/// path, whose scene lookup differs from the normal cursor lookup.
-pub(crate) fn hit(element: usize) {
-    if crate::base::thread_id() == crate::base::main_thread() {
-        with_handoff(|handoff| handoff.hit(element));
-    }
-}
-
 fn hit_after(call: &mut Call) {
     if crate::base::thread_id() == crate::base::main_thread()
         && with_handoff(|handoff| handoff.presenting())
@@ -49,7 +33,7 @@ fn hit_after(call: &mut Call) {
         && call.caller() == call.memory().at(HIT_RETURN)
     {
         match call.memory().ptr(call.arg(1) + HIT_ELEMENT) {
-            Ok(element) => hit(element),
+            Ok(element) => tooltip_state::hit(element),
             Err(e) => log_once!("tooltips: cannot read hit element during tooltip presentation: {e}"),
         }
     }
@@ -65,8 +49,8 @@ fn content_before(call: &mut Call) {
     let aggregate = call.arg(1);
     let text = match content {
         Some(Content::Framework(text)) => {
-            if let Err(e) = drawing::showing(&m, call.arg(0), &text) {
-                drawing::clear();
+            if let Err(e) = tooltip_state::showing(&m, call.arg(0), &text) {
+                tooltip_state::clear();
                 log!("native self-drawn tooltip binding: {e}");
             }
             Some(text)
@@ -127,6 +111,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x81f4e5usize, "48 8d 73 20 48 8d 6f 20", "tooltip delayed string").uses(&[game_string::OBJECT]),
         Point::observe(CONTENT, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "native tooltip final content", 2, Some(content_before), None),
     ];
-    points.extend(drawing::points());
+    points.extend(tooltip_state::points());
     points
 }

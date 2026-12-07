@@ -436,7 +436,7 @@ pub(crate) fn killed(m: &Memory, root: usize) {
 /// The session ended: every window and pop-up is killed, and the state
 /// forgets them.
 pub(crate) fn session_ended() {
-    crate::interface::tooltips::clear();
+    crate::interface::tooltip_state::clear();
     STRIP_DIRTY.store(false, Ordering::Release);
     if let Some(m) = crate::native::memory() {
         with_live(|live| {
@@ -466,7 +466,7 @@ fn panels_closing(_: &mut Call) {
 /// Passes the actual hit to the shared native presentation adapter.
 fn tooltip_after(call: &mut Call) {
     if !call.faulted() && crate::base::thread_id() == crate::base::main_thread() {
-        crate::interface::tooltips::hit(call.arg(2));
+        crate::interface::tooltip_state::hit(call.arg(2));
     }
 }
 
