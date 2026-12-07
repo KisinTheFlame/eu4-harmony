@@ -140,8 +140,6 @@ fn wire_all() {
         around_in_process_reset: repairs::around_in_process_reset,
         mode_before_load: capabilities::game::map::mode_before_load,
         restore_after_load: capabilities::game::map::restore_after_load,
-        pause_game: capabilities::game::menu::pause_for_transition,
-        is_still: capabilities::game::menu::is_still_for_transition,
     });
     framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
     interface::set_hooks(interface::InterfaceHooks {

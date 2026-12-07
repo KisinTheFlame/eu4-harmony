@@ -4,7 +4,7 @@
 //! [`crate::session::transition`].
 use super::{fail, game, Caller, GResult, Status};
 use crate::{
-    native::{memory::Memory, objects::campaign::world, points::Point},
+    native::{objects::campaign::world, points::Point},
     session::{
         saves::file as save_file,
         sessions::{self, At},
@@ -245,23 +245,6 @@ pub fn returned(_: Caller, number: u64) -> Returned {
 /// Returns to the main menu from an active session.
 pub fn return_to_main_menu(_: Caller) -> GResult<Option<u64>> {
     transition::return_to_main_menu(game()?)
-}
-
-/// Pauses an active session before a transition, returning whether it was running.
-pub(crate) fn pause_for_transition(m: &Memory) -> GResult<bool> {
-    let world = super::world_context_any(m)?;
-    let ran = !super::paused(m, &world)?;
-    if ran {
-        super::time::pause_game(m, &world)?;
-    }
-    Ok(ran)
-}
-
-/// Whether the active session is paused with no daily update running.
-pub(crate) fn is_still_for_transition(m: &Memory) -> bool {
-    let Ok(world) = super::world_context_any(m) else { return false };
-    let busy = !m.u8(world.world + world::DAILY_UPDATE).is_ok_and(|b| b == 0);
-    super::paused(m, &world).unwrap_or(false) && !busy
 }
 
 pub fn points() -> Vec<Point> {

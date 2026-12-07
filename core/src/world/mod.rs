@@ -16,7 +16,7 @@ use crate::native::{
     containers,
     memory::Memory,
     objects::campaign::{self, countries as country_list, country as country_fields, globals, map, map_manager, pause, province},
-    points::Point,
+    points::{GameFunction, Point},
 };
 
 pub(crate) use crate::base::status::{fail, view, As, Caller, Fail, GResult, Status, View};
@@ -207,14 +207,68 @@ pub fn special_countries(m: &Memory) -> GResult<[i32; 3]> {
     Ok(out)
 }
 
-/// Whether the game is paused (the map manager's pause owner says so).
-pub fn paused(m: &Memory, ctx: &impl InWorld) -> GResult<bool> {
+/// The map manager's pause state, checked by its owner.
+pub(crate) fn pause_state_of(m: &Memory, ctx: &impl InWorld) -> GResult<usize> {
     let manager = map_manager(m, ctx)?;
-    let pause = m.ptr(manager + map_manager::PAUSE)?;
-    if m.ptr(pause + pause::MANAGER)? != manager {
+    let state = m.ptr(manager + map_manager::PAUSE)?;
+    if m.ptr(state + pause::MANAGER)? != manager {
         return Err("unexpected pause owner".to_string().into());
     }
-    Ok(IS_PAUSED.call(m, [pause])? as u8 != 0)
+    Ok(state)
+}
+
+/// Whether the game is paused (the map manager's pause owner says so).
+pub fn paused(m: &Memory, ctx: &impl InWorld) -> GResult<bool> {
+    Ok(IS_PAUSED.call(m, [pause_state_of(m, ctx)?])? as u8 != 0)
+}
+
+/// `(pause state)`: the toggle the game console's `gamespeed` uses. When
+/// nothing holds the game paused, it sets the player's pause; paused for any
+/// reason, it resumes and lets go of every window holding the game paused, as
+/// the player's resuming does.
+pub(crate) const TOGGLE_PAUSE: GameFunction<1> = GameFunction::at(0x7e0250);
+
+/// Toggles the game's pause state once via the native pause toggle.
+pub(crate) fn toggle_pause(m: &Memory, state: usize) -> GResult<()> {
+    TOGGLE_PAUSE.call(m, [state])?;
+    Ok(())
+}
+
+/// Sets the player's pause, whatever else holds the game paused, so that the
+/// game stays paused once a window holding it closes. The toggle sets it only
+/// when nothing holds the game, and resumes a game that windows hold; so then
+/// it toggles twice: the windows are let go (they stay open, as when the
+/// player resumes), and the player's pause holds the game.
+pub(crate) fn pause_game(m: &Memory, ctx: &impl InWorld) -> GResult<()> {
+    let state = pause_state_of(m, ctx)?;
+    if m.u8(state + pause::PLAYER_PAUSED)? != 0 {
+        return Ok(());
+    }
+    if paused(m, ctx)? {
+        toggle_pause(m, state)?;
+    }
+    toggle_pause(m, state)?;
+    if m.u8(state + pause::PLAYER_PAUSED)? == 0 || !paused(m, ctx)? {
+        return fail(Status::Rejected, "the game does not pause");
+    }
+    Ok(())
+}
+
+/// Pauses an active session before a transition, returning whether it was running.
+pub(crate) fn pause_for_transition(m: &Memory) -> GResult<bool> {
+    let world = world_context_any(m)?;
+    let ran = !paused(m, &world)?;
+    if ran {
+        pause_game(m, &world)?;
+    }
+    Ok(ran)
+}
+
+/// Whether the active session is paused with no daily update running.
+pub(crate) fn is_still(m: &Memory) -> bool {
+    let Ok(world) = world_context_any(m) else { return false };
+    let busy = !m.u8(world.world + campaign::world::DAILY_UPDATE).is_ok_and(|b| b == 0);
+    paused(m, &world).unwrap_or(false) && !busy
 }
 
 /// The world's map manager, checked by its class.
@@ -285,7 +339,10 @@ pub const MAX_UNITS: usize = 100_000;
 
 /// Dependency points owned by the shared game-world primitives.
 pub(crate) fn points() -> Vec<Point> {
-    let mut points = vec![Point::keep(IS_PAUSED, "40 53 48 83 ec 20 80 79 48 00 48 8b d9 74 0e", "pause query")];
+    let mut points = vec![
+        Point::keep(IS_PAUSED, "40 53 48 83 ec 20 80 79 48 00 48 8b d9 74 0e", "pause query"),
+        Point::keep(TOGGLE_PAUSE, "40 53 48 83 ec 20 80 79 48 00 48 8b d9 75 5c", "pause toggle").uses(&[pause::PLAYER_PAUSED]),
+    ];
     points.extend(commands::points());
     points.extend(player::points());
     points.extend(conditions::points());

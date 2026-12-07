@@ -4,14 +4,15 @@
 //! as a date is reached, for remote control's advancing; and whether a
 //! question waits for the player's answer. All of it also in observe mode
 //! with no country in view, as the game lets the player run time then too. The evidence is in docs/game/day/time.md.
-use super::{action, context, context_any, fail, map_manager, paused, questions, world_context_any, Caller, GResult, Status, World, WorldSession};
+use super::{action, context, context_any, fail, paused, questions, world_context_any, Caller, GResult, Status, World, WorldSession};
 use crate::{
     native::memory::Memory,
     native::objects::campaign::{
         globals::{END_DATE, WORLD},
-        map_manager as manager, pause as pause_state, world,
+        pause as pause_state, world,
     },
-    native::points::{GameFunction, Point},
+    native::points::Point,
+    world::{pause_game, pause_state_of, toggle_pause},
 };
 use std::sync::Mutex;
 
@@ -20,11 +21,6 @@ use std::sync::Mutex;
 const SET_SPEED: usize = 0x7579f0;
 /// The speed-up command's execution, which reads the speed.
 const SPEED_UP: usize = 0xb79970;
-/// `(pause state)`: the toggle the game console's `gamespeed` uses. When
-/// nothing holds the game paused, it sets the player's pause; paused for any
-/// reason, it resumes and lets go of every window holding the game paused, as
-/// the player's resuming does.
-const TOGGLE_PAUSE: GameFunction<1> = GameFunction::at(0x7e0250);
 
 /// What holds the game paused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,7 +91,7 @@ pub fn resume(WorldSession { m, world: ctx, .. }: WorldSession) -> GResult<()> {
         if !lets_time_run(m, &ctx)? {
             return fail(Status::Rejected, "the game does not let time run with no country to play");
         }
-        toggle(m, pause_state_of(m, &ctx)?)?;
+        toggle_pause(m, pause_state_of(m, &ctx)?)?;
         if paused(m, &ctx)? {
             return fail(Status::Rejected, "the game stays paused");
         }
@@ -317,48 +313,12 @@ pub(crate) fn day_passed(m: &Memory, cross_presentation: fn()) {
     }
 }
 
-/// The map manager's pause state, checked by its owner.
-fn pause_state_of(m: &Memory, ctx: &World) -> GResult<usize> {
-    let manager = map_manager(m, ctx)?;
-    let state = m.ptr(manager + manager::PAUSE)?;
-    if m.ptr(state + pause_state::MANAGER)? != manager {
-        return Err("unexpected pause owner".to_string().into());
-    }
-    Ok(state)
-}
-
-fn toggle(m: &Memory, state: usize) -> GResult<()> {
-    TOGGLE_PAUSE.call(m, [state])?;
-    Ok(())
-}
-
-/// Sets the player's pause, whatever else holds the game paused, so that the
-/// game stays paused once a window holding it closes. The toggle sets it only
-/// when nothing holds the game, and resumes a game that windows hold; so then
-/// it toggles twice: the windows are let go (they stay open, as when the
-/// player resumes), and the player's pause holds the game.
-pub(crate) fn pause_game(m: &Memory, ctx: &World) -> GResult<()> {
-    let state = pause_state_of(m, ctx)?;
-    if m.u8(state + pause_state::PLAYER_PAUSED)? != 0 {
-        return Ok(());
-    }
-    if paused(m, ctx)? {
-        toggle(m, state)?;
-    }
-    toggle(m, state)?;
-    if m.u8(state + pause_state::PLAYER_PAUSED)? == 0 || !paused(m, ctx)? {
-        return fail(Status::Rejected, "the game does not pause");
-    }
-    Ok(())
-}
-
-/// The speed and pause toggle.
+/// The speed commands' dependency points.
 pub fn points() -> Vec<Point> {
     vec![
         Point::keep(SET_SPEED, "48 81 ec 88 00 00 00 41 b8 04 00 00 00 41 3b d0 44 0f 4e c2 33 c0 45 85 c0 41 0f 49 c0 89 81 08 1e 00 00", "set speed")
             .uses(&[world::SPEED, 4]),
         Point::keep(SPEED_UP, "48 8b 0d 01 65 7c 01 8b 91 08 1e 00 00 ff c2 e9 6c e0 bd ff", "speed up command").uses(&[WORLD, world::SPEED]),
-        Point::keep(TOGGLE_PAUSE, "40 53 48 83 ec 20 80 79 48 00 48 8b d9 75 5c", "pause toggle").uses(&[pause_state::PLAYER_PAUSED]),
     ]
 }
 
@@ -405,12 +365,13 @@ mod tests {
         fn world<T>(date: i32, plays: bool, held: (bool, bool), action: impl FnOnce(WorldSession) -> GResult<T>) -> (GResult<T>, (bool, bool)) {
             let image = Image::new();
             let m = image.memory();
-            image.function(crate::world::IS_PAUSED.rva(), is_paused as *const ()).function(TOGGLE_PAUSE.rva(), toggle as *const ());
+            image.function(crate::world::IS_PAUSED.rva(), is_paused as *const ()).function(crate::world::TOGGLE_PAUSE.rva(), toggle as *const ());
             image.i32(END_DATE, 100);
             HELD.set(held);
-            let manager = Object::new(manager::PAUSE + 8).u64(0, m.at(classes::MAP_MANAGER) as u64);
+            let manager_pause = crate::native::objects::campaign::map_manager::PAUSE;
+            let manager = Object::new(manager_pause + 8).u64(0, m.at(classes::MAP_MANAGER) as u64);
             let state = Object::new(pause_state::MANAGER + 8).u64(pause_state::MANAGER, manager.at() as u64).u8(pause_state::PLAYER_PAUSED, held.0.into());
-            manager.set(manager::PAUSE, &(state.at() as u64).to_le_bytes());
+            manager.set(manager_pause, &(state.at() as u64).to_le_bytes());
             let world = Object::new(world::OBSERVER_RUNS_TIME + 8).points_to(world::MAP_MANAGER, manager).u8(world::PLAYER + 7, plays.into());
             let result = action(buffers::world_session(m, world.at(), date, tur(), 0, Caller::Remote(As::Player)));
             drop((state, world, image));
