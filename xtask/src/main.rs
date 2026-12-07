@@ -339,7 +339,7 @@ fn has_ignored_test(dir: &Path) -> Result<bool> {
             let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             if text.lines().any(|line| {
                 let trimmed = line.trim_start();
-                trimmed.starts_with("#[ignore]") || trimmed.starts_with("#[ignore =")
+                trimmed.starts_with("#[ignore]") || trimmed.starts_with("#[ignore =") || trimmed.starts_with("#[ignore=")
             }) {
                 return Ok(true);
             }
@@ -381,6 +381,9 @@ fn offline_check_player_packages(repo_root: &Path) -> Result<Vec<String>> {
 
 fn offline_check(rest: &[String]) -> Result<()> {
     let packages = offline_check_player_packages(&repo())?;
+    if packages.is_empty() {
+        return Err("no core packages with #[ignore] offline checks were discovered".into());
+    }
     let mut player_args: Vec<&str> = vec!["test", "--release"];
     for pkg in &packages {
         player_args.push("-p");

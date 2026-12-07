@@ -131,14 +131,23 @@ jobs:
       - name: Clippy on the developer build
         shell: pwsh
         run: |
-          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
-          $names = @(
+          $raw = cargo metadata --locked --no-deps --format-version 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $meta = $raw | ConvertFrom-Json
+          $devSubCrates = @(
             $meta.packages |
-              Where-Object { $_.name -eq 'eu4-harmony-core' -or ($_.name -like 'eu4-harmony-core-*' -and $null -ne $_.features.dev) } |
+              Where-Object { $_.name -like 'eu4-harmony-core-*' -and $null -ne $_.features.PSObject.Properties['dev'] } |
               Sort-Object name |
               ForEach-Object { $_.name }
           )
-          if ($names.Count -eq 0) { throw 'No developer-feature core packages found' }
+          $corePkg = $meta.packages | Where-Object { $_.name -eq 'eu4-harmony-core' } | Select-Object -First 1
+          if ($null -eq $corePkg) { throw 'eu4-harmony-core package not found in workspace metadata' }
+          $forwarded = @($corePkg.features.dev)
+          $missing = @($devSubCrates | Where-Object { $forwarded -notcontains "$_/dev" })
+          if ($missing.Count -gt 0) {
+            throw "eu4-harmony-core's [features].dev does not forward: $($missing -join ', ')"
+          }
+          $names = @('eu4-harmony-core') + $devSubCrates
           Write-Host "Checking dev feature on: $($names -join ', ')"
           $pkgArgs = $names | ForEach-Object { '-p', $_ }
           cargo clippy --locked @pkgArgs --all-targets --features eu4-harmony-core/dev -- -D warnings

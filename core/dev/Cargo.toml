@@ -9,8 +9,8 @@ description = "Developer-only EU4 Harmony instrumentation, test switches, call t
 [dependencies]
 eu4-harmony-core-base = { path = "../base" }
 eu4-harmony-core-native = { path = "../native" }
-eu4-harmony-core-render = { path = "../render" }
-eu4-harmony-core-world = { path = "../world" }
+eu4-harmony-core-render = { path = "../render", optional = true }
+eu4-harmony-core-world = { path = "../world", optional = true }
 eu4-harmony-analysis = { path = "../../analysis", optional = true }
 eu4-harmony-folders = { path = "../../folders", optional = true }
 eu4-harmony-remote = { path = "../../remote", optional = true }
@@ -28,6 +28,7 @@ windows-sys = { workspace = true, optional = true, features = [
 ] }
 
 [dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
 eu4-harmony-core-native = { path = "../native", features = ["testing"] }
 serde = { workspace = true }
 toml = { workspace = true }
@@ -35,7 +36,9 @@ toml = { workspace = true }
 [features]
 dev = [
     "eu4-harmony-core-native/dev",
+    "dep:eu4-harmony-core-render",
     "eu4-harmony-core-render/dev",
+    "dep:eu4-harmony-core-world",
     "eu4-harmony-core-world/dev",
     "dep:eu4-harmony-analysis",
     "dep:eu4-harmony-folders",

@@ -16,7 +16,6 @@ eu4-harmony-core-dev = { path = "dev" }
 eu4-harmony-core-fonts = { path = "fonts" }
 eu4-harmony-core-framework-ui = { path = "framework_ui" }
 eu4-harmony-core-interface = { path = "interface" }
-eu4-harmony-core-macros = { path = "macros" }
 eu4-harmony-core-native = { path = "native" }
 eu4-harmony-core-render = { path = "render" }
 eu4-harmony-core-repairs = { path = "repairs" }
@@ -41,7 +40,7 @@ windows-sys = { workspace = true, features = [
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Globalization",
-    # Positions in the game's window and on the screen, for input.
+    # Splash window painting during proxy updates (src/app/proxy/updating.rs).
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -59,18 +58,14 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
-    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_UI_Input_Ime",
-    "Win32_UI_Shell",
-    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
 eu4-harmony-analysis = { path = "../analysis" }
 eu4-harmony-core-base = { path = "base", features = ["testing"] }
-eu4-harmony-core-fonts = { path = "fonts", features = ["testing"] }
 eu4-harmony-core-native = { path = "native", features = ["testing"] }
 eu4-harmony-core-text = { path = "text", features = ["testing"] }
 eu4-harmony-core-world = { path = "world", features = ["testing"] }

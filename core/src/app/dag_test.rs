@@ -501,9 +501,9 @@ fn assert_submodules_acyclic(sub_root: &Path, crate_prefix: &[u8], label: &str) 
         if path.is_dir() {
             let mut files = Vec::new();
             collect_rs(&path, &mut files);
-            modules.insert(name, files);
+            modules.entry(name).or_default().extend(files);
         } else if let Some(stem) = name.strip_suffix(".rs") {
-            modules.insert(stem.to_string(), vec![path]);
+            modules.entry(stem.to_string()).or_default().push(path);
         }
     }
     let all_nodes: BTreeSet<String> = modules.keys().cloned().collect();

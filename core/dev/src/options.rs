@@ -127,7 +127,7 @@ pub struct TestSwitches {
     /// day: `game` leaves the game's walks, `forward` and
     /// `reversed` are the framework's, in the game's order or the opposite
     /// one, so that whether an agent's day depends on another's can be tried
-    /// in a game started with `-seed` (`core/src/dev/agents_order.rs`).
+    /// in a game started with `-seed` (`core/dev/src/agents_order.rs`).
     pub agents_order: AgentsOrder,
     /// Commands in their written form, posted through the command layer at
     /// the first frame of every game, so that the game's commands can be
@@ -139,7 +139,7 @@ pub struct TestSwitches {
     pub grow_pages: bool,
     /// Fixes the new-game RNG seed chosen in `0xad0880` without setting EU4's
     /// `-seed` flag (`[0x23581c0]`), keeping multi-threaded AI active
-    /// (`core/src/dev/fixed_rng.rs`).
+    /// (`core/dev/src/fixed_rng.rs`).
     pub fixed_rng_seed: Option<u32>,
 }
 
