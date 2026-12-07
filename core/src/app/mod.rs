@@ -63,7 +63,7 @@ fn wire_all() {
     render::window_input::set_hooks(render::window_input::InputHooks { is_modal: framework_ui::modal, on_wheel: tweaks::camera_zoom::before_sdl_wheel });
     render::drawing::set_poll_save_data(session::saves::poll_live);
     text::unicode::set_on_texture_replaced(render::drawing::evict_texture_desc);
-    tweaks::hidden::set_hooks(tweaks::hidden::HiddenHooks { on_early_sync: proxy::sync_once, hold_cursor: render::input::hold });
+    render::hidden::set_early_sync(proxy::sync_once);
     session::sessions::set_listener(|happening| {
         use session::sessions::Happening;
         match happening {
@@ -240,7 +240,7 @@ fn bootstrap() -> std::result::Result<(), Failure> {
     let game_dir = paths::game_dir()?;
     // The log stays buffered until the user directory is known (deferred_init).
     log!("eu4-harmony core {}{} bootstrap in {}", paths::version_identity(), build(), game_dir.display());
-    tweaks::hidden::read_switches();
+    base::switches::read(cfg!(feature = "dev-test-games"));
     let found = proxy::interface(&game_dir);
     base::set_game_dir(game_dir);
     log!("proxy interface: {}", found.map_or_else(|| "no proxy in the game folder".to_string(), |i| i.to_string()));
@@ -343,7 +343,7 @@ fn fail_startup(reason: String, mut told: Option<notice::Message>, outdated_prox
         }
         report::line(format!("startup FAILED; nothing was hooked and no extension runs:\n{reason}"));
         report::write();
-        if tweaks::hidden::unattended() {
+        if base::switches::unattended() {
             log!("startup failed in an unattended run, ending the game: {}", reason.replace('\n', "; "));
             unsafe { TerminateProcess(GetCurrentProcess(), 3) };
         }

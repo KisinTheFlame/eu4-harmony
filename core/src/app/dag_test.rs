@@ -27,7 +27,7 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("tweaks", &["base", "native"]),
     ("session", &["base", "native"]),
     ("interface", &["base", "native", "render", "world"]),
-    ("capabilities", &["base", "native", "render", "tweaks", "session", "interface", "world"]),
+    ("capabilities", &["base", "native", "render", "session", "interface", "world"]),
     ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
     ("framework_ui", &["base", "fonts", "render"]),

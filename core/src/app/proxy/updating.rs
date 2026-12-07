@@ -215,7 +215,7 @@ struct NoticePayload {
 /// Returns `None` without calling `after_notice` if a shutdown signal arrived
 /// during the wait.
 pub(super) fn with_restart_notice<T>(settings: Option<&Settings>, after_notice: impl FnOnce() -> T) -> Option<T> {
-    if crate::tweaks::hidden::unattended() {
+    if crate::base::switches::unattended() {
         return Some(after_notice());
     }
     let _handler = ConsoleRegistration::install();

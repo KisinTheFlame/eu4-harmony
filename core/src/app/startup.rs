@@ -144,7 +144,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     // Remote control is opt-in (ADR remote-control-is-opt-in): enabled in
     // settings or for this run via `-harmony_remote` / `-harmony_hidden` /
     // `-harmony_test_game`.
-    if chosen.remote_control || crate::tweaks::hidden::remote_requested() {
+    if chosen.remote_control || crate::base::switches::remote_requested() {
         pipe::start();
     } else {
         log!("remote pipe: disabled (enable in Harmony settings -> Advanced or pass -harmony_remote)");
