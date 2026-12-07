@@ -14,6 +14,8 @@
 
 #[macro_use]
 extern crate eu4_harmony_core_base;
+#[macro_use]
+extern crate eu4_harmony_core_native;
 
 // Miri's Windows `std::alloc::System` over-aligned header wrapper conflicts
 // with Stacked Borrows when wrapped by a custom `#[global_allocator]`; let
@@ -22,10 +24,8 @@ extern crate eu4_harmony_core_base;
 #[global_allocator]
 static HEAP: eu4_harmony_core_base::heap::Counting = eu4_harmony_core_base::heap::Counting;
 
-mod base;
-#[macro_use]
-mod native;
 mod app;
+mod base;
 mod capabilities;
 mod dev;
 #[cfg(test)]
@@ -33,6 +33,7 @@ mod fake_game;
 mod framework_ui;
 mod interface;
 mod lua;
+mod native;
 mod remote;
 mod render;
 mod repairs;

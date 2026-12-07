@@ -128,7 +128,7 @@ impl Scenario for Text {
             let f = visual::capture(game, Some(25))?;
             f.assert_not_blank(game, &format!("custom font frame (map_outline={outline})"))?;
             let lines = mark_out.since(&user.core_log());
-            // `core/src/text/unicode/fill.rs` logs `outline none` when `map_outline=no`
+            // `core/text/src/unicode/fill.rs` logs `outline none` when `map_outline=no`
             // and `outline <rrggbb>, <reach> px` when `map_outline=yes`.
             let matched = lines.iter().any(|l| {
                 l.contains("fill: system page ")

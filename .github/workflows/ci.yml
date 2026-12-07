@@ -116,8 +116,9 @@ jobs:
         run: cargo clippy --locked -p eu4-harmony-core --lib --features dev-test-games -- -D warnings
 
   # With the core's development tools, which a player's build never has.
-  # Since dev only gates code in eu4-harmony-core, checking core alone beside
-  # the full-workspace clippy job covers every crate and feature combination.
+  # Checking eu4-harmony-core and every extracted core-* crate that carries a
+  # dev feature beside the full-workspace clippy job covers every crate and
+  # feature combination without re-linting unrelated workspace crates.
   dev-clippy:
     runs-on: windows-2025
     steps:
@@ -128,7 +129,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Clippy on the developer build
-        run: cargo clippy --locked -p eu4-harmony-core --all-targets --features dev -- -D warnings
+        run: cargo clippy --locked -p eu4-harmony-core -p eu4-harmony-core-native -p eu4-harmony-core-speed -p eu4-harmony-core-render -p eu4-harmony-core-text -p eu4-harmony-core-repairs --all-targets --features eu4-harmony-core/dev -- -D warnings
 
   release-tests:
     runs-on: ubuntu-latest

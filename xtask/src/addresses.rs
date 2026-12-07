@@ -340,6 +340,19 @@ fn what_rva(repo: &Path, index: &Index, image: Option<&Image>, rva: u64, brief: 
     for folder in ["analysis/src", "core/src", "xtask/src"] {
         collect(&repo.join(folder), &mut files);
     }
+    let core_dir = repo.join("core");
+    if let Ok(entries) = std::fs::read_dir(&core_dir) {
+        let mut sub_srcs: Vec<PathBuf> = entries
+            .filter_map(std::result::Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && p.join("Cargo.toml").is_file() && p.join("src").is_dir())
+            .map(|p| p.join("src"))
+            .collect();
+        sub_srcs.sort();
+        for sub_src in sub_srcs {
+            collect(&sub_src, &mut files);
+        }
+    }
     for file in files {
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
         for (n, line) in text.lines().enumerate() {

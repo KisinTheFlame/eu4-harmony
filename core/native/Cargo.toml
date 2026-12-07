@@ -1,0 +1,34 @@
+[package]
+name = "eu4-harmony-core-native"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Low-level binary interface to eu4.exe: memory access, hooks, jump stubs, dependency points, game object layouts, and PhysFS hooks"
+
+[lib]
+name = "eu4_harmony_core_native"
+
+[dependencies]
+eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-native-sys = { path = "../native-sys" }
+eu4-harmony-folders = { path = "../../folders" }
+eu4-harmony-manifest = { path = "../../manifest" }
+windows-sys = { workspace = true, features = [
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+
+[features]
+# Enables developer-only instrumentation probes and dev.toml speed-up switches.
+dev = []
+# Exposes test-only helper functions for downstream core unit tests.
+testing = []
+
+[lints]
+workspace = true

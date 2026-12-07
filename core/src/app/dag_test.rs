@@ -17,11 +17,11 @@ use std::path::{Path, PathBuf};
 /// Explicit allowed dependency list for each of the 16 production DAG nodes.
 const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
-    ("native", &["base"]),
-    ("text", &["base", "native"]),
-    ("render", &["base", "native"]),
-    ("repairs", &["base", "native"]),
-    ("speed", &["base", "native"]),
+    ("native", &[]),
+    ("text", &[]),
+    ("render", &[]),
+    ("repairs", &[]),
+    ("speed", &[]),
     ("world", &["base", "native"]),
     ("tweaks", &["base", "native"]),
     ("session", &["base", "native"]),
@@ -330,10 +330,35 @@ fn prefixed_targets(code: &str, prefix: &[u8]) -> BTreeSet<String> {
     targets
 }
 
-/// Extracts every top-level target module referenced via `crate::<target>` or
-/// `crate::{ ... }` in already-cleaned Rust source.
+/// Extracts every top-level target module referenced via `crate::<target>`,
+/// `crate::{ ... }`, or directly via an extracted `eu4_harmony_core_<target>`
+/// crate name in already-cleaned Rust source.
 fn crate_targets(code: &str) -> BTreeSet<String> {
-    prefixed_targets(code, b"crate::")
+    let mut targets = prefixed_targets(code, b"crate::");
+    let prefix = b"eu4_harmony_core_";
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i + prefix.len() < len {
+        let boundary = i == 0 || !is_ident_char(bytes[i - 1]);
+        if boundary && bytes[i..].starts_with(prefix) {
+            let start = i + prefix.len();
+            let mut j = start;
+            while j < len && is_ident_char(bytes[j]) {
+                j += 1;
+            }
+            if j > start {
+                let ident = &code[start..j];
+                if PRODUCTION_DAG.iter().any(|&(node, _)| node == ident) {
+                    targets.insert(ident.to_string());
+                }
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    targets
 }
 
 #[test]
@@ -553,4 +578,67 @@ fn crate_root_exposes_only_bootstrap() {
             panic!("lib.rs top-level submodules should be private `mod`: `{line}`");
         }
     }
+}
+
+/// Allowed production `eu4-harmony-core-*` dependencies for every extracted
+/// library sub-crate under `core/<name>/Cargo.toml`, keeping the workspace
+/// crate graph aligned with the core DAG.
+const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
+    ("base", &[]),
+    ("native", &["base"]),
+    ("render", &["base", "native"]),
+    ("repairs", &["base", "native"]),
+    ("speed", &["base", "native"]),
+    ("text", &["base", "native"]),
+];
+
+#[test]
+fn extracted_core_crates_respect_dag_edges() {
+    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut discovered = BTreeSet::new();
+    for entry in fs::read_dir(core_dir).unwrap().map(Result::unwrap) {
+        let path = entry.path();
+        if !path.is_dir() || !path.join("Cargo.toml").is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if matches!(name.as_str(), "macros" | "native-sys") {
+            continue;
+        }
+        discovered.insert(name);
+    }
+    let expected: BTreeSet<String> = EXTRACTED_CRATE_DAG.iter().map(|(n, _)| (*n).to_string()).collect();
+    assert_eq!(discovered, expected, "extracted core/* library crates must be registered in EXTRACTED_CRATE_DAG");
+
+    let mut problems = Vec::new();
+    for &(node, allowed_list) in EXTRACTED_CRATE_DAG {
+        let manifest = fs::read_to_string(core_dir.join(node).join("Cargo.toml")).unwrap();
+        let mut in_deps = false;
+        let mut actual = BTreeSet::new();
+        for raw in manifest.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.starts_with('[') {
+                in_deps = line == "[dependencies]";
+                continue;
+            }
+            if !in_deps || line.is_empty() {
+                continue;
+            }
+            if let Some((pkg, _)) = line.split_once('=') {
+                if let Some(sub) = pkg.trim().strip_prefix("eu4-harmony-core-") {
+                    if !matches!(sub, "macros" | "native-sys") {
+                        actual.insert(sub.to_string());
+                    }
+                }
+            }
+        }
+        let allowed: BTreeSet<String> = allowed_list.iter().map(|s| (*s).to_string()).collect();
+        for extra in actual.difference(&allowed) {
+            problems.push(format!("core/{node}/Cargo.toml adds undeclared dependency eu4-harmony-core-{extra}"));
+        }
+        for unused in allowed.difference(&actual) {
+            problems.push(format!("core/{node}/Cargo.toml no longer depends on eu4-harmony-core-{unused}"));
+        }
+    }
+    assert!(problems.is_empty(), "extracted core crate DAG mismatches:\n{}", problems.join("\n"));
 }

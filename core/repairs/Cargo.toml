@@ -1,0 +1,28 @@
+[package]
+name = "eu4-harmony-core-repairs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Vanilla game bug and leak repairs for EU4 Harmony core"
+
+[lib]
+name = "eu4_harmony_core_repairs"
+
+[dependencies]
+eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-native = { path = "../native" }
+windows-sys = { workspace = true, features = [
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+eu4-harmony-core-native = { path = "../native", features = ["testing"] }
+
+[features]
+dev = ["eu4-harmony-core-native/dev"]
+
+[lints]
+workspace = true

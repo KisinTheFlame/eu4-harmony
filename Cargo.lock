@@ -187,10 +187,14 @@ dependencies = [
 name = "eu4-harmony-core"
 version = "1.1.2"
 dependencies = [
- "cc",
  "eu4-harmony-analysis",
  "eu4-harmony-core-base",
  "eu4-harmony-core-macros",
+ "eu4-harmony-core-native",
+ "eu4-harmony-core-render",
+ "eu4-harmony-core-repairs",
+ "eu4-harmony-core-speed",
+ "eu4-harmony-core-text",
  "eu4-harmony-folders",
  "eu4-harmony-loc",
  "eu4-harmony-logging",
@@ -198,7 +202,6 @@ dependencies = [
  "eu4-harmony-manifest",
  "eu4-harmony-remote",
  "lewton",
- "miniz_oxide",
  "reqwest",
  "serde",
  "serde_json",
@@ -228,6 +231,66 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "eu4-harmony-core-native"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native-sys",
+ "eu4-harmony-folders",
+ "eu4-harmony-manifest",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-native-sys"
+version = "1.1.2"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "eu4-harmony-core-render"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-remote",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-repairs"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-speed"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-folders",
+ "miniz_oxide",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-text"
+version = "1.1.2"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-native",
+ "eu4-harmony-loc",
+ "windows",
+ "windows-sys",
 ]
 
 [[package]]

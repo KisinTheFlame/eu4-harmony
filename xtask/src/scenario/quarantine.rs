@@ -1,4 +1,4 @@
-//! `quarantine`: use-after-free gate for all native repairs (`core/src/repairs/`)
+//! `quarantine`: use-after-free gate for all native repairs (`core/repairs/src/`)
 //! on the developer build with `[heap-census] enabled = true` and
 //! `memory.quarantine` enabled.
 //!

@@ -5,7 +5,6 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 description = "EU4 Harmony core: discovers mods, splices their UI and runs their extensions"
-build = "build.rs"
 
 [lib]
 name = "eu4_harmony_core"
@@ -14,6 +13,11 @@ crate-type = ["cdylib"]
 [dependencies]
 eu4-harmony-core-base = { path = "base" }
 eu4-harmony-core-macros = { path = "macros" }
+eu4-harmony-core-native = { path = "native" }
+eu4-harmony-core-render = { path = "render" }
+eu4-harmony-core-repairs = { path = "repairs" }
+eu4-harmony-core-speed = { path = "speed" }
+eu4-harmony-core-text = { path = "text" }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-logging = { path = "../logging" }
@@ -23,8 +27,6 @@ eu4-harmony-remote = { path = "../remote" }
 # http.fetch (src/lua/http.rs): the system's proxy and, through SChannel, its
 # certificates; one tokio thread sends every request.
 reqwest = { workspace = true }
-# Compressing saves in the background (src/speed/saving/background.rs).
-miniz_oxide = { workspace = true }
 lewton = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -82,12 +84,11 @@ eu4-harmony-analysis = { path = "../analysis", optional = true }
 # A developer build's options, in dev.toml (src/base/dev_options.rs).
 toml = { workspace = true, optional = true }
 
-[build-dependencies]
-cc = { workspace = true }
-
 [dev-dependencies]
 eu4-harmony-analysis = { path = "../analysis" }
 eu4-harmony-core-base = { path = "base", features = ["testing"] }
+eu4-harmony-core-native = { path = "native", features = ["testing"] }
+eu4-harmony-core-text = { path = "text", features = ["testing"] }
 toml = { workspace = true }
 
 [features]
@@ -97,7 +98,7 @@ toml = { workspace = true }
 dev-test-games = []
 # A developer build with all development tools included, configured in dev.toml
 # (src/dev/mod.rs, docs/dev-tools.md). A player build has none of them.
-dev = ["dev-test-games", "dep:eu4-harmony-analysis", "dep:toml"]
+dev = ["dev-test-games", "eu4-harmony-core-native/dev", "eu4-harmony-core-render/dev", "eu4-harmony-core-repairs/dev", "eu4-harmony-core-speed/dev", "eu4-harmony-core-text/dev", "dep:eu4-harmony-analysis", "dep:toml"]
 
 [lints]
 workspace = true

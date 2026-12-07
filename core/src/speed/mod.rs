@@ -1,45 +1,33 @@
-//! Speed-up implementations (loading, saving, AI checks, modifier sums,
-//! POPS polling). The `SpeedUp` descriptor and switch queries live in
-//! `native::speed_up`, while the complete `ALL` registry is assembled at the
-//! top level so `speed` and `render` remain independent siblings.
+//! Thin core-side re-export shim over [`eu4_harmony_core_speed`], keeping
+//! `crate::speed::*` paths unchanged across the core while `core/speed`
+//! compiles as an independent workspace crate.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+pub(crate) use eu4_harmony_core_speed::{
+    army_checks, country_knowledge, daily_strength, loading, loading_times, modifier_sums, on_world_reset, pops, regiment_upkeep, saving, settlement_growth,
+    support_checks, threat_queries, trade_range,
+};
 
-pub(crate) mod army_checks;
-pub(crate) mod country_knowledge;
-pub(crate) mod daily_strength;
-pub(crate) mod loading;
-pub(crate) mod loading_times;
-pub(crate) mod modifier_set;
-pub(crate) mod modifier_sums;
-pub(crate) mod pool;
-pub(crate) mod pops;
-pub(crate) mod regiment_upkeep;
-pub(crate) mod saving;
-pub(crate) mod settlement_growth;
-pub(crate) mod support_checks;
-pub(crate) mod threat_queries;
-pub(crate) mod trade_range;
+#[cfg(test)]
+mod tests {
+    use crate::base::zip;
 
-/// Monotonic campaign/world generation incremented whenever the game resets,
-/// reloads, or replaces the world (`Happening::WorldReset`,
-/// `Happening::CampaignChanges`, `Happening::ResetWithHistory`).
-///
-/// Speed-ups that keep per-thread or global caches keyed by campaign IDs MUST
-/// invalidate against [`world_generation`] rather than comparing raw `WORLD`
-/// pointers: main-menu loads reset `CWorld` in place (same pointer) and
-/// in-game loads free and reallocate a same-sized `CWorld` (frequent heap ABA
-/// reuse).
-static WORLD_GENERATION: AtomicU64 = AtomicU64::new(1);
-
-/// Advances [`world_generation`] so every cross-call speed-up cache discards
-/// entries from the previous campaign or world state.
-pub(crate) fn on_world_reset() {
-    WORLD_GENERATION.fetch_add(1, Ordering::Release);
-}
-
-/// Returns the current monotonic world generation (always `>= 1`).
-#[inline]
-pub(crate) fn world_generation() -> u64 {
-    WORLD_GENERATION.load(Ordering::Acquire)
+    #[test]
+    fn the_frameworks_reader_reads_what_was_compressed() {
+        let gamestate: Vec<u8> = (0..2000).flat_map(|i| format!("province={i}\n{{\n\towner=\"FRA\"\n}}\n").into_bytes()).collect();
+        let gamestate = [b"EU4txt\n".to_vec(), gamestate].concat();
+        let files = [("meta", b"EU4txt\ndate=1444.11.11\n".to_vec()), ("gamestate", gamestate), ("ai", b"EU4txt\nai={ }\n".to_vec())];
+        let entries: Vec<(zip::Entry, &[u8])> = files
+            .iter()
+            .map(|(n, d)| (zip::Entry { time: 0x6a2b, date: 0x5b64, attributes: 0x20, ..zip::Entry::stored(n.as_bytes(), d) }, d.as_slice()))
+            .collect();
+        let raw = zip::write(entries.iter().map(|(e, d)| (e, *d)));
+        let packed = super::saving::background::compact(&raw).unwrap().unwrap();
+        let dir = std::env::temp_dir().join(format!("eu4harmony-background-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.eu4");
+        std::fs::write(&path, &packed).unwrap();
+        let header = crate::session::saves::file::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(header.date.is_some());
+    }
 }
