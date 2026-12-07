@@ -1,0 +1,26 @@
+[package]
+name = "eu4-harmony-core-world"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Game-world read and command primitives for EU4 Harmony core: caller/status types, world/country context, commands, player state, conditions, content, modifiers, envoys, and power spendings"
+
+[lib]
+name = "eu4_harmony_core_world"
+
+[dependencies]
+eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-remote = { path = "../../remote" }
+
+[dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+eu4-harmony-core-native = { path = "../native", features = ["testing"] }
+
+[features]
+dev = ["eu4-harmony-core-native/dev"]
+testing = []
+
+[lints]
+workspace = true

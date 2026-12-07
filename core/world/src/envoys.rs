@@ -2,15 +2,15 @@
 //! the country's pools of envoys, each kind's count and how many are free
 //! (docs/game/diplomacy/envoys.md).
 use super::GResult;
-use crate::native::containers;
-use crate::{native::game_text, native::memory::Memory, native::points::Point};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::{game_text, memory::Memory, points::Point};
 
 /// A country's envoys: a pointer to the pools, one per kind at its offset.
-pub(crate) const POOLS: usize = 0x1480;
+pub const POOLS: usize = 0x1480;
 /// A pool's envoys, a vector of pointers.
-pub(crate) const ENVOYS: usize = 0x20;
+pub const ENVOYS: usize = 0x20;
 /// An envoy is away while this byte is set.
-pub(crate) const AWAY: usize = 0x18;
+pub const AWAY: usize = 0x18;
 /// The most envoys of a kind read.
 const MOST: usize = 1_000;
 
@@ -92,7 +92,7 @@ pub fn lines(text: &[u8]) -> Vec<String> {
 /// The game's text for the localisation key `key`, as plain Unicode.
 pub fn localized(m: &Memory, key: &str) -> GResult<String> {
     let key = std::ffi::CString::new(key).map_err(|e| e.to_string())?;
-    Ok(game_text::plain(&crate::native::game_string::localized(m, key.as_ptr() as usize)?))
+    Ok(game_text::plain(&eu4_harmony_core_native::game_string::localized(m, key.as_ptr() as usize)?))
 }
 
 /// The refusals the framework words itself in the actions of missionaries,
@@ -100,7 +100,7 @@ pub fn localized(m: &Memory, key: &str) -> GResult<String> {
 /// docs/adding-a-capability.md); those the game gives reasons for are
 /// [`super::action`]'s.
 pub mod checks {
-    use crate::world::{Fail, Status};
+    use crate::{Fail, Status};
 
     /// The refusal of recalling an envoy of a `kind` ("missionary") from where
     /// the player has none.

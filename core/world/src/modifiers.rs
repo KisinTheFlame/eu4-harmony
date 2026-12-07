@@ -4,11 +4,11 @@
 //! (docs/game/countries/modifiers.md). Every group that asks a country's
 //! modifiers asks them here.
 use super::{thousandths, GResult};
-use crate::{
-    native::game_string,
-    native::memory::Memory,
-    native::objects::campaign::{country, modifier_set, modifier_type, modifiers, named_modifier},
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::{
+    game_string,
+    memory::Memory,
+    objects::campaign::{country, modifier_set, modifier_type, modifiers, named_modifier},
+    points::{GameFunction, Point},
 };
 use eu4_harmony_remote::{
     countries::{ModifierValue, NamedModifier},
@@ -17,9 +17,9 @@ use eu4_harmony_remote::{
 
 /// `(country + MODIFIERS)`: the country's modifiers, brought up to date;
 /// their values are at its answer's [`VALUES`].
-pub(crate) const OF_COUNTRY: GameFunction<1> = crate::native::objects::campaign::functions::COUNTRY_MODIFIERS;
+pub const OF_COUNTRY: GameFunction<1> = eu4_harmony_core_native::objects::campaign::functions::COUNTRY_MODIFIERS;
 /// `(values, modifier) -> bool`: whether a yes-or-no modifier is set.
-pub(crate) const HAS: GameFunction<2> = GameFunction::at(0x8e7b60);
+pub const HAS: GameFunction<2> = GameFunction::at(0x8e7b60);
 /// Where the getter's answer holds the values the game's getters of one
 /// modifier read.
 pub const VALUES: usize = modifiers::OWN;
@@ -83,7 +83,7 @@ pub fn has(m: &Memory, country: usize, modifier: usize) -> GResult<bool> {
 /// The kinds of modifier, by index: the vector's begin and how many.
 fn types(m: &Memory) -> GResult<(usize, usize)> {
     let begin = m.ptr(m.at(modifier_type::TYPES))?;
-    let count = crate::native::containers::span(begin, m.ptr(m.at(modifier_type::TYPES) + 8)?, modifier_type::SIZE, MOST_TYPES)?;
+    let count = eu4_harmony_core_native::containers::span(begin, m.ptr(m.at(modifier_type::TYPES) + 8)?, modifier_type::SIZE, MOST_TYPES)?;
     Ok((begin, count))
 }
 
@@ -127,7 +127,7 @@ pub fn totals(m: &Memory, set: usize, keys: &[String]) -> GResult<Vec<ModifierVa
 }
 
 /// A known modifier's value in the game's thousandths, including its callback.
-pub(crate) fn value(m: &Memory, set: usize, index: i32) -> GResult<i32> {
+pub fn value(m: &Memory, set: usize, index: i32) -> GResult<i32> {
     let mut value = 0i32;
     let at = &mut value as *mut i32 as usize;
     if VALUE.call(m, [set, at, index as usize])? != at {
@@ -157,7 +157,7 @@ pub fn named_modifiers(m: &Memory, entries: Vec<usize>, hidden: bool) -> GResult
 
 /// The refusals the framework words itself for modifiers.
 pub mod checks {
-    use crate::world::{Fail, Status};
+    use crate::{Fail, Status};
 
     /// The refusal of a key that names no modifier.
     pub fn not_found(key: &str) -> Fail {
@@ -192,7 +192,7 @@ pub fn named(m: &Memory, set: usize) -> GResult<Vec<ModifierValue>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake_game::buffers::{Image, Object};
+    use eu4_harmony_core_native::test_image::{Image, Object};
 
     /// A set kept as pairs and one kept by modifier, with an empty place and
     /// a value of nothing: each read as the modifiers it gives, by key.

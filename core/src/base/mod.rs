@@ -1,11 +1,7 @@
 //! Thin core-side adapter over [`eu4_harmony_core_base`]: re-exports the
-//! shared process-level foundation, keeps capability `status` (which shares
-//! `eu4_harmony_remote` types) local to `core` so `eu4-harmony-core-base`
-//! stays decoupled from `eu4-harmony-remote` and `serde`, and registers
-//! build-specific metadata (`API_VERSION`, `dev` localisation,
-//! `dev-test-games` invariant panics) at bootstrap.
-
-pub(crate) mod status;
+//! shared process-level foundation and registers build-specific metadata
+//! (`API_VERSION`, `dev` localisation, `dev-test-games` invariant panics) at
+//! bootstrap.
 
 pub(crate) use eu4_harmony_core_base::{
     broken_invariant, called_by_game, cost, game_dir, guarded, heap, hosts, icu, is_sim_thread, lang, loc, log, log_panics, main_thread, mark_bootstrap, mods,

@@ -21,6 +21,7 @@ eu4-harmony-core-repairs = { path = "repairs" }
 eu4-harmony-core-speed = { path = "speed" }
 eu4-harmony-core-text = { path = "text" }
 eu4-harmony-core-tweaks = { path = "tweaks" }
+eu4-harmony-core-world = { path = "world" }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-logging = { path = "../logging" }
@@ -78,6 +79,7 @@ eu4-harmony-core-base = { path = "base", features = ["testing"] }
 eu4-harmony-core-fonts = { path = "fonts", features = ["testing"] }
 eu4-harmony-core-native = { path = "native", features = ["testing"] }
 eu4-harmony-core-text = { path = "text", features = ["testing"] }
+eu4-harmony-core-world = { path = "world", features = ["testing"] }
 toml = { workspace = true }
 
 [features]
@@ -87,7 +89,7 @@ toml = { workspace = true }
 dev-test-games = []
 # A developer build with all development tools included, configured in dev.toml
 # (src/dev/mod.rs, docs/dev-tools.md). A player build has none of them.
-dev = ["dev-test-games", "eu4-harmony-core-framework-ui/dev", "eu4-harmony-core-native/dev", "eu4-harmony-core-render/dev", "eu4-harmony-core-repairs/dev", "eu4-harmony-core-speed/dev", "eu4-harmony-core-text/dev", "dep:eu4-harmony-analysis", "dep:toml"]
+dev = ["dev-test-games", "eu4-harmony-core-framework-ui/dev", "eu4-harmony-core-native/dev", "eu4-harmony-core-render/dev", "eu4-harmony-core-repairs/dev", "eu4-harmony-core-speed/dev", "eu4-harmony-core-text/dev", "eu4-harmony-core-world/dev", "dep:eu4-harmony-analysis", "dep:toml"]
 
 [lints]
 workspace = true

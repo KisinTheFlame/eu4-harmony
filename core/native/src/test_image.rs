@@ -1,7 +1,11 @@
 //! Minimal test-only game object buffers (`Object`) and page-reserved fake
 //! game image (`Image`) for unit tests in extracted `core-*` crates.
 
-use crate::memory::{Memory, PAGE};
+use crate::{
+    game_string,
+    memory::{Memory, PAGE},
+    objects::list,
+};
 use windows_sys::Win32::System::{
     Diagnostics::Debug::FlushInstructionCache,
     Memory::{VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS},
@@ -13,6 +17,7 @@ use windows_sys::Win32::System::{
 pub struct Object {
     at: *mut u64,
     words: usize,
+    kept: Vec<Object>,
     vectors: Vec<Box<[u64]>>,
 }
 
@@ -20,7 +25,7 @@ impl Object {
     /// `size` bytes, all zero.
     pub fn new(size: usize) -> Self {
         let words = size.div_ceil(8).max(1);
-        Self { at: Box::into_raw(vec![0u64; words].into_boxed_slice()) as *mut u64, words, vectors: Vec::new() }
+        Self { at: Box::into_raw(vec![0u64; words].into_boxed_slice()) as *mut u64, words, kept: Vec::new(), vectors: Vec::new() }
     }
 
     /// Where it is.
@@ -39,6 +44,11 @@ impl Object {
         self
     }
 
+    pub fn i32(self, offset: usize, value: i32) -> Self {
+        self.set(offset, &value.to_le_bytes());
+        self
+    }
+
     pub fn u32(self, offset: usize, value: u32) -> Self {
         self.set(offset, &value.to_le_bytes());
         self
@@ -49,6 +59,32 @@ impl Object {
         self
     }
 
+    /// A pointer at `offset` to `object`, which it keeps.
+    pub fn points_to(mut self, offset: usize, object: Object) -> Self {
+        self = self.u64(offset, object.at() as u64);
+        self.kept.push(object);
+        self
+    }
+
+    /// One of the game's lists at `offset` (`objects::list`), holding
+    /// `items` in order, each with whether the game removed its node while
+    /// walking the list; the nodes and the items are kept.
+    pub fn list(mut self, offset: usize, items: Vec<(Object, bool)>) -> Self {
+        let count = items.len();
+        let nodes: Vec<Object> =
+            items.into_iter().map(|(item, removed)| Object::new(list::NODE_SIZE).u8(list::REMOVED, removed.into()).points_to(list::ITEM, item)).collect();
+        for i in 0..count {
+            let previous = if i == 0 { 0 } else { nodes[i - 1].at() as u64 };
+            let next = nodes.get(i + 1).map_or(0, |n| n.at() as u64);
+            nodes[i].set(list::PREVIOUS, &previous.to_le_bytes());
+            nodes[i].set(list::NEXT, &next.to_le_bytes());
+        }
+        let (head, tail) = (nodes.first().map_or(0, |n| n.at() as u64), nodes.last().map_or(0, |n| n.at() as u64));
+        self = self.u64(offset + list::HEAD, head).u64(offset + list::TAIL, tail).i32(offset + list::COUNT, count as i32);
+        self.kept.extend(nodes);
+        self
+    }
+
     /// A `std::vector` of `items` at `offset`: its begin and end.
     pub fn vector(mut self, offset: usize, items: &[u64]) -> Self {
         let items: Box<[u64]> = items.into();
@@ -56,6 +92,14 @@ impl Object {
         self = self.u64(offset, begin).u64(offset + 8, begin + 8 * items.len() as u64);
         self.vectors.push(items);
         self
+    }
+
+    /// A `std::string` at `offset` holding `text` in itself, as one of at
+    /// most 15 bytes is held.
+    pub fn string(self, offset: usize, text: &str) -> Self {
+        assert!(text.len() <= game_string::INLINE, "{text:?} is longer than a string holds in itself");
+        self.set(offset, text.as_bytes());
+        self.u64(offset + game_string::SIZE, text.len() as u64).u64(offset + game_string::CAPACITY, game_string::INLINE as u64)
     }
 }
 
@@ -94,6 +138,11 @@ impl Image {
         let committed = unsafe { VirtualAlloc((self.base + first) as _, rva + bytes.len() - first, MEM_COMMIT, PAGE_EXECUTE_READWRITE) };
         assert!(!committed.is_null(), "committing the test's image at {rva:#x} failed");
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), (self.base + rva) as *mut u8, bytes.len()) };
+    }
+
+    pub fn i32(&self, rva: usize, value: i32) -> &Self {
+        self.put(rva, &value.to_le_bytes());
+        self
     }
 
     pub fn u64(&self, rva: usize, value: u64) -> &Self {

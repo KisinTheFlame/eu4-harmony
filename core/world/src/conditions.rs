@@ -5,25 +5,24 @@
 //! tooltip lists them, and a capability refusing one gives those lines as
 //! the game's reasons (docs/adding-a-capability.md).
 use super::{GResult, Tag};
-use crate::{
-    native::game_string,
-    native::game_text,
-    native::memory::Memory,
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::{
+    game_string, game_text,
+    memory::Memory,
+    points::{GameFunction, Point},
 };
 
 /// Makes a scope: `(scope, country tag by value, province, 0)`.
-pub(crate) const SCOPE: GameFunction<4> = GameFunction::at(0x94590);
+pub const SCOPE: GameFunction<4> = GameFunction::at(0x94590);
 /// Frees what a scope owns, without freeing the scope.
-pub(crate) const SCOPE_DESTROY: GameFunction<1> = GameFunction::at(0x947f0);
+pub const SCOPE_DESTROY: GameFunction<1> = GameFunction::at(0x947f0);
 /// Copies a scope: `(scope, from)`, as the game copies a scope it keeps
 /// before evaluating in it (the imperial incident's pick, `0xc1a77`).
 const SCOPE_COPY: GameFunction<2> = GameFunction::at(0xcf6a0);
 /// A content trigger's verdict: `(trigger, scope) -> bool`, true when every
 /// condition holds.
-pub(crate) const EVALUATE: GameFunction<2> = GameFunction::at(0xb98200);
+pub const EVALUATE: GameFunction<2> = GameFunction::at(0xb98200);
 /// A content trigger's lines: `(trigger, out, scope, negated, indent, mode)`.
-pub(crate) const LINES: GameFunction<6> = GameFunction::at(0xb97cd0);
+pub const LINES: GameFunction<6> = GameFunction::at(0xb97cd0);
 /// The scope's size.
 const SCOPE_SIZE: usize = 0xd0;
 /// [`LINES`]'s mode for the conditions that do not hold only.
@@ -49,13 +48,13 @@ pub fn points() -> Vec<Point> {
 
 /// A scope of the game's for `country`, and `province` when not 0, freed when
 /// it is dropped. A new one for each question: evaluating writes into it.
-pub(crate) struct Scope<'m> {
+pub struct Scope<'m> {
     m: &'m Memory,
     bytes: [u64; SCOPE_SIZE / 8],
 }
 
 impl<'m> Scope<'m> {
-    pub(crate) fn new(m: &'m Memory, country: Tag, province: u32) -> GResult<Box<Self>> {
+    pub fn new(m: &'m Memory, country: Tag, province: u32) -> GResult<Box<Self>> {
         let mut scope = Box::new(Self { m, bytes: [0; SCOPE_SIZE / 8] });
         SCOPE.call(m, [scope.address(), country.0 as usize, province as usize, 0])?;
         Ok(scope)
@@ -63,7 +62,7 @@ impl<'m> Scope<'m> {
 
     /// A copy of the game's scope at `from`, so that evaluating in it leaves
     /// the game's own as it is.
-    pub(crate) fn copy(m: &'m Memory, from: usize) -> GResult<Box<Self>> {
+    pub fn copy(m: &'m Memory, from: usize) -> GResult<Box<Self>> {
         let mut scope = Box::new(Self { m, bytes: [0; SCOPE_SIZE / 8] });
         SCOPE_COPY.call(m, [scope.address(), from])?;
         Ok(scope)
@@ -72,8 +71,8 @@ impl<'m> Scope<'m> {
     /// A scope of `province`'s own, and a scope of `country`'s whose `FROM`
     /// it is, as the game evaluates a parliament bribe for a seat: bound as
     /// `let (_from, scope)`, so that the first outlives the second.
-    pub(crate) fn with_province_from(m: &'m Memory, country: Tag, province: u32) -> GResult<(Box<Self>, Box<Self>)> {
-        let mut from = Self::new(m, Tag(crate::native::objects::campaign::route_options::NO_TAG), province)?;
+    pub fn with_province_from(m: &'m Memory, country: Tag, province: u32) -> GResult<(Box<Self>, Box<Self>)> {
+        let mut from = Self::new(m, Tag(eu4_harmony_core_native::objects::campaign::route_options::NO_TAG), province)?;
         let mut scope = Self::new(m, country, 0)?;
         scope.bytes[FROM / 8] = from.address() as u64;
         Ok((from, scope))
@@ -83,20 +82,20 @@ impl<'m> Scope<'m> {
     /// is, as the game asks an Islamic school's conditions of the country
     /// inviting a scholar with the country sending one as FROM: bound as
     /// `let (_from, scope)`, so that the first outlives the second.
-    pub(crate) fn with_country_from(m: &'m Memory, country: Tag, from: Tag) -> GResult<(Box<Self>, Box<Self>)> {
+    pub fn with_country_from(m: &'m Memory, country: Tag, from: Tag) -> GResult<(Box<Self>, Box<Self>)> {
         let mut from = Self::new(m, from, 0)?;
         let mut scope = Self::new(m, country, 0)?;
         scope.bytes[FROM / 8] = from.address() as u64;
         Ok((from, scope))
     }
 
-    pub(crate) fn address(&mut self) -> usize {
+    pub fn address(&mut self) -> usize {
         self.bytes.as_mut_ptr() as usize
     }
 
     /// Whether the content trigger at `trigger` holds in this scope, and
     /// when not its lines that do not, as [`failing`] gives them.
-    pub(crate) fn check(&mut self, trigger: usize) -> GResult<(bool, Vec<String>)> {
+    pub fn check(&mut self, trigger: usize) -> GResult<(bool, Vec<String>)> {
         let at = self.address();
         if EVALUATE.call(self.m, [trigger, at])? & 0xff != 0 {
             return Ok((true, Vec::new()));
@@ -180,7 +179,7 @@ fn strip(text: &[u8], mark: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::lines;
-    use crate::native::game_text;
+    use eu4_harmony_core_native::game_text;
 
     #[test]
     fn a_condition_s_lines_lose_their_marks_and_indent() {

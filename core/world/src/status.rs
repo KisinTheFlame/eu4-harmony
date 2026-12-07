@@ -1,6 +1,6 @@
 //! Capability call identity, view, status, and error primitives shared across
 //! `render`, `world`, `capabilities`, `lua`, and `remote`.
-pub(crate) use eu4_harmony_remote::As;
+pub use eu4_harmony_remote::As;
 
 /// How much of the game a read gives (GLOSSARY: Player's view, Full view;
 /// ADR requests-act-as-the-player-or-as-the-game).
@@ -108,4 +108,21 @@ impl From<eu4_harmony_remote::Error> for Fail {
 
 pub fn fail<T>(status: Status, message: impl Into<String>) -> GResult<T> {
     Err(Fail { status, message: message.into() })
+}
+
+impl From<Fail> for eu4_harmony_remote::Error {
+    fn from(fail: Fail) -> Self {
+        use eu4_harmony_remote::Code;
+        let code = match fail.status {
+            Status::NotInGame => Code::NotInGame,
+            Status::NoCountry => Code::NoCountry,
+            Status::NotReady => Code::NotReady,
+            Status::NotFound => Code::NotFound,
+            Status::Rejected => Code::Rejected,
+            Status::InvalidArgument => Code::InvalidArgument,
+            Status::Unavailable => Code::Unavailable,
+            Status::WrongContext | Status::Internal => Code::Internal,
+        };
+        eu4_harmony_remote::Error::new(code, fail.message)
+    }
 }

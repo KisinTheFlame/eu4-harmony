@@ -348,7 +348,7 @@ pub fn hidden(m: &Memory, province: usize) -> GResult<bool> {
     Ok(fogged && m.u8(province + province::HIDDEN)? & province::HIDDEN_BIT != 0)
 }
 
-pub use crate::world::countries;
+pub(crate) use crate::world::countries;
 
 /// At war with each other, or either is a hostile special country (rebels).
 pub fn hostile(m: &Memory, ctx: &impl InWorld, a: Tag, b: Tag) -> GResult<bool> {

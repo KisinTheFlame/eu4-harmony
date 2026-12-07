@@ -25,9 +25,9 @@
 //! tests record the game instead.
 use super::{Launch, Place, Returned};
 use crate::{
-    base::status::{fail, GResult, Status},
     native::objects::campaign::Tag,
     session::sessions::{At, End},
+    world::status::{fail, GResult, Status},
 };
 use std::{
     sync::Mutex,

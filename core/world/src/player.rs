@@ -11,10 +11,10 @@
 //! the country in view and, in observe mode, refreshes the fog of war and
 //! the map.
 use super::{fail, GResult, Status, Tag, View, World};
-use crate::{
-    native::memory::Memory,
-    native::objects::campaign::world,
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::{
+    memory::Memory,
+    objects::campaign::world,
+    points::{GameFunction, Point},
 };
 
 /// The game's setter of the country in view: (world, tag), the tag by value.
@@ -182,7 +182,7 @@ pub fn of(own: Tag, in_view: Tag) -> GResult<Player> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::objects::campaign::tag;
+    use eu4_harmony_core_native::objects::campaign::tag;
 
     fn tag_of(letters: &[u8; 3], index: i16, kind: u8, valid: bool) -> Tag {
         let mut bytes = [0u8; 8];

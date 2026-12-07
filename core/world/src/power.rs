@@ -8,12 +8,11 @@
 //! some of these buttons.
 use super::commands::{write, Block};
 use super::{action, commands::Commands, conditions, GResult, Tag};
-use crate::{
-    native::game_string,
-    native::game_text,
-    native::memory::Memory,
-    native::objects::campaign::country,
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::{
+    game_string, game_text,
+    memory::Memory,
+    objects::campaign::country,
+    points::{GameFunction, Point},
 };
 use eu4_harmony_remote::choices::PowerKind;
 use std::ffi::CStr;
@@ -35,16 +34,16 @@ const DATA: usize = 0x18;
 const SECOND: usize = 0x1c;
 const ABOUT_ID: usize = 0x28;
 /// The ID of none, which the game copies into each spending it builds.
-pub(crate) const NO_ID: usize = 0x233fea8;
+pub const NO_ID: usize = 0x233fea8;
 /// A spending's cost in whole monarch points: `(spending, tag, text, 0)`.
-pub(crate) const COST: GameFunction<4> = GameFunction::at(0x9526d0);
+pub const COST: GameFunction<4> = GameFunction::at(0x9526d0);
 /// Whether the spend_power command's check lets the country spend it:
 /// `(spending, tag)`.
-pub(crate) const CHECK: GameFunction<2> = GameFunction::at(0x94f250);
+pub const CHECK: GameFunction<2> = GameFunction::at(0x94f250);
 /// The game's constructor of a spending about a province, `(spending, kind,
 /// province, power)`, which reads the province's ID as its first value. A
 /// spending needs no destructor: its vtable's slot `+0x28` is `ret`.
-pub(crate) const ABOUT_PROVINCE: GameFunction<4> = GameFunction::at(0x94ee80);
+pub const ABOUT_PROVINCE: GameFunction<4> = GameFunction::at(0x94ee80);
 /// The kinds of spending this part uses (`0x94e1d0` names them).
 pub const ADVANCE_TECH: i32 = 1;
 pub const BOOST_STABILITY: i32 = 2;
@@ -55,7 +54,7 @@ pub const PROMOTE_MERCANTILISM: i32 = 26;
 /// first use by its getters; null before), and the place in it of each this
 /// part reads: a vector of conditions, data at `+0x18` and count at `+0x24`,
 /// each with a `potential` at `+0x30` and an `allow` at `+0xa8`.
-pub(crate) const FUNCTIONS: usize = 0x242bdd8;
+pub const FUNCTIONS: usize = 0x242bdd8;
 pub const CAN_REDUCE_INFLATION: usize = 0x78;
 pub const CAN_INCREASE_STABILITY: usize = 0xc8;
 pub const CAN_REDUCE_WAR_EXHAUSTION: usize = 0x68;
@@ -243,7 +242,8 @@ pub fn scripted(m: &Memory, function: usize, player: Tag) -> GResult<(bool, Vec<
 /// the first of the next month ([`crate::text::wording::dates`]), in the player
 /// language.
 pub fn date_text(m: &Memory, date: i32) -> GResult<String> {
-    let (_, text) = game_string::written(m, |out| crate::native::objects::campaign::functions::NEXT_MONTH_YEAR.call(m, [&date as *const i32 as usize, out]))?;
+    let (_, text) =
+        game_string::written(m, |out| eu4_harmony_core_native::objects::campaign::functions::NEXT_MONTH_YEAR.call(m, [&date as *const i32 as usize, out]))?;
     Ok(game_text::to_utf8(&text))
 }
 
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_tooltip_s_lines_lose_their_codes() {
-        let text = crate::native::game_text::from_str("§RYou can only change it every §Y5§! years.§!\n\n");
+        let text = eu4_harmony_core_native::game_text::from_str("§RYou can only change it every §Y5§! years.§!\n\n");
         assert_eq!(super::plain_lines(&text), ["You can only change it every 5 years."]);
     }
 }

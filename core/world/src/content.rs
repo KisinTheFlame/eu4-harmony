@@ -2,7 +2,7 @@
 //! key and its name, the game's arrays its databases keep, and a check's
 //! reasons (docs/adding-a-capability.md).
 use super::GResult;
-use crate::{native::game_string, native::game_text, native::memory::Memory};
+use eu4_harmony_core_native::{game_string, game_text, memory::Memory};
 
 /// The game's text for the localisation key `key`, in the player language,
 /// without color codes. A `$NAME$` in it that names another key, as
@@ -63,7 +63,7 @@ pub fn checked(m: &Memory, check: impl FnOnce(usize) -> GResult<usize>) -> GResu
 /// decisions and missions; those the game gives reasons for are
 /// [`super::action`]'s.
 pub mod checks {
-    use crate::world::{Fail, Status};
+    use crate::{Fail, Status};
 
     /// The refusal of a content key that names nothing of `kind` (such as "idea
     /// group") the player has or is offered.

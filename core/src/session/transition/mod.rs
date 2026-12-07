@@ -10,7 +10,6 @@ mod course;
 mod leave;
 
 use crate::{
-    base::status::{fail, GResult, Status},
     base::Result,
     native::{
         game_string,
@@ -27,6 +26,7 @@ use crate::{
         saves::file as save_file,
         sessions::{self, At, End},
     },
+    world::status::{fail, GResult, Status},
 };
 use course::{Action, Course, Reads, Rules, Steps};
 use std::sync::{
