@@ -2,12 +2,12 @@
 //! into one coverage page, measured by their advances and wrapped where
 //! Unicode line breaking allows. Widgets measure in GUI units; glyphs are
 //! drawn at the size in pixels the game's GUI scale gives them, in the tone
-//! of light text, which is all the framework UI draws (`unicode::tone`).
+//! of light text, which is all the framework UI draws (`fonts::tone`).
 use super::widgets::{Measure, Rect};
 use crate::base::settings::{self, Settings};
-use crate::text::unicode::atlas::Page;
-use crate::text::unicode::system_font::{Face, SystemFonts};
-use crate::text::unicode::tone::Tone;
+use crate::fonts::atlas::Page;
+use crate::fonts::system_font::{Face, SystemFonts};
+use crate::fonts::tone::Tone;
 use eu4_harmony_loc::Language;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn chinese_wraps_between_characters_and_english_at_spaces() {
-        if !crate::text::unicode::system_font::chinese_installed() {
+        if !crate::fonts::system_font::chinese_installed() {
             return;
         }
         let font = UiFont::new(&Face::regular("Microsoft YaHei")).unwrap();
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn layout_places_glyphs_left_to_right_and_fills_the_page() {
-        if !crate::text::unicode::system_font::chinese_installed() {
+        if !crate::fonts::system_font::chinese_installed() {
             return;
         }
         let font = UiFont::new(&Face::regular("Microsoft YaHei")).unwrap();
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn a_frame_draws_from_the_page_it_uploads_when_the_page_fills() {
-        if !crate::text::unicode::system_font::chinese_installed() {
+        if !crate::fonts::system_font::chinese_installed() {
             return;
         }
         let font = UiFont::new(&Face::regular("Microsoft YaHei")).unwrap();

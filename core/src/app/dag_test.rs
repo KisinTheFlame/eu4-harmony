@@ -14,9 +14,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Explicit allowed dependency list for each of the 16 production DAG nodes.
+/// Explicit allowed dependency list for each of the 17 production DAG nodes.
 const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
+    ("fonts", &[]),
     ("native", &[]),
     ("text", &[]),
     ("render", &[]),
@@ -29,12 +30,13 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ("capabilities", &["base", "native", "render", "tweaks", "session", "interface", "world"]),
     ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
-    ("framework_ui", &["base", "text", "render"]),
+    ("framework_ui", &["base", "fonts", "render"]),
     ("dev", &["base", "native", "render", "world"]),
     (
         "app",
         &[
             "base",
+            "fonts",
             "native",
             "text",
             "render",
@@ -585,11 +587,12 @@ fn crate_root_exposes_only_bootstrap() {
 /// crate graph aligned with the core DAG.
 const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
+    ("fonts", &["base"]),
     ("native", &["base"]),
     ("render", &["base", "native"]),
     ("repairs", &["base", "native"]),
     ("speed", &["base", "native"]),
-    ("text", &["base", "native"]),
+    ("text", &["base", "fonts", "native"]),
 ];
 
 #[test]

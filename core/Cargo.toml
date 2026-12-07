@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 eu4-harmony-core-base = { path = "base" }
+eu4-harmony-core-fonts = { path = "fonts" }
 eu4-harmony-core-macros = { path = "macros" }
 eu4-harmony-core-native = { path = "native" }
 eu4-harmony-core-render = { path = "render" }
@@ -67,8 +68,6 @@ windows-sys = { workspace = true, features = [
 ] }
 windows = { workspace = true, features = [
     "Win32_Foundation",
-    "Win32_Graphics_DirectWrite",
-    "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D9",
     # Present, which the still notice calls itself.
     "Win32_Graphics_Gdi",
@@ -87,6 +86,7 @@ toml = { workspace = true, optional = true }
 [dev-dependencies]
 eu4-harmony-analysis = { path = "../analysis" }
 eu4-harmony-core-base = { path = "base", features = ["testing"] }
+eu4-harmony-core-fonts = { path = "fonts", features = ["testing"] }
 eu4-harmony-core-native = { path = "native", features = ["testing"] }
 eu4-harmony-core-text = { path = "text", features = ["testing"] }
 toml = { workspace = true }

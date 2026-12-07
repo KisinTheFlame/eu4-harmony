@@ -10,10 +10,10 @@
 //! A page reaches its texture through [`Texture`] and the game's objects
 //! through [`Game`]: `fill` gives them Direct3D and the game's fonts, and the
 //! tests a texture in memory, so a page's whole course is tested here.
-use super::atlas;
 use super::costs;
 use super::glyphs::Glyph;
-use super::tone::Tone;
+use eu4_harmony_core_fonts::atlas;
+use eu4_harmony_core_fonts::tone::Tone;
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -545,7 +545,7 @@ pub fn present<T: Texture, L>(shared: &Shared<T, L>, game: &mut impl Game<T>) {
 mod tests {
     use super::{grown, present, DrawError, Drawn, Game, Made, NoRoom, Pages, Shared, Texture};
     use crate::unicode::glyphs::Glyph;
-    use crate::unicode::tone::Tone;
+    use eu4_harmony_core_fonts::tone::Tone;
     use std::cell::Cell;
     use std::time::Duration;
 

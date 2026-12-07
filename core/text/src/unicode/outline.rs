@@ -6,7 +6,7 @@
 //! color and how opaque it is at each distance from the ink, and drawn
 //! around a system glyph by each pixel's distance from that glyph's ink.
 use super::distance::distances;
-use super::system_font::Bitmap;
+use eu4_harmony_core_fonts::system_font::Bitmap;
 
 /// The farthest from the ink an outline is read, in pixels.
 const MOST_REACH: usize = 16;

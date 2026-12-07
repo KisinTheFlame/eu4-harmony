@@ -17,8 +17,8 @@ pub mod widgets;
 
 use crate::base::settings::{self, FrameRateLimit, GameSpeed, Page, Settings, Shows, ZoomCenter};
 use crate::base::troubleshooting::local_dumps;
+use crate::fonts::system_font::SystemFonts;
 use crate::render::window_input as input;
-use crate::text::unicode::system_font::SystemFonts;
 use crate::{base::lang, base::loc};
 use eu4_harmony_loc::Language;
 use fonts_page::{FontSystem, FontsPage};
@@ -1948,7 +1948,7 @@ pub(crate) fn answer_debug(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::unicode::system_font::Face;
+    use crate::fonts::system_font::Face;
 
     fn keys(key: &str) -> String {
         key.to_string()

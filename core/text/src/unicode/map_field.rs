@@ -14,7 +14,7 @@
 //! page holds them.
 use super::distance;
 use super::outline::Outline;
-use super::system_font::Bitmap;
+use eu4_harmony_core_fonts::system_font::Bitmap;
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::splice::{Addition, Plan};

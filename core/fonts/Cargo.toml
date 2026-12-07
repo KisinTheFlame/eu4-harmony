@@ -1,0 +1,28 @@
+[package]
+name = "eu4-harmony-core-fonts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Shared system-font rasterization, shelf-atlas packing, and text-tone curves for EU4 Harmony core"
+
+[lib]
+name = "eu4_harmony_core_fonts"
+
+[dependencies]
+eu4-harmony-core-base = { path = "../base" }
+eu4-harmony-loc = { path = "../../loc" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+] }
+
+[dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+
+[features]
+testing = []
+
+[lints]
+workspace = true

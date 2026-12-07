@@ -185,7 +185,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
 /// (ADR framework-succeeds-or-fails-as-a-whole). A weight its font no longer
 /// has draws in the one below it, which only the log tells.
 fn tell_missing_fonts(chosen: &settings::Settings) {
-    let fonts = match unicode::system_font::SystemFonts::new() {
+    let fonts = match crate::fonts::system_font::SystemFonts::new() {
         Ok(fonts) => fonts,
         Err(e) => {
             log!("settings: skipping missing-font check because DirectWrite failed: {e}");
