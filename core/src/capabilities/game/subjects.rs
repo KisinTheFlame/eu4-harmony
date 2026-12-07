@@ -9,67 +9,87 @@
 //! command, has the game read it, asks its checks, and posts it through the
 //! command layer.
 use super::commands::{write, Block};
-use super::{action, commands, countries, country, fail, with_state, Ctx, GResult, Session, Status, Tag};
+use super::{action, commands, countries, country, fail, modifiers, with_state, Ctx, GResult, Session, Status, Tag};
 use crate::{native::game_string, native::memory::Memory, native::objects::campaign::{country as country_fields, functions, tag}, native::points::{GameFunction, Point}, native::game_text};
 use eu4_harmony_remote::{
     choices::Choice,
-    subjects::{args, SubjectInteraction as Listed},
+    subjects::{args, SubjectInteraction as Listed, SubjectLibertyDesire},
     ProvinceId,
 };
 
 /// An interaction: its key, its number (the key's token), the static object
-/// the game keeps it in and that object's class; [`points`] keeps where the
-/// game's static initializer makes the object.
+/// the game keeps it in, that object's class, and the define global RVA added
+/// to raw liberty desire while ongoing (for single-define ongoing interactions
+/// in `0x3ca1a0`); [`points`] keeps where the game's static initializer makes
+/// the object and where `0x3ca1a0` reads each define.
 struct Interaction {
     key: &'static str,
     token: u32,
     object: usize,
     class: usize,
+    liberty_desire_define: Option<usize>,
 }
 
 const INTERACTIONS: &[Interaction] = &[
-    Interaction { key: "placate_rulers", token: 0x31d9, object: 0x1fd5238, class: 0x1ce6d80 },
-    Interaction { key: "knowledge_sharing", token: 0x3776, object: 0x1fd5248, class: 0x1ce6f30 },
-    Interaction { key: "change_colonial_type", token: 0x3bb4, object: 0x1fd5258, class: 0x1ce6ea0 },
-    Interaction { key: "upgrade_subject_type", token: 0x3bb9, object: 0x1fd5268, class: 0x1ce6ee8 },
-    Interaction { key: "embargo_rivals", token: 0x31da, object: 0x1fd5278, class: 0x1ce6e58 },
-    Interaction { key: "place_relative_on_throne", token: 0x31dd, object: 0x1fd5288, class: 0x1ce6dc8 },
-    Interaction { key: "enforce_religion", token: 0x31de, object: 0x1fd5298, class: 0x1ce6e10 },
-    Interaction { key: "scutage", token: 0x31df, object: 0x1fd52a8, class: 0x1ce6af8 },
-    Interaction { key: "subsidize_armies", token: 0x31e0, object: 0x1fd52b8, class: 0x1ce6b40 },
-    Interaction { key: "enforce_culture", token: 0x3220, object: 0x1fd52c8, class: 0x1ce6a68 },
-    Interaction { key: "siphon_income", token: 0x3221, object: 0x1fd52d8, class: 0x1ce6ab0 },
-    Interaction { key: "seize_court_resources", token: 0x3d87, object: 0x1fd52e8, class: 0x1ce6a20 },
-    Interaction { key: "request_extra_levies", token: 0x3d88, object: 0x1fd52f8, class: 0x1ce6990 },
-    Interaction { key: "grant_administrative_autonomy", token: 0x3d89, object: 0x1fd5308, class: 0x1ce69d8 },
-    Interaction { key: "support_loyalists", token: 0x3222, object: 0x1fd5318, class: 0x1ce6ca8 },
-    Interaction { key: "send_officers", token: 0x3223, object: 0x1fd5328, class: 0x1ce6cf0 },
-    Interaction { key: "divert_trade", token: 0x3224, object: 0x1fd5338, class: 0x1ce6c60 },
-    Interaction { key: "fortify_march", token: 0x31e1, object: 0x1fd5348, class: 0x1ce6bd0 },
-    Interaction { key: "seize_territory", token: 0x3225, object: 0x1fd5358, class: 0x1ce6c18 },
-    Interaction { key: "start_colonial_war", token: 0x3226, object: 0x1fd5368, class: 0x1ce6b88 },
-    Interaction { key: "replace_governor", token: 0x3227, object: 0x1fd5378, class: 0x1ce6618 },
-    Interaction { key: "grant_province", token: 0x324a, object: 0x1fd54b8, class: 0x1ce6588 },
-    Interaction { key: "grant_core_claim", token: 0x324b, object: 0x1fd54a8, class: 0x1ce65d0 },
-    Interaction { key: "sacrifice_ruler", token: 0x3304, object: 0x1fd5498, class: 0x1ce64f8 },
-    Interaction { key: "sacrifice_heir", token: 0x3305, object: 0x1fd5488, class: 0x1ce6540 },
-    Interaction { key: "increase_tariffs", token: 0x324d, object: 0x1fd5388, class: 0x1ce6468 },
-    Interaction { key: "decrease_tariffs", token: 0x324e, object: 0x1fd5398, class: 0x1ce64b0 },
-    Interaction { key: "customize_subject", token: 0x3306, object: 0x1fd53a8, class: 0x1ce6900 },
-    Interaction { key: "takeondebt", token: 0x3469, object: 0x1fd53b8, class: 0x1ce6948 },
-    Interaction { key: "bestow_gifts", token: 0x35cc, object: 0x1fd53c8, class: 0x1ce6870 },
-    Interaction { key: "send_additional_troops", token: 0x35cd, object: 0x1fd53d8, class: 0x1ce68b8 },
-    Interaction { key: "demand_artifacts", token: 0x35ce, object: 0x1fd53e8, class: 0x1ce6798 },
-    Interaction { key: "demand_additional_tribute", token: 0x35cf, object: 0x1fd53f8, class: 0x1ce67e0 },
-    Interaction { key: "force_seppuku", token: 0x35f9, object: 0x1fd5408, class: 0x1ce6828 },
-    Interaction { key: "return_land", token: 0x35fa, object: 0x1fd5418, class: 0x1ce6708 },
-    Interaction { key: "contribute_to_capital", token: 0x35fb, object: 0x1fd5428, class: 0x1ce6750 },
-    Interaction { key: "conscript_general", token: 0x35fc, object: 0x1fd5438, class: 0x1ce63d8 },
-    Interaction { key: "force_isolation", token: 0x35fd, object: 0x1fd5448, class: 0x1ce6420 },
-    Interaction { key: "press_sailors", token: 0x33b4, object: 0x1fd5458, class: 0x1ce6390 },
-    Interaction { key: "allow_settlement_growth", token: 0x3a94, object: 0x1fd5468, class: 0x1ce6348 },
-    Interaction { key: "block_settlement_growth", token: 0x3a93, object: 0x1fd5478, class: 0x1ce6300 },
+    Interaction { key: "placate_rulers", token: 0x31d9, object: 0x1fd5238, class: 0x1ce6d80, liberty_desire_define: None },
+    Interaction { key: "knowledge_sharing", token: 0x3776, object: 0x1fd5248, class: 0x1ce6f30, liberty_desire_define: None },
+    Interaction { key: "change_colonial_type", token: 0x3bb4, object: 0x1fd5258, class: 0x1ce6ea0, liberty_desire_define: None },
+    Interaction { key: "upgrade_subject_type", token: 0x3bb9, object: 0x1fd5268, class: 0x1ce6ee8, liberty_desire_define: None },
+    Interaction { key: "embargo_rivals", token: 0x31da, object: 0x1fd5278, class: 0x1ce6e58, liberty_desire_define: Some(EMBARGO_RIVALS_LIBERTY) },
+    Interaction { key: "place_relative_on_throne", token: 0x31dd, object: 0x1fd5288, class: 0x1ce6dc8, liberty_desire_define: None },
+    Interaction { key: "enforce_religion", token: 0x31de, object: 0x1fd5298, class: 0x1ce6e10, liberty_desire_define: None },
+    Interaction { key: "scutage", token: 0x31df, object: 0x1fd52a8, class: 0x1ce6af8, liberty_desire_define: None },
+    Interaction { key: "subsidize_armies", token: 0x31e0, object: 0x1fd52b8, class: 0x1ce6b40, liberty_desire_define: None },
+    Interaction { key: "enforce_culture", token: 0x3220, object: 0x1fd52c8, class: 0x1ce6a68, liberty_desire_define: None },
+    Interaction { key: "siphon_income", token: 0x3221, object: 0x1fd52d8, class: 0x1ce6ab0, liberty_desire_define: None },
+    Interaction { key: "seize_court_resources", token: 0x3d87, object: 0x1fd52e8, class: 0x1ce6a20, liberty_desire_define: None },
+    Interaction { key: "request_extra_levies", token: 0x3d88, object: 0x1fd52f8, class: 0x1ce6990, liberty_desire_define: None },
+    Interaction { key: "grant_administrative_autonomy", token: 0x3d89, object: 0x1fd5308, class: 0x1ce69d8, liberty_desire_define: None },
+    Interaction { key: "support_loyalists", token: 0x3222, object: 0x1fd5318, class: 0x1ce6ca8, liberty_desire_define: Some(SUPPORT_LOYALISTS_LIBERTY) },
+    Interaction { key: "send_officers", token: 0x3223, object: 0x1fd5328, class: 0x1ce6cf0, liberty_desire_define: Some(SEND_OFFICERS_LIBERTY) },
+    Interaction { key: "divert_trade", token: 0x3224, object: 0x1fd5338, class: 0x1ce6c60, liberty_desire_define: Some(DIVERT_TRADE_LIBERTY) },
+    Interaction { key: "fortify_march", token: 0x31e1, object: 0x1fd5348, class: 0x1ce6bd0, liberty_desire_define: None },
+    Interaction { key: "seize_territory", token: 0x3225, object: 0x1fd5358, class: 0x1ce6c18, liberty_desire_define: None },
+    Interaction { key: "start_colonial_war", token: 0x3226, object: 0x1fd5368, class: 0x1ce6b88, liberty_desire_define: None },
+    Interaction { key: "replace_governor", token: 0x3227, object: 0x1fd5378, class: 0x1ce6618, liberty_desire_define: None },
+    Interaction { key: "grant_province", token: 0x324a, object: 0x1fd54b8, class: 0x1ce6588, liberty_desire_define: None },
+    Interaction { key: "grant_core_claim", token: 0x324b, object: 0x1fd54a8, class: 0x1ce65d0, liberty_desire_define: None },
+    Interaction { key: "sacrifice_ruler", token: 0x3304, object: 0x1fd5498, class: 0x1ce64f8, liberty_desire_define: None },
+    Interaction { key: "sacrifice_heir", token: 0x3305, object: 0x1fd5488, class: 0x1ce6540, liberty_desire_define: None },
+    Interaction { key: "increase_tariffs", token: 0x324d, object: 0x1fd5388, class: 0x1ce6468, liberty_desire_define: None },
+    Interaction { key: "decrease_tariffs", token: 0x324e, object: 0x1fd5398, class: 0x1ce64b0, liberty_desire_define: None },
+    Interaction { key: "customize_subject", token: 0x3306, object: 0x1fd53a8, class: 0x1ce6900, liberty_desire_define: None },
+    Interaction { key: "takeondebt", token: 0x3469, object: 0x1fd53b8, class: 0x1ce6948, liberty_desire_define: None },
+    Interaction { key: "bestow_gifts", token: 0x35cc, object: 0x1fd53c8, class: 0x1ce6870, liberty_desire_define: None },
+    Interaction { key: "send_additional_troops", token: 0x35cd, object: 0x1fd53d8, class: 0x1ce68b8, liberty_desire_define: None },
+    Interaction { key: "demand_artifacts", token: 0x35ce, object: 0x1fd53e8, class: 0x1ce6798, liberty_desire_define: None },
+    Interaction { key: "demand_additional_tribute", token: 0x35cf, object: 0x1fd53f8, class: 0x1ce67e0, liberty_desire_define: None },
+    Interaction { key: "force_seppuku", token: 0x35f9, object: 0x1fd5408, class: 0x1ce6828, liberty_desire_define: None },
+    Interaction { key: "return_land", token: 0x35fa, object: 0x1fd5418, class: 0x1ce6708, liberty_desire_define: None },
+    Interaction { key: "contribute_to_capital", token: 0x35fb, object: 0x1fd5428, class: 0x1ce6750, liberty_desire_define: None },
+    Interaction { key: "conscript_general", token: 0x35fc, object: 0x1fd5438, class: 0x1ce63d8, liberty_desire_define: None },
+    Interaction { key: "force_isolation", token: 0x35fd, object: 0x1fd5448, class: 0x1ce6420, liberty_desire_define: None },
+    Interaction { key: "press_sailors", token: 0x33b4, object: 0x1fd5458, class: 0x1ce6390, liberty_desire_define: None },
+    Interaction { key: "allow_settlement_growth", token: 0x3a94, object: 0x1fd5468, class: 0x1ce6348, liberty_desire_define: None },
+    Interaction { key: "block_settlement_growth", token: 0x3a93, object: 0x1fd5478, class: 0x1ce6300, liberty_desire_define: None },
 ];
+
+/// A subject's unclamped liberty desire in integer thousandths, as the game
+/// computes it from modifiers, relations and active subject interactions:
+/// `(subject, out, modifiers_values, tooltip_or_null, indent, invert_colors) -> out`.
+const LIBERTY_DESIRE: GameFunction<6> = GameFunction::at(0x3ca1a0);
+/// `NCountry` defines in integer thousandths: disloyalty threshold, clamped
+/// effective bounds, per-source influence clamp bounds, and the four ongoing
+/// interactions added directly in `0x3ca1a0`.
+const HIGH_LIBERTY_DESIRE: usize = 0x233daf0;
+const MIN_LIBERTY_DESIRE: usize = 0x233dda4;
+const MAX_LIBERTY_DESIRE: usize = 0x233dbcc;
+const MIN_LIBERTY_DESIRE_INFLUENCE: usize = 0x233ddf4;
+const MAX_LIBERTY_DESIRE_INFLUENCE: usize = 0x233dda8;
+const EMBARGO_RIVALS_LIBERTY: usize = 0x233dd50;
+const SUPPORT_LOYALISTS_LIBERTY: usize = 0x233dd54;
+const SEND_OFFICERS_LIBERTY: usize = 0x233dd48;
+const DIVERT_TRADE_LIBERTY: usize = 0x233dd4c;
 
 /// An interaction's methods, by vtable offset: its name, (interaction, out
 /// `std::string`), localized; its own conditions, (interaction, command,
@@ -225,8 +245,67 @@ pub fn points() -> Vec<Point> {
         Point::keep(MAY_RELEASE, "48 89 5c 24 10 48 89 74 24 20 55 57 41 54 41 56 41 57", "may release a colony"),
         Point::keep(0x2a1b69usize, "ba 92 29 00 00", "release colony command's subject").uses(&[SUBJECT_TOKEN as usize]),
         Point::keep(0x2a1c0ausize, "ba 93 29 00 00", "release colony command's overlord").uses(&[OVERLORD_TOKEN as usize]),
+        // Subject liberty desire calculation, bounds, disloyalty threshold,
+        // per-source influence clamp and the four single-define ongoing
+        // subject interactions read directly inside `0x3ca1a0`.
+        Point::keep(LIBERTY_DESIRE, "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 53 56 57", "subject liberty desire"),
+        Point::keep(0x3cd790usize, "41 8b 08 44 8b 05 5a 06 f7 01 8b 05 08 06 f7 01", "liberty desire influence clamp")
+            .uses(&[MIN_LIBERTY_DESIRE_INFLUENCE, MAX_LIBERTY_DESIRE_INFLUENCE]),
+        Point::keep(0x4a7ab4usize, "4c 8d 05 35 60 e9 01", "HIGH_LIBERTY_DESIRE define").uses(&[HIGH_LIBERTY_DESIRE]),
+        Point::keep(0x4acddfusize, "4c 8d 05 be 0f e9 01", "MIN_LIBERTY_DESIRE define").uses(&[MIN_LIBERTY_DESIRE]),
+        Point::keep(0x4ace6cusize, "4c 8d 05 59 0d e9 01", "MAX_LIBERTY_DESIRE define").uses(&[MAX_LIBERTY_DESIRE]),
+        Point::keep(0x3ccd83usize, "8b 05 c7 0f f7 01 89 44 24 40 4c 8d 44 24 40 48 8d 54 24 48 e8 f4 09 00 00", "embargo_rivals liberty desire")
+            .uses(&[EMBARGO_RIVALS_LIBERTY]),
+        Point::keep(0x3cce7eusize, "8b 05 d0 0e f7 01 89 44 24 40 4c 8d 44 24 40 48 8d 54 24 48 e8 f9 08 00 00", "support_loyalists liberty desire")
+            .uses(&[SUPPORT_LOYALISTS_LIBERTY]),
+        Point::keep(0x3ccf77usize, "8b 05 cb 0d f7 01 89 44 24 40 4c 8d 44 24 40 48 8d 54 24 48 e8 00 08 00 00", "send_officers liberty desire")
+            .uses(&[SEND_OFFICERS_LIBERTY]),
+        Point::keep(0x3cd070usize, "8b 05 d6 0c f7 01 89 44 24 40 4c 8d 44 24 40 48 8d 54 24 48 e8 07 07 00 00", "divert_trade liberty desire")
+            .uses(&[DIVERT_TRADE_LIBERTY]),
     ]);
     points
+}
+
+/// Matches the game's clamp order (`min` wins when `min > max`) without panicking.
+fn clamp_i32(value: i32, min: i32, max: i32) -> i32 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
+/// Live liberty desire of one of the player's subjects, computed through the
+/// game's own `0x3ca1a0` and clamped with its `MIN_LIBERTY_DESIRE`,
+/// `MAX_LIBERTY_DESIRE` and `HIGH_LIBERTY_DESIRE` defines.
+pub fn liberty_desire(Session { m, ctx, .. }: Session, args::LibertyDesire { subject }: args::LibertyDesire) -> GResult<SubjectLibertyDesire> {
+    let subject = countries::named(m, &ctx, subject)?;
+    let country = subject_of(m, &ctx, subject)?;
+    let values = modifiers::values(m, country)?;
+    let mut raw = 0i32;
+    let out = &mut raw as *mut i32 as usize;
+    if LIBERTY_DESIRE.call(m, [country, out, values, 0, 0, 0])? != out {
+        return Err("liberty desire getter returned an unexpected pointer".to_string().into());
+    }
+    let min = m.i32(m.at(MIN_LIBERTY_DESIRE))?;
+    let max = m.i32(m.at(MAX_LIBERTY_DESIRE))?;
+    let disloyal_at = m.i32(m.at(HIGH_LIBERTY_DESIRE))?;
+    let liberty_desire = clamp_i32(raw, min, max);
+    Ok(SubjectLibertyDesire { liberty_desire, raw, disloyal_at, disloyal: liberty_desire >= disloyal_at })
+}
+
+/// The immediate change to a subject's raw liberty desire if `i` is toggled
+/// now (negative when cancelling an active interaction), matching `0x3ca1a0`.
+fn liberty_desire_change(m: &Memory, i: &Interaction, active: bool) -> GResult<Option<i32>> {
+    let Some(define) = i.liberty_desire_define else {
+        return Ok(None);
+    };
+    let min = m.i32(m.at(MIN_LIBERTY_DESIRE_INFLUENCE))?;
+    let max = m.i32(m.at(MAX_LIBERTY_DESIRE_INFLUENCE))?;
+    let effect = clamp_i32(m.i32(m.at(define))?, min, max);
+    Ok(Some(if active { effect.saturating_neg() } else { effect }))
 }
 
 /// The interactions the game has for the player toward `subject`: those
@@ -245,11 +324,12 @@ pub fn options(Session { m, ctx, .. }: Session, args::Options { subject }: args:
         let (can, reasons) = judge(&text)?;
         let name = game_text::plain(&game_string::written(m, |s| m.call(m.vslot(object, NAME)?, &[object, s]))?.1).trim().to_string();
         let choice = if can { Choice::can(Vec::new()) } else { Choice::cannot(reasons, Vec::new()) };
-        listed.push(Listed { interaction: i.key.into(), name, active, choice });
+        let liberty_desire_change = liberty_desire_change(m, i, active)?;
+        listed.push(Listed { interaction: i.key.into(), name, active, liberty_desire_change, choice });
     }
     if let Some(choice) = release_choice(m, &ctx, subject, country)? {
         let name = super::content::name(m, "SUBJECT_RELEASE_COLONY")?;
-        listed.push(Listed { interaction: RELEASE_COLONY.into(), name, active: false, choice });
+        listed.push(Listed { interaction: RELEASE_COLONY.into(), name, active: false, liberty_desire_change: None, choice });
     }
     Ok(listed)
 }
@@ -402,6 +482,7 @@ fn letters(tag: Tag) -> String {
 
 crate::capabilities::catalogue::bind! {
     eu4_harmony_remote::subjects: SubjectRequest => SubjectAnswer;
+    LibertyDesire => liberty_desire;
     Options => options;
     Interact => interact;
 }
@@ -452,6 +533,21 @@ mod tests {
             game_tag(b"SER", 2)
         }
 
+        extern "C" fn stub_modifiers(at: usize) -> usize {
+            at
+        }
+
+        extern "C" fn stub_liberty_desire(_country: usize, out: *mut i32, _values: usize, _text: usize, _indent: usize, _invert: usize) -> usize {
+            unsafe {
+                *out = STUB_RAW_LD.with(|c| c.get());
+            }
+            out as usize
+        }
+
+        thread_local! {
+            static STUB_RAW_LD: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+        }
+
         /// Turkey, its subject Serbia and Wallachia, a country of its own,
         /// with every interaction where the game keeps it, none for the
         /// player's country. Runs `action` over Turkey's session.
@@ -464,7 +560,19 @@ mod tests {
                     .i32(i.object + 8, i.token as i32)
                     .u64(i.class + FOR_OVERLORD, not_for_the_overlord as *const () as u64);
             }
-            let size = OVERLORD_VALID + 1;
+            image
+                .function(modifiers::OF_COUNTRY.rva(), stub_modifiers as *const ())
+                .function(LIBERTY_DESIRE.rva(), stub_liberty_desire as *const ())
+                .i32(HIGH_LIBERTY_DESIRE, 50_000)
+                .i32(MIN_LIBERTY_DESIRE, 0)
+                .i32(MAX_LIBERTY_DESIRE, 100_000)
+                .i32(MIN_LIBERTY_DESIRE_INFLUENCE, -100_000)
+                .i32(MAX_LIBERTY_DESIRE_INFLUENCE, 100_000_000)
+                .i32(EMBARGO_RIVALS_LIBERTY, 5_000)
+                .i32(SUPPORT_LOYALISTS_LIBERTY, -20_000)
+                .i32(SEND_OFFICERS_LIBERTY, -10_000)
+                .i32(DIVERT_TRADE_LIBERTY, 30_000);
+            let size = (OVERLORD_VALID + 1).max(country_fields::MODIFIERS + 16);
             let (turkey, wallachia) = (Object::country(tur(), size), Object::country(wal(), size));
             let serbia = Object::country(ser(), size).u64(country_fields::OVERLORD, tur().0);
             let countries = Object::countries(&[&turkey, &serbia, &wallachia]);
@@ -474,9 +582,60 @@ mod tests {
             result
         }
 
-        fn refused(result: GResult<()>) -> (Status, String) {
-            let Err(Fail { status, message }) = result else { panic!("the interaction was carried out") };
+        fn refused<T>(result: GResult<T>) -> (Status, String) {
+            let Err(Fail { status, message }) = result else { panic!("expected refusal") };
             (status, message)
+        }
+
+        #[test]
+        fn liberty_desire_clamps_raw_and_checks_disloyalty_threshold() {
+            let read = |raw: i32| {
+                STUB_RAW_LD.with(|c| c.set(raw));
+                let mut got = None;
+                turkey(|s| {
+                    got = Some(super::super::liberty_desire(s, args::LibertyDesire { subject: CountryTag(*b"SER") })?);
+                    Ok(())
+                })
+                .unwrap();
+                got.unwrap()
+            };
+            assert_eq!(read(-15_000), SubjectLibertyDesire { liberty_desire: 0, raw: -15_000, disloyal_at: 50_000, disloyal: false });
+            assert_eq!(read(49_999), SubjectLibertyDesire { liberty_desire: 49_999, raw: 49_999, disloyal_at: 50_000, disloyal: false });
+            assert_eq!(read(50_000), SubjectLibertyDesire { liberty_desire: 50_000, raw: 50_000, disloyal_at: 50_000, disloyal: true });
+            assert_eq!(read(135_000), SubjectLibertyDesire { liberty_desire: 100_000, raw: 135_000, disloyal_at: 50_000, disloyal: true });
+
+            let mut not_subject = None;
+            let mut missing = None;
+            turkey(|s| {
+                not_subject = Some(refused(super::super::liberty_desire(s, args::LibertyDesire { subject: CountryTag(*b"WAL") })));
+                missing = Some(refused(super::super::liberty_desire(s, args::LibertyDesire { subject: CountryTag(*b"QQQ") })));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(not_subject.unwrap(), (Status::Rejected, "WAL is not a subject of the player's".into()));
+            assert_eq!(missing.unwrap().0, Status::NotFound);
+        }
+
+        #[test]
+        fn liberty_desire_change_reads_clamped_defines_and_flips_sign_when_active() {
+            let image = Image::new();
+            image
+                .i32(MIN_LIBERTY_DESIRE_INFLUENCE, -100_000)
+                .i32(MAX_LIBERTY_DESIRE_INFLUENCE, 40_000)
+                .i32(EMBARGO_RIVALS_LIBERTY, 5_000)
+                .i32(SUPPORT_LOYALISTS_LIBERTY, -20_000)
+                .i32(SEND_OFFICERS_LIBERTY, -10_000)
+                .i32(DIVERT_TRADE_LIBERTY, 55_000);
+            let m = image.memory();
+            let find = |key: &str| INTERACTIONS.iter().find(|i| i.key == key).unwrap();
+            assert_eq!(super::super::liberty_desire_change(m, find("embargo_rivals"), false).unwrap(), Some(5_000));
+            assert_eq!(super::super::liberty_desire_change(m, find("embargo_rivals"), true).unwrap(), Some(-5_000));
+            assert_eq!(super::super::liberty_desire_change(m, find("support_loyalists"), false).unwrap(), Some(-20_000));
+            assert_eq!(super::super::liberty_desire_change(m, find("support_loyalists"), true).unwrap(), Some(20_000));
+            assert_eq!(super::super::liberty_desire_change(m, find("send_officers"), false).unwrap(), Some(-10_000));
+            assert_eq!(super::super::liberty_desire_change(m, find("divert_trade"), false).unwrap(), Some(40_000));
+            assert_eq!(super::super::liberty_desire_change(m, find("divert_trade"), true).unwrap(), Some(-40_000));
+            assert_eq!(super::super::liberty_desire_change(m, find("scutage"), false).unwrap(), None);
         }
 
         #[test]
