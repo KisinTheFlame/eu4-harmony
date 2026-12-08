@@ -4,7 +4,7 @@ use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self, SpeedUp};
 
 /// Every speed-up, in the order the report names them.
-pub(crate) static ALL: [&SpeedUp; 50] = [
+pub(crate) static ALL: [&SpeedUp; 51] = [
     &eu4_harmony_core_speed::pops::SPEED_UP,
     &eu4_harmony_core_render::drawing::SPEED_UP,
     &eu4_harmony_core_speed::loading::music::SPEED_UP,
@@ -32,6 +32,7 @@ pub(crate) static ALL: [&SpeedUp; 50] = [
     &eu4_harmony_core_speed::loading::trigger_profile::SPEED_UP,
     &eu4_harmony_core_speed::loading::loading_screen::SPEED_UP,
     &eu4_harmony_core_speed::loading::dlc_verify::SPEED_UP,
+    &eu4_harmony_core_speed::memory::scope_names::SPEED_UP,
     &eu4_harmony_core_speed::saving::background::SPEED_UP,
     &eu4_harmony_core_speed::saving::stored::SPEED_UP,
     &eu4_harmony_core_speed::saving::parallel::SPEED_UP,
@@ -101,7 +102,7 @@ mod tests {
         for (i, s) in ALL.iter().enumerate() {
             assert!(ALL[..i].iter().all(|t| t.name != s.name), "{} twice", s.name);
             assert!(ALL.iter().all(|t| t.group != s.name), "{} is a group's name too", s.name);
-            assert!(["frames", "loading", "saving", "ai"].contains(&s.group), "{}'s group {}", s.name, s.group);
+            assert!(["frames", "loading", "memory", "saving", "ai"].contains(&s.group), "{}'s group {}", s.name, s.group);
         }
         assert!(ALL.len() <= 64);
     }
