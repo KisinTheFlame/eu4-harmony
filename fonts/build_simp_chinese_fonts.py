@@ -8,13 +8,13 @@ static TrueType fonts tuned for EU4's DirectWrite grayscale rendering:
   interpolated at ``wght=435`` with anisotropic vertical stroke expansion
   (strengthening thin horizontal stems for 14-16 px screen legibility), strict
   ``1.000 em`` full-height Hanzi boxes, synced left sidebearings, calibrated
-  vertical metrics, and clean-room pure Cubic Bezier tabular digits (0-9) and
-  percent sign (%).
+  vertical metrics, and clean-room pure Cubic Bezier tabular digits (0-9),
+  percent sign (%), and hyphen-minus (-).
 - ``simp_chinese_default_heading.ttf`` (``HarmonySerifSC-Heading``):
   interpolated at ``wght=750`` with reinforced horizontal stems, balanced
   ``1.000 em`` full-height Hanzi boxes with clean inter-character breathing
-  room, and high-contrast pure Cubic Bezier display digits (0-9) and percent
-  sign (%).
+  room, and high-contrast pure Cubic Bezier display digits (0-9), percent
+  sign (%), and hyphen-minus (-).
 
 Both output fonts keep the full CJK Unified Ideographs block (U+4E00..U+9FFF)
 plus Latin/Greek/Cyrillic, punctuation, and symbols used by EU4 and mods.
@@ -87,12 +87,12 @@ KEEP_RANGES: tuple[tuple[int, int], ...] = (
     (0xFF00, 0xFFEF),  # Halfwidth and Fullwidth Forms
 )
 
-CUSTOM_BEZIER_CPS: frozenset[int] = frozenset(range(0x30, 0x3A)) | {0x25}
+CUSTOM_BEZIER_CPS: frozenset[int] = frozenset(range(0x30, 0x3A)) | {0x25, 0x2D}
 
 
 @dataclass(frozen=True)
 class DigitStyle:
-    """Parameters for the clean-room pure Cubic Bezier serif digits (0-9)."""
+    """Parameters for the clean-room pure Cubic Bezier serif digits (0-9) and numeric signs."""
 
     stem: float       # Main vertical stroke thickness
     thin: float       # Horizontal hairline thickness
@@ -104,6 +104,10 @@ class DigitStyle:
     serif_h: float    # Thickness of flat base serif
     bracket: float    # Curved bracket height on serif
     drop_r: float     # Teardrop bulb radius
+    minus_adv: int    # Advance width for ASCII '-' (U+002D)
+    minus_w: float    # Bar width for ASCII '-' (centered inside minus_adv)
+    minus_h: float    # Bar thickness for ASCII '-'
+    minus_y: float    # Vertical center for ASCII '-'
 
 
 @dataclass(frozen=True)
@@ -134,6 +138,10 @@ BODY_DIGITS = DigitStyle(
     serif_h=30.0,
     bracket=34.0,
     drop_r=47.0,
+    minus_adv=500,
+    minus_w=420.0,
+    minus_h=74.0,
+    minus_y=372.0,
 )
 
 HEADING_DIGITS = DigitStyle(
@@ -147,6 +155,10 @@ HEADING_DIGITS = DigitStyle(
     serif_h=36.0,
     bracket=38.0,
     drop_r=65.0,
+    minus_adv=510,
+    minus_w=430.0,
+    minus_h=92.0,
+    minus_y=386.0,
 )
 
 SPECS: tuple[FontSpec, ...] = (
@@ -764,6 +776,19 @@ def _make_serif_digits(s: DigitStyle) -> dict[str, tuple[list[tuple[Contour, boo
         pct_adv,
     )
 
+    # -: Wide, vertically centered hyphen-minus aligned with tabular digits and '+'
+    # so negative UI values match the Chinese language mod's advance and visual weight.
+    mx0 = round((s.minus_adv - s.minus_w) * 0.5)
+    mx1 = mx0 + round(s.minus_w)
+    my0 = round(s.minus_y - s.minus_h * 0.5)
+    my1 = my0 + round(s.minus_h)
+    c_minus = Contour()
+    c_minus.line(mx0, my0)
+    c_minus.line(mx0, my1)
+    c_minus.line(mx1, my1)
+    c_minus.line(mx1, my0)
+    digits["-"] = ([(c_minus, True)], s.minus_adv)
+
     return digits
 
 
@@ -913,7 +938,7 @@ def build_font(source: Path, out_dir: Path, spec: FontSpec, workers: int) -> Pat
     tasks: list[tuple[str, list, float, float, float, float]] = []
     for gname in font.getGlyphOrder():
         if gname in custom_bezier_glyphs:
-            # ASCII 0-9 and '%' are replaced with clean-room pure Cubic Bezier glyphs below.
+            # ASCII 0-9, '%', and '-' are replaced with clean-room custom glyphs below.
             continue
         g = glyf[gname]
         if g.numberOfContours == 0:
@@ -968,7 +993,7 @@ def build_font(source: Path, out_dir: Path, spec: FontSpec, workers: int) -> Pat
                     hmtx[gname] = (orig_adv, g.xMin)
             glyf[gname] = g
 
-    # Replace ASCII 0-9 and '%' with clean-room pure Cubic Bezier glyphs.
+    # Replace ASCII 0-9, '%', and '-' with clean-room custom glyphs.
     bezier_glyphs = _make_serif_digits(spec.digits)
     for gname, ch in custom_bezier_glyphs.items():
         contours, adv = bezier_glyphs[ch]
