@@ -6173,7 +6173,11 @@
 "0x170df00" = { kind = "function", name = "text lexer quoted string", notes = ["game/program/saves.md"] }
 "0x170df2e" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x170e700" = { kind = "function", name = "script lexer next token", notes = ["game/interface/unicode-text.md", "game/program/loading.md", "game/program/saves.md", "game/scripts/runtime.md"] }
+"0x170e722" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x170e727" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x170e77c" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x170e8bf" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x170ea71" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x170ebf0" = { kind = "function", name = "binary save lexer next token", notes = ["game/interface/unicode-text.md", "game/program/saves.md"] }
 "0x170f9b0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x170ffe0" = { kind = "function", notes = ["game/interface/gui-loading.md", "game/program/localisation-loading.md", "game/program/startup.md"] }

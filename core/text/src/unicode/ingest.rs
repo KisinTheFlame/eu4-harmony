@@ -158,6 +158,12 @@ pub(super) fn localisation_counts() -> (u64, u64, u64, u64) {
 // ---------- script & binary lexers ----------
 
 const TEXT_TOKEN: usize = 0x170e700;
+/// Comment branch (`!`, `#`, `;`) recursive vtable call in `0x170e700`:
+/// `mov rax, [rdi]; mov rcx, rdi; call [rax+8]; jmp 0x170ea71`.
+const TEXT_COMMENT_TAIL: usize = 0x170e8bf;
+/// Epilogue of `0x170e700` restoring `r13, rsi, r15, rbx, rbp`, releasing
+/// `0x40` stack bytes, and popping `rdi`.
+const TEXT_EPILOGUE: usize = 0x170ea71;
 const BINARY_TOKEN: usize = 0x170ebf0;
 const LEXER_STREAM: usize = 0x08;
 const TEXT: usize = 0x18;
@@ -175,16 +181,54 @@ static DECODED: AtomicU64 = AtomicU64::new(0);
 static NORMALIZED: AtomicU64 = AtomicU64::new(0);
 static BOM_SKIPPED: AtomicU64 = AtomicU64::new(0);
 
+resume!(COMMENT_TAIL_RESUME: TEXT_TOKEN_AT = TEXT_TOKEN);
+
+/// Unwinds `0x170e700`'s stack frame at the comment-line recursive call
+/// (`0x170e8bf`) and tail-jumps directly to `TEXT_ORIGINAL` when the vtable
+/// slot still points to `0x170e700`.
+///
+/// Vanilla `0x170e700` skips each `!`/`#`/`;` comment line by recursing through
+/// `vtable + 8` (80 bytes per frame). With `text_token` hooked via
+/// `#[called_by_game]` + `guarded`, every recursive comment line otherwise adds
+/// a full Rust `catch_unwind` frame (~448–480 bytes per line), exhausting the
+/// 4 MiB thread stack on script files containing thousands of consecutive
+/// comment lines. Unwinding `0x170e700`'s frame and tail-jumping to
+/// `TEXT_ORIGINAL` makes consecutive comment lines O(1) stack and avoids
+/// re-entering `text_token` until the final token or EOF returns.
+#[unsafe(naked)]
+extern "C" fn comment_tail_stub() {
+    std::arch::naked_asm!(
+        "mov rcx, rdi",
+        "mov rax, [rcx]",
+        "mov rax, [rax + 8]",
+        "mov r13, [rsp + 0x30]",
+        "mov rsi, [rsp + 0x60]",
+        "mov r15, [rsp + 0x20]",
+        "mov rbx, [rsp + 0x50]",
+        "mov rbp, [rsp + 0x58]",
+        "add rsp, 0x40",
+        "pop rdi",
+        "cmp rax, qword ptr [rip + {text_token}]",
+        "jne 2f",
+        "mov rax, qword ptr [rip + {text_original}]",
+        "2:",
+        "jmp rax",
+        text_token = sym TEXT_TOKEN_AT,
+        text_original = sym TEXT_ORIGINAL,
+    );
+}
+
 type NextToken = unsafe extern "C" fn(usize) -> i32;
 type StreamReadBytes = unsafe extern "C" fn(usize, *mut u8, i32) -> u8;
 type StreamSeek = unsafe extern "C" fn(usize, i32) -> u8;
 type StreamPosition = unsafe extern "C" fn(usize) -> i64;
 
 thread_local! {
-    /// Recursion depth in `next_token`: `0x170e700` skips comment lines (`#`,
-    /// `!`, `;`) by tail-recursing through vtable `+0x08`, so only the
-    /// outermost call may skip a BOM or normalize the finished token (preventing
-    /// non-idempotent double normalization after comments).
+    /// Recursion depth in `next_token`: `comment_tail_stub` eliminates the
+    /// normal `0x170e700` comment-line recursion in O(1) stack, while this
+    /// counter remains as a re-entrancy guard if any indirect or subclass
+    /// vtable path re-enters `next_token_with` (preventing non-idempotent
+    /// double normalization or duplicate BOM skips).
     static NEXT_TOKEN_DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -362,7 +406,17 @@ pub(super) fn points() -> Vec<Point> {
         // How the import reads its context and calls the registration.
         Point::keep(0x16fd720usize, "48 8b 84 24 a0 00 00 00 48 8b 48 10 44 8b 08 0f b6 50 04 eb 2d", "localisation import context"),
         Point::replace(TEXT_TOKEN, "40 57 48 83 ec 40 80 b9 1c 02 00 00 01 48 8b f9", "script lexer next token", text_token as NextToken, &TEXT_ORIGINAL),
-        Point::keep(0x170e727usize, "48 8b 59 08 48 8b cb 48 89 6c 24 58 48 8b 03 ff 50 08", "script lexer stream read").uses(&[LEXER_STREAM]),
+        Point::keep(0x170e722usize, "48 89 5c 24 50 48 8b 59 08 48 8b cb 48 89 6c 24 58 48 8b 03 ff 50 08", "script lexer prologue spills and stream read")
+            .uses(&[LEXER_STREAM]),
+        Point::keep(0x170e77cusize, "48 89 74 24 60 4c 89 6c 24 30 4c 89 7c 24 20", "script lexer callee-saved spills"),
+        Point::jump(
+            TEXT_COMMENT_TAIL,
+            "48 8b 07 48 8b cf ff 50 08 e9 a4 01 00 00",
+            "script lexer comment tail call",
+            comment_tail_stub as *const () as usize,
+            &COMMENT_TAIL_RESUME,
+        ),
+        Point::keep(TEXT_EPILOGUE, "4c 8b 6c 24 30 48 8b 74 24 60 4c 8b 7c 24 20 48 8b 5c 24 50 48 8b 6c 24 58 48 83 c4 40 5f c3", "script lexer epilogue"),
         Point::keep(0x171ee10usize, "0f b6 41 0c 48 8b d1 3c 0a 75 03 ff 41 08 80 79 0d 00", "memory stream last char and putback").uses(&[STREAM_LAST_CHAR]),
         Point::keep(0x1710680usize, "40 53 48 83 ec 20 0f b6 41 0c 48 8b d9 3c 0a 75 03 ff 41 08 80 79 0d 00", "file stream last char and putback")
             .uses(&[STREAM_LAST_CHAR]),
@@ -587,5 +641,106 @@ mod tests {
         let mut unknown = make(b"\xef\xbb\xbfabc");
         assert!(!unsafe { skip_utf8_bom(&raw mut unknown as usize, vt_addr + 8, vt_addr + 16) });
         assert_eq!(unknown.pos, 0);
+    }
+
+    #[test]
+    fn text_original_is_pointer_sized_for_comment_tail_stub() {
+        use std::sync::atomic::AtomicUsize;
+        assert_eq!(std::mem::size_of::<Function<NextToken>>(), std::mem::size_of::<AtomicUsize>());
+        assert_eq!(std::mem::align_of::<Function<NextToken>>(), std::mem::align_of::<AtomicUsize>());
+        assert!(points().iter().any(|p| p.what == "script lexer comment tail call"));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn comment_tail_stub_runs_in_constant_stack_preserves_registers_and_supports_fallback() {
+        #[repr(C)]
+        struct FakeLexer {
+            vtable: *const [usize; 2],
+            remaining: u32,
+            fallback_hit: u32,
+            fallback_rsp_mod16: u32,
+        }
+
+        // Mirrors 0x170e700's exact prologue, callee-saved register spills, and
+        // jump into `comment_tail_stub` while clobbering every spilled register
+        // to prove `comment_tail_stub` restores them all.
+        #[unsafe(naked)]
+        unsafe extern "C" fn fake_original_lexer(_lexer: usize) -> i32 {
+            std::arch::naked_asm!(
+                "push rdi",
+                "sub rsp, 0x40",
+                "mov rdi, rcx",
+                "mov [rsp + 0x50], rbx",
+                "mov [rsp + 0x58], rbp",
+                "mov [rsp + 0x60], rsi",
+                "mov [rsp + 0x30], r13",
+                "mov [rsp + 0x20], r15",
+                "mov ebx, 0x11111111",
+                "mov ebp, 0x22222222",
+                "mov esi, 0x33333333",
+                "mov r13d, 0x44444444",
+                "mov r15d, 0x55555555",
+                "mov eax, dword ptr [rdi + 8]",
+                "test eax, eax",
+                "jz 2f",
+                "dec eax",
+                "mov dword ptr [rdi + 8], eax",
+                "jmp {stub}",
+                "2:",
+                "mov r13, [rsp + 0x30]",
+                "mov rsi, [rsp + 0x60]",
+                "mov r15, [rsp + 0x20]",
+                "mov rbx, [rsp + 0x50]",
+                "mov rbp, [rsp + 0x58]",
+                "add rsp, 0x40",
+                "pop rdi",
+                "mov eax, 7",
+                "ret",
+                stub = sym comment_tail_stub,
+            );
+        }
+
+        // Alternate vtable +8 target verifying fallback dispatch (`jne 2f`) and
+        // Windows x64 entry stack alignment (`rsp % 16 == 8`).
+        #[unsafe(naked)]
+        unsafe extern "C" fn fake_fallback_next(_lexer: usize) -> i32 {
+            std::arch::naked_asm!("mov dword ptr [rcx + 12], 1", "mov rax, rsp", "and eax, 0xf", "mov dword ptr [rcx + 16], eax", "mov eax, 42", "ret",);
+        }
+
+        struct RestoreSlots {
+            token_at: usize,
+            original: usize,
+        }
+        impl Drop for RestoreSlots {
+            fn drop(&mut self) {
+                TEXT_TOKEN_AT.store(self.token_at, Ordering::Release);
+                TEXT_ORIGINAL.slot().store(self.original, Ordering::Release);
+            }
+        }
+
+        let _restore = RestoreSlots { token_at: TEXT_TOKEN_AT.load(Ordering::Acquire), original: TEXT_ORIGINAL.address() };
+        const FAKE_HOOKED_ENTRY: usize = 0x1234_5678;
+        TEXT_TOKEN_AT.store(FAKE_HOOKED_ENTRY, Ordering::Release);
+        TEXT_ORIGINAL.slot().store(fake_original_lexer as *const () as usize, Ordering::Release);
+
+        // Matched vtable +8 path: 25,000 consecutive comment iterations would
+        // overflow the default 1 MiB Rust test-thread stack if not tail-jumped.
+        let matched_vt = [0usize, FAKE_HOOKED_ENTRY];
+        let mut matched_lexer = FakeLexer { vtable: &raw const matched_vt, remaining: 25_000, fallback_hit: 0, fallback_rsp_mod16: 0 };
+        let res = unsafe { fake_original_lexer(&raw mut matched_lexer as usize) };
+        assert_eq!(res, 7);
+        assert_eq!(matched_lexer.remaining, 0);
+        assert_eq!(matched_lexer.fallback_hit, 0);
+
+        // Fallback vtable +8 path (`jne 2f`): jumps directly to alternate target
+        // with proper x64 entry alignment (`rsp % 16 == 8`).
+        let fallback_vt = [0usize, fake_fallback_next as *const () as usize];
+        let mut fallback_lexer = FakeLexer { vtable: &raw const fallback_vt, remaining: 1, fallback_hit: 0, fallback_rsp_mod16: 0 };
+        let fallback_res = unsafe { fake_original_lexer(&raw mut fallback_lexer as usize) };
+        assert_eq!(fallback_res, 42);
+        assert_eq!(fallback_lexer.remaining, 0);
+        assert_eq!(fallback_lexer.fallback_hit, 1);
+        assert_eq!(fallback_lexer.fallback_rsp_mod16, 8);
     }
 }
