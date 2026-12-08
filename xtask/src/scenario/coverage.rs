@@ -112,37 +112,14 @@ mod tests {
         keys
     }
 
-    /// Extracts every `mod <name>;` listed in `core/repairs/src/lib.rs` `REPAIRS`.
-    fn declared_repairs() -> Vec<String> {
-        let src = include_str!("../../../core/repairs/src/lib.rs");
-        let start = src.find("const REPAIRS:").expect("REPAIRS table in core/repairs/src/lib.rs");
-        let table = &src[start..];
-        let end = table.find("];").expect("end of REPAIRS table");
-        table[..end]
-            .lines()
-            .filter_map(|line| {
-                let trimmed = line.trim();
-                let name = trimmed.strip_suffix("::REPAIR,")?;
-                Some(name.to_string())
-            })
-            .collect()
+    /// Every declared native repair exported directly by `eu4-harmony-core-repairs`.
+    fn declared_repairs() -> Vec<&'static str> {
+        eu4_harmony_core_repairs::repair_names().collect()
     }
 
-    /// Extracts every checkable speed-up name from `core/src/app/speed_registry.rs`.
-    fn declared_checkable_speedups() -> Vec<String> {
-        let src = include_str!("../../../core/src/app/speed_registry.rs").replace("\r\n", "\n");
-        let start = src.find("fn only_what_can_be_checked_is_and_the_game_s_path_comes_first").expect("checkable speed-up test in speed_registry.rs");
-        let body = &src[start..];
-        let arr_start = body.find("[\n").expect("checkable array start");
-        let arr_end = body[arr_start..].find("]").expect("checkable array end");
-        body[arr_start..arr_start + arr_end]
-            .lines()
-            .filter_map(|line| {
-                let trimmed = line.trim();
-                let inner = trimmed.strip_prefix('"')?.split('"').next()?;
-                Some(inner.to_string())
-            })
-            .collect()
+    /// Every checkable speed-up exported directly by `eu4-harmony-core-speed`.
+    fn declared_checkable_speedups() -> Vec<&'static str> {
+        eu4_harmony_core_speed::ALL.iter().filter(|s| s.checkable).map(|s| s.name).collect()
     }
 
     #[test]
@@ -232,9 +209,9 @@ mod tests {
         ];
         let release = expanded(&["release".into()]);
         let declared = declared_repairs();
-        assert!(declared.len() >= 20, "failed to parse REPAIRS: {declared:?}");
+        assert!(declared.len() >= 20, "unexpectedly few declared repairs: {declared:?}");
         for repair in &declared {
-            let entry = REGISTRY.iter().find(|(r, _)| r == &repair.as_str());
+            let entry = REGISTRY.iter().find(|(r, _)| r == repair);
             let Some((_, target)) = entry else {
                 panic!("native repair {repair:?} is not mapped in coverage::REGISTRY; assign a release scenario or exemption");
             };
@@ -250,7 +227,7 @@ mod tests {
         let release = expanded(&["release".into()]);
         assert!(release.iter().any(|s| s == "checked"), "`checked` must be in `release`");
         let declared = declared_checkable_speedups();
-        assert_eq!(declared.len(), 25, "expected 25 checkable speed-ups, parsed {declared:?}");
+        assert_eq!(declared.len(), 25, "expected 25 checkable speed-ups, found {declared:?}");
         for name in &declared {
             assert!(!name.is_empty());
         }

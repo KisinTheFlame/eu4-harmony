@@ -16,6 +16,8 @@ use crate::{Args, Result};
 pub use course::{Run, Starting};
 use machine::ThisComputer;
 use record::Claim;
+#[cfg(test)]
+pub use record::Process;
 pub use record::{GameEnd, AT_ONCE};
 use std::{path::Path, time::Duration};
 

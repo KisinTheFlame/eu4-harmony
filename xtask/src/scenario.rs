@@ -44,6 +44,7 @@ use crate::{
     files, repo, Result,
 };
 use eu4_harmony_folders::UserFolder;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -138,8 +139,8 @@ impl Parameters {
         }
     }
 
-    fn json(&self) -> Value {
-        json!(self.0)
+    fn map(&self) -> BTreeMap<String, Value> {
+        self.0.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect()
     }
 }
 
@@ -401,7 +402,7 @@ pub fn run(raw: &[String]) -> Result<()> {
     if let Some(dir) = &asked.from_report {
         let path = dir.join("report.json");
         let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let report: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{}: {e}", path.display()))?;
+        let report: ScenarioReport = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{}: {e}", path.display()))?;
         write(&dir.join("report.md"), &markdown(&report))?;
         println!("report: {}", dir.join("report.md").display());
         return Ok(());
@@ -487,11 +488,119 @@ unsafe extern "system" fn on_ctrl(kind: u32) -> windows_sys::core::BOOL {
     0
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Passed,
+    Failed,
+    Crashed,
+    Hung,
+    Unfinished,
+    #[serde(rename = "not played")]
+    NotPlayed,
+}
+
+impl Outcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Crashed => "crashed",
+            Self::Hung => "hung",
+            Self::Unfinished => "unfinished",
+            Self::NotPlayed => "not played",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct CrashEnded {
+    exit_code: String,
+    said: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct CrashSummary {
+    folder: Option<String>,
+    ended: Option<CrashEnded>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    exception: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stack: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    log: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    framework_log: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct RunEntry {
+    name: String,
+    about: String,
+    build: String,
+    #[serde(default)]
+    parameters: BTreeMap<String, Value>,
+    outcome: Outcome,
+    ended: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    minutes: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    games_beside: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alone: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    framework_troubles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    game_error_log_issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unexpected_crashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crash: Option<CrashSummary>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    record: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct ScenarioReport {
+    date: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    owner: String,
+    #[serde(default)]
+    scenarios: Vec<RunEntry>,
+    #[serde(default)]
+    to_come: Vec<String>,
+}
+
+/// Internal seam for external runner side effects (`claim::user_dir`,
+/// `cdb.exe` dump stack reading, and `alone` wait sleep) so [`play_with`]'s
+/// release-gate verdict pipeline is unit-tested in-process over temp folders.
+trait RunnerEnv {
+    fn user_dir(&self, owner: &str) -> Result<PathBuf>;
+    fn read_dump_stack(&self, dump: &Path, log: &Path, build: &Path) -> Vec<String>;
+    fn sleep_alone(&self);
+}
+
+struct RealEnv;
+
+impl RunnerEnv for RealEnv {
+    fn user_dir(&self, owner: &str) -> Result<PathBuf> {
+        claim::user_dir(owner)
+    }
+
+    fn read_dump_stack(&self, dump: &Path, log: &Path, build: &Path) -> Vec<String> {
+        crate::crash_dump::read_tail(dump, log, &[build.to_path_buf()], &[".ecxr", "kn 20"], READING_A_DUMP, 24)
+    }
+
+    fn sleep_alone(&self) {
+        std::thread::sleep(Duration::from_secs(10));
+    }
+}
+
 /// Writes the report of the scenarios `played`; fails when one did not pass.
-fn reported(owner: &str, played: &[Value], out: &Path) -> Result<()> {
+fn reported(owner: &str, played: &[RunEntry], out: &Path) -> Result<()> {
     write_report(owner, played, &[], out)?;
     println!("report: {}", out.join("report.md").display());
-    let failed = played.iter().filter(|p| p["outcome"] != "passed").count();
+    let failed = played.iter().filter(|p| p.outcome != Outcome::Passed).count();
     if failed > 0 {
         return Err(format!("{failed} of {} scenarios did not pass", played.len()));
     }
@@ -500,8 +609,9 @@ fn reported(owner: &str, played: &[Value], out: &Path) -> Result<()> {
 
 /// Writes the report of the scenarios `played` so far, and of those still
 /// `to_come`, which a run in progress has.
-fn write_report(owner: &str, played: &[Value], to_come: &[&str], out: &Path) -> Result<()> {
-    let report = json!({ "date": stamp().0, "owner": owner, "scenarios": played, "to_come": to_come });
+fn write_report(owner: &str, played: &[RunEntry], to_come: &[&str], out: &Path) -> Result<()> {
+    let report =
+        ScenarioReport { date: stamp().0, owner: owner.to_string(), scenarios: played.to_vec(), to_come: to_come.iter().map(|s| (*s).to_string()).collect() };
     write(&out.join("report.json"), &serde_json::to_string_pretty(&report).expect("JSON"))?;
     write(&out.join("report.md"), &markdown(&report))
 }
@@ -530,7 +640,7 @@ fn play_at_once(playing: &[(&dyn Scenario, Parameters)], owner: &str, jobs: usiz
     let mut together: Vec<usize> = (0..playing.len()).filter(|&i| !playing[i].0.alone()).collect();
     together.sort_by_key(|&i| std::cmp::Reverse(playing[i].0.minutes()));
     let queue = Mutex::new(VecDeque::from(together));
-    let played: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; playing.len()]);
+    let played: Mutex<Vec<Option<RunEntry>>> = Mutex::new(vec![None; playing.len()]);
     let play_one = |i: usize| {
         let (scenario, parameters) = &playing[i];
         let entry = play_claimed(*scenario, parameters, &format!("{owner}-{}-{}", scenario.name(), suffix()), &build_of(i), game_dir, out);
@@ -538,7 +648,7 @@ fn play_at_once(playing: &[(&dyn Scenario, Parameters)], owner: &str, jobs: usiz
         played[i] = Some(entry);
         // The report so far, after each scenario: what a long run has come
         // to while it goes on.
-        let so_far: Vec<Value> = played.iter().flatten().cloned().collect();
+        let so_far: Vec<RunEntry> = played.iter().flatten().cloned().collect();
         let to_come: Vec<&str> = (0..playing.len()).filter(|&j| played[j].is_none()).map(|j| playing[j].0.name()).collect();
         if let Err(e) = write_report(owner, &so_far, &to_come, out) {
             println!("the report so far: {e}");
@@ -560,7 +670,7 @@ fn play_at_once(playing: &[(&dyn Scenario, Parameters)], owner: &str, jobs: usiz
     for i in (0..playing.len()).filter(|&i| playing[i].0.alone()) {
         play_one(i);
     }
-    let played: Vec<Value> = played.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().flatten().collect();
+    let played: Vec<RunEntry> = played.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().flatten().collect();
     reported(owner, &played, out)
 }
 
@@ -603,7 +713,7 @@ fn play_claimed(
     build: &std::result::Result<PathBuf, String>,
     game_dir: &Path,
     out: &Path,
-) -> Value {
+) -> RunEntry {
     let build = match (build, interrupted()) {
         (Err(e), _) => return not_played(scenario, parameters, e),
         (Ok(_), true) => return not_played(scenario, parameters, "the run was interrupted"),
@@ -656,10 +766,14 @@ fn builds(playing: &[(&dyn Scenario, Parameters)]) -> Vec<Build> {
 }
 
 /// Plays one scenario; its entry in the report.
-fn play(scenario: &dyn Scenario, parameters: &Parameters, game: &mut Game, owner: &str, build: &Path, out: &Path) -> Value {
+fn play(scenario: &dyn Scenario, parameters: &Parameters, game: &mut Game, owner: &str, build: &Path, out: &Path) -> RunEntry {
+    play_with(scenario, parameters, game, owner, build, out, &RealEnv)
+}
+
+fn play_with(scenario: &dyn Scenario, parameters: &Parameters, game: &mut Game, owner: &str, build: &Path, out: &Path, env: &dyn RunnerEnv) -> RunEntry {
     println!("playing {}", scenario.name());
     let began = Instant::now();
-    let user = claim::user_dir(owner).map(UserFolder::new);
+    let user = env.user_dir(owner).map(UserFolder::new);
     let crashes = user.as_ref().ok().and_then(|user| user.crash_folders().ok()).unwrap_or_default();
     let logs_before = user.as_ref().ok().map(logs::Mark::of);
     let mut record = json!({});
@@ -679,7 +793,7 @@ fn play(scenario: &dyn Scenario, parameters: &Parameters, game: &mut Game, owner
                 println!("{} waits up to {} min for the {} other game(s) running to end", scenario.name(), ALONE_WAIT.as_secs() / 60, others());
                 said = true;
             }
-            std::thread::sleep(Duration::from_secs(10));
+            env.sleep_alone();
         }
     }
     let beside = others();
@@ -688,13 +802,13 @@ fn play(scenario: &dyn Scenario, parameters: &Parameters, game: &mut Game, owner
     // start takes itself.
     let at_main_menu = if game.runs() { game.at_main_menu() } else { Ok(()) };
     let mut ended = at_main_menu.and_then(|()| scenario.play(game, parameters, &mut record));
-    let mut crash_value = None;
+    let mut crash_summary = None;
     match &ended {
         Err(Stop::Crashed(_)) => {
             // A game in its crash handler ends on its own once its dump is
             // written, with the exit code that says how it crashed.
             game.wait_gone(CRASH_HANDLER);
-            crash_value = Some(crash(owner, &crashes, game.ended(), build, &out.join(format!("{}-crash.log", scenario.name()))));
+            crash_summary = Some(crash(user.as_ref().ok(), &crashes, game.ended(), build, &out.join(format!("{}-crash.log", scenario.name())), env));
             game.end();
         }
         Err(Stop::Hung(_)) => game.end(),
@@ -722,147 +836,143 @@ fn play(scenario: &dyn Scenario, parameters: &Parameters, game: &mut Game, owner
         }
     }
     let (outcome, why) = match &ended {
-        Ok(()) => ("passed", None),
-        Err(Stop::Failed(why)) => ("failed", Some(why.clone())),
-        Err(Stop::Crashed(why)) => ("crashed", Some(why.clone())),
-        Err(Stop::Hung(why)) => ("hung", Some(why.clone())),
-        Err(Stop::Interrupted) => ("unfinished", Some("the run was interrupted".into())),
+        Ok(()) => (Outcome::Passed, None),
+        Err(Stop::Failed(why)) => (Outcome::Failed, Some(why.clone())),
+        Err(Stop::Crashed(why)) => (Outcome::Crashed, Some(why.clone())),
+        Err(Stop::Hung(why)) => (Outcome::Hung, Some(why.clone())),
+        Err(Stop::Interrupted) => (Outcome::Unfinished, Some("the run was interrupted".into())),
     };
     let mut entry = entry(scenario, parameters, outcome, why.as_deref());
-    entry["minutes"] = json!((began.elapsed().as_secs_f64() / 6.0).round() / 10.0);
-    entry["games_beside"] = json!(beside.max(game.beside()));
-    entry["alone"] = json!(scenario.alone());
-    if !troubles.is_empty() {
-        entry["framework_troubles"] = json!(troubles);
+    entry.minutes = Some((began.elapsed().as_secs_f64() / 6.0).round() / 10.0);
+    entry.games_beside = Some(beside.max(game.beside()));
+    entry.alone = Some(scenario.alone());
+    entry.framework_troubles = troubles.clone();
+    entry.game_error_log_issues = game_error_issues;
+    entry.unexpected_crashes = unexpected_crashes.iter().map(|p| p.display().to_string()).collect();
+    if let Some(mut crash_entry) = crash_summary {
+        crash_entry.framework_log = troubles;
+        entry.crash = Some(crash_entry);
     }
-    if !game_error_issues.is_empty() {
-        entry["game_error_log_issues"] = json!(game_error_issues);
-    }
-    if !unexpected_crashes.is_empty() {
-        entry["unexpected_crashes"] = json!(unexpected_crashes.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
-    }
-    if let Some(mut crash_entry) = crash_value {
-        if !troubles.is_empty() {
-            crash_entry["framework_log"] = json!(troubles);
-        }
-        entry["crash"] = crash_entry;
-    }
-    entry["record"] = record;
-    println!("{}: {outcome}{}", scenario.name(), why.map_or(String::new(), |w| format!(": {w}")));
+    entry.record = record;
+    println!("{}: {}{}", scenario.name(), outcome.as_str(), why.map_or(String::new(), |w| format!(": {w}")));
     entry
 }
 
-fn entry(scenario: &dyn Scenario, parameters: &Parameters, outcome: &str, why: Option<&str>) -> Value {
-    json!({ "name": scenario.name(), "about": scenario.about(), "build": scenario.build(parameters).name(), "parameters": parameters.json(), "outcome": outcome, "ended": why })
+fn entry(scenario: &dyn Scenario, parameters: &Parameters, outcome: Outcome, why: Option<&str>) -> RunEntry {
+    RunEntry {
+        name: scenario.name().to_string(),
+        about: scenario.about().to_string(),
+        build: scenario.build(parameters).name().to_string(),
+        parameters: parameters.map(),
+        outcome,
+        ended: why.map(str::to_string),
+        minutes: None,
+        games_beside: None,
+        alone: None,
+        framework_troubles: Vec::new(),
+        game_error_log_issues: Vec::new(),
+        unexpected_crashes: Vec::new(),
+        crash: None,
+        record: Value::Null,
+    }
 }
 
-fn not_played(scenario: &dyn Scenario, parameters: &Parameters, why: &str) -> Value {
-    entry(scenario, parameters, "not played", Some(why))
+fn not_played(scenario: &dyn Scenario, parameters: &Parameters, why: &str) -> RunEntry {
+    entry(scenario, parameters, Outcome::NotPlayed, Some(why))
 }
 
-/// How `owner`'s test game ended, as the claim followed it, and what its
-/// newest crash folder, of those not `known` when the scenario began, says:
+/// How the test game ended, as the claim followed it, and what its newest
+/// crash folder in `user`, of those not `known` when the scenario began, says:
 /// its exception, and the stack its dump gives, written to `log` too.
-fn crash(owner: &str, known: &[String], ended: Option<GameEnd>, build: &Path, log: &Path) -> Value {
-    let ended = ended.map_or(Value::Null, |end| json!({ "exit_code": format!("0x{:x}", end.code), "said": end.describe() }));
-    let Ok(user) = claim::user_dir(owner) else { return json!({ "folder": null, "ended": ended }) };
-    let user = UserFolder::new(user);
+fn crash(user: Option<&UserFolder>, known: &[String], ended: Option<GameEnd>, build: &Path, log: &Path, env: &dyn RunnerEnv) -> CrashSummary {
+    let ended = ended.map(|end| CrashEnded { exit_code: format!("0x{:x}", end.code), said: end.describe() });
+    let Some(user) = user else {
+        return CrashSummary { folder: None, ended, ..CrashSummary::default() };
+    };
     let Some(folder) = user.new_crash_folders(known).pop() else {
-        return json!({ "folder": null, "ended": ended });
+        return CrashSummary { folder: None, ended, ..CrashSummary::default() };
     };
     let exception: Vec<String> = std::fs::read_to_string(folder.join("exception.txt")).unwrap_or_default().lines().take(12).map(String::from).collect();
     let dump = folder.join("minidump.dmp");
-    let stack = crate::crash_dump::read_tail(&dump, log, &[build.to_path_buf()], &[".ecxr", "kn 20"], READING_A_DUMP, 24);
-    json!({
-        "folder": folder.display().to_string(),
-        "ended": ended,
-        "exception": exception,
-        "stack": stack,
-        "log": log.display().to_string()
-    })
+    let stack = env.read_dump_stack(&dump, log, build);
+    CrashSummary { folder: Some(folder.display().to_string()), ended, exception, stack, log: Some(log.display().to_string()), framework_log: Vec::new() }
 }
 
 /// The report: a table of the scenarios, then each one's sections.
-fn markdown(report: &Value) -> String {
-    let scenarios = report["scenarios"].as_array().cloned().unwrap_or_default();
+fn markdown(report: &ScenarioReport) -> String {
     let mut md = vec![
-        format!("# Scenarios, {}", text(&report["date"])),
+        format!("# Scenarios, {}", report.date),
         String::new(),
         "| Scenario | Build | Outcome | Ended at | Minutes |".to_string(),
         "| --- | --- | --- | --- | --- |".into(),
     ];
-    for s in &scenarios {
-        md.push(format!("| {} | {} | {} | {} | {} |", text(&s["name"]), text(&s["build"]), text(&s["outcome"]), text(&s["ended"]), text(&s["minutes"])));
+    for s in &report.scenarios {
+        let ended = s.ended.as_deref().unwrap_or("");
+        let minutes = s.minutes.map_or(String::new(), |m| format!("{m:.1}"));
+        md.push(format!("| {} | {} | {} | {ended} | {minutes} |", s.name, s.build, s.outcome.as_str()));
     }
-    let to_come: Vec<String> = report["to_come"].as_array().into_iter().flatten().map(text).collect();
-    if !to_come.is_empty() {
-        md.extend([String::new(), format!("Still playing or to play: {}.", to_come.join(", "))]);
+    if !report.to_come.is_empty() {
+        md.extend([String::new(), format!("Still playing or to play: {}.", report.to_come.join(", "))]);
     }
-    for s in &scenarios {
-        md.extend([String::new(), format!("## {}", text(&s["name"])), String::new(), format!("{}.", capitalized(&text(&s["about"])))]);
-        if let Some(parameters) = s["parameters"].as_object().filter(|p| !p.is_empty()) {
-            let written: Vec<String> = parameters.iter().map(|(k, v)| format!("{k} {}", text(v))).collect();
+    for s in &report.scenarios {
+        md.extend([String::new(), format!("## {}", s.name), String::new(), format!("{}.", capitalized(&s.about))]);
+        if !s.parameters.is_empty() {
+            let written: Vec<String> = s.parameters.iter().map(|(k, v)| format!("{k} {}", text(v))).collect();
             md.push(format!("Parameters: {}.", written.join(", ")));
         }
-        if s["alone"] == true && s["games_beside"].as_u64().is_some_and(|n| n > 0) {
-            md.push(format!(
-                "It measures what the game costs the computer, and {} other game(s) ran beside it after waiting {} min for them: its numbers are not comparable.",
-                text(&s["games_beside"]),
-                ALONE_WAIT.as_secs() / 60
-            ));
+        if s.alone == Some(true) {
+            if let Some(beside) = s.games_beside.filter(|&n| n > 0) {
+                md.push(format!(
+                    "It measures what the game costs the computer, and {beside} other game(s) ran beside it after waiting {} min for them: its numbers are not comparable.",
+                    ALONE_WAIT.as_secs() / 60
+                ));
+            }
         }
-        if let Some(beside) = s["games_beside"].as_u64() {
+        if let Some(beside) = s.games_beside {
             md.push(format!("Other games running beside it as it began: {beside}."));
         }
-        let crash = &s["crash"];
-        if crash.is_object() {
+        if let Some(crash) = &s.crash {
             md.extend([String::new(), "### The crash".into(), String::new()]);
-            match crash["ended"]["said"].as_str() {
+            match crash.ended.as_ref().map(|e| e.said.as_str()) {
                 Some(said) => md.push(format!("The claim followed the game to its end: {said}.")),
                 None => md.push("The claim saw no end of the game's.".into()),
             }
             md.push(String::new());
-            if crash["folder"].is_null() {
-                md.push("No crash folder came of it.".into());
-            } else {
-                md.push(format!("The game's crash folder: `{}`.", text(&crash["folder"])));
-                for (title, key) in [("Its exception", "exception"), ("The stack its dump gives", "stack")] {
-                    let lines: Vec<String> = crash[key].as_array().into_iter().flatten().map(text).collect();
-                    if !lines.is_empty() {
-                        md.extend([String::new(), format!("{title}:"), String::new(), "```text".into()]);
-                        md.extend(lines);
-                        md.push("```".into());
+            match &crash.folder {
+                None => md.push("No crash folder came of it.".into()),
+                Some(folder) => {
+                    md.push(format!("The game's crash folder: `{folder}`."));
+                    for (title, lines) in [("Its exception", &crash.exception), ("The stack its dump gives", &crash.stack)] {
+                        if !lines.is_empty() {
+                            md.extend([String::new(), format!("{title}:"), String::new(), "```text".into()]);
+                            md.extend(lines.iter().cloned());
+                            md.push("```".into());
+                        }
+                    }
+                    if crash.stack.is_empty() {
+                        md.extend([String::new(), "Its dump was not read in time.".into()]);
                     }
                 }
-                if crash["stack"].as_array().is_none_or(|s| s.is_empty()) {
-                    md.extend([String::new(), "Its dump was not read in time.".into()]);
-                }
             }
-            let logged: Vec<String> = crash["framework_log"].as_array().into_iter().flatten().map(text).collect();
-            if !logged.is_empty() {
+            if !crash.framework_log.is_empty() {
                 md.extend([String::new(), "Framework log records:".into(), String::new(), "```text".into()]);
-                md.extend(logged);
+                md.extend(crash.framework_log.iter().cloned());
                 md.push("```".into());
             }
-        } else {
-            let logged: Vec<String> = s["framework_troubles"].as_array().into_iter().flatten().map(text).collect();
-            if !logged.is_empty() {
-                md.extend([String::new(), "### Framework log records".into(), String::new(), "```text".into()]);
-                md.extend(logged);
-                md.push("```".into());
-            }
-        }
-        let game_errors: Vec<String> = s["game_error_log_issues"].as_array().into_iter().flatten().map(text).collect();
-        if !game_errors.is_empty() {
-            md.extend([String::new(), "### EU4 error.log records".into(), String::new(), "```text".into()]);
-            md.extend(game_errors);
+        } else if !s.framework_troubles.is_empty() {
+            md.extend([String::new(), "### Framework log records".into(), String::new(), "```text".into()]);
+            md.extend(s.framework_troubles.iter().cloned());
             md.push("```".into());
         }
-        if let Some(scenario) = find_reporter(&text(&s["name"])) {
-            let record = &s["record"];
-            if record.as_object().is_some_and(|r| !r.is_empty()) {
+        if !s.game_error_log_issues.is_empty() {
+            md.extend([String::new(), "### EU4 error.log records".into(), String::new(), "```text".into()]);
+            md.extend(s.game_error_log_issues.iter().cloned());
+            md.push("```".into());
+        }
+        if let Some(scenario) = find_reporter(&s.name) {
+            if s.record.as_object().is_some_and(|r| !r.is_empty()) {
                 md.push(String::new());
-                md.extend(scenario.report(record));
+                md.extend(scenario.report(&s.record));
             }
         }
     }
@@ -1003,12 +1113,13 @@ mod tests {
 
     #[test]
     fn the_report_says_how_each_scenario_ended_and_what_it_found() {
-        let report = json!({ "date": "2026-11-05 12:00", "scenarios": [
+        let report: ScenarioReport = serde_json::from_value(json!({ "date": "2026-11-05 12:00", "scenarios": [
             { "name": "perf", "about": "what one run costs", "build": "player", "outcome": "passed", "ended": null, "minutes": 4.5,
               "parameters": { "country": "MNG" }, "record": { "menu_seconds": 50.0 } },
             { "name": "perf", "about": "what one run costs", "build": "player", "outcome": "crashed", "ended": "the game ended", "minutes": 1.0,
               "parameters": {}, "record": {}, "crash": { "folder": "C:\\crashes\\eu4_1", "ended": { "exit_code": "0xc0000005", "said": "eu4.exe 7 had ended by 03:00:00: an access violation (exit code 0xc0000005)" }, "exception": ["EXCEPTION_ACCESS_VIOLATION"], "stack": [] } },
-        ] });
+        ] }))
+        .unwrap();
         let md = markdown(&report);
         assert!(md.starts_with("# Scenarios, 2026-11-05 12:00\n\n| Scenario | Build | Outcome | Ended at | Minutes |\n"), "{md}");
         assert!(md.contains("| perf | player | passed |  | 4.5 |\n| perf | player | crashed | the game ended | 1.0 |"), "{md}");
@@ -1018,6 +1129,303 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("Its dump was not read in time."), "{md}");
+    }
+
+    struct StubRunGame {
+        ends: std::sync::Arc<Mutex<Vec<GameEnd>>>,
+    }
+
+    impl StubRunGame {
+        fn empty() -> Self {
+            Self { ends: std::sync::Arc::new(Mutex::new(Vec::new())) }
+        }
+    }
+
+    impl crate::claim::RunGame for StubRunGame {
+        fn game(&self) -> Option<u32> {
+            None
+        }
+        fn start(&self, _starting: &crate::claim::Starting, _wait: Duration) -> Result<f64> {
+            Ok(0.0)
+        }
+        fn stop(&self) -> Result<()> {
+            Ok(())
+        }
+        fn ends(&self) -> Vec<GameEnd> {
+            self.ends.lock().unwrap().clone()
+        }
+        fn wait(&self, _time: Duration) {}
+        fn others_running(&self) -> usize {
+            0
+        }
+    }
+
+    struct StubTransport;
+
+    impl game::Transport for StubTransport {
+        fn ask_line(&mut self, _request: &str, _deadline: Instant) -> std::result::Result<String, eu4_harmony_client::pipe::Failure> {
+            Ok("{\"ok\": true, \"result\": {}}\n".into())
+        }
+        fn wait_main_menu(
+            &mut self,
+            _deadline: Instant,
+            _going_on: &mut dyn FnMut() -> Played<()>,
+        ) -> std::result::Result<(), eu4_harmony_client::pipe::NoMainMenu<Stop>> {
+            Ok(())
+        }
+        fn disconnect(&mut self) {}
+    }
+
+    struct FakeRunnerEnv {
+        user_dir: PathBuf,
+        stack: Vec<String>,
+    }
+
+    impl RunnerEnv for FakeRunnerEnv {
+        fn user_dir(&self, _owner: &str) -> Result<PathBuf> {
+            Ok(self.user_dir.clone())
+        }
+        fn read_dump_stack(&self, _dump: &Path, _log: &Path, _build: &Path) -> Vec<String> {
+            self.stack.clone()
+        }
+        fn sleep_alone(&self) {}
+    }
+
+    struct FakeScenario<F> {
+        name: &'static str,
+        expects_crash: bool,
+        expected_patterns: &'static [&'static str],
+        body: F,
+    }
+
+    impl<F: Fn() -> Played<()> + Sync> Scenario for FakeScenario<F> {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+        fn about(&self) -> &'static str {
+            "synthetic test scenario"
+        }
+        fn build(&self, _: &Parameters) -> Build {
+            Build::Player
+        }
+        fn minutes(&self) -> u32 {
+            1
+        }
+        fn expects_crash(&self) -> bool {
+            self.expects_crash
+        }
+        fn expected_log_patterns(&self) -> &'static [&'static str] {
+            self.expected_patterns
+        }
+        fn parameters(&self) -> &'static [Parameter] {
+            &[]
+        }
+        fn play(&self, _game: &mut Game, _: &Parameters, _record: &mut Value) -> Played<()> {
+            (self.body)()
+        }
+        fn report(&self, _: &Value) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    fn fresh_user_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("eu4h-runner-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        std::fs::create_dir_all(dir.join("crashes")).unwrap();
+        std::fs::create_dir_all(dir.join("eu4-harmony").join("logs")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn play_with_enforces_zero_tolerance_release_gate_and_honors_expected_crashes() {
+        let params = Parameters::default();
+        let build = Path::new("build");
+        let out = Path::new("out");
+
+        // 1. Clean run passes.
+        let dir = fresh_user_dir("clean");
+        let env = FakeRunnerEnv { user_dir: dir.clone(), stack: Vec::new() };
+        let mut game = Game::with_transport(Box::new(StubRunGame::empty()), Box::new(StubTransport));
+        let clean = FakeScenario { name: "clean", expects_crash: false, expected_patterns: &[], body: || Ok(()) };
+        let res = play_with(&clean, &params, &mut game, "owner", build, out, &env);
+        assert_eq!(res.outcome, Outcome::Passed);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 2. Unexpected crash folder overrides Ok(()) to Failed.
+        let dir = fresh_user_dir("unexpected-crash");
+        let env = FakeRunnerEnv { user_dir: dir.clone(), stack: Vec::new() };
+        let mut game = Game::with_transport(Box::new(StubRunGame::empty()), Box::new(StubTransport));
+        let dir_c = dir.clone();
+        let sc = FakeScenario {
+            name: "crash-leak",
+            expects_crash: false,
+            expected_patterns: &[],
+            body: move || {
+                std::fs::create_dir_all(dir_c.join("crashes").join("eu4_20261208")).unwrap();
+                Ok(())
+            },
+        };
+        let res = play_with(&sc, &params, &mut game, "owner", build, out, &env);
+        assert_eq!(res.outcome, Outcome::Failed);
+        assert!(res.ended.as_deref().unwrap_or("").contains("unexpected crash folder created"));
+        assert_eq!(res.unexpected_crashes.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 3. Framework degradation line overrides Ok(()) to Failed.
+        let dir = fresh_user_dir("framework-trouble");
+        let env = FakeRunnerEnv { user_dir: dir.clone(), stack: Vec::new() };
+        let mut game = Game::with_transport(Box::new(StubRunGame::empty()), Box::new(StubTransport));
+        let dir_c = dir.clone();
+        let sc = FakeScenario {
+            name: "degrade",
+            expects_crash: false,
+            expected_patterns: &[],
+            body: move || {
+                std::fs::write(dir_c.join("eu4-harmony").join("logs").join("core.log"), "[00:00:01] [ERROR] fill: the page keeps its size: device lost\n")
+                    .unwrap();
+                Ok(())
+            },
+        };
+        let res = play_with(&sc, &params, &mut game, "owner", build, out, &env);
+        assert_eq!(res.outcome, Outcome::Failed);
+        assert!(res.ended.as_deref().unwrap_or("").contains("the framework logged:"));
+        assert_eq!(res.framework_troubles.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 4. EU4 error.log record implicating Harmony overrides Ok(()) to Failed.
+        let dir = fresh_user_dir("game-error-log");
+        let env = FakeRunnerEnv { user_dir: dir.clone(), stack: Vec::new() };
+        let mut game = Game::with_transport(Box::new(StubRunGame::empty()), Box::new(StubTransport));
+        let dir_c = dir.clone();
+        let sc = FakeScenario {
+            name: "error-log",
+            expects_crash: false,
+            expected_patterns: &[],
+            body: move || {
+                std::fs::write(dir_c.join("logs").join("error.log"), "[localisation.cpp:123]: Missing key EU4HARMONY_TEST in localisation\n").unwrap();
+                Ok(())
+            },
+        };
+        let res = play_with(&sc, &params, &mut game, "owner", build, out, &env);
+        assert_eq!(res.outcome, Outcome::Failed);
+        assert!(res.ended.as_deref().unwrap_or("").contains("EU4 error.log reported:"));
+        assert_eq!(res.game_error_log_issues.len(), 1);
+        let md = markdown(&ScenarioReport { date: "2026-12-09 15:00".into(), owner: "test".into(), scenarios: vec![res], to_come: Vec::new() });
+        assert!(md.contains("### EU4 error.log records"), "{md}");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 5. Scenario with expects_crash + expected_log_patterns suppresses both expected artifacts.
+        let dir = fresh_user_dir("expected-crash");
+        let env = FakeRunnerEnv { user_dir: dir.clone(), stack: Vec::new() };
+        let mut game = Game::with_transport(Box::new(StubRunGame::empty()), Box::new(StubTransport));
+        let dir_c = dir.clone();
+        let sc = FakeScenario {
+            name: "expected",
+            expects_crash: true,
+            expected_patterns: &["intentional test fault"],
+            body: move || {
+                std::fs::create_dir_all(dir_c.join("crashes").join("eu4_expected")).unwrap();
+                std::fs::write(
+                    dir_c.join("eu4-harmony").join("logs").join("core.log"),
+                    "2026 run=1 pid=1 tid=1 up_ms=1 source=core crash: intentional test fault\n10:03 fatal error, ending the game: intentional test fault\n",
+                )
+                .unwrap();
+                Ok(())
+            },
+        };
+        let res = play_with(&sc, &params, &mut game, "owner", build, out, &env);
+        assert_eq!(res.outcome, Outcome::Passed);
+        assert!(res.unexpected_crashes.is_empty());
+        assert!(res.framework_troubles.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn play_with_attaches_crash_summary_and_renders_typed_markdown() {
+        let dir = fresh_user_dir("crashed");
+        let env = FakeRunnerEnv { user_dir: dir.clone(), stack: vec!["eu4_harmony_core!boom+0x10".into()] };
+        let ends = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let mut game = Game::with_transport(Box::new(StubRunGame { ends: ends.clone() }), Box::new(StubTransport));
+        let dir_c = dir.clone();
+        let sc = FakeScenario {
+            name: "crash-test",
+            expects_crash: false,
+            expected_patterns: &[],
+            body: move || {
+                let folder = dir_c.join("crashes").join("eu4_20261208_1200");
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("exception.txt"), "EXCEPTION_ACCESS_VIOLATION\n").unwrap();
+                std::fs::write(folder.join("minidump.dmp"), b"MDMP").unwrap();
+                std::fs::write(dir_c.join("eu4-harmony").join("logs").join("core.log"), "2026 run=1 pid=1 tid=1 up_ms=1 source=core crash: 0xc0000005\n")
+                    .unwrap();
+                ends.lock().unwrap().push(GameEnd { game: claim::Process { id: 42, started: 1 }, code: 0xc000_0005, seen: "12:00:00".into() });
+                Err(Stop::Crashed("the game ended".into()))
+            },
+        };
+        let entry = play_with(&sc, &Parameters::default(), &mut game, "owner", Path::new("build"), Path::new("out"), &env);
+        assert_eq!(entry.outcome, Outcome::Crashed);
+        let crash = entry.crash.as_ref().expect("crash report attached");
+        assert_eq!(crash.ended.as_ref().map(|e| e.exit_code.as_str()), Some("0xc0000005"));
+        assert_eq!(crash.exception, ["EXCEPTION_ACCESS_VIOLATION"]);
+        assert_eq!(crash.stack, ["eu4_harmony_core!boom+0x10"]);
+        assert_eq!(crash.framework_log.len(), 1);
+
+        let report = ScenarioReport { date: "2026-12-08 21:00".into(), owner: "test".into(), scenarios: vec![entry], to_come: Vec::new() };
+        let md = markdown(&report);
+        assert!(md.contains("eu4_harmony_core!boom+0x10"), "{md}");
+        assert!(md.contains("EXCEPTION_ACCESS_VIOLATION"), "{md}");
+        assert!(md.contains("Framework log records:"), "{md}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scenario_report_json_round_trips_all_outcomes_and_optional_crash_folder() {
+        let make = |name: &str, outcome: Outcome, crash: Option<CrashSummary>| RunEntry {
+            name: name.into(),
+            about: format!("about {name}"),
+            build: "1.2.0".into(),
+            parameters: BTreeMap::new(),
+            outcome,
+            ended: (outcome != Outcome::Passed).then(|| format!("ended {name}")),
+            minutes: Some(0.5),
+            games_beside: Some(0),
+            alone: Some(false),
+            framework_troubles: Vec::new(),
+            game_error_log_issues: Vec::new(),
+            unexpected_crashes: Vec::new(),
+            crash,
+            record: json!({}),
+        };
+        let report = ScenarioReport {
+            date: "2026-12-09 15:00".into(),
+            owner: "tester".into(),
+            scenarios: vec![
+                make("s-pass", Outcome::Passed, None),
+                make("s-fail", Outcome::Failed, None),
+                make(
+                    "s-crash-nofolder",
+                    Outcome::Crashed,
+                    Some(CrashSummary {
+                        folder: None,
+                        ended: Some(CrashEnded { exit_code: "0xc0000005".into(), said: "access violation".into() }),
+                        exception: Vec::new(),
+                        stack: Vec::new(),
+                        log: None,
+                        framework_log: Vec::new(),
+                    }),
+                ),
+                make("s-hung", Outcome::Hung, None),
+                make("s-unfinished", Outcome::Unfinished, None),
+                make("s-skipped", Outcome::NotPlayed, None),
+            ],
+            to_come: vec!["later".into()],
+        };
+        let raw = serde_json::to_string(&report).expect("serialize ScenarioReport");
+        assert!(raw.contains("\"not played\""), "Outcome::NotPlayed must serialize as \"not played\": {raw}");
+        let decoded: ScenarioReport = serde_json::from_str(&raw).expect("deserialize ScenarioReport");
+        assert_eq!(decoded, report);
+        assert_eq!(decoded.scenarios[2].crash.as_ref().and_then(|c| c.folder.as_deref()), None);
     }
 
     #[test]

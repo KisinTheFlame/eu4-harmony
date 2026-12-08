@@ -81,6 +81,16 @@ mod tests {
 
     #[test]
     fn every_speed_up_has_a_name_of_its_own_and_a_group() {
+        assert_eq!(ALL.len(), eu4_harmony_core_speed::ALL.len() + 1, "speed_registry::ALL must include every speed crate item plus drawing");
+        const { assert!(!eu4_harmony_core_render::drawing::SPEED_UP.checkable, "drawing speed-up is not checkable") };
+        assert_eq!(
+            ALL.iter().filter(|s| s.checkable).count(),
+            eu4_harmony_core_speed::ALL.iter().filter(|s| s.checkable).count(),
+            "every checkable speed-up must live in eu4_harmony_core_speed::ALL"
+        );
+        for s in eu4_harmony_core_speed::ALL {
+            assert!(ALL.iter().any(|r| r.name == s.name), "{} missing from speed_registry::ALL", s.name);
+        }
         for (i, s) in ALL.iter().enumerate() {
             assert!(ALL[..i].iter().all(|t| t.name != s.name), "{} twice", s.name);
             assert!(ALL.iter().all(|t| t.group != s.name), "{} is a group's name too", s.name);
