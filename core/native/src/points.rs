@@ -82,6 +82,11 @@ macro_rules! resume {
 /// A function of the game's that startup fills in, of the type its callers
 /// call it as: the original code of a function a point replaces, or a point
 /// recorded to be called.
+///
+/// `#[repr(transparent)]` guarantees the same layout as its `AtomicUsize`
+/// slot, relied on by naked jump stubs that load the address directly via a
+/// RIP-relative memory operand.
+#[repr(transparent)]
 pub struct Function<F> {
     address: AtomicUsize,
     kind: PhantomData<F>,
