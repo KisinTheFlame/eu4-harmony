@@ -13,6 +13,7 @@ pub mod loc;
 pub mod mods;
 pub mod notice;
 pub mod paths;
+pub mod power;
 pub mod report;
 pub mod runtime;
 pub mod settings;

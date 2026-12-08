@@ -3,10 +3,7 @@
 //! builds) `-harmony_test_game=<name>`.
 //!
 //! Read once during framework bootstrap to silence audio via SDL's `dummy`
-//! driver (`-harmony_mute`), mark hidden-window startup (`-harmony_hidden`),
-//! and opt unattended runs out of Windows power throttling (EcoQoS) so hidden
-//! or background test games run at full speed (docs/game/program/headless.md,
-//! docs/research/performance-evidence.md).
+//! driver (`-harmony_mute`) and mark hidden-window startup (`-harmony_hidden`).
 use std::sync::OnceLock;
 
 /// The visibility, audio, remote-control and test-game switches on the game's
@@ -49,14 +46,13 @@ impl Switches {
 static SWITCHES: OnceLock<Switches> = OnceLock::new();
 
 /// Reads the switches from the game's command line, once as the framework
-/// starts, turning audio off for `-harmony_mute`, starting hidden for
-/// `-harmony_hidden`, and opting unattended runs out of Windows power throttling.
+/// starts, turning audio off for `-harmony_mute` and starting hidden for
+/// `-harmony_hidden`.
 pub fn read(allow_test_game: bool) {
     use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
     let switches = Switches::of(crate::paths::command_line(), allow_test_game);
     let _ = SWITCHES.set(switches);
-    let is_unattended = switches.unattended();
-    crate::set_unattended(is_unattended);
+    crate::set_unattended(switches.unattended());
     if switches.hidden {
         crate::set_hidden(true);
         log!("hidden start: the window starts hidden");
@@ -69,35 +65,6 @@ pub fn read(allow_test_game: bool) {
         } else {
             log!("audio mute (-harmony_mute) failed to set SDL_AUDIODRIVER: {}", std::io::Error::last_os_error());
         }
-    }
-    if is_unattended {
-        full_speed();
-    }
-}
-
-/// What a hidden game asks of Windows' power throttling: the execution
-/// speed and the timer resolution controlled, and neither throttled.
-fn not_throttled() -> windows_sys::Win32::System::Threading::PROCESS_POWER_THROTTLING_STATE {
-    use windows_sys::Win32::System::Threading::{
-        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        PROCESS_POWER_THROTTLING_STATE,
-    };
-    PROCESS_POWER_THROTTLING_STATE {
-        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        StateMask: 0,
-    }
-}
-
-/// Opts the process out of Windows' power throttling; a refusal is logged.
-fn full_speed() {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation};
-    let state = not_throttled();
-    let size = std::mem::size_of_val(&state) as u32;
-    if unsafe { SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state as *const _ as *const _, size) } != 0 {
-        log!("hidden start: opted out of Windows' power throttling");
-    } else {
-        log!("hidden start: Windows' power throttling stays: {}", std::io::Error::last_os_error());
     }
 }
 
@@ -125,12 +92,6 @@ pub fn sound() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_hidden_game_asks_for_neither_throttling() {
-        let state = not_throttled();
-        assert_eq!((state.Version, state.ControlMask, state.StateMask), (1, 1 | 4, 0));
-    }
 
     #[test]
     fn the_switches_are_words_of_the_command_line_in_any_case() {

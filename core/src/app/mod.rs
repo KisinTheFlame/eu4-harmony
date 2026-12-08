@@ -271,6 +271,7 @@ fn bootstrap() -> std::result::Result<(), Failure> {
     let m = memory::Memory { base: unsafe { GetModuleHandleW(std::ptr::null()) } as usize };
     native::set_memory(m);
     let summary = start(m)?;
+    base::power::opt_out_of_throttling();
     log!("startup: {summary}");
     log!("memory at startup: {}", heap::summary());
     let _ = STARTUP.set(summary);
