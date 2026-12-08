@@ -147,6 +147,7 @@
 "0x95f77" = { kind = "code", notes = ["game/countries/achievements.md", "game/interface/unicode-text.md"] }
 "0x96018" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x96080" = { kind = "function", name = "achievements", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
+"0x960f0" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x96130" = { kind = "function", name = "check daily achievements", notes = ["game/countries/achievements.md"] }
 "0x961d7" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x961f6" = { kind = "code", notes = ["game/countries/achievements.md"] }
@@ -159,8 +160,10 @@
 "0x9687c" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x96898" = { kind = "code", name = "achievement check hands on ignore ironman", notes = ["game/countries/achievements.md"] }
 "0x96900" = { kind = "function", notes = ["game/countries/achievements.md", "game/program/saves.md"] }
+"0x9694d" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x9696d" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x96994" = { kind = "code", notes = ["game/countries/achievements.md"] }
+"0x96da2" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x96ed0" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x97500" = { kind = "function", notes = ["game/countries/achievements.md", "game/program/load-preparation.md", "game/program/saves.md"] }
 "0x97770" = { kind = "function", name = "game checksum known", notes = ["game/countries/achievements.md"] }
@@ -622,7 +625,7 @@
 "0x202696" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x202850" = { kind = "function", name = "the gfx stage", notes = ["game/interface/gui-loading.md", "game/interface/main-menu.md", "game/program/loading.md", "game/program/startup.md"] }
 "0x203821" = { kind = "code", notes = ["game/program/loading.md"] }
-"0x2043a0" = { kind = "function", name = "InitGame", notes = ["game/interface/main-menu.md", "game/program/loading.md", "game/program/startup.md"] }
+"0x2043a0" = { kind = "function", name = "InitGame", notes = ["game/countries/achievements.md", "game/interface/main-menu.md", "game/program/loading.md", "game/program/startup.md"] }
 "0x20491d" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x204ea4" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x205093" = { kind = "code", notes = ["game/countries/achievements.md"] }
@@ -666,13 +669,15 @@
 "0x2103c6" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x210401" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x210485" = { kind = "code", name = "game reset without history", notes = ["game/interface/main-menu.md"] }
-"0x210a80" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x210a80" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
 "0x2110c0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x211100" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x211170" = { kind = "code", notes = ["game/countries/achievements.md"] }
-"0x2111c0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x2111c0" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
+"0x211457" = { kind = "code", notes = ["game/countries/achievements.md"] }
+"0x211761" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x211960" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x212810" = { kind = "function", name = "continue information from the newest save", notes = ["game/interface/main-menu.md"] }
+"0x212810" = { kind = "function", name = "continue information from the newest save", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
 "0x212c18" = { kind = "code", notes = ["game/program/allocation.md"] }
 "0x212cd0" = { kind = "function", notes = ["game/program/allocation.md"] }
 "0x215610" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
@@ -852,8 +857,9 @@
 "0x274a00" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x274c90" = { kind = "leaf", notes = ["game/diplomacy/envoys.md"] }
 "0x276500" = { kind = "function", notes = ["game/provinces/provinces.md"] }
-"0x277310" = { kind = "function", notes = ["game/day/time.md", "game/interface/main-menu.md"] }
-"0x277570" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x277310" = { kind = "function", notes = ["game/countries/achievements.md", "game/day/time.md", "game/interface/main-menu.md"] }
+"0x277570" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/frame-lifecycle.md"] }
+"0x2788be" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x279310" = { kind = "function", notes = ["game/program/save-transfer-copy.md"] }
 "0x279405" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
 "0x279435" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
@@ -1639,7 +1645,7 @@
 "0x5cf7a1" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x5d01b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x5d053b" = { kind = "code", notes = ["game/countries/achievements.md"] }
-"0x5d0580" = { kind = "function", name = "in-game load", notes = ["game/day/frame-scheduling.md", "game/day/safe-points.md", "game/day/time.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/program/load-preparation.md", "game/program/save-transfer-copy.md", "game/program/saves.md", "game/provinces/map-modes.md"] }
+"0x5d0580" = { kind = "function", name = "in-game load", notes = ["game/countries/achievements.md", "game/day/frame-scheduling.md", "game/day/safe-points.md", "game/day/time.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/program/load-preparation.md", "game/program/save-transfer-copy.md", "game/program/saves.md", "game/provinces/map-modes.md"] }
 "0x5d05ac" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x5d05c3" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x5d05ce" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
@@ -1938,7 +1944,7 @@
 "0x74b1e8" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x74b2d0" = { kind = "leaf", notes = ["game/scripts/scripts.md"] }
 "0x74b330" = { kind = "function", notes = ["game/program/saves.md"] }
-"0x74b8a0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/saves.md"] }
+"0x74b8a0" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md", "game/program/saves.md"] }
 "0x74b8ec" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x74b8f0" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x74ba03" = { kind = "code", name = "world releases the save description", notes = ["game/program/saves.md"] }
@@ -2058,10 +2064,12 @@
 "0x760250" = { kind = "function", notes = ["game/day/time-architecture.md"] }
 "0x763470" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x763840" = { kind = "function", name = "world set player", notes = ["game/interface/main-menu.md"] }
+"0x763b70" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x76416c" = { kind = "code", notes = ["game/interface/timeline.md"] }
 "0x76491b" = { kind = "code", notes = ["game/interface/timeline.md"] }
 "0x76492a" = { kind = "code", notes = ["game/interface/timeline.md"] }
 "0x76625c" = { kind = "code", notes = ["game/interface/timeline.md"] }
+"0x766feb" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x768e20" = { kind = "function", notes = ["game/countries/defeat.md", "game/interface/main-menu.md"] }
 "0x7697f8" = { kind = "code", notes = ["game/military/leaders.md"] }
 "0x769bd0" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -3986,7 +3994,7 @@
 "0xd81e10" = { kind = "function", notes = ["game/program/saves.md"] }
 "0xd84490" = { kind = "function", notes = ["game/day/threads.md", "game/program/save-transfer-copy.md"] }
 "0xd84815" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
-"0xd84b80" = { kind = "function", name = "a save's load", notes = ["game/interface/main-menu.md", "game/program/saves.md"] }
+"0xd84b80" = { kind = "function", name = "a save's load", notes = ["game/countries/achievements.md", "game/interface/main-menu.md", "game/program/saves.md"] }
 "0xd856b0" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xd859b0" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xd88520" = { kind = "function", notes = ["game/countries/countries.md"] }
@@ -4562,7 +4570,7 @@
 "0x10d5c4d" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d5cb1" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10d8330" = { kind = "function", name = "main menu switched out", notes = ["game/interface/main-menu.md", "game/interface/window-construction.md"] }
-"0x10d8440" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x10d8440" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
 "0x10d8eb8" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x10da420" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x10da520" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/program/saves.md", "game/program/world-interface-coupling.md"] }
@@ -4578,13 +4586,16 @@
 "0x10ecfdb" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10ed0d9" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x10ed376" = { kind = "code", notes = ["game/interface/main-menu.md"] }
-"0x10eda80" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x10eda80" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
+"0x10edb5b" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x10edb80" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x10edd90" = { kind = "function", name = "main menu first page toggle panels", notes = ["game/interface/main-menu.md"] }
 "0x10ee500" = { kind = "function", name = "main menu first page animate", notes = ["game/interface/main-menu.md"] }
 "0x10ee830" = { kind = "function", name = "main menu first page leave", notes = ["game/interface/main-menu.md"] }
+"0x10ee950" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x10eeb16" = { kind = "code", notes = ["game/countries/achievements.md"] }
-"0x10ef410" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/save-transfer-copy.md"] }
+"0x10ef410" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md", "game/program/save-transfer-copy.md"] }
+"0x10ef7d5" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x10ef7ee" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
 "0x10efb10" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x10eff90" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -4603,6 +4614,8 @@
 "0x110f670" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x110ff46" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x1110573" = { kind = "code", notes = ["game/countries/achievements.md"] }
+"0x11108c0" = { kind = "function", notes = ["game/countries/achievements.md"] }
+"0x1111385" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x1111bae" = { kind = "code", notes = ["game/interface/camera.md"] }
 "0x11175e0" = { kind = "leaf", notes = ["game/interface/main-menu.md"] }
 "0x1117670" = { kind = "function", notes = ["game/interface/main-menu.md", "game/interface/unicode-text.md"] }
@@ -4623,14 +4636,17 @@
 "0x11281c0" = { kind = "function", notes = ["game/day/random.md"] }
 "0x112aba0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x112b3cf" = { kind = "code", notes = ["game/day/dates.md"] }
-"0x112c2b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x112c2b0" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
+"0x112c2f8" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x112daa0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x1130bb0" = { kind = "function", notes = ["game/program/save-transfer-copy.md"] }
+"0x1130bb0" = { kind = "function", notes = ["game/countries/achievements.md", "game/program/save-transfer-copy.md"] }
+"0x1130c4d" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x1130f0e" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
-"0x1130f40" = { kind = "function", name = "single player setup choose save", notes = ["game/interface/main-menu.md", "game/program/save-transfer-copy.md"] }
-"0x11316a0" = { kind = "function", notes = ["game/program/save-transfer-copy.md"] }
+"0x1130f40" = { kind = "function", name = "single player setup choose save", notes = ["game/countries/achievements.md", "game/interface/main-menu.md", "game/program/save-transfer-copy.md"] }
+"0x11316a0" = { kind = "function", notes = ["game/countries/achievements.md", "game/program/save-transfer-copy.md"] }
+"0x1131d5f" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x1132310" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/save-transfer-copy.md"] }
-"0x1132ca0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/save-transfer-copy.md"] }
+"0x1132ca0" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md", "game/program/save-transfer-copy.md"] }
 "0x11330a2" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
 "0x113371f" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
 "0x1133744" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }

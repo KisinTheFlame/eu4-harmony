@@ -124,15 +124,71 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
+/// Resets the achievements' expected player tag (`achievements+0x80`) back to
+/// `---` (`EMPTY_PLAYER_TAG`), as a fresh process has it at the main menu.
+///
+/// This runs only after a history reset (in-process return or leaving single
+/// player setup), never inside `world_reset`, because main-menu save selection
+/// (`0x10ef410` / `0x1130bb0`) writes the save's player tag into
+/// `achievements+0x80` before calling the save loader's world reset.
+fn clear_achievement_player_tag(m: &Memory) -> eu4_harmony_core_base::Result<bool> {
+    let manager = m.ptr(m.at(globals::ACHIEVEMENTS))?;
+    if manager == 0 {
+        return Ok(false);
+    }
+    let current = m.u64(manager + achievements::PLAYER_TAG)?;
+    if current != achievements::EMPTY_PLAYER_TAG {
+        m.write(manager + achievements::PLAYER_TAG, &achievements::EMPTY_PLAYER_TAG.to_le_bytes())?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// After a world reset that read the game's history: the Empire's history
 /// sets its emperors on countries that still have the old session's
 /// religions, and the game then takes the Empire's religious status and
-/// religions as changed. They are put back as a new start has them.
+/// religions as changed. They are put back as a new start has them, and any
+/// expected achievement player tag from the previous session or setup save is
+/// cleared back to `---` so the main menu starts from the same state as a
+/// fresh process even when `continue_game.json` is absent or unreadable.
 fn after_history(m: &Memory) {
     let fixed = m.ptr(m.at(globals::WORLD)).and_then(|world| as_a_new_start(m, world, false));
     match fixed {
         Ok(found) if found.is_empty() => {}
         Ok(found) => log!("repair: the history left {found}; put back as a new start has them"),
         Err(e) => log!("repair: what the history leaves was not put back: {e}"),
+    }
+    match clear_achievement_player_tag(m) {
+        Ok(true) => log!("repair: cleared the expected achievement player tag after history reset"),
+        Ok(false) => {}
+        Err(e) => log!("repair: the expected achievement player tag was not cleared: {e}"),
+    }
+}
+
+#[cfg(all(test, not(miri)))]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn clear_achievement_player_tag_resets_stale_tag_and_skips_empty() {
+        let mut spa_bytes = [0u8; 8];
+        spa_bytes[0..3].copy_from_slice(b"SPA");
+        spa_bytes[4..6].copy_from_slice(&99u16.to_le_bytes());
+        spa_bytes[7] = 1;
+        let spa = u64::from_le_bytes(spa_bytes);
+
+        let ach = Object::new(achievements::PLAYER_TAG + 8).u64(achievements::PLAYER_TAG, spa);
+        let image = Image::new();
+        image.u64(globals::ACHIEVEMENTS, ach.at() as u64);
+        let m = image.memory();
+
+        assert!(clear_achievement_player_tag(m).unwrap());
+        assert_eq!(m.u64(ach.at() + achievements::PLAYER_TAG).unwrap(), achievements::EMPTY_PLAYER_TAG);
+        assert!(!clear_achievement_player_tag(m).unwrap());
+
+        let no_ach = Image::new();
+        no_ach.u64(globals::ACHIEVEMENTS, 0);
+        assert!(!clear_achievement_player_tag(no_ach.memory()).unwrap());
     }
 }

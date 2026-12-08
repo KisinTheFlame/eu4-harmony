@@ -4,7 +4,7 @@
 //! is off. The game's date never advances, so the scenario does not
 //! deliberately unlock an achievement on the platform.
 use super::{game::set_setting, logs::Mark, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
-use eu4_harmony_remote::{menu::MenuRequest, session::Session, time::TimeRequest, CountryTag};
+use eu4_harmony_remote::{decisions::DecisionRequest, menu::MenuRequest, session::Session, time::TimeRequest, CountryTag};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -71,9 +71,43 @@ impl Scenario for Achievements {
         game.check(!after.ironman && after.eligible, "the in-game load lost non-ironman modded achievement eligibility")?;
         game.check(after.tracked == before.tracked, "the in-game load changed the tracked achievement list while paused")?;
 
-        // Also exercise in-game load of an ironman save (`repairs/save_checksum.rs`
-        // + changed-checksum ironman load path).
+        // Form Spain (`CAS` -> `SPA`), then perform an in-game load of the
+        // pre-formation `CAS` autosave: `achievements+0x80` must sync to `CAS`
+        // instead of staying stuck on `SPA` and failing with
+        // `ACHIEVEMENTS_DISABLED_WRONG_PLAYER`. `save(game)` writes a fresh
+        // text `autosave.eu4` on the paused start date before forming Spain.
+        game.console("integrate ARA")?;
+        game.console("integrate GRA")?;
+        game.console("tech 7")?;
+        let pre_spain = save(game)?;
+        game.check(!pre_spain.ironman && pre_spain.eligible, "pre-Spain save lost achievement eligibility")?;
+        let () = game.ask(&DecisionRequest::Take { decision: "spanish_nation".into() })?;
+        let spain = CountryTag(*b"SPA");
+        let formed = wait_for_player(game, spain)?;
+        game.check(formed.player == Some(spain), format!("expected player SPA after forming Spain, got {:?}", formed.player))?;
+        let loaded_cas: Session = game.ask(&MenuRequest::Load { save: "autosave".into() })?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        game.check(
+            loaded_cas.date == began.date && loaded_cas.player == Some(country),
+            format!("in-game load after forming Spain landed on {:?}/{}", loaded_cas.player, loaded_cas.date),
+        )?;
+        let after_tag_load = save(game)?;
+        record["after_tag_change_load"] = after_tag_load.json();
+        game.check(
+            !after_tag_load.ironman && after_tag_load.eligible,
+            "in-game load after forming Spain lost achievement eligibility (stale achievements+0x80 tag)",
+        )?;
+        game.check(after_tag_load.tracked == before.tracked, "in-game load after forming Spain changed the tracked achievement list while paused")?;
+
+        // Also exercise in-process return (which must clear `achievements+0x80`
+        // back to `---`) and in-game load of an ironman save
+        // (`repairs/save_checksum.rs` + changed-checksum ironman load path).
         game.return_to_menu()?;
+        let cleared_tag = core_mark
+            .messages(&user.core_log(), eu4_harmony_logging::CORE)
+            .into_iter()
+            .any(|m| m.contains("cleared the expected achievement player tag after history reset"));
+        game.check(cleared_tag, "in-process return to main menu did not clear the expected achievement player tag")?;
         let ironman_start: Session = game.ask(&MenuRequest::Load { save: IRONMAN_SAVE.into() })?;
         let () = game.ask(&TimeRequest::Pause {})?;
         let ironman_reload: Session = game.ask(&MenuRequest::Load { save: IRONMAN_SAVE.into() })?;
@@ -129,6 +163,7 @@ impl Scenario for Achievements {
         for (key, label) in [
             ("before_load", "New game"),
             ("after_load", "In-game load"),
+            ("after_tag_change_load", "In-game load after tag change"),
             ("changed_checksum_off", "Changed checksum off"),
             ("outside_ironman_off", "Outside ironman off"),
             ("setting_off", "Setting off"),
@@ -158,6 +193,23 @@ struct Saved {
 impl Saved {
     fn json(&self) -> Value {
         json!({ "ironman": self.ironman, "eligible": self.eligible, "tracked_count": self.tracked.len(), "tracked": self.tracked })
+    }
+}
+
+/// Waits for `change_tag` (which bumps the remote session counter) to settle
+/// on `expected`.
+fn wait_for_player(game: &mut Game, expected: CountryTag) -> Played<Session> {
+    let began = Instant::now();
+    loop {
+        if let Ok(session) = game.session() {
+            if session.player == Some(expected) {
+                return Ok(session);
+            }
+        }
+        if began.elapsed() > Duration::from_secs(15) {
+            return Err(Stop::Hung(format!("player did not become {expected} within 15 s")));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
