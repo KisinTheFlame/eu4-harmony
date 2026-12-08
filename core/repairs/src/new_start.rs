@@ -3,18 +3,28 @@
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::campaign::{achievements, globals, religions, world},
+    points::{GameFunction, Point},
 };
 use std::sync::Mutex;
+
+/// Clears the three process-wide Nation Designer containers (`0x2357cc8`
+/// design map, `0x2357cd8` owner map, `0x2357ce8` country-index vector).
+/// Vanilla calls this when starting a session (`0x4684f0`) or being kicked
+/// from a multiplayer lobby (`0x111d7d5`), never during `ResetGame`
+/// (`0x210000`), because leaving single-player setup restarts the process.
+const CLEAR_CUSTOM_NATIONS: GameFunction<0> = GameFunction::at(0x468430);
+const CUSTOM_NATION_DESIGNS_SIZE: usize = 0x2357cd0;
+const CUSTOM_NATION_OWNERS_SIZE: usize = 0x2357ce0;
+const CUSTOM_NATION_INDICES: usize = 0x2357ce8;
 
 /// The Empire's religion and heretic religion the game's definitions give,
 /// as the religions have them at the first main menu of the process, before
 /// any session.
 static DEFINED_RELIGIONS: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
-/// The repair as the sessions see it ([`super::REPAIRS`]); it has no points
-/// of its own.
+/// The repair as the sessions see it ([`super::REPAIRS`]).
 pub(super) const REPAIR: super::Repair =
-    super::Repair { main_menu_shown: Some(main_menu_shown), world_reset: Some(world_reset), after_history: Some(after_history), ..super::Repair::NONE };
+    super::Repair { points, main_menu_shown: Some(main_menu_shown), world_reset: Some(world_reset), after_history: Some(after_history), ..super::Repair::NONE };
 
 /// After every world reset, of the world `world`: what it leaves of the
 /// session is put back as a new start has it ([`as_a_new_start`]). A load
@@ -86,7 +96,32 @@ pub(super) fn as_a_new_start(m: &Memory, world: usize, with_achievements: bool) 
             found.push(format!("{cleared} achievement(s)"));
         }
     }
+    if with_achievements {
+        let designs = m.u64(m.at(CUSTOM_NATION_DESIGNS_SIZE))? as usize;
+        let owners = m.u64(m.at(CUSTOM_NATION_OWNERS_SIZE))? as usize;
+        let indices_at = m.at(CUSTOM_NATION_INDICES);
+        let (begin, end) = (m.ptr(indices_at)?, m.ptr(indices_at + 8)?);
+        let indices = end.saturating_sub(begin) / 4;
+        if designs != 0 || owners != 0 || indices != 0 {
+            let _letting_go = super::LettingGo::new("new_start");
+            CLEAR_CUSTOM_NATIONS.call(m, [])?;
+            found.push(format!("{designs} custom nation design(s), {owners} owner(s), {indices} index entry(s)"));
+        }
+    }
     Ok(found.join(", "))
+}
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(
+            CLEAR_CUSTOM_NATIONS,
+            "48 89 5c 24 08 57 48 83 ec 20 48 8b 1d 87 f8 ee 01 48 8d 15 80 f8 ee 01 48 8d 0d 79 f8 ee 01 4c 8b 43 08",
+            "clear custom nation designer globals",
+        ),
+        Point::keep(0x46846ausize, "48 c7 05 5b f8 ee 01 00 00 00 00", "custom nation design map size").uses(&[CUSTOM_NATION_DESIGNS_SIZE]),
+        Point::keep(0x468484usize, "f3 0f 7f 05 5c f8 ee 01", "custom nation country index vector").uses(&[CUSTOM_NATION_INDICES]),
+        Point::keep(0x4684deusize, "48 c7 05 f7 f7 ee 01 00 00 00 00", "custom nation owner map size").uses(&[CUSTOM_NATION_OWNERS_SIZE]),
+    ]
 }
 
 /// After a world reset that read the game's history: the Empire's history

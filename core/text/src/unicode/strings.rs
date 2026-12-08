@@ -11,6 +11,10 @@
 //! - **Platform UTF-8 conversion** (`0x1706010`): converts game text (mixed
 //!   Windows-1252 single bytes and UTF-8 sequences) to UTF-8 for Steam and
 //!   Epic Rich Presence instead of double-encoding UTF-8 bytes as Latin-1.
+//! - **Ellipsis truncation** (`0x125f570` custom-nation idea labels, `0xd46e10`
+//!   unit short names): truncates on `game_text` character boundaries using
+//!   visible display width (ignoring `§X` color codes and keeping `£...£` icons
+//!   whole) instead of slicing raw bytes at `max_len - 3`.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
@@ -134,6 +138,172 @@ unsafe extern "C" fn to_utf8(out: *mut u8, source: *const u8) -> *mut u8 {
     out
 }
 
+// ---------- ellipsis truncation ----------
+
+/// Custom-nation idea modifier label formatter (`0x125f570`): formats
+/// `<modifier>: <value>` via `0x8e7e80` and truncates the name before the last
+/// `:` when its byte offset exceeds `max_len` (27 in the main list, 45 in the
+/// picker, 999 in tooltips).
+const CUSTOM_IDEA_LABEL: usize = 0x125f570;
+const CUSTOM_IDEA_TRUNCATE_CHECK: usize = 0x125f73a;
+type CustomIdeaLabel = unsafe extern "C" fn(*mut u8, *const u8, i32, i32) -> *mut u8;
+static CUSTOM_IDEA_LABEL_ORIGINAL: Function<CustomIdeaLabel> = Function::new();
+
+/// `CUnit::GetShortName` (`0xd46e10`, vtable `+0x48` on armies and navies):
+/// copies the unit name at `+0x148` and truncates raw bytes at `max_len - 3`
+/// plus `"..."` when `max_len >= 3` and the byte length exceeds `max_len`.
+const UNIT_SHORT_NAME: usize = 0xd46e10;
+const UNIT_SHORT_NAME_CHECK: usize = 0xd46e28;
+type UnitShortName = unsafe extern "C" fn(*const u8, *mut u8, i32) -> *mut u8;
+static UNIT_SHORT_NAME_ORIGINAL: Function<UnitShortName> = Function::new();
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenKind {
+    Visible,
+    ColorSet,
+    ColorReset,
+}
+
+/// Whether `c` occupies roughly two narrow columns in UI text.
+fn is_wide(c: char) -> bool {
+    game_text::is_cjk(c) || matches!(c as u32, 0xff01..=0xff60 | 0xffe0..=0xffe6)
+}
+
+/// Reads the next atomic display token from `bytes`: `(byte_len, columns, kind)`.
+/// Keeps `§X` color codes (0 columns) and `£name£` icons (2 columns) intact so
+/// truncation never splits inside a formatting escape or multi-byte character.
+fn next_token(bytes: &[u8]) -> Option<(usize, usize, TokenKind)> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let (c, len) = game_text::char_at(bytes);
+    if len == 0 {
+        return None;
+    }
+    match c {
+        '§' => {
+            let next_len = game_text::len_at(bytes, len);
+            let resets = next_len == 1 && bytes.get(len) == Some(&b'!');
+            Some((len + next_len, 0, if resets { TokenKind::ColorReset } else { TokenKind::ColorSet }))
+        }
+        '£' => {
+            let mut at = len;
+            while at < bytes.len() {
+                let (ic, ilen) = game_text::char_at(&bytes[at..]);
+                if ilen == 0 || !(ic.is_ascii_alphanumeric() || matches!(ic, '_' | '|')) {
+                    break;
+                }
+                at += ilen;
+            }
+            at += game_text::len_at(bytes, at);
+            Some((at, 2, TokenKind::Visible))
+        }
+        _ => Some((len, if is_wide(c) { 2 } else { 1 }, TokenKind::Visible)),
+    }
+}
+
+/// Truncates `text` to at most `max_columns` visible columns on a `game_text`
+/// token boundary, appending `"..."` (and closing an active color code with
+/// `§!` if the dropped tail contained a reset). Returns `None` when `text`
+/// already fits.
+fn ellipsize_game_text(text: &[u8], max_columns: usize) -> Option<Vec<u8>> {
+    let mut total_columns = 0usize;
+    let mut at = 0usize;
+    while let Some((len, cols, _)) = next_token(&text[at..]) {
+        total_columns = total_columns.saturating_add(cols);
+        at += len;
+    }
+    if total_columns <= max_columns {
+        return None;
+    }
+
+    let limit = max_columns.saturating_sub(3);
+    let mut used = 0usize;
+    let mut cut = 0usize;
+    let mut open_color = false;
+    let mut cur_open_color = false;
+    let mut pos = 0usize;
+    while let Some((len, cols, kind)) = next_token(&text[pos..]) {
+        match kind {
+            TokenKind::ColorSet => {
+                cur_open_color = true;
+                pos += len;
+            }
+            TokenKind::ColorReset => {
+                cur_open_color = false;
+                pos += len;
+            }
+            TokenKind::Visible => {
+                if used + cols > limit {
+                    break;
+                }
+                used += cols;
+                pos += len;
+                cut = pos;
+                open_color = cur_open_color;
+            }
+        }
+    }
+
+    let mut dropped_has_reset = false;
+    let mut tail = cut;
+    while let Some((len, _, kind)) = next_token(&text[tail..]) {
+        if kind == TokenKind::ColorReset {
+            dropped_has_reset = true;
+            break;
+        }
+        tail += len;
+    }
+
+    let mut out = Vec::with_capacity(cut + 5);
+    out.extend_from_slice(&text[..cut]);
+    out.extend_from_slice(b"...");
+    if open_color && dropped_has_reset {
+        out.extend_from_slice(b"\xa7!");
+    }
+    Some(out)
+}
+
+/// Truncates the modifier name before the last `:` in a formatted custom-nation
+/// idea label when `max_columns >= 3` and its visible width exceeds `max_columns`.
+fn truncate_idea_label(text: &[u8], max_columns: i32) -> Option<Vec<u8>> {
+    if max_columns < 3 {
+        return None;
+    }
+    let colon = text.iter().rposition(|&b| b == b':')?;
+    let mut out = ellipsize_game_text(&text[..colon], max_columns as usize)?;
+    out.extend_from_slice(&text[colon..]);
+    Some(out)
+}
+
+/// Truncates a unit short name when `max_columns >= 3` and its visible width
+/// exceeds `max_columns`.
+fn truncate_unit_name(text: &[u8], max_columns: i32) -> Option<Vec<u8>> {
+    if max_columns < 3 {
+        return None;
+    }
+    ellipsize_game_text(text, max_columns as usize)
+}
+
+#[called_by_game]
+unsafe extern "C" fn custom_idea_label(out: *mut u8, idea: *const u8, level: i32, max_len: i32) -> *mut u8 {
+    // Let the game format the full modifier text without byte-slicing it.
+    let result = CUSTOM_IDEA_LABEL_ORIGINAL.get()(out, idea, level, i32::MAX);
+    if let Some(shortened) = truncate_idea_label(game_string::text(result), max_len) {
+        game_string::assign(result, &shortened);
+    }
+    result
+}
+
+#[called_by_game]
+unsafe extern "C" fn unit_short_name(unit: *const u8, out: *mut u8, max_len: i32) -> *mut u8 {
+    let result = UNIT_SHORT_NAME_ORIGINAL.get()(unit, out, i32::MAX);
+    if let Some(shortened) = truncate_unit_name(game_string::text(result), max_len) {
+        game_string::assign(result, &shortened);
+    }
+    result
+}
+
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::replace(
@@ -159,6 +329,22 @@ pub(super) fn points() -> Vec<Point> {
             to_utf8 as ToUtf8,
             &TO_UTF8_ORIGINAL,
         ),
+        Point::replace(
+            CUSTOM_IDEA_LABEL,
+            "48 89 5c 24 18 44 89 4c 24 20 48 89 4c 24 08 55 56 57 41 54 41 55 41 56",
+            "custom-nation idea modifier label",
+            custom_idea_label as CustomIdeaLabel,
+            &CUSTOM_IDEA_LABEL_ORIGINAL,
+        ),
+        Point::keep(CUSTOM_IDEA_TRUNCATE_CHECK, "8b 85 38 01 00 00 3b d8 0f 8e 19 03 00 00", "custom-nation idea label length check"),
+        Point::replace(
+            UNIT_SHORT_NAME,
+            "48 8b c4 48 89 58 08 48 89 50 10 57 48 83 ec 70 48 8b da 33 ff 89 78 a8",
+            "unit short name",
+            unit_short_name as UnitShortName,
+            &UNIT_SHORT_NAME_ORIGINAL,
+        ),
+        Point::keep(UNIT_SHORT_NAME_CHECK, "44 39 81 58 01 00 00 0f 8e 31 01 00 00", "unit short name length check"),
     ]
 }
 
@@ -212,5 +398,81 @@ mod tests {
             let encoded = game_text::from_str(text);
             assert_eq!(game_text::to_utf8(&encoded), text);
         }
+    }
+
+    #[test]
+    fn custom_idea_label_ignores_color_codes_and_truncates_on_char_boundaries() {
+        // Color-sorting mod prefixes 10 bytes of color codes (`§D§!§M§!§V`) before
+        // modifier names; visible width of 侵略扩张影响 is 12 <= 27, so it stays intact.
+        let colored = game_text::from_str("§D§!§M§!§V侵略扩张影响§!: §G-5.0%§!");
+        assert_eq!(truncate_idea_label(&colored, 27), None);
+
+        // Long CJK modifier exceeding 27 columns truncates cleanly on a character
+        // boundary (12 CJK chars = 24 columns = 27 - 3) and restores color reset.
+        let long_colored = game_text::from_str("§D§!§M§!§V一二三四五六七八九十甲乙丙丁§!: §G+5.0%§!");
+        let truncated = truncate_idea_label(&long_colored, 27).unwrap();
+        assert_eq!(game_text::to_utf8(&truncated), "§D§!§M§!§V一二三四五六七八九十甲乙...§!: §G+5.0%§!");
+
+        // Plain ASCII matches vanilla byte-for-byte.
+        let ascii = game_text::from_str("Diplomatic Reputation Gain Modifier: §G+1.00§!");
+        let truncated_ascii = truncate_idea_label(&ascii, 27).unwrap();
+        assert_eq!(game_text::to_utf8(&truncated_ascii), "Diplomatic Reputation Ga...: §G+1.00§!");
+
+        // Short ASCII, missing colon, or max_columns < 3 stays untouched.
+        assert_eq!(truncate_idea_label(&game_text::from_str("Discipline: §G+2.5%§!"), 27), None);
+        assert_eq!(truncate_idea_label(&game_text::from_str("No colon here at all whatsoever"), 10), None);
+        for small in [-5, 0, 1, 2] {
+            assert_eq!(truncate_idea_label(&game_text::from_str("ABCDEFGH: +1"), small), None);
+        }
+        assert_eq!(game_text::to_utf8(&truncate_idea_label(&game_text::from_str("ABCDEFGH: +1"), 3).unwrap()), "...: +1");
+    }
+
+    #[test]
+    fn unit_short_name_truncates_on_char_boundaries_without_splitting_utf8() {
+        let name = game_text::from_str("大明皇家禁卫第一军团");
+        assert_eq!(truncate_unit_name(&name, 20), None);
+        let shortened = truncate_unit_name(&name, 15).unwrap();
+        // 15 - 3 = 12 columns = 6 CJK characters.
+        assert_eq!(game_text::to_utf8(&shortened), "大明皇家禁卫...");
+        // max_len < 3 matches vanilla: no truncation.
+        assert_eq!(truncate_unit_name(&name, 2), None);
+        // Mixed ASCII and CJK never splits a multi-byte character.
+        let mixed = game_text::from_str("1st 皇家禁卫军团");
+        let shortened_mixed = truncate_unit_name(&mixed, 12).unwrap();
+        // limit = 9: "1st " (4) + "皇家" (4) = 8 <= 9; adding "禁" (2) would be 10 > 9.
+        assert_eq!(game_text::to_utf8(&shortened_mixed), "1st 皇家...");
+    }
+
+    #[test]
+    fn ellipsis_truncation_handles_formatting_and_encoding_edge_cases() {
+        // Dangling `§` at the end of a string never panics or loops.
+        assert_eq!(truncate_unit_name(&game_text::from_str("abc§"), 4), None);
+        assert_eq!(game_text::to_utf8(&truncate_unit_name(&game_text::from_str("abcdef§"), 5).unwrap()), "ab...");
+
+        // `§!` right at the cut boundary closes the active color before `:`.
+        let reset_at_cut = game_text::from_str("§Yabc§!defgh: +1");
+        assert_eq!(game_text::to_utf8(&truncate_idea_label(&reset_at_cut, 6).unwrap()), "§Yabc...§!: +1");
+
+        // Consecutive color codes cut mid-span preserve active color and restore reset.
+        let multi_color = game_text::from_str("§R§G§Y测试甲乙丙丁§!: +5%");
+        assert_eq!(game_text::to_utf8(&truncate_idea_label(&multi_color, 9).unwrap()), "§R§G§Y测试甲...§!: +5%");
+
+        // `£icon£` stays atomic when straddling the cut boundary.
+        let with_icon = game_text::from_str("AB£icon_tax£CDEF");
+        // limit = 6 - 3 = 3: "AB" (2) fits, `£icon_tax£` (2) would make 4 > 3.
+        assert_eq!(game_text::to_utf8(&truncate_unit_name(&with_icon, 6).unwrap()), "AB...");
+        // limit = 7 - 3 = 4: "AB£icon_tax£" (4) fits intact.
+        assert_eq!(game_text::to_utf8(&truncate_unit_name(&with_icon, 7).unwrap()), "AB£icon_tax£...");
+
+        // Mixed Windows-1252 single bytes (`—`, `…`, `“`) + UTF-8 and fullwidth punctuation.
+        let mixed = game_text::from_str("“大明”——（禁卫军）…");
+        // limit = 12 - 3 = 9: “ (1) + 大 (2) + 明 (2) + ” (1) + — (1) + — (1) = 8; adding （ (2) would be 10 > 9.
+        assert_eq!(game_text::to_utf8(&truncate_unit_name(&mixed, 12).unwrap()), "“大明”——...");
+
+        // Multiple colons in idea label split at the last `:`.
+        let multi_colon = game_text::from_str("A: 侵略扩张影响测试长度超限: +5%");
+        let cut = truncate_idea_label(&multi_colon, 13).unwrap();
+        // limit = 10: "A: " (3) + "侵略扩" (6) = 9 <= 10.
+        assert_eq!(game_text::to_utf8(&cut), "A: 侵略扩...: +5%");
     }
 }

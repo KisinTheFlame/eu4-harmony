@@ -204,6 +204,12 @@ mod tests {
                     "zero-divisor branch requires a mod lowering NDefines.NAI.ACCEPTABLE_BALANCE_THREAT_WEIGHT below 1.0; both branches are unit-tested directly on the stub and the nonzero path runs in `long-1800`",
                 ),
             ),
+            (
+                "ruler_personalities",
+                Target::Exempt(
+                    "null personality entry requires opening the Nation Designer with a random personality slot and hovering the lobby ruler tooltip; both null and non-null branches of the stub are unit-tested directly and the non-null path runs whenever ruler tooltips open",
+                ),
+            ),
             ("ai_draws", Target::Scenario("long-1800")),
             ("names", Target::Scenario("campaign")),
             ("supporters", Target::Scenario("repairs")),
