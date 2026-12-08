@@ -11,9 +11,10 @@ use super::content::checks;
 use super::{action, conditions, content, power, thousandths, GResult, Session, Tag};
 use factions::{boost_faction, factions};
 use mechanics::{interact, mechanics};
-use crate::native::containers;
-use crate::native::game_string;
-use crate::{native::memory::Memory, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::government::args;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind, Resource},

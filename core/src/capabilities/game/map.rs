@@ -2,14 +2,12 @@
 //! color pass it can observe (mode 12, option 26) and overwrites the colors of
 //! the requested provinces; clearing restores the mode that was active before.
 //! Ported from eu4-regional-combat's range preview (docs/game/provinces/map-modes.md).
-use crate::{
-    base::Result,
-    capabilities::game::{self, fail, Caller, GResult, Session, Status},
-    native::hooks::Call,
-    native::memory::Memory,
-    native::objects::campaign::{classes, globals, map, map_manager, province},
-    native::points::Point,
-};
+use crate::capabilities::game::{self, fail, Caller, GResult, Session, Status};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{classes, globals, map, map_manager, province};
+use eu4_harmony_core_native::points::Point;
 use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
 
 const COLORING: &str = "map coloring";
@@ -24,7 +22,7 @@ pub struct MapColor {
 
 const FILL: usize = 0x12fd9b0;
 const SECONDARY: usize = 0x12fdcb0;
-pub(crate) use crate::native::objects::map_rva::{REFRESH, RENDERER};
+pub(crate) use eu4_harmony_core_native::objects::map_rva::{REFRESH, RENDERER};
 const POLITICAL_MODE: i32 = 1;
 const PAINT_MODE: i32 = 12;
 const PAINT_OPTION: u32 = 26;
@@ -317,14 +315,14 @@ fn clear_extension(m: &Memory, ctx: &game::Ctx, extension: usize) -> GResult<()>
 }
 
 /// Drops coloring state at a session change, restoring the mode when the
-/// same map is still there. Told by the sessions (`crate::session::sessions`) at the
+/// same map is still there. Told by the sessions (`eu4_harmony_core_session::sessions`) at the
 /// new session's first frame.
 pub fn reset_session() {
     let saved = with_state(|s| {
         s.coloring = Coloring::default();
         s.saved.take()
     });
-    let Some(m) = crate::native::memory() else { return };
+    let Some(m) = eu4_harmony_core_native::memory() else { return };
     let Some((old, old_mode)) = saved else { return };
     let ctx = match game::context(m) {
         Ok(ctx) => ctx,
@@ -364,7 +362,7 @@ pub fn take_lost() -> Vec<usize> {
 
 /// Releases a stopped extension's coloring.
 pub fn release(extension: usize) {
-    let Some(m) = crate::native::memory() else {
+    let Some(m) = eu4_harmony_core_native::memory() else {
         return;
     };
     if let Ok(ctx) = game::context(m) {

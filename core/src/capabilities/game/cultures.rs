@@ -3,7 +3,11 @@
 //! promote and demote buttons, each a use of diplomatic power the spend_power
 //! command carries (docs/game/countries/power-spending.md, "Cultures").
 use super::{action, commands, content::checks, geography, power, thousandths, Ctx, GResult, Session, Tag};
-use crate::{native::containers, native::game_string, native::memory::Memory, native::objects::campaign::{country, province}, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{country, province};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::cultures::args;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind, Resource},
@@ -83,7 +87,7 @@ pub fn points() -> Vec<Point> {
 fn all(m: &Memory) -> GResult<Vec<usize>> {
     let database = DATABASE.call(m, [])?;
     let (first, end) = (m.ptr(database + ALL)?, m.ptr(database + ALL_END)?);
-    let count = crate::native::containers::span(first, end, 8, 10_000)?;
+    let count = eu4_harmony_core_native::containers::span(first, end, 8, 10_000)?;
     (0..count).map(|i| Ok(m.ptr(first + 8 * i)?)).collect()
 }
 
@@ -108,7 +112,7 @@ fn promoted(m: &Memory, country: usize) -> GResult<Vec<usize>> {
     // The game walks it so too (0x2fc414): item at +0, next at
     // ACCEPTED_NEXT, no node left out.
     let nodes = containers::chain(m, m.ptr(country + ACCEPTED)?, ACCEPTED_NEXT, 10_000)?;
-    Ok(nodes.into_iter().map(|node| m.ptr(node)).collect::<crate::base::Result<Vec<_>>>()?)
+    Ok(nodes.into_iter().map(|node| m.ptr(node)).collect::<eu4_harmony_core_base::Result<Vec<_>>>()?)
 }
 
 fn accepts(m: &Memory, country: usize, culture: usize) -> GResult<bool> {

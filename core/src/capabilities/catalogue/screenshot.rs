@@ -2,7 +2,7 @@
 //! the next frame the main thread presents and encodes it on a thread of its
 //! own, so the answer comes at a later safe point.
 use super::{Outcome, Poll, Wait};
-use crate::render::screenshot::{self as layer, Shot};
+use eu4_harmony_core_render::screenshot::{self as layer, Shot};
 use eu4_harmony_remote::{
     screenshot::{Screenshot, ScreenshotAnswer, ScreenshotRequest},
     Answer, Binary, Response,
@@ -61,7 +61,7 @@ mod tests {
     use super::super::{Place, Request};
     use crate::fake_game::fake::{answer, quiet, Fake};
     use super::*;
-    use crate::render::screenshot::Image;
+    use eu4_harmony_core_render::screenshot::Image;
     use eu4_harmony_remote::Error;
     use crate::remote::Engine;
 

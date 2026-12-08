@@ -6,11 +6,14 @@ use super::{
     power::{self, ADVANCE_TECH},
     GResult, Session, Tag,
 };
-use crate::native::containers;
-use crate::{native::game_string, native::memory::Memory, native::objects::{
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{
         campaign::{country, technology as levels},
         gui::functions::ADD_MONTHS,
-    }, native::points::{GameFunction, Point}};
+    };
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::technology::args;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind},
@@ -103,7 +106,7 @@ fn choice(m: &Memory, player: Tag, country: usize, date: i32, category: &Categor
     if cost <= have {
         return Ok(Choice::can(price));
     }
-    let kind = crate::native::game_text::to_utf8(&game_string::localized(m, power_name(category.kind).as_ptr() as usize)?);
+    let kind = eu4_harmony_core_native::game_text::to_utf8(&game_string::localized(m, power_name(category.kind).as_ptr() as usize)?);
     let values = [(c"TYPE", kind), (c"POWER_COST", power::whole(cost)), (c"POWER_AVAILABLE", power::whole(have))];
     let mut reasons = power::tooltip(m, c"CV_RESEARCH_TECH_NOPOWER", &values)?;
     reasons.extend(when(m, country, date, cost, category.kind)?);

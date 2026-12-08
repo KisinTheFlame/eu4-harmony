@@ -14,12 +14,18 @@ mod startup;
 mod startup_failure;
 pub(crate) mod this_build;
 
-use crate::{
-    base::{self, heap, icu, lang, log, notice, paths, report, settings},
-    capabilities, dev, framework_ui, interface, lua,
-    native::{self, baseline, memory, points},
-    remote, render, repairs, session, speed, text, tweaks,
-};
+use crate::{capabilities, lua, remote};
+use eu4_harmony_core_base::{self as base, heap, icu, lang, log, notice, paths, report, settings};
+use eu4_harmony_core_dev as dev;
+use eu4_harmony_core_framework_ui as framework_ui;
+use eu4_harmony_core_interface as interface;
+use eu4_harmony_core_native::{self as native, baseline, memory, points};
+use eu4_harmony_core_render as render;
+use eu4_harmony_core_repairs as repairs;
+use eu4_harmony_core_session as session;
+use eu4_harmony_core_speed as speed;
+use eu4_harmony_core_text as text;
+use eu4_harmony_core_tweaks as tweaks;
 use std::sync::{atomic::Ordering, OnceLock};
 use windows_sys::Win32::System::{
     LibraryLoader::GetModuleHandleW,
@@ -250,7 +256,7 @@ impl From<String> for Failure {
 }
 
 fn bootstrap() -> std::result::Result<(), Failure> {
-    base::init_runtime();
+    init_runtime();
     base::mark_bootstrap();
     base::log_panics();
     wire_all();
@@ -286,11 +292,50 @@ fn build() -> String {
         parts.push(channel.to_string());
     }
     let meta = format!(" ({})", parts.join(", "));
-    match base::build_label() {
+    match build_label() {
         Some(label) => format!("{meta}, {label}"),
         None => meta,
     }
 }
+
+/// What this build is, appended after the version and API version in logs and
+/// the startup report; `None` for a player build.
+fn build_label() -> Option<&'static str> {
+    #[cfg(feature = "dev")]
+    return Some("developer build");
+    #[cfg(all(feature = "dev-test-games", not(feature = "dev")))]
+    return Some("test games' pipes");
+    #[cfg(not(feature = "dev-test-games"))]
+    return None;
+}
+
+/// Registers core-level build metadata with [`eu4_harmony_core_base`] at the
+/// start of bootstrap: API version, `dev-test-games` broken-invariant panics,
+/// and developer-only localisation texts.
+fn init_runtime() {
+    base::set_api_version(eu4_harmony_remote::API_VERSION);
+    #[cfg(feature = "dev-test-games")]
+    base::set_panic_on_broken_invariant(true);
+    init_dev_loc();
+}
+
+/// Developer-only framework localisation sources (`dev` builds only).
+#[cfg(feature = "dev")]
+fn init_dev_loc() {
+    base::loc::register_extra_framework_sources(&[
+        include_str!("../../localisation/dev/eu4harmony_dev_l_english.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_french.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_german.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_spanish.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_simp_chinese.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_trad_chinese.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_japanese.yml"),
+        include_str!("../../localisation/dev/eu4harmony_dev_l_korean.yml"),
+    ]);
+}
+
+#[cfg(not(feature = "dev"))]
+fn init_dev_loc() {}
 
 /// The report's first lines: this core, and the game folder when it is known;
 /// in a developer build, its tools' options.
@@ -401,6 +446,70 @@ pub(crate) fn bootstrap_entry() -> u32 {
             log!("startup failed: panic");
             fail_startup("panic during startup".into(), None, false, None);
             2
+        }
+    }
+}
+
+#[cfg(test)]
+mod cross_crate_tests {
+    use super::init_dev_loc;
+    use eu4_harmony_core_base::{loc, zip};
+    use eu4_harmony_core_session::saves;
+    use eu4_harmony_core_speed::saving;
+    use eu4_harmony_core_text::wording::TEMPLATES;
+    use eu4_harmony_loc::Language;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn the_frameworks_reader_reads_what_was_compressed() {
+        let gamestate: Vec<u8> = (0..2000).flat_map(|i| format!("province={i}\n{{\n\towner=\"FRA\"\n}}\n").into_bytes()).collect();
+        let gamestate = [b"EU4txt\n".to_vec(), gamestate].concat();
+        let files = [("meta", b"EU4txt\ndate=1444.11.11\n".to_vec()), ("gamestate", gamestate), ("ai", b"EU4txt\nai={ }\n".to_vec())];
+        let entries: Vec<(zip::Entry, &[u8])> = files
+            .iter()
+            .map(|(n, d)| (zip::Entry { time: 0x6a2b, date: 0x5b64, attributes: 0x20, ..zip::Entry::stored(n.as_bytes(), d) }, d.as_slice()))
+            .collect();
+        let raw = zip::write(entries.iter().map(|(e, d)| (e, *d)));
+        let packed = saving::background::compact(&raw).unwrap().unwrap();
+        let dir = std::env::temp_dir().join(format!("eu4harmony-background-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.eu4");
+        std::fs::write(&path, &packed).unwrap();
+        let header = saves::file::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(header.date.is_some());
+    }
+
+    #[test]
+    fn framework_texts_exist_in_every_language() {
+        init_dev_loc();
+        // The `$NAME$` values a text fills in, and its line breaks.
+        let shape = |text: &str| (text.split('$').skip(1).step_by(2).map(str::to_string).collect::<BTreeSet<_>>(), text.matches("\\n").count());
+        // Wording templates: only a language that orders things its own way
+        // has them, and they may use only their own values.
+        let template = |key: &str| TEMPLATES.iter().find(|(k, _)| *k == key).map(|(_, names)| *names);
+        let required = |language| loc::framework_keys_in(language).into_iter().filter(|k| template(k).is_none()).collect::<BTreeSet<_>>();
+        // The languages the framework has texts in; the others show English's.
+        for language in Language::ALL.into_iter().filter(|l| !loc::framework_keys_in(*l).is_empty()) {
+            assert_eq!(required(language), required(Language::English), "{language:?}");
+            for key in loc::framework_keys_in(language).into_iter().filter(|k| k.starts_with("EU4HARMONY_DATE") || template(k).is_some()) {
+                let allowed = template(key).unwrap_or_else(|| panic!("{key} is not a wording template"));
+                let (names, _) = shape(loc::framework_raw_in(language, key).unwrap());
+                assert!(names.iter().all(|n| allowed.contains(&n.as_str())), "{language:?} {key}: {names:?}");
+            }
+            for key in required(language) {
+                let (text, english) = (loc::framework_raw(language, key).unwrap(), loc::framework_raw(Language::English, key).unwrap());
+                assert_eq!(shape(text), shape(english), "{language:?} {key}");
+            }
+            if matches!(language, Language::SimpChinese | Language::TradChinese) {
+                for key in loc::framework_keys_in(language) {
+                    let text = loc::framework_raw_in(language, key).unwrap();
+                    assert!(
+                        !text.chars().any(|c| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’')),
+                        "{language:?} {key} uses single/double quotes instead of corner brackets 「」/『』: {text}"
+                    );
+                }
+            }
         }
     }
 }

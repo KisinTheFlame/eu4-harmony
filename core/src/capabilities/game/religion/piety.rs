@@ -3,11 +3,9 @@
 //! view's own lines (docs/game/provinces/religion.md, "Piety").
 use super::super::commands::{write, Block};
 use super::super::{action, content, Ctx, GResult, Session, Tag};
-use crate::{
-    native::memory::Memory,
-    native::objects::campaign::country,
-    native::points::{GameFunction, Point},
-};
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::country;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::religion::ReligionOption;
 

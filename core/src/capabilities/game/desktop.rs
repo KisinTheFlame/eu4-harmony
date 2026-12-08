@@ -1,14 +1,14 @@
 //! The game on the player's desktop, for a game started hidden
-//! (`crate::render::hidden`, `crate::base::switches`).
+//! (`eu4_harmony_core_render::hidden`, `eu4_harmony_core_base::switches`).
 use super::{fail, Caller, Fail, GResult, Status};
 use eu4_harmony_remote::desktop::Desktop;
 
 fn now() -> Desktop {
-    Desktop { hidden: crate::render::hidden::hidden(), hidden_start: crate::base::switches::hidden_start(), sound: crate::base::switches::sound() }
+    Desktop { hidden: eu4_harmony_core_render::hidden::hidden(), hidden_start: eu4_harmony_core_base::switches::hidden_start(), sound: eu4_harmony_core_base::switches::sound() }
 }
 
-fn refused(refused: crate::render::hidden::Refused) -> Fail {
-    use crate::render::hidden::Refused;
+fn refused(refused: eu4_harmony_core_render::hidden::Refused) -> Fail {
+    use eu4_harmony_core_render::hidden::Refused;
     match refused {
         Refused::NotControllable => Fail { status: Status::InvalidArgument, message: "the game was not started hidden (-harmony_hidden) or as a test game".into() },
         Refused::Fullscreen => Fail { status: Status::InvalidArgument, message: "a fullscreen game window cannot be hidden".into() },
@@ -30,18 +30,18 @@ fn desktop(caller: Caller) -> GResult<Desktop> {
 
 fn show(caller: Caller) -> GResult<Desktop> {
     remote_only(caller)?;
-    crate::render::hidden::show().map_err(refused)?;
+    eu4_harmony_core_render::hidden::show().map_err(refused)?;
     Ok(now())
 }
 
 fn hide(caller: Caller) -> GResult<Desktop> {
     remote_only(caller)?;
-    crate::render::hidden::hide().map_err(refused)?;
+    eu4_harmony_core_render::hidden::hide().map_err(refused)?;
     Ok(now())
 }
 
 /// The group's dependency points: none of its own.
-pub fn points() -> Vec<crate::native::points::Point> {
+pub fn points() -> Vec<eu4_harmony_core_native::points::Point> {
     Vec::new()
 }
 

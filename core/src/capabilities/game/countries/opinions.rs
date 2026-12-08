@@ -3,13 +3,11 @@
 //! the favors it owes (docs/game/diplomacy/diplomacy.md, "Opinion").
 use super as countries;
 use super::super::{country, geography, thousandths, GResult, Tag, WorldSession};
-use crate::{
-    native::game_string,
-    native::memory::Memory,
-    native::objects::campaign::{country as fields, country_diplomacy, opinion_modifier},
-    native::points::{GameFunction, Point},
-    native::game_text,
-};
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{country as fields, country_diplomacy, opinion_modifier};
+use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
     countries::{args, Opinion, OpinionOf, OpinionPart},
     CountryTag,

@@ -10,7 +10,11 @@
 //! multiplayer game, is refused with the game's own words
 //! (docs/game/scripts/game-console.md).
 use super::{fail, GResult, Status, WorldSession};
-use crate::{native::game_string, native::memory::Memory, native::objects::console::{result, GLOBAL as CONSOLE}, native::points::{GameFunction, Point}, native::game_text};
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::console::{result, GLOBAL as CONSOLE};
+use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::game_text;
 
 /// `console() -> console`: the game console ([`CONSOLE`]), made if there is
 /// none.

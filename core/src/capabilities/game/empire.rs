@@ -4,7 +4,11 @@
 //! shares with it, an empire's reforms (docs/game/countries/empires.md).
 use super::commands::{write, Block};
 use super::{action, conditions, content, envoys, questions, script, thousandths, Ctx, GResult, Session, Tag};
-use crate::{native::containers, native::game_string, native::memory::Memory, native::objects::campaign::event_option, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::event_option;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::empire::{args, EmpireReforms, ImperialIncident, ImperialReform, IncidentOption};
 use eu4_harmony_remote::{CountryTag, Date};
@@ -207,7 +211,7 @@ pub(super) fn listed(m: &Memory, ctx: &Ctx, empire: usize, at: usize, passed: &[
     };
     Ok(ImperialReform {
         reform,
-        name: crate::native::game_text::plain(&name),
+        name: eu4_harmony_core_native::game_text::plain(&name),
         branch: (!container.is_empty()).then_some(container),
         passed: is_passed,
         choice,

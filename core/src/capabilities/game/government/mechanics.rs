@@ -6,13 +6,11 @@ use super::super::commands::{write, Block};
 use super::super::content::checks;
 use super::GOVERNMENT;
 use super::super::{action, conditions, content, modifiers, thousandths, Ctx, GResult, Session, Tag};
-use crate::{
-    native::containers,
-    native::game_string,
-    native::memory::Memory,
-    native::objects::campaign::modifier_set,
-    native::points::{GameFunction, Point},
-};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::modifier_set;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::government::args;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},
@@ -227,7 +225,7 @@ fn effects(m: &Memory, player: Tag, definition: usize, value: i32) -> GResult<Ve
 /// A name the government view gives, written by `name`.
 fn named(m: &Memory, name: GameFunction<3>, object: usize, country: usize) -> GResult<String> {
     let (_, text) = game_string::written(m, |out| name.call(m, [object, out, country]))?;
-    Ok(crate::native::game_text::plain(&text))
+    Ok(eu4_harmony_core_native::game_text::plain(&text))
 }
 
 /// The day the interaction's cooldown ends, while one runs.

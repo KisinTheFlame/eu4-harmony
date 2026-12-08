@@ -10,7 +10,11 @@
 //! fired through the game's own `TriggerEvent` once its trigger holds, as
 //! `country_event` and `province_event` fire one.
 use super::{conditions, countries, country, with_state, GResult, Status, Tag, World, WorldSession};
-use crate::{native::containers, native::game_string, native::memory::Memory, native::objects::campaign::{country as country_fields, event, globals::WORLD, province as province_fields, route_options::NO_TAG}, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{country as country_fields, event, globals::WORLD, province as province_fields, route_options::NO_TAG};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::script::{self as checks, Use};
 use eu4_harmony_remote::{
     script::{args, FlagState, Scope, VariableState},
@@ -326,7 +330,7 @@ pub(super) fn find_event(m: &Memory, id: &[u8]) -> GResult<Option<usize>> {
 
 /// Calls `call` with the address of a `std::string` of the framework's
 /// holding `text`, and destroys it as the game destroys its own.
-fn with_string<T>(m: &Memory, text: &[u8], call: impl FnOnce(usize) -> crate::base::Result<T>) -> GResult<T> {
+fn with_string<T>(m: &Memory, text: &[u8], call: impl FnOnce(usize) -> eu4_harmony_core_base::Result<T>) -> GResult<T> {
     let mut string = game_string::empty();
     let at = string.as_mut_ptr() as usize;
     let result = game_string::append_checked(m, at, text).and_then(|()| call(at));

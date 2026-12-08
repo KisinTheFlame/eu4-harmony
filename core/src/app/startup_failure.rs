@@ -1,13 +1,13 @@
 //! Startup failure triage (cold path only).
 //!
-//! When [`crate::native::baseline::recognize`] or [`crate::native::points::install`] fails,
+//! When [`eu4_harmony_core_native::baseline::recognize`] or [`eu4_harmony_core_native::points::install`] fails,
 //! normal startup already aborted without hashing `eu4.exe` or touching disk.
 //! On the failure thread (outside the Windows loader lock), [`diagnose`]
 //! inspects `launcher-settings.json`, the on-disk `eu4.exe` SHA-256, and
 //! non-stock DLLs loaded from the game folder so the player gets an actionable
 //! notice instead of raw hexadecimal byte mismatches. The startup report and
 //! `core.log` still keep the complete technical failure details.
-use crate::base::notice::Message;
+use eu4_harmony_core_base::notice::Message;
 use serde::Deserialize;
 use std::{
     fs::File,
@@ -97,7 +97,7 @@ struct Evidence {
 /// Must never be called under the Windows loader lock.
 pub(crate) fn diagnose(game_dir: &Path, stage: FailureStage) -> Option<Diagnosis> {
     let settings = read_launcher_settings(game_dir);
-    let exe_path = match crate::base::paths::current_exe() {
+    let exe_path = match eu4_harmony_core_base::paths::current_exe() {
         Ok(path) => path,
         Err(e) => {
             log!("startup diagnosis: cannot determine current exe path ({e}); using {}/eu4.exe", game_dir.display());
@@ -181,11 +181,11 @@ fn read_launcher_settings(game_dir: &Path) -> Option<LauncherSettings> {
 /// `game_dir`, excluding Harmony's own `eu4-harmony\` subfolder and retired/
 /// staged proxy files.
 fn find_conflicting_dlls(game_dir: &Path, modules: &[PathBuf]) -> Vec<String> {
-    let root = crate::base::paths::normalize_path(game_dir);
+    let root = eu4_harmony_core_base::paths::normalize_path(game_dir);
     let prefix = format!("{root}\\");
     let mut found = Vec::new();
     for module in modules {
-        let norm = crate::base::paths::normalize_path(module);
+        let norm = eu4_harmony_core_base::paths::normalize_path(module);
         let Some(rel_lower) = norm.strip_prefix(&prefix) else { continue };
         #[expect(clippy::case_sensitive_file_extension_comparisons, reason = "rel_lower is already lowercased by normalize_path")]
         if !rel_lower.ends_with(".dll") {

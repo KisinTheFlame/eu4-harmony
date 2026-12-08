@@ -2,13 +2,11 @@
 //! preserve territorial cores, use the loaded static modifiers, and cross-check
 //! the arithmetic against the game's getters (docs/game/provinces/area-governing-cost.md).
 use super::{geography, modifiers, with_state, GResult, Session, Status, Tag};
-use crate::{
-    native::containers,
-    native::game_string,
-    native::memory::Memory,
-    native::objects::campaign::province,
-    native::points::{GameFunction, Point},
-};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::province;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     provinces::{args, AreaSnapshot, StateKind},
     CountryTag, ProvinceId,

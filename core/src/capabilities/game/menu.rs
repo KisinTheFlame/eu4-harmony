@@ -1,23 +1,17 @@
 ﻿//! The main menu capabilities, for remote control
 //! (ADR remote-control-uses-capabilities): listing saves and delegating
 //! session-transition requests (place, load, start, return) to
-//! [`crate::session::transition`].
+//! [`eu4_harmony_core_session::transition`].
 use super::{fail, game, Caller, GResult, Status};
-use crate::{
-    native::{objects::campaign::world, points::Point},
-    session::{
-        saves::file as save_file,
-        sessions::{self, At},
-        transition,
-    },
-};
+use eu4_harmony_core_native::{objects::campaign::world, points::Point};
+use eu4_harmony_core_session::{saves::file as save_file, sessions::{self, At}, transition};
 use std::{
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::UNIX_EPOCH,
 };
 
-pub use crate::session::transition::{Launch, Place, Returned};
+pub use eu4_harmony_core_session::transition::{Launch, Place, Returned};
 
 /// A save in the save games folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +53,7 @@ static SAVE_GAMES: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::ne
 
 /// The save games folder, in the user directory.
 fn save_games() -> GResult<PathBuf> {
-    let dir = SAVE_GAMES.get_or_init(|| Ok(eu4_harmony_folders::UserFolder::new(crate::base::paths::user_dir(&crate::base::paths::game_dir()?)?).save_games()));
+    let dir = SAVE_GAMES.get_or_init(|| Ok(eu4_harmony_folders::UserFolder::new(eu4_harmony_core_base::paths::user_dir(&eu4_harmony_core_base::paths::game_dir()?)?).save_games()));
     dir.clone().map_err(|e| format!("the user directory: {e}").into())
 }
 
@@ -97,7 +91,7 @@ pub fn saves(_: Caller) -> GResult<Vec<Save>> {
         }
         let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
         let header = header(&entry.path(), meta.len(), modified);
-        let missing_mods = missing_mods(&header, crate::base::mods::playset());
+        let missing_mods = missing_mods(&header, eu4_harmony_core_base::mods::playset());
         saves.push(Save { name: name.to_string(), file: file.clone(), bytes: meta.len(), modified, player: header.player, date: header.date, missing_mods });
     }
     saves.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
@@ -129,7 +123,7 @@ fn missing_mods(header: &save_file::Header, playset: &[String]) -> Vec<String> {
     header
         .mods
         .iter()
-        .filter(|m| !playset.iter().any(|p| crate::base::mods::same_descriptor(&m.file, p)))
+        .filter(|m| !playset.iter().any(|p| eu4_harmony_core_base::mods::same_descriptor(&m.file, p)))
         .map(|m| if m.name.is_empty() { m.file.clone() } else { m.name.clone() })
         .collect()
 }
@@ -168,7 +162,7 @@ pub fn load(_: Caller, name: &str) -> GResult<ExpectedProbe> {
     let Some(letters) = player_of(&header) else {
         return fail(Status::Rejected, "the save has no player");
     };
-    let missing = missing_mods(&header, crate::base::mods::playset());
+    let missing = missing_mods(&header, eu4_harmony_core_base::mods::playset());
     if !missing.is_empty() {
         return fail(
             Status::Rejected,
@@ -254,7 +248,7 @@ pub fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::{missing_mods, save_name};
-    use crate::session::saves::file as save_file;
+    use eu4_harmony_core_session::saves::file as save_file;
 
     #[test]
     fn a_save_misses_the_mods_it_was_made_with_that_the_playset_lacks() {

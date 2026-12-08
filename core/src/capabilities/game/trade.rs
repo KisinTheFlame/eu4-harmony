@@ -4,8 +4,11 @@
 //! leaves out only the nodes none of whose provinces the player has
 //! discovered, which the trade map leaves out.
 use super::{geography, thousandths, with_state, Ctx, GResult, Session, Status, Tag};
-use crate::native::containers;
-use crate::{native::game_string, native::memory::Memory, native::objects::campaign::{globals, province}, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{globals, province};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::trade::args;
 use eu4_harmony_remote::{
     trade::{Flow, Merchant, MerchantAction, NodeValue, TradeNode, TradePower},

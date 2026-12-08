@@ -5,12 +5,23 @@
 //! splice. What it hands the framework is worked out first, as values
 //! ([`Found`], [`Setup`]) the startup report's text is made from, and
 //! applied after.
-use crate::framework_ui::mods_window::Card;
-use crate::native::splice::{Element, Plan};
-use crate::{
-    base::lang, base::loc, base::mods, base::notice, base::report, base::settings, framework_ui::update_notes, interface::ui, lua, native::physfs,
-    native::splice, remote::pipe, session::saves, speed::loading, speed::saving, text::unicode,
-};
+use crate::{lua, remote::pipe};
+use eu4_harmony_core_base::lang;
+use eu4_harmony_core_base::loc;
+use eu4_harmony_core_base::mods;
+use eu4_harmony_core_base::notice;
+use eu4_harmony_core_base::report;
+use eu4_harmony_core_base::settings;
+use eu4_harmony_core_framework_ui::mods_window::Card;
+use eu4_harmony_core_framework_ui::update_notes;
+use eu4_harmony_core_interface::ui;
+use eu4_harmony_core_native::physfs;
+use eu4_harmony_core_native::splice;
+use eu4_harmony_core_native::splice::{Element, Plan};
+use eu4_harmony_core_session::saves;
+use eu4_harmony_core_speed::loading;
+use eu4_harmony_core_speed::saving;
+use eu4_harmony_core_text::unicode;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -46,7 +57,7 @@ struct Setup {
     /// index.
     elements: Vec<(Element, Option<usize>)>,
     /// The host windows whose button area has a framework frame.
-    frames: Vec<crate::base::hosts::Host>,
+    frames: Vec<eu4_harmony_core_base::hosts::Host>,
     /// What the game's file system is to add to the files it reads.
     plan: Plan,
     /// The startup report's part on the mods.
@@ -65,7 +76,7 @@ impl Setup {
         extensions: Vec<String>,
         indices: &BTreeMap<usize, usize>,
         notes: &[String],
-        frames: Vec<crate::base::hosts::Host>,
+        frames: Vec<eu4_harmony_core_base::hosts::Host>,
         plan: Plan,
         data_dir: &Path,
     ) -> Self {
@@ -102,7 +113,7 @@ impl Setup {
     }
 
     fn apply(self) {
-        crate::framework_ui::mods_window::set(self.cards);
+        eu4_harmony_core_framework_ui::mods_window::set(self.cards);
         saves::keep_for(self.extensions);
         for line in self.report {
             report::line(line);
@@ -116,16 +127,16 @@ impl Setup {
 /// Runs once, from the first PhysFS call: `game_dir` the game folder,
 /// `installed` what the bootstrap installed.
 pub(crate) fn run(game_dir: PathBuf, installed: &str) {
-    let user_dir = match crate::base::paths::user_dir(&game_dir) {
+    let user_dir = match eu4_harmony_core_base::paths::user_dir(&game_dir) {
         Ok(d) => d,
         Err(e) => {
             log!("user dir: {e}");
-            crate::base::open_fallback_log();
+            eu4_harmony_core_base::open_fallback_log();
             return;
         }
     };
-    let logs = crate::base::open_logs(&user_dir);
-    crate::native::crash::register_windows_dumps();
+    let logs = eu4_harmony_core_base::open_logs(&user_dir);
+    eu4_harmony_core_native::crash::register_windows_dumps();
     super::report_header(Some(&game_dir));
     log!("user dir {}", user_dir.display());
     let had_prior_install = user_dir.join("eu4-harmony").join("settings.txt").is_file();
@@ -144,7 +155,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     // Remote control is opt-in (ADR remote-control-is-opt-in): enabled in
     // settings or for this run via `-harmony_remote` / `-harmony_hidden` /
     // `-harmony_test_game`.
-    if chosen.remote_control || crate::base::switches::remote_requested() {
+    if chosen.remote_control || eu4_harmony_core_base::switches::remote_requested() {
         pipe::start();
     } else {
         log!("remote pipe: disabled (enable in Harmony settings -> Advanced or pass -harmony_remote)");
@@ -155,7 +166,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     let every: Vec<_> = mods.iter().collect();
     let (loc_notes, loc_append) = loc::install(language, &every);
     if let Some((path, text)) = loc_append {
-        plan.add(&path, crate::native::splice::Addition::Append(text));
+        plan.add(&path, eu4_harmony_core_native::splice::Addition::Append(text));
     }
     for note in &loc_notes {
         log!("localisation: {note}");
@@ -165,7 +176,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     let included = |i: usize| outcomes[i].included;
     let (mut ui_notes, slots) = splice::build(&mods, included, &mut plan);
     let frames = ui::splice_frames(&mut plan, &slots);
-    ui_notes.extend(crate::interface::windows::splice_entries(&mut plan));
+    ui_notes.extend(eu4_harmony_core_interface::windows::splice_entries(&mut plan));
     for note in &ui_notes {
         log!("ui: {note}");
     }
@@ -185,7 +196,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
 /// (ADR framework-succeeds-or-fails-as-a-whole). A weight its font no longer
 /// has draws in the one below it, which only the log tells.
 fn tell_missing_fonts(chosen: &settings::Settings) {
-    let fonts = match crate::fonts::system_font::SystemFonts::new() {
+    let fonts = match eu4_harmony_core_fonts::system_font::SystemFonts::new() {
         Ok(fonts) => fonts,
         Err(e) => {
             log!("settings: skipping missing-font check because DirectWrite failed: {e}");
@@ -238,7 +249,7 @@ fn discover(user_dir: &Path) -> (Vec<mods::DiscoveredMod>, Vec<mods::Skipped>) {
         }
     }
     // Lets the notice window be tried without a broken mod.
-    if crate::dev::test_notice() {
+    if eu4_harmony_core_dev::test_notice() {
         for number in ["1", "2"] {
             notice::post(&format!("test:{number}"), notice::Repeat::Run, notice::Message::new("EU4HARMONY_TEST_NOTICE").arg("NUMBER", number));
         }

@@ -1,17 +1,15 @@
-﻿//! Route queries, moving and stopping own land armies with the game's move
+//! Route queries, moving and stopping own land armies with the game's move
 //! command (ADR commands-run-at-once), and the record of which extension set
 //! which route.
 use super::commands::{write, Block};
 use super::{army, commands::Commands, fail, geography, paused, Caller, Ctx, GResult, Session, Status, MAX_UNITS};
-use crate::native::containers;
-use crate::{
-    native::memory::Memory,
-    native::objects::{
-        campaign::{geometry, globals, province, route_options, unit},
-        list,
-    },
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{
+    campaign::{geometry, globals, province, route_options, unit},
+    list,
 };
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::armies as checks;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
@@ -30,7 +28,7 @@ pub enum RouteSource {
     OtherExtension,
 }
 
-pub use crate::native::objects::campaign::functions::ROUTE_QUERY;
+pub use eu4_harmony_core_native::objects::campaign::functions::ROUTE_QUERY;
 pub const MOVE: usize = 0xd50340;
 pub const STOP: usize = 0xd4fcb0;
 
@@ -202,7 +200,7 @@ pub struct Orders {
 struct OwnGuard;
 impl OwnGuard {
     fn new() -> Self {
-        OWN_MUTATION.store(crate::base::thread_id(), Ordering::SeqCst);
+        OWN_MUTATION.store(eu4_harmony_core_base::thread_id(), Ordering::SeqCst);
         OwnGuard
     }
 }
@@ -331,7 +329,7 @@ impl Orders {
                 return Err("temporary route shares nodes with the army route".to_string().into());
             }
             for node in temp.nodes {
-                crate::native::game_heap::delete(m, node, list::NODE_SIZE)?;
+                eu4_harmony_core_native::game_heap::delete(m, node, list::NODE_SIZE)?;
             }
             Ok(())
         })();
@@ -461,7 +459,7 @@ pub fn transport(session: &Session, army: usize, id: u64, goal: u32) -> GResult<
     })();
     // The vector's buffer is the game's: freed as its own small blocks are.
     if begin != 0 && capacity > begin && capacity - begin < 0x1000 {
-        crate::native::game_heap::delete(m, begin, capacity - begin)?;
+        eu4_harmony_core_native::game_heap::delete(m, begin, capacity - begin)?;
     }
     let fleets = fleets?;
     if fleets.is_empty() {

@@ -10,7 +10,11 @@
 //! command layer.
 use super::commands::{write, Block};
 use super::{action, commands, countries, country, fail, modifiers, with_state, Ctx, GResult, Session, Status, Tag};
-use crate::{native::game_string, native::memory::Memory, native::objects::campaign::{country as country_fields, functions, tag}, native::points::{GameFunction, Point}, native::game_text};
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{country as country_fields, functions, tag};
+use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
     choices::Choice,
     subjects::{args, SubjectInteraction as Listed, SubjectLibertyDesire},

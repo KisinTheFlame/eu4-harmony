@@ -4,9 +4,11 @@
 use super::commands::{write, Block};
 use super::content::checks;
 use super::{action, conditions, content, power, GResult, Session, Tag};
-use crate::native::containers;
-use crate::native::game_string;
-use crate::{native::memory::Memory, native::objects::campaign::{country, idea_group}, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{country, idea_group};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::ideas::args;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind, Resource},

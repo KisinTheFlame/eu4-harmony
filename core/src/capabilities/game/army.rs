@@ -1,16 +1,16 @@
-﻿//! One army or fleet as the game keeps it: found by its ID with the checks
+//! One army or fleet as the game keeps it: found by its ID with the checks
 //! that make it the player's, a land army or one the player sees, and their
 //! refusals; its record, place, regiments and the armies aboard a fleet; and
 //! the game's own answers of where an army may go and whom it may attack.
 //! Visibility follows the game: units in fogged provinces are never read in
 //! the player's view.
 use super::{country, geography, Ctx, GResult, Tag, View, MAX_UNITS};
-use crate::{
-    native::containers,
-    native::memory::Memory,
-    native::objects::campaign::{classes, country as country_fields, functions, globals, list, province, regiment, route_options, tag, task, unit, unit_type},
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{
+    classes, country as country_fields, functions, globals, list, province, regiment, route_options, tag, task, unit, unit_type,
 };
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::checks::armies as checks;
 use std::collections::BTreeSet;
 
@@ -117,7 +117,7 @@ impl UnitKind {
 pub(super) const MILITARY_TAG: GameFunction<2> = GameFunction::at(0x1a8d20);
 const CAN_ATTACK: GameFunction<2> = GameFunction::at(0xd54a60);
 /// The game's lookup of an object by its ID (the type, u32, then the number).
-pub(crate) use crate::native::objects::army_rva::{CAN_ENTER, FIND_ID, MORALE};
+pub(crate) use eu4_harmony_core_native::objects::army_rva::{CAN_ENTER, FIND_ID, MORALE};
 /// Where the unit constructor registers the unit's ID.
 const REGISTER_UNIT: usize = 0xd3b0f8;
 /// What the idle task answers: no task kind, and false.
@@ -376,9 +376,9 @@ pub fn regiments_of(m: &Memory, unit: usize) -> GResult<Vec<Regiment>> {
         let unit_type = m.ptr(r + regiment::TYPE)?;
         out.push(Regiment {
             number: m.u32(r + regiment::NUMBER)?,
-            name: crate::native::game_string::shown(m, r + regiment::NAME)?,
+            name: eu4_harmony_core_native::game_string::shown(m, r + regiment::NAME)?,
             kind,
-            unit_type: crate::native::game_string::key(m, unit_type + unit_type::NAME)?,
+            unit_type: eu4_harmony_core_native::game_string::key(m, unit_type + unit_type::NAME)?,
             strength: m.i32(r + regiment::STRENGTH)?,
             max_strength: m.i32(unit_type + unit_type::MAX_STRENGTH)?,
             morale: m.i32(r + regiment::MORALE)?,
@@ -495,7 +495,7 @@ mod tests {
         Caller, Fail, Session, Status,
     };
     use crate::fake_game::buffers::{byz, tur};
-    use crate::native::objects::campaign::country;
+    use eu4_harmony_core_native::objects::campaign::country;
 
     /// The Ottomans' army 11 of two regiments and fleet 12 of one ship in
     /// province 1, the army aboard the fleet; Byzantium's army 21 in

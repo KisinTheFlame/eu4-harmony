@@ -5,16 +5,14 @@
 //! curia").
 use super::super::commands::{write, Block};
 use super::super::{action, conditions, content, Ctx, GResult, Session, Tag};
-use crate::{
-    native::containers,
-    native::game_string,
-    native::memory::Memory,
-    native::objects::{
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{
         campaign::{country, functions::PAPACY_CURIA as CURIA, religion::PAPACY as RELIGION_PAPACY},
         map,
-    },
-    native::points::{GameFunction, Point},
-};
+    };
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::religion::{args, ReligionOption};
 
@@ -169,7 +167,7 @@ fn line(m: &Memory, key: &str, cost: f64) -> GResult<String> {
     let key = std::ffi::CString::new(key).map_err(|e| e.to_string())?;
     let amount = format!("{}", cost.round() as i64);
     let text = game_string::localized_with(m, key.as_ptr() as usize, &[(c"COST", amount.as_bytes())])?;
-    Ok(crate::native::game_text::plain(&text))
+    Ok(eu4_harmony_core_native::game_text::plain(&text))
 }
 
 /// The papal actions the view offers the player: those whose potential

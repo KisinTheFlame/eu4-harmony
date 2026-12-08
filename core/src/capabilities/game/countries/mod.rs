@@ -3,11 +3,15 @@
 mod opinions;
 
 use super::{commands, country, geography, modifiers, thousandths, GResult, InWorld, Session, Tag, WorldSession};
-use crate::native::containers;
-use crate::{native::game_string, native::memory::Memory, native::objects::campaign::{
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{
         classes, country as fields, country_diplomacy, idea_group, loan, modifiers as modifiers_fields, person, rebel_faction, subject_relation, subject_type,
         technology, war, world as world_fields,
-    }, native::points::{GameFunction, Point}, native::game_text};
+    };
+use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
     countries::{
         args, Budget, Country, Entry, GoverningCapacity, IdeaGroup, Legitimacy, LegitimacyKind, Loan, Loans, ModifierValue, Modifiers, Person, Power, Rebels,
@@ -20,7 +24,7 @@ use eu4_harmony_remote::{
 /// `CAS`); [`super::Status::NotFound`] when there is none. Every capability
 /// that takes a country finds it here.
 pub fn named(m: &Memory, ctx: &impl InWorld, tag: CountryTag) -> GResult<Tag> {
-    crate::world::country_named(m, ctx, tag)
+    eu4_harmony_core_world::country_named(m, ctx, tag)
 }
 
 /// Whether the two countries are at war, or either is a rebel faction.

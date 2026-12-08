@@ -5,12 +5,13 @@
 use super::commands::{write, Block};
 use super::content::checks;
 use super::{action, conditions, content, GResult, Session, Tag};
-use crate::native::containers;
-use crate::native::game_string;
-use crate::{native::memory::Memory, native::points::Point};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::parliament::args;
 use eu4_harmony_remote::ProvinceId;
-use crate::native::objects::campaign::province;
+use eu4_harmony_core_native::objects::campaign::province;
 use eu4_harmony_remote::{
     choices::Choice,
     parliament::{Issue, Parliament, Seat, Seats},

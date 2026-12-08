@@ -1,10 +1,10 @@
 //! The mods' extensions, remote control only: reloading one, wired to the Lua
 //! host through `capabilities::CapabilityHooks`.
-use crate::world::{fail, Caller, GResult, Status};
+use eu4_harmony_core_world::{fail, Caller, GResult, Status};
 use eu4_harmony_remote::extensions::Reloaded;
 
 /// The group's dependency points: none of its own.
-pub fn points() -> Vec<crate::native::points::Point> {
+pub fn points() -> Vec<eu4_harmony_core_native::points::Point> {
     Vec::new()
 }
 

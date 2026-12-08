@@ -4,11 +4,9 @@
 //! faith").
 use super::super::commands::{write, Block};
 use super::super::{action, country as country_at, Ctx, GResult, Session, Tag};
-use crate::{
-    native::memory::Memory,
-    native::objects::campaign::{country, religion, world},
-    native::points::{GameFunction, Point},
-};
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{country, religion, world};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},
     religion::DefenderOfTheFaith,

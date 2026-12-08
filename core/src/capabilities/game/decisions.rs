@@ -5,8 +5,11 @@
 //! "Decisions").
 use super::commands::{write, Block};
 use super::{action, conditions, content, GResult, Session};
-use crate::native::containers;
-use crate::{native::game_string, native::memory::Memory, native::points::Point, native::game_text};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::decisions::args;
 use eu4_harmony_remote::{choices::Choice, decisions::Decision};
 

@@ -9,7 +9,10 @@ use super::{
     power::{self, CAN_DECLARE_BANKRUPTCY, CAN_REDUCE_INFLATION, PROMOTE_MERCANTILISM, REDUCE_INFLATION},
     Ctx, GResult, Session, Tag,
 };
-use crate::{native::game_string, native::memory::Memory, native::objects::campaign::country, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::country;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind, Resource},
     economy::{EconomyAction, EconomyOption},
@@ -142,7 +145,7 @@ fn take_loan(m: &Memory, ctx: &Ctx) -> GResult<EconomyOption> {
         return option(Choice::cannot(reasons, Vec::new()));
     }
     if RUIN_BLOCKED.call(m, [ctx.country])? & 0xff != 0 {
-        let rule = crate::native::game_text::to_utf8(&game_string::localized(m, c"FE_BLOCK_NATION_RUINING".as_ptr() as usize)?);
+        let rule = eu4_harmony_core_native::game_text::to_utf8(&game_string::localized(m, c"FE_BLOCK_NATION_RUINING".as_ptr() as usize)?);
         let until = power::date_text(m, m.i32(ctx.country + RUIN_BLOCKED_UNTIL)?)?;
         return option(Choice::cannot(power::tooltip(m, c"NO_NATION_RUINING_LOANS", &[(c"DATE", until), (c"OPTION", rule)])?, Vec::new()));
     }
@@ -361,7 +364,7 @@ mod tests {
             .function(HAS.rva(), has as *const ())
             .function(MAY_PROMOTE_MERCANTILISM.rva(), may_promote as *const ())
             .function(MAY_GO_BANKRUPT.rva(), may_go_bankrupt as *const ())
-            .function(crate::native::objects::campaign::functions::NEXT_MONTH_YEAR.rva(), month_year as *const ());
+            .function(eu4_harmony_core_native::objects::campaign::functions::NEXT_MONTH_YEAR.rva(), month_year as *const ());
         let player = Object::country(tur(), country::MODIFIERS + 8)
             .i32(country::POWER, adm)
             .i32(country::INFLATION, inflation)

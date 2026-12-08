@@ -1,7 +1,7 @@
-﻿//! The capability layer: every capability extensions and remote clients use,
+//! The capability layer: every capability extensions and remote clients use,
 //! implemented once (ADR remote-control-uses-capabilities). Shared game-world
-//! read/command primitives live in `crate::world` and are re-exported here for
-//! the capability group modules.
+//! read/command primitives live in `eu4_harmony_core_world` and are re-exported
+//! here for the capability group modules.
 pub(crate) mod administration;
 pub(crate) mod areas;
 pub(crate) mod army;
@@ -17,7 +17,7 @@ pub(crate) mod wars;
 
 #[cfg(test)]
 pub(crate) use crate::fake_game::buffers;
-pub(crate) use crate::world::{
+pub(crate) use eu4_harmony_core_world::{
     action, commands, conditions, content, context, context_any, country, envoys, fail, game, map_manager, modifiers, named, paused, player, power, reasons,
     special_countries, thousandths, unbulleted, view, world_context, world_context_any, As, Caller, Ctx, Fail, GResult, InWorld, Status, Tag, View, World,
     MAX_PROVINCES, MAX_UNITS,
@@ -53,7 +53,7 @@ macro_rules! layer_modules {
 
 super::catalogue::capability_groups!(layer_modules);
 
-use crate::native::{memory::Memory, points::Point};
+use eu4_harmony_core_native::{memory::Memory, points::Point};
 use eu4_harmony_remote::signals::Kind;
 use std::sync::Mutex;
 
@@ -164,7 +164,7 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
 static RECALL: Mutex<frame::Recall> = Mutex::new(frame::Recall::new());
 
 pub(crate) fn supported() -> bool {
-    crate::native::memory().is_some()
+    eu4_harmony_core_native::memory().is_some()
 }
 
 pub fn session_forgotten() {
@@ -182,7 +182,7 @@ pub(crate) fn clear_geography() {
 
 pub fn begin_frame(m: &Memory) -> GResult<Frame> {
     let (world, fog) = signals::frame_campaign(m)?;
-    let seen = crate::session::sessions::frame_read(world.world, world.player.own().0, || {
+    let seen = eu4_harmony_core_session::sessions::frame_read(world.world, world.player.own().0, || {
         let tag = |tag: Option<Tag>| tag.filter(|t| t.normal()).map(|t| String::from_utf8_lossy(&t.letters()).into_owned()).unwrap_or_else(|| "none".into());
         format!(
             "game_date={} own={} in_view={} observing={}",

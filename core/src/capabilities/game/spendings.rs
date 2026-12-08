@@ -9,12 +9,10 @@
 //! button posts.
 use super::commands::{write, Block};
 use super::{action, army, power, with_state, Ctx, GResult, Session, Tag};
-use crate::{
-    native::game_string,
-    native::memory::Memory,
-    native::objects::campaign::{country, rebel_faction, unit},
-    native::points::{GameFunction, Point},
-};
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{country, rebel_faction, unit};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, PowerKind, Resource};
 
 /// `(country, province, text or null, _)`: whether the country may move its
@@ -105,7 +103,7 @@ pub fn points() -> Vec<Point> {
 
 /// A choice from one of the game's checks, which writes its reasons into a
 /// string.
-fn answered(m: &Memory, cost: Vec<Amount>, ask: impl FnOnce(usize) -> crate::base::Result<usize>) -> GResult<Choice> {
+fn answered(m: &Memory, cost: Vec<Amount>, ask: impl FnOnce(usize) -> eu4_harmony_core_base::Result<usize>) -> GResult<Choice> {
     let (yes, text) = game_string::written(m, ask)?;
     Ok(if yes as u8 != 0 { Choice::can(cost) } else { Choice::cannot(super::reasons(&text), cost) })
 }
