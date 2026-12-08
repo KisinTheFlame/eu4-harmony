@@ -9,7 +9,7 @@
 //!    long-string horizontal scrolling and unfocused ellipsizing;
 //! 4. Custom system fonts (`body_font`, `heading_font`, `map_font`,
 //!    `console_font`), `map_outline = no` vs `yes`, and `map_size` scaling.
-use super::{game::set_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
+use super::{game::set_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_remote::{
     input::{InputRequest, Keys},
     menu::MenuRequest,
@@ -112,7 +112,9 @@ impl Scenario for Text {
             game.check(pages > 0, format!("{lang_id} default did not create bundled system font pages"))?;
         }
 
-        // Phase 4: Custom system fonts (body, heading, map, console), map_outline off/on, and map_size scaling.
+        // Phase 4: Custom system fonts (body, heading, map, console), per-role
+        // sizes, map_outline off/on, and map_size scaling.
+        let mut base_role_em: Option<(f64, f64, f64)> = None;
         for (outline, map_size) in [(false, 100u16), (true, 70u16)] {
             game.end();
             let _ = std::fs::remove_file(&harmony_settings);
@@ -122,6 +124,9 @@ impl Scenario for Text {
             set_setting(&harmony_settings, "console_font", "\"Consolas\"")?;
             set_setting(&harmony_settings, "map_outline", if outline { "yes" } else { "no" })?;
             if map_size != 100 {
+                set_setting(&harmony_settings, "body_size", "115")?;
+                set_setting(&harmony_settings, "heading_size", "90")?;
+                set_setting(&harmony_settings, "console_size", "110")?;
                 set_setting(&harmony_settings, "map_size", &map_size.to_string())?;
             }
             let mark_out = Mark::of(&user);
@@ -140,10 +145,36 @@ impl Scenario for Text {
             });
             record[format!("map_outline_{outline}")] = json!(matched);
             game.check(matched, format!("map font system page did not match expected outline log for map_outline={outline}"))?;
-            if map_size != 100 {
+            let body_em = mean_role_em(&lines, "(Body)");
+            let heading_em = mean_role_em(&lines, "(Heading)");
+            let console_em = mean_role_em(&lines, "(Console)");
+            let (Some(body_em), Some(heading_em), Some(console_em)) = (body_em, heading_em, console_em) else {
+                return Err(Stop::Failed(format!("missing system font em size logs (Body={body_em:?}, Heading={heading_em:?}, Console={console_em:?})")));
+            };
+            if map_size == 100 {
+                base_role_em = Some((body_em, heading_em, console_em));
+            } else {
                 let scale_logged = lines.iter().any(|l| l.contains(&format!("fill: map name scale set to {map_size}%")));
                 record["map_size_scaled"] = json!(scale_logged);
                 game.check(scale_logged, format!("map font scale log missing for map_size={map_size}"))?;
+                let (base_body, base_heading, base_console) = base_role_em.expect("100% pass runs first");
+                record["role_size_scaling"] = json!({
+                    "body_base_px": (base_body * 10.0).round() / 10.0,
+                    "body_115_px": (body_em * 10.0).round() / 10.0,
+                    "heading_base_px": (base_heading * 10.0).round() / 10.0,
+                    "heading_90_px": (heading_em * 10.0).round() / 10.0,
+                    "console_base_px": (base_console * 10.0).round() / 10.0,
+                    "console_110_px": (console_em * 10.0).round() / 10.0,
+                });
+                game.check(body_em > base_body + 0.3, format!("body_size=115 did not increase (Body) em px ({base_body:.2} -> {body_em:.2})"))?;
+                game.check(
+                    heading_em < base_heading - 0.3,
+                    format!("heading_size=90 did not decrease (Heading) em px ({base_heading:.2} -> {heading_em:.2})"),
+                )?;
+                game.check(
+                    console_em > base_console + 0.3,
+                    format!("console_size=110 did not increase (Console) em px ({base_console:.2} -> {console_em:.2})"),
+                )?;
             }
             game.return_to_menu()?;
         }
@@ -184,5 +215,41 @@ fn wait_non_blank_menu_frame(game: &mut Game) -> Played<visual::Frame> {
             return Ok(frame);
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Computes the mean `em` pixel size logged by `fill: system page ...` for all
+/// fonts matching `role_tag` (e.g. `"(Body)"`, `"(Heading)"`, `"(Console)"`).
+fn mean_role_em(lines: &[String], role_tag: &str) -> Option<f64> {
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for line in lines {
+        if !line.contains("fill: system page ") || !line.contains(role_tag) {
+            continue;
+        }
+        let Some(after_at) = line.rsplit_once(" at ").map(|(_, tail)| tail) else { continue };
+        let Some(px_str) = after_at.split(" px").next() else { continue };
+        if let Ok(px) = px_str.trim().parse::<f64>() {
+            sum += px;
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / count as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_mean_role_em_from_fill_logs() {
+        let lines = vec![
+            "fill: system page 1024x1024 (grows, holding 12) for font \"vic_18\" (Body) in \"Segoe UI\" 400 at 16.0 px (baseline 13), 1.00 px a GUI unit, ink ffffff, outline none".into(),
+            "fill: system page 1024x1024 (grows, holding 12) for font \"vic_22\" (Body) in \"Segoe UI\" 400 at 20.0 px (baseline 16), 1.00 px a GUI unit, ink ffffff, outline none".into(),
+            "fill: system page 1024x1024 (grows, holding 12) for font \"vic_29s\" (Heading) in \"Segoe UI\" 700 at 24.5 px (baseline 20), 1.00 px a GUI unit, ink ffffff, outline none".into(),
+        ];
+        assert_eq!(mean_role_em(&lines, "(Body)"), Some(18.0));
+        assert_eq!(mean_role_em(&lines, "(Heading)"), Some(24.5));
+        assert_eq!(mean_role_em(&lines, "(Console)"), None);
     }
 }

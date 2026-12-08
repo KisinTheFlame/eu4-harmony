@@ -1,0 +1,40 @@
+namespace = qa_cjk_legacy
+
+country_event = {
+	id = qa_cjk_legacy.10
+	title = "qa_cjk_legacy.1.t"
+	desc = "qa_cjk_legacy.1.d"
+	picture = COURT_eventPicture
+	hidden = yes
+	is_triggered_only = yes
+	immediate = {
+		define_ruler = { name = "CQ�t" dynasty = "�朱" }
+		define_ruler_to_general = { fire = 1 shock = 1 manuever = 1 siege = 0 }
+		country_event = { id = qa_cjk_legacy.1 }
+	}
+	option = { name = "qa_cjk_legacy.1.a" }
+}
+
+country_event = {
+	id = qa_cjk_legacy.11
+	title = "qa_cjk_legacy.1.t"
+	desc = "qa_cjk_legacy.1.d"
+	picture = COURT_eventPicture
+	hidden = yes
+	is_triggered_only = yes
+	immediate = {
+		define_ruler = { name = "充善" dynasty = "�爱新觉罗 " }
+		define_ruler_to_general = { fire = 1 shock = 1 manuever = 1 siege = 0 }
+		country_event = { id = qa_cjk_legacy.1 }
+	}
+	option = { name = "qa_cjk_legacy.1.a" }
+}
+
+country_event = {
+	id = qa_cjk_legacy.1
+	title = "qa_cjk_legacy.1.t"
+	desc = "qa_cjk_legacy.1.d"
+	picture = COURT_eventPicture
+	is_triggered_only = yes
+	option = { name = "qa_cjk_legacy.1.a" }
+}

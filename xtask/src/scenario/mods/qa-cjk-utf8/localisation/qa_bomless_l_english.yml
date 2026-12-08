@@ -1,0 +1,5 @@
+l_english:
+ qa_cjk_utf8.1.t:0 "无BOM本地化生效"
+ qa_cjk_utf8.1.d:0 "君主:[Root.Monarch.GetName]|王朝:[Root.Monarch.Dynasty.GetName]"
+ qa_cjk_utf8.1.a:0 "确认"
+ qa_utf8_bom_mod:0 "UTF-8 BOM 修饰符"

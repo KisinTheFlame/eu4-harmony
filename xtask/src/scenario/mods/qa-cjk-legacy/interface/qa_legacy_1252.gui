@@ -1,0 +1,16 @@
+# Legacy Windows-1252 GUI file: café
+guiTypes = {
+	windowType = {
+		name = "qa_legacy_1252_win"
+		position = { x = 0 y = 0 }
+		size = { x = 100 y = 40 }
+		instantTextBoxType = {
+			name = "qa_legacy_1252_label"
+			position = { x = 0 y = 0 }
+			font = "vic_18"
+			text = "café"
+			maxWidth = 100
+			maxHeight = 30
+		}
+	}
+}
