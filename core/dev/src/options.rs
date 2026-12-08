@@ -137,6 +137,9 @@ pub struct TestSwitches {
     /// that a page growing in a game, the names on the map built again with
     /// it, can be tried (`core/text/src/unicode/fill.rs`).
     pub grow_pages: bool,
+    /// Every filled font's page grows once at the first main-menu frame so
+    /// front-end / lobby page growth and map-name rebuilds can be tested.
+    pub grow_pages_on_menu: bool,
     /// Fixes the new-game RNG seed chosen in `0xad0880` without setting EU4's
     /// `-seed` flag (`[0x23581c0]`), keeping multi-threaded AI active
     /// (`core/dev/src/fixed_rng.rs`).
@@ -225,11 +228,15 @@ pub struct Crossings {
     /// reaches a low-level renderer fallback (`RENDERER_TABLE` / `BeginScene`)
     /// without already holding the presentation lock.
     pub log_renderer_fallbacks: bool,
+    /// Simulates a third-party `Present` overlay (`BeginScene..EndScene`) on
+    /// prepared frames and verifies the presentation lock stays held through
+    /// `Present`.
+    pub simulate_present_overlay: bool,
 }
 
 impl Default for Crossings {
     fn default() -> Self {
-        Self { enabled: false, report_every: 30, log_renderer_fallbacks: false }
+        Self { enabled: false, report_every: 30, log_renderer_fallbacks: false, simulate_present_overlay: false }
     }
 }
 
@@ -245,15 +252,15 @@ impl Options {
         if self.heap_census.enabled && self.write_watch.active() {
             return Err("[heap-census] and [write-watch] cannot both be enabled: suspended threads may hold a census lock".into());
         }
-        if self.crossings.enabled && self.crossings.log_renderer_fallbacks {
-            return Err("[crossings] enabled = true and log-renderer-fallbacks = true cannot both be enabled: enabled runs single-threaded while log-renderer-fallbacks observes the concurrent simulation thread".into());
+        if self.crossings.enabled && (self.crossings.log_renderer_fallbacks || self.crossings.simulate_present_overlay) {
+            return Err("[crossings] enabled = true cannot be combined with log-renderer-fallbacks or simulate-present-overlay: enabled runs single-threaded while those observe concurrent simulation".into());
         }
         let drawing_left_to_game = self.test_switches.game_paths.iter().any(|name| matches!(name.as_str(), "drawing-thread" | "frames" | "all"));
         if drawing_left_to_game && self.crossings.enabled {
             return Err("[crossings] requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
         }
-        if drawing_left_to_game && self.crossings.log_renderer_fallbacks {
-            return Err("[crossings] log-renderer-fallbacks requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
+        if drawing_left_to_game && (self.crossings.log_renderer_fallbacks || self.crossings.simulate_present_overlay) {
+            return Err("[crossings] log-renderer-fallbacks and simulate-present-overlay require the drawing-thread speed-up and cannot run when game-paths disables it".into());
         }
         if drawing_left_to_game && self.write_watch.drawing {
             return Err("[write-watch] drawing = true requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
@@ -294,7 +301,7 @@ impl Options {
         });
         let switches = &self.test_switches;
         lines.push(format!(
-            "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, fixed-rng-seed {}",
+            "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, grow-pages-on-menu {}, fixed-rng-seed {}",
             on(switches.fail_startup),
             on(switches.test_notice),
             on(switches.crash),
@@ -306,12 +313,15 @@ impl Options {
             format!("{:?}", switches.agents_order).to_lowercase(),
             switches.post.len(),
             on(switches.grow_pages),
+            on(switches.grow_pages_on_menu),
             switches.fixed_rng_seed.map_or_else(|| "off".to_string(), |s| s.to_string())
         ));
-        lines.push(match (self.crossings.enabled, self.crossings.log_renderer_fallbacks) {
-            (true, _) => format!("crossings: on (a report every {} day(s))", self.crossings.report_every),
-            (false, true) => "crossings: logging unheld renderer fallbacks".to_string(),
-            (false, false) => "crossings: off".to_string(),
+        lines.push(match (self.crossings.enabled, self.crossings.log_renderer_fallbacks, self.crossings.simulate_present_overlay) {
+            (true, _, _) => format!("crossings: on (a report every {} day(s))", self.crossings.report_every),
+            (false, true, true) => "crossings: logging unheld renderer fallbacks + simulating Present overlay".to_string(),
+            (false, true, false) => "crossings: logging unheld renderer fallbacks".to_string(),
+            (false, false, true) => "crossings: simulating Present overlay".to_string(),
+            (false, false, false) => "crossings: off".to_string(),
         });
         let watch = &self.write_watch;
         lines.push(match watch.function.is_empty() {
@@ -414,7 +424,7 @@ mod tests {
 
     #[test]
     fn every_option_is_read() {
-        let text = "[call-trace]\nfunctions = [\"0x15988e0\", \"0x159c600:3\"]\ncalls = 5\ntimes = true\nfields = { \"0x15988e0\" = \"0x20\" }\n\n[performance]\nenabled = true\n\n[command-log]\nenabled = true\ntypes = [\"buildunit\"]\n\n[crossings]\nenabled = true\nreport-every = 15\n\n[test-switches]\nfail-startup = true\ntest-notice = true\ngame-paths = [\"saving\"]\nchecked = [\"music\", \"lookups\"]\ngame-shares-ai-draws = true\nagents-order = \"reversed\"\npost = [\"a={ }\"]\n\n[write-watch]\nfunction = \"0x74ff30\"\ncalls = 3\nafter-days = 30\nreads-before = [\"0x10a59a0\"]\nlet-run = [\"nvd3dumx.dll\"]\ngive-up-after = 10\ndrawing = true\ndrawing-frames = 2\ndrawing-days = 5\n";
+        let text = "[call-trace]\nfunctions = [\"0x15988e0\", \"0x159c600:3\"]\ncalls = 5\ntimes = true\nfields = { \"0x15988e0\" = \"0x20\" }\n\n[performance]\nenabled = true\n\n[command-log]\nenabled = true\ntypes = [\"buildunit\"]\n\n[crossings]\nenabled = true\nreport-every = 15\n\n[test-switches]\nfail-startup = true\ntest-notice = true\ngrow-pages-on-menu = true\ngame-paths = [\"saving\"]\nchecked = [\"music\", \"lookups\"]\ngame-shares-ai-draws = true\nagents-order = \"reversed\"\npost = [\"a={ }\"]\n\n[write-watch]\nfunction = \"0x74ff30\"\ncalls = 3\nafter-days = 30\nreads-before = [\"0x10a59a0\"]\nlet-run = [\"nvd3dumx.dll\"]\ngive-up-after = 10\ndrawing = true\ndrawing-frames = 2\ndrawing-days = 5\n";
         let options = Options::parse(text).unwrap();
         assert_eq!(options.call_trace.functions, ["0x15988e0", "0x159c600:3"]);
         assert_eq!(options.call_trace.calls, 5);
@@ -425,7 +435,10 @@ mod tests {
         assert_eq!(options.command_log.types, ["buildunit"]);
         assert!(options.crossings.enabled);
         assert_eq!(options.crossings.report_every, 15);
-        assert!(options.test_switches.fail_startup && options.test_switches.test_notice);
+        assert!(options.test_switches.fail_startup && options.test_switches.test_notice && options.test_switches.grow_pages_on_menu);
+        let concurrent = Options::parse("[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true\n").unwrap();
+        assert!(concurrent.crossings.log_renderer_fallbacks && concurrent.crossings.simulate_present_overlay);
+        assert!(Options::parse("[crossings]\nenabled = true\nsimulate-present-overlay = true\n").is_err());
         assert_eq!(options.test_switches.game_paths, ["saving"]);
         assert_eq!(options.test_switches.checked, ["music", "lookups"]);
         assert!(options.test_switches.game_shares_ai_draws);
@@ -459,7 +472,10 @@ mod tests {
         assert!(Options::parse("[crossings]\nenabled = true\n[test-switches]\ngame-paths = [\"drawing-thread\"]\n").is_err());
         assert!(Options::parse("[crossings]\nenabled = true\n[test-switches]\ngame-paths = [\"frames\"]\n").is_err());
         assert!(Options::parse("[crossings]\nlog-renderer-fallbacks = true\n[test-switches]\ngame-paths = [\"drawing-thread\"]\n").is_err());
+        assert!(Options::parse("[crossings]\nsimulate-present-overlay = true\n[test-switches]\ngame-paths = [\"drawing-thread\"]\n").is_err());
         assert!(Options::parse("[crossings]\nenabled = true\nlog-renderer-fallbacks = true\n").is_err());
+        assert!(Options::parse("[crossings]\nenabled = true\nsimulate-present-overlay = true\n").is_err());
+        assert!(Options::parse("[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true\n").is_ok());
         assert!(Options::parse("[write-watch]\ndrawing = true\n[test-switches]\ngame-paths = [\"all\"]\n").is_err());
     }
 

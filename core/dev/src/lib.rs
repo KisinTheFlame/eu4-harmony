@@ -180,6 +180,11 @@ pub fn grow_pages() -> bool {
     options::options().test_switches.grow_pages
 }
 
+#[cfg(feature = "dev")]
+pub fn grow_pages_on_menu() -> bool {
+    options::options().test_switches.grow_pages_on_menu
+}
+
 /// All static dependency points declared by development tools, checked by the
 /// offline checks in a developer build regardless of `dev.toml`.
 #[cfg(feature = "dev")]
@@ -232,6 +237,9 @@ pub fn installed_points(m: Memory, all: &mut Vec<Point>) {
     }
     if opts.crossings.log_renderer_fallbacks {
         eu4_harmony_core_render::drawing::set_log_renderer_fallbacks(true);
+    }
+    if opts.crossings.simulate_present_overlay {
+        eu4_harmony_core_render::present::set_simulate_overlay(true);
     }
 }
 

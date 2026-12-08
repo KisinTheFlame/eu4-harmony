@@ -1389,6 +1389,8 @@ fn quiesce_simulation(drain_deferred: bool) {
 extern "C" fn idler_switches() {
     let m = eu4_harmony_core_native::hooked_memory();
     quiesce_simulation(true);
+    #[cfg(feature = "dev")]
+    crossings::flush_seen_for_dev(m.at(0usize));
     deferred::clear_texture_desc_cache();
     crossings::reset_lock_order(&m);
 }

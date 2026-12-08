@@ -50,6 +50,21 @@ pub unsafe fn present(device: *mut c_void) -> windows::core::Result<()> {
     device.Present(std::ptr::null(), std::ptr::null(), windows::Win32::Foundation::HWND::default(), std::ptr::null())
 }
 
+/// Simulates a third-party `Present` overlay executing `BeginScene..EndScene`
+/// on the live Direct3D 9 device (developer-build probe for verifying that the
+/// presentation lock remains held through `Present`).
+///
+/// # Safety
+/// `device` is null or the game's live `IDirect3DDevice9*`, called on the OS
+/// main thread right before `Present` outside any active scene.
+#[cfg(feature = "dev")]
+pub unsafe fn overlay_scene_probe(device: *mut c_void) -> windows::core::Result<()> {
+    let Some(device) = IDirect3DDevice9::from_raw_borrowed(&device) else { return Ok(()) };
+    device.BeginScene()?;
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    device.EndScene()
+}
+
 /// The refresh rate of the display showing the game's window, or the primary
 /// display's before the window exists; 60 when Windows does not say.
 pub fn display_refresh_rate() -> u32 {
