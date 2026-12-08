@@ -29,7 +29,8 @@ use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadDirectoryChangesW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME,
@@ -124,6 +125,14 @@ struct RootTable {
 }
 
 static ROOTS: RwLock<Option<RootTable>> = RwLock::new(None);
+/// Serializes first-time watcher setup outside `ROOTS.write()` so a watcher
+/// thread failing and calling `forget()` (`ROOTS.write()`) can never deadlock
+/// against a caller waiting for a new watcher thread to arm.
+static WATCH_INIT: Mutex<()> = Mutex::new(());
+/// Cap on simultaneous permanent directory watcher threads; any additional
+/// search-path folders fall back cleanly to the game's `stat`.
+const MAX_WATCHED_ROOTS: usize = 64;
+static WATCHED_ROOTS: AtomicUsize = AtomicUsize::new(0);
 
 fn root(name: *const c_char) -> Option<Arc<DirectoryCache>> {
     let cstr = unsafe { CStr::from_ptr(name) };
@@ -139,27 +148,33 @@ fn root(name: *const c_char) -> Option<Arc<DirectoryCache>> {
             return found.clone();
         }
     }
-    let mut table = ROOTS.write().unwrap_or_else(|e| e.into_inner());
-    let table = table.get_or_insert_with(RootTable::default);
-    if let Some((cached_path, found)) = table.by_ptr.get(&(name as usize)) {
-        if cached_path == path {
-            return found.clone();
+    let key = path.to_ascii_lowercase();
+    let _init_guard = WATCH_INIT.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut table = ROOTS.write().unwrap_or_else(|e| e.into_inner());
+        let table = table.get_or_insert_with(RootTable::default);
+        if let Some((cached_path, found)) = table.by_ptr.get(&(name as usize)) {
+            if cached_path == path {
+                return found.clone();
+            }
+        }
+        if let Some(existing) = table.by_path.get(&key).cloned() {
+            table.by_ptr.insert(name as usize, (path.to_owned(), existing.clone()));
+            return existing;
         }
     }
-    let key = path.to_ascii_lowercase();
-    let entry = if let Some(existing) = table.by_path.get(&key) {
-        existing.clone()
-    } else {
-        let made = (path.ends_with('\\') && path.is_ascii()).then(|| Arc::new(DirectoryCache::new(path)));
-        let made = made.filter(|root| watch(root.clone()));
-        if made.is_none() {
-            log!("listed-folders: {path:?} left to the game's stat");
-        }
-        table.by_path.insert(key, made.clone());
-        made
-    };
-    table.by_ptr.insert(name as usize, (path.to_owned(), entry.clone()));
-    entry
+    // Start the watcher without holding `ROOTS.write()` so an existing watcher
+    // thread entering `forget()` cannot AB-BA deadlock against the ready wait.
+    let made = (path.ends_with('\\') && path.is_ascii()).then(|| Arc::new(DirectoryCache::new(path)));
+    let made = made.filter(|root| watch(root.clone()));
+    if made.is_none() {
+        log!("listed-folders: {path:?} left to the game's stat");
+    }
+    let mut table = ROOTS.write().unwrap_or_else(|e| e.into_inner());
+    let table = table.get_or_insert_with(RootTable::default);
+    table.by_path.insert(key, made.clone());
+    table.by_ptr.insert(name as usize, (path.to_owned(), made.clone()));
+    made
 }
 
 /// The path in lower case into `out`, if the listings can answer for it:
@@ -169,12 +184,19 @@ fn lowered<'a>(path: &[u8], out: &'a mut [u8; 512]) -> Option<&'a str> {
 }
 
 /// Watches `root` for names made, removed or renamed below it, from before
-/// this returns; false if Windows will not.
+/// this returns; false if Windows will not or the watcher limit is reached.
+///
+/// The watcher thread itself arms the first `ReadDirectoryChangesW` so pending
+/// overlapped I/O belongs to that long-lived thread (never canceled when a
+/// short-lived pool or loading thread exits) and never leaks a pending kernel
+/// buffer if thread creation fails.
 fn watch(root: Arc<DirectoryCache>) -> bool {
     struct Watch {
         folder: HANDLE,
         overlapped: OVERLAPPED,
-        buffer: [u32; 16384],
+        /// 8 KiB buffer; overflow returns `bytes == 0` and safely invalidates
+        /// all cached listings for this root.
+        buffer: [u32; 2048],
     }
     impl Drop for Watch {
         fn drop(&mut self) {
@@ -186,6 +208,19 @@ fn watch(root: Arc<DirectoryCache>) -> bool {
             }
         }
     }
+    struct SlotGuard;
+    impl Drop for SlotGuard {
+        fn drop(&mut self) {
+            WATCHED_ROOTS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let prev = WATCHED_ROOTS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < MAX_WATCHED_ROOTS).then_some(n + 1));
+    if prev.is_err() {
+        log_once!("listed-folders: reached watcher limit ({MAX_WATCHED_ROOTS}); remaining roots left to the game's stat");
+        return false;
+    }
+    let slot = SlotGuard;
+
     let wide: Vec<u16> = root.path().encode_utf16().chain([0]).collect();
     let folder = unsafe {
         CreateFileW(
@@ -201,26 +236,33 @@ fn watch(root: Arc<DirectoryCache>) -> bool {
     if folder == INVALID_HANDLE_VALUE {
         return false;
     }
-    let mut watch = Box::new(Watch { folder, overlapped: unsafe { std::mem::zeroed() }, buffer: [0; 16384] });
+    let mut watch = Box::new(Watch { folder, overlapped: unsafe { std::mem::zeroed() }, buffer: [0; 2048] });
     watch.overlapped.hEvent = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
-    let ask = |w: &mut Watch| unsafe {
-        ReadDirectoryChangesW(
-            w.folder,
-            w.buffer.as_mut_ptr() as *mut c_void,
-            std::mem::size_of_val(&w.buffer) as u32,
-            1,
-            FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME,
-            std::ptr::null_mut(),
-            &mut w.overlapped,
-            None,
-        ) != 0
-    };
-    if watch.overlapped.hEvent.is_null() || !ask(&mut watch) {
+    if watch.overlapped.hEvent.is_null() {
         return false;
     }
     let watch = SendWatch(watch);
-    std::thread::spawn(move || {
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
+    let spawned = std::thread::Builder::new().name("harmony-dir-watch".into()).spawn(move || {
+        let _slot = slot;
         let mut w = watch.into_inner();
+        let ask = |w: &mut Watch| unsafe {
+            ReadDirectoryChangesW(
+                w.folder,
+                w.buffer.as_mut_ptr() as *mut c_void,
+                std::mem::size_of_val(&w.buffer) as u32,
+                1,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME,
+                std::ptr::null_mut(),
+                &mut w.overlapped,
+                None,
+            ) != 0
+        };
+        let armed = ask(&mut w);
+        let _ = ready_tx.send(armed);
+        if !armed {
+            return;
+        }
         loop {
             let mut bytes = 0;
             if unsafe { GetOverlappedResult(w.folder, &w.overlapped, &mut bytes, 1) } == 0 {
@@ -231,13 +273,15 @@ fn watch(root: Arc<DirectoryCache>) -> bool {
             }
             if bytes == 0 {
                 root.invalidate_all();
-            } else {
-                for path in changes(&w.buffer, bytes as usize) {
+            } else if let Some(paths) = changes(&w.buffer, bytes as usize) {
+                for path in paths {
                     match lowered_relative(path.as_bytes(), true, &mut [0; 512]) {
                         Some(lower) => root.invalidate_path(lower),
                         None => root.invalidate_all(),
                     }
                 }
+            } else {
+                root.invalidate_all();
             }
             if !ask(&mut w) {
                 root.invalidate_all();
@@ -247,7 +291,13 @@ fn watch(root: Arc<DirectoryCache>) -> bool {
             }
         }
     });
-    true
+    match spawned {
+        Ok(_) => ready_rx.recv().unwrap_or(false),
+        Err(e) => {
+            log!("listed-folders: cannot spawn watcher thread: {e}; left to the game's stat");
+            false
+        }
+    }
 }
 
 struct SendWatch<T>(Box<T>);
@@ -277,20 +327,50 @@ fn forget(root: &Arc<DirectoryCache>) {
     }
 }
 
-/// The paths a buffer of `FILE_NOTIFY_INFORMATION` names, from the folder.
-fn changes(buffer: &[u32], bytes: usize) -> Vec<String> {
+/// The paths a buffer of `FILE_NOTIFY_INFORMATION` names, from the folder;
+/// `None` when a record is truncated or malformed so callers invalidate the
+/// whole root instead of reading out of bounds.
+///
+/// Uses `offset_of!(FILE_NOTIFY_INFORMATION, FileName)` (12 bytes) rather than
+/// `size_of::<FILE_NOTIFY_INFORMATION>()` (16 bytes) so a valid 1-character
+/// trailing filename (`12 + 2 = 14` bytes) is accepted without false rejection.
+fn changes(buffer: &[u32], bytes: usize) -> Option<Vec<String>> {
+    if bytes > std::mem::size_of_val(buffer) {
+        return None;
+    }
+    const HEADER: usize = std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName);
+    const _: () = assert!(HEADER == 12);
     let mut paths = Vec::new();
-    let mut at = 0;
-    while at + std::mem::size_of::<FILE_NOTIFY_INFORMATION>() <= bytes && at.is_multiple_of(4) {
-        let info = unsafe { &*buffer[at / 4..].as_ptr().cast::<FILE_NOTIFY_INFORMATION>() };
-        let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), info.FileNameLength as usize / 2) };
+    let mut at = 0usize;
+    while at < bytes {
+        if !at.is_multiple_of(4) || at.checked_add(HEADER).is_none_or(|end| end > bytes) {
+            return None;
+        }
+        let word = at / 4;
+        let next = buffer[word] as usize;
+        let name_bytes = buffer[word + 2] as usize;
+        if !name_bytes.is_multiple_of(2) {
+            return None;
+        }
+        let entry_end = at.checked_add(HEADER)?.checked_add(name_bytes)?;
+        if entry_end > bytes {
+            return None;
+        }
+        let name_ptr = unsafe { buffer.as_ptr().add(word + HEADER / 4).cast::<u16>() };
+        let name = unsafe { std::slice::from_raw_parts(name_ptr, name_bytes / 2) };
         paths.push(String::from_utf16_lossy(name));
-        if info.NextEntryOffset == 0 {
+        if next == 0 {
             break;
         }
-        at += info.NextEntryOffset as usize;
+        if !next.is_multiple_of(4) || next < HEADER.checked_add(name_bytes)? {
+            return None;
+        }
+        at = at.checked_add(next)?;
+        if at >= bytes {
+            return None;
+        }
     }
-    paths
+    Some(paths)
 }
 
 fn invalidate_relative(path: *const c_char) {
@@ -506,5 +586,47 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "never told");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn changes_parses_single_char_and_multi_entries_and_rejects_malformed_records() {
+        let write_entry = |buf: &mut [u32], at: usize, next: u32, name: &str| {
+            let utf16: Vec<u16> = name.encode_utf16().collect();
+            let raw = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(buf)) };
+            raw[at..at + 4].copy_from_slice(&next.to_le_bytes());
+            raw[at + 4..at + 8].copy_from_slice(&1u32.to_le_bytes());
+            raw[at + 8..at + 12].copy_from_slice(&((utf16.len() * 2) as u32).to_le_bytes());
+            for (i, ch) in utf16.iter().enumerate() {
+                raw[at + 12 + i * 2..at + 14 + i * 2].copy_from_slice(&ch.to_le_bytes());
+            }
+        };
+
+        // Single-character trailing filename is 12 + 2 = 14 bytes (< 16-byte struct size).
+        let mut single = [0u32; 8];
+        write_entry(&mut single, 0, 0, "a");
+        assert_eq!(changes(&single, 14), Some(vec!["a".to_string()]));
+
+        // Multi-entry buffer.
+        let mut buf = [0u32; 32];
+        write_entry(&mut buf, 0, 24, "a.txt");
+        write_entry(&mut buf, 24, 0, "b/c.txt");
+        assert_eq!(changes(&buf, 24 + 12 + 14), Some(vec!["a.txt".to_string(), "b/c.txt".to_string()]));
+
+        // Bytes exceeding buffer size or truncating FileNameLength are rejected.
+        assert_eq!(changes(&buf, std::mem::size_of_val(&buf) + 4), None);
+        assert_eq!(changes(&buf, 16), None);
+
+        // Odd FileNameLength is rejected.
+        let mut odd = [0u32; 16];
+        write_entry(&mut odd, 0, 0, "ab");
+        odd[2] = 3;
+        assert_eq!(changes(&odd, 24), None);
+
+        // NextEntryOffset smaller than entry length or past `bytes` is rejected.
+        let mut bad_next = [0u32; 16];
+        write_entry(&mut bad_next, 0, 12, "ab");
+        assert_eq!(changes(&bad_next, 32), None);
+        write_entry(&mut bad_next, 0, 64, "a");
+        assert_eq!(changes(&bad_next, 32), None);
     }
 }
