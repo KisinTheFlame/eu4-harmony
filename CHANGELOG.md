@@ -2,6 +2,37 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.2.0
+
+**New features & improvements**
+
+- **Simplified Chinese pinyin search**: Added pinyin search across the Find/Goto box (provinces, countries, and areas), diplomacy country list, ledger country filter, and message settings search box when playing in Simplified Chinese, supporting full pinyin, initials, mixed queries, and polyphones.
+- **Map font size slider & default calibration**: Added a map font size slider (`50%`–`150%` in `5%` steps with live preview) on the **Language and fonts** settings page, and balanced default visual sizes across different system map fonts while keeping the bundled Simplified Chinese map font unchanged at `100%`.
+- **UTF-8 Chinese language & add-on mod support**: Added support for UTF-8 BOM script files, UTF-8 punctuation and color codes inside scripts, BOM-less UTF-8 `.yml` localisation files, and culture-based family-first ordering for generated East Asian and Manchu character names.
+- **Bundled Simplified Chinese font polish**: Refined character widths, spacing, and the hyphen-minus glyph (`-`) in the bundled Simplified Chinese body and heading fonts at `100%` scale.
+- **Lower startup memory**: Reduced startup and peak memory use across vanilla and large overhaul mods.
+
+**Base-game fixes**
+
+- **Achievements window localisation & Simplified Chinese pinyin sort**: Fixed a base-game issue where Steam's English achievement names and descriptions overrode language mod translations while online; the achievements window now prefers game localisation and sorts by pinyin in Simplified Chinese.
+- **Nation Designer random ruler traits crash**: Fixed a base-game issue where hovering over a custom nation's ruler with random personality slots in the Nation Designer could crash the game.
+- **Garbled text truncation**: Fixed a base-game issue where long custom-nation idea names and unit short names could be cut mid-character into garbled text or unclosed color codes.
+- **AI combat balance crash with mods**: Fixed a base-game issue where certain mods that lower AI threat-weight defines could trigger a divide-by-zero crash during AI army evaluation.
+
+**Harmony fixes**
+
+- **Nation Designer crash after in-process menu return**: Fixed an issue where re-entering the Nation Designer and clicking a province after returning to the main menu without restarting could crash the game.
+- **Heavily commented mod scripts**: Fixed an issue where mod script files with thousands of consecutive comment lines could cause a stack-overflow crash during startup.
+- **Map font outlines**: Fixed an issue where map font outlines could disappear when using mods that replace map font textures, even with map outline enabled.
+- **Message log drawing stability**: Fixed an issue where adding or removing rows in the message log while time was running could conflict with screen drawing.
+- **Troubleshooting crash dumps**: Fixed an issue where slimmed crash dumps inside troubleshooting files could lose thread call stacks.
+
+**For mod authors**
+
+- Added `subject.liberty_desire` to read live subject liberty desire and thresholds, plus `liberty_desire_change` for ongoing interactions in `subject.options` (compatible with `api_version = "0.3"`).
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.1.2.
+
 ## 1.1.2
 
 - **Canal construction crash**: Fixed an issue where building or removing a canal (such as the Suez, Kiel, or Panama Canal) could crash the game while updating canal map graphics.

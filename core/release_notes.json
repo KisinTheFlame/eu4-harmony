@@ -1,6 +1,275 @@
 {
   "releases": [
     {
+      "version": "1.2.0",
+      "languages": {
+        "english": {
+          "summary": "Added Simplified Chinese pinyin search, a map font size slider, UTF-8 mod support, and lower startup memory, plus fixes for both base-game and Harmony issues.",
+          "highlights": [
+            {
+              "title": "Simplified Chinese pinyin search in game search boxes",
+              "detail": "When playing in Simplified Chinese, the Find box, diplomacy country list, ledger country filter, and message settings search box now match full pinyin, initials, mixed queries, and polyphones."
+            },
+            {
+              "title": "Adjust map font size in settings",
+              "detail": "Added a map font size slider (50%–150% with live preview) on the Language and fonts page, and balanced default sizes across different system map fonts."
+            },
+            {
+              "title": "Support for modern UTF-8 Chinese language and add-on mods",
+              "detail": "Added full support for UTF-8 BOM scripts, BOM-less UTF-8 localisation files, and automatic family-first ordering for generated East Asian and Manchu character names."
+            },
+            {
+              "title": "Refined bundled Chinese fonts and lower startup memory",
+              "detail": "Refined character widths, spacing, and the minus sign in the bundled Simplified Chinese fonts at 100%, and significantly reduced startup memory use."
+            },
+            {
+              "title": "Base-game fix: localized achievements and pinyin sorting",
+              "detail": "Fixed a base-game issue where Steam's English achievement text overrode language mod translations while online; the achievements window now prefers game localisation and sorts by pinyin in Simplified Chinese."
+            },
+            {
+              "title": "Base-game fixes: Nation Designer, garbled truncation, and AI crash",
+              "detail": "Fixed a base-game issue where hovering random ruler traits in the Nation Designer could crash, where long custom-nation idea or unit short names could truncate mid-character into garbled text, and where certain AI mod settings could cause a divide-by-zero crash."
+            },
+            {
+              "title": "Harmony fixes: crashes and missing map outlines",
+              "detail": "Fixed an issue where re-entering the Nation Designer after returning to the main menu without restarting could crash, where mod scripts with thousands of consecutive comment lines could crash on startup, and where map font outlines could disappear with texture-replacing mods."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Recherche pinyin en chinois simplifié, curseur de taille de police de carte, prise en charge des mods UTF-8, mémoire de démarrage réduite, ainsi que des corrections pour le jeu de base et Harmony.",
+          "highlights": [
+            {
+              "title": "Recherche par pinyin dans les champs de recherche",
+              "detail": "En chinois simplifié, la recherche de provinces/pays, la liste diplomatique, le registre et les paramètres de messages reconnaissent désormais le pinyin complet, les initiales et les recherches mixtes."
+            },
+            {
+              "title": "Ajustez la taille de la police de la carte",
+              "detail": "Ajout d'un curseur de taille de police de carte (50 % à 150 % avec aperçu immédiat) dans Langue et polices, et meilleur équilibre par défaut entre les polices système."
+            },
+            {
+              "title": "Prise en charge des mods chinois UTF-8",
+              "detail": "Prise en charge complète des scripts UTF-8 avec BOM, des fichiers de traduction UTF-8 sans BOM et de l'ordre nom-prénom pour les personnages d'Asie de l'Est et mandchous."
+            },
+            {
+              "title": "Polices chinoises affinées et mémoire de démarrage réduite",
+              "detail": "Ajustement de l'espacement, de la largeur des caractères et du signe moins des polices chinoises intégrées à 100 %, avec une nette baisse de la mémoire utilisée au démarrage."
+            },
+            {
+              "title": "Correction du jeu de base : succès traduits et tri par pinyin",
+              "detail": "Correction d'un problème du jeu de base qui remplaçait les traductions de mods par les textes anglais de Steam en ligne ; la fenêtre des succès privilégie désormais la traduction du jeu et trie par pinyin en chinois simplifié."
+            },
+            {
+              "title": "Corrections du jeu de base : Créateur de nations, noms tronqués et plantage IA",
+              "detail": "Correction d'un problème du jeu de base qui pouvait faire planter le survol des traits aléatoires dans le Créateur de nations, tronquer des noms longs en caractères illisibles ou provoquer un plantage d'IA avec certains mods."
+            },
+            {
+              "title": "Corrections de Harmony : plantages et contours de carte",
+              "detail": "Correction d'un problème qui pouvait faire planter le Créateur de nations après un retour au menu sans redémarrage, faire planter le démarrage sur des scripts de mods très commentés, ou faire disparaître le contour des noms de carte avec certains mods."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Pinyin-Suche für vereinfachtes Chinesisch, Größenregler für Kartenschrift, UTF-8-Mod-Unterstützung, geringerer Start-Speicher sowie Fehlerbehebungen für das Grundspiel und Harmony.",
+          "highlights": [
+            {
+              "title": "Pinyin-Suche in Spiel-Suchfeldern",
+              "detail": "Bei vereinfachtem Chinesisch unterstützen die Provinz-/Ländersuche, die Diplomatie-Liste, das Hauptbuch und die Nachrichteneinstellungen nun vollständiges Pinyin, Anfangsbuchstaben und gemischte Eingaben."
+            },
+            {
+              "title": "Größe der Kartenschrift in den Einstellungen anpassen",
+              "detail": "Neuer Größenregler für die Kartenschrift (50 %–150 % mit Live-Vorschau) unter Sprache und Schriftarten sowie ausgewogenere Standardgrößen für verschiedene Systemschriften."
+            },
+            {
+              "title": "Unterstützung für moderne UTF-8-Sprach- und Zusatz-Mods",
+              "detail": "Volle Unterstützung für UTF-8-Skripte mit BOM, UTF-8-Übersetzungsdateien ohne BOM sowie automatische Familienname-zuerst-Reihenfolge für ostasiatische und mandschurische Charakternamen."
+            },
+            {
+              "title": "Mitgelieferte chinesische Schriften verfeinert & weniger Start-Speicher",
+              "detail": "Zeichenbreiten, Abstände und das Minuszeichen der mitgelieferten chinesischen Schriften wurden bei 100 % verfeinert, und der Speicherverbrauch beim Spielstart wurde deutlich gesenkt."
+            },
+            {
+              "title": "Grundspiel-Fix: Übersetzte Errungenschaften und Pinyin-Sortierung",
+              "detail": "Ein Problem des Grundspiels wurde behoben, durch das englische Steam-Texte online die Übersetzungen von Sprach-Mods überdeckten; das Errungenschaftsfenster bevorzugt nun die Spiel-Lokalisierung und sortiert auf vereinfachtem Chinesisch nach Pinyin."
+            },
+            {
+              "title": "Grundspiel-Fixes: Nationen-Designer, abgeschnittene Namen und KI-Absturz",
+              "detail": "Ein Problem des Grundspiels wurde behoben, das im Nationen-Designer beim Überfahren zufälliger Herrschereigenschaften zum Absturz führen, lange Namen mitten im Zeichen abschneiden oder bei bestimmten KI-Mod-Einstellungen einen Absturz auslösen konnte."
+            },
+            {
+              "title": "Harmony-Fixes: Abstürze und fehlende Kartenumrisse",
+              "detail": "Ein Problem wurde behoben, das nach der Rückkehr ins Hauptmenü ohne Neustart im Nationen-Designer oder beim Laden stark kommentierter Mod-Skripte zu Abstürzen führen konnte sowie bei Mods mit eigenen Schrifttexturen die Kartenumrisse verschwinden ließ."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Búsqueda por pinyin en chino simplificado, control de tamaño de fuente del mapa, soporte para mods UTF-8, menor memoria al iniciar y correcciones tanto del juego base como de Harmony.",
+          "highlights": [
+            {
+              "title": "Búsqueda por pinyin en los cuadros de búsqueda",
+              "detail": "En chino simplificado, el buscador de provincias y países, la lista diplomática, el registro y los ajustes de mensajes ahora admiten pinyin completo, iniciales y búsquedas mixtas."
+            },
+            {
+              "title": "Ajusta el tamaño de la fuente del mapa",
+              "detail": "Se añadió un control deslizante de tamaño para la fuente del mapa (50 %–150 % con vista previa) en Idioma y fuentes, y se equilibró el tamaño predeterminado entre distintas fuentes del sistema."
+            },
+            {
+              "title": "Compatibilidad con mods modernos en UTF-8",
+              "detail": "Compatibilidad completa con scripts UTF-8 con BOM, archivos de traducción UTF-8 sin BOM y orden automático con apellido primero para nombres de personajes de Asia Oriental y manchúes."
+            },
+            {
+              "title": "Fuentes chinas incluidas afinadas y menor memoria al iniciar",
+              "detail": "Se afinaron el ancho de caracteres, los espacios y el signo menos en las fuentes chinas incluidas al 100 %, y se redujo de forma notable el uso de memoria al iniciar."
+            },
+            {
+              "title": "Corrección del juego base: logros traducidos y orden por pinyin",
+              "detail": "Se corrigió un problema del juego base por el que los textos en inglés de Steam reemplazaban las traducciones de mods al jugar en línea; la ventana de logros ahora prioriza la traducción del juego y ordena por pinyin en chino simplificado."
+            },
+            {
+              "title": "Correcciones del juego base: Creador de naciones, texto cortado y cierre de IA",
+              "detail": "Se corrigió un problema del juego base que podía cerrar el juego al pasar el cursor sobre rasgos aleatorios en el Creador de naciones, cortar nombres largos dejando texto ilegible o provocar un cierre en la IA con ciertos mods."
+            },
+            {
+              "title": "Correcciones de Harmony: cierres inesperados y contorno del mapa",
+              "detail": "Se corrigió un problema que podía provocar cierres al volver al Creador de naciones tras regresar al menú sin reiniciar o al cargar scripts de mods muy comentados, y hacía desaparecer el contorno de los nombres del mapa con mods de texturas."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "新增游戏内拼音搜索、地图字体大小滑块、UTF-8 汉化 Mod 支持与更低启动内存，并分别修复了多项游戏本体问题和 Harmony 自身问题。",
+          "highlights": [
+            {
+              "title": "游戏内搜索框支持简体中文拼音搜索",
+              "detail": "在简体中文下，查找省份或国家、外交国家列表、账本国家筛选以及消息设置搜索框现已支持全拼、首字母、中拼混输和多音字匹配。"
+            },
+            {
+              "title": "地图字体大小自由调节",
+              "detail": "在「语言与字体」中新增地图字体大小滑块（50%–150%，可实时预览），并自动校准不同系统地图字体的默认大小，让国名和省份名看起来更协调。"
+            },
+            {
+              "title": "全面支持现代 UTF-8 汉化与补充 Mod",
+              "detail": "新增对带 UTF-8 BOM 脚本、无 BOM 的 UTF-8 本地化文件的兼容支持，并会自动按文化将东亚与满洲随机人名排为姓在前、名在后。"
+            },
+            {
+              "title": "内置中文字体微调并显著降低启动内存",
+              "detail": "微调了内置简体中文正文与标题字体的字宽、空格间距和减号外观，同时大幅降低了原版与大型 Mod 在游戏启动后的内存占用。"
+            },
+            {
+              "title": "游戏本体修复：成就界面显示汉化并按拼音排序",
+              "detail": "修复了游戏本体的一个问题，曾导致 Steam 在线时成就界面总是显示英文而忽略语言 Mod 的翻译；现在会优先显示游戏内的本地化名称和说明，简体中文下还会按拼音排序。"
+            },
+            {
+              "title": "游戏本体修复：自定义国家与 AI 闪退及截断乱码",
+              "detail": "修复了游戏本体的一个问题，曾导致在自定义国家界面悬停随机君主特质时闪退、自定义理念与部队简称过长截断出现乱码，以及部分 Mod 调低 AI 威胁权重时触发除零闪退。"
+            },
+            {
+              "title": "Harmony 修复：闪退与地图描边丢失",
+              "detail": "修复了一个问题，曾导致不重启返回主菜单后再次进入自定义国家编辑省份时闪退、部分 Mod 含数千行连续注释脚本时启动栈溢出，以及替换地图字体贴图的 Mod 开启地图描边后描边丢失。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "新增遊戲內拼音搜尋、地圖字型大小滑桿、UTF-8 漢化 Mod 支援與更低啟動記憶體，並分別修復了多項遊戲本體問題與 Harmony 自身問題。",
+          "highlights": [
+            {
+              "title": "遊戲內搜尋框支援簡體中文拼音搜尋",
+              "detail": "在簡體中文模式下，尋找省份或國家、外交國家清單、帳本國家篩選與訊息設定搜尋框現已支援全拼、首字母、中拼混輸與多音字比對。"
+            },
+            {
+              "title": "地圖字型大小自由調整",
+              "detail": "在「語言與字型」中新增地圖字型大小滑桿（50%–150%，可即時預覽），並自動校準不同系統地圖字型的預設大小，讓國名與省份名看起來更協調。"
+            },
+            {
+              "title": "全面支援現代 UTF-8 漢化與補充 Mod",
+              "detail": "新增對帶 UTF-8 BOM 腳本、無 BOM 的 UTF-8 本地化檔案的相容支援，並會自動依文化將東亞與滿洲隨機人名排為姓在前、名在後。"
+            },
+            {
+              "title": "內建中文字型微調並顯著降低啟動記憶體",
+              "detail": "微調了內建簡體中文正文與標題字型的字寬、空格間距與減號外觀，同時大幅降低了原版與大型 Mod 在遊戲啟動後的記憶體佔用。"
+            },
+            {
+              "title": "遊戲本體修復：成就介面顯示本地化並支援拼音排序",
+              "detail": "修復了遊戲本體的一個問題，曾導致 Steam 連線時成就介面總是顯示英文而忽略語言 Mod 的翻譯；現在會優先顯示遊戲內的本地化名稱與說明，簡體中文下還會依拼音排序。"
+            },
+            {
+              "title": "遊戲本體修復：自訂國家與 AI 閃退及截斷亂碼",
+              "detail": "修復了遊戲本體的一個問題，曾導致在自訂國家介面懸停隨機君主特質時閃退、自訂理念與部隊簡稱過長截斷出現亂碼，以及部分 Mod 調低 AI 威脅權重時觸發除零閃退。"
+            },
+            {
+              "title": "Harmony 修復：閃退與地圖描邊遺失",
+              "detail": "修復了一個問題，曾導致不重啟返回主選單後再次進入自訂國家編輯省份時閃退、部分 Mod 含數千行連續註解腳本時啟動堆疊溢位，以及替換地圖字型貼圖的 Mod 開啟地圖描邊後描邊遺失。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "簡体字ピンイン検索・マップフォントサイズ調整・UTF-8 Mod 対応・起動メモリ削減に加え、ゲーム本体と Harmony それぞれの不具合を修正しました。",
+          "highlights": [
+            {
+              "title": "ゲーム内検索ボックスで簡体字ピンイン検索に対応",
+              "detail": "簡体字中国語設定時、検索ボックス・外交リスト・台帳・メッセージ設定の検索でピンイン・頭文字・混在入力・多音字による検索に対応しました。"
+            },
+            {
+              "title": "マップフォントサイズを設定で調整可能に",
+              "detail": "「言語とフォント」にマップフォントサイズスライダー（50%〜150%、リアルタイムプレビュー）を追加し、各種システムフォントの標準サイズも整えました。"
+            },
+            {
+              "title": "現代的な UTF-8 翻訳・追加 Mod に対応",
+              "detail": "UTF-8 BOM 付きスクリプトや BOM なし UTF-8 ローカライズファイルに対応し、東アジア・満洲系の生成人名を文化に応じて姓・名順で表示するようにしました。"
+            },
+            {
+              "title": "同梱簡体字フォントの微調整と起動メモリの削減",
+              "detail": "同梱の簡体字中国語フォントについて 100% 表示時の字幅・空白幅・マイナス記号を整え、ゲーム起動時のメモリ使用量も大幅に削減しました。"
+            },
+            {
+              "title": "ゲーム本体の修正：実績の翻訳表示と簡体字ピンイン順ソート",
+              "detail": "オンライン時に Steam の英語実績名が翻訳 Mod を上書きしてしまうゲーム本体の問題を修正し、ゲーム内の翻訳を優先表示するようにしました（簡体字ではピンイン順で並び替えます）。"
+            },
+            {
+              "title": "ゲーム本体の修正：カスタム国家・文字化け・AI クラッシュ",
+              "detail": "カスタム国家でランダム君主特性にカーソルを合わせた際のクラッシュ、長い名称が文字途中で切れて文字化けする問題、および一部 Mod の AI 設定によるゼロ除算クラッシュといったゲーム本体の問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：クラッシュとマップ縁取りの消失",
+              "detail": "再起動なしでメインメニューへ戻った後にカスタム国家を編集するとクラッシュする問題、長いコメント行が続く Mod スクリプトでの起動時クラッシュ、およびテクスチャ差し替え Mod でマップ文字の縁取りが消える問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "간체 중국어 병음 검색, 지도 글꼴 크기 조절, UTF-8 모드 지원, 시작 메모리 절감과 함께 게임 본체 및 Harmony 각각의 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "게임 내 검색창 간체 중국어 병음 검색 지원",
+              "detail": "간체 중국어 사용 시 프로빈스·국가 찾기, 외교 국가 목록, 장부 필터, 메시지 설정 검색창에서 전체 병음·초성·혼합 입력과 다음자 검색을 지원합니다."
+            },
+            {
+              "title": "설정에서 지도 글꼴 크기 자유 조절",
+              "detail": "언어 및 글꼴 설정에 지도 글꼴 크기 슬라이더(50%~150%, 실시간 미리 보기)를 추가하고, 다양한 시스템 지도 글꼴의 기본 크기를 고르게 맞췄습니다."
+            },
+            {
+              "title": "최신 UTF-8 번역·보조 모드 지원",
+              "detail": "UTF-8 BOM 스크립트와 BOM 없는 UTF-8 번역 파일을 정식 지원하며, 동아시아·만주 계열 생성 인물 이름을 문화에 맞춰 성·이름 순으로 자동 정렬합니다."
+            },
+            {
+              "title": "내장 간체 중국어 글꼴 다듬기 및 시작 메모리 절감",
+              "detail": "100% 배율에서 기본 내장 간체 중국어 글꼴의 자폭·공백·마이너스 기호를 자연스럽게 조정하고 게임 시작 시 메모리 사용량을 크게 줄였습니다."
+            },
+            {
+              "title": "게임 본체 수정: 도전과제 번역 표시 및 병음순 정렬",
+              "detail": "온라인 상태에서 Steam 영문 도전과제 문구가 번역 모드를 덮어쓰던 게임 본체의 문제를 수정해 게임 내 번역을 우선 표시하며, 간체 중국어에서는 병음순으로 정렬합니다."
+            },
+            {
+              "title": "게임 본체 수정: 커스텀 국가·글자 깨짐·AI 충돌",
+              "detail": "커스텀 국가에서 무작위 군주 특성에 마우스를 올릴 때 충돌하던 문제, 긴 이름이 글자 중간에서 잘려 깨지던 문제, 특정 AI 모드 설정에서 0으로 나누기 충돌이 발생하던 게임 본체의 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 충돌 및 지도 외곽선 누락",
+              "detail": "재시작 없이 메인 메뉴로 돌아온 뒤 커스텀 국가 프로빈스를 편집할 때 충돌하던 문제, 주석이 수천 줄 이어진 모드 스크립트에서 시작 시 충돌하던 문제, 텍스처 교체 모드에서 지도 글꼴 외곽선이 사라지던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.1.2",
       "languages": {
         "english": {
