@@ -50,7 +50,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         application,
-        campaign::{load_request, map_manager as manager_fields, world},
+        campaign::{achievements, globals, load_request, map_manager as manager_fields, world, Tag},
         gui,
     },
     points::{Function, GameFunction, Point},
@@ -348,6 +348,52 @@ impl Drop for InGameLoadScope {
     }
 }
 
+/// Syncs the campaign achievements' expected player tag (`achievements+0x80`)
+/// to the country the in-game load (`0x5d0580`) just loaded.
+///
+/// `0x5d0580` calls `CSetCountryControllerCommand` (`0x277310` -> `0x277570`)
+/// with `cmd+0x5d = 0`, leaving `achievements+0x80` holding whatever tag the
+/// previous session had (for example, a tag formed via `change_tag` or a
+/// different country's save). Subsequent `0x96900` achievement checks then
+/// fail with `ACHIEVEMENTS_DISABLED_WRONG_PLAYER`. Since an in-game load
+/// always plays the save's own country (or observer `---`), setting the
+/// expected tag to the loaded player matches main-menu save selection without
+/// relaxing the lobby's country-switch check.
+fn sync_achievement_player_tag(m: &Memory) {
+    let world_ptr = match m.ptr(m.at(globals::WORLD)) {
+        Ok(0) => {
+            log!("leave: world pointer null after successful load; achievement player tag not synced");
+            return;
+        }
+        Ok(p) => p,
+        Err(e) => {
+            log!("leave: cannot read world pointer after load to sync achievement player tag: {e}");
+            return;
+        }
+    };
+    let achievements_ptr = match m.ptr(m.at(globals::ACHIEVEMENTS)) {
+        // The achievements singleton has not been constructed yet, so there is
+        // no stale tag to overwrite.
+        Ok(0) => return,
+        Ok(p) => p,
+        Err(e) => {
+            log!("leave: cannot read achievements pointer after load to sync player tag: {e}");
+            return;
+        }
+    };
+    let loaded_tag = match m.u64(world_ptr + world::PLAYER) {
+        Ok(raw) => Tag(raw),
+        Err(e) => {
+            log!("leave: cannot read loaded player tag after load: {e}");
+            return;
+        }
+    };
+    let expected = if loaded_tag.normal() { loaded_tag.0 } else { achievements::EMPTY_PLAYER_TAG };
+    if let Err(e) = m.write(achievements_ptr + achievements::PLAYER_TAG, &expected.to_le_bytes()) {
+        log!("leave: cannot update achievement player tag after load: {e}");
+    }
+}
+
 /// The game's own in-game load of the `request`, inside the hook: the world
 /// reset inside it writes no ironman exit save of its own, the save the game
 /// makes as it sets an ironman session up waits until the load let its file
@@ -383,7 +429,7 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
     let restore_mode = match outcome {
         LoadOutcome::Succeeded { setup_save_waited } => {
             if let Some(cloud) = request_cloud {
-                match m.ptr(m.at(eu4_harmony_core_native::objects::campaign::globals::WORLD)) {
+                match m.ptr(m.at(globals::WORLD)) {
                     Ok(world_ptr) if world_ptr != 0 => {
                         if let Err(e) = m.write(world_ptr + world::CLOUD_IRONMAN, &[u8::from(cloud != 0)]) {
                             log!("leave: cannot update world cloud-ironman flag after load: {e}");
@@ -393,6 +439,7 @@ pub(super) fn load(m: &Memory, request: usize) -> u32 {
                     Err(e) => log!("leave: cannot read world pointer after load to sync cloud-ironman flag: {e}"),
                 }
             }
+            sync_achievement_player_tag(m);
             if setup_save_waited {
                 log!("leave: the save the game makes as it sets the loaded ironman session up, now that the load let its file go");
                 if let Err(e) = EXIT_SAVE.call(m, []) {
@@ -1028,5 +1075,47 @@ mod tests {
             .iter()
             .any(|p| matches!(p.place, eu4_harmony_core_native::points::Place::Rva(eu4_harmony_core_native::objects::campaign::functions::MOVE_FILE))));
         assert!(points().iter().any(|p| matches!(p.place, eu4_harmony_core_native::points::Place::Rva(IRONMAN_PRIMARY_MOVE_RET))));
+    }
+
+    fn make_tag(letters: [u8; 3], index: i16, kind: u8, valid: bool) -> u64 {
+        let mut bytes = [0u8; 8];
+        bytes[0..3].copy_from_slice(&letters);
+        bytes[4..6].copy_from_slice(&(index as u16).to_le_bytes());
+        bytes[6] = kind;
+        bytes[7] = u8::from(valid);
+        u64::from_le_bytes(bytes)
+    }
+
+    #[test]
+    fn sync_achievement_player_tag_tracks_loaded_country_and_clears_observer() {
+        let cas = make_tag(*b"CAS", 42, 0, true);
+        let spa = make_tag(*b"SPA", 99, 0, true);
+        let obs = make_tag(*b"O00", 1, world::OBSERVE, true);
+
+        let world_obj = Object::new(world::PLAYER + 8).u64(world::PLAYER, cas);
+        let ach_obj = Object::new(achievements::PLAYER_TAG + 8).u64(achievements::PLAYER_TAG, spa);
+        let image = Image::new();
+        image.u64(globals::WORLD, world_obj.at() as u64).u64(globals::ACHIEVEMENTS, ach_obj.at() as u64);
+        let m = image.memory();
+
+        // Loading a Castile save after forming Spain replaces the stale SPA tag with CAS.
+        sync_achievement_player_tag(m);
+        assert_eq!(m.u64(ach_obj.at() + achievements::PLAYER_TAG).unwrap(), cas);
+
+        // Loading an observer save clears the expected tag to `---` (index 0).
+        m.write(world_obj.at() + world::PLAYER, &obs.to_le_bytes()).unwrap();
+        sync_achievement_player_tag(m);
+        assert_eq!(m.u64(ach_obj.at() + achievements::PLAYER_TAG).unwrap(), achievements::EMPTY_PLAYER_TAG);
+
+        // Loading an empty-tag save also leaves `---`.
+        m.write(ach_obj.at() + achievements::PLAYER_TAG, &spa.to_le_bytes()).unwrap();
+        m.write(world_obj.at() + world::PLAYER, &achievements::EMPTY_PLAYER_TAG.to_le_bytes()).unwrap();
+        sync_achievement_player_tag(m);
+        assert_eq!(m.u64(ach_obj.at() + achievements::PLAYER_TAG).unwrap(), achievements::EMPTY_PLAYER_TAG);
+
+        // Null achievements singleton is a no-op.
+        let image_no_ach = Image::new();
+        image_no_ach.u64(globals::WORLD, world_obj.at() as u64).u64(globals::ACHIEVEMENTS, 0);
+        sync_achievement_player_tag(image_no_ach.memory());
     }
 }

@@ -279,6 +279,13 @@ pub mod achievements {
     /// Whether the game checksum (GLOSSARY) is vanilla's (u8), as startup
     /// took it.
     pub const VANILLA_GAME_CHECKSUM: usize = 0x2;
+    /// The player country tag the game expects for achievement eligibility
+    /// after loading a save (`ACHIEVEMENTS_DISABLED_WRONG_PLAYER`,
+    /// `docs/game/countries/achievements.md`).
+    pub const PLAYER_TAG: usize = 0x80;
+    /// The empty country tag (`"---\0\0\0\0\0"`, index 0), as `0x96080`
+    /// initializes [`PLAYER_TAG`] and as the main menu resets it.
+    pub const EMPTY_PLAYER_TAG: u64 = u64::from_le_bytes(*b"---\0\0\0\0\0");
 }
 
 /// What the game's in-game load (`game::menu::leave`) is asked to load, a
@@ -1377,6 +1384,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x96080usize, "48 83 ec 28 48 8b 05 05 78 2a 02 48 85 c0", "achievements").uses(&[ACHIEVEMENTS]),
         Point::keep(0x751b07usize, "84 db 74 06 48 83 c0 38 eb 06 48 05 88 00 00 00", "achievement lists").uses(&[achievements::WHEN_POSSIBLE, achievements::WHEN_NOT]),
         Point::keep(0x751b2cusize, "4c 8d 40 50 ba 8a 33 00 00", "completed achievements").uses(&[achievements::COMPLETED]),
+        Point::keep(0x9694dusize, "48 8b 89 80 00 00 00 48 c1 e9 20 66 85 c9", "achievement expected player tag").uses(&[achievements::PLAYER_TAG]),
         // A religion's saver, which says which of the Empire's religions it is.
         Point::keep(0x99b60usize, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 27 22 39 02 48 85 c0", "religions").uses(&[RELIGIONS]),
         Point::keep(0xa7bdb4usize, "48 39 68 60", "Empire religion").uses(&[religions::HRE]),
