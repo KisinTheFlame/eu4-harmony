@@ -58,45 +58,38 @@ fn ordinary(path: &Path, metadata: &fs::Metadata, expect_dir: bool) -> bool {
 }
 
 /// Opens `path` with metadata-only access (`dwDesiredAccess = 0`) and
-/// `FILE_FLAG_OPEN_REPARSE_POINT` so OneDrive placeholders are never hydrated
-/// and symlinks/junctions are never followed, then verifies via
+/// `FILE_FLAG_OPEN_REPARSE_POINT` via `OpenOptions` (preserving Rust's `\\?\`
+/// long-path handling) so OneDrive placeholders are never hydrated and
+/// symlinks/junctions are never followed, then verifies via
 /// `FileAttributeTagInfo` that any reparse point is strictly a Cloud Filter
 /// placeholder matching `expect_dir`.
 #[cfg(all(windows, not(miri)))]
 fn is_cloud_placeholder(path: &Path, expect_dir: bool) -> bool {
     use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let handle = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-            std::ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
+    let Ok(file) = OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+    else {
         return false;
-    }
+    };
     let mut info = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
     let ok = unsafe {
         GetFileInformationByHandleEx(
-            handle,
+            file.as_raw_handle(),
             FileAttributeTagInfo,
             (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast::<c_void>(),
             std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
         )
     };
-    unsafe { CloseHandle(handle) };
     if ok == 0 {
         return false;
     }
@@ -349,5 +342,20 @@ mod tests {
         assert!(!is_cloud_reparse_tag(0x8000_001B));
         assert!(!is_cloud_reparse_tag(0x8000_0013));
         assert!(!is_cloud_reparse_tag(0));
+    }
+
+    #[cfg(all(windows, not(miri)))]
+    #[test]
+    fn cloud_placeholder_probe_handles_regular_files_and_directories() {
+        let dir = std::env::temp_dir().join(format!("harmony-retention-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.log");
+        std::fs::write(&file, b"ok").unwrap();
+        assert!(super::is_cloud_placeholder(&dir, true));
+        assert!(!super::is_cloud_placeholder(&dir, false));
+        assert!(super::is_cloud_placeholder(&file, false));
+        assert!(!super::is_cloud_placeholder(&file, true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

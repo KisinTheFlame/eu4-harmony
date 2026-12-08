@@ -70,7 +70,7 @@ const NODE_SIZE: usize = 0x20;
 /// Offset of the deferred-deletion flag byte inside a list node; when non-zero,
 /// the node's item has already been destroyed during active iteration.
 const NODE_REMOVED: usize = 0x18;
-/// Offset of the list's active-iteration counter (`objects::list::CHANGING`):
+/// Offset of the list's active-iteration flag byte (`objects::list::CHANGING`):
 /// while non-zero, removals destroy items in place and mark `NODE_REMOVED`.
 const LIST_CHANGING: usize = 0x34;
 /// Lists shorter than this stay on the game's original code with zero indexing
@@ -99,6 +99,7 @@ fn points() -> Vec<Point> {
         Point::keep(0x7e7d47usize, "3d d9 28 00 00 74 15 48 8d 54 24 30 c7 44 24 30 f8 77 9c 02", "dated node's sentinel date check")
             .uses(&[SKIP_TOKEN_ID as usize, UNDATED_SENTINEL as usize]),
         Point::keep(0x7e7d80usize, "48 8b 0b 83 79 30 00 0f 94 c0 3a d0 74 05 0f b6 c2 eb 09 8b 47 10 3b 41 10 0f 9c c0", "dated node's order key"),
+        Point::keep(0x7e7ea1usize, "80 79 34 00 74 06 c6 43 18 01", "dated node's deferred removal flag").uses(&[LIST_CHANGING, NODE_REMOVED]),
     ]
 }
 
@@ -172,7 +173,7 @@ unsafe fn list_header(parent: usize) -> (usize, usize, i32) {
 
 #[inline]
 unsafe fn list_changing(parent: usize) -> bool {
-    read_i32(parent + LIST_CHANGING) != 0
+    *(parent as *const u8).add(LIST_CHANGING) != 0
 }
 
 #[inline]
@@ -630,10 +631,15 @@ mod tests {
         assert!(unsafe { build_index(parent.at()) }.is_none());
         parent.set(0x30, &(INDEX_THRESHOLD as i32).to_le_bytes());
 
+        // Non-zero garbage in the 3 MSVC padding bytes after the 1-byte
+        // `LIST_CHANGING` bool (`+0x35..=+0x37`) must NOT trigger `list_changing`.
+        parent.set(LIST_CHANGING, &[0, 0xFF, 0xAA, 0x55]);
+        assert!(!unsafe { list_changing(parent.at()) });
+
         // Active iteration (`[parent + 0x34] != 0`) must prevent indexing.
-        parent.set(LIST_CHANGING, &1i32.to_le_bytes());
+        parent.set(LIST_CHANGING, &[1]);
         assert!(unsafe { build_index(parent.at()) }.is_none());
-        parent.set(LIST_CHANGING, &0i32.to_le_bytes());
+        parent.set(LIST_CHANGING, &[0]);
 
         // Deferred-deleted node (`[node + 0x18] != 0`) must reject without reading its item.
         nodes[5].set(NODE_REMOVED, &[1]);
@@ -645,9 +651,9 @@ mod tests {
         let idx = unsafe { build_index(parent.at()).expect("restored list should index") };
         assert!(unsafe { index_matches(&idx, parent.at()) });
 
-        parent.set(LIST_CHANGING, &1i32.to_le_bytes());
+        parent.set(LIST_CHANGING, &[1]);
         assert!(!unsafe { index_matches(&idx, parent.at()) });
-        parent.set(LIST_CHANGING, &0i32.to_le_bytes());
+        parent.set(LIST_CHANGING, &[0]);
 
         nodes[10].set(NODE_REMOVED, &[1]);
         assert!(unsafe { find_verified_predecessor(&idx, OrderKey { has_children: true, date: 1454 }) }.is_none());

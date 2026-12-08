@@ -289,15 +289,21 @@ extern "C" fn find_record(collection: usize, hash: u64, file: u32) -> u64 {
         let end = *((collection + COL_RECORDS_END) as *const usize);
         let count = end.saturating_sub(base) / RECORD_SIZE;
         let count_u32 = count as u32;
-        if FORCE_GAME.with(Cell::get) {
+        if FORCE_GAME.try_with(Cell::get).unwrap_or(false) {
             return u64::from(linear_record_search(base, count_u32, hash, file).unwrap_or(count_u32));
         }
-        let found = INDEXES.with(|map| {
-            let mut map = map.borrow_mut();
-            let index = map.entry(collection).or_default();
-            index.catch_up(base, count_u32);
-            index.get(hash, file)
-        });
+        let found = INDEXES
+            .try_with(|map| {
+                let Ok(mut map) = map.try_borrow_mut() else {
+                    return None;
+                };
+                let index = map.entry(collection).or_default();
+                index.catch_up(base, count_u32);
+                Some(index.get(hash, file))
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| linear_record_search(base, count_u32, hash, file));
         if speed::checked(&SPEED_UP) {
             let game = linear_record_search(base, count_u32, hash, file);
             speed::compared(&SPEED_UP, found == game, || format!("record ({hash:#x}, file {file}): index answered {found:?}, game {game:?}"));
@@ -433,7 +439,7 @@ unsafe extern "C" fn check_collisions() -> u8 {
     let _clear = ClearIndexesOnDrop;
 
     let m = eu4_harmony_core_native::hooked_memory();
-    if FORCE_GAME.with(Cell::get) || category_logged(&m, TEXT_LOG_CATEGORY) {
+    if FORCE_GAME.try_with(Cell::get).unwrap_or(false) || category_logged(&m, TEXT_LOG_CATEGORY) {
         return unsafe { ORIGINAL_CHECK_COLLISIONS.get()() };
     }
     let store = match m.ptr(m.at(LOCALISATION)) {
