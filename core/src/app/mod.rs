@@ -60,30 +60,30 @@ fn wire_all() {
     // 2. Game-hook entrypoints (IoC): startup, frame presentation, window input,
     //    safe frames, main menu, and host queries.
     native::physfs::set_init_hook(deferred_init);
-    render::hidden::set_early_sync(proxy::sync_once);
-    render::set_frame_hooks(render::FrameHooks {
-        grow_font_pages: || base::guarded("font pages", text::unicode::grow_pages),
-        main_frame_done: || {
-            base::guarded("safe point", safe_point::presented);
-            base::guarded("text costs", text::unicode::log_costs_when_due);
+    render::wire(render::RenderHooks {
+        frame: render::FrameHooks {
+            grow_font_pages: || base::guarded("font pages", text::unicode::grow_pages),
+            main_frame_done: || {
+                base::guarded("safe point", safe_point::presented);
+                base::guarded("text costs", text::unicode::log_costs_when_due);
+            },
+            overlay_before_present: before_any_present,
+            discard_late: interface::tooltips::discard_late,
+            before_reset: || {
+                interface::tooltips::clear();
+                framework_ui::device_reset();
+                speed::loading::flag_atlas::on_device_reset();
+            },
         },
-        overlay_before_present: before_any_present,
-        discard_late: interface::tooltips::discard_late,
-        prepare_scene: interface::window_ordering::prepare_scene,
-        prepare_scene_for_wheel: interface::window_ordering::prepare_scene_for_wheel,
-        hit_list_top_owner: interface::window_ordering::hit_list_top_owner,
-        before_reset: || {
-            interface::tooltips::clear();
-            framework_ui::device_reset();
-            speed::loading::flag_atlas::on_device_reset();
+        drawing: render::DrawingHooks {
+            poll_save_data: session::saves::poll_live,
+            prepare_scene: interface::window_ordering::prepare_scene,
+            prepare_scene_for_wheel: interface::window_ordering::prepare_scene_for_wheel,
+            hit_list_top_owner: interface::window_ordering::hit_list_top_owner,
         },
+        input: render::InputHooks { is_modal: framework_ui::modal, on_event: framework_ui::handle_input, on_wheel: tweaks::camera_zoom::before_sdl_wheel },
+        early_sync: proxy::sync_once,
     });
-    render::window_input::set_hooks(render::window_input::InputHooks {
-        is_modal: framework_ui::modal,
-        on_event: framework_ui::handle_input,
-        on_wheel: tweaks::camera_zoom::before_sdl_wheel,
-    });
-    render::drawing::set_poll_save_data(session::saves::poll_live);
     framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
     speed::loading_times::set_before_main_menu(|| base::guarded("font pages", text::unicode::drain_pending_own_pages));
     interface::set_hooks(interface::InterfaceHooks {
@@ -194,6 +194,7 @@ fn wire_all() {
         mode_before_load: capabilities::game::map::mode_before_load,
         restore_after_load: capabilities::game::map::restore_after_load,
     });
+    debug_assert!(render::is_wired(), "render hooks must be wired during bootstrap");
 }
 
 unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_void>) {

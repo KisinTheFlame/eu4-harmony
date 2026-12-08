@@ -17,7 +17,6 @@
 use super::{d3d9, drawing};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::text::renderer::DEVICE;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::probes;
@@ -49,16 +48,6 @@ pub struct FrameHooks {
     pub overlay_before_present: unsafe fn(usize, Option<*mut c_void>),
     /// Discards late native tooltips when a held main-thread frame is skipped.
     pub discard_late: fn(),
-    /// Prepares GUI window ordering on the OS main thread while staging a
-    /// prepared frame.
-    pub prepare_scene: fn(&Memory) -> eu4_harmony_core_base::Result<()>,
-    /// Refreshes GUI scene hit lists at `client_cursor` before a frame
-    /// dispatches a pending mouse-wheel event when the cursor moved since the
-    /// last prepared draw.
-    pub prepare_scene_for_wheel: fn(&Memory, [i32; 2]) -> eu4_harmony_core_base::Result<()>,
-    /// Returns the foremost live, visible GUI owner in the scene's prepared
-    /// hit list, if any.
-    pub hit_list_top_owner: fn(&Memory) -> eu4_harmony_core_base::Result<Option<usize>>,
     /// Clears tooltips and framework UI resources before D3D9 device reset.
     pub before_reset: fn(),
 }
@@ -138,8 +127,12 @@ fn maybe_run_overlay_probe(prepared: bool, device: Option<*mut c_void>) {
     }
 }
 
-pub fn set_hooks(hooks: FrameHooks) {
+pub(crate) fn set_hooks(hooks: FrameHooks) {
     let _ = HOOKS.set(hooks);
+}
+
+pub(crate) fn is_wired() -> bool {
+    HOOKS.get().is_some()
 }
 
 /// Frame-hold state shared between `hold` / `let_go` / `holding` and main-thread
@@ -293,29 +286,11 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
     }
 }
 
-/// Main-thread entry used by `drawing::staged` before staging a GUI scene:
-/// grows font pages on the main thread, then prepares native window ordering.
-pub(super) fn prepare_scene(m: &Memory) -> eu4_harmony_core_base::Result<()> {
-    prepare_scene_with(HOOKS.get(), m)
-}
-
-/// Main-thread entry used by `drawing` right before `CInGameIdler::Update`
-/// dispatches a pending mouse-wheel event, ensuring `HIT_LIST` matches the
-/// current cursor position after L1 frames that skipped GUI walks.
-pub(super) fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> eu4_harmony_core_base::Result<()> {
-    let Some(h) = HOOKS.get() else {
-        return Ok(());
-    };
-    (h.prepare_scene_for_wheel)(m, client_cursor)
-}
-
-/// Returns the foremost live, visible GUI owner in the scene's prepared hit
-/// list, if any.
-pub(super) fn hit_list_top_owner(m: &Memory) -> eu4_harmony_core_base::Result<Option<usize>> {
-    let Some(h) = HOOKS.get() else {
-        return Ok(None);
-    };
-    (h.hit_list_top_owner)(m)
+/// Grows font pages on the OS main thread before staging a GUI scene.
+pub(super) fn grow_font_pages() {
+    if let Some(h) = HOOKS.get() {
+        (h.grow_font_pages)();
+    }
 }
 
 /// Runs main-frame completion (`safe_point::presented`, text costs, and queued
@@ -331,14 +306,6 @@ pub(super) fn complete_prepared_full_frame() {
         (w > 0 && h > 0).then_some((w, h))
     };
     complete_main_frame(HOOKS.get(), screen, |size| eu4_harmony_core_base::guarded("input", || super::input::presenting(size)));
-}
-
-fn prepare_scene_with(hooks: Option<&FrameHooks>, m: &Memory) -> eu4_harmony_core_base::Result<()> {
-    let Some(h) = hooks else {
-        return Ok(());
-    };
-    (h.grow_font_pages)();
-    (h.prepare_scene)(m)
 }
 
 fn current_thread() -> PresentThread {
@@ -484,12 +451,6 @@ mod tests {
             main_frame_done: || record("main_frame_done"),
             overlay_before_present: |_, _| record("overlay"),
             discard_late: || record("discard_late"),
-            prepare_scene: |_| {
-                record("prepare_scene");
-                Ok(())
-            },
-            prepare_scene_for_wheel: |_, _| Ok(()),
-            hit_list_top_owner: |_| Ok(None),
             before_reset: || record("before_reset"),
         }
     }
@@ -602,10 +563,6 @@ mod tests {
         assert_eq!(take_events(), ["record_device", "overlay", "screenshot", "original_present"]);
         assert_eq!(prepared.input_size, None);
         assert_eq!(prepared.submissions, [(true, true)]);
-
-        // Scene preparation grows font pages on the main thread before preparing window ordering.
-        prepare_scene_with(Some(&hooks), &Memory { base: 0 }).unwrap();
-        assert_eq!(take_events(), ["grow_font_pages", "prepare_scene"]);
     }
 
     #[test]

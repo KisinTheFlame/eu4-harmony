@@ -115,12 +115,45 @@ const IDLER_AUTOSAVE_REQUESTED: usize = 0x588;
 const IDLER_AUTOSAVE_SHOWING: usize = 0x59c;
 const SETTINGS_CLOUD_AUTOSAVE: usize = 0x289;
 
-static POLL_SAVE_DATA: OnceLock<fn()> = OnceLock::new();
+/// External callbacks wired once by `app` into the `drawing` coordinator.
+pub struct DrawingHooks {
+    /// OS main-thread callback polling live Lua `save_data` handlers right
+    /// before dispatching a local autosave to the simulation thread.
+    pub poll_save_data: fn(),
+    /// Prepares GUI window ordering on the OS main thread while staging a
+    /// prepared frame.
+    pub prepare_scene: fn(&Memory) -> eu4_harmony_core_base::Result<()>,
+    /// Refreshes GUI scene hit lists at `client_cursor` before a frame
+    /// dispatches a pending mouse-wheel event when the cursor moved since the
+    /// last prepared draw.
+    pub prepare_scene_for_wheel: fn(&Memory, [i32; 2]) -> eu4_harmony_core_base::Result<()>,
+    /// Returns the foremost live, visible GUI owner in the scene's prepared
+    /// hit list, if any.
+    pub hit_list_top_owner: fn(&Memory) -> eu4_harmony_core_base::Result<Option<usize>>,
+}
 
-/// Registers the OS main-thread callback that polls live Lua `save_data`
-/// handlers right before dispatching a local autosave to the simulation thread.
-pub fn set_poll_save_data(f: fn()) {
-    let _ = POLL_SAVE_DATA.set(f);
+static HOOKS: OnceLock<DrawingHooks> = OnceLock::new();
+
+pub(crate) fn set_hooks(hooks: DrawingHooks) {
+    let _ = HOOKS.set(hooks);
+}
+
+pub(crate) fn is_wired() -> bool {
+    HOOKS.get().is_some()
+}
+
+fn prepare_scene_with(grow_font_pages: fn(), hooks: Option<&DrawingHooks>, m: &Memory) -> eu4_harmony_core_base::Result<()> {
+    let Some(h) = hooks else {
+        return Ok(());
+    };
+    grow_font_pages();
+    (h.prepare_scene)(m)
+}
+
+/// Main-thread entry used by `drawing::staged` before staging a GUI scene:
+/// grows font pages on the main thread, then prepares native window ordering.
+fn prepare_scene(m: &Memory) -> eu4_harmony_core_base::Result<()> {
+    prepare_scene_with(super::present::grow_font_pages, HOOKS.get(), m)
 }
 
 /// The in-game frame's call of its drawing: `mov rcx, r13; call 0x8183b0`,
@@ -1042,8 +1075,8 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn poll_save_data(&mut self) {
-        if let Some(poll) = POLL_SAVE_DATA.get() {
-            eu4_harmony_core_base::guarded("poll save data", poll);
+        if let Some(h) = HOOKS.get() {
+            eu4_harmony_core_base::guarded("poll save data", h.poll_save_data);
         }
     }
 
@@ -1206,7 +1239,10 @@ fn refresh_gui_hits_for_wheel(m: &Memory, idler: usize) {
     let Some(cursor) = super::input::cursor_now() else {
         return;
     };
-    if let Err(e) = super::present::prepare_scene_for_wheel(m, cursor) {
+    let Some(h) = HOOKS.get() else {
+        return;
+    };
+    if let Err(e) = (h.prepare_scene_for_wheel)(m, cursor) {
         log!("drawing: GUI wheel hits could not be refreshed: {e}");
     }
 }
@@ -1223,7 +1259,7 @@ fn gui_blocks_wheel(m: &Memory) -> bool {
     if hovered_blocks {
         return true;
     }
-    super::present::hit_list_top_owner(m).ok().flatten().is_some_and(|elem| m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL).is_ok_and(|v| v == 0))
+    HOOKS.get().and_then(|h| (h.hit_list_top_owner)(m).ok().flatten()).is_some_and(|elem| m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL).is_ok_and(|v| v == 0))
 }
 
 /// Whether a GUI edit box currently holds keyboard focus (`[GUI_MANAGER + 0x210]`).
@@ -1524,4 +1560,34 @@ fn maybe_log_stats(base: usize) {
         s.last_full_drawn = full;
         s.logged = Instant::now();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{prepare_scene_with, DrawingHooks};
+    use eu4_harmony_core_native::memory::Memory;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ORDER: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn prepare_scene_grows_font_pages_before_window_ordering() {
+        ORDER.with(|o| o.borrow_mut().clear());
+        let hooks = DrawingHooks {
+            poll_save_data: || {},
+            prepare_scene: |_| {
+                ORDER.with(|o| o.borrow_mut().push("prepare_scene"));
+                Ok(())
+            },
+            prepare_scene_for_wheel: |_, _| Ok(()),
+            hit_list_top_owner: |_| Ok(None),
+        };
+        prepare_scene_with(|| ORDER.with(|o| o.borrow_mut().push("grow_font_pages")), None, &Memory { base: 0 }).unwrap();
+        assert!(ORDER.with(|o| o.borrow().is_empty()), "unwired prepare_scene must be a no-op");
+        prepare_scene_with(|| ORDER.with(|o| o.borrow_mut().push("grow_font_pages")), Some(&hooks), &Memory { base: 0 }).unwrap();
+        let events = ORDER.with(|o| std::mem::take(&mut *o.borrow_mut()));
+        assert_eq!(events, ["grow_font_pages", "prepare_scene"]);
+    }
 }
