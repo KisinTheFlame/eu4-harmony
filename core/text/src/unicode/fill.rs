@@ -633,19 +633,19 @@ fn make_page(
     Ok((Made { texture, size: (side, side), max, name, map }, look, shading))
 }
 
+struct PreparedOwnGlyphs {
+    prepared: [Option<Glyph>; 256],
+    deferred: Vec<(u8, u32)>,
+    result: eu4_harmony_core_base::Result<()>,
+}
+
 /// Draws every printable Windows-1252 character for `tone` into the page at
 /// `wrapper` without mutating the font's own glyph records yet. Always returns
-/// the glyphs prepared so far alongside any error, so an uncommitted page can
-/// roll back cleanly while a font sharing an already-committed system page can
-/// still commit partial system glyphs and clear stale `.fnt` UVs.
-fn prepare_own_glyphs(
-    m: &Memory,
-    wrapper: usize,
-    pages: &mut Pages<PageTexture, Look>,
-    tone: Tone,
-    committed: bool,
-) -> ([Option<Glyph>; 256], eu4_harmony_core_base::Result<()>) {
+/// the glyphs prepared so far, any bytes deferred to main-thread growth (when
+/// `committed` is true and the shared page ran out of room), and any hard error.
+fn prepare_own_glyphs(wrapper: usize, pages: &mut Pages<PageTexture, Look>, tone: Tone, committed: bool) -> PreparedOwnGlyphs {
     let mut prepared = [None; 256];
+    let mut deferred = Vec::new();
     for byte in 0x20u8..=0xff {
         let (c, _) = game_text::char_at(&[byte]);
         if c.is_control() {
@@ -658,25 +658,47 @@ fn prepare_own_glyphs(
                     break;
                 }
                 Err(DrawError::Upload) => {
-                    return (prepared, Err(format!("uploading glyph for {c:?} (0x{byte:02x}) failed")));
+                    return PreparedOwnGlyphs { prepared, deferred, result: Err(format!("uploading glyph for {c:?} (0x{byte:02x}) failed")) };
                 }
                 Err(DrawError::NoRoom) => {
                     if !pages.can_grow(wrapper) {
-                        return (prepared, Err(format!("font page has no room for {c:?} (0x{byte:02x})")));
+                        return PreparedOwnGlyphs { prepared, deferred, result: Err(format!("font page has no room for {c:?} (0x{byte:02x})")) };
                     }
-                    let grew = if committed { pages.grow(wrapper, &mut InGame { m }) } else { pages.grow_uncommitted(wrapper) };
-                    if let Err(e) = grew {
-                        return (prepared, Err(e));
+                    if committed {
+                        // A committed page is already visible to the main thread:
+                        // defer growth and own-glyph backfill to the next
+                        // main-thread Present instead of swapping textures or
+                        // releasing D3D9 objects from the loading thread.
+                        deferred.push((byte, c as u32));
+                        break;
+                    }
+                    if let Err(e) = pages.grow_uncommitted(wrapper) {
+                        return PreparedOwnGlyphs { prepared, deferred, result: Err(e) };
                     }
                 }
             }
         }
     }
-    (prepared, Ok(()))
+    PreparedOwnGlyphs { prepared, deferred, result: Ok(()) }
 }
 
 fn is_invisible_slot(c: char) -> bool {
     c.is_control() || matches!(c, '\u{00a0}' | '\u{00ad}')
+}
+
+fn write_own_glyph(m: &Memory, font: usize, byte: u8, glyph: Glyph) -> eu4_harmony_core_base::Result<()> {
+    let slot = font + OWN_GLYPHS + byte as usize * 8;
+    let mut record = m.ptr(slot)?;
+    if record == 0 {
+        record = eu4_harmony_core_native::game_heap::new(m, std::mem::size_of::<Glyph>())?;
+        if record == 0 {
+            log_once!("fonts: game_heap::new returned null while committing own glyph 0x{byte:02x}");
+            return Ok(());
+        }
+        unsafe { *(slot as *mut usize) = record };
+    }
+    unsafe { *(record as *mut Glyph) = glyph };
+    Ok(())
 }
 
 /// Writes `prepared` system glyphs into `font`'s `OWN_GLYPHS` table. Any
@@ -697,27 +719,21 @@ fn commit_own_glyphs(m: &Memory, font: usize, prepared: &[Option<Glyph>; 256]) -
         }
     }
     for byte in 0x20u8..=0xff {
-        let slot = font + OWN_GLYPHS + byte as usize * 8;
-        let mut record = m.ptr(slot)?;
         if let Some(glyph) = prepared[byte as usize] {
-            if record == 0 {
-                record = eu4_harmony_core_native::game_heap::new(m, std::mem::size_of::<Glyph>())?;
-                if record == 0 {
-                    log_once!("fonts: game_heap::new returned null while committing own glyph 0x{byte:02x}");
-                    continue;
+            write_own_glyph(m, font, byte, glyph)?;
+        } else {
+            let slot = font + OWN_GLYPHS + byte as usize * 8;
+            let record = m.ptr(slot)?;
+            if record != 0 {
+                let (c, _) = game_text::char_at(&[byte]);
+                if is_invisible_slot(c) {
+                    let existing = unsafe { *(record as *const Glyph) };
+                    if existing.width != 0 || existing.height != 0 {
+                        unsafe { *(record as *mut Glyph) = Glyph::default() };
+                    }
+                } else {
+                    unsafe { *(record as *mut Glyph) = fallback };
                 }
-                unsafe { *(slot as *mut usize) = record };
-            }
-            unsafe { *(record as *mut Glyph) = glyph };
-        } else if record != 0 {
-            let (c, _) = game_text::char_at(&[byte]);
-            if is_invisible_slot(c) {
-                let existing = unsafe { *(record as *const Glyph) };
-                if existing.width != 0 || existing.height != 0 {
-                    unsafe { *(record as *mut Glyph) = Glyph::default() };
-                }
-            } else {
-                unsafe { *(record as *mut Glyph) = fallback };
             }
         }
     }
@@ -828,7 +844,7 @@ fn loaded(font: usize) -> bool {
                 None
             }
         };
-        let (prepared, prefill_result) = prepare_own_glyphs(&m, wrapper, &mut pages, tone, created_new_page.is_none());
+        let PreparedOwnGlyphs { prepared, deferred, result: prefill_result } = prepare_own_glyphs(wrapper, &mut pages, tone, created_new_page.is_none());
         if let Err(e) = prefill_result {
             if created_new_page.is_some() {
                 pages.destroyed(wrapper);
@@ -878,6 +894,10 @@ fn loaded(font: usize) -> bool {
         }
         pages.draws_from(font, wrapper, tone);
         commit_own_glyphs(&m, font, &prepared)?;
+        if !deferred.is_empty() {
+            log!("fill: font {name:?} ({kind:?}) deferred {} Windows-1252 glyphs until the shared page grows on the main thread", deferred.len());
+            pages.defer_own_glyphs(wrapper, font, tone, deferred);
+        }
         if kind == Kind::Map && name.as_bytes() == map_field::MAP_FONT {
             let map_scale = settings::current().font_scale(settings::Role::Map);
             map_names::set_scale(map_scale);
@@ -934,6 +954,18 @@ impl Game<PageTexture> for InGame<'_> {
     fn build_map_names(&mut self) -> eu4_harmony_core_base::Result<bool> {
         rebuild_map_names(self.m)
     }
+
+    fn update_own_glyphs(&mut self, font: usize, glyphs: &[(u8, Glyph)]) -> eu4_harmony_core_base::Result<()> {
+        for &(byte, glyph) in glyphs {
+            write_own_glyph(self.m, font, byte, glyph)?;
+        }
+        if !glyphs.is_empty() {
+            unsafe {
+                std::ptr::write_bytes((font + objects::font::TEXT_KEYS) as *mut i32, 0, objects::font::TEXT_SLOTS);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The names on the map are built again from the map's fonts' pages as they
@@ -968,10 +1000,10 @@ pub fn want_room_everywhere() {
 }
 
 /// Pages that asked for room grow, at the frame the main thread presents
-/// ([`pages::present`]).
+/// ([`pages::present_with`]).
 pub fn grow_pages() {
     let m = eu4_harmony_core_native::hooked_memory();
-    pages::present(&PAGES, &mut InGame { m: &m });
+    pages::present_with(&PAGES, &mut InGame { m: &m }, draw);
 }
 
 fn destroy_before(call: &mut Call) {
