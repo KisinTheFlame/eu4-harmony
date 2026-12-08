@@ -239,13 +239,14 @@ unsafe fn collect_tst(root: usize, arena: &mut Vec<u8>, out: &mut Vec<(u32, u16,
             Step::PushAndMid { ch, value, mid } => {
                 prefix.push(ch);
                 if value != 0 && !prefix.is_empty() {
-                    if let Ok(len) = u16::try_from(prefix.len()) {
-                        let Ok(offset) = u32::try_from(arena.len()) else {
-                            return false;
-                        };
-                        arena.extend_from_slice(&prefix);
-                        out.push((offset, len, value));
-                    }
+                    let Ok(len) = u16::try_from(prefix.len()) else {
+                        return false;
+                    };
+                    let Ok(offset) = u32::try_from(arena.len()) else {
+                        return false;
+                    };
+                    arena.extend_from_slice(&prefix);
+                    out.push((offset, len, value));
                 }
                 if mid != 0 {
                     stack.push(Step::PopChar);
@@ -315,6 +316,13 @@ unsafe fn rebuild_table(m: &eu4_harmony_core_native::memory::Memory, root: usize
     }
     let mut boxed = Box::new(FlatTokenTable::from_arena(root, dyn_begin, dyn_end, arena, &entries));
     let ptr: *mut FlatTokenTable = &mut *boxed;
+    // Reset stale-miss tracking under `BUILD_LOCK` before publishing `TABLE`
+    // so only the thread that actually built a fresh table clears it, and any
+    // newer dynamic-token miss observed after publication is never clobbered.
+    LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
+    LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
+    STABLE_LOOKUPS.store(0, Ordering::Relaxed);
+    SAW_STALE_MISS.store(false, Ordering::Relaxed);
     TABLE.store(ptr, Ordering::Release);
     retired.push(boxed);
     Some(ptr)
@@ -329,7 +337,7 @@ unsafe extern "C" fn lookup_token(tree: usize, text: *const c_char) -> usize {
     if tree != m.at(TOKEN_TREE) {
         return ORIGINAL_LOOKUP.get()(tree, text);
     }
-    if (m.at(TOKENS_READY) as *const u8).read() == 0 {
+    if (m.at(TOKENS_READY) as *const u8).read_volatile() == 0 {
         return ORIGINAL_LOOKUP.get()(tree, text);
     }
     let root = (m.at(TOKEN_TREE_ROOT) as *const usize).read_volatile();
@@ -349,10 +357,6 @@ unsafe extern "C" fn lookup_token(tree: usize, text: *const c_char) -> usize {
             return ORIGINAL_LOOKUP.get()(tree, text);
         };
         tbl = rebuilt.cast_mut();
-        LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
-        LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
-        STABLE_LOOKUPS.store(0, Ordering::Relaxed);
-        SAW_STALE_MISS.store(false, Ordering::Relaxed);
     }
 
     let mut fast = (*tbl).get(text as *const u8, hash, len);
@@ -377,7 +381,6 @@ unsafe extern "C" fn lookup_token(tree: usize, text: *const c_char) -> usize {
             STABLE_LOOKUPS.store(0, Ordering::Relaxed);
             if let Some(rebuilt) = rebuild_table(&m, root, dyn_begin, dyn_end) {
                 tbl = rebuilt.cast_mut();
-                SAW_STALE_MISS.store(false, Ordering::Relaxed);
                 if fast == 0 {
                     fast = (*tbl).get(text as *const u8, hash, len);
                 }

@@ -412,18 +412,12 @@ static BUILT: Mutex<Option<Arc<ProfileIndex>>> = Mutex::new(None);
 static BG_FREE: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 struct ThreadMemo {
-    manager: usize,
-    head: usize,
-    count: usize,
     memo: FastMap<usize, u32>,
     scratch: Vec<u32>,
 }
 
 thread_local! {
     static MEMO: RefCell<ThreadMemo> = RefCell::new(ThreadMemo {
-        manager: 0,
-        head: 0,
-        count: 0,
         memo: FastMap::default(),
         scratch: Vec::new(),
     });
@@ -438,11 +432,12 @@ fn invalidate_all(_: &mut Call) {
 }
 
 fn clear_thread_memo() {
-    MEMO.with(|m| {
-        let mut m = m.borrow_mut();
-        m.memo.clear();
-        m.memo.shrink_to_fit();
-        m.scratch.clear();
+    let _ = MEMO.try_with(|m| {
+        if let Ok(mut m) = m.try_borrow_mut() {
+            m.memo.clear();
+            m.memo.shrink_to_fit();
+            m.scratch.clear();
+        }
     });
 }
 
@@ -663,17 +658,26 @@ unsafe extern "C" fn lookup(manager: usize, trigger: usize) -> u64 {
             log_once!("trigger-profile: cannot build profile index in lookup for manager {manager:#x}; falling back to game");
             return unsafe { ORIGINAL_LOOKUP.get()(manager, trigger) };
         };
-        let ours = MEMO.with(|m| {
-            let m = &mut *m.borrow_mut();
-            m.manager = index.manager;
-            m.head = index.head;
-            m.count = index.count;
-            // Clear per-call memoization so recycled `CTrigger*` addresses
-            // outside `InitGame` cannot hit stale entries from earlier lookups.
-            m.memo.clear();
-            m.scratch.clear();
-            unsafe { index.lookup_cost(trigger, &mut m.memo, &mut m.scratch) }
-        });
+        let ours = MEMO
+            .try_with(|m| {
+                if let Ok(mut m) = m.try_borrow_mut() {
+                    let m = &mut *m;
+                    // Clear per-call memoization so recycled `CTrigger*` addresses
+                    // outside `InitGame` cannot hit stale entries from earlier lookups.
+                    m.memo.clear();
+                    m.scratch.clear();
+                    Some(unsafe { index.lookup_cost(trigger, &mut m.memo, &mut m.scratch) })
+                } else {
+                    None
+                }
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                let mut memo = FastMap::default();
+                let mut scratch = Vec::new();
+                unsafe { index.lookup_cost(trigger, &mut memo, &mut scratch) }
+            });
         if speed::checked(&SPEED_UP) {
             let game = unsafe { ORIGINAL_LOOKUP.get()(manager, trigger) };
             speed::compared(&SPEED_UP, ours == game, || format!("trigger {trigger:#x}: index answered {ours}, game {game}"));
