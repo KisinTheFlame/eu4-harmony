@@ -7,7 +7,7 @@
 //! 2. `qa-window-ordering`: keyboard reverse open-order Escape/Return dispatch,
 //!    non-activating text refresh, pointer click activation without replay, and
 //!    army panel (`single_unitpanel`) attached button + glow icon through 20 days.
-use super::{game::read_setting, logs::Mark, text, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+use super::{game::read_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
 use eu4_harmony_remote::{
     armies::{Army, ArmyKind, ArmyRequest},
     camera::{Camera, CameraRequest},
@@ -19,7 +19,7 @@ use eu4_harmony_remote::{
     screenshot::{Screenshot, ScreenshotRequest},
     session::Session,
     time::TimeRequest,
-    ArmyId, CountryTag,
+    ArmyId, CountryTag, ProvinceId,
 };
 use serde_json::{json, Value};
 use std::{
@@ -148,6 +148,35 @@ impl Scenario for Windows {
         let click_y = (245.5 * ui_scale).round() as u32;
         let () = game.ask(&InputRequest::Click { x: click_x, y: click_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
         wait_for_log(game, &ord_mark, ORDERING_MOD, "qa-ordering-pointer first action once", Duration::from_secs(20))?;
+
+        // 2b-bis. Z-order backdrop check: while `ptr_first` is open at GUI
+        // `(100, 140, 340x250)` above `ptr_second`, pan the camera across
+        // unit/fort-dense provinces and verify map icons never bleed through
+        // the opaque interior of `ptr_first` (`[120..260] x [165..365]` GUI).
+        let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(ProvinceId(183)), x: None, y: None, glide: Some(false) })?;
+        let _: Camera = game.ask(&CameraRequest::Zoom { height: 260 })?;
+        std::thread::sleep(Duration::from_millis(300));
+        let z_base = visual::capture(game, Some(50))?;
+        let sx = ui_scale * (z_base.width as f64 / z_base.frame_width.max(1) as f64);
+        let sy = ui_scale * (z_base.height as f64 / z_base.frame_height.max(1) as f64);
+        let (rx0, ry0) = ((120.0 * sx).round() as u32, (165.0 * sy).round() as u32);
+        let (rx1, ry1) = ((260.0 * sx).round() as u32, (365.0 * sy).round() as u32);
+        let mut max_panel_bleed = 0.0f64;
+        for prov in [134u32, 151u32, 236u32] {
+            let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(ProvinceId(prov)), x: None, y: None, glide: Some(false) })?;
+            std::thread::sleep(Duration::from_millis(300));
+            let panned = visual::capture(game, Some(50))?;
+            visual::assert_frames_changed(game, &z_base, &panned, 0.05, &format!("camera pan to province {prov} during Z-order check"))?;
+            let bleed = z_base
+                .region_diff_ratio(&panned, rx0, ry0, rx1, ry1, 18)
+                .ok_or_else(|| Stop::Failed(format!("invalid Z-order ROI [{rx0}..{rx1}]x[{ry0}..{ry1}] for {}x{} frame", z_base.width, z_base.height)))?;
+            max_panel_bleed = max_panel_bleed.max(bleed);
+        }
+        game.check(
+            max_panel_bleed <= 0.01,
+            format!("map icons bled over open extension window `ptr_first` during camera pan (max_panel_bleed={max_panel_bleed:.4})"),
+        )?;
+
         press_key(game, "escape")?;
         wait_for_log(game, &ord_mark, ORDERING_MOD, "qa-ordering-pointer passed", Duration::from_secs(20))?;
 
@@ -192,6 +221,7 @@ impl Scenario for Windows {
         record["ordering"] = json!({
             "keyboard_passed": true,
             "pointer_passed": true,
+            "max_panel_bleed": (max_panel_bleed * 10000.0).round() / 10000.0,
             "ui_scale": ui_scale,
             "click": [click_x, click_y],
             "selected_army": selected.0.to_string(),

@@ -52,6 +52,12 @@ impl Scenario for Sessions {
         9
     }
 
+    fn expected_log_patterns(&self) -> &'static [&'static str] {
+        // Step 2b intentionally attempts to load nonexistent and corrupt saves
+        // during ironman play to verify clean refusal and disk rollback safety.
+        &["loading qa-nonexistent-save in the session's place failed:", "loading qa-corrupt in the session's place failed:"]
+    }
+
     fn parameters(&self) -> &'static [Parameter] {
         &[
             Parameter { name: "rounds", default: "3", about: "rounds of every way in and out" },
@@ -210,7 +216,48 @@ impl Scenario for Sessions {
             format!("save_ironman_before_load=yes reloaded {} instead of advanced {}", saved_loaded.date, ironman_yes_mid),
         )?;
         game.check(im_diffs.is_empty(), format!("ironman save_before_load=yes altered world state: {im_diffs:?}"))?;
-        steps.back(game, "return after ironman save_before_load=yes check")?;
+
+        // 2b. Failed ironman in-game loads (missing save and corrupt save) must
+        // refuse cleanly, keep the live session intact, and leave the existing
+        // ironman save file on disk bit-for-bit untouched (regression guard for #283).
+        // Advance 3 days first so live game state strictly differs from the
+        // on-disk ironman file and any premature save-before-validate would alter it.
+        let before_failed_date = game.run(3)?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let ironman_file = user.save_games().join(format!("{ironman}.eu4"));
+        let ironman_bytes_before = std::fs::read(&ironman_file).map_err(|e| Stop::Failed(format!("read {}: {e}", ironman_file.display())))?;
+        let corrupt_file = user.save_games().join("qa-corrupt.eu4");
+        let _cleanup_corrupt = super::framework_ui::RemoveOnDrop(corrupt_file.clone());
+        std::fs::write(&corrupt_file, b"EU4bin\x00\xffCORRUPT_TRUNCATED_SAVE").map_err(|e| Stop::Failed(format!("write {}: {e}", corrupt_file.display())))?;
+        let missing_res = game.try_ask::<Session>(&MenuRequest::Load { save: "qa-nonexistent-save".into() }, Duration::from_secs(60))?;
+        let corrupt_res = game.try_ask::<Session>(&MenuRequest::Load { save: "qa-corrupt".into() }, Duration::from_secs(60))?;
+        drop(_cleanup_corrupt);
+        game.check(missing_res.is_err(), format!("loading nonexistent save unexpectedly succeeded: {missing_res:?}"))?;
+        game.check(corrupt_res.is_err(), format!("loading corrupt save unexpectedly succeeded: {corrupt_res:?}"))?;
+        let survived = game.session()?;
+        game.check(
+            survived.number == saved_loaded.number && survived.date == before_failed_date,
+            format!("failed ironman load disrupted live session: before={before_failed_date:?}, after={survived:?}"),
+        )?;
+        let ironman_bytes_after = std::fs::read(&ironman_file).map_err(|e| Stop::Failed(format!("read {}: {e}", ironman_file.display())))?;
+        game.check(
+            ironman_bytes_after == ironman_bytes_before,
+            format!(
+                "failed ironman in-game load mutated {} on disk ({} -> {} bytes)",
+                ironman_file.display(),
+                ironman_bytes_before.len(),
+                ironman_bytes_after.len()
+            ),
+        )?;
+        let after_rollback_run = game.run(3)?;
+        game.check(after_rollback_run.0 > survived.date.0, "ironman session could not advance after failed load rollback")?;
+        record["ironman_failed_load_rollback"] = json!({
+            "missing_refused": missing_res.is_err(),
+            "corrupt_refused": corrupt_res.is_err(),
+            "disk_bytes_unchanged": true,
+            "advanced_after_rollback": after_rollback_run.to_string(),
+        });
+        steps.back(game, "return after ironman save_before_load=yes and rollback checks")?;
 
         let mut privates = Vec::new();
         for round in 1..=rounds {

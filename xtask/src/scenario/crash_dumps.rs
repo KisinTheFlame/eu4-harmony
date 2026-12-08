@@ -14,7 +14,12 @@
 //!    incompatible extension manifest (`api_version = "99.99"`), and
 //!    `[test-switches] test-notice = true` all reach the main menu cleanly
 //!    with framework notices posted and no crash.
-use super::{game::set_setting, logs::Mark, text, Build, Game, Parameter, Parameters, Played, Scenario, Stop, CRASH_HANDLER, READING_A_DUMP};
+use super::{
+    framework_ui::{click_control, find_control, read_zip_entries, wait_state, wait_troubleshooting_zip, RemoveOnDrop},
+    game::set_setting,
+    logs::Mark,
+    text, Build, Game, Parameter, Parameters, Played, Scenario, Stop, CRASH_HANDLER, READING_A_DUMP,
+};
 use eu4_harmony_remote::{
     framework_ui::{FrameworkUiRequest, UiState},
     menu::MenuRequest,
@@ -70,6 +75,8 @@ impl Scenario for CrashDumps {
             "api_version",
             "not loaded:",
             "EU4HARMONY_TEST_NOTICE",
+            "failed to load ",
+            "ending the game: the core -harmony_core names did not load",
         ]
     }
 
@@ -167,6 +174,7 @@ impl Scenario for CrashDumps {
         // Phase 2: controlled Rust panic (`panic = true`) -> guarded fatal exit code 3.
         let panic_mark = Mark::of(&user);
         game.options(Some("[test-switches]\npanic = true\n".into()));
+        game.mark_ends();
         game.restart()?;
         match game.try_ask::<Session>(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) }, Duration::from_secs(120)) {
             Err(Stop::Crashed(_)) => {}
@@ -176,7 +184,7 @@ impl Scenario for CrashDumps {
             Err(other) => return Err(other),
         }
         game.wait_gone(CRASH_HANDLER);
-        let panic_ended = game.ended();
+        let panic_ended = game.last_ended();
         game.end();
         let panic_lines = panic_mark.since(&user.core_log());
         let saw_fatal_log = panic_lines.iter().any(|l| l.contains("fatal error, ending the game:") && l.contains("the test switch panic is on"));
@@ -187,13 +195,14 @@ impl Scenario for CrashDumps {
         let report_path = user.logs().join("report.txt");
         let _ = fs::remove_file(&report_path);
         game.options(Some("[test-switches]\nfail-startup = true\n".into()));
+        game.mark_ends();
         match game.restart() {
             Err(Stop::Crashed(_)) => {}
             Ok(_) => return Err(Stop::Failed("fail-startup = true unexpectedly reached the main menu".into())),
             Err(other) => return Err(other),
         }
         game.wait_gone(CRASH_HANDLER);
-        let fail_ended = game.ended();
+        let fail_ended = game.last_ended();
         game.end();
         let report_txt = fs::read_to_string(&report_path).unwrap_or_default();
         let report_recorded = report_txt.contains("startup FAILED; nothing was hooked and no extension runs:");
@@ -231,9 +240,106 @@ impl Scenario for CrashDumps {
         };
         let recovery_msgs = recovery_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
         let skipped_bad_mod = recovery_msgs.iter().any(|m| m.contains("qa-bad-manifest") || m.contains("api_version") || m.contains("not loaded:"));
+        let missing_font_logged = recovery_msgs.iter().any(|m| m.contains("Nonexistent QA Font 12345") && m.contains("is not installed;"));
         game.check(notice_shown, "framework UI did not display notice window during non-fatal recovery")?;
         game.check(skipped_bad_mod, "core.log did not record skipping incompatible qa-bad-manifest mod")?;
+        game.check(missing_font_logged, "core.log did not record fallback for missing body_font `Nonexistent QA Font 12345`")?;
+
+        // Phase 4b: End-to-end troubleshooting ZIP export through the live About
+        // UI with Phase 1's real crash folder present, verifying the zipped
+        // slimmed `minidump.dmp` is actually slimmed, redacted, and readable in dbgeng.
+        let main_bar =
+            wait_state(game, Duration::from_secs(15), "main menu corner bar in crash-dumps", |s| s.corner_context == "main_menu" && s.corner_items.len() == 3)?;
+        click_control(game, find_control(&main_bar.corner_items, "about")?)?;
+        let about = wait_state(game, Duration::from_secs(10), "about page in crash-dumps", |s| {
+            s.active_modal == "settings" && s.settings_page.as_deref() == Some("about")
+        })?;
+        let zip_mark = Mark::of(&user);
+        click_control(game, find_control(&about.controls, "troubleshooting")?)?;
+        let zip_path = wait_troubleshooting_zip(game, &user, &zip_mark, Duration::from_secs(30))?;
+        let _cleanup_zip = RemoveOnDrop(zip_path.clone());
+        let zip_bytes = fs::read(&zip_path).map_err(|e| Stop::Failed(format!("read {}: {e}", zip_path.display())))?;
+        let zip_entries = read_zip_entries(&zip_bytes).map_err(|e| Stop::Failed(format!("parse {}: {e}", zip_path.display())))?;
+        let expected_dump_entry = crash_folder
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(|name| format!("crashes/{name}/minidump.dmp"))
+            .ok_or_else(|| Stop::Failed("missing Phase 1 crash folder name".into()))?;
+        let zipped_dump_data = zip_entries.iter().find(|(name, _)| *name == expected_dump_entry).map(|(_, data)| data.as_slice()).ok_or_else(|| {
+            Stop::Failed(format!(
+                "exported troubleshooting ZIP omitted Phase 1 dump {expected_dump_entry:?}; entries: {:?}",
+                zip_entries.iter().map(|(n, _)| n).collect::<Vec<_>>()
+            ))
+        })?;
+        let about_txt = zip_entries
+            .iter()
+            .find(|(name, _)| name == "about.txt")
+            .map(|(_, data)| String::from_utf8_lossy(data).into_owned())
+            .ok_or_else(|| Stop::Failed("exported troubleshooting ZIP omitted about.txt".into()))?;
+        game.check(
+            (zipped_dump_data.len() as u64) < dump_bytes,
+            format!("troubleshooting ZIP minidump {expected_dump_entry:?} was not slimmed ({} >= raw {dump_bytes})", zipped_dump_data.len()),
+        )?;
+        game.check(
+            about_txt.contains("slimmed=true path_redaction=true"),
+            format!("about.txt did not confirm slimmed=true path_redaction=true for {expected_dump_entry:?}"),
+        )?;
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if profile.len() > 6 {
+                game.check(
+                    !contains_bytes_ascii_ci(zipped_dump_data, profile.as_bytes()) && !contains_utf16le_ascii_ci(zipped_dump_data, &profile),
+                    format!("troubleshooting ZIP minidump {expected_dump_entry:?} leaked unredacted USERPROFILE"),
+                )?;
+            }
+        }
+        let extracted_dump_path = user.logs().join("crash-dumps-from-zip.dmp");
+        fs::write(&extracted_dump_path, zipped_dump_data).map_err(|e| Stop::Failed(format!("write {}: {e}", extracted_dump_path.display())))?;
+        let zip_dump_output = crate::crash_dump::read_all(
+            &extracted_dump_path,
+            &user.logs().join("crash-dumps-from-zip-check.log"),
+            &symbols,
+            &[".ecxr", "kn 20", ".echo ===THREADS===", "~*kn 6"],
+            READING_A_DUMP,
+        )
+        .unwrap_or_default();
+        let zip_dump_summary = parse_dump_analysis(&zip_dump_output);
+        game.check(
+            zip_dump_summary.exception_readable && zip_dump_summary.exception_frames >= 2,
+            format!("troubleshooting ZIP minidump {expected_dump_entry:?} lost readable exception stack (frames={})", zip_dump_summary.exception_frames),
+        )?;
+        game.check(
+            zip_dump_summary.threads_total == raw_summary.threads_total
+                && zip_dump_summary.threads_with_multiframe >= raw_summary.threads_with_multiframe
+                && zip_dump_summary.threads_with_multiframe >= 2,
+            format!(
+                "troubleshooting ZIP minidump {expected_dump_entry:?} dropped thread stacks (raw {}/{}, zip {}/{})",
+                raw_summary.threads_with_multiframe, raw_summary.threads_total, zip_dump_summary.threads_with_multiframe, zip_dump_summary.threads_total
+            ),
+        )?;
+        let zipped_dump_name = expected_dump_entry;
         game.end();
+
+        // Phase 5: Live `version.dll` proxy load-failure path with a non-PE
+        // `-harmony_core` target: must write `proxy.log` and terminate cleanly
+        // with exit code 3 without blocking on a modal dialog.
+        let proxy_mark = Mark::of(&user);
+        game.mods(Vec::new());
+        game.options(Some(String::new()));
+        game.corrupt_core(true);
+        game.mark_ends();
+        match game.restart() {
+            Err(Stop::Crashed(_)) => {}
+            Ok(_) => return Err(Stop::Failed("corrupt_core launch unexpectedly reached the main menu".into())),
+            Err(other) => return Err(other),
+        }
+        game.wait_gone(CRASH_HANDLER);
+        let proxy_ended = game.last_ended();
+        game.end();
+        let proxy_lines = proxy_mark.since(&user.logs().join("proxy.log"));
+        let proxy_logged_failure = proxy_lines.iter().any(|l| l.contains("failed to load "));
+        game.check(proxy_ended.as_ref().is_some_and(|e| e.code == 3), format!("expected proxy corrupt-core exit code 3, saw {proxy_ended:?}"))?;
+        game.check(proxy_logged_failure, format!("proxy.log did not record failed core load: {proxy_lines:?}"))?;
 
         *record = json!({
             "ended": ended.as_ref().map(|e| json!({ "exit_code": format!("0x{:x}", e.code), "said": e.describe() })).unwrap_or(Value::Null),
@@ -262,6 +368,13 @@ impl Scenario for CrashDumps {
             "recovery": {
                 "notice_shown": notice_shown,
                 "bad_mod_skipped": skipped_bad_mod,
+                "zipped_dump_name": zipped_dump_name,
+                "zipped_dump_frames": zip_dump_summary.exception_frames,
+                "zipped_dump_multiframe_threads": zip_dump_summary.threads_with_multiframe,
+            },
+            "proxy_corrupt_core": {
+                "exit_code": proxy_ended.as_ref().map(|e| e.code),
+                "logged_failure": proxy_logged_failure,
             },
         });
         Ok(())
@@ -352,7 +465,7 @@ fn parse_dump_analysis(output: &str) -> DumpAnalysis {
     };
     let exception_lines: Vec<String> = exc_part.lines().map(ToOwned::to_owned).collect();
     let exception_frames = exception_lines.iter().filter(|l| is_stack_frame_line(l)).count();
-    let exception_readable = exception_lines.iter().any(|l| l.contains("eu4_harmony_core") || l.contains("eu4+"));
+    let exception_readable = exception_lines.iter().any(|l| is_stack_frame_line(l) && (l.contains("eu4_harmony_core") || l.contains("eu4+")));
 
     let mut threads_total = 0usize;
     let mut threads_with_multiframe = 0usize;
@@ -379,6 +492,31 @@ fn parse_dump_analysis(output: &str) -> DumpAnalysis {
     }
 
     DumpAnalysis { exception_lines, exception_readable, exception_frames, threads_total, threads_with_multiframe }
+}
+
+fn contains_bytes_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+fn contains_utf16le_ascii_ci(haystack: &[u8], needle: &str) -> bool {
+    let units: Vec<u16> = needle.encode_utf16().collect();
+    let byte_len = units.len() * 2;
+    if byte_len == 0 || haystack.len() < byte_len {
+        return false;
+    }
+    haystack.windows(byte_len).any(|w| {
+        units.iter().enumerate().all(|(i, &u)| {
+            let got = u16::from_le_bytes([w[i * 2], w[i * 2 + 1]]);
+            if u < 128 && got < 128 {
+                (got as u8).eq_ignore_ascii_case(&(u as u8))
+            } else {
+                got == u
+            }
+        })
+    })
 }
 
 #[cfg(test)]
