@@ -28,7 +28,7 @@ use eu4_harmony_core_native::objects::commands_rva::TOKENS_READY;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::ffi::c_char;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const LOOKUP: usize = 0x6e4880;
@@ -106,18 +106,25 @@ fn hash_lower_bytes(bytes: &[u8]) -> u64 {
 
 #[derive(Clone, Copy)]
 struct Slot {
-    hash: u64,
-    offset: u32,
+    hash_tag: u16,
     len: u16,
+    offset: u32,
     value: usize,
 }
+const _: () = assert!(std::mem::size_of::<Slot>() == 16);
 
 impl Slot {
-    const EMPTY: Self = Self { hash: 0, offset: 0, len: 0, value: 0 };
+    const EMPTY: Self = Self { hash_tag: 0, len: 0, offset: 0, value: 0 };
+}
+
+#[inline]
+fn hash_tag(hash: u64) -> u16 {
+    (hash >> 48) as u16
 }
 
 struct FlatTokenTable {
     root: usize,
+    dyn_begin: usize,
     dyn_end: usize,
     mask: usize,
     /// All lowercased keys packed contiguously so probe hits stay cache-hot.
@@ -126,31 +133,30 @@ struct FlatTokenTable {
 }
 
 impl FlatTokenTable {
-    fn from_entries(root: usize, dyn_end: usize, entries: &[(Vec<u8>, usize)]) -> Self {
+    fn from_arena(root: usize, dyn_begin: usize, dyn_end: usize, arena: Vec<u8>, entries: &[(u32, u16, usize)]) -> Self {
         let cap = (entries.len().max(16) * 2).next_power_of_two();
         let mask = cap - 1;
-        let total_bytes: usize = entries.iter().map(|(k, _)| k.len()).sum();
-        let mut arena = Vec::with_capacity(total_bytes);
         let mut slots = vec![Slot::EMPTY; cap];
 
-        for (key, value) in entries {
-            if key.is_empty() || key.len() > u16::MAX as usize || *value == 0 {
+        for &(offset, len, value) in entries {
+            if len == 0 || value == 0 {
                 continue;
             }
+            let start = offset as usize;
+            let key = &arena[start..start + len as usize];
             let h = hash_lower_bytes(key);
+            let tag = hash_tag(h);
             let mut idx = (h as usize) & mask;
             loop {
                 let s = slots[idx];
                 if s.value == 0 {
-                    let offset = arena.len() as u32;
-                    arena.extend_from_slice(key);
-                    slots[idx] = Slot { hash: h, offset, len: key.len() as u16, value: *value };
+                    slots[idx] = Slot { hash_tag: tag, len, offset, value };
                     break;
                 }
-                if s.hash == h && s.len as usize == key.len() {
+                if s.hash_tag == tag && s.len == len {
                     let existing = &arena[s.offset as usize..s.offset as usize + s.len as usize];
-                    if existing == key.as_slice() {
-                        slots[idx].value = *value;
+                    if existing == key {
+                        slots[idx].value = value;
                         break;
                     }
                 }
@@ -158,18 +164,24 @@ impl FlatTokenTable {
             }
         }
 
-        Self { root, dyn_end, mask, arena: arena.into_boxed_slice(), slots: slots.into_boxed_slice() }
+        Self { root, dyn_begin, dyn_end, mask, arena: arena.into_boxed_slice(), slots: slots.into_boxed_slice() }
+    }
+
+    #[inline]
+    fn matches_dyn_bounds(&self, dyn_begin: usize, dyn_end: usize) -> bool {
+        self.dyn_begin == dyn_begin && self.dyn_end == dyn_end
     }
 
     #[inline]
     unsafe fn get(&self, text: *const u8, hash: u64, len: usize) -> usize {
+        let tag = hash_tag(hash);
         let mut idx = (hash as usize) & self.mask;
         loop {
             let s = *self.slots.get_unchecked(idx);
             if s.value == 0 {
                 return 0;
             }
-            if s.hash == hash && s.len as usize == len {
+            if s.hash_tag == tag && s.len as usize == len {
                 let stored = self.arena.as_ptr().add(s.offset as usize);
                 let mut eq = true;
                 for i in 0..len {
@@ -189,23 +201,26 @@ impl FlatTokenTable {
 
 /// Active immutable snapshot for lock-free lookups.
 static TABLE: AtomicPtr<FlatTokenTable> = AtomicPtr::new(std::ptr::null_mut());
-/// Last observed `dyn_end` and consecutive lookups where it stayed unchanged,
-/// used to coalesce thousands of dynamic-token insertions during startup into
-/// a single snapshot rebuild once the burst settles.
+/// Last observed `(dyn_begin, dyn_end)` and consecutive lookups where both
+/// stayed unchanged, plus whether a stale miss actually occurred since the last
+/// snapshot. Coalesces startup's 48 dynamic-token registration sites into only
+/// a couple of rebuilds while preventing `dyn_end` pointer ABA on reallocation.
+static LAST_SEEN_DYN_BEGIN: AtomicUsize = AtomicUsize::new(0);
 static LAST_SEEN_DYN_END: AtomicUsize = AtomicUsize::new(0);
 static STABLE_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
-const REBUILD_AFTER_STABLE_LOOKUPS: usize = 256;
+static SAW_STALE_MISS: AtomicBool = AtomicBool::new(false);
+const REBUILD_AFTER_STABLE_LOOKUPS: usize = 32_768;
 /// Serializes rebuilds and keeps retired snapshots at stable heap addresses
-/// for the process lifetime (at most a handful of rebuilds when dynamic tokens
-/// are registered) so concurrent lock-free readers never observe moved or freed
-/// memory.
+/// for the process lifetime (only a handful of rebuilds across startup) so
+/// concurrent lock-free readers never observe moved or freed memory.
 #[expect(clippy::vec_box, reason = "TABLE holds raw pointers to live snapshots that must stay pinned across Vec growth")]
 static BUILD_LOCK: Mutex<Vec<Box<FlatTokenTable>>> = Mutex::new(Vec::new());
 
-/// Iterative traversal of the game's ternary search tree rooted at `root`.
-/// Node layout (`0x6e4800`): `+0x00` value ptr, `+0x08` i8 char, `+0x10` left,
-/// `+0x18` right, `+0x20` mid. Returns `false` if traversal exceeds the node cap.
-unsafe fn collect_tst(root: usize, out: &mut Vec<(Vec<u8>, usize)>) -> bool {
+/// Iterative traversal of the game's ternary search tree rooted at `root`,
+/// writing all lowercased keys into a single contiguous `arena` and recording
+/// `(offset, len, value)` tuples. Returns `false` if traversal exceeds the node
+/// cap or arena offset bounds.
+unsafe fn collect_tst(root: usize, arena: &mut Vec<u8>, out: &mut Vec<(u32, u16, usize)>) -> bool {
     enum Step {
         Visit(usize),
         PushAndMid { ch: u8, value: usize, mid: usize },
@@ -223,8 +238,14 @@ unsafe fn collect_tst(root: usize, out: &mut Vec<(Vec<u8>, usize)>) -> bool {
             }
             Step::PushAndMid { ch, value, mid } => {
                 prefix.push(ch);
-                if value != 0 {
-                    out.push((prefix.clone(), value));
+                if value != 0 && !prefix.is_empty() {
+                    if let Ok(len) = u16::try_from(prefix.len()) {
+                        let Ok(offset) = u32::try_from(arena.len()) else {
+                            return false;
+                        };
+                        arena.extend_from_slice(&prefix);
+                        out.push((offset, len, value));
+                    }
                 }
                 if mid != 0 {
                     stack.push(Step::PopChar);
@@ -264,32 +285,35 @@ unsafe fn collect_tst(root: usize, out: &mut Vec<(Vec<u8>, usize)>) -> bool {
     true
 }
 
-unsafe fn rebuild_table(m: &eu4_harmony_core_native::memory::Memory, root: usize, dyn_end: usize) -> Option<*const FlatTokenTable> {
+unsafe fn rebuild_table(m: &eu4_harmony_core_native::memory::Memory, root: usize, dyn_begin: usize, dyn_end: usize) -> Option<*const FlatTokenTable> {
     let mut retired = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let cur = TABLE.load(Ordering::Acquire);
     if !cur.is_null() {
         let t = &*cur;
-        if t.root == root && t.dyn_end == dyn_end {
+        if t.root == root && t.matches_dyn_bounds(dyn_begin, dyn_end) {
             return Some(cur);
         }
     }
     let root_before = (m.at(TOKEN_TREE_ROOT) as *const usize).read_volatile();
-    let dyn_before = (m.at(DYNAMIC_TOKENS_END) as *const usize).read_volatile();
-    if root_before != root || dyn_before != dyn_end {
+    let dyn_begin_before = (m.at(DYNAMIC_TOKENS_BEGIN) as *const usize).read_volatile();
+    let dyn_end_before = (m.at(DYNAMIC_TOKENS_END) as *const usize).read_volatile();
+    if root_before != root || dyn_begin_before != dyn_begin || dyn_end_before != dyn_end {
         return None;
     }
     std::sync::atomic::fence(Ordering::SeqCst);
+    let mut arena = Vec::with_capacity(256 * 1024);
     let mut entries = Vec::with_capacity(16_384);
-    if !collect_tst(root, &mut entries) {
+    if !collect_tst(root, &mut arena, &mut entries) {
         return None;
     }
     std::sync::atomic::fence(Ordering::SeqCst);
     let root_after = (m.at(TOKEN_TREE_ROOT) as *const usize).read_volatile();
-    let dyn_after = (m.at(DYNAMIC_TOKENS_END) as *const usize).read_volatile();
-    if root_after != root || dyn_after != dyn_end {
+    let dyn_begin_after = (m.at(DYNAMIC_TOKENS_BEGIN) as *const usize).read_volatile();
+    let dyn_end_after = (m.at(DYNAMIC_TOKENS_END) as *const usize).read_volatile();
+    if root_after != root || dyn_begin_after != dyn_begin || dyn_end_after != dyn_end {
         return None;
     }
-    let mut boxed = Box::new(FlatTokenTable::from_entries(root, dyn_end, &entries));
+    let mut boxed = Box::new(FlatTokenTable::from_arena(root, dyn_begin, dyn_end, arena, &entries));
     let ptr: *mut FlatTokenTable = &mut *boxed;
     TABLE.store(ptr, Ordering::Release);
     retired.push(boxed);
@@ -317,25 +341,33 @@ unsafe extern "C" fn lookup_token(tree: usize, text: *const c_char) -> usize {
         return ORIGINAL_LOOKUP.get()(tree, text);
     };
 
+    let dyn_begin = (m.at(DYNAMIC_TOKENS_BEGIN) as *const usize).read_volatile();
     let dyn_end = (m.at(DYNAMIC_TOKENS_END) as *const usize).read_volatile();
     let mut tbl = TABLE.load(Ordering::Acquire);
     if tbl.is_null() || (*tbl).root != root {
-        let Some(rebuilt) = rebuild_table(&m, root, dyn_end) else {
+        let Some(rebuilt) = rebuild_table(&m, root, dyn_begin, dyn_end) else {
             return ORIGINAL_LOOKUP.get()(tree, text);
         };
         tbl = rebuilt.cast_mut();
+        LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
         LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
         STABLE_LOOKUPS.store(0, Ordering::Relaxed);
+        SAW_STALE_MISS.store(false, Ordering::Relaxed);
     }
 
     let mut fast = (*tbl).get(text as *const u8, hash, len);
-    if (*tbl).dyn_end != dyn_end {
-        // Dynamic tokens were appended since `tbl` was built. Wait until
-        // `dyn_end` stops changing across a burst of lookups so startup's
-        // thousands of individual insertions trigger only one rebuild.
-        let ready_to_rebuild = if LAST_SEEN_DYN_END.load(Ordering::Relaxed) == dyn_end {
-            STABLE_LOOKUPS.fetch_add(1, Ordering::Relaxed) + 1 >= REBUILD_AFTER_STABLE_LOOKUPS
+    if !(*tbl).matches_dyn_bounds(dyn_begin, dyn_end) {
+        if fast == 0 {
+            SAW_STALE_MISS.store(true, Ordering::Relaxed);
+        }
+        // Dynamic tokens were appended or reallocated since `tbl` was built.
+        // Wait until `(dyn_begin, dyn_end)` stays unchanged across a large
+        // burst of lookups *and* at least one stale miss actually occurred so
+        // startup's 48 dynamic-token loaders coalesce into a handful of tables.
+        let ready_to_rebuild = if LAST_SEEN_DYN_BEGIN.load(Ordering::Relaxed) == dyn_begin && LAST_SEEN_DYN_END.load(Ordering::Relaxed) == dyn_end {
+            SAW_STALE_MISS.load(Ordering::Relaxed) && STABLE_LOOKUPS.fetch_add(1, Ordering::Relaxed) + 1 >= REBUILD_AFTER_STABLE_LOOKUPS
         } else {
+            LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
             LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
             STABLE_LOOKUPS.store(0, Ordering::Relaxed);
             false
@@ -343,8 +375,9 @@ unsafe extern "C" fn lookup_token(tree: usize, text: *const c_char) -> usize {
 
         if ready_to_rebuild {
             STABLE_LOOKUPS.store(0, Ordering::Relaxed);
-            if let Some(rebuilt) = rebuild_table(&m, root, dyn_end) {
+            if let Some(rebuilt) = rebuild_table(&m, root, dyn_begin, dyn_end) {
                 tbl = rebuilt.cast_mut();
+                SAW_STALE_MISS.store(false, Ordering::Relaxed);
                 if fast == 0 {
                     fast = (*tbl).get(text as *const u8, hash, len);
                 }
@@ -376,14 +409,19 @@ mod tests {
 
     #[test]
     fn flat_table_matches_case_insensitive_ascii_keys() {
-        let entries = vec![
-            (b"owner".to_vec(), 0x1001),
-            (b"controller".to_vec(), 0x1002),
-            (b"add_core".to_vec(), 0x1003),
-            (b"history".to_vec(), 0x1004),
-            (b"a".to_vec(), 0x1005),
-        ];
-        let table = FlatTokenTable::from_entries(1, 2, &entries);
+        let raw: &[(&[u8], usize)] = &[(b"owner", 0x1001), (b"controller", 0x1002), (b"add_core", 0x1003), (b"history", 0x1004), (b"a", 0x1005)];
+        let mut arena = Vec::new();
+        let mut entries = Vec::new();
+        for &(k, v) in raw {
+            let offset = arena.len() as u32;
+            arena.extend_from_slice(k);
+            entries.push((offset, k.len() as u16, v));
+        }
+        let table = FlatTokenTable::from_arena(1, 0x100, 0x200, arena, &entries);
+        assert!(table.matches_dyn_bounds(0x100, 0x200));
+        // Reallocation that lands on the same `dyn_end` with a new `dyn_begin` (ABA) must miss.
+        assert!(!table.matches_dyn_bounds(0x080, 0x200));
+        assert!(!table.matches_dyn_bounds(0x100, 0x208));
 
         let query = |s: &str| {
             let c = CString::new(s).unwrap();
@@ -431,9 +469,11 @@ mod tests {
         let root =
             TstNode { value: 0, ch: b'c', _pad: [0; 7], left: &n_b as *const _ as usize, right: &n_d as *const _ as usize, mid: &n_ca as *const _ as usize };
 
+        let mut arena = Vec::new();
         let mut out = Vec::new();
-        assert!(unsafe { collect_tst(&root as *const _ as usize, &mut out) });
-        let mut pairs: Vec<(String, usize)> = out.into_iter().map(|(k, v)| (String::from_utf8(k).unwrap(), v)).collect();
+        assert!(unsafe { collect_tst(&root as *const _ as usize, &mut arena, &mut out) });
+        let mut pairs: Vec<(String, usize)> =
+            out.into_iter().map(|(off, len, v)| (String::from_utf8(arena[off as usize..off as usize + len as usize].to_vec()).unwrap(), v)).collect();
         pairs.sort();
         assert_eq!(pairs, vec![("ba".into(), 2), ("be".into(), 1), ("ca".into(), 4), ("do".into(), 3)]);
     }

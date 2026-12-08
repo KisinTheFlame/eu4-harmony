@@ -336,35 +336,33 @@ impl ProfileIndex {
         Some(index)
     }
 
+    /// Cap per-worker compound-trigger memoization map to keep parallel batch
+    /// peak memory bounded (~1.1 MiB per worker) while preserving pointer
+    /// locality across sorted trigger chunks via rolling clears.
+    const MAX_MEMO_ENTRIES: usize = 65_536;
+
     /// Matches a live `CTrigger` against the interned profile nodes, using
     /// `scratch` stacks to avoid heap allocations and `memo` (`u32::MAX` = no
-    /// match in the profile) to avoid re-walking shared/nested sub-triggers.
+    /// match in the profile) for compound triggers only.
     unsafe fn match_trigger(&self, trigger: usize, memo: &mut FastMap<usize, u32>, scratch: &mut Vec<u32>, depth: usize) -> Option<u32> {
         if trigger == 0 || depth > 128 {
             return None;
         }
-        if let Some(&cached) = memo.get(&trigger) {
-            return (cached != u32::MAX).then_some(cached);
-        }
         let ty = unsafe { *((trigger + TRIGGER_TYPE) as *const u32) };
         if !self.may_have_type(ty) {
-            memo.insert(trigger, u32::MAX);
             return None;
         }
         let count_raw = unsafe { *((trigger + TRIGGER_CHILD_COUNT) as *const i32) };
         if count_raw <= 0 {
-            let found = self.leaf_ids.get(&ty).copied();
-            memo.insert(trigger, found.unwrap_or(u32::MAX));
-            return found;
+            return self.leaf_ids.get(&ty).copied();
         }
-        let Some(by_ty) = self.compound_ids.get(&ty) else {
-            memo.insert(trigger, u32::MAX);
-            return None;
-        };
+        let by_ty = self.compound_ids.get(&ty)?;
         let children_ptr = unsafe { *((trigger + TRIGGER_CHILDREN) as *const usize) };
         if children_ptr == 0 {
-            memo.insert(trigger, u32::MAX);
             return None;
+        }
+        if let Some(&cached) = memo.get(&trigger) {
+            return (cached != u32::MAX).then_some(cached);
         }
         let count = count_raw as usize;
         let base = scratch.len();
@@ -372,6 +370,9 @@ impl ProfileIndex {
             let child = unsafe { *((children_ptr + i * 8) as *const usize) };
             let Some(child_id) = (unsafe { self.match_trigger(child, memo, scratch, depth + 1) }) else {
                 scratch.truncate(base);
+                if memo.len() >= Self::MAX_MEMO_ENTRIES {
+                    memo.clear();
+                }
                 memo.insert(trigger, u32::MAX);
                 return None;
             };
@@ -389,6 +390,9 @@ impl ProfileIndex {
         scratch.truncate(write);
         let found = by_ty.get(&scratch[base..]).copied();
         scratch.truncate(base);
+        if memo.len() >= Self::MAX_MEMO_ENTRIES {
+            memo.clear();
+        }
         memo.insert(trigger, found.unwrap_or(u32::MAX));
         found
     }

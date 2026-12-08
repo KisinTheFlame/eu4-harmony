@@ -193,6 +193,9 @@ impl RecordIndex {
     fn reset(&mut self, capacity_for: u32) {
         let wanted = (capacity_for as usize * 2).next_power_of_two().max(256);
         if self.slots.len() < wanted {
+            // Drop the old backing buffer before allocating the larger one to
+            // avoid a 1.5x peak spike on large localisation tables.
+            self.slots = Vec::new();
             self.slots = vec![(0, 0, 0, 0); wanted];
             self.stamp = 0;
         }
@@ -265,8 +268,16 @@ thread_local! {
     static FORCE_GAME: Cell<bool> = const { Cell::new(false) };
 }
 
+fn clear_indexes() {
+    let _ = INDEXES.try_with(|m| {
+        if let Ok(mut map) = m.try_borrow_mut() {
+            *map = HashMap::new();
+        }
+    });
+}
+
 fn store_cleared(_: &mut Call) {
-    INDEXES.with(|m| m.borrow_mut().clear());
+    clear_indexes();
 }
 
 /// Finds `(hash, file)` in `collection + 0x38`: returns the record index, or
@@ -410,6 +421,17 @@ unsafe fn any_adjacent_equal_hash(store: usize) -> Option<bool> {
 
 #[called_by_game]
 unsafe extern "C" fn check_collisions() -> u8 {
+    // Release the replacement-pass record indexes once `0x16fd7a0` finishes
+    // (on every return path, including `-debug`, `checked`, and fallbacks);
+    // any later `reload_loc` rebuilds lazily through `catch_up`.
+    struct ClearIndexesOnDrop;
+    impl Drop for ClearIndexesOnDrop {
+        fn drop(&mut self) {
+            clear_indexes();
+        }
+    }
+    let _clear = ClearIndexesOnDrop;
+
     let m = eu4_harmony_core_native::hooked_memory();
     if FORCE_GAME.with(Cell::get) || category_logged(&m, TEXT_LOG_CATEGORY) {
         return unsafe { ORIGINAL_CHECK_COLLISIONS.get()() };
