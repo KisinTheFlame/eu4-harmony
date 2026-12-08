@@ -15,21 +15,96 @@ use std::{
 };
 
 pub(super) fn plain_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && ordinary(&m))
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && ordinary(path, &m, false))
 }
 pub(super) fn plain_directory(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && ordinary(&m))
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && ordinary(path, &m, true))
 }
-fn ordinary(metadata: &fs::Metadata) -> bool {
+
+/// Official Windows Cloud Filter reparse tags (`IO_REPARSE_TAG_CLOUD`..=`CLOUD_F`).
+/// OneDrive, iCloud Drive, and similar providers mark synced Documents folders
+/// and files with these non-surrogate tags. Name surrogates (symlinks, junctions,
+/// mount points) have bit `0x2000_0000` set and are never matched here.
+#[cfg(any(windows, test))]
+fn is_cloud_reparse_tag(tag: u32) -> bool {
+    const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+    const IO_REPARSE_TAG_CLOUD_MASK: u32 = 0x0000_F000;
+    (tag & !IO_REPARSE_TAG_CLOUD_MASK) == IO_REPARSE_TAG_CLOUD
+}
+
+fn ordinary(path: &Path, metadata: &fs::Metadata, expect_dir: bool) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 == 0 // FILE_ATTRIBUTE_REPARSE_POINT
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            return true;
+        }
+        #[cfg(not(miri))]
+        {
+            is_cloud_placeholder(path, expect_dir)
+        }
+        #[cfg(miri)]
+        {
+            let _ = (path, expect_dir);
+            false
+        }
     }
     #[cfg(not(windows))]
     {
+        let _ = (path, expect_dir);
         !metadata.file_type().is_symlink()
     }
+}
+
+/// Opens `path` with metadata-only access (`dwDesiredAccess = 0`) and
+/// `FILE_FLAG_OPEN_REPARSE_POINT` so OneDrive placeholders are never hydrated
+/// and symlinks/junctions are never followed, then verifies via
+/// `FileAttributeTagInfo` that any reparse point is strictly a Cloud Filter
+/// placeholder matching `expect_dir`.
+#[cfg(all(windows, not(miri)))]
+fn is_cloud_placeholder(path: &Path, expect_dir: bool) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FileAttributeTagInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut info = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileAttributeTagInfo,
+            (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast::<c_void>(),
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    unsafe { CloseHandle(handle) };
+    if ok == 0 {
+        return false;
+    }
+    let is_dir = (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if is_dir != expect_dir {
+        return false;
+    }
+    (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 || is_cloud_reparse_tag(info.ReparseTag)
 }
 /// Older framework builds do not hold leases. On Windows, an exclusive
 /// probe also keeps a new writer from rotating an older process's open log.
@@ -257,4 +332,22 @@ pub(super) fn clean(dir: &Path, limits: Limits, now: SystemTime) -> io::Result<C
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_cloud_reparse_tag;
+
+    #[test]
+    fn cloud_reparse_tag_whitelist_accepts_cloud_and_rejects_links() {
+        for nibble in 0u32..=0xF {
+            assert!(is_cloud_reparse_tag(0x9000_001A | (nibble << 12)));
+        }
+        // Symlink, mount point / junction, AppExecLink, dedup, zero.
+        assert!(!is_cloud_reparse_tag(0xA000_000C));
+        assert!(!is_cloud_reparse_tag(0xA000_0003));
+        assert!(!is_cloud_reparse_tag(0x8000_001B));
+        assert!(!is_cloud_reparse_tag(0x8000_0013));
+        assert!(!is_cloud_reparse_tag(0));
+    }
 }

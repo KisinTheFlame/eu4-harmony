@@ -587,11 +587,11 @@ impl SystemFonts {
 
     /// How far `face`'s lines reach above and below the baseline, in ems,
     /// straight from the font's `DWRITE_FONT_METRICS` (`usWinAscent`/`usWinDescent`).
+    /// Returns `None` when the font's metrics are missing or degenerate so
+    /// callers fall back to `DEFAULT_LINE_METRICS`.
     pub fn line_metrics(&self, face: &Face) -> Option<LineMetrics> {
         let metrics = self.metrics(face)?;
-        let em = metrics.designUnitsPerEm as f32;
-        (em > 0.0 && (metrics.ascent as u32 + metrics.descent as u32) > 0)
-            .then(|| LineMetrics::from_ascent_descent(metrics.ascent as f32 / em, metrics.descent as f32 / em))
+        validated_line_metrics(metrics.ascent, metrics.descent, metrics.designUnitsPerEm)
     }
 
     /// Calibrated 100% line metrics for `face` in `language`, trimming excess
@@ -709,9 +709,12 @@ impl SystemFonts {
         if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
             return None;
         }
-        let ascent = (-bounds.top as f32 / OPTICAL_PROBE_EM).max(0.0);
-        let descent = (bounds.bottom as f32 / OPTICAL_PROBE_EM).max(0.0);
-        let height = (bounds.bottom - bounds.top) as f32 / OPTICAL_PROBE_EM;
+        let ascent = (-i64::from(bounds.top) as f32 / OPTICAL_PROBE_EM).max(0.0);
+        let descent = (i64::from(bounds.bottom) as f32 / OPTICAL_PROBE_EM).max(0.0);
+        let height = (i64::from(bounds.bottom) - i64::from(bounds.top)) as f32 / OPTICAL_PROBE_EM;
+        if !ascent.is_finite() || !descent.is_finite() || !height.is_finite() || height <= 0.0 {
+            return None;
+        }
         Some((ascent, descent, height))
     }
 
@@ -724,6 +727,9 @@ impl SystemFonts {
 
     /// Draws `scalar` in `face` at an em size of `em` pixels.
     pub fn rasterize(&self, face: &Face, scalar: u32, em: f32) -> Result<Bitmap> {
+        if !em.is_finite() || em <= 0.0 {
+            return Err(format!("invalid font em size: {em}"));
+        }
         let font = self.font(face).ok_or_else(|| format!("no font family {:?}", face.family))?;
         unsafe {
             let face = font.CreateFontFace().map_err(|e| format!("font face: {e}"))?;
@@ -761,14 +767,52 @@ impl SystemFonts {
             drop(std::mem::ManuallyDrop::into_inner(run.fontFace));
             let analysis = analysis.map_err(|e| format!("glyph run analysis: {e}"))?;
             let bounds = analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1).map_err(|e| format!("texture bounds: {e}"))?;
-            let (width, height) = ((bounds.right - bounds.left).max(0) as u32, (bounds.bottom - bounds.top).max(0) as u32);
-            let mut alpha = vec![0u8; (width * height) as usize];
+            let (width, height, len) = alpha_texture_dims(bounds.left, bounds.top, bounds.right, bounds.bottom)?;
+            let mut alpha = vec![0u8; len];
             if !alpha.is_empty() {
                 analysis.CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &bounds, &mut alpha).map_err(|e| format!("alpha texture: {e}"))?;
             }
             Ok(Bitmap { width, height, left: bounds.left, top: bounds.top, advance, alpha })
         }
     }
+}
+
+/// Plausible `(ascent + descent) / designUnitsPerEm` range for a sane font;
+/// metrics outside this band indicate a broken/corrupt font header and fall
+/// back to `DEFAULT_LINE_METRICS` so neither `em` nor baseline ratios explode.
+const MIN_LINE_HEIGHT_EM: f32 = 0.25;
+const MAX_LINE_HEIGHT_EM: f32 = 4.0;
+
+/// Largest single-glyph bitmap dimension accepted from DirectWrite (pixels).
+/// Prevents broken/corrupt glyph bounds from allocating oversized buffers.
+const MAX_GLYPH_SIDE: u32 = 4096;
+
+fn validated_line_metrics(ascent: u16, descent: u16, design_units_per_em: u16) -> Option<LineMetrics> {
+    if design_units_per_em == 0 {
+        return None;
+    }
+    let total = u32::from(ascent) + u32::from(descent);
+    if total == 0 {
+        return None;
+    }
+    let em = f32::from(design_units_per_em);
+    let ratio = total as f32 / em;
+    if !ratio.is_finite() || !(MIN_LINE_HEIGHT_EM..=MAX_LINE_HEIGHT_EM).contains(&ratio) {
+        return None;
+    }
+    Some(LineMetrics::from_ascent_descent(f32::from(ascent) / em, f32::from(descent) / em))
+}
+
+fn alpha_texture_dims(left: i32, top: i32, right: i32, bottom: i32) -> Result<(u32, u32, usize)> {
+    let raw_w = i64::from(right) - i64::from(left);
+    let raw_h = i64::from(bottom) - i64::from(top);
+    if raw_w <= 0 || raw_h <= 0 {
+        return Ok((0, 0, 0));
+    }
+    let width = u32::try_from(raw_w).ok().filter(|&w| w <= MAX_GLYPH_SIDE).ok_or_else(|| format!("glyph alpha texture too wide: {raw_w}"))?;
+    let height = u32::try_from(raw_h).ok().filter(|&h| h <= MAX_GLYPH_SIDE).ok_or_else(|| format!("glyph alpha texture too tall: {raw_h}"))?;
+    let len = (width as usize).checked_mul(height as usize).ok_or_else(|| format!("glyph alpha texture size overflow: {width}x{height}"))?;
+    Ok((width, height, len))
 }
 
 /// For tests: whether this machine has a font that draws Chinese. Some
@@ -1109,5 +1153,35 @@ mod tests {
             let en_map = Face::regular("Georgia");
             assert_eq!(fonts.map_optical_line_metrics(&en_map, Language::English), fonts.line_metrics(&en_map));
         }
+    }
+
+    #[test]
+    fn alpha_texture_dims_handles_empty_valid_overflow_and_oversized_bounds() {
+        assert_eq!(alpha_texture_dims(0, 0, 0, 0).unwrap(), (0, 0, 0));
+        assert_eq!(alpha_texture_dims(10, 5, 10, 20).unwrap(), (0, 0, 0));
+        assert_eq!(alpha_texture_dims(10, 20, 5, 15).unwrap(), (0, 0, 0));
+        assert_eq!(alpha_texture_dims(-4, -12, 12, 4).unwrap(), (16, 16, 256));
+        assert_eq!(
+            alpha_texture_dims(0, 0, MAX_GLYPH_SIDE as i32, MAX_GLYPH_SIDE as i32).unwrap(),
+            (MAX_GLYPH_SIDE, MAX_GLYPH_SIDE, (MAX_GLYPH_SIDE as usize) * (MAX_GLYPH_SIDE as usize))
+        );
+        assert!(alpha_texture_dims(0, 0, MAX_GLYPH_SIDE as i32 + 1, 10).is_err());
+        assert!(alpha_texture_dims(0, 0, 10, MAX_GLYPH_SIDE as i32 + 1).is_err());
+        // Full i32 span must not overflow subtraction or panic.
+        assert!(alpha_texture_dims(i32::MIN, 0, i32::MAX, 16).is_err());
+        assert!(alpha_texture_dims(0, i32::MIN, 16, i32::MAX).is_err());
+    }
+
+    #[test]
+    fn validated_line_metrics_rejects_degenerate_font_headers() {
+        assert_eq!(validated_line_metrics(800, 200, 0), None);
+        assert_eq!(validated_line_metrics(0, 0, 1000), None);
+        // Tiny ascent+descent ratio (< 0.25) would blow up em_per_line.
+        assert_eq!(validated_line_metrics(1, 0, 2048), None);
+        // Huge ascent+descent ratio (> 4.0) would collapse em_per_line.
+        assert_eq!(validated_line_metrics(5000, 5000, 1000), None);
+        let normal = validated_line_metrics(880, 120, 1000).expect("normal metrics");
+        assert!((normal.em_per_line - 1.0).abs() < 1e-6);
+        assert!((normal.ascent - 0.88).abs() < 1e-6);
     }
 }

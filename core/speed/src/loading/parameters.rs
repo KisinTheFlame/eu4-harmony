@@ -93,12 +93,20 @@ thread_local! {
 }
 
 /// The parameters and arguments of a use, read from the game's lists.
+/// Returns `None` when the list header is null, has a negative count, or has a
+/// positive count with a null items pointer so callers fall back to the game.
 ///
 /// # Safety
-/// `list` is a live list of the game's kind of `size`-byte items.
-unsafe fn items(list: usize, size: usize) -> impl Iterator<Item = usize> {
+/// When non-null, `list` is a live list of the game's kind of `size`-byte items.
+unsafe fn items(list: usize, size: usize) -> Option<impl Iterator<Item = usize>> {
+    if list == 0 {
+        return None;
+    }
     let (items, count) = unsafe { (*((list + ITEMS) as *const usize), *((list + COUNT) as *const i32)) };
-    (0..count.max(0) as usize).map(move |i| items + i * size)
+    if count < 0 || (count > 0 && items == 0) {
+        return None;
+    }
+    Some((0..count as usize).map(move |i| items + i * size))
 }
 
 /// Gives the use's text its values in one pass: 0 when done, or the game's
@@ -106,14 +114,20 @@ unsafe fn items(list: usize, size: usize) -> impl Iterator<Item = usize> {
 #[called_by_game]
 extern "C" fn substituted(definition: usize, text: usize, arguments: usize, parameters: usize) -> usize {
     let original = ORIGINAL.address();
+    if text == 0 || arguments == 0 || parameters == 0 {
+        return original;
+    }
     let checked = speed::checked(&SPEED_UP);
-    MADE.with(|made| {
-        let mut made = made.borrow_mut();
+    MADE.try_with(|made| {
+        let Ok(mut made) = made.try_borrow_mut() else {
+            return original;
+        };
         let made = &mut *made;
         unsafe {
-            let given: Vec<(&[u8], &[u8])> =
-                items(arguments, ARGUMENT).map(|a| (game_string::text(a as *const u8), game_string::text((a + VALUE) as *const u8))).collect();
-            let found: Vec<Parameter> = items(parameters, PARAMETER)
+            let Some(arg_iter) = items(arguments, ARGUMENT) else { return original };
+            let Some(param_iter) = items(parameters, PARAMETER) else { return original };
+            let given: Vec<(&[u8], &[u8])> = arg_iter.map(|a| (game_string::text(a as *const u8), game_string::text((a + VALUE) as *const u8))).collect();
+            let found: Vec<Parameter> = param_iter
                 .map(|p| Parameter { name: game_string::text(p as *const u8), start: *((p + START) as *const i32), end: *((p + END) as *const i32) })
                 .collect();
             if !substitute(game_string::text(text as *const u8), &found, &given, made) {
@@ -133,6 +147,7 @@ extern "C" fn substituted(definition: usize, text: usize, arguments: usize, para
         }
         0
     })
+    .unwrap_or(original)
 }
 
 /// Replaces `0xdb1800`: its arguments go to [`substituted`] as they came,
@@ -312,5 +327,35 @@ mod tests {
             }
         }
         assert!(made > 2_000, "only {made} made");
+    }
+
+    #[test]
+    fn items_validates_null_negative_and_empty_headers() {
+        #[repr(C)]
+        struct FakeList {
+            _pad: usize,
+            items: usize,
+            _cap: i32,
+            count: i32,
+        }
+
+        // Null header falls back.
+        assert!(unsafe { items(0, PARAMETER) }.is_none());
+
+        // Valid empty list with null items pointer succeeds with 0 items.
+        let empty = FakeList { _pad: 0, items: 0, _cap: 0, count: 0 };
+        let empty_items: Vec<usize> = unsafe { items(&raw const empty as usize, PARAMETER) }.expect("empty list").collect();
+        assert!(empty_items.is_empty());
+
+        // Negative count or non-zero count with null items pointer falls back.
+        let negative = FakeList { _pad: 0, items: 0x1000, _cap: 0, count: -1 };
+        assert!(unsafe { items(&raw const negative as usize, PARAMETER) }.is_none());
+        let corrupt = FakeList { _pad: 0, items: 0, _cap: 4, count: 2 };
+        assert!(unsafe { items(&raw const corrupt as usize, PARAMETER) }.is_none());
+
+        // Valid non-empty list yields strided item addresses.
+        let valid = FakeList { _pad: 0, items: 0x2000, _cap: 4, count: 2 };
+        let addrs: Vec<usize> = unsafe { items(&raw const valid as usize, PARAMETER) }.expect("valid list").collect();
+        assert_eq!(addrs, vec![0x2000, 0x2000 + PARAMETER]);
     }
 }

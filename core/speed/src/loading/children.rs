@@ -67,6 +67,12 @@ const UNDATED_SENTINEL: i32 = 0x029c_77f8;
 const SKIP_TOKEN_ID: i32 = 0x28d9;
 /// Node size allocated on the game's heap (`[item, prev, next, removed_flag]`).
 const NODE_SIZE: usize = 0x20;
+/// Offset of the deferred-deletion flag byte inside a list node; when non-zero,
+/// the node's item has already been destroyed during active iteration.
+const NODE_REMOVED: usize = 0x18;
+/// Offset of the list's active-iteration counter (`objects::list::CHANGING`):
+/// while non-zero, removals destroy items in place and mark `NODE_REMOVED`.
+const LIST_CHANGING: usize = 0x34;
 /// Lists shorter than this stay on the game's original code with zero indexing
 /// overhead.
 const INDEX_THRESHOLD: u32 = 32;
@@ -97,7 +103,7 @@ fn points() -> Vec<Point> {
 }
 
 fn evict_parent(parent: usize) {
-    INDEXES.with(|cell| {
+    let _ = INDEXES.try_with(|cell| {
         if let Ok(mut map) = cell.try_borrow_mut() {
             map.remove(&parent);
         }
@@ -158,19 +164,34 @@ unsafe fn order_key(item: usize) -> OrderKey {
     OrderKey { has_children: read_i32(item + 0x30) != 0, date: read_i32(item + 0x10) }
 }
 
-/// Reads the list header `(head, tail, count)` from `parent`.
+/// Reads the list header `(head, tail, raw_count)` from `parent`.
 #[inline]
-unsafe fn list_header(parent: usize) -> (usize, usize, u32) {
-    (read_usize(parent + 0x20), read_usize(parent + 0x28), read_i32(parent + 0x30) as u32)
+unsafe fn list_header(parent: usize) -> (usize, usize, i32) {
+    (read_usize(parent + 0x20), read_usize(parent + 0x28), read_i32(parent + 0x30))
+}
+
+#[inline]
+unsafe fn list_changing(parent: usize) -> bool {
+    read_i32(parent + LIST_CHANGING) != 0
+}
+
+#[inline]
+unsafe fn node_removed(node: usize) -> bool {
+    *(node as *const u8).add(NODE_REMOVED) != 0
 }
 
 /// Scans an existing list once to build a `ListIndex`. Returns `None` if the
-/// list is malformed, contains cycles, or is not monotonically ordered.
+/// list is malformed, actively iterating, contains cycles or deferred-deleted
+/// nodes, or is not monotonically ordered.
 unsafe fn build_index(parent: usize) -> Option<ListIndex> {
-    let (head, tail, count) = list_header(parent);
-    if head == 0 || tail == 0 || count < INDEX_THRESHOLD {
+    if list_changing(parent) {
         return None;
     }
+    let (head, tail, raw_count) = list_header(parent);
+    if head == 0 || tail == 0 || raw_count < INDEX_THRESHOLD as i32 {
+        return None;
+    }
+    let count = raw_count as u32;
     let mut seen = FastSet::with_capacity_and_hasher(count as usize + 16, FastHash::default());
     let mut last_by_key = BTreeMap::new();
     let mut node = head;
@@ -179,7 +200,7 @@ unsafe fn build_index(parent: usize) -> Option<ListIndex> {
     let mut prev_key: Option<OrderKey> = None;
 
     while node != 0 {
-        if visited >= count {
+        if visited >= count || node_removed(node) {
             return None;
         }
         let item = read_usize(node);
@@ -208,12 +229,18 @@ unsafe fn build_index(parent: usize) -> Option<ListIndex> {
 
 #[inline]
 unsafe fn index_matches(idx: &ListIndex, parent: usize) -> bool {
-    let (head, tail, count) = list_header(parent);
+    if list_changing(parent) {
+        return false;
+    }
+    let (head, tail, raw_count) = list_header(parent);
     head != 0
         && tail != 0
+        && raw_count >= INDEX_THRESHOLD as i32
         && idx.head == head
         && idx.tail == tail
-        && idx.count == count
+        && idx.count == raw_count as u32
+        && !node_removed(head)
+        && !node_removed(tail)
         && idx.head_item == read_usize(head)
         && idx.tail_item == read_usize(tail)
 }
@@ -245,6 +272,9 @@ unsafe fn maybe_propagate_sentinel_date(parent: usize, child: usize) {
 /// the list's ordering changed externally and we must fall back.
 unsafe fn find_verified_predecessor(idx: &ListIndex, new_key: OrderKey) -> Option<usize> {
     if let Some((&prev_key, &prev_node)) = idx.last_by_key.range(..=new_key).next_back() {
+        if node_removed(prev_node) {
+            return None;
+        }
         let prev_item = read_usize(prev_node);
         if prev_item == 0 || order_key(prev_item) != prev_key {
             return None;
@@ -255,6 +285,9 @@ unsafe fn find_verified_predecessor(idx: &ListIndex, new_key: OrderKey) -> Optio
                 return None;
             }
         } else {
+            if node_removed(next_node) {
+                return None;
+            }
             let next_item = read_usize(next_node);
             if next_item == 0 || order_key(next_item) <= new_key {
                 return None;
@@ -262,6 +295,9 @@ unsafe fn find_verified_predecessor(idx: &ListIndex, new_key: OrderKey) -> Optio
         }
         Some(prev_node)
     } else {
+        if node_removed(idx.head) {
+            return None;
+        }
         let head_item = read_usize(idx.head);
         if head_item == 0 || order_key(head_item) <= new_key {
             return None;
@@ -310,11 +346,11 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
         ORIGINAL_ADD.get()(parent, child);
         return;
     }
-    let count = read_i32(parent + 0x30) as u32;
-    if count < INDEX_THRESHOLD {
+    let raw_count = read_i32(parent + 0x30);
+    if raw_count < INDEX_THRESHOLD as i32 || list_changing(parent) {
         // Evict any stale index for `parent` (e.g. a cached list that shrank
-        // below the threshold or a recreated list reusing the same address)
-        // before native `0x7e7cd0` mutates it back up to the threshold.
+        // below the threshold, entered iteration, or reused the same address)
+        // before native `0x7e7cd0` mutates it.
         evict_parent(parent);
         ORIGINAL_ADD.get()(parent, child);
         return;
@@ -322,30 +358,32 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
 
     // Step 1: ensure an up-to-date index and check membership without holding
     // the RefCell borrow across any native virtual calls.
-    let status = INDEXES.with(|cell| {
-        let Ok(mut map) = cell.try_borrow_mut() else {
-            return Err(());
-        };
-        if let Some(existing) = map.get(&parent) {
-            if index_matches(existing, parent) {
-                return Ok(existing.seen.contains(&child));
+    let status = INDEXES
+        .try_with(|cell| {
+            let Ok(mut map) = cell.try_borrow_mut() else {
+                return Err(());
+            };
+            if let Some(existing) = map.get(&parent) {
+                if index_matches(existing, parent) {
+                    return Ok(existing.seen.contains(&child));
+                }
             }
-        }
-        if map.len() >= MAX_CACHED_LISTS {
-            map.clear();
-        }
-        match build_index(parent) {
-            Some(built) => {
-                let duplicate = built.seen.contains(&child);
-                map.insert(parent, built);
-                Ok(duplicate)
+            if map.len() >= MAX_CACHED_LISTS {
+                map.clear();
             }
-            None => {
-                map.remove(&parent);
-                Err(())
+            match build_index(parent) {
+                Some(built) => {
+                    let duplicate = built.seen.contains(&child);
+                    map.insert(parent, built);
+                    Ok(duplicate)
+                }
+                None => {
+                    map.remove(&parent);
+                    Err(())
+                }
             }
-        }
-    });
+        })
+        .unwrap_or(Err(()));
 
     match status {
         // Already present (or index unavailable/reentrant): defer to native so
@@ -363,21 +401,23 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
     let new_key = order_key(child);
 
     // Step 3: locate and verify the insertion predecessor in O(log K).
-    let predecessor = INDEXES.with(|cell| {
-        let Ok(mut map) = cell.try_borrow_mut() else {
-            return None;
-        };
-        let valid_pred = map.get(&parent).and_then(|idx| {
-            if !index_matches(idx, parent) {
+    let predecessor = INDEXES
+        .try_with(|cell| {
+            let Ok(mut map) = cell.try_borrow_mut() else {
                 return None;
+            };
+            let valid_pred = map.get(&parent).and_then(|idx| {
+                if !index_matches(idx, parent) {
+                    return None;
+                }
+                find_verified_predecessor(idx, new_key)
+            });
+            if valid_pred.is_none() {
+                map.remove(&parent);
             }
-            find_verified_predecessor(idx, new_key)
-        });
-        if valid_pred.is_none() {
-            map.remove(&parent);
-        }
-        valid_pred
-    });
+            valid_pred
+        })
+        .unwrap_or(None);
 
     let Some(prev_node) = predecessor else {
         ORIGINAL_ADD.get()(parent, child);
@@ -391,41 +431,35 @@ unsafe extern "C" fn add_child(parent: usize, child: usize) {
         Ok(node) if node != 0 => node,
         Ok(_) => {
             log_once!("children: game_heap::new returned null; falling back to game");
-            INDEXES.with(|cell| {
-                if let Ok(mut map) = cell.try_borrow_mut() {
-                    map.remove(&parent);
-                }
-            });
+            evict_parent(parent);
             ORIGINAL_ADD.get()(parent, child);
             return;
         }
         Err(e) => {
             log_once!("children: game_heap::new failed ({e}); falling back to game");
-            INDEXES.with(|cell| {
-                if let Ok(mut map) = cell.try_borrow_mut() {
-                    map.remove(&parent);
-                }
-            });
+            evict_parent(parent);
             ORIGINAL_ADD.get()(parent, child);
             return;
         }
     };
 
     // Step 5: splice the node in O(1) and update the index.
-    let linked = INDEXES.with(|cell| {
-        let Ok(mut map) = cell.try_borrow_mut() else {
-            return false;
-        };
-        let Some(idx) = map.get_mut(&parent) else {
-            return false;
-        };
-        if !index_matches(idx, parent) {
-            map.remove(&parent);
-            return false;
-        }
-        link_node(parent, child, new_key, prev_node, new_node, idx);
-        true
-    });
+    let linked = INDEXES
+        .try_with(|cell| {
+            let Ok(mut map) = cell.try_borrow_mut() else {
+                return false;
+            };
+            let Some(idx) = map.get_mut(&parent) else {
+                return false;
+            };
+            if !index_matches(idx, parent) {
+                map.remove(&parent);
+                return false;
+            }
+            link_node(parent, child, new_key, prev_node, new_node, idx);
+            true
+        })
+        .unwrap_or(false);
 
     if !linked {
         log_once!("children: failed to link allocated node into index; freeing and falling back to game");
@@ -563,5 +597,59 @@ mod tests {
         items[10].set(0x10, &9999i32.to_le_bytes());
         let pred = unsafe { find_verified_predecessor(&idx, OrderKey { has_children: true, date: 1454 }) };
         assert!(pred.is_none());
+    }
+
+    #[test]
+    fn negative_count_changing_flag_and_deferred_removed_reject_index() {
+        let parent = Object::new(0x40);
+        let mut items = Vec::new();
+        let mut nodes = Vec::new();
+        let mut prev_node = 0usize;
+        for i in 0..INDEX_THRESHOLD {
+            let item = make_item(1444 + i as i32, 1);
+            let node = Object::new(NODE_SIZE);
+            unsafe {
+                write_usize(node.at(), item.at());
+                write_usize(node.at() + 0x08, prev_node);
+                write_usize(node.at() + 0x10, 0);
+                if prev_node != 0 {
+                    write_usize(prev_node + 0x10, node.at());
+                } else {
+                    write_usize(parent.at() + 0x20, node.at());
+                }
+                write_usize(parent.at() + 0x28, node.at());
+                write_u32(parent.at() + 0x30, i + 1);
+            }
+            prev_node = node.at();
+            items.push(item);
+            nodes.push(node);
+        }
+
+        // Negative count must not wrap to a giant capacity.
+        parent.set(0x30, &(-1i32).to_le_bytes());
+        assert!(unsafe { build_index(parent.at()) }.is_none());
+        parent.set(0x30, &(INDEX_THRESHOLD as i32).to_le_bytes());
+
+        // Active iteration (`[parent + 0x34] != 0`) must prevent indexing.
+        parent.set(LIST_CHANGING, &1i32.to_le_bytes());
+        assert!(unsafe { build_index(parent.at()) }.is_none());
+        parent.set(LIST_CHANGING, &0i32.to_le_bytes());
+
+        // Deferred-deleted node (`[node + 0x18] != 0`) must reject without reading its item.
+        nodes[5].set(NODE_REMOVED, &[1]);
+        unsafe { write_usize(nodes[5].at(), 0xdead) };
+        assert!(unsafe { build_index(parent.at()) }.is_none());
+        nodes[5].set(NODE_REMOVED, &[0]);
+        unsafe { write_usize(nodes[5].at(), items[5].at()) };
+
+        let idx = unsafe { build_index(parent.at()).expect("restored list should index") };
+        assert!(unsafe { index_matches(&idx, parent.at()) });
+
+        parent.set(LIST_CHANGING, &1i32.to_le_bytes());
+        assert!(!unsafe { index_matches(&idx, parent.at()) });
+        parent.set(LIST_CHANGING, &0i32.to_le_bytes());
+
+        nodes[10].set(NODE_REMOVED, &[1]);
+        assert!(unsafe { find_verified_predecessor(&idx, OrderKey { has_children: true, date: 1454 }) }.is_none());
     }
 }
