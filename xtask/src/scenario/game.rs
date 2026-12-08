@@ -117,6 +117,16 @@ pub enum Stop {
 /// A scenario's step: what it gave, or why the scenario ends.
 pub type Played<T> = Result<T, Stop>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct StartedWith {
+    saves: Vec<String>,
+    options: Option<String>,
+    mods: Vec<PathBuf>,
+    preserve_dlc_load: bool,
+    corrupt_core: bool,
+}
+
+/// The test game a scenario drives.
 pub struct Game {
     run: Box<dyn RunGame>,
     /// The claim owner / `-harmony_test_game` pipe suffix; none in unit tests.
@@ -136,8 +146,15 @@ pub struct Game {
     /// The build each start copies the core of; None for this checkout's
     /// last build.
     build: Option<PathBuf>,
-    /// The saves, options and test mods the running game was started with.
-    started_with: Option<(Vec<String>, Option<String>, Vec<PathBuf>)>,
+    /// Whether the next start leaves `dlc_load.json` untouched (one-shot;
+    /// consumed by [`Self::start`]).
+    preserve_dlc_load: bool,
+    /// Whether the next start passes a non-PE dummy core DLL to exercise
+    /// `version.dll`'s live load-failure handling (one-shot; consumed by
+    /// [`Self::start`]).
+    corrupt_core: bool,
+    /// The launch inputs the currently running game was started with.
+    started_with: Option<StartedWith>,
     /// The game ran since the scenario began: its process missing then is an
     /// end, not a game to start.
     running: bool,
@@ -181,6 +198,8 @@ impl Game {
             options: None,
             mods: Vec::new(),
             build: None,
+            preserve_dlc_load: false,
+            corrupt_core: false,
             started_with: None,
             running: false,
             ends_before: 0,
@@ -217,6 +236,17 @@ impl Game {
         self.mods = mods;
     }
 
+    /// Leaves the test game's `dlc_load.json` untouched on the next start.
+    pub fn preserve_dlc_load(&mut self, preserve: bool) {
+        self.preserve_dlc_load = preserve;
+    }
+
+    /// Uses a non-PE dummy core DLL on the next start to verify `version.dll`
+    /// proxy load-failure handling.
+    pub fn corrupt_core(&mut self, corrupt: bool) {
+        self.corrupt_core = corrupt;
+    }
+
     /// Whether the test game runs.
     pub fn runs(&self) -> bool {
         self.run.game().is_some()
@@ -244,13 +274,27 @@ impl Game {
         let _ = self.run.stop();
     }
 
+    /// Advances the game-end cursor to the current end count so multi-phase
+    /// scenarios inspect only process exits produced by the upcoming phase.
+    pub fn mark_ends(&mut self) {
+        self.ends_before = self.run.ends().len();
+    }
+
     /// How the last of the claim's games that ended since the scenario
-    /// began ended, the last that crashed first: its exit code is the one
-    /// sign of a crash that bypasses the game's crash handler.
+    /// began (or since [`Self::mark_ends`]) ended, the last that crashed
+    /// first: its exit code is the one sign of a crash that bypasses the
+    /// game's crash handler.
     pub fn ended(&self) -> Option<GameEnd> {
         let ends = self.run.ends();
         let since = ends.get(self.ends_before..).unwrap_or_default();
         since.iter().rev().find(|end| end.crashed()).or(since.last()).cloned()
+    }
+
+    /// The single most recent game end recorded since [`Self::mark_ends`] (or
+    /// scenario start), without preferring an earlier phase's crash.
+    pub fn last_ended(&self) -> Option<GameEnd> {
+        let ends = self.run.ends();
+        ends.get(self.ends_before..).and_then(|since| since.last()).cloned()
     }
 
     /// Waits up to `limit` for the game to end on its own.
@@ -520,10 +564,15 @@ impl Game {
     /// has; one started with other options or test mods, or without its
     /// saves, is ended, for its first step to start it as it needs.
     pub fn next_scenario(&mut self) {
-        let fits = self
-            .started_with
-            .as_ref()
-            .is_some_and(|(saves, options, mods)| self.saves.iter().all(|s| saves.contains(s)) && *options == self.options && *mods == self.mods);
+        self.preserve_dlc_load = false;
+        self.corrupt_core = false;
+        let fits = self.started_with.as_ref().is_some_and(|started| {
+            !started.preserve_dlc_load
+                && !started.corrupt_core
+                && self.saves.iter().all(|s| started.saves.contains(s))
+                && started.options == self.options
+                && started.mods == self.mods
+        });
         if self.runs() && !fits {
             self.end();
         }
@@ -549,17 +598,36 @@ impl Game {
 
     fn start(&mut self) -> Played<f64> {
         self.transport.disconnect();
-        let starting =
-            Starting { saves: self.saves.clone(), options: self.options.clone(), mods: self.mods.clone(), build: self.build.clone(), ..Default::default() };
-        self.started_with = Some((self.saves.clone(), self.options.clone(), self.mods.clone()));
+        let preserve_dlc_load = std::mem::take(&mut self.preserve_dlc_load);
+        let corrupt_core = std::mem::take(&mut self.corrupt_core);
+        let starting = Starting {
+            saves: self.saves.clone(),
+            options: self.options.clone(),
+            mods: self.mods.clone(),
+            build: self.build.clone(),
+            preserve_dlc_load,
+            corrupt_core,
+            ..Default::default()
+        };
         match self.run.start(&starting, self.menu_wait) {
             Ok(seconds) => {
+                self.started_with =
+                    Some(StartedWith { saves: self.saves.clone(), options: self.options.clone(), mods: self.mods.clone(), preserve_dlc_load, corrupt_core });
                 self.running = true;
                 Ok(seconds)
             }
-            Err(_) if super::interrupted() => Err(Stop::Interrupted),
-            Err(e) if e.contains("the game ended") => Err(Stop::Crashed(format!("the start: {e}"))),
-            Err(e) => Err(Stop::Hung(format!("the start: {e}"))),
+            Err(_) if super::interrupted() => {
+                self.started_with = None;
+                Err(Stop::Interrupted)
+            }
+            Err(e) if e.contains("the game ended") => {
+                self.started_with = None;
+                Err(Stop::Crashed(format!("the start: {e}")))
+            }
+            Err(e) => {
+                self.started_with = None;
+                Err(Stop::Hung(format!("the start: {e}")))
+            }
         }
     }
 
@@ -856,6 +924,32 @@ mod tests {
         assert_eq!(game.restart(), Ok(30.0));
         let ends_and_starts: Vec<Did> = m.did().into_iter().filter(|d| matches!(d, Did::End(_) | Did::Start)).collect();
         assert_eq!(ends_and_starts, [Did::End(GAME.id), Did::Start]);
+    }
+
+    #[test]
+    fn one_shot_start_flags_are_consumed_and_force_restart_for_next_scenario() {
+        let (transport, _) = ScriptedTransport::new(|_| ok_json(json!({})));
+        let (m, mut game) = scripted_game(true, transport);
+        game.preserve_dlc_load(true);
+        assert_eq!(game.restart(), Ok(30.0));
+        assert!(!game.preserve_dlc_load, "preserve_dlc_load must be consumed by start");
+        assert!(game.started_with.as_ref().is_some_and(|s| s.preserve_dlc_load));
+        m.did.lock().unwrap().clear();
+        game.next_scenario();
+        assert!(m.did().contains(&Did::End(GAME.id)), "next_scenario must end a game started with preserve_dlc_load");
+    }
+
+    #[test]
+    fn mark_ends_isolates_later_phase_exit_codes_from_earlier_crashes() {
+        let (transport, _) = ScriptedTransport::new(|_| ok_json(json!({})));
+        let (m, mut game) = scripted_game(true, transport);
+        m.ended.lock().unwrap().push(GameEnd { game: GAME, seen: "10:00:00".into(), code: 3 });
+        assert_eq!(game.ended().map(|e| e.code), Some(3));
+        game.mark_ends();
+        assert_eq!(game.ended(), None);
+        assert_eq!(game.last_ended(), None);
+        m.ended.lock().unwrap().push(GameEnd { game: GAME, seen: "10:01:00".into(), code: 1 });
+        assert_eq!(game.last_ended().map(|e| e.code), Some(1));
     }
 
     /// Real named-pipe smoke test proving [`PipeTransport`] connects and

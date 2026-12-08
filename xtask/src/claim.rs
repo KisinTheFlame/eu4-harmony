@@ -218,6 +218,8 @@ fn starting_from_args(args: &Args) -> Result<Starting> {
         options: None,
         mods,
         build: None,
+        preserve_dlc_load: false,
+        corrupt_core: false,
     })
 }
 
