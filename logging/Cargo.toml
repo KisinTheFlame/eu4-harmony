@@ -7,7 +7,7 @@ license.workspace = true
 description = "Bounded logs and troubleshooting text for Harmony"
 
 [dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

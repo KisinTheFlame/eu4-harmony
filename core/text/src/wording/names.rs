@@ -232,15 +232,29 @@ extern "C" fn full_name(person: usize, out: *mut u8) -> *mut u8 {
     out
 }
 
+/// Safely reads a byte slice from a game pointer/length pair, returning an
+/// empty slice when `ptr` is null or `len` is zero (avoiding UB in
+/// `std::slice::from_raw_parts` if the game passes a null empty buffer).
+unsafe fn raw_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
+}
+
 /// Where the heir's given name in the `std::string` `name` gets `suffix` (a
 /// space and the dynasty): the heir's name in family-first order when their
 /// dynasty is marked with `¿` or their culture writes it so, else the suffix
 /// appended as the game does.
 #[called_by_game]
 extern "C" fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usize) {
+    if name.is_null() {
+        return;
+    }
     unsafe {
-        let suffix = std::slice::from_raw_parts(suffix, len);
-        let family_first_name = || -> Option<Vec<u8>> {
+        let suffix = raw_bytes(suffix, len);
+        let reordered = eu4_harmony_core_base::guarded("heir name", || {
             let family = suffix.strip_prefix(b" ")?;
             let given = game_string::text(name);
             let text = [given, suffix].concat();
@@ -250,8 +264,8 @@ extern "C" fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usiz
             let m = eu4_harmony_core_native::memory()?;
             let order = person_order(m, heir)?;
             reordered(lang::player(), order, &text, given, family)
-        };
-        match family_first_name() {
+        });
+        match reordered {
             Some(text) => game_string::assign(name, &text),
             None => game_string::append(name as usize, suffix),
         }
@@ -264,8 +278,11 @@ extern "C" fn heir_name(name: *mut u8, suffix: *const u8, len: usize, heir: usiz
 /// appends as the game does.
 #[called_by_game]
 extern "C" fn leader_name(name: *mut u8, family: *const u8, len: usize, culture: usize) {
+    if name.is_null() {
+        return;
+    }
     unsafe {
-        let family = std::slice::from_raw_parts(family, len);
+        let family = raw_bytes(family, len);
         let reordered = eu4_harmony_core_base::guarded("leader name", || {
             let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, culture));
             leader_reordered_name(lang::player(), order, game_string::text(name), family)
@@ -298,8 +315,11 @@ extern "C" fn leader_name_stub() {
 /// appends as the game does.
 #[called_by_game]
 extern "C" fn merc_leader_name(name: *mut u8, suffix: *const u8, len: usize, culture: usize) {
+    if name.is_null() {
+        return;
+    }
     unsafe {
-        let suffix = std::slice::from_raw_parts(suffix, len);
+        let suffix = raw_bytes(suffix, len);
         let reordered = eu4_harmony_core_base::guarded("mercenary leader name", || {
             let family = suffix.strip_prefix(b" ")?;
             let order = eu4_harmony_core_native::memory().and_then(|m| culture_order(m, culture));
@@ -339,6 +359,9 @@ static ORIGINAL_DYNASTY_GET_NAME: Function<DynastyGetName> = Function::new();
 extern "C" fn dynasty_get_name(dynasty: usize, out: *mut u8, arg: usize) -> *mut u8 {
     let original = ORIGINAL_DYNASTY_GET_NAME.get();
     let out = unsafe { original(dynasty, out, arg) };
+    if out.is_null() {
+        return out;
+    }
     eu4_harmony_core_base::guarded("dynasty GetName", || {
         let should_strip = eu4_harmony_core_native::memory().and_then(|m| m.i32(arg + 0x20).ok()) == Some(0);
         if should_strip {
@@ -360,7 +383,10 @@ extern "C" fn dynasty_get_name(dynasty: usize, out: *mut u8, arg: usize) -> *mut
 /// the slot so `0xfd5b70`'s `strlen` never reads into uninitialized stack bytes.
 #[called_by_game]
 unsafe extern "C" fn copy_dynasty_map_name(dst: *mut u8, src: *const u8, count: usize) -> *mut u8 {
-    let source = game_text::up_to_nul(src, count.saturating_add(64));
+    if dst.is_null() || count == 0 {
+        return dst;
+    }
+    let source = if src.is_null() { &[] } else { game_text::up_to_nul(src, count.saturating_add(64)) };
     let formatted = format_dynasty_map_name(source);
     copy_dynasty_map_bytes(std::slice::from_raw_parts_mut(dst, count), formatted);
     dst
@@ -577,5 +603,21 @@ mod tests {
         let nul = slot.iter().position(|&b| b == 0).unwrap();
         assert_eq!(nul, 42);
         assert_eq!(std::str::from_utf8(&slot[..nul]).unwrap(), "爱新觉罗博尔济吉特乌拉那拉叶");
+    }
+
+    #[test]
+    fn raw_bytes_and_copy_dynasty_map_name_guard_null_and_empty_inputs() {
+        assert_eq!(unsafe { raw_bytes(std::ptr::null(), 0) }, b"");
+        assert_eq!(unsafe { raw_bytes(std::ptr::null(), 8) }, b"");
+        let sample = b"abc";
+        assert_eq!(unsafe { raw_bytes(sample.as_ptr(), 0) }, b"");
+        assert_eq!(unsafe { raw_bytes(sample.as_ptr(), 3) }, b"abc");
+
+        assert!(unsafe { copy_dynasty_map_name(std::ptr::null_mut(), c"Zhu".as_ptr().cast(), 16) }.is_null());
+        let mut slot = [0xAAu8; 8];
+        assert_eq!(unsafe { copy_dynasty_map_name(slot.as_mut_ptr(), c"Zhu".as_ptr().cast(), 0) }, slot.as_mut_ptr());
+        assert_eq!(slot, [0xAAu8; 8]);
+        assert_eq!(unsafe { copy_dynasty_map_name(slot.as_mut_ptr(), std::ptr::null(), slot.len()) }, slot.as_mut_ptr());
+        assert_eq!(slot, [0u8; 8]);
     }
 }

@@ -254,7 +254,9 @@ unsafe fn skip_utf8_bom(stream: usize, mem_vtable: usize, file_vtable: usize) ->
         return true;
     }
     let seek: StreamSeek = std::mem::transmute(*((vtable + STREAM_SEEK) as *const usize));
-    let _ = seek(stream, 0);
+    if seek(stream, 0) == 0 {
+        log_once!("unicode: stream seek(0) failed after non-BOM probe on stream {stream:#x}");
+    }
     false
 }
 
