@@ -22,7 +22,9 @@ mod map_field;
 mod map_names;
 mod outline;
 mod pages;
+mod pinyin;
 mod pixels;
+mod search;
 mod strings;
 mod text_height;
 mod text_loops;
@@ -81,6 +83,7 @@ pub fn points() -> Vec<Point> {
     points.extend(edit_box::points());
     points.extend(edit_box_view::points());
     points.extend(pixels::points());
+    points.extend(search::points());
     points
 }
 

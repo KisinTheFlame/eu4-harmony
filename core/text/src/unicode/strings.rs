@@ -80,7 +80,7 @@ fn folded(byte: u8) -> u8 {
 }
 
 /// Folds `text` in place, keeping its length.
-fn fold(text: &mut [u8]) {
+pub(super) fn fold(text: &mut [u8]) {
     game_text::map_single_bytes(text, folded);
 }
 
