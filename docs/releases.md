@@ -24,10 +24,14 @@ Complete the local game-dependent checks appropriate to the runtime changes and 
 Both `CHANGELOG.md` and `core/release_notes.json` are read directly by players:
 
 - **Describe player impact in plain language**: explain what changed for the player and avoid internal engineering jargon (implementation mechanisms, internal subsystem names, or low-level rendering terms). Keep `CHANGELOG.md` free of external URLs so public Steam Workshop change notes do not trigger extra content moderation.
-- **Use a consistent symptom-first form for bug fixes**:
-  - **English** (`CHANGELOG.md` and `core/release_notes.json` `english`): start with `Fixed an issue where <complete clause describing the previous symptom>.` using past tense or `could` / `would` after `where` (for example, `Fixed an issue where text could appear too large or clip out of buttons at 100% scale with system fonts.`).
-  - **Chinese** (`core/release_notes.json` `simp_chinese` / `trad_chinese`): start with `修复了一个问题，曾导致……` (Simplified) and `修復了一個問題，曾導致……` (Traditional), using corner brackets (`「」`, `『』`) for quotation marks.
-  - **Other UI languages** (`french`, `german`, `spanish`, `japanese`, `korean`): follow the same natural symptom-first phrasing in each language.
+- **Distinguish base-game bug fixes from Harmony bug fixes, using a consistent symptom-first form**:
+  - **Base-game (vanilla EU4) bug fixes**:
+    - **English**: `Fixed a base-game issue where <complete clause describing the previous symptom>.`
+    - **Chinese**: `修复了游戏本体的一个问题，曾导致……` (Simplified) and `修復了遊戲本體的一個問題，曾導致……` (Traditional).
+  - **Harmony bug fixes**:
+    - **English**: `Fixed an issue where <complete clause describing the previous symptom>.`
+    - **Chinese**: `修复了一个问题，曾导致……` (Simplified) and `修復了一個問題，曾導致……` (Traditional).
+  - Use past tense or `could` / `would` after `where` in English, keep corner brackets (`「」`, `『』`) in Chinese, and follow the same natural base-game vs. Harmony distinction in the other UI languages (`french`, `german`, `spanish`, `japanese`, `korean`). In `CHANGELOG.md`, group sections with bold headings (`**New features & improvements**`, `**Base-game fixes**`, `**Harmony fixes**`, `**For mod authors**`) rather than `###` so the Steam Workshop BBCode conversion renders cleanly.
 
 ### Manual pre-release checklist
 
