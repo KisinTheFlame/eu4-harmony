@@ -3,8 +3,8 @@
 //! compiles as an independent workspace crate.
 
 pub(crate) use eu4_harmony_core_speed::{
-    army_checks, country_knowledge, daily_strength, loading, loading_times, modifier_sums, on_world_reset, pops, regiment_upkeep, saving, settlement_growth,
-    support_checks, threat_queries, trade_range,
+    ai_strategy, army_checks, country_knowledge, daily_strength, loading, loading_times, modifier_sums, on_world_reset, opinion_cache, pops, regiment_upkeep,
+    saving, settlement_growth, support_checks, threat_queries, trade_range,
 };
 
 #[cfg(test)]
