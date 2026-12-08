@@ -114,7 +114,7 @@ impl Mark {
     /// Messages from `source` in `path`'s folder since the mark.
     pub fn messages(&self, path: &Path, source: &str) -> Vec<String> {
         match path.parent() {
-            Some(dir) => self.source.messages_since(dir, source),
+            Some(dir) => self.mark_for(source).messages_since(dir, source),
             None => Vec::new(),
         }
     }
@@ -126,7 +126,15 @@ impl Mark {
             Some(Artifact::Segment { stem, .. }) => stem,
             _ => CORE,
         };
-        self.source.lines_since(dir, stem)
+        self.mark_for(stem).lines_since(dir, stem)
+    }
+
+    fn mark_for(&self, stem: &str) -> &SourceMark {
+        match stem {
+            PROXY => self.proxy.as_ref().unwrap_or(&self.source),
+            CORE_EMERGENCY => self.emergency.as_ref().unwrap_or(&self.source),
+            _ => &self.source,
+        }
     }
 }
 
@@ -341,5 +349,28 @@ mod tests {
         let after_restart = mark.audit(&user, &["crash:"], &[]);
         assert_eq!(after_restart.game_error_issues.len(), 1);
         assert!(after_restart.game_error_issues[0].contains("simp_chinese_default_body.ttf"));
+    }
+
+    #[test]
+    fn proxy_and_emergency_since_use_their_own_source_marks() {
+        let s = Scratch::new("proxy-mark");
+        let user = UserFolder::new(&s.0);
+        s.log("core.log", "2026 run=1 pid=1 tid=1 up_ms=1 source=core startup ok\n");
+        s.log("proxy.log", "2026 run=1 pid=1 tid=1 up_ms=1 source=proxy failed to load old.dll\n");
+        s.log("core-emergency.log", "2026 run=1 pid=1 tid=1 up_ms=1 source=core-emergency old panic\n");
+        let mark = Mark::of(&user);
+
+        assert!(mark.since(&user.logs().join("proxy.log")).is_empty());
+        assert!(mark.since(&user.logs().join("core-emergency.log")).is_empty());
+
+        s.log(
+            "proxy.log",
+            "2026 run=1 pid=1 tid=1 up_ms=1 source=proxy failed to load old.dll\n\
+             2026 run=2 pid=2 tid=2 up_ms=2 source=proxy failed to load corrupt_eu4_harmony_core.dll\n",
+        );
+        let new_proxy = mark.since(&user.logs().join("proxy.log"));
+        assert_eq!(new_proxy.len(), 1, "{new_proxy:?}");
+        assert!(new_proxy[0].contains("corrupt_eu4_harmony_core.dll"));
+        assert!(!new_proxy[0].contains("old.dll"));
     }
 }

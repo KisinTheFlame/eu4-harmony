@@ -93,6 +93,9 @@ post = []
 # a page growing in a game, the names on the map built again with it, can be
 # tried.
 grow-pages = false
+# Every filled font's page grows once at the first main-menu frame, so that
+# front-end / lobby page growth and map-name rebuilds can be tried.
+grow-pages-on-menu = false
 # Optional fixed u32 seed applied whenever a new game picks its global RNG seed
 # (`0xad0880`), without setting `-seed` (`[0x23581c0]`), keeping multi-threaded
 # AI active. Omit or leave commented out for normal clock-based seeds.
@@ -134,3 +137,7 @@ report-every = 30
 # a low-level renderer fallback (RENDERER_TABLE / BeginScene) without already
 # holding the presentation lock. Cannot run alongside enabled = true.
 log-renderer-fallbacks = false
+# Simulates a third-party Present overlay (BeginScene..EndScene) on prepared
+# frames and asserts the presentation lock remains held through Present.
+# Cannot run alongside enabled = true.
+simulate-present-overlay = false

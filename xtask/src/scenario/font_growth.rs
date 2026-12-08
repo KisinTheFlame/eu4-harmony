@@ -25,7 +25,7 @@ impl Scenario for FontGrowth {
     }
 
     fn options(&self, _: &Parameters) -> Option<String> {
-        Some("[test-switches]\ngrow-pages = true\n".into())
+        Some("[test-switches]\ngrow-pages-on-menu = true\ngrow-pages = true\n".into())
     }
 
     fn minutes(&self) -> u32 {
@@ -46,9 +46,22 @@ impl Scenario for FontGrowth {
         set_setting(&settings, "body_font", "\"Segoe UI\"")?;
         set_setting(&settings, "heading_font", "\"Segoe UI\"")?;
         set_setting(&settings, "map_font", "\"Georgia\"")?;
+        let menu_mark = Mark::of(&user);
         game.restart()?;
-        let mark = Mark::of(&user);
+        let menu_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let menu_summary = loop {
+            let lines = menu_mark.since(&user.core_log());
+            let summary = analyze_font_growth_lines(&lines);
+            if (summary.menu_switch_triggered && summary.grown_pages > 0 && summary.map_names_rebuilt)
+                || !summary.growth_failures.is_empty()
+                || std::time::Instant::now() >= menu_deadline
+            {
+                break summary;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        };
 
+        let mark = Mark::of(&user);
         let _: Session = game.ask(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) })?;
         game.run(5)?;
 
@@ -57,12 +70,20 @@ impl Scenario for FontGrowth {
         let in_game_lines = mark.since(&user.core_log());
         let summary = analyze_font_growth_lines(&in_game_lines);
         *record = json!({
+            "menu_switch_triggered": menu_summary.menu_switch_triggered,
+            "menu_grown_pages": menu_summary.grown_pages,
+            "menu_map_names_rebuilt": menu_summary.map_names_rebuilt,
+            "menu_growth_failures": menu_summary.growth_failures,
             "switch_triggered": summary.switch_triggered,
             "grown_pages": summary.grown_pages,
             "map_names_rebuilt": summary.map_names_rebuilt,
             "growth_failures": summary.growth_failures,
         });
 
+        game.check(menu_summary.menu_switch_triggered, "test switch `grow-pages-on-menu` did not log its trigger at the main menu")?;
+        game.check(menu_summary.grown_pages > 0, "no font pages grew on the main menu before starting a session")?;
+        game.check(menu_summary.map_names_rebuilt, "map names were not rebuilt on the main menu after map font page growth")?;
+        game.check(menu_summary.growth_failures.is_empty(), format!("font page growth failures on main menu: {:?}", menu_summary.growth_failures))?;
         game.check(summary.switch_triggered, "test switch `grow-pages` did not log its trigger on the first in-game frame")?;
         game.check(summary.grown_pages > 0, "no font pages grew while in-game before returning to the main menu (check drawing-thread grow_pages hooks)")?;
         game.check(summary.map_names_rebuilt, "map names were not rebuilt in-game after map font page growth")?;
@@ -73,10 +94,17 @@ impl Scenario for FontGrowth {
 
     fn report(&self, record: &Value) -> Vec<String> {
         vec![
-            "### In-game font page growth".into(),
+            "### Main-menu and in-game font page growth".into(),
             String::new(),
             format!(
-                "Switch triggered: {}. Pages grown in-game: {}. Map names rebuilt in-game: {}. Failures: {}.",
+                "Main menu: switch {}, pages grown {}, map names rebuilt {}, failures {}.",
+                text(&record["menu_switch_triggered"]),
+                text(&record["menu_grown_pages"]),
+                text(&record["menu_map_names_rebuilt"]),
+                text(&record["menu_growth_failures"]),
+            ),
+            format!(
+                "In-game: switch {}, pages grown {}, map names rebuilt {}, failures {}.",
                 text(&record["switch_triggered"]),
                 text(&record["grown_pages"]),
                 text(&record["map_names_rebuilt"]),
@@ -88,6 +116,7 @@ impl Scenario for FontGrowth {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct FontGrowthSummary {
+    menu_switch_triggered: bool,
     switch_triggered: bool,
     grown_pages: usize,
     map_names_rebuilt: bool,
@@ -97,6 +126,9 @@ struct FontGrowthSummary {
 fn analyze_font_growth_lines(lines: &[String]) -> FontGrowthSummary {
     let mut summary = FontGrowthSummary::default();
     for line in lines {
+        if line.contains("test switch grow-pages-on-menu: every font page grows") {
+            summary.menu_switch_triggered = true;
+        }
         if line.contains("test switch grow-pages: every font page grows") {
             summary.switch_triggered = true;
         }
@@ -126,7 +158,7 @@ mod tests {
         ];
         assert_eq!(
             analyze_font_growth_lines(&ok),
-            FontGrowthSummary { switch_triggered: true, grown_pages: 1, map_names_rebuilt: true, growth_failures: Vec::new() }
+            FontGrowthSummary { menu_switch_triggered: false, switch_triggered: true, grown_pages: 1, map_names_rebuilt: true, growth_failures: Vec::new() }
         );
 
         let broken = vec![

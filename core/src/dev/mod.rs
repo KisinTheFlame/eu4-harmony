@@ -5,4 +5,4 @@ pub(crate) use eu4_harmony_core_dev::{
     speed_switches, test_notice, world_reset,
 };
 #[cfg(feature = "dev")]
-pub(crate) use eu4_harmony_core_dev::{answer_memory, answer_performance, grow_pages};
+pub(crate) use eu4_harmony_core_dev::{answer_memory, answer_performance, grow_pages, grow_pages_on_menu};

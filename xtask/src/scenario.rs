@@ -26,6 +26,7 @@ mod game;
 mod late;
 mod leak;
 mod logs;
+mod mod_compat;
 mod perf;
 mod quarantine;
 mod repairs;
@@ -197,6 +198,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &campaign::Campaign,
         &features::Features,
         &text::Text,
+        &mod_compat::ModCompat,
         &concurrency::Concurrency,
         &drawing_crossings::DrawingCrossings,
         &framework_ui::FrameworkUi,
@@ -248,6 +250,7 @@ const SETS: &[Set] = &[
             "campaign",
             "features",
             "text",
+            "mod-compat",
             "concurrency",
             "drawing-crossings",
             "framework-ui",

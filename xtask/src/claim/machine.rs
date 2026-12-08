@@ -307,9 +307,21 @@ impl Machine for ThisComputer {
     fn prepare_start(&self, folder: &Path, game_dir: &Path, starting: &Starting) -> Result<PathBuf> {
         let core = folder.join("core");
         fs::create_dir_all(&core).map_err(|e| format!("cannot make {}: {e}", core.display()))?;
-        let dll = core.join("eu4_harmony_core.dll");
         let build = starting.build.clone().unwrap_or_else(built);
-        copy(&build.join("eu4_harmony_core.dll"), &dll)?;
+        let corrupt = core.join("corrupt_eu4_harmony_core.dll");
+        let dll = if starting.corrupt_core {
+            // Non-PE payload carrying the client preflight marker strings so
+            // `eu4.exe` launches and `version.dll` exercises its live
+            // LoadLibraryExW failure + unattended exit path.
+            fs::write(&corrupt, b"QA_CORRUPT_CORE serving the test game's own pipe -harmony_hidden -harmony_mute\n")
+                .map_err(|e| format!("cannot write {}: {e}", corrupt.display()))?;
+            corrupt
+        } else {
+            remove_file(&corrupt)?;
+            let dll = core.join("eu4_harmony_core.dll");
+            copy(&build.join("eu4_harmony_core.dll"), &dll)?;
+            dll
+        };
         let helper = "eu4_harmony_crash_dumps.dll";
         if build.join(helper).is_file() {
             copy(&build.join(helper), &core.join(helper))?;
@@ -332,8 +344,9 @@ impl Machine for ThisComputer {
             remove_file(&core.join("dev.toml"))?;
         }
         let test_user = UserFolder::new(folder.join("user"));
+        let need_player_playset = starting.player_playset && !starting.preserve_dlc_load;
         let player_user =
-            if starting.player_settings || starting.player_framework_settings || starting.player_playset { Some(UserFolder::of(game_dir)?) } else { None };
+            if starting.player_settings || starting.player_framework_settings || need_player_playset { Some(UserFolder::of(game_dir)?) } else { None };
         if starting.player_settings {
             apply_player_game_settings(player_user.as_ref().expect("player user folder resolved"), &test_user, !starting.visible)?;
         }
@@ -342,7 +355,9 @@ impl Machine for ThisComputer {
         }
         let dev_saves = crate::saves::saves_dir()?;
         copy_saves(&dev_saves, &test_user.save_games(), &starting.saves)?;
-        place_mods(folder, starting.player_playset.then(|| player_user.as_ref().expect("player user folder resolved")), &starting.mods, |line| self.say(line))?;
+        if !starting.preserve_dlc_load {
+            place_mods(folder, need_player_playset.then(|| player_user.as_ref().expect("player user folder resolved")), &starting.mods, |line| self.say(line))?;
+        }
         Ok(dll)
     }
 

@@ -63,6 +63,9 @@ const AUDITED_SAFE_DAY_CROSSINGS: &[(u32, &str)] = &[
     (0x1241af0, "CMessageLog::AddMessage entry; live GUI row insertion is guarded at 0x1240490"),
     (0x1240e50, "read-only CMessageLog country filter predicate called by 0x1241af0"),
     (0x1241ed0, "CMessageLog row-cap check; evictions only follow a 0x1240490 crossing holding the presentation lock"),
+    (0x1242480, "CMessageLog non-GUI 200-entry shared_ptr history-ring node release called only by 0x1241af0 (separate from live GUI listbox at +0x70)"),
+    (0x16a32d0, "pdx_audio.cpp sound-table hash lookup (pure audio subsystem; touches no L1 graphics or GUI state)"),
+    (0x16a9e10, "pdx_audiosound_sdl.cpp WAV loader / SDL_ConvertAudio (pure audio subsystem; touches no L1 graphics or GUI state)"),
 ];
 
 impl Scenario for DrawingCrossings {
@@ -83,7 +86,7 @@ impl Scenario for DrawingCrossings {
     }
 
     fn options(&self, _: &Parameters) -> Option<String> {
-        Some("[crossings]\nlog-renderer-fallbacks = true\n".into())
+        Some("[crossings]\nlog-renderer-fallbacks = true\nsimulate-present-overlay = true\n".into())
     }
 
     fn parameters(&self) -> &'static [Parameter] {
@@ -117,8 +120,16 @@ impl Scenario for DrawingCrossings {
         std::thread::sleep(Duration::from_millis(300));
 
         let p1_msgs = p1_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
-        let canal_crossing_logged = p1_msgs.iter().any(|m| m.contains("0x78f040 "));
-        let message_log_crossing_logged = p1_msgs.iter().any(|m| m.contains("0x1240490 "));
+        let crossing_summaries: Vec<&String> =
+            p1_msgs.iter().filter(|m| m.starts_with("drawing: crossings seen:") || m.contains("held back longest by")).collect();
+        let canal_crossing_logged = crossing_summaries.iter().any(|m| m.contains("0x78f040 "));
+        let message_log_crossing_logged = crossing_summaries.iter().any(|m| m.contains("0x1240490 "));
+        let overlay_probe_active = p1_msgs.iter().any(|m| m.contains("drawing: present overlay probe completed 10 passes"));
+        let overlay_probe_errors: Vec<String> = p1_msgs
+            .iter()
+            .filter(|m| m.contains("present overlay probe observed released") || m.contains("present overlay probe BeginScene/EndScene failed"))
+            .cloned()
+            .collect();
         let mesh_unheld: Vec<String> = p1_msgs.iter().filter(|m| m.contains("let a mesh object go without the lock")).cloned().collect();
         let renderer_fallbacks: Vec<ParsedStack> = p1_msgs.iter().filter_map(|m| parse_renderer_fallback_line(m, &exceptions)).collect();
         let unexpected_fallbacks: Vec<String> =
@@ -163,6 +174,8 @@ impl Scenario for DrawingCrossings {
             "phase1": {
                 "canal_crossing_logged": canal_crossing_logged,
                 "message_log_crossing_logged": message_log_crossing_logged,
+                "overlay_probe_active": overlay_probe_active,
+                "overlay_probe_errors": overlay_probe_errors,
                 "mesh_unheld_count": mesh_unheld.len(),
                 "mesh_unheld": mesh_unheld,
                 "renderer_fallbacks_total": renderer_fallbacks.len(),
@@ -184,6 +197,14 @@ impl Scenario for DrawingCrossings {
         game.check(
             message_log_crossing_logged,
             "Phase 1 core.log did not record 0x1240490 (message log row crossing); expected daily message log activity under concurrency",
+        )?;
+        game.check(
+            overlay_probe_active,
+            "Phase 1 core.log did not record `drawing: present overlay probe completed 10 passes`; simulated Present overlay did not execute repeatedly on prepared frames",
+        )?;
+        game.check(
+            overlay_probe_errors.is_empty(),
+            format!("Phase 1 simulated Present overlay observed lock or D3D9 collision(s): {overlay_probe_errors:#?}"),
         )?;
         game.check(mesh_unheld.is_empty(), format!("Phase 1 recorded unheld mesh drops during concurrent drawing: {mesh_unheld:#?}"))?;
         game.check(
@@ -211,10 +232,12 @@ impl Scenario for DrawingCrossings {
             "### Drawing crossings concurrency audit".into(),
             String::new(),
             format!(
-                "Phase 1 (concurrent, {} days): 0x78f040 logged {}, 0x1240490 logged {}, unheld mesh drops {}, renderer fallbacks {} (unexpected {}).",
+                "Phase 1 (concurrent, {} days): 0x78f040 logged {}, 0x1240490 logged {}, Present overlay probe active {} (errors {}), unheld mesh drops {}, renderer fallbacks {} (unexpected {}).",
                 text(&record["days"]),
                 text(&record["phase1"]["canal_crossing_logged"]),
                 text(&record["phase1"]["message_log_crossing_logged"]),
+                text(&record["phase1"]["overlay_probe_active"]),
+                record["phase1"]["overlay_probe_errors"].as_array().map_or(0, Vec::len),
                 text(&record["phase1"]["mesh_unheld_count"]),
                 text(&record["phase1"]["renderer_fallbacks_total"]),
                 record["phase1"]["unexpected_renderer_fallbacks"].as_array().map_or(0, Vec::len),

@@ -191,6 +191,14 @@ pub fn main_menu_frame(frontend: usize) {
     if let Some(m) = crate::native::memory() {
         sessions::frame_ran();
         repairs::main_menu_shown(m);
+        #[cfg(feature = "dev")]
+        if crate::dev::grow_pages_on_menu() {
+            static MENU_GROWN: AtomicBool = AtomicBool::new(false);
+            if !MENU_GROWN.swap(true, Ordering::AcqRel) {
+                log!("test switch grow-pages-on-menu: every font page grows");
+                crate::text::unicode::want_room_everywhere();
+            }
+        }
         crate::session::transition::main_menu_frame(m, frontend);
     }
 }

@@ -204,6 +204,7 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x1240e50` | function | read-only country filter predicate for the message log |
 | `0x1241af0` | function | add a message to the message log (`0x1240e50` filter, `0x1240490` GUI row insertion, `0x1241ed0` row-cap eviction) |
 | `0x1241ed0` | function | evict and delete oldest message log GUI rows when count exceeds 100 |
+| `0x1242480` | function | release a `shared_ptr<CMessage>` node evicted from `CMessageLog`'s non-GUI 200-entry history ring (`+0x10..+0x20`, called only by `0x1241af0`) |
 | `0x1248900` | function | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x125b470` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x12db1e4` | code | Referenced while examining what the map's drawing writes for the next update (watched 2026-11-09); complete role not established |
@@ -273,8 +274,9 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x169e034` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x169e05f` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x169e6d0` | function | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
-| `0x16a32d0` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
+| `0x16a32d0` | function | look up a sound effect by FNV hash in `pdx_audio.cpp` (pure audio subsystem; touches no L1 graphics or GUI state) |
 | `0x16a381d` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
+| `0x16a9e10` | function | load and convert a WAV sound buffer in `pdx_audiosound_sdl.cpp` (`SDL_LoadWAV_RW` / `SDL_ConvertAudio`, called by `0x16a7d00`; pure audio subsystem) |
 | `0x16bbe5f` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x16c2810` | function | Referenced while examining the game's locks, in one order (found 2026-11-11); complete role not established |
 | `0x16c48b0` | function | Referenced while examining the game's locks, in one order (found 2026-11-11); complete role not established |

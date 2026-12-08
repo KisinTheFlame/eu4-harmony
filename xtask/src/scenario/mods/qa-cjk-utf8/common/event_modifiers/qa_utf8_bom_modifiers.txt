@@ -1,0 +1,4 @@
+﻿# UTF-8 BOM 修饰符脚本
+qa_utf8_bom_mod = {
+	prestige = 0.01
+}

@@ -129,17 +129,43 @@ impl Scenario for Features {
         game.check(s3_days > s1_days, format!("custom game_speed_3=30 days/s ({s3_days} d) was not faster than speed 1 ({s1_days} d)"))?;
         game.check(s2_days >= 1 && s5_days >= 1, format!("custom speed 2 ({s2_days} d) or speed 5 ({s5_days} d) failed to advance"))?;
 
-        // 3. Map-mode preservation across in-game loads (switch to Political `w`,
-        // autosave + in-game load, verify `core.log` reports restored mode 1).
+        // 3. Main-thread stationary map-color refresh (political <-> diplomatic
+        // mode switch and province ownership change) plus map-mode preservation
+        // across in-game loads and zero texture upload / deferred read errors.
         let () = game.ask(&TimeRequest::Pause {})?;
         let map_mark = Mark::of(&user);
+        let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(paris), x: None, y: None, glide: Some(false) })?;
+        let _: Camera = game.ask(&CameraRequest::Zoom { height: 380 })?;
         let () = game.ask(&InputRequest::Key { keys: Keys::parse("w").expect("key w"), repeat: None })?;
+        std::thread::sleep(Duration::from_millis(350));
+        let frame_pol = visual::capture(game, Some(25))?;
+        let () = game.ask(&InputRequest::Key { keys: Keys::parse("r").expect("key r"), repeat: None })?;
+        std::thread::sleep(Duration::from_millis(350));
+        let frame_dip = visual::capture(game, Some(25))?;
+        let mode_switch_diff = visual::assert_frames_changed(game, &frame_pol, &frame_dip, 0.03, "stationary political -> diplomatic map mode color refresh")?;
+        let () = game.ask(&InputRequest::Key { keys: Keys::parse("w").expect("key w"), repeat: None })?;
+        std::thread::sleep(Duration::from_millis(350));
+        let frame_before_own = visual::capture(game, Some(25))?;
+        game.console("own 183 ENG")?;
+        std::thread::sleep(Duration::from_millis(450));
+        let frame_after_own = visual::capture(game, Some(25))?;
+        let own_color_diff =
+            visual::assert_frames_changed(game, &frame_before_own, &frame_after_own, 0.005, "stationary province ownership map-color refresh")?;
+        game.console("own 183 FRA")?;
         std::thread::sleep(Duration::from_millis(250));
         let _ = game.autosave_and_load()?;
         let () = game.ask(&TimeRequest::Pause {})?;
         let map_lines = map_mark.since(&user.core_log());
         let restored_political = map_lines.iter().any(|l| l.contains("map: restored map mode 1 after in-game load"));
+        let upload_fallbacks: Vec<&String> =
+            map_lines.iter().filter(|l| l.contains("drawing texture upload (") || l.contains("drawing deferred: cannot read")).collect();
         record["map_mode_restored_political"] = json!(restored_political);
+        record["map_color_refresh"] = json!({
+            "mode_switch_diff": (mode_switch_diff * 1000.0).round() / 1000.0,
+            "own_province_diff": (own_color_diff * 1000.0).round() / 1000.0,
+            "upload_fallbacks": upload_fallbacks.len(),
+        });
+        game.check(upload_fallbacks.is_empty(), format!("deferred map-color upload logged fallback(s): {upload_fallbacks:?}"))?;
         game.check(
             restored_political,
             format!(

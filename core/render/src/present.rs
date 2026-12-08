@@ -65,6 +65,79 @@ pub struct FrameHooks {
 
 static HOOKS: OnceLock<FrameHooks> = OnceLock::new();
 
+#[cfg(feature = "dev")]
+static SIMULATE_OVERLAY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "dev")]
+static OVERLAY_FRAMES: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "dev")]
+static OVERLAY_PASSES: AtomicU64 = AtomicU64::new(0);
+
+/// Enables the developer-build `Present` overlay probe (`[crossings]
+/// simulate-present-overlay = true`), executing `BeginScene..EndScene` during
+/// prepared-frame `Present` while verifying the presentation lock stays held.
+#[cfg(feature = "dev")]
+pub fn set_simulate_overlay(enabled: bool) {
+    SIMULATE_OVERLAY.store(enabled, Ordering::Release);
+}
+
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayProbeAction {
+    Skip,
+    LockReleased,
+    Run,
+}
+
+#[cfg(feature = "dev")]
+fn overlay_probe_action(prepared: bool, enabled: bool, lock_held: bool, frame_index: u64) -> OverlayProbeAction {
+    if !prepared || !enabled {
+        return OverlayProbeAction::Skip;
+    }
+    if !lock_held {
+        return OverlayProbeAction::LockReleased;
+    }
+    if frame_index.is_multiple_of(4) {
+        OverlayProbeAction::Run
+    } else {
+        OverlayProbeAction::Skip
+    }
+}
+
+#[cfg(feature = "dev")]
+fn maybe_run_overlay_probe(prepared: bool, device: Option<*mut c_void>) {
+    let enabled = SIMULATE_OVERLAY.load(Ordering::Acquire);
+    let action = overlay_probe_action(prepared, enabled, drawing::main_holds(), OVERLAY_FRAMES.load(Ordering::Relaxed));
+    match action {
+        OverlayProbeAction::Skip => {
+            if prepared && enabled {
+                OVERLAY_FRAMES.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        OverlayProbeAction::LockReleased => {
+            log_once!("error: drawing: present overlay probe observed released presentation lock");
+        }
+        OverlayProbeAction::Run => {
+            let Some(device) = device.filter(|p| !p.is_null()) else {
+                return;
+            };
+            OVERLAY_FRAMES.fetch_add(1, Ordering::Relaxed);
+            match unsafe { d3d9::overlay_scene_probe(device) } {
+                Ok(()) => {
+                    let pass = OVERLAY_PASSES.fetch_add(1, Ordering::Relaxed) + 1;
+                    if pass == 1 {
+                        log!("drawing: present overlay probe active");
+                    } else if pass == 10 {
+                        log!("drawing: present overlay probe completed 10 passes");
+                    }
+                }
+                Err(e) => {
+                    log_once!("error: drawing: present overlay probe BeginScene/EndScene failed: {e}");
+                }
+            }
+        }
+    }
+}
+
 pub fn set_hooks(hooks: FrameHooks) {
     let _ = HOOKS.set(hooks);
 }
@@ -143,6 +216,8 @@ trait PresentBackend {
     fn d3d9_present(&mut self, device: *mut c_void) -> bool;
     fn write_presented_flag(&mut self, renderer: usize, ok: u8);
     fn original_present(&mut self, renderer: usize) -> u8;
+    #[cfg(feature = "dev")]
+    fn overlay_probe(&mut self, _prepared: bool, _device: Option<*mut c_void>) {}
 }
 
 fn call_present<B: PresentBackend>(backend: &mut B, renderer: usize, device: Option<*mut c_void>) -> u8 {
@@ -205,6 +280,8 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
                 complete_main_frame(hooks, screen, |size| backend.input(size));
             }
             let submission = backend.submission_begins();
+            #[cfg(feature = "dev")]
+            backend.overlay_probe(prepared, device);
             let presented = call_present(backend, renderer, device);
             backend.submission_ends(submission, presented != 0, true);
             presented
@@ -345,6 +422,11 @@ impl PresentBackend for LiveBackend {
 
     fn original_present(&mut self, renderer: usize) -> u8 {
         unsafe { ORIGINAL_PRESENT.get()(renderer) }
+    }
+
+    #[cfg(feature = "dev")]
+    fn overlay_probe(&mut self, prepared: bool, device: Option<*mut c_void>) {
+        eu4_harmony_core_base::guarded("present overlay probe", || maybe_run_overlay_probe(prepared, device));
     }
 }
 
@@ -539,5 +621,19 @@ mod tests {
         assert_eq!(backend.presented_flag, Some(1));
         assert!(events.contains(&"d3d9_present"));
         assert!(!events.contains(&"original_present"));
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn overlay_probe_action_checks_prepared_lock_and_throttling() {
+        assert_eq!(overlay_probe_action(false, true, true, 0), OverlayProbeAction::Skip);
+        assert_eq!(overlay_probe_action(true, false, true, 0), OverlayProbeAction::Skip);
+        assert_eq!(overlay_probe_action(true, true, false, 0), OverlayProbeAction::LockReleased);
+        assert_eq!(overlay_probe_action(true, true, false, 1), OverlayProbeAction::LockReleased);
+        assert_eq!(overlay_probe_action(true, true, true, 0), OverlayProbeAction::Run);
+        assert_eq!(overlay_probe_action(true, true, true, 1), OverlayProbeAction::Skip);
+        assert_eq!(overlay_probe_action(true, true, true, 2), OverlayProbeAction::Skip);
+        assert_eq!(overlay_probe_action(true, true, true, 3), OverlayProbeAction::Skip);
+        assert_eq!(overlay_probe_action(true, true, true, 4), OverlayProbeAction::Run);
     }
 }

@@ -103,6 +103,44 @@ impl Frame {
         }
         changed as f64 / pixels as f64
     }
+
+    /// Fraction of pixels inside `[x0..x1] x [y0..y1]` whose summed BGR
+    /// channel difference reaches at least `channel_threshold`.
+    ///
+    /// Returns `None` when dimensions mismatch, the pixel buffer is truncated
+    /// or overflows, or the clipped ROI is empty/out-of-bounds so callers fail
+    /// explicitly rather than silently passing threshold checks.
+    pub fn region_diff_ratio(&self, other: &Self, x0: u32, y0: u32, x1: u32, y1: u32, channel_threshold: u32) -> Option<f64> {
+        if self.width != other.width || self.height != other.height {
+            return None;
+        }
+        let x1 = x1.min(self.width);
+        let y1 = y1.min(self.height);
+        if x0 >= self.width || y0 >= self.height || x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let stride = (self.width as usize).checked_mul(3)?;
+        let required = (self.height as usize).checked_mul(stride)?;
+        if self.bgr.len() < required || other.bgr.len() < required {
+            return None;
+        }
+        let mut total = 0u64;
+        let mut changed = 0u64;
+        for y in y0..y1 {
+            let row = y as usize * stride;
+            for x in x0..x1 {
+                let at = row + x as usize * 3;
+                let diff = u32::from(self.bgr[at].abs_diff(other.bgr[at]))
+                    + u32::from(self.bgr[at + 1].abs_diff(other.bgr[at + 1]))
+                    + u32::from(self.bgr[at + 2].abs_diff(other.bgr[at + 2]));
+                if diff >= channel_threshold {
+                    changed += 1;
+                }
+                total += 1;
+            }
+        }
+        Some(changed as f64 / total as f64)
+    }
 }
 
 /// Captures a screenshot at `scale` (percent of frame, `None` for 100%) and
@@ -225,9 +263,20 @@ mod tests {
 
         // Identical frames have zero diff; shifted frame has high diff.
         assert_eq!(live.diff_ratio(&live, 18), 0.0);
+        assert_eq!(live.region_diff_ratio(&live, 2, 2, 10, 10, 18), Some(0.0));
         varied.rotate_left(9);
         let shifted = Frame { width: 16, height: 16, frame_width: 16, frame_height: 16, bgr: varied };
         assert!(live.diff_ratio(&shifted, 18) > 0.5);
+        assert!(live.region_diff_ratio(&shifted, 2, 2, 10, 10, 18).unwrap() > 0.5);
+        // Partially clipped ROI works; empty, inverted, off-screen, mismatched, or truncated returns None.
+        assert!(live.region_diff_ratio(&shifted, 12, 12, 32, 32, 18).unwrap() > 0.5);
+        assert_eq!(live.region_diff_ratio(&shifted, 10, 2, 10, 10, 18), None);
+        assert_eq!(live.region_diff_ratio(&shifted, 12, 2, 8, 10, 18), None);
+        assert_eq!(live.region_diff_ratio(&shifted, 16, 0, 20, 10, 18), None);
+        let small = Frame { width: 8, height: 16, frame_width: 8, frame_height: 16, bgr: vec![0; 8 * 16 * 3] };
+        assert_eq!(live.region_diff_ratio(&small, 0, 0, 4, 4, 18), None);
+        let truncated = Frame { width: 16, height: 16, frame_width: 16, frame_height: 16, bgr: vec![0; 10] };
+        assert_eq!(live.region_diff_ratio(&truncated, 0, 0, 4, 4, 18), None);
     }
 
     #[test]

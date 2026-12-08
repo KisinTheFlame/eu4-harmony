@@ -4728,6 +4728,7 @@
 "0x1240e50" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1241af0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1241ed0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1242480" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1243500" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x1244500" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x12449a0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/provinces/map-modes.md"] }
@@ -6051,9 +6052,10 @@
 "0x16a6b39" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16a6c20" = { kind = "function", notes = ["game/day/threads.md", "game/interface/rendering-architecture.md"] }
 "0x16a74be" = { kind = "code", notes = ["game/program/loading.md"] }
-"0x16a7d00" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
+"0x16a7d00" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md"] }
 "0x16a8522" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16a9a40" = { kind = "function", name = "music read", notes = ["game/program/loading.md"] }
+"0x16a9e10" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16aa3b9" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16aa3e3" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x16bbe5f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }

@@ -21,11 +21,20 @@ struct CrossingsTracker {
     held_back_by: Mutex<Option<(usize, Instant)>>,
     taken: AtomicU64,
     by_crossing: Mutex<Vec<(usize, u64, u64)>>,
+    #[cfg(feature = "dev")]
+    seen_for_dev: Mutex<Vec<(usize, u64)>>,
 }
 
 impl CrossingsTracker {
     const fn new() -> Self {
-        Self { changed: AtomicBool::new(false), held_back_by: Mutex::new(None), taken: AtomicU64::new(0), by_crossing: Mutex::new(Vec::new()) }
+        Self {
+            changed: AtomicBool::new(false),
+            held_back_by: Mutex::new(None),
+            taken: AtomicU64::new(0),
+            by_crossing: Mutex::new(Vec::new()),
+            #[cfg(feature = "dev")]
+            seen_for_dev: Mutex::new(Vec::new()),
+        }
     }
 
     fn record_crossing(&self, into: usize, now: Instant, took_lock: bool) {
@@ -91,6 +100,21 @@ impl CrossingsTracker {
             }
             None => by.push((into, times, held)),
         }
+        #[cfg(feature = "dev")]
+        if times > 0 && LOG_RENDERER_FALLBACKS.load(Ordering::Acquire) {
+            let mut seen = self.seen_for_dev.lock().unwrap_or_else(|e| e.into_inner());
+            match seen.iter_mut().find(|c| c.0 == into) {
+                Some(c) => c.1 += times,
+                None => seen.push((into, times)),
+            }
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    fn take_seen_for_dev(&self, base: usize) -> String {
+        let mut seen = std::mem::take(&mut *self.seen_for_dev.lock().unwrap_or_else(|e| e.into_inner()));
+        seen.sort_by_key(|&(into, _)| into);
+        seen.into_iter().map(|(into, times)| format!("{:#x} {times}x", into.wrapping_sub(base))).collect::<Vec<_>>().join(", ")
     }
 
     fn logged(&self, base: usize) -> (u64, String) {
@@ -349,6 +373,17 @@ const MAX_RENDERER_FALLBACK_STACKS: usize = 256;
 #[cfg(feature = "dev")]
 pub(super) fn set_log_renderer_fallbacks(enabled: bool) {
     LOG_RENDERER_FALLBACKS.store(enabled, Ordering::Release);
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn flush_seen_for_dev(base: usize) {
+    if !LOG_RENDERER_FALLBACKS.load(Ordering::Acquire) {
+        return;
+    }
+    let seen = TRACKER.take_seen_for_dev(base);
+    if !seen.is_empty() {
+        log!("drawing: crossings seen: {seen}");
+    }
 }
 
 #[cfg(feature = "dev")]

@@ -37,22 +37,77 @@ mod tests {
         }
     }
 
-    /// Extracts every `key: "..."` declared in `core/base/src/settings.rs` `SETTINGS`.
-    fn declared_settings() -> Vec<String> {
-        let src = include_str!("../../../core/base/src/settings.rs");
-        let start = src.find("pub static SETTINGS:").expect("SETTINGS table in core/base/src/settings.rs");
-        let table = &src[start..];
-        let end = table.find("];").expect("end of SETTINGS table");
-        let mut keys: Vec<String> = table[..end]
-            .lines()
-            .filter_map(|line| {
-                let rest = line.trim().strip_prefix("key: \"")?;
-                Some(rest.split('"').next()?.to_string())
-            })
-            .collect();
-        // Top-level language and font settings live on `Settings` above `SETTINGS`.
-        for extra in ["language", "body_font", "heading_font", "map_font", "console_font"] {
-            keys.push(extra.into());
+    /// Collects every persisted setting key from `eu4_harmony_core_base::settings::Settings`
+    /// and `SETTINGS` with compile-time exhaustive destructuring so adding or
+    /// removing a field on `Settings` fails to compile until mapped here.
+    fn declared_settings() -> Vec<&'static str> {
+        use eu4_harmony_core_base::settings::{Settings, SETTINGS};
+
+        // Compile-time guard: adding/removing/renaming any field on `Settings`
+        // fails compilation here and forces updating the list & REGISTRY below.
+        let Settings {
+            language: _,
+            body_font: _,
+            heading_font: _,
+            map_font: _,
+            console_font: _,
+            body_size: _,
+            heading_size: _,
+            map_size: _,
+            console_size: _,
+            map_outline: _,
+            return_without_restart: _,
+            save_ironman_before_load: _,
+            game_speed_1: _,
+            game_speed_2: _,
+            game_speed_3: _,
+            game_speed_4: _,
+            game_speed_5: _,
+            achievements_outside_ironman: _,
+            achievements_with_changed_checksum: _,
+            frame_rate_limit: _,
+            zoom_smoothing: _,
+            zoom_step: _,
+            zoom_in_center: _,
+            zoom_out_center: _,
+            music_loudness: _,
+            music_leveling: _,
+            remote_control: _,
+        } = Settings::default();
+
+        let mut keys = vec![
+            "language",
+            "body_font",
+            "heading_font",
+            "map_font",
+            "console_font",
+            "body_size",
+            "heading_size",
+            "map_size",
+            "console_size",
+            "map_outline",
+            "return_without_restart",
+            "save_ironman_before_load",
+            "game_speed_1",
+            "game_speed_2",
+            "game_speed_3",
+            "game_speed_4",
+            "game_speed_5",
+            "achievements_outside_ironman",
+            "achievements_with_changed_checksum",
+            "frame_rate_limit",
+            "zoom_smoothing",
+            "zoom_step",
+            "zoom_in_center",
+            "zoom_out_center",
+            "music_loudness",
+            "music_leveling",
+            "remote_control",
+        ];
+        for s in &SETTINGS {
+            if !keys.contains(&s.key) {
+                keys.push(s.key);
+            }
         }
         keys
     }
@@ -98,6 +153,10 @@ mod tests {
             ("heading_font", Target::Scenario("text")),
             ("map_font", Target::Scenario("text")),
             ("console_font", Target::Scenario("text")),
+            ("body_size", Target::Scenario("text")),
+            ("heading_size", Target::Scenario("text")),
+            ("map_size", Target::Scenario("text")),
+            ("console_size", Target::Scenario("text")),
             ("map_outline", Target::Scenario("text")),
             ("return_without_restart", Target::Scenario("sessions")),
             ("save_ironman_before_load", Target::Scenario("sessions")),
@@ -121,7 +180,7 @@ mod tests {
         let declared = declared_settings();
         assert!(declared.len() >= 20, "failed to parse SETTINGS: {declared:?}");
         for key in &declared {
-            let entry = REGISTRY.iter().find(|(k, _)| k == &key.as_str());
+            let entry = REGISTRY.iter().find(|(k, _)| k == key);
             let Some((_, target)) = entry else {
                 panic!("framework setting {key:?} is not mapped in coverage::REGISTRY; assign a release scenario or exemption");
             };

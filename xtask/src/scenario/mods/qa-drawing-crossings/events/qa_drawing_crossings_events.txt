@@ -57,6 +57,10 @@ country_event = {
 			}
 			set_capital = 183
 			185 = { cede_province = FRA }
+			if = {
+				limit = { war_with = PRO }
+				white_peace = PRO
+			}
 		}
 		else = {
 			set_country_flag = qa_dc_odd
@@ -74,6 +78,14 @@ country_event = {
 			}
 			set_capital = 184
 			185 = { cede_province = ORL }
+			if = {
+				limit = { NOT = { war_with = PRO } exists = PRO }
+				declare_war_with_cb = { who = PRO casus_belli = cb_conquest }
+			}
+			184 = {
+				spawn_rebels = { type = noble_rebels size = 1 }
+			}
+			country_event = { id = qa_drawing_crossings.2 }
 		}
 		if = {
 			limit = { NOT = { check_variable = { which = qa_dc_tick value = 24 } } }
@@ -83,5 +95,21 @@ country_event = {
 
 	option = {
 		name = "qa_drawing_crossings.1.a"
+	}
+}
+
+# Visible country event fired during daily updates to exercise event-window
+# (`0x828c00`) and button texture drawing (`0x8c1430` / `0x1596660`) alongside
+# concurrent L1 drawing and simulated Present overlays.
+country_event = {
+	id = qa_drawing_crossings.2
+	title = "qa_drawing_crossings.2.t"
+	desc = "qa_drawing_crossings.2.d"
+	picture = GREAT_BUILDING_eventPicture
+	is_triggered_only = yes
+
+	option = {
+		name = "qa_drawing_crossings.2.a"
+		add_prestige = 1
 	}
 }

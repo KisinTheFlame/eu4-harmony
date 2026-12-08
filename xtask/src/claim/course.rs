@@ -44,6 +44,13 @@ pub struct Starting {
     /// checkout's last build: a copy of a build of its, made aside so that
     /// another build may follow while this one plays.
     pub build: Option<PathBuf>,
+    /// Leave the test game's `dlc_load.json` untouched on launch (for testing
+    /// missing or corrupt playset recovery).
+    pub preserve_dlc_load: bool,
+    /// Point `-harmony_core` at a non-PE dummy DLL containing only client
+    /// launch marker strings so `version.dll` exercises its live load-failure
+    /// path.
+    pub corrupt_core: bool,
 }
 
 /// How often a start waiting for a place looks whether one is free.

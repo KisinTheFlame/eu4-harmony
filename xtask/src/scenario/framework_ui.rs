@@ -199,10 +199,12 @@ impl Scenario for FrameworkUi {
             })?;
         }
         let log_mark = Mark::of(&user);
+        let dirty_guard = seed_dirty_troubleshooting_state(&user, &game_settings)?;
         click_control(game, find_control(&about.controls, "troubleshooting")?)?;
         let zip_path = wait_troubleshooting_zip(game, &user, &log_mark, Duration::from_secs(30))?;
         let _cleanup = RemoveOnDrop(zip_path.clone());
         let zip_summary = inspect_troubleshooting_zip(game, &zip_path)?;
+        drop(dirty_guard);
         click_control(game, find_control(&about.controls, "cancel")?)?;
         let _ = wait_state(game, Duration::from_secs(10), "about closed", |s| s.active_modal == "none")?;
 
@@ -287,6 +289,48 @@ impl Scenario for FrameworkUi {
         click_control(game, find_control(&scaled.controls, "cancel")?)?;
         let _ = wait_state(game, Duration::from_secs(10), "settings closed (1.5x)", |s| s.active_modal == "none")?;
 
+        // 8. Compact windowed viewport (`1280x720` windowed @ `game_ui_scale = 1.0`,
+        // EU4's minimum supported logical resolution): visit all 8 settings pages
+        // verifying viewport clamping and zero clamp panics, then leave the main
+        // menu while Settings is open and confirm the modal auto-closes.
+        game.end();
+        // Remove EU4's generated `pdx_settings.txt` so its cached
+        // `display_mode="borderless_fullscreen"` does not override windowed
+        // `settings.txt` on restart (`0x1573c10`).
+        let _ = fs::remove_file(user.path().join("pdx_settings.txt"));
+        set_graphics_window_and_scale(&game_settings, 1280, 720, "1.000")?;
+        game.restart()?;
+        let compact_main = wait_state(game, Duration::from_secs(20), "main menu corner bar (compact 1280x720)", |s| {
+            s.corner_context == "main_menu" && s.corner_items.len() == 3
+        })?;
+        assert_controls_fit(game, &compact_main, &compact_main.corner_items, "main menu corner bar (compact)")?;
+        let compact_logical_w = compact_main.width / compact_main.scale.max(0.1);
+        let compact_logical_h = compact_main.height / compact_main.scale.max(0.1);
+        game.check(
+            compact_logical_w <= 1285.0 && compact_logical_h <= 725.0,
+            format!(
+                "expected compact logical viewport <= 1280x720 GUI units, got {:.1}x{:.1} ({}x{} @ {}x)",
+                compact_logical_w, compact_logical_h, compact_main.width, compact_main.height, compact_main.scale
+            ),
+        )?;
+        click_control(game, find_control(&compact_main.corner_items, "settings")?)?;
+        let mut compact = wait_state(game, Duration::from_secs(10), "settings at compact 1280x720", |s| s.active_modal == "settings")?;
+        for (idx, page) in PAGES.iter().enumerate() {
+            click_control(game, find_control(&compact.controls, &format!("side:{idx}"))?)?;
+            compact = wait_state(game, Duration::from_secs(10), &format!("settings {page} (compact)"), |s| s.settings_page.as_deref() == Some(*page))?;
+            assert_window_fits(game, &compact, &format!("settings {page} (compact)"))?;
+            assert_controls_fit(game, &compact, &compact.controls, &format!("settings {page} controls (compact)"))?;
+            for required in ["close", "save", "cancel"] {
+                let c = find_control(&compact.controls, required)?;
+                game.check(c.in_viewport, format!("settings {page} (compact): required control {required:?} clipped outside viewport"))?;
+            }
+        }
+        // Leave main menu while Settings modal is still open; it must close automatically.
+        let _: Session = game.ask(&MenuRequest::Start { country: Some(CountryTag(*b"FRA")) })?;
+        let () = game.ask(&TimeRequest::Pause {})?;
+        let _ = wait_state(game, Duration::from_secs(10), "main-menu modal auto-closed on game start", |s| s.active_modal == "none")?;
+        game.return_to_menu()?;
+
         *record = json!({
             "brand": brand.label,
             "visited_pages": visited_pages,
@@ -294,6 +338,14 @@ impl Scenario for FrameworkUi {
             "troubleshooting_zip": zip_summary,
             "in_game_locking_verified": true,
             "scaled_ui_scale": scaled_main.scale,
+            "compact_viewport": {
+                "width": compact_main.width,
+                "height": compact_main.height,
+                "scale": compact_main.scale,
+                "logical_width": (compact_logical_w * 10.0).round() / 10.0,
+                "logical_height": (compact_logical_h * 10.0).round() / 10.0,
+                "modal_closed_on_leave": true,
+            },
         });
         Ok(())
     }
@@ -321,12 +373,102 @@ impl Scenario for FrameworkUi {
     }
 }
 
-struct RemoveOnDrop(PathBuf);
+pub(super) struct RemoveOnDrop(pub(super) PathBuf);
 
 impl Drop for RemoveOnDrop {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
+}
+
+/// Sets windowed `size={ x=<w> y=<h> }`, `fullScreen=no`, `borderless=no`, and
+/// `game_ui_scale=<scale>` inside EU4's `graphics={ ... }` block.
+fn set_graphics_window_and_scale(path: &Path, width: u32, height: u32, scale: &str) -> Played<()> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let updated = with_graphics_window_and_scale(&text, width, height, scale);
+    fs::write(path, updated).map_err(|e| Stop::Failed(format!("write {}: {e}", path.display())))
+}
+
+fn with_graphics_window_and_scale(text: &str, width: u32, height: u32, scale: &str) -> String {
+    let base = with_graphics_game_ui_scale(text, scale);
+    let min_w = (width / 2).max(320);
+    let min_h = (height / 2).max(240);
+    let mut out = Vec::new();
+    let mut in_graphics = false;
+    let mut in_size = false;
+    let mut in_min_gui = false;
+    let mut depth = 0usize;
+    for line in base.lines() {
+        let trimmed = line.trim();
+        if !in_graphics && trimmed.starts_with("graphics={") {
+            in_graphics = true;
+            depth = 1;
+            out.push(line.to_string());
+            continue;
+        }
+        if in_graphics {
+            let opens = trimmed.chars().filter(|&c| c == '{').count();
+            let closes = trimmed.chars().filter(|&c| c == '}').count();
+            if depth == 1 && trimmed.starts_with("size={") {
+                in_size = true;
+                depth = depth + opens - closes;
+                out.push(line.to_string());
+                continue;
+            }
+            if depth == 1 && trimmed.starts_with("min_gui={") {
+                in_min_gui = true;
+                depth = depth + opens - closes;
+                out.push(line.to_string());
+                continue;
+            }
+            if in_size {
+                if trimmed.starts_with("x=") {
+                    out.push(format!("\t\tx={width}"));
+                    continue;
+                }
+                if trimmed.starts_with("y=") {
+                    out.push(format!("\t\ty={height}"));
+                    continue;
+                }
+                if closes > 0 {
+                    in_size = false;
+                }
+            } else if in_min_gui {
+                if trimmed.starts_with("x=") {
+                    out.push(format!("\t\tx={min_w}"));
+                    continue;
+                }
+                if trimmed.starts_with("y=") {
+                    out.push(format!("\t\ty={min_h}"));
+                    continue;
+                }
+                if closes > 0 {
+                    in_min_gui = false;
+                }
+            } else if depth == 1 && trimmed.starts_with("borderless=") {
+                out.push("\tborderless=no".to_string());
+                continue;
+            } else if depth == 1 && trimmed.starts_with("fullScreen=") {
+                out.push("\tfullScreen=no".to_string());
+                continue;
+            }
+            let next_depth = depth + opens;
+            if next_depth <= closes {
+                in_graphics = false;
+                in_size = false;
+                in_min_gui = false;
+                depth = 0;
+            } else {
+                depth = next_depth - closes;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
 }
 
 /// Sets `game_ui_scale=<value>` inside EU4's `graphics={ ... }` block in
@@ -386,7 +528,7 @@ fn with_graphics_game_ui_scale(text: &str, value: &str) -> String {
     joined
 }
 
-fn wait_state(game: &mut Game, timeout: Duration, what: &str, pred: impl Fn(&UiState) -> bool) -> Played<UiState> {
+pub(super) fn wait_state(game: &mut Game, timeout: Duration, what: &str, pred: impl Fn(&UiState) -> bool) -> Played<UiState> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Ok(state) = game.try_ask::<UiState>(&FrameworkUiRequest::State {}, Duration::from_secs(15))? {
@@ -410,14 +552,14 @@ fn wait_state(game: &mut Game, timeout: Duration, what: &str, pred: impl Fn(&UiS
     }
 }
 
-fn find_control<'a>(controls: &'a [Control], id: &str) -> Played<&'a Control> {
+pub(super) fn find_control<'a>(controls: &'a [Control], id: &str) -> Played<&'a Control> {
     controls
         .iter()
         .find(|c| c.id == id)
         .ok_or_else(|| Stop::Failed(format!("control {id:?} not found; available: {:?}", controls.iter().map(|c| &c.id).collect::<Vec<_>>())))
 }
 
-fn click_control(game: &mut Game, control: &Control) -> Played<()> {
+pub(super) fn click_control(game: &mut Game, control: &Control) -> Played<()> {
     let x = (control.rect.x + control.rect.w * 0.5).round().max(0.0) as u32;
     let y = (control.rect.y + control.rect.h * 0.5).round().max(0.0) as u32;
     let () = game.ask(&InputRequest::Click { x, y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
@@ -439,13 +581,17 @@ fn assert_window_fits(game: &Game, state: &UiState, what: &str) -> Played<()> {
 fn assert_controls_fit(game: &Game, state: &UiState, controls: &[Control], what: &str) -> Played<()> {
     for c in controls {
         let r = c.rect;
-        let ok = r.x >= -1.0 && r.y >= -1.0 && r.x + r.w <= state.width + 1.0 && r.y + r.h <= state.height + 1.0;
-        game.check(ok, format!("{what}: control {:?} rect {r:?} exceeds viewport {}x{}", c.id, state.width, state.height))?;
+        let horiz_ok = r.x >= -1.0 && r.x + r.w <= state.width + 1.0;
+        let vert_ok = !c.in_viewport || (r.y >= -1.0 && r.y + r.h <= state.height + 1.0);
+        game.check(
+            horiz_ok && vert_ok,
+            format!("{what}: control {:?} (in_viewport={}) rect {r:?} exceeds viewport {}x{}", c.id, c.in_viewport, state.width, state.height),
+        )?;
     }
     Ok(())
 }
 
-fn wait_troubleshooting_zip(game: &mut Game, user: &eu4_harmony_folders::UserFolder, mark: &Mark, timeout: Duration) -> Played<PathBuf> {
+pub(super) fn wait_troubleshooting_zip(game: &mut Game, user: &eu4_harmony_folders::UserFolder, mark: &Mark, timeout: Duration) -> Played<PathBuf> {
     let deadline = Instant::now() + timeout;
     loop {
         let msgs = mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
@@ -471,43 +617,180 @@ fn parse_saved_zip_path(line: &str) -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
+/// Restores pre-existing `settings.txt` and `logs/error.log` and cleans up
+/// temporary dirty crash fixtures seeded for troubleshooting redaction and
+/// allowlist verification.
+struct DirtyFixtureGuard {
+    game_settings: PathBuf,
+    original_settings: String,
+    error_log: PathBuf,
+    original_error_log: Option<String>,
+    dirty_crash_dir: PathBuf,
+}
+
+impl Drop for DirtyFixtureGuard {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.game_settings, &self.original_settings);
+        match &self.original_error_log {
+            Some(orig) => {
+                let _ = fs::write(&self.error_log, orig);
+            }
+            None => {
+                let _ = fs::remove_file(&self.error_log);
+            }
+        }
+        let _ = fs::remove_dir_all(&self.dirty_crash_dir);
+    }
+}
+
+const DIRTY_PLAYER: &str = "QaSecretPlayer";
+const DIRTY_HOST: &str = "203.0.113.42";
+const DIRTY_CRASH_PLAYER: &str = "QaCrashPlayer";
+const DIRTY_CJK_MOD_PATH: &str = "mod/中文汉化_路径测试.mod";
+const PRESERVED_SCRIPT_TOKEN_LINE: &str = "[script.cpp:1]: Script Object Token: \"qa_token_ok\"";
+const ESCAPED_SECRET_SUFFIX: &str = "\\\\secret_dir\\\\file.txt";
+
+/// Seeds realistic dirty player files (credentials in `settings.txt`, multibyte
+/// CJK mod path, `Script Object Token` + escaped `\\` path in `error.log`, and
+/// a crash folder containing `settings.txt` + large `screenshot.bmp`) before
+/// triggering About -> troubleshooting ZIP export.
+fn seed_dirty_troubleshooting_state(user: &eu4_harmony_folders::UserFolder, game_settings: &Path) -> Played<DirtyFixtureGuard> {
+    let original_settings = fs::read_to_string(game_settings).unwrap_or_default();
+    let error_log = user.path().join("logs").join("error.log");
+    let original_error_log = fs::read_to_string(&error_log).ok();
+    let dirty_crash_dir = user.path().join("crashes").join("eu4_qa_dirty");
+
+    // Construct the guard BEFORE mutating any file so an error mid-seed still
+    // restores `settings.txt` / `error.log` and removes `crashes/eu4_qa_dirty`.
+    let guard = DirtyFixtureGuard {
+        game_settings: game_settings.to_path_buf(),
+        original_settings: original_settings.clone(),
+        error_log: error_log.clone(),
+        original_error_log: original_error_log.clone(),
+        dirty_crash_dir: dirty_crash_dir.clone(),
+    };
+
+    let mut dirty_settings = original_settings;
+    if !dirty_settings.ends_with('\n') {
+        dirty_settings.push('\n');
+    }
+    dirty_settings.push_str(&format!("lastplayer=\"{DIRTY_PLAYER}\"\nlasthost=\"{DIRTY_HOST}\"\nlast_mods={{\n\t\"{DIRTY_CJK_MOD_PATH}\"\n}}\n"));
+    fs::write(game_settings, &dirty_settings).map_err(|e| Stop::Failed(format!("seed dirty {}: {e}", game_settings.display())))?;
+
+    let mut err_text = original_error_log.unwrap_or_default();
+    if !err_text.is_empty() && !err_text.ends_with('\n') {
+        err_text.push('\n');
+    }
+    err_text.push_str(PRESERVED_SCRIPT_TOKEN_LINE);
+    err_text.push('\n');
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let escaped = profile.replace('\\', "\\\\");
+        err_text.push_str(&format!("[path.cpp:1]: escaped debug path {escaped}{ESCAPED_SECRET_SUFFIX}\n"));
+    }
+    let _ = fs::create_dir_all(user.path().join("logs"));
+    fs::write(&error_log, err_text).map_err(|e| Stop::Failed(format!("seed dirty {}: {e}", error_log.display())))?;
+
+    let _ = fs::remove_dir_all(&dirty_crash_dir);
+    fs::create_dir_all(&dirty_crash_dir).map_err(|e| Stop::Failed(format!("create {}: {e}", dirty_crash_dir.display())))?;
+    fs::write(dirty_crash_dir.join("settings.txt"), format!("language=\"l_english\"\nlastplayer=\"{DIRTY_CRASH_PLAYER}\"\nlasthost=\"{DIRTY_HOST}\"\n"))
+        .map_err(|e| Stop::Failed(e.to_string()))?;
+    fs::write(dirty_crash_dir.join("exception.txt"), "Application: EUIV\nException: 0xc0000005\n").map_err(|e| Stop::Failed(e.to_string()))?;
+    // 4 MiB uncompressed screenshot.bmp must be excluded by the crash-folder allowlist.
+    fs::write(dirty_crash_dir.join("screenshot.bmp"), vec![0x42u8; 4 * 1024 * 1024]).map_err(|e| Stop::Failed(e.to_string()))?;
+
+    Ok(guard)
+}
+
 fn inspect_troubleshooting_zip(game: &Game, path: &Path) -> Played<Value> {
     let bytes = fs::read(path).map_err(|e| Stop::Failed(format!("read troubleshooting zip {}: {e}", path.display())))?;
     let entries = read_zip_entries(&bytes).map_err(|e| Stop::Failed(format!("parse troubleshooting zip {}: {e}", path.display())))?;
     let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
     let has_about = names.contains(&"about.txt");
     let has_log = names.iter().any(|n| n.ends_with("core.log") || n.ends_with("report.txt"));
-    let has_settings = names.iter().any(|n| n.ends_with("settings.txt"));
+    let has_top_settings = names.contains(&"settings/settings.txt");
+    let has_crash_settings = names.contains(&"crashes/eu4_qa_dirty/settings.txt");
     let no_saves = !names.iter().any(|n| Path::new(n).extension().is_some_and(|e| e.eq_ignore_ascii_case("eu4")));
-    game.check(has_about && has_log && has_settings, format!("troubleshooting zip missing expected entries: {names:?}"))?;
+    let no_bmp = !names.iter().any(|n| n.to_ascii_lowercase().ends_with("screenshot.bmp"));
+    game.check(has_about && has_log && has_top_settings, format!("troubleshooting zip missing expected entries: {names:?}"))?;
+    game.check(has_crash_settings, format!("troubleshooting zip missing seeded crash settings.txt: {names:?}"))?;
     game.check(no_saves, format!("troubleshooting zip must not contain .eu4 saves: {names:?}"))?;
+    game.check(no_bmp, format!("troubleshooting zip must exclude raw screenshot.bmp: {names:?}"))?;
 
     let profile = std::env::var("USERPROFILE").ok().filter(|p| p.len() > 6);
     let mut leaked = Vec::new();
-    if let Some(profile) = profile.as_deref() {
-        let lower_profile = profile.to_ascii_lowercase();
-        let slash_profile = lower_profile.replace('\\', "/");
-        for (name, data) in &entries {
-            if Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("json")) {
-                let text = String::from_utf8_lossy(data).to_ascii_lowercase();
-                if text.contains(&lower_profile) || text.contains(&slash_profile) {
+    let mut secret_leaks = Vec::new();
+    let mut preserved_script_token = false;
+    let mut escaped_path_redacted = profile.is_none();
+    let mut top_settings_verified = false;
+    let mut crash_settings_verified = false;
+    let mut core_log_prose_verified = false;
+    let mut over_redacted_prose = Vec::new();
+    for (name, data) in &entries {
+        if Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("log") || e.eq_ignore_ascii_case("json")) {
+            let text = String::from_utf8_lossy(data);
+            let lower = text.to_ascii_lowercase();
+            if let Some(profile) = profile.as_deref() {
+                let lower_profile = profile.to_ascii_lowercase();
+                let slash_profile = lower_profile.replace('\\', "/");
+                let dbl_profile = lower_profile.replace('\\', "\\\\");
+                if lower.contains(&lower_profile) || lower.contains(&slash_profile) || lower.contains(&dbl_profile) {
                     leaked.push(name.clone());
+                }
+            }
+            for secret in [DIRTY_PLAYER, DIRTY_HOST, DIRTY_CRASH_PLAYER] {
+                if text.contains(secret) {
+                    secret_leaks.push(format!("{name}:{secret}"));
+                }
+            }
+            if name == "settings/settings.txt" {
+                top_settings_verified =
+                    text.contains("lastplayer=\"[redacted]\"") && text.contains("lasthost=\"[redacted]\"") && text.contains(DIRTY_CJK_MOD_PATH);
+            }
+            if name == "crashes/eu4_qa_dirty/settings.txt" {
+                crash_settings_verified = text.contains("lastplayer=\"[redacted]\"") && text.contains("lasthost=\"[redacted]\"");
+            }
+            if name.ends_with("error.log") {
+                if text.contains(PRESERVED_SCRIPT_TOKEN_LINE) {
+                    preserved_script_token = true;
+                }
+                if text.contains("<USER>") && text.contains(ESCAPED_SECRET_SUFFIX) {
+                    escaped_path_redacted = true;
+                }
+            }
+            if name.ends_with("core.log") {
+                if text.contains("tokens with legacy escapes") {
+                    core_log_prose_verified = true;
+                }
+                if text.contains("tokens [redacted]") {
+                    over_redacted_prose.push(name.clone());
                 }
             }
         }
     }
     game.check(leaked.is_empty(), format!("troubleshooting zip leaked unredacted USERPROFILE in {leaked:?}"))?;
+    game.check(secret_leaks.is_empty(), format!("troubleshooting zip leaked sensitive settings fields: {secret_leaks:?}"))?;
+    game.check(
+        top_settings_verified,
+        "troubleshooting zip settings/settings.txt did not preserve multibyte mod path and redacted lastplayer/lasthost placeholders",
+    )?;
+    game.check(crash_settings_verified, "troubleshooting zip crashes/eu4_qa_dirty/settings.txt missing redacted lastplayer/lasthost placeholders")?;
+    game.check(preserved_script_token, "troubleshooting zip over-redacted EU4 `Script Object Token` line in error.log")?;
+    game.check(escaped_path_redacted, "troubleshooting zip error.log missing redacted `<USER>\\\\secret_dir\\\\file.txt` line")?;
+    game.check(core_log_prose_verified, "troubleshooting zip core.log missing expected `tokens with legacy escapes` line")?;
+    game.check(over_redacted_prose.is_empty(), format!("troubleshooting zip over-redacted normal prose in {over_redacted_prose:?}"))?;
     Ok(json!({
         "entries": entries.len(),
         "bytes": bytes.len(),
         "no_saves": no_saves,
-        "redacted": leaked.is_empty(),
+        "no_bmp": no_bmp,
+        "redacted": leaked.is_empty() && secret_leaks.is_empty() && top_settings_verified && crash_settings_verified && escaped_path_redacted,
+        "preserved_script_token": preserved_script_token,
     }))
 }
 
 /// Minimal ZIP central-directory reader supporting stored (0), deflate (8),
 /// and ZIP64 extra fields (written by `core/base/src/zip/stream.rs`) via `miniz_oxide`.
-fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub(super) fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     let eocd = bytes.windows(4).rposition(|w| w == b"PK\x05\x06").ok_or_else(|| "missing ZIP end-of-central-directory signature".to_string())?;
     if eocd + 22 > bytes.len() {
         return Err("truncated EOCD record".into());
@@ -599,11 +882,17 @@ mod tests {
 
     #[test]
     fn updates_game_ui_scale_inside_graphics_block() {
-        let input = "language=\"l_english\"\ngraphics={\n\tsize={\n\t\tx=1920\n\t\ty=1080\n\t}\n\tborderless=yes\n}\n";
+        let input = "language=\"l_english\"\ngraphics={\n\tsize={\n\t\tx=1920\n\t\ty=1080\n\t}\n\tmin_gui={\n\t\tx=1280\n\t\ty=720\n\t}\n\tborderless=yes\n}\n";
         let added = with_graphics_game_ui_scale(input, "1.500");
         assert!(added.contains("\tborderless=yes\n\tgame_ui_scale=1.500\n}\n"));
         let replaced = with_graphics_game_ui_scale(&added, "1.000");
         assert!(replaced.contains("\tgame_ui_scale=1.000\n"));
         assert!(!replaced.contains("1.500"));
+
+        let narrow = with_graphics_window_and_scale(&added, 1280, 720, "2.000");
+        assert!(narrow.contains("\tsize={\n\t\tx=1280\n\t\ty=720\n\t}\n"));
+        assert!(narrow.contains("\tmin_gui={\n\t\tx=640\n\t\ty=360\n\t}\n"));
+        assert!(narrow.contains("\tborderless=no\n"));
+        assert!(narrow.contains("\tgame_ui_scale=2.000\n"));
     }
 }
