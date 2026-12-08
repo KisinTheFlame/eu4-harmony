@@ -41,7 +41,7 @@ pub mod trade_range;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 51] = [
+pub static ALL: [&SpeedUp; 52] = [
     &pops::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
@@ -70,6 +70,7 @@ pub static ALL: [&SpeedUp; 51] = [
     &loading::dlc_verify::SPEED_UP,
     &memory::scope_names::SPEED_UP,
     &memory::trigger_switch::SPEED_UP,
+    &memory::scratch_buffer::SPEED_UP,
     &saving::background::SPEED_UP,
     &saving::stored::SPEED_UP,
     &saving::parallel::SPEED_UP,

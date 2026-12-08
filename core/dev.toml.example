@@ -66,8 +66,8 @@ panic = false
 # flag-atlas, token-lookup, opens, listed-folders, transfer-copy, save-input,
 # save-list-sort, stack-walks, naval-supply, save-switch-reset, save-parse,
 # distance-scratch, script-parameters, localisation, trigger-profile,
-# loading-screen and dlc-verify ("loading"); scope-names and trigger-switch
-# ("memory"); background-compression,
+# loading-screen and dlc-verify ("loading"); scope-names, trigger-switch and
+# scratch-buffer ("memory"); background-compression,
 # stored-copy, parallel-saves, save-sum and update-thread ("saving");
 # ai-strategy, army-checks, support-checks, settlement-growth and threat-queries ("ai").
 game-paths = []
