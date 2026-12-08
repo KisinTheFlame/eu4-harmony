@@ -33,6 +33,7 @@
 //!
 //! Checked mode (`speed::checked`) compares every query result against the
 //! game's original functions.
+use crate::hazard::HazardSnapshot;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::{
     army_rva::{CAN_ENTER, FIND_ID, MORALE as UNIT_MORALE_FN},
@@ -58,13 +59,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{
-    atomic::{compiler_fence, AtomicI64, AtomicU64, AtomicU8, AtomicUsize, Ordering},
-    Arc, LazyLock, Mutex, OnceLock,
+    atomic::{AtomicI64, AtomicU64, AtomicU8, AtomicUsize, Ordering},
+    LazyLock, OnceLock,
 };
-
-unsafe extern "system" {
-    fn FlushProcessWriteBuffers();
-}
 
 #[derive(Default)]
 struct FastHash(u64);
@@ -194,93 +191,10 @@ static ORIGINAL_HOSTILE_TAG_AT: Function<HostileTagAtFn> = Function::new();
 static ORIGINAL_MIN_INCOMING_ENEMY_DAYS: Function<MinIncomingEnemyDaysFn> = Function::new();
 static ORIGINAL_PROV_UNITS_SCAN: Function<RawEntryFn> = Function::new();
 
-/// Active immutable snapshot for the current `0x77d8a0` AI stage (0 outside it).
-/// Protected against concurrent recycling by per-thread hazard [`ReaderSlot`]s:
-/// readers pin the pointer in their own cache-line-isolated slot before
-/// dereferencing, and [`SnapshotGuard::drop`] waits until no slot pins `raw`
-/// before recycling the box.
-static SNAPSHOT_PTR: AtomicUsize = AtomicUsize::new(0);
+/// Active immutable snapshot for the current `0x77d8a0` AI stage, reclaimed
+/// across days via per-thread hazard reader slots ([`HazardSnapshot`]).
+static SNAPSHOT: HazardSnapshot<ThreatSnapshot> = HazardSnapshot::new();
 static SNAPSHOT_GENERATION: AtomicU64 = AtomicU64::new(0);
-/// Recycled snapshot storage reused across days to avoid daily heap churn.
-static RECYCLED_SNAPSHOT: Mutex<Option<Box<ThreatSnapshot>>> = Mutex::new(None);
-
-/// Cache-line-isolated per-thread hazard slot recording the [`SNAPSHOT_PTR`]
-/// address currently borrowed by that thread (0 when idle).
-#[repr(align(64))]
-struct ReaderSlot {
-    pinned_ptr: AtomicUsize,
-}
-
-static READER_SLOTS: LazyLock<Mutex<Vec<Arc<ReaderSlot>>>> = LazyLock::new(|| Mutex::new(Vec::new()));
-
-thread_local! {
-    static LOCAL_READER: Arc<ReaderSlot> = {
-        let slot = Arc::new(ReaderSlot { pinned_ptr: AtomicUsize::new(0) });
-        if let Ok(mut list) = READER_SLOTS.lock() {
-            list.push(Arc::clone(&slot));
-        }
-        slot
-    };
-}
-
-/// RAII hazard guard pinning the active [`ThreatSnapshot`] on the current
-/// thread. Supports nested acquisitions on the same thread (e.g. `0x1a2280`
-/// re-entering `0x368560`) by restoring the previous slot value on drop.
-struct SnapshotPin {
-    slot: *const ReaderSlot,
-    prev: usize,
-    snap: *const ThreatSnapshot,
-}
-
-impl SnapshotPin {
-    #[inline]
-    fn acquire() -> Option<Self> {
-        let mut ptr = SNAPSHOT_PTR.load(Ordering::Acquire);
-        if ptr == 0 {
-            return None;
-        }
-        LOCAL_READER
-            .try_with(|slot| {
-                let slot_ptr: *const ReaderSlot = Arc::as_ptr(slot);
-                let prev = slot.pinned_ptr.load(Ordering::Relaxed);
-                if prev == ptr {
-                    // Already pinned by an outer hook on this thread.
-                    return Some(Self { slot: slot_ptr, prev, snap: ptr as *const ThreatSnapshot });
-                }
-                loop {
-                    slot.pinned_ptr.store(ptr, Ordering::Relaxed);
-                    // Asymmetric barrier paired with `FlushProcessWriteBuffers()`
-                    // in `SnapshotGuard::drop`: zero CPU fence instructions on the
-                    // hot reader path, while still guaranteeing either we see
-                    // `SNAPSHOT_PTR == 0` or the dropper sees `pinned_ptr == ptr`.
-                    compiler_fence(Ordering::SeqCst);
-                    let confirm = SNAPSHOT_PTR.load(Ordering::Acquire);
-                    if confirm == ptr {
-                        return Some(Self { slot: slot_ptr, prev, snap: ptr as *const ThreatSnapshot });
-                    }
-                    if confirm == 0 {
-                        slot.pinned_ptr.store(prev, Ordering::Release);
-                        return None;
-                    }
-                    ptr = confirm;
-                }
-            })
-            .ok()
-            .flatten()
-    }
-
-    #[inline]
-    fn get(&self) -> &ThreatSnapshot {
-        unsafe { &*self.snap }
-    }
-}
-
-impl Drop for SnapshotPin {
-    #[inline]
-    fn drop(&mut self) {
-        unsafe { (*self.slot).pinned_ptr.store(self.prev, Ordering::Release) };
-    }
-}
 
 /// Precomputed `[factor_idx][shifted][dist]` table (`0 => 0.75`, `1 => 0.5`)
 /// generated with the exact `f32` multiplication sequence of `0x1998f0` / `0x199500`.
@@ -883,7 +797,7 @@ unsafe fn build_snapshot(m: &eu4_harmony_core_native::memory::Memory) -> Option<
     type FindId = unsafe extern "C" fn(*const u64) -> usize;
     let find_id: FindId = unsafe { std::mem::transmute(m.at(FIND_ID.rva())) };
 
-    let mut snap = RECYCLED_SNAPSHOT.lock().ok().and_then(|mut g| g.take()).unwrap_or_default();
+    let mut snap = SNAPSHOT.take_recycled().unwrap_or_default();
     snap.units.clear();
     snap.units.reserve(map_size);
     snap.live_map.reset(map_size);
@@ -895,9 +809,7 @@ unsafe fn build_snapshot(m: &eu4_harmony_core_native::memory::Memory) -> Option<
         if walked >= map_size {
             // Corrupt or inconsistent stamp map: put the recycled box back and
             // fall back to the game's functions for this stage.
-            if let Ok(mut recycled) = RECYCLED_SNAPSHOT.lock() {
-                *recycled = Some(snap);
-            }
+            SNAPSHOT.recycle(snap);
             return None;
         }
         walked += 1;
@@ -1049,74 +961,30 @@ unsafe fn prioritize_search_day_tasks(m: &eu4_harmony_core_native::memory::Memor
     }
 }
 
-struct SnapshotGuard {
-    raw: usize,
-}
-
-impl Drop for SnapshotGuard {
-    fn drop(&mut self) {
-        if self.raw != 0 {
-            SNAPSHOT_PTR.store(0, Ordering::Release);
-            // Force every CPU core to drain its store buffer so any reader
-            // that missed `SNAPSHOT_PTR == 0` has already published `self.raw`
-            // to its `ReaderSlot`.
-            unsafe { FlushProcessWriteBuffers() };
-            // Prune exited threads' slots and collect only slots currently
-            // pinning `self.raw` while holding the mutex, then drop the mutex
-            // before spinning so new threads entering `LOCAL_READER` are never
-            // blocked behind a parked reader.
-            let pending: Option<Vec<Arc<ReaderSlot>>> = READER_SLOTS.lock().ok().map(|mut slots| {
-                slots.retain(|s| Arc::strong_count(s) > 1 || s.pinned_ptr.load(Ordering::Acquire) != 0);
-                slots.iter().filter(|s| s.pinned_ptr.load(Ordering::Acquire) == self.raw).cloned().collect()
-            });
-            let reclaimed = if let Some(pending) = pending {
-                let mut spins = 0u32;
-                loop {
-                    let busy = pending.iter().any(|s| s.pinned_ptr.load(Ordering::Acquire) == self.raw);
-                    if !busy {
-                        break true;
-                    }
-                    spins += 1;
-                    if spins > 10_000 {
-                        // A non-AI thread stayed parked while holding a pin:
-                        // leak this box rather than risking a use-after-free.
-                        break false;
-                    }
-                    std::thread::yield_now();
-                }
-            } else {
-                false
-            };
-            if reclaimed {
-                let snap = unsafe { Box::from_raw(self.raw as *mut ThreatSnapshot) };
-                if let Ok(mut recycled) = RECYCLED_SNAPSHOT.lock() {
-                    *recycled = Some(snap);
-                }
-            }
-        }
-    }
-}
-
 #[called_by_game]
 unsafe extern "C" fn ai_stage_hook(a0: usize, a1: usize) {
     let has_tasks = a0 != 0 && unsafe { *((a0 + AI_STAGE_LIST_COUNT) as *const i32) } > 0;
-    let _guard = if has_tasks && SNAPSHOT_PTR.load(Ordering::Acquire) == 0 {
-        let m = eu4_harmony_core_native::hooked_memory();
-        if let Some(snap) = unsafe { build_snapshot(&m) } {
-            unsafe { prioritize_search_day_tasks(&m, a0, snap.countries, snap.country_count) };
-            let raw = Box::into_raw(snap) as usize;
-            if SNAPSHOT_PTR.compare_exchange(0, raw, Ordering::Release, Ordering::Relaxed).is_ok() {
-                SnapshotGuard { raw }
-            } else {
-                drop(unsafe { Box::from_raw(raw as *mut ThreatSnapshot) });
-                SnapshotGuard { raw: 0 }
-            }
-        } else {
-            SnapshotGuard { raw: 0 }
-        }
-    } else {
+    let _guard = if !has_tasks {
+        None
+    } else if SNAPSHOT.is_active() {
         log_once!("threat-queries: reentrant ai_stage_hook while snapshot is already active");
-        SnapshotGuard { raw: 0 }
+        None
+    } else {
+        let m = eu4_harmony_core_native::hooked_memory();
+        match unsafe { build_snapshot(&m) } {
+            Some(snap) => {
+                unsafe { prioritize_search_day_tasks(&m, a0, snap.countries, snap.country_count) };
+                match SNAPSHOT.publish(snap) {
+                    Ok(guard) => Some(guard),
+                    Err(snap) => {
+                        log_once!("threat-queries: reentrant ai_stage_hook while snapshot is already active");
+                        SNAPSHOT.recycle(snap);
+                        None
+                    }
+                }
+            }
+            None => None,
+        }
     };
     unsafe { ORIGINAL_AI_STAGE.get()(a0, a1) };
 }
@@ -1388,8 +1256,8 @@ unsafe fn eval_threat_sum(
 
 #[called_by_game]
 unsafe extern "C" fn threat_ratio_query(out: *mut i32, bucket_ptr: usize, max_days: i32, stamp_map: usize, ctx: usize) -> *mut i32 {
-    if let Some(pin) = SnapshotPin::acquire() {
-        let snap = pin.get();
+    if let Some(pin) = SNAPSHOT.pin() {
+        let snap = &pin;
         if stamp_map == snap.stamp_map_addr && unsafe { eval_strength_fn_matches(snap, *((ctx + 0x10) as *const usize)) } {
             if let Some((bucket_key, entries)) = snap.bucket_entries(bucket_ptr) {
                 let m = eu4_harmony_core_native::hooked_memory();
@@ -1412,8 +1280,8 @@ unsafe extern "C" fn threat_ratio_query(out: *mut i32, bucket_ptr: usize, max_da
 
 #[called_by_game]
 unsafe extern "C" fn threat_sum_query(out: *mut i32, bucket_ptr: usize, max_days: i32, stamp_map: usize, ctx: usize) -> *mut i32 {
-    if let Some(pin) = SnapshotPin::acquire() {
-        let snap = pin.get();
+    if let Some(pin) = SNAPSHOT.pin() {
+        let snap = &pin;
         if stamp_map == snap.stamp_map_addr && unsafe { eval_strength_fn_matches(snap, *((ctx + 0x10) as *const usize)) } {
             if let Some((_, entries)) = snap.bucket_entries(bucket_ptr) {
                 let m = eu4_harmony_core_native::hooked_memory();
@@ -1437,8 +1305,8 @@ unsafe extern "C" fn threat_sum_query(out: *mut i32, bucket_ptr: usize, max_days
 #[called_by_game]
 unsafe extern "C" fn strength_eval_hook(eval_obj: usize, out_strength: *mut i64, unit: usize, in_out_pips: *mut i32) -> *mut i64 {
     if unit != 0 && !out_strength.is_null() && !in_out_pips.is_null() {
-        if let Some(pin) = SnapshotPin::acquire() {
-            let snap = pin.get();
+        if let Some(pin) = SNAPSHOT.pin() {
+            let snap = &pin;
             // Cache only live units anchored in the stage snapshot; transient
             // stack/heap units constructed during AI planning can reuse raw
             // addresses across evaluations within the same stage.
@@ -1470,8 +1338,8 @@ unsafe extern "C" fn strength_eval_hook(eval_obj: usize, out_strength: *mut i64,
 #[called_by_game]
 unsafe extern "C" fn unit_morale_hook(unit: usize, out: *mut i32, flag: u8) -> *mut i32 {
     if unit != 0 && !out.is_null() {
-        if let Some(pin) = SnapshotPin::acquire() {
-            let snap = pin.get();
+        if let Some(pin) = SNAPSHOT.pin() {
+            let snap = &pin;
             if let Some(idx) = snap.unit_by_ptr.get(unit) {
                 let ours = snap.units[idx as usize].morale(flag);
                 if speed::checked(&SPEED_UP) {
@@ -1489,8 +1357,8 @@ unsafe extern "C" fn unit_morale_hook(unit: usize, out: *mut i32, flag: u8) -> *
 
 #[called_by_game]
 unsafe extern "C" fn province_fort_zoc_hook(province: usize) -> usize {
-    if let Some(pin) = SnapshotPin::acquire() {
-        let snap = pin.get();
+    if let Some(pin) = SNAPSHOT.pin() {
+        let snap = &pin;
         if let Some(idx) = unsafe { snap.province_index(province) } {
             let slot = unsafe { snap.fort_zoc.get_unchecked(idx) };
             let cached = slot.load(Ordering::Relaxed);
@@ -1514,8 +1382,8 @@ unsafe extern "C" fn province_fort_zoc_hook(province: usize) -> usize {
 #[called_by_game]
 unsafe extern "C" fn country_primitive_hook(country: usize) -> u8 {
     if country != 0 {
-        if let Some(pin) = SnapshotPin::acquire() {
-            let snap = pin.get();
+        if let Some(pin) = SNAPSHOT.pin() {
+            let snap = &pin;
             let idx = unsafe { *((country + COUNTRY_TAG_INDEX) as *const i16) };
             let matches_table = idx >= 0
                 && (idx as usize) < snap.country_primitive.len()
@@ -1546,8 +1414,8 @@ unsafe extern "C" fn country_primitive_hook(country: usize) -> u8 {
 #[called_by_game]
 unsafe extern "C" fn country_access_hook(country: usize, target_tag: u64, p3: u8, p4: u8, tooltip: usize) -> u8 {
     if tooltip == 0 && country != 0 {
-        if let Some(pin) = SnapshotPin::acquire() {
-            let snap = pin.get();
+        if let Some(pin) = SNAPSHOT.pin() {
+            let snap = &pin;
             let flags = u8::from(p3 != 0) | (u8::from(p4 != 0) << 1);
             let key = (country, target_tag, flags);
             let cached = WORKER_CACHE.with(|cell| {
@@ -1581,8 +1449,8 @@ unsafe extern "C" fn country_access_hook(country: usize, target_tag: u64, p3: u8
 #[called_by_game]
 unsafe extern "C" fn army_access_hook(army: usize, province: usize, p3: u8, p4: u8, p5: u8, p6: u64, tooltip: usize, p8: u8, access_map: usize) -> u8 {
     if tooltip == 0 && army != 0 && province != 0 {
-        if let Some(pin) = SnapshotPin::acquire() {
-            let snap = pin.get();
+        if let Some(pin) = SNAPSHOT.pin() {
+            let snap = &pin;
             // Cache only live armies anchored in the stage snapshot; transient
             // stack/heap units can reuse raw addresses within the same stage.
             if snap.unit_by_ptr.get(army).is_some() {
@@ -1620,8 +1488,8 @@ unsafe extern "C" fn army_access_hook(army: usize, province: usize, p3: u8, p4: 
 #[called_by_game]
 unsafe extern "C" fn hostile_tag_at_hook(out_tag: *mut u64, army: usize, country_tag: u64, province: usize) {
     if province != 0 {
-        if let Some(pin) = SnapshotPin::acquire() {
-            let snap = pin.get();
+        if let Some(pin) = SNAPSHOT.pin() {
+            let snap = &pin;
             if let Some(idx) = unsafe { snap.province_index(province) } {
                 if (snap.prov_unit_flags[idx] & (PROV_HAS_STANDING_LAND | PROV_HAS_INCOMING_LAND)) == 0 {
                     if speed::checked(&SPEED_UP) && !out_tag.is_null() {
@@ -1641,8 +1509,8 @@ unsafe extern "C" fn hostile_tag_at_hook(out_tag: *mut u64, army: usize, country
 #[called_by_game]
 unsafe extern "C" fn min_incoming_enemy_days_hook(army: usize, province: usize, min_regs: i32) -> i32 {
     if province != 0 {
-        if let Some(pin) = SnapshotPin::acquire() {
-            let snap = pin.get();
+        if let Some(pin) = SNAPSHOT.pin() {
+            let snap = &pin;
             if let Some(idx) = unsafe { snap.province_index(province) } {
                 if (snap.prov_unit_flags[idx] & PROV_HAS_INCOMING_LAND) == 0 {
                     if speed::checked(&SPEED_UP) {
@@ -1663,8 +1531,8 @@ unsafe extern "C" fn min_incoming_enemy_days_hook(army: usize, province: usize, 
 #[called_by_game]
 unsafe extern "C" fn prov_units_scan_target(province: usize, army: usize) -> usize {
     if province != 0 {
-        if let Some(pin) = SnapshotPin::acquire() {
-            let snap = pin.get();
+        if let Some(pin) = SNAPSHOT.pin() {
+            let snap = &pin;
             if let Some(idx) = unsafe { snap.province_index(province) } {
                 let mut skip = (snap.prov_unit_flags[idx] & PROV_HAS_STANDING_LAND) == 0;
                 if !skip {

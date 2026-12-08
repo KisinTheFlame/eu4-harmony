@@ -15,6 +15,7 @@ pub mod ai_strategy;
 pub mod army_checks;
 pub mod country_knowledge;
 pub mod daily_strength;
+mod hazard;
 pub mod loading;
 pub mod loading_times;
 pub mod modifier_set;
