@@ -5,7 +5,7 @@
 
 pub(crate) use eu4_harmony_core_base::{
     called_by_game, cost, game_dir, guarded, heap, hosts, icu, lang, loc, log, log_panics, main_thread, mark_bootstrap, mods, notice, open_fallback_log,
-    open_logs, paths, reopen_log, report, set_api_version, set_game_dir, settings, sim_thread, switches, thread_id, Result, MAIN_THREAD,
+    open_logs, paths, power, reopen_log, report, set_api_version, set_game_dir, settings, sim_thread, switches, thread_id, Result, MAIN_THREAD,
 };
 
 /// What this build is, appended after the version and API version in logs and
