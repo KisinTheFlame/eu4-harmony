@@ -22,9 +22,12 @@ pub const OBJECT: usize = 0x20;
 const MOST: usize = 1 << 20;
 
 type Append = unsafe extern "C" fn(usize, *const u8, usize) -> usize;
+type Destroy = unsafe extern "C" fn(*mut u8);
 
 /// The game's `append(this, bytes, count)`, recorded at startup.
 pub static APPEND: Function<Append> = Function::new();
+/// The game's `~basic_string(this)`, recorded at startup.
+pub static DESTROY: Function<Destroy> = Function::new();
 const APPEND_AT: usize = 0x932f0;
 /// The game's destructor, which frees the text when it is not inline.
 pub const DESTROY_AT: GameFunction<1> = GameFunction::at(0x95660);
@@ -58,7 +61,7 @@ pub fn points() -> Vec<Point> {
         )
         .recorded(APPEND.slot())
         .uses(&[CAPACITY, SIZE, INLINE + 1]),
-        Point::keep(DESTROY_AT, "40 53 48 83 ec 20 48 8b 51 18 48 8b d9 48 83 fa", "string destructor").uses(&[CAPACITY]),
+        Point::keep(DESTROY_AT, "40 53 48 83 ec 20 48 8b 51 18 48 8b d9 48 83 fa", "string destructor").recorded(DESTROY.slot()).uses(&[CAPACITY]),
         Point::keep(LOCALIZE_AT, "44 89 4c 24 20 4c 89 44 24 18 55 56 57 41 54 41 55 41 56 41 57", "localisation lookup"),
         // The constructor clears the name, the kind and both strings.
         Point::keep(VALUE_NEW, "33 c0 48 c7 41 20 0f 00 00 00 48 89 01 48 89 41 08 48 89 41 18 89 41 28 48 89 41 30", "localisation value constructor")
@@ -181,6 +184,14 @@ pub unsafe fn append(string: usize, text: &[u8]) {
 /// [`append`], guarded: a fault in the game's code comes back as an error.
 pub fn append_checked(m: &Memory, string: usize, text: &[u8]) -> Result<()> {
     m.call(APPEND.get() as usize, &[string, text.as_ptr() as usize, text.len()]).map(|_| ())
+}
+
+/// Destroys the string at `string` using the game's own destructor.
+///
+/// # Safety
+/// `string` is a live `std::string` and startup has recorded the destructor.
+pub unsafe fn destroy(string: *mut u8) {
+    DESTROY.get()(string);
 }
 
 /// Destroys the string at `string` as the game does, guarded.

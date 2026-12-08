@@ -19,6 +19,7 @@ Window lifetime and scene traversal, accepted input, text, fonts, the camera and
 - [Panel-entry text and shared tooltip presentation](interface/panel-entry-text.md)
 - [Presentation](interface/rendering-architecture.md)
 - [Reading the frame back](interface/screenshots.md)
+- [Search and filter boxes](interface/search.md)
 - [Formatting helpers and stream release boundaries](interface/stream-formatting.md)
 - [Stream initialization and guard acquisition](interface/stream-initialization.md)
 - [AI stream helpers and lock lifetime](interface/stream-locks.md)
