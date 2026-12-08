@@ -64,6 +64,9 @@ struct ValidationKey {
 }
 
 static LAST_VALID: Mutex<Option<(ValidationKey, u64)>> = Mutex::new(None);
+/// Key captured when native `0x10c5ff0` reports a cold/stale cache; promoted
+/// into [`LAST_VALID`] once `0x10c7280` finishes uploading every atlas page.
+static PENDING_KEY: Mutex<Option<ValidationKey>> = Mutex::new(None);
 
 #[derive(Default)]
 struct Stash {
@@ -192,11 +195,13 @@ unsafe extern "C" fn validate_cache(flagmap: usize, dir_str: usize, flag_names_v
     drain_stash();
     let result = ORIGINAL_VALIDATE.get()(flagmap, dir_str, flag_names_vec);
     if result == 0 {
+        *PENDING_KEY.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(k) = key {
             *LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()) = Some((k, cur_gen));
         }
     } else {
         *LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *PENDING_KEY.lock().unwrap_or_else(|e| e.into_inner()) = key;
     }
     result
 }
@@ -296,15 +301,38 @@ unsafe extern "C" fn try_reuse_page_texture(flagmap: usize, page_idx: usize, nee
     }
 }
 
-fn after_load_atlas(_call: &mut Call) {
+/// Returns `true` when `flagmap` holds at least one atlas page and every page
+/// has a non-null uploaded GPU texture handle.
+unsafe fn atlas_pages_uploaded(flagmap: usize) -> bool {
+    if flagmap == 0 {
+        return false;
+    }
+    let begin = ((flagmap + 0x18) as *const usize).read();
+    let end = ((flagmap + 0x20) as *const usize).read();
+    if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
+        return false;
+    }
+    let pages = std::slice::from_raw_parts(begin as *const usize, (end - begin) / 8);
+    pages.iter().all(|&page_ptr| page_ptr != 0 && (page_ptr as *const usize).read() != 0)
+}
+
+fn after_load_atlas(call: &mut Call) {
     unsafe {
         drain_stash();
     }
     // `0x10c7280` has now uploaded any newly built atlas textures in the current
-    // device generation; refresh `valid_gen` so subsequent loads after a device
-    // reset can reuse the newly uploaded textures again.
+    // device generation; promote a cold-build `PENDING_KEY` (once pages are
+    // visibly populated) or refresh `valid_gen` so the next world reset reuses
+    // both validation and uploaded textures.
     let cur_gen = DEVICE_RESET_GEN.load(Ordering::Acquire);
-    if let Some((_, valid_gen)) = LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    let flagmap = call.arg(0);
+    let pending = PENDING_KEY.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut last = LAST_VALID.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = pending {
+        if unsafe { atlas_pages_uploaded(flagmap) } {
+            *last = Some((k, cur_gen));
+        }
+    } else if let Some((_, valid_gen)) = last.as_mut() {
         *valid_gen = cur_gen;
     }
 }

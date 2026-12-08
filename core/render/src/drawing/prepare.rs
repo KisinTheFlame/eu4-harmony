@@ -28,7 +28,6 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(MAKE_NAMES, "48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57", "the map's names made"),
         // cmp byte ptr [rbx + 0x25a0], 0: the names due, in the 3D map's drawing.
         Point::keep(0x10a5b55, "80 bb a0 25 00 00 00", "the map's names due").uses(&[MAP_NAMES_DUE]),
         // mov dword ptr [rbx + 0x638], 15; mov rcx, rbx; call 0x10a9be0; mov byte ptr [rbx + 0x25a0], 0.
@@ -149,7 +148,7 @@ const MAP_NAMES_LEVEL: usize = 0x638;
 /// provinces, their meshes through the back end. The 3D map's drawing does
 /// it when they are due: the level set to 15, which none is, the names made
 /// for the level they had, and the flag cleared (`0x10a5b55`–`0x10a5b7f`).
-const MAKE_NAMES: GameFunction<3> = GameFunction::at(0x10a9be0);
+const MAKE_NAMES: GameFunction<3> = eu4_harmony_core_native::objects::campaign::functions::MAKE_NAMES;
 const NAMES_MADE: usize = 0x10a5b6d;
 const NAMES_GO_ON: usize = 0x10a5b77;
 const NAMES_SKIP: usize = 0x10a5b86;

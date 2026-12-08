@@ -443,6 +443,15 @@ pub fn text_snapshot(handle: usize) -> Result<Option<Vec<u8>>> {
     snapshot(&mut Input(handle as Handle)).map_err(|e| format!("the text save could not be buffered: {e}"))
 }
 
+/// Reads the leading prefix of an uncompressed text save (`EU4txt`) up to the
+/// first top-level `start_date=` or `checksum=` marker (or EOF), restoring the
+/// file's position on exit. Returns `Ok(Some((bytes, reached_eof)))` for plain
+/// text saves and `Ok(None)` for ZIP/binary saves or saves exceeding `max_bytes`
+/// without hitting a stop marker.
+pub fn text_prefix_snapshot(handle: usize, max_bytes: usize) -> Result<Option<(Vec<u8>, bool)>> {
+    prefix_snapshot(&mut Input(handle as Handle), max_bytes).map_err(|e| format!("the text save header could not be buffered: {e}"))
+}
+
 struct Input(Handle);
 
 impl std::io::Read for Input {
@@ -497,6 +506,82 @@ fn snapshot(input: &mut (impl std::io::Read + std::io::Seek)) -> std::io::Result
         Ok(Some(data))
     })();
     // Restoration is required on success, refusal and read failure alike.
+    input.seek(SeekFrom::Start(position))?;
+    result
+}
+
+/// Whether `buf[..match_start]` ends with `}` once trailing ASCII whitespace is
+/// ignored. The game's `0x170ada0` (`read a token`) consumes one lookahead token
+/// after a bare `}` without setting its peeked flag, so `0xb28ee0` skips a
+/// `start_date=` or `institutions=` that immediately follows `}`.
+fn preceded_by_close_brace(buf: &[u8], match_start: usize) -> bool {
+    buf[..match_start].iter().rev().find(|b| !b.is_ascii_whitespace()).is_some_and(|&b| b == b'}')
+}
+
+fn find_header_stop(buf: &[u8], start_at: usize) -> Option<usize> {
+    const MARKERS: [&[u8]; 5] = [b"\nstart_date=", b"\tstart_date=", b"\ninstitutions=", b"\tinstitutions=", b"\nchecksum="];
+    let from = start_at.saturating_sub(16);
+    let hay = &buf[from..];
+    let mut best: Option<usize> = None;
+    for marker in MARKERS {
+        let mut offset = 0;
+        while offset + marker.len() <= hay.len() {
+            if let Some(rel) = hay[offset..].windows(marker.len()).position(|w| w == marker) {
+                let match_start = from + offset + rel;
+                let match_end = match_start + marker.len();
+                if marker == b"\nchecksum=" || !preceded_by_close_brace(buf, match_start) {
+                    best = Some(best.map_or(match_end, |b| b.min(match_end)));
+                    break;
+                }
+                offset += rel + 1;
+            } else {
+                break;
+            }
+        }
+    }
+    best
+}
+
+fn prefix_snapshot(input: &mut (impl std::io::Read + std::io::Seek), max_bytes: usize) -> std::io::Result<Option<(Vec<u8>, bool)>> {
+    use std::io::{ErrorKind, SeekFrom};
+    let position = input.stream_position()?;
+    let result = (|| {
+        input.seek(SeekFrom::Start(0))?;
+        let mut header = [0; 6];
+        match input.read_exact(&mut header) {
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
+            other => other?,
+        }
+        if &header != b"EU4txt" {
+            return Ok(None);
+        }
+        let mut data = Vec::with_capacity(64 * 1024);
+        data.extend_from_slice(&header);
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            let prev_len = data.len();
+            let remaining = max_bytes.saturating_sub(prev_len);
+            if remaining == 0 {
+                return Ok(None);
+            }
+            let want = chunk.len().min(remaining);
+            let n = input.read(&mut chunk[..want])?;
+            if n == 0 {
+                return Ok(Some((data, true)));
+            }
+            data.extend_from_slice(&chunk[..n]);
+            if let Some(stop_end) = find_header_stop(&data, prev_len) {
+                // Ensure the full token after `start_date=`/`checksum=` fits in the buffer.
+                if data.len() - stop_end >= 64 {
+                    return Ok(Some((data, false)));
+                }
+                let mut tail = [0u8; 64];
+                let extra = input.read(&mut tail)?;
+                data.extend_from_slice(&tail[..extra]);
+                return Ok(Some((data, extra == 0)));
+            }
+        }
+    })();
     input.seek(SeekFrom::Start(position))?;
     result
 }
@@ -836,5 +921,24 @@ mod tests {
         assert!(matches!(open_handle(&mutex, 0x2000, "interface/served.gui", || unreachable!(), || unreachable!()), OpenOutcome::Served(10)));
         mutex.lock().unwrap().clear_open();
         assert_eq!(mutex.lock().unwrap().file_length(0x2000), None);
+    }
+
+    #[test]
+    fn prefix_snapshot_skips_brace_preceded_markers_and_stops_on_reachable_stop_token() {
+        let mut save = b"EU4txt\ndate=1820.7.1\nrevolution={\n}\n\nstart_date=1444.11.11\n".to_vec();
+        save.extend(std::iter::repeat_n(b' ', 70 * 1024));
+        save.extend_from_slice(b"origin={}\ninstitutions={1}\n");
+        save.extend(std::iter::repeat_n(b' ', 70 * 1024));
+        save.extend_from_slice(b"previous_controller=\"AUH\"\n\t\tinstitutions={\n\t\t\t100.000\n\t\t}\n");
+        let expected_min_len = save.len();
+        save.extend(std::iter::repeat_n(b'x', 200 * 1024));
+
+        let mut cursor = Cursor::new(save.as_slice());
+        cursor.set_position(12);
+        let (prefix, reached_eof) = super::prefix_snapshot(&mut cursor, 4 * 1024 * 1024).unwrap().unwrap();
+        assert!(!reached_eof);
+        assert!(prefix.len() >= expected_min_len);
+        assert!(prefix.len() < save.len());
+        assert_eq!(cursor.position(), 12);
     }
 }

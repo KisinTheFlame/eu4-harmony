@@ -14,6 +14,9 @@ pub mod functions {
     /// The game's spin lock helper (`SwitchToThread`), used by parallel stages
     /// and PhysFS opens.
     pub const SPIN: usize = 0x1581820;
+    /// CRT `sscanf` helper used by text-save parsing and excluded from
+    /// presentation-crossing faults.
+    pub const CRT_SSCANF: usize = 0x125b470;
 }
 
 /// An idler, what the application's frame runs: the main menu, or a game's

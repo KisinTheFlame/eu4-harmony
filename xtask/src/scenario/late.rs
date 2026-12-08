@@ -54,9 +54,9 @@ fn loads_after(year: u32, years: u32, save_every: u32) -> bool {
     year < years && (year.is_multiple_of(save_every) || (years <= save_every && year == years.div_ceil(2)))
 }
 
-/// Checkable speed-ups (19/20) that must check at least one answer during
-/// `checked`: `music` is triggered by restarting once `music.txt` has been
-/// written, and `localisation`/`trigger-profile` are exercised via `qa-complex`.
+/// Checkable speed-ups that must check at least one answer during `checked`:
+/// `music` is triggered by restarting once `music.txt` has been written, and
+/// `localisation`/`trigger-profile` are exercised via `qa-complex`.
 const REQUIRED_CHECKED: &[&str] = &[
     "music",
     "lookups",
@@ -77,6 +77,10 @@ const REQUIRED_CHECKED: &[&str] = &[
     "country-distances",
     "flag-atlas",
     "token-lookup",
+    "naval-supply",
+    "save-parse",
+    "discovery-spread",
+    "opinion-cache",
 ];
 
 /// `dlc-verify` is omitted because direct `CreateProcessW` test-game launches
@@ -84,7 +88,9 @@ const REQUIRED_CHECKED: &[&str] = &[
 /// vanilla `0x877517` -> `0x15058c0`, causing `0x150b8d0` to return before
 /// calling `0x150ae80` even when `dlc_signature` is absent.
 #[cfg(test)]
-const OMITTED_CHECKED: &[&str] = &["dlc-verify"];
+/// `save-list-sort` is also omitted because remote `menu.load` does not open
+/// the Saved Games UI tab.
+const OMITTED_CHECKED: &[&str] = &["dlc-verify", "save-list-sort"];
 
 /// Fixed opening RNG seed used by `checked` (without setting EU4's `-seed`
 /// single-threaded AI flag) so vanilla vs Harmony paused snapshots match

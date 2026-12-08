@@ -11,6 +11,7 @@ extern crate eu4_harmony_core_native;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub mod ai_strategy;
 pub mod army_checks;
 pub mod country_knowledge;
 pub mod daily_strength;
@@ -18,6 +19,7 @@ pub mod loading;
 pub mod loading_times;
 pub mod modifier_set;
 pub mod modifier_sums;
+pub mod opinion_cache;
 pub mod pool;
 pub mod pops;
 pub mod regiment_upkeep;
@@ -42,6 +44,7 @@ static WORLD_GENERATION: AtomicU64 = AtomicU64::new(1);
 /// entries from the previous campaign or world state.
 pub fn on_world_reset() {
     WORLD_GENERATION.fetch_add(1, Ordering::Release);
+    loading::ui_textures::clear_preload();
 }
 
 /// Returns the current monotonic world generation (always `>= 1`).

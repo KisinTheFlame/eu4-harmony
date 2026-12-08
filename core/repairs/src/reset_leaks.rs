@@ -112,14 +112,20 @@ fn delete_rebel_factions(m: &Memory) {
         for country in eu4_harmony_core_native::containers::countries(m)? {
             let vector = country + country::REBEL_FACTIONS;
             let (begin, end) = (m.ptr(vector)?, m.ptr(vector + 8)?);
+            if begin == end {
+                continue;
+            }
             let factions = (begin..end).step_by(8).map(|at| m.ptr(at)).collect::<eu4_harmony_core_base::Result<Vec<_>>>()?;
             for faction in factions.into_iter().filter(|&f| f != 0) {
                 let _letting_go = LettingGo::new("rebel faction");
                 m.call(m.vslot(faction, 0)?, &[faction, 1])?;
                 FACTIONS.fetch_add(1, Ordering::Relaxed);
             }
-            // Each took itself off; none is left for the clear.
-            m.write(vector + 8, &m.ptr(vector)?.to_le_bytes())?;
+            // Each took itself off; clear the vector only if anything remains.
+            let cur_begin = m.ptr(vector)?;
+            if m.ptr(vector + 8)? != cur_begin {
+                m.write(vector + 8, &cur_begin.to_le_bytes())?;
+            }
         }
         eu4_harmony_core_base::Result::Ok(())
     })();
