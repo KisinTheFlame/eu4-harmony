@@ -84,6 +84,10 @@ pub mod functions {
     pub const MAP_DISTANCE_SQ: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x88a390);
     /// `(province, capital, check_sea) -> u8`: whether a province is separated (overseas) from a capital.
     pub const IS_SEPARATED: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x9fabe0);
+    /// `(out, tag, from_prov, target_prov, reached, which) -> *mut i32`: land/sea province distance.
+    pub const PROVINCE_SEA_DIST: crate::points::GameFunction<6> = crate::points::GameFunction::at(0x2d2520);
+    /// `(graphical_map, level, force)`: rebuild the 3D map's country/province name meshes.
+    pub const MAKE_NAMES: crate::points::GameFunction<3> = crate::points::GameFunction::at(0x10a9be0);
     /// `()`: answers yes; answers no. Many classes' methods are one of them.
     pub const YES: usize = 0x8f440;
     pub const NO: usize = 0x8f450;
@@ -108,6 +112,14 @@ pub mod functions {
     /// The date as month and year, moved on to the first of the next month,
     /// with a comma: `(&date, out string)`.
     pub const NEXT_MONTH_YEAR: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6e5b40);
+    /// `() -> logger`: OOS static logger singleton initializer (`0x14d4c80`).
+    pub const STATIC_LOGGER_INIT: crate::points::GameFunction<0> = crate::points::GameFunction::at(0x14d4c80);
+    /// `(province)`: rebuilds a province's cached modifier set (`0x9f9500`).
+    pub const REBUILD_PROVINCE_MODIFIERS: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x9f9500);
+    /// `(country) -> u8`: whether a country is primitive (`0x40d2b0`).
+    pub const IS_PRIMITIVE: usize = 0x40d2b0;
+    /// `(country + MODIFIERS, out, flag) -> *mut i64`: sums a country's army strength (`0x93c790`).
+    pub const COUNTRY_ARMY_STRENGTH: usize = 0x93c790;
 }
 
 /// A country tag, a u64: three letters, then at these bit positions the
@@ -175,6 +187,8 @@ pub mod world {
     pub const IN_VIEW_VALID: usize = IN_VIEW + 7;
     /// The provinces, [`super::province::SIZE`] bytes each, by ID.
     pub const PROVINCES: usize = 0x1ca8;
+    /// Active province pointers array (`CArray<CProvince*>`).
+    pub const PROVINCE_PTRS: usize = 0x1cd8;
     /// Active countries array (pointers to countries) and its count (i32).
     pub const COUNTRIES: usize = 0x1d08;
     pub const COUNTRIES_COUNT: usize = 0x1d14;
@@ -1782,6 +1796,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(ARMY_STRENGTH, "44 88 4c 24 20 4c 89 44 24 18 48 89 4c 24 08 55", "army strength evaluation"),
         Point::keep(MAP_DISTANCE_SQ, "40 53 48 81 ec 80 00 00 00 41 8b d8 4c 8b da 44", "squared map distance between two points"),
         Point::keep(IS_SEPARATED, "48 83 ec 28 48 8b 82 60 05 00 00 48 39 81 60 05 00 00", "province capital separation predicate"),
+        Point::keep(PROVINCE_SEA_DIST, "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48", "province land/sea distance"),
+        Point::keep(MAKE_NAMES, "48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57", "the map's names made"),
         Point::keep(
             0xd1a671usize,
             "48 8b 05 00 58 62 01 4c 8b a0 b0 1c 00 00 4c 8b b0 a8 1c 00 00 49 81 c6 10 2e 00 00",
@@ -1791,5 +1807,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x3528e4usize, "49 8b 8a 10 15 00 00 49 8b 82 18 15 00 00", "country relations vector bounds")
             .uses(&[country::RELATIONS, country::RELATIONS + 8]),
         Point::keep(0x1067e9usize, "4c 8b 05 e0 1a 25 02", "zero strength constant").uses(&[ZERO_STRENGTH_CONST]),
+        Point::keep(STATIC_LOGGER_INIT, "48 83 ec 28 65 48 8b 04 25 58 00 00 00 ba 08 00", "OOS static logger singleton"),
+        Point::keep(REBUILD_PROVINCE_MODIFIERS, "48 89 5c 24 10 57 b8 90 24 00 00 e8 e0 a2 03 01", "rebuild province modifiers"),
     ]
 }

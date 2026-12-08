@@ -487,6 +487,8 @@ pub mod functions {
     pub const PLACED: GameFunction<2> = GameFunction::at(0x1571dc0);
     /// Sets viewport, blend, and rasterizer state for a GUI scene pass (`0x14dcf90`).
     pub const SETUP_RENDER_STATE: GameFunction<1> = GameFunction::at(0x14dcf90);
+    /// `(sprite type)`: unloads a sprite type with its group of graphics (`0x156d730`).
+    pub const SPRITE_TYPE_UNLOAD: usize = 0x156d730;
 }
 
 use super::campaign;

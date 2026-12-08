@@ -4,13 +4,9 @@
 //! graphics, stays loaded.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::{
-    objects::gui::{classes as gui_classes, sprite_type},
+    objects::gui::{classes as gui_classes, functions::SPRITE_TYPE_UNLOAD, sprite_type},
     points::{Function, Point},
 };
-
-/// `(sprite type)`: unloads a sprite type with its group of graphics
-/// (`0x14dc240`), letting its textures go; its [`sprite_type::UNLOAD`].
-const SPRITE_TYPE_UNLOAD: usize = 0x156d730;
 
 type SpriteTypeUnload = unsafe extern "C" fn(usize);
 static ORIGINAL_SPRITE_TYPE_UNLOAD: Function<SpriteTypeUnload> = Function::new();

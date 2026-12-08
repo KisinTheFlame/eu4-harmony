@@ -82,7 +82,7 @@ type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHash>>;
 
 const TRADE_RANGE_CHECK: usize = 0x3520d0;
 const COUNTRY_TRADE_RANGE: usize = 0x3503d0;
-const PROVINCE_SEA_DIST: usize = 0x2d2520;
+const PROVINCE_SEA_DIST: usize = eu4_harmony_core_native::objects::campaign::functions::PROVINCE_SEA_DIST.rva();
 const TRADING_CITY_CHECK: usize = 0x3f14a0;
 const GOV_REFORM_FLAG: usize = 0x7acec0;
 const DEFAULT_GOV_1: usize = 0x798dc0;
@@ -595,7 +595,6 @@ fn points() -> Vec<Point> {
             &ORIGINAL_TRADE_RANGE_CHECK,
         ),
         Point::keep(COUNTRY_TRADE_RANGE, "40 53 48 83 ec 20 48 8b da 48 8b 81 40 24 00 00", "country trade range value"),
-        Point::keep(PROVINCE_SEA_DIST, "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48", "province land/sea trade distance"),
         Point::keep(TRADING_CITY_CHECK, "40 53 48 83 ec 20 48 8b 99 20 14 00 00 48 85 db", "trading city range boost check").uses(&[COUNTRY_GOV]),
         Point::keep(GOV_REFORM_FLAG, "48 89 5c 24 08 57 48 83 ec 60 48 8b f9 80 3d 68", "government reform trading city check"),
         Point::keep(DEFAULT_GOV_1, "40 53 48 83 ec 40 48 8b 1d bb 70 ba 01 48 85 db", "default government lookup 1"),
