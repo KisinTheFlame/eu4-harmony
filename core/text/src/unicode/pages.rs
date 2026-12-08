@@ -434,9 +434,11 @@ impl<T: Texture, L> Pages<T, L> {
     fn presented(&mut self, game: &mut impl Game<T>, draw: impl Fn(&L, u32, Tone) -> Option<Drawn>) {
         let mut any_deferred = false;
         let mut growing = Vec::new();
+        let mut cooling_down = Vec::new();
         for (&wrapper, (page, _)) in &mut self.pages {
             if page.grow_cooldown > 0 {
                 page.grow_cooldown -= 1;
+                cooling_down.push(wrapper);
                 if page.wants_room || !page.pending_own.is_empty() {
                     any_deferred = true;
                 }
@@ -475,7 +477,7 @@ impl<T: Texture, L> Pages<T, L> {
         let refill_wrappers: Vec<usize> = self
             .pages
             .iter()
-            .filter(|(_, (page, _))| !page.pending_own.is_empty() && !page.wants_room && page.grow_cooldown == 0)
+            .filter(|(&wrapper, (page, _))| !cooling_down.contains(&wrapper) && !page.pending_own.is_empty() && !page.wants_room && page.grow_cooldown == 0)
             .map(|(&wrapper, _)| wrapper)
             .collect();
         for wrapper in refill_wrappers {
@@ -488,7 +490,7 @@ impl<T: Texture, L> Pages<T, L> {
             let mut map_updated = false;
             let mut pending_iter = pending_list.into_iter();
             while let Some(mut entry) = pending_iter.next() {
-                if !self.owners.contains_key(&entry.font) {
+                if self.owners.get(&entry.font).is_none_or(|&(w, _)| w != wrapper) {
                     continue;
                 }
                 let mut filled = Vec::new();
@@ -539,7 +541,13 @@ impl<T: Texture, L> Pages<T, L> {
                         page.grow_backoff = if first { 1 } else { page.grow_backoff.saturating_mul(2).min(MAX_GROW_BACKOFF_FRAMES) };
                         page.grow_cooldown = page.grow_backoff;
                         any_deferred = true;
+                    } else {
+                        page.grow_backoff = 0;
+                        page.grow_cooldown = 0;
                     }
+                } else if !hit_upload_error {
+                    page.grow_backoff = 0;
+                    page.grow_cooldown = 0;
                 }
                 if page.wants_room {
                     any_deferred = true;
@@ -641,6 +649,27 @@ pub fn present_with<T: Texture, L>(shared: &Shared<T, L>, game: &mut impl Game<T
     }
 }
 
+/// Runs bounded main-thread growth steps while any page still has deferred
+/// Windows-1252 own-glyphs ready (not in transient cooldown), so buttons built
+/// immediately after loading finishes never bake temporary `?` fallbacks into
+/// their cached textures.
+pub fn drain_pending_own_with<T: Texture, L>(shared: &Shared<T, L>, game: &mut impl Game<T>, draw: impl Fn(&L, u32, Tone) -> Option<Drawn>) {
+    const MAX_STEPS: usize = 8;
+    for _ in 0..MAX_STEPS {
+        if shared.due.load(Ordering::Acquire) & GROW == 0 {
+            break;
+        }
+        let has_ready_pending = {
+            let guard = shared.lock();
+            guard.pages.pages.values().any(|(page, _)| !page.pending_own.is_empty() && page.grow_cooldown == 0)
+        };
+        if !has_ready_pending {
+            break;
+        }
+        present_with(shared, game, &draw);
+    }
+}
+
 #[cfg(test)]
 pub fn present<T: Texture, L>(shared: &Shared<T, L>, game: &mut impl Game<T>) {
     present_with(shared, game, |_, _, _| None);
@@ -648,7 +677,7 @@ pub fn present<T: Texture, L>(shared: &Shared<T, L>, game: &mut impl Game<T>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{grown, present, present_with, DrawError, Drawn, Game, Made, Pages, Shared, Texture};
+    use super::{drain_pending_own_with, grown, present, present_with, DrawError, Drawn, Game, Made, Pages, Shared, Texture};
     use crate::unicode::glyphs::Glyph;
     use eu4_harmony_core_fonts::tone::Tone;
     use std::cell::Cell;
@@ -691,6 +720,7 @@ mod tests {
                 return Err("device lost".into());
             }
             let mut next = Memory::new(size);
+            next.fail_put = self.fail_put;
             for y in 0..height {
                 for x in 0..width {
                     next.pixels[(y * size.0 + x) as usize] = self.at(x, y);
@@ -1117,13 +1147,60 @@ mod tests {
         assert!(world.updated_own.is_empty());
         assert!(!pages.lock().pages.pages[&WRAPPER].0.pending_own.is_empty());
 
-        // Recover growth: after the 1-frame backoff ticks down, the page grows
-        // and backfills 'e' into `FONT`'s own glyph table.
-        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_grow = false;
+        // Recover growth, but simulate transient upload failure during backfill.
+        {
+            let mut guard = pages.lock();
+            let tex = &mut guard.pages.pages.get_mut(&WRAPPER).unwrap().0.texture;
+            tex.fail_grow = false;
+            tex.fail_put = true;
+        }
+        // Frame 1 ticks down the grow cooldown from 1 -> 0 without growing yet.
         present_with(&pages, &mut world, square(&draws));
+        assert_eq!(pages.lock().size(WRAPPER), Some((32, 32)));
+        // Frame 2 grows 32x32 -> 32x64, then hits `DrawError::Upload` during backfill,
+        // arming a 1-frame backoff while keeping 'e' pending.
         present_with(&pages, &mut world, square(&draws));
         assert_eq!(pages.lock().size(WRAPPER), Some((32, 64)));
+        assert!(world.updated_own.is_empty());
+        assert_eq!(pages.lock().pages.pages[&WRAPPER].0.grow_backoff, 1);
+        assert_eq!(pages.lock().pages.pages[&WRAPPER].0.grow_cooldown, 1);
+
+        // Recover upload: Frame 3 must observe the full 1-frame backoff before
+        // retrying backfill; Frame 4 backfills 'e', resets `grow_backoff` to 0,
+        // and clears `GROW`.
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = false;
+        present_with(&pages, &mut world, square(&draws));
+        assert!(world.updated_own.is_empty(), "backfill must wait the full 1-frame cooldown");
+        present_with(&pages, &mut world, square(&draws));
         assert_eq!(world.updated_own.len(), 1);
         assert_eq!(world.updated_own[0].1[0].0, b'e');
+        assert_eq!(pages.lock().pages.pages[&WRAPPER].0.grow_backoff, 0);
+        assert_eq!(pages.lock().pages.pages[&WRAPPER].0.grow_cooldown, 0);
+        assert_eq!(pages.due.load(std::sync::atomic::Ordering::Acquire) & super::GROW, 0);
+    }
+
+    #[test]
+    fn drain_pending_own_completes_multi_step_growth_in_one_call_and_stops_on_cooldown() {
+        let pages = pages((32, 32), Some((64, 64)), false);
+        let mut world = World::default();
+        let draws = Cell::new(0);
+        {
+            let mut guard = pages.lock();
+            for c in 0..4u32 {
+                guard.glyph_in(WRAPPER, 'a' as u32 + c, Tone::Light, square(&draws)).unwrap();
+            }
+            // 6 deferred glyphs require two growth steps (32x32 -> 32x64 -> 64x64).
+            guard.defer_own_glyphs(
+                WRAPPER,
+                FONT,
+                Tone::Dark,
+                vec![(b'e', 'e' as u32), (b'f', 'f' as u32), (b'g', 'g' as u32), (b'h', 'h' as u32), (b'i', 'i' as u32), (b'j', 'j' as u32)],
+            );
+        }
+        drain_pending_own_with(&pages, &mut world, square(&draws));
+        assert_eq!(pages.lock().size(WRAPPER), Some((64, 64)));
+        assert_eq!(world.updated_own.iter().map(|(_, g)| g.len()).sum::<usize>(), 6);
+        assert!(pages.lock().pages.pages[&WRAPPER].0.pending_own.is_empty());
+        assert_eq!(pages.due.load(std::sync::atomic::Ordering::Acquire) & super::GROW, 0);
     }
 }

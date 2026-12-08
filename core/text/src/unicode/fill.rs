@@ -706,8 +706,14 @@ fn write_own_glyph(m: &Memory, font: usize, byte: u8, glyph: Glyph) -> eu4_harmo
 /// (for example under Proton/Wine without system fallback fonts) is overwritten
 /// with `?` (or cleared for control/NBSP/SHY slots) so stale bitmap UV
 /// coordinates can never sample random pixels from the new system page.
-fn commit_own_glyphs(m: &Memory, font: usize, prepared: &[Option<Glyph>; 256]) -> eu4_harmony_core_base::Result<()> {
+///
+/// When `b'?'` itself was deferred onto a full shared page, any pre-existing
+/// non-invisible slot that lacks a system glyph is also appended to `deferred`
+/// as `(byte, '?' as u32)` so it receives the real `?` glyph after growth
+/// instead of staying permanently blank.
+fn commit_own_glyphs(m: &Memory, font: usize, prepared: &[Option<Glyph>; 256], deferred: &mut Vec<(u8, u32)>) -> eu4_harmony_core_base::Result<()> {
     let fallback = prepared[b'?' as usize].unwrap_or_default();
+    let fallback_deferred = prepared[b'?' as usize].is_none() && deferred.iter().any(|&(b, _)| b == b'?');
     for byte in 0x00u8..0x20 {
         let slot = font + OWN_GLYPHS + byte as usize * 8;
         let record = m.ptr(slot)?;
@@ -733,6 +739,9 @@ fn commit_own_glyphs(m: &Memory, font: usize, prepared: &[Option<Glyph>; 256]) -
                     }
                 } else {
                     unsafe { *(record as *mut Glyph) = fallback };
+                    if fallback_deferred && !deferred.iter().any(|&(b, _)| b == byte) {
+                        deferred.push((byte, '?' as u32));
+                    }
                 }
             }
         }
@@ -844,7 +853,7 @@ fn loaded(font: usize) -> bool {
                 None
             }
         };
-        let PreparedOwnGlyphs { prepared, deferred, result: prefill_result } = prepare_own_glyphs(wrapper, &mut pages, tone, created_new_page.is_none());
+        let PreparedOwnGlyphs { prepared, mut deferred, result: prefill_result } = prepare_own_glyphs(wrapper, &mut pages, tone, created_new_page.is_none());
         if let Err(e) = prefill_result {
             if created_new_page.is_some() {
                 pages.destroyed(wrapper);
@@ -893,7 +902,7 @@ fn loaded(font: usize) -> bool {
             apply_font_scale(font, scale_plan);
         }
         pages.draws_from(font, wrapper, tone);
-        commit_own_glyphs(&m, font, &prepared)?;
+        commit_own_glyphs(&m, font, &prepared, &mut deferred)?;
         if !deferred.is_empty() {
             log!("fill: font {name:?} ({kind:?}) deferred {} Windows-1252 glyphs until the shared page grows on the main thread", deferred.len());
             pages.defer_own_glyphs(wrapper, font, tone, deferred);
@@ -956,15 +965,23 @@ impl Game<PageTexture> for InGame<'_> {
     }
 
     fn update_own_glyphs(&mut self, font: usize, glyphs: &[(u8, Glyph)]) -> eu4_harmony_core_base::Result<()> {
+        let mut wrote_any = false;
+        let mut result = Ok(());
         for &(byte, glyph) in glyphs {
-            write_own_glyph(self.m, font, byte, glyph)?;
+            match write_own_glyph(self.m, font, byte, glyph) {
+                Ok(()) => wrote_any = true,
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
         }
-        if !glyphs.is_empty() {
+        if wrote_any {
             unsafe {
                 std::ptr::write_bytes((font + objects::font::TEXT_KEYS) as *mut i32, 0, objects::font::TEXT_SLOTS);
             }
         }
-        Ok(())
+        result
     }
 }
 
@@ -1004,6 +1021,14 @@ pub fn want_room_everywhere() {
 pub fn grow_pages() {
     let m = eu4_harmony_core_native::hooked_memory();
     pages::present_with(&PAGES, &mut InGame { m: &m }, draw);
+}
+
+/// Finishes any deferred shared-page growth and Windows-1252 own-glyph
+/// backfills on the main thread before post-loading UI construction renders
+/// cached button textures.
+pub fn drain_pending_own_pages() {
+    let m = eu4_harmony_core_native::hooked_memory();
+    pages::drain_pending_own_with(&PAGES, &mut InGame { m: &m }, draw);
 }
 
 fn destroy_before(call: &mut Call) {
@@ -1186,7 +1211,9 @@ mod tests {
         let mut prepared = [None; 256];
         prepared[b'?' as usize] = Some(system_q);
 
-        commit_own_glyphs(&m, font.at(), &prepared).unwrap();
+        let mut deferred = Vec::new();
+        commit_own_glyphs(&m, font.at(), &prepared, &mut deferred).unwrap();
+        assert!(deferred.is_empty());
 
         assert_eq!(q_record, system_q);
         assert_eq!(missing_record, system_q, "missing printable Win-1252 glyph must fall back to '?' instead of keeping stale .fnt UV");
@@ -1195,5 +1222,13 @@ mod tests {
         assert_eq!(tab_record.advance, 32, "zero-size tab advance must be preserved");
         assert_eq!(nbsp_zero.advance, 6, "zero-size NBSP must not be overwritten with visible '?'");
         assert_eq!(shy_bmp, Glyph::default(), "bitmap SHY must be cleared instead of overwritten with visible '?'");
+
+        // When `b'?'` itself was deferred on a full shared page, any missing
+        // visible pre-existing slot must also be queued for '?' backfill.
+        let prepared_without_q = [None; 256];
+        let mut deferred_with_q = vec![(b'?', '?' as u32)];
+        commit_own_glyphs(&m, font.at(), &prepared_without_q, &mut deferred_with_q).unwrap();
+        assert!(deferred_with_q.contains(&(0x8a, '?' as u32)));
+        assert!(!deferred_with_q.iter().any(|&(b, _)| b == 0xa0 || b == 0xad || b == 0x7f));
     }
 }

@@ -8,11 +8,13 @@
 //! framework's bootstrap, and once more together at the main menu, with the
 //! stretches that lie between them (`main` up to the engine's Init, the rest
 //! of InitGame after the flags). A save's load is logged at every load. The
-//! observers only read the clock.
+//! observers only read the clock, plus an optional main-thread hook right
+//! before the main menu starts building its interface.
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// One function timed: where, its bytes, how many arguments it reads, what it
@@ -69,8 +71,21 @@ fn index(call: &Call) -> Option<usize> {
     TIMED.iter().position(|t| t.rva == rva)
 }
 
+static BEFORE_MAIN_MENU: OnceLock<fn()> = OnceLock::new();
+
+/// Registers a callback invoked on the main thread right before `0x206260`
+/// begins building the main menu interface after loading finishes.
+pub fn set_before_main_menu(f: fn()) {
+    let _ = BEFORE_MAIN_MENU.set(f);
+}
+
 fn began(call: &mut Call) {
     let Some(i) = index(call) else { return };
+    if TIMED[i].rva == MAIN_MENU_PART && eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        if let Some(&f) = BEFORE_MAIN_MENU.get() {
+            f();
+        }
+    }
     let now = eu4_harmony_core_base::since_bootstrap();
     RUNNING.with(|r| r.borrow_mut().push((i, now)));
 }

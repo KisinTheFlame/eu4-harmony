@@ -79,9 +79,11 @@ fn wire_all() {
     });
     render::drawing::set_poll_save_data(session::saves::poll_live);
     framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
+    speed::loading_times::set_before_main_menu(|| base::guarded("font pages", text::unicode::drain_pending_own_pages));
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
         on_main_menu_frame: |frontend, show_corner| {
+            base::guarded("font pages", text::unicode::grow_pages);
             text::unicode::log_once();
             safe_point::main_menu_frame(frontend);
             speed::loading_times::log_main_menu();

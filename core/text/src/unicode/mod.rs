@@ -49,6 +49,12 @@ pub fn grow_pages() {
     fill::grow_pages();
 }
 
+/// Drains deferred shared-page growth and Windows-1252 own-glyph backfills on
+/// the main thread before post-loading UI widgets build cached button textures.
+pub fn drain_pending_own_pages() {
+    fill::drain_pending_own_pages();
+}
+
 /// Registers a callback invoked when a font page replaces `*wrapper` directly.
 pub fn set_on_texture_replaced(f: fn(usize, usize)) {
     fill::set_on_texture_replaced(f);
