@@ -32,6 +32,7 @@ mod pages;
 mod panels;
 mod reformation_centers;
 mod reset_leaks;
+mod ruler_personalities;
 mod save_checksum;
 mod session_interface;
 mod sprite_types;
@@ -230,6 +231,7 @@ const REPAIRS: &[Repair] = &[
     masks::REPAIR,
     coalitions::REPAIR,
     threat_balance::REPAIR,
+    ruler_personalities::REPAIR,
     ai_draws::REPAIR,
     names::REPAIR,
     supporters::REPAIR,
