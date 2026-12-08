@@ -30,7 +30,7 @@ use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, RwLock};
+use std::sync::{mpsc, Arc, LazyLock, Mutex, RwLock};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadDirectoryChangesW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME,
@@ -115,6 +115,10 @@ resume!(FIND_RESUME: FIND_ASKED_AT = FIND_ASKED);
 /// Not the listings' to answer: the game's stat answers.
 const LEFT: i32 = -1;
 
+/// Cap on simultaneous permanent directory watcher threads; any additional
+/// search-path folders fall back cleanly to the game's `stat`.
+const MAX_WATCHED_ROOTS: usize = 64;
+
 /// Watched roots keyed by normalized path so remounts reuse existing watches
 /// instead of spawning duplicate threads, plus a pointer fast-path storing the
 /// path string alongside the result so address reuse cannot poison new roots.
@@ -124,15 +128,157 @@ struct RootTable {
     by_path: HashMap<String, Option<Arc<DirectoryCache>>>,
 }
 
-static ROOTS: RwLock<Option<RootTable>> = RwLock::new(None);
-/// Serializes first-time watcher setup outside `ROOTS.write()` so a watcher
-/// thread failing and calling `forget()` (`ROOTS.write()`) can never deadlock
-/// against a caller waiting for a new watcher thread to arm.
-static WATCH_INIT: Mutex<()> = Mutex::new(());
-/// Cap on simultaneous permanent directory watcher threads; any additional
-/// search-path folders fall back cleanly to the game's `stat`.
-const MAX_WATCHED_ROOTS: usize = 64;
-static WATCHED_ROOTS: AtomicUsize = AtomicUsize::new(0);
+/// Lifecycle handle given to a [`DirWatcher`] for one root. Dropping an
+/// armed handle automatically invokes [`Self::lost`] (so even a panicking
+/// watcher thread never leaves a stale root in [`WatchedRoots`]) and releases
+/// its watcher slot. Call [`Self::abort_before_publish`] when arming fails
+/// before `start()` returns `false` so the slot is freed without locking
+/// `RootTable`.
+struct WatchHandle {
+    root: Arc<DirectoryCache>,
+    dead: Arc<AtomicBool>,
+    watched: Arc<AtomicUsize>,
+    table: Option<Arc<RwLock<RootTable>>>,
+}
+
+impl WatchHandle {
+    fn root(&self) -> &Arc<DirectoryCache> {
+        &self.root
+    }
+
+    fn lost(&mut self) {
+        self.root.invalidate_all();
+        self.dead.store(true, Ordering::Release);
+        if let Some(table) = self.table.take() {
+            forget_in(&table, &self.root);
+        }
+    }
+
+    /// Marks the handle dead without touching `RootTable` and drops it to
+    /// release its watcher slot before returning `false` from `start()`.
+    fn abort_before_publish(mut self) {
+        self.dead.store(true, Ordering::Release);
+        self.table = None;
+    }
+}
+
+impl Drop for WatchHandle {
+    fn drop(&mut self) {
+        if self.table.is_some() {
+            self.lost();
+        }
+        self.watched.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Internal seam for arming and running directory change notifications on a
+/// root: [`Win32DirWatcher`] in production, deterministic in-process adapters
+/// in unit tests.
+trait DirWatcher: Send + Sync + 'static {
+    /// Arms watching for `handle.root()` before returning `true`, or returns
+    /// `false` if watching could not start (dropping `handle` releases its slot).
+    fn start(&self, handle: WatchHandle) -> bool;
+}
+
+/// Owns all watched search-path roots, watcher slot accounting, lock ordering,
+/// pre-publish failure handoff, and synchronous write-hook invalidation behind
+/// one testable interface.
+struct WatchedRoots<W: DirWatcher> {
+    watcher: W,
+    max_roots: usize,
+    table: Arc<RwLock<RootTable>>,
+    /// Serializes first-time watcher setup outside `table.write()` so a watcher
+    /// failing and invoking `WatchHandle::lost()` can never AB-BA deadlock
+    /// against a caller waiting for a new watcher to arm.
+    init: Mutex<()>,
+    watched: Arc<AtomicUsize>,
+}
+
+impl<W: DirWatcher> WatchedRoots<W> {
+    fn new(watcher: W, max_roots: usize) -> Self {
+        Self { watcher, max_roots, table: Arc::new(RwLock::new(RootTable::default())), init: Mutex::new(()), watched: Arc::new(AtomicUsize::new(0)) }
+    }
+
+    /// Resolves `path` (associated with PhysFS root pointer `ptr`) to its
+    /// watched [`DirectoryCache`], starting a watcher at most once per
+    /// normalized path and falling back to `None` when unwatched or lost.
+    fn resolve(&self, ptr: usize, path: &str) -> Option<Arc<DirectoryCache>> {
+        if let Some((cached_path, found)) = self.table.read().unwrap_or_else(|e| e.into_inner()).by_ptr.get(&ptr) {
+            if cached_path == path {
+                return found.clone();
+            }
+        }
+        let key = path.to_ascii_lowercase();
+        let _init_guard = self.init.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut table = self.table.write().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_path, found)) = table.by_ptr.get(&ptr) {
+                if cached_path == path {
+                    return found.clone();
+                }
+            }
+            if let Some(existing) = table.by_path.get(&key).cloned() {
+                table.by_ptr.insert(ptr, (path.to_owned(), existing.clone()));
+                return existing;
+            }
+        }
+        // Start the watcher without holding `table.write()` so an existing or
+        // newly failing watcher calling `WatchHandle::lost()` cannot AB-BA
+        // deadlock against the arming wait. The shared `dead` flag closes the
+        // publication TOCTOU window where `lost()` runs before insertion below.
+        let dead = Arc::new(AtomicBool::new(false));
+        let made = if path.ends_with('\\') && path.is_ascii() {
+            if self.watched.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < self.max_roots).then_some(n + 1)).is_ok() {
+                let root = Arc::new(DirectoryCache::new(path));
+                let handle =
+                    WatchHandle { root: Arc::clone(&root), dead: Arc::clone(&dead), watched: Arc::clone(&self.watched), table: Some(Arc::clone(&self.table)) };
+                self.watcher.start(handle).then_some(root)
+            } else {
+                log_once!("listed-folders: reached watcher limit ({}); remaining roots left to the game's stat", self.max_roots);
+                None
+            }
+        } else {
+            None
+        };
+        let mut table = self.table.write().unwrap_or_else(|e| e.into_inner());
+        let made = made.filter(|_| !dead.load(Ordering::Acquire));
+        if made.is_none() {
+            log!("listed-folders: {path:?} left to the game's stat");
+        }
+        table.by_path.insert(key, made.clone());
+        table.by_ptr.insert(ptr, (path.to_owned(), made.clone()));
+        made
+    }
+
+    fn invalidate_written(&self, write_dir: &str, relative_path: &str) {
+        let caches: Vec<Arc<DirectoryCache>> = {
+            let table = self.table.read().unwrap_or_else(|e| e.into_inner());
+            table.by_path.values().flatten().cloned().collect()
+        };
+        DirectoryCache::invalidate_written(caches.iter().map(Arc::as_ref), write_dir, relative_path);
+    }
+
+    #[cfg(test)]
+    fn active_watchers(&self) -> usize {
+        self.watched.load(Ordering::Acquire)
+    }
+}
+
+fn forget_in(table: &RwLock<RootTable>, root: &Arc<DirectoryCache>) {
+    let mut table = table.write().unwrap_or_else(|e| e.into_inner());
+    for (_, slot) in table.by_ptr.values_mut() {
+        if slot.as_ref().is_some_and(|r| Arc::ptr_eq(r, root)) {
+            *slot = None;
+        }
+    }
+    for slot in table.by_path.values_mut() {
+        if slot.as_ref().is_some_and(|r| Arc::ptr_eq(r, root)) {
+            *slot = None;
+        }
+    }
+}
+
+static ROOTS: LazyLock<WatchedRoots<Win32DirWatcher>> = LazyLock::new(|| WatchedRoots::new(Win32DirWatcher, MAX_WATCHED_ROOTS));
 
 fn root(name: *const c_char) -> Option<Arc<DirectoryCache>> {
     let cstr = unsafe { CStr::from_ptr(name) };
@@ -143,42 +289,7 @@ fn root(name: *const c_char) -> Option<Arc<DirectoryCache>> {
             return None;
         }
     };
-    if let Some((cached_path, found)) = ROOTS.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|t| t.by_ptr.get(&(name as usize))) {
-        if cached_path == path {
-            return found.clone();
-        }
-    }
-    let key = path.to_ascii_lowercase();
-    let _init_guard = WATCH_INIT.lock().unwrap_or_else(|e| e.into_inner());
-    {
-        let mut table = ROOTS.write().unwrap_or_else(|e| e.into_inner());
-        let table = table.get_or_insert_with(RootTable::default);
-        if let Some((cached_path, found)) = table.by_ptr.get(&(name as usize)) {
-            if cached_path == path {
-                return found.clone();
-            }
-        }
-        if let Some(existing) = table.by_path.get(&key).cloned() {
-            table.by_ptr.insert(name as usize, (path.to_owned(), existing.clone()));
-            return existing;
-        }
-    }
-    // Start the watcher without holding `ROOTS.write()` so an existing watcher
-    // thread entering `forget()` cannot AB-BA deadlock against the ready wait.
-    // A shared `dead` flag closes the publication TOCTOU window where the new
-    // watcher fails and calls `forget()` before `ROOTS.write()` inserts `made`.
-    let dead = Arc::new(AtomicBool::new(false));
-    let made = (path.ends_with('\\') && path.is_ascii()).then(|| Arc::new(DirectoryCache::new(path)));
-    let made = made.filter(|root| watch(root.clone(), dead.clone()));
-    let mut table = ROOTS.write().unwrap_or_else(|e| e.into_inner());
-    let table = table.get_or_insert_with(RootTable::default);
-    let made = made.filter(|_| !dead.load(Ordering::Acquire));
-    if made.is_none() {
-        log!("listed-folders: {path:?} left to the game's stat");
-    }
-    table.by_path.insert(key, made.clone());
-    table.by_ptr.insert(name as usize, (path.to_owned(), made.clone()));
-    made
+    ROOTS.resolve(name as usize, path)
 }
 
 /// The path in lower case into `out`, if the listings can answer for it:
@@ -187,166 +298,145 @@ fn lowered<'a>(path: &[u8], out: &'a mut [u8; 512]) -> Option<&'a str> {
     lowered_relative(path, false, out)
 }
 
-/// Watches `root` for names made, removed or renamed below it, from before
-/// this returns; false if Windows will not or the watcher limit is reached.
+/// Production [`DirWatcher`] backed by Windows `ReadDirectoryChangesW`.
 ///
 /// The watcher thread itself arms the first `ReadDirectoryChangesW` so pending
 /// overlapped I/O belongs to that long-lived thread (never canceled when a
 /// short-lived pool or loading thread exits) and never leaks a pending kernel
 /// buffer if thread creation fails.
-fn watch(root: Arc<DirectoryCache>, dead: Arc<AtomicBool>) -> bool {
-    struct Watch {
-        folder: HANDLE,
-        overlapped: OVERLAPPED,
-        pending: bool,
-        /// 8 KiB buffer; overflow returns `bytes == 0` and safely invalidates
-        /// all cached listings for this root.
-        buffer: [u32; 2048],
-    }
-    impl Drop for Watch {
-        fn drop(&mut self) {
-            if self.pending && !self.folder.is_null() && self.folder != INVALID_HANDLE_VALUE {
-                unsafe {
-                    CancelIoEx(self.folder, &self.overlapped);
-                    let mut bytes = 0;
-                    let _ = GetOverlappedResult(self.folder, &self.overlapped, &mut bytes, 1);
-                }
-                self.pending = false;
-            }
-            if !self.folder.is_null() && self.folder != INVALID_HANDLE_VALUE {
-                unsafe { CloseHandle(self.folder) };
-            }
-            if !self.overlapped.hEvent.is_null() {
-                unsafe { CloseHandle(self.overlapped.hEvent) };
-            }
-        }
-    }
-    struct SlotGuard;
-    impl Drop for SlotGuard {
-        fn drop(&mut self) {
-            WATCHED_ROOTS.fetch_sub(1, Ordering::Relaxed);
-        }
-    }
-    let prev = WATCHED_ROOTS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < MAX_WATCHED_ROOTS).then_some(n + 1));
-    if prev.is_err() {
-        log_once!("listed-folders: reached watcher limit ({MAX_WATCHED_ROOTS}); remaining roots left to the game's stat");
-        return false;
-    }
-    let slot = SlotGuard;
+struct Win32DirWatcher;
 
-    let wide: Vec<u16> = root.path().encode_utf16().chain([0]).collect();
-    let folder = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            FILE_LIST_DIRECTORY,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-            std::ptr::null_mut(),
-        )
-    };
-    if folder == INVALID_HANDLE_VALUE {
-        return false;
-    }
-    let mut watch = Box::new(Watch { folder, overlapped: unsafe { std::mem::zeroed() }, pending: false, buffer: [0; 2048] });
-    // Manual-reset event (`bManualReset = 1`) as required by Win32 OVERLAPPED
-    // / GetOverlappedResult.
-    watch.overlapped.hEvent = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-    if watch.overlapped.hEvent.is_null() {
-        return false;
-    }
-    let watch = SendWatch(watch);
-    let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
-    let spawned = std::thread::Builder::new().name("harmony-dir-watch".into()).spawn(move || {
-        let _slot = slot;
-        let mut w = watch.into_inner();
-        let ask = |w: &mut Watch| {
-            let ok = unsafe {
-                ReadDirectoryChangesW(
-                    w.folder,
-                    w.buffer.as_mut_ptr() as *mut c_void,
-                    std::mem::size_of_val(&w.buffer) as u32,
-                    1,
-                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME,
-                    std::ptr::null_mut(),
-                    &mut w.overlapped,
-                    None,
-                ) != 0
-            };
-            w.pending = ok;
-            ok
+impl DirWatcher for Win32DirWatcher {
+    fn start(&self, mut handle: WatchHandle) -> bool {
+        let wide: Vec<u16> = handle.root().path().encode_utf16().chain([0]).collect();
+        let folder = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_LIST_DIRECTORY,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            )
         };
-        let armed = ask(&mut w);
-        let _ = ready_tx.send(armed);
-        if !armed {
-            dead.store(true, Ordering::Release);
-            return;
+        if folder == INVALID_HANDLE_VALUE {
+            handle.abort_before_publish();
+            return false;
         }
-        loop {
-            let mut bytes = 0;
-            if unsafe { GetOverlappedResult(w.folder, &w.overlapped, &mut bytes, 1) } == 0 {
-                root.invalidate_all();
-                log!("listed-folders: watching {:?} failed; left to the game's stat from now", root.path());
-                dead.store(true, Ordering::Release);
-                forget(&root);
-                return;
-            }
-            w.pending = false;
-            if bytes == 0 {
-                root.invalidate_all();
-            } else if let Some(paths) = changes(&w.buffer, bytes as usize) {
-                for path in paths {
-                    match lowered_relative(path.as_bytes(), true, &mut [0; 512]) {
-                        Some(lower) => root.invalidate_path(lower),
-                        None => root.invalidate_all(),
-                    }
-                }
-            } else {
-                root.invalidate_all();
-            }
+        let mut watch = Box::new(Watch { folder, overlapped: unsafe { std::mem::zeroed() }, pending: false, buffer: [0; 2048] });
+        // Manual-reset event (`bManualReset = 1`) as required by Win32 OVERLAPPED
+        // / GetOverlappedResult.
+        watch.overlapped.hEvent = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if watch.overlapped.hEvent.is_null() {
+            handle.abort_before_publish();
+            return false;
+        }
+        let watch = SendWatch(watch);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
+        let spawned = std::thread::Builder::new().name("harmony-dir-watch".into()).spawn(move || {
+            let mut w = watch.into_inner();
+            let ask = |w: &mut Watch| {
+                let ok = unsafe {
+                    ReadDirectoryChangesW(
+                        w.folder,
+                        w.buffer.as_mut_ptr() as *mut c_void,
+                        std::mem::size_of_val(&w.buffer) as u32,
+                        1,
+                        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME,
+                        std::ptr::null_mut(),
+                        &mut w.overlapped,
+                        None,
+                    ) != 0
+                };
+                w.pending = ok;
+                ok
+            };
             if !ask(&mut w) {
-                root.invalidate_all();
-                log!("listed-folders: re-arming watch on {:?} failed ({}); left to the game's stat from now", root.path(), std::io::Error::last_os_error());
-                dead.store(true, Ordering::Release);
-                forget(&root);
+                drop(w);
+                handle.abort_before_publish();
+                let _ = ready_tx.send(false);
                 return;
             }
-        }
-    });
-    match spawned {
-        Ok(_) => ready_rx.recv().unwrap_or(false),
-        Err(e) => {
-            log!("listed-folders: cannot spawn watcher thread: {e}; left to the game's stat");
-            false
+            let _ = ready_tx.send(true);
+            loop {
+                let mut bytes = 0;
+                let ok = unsafe { GetOverlappedResult(w.folder, &w.overlapped, &mut bytes, 1) } != 0;
+                w.pending = false;
+                if !ok {
+                    log!("listed-folders: watching {:?} failed; left to the game's stat from now", handle.root().path());
+                    handle.lost();
+                    return;
+                }
+                if bytes == 0 {
+                    handle.root().invalidate_all();
+                } else if let Some(paths) = changes(&w.buffer, bytes as usize) {
+                    for path in paths {
+                        match lowered_relative(path.as_bytes(), true, &mut [0; 512]) {
+                            Some(lower) => handle.root().invalidate_path(lower),
+                            None => handle.root().invalidate_all(),
+                        }
+                    }
+                } else {
+                    handle.root().invalidate_all();
+                }
+                if !ask(&mut w) {
+                    log!(
+                        "listed-folders: re-arming watch on {:?} failed ({}); left to the game's stat from now",
+                        handle.root().path(),
+                        std::io::Error::last_os_error()
+                    );
+                    handle.lost();
+                    return;
+                }
+            }
+        });
+        match spawned {
+            Ok(_) => ready_rx.recv().unwrap_or(false),
+            Err(e) => {
+                log!("listed-folders: cannot spawn watcher thread: {e}; left to the game's stat");
+                false
+            }
         }
     }
 }
 
-struct SendWatch<T>(Box<T>);
+struct Watch {
+    folder: HANDLE,
+    overlapped: OVERLAPPED,
+    pending: bool,
+    /// 8 KiB buffer; overflow returns `bytes == 0` and safely invalidates
+    /// all cached listings for this root.
+    buffer: [u32; 2048],
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if self.pending && !self.folder.is_null() && self.folder != INVALID_HANDLE_VALUE {
+            unsafe {
+                CancelIoEx(self.folder, &self.overlapped);
+                let mut bytes = 0;
+                let _ = GetOverlappedResult(self.folder, &self.overlapped, &mut bytes, 1);
+            }
+            self.pending = false;
+        }
+        if !self.folder.is_null() && self.folder != INVALID_HANDLE_VALUE {
+            unsafe { CloseHandle(self.folder) };
+        }
+        if !self.overlapped.hEvent.is_null() {
+            unsafe { CloseHandle(self.overlapped.hEvent) };
+        }
+    }
+}
+
+struct SendWatch(Box<Watch>);
 // The watch's handles and buffer are its thread's alone once it starts.
-unsafe impl<T> Send for SendWatch<T> {}
+unsafe impl Send for SendWatch {}
 
-impl<T> SendWatch<T> {
+impl SendWatch {
     /// Taken whole, so that a closure moves the watch and not its box alone.
-    fn into_inner(self) -> Box<T> {
+    fn into_inner(self) -> Box<Watch> {
         self.0
-    }
-}
-
-/// A root no longer watched: its paths go to the game's stat.
-fn forget(root: &Arc<DirectoryCache>) {
-    if let Some(table) = ROOTS.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        for (_, slot) in table.by_ptr.values_mut() {
-            if slot.as_ref().is_some_and(|r| Arc::ptr_eq(r, root)) {
-                *slot = None;
-            }
-        }
-        for slot in table.by_path.values_mut() {
-            if slot.as_ref().is_some_and(|r| Arc::ptr_eq(r, root)) {
-                *slot = None;
-            }
-        }
     }
 }
 
@@ -406,12 +496,7 @@ fn invalidate_relative(path: *const c_char) {
     }
     let dir = unsafe { CStr::from_ptr(dir) }.to_string_lossy();
     let path = unsafe { CStr::from_ptr(path) }.to_string_lossy();
-    let caches: Vec<Arc<DirectoryCache>> = {
-        let guard = ROOTS.read().unwrap_or_else(|e| e.into_inner());
-        let Some(table) = guard.as_ref() else { return };
-        table.by_path.values().flatten().cloned().collect()
-    };
-    DirectoryCache::invalidate_written(caches.iter().map(Arc::as_ref), &dir, &path);
+    ROOTS.invalidate_written(&dir, &path);
 }
 
 /// After the game made or removed something through PhysFS: the listings of
@@ -600,10 +685,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("eu4-harmony-listed-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("logs")).unwrap();
-        let root = Arc::new(root_at(&dir));
-        let dead = Arc::new(AtomicBool::new(false));
-        assert!(watch(root.clone(), dead.clone()));
-        assert!(!dead.load(Ordering::Acquire));
+        let path = format!("{}\\", dir.to_string_lossy());
+        let roots = WatchedRoots::new(Win32DirWatcher, 4);
+        let root = roots.resolve(0x1000, &path).expect("real Win32 watcher armed");
+        assert_eq!(roots.active_watchers(), 1);
         assert_eq!(root.kind("logs/game.log"), Ok(None));
         std::fs::write(dir.join("logs").join("game.log"), b"x").unwrap();
         let start = std::time::Instant::now();
@@ -611,6 +696,141 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "never told");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum FakeMode {
+        Keep,
+        FailStart,
+        LoseBeforePublish,
+    }
+
+    struct FakeWatcher {
+        mode: Mutex<FakeMode>,
+        started: AtomicUsize,
+        handles: Mutex<Vec<WatchHandle>>,
+    }
+
+    impl FakeWatcher {
+        fn new(mode: FakeMode) -> Self {
+            Self { mode: Mutex::new(mode), started: AtomicUsize::new(0), handles: Mutex::new(Vec::new()) }
+        }
+
+        fn set_mode(&self, mode: FakeMode) {
+            *self.mode.lock().unwrap() = mode;
+        }
+
+        fn lose_all(&self) {
+            let mut handles = std::mem::take(&mut *self.handles.lock().unwrap());
+            for handle in &mut handles {
+                handle.lost();
+            }
+        }
+
+        fn drop_all_without_calling_lost(&self) {
+            self.handles.lock().unwrap().clear();
+        }
+    }
+
+    impl DirWatcher for FakeWatcher {
+        fn start(&self, mut handle: WatchHandle) -> bool {
+            self.started.fetch_add(1, Ordering::Relaxed);
+            match *self.mode.lock().unwrap() {
+                FakeMode::Keep => {
+                    self.handles.lock().unwrap().push(handle);
+                    true
+                }
+                FakeMode::FailStart => {
+                    handle.abort_before_publish();
+                    false
+                }
+                FakeMode::LoseBeforePublish => {
+                    // Simulates a watcher failing and calling `lost()` before
+                    // `resolve()` re-acquires `table.write()` to publish.
+                    handle.lost();
+                    true
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn watched_roots_deduplicates_remounts_and_handles_pointer_reuse() {
+        let roots = WatchedRoots::new(FakeWatcher::new(FakeMode::Keep), 4);
+        let first = roots.resolve(0x100, "C:\\Game\\").unwrap();
+        // Same path with different case and a different PhysFS pointer reuses the watcher.
+        let remounted = roots.resolve(0x200, "c:\\game\\").unwrap();
+        assert!(Arc::ptr_eq(&first, &remounted));
+        assert_eq!(roots.watcher.started.load(Ordering::Relaxed), 1);
+        assert_eq!(roots.active_watchers(), 1);
+
+        // Reusing an old pointer address for a different path must not return the old cache.
+        let other = roots.resolve(0x100, "C:\\Mod\\").unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+        assert_eq!(roots.watcher.started.load(Ordering::Relaxed), 2);
+        assert_eq!(roots.active_watchers(), 2);
+
+        // Non-trailing-backslash or non-ASCII paths fall back to the game's stat without starting a watcher.
+        assert!(roots.resolve(0x300, "C:\\NoSlash").is_none());
+        assert!(roots.resolve(0x400, "C:\\中文\\").is_none());
+        assert_eq!(roots.watcher.started.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn watched_roots_closes_pre_publish_race_and_forgets_lost_watchers() {
+        // Pre-publish failure TOCTOU: `lost()` runs before `resolve()` publishes,
+        // must not deadlock and must publish `None` while releasing the watcher slot.
+        let roots = WatchedRoots::new(FakeWatcher::new(FakeMode::LoseBeforePublish), 2);
+        assert!(roots.resolve(0x100, "C:\\Race\\").is_none());
+        assert_eq!(roots.active_watchers(), 0);
+        // Subsequent lookups hit the cached `None` without restarting.
+        assert!(roots.resolve(0x200, "c:\\race\\").is_none());
+        assert_eq!(roots.watcher.started.load(Ordering::Relaxed), 1);
+
+        // Post-publish loss: clears both pointer and path slots and releases watcher slot.
+        roots.watcher.set_mode(FakeMode::Keep);
+        assert!(roots.resolve(0x300, "C:\\Live\\").is_some());
+        assert_eq!(roots.active_watchers(), 1);
+        roots.watcher.lose_all();
+        assert_eq!(roots.active_watchers(), 0);
+        assert!(roots.resolve(0x300, "C:\\Live\\").is_none());
+        assert!(roots.resolve(0x400, "c:\\live\\").is_none());
+
+        // Unexpected WatchHandle drop (e.g. unwinding watcher thread) also forgets the root.
+        assert!(roots.resolve(0x500, "C:\\Panic\\").is_some());
+        assert_eq!(roots.active_watchers(), 1);
+        roots.watcher.drop_all_without_calling_lost();
+        assert_eq!(roots.active_watchers(), 0);
+        assert!(roots.resolve(0x500, "C:\\Panic\\").is_none());
+    }
+
+    #[test]
+    fn watched_roots_enforces_watcher_cap_and_propagates_written_invalidations() {
+        let dir = std::env::temp_dir().join(format!("eu4-harmony-listed-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{}\\", dir.to_string_lossy());
+
+        let roots = WatchedRoots::new(FakeWatcher::new(FakeMode::Keep), 1);
+        let watched = roots.resolve(0x100, &path).unwrap();
+        assert_eq!(roots.active_watchers(), 1);
+        // Second root exceeds cap=1 and falls back cleanly without starting a watcher.
+        assert!(roots.resolve(0x200, "C:\\OverCap\\").is_none());
+        assert_eq!(roots.watcher.started.load(Ordering::Relaxed), 1);
+
+        // Failed start releases its reserved slot immediately.
+        let fail_roots = WatchedRoots::new(FakeWatcher::new(FakeMode::FailStart), 1);
+        assert!(fail_roots.resolve(0x100, "C:\\Fail\\").is_none());
+        assert_eq!(fail_roots.active_watchers(), 0);
+
+        // Write invalidation reaches watched roots synchronously.
+        assert_eq!(watched.kind("save/new.eu4"), Ok(None));
+        std::fs::create_dir_all(dir.join("save")).unwrap();
+        std::fs::write(dir.join("save").join("new.eu4"), b"x").unwrap();
+        roots.invalidate_written(&dir.to_string_lossy(), "save/new.eu4");
+        assert_eq!(watched.kind("save/new.eu4"), Ok(Some(Kind::File)));
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
