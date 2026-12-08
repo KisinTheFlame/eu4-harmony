@@ -37,6 +37,7 @@ mod session_interface;
 mod sprite_types;
 mod supporters;
 mod text_boxes;
+mod threat_balance;
 mod timeline;
 mod trade_nodes;
 mod waiting;
@@ -228,6 +229,7 @@ const REPAIRS: &[Repair] = &[
     canal_text::REPAIR,
     masks::REPAIR,
     coalitions::REPAIR,
+    threat_balance::REPAIR,
     ai_draws::REPAIR,
     names::REPAIR,
     supporters::REPAIR,

@@ -139,6 +139,12 @@ mod tests {
             ("canal_text", Target::Scenario("repairs")),
             ("masks", Target::Scenario("quarantine")),
             ("coalitions", Target::Scenario("quarantine")),
+            (
+                "threat_balance",
+                Target::Exempt(
+                    "zero-divisor branch requires a mod lowering NDefines.NAI.ACCEPTABLE_BALANCE_THREAT_WEIGHT below 1.0; both branches are unit-tested directly on the stub and the nonzero path runs in `long-1800`",
+                ),
+            ),
             ("ai_draws", Target::Scenario("long-1800")),
             ("names", Target::Scenario("campaign")),
             ("supporters", Target::Scenario("repairs")),
