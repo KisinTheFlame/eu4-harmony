@@ -82,3 +82,13 @@
 | `missions`, `decisions` | `0x8d5bd0`, `0x4882c0` | `[0x242bd00]`, `[0x242bb18]` |
 | `history\` (provinces, countries, advisors, diplomacy, wars) | `0x7ea2c0` | `[0x233fea0]` |
 | `events\`, then `on_actions`, `disasters` (in InitGame) | `0x6f3250`, `0x945f70`, `0x47d180` | the event manager `[0x242bbf0]`, `[0x242bd68]`, `[0x242bb10]` |
+
+**Shutdown.**
+
+- Inside `CApplication::Run` (`0x14c2d00`), once the frame loop ends (`app+0x83` or `app+0x2f8` set), it calls `CEU4Application` vtable `+0x50` (`0x212b30`), tears down speech interfaces, and when restarting (`app+0x84 != 0`) calls `CApplication::Restart` (`0x14c3a10`). `CApplication::Restart` destroys the SDL window (`0x1734000` → `0x174f130`, `SDL_DestroyWindow`, at `0x14c3ac5`) and spawns the replacement `eu4.exe` (`CreateProcessA`, at `0x14c3bfc`) before `CApplication::Run` returns.
+- Back in `main` (`0x8757e0`), in order:
+  1. Saves `settings.txt` (`0x155a590`, skipped when restarting), clears commands (`0x14c6220`), writes `trigger_profile.txt` if populated (`0xb9bea0`), clears the active idler (`0x20f9d0`), and frees remaining application globals (`0x206060`).
+  2. Nulls its `unique_ptr<CEU4Application>` (`[rsp+0x60] = 0` at `0x87823d`). As a result, `0x8786d0` → `CEU4Application::~CEU4Application` (`0x1fefa0`) → `CGraphics::~CGraphics` (`0x14dad30`) → `GfxReleaseDevice` (`0x16d96f0`) and `CApplication::~CApplication` (`0x14c0010`) do not run on normal exit (only on C++ exception unwind before `0x87823d`).
+  3. Calls `0x14cfee0`, `0x16fb7c0`, `0x1662cc0`, and `EOS_Shutdown` (`0x169a270`), then `0x872910`.
+  4. Destroys the context owner (`0x1565270`, closing SDL audio and running `POPS_Shutdown`).
+  5. Calls `SteamAPI_Shutdown` (`[0x1b676f0]`), token teardown (`0x170d910`), `0x4e4010`, `PHYSFS_deinit` (`0x1714a60`), and `CTimerManager::~CTimerManager` (`0x14d63b0`), then returns to CRT `exit(0)` / `ExitProcess`.

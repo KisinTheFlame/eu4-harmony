@@ -25,6 +25,7 @@ fn framework() -> Vec<Point> {
     all.extend(eu4_harmony_core_text::points());
     all.extend(eu4_harmony_core_render::points());
     all.extend(eu4_harmony_core_speed::loading_times::points());
+    all.extend(super::shutdown::points());
     all
 }
 
