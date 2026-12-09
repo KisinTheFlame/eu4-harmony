@@ -1,33 +1,40 @@
 //! Reserve `CApplication`'s 140 MiB scratch buffer (`0x14c02b0`: 50 MiB at `+0x330`
 //! and 90 MiB at `+0x338`) with `VirtualAlloc(MEM_RESERVE)` instead of committing
-//! and zero-filling 140 MiB permanently at startup, and commit/decommit each
-//! half on demand around its scoped callers.
+//! and zero-filling 140 MiB permanently at startup, and commit/decommit the
+//! contiguous 140 MiB block on demand around its scoped callers.
 //!
-//! In vanilla, `CApplication::Init` (`0x14c02b0`) allocates `0x8c00000` bytes
-//! via `operator new`, zeroes all 140 MiB with `memset`, stores the base in
-//! `[app+0x340]`, and exposes two sub-buffers:
-//! - `[app+0x330]` (50 MiB, `0x3200000`): handed to `CTextureHandler+0x68` in
-//!   `CGraphics::Init` (`0x14d9a20`) and borrowed inside 15 scoped functions.
-//!   `CTextureHandler::LoadTexture` (`0x16c2980`) already falls back cleanly
-//!   to exact-sized `new`/`delete` when `+0x68 == 0`, so skipping the
-//!   assignment at `0x14daaf9` decouples texture loading from `+0x330`.
-//!   `CTextureHandler::ReloadTexture` (`0x16c4220`) reads `[rdi+0x68]` without
-//!   a null check and may retain zero-copy pointers into that buffer through
-//!   D3D9 texture upload (`0x16c45d4`), so `0x16c4220` is observed in
+//! In vanilla, `CApplication::Init` (`0x14c02b0`) allocates a single contiguous
+//! `0x8c00000`-byte (140 MiB) block via `operator new`, zeroes it with `memset`,
+//! stores the base in `[app+0x340]`, and exposes two nominal sub-buffers:
+//! - `[app+0x330]` (offset `0`, nominally 50 MiB, `0x3200000`): handed to
+//!   `CTextureHandler+0x68` in `CGraphics::Init` (`0x14d9a20`) and borrowed
+//!   inside 15 scoped functions. `CTextureHandler::LoadTexture` (`0x16c2980`)
+//!   already falls back cleanly to exact-sized `new`/`delete` when `+0x68 == 0`,
+//!   so skipping the assignment at `0x14daaf9` decouples texture loading from
+//!   `+0x330`. `CTextureHandler::ReloadTexture` (`0x16c4220`) reads `[rdi+0x68]`
+//!   without a null check and may retain zero-copy pointers into that buffer
+//!   through D3D9 texture upload (`0x16c45d4`), so `0x16c4220` is observed in
 //!   `SMALL_CALLERS` for its full duration and `0x16c43bb` supplies the
-//!   committed 50 MiB base into `r14`.
-//! - `[app+0x338]` (90 MiB, `0x5a00000`): borrowed by exactly 3 functions
-//!   (`0x5cd120`, `0x5ce5f0`, `0x812b10`).
+//!   committed base into `r14`.
+//! - `[app+0x338]` (offset `50 MiB`, 90 MiB, `0x5a00000`): borrowed by 3
+//!   functions (`0x5cd120`, `0x5ce5f0`, `0x812b10`).
 //!
-//! Each half has an independent reference-counted commit guard (`0 -> 1`
-//! calls `VirtualAlloc(MEM_COMMIT, PAGE_READWRITE)`, `1 -> 0` calls
-//! `VirtualFree(MEM_DECOMMIT)`). `~CApplication` (`0x14c0010`) releases the
-//! reserved region with `VirtualFree(MEM_RELEASE)` and zeroes `[app+0x340]` so
-//! the native destructor never passes it to `operator delete`.
+//! Large-map mods can write past the nominal 50 MiB split into the contiguous
+//! trailing 90 MiB (for example `0x12eebf0` writes `width * height * 4` bytes
+//! from `[app+0x330]`, which is 62.5 MiB on a `6400 x 2560` map), which succeeds
+//! in vanilla because the entire 140 MiB allocation is committed together.
+//! Therefore a single reference-counted commit guard covers all 140 MiB
+//! (`0 -> 1` calls `VirtualAlloc(MEM_COMMIT, PAGE_READWRITE)` over `TOTAL_SIZE`,
+//! `1 -> 0` calls `VirtualFree(MEM_DECOMMIT)` over `TOTAL_SIZE`), preserving
+//! vanilla's contiguous-buffer semantics while still saving the full 140 MiB
+//! whenever no scratch caller is active. `~CApplication` (`0x14c0010`) releases
+//! the reserved region with `VirtualFree(MEM_RELEASE)` and zeroes `[app+0x340]`
+//! so the native destructor never passes it to `operator delete`.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::SpeedUp;
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use windows_sys::Win32::System::Memory::{VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE};
@@ -54,25 +61,25 @@ const GRAPHICS_TEXBUF_JE: usize = 0x14daaf9;
 /// Inside `CTextureHandler::ReloadTexture` (`0x16c4220`, whose full lifetime is
 /// guarded via `SMALL_CALLERS` because decoded images may keep zero-copy
 /// pointers into the buffer through D3D9 upload at `0x16c45d4`): loads the
-/// committed 50 MiB base into `r14` right before `PHYSFS_read`, bailing out to
-/// `0x16c44b1` if the 50 MiB commit failed.
+/// committed scratch base into `r14` right before `PHYSFS_read`, bailing out to
+/// `0x16c44b1` if the commit failed on this thread.
 const RELOAD_TEXTURE_CHECK: usize = 0x16c43ab;
 const RELOAD_TEXTURE_BUF: usize = 0x16c43bb;
 const RELOAD_TEXTURE_AFTER_BUF: usize = 0x16c43c7;
 const RELOAD_TEXTURE_BAILOUT: usize = 0x16c44b1;
 
 /// Inside `0x10b6c50` (minimap redraw, whose entry is jump-hooked by
-/// `render::drawing::deferred`): acquires 50 MiB at `+0x330` load and releases
-/// right after both texture-upload paths converge (`0x10b7ea7`, immediately
-/// after `deferred.rs`'s `0x10b7ea0` resume target).
+/// `render::drawing::deferred`): acquires the 140 MiB scratch region at `+0x330`
+/// load and releases right after both texture-upload paths converge (`0x10b7ea7`,
+/// immediately after `deferred.rs`'s `0x10b7ea0` resume target).
 const MINIMAP_ACQUIRE: usize = 0x10b6fa6;
 const MINIMAP_AFTER_ACQUIRE: usize = 0x10b6fb4;
 const MINIMAP_RELEASE: usize = 0x10b7ea7;
 const MINIMAP_AFTER_RELEASE: usize = 0x10b7eae;
 
 /// Inside `0xd7aad0` (file transfer add, whose entry is replaced by
-/// `speed::loading::transfer`): acquires 50 MiB at `+0x330` load and releases
-/// right after the temporary zip builder finishes.
+/// `speed::loading::transfer`): acquires the 140 MiB scratch region at `+0x330`
+/// load and releases right after the temporary zip builder finishes.
 const TRANSFER_ACQUIRE: usize = 0xd7ad6a;
 const TRANSFER_AFTER_ACQUIRE: usize = 0xd7ad78;
 const TRANSFER_RELEASE: usize = 0xd7afbf;
@@ -120,7 +127,7 @@ const SMALL_CALLERS: [ObservedCaller; 14] = [
     ObservedCaller { rva: 0x10d9aa0, bytes: "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", argc: 1, what: "frontend F10 screenshot uses 50 MiB scratch" },
     ObservedCaller { rva: 0x1115350, bytes: "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", argc: 1, what: "gamesetup transfer receive uses 50 MiB scratch" },
     ObservedCaller { rva: 0x11c0930, bytes: "48 89 5c 24 20 44 88 44 24 18 48 89 4c 24 08 55 56 57", argc: 4, what: "save description parser uses 50 MiB scratch" },
-    ObservedCaller { rva: 0x12eebf0, bytes: "48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54", argc: 2, what: "map terrain texture build uses 50 MiB scratch" },
+    ObservedCaller { rva: 0x12eebf0, bytes: "48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54", argc: 2, what: "map terrain texture build uses application scratch" },
     ObservedCaller { rva: 0x1301190, bytes: "48 89 5c 24 20 48 89 4c 24 08 55 56 57 41 54 41 55", argc: 3, what: "map texture builder 2 uses 50 MiB scratch" },
     ObservedCaller { rva: 0x1301330, bytes: "48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54", argc: 3, what: "map texture builder 3 uses 50 MiB scratch" },
     ObservedCaller { rva: 0x16c4220, bytes: "48 89 5c 24 08 48 89 74 24 10 44 88 4c 24 20 55 57", argc: 6, what: "CTextureHandler::ReloadTexture uses 50 MiB scratch" },
@@ -161,7 +168,7 @@ fn points() -> Vec<Point> {
         Point::jump(
             RELOAD_TEXTURE_BUF,
             "44 8b cb 41 b8 01 00 00 00 49 8b d6",
-            "CTextureHandler::ReloadTexture supplies committed 50 MiB scratch base into r14",
+            "CTextureHandler::ReloadTexture supplies committed scratch base into r14",
             reload_texture_buf_stub as *const () as usize,
             &RELOAD_TEXTURE_BUF_RESUME,
         ),
@@ -170,7 +177,7 @@ fn points() -> Vec<Point> {
         Point::jump(
             MINIMAP_ACQUIRE,
             "48 8b 05 a3 4f 37 01 4c 8b b8 30 03 00 00",
-            "minimap redraw commits 50 MiB scratch before writing pixels",
+            "minimap redraw commits 140 MiB scratch before writing pixels",
             minimap_acquire_stub as *const () as usize,
             &MINIMAP_ACQUIRE_RESUME,
         ),
@@ -178,7 +185,7 @@ fn points() -> Vec<Point> {
         Point::jump(
             MINIMAP_RELEASE,
             "48 8b 8f e8 01 00 00",
-            "minimap redraw decommits 50 MiB scratch after texture upload",
+            "minimap redraw decommits 140 MiB scratch after texture upload",
             minimap_release_stub as *const () as usize,
             &MINIMAP_RELEASE_RESUME,
         ),
@@ -186,7 +193,7 @@ fn points() -> Vec<Point> {
         Point::jump(
             TRANSFER_ACQUIRE,
             "48 8b 05 df 11 6b 01 48 8b 90 30 03 00 00",
-            "file transfer add commits 50 MiB scratch before zip build",
+            "file transfer add commits 140 MiB scratch before zip build",
             transfer_acquire_stub as *const () as usize,
             &TRANSFER_ACQUIRE_RESUME,
         ),
@@ -194,18 +201,15 @@ fn points() -> Vec<Point> {
         Point::jump(
             TRANSFER_RELEASE,
             "80 7d d9 00 74 09 48 8b 4d e0 e8 22 e5 9b 00",
-            "file transfer add decommits 50 MiB scratch after zip build",
+            "file transfer add decommits 140 MiB scratch after zip build",
             transfer_release_stub as *const () as usize,
             &TRANSFER_RELEASE_RESUME,
         ),
         Point::keep(TRANSFER_AFTER_RELEASE, "48 8b 4d d0 e8 19 e5 9b 00", "file transfer add continues after scratch decommit"),
     ];
 
-    for c in LARGE_CALLERS {
-        out.push(Point::observe(c.rva, c.bytes, c.what, c.argc, Some(before_large), Some(after_large)));
-    }
-    for c in SMALL_CALLERS {
-        out.push(Point::observe(c.rva, c.bytes, c.what, c.argc, Some(before_small), Some(after_small)));
+    for c in LARGE_CALLERS.into_iter().chain(SMALL_CALLERS) {
+        out.push(Point::observe(c.rva, c.bytes, c.what, c.argc, Some(before_caller), Some(after_caller)));
     }
     out
 }
@@ -213,18 +217,19 @@ fn points() -> Vec<Point> {
 #[derive(Default)]
 struct RegionState {
     base: usize,
+    size: usize,
     active: usize,
 }
 
 impl RegionState {
-    fn acquire(&mut self, size: usize) -> usize {
-        if self.base == 0 {
+    fn acquire(&mut self) -> usize {
+        if self.base == 0 || self.size == 0 {
             return 0;
         }
         if self.active == 0 {
-            let committed = unsafe { VirtualAlloc(self.base as *const c_void, size, MEM_COMMIT, PAGE_READWRITE) };
+            let committed = unsafe { VirtualAlloc(self.base as *const c_void, self.size, MEM_COMMIT, PAGE_READWRITE) };
             if committed.is_null() {
-                log_once!("scratch-buffer: VirtualAlloc(MEM_COMMIT, {size} bytes) failed: {}", std::io::Error::last_os_error());
+                log_once!("scratch-buffer: VirtualAlloc(MEM_COMMIT, {} bytes) failed: {}", self.size, std::io::Error::last_os_error());
                 return 0;
             }
         }
@@ -232,66 +237,59 @@ impl RegionState {
         self.base
     }
 
-    fn release(&mut self, size: usize) {
+    fn release(&mut self) {
         if self.base == 0 || self.active == 0 {
             return;
         }
         self.active -= 1;
         if self.active == 0 {
-            let ok = unsafe { VirtualFree(self.base as *mut c_void, size, MEM_DECOMMIT) };
+            let ok = unsafe { VirtualFree(self.base as *mut c_void, self.size, MEM_DECOMMIT) };
             if ok == 0 {
-                log_once!("scratch-buffer: VirtualFree(MEM_DECOMMIT, {size} bytes) failed: {}", std::io::Error::last_os_error());
+                log_once!("scratch-buffer: VirtualFree(MEM_DECOMMIT, {} bytes) failed: {}", self.size, std::io::Error::last_os_error());
             }
         }
     }
 }
 
-static SMALL_REGION: Mutex<RegionState> = Mutex::new(RegionState { base: 0, active: 0 });
-static LARGE_REGION: Mutex<RegionState> = Mutex::new(RegionState { base: 0, active: 0 });
-static RESERVED_BASE: Mutex<usize> = Mutex::new(0);
+static SCRATCH_REGION: Mutex<RegionState> = Mutex::new(RegionState { base: 0, size: 0, active: 0 });
+
+thread_local! {
+    /// Number of active observer-held scratch references on the current thread.
+    /// Checked by `scratch_region_base` so `CTextureHandler::ReloadTexture`
+    /// never borrows a commit owned exclusively by another thread after a local
+    /// `MEM_COMMIT` failure.
+    static HELD_ON_THREAD: Cell<usize> = const { Cell::new(0) };
+}
 
 #[called_by_game]
 unsafe extern "C" fn reserve_scratch_buffer(app: usize) -> usize {
     // Guard against re-initialization: if we already reserved a block and it
     // is still stored on `app + 0x340`, release it before overwriting.
-    let mut reserved = RESERVED_BASE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
     let base_slot = (app + APP_BASE_OFFSET) as *mut usize;
-    if *reserved != 0 && base_slot.read() == *reserved {
-        release_reserved_locked(&mut reserved, app);
+    if region.base != 0 && base_slot.read() == region.base {
+        release_reserved_locked(&mut region, app);
     }
 
     let ptr = VirtualAlloc(std::ptr::null(), TOTAL_SIZE, MEM_RESERVE, PAGE_NOACCESS) as usize;
     assert!(ptr != 0, "scratch-buffer: VirtualAlloc(MEM_RESERVE, {TOTAL_SIZE} bytes) failed: {}", std::io::Error::last_os_error());
-    *reserved = ptr;
-    {
-        let mut small = SMALL_REGION.lock().unwrap_or_else(|e| e.into_inner());
-        small.base = ptr;
-        small.active = 0;
-    }
-    {
-        let mut large = LARGE_REGION.lock().unwrap_or_else(|e| e.into_inner());
-        large.base = ptr + SMALL_SIZE;
-        large.active = 0;
-    }
+    region.base = ptr;
+    region.size = TOTAL_SIZE;
+    region.active = 0;
     ptr
 }
 
-unsafe fn release_reserved_locked(reserved: &mut usize, app: usize) {
-    let base = *reserved;
+unsafe fn release_reserved_locked(region: &mut RegionState, app: usize) {
+    let base = region.base;
     if base == 0 {
         return;
     }
-    *reserved = 0;
-    {
-        let mut small = SMALL_REGION.lock().unwrap_or_else(|e| e.into_inner());
-        small.base = 0;
-        small.active = 0;
+    if region.active > 0 {
+        log_once!("scratch-buffer: releasing reserved block while {} caller(s) remain active", region.active);
     }
-    {
-        let mut large = LARGE_REGION.lock().unwrap_or_else(|e| e.into_inner());
-        large.base = 0;
-        large.active = 0;
-    }
+    region.base = 0;
+    region.size = 0;
+    region.active = 0;
     if app != 0 {
         let base_slot = (app + APP_BASE_OFFSET) as *mut usize;
         if base_slot.read() == base {
@@ -300,52 +298,46 @@ unsafe fn release_reserved_locked(reserved: &mut usize, app: usize) {
             ((app + APP_LARGE_OFFSET) as *mut usize).write(0);
         }
     }
-    let _ = VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
+    let ok = VirtualFree(base as *mut c_void, 0, MEM_RELEASE);
+    if ok == 0 {
+        log_once!("scratch-buffer: VirtualFree(MEM_RELEASE) failed: {}", std::io::Error::last_os_error());
+    }
 }
 
 fn before_app_dtor(call: &mut Call) {
     let app = call.arg(0);
-    let mut reserved = RESERVED_BASE.lock().unwrap_or_else(|e| e.into_inner());
-    unsafe { release_reserved_locked(&mut reserved, app) };
+    let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe { release_reserved_locked(&mut region, app) };
 }
 
-fn before_small(call: &mut Call) {
-    let mut region = SMALL_REGION.lock().unwrap_or_else(|e| e.into_inner());
-    if region.acquire(SMALL_SIZE) != 0 {
+fn before_caller(call: &mut Call) {
+    let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
+    if region.acquire() != 0 {
+        HELD_ON_THREAD.with(|n| n.set(n.get() + 1));
         call.set_state(1);
     }
 }
 
-fn after_small(call: &mut Call) {
+fn after_caller(call: &mut Call) {
     if call.state() != 0 {
-        let mut region = SMALL_REGION.lock().unwrap_or_else(|e| e.into_inner());
-        region.release(SMALL_SIZE);
-    }
-}
-
-fn before_large(call: &mut Call) {
-    let mut region = LARGE_REGION.lock().unwrap_or_else(|e| e.into_inner());
-    if region.acquire(LARGE_SIZE) != 0 {
-        call.set_state(1);
-    }
-}
-
-fn after_large(call: &mut Call) {
-    if call.state() != 0 {
-        let mut region = LARGE_REGION.lock().unwrap_or_else(|e| e.into_inner());
-        region.release(LARGE_SIZE);
+        HELD_ON_THREAD.with(|n| n.set(n.get().saturating_sub(1)));
+        let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
+        region.release();
     }
 }
 
 #[called_by_game]
-extern "C" fn acquire_small_ptr() -> usize {
-    let mut region = SMALL_REGION.lock().unwrap_or_else(|e| e.into_inner());
-    region.acquire(SMALL_SIZE)
+extern "C" fn acquire_scratch_ptr() -> usize {
+    let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
+    region.acquire()
 }
 
 #[called_by_game]
-extern "C" fn small_region_base() -> usize {
-    let region = SMALL_REGION.lock().unwrap_or_else(|e| e.into_inner());
+extern "C" fn scratch_region_base() -> usize {
+    if HELD_ON_THREAD.with(Cell::get) == 0 {
+        return 0;
+    }
+    let region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
     if region.active > 0 {
         region.base
     } else {
@@ -354,19 +346,19 @@ extern "C" fn small_region_base() -> usize {
 }
 
 #[called_by_game]
-extern "C" fn release_small() {
-    let mut region = SMALL_REGION.lock().unwrap_or_else(|e| e.into_inner());
-    region.release(SMALL_SIZE);
+extern "C" fn release_scratch() {
+    let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
+    region.release();
 }
 
 #[called_by_game]
-extern "C" fn release_transfer_small(owned_heap: u8, buf: usize) {
+extern "C" fn release_transfer_scratch(owned_heap: u8, buf: usize) {
     if owned_heap != 0 {
         if buf != 0 {
             let _ = eu4_harmony_core_native::game_heap::delete(&eu4_harmony_core_native::hooked_memory(), buf, 50_000_000);
         }
     } else {
-        release_small();
+        release_scratch();
     }
 }
 
@@ -383,7 +375,7 @@ extern "C" fn app_init_alloc_stub() {
 }
 
 /// Replaces `0x16c43bb..0x16c43c7` in `CTextureHandler::ReloadTexture`: loads
-/// the 50 MiB region base (already committed by `0x16c4220`'s entry observer)
+/// the scratch region base (already committed by `0x16c4220`'s entry observer)
 /// into `r14`. If the commit failed (`r14 == 0`), jumps to the function's
 /// native bailout at `0x16c44b1`; otherwise replays `mov r9d, ebx; mov r8d, 1;
 /// mov rdx, r14` and resumes at `0x16c43c7`.
@@ -399,52 +391,52 @@ extern "C" fn reload_texture_buf_stub() {
         "jmp qword ptr [rip + {next}]",
         "2:",
         "jmp qword ptr [rip + {bailout}]",
-        base = sym small_region_base,
+        base = sym scratch_region_base,
         next = sym RELOAD_TEXTURE_AFTER_BUF_AT,
         bailout = sym RELOAD_TEXTURE_BAILOUT_AT,
     );
 }
 
 /// Replaces `0x10b6fa6..0x10b6fb4` in `0x10b6c50` (minimap redraw): commits
-/// the 50 MiB region, places its base in `r15`, and resumes at `0x10b6fb4`.
+/// the 140 MiB scratch region, places its base in `r15`, and resumes at `0x10b6fb4`.
 #[unsafe(naked)]
 extern "C" fn minimap_acquire_stub() {
     std::arch::naked_asm!(
         call_rust!(call acquire -> r15),
         "jmp qword ptr [rip + {next}]",
-        acquire = sym acquire_small_ptr,
+        acquire = sym acquire_scratch_ptr,
         next = sym MINIMAP_AFTER_ACQUIRE_AT,
     );
 }
 
 /// Replaces `0x10b7ea7..0x10b7eae` in `0x10b6c50` (minimap redraw): decommits
-/// the 50 MiB region, replays `mov rcx, [rdi + 0x1e8]`, and resumes at `0x10b7eae`.
+/// the 140 MiB scratch region, replays `mov rcx, [rdi + 0x1e8]`, and resumes at `0x10b7eae`.
 #[unsafe(naked)]
 extern "C" fn minimap_release_stub() {
     std::arch::naked_asm!(
         call_rust!(call release),
         "mov rcx, [rdi + 0x1e8]",
         "jmp qword ptr [rip + {next}]",
-        release = sym release_small,
+        release = sym release_scratch,
         next = sym MINIMAP_AFTER_RELEASE_AT,
     );
 }
 
 /// Replaces `0xd7ad6a..0xd7ad78` in `0xd7aad0` (file transfer add): commits
-/// the 50 MiB region, places its base in `rdx`, and resumes at `0xd7ad78`.
+/// the 140 MiB scratch region, places its base in `rdx`, and resumes at `0xd7ad78`.
 #[unsafe(naked)]
 extern "C" fn transfer_acquire_stub() {
     std::arch::naked_asm!(
         call_rust!(call acquire -> rdx),
         "jmp qword ptr [rip + {next}]",
-        acquire = sym acquire_small_ptr,
+        acquire = sym acquire_scratch_ptr,
         next = sym TRANSFER_AFTER_ACQUIRE_AT,
     );
 }
 
 /// Replaces `0xd7afbf..0xd7afce` in `0xd7aad0` (file transfer add): releases
 /// either the fallback heap buffer (`[rbp - 0x27] != 0`) or our committed
-/// 50 MiB region, then resumes at `0xd7afce`.
+/// 140 MiB scratch region, then resumes at `0xd7afce`.
 #[unsafe(naked)]
 extern "C" fn transfer_release_stub() {
     std::arch::naked_asm!(
@@ -455,7 +447,7 @@ extern "C" fn transfer_release_stub() {
             call release
         ),
         "jmp qword ptr [rip + {next}]",
-        release = sym release_transfer_small,
+        release = sym release_transfer_scratch,
         next = sym TRANSFER_AFTER_RELEASE_AT,
     );
 }
@@ -470,11 +462,11 @@ mod tests {
         let ptr = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) } as usize;
         assert_ne!(ptr, 0);
 
-        let mut region = RegionState { base: ptr, active: 0 };
-        assert_eq!(region.acquire(size), ptr);
+        let mut region = RegionState { base: ptr, size, active: 0 };
+        assert_eq!(region.acquire(), ptr);
         assert_eq!(region.active, 1);
         // Nested acquire keeps the region committed.
-        assert_eq!(region.acquire(size), ptr);
+        assert_eq!(region.acquire(), ptr);
         assert_eq!(region.active, 2);
 
         // Verify committed pages are readable and writable.
@@ -486,7 +478,7 @@ mod tests {
         }
 
         // First release decrements refcount but keeps pages committed and intact.
-        region.release(size);
+        region.release();
         assert_eq!(region.active, 1);
         unsafe {
             assert_eq!(*(ptr as *const u8), 0x5a);
@@ -494,14 +486,14 @@ mod tests {
         }
 
         // Final release decommits; a subsequent acquire yields freshly zeroed pages.
-        region.release(size);
+        region.release();
         assert_eq!(region.active, 0);
-        assert_eq!(region.acquire(size), ptr);
+        assert_eq!(region.acquire(), ptr);
         unsafe {
             assert_eq!(*(ptr as *const u8), 0);
             assert_eq!(*((ptr + 4095) as *const u8), 0);
         }
-        region.release(size);
+        region.release();
 
         let freed = unsafe { VirtualFree(ptr as *mut c_void, 0, MEM_RELEASE) };
         assert_ne!(freed, 0);
@@ -510,19 +502,130 @@ mod tests {
     #[test]
     fn region_state_edge_cases_when_uninitialized_or_inactive() {
         let mut empty = RegionState::default();
-        assert_eq!(empty.acquire(64 * 1024), 0);
+        assert_eq!(empty.acquire(), 0);
         assert_eq!(empty.active, 0);
-        empty.release(64 * 1024);
+        empty.release();
         assert_eq!(empty.active, 0);
 
         // Releasing when active == 0 is a no-op even with a non-zero base.
         let size = 64 * 1024;
         let ptr = unsafe { VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) } as usize;
         assert_ne!(ptr, 0);
-        let mut idle = RegionState { base: ptr, active: 0 };
-        idle.release(size);
+        let mut idle = RegionState { base: ptr, size, active: 0 };
+        idle.release();
         assert_eq!(idle.active, 0);
+
+        // Oversized commit fails cleanly without incrementing refcount.
+        let mut oversized = RegionState { base: ptr, size: usize::MAX / 2, active: 0 };
+        assert_eq!(oversized.acquire(), 0);
+        assert_eq!(oversized.active, 0);
+
         let freed = unsafe { VirtualFree(ptr as *mut c_void, 0, MEM_RELEASE) };
         assert_ne!(freed, 0);
+    }
+
+    #[test]
+    fn unified_commit_allows_writes_and_decommits_across_the_50_mib_split() {
+        let ptr = unsafe { VirtualAlloc(std::ptr::null(), TOTAL_SIZE, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+        assert_ne!(ptr, 0);
+
+        let probes = [SMALL_SIZE - 1, SMALL_SIZE, 62 * 1024 * 1024, TOTAL_SIZE - 1];
+        let mut region = RegionState { base: ptr, size: TOTAL_SIZE, active: 0 };
+        assert_eq!(region.acquire(), ptr);
+        assert_eq!(region.acquire(), ptr);
+        unsafe {
+            // Write across the nominal 50 MiB boundary (as `0x12eebf0` does for
+            // maps larger than 50 MiB, e.g. 6400x2560x4 = 62.5 MiB) and near
+            // the end of the 140 MiB block.
+            for (i, &off) in probes.iter().enumerate() {
+                *((ptr + off) as *mut u8) = (i as u8 + 1) * 0x11;
+            }
+        }
+
+        // First release keeps the whole 140 MiB block committed and intact.
+        region.release();
+        assert_eq!(region.active, 1);
+        unsafe {
+            for (i, &off) in probes.iter().enumerate() {
+                assert_eq!(*((ptr + off) as *const u8), (i as u8 + 1) * 0x11);
+            }
+        }
+
+        // Final release decommits all 140 MiB, including pages past 50 MiB.
+        region.release();
+        assert_eq!(region.active, 0);
+        assert_eq!(region.acquire(), ptr);
+        unsafe {
+            for &off in &probes {
+                assert_eq!(*((ptr + off) as *const u8), 0);
+            }
+        }
+        region.release();
+
+        let freed = unsafe { VirtualFree(ptr as *mut c_void, 0, MEM_RELEASE) };
+        assert_ne!(freed, 0);
+    }
+
+    #[test]
+    fn scratch_region_base_requires_current_thread_hold() {
+        // Even if another thread holds `SCRATCH_REGION.active > 0`, a thread
+        // whose own commit failed (`HELD_ON_THREAD == 0`) must receive 0.
+        let ptr = unsafe { VirtualAlloc(std::ptr::null(), 64 * 1024, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+        assert_ne!(ptr, 0);
+        {
+            let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
+            region.base = ptr;
+            region.size = 64 * 1024;
+            region.active = 1;
+        }
+        HELD_ON_THREAD.with(|n| n.set(0));
+        assert_eq!(scratch_region_base(), 0);
+        HELD_ON_THREAD.with(|n| n.set(1));
+        assert_eq!(scratch_region_base(), ptr);
+        HELD_ON_THREAD.with(|n| n.set(0));
+        {
+            let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
+            region.base = 0;
+            region.size = 0;
+            region.active = 0;
+        }
+        let freed = unsafe { VirtualFree(ptr as *mut c_void, 0, MEM_RELEASE) };
+        assert_ne!(freed, 0);
+    }
+
+    #[test]
+    fn release_reserved_clears_app_slots_only_when_base_matches() {
+        let mut fake_app = [0usize; 0x350 / std::mem::size_of::<usize>()];
+        let app = fake_app.as_mut_ptr() as usize;
+        let ptr = unsafe { VirtualAlloc(std::ptr::null(), 64 * 1024, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+        assert_ne!(ptr, 0);
+
+        // Matching base: clears +0x330, +0x338, and +0x340.
+        unsafe {
+            *((app + APP_SMALL_OFFSET) as *mut usize) = ptr;
+            *((app + APP_LARGE_OFFSET) as *mut usize) = ptr + 32 * 1024;
+            *((app + APP_BASE_OFFSET) as *mut usize) = ptr;
+            let mut region = RegionState { base: ptr, size: 64 * 1024, active: 0 };
+            release_reserved_locked(&mut region, app);
+            assert_eq!(region.base, 0);
+            assert_eq!(*((app + APP_SMALL_OFFSET) as *const usize), 0);
+            assert_eq!(*((app + APP_LARGE_OFFSET) as *const usize), 0);
+            assert_eq!(*((app + APP_BASE_OFFSET) as *const usize), 0);
+        }
+
+        // Non-matching base: leaves app slots untouched.
+        let ptr2 = unsafe { VirtualAlloc(std::ptr::null(), 64 * 1024, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+        assert_ne!(ptr2, 0);
+        unsafe {
+            *((app + APP_SMALL_OFFSET) as *mut usize) = 0x1111;
+            *((app + APP_LARGE_OFFSET) as *mut usize) = 0x2222;
+            *((app + APP_BASE_OFFSET) as *mut usize) = 0x3333;
+            let mut region = RegionState { base: ptr2, size: 64 * 1024, active: 0 };
+            release_reserved_locked(&mut region, app);
+            assert_eq!(region.base, 0);
+            assert_eq!(*((app + APP_SMALL_OFFSET) as *const usize), 0x1111);
+            assert_eq!(*((app + APP_LARGE_OFFSET) as *const usize), 0x2222);
+            assert_eq!(*((app + APP_BASE_OFFSET) as *const usize), 0x3333);
+        }
     }
 }
