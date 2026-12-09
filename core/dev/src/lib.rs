@@ -30,6 +30,8 @@ mod memory_account;
 #[cfg(any(test, feature = "dev"))]
 pub mod options;
 #[cfg(feature = "dev")]
+mod pe;
+#[cfg(feature = "dev")]
 mod performance;
 #[cfg(feature = "dev")]
 mod performance_hooks;
