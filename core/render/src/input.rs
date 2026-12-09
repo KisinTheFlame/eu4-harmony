@@ -53,17 +53,18 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
+fn held_virtual_cursor() -> Option<[i32; 2]> {
+    // No player's mouse moves a hidden game's cursor: remote control
+    // holds it from the start.
+    if eu4_harmony_core_base::is_hidden() && state().cursor.is_none() {
+        hold(None);
+    }
+    state().cursor
+}
+
 #[called_by_game]
 unsafe extern "C" fn cursor_at(out: *mut [i32; 2], full_screen: u8, borderless: u8) -> *mut [i32; 2] {
-    let held = || {
-        // No player's mouse moves a hidden game's cursor: remote control
-        // holds it from the start.
-        if eu4_harmony_core_base::is_hidden() && state().cursor.is_none() {
-            hold(None);
-        }
-        state().cursor
-    };
-    match eu4_harmony_core_base::guarded("virtual cursor", held) {
+    match eu4_harmony_core_base::guarded("virtual cursor", held_virtual_cursor) {
         Some(at) => {
             *out = at;
             out
@@ -72,11 +73,115 @@ unsafe extern "C" fn cursor_at(out: *mut [i32; 2], full_screen: u8, borderless: 
     }
 }
 
-/// The cursor as the presentation path keeps what follows it between the
-/// game's reads: the one remote control holds, or else Windows' cursor in
-/// the game's window, in pixels of the frame.
-pub fn cursor_now() -> Option<[i32; 2]> {
-    state().cursor.or_else(window::client_cursor)
+/// A cursor position in Win32 window client-area pixels (`ScreenToClient`,
+/// `WM_MOUSEMOVE` `lParam`, or remote control's virtual cursor).
+///
+/// Kept distinct from [`GameCursor`] so client-area input-pacing coordinates
+/// cannot be silently compared against the game's `0x14e5e50` coordinate space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClientCursor([i32; 2]);
+
+impl ClientCursor {
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self([x, y])
+    }
+
+    /// Unpacks signed 16-bit Win32 client coordinates from a mouse message `lParam`.
+    pub const fn from_lparam(lparam: isize) -> Self {
+        let x = (lparam & 0xffff) as u16 as i16 as i32;
+        let y = ((lparam >> 16) & 0xffff) as u16 as i16 as i32;
+        Self([x, y])
+    }
+
+    pub const fn xy(self) -> [i32; 2] {
+        self.0
+    }
+
+    pub const fn manhattan_distance(self, other: Self) -> i32 {
+        self.0[0].saturating_sub(other.0[0]).saturating_abs().saturating_add(self.0[1].saturating_sub(other.0[1]).saturating_abs())
+    }
+}
+
+/// A cursor position in the game's own `0x14e5e50` coordinate space, matching
+/// what tooltip placement (`0x1415390`) and GUI input preparation (`0x14e9a70`)
+/// read.
+///
+/// In windowed mode (`fullScreen=no`, `borderless=no`), `0x14e5e50` omits
+/// Windows' padded border, so its returned coordinates differ from
+/// [`ClientCursor`] by a constant offset; when unfocused it falls back to
+/// `SDL_GetMouseState`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameCursor([i32; 2]);
+
+impl GameCursor {
+    pub const fn from_raw(xy: [i32; 2]) -> Self {
+        Self(xy)
+    }
+
+    pub const fn xy(self) -> [i32; 2] {
+        self.0
+    }
+
+    /// Scales into GUI units using the game's `cvttss2si` truncation
+    /// (`0x141578b..0x14157b2` and `0x14e9ad6..0x14e9b16`).
+    pub fn to_gui(self, scale: [f32; 2]) -> [i32; 2] {
+        [(self.0[0] as f32 * scale[0]) as i32, (self.0[1] as f32 * scale[1]) as i32]
+    }
+}
+
+/// The cursor in the window's client area (`ScreenToClient`), or the virtual
+/// cursor remote control holds: matches Win32 `WM_MOUSEMOVE` `lParam`
+/// coordinates for L1/L2 input pacing.
+pub fn client_cursor_now() -> Option<ClientCursor> {
+    let cursor = state().cursor;
+    cursor.or_else(window::client_cursor).map(ClientCursor)
+}
+
+/// Resolves the cursor in the game's own `0x14e5e50` coordinate space:
+/// - when remote control holds a virtual cursor, returns it without touching
+///   game memory or Win32 window state;
+/// - reads whether the game uses Windows' cursor (`windows_cursor`), failing
+///   closed (`None`) if the flag cannot be read;
+/// - when `windows_cursor` is true, requires the game's window to be active on
+///   this thread so `0x14e5e50`'s `GetWindowRect(GetActiveWindow())` cannot
+///   read an uninitialized rect mid-day after `WM_KILLFOCUS` before SDL pumps
+///   `FOCUS_LOST`;
+/// - otherwise calls the game's `0x14e5e50` directly (which uses
+///   `SDL_GetMouseState` while unfocused or computes the game's exact windowed
+///   border offset while focused).
+fn resolve_game_cursor(
+    virtual_cursor: Option<[i32; 2]>,
+    windows_cursor: impl FnOnce() -> Option<bool>,
+    window_active: impl FnOnce() -> bool,
+    read_native: impl FnOnce() -> Option<GameCursor>,
+) -> Option<GameCursor> {
+    if let Some(at) = virtual_cursor {
+        return Some(GameCursor::from_raw(at));
+    }
+    if windows_cursor()? && !window_active() {
+        return None;
+    }
+    read_native()
+}
+
+/// The cursor as the game itself reads it (`0x14e5e50`), in the same
+/// coordinate space that tooltip placement (`0x1415390`) and GUI hit-list
+/// preparation (`0x14e9a70`) use. Must be called on the OS main thread.
+pub fn game_cursor(m: &eu4_harmony_core_native::memory::Memory) -> Option<GameCursor> {
+    let virtual_cursor = held_virtual_cursor();
+    resolve_game_cursor(
+        virtual_cursor,
+        || m.u8(m.at(WINDOWS_CURSOR)).ok().map(|v| v != 0),
+        window::is_active,
+        || {
+            if ORIGINAL_CURSOR_AT.address() == 0 {
+                return window::client_cursor().map(GameCursor::from_raw);
+            }
+            let mut out = [0i32; 2];
+            unsafe { ORIGINAL_CURSOR_AT.get()(&mut out, 0, 0) };
+            Some(GameCursor::from_raw(out))
+        },
+    )
 }
 
 /// A screen position: pixels of the frame from its top left corner.
@@ -575,5 +680,121 @@ mod tests {
         assert!(s.present((0, 0)).is_empty());
         assert_eq!(s.frame, Some((1920, 1080)));
         assert_eq!(scale_up((0, 0), (0, 0), 100), (0, 0));
+    }
+
+    #[test]
+    fn cursor_newtypes_unpack_signed_lparam_measure_distance_and_scale_to_gui() {
+        let neg_lparam = ((-20i16 as u16 as isize) << 16) | (-10i16 as u16 as isize);
+        let c = ClientCursor::from_lparam(neg_lparam);
+        assert_eq!(c.xy(), [-10, -20]);
+        assert_eq!(c.manhattan_distance(ClientCursor::new(-6, -15)), 9);
+        assert_eq!(ClientCursor::new(i32::MAX, 0).manhattan_distance(ClientCursor::new(i32::MIN, 0)), i32::MAX);
+
+        assert_eq!(GameCursor::from_raw([1921, 1101]).to_gui([0.5, 0.5]), [960, 550]);
+        assert_eq!(GameCursor::from_raw([536, 286]).to_gui([1.0, 1.0]), [536, 286]);
+    }
+
+    #[test]
+    fn resolve_game_cursor_guards_inactive_window_and_uses_native_source() {
+        let mut flag_checked = false;
+        let mut active_checked = false;
+        let mut called = false;
+        assert_eq!(
+            resolve_game_cursor(
+                Some([320, 240]),
+                || {
+                    flag_checked = true;
+                    Some(true)
+                },
+                || {
+                    active_checked = true;
+                    false
+                },
+                || {
+                    called = true;
+                    Some(GameCursor::from_raw([0, 0]))
+                },
+            ),
+            Some(GameCursor::from_raw([320, 240]))
+        );
+        assert!(
+            !flag_checked && !active_checked && !called,
+            "virtual cursor takes precedence without reading WINDOWS_CURSOR, checking active window, or invoking 0x14e5e50"
+        );
+
+        // Unreadable WINDOWS_CURSOR fails closed without calling GetActiveWindow or 0x14e5e50.
+        assert_eq!(
+            resolve_game_cursor(
+                None,
+                || None,
+                || {
+                    active_checked = true;
+                    true
+                },
+                || {
+                    called = true;
+                    Some(GameCursor::from_raw([1, 2]))
+                },
+            ),
+            None
+        );
+        assert!(!active_checked && !called, "unreadable WINDOWS_CURSOR must fail closed");
+
+        // Mid-day after WM_KILLFOCUS before SDL pumps FOCUS_LOST: WINDOWS_CURSOR
+        // is still set while GetActiveWindow() is no longer the game window.
+        // Calling 0x14e5e50 then would read an uninitialized GetWindowRect.
+        assert_eq!(
+            resolve_game_cursor(
+                None,
+                || Some(true),
+                || {
+                    active_checked = true;
+                    false
+                },
+                || {
+                    called = true;
+                    Some(GameCursor::from_raw([999, 999]))
+                },
+            ),
+            None
+        );
+        assert!(active_checked && !called, "must not call 0x14e5e50 when WINDOWS_CURSOR is set but window is inactive");
+
+        // Active windowed game: delegates to 0x14e5e50 so L1 frames share the
+        // exact windowed border offset that 0x1415390 and 0x14e9a70 used.
+        assert_eq!(
+            resolve_game_cursor(
+                None,
+                || Some(true),
+                || true,
+                || {
+                    called = true;
+                    Some(GameCursor::from_raw([804, 455]))
+                },
+            ),
+            Some(GameCursor::from_raw([804, 455]))
+        );
+        assert!(called);
+
+        // Unfocused after SDL pumped FOCUS_LOST: 0x14e5e50 reads SDL_GetMouseState
+        // (does not call GetActiveWindow), matching full frames.
+        active_checked = false;
+        called = false;
+        assert_eq!(
+            resolve_game_cursor(
+                None,
+                || Some(false),
+                || {
+                    active_checked = true;
+                    false
+                },
+                || {
+                    called = true;
+                    Some(GameCursor::from_raw([800, 450]))
+                },
+            ),
+            Some(GameCursor::from_raw([800, 450]))
+        );
+        assert!(!active_checked && called);
     }
 }

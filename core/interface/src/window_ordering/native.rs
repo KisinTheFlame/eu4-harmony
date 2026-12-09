@@ -7,6 +7,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     points::{GameFunction, Point},
 };
+use eu4_harmony_core_render::input::GameCursor;
 
 const WALK: GameFunction<5> = GameFunction::at(0x14dd7a0);
 const HITS: GameFunction<4> = GameFunction::at(0x14dda50);
@@ -293,14 +294,15 @@ pub(super) fn prepare_lists(m: &Memory) -> Result<()> {
     rebuild_lists(m, scene, None)
 }
 
-/// Scales a client-pixel cursor into GUI scene coordinates using the same
-/// truncation as `0x14e9ad6..0x14e9b16`.
-fn scale_cursor_to_gui(client_cursor: [i32; 2], scale_x: f32, scale_y: f32) -> [f32; 2] {
-    [(client_cursor[0] as f32 * scale_x) as i32 as f32, (client_cursor[1] as f32 * scale_y) as i32 as f32]
+/// Scales a `GameCursor` (`0x14e5e50` space) into GUI scene coordinates using
+/// the same truncation as `0x14e9ad6..0x14e9b16`.
+fn scale_cursor_to_gui(cursor: GameCursor, scale_x: f32, scale_y: f32) -> [f32; 2] {
+    let [x, y] = cursor.to_gui([scale_x, scale_y]);
+    [x as f32, y as f32]
 }
 
-/// Rebuilds the first scene's prepared lists at `client_cursor` when that
-/// scaled GUI point differs from the scene's last prepared cursor
+/// Rebuilds the first scene's prepared lists at `cursor` (`0x14e5e50` space)
+/// when that scaled GUI point differs from the scene's last prepared cursor
 /// (`PREPARED_CURSOR`).
 ///
 /// `0x14e9a70` updates `CURSOR` and immediately runs `0x14defd0` against the
@@ -309,7 +311,7 @@ fn scale_cursor_to_gui(client_cursor: [i32; 2], scale_x: f32, scale_y: f32) -> [
 /// without running `0x14dd010`, moving the cursor onto a scrollable window and
 /// scrolling before the next full frame would otherwise dispatch the first
 /// wheel notch against the stale hit list and leak it to map zoom.
-pub(super) fn prepare_lists_if_cursor_moved(m: &Memory, client_cursor: [i32; 2]) -> Result<()> {
+pub(super) fn prepare_lists_if_cursor_moved(m: &Memory, cursor: GameCursor) -> Result<()> {
     if m.u8(m.at(OTHER_CAMERA))? != 0 {
         return Ok(());
     }
@@ -318,7 +320,7 @@ pub(super) fn prepare_lists_if_cursor_moved(m: &Memory, client_cursor: [i32; 2])
     };
     let scale_x = f32::from_bits(m.u32(scene + CURSOR_SCALE_X)?);
     let scale_y = f32::from_bits(m.u32(scene + CURSOR_SCALE_Y)?);
-    let scaled = scale_cursor_to_gui(client_cursor, scale_x, scale_y);
+    let scaled = scale_cursor_to_gui(cursor, scale_x, scale_y);
     let prev_x = f32::from_bits(m.u32(scene + PREPARED_CURSOR)?);
     let prev_y = f32::from_bits(m.u32(scene + PREPARED_CURSOR + 4)?);
     if scaled[0].to_bits() == prev_x.to_bits() && scaled[1].to_bits() == prev_y.to_bits() {
@@ -422,9 +424,9 @@ mod tests {
 
     #[test]
     fn scale_cursor_to_gui_truncates_like_native_gui_update() {
-        assert_eq!(scale_cursor_to_gui([1920, 1100], 0.5, 0.5), [960.0, 550.0]);
-        assert_eq!(scale_cursor_to_gui([1921, 1101], 0.5, 0.5), [960.0, 550.0]);
-        assert_eq!(scale_cursor_to_gui([536, 286], 1.0, 1.0), [536.0, 286.0]);
+        assert_eq!(scale_cursor_to_gui(GameCursor::from_raw([1920, 1100]), 0.5, 0.5), [960.0, 550.0]);
+        assert_eq!(scale_cursor_to_gui(GameCursor::from_raw([1921, 1101]), 0.5, 0.5), [960.0, 550.0]);
+        assert_eq!(scale_cursor_to_gui(GameCursor::from_raw([536, 286]), 1.0, 1.0), [536.0, 286.0]);
     }
 
     #[test]

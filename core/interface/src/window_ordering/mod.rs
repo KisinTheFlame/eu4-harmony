@@ -8,6 +8,7 @@ mod registry;
 
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
+use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
 use registry::Registry;
 pub use registry::{Identity, Owned};
@@ -276,9 +277,9 @@ pub fn prepare_scene(m: &Memory) -> Result<()> {
 }
 
 /// Refreshes the first scene's prepared lists for an incoming mouse-wheel event
-/// when the cursor has moved since the last prepared draw.
-pub fn prepare_scene_for_wheel(m: &Memory, client_cursor: [i32; 2]) -> Result<()> {
-    native::prepare_lists_if_cursor_moved(m, client_cursor)
+/// when the game cursor (`0x14e5e50` space) has moved since the last prepared draw.
+pub fn prepare_scene_for_wheel(m: &Memory, cursor: GameCursor) -> Result<()> {
+    native::prepare_lists_if_cursor_moved(m, cursor)
 }
 
 /// Returns the foremost visible, live GUI owner in the scene's prepared hit
