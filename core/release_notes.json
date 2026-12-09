@@ -1,6 +1,83 @@
 {
   "releases": [
     {
+      "version": "1.3.1",
+      "languages": {
+        "english": {
+          "summary": "Hotfix for switching between saves on the Single Player setup screen.",
+          "highlights": [
+            {
+              "title": "Harmony fix: switching saves on the setup screen",
+              "detail": "Fixed an issue where clicking another save on the Single Player setup screen could leave no country selected, disable the Play button, and prevent selecting a country after returning to Historical Starts."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Correctif rapide pour le passage d'une sauvegarde à l'autre sur l'écran de préparation solo.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : changement de sauvegarde sur l'écran de préparation",
+              "detail": "Correction d'un problème qui, après avoir cliqué sur une autre sauvegarde dans l'écran solo, pouvait laisser aucun pays sélectionné, désactiver le bouton Jouer et empêcher de sélectionner un pays en revenant aux départs historiques."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Hotfix für das Wechseln zwischen Spielständen auf dem Einzelspieler-Vorbereitungsbildschirm.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: Spielstandwechsel auf dem Vorbereitungsbildschirm",
+              "detail": "Ein Problem wurde behoben, bei dem das Anklicken eines weiteren Spielstands im Einzelspieler-Bildschirm dazu führen konnte, dass kein Land ausgewählt war, die Schaltfläche „Spielen“ deaktiviert blieb und nach der Rückkehr zu den historischen Starts kein Land mehr gewählt werden konnte."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrección rápida al cambiar entre partidas guardadas en la pantalla de preparación de un jugador.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: cambio de partida guardada en la pantalla de preparación",
+              "detail": "Se ha corregido un problema por el que, al hacer clic en otra partida guardada en la pantalla de un jugador, podía quedarse sin ningún país seleccionado, desactivar el botón Jugar e impedir elegir país al volver a los inicios históricos."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "紧急修复单人准备界面切换存档时丢失已选国家的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：单人准备界面切换存档无法选国",
+              "detail": "修复了一个问题，曾导致在单人准备界面切换点击另一个存档后显示「未选择国家」、「开始游戏」按钮变灰，且切回历史开局后也无法重新选择国家。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "緊急修復單人準備介面切換存檔時遺失已選國家的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：單人準備介面切換存檔無法選國",
+              "detail": "修復了一個問題，曾導致在單人準備介面切換點擊另一個存檔後顯示「未選擇國家」、「開始遊戲」按鈕變灰，且切回歷史開局後也無法重新選擇國家。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "シングルプレイヤー準備画面でセーブデータを切り替える際の不具合を緊急修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：準備画面でのセーブ切替時に国が選択できなくなる不具合",
+              "detail": "シングルプレイヤー準備画面で別のセーブデータに切り替えた際、国が未選択になり「プレイ」ボタンが押せなくなったり、歴史的開始点に戻っても国を選べなくなったりする問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "싱글 플레이어 준비 화면에서 저장 게임을 전환할 때 발생하던 문제를 긴급 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 준비 화면에서 저장 게임 전환 시 국가 선택 불가",
+              "detail": "싱글 플레이어 준비 화면에서 다른 저장 게임을 클릭하면 선택된 국가가 사라져 플레이 버튼이 비활성화되고, 역사적 시작점으로 돌아간 뒤에도 국가를 선택할 수 없던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.0",
       "languages": {
         "english": {
