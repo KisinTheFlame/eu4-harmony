@@ -2,9 +2,10 @@
 //! thread asks of the interface and the graphics and waits for nothing of,
 //! kept and done by it as the next frame is prepared ([`done`]), while it
 //! holds the lock and the frame's update has finished: a text floating on the
-//! map, the interface's daily and monthly refreshes, the map told of a
-//! province's new owner, the minimap drawn again, a mesh object let go; and,
-//! from the
+//! map, a message dispatched to the interface (its popup, message-list icon,
+//! map text, and message-log row), the interface's daily and monthly refreshes,
+//! the map told of a province's new owner, the minimap drawn again, a mesh
+//! object let go; and, from the
 //! day's and the commands' code, the map mode set and a port's model. Until then the drawing thread draws on, as
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
@@ -217,6 +218,38 @@ pub(super) fn points() -> Vec<Point> {
             eu4_harmony_core_native::objects::camera::camera::LOCKED,
         ]),
         Point::keep(SAVE_POST_SKIP, "48 8d 4d d8 e8 c2 8d ac ff", "post-save cleanup resume"),
+        Point::replace(
+            MESSAGE_DISPATCH,
+            "48 89 5c 24 08 4c 89 44 24 18 48 89 54 24 10",
+            "a message dispatched to the interface",
+            message_dispatch as MessageDispatch,
+            &ORIGINAL_MESSAGE_DISPATCH,
+        ),
+        Point::keep(
+            0x8c07ee,
+            "48 8b 1d 83 f6 a7 01 80 bb 66 1e 00 00 07 0f 84 01 0a 00 00 48 39 b3 00 1e 00 00 0f 84 f4 09 00 00 40 38 71 48 0f 84 ea 09 00 00 40 38 b3 e0 74 00 00 0f 84 dd 09 00 00 e8 35 15 00 00 4c 8b f8 48 85 c0 0f 84 cc 09 00 00 4c 8b a3 00 1e 00 00 4c 89 65 c8 40 38 70 12 75 0a 40 38 70 13 0f 84 a0 01 00 00",
+            "message dispatch early guards and popup flags",
+        )
+        .uses(&[
+            WORLD,
+            WORLD_OBSERVER_STATE,
+            WORLD_INTERFACE,
+            MESSAGE_HANDLER_ENABLED,
+            WORLD_MESSAGES_ACTIVE,
+            MESSAGE_SETTINGS_POPUP,
+            MESSAGE_SETTINGS_PAUSE,
+        ]),
+        Point::keep(0x8c09f2, "80 78 14 00 0f 84 97 00 00 00", "message dispatch icon flag").uses(&[MESSAGE_SETTINGS_ICON]),
+        Point::keep(0x8c0a93, "41 80 7f 10 00 0f 84 db 02 00 00", "message dispatch map text flag").uses(&[MESSAGE_SETTINGS_MAP]),
+        Point::keep(0x8c0d8d, "83 3d 9c ee a7 01 00 0f 84 8a 00 00 00", "message dispatch log file flag").uses(&[MESSAGE_LOG_FILE_ENABLED]),
+        Point::keep(0x8c0e24, "41 80 7f 11 00 0f 84 9d 01 00 00", "message dispatch message log flag").uses(&[MESSAGE_SETTINGS_LOG]),
+        Point::keep(0x8c1203, "49 8d 4d 60 e8 54 44 7d ff 49 8d 4d 10 e8 fb e4 8e ff", "message dispatch parameter teardown")
+            .uses(&[MESSAGE_STRING_OFFSET, MESSAGE_LIST_OFFSET]),
+        Point::keep(MESSAGE_SETTINGS_LOOKUP, "48 83 ec 28 48 8b 05 0d e1 a7 01 4c 8b d2", "message settings lookup"),
+        Point::keep(MESSAGE_MOVE_CTOR, "45 33 c0 48 8d 05 86 33 a9 01 48 89 01", "message move constructor"),
+        Point::keep(MESSAGE_ACTION_CLONE, "48 89 4c 24 08 53 48 83 ec 20 48 8b d9 48 c7 41 38 00 00 00 00", "message action clone"),
+        Point::keep(MESSAGE_ACTION_DESTROY, "40 53 48 83 ec 20 48 8b d9 48 8b 49 38 48 85 c9 74 14", "message action destructor"),
+        Point::keep(MESSAGE_LIST_DESTROY, "48 89 5c 24 10 56 48 83 ec 20 48 8b 19 48 8b f1", "message parameter list destructor"),
     ]
 }
 
@@ -359,6 +392,123 @@ const SAVE_DIALOG_GUI: usize = 0x30;
 const SAVE_DIALOG_HIDE: usize = 0x90;
 resume!(SAVE_POST_RESUME: SAVE_POST_GOES_ON_AT = SAVE_POST_GOES_ON, SAVE_POST_SKIP_AT = SAVE_POST_SKIP);
 
+/// `CMessageHandler` message dispatch (`0x8c07b0(handler, msg_by_val, action_ref)`,
+/// `messagehandler.cpp`): the sole caller of message popup construction
+/// (`0x8c1430`), right-side message icon construction (`0x123f800`), and the
+/// in-game idler's message log addition (`vtable+0x228` -> `0x1241af0` ->
+/// `0x1240490`), plus map floating text (`0x6e9860`). Returns `void`.
+///
+/// `msg_by_val` (`0x90` bytes, vtable `0x1c426e0`) is passed by value and
+/// destroyed by the callee (`0x95660` at `+0x60` and `0x1af710` at `+0x10`);
+/// moving it via `0x1af350` transfers ownership in O(1) and leaves the caller's
+/// stack temporary empty. `action_ref` (`0x40` bytes, MSVC `std::function`) is
+/// owned by the caller; cloning it via `0x8d2e20` into a heap-pinned buffer
+/// keeps any small-buffer self-pointer at `+0x38` valid until destroyed via
+/// `0x9b210`.
+const MESSAGE_DISPATCH: usize = 0x8c07b0;
+type MessageDispatch = unsafe extern "C" fn(usize, usize, usize);
+static ORIGINAL_MESSAGE_DISPATCH: Function<MessageDispatch> = Function::new();
+const MESSAGE_SETTINGS_LOOKUP: usize = 0x8c1d60;
+const MESSAGE_MOVE_CTOR: usize = 0x1af350;
+const MESSAGE_ACTION_CLONE: usize = 0x8d2e20;
+const MESSAGE_ACTION_DESTROY: usize = 0x9b210;
+const MESSAGE_LIST_DESTROY: usize = 0x1af710;
+const MESSAGE_LOG_FILE_ENABLED: usize = 0x233fc30;
+const WORLD_OBSERVER_STATE: usize = 0x1e66;
+const WORLD_OBSERVER_MODE: u8 = 7;
+const WORLD_MESSAGES_ACTIVE: usize = 0x74e0;
+const MESSAGE_HANDLER_ENABLED: usize = 0x48;
+const MESSAGE_SETTINGS_MAP: usize = 0x10;
+const MESSAGE_SETTINGS_LOG: usize = 0x11;
+const MESSAGE_SETTINGS_POPUP: usize = 0x12;
+const MESSAGE_SETTINGS_PAUSE: usize = 0x13;
+const MESSAGE_SETTINGS_ICON: usize = 0x14;
+const MESSAGE_LIST_OFFSET: usize = 0x10;
+const MESSAGE_STRING_OFFSET: usize = 0x60;
+const MESSAGE_SIZE: usize = 0x90;
+const ACTION_SIZE: usize = 0x40;
+
+#[repr(C, align(16))]
+struct RawMessageStorage {
+    msg: [u8; MESSAGE_SIZE],
+    action: [u8; ACTION_SIZE],
+}
+
+/// Heap-pinned native `CMessage` (`0x90` bytes) and cloned MSVC `std::function`
+/// (`0x40` bytes) deferred from the simulation thread to the OS main thread.
+///
+/// Stored behind a raw [`std::ptr::NonNull`] (reclaimed via `Box::from_raw` in
+/// `Drop`) rather than a `Box<RawMessageStorage>` directly so moving
+/// `DeferredMessage` by value through [`DeferredQueue`] never reasserts
+/// `noalias` unique provenance over MSVC `std::function`'s self-referential
+/// small-buffer pointer at `action + 0x38`.
+struct DeferredMessage {
+    storage: std::ptr::NonNull<RawMessageStorage>,
+    msg_consumed: bool,
+    destroy_msg: fn(usize),
+    destroy_action: fn(usize),
+}
+
+// SAFETY: `DeferredMessage` owns its heap allocation exclusively and is only
+// transferred from the simulation thread to the OS main thread through
+// `DEFERRED`'s `Mutex` while synchronized by `WorldGate` before replay.
+unsafe impl Send for DeferredMessage {}
+
+impl DeferredMessage {
+    /// Allocates pinned storage and initializes `msg` and `action` in place.
+    ///
+    /// # Safety
+    /// `init` must leave `storage.msg` and `storage.action` in a state valid to
+    /// pass to `destroy_msg` / `destroy_action` (and, for `msg`, to replay into
+    /// `ORIGINAL_MESSAGE_DISPATCH`).
+    unsafe fn new_pinned(init: impl FnOnce(usize, usize), destroy_msg: fn(usize), destroy_action: fn(usize)) -> Self {
+        let raw = Box::into_raw(Box::new(RawMessageStorage { msg: [0; MESSAGE_SIZE], action: [0; ACTION_SIZE] }));
+        let storage = unsafe { std::ptr::NonNull::new_unchecked(raw) };
+        let (msg_ptr, action_ptr) = Self::field_ptrs(storage);
+        init(msg_ptr, action_ptr);
+        Self { storage, msg_consumed: false, destroy_msg, destroy_action }
+    }
+
+    fn field_ptrs(storage: std::ptr::NonNull<RawMessageStorage>) -> (usize, usize) {
+        let base = storage.as_ptr();
+        let msg_ptr = unsafe { std::ptr::addr_of_mut!((*base).msg) } as usize;
+        let action_ptr = unsafe { std::ptr::addr_of_mut!((*base).action) } as usize;
+        (msg_ptr, action_ptr)
+    }
+
+    fn take_for_dispatch(&mut self) -> (usize, usize) {
+        self.msg_consumed = true;
+        Self::field_ptrs(self.storage)
+    }
+}
+
+impl Drop for DeferredMessage {
+    fn drop(&mut self) {
+        let (msg_ptr, action_ptr) = Self::field_ptrs(self.storage);
+        (self.destroy_action)(action_ptr);
+        if !self.msg_consumed {
+            (self.destroy_msg)(msg_ptr);
+        }
+        drop(unsafe { Box::from_raw(self.storage.as_ptr()) });
+    }
+}
+
+fn destroy_game_message(msg_ptr: usize) {
+    let m = eu4_harmony_core_native::hooked_memory();
+    let destroy_string: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(game_string::DESTROY_AT.rva())) };
+    let destroy_list: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(MESSAGE_LIST_DESTROY)) };
+    unsafe {
+        destroy_string(msg_ptr + MESSAGE_STRING_OFFSET);
+        destroy_list(msg_ptr + MESSAGE_LIST_OFFSET);
+    }
+}
+
+fn destroy_game_action(action_ptr: usize) {
+    let m = eu4_harmony_core_native::hooked_memory();
+    let destroy_action: unsafe extern "C" fn(usize) = unsafe { std::mem::transmute(m.at(MESSAGE_ACTION_DESTROY)) };
+    unsafe { destroy_action(action_ptr) };
+}
+
 /// What the day asked of the interface and waits for nothing of: done at the
 /// next application frame, before its update (docs/plans/README.md#drawing,
 /// C2). Until then the drawing thread draws on, as nothing changed.
@@ -372,6 +522,7 @@ enum Deferred {
     PortModel { entry: usize, province: usize, map: usize, flag: u32 },
     SaveErrorPopup { code: u32 },
     SavePostUi { interface: usize },
+    MessageDispatch { interface: usize, handler: usize, message: DeferredMessage },
 }
 
 static DEFERRED: DeferredQueue<Deferred> = DeferredQueue::new();
@@ -958,6 +1109,58 @@ unsafe extern "C" fn save_error_popup(code: u32) {
     unsafe { ORIGINAL_SAVE_ERROR_POPUP.get()(code) };
 }
 
+/// Returns the live `world + WORLD_INTERFACE` when `0x8c07b0` will perform any
+/// UI, map-text, log, or message-log-file work, or `None` when `0x8c07b0` is
+/// guaranteed to take its early no-op exit (observer mode, disabled handler,
+/// or no display flags set).
+fn message_defer_interface(m: &Memory, handler: usize, msg_ptr: usize) -> Option<usize> {
+    let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
+    if m.u8(world + WORLD_OBSERVER_STATE).ok()? == WORLD_OBSERVER_MODE {
+        return None;
+    }
+    let interface = m.ptr(world + WORLD_INTERFACE).ok().filter(|&i| i != 0)?;
+    if m.u8(handler + MESSAGE_HANDLER_ENABLED).ok()? == 0 || m.u8(world + WORLD_MESSAGES_ACTIVE).ok()? == 0 {
+        return None;
+    }
+    let lookup: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(MESSAGE_SETTINGS_LOOKUP)) };
+    let settings = unsafe { lookup(handler, msg_ptr) };
+    if settings == 0 {
+        return None;
+    }
+    let has_display = [MESSAGE_SETTINGS_MAP, MESSAGE_SETTINGS_LOG, MESSAGE_SETTINGS_POPUP, MESSAGE_SETTINGS_PAUSE, MESSAGE_SETTINGS_ICON]
+        .iter()
+        .any(|&off| m.u8(settings + off).unwrap_or(1) != 0);
+    if has_display || m.u32(m.at(MESSAGE_LOG_FILE_ENABLED)).unwrap_or(1) != 0 {
+        Some(interface)
+    } else {
+        None
+    }
+}
+
+#[called_by_game]
+unsafe extern "C" fn message_dispatch(handler: usize, msg_ptr: usize, action_ptr: usize) {
+    if deferring() && handler != 0 && msg_ptr != 0 && action_ptr != 0 {
+        let m = eu4_harmony_core_native::hooked_memory();
+        if let Some(interface) = message_defer_interface(&m, handler, msg_ptr) {
+            let move_msg: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(MESSAGE_MOVE_CTOR)) };
+            let clone_action: unsafe extern "C" fn(usize, usize) -> usize = unsafe { std::mem::transmute(m.at(MESSAGE_ACTION_CLONE)) };
+            let message = unsafe {
+                DeferredMessage::new_pinned(
+                    |dst_msg, dst_action| {
+                        move_msg(dst_msg, msg_ptr);
+                        clone_action(dst_action, action_ptr);
+                    },
+                    destroy_game_message,
+                    destroy_game_action,
+                )
+            };
+            defer(Deferred::MessageDispatch { interface, handler, message });
+            return;
+        }
+    }
+    unsafe { ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg_ptr, action_ptr) };
+}
+
 #[called_by_game]
 extern "C" fn save_post_ui() -> usize {
     let m = eu4_harmony_core_native::hooked_memory();
@@ -1065,6 +1268,10 @@ pub(super) fn done(m: &Memory) {
                         }
                     }
                 }
+            }
+            Deferred::MessageDispatch { interface: of, handler, mut message } if of == interface => {
+                let (msg_ptr, action_ptr) = message.take_for_dispatch();
+                unsafe { ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg_ptr, action_ptr) };
             }
             _ => {}
         }
@@ -1276,5 +1483,75 @@ mod tests {
         pending.evict_slot(&tex_a as *const usize as usize);
         assert_eq!(pending.staged.len(), 1);
         assert_eq!(pending.staged[0].slot_ptr, &tex_b as *const usize as usize);
+    }
+
+    static MSG_DROP_LOG: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());
+
+    fn record_msg_destroy(ptr: usize) {
+        MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).push(("msg", ptr));
+    }
+
+    fn record_action_destroy(ptr: usize) {
+        // Read back the simulated MSVC `std::function` SBO self-pointer stored
+        // at `+0x38` and dereference it to verify provenance stayed intact
+        // across by-value `DeferredQueue` moves.
+        let sbo_self = unsafe { *((ptr + 0x38) as *const *const u64) };
+        assert_eq!(sbo_self as usize, ptr);
+        assert_eq!(unsafe { *sbo_self }, 0x1234_5678_9abc_def0);
+        MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).push(("action", ptr));
+    }
+
+    #[test]
+    fn deferred_message_pins_storage_across_queue_moves_and_frees_only_unconsumed_parts() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+        let (mut m1_init, mut a1_init) = (0usize, 0usize);
+        let (mut m2_init, mut a2_init) = (0usize, 0usize);
+        let msg1 = unsafe {
+            DeferredMessage::new_pinned(
+                |m, a| {
+                    m1_init = m;
+                    a1_init = a;
+                    *(a as *mut u64) = 0x1234_5678_9abc_def0;
+                    *((a + 0x38) as *mut usize) = a;
+                },
+                record_msg_destroy,
+                record_action_destroy,
+            )
+        };
+        let msg2 = unsafe {
+            DeferredMessage::new_pinned(
+                |m, a| {
+                    m2_init = m;
+                    a2_init = a;
+                    *(a as *mut u64) = 0x1234_5678_9abc_def0;
+                    *((a + 0x38) as *mut usize) = a;
+                },
+                record_msg_destroy,
+                record_action_destroy,
+            )
+        };
+
+        // Push through `DeferredQueue` (growing its backing `Vec`) and take it out
+        // to verify the pinned `Box` addresses never change across moves.
+        let queue = DeferredQueue::new();
+        queue.push(msg1);
+        queue.push(msg2);
+        let (mut drained, _doing) = queue.take_for_execution().unwrap();
+
+        // First message is replayed (callee destroys `msg`; Drop destroys `action` only).
+        let mut replayed = drained.remove(0);
+        let (m1_replay, a1_replay) = replayed.take_for_dispatch();
+        assert_eq!(m1_replay, m1_init);
+        assert_eq!(a1_replay, a1_init);
+        drop(replayed);
+
+        // Second message is discarded (Drop destroys both `action` and `msg`).
+        drop(drained);
+
+        let log = MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(log, vec![("action", a1_init), ("action", a2_init), ("msg", m2_init)]);
     }
 }

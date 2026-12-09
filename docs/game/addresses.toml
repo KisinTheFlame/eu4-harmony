@@ -185,6 +185,7 @@
 "0x9a920" = { kind = "leaf", notes = ["game/countries/names.md", "game/provinces/religion.md"] }
 "0x9aa80" = { kind = "function", notes = ["game/interface/camera.md", "game/provinces/provinces.md", "game/provinces/trade.md"] }
 "0x9af40" = { kind = "function", notes = ["game/provinces/religion.md"] }
+"0x9b210" = { kind = "function", name = "message action destructor", notes = ["game/interface/frame-lifecycle.md"] }
 "0x9b240" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x9bc20" = { kind = "function", notes = ["game/ai/ai.md"] }
 "0x9c0a0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
@@ -547,8 +548,10 @@
 "0x1aebdb" = { kind = "code", notes = ["game/countries/advisors.md"] }
 "0x1aec37" = { kind = "code", notes = ["game/countries/advisors.md"] }
 "0x1af280" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
+"0x1af350" = { kind = "leaf", name = "message move constructor", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1af4d0" = { kind = "leaf", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x1af510" = { kind = "leaf", notes = ["game/interface/message-pop-up-actions.md"] }
+"0x1af710" = { kind = "function", name = "message parameter list destructor", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1af830" = { kind = "function", notes = ["game/countries/advisors.md"] }
 "0x1af93f" = { kind = "code", name = "advisor type key", notes = ["game/countries/advisors.md"] }
 "0x1b0000" = { kind = "code", notes = ["game/military/army-checks-in-searches.md"] }
@@ -2284,6 +2287,7 @@
 "0x80d670" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
 "0x80da30" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
 "0x80ddd0" = { kind = "function", notes = ["game/interface/search.md"] }
+"0x80e670" = { kind = "leaf", name = "in-game idler message log bridge", notes = ["game/interface/frame-lifecycle.md"] }
 "0x80f382" = { kind = "code", notes = ["game/day/time.md"] }
 "0x80fd30" = { kind = "leaf", notes = ["game/interface/camera.md", "game/interface/message-pop-up-actions.md"] }
 "0x80fd70" = { kind = "function", name = "camera to a position", notes = ["game/interface/camera.md"] }
@@ -2689,6 +2693,7 @@
 "0x8c1953" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
 "0x8c1ac2" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
 "0x8c1ad5" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
+"0x8c1d60" = { kind = "function", name = "message settings lookup", notes = ["game/interface/frame-lifecycle.md"] }
 "0x8c1f80" = { kind = "function", name = "construct a native message popup", notes = ["game/interface/frame-lifecycle.md", "game/interface/message-pop-up-actions.md"] }
 "0x8c4370" = { kind = "function", name = "fill and lay out a default message popup", notes = ["game/interface/message-pop-up-actions.md", "game/interface/window-ordering.md"] }
 "0x8c5a0f" = { kind = "code", notes = ["game/interface/message-pop-up-actions.md"] }
@@ -2703,6 +2708,7 @@
 "0x8cc340" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x8cc390" = { kind = "leaf", notes = ["game/interface/message-pop-up-actions.md"] }
 "0x8d1b80" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
+"0x8d2e20" = { kind = "function", name = "message action clone", notes = ["game/interface/frame-lifecycle.md"] }
 "0x8d3000" = { kind = "code", notes = ["game/program/world-interface-coupling.md"] }
 "0x8d4660" = { kind = "function", notes = ["game/program/architecture.md"] }
 "0x8d4da0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
@@ -6563,6 +6569,7 @@
 "0x1c424f0" = { kind = "data", notes = ["game/military/armies.md"] }
 "0x1c42540" = { kind = "data", notes = ["game/countries/defeat.md", "game/day/country-daily-update.md", "game/day/time.md", "game/military/armies.md", "game/military/army-orders.md", "game/military/routes.md", "game/military/units.md", "game/provinces/fog-of-war.md"] }
 "0x1c426b0" = { kind = "data", notes = ["game/interface/message-pop-up-actions.md"] }
+"0x1c426e0" = { kind = "data", name = "CMessage vtable", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1c42770" = { kind = "data", notes = ["game/military/army-checks-in-searches.md", "game/provinces/tolerance-in-a-province.md"] }
 "0x1c427f0" = { kind = "data", notes = ["game/countries/advisors.md"] }
 "0x1c42ae0" = { kind = "data", notes = ["game/countries/modifiers.md", "game/interface/main-menu.md"] }
@@ -7234,6 +7241,7 @@
 "0x233fb10" = { kind = "data", notes = ["game/countries/empires.md"] }
 "0x233fb2c" = { kind = "data", notes = ["game/countries/empires.md"] }
 "0x233fb30" = { kind = "data", notes = ["game/countries/empires.md"] }
+"0x233fc30" = { kind = "data", name = "message log file enabled flag", notes = ["game/interface/frame-lifecycle.md"] }
 "0x233fc4c" = { kind = "data", name = "ACCEPTABLE_BALANCE_THREAT_WEIGHT", notes = ["game/military/routes.md"] }
 "0x233fc7c" = { kind = "data", notes = ["game/ai/support-checks.md"] }
 "0x233fddc" = { kind = "data", notes = ["game/military/army-checks-in-searches.md"] }
