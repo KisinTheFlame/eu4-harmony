@@ -1,6 +1,83 @@
 {
   "releases": [
     {
+      "version": "1.3.4",
+      "languages": {
+        "english": {
+          "summary": "Fixes a startup crash with mods that reference UTF-8 file paths containing accented characters.",
+          "highlights": [
+            {
+              "title": "Harmony fix: mod startup crash on accented UTF-8 file paths",
+              "detail": "Fixed an issue where mods referencing UTF-8 file paths with accented characters (such as country files with umlauts or diacritics) could fail to open those files and crash during loading, while keeping accented-letter search matching intact."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige un plantage au chargement avec les mods référençant des chemins de fichiers UTF-8 contenant des caractères accentués.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : plantage au chargement sur les chemins UTF-8 accentués",
+              "detail": "Correction d'un problème où les mods référençant des chemins de fichiers UTF-8 contenant des lettres accentuées (comme des fichiers de pays avec trémas ou diacritiques) ne parvenaient pas à les ouvrir et faisaient planter le chargement, tout en conservant la recherche insensible aux accents."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt einen Absturz beim Laden von Mods, die auf UTF-8-Dateipfade mit Umlauten oder Akzentzeichen verweisen.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: Mod-Absturz beim Laden akzentuierter UTF-8-Dateipfade",
+              "detail": "Ein Problem wurde behoben, bei dem Mods mit Verweisen auf UTF-8-Dateipfade mit Umlauten oder Akzentzeichen (etwa Länderdateien) diese Dateien nicht öffnen konnten und beim Laden abstürzten, während die akzentunabhängige Suche weiterhin funktioniert."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige un cierre inesperado al cargar mods que referencian rutas de archivo UTF-8 con letras acentuadas.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: cierre al cargar mods con rutas UTF-8 acentuadas",
+              "detail": "Se ha corregido un problema por el que los mods que referenciaban rutas de archivo UTF-8 con caracteres acentuados (como archivos de países con diéresis o tildes) no podían abrir esos archivos y cerraban el juego al cargar, manteniendo intacta la búsqueda sin acentos."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复部分 Mod 引用含重音字母的 UTF-8 文件路径时在加载阶段闪退的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：带重音字母的 Mod 文件路径导致加载闪退",
+              "detail": "修复了一个问题，曾导致 Mod 脚本中引用含重音字母等 UTF-8 字符的文件路径（例如带特殊拉丁字母的国家定义文件）时无法打开文件并在加载阶段闪退，同时保留了搜索框忽略重音字母的匹配能力。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復部分 Mod 引用含重音字母的 UTF-8 檔案路徑時在載入階段閃退的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：帶重音字母的 Mod 檔案路徑導致載入閃退",
+              "detail": "修復了一個問題，曾導致 Mod 腳本中引用含重音字母等 UTF-8 字元的檔案路徑（例如帶特殊拉丁字母的國家定義檔案）時無法開啟檔案並在載入階段閃退，同時保留了搜尋框忽略重音字母的匹配能力。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "アクセント記号付き文字を含む UTF-8 ファイルパスを参照する Mod で起動時にクラッシュする問題を修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：アクセント付き UTF-8 パスを含む Mod の起動クラッシュ",
+              "detail": "ウムラウトなどのアクセント付き文字を含む UTF-8 ファイルパスを参照する Mod（国定義ファイルなど）でファイルを開けずロード中にクラッシュする問題を修正し、検索欄でのアクセント無視検索も維持しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "악센트 문자가 포함된 UTF-8 파일 경로를 참조하는 모드에서 로딩 중 충돌하던 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 악센트 UTF-8 파일 경로를 사용하는 모드의 로딩 충돌",
+              "detail": "움라우트나 악센트 문자가 포함된 UTF-8 파일 경로(예: 국가 정의 파일)를 참조하는 모드에서 파일을 열지 못해 로딩 중 충돌하던 문제를 수정했으며, 검색창의 악센트 무시 검색 기능도 그대로 유지했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.3",
       "languages": {
         "english": {

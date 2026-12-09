@@ -2,6 +2,14 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.4
+
+**Harmony fixes**
+
+- **Mod startup crash on accented UTF-8 file paths**: Fixed an issue where mods referencing UTF-8 file paths with accented characters (such as country files with umlauts or diacritics) could fail to open those files and crash during loading, while keeping accented-letter search matching intact.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.3.
+
 ## 1.3.3
 
 **Harmony fixes**
