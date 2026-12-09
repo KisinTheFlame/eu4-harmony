@@ -173,6 +173,7 @@ mod tests {
         const REGISTRY: &[(&str, Target)] = &[
             ("save_checksum", Target::Scenario("achievements")),
             ("canal_text", Target::Scenario("repairs")),
+            ("cursor", Target::Scenario("concurrency")),
             ("masks", Target::Scenario("quarantine")),
             ("coalitions", Target::Scenario("quarantine")),
             (
