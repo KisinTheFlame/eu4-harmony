@@ -1465,7 +1465,7 @@ fn app_frame_after(call: &mut Call) {
     }
 }
 
-fn stop() {
+pub fn stop() {
     if STOPPED_ONCE.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -1473,7 +1473,8 @@ fn stop() {
     // thread BEFORE clearing `PACING` so deferrals and crossings stay active
     // until the simulation thread has completely exited.
     GATE.stop(on_main());
-    if let Some(handle) = SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    let handle = SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(handle) = handle {
         let _ = handle.join();
     }
     PACING.stop();

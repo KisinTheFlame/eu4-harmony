@@ -300,6 +300,65 @@ pub fn device_reset() {
     }
 }
 
+/// Releases every Direct3D 9 surface held for screenshots when the game quits,
+/// including the retained system-memory staging surface and any in-flight
+/// copyout once its worker finishes reading the locked buffer.
+///
+/// Returns `true` when every COM surface has been dropped, or `false` if an
+/// in-flight copyout worker did not finish within `limit` (in which case the
+/// locked surface is kept alive to avoid racing the worker's raw pointer read).
+pub fn shutdown(limit: Duration) -> bool {
+    let mut capture = capture();
+    let quitting = Error::new(Code::Unavailable, "the game is quitting");
+    let asked = std::mem::take(&mut capture.asked);
+    if !asked.is_empty() {
+        finish_all(asked, &quitting);
+    }
+    capture.memory = None;
+    let stage = std::mem::replace(&mut capture.stage, Stage::Idle);
+    match stage {
+        Stage::Idle => true,
+        Stage::Copied { shots, .. } | Stage::Reading { shots, .. } => {
+            finish_all(shots, &quitting);
+            true
+        }
+        Stage::CopyingOut { locked, memory, out, shape, spent } => {
+            if wait_flag(&out, limit) {
+                drop(locked);
+                drop(memory);
+                true
+            } else {
+                capture.stage = Stage::CopyingOut { locked, memory, out, shape, spent };
+                false
+            }
+        }
+    }
+}
+
+fn wait_flag(flag: &AtomicBool, limit: Duration) -> bool {
+    if flag.load(Ordering::Acquire) {
+        return true;
+    }
+    let deadline = Instant::now() + limit;
+    while !flag.load(Ordering::Acquire) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return flag.load(Ordering::Acquire);
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(2)));
+    }
+    true
+}
+
+/// Ensures `out` is always released even if pixel copying unwinds.
+struct SetOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// A frame locked in memory, as the screenshot thread reads it.
 struct Frame {
     bits: usize,
@@ -315,8 +374,10 @@ impl Frame {
         let started = Instant::now();
         let (width, height) = (self.shape.width, self.shape.height);
         // The main thread keeps the frame locked until `out` is set.
-        let picture = unsafe { png::Picture::copy(self.bits as *const u8, self.pitch, width, height) };
-        out.store(true, Ordering::Release);
+        let picture = {
+            let _release = SetOnDrop(out);
+            unsafe { png::Picture::copy(self.bits as *const u8, self.pitch, width, height) }
+        };
         let picture = match picture {
             Ok(picture) => picture,
             Err(e) => return finish_all(shots, &Error::new(Code::Unavailable, format!("the frame's pixels cannot be held: {e}"))),
@@ -397,5 +458,18 @@ mod tests {
         assert_eq!(&full.png[..4], b"\x89PNG");
         let half = half.taken().unwrap().unwrap();
         assert_eq!((half.width, half.height, half.frame_width, half.frame_height), (1, 1, 2, 1));
+    }
+
+    #[test]
+    fn wait_flag_observes_completion_and_timeout() {
+        let done = AtomicBool::new(false);
+        assert!(!wait_flag(&done, Duration::from_millis(5)));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(5));
+                done.store(true, Ordering::Release);
+            });
+            assert!(wait_flag(&done, Duration::from_secs(1)));
+        });
     }
 }

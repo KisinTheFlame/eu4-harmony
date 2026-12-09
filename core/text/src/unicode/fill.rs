@@ -979,6 +979,13 @@ fn destroy_before(call: &mut Call) {
     PAGES.lock().destroyed(call.arg(0));
 }
 
+/// Drops any font pages and Direct3D 9 COM references still held at shutdown,
+/// before the game releases its Direct3D 9 device. Returns how many leftover
+/// pages were cleared.
+pub fn release_d3d9() -> usize {
+    PAGES.clear()
+}
+
 /// The font is being destroyed.
 fn forget(font: usize) {
     PAGES.lock().forget(font);

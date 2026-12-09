@@ -55,6 +55,12 @@ pub fn drain_pending_own_pages() {
     fill::drain_pending_own_pages();
 }
 
+/// Drops any font pages and Direct3D 9 COM references still retained at
+/// shutdown before the game releases its Direct3D 9 device.
+pub fn release_d3d9() -> usize {
+    fill::release_d3d9()
+}
+
 /// Registers a callback invoked when a font page replaces `*wrapper` directly.
 pub fn set_on_texture_replaced(f: fn(usize, usize)) {
     fill::set_on_texture_replaced(f);
