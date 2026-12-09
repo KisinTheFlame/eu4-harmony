@@ -71,7 +71,8 @@ const _: () = {
 fn normalize_query(raw: &[u8]) -> Vec<u8> {
     let mut out = raw.to_vec();
     out.make_ascii_lowercase();
-    strings::fold(&mut out);
+    let len = strings::fold(&mut out);
+    out.truncate(len);
     out
 }
 
@@ -310,8 +311,10 @@ mod tests {
         assert!(score_one(&gt("Abjure"), &gt("abjure"), b"", &q, false).0.unwrap() >= 0);
         // 1-2 byte normalized exact match sets exact flag and beats pinyin.
         assert_eq!(score_one(&gt("Wu"), &gt("wu"), b"", &gt("wu"), false), (Some(-5), true));
-        // Folded ü -> u in normalize_query still matches lv readings.
+        // Folded ü -> u in normalize_query still matches lv readings (both Win-1252 and raw UTF-8).
         assert_eq!(score_one(&gt("吕贝克"), &gt("吕贝克"), b"", &gt("lübeike"), true), (Some(-3), false));
+        assert_eq!(score_one(&gt("吕贝克"), &gt("吕贝克"), b"", "lübeike".as_bytes(), true), (Some(-3), false));
+        assert_eq!(normalize_query("Grönhörn".as_bytes()), b"gronhorn");
         // Whitespace-only query misses in exact mode and falls back to Levenshtein in fuzzy mode.
         assert_eq!(score_one(&gt("北京"), &gt("北京"), b"", b"   ", true), (None, false));
         assert!(score_one(&gt("北京"), &gt("北京"), b"", b"   ", false).0.unwrap() >= 0);

@@ -3,8 +3,10 @@
 //!
 //! - **Color removal** (`0x17046a0`): skips `§` color markers as characters
 //!   rather than raw `0xA7` bytes (which can be UTF-8 continuation bytes).
-//! - **Search accent folding** (`0x1704d70`): folds Windows-1252 accented
-//!   letters in place while keeping multi-byte UTF-8 sequences intact.
+//! - **Search accent folding** (`0x1704d70`): folds both single-byte
+//!   Windows-1252 and UTF-8 Latin-1 (`U+00C0..=U+00FF`) accented letters in
+//!   place (truncating the `std::string` when shortened) while keeping
+//!   non-Latin-1 UTF-8 sequences intact.
 //! - **Save file name transliteration** (`0x1705180`): transliterates
 //!   Windows-1252 bytes through the game's ASCII table (`0x1c37af0`) while
 //!   leaving UTF-8 sequences intact for PhysFS.
@@ -83,14 +85,41 @@ fn folded(byte: u8) -> u8 {
     }
 }
 
-/// Folds `text` in place, keeping its length.
-pub(super) fn fold(text: &mut [u8]) {
-    game_text::map_single_bytes(text, folded);
+/// Folds accented Latin-1 letters (both single-byte Windows-1252 and UTF-8
+/// `U+00C0..=U+00FF`) to ASCII in place, returning the new byte length
+/// (`<= text.len()`). Non-Latin-1 UTF-8 sequences (such as CJK) stay intact.
+pub(super) fn fold(text: &mut [u8]) -> usize {
+    let mut read = 0;
+    let mut write = 0;
+    while read < text.len() {
+        let (c, len) = game_text::char_at(&text[read..]);
+        let cp = c as u32;
+        if (0xc0..=0xff).contains(&cp) {
+            let ascii = folded(cp as u8);
+            if ascii < 0x80 {
+                text[write] = ascii;
+                write += 1;
+                read += len;
+                continue;
+            }
+        }
+        if write != read {
+            text.copy_within(read..read + len, write);
+        }
+        write += len;
+        read += len;
+    }
+    write
 }
 
 #[called_by_game]
 unsafe extern "C" fn fold_string(string: *mut u8) {
-    fold(game_string::text_mut(string));
+    let text = game_string::text_mut(string);
+    let old_len = text.len();
+    let new_len = fold(text);
+    if new_len != old_len {
+        game_string::truncate(string, new_len);
+    }
 }
 
 // ---------- save name transliteration ----------
@@ -371,13 +400,51 @@ mod tests {
     }
 
     #[test]
-    fn folds_1252_letters_and_keeps_utf8_whole() {
+    fn folds_1252_and_utf8_latin1_letters_while_keeping_other_utf8_whole() {
+        assert_eq!(fold(&mut []), 0);
+
         let mut text = b"\xc9cole \xe9t\xe9 ".to_vec();
         text.extend_from_slice("中席".as_bytes());
-        fold(&mut text);
+        let len = fold(&mut text);
+        text.truncate(len);
         let mut expected = b"Ecole ete ".to_vec();
         expected.extend_from_slice("中席".as_bytes());
         assert_eq!(text, expected);
+
+        let mut utf8 = "Grönhörn ÉÖÞßÿ × ÷ 中席".as_bytes().to_vec();
+        let utf8_len = fold(&mut utf8);
+        utf8.truncate(utf8_len);
+        assert_eq!(utf8, "Gronhorn EOtsy × ÷ 中席".as_bytes());
+
+        // Mixed raw Windows-1252 + UTF-8 in one slice.
+        let mut mixed = [b"\xe9".as_slice(), "ö中".as_bytes()].concat();
+        let mixed_len = fold(&mut mixed);
+        mixed.truncate(mixed_len);
+        assert_eq!(mixed, "eo中".as_bytes());
+
+        // Inline (SSO, capacity = 15) `std::string` truncation via `fold_string`.
+        let mut sso = game_string::empty();
+        let sso_ptr = sso.as_mut_ptr().cast::<u8>();
+        unsafe {
+            game_string::set_inline(sso_ptr, "Grönhörn".as_bytes());
+            fold_string(sso_ptr);
+            assert_eq!(game_string::text(sso_ptr), b"Gronhorn");
+            assert_eq!(*sso_ptr.add(8), 0);
+        }
+
+        // Heap-backed (`capacity >= 16`) `std::string` truncation via `fold_string`.
+        let mut heap_buf = "Grönhörn Österreich 中席\0".as_bytes().to_vec();
+        let heap_len = heap_buf.len() - 1;
+        let mut heap_str = [0usize; game_string::OBJECT / 8];
+        heap_str[0] = heap_buf.as_mut_ptr() as usize;
+        heap_str[game_string::SIZE / 8] = heap_len;
+        heap_str[game_string::CAPACITY / 8] = heap_buf.capacity() - 1;
+        let heap_ptr = heap_str.as_mut_ptr().cast::<u8>();
+        unsafe {
+            fold_string(heap_ptr);
+            assert_eq!(game_string::text(heap_ptr), "Gronhorn Osterreich 中席".as_bytes());
+            assert_eq!(heap_buf[game_string::text(heap_ptr).len()], 0);
+        }
     }
 
     #[test]
