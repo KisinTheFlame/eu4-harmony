@@ -60,10 +60,6 @@ const AUDITED_SAFE_DAY_CROSSINGS: &[(u32, &str)] = &[
     (0x1054a20, "read-only CInGameIdler visibility/flag getter (no mutations)"),
     (0x10a10f0, "read-only vtable+0x2f0 visibility predicate called by 0x1054a20"),
     (0x10b3b20, "read-only single-field getter returning *(param_1 + 0x220)"),
-    (0x1241af0, "CMessageLog::AddMessage entry; live GUI row insertion is guarded at 0x1240490"),
-    (0x1240e50, "read-only CMessageLog country filter predicate called by 0x1241af0"),
-    (0x1241ed0, "CMessageLog row-cap check; evictions only follow a 0x1240490 crossing holding the presentation lock"),
-    (0x1242480, "CMessageLog non-GUI 200-entry shared_ptr history-ring node release called only by 0x1241af0 (separate from live GUI listbox at +0x70)"),
     (0x16a32d0, "pdx_audio.cpp sound-table hash lookup (pure audio subsystem; touches no L1 graphics or GUI state)"),
     (0x16a9e10, "pdx_audiosound_sdl.cpp WAV loader / SDL_ConvertAudio (pure audio subsystem; touches no L1 graphics or GUI state)"),
 ];
@@ -123,7 +119,8 @@ impl Scenario for DrawingCrossings {
         let crossing_summaries: Vec<&String> =
             p1_msgs.iter().filter(|m| m.starts_with("drawing: crossings seen:") || m.contains("held back longest by")).collect();
         let canal_crossing_logged = crossing_summaries.iter().any(|m| m.contains("0x78f040 "));
-        let message_log_crossing_logged = crossing_summaries.iter().any(|m| m.contains("0x1240490 "));
+        let message_ui_crossings: Vec<&str> =
+            ["0x1240490 ", "0x8c1430 ", "0x123f800 "].into_iter().filter(|pat| crossing_summaries.iter().any(|m| m.contains(pat))).map(str::trim).collect();
         let overlay_probe_active = p1_msgs.iter().any(|m| m.contains("drawing: present overlay probe completed 10 passes"));
         let overlay_probe_errors: Vec<String> = p1_msgs
             .iter()
@@ -166,6 +163,7 @@ impl Scenario for DrawingCrossings {
                 }
             }
         }
+        let message_dispatch_seen = day_crossings.iter().any(|s| s.primaries.contains(&0x8c07b0));
         let uncovered_day_crossings: Vec<String> =
             day_crossings.iter().filter(|s| !is_guarded_day_crossing(&s.primaries, &guarded, AUDITED_SAFE_DAY_CROSSINGS)).map(ParsedStack::describe).collect();
 
@@ -173,7 +171,7 @@ impl Scenario for DrawingCrossings {
             "days": days,
             "phase1": {
                 "canal_crossing_logged": canal_crossing_logged,
-                "message_log_crossing_logged": message_log_crossing_logged,
+                "message_ui_crossings": message_ui_crossings,
                 "overlay_probe_active": overlay_probe_active,
                 "overlay_probe_errors": overlay_probe_errors,
                 "mesh_unheld_count": mesh_unheld.len(),
@@ -183,6 +181,7 @@ impl Scenario for DrawingCrossings {
             },
             "phase2": {
                 "report_seen": p2_report_seen,
+                "message_dispatch_seen": message_dispatch_seen,
                 "world_stacks_total": day_crossings.len(),
                 "background_thread_stacks_ignored": background_thread_stacks,
                 "uncovered_count": uncovered_day_crossings.len(),
@@ -195,8 +194,10 @@ impl Scenario for DrawingCrossings {
             "Phase 1 core.log did not record 0x78f040 (canal map graphics crossing); qa_drawing_crossings pulse may not have run concurrently",
         )?;
         game.check(
-            message_log_crossing_logged,
-            "Phase 1 core.log did not record 0x1240490 (message log row crossing); expected daily message log activity under concurrency",
+            message_ui_crossings.is_empty(),
+            format!(
+                "Phase 1 core.log recorded message UI crossing(s) {message_ui_crossings:?} on the simulation thread; 0x8c07b0 deferral should prevent 0x1240490/0x8c1430/0x123f800 from crossing"
+            ),
         )?;
         game.check(
             overlay_probe_active,
@@ -217,6 +218,10 @@ impl Scenario for DrawingCrossings {
         )?;
         game.check(p2_report_seen && !day_crossings.is_empty(), "Phase 2 [crossings] scanner did not emit any crossing stacks")?;
         game.check(
+            message_dispatch_seen,
+            "Phase 2 [crossings] scanner did not observe any 0x8c07b0 (message dispatch) stacks; Phase 1 zero message UI crossings check would be vacuous",
+        )?;
+        game.check(
             uncovered_day_crossings.is_empty(),
             format!(
                 "Phase 2 [crossings] scanner found {} day-crossing stack(s) entering graphics/UI code without a CROSSINGS_AT, deferred, or audited frame:\n{}",
@@ -232,10 +237,10 @@ impl Scenario for DrawingCrossings {
             "### Drawing crossings concurrency audit".into(),
             String::new(),
             format!(
-                "Phase 1 (concurrent, {} days): 0x78f040 logged {}, 0x1240490 logged {}, Present overlay probe active {} (errors {}), unheld mesh drops {}, renderer fallbacks {} (unexpected {}).",
+                "Phase 1 (concurrent, {} days): 0x78f040 logged {}, message UI crossings {}, Present overlay probe active {} (errors {}), unheld mesh drops {}, renderer fallbacks {} (unexpected {}).",
                 text(&record["days"]),
                 text(&record["phase1"]["canal_crossing_logged"]),
-                text(&record["phase1"]["message_log_crossing_logged"]),
+                record["phase1"]["message_ui_crossings"].as_array().map_or(0, Vec::len),
                 text(&record["phase1"]["overlay_probe_active"]),
                 record["phase1"]["overlay_probe_errors"].as_array().map_or(0, Vec::len),
                 text(&record["phase1"]["mesh_unheld_count"]),
@@ -243,9 +248,10 @@ impl Scenario for DrawingCrossings {
                 record["phase1"]["unexpected_renderer_fallbacks"].as_array().map_or(0, Vec::len),
             ),
             format!(
-                "Phase 2 ([crossings] page scan, {} days): report seen {}, world-thread stacks {}, background-thread stacks ignored {}, uncovered {}.",
+                "Phase 2 ([crossings] page scan, {} days): report seen {}, 0x8c07b0 seen {}, world-thread stacks {}, background-thread stacks ignored {}, uncovered {}.",
                 text(&record["days"]),
                 text(&record["phase2"]["report_seen"]),
+                text(&record["phase2"]["message_dispatch_seen"]),
                 text(&record["phase2"]["world_stacks_total"]),
                 text(&record["phase2"]["background_thread_stacks_ignored"]),
                 text(&record["phase2"]["uncovered_count"]),
@@ -371,6 +377,7 @@ fn declared_guarded_rvas() -> BTreeSet<u32> {
         "TEXTURE_RELEASE_FN",
         "MESH_LET_GO",
         "SAVE_ERROR_POPUP",
+        "MESSAGE_DISPATCH",
     ] {
         if let Some(rva) = parse_const_hex(deferred_src, name) {
             rvas.insert(rva);
@@ -420,6 +427,7 @@ mod tests {
         assert!(rvas.contains(&0x8339f0), "missing DAILY_REFRESH");
         assert!(rvas.contains(&0x10af990), "missing OWNER_TOLD");
         assert!(rvas.contains(&0x821ff0), "missing MAP_MODE_SET (map_rva::REFRESH)");
+        assert!(rvas.contains(&0x8c07b0), "missing MESSAGE_DISPATCH");
     }
 
     #[test]
@@ -442,11 +450,13 @@ mod tests {
 
         let guarded = declared_guarded_rvas();
         assert!(guarded.contains(&0x1240490), "missing message log crossing 0x1240490");
+        assert!(guarded.contains(&0x8c07b0), "missing deferred message dispatch 0x8c07b0");
         assert!(is_guarded_day_crossing(&crossing.primaries, &guarded, &[]));
+        assert!(is_guarded_day_crossing(&[0x1241af0, 0x8c07b0], &guarded, &[]));
         assert!(!is_guarded_day_crossing(&[0x12e0dd0, 0x12e1cd0], &guarded, &[]));
         // Leaf-only allowlist must match the faulting leaf (primaries[0]) and
         // never mask an unguarded deeper callee.
-        assert!(is_guarded_day_crossing(&[0x1241af0, 0x8c07b0], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
-        assert!(!is_guarded_day_crossing(&[0x1543f80, 0x1241af0], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
+        assert!(is_guarded_day_crossing(&[0x1054a20, 0x75bbe0], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
+        assert!(!is_guarded_day_crossing(&[0x1543f80, 0x1054a20], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
     }
 }

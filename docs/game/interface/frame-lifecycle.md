@@ -51,7 +51,7 @@ What they are, by the strings they load and the source files their asserts name:
 
 | What the day does | Its path from the day | What it changes of the interface or the graphics |
 | --- | --- | --- |
-| A message, and its popup | a country's month (`0x2f36c0`) → the message handler (`0x8c07b0`, `messagehandler.cpp`) → `0x8c1430` → `0x8c1f80`, or → `0x1241af0` → `0x1240490` | Popups by name (`DefaultPopup`, `EndOfLandCombatPopup`, `EndOfNavalCombatPopup`, `NewColonialCountryPopup`, `NewClientVassalPopup`, `NameHeirDialog`, …) through the dialog machinery (`0x10a03f0`, `0x10a06c0`: `AgreeButton`, `DeclineButton`, `popup`); the combat result (`0x8c7790`) → `0xde6300` (`3dcombatresult.cpp`), which sets a render target and makes and destroys textures; the message list's items (`0x123f800`, `MessageInterfaceListItem`); the message log's `"logtext"` rows (`0x1240490` → `0x1240060` → `0x152df80` → `0x1543f80`, followed by old-row eviction in `0x1241ed0` above 100 entries) |
+| A message, and its popup | a country's month (`0x2f36c0`) → the message handler (`0x8c07b0`, `messagehandler.cpp`, deferred to the main thread when display/log flags are active) → `0x8c1430` → `0x8c1f80`, or → `0x80e670` → `0x1241af0` → `0x1240490` | Popups by name (`DefaultPopup`, `EndOfLandCombatPopup`, `EndOfNavalCombatPopup`, `NewColonialCountryPopup`, `NewClientVassalPopup`, `NameHeirDialog`, …) through the dialog machinery (`0x10a03f0`, `0x10a06c0`: `AgreeButton`, `DeclineButton`, `popup`); the combat result (`0x8c7790`) → `0xde6300` (`3dcombatresult.cpp`), which sets a render target and makes and destroys textures; the message list's items (`0x123f800`, `MessageInterfaceListItem`, pushed via `CInGameIdler` vtable `+0x2e8`); the message log's `"logtext"` rows (`0x1240490` → `0x1240060` → `0x152df80` → `0x1543f80`, followed by old-row eviction in `0x1241ed0` above 100 entries) |
 | A dialog to the player from a country's day | each country's daily update (`0x2ee280`) → `0xe428b0` (`Title`, `Description`) → `0x10a03f0` → … → the window class's constructor (`0x1543f80`) | A window made, and the textures it makes; the loans' dialog (`0x33d6c0` → `0x11bc630`, `EXTENDLOAN`, `REPAYLOAN`); a new client state or colonial nation (`0x481f90`, `dynamiccountries.cpp` → `0xe2baa0`, `CS_NEW_STATE_DESC`, `CustomizeColony`) |
 | A dialog from the battles' step | `0x75bbe0` → `0x2485b0` (`combatmanager.cpp`) → … → `0xd429e0` | `MOVE_AUTO_TRANSPORT_DIALOG`, and exploring (`0x10c22c0`, `CONFIRM_EXPLORE_COAST`) |
 | The map mode set again | a province's construction (`0xa1a010`) → the capital moved (`0x3041b0`, `CAPITALMOVED`) → the in-game idler's map mode (`0x821ff0`, its slot `+0xc8`) | The map mode's colors (`0x10a8c30`: a texture made), the map's names (`0x10a9be0`: their meshes), and others (`0x10af270`, `0x12dd0c0`) |
@@ -112,7 +112,10 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | --- | --- | --- |
 | `0x94398` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
 | `0x9569f` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
+| `0x9b210` | function | destroy an MSVC `std::function` (`0x40` bytes, impl pointer at `+0x38`, vtable `+0x20`) |
 | `0xa392b` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
+| `0x1af350` | leaf | `CMessage` move constructor (`0x90` bytes, vtable `0x1c426e0`; moves `+0x10` parameter list and `+0x60` string) |
+| `0x1af710` | function | destroy a `CMessage` key-value parameter linked list at `message + 0x10` |
 | `0x20f877` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x21f5f0` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x23ce40` | function | Referenced while examining the day's crossings read again (2026-11-09); complete role not established |
@@ -142,6 +145,7 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x780836` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
 | `0x7b0f25` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x7b2388` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
+| `0x80e670` | leaf | `CInGameIdler` vtable `+0x228`; checks `[idler + 0x1178]` and `[idler + 0x12d0]` (`CMessageLog*`) and tail-jumps to `0x1241af0` |
 | `0x813fba` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x8143b5` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x8143eb` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
@@ -164,6 +168,8 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x8218dc` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x821c64` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x833b82` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
+| `0x8c1d60` | function | read-only `CMessageHandler` message-settings lookup returning the active `CMessageSettingEntry*` (display flags at `+0x10..+0x14`) |
+| `0x8d2e20` | function | copy-construct an MSVC `std::function` (`0x40` bytes, impl pointer at `+0x38`) |
 | `0x9406e6` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
 | `0x943e4d` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x9f4916` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
@@ -301,3 +307,4 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x1b66538` | data | the game takes a slim lock |
 | `0x1fd1310` | data | Referenced while examining a text drawn into its texture in a day (found 2026-11-11); complete role not established |
 | `0x1fd1338` | data | Referenced while examining what the whole scenario set found (2026-11-09); complete role not established |
+| `0x233fc30` | data | dword flag enabling message-handler logging to `game.log` inside `0x8c07b0` |
