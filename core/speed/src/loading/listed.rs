@@ -30,13 +30,13 @@ use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, LazyLock, Mutex, RwLock};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use std::sync::{mpsc, Arc, LazyLock, Mutex, OnceLock, RwLock};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadDirectoryChangesW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_DIR_NAME,
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows_sys::Win32::System::Threading::CreateEventW;
+use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 /// The folder archive's table of functions; its stat (`root, path, &stat ->
@@ -278,7 +278,24 @@ fn forget_in(table: &RwLock<RootTable>, root: &Arc<DirectoryCache>) {
     }
 }
 
-static ROOTS: LazyLock<WatchedRoots<Win32DirWatcher>> = LazyLock::new(|| WatchedRoots::new(Win32DirWatcher, MAX_WATCHED_ROOTS));
+static ROOTS: LazyLock<WatchedRoots<Win32DirWatcher>> = LazyLock::new(|| WatchedRoots::new(Win32DirWatcher::new(), MAX_WATCHED_ROOTS));
+
+/// Signals every active `harmony-dir-watch` thread to cancel its pending
+/// overlapped `ReadDirectoryChangesW`, joins them, and clears cached root
+/// tables. Returns how many watcher threads were stopped.
+pub fn stop() -> usize {
+    ROOTS.stop()
+}
+
+impl WatchedRoots<Win32DirWatcher> {
+    fn stop(&self) -> usize {
+        let stopped = self.watcher.stop();
+        let mut table = self.table.write().unwrap_or_else(|e| e.into_inner());
+        table.by_path.clear();
+        table.by_ptr.clear();
+        stopped
+    }
+}
 
 fn root(name: *const c_char) -> Option<Arc<DirectoryCache>> {
     let cstr = unsafe { CStr::from_ptr(name) };
@@ -298,16 +315,92 @@ fn lowered<'a>(path: &[u8], out: &'a mut [u8; 512]) -> Option<&'a str> {
     lowered_relative(path, false, out)
 }
 
+/// Coordinates manual-reset stop signaling and handle tracking for active
+/// `harmony-dir-watch` threads so `stop()` cancels every pending
+/// `ReadDirectoryChangesW` and joins every watcher cleanly before
+/// `ExitProcess`.
+struct WatchCoordinator {
+    stopping: AtomicBool,
+    stop_event: OnceLock<isize>,
+    handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl WatchCoordinator {
+    fn new() -> Self {
+        Self { stopping: AtomicBool::new(false), stop_event: OnceLock::new(), handles: Mutex::new(Vec::new()) }
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    fn stop_event_handle(&self) -> isize {
+        *self.stop_event.get_or_init(|| unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) } as isize)
+    }
+
+    fn stop(&self) -> usize {
+        // Flip `stopping` and signal `stop_event` while holding `handles` so
+        // `Win32DirWatcher::start()` cannot observe `stopping == false` after
+        // `stop()` has already inspected `stop_event` and drained `handles`.
+        let handles = {
+            let mut list = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+            self.stopping.store(true, Ordering::Release);
+            if let Some(&event) = self.stop_event.get() {
+                if event != 0 {
+                    unsafe { SetEvent(event as HANDLE) };
+                }
+            }
+            std::mem::take(&mut *list)
+        };
+        let count = handles.len();
+        for handle in handles {
+            let _ = handle.join();
+        }
+        count
+    }
+}
+
+impl Drop for WatchCoordinator {
+    fn drop(&mut self) {
+        if let Some(&event) = self.stop_event.get() {
+            if event != 0 {
+                unsafe { CloseHandle(event as HANDLE) };
+            }
+        }
+    }
+}
+
 /// Production [`DirWatcher`] backed by Windows `ReadDirectoryChangesW`.
 ///
 /// The watcher thread itself arms the first `ReadDirectoryChangesW` so pending
 /// overlapped I/O belongs to that long-lived thread (never canceled when a
 /// short-lived pool or loading thread exits) and never leaks a pending kernel
 /// buffer if thread creation fails.
-struct Win32DirWatcher;
+struct Win32DirWatcher {
+    coord: Arc<WatchCoordinator>,
+}
+
+impl Win32DirWatcher {
+    fn new() -> Self {
+        Self { coord: Arc::new(WatchCoordinator::new()) }
+    }
+
+    fn stop(&self) -> usize {
+        self.coord.stop()
+    }
+}
 
 impl DirWatcher for Win32DirWatcher {
     fn start(&self, mut handle: WatchHandle) -> bool {
+        if self.coord.is_stopping() {
+            handle.abort_before_publish();
+            return false;
+        }
+        let stop_event = self.coord.stop_event_handle();
+        if stop_event == 0 {
+            handle.abort_before_publish();
+            return false;
+        }
         let wide: Vec<u16> = handle.root().path().encode_utf16().chain([0]).collect();
         let folder = unsafe {
             CreateFileW(
@@ -334,6 +427,7 @@ impl DirWatcher for Win32DirWatcher {
         }
         let watch = SendWatch(watch);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
+        let worker_coord = Arc::clone(&self.coord);
         let spawned = std::thread::Builder::new().name("harmony-dir-watch".into()).spawn(move || {
             let mut w = watch.into_inner();
             let ask = |w: &mut Watch| {
@@ -360,14 +454,23 @@ impl DirWatcher for Win32DirWatcher {
             }
             let _ = ready_tx.send(true);
             loop {
+                if worker_coord.is_stopping() {
+                    handle.lost();
+                    return;
+                }
+                let handles = [w.overlapped.hEvent, stop_event as HANDLE];
+                let wait = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE) };
+                if wait == WAIT_OBJECT_0 + 1 {
+                    handle.lost();
+                    return;
+                }
                 let mut bytes = 0;
-                let ok = unsafe { GetOverlappedResult(w.folder, &w.overlapped, &mut bytes, 1) } != 0;
-                w.pending = false;
-                if !ok {
+                if wait != WAIT_OBJECT_0 || unsafe { GetOverlappedResult(w.folder, &w.overlapped, &mut bytes, 0) } == 0 {
                     log!("listed-folders: watching {:?} failed; left to the game's stat from now", handle.root().path());
                     handle.lost();
                     return;
                 }
+                w.pending = false;
                 if bytes == 0 {
                     handle.root().invalidate_all();
                 } else if let Some(paths) = changes(&w.buffer, bytes as usize) {
@@ -379,6 +482,10 @@ impl DirWatcher for Win32DirWatcher {
                     }
                 } else {
                     handle.root().invalidate_all();
+                }
+                if worker_coord.is_stopping() {
+                    handle.lost();
+                    return;
                 }
                 if !ask(&mut w) {
                     log!(
@@ -392,7 +499,38 @@ impl DirWatcher for Win32DirWatcher {
             }
         });
         match spawned {
-            Ok(_) => ready_rx.recv().unwrap_or(false),
+            Ok(thread) => {
+                let armed = ready_rx.recv().unwrap_or(false);
+                if armed {
+                    let mut finished = Vec::new();
+                    let mut list = self.coord.handles.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut i = 0;
+                    while i < list.len() {
+                        if list[i].is_finished() {
+                            finished.push(list.swap_remove(i));
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    if self.coord.is_stopping() {
+                        drop(list);
+                        for done in finished {
+                            let _ = done.join();
+                        }
+                        unsafe { SetEvent(stop_event as HANDLE) };
+                        let _ = thread.join();
+                        return false;
+                    }
+                    list.push(thread);
+                    drop(list);
+                    for done in finished {
+                        let _ = done.join();
+                    }
+                } else {
+                    let _ = thread.join();
+                }
+                armed
+            }
             Err(e) => {
                 log!("listed-folders: cannot spawn watcher thread: {e}; left to the game's stat");
                 false
@@ -686,7 +824,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("logs")).unwrap();
         let path = format!("{}\\", dir.to_string_lossy());
-        let roots = WatchedRoots::new(Win32DirWatcher, 4);
+        let roots = WatchedRoots::new(Win32DirWatcher::new(), 4);
         let root = roots.resolve(0x1000, &path).expect("real Win32 watcher armed");
         assert_eq!(roots.active_watchers(), 1);
         assert_eq!(root.kind("logs/game.log"), Ok(None));
@@ -696,6 +834,8 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "never told");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        assert_eq!(roots.stop(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[derive(Clone, Copy)]
@@ -873,5 +1013,23 @@ mod tests {
         assert_eq!(changes(&bad_next, 32), None);
         write_entry(&mut bad_next, 0, 64, "a");
         assert_eq!(changes(&bad_next, 32), None);
+    }
+
+    #[test]
+    fn stop_cancels_armed_watch_and_joins_worker_thread() {
+        let dir = std::env::temp_dir().join(format!("eu4-harmony-listed-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = format!("{}\\", dir.display());
+        let roots = WatchedRoots::new(Win32DirWatcher::new(), 4);
+
+        assert!(roots.resolve(0x100, &path).is_some());
+        assert_eq!(roots.active_watchers(), 1);
+
+        assert_eq!(roots.stop(), 1);
+        assert_eq!(roots.active_watchers(), 0);
+        assert!(roots.resolve(0x200, &path).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

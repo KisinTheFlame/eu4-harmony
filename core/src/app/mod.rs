@@ -9,6 +9,7 @@ mod dag_test;
 mod points_audit_test;
 mod proxy;
 mod safe_point;
+mod shutdown;
 mod speed_registry;
 mod startup;
 mod startup_failure;
@@ -164,6 +165,15 @@ fn wire_all() {
                 remote::restarting();
             }
         }
+    });
+    session::sessions::set_before_restart_spawn(|| {
+        // `CApplication::Restart` destroys the SDL window before spawning the
+        // replacement `eu4.exe`, so detach our subclass first and flush final
+        // checkpoints before releasing log leases for the new process.
+        let _ = render::window_input::detach();
+        base::log::checkpoint();
+        lua::close_logs();
+        base::log::close();
     });
     session::saves::set_hooks(session::saves::SaveHooks {
         collect_save_data: lua::collect_save_data,

@@ -18,10 +18,11 @@
 //! thread cannot compress stays as the game wrote it, uncompressed and whole.
 //!
 //! The next local save, a load and a restart wait for the thread first, so it
-//! never puts an older file over one the game wrote since. The game's exit
-//! does not: a file it had not finished stays uncompressed, and the temporary
-//! file it was writing, if any, is removed at the next start. Cloud saves take
-//! another path (`0x5c8ba0`) and keep the game's compression.
+//! never puts an older file over one the game wrote since. Shutdown also waits
+//! briefly (`wait_within`) so an ironman exit save finishes compressing cleanly
+//! before the process exits; if that bound expires, the file stays as the game
+//! wrote it and any leftover temporary file is removed at the next start. Cloud
+//! saves take another path (`0x5c8ba0`) and keep the game's compression.
 //!
 //! The game's deflate at level 0 is the framework's copy (`super::stored`).
 use eu4_harmony_core_base::zip::{self, DEFLATED, STORED};
@@ -285,27 +286,38 @@ impl BackgroundCompactor {
     }
 
     fn wait(&self) {
+        let _ = self.wait_within(Duration::from_secs(60));
+    }
+
+    fn wait_within(&self, limit: Duration) -> bool {
         let shared = {
             let guard = self.worker.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(handle) = guard.as_ref() else { return };
+            let Some(handle) = guard.as_ref() else { return true };
             handle.shared.clone()
         };
         let start = Instant::now();
         let mut count = shared.pending.lock().unwrap_or_else(|e| e.into_inner());
         if *count == 0 {
-            return;
+            return true;
         }
         shared.waited_for.store(true, Ordering::SeqCst);
         let _waited = Waited(&shared.waited_for);
+        let deadline = start + limit;
         while *count > 0 {
-            let (next, timeout) = shared.done.wait_timeout(count, Duration::from_secs(60)).unwrap_or_else(|e| e.into_inner());
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                log!("saves: still compressing after {:.1?}; going on without it", start.elapsed());
+                return false;
+            }
+            let (next, timeout) = shared.done.wait_timeout(count, remaining).unwrap_or_else(|e| e.into_inner());
             count = next;
-            if timeout.timed_out() {
-                log!("saves: still compressing after a minute; going on without it");
-                return;
+            if timeout.timed_out() && *count > 0 {
+                log!("saves: still compressing after {:.1?}; going on without it", start.elapsed());
+                return false;
             }
         }
         log!("saves: waited {:.1?} for the background compression", start.elapsed());
+        true
     }
 }
 
@@ -315,6 +327,13 @@ static COMPACTOR: BackgroundCompactor = BackgroundCompactor::new();
 /// save, a load and a restart.
 pub fn wait() {
     COMPACTOR.wait();
+}
+
+/// Waits up to `limit` for any in-flight background save compression to finish
+/// (used at shutdown so exit saves finish compressing without blocking exit
+/// indefinitely). Returns `true` when no compression remains pending.
+pub fn wait_within(limit: Duration) -> bool {
+    COMPACTOR.wait_within(limit)
 }
 
 /// Compresses the uncompressed entries of the zip at `path` and puts the
@@ -639,6 +658,40 @@ mod tests {
         release.join().unwrap();
         let (before, after) = result.expect("save should compress once reader releases handle");
         assert!(after < before / 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wait_within_returns_immediately_when_idle_and_completes_pending_work() {
+        let dir = std::env::temp_dir().join(format!("eu4harmony-wait-within-{}", std::process::id()));
+        let save_dir = dir.join(SAVE_GAMES);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&save_dir).unwrap();
+
+        let compactor = BackgroundCompactor::with_retry_delay(Duration::from_millis(10));
+        assert!(compactor.wait_within(Duration::from_millis(50)));
+        compactor.set_folder(&dir);
+
+        let raw = write(&texts().iter().map(|(n, d)| copied(n, d)).collect::<Vec<_>>());
+        let path = save_dir.join("exit_ironman.eu4");
+        std::fs::write(&path, &raw).unwrap();
+
+        compactor.save_begins(true);
+        compactor.file_moved(Some(format!("{SAVE_GAMES}/exit_ironman.eu4")));
+        compactor.save_ends();
+        assert!(compactor.wait_within(Duration::from_secs(5)));
+        assert!(std::fs::read(&path).unwrap().len() < raw.len() / 4);
+
+        // When work stays busy past the deadline, `wait_within` returns false
+        // instead of blocking shutdown indefinitely.
+        let shared = compactor.worker.lock().unwrap().as_ref().unwrap().shared.clone();
+        *shared.pending.lock().unwrap() = 1;
+        assert!(!compactor.wait_within(Duration::from_millis(15)));
+        *shared.pending.lock().unwrap() = 0;
+        shared.done.notify_all();
+        assert!(compactor.wait_within(Duration::from_millis(50)));
+
+        drop(compactor);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

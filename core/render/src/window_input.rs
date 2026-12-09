@@ -32,6 +32,7 @@ pub enum Event {
 }
 
 static ORIGINAL: AtomicIsize = AtomicIsize::new(0);
+static DETACHED: AtomicBool = AtomicBool::new(false);
 static INPUT: WindowInput = WindowInput::new();
 
 pub struct InputHooks {
@@ -426,6 +427,14 @@ impl WindowOps for LiveWindow {
 
 #[called_by_game]
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if DETACHED.load(Ordering::Acquire) {
+        let original = ORIGINAL.load(Ordering::Acquire);
+        if original != 0 {
+            let proc_fn: WNDPROC = std::mem::transmute(original);
+            return CallWindowProcW(proc_fn, window, message, wparam, lparam);
+        }
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
     INPUT.process_message(&LiveWindow(window), message, wparam, lparam)
 }
 
@@ -478,14 +487,93 @@ pub fn window() -> Option<HWND> {
 /// main thread: the framework UI has it first, then the game. False before
 /// the procedure is in place.
 pub fn inject(message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+    if DETACHED.load(Ordering::Acquire) {
+        return false;
+    }
     let Some(window) = window() else { return false };
     INPUT.inject(&LiveWindow(window), message, wparam, lparam);
     true
 }
 
+/// Outcome of detaching the framework window procedure at shutdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetachOutcome {
+    /// Already detached earlier (for example before `CApplication::Restart`).
+    AlreadyDetached,
+    /// No window procedure had been attached.
+    NotAttached,
+    /// The game window was already destroyed before detaching.
+    WindowGone,
+    /// Restored the original `GWLP_WNDPROC` because ours was still topmost.
+    Restored,
+    /// Another subclass (for example Steam Overlay) sits above ours, so
+    /// `GWLP_WNDPROC` was left untouched and our procedure switched to direct
+    /// passthrough so the external chain stays intact.
+    PassthroughOnly,
+}
+
+fn plan_detach(current: isize, ours: isize, original: isize) -> DetachOutcome {
+    if original == 0 {
+        DetachOutcome::NotAttached
+    } else if current == 0 {
+        DetachOutcome::WindowGone
+    } else if current == ours {
+        DetachOutcome::Restored
+    } else if current == original {
+        DetachOutcome::AlreadyDetached
+    } else {
+        DetachOutcome::PassthroughOnly
+    }
+}
+
+/// Switches the framework window procedure into direct passthrough before
+/// window destruction and restores `GWLP_WNDPROC` when ours is still topmost.
+/// Idempotent across restart and normal exit, and never overwrites an external
+/// subclass layered above ours (such as Steam Overlay's input hook).
+pub fn detach() -> DetachOutcome {
+    if DETACHED.swap(true, Ordering::AcqRel) {
+        return DetachOutcome::AlreadyDetached;
+    }
+    INPUT.escape_swallowed.store(false, Ordering::Relaxed);
+    INPUT.swallowed_buttons.store(0, Ordering::Relaxed);
+    let held_capture = INPUT.capture_owned.swap(false, Ordering::AcqRel);
+    let original = ORIGINAL.load(Ordering::Acquire);
+    let Some(window) = window() else {
+        return DetachOutcome::NotAttached;
+    };
+    if unsafe { IsWindow(window) } == 0 {
+        return DetachOutcome::WindowGone;
+    }
+    if held_capture && unsafe { GetCapture() } == window {
+        unsafe { ReleaseCapture() };
+    }
+    let ours = procedure as *const () as isize;
+    let current = unsafe { GetWindowLongPtrW(window, GWLP_WNDPROC) };
+    let outcome = plan_detach(current, ours, original);
+    match outcome {
+        DetachOutcome::Restored => {
+            if unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, original) } != 0 {
+                log!("framework UI: restored original window procedure for {window:?}");
+                DetachOutcome::Restored
+            } else {
+                log!("framework UI: SetWindowLongPtrW restore failed for {window:?}: {}; staying in passthrough", std::io::Error::last_os_error());
+                DetachOutcome::PassthroughOnly
+            }
+        }
+        DetachOutcome::PassthroughOnly => {
+            log!("framework UI: left external window subclass intact for {window:?}; switched to passthrough");
+            DetachOutcome::PassthroughOnly
+        }
+        other => other,
+    }
+}
+
 /// Puts the framework's window procedure in front of the game's, once the
 /// game has its window. Returns whether it is in place.
 pub(super) fn attach() -> bool {
+    if DETACHED.load(Ordering::Acquire) {
+        return false;
+    }
     if eu4_harmony_core_base::game_window().is_some() {
         return true;
     }
@@ -950,5 +1038,14 @@ mod tests {
         assert_eq!(win.send(WM_LBUTTONUP, 0, 0), 0);
         assert_eq!(win.release_capture_calls.get(), 0);
         assert!(win.captured.get());
+    }
+
+    #[test]
+    fn detach_plan_preserves_external_subclasses_layered_above_ours() {
+        assert_eq!(plan_detach(0x2000, 0x2000, 0), DetachOutcome::NotAttached);
+        assert_eq!(plan_detach(0, 0x2000, 0x1000), DetachOutcome::WindowGone);
+        assert_eq!(plan_detach(0x2000, 0x2000, 0x1000), DetachOutcome::Restored);
+        assert_eq!(plan_detach(0x1000, 0x2000, 0x1000), DetachOutcome::AlreadyDetached);
+        assert_eq!(plan_detach(0x3000, 0x2000, 0x1000), DetachOutcome::PassthroughOnly);
     }
 }

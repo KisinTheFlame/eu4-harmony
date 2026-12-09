@@ -450,10 +450,24 @@ fn in_game_menu_visible(m: &eu4_harmony_core_native::memory::Memory) -> eu4_harm
 /// the game returns to the main menu.
 const RESTART: usize = 0x14c3a10;
 
+/// Optional callback invoked right before `RESTART` (`0x14c3a10`) destroys the
+/// SDL window and spawns the replacement `eu4.exe` (after `restarting()` has
+/// waited for background save compression), e.g. to detach our window
+/// procedure, write final log checkpoints, and release log leases so the new
+/// process claims `core.log` directly.
+static BEFORE_RESTART_SPAWN: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub fn set_before_restart_spawn(hook: fn()) {
+    let _ = BEFORE_RESTART_SPAWN.set(hook);
+}
+
 /// Before the game starts `eu4.exe` again, whoever asked for it.
 fn restart_before(_: &mut Call) {
     log!("the game starts eu4.exe again");
     restarting();
+    if let Some(hook) = BEFORE_RESTART_SPAWN.get() {
+        hook();
+    }
 }
 
 pub fn points() -> Vec<Point> {

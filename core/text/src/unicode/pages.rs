@@ -535,6 +535,18 @@ impl<T: Texture, L> Pages<T, L> {
         self.original_pages.remove(&wrapper);
     }
 
+    /// Drops every remaining font page and owner entry, returning how many
+    /// pages were still held (e.g. right before Direct3D 9 shutdown so no COM
+    /// device/texture references outlive the session).
+    pub fn clear(&mut self) -> usize {
+        let count = self.pages.len();
+        self.pages.clear();
+        self.original_pages.clear();
+        self.owners.clear();
+        self.due = 0;
+        count
+    }
+
     /// The glyph `font` draws for `scalar`, drawn into its page with `draw`
     /// the first time; None for a font not filled, a character `draw` has no
     /// glyph for, or one waiting for room.
@@ -798,6 +810,15 @@ pub struct Shared<T, L> {
 impl<T, L> Default for Shared<T, L> {
     fn default() -> Self {
         Self { pages: Mutex::new(Pages::default()), due: AtomicU8::new(0) }
+    }
+}
+
+impl<T: Texture, L> Shared<T, L> {
+    pub fn clear(&self) -> usize {
+        let mut pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
+        let count = pages.clear();
+        self.due.store(0, Ordering::Release);
+        count
     }
 }
 
@@ -1684,5 +1705,15 @@ mod tests {
         assert_eq!(second.finished_sizes, [(128, 128)]);
         assert_eq!(second.finished_scales, [None]);
         assert_eq!(pages.owner(2), Some((WRAPPER, Tone::Dark)));
+    }
+
+    #[test]
+    fn clear_drops_remaining_pages_and_owners() {
+        let pages = pages((32, 32), Some((64, 64)), false);
+        let mut guard = pages.lock();
+        assert_eq!(guard.owner(FONT), Some((WRAPPER, Tone::Light)));
+        assert_eq!(guard.clear(), 1);
+        assert_eq!(guard.owner(FONT), None);
+        assert_eq!(guard.clear(), 0);
     }
 }
