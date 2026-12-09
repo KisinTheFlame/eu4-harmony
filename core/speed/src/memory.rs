@@ -6,8 +6,8 @@
 //! - `trigger_switch`: stores `CTriggerSwitchEffect` (`0x69edf0`) case tokens
 //!   in a compact byte arena instead of `std::vector<CToken>` (`0x208` B each).
 //! - `scratch_buffer`: reserves `CApplication`'s 140 MiB scratch buffer with
-//!   `VirtualAlloc(MEM_RESERVE)` and commits/decommits its 50 MiB and 90 MiB
-//!   halves on demand around their scoped callers.
+//!   `VirtualAlloc(MEM_RESERVE)` and commits/decommits the contiguous 140 MiB
+//!   block on demand around its scoped callers.
 pub mod scope_names;
 pub mod scratch_buffer;
 pub mod trigger_switch;
