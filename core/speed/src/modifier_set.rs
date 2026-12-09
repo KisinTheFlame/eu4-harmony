@@ -77,6 +77,16 @@ impl ModifierSetView {
         !self.pairs.is_null()
     }
 
+    /// Reads the `(modifier_id, value)` pair at `index`.
+    ///
+    /// # Safety
+    /// `self.has_pairs()` must be true and `index < self.count()`.
+    #[inline]
+    pub unsafe fn pair(&self, index: usize) -> (i32, i32) {
+        let p = unsafe { *self.pairs.add(index) };
+        (p.modifier, p.value)
+    }
+
     /// Mixes the set's mode flag, count, and raw 64-bit pair words into `hash`,
     /// unrolling 4 independent lanes to break the serial multiply chain on large
     /// `by_modifier` tables.
@@ -93,20 +103,25 @@ impl ModifierSetView {
 
         hash = mix(hash, ((self.by_modifier_raw as u64) << 32) | (self.count as u64));
         if !self.pairs.is_null() && self.count > 0 {
-            let mut h0 = hash;
-            let mut h1 = hash ^ 0x9e37_79b9_7f4a_7c15;
-            let mut h2 = hash ^ 0xbf58_476d_1ce4_e5b9;
-            let mut h3 = hash ^ 0x94d0_49bb_1331_11eb;
             let mut i = 0;
-            while i + 4 <= self.count {
-                let p = unsafe { self.pairs.add(i) };
-                h0 = mix(h0, pair_word(unsafe { *p }));
-                h1 = mix(h1, pair_word(unsafe { *p.add(1) }));
-                h2 = mix(h2, pair_word(unsafe { *p.add(2) }));
-                h3 = mix(h3, pair_word(unsafe { *p.add(3) }));
-                i += 4;
+            if self.count >= 4 {
+                let mut h0 = 0x9e37_79b9_7f4a_7c15u64;
+                let mut h1 = 0xbf58_476d_1ce4_e5b9u64;
+                let mut h2 = 0x94d0_49bb_1331_11ebu64;
+                let mut h3 = 0x517c_c1b7_2722_0a95u64;
+                while i + 4 <= self.count {
+                    let p = unsafe { self.pairs.add(i) };
+                    h0 = mix(h0, pair_word(unsafe { *p }));
+                    h1 = mix(h1, pair_word(unsafe { *p.add(1) }));
+                    h2 = mix(h2, pair_word(unsafe { *p.add(2) }));
+                    h3 = mix(h3, pair_word(unsafe { *p.add(3) }));
+                    i += 4;
+                }
+                hash = mix(hash, h0);
+                hash = mix(hash, h1);
+                hash = mix(hash, h2);
+                hash = mix(hash, h3);
             }
-            hash = mix(mix(h0, h1), mix(h2, h3));
             while i < self.count {
                 hash = mix(hash, pair_word(unsafe { *self.pairs.add(i) }));
                 i += 1;
@@ -1012,6 +1027,18 @@ mod tests {
         a.pairs[1].value = -3;
         let ha2 = unsafe { a.view().fingerprint_into(0, mix) };
         assert_ne!(ha, ha2);
+    }
+
+    #[test]
+    fn fingerprint_preserves_incoming_hash_across_all_lengths() {
+        let mix = |h: u64, w: u64| (h ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
+        for len in 0..=9 {
+            let pairs = (0..len).map(|i| Pair { modifier: i, value: i * 10 }).collect();
+            let set = TestModifierSet::pair_mode(1, pairs);
+            let h_a = unsafe { set.view().fingerprint_into(0x1111_2222_3333_4444, mix) };
+            let h_b = unsafe { set.view().fingerprint_into(0x9999_aaaa_bbbb_cccc, mix) };
+            assert_ne!(h_a, h_b, "incoming hash must not cancel for len={len}");
+        }
     }
 
     #[test]
