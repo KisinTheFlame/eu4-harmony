@@ -76,6 +76,8 @@ pub mod functions {
     pub const ROUTE_QUERY: crate::points::GameFunction<8> = crate::points::GameFunction::at(0x96c520);
     /// `(country + MODIFIERS)`: the country's modifiers, brought up to date.
     pub const COUNTRY_MODIFIERS: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x93d750);
+    /// `(country + MODIFIERS + 8)`: the destructor of a country's modifiers.
+    pub const MODIFIERS_DESTRUCTOR: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x93ae10);
     /// `(papacy) -> curia`: the curia of the papacy's religion.
     pub const PAPACY_CURIA: crate::points::GameFunction<1> = crate::points::GameFunction::at(0xa47db0);
     /// `(unit, out_strength, ..., out_pips) -> *mut i64`: land army strength evaluation.
@@ -407,6 +409,8 @@ pub mod country {
     pub const ALLIES: usize = 0x19b8;
     /// Its subjects' tags, a vector (begin, end).
     pub const SUBJECTS: usize = 0x1a18;
+    /// Its embedded diplomacy sub-object (`CCountryDiplomacy`).
+    pub const DIPLOMACY: usize = 0x14f8;
     /// How it stands to each other country: a pointer to records of
     /// [`RELATION_SIZE`] bytes by the other's index, each starting with a
     /// pointer to a [`super::country_diplomacy`] and holding the other's tag
@@ -418,6 +422,9 @@ pub mod country {
     /// it owes the other (i32, thousandths).
     pub const RELATION_TRUST: usize = 0x1e;
     pub const RELATION_FAVORS: usize = 0x20;
+    /// Special-unit modifier entries (`data` pointer and `i32` count).
+    pub const SPECIAL_MODS: usize = 0x210;
+    pub const SPECIAL_MODS_COUNT: usize = 0x21c;
     /// Its capital, a pointer to the [`super::province`].
     pub const CAPITAL: usize = 0x14b0;
     /// The countries it rivals: the first of a chain of nodes, each with the
@@ -781,6 +788,15 @@ pub mod province {
     pub const DEVASTATION: usize = 0x42c;
     /// The years of separatism left, i32 (saved as `nationalism`).
     pub const SEPARATISM: usize = 0x5a0;
+    /// Its colonial region (`CColonialRegion*`), null outside colonial regions.
+    pub const COLONIAL_REGION: usize = 0x8a0;
+    /// Its owner-change and core-change history vectors (`begin`, `end`), each
+    /// pointing to history entries whose date is at [`HISTORY_ENTRY_DATE`] and
+    /// tag at [`HISTORY_ENTRY_TAG`].
+    pub const OWNER_HISTORY: usize = 0x88;
+    pub const CORE_HISTORY: usize = 0xa0;
+    pub const HISTORY_ENTRY_DATE: usize = 0x10;
+    pub const HISTORY_ENTRY_TAG: usize = 0x58;
     /// Its progress toward each institution, a vector (begin, end) of i32
     /// in fixed point by the institution's [`super::institution::INDEX`],
     /// 100 when it has it.
@@ -1103,6 +1119,13 @@ pub mod map_manager {
 /// A country's modifiers, at `+0x28c8`, which the country makes again in
 /// place as they change, and copies whole from ones it makes on the stack.
 pub mod modifiers {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+
+    /// Calculation state (`0` empty/reset, `1` calculating, `2` ready), i32.
+    pub const STATE: usize = 0;
     /// Sets of modifiers they copy from others and add to their own, a vector
     /// of pointers to [`super::classes::MODIFIER_SET`]s nothing else owns.
     /// Their destructor frees the vector, not the sets; their copy copies
@@ -1115,6 +1138,43 @@ pub mod modifiers {
     /// the second a republic's for republican tradition below its whole.
     pub const LEGITIMACY_EFFECTS: usize = 0x2f08;
     pub const LEGITIMACY_EFFECTS_SECOND: usize = 0x2fc8;
+
+    static WAITING_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static WAITING_OWNERS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    /// Records that the modifier-leak repair holds deferred sets waiting for
+    /// `mods`'s destructor (`0x93ae10`) to run.
+    pub fn mark_waiting(mods: usize) {
+        let mut owners = WAITING_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+        if !owners.contains(&mods) {
+            owners.push(mods);
+            WAITING_COUNT.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// Clears `mods` once its destructor has drained any deferred sets.
+    pub fn clear_waiting(mods: usize) {
+        if WAITING_COUNT.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut owners = WAITING_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = owners.iter().position(|&m| m == mods) {
+            owners.swap_remove(pos);
+            WAITING_COUNT.fetch_sub(1, Ordering::Release);
+        }
+    }
+
+    /// Returns whether the modifier-leak repair currently holds deferred sets
+    /// waiting for `mods`'s destructor. Uses a single relaxed atomic check when
+    /// no modifiers anywhere are waiting.
+    #[inline]
+    pub fn has_waiting(mods: usize) -> bool {
+        if WAITING_COUNT.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let owners = WAITING_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
+        owners.contains(&mods)
+    }
 }
 
 /// A set of modifiers, the base of [`classes::MODIFIER_SET`] and of the sets
@@ -1817,5 +1877,15 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x1067e9usize, "4c 8b 05 e0 1a 25 02", "zero strength constant").uses(&[ZERO_STRENGTH_CONST]),
         Point::keep(STATIC_LOGGER_INIT, "48 83 ec 28 65 48 8b 04 25 58 00 00 00 ba 08 00", "OOS static logger singleton"),
         Point::keep(REBUILD_PROVINCE_MODIFIERS, "48 89 5c 24 10 57 b8 90 24 00 00 e8 e0 a2 03 01", "rebuild province modifiers"),
+        Point::keep(0x2ca75eusize, "49 8d 8e f8 14 00 00 e8 e6 f3 fb ff", "country embedded diplomacy sub-object").uses(&[country::DIPLOMACY]),
+        Point::keep(0xaedf36usize, "48 8b ba 10 02 00 00 48 63 82 1c 02 00 00", "special unit modifiers array")
+            .uses(&[country::SPECIAL_MODS, country::SPECIAL_MODS_COUNT]),
+        Point::keep(0x941f45usize, "4c 8b b6 a0 08 00 00", "province colonial region").uses(&[province::COLONIAL_REGION]),
+        Point::keep(0x9fa1adusize, "4c 8b 89 a0 00 00 00 48 8b 81 a8 00 00 00", "province core history vector bounds")
+            .uses(&[province::CORE_HISTORY, province::CORE_HISTORY + 8]),
+        Point::keep(0x9fa1dbusize, "48 8b 51 58 48 c1 ea 20", "history entry tag offset").uses(&[province::HISTORY_ENTRY_TAG]),
+        Point::keep(0x9fa1ffusize, "44 8b 58 10 49 8b ca 45 89 1a", "history entry date offset").uses(&[province::HISTORY_ENTRY_DATE]),
+        Point::keep(0x93d77fusize, "48 83 c3 08 48 39 18 0f 84 3f 02 00 00 83 3b 01", "country modifiers calculating state check")
+            .uses(&[modifiers::STATE]),
     ]
 }

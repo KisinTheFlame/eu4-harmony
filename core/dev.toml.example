@@ -57,11 +57,16 @@ crash = false
 panic = false
 # The speed-ups left to the game, so that its own code can be measured against
 # them: their points are not installed. Each is named by its name, its group or
-# "all": pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, opinion-cache and trade-range (group "frames"); music,
-# lookups, children, province-shapes, country-distances, discovery-spread, province-modifiers, ui-texture-preload, flag-atlas, token-lookup,
-# opens, listed-folders, transfer-copy, save-input, save-list-sort, stack-walks,
-# naval-supply, save-switch-reset, save-parse, distance-scratch, script-parameters,
-# localisation, trigger-profile, loading-screen and dlc-verify ("loading"); background-compression,
+# "all": pops-polling, drawing-thread, modifier-sums, regiment-upkeep,
+# daily-strength, country-knowledge, opinion-cache, trade-range,
+# mercenary-checks, country-modifier-reset, trade-node-presence,
+# nationalism-timeout, relation-monthly-fast, army-upkeep-cache and
+# core-loss-history (group "frames"); music, lookups, children, province-shapes,
+# country-distances, discovery-spread, province-modifiers, ui-texture-preload,
+# flag-atlas, token-lookup, opens, listed-folders, transfer-copy, save-input,
+# save-list-sort, stack-walks, naval-supply, save-switch-reset, save-parse,
+# distance-scratch, script-parameters, localisation, trigger-profile,
+# loading-screen and dlc-verify ("loading"); background-compression,
 # stored-copy, parallel-saves, save-sum and update-thread ("saving");
 # ai-strategy, army-checks, support-checks, settlement-growth and threat-queries ("ai").
 game-paths = []
@@ -70,8 +75,12 @@ game-paths = []
 # token-lookup, listed-folders, save-list-sort, naval-supply, save-parse,
 # script-parameters, localisation, trigger-profile,
 # dlc-verify, parallel-saves, army-checks, support-checks, settlement-growth,
-# threat-queries, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, opinion-cache and trade-range. Each difference is
-# logged, and the startup report counts the answers checked and those that differed.
+# threat-queries, modifier-sums, regiment-upkeep, daily-strength,
+# country-knowledge, opinion-cache, trade-range, mercenary-checks,
+# country-modifier-reset, trade-node-presence, nationalism-timeout,
+# relation-monthly-fast, army-upkeep-cache and core-loss-history. Each
+# difference is logged, and the startup report counts the answers checked and
+# those that differed.
 checked = []
 # A subject relation's end is the game's own: its walk of the subject's
 # supporters refreshes the subject as it goes, which frees the list it walks,

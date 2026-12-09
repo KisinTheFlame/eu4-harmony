@@ -76,11 +76,9 @@ const COUNTRY_LOOP_DONE: usize = 0x75b242;
 const WORLD_AI_ACTIVE: usize = 0x7484;
 
 const COUNTRY_TAG_KIND: usize = country::TAG + 6;
-const COUNTRY_MAX_MORALE: usize = 0x9878;
 const COUNTRY_HIRED_MERCS: usize = 0x17a0;
 const COUNTRY_HIRED_MERCS_COUNT: usize = 0x17ac;
-const COUNTRY_SPECIAL_MODS: usize = 0x210;
-const COUNTRY_SPECIAL_MODS_COUNT: usize = 0x21c;
+const COUNTRY_MAX_MORALE: usize = 0x9878;
 const MODIFIERS_STATE: usize = country::MODIFIERS + 8;
 const MODIFIER_STATE_CALCULATING: i32 = 1;
 
@@ -179,8 +177,8 @@ unsafe fn fingerprint_country(country: usize, army_vtable: usize) -> Option<u64>
     h = unsafe { ModifierSetView::from_native(mod_set).fingerprint_into(h, mix) };
 
     // Special-unit modifiers array at `country + 0x210` / `+0x21c` (`0xaedf20`).
-    let special_count = unsafe { *((country + COUNTRY_SPECIAL_MODS_COUNT) as *const i32) }.max(0) as usize;
-    let special_ptr = unsafe { *((country + COUNTRY_SPECIAL_MODS) as *const *const usize) };
+    let special_count = unsafe { *((country + country::SPECIAL_MODS_COUNT) as *const i32) }.max(0) as usize;
+    let special_ptr = unsafe { *((country + country::SPECIAL_MODS) as *const *const usize) };
     h = mix(h, special_count as u64);
     if !special_ptr.is_null() && special_count > 0 {
         for i in 0..special_count {
@@ -495,8 +493,6 @@ fn points() -> Vec<Point> {
         Point::keep(0x3c74c5, "48 8b 81 40 24 00 00 44 8b 40 58", "military tactics reads country technology").uses(&[country::TECHNOLOGY, TECH_TACTICS]),
         Point::keep(0xd46852, "48 8b 91 88 01 00 00", "army strength reads rebel faction").uses(&[UNIT_REBEL_FACTION]),
         Point::keep(0xd46bf1, "49 8b 8f d8 00 00 00", "army strength reads unit leader").uses(&[UNIT_LEADER]),
-        Point::keep(0xaedf36, "48 8b ba 10 02 00 00 48 63 82 1c 02 00 00", "special unit modifiers array")
-            .uses(&[COUNTRY_SPECIAL_MODS, COUNTRY_SPECIAL_MODS_COUNT]),
     ]
 }
 

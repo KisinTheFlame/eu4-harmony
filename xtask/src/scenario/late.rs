@@ -81,6 +81,13 @@ const REQUIRED_CHECKED: &[&str] = &[
     "save-parse",
     "discovery-spread",
     "opinion-cache",
+    "mercenary-checks",
+    "country-modifier-reset",
+    "trade-node-presence",
+    "nationalism-timeout",
+    "relation-monthly-fast",
+    "army-upkeep-cache",
+    "core-loss-history",
 ];
 
 /// `dlc-verify` is omitted because direct `CreateProcessW` test-game launches

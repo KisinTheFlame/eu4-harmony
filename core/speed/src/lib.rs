@@ -13,27 +13,34 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod ai_strategy;
 pub mod army_checks;
+pub mod army_upkeep_cache;
+pub mod core_loss_history;
 pub mod country_knowledge;
+pub mod country_modifier_reset;
 pub mod daily_strength;
 mod hazard;
 pub mod loading;
 pub mod loading_times;
+pub mod mercenary_checks;
 pub mod modifier_set;
 pub mod modifier_sums;
+pub mod nationalism_timeout;
 pub mod opinion_cache;
 pub mod pool;
 pub mod pops;
 pub mod regiment_upkeep;
+pub mod relation_monthly_fast;
 pub mod saving;
 pub mod settlement_growth;
 pub mod support_checks;
 pub mod threat_queries;
+pub mod trade_node_presence;
 pub mod trade_range;
 
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 42] = [
+pub static ALL: [&SpeedUp; 49] = [
     &pops::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
@@ -76,6 +83,13 @@ pub static ALL: [&SpeedUp; 42] = [
     &country_knowledge::SPEED_UP,
     &opinion_cache::SPEED_UP,
     &trade_range::SPEED_UP,
+    &mercenary_checks::SPEED_UP,
+    &country_modifier_reset::SPEED_UP,
+    &trade_node_presence::SPEED_UP,
+    &nationalism_timeout::SPEED_UP,
+    &relation_monthly_fast::SPEED_UP,
+    &army_upkeep_cache::SPEED_UP,
+    &core_loss_history::SPEED_UP,
 ];
 
 /// Monotonic campaign/world generation incremented whenever the game resets,
