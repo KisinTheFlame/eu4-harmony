@@ -18,9 +18,10 @@
 //! - `0x69ed20` (`dtor`, `+0x00`): destroys the trigger, child effects, and
 //!   case vector.
 //!
-//! Leaving `this + 0x40..0x58` empty and packing `(token_id, trimmed_cstr)`
-//! into a per-effect compact buffer reduces memory from ~55 MB to ~2 MB while
-//! reconstructing an identical 520-byte stack `CToken` on every evaluation.
+//! Leaving `this + 0x40..0x58` empty and packing `(token_id, trimmed_cstr,
+//! is_quoted)` into a per-effect compact buffer reduces memory from ~55 MB to
+//! ~2 MB while reconstructing an identical 520-byte stack `CToken` on every
+//! evaluation.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::{Function, Point};

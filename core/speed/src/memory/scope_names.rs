@@ -13,9 +13,10 @@
 //! All methods of `CScopeEffect` (`vtable 0x1d23b38`), `CScopeTrigger`
 //! (`vtable 0x1d076f0`), and `0x6f7060` -> `0x6fde10` treat `CScopeName` as
 //! strictly read-only after `0x6fda10` returns. Keying the intern pool on the
-//! full post-`0x6fda10` resolved content `(token_id, trimmed_cstr, tail_16)`
-//! ensures that even if a tag or flag ID changes across reloads or mods, each
-//! distinct resolved value maps to its own stable, process-lifetime slab slot.
+//! full post-`0x6fda10` resolved content `(token_id, trimmed_cstr, is_quoted,
+//! tail_16)` ensures that even if a tag or flag ID changes across reloads or
+//! mods, each distinct resolved value maps to its own stable, process-lifetime
+//! slab slot.
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::{Function, Point};

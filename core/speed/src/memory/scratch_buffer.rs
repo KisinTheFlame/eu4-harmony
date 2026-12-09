@@ -54,10 +54,12 @@ const GRAPHICS_TEXBUF_JE: usize = 0x14daaf9;
 /// Inside `CTextureHandler::ReloadTexture` (`0x16c4220`, whose full lifetime is
 /// guarded via `SMALL_CALLERS` because decoded images may keep zero-copy
 /// pointers into the buffer through D3D9 upload at `0x16c45d4`): loads the
-/// committed 50 MiB base into `r14` right before `PHYSFS_read`.
+/// committed 50 MiB base into `r14` right before `PHYSFS_read`, bailing out to
+/// `0x16c44b1` if the 50 MiB commit failed.
 const RELOAD_TEXTURE_CHECK: usize = 0x16c43ab;
 const RELOAD_TEXTURE_BUF: usize = 0x16c43bb;
 const RELOAD_TEXTURE_AFTER_BUF: usize = 0x16c43c7;
+const RELOAD_TEXTURE_BAILOUT: usize = 0x16c44b1;
 
 /// Inside `0x10b6c50` (minimap redraw, whose entry is jump-hooked by
 /// `render::drawing::deferred`): acquires 50 MiB at `+0x330` load and releases
@@ -77,7 +79,11 @@ const TRANSFER_RELEASE: usize = 0xd7afbf;
 const TRANSFER_AFTER_RELEASE: usize = 0xd7afce;
 
 resume!(APP_INIT_RESUME: APP_INIT_AFTER_AT = APP_INIT_AFTER);
-resume!(RELOAD_TEXTURE_BUF_RESUME: RELOAD_TEXTURE_AFTER_BUF_AT = RELOAD_TEXTURE_AFTER_BUF);
+resume!(
+    RELOAD_TEXTURE_BUF_RESUME:
+    RELOAD_TEXTURE_AFTER_BUF_AT = RELOAD_TEXTURE_AFTER_BUF,
+    RELOAD_TEXTURE_BAILOUT_AT = RELOAD_TEXTURE_BAILOUT
+);
 resume!(MINIMAP_ACQUIRE_RESUME: MINIMAP_AFTER_ACQUIRE_AT = MINIMAP_AFTER_ACQUIRE);
 resume!(MINIMAP_RELEASE_RESUME: MINIMAP_AFTER_RELEASE_AT = MINIMAP_AFTER_RELEASE);
 resume!(TRANSFER_ACQUIRE_RESUME: TRANSFER_AFTER_ACQUIRE_AT = TRANSFER_AFTER_ACQUIRE);
@@ -160,6 +166,7 @@ fn points() -> Vec<Point> {
             &RELOAD_TEXTURE_BUF_RESUME,
         ),
         Point::keep(RELOAD_TEXTURE_AFTER_BUF, "48 8b 4d 98 48 8b 09 e8 7d 3d 33 00", "CTextureHandler::ReloadTexture calls PHYSFS_read with committed scratch"),
+        Point::keep(RELOAD_TEXTURE_BAILOUT, "48 8b 5d 98 48 85 db 74 2c", "CTextureHandler::ReloadTexture cleans up cleanly when scratch commit fails"),
         Point::jump(
             MINIMAP_ACQUIRE,
             "48 8b 05 a3 4f 37 01 4c 8b b8 30 03 00 00",
@@ -377,18 +384,24 @@ extern "C" fn app_init_alloc_stub() {
 
 /// Replaces `0x16c43bb..0x16c43c7` in `CTextureHandler::ReloadTexture`: loads
 /// the 50 MiB region base (already committed by `0x16c4220`'s entry observer)
-/// into `r14`, replays `mov r9d, ebx; mov r8d, 1; mov rdx, r14`, and resumes
-/// at `0x16c43c7`.
+/// into `r14`. If the commit failed (`r14 == 0`), jumps to the function's
+/// native bailout at `0x16c44b1`; otherwise replays `mov r9d, ebx; mov r8d, 1;
+/// mov rdx, r14` and resumes at `0x16c43c7`.
 #[unsafe(naked)]
 extern "C" fn reload_texture_buf_stub() {
     std::arch::naked_asm!(
         call_rust!(call base -> r14),
+        "test r14, r14",
+        "jz 2f",
         "mov r9d, ebx",
         "mov r8d, 1",
         "mov rdx, r14",
         "jmp qword ptr [rip + {next}]",
+        "2:",
+        "jmp qword ptr [rip + {bailout}]",
         base = sym small_region_base,
         next = sym RELOAD_TEXTURE_AFTER_BUF_AT,
+        bailout = sym RELOAD_TEXTURE_BAILOUT_AT,
     );
 }
 
