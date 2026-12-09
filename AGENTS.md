@@ -43,6 +43,7 @@ cargo clippy --workspace --all-targets --features eu4-harmony-core/dev -- -D war
 - Work things out from the game itself. Do not copy code from other EU4 patches or plugins, and do not name them in this repository.
 - Understand the game's code before reasoning about changing it: what it works out, why, what it reads/writes, who calls it and how often. Read it to its end and through relevant callees. Whether stretches can run side by side is argued from their reads, writes and shared state, not runtime tricks.
 - Before reading game code or locating dependency points, follow [.agents/skills/game-analysis](.agents/skills/game-analysis/SKILL.md). [docs/game/addresses.toml](docs/game/addresses.toml) links only game topics, including nested ones; keep it updated with `cargo xtask addresses`, and preserve existing addresses and names (including partial leads) during consolidation.
+- Separate distinct coordinate spaces, address spaces, and multi-field return values across module boundaries with dedicated types or named structs rather than bare primitives, arrays, or same-type tuples (for example `ClientCursor`, `GameCursor`, `GuiPos`, `FrameSize`, `EnvoyCount`). Keep raw primitives at FFI and game-memory boundaries only, and convert once there.
 - A setting in the interface says what it does in its label, with no explanation beneath it: explanations go unread and go stale. Where a label cannot say it, change the label. What the player must know of a change (that it takes effect at the next start) shows where and while it applies.
 
 ## Testing in the game
