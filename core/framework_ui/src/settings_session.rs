@@ -224,7 +224,6 @@ impl<F: FontSystem> SettingsSession<F> {
                     let mut rebuilt = self.build_window(&draft, active_page, snapshot, words);
                     rebuilt.restore_view_from(&self.window, measure);
                     self.window = rebuilt;
-                    self.refresh_footer(snapshot.current, words);
                     return;
                 }
             }

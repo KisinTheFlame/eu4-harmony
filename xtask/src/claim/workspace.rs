@@ -147,7 +147,8 @@ impl TestGameFolder {
         }
         copy_saves(&sources.dev_saves, &test_user.save_games(), &starting.saves)?;
         if !starting.preserve_dlc_load {
-            let player_playset = need_player_playset.then_some(sources.player_user.as_ref()).flatten();
+            let player_playset =
+                if need_player_playset { Some(sources.player_user.as_ref().ok_or("player user folder not resolved for --player-playset")?) } else { None };
             place_mods(&self.folder, player_playset, &starting.mods, &mut say)?;
         }
         Ok(dll)

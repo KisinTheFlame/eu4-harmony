@@ -238,13 +238,14 @@ impl CrossingsSession {
         }
     }
 
-    /// Handles an execute-violation fault at `address`. `game_fn_rva` is the
-    /// enclosing function's RVA when `address` lies inside `eu4.exe`.
+    /// Handles an execute-violation fault at `address`. `lookup_game_fn_rva` is
+    /// evaluated only after confirming `address` is watched and restoring its
+    /// page protection.
     fn on_exec_fault(
         &self,
         guard: &impl PageGuard,
         address: usize,
-        game_fn_rva: Option<usize>,
+        lookup_game_fn_rva: impl FnOnce() -> Option<usize>,
         walk_frames: impl FnOnce() -> [u64; FRAMES],
         thread: u32,
     ) -> FaultAction {
@@ -252,7 +253,7 @@ impl CrossingsSession {
             return FaultAction::NotWatched;
         }
         guard.protect_page(address & !(PAGE - 1), PAGE_EXECUTE_READ);
-        if game_fn_rva.is_some_and(|rva| NOT_PRESENTATION.contains(&rva)) {
+        if lookup_game_fn_rva().is_some_and(|rva| NOT_PRESENTATION.contains(&rva)) {
             return FaultAction::Ignored;
         }
         if !self.on.load(Ordering::Acquire) {
@@ -316,10 +317,12 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return CONTINUE_SEARCH;
     }
     let address = record.ExceptionInformation[1];
-    let mut image = 0u64;
-    let entry = RtlLookupFunctionEntry(address as u64, &mut image, std::ptr::null_mut());
-    let game_fn_rva = (!entry.is_null() && image as usize == SESSION.base()).then(|| (*entry).BeginAddress as usize);
-    match SESSION.on_exec_fault(&OsPageGuard, address, game_fn_rva, || frames(context), GetCurrentThreadId()) {
+    let lookup_rva = || {
+        let mut image = 0u64;
+        let entry = RtlLookupFunctionEntry(address as u64, &mut image, std::ptr::null_mut());
+        (!entry.is_null() && image as usize == SESSION.base()).then(|| (*entry).BeginAddress as usize)
+    };
+    match SESSION.on_exec_fault(&OsPageGuard, address, lookup_rva, || frames(context), GetCurrentThreadId()) {
         FaultAction::NotWatched => CONTINUE_SEARCH,
         FaultAction::Ignored | FaultAction::Recorded => CONTINUE_EXECUTION,
     }
@@ -444,8 +447,22 @@ mod tests {
         assert_eq!(session.day_begins(&guard, true, false, Some(100)), DayBeginOutcome::Started);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_READONLY)]);
 
-        // Unwatched address is left alone.
-        assert_eq!(session.on_exec_fault(&guard, base + 0x9000, None, || stack_with(1), 10), FaultAction::NotWatched);
+        // Unwatched address is left alone without querying function table or walking stack.
+        let mut looked_up = false;
+        assert_eq!(
+            session.on_exec_fault(
+                &guard,
+                base + 0x9000,
+                || {
+                    looked_up = true;
+                    None
+                },
+                || stack_with(1),
+                10
+            ),
+            FaultAction::NotWatched
+        );
+        assert!(!looked_up);
         assert!(guard.take().is_empty());
 
         // NOT_PRESENTATION opens its page but does not record a crossing.
@@ -454,7 +471,7 @@ mod tests {
             session.on_exec_fault(
                 &guard,
                 base + 0x1234,
-                Some(NOT_PRESENTATION[0]),
+                || Some(NOT_PRESENTATION[0]),
                 || {
                     walked = true;
                     stack_with(99)
@@ -467,15 +484,15 @@ mod tests {
         assert_eq!(guard.take(), vec![ProtectCall::Page(base + 0x1000, PAGE_EXECUTE_READ)]);
 
         // Recorded faults deduplicate by (frames, thread) and keep first date.
-        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, Some(0x2000), || stack_with(0xA), 10), FaultAction::Recorded);
-        assert_eq!(session.on_exec_fault(&guard, base + 0x3020, Some(0x3000), || stack_with(0xB), 10), FaultAction::Recorded);
-        assert_eq!(session.on_exec_fault(&guard, base + 0x3030, Some(0x3000), || stack_with(0xB), 10), FaultAction::Recorded);
+        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xA), 10), FaultAction::Recorded);
+        assert_eq!(session.on_exec_fault(&guard, base + 0x3020, || Some(0x3000), || stack_with(0xB), 10), FaultAction::Recorded);
+        assert_eq!(session.on_exec_fault(&guard, base + 0x3030, || Some(0x3000), || stack_with(0xB), 10), FaultAction::Recorded);
         let _ = guard.take();
 
         // Frame check pauses and resumes the stretch; a fault while paused only restores its page.
         session.check_before(&guard, true);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_EXECUTE_READ)]);
-        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, Some(0x2000), || stack_with(0xC), 10), FaultAction::Ignored);
+        assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xC), 10), FaultAction::Ignored);
         assert_eq!(guard.take(), vec![ProtectCall::Page(base + 0x2000, PAGE_EXECUTE_READ)]);
 
         session.check_after(&guard, true);

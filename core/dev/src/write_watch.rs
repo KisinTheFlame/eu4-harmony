@@ -323,10 +323,14 @@ enum EnterDecision {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LeaveDecision {
+enum LeaveStep {
     Ignore,
     Nested,
-    Finish { index: usize, call_number: usize, is_read: bool },
+    /// Outer watched call is returning; caller must `stop()` before calling
+    /// [`WatchRound::finish_leave`].
+    Finish {
+        index: usize,
+    },
 }
 
 /// Tracks the active watched call, its recursion depth, the `reads-before`
@@ -356,19 +360,26 @@ impl WatchRound {
         self.calls.load(Ordering::SeqCst)
     }
 
-    fn enter(&self, watched: Option<&Watched>, tid: u32, address: Option<usize>, is_world_thread: bool, begun: impl FnOnce(&Watched) -> bool) -> EnterDecision {
+    fn enter(
+        &self,
+        watched: Option<&Watched>,
+        tid: u32,
+        observed: impl FnOnce() -> Option<usize>,
+        is_world_thread: bool,
+        begun: impl FnOnce(&Watched) -> bool,
+    ) -> EnterDecision {
         // While a watch is on, a call of the watched function within itself
-        // only counts; the observed function is looked up in the hooks'
-        // registry, a read of the heap the watch may record.
+        // only counts; `observed()` reads the heap-backed hooks registry, so
+        // only evaluate it after ruling out unrelated threads.
         if self.watching.load(Ordering::SeqCst) != NONE {
-            if tid == self.watching_thread.load(Ordering::Acquire) && address == Some(self.watching_address.load(Ordering::SeqCst)) {
+            if tid == self.watching_thread.load(Ordering::Acquire) && observed() == Some(self.watching_address.load(Ordering::SeqCst)) {
                 self.depth.fetch_add(1, Ordering::SeqCst);
                 return EnterDecision::Nested;
             }
             return EnterDecision::Ignore;
         }
         let Some(w) = watched else { return EnterDecision::Ignore };
-        let Some(address) = address else { return EnterDecision::Ignore };
+        let Some(address) = observed() else { return EnterDecision::Ignore };
         let Some(index) = w.index(address) else { return EnterDecision::Ignore };
         if !is_world_thread || !begun(w) || self.calls.load(Ordering::SeqCst) >= w.calls {
             return EnterDecision::Ignore;
@@ -394,15 +405,24 @@ impl WatchRound {
         self.watching_thread.store(0, Ordering::Release);
     }
 
-    fn leave(&self, tid: u32, address: Option<usize>) -> LeaveDecision {
+    /// Checks whether a returning call belongs to the active watch, evaluating
+    /// `observed` only when `tid` matches the watching thread.
+    fn check_leave(&self, tid: u32, observed: impl FnOnce() -> Option<usize>) -> LeaveStep {
         let index = self.watching.load(Ordering::SeqCst);
-        if index == NONE || tid != self.watching_thread.load(Ordering::Acquire) || address != Some(self.watching_address.load(Ordering::SeqCst)) {
-            return LeaveDecision::Ignore;
+        if index == NONE || tid != self.watching_thread.load(Ordering::Acquire) || observed() != Some(self.watching_address.load(Ordering::SeqCst)) {
+            return LeaveStep::Ignore;
         }
         if self.depth.load(Ordering::SeqCst) > 0 {
             self.depth.fetch_sub(1, Ordering::SeqCst);
-            return LeaveDecision::Nested;
+            return LeaveStep::Nested;
         }
+        LeaveStep::Finish { index }
+    }
+
+    /// Commits completion of the outer watched call after `stop()` has restored
+    /// memory protections and resumed suspended threads. Returns
+    /// `(call_number, is_read)`.
+    fn finish_leave(&self, index: usize) -> (usize, bool) {
         self.watching.store(NONE, Ordering::SeqCst);
         self.watching_thread.store(0, Ordering::Release);
         let call_number = self.calls.load(Ordering::SeqCst);
@@ -412,7 +432,7 @@ impl WatchRound {
             self.read_done.store(0, Ordering::SeqCst);
             self.calls.fetch_add(1, Ordering::SeqCst);
         }
-        LeaveDecision::Finish { index, call_number, is_read: index > 0 }
+        (call_number, index > 0)
     }
 }
 
@@ -1273,7 +1293,7 @@ fn before(call: &mut Call) {
     let tid = eu4_harmony_core_base::thread_id();
     let m = call.memory();
     let EnterDecision::Start { index, reads, first_read } =
-        ROUND.enter(WATCHED.get(), tid, call.observed(), eu4_harmony_core_base::is_world_thread(), |w| begun(w, &m))
+        ROUND.enter(WATCHED.get(), tid, || call.observed(), eu4_harmony_core_base::is_world_thread(), |w| begun(w, &m))
     else {
         return;
     };
@@ -1292,10 +1312,11 @@ fn before(call: &mut Call) {
 fn after(call: &mut Call) {
     // Before anything else, so that the framework's own work here is not
     // watched; a return from within the watched call only counts.
-    let LeaveDecision::Finish { index, call_number, is_read } = ROUND.leave(eu4_harmony_core_base::thread_id(), call.observed()) else {
+    let LeaveStep::Finish { index } = ROUND.check_leave(eu4_harmony_core_base::thread_id(), || call.observed()) else {
         return;
     };
     stop();
+    let (call_number, is_read) = ROUND.finish_leave(index);
     let Some(w) = WATCHED.get() else { return };
     report(w.rvas[index], call_number, is_read);
 }
@@ -1432,29 +1453,55 @@ mod tests {
         let round = WatchRound::new();
 
         // Watched write function (index 0) waits until at least one reads-before call has run.
-        assert_eq!(round.enter(Some(&w), 7, Some(0x1000), true, |_| true), EnterDecision::Ignore);
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x1000), true, |_| true), EnterDecision::Ignore);
 
         // First reads-before function starts with `first_read = true`.
-        assert_eq!(round.enter(Some(&w), 7, Some(0x2000), true, |_| true), EnterDecision::Start { index: 1, reads: true, first_read: true });
-        // Nested recursive call on the same thread increments depth; other threads are ignored.
-        assert_eq!(round.enter(Some(&w), 99, Some(0x2000), true, |_| true), EnterDecision::Ignore);
-        assert_eq!(round.enter(Some(&w), 7, Some(0x2000), true, |_| true), EnterDecision::Nested);
-        assert_eq!(round.leave(7, Some(0x2000)), LeaveDecision::Nested);
-        assert_eq!(round.leave(7, Some(0x2000)), LeaveDecision::Finish { index: 1, call_number: 0, is_read: true });
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x2000), true, |_| true), EnterDecision::Start { index: 1, reads: true, first_read: true });
+        // Non-watching threads short-circuit without evaluating `observed` (avoiding heap reads under read-watch).
+        let mut probed = false;
+        assert_eq!(
+            round.enter(
+                Some(&w),
+                99,
+                || {
+                    probed = true;
+                    Some(0x2000)
+                },
+                true,
+                |_| true
+            ),
+            EnterDecision::Ignore
+        );
+        assert_eq!(
+            round.check_leave(99, || {
+                probed = true;
+                Some(0x2000)
+            }),
+            LeaveStep::Ignore
+        );
+        assert!(!probed);
+
+        // Nested recursive call on the watching thread increments/decrements depth.
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x2000), true, |_| true), EnterDecision::Nested);
+        assert_eq!(round.check_leave(7, || Some(0x2000)), LeaveStep::Nested);
+        assert_eq!(round.check_leave(7, || Some(0x2000)), LeaveStep::Finish { index: 1 });
+        assert_eq!(round.finish_leave(1), (0, true));
 
         // Repeating the same reads-before function in the same round is skipped; the second runs with `first_read = false`.
-        assert_eq!(round.enter(Some(&w), 7, Some(0x2000), true, |_| true), EnterDecision::Ignore);
-        assert_eq!(round.enter(Some(&w), 7, Some(0x3000), true, |_| true), EnterDecision::Start { index: 2, reads: true, first_read: false });
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x2000), true, |_| true), EnterDecision::Ignore);
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x3000), true, |_| true), EnterDecision::Start { index: 2, reads: true, first_read: false });
         // Aborting on start failure clears active state without marking the bit done.
         round.abort_start();
-        assert_eq!(round.enter(Some(&w), 7, Some(0x3000), true, |_| true), EnterDecision::Start { index: 2, reads: true, first_read: false });
-        assert_eq!(round.leave(7, Some(0x3000)), LeaveDecision::Finish { index: 2, call_number: 0, is_read: true });
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x3000), true, |_| true), EnterDecision::Start { index: 2, reads: true, first_read: false });
+        assert_eq!(round.check_leave(7, || Some(0x3000)), LeaveStep::Finish { index: 2 });
+        assert_eq!(round.finish_leave(2), (0, true));
 
         // Now the watched write function runs round 0 and resets read_done for round 1.
-        assert_eq!(round.enter(Some(&w), 7, Some(0x1000), true, |_| true), EnterDecision::Start { index: 0, reads: false, first_read: false });
-        assert_eq!(round.leave(7, Some(0x1000)), LeaveDecision::Finish { index: 0, call_number: 0, is_read: false });
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x1000), true, |_| true), EnterDecision::Start { index: 0, reads: false, first_read: false });
+        assert_eq!(round.check_leave(7, || Some(0x1000)), LeaveStep::Finish { index: 0 });
+        assert_eq!(round.finish_leave(0), (0, false));
         assert_eq!(round.current_call(), 1);
-        assert_eq!(round.enter(Some(&w), 7, Some(0x2000), true, |_| true), EnterDecision::Start { index: 1, reads: true, first_read: true });
+        assert_eq!(round.enter(Some(&w), 7, || Some(0x2000), true, |_| true), EnterDecision::Start { index: 1, reads: true, first_read: true });
     }
 
     #[test]

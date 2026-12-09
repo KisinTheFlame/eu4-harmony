@@ -535,6 +535,15 @@ fn host_words<H: UiHost>(host: &H, language: Option<Language>, key: &str, args: 
     }
 }
 
+/// Builds a temporary [`SettingsWords`] adapter borrowing `host` so callers
+/// can split-borrow `self.host` alongside `&mut self.modals`.
+fn with_settings_words<H: UiHost, R>(host: &H, f: impl FnOnce(&SettingsWords<'_>) -> R) -> R {
+    let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
+    let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
+    let words = SettingsWords { words_with: &words_with, words_in: &words_in };
+    f(&words)
+}
+
 impl<H: UiHost> Shell<H> {
     fn new(host: H) -> Self {
         Self {
@@ -622,23 +631,16 @@ impl<H: UiHost> Shell<H> {
         };
         let troubleshooting = self.host.troubleshooting_state();
         let has_update_notes = self.host.has_update_notes();
-        let host = &self.host;
-        let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
-        let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
-        let words = SettingsWords { words_with: &words_with, words_in: &words_in };
         let snapshot = SettingsSnapshot { current: &current, troubleshooting: &troubleshooting, has_update_notes };
-        let session =
-            SettingsSession::open(OpenSettings { next, fonts, display_hz, dumps, in_game, initial_page, screen: self.screen }, &snapshot, &words, measure);
+        let session = with_settings_words(&self.host, |words| {
+            SettingsSession::open(OpenSettings { next, fonts, display_hz, dumps, in_game, initial_page, screen: self.screen }, &snapshot, words, measure)
+        });
         self.modals.push(Modal::Settings(Box::new(session)));
     }
 
     fn show_dump_status(&mut self, status: DumpStatus) {
-        let host = &self.host;
-        let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
-        let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
-        let words = SettingsWords { words_with: &words_with, words_in: &words_in };
         if let Some(settings) = self.modals.settings_mut() {
-            settings.set_dump_status(status, &words);
+            with_settings_words(&self.host, |words| settings.set_dump_status(status, words));
         }
     }
 
@@ -646,46 +648,30 @@ impl<H: UiHost> Shell<H> {
         let current = self.host.current_settings();
         let troubleshooting = self.host.troubleshooting_state();
         let has_update_notes = self.host.has_update_notes();
-        let host = &self.host;
-        let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
-        let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
-        let words = SettingsWords { words_with: &words_with, words_in: &words_in };
         let snapshot = SettingsSnapshot { current: &current, troubleshooting: &troubleshooting, has_update_notes };
         if let Some(settings) = self.modals.settings_mut() {
-            settings.chose(id, index, &snapshot, &words, measure);
+            with_settings_words(&self.host, |words| settings.chose(id, index, &snapshot, words, measure));
         }
     }
 
     fn settings_switched(&mut self, id: &str, on: bool) {
         let current = self.host.current_settings();
-        let host = &self.host;
-        let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
-        let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
-        let words = SettingsWords { words_with: &words_with, words_in: &words_in };
         if let Some(settings) = self.modals.settings_mut() {
-            settings.switched(id, on, &current, &words);
+            with_settings_words(&self.host, |words| settings.switched(id, on, &current, words));
         }
     }
 
     fn settings_slid(&mut self, id: &str, value: u32) {
         let current = self.host.current_settings();
-        let host = &self.host;
-        let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
-        let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
-        let words = SettingsWords { words_with: &words_with, words_in: &words_in };
         if let Some(settings) = self.modals.settings_mut() {
-            settings.slid(id, value, &current, &words);
+            with_settings_words(&self.host, |words| settings.slid(id, value, &current, words));
         }
     }
 
     fn reset_active_page(&mut self) {
         let current = self.host.current_settings();
-        let host = &self.host;
-        let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
-        let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
-        let words = SettingsWords { words_with: &words_with, words_in: &words_in };
         if let Some(settings) = self.modals.settings_mut() {
-            settings.reset_active_page(&current, &words);
+            with_settings_words(&self.host, |words| settings.reset_active_page(&current, words));
         }
     }
 
@@ -722,12 +708,8 @@ impl<H: UiHost> Shell<H> {
             }
             Err(e) => {
                 log!("settings not saved: {e}");
-                let host = &self.host;
-                let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
-                let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
-                let words = SettingsWords { words_with: &words_with, words_in: &words_in };
                 if let Some(settings) = self.modals.settings_mut() {
-                    settings.set_save_error(&e, &words);
+                    with_settings_words(&self.host, |words| settings.set_save_error(&e, words));
                 }
             }
         }
@@ -829,12 +811,8 @@ impl<H: UiHost> Shell<H> {
         }
         if self.modals.settings().is_some() {
             let state = self.host.troubleshooting_state();
-            let host = &self.host;
-            let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
-            let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
-            let words = SettingsWords { words_with: &words_with, words_in: &words_in };
             if let Some(settings) = self.modals.settings_mut() {
-                settings.set_troubleshooting(&state, &words);
+                with_settings_words(&self.host, |words| settings.set_troubleshooting(&state, words));
             }
         }
     }
@@ -930,12 +908,8 @@ impl<H: UiHost> Shell<H> {
                     Some(Action::Pressed(TROUBLESHOOTING)) => {
                         self.host.start_troubleshooting();
                         let state = self.host.troubleshooting_state();
-                        let host = &self.host;
-                        let words_with = |lang, key: &str, args: &[(&str, &str)]| host_words(host, lang, key, args);
-                        let words_in = |lang, key: &str| host.words_in(lang, key, &[]);
-                        let words = SettingsWords { words_with: &words_with, words_in: &words_in };
                         if let Some(settings) = self.modals.settings_mut() {
-                            settings.set_troubleshooting(&state, &words);
+                            with_settings_words(&self.host, |words| settings.set_troubleshooting(&state, words));
                         }
                     }
                     Some(Action::Pressed(CANCEL)) | Some(Action::Pressed(_)) | Some(Action::Closed) => self.request_close_settings(measure),

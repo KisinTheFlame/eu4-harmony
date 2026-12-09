@@ -1,7 +1,7 @@
 //! Top-level registry of every speed-up in the core, composed directly from
 //! `eu4_harmony_core_speed::ALL` and `eu4_harmony_core_render::drawing::SPEED_UP`
 //! so `speed` and `render` stay independent DAG nodes without duplicating the
-//! 49 speed-crate entries.
+//! speed-crate entries.
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self, SpeedUp};
 
