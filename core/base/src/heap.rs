@@ -91,17 +91,40 @@ pub fn private_bytes() -> usize {
     }
 }
 
+/// Allocated and committed byte totals for one or more Windows process heaps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeapBytes {
+    pub allocated: usize,
+    pub committed: usize,
+}
+
+impl HeapBytes {
+    /// Totals allocated and committed bytes across a snapshot of process heaps.
+    pub fn sum(heaps: &[ProcessHeap]) -> Self {
+        heaps
+            .iter()
+            .fold(Self::default(), |total, heap| Self { allocated: total.allocated + heap.bytes.allocated, committed: total.committed + heap.bytes.committed })
+    }
+}
+
+/// Summary of one Windows process heap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessHeap {
+    pub handle: usize,
+    pub bytes: HeapBytes,
+}
+
 /// What the process's heaps hold, the game's and the framework's alike: the
 /// bytes allocated from them and the bytes they have committed. Private
 /// bytes beyond the committed are Direct3D's, the driver's and other
 /// allocations of whole pages.
-pub fn heaps() -> (usize, usize) {
-    each_heap().iter().fold((0, 0), |(allocated, committed), (_, a, c)| (allocated + a, committed + c))
+pub fn heaps() -> HeapBytes {
+    HeapBytes::sum(&each_heap())
 }
 
 /// Each heap of the process: its handle, the bytes allocated from it and
 /// the bytes it has committed.
-pub fn each_heap() -> Vec<(usize, usize, usize)> {
+pub fn each_heap() -> Vec<ProcessHeap> {
     let mut handles = vec![std::ptr::null_mut(); 64];
     let count = unsafe { GetProcessHeaps(handles.len() as u32, handles.as_mut_ptr()) } as usize;
     handles.truncate(count.min(handles.len()));
@@ -109,7 +132,8 @@ pub fn each_heap() -> Vec<(usize, usize, usize)> {
         .iter()
         .filter_map(|&heap| {
             let mut summary = HEAP_SUMMARY { cb: std::mem::size_of::<HEAP_SUMMARY>() as u32, ..unsafe { std::mem::zeroed() } };
-            (unsafe { HeapSummary(heap, 0, &mut summary) } != 0).then_some((heap as usize, summary.cbAllocated, summary.cbCommitted))
+            (unsafe { HeapSummary(heap, 0, &mut summary) } != 0)
+                .then_some(ProcessHeap { handle: heap as usize, bytes: HeapBytes { allocated: summary.cbAllocated, committed: summary.cbCommitted } })
         })
         .collect()
 }
@@ -146,14 +170,14 @@ impl Change {
 
 /// Private bytes, and what the heaps hold of them, now, for the log.
 pub fn split() -> String {
-    let (allocated, committed) = heaps();
+    let total = heaps();
     let private = private_bytes();
     format!(
         "process private {:.0} MB: heaps {:.0} MB allocated of {:.0} MB committed, {:.0} MB outside the heaps; framework heap {:.1} MB",
         private as f64 / MB,
-        allocated as f64 / MB,
-        committed as f64 / MB,
-        private.saturating_sub(committed) as f64 / MB,
+        total.allocated as f64 / MB,
+        total.committed as f64 / MB,
+        private.saturating_sub(total.committed) as f64 / MB,
         live() as f64 / MB
     )
 }

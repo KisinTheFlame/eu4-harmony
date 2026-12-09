@@ -184,19 +184,27 @@ pub fn calibrate_line_metrics(raw: LineMetrics, body_height: f32, env_ascent: f3
     Some(LineMetrics { em_per_line, ascent, descent })
 }
 
+/// The em size and baseline (in pixels from the line top) that fit a font into
+/// a scaled line box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaledMetrics {
+    pub em: f32,
+    pub baseline: f32,
+}
+
 /// The em size and baseline (in pixels from the line top) that fit a font with
 /// `line_metrics` into a line of `line` pixels, scaled by `scale` (`1.0` at 100%).
 ///
 /// The vertical envelope (`ascent + descent`) stays centered inside `line`, so
-/// uncalibrated metrics reproduce `em = line / (ascent + descent), base = em * ascent`
+/// uncalibrated metrics reproduce `em = line / (ascent + descent), baseline = em * ascent`
 /// at `scale == 1.0`, and scaled or optically calibrated fonts stay centered around
 /// the line midpoint.
-pub fn scaled_metrics(line_metrics: Option<LineMetrics>, line: f32, scale: f32) -> (f32, f32) {
+pub fn scaled_metrics(line_metrics: Option<LineMetrics>, line: f32, scale: f32) -> ScaledMetrics {
     let m = line_metrics.unwrap_or(DEFAULT_LINE_METRICS);
     let em = line * m.em_per_line * scale;
     let span = m.ascent + m.descent;
-    let base = em * m.ascent + 0.5 * (line - em * span);
-    (em, base)
+    let baseline = em * m.ascent + 0.5 * (line - em * span);
+    ScaledMetrics { em, baseline }
 }
 
 /// Of a family's weights, lightest first, the index of the one that draws
@@ -1025,22 +1033,22 @@ mod tests {
 
     #[test]
     fn scaled_metrics_preserves_unscaled_layout_and_centers_scaled_lines() {
-        // At 100%, uncalibrated metrics match `em = line / (ascent + descent), base = em * ascent`.
-        let (em, base) = scaled_metrics(Some(LineMetrics::from_ascent_descent(0.89, 0.27)), 18.0, 1.0);
-        assert!((em - 18.0 / 1.16).abs() < 1e-5);
-        assert!((base - em * 0.89).abs() < 1e-5);
+        // At 100%, uncalibrated metrics match `em = line / (ascent + descent), baseline = em * ascent`.
+        let m = scaled_metrics(Some(LineMetrics::from_ascent_descent(0.89, 0.27)), 18.0, 1.0);
+        assert!((m.em - 18.0 / 1.16).abs() < 1e-5);
+        assert!((m.baseline - m.em * 0.89).abs() < 1e-5);
 
         // Scaling up or down shifts the baseline symmetrically around the line center.
-        let (em_big, base_big) = scaled_metrics(Some(LineMetrics::from_ascent_descent(1.0, 0.2)), 18.0, 1.2);
-        assert!((em_big - 18.0).abs() < 1e-5);
-        let top_big = base_big - em_big * 1.0;
-        let bottom_big = base_big + em_big * 0.2;
+        let big = scaled_metrics(Some(LineMetrics::from_ascent_descent(1.0, 0.2)), 18.0, 1.2);
+        assert!((big.em - 18.0).abs() < 1e-5);
+        let top_big = big.baseline - big.em * 1.0;
+        let bottom_big = big.baseline + big.em * 0.2;
         assert!((top_big - (-1.8)).abs() < 1e-4 && (bottom_big - 19.8).abs() < 1e-4);
 
-        let (em_small, base_small) = scaled_metrics(Some(LineMetrics::from_ascent_descent(1.0, 0.2)), 18.0, 0.8);
-        assert!((em_small - 12.0).abs() < 1e-5);
-        let top_small = base_small - em_small * 1.0;
-        let bottom_small = base_small + em_small * 0.2;
+        let small = scaled_metrics(Some(LineMetrics::from_ascent_descent(1.0, 0.2)), 18.0, 0.8);
+        assert!((small.em - 12.0).abs() < 1e-5);
+        let top_small = small.baseline - small.em * 1.0;
+        let bottom_small = small.baseline + small.em * 0.2;
         assert!((top_small - 1.8).abs() < 1e-4 && (bottom_small - 16.2).abs() < 1e-4);
 
         // Well-proportioned metrics inside the deadband stay bit-for-bit unchanged.
@@ -1064,7 +1072,7 @@ mod tests {
         assert!(calibrate_line_metrics(padded, 0.9, 0.1, 0.1, 0.84).is_none());
 
         // Missing metrics fall back to DEFAULT_LINE_METRICS.
-        let (fallback_em, _) = scaled_metrics(None, 23.0, 1.0);
+        let fallback_em = scaled_metrics(None, 23.0, 1.0).em;
         assert!((fallback_em - 20.0).abs() < 1e-5);
     }
 
@@ -1077,11 +1085,11 @@ mod tests {
         // lifts it near HarmonySerifSC's ~15.4 px em in an 18 px line without clipping.
         let jp_face = Face::regular("Source Han Serif JP");
         let jp_raw_m = fonts.line_metrics(&jp_face).expect("raw JP metrics");
-        let jp_raw = scaled_metrics(Some(jp_raw_m), 18.0, 1.0).0;
+        let jp_raw = scaled_metrics(Some(jp_raw_m), 18.0, 1.0).em;
         let jp_opt_m = fonts.optical_line_metrics(&jp_face, Language::Japanese).expect("optical JP metrics");
-        let (jp_opt, jp_base) = scaled_metrics(Some(jp_opt_m), 18.0, 1.0);
-        assert!(jp_opt > jp_raw + 2.0, "trimmed ({jp_opt:.2}) should lift padded JP font above raw ({jp_raw:.2})");
-        assert!(jp_opt_m.ascent < jp_raw_m.ascent && (jp_base - jp_opt * jp_opt_m.ascent).abs() < 1e-4);
+        let jp_opt = scaled_metrics(Some(jp_opt_m), 18.0, 1.0);
+        assert!(jp_opt.em > jp_raw + 2.0, "trimmed ({:.2}) should lift padded JP font above raw ({jp_raw:.2})", jp_opt.em);
+        assert!(jp_opt_m.ascent < jp_raw_m.ascent && (jp_opt.baseline - jp_opt.em * jp_opt_m.ascent).abs() < 1e-4);
 
         // Bundled HarmonySerifSC defaults have tight OS/2 metrics and stay bit-for-bit unchanged
         // naturally (with no special-casing).
@@ -1101,16 +1109,16 @@ mod tests {
         // Tightly packed CJK fonts (SimHei / SimSun at usWin = 1.00) are reigned in from 18 px.
         if fonts.has_family("SimHei") {
             let hei = Face::regular("SimHei");
-            let hei_raw = scaled_metrics(fonts.line_metrics(&hei), 18.0, 1.0).0;
-            let hei_cal = scaled_metrics(fonts.optical_line_metrics(&hei, Language::SimpChinese), 18.0, 1.0).0;
+            let hei_raw = scaled_metrics(fonts.line_metrics(&hei), 18.0, 1.0).em;
+            let hei_cal = scaled_metrics(fonts.optical_line_metrics(&hei, Language::SimpChinese), 18.0, 1.0).em;
             assert!(hei_cal < hei_raw - 0.8, "SimHei calibrated ({hei_cal:.2}) < raw ({hei_raw:.2})");
         }
 
         // Segoe UI in English gets lifted from padded ~13.5 px while keeping accented caps unclipped.
         if fonts.has_family("Segoe UI") {
             let ui = Face::regular("Segoe UI");
-            let ui_raw = scaled_metrics(fonts.line_metrics(&ui), 18.0, 1.0).0;
-            let ui_opt = scaled_metrics(fonts.optical_line_metrics(&ui, Language::English), 18.0, 1.0).0;
+            let ui_raw = scaled_metrics(fonts.line_metrics(&ui), 18.0, 1.0).em;
+            let ui_opt = scaled_metrics(fonts.optical_line_metrics(&ui, Language::English), 18.0, 1.0).em;
             assert!(ui_opt > ui_raw + 0.8, "Segoe UI trimmed ({ui_opt:.2}) > raw ({ui_raw:.2})");
         }
     }
@@ -1129,10 +1137,10 @@ mod tests {
         // rather than inflating above its raw size, and keeps its UI and Map cache
         // entries distinct on the same `SystemFonts` instance.
         let ko_map = Face::regular("Godo B");
-        let ko_raw = scaled_metrics(fonts.line_metrics(&ko_map), 100.0, 1.0).0;
+        let ko_raw = scaled_metrics(fonts.line_metrics(&ko_map), 100.0, 1.0).em;
         let ko_ui = fonts.optical_line_metrics(&ko_map, Language::Korean).expect("Godo B UI metrics");
         let ko_map_m = fonts.map_optical_line_metrics(&ko_map, Language::Korean).expect("Godo B map metrics");
-        let ko_opt = scaled_metrics(Some(ko_map_m), 100.0, 1.0).0;
+        let ko_opt = scaled_metrics(Some(ko_map_m), 100.0, 1.0).em;
         assert!(ko_map_m.em_per_line < ko_ui.em_per_line, "Map ({:?}) must stay distinct from UI ({:?})", ko_map_m, ko_ui);
         assert!(ko_opt <= ko_raw, "Godo B calibrated ({ko_opt:.2}) should not exceed raw ({ko_raw:.2})");
         assert!(ko_opt > 75.0, "Godo B calibrated ({ko_opt:.2}) stays near the reference standard");
@@ -1141,10 +1149,10 @@ mod tests {
         // heavily padded raw em (~69.6 px) up toward the 0.76 reference standard,
         // while staying below its 0.84 UI target on the same `SystemFonts` cache.
         let jp_map = Face::new("Source Han Serif JP", 600);
-        let jp_raw = scaled_metrics(fonts.line_metrics(&jp_map), 100.0, 1.0).0;
+        let jp_raw = scaled_metrics(fonts.line_metrics(&jp_map), 100.0, 1.0).em;
         let jp_ui = fonts.optical_line_metrics(&jp_map, Language::Japanese).expect("JP 600 UI metrics");
         let jp_map_m = fonts.map_optical_line_metrics(&jp_map, Language::Japanese).expect("JP 600 map metrics");
-        let jp_opt = scaled_metrics(Some(jp_map_m), 100.0, 1.0).0;
+        let jp_opt = scaled_metrics(Some(jp_map_m), 100.0, 1.0).em;
         assert!(jp_map_m.em_per_line < jp_ui.em_per_line, "JP Map ({:?}) must stay distinct from UI ({:?})", jp_map_m, jp_ui);
         assert!(jp_opt > jp_raw + 8.0, "Source Han Serif JP map calibrated ({jp_opt:.2}) > raw ({jp_raw:.2})");
 

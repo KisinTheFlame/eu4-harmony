@@ -103,11 +103,18 @@ pub fn right_index_in(text: &[u8], index: usize) -> usize {
     index + game_text::len_at(text, index).max(1)
 }
 
+/// A byte span inside an edit-box buffer: starting byte offset and byte length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteSpan {
+    pub start: usize,
+    pub len: usize,
+}
+
 /// Backspace at `index`: where the character before it starts and how many
 /// bytes it has.
-pub fn backspace_in(text: &[u8], index: usize) -> (usize, usize) {
+pub fn backspace_in(text: &[u8], index: usize) -> ByteSpan {
     let len = game_text::previous_len(text, index).max(1);
-    (index.saturating_sub(len), len)
+    ByteSpan { start: index.saturating_sub(len), len }
 }
 
 /// Delete at `index`: how many bytes the character there has.
@@ -191,15 +198,15 @@ extern "C" fn right_index(inner: usize, index: u32) -> u32 {
 /// many bytes. Returns where the game's own erase then goes.
 #[called_by_game]
 extern "C" fn backspace_prepare(inner: usize, index: u32) -> u32 {
-    let (start, len) = backspace_in(unsafe { text(inner) }, index as usize);
-    if len > 1 {
-        if let Err(e) = erase(inner, start, len - 1) {
+    let span = backspace_in(unsafe { text(inner) }, index as usize);
+    if span.len > 1 {
+        if let Err(e) = erase(inner, span.start, span.len - 1) {
             eu4_harmony_core_base::fatal(&format!("edit box backspace: {e}"));
         }
         let column = unsafe { &mut *((inner + COLUMN) as *mut u16) };
-        *column = column.saturating_sub(len as u16 - 1);
+        *column = column.saturating_sub(span.len as u16 - 1);
     }
-    start as u32
+    span.start as u32
 }
 
 /// Before Delete erases the byte at `index`: erases the rest of the
@@ -561,10 +568,10 @@ mod tests {
     /// byte of the character before the caret and move the caret back by as
     /// many, erase that byte, then call Left.
     fn backspace(text: &mut Vec<u8>, column: &mut usize) {
-        let (start, len) = backspace_in(text, *column);
-        text.drain(start..start + len - 1);
-        *column -= len - 1;
-        text.remove(start);
+        let span = backspace_in(text, *column);
+        text.drain(span.start..span.start + span.len - 1);
+        *column -= span.len - 1;
+        text.remove(span.start);
         *column = left_column_in(text, 0, *column);
     }
 

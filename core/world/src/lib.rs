@@ -301,8 +301,15 @@ pub fn named(tag: Tag) -> eu4_harmony_remote::CountryTag {
     eu4_harmony_remote::CountryTag(tag.letters())
 }
 
+/// Base address and element count of the game's contiguous province array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProvinceArray {
+    pub first: usize,
+    pub count: usize,
+}
+
 /// First province and count, cross-checked between the map and `world`.
-pub fn province_array(m: &Memory, world: usize) -> GResult<(usize, usize)> {
+pub fn province_array(m: &Memory, world: usize) -> GResult<ProvinceArray> {
     let the_map = m.ptr(m.at(globals::MAP))?;
     let first = m.ptr(the_map + map::PROVINCES)?;
     let end = m.ptr(the_map + map::PROVINCES + 8)?;
@@ -310,15 +317,15 @@ pub fn province_array(m: &Memory, world: usize) -> GResult<(usize, usize)> {
     if count == 0 || m.ptr(world + campaign::world::PROVINCES)? != first {
         return Err("world and map province arrays differ".to_string().into());
     }
-    Ok((first, count))
+    Ok(ProvinceArray { first, count })
 }
 
 /// How many provinces `owner` owns in `world`, which need not have a player.
 pub fn owned_provinces(m: &Memory, world: usize, owner: Tag) -> GResult<usize> {
-    let (first, count) = province_array(m, world)?;
+    let provinces = province_array(m, world)?;
     let mut owned = 0;
-    for index in 0..count {
-        if m.u64(first + index * province::SIZE + province::OWNER)? == owner.0 {
+    for index in 0..provinces.count {
+        if m.u64(provinces.first + index * province::SIZE + province::OWNER)? == owner.0 {
             owned += 1;
         }
     }
@@ -327,10 +334,10 @@ pub fn owned_provinces(m: &Memory, world: usize, owner: Tag) -> GResult<usize> {
 
 /// The provinces `owner` owns in `world`, their addresses in array order.
 pub fn provinces_owned_by(m: &Memory, world: usize, owner: Tag) -> GResult<Vec<usize>> {
-    let (first, count) = province_array(m, world)?;
+    let provinces = province_array(m, world)?;
     let mut owned = Vec::new();
-    for index in 0..count {
-        let addr = first + index * province::SIZE;
+    for index in 0..provinces.count {
+        let addr = provinces.first + index * province::SIZE;
         if m.u64(addr + province::OWNER)? == owner.0 {
             owned.push(addr);
         }

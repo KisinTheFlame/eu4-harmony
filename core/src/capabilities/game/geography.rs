@@ -116,8 +116,7 @@ impl Node {
 struct MapKey {
     world: usize,
     map: usize,
-    first: usize,
-    count: usize,
+    provinces: ProvinceArray,
 }
 
 /// Static topology, rebuilt when the world or province array changes and
@@ -154,8 +153,8 @@ fn by_land(kind: i32) -> bool {
     (adjacency::LAND..=adjacency::RIVER).contains(&kind)
 }
 
-fn read_node(m: &Memory, first: usize, id: usize, count: usize) -> GResult<Node> {
-    let address = first + id * province::SIZE;
+fn read_node(m: &Memory, provinces: ProvinceArray, id: usize) -> GResult<Node> {
+    let address = provinces.first + id * province::SIZE;
     if m.u32(address + province::ID)? != id as u32 {
         return Err("province ID does not match its index".to_string().into());
     }
@@ -169,7 +168,7 @@ fn read_node(m: &Memory, first: usize, id: usize, count: usize) -> GResult<Node>
     let adjacent = m.ptr(geometry + geometry::ADJACENT)?;
     let adjacent_end = m.ptr(geometry + geometry::ADJACENT + 8)?;
     let bytes = adjacent_end.checked_sub(adjacent).ok_or_else(|| "reversed adjacency".to_string())?;
-    let edges = if bytes == 0 { Vec::new() } else { decode_edges(&m.bytes(adjacent, bytes)?, id, count, adjacent)? };
+    let edges = if bytes == 0 { Vec::new() } else { decode_edges(&m.bytes(adjacent, bytes)?, id, provinces.count, adjacent)? };
     let terrain = m.u8(geometry + geometry::TERRAIN)?;
     Ok(Node {
         id: id as u32,
@@ -212,7 +211,7 @@ fn validate_node(m: &Memory, n: &Node) -> GResult<()> {
     Ok(())
 }
 
-pub(crate) use eu4_harmony_core_world::{owned_provinces, province_array, provinces_owned_by};
+pub(crate) use eu4_harmony_core_world::{owned_provinces, province_array, provinces_owned_by, ProvinceArray};
 
 impl Geography {
     pub fn clear(&mut self) {
@@ -220,11 +219,11 @@ impl Geography {
     }
 
     fn nodes(&mut self, m: &Memory, ctx: &impl InWorld) -> GResult<&[Node]> {
-        let (first, count) = province_array(m, ctx.world())?;
-        let key = MapKey { world: ctx.world(), map: m.ptr(m.at(globals::MAP))?, first, count };
+        let provinces = province_array(m, ctx.world())?;
+        let key = MapKey { world: ctx.world(), map: m.ptr(m.at(globals::MAP))?, provinces };
         if self.entry.as_ref().map(|(k, _)| *k) != Some(key) {
             self.entry = None;
-            let nodes = (0..count).map(|id| read_node(m, first, id, count)).collect::<GResult<Vec<_>>>()?;
+            let nodes = (0..provinces.count).map(|id| read_node(m, provinces, id)).collect::<GResult<Vec<_>>>()?;
             self.entry = Some((key, nodes));
         }
         Ok(&self.entry.as_ref().unwrap().1)

@@ -171,7 +171,7 @@ fn present(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<Present>> {
 
 /// The player's merchants, and where the placed ones are.
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Merchants> {
-    let (merchants, free) = envoys::count(m, ctx.country, Kind::Merchant)?;
+    let count = envoys::count(m, ctx.country, Kind::Merchant)?;
     let mut placed = Vec::new();
     for node in nodes(m, &ctx)? {
         if let Some(p) = present(m, &ctx, &node)? {
@@ -179,7 +179,7 @@ pub fn list(Session { m, ctx, .. }: Session) -> GResult<Merchants> {
             placed.push(Placed { name: name(m, node.definition)?, node: node.key, mission: p.mission, arriving: p.arriving, steer_to });
         }
     }
-    Ok(Merchants { merchants, free, placed })
+    Ok(Merchants { merchants: count.total, free: count.free, placed })
 }
 
 /// What the trade view offers the player in the node `key`.
