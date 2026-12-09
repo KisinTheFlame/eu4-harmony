@@ -42,25 +42,37 @@ pub fn memory() -> Memory {
     use windows_sys::Win32::System::Memory::GetProcessHeap;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
     let mut each = eu4_harmony_core_base::heap::each_heap();
-    each.sort_by_key(|(_, allocated, _)| std::cmp::Reverse(*allocated));
+    each.sort_by_key(|heap| std::cmp::Reverse(heap.bytes.allocated));
     let (game, process) = (game_heap(), unsafe { GetProcessHeap() } as usize);
     let private = eu4_harmony_core_base::heap::private_bytes();
     let framework = eu4_harmony_core_base::heap::live();
-    let (allocated, committed) = each.iter().fold((0, 0), |(a, c), (_, ha, hc)| (a + ha, c + hc));
-    let game_heap = each.iter().find(|(h, ..)| *h == game).map_or(0, |(_, a, _)| if game == process { a.saturating_sub(framework) } else { *a });
+    let totals = eu4_harmony_core_base::heap::HeapBytes::sum(&each);
+    let game_heap = each.iter().find(|heap| heap.handle == game).map_or(0, |heap| {
+        if game == process {
+            heap.bytes.allocated.saturating_sub(framework)
+        } else {
+            heap.bytes.allocated
+        }
+    });
     let mut handles = 0u32;
     unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut handles) };
     Memory {
         private: private as u64,
-        heaps_allocated: allocated as u64,
-        heaps_committed: committed as u64,
-        free_in_heaps: committed.saturating_sub(allocated) as u64,
-        outside_heaps: private.saturating_sub(committed) as u64,
+        heaps_allocated: totals.allocated as u64,
+        heaps_committed: totals.committed as u64,
+        free_in_heaps: totals.committed.saturating_sub(totals.allocated) as u64,
+        outside_heaps: private.saturating_sub(totals.committed) as u64,
         framework_heap: framework as u64,
         game_heap: game_heap as u64,
         heaps: each
             .iter()
-            .map(|(h, a, c)| Heap { handle: format!("{h:#x}"), game: *h == game, process: *h == process, allocated: *a as u64, committed: *c as u64 })
+            .map(|heap| Heap {
+                handle: format!("{:#x}", heap.handle),
+                game: heap.handle == game,
+                process: heap.handle == process,
+                allocated: heap.bytes.allocated as u64,
+                committed: heap.bytes.committed as u64,
+            })
             .collect(),
         handles,
         census: super::options::options().heap_census.enabled,

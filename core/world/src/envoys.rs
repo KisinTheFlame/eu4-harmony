@@ -48,8 +48,15 @@ pub fn free(m: &Memory, envoy: usize) -> GResult<bool> {
     Ok(m.u8(envoy + AWAY)? == 0)
 }
 
+/// How many envoys of a kind a country has in total and how many are free.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnvoyCount {
+    pub total: u32,
+    pub free: u32,
+}
+
 /// The envoys of `kind` a country has, and how many of them are free.
-pub fn count(m: &Memory, country: usize, kind: Kind) -> GResult<(u32, u32)> {
+pub fn count(m: &Memory, country: usize, kind: Kind) -> GResult<EnvoyCount> {
     let envoys = all(m, country, kind)?;
     let mut free_ones = 0;
     for &envoy in &envoys {
@@ -57,7 +64,7 @@ pub fn count(m: &Memory, country: usize, kind: Kind) -> GResult<(u32, u32)> {
             free_ones += 1;
         }
     }
-    Ok((envoys.len() as u32, free_ones))
+    Ok(EnvoyCount { total: envoys.len() as u32, free: free_ones })
 }
 
 /// The reasons in game text that lists the rules that hold as well: the

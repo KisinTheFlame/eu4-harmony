@@ -348,7 +348,7 @@ impl<F: FontSystem> FontsPage<F> {
         let scale = size_percent as f32 / 100.0;
         let metrics =
             if role == Role::Map { self.fonts.map_optical_line_metrics(face, self.language) } else { self.fonts.optical_line_metrics(face, self.language) };
-        system_font::scaled_metrics(metrics, line, scale).0
+        system_font::scaled_metrics(metrics, line, scale).em
     }
 
     fn role_card(&self, role: Role, next: &Settings, words: &dyn Fn(&str) -> String, words_in: &dyn Fn(Language, &str) -> String) -> Widget {
@@ -471,7 +471,7 @@ impl<F: FontSystem> FontsPage<F> {
                     } else {
                         self.fonts.optical_line_metrics(&face, self.language)
                     };
-                    let preview_size = system_font::scaled_metrics(metrics, labels(role).3, size as f32 / 100.0).0;
+                    let preview_size = system_font::scaled_metrics(metrics, labels(role).3, size as f32 / 100.0).em;
                     window.set_options(family_id, options, family_selected);
                     window.set_option_faces(family_id, faces);
                     window.set_options(weight_id, weight_names, weight_selected);

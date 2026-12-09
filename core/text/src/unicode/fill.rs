@@ -355,7 +355,14 @@ pub fn device_of(font: usize) -> Option<IDirect3DDevice9> {
 /// for `language`; map fonts use [`SystemFonts::map_optical_line_metrics`],
 /// which preserves the bundled Simplified Chinese map font uncalibrated as the
 /// 100% reference standard and aligns other map fonts to it.
-fn metrics(fonts: &SystemFonts, face: &Face, kind: Kind, language: eu4_harmony_loc::Language, line: f32, scale: f32) -> (f32, f32) {
+fn metrics(
+    fonts: &SystemFonts,
+    face: &Face,
+    kind: Kind,
+    language: eu4_harmony_loc::Language,
+    line: f32,
+    scale: f32,
+) -> eu4_harmony_core_fonts::system_font::ScaledMetrics {
     let m = if kind == Kind::Map { fonts.map_optical_line_metrics(face, language) } else { fonts.optical_line_metrics(face, language) };
     eu4_harmony_core_fonts::system_font::scaled_metrics(m, line, scale)
 }
@@ -585,7 +592,7 @@ fn make_page(
     // and proportional outline thickness across all sizes.
     let density = if map { 1.0 } else { density(m, font) };
     let size_scale = if map { 1.0 } else { current.font_scale(role(kind)) };
-    let (em, base) = metrics(fonts, &face, kind, current.language(), line as f32 * density, size_scale);
+    let scaled = metrics(fonts, &face, kind, current.language(), line as f32 * density, size_scale);
     let mut caps = D3DCAPS9::default();
     unsafe { device.GetDeviceCaps(&mut caps) }.map_err(|e| format!("device caps: {e}"))?;
     let reach = field.unwrap_or_else(|| outline.as_ref().map_or(0, |o| o.reach()));
@@ -601,7 +608,7 @@ fn make_page(
     log!("fill: {side}x{side} page texture: creating it {}", creating.end());
     let shading = field.map(|spread| Shading { spread, ink, outline });
     let texture = PageTexture { device: device.clone(), texture, staging: None, mips };
-    let look = Look { face, ink, outline, field, em, base, density, tones: Vec::new() };
+    let look = Look { face, ink, outline, field, em: scaled.em, base: scaled.baseline, density, tones: Vec::new() };
     Ok((Made { texture, size: (side, side), max, name, map }, look, shading))
 }
 

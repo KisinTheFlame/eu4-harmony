@@ -7,7 +7,7 @@
 //! `0x815946` runs `0x6eb6e0` natively after `0xe1ac80` clears temporary map
 //! highlights so hovered highlights stay visible.
 use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
-use crate::input::GameCursor;
+use crate::input::{GameCursor, GuiPos};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::element;
@@ -152,17 +152,32 @@ const MANAGER_GRAPHICS: usize = 0x78;
 const GRAPHICS_TO_GUI: usize = 0x4d8;
 const GRAPHICS_SCREEN: usize = 0x490;
 
+/// Width and height of a tooltip or screen in GUI logical units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GuiSize([i32; 2]);
+
+impl GuiSize {
+    #[cfg(test)]
+    const fn new(width: i32, height: i32) -> Self {
+        Self([width, height])
+    }
+
+    const fn wh(self) -> [i32; 2] {
+        self.0
+    }
+}
+
 /// The tooltip as the main thread last placed it: the tooltips, the cursor in
 /// the game's `0x14e5e50` coordinate space, and the place in GUI units.
 #[derive(Clone, Copy)]
 struct Placed {
     tooltips: usize,
     cursor: GameCursor,
-    place: [i32; 2],
+    place: GuiPos,
 }
 
 /// The last placing, and the place the drawing thread last set from it.
-static PLACING: Mutex<Option<(Placed, [i32; 2])>> = Mutex::new(None);
+static PLACING: Mutex<Option<(Placed, GuiPos)>> = Mutex::new(None);
 
 pub(super) fn clear() {
     *PLACING.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -205,7 +220,8 @@ extern "C" fn placed(tooltips: usize, cursor: usize, place_at: usize) {
     let pair = |at: usize| -> eu4_harmony_core_base::Result<[i32; 2]> { Ok([m.u32(at)? as i32, m.u32(at + 4)? as i32]) };
     match (pair(cursor), pair(place_at)) {
         (Ok(cursor), Ok(place)) => {
-            *PLACING.lock().unwrap_or_else(|e| e.into_inner()) = Some((Placed { tooltips, cursor: GameCursor::from_raw(cursor), place }, place))
+            let place = GuiPos::from_raw(place);
+            *PLACING.lock().unwrap_or_else(|e| e.into_inner()) = Some((Placed { tooltips, cursor: GameCursor::from_raw(cursor), place }, place));
         }
         _ => log!("drawing: the tooltip's place could not be read"),
     }
@@ -258,7 +274,7 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
         return Ok(false);
     }
     let to_gui = [f32::from_bits(m.u32(graphics + GRAPHICS_TO_GUI)?), f32::from_bits(m.u32(graphics + GRAPHICS_TO_GUI + 4)?)];
-    let screen = [m.u32(graphics + GRAPHICS_SCREEN)? as i32, m.u32(graphics + GRAPHICS_SCREEN + 4)? as i32];
+    let screen = GuiSize([m.u32(graphics + GRAPHICS_SCREEN)? as i32, m.u32(graphics + GRAPHICS_SCREEN + 4)? as i32]);
     let window = m.ptr(placed.tooltips + TOOLTIPS_WINDOW)?;
     if window == 0 || m.u8(window + WINDOW_DEAD)? != 0 {
         *placing = None;
@@ -271,17 +287,19 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
     if gui == 0 {
         return Ok(false);
     }
-    let mut size = [0i32; 2];
+    let mut raw_size = [0i32; 2];
     let size_of: unsafe extern "C" fn(usize, *mut [i32; 2]) -> usize = unsafe { std::mem::transmute(m.ptr(m.ptr(gui)? + GUI_SIZE)?) };
-    unsafe { size_of(gui, &mut size) };
+    unsafe { size_of(gui, &mut raw_size) };
+    let size = GuiSize(raw_size);
     let place = followed(placed.place, placed.cursor, now, to_gui, screen, size);
     if place == *set {
         return Ok(false);
     }
     *set = place;
+    let place_xy = place.xy();
     let mut out = 0u64;
     let oriented: unsafe extern "C" fn(*mut u64, u32, usize, *const [i32; 2]) -> *const u64 = unsafe { std::mem::transmute(m.at(ORIENTED)) };
-    let window_place = unsafe { *oriented(&mut out, m.u32(window + WINDOW_ORIENTATION)?, window + WINDOW_ANCHOR, &place) };
+    let window_place = unsafe { *oriented(&mut out, m.u32(window + WINDOW_ORIENTATION)?, window + WINDOW_ANCHOR, &place_xy) };
     m.write(window + WINDOW_PLACE, &window_place.to_le_bytes())?;
     let pair = [window_place as u32 as i32, (window_place >> 32) as u32 as i32];
     let set_place: unsafe extern "C" fn(usize, *const [i32; 2]) -> usize = unsafe { std::mem::transmute(m.ptr(m.ptr(gui)? + GUI_SET_PLACE)?) };
@@ -294,10 +312,13 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
 /// the factors from game cursor pixels to GUI units: moved by what the cursor
 /// moved in GUI units, as the game works them out, and kept on a screen of
 /// `screen` whole, as `0x14164a0` keeps it.
-fn followed(place: [i32; 2], was: GameCursor, now: GameCursor, to_gui: [f32; 2], screen: [i32; 2], size: [i32; 2]) -> [i32; 2] {
-    let now_gui = now.to_gui(to_gui);
-    let was_gui = was.to_gui(to_gui);
-    std::array::from_fn(|i| {
+fn followed(place: GuiPos, was: GameCursor, now: GameCursor, to_gui: [f32; 2], screen: GuiSize, size: GuiSize) -> GuiPos {
+    let now_gui = now.to_gui(to_gui).xy();
+    let was_gui = was.to_gui(to_gui).xy();
+    let place = place.xy();
+    let screen = screen.wh();
+    let size = size.wh();
+    GuiPos::from_raw(std::array::from_fn(|i| {
         let delta = now_gui[i].saturating_sub(was_gui[i]);
         if delta == 0 || size[i] >= screen[i] {
             return place[i];
@@ -308,30 +329,33 @@ fn followed(place: [i32; 2], was: GameCursor, now: GameCursor, to_gui: [f32; 2],
         } else {
             moved.max(0)
         }
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{followed, GameCursor};
+    use super::{followed, GameCursor, GuiPos, GuiSize};
 
     #[test]
     fn a_tooltip_moves_with_the_cursor_and_stays_on_the_screen() {
-        let screen = [1920, 1080];
-        let size = [300, 100];
+        let screen = GuiSize::new(1920, 1080);
+        let size = GuiSize::new(300, 100);
         let c = GameCursor::from_raw;
-        assert_eq!(followed([500, 400], c([1000, 800]), c([1000, 800]), [0.5, 0.5], screen, size), [500, 400]);
-        assert_eq!(followed([500, 400], c([1000, 800]), c([1100, 760]), [0.5, 0.5], screen, size), [550, 380]);
-        assert_eq!(followed([1600, 400], c([1000, 800]), c([1200, 800]), [1.0, 1.0], screen, size), [1620, 400]);
-        assert_eq!(followed([10, 10], c([100, 100]), c([0, 0]), [1.0, 1.0], screen, size), [0, 0]);
+        let p = GuiPos::new;
+        assert_eq!(followed(p(500, 400), c([1000, 800]), c([1000, 800]), [0.5, 0.5], screen, size), p(500, 400));
+        assert_eq!(followed(p(500, 400), c([1000, 800]), c([1100, 760]), [0.5, 0.5], screen, size), p(550, 380));
+        assert_eq!(followed(p(1600, 400), c([1000, 800]), c([1200, 800]), [1.0, 1.0], screen, size), p(1620, 400));
+        assert_eq!(followed(p(10, 10), c([100, 100]), c([0, 0]), [1.0, 1.0], screen, size), p(0, 0));
     }
 
     #[test]
     fn stationary_cursor_preserves_place_across_ui_scales_and_oversized_bounds() {
         let c = GameCursor::from_raw;
+        let p = GuiPos::new;
+        let s = GuiSize::new;
         for scale in [0.5_f32, 0.75, 1.0, 1.25, 1.5, 2.0] {
             let cursor = c([804, 455]);
-            assert_eq!(followed([500, 400], cursor, cursor, [scale, scale], [1600, 900], [300, 100]), [500, 400]);
+            assert_eq!(followed(p(500, 400), cursor, cursor, [scale, scale], s(1600, 900), s(300, 100)), p(500, 400));
         }
 
         // When a tooltip is at least as tall as the screen (e.g. a dense
@@ -339,9 +363,9 @@ mod tests {
         // (below-cursor) or `0` (above-cursor) rather than sliding continuously.
         // Neither zero movement nor small L1 cursor movement may teleport it to
         // the opposite clamp bound.
-        assert_eq!(followed([500, -50], c([800, 500]), c([800, 500]), [1.0, 1.0], [1600, 900], [300, 950]), [500, -50]);
-        assert_eq!(followed([500, -50], c([800, 500]), c([800, 499]), [1.0, 1.0], [1600, 900], [300, 950]), [500, -50]);
-        assert_eq!(followed([500, 0], c([800, 800]), c([800, 801]), [1.0, 1.0], [1600, 900], [300, 950]), [500, 0]);
-        assert_eq!(followed([500, 0], c([800, 500]), c([805, 499]), [1.0, 1.0], [1600, 900], [300, 900]), [505, 0]);
+        assert_eq!(followed(p(500, -50), c([800, 500]), c([800, 500]), [1.0, 1.0], s(1600, 900), s(300, 950)), p(500, -50));
+        assert_eq!(followed(p(500, -50), c([800, 500]), c([800, 499]), [1.0, 1.0], s(1600, 900), s(300, 950)), p(500, -50));
+        assert_eq!(followed(p(500, 0), c([800, 800]), c([800, 801]), [1.0, 1.0], s(1600, 900), s(300, 950)), p(500, 0));
+        assert_eq!(followed(p(500, 0), c([800, 500]), c([805, 499]), [1.0, 1.0], s(1600, 900), s(300, 900)), p(505, 0));
     }
 }
