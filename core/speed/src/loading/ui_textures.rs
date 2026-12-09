@@ -31,7 +31,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const WORLD_INIT_81AB20: usize = 0x81ab20;
@@ -107,6 +107,89 @@ impl PreloadState {
 
 static PRELOAD: LazyLock<Mutex<PreloadState>> = LazyLock::new(|| Mutex::new(PreloadState::new()));
 static PRELOAD_NON_EMPTY: AtomicBool = AtomicBool::new(false);
+
+/// Gates preload worker threads against `PHYSFS_deinit` so no background
+/// thread calls `PHYSFS_*` during or after shutdown teardown.
+struct WorkerGate {
+    shutting_down: AtomicBool,
+    active: Mutex<usize>,
+    idle: Condvar,
+}
+
+struct WorkerLease<'a> {
+    gate: &'a WorkerGate,
+}
+
+impl Drop for WorkerLease<'_> {
+    fn drop(&mut self) {
+        let mut active = self.gate.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        if *active == 0 {
+            self.gate.idle.notify_all();
+        }
+    }
+}
+
+impl WorkerGate {
+    const fn new() -> Self {
+        Self { shutting_down: AtomicBool::new(false), active: Mutex::new(0), idle: Condvar::new() }
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    fn try_enter(&self) -> Option<WorkerLease<'_>> {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        *active += 1;
+        Some(WorkerLease { gate: self })
+    }
+
+    fn begin_shutdown(&self) {
+        let _active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        self.shutting_down.store(true, Ordering::Release);
+    }
+
+    fn shutdown_and_wait(&self, limit: Duration) -> bool {
+        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        self.shutting_down.store(true, Ordering::Release);
+        if *active == 0 {
+            return true;
+        }
+        let deadline = Instant::now() + limit;
+        while *active > 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, wait) = self.idle.wait_timeout(active, remaining).unwrap_or_else(|e| e.into_inner());
+            active = guard;
+            if wait.timed_out() && *active > 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+static WORKERS: WorkerGate = WorkerGate::new();
+
+/// Cancels any in-flight UI texture preload and prevents new workers from
+/// starting while the game is shutting down.
+pub fn begin_shutdown() {
+    WORKERS.begin_shutdown();
+    clear_preload();
+}
+
+/// Cancels active UI texture preload workers and waits up to `limit` for them
+/// to exit before `PHYSFS_deinit`. Returns `true` when no worker remains active.
+pub fn shutdown(limit: Duration) -> bool {
+    clear_preload();
+    WORKERS.shutdown_and_wait(limit)
+}
 
 thread_local! {
     static PENDING_BYTES: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
@@ -346,12 +429,16 @@ fn start_background_preload(paths: Vec<(String, String)>) {
     let worker_count = PRELOAD_WORKERS.min(paths.len());
 
     for i in 0..worker_count {
+        let Some(lease) = WORKERS.try_enter() else {
+            return;
+        };
         let paths = paths.clone();
         let next = next.clone();
         let cancel = cancel.clone();
         let _ = std::thread::Builder::new().name(format!("eu4-harmony ui-tex {i}")).spawn(move || {
+            let _lease = lease;
             eu4_harmony_core_base::guarded("ui texture preload worker", || loop {
-                if cancel.load(Ordering::Acquire) {
+                if cancel.load(Ordering::Acquire) || WORKERS.is_shutting_down() {
                     return;
                 }
                 let idx = next.fetch_add(1, Ordering::Relaxed);
@@ -362,7 +449,7 @@ fn start_background_preload(paths: Vec<(String, String)>) {
                 let Some(resolved) = (unsafe { resolve_via_physfs(raw) }) else {
                     continue;
                 };
-                if cancel.load(Ordering::Acquire) {
+                if cancel.load(Ordering::Acquire) || WORKERS.is_shutting_down() {
                     return;
                 }
                 let Some(bytes) = (unsafe { read_physfs_file(&resolved) }) else {
@@ -370,7 +457,7 @@ fn start_background_preload(paths: Vec<(String, String)>) {
                 };
                 let size = bytes.len();
                 let mut st = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
-                if cancel.load(Ordering::Acquire) {
+                if cancel.load(Ordering::Acquire) || WORKERS.is_shutting_down() {
                     return;
                 }
                 if st.total_bytes.saturating_add(size) > MAX_CACHE_TOTAL_BYTES {
@@ -572,4 +659,28 @@ extern "C" fn preload_read_stub() {
         consume_preloaded_bytes = sym consume_preloaded_bytes,
         done = sym PRELOAD_READ_DONE_AT,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_gate_blocks_new_workers_waits_for_active_and_times_out() {
+        let gate = WorkerGate::new();
+        let lease = gate.try_enter().expect("active before shutdown");
+        std::thread::scope(|s| {
+            let releaser = s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(15));
+                drop(lease);
+            });
+            assert!(gate.shutdown_and_wait(Duration::from_secs(1)));
+            releaser.join().unwrap();
+        });
+        assert!(gate.try_enter().is_none());
+
+        let stuck = WorkerGate::new();
+        let _held = stuck.try_enter().unwrap();
+        assert!(!stuck.shutdown_and_wait(Duration::from_millis(10)));
+    }
 }

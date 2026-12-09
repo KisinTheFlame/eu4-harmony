@@ -25,7 +25,8 @@ use eu4_harmony_core_native::points::{Function, Point};
 use music::{Choices, Track};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The gain of a volume slider at `percent`: the square of its position, so
 /// that each step sounds about as large a change (loudness goes about as the
@@ -367,23 +368,119 @@ fn path_of(sound: usize) -> String {
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
+/// Coordinates background music-file reads against `PHYSFS_deinit` at shutdown
+/// so no detached loudness-analysis thread stays inside PhysFS while the game
+/// tears the file system down.
+struct PhysfsReadGate {
+    shutting_down: AtomicBool,
+    in_flight: Mutex<usize>,
+    done: Condvar,
+}
+
+struct PhysfsReadLease<'a>(&'a PhysfsReadGate);
+
+impl Drop for PhysfsReadLease<'_> {
+    fn drop(&mut self) {
+        let mut count = self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.0.done.notify_all();
+        }
+    }
+}
+
+impl PhysfsReadGate {
+    const fn new() -> Self {
+        Self { shutting_down: AtomicBool::new(false), in_flight: Mutex::new(0), done: Condvar::new() }
+    }
+
+    fn try_enter(&self) -> Option<PhysfsReadLease<'_>> {
+        let mut count = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        *count += 1;
+        Some(PhysfsReadLease(self))
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    fn begin_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+    }
+
+    fn shutdown_and_wait(&self, timeout: Duration) -> bool {
+        let mut count = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        self.shutting_down.store(true, Ordering::Release);
+        let deadline = Instant::now() + timeout;
+        while *count > 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, wait_res) = self.done.wait_timeout(count, remaining).unwrap_or_else(|e| e.into_inner());
+            count = next;
+            if wait_res.timed_out() && *count > 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+static PHYSFS_READS: PhysfsReadGate = PhysfsReadGate::new();
+
+/// Stops new background music-file reads from starting during shutdown.
+pub fn begin_shutdown() {
+    PHYSFS_READS.begin_shutdown();
+}
+
+/// Stops new background music-file reads and waits up to `timeout` for any
+/// active `physfs::read` on an analysis thread to finish before
+/// `PHYSFS_deinit`. Returns `true` when no music thread remains inside PhysFS.
+pub fn shutdown(timeout: Duration) -> bool {
+    PHYSFS_READS.shutdown_and_wait(timeout)
+}
+
 /// Reads and measures the whole of the file at `path` on a thread of its
 /// own, since the audio thread must wait neither for the disk nor for the
 /// decoding.
 fn analyze(path: String) -> Analysis {
     let cell = Analysis::default();
+    let Some(lease) = PHYSFS_READS.try_enter() else {
+        let _ = cell.set(None);
+        return cell;
+    };
     let result = cell.clone();
-    std::thread::spawn(move || {
-        let started = std::time::Instant::now();
-        let loudness = eu4_harmony_core_native::physfs::read(&path).map_err(|e| e.to_string()).and_then(|data| analysis::loudness(&data));
-        let took = started.elapsed().as_secs_f64();
-        match &loudness {
-            Ok(Some(loudness)) => log!("music: {path} is {loudness:.1} LUFS, analyzed in {took:.2} s"),
-            Ok(None) => log!("music: {path} is silent"),
-            Err(e) => log!("music: {path} was not analyzed, and plays as it is: {e}"),
-        }
-        let _ = result.set(loudness.ok().flatten());
-    });
+    if std::thread::Builder::new()
+        .name("eu4-harmony music".into())
+        .spawn(move || {
+            let started = Instant::now();
+            // Hold the PhysFS read lease only across `physfs::read` so shutdown
+            // waits for file handles to close without waiting for Ogg decoding.
+            let bytes = {
+                let _lease = lease;
+                eu4_harmony_core_native::physfs::read(&path).map_err(|e| e.to_string())
+            };
+            if PHYSFS_READS.is_shutting_down() {
+                let _ = result.set(None);
+                return;
+            }
+            let loudness = bytes.and_then(|data| analysis::loudness(&data));
+            let took = started.elapsed().as_secs_f64();
+            match &loudness {
+                Ok(Some(loudness)) => log!("music: {path} is {loudness:.1} LUFS, analyzed in {took:.2} s"),
+                Ok(None) => log!("music: {path} is silent"),
+                Err(e) => log!("music: {path} was not analyzed, and plays as it is: {e}"),
+            }
+            let _ = result.set(loudness.ok().flatten());
+        })
+        .is_err()
+    {
+        let _ = cell.set(None);
+    }
     cell
 }
 
@@ -416,5 +513,27 @@ mod tests {
         assert!((out[0] - 0.25).abs() < 1e-6 && out[1] == 1.0);
         assert!((out[2] * 0.01 - 0.25).abs() < 1e-6);
         assert!((f32::from_bits(ambient(50.0, 50.0)) - 0.0625).abs() < 1e-6);
+    }
+
+    #[test]
+    fn physfs_read_gate_blocks_new_reads_and_waits_for_in_flight() {
+        let gate = PhysfsReadGate::new();
+        let lease = gate.try_enter().expect("active before shutdown");
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                drop(lease);
+            });
+            assert!(gate.shutdown_and_wait(Duration::from_secs(1)));
+        });
+        assert!(gate.try_enter().is_none(), "no new reads after shutdown");
+    }
+
+    #[test]
+    fn physfs_read_gate_returns_false_when_timeout_elapses() {
+        let gate = PhysfsReadGate::new();
+        let _lease = gate.try_enter().expect("active before shutdown");
+        assert!(!gate.shutdown_and_wait(Duration::from_millis(20)));
+        assert!(gate.try_enter().is_none());
     }
 }

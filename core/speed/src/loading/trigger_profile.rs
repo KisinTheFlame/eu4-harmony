@@ -426,7 +426,8 @@ thread_local! {
 fn invalidate_all(_: &mut Call) {
     *BUILT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     clear_thread_memo();
-    if let Some(handle) = BG_FREE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    let handle = BG_FREE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(handle) = handle {
         let _ = handle.join();
     }
 }
@@ -623,11 +624,21 @@ unsafe fn free_detached_registry(reg: usize) {
     }
 }
 
+/// Waits for any in-flight background trigger-registry free thread to finish
+/// before shutdown enters `ExitProcess`.
+pub fn join_background_free() {
+    let handle = BG_FREE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
+}
+
 #[called_by_game]
 unsafe extern "C" fn free_registered() {
     eu4_harmony_core_base::guarded("registered triggers free", || {
         clear_thread_memo();
-        if let Some(handle) = BG_FREE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let handle = BG_FREE.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = handle {
             let _ = handle.join();
         }
         let mem = eu4_harmony_core_native::hooked_memory();
