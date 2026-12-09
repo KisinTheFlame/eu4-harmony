@@ -1,7 +1,7 @@
-﻿//! Where the day goes into the interface's or the graphics' code (a
+//! Where the day goes into the interface's or the graphics' code (a
 //! developer build with `[crossings] enabled = true`; a player build has none
-//! of this), for the drawing thread: each crossing (GLOSSARY)
-//! a day reaches, by its call stack and how often.
+//! of this), for off-main-thread simulation: each crossing (GLOSSARY)
+//! a day or autosave reaches, by its call stack and how often.
 //!
 //! While the daily update runs on the main thread, between two of the game's
 //! points for a frame inside a day (`0x769ea0`), the code of the interface and
@@ -23,8 +23,9 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::PAGE;
-use eu4_harmony_core_native::objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES};
+use eu4_harmony_core_native::objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES, DO_AUTOSAVE, DO_AUTOSAVE_BYTES};
 use eu4_harmony_core_native::points::Point;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::EXCEPTION_ACCESS_VIOLATION;
@@ -36,13 +37,19 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 const FRAMES: usize = 32;
 const STACKS: usize = 4096;
 
-/// The code of the interface and the graphics in `eu4.exe`, as RVAs: the
-/// game's `eu4\source\graphics\` and the code after it up to the engine's
-/// (no source file named there, the units' models among it), the engine's
-/// graphics and GUI (`clausewitzlib\graphics`), and its animation, sound,
-/// particles and graphics back end (`pdx_anim`, `pdx_audio`, `pdx_particle`,
-/// `pdx_gfx`), by where the functions naming those source files lie.
-const GAME_RANGES: [(usize, usize); 4] = [(0xde6000, 0x14a6000), (0x14d9000, 0x1500000), (0x1540000, 0x1640000), (0x169e000, 0x16fb000)];
+/// The code of the interface, graphics, and SDL window/input subsystem in
+/// `eu4.exe`, as RVAs: the game's `eu4\source\graphics\` and the code after it
+/// up to the engine's (no source file named there, the units' models among it),
+/// the engine's graphics and GUI (`clausewitzlib\graphics`), its animation,
+/// sound, particles and graphics back end (`pdx_anim`, `pdx_audio`,
+/// `pdx_particle`, `pdx_gfx`), plus SDL's video/window/mouse core
+/// (`0x174f000..0x1755000`) and Windows IME/keyboard/window/cursor backend
+/// (`0x1764000..0x1769000`)—deliberately excluding `operator delete`
+/// (`0x17394f0`), SDL's Windows mutex/semaphore/condvar primitives
+/// (`0x17559c0..0x1755fff`), `SDL_free` (`0x175da20`), and SDL thread/TLS
+/// helpers (`0x1761000..0x1764000`).
+const GAME_RANGES: [(usize, usize); 6] =
+    [(0xde6000, 0x14a6000), (0x14d9000, 0x1500000), (0x1540000, 0x1640000), (0x169e000, 0x16fb000), (0x174f000, 0x1755000), (0x1764000, 0x1769000)];
 /// Functions in those ranges that are no part of the interface or the
 /// graphics, read in the code: a spin wait (`SwitchToThread`) the parallel
 /// stages and the flags take, a clock, a string's helper, a number's
@@ -72,9 +79,11 @@ static RANGES: OnceLock<Vec<(usize, usize)>> = OnceLock::new();
 static STACKS_SEEN: Mutex<Vec<Stack>> = Mutex::new(Vec::new());
 /// A stretch is on: the pages were made not executable.
 static ON: AtomicBool = AtomicBool::new(false);
-/// The daily update runs.
-static IN_DAY: AtomicBool = AtomicBool::new(false);
+/// Nesting depth of active scanned world operations (`DAILY_UPDATE` and
+/// `DO_AUTOSAVE`).
+static ACTIVE_DEPTH: AtomicU32 = AtomicU32::new(0);
 static DAYS: AtomicUsize = AtomicUsize::new(0);
+static AUTOSAVES: AtomicUsize = AtomicUsize::new(0);
 static FAULTS: AtomicU64 = AtomicU64::new(0);
 static STRETCHES: AtomicU64 = AtomicU64::new(0);
 static DATE: AtomicU32 = AtomicU32::new(0);
@@ -175,17 +184,25 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     CONTINUE_EXECUTION
 }
 
-/// A stretch of the day begins: from the day's start, and as each check for
-/// a frame returns.
+thread_local! {
+    /// Per-thread stack of prior `ON` states saved by [`enter_scan`] and
+    /// restored by [`exit_scan`], preventing underflow on unwind and ensuring
+    /// nested scans (such as `DO_AUTOSAVE` invoked during a `CheckFrame`
+    /// pause) re-arm page protection cleanly.
+    static SCAN_STACK: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A scanned stretch begins: from the start of a day or autosave, and as each
+/// check for a frame inside a day returns.
 fn begin() {
-    if IN_DAY.load(Ordering::Acquire) {
+    if ACTIVE_DEPTH.load(Ordering::Acquire) > 0 {
         STRETCHES.fetch_add(1, Ordering::Relaxed);
         protect_all(PAGE_READONLY);
         ON.store(true, Ordering::Release);
     }
 }
 
-/// A stretch ends: at each check for a frame, and at the day's end.
+/// A stretch ends: at each check for a frame, and at the day's or autosave's end.
 fn end() {
     if ON.swap(false, Ordering::AcqRel) {
         protect_all(PAGE_EXECUTE_READ);
@@ -194,16 +211,26 @@ fn end() {
 
 /// The daily update begins (`DAILY_UPDATE`).
 fn daily_before(call: &mut Call) {
-    day_begins(&call.memory());
+    enter_scan(&call.memory());
 }
 
 /// The daily update has returned (`DAILY_UPDATE`).
 fn daily_after(_call: &mut Call) {
-    day_ends();
+    exit_scan(false);
 }
 
-/// The daily update begins.
-fn day_begins(m: &eu4_harmony_core_native::memory::Memory) {
+/// An autosave begins (`DO_AUTOSAVE`).
+fn autosave_before(call: &mut Call) {
+    enter_scan(&call.memory());
+}
+
+/// An autosave has returned (`DO_AUTOSAVE`).
+fn autosave_after(_call: &mut Call) {
+    exit_scan(true);
+}
+
+/// Enters a scanned world operation (`DAILY_UPDATE` or `DO_AUTOSAVE`).
+fn enter_scan(m: &eu4_harmony_core_native::memory::Memory) {
     if !eu4_harmony_core_base::is_world_thread() {
         return;
     }
@@ -218,17 +245,31 @@ fn day_begins(m: &eu4_harmony_core_native::memory::Memory) {
     if let Ok(w) = eu4_harmony_core_world::world_context_any(m) {
         DATE.store(w.date as u32, Ordering::Relaxed);
     }
-    IN_DAY.store(true, Ordering::Release);
-    begin();
+    let was_on = ON.load(Ordering::Acquire);
+    SCAN_STACK.with(|s| s.borrow_mut().push(was_on));
+    ACTIVE_DEPTH.fetch_add(1, Ordering::AcqRel);
+    if !was_on {
+        begin();
+    }
 }
 
-/// The daily update has returned.
-fn day_ends() {
+/// Exits a scanned world operation (`DAILY_UPDATE` or `DO_AUTOSAVE`).
+fn exit_scan(is_autosave: bool) {
     if !eu4_harmony_core_base::is_world_thread() || eu4_harmony_core_base::is_sim_thread() {
         return;
     }
-    end();
-    IN_DAY.store(false, Ordering::Release);
+    let Some(was_on) = SCAN_STACK.with(|s| s.borrow_mut().pop()) else {
+        return;
+    };
+    ACTIVE_DEPTH.fetch_sub(1, Ordering::AcqRel);
+    if !was_on {
+        end();
+    }
+    if is_autosave {
+        let autosaves = AUTOSAVES.fetch_add(1, Ordering::Relaxed) + 1;
+        log!("crossings: scanned autosave #{autosaves}");
+        return;
+    }
     let days = DAYS.fetch_add(1, Ordering::Relaxed) + 1;
     if days.is_multiple_of(report_every()) {
         report(days);
@@ -237,14 +278,14 @@ fn day_ends() {
 
 /// The check for a frame inside a day begins (`drawing`, which hooks it).
 pub fn check_before() {
-    if eu4_harmony_core_base::is_world_thread() {
+    if eu4_harmony_core_base::is_world_thread() && !eu4_harmony_core_base::is_sim_thread() {
         end();
     }
 }
 
 /// The check for a frame inside a day returns.
 pub fn check_after() {
-    if eu4_harmony_core_base::is_world_thread() {
+    if eu4_harmony_core_base::is_world_thread() && !eu4_harmony_core_base::is_sim_thread() {
         begin();
     }
 }
@@ -284,10 +325,14 @@ pub fn start() {
     log!("crossings: watching the day's calls into {} code ranges, a report every {} day(s)", ranges().len(), report_every());
 }
 
-/// Observes the daily update directly (combined with `session::day`'s observer
-/// on `DAILY_UPDATE`). The check for a frame inside a day is still observed via
-/// `probes` by the drawing thread's speed-up, which calls [`check_before`] and
-/// [`check_after`].
+/// Observes the daily update (combined with `session::day`'s observer on
+/// `DAILY_UPDATE`) and `DO_AUTOSAVE` (`0x5cbb00`), the two game entries
+/// offloaded to the simulation thread. The check for a frame inside a day is
+/// still observed via `probes` by `render::drawing`, which calls
+/// [`check_before`] and [`check_after`].
 pub fn points() -> Vec<Point> {
-    vec![Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "crossings: daily update", 1, Some(daily_before), Some(daily_after))]
+    vec![
+        Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "crossings: daily update", 1, Some(daily_before), Some(daily_after)),
+        Point::observe(DO_AUTOSAVE, DO_AUTOSAVE_BYTES, "crossings: autosave", 0, Some(autosave_before), Some(autosave_after)),
+    ]
 }
