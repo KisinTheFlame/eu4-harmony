@@ -297,7 +297,7 @@ pub(super) fn prepare_lists(m: &Memory) -> Result<()> {
 /// Scales a `GameCursor` (`0x14e5e50` space) into GUI scene coordinates using
 /// the same truncation as `0x14e9ad6..0x14e9b16`.
 fn scale_cursor_to_gui(cursor: GameCursor, scale_x: f32, scale_y: f32) -> [f32; 2] {
-    let [x, y] = cursor.to_gui([scale_x, scale_y]);
+    let [x, y] = cursor.to_gui([scale_x, scale_y]).xy();
     [x as f32, y as f32]
 }
 

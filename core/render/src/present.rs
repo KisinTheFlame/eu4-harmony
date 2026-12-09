@@ -200,9 +200,9 @@ trait PresentBackend {
     fn is_prepared_draw(&self) -> bool;
     fn device_of(&mut self, renderer: usize) -> Option<*mut c_void>;
     fn record_device(&mut self, device: *mut c_void);
-    fn screen_size(&mut self, device: *mut c_void) -> (f32, f32);
+    fn screen_size(&mut self, device: *mut c_void) -> super::input::FrameSize;
     fn screenshot(&mut self, device: *mut c_void);
-    fn input(&mut self, screen: (u32, u32));
+    fn input(&mut self, frame: super::input::FrameSize);
     fn submission_begins(&mut self) -> Self::Token;
     fn submission_ends(&mut self, token: Self::Token, success: bool, main_thread: bool);
     fn unattended(&self) -> bool;
@@ -211,6 +211,11 @@ trait PresentBackend {
     fn original_present(&mut self, renderer: usize) -> u8;
     #[cfg(feature = "dev")]
     fn overlay_probe(&mut self, _prepared: bool, _device: Option<*mut c_void>) {}
+}
+
+fn frame_size_from_d3d9(device: *mut c_void) -> super::input::FrameSize {
+    let (w, h) = eu4_harmony_core_base::guarded("screen size", || unsafe { d3d9::screen(device) });
+    super::input::FrameSize::new(w as u32, h as u32)
 }
 
 fn call_present<B: PresentBackend>(backend: &mut B, renderer: usize, device: Option<*mut c_void>) -> u8 {
@@ -235,12 +240,12 @@ fn run_overlay_and_screenshot<B: PresentBackend>(hooks: Option<&FrameHooks>, bac
     }
 }
 
-fn complete_main_frame(hooks: Option<&FrameHooks>, screen: Option<(u32, u32)>, on_input: impl FnOnce((u32, u32))) {
+fn complete_main_frame(hooks: Option<&FrameHooks>, frame: Option<super::input::FrameSize>, on_input: impl FnOnce(super::input::FrameSize)) {
     if let Some(h) = hooks {
         (h.main_frame_done)();
     }
-    if let Some(screen) = screen.filter(|&(w, h)| w > 0 && h > 0) {
-        on_input(screen);
+    if let Some(frame) = frame.filter(|f| !f.is_empty()) {
+        on_input(frame);
     }
 }
 
@@ -265,12 +270,8 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
             }
             run_overlay_and_screenshot(hooks, backend, renderer, device);
             if !prepared {
-                let screen = device.and_then(|d| {
-                    let (w, h) = backend.screen_size(d);
-                    let (w, h) = (w as u32, h as u32);
-                    (w > 0 && h > 0).then_some((w, h))
-                });
-                complete_main_frame(hooks, screen, |size| backend.input(size));
+                let frame = device.map(|d| backend.screen_size(d));
+                complete_main_frame(hooks, frame, |size| backend.input(size));
             }
             let submission = backend.submission_begins();
             #[cfg(feature = "dev")]
@@ -298,14 +299,8 @@ pub(super) fn grow_font_pages() {
 /// held, before releasing the world lock to a concurrent `SimJob`.
 pub(super) fn complete_prepared_full_frame() {
     let device = d3d9::last_device();
-    let screen = if device.is_null() {
-        None
-    } else {
-        let (w, h) = eu4_harmony_core_base::guarded("screen size", || unsafe { d3d9::screen(device) });
-        let (w, h) = (w as u32, h as u32);
-        (w > 0 && h > 0).then_some((w, h))
-    };
-    complete_main_frame(HOOKS.get(), screen, |size| eu4_harmony_core_base::guarded("input", || super::input::presenting(size)));
+    let frame = (!device.is_null()).then(|| frame_size_from_d3d9(device));
+    complete_main_frame(HOOKS.get(), frame, |size| eu4_harmony_core_base::guarded("input", || super::input::presenting(size)));
 }
 
 fn current_thread() -> PresentThread {
@@ -345,16 +340,16 @@ impl PresentBackend for LiveBackend {
         });
     }
 
-    fn screen_size(&mut self, device: *mut c_void) -> (f32, f32) {
-        eu4_harmony_core_base::guarded("screen size", || unsafe { d3d9::screen(device) })
+    fn screen_size(&mut self, device: *mut c_void) -> super::input::FrameSize {
+        frame_size_from_d3d9(device)
     }
 
     fn screenshot(&mut self, device: *mut c_void) {
         eu4_harmony_core_base::guarded("screenshot", || super::screenshot::presenting(device));
     }
 
-    fn input(&mut self, screen: (u32, u32)) {
-        eu4_harmony_core_base::guarded("input", || super::input::presenting(screen));
+    fn input(&mut self, frame: super::input::FrameSize) {
+        eu4_harmony_core_base::guarded("input", || super::input::presenting(frame));
     }
 
     fn submission_begins(&mut self) -> Self::Token {
@@ -459,11 +454,11 @@ mod tests {
         prepared: bool,
         hidden: bool,
         device: Option<*mut c_void>,
-        screen: (f32, f32),
+        screen: crate::input::FrameSize,
         d3d9_ok: bool,
         orig_ret: u8,
         presented_flag: Option<u8>,
-        input_size: Option<(u32, u32)>,
+        input_size: Option<crate::input::FrameSize>,
         submissions: Vec<(bool, bool)>,
     }
 
@@ -473,7 +468,7 @@ mod tests {
                 prepared: false,
                 hidden: false,
                 device: Some(0x1000 as *mut c_void),
-                screen: (1920.0, 1080.0),
+                screen: crate::input::FrameSize::new(1920, 1080),
                 d3d9_ok: true,
                 orig_ret: 1,
                 presented_flag: None,
@@ -494,14 +489,14 @@ mod tests {
         fn record_device(&mut self, _device: *mut c_void) {
             record("record_device");
         }
-        fn screen_size(&mut self, _device: *mut c_void) -> (f32, f32) {
+        fn screen_size(&mut self, _device: *mut c_void) -> crate::input::FrameSize {
             self.screen
         }
         fn screenshot(&mut self, _device: *mut c_void) {
             record("screenshot");
         }
-        fn input(&mut self, screen: (u32, u32)) {
-            self.input_size = Some(screen);
+        fn input(&mut self, frame: crate::input::FrameSize) {
+            self.input_size = Some(frame);
             record("input");
         }
         fn submission_begins(&mut self) -> u32 {
@@ -549,7 +544,7 @@ mod tests {
         let mut inline = FakeBackend::new();
         assert_eq!(run_present(PresentThread::Main, &hold, Some(&hooks), &mut inline, 0x2000), 1);
         assert_eq!(take_events(), ["record_device", "grow_font_pages", "overlay", "screenshot", "main_frame_done", "input", "original_present"]);
-        assert_eq!(inline.input_size, Some((1920, 1080)));
+        assert_eq!(inline.input_size, Some(crate::input::FrameSize::new(1920, 1080)));
         assert_eq!(inline.submissions, [(true, true)]);
 
         // Prepared draws (post-dispatch full, mid-day L2, and L1) keep

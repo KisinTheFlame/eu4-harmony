@@ -53,7 +53,7 @@ pub fn points() -> Vec<Point> {
     ]
 }
 
-fn held_virtual_cursor() -> Option<[i32; 2]> {
+fn held_virtual_cursor() -> Option<ClientCursor> {
     // No player's mouse moves a hidden game's cursor: remote control
     // holds it from the start.
     if eu4_harmony_core_base::is_hidden() && state().cursor.is_none() {
@@ -66,7 +66,7 @@ fn held_virtual_cursor() -> Option<[i32; 2]> {
 unsafe extern "C" fn cursor_at(out: *mut [i32; 2], full_screen: u8, borderless: u8) -> *mut [i32; 2] {
     match eu4_harmony_core_base::guarded("virtual cursor", held_virtual_cursor) {
         Some(at) => {
-            *out = at;
+            *out = at.xy();
             out
         }
         None => ORIGINAL_CURSOR_AT.get()(out, full_screen, borderless),
@@ -76,14 +76,19 @@ unsafe extern "C" fn cursor_at(out: *mut [i32; 2], full_screen: u8, borderless: 
 /// A cursor position in Win32 window client-area pixels (`ScreenToClient`,
 /// `WM_MOUSEMOVE` `lParam`, or remote control's virtual cursor).
 ///
-/// Kept distinct from [`GameCursor`] so client-area input-pacing coordinates
-/// cannot be silently compared against the game's `0x14e5e50` coordinate space.
+/// Kept distinct from [`GameCursor`], [`GuiPos`], and [`DesktopCursor`] so
+/// client-area coordinates cannot be silently compared against desktop-screen,
+/// GUI logical, or `0x14e5e50` coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientCursor([i32; 2]);
 
 impl ClientCursor {
     pub const fn new(x: i32, y: i32) -> Self {
         Self([x, y])
+    }
+
+    pub const fn from_raw(xy: [i32; 2]) -> Self {
+        Self(xy)
     }
 
     /// Unpacks signed 16-bit Win32 client coordinates from a mouse message `lParam`.
@@ -99,6 +104,68 @@ impl ClientCursor {
 
     pub const fn manhattan_distance(self, other: Self) -> i32 {
         self.0[0].saturating_sub(other.0[0]).saturating_abs().saturating_add(self.0[1].saturating_sub(other.0[1]).saturating_abs())
+    }
+}
+
+/// A cursor position in Win32 desktop pixels (`GetCursorPos`, `ClientToScreen`),
+/// which may be signed on multi-monitor desktops.
+///
+/// Kept distinct from [`ClientCursor`], [`GameCursor`], and frame-relative
+/// [`Position`] ("screen position" in GLOSSARY.md) so desktop coordinates
+/// cannot be compared with window client-area or frame coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DesktopCursor([i32; 2]);
+
+impl DesktopCursor {
+    const fn new(x: i32, y: i32) -> Self {
+        Self([x, y])
+    }
+
+    const fn xy(self) -> [i32; 2] {
+        self.0
+    }
+}
+
+/// A position in GUI logical units (after scaling by the game's `to_gui`
+/// factors, as tooltip placement and GUI hit testing use).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuiPos([i32; 2]);
+
+impl GuiPos {
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self([x, y])
+    }
+
+    pub const fn from_raw(xy: [i32; 2]) -> Self {
+        Self(xy)
+    }
+
+    pub const fn xy(self) -> [i32; 2] {
+        self.0
+    }
+}
+
+/// Frame or screenshot dimensions in pixels.
+///
+/// Kept distinct from [`Position`] (`(u32, u32)`) so widths/heights cannot be
+/// swapped with coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl FrameSize {
+    pub const fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
+    }
+
+    pub fn scaled(self, scale: u32) -> Self {
+        Self { width: super::screenshot::png::scaled(self.width, scale), height: super::screenshot::png::scaled(self.height, scale) }
     }
 }
 
@@ -124,8 +191,8 @@ impl GameCursor {
 
     /// Scales into GUI units using the game's `cvttss2si` truncation
     /// (`0x141578b..0x14157b2` and `0x14e9ad6..0x14e9b16`).
-    pub fn to_gui(self, scale: [f32; 2]) -> [i32; 2] {
-        [(self.0[0] as f32 * scale[0]) as i32, (self.0[1] as f32 * scale[1]) as i32]
+    pub fn to_gui(self, scale: [f32; 2]) -> GuiPos {
+        GuiPos([(self.0[0] as f32 * scale[0]) as i32, (self.0[1] as f32 * scale[1]) as i32])
     }
 }
 
@@ -134,7 +201,7 @@ impl GameCursor {
 /// coordinates for L1/L2 input pacing.
 pub fn client_cursor_now() -> Option<ClientCursor> {
     let cursor = state().cursor;
-    cursor.or_else(window::client_cursor).map(ClientCursor)
+    cursor.or_else(window::client_cursor)
 }
 
 /// Resolves the cursor in the game's own `0x14e5e50` coordinate space:
@@ -150,13 +217,15 @@ pub fn client_cursor_now() -> Option<ClientCursor> {
 ///   `SDL_GetMouseState` while unfocused or computes the game's exact windowed
 ///   border offset while focused).
 fn resolve_game_cursor(
-    virtual_cursor: Option<[i32; 2]>,
+    virtual_cursor: Option<ClientCursor>,
     windows_cursor: impl FnOnce() -> Option<bool>,
     window_active: impl FnOnce() -> bool,
     read_native: impl FnOnce() -> Option<GameCursor>,
 ) -> Option<GameCursor> {
     if let Some(at) = virtual_cursor {
-        return Some(GameCursor::from_raw(at));
+        // Sound bridge: the `cursor_at` hook on `0x14e5e50` literally returns
+        // the held virtual `ClientCursor` verbatim as the game's cursor.
+        return Some(GameCursor::from_raw(at.xy()));
     }
     if windows_cursor()? && !window_active() {
         return None;
@@ -175,7 +244,8 @@ pub fn game_cursor(m: &eu4_harmony_core_native::memory::Memory) -> Option<GameCu
         window::is_active,
         || {
             if ORIGINAL_CURSOR_AT.address() == 0 {
-                return window::client_cursor().map(GameCursor::from_raw);
+                // Unhooked fallback (before hooks are installed or in tests).
+                return window::client_cursor().map(|c| GameCursor::from_raw(c.xy()));
             }
             let mut out = [0i32; 2];
             unsafe { ORIGINAL_CURSOR_AT.get()(&mut out, 0, 0) };
@@ -267,8 +337,9 @@ pub struct Cursor {
 struct Queued {
     number: u64,
     frames: VecDeque<Vec<Step>>,
-    /// The frame's size when it was taken.
-    frame: (u32, u32),
+    /// The frame's size when it was taken, or `None` for an input without
+    /// positions (which survives frame size changes).
+    frame: Option<FrameSize>,
     /// What the game had been handed as held before its first frame was,
     /// once it was.
     before: Option<Held>,
@@ -276,7 +347,7 @@ struct Queued {
 
 struct State {
     /// The size of the frame presented last; None before the first.
-    frame: Option<(u32, u32)>,
+    frame: Option<FrameSize>,
     /// Frames presented.
     presents: u64,
     queue: VecDeque<Queued>,
@@ -289,10 +360,10 @@ struct State {
     /// handed over its last.
     finished: Option<(u64, u64)>,
     /// The virtual cursor, in pixels of the window's client area.
-    cursor: Option<[i32; 2]>,
-    /// Where Windows' cursor was, on the screen, when the virtual cursor last
+    cursor: Option<ClientCursor>,
+    /// Where Windows' cursor was, on the desktop, when the virtual cursor last
     /// moved: a mouse message that finds it elsewhere is the player's.
-    real_at: Option<[i32; 2]>,
+    real_at: Option<DesktopCursor>,
 }
 
 impl State {
@@ -320,28 +391,30 @@ impl State {
     /// down, is let go of in its place, one frame each, as at a session's
     /// beginning: else it would stay held, and its client was told it
     /// was taken.
-    fn present(&mut self, size: (u32, u32)) -> Vec<(Step, Held, Held)> {
-        if size.0 == 0 || size.1 == 0 {
+    fn present(&mut self, size: FrameSize) -> Vec<(Step, Held, Held)> {
+        if size.is_empty() {
             return Vec::new();
         }
         self.presents += 1;
         self.frame = Some(size);
         let Some(q) = self.queue.front_mut() else { return Vec::new() };
         let number = q.number;
-        if q.frame != size && q.frame != ANY_FRAME {
+        if let Some(prev) = q.frame.filter(|&prev| prev != size) {
             let before = q.before.clone().unwrap_or_else(|| self.held.clone());
             let left = Held {
                 buttons: self.held.buttons.iter().copied().filter(|b| !before.buttons.contains(b)).collect(),
                 keys: self.held.keys.iter().copied().filter(|k| !before.keys.contains(k)).collect(),
             };
             log!(
-                "input #{number}: dropped, the frame changed from {}x{} to {size:?} before it was handed over; letting go of {} it held",
-                q.frame.0,
-                q.frame.1,
+                "input #{number}: dropped, the frame changed from {}x{} to {}x{} before it was handed over; letting go of {} it held",
+                prev.width,
+                prev.height,
+                size.width,
+                size.height,
                 left.buttons.len() + left.keys.len()
             );
             q.frames = left.release().into();
-            q.frame = ANY_FRAME;
+            q.frame = None;
             // What it would have held is not held: plan again from what the game has.
             self.planned = self.held.clone();
             for step in self.queue.iter().flat_map(|q| q.frames.iter().flatten()) {
@@ -371,16 +444,12 @@ fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A frame size that drops no input when the frame changes: for an input
-/// without positions.
-const ANY_FRAME: (u32, u32) = (0, 0);
-
 /// A position in a screenshot at `scale` percent as one in the frame, `frame`
 /// pixels large: the middle of the pixels the screenshot's pixel stands for.
-fn scale_up((x, y): Position, frame: (u32, u32), scale: u32) -> Position {
+fn scale_up((x, y): Position, frame: FrameSize, scale: u32) -> Position {
     use super::screenshot::png::scaled;
     let up = |v: u32, side: u32| ((2 * v as u64 + 1) * side as u64 / (2 * scaled(side, scale) as u64)).min((side as u64).saturating_sub(1)) as u32;
-    (up(x, frame.0), up(y, frame.1))
+    (up(x, frame.width), up(y, frame.height))
 }
 
 /// Takes an input: checks it against the frame presented last and queues it.
@@ -401,15 +470,20 @@ pub fn take(from_remote: bool, mut action: Action, scale: u32) -> Result<Taken, 
     let mut guard = state();
     let s = &mut *guard;
     let positions = action.positions();
-    let frame = match (s.frame, positions.is_empty()) {
-        (_, true) => ANY_FRAME,
-        (Some(frame), false) if frame.0 > 0 && frame.1 > 0 => frame,
-        (_, false) => return Err(Error::new(Code::NotReady, "the game has not presented a frame yet")),
+    let frame = if positions.is_empty() {
+        None
+    } else {
+        match s.frame {
+            Some(frame) if !frame.is_empty() => Some(frame),
+            _ => return Err(Error::new(Code::NotReady, "the game has not presented a frame yet")),
+        }
     };
-    let image = (super::screenshot::png::scaled(frame.0, scale), super::screenshot::png::scaled(frame.1, scale));
-    for at in positions {
-        checks::position(at.0, at.1, image, scale)?;
-        *at = scale_up(*at, frame, scale);
+    if let Some(frame) = frame {
+        let image = frame.scaled(scale);
+        for at in positions {
+            checks::position(at.0, at.1, image, scale)?;
+            *at = scale_up(*at, frame, scale);
+        }
     }
     let frames: VecDeque<Vec<Step>> = plan::frames(&action, &s.planned).into();
     frames.iter().flatten().for_each(|step| s.planned.apply(step));
@@ -435,19 +509,26 @@ pub fn cursor(from_remote: bool) -> Result<Cursor, Error> {
     Ok(Cursor { at, buttons: s.held.buttons.clone(), keys: s.held.keys.clone() })
 }
 
+/// Which modifier keys remote control is currently holding down for the game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldModifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+}
+
 /// Whether remote control has handed the game shift and ctrl as held: for
 /// what reads the modifiers as a click comes (`ui::modifiers`), since the
 /// keys given reach the window procedure without passing through the
 /// message queue whose keys `GetKeyState` follows. A modifier is pressed a
 /// frame before the click it modifies and let go a frame after it.
-pub fn modifiers_held() -> (bool, bool) {
+pub fn modifiers_held() -> HeldModifiers {
     let s = state();
-    (s.held.key("shift"), s.held.key("ctrl"))
+    HeldModifiers { shift: s.held.key("shift"), ctrl: s.held.key("ctrl") }
 }
 
 /// Just before the main thread presents a frame `size` pixels large: hands
 /// the game the next frame's steps of the input first in line.
-pub fn presenting(size: (u32, u32)) {
+pub fn presenting(size: FrameSize) {
     let (given, cursor) = {
         let mut s = state();
         let given = s.present(size);
@@ -455,16 +536,16 @@ pub fn presenting(size: (u32, u32)) {
     };
     // Outside the lock: the window procedure the messages go through must not
     // find it held.
-    let mut moved = None;
+    let mut moved: Option<window::MovedCursor> = None;
     for (step, before, after) in &given {
-        if let Some(m) = window::give(step, before, after, size, moved.map_or(cursor, |(c, _)| Some(c))) {
+        if let Some(m) = window::give(step, before, after, size, moved.map_or(cursor, |m| Some(m.client))) {
             moved = Some(m);
         }
     }
-    if let Some((at, real_at)) = moved {
+    if let Some(moved) = moved {
         let mut s = state();
-        s.cursor = Some(at);
-        s.real_at = real_at;
+        s.cursor = Some(moved.client);
+        s.real_at = moved.desktop;
     }
 }
 
@@ -472,7 +553,7 @@ pub fn presenting(size: (u32, u32)) {
 /// area; with none, where it holds it already, or else in the middle of the
 /// window, where it does not scroll the map. For a
 /// hidden game, whose cursor no player's mouse moves (`crate::hidden`).
-pub fn hold(at: Option<[i32; 2]>) {
+pub fn hold(at: Option<ClientCursor>) {
     let mut s = state();
     let Some(at) = at.or(s.cursor).or_else(|| window::middle(s.frame)) else { return };
     s.cursor = Some(at);
@@ -490,7 +571,7 @@ pub fn session_began() {
     s.next += 1;
     let number = s.next;
     log!("input: a session began; letting go of {} held", release.len());
-    s.queue.push_back(Queued { number, frames: release.into(), frame: ANY_FRAME, before: None });
+    s.queue.push_back(Queued { number, frames: release.into(), frame: None, before: None });
 }
 
 /// A message Windows sends the game's window, not one input gave: whether
@@ -522,12 +603,12 @@ pub fn real(message: u32) -> bool {
 pub mod checks {
     use eu4_harmony_remote::{Code, Error};
 
-    /// Refuses a position off an image `(width, height)` pixels large: the frame,
+    /// Refuses a position off an image `size` pixels large: the frame,
     /// or a screenshot of it at `scale` percent.
-    pub fn position(x: u32, y: u32, (width, height): (u32, u32), scale: u32) -> Result<(), Error> {
-        if x >= width || y >= height {
+    pub fn position(x: u32, y: u32, size: super::FrameSize, scale: u32) -> Result<(), Error> {
+        if x >= size.width || y >= size.height {
             let image = if scale == 100 { "the frame".to_string() } else { format!("a screenshot at scale {scale}") };
-            return Err(Error::new(Code::InvalidArgument, format!("{x}, {y} is off {image}, which is {width} by {height} pixels")));
+            return Err(Error::new(Code::InvalidArgument, format!("{x}, {y} is off {image}, which is {} by {} pixels", size.width, size.height)));
         }
         Ok(())
     }
@@ -587,9 +668,13 @@ pub mod checks {
 
         #[test]
         fn positions_are_on_the_image_and_numbers_in_their_ranges() {
-            assert!(position(0, 0, (1920, 1080), 100).is_ok() && position(1919, 1079, (1920, 1080), 100).is_ok());
-            assert_eq!(position(1920, 5, (1920, 1080), 100).unwrap_err().message, "1920, 5 is off the frame, which is 1920 by 1080 pixels");
-            assert_eq!(position(5, 540, (960, 540), 50).unwrap_err().message, "5, 540 is off a screenshot at scale 50, which is 960 by 540 pixels");
+            let hd = super::super::FrameSize::new(1920, 1080);
+            assert!(position(0, 0, hd, 100).is_ok() && position(1919, 1079, hd, 100).is_ok());
+            assert_eq!(position(1920, 5, hd, 100).unwrap_err().message, "1920, 5 is off the frame, which is 1920 by 1080 pixels");
+            assert_eq!(
+                position(5, 540, super::super::FrameSize::new(960, 540), 50).unwrap_err().message,
+                "5, 540 is off a screenshot at scale 50, which is 960 by 540 pixels"
+            );
             assert!(count(1).is_ok() && count(3).is_ok());
             assert_eq!(count(4).unwrap_err().message, "count is 1 to 3 clicks; 4 is not");
             assert_eq!(amount(0).unwrap_err().code, Code::InvalidArgument);
@@ -609,29 +694,33 @@ mod tests {
 
     #[test]
     fn a_screenshot_s_pixel_is_the_middle_of_the_frame_s_pixels_it_stands_for() {
-        assert_eq!(scale_up((0, 0), (3840, 2160), 50), (1, 1));
-        assert_eq!(scale_up((1919, 1079), (3840, 2160), 50), (3839, 2159));
-        assert_eq!(scale_up((100, 200), (3840, 2160), 100), (100, 200));
-        assert_eq!(scale_up((0, 0), (1920, 1080), 1), (50, 49));
+        assert_eq!(scale_up((0, 0), FrameSize::new(3840, 2160), 50), (1, 1));
+        assert_eq!(scale_up((1919, 1079), FrameSize::new(3840, 2160), 50), (3839, 2159));
+        assert_eq!(scale_up((100, 200), FrameSize::new(3840, 2160), 100), (100, 200));
+        assert_eq!(scale_up((0, 0), FrameSize::new(1920, 1080), 1), (50, 49));
     }
 
     #[test]
     fn an_input_dropped_for_another_frame_size_lets_go_of_what_it_held() {
         let shift = Key::named("shift").unwrap();
         let mut s = State::new();
-        let frame = (1920, 1080);
+        let frame = FrameSize::new(1920, 1080);
         let drag = Action::Drag { from: (10, 10), to: (500, 10), button: Button::Left, modifiers: vec![shift] };
         let frames: VecDeque<Vec<Step>> = plan::frames(&drag, &s.planned).into();
         frames.iter().flatten().for_each(|step| s.planned.apply(step));
-        s.queue.push_back(Queued { number: 1, frames, frame, before: None });
+        s.queue.push_back(Queued { number: 1, frames, frame: Some(frame), before: None });
         // Shift down, the move to the start, the button down.
         for _ in 0..3 {
             s.present(frame);
         }
         assert_eq!(s.held, Held { buttons: vec![Button::Left], keys: vec![shift] });
         // The window changes size: the rest of the drag goes, and what it
-        // held is let go of, a frame each.
-        let given: Vec<Step> = (0..2).flat_map(|_| s.present((1280, 720))).map(|(step, _, _)| step).collect();
+        // held is let go of, a frame each. A second resize mid-release must
+        // not re-drop the remaining release steps (`q.frame` is now `None`).
+        let resized = FrameSize::new(1280, 720);
+        let resized_again = FrameSize::new(1600, 900);
+        let mut given: Vec<Step> = s.present(resized).into_iter().map(|(step, _, _)| step).collect();
+        given.extend(s.present(resized_again).into_iter().map(|(step, _, _)| step));
         assert_eq!(given, [Step::Button(Button::Left, false), Step::Key(shift, false)]);
         assert_eq!(s.held, Held::default());
         assert_eq!(s.planned, Held::default());
@@ -639,18 +728,34 @@ mod tests {
         assert_eq!(s.finished, Some((1, s.presents)));
         // An input dropped before any of it was handed over gives nothing.
         let click = Action::Click { at: (10, 10), button: Button::Left, count: 1, modifiers: vec![shift] };
-        s.queue.push_back(Queued { number: 2, frames: plan::frames(&click, &s.planned).into(), frame, before: None });
-        assert!(s.present((1280, 720)).is_empty());
+        s.queue.push_back(Queued { number: 2, frames: plan::frames(&click, &s.planned).into(), frame: Some(frame), before: None });
+        assert!(s.present(resized).is_empty());
         assert!(s.queue.is_empty() && s.held == Held::default());
+    }
+
+    #[test]
+    fn positionless_inputs_survive_frame_size_changes() {
+        let mut s = State::new();
+        let text = Action::Type("hi".to_string());
+        let frames: VecDeque<Vec<Step>> = plan::frames(&text, &s.planned).into();
+        frames.iter().flatten().for_each(|step| s.planned.apply(step));
+        s.queue.push_back(Queued { number: 1, frames, frame: None, before: None });
+
+        let first: Vec<Step> = s.present(FrameSize::new(1920, 1080)).into_iter().map(|(step, _, _)| step).collect();
+        let second: Vec<Step> = s.present(FrameSize::new(1280, 720)).into_iter().map(|(step, _, _)| step).collect();
+        assert_eq!(first, [Step::Text('h')]);
+        assert_eq!(second, [Step::Text('i')]);
+        assert!(s.queue.is_empty());
+        assert_eq!(s.finished, Some((1, s.presents)));
     }
 
     #[test]
     fn a_click_s_modifiers_are_held_from_before_its_button_is_pressed_to_after_it_is_let_go() {
         let (shift, ctrl) = (Key::named("shift").unwrap(), Key::named("ctrl").unwrap());
         let mut s = State::new();
-        let frame = (1920, 1080);
+        let frame = FrameSize::new(1920, 1080);
         let click = Action::Click { at: (10, 10), button: Button::Left, count: 1, modifiers: vec![shift, ctrl] };
-        s.queue.push_back(Queued { number: 1, frames: plan::frames(&click, &s.planned).into(), frame, before: None });
+        s.queue.push_back(Queued { number: 1, frames: plan::frames(&click, &s.planned).into(), frame: Some(frame), before: None });
         let mut buttons = 0;
         while !s.queue.is_empty() {
             for (step, before, after) in s.present(frame) {
@@ -669,17 +774,20 @@ mod tests {
     #[test]
     fn zero_sized_presents_are_ignored_and_never_underflow_scale_up() {
         let mut s = State::new();
-        assert!(s.present((0, 0)).is_empty());
+        assert!(s.present(FrameSize::new(0, 0)).is_empty());
         assert_eq!(s.frame, None);
         assert_eq!(s.presents, 0);
-        assert!(s.present((1920, 0)).is_empty());
+        assert!(s.present(FrameSize::new(1920, 0)).is_empty());
         assert_eq!(s.frame, None);
 
-        s.present((1920, 1080));
-        assert_eq!(s.frame, Some((1920, 1080)));
-        assert!(s.present((0, 0)).is_empty());
-        assert_eq!(s.frame, Some((1920, 1080)));
-        assert_eq!(scale_up((0, 0), (0, 0), 100), (0, 0));
+        let hd = FrameSize::new(1920, 1080);
+        s.present(hd);
+        assert_eq!(s.frame, Some(hd));
+        assert!(s.present(FrameSize::new(0, 0)).is_empty());
+        assert_eq!(s.frame, Some(hd));
+        assert_eq!(scale_up((0, 0), FrameSize::new(0, 0), 100), (0, 0));
+        assert!(FrameSize::new(0, 1080).is_empty() && !hd.is_empty());
+        assert_eq!(hd.scaled(50), FrameSize::new(960, 540));
     }
 
     #[test]
@@ -689,9 +797,10 @@ mod tests {
         assert_eq!(c.xy(), [-10, -20]);
         assert_eq!(c.manhattan_distance(ClientCursor::new(-6, -15)), 9);
         assert_eq!(ClientCursor::new(i32::MAX, 0).manhattan_distance(ClientCursor::new(i32::MIN, 0)), i32::MAX);
+        assert_eq!(DesktopCursor::new(1920, -10).xy(), [1920, -10]);
 
-        assert_eq!(GameCursor::from_raw([1921, 1101]).to_gui([0.5, 0.5]), [960, 550]);
-        assert_eq!(GameCursor::from_raw([536, 286]).to_gui([1.0, 1.0]), [536, 286]);
+        assert_eq!(GameCursor::from_raw([1921, 1101]).to_gui([0.5, 0.5]), GuiPos::new(960, 550));
+        assert_eq!(GameCursor::from_raw([536, 286]).to_gui([1.0, 1.0]), GuiPos::new(536, 286));
     }
 
     #[test]
@@ -701,7 +810,7 @@ mod tests {
         let mut called = false;
         assert_eq!(
             resolve_game_cursor(
-                Some([320, 240]),
+                Some(ClientCursor::new(320, 240)),
                 || {
                     flag_checked = true;
                     Some(true)

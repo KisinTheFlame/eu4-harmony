@@ -55,12 +55,12 @@ pub(super) fn drop_taking_right(button: usize) {
 pub(super) fn modifiers() -> u32 {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
     let down = |key: u16| unsafe { GetKeyState(key as i32) } < 0;
-    let (shift, ctrl) = super::modifiers_held();
+    let held = super::modifiers_held();
     let mut out = 0;
-    if shift || down(VK_SHIFT) {
+    if held.shift || down(VK_SHIFT) {
         out |= MODIFIER_SHIFT;
     }
-    if ctrl || down(VK_CONTROL) {
+    if held.ctrl || down(VK_CONTROL) {
         out |= MODIFIER_CTRL;
     }
     out

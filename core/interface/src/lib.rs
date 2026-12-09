@@ -61,7 +61,7 @@ pub(crate) fn in_game(m: &Memory) -> bool {
     eu4_harmony_core_world::context(m).is_ok()
 }
 
-pub(crate) fn modifiers_held() -> (bool, bool) {
+pub(crate) fn modifiers_held() -> eu4_harmony_core_render::input::HeldModifiers {
     eu4_harmony_core_render::input::modifiers_held()
 }
 

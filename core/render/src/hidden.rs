@@ -271,7 +271,7 @@ extern "C" fn suppress_stub() {
 #[called_by_game]
 unsafe extern "C" fn warp(device: usize, at: *const [i32; 2]) {
     if hidden() {
-        let at = *at;
+        let at = super::input::ClientCursor::from_raw(*at);
         eu4_harmony_core_base::guarded("warp cursor", || {
             super::input::hold(Some(at));
         });
