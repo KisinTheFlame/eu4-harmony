@@ -105,7 +105,7 @@ impl Scenario for Text {
             game.restart()?;
             // Wait briefly for the main menu fade-in animation to finish before
             // asserting the rendered frame is non-blank.
-            let frame = wait_non_blank_menu_frame(game)?;
+            let frame = visual::capture_after_fade_in(game, Some(25), Duration::from_secs(6))?;
             frame.assert_not_blank(game, &format!("{lang_id} main-menu bundled font frame"))?;
             let pages = mark_lang.since(&user.core_log()).iter().filter(|l| l.contains("fill: system page ")).count();
             record[format!("{lang_id}_system_pages")] = json!(pages);
@@ -201,20 +201,6 @@ impl Scenario for Text {
                 text(&record["map_size_scaled"]),
             ),
         ]
-    }
-}
-
-/// Polls main-menu frames briefly so EU4's fade-in animation completes before
-/// checking for a blank or solid-color render.
-fn wait_non_blank_menu_frame(game: &mut Game) -> Played<visual::Frame> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(6);
-    loop {
-        let frame = visual::capture(game, Some(25))?;
-        let stats = frame.stats();
-        if (stats.mean_luma >= 8.0 && stats.luma_stddev >= 4.0 && stats.non_black_ratio >= 0.15) || std::time::Instant::now() >= deadline {
-            return Ok(frame);
-        }
-        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
