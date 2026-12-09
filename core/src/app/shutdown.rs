@@ -55,7 +55,7 @@ const SOUND_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 const UI_TEXTURE_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 /// Maximum time shutdown waits for an in-flight background save compression
 /// (such as an ironman exit save) before `ExitProcess`.
-const SAVE_DRAIN_LIMIT: Duration = Duration::from_secs(5);
+const SAVE_DRAIN_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct PhaseClock {
@@ -182,7 +182,9 @@ fn physfs_deinit_before(_: &mut Call) {
         if !ui_tex_drained {
             log!("shutdown: UI texture preload did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(UI_TEXTURE_DRAIN_LIMIT));
         }
-        let _ = eu4_harmony_core_speed::saving::background::wait_within(SAVE_DRAIN_LIMIT);
+        if !eu4_harmony_core_speed::saving::background::wait_within(SAVE_DRAIN_LIMIT) {
+            log!("shutdown: background save compression did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(SAVE_DRAIN_LIMIT));
+        }
         eu4_harmony_core_speed::loading::trigger_profile::join_background_free();
         let watchers_stopped = eu4_harmony_core_speed::loading::listed::stop();
         log!("shutdown: drained framework background threads in {:.1} ms ({watchers_stopped} directory watcher(s) stopped)", ms(drain_started.elapsed()));
@@ -198,7 +200,7 @@ fn physfs_deinit_after(_: &mut Call) {
             (Some(p), None) => log!("shutdown: PHYSFS_deinit finished in {:.1} ms", ms(p)),
             _ => {}
         }
-        eu4_harmony_core_base::log::checkpoint();
+        eu4_harmony_core_base::log::checkpoint_for_shutdown();
     });
 }
 

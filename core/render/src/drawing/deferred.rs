@@ -1190,6 +1190,13 @@ extern "C" fn save_post_ui_stub() {
     );
 }
 
+/// Discards any queued deferred calls without invoking game callbacks (for
+/// process shutdown where game objects may already be tearing down), dropping
+/// owned `DeferredMessage` buffers cleanly.
+pub(super) fn discard() {
+    let _ = DEFERRED.take_for_execution();
+}
+
 /// The calls deferred, done as the game would have done them, by the main
 /// thread holding the lock: as a frame is prepared, after its update, and
 /// before the idler is switched or the game quits. Those whose idler,
@@ -1251,7 +1258,7 @@ pub(super) fn done(m: &Memory) {
                 let model: unsafe extern "C" fn(usize, usize, usize, u32) = std::mem::transmute(m.at(PORT_MODEL));
                 model(entry, province, of, flag);
             },
-            Deferred::SaveErrorPopup { code } => unsafe {
+            Deferred::SaveErrorPopup { code } if interface != 0 => unsafe {
                 ORIGINAL_SAVE_ERROR_POPUP.get()(code);
             },
             Deferred::SavePostUi { interface: of } if of == interface => {
