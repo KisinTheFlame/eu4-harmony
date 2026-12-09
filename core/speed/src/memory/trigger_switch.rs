@@ -28,14 +28,15 @@ use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::collections::HashMap;
 use std::sync::{LazyLock, RwLock};
 
-use super::{TOKEN_TEXT_CAP, TOKEN_TEXT_OFFSET};
+use super::{TOKEN_QUOTED_OFFSET, TOKEN_TEXT_CAP, TOKEN_TEXT_OFFSET};
 
-/// Size of `CToken` in bytes (4-byte token ID + 516-byte text/padding).
+/// Size of `CToken` in bytes (4-byte token ID + `char[512]` + `u8 is_quoted` + 3 B pad).
 const TOKEN_SIZE: usize = 0x208;
 
 /// Offsets inside `CTriggerSwitchEffect` (`0x70` B).
 const TRIGGER_PTR_OFFSET: usize = 0x38;
 const EFFECTS_BEGIN_OFFSET: usize = 0x58;
+const EFFECTS_END_OFFSET: usize = 0x60;
 
 /// Inside `CTriggerSwitchEffect::Read` (`0x69edf0`): replaces the 141-byte
 /// `std::vector<CToken>::push_back` sequence.
@@ -104,6 +105,8 @@ fn points() -> Vec<Point> {
 #[derive(Default)]
 struct CompactCases {
     token_ids: Vec<u32>,
+    /// `CToken::is_quoted` (`+0x204`) for each case.
+    quoted: Vec<u8>,
     /// Start byte offset of each case's text in `text_bytes`; length is
     /// `token_ids.len() + 1` (initialized with `[0]` on first push).
     offsets: Vec<u32>,
@@ -119,6 +122,7 @@ impl CompactCases {
         let text = &token[TOKEN_TEXT_OFFSET..TOKEN_TEXT_OFFSET + TOKEN_TEXT_CAP];
         let len = text.iter().position(|&b| b == 0).unwrap_or(TOKEN_TEXT_CAP - 1);
         self.token_ids.push(token_id);
+        self.quoted.push(token[TOKEN_QUOTED_OFFSET]);
         self.text_bytes.extend_from_slice(&text[..len]);
         self.offsets.push(self.text_bytes.len() as u32);
     }
@@ -135,6 +139,7 @@ impl CompactCases {
         let slice = &self.text_bytes[start..end];
         let copy_len = slice.len().min(TOKEN_TEXT_CAP - 1);
         out[TOKEN_TEXT_OFFSET..TOKEN_TEXT_OFFSET + copy_len].copy_from_slice(&slice[..copy_len]);
+        out[TOKEN_QUOTED_OFFSET] = self.quoted[idx];
     }
 }
 
@@ -170,10 +175,17 @@ unsafe fn find_matching_case(effect: usize, scope: usize, post_load: bool) -> is
     let post_load_fn: unsafe extern "C" fn(usize) = std::mem::transmute(((vtable + 0x68) as *const usize).read());
     let evaluate: unsafe extern "C" fn(usize, usize) -> u8 = std::mem::transmute(((vtable + 0x30) as *const usize).read());
 
+    let effects_begin = ((effect + EFFECTS_BEGIN_OFFSET) as *const usize).read();
+    let effects_end = ((effect + EFFECTS_END_OFFSET) as *const usize).read();
+    if effects_begin == 0 || effects_end <= effects_begin {
+        return -1;
+    }
+    let effects_len = (effects_end - effects_begin) / std::mem::size_of::<usize>();
+
     let count = {
         let map = CASES.read().unwrap_or_else(|e| e.into_inner());
         match map.get(&effect) {
-            Some(cases) => cases.len(),
+            Some(cases) => cases.len().min(effects_len),
             None => return -1,
         }
     };
@@ -234,13 +246,15 @@ extern "C" fn read_push_stub() {
 }
 
 /// Replaces `0x69f069..0x69f0c7` in `CTriggerSwitchEffect::Tooltip`: mirrors
-/// `0x69f083` (`mov r15, [rsp+0xf0]` before jumping to hit/miss), finds the
-/// first matching case index into `r14`, and branches to `0x69f0c7` or `0x69f1b9`.
+/// `0x69f083` (`mov r15, [rsp+0xf0]` before jumping to hit/miss), passes the
+/// game's `rbp` (`this`, saved at `[rbp]` inside `call_rust!`) and `r12`
+/// (`scope`), stores the first matching case index in `r14`, and branches to
+/// `0x69f0c7` or `0x69f1b9`.
 #[unsafe(naked)]
 extern "C" fn tooltip_match_stub() {
     std::arch::naked_asm!(
         "mov r15, [rsp + 0xf0]",
-        call_rust!("mov rcx, rbp", "mov rdx, r12", call find -> r14),
+        call_rust!("mov rcx, [rbp]", "mov rdx, r12", call find -> r14),
         "test r14, r14",
         "js 2f",
         "jmp qword ptr [rip + {hit}]",
@@ -256,27 +270,30 @@ extern "C" fn tooltip_match_stub() {
 mod tests {
     use super::*;
 
-    fn make_token(id: u32, text: &[u8], dirt: u8) -> [u8; TOKEN_SIZE] {
+    fn make_token(id: u32, text: &[u8], quoted: u8, dirt: u8) -> [u8; TOKEN_SIZE] {
         let mut t = [dirt; TOKEN_SIZE];
         t[0..4].copy_from_slice(&id.to_ne_bytes());
         t[TOKEN_TEXT_OFFSET..TOKEN_TEXT_OFFSET + text.len()].copy_from_slice(text);
         t[TOKEN_TEXT_OFFSET + text.len()] = 0;
+        t[TOKEN_QUOTED_OFFSET] = quoted;
         t
     }
 
     #[test]
-    fn compact_cases_roundtrip_multiple_tokens_and_empty_text() {
+    fn compact_cases_roundtrip_multiple_tokens_quoted_flag_and_empty_text() {
         let mut cases = CompactCases::default();
-        cases.push_raw(&make_token(0x1234, b"farmlands", 0xaa));
-        cases.push_raw(&make_token(0x5678, b"", 0xbb));
-        cases.push_raw(&make_token(0x9abc, b"grain", 0xcc));
+        cases.push_raw(&make_token(0x1234, b"farmlands", 1, 0xaa));
+        cases.push_raw(&make_token(0x5678, b"", 0, 0xbb));
+        cases.push_raw(&make_token(0x9abc, b"grain", 1, 0xcc));
         assert_eq!(cases.len(), 3);
 
         let mut out = [0xffu8; TOKEN_SIZE];
         cases.unpack_into(0, &mut out);
         assert_eq!(u32::from_ne_bytes([out[0], out[1], out[2], out[3]]), 0x1234);
         assert_eq!(&out[4..14], b"farmlands\0");
-        assert!(out[14..].iter().all(|&b| b == 0));
+        assert!(out[14..TOKEN_QUOTED_OFFSET].iter().all(|&b| b == 0));
+        assert_eq!(out[TOKEN_QUOTED_OFFSET], 1);
+        assert!(out[TOKEN_QUOTED_OFFSET + 1..].iter().all(|&b| b == 0));
 
         cases.unpack_into(1, &mut out);
         assert_eq!(u32::from_ne_bytes([out[0], out[1], out[2], out[3]]), 0x5678);
@@ -285,20 +302,25 @@ mod tests {
         cases.unpack_into(2, &mut out);
         assert_eq!(u32::from_ne_bytes([out[0], out[1], out[2], out[3]]), 0x9abc);
         assert_eq!(&out[4..10], b"grain\0");
-        assert!(out[10..].iter().all(|&b| b == 0));
+        assert!(out[10..TOKEN_QUOTED_OFFSET].iter().all(|&b| b == 0));
+        assert_eq!(out[TOKEN_QUOTED_OFFSET], 1);
+        assert!(out[TOKEN_QUOTED_OFFSET + 1..].iter().all(|&b| b == 0));
     }
 
     #[test]
-    fn compact_cases_truncates_unterminated_516_byte_token_safely() {
+    fn compact_cases_truncates_unterminated_512_byte_text_and_preserves_quoted() {
         let mut raw = [b'x'; TOKEN_SIZE];
         raw[0..4].copy_from_slice(&42u32.to_ne_bytes());
+        raw[TOKEN_QUOTED_OFFSET] = 1;
         let mut cases = CompactCases::default();
         cases.push_raw(&raw);
 
         let mut out = [0u8; TOKEN_SIZE];
         cases.unpack_into(0, &mut out);
         assert_eq!(u32::from_ne_bytes([out[0], out[1], out[2], out[3]]), 42);
-        assert_eq!(out[TOKEN_SIZE - 1], 0);
-        assert!(out[TOKEN_TEXT_OFFSET..TOKEN_SIZE - 1].iter().all(|&b| b == b'x'));
+        assert_eq!(out[TOKEN_QUOTED_OFFSET - 1], 0);
+        assert!(out[TOKEN_TEXT_OFFSET..TOKEN_QUOTED_OFFSET - 1].iter().all(|&b| b == b'x'));
+        assert_eq!(out[TOKEN_QUOTED_OFFSET], 1);
+        assert!(out[TOKEN_QUOTED_OFFSET + 1..].iter().all(|&b| b == 0));
     }
 }

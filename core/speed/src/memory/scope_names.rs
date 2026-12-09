@@ -23,7 +23,7 @@ use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use super::{TOKEN_TEXT_CAP, TOKEN_TEXT_OFFSET};
+use super::{TOKEN_QUOTED_OFFSET, TOKEN_TEXT_CAP, TOKEN_TEXT_OFFSET};
 
 /// Size of `CScopeName` in bytes (`CToken` 0x208 + 16 B resolved tail).
 const SCOPE_NAME_SIZE: usize = 0x218;
@@ -107,6 +107,7 @@ fn points() -> Vec<Point> {
 /// (`128 * 0x218 = 68,608` B).
 const SLAB_SLOTS: usize = 128;
 
+#[derive(Clone)]
 #[repr(C, align(8))]
 struct ScopeNameEntry([u8; SCOPE_NAME_SIZE]);
 
@@ -114,21 +115,25 @@ struct ScopeNameEntry([u8; SCOPE_NAME_SIZE]);
 struct ScopeKey {
     token_id: u32,
     text: Box<[u8]>,
+    quoted: u8,
     tail: [u8; 16],
 }
 
 impl ScopeKey {
     /// Extracts the canonical key and zeroes any uninitialized tail bytes
-    /// after the NUL terminator in `buf`'s `char[512]` text field.
+    /// after the NUL terminator in `buf`'s `char[512]` text field and the
+    /// 3-byte padding after `CToken::is_quoted` (`+0x204`).
     fn from_and_normalize(buf: &mut [u8; SCOPE_NAME_SIZE]) -> Self {
         let token_id = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]);
         let text_field = &mut buf[TOKEN_TEXT_OFFSET..TOKEN_TEXT_OFFSET + TOKEN_TEXT_CAP];
         let nul = text_field.iter().position(|&b| b == 0).unwrap_or(TOKEN_TEXT_CAP - 1);
         text_field[nul..].fill(0);
         let text = text_field[..nul].to_vec().into_boxed_slice();
+        let quoted = buf[TOKEN_QUOTED_OFFSET];
+        buf[TOKEN_QUOTED_OFFSET + 1..RESOLVED_TAIL_OFFSET].fill(0);
         let mut tail = [0u8; 16];
         tail.copy_from_slice(&buf[RESOLVED_TAIL_OFFSET..SCOPE_NAME_SIZE]);
-        Self { token_id, text, tail }
+        Self { token_id, text, quoted, tail }
     }
 }
 
@@ -137,7 +142,7 @@ impl ScopeKey {
 struct ScopePool {
     map: HashMap<ScopeKey, usize>,
     /// Owned fixed-address slabs (never reallocated in place).
-    slabs: Vec<Box<[ScopeNameEntry; SLAB_SLOTS]>>,
+    slabs: Vec<Box<[ScopeNameEntry]>>,
     /// Sorted `(start, end)` address ranges of allocated slabs for fast
     /// `is_interned` membership tests during destruction.
     ranges: Vec<(usize, usize)>,
@@ -155,7 +160,7 @@ impl ScopePool {
             return ptr;
         }
         if self.next_slot >= SLAB_SLOTS {
-            let slab = Box::new([const { ScopeNameEntry([0u8; SCOPE_NAME_SIZE]) }; SLAB_SLOTS]);
+            let slab = vec![ScopeNameEntry([0u8; SCOPE_NAME_SIZE]); SLAB_SLOTS].into_boxed_slice();
             let start = slab.as_ptr() as usize;
             let end = start + SLAB_SLOTS * SCOPE_NAME_SIZE;
             let pos = self.ranges.partition_point(|&(s, _)| s < start);
@@ -263,11 +268,12 @@ extern "C" fn trigger_ctor_stub() {
 mod tests {
     use super::*;
 
-    fn make_raw(token_id: u32, text: &[u8], garbage_after_nul: u8, tail: [u8; 16]) -> [u8; SCOPE_NAME_SIZE] {
+    fn make_raw(token_id: u32, text: &[u8], quoted: u8, garbage_after_nul: u8, tail: [u8; 16]) -> [u8; SCOPE_NAME_SIZE] {
         let mut buf = [garbage_after_nul; SCOPE_NAME_SIZE];
         buf[0..4].copy_from_slice(&token_id.to_ne_bytes());
         buf[TOKEN_TEXT_OFFSET..TOKEN_TEXT_OFFSET + text.len()].copy_from_slice(text);
         buf[TOKEN_TEXT_OFFSET + text.len()] = 0;
+        buf[TOKEN_QUOTED_OFFSET] = quoted;
         buf[RESOLVED_TAIL_OFFSET..SCOPE_NAME_SIZE].copy_from_slice(&tail);
         buf
     }
@@ -275,17 +281,24 @@ mod tests {
     #[test]
     fn identical_resolved_scope_names_share_one_stable_slot() {
         let mut pool = ScopePool::new();
-        let a = pool.intern(make_raw(0x2841, b"owner", 0xaa, [1; 16]));
-        let b = pool.intern(make_raw(0x2841, b"owner", 0x55, [1; 16]));
+        let a = pool.intern(make_raw(0x2841, b"owner", 1, 0xaa, [1; 16]));
+        let b = pool.intern(make_raw(0x2841, b"owner", 1, 0x55, [1; 16]));
+        let unquoted = pool.intern(make_raw(0x2841, b"owner", 0, 0xaa, [1; 16]));
         assert_eq!(a, b);
+        assert_ne!(a, unquoted);
         assert!(pool.contains(a));
         assert!(!pool.contains(0));
         assert!(!pool.contains(a - 8));
+        // Exclusive upper bound of the slab must not be treated as interned.
+        let slab_end = a + SLAB_SLOTS * SCOPE_NAME_SIZE;
+        assert!(!pool.contains(slab_end));
 
-        // Normalized slot must have zeroed bytes after the NUL terminator.
+        // Normalized slot must preserve is_quoted (+0x204) and zero text tail + padding.
         let stored = unsafe { std::slice::from_raw_parts(a as *const u8, SCOPE_NAME_SIZE) };
         assert_eq!(&stored[TOKEN_TEXT_OFFSET..TOKEN_TEXT_OFFSET + 6], b"owner\0");
-        assert!(stored[TOKEN_TEXT_OFFSET + 6..RESOLVED_TAIL_OFFSET].iter().all(|&x| x == 0));
+        assert!(stored[TOKEN_TEXT_OFFSET + 6..TOKEN_QUOTED_OFFSET].iter().all(|&x| x == 0));
+        assert_eq!(stored[TOKEN_QUOTED_OFFSET], 1);
+        assert!(stored[TOKEN_QUOTED_OFFSET + 1..RESOLVED_TAIL_OFFSET].iter().all(|&x| x == 0));
     }
 
     #[test]
@@ -296,16 +309,21 @@ mod tests {
             let mut tail = [0u8; 16];
             tail[0..4].copy_from_slice(&i.to_ne_bytes());
             let name = format!("PROV_{i}");
-            let ptr = pool.intern(make_raw(0x0c, name.as_bytes(), 0xcc, tail));
+            let ptr = pool.intern(make_raw(0x0c, name.as_bytes(), 0, 0xcc, tail));
             ptrs.push(ptr);
         }
         // Same text and token_id, different resolved tail -> distinct entry.
-        let diff_tail = pool.intern(make_raw(0x0c, b"PROV_0", 0x00, [0xff; 16]));
+        let diff_tail = pool.intern(make_raw(0x0c, b"PROV_0", 0, 0x00, [0xff; 16]));
         assert_ne!(diff_tail, ptrs[0]);
         assert!(pool.contains(diff_tail));
         assert_eq!(pool.slabs.len(), 2);
         for &p in &ptrs {
             assert!(pool.contains(p));
+        }
+        for &(start, end) in &pool.ranges {
+            assert!(pool.contains(start));
+            assert!(pool.contains(end - 1));
+            assert!(!pool.contains(end));
         }
     }
 }
