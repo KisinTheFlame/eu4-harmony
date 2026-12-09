@@ -7,6 +7,7 @@ use super::{plan::Held, plan::Step, Button, Direction, Position};
 use crate::window_input::{inject, window};
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_MOUSEHWHEEL: u32 = 0x020e;
@@ -52,6 +53,12 @@ pub fn client_cursor() -> Option<[i32; 2]> {
     let [x, y] = real_cursor()?;
     let mut p = POINT { x, y };
     (unsafe { ScreenToClient(window()?, &mut p) } != 0).then_some([p.x, p.y])
+}
+
+/// Whether the game's window is currently the active window on this thread.
+pub fn is_active() -> bool {
+    let Some(hwnd) = window() else { return false };
+    unsafe { GetActiveWindow() == hwnd }
 }
 
 /// The cursor's position in the frame: the virtual cursor, or else Windows'

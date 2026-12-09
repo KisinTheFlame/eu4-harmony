@@ -266,9 +266,12 @@ pub(super) fn follow_camera(m: &Memory, idler: usize) -> eu4_harmony_core_base::
 }
 
 /// Where a window put at `put` for a point shown at `was` goes for the point
-/// shown at `now`.
+/// shown at `now`. Preserves `put` identically when `now == was`.
 fn moved(put: i32, was: f32, now: f32) -> i32 {
-    (put as f32 + (now - was)).round() as i32
+    if now == was {
+        return put;
+    }
+    put.saturating_add((now - was).round() as i32)
 }
 
 #[cfg(test)]
@@ -278,6 +281,7 @@ mod tests {
     #[test]
     fn a_window_moves_by_what_its_point_moved() {
         assert_eq!(moved(100, 140.0, 140.0), 100);
+        assert_eq!(moved(20_000_001, 140.0, 140.0), 20_000_001);
         assert_eq!(moved(100, 140.0, 152.4), 112);
         assert_eq!(moved(-5, 10.0, 0.0), -15);
     }

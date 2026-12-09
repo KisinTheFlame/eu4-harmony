@@ -5,6 +5,7 @@
 //! request a cooperative L2 yield" and "how long L1 sleeps and which Win32
 //! message mask wakes it" inside one pure in-process module, cutting the
 //! former bidirectional dependency between `window_input` and `drawing`.
+use crate::input::ClientCursor;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{LPARAM, WPARAM};
@@ -139,7 +140,7 @@ struct GuiInputHints {
     blocks_wheel: bool,
     edit_box_focused: bool,
     cursor_moved_for_wheel: bool,
-    last_l2_cursor: Option<[i32; 2]>,
+    last_l2_cursor: Option<ClientCursor>,
 }
 
 impl GuiInputHints {
@@ -147,19 +148,19 @@ impl GuiInputHints {
         Self { blocks_wheel: false, edit_box_focused: false, cursor_moved_for_wheel: false, last_l2_cursor: None }
     }
 
-    fn refresh(&mut self, blocks_wheel: bool, edit_box_focused: bool, cursor: Option<[i32; 2]>) {
+    fn refresh(&mut self, blocks_wheel: bool, edit_box_focused: bool, cursor: Option<ClientCursor>) {
         self.blocks_wheel = blocks_wheel;
         self.edit_box_focused = edit_box_focused;
         self.cursor_moved_for_wheel = false;
         self.last_l2_cursor = cursor;
     }
 
-    fn note_cursor_moved(&mut self, x: i32, y: i32) {
-        let Some([prev_x, prev_y]) = self.last_l2_cursor else {
+    fn note_cursor_moved(&mut self, cursor: ClientCursor) {
+        let Some(prev) = self.last_l2_cursor else {
             self.cursor_moved_for_wheel = true;
             return;
         };
-        if (x.saturating_sub(prev_x)).abs() + (y.saturating_sub(prev_y)).abs() >= 4 {
+        if cursor.manhattan_distance(prev) >= 4 {
             self.cursor_moved_for_wheel = true;
         }
     }
@@ -190,7 +191,7 @@ impl InputPacingPolicy {
 
     /// Refreshes cached GUI hover/focus hints after a full or L2 frame while
     /// holding `WorldGate`.
-    pub(super) fn refresh_hints(&mut self, blocks_wheel: bool, edit_box_focused: bool, cursor: Option<[i32; 2]>) {
+    pub(super) fn refresh_hints(&mut self, blocks_wheel: bool, edit_box_focused: bool, cursor: Option<ClientCursor>) {
         self.hints.refresh(blocks_wheel, edit_box_focused, cursor);
     }
 
@@ -215,14 +216,12 @@ impl InputPacingPolicy {
         message: u32,
         forwarded_wparam: WPARAM,
         lparam: LPARAM,
-        wheel_cursor: Option<[i32; 2]>,
+        wheel_cursor: Option<ClientCursor>,
         prepared_active: bool,
         now: Instant,
     ) -> bool {
         if message == WM_MOUSEMOVE && prepared_active {
-            let x = (lparam & 0xffff) as u16 as i16 as i32;
-            let y = ((lparam >> 16) & 0xffff) as u16 as i16 as i32;
-            self.hints.note_cursor_moved(x, y);
+            self.hints.note_cursor_moved(ClientCursor::from_lparam(lparam));
         }
         let edit_box_focused = prepared_active && self.hints.edit_box_focused;
         if is_l2_discrete_input(message, forwarded_wparam, lparam, edit_box_focused) {
@@ -235,8 +234,8 @@ impl InputPacingPolicy {
         }
         if message == WM_MOUSEWHEEL {
             if prepared_active {
-                if let Some([x, y]) = wheel_cursor {
-                    self.hints.note_cursor_moved(x, y);
+                if let Some(cursor) = wheel_cursor {
+                    self.hints.note_cursor_moved(cursor);
                 }
                 return self.hints.wheel_needs_l2();
             }
@@ -431,7 +430,7 @@ mod tests {
         assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_SHIFT as usize, repeat_lparam, None, true, t0));
 
         // Map panning (middle button, plain mouse move, arrows without edit box) stays on L1.
-        policy.refresh_hints(false, false, Some([500, 400]));
+        policy.refresh_hints(false, false, Some(ClientCursor::new(500, 400)));
         assert!(!policy.on_forwarded_input(WM_MBUTTONDOWN, 0, 0, None, true, t0));
         assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_LEFT as usize, 0, None, true, t0));
         assert!(!policy.on_forwarded_input(WM_KEYDOWN, VK_UP as usize, 0, None, true, t0));
@@ -440,21 +439,21 @@ mod tests {
 
         // Sub-4px jitter keeps map wheel on L1; >= 4px motion onto a panel triggers one L2 wheel yield.
         assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, 0, pack_lparam(501, 401), None, true, t0));
-        assert!(!policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some([501, 401]), true, t0));
+        assert!(!policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some(ClientCursor::new(501, 401)), true, t0));
         assert!(!policy.on_forwarded_input(WM_MOUSEMOVE, 0, pack_lparam(520, 400), None, true, t0));
         assert!(policy.wheel_cursor_moved());
-        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some([520, 400]), true, t0));
+        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some(ClientCursor::new(520, 400)), true, t0));
 
         // Wheel at a moved cursor without a prior WM_MOUSEMOVE also triggers L2.
-        policy.refresh_hints(false, false, Some([500, 400]));
+        policy.refresh_hints(false, false, Some(ClientCursor::new(500, 400)));
         assert!(!policy.wheel_cursor_moved());
-        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some([900, 600]), true, t0));
+        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some(ClientCursor::new(900, 600)), true, t0));
         assert!(policy.wheel_cursor_moved());
 
         // Refreshing over a scrollable panel + focused edit box keeps wheel and arrow keys on L2.
-        policy.refresh_hints(true, true, Some([520, 400]));
+        policy.refresh_hints(true, true, Some(ClientCursor::new(520, 400)));
         assert!(!policy.wheel_cursor_moved());
-        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some([520, 400]), true, t0));
+        assert!(policy.on_forwarded_input(WM_MOUSEWHEEL, 0, 0, Some(ClientCursor::new(520, 400)), true, t0));
         assert!(policy.on_forwarded_input(WM_KEYDOWN, VK_LEFT as usize, 0, None, true, t0));
         assert!(policy.on_forwarded_input(WM_KEYUP, VK_RIGHT as usize, 0, None, true, t0));
 

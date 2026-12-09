@@ -123,10 +123,10 @@ pub struct DrawingHooks {
     /// Prepares GUI window ordering on the OS main thread while staging a
     /// prepared frame.
     pub prepare_scene: fn(&Memory) -> eu4_harmony_core_base::Result<()>,
-    /// Refreshes GUI scene hit lists at `client_cursor` before a frame
-    /// dispatches a pending mouse-wheel event when the cursor moved since the
-    /// last prepared draw.
-    pub prepare_scene_for_wheel: fn(&Memory, [i32; 2]) -> eu4_harmony_core_base::Result<()>,
+    /// Refreshes GUI scene hit lists at `cursor` (`0x14e5e50` space) before a
+    /// frame dispatches a pending mouse-wheel event when the cursor moved since
+    /// the last prepared draw.
+    pub prepare_scene_for_wheel: fn(&Memory, super::input::GameCursor) -> eu4_harmony_core_base::Result<()>,
     /// Returns the foremost live, visible GUI owner in the scene's prepared
     /// hit list, if any.
     pub hit_list_top_owner: fn(&Memory) -> eu4_harmony_core_base::Result<Option<usize>>,
@@ -1236,7 +1236,7 @@ fn refresh_gui_hits_for_wheel(m: &Memory, idler: usize) {
     if !staged::is_active() || !event_list_has_wheel(m, idler + IDLER_EVENTS) {
         return;
     }
-    let Some(cursor) = super::input::cursor_now() else {
+    let Some(cursor) = super::input::game_cursor(m) else {
         return;
     };
     let Some(h) = HOOKS.get() else {
@@ -1281,7 +1281,7 @@ fn gui_edit_box_focused(m: &Memory) -> bool {
 fn refresh_gui_input_hints(m: &Memory) {
     let blocks_wheel = gui_blocks_wheel(m);
     let edit_focused = gui_edit_box_focused(m);
-    let cursor = super::input::cursor_now();
+    let cursor = super::input::client_cursor_now();
     INPUT_PACING.with(|p| p.borrow_mut().refresh_hints(blocks_wheel, edit_focused, cursor));
 }
 
@@ -1290,7 +1290,8 @@ fn refresh_gui_input_hints(m: &Memory) {
 /// mid-day L2 yield when required.
 pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam: isize) {
     let prepared_active = drawing_on() && staged::is_active();
-    let wheel_cursor = (message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL && prepared_active).then(super::input::cursor_now).flatten();
+    let wheel_cursor =
+        (message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL && prepared_active).then(super::input::client_cursor_now).flatten();
     let request_l2 = INPUT_PACING.with(|p| p.borrow_mut().on_forwarded_input(message, forwarded_wparam, lparam, wheel_cursor, prepared_active, Instant::now()));
     if request_l2 {
         request_l2_yield();
