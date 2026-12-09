@@ -891,7 +891,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CONTINUE, "4c 8b dc 53 48 83 ec 70 48 8b d9", "continue information from the newest save"),
         Point::keep(RESET_GAME, "48 89 5c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 80 fe ff ff", "game reset"),
         // The game reset skips the history when told to.
-        Point::keep(0x210485usize, "45 84 ed 0f 85 9f 00 00 00", "game reset without history"),
+        Point::keep(application::functions::RESET_GAME_HISTORY_CHECK, "45 84 ed 0f 85 9f 00 00 00", "game reset without history"),
         // The single player setup's back button: the session's command, then the restart.
         Point::keep(0x111dec0usize, "48 89 5c 24 08 48 89 74 24 18 55 57 41 56 48 8b ec 48 83 ec 70", "setup back"),
         Point::keep(0x111df29usize, "48 8b 1d 20 e0 30 01", "setup back application"),

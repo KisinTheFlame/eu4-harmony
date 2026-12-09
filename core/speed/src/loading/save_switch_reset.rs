@@ -15,16 +15,21 @@
 //! When clicking a compatible single-player save (so `0x1130bb0` will proceed
 //! directly to `0x1130f40` without showing the old-version Cancel dialog), this
 //! speed-up:
-//! 1. Passes `without_history = 1` to `0x112aba0` (matching in-game load
-//!    `0x5d0a29`), skipping `0x7ea2c0` and `0x7e8470`.
+//! 1. Forwards `without_history = 0` unchanged to `0x112aba0` so its
+//!    `0x112abe7..0x112ac92` save/restore of `world+0xa50` (local human player
+//!    slots) still runs, and skips the `history/` reload (`0x7ea2c0` /
+//!    `0x7e8470`) at `0x210485` inside `0x210000` instead.
 //! 2. Inside that revert only, skips the immediately-overwritten `0x93fe30` /
 //!    `0x327dc0` / `0x9f9500` / `0x10a9be0` passes while keeping `0xa40700`
 //!    (province display-name reset) and `0x75f110`'s active-country vector clear
 //!    intact.
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::objects::campaign::{
-    functions::{MAKE_NAMES, REBUILD_PROVINCE_MODIFIERS},
-    globals::WORLD,
+use eu4_harmony_core_native::objects::{
+    application::functions::RESET_GAME_HISTORY_CHECK,
+    campaign::{
+        functions::{MAKE_NAMES, REBUILD_PROVINCE_MODIFIERS},
+        globals::WORLD,
+    },
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -34,6 +39,9 @@ const ON_SAVE_CLICK: usize = 0x11305a0;
 const REVERT_SAVE: usize = 0x112aba0;
 const IS_SAVE_COMPATIBLE: usize = 0xb29ca0;
 const SAVE_ENTRY_VTABLE: usize = 0x1d65e28;
+
+const RESET_HISTORY_LOAD: usize = 0x21048e;
+const RESET_HISTORY_SKIP: usize = 0x21052d;
 
 const RESET_COUNTRY_LOOP_CHECK: usize = 0x2105eb;
 const RESET_COUNTRY_LOOP_BODY: usize = 0x2105f0;
@@ -62,6 +70,7 @@ thread_local! {
     static SKIPPING_REVERT_REFRESH: Cell<bool> = const { Cell::new(false) };
 }
 
+resume!(RESET_HISTORY_RESUME: RESET_HISTORY_LOAD_AT = RESET_HISTORY_LOAD, RESET_HISTORY_SKIP_AT = RESET_HISTORY_SKIP);
 resume!(RESET_COUNTRY_RESUME: RESET_COUNTRY_BODY_AT = RESET_COUNTRY_LOOP_BODY, RESET_COUNTRY_DONE_AT = RESET_COUNTRY_LOOP_DONE);
 resume!(RESET_PROV_RESUME: RESET_PROV_NEXT_AT = RESET_PROV_MOD_NEXT);
 resume!(ACTIVE_REFRESH_RESUME: ACTIVE_REFRESH_CONT_AT = ACTIVE_REFRESH_LOOP_CONT, ACTIVE_REFRESH_DONE_AT = ACTIVE_REFRESH_LOOP_DONE);
@@ -88,6 +97,15 @@ fn points() -> Vec<Point> {
         Point::keep(IS_SAVE_COMPATIBLE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 41 56 41 57 48 83 ec 60 48 8b e9", "save meta compatibility check")
             .recorded(IS_SAVE_COMPATIBLE_FN.slot()),
         Point::keep(0x11bfa05usize, "48 8d 05 1c 64 ba 00 48 89 06", "save entry vtable reference").uses(&[SAVE_ENTRY_VTABLE]),
+        Point::jump(
+            RESET_GAME_HISTORY_CHECK,
+            "45 84 ed 0f 85 9f 00 00 00",
+            "skip history reload in game reset during save-switch revert",
+            reset_history_stub as *const () as usize,
+            &RESET_HISTORY_RESUME,
+        ),
+        Point::keep(RESET_HISTORY_LOAD, "48 8b 1d 0b fa 12 02 48 85 db 75 21", "game reset loads history"),
+        Point::keep(RESET_HISTORY_SKIP, "45 33 ed 4c 89 6d 38 4c 89 6d 48", "game reset continues after history"),
         Point::jump(
             RESET_COUNTRY_LOOP_CHECK,
             "85 c0 7e 3a 90",
@@ -129,14 +147,14 @@ struct FlagGuard(&'static std::thread::LocalKey<Cell<bool>>, bool);
 
 impl FlagGuard {
     fn set(key: &'static std::thread::LocalKey<Cell<bool>>, value: bool) -> Self {
-        let prev = key.with(|c| c.replace(value));
+        let prev = key.try_with(|c| c.replace(value)).unwrap_or(false);
         Self(key, prev)
     }
 }
 
 impl Drop for FlagGuard {
     fn drop(&mut self) {
-        self.0.with(|c| c.set(self.1));
+        let _ = self.0.try_with(|c| c.set(self.1));
     }
 }
 
@@ -181,24 +199,23 @@ unsafe extern "C" fn on_save_click(setup: usize, clicked_button: usize, is_defer
 #[called_by_game]
 unsafe extern "C" fn revert_save(setup: usize, without_history: u8) {
     eu4_harmony_core_base::guarded("save switch revert", || {
-        let switching = SWITCHING_TO_COMPATIBLE_SAVE.with(Cell::get);
-        if switching {
-            let _guard = FlagGuard::set(&SKIPPING_REVERT_REFRESH, true);
-            ORIGINAL_REVERT_SAVE.get()(setup, 1);
-        } else {
-            ORIGINAL_REVERT_SAVE.get()(setup, without_history);
-        }
+        let switching = SWITCHING_TO_COMPATIBLE_SAVE.try_with(Cell::get).unwrap_or(false);
+        let _guard = switching.then(|| FlagGuard::set(&SKIPPING_REVERT_REFRESH, true));
+        // Keep `without_history` intact so `0x112aba0` preserves `world+0xa50`
+        // (local human player slots); history loading inside `0x210000` is
+        // skipped at `0x210485` instead.
+        ORIGINAL_REVERT_SAVE.get()(setup, without_history);
     });
 }
 
 #[called_by_game]
 extern "C" fn should_skip_refresh() -> u8 {
-    u8::from(SKIPPING_REVERT_REFRESH.with(Cell::get))
+    u8::from(SKIPPING_REVERT_REFRESH.try_with(Cell::get).unwrap_or(false))
 }
 
 #[called_by_game]
 unsafe extern "C" fn maybe_rebuild_prov_mods(prov: usize) {
-    if !SKIPPING_REVERT_REFRESH.with(Cell::get) {
+    if !SKIPPING_REVERT_REFRESH.try_with(Cell::get).unwrap_or(false) {
         let m = eu4_harmony_core_native::hooked_memory();
         let _ = REBUILD_PROVINCE_MODIFIERS.call(&m, [prov]);
     }
@@ -206,11 +223,28 @@ unsafe extern "C" fn maybe_rebuild_prov_mods(prov: usize) {
 
 #[called_by_game]
 unsafe extern "C" fn maybe_build_map_names(map_gfx: usize, flag: u8) {
-    if !SKIPPING_REVERT_REFRESH.with(Cell::get) {
+    if !SKIPPING_REVERT_REFRESH.try_with(Cell::get).unwrap_or(false) {
         let m = eu4_harmony_core_native::hooked_memory();
         let make_names: unsafe extern "C" fn(usize, u8) = std::mem::transmute(m.at(MAKE_NAMES.rva()));
         make_names(map_gfx, flag);
     }
+}
+
+/// Replaces `test r13b, r13b; jne 0x21052d` at `0x210485`.
+#[unsafe(naked)]
+extern "C" fn reset_history_stub() {
+    std::arch::naked_asm!(
+        "test r13b, r13b",
+        "jnz 2f",
+        call_rust!(call skip => bool),
+        "jnz 2f",
+        "jmp qword ptr [rip + {load}]",
+        "2:",
+        "jmp qword ptr [rip + {skip_to}]",
+        skip = sym should_skip_refresh,
+        load = sym RESET_HISTORY_LOAD_AT,
+        skip_to = sym RESET_HISTORY_SKIP_AT,
+    );
 }
 
 /// Replaces `test eax, eax; jle 0x210629; nop` at `0x2105eb`.
