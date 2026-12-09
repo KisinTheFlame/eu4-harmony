@@ -45,8 +45,8 @@ use eu4_harmony_core_native::objects::campaign::{
     geometry::ADJACENT as GEOM_ADJ_BEGIN,
     globals::{COUNTRY_MANAGER, WORLD},
     province::{
-        CLAIMS as PROVINCE_CLAIMS_HEAD, CORES as PROVINCE_CORES_BEGIN, CULTURE as PROVINCE_CULTURE, GEOMETRY as PROVINCE_GEOM, OWNER as PROVINCE_OWNER,
-        SIZE as PROVINCE_SIZE,
+        CLAIMS as PROVINCE_CLAIMS_HEAD, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, CORES as PROVINCE_CORES_BEGIN, CULTURE as PROVINCE_CULTURE,
+        GEOMETRY as PROVINCE_GEOM, OWNER as PROVINCE_OWNER, SIZE as PROVINCE_SIZE,
     },
     religion::PAPACY as RELIGION_PAPACY,
     tag,
@@ -105,7 +105,6 @@ const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
 
 const GEOM_ADJ_END: usize = GEOM_ADJ_BEGIN + 8;
 const PROVINCE_CORES_END: usize = PROVINCE_CORES_BEGIN + 8;
-const PROVINCE_COLONIAL_REGION: usize = 0x8a0;
 const PROVINCE_CONTINENT: usize = 0x560;
 const PROVINCE_LANDMASS: usize = 0x340;
 const CURIA_TORDESILLAS_ARRAY: usize = 0x78;
@@ -1069,7 +1068,6 @@ fn points() -> Vec<Point> {
         Point::keep(0x941e5a, "48 8b 86 98 04 00 00 48 8b 96 90 04 00 00", "country knowledge province core scan")
             .uses(&[PROVINCE_CORES_BEGIN, PROVINCE_CORES_END]),
         Point::keep(0x941ea8, "48 8b 86 c0 04 00 00 48 85 c0", "country knowledge province claim scan").uses(&[PROVINCE_CLAIMS_HEAD]),
-        Point::keep(0x941f45, "4c 8b b6 a0 08 00 00", "country knowledge province colonial region").uses(&[PROVINCE_COLONIAL_REGION]),
         Point::keep(0x941f66, "49 8b 4e 10 8b 51 10 48 8b 40 78", "country knowledge curia tordesillas array").uses(&[CURIA_TORDESILLAS_ARRAY]),
         Point::jump(
             SETUP_BATCH_ENTER,

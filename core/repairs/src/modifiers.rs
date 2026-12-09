@@ -5,7 +5,7 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::campaign::{classes, modifiers},
+    objects::campaign::{classes, functions::MODIFIERS_DESTRUCTOR, modifiers},
     points::Point,
 };
 use std::sync::{
@@ -13,9 +13,7 @@ use std::sync::{
     Mutex,
 };
 
-/// `(modifiers)`: the destructor of a country's modifiers; `(modifiers,
-/// other)`: their copy from another's.
-const MODIFIERS_DESTRUCTOR: usize = 0x93ae10;
+/// `(modifiers, other)`: a country's modifiers copy from another's.
 const MODIFIERS_COPY: usize = 0x3296b0;
 /// `(set, flags)`: a set of modifiers' deleting destructor, its first slot.
 const MODIFIER_SET_DELETE: usize = 0x1b2290;
@@ -75,6 +73,9 @@ impl Tracker {
 
     fn on_going(&self, m: &Memory, modifiers: usize) {
         let waiting = Self::take(&self.waiting, modifiers);
+        if !waiting.is_empty() {
+            modifiers::clear_waiting(modifiers);
+        }
         self.waiting_count.fetch_sub(waiting.len(), Ordering::Relaxed);
         self.waited.fetch_add(waiting.len(), Ordering::Relaxed);
         let sets = modifier_copies(m, modifiers).map(|mut sets| {
@@ -122,6 +123,7 @@ impl Tracker {
                 check_listed(m, modifiers, &lost);
             }
             self.waiting_count.fetch_add(lost.len(), Ordering::Relaxed);
+            modifiers::mark_waiting(modifiers);
             let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
             match waiting.iter_mut().find(|(k, _)| *k == modifiers) {
                 Some((_, sets)) => sets.extend(lost),
@@ -216,7 +218,7 @@ pub(super) fn points() -> Vec<Point> {
         // A country's modifiers' destructor and copy, which leave the sets
         // they copied; a set goes by its first slot.
         Point::observe(
-            MODIFIERS_DESTRUCTOR,
+            MODIFIERS_DESTRUCTOR.rva(),
             "40 53 48 83 ec 20 48 8b d9 48 81 c1 78 6c 00 00 e8 8b 96 75 ff",
             "modifiers destructor",
             1,
