@@ -263,7 +263,7 @@ impl InputPacingPolicy {
     }
 
     fn refresh_display_rate(&mut self, chosen: u32, now: Instant, query_display: impl FnOnce() -> u32) -> (u32, u32) {
-        if chosen == 0 && self.display_checked.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1)) {
+        if (chosen == 0 || chosen == UNLIMITED) && self.display_checked.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1)) {
             self.display_rate = query_display();
             self.display_checked = Some(now);
         }
@@ -273,23 +273,30 @@ impl InputPacingPolicy {
     /// Computes whether the OS main thread should skip L1 drawing, draw
     /// immediately, or wait interruptibly with a chosen Win32 wake mode.
     /// Also returns the resolved `perf_rate` when `chosen != UNLIMITED`.
+    ///
+    /// When `chosen == UNLIMITED` and `held_back` is true (a simulation
+    /// crossing invalidated the staged frame so L1 cannot present until the
+    /// day ends), falls back to the display refresh interval so the
+    /// Above-Normal OS main thread sleeps interruptibly instead of busy-spinning.
     pub(super) fn plan_wait(
         &mut self,
         chosen: u32,
         now: Instant,
         sim_busy: bool,
         l2_pending: bool,
+        held_back: bool,
         query_display: impl FnOnce() -> u32,
     ) -> (WaitPlan, Option<u32>) {
         if l2_pending || !sim_busy {
             return (WaitPlan::SkipDraw, None);
         }
-        if chosen == UNLIMITED {
+        if chosen == UNLIMITED && !held_back {
             return (WaitPlan::DrawNow, None);
         }
         let (perf_rate, _) = self.refresh_display_rate(chosen, now, query_display);
+        let reported_rate = (chosen != UNLIMITED).then_some(perf_rate);
         if self.next_l1 <= now {
-            return (WaitPlan::DrawNow, Some(perf_rate));
+            return (WaitPlan::DrawNow, reported_rate);
         }
         let until = self.next_l1;
         let drag_deadline = self.active_drag_deadline();
@@ -305,7 +312,7 @@ impl InputPacingPolicy {
         } else {
             MsgWakeMode::DiscreteInputOnly
         };
-        (WaitPlan::Wait { until: effective, wake_mode, capped_for_drag }, Some(perf_rate))
+        (WaitPlan::Wait { until: effective, wake_mode, capped_for_drag }, reported_rate)
     }
 
     /// Applies the outcome of an interruptible OS wait and decides whether the
@@ -342,17 +349,27 @@ impl InputPacingPolicy {
     }
 
     /// Advances `next_l1` after any prepared frame (`L1`, `L2`, or full) has
-    /// finished presenting so the next L1 turn sleeps interruptibly before
-    /// drawing instead of slamming immediately into VSync inside `Present`.
-    pub(super) fn note_presented(&mut self, chosen: u32, draw_started: Instant, now: Instant, query_display: impl FnOnce() -> u32) -> Option<u32> {
-        if chosen == UNLIMITED {
+    /// finished presenting—or after a held-back L1 turn under any limit—so the
+    /// next L1 turn sleeps interruptibly before drawing instead of slamming into
+    /// VSync or busy-spinning.
+    pub(super) fn note_presented(
+        &mut self,
+        chosen: u32,
+        draw_started: Instant,
+        now: Instant,
+        held_back: bool,
+        query_display: impl FnOnce() -> u32,
+    ) -> Option<u32> {
+        if chosen == UNLIMITED && !held_back {
+            self.next_l1 = now;
+            self.last_msg_wake_until = None;
             return None;
         }
         let (perf_rate, pace_rate) = self.refresh_display_rate(chosen, now, query_display);
         let interval = Duration::from_secs_f64(1.0 / pace_rate.max(1) as f64);
         self.next_l1 = advance_next_l1(self.next_l1, draw_started, now, interval);
         self.last_msg_wake_until = None;
-        Some(perf_rate)
+        (chosen != UNLIMITED).then_some(perf_rate)
     }
 }
 
@@ -470,26 +487,26 @@ mod tests {
         let t0 = Instant::now();
         let mut policy = InputPacingPolicy::new(t0);
         // Pace at 60 Hz (~16.67 ms interval) so 8 ms drag deadline falls strictly inside it.
-        let _ = policy.note_presented(60, t0, t0 + Duration::from_millis(1), || 60);
+        let _ = policy.note_presented(60, t0, t0 + Duration::from_millis(1), false, || 60);
         let interval = Duration::from_secs_f64(1.0 / 60.0);
         let l1_deadline = t0 + interval;
 
         // First wait uses AllInput to keep Windows hung-window check happy.
         let t1 = t0 + Duration::from_millis(2);
-        let (plan, rate) = policy.plan_wait(60, t1, true, false, || 60);
+        let (plan, rate) = policy.plan_wait(60, t1, true, false, false, || 60);
         assert_eq!(rate, Some(60));
         assert_eq!(plan, WaitPlan::Wait { until: l1_deadline, wake_mode: MsgWakeMode::AllInput, capped_for_drag: false });
 
         // Waking early on WM_MOUSEMOVE skips drawing and downgrades subsequent waits to DiscreteInputOnly.
         assert_eq!(policy.apply_wake(l1_deadline, MsgWakeMode::AllInput, false, DeadlineWake::MessageArrived, true, false), PaceOutcome::SkipDraw);
-        let (plan2, _) = policy.plan_wait(60, t1 + Duration::from_millis(1), true, false, || 60);
+        let (plan2, _) = policy.plan_wait(60, t1 + Duration::from_millis(1), true, false, false, || 60);
         assert_eq!(plan2, WaitPlan::Wait { until: l1_deadline, wake_mode: MsgWakeMode::DiscreteInputOnly, capped_for_drag: false });
 
         // Starting a left-button drag caps the L1 wait at last_drag + 8 ms and returns SkipDraw when reached.
         let drag_start = t0 + Duration::from_millis(3);
         assert!(policy.on_forwarded_input(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, None, true, drag_start));
         let drag_deadline = drag_start + L2_DRAG_YIELD_INTERVAL;
-        let (drag_plan, _) = policy.plan_wait(60, drag_start + Duration::from_millis(1), true, false, || 60);
+        let (drag_plan, _) = policy.plan_wait(60, drag_start + Duration::from_millis(1), true, false, false, || 60);
         assert_eq!(drag_plan, WaitPlan::Wait { until: drag_deadline, wake_mode: MsgWakeMode::AllInput, capped_for_drag: true });
         assert_eq!(policy.apply_wake(drag_deadline, MsgWakeMode::AllInput, true, DeadlineWake::Reached, true, false), PaceOutcome::SkipDraw);
 
@@ -497,19 +514,75 @@ mod tests {
         // its initial `AllInput` wake, waiting on `l1_deadline` uses `AllNewInput`
         // so the next mouse move wakes immediately without busy-spinning.
         let after_drag_due = drag_deadline + Duration::from_millis(1);
-        let (due_plan, _) = policy.plan_wait(60, after_drag_due, true, false, || 60);
+        let (due_plan, _) = policy.plan_wait(60, after_drag_due, true, false, false, || 60);
         assert_eq!(due_plan, WaitPlan::Wait { until: l1_deadline, wake_mode: MsgWakeMode::AllNewInput, capped_for_drag: false });
 
         // Presenting clears `last_msg_wake_until` and re-anchors after a long full frame.
         let full_start = t0 + Duration::from_millis(40);
-        let _ = policy.note_presented(60, full_start, full_start + Duration::from_millis(2), || 60);
+        let _ = policy.note_presented(60, full_start, full_start + Duration::from_millis(2), false, || 60);
         assert!(policy.on_forwarded_input(WM_LBUTTONUP, 0, 0, None, true, full_start + Duration::from_millis(2)));
-        let (reanchored, _) = policy.plan_wait(60, full_start + Duration::from_millis(3), true, false, || 60);
+        let (reanchored, _) = policy.plan_wait(60, full_start + Duration::from_millis(3), true, false, false, || 60);
         assert_eq!(reanchored, WaitPlan::Wait { until: full_start + interval, wake_mode: MsgWakeMode::AllInput, capped_for_drag: false });
 
-        // Pending L2 or idle sim skips drawing immediately; unlimited draws immediately.
-        assert_eq!(policy.plan_wait(60, full_start + Duration::from_millis(3), true, true, || 60).0, WaitPlan::SkipDraw);
-        assert_eq!(policy.plan_wait(60, full_start + Duration::from_millis(3), false, false, || 60).0, WaitPlan::SkipDraw);
-        assert_eq!(policy.plan_wait(UNLIMITED, full_start + Duration::from_millis(3), true, false, || 60).0, WaitPlan::DrawNow);
+        // Pending L2 or idle sim skips drawing immediately; unlimited draws immediately when not held back.
+        assert_eq!(policy.plan_wait(60, full_start + Duration::from_millis(3), true, true, false, || 60).0, WaitPlan::SkipDraw);
+        assert_eq!(policy.plan_wait(60, full_start + Duration::from_millis(3), false, false, false, || 60).0, WaitPlan::SkipDraw);
+        assert_eq!(policy.plan_wait(UNLIMITED, full_start + Duration::from_millis(3), true, false, false, || 60).0, WaitPlan::DrawNow);
+    }
+
+    #[test]
+    fn unlimited_mode_paces_at_display_rate_while_held_back_and_resumes_uncapped() {
+        let t0 = Instant::now();
+        let mut policy = InputPacingPolicy::new(t0);
+
+        // Normal unlimited draw does not advance next_l1 and draws immediately.
+        assert_eq!(policy.note_presented(UNLIMITED, t0, t0 + Duration::from_millis(1), false, || 120), None);
+        assert_eq!(policy.plan_wait(UNLIMITED, t0 + Duration::from_millis(1), true, false, false, || 120), (WaitPlan::DrawNow, None));
+
+        // When held back by a crossing, unlimited paces at the display refresh
+        // rate instead of spinning at 100% CPU, while keeping perf_rate unset.
+        let held_start = t0 + Duration::from_millis(20);
+        assert_eq!(policy.note_presented(UNLIMITED, held_start, held_start + Duration::from_micros(200), true, || 120), None);
+        let expected_until = held_start + Duration::from_secs_f64(1.0 / 120.0);
+        assert_eq!(
+            policy.plan_wait(UNLIMITED, held_start + Duration::from_millis(1), true, false, true, || 120),
+            (WaitPlan::Wait { until: expected_until, wake_mode: MsgWakeMode::AllInput, capped_for_drag: false }, None)
+        );
+
+        // Once the crossing clears, unlimited draws immediately again.
+        assert_eq!(policy.plan_wait(UNLIMITED, held_start + Duration::from_millis(1), true, false, false, || 120), (WaitPlan::DrawNow, None));
+
+        // After a real uncapped present, stale `next_l1` and `last_msg_wake_until`
+        // from an earlier held-back day are cleared so the next held-back day
+        // starts fresh with `AllInput` and no leftover deadline.
+        assert_eq!(policy.apply_wake(expected_until, MsgWakeMode::AllInput, false, DeadlineWake::MessageArrived, true, false), PaceOutcome::SkipDraw);
+        let full_now = held_start + Duration::from_millis(3);
+        assert_eq!(policy.note_presented(UNLIMITED, full_now, full_now, false, || 120), None);
+        assert_eq!(policy.plan_wait(UNLIMITED, full_now + Duration::from_millis(1), true, false, true, || 120), (WaitPlan::DrawNow, None));
+        let day2_held = full_now + Duration::from_millis(1);
+        assert_eq!(policy.note_presented(UNLIMITED, day2_held, day2_held, true, || 120), None);
+        let day2_until = full_now + Duration::from_secs_f64(1.0 / 120.0);
+        assert_eq!(
+            policy.plan_wait(UNLIMITED, day2_held + Duration::from_millis(1), true, false, true, || 120),
+            (WaitPlan::Wait { until: day2_until, wake_mode: MsgWakeMode::AllInput, capped_for_drag: false }, None)
+        );
+
+        // Switching from a low cap (30 Hz) to UNLIMITED clears the old 33.3 ms
+        // deadline on the first uncapped present before a subsequent crossing.
+        let low_cap_t = day2_held + Duration::from_millis(30);
+        let _ = policy.note_presented(30, low_cap_t, low_cap_t, false, || 120);
+        let switched_t = low_cap_t + Duration::from_millis(2);
+        assert_eq!(policy.note_presented(UNLIMITED, switched_t, switched_t, false, || 120), None);
+        assert_eq!(policy.plan_wait(UNLIMITED, switched_t + Duration::from_millis(1), true, false, true, || 120), (WaitPlan::DrawNow, None));
+
+        // Active left-button drag still caps held-back unlimited waits at 8 ms.
+        let drag_base = switched_t + Duration::from_secs(2);
+        assert_eq!(policy.note_presented(UNLIMITED, drag_base, drag_base, true, || 60), None);
+        let drag_start = drag_base + Duration::from_millis(1);
+        assert!(policy.on_forwarded_input(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, None, true, drag_start));
+        assert_eq!(
+            policy.plan_wait(UNLIMITED, drag_start + Duration::from_millis(1), true, false, true, || 60),
+            (WaitPlan::Wait { until: drag_start + L2_DRAG_YIELD_INTERVAL, wake_mode: MsgWakeMode::AllInput, capped_for_drag: true }, None)
+        );
     }
 }
