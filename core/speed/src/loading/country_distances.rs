@@ -864,14 +864,14 @@ struct BatchWork {
     results: Vec<std::sync::Mutex<Vec<(usize, u16, u16)>>>,
 }
 
-impl Work for BatchWork {
-    fn work(&self, _on_worker: bool) {
+impl BatchWork {
+    fn work_inner(&self, respect_abandoned: bool) {
         let mut src_mark = vec![0u32; self.num_provs];
         let mut src_near_mark = vec![0u32; self.num_provs];
         let mut gen: u32 = 0;
 
         loop {
-            if self.abandoned.load(Ordering::Acquire) {
+            if respect_abandoned && self.abandoned.load(Ordering::Acquire) {
                 return;
             }
             let k = self.next.fetch_add(1, Ordering::Relaxed);
@@ -919,6 +919,12 @@ impl Work for BatchWork {
             }
             *self.results[k].lock().unwrap_or_else(|e| e.into_inner()) = row;
         }
+    }
+}
+
+impl Work for BatchWork {
+    fn work(&self, _on_worker: bool) {
+        self.work_inner(true);
     }
 
     fn abandon(&self) {
@@ -970,19 +976,17 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
         return Some(Vec::new());
     }
 
-    // Run native pre-rebuild (`0x2d0a00`) and clear dirty flags for active countries
-    // before reading any `+0x2338` border-province vectors.
-    if apply_writes {
-        let do_pre = run_pre_rebuild && read_usize(world + 0x74c8) == 0 && read_u8(world + 0x2521) == 0;
+    // Run native pre-rebuild (`0x2d0a00`) for active countries before reading
+    // any `+0x2338` border-province vectors. Dirty flags (`+0x2888`) are cleared
+    // only after extraction succeeds and distance tables are written so any
+    // early bailout leaves them intact for native fallback.
+    if apply_writes && run_pre_rebuild && read_usize(world + 0x74c8) == 0 && read_u8(world + 0x2521) == 0 {
         for &ci in active_order {
             let c = read_usize(world_countries_begin + ci * 8);
             if c == 0 {
                 return None;
             }
-            if do_pre {
-                PRE_REBUILD_FN.get()(c);
-            }
-            ((c + 0x2888) as *mut u8).write(0);
+            PRE_REBUILD_FN.get()(c);
         }
     }
 
@@ -1203,8 +1207,9 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
     });
 
     if super::pool().run_draining(work.clone(), Duration::from_secs(30), "country-distances: batch worker pool timed out").is_none() {
-        // Pool busy/broken fallback: finish remaining rows on the calling thread.
-        work.work(false);
+        // Pool busy/broken fallback: finish remaining rows on the calling thread
+        // without clearing `abandoned` so any late worker still exits promptly.
+        work.work_inner(false);
     }
 
     if !apply_writes {
@@ -1251,6 +1256,12 @@ unsafe fn run_batch_rebuild(world: usize, active_order: &[usize], run_pre_rebuil
             *dst_near_buf.add(src_slot) = min_near;
             *dst_any_buf.add(src_slot) = min_any;
         }
+    }
+
+    // Clear dirty flags only once every country's distances have been written.
+    for &ci in active_order {
+        let c = work.countries[ci].ptr;
+        ((c + 0x2888) as *mut u8).write(0);
     }
 
     Some(Vec::new())

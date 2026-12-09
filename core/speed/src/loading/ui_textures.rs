@@ -243,13 +243,13 @@ fn points() -> Vec<Point> {
 fn collapse_slashes(raw: &str, lowercase: bool) -> String {
     let mut s = String::with_capacity(raw.len());
     let mut prev_slash = false;
-    for b in raw.bytes() {
-        let ch = if b == b'\\' {
+    for ch in raw.chars() {
+        let ch = if ch == '\\' {
             '/'
         } else if lowercase {
-            (b as char).to_ascii_lowercase()
+            ch.to_ascii_lowercase()
         } else {
-            b as char
+            ch
         };
         if ch == '/' {
             if !prev_slash && !s.is_empty() {
@@ -268,6 +268,11 @@ fn normalize_key(raw: &str) -> String {
     collapse_slashes(raw, true)
 }
 
+fn stem_without_file_extension(slash_norm: &str) -> Option<&str> {
+    let file_start = slash_norm.rfind('/').map_or(0, |i| i + 1);
+    slash_norm[file_start..].rfind('.').map(|dot| &slash_norm[..file_start + dot])
+}
+
 /// Resolves a texture path following `0x16c24d0` (slash normalization, `.dds`
 /// preferred, then `.tga`, then the original path) using `PHYSFS_exists`.
 unsafe fn resolve_via_physfs(raw: &str) -> Option<String> {
@@ -275,8 +280,7 @@ unsafe fn resolve_via_physfs(raw: &str) -> Option<String> {
     if slash_norm.is_empty() {
         return None;
     }
-    if let Some(dot) = slash_norm.rfind('.') {
-        let stem = &slash_norm[..dot];
+    if let Some(stem) = stem_without_file_extension(&slash_norm) {
         for ext in [".dds", ".tga"] {
             let cand = format!("{stem}{ext}");
             if let Ok(cstr) = CString::new(cand.as_str()) {
@@ -664,6 +668,14 @@ extern "C" fn preload_read_stub() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapse_slashes_preserves_utf8_and_stem_ignores_directory_dots() {
+        assert_eq!(collapse_slashes(r"gfx\\接口//图标_é.DDS", false), "gfx/接口/图标_é.DDS");
+        assert_eq!(normalize_key(r"/gfx\\接口//图标_é.DDS"), "gfx/接口/图标_é.dds");
+        assert_eq!(stem_without_file_extension("gfx/interface/v1.37/icon"), None);
+        assert_eq!(stem_without_file_extension("gfx/interface/v1.37/icon.png"), Some("gfx/interface/v1.37/icon"));
+    }
 
     #[test]
     fn worker_gate_blocks_new_workers_waits_for_active_and_times_out() {

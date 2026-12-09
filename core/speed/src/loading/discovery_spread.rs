@@ -76,8 +76,8 @@ struct CountryEntry {
     tag: u64,
     word_idx: usize,
     bit_mask: u32,
-    tech_idx: usize,
-    rel_idx: usize,
+    tech_idx: Option<usize>,
+    rel_idx: Option<usize>,
     is_primitive: bool,
 }
 
@@ -166,11 +166,21 @@ unsafe fn rebuild_cache(m: &eu4_harmony_core_native::memory::Memory, world_ptr: 
             }
             let tech_group = unsafe { *((country + COUNTRY_TECH_GROUP) as *const usize) };
             let religion = unsafe { *((country + COUNTRY_RELIGION) as *const usize) };
-            if tech_group == 0 || religion == 0 {
+            let tech_idx = if tech_group != 0 {
+                let raw = unsafe { *((tech_group + TECH_GROUP_INDEX) as *const i32) };
+                usize::try_from(raw).ok()
+            } else {
+                None
+            };
+            let rel_idx = if religion != 0 {
+                let raw = unsafe { *((religion + RELIGION_INDEX) as *const i32) };
+                usize::try_from(raw).ok()
+            } else {
+                None
+            };
+            if tech_idx.is_none() && rel_idx.is_none() {
                 continue;
             }
-            let tech_idx = unsafe { *((tech_group + TECH_GROUP_INDEX) as *const u32) } as usize;
-            let rel_idx = unsafe { *((religion + RELIGION_INDEX) as *const u32) } as usize;
             let is_primitive = unsafe { is_prim_fn(country) } != 0;
             let idx_u32 = idx_i32 as u32;
             cache.entries.push(CountryEntry { tag: t, word_idx: (idx_u32 >> 5) as usize, bit_mask: 1u32 << (idx_u32 & 31), tech_idx, rel_idx, is_primitive });
@@ -179,23 +189,32 @@ unsafe fn rebuild_cache(m: &eu4_harmony_core_native::memory::Memory, world_ptr: 
     cache.active = true;
 }
 
-unsafe fn write_pending(pending: usize, records: &[[u8; PENDING_RECORD_SIZE]]) {
-    let needed = records.len() as i32;
+unsafe fn write_pending(pending: usize, records: &[[u8; PENDING_RECORD_SIZE]]) -> bool {
+    let Ok(needed) = i32::try_from(records.len()) else {
+        return false;
+    };
     let cap = unsafe { *((pending + PENDING_CAP) as *const i32) };
     if needed > cap {
         let new_cap = (cap.saturating_mul(2)).max(needed);
         let bytes = (new_cap as usize).saturating_mul(PENDING_RECORD_SIZE);
         let m = eu4_harmony_core_native::hooked_memory();
-        let Ok(new_buf) = game_heap::new(&m, bytes) else { return };
+        let Ok(new_buf) = game_heap::new(&m, bytes) else { return false };
+        if new_buf == 0 {
+            return false;
+        }
         unsafe { PENDING_GROW_FN.get()(pending + 8, new_buf, new_cap) };
     }
     if needed > 0 {
         let data = unsafe { *((pending + PENDING_DATA) as *const *mut u8) };
+        if data.is_null() {
+            return false;
+        }
         unsafe {
             std::ptr::copy_nonoverlapping(records.as_ptr() as *const u8, data, records.len() * PENDING_RECORD_SIZE);
         }
     }
     unsafe { *((pending + PENDING_COUNT) as *mut i32) = needed };
+    true
 }
 
 unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pending: usize) {
@@ -242,13 +261,17 @@ unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pend
                 let discovered = unsafe { *((prov + PROV_DISCOVERED_BY) as *const *const u32) };
                 let tech_dates = unsafe { *((prov + PROV_TECH_DATES) as *const *const i32) };
                 let rel_dates = unsafe { *((prov + PROV_REL_DATES) as *const *const i32) };
+                if discovered.is_null() {
+                    return false;
+                }
 
                 for c in entries.iter() {
                     if (unsafe { *discovered.add(c.word_idx) } & c.bit_mask) != 0 {
                         continue;
                     }
-                    let by_tech = cur_date >= tech_delay.wrapping_add(unsafe { *tech_dates.add(c.tech_idx) });
-                    let by_rel = !c.is_primitive && cur_date >= rel_delay.wrapping_add(unsafe { *rel_dates.add(c.rel_idx) });
+                    let by_tech = c.tech_idx.is_some_and(|i| !tech_dates.is_null() && cur_date >= tech_delay.wrapping_add(unsafe { *tech_dates.add(i) }));
+                    let by_rel =
+                        !c.is_primitive && c.rel_idx.is_some_and(|i| !rel_dates.is_null() && cur_date >= rel_delay.wrapping_add(unsafe { *rel_dates.add(i) }));
                     if by_tech || by_rel {
                         let mut rec = [0u8; PENDING_RECORD_SIZE];
                         rec[..8].copy_from_slice(&c.tag.to_le_bytes());
@@ -279,7 +302,9 @@ unsafe fn run_province_spread(iter_ptr: usize, end_ptr: usize, prov: usize, pend
                     if scratch.is_empty() {
                         break;
                     }
-                    unsafe { write_pending(pending, scratch) };
+                    if !unsafe { write_pending(pending, scratch) } {
+                        unsafe { COLLECT_FN.get()(pending) };
+                    }
                     unsafe { APPLY_FN.get()(prov, pending, 1) };
                 }
             }

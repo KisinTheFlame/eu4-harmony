@@ -73,18 +73,18 @@ fn points() -> Vec<Point> {
 /// non-digits, empty strings, or values near `i32::MAX` so native `sscanf`
 /// handles all edge cases identically.
 #[inline]
-unsafe fn fast_parse_decimal_u16(ptr: *const u8) -> Option<u16> {
+unsafe fn fast_parse_decimal_u16(ptr: *const u8) -> Option<(u16, usize)> {
     let first = *ptr;
     if !first.is_ascii_digit() {
         return None;
     }
     let mut val: u32 = (first - b'0') as u32;
     let mut p = ptr.add(1);
-    let mut digits = 1u32;
+    let mut digits = 1usize;
     loop {
         let b = *p;
         if b == 0 {
-            return Some(val as u16);
+            return Some((val as u16, digits + 1));
         }
         if !b.is_ascii_digit() {
             // Trailing non-digit: `sscanf("%d")` still succeeds with prefix value!
@@ -117,9 +117,13 @@ unsafe extern "C" fn read_u16_array(reader: usize, vec_ptr: usize) {
         let vec_len = vec_end.saturating_sub(vec_begin) / 2;
         let out_slice = if vec_begin != 0 && vec_len > 0 { std::slice::from_raw_parts_mut(vec_begin as *mut u16, vec_len) } else { &mut [] };
 
+        #[repr(C, align(16))]
+        struct AlignedTokenBuf([u8; 528]);
+
         let mut idx: usize = 0;
-        let mut parsed_any = false;
-        let mut var_buf = [0u8; 528];
+        // Holds `(kind, NUL-terminated 1..=9 digit text, byte_len)` for the last fast-parsed token.
+        let mut last_fast_token: Option<(i32, [u8; 10], usize)> = None;
+        let mut var_buf = AlignedTokenBuf([0u8; 528]);
         let check = speed::checked(&SPEED_UP);
 
         loop {
@@ -141,13 +145,16 @@ unsafe extern "C" fn read_u16_array(reader: usize, vec_ptr: usize) {
             lexer_next(lexer);
             let lexer = ((reader + 0x28) as *const usize).read();
             if ((lexer + 0x18) as *const u8).read() == b'@' {
-                let expanded = EXPAND_VAR_FN.get()(reader, var_buf.as_mut_ptr());
+                let expanded = EXPAND_VAR_FN.get()(reader, var_buf.0.as_mut_ptr());
                 std::ptr::copy_nonoverlapping(expanded, (lexer + 0x14) as *mut u8, TOKEN_SIZE);
             }
 
             let str_ptr = (lexer + 0x18) as *const u8;
             let val: u16 = match fast_parse_decimal_u16(str_ptr) {
-                Some(v) => {
+                Some((v, text_len)) => {
+                    let mut text = [0u8; 10];
+                    std::ptr::copy_nonoverlapping(str_ptr, text.as_mut_ptr(), text_len);
+                    last_fast_token = Some((((lexer + 0x14) as *const i32).read(), text, text_len));
                     if check {
                         let mut native_val: i32 = 0;
                         let ok = CRT_SSCANF_FN.get()(str_ptr, fmt_d, &mut native_val);
@@ -159,6 +166,10 @@ unsafe extern "C" fn read_u16_array(reader: usize, vec_ptr: usize) {
                     }
                 }
                 None => {
+                    // Mirror vanilla `0x41efc0`: copy the full token into `reader + 0x440`
+                    // before `sscanf` / `REPORT_ERROR_FN` so error diagnostics see it.
+                    std::ptr::copy_nonoverlapping((lexer + 0x14) as *const u8, (reader + 0x440) as *mut u8, TOKEN_SIZE);
+                    last_fast_token = None;
                     let mut native_val: i32 = 0;
                     if CRT_SSCANF_FN.get()(str_ptr, fmt_d, &mut native_val) == 0 {
                         REPORT_ERROR_FN.get()(reader);
@@ -173,20 +184,20 @@ unsafe extern "C" fn read_u16_array(reader: usize, vec_ptr: usize) {
                 out_slice[idx] = val;
                 idx += 1;
             }
-            parsed_any = true;
         }
 
-        // Preserve `reader + 0x440` holding the last parsed token (if any) before
-        // advancing past the closing `}` / EOF token.
+        // Preserve `reader + 0x440` holding the last parsed integer token (not
+        // the lookahead `}` / EOF now sitting in `lexer + 0x14`).
+        if let Some((kind, text, len)) = last_fast_token {
+            ((reader + 0x440) as *mut i32).write(kind);
+            std::ptr::copy_nonoverlapping(text.as_ptr(), (reader + 0x444) as *mut u8, len);
+        }
+
         let lexer = ((reader + 0x28) as *const usize).read();
-        if parsed_any {
-            std::ptr::copy_nonoverlapping((lexer + 0x14) as *const u8, (reader + 0x440) as *mut u8, TOKEN_SIZE);
-        }
-
         lexer_next(lexer);
         let lexer = ((reader + 0x28) as *const usize).read();
         if ((lexer + 0x18) as *const u8).read() == b'@' {
-            let expanded = EXPAND_VAR_FN.get()(reader, var_buf.as_mut_ptr());
+            let expanded = EXPAND_VAR_FN.get()(reader, var_buf.0.as_mut_ptr());
             std::ptr::copy_nonoverlapping(expanded, (lexer + 0x14) as *mut u8, TOKEN_SIZE);
         }
     });
@@ -226,12 +237,12 @@ struct TagCache {
     /// `0` means no entry for this uppercase `[0-9A-Z]{3}` code; otherwise the
     /// exact 8-byte `CTag` value stored in `country_mgr`'s bucket.
     /// `u64::MAX` marks a rare case-insensitive collision (fall back to bucket scan).
-    table: Box<[u64; TAG_TABLE_LEN]>,
+    table: Box<[u64]>,
 }
 
 impl TagCache {
     fn new() -> Self {
-        Self { world_gen: 0, mgr: 0, country_count: -1, table: Box::new([0u64; TAG_TABLE_LEN]) }
+        Self { world_gen: 0, mgr: 0, country_count: -1, table: vec![0u64; TAG_TABLE_LEN].into_boxed_slice() }
     }
 
     unsafe fn refresh(&mut self, world_gen: u64, mgr: usize, country_count: i32) {
@@ -319,57 +330,61 @@ unsafe fn bucket_scan(mgr: usize, s: *const u8, case_sensitive: u8) -> u64 {
 
 #[called_by_game]
 unsafe extern "C" fn lookup_tag(mgr: usize, out_tag: *mut u64, str_ptr: *const u8, case_sensitive: u8) -> *mut u64 {
-    if mgr == 0 || str_ptr.is_null() {
-        *out_tag = EMPTY_TAG;
-        return out_tag;
-    }
-    let b0 = *str_ptr;
-    let fast_val = if b0 == 0 {
-        EMPTY_TAG
-    } else {
-        let b1 = *str_ptr.add(1);
-        let b2 = if b1 == 0 { 0 } else { *str_ptr.add(2) };
-        if let Some(key) = encode_tag_key(b0, b1, b2) {
-            let world_gen = crate::world_generation();
-            let country_count = ((mgr + 0x100) as *const i32).read();
-            let cached = TAG_CACHE.with(|cell| {
-                let Ok(mut slot) = cell.try_borrow_mut() else {
-                    return u64::MAX;
-                };
-                let cache = slot.get_or_insert_with(TagCache::new);
-                if cache.world_gen != world_gen || cache.mgr != mgr || cache.country_count != country_count || country_count <= 0 {
-                    cache.refresh(world_gen, mgr, country_count);
-                }
-                cache.table[key]
-            });
-            if cached == 0 {
-                EMPTY_TAG
-            } else if cached == u64::MAX {
-                bucket_scan(mgr, str_ptr, case_sensitive)
-            } else if case_sensitive != 0 {
-                let tb = cached.to_le_bytes();
-                if tb[0] == b0 && tb[1] == b1 && tb[2] == b2 {
-                    cached
-                } else {
+    eu4_harmony_core_base::guarded("tag lookup", || {
+        if mgr == 0 || str_ptr.is_null() {
+            *out_tag = EMPTY_TAG;
+            return out_tag;
+        }
+        let b0 = *str_ptr;
+        let fast_val = if b0 == 0 {
+            EMPTY_TAG
+        } else {
+            let b1 = *str_ptr.add(1);
+            let b2 = if b1 == 0 { 0 } else { *str_ptr.add(2) };
+            if let Some(key) = encode_tag_key(b0, b1, b2) {
+                let world_gen = crate::world_generation();
+                let country_count = ((mgr + 0x100) as *const i32).read();
+                let cached = TAG_CACHE
+                    .try_with(|cell| {
+                        let Ok(mut slot) = cell.try_borrow_mut() else {
+                            return u64::MAX;
+                        };
+                        let cache = slot.get_or_insert_with(TagCache::new);
+                        if cache.world_gen != world_gen || cache.mgr != mgr || cache.country_count != country_count || country_count <= 0 {
+                            cache.refresh(world_gen, mgr, country_count);
+                        }
+                        cache.table[key]
+                    })
+                    .unwrap_or(u64::MAX);
+                if cached == 0 {
                     EMPTY_TAG
+                } else if cached == u64::MAX {
+                    bucket_scan(mgr, str_ptr, case_sensitive)
+                } else if case_sensitive != 0 {
+                    let tb = cached.to_le_bytes();
+                    if tb[0] == b0 && tb[1] == b1 && tb[2] == b2 {
+                        cached
+                    } else {
+                        EMPTY_TAG
+                    }
+                } else {
+                    cached
                 }
             } else {
-                cached
+                bucket_scan(mgr, str_ptr, case_sensitive)
             }
-        } else {
-            bucket_scan(mgr, str_ptr, case_sensitive)
-        }
-    };
+        };
 
-    if speed::checked(&SPEED_UP) {
-        let mut native_val = 0u64;
-        ORIGINAL_LOOKUP_TAG.get()(mgr, &mut native_val, str_ptr, case_sensitive);
-        speed::compared(&SPEED_UP, fast_val == native_val, || format!("lookup_tag mismatch: fast={fast_val:#x} game={native_val:#x} cs={case_sensitive}"));
-        *out_tag = native_val;
-    } else {
-        *out_tag = fast_val;
-    }
-    out_tag
+        if speed::checked(&SPEED_UP) {
+            let mut native_val = 0u64;
+            ORIGINAL_LOOKUP_TAG.get()(mgr, &mut native_val, str_ptr, case_sensitive);
+            speed::compared(&SPEED_UP, fast_val == native_val, || format!("lookup_tag mismatch: fast={fast_val:#x} game={native_val:#x} cs={case_sensitive}"));
+            *out_tag = native_val;
+        } else {
+            *out_tag = fast_val;
+        }
+        out_tag
+    })
 }
 
 #[cfg(test)]
@@ -379,9 +394,11 @@ mod tests {
     #[test]
     fn fast_decimal_u16_parses_plain_digits_and_defers_edge_cases() {
         unsafe {
-            assert_eq!(fast_parse_decimal_u16(c"0".as_ptr().cast()), Some(0));
-            assert_eq!(fast_parse_decimal_u16(c"4941".as_ptr().cast()), Some(4941));
-            assert_eq!(fast_parse_decimal_u16(c"65535".as_ptr().cast()), Some(65535));
+            assert_eq!(fast_parse_decimal_u16(c"0".as_ptr().cast()), Some((0, 2)));
+            assert_eq!(fast_parse_decimal_u16(c"4941".as_ptr().cast()), Some((4941, 5)));
+            assert_eq!(fast_parse_decimal_u16(c"65535".as_ptr().cast()), Some((65535, 6)));
+            assert_eq!(fast_parse_decimal_u16(c"123456789".as_ptr().cast()), Some((123456789u32 as u16, 10)));
+            assert_eq!(fast_parse_decimal_u16(c"1234567890".as_ptr().cast()), None);
             assert_eq!(fast_parse_decimal_u16(c"-1".as_ptr().cast()), None);
             assert_eq!(fast_parse_decimal_u16(c" 12".as_ptr().cast()), None);
             assert_eq!(fast_parse_decimal_u16(c"12a".as_ptr().cast()), None);
