@@ -40,7 +40,7 @@ use eu4_harmony_core_native::objects::campaign::{
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const UPDATE_DIPLO_ACTIONS: usize = 0x28ab40;
@@ -85,7 +85,7 @@ static DECAY_TIMER_AT: AtomicUsize = AtomicUsize::new(0);
 struct IdentityCache {
     world_gen: u64,
     world_ptr: usize,
-    verified: HashSet<usize>,
+    verified: HashMap<usize, (usize, usize)>,
 }
 
 impl IdentityCache {
@@ -145,10 +145,11 @@ unsafe extern "C" fn update_diplo_actions_hook(diplo: usize) {
     let world_gen = super::world_generation();
     let checked = speed::checked(&SPEED_UP);
 
+    let layout = (rel_begin, count);
     let is_identity = IDENTITY_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         cache.sync(world_gen, world);
-        if cache.verified.contains(&diplo) {
+        if cache.verified.get(&diplo).copied() == Some(layout) {
             if checked {
                 let still_ok = unsafe { verify_identity_relations(diplo, rel_begin, count) };
                 speed::compared(&SPEED_UP, still_ok, || format!("relation-monthly-fast (0x28ab40): identity map broken for diplo={diplo:#x}"));
@@ -157,9 +158,10 @@ unsafe extern "C" fn update_diplo_actions_hook(diplo: usize) {
             return true;
         }
         if unsafe { verify_identity_relations(diplo, rel_begin, count) } {
-            cache.verified.insert(diplo);
+            cache.verified.insert(diplo, layout);
             true
         } else {
+            cache.verified.remove(&diplo);
             false
         }
     });
