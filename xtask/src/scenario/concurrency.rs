@@ -11,7 +11,7 @@
 //!    return to main menu immediately after `autosave` while speed-5
 //!    simulation and background saving (both compressed and uncompressed) are
 //!    actively in flight, then confirming the saved file reloads cleanly.
-use super::{game::set_setting, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
+use super::{game::set_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
     input::{Button, Direction, InputRequest, Keys},
@@ -54,6 +54,7 @@ impl Scenario for Concurrency {
         let save = crate::saves::save_name(&parameters.text("save"));
         let user = game.user()?;
         let game_settings = user.path().join("settings.txt");
+        let harmony_settings = user.path().join("eu4-harmony").join("settings.txt");
         *record = json!({});
 
         // Phase 1: default compressed autosaves + high-load speed-5 interaction burst.
@@ -129,15 +130,83 @@ impl Scenario for Concurrency {
         game.check(days_advanced >= 5, format!("speed-5 simulation stalled during concurrent interactions ({} -> {})", began.date, after_burst.date))?;
 
         // Phase 2: Interruption races during active speed-5 simulation &
-        // background saving (compressed first, then uncompressed).
+        // background saving (compressed first, then uncompressed in true
+        // windowed mode with `frame_rate_limit = unlimited` to also verify
+        // windowed cursor/tooltip stability and bounded held-back pacing).
         let mut race_results = Vec::new();
+        let mut windowed_unlimited_stats = json!({});
         for compress in [true, false] {
             if !compress {
                 game.end();
+                // Remove EU4's generated `pdx_settings.txt` so its cached
+                // `display_mode="borderless_fullscreen"` does not override
+                // windowed `settings.txt` on restart (`0x1573c10`).
+                let _ = std::fs::remove_file(user.path().join("pdx_settings.txt"));
                 set_setting(&game_settings, "compress_autosave", "no")?;
+                set_setting(&game_settings, "fullScreen", "no")?;
+                set_setting(&game_settings, "borderless", "no")?;
+                set_setting(&harmony_settings, "frame_rate_limit", "unlimited")?;
+                let restart_mark = Mark::of(&user);
                 game.restart()?;
+
+                let startup_msgs = restart_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+                game.check(
+                    startup_msgs.iter().any(|m| m.contains("presentation unlimited")),
+                    "restarted windowed run did not activate `frame_rate_limit = unlimited`",
+                )?;
+                let pdx_settings = std::fs::read_to_string(user.path().join("pdx_settings.txt")).unwrap_or_default();
+                game.check(!pdx_settings.contains("borderless_fullscreen"), "restarted windowed run fell back to `borderless_fullscreen` in pdx_settings.txt")?;
+
+                let windowed_mark = Mark::of(&user);
                 game.ask::<Session>(&MenuRequest::Load { save: save.clone() })?;
-                game.observe_with_no_country()?;
+                let windowed_began = game.observe_with_no_country()?;
+                let _: Camera = game.ask(&CameraRequest::LookAt { province: Some(ProvinceId(151)), x: None, y: None, glide: Some(false) })?;
+                let () = game.ask(&TimeRequest::SetSpeed { speed: 5 })?;
+                let () = game.ask(&TimeRequest::Resume {})?;
+
+                // Hold the cursor steady over a province in true windowed mode
+                // under `Unlimited` for > 10 s so `maybe_log_stats` emits a
+                // window. Guards steady-state windowed `Unlimited` L1 liveness
+                // and no-draw turn bounds (forced held-back transitions are
+                // unit-tested directly in `drawing::pacing::tests`).
+                let () = game.ask_within(&InputRequest::Move { x: 960, y: 540, modifiers: None, scale: None }, Duration::from_secs(20))?;
+                let burst_start = Instant::now();
+                let mut windowed_checks = 0u32;
+                while burst_start.elapsed() < Duration::from_secs(11) {
+                    let frame = visual::capture(game, Some(25))?;
+                    frame.assert_not_blank(game, &format!("concurrency windowed unlimited check {windowed_checks}"))?;
+                    windowed_checks += 1;
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                let windowed_after = game.session()?;
+                let windowed_days = super::days_between(windowed_began.date, windowed_after.date);
+                game.check(
+                    windowed_days >= 5,
+                    format!("speed-5 simulation stalled in windowed unlimited mode ({} -> {})", windowed_began.date, windowed_after.date),
+                )?;
+
+                let msgs = windowed_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+                let windows: Vec<DrawingWindowStats> = msgs.iter().filter_map(|m| parse_drawing_window_stats(m)).collect();
+                let max_l1_fps = windows.iter().map(|w| w.l1_fps).fold(0.0_f64, f64::max);
+                let max_skipped = windows.iter().map(|w| w.skipped).max().unwrap_or(0);
+                let max_held = windows.iter().map(|w| w.held).max().unwrap_or(0);
+                game.check(!windows.is_empty(), "windowed unlimited burst did not emit a `drawing:` stats window")?;
+                game.check(max_l1_fps > 0.0, format!("windowed unlimited burst recorded 0 L1 fps across {} stats window(s)", windows.len()))?;
+                // At most ~240 Hz display pacing -> <= 2,400 held turns in 10 s;
+                // an unpaced busy-spin under `Unlimited` hits tens of thousands.
+                game.check(max_held <= 4_000, format!("windowed unlimited mode spun on held-back L1 turns: max {max_held} held turns in a 10 s window"))?;
+                game.check(
+                    max_skipped <= 10_000,
+                    format!("windowed unlimited mode spun on skipped L1 turns: max {max_skipped} skipped turns in a 10 s window"),
+                )?;
+                windowed_unlimited_stats = json!({
+                    "days_advanced": windowed_days,
+                    "live_frame_checks": windowed_checks,
+                    "stats_windows": windows.len(),
+                    "max_l1_fps": (max_l1_fps * 10.0).round() / 10.0,
+                    "max_skipped_per_10s": max_skipped,
+                    "max_held_per_10s": max_held,
+                });
             }
             let () = game.ask(&TimeRequest::SetSpeed { speed: 5 })?;
             let () = game.ask(&TimeRequest::Resume {})?;
@@ -176,6 +245,7 @@ impl Scenario for Concurrency {
             "max_rpc_ms": max_rpc_ms,
             "live_frame_checks": live_checks,
             "visual_diff": (visual_diff * 1000.0).round() / 1000.0,
+            "windowed_unlimited": windowed_unlimited_stats,
             "save_races": race_results,
         });
         Ok(())
@@ -194,7 +264,56 @@ impl Scenario for Concurrency {
                 text(&record["live_frame_checks"]),
                 text(&record["visual_diff"]),
             ),
+            format!(
+                "Windowed unlimited burst: {} days, {} non-blank checks, {} stats window(s), max L1 fps {}, max skipped/10s {}, max held/10s {}.",
+                text(&record["windowed_unlimited"]["days_advanced"]),
+                text(&record["windowed_unlimited"]["live_frame_checks"]),
+                text(&record["windowed_unlimited"]["stats_windows"]),
+                text(&record["windowed_unlimited"]["max_l1_fps"]),
+                text(&record["windowed_unlimited"]["max_skipped_per_10s"]),
+                text(&record["windowed_unlimited"]["max_held_per_10s"]),
+            ),
             format!("Background save interruption races passed: {}.", record["save_races"].as_array().map_or(0, Vec::len)),
         ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DrawingWindowStats {
+    l1_fps: f64,
+    skipped: u64,
+    held: u64,
+}
+
+/// Parses L1 FPS and no-draw L1 counts from a periodic `drawing:` stats line:
+/// `drawing: <l1_fps> L1 fps + ... (<inline> inline, <skipped> skipped, <held> held); ...`.
+fn parse_drawing_window_stats(msg: &str) -> Option<DrawingWindowStats> {
+    let rest = msg.strip_prefix("drawing: ")?;
+    let (l1_str, after_l1) = rest.split_once(" L1 fps")?;
+    let l1_fps = l1_str.trim().parse::<f64>().ok()?;
+    let (_, paren) = after_l1.split_once('(')?;
+    let (inside, _) = paren.split_once(')')?;
+    let mut skipped = None;
+    let mut held = None;
+    for part in inside.split(',') {
+        let part = part.trim();
+        if let Some(n) = part.strip_suffix(" skipped") {
+            skipped = n.trim().parse::<u64>().ok();
+        } else if let Some(n) = part.strip_suffix(" held") {
+            held = n.trim().parse::<u64>().ok();
+        }
+    }
+    Some(DrawingWindowStats { l1_fps, skipped: skipped?, held: held? })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_drawing_window_stats, DrawingWindowStats};
+
+    #[test]
+    fn parses_drawing_window_stats() {
+        let line = "drawing: 42.3 L1 fps + 18.0 full fps (0 inline, 127 skipped, 14 held); L2 yields 3 (1.2 ms total); async saves 1; presentation wait sim 4 ms / main 1 ms; 2 crossing(s), 9 deferred, held back longest by 0x8c1430 2x 12 ms";
+        assert_eq!(parse_drawing_window_stats(line), Some(DrawingWindowStats { l1_fps: 42.3, skipped: 127, held: 14 }));
+        assert_eq!(parse_drawing_window_stats("drawing: simulation thread started (tid 123)"), None);
     }
 }

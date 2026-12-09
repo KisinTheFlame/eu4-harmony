@@ -104,6 +104,14 @@ What was not read: the holder's other fields (`0x1223ee0` wrappers). The other t
 The compiler splits some functions into parts, each an entry of its own in the exception directory, the later ones chained to the one before (`UNW_FLAG_CHAININFO`) and beginning where it ends: `0x10a6d00`, the map's markers' update, has its prologue to `0x10a6d11` and its body from there. 20,028 of the 79,914 entries of the 1.37.5 `eu4.exe` are such parts. The framework's count of the arguments a function reads looked at the first part alone, and found none for `0x10a6d00`, which reads four (the write watch's observer of it then forwarded none, and the game crashed at `0x10a6d16`); it now takes in the parts that follow (`analysis::bounds`).
 
 
+## Off-main-thread and L1 invariants
+
+Because vanilla EU4 relies on a synchronous, VSync-paced main loop, decoupling simulation onto a dedicated thread (ADR simulation-runs-off-the-main-thread) exposes three recurring hazards that must hold across every change:
+
+1. **OS/SDL thread-affinity audit for every offloaded entry**: not only `CWorld::DailyUpdate` (`0x758430`), but every offloaded game entry (such as `DO_AUTOSAVE` `0x5cbb00`) must be scanned in `dev/crossings` (`drawing-crossings`) against GUI, D3D9, `CMouse`, and SDL video/window/mouse/IME ranges (`0x174f000..0x1755000`, `0x1764000..0x1769000`) so off-main-thread UI side effects (like `0x5cbde0` -> `0x4708d0` setting `busy.ani`) are caught and guarded.
+2. **Single source of truth across full and L1 frames**: any visual state updated or read on both full and L1 frames (cursors, tooltips, map icons, camera, wheel hits) must share one authoritative coordinate space and handle state so stationary full ↔ L1 transitions are strictly idempotent across windowed, borderless, and fullscreen modes.
+3. **Bounded non-presenting main-loop turns**: every path in `ingame_frame_hook` that returns without calling `Present` (`SkipDraw`, `holding_back`, `FrameRateLimit::Unlimited`) must remain interruptibly paced so it cannot busy-spin `CApplication::Run`; `drawing:` stats report `(inline, skipped, held)` counts and `concurrency` bounds them in true windowed `Unlimited` mode.
+
 ## Other recorded addresses
 
 Recorded sites and partially understood addresses; a listing is not a complete function account.

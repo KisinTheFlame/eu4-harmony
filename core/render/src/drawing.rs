@@ -43,7 +43,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::application::MAP as APP_MAP;
 use eu4_harmony_core_native::objects::campaign::{
     classes::MAP_MANAGER,
-    functions::{IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},
+    functions::{DO_AUTOSAVE as DO_AUTOSAVE_RVA, DO_AUTOSAVE_BYTES, IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},
     globals::{RANDOM_FORBIDDEN, WORLD},
     map_manager, world as world_fields,
 };
@@ -108,7 +108,7 @@ const GUI_ELEMENT_ALLOWS_WHEEL: usize = 0x8a;
 const AUTOSAVE_CHECK: usize = 0x826bc0;
 type AutoSaveCheck = unsafe extern "C" fn(usize);
 static ORIGINAL_AUTOSAVE_CHECK: Function<AutoSaveCheck> = Function::new();
-const DO_AUTOSAVE: GameFunction<0> = GameFunction::at(0x5cbb00);
+const DO_AUTOSAVE: GameFunction<0> = GameFunction::at(DO_AUTOSAVE_RVA);
 const SESSION_ACTIVE_A: usize = 0x54;
 const SESSION_ACTIVE_B: usize = 0x55;
 const IDLER_AUTOSAVE_REQUESTED: usize = 0x588;
@@ -268,7 +268,7 @@ fn points() -> Vec<Point> {
             "in-game autosave flags and tail-call",
         )
         .uses(&[IDLER_AUTOSAVE_REQUESTED, IDLER_AUTOSAVE_SHOWING]),
-        Point::keep(DO_AUTOSAVE, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83", "autosave runner"),
+        Point::keep(DO_AUTOSAVE, DO_AUTOSAVE_BYTES, "autosave runner"),
         Point::keep(0x5cbb4c, "48 8b 05 95 02 e6 01 44 38 b0 89 02 00 00 74 24", "autosave cloud setting check")
             .uses(&[SETTINGS, SETTINGS_CLOUD_AUTOSAVE]),
         Point::jump(FRAME_DRAWS, "49 8b cd e8 8f 2a 00 00", "the in-game frame calls its drawing", frame_draws_stub as *const () as usize, &FRAME_RESUME),
@@ -520,6 +520,8 @@ static PACING: FrameRateConfig = FrameRateConfig::new();
 
 struct DrawingStats {
     l1_drawn: AtomicU64,
+    l1_skipped: AtomicU64,
+    l1_held_no_draw: AtomicU64,
     full_drawn: AtomicU64,
     inline_drawn: AtomicU64,
     async_saves: AtomicU64,
@@ -527,7 +529,14 @@ struct DrawingStats {
 
 impl DrawingStats {
     const fn new() -> Self {
-        Self { l1_drawn: AtomicU64::new(0), full_drawn: AtomicU64::new(0), inline_drawn: AtomicU64::new(0), async_saves: AtomicU64::new(0) }
+        Self {
+            l1_drawn: AtomicU64::new(0),
+            l1_skipped: AtomicU64::new(0),
+            l1_held_no_draw: AtomicU64::new(0),
+            full_drawn: AtomicU64::new(0),
+            inline_drawn: AtomicU64::new(0),
+            async_saves: AtomicU64::new(0),
+        }
     }
 }
 
@@ -953,6 +962,7 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
 /// undisturbed.
 fn run_l1_frame(m: &Memory, idler: usize, skip_pacing: bool) {
     if !skip_pacing && matches!(pace_l1_frame(), PaceOutcome::SkipDraw) {
+        STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
         return;
     }
 
@@ -966,6 +976,7 @@ fn run_l1_frame(m: &Memory, idler: usize, skip_pacing: bool) {
         }
     }
     if !skip_pacing && (GATE.has_l2_pending() || !GATE.is_sim_busy()) {
+        STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
         return;
     }
     let held = crossings::holding_back();
@@ -980,6 +991,10 @@ fn run_l1_frame(m: &Memory, idler: usize, skip_pacing: bool) {
         run_prepared_draw(m, draw_idler, seq, length, true);
         STATS.l1_drawn.fetch_add(1, Ordering::Relaxed);
         drew = true;
+    } else if held.is_some() {
+        STATS.l1_held_no_draw.fetch_add(1, Ordering::Relaxed);
+    } else {
+        STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
     }
     drop(_learn);
     drop(_pres);
@@ -1544,6 +1559,8 @@ fn maybe_log_stats(base: usize) {
             return;
         }
         let l1 = STATS.l1_drawn.load(Ordering::Relaxed);
+        let skipped = STATS.l1_skipped.swap(0, Ordering::Relaxed);
+        let held_no_draw = STATS.l1_held_no_draw.swap(0, Ordering::Relaxed);
         let full = STATS.full_drawn.load(Ordering::Relaxed);
         let inline = STATS.inline_drawn.swap(0, Ordering::Relaxed);
         let async_saves = STATS.async_saves.swap(0, Ordering::Relaxed);
@@ -1558,7 +1575,7 @@ fn maybe_log_stats(base: usize) {
             format!("; other crossings by count: {}", crossings_log.other_by_count)
         };
         log!(
-            "drawing: {:.1} L1 fps + {:.1} full fps ({inline} inline); L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
+            "drawing: {:.1} L1 fps + {:.1} full fps ({inline} inline, {skipped} skipped, {held_no_draw} held); L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
             l1_fps,
             full_fps,
             yield_wait.as_secs_f64() * 1000.0,

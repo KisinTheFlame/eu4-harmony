@@ -1475,7 +1475,7 @@
 "0x46fab0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x4707b0" = { kind = "function", name = "cursor manager singleton", notes = ["game/interface/input.md", "game/interface/main-menu.md", "game/program/saves.md"] }
 "0x470860" = { kind = "function", name = "cursor manager set cursor", notes = ["game/interface/input.md"] }
-"0x4708d0" = { kind = "function", name = "cursor manager set busy", notes = ["game/interface/input.md", "game/interface/main-menu.md", "game/program/saves.md"] }
+"0x4708d0" = { kind = "function", name = "cursor manager set busy", notes = ["game/interface/frame-lifecycle.md", "game/interface/input.md", "game/interface/main-menu.md", "game/program/saves.md"] }
 "0x474d11" = { kind = "code", name = "a center of trade's port model", notes = ["game/interface/drawing-boundaries.md", "game/interface/map-drawing-reads.md"] }
 "0x474d16" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x474d80" = { kind = "function", notes = ["game/diplomacy/envoys.md", "game/interface/frame-lifecycle.md"] }
@@ -1621,8 +1621,8 @@
 "0x5ca070" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/saves.md"] }
 "0x5cace8" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x5cb110" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/saves.md"] }
-"0x5cbb00" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/program/saves.md"] }
-"0x5cbde0" = { kind = "function", name = "save write", notes = ["game/interface/input.md", "game/interface/main-menu.md", "game/program/saves.md"] }
+"0x5cbb00" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md", "game/program/saves.md"] }
+"0x5cbde0" = { kind = "function", name = "save write", notes = ["game/interface/frame-lifecycle.md", "game/interface/input.md", "game/interface/main-menu.md", "game/program/saves.md"] }
 "0x5cbec3" = { kind = "code", notes = ["game/interface/main-menu.md", "game/program/saves.md"] }
 "0x5cbec9" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x5cbee0" = { kind = "function", notes = ["game/program/saves.md"] }
@@ -6407,13 +6407,16 @@
 "0x173f830" = { kind = "function", notes = ["game/interface/window-construction.md"] }
 "0x17458b0" = { kind = "function", notes = ["game/interface/rendering-architecture.md"] }
 "0x1746aa9" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x174f000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x174f130" = { kind = "function", name = "SDL destroy window", notes = ["game/program/startup.md"] }
 "0x1754a20" = { kind = "function", name = "SDL_MouseQuit", notes = ["game/interface/input.md"] }
+"0x1755000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1755230" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0x1755360" = { kind = "leaf", name = "SDL_SetCursor_REAL", notes = ["game/interface/input.md"] }
 "0x1761e20" = { kind = "function", notes = ["game/ai/work-scheduling.md"] }
 "0x1761fd0" = { kind = "function", notes = ["game/ai/work-scheduling.md"] }
 "0x1763260" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x1764000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1764940" = { kind = "function", name = "SDL input method messages", notes = ["game/interface/text-input.md"] }
 "0x1764c7c" = { kind = "code", name = "SDL hides the input method windows", notes = ["game/interface/text-input.md"] }
 "0x1764e7e" = { kind = "code", name = "SDL TSF UI-less setup", notes = ["game/interface/text-input.md"] }
@@ -6428,6 +6431,7 @@
 "0x1767970" = { kind = "function", notes = ["game/program/headless.md"] }
 "0x17679c0" = { kind = "function", notes = ["game/program/headless.md"] }
 "0x1768370" = { kind = "function", notes = ["game/program/headless.md"] }
+"0x1769000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x17a2e60" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x17a58a0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1806bf0" = { kind = "function", notes = ["game/program/loading.md"] }
