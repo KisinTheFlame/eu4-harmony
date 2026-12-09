@@ -70,11 +70,7 @@ fn wire_all() {
             },
             overlay_before_present: before_any_present,
             discard_late: interface::tooltips::discard_late,
-            before_reset: || {
-                interface::tooltips::clear();
-                framework_ui::device_reset();
-                speed::loading::flag_atlas::on_device_reset();
-            },
+            before_reset: shutdown::release_d3d9_overlays_and_caches,
         },
         drawing: render::DrawingHooks {
             poll_save_data: session::saves::poll_live,

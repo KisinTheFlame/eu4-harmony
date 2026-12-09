@@ -107,8 +107,179 @@ impl PhaseClock {
     }
 }
 
-static CLOCK: Mutex<PhaseClock> =
-    Mutex::new(PhaseClock { shutdown_started: None, eos_started: None, context_started: None, context_finished: None, physfs_started: None });
+/// Releases framework D3D9 overlay and cache resources shared between
+/// `before_reset` (device loss/reset) and shutdown teardown.
+pub(crate) fn release_d3d9_overlays_and_caches() {
+    eu4_harmony_core_interface::tooltips::clear();
+    eu4_harmony_core_framework_ui::device_reset();
+    eu4_harmony_core_speed::loading::flag_atlas::on_device_reset();
+}
+
+/// Private internal seam isolating live subsystem teardown operations and
+/// logging underneath [`ShutdownCoordinator`].
+trait ShutdownTargets {
+    fn now(&self) -> Instant;
+    fn stop_simulation(&mut self);
+    fn begin_sound_shutdown(&mut self);
+    fn begin_ui_textures_shutdown(&mut self);
+    fn release_d3d9_overlays_and_caches(&mut self);
+    fn shutdown_screenshot(&mut self, limit: Duration) -> bool;
+    fn clear_d3d9_device(&mut self);
+    fn release_unicode_d3d9(&mut self) -> usize;
+    fn detach_window_input(&mut self);
+    fn drain_sound(&mut self, limit: Duration) -> bool;
+    fn drain_ui_textures(&mut self, limit: Duration) -> bool;
+    fn drain_background_saves(&mut self, limit: Duration);
+    fn join_trigger_free(&mut self);
+    fn stop_dir_watchers(&mut self) -> usize;
+    fn checkpoint_logs(&mut self);
+    fn record_log(&mut self, line: String);
+}
+
+struct LiveTargets;
+
+impl ShutdownTargets for LiveTargets {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn stop_simulation(&mut self) {
+        eu4_harmony_core_render::drawing::stop();
+    }
+    fn begin_sound_shutdown(&mut self) {
+        eu4_harmony_core_tweaks::sound::begin_shutdown();
+    }
+    fn begin_ui_textures_shutdown(&mut self) {
+        eu4_harmony_core_speed::loading::ui_textures::begin_shutdown();
+    }
+    fn release_d3d9_overlays_and_caches(&mut self) {
+        release_d3d9_overlays_and_caches();
+    }
+    fn shutdown_screenshot(&mut self, limit: Duration) -> bool {
+        eu4_harmony_core_render::screenshot::shutdown(limit)
+    }
+    fn clear_d3d9_device(&mut self) {
+        eu4_harmony_core_render::d3d9::clear_device();
+    }
+    fn release_unicode_d3d9(&mut self) -> usize {
+        eu4_harmony_core_text::unicode::release_d3d9()
+    }
+    fn detach_window_input(&mut self) {
+        let _ = eu4_harmony_core_render::window_input::detach();
+    }
+    fn drain_sound(&mut self, limit: Duration) -> bool {
+        eu4_harmony_core_tweaks::sound::shutdown(limit)
+    }
+    fn drain_ui_textures(&mut self, limit: Duration) -> bool {
+        eu4_harmony_core_speed::loading::ui_textures::shutdown(limit)
+    }
+    fn drain_background_saves(&mut self, limit: Duration) {
+        let _ = eu4_harmony_core_speed::saving::background::wait_within(limit);
+    }
+    fn join_trigger_free(&mut self) {
+        eu4_harmony_core_speed::loading::trigger_profile::join_background_free();
+    }
+    fn stop_dir_watchers(&mut self) -> usize {
+        eu4_harmony_core_speed::loading::listed::stop()
+    }
+    fn checkpoint_logs(&mut self) {
+        eu4_harmony_core_base::log::checkpoint();
+    }
+    fn record_log(&mut self, line: String) {
+        log!("{line}");
+    }
+}
+
+/// Coordinates the three-milestone shutdown sequence (`EOS_Shutdown`,
+/// `CContextOwner::~CContextOwner`, `PHYSFS_deinit`) and its phase timings.
+#[derive(Default)]
+struct ShutdownCoordinator {
+    clock: PhaseClock,
+}
+
+impl ShutdownCoordinator {
+    const fn new() -> Self {
+        Self { clock: PhaseClock { shutdown_started: None, eos_started: None, context_started: None, context_finished: None, physfs_started: None } }
+    }
+
+    fn on_eos_before(&mut self, targets: &mut impl ShutdownTargets) {
+        let cleanup_started = targets.now();
+        self.clock.mark_started(cleanup_started);
+
+        targets.stop_simulation();
+        targets.begin_sound_shutdown();
+        targets.begin_ui_textures_shutdown();
+
+        targets.release_d3d9_overlays_and_caches();
+        if !targets.shutdown_screenshot(SCREENSHOT_DRAIN_LIMIT) {
+            targets.record_log(format!(
+                "shutdown: in-flight screenshot copyout did not finish within {:.0} ms; leaving locked surface intact",
+                ms(SCREENSHOT_DRAIN_LIMIT)
+            ));
+        }
+        targets.clear_d3d9_device();
+        let leftover_pages = targets.release_unicode_d3d9();
+        targets.detach_window_input();
+
+        let elapsed = targets.now().saturating_duration_since(cleanup_started);
+        if leftover_pages > 0 {
+            targets.record_log(format!("shutdown: released framework D3D9 resources and {leftover_pages} font page(s) in {:.1} ms", ms(elapsed)));
+        } else {
+            targets.record_log(format!("shutdown: released framework D3D9 resources in {:.1} ms", ms(elapsed)));
+        }
+
+        self.clock.begin_eos(targets.now());
+    }
+
+    fn on_eos_after(&mut self, targets: &mut impl ShutdownTargets) {
+        if let Some(d) = self.clock.finish_eos(targets.now()) {
+            targets.record_log(format!("shutdown: EOS_Shutdown finished in {:.1} ms", ms(d)));
+        }
+    }
+
+    fn on_context_owner_before(&mut self, targets: &mut impl ShutdownTargets) {
+        self.clock.begin_context(targets.now());
+        targets.begin_sound_shutdown();
+    }
+
+    fn on_context_owner_after(&mut self, targets: &mut impl ShutdownTargets) {
+        if let Some(d) = self.clock.finish_context(targets.now()) {
+            targets.record_log(format!("shutdown: CContextOwner::~CContextOwner (audio + POPS) finished in {:.1} ms", ms(d)));
+        }
+    }
+
+    fn on_physfs_deinit_before(&mut self, targets: &mut impl ShutdownTargets) {
+        let now = targets.now();
+        if let Some(d) = self.clock.take_steam_gap(now) {
+            targets.record_log(format!("shutdown: SteamAPI_Shutdown + token teardown finished in {:.1} ms", ms(d)));
+        }
+        let drain_started = targets.now();
+        if !targets.drain_sound(SOUND_DRAIN_LIMIT) {
+            targets.record_log(format!("shutdown: music PhysFS analysis did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(SOUND_DRAIN_LIMIT)));
+        }
+        if !targets.drain_ui_textures(UI_TEXTURE_DRAIN_LIMIT) {
+            targets.record_log(format!("shutdown: UI texture preload did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(UI_TEXTURE_DRAIN_LIMIT)));
+        }
+        targets.drain_background_saves(SAVE_DRAIN_LIMIT);
+        targets.join_trigger_free();
+        let watchers_stopped = targets.stop_dir_watchers();
+        let elapsed = targets.now().saturating_duration_since(drain_started);
+        targets
+            .record_log(format!("shutdown: drained framework background threads in {:.1} ms ({watchers_stopped} directory watcher(s) stopped)", ms(elapsed)));
+        self.clock.begin_physfs(targets.now());
+    }
+
+    fn on_physfs_deinit_after(&mut self, targets: &mut impl ShutdownTargets) {
+        let (physfs, total) = self.clock.finish_physfs(targets.now());
+        match (physfs, total) {
+            (Some(p), Some(t)) => targets.record_log(format!("shutdown: PHYSFS_deinit finished in {:.1} ms (total shutdown {:.1} ms)", ms(p), ms(t))),
+            (Some(p), None) => targets.record_log(format!("shutdown: PHYSFS_deinit finished in {:.1} ms", ms(p))),
+            _ => {}
+        }
+        targets.checkpoint_logs();
+    }
+}
+
+static COORDINATOR: Mutex<ShutdownCoordinator> = Mutex::new(ShutdownCoordinator::new());
 
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
@@ -116,89 +287,37 @@ fn ms(d: Duration) -> f64 {
 
 fn eos_before(_: &mut Call) {
     eu4_harmony_core_base::guarded("shutdown: eos before", || {
-        let cleanup_started = Instant::now();
-        CLOCK.lock().unwrap_or_else(|e| e.into_inner()).mark_started(cleanup_started);
-
-        eu4_harmony_core_render::drawing::stop();
-        eu4_harmony_core_tweaks::sound::begin_shutdown();
-        eu4_harmony_core_speed::loading::ui_textures::begin_shutdown();
-
-        eu4_harmony_core_interface::tooltips::clear();
-        eu4_harmony_core_framework_ui::device_reset();
-        if !eu4_harmony_core_render::screenshot::shutdown(SCREENSHOT_DRAIN_LIMIT) {
-            log!("shutdown: in-flight screenshot copyout did not finish within {:.0} ms; leaving locked surface intact", ms(SCREENSHOT_DRAIN_LIMIT));
-        }
-        eu4_harmony_core_render::d3d9::clear_device();
-        eu4_harmony_core_speed::loading::flag_atlas::on_device_reset();
-        let leftover_pages = eu4_harmony_core_text::unicode::release_d3d9();
-        let _ = eu4_harmony_core_render::window_input::detach();
-
-        if leftover_pages > 0 {
-            log!("shutdown: released framework D3D9 resources and {leftover_pages} font page(s) in {:.1} ms", ms(cleanup_started.elapsed()));
-        } else {
-            log!("shutdown: released framework D3D9 resources in {:.1} ms", ms(cleanup_started.elapsed()));
-        }
-
-        CLOCK.lock().unwrap_or_else(|e| e.into_inner()).begin_eos(Instant::now());
+        COORDINATOR.lock().unwrap_or_else(|e| e.into_inner()).on_eos_before(&mut LiveTargets);
     });
 }
 
 fn eos_after(_: &mut Call) {
     eu4_harmony_core_base::guarded("shutdown: eos after", || {
-        if let Some(d) = CLOCK.lock().unwrap_or_else(|e| e.into_inner()).finish_eos(Instant::now()) {
-            log!("shutdown: EOS_Shutdown finished in {:.1} ms", ms(d));
-        }
+        COORDINATOR.lock().unwrap_or_else(|e| e.into_inner()).on_eos_after(&mut LiveTargets);
     });
 }
 
 fn context_owner_before(_: &mut Call) {
     eu4_harmony_core_base::guarded("shutdown: context owner before", || {
-        CLOCK.lock().unwrap_or_else(|e| e.into_inner()).begin_context(Instant::now());
-        eu4_harmony_core_tweaks::sound::begin_shutdown();
+        COORDINATOR.lock().unwrap_or_else(|e| e.into_inner()).on_context_owner_before(&mut LiveTargets);
     });
 }
 
 fn context_owner_after(_: &mut Call) {
     eu4_harmony_core_base::guarded("shutdown: context owner after", || {
-        if let Some(d) = CLOCK.lock().unwrap_or_else(|e| e.into_inner()).finish_context(Instant::now()) {
-            log!("shutdown: CContextOwner::~CContextOwner (audio + POPS) finished in {:.1} ms", ms(d));
-        }
+        COORDINATOR.lock().unwrap_or_else(|e| e.into_inner()).on_context_owner_after(&mut LiveTargets);
     });
 }
 
 fn physfs_deinit_before(_: &mut Call) {
     eu4_harmony_core_base::guarded("shutdown: drain background work before PHYSFS_deinit", || {
-        let now = Instant::now();
-        let steam_gap = CLOCK.lock().unwrap_or_else(|e| e.into_inner()).take_steam_gap(now);
-        if let Some(d) = steam_gap {
-            log!("shutdown: SteamAPI_Shutdown + token teardown finished in {:.1} ms", ms(d));
-        }
-        let drain_started = Instant::now();
-        let sound_drained = eu4_harmony_core_tweaks::sound::shutdown(SOUND_DRAIN_LIMIT);
-        if !sound_drained {
-            log!("shutdown: music PhysFS analysis did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(SOUND_DRAIN_LIMIT));
-        }
-        let ui_tex_drained = eu4_harmony_core_speed::loading::ui_textures::shutdown(UI_TEXTURE_DRAIN_LIMIT);
-        if !ui_tex_drained {
-            log!("shutdown: UI texture preload did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(UI_TEXTURE_DRAIN_LIMIT));
-        }
-        let _ = eu4_harmony_core_speed::saving::background::wait_within(SAVE_DRAIN_LIMIT);
-        eu4_harmony_core_speed::loading::trigger_profile::join_background_free();
-        let watchers_stopped = eu4_harmony_core_speed::loading::listed::stop();
-        log!("shutdown: drained framework background threads in {:.1} ms ({watchers_stopped} directory watcher(s) stopped)", ms(drain_started.elapsed()));
-        CLOCK.lock().unwrap_or_else(|e| e.into_inner()).begin_physfs(Instant::now());
+        COORDINATOR.lock().unwrap_or_else(|e| e.into_inner()).on_physfs_deinit_before(&mut LiveTargets);
     });
 }
 
 fn physfs_deinit_after(_: &mut Call) {
     eu4_harmony_core_base::guarded("shutdown: physfs deinit after", || {
-        let (physfs, total) = CLOCK.lock().unwrap_or_else(|e| e.into_inner()).finish_physfs(Instant::now());
-        match (physfs, total) {
-            (Some(p), Some(t)) => log!("shutdown: PHYSFS_deinit finished in {:.1} ms (total shutdown {:.1} ms)", ms(p), ms(t)),
-            (Some(p), None) => log!("shutdown: PHYSFS_deinit finished in {:.1} ms", ms(p)),
-            _ => {}
-        }
-        eu4_harmony_core_base::log::checkpoint();
+        COORDINATOR.lock().unwrap_or_else(|e| e.into_inner()).on_physfs_deinit_after(&mut LiveTargets);
     });
 }
 
@@ -228,37 +347,171 @@ pub(crate) fn points() -> Vec<Point> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn phase_clock_tracks_each_shutdown_stage_and_total() {
-        let mut clock = PhaseClock::default();
-        let t0 = Instant::now();
-        let t1 = t0 + Duration::from_millis(5);
-        let t2 = t1 + Duration::from_millis(10);
-        let t3 = t2 + Duration::from_millis(20);
-        let t4 = t3 + Duration::from_millis(120);
-        let t5 = t4 + Duration::from_millis(35);
-        let t6 = t5 + Duration::from_millis(4);
-        let t7 = t6 + Duration::from_millis(15);
+    struct MockTargets {
+        clock: Instant,
+        screenshot_drained: bool,
+        sound_drained: bool,
+        ui_textures_drained: bool,
+        leftover_pages: usize,
+        watchers_stopped: usize,
+        events: Vec<&'static str>,
+        logs: Vec<String>,
+    }
 
-        clock.mark_started(t0);
-        clock.begin_eos(t1);
-        assert_eq!(clock.finish_eos(t2), Some(Duration::from_millis(10)));
+    impl MockTargets {
+        fn new(clock: Instant) -> Self {
+            Self {
+                clock,
+                screenshot_drained: true,
+                sound_drained: true,
+                ui_textures_drained: true,
+                leftover_pages: 0,
+                watchers_stopped: 2,
+                events: Vec::new(),
+                logs: Vec::new(),
+            }
+        }
 
-        clock.begin_context(t3);
-        assert_eq!(clock.finish_context(t4), Some(Duration::from_millis(120)));
+        fn advance(&mut self, ms: u64) {
+            self.clock += Duration::from_millis(ms);
+        }
+    }
 
-        assert_eq!(clock.take_steam_gap(t5), Some(Duration::from_millis(35)));
-        clock.begin_physfs(t6);
-        assert_eq!(clock.finish_physfs(t7), (Some(Duration::from_millis(15)), Some(Duration::from_millis(209))));
+    impl ShutdownTargets for MockTargets {
+        fn now(&self) -> Instant {
+            self.clock
+        }
+        fn stop_simulation(&mut self) {
+            self.events.push("stop_simulation");
+        }
+        fn begin_sound_shutdown(&mut self) {
+            self.events.push("begin_sound_shutdown");
+        }
+        fn begin_ui_textures_shutdown(&mut self) {
+            self.events.push("begin_ui_textures_shutdown");
+        }
+        fn release_d3d9_overlays_and_caches(&mut self) {
+            self.events.push("release_d3d9_overlays_and_caches");
+        }
+        fn shutdown_screenshot(&mut self, _: Duration) -> bool {
+            self.events.push("shutdown_screenshot");
+            self.screenshot_drained
+        }
+        fn clear_d3d9_device(&mut self) {
+            self.events.push("clear_d3d9_device");
+        }
+        fn release_unicode_d3d9(&mut self) -> usize {
+            self.events.push("release_unicode_d3d9");
+            self.leftover_pages
+        }
+        fn detach_window_input(&mut self) {
+            self.events.push("detach_window_input");
+        }
+        fn drain_sound(&mut self, _: Duration) -> bool {
+            self.events.push("drain_sound");
+            self.sound_drained
+        }
+        fn drain_ui_textures(&mut self, _: Duration) -> bool {
+            self.events.push("drain_ui_textures");
+            self.ui_textures_drained
+        }
+        fn drain_background_saves(&mut self, _: Duration) {
+            self.events.push("drain_background_saves");
+        }
+        fn join_trigger_free(&mut self) {
+            self.events.push("join_trigger_free");
+        }
+        fn stop_dir_watchers(&mut self) -> usize {
+            self.events.push("stop_dir_watchers");
+            self.watchers_stopped
+        }
+        fn checkpoint_logs(&mut self) {
+            self.events.push("checkpoint_logs");
+        }
+        fn record_log(&mut self, line: String) {
+            self.logs.push(line);
+        }
     }
 
     #[test]
-    fn phase_clock_handles_partial_shutdown_without_eos() {
-        let mut clock = PhaseClock::default();
-        let t0 = Instant::now();
-        let t1 = t0 + Duration::from_millis(12);
-        assert_eq!(clock.take_steam_gap(t0), None);
-        clock.begin_physfs(t0);
-        assert_eq!(clock.finish_physfs(t1), (Some(Duration::from_millis(12)), Some(Duration::from_millis(12))));
+    fn full_three_stage_shutdown_enforces_order_and_reports_timings() {
+        let mut coord = ShutdownCoordinator::new();
+        let mut targets = MockTargets::new(Instant::now());
+        targets.leftover_pages = 3;
+
+        coord.on_eos_before(&mut targets);
+        targets.advance(10);
+        coord.on_eos_after(&mut targets);
+
+        targets.advance(20);
+        coord.on_context_owner_before(&mut targets);
+        targets.advance(120);
+        coord.on_context_owner_after(&mut targets);
+
+        targets.advance(35);
+        coord.on_physfs_deinit_before(&mut targets);
+        targets.advance(15);
+        coord.on_physfs_deinit_after(&mut targets);
+
+        assert_eq!(
+            targets.events,
+            [
+                "stop_simulation",
+                "begin_sound_shutdown",
+                "begin_ui_textures_shutdown",
+                "release_d3d9_overlays_and_caches",
+                "shutdown_screenshot",
+                "clear_d3d9_device",
+                "release_unicode_d3d9",
+                "detach_window_input",
+                "begin_sound_shutdown",
+                "drain_sound",
+                "drain_ui_textures",
+                "drain_background_saves",
+                "join_trigger_free",
+                "stop_dir_watchers",
+                "checkpoint_logs",
+            ]
+        );
+        assert!(targets.logs.iter().any(|l| l.contains("3 font page(s)")));
+        assert!(targets.logs.iter().any(|l| l.contains("EOS_Shutdown finished in 10.0 ms")));
+        assert!(targets.logs.iter().any(|l| l.contains("CContextOwner::~CContextOwner (audio + POPS) finished in 120.0 ms")));
+        assert!(targets.logs.iter().any(|l| l.contains("SteamAPI_Shutdown + token teardown finished in 35.0 ms")));
+        assert!(targets.logs.iter().any(|l| l.contains("2 directory watcher(s) stopped")));
+        assert!(targets.logs.iter().any(|l| l.contains("PHYSFS_deinit finished in 15.0 ms (total shutdown 200.0 ms)")));
+    }
+
+    #[test]
+    fn partial_shutdown_without_eos_drains_workers_and_checkpoints_logs() {
+        let mut coord = ShutdownCoordinator::new();
+        let mut targets = MockTargets::new(Instant::now());
+
+        coord.on_physfs_deinit_before(&mut targets);
+        targets.advance(12);
+        coord.on_physfs_deinit_after(&mut targets);
+
+        assert_eq!(targets.events, ["drain_sound", "drain_ui_textures", "drain_background_saves", "join_trigger_free", "stop_dir_watchers", "checkpoint_logs"]);
+        assert!(!targets.logs.iter().any(|l| l.contains("SteamAPI_Shutdown")));
+        assert!(targets.logs.iter().any(|l| l.contains("PHYSFS_deinit finished in 12.0 ms (total shutdown 12.0 ms)")));
+    }
+
+    #[test]
+    fn drain_timeouts_warn_without_skipping_remaining_teardown_steps() {
+        let mut coord = ShutdownCoordinator::new();
+        let mut targets = MockTargets::new(Instant::now());
+        targets.screenshot_drained = false;
+        targets.sound_drained = false;
+        targets.ui_textures_drained = false;
+
+        coord.on_eos_before(&mut targets);
+        coord.on_physfs_deinit_before(&mut targets);
+        coord.on_physfs_deinit_after(&mut targets);
+
+        assert!(targets.events.contains(&"detach_window_input"));
+        assert!(targets.events.contains(&"stop_dir_watchers"));
+        assert!(targets.events.contains(&"checkpoint_logs"));
+        assert!(targets.logs.iter().any(|l| l.contains("leaving locked surface intact")));
+        assert!(targets.logs.iter().any(|l| l.contains("music PhysFS analysis did not finish")));
+        assert!(targets.logs.iter().any(|l| l.contains("UI texture preload did not finish")));
     }
 }
