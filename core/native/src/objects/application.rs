@@ -17,6 +17,9 @@ pub mod functions {
     /// CRT `sscanf` helper used by text-save parsing and excluded from
     /// presentation-crossing faults.
     pub const CRT_SSCANF: usize = 0x125b470;
+    /// Branch inside `CEU4Application::ResetGame` (`0x210000`) that skips
+    /// `history/` reloading when `without_history` (`r13b`) is nonzero.
+    pub const RESET_GAME_HISTORY_CHECK: usize = 0x210485;
 }
 
 /// An idler, what the application's frame runs: the main menu, or a game's
