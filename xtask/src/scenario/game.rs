@@ -131,6 +131,8 @@ pub struct Game {
     run: Box<dyn RunGame>,
     /// The claim owner / `-harmony_test_game` pipe suffix; none in unit tests.
     owner: Option<String>,
+    /// The installed EU4 folder; none in unit tests.
+    game_dir: Option<PathBuf>,
     /// The test game's user folder; none in the tests of this module.
     user: Option<UserFolder>,
     /// Remote-control transport (named pipe in production, scripted in tests).
@@ -172,6 +174,7 @@ impl Game {
     pub fn new(owner: &str, game_dir: &Path) -> crate::Result<Self> {
         let mut game = Self::with(Box::new(claim::run_game(owner, game_dir, super::interrupted)), &claim::pipe_of(owner)?, pipe::GAME);
         game.owner = Some(owner.to_string());
+        game.game_dir = Some(game_dir.to_path_buf());
         game.user = Some(UserFolder::new(claim::user_dir(owner)?));
         Ok(game)
     }
@@ -179,6 +182,11 @@ impl Game {
     /// The claim owner / `-harmony_test_game` pipe suffix.
     pub fn owner(&self) -> Played<&str> {
         self.owner.as_deref().ok_or_else(|| Stop::Failed("the test game has no owner name".into()))
+    }
+
+    /// The installed game folder this test game runs from.
+    pub fn game_dir(&self) -> Played<&Path> {
+        self.game_dir.as_deref().ok_or_else(|| Stop::Failed("the test game has no game folder".into()))
     }
 
     /// The test game `run` reaches, asked down the pipe `name` served by
@@ -192,6 +200,7 @@ impl Game {
         Self {
             run,
             owner: None,
+            game_dir: None,
             user: None,
             transport,
             saves: Vec::new(),

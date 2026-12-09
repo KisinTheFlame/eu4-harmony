@@ -24,7 +24,7 @@ pub struct Token {
 pub fn tokenize(text: &str) -> Vec<Token> {
     let bytes = text.as_bytes();
     let mut tokens = Vec::new();
-    let mut i = 0;
+    let mut i = if bytes.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
     while i < bytes.len() {
         let c = bytes[i];
         match c {
@@ -119,7 +119,7 @@ pub fn child_blocks(tokens: &[Token], from: usize, to: usize) -> Vec<Block> {
 }
 
 /// Value of `key = <value>` directly inside the block, as text.
-fn direct_value<'a>(text: &'a str, tokens: &[Token], block: Block, key: &str) -> Option<&'a str> {
+pub fn direct_value<'a>(text: &'a str, tokens: &[Token], block: Block, key: &str) -> Option<&'a str> {
     let mut i = block.open + 1;
     while i + 2 < block.close {
         let t = tokens[i];
@@ -152,6 +152,22 @@ pub fn find_window(text: &str, tokens: &[Token], window: &str) -> Option<Block> 
         }
     }
     None
+}
+
+/// Finds a direct child block inside `parent` whose `name` equals `name`,
+/// optionally matching the block's key case-insensitively (for example
+/// `guiButtonType`, `iconType`, or `windowType`).
+pub fn find_named_child(text: &str, tokens: &[Token], parent: Block, key: Option<&str>, name: &str) -> Option<Block> {
+    child_blocks(tokens, parent.open + 1, parent.close).into_iter().find(|&block| {
+        let key_ok = key.is_none_or(|wanted| text_of(text, &tokens[block.key]).eq_ignore_ascii_case(wanted));
+        key_ok && direct_value(text, tokens, block, "name") == Some(name)
+    })
+}
+
+/// Reads a direct `position = { x = .. y = .. }` child block inside `block`.
+pub fn block_position(text: &str, tokens: &[Token], block: Block) -> Option<(i32, i32)> {
+    let pos_block = child_blocks(tokens, block.open + 1, block.close).into_iter().find(|b| text_of(text, &tokens[b.key]).eq_ignore_ascii_case("position"))?;
+    read_position(text, tokens, pos_block).ok()
 }
 
 /// An element of a fragment after rendering: its block key (for example
@@ -189,8 +205,8 @@ fn read_position(text: &str, tokens: &[Token], block: Block) -> Result<(i32, i32
 }
 
 /// Rewrites one top-level element of a fragment: the element's `name` gets
-/// the mod prefix, and with a slot its `position` becomes slot + own offset.
-fn rewrite_element(text: &str, tokens: &[Token], block: Block, prefix: &str, slot: Option<(i32, i32)>) -> Result<(String, String)> {
+/// the mod prefix, and with a slot its `position` becomes slot + scaled own offset.
+fn rewrite_element(text: &str, tokens: &[Token], block: Block, prefix: &str, slot: Option<(i32, i32)>, offset_scale: (f32, f32)) -> Result<(String, String)> {
     let name_token = (block.open + 1..block.close)
         .find(|&i| {
             tokens[i].kind == Kind::Ident
@@ -212,7 +228,9 @@ fn rewrite_element(text: &str, tokens: &[Token], block: Block, prefix: &str, slo
             Some(b) => read_position(text, tokens, b)?,
             None => (0, 0),
         };
-        let position = format!("position = {{ x = {} y = {} }}", sx + dx, sy + dy);
+        let scaled_dx = if dx == 0 { 0 } else { (dx as f32 * offset_scale.0).round() as i32 };
+        let scaled_dy = if dy == 0 { 0 } else { (dy as f32 * offset_scale.1).round() as i32 };
+        let position = format!("position = {{ x = {} y = {} }}", sx + scaled_dx, sy + scaled_dy);
         match existing {
             Some(b) => edits.push((tokens[b.key].start, tokens[b.close].end, position)),
             None => edits.push((tokens[block.open].end, tokens[block.open].end, format!("\n\t{position}"))),
@@ -230,6 +248,12 @@ fn rewrite_element(text: &str, tokens: &[Token], block: Block, prefix: &str, slo
 /// Renders a fragment's top-level elements for splicing. With `slot`, every
 /// element is placed relative to that button-area slot.
 pub fn render_fragment(fragment: &str, prefix: &str, slot: Option<(i32, i32)>) -> Result<Rendered> {
+    render_fragment_scaled(fragment, prefix, slot, (1.0, 1.0))
+}
+
+/// Like [`render_fragment`], scaling any element-local offset inside `fragment`
+/// by `offset_scale` when placed in a scaled button area.
+pub fn render_fragment_scaled(fragment: &str, prefix: &str, slot: Option<(i32, i32)>, offset_scale: (f32, f32)) -> Result<Rendered> {
     let tokens = tokenize(fragment);
     let blocks = child_blocks(&tokens, 0, tokens.len());
     if blocks.is_empty() {
@@ -237,7 +261,7 @@ pub fn render_fragment(fragment: &str, prefix: &str, slot: Option<(i32, i32)>) -
     }
     let mut out = Rendered { text: String::new(), elements: Vec::new() };
     for block in blocks {
-        let (text, name) = rewrite_element(fragment, &tokens, block, prefix, slot)?;
+        let (text, name) = rewrite_element(fragment, &tokens, block, prefix, slot, offset_scale)?;
         if out.elements.iter().any(|e| e.name == name) {
             return Err(format!("element name {name:?} is used twice"));
         }

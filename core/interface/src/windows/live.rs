@@ -43,14 +43,14 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_lua::windows::Wanted;
 use eu4_harmony_lua::{
-    layout::{self, Kind, Window},
+    layout::{Kind, Window},
     Popup, Property,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-pub(super) use entries::EntrySpec;
+pub(super) use entries::{record_layout as record_strip_layout, EntrySpec, StripLayout};
 pub(super) use lifecycle::Events as ReconcileEvents;
 
 /// The framework files the definitions are read from: extension windows'
@@ -81,13 +81,9 @@ const TEXT_HIDE: GameFunction<1> = GameFunction::at(0x152ad10);
 const TEXT_PLACE_SLOT: usize = 0x260;
 const LIST_ELEMENT: usize = list_box::ELEMENT;
 
-/// The strip's own slots, their names' stem, and the first one's place;
-/// the slots are this far apart, and an entry button's background lies so
-/// from it (docs/game/interface/extension-windows.md §5).
+/// The strip's own vanilla slot count (`f_button_1..8`,
+/// docs/game/interface/extension-windows.md §5).
 const STRIP_SLOTS: usize = 8;
-const STRIP_FIRST: (i32, i32) = (-360, -58);
-const STRIP_STEP: i32 = 45;
-const STRIP_BACKGROUND: (i32, i32) = (-2, 22);
 /// How far each pop-up opened stands from the one before it.
 const CASCADE: i32 = 24;
 
@@ -484,15 +480,34 @@ pub fn entry_names(id: &str, window: &str) -> (String, String) {
     (format!("{prefix}entry_{window}"), format!("{prefix}entry_{window}_background"))
 }
 
-/// The `floating_buttons` text of an extension window's entry button.
-pub fn entry_fragment(id: &str, window: &str, entry: &layout::Entry) -> String {
-    let (button, background) = entry_names(id, window);
+/// Static entry-button declaration collected at startup for adaptive splicing
+/// once the game opens the file defining `floating_buttons`.
+#[derive(Clone, Debug)]
+pub(super) struct EntryDecl {
+    pub id: String,
+    pub window: String,
+    pub sprite: String,
+    pub frame: u32,
+    pub uses_custom_image: bool,
+}
+
+/// The `floating_buttons` text of an extension window's entry button, sized
+/// and oriented to match the strip's active [`StripLayout`].
+pub(super) fn entry_fragment(decl: &EntryDecl, layout: &StripLayout) -> String {
+    let (button, background) = entry_names(&decl.id, &decl.window);
+    let (bx, by) = layout.first_button;
+    let (bg_x, bg_y) = layout.background_initial();
+    let (nx, ny) = layout.number_at(0);
+    let (nw, nh) = layout.number_size;
+    let orient = layout.orientation.replace('"', "");
+    let font = layout.number_font.replace('"', "");
+    let scale = if decl.uses_custom_image { layout.image_scale.map(|s| format!(" scale = {s:.2}")).unwrap_or_default() } else { String::new() };
     format!(
-        "\n\t\ticonType = {{ name = \"{background}\" spriteType = \"GFX_menubar_floating_bg\" position = {{ x = -362 y = -36 }} Orientation = \"LOWER_RIGHT\" }}\n\
-         \t\tguiButtonType = {{ name = \"{button}\" position = {{ x = -360 y = -58 }} quadTextureSprite = \"{}\" frame = {} Orientation = \"LOWER_RIGHT\" clicksound = click }}\n\
-         \t\tinstantTextBoxType = {{ name = \"{button}_number\" position = {{ x = -364 y = -18 }} font = \"vic_18\" maxWidth = 50 maxHeight = 32 format = centre Orientation = \"LOWER_RIGHT\" }}\n",
-        entry.sprite.replace('"', ""),
-        entry.frame
+        "\n\t\ticonType = {{ name = \"{background}\" spriteType = \"GFX_menubar_floating_bg\" position = {{ x = {bg_x} y = {bg_y} }} Orientation = \"{orient}\" }}\n\
+         \t\tguiButtonType = {{ name = \"{button}\" position = {{ x = {bx} y = {by} }} quadTextureSprite = \"{}\" frame = {}{scale} Orientation = \"{orient}\" clicksound = click }}\n\
+         \t\tinstantTextBoxType = {{ name = \"{button}_number\" position = {{ x = {nx} y = {ny} }} font = \"{font}\" maxWidth = {nw} maxHeight = {nh} format = centre Orientation = \"{orient}\" }}\n",
+        decl.sprite.replace('"', ""),
+        decl.frame
     )
 }
 
@@ -560,7 +575,7 @@ pub fn points() -> Vec<Point> {
 mod tests {
     use super::*;
     use crate::bound_element::{Clicked, Shown};
-    use eu4_harmony_lua::WindowChange;
+    use eu4_harmony_lua::{layout, WindowChange};
     use serde_json::json;
 
     fn sample_windows() -> Vec<Window> {

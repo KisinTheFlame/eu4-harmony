@@ -1,12 +1,12 @@
 //! Native lifetime and slot layout of extension entry buttons on the panel
 //! button strip (`floating_buttons`), behind an internal seam shared by the
 //! running game and failure-injecting process tests.
-use super::{ElementOps, Entry, Live, STRIP_BACKGROUND, STRIP_FIRST, STRIP_SLOTS, STRIP_STEP, TEXT_HIDE, TEXT_PLACE, TEXT_PLACE_SLOT, TEXT_SHOW};
+use super::{ElementOps, Entry, Live, STRIP_SLOTS, TEXT_HIDE, TEXT_PLACE, TEXT_PLACE_SLOT, TEXT_SHOW};
 use crate::{
     bound_element::{BoundElement, Hears, LiveElements, Look, Shown},
     native_gui,
 };
-use eu4_harmony_core_base::Result;
+use eu4_harmony_core_base::{pdx, Result};
 use eu4_harmony_core_native::{
     game_text,
     memory::Memory,
@@ -16,6 +16,140 @@ use eu4_harmony_core_native::{
     },
 };
 use eu4_harmony_lua::windows::ResolvedEntry;
+use std::sync::Mutex;
+
+/// Geometry of the panel button strip (`floating_buttons`) extracted from the
+/// active `.gui` file loaded by the game (vanilla or a UI overhaul mod).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StripLayout {
+    pub first_button: (i32, i32),
+    pub step: (i32, i32),
+    pub background_offset: (i32, i32),
+    pub number_offset: (i32, i32),
+    pub number_size: (i32, i32),
+    pub number_font: String,
+    pub orientation: String,
+    /// Scale for 41x40 mod-supplied entry images when the strip is uniformly
+    /// scaled (for example 1.2 in 2K UI or 1.8 in 4K UI).
+    pub image_scale: Option<f32>,
+}
+
+impl StripLayout {
+    pub fn vanilla() -> Self {
+        Self {
+            first_button: (-360, -58),
+            step: (-45, 0),
+            background_offset: (-2, 22),
+            number_offset: (-4, 40),
+            number_size: (50, 32),
+            number_font: "vic_18".into(),
+            orientation: "LOWER_RIGHT".into(),
+            image_scale: None,
+        }
+    }
+
+    pub fn from_window(text: &str, tokens: &[pdx::Token], window: pdx::Block) -> Self {
+        let mut layout = Self::vanilla();
+        let button_1 = pdx::find_named_child(text, tokens, window, Some("guiButtonType"), "f_button_1");
+        let button_2 = pdx::find_named_child(text, tokens, window, Some("guiButtonType"), "f_button_2");
+        let bg_1 = pdx::find_named_child(text, tokens, window, Some("iconType"), "menubar_floating_bg_1");
+        let num_1 = pdx::find_named_child(text, tokens, window, Some("instantTextBoxType"), "floating_number_1");
+
+        let pos_1 = button_1.and_then(|b| pdx::block_position(text, tokens, b));
+        let pos_2 = button_2.and_then(|b| pdx::block_position(text, tokens, b));
+        let bg_pos_1 = bg_1.and_then(|b| pdx::block_position(text, tokens, b));
+        let num_pos_1 = num_1.and_then(|b| pdx::block_position(text, tokens, b));
+
+        if let Some(p1) = pos_1 {
+            layout.first_button = p1;
+            if let Some(p2) = pos_2 {
+                let delta = (p2.0 - p1.0, p2.1 - p1.1);
+                if delta != (0, 0) && delta.0.abs() <= 250 && delta.1.abs() <= 250 {
+                    layout.step = delta;
+                }
+            }
+            if let Some(bg) = bg_pos_1 {
+                layout.background_offset = (bg.0 - p1.0, bg.1 - p1.1);
+            }
+            if let Some(num) = num_pos_1 {
+                layout.number_offset = (num.0 - p1.0, num.1 - p1.1);
+            }
+        }
+        if let Some(orient) = button_1.and_then(|b| pdx::direct_value(text, tokens, b, "Orientation")) {
+            if !orient.is_empty() {
+                layout.orientation = orient.to_string();
+            }
+        }
+        if let Some(num_block) = num_1 {
+            if let Some(font) = pdx::direct_value(text, tokens, num_block, "font") {
+                if !font.is_empty() {
+                    layout.number_font = font.to_string();
+                }
+            }
+            let max_w = pdx::direct_value(text, tokens, num_block, "maxWidth").and_then(|v| v.parse::<i32>().ok()).filter(|&v| v > 0);
+            let max_h = pdx::direct_value(text, tokens, num_block, "maxHeight").and_then(|v| v.parse::<i32>().ok()).filter(|&v| v > 0);
+            if let (Some(w), Some(h)) = (max_w, max_h) {
+                layout.number_size = (w, h);
+            }
+        }
+        layout.image_scale = derive_image_scale(layout.step, layout.background_offset);
+        layout
+    }
+
+    pub fn button_at(&self, slot: i32) -> (i32, i32) {
+        (self.first_button.0 + self.step.0 * slot, self.first_button.1 + self.step.1 * slot)
+    }
+
+    pub fn number_at(&self, slot: i32) -> (i32, i32) {
+        let (bx, by) = self.button_at(slot);
+        (bx + self.number_offset.0, by + self.number_offset.1)
+    }
+
+    pub fn background_initial(&self) -> (i32, i32) {
+        (self.first_button.0 + self.background_offset.0, self.first_button.1 + self.background_offset.1)
+    }
+}
+
+/// Derives a uniform scale factor for 41x40 mod-supplied entry images when both
+/// the horizontal slot pitch and the vertical background offset scaled together.
+fn derive_image_scale(step: (i32, i32), background_offset: (i32, i32)) -> Option<f32> {
+    if step.0 == 0 || step.1 != 0 || background_offset.1 <= 0 {
+        return None;
+    }
+    let sx = step.0.abs() as f32 / 45.0;
+    let sy = background_offset.1 as f32 / 22.0;
+    if !(0.5..=4.0).contains(&sx) || !(0.5..=4.0).contains(&sy) {
+        return None;
+    }
+    if (sx - sy).abs() > 0.15 * sx.max(sy) || (sx - 1.0).abs() < 0.05 {
+        return None;
+    }
+    Some((sx * 100.0).round() / 100.0)
+}
+
+#[derive(Default)]
+struct RecordedLayout {
+    source_path: Option<String>,
+    layout: Option<StripLayout>,
+}
+
+static STRIP_LAYOUT_STATE: Mutex<RecordedLayout> = Mutex::new(RecordedLayout { source_path: None, layout: None });
+
+/// Records the active strip layout parsed from `path`. The first file defining
+/// `floating_buttons` wins (matching EU4's GUI loader); reloads of that same
+/// file update the recorded layout.
+pub fn record_layout(path: &str, layout: StripLayout) {
+    let mut state = STRIP_LAYOUT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let accept = state.source_path.as_deref().is_none_or(|prev| prev == path);
+    if accept {
+        state.source_path = Some(path.to_string());
+        state.layout = Some(layout);
+    }
+}
+
+pub(super) fn current_layout() -> StripLayout {
+    STRIP_LAYOUT_STATE.lock().unwrap_or_else(|e| e.into_inner()).layout.clone().unwrap_or_else(StripLayout::vanilla)
+}
 
 pub struct EntrySpec {
     pub extension: usize,
@@ -27,9 +161,10 @@ pub struct EntrySpec {
 pub(super) trait StripNative: ElementOps {
     fn strip(&mut self, idler: usize) -> Result<Option<usize>>;
     fn vanilla_shown(&mut self, strip: usize, index: usize) -> Result<bool>;
+    fn vanilla_button_placed(&mut self, strip: usize, index: usize) -> Result<Option<(i32, i32)>>;
     fn find_entry(&mut self, strip: usize, button_name: &str, background_name: &str) -> Result<Option<(usize, usize, usize)>>;
     fn show_number(&mut self, number: usize, previous: &mut Option<String>, text: String, at: (i32, i32)) -> Result<()>;
-    fn place(&mut self, button: usize, background: usize, at: (i32, i32)) -> Result<()>;
+    fn place(&mut self, button: usize, background: usize, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)>;
 }
 
 struct GameStrip<'a> {
@@ -66,6 +201,16 @@ impl StripNative for GameStrip<'_> {
     fn vanilla_shown(&mut self, strip: usize, index: usize) -> Result<bool> {
         let button = native_gui::lookup(self.m, strip, (window::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
         Ok(button != 0 && self.m.u8(button + element::VISIBLE)? != 0)
+    }
+
+    fn vanilla_button_placed(&mut self, strip: usize, index: usize) -> Result<Option<(i32, i32)>> {
+        let button = native_gui::lookup(self.m, strip, (window::FIND_BUTTON, functions::FIND_BUTTON), &format!("f_button_{index}"))?;
+        if button == 0 || self.m.ptr(button)? != self.m.at(classes::BUTTON) {
+            return Ok(None);
+        }
+        let mut resolved = 0u64;
+        functions::PLACED.call(self.m, [button, &mut resolved as *mut u64 as usize])?;
+        Ok(Some(super::unpack(resolved)))
     }
 
     fn find_entry(&mut self, strip: usize, button_name: &str, background_name: &str) -> Result<Option<(usize, usize, usize)>> {
@@ -105,34 +250,40 @@ impl StripNative for GameStrip<'_> {
         Ok(())
     }
 
-    fn place(&mut self, button: usize, background: usize, at: (i32, i32)) -> Result<()> {
+    fn place(&mut self, button: usize, background: usize, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)> {
         if self.m.vslot(button, element::PLACE)? != self.m.at(functions::BUTTON_PLACE.rva()) {
             return Err("entry button position method changed".into());
         }
         functions::BUTTON_PLACE.call(self.m, [button, super::pack(at)])?;
+        let mut resolved = 0u64;
+        functions::PLACED.call(self.m, [button, &mut resolved as *mut u64 as usize])?;
+        let (x, y) = super::unpack(resolved);
         if background != 0 {
             let place = self.m.vslot(background, element::PLACE)?;
             if !functions::ICON_PLACES.iter().any(|&k| self.m.at(k) == place) {
                 return Err("entry background position method changed".into());
             }
-            let mut resolved = 0u64;
-            functions::PLACED.call(self.m, [button, &mut resolved as *mut u64 as usize])?;
-            let (x, y) = super::unpack(resolved);
-            self.m.call(place, &[background, super::pack((x + STRIP_BACKGROUND.0, y + STRIP_BACKGROUND.1))])?;
+            self.m.call(place, &[background, super::pack((x + background_offset.0, y + background_offset.1))])?;
         }
-        Ok(())
+        Ok((x, y))
     }
 }
 
 pub(super) fn sync(m: &Memory, live: &mut Live, idler: usize, specs: &[EntrySpec]) {
-    reconcile(&mut GameStrip { m }, live, idler, specs);
+    let layout = current_layout();
+    reconcile_with_layout(&mut GameStrip { m }, live, idler, specs, layout);
 }
 
 pub(super) fn retire(m: &Memory, live: &mut Live, gone: impl Fn(&Entry) -> bool) -> Result<()> {
     retire_with(&mut GameStrip { m }, live, gone)
 }
 
+#[cfg(test)]
 pub(super) fn reconcile(native: &mut impl StripNative, live: &mut Live, idler: usize, specs: &[EntrySpec]) {
+    reconcile_with_layout(native, live, idler, specs, StripLayout::vanilla());
+}
+
+pub(super) fn reconcile_with_layout(native: &mut impl StripNative, live: &mut Live, idler: usize, specs: &[EntrySpec], mut layout: StripLayout) {
     let strip = match native.strip(idler) {
         Ok(Some(strip)) => strip,
         Ok(None) => return,
@@ -152,9 +303,16 @@ pub(super) fn reconcile(native: &mut impl StripNative, live: &mut Live, idler: u
             }
         }
     }
+    let live_pair = match (native.vanilla_button_placed(strip, 1), native.vanilla_button_placed(strip, 2)) {
+        (Ok(Some(p1)), Ok(Some(p2))) => {
+            let step = (p2.0 - p1.0, p2.1 - p1.1);
+            (step != (0, 0) && step.0.abs() <= 250 && step.1.abs() <= 250).then_some((p1, step))
+        }
+        _ => None,
+    };
     let mut slot = used as i32;
     for spec in specs {
-        match place_one(native, live, strip, spec, slot) {
+        match place_one(native, live, strip, spec, slot, &mut layout, live_pair) {
             Ok(placed_in_slot) => {
                 if placed_in_slot {
                     slot += 1;
@@ -165,7 +323,15 @@ pub(super) fn reconcile(native: &mut impl StripNative, live: &mut Live, idler: u
     }
 }
 
-fn place_one(native: &mut impl StripNative, live: &mut Live, strip: usize, spec: &EntrySpec, slot: i32) -> Result<bool> {
+fn place_one(
+    native: &mut impl StripNative,
+    live: &mut Live,
+    strip: usize,
+    spec: &EntrySpec,
+    slot: i32,
+    layout: &mut StripLayout,
+    live_pair: Option<((i32, i32), (i32, i32))>,
+) -> Result<bool> {
     let (button_name, background_name) = super::entry_names(&spec.id, &spec.window);
     let Some((button, background, number)) = native.find_entry(strip, &button_name, &background_name)? else {
         return Ok(false);
@@ -215,14 +381,25 @@ fn place_one(native: &mut impl StripNative, live: &mut Live, strip: usize, spec:
     if background != 0 {
         native.apply(&mut bound.background, &Shown { visible: Some(spec.resolved.visible), ..Default::default() })?;
     }
-    let number_text = if spec.resolved.visible { spec.resolved.text.clone() } else { String::new() };
-    let number_at = (STRIP_FIRST.0 - STRIP_STEP * slot - 4, STRIP_FIRST.1 + 40);
-    native.show_number(bound.number, &mut bound.number_text, number_text, number_at)?;
     if !spec.resolved.visible {
+        native.show_number(bound.number, &mut bound.number_text, String::new(), layout.number_at(slot))?;
         return Ok(false);
     }
-    let at = (STRIP_FIRST.0 - STRIP_STEP * slot, STRIP_FIRST.1);
-    native.place(button, background, at)?;
+    let mut at = layout.button_at(slot);
+    let resolved = native.place(button, background, at, layout.background_offset)?;
+    if let Some((live_p1, live_step)) = live_pair {
+        // Reconcile against the live `f_button_1`/`f_button_2` resolved places
+        // in case a UI mod used `if_resolution` or moved slots dynamically.
+        let anchor = (resolved.0 - at.0, resolved.1 - at.1);
+        let live_first = (live_p1.0 - anchor.0, live_p1.1 - anchor.1);
+        if layout.first_button != live_first || layout.step != live_step {
+            layout.first_button = live_first;
+            layout.step = live_step;
+            at = layout.button_at(slot);
+            native.place(button, background, at, layout.background_offset)?;
+        }
+    }
+    native.show_number(bound.number, &mut bound.number_text, spec.resolved.text.clone(), layout.number_at(slot))?;
     Ok(true)
 }
 
@@ -242,17 +419,26 @@ mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct PlacedEntry {
+        at: (i32, i32),
+        background: usize,
+        background_offset: (i32, i32),
+    }
+
     #[derive(Default)]
     struct RecordingStrip {
         strip: usize,
         vanilla_used: usize,
+        anchor: (i32, i32),
+        live_vanilla_buttons: HashMap<usize, (i32, i32)>,
         missing_number: HashSet<String>,
         objects: HashMap<(usize, String), (usize, usize, usize)>,
         next_object: usize,
         linked: HashSet<usize>,
         applied: HashMap<usize, Shown>,
         numbers: HashMap<usize, (String, (i32, i32))>,
-        placed: HashMap<usize, ((i32, i32), usize)>,
+        placed: HashMap<usize, PlacedEntry>,
         calls: Vec<&'static str>,
         fail_step: Option<usize>,
     }
@@ -314,6 +500,10 @@ mod tests {
             Ok(index <= self.vanilla_used)
         }
 
+        fn vanilla_button_placed(&mut self, _: usize, index: usize) -> Result<Option<(i32, i32)>> {
+            Ok(self.live_vanilla_buttons.get(&index).copied())
+        }
+
         fn find_entry(&mut self, strip: usize, button_name: &str, _: &str) -> Result<Option<(usize, usize, usize)>> {
             self.step("find")?;
             if self.missing_number.contains(button_name) {
@@ -334,10 +524,10 @@ mod tests {
             Ok(())
         }
 
-        fn place(&mut self, button: usize, background: usize, at: (i32, i32)) -> Result<()> {
+        fn place(&mut self, button: usize, background: usize, at: (i32, i32), background_offset: (i32, i32)) -> Result<(i32, i32)> {
             self.step("place")?;
-            self.placed.insert(button, (at, background));
-            Ok(())
+            self.placed.insert(button, PlacedEntry { at, background, background_offset });
+            Ok((self.anchor.0 + at.0, self.anchor.1 + at.1))
         }
     }
 
@@ -363,12 +553,13 @@ mod tests {
         let mut native = RecordingStrip::new(10, 2);
         let mut live = Live::default();
         let mut specs = vec![spec(0, "alpha", "tools", true, true, "12", "Alpha Tools"), spec(1, "beta", "ledger", true, false, "0", "Beta Disabled")];
+        let vanilla = StripLayout::vanilla();
         reconcile(&mut native, &mut live, 1, &specs);
         assert_eq!(live.entries.len(), 2);
         let (first_btn, second_btn) = (live.entries[0].element.object, live.entries[1].element.object);
-        assert_eq!(native.placed[&first_btn].0, (STRIP_FIRST.0 - STRIP_STEP * 2, STRIP_FIRST.1));
-        assert_eq!(native.placed[&second_btn].0, (STRIP_FIRST.0 - STRIP_STEP * 3, STRIP_FIRST.1));
-        assert_eq!(native.numbers[&live.entries[0].number], ("12".into(), (STRIP_FIRST.0 - STRIP_STEP * 2 - 4, STRIP_FIRST.1 + 40)));
+        assert_eq!(native.placed[&first_btn].at, vanilla.button_at(2));
+        assert_eq!(native.placed[&second_btn].at, vanilla.button_at(3));
+        assert_eq!(native.numbers[&live.entries[0].number], ("12".into(), vanilla.number_at(2)));
         assert_eq!(native.applied[&second_btn].enabled, Some(false));
         assert_eq!(live.entries[1].element.tooltip(), Some(b"Beta Disabled".as_slice()));
 
@@ -379,7 +570,7 @@ mod tests {
         assert!(!native.placed.contains_key(&first_btn));
         assert_eq!(live.entries[0].element.tooltip(), None);
         assert_eq!(native.numbers[&live.entries[0].number].0, "");
-        assert_eq!(native.placed[&second_btn].0, (STRIP_FIRST.0 - STRIP_STEP * 2, STRIP_FIRST.1));
+        assert_eq!(native.placed[&second_btn].at, vanilla.button_at(2));
 
         // Strip destruction unsubscribes only that strip's entries; rebuilding rebinds.
         retire_with(&mut native, &mut live, |e| e.strip == 10).unwrap();
@@ -394,6 +585,52 @@ mod tests {
     }
 
     #[test]
+    fn strip_layout_parses_2k_and_4k_menubar_and_reconciles_live_if_resolution_slots() {
+        let ui_2k = r#"guiTypes = { windowType = { name = "floating_buttons"
+            iconType = { name = "menubar_floating_bg_1" position = { x = -435 y = -43 } Orientation = "LOWER_RIGHT" }
+            instantTextBoxType = { name = "floating_number_1" position = { x = -437 y = -21 } font = "vic_18" maxWidth = 60 maxHeight = 39 Orientation = "LOWER_RIGHT" }
+            guiButtonType = { name = "f_button_1" position = { x = -432 y = -69 } Orientation = "LOWER_RIGHT" }
+            guiButtonType = { name = "f_button_2" position = { x = -486 y = -69 } Orientation = "LOWER_RIGHT" }
+        } }"#;
+        let tokens = pdx::tokenize(ui_2k);
+        let block = pdx::find_window(ui_2k, &tokens, "floating_buttons").unwrap();
+        let layout_2k = StripLayout::from_window(ui_2k, &tokens, block);
+        assert_eq!(layout_2k.first_button, (-432, -69));
+        assert_eq!(layout_2k.step, (-54, 0));
+        assert_eq!(layout_2k.background_offset, (-3, 26));
+        assert_eq!(layout_2k.number_offset, (-5, 48));
+        assert_eq!(layout_2k.number_size, (60, 39));
+        assert_eq!(layout_2k.image_scale, Some(1.2));
+        assert_eq!(layout_2k.button_at(2), (-540, -69));
+        assert_eq!(layout_2k.number_at(2), (-545, -21));
+
+        // Wider spacing without vertical scaling keeps image_scale unset.
+        let wide_only = r#"guiTypes = { windowType = { name = "floating_buttons"
+            iconType = { name = "menubar_floating_bg_1" position = { x = -432 y = -36 } Orientation = "LOWER_RIGHT" }
+            guiButtonType = { name = "f_button_1" position = { x = -430 y = -58 } Orientation = "LOWER_RIGHT" }
+            guiButtonType = { name = "f_button_2" position = { x = -484 y = -58 } Orientation = "LOWER_RIGHT" }
+        } }"#;
+        let tokens_w = pdx::tokenize(wide_only);
+        let block_w = pdx::find_window(wide_only, &tokens_w, "floating_buttons").unwrap();
+        let layout_w = StripLayout::from_window(wide_only, &tokens_w, block_w);
+        assert_eq!(layout_w.image_scale, None);
+
+        // Even if parsed layout was vanilla (e.g. due to `if_resolution`), live
+        // `f_button_1`/`f_button_2` positions pull entry buttons into exact alignment.
+        let mut native = RecordingStrip::new(10, 2);
+        native.anchor = (2560, 1440);
+        native.live_vanilla_buttons.insert(1, (2560 - 450, 1440 - 69));
+        native.live_vanilla_buttons.insert(2, (2560 - 504, 1440 - 69));
+        let mut live = Live::default();
+        let specs = vec![spec(0, "conv", "tools", true, true, "7", "Tools")];
+        reconcile_with_layout(&mut native, &mut live, 1, &specs, StripLayout::vanilla());
+        let btn = live.entries[0].element.object;
+        assert_eq!(native.placed[&btn].at, (-558, -69));
+        assert_eq!(native.placed[&btn].background_offset, StripLayout::vanilla().background_offset);
+        assert_eq!(native.numbers[&live.entries[0].number].1, (-562, -29));
+    }
+
+    #[test]
     fn failed_entry_steps_isolate_other_entries_and_clean_up_partial_subscriptions() {
         let specs = vec![spec(0, "alpha", "tools", true, true, "5", "Alpha"), spec(1, "beta", "ledger", true, true, "9", "Beta")];
         // A broken first entry does not prevent the second entry from placing in slot 0.
@@ -404,7 +641,7 @@ mod tests {
         reconcile(&mut broken, &mut live, 1, &specs);
         assert_eq!(live.entries.len(), 1);
         assert_eq!(live.entries[0].window, "ledger");
-        assert_eq!(broken.placed[&live.entries[0].element.object].0, STRIP_FIRST);
+        assert_eq!(broken.placed[&live.entries[0].element.object].at, StripLayout::vanilla().first_button);
 
         // Inject failure at every step (including `link` after native retention) and verify zero leaked subscriptions.
         let mut baseline = RecordingStrip::new(10, 1);
