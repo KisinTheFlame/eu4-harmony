@@ -29,6 +29,7 @@ use eu4_harmony_core_native::objects::{
     campaign::{
         functions::{MAKE_NAMES, REBUILD_PROVINCE_MODIFIERS},
         globals::WORLD,
+        world::MULTIPLAYER as WORLD_MULTIPLAYER,
     },
 };
 use eu4_harmony_core_native::points::{Function, Point};
@@ -39,6 +40,14 @@ const ON_SAVE_CLICK: usize = 0x11305a0;
 const REVERT_SAVE: usize = 0x112aba0;
 const IS_SAVE_COMPATIBLE: usize = 0xb29ca0;
 const SAVE_ENTRY_VTABLE: usize = 0x1d65e28;
+const SETUP_APPLY_LOADED_SAVE: usize = 0x110d760;
+const SETUP_ENQUEUE_LOAD_CMD: usize = 0x1133815;
+const SETUP_ENQUEUE_LOAD_NEXT: usize = 0x113381c;
+const SAVE_ENTRY_IS_DIR: usize = 0xa0;
+const SAVE_ENTRY_META: usize = 0xa8;
+const SAVE_ENTRY_IS_CLOUD: usize = 0x1a8;
+const SAVE_ENTRY_PATH: usize = 0x280;
+const SAVE_ENTRY_PATH_LEN: usize = SAVE_ENTRY_PATH + 0x10;
 
 const RESET_HISTORY_LOAD: usize = 0x21048e;
 const RESET_HISTORY_SKIP: usize = 0x21052d;
@@ -60,14 +69,22 @@ const REVERT_MAP_NAMES_NEXT: usize = 0x112ae99;
 type OnSaveClick = unsafe extern "C" fn(usize, usize, u8);
 type RevertSave = unsafe extern "C" fn(usize, u8);
 type IsSaveCompatible = unsafe extern "C" fn(usize) -> u8;
+type SetupApplyLoadedSave = unsafe extern "C" fn(usize, usize, usize, u8);
 
 static ORIGINAL_ON_SAVE_CLICK: Function<OnSaveClick> = Function::new();
 static ORIGINAL_REVERT_SAVE: Function<RevertSave> = Function::new();
 static IS_SAVE_COMPATIBLE_FN: Function<IsSaveCompatible> = Function::new();
+static ORIGINAL_APPLY_LOADED_SAVE: Function<SetupApplyLoadedSave> = Function::new();
 
 thread_local! {
     static SWITCHING_TO_COMPATIBLE_SAVE: Cell<bool> = const { Cell::new(false) };
     static SKIPPING_REVERT_REFRESH: Cell<bool> = const { Cell::new(false) };
+    static LOAD_ENQUEUED_IN_CLICK: Cell<bool> = const { Cell::new(false) };
+    /// `setup` pointer passed to `0x112aba0` when we skipped its history and
+    /// modifier rebuilds. Cleared once a save finishes loading or a full revert
+    /// runs; used to restore a clean world if the clicked save fails to enqueue
+    /// or fails inside `0x110d760 -> 0xd84b80`.
+    static PENDING_RECOVER_SETUP: Cell<usize> = const { Cell::new(0) };
 }
 
 resume!(RESET_HISTORY_RESUME: RESET_HISTORY_LOAD_AT = RESET_HISTORY_LOAD, RESET_HISTORY_SKIP_AT = RESET_HISTORY_SKIP);
@@ -75,6 +92,7 @@ resume!(RESET_COUNTRY_RESUME: RESET_COUNTRY_BODY_AT = RESET_COUNTRY_LOOP_BODY, R
 resume!(RESET_PROV_RESUME: RESET_PROV_NEXT_AT = RESET_PROV_MOD_NEXT);
 resume!(ACTIVE_REFRESH_RESUME: ACTIVE_REFRESH_CONT_AT = ACTIVE_REFRESH_LOOP_CONT, ACTIVE_REFRESH_DONE_AT = ACTIVE_REFRESH_LOOP_DONE);
 resume!(REVERT_NAMES_RESUME: REVERT_NAMES_NEXT_AT = REVERT_MAP_NAMES_NEXT);
+resume!(ENQUEUE_LOAD_RESUME: ENQUEUE_LOAD_NEXT_AT = SETUP_ENQUEUE_LOAD_NEXT);
 
 pub const SPEED_UP: SpeedUp = SpeedUp::new("save-switch-reset", "loading", points, false);
 
@@ -97,6 +115,25 @@ fn points() -> Vec<Point> {
         Point::keep(IS_SAVE_COMPATIBLE, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 41 56 41 57 48 83 ec 60 48 8b e9", "save meta compatibility check")
             .recorded(IS_SAVE_COMPATIBLE_FN.slot()),
         Point::keep(0x11bfa05usize, "48 8d 05 1c 64 ba 00 48 89 06", "save entry vtable reference").uses(&[SAVE_ENTRY_VTABLE]),
+        Point::keep(0x1130915usize, "80 b9 a0 00 00 00 00 74 61", "save entry directory flag read").uses(&[SAVE_ENTRY_IS_DIR]),
+        Point::keep(0x1130b3ausize, "49 8d 8d a8 00 00 00 e8 5a 91 9f ff", "save entry meta compatibility call").uses(&[SAVE_ENTRY_META]),
+        Point::keep(0x1130b46usize, "49 8d 95 80 02 00 00", "save entry path string address").uses(&[SAVE_ENTRY_PATH]),
+        Point::keep(0x1130b60usize, "45 0f b6 85 a8 01 00 00", "save entry cloud flag read").uses(&[SAVE_ENTRY_IS_CLOUD]),
+        Point::replace(
+            SETUP_APPLY_LOADED_SAVE,
+            "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8d 6c 24 b0 48 81 ec 50 01 00 00",
+            "setup screen apply loaded save",
+            setup_apply_loaded_save as SetupApplyLoadedSave,
+            &ORIGINAL_APPLY_LOADED_SAVE,
+        ),
+        Point::jump(
+            SETUP_ENQUEUE_LOAD_CMD,
+            "c7 40 44 bd 37 00 00",
+            "setup screen enqueues save load command",
+            enqueue_load_stub as *const () as usize,
+            &ENQUEUE_LOAD_RESUME,
+        ),
+        Point::keep(SETUP_ENQUEUE_LOAD_NEXT, "48 c7 40 48 ff ff 00 00 48 8d 0d 5d b3 b1 00", "setup screen continues enqueueing save load command"),
         Point::jump(
             RESET_GAME_HISTORY_CHECK,
             "45 84 ed 0f 85 9f 00 00 00",
@@ -168,7 +205,7 @@ unsafe fn is_compatible_local_save_click(clicked_button: usize) -> bool {
         return false;
     }
     // Single-player only (`world+0x747c == 0`) with a save currently loaded (`world+0x7480 != 0`).
-    if ((world + 0x747c) as *const i32).read() != 0 || ((world + 0x7480) as *const u8).read() == 0 {
+    if ((world + WORLD_MULTIPLAYER) as *const i32).read() != 0 || ((world + 0x7480) as *const u8).read() == 0 {
         return false;
     }
     let entry = ((clicked_button + 0x10) as *const usize).read();
@@ -179,20 +216,45 @@ unsafe fn is_compatible_local_save_click(clicked_button: usize) -> bool {
         return false;
     }
     // `*(entry + 0xa0) == 0` -> save file (not a directory entry).
-    if ((entry + 0xa0) as *const u8).read() != 0 {
+    if ((entry + SAVE_ENTRY_IS_DIR) as *const u8).read() != 0 {
+        return false;
+    }
+    // `*(entry + 0x1a8) == 0` -> local save (cloud saves may fail remote reads).
+    if ((entry + SAVE_ENTRY_IS_CLOUD) as *const u8).read() != 0 {
+        return false;
+    }
+    // Non-empty path `std::string` at `entry + 0x280` (length at `+0x10`).
+    if ((entry + SAVE_ENTRY_PATH_LEN) as *const usize).read() == 0 {
         return false;
     }
     // `0xb29ca0(entry + 0xa8) != 0` -> compatible version, so `0x1130bb0` will
     // load directly without presenting a Cancel confirmation dialog.
-    IS_SAVE_COMPATIBLE_FN.get()(entry + 0xa8) != 0
+    IS_SAVE_COMPATIBLE_FN.get()(entry + SAVE_ENTRY_META) != 0
+}
+
+unsafe fn recover_skipped_revert(setup: usize) {
+    let _switch_guard = FlagGuard::set(&SWITCHING_TO_COMPATIBLE_SAVE, false);
+    let _skip_guard = FlagGuard::set(&SKIPPING_REVERT_REFRESH, false);
+    ORIGINAL_REVERT_SAVE.get()(setup, 0);
 }
 
 #[called_by_game]
 unsafe extern "C" fn on_save_click(setup: usize, clicked_button: usize, is_deferred: u8) {
     eu4_harmony_core_base::guarded("save switch click", || {
         let fast = is_deferred == 0 && is_compatible_local_save_click(clicked_button);
-        let _guard = FlagGuard::set(&SWITCHING_TO_COMPATIBLE_SAVE, fast);
+        let _switch_guard = FlagGuard::set(&SWITCHING_TO_COMPATIBLE_SAVE, fast);
+        let _enqueue_guard = FlagGuard::set(&LOAD_ENQUEUED_IN_CLICK, false);
         ORIGINAL_ON_SAVE_CLICK.get()(setup, clicked_button, is_deferred);
+        // If we skipped the revert refresh on this click yet no `0x37bd` load
+        // command was enqueued (e.g. file vanished after list scan), run a full
+        // revert immediately so the setup screen never stays half-reset.
+        let enqueued = LOAD_ENQUEUED_IN_CLICK.try_with(Cell::get).unwrap_or(false);
+        if fast && !enqueued {
+            let recover = PENDING_RECOVER_SETUP.try_with(|c| c.replace(0)).unwrap_or(0);
+            if recover != 0 {
+                recover_skipped_revert(recover);
+            }
+        }
     });
 }
 
@@ -201,11 +263,33 @@ unsafe extern "C" fn revert_save(setup: usize, without_history: u8) {
     eu4_harmony_core_base::guarded("save switch revert", || {
         let switching = SWITCHING_TO_COMPATIBLE_SAVE.try_with(Cell::get).unwrap_or(false);
         let _guard = switching.then(|| FlagGuard::set(&SKIPPING_REVERT_REFRESH, true));
+        let _ = PENDING_RECOVER_SETUP.try_with(|c| c.set(if switching { setup } else { 0 }));
         // Keep `without_history` intact so `0x112aba0` preserves `world+0xa50`
         // (local human player slots); history loading inside `0x210000` is
         // skipped at `0x210485` instead.
         ORIGINAL_REVERT_SAVE.get()(setup, without_history);
     });
+}
+
+#[called_by_game]
+unsafe extern "C" fn setup_apply_loaded_save(setup_offset: usize, a2: usize, a3: usize, a4: u8) {
+    eu4_harmony_core_base::guarded("save switch apply loaded save", || {
+        ORIGINAL_APPLY_LOADED_SAVE.get()(setup_offset, a2, a3, a4);
+        let recover = PENDING_RECOVER_SETUP.try_with(|c| c.replace(0)).unwrap_or(0);
+        if recover != 0 {
+            let m = eu4_harmony_core_native::hooked_memory();
+            let world = (m.at(WORLD) as *const usize).read();
+            let loaded = world != 0 && ((world + 0x7480) as *const u8).read() != 0;
+            if !loaded {
+                recover_skipped_revert(recover);
+            }
+        }
+    });
+}
+
+#[called_by_game]
+extern "C" fn mark_load_enqueued() {
+    let _ = LOAD_ENQUEUED_IN_CLICK.try_with(|c| c.set(true));
 }
 
 #[called_by_game]
@@ -222,11 +306,10 @@ unsafe extern "C" fn maybe_rebuild_prov_mods(prov: usize) {
 }
 
 #[called_by_game]
-unsafe extern "C" fn maybe_build_map_names(map_gfx: usize, flag: u8) {
+unsafe extern "C" fn maybe_build_map_names(map_gfx: usize, level: u32, force: u8) {
     if !SKIPPING_REVERT_REFRESH.try_with(Cell::get).unwrap_or(false) {
         let m = eu4_harmony_core_native::hooked_memory();
-        let make_names: unsafe extern "C" fn(usize, u8) = std::mem::transmute(m.at(MAKE_NAMES.rva()));
-        make_names(map_gfx, flag);
+        let _ = MAKE_NAMES.call(&m, [map_gfx, level as usize, force as usize]);
     }
 }
 
@@ -301,5 +384,17 @@ extern "C" fn revert_map_names_stub() {
         "jmp qword ptr [rip + {next}]",
         maybe_names = sym maybe_build_map_names,
         next = sym REVERT_NAMES_NEXT_AT,
+    );
+}
+
+/// Replaces `mov dword ptr [rax+0x44], 0x37bd` at `0x1133815`.
+#[unsafe(naked)]
+extern "C" fn enqueue_load_stub() {
+    std::arch::naked_asm!(
+        "mov dword ptr [rax + 0x44], 0x37bd",
+        call_rust!(call mark),
+        "jmp qword ptr [rip + {next}]",
+        mark = sym mark_load_enqueued,
+        next = sym ENQUEUE_LOAD_NEXT_AT,
     );
 }
