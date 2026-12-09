@@ -14,15 +14,74 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::Mutex;
 use std::time::Instant;
 
+/// Per-crossing counters aggregated over a logging window or dev session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CrossingStat {
+    into: usize,
+    times: u64,
+    held_us: u64,
+    /// Hits that occurred while a different crossing was already holding back
+    /// L1 presentation, so their hold-back duration was attributed to that
+    /// earlier crossing.
+    masked: u64,
+}
+
+impl CrossingStat {
+    fn rva(&self, base: usize) -> usize {
+        self.into.wrapping_sub(base)
+    }
+
+    fn format(&self, base: usize) -> String {
+        let rva = self.rva(base);
+        let held_ms = self.held_us as f64 / 1000.0;
+        if self.masked > 0 {
+            format!("{rva:#x} {}x {held_ms:.0} ms ({} masked)", self.times, self.masked)
+        } else {
+            format!("{rva:#x} {}x {held_ms:.0} ms", self.times)
+        }
+    }
+}
+
+/// Summary drained from [`CrossingsTracker`] for the periodic drawing log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CrossingsLog {
+    pub(super) taken: u64,
+    /// Top 3 crossings by total hold-back duration (tie-broken by frequency,
+    /// then RVA).
+    pub(super) held_longest: String,
+    /// Remaining crossings omitted from `held_longest` (when more than 3
+    /// distinct crossings fired in the window), sorted by frequency descending
+    /// so masked high-frequency crossings never disappear behind the top-3
+    /// hold-back cutoff.
+    pub(super) other_by_count: String,
+}
+
+fn add_stat(list: &mut Vec<CrossingStat>, into: usize, times: u64, held_us: u64, masked: u64) {
+    match list.iter_mut().find(|c| c.into == into) {
+        Some(c) => {
+            c.times += times;
+            c.held_us += held_us;
+            c.masked += masked;
+        }
+        None => list.push(CrossingStat { into, times, held_us, masked }),
+    }
+}
+
+fn format_by_frequency(stats: &mut [CrossingStat], base: usize) -> String {
+    stats.sort_by_key(|c| (std::cmp::Reverse(c.times), std::cmp::Reverse(c.held_us), c.rva(base)));
+    stats.iter().map(|c| c.format(base)).collect::<Vec<_>>().join(", ")
+}
+
 /// Tracks crossings that invalidate the prepared frame until the next update
-/// and aggregates crossing counts and hold-back durations for the log.
+/// and aggregates crossing counts, hold-back durations, and masked hits for
+/// the log.
 struct CrossingsTracker {
     changed: AtomicBool,
     held_back_by: Mutex<Option<(usize, Instant)>>,
     taken: AtomicU64,
-    by_crossing: Mutex<Vec<(usize, u64, u64)>>,
+    by_crossing: Mutex<Vec<CrossingStat>>,
     #[cfg(feature = "dev")]
-    seen_for_dev: Mutex<Vec<(usize, u64)>>,
+    seen_for_dev: Mutex<Vec<CrossingStat>>,
 }
 
 impl CrossingsTracker {
@@ -38,10 +97,14 @@ impl CrossingsTracker {
     }
 
     fn record_crossing(&self, into: usize, now: Instant, took_lock: bool) {
-        if !self.changed.swap(true, Ordering::AcqRel) {
+        let masked = if !self.changed.swap(true, Ordering::AcqRel) {
             *self.held_back_by.lock().unwrap_or_else(|e| e.into_inner()) = Some((into, now));
-        }
-        self.count(into, 1, 0);
+            0
+        } else {
+            let holder = self.held_back_by.lock().unwrap_or_else(|e| e.into_inner()).map(|(h, _)| h);
+            u64::from(holder.is_some_and(|h| h != into))
+        };
+        self.count(into, 1, 0, masked);
         if took_lock {
             self.taken.fetch_add(1, Ordering::Relaxed);
         }
@@ -69,7 +132,7 @@ impl CrossingsTracker {
     }
 
     fn record_lock_order(&self, into: usize, took_lock: bool) {
-        self.count(into, 1, 0);
+        self.count(into, 1, 0, 0);
         if took_lock {
             self.taken.fetch_add(1, Ordering::Relaxed);
         }
@@ -81,8 +144,9 @@ impl CrossingsTracker {
 
     fn frame_prepared(&self, now: Instant) {
         self.changed.store(false, Ordering::Release);
-        if let Some((into, at)) = self.held_back_by.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            self.count(into, 0, now.saturating_duration_since(at).as_micros() as u64);
+        let held = self.held_back_by.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((into, at)) = held {
+            self.count(into, 0, now.saturating_duration_since(at).as_micros() as u64, 0);
         }
     }
 
@@ -91,42 +155,29 @@ impl CrossingsTracker {
         self.held_back_by.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
-    fn count(&self, into: usize, times: u64, held: u64) {
+    fn count(&self, into: usize, times: u64, held_us: u64, masked: u64) {
         let mut by = self.by_crossing.lock().unwrap_or_else(|e| e.into_inner());
-        match by.iter_mut().find(|c| c.0 == into) {
-            Some(c) => {
-                c.1 += times;
-                c.2 += held;
-            }
-            None => by.push((into, times, held)),
-        }
+        add_stat(&mut by, into, times, held_us, masked);
         #[cfg(feature = "dev")]
-        if times > 0 && LOG_RENDERER_FALLBACKS.load(Ordering::Acquire) {
+        if (times > 0 || held_us > 0 || masked > 0) && LOG_RENDERER_FALLBACKS.load(Ordering::Acquire) {
             let mut seen = self.seen_for_dev.lock().unwrap_or_else(|e| e.into_inner());
-            match seen.iter_mut().find(|c| c.0 == into) {
-                Some(c) => c.1 += times,
-                None => seen.push((into, times)),
-            }
+            add_stat(&mut seen, into, times, held_us, masked);
         }
     }
 
     #[cfg(feature = "dev")]
     fn take_seen_for_dev(&self, base: usize) -> String {
         let mut seen = std::mem::take(&mut *self.seen_for_dev.lock().unwrap_or_else(|e| e.into_inner()));
-        seen.sort_by_key(|&(into, _)| into);
-        seen.into_iter().map(|(into, times)| format!("{:#x} {times}x", into.wrapping_sub(base))).collect::<Vec<_>>().join(", ")
+        format_by_frequency(&mut seen, base)
     }
 
-    fn logged(&self, base: usize) -> (u64, String) {
+    fn logged(&self, base: usize) -> CrossingsLog {
         let mut by = std::mem::take(&mut *self.by_crossing.lock().unwrap_or_else(|e| e.into_inner()));
-        by.sort_by_key(|c| std::cmp::Reverse(c.2));
-        let longest = by
-            .iter()
-            .take(3)
-            .map(|&(into, times, held)| format!("{:#x} {times}x {:.0} ms", into.wrapping_sub(base), held as f64 / 1000.0))
-            .collect::<Vec<_>>()
-            .join(", ");
-        (self.taken.swap(0, Ordering::Relaxed), longest)
+        by.sort_by_key(|c| (std::cmp::Reverse(c.held_us), std::cmp::Reverse(c.times), c.rva(base)));
+        let split = by.len().min(3);
+        let held_longest = by[..split].iter().map(|c| c.format(base)).collect::<Vec<_>>().join(", ");
+        let other_by_count = if by.len() > split { format_by_frequency(&mut by[split..], base) } else { String::new() };
+        CrossingsLog { taken: self.taken.swap(0, Ordering::Relaxed), held_longest, other_by_count }
     }
 }
 
@@ -649,21 +700,24 @@ static SUMMARY_LOGGED_TOTAL: AtomicU64 = AtomicU64::new(0);
 pub(super) fn clear() {
     #[cfg(feature = "dev")]
     if LOG_RENDERER_FALLBACKS.load(Ordering::Acquire) {
-        let by = TRACKER.by_crossing.lock().unwrap_or_else(|e| e.into_inner());
-        let total: u64 = by.iter().map(|&(_, times, _)| times).sum();
-        if total > 0 && SUMMARY_LOGGED_TOTAL.swap(total, Ordering::Relaxed) != total {
+        let snapshot = {
+            let by = TRACKER.by_crossing.lock().unwrap_or_else(|e| e.into_inner());
+            let total: u64 = by.iter().map(|c| c.times).sum();
+            (total > 0 && SUMMARY_LOGGED_TOTAL.swap(total, Ordering::Relaxed) != total).then(|| by.clone())
+        };
+        if let Some(mut snapshot) = snapshot {
             let base = eu4_harmony_core_native::hooked_memory().at(0usize);
-            let summary: Vec<String> = by.iter().map(|&(into, times, _)| format!("{:#x} {times}x", into.wrapping_sub(base))).collect();
-            log!("drawing: crossings summary: {}", summary.join(", "));
+            let summary = format_by_frequency(&mut snapshot, base);
+            log!("drawing: crossings summary: {summary}");
         }
     }
     TRACKER.clear();
 }
 
-/// The crossings since the last log: how many took the lock in a day, and
-/// the three that held the frames back longest, the RVA crossed into, the
-/// times, the milliseconds held back.
-pub(super) fn logged(base: usize) -> (u64, String) {
+/// The crossings since the last log: how many took the lock in a day, the
+/// three that held frames back longest, and any remaining crossings sorted by
+/// frequency descending.
+pub(super) fn logged(base: usize) -> CrossingsLog {
     TRACKER.logged(base)
 }
 
@@ -737,8 +791,63 @@ mod tests {
         assert_eq!(tracker.holding_back(), Some(0x1400_1234));
         tracker.frame_prepared(start + Duration::from_millis(12));
         assert_eq!(tracker.holding_back(), None);
-        let (taken, summary) = tracker.logged(0x1400_0000);
-        assert_eq!(taken, 1);
-        assert!(summary.contains("0x1234 1x 12 ms"), "{summary}");
+        let log = tracker.logged(0x1400_0000);
+        assert_eq!(log.taken, 1);
+        assert_eq!(log.held_longest, "0x1234 1x 12 ms");
+        assert!(log.other_by_count.is_empty());
+    }
+
+    #[test]
+    fn tracker_surfaces_masked_and_high_frequency_overflow_crossings() {
+        let tracker = CrossingsTracker::new();
+        let base = 0x1400_0000;
+        let t0 = Instant::now();
+
+        // Day 1: 0x100 initiates hold-back; repeated self-hits are NOT masked,
+        // while distinct secondary crossings 0x200 and 0x300 ARE masked.
+        tracker.record_crossing(base + 0x100, t0, true);
+        tracker.record_crossing(base + 0x100, t0 + Duration::from_millis(1), false);
+        tracker.record_crossing(base + 0x200, t0 + Duration::from_millis(2), false);
+        tracker.record_crossing(base + 0x200, t0 + Duration::from_millis(3), false);
+        tracker.record_crossing(base + 0x200, t0 + Duration::from_millis(4), false);
+        tracker.record_crossing(base + 0x300, t0 + Duration::from_millis(5), false);
+        tracker.frame_prepared(t0 + Duration::from_millis(50));
+
+        // Day 2 & 3: 0x400 initiates hold-back on Day 2 (with 0x500 masked once behind it),
+        // then 0x500 initiates hold-back on Day 3 (partially masked: 1 of 2 hits masked).
+        tracker.record_crossing(base + 0x400, t0 + Duration::from_millis(60), true);
+        tracker.record_crossing(base + 0x500, t0 + Duration::from_millis(62), false);
+        tracker.frame_prepared(t0 + Duration::from_millis(75));
+        tracker.record_crossing(base + 0x500, t0 + Duration::from_millis(80), true);
+        tracker.frame_prepared(t0 + Duration::from_millis(85));
+
+        // Lock-order acquisition counts times without marking masked or holding back.
+        tracker.record_lock_order(base + 0x600, true);
+        tracker.record_lock_order(base + 0x600, true);
+
+        let log = tracker.logged(base);
+        assert_eq!(log.taken, 5);
+        assert_eq!(log.held_longest, "0x100 2x 50 ms, 0x400 1x 15 ms, 0x500 2x 5 ms (1 masked)");
+        assert_eq!(log.other_by_count, "0x200 3x 0 ms (3 masked), 0x600 2x 0 ms, 0x300 1x 0 ms (1 masked)");
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn tracker_dev_seen_sorts_by_frequency_and_keeps_hold_back_and_masked_counts() {
+        static DEV_LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = DEV_LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = LOG_RENDERER_FALLBACKS.swap(true, Ordering::AcqRel);
+        let tracker = CrossingsTracker::new();
+        let base = 0x1400_0000;
+        let t0 = Instant::now();
+
+        tracker.record_crossing(base + 0x900, t0, true);
+        tracker.record_crossing(base + 0x200, t0 + Duration::from_millis(1), false);
+        tracker.record_crossing(base + 0x200, t0 + Duration::from_millis(2), false);
+        tracker.frame_prepared(t0 + Duration::from_millis(20));
+
+        let seen = tracker.take_seen_for_dev(base);
+        LOG_RENDERER_FALLBACKS.store(prev, Ordering::Release);
+        assert_eq!(seen, "0x200 2x 0 ms (2 masked), 0x900 1x 20 ms");
     }
 }
