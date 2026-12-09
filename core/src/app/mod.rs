@@ -232,6 +232,7 @@ fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
     });
     let (game_paths, checked) = dev::speed_switches();
     speed_registry::init(game_paths, checked)?;
+    dev::validate_speed_plan(native::speed_up::game_path(&render::drawing::SPEED_UP))?;
     points::register_checked(&this_build::declared());
     let installed = points::install(m, &this_build::installed(m)).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Points))?;
     dev::after_install();

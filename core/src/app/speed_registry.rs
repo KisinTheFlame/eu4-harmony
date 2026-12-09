@@ -1,61 +1,26 @@
-//! Top-level registry of every speed-up in the core (assembled here so
-//! `speed` and `render` stay independent DAG nodes).
+//! Top-level registry of every speed-up in the core, composed directly from
+//! `eu4_harmony_core_speed::ALL` and `eu4_harmony_core_render::drawing::SPEED_UP`
+//! so `speed` and `render` stay independent DAG nodes without duplicating the
+//! 49 speed-crate entries.
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self, SpeedUp};
 
+const COUNT: usize = eu4_harmony_core_speed::ALL.len() + 1;
+
+const fn build_all() -> [&'static SpeedUp; COUNT] {
+    let mut out: [&'static SpeedUp; COUNT] = [&eu4_harmony_core_render::drawing::SPEED_UP; COUNT];
+    out[0] = eu4_harmony_core_speed::ALL[0];
+    out[1] = &eu4_harmony_core_render::drawing::SPEED_UP;
+    let mut i = 1;
+    while i < eu4_harmony_core_speed::ALL.len() {
+        out[i + 1] = eu4_harmony_core_speed::ALL[i];
+        i += 1;
+    }
+    out
+}
+
 /// Every speed-up, in the order the report names them.
-pub(crate) static ALL: [&SpeedUp; 50] = [
-    &eu4_harmony_core_speed::pops::SPEED_UP,
-    &eu4_harmony_core_render::drawing::SPEED_UP,
-    &eu4_harmony_core_speed::loading::music::SPEED_UP,
-    &eu4_harmony_core_speed::loading::lookups::SPEED_UP,
-    &eu4_harmony_core_speed::loading::children::SPEED_UP,
-    &eu4_harmony_core_speed::loading::province_shapes::SPEED_UP,
-    &eu4_harmony_core_speed::loading::country_distances::SPEED_UP,
-    &eu4_harmony_core_speed::loading::discovery_spread::SPEED_UP,
-    &eu4_harmony_core_speed::loading::province_modifiers::SPEED_UP,
-    &eu4_harmony_core_speed::loading::ui_textures::SPEED_UP,
-    &eu4_harmony_core_speed::loading::flag_atlas::SPEED_UP,
-    &eu4_harmony_core_speed::loading::token_lookup::SPEED_UP,
-    &eu4_harmony_core_speed::loading::opens::SPEED_UP,
-    &eu4_harmony_core_speed::loading::listed::SPEED_UP,
-    &eu4_harmony_core_speed::loading::transfer::SPEED_UP,
-    &eu4_harmony_core_speed::loading::save_input::SPEED_UP,
-    &eu4_harmony_core_speed::loading::save_list::SPEED_UP,
-    &eu4_harmony_core_speed::loading::stack_walks::SPEED_UP,
-    &eu4_harmony_core_speed::loading::naval_supply::SPEED_UP,
-    &eu4_harmony_core_speed::loading::save_switch_reset::SPEED_UP,
-    &eu4_harmony_core_speed::loading::save_parse::SPEED_UP,
-    &eu4_harmony_core_speed::loading::distance_scratch::SPEED_UP,
-    &eu4_harmony_core_speed::loading::parameters::SPEED_UP,
-    &eu4_harmony_core_speed::loading::localisation::SPEED_UP,
-    &eu4_harmony_core_speed::loading::trigger_profile::SPEED_UP,
-    &eu4_harmony_core_speed::loading::loading_screen::SPEED_UP,
-    &eu4_harmony_core_speed::loading::dlc_verify::SPEED_UP,
-    &eu4_harmony_core_speed::saving::background::SPEED_UP,
-    &eu4_harmony_core_speed::saving::stored::SPEED_UP,
-    &eu4_harmony_core_speed::saving::parallel::SPEED_UP,
-    &eu4_harmony_core_speed::saving::sum::SPEED_UP,
-    &eu4_harmony_core_speed::saving::update_thread::SPEED_UP,
-    &eu4_harmony_core_speed::ai_strategy::SPEED_UP,
-    &eu4_harmony_core_speed::army_checks::SPEED_UP,
-    &eu4_harmony_core_speed::support_checks::SPEED_UP,
-    &eu4_harmony_core_speed::settlement_growth::SPEED_UP,
-    &eu4_harmony_core_speed::threat_queries::SPEED_UP,
-    &eu4_harmony_core_speed::modifier_sums::SPEED_UP,
-    &eu4_harmony_core_speed::regiment_upkeep::SPEED_UP,
-    &eu4_harmony_core_speed::daily_strength::SPEED_UP,
-    &eu4_harmony_core_speed::country_knowledge::SPEED_UP,
-    &eu4_harmony_core_speed::opinion_cache::SPEED_UP,
-    &eu4_harmony_core_speed::trade_range::SPEED_UP,
-    &eu4_harmony_core_speed::mercenary_checks::SPEED_UP,
-    &eu4_harmony_core_speed::country_modifier_reset::SPEED_UP,
-    &eu4_harmony_core_speed::trade_node_presence::SPEED_UP,
-    &eu4_harmony_core_speed::nationalism_timeout::SPEED_UP,
-    &eu4_harmony_core_speed::relation_monthly_fast::SPEED_UP,
-    &eu4_harmony_core_speed::army_upkeep_cache::SPEED_UP,
-    &eu4_harmony_core_speed::core_loss_history::SPEED_UP,
-];
+pub(crate) static ALL: [&SpeedUp; COUNT] = build_all();
 
 /// Every speed-up's points: what the offline checks check and the framework
 /// may use, whether startup installs them or not.
@@ -86,18 +51,14 @@ mod tests {
         1u64 << ALL.iter().position(|s| s.name == name).unwrap()
     }
 
+    fn mask_where(pred: impl Fn(&SpeedUp) -> bool) -> u64 {
+        ALL.iter().enumerate().filter(|(_, s)| pred(s)).fold(0u64, |b, (i, _)| b | (1u64 << i))
+    }
+
     #[test]
     fn every_speed_up_has_a_name_of_its_own_and_a_group() {
-        assert_eq!(ALL.len(), eu4_harmony_core_speed::ALL.len() + 1, "speed_registry::ALL must include every speed crate item plus drawing");
+        assert_eq!(ALL.len(), eu4_harmony_core_speed::ALL.len() + 1);
         const { assert!(!eu4_harmony_core_render::drawing::SPEED_UP.checkable, "drawing speed-up is not checkable") };
-        assert_eq!(
-            ALL.iter().filter(|s| s.checkable).count(),
-            eu4_harmony_core_speed::ALL.iter().filter(|s| s.checkable).count(),
-            "every checkable speed-up must live in eu4_harmony_core_speed::ALL"
-        );
-        for s in eu4_harmony_core_speed::ALL {
-            assert!(ALL.iter().any(|r| r.name == s.name), "{} missing from speed_registry::ALL", s.name);
-        }
         for (i, s) in ALL.iter().enumerate() {
             assert!(ALL[..i].iter().all(|t| t.name != s.name), "{} twice", s.name);
             assert!(ALL.iter().all(|t| t.group != s.name), "{} is a group's name too", s.name);
@@ -109,8 +70,7 @@ mod tests {
     #[test]
     fn a_speed_up_is_named_by_its_name_its_group_or_all() {
         let chosen = Chosen::of_list(&ALL, &strings(&["music", "saving"]), &[]).unwrap();
-        let saving = ["background-compression", "stored-copy", "parallel-saves", "save-sum", "update-thread"].iter().fold(0, |b, n| b | bit(n));
-        assert_eq!(chosen.game_paths, bit("music") | saving);
+        assert_eq!(chosen.game_paths, bit("music") | mask_where(|s| s.group == "saving"));
         assert_eq!(Chosen::of_list(&ALL, &strings(&["all"]), &[]).unwrap().game_paths.count_ones() as usize, ALL.len());
         assert_eq!(Chosen::of_list(&ALL, &[], &[]).unwrap(), Chosen::default());
     }
@@ -118,65 +78,10 @@ mod tests {
     #[test]
     fn only_what_can_be_checked_is_and_the_game_s_path_comes_first() {
         let all = Chosen::of_list(&ALL, &[], &strings(&["all"])).unwrap();
-        assert_eq!(
-            all.checked,
-            [
-                "music",
-                "lookups",
-                "country-distances",
-                "discovery-spread",
-                "flag-atlas",
-                "token-lookup",
-                "listed-folders",
-                "script-parameters",
-                "localisation",
-                "trigger-profile",
-                "dlc-verify",
-                "save-list-sort",
-                "naval-supply",
-                "save-parse",
-                "parallel-saves",
-                "army-checks",
-                "support-checks",
-                "settlement-growth",
-                "threat-queries",
-                "modifier-sums",
-                "regiment-upkeep",
-                "daily-strength",
-                "country-knowledge",
-                "opinion-cache",
-                "trade-range",
-                "mercenary-checks",
-                "country-modifier-reset",
-                "trade-node-presence",
-                "nationalism-timeout",
-                "relation-monthly-fast",
-                "army-upkeep-cache",
-                "core-loss-history"
-            ]
-            .iter()
-            .fold(0, |b, n| b | bit(n))
-        );
+        assert_eq!(all.checked, mask_where(|s| s.checkable));
         let both = Chosen::of_list(&ALL, &strings(&["music"]), &strings(&["loading"])).unwrap();
-        assert_eq!(
-            (both.game_paths, both.checked),
-            (
-                bit("music"),
-                bit("lookups")
-                    | bit("country-distances")
-                    | bit("discovery-spread")
-                    | bit("flag-atlas")
-                    | bit("token-lookup")
-                    | bit("listed-folders")
-                    | bit("script-parameters")
-                    | bit("localisation")
-                    | bit("trigger-profile")
-                    | bit("dlc-verify")
-                    | bit("save-list-sort")
-                    | bit("naval-supply")
-                    | bit("save-parse")
-            )
-        );
+        assert_eq!(both.game_paths, bit("music"));
+        assert_eq!(both.checked, mask_where(|s| s.group == "loading" && s.checkable && s.name != "music"));
         assert!(Chosen::of_list(&ALL, &[], &strings(&["children"])).unwrap_err().contains("cannot be checked"));
         assert!(Chosen::of_list(&ALL, &strings(&["muisc"]), &[]).unwrap_err().contains("no speed-up"));
     }
@@ -185,12 +90,10 @@ mod tests {
     fn the_report_names_what_was_chosen() {
         assert!(lines(&ALL, Chosen::default()).is_empty());
         let chosen = Chosen::of_list(&ALL, &strings(&["frames"]), &strings(&["army-checks"])).unwrap();
+        let expected_frames = ALL.iter().filter(|s| s.group == "frames").map(|s| s.name).collect::<Vec<_>>().join(", ");
         assert_eq!(
             lines(&ALL, chosen),
-            [
-                "speed-ups left to the game: pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, opinion-cache, trade-range, mercenary-checks, country-modifier-reset, trade-node-presence, nationalism-timeout, relation-monthly-fast, army-upkeep-cache, core-loss-history",
-                "speed-ups checked against the game: army-checks"
-            ]
+            [format!("speed-ups left to the game: {expected_frames}"), "speed-ups checked against the game: army-checks".to_string()]
         );
     }
 
@@ -201,6 +104,25 @@ mod tests {
             assert!(example.contains(s.name), "{}", s.name);
             assert!(example.contains(&format!("(group \"{}\")", s.group)) || example.contains(&format!("(\"{}\")", s.group)), "{}", s.group);
         }
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn plan_driven_validation_refuses_drawing_tools_when_drawing_is_disabled_by_name_group_or_all() {
+        use eu4_harmony_core_dev::options::Options;
+        use eu4_harmony_core_native::speed_up::SpeedUpPlan;
+        let drawing = &eu4_harmony_core_render::drawing::SPEED_UP;
+        for switch in ["drawing-thread", "frames", "all"] {
+            let text = format!("[crossings]\nenabled = true\n[test-switches]\ngame-paths = [\"{switch}\"]\n");
+            let opts = Options::parse(&text).unwrap();
+            let plan = SpeedUpPlan::new(&ALL, &opts.test_switches.game_paths, &opts.test_switches.checked).unwrap();
+            assert!(plan.is_game_path(drawing), "{switch} should disable drawing-thread");
+            assert!(opts.validate_drawing_speed_up(plan.is_game_path(drawing)).is_err());
+        }
+        let ok_opts = Options::parse("[crossings]\nenabled = true\n[test-switches]\ngame-paths = [\"saving\"]\n").unwrap();
+        let ok_plan = SpeedUpPlan::new(&ALL, &ok_opts.test_switches.game_paths, &ok_opts.test_switches.checked).unwrap();
+        assert!(!ok_plan.is_game_path(drawing));
+        assert!(ok_opts.validate_drawing_speed_up(ok_plan.is_game_path(drawing)).is_ok());
     }
 
     #[cfg(feature = "dev")]
