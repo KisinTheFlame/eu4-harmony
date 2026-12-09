@@ -19,6 +19,7 @@ extern crate eu4_harmony_core_native;
 mod ai_draws;
 mod canal_text;
 mod coalitions;
+mod cursor;
 mod estates;
 mod histories;
 mod history_lists;
@@ -240,6 +241,7 @@ macro_rules! repair_table {
 repair_table! {
     save_checksum::REPAIR,
     canal_text::REPAIR,
+    cursor::REPAIR,
     masks::REPAIR,
     coalitions::REPAIR,
     threat_balance::REPAIR,

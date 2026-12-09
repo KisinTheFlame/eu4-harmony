@@ -985,9 +985,11 @@ fn run_l1_frame(m: &Memory, idler: usize, skip_pacing: bool) {
     drop(_pres);
     // Advance L1 pacing even when held back by a crossing so the Above-Normal
     // OS main thread paces cleanly instead of spinning at 100% CPU against the
-    // simulation thread.
-    if drew || held.is_some() {
-        note_frame_presented(draw_started);
+    // simulation thread (including under `FrameRateLimit::Unlimited`).
+    if drew {
+        note_frame_presented(draw_started, false);
+    } else if held.is_some() {
+        note_frame_presented(draw_started, true);
     }
 }
 
@@ -1108,7 +1110,7 @@ impl FrameHost for LiveHost<'_> {
         });
         run_prepared_draw(self.m, idler, seq, length, false);
         STATS.full_drawn.fetch_add(1, Ordering::Relaxed);
-        note_frame_presented(draw_started);
+        note_frame_presented(draw_started, false);
     }
 
     fn quiesce_gate(&mut self, on_main: bool) {
@@ -1329,9 +1331,11 @@ fn move_camera_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()>
     Ok(())
 }
 
-fn note_frame_presented(draw_started: Instant) {
+fn note_frame_presented(draw_started: Instant, held_back: bool) {
     let chosen = PACING.chosen_limit();
-    if let Some(perf_rate) = INPUT_PACING.with(|p| p.borrow_mut().note_presented(chosen, draw_started, Instant::now(), super::d3d9::display_refresh_rate)) {
+    if let Some(perf_rate) =
+        INPUT_PACING.with(|p| p.borrow_mut().note_presented(chosen, draw_started, Instant::now(), held_back, super::d3d9::display_refresh_rate))
+    {
         PACING.set_target_rate(perf_rate);
     }
 }
@@ -1341,8 +1345,9 @@ fn note_frame_presented(draw_started: Instant) {
 /// finishes a day (`idle_event`) or Win32 window messages arrive.
 fn pace_l1_frame() -> PaceOutcome {
     let chosen = PACING.chosen_limit();
-    let (plan, perf_rate) =
-        INPUT_PACING.with(|p| p.borrow_mut().plan_wait(chosen, Instant::now(), GATE.is_sim_busy(), GATE.has_l2_pending(), super::d3d9::display_refresh_rate));
+    let held_back = crossings::holding_back().is_some();
+    let (plan, perf_rate) = INPUT_PACING
+        .with(|p| p.borrow_mut().plan_wait(chosen, Instant::now(), GATE.is_sim_busy(), GATE.has_l2_pending(), held_back, super::d3d9::display_refresh_rate));
     if let Some(rate) = perf_rate {
         PACING.set_target_rate(rate);
     }
