@@ -9,8 +9,9 @@
 //!    present.
 //! 3. **Script & binary lexers** (`0x170e700`, `0x170ebf0`): skips a leading
 //!    UTF-8 BOM on text script streams, decodes legacy escapes, and normalizes
-//!    valid UTF-8 tokens into game text in place so the rest of the game sees
-//!    only game text.
+//!    UTF-8 formatting sigils (`§`, `£`, `¤`) to single-byte game text in place
+//!    while preserving other UTF-8 characters (including non-ASCII file paths
+//!    passed to PhysFS).
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
@@ -260,45 +261,75 @@ unsafe fn skip_utf8_bom(stream: usize, mem_vtable: usize, file_vtable: usize) ->
     false
 }
 
-/// Whether valid UTF-8 `s` contains any non-ASCII character that has a
-/// single-byte Windows-1252 form in game text (avoiding allocation for pure
-/// CJK UTF-8 tokens).
-fn has_utf8_win1252(s: &str) -> bool {
-    s.chars().any(|c| (c as u32) >= 0x80 && game_text::single_byte(c as u32).is_some())
+/// Single-byte formatting sigil checked byte-by-byte by vanilla `eu4.exe`
+/// (`§` color, `£` icon, `¤` currency). Other valid UTF-8 characters (`ö`,
+/// `é`, `·`, `—`, `…`, etc.) stay intact UTF-8 in script tokens because
+/// `CTextLexer` also reads file paths handed to PhysFS (`PHYSFS_openRead` ->
+/// `PHYSFS_utf8ToUtf16`) and zip lookups, where lone Windows-1252 bytes fail
+/// to open files, while every Harmony text loop decodes UTF-8 characters via
+/// `game_text::char_at`.
+fn formatting_sigil(c: char) -> Option<u8> {
+    match c {
+        '§' => Some(0xa7),
+        '£' => Some(0xa3),
+        '¤' => Some(0xa4),
+        _ => None,
+    }
 }
 
-/// Normalizes a token's raw bytes into game text: converts valid UTF-8
-/// characters that have a single-byte Windows-1252 form (such as `·`, `§`,
-/// `é`, `—`, `…`) and decodes legacy three-byte escapes when present (including
-/// tokens that mix both). Returns `None` when the bytes already are game text.
+/// Whether valid UTF-8 `s` contains any formatting sigil (`§`, `£`, `¤`) that
+/// needs narrowing to its single-byte game-text form.
+fn has_utf8_formatting_sigil(s: &str) -> bool {
+    s.chars().any(|c| formatting_sigil(c).is_some())
+}
+
+/// Replaces UTF-8 formatting sigils (`§`, `£`, `¤`) in valid UTF-8 `s` with
+/// their single-byte game-text forms while leaving every other UTF-8 sequence
+/// untouched.
+fn normalize_sigils(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut buf = [0u8; 4];
+    for c in s.chars() {
+        match formatting_sigil(c) {
+            Some(b) => out.push(b),
+            None => out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes()),
+        }
+    }
+    out
+}
+
+/// Normalizes a token's raw bytes for the game: decodes legacy three-byte
+/// escapes when present (narrowing UTF-8 payload bytes first when needed) and
+/// narrows UTF-8 formatting sigils (`§`, `£`, `¤`) to their single-byte forms
+/// while keeping other valid UTF-8 characters (such as non-ASCII file paths
+/// like `countries/Grönhörn.txt`) intact. Returns `None` when no rewrite is
+/// needed.
 fn normalize_token(bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
     if let Ok(s) = std::str::from_utf8(bytes) {
-        let has_1252 = has_utf8_win1252(s);
         let has_legacy = bytes.iter().any(|b| (0x10..=0x13).contains(b));
-        if !has_1252 && !has_legacy {
-            return None;
-        }
-        if has_1252 {
-            let text = game_text::from_str(s);
-            if let Some(decoded) = decode_legacy(&text) {
+        if has_legacy {
+            let narrowed = game_text::from_str(s);
+            if let Some(decoded) = decode_legacy(&narrowed) {
                 return Some((decoded, true));
             }
-            return Some((text, false));
         }
-        return decode_legacy(bytes).map(|decoded| (decoded, true));
+        if has_utf8_formatting_sigil(s) {
+            return Some((normalize_sigils(s), false));
+        }
+        return None;
     }
     let decoded = decode_legacy(bytes)?;
     if let Ok(s) = std::str::from_utf8(&decoded) {
-        if has_utf8_win1252(s) {
-            return Some((game_text::from_str(s), true));
+        if has_utf8_formatting_sigil(s) {
+            return Some((normalize_sigils(s), true));
         }
     }
     Some((decoded, true))
 }
 
 /// Scans a NUL-terminated token buffer in a single pass, returning its byte
-/// length and whether any byte could need legacy decoding or UTF-8
-/// normalization (`>= 0x80` or `0x10..=0x13`).
+/// length and whether any byte could need legacy decoding (`0x10..=0x13`) or
+/// UTF-8 formatting-sigil normalization (`0xC2`, lead byte of `§`/`£`/`¤`).
 unsafe fn scan_token(text: *const u8) -> (usize, bool) {
     let mut i = 0;
     let mut needs_work = false;
@@ -307,7 +338,7 @@ unsafe fn scan_token(text: *const u8) -> (usize, bool) {
         if b == 0 {
             break;
         }
-        if b >= 0x80 || (0x10..=0x13).contains(&b) {
+        if b == 0xc2 || (0x10..=0x13).contains(&b) {
             needs_work = true;
         }
         i += 1;
@@ -381,8 +412,8 @@ unsafe extern "C" fn binary_token(lexer: usize) -> i32 {
     next_token_with(lexer, BINARY_ORIGINAL.get(), false)
 }
 
-/// Counts for the startup log: tokens with legacy escapes, UTF-8 tokens
-/// normalized to game text, and script streams whose leading UTF-8 BOM was
+/// Counts for the startup log: tokens with legacy escapes, tokens with UTF-8
+/// formatting sigils normalized, and script streams whose leading UTF-8 BOM was
 /// skipped.
 pub(super) fn token_counts() -> (u64, u64, u64) {
     (DECODED.load(Ordering::Relaxed), NORMALIZED.load(Ordering::Relaxed), BOM_SKIPPED.load(Ordering::Relaxed))
@@ -472,17 +503,33 @@ mod tests {
     }
 
     #[test]
-    fn utf8_tokens_normalize_win1252_chars_in_place_and_leave_raw_1252_alone() {
-        // UTF-8 middle dot, color code, Latin accented letter, em-dash, ellipsis.
+    fn utf8_tokens_normalize_formatting_sigils_only_and_preserve_utf8_paths() {
+        // UTF-8 formatting sigils (§, £, ¤) narrow to single bytes while
+        // non-sigil UTF-8 characters (·, é, —, …, ö) remain valid UTF-8 so
+        // PhysFS file paths stay openable and text loops decode them whole.
         let mut lexer = vec![0u8; 0x220];
-        let utf8 = "路易·菲利普 §Yé—…§!".as_bytes();
+        let utf8 = "路易·菲利普 §Yé—… £gold£ 10¤§!".as_bytes();
         lexer[TEXT..TEXT + utf8.len()].copy_from_slice(utf8);
         let text = unsafe { lexer.as_mut_ptr().add(TEXT) };
         let (len, needs_work) = unsafe { scan_token(text) };
         assert!(needs_work);
         unsafe { decode_token_slice(text, len) };
         let end = lexer[TEXT..].iter().position(|&b| b == 0).unwrap();
-        assert_eq!(&lexer[TEXT..TEXT + end], game_text::from_str("路易·菲利普 §Yé—…§!").as_slice());
+        let expected = ["路易·菲利普 ".as_bytes(), b"\xa7Y", "é—… ".as_bytes(), b"\xa3gold\xa3 10\xa4\xa7!"].concat();
+        assert_eq!(&lexer[TEXT..TEXT + end], expected.as_slice());
+        assert_eq!(game_text::to_utf8(&lexer[TEXT..TEXT + end]), "路易·菲利普 §Yé—… £gold£ 10¤§!");
+
+        // UTF-8 file paths with Latin-1 characters (e.g. `countries/Grönhörn.txt`)
+        // must not be rewritten to Windows-1252 or PhysFS cannot open them.
+        let mut path_lexer = vec![0u8; 0x220];
+        let path = "countries/Grönhörn.txt".as_bytes();
+        path_lexer[TEXT..TEXT + path.len()].copy_from_slice(path);
+        let (plen, pneeds) = unsafe { scan_token(path_lexer.as_ptr().add(TEXT)) };
+        assert_eq!((plen, pneeds), (path.len(), false));
+        assert_eq!(normalize_token(path), None);
+
+        // Non-sigil UTF-8 Win-1252 punctuation (·, —, …) stays valid UTF-8 too.
+        assert_eq!(normalize_token("路易·菲利普—…".as_bytes()), None);
 
         // Pure ASCII needs no work in the hot-path scanner.
         let mut ascii = vec![0u8; 0x220];
@@ -490,12 +537,19 @@ mod tests {
         let (alen, aneeds) = unsafe { scan_token(ascii.as_ptr().add(TEXT)) };
         assert_eq!((alen, aneeds), (10, false));
 
-        // Pure CJK UTF-8 (no Win-1252 chars) already is game text -> no rewrite needed.
-        assert_eq!(normalize_token("朱祁镇".as_bytes()), None);
+        // Pure CJK UTF-8 needs no work in the hot-path scanner.
+        let mut cjk = vec![0u8; 0x220];
+        let cjk_bytes = "朱祁镇".as_bytes();
+        cjk[TEXT..TEXT + cjk_bytes.len()].copy_from_slice(cjk_bytes);
+        let (clen, cneeds) = unsafe { scan_token(cjk.as_ptr().add(TEXT)) };
+        assert_eq!((clen, cneeds), (cjk_bytes.len(), false));
+        assert_eq!(normalize_token(cjk_bytes), None);
         // Supplementary-plane CJK (e.g. U+241FC) stays intact UTF-8.
         assert_eq!(normalize_token("陈𤇼".as_bytes()), None);
         // Raw Windows-1252 (invalid UTF-8) is left untouched.
         assert_eq!(normalize_token(b"J\xe1nos \xb7 \xa7Y"), None);
+        // Cut legacy escape alongside UTF-8 accented letters does not narrow them.
+        assert_eq!(normalize_token("Grönhörn\x10\x4a".as_bytes()), None);
     }
 
     #[test]
@@ -509,19 +563,23 @@ mod tests {
         // Legacy escape whose payload bytes are UTF-8 of Win-1252 (as in .yml): U+5380 -> \x10 \x80 \x53.
         let utf8_escaped = "\x10\u{20ac}S".as_bytes();
         assert_eq!(normalize_token(utf8_escaped), Some(("\u{5380}".as_bytes().to_vec(), true)));
+        // Invalid-UTF-8 raw legacy escape (`\x10\x80\x53` -> U+5380) combined with UTF-8 sigil or non-sigil.
+        assert_eq!(normalize_token(b"\x10\x80\x53\xc2\xa7Y"), Some((["\u{5380}".as_bytes(), b"\xa7Y"].concat(), true)));
+        assert_eq!(normalize_token(b"\x10\x80\x53\xc2\xb7"), Some(("\u{5380}·".as_bytes().to_vec(), true)));
     }
 
     #[test]
     fn recursive_comment_next_token_normalizes_only_once() {
         // Simulate 0x170e700 tail-recursing on comment lines: inner call writes
-        // UTF-8 "Ã©" (C3 83 C2 A9) which normalizes once to b"\xc3\xa9". A
-        // second normalization pass would corrupt it into b"\xe9".
+        // a genuinely non-idempotent payload — `\x12\x10\xf7` decodes once to
+        // `\x10` (high = 0xf7 + 9 = 0, low = 0x10), forming `\x10JS` (`\x10\x4a\x53`)
+        // alongside UTF-8 `§YGrönhörn`. A second pass would decode `\x10JS` into "半".
         unsafe extern "C" fn fake_comment_lexer(lexer: usize) -> i32 {
             let depth = NEXT_TOKEN_DEPTH.with(Cell::get);
             if depth < 3 {
                 return next_token_with(lexer, fake_comment_lexer, false);
             }
-            let raw = "Ã©".as_bytes();
+            let raw = [b"\x12\x10\xf7JS".as_slice(), "§YGrönhörn".as_bytes()].concat();
             let text = (lexer + TEXT) as *mut u8;
             std::ptr::copy_nonoverlapping(raw.as_ptr(), text, raw.len());
             *text.add(raw.len()) = 0;
@@ -532,7 +590,7 @@ mod tests {
         assert_eq!(res, 1);
         assert_eq!(NEXT_TOKEN_DEPTH.with(Cell::get), 0);
         let end = lexer[TEXT..].iter().position(|&b| b == 0).unwrap();
-        assert_eq!(&lexer[TEXT..TEXT + end], b"\xc3\xa9");
+        assert_eq!(&lexer[TEXT..TEXT + end], [b"\x10JS\xa7Y".as_slice(), "Grönhörn".as_bytes()].concat().as_slice());
     }
 
     #[test]
