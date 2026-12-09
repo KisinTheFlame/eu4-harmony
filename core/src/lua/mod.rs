@@ -284,6 +284,12 @@ impl<S: Surface> ExtensionRuntime<S> {
         }
     }
 
+    fn close_logs(&self) {
+        if let Some(host) = self.host() {
+            host.close_logs();
+        }
+    }
+
     fn load(&self, surface: Arc<S>, mods: &[DiscoveredMod], log_dir: &Path, data_dir: &Path) -> Vec<LoadOutcome> {
         let host = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -490,8 +496,13 @@ pub fn extension_indices(mods: &[DiscoveredMod]) -> BTreeMap<usize, usize> {
 struct LuaHost<S: Surface> {
     /// The logs folder, and each extension's log once it is open.
     logs: PathBuf,
-    open: Mutex<HashMap<String, ExtensionLog>>,
+    open: Mutex<ExtensionLogs>,
     surface: Arc<S>,
+}
+
+struct ExtensionLogs {
+    closed: bool,
+    by_id: HashMap<String, ExtensionLog>,
 }
 
 struct ExtensionLog {
@@ -502,13 +513,16 @@ struct ExtensionLog {
 
 impl<S: Surface> LuaHost<S> {
     fn new(logs: PathBuf, surface: Arc<S>) -> Self {
-        Self { logs, open: Mutex::new(HashMap::new()), surface }
+        Self { logs, open: Mutex::new(ExtensionLogs { closed: false, by_id: HashMap::new() }), surface }
     }
 
     fn with_journal(&self, id: &str, write: impl FnOnce(&mut eu4_harmony_logging::Journal) -> std::io::Result<()>) {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if open.closed {
+            return;
+        }
         let now = self.surface.now();
-        let state = open.entry(id.to_string()).or_insert_with(|| ExtensionLog { file: None, retry: now, unconfirmed: 0 });
+        let state = open.by_id.entry(id.to_string()).or_insert_with(|| ExtensionLog { file: None, retry: now, unconfirmed: 0 });
         if state.file.is_none() && now >= state.retry {
             match eu4_harmony_logging::Journal::open(&self.logs, &eu4_harmony_logging::extension_source(id)) {
                 Ok(mut file) => {
@@ -533,6 +547,14 @@ impl<S: Surface> LuaHost<S> {
         let written = state.file.as_mut().is_some_and(|file| write(file).is_ok());
         if !written {
             state.unconfirmed = state.unconfirmed.saturating_add(1);
+        }
+    }
+
+    fn close_logs(&self) {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        open.closed = true;
+        for state in open.by_id.values_mut() {
+            state.file.take();
         }
     }
 }
@@ -631,7 +653,7 @@ impl<S: Surface> Host for LuaHost<S> {
     fn maintain_logs(&self, checkpoint: bool) {
         match self.open.try_lock() {
             Ok(mut open) => {
-                for (id, state) in open.iter_mut() {
+                for (id, state) in open.by_id.iter_mut() {
                     if let Some(file) = state.file.as_mut() {
                         let res = if checkpoint { file.checkpoint() } else { file.maintain() };
                         if let Err(e) = res {
@@ -684,6 +706,12 @@ impl<S: Surface> Host for LuaHost<S> {
 /// never waits for an extension that is writing a line on another thread.
 pub(crate) fn maintain_logs(checkpoint: bool) {
     RUNTIME.maintain_logs(checkpoint);
+}
+
+/// Closes all open extension journals and releases their file leases (e.g.
+/// right before a game-initiated restart spawns a replacement `eu4.exe`).
+pub(crate) fn close_logs() {
+    RUNTIME.close_logs();
 }
 
 #[cfg(test)]
@@ -1267,7 +1295,7 @@ mod tests {
         host.log("recovery", "second");
         {
             let open = host.open.lock().unwrap();
-            let log = open.get("recovery").unwrap();
+            let log = open.by_id.get("recovery").unwrap();
             assert!(log.file.is_none());
             assert_eq!(log.unconfirmed, 2);
             assert_eq!(log.retry, began + Duration::from_secs(60));
@@ -1434,6 +1462,36 @@ mod tests {
         assert!(read_logged_messages(&logs, "framed").iter().any(|l| l == "ended"));
 
         drop(runtime);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_logs_releases_extension_lease_and_blocks_reopening() {
+        let dir = std::env::temp_dir().join(format!("eu4-harmony-lua-close-logs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let logs = dir.join("logs");
+        let surface = Arc::new(FakeSurface::new());
+        let host = LuaHost::new(logs.clone(), surface);
+        let source = eu4_harmony_logging::extension_source("lease_test");
+
+        host.with_journal("lease_test", |j| j.write(eu4_harmony_logging::Kind::Note, "before close"));
+        let stem = logs.join(format!("{source}.log"));
+        assert!(stem.is_file(), "primary extension log should be claimed");
+
+        host.close_logs();
+        // A replacement process (simulated by a fresh Journal::open) can now
+        // claim the primary stem directly instead of falling back to a unique name.
+        let mut reopened = eu4_harmony_logging::Journal::open(&logs, &source).expect("claim primary extension log after close");
+        assert_eq!(reopened.path(), stem);
+        reopened.write(eu4_harmony_logging::Kind::Note, "from replacement").unwrap();
+
+        // Subsequent writes on the closed host do not reopen or contend on the lease.
+        host.with_journal("lease_test", |j| j.write(eu4_harmony_logging::Kind::Note, "after close"));
+        drop(reopened);
+        let text = std::fs::read_to_string(&stem).unwrap();
+        assert!(text.contains("from replacement"));
+        assert!(!text.contains("after close"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
