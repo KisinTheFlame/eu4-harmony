@@ -1,6 +1,83 @@
 {
   "releases": [
     {
+      "version": "1.3.3",
+      "languages": {
+        "english": {
+          "summary": "Fixes extension button positioning and scaling when using 2K/4K UI scaling or UI overhaul mods.",
+          "highlights": [
+            {
+              "title": "Harmony fix: extension buttons with UI scaling and overhaul mods",
+              "detail": "Fixed an issue where mod buttons added to the bottom-right strip or army panel could overlap vanilla buttons or hide behind the panel when using 2K/4K UI scaling or UI overhaul mods."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige le placement et la mise à l'échelle des boutons d'extensions avec les mods d'interface 2K/4K ou de refonte de l'UI.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : boutons d'extensions avec les mods d'interface",
+              "detail": "Correction d'un problème où les boutons ajoutés par les mods dans la barre en bas à droite ou le panneau d'armée pouvaient chevaucher des boutons du jeu de base ou se cacher derrière le panneau avec des mods d'échelle 2K/4K ou de refonte d'interface."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt Positionierung und Skalierung von Erweiterungsschaltflächen bei 2K/4K-UI-Skalierungs- und UI-Overhaul-Mods.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: Erweiterungsschaltflächen bei UI-Skalierungs- und Overhaul-Mods",
+              "detail": "Ein Problem wurde behoben, bei dem durch Mods hinzugefügte Schaltflächen in der Leiste unten rechts oder im Armeefenster bei 2K/4K-UI-Skalierungs- oder UI-Overhaul-Mods die Originalschaltflächen überlappen oder hinter dem Fenster verschwinden konnten."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige la posición y el escalado de los botones de extensiones al usar mods de escala 2K/4K o de rediseño de interfaz.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: botones de extensiones con mods de interfaz",
+              "detail": "Se ha corregido un problema por el que los botones añadidos por mods en la barra inferior derecha o el panel de ejército podían solaparse con los botones originales u ocultarse detrás del panel al usar mods de escala 2K/4K o de rediseño de interfaz."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复在 2K/4K 界面缩放或界面重做 Mod 下扩展按钮错位和被遮挡的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：适配界面缩放与界面重做 Mod 的扩展按钮位置",
+              "detail": "修复了一个问题，曾导致使用 2K/4K 界面缩放或界面重做 Mod 时，和鸣扩展在右下角按钮栏和军队面板中新增的按钮会与原版按钮重叠，或被军队面板遮挡在后方。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復在 2K/4K 介面縮放或介面重做 Mod 下擴充按鈕錯位與被遮擋的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：適配介面縮放與介面重做 Mod 的擴充按鈕位置",
+              "detail": "修復了一個問題，曾導致使用 2K/4K 介面縮放或介面重做 Mod 時，和鳴擴充在右下角按鈕列與軍隊面板中新增的按鈕會與原版按鈕重疊，或被軍隊面板遮擋在後方。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "2K/4K などの UI スケーリングや UI オーバーホール Mod 使用時の拡張ボタン位置とサイズを修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：UI スケーリング・UI 改変 Mod での拡張ボタン配置",
+              "detail": "2K/4K などの UI スケーリング Mod や UI オーバーホール Mod を使用した際、右下バーや陸軍パネルに追加された拡張ボタンがバニラのボタンと重なったり、パネルの背後に隠れたりする問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "2K/4K UI 스케일링 및 UI 개편 모드 사용 시 확장 버튼 위치와 크기 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: UI 스케일링·개편 모드에서의 확장 버튼 배치",
+              "detail": "2K/4K UI 스케일링 모드나 UI 개편 모드를 사용할 때 우측 하단 버튼 줄이나 군대 패널에 추가된 확장 버튼이 바닐라 버튼과 겹치거나 패널 뒤에 가려지던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.2",
       "languages": {
         "english": {

@@ -2,6 +2,14 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.3
+
+**Harmony fixes**
+
+- **Extension buttons with UI scaling and overhaul mods**: Fixed an issue where mod buttons added to the bottom-right strip or army panel could overlap vanilla buttons or hide behind the panel when using 2K/4K UI scaling or UI overhaul mods.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.2.
+
 ## 1.3.2
 
 **New features & improvements**
