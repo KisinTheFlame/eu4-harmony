@@ -2,6 +2,28 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.0
+
+**New features & improvements**
+
+- **Faster new-game setup, save list, and save switching**: Significantly sped up starting a new game, opening the Saved Games list, and switching between saves.
+- **Smoother end-of-month ticks**: Sped up monthly country and province updates to noticeably reduce end-of-month stutter at high speeds while keeping vanilla game results unchanged.
+- **No Windows power throttling**: Every game launch now opts out of Windows power throttling so daily updates, frame pacing, and background or minimized play stay responsive.
+
+**Base-game fixes**
+
+- **Game cursor flicker and broken pointer updates**: Fixed a base-game issue where EU4 passed invalid cursor handles to Windows and reapplied the cursor every frame, causing cursor flicker or broken pointer updates, and prevented background autosaves from interfering with the cursor.
+
+**Harmony fixes**
+
+- **Achievements disabled after in-game loads or menu returns**: Fixed an issue where loading another save in-game (such as reloading a pre-formation save after forming a new tag) or returning to the main menu without restarting could leave the previous country tag behind and disable achievements.
+- **Game hanging in Steam on exit**: Fixed an issue where background threads, graphics resources, and log locks were not cleaned up cleanly before exit or restart, which could leave the game hanging on exit in Steam.
+- **Windowed-mode tooltip jitter**: Fixed an issue where stationary province tooltips (including tall tooltips) could jitter back and forth in windowed mode while time was advancing.
+- **Unlimited frame-rate pacing**: Fixed an issue where running with an unlimited frame rate limit could busy-spin the main thread while waiting on a simulation crossing.
+- **Message dispatch during simulation**: Fixed an issue where incoming game message handlers could dispatch directly from the simulation thread instead of the main thread.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.2.0.
+
 ## 1.2.0
 
 **New features & improvements**
