@@ -1,6 +1,275 @@
 {
   "releases": [
     {
+      "version": "1.3.0",
+      "languages": {
+        "english": {
+          "summary": "Major speed-ups for new games, save loading, and monthly ticks, plus fixes for base-game cursor flicker, achievements on in-game loads, exit hangs, and windowed tooltip jitter.",
+          "highlights": [
+            {
+              "title": "Faster new games, save list, and save switching",
+              "detail": "Significantly sped up starting a new game, opening the Saved Games list, and switching between saves."
+            },
+            {
+              "title": "Smoother end-of-month ticks",
+              "detail": "Sped up monthly country and province updates to noticeably reduce end-of-month stutter at high speeds while keeping vanilla game results unchanged."
+            },
+            {
+              "title": "No Windows power throttling",
+              "detail": "Every game launch now opts out of Windows power throttling so daily updates, frame pacing, and background or minimized play stay responsive."
+            },
+            {
+              "title": "Base-game fix: cursor flicker and pointer updates",
+              "detail": "Fixed a base-game issue where EU4 passed invalid cursor handles to Windows and reapplied the cursor every frame, causing cursor flicker or broken pointer updates, and prevented background autosaves from interfering with the cursor."
+            },
+            {
+              "title": "Harmony fix: achievements after in-game loads and menu returns",
+              "detail": "Fixed an issue where loading another save in-game (such as reloading a pre-formation save after forming a new tag) or returning to the main menu without restarting could leave the previous country tag behind and disable achievements."
+            },
+            {
+              "title": "Harmony fix: game hanging on exit in Steam",
+              "detail": "Fixed an issue where background threads, graphics resources, and log locks were not cleaned up cleanly before exit or restart, which could leave the game hanging on exit in Steam."
+            },
+            {
+              "title": "Harmony fix: windowed-mode tooltip jitter",
+              "detail": "Fixed an issue where stationary province tooltips (including tall tooltips) could jitter back and forth in windowed mode while time was advancing."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Gains de vitesse majeurs pour les nouvelles parties, le chargement des sauvegardes et les fins de mois, ainsi que des corrections pour le curseur, les succès après chargement, la fermeture sous Steam et le tremblement des infobulles.",
+          "highlights": [
+            {
+              "title": "Nouvelles parties, liste et changement de sauvegardes plus rapides",
+              "detail": "Accélération nette du démarrage d'une nouvelle partie, de l'ouverture de la liste des sauvegardes et du passage d'une sauvegarde à l'autre."
+            },
+            {
+              "title": "Fins de mois beaucoup plus fluides",
+              "detail": "Accélération des mises à jour mensuelles des pays et provinces pour réduire sensiblement les saccades de fin de mois à vitesse élevée, tout en conservant exactement les résultats du jeu de base."
+            },
+            {
+              "title": "Désactivation de la limitation énergétique Windows",
+              "detail": "Chaque lancement du jeu désactive désormais la limitation énergétique de Windows afin de garder les jours, le rythme d'images et le jeu en arrière-plan bien réactifs."
+            },
+            {
+              "title": "Correction du jeu de base : scintillement et mises à jour du curseur",
+              "detail": "Correction d'un problème du jeu de base qui transmettait des identifiants de curseur invalides à Windows à chaque image, provoquant des scintillements ou blocages du pointeur, tout en évitant les interférences des sauvegardes automatiques."
+            },
+            {
+              "title": "Correction de Harmony : succès après chargement en jeu ou retour au menu",
+              "detail": "Correction d'un problème qui pouvait conserver l'étiquette du pays précédent après avoir chargé une autre sauvegarde en cours de partie ou être revenu au menu principal sans redémarrer, désactivant les succès."
+            },
+            {
+              "title": "Correction de Harmony : jeu bloqué à la fermeture dans Steam",
+              "detail": "Correction d'un problème qui empêchait la libération propre des fils d'arrière-plan, ressources graphiques et journaux à la fermeture ou au redémarrage, pouvant laisser le jeu bloqué dans Steam."
+            },
+            {
+              "title": "Correction de Harmony : tremblement des infobulles en mode fenêtré",
+              "detail": "Correction d'un problème qui faisait sauter sur place les infobulles de province (y compris les grandes infobulles) en mode fenêtré pendant le défilement du temps."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Große Geschwindigkeitsgewinne für neue Partien, Spielstände und Monatswechsel sowie Fehlerbehebungen für Cursor-Flackern, Errungenschaften nach dem Laden, Hänger beim Beenden und wackelnde Tooltips.",
+          "highlights": [
+            {
+              "title": "Schnellerer Spielstart, Spielstandliste und Spielstandwechsel",
+              "detail": "Deutlich schnelleres Starten neuer Partien, Öffnen der Spielstandliste und Wechseln zwischen verschiedenen Spielständen."
+            },
+            {
+              "title": "Flüssigere Monatswechsel",
+              "detail": "Beschleunigte monatliche Länder- und Provinzberechnungen reduzieren Ruckler am Monatsende bei hoher Geschwindigkeit spürbar, bei unveränderten Spielergebnissen."
+            },
+            {
+              "title": "Keine Windows-Energiedrosselung mehr",
+              "detail": "Jeder Spielstart deaktiviert nun die Windows-Energiedrosselung, damit Tagesfortschritt, Bildrate sowie minimiertes oder im Hintergrund laufendes Spielen reaktionsschnell bleiben."
+            },
+            {
+              "title": "Grundspiel-Fix: Flackernder und fehlerhafter Mauszeiger",
+              "detail": "Ein Problem des Grundspiels wurde behoben, bei dem EU4 in jedem Frame ungültige Cursor-Handles an Windows übergab und dadurch Flackern oder fehlerhafte Zeigerwechsel auslöste; zudem stören automatische Hintergrundspeicherungen den Zeiger nicht mehr."
+            },
+            {
+              "title": "Harmony-Fix: Errungenschaften nach dem Laden oder Menürückkehr",
+              "detail": "Ein Problem wurde behoben, durch das nach dem Laden eines anderen Spielstands im Spiel oder der Rückkehr ins Hauptmenü ohne Neustart das vorherige Länder-Tag hängen blieb und Errungenschaften deaktivierte."
+            },
+            {
+              "title": "Harmony-Fix: Spiel hängt beim Beenden in Steam",
+              "detail": "Ein Problem wurde behoben, bei dem Hintergrund-Threads, Grafikressourcen und Log-Sperren beim Beenden oder Neustarten nicht sauber freigegeben wurden und das Spiel in Steam hängen bleiben konnte."
+            },
+            {
+              "title": "Harmony-Fix: Wackelnde Tooltips im Fenstermodus",
+              "detail": "Ein Problem wurde behoben, durch das stillstehende Provinz-Tooltips (einschließlich hoher Tooltips) im Fenstermodus bei laufender Zeit hin und her sprangen."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Grandes mejoras de velocidad al iniciar partida, cargar guardados y pasar de mes, además de correcciones para el parpadeo del cursor, logros tras cargar, bloqueos al salir en Steam y temblor de descripciones emergentes.",
+          "highlights": [
+            {
+              "title": "Inicio de partida, lista y cambio de guardados más rápidos",
+              "detail": "Se aceleró de forma notable el inicio de nuevas partidas, la apertura de la lista de partidas guardadas y el cambio entre guardados."
+            },
+            {
+              "title": "Cambios de mes mucho más fluidos",
+              "detail": "Se aceleraron las actualizaciones mensuales de países y provincias para reducir notablemente los tirones de fin de mes a alta velocidad sin alterar los resultados del juego base."
+            },
+            {
+              "title": "Sin limitación energética de Windows",
+              "detail": "Cada inicio del juego desactiva ahora la limitación energética de Windows para mantener fluidos los días, los fotogramas y el juego en segundo plano o minimizado."
+            },
+            {
+              "title": "Corrección del juego base: parpadeo y fallos del cursor",
+              "detail": "Se corrigió un problema del juego base por el que EU4 enviaba identificadores de cursor inválidos a Windows en cada fotograma, provocando parpadeos o fallos al cambiar el puntero, y se evitó que el autoguardado en segundo plano interfiera con el cursor."
+            },
+            {
+              "title": "Corrección de Harmony: logros tras cargar partida o volver al menú",
+              "detail": "Se corrigió un problema por el que cargar otro guardado dentro de la partida o volver al menú principal sin reiniciar podía dejar la etiqueta del país anterior y desactivar los logros."
+            },
+            {
+              "title": "Corrección de Harmony: bloqueo al cerrar el juego en Steam",
+              "detail": "Se corrigió un problema por el que los hilos en segundo plano, recursos gráficos y archivos de registro no se liberaban limpiamente al salir o reiniciar, dejando el juego colgado en Steam."
+            },
+            {
+              "title": "Corrección de Harmony: temblor de ventanas emergentes en modo ventana",
+              "detail": "Se corrigió un problema por el que las descripciones emergentes fijas de provincia (incluidas las muy altas) saltaban de un lado a otro en modo ventana mientras avanzaba el tiempo."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "大幅加快新开局、读档列表与月末推进速度，默认关闭 Windows 电源节流，并修复原版光标异常及多项 Harmony 问题。",
+          "highlights": [
+            {
+              "title": "更快的开局初始化、存档列表与读档切换",
+              "detail": "大幅加快了新开局、打开存档列表以及切换读取存档的速度，明显缩短中后期进档与重开的等待时间。"
+            },
+            {
+              "title": "大幅缓解月末卡顿",
+              "detail": "加速了每月初国家与省份的多项结算步骤，让高速推进时的月末停顿明显更轻、更顺畅，同时严格保持与原版一致的游戏结果。"
+            },
+            {
+              "title": "默认关闭 Windows 电源节流",
+              "detail": "每次启动游戏都会自动退出 Windows 电源节流，让日常推进、帧率节奏以及切后台或最小化挂机时都能保持流畅响应。"
+            },
+            {
+              "title": "游戏本体修复：鼠标指针闪烁与异常更新",
+              "detail": "修复了游戏本体的一个问题，曾导致原版每帧反复向系统传递无效的光标句柄，造成鼠标指针闪烁、异常重置或无法正确切换；同时避免后台自动存盘干扰光标。"
+            },
+            {
+              "title": "Harmony 修复：局内读档或免重启返回主菜单后成就失效",
+              "detail": "修复了一个问题，曾导致局内读取其他存档（例如成立新国家后回读成立前的旧档）或不重启返回主菜单后，游戏仍残留上一局的国家标签而误判成就失效。"
+            },
+            {
+              "title": "Harmony 修复：退出游戏时 Steam 长时间卡在「运行中」",
+              "detail": "修复了一个问题，曾导致退出或重启游戏时后台线程、图形资源与日志占用未能有序释放，造成进程挂起或 Steam 长时间显示「运行中」。"
+            },
+            {
+              "title": "Harmony 修复：窗口模式下推进时间时悬浮提示框抖动",
+              "detail": "修复了一个问题，曾导致在窗口模式下推进时间时，静止的省份悬浮提示框（尤其是较长的提示框）反复跳动。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "大幅加快新開局、存檔清單與月末推進速度，預設關閉 Windows 電源節流，並修復原版游標異常及多項 Harmony 問題。",
+          "highlights": [
+            {
+              "title": "更快的開局初始化、存檔清單與讀檔切換",
+              "detail": "大幅加快了新開局、開啟存檔清單以及切換讀取存檔的速度，明顯縮短中後期進檔與重開的等待時間。"
+            },
+            {
+              "title": "大幅緩解月末卡頓",
+              "detail": "加速了每月初國家與省份的多項結算步驟，讓高速推進時的月末停頓明顯更輕、更順暢，同時嚴格保持與原版一致的遊戲結果。"
+            },
+            {
+              "title": "預設關閉 Windows 電源節流",
+              "detail": "每次啟動遊戲都會自動退出 Windows 電源節流，讓日常推進、幀率節奏以及切至背景或最小化時都能維持流暢回應。"
+            },
+            {
+              "title": "遊戲本體修復：滑鼠游標閃爍與異常更新",
+              "detail": "修復了遊戲本體的一個問題，曾導致原版每幀反覆向系統傳遞無效的游標控制代碼，造成滑鼠游標閃爍、異常重設或無法正確切換；同時避免背景自動存檔干擾游標。"
+            },
+            {
+              "title": "Harmony 修復：局內讀檔或免重啟返回主選單後成就失效",
+              "detail": "修復了一個問題，曾導致局內讀取其他存檔（例如成立新國家後回讀成立前的舊檔）或不重啟返回主選單後，遊戲仍殘留上一局的國家標籤而誤判成就失效。"
+            },
+            {
+              "title": "Harmony 修復：退出遊戲時 Steam 長時間卡在「執行中」",
+              "detail": "修復了一個問題，曾導致退出或重啟遊戲時背景執行緒、圖形資源與日誌鎖定未能有序釋放，造成處理程序掛起或 Steam 長時間顯示「執行中」。"
+            },
+            {
+              "title": "Harmony 修復：視窗模式下推進時間時懸浮提示框抖動",
+              "detail": "修復了一個問題，曾導致在視窗模式下推進時間時，靜止的省份懸浮提示框（尤其是較長的提示框）反覆跳動。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "新規開始・セーブ一覧・ロード切り替え・月末処理を大幅に高速化し、Windows 電源スロットリング解除に加え、ゲーム本体のカーソル不具合や複数の Harmony 問題を修正しました。",
+          "highlights": [
+            {
+              "title": "新規開始・セーブ一覧・ロード切り替えを高速化",
+              "detail": "新規ゲームの初期化、セーブデータ一覧の表示、セーブ間の切り替え読み込みを大幅に高速化しました。"
+            },
+            {
+              "title": "月末のカクつきを大幅に軽減",
+              "detail": "毎月の国家・プロヴィンス更新処理を高速化し、高速進行時の月末の引っかかりをバニラと同一の結果を保ったまま大きく軽減しました。"
+            },
+            {
+              "title": "Windows 電源スロットリングを自動解除",
+              "detail": "起動時に自動で Windows の電源スロットリングを無効化し、通常進行やバックグラウンド・最小化時でも安定した応答性を保ちます。"
+            },
+            {
+              "title": "ゲーム本体の修正：マウスカーソルのちらつきと更新異常",
+              "detail": "EU4 本体が毎フレーム無効なカーソルハンドルを Windows に渡してカーソルのちらつきや切替異常を起こしていたゲーム本体の問題を修正し、バックグラウンドのオートセーブによる干渉も防ぎました。"
+            },
+            {
+              "title": "Harmony の修正：ゲーム内ロードやメニュー復帰後の実績無効化",
+              "detail": "ゲーム内ロード（国家変態後に以前のセーブを読み直す場合など）や再起動なしのメインメニュー復帰後に、前の国家タグが残って実績が無効になる問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：終了時に Steam で「実行中」のまま残る問題",
+              "detail": "終了や再起動時にバックグラウンドスレッド・描画リソース・ログのロックが正しく解放されず、Steam 上で終了できなくなることがある問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：ウィンドウモード進行中のツールチップのガタつき",
+              "detail": "ウィンドウモードで時間を進めている間、静止したプロヴィンスのツールチップ（縦長のツールチップを含む）が小刻みに揺れ続ける問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "새 게임 시작·세이브 목록·불러오기 전환과 월말 처리를 크게 가속하고 Windows 전원 제한 해제를 적용했으며, 게임 본체 커서 오류 및 여러 Harmony 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "더 빠른 새 게임 시작, 세이브 목록 및 불러오기 전환",
+              "detail": "새 게임 초기화, 저장된 게임 목록 열기, 세이브 간 전환 속도를 크게 높여 대기 시간을 줄였습니다."
+            },
+            {
+              "title": "훨씬 부드러워진 월말 진행",
+              "detail": "매월 국가·프로빈스 갱신 과정을 가속해 고속 진행 시 월말 끊김을 크게 줄이면서도 바닐라 게임 결과는 완전히 동일하게 유지합니다."
+            },
+            {
+              "title": "Windows 전원 제한 자동 해제",
+              "detail": "게임 실행 시 자동으로 Windows 전원 제한을 해제해 일일 진행, 프레임 간격, 백그라운드 및 최소화 상태에서도 반응성을 유지합니다."
+            },
+            {
+              "title": "게임 본체 수정: 커서 깜빡임 및 포인터 갱신 오류",
+              "detail": "EU4 본체가 매 프레임 잘못된 커서 핸들을 Windows에 전달해 커서가 깜빡이거나 제대로 바뀌지 않던 게임 본체의 문제를 수정하고, 백그라운드 자동 저장의 커서 간섭도 막았습니다."
+            },
+            {
+              "title": "Harmony 수정: 게임 내 불러오기 및 메뉴 복귀 후 도전과제 비활성화",
+              "detail": "국가 변신 후 이전 세이브를 게임 내에서 다시 불러오거나 재시작 없이 메인 메뉴로 돌아온 뒤 이전 국가 태그가 남아 도전과제가 비활성화되던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 종료 시 Steam에서 실행 중 상태로 멈추는 현상",
+              "detail": "게임 종료 또는 재시작 시 백그라운드 스레드·그래픽 자원·로그 잠금이 깔끔하게 정리되지 않아 Steam에서 종료가 멈출 수 있던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 창 모드 시간 진행 중 툴팁 떨림",
+              "detail": "창 모드에서 시간을 진행할 때 고정된 프로빈스 툴팁(세로로 긴 툴팁 포함)이 앞뒤로 떨리던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.2.0",
       "languages": {
         "english": {
