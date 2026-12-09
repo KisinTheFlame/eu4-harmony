@@ -1544,19 +1544,24 @@ fn maybe_log_stats(base: usize) {
         let async_saves = STATS.async_saves.swap(0, Ordering::Relaxed);
         let l1_fps = (l1 - s.last_l1_drawn) as f64 / elapsed.as_secs_f64();
         let full_fps = (full - s.last_full_drawn) as f64 / elapsed.as_secs_f64();
-        let (crossings_taken, held_longest) = crossings::logged(base);
+        let crossings_log = crossings::logged(base);
         let (sim_waited, draw_waited) = GATE.swap_presentation_waits();
         let (yields, yield_wait) = GATE.take_yield_stats();
+        let other = if crossings_log.other_by_count.is_empty() {
+            String::new()
+        } else {
+            format!("; other crossings by count: {}", crossings_log.other_by_count)
+        };
         log!(
-            "drawing: {:.1} L1 fps + {:.1} full fps ({inline} inline); L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}",
+            "drawing: {:.1} L1 fps + {:.1} full fps ({inline} inline); L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
             l1_fps,
             full_fps,
             yield_wait.as_secs_f64() * 1000.0,
             sim_waited as f64 / 1000.0,
             draw_waited as f64 / 1000.0,
-            crossings_taken,
+            crossings_log.taken,
             deferred::logged(),
-            held_longest,
+            crossings_log.held_longest,
         );
         s.last_l1_drawn = l1;
         s.last_full_drawn = full;

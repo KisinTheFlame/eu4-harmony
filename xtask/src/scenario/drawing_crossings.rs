@@ -116,8 +116,11 @@ impl Scenario for DrawingCrossings {
         std::thread::sleep(Duration::from_millis(300));
 
         let p1_msgs = p1_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
-        let crossing_summaries: Vec<&String> =
-            p1_msgs.iter().filter(|m| m.starts_with("drawing: crossings seen:") || m.contains("held back longest by")).collect();
+        let crossing_summaries: Vec<&String> = p1_msgs
+            .iter()
+            .filter(|m| m.starts_with("drawing: crossings seen:") || m.starts_with("drawing: crossings summary:") || m.contains("held back longest by"))
+            .collect();
+        let crossings_by_frequency = extract_crossings_by_frequency(&p1_msgs);
         let canal_crossing_logged = crossing_summaries.iter().any(|m| m.contains("0x78f040 "));
         let message_ui_crossings: Vec<&str> =
             ["0x1240490 ", "0x8c1430 ", "0x123f800 "].into_iter().filter(|pat| crossing_summaries.iter().any(|m| m.contains(pat))).map(str::trim).collect();
@@ -172,6 +175,7 @@ impl Scenario for DrawingCrossings {
             "phase1": {
                 "canal_crossing_logged": canal_crossing_logged,
                 "message_ui_crossings": message_ui_crossings,
+                "crossings_by_frequency": crossings_by_frequency,
                 "overlay_probe_active": overlay_probe_active,
                 "overlay_probe_errors": overlay_probe_errors,
                 "mesh_unheld_count": mesh_unheld.len(),
@@ -233,6 +237,11 @@ impl Scenario for DrawingCrossings {
     }
 
     fn report(&self, record: &Value) -> Vec<String> {
+        let crossings_by_frequency = record["phase1"]["crossings_by_frequency"]
+            .as_array()
+            .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "none".into());
         vec![
             "### Drawing crossings concurrency audit".into(),
             String::new(),
@@ -247,6 +256,7 @@ impl Scenario for DrawingCrossings {
                 text(&record["phase1"]["renderer_fallbacks_total"]),
                 record["phase1"]["unexpected_renderer_fallbacks"].as_array().map_or(0, Vec::len),
             ),
+            format!("Phase 1 crossings by frequency: {crossings_by_frequency}."),
             format!(
                 "Phase 2 ([crossings] page scan, {} days): report seen {}, 0x8c07b0 seen {}, world-thread stacks {}, background-thread stacks ignored {}, uncovered {}.",
                 text(&record["days"]),
@@ -288,6 +298,82 @@ impl ParsedStack {
         let funcs: Vec<String> = self.primaries.iter().map(|rva| format!("{rva:#x}")).collect();
         format!("{}  [functions: {}]", self.raw_line, funcs.join(" < "))
     }
+}
+
+/// Parses a single formatted crossing stat entry (`0x78f040 6x 18 ms` or
+/// `0x828c00 6x 0 ms (6 masked)`) into `(rva, times, held_ms, masked)`.
+fn parse_crossing_stat_entry(entry: &str) -> Option<(u32, u64, u64, u64)> {
+    let mut parts = entry.split_whitespace();
+    let rva = u32::from_str_radix(parts.next()?.strip_prefix("0x")?, 16).ok()?;
+    let times = parts.next()?.strip_suffix('x')?.parse::<u64>().ok()?;
+    let held_ms = parts.next()?.parse::<u64>().ok()?;
+    if parts.next()? != "ms" {
+        return None;
+    }
+    let masked = match (parts.next(), parts.next()) {
+        (None, None) => 0,
+        (Some(n), Some("masked)")) => n.strip_prefix('(')?.parse::<u64>().ok()?,
+        _ => return None,
+    };
+    Some((rva, times, held_ms, masked))
+}
+
+fn format_merged_crossings(entries: impl Iterator<Item = String>) -> Vec<String> {
+    let mut by_rva: std::collections::BTreeMap<u32, (u64, u64, u64)> = std::collections::BTreeMap::new();
+    let mut unparsed = Vec::new();
+    for entry in entries {
+        if let Some((rva, times, held_ms, masked)) = parse_crossing_stat_entry(&entry) {
+            let slot = by_rva.entry(rva).or_insert((0, 0, 0));
+            slot.0 += times;
+            slot.1 += held_ms;
+            slot.2 += masked;
+        } else {
+            unparsed.push(entry);
+        }
+    }
+    let mut merged: Vec<(u32, u64, u64, u64)> = by_rva.into_iter().map(|(rva, (t, ms, m))| (rva, t, ms, m)).collect();
+    merged.sort_by_key(|&(rva, times, held_ms, _)| (std::cmp::Reverse(times), std::cmp::Reverse(held_ms), rva));
+    let mut out: Vec<String> = merged
+        .into_iter()
+        .map(
+            |(rva, times, held_ms, masked)| {
+                if masked > 0 {
+                    format!("{rva:#x} {times}x {held_ms} ms ({masked} masked)")
+                } else {
+                    format!("{rva:#x} {times}x {held_ms} ms")
+                }
+            },
+        )
+        .collect();
+    out.extend(unparsed);
+    out
+}
+
+/// Extracts frequency-ranked crossing entries emitted by `CrossingsTracker`,
+/// merging and re-sorting across any `drawing: crossings seen:` lines (falling
+/// back to the last non-empty `drawing: crossings summary:` line if no
+/// session-exit flush was logged).
+fn extract_crossings_by_frequency(messages: &[String]) -> Vec<String> {
+    let seen: Vec<String> = messages
+        .iter()
+        .filter_map(|m| m.strip_prefix("drawing: crossings seen:"))
+        .flat_map(|rest| rest.split(", "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if !seen.is_empty() {
+        return format_merged_crossings(seen.into_iter());
+    }
+    messages
+        .iter()
+        .rev()
+        .find_map(|m| {
+            let rest = m.strip_prefix("drawing: crossings summary:")?;
+            let items: Vec<String> = rest.split(", ").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+            (!items.is_empty()).then(|| format_merged_crossings(items.into_iter()))
+        })
+        .unwrap_or_default()
 }
 
 /// Parses a `drawing: unheld renderer fallback <into>: <f0> < <f1> ...` line.
@@ -458,5 +544,24 @@ mod tests {
         // never mask an unguarded deeper callee.
         assert!(is_guarded_day_crossing(&[0x1054a20, 0x75bbe0], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
         assert!(!is_guarded_day_crossing(&[0x1543f80, 0x1054a20], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
+    }
+
+    #[test]
+    fn extracts_phase1_crossings_by_frequency_preferring_session_seen_flush() {
+        assert!(extract_crossings_by_frequency(&[]).is_empty());
+
+        let multi_seen = vec![
+            "drawing: crossings summary: 0x78f040 1x 3 ms".to_string(),
+            "drawing: crossings seen: 0x78f040 4x 10 ms, 0x10a03f0 2x 0 ms (2 masked)".to_string(),
+            "drawing: crossings seen: 0x10a03f0 5x 12 ms (1 masked), 0x78f040 2x 8 ms".to_string(),
+        ];
+        assert_eq!(extract_crossings_by_frequency(&multi_seen), vec!["0x10a03f0 7x 12 ms (3 masked)", "0x78f040 6x 18 ms"]);
+
+        let summary_only = vec![
+            "drawing: crossings summary: 0x78f040 1x 3 ms".to_string(),
+            "drawing: crossings summary: 0x78f040 4x 12 ms, 0x1347a50 2x 0 ms (2 masked)".to_string(),
+            "drawing: crossings summary: ".to_string(),
+        ];
+        assert_eq!(extract_crossings_by_frequency(&summary_only), vec!["0x78f040 4x 12 ms", "0x1347a50 2x 0 ms (2 masked)"]);
     }
 }
