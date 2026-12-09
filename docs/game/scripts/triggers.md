@@ -33,6 +33,14 @@
 - **Destroying one**: `0x947f0`(scope) (not deleting; frees the owned scopes and the containers). The inline scopes above free the same fields inline.
 - **Copying one**: `0xcf6a0`(new, source), as questions-and-offers.md describes.
 
+## Scope names and trigger switches
+
+- **`CToken` layout** (`0x208` bytes): `u32 token_id` (`+0x00`), NUL-terminated `char text[512]` (`+0x04..+0x204`), `u8 is_quoted` (`+0x204`, set by lexer `0x170df00` at `0x170e69d`), and 3 bytes of padding (`+0x205..+0x208`).
+- **`CScopeName`** (`0x218` bytes, constructor `0x6fda10(out, token)`, resolver `0x6fde10`): embeds a `CToken` (`+0x00..+0x208`) followed by 16 bytes of resolved metadata (`province_id` at `+0x208`, `CCountryTag` at `+0x20c`, `event_target` flag id at `+0x214`, `is_event_target` at `+0x216`). Immutable after `0x6fda10` returns.
+  - **`CScopeEffect`** (vtable `0x1d23b38`, constructor `0xdd2c90`, destructor `0xdd2cf0`): heap-allocates a `CScopeName` at `+0x38` (`0xdd2cb5`) and deletes it in `0xdd2cf0` (`0xdd2d09`).
+  - **`CScopeTrigger`** (vtable `0x1d076f0`, constructed inside `0xb89f60` at `0xb8a976`, destructor `0xb98da0`): heap-allocates a `CScopeName` at `+0x68` and skips `operator delete` in `0xb98da0` when `[rcx + 0x68] == 0`.
+- **`CTriggerSwitchEffect`** (`0x70` bytes, vtable `0x1ca1288`): holds its `on_trigger` pointer at `+0x38`, a `std::vector<CToken>` of case keys at `+0x40..+0x58`, and a parallel `std::vector<CEffect*>` of child effects at `+0x58..+0x70`. Only four methods touch `+0x40..+0x58`: `Read` (`0x69edf0`, pushes each case token at `0x69ee12`), `Execute` (`0x69ef60`, calls `ReadToken` `+0x38`, `PostLoad` `+0x68`, `Evaluate` `+0x30`, and executes the first matching child `+0x78`), `Tooltip` (`0x69f020`, calls `ReadToken` `+0x38` and `Evaluate` `+0x30` without `PostLoad`, matching at `0x69f069`), and destructor (`0x69ed20`).
+
 ## The content, where its triggers are and where the interface shows them
 
 The token ids come from the token table in `.rdata` (records of a u32 id followed by the name): `potential` `0x2cb8`, `allow` `0x2cb9`, `trigger` `0x2966`, `can_select` `0x3743`, `can_revoke` `0x3987`, `is_valid` `0x3a0f`, `provinces_to_highlight` `0x380f`, `ai_will_do` `0x2a46`, `potential_on_load` `0x3818`; `effect` is `0x59` by its use (not found in the table).
