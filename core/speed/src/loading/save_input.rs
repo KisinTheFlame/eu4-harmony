@@ -122,6 +122,24 @@ impl Input {
     }
 }
 
+struct StreamRestoreGuard {
+    save: usize,
+    original: usize,
+}
+
+impl StreamRestoreGuard {
+    unsafe fn swap(save: usize, replacement: usize, original: usize) -> Self {
+        (save as *mut usize).write(replacement);
+        Self { save, original }
+    }
+}
+
+impl Drop for StreamRestoreGuard {
+    fn drop(&mut self) {
+        unsafe { (self.save as *mut usize).write(self.original) };
+    }
+}
+
 #[called_by_game]
 unsafe extern "C" fn parse_meta(meta: usize, save: usize) -> u8 {
     eu4_harmony_core_base::guarded("text save meta input", || {
@@ -136,21 +154,20 @@ unsafe extern "C" fn parse_meta(meta: usize, save: usize) -> u8 {
         let Some(input) = input.as_mut() else {
             return ORIGINAL_PARSE_META.get()(meta, save);
         };
-        let stream_ptr = input.stream.0.as_mut_ptr() as usize;
-        (save as *mut usize).write(stream_ptr);
-        let result = ORIGINAL_PARSE_META.get()(meta, save);
-        (save as *mut usize).write(input.original);
-        // If our prefix stopped before true EOF and the parser ran all the way
-        // to the end of the prefix (e.g. a stop marker inside a quoted string),
-        // retry against a full in-memory snapshot before falling back to the
-        // file stream (`0xb28ee0` calls `0xb29980(meta)` to reset `meta`).
-        if !input.reached_eof && input.consumed_to_end() {
+        let result = {
+            let stream_ptr = input.stream.0.as_mut_ptr() as usize;
+            let _restore = StreamRestoreGuard::swap(save, stream_ptr, input.original);
+            ORIGINAL_PARSE_META.get()(meta, save)
+        };
+        // If our prefix stopped before true EOF and the parser either failed
+        // or ran to the end of the prefix (e.g. a stop marker inside a quoted
+        // string), retry against a full in-memory snapshot before falling back
+        // to the file stream (`0xb28ee0` calls `0xb29980(meta)` to reset `meta`).
+        if !input.reached_eof && (result == 0 || input.consumed_to_end()) {
             if let Ok(Some(mut full)) = Input::prepare(&m, save) {
                 let full_ptr = full.stream.0.as_mut_ptr() as usize;
-                (save as *mut usize).write(full_ptr);
-                let full_res = ORIGINAL_PARSE_META.get()(meta, save);
-                (save as *mut usize).write(full.original);
-                return full_res;
+                let _restore = StreamRestoreGuard::swap(save, full_ptr, full.original);
+                return ORIGINAL_PARSE_META.get()(meta, save);
             }
             return ORIGINAL_PARSE_META.get()(meta, save);
         }

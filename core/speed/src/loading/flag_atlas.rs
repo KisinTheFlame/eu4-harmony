@@ -172,44 +172,46 @@ unsafe fn read_validation_key(flagmap: usize, dir_str: usize, flag_names_vec: us
 
 #[called_by_game]
 unsafe extern "C" fn validate_cache(flagmap: usize, dir_str: usize, flag_names_vec: usize) -> u8 {
-    let key = read_validation_key(flagmap, dir_str, flag_names_vec);
-    let cur_gen = DEVICE_RESET_GEN.load(Ordering::Acquire);
+    eu4_harmony_core_base::guarded("flag atlas validate", || {
+        let key = read_validation_key(flagmap, dir_str, flag_names_vec);
+        let cur_gen = DEVICE_RESET_GEN.load(Ordering::Acquire);
 
-    if let Some(ref k) = key {
-        let hit = LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(cached, _)| cached == k);
-        if hit {
-            if speed::checked(&SPEED_UP) {
-                let game = ORIGINAL_VALIDATE.get()(flagmap, dir_str, flag_names_vec);
-                speed::compared(&SPEED_UP, game == 0, || format!("flag cache validation returned {game} where cached valid"));
-                if game != 0 {
-                    *LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(ref k) = key {
+            let hit = LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(cached, _)| cached == k);
+            if hit {
+                if speed::checked(&SPEED_UP) {
+                    let game = ORIGINAL_VALIDATE.get()(flagmap, dir_str, flag_names_vec);
+                    speed::compared(&SPEED_UP, game == 0, || format!("flag cache validation returned {game} where cached valid"));
+                    if game != 0 {
+                        *LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
+                    return game;
                 }
-                return game;
+                return 0;
             }
-            return 0;
         }
-    }
 
-    // Cache miss or changed validation key: discard any textures stashed from a
-    // different atlas before native validation decides whether to reuse disk cache.
-    drain_stash();
-    let result = ORIGINAL_VALIDATE.get()(flagmap, dir_str, flag_names_vec);
-    if result == 0 {
-        *PENDING_KEY.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if let Some(k) = key {
-            *LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()) = Some((k, cur_gen));
+        // Cache miss or changed validation key: discard any textures stashed from a
+        // different atlas before native validation decides whether to reuse disk cache.
+        drain_stash();
+        let result = ORIGINAL_VALIDATE.get()(flagmap, dir_str, flag_names_vec);
+        if result == 0 {
+            *PENDING_KEY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if let Some(k) = key {
+                *LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()) = Some((k, cur_gen));
+            }
+        } else {
+            *LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *PENDING_KEY.lock().unwrap_or_else(|e| e.into_inner()) = key;
         }
-    } else {
-        *LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *PENDING_KEY.lock().unwrap_or_else(|e| e.into_inner()) = key;
-    }
-    result
+        result
+    })
 }
 
 /// Releases any texture handles remaining in `STASH` via the graphics table's
 /// `DestroyTexture` slot (`0x1fd1330`).
 unsafe fn drain_stash() {
-    let leftover: Vec<usize> = STASH.with(|cell| cell.borrow_mut().drain_leftover());
+    let leftover: Vec<usize> = STASH.try_with(|cell| cell.try_borrow_mut().map(|mut s| s.drain_leftover()).unwrap_or_default()).unwrap_or_default();
     if leftover.is_empty() {
         return;
     }
@@ -231,40 +233,54 @@ unsafe fn drain_stash() {
 /// frees only the page wrappers and does not destroy the GPU textures.
 #[called_by_game]
 unsafe extern "C" fn stash_before_clear(flagmap: usize, is_reset: u8) {
-    drain_stash();
-    if is_reset == 0 || speed::checked(&SPEED_UP) {
-        return;
-    }
-    let cur_gen = DEVICE_RESET_GEN.load(Ordering::Acquire);
-    let can_reuse = LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(_, valid_gen)| *valid_gen == cur_gen);
-    if !can_reuse {
-        return;
-    }
+    eu4_harmony_core_base::guarded("flag atlas stash", || {
+        drain_stash();
+        if is_reset == 0 || speed::checked(&SPEED_UP) {
+            return;
+        }
+        let cur_gen = DEVICE_RESET_GEN.load(Ordering::Acquire);
+        let can_reuse = LAST_VALID.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(_, valid_gen)| *valid_gen == cur_gen);
+        if !can_reuse {
+            return;
+        }
 
-    let begin = ((flagmap + 0x18) as *const usize).read();
-    let end = ((flagmap + 0x20) as *const usize).read();
-    if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
-        return;
-    }
-    let count = (end - begin) / 8;
-    let pages = std::slice::from_raw_parts(begin as *const usize, count);
-    let mut handles = Vec::with_capacity(count);
-    for &page_ptr in pages {
-        if page_ptr == 0 {
+        let begin = ((flagmap + 0x18) as *const usize).read();
+        let end = ((flagmap + 0x20) as *const usize).read();
+        if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
             return;
         }
-        let tex = (page_ptr as *const usize).read();
-        if tex == 0 {
+        let count = (end - begin) / 8;
+        let pages = std::slice::from_raw_parts(begin as *const usize, count);
+        let mut handles = Vec::with_capacity(count);
+        for &page_ptr in pages {
+            if page_ptr == 0 {
+                return;
+            }
+            let tex = (page_ptr as *const usize).read();
+            if tex == 0 {
+                return;
+            }
+            handles.push(tex);
+        }
+        let stored = STASH
+            .try_with(|cell| {
+                if let Ok(mut stash) = cell.try_borrow_mut() {
+                    stash.store(cur_gen, handles);
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if !stored {
             return;
         }
-        handles.push(tex);
-    }
-    // Zero out the texture slot in every page wrapper so `0x10c5ea0` skips
-    // `DestroyTexture` while still freeing the wrapper structs normally.
-    for &page_ptr in pages {
-        (page_ptr as *mut usize).write(0);
-    }
-    STASH.with(|cell| cell.borrow_mut().store(cur_gen, handles));
+        // Zero out the texture slot in every page wrapper so `0x10c5ea0` skips
+        // `DestroyTexture` while still freeing the wrapper structs normally.
+        for &page_ptr in pages {
+            (page_ptr as *mut usize).write(0);
+        }
+    });
 }
 
 /// Called at `0x10c9f8f` inside `0x10c7280`'s per-page loop.
@@ -273,32 +289,34 @@ unsafe extern "C" fn stash_before_clear(flagmap: usize, is_reset: u8) {
 /// or `0` if native should load `flagfiles_i.tga`.
 #[called_by_game]
 unsafe extern "C" fn try_reuse_page_texture(flagmap: usize, page_idx: usize, needs_rebuild: u8) -> u8 {
-    let begin = ((flagmap + 0x18) as *const usize).read();
-    let end = ((flagmap + 0x20) as *const usize).read();
-    let page_count = end.saturating_sub(begin) / 8;
-    if page_idx >= page_count {
-        return 0;
-    }
-    let page_ptr = ((begin + page_idx * 8) as *const usize).read();
-    let existing = (page_ptr as *const usize).read();
+    eu4_harmony_core_base::guarded("flag atlas reuse", || {
+        let begin = ((flagmap + 0x18) as *const usize).read();
+        let end = ((flagmap + 0x20) as *const usize).read();
+        let page_count = end.saturating_sub(begin) / 8;
+        if page_idx >= page_count {
+            return 0;
+        }
+        let page_ptr = ((begin + page_idx * 8) as *const usize).read();
+        let existing = (page_ptr as *const usize).read();
 
-    if existing != 0 {
-        return u8::from(CHECK_RELOAD_FN.get()() == 0);
-    }
+        if existing != 0 {
+            return u8::from(CHECK_RELOAD_FN.get()() == 0);
+        }
 
-    if needs_rebuild != 0 || CHECK_RELOAD_FN.get()() != 0 {
-        return 0;
-    }
+        if needs_rebuild != 0 || CHECK_RELOAD_FN.get()() != 0 {
+            return 0;
+        }
 
-    let cur_gen = DEVICE_RESET_GEN.load(Ordering::Acquire);
-    let reused = STASH.with(|cell| cell.borrow_mut().take(cur_gen, page_count, page_idx));
+        let cur_gen = DEVICE_RESET_GEN.load(Ordering::Acquire);
+        let reused = STASH.try_with(|cell| cell.try_borrow_mut().map(|mut s| s.take(cur_gen, page_count, page_idx)).unwrap_or(0)).unwrap_or(0);
 
-    if reused != 0 {
-        (page_ptr as *mut usize).write(reused);
-        1
-    } else {
-        0
-    }
+        if reused != 0 {
+            (page_ptr as *mut usize).write(reused);
+            1
+        } else {
+            0
+        }
+    })
 }
 
 /// Returns `true` when `flagmap` holds at least one atlas page and every page
@@ -326,14 +344,19 @@ fn after_load_atlas(call: &mut Call) {
     // both validation and uploaded textures.
     let cur_gen = DEVICE_RESET_GEN.load(Ordering::Acquire);
     let flagmap = call.arg(0);
+    let uploaded = unsafe { atlas_pages_uploaded(flagmap) };
     let pending = PENDING_KEY.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut last = LAST_VALID.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(k) = pending {
-        if unsafe { atlas_pages_uploaded(flagmap) } {
+        if uploaded {
             *last = Some((k, cur_gen));
         }
-    } else if let Some((_, valid_gen)) = last.as_mut() {
-        *valid_gen = cur_gen;
+    } else if uploaded {
+        if let Some((_, valid_gen)) = last.as_mut() {
+            *valid_gen = cur_gen;
+        }
+    } else {
+        *last = None;
     }
 }
 

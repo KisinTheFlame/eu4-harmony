@@ -324,6 +324,7 @@ unsafe extern "C" fn parallel_conquest_dispatch(vec_ptr: usize, closure: usize) 
         let prev_forbidden = unsafe { *forbidden };
         unsafe { *forbidden = 1 };
 
+        let initial_count = unsafe { *out_count_ptr } as usize;
         let pool = crate::loading::pool();
         let ran = if count >= CONQUEST_CHUNK && !pool.is_broken() {
             let work = Arc::new(ConquestWork {
@@ -342,7 +343,7 @@ unsafe extern "C" fn parallel_conquest_dispatch(vec_ptr: usize, closure: usize) 
         if !ran {
             let provs = begin as *const usize;
             let score_fn = SCORE_CONQUEST_FN.get();
-            let mut n = unsafe { *out_count_ptr } as usize;
+            let mut n = initial_count;
             for idx in 0..count {
                 let prov = unsafe { *provs.add(idx) };
                 let score = unsafe { score_fn(strategy, prov) };

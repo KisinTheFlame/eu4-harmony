@@ -1132,15 +1132,26 @@ impl FrameHost for LiveHost<'_> {
         GATE.quiesce(on_main);
     }
 
-    fn cleanup_after_quiesce(&mut self, on_main: bool, drain_deferred: bool) {
+    fn cleanup_after_quiesce(&mut self, on_main: bool, deferred_cleanup: coordinator::DeferredCleanup) {
         staged::reset_all(self.m, on_main);
         if on_main {
             INPUT_PACING.with(|p| p.borrow_mut().clear());
         }
-        if drain_deferred && on_main {
-            let _pres = GATE.acquire_presentation();
-            deferred::done(self.m);
-            deferred::free_meshes();
+        if !on_main {
+            return;
+        }
+        match deferred_cleanup {
+            coordinator::DeferredCleanup::Keep => {}
+            coordinator::DeferredCleanup::Drain => {
+                let _pres = GATE.acquire_presentation();
+                deferred::done(self.m);
+                deferred::free_meshes();
+            }
+            coordinator::DeferredCleanup::Discard => {
+                let _pres = GATE.acquire_presentation();
+                deferred::discard();
+                deferred::free_meshes();
+            }
         }
     }
 }
@@ -1421,6 +1432,8 @@ fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake 
         if result == WAIT_OBJECT_0 + handles.len() as u32 {
             return DeadlineWake::MessageArrived;
         }
+        // `WAIT_FAILED` or unexpected status: yield briefly instead of spinning.
+        std::thread::sleep(remaining.min(Duration::from_millis(1)));
     }
     DeadlineWake::Reached
 }

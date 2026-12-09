@@ -171,7 +171,7 @@ fn wire_all() {
         // replacement `eu4.exe`, so detach our subclass first and flush final
         // checkpoints before releasing log leases for the new process.
         let _ = render::window_input::detach();
-        base::log::checkpoint();
+        base::log::checkpoint_for_shutdown();
         lua::close_logs();
         base::log::close();
     });

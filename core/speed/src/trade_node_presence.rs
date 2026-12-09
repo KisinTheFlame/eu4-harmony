@@ -37,7 +37,7 @@ use eu4_harmony_core_native::objects::campaign::{
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 const UPDATE_TRADE_NODES: usize = 0x38b070;
 const DUMMY_TRADE_NODE: usize = 0xb60b80;
@@ -72,7 +72,7 @@ static ORIGINAL_UPDATE_TRADE_NODES: Function<UpdateTradeNodesFn> = Function::new
 struct IdentityCache {
     world_gen: u64,
     world_ptr: usize,
-    verified: HashSet<usize>,
+    verified: HashMap<usize, (usize, usize)>,
 }
 
 impl IdentityCache {
@@ -248,10 +248,11 @@ unsafe extern "C" fn update_trade_nodes_hook(country: usize) {
 
     let world_gen = super::world_generation();
     let checked = speed::checked(&SPEED_UP);
+    let layout = (rel_begin, rel_count);
     let is_identity = IDENTITY_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         cache.sync(world_gen, world);
-        if cache.verified.contains(&diplo) {
+        if cache.verified.get(&diplo).copied() == Some(layout) {
             if checked {
                 let still_ok = unsafe { verify_identity_relations(diplo, rel_begin, rel_count) };
                 speed::compared(&SPEED_UP, still_ok, || format!("trade-node-presence: identity map broken for diplo={diplo:#x}"));
@@ -260,9 +261,10 @@ unsafe extern "C" fn update_trade_nodes_hook(country: usize) {
             return true;
         }
         if unsafe { verify_identity_relations(diplo, rel_begin, rel_count) } {
-            cache.verified.insert(diplo);
+            cache.verified.insert(diplo, layout);
             true
         } else {
+            cache.verified.remove(&diplo);
             false
         }
     });
