@@ -4,7 +4,10 @@
 //! spendings").
 use super::super::content::{self, checks};
 use super::super::{power, thousandths, Ctx, GResult, Session};
-use crate::{native::containers, native::game_string, native::memory::Memory, native::points::Point};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind},
     government::{args, Faction},

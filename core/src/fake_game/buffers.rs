@@ -1,19 +1,17 @@
 //! The game's memory as a test lays it out: an object of the game's in a
-//! buffer of the test's, its fields set at the offsets `crate::native::objects`
+//! buffer of the test's, its fields set at the offsets `eu4_harmony_core_native::objects`
 //! names ([`Object`]), and the game's image, its globals and functions put at
 //! their RVAs ([`Image`]). A capability then runs through its interface over
 //! a [`Session`] made of them ([`session`]), reading and calling them as it
 //! reads and calls the game's: through [`Memory`], under the same guard.
 use crate::capabilities::game::Session;
-use crate::world::{commands::Commands, Caller, Ctx, Tag, View};
-use crate::{
-    native::game_string,
-    native::memory::Memory,
-    native::objects::{
-        campaign::{countries as country_list, country, globals},
-        list, map,
-    },
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{
+    campaign::{countries as country_list, country, globals},
+    list, map,
 };
+use eu4_harmony_core_world::{commands::Commands, Caller, Ctx, Tag, View};
 use windows_sys::Win32::System::{
     Diagnostics::Debug::FlushInstructionCache,
     Memory::{VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS},
@@ -172,7 +170,7 @@ impl Drop for Object {
 
 /// Past the furthest RVA a dependency point names.
 const IMAGE: usize = 40 << 20;
-use crate::native::memory::PAGE;
+use eu4_harmony_core_native::memory::PAGE;
 
 /// The game's image, for a test: reserved as far as the game's, with only
 /// what the test puts there, the game's globals and its functions at their
@@ -262,7 +260,7 @@ pub fn session(m: &'static Memory, world: usize, player: Tag, country: usize, co
 /// `date`, among the countries' list at `countries`, as `caller` reads it in
 /// the full view; the commands it posts are recorded.
 pub fn world_session(m: &'static Memory, world: usize, date: i32, player: Tag, countries: usize, caller: Caller) -> crate::capabilities::game::WorldSession {
-    let world = crate::world::World { world, date, countries, player: crate::world::player::Player::Plays(player) };
+    let world = eu4_harmony_core_world::World { world, date, countries, player: eu4_harmony_core_world::player::Player::Plays(player) };
     crate::capabilities::game::WorldSession { m, world, view: View::Full, caller, commands: Commands::Recorded }
 }
 
@@ -298,7 +296,7 @@ pub struct Provinces {
 
 impl Provinces {
     pub fn new(image: &Image, count: usize) -> Self {
-        use crate::native::objects::campaign::{geometry, globals, map, province, world};
+        use eu4_harmony_core_native::objects::campaign::{geometry, globals, map, province, world};
         // A second world on the thread that holds one would wait for itself.
         assert!(!HOLDING.with(|h| h.replace(true)), "a test has one world of provinces at a time");
         let held = GEOGRAPHY.lock().unwrap_or_else(|e| e.into_inner());
@@ -348,17 +346,17 @@ impl Provinces {
 
     /// The province `id` owned by `owner`.
     pub fn owner(&self, id: u32, owner: Tag) -> &Self {
-        self.u64(id, crate::native::objects::campaign::province::OWNER, owner.0)
+        self.u64(id, eu4_harmony_core_native::objects::campaign::province::OWNER, owner.0)
     }
 
     /// Where province `id` is.
     pub fn at(&self, id: u32) -> usize {
-        self.array.at() + id as usize * crate::native::objects::campaign::province::SIZE
+        self.array.at() + id as usize * eu4_harmony_core_native::objects::campaign::province::SIZE
     }
 
     /// Writes `bytes` at `offset` of province `id`.
     pub fn set(&self, id: u32, offset: usize, bytes: &[u8]) -> &Self {
-        self.array.set(id as usize * crate::native::objects::campaign::province::SIZE + offset, bytes);
+        self.array.set(id as usize * eu4_harmony_core_native::objects::campaign::province::SIZE + offset, bytes);
         self
     }
 
@@ -386,14 +384,14 @@ impl Drop for Provinces {
 /// hold: their scope made and destroyed, and `lines` writing them as the
 /// game's tooltip does.
 pub fn conditions(image: &Image, lines: *const ()) {
-    use crate::world::conditions::{LINES, SCOPE, SCOPE_DESTROY};
+    use eu4_harmony_core_world::conditions::{LINES, SCOPE, SCOPE_DESTROY};
     image.function(SCOPE.rva(), no as *const ()).function(SCOPE_DESTROY.rva(), no as *const ()).function(LINES.rva(), lines);
 }
 
-/// A country's pools of envoys (`crate::world::envoys`), for its field
+/// A country's pools of envoys (`eu4_harmony_core_world::envoys`), for its field
 /// `envoys::POOLS`: of each kind, its envoys ([`envoy`]).
-pub fn envoys(kinds: Vec<(crate::world::envoys::Kind, Vec<Object>)>) -> Object {
-    use crate::world::envoys::ENVOYS;
+pub fn envoys(kinds: Vec<(eu4_harmony_core_world::envoys::Kind, Vec<Object>)>) -> Object {
+    use eu4_harmony_core_world::envoys::ENVOYS;
     let mut pools = Object::new(0x18);
     for (kind, envoys) in kinds {
         let mut pool = Object::new(ENVOYS + 0x10).vector(ENVOYS, &envoys.iter().map(|e| e.at() as u64).collect::<Vec<_>>());
@@ -405,14 +403,14 @@ pub fn envoys(kinds: Vec<(crate::world::envoys::Kind, Vec<Object>)>) -> Object {
 
 /// An envoy, away or free, `size` bytes or as far as whether it is away.
 pub fn envoy(away: bool, size: usize) -> Object {
-    use crate::world::envoys::AWAY;
+    use eu4_harmony_core_world::envoys::AWAY;
     Object::new(size.max(AWAY + 8)).u8(AWAY, away.into())
 }
 
 /// An army (`land`) or a fleet of `owner`'s with the ID `id`, as
 /// [`units`] lets the game find it, `size` bytes or as far as its owner.
 pub fn unit(m: &Memory, id: u64, owner: Tag, land: bool, size: usize) -> Object {
-    use crate::native::objects::campaign::{classes, unit};
+    use eu4_harmony_core_native::objects::campaign::{classes, unit};
     let class = if land { classes::ARMY } else { classes::FLEET };
     Object::new(size.max(unit::OWNER + 8)).u64(0, m.at(class) as u64).u64(unit::ID, id).u64(unit::OWNER, owner.0)
 }
@@ -425,7 +423,7 @@ thread_local! {
 /// The game's lookup of an object by its ID: a unit of [`units`], by where
 /// it holds its ID.
 extern "C" fn find_id(key: *const u64) -> usize {
-    use crate::native::objects::campaign::unit;
+    use eu4_harmony_core_native::objects::campaign::unit;
     let id = unsafe { *key };
     UNITS.with(|u| u.borrow().iter().find(|&&at| unsafe { *((at + unit::ID) as *const u64) } == id).map_or(0, |at| at + unit::ID_HOLDER))
 }
@@ -470,8 +468,8 @@ impl Object {
     pub fn game_array(mut self, offset: usize, items: &[u64]) -> Self {
         let items: Box<[u64]> = items.into();
         self = self
-            .u64(offset + crate::native::containers::ARRAY_DATA, items.as_ptr() as u64)
-            .i32(offset + crate::native::containers::ARRAY_COUNT, items.len() as i32);
+            .u64(offset + eu4_harmony_core_native::containers::ARRAY_DATA, items.as_ptr() as u64)
+            .i32(offset + eu4_harmony_core_native::containers::ARRAY_COUNT, items.len() as i32);
         self.vectors.push(items);
         self
     }
@@ -571,7 +569,7 @@ impl Image {
     /// byte is 1, and one that does not says `unmet`; with
     /// [`Image::strings`].
     pub fn conditions(&self) -> &Self {
-        use crate::world::conditions::{EVALUATE, LINES, SCOPE, SCOPE_DESTROY};
+        use eu4_harmony_core_world::conditions::{EVALUATE, LINES, SCOPE, SCOPE_DESTROY};
         self.strings()
             .function(SCOPE.rva(), no as *const ())
             .function(SCOPE_DESTROY.rva(), no as *const ())
@@ -583,7 +581,7 @@ impl Image {
     /// type and a culture's key are named by theirs; the names kept in what
     /// it answers.
     pub fn tokens(&self, names: &[&str]) -> Object {
-        use crate::world::commands::{TOKENS_LAST, TOKENS_READY, TOKEN_NAMES};
+        use eu4_harmony_core_world::commands::{TOKENS_LAST, TOKENS_READY, TOKEN_NAMES};
         let table = names.iter().enumerate().fold(Object::new(names.len() * game_string::OBJECT), |t, (i, name)| t.string(i * game_string::OBJECT, name));
         self.u64(TOKENS_READY, 1).i32(TOKENS_LAST, names.len() as i32 - 1).u64(TOKEN_NAMES, table.at() as u64);
         table
@@ -631,7 +629,7 @@ pub fn wal() -> Tag {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::As;
+    use eu4_harmony_core_world::As;
 
     extern "C" fn twice(value: usize) -> usize {
         value * 2
@@ -642,9 +640,11 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
         // A global and a function of the game's, at RVAs points check.
-        image.i32(crate::native::objects::campaign::globals::SPECIAL_COUNTRIES[0], 7).function(crate::world::IS_PAUSED.rva(), twice as *const ());
-        assert_eq!(m.i32(m.at(crate::native::objects::campaign::globals::SPECIAL_COUNTRIES[0])).unwrap(), 7);
-        assert_eq!(crate::world::IS_PAUSED.call(m, [21]).unwrap(), 42);
+        image
+            .i32(eu4_harmony_core_native::objects::campaign::globals::SPECIAL_COUNTRIES[0], 7)
+            .function(eu4_harmony_core_world::IS_PAUSED.rva(), twice as *const ());
+        assert_eq!(m.i32(m.at(eu4_harmony_core_native::objects::campaign::globals::SPECIAL_COUNTRIES[0])).unwrap(), 7);
+        assert_eq!(eu4_harmony_core_world::IS_PAUSED.call(m, [21]).unwrap(), 42);
     }
 
     #[test]
@@ -653,9 +653,9 @@ mod tests {
         let list = Object::countries(&[&player, &other]);
         let m = Image::new().memory();
         let session = session(m, 0, tur(), player.at(), list.at(), Caller::Remote(As::Player));
-        assert_eq!(crate::world::country(m, &session.ctx, byz()).unwrap(), other.at());
-        assert_eq!(crate::world::country(m, &session.ctx, tur()).unwrap(), player.at());
-        assert!(crate::world::country(m, &session.ctx, wal()).is_err());
+        assert_eq!(eu4_harmony_core_world::country(m, &session.ctx, byz()).unwrap(), other.at());
+        assert_eq!(eu4_harmony_core_world::country(m, &session.ctx, tur()).unwrap(), player.at());
+        assert!(eu4_harmony_core_world::country(m, &session.ctx, wal()).is_err());
     }
 
     #[test]

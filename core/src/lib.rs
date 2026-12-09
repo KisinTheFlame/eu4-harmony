@@ -23,24 +23,11 @@ extern crate eu4_harmony_core_base;
 static HEAP: eu4_harmony_core_base::heap::Counting = eu4_harmony_core_base::heap::Counting;
 
 mod app;
-mod base;
 mod capabilities;
-mod dev;
 #[cfg(test)]
 mod fake_game;
-mod fonts;
-mod framework_ui;
-mod interface;
 mod lua;
-mod native;
 mod remote;
-mod render;
-mod repairs;
-mod session;
-mod speed;
-mod text;
-mod tweaks;
-mod world;
 
 /// Called by the proxy from its DllMain. Returns 0 on success.
 #[no_mangle]

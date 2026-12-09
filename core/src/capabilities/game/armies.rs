@@ -7,7 +7,8 @@
 //! the player gave the army an order, exactly once
 //! (ADR remote-control-uses-capabilities).
 use super::{army, geography, orders, signals, thousandths, with_state, Caller, GResult, Session};
-use crate::{native::memory::Memory, native::objects::campaign::unit};
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::unit;
 use eu4_harmony_remote::checks::armies as checks;
 use eu4_harmony_remote::armies::{self as remote, args, ArmyKind, Blocked, RouteBy};
 use eu4_harmony_remote::ArmyId;
@@ -229,18 +230,18 @@ pub fn stop(session: Session, args::Stop { army: ArmyId(id) }: args::Stop) -> GR
 
 /// The own land army shown in the open single-army panel.
 pub fn selected(Session { m, ctx, .. }: Session) -> GResult<u64> {
-    let army = match crate::interface::ui::selected_army_ptr(m)? {
-        crate::interface::ui::SelectedArmyPanel::Open(army) => army,
-        crate::interface::ui::SelectedArmyPanel::NotOpen => return Err(eu4_harmony_remote::checks::armies::panel_not_open().into()),
+    let army = match eu4_harmony_core_interface::ui::selected_army_ptr(m)? {
+        eu4_harmony_core_interface::ui::SelectedArmyPanel::Open(army) => army,
+        eu4_harmony_core_interface::ui::SelectedArmyPanel::NotOpen => return Err(eu4_harmony_remote::checks::armies::panel_not_open().into()),
     };
     if !super::army::is_own_army(m, ctx.player, army)? {
         return Err(eu4_harmony_remote::checks::armies::none_selected().into());
     }
-    Ok(m.u64(army + crate::native::objects::campaign::unit::ID)?)
+    Ok(m.u64(army + eu4_harmony_core_native::objects::campaign::unit::ID)?)
 }
 
 /// The group's dependency points: none of its own.
-pub fn points() -> Vec<crate::native::points::Point> {
+pub fn points() -> Vec<eu4_harmony_core_native::points::Point> {
     Vec::new()
 }
 
@@ -289,7 +290,7 @@ mod tests {
         commands::record,
         Fail, Status, Tag,
     };
-    use crate::native::objects::{
+    use eu4_harmony_core_native::objects::{
         campaign::{classes, country, globals, regiment, unit_type},
         list,
     };
@@ -435,7 +436,7 @@ mod tests {
 
     #[test]
     fn can_step_reuses_army_lookup_and_resolves_military_tag_only_for_straits() {
-        use crate::native::objects::campaign::{adjacency, geometry, province};
+        use eu4_harmony_core_native::objects::campaign::{adjacency, geometry, province};
         use std::cell::Cell;
 
         thread_local! {

@@ -6,9 +6,11 @@
 use super::commands::{write, Block};
 use super::content::{self, checks};
 use super::{action, commands, thousandths, with_state, Ctx, Fail, GResult, Session, Status, Tag};
-use crate::native::containers;
-use crate::native::game_string;
-use crate::{native::memory::Memory, native::objects::campaign::{construction, country, great_project as project, province, world}, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{construction, country, great_project as project, province, world};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::Date;
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::monuments::{args, Buildable, MonumentConstruction, MonumentKind, MonumentOption};

@@ -5,8 +5,9 @@
 //! 1. Every file or directory directly under `core/src/` (other than `lib.rs`)
 //!    is registered as an explicit DAG node.
 //! 2. The declared production dependency graph is strictly acyclic.
-//! 3. Production code in each node only imports `crate::<target>` from its
-//!    declared allowed dependency list (unit tests are relaxed).
+//! 3. Production code in each node only imports `crate::<target>`,
+//!    `eu4_harmony_core_<target>`, or `super::`-relative paths to sibling
+//!    top-level nodes from its declared allowed dependency list (unit tests are relaxed).
 //! 4. Production modules under `capabilities/game/`, `session/`, and
 //!    `interface/` form strictly acyclic internal dependency graphs.
 //! 5. `lib.rs` keeps all top-level submodules private (`mod`, never `pub mod`).
@@ -14,24 +15,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Explicit allowed dependency list for each of the 17 production DAG nodes.
+/// Explicit allowed dependency list for each of the 4 in-crate production DAG
+/// nodes under `core/src/` (dependencies may name either another in-crate node
+/// or an extracted `core/*` crate registered in [`EXTRACTED_CRATE_DAG`]).
 const PRODUCTION_DAG: &[(&str, &[&str])] = &[
-    ("base", &[]),
-    ("fonts", &[]),
-    ("native", &[]),
-    ("text", &[]),
-    ("render", &[]),
-    ("repairs", &[]),
-    ("speed", &[]),
-    ("world", &[]),
-    ("tweaks", &[]),
-    ("session", &[]),
-    ("interface", &[]),
     ("capabilities", &["base", "native", "render", "session", "interface", "world"]),
     ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
-    ("framework_ui", &[]),
-    ("dev", &[]),
     (
         "app",
         &[
@@ -75,7 +65,7 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn is_test_only_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == "tests.rs" || name.ends_with("_tests.rs") || path.components().any(|c| c.as_os_str() == "tests")
+    name == "tests.rs" || name.ends_with("_test.rs") || name.ends_with("_tests.rs") || path.components().any(|c| c.as_os_str() == "tests")
 }
 
 /// Strips comments, string/char literals, and `#[cfg(test)]`-gated items/blocks
@@ -333,10 +323,22 @@ fn prefixed_targets(code: &str, prefix: &[u8]) -> BTreeSet<String> {
 }
 
 /// Extracts every top-level target module referenced via `crate::<target>`,
-/// `crate::{ ... }`, or directly via an extracted `eu4_harmony_core_<target>`
-/// crate name in already-cleaned Rust source.
-fn crate_targets(code: &str) -> BTreeSet<String> {
+/// `crate::{ ... }`, `super::` chains reaching `src_root`, or directly via an
+/// extracted `eu4_harmony_core_<target>` crate name in already-cleaned Rust source.
+fn crate_targets(code: &str, root: &Path, file: &Path) -> BTreeSet<String> {
     let mut targets = prefixed_targets(code, b"crate::");
+    if let Ok(rel) = file.strip_prefix(root) {
+        let depth = rel.components().count();
+        let supers = if file.file_name().is_some_and(|n| n == "mod.rs") { depth.saturating_sub(1) } else { depth };
+        if supers > 0 {
+            let super_prefix = "super::".repeat(supers);
+            for ident in prefixed_targets(code, super_prefix.as_bytes()) {
+                if PRODUCTION_DAG.iter().any(|&(node, _)| node == ident) || ident == "fake_game" {
+                    targets.insert(ident);
+                }
+            }
+        }
+    }
     let prefix = b"eu4_harmony_core_";
     let bytes = code.as_bytes();
     let len = bytes.len();
@@ -351,7 +353,7 @@ fn crate_targets(code: &str) -> BTreeSet<String> {
             }
             if j > start {
                 let ident = &code[start..j];
-                if PRODUCTION_DAG.iter().any(|&(node, _)| node == ident) {
+                if EXTRACTED_CRATE_DAG.iter().any(|&(node, _)| node == ident) {
                     targets.insert(ident.to_string());
                 }
             }
@@ -382,10 +384,12 @@ fn top_level_nodes_match_dag_manifest() {
 
 #[test]
 fn production_dag_is_strictly_acyclic() {
-    let nodes: BTreeSet<&str> = PRODUCTION_DAG.iter().map(|(n, _)| *n).collect();
+    let all_entries: Vec<(&str, &[&str])> = PRODUCTION_DAG.iter().chain(EXTRACTED_CRATE_DAG.iter()).copied().collect();
+    let nodes: BTreeSet<&str> = all_entries.iter().map(|(n, _)| *n).collect();
+    assert_eq!(nodes.len(), all_entries.len(), "in-crate nodes and extracted crates must be disjoint");
     let mut indegree: BTreeMap<&str, usize> = nodes.iter().map(|&n| (n, 0)).collect();
     let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for &(node, deps) in PRODUCTION_DAG {
+    for &(node, deps) in &all_entries {
         for &dep in deps {
             assert!(nodes.contains(dep), "node `{node}` lists unknown dependency `{dep}`");
             assert_ne!(node, dep, "node `{node}` cannot depend on itself");
@@ -424,13 +428,13 @@ fn production_imports_respect_dag_edges() {
             }
             let text = fs::read_to_string(&file).unwrap();
             let cleaned = strip_non_production(&text);
-            for target in crate_targets(&cleaned) {
+            for target in crate_targets(&cleaned, &root, &file) {
                 if target == node {
                     continue;
                 }
                 if !allowed.contains(target.as_str()) {
                     let rel = file.strip_prefix(&root).unwrap().display();
-                    violations.push(format!("{node} ({rel}) -> crate::{target}"));
+                    violations.push(format!("{node} ({rel}) -> {target}"));
                 }
             }
         }
@@ -452,7 +456,7 @@ fn production_dag_has_no_unused_edges() {
             }
             let text = fs::read_to_string(&file).unwrap();
             let cleaned = strip_non_production(&text);
-            for target in crate_targets(&cleaned) {
+            for target in crate_targets(&cleaned, &root, &file) {
                 if target != node {
                     used.insert(target);
                 }
@@ -477,13 +481,13 @@ fn fake_game_imports_respect_its_allowlist() {
     for file in files {
         let text = fs::read_to_string(&file).unwrap();
         let cleaned = strip_non_production(&text);
-        for target in crate_targets(&cleaned) {
+        for target in crate_targets(&cleaned, &root, &file) {
             if target == "fake_game" {
                 continue;
             }
             if !allowed.contains(target.as_str()) {
                 let rel = file.strip_prefix(&root).unwrap().display();
-                violations.push(format!("fake_game ({rel}) -> crate::{target}"));
+                violations.push(format!("fake_game ({rel}) -> {target}"));
             }
         }
     }
@@ -638,21 +642,47 @@ fn extracted_core_crates_respect_dag_edges() {
     let mut problems = Vec::new();
     for &(node, allowed_list) in EXTRACTED_CRATE_DAG {
         let manifest = fs::read_to_string(core_dir.join(node).join("Cargo.toml")).unwrap();
-        let mut in_deps = false;
+        let mut in_prod_deps = false;
         let mut actual = BTreeSet::new();
+        let mut record_core_dep = |pkg: &str| {
+            if let Some(sub) = pkg.trim().strip_prefix("eu4-harmony-core-") {
+                if !matches!(sub, "macros" | "native-sys") {
+                    actual.insert(sub.replace('-', "_"));
+                }
+            }
+        };
         for raw in manifest.lines() {
             let line = raw.split('#').next().unwrap_or("").trim();
-            if line.starts_with('[') {
-                in_deps = line == "[dependencies]";
+            if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let section = section.trim();
+                let is_dev_or_build = section.contains("dev-dependencies") || section.contains("build-dependencies");
+                if !is_dev_or_build {
+                    if let Some((_, sub)) = section.split_once("dependencies.") {
+                        record_core_dep(sub.trim_matches('"').trim_matches('\''));
+                        in_prod_deps = true;
+                    } else {
+                        in_prod_deps = section == "dependencies" || section.ends_with(".dependencies");
+                    }
+                } else {
+                    in_prod_deps = false;
+                }
                 continue;
             }
-            if !in_deps || line.is_empty() {
+            if !in_prod_deps || line.is_empty() {
                 continue;
             }
-            if let Some((pkg, _)) = line.split_once('=') {
-                if let Some(sub) = pkg.trim().strip_prefix("eu4-harmony-core-") {
-                    if !matches!(sub, "macros" | "native-sys") {
-                        actual.insert(sub.replace('-', "_"));
+            if let Some((key, val)) = line.split_once('=') {
+                let key = key.trim();
+                record_core_dep(key);
+                if key == "package" {
+                    if let Some(quoted) = val.trim().strip_prefix('"').and_then(|s| s.split('"').next()) {
+                        record_core_dep(quoted);
+                    }
+                } else if let Some((_, after)) = val.split_once("package") {
+                    if let Some((_, rhs)) = after.split_once('=') {
+                        if let Some(quoted) = rhs.trim().strip_prefix('"').and_then(|s| s.split('"').next()) {
+                            record_core_dep(quoted);
+                        }
                     }
                 }
             }

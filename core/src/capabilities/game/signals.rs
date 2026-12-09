@@ -14,19 +14,17 @@
 //! never take the runtime state, since some fire inside game functions that
 //! capabilities call.
 use super::{army, context_any, fail, orders, world_context, world_context_any, GResult, InWorld, Status, Tag, World};
-use crate::native::containers;
-use crate::{
-    base::Result,
-    native::hooks::Call,
-    native::memory::Memory,
-    native::objects::campaign::{battle, side, unit, world},
-    native::points::Point,
-};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{battle, side, unit, world};
+use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::signals::Kind;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use crate::native::objects::campaign::functions::MAP_MANAGER_FRAME as MANAGER_FRAME;
+use eu4_harmony_core_native::objects::campaign::functions::MAP_MANAGER_FRAME as MANAGER_FRAME;
 const FOW_REFRESH: usize = 0x8275e0;
 const VISIBILITY: usize = 0xa0b150;
 const DEFEAT_A: usize = 0x22bea0;
@@ -121,7 +119,7 @@ fn boundary<T>(f: impl FnOnce(&mut Boundary) -> T) -> T {
     f(guard.get_or_insert_with(Boundary::default))
 }
 
-/// A save begins to be read. Told by the sessions (`crate::session::sessions`), as
+/// A save begins to be read. Told by the sessions (`eu4_harmony_core_session::sessions`), as
 /// are [`world_reset`] and [`session_forgotten`].
 pub fn load_begin() {
     boundary(Boundary::replaced);
@@ -148,13 +146,13 @@ fn fow_before(call: &mut Call) {
     boundary(|b| {
         b.depth += 1;
         if b.depth != 1 {
-            if b.refresh_thread != crate::base::thread_id() {
+            if b.refresh_thread != eu4_harmony_core_base::thread_id() {
                 b.invalidate();
             }
             return;
         }
         b.invalidate();
-        b.refresh_thread = crate::base::thread_id();
+        b.refresh_thread = eu4_harmony_core_base::thread_id();
         b.before = world_context_any(m).ok().and_then(|c| fog_mode(m, &c).ok().map(|fog| (c, fog, b.revision)));
     });
 }
@@ -183,7 +181,7 @@ fn fow_after(call: &mut Call) {
 
 fn visibility_before(_: &mut Call) {
     boundary(|b| {
-        if b.depth == 0 || b.refresh_thread != crate::base::thread_id() {
+        if b.depth == 0 || b.refresh_thread != eu4_harmony_core_base::thread_id() {
             b.invalidate();
         }
     })
@@ -231,7 +229,7 @@ type Watched = (u64, Option<orders::Path>);
 /// changed it. Non-player moves leave the state slot 0 with zero allocation.
 fn route_before(call: &mut Call) {
     let (m, army) = (&call.memory(), call.arg(0));
-    if orders::own_mutation_thread() == crate::base::thread_id() || crate::session::sessions::loading() {
+    if orders::own_mutation_thread() == eu4_harmony_core_base::thread_id() || eu4_harmony_core_session::sessions::loading() {
         return;
     }
     let Some(id) = own_army_id(m, army) else { return };
@@ -303,7 +301,7 @@ fn route_changed(before: Option<&orders::Path>, after: Option<&orders::Path>) ->
 /// Battle resolution: args are (battle, winner side, loser side, side index).
 fn defeat_before(call: &mut Call) {
     let m = &call.memory();
-    if crate::session::sessions::loading() {
+    if eu4_harmony_core_session::sessions::loading() {
         return;
     }
     let a = [call.arg(0), call.arg(1), call.arg(2), call.arg(3)];
@@ -339,7 +337,7 @@ fn defeat_before(call: &mut Call) {
 /// while someone listens to battles.
 fn results_before(call: &mut Call) {
     let m = &call.memory();
-    if crate::session::sessions::loading() || !listened(Kind::Battle) {
+    if eu4_harmony_core_session::sessions::loading() || !listened(Kind::Battle) {
         return;
     }
     let (a, back) = ([call.arg(0), call.arg(1)], call.caller());
@@ -372,7 +370,7 @@ fn battle(m: &Memory, combat: usize, attacker_won: bool) -> Result<Option<Battle
     let party = attackers.iter().chain(&defenders).any(|t| Some(*t) == player);
     let seen = party || (province != 0 && !super::geography::hidden(m, province).map_err(|e| e.message)?);
     Ok(Some(Battle {
-        province: if province == 0 { 0 } else { m.u32(province + crate::native::objects::campaign::province::ID)? },
+        province: if province == 0 { 0 } else { m.u32(province + eu4_harmony_core_native::objects::campaign::province::ID)? },
         naval: kind == 2,
         attackers,
         defenders,
@@ -393,7 +391,7 @@ fn should_run_game_frame(faulted: bool, normal: bool, in_day: bool) -> bool {
 }
 
 fn manager_after(call: &mut Call) {
-    if should_run_game_frame(call.faulted(), call.arg_as::<bool>(1), crate::session::day::in_day()) {
+    if should_run_game_frame(call.faulted(), call.arg_as::<bool>(1), eu4_harmony_core_session::day::in_day()) {
         if let Some(h) = crate::capabilities::hooks() {
             (h.on_safe_frame)();
         }
@@ -437,10 +435,10 @@ pub fn points() -> Vec<Point> {
 /// Fails when the frame is not one: while a save loads, off the main thread,
 /// or when the campaign cannot be read.
 pub fn frame_campaign(m: &Memory) -> GResult<(World, u8)> {
-    if crate::session::sessions::loading() {
+    if eu4_harmony_core_session::sessions::loading() {
         return fail(Status::NotReady, "a save is being loaded");
     }
-    if crate::base::thread_id() != crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return fail(Status::WrongContext, "off the game's main thread");
     }
     let world = world_context(m)?;
@@ -462,7 +460,7 @@ pub fn take_frame(world: &World, fog: u8) -> (bool, Vec<Change>) {
 /// completed on either the calling main thread or the simulation thread is
 /// valid at the subsequent day-boundary safe frame.
 fn proof_valid(b: &Boundary, ctx: &World, fog: u8) -> bool {
-    proof_matches(b, ctx, fog, crate::base::thread_id(), crate::base::sim_thread())
+    proof_matches(b, ctx, fog, eu4_harmony_core_base::thread_id(), eu4_harmony_core_base::sim_thread())
 }
 
 fn proof_matches(b: &Boundary, ctx: &World, fog: u8, tid: u32, sim: u32) -> bool {
@@ -520,7 +518,7 @@ mod tests {
 
     #[test]
     fn proof_accepts_main_and_sim_thread_only() {
-        let player = crate::world::player::Player::Plays(Tag(0x1122_3344));
+        let player = eu4_harmony_core_world::player::Player::Plays(Tag(0x1122_3344));
         let world = World { world: 0x1000, date: 50_000, countries: 0x2000, player };
         let make_boundary = |thread: u32| Boundary {
             revision: 7,

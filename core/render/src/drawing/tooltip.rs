@@ -83,7 +83,7 @@ pub(super) fn points() -> Vec<Point> {
 /// scene after the frame was prepared, and held the drawing thread back to
 /// the next update; at speed 5 the text under the cursor changes every day.
 /// That call after the drawing is taken out: when staging for the drawing
-/// thread, `present::prepare_scene` first rebuilds `scene+0x298` (`DRAW_LIST`), which
+/// thread, `drawing::prepare_scene` first rebuilds `scene+0x298` (`DRAW_LIST`), which
 /// tooltip hit-testing (`0x14debe0` / `0x14de440` → `0x14dda50`) reads; when
 /// falling back to main-thread drawing, `draw_here` (`0x14dd010`) rebuilds it
 /// before `update` runs. Its only caller in the game is `0x815949`.

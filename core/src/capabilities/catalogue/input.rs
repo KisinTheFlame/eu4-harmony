@@ -3,7 +3,7 @@
 //! had it.
 use super::{Hold, Outcome, Poll};
 use crate::capabilities::game;
-use crate::render::input::{self, checks, Action, Taken};
+use eu4_harmony_core_render::input::{self, checks, Action, Taken};
 use eu4_harmony_remote::{
     input::{Button, Cursor, InputAnswer, InputRequest, Key, Keys},
     Answer, Error, Request,
@@ -121,7 +121,7 @@ fn taken(request: InputRequest, game: &mut (impl Layer + ?Sized)) -> (Result<Inp
 mod tests {
     use super::super::Place;
     use crate::fake_game::fake::{answer, ok, quiet, Fake, PLENTY};
-    use crate::render::input::Action;
+    use eu4_harmony_core_render::input::Action;
     use crate::remote::Engine;
     use eu4_harmony_remote::{input::Button, request_from_json, time::TimeRequest, Request};
     use serde_json::{json, Value};

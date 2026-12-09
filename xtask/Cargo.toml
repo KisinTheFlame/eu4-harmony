@@ -56,6 +56,9 @@ windows-sys = { workspace = true, features = [
 # The pipe tests' own server, which stands in for the game in the scenario
 # runner's tests.
 eu4-harmony-client = { path = "../client", features = ["testing"] }
+# Typed repair and speed-up metadata for release-coverage anti-drift tests.
+eu4-harmony-core-repairs = { path = "../core/repairs" }
+eu4-harmony-core-speed = { path = "../core/speed" }
 # Holding a DLL loaded, as a test game holds the game folder's version.dll.
 windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
 

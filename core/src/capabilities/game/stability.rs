@@ -9,7 +9,10 @@ use super::{
     power::{self, BOOST_STABILITY, CAN_INCREASE_STABILITY, CAN_REDUCE_WAR_EXHAUSTION},
     spendings, Ctx, GResult, Session,
 };
-use crate::{native::game_string, native::memory::Memory, native::objects::campaign::country::STABILITY, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::country::STABILITY;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     choices::{Amount, Choice, PowerKind, Resource},
     stability::{args, StabilityAction, StabilityOption},
@@ -208,7 +211,7 @@ mod tests {
         power::{COST, FUNCTIONS, NO_ID},
         Caller, Fail, Status,
     };
-    use crate::native::objects::campaign::country;
+    use eu4_harmony_core_native::objects::campaign::country;
 
     /// What a spending costs: 50 points.
     extern "C" fn fifty() -> usize {

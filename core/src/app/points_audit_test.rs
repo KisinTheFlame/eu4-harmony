@@ -3,8 +3,8 @@
 //! Scans both `core/src/` and every extracted `core/<crate>/src/` sub-crate
 //! (such as `core/base` and `core/native`) so safety invariants cover the
 //! entire core regardless of crate boundaries.
-use crate::native::memory::Memory;
-use crate::native::points::{
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::points::{
     blank_non_code_after_cfg_test, check, describe, disjoint, hex, malformed, strip_comments_and_cfg_test, Action, Checked, Lookup, Module, Place,
 };
 use std::ffi::CStr;
@@ -348,7 +348,7 @@ fn map_game(path: &std::path::Path) -> (Memory, std::collections::HashMap<String
 #[ignore]
 fn every_point_matches_the_installed_game() {
     with_game(|m, lookup| {
-        assert_eq!(crate::native::baseline::recognize(&m).unwrap(), "1.37.5");
+        assert_eq!(eu4_harmony_core_native::baseline::recognize(&m).unwrap(), "1.37.5");
         let points = crate::app::this_build::declared();
         let addresses = check(m, &points, lookup).unwrap();
         assert_eq!(addresses.len(), points.len());
@@ -505,7 +505,6 @@ impl RvaIndex {
                         if let Some((name, after)) = stmt
                             .split_once(": GameFunction<")
                             .or_else(|| stmt.split_once(": crate::points::GameFunction<"))
-                            .or_else(|| stmt.split_once(": crate::native::points::GameFunction<"))
                             .or_else(|| stmt.split_once(": eu4_harmony_core_native::points::GameFunction<"))
                         {
                             let name = name.trim();

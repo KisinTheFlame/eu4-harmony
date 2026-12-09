@@ -42,8 +42,12 @@ pub struct InputHooks {
 
 static HOOKS: std::sync::OnceLock<InputHooks> = std::sync::OnceLock::new();
 
-pub fn set_hooks(hooks: InputHooks) {
+pub(crate) fn set_hooks(hooks: InputHooks) {
     let _ = HOOKS.set(hooks);
+}
+
+pub(crate) fn is_wired() -> bool {
+    HOOKS.get().is_some()
 }
 
 /// How far the wheel turns in a notch.

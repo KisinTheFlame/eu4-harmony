@@ -1,4 +1,4 @@
-﻿//! A game for the tests of the catalogue's stateful groups (time, menu,
+//! A game for the tests of the catalogue's stateful groups (time, menu,
 //! screenshot, input, diplomacy, peace) and of the pipe: scripted layer
 //! slices and a record of the calls. A capability of a group it does not
 //! script fails (`unscripted`), as every request of a bound group
@@ -45,7 +45,7 @@ pub struct Fake {
     pub calls: Vec<String>,
     /// The screenshot asked for, taken or not; a 2x1 image taken at once
     /// when None.
-    pub shot: Option<Arc<crate::render::screenshot::Shot>>,
+    pub shot: Option<Arc<eu4_harmony_core_render::screenshot::Shot>>,
     /// The clock the time capabilities read and set.
     pub clock: Clock,
     /// What came of the last load or start, as the game would say.
@@ -60,7 +60,7 @@ pub struct Fake {
     /// pending once they run out.
     pub answers: std::collections::VecDeque<GResult<game::diplomacy::Answer>>,
     /// The inputs taken, in order.
-    pub inputs: Vec<crate::render::input::Action>,
+    pub inputs: Vec<eu4_harmony_core_render::input::Action>,
     /// How many of them the game has had.
     pub inputs_handled: u64,
     /// The player, as the session gives it; the Ottomans played when None.
@@ -171,29 +171,35 @@ impl menu::Layer for Fake {
 }
 
 impl input::Layer for Fake {
-    fn take(&mut self, action: crate::render::input::Action, scale: u32) -> GResult<crate::render::input::Taken> {
+    fn take(&mut self, action: eu4_harmony_core_render::input::Action, scale: u32) -> GResult<eu4_harmony_core_render::input::Taken> {
         self.call(format!("input {action:?} at scale {scale}"));
         self.inputs.push(action);
-        Ok(crate::render::input::Taken(self.inputs.len() as u64))
+        Ok(eu4_harmony_core_render::input::Taken(self.inputs.len() as u64))
     }
 
-    fn handled(&mut self, taken: crate::render::input::Taken) -> bool {
+    fn handled(&mut self, taken: eu4_harmony_core_render::input::Taken) -> bool {
         taken.0 <= self.inputs_handled
     }
 
-    fn cursor(&mut self) -> GResult<crate::render::input::Cursor> {
+    fn cursor(&mut self) -> GResult<eu4_harmony_core_render::input::Cursor> {
         self.call("cursor".into());
-        Ok(crate::render::input::Cursor { at: Some((10, 20)), ..Default::default() })
+        Ok(eu4_harmony_core_render::input::Cursor { at: Some((10, 20)), ..Default::default() })
     }
 }
 
 impl screenshot::Layer for Fake {
-    fn screenshot(&mut self, percent: u32) -> GResult<Arc<crate::render::screenshot::Shot>> {
+    fn screenshot(&mut self, percent: u32) -> GResult<Arc<eu4_harmony_core_render::screenshot::Shot>> {
         self.call(format!("screenshot {percent}"));
-        crate::render::screenshot::check_scale(percent)?;
+        eu4_harmony_core_render::screenshot::check_scale(percent)?;
         Ok(self.shot.clone().unwrap_or_else(|| {
-            let shot = crate::render::screenshot::Shot::new(percent);
-            shot.finish(Ok(crate::render::screenshot::Image { png: vec![0x89, b'P', b'N', b'G'], width: 2, height: 1, frame_width: 2, frame_height: 1 }));
+            let shot = eu4_harmony_core_render::screenshot::Shot::new(percent);
+            shot.finish(Ok(eu4_harmony_core_render::screenshot::Image {
+                png: vec![0x89, b'P', b'N', b'G'],
+                width: 2,
+                height: 1,
+                frame_width: 2,
+                frame_height: 1,
+            }));
             shot
         }))
     }

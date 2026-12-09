@@ -4,8 +4,12 @@
 //! [`count`] says how many wait, for advancing time too. The evidence is in
 //! docs/game/diplomacy/questions-and-offers.md.
 use super::{map_manager, Ctx, GResult, Session};
-use crate::native::containers;
-use crate::{native::game_string, native::memory::Memory, native::objects::campaign::{self, classes, event, event_option, event_window as window, pending_event as pending, route_options::NO_TAG, world}, native::points::{GameFunction, Point}, native::game_text};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{self, classes, event, event_option, event_window as window, pending_event as pending, route_options::NO_TAG, world};
+use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
     questions::{args, Question, QuestionOption},
     Date,
@@ -120,7 +124,7 @@ fn find(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Window> {
 pub(super) fn options(m: &Memory, event: usize) -> GResult<Vec<usize>> {
     let begin = m.ptr(event + event::OPTIONS)?;
     let count = containers::span(begin, m.ptr(event + event::OPTIONS + 8)?, 8, MOST_OPTIONS)?;
-    (0..count).map(|i| m.ptr(begin + i * 8)).collect::<crate::base::Result<_>>().map_err(Into::into)
+    (0..count).map(|i| m.ptr(begin + i * 8)).collect::<eu4_harmony_core_base::Result<_>>().map_err(Into::into)
 }
 
 fn may_choose(m: &Memory, option: usize, scope: usize) -> GResult<bool> {

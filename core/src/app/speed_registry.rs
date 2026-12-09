@@ -1,53 +1,53 @@
 //! Top-level registry of every speed-up in the core (assembled here so
 //! `speed` and `render` stay independent DAG nodes).
-use crate::native::points::Point;
-use crate::native::speed_up::{self, SpeedUp};
+use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::speed_up::{self, SpeedUp};
 
 /// Every speed-up, in the order the report names them.
 pub(crate) static ALL: [&SpeedUp; 43] = [
-    &crate::speed::pops::SPEED_UP,
-    &crate::render::drawing::SPEED_UP,
-    &crate::speed::loading::music::SPEED_UP,
-    &crate::speed::loading::lookups::SPEED_UP,
-    &crate::speed::loading::children::SPEED_UP,
-    &crate::speed::loading::province_shapes::SPEED_UP,
-    &crate::speed::loading::country_distances::SPEED_UP,
-    &crate::speed::loading::discovery_spread::SPEED_UP,
-    &crate::speed::loading::province_modifiers::SPEED_UP,
-    &crate::speed::loading::ui_textures::SPEED_UP,
-    &crate::speed::loading::flag_atlas::SPEED_UP,
-    &crate::speed::loading::token_lookup::SPEED_UP,
-    &crate::speed::loading::opens::SPEED_UP,
-    &crate::speed::loading::listed::SPEED_UP,
-    &crate::speed::loading::transfer::SPEED_UP,
-    &crate::speed::loading::save_input::SPEED_UP,
-    &crate::speed::loading::save_list::SPEED_UP,
-    &crate::speed::loading::stack_walks::SPEED_UP,
-    &crate::speed::loading::naval_supply::SPEED_UP,
-    &crate::speed::loading::save_switch_reset::SPEED_UP,
-    &crate::speed::loading::save_parse::SPEED_UP,
-    &crate::speed::loading::distance_scratch::SPEED_UP,
-    &crate::speed::loading::parameters::SPEED_UP,
-    &crate::speed::loading::localisation::SPEED_UP,
-    &crate::speed::loading::trigger_profile::SPEED_UP,
-    &crate::speed::loading::loading_screen::SPEED_UP,
-    &crate::speed::loading::dlc_verify::SPEED_UP,
-    &crate::speed::saving::background::SPEED_UP,
-    &crate::speed::saving::stored::SPEED_UP,
-    &crate::speed::saving::parallel::SPEED_UP,
-    &crate::speed::saving::sum::SPEED_UP,
-    &crate::speed::saving::update_thread::SPEED_UP,
-    &crate::speed::ai_strategy::SPEED_UP,
-    &crate::speed::army_checks::SPEED_UP,
-    &crate::speed::support_checks::SPEED_UP,
-    &crate::speed::settlement_growth::SPEED_UP,
-    &crate::speed::threat_queries::SPEED_UP,
-    &crate::speed::modifier_sums::SPEED_UP,
-    &crate::speed::regiment_upkeep::SPEED_UP,
-    &crate::speed::daily_strength::SPEED_UP,
-    &crate::speed::country_knowledge::SPEED_UP,
-    &crate::speed::opinion_cache::SPEED_UP,
-    &crate::speed::trade_range::SPEED_UP,
+    &eu4_harmony_core_speed::pops::SPEED_UP,
+    &eu4_harmony_core_render::drawing::SPEED_UP,
+    &eu4_harmony_core_speed::loading::music::SPEED_UP,
+    &eu4_harmony_core_speed::loading::lookups::SPEED_UP,
+    &eu4_harmony_core_speed::loading::children::SPEED_UP,
+    &eu4_harmony_core_speed::loading::province_shapes::SPEED_UP,
+    &eu4_harmony_core_speed::loading::country_distances::SPEED_UP,
+    &eu4_harmony_core_speed::loading::discovery_spread::SPEED_UP,
+    &eu4_harmony_core_speed::loading::province_modifiers::SPEED_UP,
+    &eu4_harmony_core_speed::loading::ui_textures::SPEED_UP,
+    &eu4_harmony_core_speed::loading::flag_atlas::SPEED_UP,
+    &eu4_harmony_core_speed::loading::token_lookup::SPEED_UP,
+    &eu4_harmony_core_speed::loading::opens::SPEED_UP,
+    &eu4_harmony_core_speed::loading::listed::SPEED_UP,
+    &eu4_harmony_core_speed::loading::transfer::SPEED_UP,
+    &eu4_harmony_core_speed::loading::save_input::SPEED_UP,
+    &eu4_harmony_core_speed::loading::save_list::SPEED_UP,
+    &eu4_harmony_core_speed::loading::stack_walks::SPEED_UP,
+    &eu4_harmony_core_speed::loading::naval_supply::SPEED_UP,
+    &eu4_harmony_core_speed::loading::save_switch_reset::SPEED_UP,
+    &eu4_harmony_core_speed::loading::save_parse::SPEED_UP,
+    &eu4_harmony_core_speed::loading::distance_scratch::SPEED_UP,
+    &eu4_harmony_core_speed::loading::parameters::SPEED_UP,
+    &eu4_harmony_core_speed::loading::localisation::SPEED_UP,
+    &eu4_harmony_core_speed::loading::trigger_profile::SPEED_UP,
+    &eu4_harmony_core_speed::loading::loading_screen::SPEED_UP,
+    &eu4_harmony_core_speed::loading::dlc_verify::SPEED_UP,
+    &eu4_harmony_core_speed::saving::background::SPEED_UP,
+    &eu4_harmony_core_speed::saving::stored::SPEED_UP,
+    &eu4_harmony_core_speed::saving::parallel::SPEED_UP,
+    &eu4_harmony_core_speed::saving::sum::SPEED_UP,
+    &eu4_harmony_core_speed::saving::update_thread::SPEED_UP,
+    &eu4_harmony_core_speed::ai_strategy::SPEED_UP,
+    &eu4_harmony_core_speed::army_checks::SPEED_UP,
+    &eu4_harmony_core_speed::support_checks::SPEED_UP,
+    &eu4_harmony_core_speed::settlement_growth::SPEED_UP,
+    &eu4_harmony_core_speed::threat_queries::SPEED_UP,
+    &eu4_harmony_core_speed::modifier_sums::SPEED_UP,
+    &eu4_harmony_core_speed::regiment_upkeep::SPEED_UP,
+    &eu4_harmony_core_speed::daily_strength::SPEED_UP,
+    &eu4_harmony_core_speed::country_knowledge::SPEED_UP,
+    &eu4_harmony_core_speed::opinion_cache::SPEED_UP,
+    &eu4_harmony_core_speed::trade_range::SPEED_UP,
 ];
 
 /// Every speed-up's points: what the offline checks check and the framework
@@ -62,14 +62,14 @@ pub(crate) fn installed() -> Vec<Point> {
 }
 
 /// Validates `dev.toml`'s speed-up switches and installs the plan once.
-pub(crate) fn init(game_paths: &[String], checked: &[String]) -> crate::base::Result<()> {
+pub(crate) fn init(game_paths: &[String], checked: &[String]) -> eu4_harmony_core_base::Result<()> {
     speed_up::init(&ALL, game_paths, checked)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::speed_up::{lines, Chosen};
+    use eu4_harmony_core_native::speed_up::{lines, Chosen};
 
     fn strings(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
@@ -81,6 +81,16 @@ mod tests {
 
     #[test]
     fn every_speed_up_has_a_name_of_its_own_and_a_group() {
+        assert_eq!(ALL.len(), eu4_harmony_core_speed::ALL.len() + 1, "speed_registry::ALL must include every speed crate item plus drawing");
+        const { assert!(!eu4_harmony_core_render::drawing::SPEED_UP.checkable, "drawing speed-up is not checkable") };
+        assert_eq!(
+            ALL.iter().filter(|s| s.checkable).count(),
+            eu4_harmony_core_speed::ALL.iter().filter(|s| s.checkable).count(),
+            "every checkable speed-up must live in eu4_harmony_core_speed::ALL"
+        );
+        for s in eu4_harmony_core_speed::ALL {
+            assert!(ALL.iter().any(|r| r.name == s.name), "{} missing from speed_registry::ALL", s.name);
+        }
         for (i, s) in ALL.iter().enumerate() {
             assert!(ALL[..i].iter().all(|t| t.name != s.name), "{} twice", s.name);
             assert!(ALL.iter().all(|t| t.group != s.name), "{} is a group's name too", s.name);
@@ -182,9 +192,9 @@ mod tests {
     #[cfg(feature = "dev")]
     #[test]
     fn a_comparison_is_counted_and_a_difference_too() {
-        use crate::native::speed_up::{compared, differences};
+        use eu4_harmony_core_native::speed_up::{compared, differences};
         let _ = speed_up::init(&ALL, &[], &[]);
-        let speed_up = &crate::speed::saving::sum::SPEED_UP;
+        let speed_up = &eu4_harmony_core_speed::saving::sum::SPEED_UP;
         let (checked, differed) = differences(speed_up);
         compared(speed_up, true, || unreachable!("an agreement says nothing"));
         compared(speed_up, false, || "the sum".into());

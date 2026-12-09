@@ -5,11 +5,15 @@
 use super::administration::checks as refuse;
 use super::commands::{write, Block};
 use super::{action, administration::MOST_CONSTRUCTIONS, context_any, game, signals, thousandths, with_state, Ctx, GResult, Session, Tag};
-use crate::native::containers;
-use crate::{native::game_string, native::hooks::Call, native::memory::Memory, native::objects::{
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{
         campaign::{building as fields, construction, country, province as field},
         list,
-    }, native::points::{GameFunction, Point}};
+    };
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::buildings::{args, BuildingConstruction, BuildingOption, BuildingOptions};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::{Date, ProvinceId};
@@ -73,7 +77,7 @@ fn finished(call: &mut Call) {
     }
     let m = &call.memory();
     let construction = call.arg(0);
-    let read = || -> crate::base::Result<Option<signals::Change>> {
+    let read = || -> eu4_harmony_core_base::Result<Option<signals::Change>> {
         if context_any(m).is_err() || m.ptr(construction)? != m.at(CONSTRUCTION_CLASS) {
             return Ok(None);
         }

@@ -87,20 +87,20 @@ pub(crate) enum Outcome {
 pub(crate) fn sync_once() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        if let Some(dir) = crate::base::game_dir() {
+        if let Some(dir) = eu4_harmony_core_base::game_dir() {
             match sync_and_restart(dir, None) {
                 Outcome::Unchanged => {}
                 Outcome::UpdatedRestartFailed => {
                     // `prepare_feedback` already decided the player language.
-                    crate::base::notice::tell_and_wait(&crate::base::notice::Message::new("EU4HARMONY_PROXY_UPDATED_RESTART"));
+                    eu4_harmony_core_base::notice::tell_and_wait(&eu4_harmony_core_base::notice::Message::new("EU4HARMONY_PROXY_UPDATED_RESTART"));
                 }
                 Outcome::Failed => {
                     // The loaded proxy is still compatible, so let the game start and
                     // post a one-time in-game notice once the UI is up.
-                    crate::base::notice::post(
+                    eu4_harmony_core_base::notice::post(
                         "proxy-update-failed",
-                        crate::base::notice::Repeat::Run,
-                        crate::base::notice::Message::new("EU4HARMONY_PROXY_UPDATE_FAILED"),
+                        eu4_harmony_core_base::notice::Repeat::Run,
+                        eu4_harmony_core_base::notice::Message::new("EU4HARMONY_PROXY_UPDATE_FAILED"),
                     );
                 }
             }
@@ -117,14 +117,14 @@ pub(crate) fn sync_and_restart(game_dir: &Path, user_dir: Option<&Path>) -> Outc
     if interface(game_dir).is_none() {
         return Outcome::Unchanged;
     }
-    let core_dir = match crate::base::paths::core_dir() {
+    let core_dir = match eu4_harmony_core_base::paths::core_dir() {
         Ok(dir) => dir,
         Err(e) => {
             log!("proxy: skipping self-update check: cannot locate core folder: {e}");
             return Outcome::Unchanged;
         }
     };
-    let command_line = crate::base::paths::command_line();
+    let command_line = eu4_harmony_core_base::paths::command_line();
     let Some(source_dir) = source_dir_for_core(game_dir, &core_dir, command_line) else {
         return Outcome::Unchanged;
     };
@@ -160,7 +160,7 @@ struct LiveHost<'a> {
     user_dir: Option<&'a Path>,
     command_line: &'a str,
     resolved_user: Option<PathBuf>,
-    resolved_settings: Option<crate::base::settings::Settings>,
+    resolved_settings: Option<eu4_harmony_core_base::settings::Settings>,
 }
 
 impl Host for LiveHost<'_> {
@@ -173,20 +173,20 @@ impl Host for LiveHost<'_> {
         // normal starts never touch settings or logs before `startup::run`.
         let (user, user_err) = match self.user_dir {
             Some(dir) => (Some(dir.to_path_buf()), None),
-            None => match crate::base::paths::user_dir(self.game_dir) {
+            None => match eu4_harmony_core_base::paths::user_dir(self.game_dir) {
                 Ok(dir) => (Some(dir), None),
                 Err(e) => (None, Some(e)),
             },
         };
-        if !crate::base::log::is_open() {
-            crate::base::reopen_log(user.as_deref());
+        if !eu4_harmony_core_base::log::is_open() {
+            eu4_harmony_core_base::reopen_log(user.as_deref());
         }
         if let Some(e) = user_err {
             log!("proxy: user folder unavailable ({e}); using fallback log");
         }
         let settings = user.as_deref().map(|dir| {
-            let loaded = crate::base::settings::read(dir);
-            crate::base::lang::decide(dir, loaded.language);
+            let loaded = eu4_harmony_core_base::settings::read(dir);
+            eu4_harmony_core_base::lang::decide(dir, loaded.language);
             loaded
         });
         self.resolved_user = user;
@@ -200,12 +200,12 @@ impl Host for LiveHost<'_> {
         let resolved_settings = self.resolved_settings.as_ref();
         updating::with_restart_notice(resolved_settings, || {
             log!("proxy: restarting eu4.exe to load the updated version.dll");
-            let exe = crate::base::paths::current_exe()?;
+            let exe = eu4_harmony_core_base::paths::current_exe()?;
             // Release log leases before spawning the replacement process so it
             // can claim the primary `core.log` name directly.
-            crate::base::log::close();
+            eu4_harmony_core_base::log::close();
             if let Err(e) = spawn_restarted_game(game_dir, &exe, command_line) {
-                crate::base::reopen_log(resolved_user);
+                eu4_harmony_core_base::reopen_log(resolved_user);
                 return Err(e);
             }
             Ok(())
@@ -213,7 +213,7 @@ impl Host for LiveHost<'_> {
     }
 
     fn exit_cleanly(&mut self) {
-        crate::base::log::close();
+        eu4_harmony_core_base::log::close();
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         unsafe { TerminateProcess(GetCurrentProcess(), 0) };
         unreachable!("the process was terminated");
@@ -293,7 +293,7 @@ fn source_dir_for_core(game_dir: &Path, core_dir: &Path, command_line: &str) -> 
         return None;
     }
     let source_dir = core_dir.parent()?;
-    (!crate::base::paths::same_path(source_dir, game_dir)).then(|| source_dir.to_path_buf())
+    (!eu4_harmony_core_base::paths::same_path(source_dir, game_dir)).then(|| source_dir.to_path_buf())
 }
 
 /// Reads and clears [`RESTARTED_ENV`] once per process, so a later in-game
@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(source_dir_for_core(&game, &external_core_dir, "eu4.exe").as_deref(), Some(external.as_path()));
         // Case differences on Windows still match.
         let upper = PathBuf::from(external_core_dir.to_string_lossy().to_uppercase());
-        assert_eq!(source_dir_for_core(&game, &upper, "eu4.exe").map(|p| crate::base::paths::same_path(&p, &external)), Some(true));
+        assert_eq!(source_dir_for_core(&game, &upper, "eu4.exe").map(|p| eu4_harmony_core_base::paths::same_path(&p, &external)), Some(true));
         // Local/manual install does not trigger sync.
         assert_eq!(source_dir_for_core(&game, &local_core_dir, "eu4.exe"), None);
         // Arbitrary build output folder (not `eu4-harmony\`) does not trigger sync.

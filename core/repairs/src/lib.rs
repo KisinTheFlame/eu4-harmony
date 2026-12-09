@@ -109,7 +109,7 @@ impl Drop for LettingGo {
 /// menu or of the session it began: each repair lets go what had to wait
 /// for it.
 pub fn first_frame_after_reset(m: &Memory) {
-    for repair in REPAIRS {
+    for (_, repair) in REPAIRS {
         if let Some(act) = repair.first_frame_after_reset {
             act(m);
         }
@@ -119,7 +119,7 @@ pub fn first_frame_after_reset(m: &Memory) {
 /// A frame of the main menu ran (`crate::safe_point`): each repair acts on
 /// it in turn.
 pub fn main_menu_shown(m: &Memory) {
-    for repair in REPAIRS {
+    for (_, repair) in REPAIRS {
         if let Some(act) = repair.main_menu_shown {
             act(m);
         }
@@ -131,7 +131,7 @@ pub fn main_menu_shown(m: &Memory) {
 #[called_by_game]
 extern "C" fn world_clearing_hook() {
     let m = eu4_harmony_core_native::hooked_memory();
-    for repair in REPAIRS {
+    for (_, repair) in REPAIRS {
         if let Some(act) = repair.world_clearing {
             act(&m);
         }
@@ -157,7 +157,7 @@ extern "C" fn world_clearing_stub() {
 /// An in-process return is tearing down the leaving map manager: each repair
 /// that cleans up map-manager-owned panels acts on it in turn.
 fn map_manager_going(m: &Memory, manager: usize) {
-    for repair in REPAIRS {
+    for (_, repair) in REPAIRS {
         if let Some(act) = repair.map_manager_going {
             act(m, manager);
         }
@@ -169,7 +169,7 @@ fn map_manager_going(m: &Memory, manager: usize) {
 /// they let go since the last.
 pub fn world_reset(m: &Memory, world: usize) {
     waiting::Moment::Reset.passed();
-    for repair in REPAIRS {
+    for (_, repair) in REPAIRS {
         if let Some(act) = repair.world_reset {
             act(m, world);
         }
@@ -180,7 +180,7 @@ pub fn world_reset(m: &Memory, world: usize) {
 /// After a world reset that read the game's history (`crate::session::sessions`):
 /// each repair acts on it in turn.
 pub fn after_history(m: &Memory) {
-    for repair in REPAIRS {
+    for (_, repair) in REPAIRS {
         if let Some(act) = repair.after_history {
             act(m);
         }
@@ -224,8 +224,20 @@ impl Repair {
     };
 }
 
-/// Every repair, in the order they act at each moment.
-const REPAIRS: &[Repair] = &[
+/// Declares [`REPAIRS`] from a single list of `<module>::REPAIR` items so
+/// each repair's exported name (`stringify!($module)`) can never drift from
+/// the `REPAIR` struct it points to, while keeping literal `<module>::REPAIR`
+/// tokens visible to `app::this_build`'s point-collection audit.
+macro_rules! repair_table {
+    ($($module:ident :: REPAIR),* $(,)?) => {
+        /// Every repair, in the order they act at each moment.
+        const REPAIRS: &[(&str, Repair)] = &[
+            $((stringify!($module), $module::REPAIR)),*
+        ];
+    };
+}
+
+repair_table! {
     save_checksum::REPAIR,
     canal_text::REPAIR,
     masks::REPAIR,
@@ -251,12 +263,17 @@ const REPAIRS: &[Repair] = &[
     new_start::REPAIR,
     pages::REPAIR,
     timeline::REPAIR,
-];
+}
+
+/// Names of every declared repair, in registration order.
+pub fn repair_names() -> impl Iterator<Item = &'static str> {
+    REPAIRS.iter().map(|(name, _)| *name)
+}
 
 /// What every repair that counts let go since the last world reset, one
 /// after another; their counts start again.
 fn since_reset() -> String {
-    REPAIRS.iter().filter_map(|r| r.since_reset).map(|said| said()).collect::<Vec<_>>().join("; ")
+    REPAIRS.iter().filter_map(|(_, r)| r.since_reset).map(|said| said()).collect::<Vec<_>>().join("; ")
 }
 
 pub fn points() -> Vec<Point> {
@@ -265,7 +282,7 @@ pub fn points() -> Vec<Point> {
             .uses(&[world::CLEARING]),
         Point::keep(WORLD_CLEARING_DONE, "c7 44 24 50 65 01 00 00", "world clearing marked"),
     ];
-    all.extend(REPAIRS.iter().flat_map(|r| (r.points)()));
+    all.extend(REPAIRS.iter().flat_map(|(_, r)| (r.points)()));
     all
 }
 
@@ -294,12 +311,12 @@ mod tests {
     #[test]
     fn every_repair_is_among_the_repairs() {
         let text = include_str!("lib.rs");
-        let repairs = &text[text.find("const REPAIRS").unwrap()..];
-        let repairs = &repairs[..repairs.find("];").unwrap()];
-        let modules: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("mod ").and_then(|r| r.strip_suffix(';'))).collect();
+        let modules: std::collections::BTreeSet<&str> =
+            text.lines().filter_map(|l| l.strip_prefix("mod ").and_then(|r| r.strip_suffix(';'))).filter(|&m| m != "waiting").collect();
+        let names: Vec<&str> = super::repair_names().collect();
+        let unique_names: std::collections::BTreeSet<&str> = names.iter().copied().collect();
         assert!(modules.len() > 10, "the repairs' modules were not found");
-        for module in modules.into_iter().filter(|&m| m != "waiting") {
-            assert!(repairs.contains(&format!("{module}::REPAIR,")), "the repair {module} is not among REPAIRS");
-        }
+        assert_eq!(names.len(), unique_names.len(), "REPAIRS contains duplicate entries");
+        assert_eq!(unique_names, modules, "REPAIRS must match every repair module exactly");
     }
 }

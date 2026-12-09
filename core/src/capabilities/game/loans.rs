@@ -3,11 +3,13 @@
 //! "Loans").
 use super::commands::{write, Block};
 use super::{action, power, thousandths, Fail, GResult, Session, Status, Tag};
-use crate::native::containers;
-use crate::{native::memory::Memory, native::objects::{
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{
         campaign::{country, loan as fields},
         list,
-    }, native::points::{GameFunction, Point}};
+    };
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::loans::args;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},

@@ -5,15 +5,13 @@
 //! question waits for the player's answer. All of it also in observe mode
 //! with no country in view, as the game lets the player run time then too. The evidence is in docs/game/day/time.md.
 use super::{action, context, context_any, fail, paused, questions, world_context_any, Caller, GResult, Status, World, WorldSession};
-use crate::{
-    native::memory::Memory,
-    native::objects::campaign::{
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{
         globals::{END_DATE, WORLD},
         pause as pause_state, world,
-    },
-    native::points::Point,
-    world::{pause_game, pause_state_of, toggle_pause},
-};
+    };
+use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_world::{pause_game, pause_state_of, toggle_pause};
 use std::sync::Mutex;
 
 /// `(world, index)`: sets the speed, clamped to 0..=4, as both speed commands
@@ -69,7 +67,7 @@ pub fn time(WorldSession { m, world: ctx, .. }: WorldSession) -> GResult<Time> {
     } else {
         Pause::Window
     };
-    Ok(Time { session: crate::session::sessions::number(), date: ctx.date, speed: index as u32 + 1, pause, over: over(m, &ctx)? })
+    Ok(Time { session: eu4_harmony_core_session::sessions::number(), date: ctx.date, speed: index as u32 + 1, pause, over: over(m, &ctx)? })
 }
 
 /// Pauses the game with the player's own pause, as the player would, also
@@ -169,7 +167,7 @@ pub struct Stop {
 /// A stop held.
 struct Held {
     number: u64,
-    /// The session it was held in (`crate::session::sessions::number`).
+    /// The session it was held in (`eu4_harmony_core_session::sessions::number`).
     session: u64,
     date: i32,
     reached: bool,
@@ -251,7 +249,7 @@ impl Stop {
 impl Drop for Stop {
     fn drop(&mut self) {
         if !self.released {
-            let (number, session) = (self.number, crate::session::sessions::number());
+            let (number, session) = (self.number, eu4_harmony_core_session::sessions::number());
             stops(|s| s.call_off(number, session));
         }
     }
@@ -265,7 +263,7 @@ pub fn stop_at(caller: Caller, date: i32) -> GResult<Stop> {
     if let Caller::Extension(_) = caller {
         return fail(Status::Unavailable, "only remote control advances time");
     }
-    let session = crate::session::sessions::number();
+    let session = eu4_harmony_core_session::sessions::number();
     let number = stops(|s| s.hold(session, date));
     Ok(Stop { number, released: false })
 }
@@ -276,10 +274,10 @@ pub fn stop_at(caller: Caller, date: i32) -> GResult<Stop> {
 /// other day, and a window that holds the game paused too (an event window, a
 /// message set to pause) does not let it run on once it closes.
 pub(crate) fn day_passed(m: &Memory, cross_presentation: fn()) {
-    if crate::session::sessions::loading() {
+    if eu4_harmony_core_session::sessions::loading() {
         return;
     }
-    let session = crate::session::sessions::number();
+    let session = eu4_harmony_core_session::sessions::number();
     let advancing = stops(|s| s.advancing(session));
     if !advancing {
         return;
@@ -299,7 +297,7 @@ pub(crate) fn day_passed(m: &Memory, cross_presentation: fn()) {
     let asked = || match context_any(m).and_then(|player| questions::count(m, &player)) {
         Ok(waiting) => waiting > 0,
         Err(e) => {
-            if e.status != crate::world::Status::NoCountry {
+            if e.status != eu4_harmony_core_world::Status::NoCountry {
                 log_once!("time: cannot check pending questions while advancing: {}", e.message);
             }
             false
@@ -335,7 +333,7 @@ mod tests {
             buffers::{self, Image, Object},
             Fail,
         };
-        use crate::native::objects::campaign::classes;
+        use eu4_harmony_core_native::objects::campaign::classes;
         use std::cell::Cell;
 
         thread_local! {
@@ -365,10 +363,10 @@ mod tests {
         fn world<T>(date: i32, plays: bool, held: (bool, bool), action: impl FnOnce(WorldSession) -> GResult<T>) -> (GResult<T>, (bool, bool)) {
             let image = Image::new();
             let m = image.memory();
-            image.function(crate::world::IS_PAUSED.rva(), is_paused as *const ()).function(crate::world::TOGGLE_PAUSE.rva(), toggle as *const ());
+            image.function(eu4_harmony_core_world::IS_PAUSED.rva(), is_paused as *const ()).function(eu4_harmony_core_world::TOGGLE_PAUSE.rva(), toggle as *const ());
             image.i32(END_DATE, 100);
             HELD.set(held);
-            let manager_pause = crate::native::objects::campaign::map_manager::PAUSE;
+            let manager_pause = eu4_harmony_core_native::objects::campaign::map_manager::PAUSE;
             let manager = Object::new(manager_pause + 8).u64(0, m.at(classes::MAP_MANAGER) as u64);
             let state = Object::new(pause_state::MANAGER + 8).u64(pause_state::MANAGER, manager.at() as u64).u8(pause_state::PLAYER_PAUSED, held.0.into());
             manager.set(manager_pause, &(state.at() as u64).to_le_bytes());
@@ -486,7 +484,7 @@ mod tests {
     #[test]
     fn only_remote_control_holds_a_stop_and_one_dropped_is_called_off() {
         assert_eq!(stop_at(Caller::Extension(0), 100).unwrap_err().status, Status::Unavailable);
-        let session = crate::session::sessions::number();
+        let session = eu4_harmony_core_session::sessions::number();
         let answered = stop_at(Caller::Remote(As::Player), 100).unwrap();
         let given_up = stop_at(Caller::Remote(As::Player), 1000).unwrap();
         answered.release();

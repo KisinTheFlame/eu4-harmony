@@ -4,15 +4,13 @@
 //! the player can and why not (docs/game/military/units.md).
 use super::commands::{write, Block};
 use super::{action, army, commands, Ctx, GResult, Session};
-use crate::{
-    native::game_string,
-    native::memory::Memory,
-    native::objects::{
-        campaign::{classes, province, unit},
-        list,
-    },
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{
+    campaign::{classes, province, unit},
+    list,
 };
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::armies::args;
 use eu4_harmony_remote::ArmyList;
 use eu4_harmony_remote::{armies::ArmyAction, choices::Choice, recruiting::UnitKind, ArmyId};
@@ -48,7 +46,7 @@ const TROOP_SHIPS: GameFunction<1> = GameFunction::at(0xd45d70);
 const MAY_CONSOLIDATE: usize = 0x148;
 /// A unit's mission (its task), and the mission's method that answers its
 /// kind; a unit's mercenary company.
-use crate::native::objects::campaign::unit::TASK as MISSION;
+use eu4_harmony_core_native::objects::campaign::unit::TASK as MISSION;
 const MISSION_KIND: usize = 0x50;
 const COMPANY: usize = 0x48;
 /// The mission kinds of drilling and of evading.
@@ -190,7 +188,7 @@ fn mission_text(mission: &str, id: u64, location: u32, target: Option<u32>) -> R
 }
 
 /// A choice from one of the game's answers that writes its reasons.
-fn answered(m: &Memory, ask: impl FnOnce(usize) -> crate::base::Result<usize>) -> GResult<Choice> {
+fn answered(m: &Memory, ask: impl FnOnce(usize) -> eu4_harmony_core_base::Result<usize>) -> GResult<Choice> {
     let (yes, text) = game_string::written(m, ask)?;
     Ok(if yes as u8 != 0 { Choice::can(Vec::new()) } else { Choice::cannot(super::reasons(&text), Vec::new()) })
 }
@@ -279,7 +277,7 @@ fn attach_targets(m: &Memory, unit: usize) -> GResult<Vec<usize>> {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for node in crate::native::containers::chain(m, m.ptr(at + province::UNITS)?, list::NEXT, super::MAX_UNITS)? {
+    for node in eu4_harmony_core_native::containers::chain(m, m.ptr(at + province::UNITS)?, list::NEXT, super::MAX_UNITS)? {
         let other = m.ptr(node + list::ITEM)?;
         if other != 0 && other != unit && may_attach_to(m, unit, other)? {
             out.push(other);

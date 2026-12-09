@@ -46,7 +46,7 @@ use super::glyphs::{self, Glyph};
 use super::map_field::{self, Shading};
 use super::map_names;
 use super::outline::{self, Outline};
-use super::pages::{self, DrawError, Drawn, Game, Made, Pages, Shared, Texture};
+use super::pages::{self, CreatedPage, Drawn, Game, LoadHost, LoadOutcome, Made, Shared, Texture};
 use eu4_harmony_core_base::settings;
 use eu4_harmony_core_fonts::system_font::{Face, SystemFonts};
 use eu4_harmony_core_fonts::tone::Tone;
@@ -56,9 +56,8 @@ use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::text::{self as objects, font::OWN_GLYPHS, textures};
 use eu4_harmony_core_native::points::Point;
-use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, OnceLock};
 use windows::core::Interface;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct3D9::*;
@@ -140,9 +139,6 @@ static SYSTEM: LazyLock<Option<SystemFonts>> = LazyLock::new(|| match SystemFont
 });
 static PAGES: LazyLock<Shared<PageTexture, Look>> = LazyLock::new(Default::default);
 static ON_TEXTURE_REPLACED: OnceLock<fn(usize, usize)> = OnceLock::new();
-/// Texture wrappers kept as the game's original bitmap pages, so a later font
-/// sharing one of them does not replace it with a system page underneath.
-static ORIGINAL_PAGES: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(Default::default);
 
 /// Registers a callback invoked with `(wrapper, old_d3d_tex)` right before a
 /// font page replaces `*wrapper` directly outside `0x16d8080`.
@@ -351,9 +347,7 @@ pub fn glyph(font: usize, scalar: u32) -> *const Glyph {
 
 /// The device a filled font's page lives on; None for a font not filled.
 pub fn device_of(font: usize) -> Option<IDirect3DDevice9> {
-    let pages = PAGES.lock();
-    let (wrapper, _) = pages.owner(font)?;
-    pages.texture(wrapper).map(|texture| texture.device.clone())
+    PAGES.lock().texture_of(font).map(|texture| texture.device.clone())
 }
 
 /// The em size and baseline that fit `face` to a line of `line` pixels,
@@ -560,28 +554,6 @@ fn chosen_face(kind: Kind) -> Option<Face> {
     }
 }
 
-/// How a loading font shares its page texture wrapper when fonts of different
-/// roles may mix system fonts and the game's original bitmap fonts: whichever
-/// font loaded the wrapper first decides its mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PageMode {
-    UseSystem,
-    KeepOriginal,
-    FollowExistingSystem,
-    FollowExistingOriginal,
-}
-
-fn decide_page_mode(has_system_page: bool, has_original_page: bool, wanted_system: bool) -> PageMode {
-    match (has_system_page, has_original_page, wanted_system) {
-        (true, _, true) => PageMode::UseSystem,
-        (true, _, false) => PageMode::FollowExistingSystem,
-        (false, true, false) => PageMode::KeepOriginal,
-        (false, true, true) => PageMode::FollowExistingOriginal,
-        (false, false, true) => PageMode::UseSystem,
-        (false, false, false) => PageMode::KeepOriginal,
-    }
-}
-
 /// An empty page for `font`, which draws `kind` in `face`. Returns any
 /// deferred [`Shading`] for the map shader so callers only activate SDF shader
 /// decoding once the page is committed to the game's texture wrapper.
@@ -631,55 +603,6 @@ fn make_page(
     let texture = PageTexture { device: device.clone(), texture, staging: None, mips };
     let look = Look { face, ink, outline, field, em, base, density, tones: Vec::new() };
     Ok((Made { texture, size: (side, side), max, name, map }, look, shading))
-}
-
-struct PreparedOwnGlyphs {
-    prepared: [Option<Glyph>; 256],
-    deferred: Vec<(u8, u32)>,
-    result: eu4_harmony_core_base::Result<()>,
-}
-
-/// Draws every printable Windows-1252 character for `tone` into the page at
-/// `wrapper` without mutating the font's own glyph records yet. Always returns
-/// the glyphs prepared so far, any bytes deferred to main-thread growth (when
-/// `committed` is true and the shared page ran out of room), and any hard error.
-fn prepare_own_glyphs(wrapper: usize, pages: &mut Pages<PageTexture, Look>, tone: Tone, committed: bool) -> PreparedOwnGlyphs {
-    let mut prepared = [None; 256];
-    let mut deferred = Vec::new();
-    for byte in 0x20u8..=0xff {
-        let (c, _) = game_text::char_at(&[byte]);
-        if c.is_control() {
-            continue;
-        }
-        loop {
-            match pages.glyph_in_strict(wrapper, c as u32, tone, draw) {
-                Ok(glyph) => {
-                    prepared[byte as usize] = glyph;
-                    break;
-                }
-                Err(DrawError::Upload) => {
-                    return PreparedOwnGlyphs { prepared, deferred, result: Err(format!("uploading glyph for {c:?} (0x{byte:02x}) failed")) };
-                }
-                Err(DrawError::NoRoom) => {
-                    if !pages.can_grow(wrapper) {
-                        return PreparedOwnGlyphs { prepared, deferred, result: Err(format!("font page has no room for {c:?} (0x{byte:02x})")) };
-                    }
-                    if committed {
-                        // A committed page is already visible to the main thread:
-                        // defer growth and own-glyph backfill to the next
-                        // main-thread Present instead of swapping textures or
-                        // releasing D3D9 objects from the loading thread.
-                        deferred.push((byte, c as u32));
-                        break;
-                    }
-                    if let Err(e) = pages.grow_uncommitted(wrapper) {
-                        return PreparedOwnGlyphs { prepared, deferred, result: Err(e) };
-                    }
-                }
-            }
-        }
-    }
-    PreparedOwnGlyphs { prepared, deferred, result: Ok(()) }
 }
 
 fn is_invisible_slot(c: char) -> bool {
@@ -754,6 +677,145 @@ const LOAD: usize = 0x15953c0;
 /// Frees a font's own glyph table as the font goes (the table).
 const DESTROY_TABLE: usize = 0x1594360;
 
+struct PageCommit {
+    face: Face,
+    em: f32,
+    base: f32,
+    density: f32,
+    ink: u32,
+    grows: String,
+    holds: String,
+    outline: String,
+    shading: Option<Shading>,
+}
+
+/// Direct3D/game-memory adapter driving [`pages::Pages::load_font`].
+struct FillHost<'a> {
+    m: &'a Memory,
+    font: usize,
+    manager: usize,
+    entry: usize,
+    wrapper: usize,
+    name: &'a str,
+    kind: Kind,
+    wanted: Option<Face>,
+    shown_color: u32,
+}
+
+impl LoadHost<PageTexture, Look> for FillHost<'_> {
+    type Commit = PageCommit;
+    type Scale = Option<(i32, f32)>;
+
+    fn wants_system(&self) -> bool {
+        self.wanted.is_some()
+    }
+
+    fn on_shared_system(&mut self, look: &Look, wanted_system: bool) {
+        if !wanted_system {
+            log!("fill: font {:?} ({:?}) draws from a system page in {} instead of the game's original font", self.name, self.kind, look.face);
+        } else if self.wanted.as_ref().is_some_and(|face| *face != look.face) {
+            log!("fill: font {:?} ({:?}) draws from a page in {}", self.name, self.kind, look.face);
+        }
+    }
+
+    fn create_page(&mut self) -> eu4_harmony_core_base::Result<CreatedPage<PageTexture, Look, PageCommit>> {
+        let face = self.wanted.clone().expect("create_page requires a chosen system face");
+        let (made, look, shading) = device(self.m, self.manager).and_then(|dev| costs::PAGES.time(|| make_page(self.m, self.font, &dev, self.kind, face)))?;
+        let outline = look.outline.as_ref().map_or("none".to_string(), |o| format!("{:06x}, {} px", o.color, o.reach()));
+        let grows = made.max.map_or("keeps its size".to_string(), |(w, h)| format!("grows up to {w}x{h}"));
+        let holds = match (look.field, made.texture.mips) {
+            (Some(spread), true) => format!("distance fields of spread {spread}, with mip levels"),
+            (Some(spread), false) => format!("distance fields of spread {spread}, without mip levels: the card makes none"),
+            (None, _) => "colors".to_string(),
+        };
+        let commit = PageCommit { face: look.face.clone(), em: look.em, base: look.base, density: look.density, ink: look.ink, grows, holds, outline, shading };
+        Ok(CreatedPage { made, with: look, commit })
+    }
+
+    fn tone_for(&mut self, look: &Look) -> eu4_harmony_core_base::Result<Tone> {
+        let color = shown(look.ink, self.m.u32(self.font + objects::font::COLOR)?, self.kind);
+        self.shown_color = color;
+        Ok(Tone::of(color))
+    }
+
+    fn plan_scale(&mut self, look: &Look) -> eu4_harmony_core_base::Result<Self::Scale> {
+        plan_font_scale(self.m, self.font, look.density)
+    }
+
+    fn draw(&mut self, look: &Look, scalar: u32, tone: Tone) -> Option<Drawn> {
+        draw(look, scalar, tone)
+    }
+
+    fn commit_page(&mut self, texture: &PageTexture, (width, height): (u32, u32), commit: PageCommit) -> eu4_harmony_core_base::Result<()> {
+        // All Windows-1252 glyphs are now uploaded on the new page; commit
+        // the texture wrapper swap, activate map SDF shading if applicable,
+        // and release the original bitmap texture.
+        let old = self.m.ptr(self.wrapper)? as *mut c_void;
+        let new_tex = texture.texture.clone().into_raw();
+        unsafe {
+            *(self.wrapper as *mut *mut c_void) = new_tex;
+            *((self.entry + textures::ENTRY_SIZE) as *mut u32) = width;
+            *((self.entry + textures::ENTRY_SIZE + 4) as *mut u32) = height;
+        }
+        if let Some(shading) = commit.shading {
+            map_field::shade(shading);
+        }
+        notify_texture_replaced(self.wrapper, old);
+        if !old.is_null() {
+            unsafe { drop(IDirect3DTexture9::from_raw(old)) };
+        }
+        log!(
+            "fill: system page {width}x{height} ({}, holding {}) for font {:?} ({:?}) in {} at {:.1} px (baseline {:.0}), {:.2} px a GUI unit, ink {:06x}, outline {}",
+            commit.grows,
+            commit.holds,
+            self.name,
+            self.kind,
+            commit.face,
+            commit.em,
+            commit.base,
+            commit.density,
+            commit.ink,
+            commit.outline,
+        );
+        Ok(())
+    }
+
+    fn finish_font(
+        &mut self,
+        look: &mut Look,
+        tone: Tone,
+        (width, height): (u32, u32),
+        scale_plan: Option<Self::Scale>,
+        prepared: &[Option<Glyph>; 256],
+        deferred: &mut Vec<(u8, u32)>,
+    ) {
+        if !look.tones.contains(&tone) {
+            look.tones.push(tone);
+            log!(
+                "fill: font {:?} ({:?}) is the first to draw {tone:?} text, in {:06x}, from the page in {} at {:.1} px",
+                self.name,
+                self.kind,
+                self.shown_color,
+                look.face,
+                look.em
+            );
+        }
+        unsafe {
+            *((self.font + objects::font::PAGE_SIZE) as *mut u32) = width;
+            *((self.font + objects::font::PAGE_SIZE + 4) as *mut u32) = height;
+        }
+        if let Some(plan) = scale_plan {
+            apply_font_scale(self.font, plan);
+        }
+        if let Err(e) = commit_own_glyphs(self.m, self.font, prepared, deferred) {
+            log!("fill: committing Windows-1252 glyphs for font {:?} ({:?}) failed (page stays live): {e}", self.name, self.kind);
+        }
+        if !deferred.is_empty() {
+            log!("fill: font {:?} ({:?}) deferred {} Windows-1252 glyphs until the shared page grows on the main thread", self.name, self.kind, deferred.len());
+        }
+    }
+}
+
 /// `font` has loaded: gives it a page of system glyphs. Returns whether the
 /// font now draws every character from the system font, so that the glyphs
 /// its file brought no longer apply.
@@ -777,135 +839,17 @@ fn loaded(font: usize) -> bool {
         let kind = kind(&name, m.i32(font + objects::font::LINE_HEIGHT)?);
         let framework_font = framework_fonts::named(&name);
         let name = String::from_utf8_lossy(&name);
-        let wanted = chosen_face(kind);
-        let mut pages = PAGES.lock();
-        let mode = {
-            let mut originals = ORIGINAL_PAGES.lock().unwrap_or_else(|e| e.into_inner());
-            let mode = decide_page_mode(pages.with(wrapper).is_some(), originals.contains(&wrapper), wanted.is_some());
-            if mode == PageMode::KeepOriginal {
-                originals.insert(wrapper);
-            }
-            mode
-        };
-        let mut created_new_page = None;
-        match mode {
-            PageMode::KeepOriginal => {
+        let mut host = FillHost { m: &m, font, manager, entry, wrapper, name: &name, kind, wanted: chosen_face(kind), shown_color: 0 };
+        match PAGES.lock().load_font(font, wrapper, &mut host)? {
+            LoadOutcome::KeptOriginal => {
                 log!("fill: font {name:?} ({kind:?}) keeps the game's original bitmap font");
                 return Ok(false);
             }
-            PageMode::FollowExistingOriginal => {
+            LoadOutcome::FollowedOriginal => {
                 log!("fill: font {name:?} ({kind:?}) keeps the game's original page shared with an earlier font");
                 return Ok(false);
             }
-            PageMode::FollowExistingSystem => {
-                let look = pages.with(wrapper).expect("system page exists");
-                log!("fill: font {name:?} ({kind:?}) draws from a system page in {} instead of the game's original font", look.face);
-            }
-            PageMode::UseSystem => {
-                let face = wanted.expect("UseSystem requires a chosen system face");
-                match pages.with(wrapper) {
-                    // The page's glyphs are its first font's, in that font's face.
-                    Some(look) if look.face != face => {
-                        log!("fill: font {name:?} ({kind:?}) draws from a page in {}", look.face);
-                    }
-                    Some(_) => {}
-                    None => {
-                        let made_result = device(&m, manager).and_then(|dev| costs::PAGES.time(|| make_page(&m, font, &dev, kind, face)));
-                        let (made, look, shading) = match made_result {
-                            Ok(created) => created,
-                            Err(e) => {
-                                // This font kept the game's original bitmap texture;
-                                // record `wrapper` so later fonts sharing the page
-                                // do not replace and free it underneath this font.
-                                ORIGINAL_PAGES.lock().unwrap_or_else(|e| e.into_inner()).insert(wrapper);
-                                return Err(e);
-                            }
-                        };
-                        let outline = look.outline.as_ref().map_or("none".to_string(), |o| format!("{:06x}, {} px", o.color, o.reach()));
-                        let grows = made.max.map_or("keeps its size".to_string(), |(w, h)| format!("grows up to {w}x{h}"));
-                        let holds = match (look.field, made.texture.mips) {
-                            (Some(spread), true) => format!("distance fields of spread {spread}, with mip levels"),
-                            (Some(spread), false) => format!("distance fields of spread {spread}, without mip levels: the card makes none"),
-                            (None, _) => "colors".to_string(),
-                        };
-                        let summary = (look.face.clone(), look.em, look.base, look.density, look.ink, grows, holds, outline, shading);
-                        pages.add(wrapper, made, look);
-                        created_new_page = Some(summary);
-                    }
-                }
-            }
-        }
-        let (ink, density) = {
-            let look = pages.with(wrapper).expect("just made");
-            (look.ink, look.density)
-        };
-        let shown = shown(ink, m.u32(font + objects::font::COLOR)?, kind);
-        let tone = Tone::of(shown);
-        let scale_plan = match plan_font_scale(&m, font, density) {
-            Ok(plan) => Some(plan),
-            Err(e) => {
-                if created_new_page.is_some() {
-                    pages.destroyed(wrapper);
-                    ORIGINAL_PAGES.lock().unwrap_or_else(|e| e.into_inner()).insert(wrapper);
-                    return Err(e);
-                }
-                log!("fill: font {name:?} ({kind:?}) scale plan failed on shared system page: {e}");
-                None
-            }
-        };
-        let PreparedOwnGlyphs { prepared, mut deferred, result: prefill_result } = prepare_own_glyphs(wrapper, &mut pages, tone, created_new_page.is_none());
-        if let Err(e) = prefill_result {
-            if created_new_page.is_some() {
-                pages.destroyed(wrapper);
-                ORIGINAL_PAGES.lock().unwrap_or_else(|e| e.into_inner()).insert(wrapper);
-                return Err(e);
-            }
-            // The shared system page is already committed (original bitmap was
-            // freed by an earlier font). Keep going so stale `.fnt` UVs are
-            // overwritten with whatever glyphs succeeded (or fallback/empty),
-            // `PAGE_SIZE` stays synced, and `glyphs::clear(font)` still runs.
-            log!("fill: prefilling shared system page for {name:?} ({kind:?}) failed (remaining glyphs will fall back): {e}");
-        }
-        let (width, height) = pages.size(wrapper).expect("just made");
-        if let Some((face, em, base, density, ink, grows, holds, outline, shading)) = created_new_page {
-            // All Windows-1252 glyphs are now uploaded on the new page; commit
-            // the texture wrapper swap, activate map SDF shading if applicable,
-            // and release the original bitmap texture.
-            let old = m.ptr(wrapper)? as *mut c_void;
-            let new_tex = pages.texture(wrapper).expect("just made").texture.clone().into_raw();
-            unsafe {
-                *(wrapper as *mut *mut c_void) = new_tex;
-                *((entry + textures::ENTRY_SIZE) as *mut u32) = width;
-                *((entry + textures::ENTRY_SIZE + 4) as *mut u32) = height;
-            }
-            if let Some(shading) = shading {
-                map_field::shade(shading);
-            }
-            notify_texture_replaced(wrapper, old);
-            if !old.is_null() {
-                unsafe { drop(IDirect3DTexture9::from_raw(old)) };
-            }
-            log!(
-                "fill: system page {width}x{height} ({grows}, holding {holds}) for font {name:?} ({kind:?}) in {face} at {em:.1} px (baseline {base:.0}), {density:.2} px a GUI unit, ink {ink:06x}, outline {outline}"
-            );
-        }
-        let look = pages.with_mut(wrapper).expect("just made");
-        if !look.tones.contains(&tone) {
-            look.tones.push(tone);
-            log!("fill: font {name:?} ({kind:?}) is the first to draw {tone:?} text, in {shown:06x}, from the page in {} at {:.1} px", look.face, look.em);
-        }
-        unsafe {
-            *((font + objects::font::PAGE_SIZE) as *mut u32) = width;
-            *((font + objects::font::PAGE_SIZE + 4) as *mut u32) = height;
-        }
-        if let Some(scale_plan) = scale_plan {
-            apply_font_scale(font, scale_plan);
-        }
-        pages.draws_from(font, wrapper, tone);
-        commit_own_glyphs(&m, font, &prepared, &mut deferred)?;
-        if !deferred.is_empty() {
-            log!("fill: font {name:?} ({kind:?}) deferred {} Windows-1252 glyphs until the shared page grows on the main thread", deferred.len());
-            pages.defer_own_glyphs(wrapper, font, tone, deferred);
+            LoadOutcome::LoadedSystem => {}
         }
         if kind == Kind::Map && name.as_bytes() == map_field::MAP_FONT {
             let map_scale = settings::current().font_scale(settings::Role::Map);
@@ -1032,9 +976,7 @@ pub fn drain_pending_own_pages() {
 }
 
 fn destroy_before(call: &mut Call) {
-    let wrapper = call.arg(0);
-    PAGES.lock().destroyed(wrapper);
-    ORIGINAL_PAGES.lock().unwrap_or_else(|e| e.into_inner()).remove(&wrapper);
+    PAGES.lock().destroyed(call.arg(0));
 }
 
 /// The font is being destroyed.
@@ -1074,21 +1016,9 @@ pub fn points() -> Vec<Point> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        decide_page_mode, dense_line, draws_the_map, first_side, kind, outline, page_side, page_style, record, shown, Kind, Outline, PageMode, BODY, HEADINGS,
-    };
+    use super::{dense_line, draws_the_map, first_side, kind, outline, page_side, page_style, record, shown, Kind, Outline, BODY, HEADINGS};
     use eu4_harmony_core_fonts::system_font::Bitmap;
     use eu4_harmony_core_fonts::tone::Tone;
-
-    #[test]
-    fn shared_page_wrapper_follows_first_loaded_font_mode() {
-        assert_eq!(decide_page_mode(false, false, true), PageMode::UseSystem);
-        assert_eq!(decide_page_mode(false, false, false), PageMode::KeepOriginal);
-        assert_eq!(decide_page_mode(true, false, true), PageMode::UseSystem);
-        assert_eq!(decide_page_mode(true, false, false), PageMode::FollowExistingSystem);
-        assert_eq!(decide_page_mode(false, true, false), PageMode::KeepOriginal);
-        assert_eq!(decide_page_mode(false, true, true), PageMode::FollowExistingOriginal);
-    }
 
     #[test]
     fn a_font_draws_what_its_name_says() {

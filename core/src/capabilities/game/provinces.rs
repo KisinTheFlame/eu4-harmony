@@ -4,10 +4,15 @@
 //! is being built or done there, and what the player can recruit there
 //! (docs/game/provinces/provinces.md).
 use super::{commands, modifiers, player::Eyes, signals, thousandths, with_state, Ctx, GResult, InWorld, Tag, World, WorldSession};
-use crate::native::containers;
-use crate::{native::game_string, native::memory::Memory, native::objects::campaign::{
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{
         building, classes, construction, country, geometry, globals, institution, map, province as field, terrain, unit_type, world as world_field,
-    }, native::objects::list, native::points::{GameFunction, Point}, native::game_text};
+    };
+use eu4_harmony_core_native::objects::list;
+use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::provinces::args;
 use eu4_harmony_remote::{
     countries::ModifierValue,

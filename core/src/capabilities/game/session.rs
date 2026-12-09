@@ -34,7 +34,7 @@ pub fn session(_: Caller) -> GResult<Session> {
     let m = game()?;
     let world = world_context(m)?;
     Ok(Session {
-        session: crate::session::sessions::number(),
+        session: eu4_harmony_core_session::sessions::number(),
         date: world.date,
         paused: paused(m, &world)?,
         visibility_current: signals::visibility_current(m, &world),
@@ -43,7 +43,7 @@ pub fn session(_: Caller) -> GResult<Session> {
 }
 
 /// The group's dependency points: none of its own.
-pub fn points() -> Vec<crate::native::points::Point> {
+pub fn points() -> Vec<eu4_harmony_core_native::points::Point> {
     Vec::new()
 }
 

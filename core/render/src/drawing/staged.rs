@@ -208,7 +208,7 @@ struct LiveSubs<'a> {
 
 impl PresentationSubs for LiveSubs<'_> {
     fn prepare_scene(&mut self) -> eu4_harmony_core_base::Result<()> {
-        super::super::present::prepare_scene(self.m)
+        super::prepare_scene(self.m)
     }
 
     fn update_tooltips(&mut self, idler: usize) {

@@ -1,20 +1,18 @@
-﻿//! Province administration: what the province view's buttons do in a
+//! Province administration: what the province view's buttons do in a
 //! province (docs/game/provinces/province-view.md). Each action checks as its button
 //! does, with the reasons its tooltip gives, and posts the game's own command
 //! in its written form through the session's commands ([`super::action`]);
 //! the command's own check is asked again there.
 use super::commands::{write, Block};
 use super::{action, conditions, fail, with_state, Ctx, GResult, Session, Status, Tag};
-use crate::native::containers;
-use crate::{
-    native::game_string,
-    native::memory::Memory,
-    native::objects::{
-        campaign::{construction, country, province as field},
-        list,
-    },
-    native::points::{GameFunction, Point},
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{
+    campaign::{construction, country, province as field},
+    list,
 };
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::provinces::args;
 use eu4_harmony_remote::ProvinceId;
 use eu4_harmony_remote::{
@@ -288,7 +286,7 @@ fn place(m: &Memory, ctx: &Ctx, id: u32) -> GResult<Place> {
 
 /// What a check of the game's answers and writes: whether it may, and the
 /// lines it wrote, as plain text, which are its reasons when it may not.
-fn checked(m: &Memory, call: impl FnOnce(usize) -> crate::base::Result<usize>) -> GResult<(bool, Vec<String>)> {
+fn checked(m: &Memory, call: impl FnOnce(usize) -> eu4_harmony_core_base::Result<usize>) -> GResult<(bool, Vec<String>)> {
     let (may, text) = game_string::written(m, |out| call(out).map_err(super::Fail::from))?;
     Ok((may as u8 != 0, reasons(&text)))
 }
@@ -590,7 +588,7 @@ mod tests {
 
     #[test]
     fn bullets_are_left_out_of_reasons() {
-        let text = crate::native::game_text::from_str("- 这\n－最\n有");
+        let text = eu4_harmony_core_native::game_text::from_str("- 这\n－最\n有");
         assert_eq!(reasons(&text), ["这", "最", "有"]);
     }
 

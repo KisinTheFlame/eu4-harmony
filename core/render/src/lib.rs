@@ -16,7 +16,31 @@ pub mod present;
 pub mod screenshot;
 pub mod window_input;
 
-pub use present::{set_hooks as set_frame_hooks, FrameHooks};
+pub use drawing::DrawingHooks;
+pub use present::FrameHooks;
+pub use window_input::InputHooks;
+
+/// Complete set of runtime callbacks `app` wires into `core/render` once at
+/// bootstrap.
+pub struct RenderHooks {
+    pub frame: FrameHooks,
+    pub drawing: DrawingHooks,
+    pub input: InputHooks,
+    pub early_sync: fn(),
+}
+
+/// Wires every runtime hook slot owned by `core/render` in one call.
+pub fn wire(hooks: RenderHooks) {
+    present::set_hooks(hooks.frame);
+    drawing::set_hooks(hooks.drawing);
+    window_input::set_hooks(hooks.input);
+    hidden::set_early_sync(hooks.early_sync);
+}
+
+/// Whether every hook slot owned by `core/render` has been wired.
+pub fn is_wired() -> bool {
+    present::is_wired() && drawing::is_wired() && window_input::is_wired() && hidden::is_wired()
+}
 
 use eu4_harmony_core_native::points::Point;
 
@@ -25,4 +49,25 @@ pub fn points() -> Vec<Point> {
     all.extend(input::points());
     all.extend(hidden::points());
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_populates_every_render_hook_slot() {
+        wire(RenderHooks {
+            frame: FrameHooks { grow_font_pages: || {}, main_frame_done: || {}, overlay_before_present: |_, _| {}, discard_late: || {}, before_reset: || {} },
+            drawing: DrawingHooks {
+                poll_save_data: || {},
+                prepare_scene: |_| Ok(()),
+                prepare_scene_for_wheel: |_, _| Ok(()),
+                hit_list_top_owner: |_| Ok(None),
+            },
+            input: InputHooks { is_modal: || false, on_event: |_| false, on_wheel: |_| {} },
+            early_sync: || {},
+        });
+        assert!(is_wired());
+    }
 }

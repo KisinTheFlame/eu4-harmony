@@ -220,7 +220,7 @@ use std::{
 /// once, or as the expression gives its [`Outcome`] (its module here is
 /// declared beside the list); a stateful/asynchronous group with a slice of
 /// the layer whose [`Outcome`] the expression gives (`External` when its
-/// implementation lives in another layer such as `crate::render`, rather than
+/// implementation lives in another layer such as `eu4_harmony_core_render`, rather than
 /// `crate::capabilities::game`); or a group of neither.
 /// The module here of a group with a slice is declared here, as remote
 /// control's groups declare theirs; the capability layer declares each

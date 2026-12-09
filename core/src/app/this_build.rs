@@ -1,37 +1,37 @@
 //! Every dependency point of this build, in one place: the framework's own,
 //! those of the development tools built in, and those dev.toml chooses at
 //! startup. Startup installs [`installed`], all or none; the offline checks
-//! and [`Memory::at`](crate::native::memory::Memory::at) take [`declared`], so that a
+//! and [`Memory::at`](eu4_harmony_core_native::memory::Memory::at) take [`declared`], so that a
 //! developer build's points are checked as a player's are. A module's
 //! `points` only declares: it changes nothing, and what a tool needs to
 //! start, startup does here.
-use crate::native::memory::Memory;
-use crate::native::points::Point;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::points::Point;
 
 /// The framework's own points but the speed-ups', which every build
 /// installs.
 fn framework() -> Vec<Point> {
-    let mut all = crate::native::physfs::points();
-    all.extend(crate::native::objects::points());
-    all.extend(crate::native::game_string::points());
-    all.extend(crate::native::game_heap::points());
-    all.extend(crate::native::crash::points());
-    all.extend(crate::world::points());
+    let mut all = eu4_harmony_core_native::physfs::points();
+    all.extend(eu4_harmony_core_native::objects::points());
+    all.extend(eu4_harmony_core_native::game_string::points());
+    all.extend(eu4_harmony_core_native::game_heap::points());
+    all.extend(eu4_harmony_core_native::crash::points());
+    all.extend(eu4_harmony_core_world::points());
     all.extend(crate::capabilities::points());
-    all.extend(crate::interface::points());
-    all.extend(crate::session::points());
-    all.extend(crate::repairs::points());
-    all.extend(crate::tweaks::points());
-    all.extend(crate::text::points());
-    all.extend(crate::render::points());
-    all.extend(crate::speed::loading_times::points());
+    all.extend(eu4_harmony_core_interface::points());
+    all.extend(eu4_harmony_core_session::points());
+    all.extend(eu4_harmony_core_repairs::points());
+    all.extend(eu4_harmony_core_tweaks::points());
+    all.extend(eu4_harmony_core_text::points());
+    all.extend(eu4_harmony_core_render::points());
+    all.extend(eu4_harmony_core_speed::loading_times::points());
     all
 }
 
 pub(crate) fn declared() -> Vec<Point> {
     let mut all = framework();
     all.extend(super::speed_registry::points());
-    all.extend(crate::dev::points());
+    all.extend(eu4_harmony_core_dev::points());
     all
 }
 
@@ -48,7 +48,7 @@ pub(crate) fn speed_up_points(name: &str) -> Option<Vec<Point>> {
 pub(crate) fn installed(m: Memory) -> Vec<Point> {
     let mut all = framework();
     all.extend(super::speed_registry::installed());
-    crate::dev::installed_points(m, &mut all);
+    eu4_harmony_core_dev::installed_points(m, &mut all);
     all
 }
 
@@ -58,7 +58,7 @@ mod tests {
 
     #[cfg(not(miri))]
     extern "C" fn register_test_points_provider() {
-        crate::native::points::set_fallback_declared(super::declared);
+        eu4_harmony_core_native::points::set_fallback_declared(super::declared);
     }
 
     #[cfg(not(miri))]

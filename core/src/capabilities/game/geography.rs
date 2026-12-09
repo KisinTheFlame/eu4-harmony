@@ -2,7 +2,7 @@
 //! fog of war and discovery, and who is at war with whom. One army or fleet is
 //! read by [`super::army`].
 use super::{country, fail, player::Eyes, special_countries, GResult, InWorld, Status, Tag};
-use crate::native::{
+use eu4_harmony_core_native::{
     memory::Memory,
     objects::campaign::{adjacency, countries as countries_fields, country as country_fields, geometry, globals, province},
     points::{GameFunction, Point},
@@ -212,7 +212,7 @@ fn validate_node(m: &Memory, n: &Node) -> GResult<()> {
     Ok(())
 }
 
-pub(crate) use crate::world::{owned_provinces, province_array, provinces_owned_by};
+pub(crate) use eu4_harmony_core_world::{owned_provinces, province_array, provinces_owned_by};
 
 impl Geography {
     pub fn clear(&mut self) {
@@ -348,7 +348,7 @@ pub fn hidden(m: &Memory, province: usize) -> GResult<bool> {
     Ok(fogged && m.u8(province + province::HIDDEN)? & province::HIDDEN_BIT != 0)
 }
 
-pub(crate) use crate::world::countries;
+pub(crate) use eu4_harmony_core_world::countries;
 
 /// At war with each other, or either is a hostile special country (rebels).
 pub fn hostile(m: &Memory, ctx: &impl InWorld, a: Tag, b: Tag) -> GResult<bool> {
@@ -399,7 +399,7 @@ mod tests {
         As, Caller,
     };
     use crate::fake_game::buffers::tur;
-    use crate::native::objects::campaign::country as country_fields;
+    use eu4_harmony_core_native::objects::campaign::country as country_fields;
 
     #[test]
     fn cached_node_header_change_invalidates_geography_cache() {

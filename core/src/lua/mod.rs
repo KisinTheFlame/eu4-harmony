@@ -1,4 +1,4 @@
-﻿//! The core's side of the Lua host (`eu4_harmony_lua`,
+//! The core's side of the Lua host (`eu4_harmony_lua`,
 //! ADR extensions-are-lua-in-a-sandbox): loads every mod's extension at startup
 //! on [`LuaHost`], the running game, and calls its handlers at safe points
 //! (`crate::safe_point`).
@@ -12,13 +12,13 @@
 mod http;
 
 use crate::{
-    base::mods::DiscoveredMod,
-    base::notice::{Message, Repeat},
     capabilities::catalogue::{self, Catalogue, Place, Wait},
     capabilities::game::{self, map, Caller},
-    interface::ui,
-    session::saves,
 };
+use eu4_harmony_core_base::mods::DiscoveredMod;
+use eu4_harmony_core_base::notice::{Message, Repeat};
+use eu4_harmony_core_interface::ui;
+use eu4_harmony_core_session::saves;
 use eu4_harmony_lua::{
     dispatch::{self, Heard},
     fetch, Answered, Called, Element, Extension, Host, Mod, Pending, Popup, WindowChange,
@@ -111,7 +111,7 @@ trait Surface: Send + Sync + 'static {
 struct CoreSurface;
 
 impl Surface for CoreSurface {
-    type LocBackup = crate::base::loc::Earlier;
+    type LocBackup = eu4_harmony_core_base::loc::Earlier;
 
     fn supported(&self) -> bool {
         game::supported()
@@ -122,7 +122,7 @@ impl Surface for CoreSurface {
     }
 
     fn session(&self) -> (u64, bool) {
-        (crate::session::sessions::number(), crate::session::sessions::going_on())
+        (eu4_harmony_core_session::sessions::number(), eu4_harmony_core_session::sessions::going_on())
     }
 
     fn saves_begin_session(&self) -> bool {
@@ -138,19 +138,19 @@ impl Surface for CoreSurface {
     }
 
     fn mod_text(&self, id: &str, key: &str) -> Option<String> {
-        crate::base::loc::mod_text(id, key)
+        eu4_harmony_core_base::loc::mod_text(id, key)
     }
 
     fn language(&self) -> String {
-        crate::base::lang::player().id().to_string()
+        eu4_harmony_core_base::lang::player().id().to_string()
     }
 
     fn reload_loc(&self, id: &str, harmony: &Path) -> (Vec<String>, Self::LocBackup) {
-        crate::base::loc::reload_mod(id, harmony)
+        eu4_harmony_core_base::loc::reload_mod(id, harmony)
     }
 
     fn restore_loc(&self, id: &str, earlier: Self::LocBackup) {
-        crate::base::loc::restore_mod(id, earlier);
+        eu4_harmony_core_base::loc::restore_mod(id, earlier);
     }
 
     fn declare_windows(&self, extension: &Extension) {
@@ -162,22 +162,22 @@ impl Surface for CoreSurface {
     }
 
     fn window(&self, extension: usize, change: WindowChange) -> Result<(), String> {
-        crate::interface::windows::change(extension, change, crate::session::sessions::going_on())
+        eu4_harmony_core_interface::windows::change(extension, change, eu4_harmony_core_session::sessions::going_on())
     }
 
     fn tooltip(&self, extension: usize, window: Option<&str>, widget: &str) -> Result<eu4_harmony_lua::Text, String> {
         match window {
-            Some(window) => crate::interface::windows::tooltip(extension, window, widget),
+            Some(window) => eu4_harmony_core_interface::windows::tooltip(extension, window, widget),
             None => ui::tooltip(extension, widget),
         }
     }
 
     fn popup(&self, extension: usize, popup: Popup) -> Result<u32, String> {
-        crate::interface::windows::popup(extension, popup, crate::session::sessions::going_on())
+        eu4_harmony_core_interface::windows::popup(extension, popup, eu4_harmony_core_session::sessions::going_on())
     }
 
     fn close_popup(&self, extension: usize, popup: u32) -> Result<(), String> {
-        crate::interface::windows::close_popup(extension, popup)
+        eu4_harmony_core_interface::windows::close_popup(extension, popup)
     }
 
     fn paint(&self, extension: usize, colors: &[(u32, [u8; 4])]) -> Result<(), Error> {
@@ -197,7 +197,7 @@ impl Surface for CoreSurface {
             }
             None => {
                 ui::hide_extension(extension);
-                crate::interface::windows::forget(extension);
+                eu4_harmony_core_interface::windows::forget(extension);
             }
         }
         map::release(extension);
@@ -213,30 +213,30 @@ impl Surface for CoreSurface {
             row: None,
         };
         let mut clicks: Vec<dispatch::Click> = ui::take_clicks().into_iter().map(click).collect();
-        clicks.extend(crate::interface::windows::take_clicks());
+        clicks.extend(eu4_harmony_core_interface::windows::take_clicks());
         FrameInputs {
             map_lost: map::take_lost(),
             clicks,
-            windows: crate::interface::windows::take_seen(),
-            popups_pressed: crate::interface::windows::take_popups_pressed(),
+            windows: eu4_harmony_core_interface::windows::take_seen(),
+            popups_pressed: eu4_harmony_core_interface::windows::take_popups_pressed(),
         }
     }
 
     fn finish_frame(&self, listened: BTreeSet<eu4_harmony_remote::signals::Kind>) {
         game::signals::extensions_listen(listened);
-        crate::interface::windows::frame();
+        eu4_harmony_core_interface::windows::frame();
     }
 
     fn windows_session_ended(&self) {
-        crate::interface::windows::session_ended();
+        eu4_harmony_core_interface::windows::session_ended();
     }
 
     fn post_notice(&self, key: &str, repeat: Repeat, message: Message) {
-        crate::base::notice::post(key, repeat, message);
+        eu4_harmony_core_base::notice::post(key, repeat, message);
     }
 
     fn write_report(&self) {
-        crate::base::report::write();
+        eu4_harmony_core_base::report::write();
     }
 
     fn clocks_now(&self) -> Clocks {
@@ -310,7 +310,7 @@ impl<S: Surface> ExtensionRuntime<S> {
             } else {
                 // The shared journal opens on the first log call, before main.lua
                 // can write; leases prevent another process rotating this run.
-                crate::base::log::event(format_args!(
+                eu4_harmony_core_base::log::event(format_args!(
                     "extension loading: id={} version={} interface={}",
                     m.manifest.id,
                     m.descriptor.version.as_deref().unwrap_or("not declared"),
@@ -410,7 +410,7 @@ impl<S: Surface> ExtensionRuntime<S> {
         self.refresh_report(&host.surface, began);
     }
 
-    fn tell_ended(&self, end: crate::session::sessions::End) {
+    fn tell_ended(&self, end: eu4_harmony_core_session::sessions::End) {
         let Some(host) = self.host() else { return };
         let all = self.extensions();
         dispatch::hear(&all, &Heard::of(&end.signal()), &mut Fed::new(self, &host.surface));
@@ -709,7 +709,7 @@ pub fn load(mods: &[DiscoveredMod], log_dir: &Path, data_dir: &Path) -> Vec<Load
 
 /// The windows an extension's main.lua returns, for the framework to build.
 fn declare_windows(extension: &Extension) {
-    crate::interface::windows::declare(extension.index(), extension.id(), extension.windows(), extension.images());
+    eu4_harmony_core_interface::windows::declare(extension.index(), extension.id(), extension.windows(), extension.images());
 }
 
 /// What an extension reload came to.
@@ -726,7 +726,7 @@ pub struct Reloaded {
 /// it loads is the old one asked for its save data and replaced. On the
 /// main thread, between frames.
 pub fn reload(_: Caller, args::Reload { id }: args::Reload) -> game::GResult<Reloaded> {
-    if crate::base::thread_id() != crate::base::main_thread() {
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return Err(game::Fail { status: game::Status::WrongContext, message: "called off the game's main thread".into() });
     }
     RUNTIME.reload(&id)
@@ -755,7 +755,7 @@ pub(crate) fn can_hear_end() -> bool {
 /// save, when there is one, was written. Heard late, after the extension's
 /// call it ended in, the session's state is gone by then, as what ended
 /// it ran inside that call.
-pub(crate) fn session_ended(end: crate::session::sessions::End) {
+pub(crate) fn session_ended(end: eu4_harmony_core_session::sessions::End) {
     RUNTIME.tell_ended(end);
 }
 
@@ -1123,7 +1123,7 @@ mod tests {
             std::fs::write(harmony.join("lua/main.lua"), code).unwrap();
         }
         let discovered = DiscoveredMod {
-            descriptor: crate::base::mods::Descriptor { name: id.to_string(), version: Some("1.0".into()), path: Some(dir.clone()), archive: None },
+            descriptor: eu4_harmony_core_base::mods::Descriptor { name: id.to_string(), version: Some("1.0".into()), path: Some(dir.clone()), archive: None },
             dir: dir.clone(),
             manifest: eu4_harmony_manifest::HarmonyMod::read(&dir).unwrap().manifest,
             layout: eu4_harmony_manifest::Layout { extension: lua.map(|_| "lua/main.lua".into()), ui: Vec::new(), misplaced: Vec::new() },
@@ -1215,7 +1215,7 @@ mod tests {
         for _ in 0..6 {
             runtime.frame(&day);
         }
-        runtime.tell_ended(crate::session::sessions::End::Return);
+        runtime.tell_ended(eu4_harmony_core_session::sessions::End::Return);
         runtime.maintain_logs(true);
 
         let source = eu4_harmony_logging::extension_source("failing");
@@ -1428,7 +1428,7 @@ mod tests {
         assert_eq!(runtime.collect_save_data(), vec![("framed".into(), Some(serde_json::json!({"n": 9})))]);
 
         // Session end dispatches handler and notifies windows.
-        runtime.tell_ended(crate::session::sessions::End::Return);
+        runtime.tell_ended(eu4_harmony_core_session::sessions::End::Return);
         assert_eq!(surface.windows_ended.load(Ordering::Relaxed), 1);
         runtime.maintain_logs(true);
         assert!(read_logged_messages(&logs, "framed").iter().any(|l| l == "ended"));

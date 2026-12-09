@@ -15,6 +15,7 @@ pub mod ai_strategy;
 pub mod army_checks;
 pub mod country_knowledge;
 pub mod daily_strength;
+mod hazard;
 pub mod loading;
 pub mod loading_times;
 pub mod modifier_set;
@@ -28,6 +29,54 @@ pub mod settlement_growth;
 pub mod support_checks;
 pub mod threat_queries;
 pub mod trade_range;
+
+use eu4_harmony_core_native::speed_up::SpeedUp;
+
+/// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
+pub static ALL: [&SpeedUp; 42] = [
+    &pops::SPEED_UP,
+    &loading::music::SPEED_UP,
+    &loading::lookups::SPEED_UP,
+    &loading::children::SPEED_UP,
+    &loading::province_shapes::SPEED_UP,
+    &loading::country_distances::SPEED_UP,
+    &loading::discovery_spread::SPEED_UP,
+    &loading::province_modifiers::SPEED_UP,
+    &loading::ui_textures::SPEED_UP,
+    &loading::flag_atlas::SPEED_UP,
+    &loading::token_lookup::SPEED_UP,
+    &loading::opens::SPEED_UP,
+    &loading::listed::SPEED_UP,
+    &loading::transfer::SPEED_UP,
+    &loading::save_input::SPEED_UP,
+    &loading::save_list::SPEED_UP,
+    &loading::stack_walks::SPEED_UP,
+    &loading::naval_supply::SPEED_UP,
+    &loading::save_switch_reset::SPEED_UP,
+    &loading::save_parse::SPEED_UP,
+    &loading::distance_scratch::SPEED_UP,
+    &loading::parameters::SPEED_UP,
+    &loading::localisation::SPEED_UP,
+    &loading::trigger_profile::SPEED_UP,
+    &loading::loading_screen::SPEED_UP,
+    &loading::dlc_verify::SPEED_UP,
+    &saving::background::SPEED_UP,
+    &saving::stored::SPEED_UP,
+    &saving::parallel::SPEED_UP,
+    &saving::sum::SPEED_UP,
+    &saving::update_thread::SPEED_UP,
+    &ai_strategy::SPEED_UP,
+    &army_checks::SPEED_UP,
+    &support_checks::SPEED_UP,
+    &settlement_growth::SPEED_UP,
+    &threat_queries::SPEED_UP,
+    &modifier_sums::SPEED_UP,
+    &regiment_upkeep::SPEED_UP,
+    &daily_strength::SPEED_UP,
+    &country_knowledge::SPEED_UP,
+    &opinion_cache::SPEED_UP,
+    &trade_range::SPEED_UP,
+];
 
 /// Monotonic campaign/world generation incremented whenever the game resets,
 /// reloads, or replaces the world (`Happening::WorldReset`,

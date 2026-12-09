@@ -5,16 +5,18 @@
 use super::commands::{write, Block};
 use super::content::checks;
 use super::{action, conditions, content, modifiers, thousandths, GResult, Session, Tag};
-use crate::native::containers;
-use crate::native::game_string;
-use crate::{native::memory::Memory, native::objects::{campaign::country, map}, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{campaign::country, map};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::estates::args;
 use eu4_harmony_remote::{
     choices::Choice,
     estates::{AgendaInProgress, Estate, EstateAgenda, EstateInteraction, Privilege},
 };
 
-use crate::native::objects::campaign::country::ESTATES;
+use eu4_harmony_core_native::objects::campaign::country::ESTATES;
 /// An entry of the country's estates ([`ESTATES`]).
 const ENTRY: usize = 0xa8;
 const ENTRY_ESTATE: usize = 0x10;
@@ -117,7 +119,7 @@ fn entries(m: &Memory, country: usize) -> GResult<Vec<usize>> {
 
 /// The privileges a `std::map` with its head at `head` holds.
 fn granted(m: &Memory, head: usize) -> GResult<Vec<usize>> {
-    Ok(containers::map(m, head, MOST)?.into_iter().map(|node| m.ptr(node + map::VALUE)).collect::<crate::base::Result<_>>()?)
+    Ok(containers::map(m, head, MOST)?.into_iter().map(|node| m.ptr(node + map::VALUE)).collect::<eu4_harmony_core_base::Result<_>>()?)
 }
 
 fn privilege_database(m: &Memory) -> GResult<(usize, usize)> {

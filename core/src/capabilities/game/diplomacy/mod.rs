@@ -15,11 +15,16 @@
 #[cfg(test)]
 use super::Caller;
 use super::{commands::Commands, context_any, countries, country, fail, Ctx, Fail, GResult, Session, Status, Tag, WorldSession};
-use crate::base::called_by_game;
-use crate::{native::game_string, native::hooks::Call, native::memory::Memory, native::objects::{
+use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::{
         diplomacy::{action, casus_belli, classes, command, factor, globals, send_window, side, sides, war_entry, war_goal, war_goal_type, war_goals, world},
         gui,
-    }, native::points::{GameFunction, Point}, native::game_text};
+    };
+use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
     choices,
     diplomacy::{self as remote, args, CallAllies},
@@ -415,7 +420,7 @@ fn still_acting(from: Tag, acting: Option<Tag>) -> GResult<()> {
 /// while it is kept and its game goes on.
 fn kept(ticket: Ticket) -> GResult<(Sent, Seen)> {
     let (sent, seen) = ledger(|l| l.seen(ticket)).ok_or_else(|| checks::not_kept(ticket.0))?;
-    if sent.session != crate::session::sessions::number() {
+    if sent.session != eu4_harmony_core_session::sessions::number() {
         return fail(Status::NotInGame, "the game the diplomatic action was sent in has ended");
     }
     Ok((sent, seen))
@@ -514,7 +519,7 @@ pub(super) fn send(commands: Commands, m: &Memory, ctx: &Ctx, at: usize, to: Tag
         m.write(ctx.world + from, &ctx.player.0.to_le_bytes())?;
         m.write(ctx.world + date, &ctx.date.to_le_bytes())?;
     }
-    Ok(ledger(|l| l.send(kind, answers, ctx.player, to, after, crate::session::sessions::number(), called)))
+    Ok(ledger(|l| l.send(kind, answers, ctx.player, to, after, eu4_harmony_core_session::sessions::number(), called)))
 }
 
 /// Asks the action the checks the diplomacy panel and the window ask before
@@ -1104,7 +1109,7 @@ fn ledger<T>(f: impl FnOnce(&mut Ledger) -> T) -> T {
 /// player's actions.
 fn carry_out_before(call: &mut Call) {
     let m = &call.memory();
-    if crate::session::sessions::loading() {
+    if eu4_harmony_core_session::sessions::loading() {
         return;
     }
     let command = call.arg(0);
@@ -1486,7 +1491,7 @@ mod tests {
             commands::record,
             Fail,
         };
-        use crate::native::objects::campaign::{country as country_fields, globals as campaign};
+        use eu4_harmony_core_native::objects::campaign::{country as country_fields, globals as campaign};
         use std::cell::RefCell;
 
         thread_local! {

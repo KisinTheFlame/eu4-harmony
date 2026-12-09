@@ -16,6 +16,7 @@ use super::costs;
 use super::glyphs::Glyph;
 use eu4_harmony_core_fonts::atlas;
 use eu4_harmony_core_fonts::tone::Tone;
+use eu4_harmony_core_native::game_text;
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -82,6 +83,12 @@ pub struct Made<T> {
     pub name: String,
     /// Its fonts are the map's, which the names on the map are built from.
     pub map: bool,
+}
+
+struct PrefilledOwn {
+    prepared: [Option<Glyph>; 256],
+    deferred: Vec<(u8, u32)>,
+    result: eu4_harmony_core_base::Result<()>,
 }
 
 /// Windows-1252 glyphs deferred during loading of a font sharing an already
@@ -234,10 +241,69 @@ pub fn grown((width, height): (u32, u32), max: (u32, u32)) -> Option<(u32, u32)>
     order.into_iter().find(|&size| size != (width, height))
 }
 
+/// A newly created system page ready to be populated and committed.
+pub struct CreatedPage<T, L, C> {
+    pub made: Made<T>,
+    pub with: L,
+    pub commit: C,
+}
+
+/// Outcome of loading one font onto its texture wrapper through [`Pages::load_font`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadOutcome {
+    /// This font kept the game's original bitmap font and marked the wrapper as original.
+    KeptOriginal,
+    /// This font kept the original bitmap page already claimed by an earlier font.
+    FollowedOriginal,
+    /// This font loaded onto a system page (either newly created or shared).
+    LoadedSystem,
+}
+
+/// Platform and game-memory adapter for loading a font onto a page wrapper.
+pub trait LoadHost<T: Texture, L> {
+    type Commit;
+    type Scale;
+
+    /// Whether this font prefers a system page over the game's original bitmap page.
+    fn wants_system(&self) -> bool;
+    /// Called when the font reuses an already-committed system page on its wrapper.
+    fn on_shared_system(&mut self, _with: &L, _wanted_system: bool) {}
+    /// Allocates a new system page texture, its glyph-drawing look, and any deferred commit state.
+    fn create_page(&mut self) -> eu4_harmony_core_base::Result<CreatedPage<T, L, Self::Commit>>;
+    /// Resolves the font's rendering tone against the active page's `Look`.
+    fn tone_for(&mut self, with: &L) -> eu4_harmony_core_base::Result<Tone>;
+    /// Computes any font line-height/scale adjustment without mutating game memory yet.
+    fn plan_scale(&mut self, with: &L) -> eu4_harmony_core_base::Result<Self::Scale>;
+    /// Draws one Unicode scalar for the active page's `Look` and `tone`.
+    fn draw(&mut self, with: &L, scalar: u32, tone: Tone) -> Option<Drawn>;
+    /// Swaps a freshly prefilled page texture into the game's texture wrapper and releases the old one.
+    fn commit_page(&mut self, texture: &T, size: (u32, u32), commit: Self::Commit) -> eu4_harmony_core_base::Result<()>;
+    /// Commits font-side state (`PAGE_SIZE`, scale, own-glyph table) once the
+    /// page texture is live, appending any additional deferred `(byte, scalar)`
+    /// entries (such as missing slots waiting for `?`).
+    ///
+    /// Runs past the point of no return (the page texture is already committed),
+    /// so implementations log any partial write error and finish cleanly rather
+    /// than aborting deferral and glyph-cache cleanup.
+    fn finish_font(
+        &mut self,
+        with: &mut L,
+        tone: Tone,
+        size: (u32, u32),
+        scale: Option<Self::Scale>,
+        prepared: &[Option<Glyph>; 256],
+        deferred: &mut Vec<(u8, u32)>,
+    );
+}
+
 /// Every filled page, by the game's page wrapper, with `L`, what its glyphs
-/// are drawn with; and the page each filled font draws from, by font.
+/// are drawn with; original bitmap wrappers kept untouched; and the page each
+/// filled font draws from, by font.
 pub struct Pages<T, L> {
     pages: HashMap<usize, (Page<T>, L)>,
+    /// Texture wrappers kept as the game's original bitmap pages, so a later
+    /// font sharing one of them does not replace it with a system page underneath.
+    original_pages: HashSet<usize>,
     /// The page wrapper each font draws from, and in which tone.
     owners: HashMap<usize, (usize, Tone)>,
     /// What became due at the next present while the lock was held, handed
@@ -247,14 +313,156 @@ pub struct Pages<T, L> {
 
 impl<T, L> Default for Pages<T, L> {
     fn default() -> Self {
-        Self { pages: HashMap::new(), owners: HashMap::new(), due: 0 }
+        Self { pages: HashMap::new(), original_pages: HashSet::new(), owners: HashMap::new(), due: 0 }
     }
 }
 
 impl<T: Texture, L> Pages<T, L> {
+    /// Runs the full font-load transaction for `font` on texture `wrapper`
+    /// under one lock: decides whether the wrapper stays original or uses a
+    /// system page (first font on a wrapper decides), creates and pre-fills
+    /// Windows-1252 glyphs with uncommitted growth on fresh pages or deferred
+    /// backfill on shared committed pages, rolls back cleanly on fresh-page
+    /// failures, and commits both page and font state.
+    pub fn load_font(&mut self, font: usize, wrapper: usize, host: &mut impl LoadHost<T, L>) -> eu4_harmony_core_base::Result<LoadOutcome> {
+        let has_system = self.pages.contains_key(&wrapper);
+        let has_original = self.original_pages.contains(&wrapper);
+        let wanted_system = host.wants_system();
+
+        if !has_system {
+            if !wanted_system {
+                self.original_pages.insert(wrapper);
+                return Ok(LoadOutcome::KeptOriginal);
+            }
+            if has_original {
+                return Ok(LoadOutcome::FollowedOriginal);
+            }
+        }
+
+        let created = if has_system {
+            let with = self.with(wrapper).expect("system page exists");
+            host.on_shared_system(with, wanted_system);
+            None
+        } else {
+            match host.create_page() {
+                Ok(CreatedPage { made, with, commit }) => {
+                    self.add(wrapper, made, with);
+                    Some(commit)
+                }
+                Err(e) => {
+                    // This font kept the game's original bitmap texture; record
+                    // `wrapper` so later fonts sharing it do not replace and
+                    // free it underneath this font.
+                    self.original_pages.insert(wrapper);
+                    return Err(e);
+                }
+            }
+        };
+
+        let is_fresh = created.is_some();
+        let tone = match host.tone_for(self.with(wrapper).expect("page exists")) {
+            Ok(tone) => tone,
+            Err(e) => {
+                if is_fresh {
+                    self.rollback_fresh_page(wrapper);
+                }
+                return Err(e);
+            }
+        };
+
+        let scale_plan = match host.plan_scale(self.with(wrapper).expect("page exists")) {
+            Ok(plan) => Some(plan),
+            Err(e) => {
+                if is_fresh {
+                    self.rollback_fresh_page(wrapper);
+                    return Err(e);
+                }
+                log!("fill: font {font:#x} scale plan failed on shared system page: {e}");
+                None
+            }
+        };
+
+        let PrefilledOwn { prepared, mut deferred, result: prefill_result } = self.prefill_own_glyphs(wrapper, tone, !is_fresh, host);
+        if let Err(e) = prefill_result {
+            if is_fresh {
+                self.rollback_fresh_page(wrapper);
+                return Err(e);
+            }
+            // The shared system page is already committed (original bitmap was
+            // freed by an earlier font). Keep going so stale `.fnt` UVs are
+            // overwritten with whatever glyphs succeeded (or fallback/empty),
+            // `PAGE_SIZE` stays synced, and `glyphs::clear(font)` still runs.
+            log!("fill: prefilling shared system page for font {font:#x} failed (remaining glyphs will fall back): {e}");
+        }
+
+        let size = self.size(wrapper).expect("page exists");
+        if let Some(commit) = created {
+            let tex_result = {
+                let texture = self.texture(wrapper).expect("just made");
+                host.commit_page(texture, size, commit)
+            };
+            if let Err(e) = tex_result {
+                self.rollback_fresh_page(wrapper);
+                return Err(e);
+            }
+        }
+
+        self.draws_from(font, wrapper, tone);
+        let with = self.with_mut(wrapper).expect("page exists");
+        host.finish_font(with, tone, size, scale_plan, &prepared, &mut deferred);
+        if !deferred.is_empty() {
+            self.defer_own_glyphs(wrapper, font, tone, deferred);
+        }
+        Ok(LoadOutcome::LoadedSystem)
+    }
+
+    fn rollback_fresh_page(&mut self, wrapper: usize) {
+        self.destroyed(wrapper);
+        self.original_pages.insert(wrapper);
+    }
+
+    fn prefill_own_glyphs(&mut self, wrapper: usize, tone: Tone, committed: bool, host: &mut impl LoadHost<T, L>) -> PrefilledOwn {
+        let mut prepared = [None; 256];
+        let mut deferred = Vec::new();
+        for byte in 0x20u8..=0xff {
+            let (c, _) = game_text::char_at(&[byte]);
+            if c.is_control() {
+                continue;
+            }
+            loop {
+                match self.glyph_in_strict(wrapper, c as u32, tone, |with, scalar, tone| host.draw(with, scalar, tone)) {
+                    Ok(glyph) => {
+                        prepared[byte as usize] = glyph;
+                        break;
+                    }
+                    Err(DrawError::Upload) => {
+                        return PrefilledOwn { prepared, deferred, result: Err(format!("uploading glyph for {c:?} (0x{byte:02x}) failed")) };
+                    }
+                    Err(DrawError::NoRoom) => {
+                        if !self.can_grow(wrapper) {
+                            return PrefilledOwn { prepared, deferred, result: Err(format!("font page has no room for {c:?} (0x{byte:02x})")) };
+                        }
+                        if committed {
+                            // A committed page is already visible to the main thread:
+                            // defer growth and own-glyph backfill to the next
+                            // main-thread Present instead of swapping textures or
+                            // releasing D3D9 objects from the loading thread.
+                            deferred.push((byte, c as u32));
+                            break;
+                        }
+                        if let Err(e) = self.grow_uncommitted(wrapper) {
+                            return PrefilledOwn { prepared, deferred, result: Err(e) };
+                        }
+                    }
+                }
+            }
+        }
+        PrefilledOwn { prepared, deferred, result: Ok(()) }
+    }
+
     /// The page the game keeps at `wrapper` is `made`, its glyphs drawn with
     /// `with`.
-    pub fn add(&mut self, wrapper: usize, made: Made<T>, with: L) {
+    fn add(&mut self, wrapper: usize, made: Made<T>, with: L) {
         let Made { texture, size: (width, height), max, name, map } = made;
         let page = Page {
             texture,
@@ -276,30 +484,36 @@ impl<T: Texture, L> Pages<T, L> {
     }
 
     /// What the page at `wrapper` draws its glyphs with.
-    pub fn with(&self, wrapper: usize) -> Option<&L> {
+    fn with(&self, wrapper: usize) -> Option<&L> {
         self.pages.get(&wrapper).map(|(_, with)| with)
     }
 
-    pub fn with_mut(&mut self, wrapper: usize) -> Option<&mut L> {
+    fn with_mut(&mut self, wrapper: usize) -> Option<&mut L> {
         self.pages.get_mut(&wrapper).map(|(_, with)| with)
     }
 
-    pub fn texture(&self, wrapper: usize) -> Option<&T> {
+    fn texture(&self, wrapper: usize) -> Option<&T> {
         self.pages.get(&wrapper).map(|(page, _)| &page.texture)
     }
 
+    /// The texture of the page `font` draws from; None for a font not filled.
+    pub fn texture_of(&self, font: usize) -> Option<&T> {
+        let (wrapper, _) = self.owner(font)?;
+        self.texture(wrapper)
+    }
+
     /// The page's size, (width, height).
-    pub fn size(&self, wrapper: usize) -> Option<(u32, u32)> {
+    fn size(&self, wrapper: usize) -> Option<(u32, u32)> {
         self.pages.get(&wrapper).map(|(page, _)| page.size())
     }
 
     /// `font` draws from the page at `wrapper`, in `tone`.
-    pub fn draws_from(&mut self, font: usize, wrapper: usize, tone: Tone) {
+    fn draws_from(&mut self, font: usize, wrapper: usize, tone: Tone) {
         self.owners.insert(font, (wrapper, tone));
     }
 
     /// The page wrapper `font` draws from, and in which tone.
-    pub fn owner(&self, font: usize) -> Option<(usize, Tone)> {
+    fn owner(&self, font: usize) -> Option<(usize, Tone)> {
         self.owners.get(&font).copied()
     }
 
@@ -313,11 +527,12 @@ impl<T: Texture, L> Pages<T, L> {
     }
 
     /// The game's page at `wrapper` is destroyed, and with it the fonts'
-    /// hold on it.
+    /// hold on it (and any original-page reservation on the same address).
     pub fn destroyed(&mut self, wrapper: usize) {
         if self.pages.remove(&wrapper).is_some() {
             self.owners.retain(|_, (w, _)| *w != wrapper);
         }
+        self.original_pages.remove(&wrapper);
     }
 
     /// The glyph `font` draws for `scalar`, drawn into its page with `draw`
@@ -330,7 +545,7 @@ impl<T: Texture, L> Pages<T, L> {
 
     /// The glyph the page at `wrapper` holds for `scalar` in `tone`, drawn
     /// with `draw` the first time.
-    pub fn glyph_in(&mut self, wrapper: usize, scalar: u32, tone: Tone, draw: impl FnOnce(&L, u32, Tone) -> Option<Drawn>) -> Result<Option<Glyph>, NoRoom> {
+    fn glyph_in(&mut self, wrapper: usize, scalar: u32, tone: Tone, draw: impl FnOnce(&L, u32, Tone) -> Option<Drawn>) -> Result<Option<Glyph>, NoRoom> {
         let Some((page, with)) = self.pages.get_mut(&wrapper) else { return Ok(None) };
         let glyph = page.glyph((scalar, tone), || draw(with, scalar, tone));
         if page.wants_room || page.mips_stale {
@@ -342,7 +557,7 @@ impl<T: Texture, L> Pages<T, L> {
     /// Like [`Self::glyph_in`], but preserves [`DrawError::Upload`] so callers
     /// prefilling a loading font can distinguish upload errors from missing
     /// glyphs.
-    pub fn glyph_in_strict(
+    fn glyph_in_strict(
         &mut self,
         wrapper: usize,
         scalar: u32,
@@ -358,13 +573,13 @@ impl<T: Texture, L> Pages<T, L> {
     }
 
     /// Whether the page at `wrapper` still has a larger size to grow to.
-    pub fn can_grow(&self, wrapper: usize) -> bool {
+    fn can_grow(&self, wrapper: usize) -> bool {
         self.pages.get(&wrapper).is_some_and(|(page, _)| page.next_size().is_some())
     }
 
     /// Grows a freshly created page that has not yet been committed to the
     /// game's texture wrapper or font list.
-    pub fn grow_uncommitted(&mut self, wrapper: usize) -> eu4_harmony_core_base::Result<()> {
+    fn grow_uncommitted(&mut self, wrapper: usize) -> eu4_harmony_core_base::Result<()> {
         let Some((page, _)) = self.pages.get_mut(&wrapper) else { return Ok(()) };
         page.wants_room = false;
         let Some(size) = page.next_size() else { return Err("font page cannot grow further".into()) };
@@ -382,7 +597,7 @@ impl<T: Texture, L> Pages<T, L> {
     /// Registers Windows-1252 glyphs (`(byte, scalar)`) that could not fit while
     /// `font` loaded onto an already-committed page at `wrapper`, scheduling the
     /// page to grow and backfill `font`'s own glyph table on the main thread.
-    pub fn defer_own_glyphs(&mut self, wrapper: usize, font: usize, tone: Tone, glyphs: Vec<(u8, u32)>) {
+    fn defer_own_glyphs(&mut self, wrapper: usize, font: usize, tone: Tone, glyphs: Vec<(u8, u32)>) {
         if glyphs.is_empty() {
             return;
         }
@@ -677,7 +892,9 @@ pub fn present<T: Texture, L>(shared: &Shared<T, L>, game: &mut impl Game<T>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{drain_pending_own_with, grown, present, present_with, DrawError, Drawn, Game, Made, Pages, Shared, Texture};
+    use super::{
+        drain_pending_own_with, grown, present, present_with, CreatedPage, DrawError, Drawn, Game, LoadHost, LoadOutcome, Made, Pages, Shared, Texture,
+    };
     use crate::unicode::glyphs::Glyph;
     use eu4_harmony_core_fonts::tone::Tone;
     use std::cell::Cell;
@@ -1202,5 +1419,270 @@ mod tests {
         assert_eq!(world.updated_own.iter().map(|(_, g)| g.len()).sum::<usize>(), 6);
         assert!(pages.lock().pages.pages[&WRAPPER].0.pending_own.is_empty());
         assert_eq!(pages.due.load(std::sync::atomic::Ordering::Acquire) & super::GROW, 0);
+    }
+
+    struct FakeLoadHost {
+        wants_system: bool,
+        tone: Tone,
+        initial_size: (u32, u32),
+        max_size: Option<(u32, u32)>,
+        glyph_side: u16,
+        fail_create: bool,
+        fail_tone: bool,
+        fail_scale: bool,
+        fail_upload: bool,
+        fail_grow: bool,
+        fail_commit: bool,
+        extra_defer_byte: Option<u8>,
+        shared_calls: Vec<bool>,
+        committed_sizes: Vec<(u32, u32)>,
+        finished_sizes: Vec<(u32, u32)>,
+        finished_scales: Vec<Option<i32>>,
+        prepared_counts: Vec<usize>,
+        deferred_counts: Vec<usize>,
+    }
+
+    impl FakeLoadHost {
+        fn system(initial_size: (u32, u32), max_size: Option<(u32, u32)>) -> Self {
+            Self {
+                wants_system: true,
+                tone: Tone::Light,
+                initial_size,
+                max_size,
+                glyph_side: 4,
+                fail_create: false,
+                fail_tone: false,
+                fail_scale: false,
+                fail_upload: false,
+                fail_grow: false,
+                fail_commit: false,
+                extra_defer_byte: None,
+                shared_calls: Vec::new(),
+                committed_sizes: Vec::new(),
+                finished_sizes: Vec::new(),
+                finished_scales: Vec::new(),
+                prepared_counts: Vec::new(),
+                deferred_counts: Vec::new(),
+            }
+        }
+
+        fn original() -> Self {
+            Self { wants_system: false, ..Self::system((64, 64), Some((128, 128))) }
+        }
+    }
+
+    impl LoadHost<Memory, ()> for FakeLoadHost {
+        type Commit = ();
+        type Scale = i32;
+
+        fn wants_system(&self) -> bool {
+            self.wants_system
+        }
+
+        fn on_shared_system(&mut self, _with: &(), wanted_system: bool) {
+            self.shared_calls.push(wanted_system);
+        }
+
+        fn create_page(&mut self) -> eu4_harmony_core_base::Result<CreatedPage<Memory, (), ()>> {
+            if self.fail_create {
+                return Err("device unavailable".into());
+            }
+            let mut texture = Memory::new(self.initial_size);
+            texture.fail_put = self.fail_upload;
+            texture.fail_grow = self.fail_grow;
+            Ok(CreatedPage { made: Made { texture, size: self.initial_size, max: self.max_size, name: "test".into(), map: false }, with: (), commit: () })
+        }
+
+        fn tone_for(&mut self, _with: &()) -> eu4_harmony_core_base::Result<Tone> {
+            if self.fail_tone {
+                return Err("font color unreadable".into());
+            }
+            Ok(self.tone)
+        }
+
+        fn plan_scale(&mut self, _with: &()) -> eu4_harmony_core_base::Result<i32> {
+            if self.fail_scale {
+                return Err("bad line height".into());
+            }
+            Ok(18)
+        }
+
+        fn draw(&mut self, _with: &(), scalar: u32, _tone: Tone) -> Option<Drawn> {
+            if self.extra_defer_byte.is_some_and(|b| eu4_harmony_core_native::game_text::char_at(&[b]).0 as u32 == scalar) {
+                return None;
+            }
+            let side = self.glyph_side;
+            let pixels = vec![(scalar & 0xff) as u8; (side as usize) * (side as usize) * 4];
+            Some(Drawn { glyph: Glyph { width: side, height: side, advance: side as i16, ..Glyph::default() }, pixels })
+        }
+
+        fn commit_page(&mut self, _texture: &Memory, size: (u32, u32), _commit: ()) -> eu4_harmony_core_base::Result<()> {
+            if self.fail_commit {
+                return Err("wrapper read fault".into());
+            }
+            self.committed_sizes.push(size);
+            Ok(())
+        }
+
+        fn finish_font(
+            &mut self,
+            _with: &mut (),
+            _tone: Tone,
+            size: (u32, u32),
+            scale: Option<i32>,
+            prepared: &[Option<Glyph>; 256],
+            deferred: &mut Vec<(u8, u32)>,
+        ) {
+            if let Some(missing_byte) = self.extra_defer_byte {
+                if prepared[b'?' as usize].is_none() && deferred.iter().any(|&(b, _)| b == b'?') && !deferred.iter().any(|&(b, _)| b == missing_byte) {
+                    deferred.push((missing_byte, '?' as u32));
+                }
+            }
+            self.finished_sizes.push(size);
+            self.finished_scales.push(scale);
+            self.prepared_counts.push(prepared.iter().filter(|g| g.is_some()).count());
+            self.deferred_counts.push(deferred.len());
+        }
+    }
+
+    #[test]
+    fn load_font_shared_wrapper_follows_first_font_and_resets_on_destroy() {
+        let mut pages = Pages::<Memory, ()>::default();
+        let mut orig = FakeLoadHost::original();
+        assert_eq!(pages.load_font(1, WRAPPER, &mut orig).unwrap(), LoadOutcome::KeptOriginal);
+        let mut sys = FakeLoadHost::system((128, 128), Some((256, 256)));
+        assert_eq!(pages.load_font(2, WRAPPER, &mut sys).unwrap(), LoadOutcome::FollowedOriginal);
+        assert!(sys.committed_sizes.is_empty());
+
+        // Destroying the original wrapper allows a reused wrapper address to become a system page.
+        pages.destroyed(WRAPPER);
+        assert_eq!(pages.load_font(3, WRAPPER, &mut sys).unwrap(), LoadOutcome::LoadedSystem);
+        assert_eq!(sys.committed_sizes, [(128, 128)]);
+
+        // A later font preferring original follows the committed system page.
+        let mut orig2 = FakeLoadHost::original();
+        assert_eq!(pages.load_font(4, WRAPPER, &mut orig2).unwrap(), LoadOutcome::LoadedSystem);
+        assert_eq!(orig2.shared_calls, [false]);
+        assert!(orig2.committed_sizes.is_empty());
+        assert_eq!(orig2.finished_sizes, [(128, 128)]);
+    }
+
+    #[test]
+    fn load_font_grows_fresh_uncommitted_page_and_defers_overflow_on_shared_committed_page() {
+        let shared = Shared::<Memory, ()>::default();
+        // ~219 printable Win-1252 glyphs at 8x8 (+1 px atlas gutter) need ~17,700 px²
+        // (> 128x128 = 16,384, <= 128x256 = 32,768), so a fresh 64x64 page grows uncommitted to 128x256.
+        let mut first = FakeLoadHost::system((64, 64), Some((512, 512)));
+        first.glyph_side = 8;
+        assert_eq!(shared.lock().load_font(1, WRAPPER, &mut first).unwrap(), LoadOutcome::LoadedSystem);
+        assert_eq!(first.committed_sizes, [(128, 256)], "fresh page must grow uncommitted before committing once");
+        assert_eq!(first.deferred_counts, [0]);
+
+        // Fill the committed 128x256 page until no more 8x8 glyphs fit (simulating
+        // CJK glyphs already drawn before a second font loads on the shared wrapper).
+        let mut scalar = 0x4e00u32;
+        while shared
+            .lock()
+            .glyph(1, scalar, |_, s, _| Some(Drawn { glyph: Glyph { width: 8, height: 8, advance: 8, ..Glyph::default() }, pixels: vec![s as u8; 8 * 8 * 4] }))
+            .is_some()
+        {
+            scalar += 1;
+        }
+
+        // Second font in Dark tone shares the full committed 128x256 page,
+        // so Win-1252 glyphs (including '?' and an extra missing slot) defer to main-thread growth.
+        let mut second = FakeLoadHost::system((64, 64), Some((512, 512)));
+        second.tone = Tone::Dark;
+        second.glyph_side = 8;
+        second.extra_defer_byte = Some(0x8a);
+        assert_eq!(shared.lock().load_font(2, WRAPPER, &mut second).unwrap(), LoadOutcome::LoadedSystem);
+        assert!(second.committed_sizes.is_empty(), "shared page must not swap textures on the loading thread");
+        assert_eq!(second.finished_sizes, [(128, 256)]);
+        assert!(second.deferred_counts[0] > 0);
+        let expected_backfill = second.deferred_counts[0];
+
+        let mut world = World::default();
+        drain_pending_own_with(&shared, &mut world, |_, scalar, _| {
+            Some(Drawn { glyph: Glyph { width: 8, height: 8, advance: (scalar & 0x7f) as i16, ..Glyph::default() }, pixels: vec![scalar as u8; 8 * 8 * 4] })
+        });
+        let font2_updates: Vec<(u8, Glyph)> = world.updated_own.iter().filter(|(f, _)| *f == 2).flat_map(|(_, g)| g.iter().copied()).collect();
+        assert_eq!(font2_updates.len(), expected_backfill);
+        let q_glyph = font2_updates.iter().find(|&&(b, _)| b == b'?').expect("deferred '?' must be backfilled").1;
+        let missing_updates: Vec<Glyph> = font2_updates.iter().filter(|&&(b, _)| b == 0x8a).map(|&(_, g)| g).collect();
+        assert_eq!(missing_updates, vec![q_glyph], "missing Win-1252 slot 0x8a must be backfilled once with '?' glyph");
+        assert!(shared.lock().pages.pages[&WRAPPER].0.pending_own.is_empty());
+    }
+
+    #[test]
+    fn load_font_rolls_back_fresh_failures_to_original_but_keeps_shared_pages_live() {
+        for (idx, mut host) in [
+            {
+                let mut h = FakeLoadHost::system((128, 128), None);
+                h.fail_create = true;
+                h
+            },
+            {
+                let mut h = FakeLoadHost::system((128, 128), None);
+                h.fail_tone = true;
+                h
+            },
+            {
+                let mut h = FakeLoadHost::system((128, 128), None);
+                h.fail_scale = true;
+                h
+            },
+            {
+                let mut h = FakeLoadHost::system((128, 128), None);
+                h.fail_upload = true;
+                h
+            },
+            {
+                // Fresh non-growable page too small for all Win-1252 glyphs fails during prefill.
+                let mut h = FakeLoadHost::system((64, 64), None);
+                h.glyph_side = 8;
+                h
+            },
+            {
+                // Fresh growable page whose uncommitted texture growth fails during prefill.
+                let mut h = FakeLoadHost::system((64, 64), Some((128, 256)));
+                h.glyph_side = 8;
+                h.fail_grow = true;
+                h
+            },
+            {
+                let mut h = FakeLoadHost::system((128, 128), None);
+                h.fail_commit = true;
+                h
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut pages = Pages::<Memory, ()>::default();
+            let wrapper = WRAPPER + idx * 0x10;
+            assert!(pages.load_font(10 + idx, wrapper, &mut host).is_err(), "case {idx} must fail");
+            assert!(pages.with(wrapper).is_none(), "case {idx} must roll back fresh page");
+            let mut follower = FakeLoadHost::system((128, 128), None);
+            assert_eq!(
+                pages.load_font(20 + idx, wrapper, &mut follower).unwrap(),
+                LoadOutcome::FollowedOriginal,
+                "case {idx} must mark wrapper original so later fonts do not replace the bitmap underneath"
+            );
+        }
+
+        // On an already-committed shared page, a scale-plan or upload failure logs and keeps going
+        // so finish_font still runs to clear stale .fnt UVs.
+        let mut pages = Pages::<Memory, ()>::default();
+        let mut first = FakeLoadHost::system((128, 128), Some((256, 256)));
+        assert_eq!(pages.load_font(1, WRAPPER, &mut first).unwrap(), LoadOutcome::LoadedSystem);
+
+        pages.pages.get_mut(&WRAPPER).unwrap().0.texture.fail_put = true;
+        let mut second = FakeLoadHost::system((128, 128), Some((256, 256)));
+        second.tone = Tone::Dark;
+        second.fail_scale = true;
+        assert_eq!(pages.load_font(2, WRAPPER, &mut second).unwrap(), LoadOutcome::LoadedSystem);
+        assert_eq!(second.finished_sizes, [(128, 128)]);
+        assert_eq!(second.finished_scales, [None]);
+        assert_eq!(pages.owner(2), Some((WRAPPER, Tone::Dark)));
     }
 }

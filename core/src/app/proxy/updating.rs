@@ -4,17 +4,15 @@
 //!
 //! Proxy updates run before `eu4.exe` creates its window or Direct3D device,
 //! so there is no game window to guard and no D3D9 backend yet. This module
-//! renders the notice through [`crate::framework_ui::software::render_notice`]
+//! renders the notice through [`eu4_harmony_core_framework_ui::software::render_notice`]
 //! into a per-pixel-alpha Win32 layered window so it shares the exact in-game
 //! Harmony UI style, falling back to GDI with the same Scheme A palette if
 //! layered rendering is unavailable.
-use crate::{
-    base::{called_by_game, lang, loc, settings::Settings},
-    framework_ui::{
-        software::{self, Bitmap},
-        widgets::{self, Color},
-        NOTICE_WIDTH,
-    },
+use eu4_harmony_core_base::{called_by_game, lang, loc, settings::Settings};
+use eu4_harmony_core_framework_ui::{
+    software::{self, Bitmap},
+    widgets::{self, Color},
+    NOTICE_WIDTH,
 };
 use std::{
     sync::{Condvar, LazyLock, Mutex},
@@ -215,7 +213,7 @@ struct NoticePayload {
 /// Returns `None` without calling `after_notice` if a shutdown signal arrived
 /// during the wait.
 pub(super) fn with_restart_notice<T>(settings: Option<&Settings>, after_notice: impl FnOnce() -> T) -> Option<T> {
-    if crate::base::switches::unattended() {
+    if eu4_harmony_core_base::switches::unattended() {
         return Some(after_notice());
     }
     let _handler = ConsoleRegistration::install();

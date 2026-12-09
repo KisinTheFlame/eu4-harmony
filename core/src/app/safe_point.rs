@@ -21,7 +21,7 @@
 //! (observing, say) only once the game's frames have been so for
 //! `sessions::UNPLAYABLE_AFTER`; until then what needs a game waits, as at a
 //! frame that is not ready. What begins and ends a session, and where the
-//! safe point is, is told to the sessions (`crate::session::sessions`).
+//! safe point is, is told to the sessions (`eu4_harmony_core_session::sessions`).
 //!
 //! The extensions (`crate::lua`) and remote control (`crate::remote`) are the
 //! two [`Listener`]s of [`Listeners`], which says in one place what they hear
@@ -40,9 +40,10 @@
 //!   which keeps what they just heard and runs.
 use crate::{
     capabilities::game::{self, Heard},
-    lua, remote, repairs,
-    session::sessions::{self, At, End},
+    lua, remote,
 };
+use eu4_harmony_core_repairs as repairs;
+use eu4_harmony_core_session::sessions::{self, At, End};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Mutex,
@@ -171,9 +172,9 @@ impl Listener for Remote {
 
 static LISTENERS: Listeners<Extensions, Remote> = Listeners::new(Extensions, Remote);
 
-/// The session going on ended, for `end` (`crate::session::sessions`).
+/// The session going on ended, for `end` (`eu4_harmony_core_session::sessions`).
 pub(crate) fn session_ended(end: End) {
-    crate::dev::session_ended();
+    eu4_harmony_core_dev::session_ended();
     LISTENERS.ended(end);
 }
 
@@ -188,31 +189,31 @@ static MAIN_MENU: AtomicUsize = AtomicUsize::new(0);
 /// where the game's own clicks run.
 pub fn main_menu_frame(frontend: usize) {
     MAIN_MENU.store(frontend, Ordering::Relaxed);
-    if let Some(m) = crate::native::memory() {
+    if let Some(m) = eu4_harmony_core_native::memory() {
         sessions::frame_ran();
         repairs::main_menu_shown(m);
         #[cfg(feature = "dev")]
-        if crate::dev::grow_pages_on_menu() {
+        if eu4_harmony_core_dev::grow_pages_on_menu() {
             static MENU_GROWN: AtomicBool = AtomicBool::new(false);
             if !MENU_GROWN.swap(true, Ordering::AcqRel) {
                 log!("test switch grow-pages-on-menu: every font page grows");
-                crate::text::unicode::want_room_everywhere();
+                eu4_harmony_core_text::unicode::want_room_everywhere();
             }
         }
-        crate::session::transition::main_menu_frame(m, frontend);
+        eu4_harmony_core_session::transition::main_menu_frame(m, frontend);
     }
 }
 
 /// After the map manager's frame.
 pub fn game_frame() {
-    let Some(m) = crate::native::memory().copied() else { return };
-    if crate::base::thread_id() != crate::base::main_thread() {
+    let Some(m) = eu4_harmony_core_native::memory().copied() else { return };
+    if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return;
     }
-    crate::base::log::poll();
+    eu4_harmony_core_base::log::poll();
     // An in-game load remote control asked for takes the frame: the next
     // one is the new session's.
-    if crate::session::transition::game_frame(&m) {
+    if eu4_harmony_core_session::transition::game_frame(&m) {
         GAME_FRAME.store(true, Ordering::Relaxed);
         return;
     }
@@ -220,23 +221,23 @@ pub fn game_frame() {
         Ok(frame) => {
             sessions::frame_ran();
             if frame.new_session() {
-                crate::dev::new_session();
+                eu4_harmony_core_dev::new_session();
                 #[cfg(feature = "dev")]
-                if crate::dev::grow_pages() {
+                if eu4_harmony_core_dev::grow_pages() {
                     log!("test switch grow-pages: every font page grows");
-                    crate::text::unicode::want_room_everywhere();
+                    eu4_harmony_core_text::unicode::want_room_everywhere();
                 }
             }
             let mut heard = game::signal_costs::SIGNALS.time(|| frame.heard());
             // The pop-ups extensions showed since the last frame.
             heard.extend(
-                crate::interface::windows::take_shown()
+                eu4_harmony_core_interface::windows::take_shown()
                     .into_iter()
                     .map(|(popup, from)| game::Heard { signal: eu4_harmony_remote::signals::Signal::Popup { popup, from }, seen: true }),
             );
-            crate::dev::frame_tick();
+            eu4_harmony_core_dev::frame_tick();
             LISTENERS.frame(frame.session(), &heard);
-            crate::dev::frame_tick();
+            eu4_harmony_core_dev::frame_tick();
         }
         // A frame the game is not ready in comes and goes: the frame's
         // presenting decides.
@@ -285,21 +286,21 @@ fn decide_presented(in_day: bool, game_frame: &AtomicBool, main_menu: &AtomicUsi
 
 /// Just before the main thread presents a frame.
 pub fn presented() {
-    crate::base::log::poll();
+    eu4_harmony_core_base::log::poll();
     // Nested frames rendered inside a daily update (`0x769ea0` ->
     // `0x14c25a0(app, 0)`) leave `CWorld::DailyUpdate` live on the stack:
     // wait for the enclosing normal frame instead of running remote requests
     // or flipping `sessions::at` mid-day.
-    match decide_presented(crate::session::day::in_day(), &GAME_FRAME, &MAIN_MENU) {
+    match decide_presented(eu4_harmony_core_session::day::in_day(), &GAME_FRAME, &MAIN_MENU) {
         PresentedAction::SkipInDay | PresentedAction::GameFrameRan => {}
         PresentedAction::MainMenu(frontend) => {
-            let Some(m) = crate::native::memory() else { return };
+            let Some(m) = eu4_harmony_core_native::memory() else { return };
             sessions::set_at(At::MainMenu(frontend));
-            let open = !crate::session::transition::starting(m, frontend);
+            let open = !eu4_harmony_core_session::transition::starting(m, frontend);
             remote::run_outside(open.then(|| game::Fail { status: game::Status::NotInGame, message: "the main menu is open".into() }));
         }
         PresentedAction::Elsewhere => {
-            if crate::native::memory().is_none() {
+            if eu4_harmony_core_native::memory().is_none() {
                 return;
             }
             sessions::set_at(At::Elsewhere);

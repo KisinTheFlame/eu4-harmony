@@ -5,9 +5,11 @@ use super::commands::{write, Block};
 use super::content::{self, checks};
 use super::provinces::{i32s, INSTITUTIONS};
 use super::{action, thousandths, GResult, Session, Tag};
-use crate::native::containers;
-use crate::native::game_string;
-use crate::{native::memory::Memory, native::objects::campaign::{country, institution, world}, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{country, institution, world};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::institutions::{args, InstitutionOption};
 

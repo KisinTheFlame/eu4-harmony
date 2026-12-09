@@ -32,8 +32,12 @@ static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// for Workshop proxy synchronization before the game window is created.
 static EARLY_SYNC: OnceLock<fn()> = OnceLock::new();
 
-pub fn set_early_sync(f: fn()) {
+pub(crate) fn set_early_sync(f: fn()) {
     let _ = EARLY_SYNC.set(f);
+}
+
+pub(crate) fn is_wired() -> bool {
+    EARLY_SYNC.get().is_some()
 }
 
 /// Whether the game's window is hidden now.

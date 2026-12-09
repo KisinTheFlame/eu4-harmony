@@ -8,7 +8,10 @@ use super::{
     envoys,
     with_state, Ctx, GResult, Session, Tag,
 };
-use crate::{native::game_string, native::memory::Memory, native::objects::campaign::{construction, country, province as field}, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::{construction, country, province as field};
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::colonists::args;
 use eu4_harmony_remote::{
     choices::{Amount, Choice, Resource},

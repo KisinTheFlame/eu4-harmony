@@ -4,7 +4,11 @@
 use super::commands::{write, Block};
 use super::content::{self, checks};
 use super::{action, power, thousandths, Ctx, GResult, Session, Tag};
-use crate::{native::containers, native::game_string, native::memory::Memory, native::objects::campaign::country, native::points::{GameFunction, Point}};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::country;
+use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
 use eu4_harmony_remote::naval_doctrines::{args, NavalDoctrineOption};
 
