@@ -903,7 +903,9 @@ fn every_function_the_game_calls_is_guarded() {
                 None => code,
             };
             let code = code.strip_prefix("unsafe ").unwrap_or(code);
-            if !(code.starts_with("extern \"C\" fn ") || code.starts_with("extern \"system\" fn ")) || code.contains("eu4_harmony_bootstrap") {
+            if !(code.starts_with("extern \"C\" fn ") || code.starts_with("extern \"C-unwind\" fn ") || code.starts_with("extern \"system\" fn "))
+                || code.contains("eu4_harmony_bootstrap")
+            {
                 continue;
             }
             // A declaration has no body.
@@ -912,7 +914,10 @@ fn every_function_the_game_calls_is_guarded() {
                 continue;
             }
             let attributes = lines[..n].iter().rev().map(|l| l.trim()).take_while(|l| l.starts_with("#[") || l.starts_with("//"));
-            if !attributes.into_iter().any(|a| a == "#[called_by_game]" || a == "#[unsafe(naked)]") {
+            let is_mid_hook_macro_handler = src.path.ends_with("mid_hook.rs")
+                && (code.starts_with("extern \"C\" fn __handler(") || code.starts_with("extern \"C-unwind\" fn __handler("))
+                && lines.get(n + 1).is_some_and(|next| next.trim_start().starts_with("$crate::mid_hook::__guarded("));
+            if !is_mid_hook_macro_handler && !attributes.into_iter().any(|a| a == "#[called_by_game]" || a == "#[unsafe(naked)]") {
                 bare.push(format!("{}:{}", src.path.display(), n + 1));
             }
         }
@@ -920,13 +925,14 @@ fn every_function_the_game_calls_is_guarded() {
     assert!(bare.is_empty(), "functions the game calls that are not #[called_by_game]: {bare:#?}");
 }
 
-/// Every stub's call into Rust goes through `call_rust!`: a stub that
-/// writes `call {name}` itself is a frame someone worked out by hand.
+/// Every stub's call into Rust goes through `call_rust!`, `mid_hook!`, or
+/// `replace_hook!`: a stub that writes `call {name}` itself is a frame someone
+/// worked out by hand.
 #[test]
 fn stubs_call_rust_only_through_the_shared_frame() {
     let mut found = Vec::new();
     for src in all_core_sources() {
-        if src.path.ends_with("stub.rs") {
+        if src.path.ends_with("stub.rs") || src.path.ends_with("mid_hook.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&src.path).unwrap();
@@ -957,7 +963,7 @@ fn non_jump_naked_stubs_use_called_call_rust() {
 
     let mut bad = Vec::new();
     for src in all_core_sources() {
-        if src.path.ends_with("stub.rs") {
+        if src.path.ends_with("stub.rs") || src.path.ends_with("mid_hook.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&src.path).unwrap();
