@@ -37,11 +37,12 @@ pub mod support_checks;
 pub mod threat_queries;
 pub mod trade_node_presence;
 pub mod trade_range;
+pub mod war_declare_batch;
 
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 56] = [
+pub static ALL: [&SpeedUp; 57] = [
     &pops::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
@@ -98,6 +99,7 @@ pub static ALL: [&SpeedUp; 56] = [
     &relation_monthly_fast::SPEED_UP,
     &army_upkeep_cache::SPEED_UP,
     &core_loss_history::SPEED_UP,
+    &war_declare_batch::SPEED_UP,
 ];
 
 /// Monotonic campaign/world generation incremented whenever the game resets,

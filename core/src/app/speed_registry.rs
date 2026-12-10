@@ -4,7 +4,7 @@ use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self, SpeedUp};
 
 /// Every speed-up, in the order the report names them.
-pub(crate) static ALL: [&SpeedUp; 57] = [
+pub(crate) static ALL: [&SpeedUp; 58] = [
     &eu4_harmony_core_speed::pops::SPEED_UP,
     &eu4_harmony_core_render::drawing::SPEED_UP,
     &eu4_harmony_core_speed::loading::music::SPEED_UP,
@@ -62,6 +62,7 @@ pub(crate) static ALL: [&SpeedUp; 57] = [
     &eu4_harmony_core_speed::relation_monthly_fast::SPEED_UP,
     &eu4_harmony_core_speed::army_upkeep_cache::SPEED_UP,
     &eu4_harmony_core_speed::core_loss_history::SPEED_UP,
+    &eu4_harmony_core_speed::war_declare_batch::SPEED_UP,
 ];
 
 /// Every speed-up's points: what the offline checks check and the framework
@@ -199,7 +200,7 @@ mod tests {
         assert_eq!(
             lines(&ALL, chosen),
             [
-                "speed-ups left to the game: pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, opinion-cache, trade-range, mercenary-checks, country-modifier-reset, trade-node-presence, nationalism-timeout, relation-monthly-fast, army-upkeep-cache, core-loss-history",
+                "speed-ups left to the game: pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, opinion-cache, trade-range, mercenary-checks, country-modifier-reset, trade-node-presence, nationalism-timeout, relation-monthly-fast, army-upkeep-cache, core-loss-history, war-declare-batch",
                 "speed-ups checked against the game: army-checks"
             ]
         );

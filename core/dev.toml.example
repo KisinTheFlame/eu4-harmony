@@ -60,8 +60,9 @@ panic = false
 # "all": pops-polling, drawing-thread, modifier-sums, regiment-upkeep,
 # daily-strength, country-knowledge, opinion-cache, trade-range,
 # mercenary-checks, country-modifier-reset, trade-node-presence,
-# nationalism-timeout, relation-monthly-fast, army-upkeep-cache and
-# core-loss-history (group "frames"); music, lookups, children, province-shapes,
+# nationalism-timeout, relation-monthly-fast, army-upkeep-cache,
+# core-loss-history and war-declare-batch (group "frames"); music, lookups,
+# children, province-shapes,
 # country-distances, discovery-spread, province-modifiers, ui-texture-preload,
 # flag-atlas, token-lookup, opens, listed-folders, transfer-copy, save-input,
 # save-list-sort, stack-walks, naval-supply, save-switch-reset, save-parse,
