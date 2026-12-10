@@ -27,6 +27,11 @@ const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
 /// Decodes the legacy escapes in game text, turning each into the
 /// character's UTF-8. None when the text has none. A marker without the two
 /// bytes after it, or one that makes no character, is left as it is.
+///
+/// The tools that write legacy escapes shifted `U+0101..=U+09FF` (Latin
+/// Extended, Greek, Cyrillic, etc.) up by `0xE000` into `U+E101..=U+E9FF`
+/// before escaping; those code points are shifted back on decode so saves and
+/// language mods do not keep private-use characters.
 pub(super) fn decode_legacy(text: &[u8]) -> Option<Vec<u8>> {
     if !text.iter().any(|b| (0x10..=0x13).contains(b)) {
         return None;
@@ -45,7 +50,11 @@ pub(super) fn decode_legacy(text: &[u8]) -> Option<Vec<u8>> {
             if marker & 2 != 0 {
                 high = high.wrapping_add(0x09);
             }
-            if let Some(c) = char::from_u32(u32::from(high) << 8 | u32::from(low)) {
+            let mut code = u32::from(high) << 8 | u32::from(low);
+            if (0xe101..=0xe9ff).contains(&code) {
+                code -= 0xe000;
+            }
+            if let Some(c) = char::from_u32(code) {
                 game_text::push(&mut out, c);
                 found = true;
                 i += 3;
@@ -480,6 +489,26 @@ mod tests {
         assert_eq!(decode_legacy(b"\x12\x00\x52").unwrap(), "\u{5b00}".as_bytes());
         assert_eq!(decode_legacy(b"\x11\x2e\x4e").unwrap(), "\u{4e20}".as_bytes());
         assert_eq!(decode_legacy(b"x\x10\x4a\x53y").unwrap(), "x半y".as_bytes());
+    }
+
+    #[test]
+    fn decodes_legacy_pua_shifted_range_back_to_unicode() {
+        // U+0101..=U+09FF was shifted up by 0xE000 into U+E101..=U+E9FF.
+        // 0xE101 -> U+0101 ('ā'), 0xE141 -> U+0141 ('Ł'), 0xE9FF -> U+09FF.
+        assert_eq!(decode_legacy(b"\x10\x01\xe1").unwrap(), "ā".as_bytes());
+        assert_eq!(decode_legacy(b"\x10\x41\xe1").unwrap(), "Ł".as_bytes());
+        assert_eq!(decode_legacy(b"\x10\xff\xe9").unwrap(), "\u{09ff}".as_bytes());
+        // U+0160 ('Š') is in Windows-1252 (0x8A), so game_text stores its single byte.
+        assert_eq!(decode_legacy(b"\x10\x60\xe1").unwrap(), game_text::from_str("Š"));
+        // Shifted low byte (marker bit 0): U+0122 ('Ģ') -> 0xE122 -> low byte 0x22 + 0x0E = 0x30.
+        assert_eq!(decode_legacy(b"\x11\x30\xe1").unwrap(), "Ģ".as_bytes());
+        // Legacy escape with UTF-8-encoded Win-1252 payload bytes (as in .yml): U+0141 ('Ł') -> 0xE141 -> \x10 'A' 'á'.
+        assert_eq!(normalize_token("\x10Aá".as_bytes()), Some(("Ł".as_bytes().to_vec(), true)));
+        // Boundaries outside 0xE101..=0xE9FF remain untouched.
+        assert_eq!(decode_legacy(b"\x10\x00\xe1").unwrap(), "\u{e100}".as_bytes());
+        assert_eq!(decode_legacy(b"\x10\x00\xea").unwrap(), "\u{ea00}".as_bytes());
+        // Plain UTF-8 PUA characters (no legacy escape marker) are untouched.
+        assert_eq!(normalize_token("\u{e141}".as_bytes()), None);
     }
 
     #[test]
