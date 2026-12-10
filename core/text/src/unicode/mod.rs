@@ -66,6 +66,19 @@ pub fn set_on_texture_replaced(f: fn(usize, usize)) {
     fill::set_on_texture_replaced(f);
 }
 
+/// Installs pre-parsed above-0xFF glyphs for `font` from `.fnt` virtual `path`
+/// and updates startup glyph counts.
+pub fn install_preparsed_font_glyphs(font: usize, path: &str, entries: &[glyphs::HighGlyph], duplicates: u64) {
+    font_load::record_loaded(entries.len() as u64, duplicates);
+    glyphs::install_preparsed(font, path, entries);
+}
+
+/// Checks whether the above-0xFF glyphs loaded natively for `font` match the
+/// pre-parsed `entries` (for `font-parse` checked mode).
+pub fn verify_preparsed_font_glyphs(font: usize, entries: &[glyphs::HighGlyph]) -> bool {
+    glyphs::matches_preparsed(font, entries)
+}
+
 /// Logs Unicode text-rendering timing costs when the reporting interval elapses.
 pub fn log_costs_when_due() {
     costs::log_when_due();

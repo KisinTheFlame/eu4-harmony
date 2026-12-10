@@ -66,7 +66,8 @@ panic = false
 # flag-atlas, token-lookup, opens, listed-folders, transfer-copy, save-input,
 # save-list-sort, stack-walks, naval-supply, save-switch-reset, save-parse,
 # distance-scratch, script-parameters, localisation, trigger-profile,
-# loading-screen and dlc-verify ("loading"); scope-names, trigger-switch and
+# loading-screen, dlc-verify, if-else-chain, font-parse, loc-lookup and
+# picture-check-wait ("loading"); scope-names, trigger-switch and
 # scratch-buffer ("memory"); background-compression,
 # stored-copy, parallel-saves, save-sum and update-thread ("saving");
 # ai-strategy, army-checks, support-checks, settlement-growth and threat-queries ("ai").
@@ -75,7 +76,7 @@ game-paths = []
 # same way; those that can be are music, lookups, country-distances, discovery-spread, flag-atlas,
 # token-lookup, listed-folders, save-list-sort, naval-supply, save-parse,
 # script-parameters, localisation, trigger-profile,
-# dlc-verify, parallel-saves, army-checks, support-checks, settlement-growth,
+# dlc-verify, if-else-chain, font-parse, loc-lookup, parallel-saves, army-checks, support-checks, settlement-growth,
 # threat-queries, modifier-sums, regiment-upkeep, daily-strength,
 # country-knowledge, opinion-cache, trade-range, mercenary-checks,
 # country-modifier-reset, trade-node-presence, nationalism-timeout,

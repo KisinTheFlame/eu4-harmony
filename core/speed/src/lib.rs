@@ -41,7 +41,7 @@ pub mod trade_range;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 52] = [
+pub static ALL: [&SpeedUp; 56] = [
     &pops::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
@@ -68,6 +68,10 @@ pub static ALL: [&SpeedUp; 52] = [
     &loading::trigger_profile::SPEED_UP,
     &loading::loading_screen::SPEED_UP,
     &loading::dlc_verify::SPEED_UP,
+    &loading::if_else_chain::SPEED_UP,
+    &loading::font_parse::SPEED_UP,
+    &loading::loc_lookup::SPEED_UP,
+    &loading::picture_check_wait::SPEED_UP,
     &memory::scope_names::SPEED_UP,
     &memory::trigger_switch::SPEED_UP,
     &memory::scratch_buffer::SPEED_UP,
@@ -112,6 +116,8 @@ static WORLD_GENERATION: AtomicU64 = AtomicU64::new(1);
 pub fn on_world_reset() {
     WORLD_GENERATION.fetch_add(1, Ordering::Release);
     loading::ui_textures::clear_preload();
+    loading::if_else_chain::invalidate();
+    loading::font_parse::clear_cache();
 }
 
 /// Returns the current monotonic world generation (always `>= 1`).

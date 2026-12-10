@@ -86,6 +86,7 @@ fn wire_all() {
         early_sync: proxy::sync_once,
     });
     framework_ui::set_hooks(framework_ui::FrameworkUiHooks { request_restart: session::transition::request_restart });
+    speed::loading::font_parse::set_high_glyph_hooks(text::unicode::install_preparsed_font_glyphs, text::unicode::verify_preparsed_font_glyphs);
     speed::loading_times::set_before_main_menu(|| base::guarded("font pages", text::unicode::drain_pending_own_pages));
     interface::set_hooks(interface::InterfaceHooks {
         mod_id: lua::mod_id,
