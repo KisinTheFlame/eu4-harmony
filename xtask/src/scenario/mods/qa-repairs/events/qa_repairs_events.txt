@@ -61,3 +61,57 @@ country_event = {
 		free_vassal = ORL
 	}
 }
+
+# Starts a deterministic FRA-vs-BUR war (avoiding ENG's Surrender of Maine RNG),
+# gives BUR's subject NEV 5 war exhaustion for the `sort_them_war_exhaustion`
+# header check, and spawns two 12:1 land skirmishes in Paris (183) and
+# Champagne (186) so the war overview battle list has at least two tied land
+# victories to sort.
+country_event = {
+	id = qa_repairs.5
+	title = "qa_repairs.5.t"
+	desc = "qa_repairs.5.d"
+	picture = DIPLOMACY_eventPicture
+	is_triggered_only = yes
+
+	option = {
+		name = "qa_repairs.5.a"
+		192 = { add_claim = FRA }
+		declare_war_with_cb = {
+			who = BUR
+			casus_belli = cb_conquest
+			war_goal_province = 192
+		}
+		NEV = { add_war_exhaustion = 5 }
+		183 = {
+			infantry = BUR
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+		}
+		186 = {
+			infantry = BUR
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+			infantry = FRA
+		}
+	}
+}
