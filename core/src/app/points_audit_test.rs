@@ -1054,7 +1054,6 @@ fn call_rust_does_not_add_new_rbp_offsets() {
         ("text/unicode/input.rs", 1),
         ("text/unicode/map_names.rs", 1),
         ("text/unicode/search.rs", 1),
-        ("tweaks/sound/mod.rs", 1),
     ];
 
     fn count_call_rust_with_rbp_offset(prod: &str) -> usize {
