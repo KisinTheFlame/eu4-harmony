@@ -47,12 +47,12 @@ mod tests {
         names.iter().map(|n| n.to_string()).collect()
     }
 
-    fn bit(name: &str) -> u64 {
-        1u64 << ALL.iter().position(|s| s.name == name).unwrap()
+    fn bit(name: &str) -> u128 {
+        1u128 << ALL.iter().position(|s| s.name == name).unwrap()
     }
 
-    fn mask_where(pred: impl Fn(&SpeedUp) -> bool) -> u64 {
-        ALL.iter().enumerate().filter(|(_, s)| pred(s)).fold(0u64, |b, (i, _)| b | (1u64 << i))
+    fn mask_where(pred: impl Fn(&SpeedUp) -> bool) -> u128 {
+        ALL.iter().enumerate().filter(|(_, s)| pred(s)).fold(0u128, |b, (i, _)| b | (1u128 << i))
     }
 
     #[test]
@@ -64,7 +64,7 @@ mod tests {
             assert!(ALL.iter().all(|t| t.group != s.name), "{} is a group's name too", s.name);
             assert!(["frames", "loading", "memory", "saving", "ai"].contains(&s.group), "{}'s group {}", s.name, s.group);
         }
-        assert!(ALL.len() <= 64);
+        assert!(ALL.len() <= speed_up::MAX_SPEED_UPS);
     }
 
     #[test]

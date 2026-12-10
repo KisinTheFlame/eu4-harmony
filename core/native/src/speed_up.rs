@@ -9,7 +9,7 @@
 use super::points::Point;
 use eu4_harmony_core_base::Result;
 #[cfg(feature = "dev")]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// One speed-up.
@@ -41,14 +41,14 @@ impl SpeedUp {
     }
 }
 
-const MAX_SPEED_UPS: usize = 64;
+pub const MAX_SPEED_UPS: usize = 128;
 
 /// The speed-ups `dev.toml` leaves to the game and checks, each a bit of its
 /// place in the registered speed-up list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Chosen {
-    pub game_paths: u64,
-    pub checked: u64,
+    pub game_paths: u128,
+    pub checked: u128,
 }
 
 impl Chosen {
@@ -80,11 +80,11 @@ impl<'a> SpeedUpPlan<'a> {
     }
 
     pub fn is_game_path(&self, speed_up: &SpeedUp) -> bool {
-        self.chosen.game_paths != 0 && self.place(speed_up).is_some_and(|i| self.chosen.game_paths & (1u64 << i) != 0)
+        self.chosen.game_paths != 0 && self.place(speed_up).is_some_and(|i| self.chosen.game_paths & (1u128 << i) != 0)
     }
 
     pub fn is_checked(&self, speed_up: &SpeedUp) -> bool {
-        self.chosen.checked != 0 && self.place(speed_up).is_some_and(|i| self.chosen.checked & (1u64 << i) != 0)
+        self.chosen.checked != 0 && self.place(speed_up).is_some_and(|i| self.chosen.checked & (1u128 << i) != 0)
     }
 
     /// Every point declared by this list (including developer check-mode
@@ -111,9 +111,9 @@ impl<'a> SpeedUpPlan<'a> {
     pub fn installed_points(&self) -> Vec<Point> {
         let mut all = Vec::new();
         for (i, s) in self.list.iter().enumerate() {
-            if self.chosen.game_paths & (1u64 << i) == 0 {
+            if self.chosen.game_paths & (1u128 << i) == 0 {
                 all.extend((s.points)());
-                if self.chosen.checked & (1u64 << i) != 0 {
+                if self.chosen.checked & (1u128 << i) != 0 {
                     if let Some(replace) = s.compare_points {
                         replace(&mut all);
                     }
@@ -130,9 +130,9 @@ impl<'a> SpeedUpPlan<'a> {
 
 static PLAN: OnceLock<SpeedUpPlan<'static>> = OnceLock::new();
 #[cfg(feature = "dev")]
-static GAME_PATH_BITS: AtomicU64 = AtomicU64::new(0);
+static ANY_GAME_PATH: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "dev")]
-static CHECKED_BITS: AtomicU64 = AtomicU64::new(0);
+static ANY_CHECKED: AtomicBool = AtomicBool::new(false);
 
 /// Validates `game_paths` and `checked` against `all` and installs the active
 /// plan once at startup.
@@ -141,8 +141,8 @@ pub fn init(all: &'static [&'static SpeedUp], game_paths: &[String], checked: &[
     if PLAN.set(plan).is_ok() {
         #[cfg(feature = "dev")]
         {
-            GAME_PATH_BITS.store(plan.chosen.game_paths, Ordering::Release);
-            CHECKED_BITS.store(plan.chosen.checked, Ordering::Release);
+            ANY_GAME_PATH.store(plan.chosen.game_paths != 0, Ordering::Release);
+            ANY_CHECKED.store(plan.chosen.checked != 0, Ordering::Release);
         }
     }
     Ok(())
@@ -163,8 +163,8 @@ pub fn installed_points(all: &[&SpeedUp]) -> Vec<Point> {
 
 /// The speed-ups `names` names among those `taking` takes, as bits; a name
 /// that names none of them is refused.
-fn named(all: &[&SpeedUp], names: &[String], list: &str, taking: impl Fn(&SpeedUp) -> bool) -> Result<u64> {
-    let mut bits = 0u64;
+fn named(all: &[&SpeedUp], names: &[String], list: &str, taking: impl Fn(&SpeedUp) -> bool) -> Result<u128> {
+    let mut bits = 0u128;
     for name in names {
         let these: Vec<usize> = (0..all.len()).filter(|&i| name == "all" || all[i].name == name || all[i].group == name).collect();
         if these.is_empty() {
@@ -175,7 +175,7 @@ fn named(all: &[&SpeedUp], names: &[String], list: &str, taking: impl Fn(&SpeedU
         if taken.is_empty() {
             return Err(format!("[test-switches] {list}: {name:?} cannot be checked against the game"));
         }
-        bits |= taken.iter().fold(0u64, |b, &i| b | (1u64 << i));
+        bits |= taken.iter().fold(0u128, |b, &i| b | (1u128 << i));
     }
     Ok(bits)
 }
@@ -185,7 +185,7 @@ fn named(all: &[&SpeedUp], names: &[String], list: &str, taking: impl Fn(&SpeedU
 #[cfg(feature = "dev")]
 #[inline]
 pub fn game_path(speed_up: &SpeedUp) -> bool {
-    if GAME_PATH_BITS.load(Ordering::Relaxed) == 0 {
+    if !ANY_GAME_PATH.load(Ordering::Relaxed) {
         return false;
     }
     PLAN.get().is_some_and(|p| p.is_game_path(speed_up))
@@ -201,7 +201,7 @@ pub const fn game_path(_speed_up: &SpeedUp) -> bool {
 #[cfg(feature = "dev")]
 #[inline]
 pub fn checked(speed_up: &SpeedUp) -> bool {
-    if CHECKED_BITS.load(Ordering::Relaxed) == 0 {
+    if !ANY_CHECKED.load(Ordering::Relaxed) {
         return false;
     }
     PLAN.get().is_some_and(|p| p.is_checked(speed_up))
@@ -257,7 +257,7 @@ pub fn report_lines() -> Vec<String> {
 }
 
 pub fn lines(list: &[&SpeedUp], chosen: Chosen) -> Vec<String> {
-    let names = |bits: u64| list.iter().enumerate().filter(|(i, _)| bits & (1u64 << i) != 0).map(|(_, s)| s.name).collect::<Vec<_>>().join(", ");
+    let names = |bits: u128| list.iter().enumerate().filter(|(i, _)| bits & (1u128 << i) != 0).map(|(_, s)| s.name).collect::<Vec<_>>().join(", ");
     let mut lines = Vec::new();
     if chosen.game_paths != 0 {
         lines.push(format!("speed-ups left to the game: {}", names(chosen.game_paths)));
@@ -275,7 +275,7 @@ pub fn check_lines() -> Vec<String> {
     plan.list
         .iter()
         .enumerate()
-        .filter(|(i, _)| plan.chosen.checked & (1u64 << i) != 0)
+        .filter(|(i, _)| plan.chosen.checked & (1u128 << i) != 0)
         .map(|(_, s)| {
             let (checked, differed) = differences(s);
             format!("{}: {checked} answer(s) checked, {differed} differing from the game's", s.name)

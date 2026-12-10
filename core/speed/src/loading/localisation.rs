@@ -48,8 +48,6 @@ use std::ffi::CStr;
 const MAIN_RELOAD_CALL: usize = 0x877a79;
 const MAIN_AFTER_RELOAD: usize = 0x877a7e;
 const RELOAD_LOC: GameFunction<0> = GameFunction::at(0x14b4a20);
-/// `0x16fb7c0()`: destroys `[0x2357b20]` and clears the pointer.
-const CLEAR_STORE: usize = 0x16fb7c0;
 /// In `0x16faae0`, where a hit in `collection + 0x20` (`rax`) searches
 /// `collection + 0x38` (`r9`, base `r10`) for `(rsi = hash, r11d = file_idx)`:
 /// `mov r11d, [rsp + 0xa8]; lea r9, [r15 + 0x38]; lea ebx, [r12 + rdi]`,
@@ -63,7 +61,7 @@ const REPLACE_NOT_FOUND: usize = 0x16fac22;
 /// colliding hashes.
 const CHECK_COLLISIONS: usize = 0x16fd7a0;
 
-use eu4_harmony_core_native::game_string::LOCALISATION;
+use eu4_harmony_core_native::game_string::{CLEAR_STORE, LOCALISATION};
 /// Offsets in `[LOCALISATION]` (`+8..+0x10` collections, `+0x20` shared text
 /// arena).
 const STORE_COLLECTIONS: usize = 0x08;

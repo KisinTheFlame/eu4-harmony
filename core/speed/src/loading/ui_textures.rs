@@ -48,7 +48,6 @@ const LOAD_TEXTURE_READ: usize = 0x16c2cd5;
 const LOAD_TEXTURE_READ_DONE: usize = 0x16c2ced;
 
 const RESOLVE_TEXTURE_PATH: usize = 0x16c24d0;
-const STRING_ASSIGN: usize = 0x95110;
 const PHYSFS_EXISTS: usize = 0x19f6ea0;
 const PHYSFS_FILE_LENGTH: usize = 0x19f6ec0;
 const PHYSFS_OPEN_READ: usize = 0x19f7f60;
@@ -78,7 +77,6 @@ const PRELOAD_WORKERS: usize = 2;
 
 type WorldInitFn = unsafe extern "C" fn(usize);
 type ResolveTexturePathFn = unsafe extern "C" fn(usize);
-type StringAssignFn = unsafe extern "C" fn(usize, *const u8, usize);
 type PhysfsExistsFn = unsafe extern "C" fn(*const c_char) -> i32;
 type PhysfsOpenReadFn = unsafe extern "C" fn(*const c_char) -> usize;
 type PhysfsFileLengthFn = unsafe extern "C" fn(usize) -> i64;
@@ -87,7 +85,6 @@ type PhysfsCloseFn = unsafe extern "C" fn(usize) -> i32;
 
 static ORIG_WORLD_INIT: Function<WorldInitFn> = Function::new();
 static RESOLVE_TEXTURE_PATH_FN: Function<ResolveTexturePathFn> = Function::new();
-static STRING_ASSIGN_FN: Function<StringAssignFn> = Function::new();
 static PHYSFS_EXISTS_FN: Function<PhysfsExistsFn> = Function::new();
 static PHYSFS_OPEN_READ_FN: Function<PhysfsOpenReadFn> = Function::new();
 static PHYSFS_FILE_LENGTH_FN: Function<PhysfsFileLengthFn> = Function::new();
@@ -176,7 +173,6 @@ fn points() -> Vec<Point> {
         Point::keep(RESOLVE_TEXTURE_PATH, "48 89 5c 24 08 48 89 7c 24 10 4c 89 74 24 18 55", "resolve texture path (.dds/.tga)")
             .recorded(RESOLVE_TEXTURE_PATH_FN.slot()),
         Point::keep(SPRITE_TYPE_UNLOAD, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "CSpriteType::Unload vtable identity"),
-        Point::keep(STRING_ASSIGN, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 57 48 83", "std::string assign").recorded(STRING_ASSIGN_FN.slot()),
         Point::keep(PHYSFS_EXISTS, "48 83 ec 28 e8 c7 3e 00 00 33 c9 48 85 c0 0f 95", "PHYSFS_exists").recorded(PHYSFS_EXISTS_FN.slot()),
         Point::keep(PHYSFS_FILE_LENGTH, "48 8b 01 48 8b c8 48 ff 60 30 cc cc cc cc cc cc", "PHYSFS_fileLength").recorded(PHYSFS_FILE_LENGTH_FN.slot()),
         Point::keep(PHYSFS_OPEN_READ, "40 55 48 83 ec 30 48 8d 6c 24 20 48 89 5d 20 48", "PHYSFS_openRead").recorded(PHYSFS_OPEN_READ_FN.slot()),
@@ -543,7 +539,7 @@ unsafe fn try_preload_hit(path_str_ptr: usize, ret_slot: usize, file_slot: usize
     // Write resolved path into `local_208` (`[rsp + 0x40]`) so `0x16cc6e0`
     // sees the exact `.dds`/`.tga` extension.
     unsafe {
-        STRING_ASSIGN_FN.get()(path_str_ptr, pre.resolved_path.as_ptr(), pre.resolved_path.len());
+        game_string::ASSIGN.get()(path_str_ptr, pre.resolved_path.as_ptr(), pre.resolved_path.len());
         // Clear return value slot (`[rsp + 0x78]`) and file handle (`[rbp - 0x40]`)
         // so `0x16c2dc6` skips `PHYSFS_close`.
         *(ret_slot as *mut usize) = 0;

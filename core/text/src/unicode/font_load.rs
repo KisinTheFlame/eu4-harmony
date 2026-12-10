@@ -83,6 +83,17 @@ pub fn loaded() -> (u64, u64) {
     (LOADED.load(Ordering::Relaxed), DUPLICATES.load(Ordering::Relaxed))
 }
 
+/// Records above-0xFF glyph counts loaded through the fast `.fnt` parser so
+/// the startup summary stays consistent with the native loader hook.
+pub fn record_loaded(loaded: u64, duplicates: u64) {
+    if loaded != 0 {
+        LOADED.fetch_add(loaded, Ordering::Relaxed);
+    }
+    if duplicates != 0 {
+        DUPLICATES.fetch_add(duplicates, Ordering::Relaxed);
+    }
+}
+
 pub fn points() -> Vec<Point> {
     vec![
         Point::mid_hook(ID_CHECK, "81 ff ff 00 00 00 0f 87 6f 02 00 00", "font char id check", &ID_CHECK_HOOK),

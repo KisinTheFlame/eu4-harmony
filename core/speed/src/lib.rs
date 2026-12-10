@@ -45,7 +45,7 @@ pub mod war_declare_batch;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 60] = [
+pub static ALL: [&SpeedUp; 64] = [
     &pops::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
@@ -72,6 +72,10 @@ pub static ALL: [&SpeedUp; 60] = [
     &loading::trigger_profile::SPEED_UP,
     &loading::loading_screen::SPEED_UP,
     &loading::dlc_verify::SPEED_UP,
+    &loading::if_else_chain::SPEED_UP,
+    &loading::font_parse::SPEED_UP,
+    &loading::loc_lookup::SPEED_UP,
+    &loading::picture_check_wait::SPEED_UP,
     &loading::zip_extract::SPEED_UP,
     &loading::diplomacy_slots::SPEED_UP,
     &loading::neighbor_paths::SPEED_UP,
@@ -124,6 +128,8 @@ static WORLD_GENERATION: AtomicU64 = AtomicU64::new(1);
 pub fn on_world_reset() {
     WORLD_GENERATION.fetch_add(1, Ordering::Release);
     loading::ui_textures::clear_preload();
+    loading::if_else_chain::invalidate();
+    loading::font_parse::clear_cache();
 }
 
 /// Returns the current monotonic world generation (always `>= 1`).

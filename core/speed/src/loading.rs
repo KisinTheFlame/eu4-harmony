@@ -42,6 +42,15 @@
 //! - `dlc_verify`: when `dlc_signature` misses, skips archive MD5 scans for
 //!   DLCs that fail the store ownership check and hashes owned archives live in
 //!   parallel across worker threads.
+//! - `if_else_chain`: caches the tail and `else`-terminator of `if / else_if`
+//!   effect chains (`0xdd6bd0`) so long chains append in O(1) instead of O(N^2).
+//! - `font_parse`: parses each `.fnt` file once with a direct byte scanner and
+//!   reuses parsed glyphs and kernings across fonts sharing the same `.fnt`.
+//! - `loc_lookup`: answers localisation lookups (`0x16fb030` / `0x14b34a0`)
+//!   through a lock-free flat hash index and skips 64 KiB stack probing on
+//!   plain or missing keys.
+//! - `picture_check_wait`: parks the startup modifier-picture checker
+//!   (`0x8d80d0`) on a condvar while its queue is empty instead of busy-spinning.
 //! - `zip_extract`: ZIP entry extraction (`0x153bce0`) uses `zip::inflate`,
 //!   parallel slice-by-8 CRC32 and pre-reserved destination streams.
 //! - `diplomacy_slots`: defers per-relation diplomatic slot recalculation
@@ -66,8 +75,11 @@ pub mod dlc_verify;
 pub mod fast_lexer;
 pub mod flag_atlas;
 mod folder;
+pub mod font_parse;
+pub mod if_else_chain;
 pub mod listed;
 pub mod loading_screen;
+pub mod loc_lookup;
 pub mod localisation;
 pub mod lookups;
 pub mod music;
@@ -75,6 +87,7 @@ pub mod naval_supply;
 pub mod neighbor_paths;
 pub mod opens;
 pub mod parameters;
+pub mod picture_check_wait;
 pub mod province_modifiers;
 pub mod province_shapes;
 pub mod save_input;
