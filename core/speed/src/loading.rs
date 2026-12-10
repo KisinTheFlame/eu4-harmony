@@ -51,6 +51,15 @@
 //!   plain or missing keys.
 //! - `picture_check_wait`: parks the startup modifier-picture checker
 //!   (`0x8d80d0`) on a condvar while its queue is empty instead of busy-spinning.
+//! - `zip_extract`: ZIP entry extraction (`0x153bce0`) uses `zip::inflate`,
+//!   parallel slice-by-8 CRC32 and pre-reserved destination streams.
+//! - `diplomacy_slots`: defers per-relation diplomatic slot recalculation
+//!   (`0x4e0cb0` -> `0x93e630`) during `0x14e4240` save parsing and flushes once
+//!   per touched country.
+//! - `neighbor_paths`: speeds up `CalculateNeighborPaths` (`0xa41570`) with a
+//!   row-major river scan, O(1) target lookup and exact edge-result cache.
+//! - `fast_lexer`: single-pass ASCII text lexer for contiguous `CMemoryStream`
+//!   save/script streams (`0x170e700`), paired with inline `token_lookup`.
 //!
 //! `folder` is shared by `lookups` and `listed`: a folder's listing and the
 //! names Windows reads as they are written, written once.
@@ -59,9 +68,11 @@ use std::sync::OnceLock;
 
 pub mod children;
 pub mod country_distances;
+pub mod diplomacy_slots;
 pub mod discovery_spread;
 pub mod distance_scratch;
 pub mod dlc_verify;
+pub mod fast_lexer;
 pub mod flag_atlas;
 mod folder;
 pub mod font_parse;
@@ -73,6 +84,7 @@ pub mod localisation;
 pub mod lookups;
 pub mod music;
 pub mod naval_supply;
+pub mod neighbor_paths;
 pub mod opens;
 pub mod parameters;
 pub mod picture_check_wait;
@@ -87,9 +99,11 @@ pub mod token_lookup;
 pub mod transfer;
 pub mod trigger_profile;
 pub mod ui_textures;
+pub mod zip_extract;
 
 /// Shared reusable worker pool for parallel loading/recalculation speed-ups
-/// (`country_distances`, `naval_supply`). Lazily initialized on first batch use.
+/// (`country_distances`, `naval_supply`, `province_modifiers`, `zip_extract`).
+/// Lazily initialized on first batch use.
 pub(crate) fn pool() -> &'static crate::pool::WorkerPool {
     static POOL: OnceLock<crate::pool::WorkerPool> = OnceLock::new();
     POOL.get_or_init(|| {

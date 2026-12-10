@@ -15,18 +15,18 @@ use super::{
 };
 use eu4_harmony_core_base::{
     hosts::{self, Host},
-    notice, Result,
+    notice, pdx, Result,
 };
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     objects::gui::{army_panel, classes, functions, window},
     points::Point,
-    splice::{Addition, Element, ElementKind, Plan},
+    splice::{Addition, ButtonSlotSource, Element, ElementKind, Plan},
 };
 use eu4_harmony_lua::windows::HostedElements;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub use super::native_gui::{MODIFIER_CTRL, MODIFIER_SHIFT};
 
@@ -54,16 +54,66 @@ fn button_area_frame(area: &hosts::ButtonArea, count: i32) -> String {
     )
 }
 
-/// Inserts each host button area's background frame first in its window so it
-/// draws under every spliced element, returning the hosts that received a frame.
-pub fn splice_frames(plan: &mut Plan, slots: &HashMap<&'static str, i32>) -> Vec<Host> {
+fn mentions_host_window(data: &[u8]) -> bool {
+    hosts::WINDOWS.iter().any(|w| data.windows(w.name.len()).any(|bytes| bytes == w.name.as_bytes()))
+}
+
+/// Inserts each host button area's background frame (first, so it draws under
+/// every button-area element) and its button-area fragments, adapting position
+/// and slot sizing to the active `.gui` file loaded by the game.
+pub fn splice_button_areas(plan: &mut Plan, slots: &HashMap<&'static str, i32>, button_areas: HashMap<&'static str, Vec<ButtonSlotSource>>) -> Vec<Host> {
     let mut frames = Vec::new();
     for window in hosts::WINDOWS {
-        let (Some(area), Some(&count)) = (window.buttons, slots.get(window.name)) else { continue };
-        plan.add_first(window.file, Addition::Window { window: window.name.into(), text: button_area_frame(&area, count) });
-        frames.push(window.host);
+        let (Some(fallback), Some(&count)) = (window.buttons, slots.get(window.name)) else { continue };
+        let fragments = button_areas.get(window.name).cloned().unwrap_or_default();
+        let host = window.host;
+        let window_name = window.name;
+        plan.add_to_every(
+            "interface/",
+            ".gui",
+            mentions_host_window,
+            Addition::DynamicEdit {
+                what: "host button area",
+                edit: Arc::new(move |path, text| splice_one_button_area(path, text, host, window_name, fallback, count, &fragments)),
+            },
+        );
+        frames.push(host);
     }
     frames
+}
+
+fn splice_one_button_area(
+    path: &str,
+    text: &str,
+    host: Host,
+    window_name: &str,
+    fallback: hosts::ButtonArea,
+    count: i32,
+    fragments: &[ButtonSlotSource],
+) -> Result<String> {
+    if !text.contains(window_name) {
+        return Ok(text.to_string());
+    }
+    let tokens = pdx::tokenize(text);
+    let Some(block) = pdx::find_window(text, &tokens, window_name) else {
+        return Ok(text.to_string());
+    };
+    let adapted = hosts::adapt_button_area(host, text, &tokens, block, fallback);
+    let ((fx, fy), (fw, fh)) = adapted.area.frame(count);
+    let (s0x, s0y) = adapted.area.slot(0);
+    log!(
+        "splice: {window_name} button area in {path}: frame=({fx}, {fy}) {fw}x{fh}, slot0=({s0x}, {s0y}), step=({}, {}), scale=({:.2}, {:.2})",
+        adapted.area.column_step,
+        adapted.area.row_step,
+        adapted.scale.0,
+        adapted.scale.1
+    );
+    let mut additions = button_area_frame(&adapted.area, count);
+    for fragment in fragments {
+        let rendered = pdx::render_fragment_scaled(&fragment.raw, &fragment.prefix, Some(adapted.area.slot(fragment.slot)), adapted.scale)?;
+        additions.push_str(&rendered.text);
+    }
+    pdx::splice_window(text, window_name, &additions)
 }
 
 struct Declared {
@@ -717,20 +767,62 @@ mod tests {
     #[test]
     fn a_button_area_s_frame_comes_first_and_holds_its_slots() {
         let mut plan = Plan::default();
-        plan.add("interface/unitpanel_main.gui", Addition::Window { window: "single_unitpanel".into(), text: " BUTTON ".into() });
         let slots = HashMap::from([("single_unitpanel", 10)]);
-        let frames = splice_frames(&mut plan, &slots);
+        let fragments = HashMap::from([(
+            "single_unitpanel",
+            vec![ButtonSlotSource {
+                raw: "guiButtonType = { name = \"toggle\" quadTextureSprite = \"GFX_x\" }\niconType = { name = \"glow\" position = { x = -2 y = 3 } }\n".into(),
+                prefix: "eu4harmony_rc_".into(),
+                slot: 0,
+            }],
+        )]);
+        let frames = splice_button_areas(&mut plan, &slots, fragments);
         assert_eq!(frames, [Host::ArmyPanel]);
+
+        // Vanilla / fallback file keeps the original vanilla frame and slot coordinates.
         let file = "guiTypes = { windowType = { name = \"single_unitpanel\" } }";
-        let out = eu4_harmony_core_native::splice::apply(file, &plan.for_file("interface/unitpanel_main.gui", file.as_bytes())).unwrap();
-        let (frame, button) = (out.find("eu4h_button_area").unwrap(), out.find("BUTTON").unwrap());
+        let out = eu4_harmony_core_native::splice::apply_for_path(
+            "interface/unitpanel_main.gui",
+            file,
+            &plan.for_file("interface/unitpanel_main.gui", file.as_bytes()),
+        )
+        .unwrap();
+        let (frame, button) = (out.find("eu4h_button_area").unwrap(), out.find("eu4harmony_rc_toggle").unwrap());
         assert!(frame < button, "{out}");
         assert!(out.contains("position = { x = 504 y = 69 } size = { x = 116 y = 392 }"), "two columns: {out}");
+        assert!(out.contains("position = { x = 515 y = 80 }"), "slot 0: {out}");
+        assert!(out.contains("position = { x = 513 y = 83 }"), "local offset kept at 1.0x: {out}");
         assert!(
             out.contains("windowType = { name = \"eu4h_button_area\" backGround = \"eu4h_button_area_background\""),
             "a window, which no pointer lights up: {out}"
         );
         assert_eq!(out.matches('{').count(), out.matches('}').count());
+
+        // 2K UI file shifts and scales both frame and button slots outside the widened panel.
+        let ui_2k = r#"guiTypes = { windowType = { name = "single_unitpanel"
+            guiButtonType = { name = "allow_attach" position = { x = 453 y = 83 } }
+            guiButtonType = { name = "goto_siege_button" position = { x = 505 y = 83 } }
+            guiButtonType = { name = "army_drill_button" position = { x = 453 y = 495 } }
+            windowType = { name = "attach_unit_window" position = { x = 588 y = 60 } }
+        } }"#;
+        let out_2k = eu4_harmony_core_native::splice::apply_for_path(
+            "interface/unitpanel_main.gui",
+            ui_2k,
+            &plan.for_file("interface/unitpanel_main.gui", ui_2k.as_bytes()),
+        )
+        .unwrap();
+        let (frame_2k, button_2k) = (out_2k.find("eu4h_button_area").unwrap(), out_2k.find("eu4harmony_rc_toggle").unwrap());
+        assert!(frame_2k < button_2k, "{out_2k}");
+        assert!(out_2k.contains("position = { x = 605 y = 83 } size = { x = 140 y = 469 }"), "2K two columns: {out_2k}");
+        assert!(out_2k.contains("position = { x = 618 y = 96 }"), "2K slot 0: {out_2k}");
+        assert!(out_2k.contains("position = { x = 616 y = 100 }"), "2K scaled local offset: {out_2k}");
+        assert_eq!(out_2k.matches('{').count(), out_2k.matches('}').count());
+
+        // Unrelated files mentioning single_unitpanel only in comments are left untouched.
+        let other = "guiTypes = { # single_unitpanel\n\twindowType = { name = \"other\" } }";
+        let out_other =
+            eu4_harmony_core_native::splice::apply_for_path("interface/other.gui", other, &plan.for_file("interface/other.gui", other.as_bytes())).unwrap();
+        assert_eq!(out_other, other);
     }
 
     #[test]

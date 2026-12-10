@@ -14,7 +14,6 @@
 //! speed-up parks the worker on a `Condvar` with a short bounded timeout
 //! whenever `0x8d80d0` observes an empty queue, and wakes it immediately when
 //! `0x8f0270` pushes an item or `0x8f0350` starts shutting the worker down.
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -46,8 +45,6 @@ struct WaitState {
 static WAIT_LOCK: Mutex<WaitState> = Mutex::new(WaitState { seq: 0, finishing: false });
 static WAIT_CV: Condvar = Condvar::new();
 
-resume!(RESUME: POLL = POLL_LOOP, WORK = PROCESS_ITEM);
-
 pub const SPEED_UP: SpeedUp = SpeedUp::new("picture-check-wait", "loading", points, false);
 
 fn wake() {
@@ -72,8 +69,7 @@ fn on_finish_end(_: &mut Call) {
     state.finishing = false;
 }
 
-#[called_by_game]
-unsafe extern "C" fn wait_for_work() {
+unsafe fn wait_for_work() {
     let m = eu4_harmony_core_native::hooked_memory();
     let count = AtomicI32::from_ptr(m.at(QUEUE_COUNT) as *mut i32);
     let done = AtomicU8::from_ptr(m.at(QUEUE_DONE) as *mut u8);
@@ -84,27 +80,21 @@ unsafe extern "C" fn wait_for_work() {
     let _ = WAIT_CV.wait_timeout(guard, WAIT_TIMEOUT).unwrap_or_else(|e| e.into_inner());
 }
 
-#[unsafe(naked)]
-extern "C" fn empty_check_stub() {
-    std::arch::naked_asm!(
-        "test rsi, rsi",
-        "jnz 2f",
-        call_rust!(call wait_for_work),
-        "mov rax, qword ptr [rbp + 0x67]",
-        "jmp qword ptr [rip + {poll}]",
-        "2:",
-        "mov rax, qword ptr [rbp + 0x67]",
-        "jmp qword ptr [rip + {work}]",
-        wait_for_work = sym wait_for_work,
-        poll = sym POLL,
-        work = sym WORK,
-    );
+mid_hook! {
+    EMPTY_CHECK_HOOK(ctx) -> Poll = POLL_LOOP, Work = PROCESS_ITEM => {
+        let empty = ctx.rsi == 0;
+        if empty {
+            unsafe { wait_for_work() };
+        }
+        ctx.rax = unsafe { *(ctx.frame_addr(0x67) as *const usize) };
+        if empty { Exit::Poll } else { Exit::Work }
+    }
 }
 
 fn points() -> Vec<Point> {
     vec![
         Point::keep(POLL_LOOP, "48 8b 18 40 32 ff 48 8b 0b e8 be b8 13 01", "picture-check worker poll loop"),
-        Point::jump(EMPTY_CHECK, "48 85 f6 48 8b 45 67 74 a9", "picture-check worker empty-queue branch", empty_check_stub as *const () as usize, &RESUME),
+        Point::mid_hook(EMPTY_CHECK, "48 85 f6 48 8b 45 67 74 a9", "picture-check worker empty-queue branch", &EMPTY_CHECK_HOOK),
         Point::keep(PROCESS_ITEM, "33 ff 44 8b ef 48 8b 86 e8 00 00 00", "picture-check worker processes popped item"),
         Point::observe(PUSH_ITEM, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 30 48 8b f1", "picture-check queue push", 1, None, Some(on_push_end)),
         Point::keep(0x8f02acusize, "8b 05 0a 7e a6 01", "picture-check queue push reads count").uses(&[QUEUE_COUNT]),

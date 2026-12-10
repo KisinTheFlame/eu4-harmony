@@ -30,7 +30,6 @@
 //! whenever no scratch caller is active. `~CApplication` (`0x14c0010`) releases
 //! the reserved region with `VirtualFree(MEM_RELEASE)` and zeroes `[app+0x340]`
 //! so the native destructor never passes it to `operator delete`.
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -85,17 +84,6 @@ const TRANSFER_AFTER_ACQUIRE: usize = 0xd7ad78;
 const TRANSFER_RELEASE: usize = 0xd7afbf;
 const TRANSFER_AFTER_RELEASE: usize = 0xd7afce;
 
-resume!(APP_INIT_RESUME: APP_INIT_AFTER_AT = APP_INIT_AFTER);
-resume!(
-    RELOAD_TEXTURE_BUF_RESUME:
-    RELOAD_TEXTURE_AFTER_BUF_AT = RELOAD_TEXTURE_AFTER_BUF,
-    RELOAD_TEXTURE_BAILOUT_AT = RELOAD_TEXTURE_BAILOUT
-);
-resume!(MINIMAP_ACQUIRE_RESUME: MINIMAP_AFTER_ACQUIRE_AT = MINIMAP_AFTER_ACQUIRE);
-resume!(MINIMAP_RELEASE_RESUME: MINIMAP_AFTER_RELEASE_AT = MINIMAP_AFTER_RELEASE);
-resume!(TRANSFER_ACQUIRE_RESUME: TRANSFER_AFTER_ACQUIRE_AT = TRANSFER_AFTER_ACQUIRE);
-resume!(TRANSFER_RELEASE_RESUME: TRANSFER_AFTER_RELEASE_AT = TRANSFER_AFTER_RELEASE);
-
 struct ObservedCaller {
     rva: usize,
     bytes: &'static str,
@@ -137,12 +125,11 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("scratch-buffer", "memory", points, f
 
 fn points() -> Vec<Point> {
     let mut out = vec![
-        Point::jump(
+        Point::mid_hook(
             APP_INIT_ALLOC,
             "b9 00 00 c0 08 e8 23 30 57 00 48 8b f0 33 d2 41 b8 00 00 c0 08 48 8b c8 e8 00 5b 57 00",
             "CApplication::Init reserves 140 MiB scratch buffer lazily",
-            app_init_alloc_stub as *const () as usize,
-            &APP_INIT_RESUME,
+            &APP_INIT_ALLOC_HOOK,
         ),
         Point::keep(APP_INIT_AFTER, "48 8d bb 40 03 00 00 48 8d 44 24 70 48 3b", "CApplication::Init stores reserved scratch base"),
         Point::observe(
@@ -165,45 +152,35 @@ fn points() -> Vec<Point> {
             "4c 8b 77 68 81 fb 00 00 00 01 0f 8d f6 00 00 00",
             "CTextureHandler::ReloadTexture loads scratch pointer before 16 MiB bound check",
         ),
-        Point::jump(
+        Point::mid_hook(
             RELOAD_TEXTURE_BUF,
             "44 8b cb 41 b8 01 00 00 00 49 8b d6",
             "CTextureHandler::ReloadTexture supplies committed scratch base into r14",
-            reload_texture_buf_stub as *const () as usize,
-            &RELOAD_TEXTURE_BUF_RESUME,
+            &RELOAD_TEXTURE_BUF_HOOK,
         ),
         Point::keep(RELOAD_TEXTURE_AFTER_BUF, "48 8b 4d 98 48 8b 09 e8 7d 3d 33 00", "CTextureHandler::ReloadTexture calls PHYSFS_read with committed scratch"),
         Point::keep(RELOAD_TEXTURE_BAILOUT, "48 8b 5d 98 48 85 db 74 2c", "CTextureHandler::ReloadTexture cleans up cleanly when scratch commit fails"),
-        Point::jump(
+        Point::mid_hook(
             MINIMAP_ACQUIRE,
             "48 8b 05 a3 4f 37 01 4c 8b b8 30 03 00 00",
             "minimap redraw commits 140 MiB scratch before writing pixels",
-            minimap_acquire_stub as *const () as usize,
-            &MINIMAP_ACQUIRE_RESUME,
+            &MINIMAP_ACQUIRE_HOOK,
         ),
         Point::keep(MINIMAP_AFTER_ACQUIRE, "4c 89 7c 24 70 49 81 c4 20 02 00 00", "minimap redraw continues after scratch commit"),
-        Point::jump(
-            MINIMAP_RELEASE,
-            "48 8b 8f e8 01 00 00",
-            "minimap redraw decommits 140 MiB scratch after texture upload",
-            minimap_release_stub as *const () as usize,
-            &MINIMAP_RELEASE_RESUME,
-        ),
+        Point::mid_hook(MINIMAP_RELEASE, "48 8b 8f e8 01 00 00", "minimap redraw decommits 140 MiB scratch after texture upload", &MINIMAP_RELEASE_HOOK),
         Point::keep(MINIMAP_AFTER_RELEASE, "e8 cd 76 42 00 48 85 c0 74 15", "minimap redraw continues after scratch decommit"),
-        Point::jump(
+        Point::mid_hook(
             TRANSFER_ACQUIRE,
             "48 8b 05 df 11 6b 01 48 8b 90 30 03 00 00",
             "file transfer add commits 140 MiB scratch before zip build",
-            transfer_acquire_stub as *const () as usize,
-            &TRANSFER_ACQUIRE_RESUME,
+            &TRANSFER_ACQUIRE_HOOK,
         ),
         Point::keep(TRANSFER_AFTER_ACQUIRE, "48 8d 45 50 48 89 45 90 48 8b 85 88", "file transfer add continues after scratch commit"),
-        Point::jump(
+        Point::mid_hook(
             TRANSFER_RELEASE,
             "80 7d d9 00 74 09 48 8b 4d e0 e8 22 e5 9b 00",
             "file transfer add decommits 140 MiB scratch after zip build",
-            transfer_release_stub as *const () as usize,
-            &TRANSFER_RELEASE_RESUME,
+            &TRANSFER_RELEASE_HOOK,
         ),
         Point::keep(TRANSFER_AFTER_RELEASE, "48 8b 4d d0 e8 19 e5 9b 00", "file transfer add continues after scratch decommit"),
     ];
@@ -261,8 +238,7 @@ thread_local! {
     static HELD_ON_THREAD: Cell<usize> = const { Cell::new(0) };
 }
 
-#[called_by_game]
-unsafe extern "C" fn reserve_scratch_buffer(app: usize) -> usize {
+unsafe fn reserve_scratch_buffer(app: usize) -> usize {
     // Guard against re-initialization: if we already reserved a block and it
     // is still stored on `app + 0x340`, release it before overwriting.
     let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
@@ -326,14 +302,12 @@ fn after_caller(call: &mut Call) {
     }
 }
 
-#[called_by_game]
-extern "C" fn acquire_scratch_ptr() -> usize {
+fn acquire_scratch_ptr() -> usize {
     let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
     region.acquire()
 }
 
-#[called_by_game]
-extern "C" fn scratch_region_base() -> usize {
+fn scratch_region_base() -> usize {
     if HELD_ON_THREAD.with(Cell::get) == 0 {
         return 0;
     }
@@ -345,14 +319,12 @@ extern "C" fn scratch_region_base() -> usize {
     }
 }
 
-#[called_by_game]
-extern "C" fn release_scratch() {
+fn release_scratch() {
     let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
     region.release();
 }
 
-#[called_by_game]
-extern "C" fn release_transfer_scratch(owned_heap: u8, buf: usize) {
+fn release_transfer_scratch(owned_heap: u8, buf: usize) {
     if owned_heap != 0 {
         if buf != 0 {
             let _ = eu4_harmony_core_native::game_heap::delete(&eu4_harmony_core_native::hooked_memory(), buf, 50_000_000);
@@ -362,94 +334,73 @@ extern "C" fn release_transfer_scratch(owned_heap: u8, buf: usize) {
     }
 }
 
-/// Replaces `0x14c02e3..0x14c0300` in `CApplication::Init`: reserves 140 MiB
-/// via `VirtualAlloc(MEM_RESERVE)`, places base in `rsi`, and resumes at `0x14c0300`.
-#[unsafe(naked)]
-extern "C" fn app_init_alloc_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rbx", call reserve -> rsi),
-        "jmp qword ptr [rip + {next}]",
-        reserve = sym reserve_scratch_buffer,
-        next = sym APP_INIT_AFTER_AT,
-    );
+mid_hook! {
+    /// Replaces `0x14c02e3..0x14c0300` in `CApplication::Init`: reserves 140 MiB
+    /// via `VirtualAlloc(MEM_RESERVE)`, places base in `rsi`, and resumes at `0x14c0300`.
+    APP_INIT_ALLOC_HOOK(ctx) -> Next = APP_INIT_AFTER => {
+        ctx.rsi = unsafe { reserve_scratch_buffer(ctx.rbx) };
+        Exit::Next
+    }
 }
 
-/// Replaces `0x16c43bb..0x16c43c7` in `CTextureHandler::ReloadTexture`: loads
-/// the scratch region base (already committed by `0x16c4220`'s entry observer)
-/// into `r14`. If the commit failed (`r14 == 0`), jumps to the function's
-/// native bailout at `0x16c44b1`; otherwise replays `mov r9d, ebx; mov r8d, 1;
-/// mov rdx, r14` and resumes at `0x16c43c7`.
-#[unsafe(naked)]
-extern "C" fn reload_texture_buf_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call base -> r14),
-        "test r14, r14",
-        "jz 2f",
-        "mov r9d, ebx",
-        "mov r8d, 1",
-        "mov rdx, r14",
-        "jmp qword ptr [rip + {next}]",
-        "2:",
-        "jmp qword ptr [rip + {bailout}]",
-        base = sym scratch_region_base,
-        next = sym RELOAD_TEXTURE_AFTER_BUF_AT,
-        bailout = sym RELOAD_TEXTURE_BAILOUT_AT,
-    );
+mid_hook! {
+    /// Replaces `0x16c43bb..0x16c43c7` in `CTextureHandler::ReloadTexture`: loads
+    /// the scratch region base (already committed by `0x16c4220`'s entry observer)
+    /// into `r14`. If the commit failed (`r14 == 0`), jumps to the function's
+    /// native bailout at `0x16c44b1`; otherwise replays `mov r9d, ebx; mov r8d, 1;
+    /// mov rdx, r14` and resumes at `0x16c43c7`.
+    RELOAD_TEXTURE_BUF_HOOK(ctx) -> Next = RELOAD_TEXTURE_AFTER_BUF, Bailout = RELOAD_TEXTURE_BAILOUT => {
+        let base = scratch_region_base();
+        ctx.r14 = base;
+        if base == 0 {
+            Exit::Bailout
+        } else {
+            ctx.set_r9d(ctx.ebx());
+            ctx.set_r8d(1);
+            ctx.rdx = base;
+            Exit::Next
+        }
+    }
 }
 
-/// Replaces `0x10b6fa6..0x10b6fb4` in `0x10b6c50` (minimap redraw): commits
-/// the 140 MiB scratch region, places its base in `r15`, and resumes at `0x10b6fb4`.
-#[unsafe(naked)]
-extern "C" fn minimap_acquire_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call acquire -> r15),
-        "jmp qword ptr [rip + {next}]",
-        acquire = sym acquire_scratch_ptr,
-        next = sym MINIMAP_AFTER_ACQUIRE_AT,
-    );
+mid_hook! {
+    /// Replaces `0x10b6fa6..0x10b6fb4` in `0x10b6c50` (minimap redraw): commits
+    /// the 140 MiB scratch region, places its base in `r15`, and resumes at `0x10b6fb4`.
+    MINIMAP_ACQUIRE_HOOK(ctx) -> Next = MINIMAP_AFTER_ACQUIRE => {
+        ctx.r15 = acquire_scratch_ptr();
+        Exit::Next
+    }
 }
 
-/// Replaces `0x10b7ea7..0x10b7eae` in `0x10b6c50` (minimap redraw): decommits
-/// the 140 MiB scratch region, replays `mov rcx, [rdi + 0x1e8]`, and resumes at `0x10b7eae`.
-#[unsafe(naked)]
-extern "C" fn minimap_release_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call release),
-        "mov rcx, [rdi + 0x1e8]",
-        "jmp qword ptr [rip + {next}]",
-        release = sym release_scratch,
-        next = sym MINIMAP_AFTER_RELEASE_AT,
-    );
+mid_hook! {
+    /// Replaces `0x10b7ea7..0x10b7eae` in `0x10b6c50` (minimap redraw): decommits
+    /// the 140 MiB scratch region, replays `mov rcx, [rdi + 0x1e8]`, and resumes at `0x10b7eae`.
+    MINIMAP_RELEASE_HOOK(ctx) -> Next = MINIMAP_AFTER_RELEASE => {
+        release_scratch();
+        ctx.rcx = unsafe { *((ctx.rdi + 0x1e8) as *const usize) };
+        Exit::Next
+    }
 }
 
-/// Replaces `0xd7ad6a..0xd7ad78` in `0xd7aad0` (file transfer add): commits
-/// the 140 MiB scratch region, places its base in `rdx`, and resumes at `0xd7ad78`.
-#[unsafe(naked)]
-extern "C" fn transfer_acquire_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call acquire -> rdx),
-        "jmp qword ptr [rip + {next}]",
-        acquire = sym acquire_scratch_ptr,
-        next = sym TRANSFER_AFTER_ACQUIRE_AT,
-    );
+mid_hook! {
+    /// Replaces `0xd7ad6a..0xd7ad78` in `0xd7aad0` (file transfer add): commits
+    /// the 140 MiB scratch region, places its base in `rdx`, and resumes at `0xd7ad78`.
+    TRANSFER_ACQUIRE_HOOK(ctx) -> Next = TRANSFER_AFTER_ACQUIRE => {
+        ctx.rdx = acquire_scratch_ptr();
+        Exit::Next
+    }
 }
 
-/// Replaces `0xd7afbf..0xd7afce` in `0xd7aad0` (file transfer add): releases
-/// either the fallback heap buffer (`[rbp - 0x27] != 0`) or our committed
-/// 140 MiB scratch region, then resumes at `0xd7afce`.
-#[unsafe(naked)]
-extern "C" fn transfer_release_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rax, [rbp]",
-            "movzx ecx, byte ptr [rax - 0x27]",
-            "mov rdx, [rax - 0x20]",
-            call release
-        ),
-        "jmp qword ptr [rip + {next}]",
-        release = sym release_transfer_scratch,
-        next = sym TRANSFER_AFTER_RELEASE_AT,
-    );
+mid_hook! {
+    /// Replaces `0xd7afbf..0xd7afce` in `0xd7aad0` (file transfer add): releases
+    /// either the fallback heap buffer (`[rbp - 0x27] != 0`) or our committed
+    /// 140 MiB scratch region, then resumes at `0xd7afce`.
+    TRANSFER_RELEASE_HOOK(ctx) -> Next = TRANSFER_AFTER_RELEASE => {
+        let owned = unsafe { *(ctx.frame_addr(-0x27) as *const u8) };
+        let buf = unsafe { *(ctx.frame_addr(-0x20) as *const usize) };
+        release_transfer_scratch(owned, buf);
+        Exit::Next
+    }
 }
 
 #[cfg(test)]

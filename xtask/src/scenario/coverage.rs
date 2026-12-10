@@ -228,7 +228,7 @@ mod tests {
         let release = expanded(&["release".into()]);
         assert!(release.iter().any(|s| s == "checked"), "`checked` must be in `release`");
         let declared = declared_checkable_speedups();
-        assert_eq!(declared.len(), 35, "expected 35 checkable speed-ups, found {declared:?}");
+        assert_eq!(declared.len(), 37, "expected 37 checkable speed-ups, found {declared:?}");
         for name in &declared {
             assert!(!name.is_empty());
         }

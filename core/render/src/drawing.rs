@@ -167,10 +167,10 @@ const DRAWING: GameFunction<1> = GameFunction::at(0x8183b0);
 const HEAD: usize = 0x8185e7;
 const HEAD_GOES_ON: usize = 0x8185ee;
 const HEAD_END: usize = 0x818661;
+/// The application, its graphical map, session, and current idler.
+use eu4_harmony_core_native::objects::application::globals::APP;
 /// The settings' global, which the head's first instruction reads.
 use eu4_harmony_core_native::objects::application::globals::SETTINGS;
-/// The application, its graphical map, session, and current idler.
-const APP: usize = 0x242bf50;
 const APP_IDLER: usize = 0x40;
 const APP_QUITS: usize = 0x83;
 const APP_FOCUS: usize = 0xb8;
@@ -271,7 +271,7 @@ fn points() -> Vec<Point> {
         Point::keep(DO_AUTOSAVE, DO_AUTOSAVE_BYTES, "autosave runner"),
         Point::keep(0x5cbb4c, "48 8b 05 95 02 e6 01 44 38 b0 89 02 00 00 74 24", "autosave cloud setting check")
             .uses(&[SETTINGS, SETTINGS_CLOUD_AUTOSAVE]),
-        Point::jump(FRAME_DRAWS, "49 8b cd e8 8f 2a 00 00", "the in-game frame calls its drawing", frame_draws_stub as *const () as usize, &FRAME_RESUME),
+        Point::mid_hook(FRAME_DRAWS, "49 8b cd e8 8f 2a 00 00", "the in-game frame calls its drawing", &FRAME_DRAWS_HOOK),
         Point::keep(DRAWING, "48 8b c4 48 89 58 08 55 56 57 41 54 41 55 41 56 41 57", "the in-game frame's drawing"),
         Point::keep(
             0x14ddc40,
@@ -283,28 +283,18 @@ fn points() -> Vec<Point> {
             "49 8b 8f c0 11 00 00 e8 ae 31 cc 00 66 41 c7 87 08 16 00 00 00 00 49 8b 8f f8 11 00 00 48 8b 01 ff 50 28 0f 57 c9 f2 0f 5a c8 f3 0f 11 0d 48 e4 c3 01",
             "the in-game drawing's post-Present tail touches only drawing-private timing state",
         ),
-        Point::jump(HEAD, "48 8b 05 fa 37 c1 01", "the drawing's first steps", head_stub as *const () as usize, &HEAD_RESUME)
-            .uses(&[SETTINGS])
-            .recorded(&HEAD_AT),
+        Point::mid_hook(HEAD, "48 8b 05 fa 37 c1 01", "the drawing's first steps", &HEAD_HOOK).uses(&[SETTINGS]),
         Point::keep(HEAD_END, "49 8b 8f f8 11 00 00", "where the drawing's first steps end"),
         Point::keep(0x818aff, "48 8b 0d 3a 75 b2 01", "the debug text's country").uses(&[DEBUG_COUNTRY]),
-        Point::jump(
-            CAMERA_LENGTH,
-            "f3 41 0f 10 86 58 16 00 00",
-            "the frame's length the camera's update is given",
-            camera_length_stub as *const () as usize,
-            &CAMERA_RESUME,
-        )
-        .uses(&[IDLER_FRAME_LENGTH]),
-        Point::keep(CAMERA_LENGTH_TAKEN, "f3 0f 11 44 24 20", "the camera's update's frame length stored"),
-        Point::jump(MAP_LENGTH, "f3 41 0f 10 9f 58 16 00 00", "the frame's length the 3D map is given", map_length_stub as *const () as usize, &MAP_RESUME)
+        Point::mid_hook(CAMERA_LENGTH, "f3 41 0f 10 86 58 16 00 00", "the frame's length the camera's update is given", &CAMERA_LENGTH_HOOK)
             .uses(&[IDLER_FRAME_LENGTH]),
+        Point::keep(CAMERA_LENGTH_TAKEN, "f3 0f 11 44 24 20", "the camera's update's frame length stored"),
+        Point::mid_hook(MAP_LENGTH, "f3 41 0f 10 9f 58 16 00 00", "the frame's length the 3D map is given", &MAP_LENGTH_HOOK).uses(&[IDLER_FRAME_LENGTH]),
         Point::keep(MAP_LENGTH_TAKEN, "4d 8b 87 00 12 00 00", "the camera the 3D map is given"),
         Point::keep(CAMERA_UPDATE, "48 89 5c 24 08 57 48 83 ec 70", "the camera's update"),
         Point::keep(0x831137, "49 8b 8e 80 1b 00 00 80 79 18 00", "what holds the camera, first").uses(&[IDLER_HOLDS_CAMERA]),
         Point::keep(0x831144, "49 8b 86 b0 03 00 00 80 b8 c8 00 00 00 00", "what holds the camera, second").uses(&[IDLER_HOLDS_CAMERA_2]),
         Point::keep(0x831154, "80 3d f4 ed b0 01 00", "the other camera's switch").uses(&[OTHER_CAMERA]),
-        Point::keep(0x81590d, "48 8b 0d 3c 66 c1 01", "the application, in the in-game frame").uses(&[APP]),
         Point::observe(APP_FRAME, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "the application's frame", 2, None, Some(app_frame_after)),
         Point::keep(0x14c2692, "80 bf f9 02 00 00 00 74 18", "the frame's minimized check").uses(&[APP_MINIMIZED]),
         Point::keep(
@@ -315,15 +305,9 @@ fn points() -> Vec<Point> {
         .uses(&[GRAPHICS_GLOBAL, GRAPHICS_PRESENT_OK]),
         Point::keep(0x14c2dd0, "44 38 b6 f8 02 00 00 75 48", "the run's loop, the pump's quit").uses(&[APP_PUMP_QUITS]),
         Point::keep(0x14c2e18, "44 38 b6 83 00 00 00 74 af", "the run's loop, the quit").uses(&[APP_QUITS]),
-        Point::jump(IDLER_SWITCH, "48 8d 5f 78 48 3b de", "the application switches its idler", idler_switch_stub as *const () as usize, &SWITCH_RESUME),
+        Point::mid_hook(IDLER_SWITCH, "48 8d 5f 78 48 3b de", "the application switches its idler", &IDLER_SWITCH_HOOK),
         Point::keep(IDLER_SWITCH_GOES_ON, "74 19 48 8b 06", "the idler switch goes on"),
-        Point::jump(
-            GUI_WALK_GATE,
-            "49 8b ce e8 3f ff ff ff",
-            "the first GUI scene's list walk gate",
-            gui_walk_gate_stub as *const () as usize,
-            &GUI_WALK_RESUME,
-        ),
+        Point::mid_hook(GUI_WALK_GATE, "49 8b ce e8 3f ff ff ff", "the first GUI scene's list walk gate", &GUI_WALK_GATE_HOOK),
         Point::keep(GUI_DRAW_LIST_CALL, "48 8b d7 49 8b ce", "the first GUI scene's prepared list drawn"),
     ]
     .into_iter()
@@ -339,29 +323,19 @@ fn points() -> Vec<Point> {
 
 const IDLER_SWITCH: usize = 0x14c2839;
 const IDLER_SWITCH_GOES_ON: usize = 0x14c2840;
-resume!(SWITCH_RESUME: IDLER_SWITCH_GOES_ON_AT = IDLER_SWITCH_GOES_ON);
 
-#[unsafe(naked)]
-extern "C" fn idler_switch_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call idler_switches),
-        "lea rbx, [rdi + 0x78]",
-        "cmp rbx, rsi",
-        "jmp qword ptr [rip + {goes_on}]",
-        idler_switches = sym idler_switches,
-        goes_on = sym IDLER_SWITCH_GOES_ON_AT,
-    );
+mid_hook! {
+    IDLER_SWITCH_HOOK(ctx) -> Done = IDLER_SWITCH_GOES_ON => {
+        idler_switches();
+        let rbx = ctx.rdi.wrapping_add(0x78);
+        ctx.rbx = rbx;
+        ctx.set_zf(rbx == ctx.rsi);
+        Exit::Done
+    }
 }
 
-resume!(FRAME_RESUME: FRAME_DRAWN_AT = FRAME_DRAWN);
-resume!(HEAD_RESUME: HEAD_GOES_ON_AT = HEAD_GOES_ON, HEAD_END_AT = HEAD_END);
-static HEAD_AT: AtomicUsize = AtomicUsize::new(0);
-resume!(CAMERA_RESUME: CAMERA_LENGTH_TAKEN_AT = CAMERA_LENGTH_TAKEN);
-resume!(MAP_RESUME: MAP_LENGTH_TAKEN_AT = MAP_LENGTH_TAKEN);
-resume!(GUI_WALK_RESUME: GUI_WALK_START_AT = GUI_WALK_START, GUI_DRAW_LIST_CALL_AT = GUI_DRAW_LIST_CALL, GUI_SETUP_AT = SETUP_RENDER_STATE.rva());
-
 /// Thread ID currently executing a prepared concurrent/L1 `0x8183b0` draw
-/// (either `main_thread()` or `0`). Checked by `head_stub` and `map_length_stub`.
+/// (either `main_thread()` or `0`). Checked by `HEAD_HOOK` and `MAP_LENGTH_HOOK`.
 static PREPARED_DRAW_THREAD: AtomicU32 = AtomicU32::new(0);
 /// Non-zero while the OS main thread is inside a concurrent L1 or prepared-draw
 /// presentation section holding `PresentationLock` (covering `move_camera_l1`,
@@ -371,7 +345,7 @@ static PRESENTATION_LOCK_LEARNING: AtomicU32 = AtomicU32::new(0);
 /// Frame delta in seconds (`f32::to_bits()`) fed to `0x10a59a0` during
 /// prepared/L1 draws.
 static DRAWING_LENGTH: AtomicU32 = AtomicU32::new(0);
-/// Non-zero while `camera_length_stub` should replace `[r14 + 0x1658]` with
+/// Non-zero while `CAMERA_LENGTH_HOOK` should replace `[r14 + 0x1658]` with
 /// `CAMERA_LENGTH_VALUE` (wall-clock `dt` since the previous camera update).
 static CAMERA_LENGTH_OVERRIDE: AtomicU32 = AtomicU32::new(0);
 /// Wall-clock delta in seconds (`f32::to_bits()`) fed to `0x109bee0` on full
@@ -419,27 +393,22 @@ impl Drop for LearnLocksGuard {
     }
 }
 
-#[unsafe(naked)]
-extern "C" fn gui_walk_gate_stub() {
-    std::arch::naked_asm!(
-        "mov rcx, r14",
-        "call qword ptr [rip + {setup}]",
-        call_rust!("mov rcx, r14", call reuse_gui_lists => bool),
-        "jne 2f",
-        "jmp qword ptr [rip + {walk}]",
-        "2:",
-        "lea rdi, [r14 + {draw_list}]",
-        "jmp qword ptr [rip + {draw}]",
-        setup = sym GUI_SETUP_AT,
-        reuse_gui_lists = sym reuse_gui_lists,
-        walk = sym GUI_WALK_START_AT,
-        draw_list = const GUI_DRAW_LIST_OFFSET,
-        draw = sym GUI_DRAW_LIST_CALL_AT,
-    );
+mid_hook! {
+    GUI_WALK_GATE_HOOK(ctx) -> Walk = GUI_WALK_START, Draw = GUI_DRAW_LIST_CALL => {
+        let setup: unsafe extern "C" fn(usize) =
+            unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(SETUP_RENDER_STATE.rva())) };
+        ctx.rcx = ctx.r14;
+        unsafe { setup(ctx.r14) };
+        if reuse_gui_lists(ctx.r14) {
+            ctx.rdi = ctx.r14.wrapping_add(GUI_DRAW_LIST_OFFSET);
+            Exit::Draw
+        } else {
+            Exit::Walk
+        }
+    }
 }
 
-#[called_by_game]
-extern "C" fn reuse_gui_lists(graphics: usize) -> bool {
+fn reuse_gui_lists(graphics: usize) -> bool {
     if !is_prepared_draw() {
         return false;
     }
@@ -448,71 +417,45 @@ extern "C" fn reuse_gui_lists(graphics: usize) -> bool {
     staged::can_reuse_gui_lists(graphics, other_camera)
 }
 
-#[unsafe(naked)]
-extern "C" fn camera_length_stub() {
-    std::arch::naked_asm!(
-        "cmp dword ptr [rip + {active}], 0",
-        "jne 2f",
-        "movss xmm0, dword ptr [r14 + {length}]",
-        "jmp qword ptr [rip + {taken}]",
-        "2:",
-        "movss xmm0, dword ptr [rip + {own}]",
-        "jmp qword ptr [rip + {taken}]",
-        active = sym CAMERA_LENGTH_OVERRIDE,
-        length = const IDLER_FRAME_LENGTH,
-        own = sym CAMERA_LENGTH_VALUE,
-        taken = sym CAMERA_LENGTH_TAKEN_AT,
-    );
+mid_hook! {
+    CAMERA_LENGTH_HOOK(ctx) -> Done = CAMERA_LENGTH_TAKEN => {
+        let bits = if CAMERA_LENGTH_OVERRIDE.load(Ordering::Relaxed) != 0 {
+            CAMERA_LENGTH_VALUE.load(Ordering::Relaxed)
+        } else {
+            unsafe { *((ctx.r14 + IDLER_FRAME_LENGTH) as *const u32) }
+        };
+        ctx.set_xmm_f32(0, f32::from_bits(bits));
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn map_length_stub() {
-    std::arch::naked_asm!(
-        "push rax",
-        "mov eax, dword ptr gs:[0x48]",
-        "cmp eax, dword ptr [rip + {drawing}]",
-        "pop rax",
-        "je 2f",
-        "movss xmm3, dword ptr [r15 + {length}]",
-        "jmp qword ptr [rip + {taken}]",
-        "2:",
-        "movss xmm3, dword ptr [rip + {own}]",
-        "jmp qword ptr [rip + {taken}]",
-        drawing = sym PREPARED_DRAW_THREAD,
-        length = const IDLER_FRAME_LENGTH,
-        own = sym DRAWING_LENGTH,
-        taken = sym MAP_LENGTH_TAKEN_AT,
-    );
+mid_hook! {
+    MAP_LENGTH_HOOK(ctx) -> Done = MAP_LENGTH_TAKEN => {
+        let bits = if is_prepared_draw() {
+            DRAWING_LENGTH.load(Ordering::Relaxed)
+        } else {
+            unsafe { *((ctx.r15 + IDLER_FRAME_LENGTH) as *const u32) }
+        };
+        ctx.set_xmm_f32(3, f32::from_bits(bits));
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn frame_draws_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, r13", call frame_draws),
-        "jmp qword ptr [rip + {drawn}]",
-        frame_draws = sym frame_draws,
-        drawn = sym FRAME_DRAWN_AT,
-    );
+mid_hook! {
+    FRAME_DRAWS_HOOK(ctx) -> Done = FRAME_DRAWN => {
+        frame_draws(ctx.r13);
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn head_stub() {
-    std::arch::naked_asm!(
-        "mov eax, dword ptr gs:[0x48]",
-        "cmp eax, dword ptr [rip + {drawing}]",
-        "je 2f",
-        "mov rax, qword ptr [rip + {head}]",
-        "add rax, {to_settings}",
-        "mov rax, qword ptr [rax]",
-        "jmp qword ptr [rip + {goes_on}]",
-        "2:",
-        "jmp qword ptr [rip + {end}]",
-        drawing = sym PREPARED_DRAW_THREAD,
-        head = sym HEAD_AT,
-        to_settings = const SETTINGS - HEAD,
-        goes_on = sym HEAD_GOES_ON_AT,
-        end = sym HEAD_END_AT,
-    );
+mid_hook! {
+    HEAD_HOOK(ctx) -> GoesOn = HEAD_GOES_ON, End = HEAD_END => {
+        if is_prepared_draw() {
+            return Exit::End;
+        }
+        ctx.rax = unsafe { *(eu4_harmony_core_native::hooked_memory().at(SETTINGS) as *const usize) };
+        Exit::GoesOn
+    }
 }
 
 static GATE: TwoThreadGate = TwoThreadGate::new();
@@ -1199,8 +1142,7 @@ fn run_prepared_draw(m: &Memory, idler: usize, seq: u64, length: f32, is_l1: boo
 ///
 /// Runs after `0x10a6d00` (map markers update), so deferred mesh deletions are
 /// freed here before staging or inline drawing.
-#[called_by_game]
-extern "C" fn frame_draws(idler: usize) {
+fn frame_draws(idler: usize) {
     let m = eu4_harmony_core_native::hooked_memory();
     deferred::free_meshes();
     let allow_stage = TURN.with(FrameTurnCoordinator::should_stage_draw) && !main_draws(&m);
@@ -1455,8 +1397,7 @@ fn quiesce_simulation(drain_deferred: bool) {
     TURN.with(|t| t.quiesce(&mut host, on_main(), drain_deferred));
 }
 
-#[called_by_game]
-extern "C" fn idler_switches() {
+fn idler_switches() {
     let m = eu4_harmony_core_native::hooked_memory();
     quiesce_simulation(true);
     #[cfg(feature = "dev")]

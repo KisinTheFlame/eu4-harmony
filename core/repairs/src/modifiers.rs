@@ -130,7 +130,7 @@ impl Tracker {
                 None => waiting.push((modifiers, lost)),
             }
         }
-        let moved = m.ptr(other + modifiers::COPIES).and_then(|begin| m.write(other + modifiers::COPIES + 8, &begin.to_le_bytes()));
+        let moved = m.ptr(other + modifiers::COPIES).and_then(|begin| m.write_in_process(other + modifiers::COPIES + 8, &begin.to_le_bytes()));
         if let Err(e) = moved {
             log!("repair: the sets of modifiers copied were not moved: {e}");
         }

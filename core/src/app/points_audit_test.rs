@@ -903,7 +903,9 @@ fn every_function_the_game_calls_is_guarded() {
                 None => code,
             };
             let code = code.strip_prefix("unsafe ").unwrap_or(code);
-            if !(code.starts_with("extern \"C\" fn ") || code.starts_with("extern \"system\" fn ")) || code.contains("eu4_harmony_bootstrap") {
+            if !(code.starts_with("extern \"C\" fn ") || code.starts_with("extern \"C-unwind\" fn ") || code.starts_with("extern \"system\" fn "))
+                || code.contains("eu4_harmony_bootstrap")
+            {
                 continue;
             }
             // A declaration has no body.
@@ -912,7 +914,10 @@ fn every_function_the_game_calls_is_guarded() {
                 continue;
             }
             let attributes = lines[..n].iter().rev().map(|l| l.trim()).take_while(|l| l.starts_with("#[") || l.starts_with("//"));
-            if !attributes.into_iter().any(|a| a == "#[called_by_game]" || a == "#[unsafe(naked)]") {
+            let is_mid_hook_macro_handler = src.path.ends_with("mid_hook.rs")
+                && (code.starts_with("extern \"C\" fn __handler(") || code.starts_with("extern \"C-unwind\" fn __handler("))
+                && lines.get(n + 1).is_some_and(|next| next.trim_start().starts_with("$crate::mid_hook::__guarded("));
+            if !is_mid_hook_macro_handler && !attributes.into_iter().any(|a| a == "#[called_by_game]" || a == "#[unsafe(naked)]") {
                 bare.push(format!("{}:{}", src.path.display(), n + 1));
             }
         }
@@ -920,13 +925,14 @@ fn every_function_the_game_calls_is_guarded() {
     assert!(bare.is_empty(), "functions the game calls that are not #[called_by_game]: {bare:#?}");
 }
 
-/// Every stub's call into Rust goes through `call_rust!`: a stub that
-/// writes `call {name}` itself is a frame someone worked out by hand.
+/// Every stub's call into Rust goes through `call_rust!`, `mid_hook!`, or
+/// `replace_hook!`: a stub that writes `call {name}` itself is a frame someone
+/// worked out by hand.
 #[test]
 fn stubs_call_rust_only_through_the_shared_frame() {
     let mut found = Vec::new();
     for src in all_core_sources() {
-        if src.path.ends_with("stub.rs") {
+        if src.path.ends_with("stub.rs") || src.path.ends_with("mid_hook.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&src.path).unwrap();
@@ -957,7 +963,7 @@ fn non_jump_naked_stubs_use_called_call_rust() {
 
     let mut bad = Vec::new();
     for src in all_core_sources() {
-        if src.path.ends_with("stub.rs") {
+        if src.path.ends_with("stub.rs") || src.path.ends_with("mid_hook.rs") {
             continue;
         }
         let text = std::fs::read_to_string(&src.path).unwrap();
@@ -1028,4 +1034,264 @@ fn non_jump_naked_stubs_use_called_call_rust() {
         }
     }
     assert!(bad.is_empty(), "non-jump naked functions using jump-mode call_rust! (use `call_rust!(called, ...)`): {bad:?}");
+}
+
+/// Hand-computing `[rbp + ...]` or `[rbp - ...]` inside `call_rust!` mixes
+/// game `rsp`, game `rbp`, and the stub frame pointer (`push rbp; mov rbp, rsp`)
+/// and is a recurring source of off-by-8 / wrong-base bugs. New hooks must use
+/// `mid_hook!` (`ctx.frame_addr(...)` / `ctx.stack_addr(...)`) instead; this
+/// legacy table is strictly ratchet-only (shrink it as old stubs migrate).
+#[test]
+fn call_rust_does_not_add_new_rbp_offsets() {
+    const LEGACY: &[(&str, usize)] = &[];
+
+    fn count_call_rust_with_rbp_offset(prod: &str) -> usize {
+        let mut count = 0usize;
+        let mut search_from = 0usize;
+        while let Some(pos) = prod[search_from..].find("call_rust!") {
+            let after_bang = search_from + pos + "call_rust!".len();
+            let ws_len = prod[after_bang..].len() - prod[after_bang..].trim_start().len();
+            let open_pos = after_bang + ws_len;
+            let Some((open, close)) = prod[open_pos..].chars().next().and_then(|c| match c {
+                '(' => Some(('(', ')')),
+                '[' => Some(('[', ']')),
+                '{' => Some(('{', '}')),
+                _ => None,
+            }) else {
+                search_from = after_bang;
+                continue;
+            };
+            let args_start = open_pos + 1;
+            let slice = &prod[args_start..];
+            let mut depth = 1usize;
+            let mut in_str = false;
+            let mut escaped = false;
+            let mut args_end = slice.len();
+            for (k, ch) in slice.char_indices() {
+                if in_str {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        in_str = false;
+                    }
+                    continue;
+                }
+                if ch == '"' {
+                    in_str = true;
+                } else if ch == open {
+                    depth += 1;
+                } else if ch == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        args_end = k;
+                        break;
+                    }
+                }
+            }
+            let block = &slice[..args_end];
+            let has_rbp_offset = block.match_indices("[rbp").any(|(i, _)| {
+                let after = block[i + "[rbp".len()..].trim_start();
+                after.starts_with('+') || after.starts_with('-')
+            });
+            if has_rbp_offset {
+                count += 1;
+            }
+            search_from = args_start + args_end;
+        }
+        count
+    }
+
+    let legacy: std::collections::BTreeMap<&str, usize> = LEGACY.iter().copied().collect();
+    let mut actual: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+
+    for src in all_core_sources() {
+        if src.path.ends_with("stub.rs") || src.path.ends_with("mid_hook.rs") || src.path.ends_with("points_audit_test.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&src.path).unwrap();
+        let prod = strip_comments_and_cfg_test(&text);
+        let hits = count_call_rust_with_rbp_offset(&prod);
+        if hits > 0 {
+            actual.insert(src.rel_display().replace('\\', "/"), hits);
+        }
+    }
+
+    let mut problems = Vec::new();
+    for (file, &hits) in &actual {
+        match legacy.get(file.as_str()) {
+            None => problems.push(format!("{file}: {hits} new `call_rust!` site(s) using `[rbp +/- ...]`; use `mid_hook!` instead")),
+            Some(&limit) if hits > limit => {
+                problems.push(format!("{file}: {hits} > legacy limit {limit} `call_rust!` `[rbp +/- ...]` sites; use `mid_hook!` instead"))
+            }
+            Some(&limit) if hits < limit => {
+                problems.push(format!("{file}: dropped from {limit} to {hits}; tighten LEGACY in call_rust_does_not_add_new_rbp_offsets"))
+            }
+            Some(_) => {}
+        }
+    }
+    for (&file, &limit) in &legacy {
+        if !actual.contains_key(file) {
+            problems.push(format!("{file}: dropped from {limit} to 0; remove it from LEGACY in call_rust_does_not_add_new_rbp_offsets"));
+        }
+    }
+    assert!(problems.is_empty(), "call_rust! `[rbp +/- ...]` ratchet violations:\n{problems:#?}");
+}
+
+/// Speed-ups may be toggled independently via `dev.toml` `game-paths`, so one
+/// speed-up module must not call into another speed-up module (shared native
+/// helpers belong in an always-on module or `native::objects`). The allowlisted
+/// edges share only pure-Rust constants/thread-pool helpers or functions that
+/// check `speed::game_path(&SPEED_UP)` and fall back cleanly when disabled.
+#[test]
+fn speed_ups_do_not_reference_other_speed_up_modules() {
+    const ALLOWED_PURE_RUST_EDGES: &[(&str, &str)] = &[
+        // `saving/stored.rs` reads `COPY_LEVEL` (const) and runs CRC chunks on `parallel::each` (thread pool).
+        ("speed/saving/stored.rs", "background"),
+        ("speed/saving/stored.rs", "parallel"),
+        // `saving/sum.rs` runs checksum chunks on `parallel::pool`/`parallel::each` (pure Rust thread pool).
+        ("speed/saving/sum.rs", "parallel"),
+        // `loading/fast_lexer.rs` calls `token_lookup::lookup_ascii_slice`, which checks `speed::game_path(&SPEED_UP)`
+        // and returns `None` (falling back to vanilla lexing) whenever `token-lookup` is disabled.
+        ("speed/loading/fast_lexer.rs", "token_lookup"),
+    ];
+
+    fn is_ident(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || c == b'_'
+    }
+
+    /// Matches `needle` at token boundaries: not preceded by ident/`.`/`:` and
+    /// not followed by an identifier character (covering `::`, `;`, `,`, `}`,
+    /// ` as `, etc.).
+    fn contains_path_token(haystack: &str, needle: &str) -> bool {
+        let b = haystack.as_bytes();
+        haystack.match_indices(needle).any(|(i, _)| {
+            let left_ok = i == 0 || (!is_ident(b[i - 1]) && b[i - 1] != b'.' && b[i - 1] != b':');
+            let end = i + needle.len();
+            let right_ok = end >= b.len() || !is_ident(b[end]);
+            left_ok && right_ok
+        })
+    }
+
+    /// Matches grouped `use <prefix>::{..., <leaf>, ...}` imports.
+    fn contains_grouped_import(haystack: &str, prefix: &str, leaf: &str) -> bool {
+        let needle = format!("{prefix}::{{");
+        let b = haystack.as_bytes();
+        haystack.match_indices(&needle).any(|(i, _)| {
+            let left_ok = i == 0 || (!is_ident(b[i - 1]) && b[i - 1] != b'.' && b[i - 1] != b':');
+            if !left_ok {
+                return false;
+            }
+            let slice = &haystack[i + needle.len()..];
+            let mut depth = 1usize;
+            let mut end = slice.len();
+            for (k, ch) in slice.char_indices() {
+                if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = k;
+                        break;
+                    }
+                }
+            }
+            contains_path_token(&slice[..end], leaf)
+        })
+    }
+
+    struct SpeedUpDecl {
+        decl_file: PathBuf,
+        dir_scope: Option<PathBuf>,
+        prefix: Option<String>,
+        rel_mod: Vec<String>,
+        name: String,
+    }
+
+    let files = all_core_sources();
+    let mut decls = Vec::new();
+    let mut decl_files = std::collections::HashSet::new();
+    for src in &files {
+        let text = std::fs::read_to_string(&src.path).unwrap();
+        let Some(name) = declared_speed_up_name(&text) else { continue };
+        let full_mod = src.module_path();
+        let rel_mod = full_mod[usize::from(src.prefix.is_some())..].to_vec();
+        if rel_mod.is_empty() {
+            continue;
+        }
+        let dir_scope = if src.path.file_name().is_some_and(|n| n == "mod.rs") {
+            Some(src.path.parent().unwrap().to_path_buf())
+        } else {
+            let sibling = src.path.with_extension("");
+            sibling.is_dir().then_some(sibling)
+        };
+        decl_files.insert(src.path.clone());
+        decls.push(SpeedUpDecl { decl_file: src.path.clone(), dir_scope, prefix: src.prefix.clone(), rel_mod, name });
+    }
+
+    let mut violations = Vec::new();
+    for src_su in &decls {
+        for src in &files {
+            let in_scope =
+                src.path == src_su.decl_file || (src_su.dir_scope.as_ref().is_some_and(|d| src.path.starts_with(d)) && !decl_files.contains(&src.path));
+            if !in_scope {
+                continue;
+            }
+            let src_rel = src.rel_display().replace('\\', "/");
+            let text = std::fs::read_to_string(&src.path).unwrap();
+            let prod = blank_non_code_after_cfg_test(&text);
+            let src_full_mod = src.module_path();
+            let src_rel_mod = &src_full_mod[usize::from(src.prefix.is_some())..];
+            let src_parent = &src_rel_mod[..src_rel_mod.len().saturating_sub(1)];
+
+            for dst in &decls {
+                if src_su.decl_file == dst.decl_file {
+                    continue;
+                }
+                let Some(dst_leaf) = dst.rel_mod.last() else { continue };
+                let dst_parent = &dst.rel_mod[..dst.rel_mod.len().saturating_sub(1)];
+                let dst_joined = dst.rel_mod.join("::");
+                let mut references = false;
+
+                if src.prefix == dst.prefix {
+                    if contains_path_token(&prod, &format!("crate::{dst_joined}")) {
+                        references = true;
+                    } else if dst_parent.is_empty() {
+                        if contains_grouped_import(&prod, "crate", dst_leaf) {
+                            references = true;
+                        }
+                    } else if contains_grouped_import(&prod, &format!("crate::{}", dst_parent.join("::")), dst_leaf) {
+                        references = true;
+                    }
+                    if !references && src_parent.starts_with(dst_parent) {
+                        let ups = 1 + (src_parent.len() - dst_parent.len());
+                        let supers = vec!["super"; ups].join("::");
+                        if contains_path_token(&prod, &format!("{supers}::{dst_leaf}"))
+                            || contains_grouped_import(&prod, &supers, dst_leaf)
+                            || (ups == 1 && contains_path_token(&prod, &format!("{dst_leaf}::")))
+                        {
+                            references = true;
+                        }
+                    }
+                } else if let Some(dst_prefix) = dst.prefix.as_deref() {
+                    let crate_ident = format!("eu4_harmony_core_{}", dst_prefix.replace('-', "_"));
+                    if contains_path_token(&prod, &format!("{crate_ident}::{dst_joined}")) {
+                        references = true;
+                    } else if dst_parent.is_empty() {
+                        if contains_grouped_import(&prod, &crate_ident, dst_leaf) {
+                            references = true;
+                        }
+                    } else if contains_grouped_import(&prod, &format!("{crate_ident}::{}", dst_parent.join("::")), dst_leaf) {
+                        references = true;
+                    }
+                }
+
+                if references && !ALLOWED_PURE_RUST_EDGES.contains(&(src_rel.as_str(), dst_leaf.as_str())) {
+                    violations.push(format!("{src_rel} ({}) references speed-up module `{dst_leaf}` ({})", src_su.name, dst.name));
+                }
+            }
+        }
+    }
+    assert!(violations.is_empty(), "cross-speed-up module references:\n{violations:#?}");
 }

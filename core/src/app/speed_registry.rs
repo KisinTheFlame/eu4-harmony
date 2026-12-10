@@ -4,7 +4,7 @@ use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self, SpeedUp};
 
 /// Every speed-up, in the order the report names them.
-pub(crate) static ALL: [&SpeedUp; 57] = [
+pub(crate) static ALL: [&SpeedUp; 62] = [
     &eu4_harmony_core_speed::pops::SPEED_UP,
     &eu4_harmony_core_render::drawing::SPEED_UP,
     &eu4_harmony_core_speed::loading::music::SPEED_UP,
@@ -36,6 +36,10 @@ pub(crate) static ALL: [&SpeedUp; 57] = [
     &eu4_harmony_core_speed::loading::font_parse::SPEED_UP,
     &eu4_harmony_core_speed::loading::loc_lookup::SPEED_UP,
     &eu4_harmony_core_speed::loading::picture_check_wait::SPEED_UP,
+    &eu4_harmony_core_speed::loading::zip_extract::SPEED_UP,
+    &eu4_harmony_core_speed::loading::diplomacy_slots::SPEED_UP,
+    &eu4_harmony_core_speed::loading::neighbor_paths::SPEED_UP,
+    &eu4_harmony_core_speed::loading::fast_lexer::SPEED_UP,
     &eu4_harmony_core_speed::memory::scope_names::SPEED_UP,
     &eu4_harmony_core_speed::memory::trigger_switch::SPEED_UP,
     &eu4_harmony_core_speed::memory::scratch_buffer::SPEED_UP,
@@ -62,6 +66,7 @@ pub(crate) static ALL: [&SpeedUp; 57] = [
     &eu4_harmony_core_speed::relation_monthly_fast::SPEED_UP,
     &eu4_harmony_core_speed::army_upkeep_cache::SPEED_UP,
     &eu4_harmony_core_speed::core_loss_history::SPEED_UP,
+    &eu4_harmony_core_speed::war_declare_batch::SPEED_UP,
 ];
 
 /// Every speed-up's points: what the offline checks check and the framework
@@ -142,6 +147,8 @@ mod tests {
                 "if-else-chain",
                 "font-parse",
                 "loc-lookup",
+                "neighbor-paths",
+                "fast-lexer",
                 "save-list-sort",
                 "naval-supply",
                 "save-parse",
@@ -185,6 +192,8 @@ mod tests {
                     | bit("if-else-chain")
                     | bit("font-parse")
                     | bit("loc-lookup")
+                    | bit("neighbor-paths")
+                    | bit("fast-lexer")
                     | bit("save-list-sort")
                     | bit("naval-supply")
                     | bit("save-parse")
@@ -201,7 +210,7 @@ mod tests {
         assert_eq!(
             lines(&ALL, chosen),
             [
-                "speed-ups left to the game: pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, opinion-cache, trade-range, mercenary-checks, country-modifier-reset, trade-node-presence, nationalism-timeout, relation-monthly-fast, army-upkeep-cache, core-loss-history",
+                "speed-ups left to the game: pops-polling, drawing-thread, modifier-sums, regiment-upkeep, daily-strength, country-knowledge, opinion-cache, trade-range, mercenary-checks, country-modifier-reset, trade-node-presence, nationalism-timeout, relation-monthly-fast, army-upkeep-cache, core-loss-history, war-declare-batch",
                 "speed-ups checked against the game: army-checks"
             ]
         );

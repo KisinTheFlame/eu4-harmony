@@ -187,6 +187,28 @@ pub unsafe fn append(string: usize, text: &[u8]) {
     APPEND.get()(string, text.as_ptr(), text.len());
 }
 
+/// Borrows the raw byte slice held by a live MSVC `std::string` at `string`,
+/// or `None` when `string` is null, empty, or its heap data pointer is null.
+///
+/// # Safety
+/// `string` must be `0` or point to a valid, initialized MSVC `std::string`
+/// that is not mutated for the lifetime `'a`.
+pub unsafe fn raw_bytes<'a>(string: usize) -> Option<&'a [u8]> {
+    if string == 0 {
+        return None;
+    }
+    let len = ((string + SIZE) as *const usize).read_unaligned();
+    if len == 0 {
+        return None;
+    }
+    let cap = ((string + CAPACITY) as *const usize).read_unaligned();
+    let ptr = if cap > INLINE { (string as *const usize).read_unaligned() as *const u8 } else { string as *const u8 };
+    if ptr.is_null() {
+        return None;
+    }
+    Some(std::slice::from_raw_parts(ptr, len))
+}
+
 /// [`append`], guarded: a fault in the game's code comes back as an error.
 pub fn append_checked(m: &Memory, string: usize, text: &[u8]) -> Result<()> {
     m.call(APPEND.get() as usize, &[string, text.as_ptr() as usize, text.len()]).map(|_| ())
@@ -330,6 +352,10 @@ mod tests {
         unsafe {
             assert_eq!(text(small.as_ptr()), b"hello");
             assert_eq!(text(large.as_ptr()), heap.as_slice());
+            assert_eq!(raw_bytes(small.as_ptr() as usize), Some(&b"hello"[..]));
+            assert_eq!(raw_bytes(large.as_ptr() as usize), Some(heap.as_slice()));
+            assert_eq!(raw_bytes(inline(b"").as_ptr() as usize), None);
+            assert_eq!(raw_bytes(0), None);
         }
         let mut broken = inline(b"hi");
         broken[CAPACITY..CAPACITY + 8].copy_from_slice(&1usize.to_le_bytes());

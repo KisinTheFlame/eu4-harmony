@@ -77,7 +77,6 @@ const REL_FLAGS_46: usize = 0x46;
 type UpdateDiploActionsFn = unsafe extern "C" fn(usize);
 static ORIGINAL_UPDATE_DIPLO_ACTIONS: Function<UpdateDiploActionsFn> = Function::new();
 
-resume!(RELATION_LOOP_RESUME: OPINION_LOOP_AT = OPINION_LOOP_ENTRY, RELATION_LOOP_DONE_AT = RELATION_LOOP_DONE);
 static UPDATE_TRUCE_AT: AtomicUsize = AtomicUsize::new(0);
 static DECAY_TIMER_AT: AtomicUsize = AtomicUsize::new(0);
 
@@ -219,8 +218,7 @@ unsafe extern "C" fn update_diplo_actions_hook(diplo: usize) {
 /// Returns `-1` when every slot has been processed, or
 /// `((op_count as i64) << 32) | (slot_i as u32 as i64)` when slot `slot_i`
 /// has `op_count > 0` opinion modifiers to inspect.
-#[called_by_game]
-unsafe extern "C" fn scan_relations_from(country: usize, start_i: i32) -> i64 {
+unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
     let m = eu4_harmony_core_native::hooked_memory();
     let world = unsafe { *(m.at(WORLD) as *const usize) };
     let diplo = country + COUNTRY_DIPLOMACY;
@@ -304,39 +302,27 @@ unsafe extern "C" fn scan_relations_from(country: usize, start_i: i32) -> i64 {
     -1
 }
 
-#[unsafe(naked)]
-extern "C" fn relation_loop_stub() {
-    std::arch::naked_asm!(
+mid_hook! {
+    RELATION_LOOP_HOOK(ctx) -> OpinionLoop = OPINION_LOOP_ENTRY, LoopDone = RELATION_LOOP_DONE => {
         // `0x2f40e0` enters with `r12 = country`, `esi = current index`.
-        call_rust!(
-            "mov rcx, r12",
-            "mov edx, esi",
-            call scan_relations_from -> rax,
-        ),
-        "test eax, eax",
-        "js 2f",
-        // Found slot `eax` with `op_count = (rax >> 32)` > 0: hand off to game's
-        // opinion-modifier loop at `0x2f4143` (which expects `r13 = i`, `esi = i`,
-        // `[rbp + 0x278] = i`, `r15d = op_count`, `ebx = 0`, `r14 = 0`).
-        "mov r13d, eax",
-        "mov esi, eax",
-        "mov [rbp + 0x278], eax",
-        "shr rax, 32",
-        "mov r15d, eax",
-        "xor ebx, ebx",
-        "xor r14d, r14d",
-        "jmp qword ptr [rip + {opinion_loop}]",
-        // Finished all relation slots: restore registers expected at `0x2f4220`.
-        "2:",
-        "xor r14d, r14d",
-        "lea r15, [r12 + {tag_off}]",
-        "mov r13, [rbp - 0x70]",
-        "jmp qword ptr [rip + {loop_done}]",
-        tag_off = const COUNTRY_TAG,
-        scan_relations_from = sym scan_relations_from,
-        opinion_loop = sym OPINION_LOOP_AT,
-        loop_done = sym RELATION_LOOP_DONE_AT,
-    );
+        let res = unsafe { scan_relations_from(ctx.r12, ctx.esi() as i32) };
+        if (res as i32) < 0 {
+            ctx.r14 = 0;
+            ctx.r15 = ctx.r12 + COUNTRY_TAG;
+            ctx.r13 = unsafe { *(ctx.frame_addr(-0x70) as *const usize) };
+            Exit::LoopDone
+        } else {
+            let slot = res as u32;
+            let op_count = ((res as u64) >> 32) as u32;
+            ctx.set_r13d(slot);
+            ctx.set_esi(slot);
+            unsafe { *(ctx.frame_addr(0x278) as *mut u32) = slot };
+            ctx.set_r15d(op_count);
+            ctx.set_ebx(0);
+            ctx.r14 = 0;
+            Exit::OpinionLoop
+        }
+    }
 }
 
 /// Checked, every skipped truce/decay call and every identity relation map is
@@ -361,12 +347,11 @@ fn points() -> Vec<Point> {
         .uses(&[DIPLO_RELATIONS_BEGIN, COUNTRY_RELATION_OTHER, DIPLO_ACTIONS_ARRAY, DIPLO_ACTION_ITEM_DATA, DIPLO_ACTION_ITEM_COUNT]),
         Point::keep(0x28abcc, "48 8b 41 18 48 c1 e8 20 66 3b c2 75 06 48 8b 01 ff 50 70", "diplomatic action target tag and tick vslot")
             .uses(&[DIPLO_ACTION_OBJ_TARGET]),
-        Point::jump(
+        Point::mid_hook(
             RELATION_LOOP_ENTRY,
             "44 8b ee 8b d6 48 8d 4f 18 e8 d2 5b dd ff 48 85 c0 0f 84 03 01 00 00",
             "country monthly relation loop body",
-            relation_loop_stub as *const () as usize,
-            &RELATION_LOOP_RESUME,
+            &RELATION_LOOP_HOOK,
         )
         .uses(&[DIPLO_RELATIONS_BEGIN]),
         Point::keep(

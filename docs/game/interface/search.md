@@ -4,7 +4,7 @@ Baseline 1.37.5 (`9ad3efe1…`). All addresses are RVAs. Everything here comes f
 
 ## 1. Shared text helpers
 
-The game's search boxes normalize text with ASCII lowercasing `0x15503f0(buf, len)` and optional accent folding `0x1704d70(std::string*)` (replaced by Harmony in `core/text/src/unicode/strings.rs` to keep UTF-8 intact), then test byte substrings with `0x17061a0(haystack, haystack_len, pos, needle, needle_len) -> usize` (returns `usize::MAX` / `-1` on miss).
+The game's search boxes normalize text with ASCII lowercasing `0x15503f0(buf, len)` and optional accent folding `0x1704d70(std::string*)` (replaced by Harmony in `core/text/src/unicode/strings.rs` to fold both Windows-1252 and UTF-8 Latin-1 accents while keeping other UTF-8 intact), then test byte substrings with `0x17061a0(haystack, haystack_len, pos, needle, needle_len) -> usize` (returns `usize::MAX` / `-1` on miss).
 
 ## 2. The Find / Goto box (`CGotoBox`)
 

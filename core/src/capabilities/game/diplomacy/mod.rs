@@ -20,7 +20,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-        diplomacy::{action, casus_belli, classes, command, factor, globals, send_window, side, sides, war_entry, war_goal, war_goal_type, war_goals, world},
+        diplomacy::{action, casus_belli, classes, command, factor, functions, globals, send_window, side, sides, war_entry, war_goal, war_goal_type, war_goals, world},
         gui,
     };
 use eu4_harmony_core_native::points::{GameFunction, Point};
@@ -73,7 +73,7 @@ const RECORDED_AS_ALLIANCE: [u32; 4] = [ALLIANCE_KIND, 0x3b85, 0x331d, 0x3320];
 /// Whether the AI would accept an action, its base's method at `+0xb8`:
 /// (action, factors), filling the `std::vector` of [`factor`]s given; and
 /// that vector's destructor, (vector).
-const ACCEPTS: GameFunction<2> = GameFunction::at(0x4ea1e0);
+const ACCEPTS: GameFunction<2> = functions::ACCEPTS;
 const FACTORS_FREE: GameFunction<1> = GameFunction::at(0x4183f0);
 /// The most factors the game is believed to give.
 const MOST_FACTORS: usize = 1_000;

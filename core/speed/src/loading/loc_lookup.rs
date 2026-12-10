@@ -45,7 +45,6 @@ const MIN_ENTRIES_TO_INDEX: usize = 64;
 type FindTextFn = unsafe extern "C" fn(usize, u64) -> usize;
 type LookupStringFn = unsafe extern "C" fn(usize, *const c_char, usize, u32) -> usize;
 
-static ORIGINAL_FIND_TEXT: Function<FindTextFn> = Function::new();
 static ORIGINAL_LOOKUP_STRING: Function<LookupStringFn> = Function::new();
 
 /// Raw owning pointer to a retired [`FlatLocIndex`], relinquished via
@@ -81,12 +80,11 @@ fn on_store_cleared(_: &mut Call) {
 
 fn points() -> Vec<Point> {
     vec![
-        Point::replace(
+        Point::replace_hook(
             FIND_TEXT,
             "4c 8b 41 20 4c 8b d2 48 8b 41 28 49 2b c0 48 c1 f8 04 48 85 c0 75",
             "localisation binary search lookup",
-            find_text_stub as FindTextFn,
-            &ORIGINAL_FIND_TEXT,
+            &FIND_TEXT_HOOK,
         )
         .uses(&[COL_ENTRIES_BEGIN, COL_ENTRIES_END]),
         Point::keep(0x16fb09busize, "48 8b 05 7e ca c5 00 41 8b 48 08 48 03 48 20 48 8b c1 c3", "localisation lookup resolves arena offset")
@@ -293,30 +291,28 @@ unsafe fn fast_find(collection: usize, hash: u64) -> Option<usize> {
     }
 }
 
-/// Preserves all volatile registers except `rax` across `0x16fb030`: vanilla
-/// `0x16fb030` is a leaf function that never touches `r9` or `xmm0..xmm5`, and
-/// MSVC LTCG keeps `r9d` (`file_idx`) live across `0x16fa927: call 0x16fb030`
-/// before tail-jumping to `0x16faae0` at `0x16fa944`.
-#[unsafe(naked)]
-unsafe extern "C" fn find_text_stub(_collection: usize, _hash: u64) -> usize {
-    std::arch::naked_asm!(
-        call_rust!(called, call find_text -> rax),
-        "ret",
-        find_text = sym find_text,
-    );
-}
-
-#[called_by_game]
-unsafe extern "C" fn find_text(collection: usize, hash: u64) -> usize {
-    let Some(fast) = fast_find(collection, hash) else {
-        return ORIGINAL_FIND_TEXT.get()(collection, hash);
-    };
-    if speed::checked(&SPEED_UP) {
-        let game = ORIGINAL_FIND_TEXT.get()(collection, hash);
-        speed::compared(&SPEED_UP, fast == game, || format!("loc-lookup find_text col={collection:#x} hash={hash:#x}: fast={fast:#x} game={game:#x}"));
-        return game;
+replace_hook! {
+    /// Preserves all volatile registers except `rax` across `0x16fb030`: vanilla
+    /// `0x16fb030` is a leaf function that never touches `r9` or `xmm0..xmm5`, and
+    /// MSVC LTCG keeps `r9d` (`file_idx`) live across `0x16fa927: call 0x16fb030`
+    /// before tail-jumping to `0x16faae0` at `0x16fa944`.
+    FIND_TEXT_HOOK(ctx) => {
+        let collection = ctx.rcx;
+        let hash = ctx.rdx as u64;
+        let Some(fast) = (unsafe { fast_find(collection, hash) }) else {
+            return Replace::Original;
+        };
+        if speed::checked(&SPEED_UP) {
+            let game = unsafe { FIND_TEXT_HOOK.original::<FindTextFn>()(collection, hash) };
+            speed::compared(&SPEED_UP, fast == game, || {
+                format!("loc-lookup find_text col={collection:#x} hash={hash:#x}: fast={fast:#x} game={game:#x}")
+            });
+            ctx.rax = game;
+            return Replace::Return;
+        }
+        ctx.rax = fast;
+        Replace::Return
     }
-    fast
 }
 
 /// Initializes a fresh MSVC `std::string` at `out` and copies `src[..len]`.
