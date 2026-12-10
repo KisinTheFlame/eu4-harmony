@@ -570,14 +570,18 @@ pub(super) fn reset_lock_order(m: &eu4_harmony_core_native::memory::Memory) {
 
 #[called_by_game]
 unsafe extern "system" fn section_entered(section: usize) {
-    lock_taken(section, ENTER_SECTION);
+    if drawing_on() {
+        lock_taken(section, ENTER_SECTION);
+    }
     let enter: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(ORIGINAL_ENTER_SECTION.load(Ordering::Acquire)) };
     unsafe { enter(section) }
 }
 
 #[called_by_game]
 unsafe extern "system" fn srw_taken(lock: usize) {
-    lock_taken(lock, ACQUIRE_SRW);
+    if drawing_on() {
+        lock_taken(lock, ACQUIRE_SRW);
+    }
     let acquire: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(ORIGINAL_ACQUIRE_SRW.load(Ordering::Acquire)) };
     unsafe { acquire(lock) }
 }
