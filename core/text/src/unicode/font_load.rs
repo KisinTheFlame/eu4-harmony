@@ -5,10 +5,10 @@
 //! glyphs (`fill`), which otherwise replace them
 //! (ADR game-text-in-system-fonts).
 //!
-//! In the loader (function at 0x15953c0), a `char` line's fields are parsed
-//! into: id `edi`, x `r14d`, y `r15d`, width `r12d`, height `esi`, x offset
-//! `r13d`, y offset `[rbp+0x1148]`, advance `[rsp+0x40]`; the font is at
-//! `[rbp+0x1130]`, its own table at font + 0x120. Then `cmp edi, 0xff; ja`
+//! In the `.fnt` parser (`0x1595570`, called by `0x15953c0`), a `char` line's
+//! fields are parsed into: id `edi`, x `r14d`, y `r15d`, width `r12d`, height
+//! `esi`, x offset `r13d`, y offset `[rbp+0x1148]`, advance `[rsp+0x40]`; the
+//! font is at `[rbp+0x1130]`, its own table at font + 0x120. Then `cmp edi, 0xff; ja`
 //! skips large ids. What happens to the glyphs as the font loads and goes is
 //! `fonts`'s.
 //!
@@ -60,7 +60,9 @@ extern "C" fn store(font: usize, id: u32, x: i32, y: i32, width: i32, height: i3
 /// table with the fields the loader has parsed (x `r14d`, y `r15d`, width
 /// `r12d`, height `esi`, x offset `r13d`, y offset the game frame's
 /// `[rbp+0x1148]`, advance the game's `[rsp+0x40]`; the font at
-/// `[rbp+0x1130]`).
+/// `[rbp+0x1130]`). Restores `r15` to the font pointer before resuming at
+/// `STORED`, matching `0x1595ceb` / `0x15960f5` so subsequent `kerning` or
+/// `common` lines in the `.fnt` file do not dereference the glyph's `y`.
 #[unsafe(naked)]
 extern "C" fn id_check() {
     std::arch::naked_asm!(
@@ -83,6 +85,7 @@ extern "C" fn id_check() {
             "mov dword ptr [rsp + 0x40], r10d",
             call store,
         ),
+        "mov r15, qword ptr [rbp + 0x1130]",
         "jmp qword ptr [rip + {done}]",
         "2:",
         "jmp qword ptr [rip + {small}]",
@@ -115,6 +118,7 @@ pub fn points() -> Vec<Point> {
             "font char line parsing",
         ),
         Point::keep(SMALL_ID, "83 ff 0a 0f 84 66 02 00 00", "font char id newline check"),
+        Point::keep(0x1595cebusize, "4c 8b bd 30 11 00 00", "font pointer restore after char line"),
         Point::keep(STORED, "4c 8b 74 24 38 45 33 ed e9 00 fb ff ff", "font char line done"),
         Point::keep(BAD_ID, "e8 3a be 17 00", "font char id rejected"),
         Point::write(TEXTURE_FILE_LIMIT, "41 81 fe 00 00 00 01", "texture file size limit", "41 81 fe 00 00 00 10"),
