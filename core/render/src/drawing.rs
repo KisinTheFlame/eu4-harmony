@@ -167,10 +167,10 @@ const DRAWING: GameFunction<1> = GameFunction::at(0x8183b0);
 const HEAD: usize = 0x8185e7;
 const HEAD_GOES_ON: usize = 0x8185ee;
 const HEAD_END: usize = 0x818661;
+/// The application, its graphical map, session, and current idler.
+use eu4_harmony_core_native::objects::application::globals::APP;
 /// The settings' global, which the head's first instruction reads.
 use eu4_harmony_core_native::objects::application::globals::SETTINGS;
-/// The application, its graphical map, session, and current idler.
-const APP: usize = 0x242bf50;
 const APP_IDLER: usize = 0x40;
 const APP_QUITS: usize = 0x83;
 const APP_FOCUS: usize = 0xb8;
@@ -304,7 +304,6 @@ fn points() -> Vec<Point> {
         Point::keep(0x831137, "49 8b 8e 80 1b 00 00 80 79 18 00", "what holds the camera, first").uses(&[IDLER_HOLDS_CAMERA]),
         Point::keep(0x831144, "49 8b 86 b0 03 00 00 80 b8 c8 00 00 00 00", "what holds the camera, second").uses(&[IDLER_HOLDS_CAMERA_2]),
         Point::keep(0x831154, "80 3d f4 ed b0 01 00", "the other camera's switch").uses(&[OTHER_CAMERA]),
-        Point::keep(0x81590d, "48 8b 0d 3c 66 c1 01", "the application, in the in-game frame").uses(&[APP]),
         Point::observe(APP_FRAME, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18", "the application's frame", 2, None, Some(app_frame_after)),
         Point::keep(0x14c2692, "80 bf f9 02 00 00 00 74 18", "the frame's minimized check").uses(&[APP_MINIMIZED]),
         Point::keep(

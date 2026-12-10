@@ -1,4 +1,4 @@
-//! Parallel whole-map province modifier rebuilds (`0x9f9500`) across four
+//! Parallel whole-map province modifier rebuilds (`0x9f9500`) across five
 //! batch call sites in new-game setup and save loading:
 //!
 //! 1. `0x7760b0` pass 1 (`0x776454..0x77649e`, `RebuildCachedData` — runs once
@@ -8,6 +8,8 @@
 //! 3. `0x773a30` (`0x773adf..0x773b09`, end of new-game setup).
 //! 4. `0x773b20` L527 (`0x7743a5..0x7743ba`, hoisted out of the discovery/winter
 //!    province loop into one whole-map parallel batch at loop exit).
+//! 5. `0x773370` (`0x7739cd..0x773a07`, hoisted out of the savegame-fix province
+//!    loop into one whole-map parallel batch at loop exit).
 //!
 //! Audit of `0x9f9500` (`0x95c560` + `0x9f95d0` + `0x960330` and all 36
 //! contributors in `0x1cd0430..0x1cd0550`):
@@ -58,6 +60,12 @@ const SETUP_773A30_DONE: usize = 0x773b09;
 const SETUP_L527_CALL: usize = 0x7743a5;
 const SETUP_L527_EXIT: usize = 0x7743ba;
 const SETUP_L527_LOOP_HEAD: usize = 0x7740c0;
+
+const SAVE_FIX_773370_CALL: usize = 0x7739cd;
+const SAVE_FIX_773370_NEXT: usize = 0x7739d5;
+const SAVE_FIX_773370_EXIT: usize = 0x773a07;
+const SAVE_FIX_773370_DONE: usize = 0x773a10;
+use eu4_harmony_core_native::objects::application::functions::VECTOR_U32_DTOR;
 
 const WORLD_PROVINCE_SLOTS_BEGIN: usize = 0x1c90;
 const WORLD_PROVINCE_SLOTS_END: usize = 0x1c98;
@@ -124,6 +132,22 @@ fn points() -> Vec<Point> {
         ),
         Point::keep(SETUP_L527_EXIT, "33 ff b2 01 4c 8b ad 20 02 00 00 49 8b cd", "after new-game L527 province loop"),
         Point::keep(SETUP_L527_LOOP_HEAD, "4d 8b 34 24 49 8d be f8 08 00 00", "new-game L527 province loop head"),
+        Point::jump(
+            SAVE_FIX_773370_CALL,
+            "48 8b cf e8 2b 5b 28 00",
+            "0x773370 province modifier call hoisted to batch",
+            save_fix_773370_skip_stub as *const () as usize,
+            &SAVE_FIX_SKIP_RESUME,
+        ),
+        Point::keep(SAVE_FIX_773370_NEXT, "48 8b cf e8 43 78 29 00", "0x773370 continues to 0xa0b220"),
+        Point::jump(
+            SAVE_FIX_773370_EXIT,
+            "48 8d 4d ef e8 d0 09 92 ff",
+            "0x773370 parallel province modifier batch at loop exit",
+            save_fix_773370_exit_stub as *const () as usize,
+            &SAVE_FIX_EXIT_RESUME,
+        ),
+        Point::keep(SAVE_FIX_773370_DONE, "48 81 c4 a8 00 00 00 41 5f 41 5e 41 5d 41 5c 5f 5e 5b", "0x773370 epilogue after custom nation vector dtor"),
     ]
 }
 
@@ -362,6 +386,8 @@ resume!(
     SETUP_L527_EXIT_AT = SETUP_L527_EXIT,
     SETUP_L527_NEXT_AT = SETUP_L527_LOOP_HEAD
 );
+resume!(SAVE_FIX_SKIP_RESUME: SAVE_FIX_NEXT_AT = SAVE_FIX_773370_NEXT);
+resume!(SAVE_FIX_EXIT_RESUME: SAVE_FIX_DONE_AT = SAVE_FIX_773370_DONE);
 
 #[unsafe(naked)]
 extern "C" fn cached_data_pass1_stub() {
@@ -421,5 +447,41 @@ extern "C" fn setup_l527_stub() {
         rebuild_ptr_list_entry = sym rebuild_ptr_list_entry,
         exit = sym SETUP_L527_EXIT_AT,
         next = sym SETUP_L527_NEXT_AT,
+    );
+}
+
+#[unsafe(naked)]
+extern "C" fn save_fix_773370_skip_stub() {
+    std::arch::naked_asm!(
+        "jmp qword ptr [rip + {next}]",
+        next = sym SAVE_FIX_NEXT_AT,
+    );
+}
+
+#[called_by_game]
+unsafe extern "C" fn rebuild_773370_and_free(world: usize, vec_ptr: usize) {
+    eu4_harmony_core_base::guarded("0x773370 province modifiers and vector dtor", || {
+        unsafe { rebuild_range_by_id(world, 1) };
+        let m = eu4_harmony_core_native::hooked_memory();
+        if let Err(e) = VECTOR_U32_DTOR.call(&m, [vec_ptr]) {
+            log_once!("province-modifiers: 0x773370 custom nation vector dtor failed: {e}");
+        }
+    });
+}
+
+#[unsafe(naked)]
+extern "C" fn save_fix_773370_exit_stub() {
+    std::arch::naked_asm!(
+        // `call_rust!` saves the game's `rbp` at `[rbp]`, so `[game_rbp - 0x11]`
+        // must be computed from `[rbp]` rather than the stub's own `rbp`.
+        call_rust!(
+            "mov rcx, r13",
+            "mov rdx, [rbp]",
+            "lea rdx, [rdx - 0x11]",
+            call rebuild_773370_and_free,
+        ),
+        "jmp qword ptr [rip + {done}]",
+        rebuild_773370_and_free = sym rebuild_773370_and_free,
+        done = sym SAVE_FIX_DONE_AT,
     );
 }

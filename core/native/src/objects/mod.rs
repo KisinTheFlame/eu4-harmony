@@ -53,6 +53,9 @@ pub mod list {
 pub mod stream {
     pub const FILE_VTABLE: usize = 0x1dbfa98;
     pub const VTABLE: usize = 0x1dc0358;
+    pub const ALT_VTABLE: usize = 0x1d92200;
+    pub const WRITE_SLOT: usize = 0x50;
+    pub const WRITE_FN: usize = 0x171f290;
     pub const SIZE: usize = 0x58;
     pub const LINE: usize = 0x08;
     pub const MODE: usize = 0x10;
@@ -78,6 +81,7 @@ pub mod stream {
             .uses(&[VTABLE, GROWING, BUFFER, KEPT, CAPACITY, FULL, OWNS_BUFFER, OWNS_GROWING]),
             Point::method(FILE_VTABLE, 0, 0x1710510, "file stream destructor"),
             Point::method(FILE_VTABLE, 0x80, 0x1710c10, "file stream position"),
+            Point::method(ALT_VTABLE, WRITE_SLOT, WRITE_FN, "alternate memory stream write"),
         ]
     }
 }

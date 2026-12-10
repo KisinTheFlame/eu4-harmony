@@ -22,8 +22,11 @@
 //! game's own decoder (`0x16cc6e0`), D3D9 upload, transparency mask builder,
 //! and cleanup code. Consumed entries are freed immediately, and any unconsumed
 //! entries expire automatically after 15 seconds.
+use crate::loading_times::SAVE_READ as SAVE_READ_5CF740;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::application::{globals::APP as APP_GLOBAL, MAIN_MENU_ARGS};
 use eu4_harmony_core_native::objects::gui::{functions::SPRITE_TYPE_UNLOAD, sprite_type};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -35,6 +38,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const WORLD_INIT_81AB20: usize = 0x81ab20;
+const APP_GRAPHICS: usize = MAIN_MENU_ARGS.0;
 
 const LOAD_TEXTURE_CHECK: usize = 0x16c29f6;
 const LOAD_TEXTURE_MISS_DONE: usize = 0x16c2a05;
@@ -208,6 +212,14 @@ fn points() -> Vec<Point> {
             world_init_with_preload as WorldInitFn,
             &ORIG_WORLD_INIT,
         ),
+        Point::observe(
+            SAVE_READ_5CF740,
+            "48 89 4c 24 08 53 56 57 41 54 41 55 41 56 41 57",
+            "save read entry for early UI texture preload",
+            1,
+            Some(on_save_read_start),
+            None,
+        ),
         Point::jump(
             LOAD_TEXTURE_CHECK,
             "48 8d 4c 24 40 e8 d0 fa ff ff 48 89 74 24 78",
@@ -339,9 +351,13 @@ unsafe fn push_if_interface(str_ptr: usize, top_level_only: bool, seen: &mut Has
 }
 
 unsafe fn collect_unloaded_ui_textures(idler: usize) -> Vec<(String, String)> {
+    let db = unsafe { *((idler + IDLER_GRAPHIC_DB) as *const usize) };
+    unsafe { collect_unloaded_ui_textures_from_db(db) }
+}
+
+unsafe fn collect_unloaded_ui_textures_from_db(db: usize) -> Vec<(String, String)> {
     let mut eager = Vec::new();
     let mut lazy = Vec::new();
-    let db = unsafe { *((idler + IDLER_GRAPHIC_DB) as *const usize) };
     if db == 0 {
         return eager;
     }
@@ -496,10 +512,35 @@ pub(crate) fn clear_preload() {
     });
 }
 
+fn reuse_recent_preload(refresh_ttl: bool) -> bool {
+    let mut st = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
+    let recent = st.created_at.is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+    if recent && refresh_ttl {
+        st.created_at = Some(Instant::now());
+    }
+    recent
+}
+
+fn on_save_read_start(call: &mut Call) {
+    if reuse_recent_preload(false) {
+        return;
+    }
+    let m = call.memory();
+    let Ok(app) = m.ptr(m.at(APP_GLOBAL)) else { return };
+    if app == 0 {
+        return;
+    }
+    let Ok(db) = m.ptr(app + APP_GRAPHICS) else { return };
+    if db != 0 {
+        let paths = unsafe { collect_unloaded_ui_textures_from_db(db) };
+        start_background_preload(paths);
+    }
+}
+
 #[called_by_game]
 unsafe extern "C" fn world_init_with_preload(idler: usize) {
     eu4_harmony_core_base::guarded("ui texture preload start", || {
-        if idler != 0 {
+        if idler != 0 && !reuse_recent_preload(true) {
             let paths = unsafe { collect_unloaded_ui_textures(idler) };
             start_background_preload(paths);
         }

@@ -77,6 +77,8 @@ const REQUIRED_CHECKED: &[&str] = &[
     "country-distances",
     "flag-atlas",
     "token-lookup",
+    "neighbor-paths",
+    "fast-lexer",
     "naval-supply",
     "save-parse",
     "discovery-spread",
