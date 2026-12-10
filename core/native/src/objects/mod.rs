@@ -179,6 +179,8 @@ pub mod map_rva {
     pub const RENDERER: usize = 0x10a8c30;
     /// The in-game idler's map mode set (`drawing::deferred` defers it from a moved capital).
     pub const REFRESH: GameFunction<4> = GameFunction::at(0x821ff0);
+    /// Minimap texture redraw (`drawing::deferred` defers it; `war_declare_batch` coalesces paused calls).
+    pub const MINIMAP_REDRAW: usize = 0x10b6c50;
 }
 
 pub fn points() -> Vec<Point> {

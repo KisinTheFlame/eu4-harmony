@@ -269,7 +269,7 @@ const OWNER_TOLD: usize = 0x10af990;
 /// its commands when the idler's `+0x33b` asks for it (`0x8143b5`–`0x8143eb`),
 /// so that it held the frame back through the day that followed; the
 /// interface's daily refresh calls it too (`0x833b7d`).
-const MINIMAP: usize = 0x10b6c50;
+const MINIMAP: usize = eu4_harmony_core_native::objects::map_rva::MINIMAP_REDRAW;
 /// The in-game idler's map mode set (`0x821ff0`, its slot `+0xc8`: the idler,
 /// the map mode, two flags): the names made again, the colors asked for, the
 /// windows that show the map mode told. Nearly a hundred places call it
