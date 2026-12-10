@@ -2,6 +2,14 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.5
+
+**Harmony fixes**
+
+- **Legacy-escaped special characters in language mods and saves**: Fixed an issue where extended Latin, Greek, Cyrillic, and other characters encoded with legacy three-byte escapes in language mods or saves decoded into private-use code points instead of real Unicode characters (plain UTF-8 files are unaffected).
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.4.
+
 ## 1.3.4
 
 **Harmony fixes**
