@@ -36,7 +36,7 @@ mod slides;
 mod staged;
 mod tooltip;
 
-use coordinator::{AutosaveCheckAction, FrameHost, FrameTurnCoordinator, MidDayYieldState};
+use coordinator::{AutosaveCheckAction, FrameHost, FrameTurnCoordinator, GuiHintsSnapshot, L1CameraState, MidDayYieldState};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
@@ -57,7 +57,7 @@ use eu4_harmony_core_native::objects::gui::{
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
-use pacing::{DeadlineWake, FrameRateConfig, InputPacingPolicy, MsgWakeMode, PaceOutcome, WaitPlan};
+use pacing::{DeadlineWake, FrameRateConfig, MsgWakeMode};
 use sim::{MainWorldTurn, SimJob, TwoThreadGate};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -353,10 +353,9 @@ static CAMERA_LENGTH_OVERRIDE: AtomicU32 = AtomicU32::new(0);
 static CAMERA_LENGTH_VALUE: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    /// Coordinates the active full/L2 frame turn and re-entrant hook state.
-    static TURN: FrameTurnCoordinator = const { FrameTurnCoordinator::new() };
-    /// Tracks main-thread L1/L2 input policy and frame-rate pacing.
-    static INPUT_PACING: RefCell<InputPacingPolicy> = RefCell::new(InputPacingPolicy::new(Instant::now()));
+    /// Coordinates main-thread frame turns (L1/L2/full), L1 camera routing,
+    /// pacing policy, and re-entrant hook state.
+    static TURN: FrameTurnCoordinator = FrameTurnCoordinator::new(Instant::now());
     /// Tracks main-thread frame-time delta and periodic log counters.
     static MAIN_LOOP: RefCell<MainLoopState> = RefCell::new(MainLoopState::new());
 }
@@ -879,76 +878,9 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     }
 
     let m = eu4_harmony_core_native::hooked_memory();
-    let can_l1 = staged::is_active() && !main_draws(&m);
-    let need_world = GATE.take_l2_pending() || !can_l1;
-    let max_wait = can_l1.then_some(Duration::from_millis(6));
-
-    match GATE.begin_main_turn(need_world, max_wait) {
-        MainWorldTurn::BusySkip => {
-            run_l1_frame(&m, idler, false);
-        }
-        MainWorldTurn::YieldWaitFallback => {
-            run_l1_frame(&m, idler, true);
-        }
-        MainWorldTurn::YieldedInDay => {
-            run_l2_yielded_frame(&m, orig, idler);
-        }
-        MainWorldTurn::Idle => {
-            run_idle_full_frame(&m, orig, idler);
-        }
-    }
+    let mut host = LiveHost { m: &m, orig: Some(orig) };
+    TURN.with(|t| t.run_main_turn(&mut host, &PACING, idler));
     maybe_log_stats(m.base);
-}
-
-/// Runs an L1 presentation-only frame on the OS main thread while the
-/// simulation thread continues executing `CWorld::DailyUpdate` or an autosave
-/// undisturbed.
-fn run_l1_frame(m: &Memory, idler: usize, skip_pacing: bool) {
-    if !skip_pacing && matches!(pace_l1_frame(), PaceOutcome::SkipDraw) {
-        STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
-        return;
-    }
-
-    let draw_started = Instant::now();
-    let _pres = GATE.acquire_presentation();
-    let _learn = LearnLocksGuard::enter();
-    let current = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
-    if current == idler {
-        if let Err(e) = move_camera_l1(m, idler) {
-            log!("drawing: L1 camera update failed: {e}");
-        }
-    }
-    if !skip_pacing && (GATE.has_l2_pending() || !GATE.is_sim_busy()) {
-        STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
-        return;
-    }
-    let held = crossings::holding_back();
-    let mut drew = false;
-    if let Some((draw_idler, seq)) = staged::drawable(current, held, must_draw_here(m)) {
-        let length = MAIN_LOOP.with(|s| {
-            let mut s = s.borrow_mut();
-            let dt = s.last_frame.elapsed().as_secs_f32().min(0.1);
-            s.last_frame = draw_started;
-            dt
-        });
-        run_prepared_draw(m, draw_idler, seq, length, true);
-        STATS.l1_drawn.fetch_add(1, Ordering::Relaxed);
-        drew = true;
-    } else if held.is_some() {
-        STATS.l1_held_no_draw.fetch_add(1, Ordering::Relaxed);
-    } else {
-        STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
-    }
-    drop(_learn);
-    drop(_pres);
-    // Advance L1 pacing even when held back by a crossing so the Above-Normal
-    // OS main thread paces cleanly instead of spinning at 100% CPU against the
-    // simulation thread (including under `FrameRateLimit::Unlimited`).
-    if drew {
-        note_frame_presented(draw_started, false);
-    } else if held.is_some() {
-        note_frame_presented(draw_started, true);
-    }
 }
 
 struct LiveHost<'a> {
@@ -957,6 +889,132 @@ struct LiveHost<'a> {
 }
 
 impl FrameHost for LiveHost<'_> {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn staged_active(&self) -> bool {
+        staged::is_active()
+    }
+
+    fn take_l2_pending(&mut self) -> bool {
+        GATE.take_l2_pending()
+    }
+
+    fn has_l2_pending(&self) -> bool {
+        GATE.has_l2_pending()
+    }
+
+    fn is_sim_busy(&self) -> bool {
+        GATE.is_sim_busy()
+    }
+
+    fn request_l2_input(&mut self) {
+        GATE.request_l2_input();
+    }
+
+    fn begin_main_turn(&mut self, need_world: bool, max_wait: Option<Duration>) -> MainWorldTurn {
+        GATE.begin_main_turn(need_world, max_wait)
+    }
+
+    fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let _pres = GATE.acquire_presentation();
+        f(self)
+    }
+
+    fn with_l1_presentation_locks<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let _pres = GATE.acquire_presentation();
+        let _learn = LearnLocksGuard::enter();
+        f(self)
+    }
+
+    fn current_idler(&self) -> usize {
+        self.m.ptr(self.m.at(APP)).and_then(|app| self.m.ptr(app + APP_IDLER)).unwrap_or(0)
+    }
+
+    fn crossing_held_back(&self) -> Option<usize> {
+        crossings::holding_back()
+    }
+
+    fn display_refresh_rate(&self) -> u32 {
+        super::d3d9::display_refresh_rate()
+    }
+
+    fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
+        wait_for_l1_deadline(until, wake_mode)
+    }
+
+    fn read_l1_camera_state(&self, idler: usize) -> Option<L1CameraState> {
+        let read = || -> eu4_harmony_core_base::Result<L1CameraState> {
+            let hold_a = self.m.ptr(idler + IDLER_HOLDS_CAMERA)?;
+            let hold_b = self.m.ptr(idler + IDLER_HOLDS_CAMERA_2)?;
+            let holds = (hold_a != 0 && self.m.u8(hold_a + 0x18)? != 0) || (hold_b != 0 && self.m.u8(hold_b + 0xc8)? != 0);
+            let other = self.m.u8(self.m.at(OTHER_CAMERA))? != 0;
+            let focus = self.m.u8(self.m.ptr(self.m.at(APP))? + APP_FOCUS)? != 0;
+            if holds || other || !focus {
+                return Ok(L1CameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false });
+            }
+            let events_addr = idler + IDLER_EVENTS;
+            Ok(L1CameraState {
+                camera_blocked: false,
+                gui_blocks_wheel: gui_blocks_wheel(self.m),
+                edit_box_focused: gui_edit_box_focused(self.m),
+                has_wheel: event_list_has_wheel(self.m, events_addr),
+                has_arrow: event_list_has_arrow(self.m, events_addr),
+            })
+        };
+        match read() {
+            Ok(state) => Some(state),
+            Err(e) => {
+                log!("drawing: L1 camera update failed: {e}");
+                None
+            }
+        }
+    }
+
+    fn reset_camera_dt(&mut self) {
+        staged::reset_camera_dt();
+    }
+
+    fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool) {
+        let update = || -> eu4_harmony_core_base::Result<()> {
+            let event_list = if suppress_events { NO_EVENTS.as_ptr() as usize } else { idler + IDLER_EVENTS };
+            let dt = staged::take_camera_l1_dt(Instant::now()).unwrap_or(0.0);
+            let camera = self.m.ptr(idler + IDLER_CAMERA)?;
+            let (a, b) = (self.m.ptr(idler + IDLER_CAMERA_A)?, self.m.ptr(idler + IDLER_CAMERA_B)?);
+            let camera_update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(self.m.at(CAMERA_UPDATE.rva())) };
+            unsafe { camera_update(camera, a, b, event_list, dt) };
+            Ok(())
+        };
+        if let Err(e) = update() {
+            log!("drawing: L1 camera update failed: {e}");
+        }
+    }
+
+    fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant) -> bool {
+        let Some((draw_idler, seq)) = staged::drawable(current, held, must_draw_here(self.m)) else {
+            if held.is_some() {
+                STATS.l1_held_no_draw.fetch_add(1, Ordering::Relaxed);
+            } else {
+                STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
+            }
+            return false;
+        };
+        let length = MAIN_LOOP.with(|s| {
+            let mut s = s.borrow_mut();
+            let dt = s.last_frame.elapsed().as_secs_f32().min(0.1);
+            s.last_frame = draw_started;
+            dt
+        });
+        run_prepared_draw(self.m, draw_idler, seq, length, true);
+        STATS.l1_drawn.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn note_l1_skipped(&mut self) {
+        STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn replay_deferred(&mut self) {
         deferred::done(self.m);
         staged::bump_gui_reuse_epoch();
@@ -1045,8 +1103,8 @@ impl FrameHost for LiveHost<'_> {
         unsafe { save_fn() };
     }
 
-    fn refresh_gui_input_hints(&mut self) {
-        refresh_gui_input_hints(self.m);
+    fn read_gui_input_hints(&self) -> GuiHintsSnapshot {
+        GuiHintsSnapshot { blocks_wheel: gui_blocks_wheel(self.m), edit_box_focused: gui_edit_box_focused(self.m), cursor: super::input::client_cursor_now() }
     }
 
     fn complete_prepared_full_frame(&mut self) {
@@ -1057,8 +1115,7 @@ impl FrameHost for LiveHost<'_> {
         GATE.end_main_turn(turn, dispatch);
     }
 
-    fn draw_staged_full(&mut self, idler: usize) {
-        let draw_started = Instant::now();
+    fn draw_staged_full(&mut self, idler: usize, draw_started: Instant) {
         let seq = staged::prepared_seq();
         let length = MAIN_LOOP.with(|s| {
             let mut s = s.borrow_mut();
@@ -1068,7 +1125,6 @@ impl FrameHost for LiveHost<'_> {
         });
         run_prepared_draw(self.m, idler, seq, length, false);
         STATS.full_drawn.fetch_add(1, Ordering::Relaxed);
-        note_frame_presented(draw_started, false);
     }
 
     fn quiesce_gate(&mut self, on_main: bool) {
@@ -1077,9 +1133,6 @@ impl FrameHost for LiveHost<'_> {
 
     fn cleanup_after_quiesce(&mut self, on_main: bool, deferred_cleanup: coordinator::DeferredCleanup) {
         staged::reset_all(self.m, on_main);
-        if on_main {
-            INPUT_PACING.with(|p| p.borrow_mut().clear());
-        }
         if !on_main {
             return;
         }
@@ -1099,14 +1152,6 @@ impl FrameHost for LiveHost<'_> {
     }
 }
 
-/// Runs one mid-day L2 input/UI frame (`is_normal = 0`) while the simulation
-/// thread is parked at `0x769ea0`.
-fn run_l2_yielded_frame(m: &Memory, orig: InGameFrame, idler: usize) {
-    let _pres = GATE.acquire_presentation();
-    let mut host = LiveHost { m, orig: Some(orig) };
-    TURN.with(|t| t.run_l2_yielded(&mut host, idler));
-}
-
 /// Checks whether the in-game world and application are still the same live,
 /// non-quitting, non-returning session as at the start of the frame.
 fn same_live_world(m: &Memory, idler: usize, world_before: usize, frame_quiesced: bool) -> bool {
@@ -1120,14 +1165,6 @@ fn same_live_world(m: &Memory, idler: usize, world_before: usize, frame_quiesced
         return false;
     }
     m.ptr(m.at(APP)).ok().is_some_and(|app| app != 0 && [APP_QUITS, APP_PUMP_QUITS].iter().all(|&at| m.u8(app + at).is_ok_and(|b| b == 0)))
-}
-
-/// Runs a full `is_normal = 1` frame while simulation is `Idle` (paused or at a
-/// day boundary).
-fn run_idle_full_frame(m: &Memory, orig: InGameFrame, idler: usize) {
-    let _pres = GATE.acquire_presentation();
-    let mut host = LiveHost { m, orig: Some(orig) };
-    TURN.with(|t| t.run_idle_full(&mut host, idler));
 }
 
 /// Runs `0x8183b0(idler)` on the OS main thread with `HEAD` and `PASSES`
@@ -1248,13 +1285,6 @@ fn gui_edit_box_focused(m: &Memory) -> bool {
     focused().unwrap_or(false)
 }
 
-fn refresh_gui_input_hints(m: &Memory) {
-    let blocks_wheel = gui_blocks_wheel(m);
-    let edit_focused = gui_edit_box_focused(m);
-    let cursor = super::input::client_cursor_now();
-    INPUT_PACING.with(|p| p.borrow_mut().refresh_hints(blocks_wheel, edit_focused, cursor));
-}
-
 /// Single unidirectional entry called by `window_input` for every game-bound
 /// Win32 message: updates cursor-motion/drag state and requests a cooperative
 /// mid-day L2 yield when required.
@@ -1262,70 +1292,9 @@ pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam
     let prepared_active = drawing_on() && staged::is_active();
     let wheel_cursor =
         (message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL && prepared_active).then(super::input::client_cursor_now).flatten();
-    let request_l2 = INPUT_PACING.with(|p| p.borrow_mut().on_forwarded_input(message, forwarded_wparam, lparam, wheel_cursor, prepared_active, Instant::now()));
+    let request_l2 = TURN.with(|t| t.on_forwarded_input(message, forwarded_wparam, lparam, wheel_cursor, prepared_active, Instant::now()));
     if request_l2 {
         request_l2_yield();
-    }
-}
-
-/// L1 camera update on the OS main thread: consumes wheel, middle-drag, arrow
-/// keys, and screen-edge scrolling directly from `idler + 0x1208` via native
-/// `0x109bee0` while leaving all L2 clicks/hotkeys untouched in the list.
-fn move_camera_l1(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
-    let hold_a = m.ptr(idler + IDLER_HOLDS_CAMERA)?;
-    let hold_b = m.ptr(idler + IDLER_HOLDS_CAMERA_2)?;
-    let holds = (hold_a != 0 && m.u8(hold_a + 0x18)? != 0) || (hold_b != 0 && m.u8(hold_b + 0xc8)? != 0);
-    let other = m.u8(m.at(OTHER_CAMERA))? != 0;
-    let focus = m.u8(m.ptr(m.at(APP))? + APP_FOCUS)? != 0;
-    if holds || other || !focus {
-        staged::reset_camera_dt();
-        return Ok(());
-    }
-    let events_addr = idler + IDLER_EVENTS;
-    let cursor_moved_for_wheel = INPUT_PACING.with(|p| p.borrow().wheel_cursor_moved());
-    let wheel_for_gui = (gui_blocks_wheel(m) || cursor_moved_for_wheel) && event_list_has_wheel(m, events_addr);
-    let arrow_for_edit = gui_edit_box_focused(m) && event_list_has_arrow(m, events_addr);
-    let event_list = if wheel_for_gui || arrow_for_edit {
-        GATE.request_l2_input();
-        NO_EVENTS.as_ptr() as usize
-    } else {
-        events_addr
-    };
-    let dt = staged::take_camera_l1_dt(Instant::now()).unwrap_or(0.0);
-    let camera = m.ptr(idler + IDLER_CAMERA)?;
-    let (a, b) = (m.ptr(idler + IDLER_CAMERA_A)?, m.ptr(idler + IDLER_CAMERA_B)?);
-    let update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(m.at(CAMERA_UPDATE.rva())) };
-    unsafe { update(camera, a, b, event_list, dt) };
-    Ok(())
-}
-
-fn note_frame_presented(draw_started: Instant, held_back: bool) {
-    let chosen = PACING.chosen_limit();
-    if let Some(perf_rate) =
-        INPUT_PACING.with(|p| p.borrow_mut().note_presented(chosen, draw_started, Instant::now(), held_back, super::d3d9::display_refresh_rate))
-    {
-        PACING.set_target_rate(perf_rate);
-    }
-}
-
-/// Paces L1 frames on the OS main thread according to `FrameRateLimit`, waking
-/// immediately via `MsgWaitForMultipleObjectsEx` whenever the simulation thread
-/// finishes a day (`idle_event`) or Win32 window messages arrive.
-fn pace_l1_frame() -> PaceOutcome {
-    let chosen = PACING.chosen_limit();
-    let held_back = crossings::holding_back().is_some();
-    let (plan, perf_rate) = INPUT_PACING
-        .with(|p| p.borrow_mut().plan_wait(chosen, Instant::now(), GATE.is_sim_busy(), GATE.has_l2_pending(), held_back, super::d3d9::display_refresh_rate));
-    if let Some(rate) = perf_rate {
-        PACING.set_target_rate(rate);
-    }
-    match plan {
-        WaitPlan::SkipDraw => PaceOutcome::SkipDraw,
-        WaitPlan::DrawNow => PaceOutcome::Draw,
-        WaitPlan::Wait { until, wake_mode, capped_for_drag } => {
-            let wake = wait_for_l1_deadline(until, wake_mode);
-            INPUT_PACING.with(|p| p.borrow_mut().apply_wake(until, wake_mode, capped_for_drag, wake, GATE.is_sim_busy(), GATE.has_l2_pending()))
-        }
     }
 }
 

@@ -23,7 +23,7 @@
 "0x8db70" = { kind = "function", name = "ages database", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x8ded9" = { kind = "code", name = "the text tokenizer", notes = ["game/scripts/commands.md"] }
 "0x8e9f0" = { kind = "function", notes = ["game/countries/empires.md", "game/program/loading.md", "game/program/saves.md", "game/program/startup.md"] }
-"0x8eac0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x8eac0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/provinces/provinces.md"] }
 "0x8ecd0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0x8edc0" = { kind = "function", name = "localisation of two values", notes = ["game/countries/power-spending.md", "game/provinces/province-view.md"] }
 "0x8ee90" = { kind = "function", name = "localisation value destructor", notes = ["game/countries/power-spending.md"] }
@@ -480,6 +480,7 @@
 "0x18e7f0" = { kind = "function", notes = ["game/ai/ai.md", "game/day/country-daily-update.md"] }
 "0x18f040" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x18fa00" = { kind = "function", notes = ["game/ai/ai.md"] }
+"0x190ad0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x191900" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0x194d60" = { kind = "function", name = "building_prov record deleting destructor", notes = ["game/program/province-records.md"] }
 "0x194da0" = { kind = "function", name = "building_prov record constructor", notes = ["game/program/province-records.md"] }
@@ -619,7 +620,7 @@
 "0x1f7860" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x1f9340" = { kind = "function", notes = ["game/program/startup.md"] }
 "0x1face0" = { kind = "function", notes = ["game/countries/names.md"] }
-"0x1fd1a0" = { kind = "function", notes = ["game/scripts/scripts.md"] }
+"0x1fd1a0" = { kind = "function", notes = ["game/provinces/provinces.md", "game/scripts/scripts.md"] }
 "0x1fdf32" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x1fe740" = { kind = "function", notes = ["game/program/architecture.md"] }
 "0x1fe8f0" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/program/startup.md"] }
@@ -904,6 +905,7 @@
 "0x2892a0" = { kind = "function", notes = ["game/interface/search.md"] }
 "0x28ab40" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x28acf0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x28ad30" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0x28b1e0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x28b220" = { kind = "function", notes = ["game/military/armies.md"] }
 "0x28bd00" = { kind = "function", notes = ["game/countries/countries.md"] }
@@ -1011,7 +1013,7 @@
 "0x2c7341" = { kind = "code", name = "unit kind tokens", notes = ["game/provinces/provinces.md"] }
 "0x2c78ce" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x2c7903" = { kind = "code", notes = ["game/program/saves.md"] }
-"0x2c9960" = { kind = "function", notes = ["game/countries/countries.md", "game/interface/main-menu.md"] }
+"0x2c9960" = { kind = "function", notes = ["game/countries/countries.md", "game/day/country-daily-update.md", "game/interface/main-menu.md"] }
 "0x2ca233" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x2cb718" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0x2cbf20" = { kind = "function", name = "country destructor", notes = ["game/countries/countries.md", "game/interface/main-menu.md"] }
@@ -1072,7 +1074,7 @@
 "0x2e05e2" = { kind = "code", name = "country consort", notes = ["game/countries/names.md"] }
 "0x2e0b23" = { kind = "code", name = "country monarch points", notes = ["game/countries/countries.md"] }
 "0x2e10e2" = { kind = "code", notes = ["game/countries/government.md"] }
-"0x2e1a30" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x2e1a30" = { kind = "function", notes = ["game/day/country-daily-update.md", "game/interface/main-menu.md"] }
 "0x2e1c10" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x2e2185" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x2e2209" = { kind = "code", name = "country rebel factions", notes = ["game/interface/main-menu.md"] }
@@ -1081,6 +1083,12 @@
 "0x2e3806" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x2e3a8c" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x2ec1d0" = { kind = "function", notes = ["game/day/monthly-update.md", "game/provinces/trade-range-and-naval-supply.md"] }
+"0x2ec221" = { kind = "code", notes = ["game/day/monthly-update.md"] }
+"0x2ec9fb" = { kind = "code", notes = ["game/day/monthly-update.md"] }
+"0x2eca01" = { kind = "code", notes = ["game/day/monthly-update.md"] }
+"0x2ece7d" = { kind = "code", notes = ["game/day/monthly-update.md"] }
+"0x2ee070" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
+"0x2ee0c0" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
 "0x2ee280" = { kind = "function", notes = ["game/ai/ai.md", "game/countries/countries.md", "game/countries/country-knowledge.md", "game/day/country-daily-update.md", "game/day/time-architecture.md", "game/interface/frame-lifecycle.md"] }
 "0x2ee4cc" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
 "0x2ee4e6" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
@@ -1436,6 +1444,7 @@
 "0x416b30" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x416ef0" = { kind = "function", notes = ["game/interface/drawing-boundaries.md", "game/interface/gui-loading.md", "game/program/save-transfer-copy.md"] }
 "0x416f90" = { kind = "leaf", notes = ["game/countries/subjects.md"] }
+"0x417110" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x4171c0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x4183f0" = { kind = "function", name = "factors freed", notes = ["game/diplomacy/peace.md"] }
 "0x4187b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -1668,7 +1677,7 @@
 "0x5cd120" = { kind = "function", notes = ["game/program/allocation.md", "game/program/load-preparation.md", "game/program/saves.md"] }
 "0x5cd550" = { kind = "function", name = "save game-state stream", notes = ["game/program/saves.md"] }
 "0x5cdb80" = { kind = "function", name = "save metadata stream", notes = ["game/program/saves.md"] }
-"0x5cdc60" = { kind = "function", name = "save loader", notes = ["game/interface/main-menu.md", "game/program/saves.md"] }
+"0x5cdc60" = { kind = "function", name = "save loader", notes = ["game/day/country-daily-update.md", "game/interface/main-menu.md", "game/program/saves.md"] }
 "0x5cdd58" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x5cde60" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/program/saves.md"] }
 "0x5ce3ec" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -2002,7 +2011,7 @@
 "0x74b1e8" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x74b2d0" = { kind = "leaf", notes = ["game/scripts/scripts.md"] }
 "0x74b330" = { kind = "function", notes = ["game/program/saves.md"] }
-"0x74b8a0" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md", "game/program/saves.md"] }
+"0x74b8a0" = { kind = "function", notes = ["game/countries/achievements.md", "game/day/country-daily-update.md", "game/interface/main-menu.md", "game/program/saves.md"] }
 "0x74b8ec" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x74b8f0" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x74ba03" = { kind = "code", name = "world releases the save description", notes = ["game/program/saves.md"] }
@@ -2725,6 +2734,12 @@
 "0x87fc66" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x87fd31" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x8802d6" = { kind = "code", name = "adjacency record", notes = ["game/provinces/provinces.md"] }
+"0x882490" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0x883ba0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0x884260" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0x8843b0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0x885310" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0x885720" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x885d90" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x8869e0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/program/saves.md"] }
 "0x886c00" = { kind = "function", notes = ["game/provinces/provinces.md"] }
@@ -2740,10 +2755,11 @@
 "0x88a230" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x88a390" = { kind = "function", notes = ["game/ai/support-checks.md", "game/program/saves.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x88b4b0" = { kind = "function", notes = ["game/program/load-preparation.md"] }
-"0x88bb80" = { kind = "function", notes = ["game/program/world-interface-coupling.md"] }
-"0x891a80" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x88bb80" = { kind = "function", notes = ["game/program/world-interface-coupling.md", "game/provinces/provinces.md"] }
+"0x891a80" = { kind = "function", notes = ["game/interface/main-menu.md", "game/provinces/provinces.md"] }
 "0x89ed90" = { kind = "function", notes = ["game/program/allocation.md"] }
 "0x8a0a70" = { kind = "function", notes = ["game/program/allocation.md"] }
+"0x8aead0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x8b3080" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x8bd173" = { kind = "code", name = "trade node by index", notes = ["game/provinces/trade.md"] }
 "0x8bd17a" = { kind = "code", notes = ["game/provinces/trade.md"] }
@@ -3339,11 +3355,15 @@
 "0xa62b40" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xa62b6c" = { kind = "code", name = "subject type key", notes = ["game/countries/countries.md"] }
 "0xa636f5" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0xa65920" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0xa66900" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xa67550" = { kind = "leaf", notes = ["game/day/monthly-update.md"] }
 "0xa675b0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
+"0xa6ae80" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
 "0xa6bee0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0xa6f540" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
+"0xa6fd50" = { kind = "function", notes = ["game/day/monthly-update.md"] }
+"0xa6fe20" = { kind = "leaf", notes = ["game/day/country-daily-update.md"] }
 "0xa70000" = { kind = "leaf", notes = ["game/day/monthly-update.md"] }
 "0xa79000" = { kind = "function", notes = ["game/program/startup.md"] }
 "0xa7aba0" = { kind = "function", notes = ["game/provinces/religion.md"] }
@@ -3780,6 +3800,8 @@
 "0xc46b20" = { kind = "function", notes = ["game/provinces/trade.md"] }
 "0xc46e84" = { kind = "code", notes = ["game/provinces/trade.md"] }
 "0xc52e52" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0xc55a60" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0xc57ee0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0xc84590" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xc848d6" = { kind = "code", name = "country rivals", notes = ["game/countries/countries.md"] }
 "0xc84920" = { kind = "function", notes = ["game/scripts/triggers.md"] }
@@ -3829,6 +3851,8 @@
 "0xd25b54" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0xd2b000" = { kind = "code", notes = ["game/program/architecture.md"] }
 "0xd2f410" = { kind = "function", notes = ["game/countries/countries.md", "game/program/saves.md", "game/scripts/commands.md", "game/scripts/runtime.md"] }
+"0xd2f6b0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
+"0xd2fc40" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0xd30000" = { kind = "code", notes = ["game/military/army-checks-in-searches.md"] }
 "0xd330a0" = { kind = "function", notes = ["game/program/startup.md"] }
 "0xd36b80" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
@@ -4243,6 +4267,8 @@
 "0xe7a990" = { kind = "function", notes = ["game/provinces/fog-of-war.md"] }
 "0xe7c8eb" = { kind = "code", notes = ["game/interface/text-formatting.md"] }
 "0xe7d3d0" = { kind = "code", notes = ["game/interface/text-formatting.md"] }
+"0xe84000" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0xe84100" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0xe84320" = { kind = "function", notes = ["game/day/frame-and-idlers.md"] }
 "0xe85a90" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0xe85d70" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -4305,6 +4331,9 @@
 "0xefc38f" = { kind = "code", notes = ["game/interface/search.md"] }
 "0xefc394" = { kind = "code", notes = ["game/interface/search.md"] }
 "0xf01870" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
+"0xf01dc0" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
+"0xf01df3" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
+"0xf01e09" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
 "0xf0acd0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md", "game/diplomacy/peace.md"] }
 "0xf0afb6" = { kind = "code", notes = ["game/diplomacy/peace.md"] }
 "0xf0bdc0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
@@ -7321,6 +7350,7 @@
 "0x233dbcc" = { kind = "data", notes = ["game/countries/subjects.md"] }
 "0x233dc28" = { kind = "data", notes = ["game/provinces/religion.md"] }
 "0x233dc4c" = { kind = "data", notes = ["game/countries/countries.md"] }
+"0x233dca8" = { kind = "data", notes = ["game/day/monthly-update.md"] }
 "0x233dcb8" = { kind = "data", notes = ["game/provinces/provinces.md"] }
 "0x233dcc0" = { kind = "data", notes = ["game/provinces/religion.md"] }
 "0x233dcc4" = { kind = "data", notes = ["game/provinces/religion.md"] }
@@ -7336,6 +7366,7 @@
 "0x233dd54" = { kind = "data", notes = ["game/countries/subjects.md"] }
 "0x233dda4" = { kind = "data", notes = ["game/countries/subjects.md"] }
 "0x233dda8" = { kind = "data", notes = ["game/countries/subjects.md"] }
+"0x233ddac" = { kind = "data", notes = ["game/day/monthly-update.md"] }
 "0x233ddf4" = { kind = "data", notes = ["game/countries/subjects.md"] }
 "0x233df00" = { kind = "data", notes = ["game/military/leaders.md"] }
 "0x233e0bc" = { kind = "data", notes = ["game/provinces/trade-range-and-naval-supply.md"] }

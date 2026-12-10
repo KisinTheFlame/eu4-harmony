@@ -35,7 +35,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const WORLD_INIT_81AB20: usize = 0x81ab20;
@@ -114,72 +114,7 @@ static PRELOAD_NON_EMPTY: AtomicBool = AtomicBool::new(false);
 
 /// Gates preload worker threads against `PHYSFS_deinit` so no background
 /// thread calls `PHYSFS_*` during or after shutdown teardown.
-struct WorkerGate {
-    shutting_down: AtomicBool,
-    active: Mutex<usize>,
-    idle: Condvar,
-}
-
-struct WorkerLease<'a> {
-    gate: &'a WorkerGate,
-}
-
-impl Drop for WorkerLease<'_> {
-    fn drop(&mut self) {
-        let mut active = self.gate.active.lock().unwrap_or_else(|e| e.into_inner());
-        *active = active.saturating_sub(1);
-        if *active == 0 {
-            self.gate.idle.notify_all();
-        }
-    }
-}
-
-impl WorkerGate {
-    const fn new() -> Self {
-        Self { shutting_down: AtomicBool::new(false), active: Mutex::new(0), idle: Condvar::new() }
-    }
-
-    fn is_shutting_down(&self) -> bool {
-        self.shutting_down.load(Ordering::Acquire)
-    }
-
-    fn try_enter(&self) -> Option<WorkerLease<'_>> {
-        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if self.shutting_down.load(Ordering::Acquire) {
-            return None;
-        }
-        *active += 1;
-        Some(WorkerLease { gate: self })
-    }
-
-    fn begin_shutdown(&self) {
-        let _active = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        self.shutting_down.store(true, Ordering::Release);
-    }
-
-    fn shutdown_and_wait(&self, limit: Duration) -> bool {
-        let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        self.shutting_down.store(true, Ordering::Release);
-        if *active == 0 {
-            return true;
-        }
-        let deadline = Instant::now() + limit;
-        while *active > 0 {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return false;
-            }
-            let (guard, wait) = self.idle.wait_timeout(active, remaining).unwrap_or_else(|e| e.into_inner());
-            active = guard;
-            if wait.timed_out() && *active > 0 {
-                return false;
-            }
-        }
-        true
-    }
-}
-
-static WORKERS: WorkerGate = WorkerGate::new();
+static WORKERS: eu4_harmony_core_base::ShutdownGate = eu4_harmony_core_base::ShutdownGate::new();
 
 /// Cancels any in-flight UI texture preload and prevents new workers from
 /// starting while the game is shutting down.
@@ -668,7 +603,6 @@ mid_hook! {
         Exit::Done
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -679,24 +613,5 @@ mod tests {
         assert_eq!(normalize_key(r"/gfx\\接口//图标_é.DDS"), "gfx/接口/图标_é.dds");
         assert_eq!(stem_without_file_extension("gfx/interface/v1.37/icon"), None);
         assert_eq!(stem_without_file_extension("gfx/interface/v1.37/icon.png"), Some("gfx/interface/v1.37/icon"));
-    }
-
-    #[test]
-    fn worker_gate_blocks_new_workers_waits_for_active_and_times_out() {
-        let gate = WorkerGate::new();
-        let lease = gate.try_enter().expect("active before shutdown");
-        std::thread::scope(|s| {
-            let releaser = s.spawn(move || {
-                std::thread::sleep(Duration::from_millis(15));
-                drop(lease);
-            });
-            assert!(gate.shutdown_and_wait(Duration::from_secs(1)));
-            releaser.join().unwrap();
-        });
-        assert!(gate.try_enter().is_none());
-
-        let stuck = WorkerGate::new();
-        let _held = stuck.try_enter().unwrap();
-        assert!(!stuck.shutdown_and_wait(Duration::from_millis(10)));
     }
 }

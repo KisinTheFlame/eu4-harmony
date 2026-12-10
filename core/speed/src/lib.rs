@@ -21,6 +21,7 @@ pub mod daily_strength;
 mod hazard;
 pub mod loading;
 pub mod loading_times;
+pub mod map_name_cache;
 pub mod memory;
 pub mod mercenary_checks;
 pub mod modifier_set;
@@ -35,14 +36,16 @@ pub mod saving;
 pub mod settlement_growth;
 pub mod support_checks;
 pub mod threat_queries;
+pub mod trade_dirty;
 pub mod trade_node_presence;
 pub mod trade_range;
+pub mod triggered_modifiers;
 pub mod war_declare_batch;
 
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 61] = [
+pub static ALL: [&SpeedUp; 64] = [
     &pops::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
@@ -104,6 +107,9 @@ pub static ALL: [&SpeedUp; 61] = [
     &army_upkeep_cache::SPEED_UP,
     &core_loss_history::SPEED_UP,
     &war_declare_batch::SPEED_UP,
+    &trade_dirty::SPEED_UP,
+    &map_name_cache::SPEED_UP,
+    &triggered_modifiers::SPEED_UP,
 ];
 
 /// Monotonic campaign/world generation incremented whenever the game resets,
