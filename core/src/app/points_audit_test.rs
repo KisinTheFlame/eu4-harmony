@@ -1044,9 +1044,6 @@ fn non_jump_naked_stubs_use_called_call_rust() {
 #[test]
 fn call_rust_does_not_add_new_rbp_offsets() {
     const LEGACY: &[(&str, usize)] = &[
-        ("render/drawing/deferred.rs", 2),
-        ("render/drawing/icons.rs", 1),
-        ("render/hidden.rs", 1),
         ("speed/memory/scope_names.rs", 1),
         ("speed/regiment_upkeep.rs", 2),
         ("text/unicode/buttons.rs", 2),
