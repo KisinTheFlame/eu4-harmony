@@ -62,6 +62,7 @@ const AUDITED_SAFE_DAY_CROSSINGS: &[(u32, &str)] = &[
     (0x10b3b20, "read-only single-field getter returning *(param_1 + 0x220)"),
     (0x16a32d0, "pdx_audio.cpp sound-table hash lookup (pure audio subsystem; touches no L1 graphics or GUI state)"),
     (0x16a9e10, "pdx_audiosound_sdl.cpp WAV loader / SDL_ConvertAudio (pure audio subsystem; touches no L1 graphics or GUI state)"),
+    (0x14e3f00, "save stream header/token writer and checksum calculator in DO_AUTOSAVE (touches only save stream, no graphics or GUI state)"),
 ];
 
 impl Scenario for DrawingCrossings {
@@ -97,6 +98,7 @@ impl Scenario for DrawingCrossings {
         let days = parameters.number("days")?.max(6);
         let exceptions = load_game_exceptions()?;
         let guarded = declared_guarded_rvas();
+        let guarded_ranges = declared_guarded_ranges();
         let user = game.user()?;
 
         // Phase 1: concurrent L1 drawing with unheld renderer-fallback stack logging.
@@ -147,6 +149,9 @@ impl Scenario for DrawingCrossings {
         game.console("event qa_drawing_crossings.100")?;
         std::thread::sleep(Duration::from_millis(200));
         answer_all_questions(game)?;
+        // Trigger a local autosave before advancing days so `DO_AUTOSAVE`
+        // (`0x5cbb00`) is scanned alongside `CWorld::DailyUpdate` (`0x758430`).
+        game.console("autosave")?;
         game.run(days)?;
         let () = game.ask(&TimeRequest::Pause {})?;
         answer_all_questions(game)?;
@@ -155,6 +160,7 @@ impl Scenario for DrawingCrossings {
 
         let p2_msgs = p2_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
         let p2_report_seen = p2_msgs.iter().any(|m| m.contains("crossings after "));
+        let autosave_scan_seen = p2_msgs.iter().any(|m| m.contains("crossings: scanned autosave #"));
         let mut background_thread_stacks = 0usize;
         let mut day_crossings = Vec::new();
         for msg in &p2_msgs {
@@ -167,8 +173,11 @@ impl Scenario for DrawingCrossings {
             }
         }
         let message_dispatch_seen = day_crossings.iter().any(|s| s.primaries.contains(&0x8c07b0));
-        let uncovered_day_crossings: Vec<String> =
-            day_crossings.iter().filter(|s| !is_guarded_day_crossing(&s.primaries, &guarded, AUDITED_SAFE_DAY_CROSSINGS)).map(ParsedStack::describe).collect();
+        let uncovered_day_crossings: Vec<String> = day_crossings
+            .iter()
+            .filter(|s| !is_guarded_day_crossing(&s.raw_rvas, &s.primaries, &guarded, &guarded_ranges, AUDITED_SAFE_DAY_CROSSINGS))
+            .map(ParsedStack::describe)
+            .collect();
 
         *record = json!({
             "days": days,
@@ -185,6 +194,7 @@ impl Scenario for DrawingCrossings {
             },
             "phase2": {
                 "report_seen": p2_report_seen,
+                "autosave_scan_seen": autosave_scan_seen,
                 "message_dispatch_seen": message_dispatch_seen,
                 "world_stacks_total": day_crossings.len(),
                 "background_thread_stacks_ignored": background_thread_stacks,
@@ -222,6 +232,10 @@ impl Scenario for DrawingCrossings {
         )?;
         game.check(p2_report_seen && !day_crossings.is_empty(), "Phase 2 [crossings] scanner did not emit any crossing stacks")?;
         game.check(
+            autosave_scan_seen,
+            "Phase 2 [crossings] scanner did not observe DO_AUTOSAVE (0x5cbb00); offloaded autosave crossing coverage would be vacuous",
+        )?;
+        game.check(
             message_dispatch_seen,
             "Phase 2 [crossings] scanner did not observe any 0x8c07b0 (message dispatch) stacks; Phase 1 zero message UI crossings check would be vacuous",
         )?;
@@ -258,9 +272,10 @@ impl Scenario for DrawingCrossings {
             ),
             format!("Phase 1 crossings by frequency: {crossings_by_frequency}."),
             format!(
-                "Phase 2 ([crossings] page scan, {} days): report seen {}, 0x8c07b0 seen {}, world-thread stacks {}, background-thread stacks ignored {}, uncovered {}.",
+                "Phase 2 ([crossings] page scan, {} days): report seen {}, autosave scanned {}, 0x8c07b0 seen {}, world-thread stacks {}, background-thread stacks ignored {}, uncovered {}.",
                 text(&record["days"]),
                 text(&record["phase2"]["report_seen"]),
+                text(&record["phase2"]["autosave_scan_seen"]),
                 text(&record["phase2"]["message_dispatch_seen"]),
                 text(&record["phase2"]["world_stacks_total"]),
                 text(&record["phase2"]["background_thread_stacks_ignored"]),
@@ -290,6 +305,7 @@ fn load_game_exceptions() -> Played<ExceptionTable> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedStack {
     raw_line: String,
+    raw_rvas: Vec<u32>,
     primaries: Vec<u32>,
 }
 
@@ -380,8 +396,8 @@ fn extract_crossings_by_frequency(messages: &[String]) -> Vec<String> {
 fn parse_renderer_fallback_line(msg: &str, exceptions: &ExceptionTable) -> Option<ParsedStack> {
     let rest = msg.strip_prefix("drawing: unheld renderer fallback ")?;
     let (_, stack_part) = rest.split_once(": ")?;
-    let primaries = resolve_stack_primaries(stack_part, exceptions);
-    Some(ParsedStack { raw_line: msg.to_string(), primaries })
+    let (raw_rvas, primaries) = resolve_stack_rvas(stack_part, exceptions);
+    Some(ParsedStack { raw_line: msg.to_string(), raw_rvas, primaries })
 }
 
 /// Parses a `crossing: <n> time(s), <thread>, first <date>: <f0> < <f1> ...` line,
@@ -392,33 +408,50 @@ fn parse_day_crossing_line(msg: &str, exceptions: &ExceptionTable) -> Option<(bo
     let rest = msg.strip_prefix("crossing: ")?;
     let (meta, stack_part) = rest.split_once(": ")?;
     let is_world_thread = meta.contains(", main, ") || meta.contains(", sim, ");
-    let primaries = resolve_stack_primaries(stack_part, exceptions);
-    Some((is_world_thread, ParsedStack { raw_line: msg.to_string(), primaries }))
+    let (raw_rvas, primaries) = resolve_stack_rvas(stack_part, exceptions);
+    Some((is_world_thread, ParsedStack { raw_line: msg.to_string(), raw_rvas, primaries }))
 }
 
 /// Extracts bare `eu4.exe` RVAs (`0x...`) from `stack::describe` output and
-/// resolves each to its primary `.pdata` function entry RVA (preserving order,
-/// deduplicating adjacent duplicates).
-fn resolve_stack_primaries(stack_text: &str, exceptions: &ExceptionTable) -> Vec<u32> {
-    let mut out = Vec::new();
+/// resolves each to both its raw RVA and its primary `.pdata` function entry
+/// RVA (preserving order, deduplicating adjacent primary duplicates).
+fn resolve_stack_rvas(stack_text: &str, exceptions: &ExceptionTable) -> (Vec<u32>, Vec<u32>) {
+    let mut raw = Vec::new();
+    let mut primaries = Vec::new();
     for token in stack_text.split(" < ") {
         let token = token.trim();
         let Some(hex) = token.strip_prefix("0x") else { continue };
         let Ok(rva) = u32::from_str_radix(hex, 16) else { continue };
+        raw.push(rva);
         let primary = exceptions.primary(rva).unwrap_or(rva);
-        if out.last().copied() != Some(primary) {
-            out.push(primary);
+        if primaries.last().copied() != Some(primary) {
+            primaries.push(primary);
         }
     }
-    out
+    (raw, primaries)
 }
 
 fn is_allowlisted(primaries: &[u32], allowlist: &[(u32, &str)]) -> bool {
     primaries.iter().any(|rva| allowlist.iter().any(|(allowed, _)| allowed == rva))
 }
 
-fn is_guarded_day_crossing(primaries: &[u32], guarded: &BTreeSet<u32>, allowlist: &[(u32, &str)]) -> bool {
-    primaries.iter().any(|rva| guarded.contains(rva)) || primaries.first().is_some_and(|leaf| allowlist.iter().any(|(allowed, _)| allowed == leaf))
+fn is_guarded_day_crossing(raw_rvas: &[u32], primaries: &[u32], guarded: &BTreeSet<u32>, guarded_ranges: &[(u32, u32)], allowlist: &[(u32, &str)]) -> bool {
+    primaries.iter().any(|rva| guarded.contains(rva))
+        || raw_rvas.iter().any(|&rva| guarded_ranges.iter().any(|&(lo, hi)| (lo..hi).contains(&rva)))
+        || primaries.first().is_some_and(|leaf| allowlist.iter().any(|(allowed, _)| allowed == leaf))
+}
+
+/// Collects half-open mid-function code ranges deferred by
+/// `core/render/src/drawing/deferred.rs` (such as `SAVE_POST_UI..SAVE_POST_SKIP`
+/// inside `0x5cbee0`) so only calls originating inside the deferred block are
+/// accepted without masking the rest of the enclosing function.
+fn declared_guarded_ranges() -> Vec<(u32, u32)> {
+    let mut ranges = Vec::new();
+    let deferred_src = include_str!("../../../core/render/src/drawing/deferred.rs");
+    if let (Some(lo), Some(hi)) = (parse_const_hex(deferred_src, "SAVE_POST_UI"), parse_const_hex(deferred_src, "SAVE_POST_SKIP")) {
+        ranges.push((lo, hi));
+    }
+    ranges
 }
 
 /// Collects every function RVA guarded by `core/render/src/drawing/crossings.rs`
@@ -481,6 +514,21 @@ fn declared_guarded_rvas() -> BTreeSet<u32> {
         }
     }
 
+    // `core/repairs/src/cursor.rs` redirects `CMouse::SetCursor` (`0x162e410`)
+    // and suppresses all simulation-thread calls; its caller `0x4708d0`
+    // (`cursor manager set busy`, reached from `0x5cbde0` during `DO_AUTOSAVE`)
+    // still runs on the main thread during Phase 2's single-threaded scan.
+    // Safety on the simulation thread also relies on `should_offload_local_autosave`
+    // rejecting tablet mode (`OTHER_CAMERA != 0`) so `0x470980` (`tablet_busy`,
+    // called before `CMouse::SetCursor` inside `0x4708d0`) returns immediately.
+    let cursor_src = include_str!("../../../core/repairs/src/cursor.rs");
+    if cursor_src.contains("CallerThread::Simulation => HookDispatch::Ignore") {
+        if let Some(rva) = parse_const_hex(cursor_src, "MOUSE_SET_CURSOR") {
+            rvas.insert(rva);
+        }
+        rvas.insert(0x4708d0);
+    }
+
     rvas
 }
 
@@ -514,6 +562,9 @@ mod tests {
         assert!(rvas.contains(&0x10af990), "missing OWNER_TOLD");
         assert!(rvas.contains(&0x821ff0), "missing MAP_MODE_SET (map_rva::REFRESH)");
         assert!(rvas.contains(&0x8c07b0), "missing MESSAGE_DISPATCH");
+        // Cursor repair suppression of simulation-thread busy-cursor updates
+        assert!(rvas.contains(&0x162e410), "missing MOUSE_SET_CURSOR");
+        assert!(rvas.contains(&0x4708d0), "missing cursor manager set busy 0x4708d0");
     }
 
     #[test]
@@ -535,15 +586,22 @@ mod tests {
         assert!(!bg_is_world);
 
         let guarded = declared_guarded_rvas();
+        let guarded_ranges = declared_guarded_ranges();
         assert!(guarded.contains(&0x1240490), "missing message log crossing 0x1240490");
         assert!(guarded.contains(&0x8c07b0), "missing deferred message dispatch 0x8c07b0");
-        assert!(is_guarded_day_crossing(&crossing.primaries, &guarded, &[]));
-        assert!(is_guarded_day_crossing(&[0x1241af0, 0x8c07b0], &guarded, &[]));
-        assert!(!is_guarded_day_crossing(&[0x12e0dd0, 0x12e1cd0], &guarded, &[]));
+        assert!(guarded_ranges.contains(&(0x5cc055, 0x5cc095)), "missing SAVE_POST_UI range");
+        assert!(is_guarded_day_crossing(&crossing.raw_rvas, &crossing.primaries, &guarded, &guarded_ranges, &[]));
+        assert!(is_guarded_day_crossing(&[0x1241af0, 0x8c07b0], &[0x1241af0, 0x8c07b0], &guarded, &guarded_ranges, &[]));
+        assert!(!is_guarded_day_crossing(&[0x12e0dd0, 0x12e1cd0], &[0x12e0dd0, 0x12e1cd0], &guarded, &guarded_ranges, &[]));
+        // Half-open mid-function deferred range matches calls inside SAVE_POST_UI
+        // (`0x5cc055..0x5cc095`) but neither before it nor at SAVE_POST_SKIP (`0x5cc095`).
+        assert!(is_guarded_day_crossing(&[0x1547b00, 0x5cc087], &[0x1547b00, 0x5cbee0], &guarded, &guarded_ranges, &[]));
+        assert!(!is_guarded_day_crossing(&[0x1547b00, 0x5cc010], &[0x1547b00, 0x5cbee0], &guarded, &guarded_ranges, &[]));
+        assert!(!is_guarded_day_crossing(&[0x1547b00, 0x5cc095], &[0x1547b00, 0x5cbee0], &guarded, &guarded_ranges, &[]));
         // Leaf-only allowlist must match the faulting leaf (primaries[0]) and
         // never mask an unguarded deeper callee.
-        assert!(is_guarded_day_crossing(&[0x1054a20, 0x75bbe0], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
-        assert!(!is_guarded_day_crossing(&[0x1543f80, 0x1054a20], &guarded, AUDITED_SAFE_DAY_CROSSINGS));
+        assert!(is_guarded_day_crossing(&[0x1054a20, 0x75bbe0], &[0x1054a20, 0x75bbe0], &guarded, &guarded_ranges, AUDITED_SAFE_DAY_CROSSINGS));
+        assert!(!is_guarded_day_crossing(&[0x1543f80, 0x1054a20], &[0x1543f80, 0x1054a20], &guarded, &guarded_ranges, AUDITED_SAFE_DAY_CROSSINGS));
     }
 
     #[test]

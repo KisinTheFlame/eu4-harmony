@@ -62,7 +62,7 @@ mod tests {
         for (i, s) in ALL.iter().enumerate() {
             assert!(ALL[..i].iter().all(|t| t.name != s.name), "{} twice", s.name);
             assert!(ALL.iter().all(|t| t.group != s.name), "{} is a group's name too", s.name);
-            assert!(["frames", "loading", "saving", "ai"].contains(&s.group), "{}'s group {}", s.name, s.group);
+            assert!(["frames", "loading", "memory", "saving", "ai"].contains(&s.group), "{}'s group {}", s.name, s.group);
         }
         assert!(ALL.len() <= 64);
     }

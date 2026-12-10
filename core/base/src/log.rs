@@ -237,24 +237,54 @@ pub fn poll() {
     }
 }
 
+fn checkpoint_sink(sink: &mut Sink) {
+    if let Some(file) = sink.file.as_mut() {
+        let _ = file.write(
+            Kind::Event,
+            &format!(
+                "logging status: lock_timeouts={} emergency_failures={} missed_operation_updates={}",
+                LOCK_TIMEOUTS.load(Ordering::Relaxed),
+                EMERGENCY_FAILURES.load(Ordering::Relaxed),
+                MISSED_OPERATIONS.load(Ordering::Relaxed)
+            ),
+        );
+        let _ = file.checkpoint();
+    }
+}
+
 pub fn checkpoint() {
     match SINK.try_lock() {
-        Ok(mut sink) => {
-            if let Some(file) = sink.file.as_mut() {
-                let _ = file.write(
-                    Kind::Event,
-                    &format!(
-                        "logging status: lock_timeouts={} emergency_failures={} missed_operation_updates={}",
-                        LOCK_TIMEOUTS.load(Ordering::Relaxed),
-                        EMERGENCY_FAILURES.load(Ordering::Relaxed),
-                        MISSED_OPERATIONS.load(Ordering::Relaxed)
-                    ),
-                );
-                let _ = file.checkpoint();
-            }
-        }
+        Ok(mut sink) => checkpoint_sink(&mut sink),
         Err(_) => {
             LOCK_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    if let Some(maintain) = MAINTENANCE.get() {
+        maintain(true);
+    }
+}
+
+/// Final shutdown/restart checkpoint that waits briefly for any in-flight
+/// background thread to release `SINK` rather than silently skipping the flush.
+pub fn checkpoint_for_shutdown() {
+    let until = std::time::Instant::now() + Duration::from_millis(500);
+    loop {
+        match SINK.try_lock() {
+            Ok(mut sink) => {
+                checkpoint_sink(&mut sink);
+                break;
+            }
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                checkpoint_sink(&mut e.into_inner());
+                break;
+            }
+            Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                LOCK_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+                break;
+            }
         }
     }
     if let Some(maintain) = MAINTENANCE.get() {

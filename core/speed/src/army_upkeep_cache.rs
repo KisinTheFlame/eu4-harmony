@@ -28,6 +28,7 @@ use eu4_harmony_core_native::objects::campaign::{
     classes::ARMY as ARMY_VTABLE,
     countries, country,
     globals::{COUNTRY_MANAGER, WORLD},
+    modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES},
     modifiers::{OWN as MODIFIERS_OWN, STATE as MODIFIERS_STATE},
     regiment, tag,
     technology::MIL as MIL_TECH_INDEX,
@@ -73,6 +74,22 @@ const TECH_LEVELS_END: usize = 0x130;
 /// land entries plus maintenance, mercenary, special-unit, and drill gates).
 const UPKEEP_COUNTRY_MODS: [i32; 9] = [0x3a, 0x3c, 0x3f, 0x40, 0x41, 0x83, 0x198, 0x21f, 0x247];
 const MOD_ALLOW_MERC_DRILL: i32 = 0x21f;
+const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
+
+#[inline]
+unsafe fn upkeep_transforms_absent(m: &eu4_harmony_core_native::memory::Memory) -> bool {
+    let base = unsafe { *(m.at(MODIFIER_TYPES) as *const usize) };
+    if base == 0 {
+        return false;
+    }
+    for &id in &UPKEEP_COUNTRY_MODS {
+        let transform = unsafe { *((base + (id as usize) * MODIFIER_TYPE_SIZE + MODIFIER_TRANSFORM_OFFSET) as *const usize) };
+        if transform != 0 {
+            return false;
+        }
+    }
+    true
+}
 
 type ArmyBaseUpkeepFn = unsafe extern "C" fn(usize, *mut [i32; 5]) -> *mut [i32; 5];
 static ORIGINAL_ARMY_BASE_UPKEEP: Function<ArmyBaseUpkeepFn> = Function::new();
@@ -104,11 +121,11 @@ impl Fp128 {
     }
 
     /// Reads only the upkeep-relevant modifier IDs in O(1) when `view` is in
-    /// dense `by_modifier` layout (avoiding a 5.1 KB 646-slot scan on every
-    /// call), falling back to a full scan for sparse sets.
+    /// dense `by_modifier` layout and none of those modifier definitions carries
+    /// a custom `+0x40` transform callback, falling back to a full scan otherwise.
     #[inline]
-    unsafe fn mix_upkeep_country_mods(&mut self, view: ModifierSetView) {
-        if view.by_modifier() && view.has_pairs() && view.count() > 0x247 {
+    unsafe fn mix_upkeep_country_mods(&mut self, m: &eu4_harmony_core_native::memory::Memory, view: ModifierSetView) {
+        if view.by_modifier() && view.has_pairs() && view.count() > 0x247 && unsafe { upkeep_transforms_absent(m) } {
             self.mix(1);
             for &id in &UPKEEP_COUNTRY_MODS {
                 let (m_id, val) = unsafe { view.pair(id as usize) };
@@ -179,9 +196,10 @@ impl CacheSlot {
         if (s & 1) != 0 {
             return;
         }
-        if self.seq.compare_exchange(s, s.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed).is_err() {
+        if self.seq.compare_exchange(s, s.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed).is_err() {
             return;
         }
+        fence(Ordering::Release);
         self.world_gen.store(world_gen, Ordering::Relaxed);
         self.world_ptr.store(world_ptr as u64, Ordering::Relaxed);
         self.fp_lo.store(fp.lo, Ordering::Relaxed);
@@ -286,7 +304,7 @@ unsafe fn fingerprint_army_upkeep(m: &eu4_harmony_core_native::memory::Memory, c
     fp.mix(mod_state as u64);
 
     // 1. Upkeep-relevant country modifiers (`0x3c6650`, `0x348330`, `0xadcb50`).
-    unsafe { fp.mix_upkeep_country_mods(ModifierSetView::from_native(mods + MODIFIERS_OWN)) };
+    unsafe { fp.mix_upkeep_country_mods(m, ModifierSetView::from_native(mods + MODIFIERS_OWN)) };
 
     // 2. Technology military level (`0x3c64e0`).
     let tech = unsafe { *((country + country::TECHNOLOGY) as *const usize) };

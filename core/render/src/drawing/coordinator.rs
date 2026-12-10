@@ -68,6 +68,19 @@ pub(super) enum AutosaveCheckAction {
     RunInline,
 }
 
+/// What to do with queued deferred main-thread calls after quiescing or
+/// stopping the simulation thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DeferredCleanup {
+    /// Keep queued calls for a later frame (e.g. across a D3D9 device reset).
+    Keep,
+    /// Replay queued calls on the main thread and release mesh handles.
+    Drain,
+    /// Drop queued calls without replaying game UI callbacks (process shutdown)
+    /// and release mesh handles.
+    Discard,
+}
+
 /// Private internal seam isolating native game memory/calls, Win32 waits, and
 /// D3D9 queries underneath [`FrameTurnCoordinator`].
 pub(super) trait FrameHost {
@@ -88,6 +101,7 @@ pub(super) trait FrameHost {
     fn reset_camera_dt(&mut self);
     fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool);
     fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant) -> bool;
+    fn note_l1_skipped(&mut self);
     fn replay_deferred(&mut self);
     fn world_ptr(&self) -> usize;
     fn single_player_session(&self, idler: usize) -> Option<(usize, usize)>;
@@ -109,7 +123,7 @@ pub(super) trait FrameHost {
     fn end_main_turn(&mut self, turn: MainWorldTurn, dispatch: Option<SimJob>);
     fn draw_staged_full(&mut self, idler: usize, draw_started: Instant);
     fn quiesce_gate(&mut self, on_main: bool);
-    fn cleanup_after_quiesce(&mut self, on_main: bool, drain_deferred: bool);
+    fn cleanup_after_quiesce(&mut self, on_main: bool, deferred: DeferredCleanup);
 }
 
 /// Coordinates main-thread frame turns (L1, L2, and full day-boundary/paused),
@@ -169,6 +183,7 @@ impl FrameTurnCoordinator {
     /// autosave undisturbed.
     fn run_l1(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize, skip_pacing: bool) {
         if !skip_pacing && matches!(self.pace_l1(host, config), PaceOutcome::SkipDraw) {
+            host.note_l1_skipped();
             return;
         }
 
@@ -179,6 +194,7 @@ impl FrameTurnCoordinator {
                 self.update_camera_l1(host, idler);
             }
             if !skip_pacing && (host.has_l2_pending() || !host.is_sim_busy()) {
+                host.note_l1_skipped();
                 return (false, false, true);
             }
             let held = host.crossing_held_back();
@@ -457,7 +473,7 @@ impl FrameTurnCoordinator {
         if on_main {
             self.pacing.borrow_mut().clear();
         }
-        host.cleanup_after_quiesce(on_main, drain_deferred);
+        host.cleanup_after_quiesce(on_main, if drain_deferred { DeferredCleanup::Drain } else { DeferredCleanup::Keep });
     }
 
     /// Runs the unified post-stop cleanup after shutdown has stopped and
@@ -476,7 +492,7 @@ impl FrameTurnCoordinator {
             }
             self.pacing.borrow_mut().clear();
         }
-        host.cleanup_after_quiesce(on_main, true);
+        host.cleanup_after_quiesce(on_main, DeferredCleanup::Discard);
     }
 }
 
@@ -647,6 +663,7 @@ mod tests {
                 false
             }
         }
+        fn note_l1_skipped(&mut self) {}
         fn replay_deferred(&mut self) {
             self.events.push("replay_deferred");
         }
@@ -744,9 +761,13 @@ mod tests {
         fn quiesce_gate(&mut self, _: bool) {
             self.events.push("quiesce_gate");
         }
-        fn cleanup_after_quiesce(&mut self, _: bool, _: bool) {
+        fn cleanup_after_quiesce(&mut self, _: bool, deferred: DeferredCleanup) {
             self.prepared = 0;
-            self.events.push("cleanup_after_quiesce");
+            self.events.push(match deferred {
+                DeferredCleanup::Keep => "cleanup_after_quiesce_keep",
+                DeferredCleanup::Drain => "cleanup_after_quiesce",
+                DeferredCleanup::Discard => "cleanup_after_quiesce_discard",
+            });
         }
     }
 
@@ -978,5 +999,14 @@ mod tests {
         assert_eq!(host.last_begin, Some((true, None)));
         assert_eq!(host.events.first(), Some(&"acquire_pres"));
         assert_eq!(host.events.last(), Some(&"release_pres"));
+    }
+
+    #[test]
+    fn finish_stop_discards_deferred_queue_instead_of_replaying_ui() {
+        let t0 = Instant::now();
+        let turn = FrameTurnCoordinator::new(t0);
+        let mut host = MockHost::new(&turn, t0);
+        turn.finish_stop(&mut host, true);
+        assert_eq!(host.events, ["cleanup_after_quiesce_discard"]);
     }
 }

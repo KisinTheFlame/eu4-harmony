@@ -1,6 +1,519 @@
 {
   "releases": [
     {
+      "version": "1.3.6",
+      "languages": {
+        "english": {
+          "summary": "Fixes a startup crash when using custom bitmap font mods that include kerning entries after non-ASCII characters.",
+          "highlights": [
+            {
+              "title": "Harmony fix: startup crash with custom bitmap font mods",
+              "detail": "Fixed an issue where custom bitmap fonts (.fnt files) containing kerning entries after non-ASCII characters (such as certain Chinese or CJK font mods) could crash the game while loading graphics before reaching the main menu."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige un plantage au démarrage avec certains mods de polices bitmap contenant des règles de crénage après des caractères non-ASCII.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : plantage au démarrage avec certains mods de police bitmap",
+              "detail": "Correction d'un problème où les polices bitmap personnalisées (fichiers .fnt) contenant des entrées de crénage (kerning) après des caractères non-ASCII pouvaient faire planter le jeu pendant le chargement graphique avant le menu principal."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt einen Startabsturz bei benutzerdefinierten Bitmap-Schriftart-Mods mit Kerning-Einträgen nach Nicht-ASCII-Zeichen.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: Startabsturz bei benutzerdefinierten Bitmap-Schriftart-Mods",
+              "detail": "Ein Problem wurde behoben, bei dem benutzerdefinierte Bitmap-Schriftarten (.fnt-Dateien) mit Kerning-Einträgen nach Nicht-ASCII-Zeichen (z. B. bestimmte CJK-Schriftart-Mods) das Spiel beim Laden der Grafiken vor dem Hauptmenü zum Absturz bringen konnten."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige un cierre al iniciar con ciertos mods de fuentes de mapa de bits que incluyen datos de kerning tras caracteres no ASCII.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: cierre al iniciar con mods de fuentes de mapa de bits",
+              "detail": "Se ha corregido un problema por el que las fuentes de mapa de bits personalizadas (archivos .fnt) con entradas de kerning después de caracteres no ASCII podían provocar un cierre inesperado durante la carga de gráficos antes del menú principal."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复部分包含字距信息的自定义非英文位图字体 Mod 在启动加载时闪退的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：部分自定义位图字体 Mod 启动加载时闪退",
+              "detail": "修复了一个问题，曾导致部分在非英文字符后包含字距调整（kerning）信息的自定义位图字体（.fnt）Mod（例如部分中文地图或界面字体 Mod）在进入主菜单前的图形加载阶段闪退。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復部分包含字距資訊的自訂非英文字點陣字型 Mod 在啟動載入時閃退的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：部分自訂點陣字型 Mod 啟動載入時閃退",
+              "detail": "修復了一個問題，曾導致部分在非英文字元後包含字距調整（kerning）資訊的自訂點陣字型（.fnt）Mod（例如部分中文地圖或介面字型 Mod）在進入主選單前的圖形載入階段閃退。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "非 ASCII 文字の後にカーニング情報を含むカスタムビットマップフォント Mod 使用時の起動クラッシュを修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：カスタムビットマップフォント Mod での起動クラッシュ",
+              "detail": "非 ASCII 文字の後にカーニング（kerning）定義を含むカスタムビットマップフォント（.fnt）Mod（一部の中国語・CJK フォント Mod など）を使用した際、メインメニュー前のグラフィック読み込み中にクラッシュする問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "비-ASCII 문자 뒤에 커닝 정보가 포함된 사용자 지정 비트맵 글꼴 모드 사용 시 시작 중 충돌하던 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 사용자 지정 비트맵 글꼴 모드의 시작 충돌",
+              "detail": "비-ASCII 문자 뒤에 커닝(kerning) 항목이 포함된 사용자 지정 비트맵 글꼴(.fnt 파일, 일부 CJK 글꼴 모드 등)을 사용할 때 메인 메뉴 진입 전 그래픽 로딩 단계에서 게임이 충돌하던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.3.5",
+      "languages": {
+        "english": {
+          "summary": "Fixes extended Latin, Greek, Cyrillic, and other special characters encoded with legacy three-byte escapes in language mods and saves.",
+          "highlights": [
+            {
+              "title": "Harmony fix: legacy-escaped special characters in language mods and saves",
+              "detail": "Fixed an issue where extended Latin, Greek, Cyrillic, and other characters encoded with legacy three-byte escapes in language mods or saves decoded into private-use code points instead of real Unicode characters (plain UTF-8 files are unaffected)."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige l'affichage des caractères latins étendus, grecs, cyrilliques et autres caractères spéciaux dans les mods de langue et sauvegardes à échappement hérité.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : caractères spéciaux à échappement hérité",
+              "detail": "Correction d'un problème où les caractères latins étendus, grecs, cyrilliques et autres encodés via d'anciennes séquences d'échappement sur trois octets dans des mods de langue ou sauvegardes étaient décodés en zone privée au lieu de vrais caractères Unicode (les fichiers UTF-8 purs ne sont pas affectés)."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt die Darstellung erweiterter lateinischer, griechischer, kyrillischer und weiterer Sonderzeichen in Sprach-Mods und Spielständen mit älteren 3-Byte-Escapes.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: Sonderzeichen in Sprach-Mods und Spielständen mit Legacy-Escapes",
+              "detail": "Ein Problem wurde behoben, bei dem erweiterte lateinische, griechische, kyrillische und weitere Zeichen mit älteren 3-Byte-Escape-Sequenzen in Sprach-Mods oder Spielständen als Private-Use-Codepunkte statt als echte Unicode-Zeichen dekodiert wurden (reine UTF-8-Dateien bleiben unverändert)."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige la visualización de caracteres latinos extendidos, griegos, cirílicos y otros caracteres especiales en mods de idioma y partidas con escapes heredados.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: caracteres especiales con escapes heredados",
+              "detail": "Se ha corregido un problema por el que caracteres latinos extendidos, griegos, cirílicos y otros codificados con escapes heredados de tres bytes en mods de idioma o partidas guardadas se decodificaban como puntos de código de uso privado en lugar de caracteres Unicode reales (los archivos UTF-8 puros no se ven afectados)."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复采用旧式三字节转义编码的语言 Mod 与存档中部分扩展拉丁、希腊和西里尔等字符显示异常的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：旧式编码汉化 Mod 与存档中的特殊拉丁/西里尔等字符显示异常",
+              "detail": "修复了一个问题，曾导致采用旧式三字节转义编码的语言 Mod 或存档中，部分扩展拉丁字母、希腊/西里尔等字符会被解码为私有区字符而无法正常显示；现在会还原为正确的 Unicode 字符（纯 UTF-8 文件不受影响）。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復採用舊式三位元組轉義編碼的語言 Mod 與存檔中部分擴展拉丁、希臘與西里爾等字元顯示異常的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：舊式編碼語言 Mod 與存檔中的特殊拉丁/西里爾等字元顯示異常",
+              "detail": "修復了一個問題，曾導致採用舊式三位元組轉義編碼的語言 Mod 或存檔中，部分擴展拉丁字母、希臘/西里爾等字元會被解碼為私有區字元而無法正常顯示；現在會還原為正確的 Unicode 字元（純 UTF-8 檔案不受影響）。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "従来の 3 バイトエスケープを使う言語 Mod やセーブデータで、拡張ラテン文字・ギリシャ文字・キリル文字などが正しく表示されない問題を修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：従来エスケープの言語 Mod・セーブにおける特殊文字表示",
+              "detail": "従来の 3 バイトエスケープ形式で記述された言語 Mod やセーブデータに含まれる拡張ラテン文字・ギリシャ文字・キリル文字などが、正しい Unicode 文字ではなく私用領域コードポイントとしてデコードされてしまう問題を修正しました（通常の UTF-8 ファイルには影響しません）。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "구식 3바이트 이스케이프를 사용하는 언어 모드와 저장 게임에서 확장 라틴·그리스·키릴 문자 등이 정상 표시되지 않던 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 구식 이스케이프 언어 모드·저장 게임의 특수 문자 표시",
+              "detail": "구식 3바이트 이스케이프 인코딩을 사용하는 언어 모드나 저장 게임에서 확장 라틴 문자, 그리스 문자, 키릴 문자 등이 올바른 유니코드 문자가 아닌 사용자 지정 영역 코드 포인트로 디코딩되던 문제를 수정했습니다(일반 UTF-8 파일은 영향을 받지 않습니다)."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.3.4",
+      "languages": {
+        "english": {
+          "summary": "Fixes a startup crash with mods that reference UTF-8 file paths containing accented characters.",
+          "highlights": [
+            {
+              "title": "Harmony fix: mod startup crash on accented UTF-8 file paths",
+              "detail": "Fixed an issue where mods referencing UTF-8 file paths with accented characters (such as country files with umlauts or diacritics) could fail to open those files and crash during loading, while keeping accented-letter search matching intact."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige un plantage au chargement avec les mods référençant des chemins de fichiers UTF-8 contenant des caractères accentués.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : plantage au chargement sur les chemins UTF-8 accentués",
+              "detail": "Correction d'un problème où les mods référençant des chemins de fichiers UTF-8 contenant des lettres accentuées (comme des fichiers de pays avec trémas ou diacritiques) ne parvenaient pas à les ouvrir et faisaient planter le chargement, tout en conservant la recherche insensible aux accents."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt einen Absturz beim Laden von Mods, die auf UTF-8-Dateipfade mit Umlauten oder Akzentzeichen verweisen.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: Mod-Absturz beim Laden akzentuierter UTF-8-Dateipfade",
+              "detail": "Ein Problem wurde behoben, bei dem Mods mit Verweisen auf UTF-8-Dateipfade mit Umlauten oder Akzentzeichen (etwa Länderdateien) diese Dateien nicht öffnen konnten und beim Laden abstürzten, während die akzentunabhängige Suche weiterhin funktioniert."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige un cierre inesperado al cargar mods que referencian rutas de archivo UTF-8 con letras acentuadas.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: cierre al cargar mods con rutas UTF-8 acentuadas",
+              "detail": "Se ha corregido un problema por el que los mods que referenciaban rutas de archivo UTF-8 con caracteres acentuados (como archivos de países con diéresis o tildes) no podían abrir esos archivos y cerraban el juego al cargar, manteniendo intacta la búsqueda sin acentos."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复部分 Mod 引用含重音字母的 UTF-8 文件路径时在加载阶段闪退的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：带重音字母的 Mod 文件路径导致加载闪退",
+              "detail": "修复了一个问题，曾导致 Mod 脚本中引用含重音字母等 UTF-8 字符的文件路径（例如带特殊拉丁字母的国家定义文件）时无法打开文件并在加载阶段闪退，同时保留了搜索框忽略重音字母的匹配能力。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復部分 Mod 引用含重音字母的 UTF-8 檔案路徑時在載入階段閃退的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：帶重音字母的 Mod 檔案路徑導致載入閃退",
+              "detail": "修復了一個問題，曾導致 Mod 腳本中引用含重音字母等 UTF-8 字元的檔案路徑（例如帶特殊拉丁字母的國家定義檔案）時無法開啟檔案並在載入階段閃退，同時保留了搜尋框忽略重音字母的匹配能力。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "アクセント記号付き文字を含む UTF-8 ファイルパスを参照する Mod で起動時にクラッシュする問題を修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：アクセント付き UTF-8 パスを含む Mod の起動クラッシュ",
+              "detail": "ウムラウトなどのアクセント付き文字を含む UTF-8 ファイルパスを参照する Mod（国定義ファイルなど）でファイルを開けずロード中にクラッシュする問題を修正し、検索欄でのアクセント無視検索も維持しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "악센트 문자가 포함된 UTF-8 파일 경로를 참조하는 모드에서 로딩 중 충돌하던 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 악센트 UTF-8 파일 경로를 사용하는 모드의 로딩 충돌",
+              "detail": "움라우트나 악센트 문자가 포함된 UTF-8 파일 경로(예: 국가 정의 파일)를 참조하는 모드에서 파일을 열지 못해 로딩 중 충돌하던 문제를 수정했으며, 검색창의 악센트 무시 검색 기능도 그대로 유지했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.3.3",
+      "languages": {
+        "english": {
+          "summary": "Fixes extension button positioning and scaling when using 2K/4K UI scaling or UI overhaul mods.",
+          "highlights": [
+            {
+              "title": "Harmony fix: extension buttons with UI scaling and overhaul mods",
+              "detail": "Fixed an issue where mod buttons added to the bottom-right strip or army panel could overlap vanilla buttons or hide behind the panel when using 2K/4K UI scaling or UI overhaul mods."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige le placement et la mise à l'échelle des boutons d'extensions avec les mods d'interface 2K/4K ou de refonte de l'UI.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : boutons d'extensions avec les mods d'interface",
+              "detail": "Correction d'un problème où les boutons ajoutés par les mods dans la barre en bas à droite ou le panneau d'armée pouvaient chevaucher des boutons du jeu de base ou se cacher derrière le panneau avec des mods d'échelle 2K/4K ou de refonte d'interface."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt Positionierung und Skalierung von Erweiterungsschaltflächen bei 2K/4K-UI-Skalierungs- und UI-Overhaul-Mods.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: Erweiterungsschaltflächen bei UI-Skalierungs- und Overhaul-Mods",
+              "detail": "Ein Problem wurde behoben, bei dem durch Mods hinzugefügte Schaltflächen in der Leiste unten rechts oder im Armeefenster bei 2K/4K-UI-Skalierungs- oder UI-Overhaul-Mods die Originalschaltflächen überlappen oder hinter dem Fenster verschwinden konnten."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige la posición y el escalado de los botones de extensiones al usar mods de escala 2K/4K o de rediseño de interfaz.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: botones de extensiones con mods de interfaz",
+              "detail": "Se ha corregido un problema por el que los botones añadidos por mods en la barra inferior derecha o el panel de ejército podían solaparse con los botones originales u ocultarse detrás del panel al usar mods de escala 2K/4K o de rediseño de interfaz."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复在 2K/4K 界面缩放或界面重做 Mod 下扩展按钮错位和被遮挡的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：适配界面缩放与界面重做 Mod 的扩展按钮位置",
+              "detail": "修复了一个问题，曾导致使用 2K/4K 界面缩放或界面重做 Mod 时，和鸣扩展在右下角按钮栏和军队面板中新增的按钮会与原版按钮重叠，或被军队面板遮挡在后方。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復在 2K/4K 介面縮放或介面重做 Mod 下擴充按鈕錯位與被遮擋的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：適配介面縮放與介面重做 Mod 的擴充按鈕位置",
+              "detail": "修復了一個問題，曾導致使用 2K/4K 介面縮放或介面重做 Mod 時，和鳴擴充在右下角按鈕列與軍隊面板中新增的按鈕會與原版按鈕重疊，或被軍隊面板遮擋在後方。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "2K/4K などの UI スケーリングや UI オーバーホール Mod 使用時の拡張ボタン位置とサイズを修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：UI スケーリング・UI 改変 Mod での拡張ボタン配置",
+              "detail": "2K/4K などの UI スケーリング Mod や UI オーバーホール Mod を使用した際、右下バーや陸軍パネルに追加された拡張ボタンがバニラのボタンと重なったり、パネルの背後に隠れたりする問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "2K/4K UI 스케일링 및 UI 개편 모드 사용 시 확장 버튼 위치와 크기 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: UI 스케일링·개편 모드에서의 확장 버튼 배치",
+              "detail": "2K/4K UI 스케일링 모드나 UI 개편 모드를 사용할 때 우측 하단 버튼 줄이나 군대 패널에 추가된 확장 버튼이 바닐라 버튼과 겹치거나 패널 뒤에 가려지던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "version": "1.3.2",
+      "languages": {
+        "english": {
+          "summary": "Lower ongoing base-game memory usage plus stability fixes for 1.3.0 loading speed-ups, monthly ticks, shutdown cleanup, and main-menu achievement sync.",
+          "highlights": [
+            {
+              "title": "Lower base-game memory usage",
+              "detail": "Further reduced EU4's ongoing memory usage across vanilla and large mods by deduplicating script scope names, compacting trigger switch data, and committing the game's large temporary scratch buffer only while needed."
+            },
+            {
+              "title": "Harmony fix: loading speed-ups and save-switching stability",
+              "detail": "Fixed an issue where the 1.3.0 loading speed-ups could mishandle non-ASCII texture paths, failed save loads, or edge-case save parsing when switching between saves."
+            },
+            {
+              "title": "Harmony fix: monthly tick speed-up edge cases",
+              "detail": "Fixed an issue where end-of-month speed-ups could handle dynamic country tags, unusual upkeep modifiers, or timeout fallbacks incorrectly."
+            },
+            {
+              "title": "Harmony fix: clean shutdown and background saves",
+              "detail": "Fixed an issue where queued interface callbacks, log writes, or ongoing background save compression could interfere with exiting or restarting the game."
+            },
+            {
+              "title": "Harmony fix: achievements on main-menu direct loads",
+              "detail": "Fixed an issue where loading a save directly from the main menu could keep a stale country tag from the last session and disable achievements."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Réduction supplémentaire de la mémoire utilisée par le jeu et corrections de stabilité pour le chargement 1.3.0, les fins de mois, la fermeture et les succès au chargement depuis le menu.",
+          "highlights": [
+            {
+              "title": "Mémoire utilisée par le jeu encore réduite",
+              "detail": "Réduction supplémentaire de la consommation mémoire d'EU4 en jeu de base comme avec de gros mods grâce à la déduplication des noms de portée, au stockage compact des commutateurs et à l'allocation à la demande du grand tampon temporaire du jeu."
+            },
+            {
+              "title": "Correction de Harmony : stabilité du chargement et du changement de sauvegarde",
+              "detail": "Correction d'un problème où les accélérations de chargement de la 1.3.0 pouvaient mal gérer les chemins de textures non-ASCII, les échecs de chargement ou certains cas particuliers d'analyse de sauvegarde."
+            },
+            {
+              "title": "Correction de Harmony : cas limites des fins de mois accélérées",
+              "detail": "Correction d'un problème où les accélérations de fin de mois pouvaient mal gérer les pays créés dynamiquement, certains modificateurs d'entretien ou les retours de secours après expiration."
+            },
+            {
+              "title": "Correction de Harmony : fermeture propre et sauvegardes en arrière-plan",
+              "detail": "Correction d'un problème où des rappels d'interface en attente, des écritures de journaux ou une compression de sauvegarde en arrière-plan pouvaient perturber la fermeture ou le redémarrage du jeu."
+            },
+            {
+              "title": "Correction de Harmony : succès lors du chargement direct depuis le menu principal",
+              "detail": "Correction d'un problème où le chargement direct d'une sauvegarde depuis le menu principal pouvait conserver l'étiquette du pays précédent et désactiver les succès."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Geringerer Speicherverbrauch des Hauptspiels sowie Stabilitätskorrekturen für Ladebeschleunigungen aus 1.3.0, Monatswechsel, das Beenden und die Errungenschaftsprüfung im Hauptmenü.",
+          "highlights": [
+            {
+              "title": "Geringerer Speicherverbrauch des Spiels",
+              "detail": "Der laufende Arbeitsspeicherbedarf von EU4 wurde für das Grundspiel und große Mods weiter gesenkt, indem Skript-Scope-Namen dedupliziert, Trigger-Switch-Daten kompakt gespeichert und der große temporäre Spielpuffer nur bei Bedarf reserviert werden."
+            },
+            {
+              "title": "Harmony-Korrektur: Stabilität beim Laden und Wechseln von Spielständen",
+              "detail": "Ein Problem wurde behoben, bei dem die Ladebeschleunigungen aus 1.3.0 Nicht-ASCII-Texturpfade, fehlgeschlagene Ladevorgänge oder Sonderfälle beim Einlesen von Spielständen fehlerhaft behandeln konnten."
+            },
+            {
+              "title": "Harmony-Korrektur: Sonderfälle bei beschleunigten Monatswechseln",
+              "detail": "Ein Problem wurde behoben, bei dem die Monatswechsel-Beschleunigungen dynamische Länder-Tags, ungewöhnliche Unterhaltsmodifikatoren oder Timeout-Fallbacks falsch verarbeiten konnten."
+            },
+            {
+              "title": "Harmony-Korrektur: Sauberes Beenden und Hintergrund-Speichervorgänge",
+              "detail": "Ein Problem wurde behoben, bei dem ausstehende Oberflächen-Rückrufe, Protokollschreibvorgänge oder laufende Hintergrund-Speicherkompression das Beenden oder Neustarten des Spiels stören konnten."
+            },
+            {
+              "title": "Harmony-Korrektur: Errungenschaften beim Direktladen im Hauptmenü",
+              "detail": "Ein Problem wurde behoben, bei dem das direkte Laden eines Spielstands aus dem Hauptmenü ein altes Länder-Tag aus der vorherigen Sitzung behalten und Errungenschaften deaktivieren konnte."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Menor consumo de memoria del juego base y correcciones de estabilidad para las aceleraciones de carga de la 1.3.0, los cambios de mes, el cierre y los logros desde el menú principal.",
+          "highlights": [
+            {
+              "title": "Menor consumo de memoria del juego base",
+              "detail": "Se redujo aún más el uso continuo de memoria de EU4 tanto en el juego base como con mods grandes al deduplicar nombres de ámbito de scripts, compactar datos de interruptores y reservar el gran búfer temporal del juego solo cuando hace falta."
+            },
+            {
+              "title": "Corrección de Harmony: estabilidad al cargar y cambiar partidas guardadas",
+              "detail": "Se ha corregido un problema por el que las aceleraciones de carga de la 1.3.0 podían gestionar mal rutas de texturas no ASCII, cargas fallidas o casos especiales al leer partidas guardadas."
+            },
+            {
+              "title": "Corrección de Harmony: casos límite en la aceleración de fin de mes",
+              "detail": "Se ha corregido un problema por el que las aceleraciones de fin de mes podían gestionar de forma incorrecta etiquetas de países dinámicos, modificadores de mantenimiento poco comunes o los respaldos por tiempo de espera."
+            },
+            {
+              "title": "Corrección de Harmony: cierre limpio y guardados en segundo plano",
+              "detail": "Se ha corregido un problema por el que llamadas de interfaz pendientes, escrituras de registro o la compresión de guardados en segundo plano podían interferir al salir o reiniciar el juego."
+            },
+            {
+              "title": "Corrección de Harmony: logros al cargar directamente desde el menú principal",
+              "detail": "Se ha corregido un problema por el que cargar una partida directamente desde el menú principal podía conservar la etiqueta de país de la sesión anterior y desactivar los logros."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "进一步降低游戏本体常驻内存占用，并修复 1.3.0 读档加速、月底加速、退出收尾与主菜单直读成就校验等稳定性问题。",
+          "highlights": [
+            {
+              "title": "降低游戏本体常驻内存占用",
+              "detail": "通过复用重复脚本作用域名称、紧凑存储条件分支数据以及按需分配游戏大块临时缓存，进一步降低原版与大型 Mod 运行时的内存占用。"
+            },
+            {
+              "title": "和鸣修复：读档加速与切换存档稳定性",
+              "detail": "修复了一个问题，曾导致 1.3.0 新增的读档加速在遇到非英文贴图路径、读档失败回退或特殊存档解析时出现异常。"
+            },
+            {
+              "title": "和鸣修复：月底加速的边界情况",
+              "detail": "修复了一个问题，曾导致月底加速在遇到动态生成国家、特殊维护费修正或超时回退时处理异常。"
+            },
+            {
+              "title": "和鸣修复：退出与重启时的收尾稳定性",
+              "detail": "修复了一个问题，曾导致退出或重启游戏时，排队的界面回调、日志写入或后台存档压缩未能干净收尾。"
+            },
+            {
+              "title": "和鸣修复：主菜单直接读档时的成就校验",
+              "detail": "修复了一个问题，曾导致从主菜单直接加载存档时可能残留上一局的国家标签，从而意外禁用成就。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "進一步降低遊戲本體常駐記憶體佔用，並修復 1.3.0 讀檔加速、月底加速、退出收尾與主選單直讀成就校驗等穩定性問題。",
+          "highlights": [
+            {
+              "title": "降低遊戲本體常駐記憶體佔用",
+              "detail": "透過複用重複腳本作用域名稱、緊湊儲存條件分支資料以及按需分配遊戲大塊暫存緩衝區，進一步降低原版與大型 Mod 執行時的記憶體佔用。"
+            },
+            {
+              "title": "和鳴修復：讀檔加速與切換存檔穩定性",
+              "detail": "修復了一個問題，曾導致 1.3.0 新增的讀檔加速在遇到非英文貼圖路徑、讀檔失敗回退或特殊存檔解析時出現異常。"
+            },
+            {
+              "title": "和鳴修復：月底加速的邊界情況",
+              "detail": "修復了一個問題，曾導致月底加速在遇到動態生成國家、特殊維護費修正或逾時回退時處理異常。"
+            },
+            {
+              "title": "和鳴修復：退出與重啟時的收尾穩定性",
+              "detail": "修復了一個問題，曾導致退出或重啟遊戲時，排隊的介面回呼、日誌寫入或背景存檔壓縮未能乾淨收尾。"
+            },
+            {
+              "title": "和鳴修復：主選單直接讀檔時的成就校驗",
+              "detail": "修復了一個問題，曾導致從主選單直接載入存檔時可能殘留上一局的國家標籤，從而意外停用成就。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "ゲーム本体の常駐メモリ使用量をさらに削減し、1.3.0 のロード高速化・月末処理・終了時の後始末・メインメニュー直読時の実績判定に関する安定性を修正しました。",
+          "highlights": [
+            {
+              "title": "ゲーム本体のメモリ使用量をさらに削減",
+              "detail": "スクリプトのスコープ名共有、条件分岐データの省メモリ化、大容量一時バッファのオンデマンド確保により、バニラおよび大型 Mod での常駐メモリ使用量をさらに減らしました。"
+            },
+            {
+              "title": "Harmony の修正：ロード高速化とセーブ切替の安定性",
+              "detail": "1.3.0 のロード高速化において、非 ASCII のテクスチャパス、ロード失敗時の復旧、または特殊なセーブ解析を正しく扱えない場合がある問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：月末高速化の境界ケース",
+              "detail": "月末の高速化処理で動的生成国家、特殊な維持費補正、またはタイムアウト時のフォールバックが正しく処理されない場合がある問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：終了・再起動時のクリーンアップ",
+              "detail": "ゲームの終了や再起動時に、待機中の UI コールバック、ログ書き込み、またはバックグラウンドのセーブ圧縮が干渉する問題を修正しました。"
+            },
+            {
+              "title": "Harmony の修正：メインメニュー直読時の実績判定",
+              "detail": "メインメニューから直接セーブデータを読み込んだ際、前のセッションの国タグが残って実績が無効化される場合がある問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "게임 본체의 상주 메모리 사용량을 추가로 줄이고, 1.3.0 로딩 가속·월말 처리·종료 정리·메인 메뉴 직접 불러오기 업적 동기화의 안정성 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "게임 본체 메모리 사용량 추가 절감",
+              "detail": "스크립트 스코프 이름 중복 제거, 조건 분기 데이터 압축 저장, 대형 임시 버퍼의 필요 시 할당을 통해 바닐라 및 대형 모드 실행 시 메모리 사용량을 더욱 줄였습니다."
+            },
+            {
+              "title": "Harmony 수정: 로딩 가속 및 저장 게임 전환 안정성",
+              "detail": "1.3.0 로딩 가속 기능에서 비-ASCII 텍스처 경로, 불러오기 실패 복구 또는 특수 저장 파일 구문 분석을 잘못 처리하던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 월말 가속 경계 조건",
+              "detail": "월말 가속 처리 중 동적 생성 국가, 특수 유지비 보정 또는 시간 초과 폴백이 올바르게 동작하지 않던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 종료 및 재시작 시 정리 안정성",
+              "detail": "게임 종료나 재시작 시 대기 중인 인터페이스 콜백, 로그 기록 또는 백그라운드 저장 압축이 방해가 되던 문제를 수정했습니다."
+            },
+            {
+              "title": "Harmony 수정: 메인 메뉴 직접 불러오기 업적 검증",
+              "detail": "메인 메뉴에서 저장 게임을 바로 불러올 때 이전 세션의 국가 태그가 남아 업적이 비활성화되던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.1",
       "languages": {
         "english": {

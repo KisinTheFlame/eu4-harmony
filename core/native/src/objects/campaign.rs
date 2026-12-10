@@ -99,6 +99,9 @@ pub mod functions {
     /// `CWorld::DailyUpdate(world)`: advances the campaign by one day.
     pub const DAILY_UPDATE: usize = 0x758430;
     pub const DAILY_UPDATE_BYTES: &str = "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57 48";
+    /// Autosave entry point (`()`) tail-called by `CInGameIdler::CheckAutoSave`.
+    pub const DO_AUTOSAVE: usize = 0x5cbb00;
+    pub const DO_AUTOSAVE_BYTES: &str = "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83";
     /// Local non-ironman save (`(save_context)`).
     pub const LOCAL_SAVE: usize = 0x5c6500;
     pub const LOCAL_SAVE_BYTES: &str = "48 89 5c 24 10 48 89 74 24 18 57 41 54 41 55";

@@ -20,7 +20,9 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         application,
-        campaign::{classes as campaign_classes, countries as country_list, country as country_fields, globals, map_manager as manager_fields, world, Tag},
+        campaign::{
+            achievements, classes as campaign_classes, countries as country_list, country as country_fields, globals, map_manager as manager_fields, world, Tag,
+        },
         gui::{classes as gui_classes, main_menu},
         setup,
     },
@@ -503,6 +505,15 @@ fn load_now(m: &Memory, frontend: usize, path: &str, player: Tag) -> Result<()> 
     set_text(m, page + setup::SAVE_PATH, path.as_bytes())?;
     m.write(page + setup::CLOUD_SAVE, &[0])?;
     m.write(page + setup::SAVE_PLAYER, &player.0.to_le_bytes())?;
+    // Match vanilla `0x1130bb0` (`0x1130c4d`): update `achievements+0x80` to the
+    // save's expected player tag (or `---` for observer) so a stale tag from
+    // `continue_game.json` on the main menu cannot disable achievements.
+    if let Ok(achievements_ptr) = m.ptr(m.at(globals::ACHIEVEMENTS)) {
+        if achievements_ptr != 0 {
+            let expected = if player.normal() { player.0 } else { achievements::EMPTY_PLAYER_TAG };
+            m.write(achievements_ptr + achievements::PLAYER_TAG, &expected.to_le_bytes())?;
+        }
+    }
     CHOOSE_SAVE.call(m, [page])?;
     let chosen = |why: String| format!("{why}; the game still reads the save into the main menu's world, which starts no game");
     SET_PLAYER.call(m, [world, player.0 as usize]).map_err(chosen)?;

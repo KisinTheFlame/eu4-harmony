@@ -55,7 +55,7 @@ const SOUND_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 const UI_TEXTURE_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 /// Maximum time shutdown waits for an in-flight background save compression
 /// (such as an ironman exit save) before `ExitProcess`.
-const SAVE_DRAIN_LIMIT: Duration = Duration::from_secs(5);
+const SAVE_DRAIN_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct PhaseClock {
@@ -129,7 +129,7 @@ trait ShutdownTargets {
     fn detach_window_input(&mut self);
     fn drain_sound(&mut self, limit: Duration) -> bool;
     fn drain_ui_textures(&mut self, limit: Duration) -> bool;
-    fn drain_background_saves(&mut self, limit: Duration);
+    fn drain_background_saves(&mut self, limit: Duration) -> bool;
     fn join_trigger_free(&mut self);
     fn stop_dir_watchers(&mut self) -> usize;
     fn checkpoint_logs(&mut self);
@@ -172,8 +172,8 @@ impl ShutdownTargets for LiveTargets {
     fn drain_ui_textures(&mut self, limit: Duration) -> bool {
         eu4_harmony_core_speed::loading::ui_textures::shutdown(limit)
     }
-    fn drain_background_saves(&mut self, limit: Duration) {
-        let _ = eu4_harmony_core_speed::saving::background::wait_within(limit);
+    fn drain_background_saves(&mut self, limit: Duration) -> bool {
+        eu4_harmony_core_speed::saving::background::wait_within(limit)
     }
     fn join_trigger_free(&mut self) {
         eu4_harmony_core_speed::loading::trigger_profile::join_background_free();
@@ -182,7 +182,7 @@ impl ShutdownTargets for LiveTargets {
         eu4_harmony_core_speed::loading::listed::stop()
     }
     fn checkpoint_logs(&mut self) {
-        eu4_harmony_core_base::log::checkpoint();
+        eu4_harmony_core_base::log::checkpoint_for_shutdown();
     }
     fn record_log(&mut self, line: String) {
         log!("{line}");
@@ -259,7 +259,10 @@ impl ShutdownCoordinator {
         if !targets.drain_ui_textures(UI_TEXTURE_DRAIN_LIMIT) {
             targets.record_log(format!("shutdown: UI texture preload did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(UI_TEXTURE_DRAIN_LIMIT)));
         }
-        targets.drain_background_saves(SAVE_DRAIN_LIMIT);
+        if !targets.drain_background_saves(SAVE_DRAIN_LIMIT) {
+            targets
+                .record_log(format!("shutdown: background save compression did not finish within {:.0} ms; continuing to PHYSFS_deinit", ms(SAVE_DRAIN_LIMIT)));
+        }
         targets.join_trigger_free();
         let watchers_stopped = targets.stop_dir_watchers();
         let elapsed = targets.now().saturating_duration_since(drain_started);
@@ -352,6 +355,7 @@ mod tests {
         screenshot_drained: bool,
         sound_drained: bool,
         ui_textures_drained: bool,
+        saves_drained: bool,
         leftover_pages: usize,
         watchers_stopped: usize,
         events: Vec<&'static str>,
@@ -365,6 +369,7 @@ mod tests {
                 screenshot_drained: true,
                 sound_drained: true,
                 ui_textures_drained: true,
+                saves_drained: true,
                 leftover_pages: 0,
                 watchers_stopped: 2,
                 events: Vec::new(),
@@ -415,8 +420,9 @@ mod tests {
             self.events.push("drain_ui_textures");
             self.ui_textures_drained
         }
-        fn drain_background_saves(&mut self, _: Duration) {
+        fn drain_background_saves(&mut self, _: Duration) -> bool {
             self.events.push("drain_background_saves");
+            self.saves_drained
         }
         fn join_trigger_free(&mut self) {
             self.events.push("join_trigger_free");
@@ -502,6 +508,7 @@ mod tests {
         targets.screenshot_drained = false;
         targets.sound_drained = false;
         targets.ui_textures_drained = false;
+        targets.saves_drained = false;
 
         coord.on_eos_before(&mut targets);
         coord.on_physfs_deinit_before(&mut targets);
@@ -513,5 +520,6 @@ mod tests {
         assert!(targets.logs.iter().any(|l| l.contains("leaving locked surface intact")));
         assert!(targets.logs.iter().any(|l| l.contains("music PhysFS analysis did not finish")));
         assert!(targets.logs.iter().any(|l| l.contains("UI texture preload did not finish")));
+        assert!(targets.logs.iter().any(|l| l.contains("background save compression did not finish")));
     }
 }

@@ -167,7 +167,7 @@ fn wire_all() {
         // replacement `eu4.exe`, so detach our subclass first and flush final
         // checkpoints before releasing log leases for the new process.
         let _ = render::window_input::detach();
-        base::log::checkpoint();
+        base::log::checkpoint_for_shutdown();
         lua::close_logs();
         base::log::close();
     });
@@ -235,6 +235,7 @@ fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
     dev::validate_speed_plan(native::speed_up::game_path(&render::drawing::SPEED_UP))?;
     points::register_checked(&this_build::declared());
     let installed = points::install(m, &this_build::installed(m)).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Points))?;
+    eu4_harmony_core_speed::loading::fast_lexer::sync_registration();
     dev::after_install();
     Ok(format!("baseline {baseline}: {} dependency points match; {} hooks, {} writes", installed.checked, installed.hooks, installed.writes))
 }

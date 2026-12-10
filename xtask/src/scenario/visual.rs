@@ -16,7 +16,7 @@ use eu4_harmony_remote::{
     session::Session,
     time::TimeRequest,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Decoded 24-bit BGR frame returned by `screenshot.take`.
 #[derive(Clone, Debug)]
@@ -36,6 +36,13 @@ pub struct FrameStats {
     pub mean_luma: f64,
     pub luma_stddev: f64,
     pub non_black_ratio: f64,
+}
+
+impl FrameStats {
+    /// Whether this frame clears the blank/solid-color thresholds.
+    pub fn is_not_blank(&self) -> bool {
+        self.mean_luma >= 8.0 && self.luma_stddev >= 4.0 && self.non_black_ratio >= 0.15
+    }
 }
 
 /// Summary statistics of the top-left player country shield interior.
@@ -75,7 +82,7 @@ impl Frame {
     pub fn assert_not_blank(&self, game: &Game, what: &str) -> Played<FrameStats> {
         let stats = self.stats();
         game.check(
-            stats.mean_luma >= 8.0 && stats.luma_stddev >= 4.0 && stats.non_black_ratio >= 0.15,
+            stats.is_not_blank(),
             format!(
                 "{what}: frame appears blank or flat ({}x{}, mean_luma={:.1}, luma_stddev={:.1}, non_black_ratio={:.3})",
                 stats.width, stats.height, stats.mean_luma, stats.luma_stddev, stats.non_black_ratio
@@ -149,6 +156,20 @@ pub fn capture(game: &mut Game, scale: Option<u32>) -> Played<Frame> {
     let shot: Screenshot = game.ask(&ScreenshotRequest::Take { scale })?;
     let (width, height, bgr) = decode_png_bgr(&shot.image.bytes).map_err(|e| Stop::Failed(format!("decode screenshot: {e}")))?;
     Ok(Frame { width, height, frame_width: shot.frame_width, frame_height: shot.frame_height, bgr })
+}
+
+/// Polls frames briefly until one clears [`FrameStats::is_not_blank`] or
+/// `timeout` elapses, letting main-menu fade-in animations finish before
+/// asserting on the frame.
+pub fn capture_after_fade_in(game: &mut Game, scale: Option<u32>, timeout: Duration) -> Played<Frame> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let frame = capture(game, scale)?;
+        if frame.stats().is_not_blank() || Instant::now() >= deadline {
+            return Ok(frame);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// Asserts that `after` visibly differs from `before`, catching frozen picture

@@ -476,4 +476,68 @@ mod tests {
         listed.sort();
         assert_eq!(listed, real);
     }
+
+    /// The generated Windows version resource parses through System32's
+    /// `VerQueryValueW` with `VS_FIXEDFILEINFO`, `ProductName = "Harmony"`,
+    /// the package version, and `VarFileInfo\Translation`.
+    #[test]
+    fn version_resource_reports_harmony_product_name_and_version() {
+        type VerQueryValueW = unsafe extern "system" fn(*const std::ffi::c_void, *const u16, *mut *const std::ffi::c_void, *mut u32) -> i32;
+
+        let res = include_bytes!(concat!(env!("OUT_DIR"), "/version_info.res"));
+        // 32-byte empty .res header + 32-byte RT_VERSION resource header.
+        let data_size = u32::from_le_bytes(res[32..36].try_into().unwrap()) as usize;
+        let raw_block = &res[64..64 + data_size];
+        // Copy into a 4-byte-aligned buffer as VerQueryValueW expects DWORD alignment
+        // and returns pointers directly into the block.
+        let mut aligned = vec![0u32; data_size.div_ceil(4)];
+        unsafe {
+            std::ptr::copy_nonoverlapping(raw_block.as_ptr(), aligned.as_mut_ptr().cast::<u8>(), data_size);
+        }
+
+        let module = super::forward_module();
+        assert!(!module.is_null());
+        let query: VerQueryValueW = unsafe {
+            let proc = super::GetProcAddress(module, c"VerQueryValueW".as_ptr() as *const u8).expect("System32 version.dll exports VerQueryValueW");
+            std::mem::transmute(proc)
+        };
+
+        let query_raw = |sub_block: &str| -> (*const std::ffi::c_void, usize) {
+            let sub_w: Vec<u16> = sub_block.encode_utf16().chain([0]).collect();
+            let mut ptr: *const std::ffi::c_void = std::ptr::null();
+            let mut len: u32 = 0;
+            let ok = unsafe { query(aligned.as_ptr().cast(), sub_w.as_ptr(), &mut ptr, &mut len) };
+            assert_ne!(ok, 0, "VerQueryValueW failed for {sub_block}");
+            assert!(!ptr.is_null() && len > 0);
+            (ptr, len as usize)
+        };
+
+        let read_string = |sub_block: &str| -> String {
+            let (ptr, len) = query_raw(sub_block);
+            assert!(ptr.cast::<u16>().is_aligned(), "returned UTF-16 pointer for {sub_block} must be aligned");
+            let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u16>(), len) };
+            let trimmed = slice.strip_suffix(&[0]).expect("version string is NUL-terminated");
+            String::from_utf16(trimmed).unwrap()
+        };
+
+        // Root VS_FIXEDFILEINFO (13 DWORDs = 52 bytes).
+        let (fixed_ptr, fixed_len) = query_raw(r"\");
+        assert_eq!(fixed_len, 52);
+        assert!(fixed_ptr.cast::<u32>().is_aligned());
+        let fixed = unsafe { std::slice::from_raw_parts(fixed_ptr.cast::<u32>(), 13) };
+        assert_eq!(fixed[0], 0xFEEF_04BD); // dwSignature
+        assert_eq!(fixed[9], 0x0000_0002); // dwFileType == VFT_DLL
+
+        assert_eq!(read_string(r"\StringFileInfo\040904B0\ProductName"), "Harmony");
+        assert_eq!(read_string(r"\StringFileInfo\040904B0\ProductVersion"), env!("CARGO_PKG_VERSION"));
+        assert_eq!(read_string(r"\StringFileInfo\040904B0\FileVersion"), env!("CARGO_PKG_VERSION"));
+        assert_eq!(read_string(r"\StringFileInfo\040904B0\OriginalFilename"), "version.dll");
+
+        // VarFileInfo\Translation: 4 bytes holding [en-US 0x0409, Unicode 0x04B0].
+        let (tr_ptr, tr_len) = query_raw(r"\VarFileInfo\Translation");
+        assert_eq!(tr_len, 4);
+        assert!(tr_ptr.cast::<u16>().is_aligned());
+        let tr = unsafe { std::slice::from_raw_parts(tr_ptr.cast::<u16>(), 2) };
+        assert_eq!(tr, &[0x0409, 0x04B0]);
+    }
 }

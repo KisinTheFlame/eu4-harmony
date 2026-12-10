@@ -2,6 +2,53 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.6
+
+**Harmony fixes**
+
+- **Startup crash with custom bitmap font mods**: Fixed an issue where custom bitmap fonts (`.fnt` files) containing kerning entries after non-ASCII characters (such as certain Chinese or CJK font mods) could crash the game while loading graphics before reaching the main menu.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.5.
+
+## 1.3.5
+
+**Harmony fixes**
+
+- **Legacy-escaped special characters in language mods and saves**: Fixed an issue where extended Latin, Greek, Cyrillic, and other characters encoded with legacy three-byte escapes in language mods or saves decoded into private-use code points instead of real Unicode characters (plain UTF-8 files are unaffected).
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.4.
+
+## 1.3.4
+
+**Harmony fixes**
+
+- **Mod startup crash on accented UTF-8 file paths**: Fixed an issue where mods referencing UTF-8 file paths with accented characters (such as country files with umlauts or diacritics) could fail to open those files and crash during loading, while keeping accented-letter search matching intact.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.3.
+
+## 1.3.3
+
+**Harmony fixes**
+
+- **Extension buttons with UI scaling and overhaul mods**: Fixed an issue where mod buttons added to the bottom-right strip or army panel could overlap vanilla buttons or hide behind the panel when using 2K/4K UI scaling or UI overhaul mods.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.2.
+
+## 1.3.2
+
+**New features & improvements**
+
+- **Lower base-game memory usage**: Further reduced EU4's ongoing memory usage across vanilla and large mods by deduplicating script scope names, compacting trigger switch data, and committing the game's large temporary scratch buffer only while needed.
+
+**Harmony fixes**
+
+- **Loading speed-ups and save-switching stability**: Fixed an issue where the 1.3.0 loading speed-ups could mishandle non-ASCII texture paths, failed save loads, or edge-case save parsing when switching between saves.
+- **Monthly tick speed-up edge cases**: Fixed an issue where end-of-month speed-ups could handle dynamic country tags, unusual upkeep modifiers, or timeout fallbacks incorrectly.
+- **Clean shutdown and background saves**: Fixed an issue where queued interface callbacks, log writes, or ongoing background save compression could interfere with exiting or restarting the game.
+- **Achievements on main-menu direct loads**: Fixed an issue where loading a save directly from the main menu could keep a stale country tag from the last session and disable achievements.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.1.
+
 ## 1.3.1
 
 **Harmony fixes**

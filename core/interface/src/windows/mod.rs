@@ -274,33 +274,128 @@ pub fn files() -> Vec<eu4_harmony_core_native::physfs::File> {
 /// The framework file of the sprites the definitions use.
 const SPRITES_FILE: &str = "interface/eu4harmony_windows.gfx";
 
-/// The panel button strip's file and window, where entry buttons are
-/// spliced as the game reads it.
-const STRIP_FILE: &str = "interface/menubar.gui";
+/// The panel button strip's window, where entry buttons are spliced as the
+/// game reads the `.gui` file defining it (vanilla `interface/menubar.gui` or
+/// a UI mod's override).
 const STRIP_WINDOW: &str = "floating_buttons";
 
+fn mentions_strip_window(data: &[u8]) -> bool {
+    data.windows(STRIP_WINDOW.len()).any(|bytes| bytes == STRIP_WINDOW.as_bytes())
+}
+
 /// Splices the entry buttons of the windows declared at startup into the
-/// panel button strip; what could not be, as notes. A window whose entry
+/// panel button strip, adapting their geometry and scaling to the active
+/// `.gui` definition; what could not be, as notes. A window whose entry
 /// button an extension reload adds shows it from the next start.
 pub fn splice_entries(plan: &mut eu4_harmony_core_native::splice::Plan) -> Vec<String> {
-    with(|all| {
-        let mut text = String::new();
+    let entries: Vec<live::EntryDecl> = with(|all| {
+        let mut out = Vec::new();
         for d in all.wanted.declared() {
             for w in &d.windows {
                 if let Some(entry) = &w.entry {
-                    text.push_str(&live::entry_fragment(&d.id, &w.name, entry));
+                    out.push(live::EntryDecl {
+                        id: d.id.clone(),
+                        window: w.name.clone(),
+                        sprite: entry.sprite.clone(),
+                        frame: entry.frame,
+                        uses_custom_image: entry.image.is_some(),
+                    });
                 }
             }
         }
-        if !text.is_empty() {
-            plan.add(STRIP_FILE, eu4_harmony_core_native::splice::Addition::Window { window: STRIP_WINDOW.into(), text });
-        }
-        Vec::new()
-    })
+        out
+    });
+    if !entries.is_empty() {
+        plan.add_to_every(
+            "interface/",
+            ".gui",
+            mentions_strip_window,
+            eu4_harmony_core_native::splice::Addition::DynamicEdit {
+                what: "panel button strip entries",
+                edit: std::sync::Arc::new(move |path, text| splice_strip_entries(path, text, &entries)),
+            },
+        );
+    }
+    Vec::new()
+}
+
+fn splice_strip_entries(path: &str, text: &str, entries: &[live::EntryDecl]) -> eu4_harmony_core_base::Result<String> {
+    if !text.contains(STRIP_WINDOW) {
+        return Ok(text.to_string());
+    }
+    let tokens = eu4_harmony_core_base::pdx::tokenize(text);
+    let Some(block) = eu4_harmony_core_base::pdx::find_window(text, &tokens, STRIP_WINDOW) else {
+        return Ok(text.to_string());
+    };
+    let layout = live::StripLayout::from_window(text, &tokens, block);
+    log!(
+        "splice: {STRIP_WINDOW} layout in {path}: first={:?}, step={:?}, bg_offset={:?}, number_offset={:?}, number_size={:?}, image_scale={:?}",
+        layout.first_button,
+        layout.step,
+        layout.background_offset,
+        layout.number_offset,
+        layout.number_size,
+        layout.image_scale
+    );
+    live::record_strip_layout(path, layout.clone());
+    let mut additions = String::new();
+    for decl in entries {
+        additions.push_str(&live::entry_fragment(decl, &layout));
+    }
+    eu4_harmony_core_base::pdx::splice_window(text, STRIP_WINDOW, &additions)
 }
 
 /// The element names of a window's definition: its own, and its game
 /// widgets' by their names, with the mod's prefix.
 fn type_name(id: &str, window: &str) -> String {
     format!("{}{window}", eu4_harmony_core_native::splice::prefix(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_entries_adapt_to_2k_menubar_and_scale_only_custom_images() {
+        let entries = vec![
+            live::EntryDecl {
+                id: "conv-tools".into(),
+                window: "tools".into(),
+                sprite: "GFX_eu4harmony_conv_tools_tools_entry".into(),
+                frame: 1,
+                uses_custom_image: true,
+            },
+            live::EntryDecl {
+                id: "vanilla-sprite".into(),
+                window: "panel".into(),
+                sprite: "GFX_menubar_floating_strip".into(),
+                frame: 2,
+                uses_custom_image: false,
+            },
+        ];
+        let ui_2k = r#"guiTypes = { windowType = { name = "floating_buttons"
+            iconType = { name = "menubar_floating_bg_1" position = { x = -435 y = -43 } Orientation = "LOWER_RIGHT" }
+            instantTextBoxType = { name = "floating_number_1" position = { x = -437 y = -21 } font = "vic_18" maxWidth = 60 maxHeight = 39 Orientation = "LOWER_RIGHT" }
+            guiButtonType = { name = "f_button_1" position = { x = -432 y = -69 } Orientation = "LOWER_RIGHT" }
+            guiButtonType = { name = "f_button_2" position = { x = -486 y = -69 } Orientation = "LOWER_RIGHT" }
+        } }"#;
+        let out = splice_strip_entries("interface/menubar.gui", ui_2k, &entries).unwrap();
+        assert!(
+            out.contains("name = \"eu4harmony_conv_tools_entry_tools_background\" spriteType = \"GFX_menubar_floating_bg\" position = { x = -435 y = -43 }"),
+            "{out}"
+        );
+        assert!(
+            out.contains("name = \"eu4harmony_conv_tools_entry_tools\" position = { x = -432 y = -69 } quadTextureSprite = \"GFX_eu4harmony_conv_tools_tools_entry\" frame = 1 scale = 1.20"),
+            "custom 41x40 entry image scales to match 2K strip: {out}"
+        );
+        assert!(
+            out.contains("name = \"eu4harmony_vanilla_sprite_entry_panel\" position = { x = -432 y = -69 } quadTextureSprite = \"GFX_menubar_floating_strip\" frame = 2 Orientation = \"LOWER_RIGHT\""),
+            "vanilla sprite is not double-scaled: {out}"
+        );
+        assert!(out.contains("maxWidth = 60 maxHeight = 39"), "{out}");
+        assert_eq!(out.matches('{').count(), out.matches('}').count());
+
+        let unrelated = "guiTypes = { # floating_buttons\n\twindowType = { name = \"other\" } }";
+        assert_eq!(splice_strip_entries("interface/other.gui", unrelated, &entries).unwrap(), unrelated);
+    }
 }

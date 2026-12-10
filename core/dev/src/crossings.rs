@@ -1,7 +1,7 @@
-﻿//! Where the day goes into the interface's or the graphics' code (a
+//! Where the day goes into the interface's or the graphics' code (a
 //! developer build with `[crossings] enabled = true`; a player build has none
-//! of this), for the drawing thread: each crossing (GLOSSARY)
-//! a day reaches, by its call stack and how often.
+//! of this), for off-main-thread simulation: each crossing (GLOSSARY)
+//! a day or autosave reaches, by its call stack and how often.
 //!
 //! While the daily update runs on the main thread, between two of the game's
 //! points for a frame inside a day (`0x769ea0`), the code of the interface and
@@ -24,7 +24,7 @@ use crate::pe;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::PAGE;
-use eu4_harmony_core_native::objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES};
+use eu4_harmony_core_native::objects::campaign::functions::{DAILY_UPDATE, DAILY_UPDATE_BYTES, DO_AUTOSAVE, DO_AUTOSAVE_BYTES};
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -37,13 +37,19 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 const FRAMES: usize = 32;
 const STACKS: usize = 4096;
 
-/// The code of the interface and the graphics in `eu4.exe`, as RVAs: the
-/// game's `eu4\source\graphics\` and the code after it up to the engine's
-/// (no source file named there, the units' models among it), the engine's
-/// graphics and GUI (`clausewitzlib\graphics`), and its animation, sound,
-/// particles and graphics back end (`pdx_anim`, `pdx_audio`, `pdx_particle`,
-/// `pdx_gfx`), by where the functions naming those source files lie.
-const GAME_RANGES: [(usize, usize); 4] = [(0xde6000, 0x14a6000), (0x14d9000, 0x1500000), (0x1540000, 0x1640000), (0x169e000, 0x16fb000)];
+/// The code of the interface, graphics, and SDL window/input subsystem in
+/// `eu4.exe`, as RVAs: the game's `eu4\source\graphics\` and the code after it
+/// up to the engine's (no source file named there, the units' models among it),
+/// the engine's graphics and GUI (`clausewitzlib\graphics`), its animation,
+/// sound, particles and graphics back end (`pdx_anim`, `pdx_audio`,
+/// `pdx_particle`, `pdx_gfx`), plus SDL's video/window/mouse core
+/// (`0x174f000..0x1755000`) and Windows IME/keyboard/window/cursor backend
+/// (`0x1764000..0x1769000`)—deliberately excluding `operator delete`
+/// (`0x17394f0`), SDL's Windows mutex/semaphore/condvar primitives
+/// (`0x17559c0..0x1755fff`), `SDL_free` (`0x175da20`), and SDL thread/TLS
+/// helpers (`0x1761000..0x1764000`).
+const GAME_RANGES: [(usize, usize); 6] =
+    [(0xde6000, 0x14a6000), (0x14d9000, 0x1500000), (0x1540000, 0x1640000), (0x169e000, 0x16fb000), (0x174f000, 0x1755000), (0x1764000, 0x1769000)];
 /// Functions in those ranges that are no part of the interface or the
 /// graphics, read in the code: a spin wait (`SwitchToThread`) the parallel
 /// stages and the flags take, a clock, a string's helper, a number's
@@ -102,10 +108,17 @@ impl PageGuard for OsPageGuard {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DayBeginOutcome {
+enum ScanBeginOutcome {
     Ignored,
     DisabledForSimThreadFirstTime,
     Started,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ScanExitOutcome {
+    None,
+    Autosave(usize),
+    DayReport(CrossingsReport),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,17 +129,24 @@ enum FaultAction {
 }
 
 /// Cohesive state machine for crossings diagnostics: watched code ranges,
-/// day/stretch protection bracketing, VEH fault recording, and periodic
+/// nested day/autosave scan bracketing, VEH fault recording, and periodic
 /// report snapshots.
 struct CrossingsSession {
     ranges: OnceLock<Vec<(usize, usize)>>,
     base: AtomicUsize,
     stacks: Mutex<Vec<Stack>>,
+    /// Stack of prior `on` states saved by [`enter_scan`] and restored by
+    /// [`exit_scan`], preventing underflow on unwind and ensuring nested scans
+    /// (such as `DO_AUTOSAVE` invoked during a `CheckFrame` pause) re-arm page
+    /// protection cleanly.
+    scan_stack: Mutex<Vec<bool>>,
     /// A stretch is on: the watched pages are currently not executable.
     on: AtomicBool,
-    /// The daily update is running on the watched thread.
-    in_day: AtomicBool,
+    /// Nesting depth of active scanned world operations (`DAILY_UPDATE` and
+    /// `DO_AUTOSAVE`).
+    active_depth: AtomicU32,
     days: AtomicUsize,
+    autosaves: AtomicUsize,
     faults: AtomicU64,
     stretches: AtomicU64,
     date: AtomicU32,
@@ -139,9 +159,11 @@ impl CrossingsSession {
             ranges: OnceLock::new(),
             base: AtomicUsize::new(0),
             stacks: Mutex::new(Vec::new()),
+            scan_stack: Mutex::new(Vec::new()),
             on: AtomicBool::new(false),
-            in_day: AtomicBool::new(false),
+            active_depth: AtomicU32::new(0),
             days: AtomicUsize::new(0),
+            autosaves: AtomicUsize::new(0),
             faults: AtomicU64::new(0),
             stretches: AtomicU64::new(0),
             date: AtomicU32::new(0),
@@ -174,66 +196,82 @@ impl CrossingsSession {
         }
     }
 
-    /// A stretch of the day begins: from the day's start, and as each check
-    /// for a frame returns.
+    /// A scanned stretch begins: from the start of a day or autosave, and as
+    /// each check for a frame inside a day returns.
     fn begin_stretch(&self, guard: &impl PageGuard) {
-        if self.in_day.load(Ordering::Acquire) {
+        if self.active_depth.load(Ordering::Acquire) > 0 {
             self.stretches.fetch_add(1, Ordering::Relaxed);
             self.protect_all(guard, PAGE_READONLY);
             self.on.store(true, Ordering::Release);
         }
     }
 
-    /// A stretch ends: at each check for a frame, and at the day's end.
+    /// A stretch ends: at each check for a frame, and at the day's or
+    /// autosave's end.
     fn end_stretch(&self, guard: &impl PageGuard) {
         if self.on.swap(false, Ordering::AcqRel) {
             self.protect_all(guard, PAGE_EXECUTE_READ);
         }
     }
 
-    fn day_begins(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool, date: Option<i32>) -> DayBeginOutcome {
+    /// Enters a scanned world operation (`DAILY_UPDATE` or `DO_AUTOSAVE`).
+    fn enter_scan(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool, date: Option<i32>) -> ScanBeginOutcome {
         if !is_world_thread {
-            return DayBeginOutcome::Ignored;
+            return ScanBeginOutcome::Ignored;
         }
         if is_sim_thread {
             // Process-wide PAGE_READONLY would fault the OS main thread during
             // concurrent L1 drawing and hide real simulation-thread crossings.
             return if !self.sim_conflict_logged.swap(true, Ordering::Relaxed) {
-                DayBeginOutcome::DisabledForSimThreadFirstTime
+                ScanBeginOutcome::DisabledForSimThreadFirstTime
             } else {
-                DayBeginOutcome::Ignored
+                ScanBeginOutcome::Ignored
             };
         }
         if let Some(d) = date {
             self.date.store(d as u32, Ordering::Relaxed);
         }
-        self.in_day.store(true, Ordering::Release);
-        self.begin_stretch(guard);
-        DayBeginOutcome::Started
+        let was_on = self.on.load(Ordering::Acquire);
+        self.scan_stack.lock().unwrap_or_else(|e| e.into_inner()).push(was_on);
+        self.active_depth.fetch_add(1, Ordering::AcqRel);
+        if !was_on {
+            self.begin_stretch(guard);
+        }
+        ScanBeginOutcome::Started
     }
 
-    fn day_ends(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool, report_every: usize) -> Option<CrossingsReport> {
+    /// Exits a scanned world operation (`DAILY_UPDATE` or `DO_AUTOSAVE`).
+    fn exit_scan(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool, is_autosave: bool, report_every: usize) -> ScanExitOutcome {
         if !is_world_thread || is_sim_thread {
-            return None;
+            return ScanExitOutcome::None;
         }
-        self.end_stretch(guard);
-        self.in_day.store(false, Ordering::Release);
+        let Some(was_on) = self.scan_stack.lock().unwrap_or_else(|e| e.into_inner()).pop() else {
+            return ScanExitOutcome::None;
+        };
+        self.active_depth.fetch_sub(1, Ordering::AcqRel);
+        if !was_on {
+            self.end_stretch(guard);
+        }
+        if is_autosave {
+            let autosaves = self.autosaves.fetch_add(1, Ordering::Relaxed) + 1;
+            return ScanExitOutcome::Autosave(autosaves);
+        }
         let days = self.days.fetch_add(1, Ordering::Relaxed) + 1;
         if days.is_multiple_of(report_every.max(1)) {
-            Some(self.snapshot(days))
+            ScanExitOutcome::DayReport(self.snapshot(days))
         } else {
-            None
+            ScanExitOutcome::None
         }
     }
 
-    fn check_before(&self, guard: &impl PageGuard, is_world_thread: bool) {
-        if is_world_thread {
+    fn check_before(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool) {
+        if is_world_thread && !is_sim_thread {
             self.end_stretch(guard);
         }
     }
 
-    fn check_after(&self, guard: &impl PageGuard, is_world_thread: bool) {
-        if is_world_thread {
+    fn check_after(&self, guard: &impl PageGuard, is_world_thread: bool, is_sim_thread: bool) {
+        if is_world_thread && !is_sim_thread {
             self.begin_stretch(guard);
         }
     }
@@ -284,7 +322,7 @@ fn report_every() -> usize {
     super::options::options().crossings.report_every.max(1)
 }
 
-/// Discovers `eu4.exe`'s presentation code ranges plus each graphics DLL's
+/// Discovers `eu4.exe`'s presentation/SDL code ranges plus each graphics DLL's
 /// executable PE sections.
 fn discover_ranges() -> (usize, Vec<(usize, usize)>) {
     let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
@@ -328,33 +366,53 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     }
 }
 
-/// The daily update begins (`DAILY_UPDATE`).
-fn daily_before(call: &mut Call) {
+fn enter_scan(call: &mut Call) {
     let m = call.memory();
     let date = eu4_harmony_core_world::world_context_any(&m).ok().map(|w| w.date);
     if matches!(
-        SESSION.day_begins(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread(), date),
-        DayBeginOutcome::DisabledForSimThreadFirstTime
+        SESSION.enter_scan(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread(), date),
+        ScanBeginOutcome::DisabledForSimThreadFirstTime
     ) {
         log!("crossings: disabled while the simulation thread runs concurrently; add \"drawing-thread\" to dev.toml [game-paths] to count day crossings");
     }
 }
 
+fn exit_scan(is_autosave: bool) {
+    match SESSION.exit_scan(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread(), is_autosave, report_every()) {
+        ScanExitOutcome::Autosave(n) => log!("crossings: scanned autosave #{n}"),
+        ScanExitOutcome::DayReport(report) => log_report(&report),
+        ScanExitOutcome::None => {}
+    }
+}
+
+/// The daily update begins (`DAILY_UPDATE`).
+fn daily_before(call: &mut Call) {
+    enter_scan(call);
+}
+
 /// The daily update has returned (`DAILY_UPDATE`).
 fn daily_after(_call: &mut Call) {
-    if let Some(report) = SESSION.day_ends(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread(), report_every()) {
-        log_report(&report);
-    }
+    exit_scan(false);
+}
+
+/// An autosave begins (`DO_AUTOSAVE`).
+fn autosave_before(call: &mut Call) {
+    enter_scan(call);
+}
+
+/// An autosave has returned (`DO_AUTOSAVE`).
+fn autosave_after(_call: &mut Call) {
+    exit_scan(true);
 }
 
 /// The check for a frame inside a day begins (`drawing`, which hooks it).
 pub fn check_before() {
-    SESSION.check_before(&OsPageGuard, eu4_harmony_core_base::is_world_thread());
+    SESSION.check_before(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread());
 }
 
 /// The check for a frame inside a day returns.
 pub fn check_after() {
-    SESSION.check_after(&OsPageGuard, eu4_harmony_core_base::is_world_thread());
+    SESSION.check_after(&OsPageGuard, eu4_harmony_core_base::is_world_thread(), eu4_harmony_core_base::is_sim_thread());
 }
 
 fn log_report(report: &CrossingsReport) {
@@ -391,12 +449,16 @@ pub fn start() {
     log!("crossings: watching the day's calls into {} code ranges, a report every {} day(s)", ranges.len(), report_every());
 }
 
-/// Observes the daily update directly (combined with `session::day`'s observer
-/// on `DAILY_UPDATE`). The check for a frame inside a day is still observed via
-/// `probes` by the drawing thread's speed-up, which calls [`check_before`] and
-/// [`check_after`].
+/// Observes the daily update (combined with `session::day`'s observer on
+/// `DAILY_UPDATE`) and `DO_AUTOSAVE` (`0x5cbb00`), the two game entries
+/// offloaded to the simulation thread. The check for a frame inside a day is
+/// still observed via `probes` by `render::drawing`, which calls
+/// [`check_before`] and [`check_after`].
 pub fn points() -> Vec<Point> {
-    vec![Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "crossings: daily update", 1, Some(daily_before), Some(daily_after))]
+    vec![
+        Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "crossings: daily update", 1, Some(daily_before), Some(daily_after)),
+        Point::observe(DO_AUTOSAVE, DO_AUTOSAVE_BYTES, "crossings: autosave", 0, Some(autosave_before), Some(autosave_after)),
+    ]
 }
 
 #[cfg(test)]
@@ -444,7 +506,7 @@ mod tests {
         let guard = MockPageGuard::default();
 
         // Day 1 starts stretch 1.
-        assert_eq!(session.day_begins(&guard, true, false, Some(100)), DayBeginOutcome::Started);
+        assert_eq!(session.enter_scan(&guard, true, false, Some(100)), ScanBeginOutcome::Started);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_READONLY)]);
 
         // Unwatched address is left alone without querying function table or walking stack.
@@ -490,24 +552,32 @@ mod tests {
         let _ = guard.take();
 
         // Frame check pauses and resumes the stretch; a fault while paused only restores its page.
-        session.check_before(&guard, true);
+        session.check_before(&guard, true, false);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_EXECUTE_READ)]);
         assert_eq!(session.on_exec_fault(&guard, base + 0x2010, || Some(0x2000), || stack_with(0xC), 10), FaultAction::Ignored);
         assert_eq!(guard.take(), vec![ProtectCall::Page(base + 0x2000, PAGE_EXECUTE_READ)]);
 
-        session.check_after(&guard, true);
+        // Nested autosave during a CheckFrame pause arms protection and restores pause on exit.
+        assert_eq!(session.enter_scan(&guard, true, false, Some(100)), ScanBeginOutcome::Started);
+        assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_READONLY)]);
+        assert_eq!(session.exit_scan(&guard, true, false, true, 2), ScanExitOutcome::Autosave(1));
+        assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_EXECUTE_READ)]);
+
+        session.check_after(&guard, true, false);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_READONLY)]);
 
         // Day 1 ends without report (report_every = 2).
-        assert!(session.day_ends(&guard, true, false, 2).is_none());
+        assert_eq!(session.exit_scan(&guard, true, false, false, 2), ScanExitOutcome::None);
         assert_eq!(guard.take(), vec![ProtectCall::Range(base + 0x1000, base + 0x5000, PAGE_EXECUTE_READ)]);
 
         // Day 2 emits a sorted report with stack B (count 2) before stack A (count 1).
-        assert_eq!(session.day_begins(&guard, true, false, Some(124)), DayBeginOutcome::Started);
-        let report = session.day_ends(&guard, true, false, 2).expect("report on day 2");
+        assert_eq!(session.enter_scan(&guard, true, false, Some(124)), ScanBeginOutcome::Started);
+        let ScanExitOutcome::DayReport(report) = session.exit_scan(&guard, true, false, false, 2) else {
+            panic!("expected report on day 2");
+        };
         assert_eq!(report.days, 2);
         assert_eq!(report.faults, 3);
-        assert_eq!(report.stretches, 3);
+        assert_eq!(report.stretches, 4);
         assert_eq!(report.stacks.len(), 2);
         assert_eq!((report.stacks[0].frames[0], report.stacks[0].count), (0xB, 2));
         assert_eq!((report.stacks[1].frames[0], report.stacks[1].count), (0xA, 1));
@@ -519,10 +589,12 @@ mod tests {
         session.init_ranges(0x1000, vec![(0x2000, 0x3000)]);
         let guard = MockPageGuard::default();
 
-        assert_eq!(session.day_begins(&guard, false, false, Some(1)), DayBeginOutcome::Ignored);
-        assert_eq!(session.day_begins(&guard, true, true, Some(1)), DayBeginOutcome::DisabledForSimThreadFirstTime);
-        assert_eq!(session.day_begins(&guard, true, true, Some(2)), DayBeginOutcome::Ignored);
-        assert!(session.day_ends(&guard, true, true, 1).is_none());
+        assert_eq!(session.enter_scan(&guard, false, false, Some(1)), ScanBeginOutcome::Ignored);
+        assert_eq!(session.enter_scan(&guard, true, true, Some(1)), ScanBeginOutcome::DisabledForSimThreadFirstTime);
+        assert_eq!(session.enter_scan(&guard, true, true, Some(2)), ScanBeginOutcome::Ignored);
+        assert_eq!(session.exit_scan(&guard, true, true, false, 1), ScanExitOutcome::None);
+        session.check_before(&guard, true, true);
+        session.check_after(&guard, true, true);
         assert!(guard.take().is_empty());
     }
 }

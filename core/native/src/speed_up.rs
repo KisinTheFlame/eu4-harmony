@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 pub struct SpeedUp {
     /// Its name in dev.toml and the report.
     pub name: &'static str,
-    /// The group it is also named with: `frames`, `loading`, `saving`, `ai`.
+    /// The group it is also named with: `frames`, `loading`, `memory`, `saving`, `ai`.
     pub group: &'static str,
     /// Its points, which are installed unless the game is left its own path.
     pub points: fn() -> Vec<Point>,

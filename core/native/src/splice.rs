@@ -1,8 +1,10 @@
 //! Turns the discovered mods' UI declarations into per-file splice text and
 //! the list of elements the UI layer binds at runtime.
 use eu4_harmony_core_base::{mods::DiscoveredMod, pdx, Result};
-pub use eu4_harmony_manifest::ui::{prefix, ElementKind};
+pub use eu4_harmony_manifest::ui::{prefix, ButtonSlotSource, ElementKind};
 use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
 
 /// A spliced element as the runtime knows it.
 #[derive(Clone, Debug)]
@@ -20,8 +22,11 @@ pub struct Element {
     pub in_area: bool,
 }
 
+/// Dynamic file-aware edit callback receiving `(normalized_path, file_text)`.
+pub type DynamicEditFn = Arc<dyn Fn(&str, &str) -> Result<String> + Send + Sync>;
+
 /// A change to one game file.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Addition {
     /// Text inserted before the closing brace of the named `windowType`.
     Window { window: String, text: String },
@@ -29,6 +34,20 @@ pub enum Addition {
     Append(String),
     /// What `edit` makes of the file; `what` names it when it fails.
     Edit { what: &'static str, edit: fn(&str) -> Result<String> },
+    /// File-aware dynamic edit that inspects the loaded file path and text
+    /// (for example to adapt spliced positions to a UI overhaul mod).
+    DynamicEdit { what: &'static str, edit: DynamicEditFn },
+}
+
+impl fmt::Debug for Addition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Window { window, text } => f.debug_struct("Window").field("window", window).field("text", text).finish(),
+            Self::Append(text) => f.debug_tuple("Append").field(text).finish(),
+            Self::Edit { what, .. } => f.debug_struct("Edit").field("what", what).finish_non_exhaustive(),
+            Self::DynamicEdit { what, .. } => f.debug_struct("DynamicEdit").field("what", what).finish_non_exhaustive(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -91,6 +110,12 @@ impl Plan {
 /// Applies `additions` to the text of a game file, failing on the first error.
 #[cfg(any(test, feature = "testing"))]
 pub fn apply(text: &str, additions: &[Addition]) -> Result<String> {
+    apply_for_path("", text, additions)
+}
+
+/// Like [`apply`], supplying the normalized file path to dynamic edits.
+#[cfg(any(test, feature = "testing"))]
+pub fn apply_for_path(path: &str, text: &str, additions: &[Addition]) -> Result<String> {
     let mut text = text.to_string();
     for addition in additions {
         match addition {
@@ -100,6 +125,7 @@ pub fn apply(text: &str, additions: &[Addition]) -> Result<String> {
                 text.push_str(added);
             }
             Addition::Edit { what, edit } => text = edit(&text).map_err(|e| format!("{what}: {e}"))?,
+            Addition::DynamicEdit { what, edit } => text = edit(path, &text).map_err(|e| format!("{what}: {e}"))?,
         }
     }
     Ok(text)
@@ -109,7 +135,7 @@ pub fn apply(text: &str, additions: &[Addition]) -> Result<String> {
 /// example, renamed by a UI overhaul mod) does not discard unrelated framework
 /// edits or other mods' splices on the same file. Returns the resulting text
 /// and any per-addition errors.
-pub fn apply_best_effort(text: &str, additions: &[Addition]) -> (String, Vec<String>) {
+pub fn apply_best_effort(path: &str, text: &str, additions: &[Addition]) -> (String, Vec<String>) {
     let mut current = text.to_string();
     let mut errors = Vec::new();
     for addition in additions {
@@ -121,6 +147,7 @@ pub fn apply_best_effort(text: &str, additions: &[Addition]) -> (String, Vec<Str
                 continue;
             }
             Addition::Edit { what, edit } => edit(&current).map_err(|e| format!("{what}: {e}")),
+            Addition::DynamicEdit { what, edit } => edit(path, &current).map_err(|e| format!("{what}: {e}")),
         };
         match next {
             Ok(updated) => current = updated,
@@ -130,12 +157,22 @@ pub fn apply_best_effort(text: &str, additions: &[Addition]) -> (String, Vec<Str
     (current, errors)
 }
 
+/// Button-area fragments collected per host window during [`build`], ready for
+/// `interface::ui` to splice with each active `.gui` file's adapted button area.
+pub struct BuiltUi {
+    pub notes: Vec<String>,
+    pub slots: HashMap<&'static str, i32>,
+    pub button_areas: HashMap<&'static str, Vec<ButtonSlotSource>>,
+}
+
 /// `include(i)` decides whether mod `i` takes part (its extension loaded, or it has none).
-/// Returns `(notes, slots_by_window)` so `interface` can splice button-area frames.
-pub fn build(mods: &[DiscoveredMod], include: impl Fn(usize) -> bool, plan: &mut Plan) -> (Vec<String>, HashMap<&'static str, i32>) {
+/// Returns [`BuiltUi`] so `interface` can splice button-area frames and slots
+/// against each active `.gui` file's layout.
+pub fn build(mods: &[DiscoveredMod], include: impl Fn(usize) -> bool, plan: &mut Plan) -> BuiltUi {
     let mut notes = Vec::new();
     // Button-area slots taken, by window.
     let mut slots: HashMap<&'static str, i32> = HashMap::new();
+    let mut button_areas: HashMap<&'static str, Vec<ButtonSlotSource>> = HashMap::new();
     for (index, m) in mods.iter().enumerate() {
         if !include(index) {
             continue;
@@ -149,11 +186,17 @@ pub fn build(mods: &[DiscoveredMod], include: impl Fn(usize) -> bool, plan: &mut
             plan.elements.push(Element { owner: index, window: e.window, host: e.host, name: e.name, prefixed: e.prefixed, kind: e.kind, in_area: e.in_area });
         }
         for fragment in report.fragments {
-            plan.add(fragment.window_file, Addition::Window { window: fragment.window_name, text: fragment.text });
+            if let Some(slot_source) = fragment.button_slot {
+                if let Some(window) = eu4_harmony_core_base::hosts::window(&fragment.window_name) {
+                    button_areas.entry(window.name).or_default().push(slot_source);
+                }
+            } else {
+                plan.add(fragment.window_file, Addition::Window { window: fragment.window_name, text: fragment.text });
+            }
         }
     }
     plan.slots = slots.values().sum::<i32>() as usize;
-    (notes, slots)
+    BuiltUi { notes, slots, button_areas }
 }
 
 #[cfg(test)]
@@ -194,6 +237,7 @@ mod tests {
         assert_eq!(failed.unwrap_err(), "nothing: no");
 
         let (partial, errors) = super::apply_best_effort(
+            "interface/test.gui",
             file,
             &[Addition::Window { window: "missing".into(), text: " M ".into() }, Addition::Window { window: "w".into(), text: " OK ".into() }],
         );
