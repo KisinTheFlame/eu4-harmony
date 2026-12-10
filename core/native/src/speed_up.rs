@@ -75,17 +75,14 @@ impl<'a> SpeedUpPlan<'a> {
         Ok(Self { list, chosen })
     }
 
-    #[cfg(any(test, feature = "dev"))]
     fn place(&self, speed_up: &SpeedUp) -> Option<usize> {
         self.list.iter().position(|s| std::ptr::eq(*s, speed_up)).or_else(|| self.list.iter().position(|s| s.name == speed_up.name))
     }
 
-    #[cfg(any(test, feature = "dev"))]
     pub fn is_game_path(&self, speed_up: &SpeedUp) -> bool {
         self.chosen.game_paths != 0 && self.place(speed_up).is_some_and(|i| self.chosen.game_paths & (1u64 << i) != 0)
     }
 
-    #[cfg(any(test, feature = "dev"))]
     pub fn is_checked(&self, speed_up: &SpeedUp) -> bool {
         self.chosen.checked != 0 && self.place(speed_up).is_some_and(|i| self.chosen.checked & (1u64 << i) != 0)
     }

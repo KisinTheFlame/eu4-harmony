@@ -70,11 +70,7 @@ fn wire_all() {
             },
             overlay_before_present: before_any_present,
             discard_late: interface::tooltips::discard_late,
-            before_reset: || {
-                interface::tooltips::clear();
-                framework_ui::device_reset();
-                speed::loading::flag_atlas::on_device_reset();
-            },
+            before_reset: shutdown::release_d3d9_overlays_and_caches,
         },
         drawing: render::DrawingHooks {
             poll_save_data: session::saves::poll_live,
@@ -236,6 +232,7 @@ fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
     });
     let (game_paths, checked) = dev::speed_switches();
     speed_registry::init(game_paths, checked)?;
+    dev::validate_speed_plan(native::speed_up::game_path(&render::drawing::SPEED_UP))?;
     points::register_checked(&this_build::declared());
     let installed = points::install(m, &this_build::installed(m)).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Points))?;
     eu4_harmony_core_speed::loading::fast_lexer::sync_registration();

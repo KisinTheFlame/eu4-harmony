@@ -884,6 +884,12 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Returns the framework's default settings with `language` set, used by
+    /// isolated test games so their baseline stays in sync with every setting.
+    pub fn default_for(language: Language) -> Self {
+        Self { language: Some(language), ..Self::default() }
+    }
+
     /// Configured pace of game speeds 1 to 5, indexed `0..=4`.
     pub fn game_speeds(&self) -> [GameSpeed; 5] {
         [self.game_speed_1, self.game_speed_2, self.game_speed_3, self.game_speed_4, self.game_speed_5]
