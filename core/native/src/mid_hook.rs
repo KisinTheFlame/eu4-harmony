@@ -129,10 +129,8 @@ impl ReplaceHook {
 }
 
 /// Full CPU register snapshot captured at a `Point::mid_hook` or
-/// `Point::replace_hook` entry and written back before resuming the game.
-///
-/// Windows x64 ABI guarantees Rust preserves callee-saved `xmm6..xmm15`, so
-/// only the 16 GPRs, `rflags`, and volatile `xmm0..xmm5` need to be saved.
+/// `Point::replace_hook` entry and written back before resuming the game:
+/// all 16 GPRs, `rflags`, and all 16 `xmm0..xmm15` vector registers.
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
 pub struct MidContext {
@@ -154,12 +152,12 @@ pub struct MidContext {
     pub r15: usize,
     rflags: usize,
     _pad: usize,
-    pub xmm: [[u8; 16]; 6],
+    pub xmm: [[u8; 16]; 16],
 }
 
 // Lock every field offset read by `eu4h_mid_hook_dispatch` in `observer.asm`.
 const _: () = {
-    assert!(std::mem::size_of::<MidContext>() == 0xF0);
+    assert!(std::mem::size_of::<MidContext>() == 0x190);
     assert!(std::mem::offset_of!(MidHookMeta, handler) == 0x00);
     assert!(std::mem::offset_of!(MidHookMeta, jump_site) == 0x08);
     assert!(std::mem::offset_of!(MidContext, rax) == 0x00);
@@ -330,7 +328,7 @@ impl MidContext {
         self.set_flag(Self::OF, on);
     }
 
-    /// Reads the low 32-bit `f32` lane of `xmm[idx]` (`idx` in `0..6`).
+    /// Reads the low 32-bit `f32` lane of `xmm[idx]` (`idx` in `0..16`).
     #[inline]
     pub fn xmm_f32(&self, idx: usize) -> f32 {
         f32::from_le_bytes(self.xmm[idx][..4].try_into().unwrap())
@@ -342,7 +340,7 @@ impl MidContext {
         self.xmm[idx][..4].copy_from_slice(&value.to_le_bytes());
     }
 
-    /// Reads the low 64-bit `f64` lane of `xmm[idx]` (`idx` in `0..6`).
+    /// Reads the low 64-bit `f64` lane of `xmm[idx]` (`idx` in `0..16`).
     #[inline]
     pub fn xmm_f64(&self, idx: usize) -> f64 {
         f64::from_le_bytes(self.xmm[idx][..8].try_into().unwrap())
@@ -672,7 +670,7 @@ mod tests {
             r15: 0,
             rflags: 0x0202,
             _pad: 0,
-            xmm: [[0xAA; 16]; 6],
+            xmm: [[0xAA; 16]; 16],
         };
 
         assert_eq!(ctx.eax(), 0x1234_5678);
@@ -714,7 +712,7 @@ mod tests {
             rflags: usize,
             rsp: usize,
             _pad: usize,
-            xmm: [[u8; 16]; 6],
+            xmm: [[u8; 16]; 16],
         }
 
         const SNAPSHOT_ARITH_MASK: usize = MidContext::ARITH_FLAGS;
@@ -803,19 +801,29 @@ mod tests {
                 "push r13",
                 "push r14",
                 "push r15",
-                // Save arguments on our private frame; we restore rsp from r15/stack.
+                // Save arguments and caller's callee-saved xmm6..xmm15 on our private frame.
                 // Layout after 8 pushes (64B) + call ret (8B) => rsp % 16 == 8.
                 // Stack args at entry were [entry_rsp+0x28]=misalign, [entry_rsp+0x30]=rax_init.
                 // After 8 pushes (0x40): [rsp+0x68]=misalign, [rsp+0x70]=rax_init.
-                "sub rsp, 0x38",         // 0x38 + 0x48 = 0x80 => rsp % 16 == 0
-                "mov [rsp + 0x00], rcx", // before
-                "mov [rsp + 0x08], rdx", // after
-                "mov [rsp + 0x10], r8",  // stub
-                "mov [rsp + 0x18], r9",  // resume_slot
-                "mov rax, [rsp + 0xa0]", // misalign (0x38 + 0x68)
+                "sub rsp, 0xd8",          // 0xd8 + 0x48 = 0x120 => rsp % 16 == 0
+                "mov [rsp + 0x00], rcx",  // before
+                "mov [rsp + 0x08], rdx",  // after
+                "mov [rsp + 0x10], r8",   // stub
+                "mov [rsp + 0x18], r9",   // resume_slot
+                "mov rax, [rsp + 0x140]", // misalign (0xd8 + 0x68)
                 "mov [rsp + 0x20], rax",
-                "mov rax, [rsp + 0xa8]", // rax_init (0x38 + 0x70)
+                "mov rax, [rsp + 0x148]", // rax_init (0xd8 + 0x70)
                 "mov [rsp + 0x28], rax",
+                "movdqa [rsp + 0x30], xmm6",
+                "movdqa [rsp + 0x40], xmm7",
+                "movdqa [rsp + 0x50], xmm8",
+                "movdqa [rsp + 0x60], xmm9",
+                "movdqa [rsp + 0x70], xmm10",
+                "movdqa [rsp + 0x80], xmm11",
+                "movdqa [rsp + 0x90], xmm12",
+                "movdqa [rsp + 0xa0], xmm13",
+                "movdqa [rsp + 0xb0], xmm14",
+                "movdqa [rsp + 0xc0], xmm15",
                 // Patch resume_slot -> 2f
                 "lea r10, [rip + 2f]",
                 "mov [r9], r10",
@@ -853,13 +861,23 @@ mod tests {
                 "mov [rcx + 0x68], r14",
                 "mov [rcx + 0x70], r15",
                 "mov [rcx + 0x80], rsp",
-                // Fill xmm0..xmm5 from before's own memory patterns, then store them back.
+                // Fill xmm0..xmm15 from before's own memory patterns, then store them back.
                 "movdqu xmm0, [rcx + 0x90]",
                 "movdqu xmm1, [rcx + 0xa0]",
                 "movdqu xmm2, [rcx + 0xb0]",
                 "movdqu xmm3, [rcx + 0xc0]",
                 "movdqu xmm4, [rcx + 0xd0]",
                 "movdqu xmm5, [rcx + 0xe0]",
+                "movdqu xmm6, [rcx + 0xf0]",
+                "movdqu xmm7, [rcx + 0x100]",
+                "movdqu xmm8, [rcx + 0x110]",
+                "movdqu xmm9, [rcx + 0x120]",
+                "movdqu xmm10, [rcx + 0x130]",
+                "movdqu xmm11, [rcx + 0x140]",
+                "movdqu xmm12, [rcx + 0x150]",
+                "movdqu xmm13, [rcx + 0x160]",
+                "movdqu xmm14, [rcx + 0x170]",
+                "movdqu xmm15, [rcx + 0x180]",
                 // Set r10 and rcx to sentinels last, and record them + target stub via stack.
                 "mov [rcx + 0x10], rcx", // record rcx sentinel = before ptr
                 "mov r10, 0xaaaaaaaaaaaaaaaa",
@@ -913,9 +931,29 @@ mod tests {
                 "movdqu [rcx + 0xc0], xmm3",
                 "movdqu [rcx + 0xd0], xmm4",
                 "movdqu [rcx + 0xe0], xmm5",
+                "movdqu [rcx + 0xf0], xmm6",
+                "movdqu [rcx + 0x100], xmm7",
+                "movdqu [rcx + 0x110], xmm8",
+                "movdqu [rcx + 0x120], xmm9",
+                "movdqu [rcx + 0x130], xmm10",
+                "movdqu [rcx + 0x140], xmm11",
+                "movdqu [rcx + 0x150], xmm12",
+                "movdqu [rcx + 0x160], xmm13",
+                "movdqu [rcx + 0x170], xmm14",
+                "movdqu [rcx + 0x180], xmm15",
                 // Restore stack and callee-saved registers.
                 "pop rsp", // restores saved frame pointer into rsp
-                "add rsp, 0x38",
+                "movdqa xmm6, [rsp + 0x30]",
+                "movdqa xmm7, [rsp + 0x40]",
+                "movdqa xmm8, [rsp + 0x50]",
+                "movdqa xmm9, [rsp + 0x60]",
+                "movdqa xmm10, [rsp + 0x70]",
+                "movdqa xmm11, [rsp + 0x80]",
+                "movdqa xmm12, [rsp + 0x90]",
+                "movdqa xmm13, [rsp + 0xa0]",
+                "movdqa xmm14, [rsp + 0xb0]",
+                "movdqa xmm15, [rsp + 0xc0]",
+                "add rsp, 0xd8",
                 "pop r15",
                 "pop r14",
                 "pop r13",
@@ -1035,6 +1073,8 @@ mod tests {
                 ctx.rbp = 0x0000_0000_7777_8888;
                 ctx.set_xmm_f32(0, 2.25);
                 ctx.set_xmm_f64(3, -12.5);
+                ctx.set_xmm_f32(6, 7.5);
+                ctx.set_xmm_f64(15, -42.25);
                 ctx.set_zf(false);
                 ctx.set_cf(false);
                 ctx.set_of(false);
@@ -1061,6 +1101,10 @@ mod tests {
             assert_eq!(&after.xmm[0][4..], &before.xmm[0][4..]);
             assert_eq!(f64::from_le_bytes(after.xmm[3][..8].try_into().unwrap()), -12.5);
             assert_eq!(&after.xmm[3][8..], &before.xmm[3][8..]);
+            assert_eq!(f32::from_le_bytes(after.xmm[6][..4].try_into().unwrap()), 7.5);
+            assert_eq!(&after.xmm[6][4..], &before.xmm[6][4..]);
+            assert_eq!(f64::from_le_bytes(after.xmm[15][..8].try_into().unwrap()), -42.25);
+            assert_eq!(&after.xmm[15][8..], &before.xmm[15][8..]);
             // Verify both 1->0 (ZF, CF, OF) and 0->1 (SF) transitions.
             assert_eq!(after.rflags & MidContext::ZF, 0);
             assert_eq!(after.rflags & MidContext::CF, 0);

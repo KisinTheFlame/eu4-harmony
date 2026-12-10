@@ -207,24 +207,24 @@ eu4h_call_rust_called ENDP
 ;   - `rax`         = `&MidHookMeta { handler (+0x00), jump_site (+0x08) }`
 ;   - `rsp % 16 == 8` (`[rsp]` = `ret_into_stub` pushed by `call`)
 ;
-; Stack layout after `sub rsp, 158h` (`rsp % 16 == 0`):
+; Stack layout after `sub rsp, 1f8h` (`rsp % 16 == 0`):
 ;   - `[rsp + 000h .. 020h]`  32B shadow space for the Rust handler call
-;   - `[rsp + 020h .. 110h]` 240B `MidContext` (16-byte aligned; xmm0..xmm5 at +0b0h)
-;   - `[rsp + 110h .. 120h]`  16B padding
-;   - `[rsp + 120h .. 128h]`   8B `.savereg rbp, 120h` (`game_rbp`)
-;   - `[rsp + 128h .. 130h]`   8B padding
-;   - `[rsp + 130h .. 158h]`  40B `.pushframe` machine frame (`RIP, CS, EFLAGS, RSP, SS`)
-;   - `[rsp + 158h]`           8B `ret_into_stub`
+;   - `[rsp + 020h .. 1b0h]` 400B `MidContext` (16-byte aligned; xmm0..xmm15 at +0b0h)
+;   - `[rsp + 1b0h .. 1c0h]`  16B padding
+;   - `[rsp + 1c0h .. 1c8h]`   8B `.savereg rbp, 1c0h` (`game_rbp`)
+;   - `[rsp + 1c8h .. 1d0h]`   8B padding
+;   - `[rsp + 1d0h .. 1f8h]`  40B `.pushframe` machine frame (`RIP, CS, EFLAGS, RSP, SS`)
+;   - `[rsp + 1f8h]`           8B `ret_into_stub`
 ;
-; Returns `exit_idx` in `eax` through a standard Win64 epilog (`add rsp, 158h; ret`)
+; Returns `exit_idx` in `eax` through a standard Win64 epilog (`add rsp, 1f8h; ret`)
 ; with `ctx.rax`, `ctx.rflags`, and `ctx.rbp` written back to `[rbp - 10h]`,
-; `[rbp - 08h]`, and `[rbp]`, and all other GPRs plus `xmm0..xmm5` restored.
+; `[rbp - 08h]`, and `[rbp]`, and all other GPRs plus `xmm0..xmm15` restored.
 PUBLIC eu4h_mid_hook_dispatch
 eu4h_mid_hook_dispatch PROC FRAME
-    sub rsp, 158h
+    sub rsp, 1f8h
     .pushframe
-    .allocstack 130h
-    .savereg rbp, 120h
+    .allocstack 1d0h
+    .savereg rbp, 1c0h
     .endprolog
 
     ; 1. Spill r10/r11 first, then populate `.savereg rbp`, `.pushframe`, and
@@ -232,23 +232,23 @@ eu4h_mid_hook_dispatch PROC FRAME
     mov [rsp + 20h + 50h], r10
     mov [rsp + 20h + 58h], r11
     mov r10, [rbp]
-    mov [rsp + 120h], r10           ; .savereg rbp slot
+    mov [rsp + 1c0h], r10           ; .savereg rbp slot
     mov [rsp + 20h + 30h], r10      ; ctx.rbp
     mov r10, [rax + 08h]            ; meta.jump_site
     test r10, r10
     jnz mid_have_jump_site
-    mov r10, [rsp + 158h]           ; unit-test fallback: ret_into_stub
+    mov r10, [rsp + 1f8h]           ; unit-test fallback: ret_into_stub
 mid_have_jump_site:
-    mov [rsp + 130h], r10           ; machine frame RIP
+    mov [rsp + 1d0h], r10           ; machine frame RIP
     xor r10d, r10d
-    mov [rsp + 138h], r10           ; machine frame CS = 0
-    mov [rsp + 150h], r10           ; machine frame SS = 0
+    mov [rsp + 1d8h], r10           ; machine frame CS = 0
+    mov [rsp + 1f0h], r10           ; machine frame SS = 0
     mov [rsp + 20h + 88h], r10      ; ctx._pad = 0 (avoid uninit Copy UB)
     mov r10, [rbp - 08h]
-    mov [rsp + 140h], r10           ; machine frame EFLAGS
+    mov [rsp + 1e0h], r10           ; machine frame EFLAGS
     mov [rsp + 20h + 80h], r10      ; ctx.rflags
     lea r11, [rbp + 08h]
-    mov [rsp + 148h], r11           ; machine frame RSP = game_rsp
+    mov [rsp + 1e8h], r11           ; machine frame RSP = game_rsp
     mov [rsp + 20h + 38h], r11      ; ctx.rsp
 
     ; 2. Save remaining live registers into `MidContext` at `[rsp + 20h]`.
@@ -271,6 +271,16 @@ mid_have_jump_site:
     movdqa xmmword ptr [rsp + 20h + 0c0h], xmm3
     movdqa xmmword ptr [rsp + 20h + 0d0h], xmm4
     movdqa xmmword ptr [rsp + 20h + 0e0h], xmm5
+    movdqa xmmword ptr [rsp + 20h + 0f0h], xmm6
+    movdqa xmmword ptr [rsp + 20h + 100h], xmm7
+    movdqa xmmword ptr [rsp + 20h + 110h], xmm8
+    movdqa xmmword ptr [rsp + 20h + 120h], xmm9
+    movdqa xmmword ptr [rsp + 20h + 130h], xmm10
+    movdqa xmmword ptr [rsp + 20h + 140h], xmm11
+    movdqa xmmword ptr [rsp + 20h + 150h], xmm12
+    movdqa xmmword ptr [rsp + 20h + 160h], xmm13
+    movdqa xmmword ptr [rsp + 20h + 170h], xmm14
+    movdqa xmmword ptr [rsp + 20h + 180h], xmm15
 
     ; 3. Invoke Rust `handler(&mut MidContext) -> u32` (returned in `eax`).
     mov r10, [rax + 00h]
@@ -307,9 +317,19 @@ mid_have_jump_site:
     movdqa xmm3, xmmword ptr [rsp + 20h + 0c0h]
     movdqa xmm4, xmmword ptr [rsp + 20h + 0d0h]
     movdqa xmm5, xmmword ptr [rsp + 20h + 0e0h]
+    movdqa xmm6, xmmword ptr [rsp + 20h + 0f0h]
+    movdqa xmm7, xmmword ptr [rsp + 20h + 100h]
+    movdqa xmm8, xmmword ptr [rsp + 20h + 110h]
+    movdqa xmm9, xmmword ptr [rsp + 20h + 120h]
+    movdqa xmm10, xmmword ptr [rsp + 20h + 130h]
+    movdqa xmm11, xmmword ptr [rsp + 20h + 140h]
+    movdqa xmm12, xmmword ptr [rsp + 20h + 150h]
+    movdqa xmm13, xmmword ptr [rsp + 20h + 160h]
+    movdqa xmm14, xmmword ptr [rsp + 20h + 170h]
+    movdqa xmm15, xmmword ptr [rsp + 20h + 180h]
 
     ; 5. Standard Win64 epilog: return to the stub with `eax = exit_idx`.
-    add rsp, 158h
+    add rsp, 1f8h
     ret
 eu4h_mid_hook_dispatch ENDP
 
@@ -320,10 +340,10 @@ eu4h_mid_hook_dispatch ENDP
 ; Rust handler pointer directly.
 PUBLIC eu4h_replace_hook_dispatch
 eu4h_replace_hook_dispatch PROC FRAME
-    sub rsp, 158h
+    sub rsp, 1f8h
     .pushframe
-    .allocstack 130h
-    .savereg rbp, 120h
+    .allocstack 1d0h
+    .savereg rbp, 1c0h
     .endprolog
 
     ; 1. Spill r10/r11 first, then populate `.savereg rbp`, `.pushframe`, and
@@ -331,19 +351,19 @@ eu4h_replace_hook_dispatch PROC FRAME
     mov [rsp + 20h + 50h], r10
     mov [rsp + 20h + 58h], r11
     mov r10, [rbp]
-    mov [rsp + 120h], r10           ; .savereg rbp slot
+    mov [rsp + 1c0h], r10           ; .savereg rbp slot
     mov [rsp + 20h + 30h], r10      ; ctx.rbp
     mov r10, [rbp + 08h]            ; caller return address
-    mov [rsp + 130h], r10           ; machine frame RIP
+    mov [rsp + 1d0h], r10           ; machine frame RIP
     xor r10d, r10d
-    mov [rsp + 138h], r10           ; machine frame CS = 0
-    mov [rsp + 150h], r10           ; machine frame SS = 0
+    mov [rsp + 1d8h], r10           ; machine frame CS = 0
+    mov [rsp + 1f0h], r10           ; machine frame SS = 0
     mov [rsp + 20h + 88h], r10      ; ctx._pad = 0 (avoid uninit Copy UB)
     mov r10, [rbp - 08h]
-    mov [rsp + 140h], r10           ; machine frame EFLAGS
+    mov [rsp + 1e0h], r10           ; machine frame EFLAGS
     mov [rsp + 20h + 80h], r10      ; ctx.rflags
     lea r11, [rbp + 10h]
-    mov [rsp + 148h], r11           ; machine frame RSP = caller_rsp
+    mov [rsp + 1e8h], r11           ; machine frame RSP = caller_rsp
     lea r11, [rbp + 08h]
     mov [rsp + 20h + 38h], r11      ; ctx.rsp = entry_rsp (at caller ret addr)
 
@@ -367,6 +387,16 @@ eu4h_replace_hook_dispatch PROC FRAME
     movdqa xmmword ptr [rsp + 20h + 0c0h], xmm3
     movdqa xmmword ptr [rsp + 20h + 0d0h], xmm4
     movdqa xmmword ptr [rsp + 20h + 0e0h], xmm5
+    movdqa xmmword ptr [rsp + 20h + 0f0h], xmm6
+    movdqa xmmword ptr [rsp + 20h + 100h], xmm7
+    movdqa xmmword ptr [rsp + 20h + 110h], xmm8
+    movdqa xmmword ptr [rsp + 20h + 120h], xmm9
+    movdqa xmmword ptr [rsp + 20h + 130h], xmm10
+    movdqa xmmword ptr [rsp + 20h + 140h], xmm11
+    movdqa xmmword ptr [rsp + 20h + 150h], xmm12
+    movdqa xmmword ptr [rsp + 20h + 160h], xmm13
+    movdqa xmmword ptr [rsp + 20h + 170h], xmm14
+    movdqa xmmword ptr [rsp + 20h + 180h], xmm15
 
     ; 3. Invoke Rust `handler(&mut MidContext) -> u32` (0 = Return, 1 = Original).
     lea rcx, [rsp + 20h]
@@ -402,9 +432,19 @@ eu4h_replace_hook_dispatch PROC FRAME
     movdqa xmm3, xmmword ptr [rsp + 20h + 0c0h]
     movdqa xmm4, xmmword ptr [rsp + 20h + 0d0h]
     movdqa xmm5, xmmword ptr [rsp + 20h + 0e0h]
+    movdqa xmm6, xmmword ptr [rsp + 20h + 0f0h]
+    movdqa xmm7, xmmword ptr [rsp + 20h + 100h]
+    movdqa xmm8, xmmword ptr [rsp + 20h + 110h]
+    movdqa xmm9, xmmword ptr [rsp + 20h + 120h]
+    movdqa xmm10, xmmword ptr [rsp + 20h + 130h]
+    movdqa xmm11, xmmword ptr [rsp + 20h + 140h]
+    movdqa xmm12, xmmword ptr [rsp + 20h + 150h]
+    movdqa xmm13, xmmword ptr [rsp + 20h + 160h]
+    movdqa xmm14, xmmword ptr [rsp + 20h + 170h]
+    movdqa xmm15, xmmword ptr [rsp + 20h + 180h]
 
     ; 5. Standard Win64 epilog: return to the stub with `eax = Replace`.
-    add rsp, 158h
+    add rsp, 1f8h
     ret
 eu4h_replace_hook_dispatch ENDP
 
