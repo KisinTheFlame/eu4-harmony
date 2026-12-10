@@ -1043,13 +1043,7 @@ fn non_jump_naked_stubs_use_called_call_rust() {
 /// legacy table is strictly ratchet-only (shrink it as old stubs migrate).
 #[test]
 fn call_rust_does_not_add_new_rbp_offsets() {
-    const LEGACY: &[(&str, usize)] = &[
-        ("text/unicode/buttons.rs", 2),
-        ("text/unicode/font_load.rs", 1),
-        ("text/unicode/input.rs", 1),
-        ("text/unicode/map_names.rs", 1),
-        ("text/unicode/search.rs", 1),
-    ];
+    const LEGACY: &[(&str, usize)] = &[];
 
     fn count_call_rust_with_rbp_offset(prod: &str) -> usize {
         let mut count = 0usize;
