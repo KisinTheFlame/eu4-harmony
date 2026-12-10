@@ -72,7 +72,7 @@ const BUILD: usize = 0x13c2980;
 const STOP: usize = 0x13c3540;
 const APPLY_EVENTS_UNTIL: GameFunction<3> = GameFunction::at(0x13c3030);
 const STATE_CTOR: GameFunction<1> = GameFunction::at(0x13c36b0);
-const VECTOR_ALLOC: GameFunction<1> = GameFunction::at(0x950b0);
+use eu4_harmony_core_native::objects::application::functions::VECTOR_ALLOC;
 
 const TIMELINE_SINGLETON: usize = 0x2340118;
 const NAME_TIMER: usize = 0x245b48c;
@@ -220,11 +220,6 @@ pub(super) fn points() -> Vec<Point> {
             STATE_CTOR,
             "48 89 5c 24 10 48 89 74 24 18 48 89 4c 24 08 57 48 83 ec 20",
             "CTimelineState::CTimelineState",
-        ),
-        Point::keep(
-            VECTOR_ALLOC,
-            "48 83 ec 28 48 81 f9 00 10 00 00 72 2a 48 8d 41 27 48 3b c1 76 36",
-            "MSVC std::vector buffer allocator",
         ),
         // Bug 1: pause and end-of-timeline name refresh checks.
         Point::jump(

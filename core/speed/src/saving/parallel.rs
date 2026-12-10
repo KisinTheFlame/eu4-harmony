@@ -93,9 +93,9 @@ const WRITER_STREAM: usize = 0x10;
 const WRITER_SIZE: usize = 0x20;
 
 /// The game's memory stream, whose layout is `eu4_harmony_core_native::objects::stream`.
-const MEMORY_STREAM: [usize; 2] = [0x1d92200, STREAM_VTABLE];
-const STREAM_WRITE_SLOT: usize = 0x50;
-const STREAM_WRITE: usize = 0x171f290;
+const MEMORY_STREAM: [usize; 2] = [stream::ALT_VTABLE, STREAM_VTABLE];
+const STREAM_WRITE_SLOT: usize = stream::WRITE_SLOT;
+const STREAM_WRITE: usize = stream::WRITE_FN;
 
 /// The two functions that hold the value being written in a static object
 /// and return it (`(value) -> object`; the object's methods write the value):
@@ -919,7 +919,6 @@ fn points() -> Vec<Point> {
             "memory stream writes",
         )
         .uses(&[stream::GROWING, stream::CAPACITY, stream::AT, stream::FULL]),
-        Point::method(MEMORY_STREAM[0], STREAM_WRITE_SLOT, STREAM_WRITE, "memory stream's write"),
         Point::method(MEMORY_STREAM[1], STREAM_WRITE_SLOT, STREAM_WRITE, "other memory stream's write"),
         Point::replace(VALUE_HOLDER, "40 53 48 83 ec 20 65 48 8b 04 25 58 00 00 00 48", "save value holder", value_holder as Holder, &ORIGINAL_VALUE_HOLDER),
         Point::keep(VALUE_HOLDER_STORES, "39 05 7d cc 2f 02 7f 1b 48 89 1d 64 cc 2f 02 48 8d 05 4d cc 2f 02 c6 05 5e cc 2f 02 00", "save value holder stores")
