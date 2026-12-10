@@ -36,7 +36,7 @@ const FLAGS: usize = 0x10b2b70;
 const INIT_GAME: usize = 0x2043a0;
 const MAIN_MENU_PART: usize = 0x206260;
 const LOAD: usize = 0xd84b80;
-const SAVE_READ: usize = 0x5cf740;
+pub(crate) const SAVE_READ: usize = 0x5cf740;
 
 #[rustfmt::skip]
 const TIMED: [Timed; 10] = [

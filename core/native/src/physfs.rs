@@ -191,7 +191,7 @@ fn open_handle(
         OpenCheck::Passthrough => return OpenOutcome::Passthrough,
         OpenCheck::NeedsSplice => {}
     }
-    let outcome = apply_plan(read_original, |data| fs.lock().unwrap_or_else(|e| e.into_inner()).additions_for(&normalized, data));
+    let outcome = apply_plan(&normalized, read_original, |data| fs.lock().unwrap_or_else(|e| e.into_inner()).additions_for(&normalized, data));
     match outcome {
         Ok((_, None)) => OpenOutcome::Unchanged { rewound: rewind() },
         Ok((before, Some(data))) => {
@@ -243,7 +243,11 @@ fn encode_splice_output(text: String, had_raw_bytes: bool) -> Vec<u8> {
     out
 }
 
-fn apply_plan(read_original: impl FnOnce() -> Result<Vec<u8>>, additions_for: impl FnOnce(&[u8]) -> Vec<Addition>) -> Result<(usize, Option<Vec<u8>>)> {
+fn apply_plan(
+    path: &str,
+    read_original: impl FnOnce() -> Result<Vec<u8>>,
+    additions_for: impl FnOnce(&[u8]) -> Vec<Addition>,
+) -> Result<(usize, Option<Vec<u8>>)> {
     let data = read_original()?;
     let len = data.len();
     let additions = additions_for(&data);
@@ -251,7 +255,7 @@ fn apply_plan(read_original: impl FnOnce() -> Result<Vec<u8>>, additions_for: im
         return Ok((len, None));
     }
     let (text, had_raw_bytes) = decode_splice_source(data);
-    let (spliced, errors) = splice::apply_best_effort(&text, &additions);
+    let (spliced, errors) = splice::apply_best_effort(path, &text, &additions);
     if spliced == text {
         if let Some(first) = errors.into_iter().next() {
             return Err(first);

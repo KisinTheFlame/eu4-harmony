@@ -176,7 +176,6 @@ type CountryAccessFn = unsafe extern "C" fn(usize, u64, u8, u8, usize) -> u8;
 type ArmyAccessFn = unsafe extern "C" fn(usize, usize, u8, u8, u8, u64, usize, u8, usize) -> u8;
 type HostileTagAtFn = unsafe extern "C" fn(*mut u64, usize, u64, usize);
 type MinIncomingEnemyDaysFn = unsafe extern "C" fn(usize, usize, i32) -> i32;
-type RawEntryFn = unsafe extern "C" fn();
 
 static ORIGINAL_AI_STAGE: Function<AiStageFn> = Function::new();
 static ORIGINAL_THREAT_RATIO: Function<ThreatQueryFn> = Function::new();
@@ -189,7 +188,6 @@ static ORIGINAL_COUNTRY_ACCESS: Function<CountryAccessFn> = Function::new();
 static ORIGINAL_ARMY_ACCESS: Function<ArmyAccessFn> = Function::new();
 static ORIGINAL_HOSTILE_TAG_AT: Function<HostileTagAtFn> = Function::new();
 static ORIGINAL_MIN_INCOMING_ENEMY_DAYS: Function<MinIncomingEnemyDaysFn> = Function::new();
-static ORIGINAL_PROV_UNITS_SCAN: Function<RawEntryFn> = Function::new();
 
 /// Active immutable snapshot for the current `0x77d8a0` AI stage, reclaimed
 /// across days via per-thread hazard reader slots ([`HazardSnapshot`]).
@@ -1525,11 +1523,9 @@ unsafe extern "C" fn min_incoming_enemy_days_hook(army: usize, province: usize, 
     unsafe { ORIGINAL_MIN_INCOMING_ENEMY_DAYS.get()(army, province, min_regs) }
 }
 
-/// Returns `0` when `0x10d600` is guaranteed to do nothing (no other land army
-/// stands in `province`), or the original `0x10d600` entry address to tail-jump
-/// to otherwise.
-#[called_by_game]
-unsafe extern "C" fn prov_units_scan_target(province: usize, army: usize) -> usize {
+/// Returns `true` when `0x10d600` is guaranteed to do nothing (no other land
+/// army stands in `province`), allowing `PROV_UNITS_SCAN_HOOK` to return early.
+fn should_skip_prov_units_scan(province: usize, army: usize) -> bool {
     if province != 0 {
         if let Some(pin) = SNAPSHOT.pin() {
             let snap = &pin;
@@ -1556,29 +1552,25 @@ unsafe extern "C" fn prov_units_scan_target(province: usize, army: usize) -> usi
                         }
                         speed::compared(&SPEED_UP, !has_other_land, || format!("prov units scan prov {idx}: snapshot skipped but live land unit exists"));
                     }
-                    return 0;
+                    return true;
                 }
             }
         }
     }
-    ORIGINAL_PROV_UNITS_SCAN.get() as usize
+    false
 }
 
-/// Naked wrapper for `0x10d600` (23 arguments) that skips the function with
-/// zero stack copying when no other land unit stands in `rcx` (`province`), and
-/// otherwise tail-jumps to the original with all register and stack arguments
-/// untouched.
-#[unsafe(naked)]
-unsafe extern "C" fn prov_units_scan_hook() {
-    std::arch::naked_asm!(
-        call_rust!(called, call prov_units_scan_target -> rax),
-        "test rax, rax",
-        "jz 2f",
-        "jmp rax",
-        "2:",
-        "ret",
-        prov_units_scan_target = sym prov_units_scan_target,
-    );
+replace_hook! {
+    /// Passthrough wrapper for `0x10d600` (23 arguments) that returns early when
+    /// no other land unit stands in `rcx` (`province`), and otherwise tail-jumps
+    /// to the original with all register and stack arguments untouched.
+    PROV_UNITS_SCAN_HOOK(ctx) => {
+        if should_skip_prov_units_scan(ctx.rcx, ctx.rdx) {
+            Replace::Return
+        } else {
+            Replace::Original
+        }
+    }
 }
 
 /// Checked, every snapshot query (threat queries, shared unit strength, unit
@@ -1660,12 +1652,11 @@ fn points() -> Vec<Point> {
             min_incoming_enemy_days_hook as MinIncomingEnemyDaysFn,
             &ORIGINAL_MIN_INCOMING_ENEMY_DAYS,
         ),
-        Point::replace(
+        Point::replace_hook(
             PROV_UNITS_SCAN_FN,
             "48 89 5c 24 18 4c 89 4c 24 20 48 89 4c 24 08 55 56 57",
             "AI province standing land-unit aggregator",
-            prov_units_scan_hook as RawEntryFn,
-            &ORIGINAL_PROV_UNITS_SCAN,
+            &PROV_UNITS_SCAN_HOOK,
         ),
         Point::keep(0x75b543, "48 8d 0d b6 04 cd 01 e8 91 9b a3 ff", "AI phase updates global threat map").uses(&[THREAT_MAP]),
         Point::keep(0x77d8c4, "83 79 14 00 0f 84 6a 02 00 00", "AI stage task list count").uses(&[AI_STAGE_LIST_COUNT]),

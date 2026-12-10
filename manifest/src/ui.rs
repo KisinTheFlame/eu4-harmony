@@ -41,12 +41,22 @@ pub struct DeclaredElement {
     pub in_area: bool,
 }
 
+/// Validated source of a button-area fragment so the splice pass can position
+/// it against the active `.gui` file's adapted button area.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ButtonSlotSource {
+    pub raw: String,
+    pub prefix: String,
+    pub slot: i32,
+}
+
 /// One validated and rendered fragment ready to splice into a vanilla window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedFragment {
     pub window_name: String,
     pub window_file: &'static str,
     pub text: String,
+    pub button_slot: Option<ButtonSlotSource>,
 }
 
 /// Result of reading and validating all interface fragments of one mod.
@@ -82,9 +92,10 @@ pub fn read_fragments(root: &Path, id: &str, ui: &[UiFragment], slots: &mut Hash
                 continue;
             }
         };
+        let slot_index = if fragment.area.is_some() { Some(slots.get(window.name).copied().unwrap_or(0)) } else { None };
         let rendered = match fragment.area.as_deref() {
             Some("buttons") => match window.buttons {
-                Some(area) => pdx::render_fragment(&text, &prefix, Some(area.slot(slots.get(window.name).copied().unwrap_or(0)))),
+                Some(area) => pdx::render_fragment(&text, &prefix, Some(area.slot(slot_index.unwrap()))),
                 None => Err(format!("window {:?} has no button area", window.name)),
             },
             None => pdx::render_fragment(&text, &prefix, None),
@@ -101,9 +112,10 @@ pub fn read_fragments(root: &Path, id: &str, ui: &[UiFragment], slots: &mut Hash
             report.problems.push(format!("eu4-harmony/{}: element {:?} already declared", fragment.file, clash.name));
             continue;
         }
-        if fragment.area.is_some() {
+        let button_slot = slot_index.map(|slot| {
             *slots.entry(window.name).or_default() += 1;
-        }
+            ButtonSlotSource { raw: text, prefix: prefix.clone(), slot }
+        });
         for e in rendered.elements {
             report.elements.push(DeclaredElement {
                 window: fragment.into.clone(),
@@ -114,7 +126,7 @@ pub fn read_fragments(root: &Path, id: &str, ui: &[UiFragment], slots: &mut Hash
                 in_area: fragment.area.is_some(),
             });
         }
-        report.fragments.push(RenderedFragment { window_name: fragment.into.clone(), window_file: window.file, text: rendered.text });
+        report.fragments.push(RenderedFragment { window_name: fragment.into.clone(), window_file: window.file, text: rendered.text, button_slot });
     }
     report
 }

@@ -40,11 +40,12 @@ pub mod trade_dirty;
 pub mod trade_node_presence;
 pub mod trade_range;
 pub mod triggered_modifiers;
+pub mod war_declare_batch;
 
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 55] = [
+pub static ALL: [&SpeedUp; 60] = [
     &pops::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
@@ -71,6 +72,10 @@ pub static ALL: [&SpeedUp; 55] = [
     &loading::trigger_profile::SPEED_UP,
     &loading::loading_screen::SPEED_UP,
     &loading::dlc_verify::SPEED_UP,
+    &loading::zip_extract::SPEED_UP,
+    &loading::diplomacy_slots::SPEED_UP,
+    &loading::neighbor_paths::SPEED_UP,
+    &loading::fast_lexer::SPEED_UP,
     &memory::scope_names::SPEED_UP,
     &memory::trigger_switch::SPEED_UP,
     &memory::scratch_buffer::SPEED_UP,
@@ -97,6 +102,7 @@ pub static ALL: [&SpeedUp; 55] = [
     &relation_monthly_fast::SPEED_UP,
     &army_upkeep_cache::SPEED_UP,
     &core_loss_history::SPEED_UP,
+    &war_declare_batch::SPEED_UP,
     &trade_dirty::SPEED_UP,
     &map_name_cache::SPEED_UP,
     &triggered_modifiers::SPEED_UP,

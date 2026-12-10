@@ -64,7 +64,7 @@ fn country_going(call: &mut Call) {
     let freed = (|| {
         let bytes = m.ptr(country + country::ENTRY_BYTES)?;
         if bytes != 0 {
-            m.write(country + country::ENTRY_BYTES, &0usize.to_le_bytes())?;
+            m.write_in_process(country + country::ENTRY_BYTES, &0usize.to_le_bytes())?;
             let _letting_go = LettingGo::new("country's array of bytes");
             eu4_harmony_core_native::game_heap::delete(&m, bytes, 0)?;
         }
@@ -88,7 +88,7 @@ fn company_going(call: &mut Call) {
         if leader == 0 || m.call(m.vslot(leader, leader::REAL)?, &[leader])? as u8 == 0 {
             return Ok(());
         }
-        m.write(company + mercenary_company::LEADER, &0usize.to_le_bytes())?;
+        m.write_in_process(company + mercenary_company::LEADER, &0usize.to_le_bytes())?;
         let _letting_go = LettingGo::new("mercenary company's leader");
         m.call(m.vslot(leader, 0)?, &[leader, 1])?;
         LEADERS.fetch_add(1, Ordering::Relaxed);
@@ -124,7 +124,7 @@ fn delete_rebel_factions(m: &Memory) {
             // Each took itself off; clear the vector only if anything remains.
             let cur_begin = m.ptr(vector)?;
             if m.ptr(vector + 8)? != cur_begin {
-                m.write(vector + 8, &cur_begin.to_le_bytes())?;
+                m.write_in_process(vector + 8, &cur_begin.to_le_bytes())?;
             }
         }
         eu4_harmony_core_base::Result::Ok(())

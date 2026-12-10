@@ -1,7 +1,8 @@
-//! Fault-tolerant access to game memory: reads and calls into game code go
-//! through the C++ SEH boundary, which turns a fault into an error
-//! (ADR game-memory-is-read-in-process-under-seh); writes go through
-//! WriteProcessMemory on our own process.
+//! Fault-tolerant access to game memory: reads, calls into game code, and
+//! hot-path data writes (`Memory::write_in_process`) go through the C++ SEH
+//! boundary, which turns a fault into an error
+//! (ADR game-memory-is-read-in-process-under-seh); code patches and read-only
+//! image writes go through `WriteProcessMemory` on our own process.
 use eu4_harmony_core_base::Result;
 use std::sync::OnceLock;
 
@@ -30,6 +31,7 @@ use windows_sys::Win32::System::{
 extern "C" {
     fn eu4h_native_call(target: usize, args: *const usize, count: u32, result: *mut usize, fault: *mut usize) -> u32;
     fn eu4h_read(source: *const u8, target: *mut u8, count: usize) -> u32;
+    fn eu4h_write(target: *mut u8, source: *const u8, count: usize) -> u32;
 }
 
 /// A page of memory, as Windows commits, protects and watches it.
@@ -105,6 +107,26 @@ impl Memory {
         }
         Ok(())
     }
+
+    /// Copies `bytes` to writable game memory inside the process under SEH,
+    /// avoiding a `WriteProcessMemory` kernel transition on hot data-object
+    /// paths. Does not change page protection; use [`Self::write`] or
+    /// [`Self::write_read_only`] for code or read-only image pages.
+    ///
+    /// Unlike `WriteProcessMemory`, a multi-byte write that straddles a page
+    /// boundary into an unwritable or unmapped page may partially commit prefix
+    /// bytes before faulting. Callers should only use this for naturally
+    /// aligned fields or verified writable objects.
+    pub fn write_in_process(&self, addr: usize, bytes: &[u8]) -> Result<()> {
+        if addr == 0 || bytes.is_empty() || addr.checked_add(bytes.len()).is_none() {
+            return Err(format!("invalid write {addr:#x}+{}", bytes.len()));
+        }
+        let code = unsafe { eu4h_write(addr as *mut u8, bytes.as_ptr(), bytes.len()) };
+        if code != 0 {
+            return Err(format!("unwritable memory {addr:#x}+{}: {code:#x}", bytes.len()));
+        }
+        Ok(())
+    }
     /// [`Self::write`] into the image's read-only data, which is made
     /// writable for the write and read-only again after.
     pub fn write_read_only(&self, addr: usize, bytes: &[u8]) -> Result<()> {
@@ -159,6 +181,19 @@ mod tests {
         assert!(m.bytes(usize::MAX, 2).is_err());
         // A kernel address faults in user mode: the read fails, the test runs on.
         let err = m.u64(0xffff_8000_0000_0000).unwrap_err();
+        assert!(err.contains("c0000005"), "{err}");
+    }
+
+    #[test]
+    fn write_in_process_writes_and_rejects_bad_addresses() {
+        let m = Memory { base: 0 };
+        let mut value = 0x1122_3344_5566_7788u64;
+        m.write_in_process(&mut value as *mut _ as usize, &0xaabb_ccdd_eeff_0011u64.to_le_bytes()).unwrap();
+        assert_eq!(value, 0xaabb_ccdd_eeff_0011);
+        assert!(m.write_in_process(0, &[1]).is_err());
+        assert!(m.write_in_process(&mut value as *mut _ as usize, &[]).is_err());
+        assert!(m.write_in_process(usize::MAX, &[1, 2]).is_err());
+        let err = m.write_in_process(0xffff_8000_0000_0000, &[1]).unwrap_err();
         assert!(err.contains("c0000005"), "{err}");
     }
 

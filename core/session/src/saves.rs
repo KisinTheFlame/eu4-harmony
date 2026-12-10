@@ -9,7 +9,6 @@
 //! (`crate::sessions`) when a save is being read and whether it was.
 pub mod file;
 
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     hooks::Call,
@@ -394,8 +393,7 @@ fn write_entry(m: Memory, writer: usize) -> Result<()> {
     Ok(())
 }
 
-#[called_by_game]
-extern "C" fn game_state_written(writer: usize) {
+fn game_state_written(writer: usize) {
     eu4_harmony_core_base::guarded("parallel save", || {
         if let Some(h) = SAVE_HOOKS.get() {
             (h.join_parallel_save)(writer);
@@ -408,23 +406,17 @@ extern "C" fn game_state_written(writer: usize) {
     });
 }
 
-resume!(AI_RESUME: WRITE_AI = AI, SKIP_AI = NO_AI);
-
-/// Replaces `test r15b, r15b; je <no AI>` where the world has written its game
-/// state: the entry is written, then the AI or not, as the game chose.
-#[unsafe(naked)]
-extern "C" fn before_ai_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rsi", call written),
-        "test r15b, r15b",
-        "je 2f",
-        "jmp qword ptr [rip + {ai}]",
-        "2:",
-        "jmp qword ptr [rip + {no_ai}]",
-        written = sym game_state_written,
-        ai = sym WRITE_AI,
-        no_ai = sym SKIP_AI,
-    );
+mid_hook! {
+    /// Replaces `test r15b, r15b; je <no AI>` where the world has written its game
+    /// state: the entry is written, then the AI or not, as the game chose.
+    BEFORE_AI_HOOK(ctx) -> WriteAi = AI, SkipAi = NO_AI => {
+        game_state_written(ctx.rsi);
+        if (ctx.r15 & 0xff) != 0 {
+            Exit::WriteAi
+        } else {
+            Exit::SkipAi
+        }
+    }
 }
 
 /// Whether the reader stands in the framework's entry: its key, and a block.
@@ -473,8 +465,7 @@ fn block_tokens(m: Memory, reader: usize) -> Result<Vec<Token>> {
 
 /// Reads the framework's entry, when the reader (`rsi`) stands in it, and
 /// says whether it did; the game then goes on as if it had read it itself.
-#[called_by_game]
-extern "C" fn take_entry(reader: usize) -> bool {
+fn take_entry(reader: usize) -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
     let read = match our_entry(m, reader) {
         Ok(false) => return false,
@@ -495,27 +486,22 @@ extern "C" fn take_entry(reader: usize) -> bool {
     true
 }
 
-resume!(ENTRY_RESUME: ENTRY_UNKNOWN = UNKNOWN_ENTRY_NEXT, ENTRY_DONE = ENTRY_HANDLED);
 static REGISTRY: AtomicUsize = AtomicUsize::new(0);
 
-/// Replaces `call <content registry>` at the start of the branch for an entry
-/// the world's handler has no case for, the reader in `rsi`. The framework's
-/// entry is read and the handler returns; for any other the registry is
-/// called as the game called it, returning to the game's next instruction.
-#[unsafe(naked)]
-extern "C" fn entry_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rsi", call take => bool),
-        "jne 2f",
-        "push qword ptr [rip + {unknown}]",
-        "jmp qword ptr [rip + {registry}]",
-        "2:",
-        "jmp qword ptr [rip + {handled}]",
-        take = sym take_entry,
-        unknown = sym ENTRY_UNKNOWN,
-        registry = sym REGISTRY,
-        handled = sym ENTRY_DONE,
-    );
+mid_hook! {
+    /// Replaces `call <content registry>` at the start of the branch for an entry
+    /// the world's handler has no case for, the reader in `rsi`. The framework's
+    /// entry is read and the handler returns; for any other the registry is
+    /// called as the game called it, returning to the game's next instruction.
+    ENTRY_HOOK(ctx) -> Unknown = UNKNOWN_ENTRY_NEXT, Handled = ENTRY_HANDLED => {
+        if take_entry(ctx.rsi) {
+            return Exit::Handled;
+        }
+        let registry: unsafe extern "C" fn(usize, usize, usize, usize) -> usize =
+            unsafe { std::mem::transmute(REGISTRY.load(std::sync::atomic::Ordering::Relaxed)) };
+        ctx.rax = unsafe { registry(ctx.rcx, ctx.rdx, ctx.r8, ctx.r9) };
+        Exit::Unknown
+    }
 }
 
 fn world_state(m: &Memory) -> Result<(usize, u8)> {
@@ -572,14 +558,14 @@ fn load_after(call: &mut Call) {
 /// Where the data is written and read, and the loader.
 pub fn points() -> Vec<Point> {
     vec![
-        Point::jump(BEFORE_AI, "45 84 ff 74 0c", "world has written its game state", before_ai_stub as *const () as usize, &AI_RESUME),
+        Point::mid_hook(BEFORE_AI, "45 84 ff 74 0c", "world has written its game state", &BEFORE_AI_HOOK),
         Point::keep(AI, "48 8b d6 49 8b ce e8 f9 dd ff ff", "world writes the AI with the writer it was given"),
         Point::keep(NO_AI, "48 8d 4c 24 50 e8 3e 27 94 ff", "world write ends"),
         Point::keep(WRITE_OPEN, "40 53 48 81 ec 30 02 00 00 83 79 08 00 48 8b d9", "save writer opens a block").uses(&[WRITER_DEPTH]),
         Point::keep(WRITE_QUOTED, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "save writer writes a quoted string"),
         Point::keep(WRITE_LINE_BREAK, "40 53 48 83 ec 20 48 8b d9 b9 08 00 00 00 65 48", "save writer breaks a line"),
         Point::keep(WRITE_INDENT, "48 89 5c 24 08 48 89 74 24 10 57 48 81 ec 30 02", "save writer indents a line"),
-        Point::jump(UNKNOWN_ENTRY, "e8 80 da 08 00", "world reads an entry it has no case for", entry_stub as *const () as usize, &ENTRY_RESUME),
+        Point::mid_hook(UNKNOWN_ENTRY, "e8 80 da 08 00", "world reads an entry it has no case for", &ENTRY_HOOK),
         Point::keep(UNKNOWN_ENTRY_KEY, "48 8d 56 34", "world reads an unknown entry's key").uses(&[READER_KEY_TEXT]),
         Point::observe(
             SETUP_LOAD_SAVE,
