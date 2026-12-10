@@ -1141,9 +1141,9 @@ fn call_rust_does_not_add_new_rbp_offsets() {
 
 /// Speed-ups may be toggled independently via `dev.toml` `game-paths`, so one
 /// speed-up module must not call into another speed-up module (shared native
-/// helpers belong in an always-on module or `native::objects`). The three
-/// allowlisted edges under `saving/` share only pure-Rust constants/thread-pool
-/// helpers that do not rely on the target speed-up's dependency points.
+/// helpers belong in an always-on module or `native::objects`). The allowlisted
+/// edges share only pure-Rust constants/thread-pool helpers or functions that
+/// check `speed::game_path(&SPEED_UP)` and fall back cleanly when disabled.
 #[test]
 fn speed_ups_do_not_reference_other_speed_up_modules() {
     const ALLOWED_PURE_RUST_EDGES: &[(&str, &str)] = &[
@@ -1152,6 +1152,9 @@ fn speed_ups_do_not_reference_other_speed_up_modules() {
         ("speed/saving/stored.rs", "parallel"),
         // `saving/sum.rs` runs checksum chunks on `parallel::pool`/`parallel::each` (pure Rust thread pool).
         ("speed/saving/sum.rs", "parallel"),
+        // `loading/fast_lexer.rs` calls `token_lookup::lookup_ascii_slice`, which checks `speed::game_path(&SPEED_UP)`
+        // and returns `None` (falling back to vanilla lexing) whenever `token-lookup` is disabled.
+        ("speed/loading/fast_lexer.rs", "token_lookup"),
     ];
 
     fn is_ident(c: u8) -> bool {

@@ -326,7 +326,7 @@ fn extract_fast(m: Memory, zip_reader: usize, out_stream: usize, entry_name_str:
     }
 
     if !unpacked.is_empty() {
-        crate::saving::stored::reserve_memory_stream(m, out_stream, unpacked.len());
+        crate::saving::reserve_memory_stream(m, out_stream, unpacked.len());
         if m.call(write_fn, &[out_stream, unpacked.as_ptr() as usize, unpacked.len()]).is_err() {
             // `out_stream` may already be partially written; do not re-enter native.
             return FastOutcome::Done(0);
