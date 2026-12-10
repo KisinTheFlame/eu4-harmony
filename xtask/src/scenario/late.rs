@@ -88,6 +88,9 @@ const REQUIRED_CHECKED: &[&str] = &[
     "relation-monthly-fast",
     "army-upkeep-cache",
     "core-loss-history",
+    "trade-dirty",
+    "map-name-cache",
+    "triggered-modifiers",
 ];
 
 /// `dlc-verify` is omitted because direct `CreateProcessW` test-game launches
