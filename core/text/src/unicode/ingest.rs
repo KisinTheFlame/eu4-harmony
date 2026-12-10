@@ -23,14 +23,12 @@ const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
 
 // ---------- legacy escapes ----------
 
-/// Decodes the legacy escapes in game text, turning each into the
-/// character's UTF-8. None when the text has none. A marker without the two
-/// bytes after it, or one that makes no character, is left as it is.
-pub(super) fn decode_legacy(text: &[u8]) -> Option<Vec<u8>> {
-    if !text.iter().any(|b| (0x10..=0x13).contains(b)) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(text.len());
+/// Decodes the legacy escapes in `text` into `out` without heap allocation,
+/// returning the written byte count when at least one escape was decoded.
+/// Each 3-byte escape decodes to a BMP scalar (1..=3 bytes in game text), so
+/// `out.len() >= text.len()` is always sufficient.
+pub(super) fn decode_legacy_into(text: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut pos = 0;
     let mut found = false;
     let mut i = 0;
     while i < text.len() {
@@ -45,16 +43,30 @@ pub(super) fn decode_legacy(text: &[u8]) -> Option<Vec<u8>> {
                 high = high.wrapping_add(0x09);
             }
             if let Some(c) = char::from_u32(u32::from(high) << 8 | u32::from(low)) {
-                game_text::push(&mut out, c);
+                pos += game_text::write_char(c, &mut out[pos..]);
                 found = true;
                 i += 3;
                 continue;
             }
         }
-        out.push(marker);
+        out[pos] = marker;
+        pos += 1;
         i += 1;
     }
-    found.then_some(out)
+    found.then_some(pos)
+}
+
+/// Decodes the legacy escapes in game text, turning each into the
+/// character's UTF-8. None when the text has none. A marker without the two
+/// bytes after it, or one that makes no character, is left as it is.
+pub(super) fn decode_legacy(text: &[u8]) -> Option<Vec<u8>> {
+    if !text.iter().any(|b| (0x10..=0x13).contains(b)) {
+        return None;
+    }
+    let mut out = vec![0u8; text.len()];
+    let len = decode_legacy_into(text, &mut out)?;
+    out.truncate(len);
+    Some(out)
 }
 
 // ---------- localisation YAML parser & import ----------
@@ -267,62 +279,93 @@ fn has_utf8_win1252(s: &str) -> bool {
     s.chars().any(|c| (c as u32) >= 0x80 && game_text::single_byte(c as u32).is_some())
 }
 
-/// Normalizes a token's raw bytes into game text: converts valid UTF-8
-/// characters that have a single-byte Windows-1252 form (such as `·`, `§`,
-/// `é`, `—`, `…`) and decodes legacy three-byte escapes when present (including
-/// tokens that mix both). Returns `None` when the bytes already are game text.
-fn normalize_token(bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
+/// Normalizes a token's raw bytes into `out` without heap allocation,
+/// returning `(written_len, was_legacy)` when the token changed.
+/// `scratch` must be at least `bytes.len()` bytes for mixed UTF-8 + legacy
+/// tokens.
+fn normalize_token_into(bytes: &[u8], has_legacy: bool, has_high: bool, out: &mut [u8], scratch: &mut [u8]) -> Option<(usize, bool)> {
+    // Fast path: pure ASCII + legacy three-byte escapes (no >= 0x80 bytes).
+    // `decode_legacy_into` already emits single-byte Windows-1252 or UTF-8
+    // directly via `game_text::write_char`, so no second UTF-8 pass is needed.
+    if has_legacy && !has_high {
+        return decode_legacy_into(bytes, out).map(|len| (len, true));
+    }
     if let Ok(s) = std::str::from_utf8(bytes) {
         let has_1252 = has_utf8_win1252(s);
-        let has_legacy = bytes.iter().any(|b| (0x10..=0x13).contains(b));
         if !has_1252 && !has_legacy {
             return None;
         }
         if has_1252 {
-            let text = game_text::from_str(s);
-            if let Some(decoded) = decode_legacy(&text) {
-                return Some((decoded, true));
+            let text_len = game_text::from_str_into(s, scratch);
+            if has_legacy {
+                if let Some(decoded_len) = decode_legacy_into(&scratch[..text_len], out) {
+                    return Some((decoded_len, true));
+                }
             }
-            return Some((text, false));
+            out[..text_len].copy_from_slice(&scratch[..text_len]);
+            return Some((text_len, false));
         }
-        return decode_legacy(bytes).map(|decoded| (decoded, true));
+        return decode_legacy_into(bytes, out).map(|len| (len, true));
     }
-    let decoded = decode_legacy(bytes)?;
-    if let Ok(s) = std::str::from_utf8(&decoded) {
+    if !has_legacy {
+        return None;
+    }
+    let decoded_len = decode_legacy_into(bytes, scratch)?;
+    if let Ok(s) = std::str::from_utf8(&scratch[..decoded_len]) {
         if has_utf8_win1252(s) {
-            return Some((game_text::from_str(s), true));
+            let norm_len = game_text::from_str_into(s, out);
+            return Some((norm_len, true));
         }
     }
-    Some((decoded, true))
+    out[..decoded_len].copy_from_slice(&scratch[..decoded_len]);
+    Some((decoded_len, true))
+}
+
+#[cfg(test)]
+fn normalize_token(bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
+    let has_legacy = bytes.iter().any(|b| (0x10..=0x13).contains(b));
+    let has_high = bytes.iter().any(|&b| b >= 0x80);
+    let mut out = vec![0u8; bytes.len()];
+    let mut scratch = vec![0u8; bytes.len()];
+    let (len, was_legacy) = normalize_token_into(bytes, has_legacy, has_high, &mut out, &mut scratch)?;
+    out.truncate(len);
+    Some((out, was_legacy))
 }
 
 /// Scans a NUL-terminated token buffer in a single pass, returning its byte
-/// length and whether any byte could need legacy decoding or UTF-8
-/// normalization (`>= 0x80` or `0x10..=0x13`).
-unsafe fn scan_token(text: *const u8) -> (usize, bool) {
+/// length and whether it contains legacy escape markers (`0x10..=0x13`) or
+/// high bytes (`>= 0x80`).
+#[inline]
+unsafe fn scan_token(text: *const u8) -> (usize, bool, bool) {
     let mut i = 0;
-    let mut needs_work = false;
+    let mut has_legacy = false;
+    let mut has_high = false;
     while i < TEXT_SIZE - 1 {
         let b = *text.add(i);
         if b == 0 {
             break;
         }
-        if b >= 0x80 || (0x10..=0x13).contains(&b) {
-            needs_work = true;
+        if b >= 0x80 {
+            has_high = true;
+        } else if (0x10..=0x13).contains(&b) {
+            has_legacy = true;
         }
         i += 1;
     }
-    (i, needs_work)
+    (i, has_legacy, has_high)
 }
 
 /// Decodes legacy escapes or normalizes UTF-8 in a finished token's text, in
-/// place; the result is never longer than the input.
-unsafe fn decode_token_slice(text: *mut u8, len: usize) {
+/// place using stack buffers; the result is never longer than the input.
+#[inline(never)]
+unsafe fn decode_token_slice(text: *mut u8, len: usize, has_legacy: bool, has_high: bool) {
     let bytes = std::slice::from_raw_parts(text, len);
-    if let Some((converted, was_legacy)) = normalize_token(bytes) {
-        if converted.len() <= len {
-            std::ptr::copy_nonoverlapping(converted.as_ptr(), text, converted.len());
-            *text.add(converted.len()) = 0;
+    let mut out = [0u8; TEXT_SIZE];
+    let mut scratch = [0u8; TEXT_SIZE];
+    if let Some((written, was_legacy)) = normalize_token_into(bytes, has_legacy, has_high, &mut out[..len], &mut scratch[..len]) {
+        if written <= len {
+            std::ptr::copy_nonoverlapping(out.as_ptr(), text, written);
+            *text.add(written) = 0;
             if was_legacy {
                 DECODED.fetch_add(1, Ordering::Relaxed);
             } else {
@@ -348,24 +391,24 @@ unsafe fn next_token_with(lexer: usize, original: NextToken, skip_bom: bool) -> 
     }
     let _guard = DepthGuard;
 
+    // Outer `text_token` / `binary_token` already run under `#[called_by_game]`
+    // (`guarded`), so inner helpers avoid redundant catch_unwind frames on every token.
     if outer && skip_bom && !peeked {
         let stream = *((lexer + LEXER_STREAM) as *const usize);
         if stream != 0 && *((stream + STREAM_LAST_CHAR) as *const u16) == 0 {
-            eu4_harmony_core_base::guarded("script UTF-8 BOM", || {
-                let m = eu4_harmony_core_native::hooked_memory();
-                if skip_utf8_bom(stream, m.at(MEMORY_STREAM_VTABLE), m.at(FILE_STREAM_VTABLE)) {
-                    BOM_SKIPPED.fetch_add(1, Ordering::Relaxed);
-                }
-            });
+            let m = eu4_harmony_core_native::hooked_memory();
+            if skip_utf8_bom(stream, m.at(MEMORY_STREAM_VTABLE), m.at(FILE_STREAM_VTABLE)) {
+                BOM_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
     let result = original(lexer);
     if outer && result != 0 && !peeked {
         let text = (lexer + TEXT) as *mut u8;
-        let (len, needs_work) = scan_token(text);
-        if needs_work {
-            eu4_harmony_core_base::guarded("script token normalization", || decode_token_slice(text, len));
+        let (len, has_legacy, has_high) = scan_token(text);
+        if has_legacy || has_high {
+            decode_token_slice(text, len, has_legacy, has_high);
         }
     }
     result
@@ -463,10 +506,11 @@ mod tests {
         let escaped = b"\x10\x4a\x53\x10\x4a\x53 x";
         lexer[TEXT..TEXT + escaped.len()].copy_from_slice(escaped);
         let text = unsafe { lexer.as_mut_ptr().add(TEXT) };
-        let (len, needs_work) = unsafe { scan_token(text) };
-        assert!(needs_work);
+        let (len, has_legacy, has_high) = unsafe { scan_token(text) };
+        assert!(has_legacy);
+        assert!(!has_high);
         assert_eq!(len, escaped.len());
-        unsafe { decode_token_slice(text, len) };
+        unsafe { decode_token_slice(text, len, has_legacy, has_high) };
         let end = lexer[TEXT..].iter().position(|&b| b == 0).unwrap();
         assert_eq!(&lexer[TEXT..TEXT + end], "半半 x".as_bytes());
     }
@@ -478,17 +522,18 @@ mod tests {
         let utf8 = "路易·菲利普 §Yé—…§!".as_bytes();
         lexer[TEXT..TEXT + utf8.len()].copy_from_slice(utf8);
         let text = unsafe { lexer.as_mut_ptr().add(TEXT) };
-        let (len, needs_work) = unsafe { scan_token(text) };
-        assert!(needs_work);
-        unsafe { decode_token_slice(text, len) };
+        let (len, has_legacy, has_high) = unsafe { scan_token(text) };
+        assert!(!has_legacy);
+        assert!(has_high);
+        unsafe { decode_token_slice(text, len, has_legacy, has_high) };
         let end = lexer[TEXT..].iter().position(|&b| b == 0).unwrap();
         assert_eq!(&lexer[TEXT..TEXT + end], game_text::from_str("路易·菲利普 §Yé—…§!").as_slice());
 
         // Pure ASCII needs no work in the hot-path scanner.
         let mut ascii = vec![0u8; 0x220];
         ascii[TEXT..TEXT + 10].copy_from_slice(b"government");
-        let (alen, aneeds) = unsafe { scan_token(ascii.as_ptr().add(TEXT)) };
-        assert_eq!((alen, aneeds), (10, false));
+        let (alen, aleg, ahigh) = unsafe { scan_token(ascii.as_ptr().add(TEXT)) };
+        assert_eq!((alen, aleg, ahigh), (10, false, false));
 
         // Pure CJK UTF-8 (no Win-1252 chars) already is game text -> no rewrite needed.
         assert_eq!(normalize_token("朱祁镇".as_bytes()), None);
@@ -744,5 +789,35 @@ mod tests {
         assert_eq!(fallback_lexer.remaining, 0);
         assert_eq!(fallback_lexer.fallback_hit, 1);
         assert_eq!(fallback_lexer.fallback_rsp_mod16, 8);
+    }
+
+    #[test]
+    fn scan_and_normalize_handle_empty_max_len_and_mixed_invalid_escapes() {
+        // Empty token and max-length token (TEXT_SIZE - 1 = 511 bytes without NUL).
+        let empty = [0u8; TEXT_SIZE];
+        assert_eq!(unsafe { scan_token(empty.as_ptr()) }, (0, false, false));
+
+        let full = [b'a'; TEXT_SIZE];
+        assert_eq!(unsafe { scan_token(full.as_ptr()) }, (TEXT_SIZE - 1, false, false));
+
+        // Truncated legacy escape (0x10 at end) mixed with valid UTF-8 Win-1252
+        // character ("é" = C3 A9): `decode_legacy_into` produces no escapes, so
+        // `normalize_token_into` falls through to UTF-8 normalization (`was_legacy == false`).
+        let mut out = [0u8; 32];
+        let mut scratch = [0u8; 32];
+        let cut_legacy_utf8 = b"\xc3\xa9\x10";
+        let res = normalize_token_into(cut_legacy_utf8, true, true, &mut out[..cut_legacy_utf8.len()], &mut scratch[..cut_legacy_utf8.len()]);
+        assert_eq!(res, Some((2, false)));
+        assert_eq!(&out[..2], b"\xe9\x10");
+
+        // Invalid UTF-8 byte (0xFF) + valid legacy escape (`\x10\x4a\x53` = '半'):
+        // after legacy decoding the buffer still contains invalid UTF-8 (0xFF),
+        // so it returns the decoded bytes directly with `was_legacy == true`.
+        let mixed_bad_utf8 = b"\xff\x10\x4a\x53";
+        let res2 = normalize_token_into(mixed_bad_utf8, true, true, &mut out[..mixed_bad_utf8.len()], &mut scratch[..mixed_bad_utf8.len()]);
+        assert_eq!(res2, Some((4, true)));
+        let mut expected = vec![0xff];
+        expected.extend_from_slice("半".as_bytes());
+        assert_eq!(&out[..4], expected.as_slice());
     }
 }
