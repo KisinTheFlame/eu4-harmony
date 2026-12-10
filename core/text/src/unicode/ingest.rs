@@ -176,6 +176,7 @@ const TEXT_COMMENT_TAIL: usize = 0x170e8bf;
 const TEXT_EPILOGUE: usize = 0x170ea71;
 const BINARY_TOKEN: usize = 0x170ebf0;
 const LEXER_STREAM: usize = 0x08;
+const LAST_RESULT: usize = 0x10;
 const TEXT: usize = 0x18;
 const TEXT_SIZE: usize = 0x200;
 const PEEKED: usize = 0x21c;
@@ -413,6 +414,13 @@ unsafe fn next_token_with(lexer: usize, original: NextToken, skip_bom: bool) -> 
 
 #[called_by_game]
 unsafe extern "C" fn text_token(lexer: usize) -> i32 {
+    if *((lexer + PEEKED) as *const u8) == 1 {
+        *((lexer + PEEKED) as *mut u8) = 0;
+        return *((lexer + LAST_RESULT) as *const i32);
+    }
+    if let Some(res) = eu4_harmony_core_native::text_lexer::try_fast_text_token(lexer, TEXT_ORIGINAL.get()) {
+        return res;
+    }
     next_token_with(lexer, TEXT_ORIGINAL.get(), true)
 }
 

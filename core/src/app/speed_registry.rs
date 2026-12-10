@@ -4,7 +4,7 @@ use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self, SpeedUp};
 
 /// Every speed-up, in the order the report names them.
-pub(crate) static ALL: [&SpeedUp; 53] = [
+pub(crate) static ALL: [&SpeedUp; 57] = [
     &eu4_harmony_core_speed::pops::SPEED_UP,
     &eu4_harmony_core_render::drawing::SPEED_UP,
     &eu4_harmony_core_speed::loading::music::SPEED_UP,
@@ -32,6 +32,10 @@ pub(crate) static ALL: [&SpeedUp; 53] = [
     &eu4_harmony_core_speed::loading::trigger_profile::SPEED_UP,
     &eu4_harmony_core_speed::loading::loading_screen::SPEED_UP,
     &eu4_harmony_core_speed::loading::dlc_verify::SPEED_UP,
+    &eu4_harmony_core_speed::loading::zip_extract::SPEED_UP,
+    &eu4_harmony_core_speed::loading::diplomacy_slots::SPEED_UP,
+    &eu4_harmony_core_speed::loading::neighbor_paths::SPEED_UP,
+    &eu4_harmony_core_speed::loading::fast_lexer::SPEED_UP,
     &eu4_harmony_core_speed::memory::scope_names::SPEED_UP,
     &eu4_harmony_core_speed::memory::trigger_switch::SPEED_UP,
     &eu4_harmony_core_speed::memory::scratch_buffer::SPEED_UP,
@@ -135,6 +139,8 @@ mod tests {
                 "localisation",
                 "trigger-profile",
                 "dlc-verify",
+                "neighbor-paths",
+                "fast-lexer",
                 "save-list-sort",
                 "naval-supply",
                 "save-parse",
@@ -175,6 +181,8 @@ mod tests {
                     | bit("localisation")
                     | bit("trigger-profile")
                     | bit("dlc-verify")
+                    | bit("neighbor-paths")
+                    | bit("fast-lexer")
                     | bit("save-list-sort")
                     | bit("naval-supply")
                     | bit("save-parse")

@@ -238,6 +238,7 @@ fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
     speed_registry::init(game_paths, checked)?;
     points::register_checked(&this_build::declared());
     let installed = points::install(m, &this_build::installed(m)).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Points))?;
+    eu4_harmony_core_speed::loading::fast_lexer::sync_registration();
     dev::after_install();
     Ok(format!("baseline {baseline}: {} dependency points match; {} hooks, {} writes", installed.checked, installed.hooks, installed.writes))
 }
