@@ -5980,12 +5980,22 @@
 "0x1594360" = { kind = "function", name = "font table destructor", notes = ["game/interface/unicode-text.md"] }
 "0x15943d0" = { kind = "leaf", notes = ["game/interface/unicode-text.md"] }
 "0x15953c0" = { kind = "function", name = "font load", notes = ["game/interface/font-textures.md", "game/interface/unicode-text.md"] }
+"0x1595570" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x1595807" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x1595b07" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x1595b3a" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x1595b5d" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x1595c86" = { kind = "code", name = "font char id check", notes = ["game/interface/unicode-text.md"] }
 "0x1595c92" = { kind = "code", name = "font char id newline check", notes = ["game/interface/unicode-text.md"] }
+"0x1595ceb" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x1595cf2" = { kind = "code", name = "font own glyph table", notes = ["game/interface/unicode-text.md"] }
 "0x1595cfa" = { kind = "code", name = "font char line done", notes = ["game/interface/unicode-text.md"] }
 "0x1595d07" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x1595ef5" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x1595f01" = { kind = "code", name = "font char id rejected", notes = ["game/interface/unicode-text.md"] }
+"0x15960f5" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x159618c" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x1596193" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x1596660" = { kind = "function", name = "generate a composed text texture", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/unicode-text.md"] }
 "0x15978d4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1597909" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
