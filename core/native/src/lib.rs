@@ -10,6 +10,8 @@ extern crate eu4_harmony_core_native_sys as _;
 #[macro_use]
 pub mod stub;
 #[macro_use]
+pub mod mid_hook;
+#[macro_use]
 pub mod points;
 pub mod baseline;
 pub mod containers;

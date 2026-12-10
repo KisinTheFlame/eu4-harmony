@@ -25,6 +25,7 @@
 //!   edges), it restores the cached edge outputs and rebuilds only changed
 //!   province neighbor hash tables (`+0x180`) using the exact native formula.
 use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::mid_hook;
 use eu4_harmony_core_native::objects::application::functions::VECTOR_U32_DTOR;
 use eu4_harmony_core_native::objects::campaign::globals::MAP as MAP_GLOBAL;
 use eu4_harmony_core_native::points::{Function, Point};
@@ -72,13 +73,6 @@ type ResizeI32VecFn = unsafe extern "C" fn(usize, usize);
 static ORIGINAL_CALC: Function<CalcNeighborPathsFn> = Function::new();
 static RESIZE_I32_VEC_FN: Function<ResizeI32VecFn> = Function::new();
 
-resume!(PIXEL_LOOP_RESUME: PIXEL_LOOP_DONE_AT = PIXEL_LOOP_DONE);
-resume!(
-    TARGET_IDX_RESUME:
-    TARGET_IDX_FOUND_AT = TARGET_IDX_FOUND,
-    TARGET_IDX_NOT_FOUND_AT = TARGET_IDX_NOT_FOUND
-);
-
 /// Speeds up `CalculateNeighborPaths` (`0xa41570`) with row-major river pixel
 /// scanning, O(1) neighbor target-index lookup, and exact edge-result caching.
 pub const SPEED_UP: SpeedUp = SpeedUp::new("neighbor-paths", "loading", points, true);
@@ -92,20 +86,18 @@ fn points() -> Vec<Point> {
             calc_neighbor_paths as CalcNeighborPathsFn,
             &ORIGINAL_CALC,
         ),
-        Point::jump(
+        Point::mid_hook(
             PIXEL_LOOP_START,
             "45 33 c0 45 8b d0 41 8d 48 ff 45 85 ff 7e 7b",
             "row-major river pixel scan in CalculateNeighborPaths",
-            row_major_pixel_stub as *const () as usize,
-            &PIXEL_LOOP_RESUME,
+            &ROW_MAJOR_PIXEL_HOOK,
         ),
         Point::keep(PIXEL_LOOP_DONE, "49 83 fd 01 0f 8e f9 0b 00 00", "after river pixel scan in CalculateNeighborPaths"),
-        Point::jump(
+        Point::mid_hook(
             TARGET_IDX_SCAN_START,
             "45 85 c0 7e 26 66 0f 1f 44 00 00",
             "O(1) target province index calculation in CalculateNeighborPaths",
-            target_idx_o1_stub as *const () as usize,
-            &TARGET_IDX_RESUME,
+            &TARGET_IDX_O1_HOOK,
         ),
         Point::keep(TARGET_IDX_FOUND, "83 ff ff 74 0e 4d 85 db 74 09", "after target province index lookup"),
         Point::keep(TARGET_IDX_NOT_FOUND, "41 8b da 89 9d 40 01 00 00 ff c7", "target province index not found continuation"),
@@ -486,8 +478,7 @@ unsafe extern "C" fn calc_neighbor_paths() {
 /// Row-major replacement for `0xa4191c..0xa419d6`: counts river pixels
 /// (`river_grid[y * width + x] < 0xfe`) per land province (`flags0 & 8 != 0`)
 /// and sets `flags1 |= 0x10` when count >= 5.
-#[called_by_game]
-unsafe extern "C" fn row_major_river_scan(map: usize, river_grid: *const u8, counts: *mut i32, prov_count: usize) {
+unsafe fn row_major_river_scan(map: usize, river_grid: *const u8, counts: *mut i32, prov_count: usize) {
     if map == 0 || river_grid.is_null() || counts.is_null() || prov_count == 0 {
         return;
     }
@@ -538,51 +529,38 @@ unsafe extern "C" fn row_major_river_scan(map: usize, river_grid: *const u8, cou
     }
 }
 
-#[unsafe(naked)]
-extern "C" fn row_major_pixel_stub() {
-    std::arch::naked_asm!(
+mid_hook! {
+    ROW_MAJOR_PIXEL_HOOK(ctx) -> Done = PIXEL_LOOP_DONE => {
         // Registers at `0xa4191c`:
         // rdi = map, r14 = river_grid, r12 = counts, r13 = prov_count.
-        call_rust!(
-            "mov rcx, rdi",
-            "mov rdx, r14",
-            "mov r8, r12",
-            "mov r9, r13",
-            call row_major_river_scan,
-        ),
+        unsafe { row_major_river_scan(ctx.rdi, ctx.r14 as *const u8, ctx.r12 as *mut i32, ctx.r13) };
         // `0xa41a64` reads `r8` expecting 0 from the skipped loop.
-        "xor r8d, r8d",
-        "jmp qword ptr [rip + {done}]",
-        row_major_river_scan = sym row_major_river_scan,
-        done = sym PIXEL_LOOP_DONE_AT,
-    );
+        ctx.r8 = 0;
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn target_idx_o1_stub() {
-    std::arch::naked_asm!(
+mid_hook! {
+    TARGET_IDX_O1_HOOK(ctx) -> Found = TARGET_IDX_FOUND, NotFound = TARGET_IDX_NOT_FOUND => {
         // At `0xa41fe5`: r8d = prov_count, r9 = static_begin, [rbp+0x50] = target_entry_ptr.
-        "test r8d, r8d",
-        "jle 2f",
-        "mov rax, [rbp + 0x50]",
-        "sub rax, r9",
-        "jb 3f",
-        "xor edx, edx",
-        "mov ecx, 0x230",
-        "div rcx",
-        "test rdx, rdx",
-        "jne 3f",
-        "mov ecx, r8d",
-        "cmp rax, rcx",
-        "jae 3f",
-        "mov esi, eax",
-        "2:",
-        "jmp qword ptr [rip + {found}]",
-        "3:",
-        "jmp qword ptr [rip + {not_found}]",
-        found = sym TARGET_IDX_FOUND_AT,
-        not_found = sym TARGET_IDX_NOT_FOUND_AT,
-    );
+        let count = ctx.r8d() as i32;
+        if count <= 0 {
+            return Exit::Found;
+        }
+        let target = unsafe { *(ctx.frame_addr(0x50) as *const usize) };
+        let Some(diff) = target.checked_sub(ctx.r9) else {
+            return Exit::NotFound;
+        };
+        if !diff.is_multiple_of(STATIC_ENTRY_STRIDE) {
+            return Exit::NotFound;
+        }
+        let idx = diff / STATIC_ENTRY_STRIDE;
+        if idx >= count as usize {
+            return Exit::NotFound;
+        }
+        ctx.set_esi(idx as u32);
+        Exit::Found
+    }
 }
 
 #[cfg(test)]

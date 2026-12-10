@@ -27,7 +27,6 @@
 //! Checked mode (`speed::checked`) runs the original history scans on cache
 //! hits and verifies both `(last_lost_date, last_core_date)` outputs match
 //! bit-for-bit.
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::campaign::{
     countries::LIST as COUNTRIES_LIST,
     country::TAG as COUNTRY_TAG,
@@ -43,7 +42,6 @@ use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
 struct FastHash(u64);
@@ -97,18 +95,6 @@ const TREE_NODE_CHILDREN_COUNT: usize = 0x30;
 const PROV_TREE_HEAD: usize = PROV_TREE + TREE_NODE_CHILDREN_HEAD;
 const PROV_TREE_TAIL: usize = PROV_TREE + TREE_NODE_CHILDREN_TAIL;
 const PROV_TREE_COUNT: usize = PROV_TREE + TREE_NODE_CHILDREN_COUNT;
-
-resume!(FALLBACK_RESUME: HIST_SCAN_FALLBACK_AT = HIST_SCAN_FALLBACK);
-resume!(AFTER_END_RESUME: HIST_SCAN_AFTER_END_AT = HIST_SCAN_AFTER_END);
-static COUNTRY_MANAGER_PTR_AT: AtomicUsize = AtomicUsize::new(0);
-
-#[inline]
-fn ensure_country_mgr_addr() {
-    if COUNTRY_MANAGER_PTR_AT.load(Ordering::Relaxed) == 0 {
-        let m = eu4_harmony_core_native::hooked_memory();
-        COUNTRY_MANAGER_PTR_AT.store(m.at(COUNTRY_MANAGER), Ordering::Relaxed);
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct VecTailSig {
@@ -221,9 +207,7 @@ unsafe fn read_prov_hist_sig(prov: usize) -> ProvHistSig {
 /// Returns `(1 << 32) | (last_core_date as u32)` on an unchecked cache hit
 /// (writing `last_lost_date` into `*out_lost`), or `0` to let the game run its
 /// own scans and record the result at `0x303114`.
-#[called_by_game]
-unsafe extern "C" fn lookup_core_history(country: usize, prov: usize, out_lost: *mut i32) -> u64 {
-    ensure_country_mgr_addr();
+unsafe fn lookup_core_history(country: usize, prov: usize, out_lost: *mut i32) -> u64 {
     if country == 0 || prov == 0 {
         CACHE.with(|c| c.borrow_mut().pending = None);
         return 0;
@@ -261,9 +245,7 @@ unsafe extern "C" fn lookup_core_history(country: usize, prov: usize, out_lost: 
 }
 
 /// Called at `0x303114` after the game finishes the three history scans.
-#[called_by_game]
-unsafe extern "C" fn record_core_history(last_lost_date: i32, last_core_date: i32) {
-    ensure_country_mgr_addr();
+unsafe fn record_core_history(last_lost_date: i32, last_core_date: i32) {
     CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         let Some(p) = cache.pending.take() else {
@@ -282,71 +264,41 @@ unsafe extern "C" fn record_core_history(last_lost_date: i32, last_core_date: i3
     });
 }
 
-#[unsafe(naked)]
-extern "C" fn hist_scan_start_stub() {
-    std::arch::naked_asm!(
-        // Game state at `0x302ff2`: `r12 = country`, `r13 = prov`, `r10 = [r12 + 0x20]`.
-        // Note: `call_rust!` stores game `rbp` at `[rbp]`, so `[game_rbp - 0x7c]` is
-        // passed by loading `rax = [rbp]` and computing `lea r8, [rax - 0x7c]`.
-        // On cache hit, `lookup_core_history` writes `last_lost_date` to `[game_rbp - 0x7c]`
-        // and returns `(1 << 32) | (last_core_date as u32)` in `rax` (`0` on miss).
-        call_rust!(
-            "mov rcx, r12",
-            "mov rdx, r13",
-            "mov rax, [rbp]",
-            "lea r8, [rax - 0x7c]",
-            call lookup_core_history -> rax,
-        ),
-        "test rax, rax",
-        "jne 2f",
-        // Cache miss (or checked mode): execute original `0x302ff2..0x30300a` and continue.
-        "mov dword ptr [rbp + 0x1a0], 0x29c77f8",
-        "mov r10, [r12 + {tag_off}]",
-        "mov rcx, [r13 + {owner_hist_e}]",
-        "mov rdx, [r13 + {owner_hist_b}]",
-        "jmp qword ptr [rip + {fallback}]",
-        // Cache hit: `[rbp - 0x7c]` holds `last_lost_date`, `eax` holds `last_core_date`.
-        // Execute `0x303114..0x303122` (`mov rax, [COUNTRY_MANAGER]; mov rdx, [rax+0x118]`)
-        // and jump straight to `0x303122` (bypassing `hist_scan_end_stub`).
-        "2:",
-        "mov ebx, eax",
-        "mov r10, [r12 + {tag_off}]",
-        "mov rax, qword ptr [rip + {country_mgr_addr}]",
-        "mov rax, [rax]",
-        "mov rdx, [rax + {countries_list}]",
-        "jmp qword ptr [rip + {after_end}]",
-        owner_hist_e = const PROV_OWNER_HIST_E,
-        owner_hist_b = const PROV_OWNER_HIST_B,
-        tag_off = const COUNTRY_TAG,
-        countries_list = const COUNTRIES_LIST,
-        lookup_core_history = sym lookup_core_history,
-        fallback = sym HIST_SCAN_FALLBACK_AT,
-        country_mgr_addr = sym COUNTRY_MANAGER_PTR_AT,
-        after_end = sym HIST_SCAN_AFTER_END_AT,
-    );
+mid_hook! {
+    HIST_SCAN_START_HOOK(ctx) -> Fallback = HIST_SCAN_FALLBACK, AfterEnd = HIST_SCAN_AFTER_END => {
+        // Game state at `0x302ff2`: `r12 = country`, `r13 = prov`.
+        // On cache hit, `lookup_core_history` writes `last_lost_date` to `[rbp - 0x7c]`
+        // and returns `(1 << 32) | (last_core_date as u32)` (`0` on miss).
+        let out_lost = ctx.frame_addr(-0x7c) as *mut i32;
+        let res = unsafe { lookup_core_history(ctx.r12, ctx.r13, out_lost) };
+        ctx.r10 = unsafe { *((ctx.r12 + COUNTRY_TAG) as *const usize) };
+        if res != 0 {
+            ctx.set_ebx(res as u32);
+            let m = eu4_harmony_core_native::hooked_memory();
+            let mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
+            ctx.rax = mgr;
+            ctx.rdx = unsafe { *((mgr + COUNTRIES_LIST) as *const usize) };
+            Exit::AfterEnd
+        } else {
+            unsafe { *(ctx.frame_addr(0x1a0) as *mut u32) = 0x29c77f8 };
+            ctx.rcx = unsafe { *((ctx.r13 + PROV_OWNER_HIST_E) as *const usize) };
+            ctx.rdx = unsafe { *((ctx.r13 + PROV_OWNER_HIST_B) as *const usize) };
+            Exit::Fallback
+        }
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn hist_scan_end_stub() {
-    std::arch::naked_asm!(
-        // At `0x303114`, `[rbp - 0x7c]` holds `last_lost_date` and `ebx` holds `last_core_date`.
-        call_rust!(
-            "mov rax, [rbp]",
-            "mov ecx, [rax - 0x7c]",
-            "mov edx, ebx",
-            call record_core_history
-        ),
-        "mov r10, [r12 + {tag_off}]",
-        "mov rax, qword ptr [rip + {country_mgr_addr}]",
-        "mov rax, [rax]",
-        "mov rdx, [rax + {countries_list}]",
-        "jmp qword ptr [rip + {after_end}]",
-        tag_off = const COUNTRY_TAG,
-        countries_list = const COUNTRIES_LIST,
-        record_core_history = sym record_core_history,
-        country_mgr_addr = sym COUNTRY_MANAGER_PTR_AT,
-        after_end = sym HIST_SCAN_AFTER_END_AT,
-    );
+mid_hook! {
+    HIST_SCAN_END_HOOK(ctx) -> Done = HIST_SCAN_AFTER_END => {
+        let last_lost_date = unsafe { *(ctx.frame_addr(-0x7c) as *const i32) };
+        unsafe { record_core_history(last_lost_date, ctx.ebx() as i32) };
+        ctx.r10 = unsafe { *((ctx.r12 + COUNTRY_TAG) as *const usize) };
+        let m = eu4_harmony_core_native::hooked_memory();
+        let mgr = unsafe { *(m.at(COUNTRY_MANAGER) as *const usize) };
+        ctx.rax = mgr;
+        ctx.rdx = unsafe { *((mgr + COUNTRIES_LIST) as *const usize) };
+        Exit::Done
+    }
 }
 
 /// Checked, every core-loss history cache hit still executes the game's three
@@ -355,12 +307,11 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("core-loss-history", "frames", points
 
 fn points() -> Vec<Point> {
     vec![
-        Point::jump(
+        Point::mid_hook(
             HIST_SCAN_START,
             "c7 85 a0 01 00 00 f8 77 9c 02 49 8b 8d 90 00 00 00 49 8b 95 88 00 00 00",
             "core loss province owner history scan start",
-            hist_scan_start_stub as *const () as usize,
-            &FALLBACK_RESUME,
+            &HIST_SCAN_START_HOOK,
         )
         .uses(&[PROV_OWNER_HIST_E, PROV_OWNER_HIST_B]),
         Point::keep(HIST_SCAN_FALLBACK, "48 3b ca 74 62 4d 8b c2 49 c1 e8 20", "core loss owner history loop compare"),
@@ -372,14 +323,8 @@ fn points() -> Vec<Point> {
         .uses(&[PROV_TREE]),
         Point::keep(0x3030aa, "49 8b 8d a8 00 00 00 49 8b 95 a0 00 00 00", "core loss core history vector bounds").uses(&[PROV_CORE_HIST_E, PROV_CORE_HIST_B]),
         Point::keep(0x9fa27b, "48 89 5c 24 68 49 8b 58 20", "province history tree child list head").uses(&[TREE_NODE_CHILDREN_HEAD]),
-        Point::jump(
-            HIST_SCAN_END,
-            "48 8b 05 b5 a7 03 02 48 8b 90 18 01 00 00",
-            "core loss after history scans loads country manager",
-            hist_scan_end_stub as *const () as usize,
-            &AFTER_END_RESUME,
-        )
-        .uses(&[COUNTRY_MANAGER, COUNTRIES_LIST]),
+        Point::mid_hook(HIST_SCAN_END, "48 8b 05 b5 a7 03 02 48 8b 90 18 01 00 00", "core loss after history scans loads country manager", &HIST_SCAN_END_HOOK)
+            .uses(&[COUNTRY_MANAGER, COUNTRIES_LIST]),
         Point::keep(HIST_SCAN_AFTER_END, "49 8b 85 68 04 00 00 48 c1 e8 20 48 0f bf c0", "core loss owner lookup after history scans"),
     ]
 }

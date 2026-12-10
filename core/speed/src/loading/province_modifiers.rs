@@ -42,6 +42,7 @@ use eu4_harmony_core_native::objects::campaign::{
         GREAT_PROJECTS as WORLD_GREAT_PROJECTS, GREAT_PROJECTS_COUNT, GREAT_PROJECTS_DATA, PROVINCES as WORLD_PROVINCES, PROVINCE_PTRS as WORLD_PROVINCE_PTRS,
     },
 };
+use eu4_harmony_core_native::mid_hook;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -99,53 +100,47 @@ fn points() -> Vec<Point> {
         ),
         Point::keep(GREAT_PROJECT_IS_ACTIVE_CALL, "48 8b 03 48 8b cb ff 50 58 84 c0 0f", "CGreatProject::IsActive vtable slot")
             .uses(&[GREAT_PROJECT_IS_ACTIVE_VTABLE_OFFSET]),
-        Point::jump(
+        Point::mid_hook(
             CACHED_DATA_PASS1_START,
             "41 8b df 48 8b 87 98 1c 00 00 48 2b 87 90 1c 00 00 48 c1 f8 03 3b c3 7e 31",
             "RebuildCachedData pass 1 province modifier loop",
-            cached_data_pass1_stub as *const () as usize,
-            &PASS1_RESUME,
+            &CACHED_DATA_PASS1,
         ),
         Point::keep(CACHED_DATA_PASS1_DONE, "48 8b 9f e8 1c 00 00 48 8b b7 f0 1c 00 00", "after RebuildCachedData pass 1"),
-        Point::jump(
+        Point::mid_hook(
             CACHED_DATA_PASS2_START,
             "49 2b d0 48 c1 fa 03 83 fa 01 7e 38 0f 1f 84 00 00 00 00 00",
             "RebuildCachedData pass 2 province modifier loop",
-            cached_data_pass2_stub as *const () as usize,
-            &PASS2_RESUME,
+            &CACHED_DATA_PASS2,
         ),
         Point::keep(CACHED_DATA_PASS2_DONE, "48 8b 87 f0 1c 00 00 48 2b 87 e8 1c 00 00", "after RebuildCachedData pass 2"),
-        Point::jump(
+        Point::mid_hook(
             SETUP_773A30_START,
             "48 8b 9d d8 1c 00 00 8b 95 e4 1c 00 00 48 63 c2 48 8d 3c c3 48 3b df 74 11",
             "0x773a30 province modifier loop",
-            setup_773a30_stub as *const () as usize,
-            &SETUP_773A30_RESUME,
+            &SETUP_773A30,
         ),
         Point::keep(SETUP_773A30_DONE, "48 8b 5c 24 58 48 8b 6c 24 60 48 83 c4 30", "after 0x773a30 province modifier loop"),
-        Point::jump(
+        Point::mid_hook(
             SETUP_L527_CALL,
             "49 8b ce e8 53 51 28 00 49 83 c4 08 4d 3b e5 0f 85 06 fd ff ff",
             "new-game L527 province modifier call hoisted to batch",
-            setup_l527_stub as *const () as usize,
-            &SETUP_L527_RESUME,
+            &SETUP_L527,
         ),
         Point::keep(SETUP_L527_EXIT, "33 ff b2 01 4c 8b ad 20 02 00 00 49 8b cd", "after new-game L527 province loop"),
         Point::keep(SETUP_L527_LOOP_HEAD, "4d 8b 34 24 49 8d be f8 08 00 00", "new-game L527 province loop head"),
-        Point::jump(
+        Point::write(
             SAVE_FIX_773370_CALL,
             "48 8b cf e8 2b 5b 28 00",
             "0x773370 province modifier call hoisted to batch",
-            save_fix_773370_skip_stub as *const () as usize,
-            &SAVE_FIX_SKIP_RESUME,
+            "90 90 90 90 90 90 90 90",
         ),
         Point::keep(SAVE_FIX_773370_NEXT, "48 8b cf e8 43 78 29 00", "0x773370 continues to 0xa0b220"),
-        Point::jump(
+        Point::mid_hook(
             SAVE_FIX_773370_EXIT,
             "48 8d 4d ef e8 d0 09 92 ff",
             "0x773370 parallel province modifier batch at loop exit",
-            save_fix_773370_exit_stub as *const () as usize,
-            &SAVE_FIX_EXIT_RESUME,
+            &SAVE_FIX_773370_EXIT_HOOK,
         ),
         Point::keep(SAVE_FIX_773370_DONE, "48 81 c4 a8 00 00 00 41 5f 41 5e 41 5d 41 5c 5f 5e 5b", "0x773370 epilogue after custom nation vector dtor"),
     ]
@@ -364,124 +359,47 @@ unsafe fn rebuild_ptr_list(world: usize) {
     }
 }
 
-#[called_by_game]
-unsafe extern "C" fn rebuild_range_entry(world: usize, start_idx: u32) {
-    eu4_harmony_core_base::guarded("province modifiers range", || unsafe {
-        rebuild_range_by_id(world, start_idx as usize);
-    });
+mid_hook! {
+    CACHED_DATA_PASS1(ctx) -> Done = CACHED_DATA_PASS1_DONE => {
+        unsafe { rebuild_range_by_id(ctx.rdi, ctx.r15d() as usize) };
+        Exit::Done
+    }
 }
 
-#[called_by_game]
-unsafe extern "C" fn rebuild_ptr_list_entry(world: usize) {
-    eu4_harmony_core_base::guarded("province modifiers ptr list", || unsafe {
-        rebuild_ptr_list(world);
-    });
+mid_hook! {
+    CACHED_DATA_PASS2(ctx) -> Done = CACHED_DATA_PASS2_DONE => {
+        unsafe { rebuild_range_by_id(ctx.rdi, 1) };
+        Exit::Done
+    }
 }
 
-resume!(PASS1_RESUME: PASS1_DONE_AT = CACHED_DATA_PASS1_DONE);
-resume!(PASS2_RESUME: PASS2_DONE_AT = CACHED_DATA_PASS2_DONE);
-resume!(SETUP_773A30_RESUME: SETUP_773A30_DONE_AT = SETUP_773A30_DONE);
-resume!(
-    SETUP_L527_RESUME:
-    SETUP_L527_EXIT_AT = SETUP_L527_EXIT,
-    SETUP_L527_NEXT_AT = SETUP_L527_LOOP_HEAD
-);
-resume!(SAVE_FIX_SKIP_RESUME: SAVE_FIX_NEXT_AT = SAVE_FIX_773370_NEXT);
-resume!(SAVE_FIX_EXIT_RESUME: SAVE_FIX_DONE_AT = SAVE_FIX_773370_DONE);
-
-#[unsafe(naked)]
-extern "C" fn cached_data_pass1_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov edx, r15d",
-            call rebuild_range_entry,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        rebuild_range_entry = sym rebuild_range_entry,
-        done = sym PASS1_DONE_AT,
-    );
+mid_hook! {
+    SETUP_773A30(ctx) -> Done = SETUP_773A30_DONE => {
+        unsafe { rebuild_ptr_list(ctx.rbp) };
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn cached_data_pass2_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov edx, 1",
-            call rebuild_range_entry,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        rebuild_range_entry = sym rebuild_range_entry,
-        done = sym PASS2_DONE_AT,
-    );
+mid_hook! {
+    SETUP_L527(ctx) -> ExitLoop = SETUP_L527_EXIT, Next = SETUP_L527_LOOP_HEAD => {
+        ctx.r12 = ctx.r12.wrapping_add(8);
+        if ctx.r12 != ctx.r13 {
+            Exit::Next
+        } else {
+            let world = unsafe { *(ctx.frame_addr(0x220) as *const usize) };
+            unsafe { rebuild_ptr_list(world) };
+            Exit::ExitLoop
+        }
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn setup_773a30_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, [rbp]",
-            call rebuild_ptr_list_entry,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        rebuild_ptr_list_entry = sym rebuild_ptr_list_entry,
-        done = sym SETUP_773A30_DONE_AT,
-    );
-}
-
-#[unsafe(naked)]
-extern "C" fn setup_l527_stub() {
-    std::arch::naked_asm!(
-        "add r12, 8",
-        "cmp r12, r13",
-        "jne 2f",
-        call_rust!(
-            "mov rcx, [rbp]",
-            "mov rcx, [rcx + 0x220]",
-            call rebuild_ptr_list_entry,
-        ),
-        "jmp qword ptr [rip + {exit}]",
-        "2:",
-        "jmp qword ptr [rip + {next}]",
-        rebuild_ptr_list_entry = sym rebuild_ptr_list_entry,
-        exit = sym SETUP_L527_EXIT_AT,
-        next = sym SETUP_L527_NEXT_AT,
-    );
-}
-
-#[unsafe(naked)]
-extern "C" fn save_fix_773370_skip_stub() {
-    std::arch::naked_asm!(
-        "jmp qword ptr [rip + {next}]",
-        next = sym SAVE_FIX_NEXT_AT,
-    );
-}
-
-#[called_by_game]
-unsafe extern "C" fn rebuild_773370_and_free(world: usize, vec_ptr: usize) {
-    eu4_harmony_core_base::guarded("0x773370 province modifiers and vector dtor", || {
-        unsafe { rebuild_range_by_id(world, 1) };
+mid_hook! {
+    SAVE_FIX_773370_EXIT_HOOK(ctx) -> Done = SAVE_FIX_773370_DONE => {
+        unsafe { rebuild_range_by_id(ctx.r13, 1) };
         let m = eu4_harmony_core_native::hooked_memory();
-        if let Err(e) = VECTOR_U32_DTOR.call(&m, [vec_ptr]) {
+        if let Err(e) = VECTOR_U32_DTOR.call(&m, [ctx.frame_addr(-0x11)]) {
             log_once!("province-modifiers: 0x773370 custom nation vector dtor failed: {e}");
         }
-    });
-}
-
-#[unsafe(naked)]
-extern "C" fn save_fix_773370_exit_stub() {
-    std::arch::naked_asm!(
-        // `call_rust!` saves the game's `rbp` at `[rbp]`, so `[game_rbp - 0x11]`
-        // must be computed from `[rbp]` rather than the stub's own `rbp`.
-        call_rust!(
-            "mov rcx, r13",
-            "mov rdx, [rbp]",
-            "lea rdx, [rdx - 0x11]",
-            call rebuild_773370_and_free,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        rebuild_773370_and_free = sym rebuild_773370_and_free,
-        done = sym SAVE_FIX_DONE_AT,
-    );
+        Exit::Done
+    }
 }

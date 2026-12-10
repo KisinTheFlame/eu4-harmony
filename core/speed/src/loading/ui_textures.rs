@@ -28,6 +28,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::objects::application::{globals::APP as APP_GLOBAL, MAIN_MENU_ARGS};
 use eu4_harmony_core_native::objects::gui::{functions::SPRITE_TYPE_UNLOAD, sprite_type};
+use eu4_harmony_core_native::mid_hook;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::RefCell;
@@ -76,6 +77,7 @@ const CACHE_TTL: Duration = Duration::from_secs(15);
 const PRELOAD_WORKERS: usize = 2;
 
 type WorldInitFn = unsafe extern "C" fn(usize);
+type ResolveTexturePathFn = unsafe extern "C" fn(usize);
 type StringAssignFn = unsafe extern "C" fn(usize, *const u8, usize);
 type PhysfsExistsFn = unsafe extern "C" fn(*const c_char) -> i32;
 type PhysfsOpenReadFn = unsafe extern "C" fn(*const c_char) -> usize;
@@ -84,6 +86,7 @@ type PhysfsReadFn = unsafe extern "C" fn(usize, *mut u8, u32, u32) -> i64;
 type PhysfsCloseFn = unsafe extern "C" fn(usize) -> i32;
 
 static ORIG_WORLD_INIT: Function<WorldInitFn> = Function::new();
+static RESOLVE_TEXTURE_PATH_FN: Function<ResolveTexturePathFn> = Function::new();
 static STRING_ASSIGN_FN: Function<StringAssignFn> = Function::new();
 static PHYSFS_EXISTS_FN: Function<PhysfsExistsFn> = Function::new();
 static PHYSFS_OPEN_READ_FN: Function<PhysfsOpenReadFn> = Function::new();
@@ -220,24 +223,23 @@ fn points() -> Vec<Point> {
             Some(on_save_read_start),
             None,
         ),
-        Point::jump(
+        Point::mid_hook(
             LOAD_TEXTURE_CHECK,
             "48 8d 4c 24 40 e8 d0 fa ff ff 48 89 74 24 78",
             "CTextureHandler::LoadTexture preload cache lookup",
-            preload_check_stub as *const () as usize,
-            &PRELOAD_CHECK_RESUME,
+            &PRELOAD_CHECK,
         ),
         Point::keep(LOAD_TEXTURE_MISS_DONE, "48 8d 4c 24 40 48 83 7c 24 58 10 72 0e 48 8b", "LoadTexture cache miss continuation"),
         Point::keep(LOAD_TEXTURE_HIT_TARGET, "32 db 88 5c 24 30 ff 15 04 e6 90 00 84 c0 74 0d b3 01", "LoadTexture preloaded buffer lock entry"),
-        Point::jump(
+        Point::mid_hook(
             LOAD_TEXTURE_READ,
             "45 8b ce 41 b8 01 00 00 00 49 8b d5 48 8b 4d c0 48 8b 09 e8 63 54 33 00",
             "CTextureHandler::LoadTexture preloaded bytes copy",
-            preload_read_stub as *const () as usize,
-            &PRELOAD_READ_RESUME,
+            &PRELOAD_READ,
         ),
         Point::keep(LOAD_TEXTURE_READ_DONE, "48 89 75 88 48 c7 45 90 01 00 00 00 89 75 98 c6", "LoadTexture after buffer fill"),
-        Point::keep(RESOLVE_TEXTURE_PATH, "48 89 5c 24 08 48 89 7c 24 10 4c 89 74 24 18 55", "resolve texture path (.dds/.tga)"),
+        Point::keep(RESOLVE_TEXTURE_PATH, "48 89 5c 24 08 48 89 7c 24 10 4c 89 74 24 18 55", "resolve texture path (.dds/.tga)")
+            .recorded(RESOLVE_TEXTURE_PATH_FN.slot()),
         Point::keep(SPRITE_TYPE_UNLOAD, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "CSpriteType::Unload vtable identity"),
         Point::keep(STRING_ASSIGN, "48 89 5c 24 10 48 89 6c 24 18 56 57 41 57 48 83", "std::string assign").recorded(STRING_ASSIGN_FN.slot()),
         Point::keep(PHYSFS_EXISTS, "48 83 ec 28 e8 c7 3e 00 00 33 c9 48 85 c0 0f 95", "PHYSFS_exists").recorded(PHYSFS_EXISTS_FN.slot()),
@@ -548,162 +550,127 @@ unsafe extern "C" fn world_init_with_preload(idler: usize) {
     unsafe { ORIG_WORLD_INIT.get()(idler) };
 }
 
-#[called_by_game]
-unsafe extern "C" fn try_preload_hit(path_str_ptr: usize, ret_slot: usize, file_slot: usize, tmp_str: usize) -> usize {
+unsafe fn try_preload_hit(path_str_ptr: usize, ret_slot: usize, file_slot: usize, tmp_str: usize) -> usize {
     if !PRELOAD_NON_EMPTY.load(Ordering::Acquire) {
         return 0;
     }
-    let mut hit_len = 0usize;
-    eu4_harmony_core_base::guarded("ui texture preload hit", || {
-        let raw_bytes = unsafe { game_string::text(path_str_ptr as *const u8) };
-        let Ok(raw_str) = std::str::from_utf8(raw_bytes) else {
-            return;
-        };
-        let key = normalize_key(raw_str);
+    let raw_bytes = unsafe { game_string::text(path_str_ptr as *const u8) };
+    let Ok(raw_str) = std::str::from_utf8(raw_bytes) else {
+        return 0;
+    };
+    let key = normalize_key(raw_str);
 
-        let entry = {
-            let mut st = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(created) = st.created_at {
-                if created.elapsed() > CACHE_TTL {
-                    if let Some(c) = st.cancel.take() {
-                        c.store(true, Ordering::Release);
-                    }
-                    st.entries.clear();
-                    st.total_bytes = 0;
-                    st.created_at = None;
-                    PRELOAD_NON_EMPTY.store(false, Ordering::Release);
-                    return;
+    let entry = {
+        let mut st = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(created) = st.created_at {
+            if created.elapsed() > CACHE_TTL {
+                if let Some(c) = st.cancel.take() {
+                    c.store(true, Ordering::Release);
                 }
+                st.entries.clear();
+                st.total_bytes = 0;
+                st.created_at = None;
+                PRELOAD_NON_EMPTY.store(false, Ordering::Release);
+                return 0;
             }
-            let taken = st.entries.remove(&key);
-            if let Some(ref t) = taken {
-                st.total_bytes = st.total_bytes.saturating_sub(t.bytes.len());
-                if st.entries.is_empty() {
-                    PRELOAD_NON_EMPTY.store(false, Ordering::Release);
-                }
-            }
-            taken
-        };
-
-        let Some(pre) = entry else {
-            return;
-        };
-        let pre_len = pre.bytes.len();
-        if pre_len == 0 || pre_len >= MAX_TEXTURE_FILE_BYTES {
-            return;
         }
-
-        let stored = PENDING_BYTES
-            .try_with(|cell| {
-                if let Ok(mut slot) = cell.try_borrow_mut() {
-                    *slot = Some(pre.bytes);
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-        if stored {
-            // Write resolved path into `local_208` (`[rsp + 0x40]`) so `0x16cc6e0`
-            // sees the exact `.dds`/`.tga` extension.
-            unsafe {
-                STRING_ASSIGN_FN.get()(path_str_ptr, pre.resolved_path.as_ptr(), pre.resolved_path.len());
-                // Clear return value slot (`[rsp + 0x78]`) and file handle (`[rbp - 0x40]`)
-                // so `0x16c2dc6` skips `PHYSFS_close`.
-                *(ret_slot as *mut usize) = 0;
-                *(file_slot as *mut usize) = 0;
-                // Initialize `local_180` (`[rbp - 0x38]`) as an empty SSO `std::string`
-                // so `0x16c2df7` skips `operator delete`.
-                *(tmp_str as *mut usize) = 0;
-                *((tmp_str + 0x10) as *mut usize) = 0;
-                *((tmp_str + 0x18) as *mut usize) = 0xf;
+        let taken = st.entries.remove(&key);
+        if let Some(ref t) = taken {
+            st.total_bytes = st.total_bytes.saturating_sub(t.bytes.len());
+            if st.entries.is_empty() {
+                PRELOAD_NON_EMPTY.store(false, Ordering::Release);
             }
-            hit_len = pre_len;
         }
-    });
-    hit_len
-}
+        taken
+    };
 
-#[called_by_game]
-unsafe extern "C" fn consume_preloaded_bytes(dst: usize, len: u32) {
-    eu4_harmony_core_base::guarded("ui texture preload copy", || {
-        let _ = PENDING_BYTES.try_with(|cell| {
+    let Some(pre) = entry else {
+        return 0;
+    };
+    let pre_len = pre.bytes.len();
+    if pre_len == 0 || pre_len >= MAX_TEXTURE_FILE_BYTES {
+        return 0;
+    }
+
+    let stored = PENDING_BYTES
+        .try_with(|cell| {
             if let Ok(mut slot) = cell.try_borrow_mut() {
-                if let Some(bytes) = slot.take() {
-                    let n = (len as usize).min(bytes.len());
-                    if dst != 0 && n > 0 {
-                        unsafe {
-                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, n);
-                        }
+                *slot = Some(pre.bytes);
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if !stored {
+        return 0;
+    }
+    // Write resolved path into `local_208` (`[rsp + 0x40]`) so `0x16cc6e0`
+    // sees the exact `.dds`/`.tga` extension.
+    unsafe {
+        STRING_ASSIGN_FN.get()(path_str_ptr, pre.resolved_path.as_ptr(), pre.resolved_path.len());
+        // Clear return value slot (`[rsp + 0x78]`) and file handle (`[rbp - 0x40]`)
+        // so `0x16c2dc6` skips `PHYSFS_close`.
+        *(ret_slot as *mut usize) = 0;
+        *(file_slot as *mut usize) = 0;
+        // Initialize `local_180` (`[rbp - 0x38]`) as an empty SSO `std::string`
+        // so `0x16c2df7` skips `operator delete`.
+        *(tmp_str as *mut usize) = 0;
+        *((tmp_str + 0x10) as *mut usize) = 0;
+        *((tmp_str + 0x18) as *mut usize) = 0xf;
+    }
+    pre_len
+}
+
+fn consume_preloaded_bytes(dst: usize, len: u32) {
+    let _ = PENDING_BYTES.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            if let Some(bytes) = slot.take() {
+                let n = (len as usize).min(bytes.len());
+                if dst != 0 && n > 0 {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, n);
                     }
                 }
             }
-        });
+        }
     });
 }
 
-resume!(
-    PRELOAD_CHECK_RESUME:
-    PRELOAD_MISS_DONE_AT = LOAD_TEXTURE_MISS_DONE,
-    PRELOAD_HIT_TARGET_AT = LOAD_TEXTURE_HIT_TARGET,
-    FN_RESOLVE_PATH_AT = RESOLVE_TEXTURE_PATH
-);
-resume!(
-    PRELOAD_READ_RESUME:
-    PRELOAD_READ_DONE_AT = LOAD_TEXTURE_READ_DONE,
-    FN_PHYSFS_READ_AT = PHYSFS_READ
-);
-
-#[unsafe(naked)]
-extern "C" fn preload_check_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "lea rcx, [rbp + 0x48]",
-            "lea rdx, [rbp + 0x80]",
-            "mov rax, [rbp]",
-            "lea r8, [rax - 0x40]",
-            "lea r9, [rax - 0x38]",
-            call try_preload_hit -> rax,
-        ),
-        "test rax, rax",
-        "jne 2f",
-        "lea rcx, [rsp + 0x40]",
-        "call qword ptr [rip + {resolve}]",
-        "mov [rsp + 0x78], rsi",
-        "jmp qword ptr [rip + {miss}]",
-        "2:",
-        "mov r14, rax",
-        "jmp qword ptr [rip + {hit}]",
-        try_preload_hit = sym try_preload_hit,
-        resolve = sym FN_RESOLVE_PATH_AT,
-        miss = sym PRELOAD_MISS_DONE_AT,
-        hit = sym PRELOAD_HIT_TARGET_AT,
-    );
+mid_hook! {
+    PRELOAD_CHECK(ctx) -> Hit = LOAD_TEXTURE_HIT_TARGET, Miss = LOAD_TEXTURE_MISS_DONE => {
+        let path_str = ctx.stack_addr(0x40);
+        let ret_slot = ctx.stack_addr(0x78);
+        let file_slot = ctx.frame_addr(-0x40);
+        let tmp_str = ctx.frame_addr(-0x38);
+        let hit_len = unsafe { try_preload_hit(path_str, ret_slot, file_slot, tmp_str) };
+        if hit_len != 0 {
+            ctx.rax = hit_len;
+            ctx.r14 = hit_len;
+            Exit::Hit
+        } else {
+            // `0x16c24d0` is void and `LOAD_TEXTURE_MISS_DONE` reloads `rcx`.
+            unsafe {
+                RESOLVE_TEXTURE_PATH_FN.get()(path_str);
+                *(ret_slot as *mut usize) = ctx.rsi;
+            }
+            Exit::Miss
+        }
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn preload_read_stub() {
-    std::arch::naked_asm!(
-        "cmp qword ptr [rbp - 0x40], 0",
-        "je 2f",
-        "mov r9d, r14d",
-        "mov r8d, 1",
-        "mov rdx, r13",
-        "mov rcx, [rbp - 0x40]",
-        "mov rcx, [rcx]",
-        "call qword ptr [rip + {physfs_read}]",
-        "jmp qword ptr [rip + {done}]",
-        "2:",
-        call_rust!(
-            "mov rcx, r13",
-            "mov edx, r14d",
-            call consume_preloaded_bytes,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        physfs_read = sym FN_PHYSFS_READ_AT,
-        consume_preloaded_bytes = sym consume_preloaded_bytes,
-        done = sym PRELOAD_READ_DONE_AT,
-    );
+mid_hook! {
+    PRELOAD_READ(ctx) -> Done = LOAD_TEXTURE_READ_DONE => {
+        let file_wrapper = unsafe { *(ctx.frame_addr(-0x40) as *const usize) };
+        if file_wrapper != 0 {
+            let physfs_file = unsafe { *(file_wrapper as *const usize) };
+            let read = unsafe { PHYSFS_READ_FN.get()(physfs_file, ctx.r13 as *mut u8, 1, ctx.r14d()) };
+            ctx.rax = read as usize;
+        } else {
+            consume_preloaded_bytes(ctx.r13, ctx.r14d());
+        }
+        Exit::Done
+    }
 }
 
 #[cfg(test)]
