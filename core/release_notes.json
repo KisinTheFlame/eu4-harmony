@@ -1,6 +1,83 @@
 {
   "releases": [
     {
+      "version": "1.3.6",
+      "languages": {
+        "english": {
+          "summary": "Fixes a startup crash when using custom bitmap font mods that include kerning entries after non-ASCII characters.",
+          "highlights": [
+            {
+              "title": "Harmony fix: startup crash with custom bitmap font mods",
+              "detail": "Fixed an issue where custom bitmap fonts (.fnt files) containing kerning entries after non-ASCII characters (such as certain Chinese or CJK font mods) could crash the game while loading graphics before reaching the main menu."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige un plantage au démarrage avec certains mods de polices bitmap contenant des règles de crénage après des caractères non-ASCII.",
+          "highlights": [
+            {
+              "title": "Correction de Harmony : plantage au démarrage avec certains mods de police bitmap",
+              "detail": "Correction d'un problème où les polices bitmap personnalisées (fichiers .fnt) contenant des entrées de crénage (kerning) après des caractères non-ASCII pouvaient faire planter le jeu pendant le chargement graphique avant le menu principal."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt einen Startabsturz bei benutzerdefinierten Bitmap-Schriftart-Mods mit Kerning-Einträgen nach Nicht-ASCII-Zeichen.",
+          "highlights": [
+            {
+              "title": "Harmony-Korrektur: Startabsturz bei benutzerdefinierten Bitmap-Schriftart-Mods",
+              "detail": "Ein Problem wurde behoben, bei dem benutzerdefinierte Bitmap-Schriftarten (.fnt-Dateien) mit Kerning-Einträgen nach Nicht-ASCII-Zeichen (z. B. bestimmte CJK-Schriftart-Mods) das Spiel beim Laden der Grafiken vor dem Hauptmenü zum Absturz bringen konnten."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige un cierre al iniciar con ciertos mods de fuentes de mapa de bits que incluyen datos de kerning tras caracteres no ASCII.",
+          "highlights": [
+            {
+              "title": "Corrección de Harmony: cierre al iniciar con mods de fuentes de mapa de bits",
+              "detail": "Se ha corregido un problema por el que las fuentes de mapa de bits personalizadas (archivos .fnt) con entradas de kerning después de caracteres no ASCII podían provocar un cierre inesperado durante la carga de gráficos antes del menú principal."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复部分包含字距信息的自定义非英文位图字体 Mod 在启动加载时闪退的问题。",
+          "highlights": [
+            {
+              "title": "和鸣修复：部分自定义位图字体 Mod 启动加载时闪退",
+              "detail": "修复了一个问题，曾导致部分在非英文字符后包含字距调整（kerning）信息的自定义位图字体（.fnt）Mod（例如部分中文地图或界面字体 Mod）在进入主菜单前的图形加载阶段闪退。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復部分包含字距資訊的自訂非英文字點陣字型 Mod 在啟動載入時閃退的問題。",
+          "highlights": [
+            {
+              "title": "和鳴修復：部分自訂點陣字型 Mod 啟動載入時閃退",
+              "detail": "修復了一個問題，曾導致部分在非英文字元後包含字距調整（kerning）資訊的自訂點陣字型（.fnt）Mod（例如部分中文地圖或介面字型 Mod）在進入主選單前的圖形載入階段閃退。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "非 ASCII 文字の後にカーニング情報を含むカスタムビットマップフォント Mod 使用時の起動クラッシュを修正しました。",
+          "highlights": [
+            {
+              "title": "Harmony の修正：カスタムビットマップフォント Mod での起動クラッシュ",
+              "detail": "非 ASCII 文字の後にカーニング（kerning）定義を含むカスタムビットマップフォント（.fnt）Mod（一部の中国語・CJK フォント Mod など）を使用した際、メインメニュー前のグラフィック読み込み中にクラッシュする問題を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "비-ASCII 문자 뒤에 커닝 정보가 포함된 사용자 지정 비트맵 글꼴 모드 사용 시 시작 중 충돌하던 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "Harmony 수정: 사용자 지정 비트맵 글꼴 모드의 시작 충돌",
+              "detail": "비-ASCII 문자 뒤에 커닝(kerning) 항목이 포함된 사용자 지정 비트맵 글꼴(.fnt 파일, 일부 CJK 글꼴 모드 등)을 사용할 때 메인 메뉴 진입 전 그래픽 로딩 단계에서 게임이 충돌하던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.5",
       "languages": {
         "english": {
