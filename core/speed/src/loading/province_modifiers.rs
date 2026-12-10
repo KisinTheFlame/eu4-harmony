@@ -33,6 +33,7 @@
 //!   at `1` across the parallel batch.
 use crate::pool::Work;
 use eu4_harmony_core_base::called_by_game;
+use eu4_harmony_core_native::mid_hook;
 use eu4_harmony_core_native::objects::campaign::{
     functions::{REBUILD_PROVINCE_MODIFIERS, STATIC_LOGGER_INIT},
     globals::RANDOM_FORBIDDEN,
@@ -42,7 +43,6 @@ use eu4_harmony_core_native::objects::campaign::{
         GREAT_PROJECTS as WORLD_GREAT_PROJECTS, GREAT_PROJECTS_COUNT, GREAT_PROJECTS_DATA, PROVINCES as WORLD_PROVINCES, PROVINCE_PTRS as WORLD_PROVINCE_PTRS,
     },
 };
-use eu4_harmony_core_native::mid_hook;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -129,12 +129,7 @@ fn points() -> Vec<Point> {
         ),
         Point::keep(SETUP_L527_EXIT, "33 ff b2 01 4c 8b ad 20 02 00 00 49 8b cd", "after new-game L527 province loop"),
         Point::keep(SETUP_L527_LOOP_HEAD, "4d 8b 34 24 49 8d be f8 08 00 00", "new-game L527 province loop head"),
-        Point::write(
-            SAVE_FIX_773370_CALL,
-            "48 8b cf e8 2b 5b 28 00",
-            "0x773370 province modifier call hoisted to batch",
-            "90 90 90 90 90 90 90 90",
-        ),
+        Point::write(SAVE_FIX_773370_CALL, "48 8b cf e8 2b 5b 28 00", "0x773370 province modifier call hoisted to batch", "90 90 90 90 90 90 90 90"),
         Point::keep(SAVE_FIX_773370_NEXT, "48 8b cf e8 43 78 29 00", "0x773370 continues to 0xa0b220"),
         Point::mid_hook(
             SAVE_FIX_773370_EXIT,
