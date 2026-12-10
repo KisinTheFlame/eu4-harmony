@@ -48,6 +48,7 @@ const RELATION_LOOP_ENTRY: usize = 0x2f40e0;
 const OPINION_LOOP_ENTRY: usize = 0x2f4143;
 const RELATION_LOOP_DONE: usize = 0x2f4220;
 const UPDATE_TRUCE_FN: usize = 0xa675b0;
+const CALC_TRUCE_EXPIRY_FN: usize = 0xa6fd50;
 const DECAY_TIMER_FN: usize = 0xa67550;
 const OPINION_LIST_FN: usize = 0xa70000;
 const START_DATE: usize = 0x1fd13c4;
@@ -70,14 +71,18 @@ const DIPLO_OPINIONS_COUNT: usize = 0x14;
 
 /// `CRelation` field offsets (`0x48` bytes per slot).
 const REL_DECAY_TIMER: usize = 0x18;
+const REL_TRUCE_BONUS: usize = 0x24;
 const REL_TRUCE_DATE: usize = 0x34;
+const REL_TRUCE_REASON: usize = 0x44;
 const REL_FLAGS_45: usize = 0x45;
 const REL_FLAGS_46: usize = 0x46;
 
 type UpdateDiploActionsFn = unsafe extern "C" fn(usize);
+type CalcTruceExpiryFn = unsafe extern "C" fn(*mut i32, *const i32, i32) -> *mut i32;
 static ORIGINAL_UPDATE_DIPLO_ACTIONS: Function<UpdateDiploActionsFn> = Function::new();
 
 static UPDATE_TRUCE_AT: AtomicUsize = AtomicUsize::new(0);
+static CALC_TRUCE_EXPIRY_AT: AtomicUsize = AtomicUsize::new(0);
 static DECAY_TIMER_AT: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Default)]
@@ -218,6 +223,29 @@ unsafe extern "C" fn update_diplo_actions_hook(diplo: usize) {
 /// Returns `-1` when every slot has been processed, or
 /// `((op_count as i64) << 32) | (slot_i as u32 as i64)` when slot `slot_i`
 /// has `op_count > 0` opinion modifiers to inspect.
+#[derive(Clone, Copy)]
+struct TruceDateWindow {
+    world_valid: bool,
+    truce_date: i32,
+    prev_date: i32,
+    cur_date: i32,
+    start_date: i32,
+}
+
+#[inline]
+fn truce_needs_update(flags45: u8, win: TruceDateWindow, reason44: impl FnOnce() -> u8, expiry: impl FnOnce() -> i32) -> bool {
+    if (flags45 & 1) != 0 || !win.world_valid {
+        return true;
+    }
+    if !(win.truce_date > win.prev_date && win.cur_date >= win.truce_date && win.cur_date != win.start_date) {
+        return false;
+    }
+    if reason44() == 2 && expiry() <= win.cur_date {
+        return false;
+    }
+    true
+}
+
 unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
     let m = eu4_harmony_core_native::hooked_memory();
     let world = unsafe { *(m.at(WORLD) as *const usize) };
@@ -238,19 +266,44 @@ unsafe fn scan_relations_from(country: usize, start_i: i32) -> i64 {
 
     type RelFn = unsafe extern "C" fn(usize);
     let update_truce: RelFn = unsafe { std::mem::transmute(UPDATE_TRUCE_AT.load(Ordering::Acquire)) };
+    let calc_truce_expiry: CalcTruceExpiryFn = unsafe { std::mem::transmute(CALC_TRUCE_EXPIRY_AT.load(Ordering::Acquire)) };
     let decay_timer: RelFn = unsafe { std::mem::transmute(DECAY_TIMER_AT.load(Ordering::Acquire)) };
     let checked = speed::checked(&SPEED_UP);
+    // Cache the pure truce-expiry computation (`0xa6fd50`) across the scan.
+    // On early-timeline mods (years 1–15 AD), `prev_date` (`cur_date - max_truce`)
+    // is negative and falls below the uninitialized default `truce_date` (1.1.1),
+    // defeating the `truce_date <= prev_date` guard on every empty relation slot.
+    // When `(flags45 & 1) == 0 && reason44 == 2 && expiry <= cur_date`, `0xa675b0`
+    // is a guaranteed no-op regardless of war state.
+    let mut cached_expiry: Option<(i32, i8, i32)> = None;
 
     for i in (start_i as usize)..rel_count {
         let rel = rel_begin + i * COUNTRY_RELATION_SIZE;
 
         // 1. Truce expiry (`0xa675b0`).
         // No-op check: when bit 0 of `+0x45` is clear and either
-        // `truce_date <= prev_date`, `cur_date < truce_date`, or `cur_date == start_date`,
+        // `truce_date <= prev_date`, `cur_date < truce_date`, `cur_date == start_date`,
+        // or `reason44 == 2 && calc_truce_expiry(truce_date, truce_bonus) <= cur_date`,
         // `0xa675b0` leaves the entire 0x48-byte relation slot unchanged.
         let flags45 = unsafe { *((rel + REL_FLAGS_45) as *const u8) };
         let truce_date = unsafe { *((rel + REL_TRUCE_DATE) as *const i32) };
-        let truce_needs_call = (flags45 & 1) != 0 || (world == 0) || (truce_date > prev_date && cur_date >= truce_date && cur_date != start_date);
+        let truce_needs_call = truce_needs_update(
+            flags45,
+            TruceDateWindow { world_valid: world != 0, truce_date, prev_date, cur_date, start_date },
+            || unsafe { *((rel + REL_TRUCE_REASON) as *const u8) },
+            || {
+                let bonus = unsafe { *((rel + REL_TRUCE_BONUS) as *const i8) };
+                match cached_expiry {
+                    Some((d, b, e)) if d == truce_date && b == bonus => e,
+                    _ => {
+                        let mut out = 0i32;
+                        unsafe { calc_truce_expiry(&raw mut out, &raw const truce_date, i32::from(bonus)) };
+                        cached_expiry = Some((truce_date, bonus, out));
+                        out
+                    }
+                }
+            },
+        );
         if truce_needs_call {
             unsafe { update_truce(rel) };
             // Reload cached opinion vector header in case truce callback touched it.
@@ -371,6 +424,18 @@ fn points() -> Vec<Point> {
             "relation truce date, world date, start date, and previous date",
         )
         .uses(&[REL_TRUCE_DATE, WORLD, WORLD_DATE, START_DATE, WORLD_PREV_DATE]),
+        Point::keep(
+            0xa6763d,
+            "44 0f be 46 24 48 8d 56 34 48 8d 8d a0 00 00 00 e8 fe 86 00 00 44 0f b6 46 45 39 bd a0 00 00 00 7e 0d 41 80 c8 01 48 8b 1d 0e 88 8d 01 eb 15 c6 46 44 02 41 80 e0 fe",
+            "relation truce bonus, expiry call, and expired reason/flag update",
+        )
+        .uses(&[REL_TRUCE_BONUS, REL_TRUCE_DATE, REL_TRUCE_REASON, REL_FLAGS_45]),
+        Point::keep(
+            CALC_TRUCE_EXPIRY_FN,
+            "40 53 48 83 ec 20 8b 02 48 8b d9 89 01 44 0f af 05 43 df 8c 01",
+            "truce expiry date computation",
+        )
+        .recorded(&CALC_TRUCE_EXPIRY_AT),
         Point::keep(DECAY_TIMER_FN, "f6 41 46 08 4c 8b c1 75 47 44 0f b7 49 18 66 45 85 c9 7e 3c", "relation monthly decay timer")
             .uses(&[REL_FLAGS_46, REL_DECAY_TIMER])
             .recorded(&DECAY_TIMER_AT),
@@ -404,5 +469,41 @@ mod tests {
 
         unsafe { *((base + COUNTRY_RELATION_SIZE + COUNTRY_RELATION_OTHER) as *mut u64) = 99u64 << tag::INDEX };
         assert!(!unsafe { verify_identity_relations(diplo, base, 3) });
+    }
+
+    #[test]
+    fn truce_skip_guard_handles_standard_and_early_timeline_boundaries() {
+        let start_date = 1444 * 365;
+        let cur_date = 1450 * 365;
+        let prev_date = cur_date - 15 * 365;
+        let std_win = |truce_date| TruceDateWindow { world_valid: true, truce_date, prev_date, cur_date, start_date };
+
+        // Active truce flag or missing world always requires a call.
+        assert!(truce_needs_update(1, std_win(0), || 2, || 0));
+        assert!(truce_needs_update(0, TruceDateWindow { world_valid: false, ..std_win(0) }, || 2, || 0));
+
+        // Standard date guards skip without consulting reason44 or expiry.
+        assert!(!truce_needs_update(0, std_win(prev_date), || panic!("unused"), || panic!("unused")));
+        assert!(!truce_needs_update(0, std_win(cur_date + 1), || panic!("unused"), || panic!("unused")));
+        assert!(!truce_needs_update(
+            0,
+            TruceDateWindow { world_valid: true, truce_date: start_date, prev_date, cur_date: start_date, start_date },
+            || panic!("unused"),
+            || panic!("unused"),
+        ));
+
+        // Early-timeline negative prev_date (years 1-15 AD): default truce_date = 0 > prev_date.
+        let early_start = 4 * 365;
+        let early_cur = 6 * 365;
+        let early_prev = early_cur - 15 * 365;
+        assert!(early_prev < 0);
+        let early_win = TruceDateWindow { world_valid: true, truce_date: 0, prev_date: early_prev, cur_date: early_cur, start_date: early_start };
+        // reason44 == 2 and expiry <= cur_date -> guaranteed no-op skip.
+        assert!(!truce_needs_update(0, early_win, || 2, || 5 * 365));
+        assert!(!truce_needs_update(0, early_win, || 2, || early_cur));
+        // expiry > cur_date -> must call.
+        assert!(truce_needs_update(0, early_win, || 2, || early_cur + 1));
+        // reason44 != 2 -> must call.
+        assert!(truce_needs_update(0, early_win, || 1, || 0));
     }
 }
