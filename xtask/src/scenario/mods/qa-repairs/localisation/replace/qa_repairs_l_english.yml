@@ -12,3 +12,6 @@
  qa_repairs.4.t:0 "QA Supporters Teardown"
  qa_repairs.4.d:0 "Adds independence supporters for Orleans and frees Orleans."
  qa_repairs.4.a:0 "OK"
+ qa_repairs.5.t:0 "QA War Overview Setup"
+ qa_repairs.5.d:0 "Starts a war with Burgundy, adds war exhaustion to Nevers, and spawns two skirmishes."
+ qa_repairs.5.a:0 "OK"

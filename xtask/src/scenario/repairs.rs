@@ -10,7 +10,12 @@
 //! 3. Independence-supporter teardown (`repairs/supporters.rs`) when a vassal
 //!    with multiple supporters is released (`qa_repairs.4`), verified through
 //!    daily ticks, save and reload.
-//! 4. Timeline history playback (`repairs/timeline.rs`) on a late save
+//! 4. War overview sorting and header repairs (`repairs/war_overview.rs`):
+//!    starts a deterministic FRA-vs-BUR war (`qa_repairs.5`) with two 12:1 land
+//!    skirmishes and 5 war exhaustion on Nevers, verifying tied participant
+//!    stability across daily refreshes, `sort_them_war_exhaustion` reordering,
+//!    non-empty battle list sorting and stability, and zero fallback to vanilla.
+//! 5. Timeline history playback (`repairs/timeline.rs`) on a late save
 //!    (`observer-1800.7.1`), verifying clean builder completion, playback frame
 //!    progression and clean exit back to the session.
 use super::{
@@ -20,7 +25,7 @@ use super::{
 };
 use eu4_harmony_remote::{
     countries::{Country, CountryRequest, RelationKind},
-    input::{Button, InputRequest},
+    input::{Button, InputRequest, Keys},
     menu::MenuRequest,
     mercenaries::{Company, MercenaryRequest},
     questions::{Question, QuestionRequest},
@@ -48,7 +53,7 @@ impl Scenario for Repairs {
     }
 
     fn about(&self) -> &'static str {
-        "targeted native repairs: UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown and timeline history playback"
+        "targeted native repairs: UTF-8 mercenary color-code removal, reformation-center detach, independence-supporter release teardown, war overview sorting and header, and timeline history playback"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -160,7 +165,164 @@ impl Scenario for Repairs {
             "reloaded_and_advanced": true,
         });
 
-        // 4. Timeline history playback on a late save (`repairs/timeline.rs`).
+        // 4. War overview sorting and header repairs (`repairs/war_overview.rs`).
+        // Start a deterministic FRA-vs-BUR war (avoiding ENG's Surrender of Maine
+        // RNG), give BUR's subject NEV 5 war exhaustion, and resolve two 12:1 land
+        // skirmishes in Paris and Champagne so `"us"`, `"them"`, and `"battles"`
+        // all exercise non-trivial multi-row sorting.
+        let war_mark = Mark::of(&user);
+        fire_event(game, "event qa_repairs.5")?;
+        game.run(15)?;
+        answer_all_questions(game)?;
+        let ui_scale = read_setting(&user.path().join("settings.txt"), "game_ui_scale")
+            .or_else(|| read_setting(&user.path().join("settings.txt"), "gui_scale"))
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|&s| s > 0.25 && s <= 4.0)
+            .unwrap_or(1.0);
+        let before_war_panel = visual::capture(game, None)?;
+        before_war_panel.assert_not_blank(game, "before opening waroverview")?;
+        // `WarOverviewButtonWindow` in `interface/menubar.gui` is LOWER_RIGHT at
+        // (-840, -65) with right-aligned 300x40 `WarOverviewButtonList` at (-20, 0),
+        // placing the first 60x40 war shield centered at (-590, -45).
+        let war_shield_x = (before_war_panel.width as f64 - 590.0 * ui_scale).round().clamp(0.0, (before_war_panel.width - 1) as f64) as u32;
+        let war_shield_y = (before_war_panel.height as f64 - 45.0 * ui_scale).round().clamp(0.0, (before_war_panel.height - 1) as f64) as u32;
+        let () = game.ask(&InputRequest::Click { x: war_shield_x, y: war_shield_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+        std::thread::sleep(Duration::from_millis(400));
+        let cx = before_war_panel.width as f64 / 2.0;
+        let cy = before_war_panel.height as f64 / 2.0;
+        // `waroverview` is CENTER at (-367, -332):
+        // - `sort_us_war_exhaustion` at (209, 119), `sort_them_war_exhaustion` at (569, 119)
+        // - `waroverview_battles` at (0, 500) with Rights of Man or (0, 464) without it
+        //   (`sort_type` at (68, 37), `sort_name` at (114, 37), `battles` at (135, 55, 574x121)).
+        let us_we_btn_x = (cx + (-367.0 + 209.0 + 13.0) * ui_scale).round().clamp(0.0, (before_war_panel.width - 1) as f64) as u32;
+        let them_we_btn_x = (cx + (-367.0 + 569.0 + 13.0) * ui_scale).round().clamp(0.0, (before_war_panel.width - 1) as f64) as u32;
+        let header_btn_y = (cy + (-332.0 + 119.0 + 11.0) * ui_scale).round().clamp(0.0, (before_war_panel.height - 1) as f64) as u32;
+        let battle_type_btn_x = (cx + (-367.0 + 68.0 + 23.0) * ui_scale).round().clamp(0.0, (before_war_panel.width - 1) as f64) as u32;
+        let battle_name_btn_x = (cx + (-367.0 + 114.0 + 60.0) * ui_scale).round().clamp(0.0, (before_war_panel.width - 1) as f64) as u32;
+
+        let us_x0 = (cx + (-367.0 + 28.0) * ui_scale).round().max(0.0) as u32;
+        let us_x1 = (cx + (-367.0 + 28.0 + 135.0) * ui_scale).round().min(before_war_panel.width as f64) as u32;
+        let them_x0 = (cx + (-367.0 + 387.0) * ui_scale).round().max(0.0) as u32;
+        let them_x1 = (cx + (-367.0 + 387.0 + 135.0) * ui_scale).round().min(before_war_panel.width as f64) as u32;
+        let list_y0 = (cy + (-332.0 + 141.0) * ui_scale).round().max(0.0) as u32;
+        let list_y1 = (cy + (-332.0 + 141.0 + 195.0) * ui_scale).round().min(before_war_panel.height as f64) as u32;
+        let battles_x0 = (cx + (-367.0 + 135.0) * ui_scale).round().max(0.0) as u32;
+        let battles_x1 = (cx + (-367.0 + 135.0 + 500.0) * ui_scale).round().min(before_war_panel.width as f64) as u32;
+        let battles_y0 = (cy + (-332.0 + 464.0 + 55.0) * ui_scale).round().max(0.0) as u32;
+        let battles_y1 = (cy + (-332.0 + 500.0 + 55.0 + 121.0) * ui_scale).round().min(before_war_panel.height as f64) as u32;
+
+        let opened_war = visual::capture(game, None)?;
+        let opened_diff = before_war_panel
+            .region_diff_ratio(&opened_war, us_x0, list_y0, us_x1, list_y1, 24)
+            .ok_or_else(|| Stop::Failed("waroverview participant ROI out of bounds".into()))?;
+        game.check(opened_diff > 0.05, format!("clicking war shield did not open waroverview (roi diff={opened_diff:.4})"))?;
+
+        // 4a. Click `sort_us_war_exhaustion` (4 FRA subjects tied at 0.0 WE) and
+        // `sort_them_war_exhaustion` (NEV at 5.0 WE should jump above BRB/FLA/HOL).
+        let () = game.ask(&InputRequest::Click { x: us_we_btn_x, y: header_btn_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+        std::thread::sleep(Duration::from_millis(200));
+        let them_before_we = visual::capture(game, None)?;
+        let () = game.ask(&InputRequest::Click { x: them_we_btn_x, y: header_btn_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+        std::thread::sleep(Duration::from_millis(250));
+        let them_after_we = visual::capture(game, None)?;
+        let them_we_click_diff = them_before_we
+            .region_diff_ratio(&them_after_we, them_x0, list_y0, them_x1, list_y1, 24)
+            .ok_or_else(|| Stop::Failed("waroverview them WE ROI out of bounds".into()))?;
+
+        // 4b. Verify non-empty battle sorting by toggling `sort_name` (trying RoM
+        // y=500 first, then pre-RoM y=464), then switch to `sort_type` (both land
+        // victories tied) to test battle stability across daily refreshes.
+        let mut battles_base_y = 500.0;
+        let mut battle_name_click_diff = 0.0;
+        for candidate_y in [500.0, 464.0] {
+            let name_y = (cy + (-332.0 + candidate_y + 37.0 + 11.0) * ui_scale).round().clamp(0.0, (before_war_panel.height - 1) as f64) as u32;
+            let () =
+                game.ask(&InputRequest::Click { x: battle_name_btn_x, y: name_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+            std::thread::sleep(Duration::from_millis(200));
+            let after_first = visual::capture(game, None)?;
+            let () =
+                game.ask(&InputRequest::Click { x: battle_name_btn_x, y: name_y, button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+            std::thread::sleep(Duration::from_millis(200));
+            let after_second = visual::capture(game, None)?;
+            let diff = after_first
+                .region_diff_ratio(&after_second, battles_x0, battles_y0, battles_x1, battles_y1, 24)
+                .ok_or_else(|| Stop::Failed("waroverview battles ROI out of bounds".into()))?;
+            if diff > 0.005 {
+                battles_base_y = candidate_y;
+                battle_name_click_diff = diff;
+                break;
+            }
+        }
+        let battle_type_btn_y = (cy + (-332.0 + battles_base_y + 37.0 + 11.0) * ui_scale).round().clamp(0.0, (before_war_panel.height - 1) as f64) as u32;
+        let () = game.ask(&InputRequest::Click {
+            x: battle_type_btn_x,
+            y: battle_type_btn_y,
+            button: Some(Button::Left),
+            count: None,
+            modifiers: None,
+            scale: None,
+        })?;
+        std::thread::sleep(Duration::from_millis(250));
+
+        // 4c. Advance two days and verify `"us"`, `"them"`, and `"battles"` stay stable.
+        let d0 = visual::capture(game, None)?;
+        game.run(1)?;
+        std::thread::sleep(Duration::from_millis(200));
+        let d1 = visual::capture(game, None)?;
+        game.run(1)?;
+        std::thread::sleep(Duration::from_millis(200));
+        let d2 = visual::capture(game, None)?;
+
+        let us_diff_01 =
+            d0.region_diff_ratio(&d1, us_x0, list_y0, us_x1, list_y1, 24).ok_or_else(|| Stop::Failed("waroverview us d0/d1 ROI out of bounds".into()))?;
+        let us_diff_12 =
+            d1.region_diff_ratio(&d2, us_x0, list_y0, us_x1, list_y1, 24).ok_or_else(|| Stop::Failed("waroverview us d1/d2 ROI out of bounds".into()))?;
+        let them_diff_01 =
+            d0.region_diff_ratio(&d1, them_x0, list_y0, them_x1, list_y1, 24).ok_or_else(|| Stop::Failed("waroverview them d0/d1 ROI out of bounds".into()))?;
+        let battles_diff_01 = d0
+            .region_diff_ratio(&d1, battles_x0, battles_y0, battles_x1, battles_y1, 24)
+            .ok_or_else(|| Stop::Failed("waroverview battles d0/d1 ROI out of bounds".into()))?;
+        let battles_diff_12 = d1
+            .region_diff_ratio(&d2, battles_x0, battles_y0, battles_x1, battles_y1, 24)
+            .ok_or_else(|| Stop::Failed("waroverview battles d1/d2 ROI out of bounds".into()))?;
+
+        // Close war overview via Escape (independent of Rights of Man button offset).
+        let escape = Keys::parse("escape").map_err(|e| Stop::Failed(format!("invalid escape key: {e}")))?;
+        let () = game.ask(&InputRequest::Key { keys: escape, repeat: None })?;
+        std::thread::sleep(Duration::from_millis(200));
+
+        let war_msgs = war_mark.messages(&user.core_log(), eu4_harmony_logging::CORE);
+        let fell_back = war_msgs
+            .iter()
+            .any(|m| m.contains("repair: war participant sort fell back to vanilla") || m.contains("repair: war battle sort fell back to vanilla"));
+        game.check(!fell_back, "war overview sort repair fell back to vanilla")?;
+        game.check(
+            us_diff_01 < 0.005 && us_diff_12 < 0.005,
+            format!("war overview us participant list shifted across daily refreshes (d0->d1={us_diff_01:.4}, d1->d2={us_diff_12:.4})"),
+        )?;
+        game.check(them_we_click_diff > 0.01, format!("clicking sort_them_war_exhaustion did not reorder enemy list (diff={them_we_click_diff:.4})"))?;
+        game.check(them_diff_01 < 0.005, format!("enemy list sorted by war exhaustion shifted on next day (diff={them_diff_01:.4})"))?;
+        game.check(
+            battle_name_click_diff > 0.005,
+            format!("clicking battle sort_name did not reorder non-empty battle list (diff={battle_name_click_diff:.4})"),
+        )?;
+        game.check(
+            battles_diff_01 < 0.005 && battles_diff_12 < 0.005,
+            format!("war overview battle list shifted across daily refreshes (d0->d1={battles_diff_01:.4}, d1->d2={battles_diff_12:.4})"),
+        )?;
+        record["war_overview"] = json!({
+            "opened_roi_diff": (opened_diff * 10000.0).round() / 10000.0,
+            "us_day0_to_day1_diff": (us_diff_01 * 10000.0).round() / 10000.0,
+            "us_day1_to_day2_diff": (us_diff_12 * 10000.0).round() / 10000.0,
+            "them_we_click_diff": (them_we_click_diff * 10000.0).round() / 10000.0,
+            "them_next_day_diff": (them_diff_01 * 10000.0).round() / 10000.0,
+            "battle_name_click_diff": (battle_name_click_diff * 10000.0).round() / 10000.0,
+            "battles_day0_to_day1_diff": (battles_diff_01 * 10000.0).round() / 10000.0,
+            "battles_day1_to_day2_diff": (battles_diff_12 * 10000.0).round() / 10000.0,
+            "fell_back": fell_back,
+        });
+
+        // 5. Timeline history playback on a late save (`repairs/timeline.rs`).
         let core_mark = Mark::of(&user);
         let _: Session = game.ask(&MenuRequest::Load { save: late_save.clone() })?;
         let () = game.ask(&TimeRequest::Pause {})?;
@@ -251,6 +413,18 @@ impl Scenario for Repairs {
                 text(&record["supporters"]["subject"]),
                 text(&record["supporters"]["released"]),
                 text(&record["supporters"]["reloaded_and_advanced"])
+            ),
+            format!(
+                "War overview sorting: opened diff {}, us day0->day1 {}, day1->day2 {}, them WE click {}, next-day {}, battle name click {}, battles day0->day1 {}, day1->day2 {}, fell back {}.",
+                text(&record["war_overview"]["opened_roi_diff"]),
+                text(&record["war_overview"]["us_day0_to_day1_diff"]),
+                text(&record["war_overview"]["us_day1_to_day2_diff"]),
+                text(&record["war_overview"]["them_we_click_diff"]),
+                text(&record["war_overview"]["them_next_day_diff"]),
+                text(&record["war_overview"]["battle_name_click_diff"]),
+                text(&record["war_overview"]["battles_day0_to_day1_diff"]),
+                text(&record["war_overview"]["battles_day1_to_day2_diff"]),
+                text(&record["war_overview"]["fell_back"])
             ),
             format!(
                 "Timeline playback ({}): built cleanly {}, playback frame diff ratio {}.",
