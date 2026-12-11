@@ -427,21 +427,74 @@ fn plan_miri(rest: &[String]) -> Result<MiriPlan> {
     if rest.is_empty() {
         return Ok(MiriPlan::Suites(MIRI_SUITES.iter().map(|&(pkg, filter)| (pkg, vec![filter.to_string()])).collect()));
     }
-    if rest.iter().any(|arg| arg == "-p" || arg == "--package" || arg.starts_with("--package=")) {
+    let (before_dd, after_dd) = match rest.iter().position(|arg| arg == "--") {
+        Some(idx) => (&rest[..idx], Some(&rest[idx + 1..])),
+        None => (rest, None),
+    };
+    if before_dd.iter().any(|arg| arg == "-p" || arg == "--package" || arg.starts_with("--package=") || (arg.starts_with("-p") && arg.len() > 2)) {
         return Ok(MiriPlan::Custom(rest.to_vec()));
     }
-    let terms: Vec<&str> = rest.iter().map(String::as_str).filter(|arg| !arg.starts_with('-')).collect();
-    let mut packages = Vec::new();
-    for &(pkg, suite) in MIRI_SUITES {
-        if (terms.is_empty() || terms.iter().any(|term| pkg.contains(term) || suite.contains(term))) && !packages.contains(&pkg) {
-            packages.push(pkg);
+
+    let (cargo_flags, filters): (Vec<String>, Vec<String>) = before_dd.iter().cloned().partition(|arg| arg.starts_with('-'));
+
+    let build_args = |suite_filters: &[String]| -> Vec<String> {
+        let mut args = cargo_flags.clone();
+        let mut trailing: Vec<String> = Vec::new();
+        if suite_filters.len() == 1 {
+            args.push(suite_filters[0].clone());
+        } else {
+            trailing.extend(suite_filters.iter().cloned());
+        }
+        if let Some(after) = after_dd {
+            trailing.extend(after.iter().cloned());
+        }
+        if !trailing.is_empty() {
+            args.push("--".to_string());
+            args.extend(trailing);
+        }
+        args
+    };
+
+    if filters.is_empty() {
+        return Ok(MiriPlan::Suites(MIRI_SUITES.iter().map(|&(pkg, suite)| (pkg, build_args(&[suite.to_string()]))).collect()));
+    }
+
+    let mut per_suite: Vec<(&'static str, &'static str, Vec<String>)> = Vec::new();
+    for term in &filters {
+        let mut matched_any = false;
+        for &(pkg, suite) in MIRI_SUITES {
+            let effective = if suite.contains(term.as_str()) || term.starts_with(suite) {
+                Some(term.clone())
+            } else if pkg.contains(term.as_str()) {
+                Some(suite.to_string())
+            } else {
+                None
+            };
+            if let Some(filter) = effective {
+                matched_any = true;
+                if let Some((_, _, existing)) = per_suite.iter_mut().find(|(p, s, _)| *p == pkg && *s == suite) {
+                    if !existing.contains(&filter) {
+                        existing.push(filter);
+                    }
+                } else {
+                    per_suite.push((pkg, suite, vec![filter]));
+                }
+            }
+        }
+        if !matched_any {
+            let available: Vec<String> = MIRI_SUITES.iter().map(|(pkg, suite)| format!("{pkg} ({suite})")).collect();
+            return Err(format!("no curated Miri suite matches {term:?}; pass one of [{}] or `-p <package>` explicitly", available.join(", ")));
         }
     }
-    if packages.is_empty() {
-        let available: Vec<String> = MIRI_SUITES.iter().map(|(pkg, suite)| format!("{pkg} ({suite})")).collect();
-        return Err(format!("no curated Miri suite matches {rest:?}; pass one of [{}] or `-p <package>` explicitly", available.join(", ")));
+
+    let mut planned = Vec::new();
+    for (pkg, suite, mut suite_filters) in per_suite {
+        if suite_filters.iter().any(|f| f == suite) {
+            suite_filters = vec![suite.to_string()];
+        }
+        planned.push((pkg, build_args(&suite_filters)));
     }
-    Ok(MiriPlan::Suites(packages.into_iter().map(|pkg| (pkg, rest.to_vec())).collect()))
+    Ok(MiriPlan::Suites(planned))
 }
 
 /// Runs Miri (`-Zmiri-strict-provenance`) on [`MIRI_SUITES`], on curated suites
@@ -563,7 +616,32 @@ mod tests {
     #[test]
     fn miri_plan_routes_filters_to_matching_suites_and_forwards_explicit_packages() {
         assert_eq!(plan_miri(&words("modifier_set")).unwrap(), MiriPlan::Suites(vec![("eu4-harmony-core-speed", words("modifier_set"))]));
-        assert_eq!(plan_miri(&words("watch")).unwrap(), MiriPlan::Suites(vec![("eu4-harmony-lua", words("watch"))]));
+        assert_eq!(
+            plan_miri(&words("modifier_set::tests::some_test -- --nocapture")).unwrap(),
+            MiriPlan::Suites(vec![("eu4-harmony-core-speed", words("modifier_set::tests::some_test -- --nocapture"))])
+        );
+        // Matching by package name runs the suite's curated filter, never the package name itself.
+        assert_eq!(plan_miri(&words("eu4-harmony-lua")).unwrap(), MiriPlan::Suites(vec![("eu4-harmony-lua", words("watch::tests"))]));
+        // Multiple suite filters dispatch each to its matching suite.
+        assert_eq!(
+            plan_miri(&words("modifier_set watch")).unwrap(),
+            MiriPlan::Suites(vec![("eu4-harmony-core-speed", words("modifier_set")), ("eu4-harmony-lua", words("watch"))])
+        );
+        // Multiple filters within one suite move after `--` so libtest receives them all.
+        assert_eq!(
+            plan_miri(&words("modifier_set::tests::a modifier_set::tests::b -- --nocapture")).unwrap(),
+            MiriPlan::Suites(vec![("eu4-harmony-core-speed", words("-- modifier_set::tests::a modifier_set::tests::b --nocapture"))])
+        );
+        // Libtest flags without positional filters preserve each suite's curated filter.
+        assert_eq!(
+            plan_miri(&words("-- --nocapture --test-threads 1")).unwrap(),
+            MiriPlan::Suites(vec![
+                ("eu4-harmony-core-speed", words("modifier_set::tests -- --nocapture --test-threads 1")),
+                ("eu4-harmony-core-render", words("window_input::tests -- --nocapture --test-threads 1")),
+                ("eu4-harmony-core-text", words("unicode::pages::tests -- --nocapture --test-threads 1")),
+                ("eu4-harmony-lua", words("watch::tests -- --nocapture --test-threads 1")),
+            ])
+        );
         assert_eq!(plan_miri(&words("-p eu4-harmony-core-text --lib pages")).unwrap(), MiriPlan::Custom(words("-p eu4-harmony-core-text --lib pages")));
         assert!(plan_miri(&words("no_such_suite")).unwrap_err().contains("no curated Miri suite matches"));
     }

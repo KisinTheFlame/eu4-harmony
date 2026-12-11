@@ -211,15 +211,16 @@ fn files_keep_the_extension_s_data_in_its_own_folder() {
     let _cleanup = RemoveDirOnDrop(std::env::temp_dir().join(format!("eu4h-lua-data-{}", std::process::id())));
     let _cleanup_no_data = RemoveDirOnDrop(std::env::temp_dir().join(format!("eu4h-lua-no-data-{}", std::process::id())));
     let manifest = "id = \"keeper\"\napi_version = \"0.3\"\npermissions = { files = true }";
-    // Split disk operations across short handlers so parallel Windows test I/O
-    // cannot push a single Lua stretch past the 1 s wall-clock time limit.
+    // Keep one read-only `files.list()` at top level to verify load-time access,
+    // and split disk mutations across short handlers so parallel Windows test
+    // I/O cannot push a single Lua stretch past the 1 s wall-clock time limit.
     let e = load_one(
         "data",
         r#"
         local seen = {}
+        seen[#seen + 1] = table.concat(files.list(), ",")
         return {
           step1 = function()
-            seen[#seen + 1] = table.concat(files.list(), ",")
             local missing, err = files.read("cache/routes.json")
             seen[#seen + 1] = tostring(missing) .. " " .. err.code
             seen[#seen + 1] = tostring(files.write("cache/routes.json", json.encode({ 151, 152 })))
@@ -245,6 +246,7 @@ fn files_keep_the_extension_s_data_in_its_own_folder() {
     e.handle("step1", &[]);
     e.handle("step2", &[]);
     let seen = text(after(&e, "step3", "SEEN"));
+    assert!(errors(&e).is_empty(), "unexpected handler errors: {:?}", errors(&e));
     let folder = _cleanup.0.join("data");
     let parts: Vec<&str> = seen.split(" | ").collect();
     assert_eq!(parts[..7], ["", "nil not_found", "true", "[151]", "cache/,notes.txt routes.json", "true not_found", "true notes.txt"], "{seen}");
