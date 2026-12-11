@@ -97,7 +97,7 @@ l_french:
  EU4HARMONY_MODS_NETWORK:0 "envoyer et recevoir des données par Internet, avec $HOSTS$"
  EU4HARMONY_MODS_DECLARED:0 "Le mod les déclare lui-même : elles disent ce qu'il peut faire, pas ce qu'il fait."
  EU4HARMONY_MODS_NOTHING_BEYOND:0 "Ce mod ne fait rien au-delà du jeu."
- EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "La prise en charge du multijoueur par Harmony est en préparation. Harmony ne prend actuellement en charge que le mode solo ; pour jouer en multijoueur, déplacez temporairement version.dll hors du dossier du jeu."
+ EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "La prise en charge du multijoueur par Harmony est en préparation. Harmony ne prend actuellement en charge que le mode solo ; pour jouer en multijoueur, désabonnez-vous de Harmony ou déplacez temporairement version.dll hors du dossier du jeu."
  EU4HARMONY_WEIGHT_100:0 "Très fin"
  EU4HARMONY_WEIGHT_200:0 "Extra léger"
  EU4HARMONY_WEIGHT_300:0 "Léger"

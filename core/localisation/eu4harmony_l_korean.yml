@@ -97,7 +97,7 @@ l_korean:
  EU4HARMONY_MODS_NETWORK:0 "$HOSTS$와 인터넷을 통해 데이터 송수신"
  EU4HARMONY_MODS_DECLARED:0 "이는 모드가 직접 선언한 권한으로, 실제로 수행한다는 뜻이 아니라 수행 가능한 범위를 뜻합니다."
  EU4HARMONY_MODS_NOTHING_BEYOND:0 "이 모드는 게임 외부에 접근하지 않습니다."
- EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Harmony의 멀티플레이 지원은 현재 준비 중입니다. 지금은 싱글플레이만 지원합니다. 멀티플레이를 하려면 게임 폴더의 version.dll을 잠시 옮겨 주세요."
+ EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Harmony의 멀티플레이 지원은 현재 준비 중입니다. 지금은 싱글플레이만 지원합니다. 멀티플레이를 하려면 Harmony 구독을 취소하거나 게임 폴더의 version.dll을 잠시 옮겨 주세요."
  EU4HARMONY_WEIGHT_100:0 "아주 가늘게"
  EU4HARMONY_WEIGHT_200:0 "매우 가늘게"
  EU4HARMONY_WEIGHT_300:0 "가늘게"
