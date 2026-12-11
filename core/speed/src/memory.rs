@@ -8,6 +8,9 @@
 //! - `scratch_buffer`: reserves `CApplication`'s 140 MiB scratch buffer with
 //!   `VirtualAlloc(MEM_RESERVE)` and commits/decommits the contiguous 140 MiB
 //!   block on demand around its scoped callers.
+//! - `lazy_meshes`: defers `CPdxMeshType::Load` (`0x1589060`) at startup
+//!   (`0x14dc390`) until first instantiation or direct mesh-type access.
+pub mod lazy_meshes;
 pub mod scope_names;
 pub mod scratch_buffer;
 pub mod trigger_switch;

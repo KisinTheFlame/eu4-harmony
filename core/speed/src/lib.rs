@@ -46,7 +46,7 @@ pub mod war_declare_batch;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 65] = [
+pub static ALL: [&SpeedUp; 66] = [
     &pops::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
@@ -84,6 +84,7 @@ pub static ALL: [&SpeedUp; 65] = [
     &memory::scope_names::SPEED_UP,
     &memory::trigger_switch::SPEED_UP,
     &memory::scratch_buffer::SPEED_UP,
+    &memory::lazy_meshes::SPEED_UP,
     &saving::background::SPEED_UP,
     &saving::stored::SPEED_UP,
     &saving::parallel::SPEED_UP,
