@@ -264,6 +264,13 @@ const STREAM_LOCALE_LOCK: usize = 0x233cdd0;
 /// explicitly preserve and seed `*TEXTURE_MANAGER_LOCK` rather than relying on
 /// image-range retention alone.
 const TEXTURE_MANAGER_LOCK: usize = 0x242b818;
+/// Pointer to the heap-allocated `CRITICAL_SECTION` guarding `CShaderCache`
+/// (`0x16c6240`, `0x16c6a50`, `0x16c6df0`).
+const SHADER_CACHE_LOCK: usize = 0x242b820;
+/// Pointer to the heap-allocated `CRITICAL_SECTION` guarding PhysFS
+/// (`0x19f76f5` -> `0x1a05e60` -> `EnterCriticalSection`). Initialized during
+/// `PHYSFS_init` (so zero at bootstrap, then seeded on every `reset_lock_order`).
+use eu4_harmony_core_native::objects::application::globals::PHYSFS_STATE_LOCK as PHYSFS_LOCK;
 
 pub(super) fn points() -> Vec<Point> {
     [
@@ -284,6 +291,8 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[STREAM_LOCALE_LOCK]),
         Point::keep(0x1a5f520, "48 8d 0d a9 d8 8d 00 48 ff 25 2a 72 10 00", "lock-zero LeaveCriticalSection").uses(&[STREAM_LOCALE_LOCK]),
         Point::keep(0x16c40d6, "48 8b 0d 3b 77 d6 00 ff 15 6d 26 4a 00", "texture manager lock EnterCriticalSection").uses(&[TEXTURE_MANAGER_LOCK]),
+        Point::keep(0x16c627d, "48 8b 0d 9c 55 d6 00 ff 15 c6 04 4a 00", "shader cache lock EnterCriticalSection").uses(&[SHADER_CACHE_LOCK]),
+        Point::keep(0x19f76f5, "48 8b 0d 3c 1b 94 00 e8 5f e7 00 00", "PhysFS mutex acquire").uses(&[PHYSFS_LOCK]),
     ]
     .into_iter()
     .chain(CROSSINGS_AT.iter().map(|&(rva, bytes, what, argc)| Point::observe(rva, bytes, what, argc, Some(crossed), None)))
@@ -304,7 +313,7 @@ pub(super) fn points() -> Vec<Point> {
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches", "An event's window, met half made"): the RVA, its first
 /// bytes, what it is, the arguments it reads.
-const CROSSINGS_AT: [(usize, &str, &str, u32); 10] = [
+const CROSSINGS_AT: [(usize, &str, &str, u32); 11] = [
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
@@ -315,6 +324,7 @@ const CROSSINGS_AT: [(usize, &str, &str, u32); 10] = [
     (0x1240490, "48 8b c4 48 89 58 10", "a row added to the message log", 4),
     (0x828c00, "48 89 5c 24 08", "an event's window shown to the player", 4),
     (0x78f040, "48 89 5c 24 08", "canal map graphics updated", 1),
+    (0x158bf50, "40 53 48 83 ec 20 48 8b d9 b9 f0 00 00 00 e8 71 73 4a 00", "a mesh instance created", 1),
 ];
 
 fn crossed(call: &mut Call) {
@@ -526,15 +536,22 @@ static ORIGINAL_ACQUIRE_SRW: AtomicUsize = AtomicUsize::new(0);
 const LOCK_ORDER_CAPACITY: usize = 256;
 static LOCK_ORDER: LockOrder<LOCK_ORDER_CAPACITY> = LockOrder::new();
 
-fn persistent_locks(m: &eu4_harmony_core_native::memory::Memory) -> [usize; 1] {
-    match m.ptr(m.at(TEXTURE_MANAGER_LOCK)) {
-        Ok(lock) => [lock],
+fn persistent_locks(m: &eu4_harmony_core_native::memory::Memory) -> [usize; 3] {
+    let read = |rva: usize, name: &str, reported: &AtomicBool| match m.ptr(m.at(rva)) {
+        Ok(lock) => lock,
         Err(e) => {
-            static REPORTED: AtomicBool = AtomicBool::new(false);
-            eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: cannot read TEXTURE_MANAGER_LOCK: {e}"));
-            [0]
+            eu4_harmony_core_base::broken_invariant(reported, format_args!("drawing crossings: cannot read {name}: {e}"));
+            0
         }
-    }
+    };
+    static TEX_REPORTED: AtomicBool = AtomicBool::new(false);
+    static SHADER_REPORTED: AtomicBool = AtomicBool::new(false);
+    static PHYSFS_REPORTED: AtomicBool = AtomicBool::new(false);
+    [
+        read(TEXTURE_MANAGER_LOCK, "TEXTURE_MANAGER_LOCK", &TEX_REPORTED),
+        read(SHADER_CACHE_LOCK, "SHADER_CACHE_LOCK", &SHADER_REPORTED),
+        read(PHYSFS_LOCK, "PHYSFS_LOCK", &PHYSFS_REPORTED),
+    ]
 }
 
 /// Seeds long-lived heap locks known to be taken during concurrent main-thread
