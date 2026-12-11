@@ -1,4 +1,4 @@
-﻿//! What one country thinks of another, as the diplomacy view shows it: the
+//! What one country thinks of another, as the diplomacy view shows it: the
 //! opinion and its parts, the aggressive expansion it holds, its trust and
 //! the favors it owes (docs/game/diplomacy/diplomacy.md, "Opinion").
 use super as countries;

@@ -1,4 +1,4 @@
-﻿//! The scripts' flags, variables and events, read, set and fired as the
+//! The scripts' flags, variables and events, read, set and fired as the
 //! scripts' own effects do (docs/game/scripts/scripts.md).
 //!
 //! A flag is kept in a flag set of its scope's: a country's, a province's,

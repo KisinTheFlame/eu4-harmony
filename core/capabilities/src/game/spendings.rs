@@ -1,4 +1,4 @@
-﻿//! The uses of monarch power the province view, the army panel, the siege
+//! The uses of monarch power the province view, the army panel, the siege
 //! view and the stability view's rebels offer besides developing, coring
 //! and the barrages: moving the capital and the trade port, a Siberian
 //! frontier, tribal land and razing a province; scorched earth, seizing and

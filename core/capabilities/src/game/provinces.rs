@@ -1,4 +1,4 @@
-﻿//! Provinces: every province, a province's land neighbors, and one
+//! Provinces: every province, a province's land neighbors, and one
 //! province's snapshot: its name, development, terrain, fort, buildings,
 //! autonomy, culture, religion, unrest, trade, state, cores and claims, what
 //! is being built or done there, and what the player can recruit there

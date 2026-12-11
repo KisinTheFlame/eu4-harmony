@@ -1,4 +1,4 @@
-﻿//! Recruiting: one regiment or ship of a kind in a province, ordered for the
+//! Recruiting: one regiment or ship of a kind in a province, ordered for the
 //! player through the game's own recruit command, as the recruit button in
 //! the province view orders it, so that the game's checks and costs apply
 //! (docs/game/military/recruiting.md). The command goes in its written form

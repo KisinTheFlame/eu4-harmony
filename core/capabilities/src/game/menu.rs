@@ -1,4 +1,4 @@
-﻿//! The main menu capabilities, for remote control
+//! The main menu capabilities, for remote control
 //! (ADR remote-control-uses-capabilities): listing saves and delegating
 //! session-transition requests (place, load, start, return) to
 //! [`eu4_harmony_core_session::transition`].

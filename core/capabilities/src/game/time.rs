@@ -1,4 +1,4 @@
-﻿//! Time: the date, whether the game is paused and by what, and its speed;
+//! Time: the date, whether the game is paused and by what, and its speed;
 //! pausing and resuming as the player would, and setting the speed with the
 //! game's speed commands, as the player's speed keys do; stopping time
 //! as a date is reached, for remote control's advancing; and whether a

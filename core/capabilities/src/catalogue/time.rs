@@ -1,4 +1,4 @@
-﻿//! Time: the clock, pausing, resuming and the speed, as the player would, and
+//! Time: the clock, pausing, resuming and the speed, as the player would, and
 //! advancing time, which only remote control does. An advance answers at a
 //! later safe point: once the date is reached and the game paused there, or
 //! earlier, saying why, among it once the main menu is up after an

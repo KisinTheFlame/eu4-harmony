@@ -1,4 +1,4 @@
-﻿//! The engine driven with typed requests through the catalogue's seam, a
+//! The engine driven with typed requests through the catalogue's seam, a
 //! scripted catalogue behind it: what the engine itself does with requests,
 //! whatever they ask. What a group of the catalogue does is tested with the
 //! group (`eu4_harmony_core_capabilities::catalogue`).

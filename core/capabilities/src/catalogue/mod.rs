@@ -1,4 +1,4 @@
-﻿//! The capability catalogue (ADR one-capability-catalogue), as the core runs
+//! The capability catalogue (ADR one-capability-catalogue), as the core runs
 //! its requests: through the capability layer (`crate::game`), for both of
 //! its callers, remote control's engine (`eu4_harmony_core_remote`), which runs them as
 //! the player, and the Lua host (`eu4_harmony_core_lua`), which runs them as the
