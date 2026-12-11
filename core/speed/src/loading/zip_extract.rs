@@ -21,6 +21,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::zip::{crc32, crc32_combine, inflate, DEFLATED, STORED};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::stream;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::ffi::CStr;
@@ -47,11 +48,15 @@ const ENTRY_LOCAL_OFFSET: usize = 0x2a;
 const ENTRY_NAME_PTR: usize = 0x30;
 
 const STREAM_READ_BYTES: usize = 0x20;
-const STREAM_WRITE: usize = 0x50;
+const STREAM_WRITE: usize = stream::WRITE_SLOT;
 const STREAM_SEEK: usize = 0x60;
+const STREAM_SIZE: usize = stream::SIZE_SLOT;
 
 const LOCAL_HEADER_SIG: u32 = 0x0403_4b50;
 const DATA_DESCRIPTOR_SIG: u32 = 0x0807_4b50;
+/// Cap single-shot whole-entry buffers so malformed or huge archives fall back
+/// to native chunked streaming instead of risking an uncatchable allocator OOM.
+const MAX_FAST_BUFFER_BYTES: usize = 512 << 20;
 const PARALLEL_CRC_MIN_BYTES: usize = 2 << 20;
 const PARALLEL_CRC_PARTS: usize = 16;
 const POOL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -88,6 +93,7 @@ fn points() -> Vec<Point> {
         Point::keep(0x153bec8usize, "8b 44 24 3e 41 39 45 10 75 18 8b 44 24 42 41 39 45 14 75 0e 8b 44 24 46 41 39 45 18 75", "zip entry crc and sizes")
             .uses(&[ENTRY_CRC, ENTRY_PACKED, ENTRY_UNPACKED]),
         Point::keep(0x153beb1usize, "66 41 39 4d 1c 75 04 b1 01 eb 07", "zip entry name length check").uses(&[ENTRY_NAME_LEN]),
+        Point::keep(0x153c04eusize, "48 8b 75 6f 48 8b 06 4d 63 c1 49 8b d6 48 8b ce ff 50 50", "zip write extracted bytes").uses(&[STREAM_WRITE]),
     ]
 }
 
@@ -164,6 +170,11 @@ fn le_u32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
+#[inline]
+fn entry_fits_in_stream(local_offset: usize, header_len: usize, skip_len: usize, packed_len: usize, stream_size: usize) -> bool {
+    local_offset.checked_add(header_len).and_then(|n| n.checked_add(skip_len)).and_then(|n| n.checked_add(packed_len)).is_some_and(|end| end <= stream_size)
+}
+
 enum FastOutcome {
     Done(u8),
     Fallback,
@@ -230,21 +241,34 @@ fn extract_fast(m: Memory, zip_reader: usize, out_stream: usize, entry_name_str:
         return FastOutcome::Fallback;
     };
 
-    // Native `0x153bce0` uses signed 32-bit lengths; fall back for edge sizes.
+    // Native `0x153bce0` uses signed 32-bit lengths; fall back for edge or huge
+    // sizes so malformed headers can never trigger a huge single-shot allocation.
     if (packed_u32 as i32) < 0 || (unpacked_u32 as i32) < 0 {
         return FastOutcome::Fallback;
     }
     let packed_len = packed_u32 as usize;
     let unpacked_len = unpacked_u32 as usize;
+    if packed_len > MAX_FAST_BUFFER_BYTES || unpacked_len > MAX_FAST_BUFFER_BYTES {
+        return FastOutcome::Fallback;
+    }
 
     let Ok(source_stream) = m.ptr(zip_reader + ZIP_SOURCE_STREAM) else {
         return FastOutcome::Fallback;
     };
-    let (Ok(seek_fn), Ok(read_fn), Ok(write_fn)) =
-        (m.vslot(source_stream, STREAM_SEEK), m.vslot(source_stream, STREAM_READ_BYTES), m.vslot(out_stream, STREAM_WRITE))
-    else {
+    let (Ok(seek_fn), Ok(read_fn), Ok(size_fn), Ok(write_fn)) = (
+        m.vslot(source_stream, STREAM_SEEK),
+        m.vslot(source_stream, STREAM_READ_BYTES),
+        m.vslot(source_stream, STREAM_SIZE),
+        m.vslot(out_stream, STREAM_WRITE),
+    ) else {
         return FastOutcome::Fallback;
     };
+    let Ok(stream_size) = m.call(size_fn, &[source_stream]) else {
+        return FastOutcome::Fallback;
+    };
+    if (stream_size as i64) < 0 {
+        return FastOutcome::Fallback;
+    }
 
     if m.call(seek_fn, &[source_stream, local_offset as usize]).is_err() {
         return FastOutcome::Fallback;
@@ -283,8 +307,16 @@ fn extract_fast(m: Memory, zip_reader: usize, out_stream: usize, entry_name_str:
         return FastOutcome::Done(0);
     }
 
-    let mut packed = vec![0u8; packed_len];
+    if !entry_fits_in_stream(local_offset as usize, header.len(), skip_len, packed_len, stream_size) {
+        return FastOutcome::Fallback;
+    }
+
+    let mut packed = Vec::new();
     if packed_len > 0 {
+        if packed.try_reserve_exact(packed_len).is_err() {
+            return FastOutcome::Fallback;
+        }
+        packed.resize(packed_len, 0);
         let Ok(ok) = m.call(read_fn, &[source_stream, packed.as_mut_ptr() as usize, packed_len]) else {
             return FastOutcome::Fallback;
         };
@@ -359,5 +391,13 @@ mod tests {
         for &len in &[0usize, 1, 17, 1024, PARALLEL_CRC_MIN_BYTES - 1, PARALLEL_CRC_MIN_BYTES, buf.len()] {
             assert_eq!(crc32_parallel(&buf[..len]), crc32(&buf[..len]), "len={len}");
         }
+    }
+
+    #[test]
+    fn entry_fits_in_stream_rejects_oversized_and_overflowing_headers() {
+        assert!(entry_fits_in_stream(0, 30, 10, 100, 140));
+        assert!(!entry_fits_in_stream(0, 30, 10, 101, 140));
+        assert!(!entry_fits_in_stream(100, 30, 0, i32::MAX as usize, 1024));
+        assert!(!entry_fits_in_stream(usize::MAX - 10, 30, 0, 1, usize::MAX));
     }
 }
