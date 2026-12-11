@@ -38,10 +38,8 @@
 //! - A game's safe frame: what happened since the last one, in its order
 //!   (`game::Frame::heard`), first to the extensions, then to remote control,
 //!   which keeps what they just heard and runs.
-use crate::{
-    capabilities::game::{self, Heard},
-    lua, remote,
-};
+use crate::{lua, remote};
+use eu4_harmony_core_capabilities::game::{self, Heard};
 use eu4_harmony_core_repairs as repairs;
 use eu4_harmony_core_session::sessions::{self, At, End};
 use std::sync::{

@@ -11,12 +11,12 @@
 //! older segments beside it.
 mod http;
 
-use crate::{
-    capabilities::catalogue::{self, Catalogue, Place, Wait},
-    capabilities::game::{self, map, Caller},
-};
 use eu4_harmony_core_base::mods::DiscoveredMod;
 use eu4_harmony_core_base::notice::{Message, Repeat};
+use eu4_harmony_core_capabilities::{
+    catalogue::{self, Catalogue, Place, Wait},
+    game::{self, map, Caller},
+};
 use eu4_harmony_core_interface::ui;
 use eu4_harmony_core_session::saves;
 use eu4_harmony_lua::{

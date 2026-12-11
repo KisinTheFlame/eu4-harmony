@@ -19,12 +19,14 @@
 //! again, and the numbers start again with it; an in-process return keeps
 //! them. The restart ends this process's engine ([`Engine::end`]), whoever
 //! asked for the return: from then on it answers at once.
+#[cfg(test)]
+mod catalogue_tests;
 pub(crate) mod pipe;
 #[cfg(test)]
 mod tests;
 
-use crate::capabilities::catalogue::{self, menu, signals, Catalogue, Live, Place, Wait};
-use crate::capabilities::game::{self, As, Heard};
+use eu4_harmony_core_capabilities::catalogue::{self, menu, signals, Catalogue, Live, Place, Wait};
+use eu4_harmony_core_capabilities::game::{self, As, Heard};
 use eu4_harmony_remote::{signals::Signal, Code, Error, Request, Response};
 use std::{
     collections::VecDeque,
