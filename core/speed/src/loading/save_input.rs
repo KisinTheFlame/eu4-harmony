@@ -6,21 +6,24 @@
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::stream,
+    objects::{
+        saves_rva::{READER_TOKENIZER, READER_VALUE_TYPE, SKIP_BLOCK_FN, TOKEN_TYPE},
+        stream,
+    },
     points::{Function, GameFunction, Point},
     speed_up::SpeedUp,
 };
 
 const LOAD: GameFunction<2> = GameFunction::at(0x74b8a0);
 const PARSE_META: usize = 0xb28ee0;
-const MAKE_STREAM: GameFunction<8> = GameFunction::at(0x171ebc0);
 use eu4_harmony_core_native::objects::stream::FILE_VTABLE as FILE_STREAM;
 const FILE_HOLDER: usize = 0x38;
 const ZIPPED: usize = 0x28;
 const LOAD_CALL: usize = 0x5d0c78;
 const LOAD_NEXT: usize = 0x5d0c7d;
 /// Unknown-token branch in `0xb28ee0` that copies the token name into a
-/// stack-local `std::string` and immediately frees it before looping.
+/// stack-local `std::string` and immediately frees it before looping, without
+/// skipping `{ ... }` blocks.
 const META_UNKNOWN_TOKEN: usize = 0xb2981c;
 const META_LOOP_CONTINUE: usize = 0xb295b1;
 /// Maximum prefix buffered for a plain-text save's meta header before falling
@@ -43,15 +46,14 @@ fn points() -> Vec<Point> {
             parse_meta as ParseMeta,
             &ORIGINAL_PARSE_META,
         ),
-        // `jmp rel32` to `META_LOOP_CONTINUE` (`0xb295b1 - (0xb2981c + 5) = -0x270`).
-        Point::write(META_UNKNOWN_TOKEN, "80 3d 0d e3 82 01 00", "skip dead unknown-token string copy in save meta parser", "e9 90 fd ff ff 90 90"),
+        Point::mid_hook(META_UNKNOWN_TOKEN, "80 3d 0d e3 82 01 00", "skip dead unknown-token copy and unknown blocks in save meta parser", &META_UNKNOWN_HOOK),
         Point::keep(META_LOOP_CONTINUE, "49 8b 4f 08 48 8b 01 ff 50 58", "save meta parser loop condition"),
+        Point::keep(0xb298d2usize, "48 8d 4d b0 e8 b5 06 00 00", "save meta parser reader stack slot [rbp-0x50]"),
         Point::keep(LOAD, "48 8b c4 53 56 57 48 83 ec 60 48 8b fa 48 8b f1", "world loads a save description"),
         Point::keep(0x74ba03usize, "48 c7 86 c8 74 00 00 00 00 00 00", "world stops borrowing the save description"),
         Point::keep(0x5ccff2usize, "48 89 11 33 c0 48 89 41 08 48 89 41 10 48 89 41 18 48 89 41 20 88 41 28", "save description borrows its source stream")
             .uses(&[ZIPPED]),
         Point::keep(0x1710c10usize, "48 83 ec 28 48 8b 49 38 48 8b 09 e8 00 80 2e 00", "file stream's file holder").uses(&[FILE_HOLDER]),
-        Point::keep(MAKE_STREAM, "4c 8b dc 49 89 5b 08 49 89 6b 10 49 89 73 18 49 89 7b 20", "memory stream constructor"),
     ]
 }
 
@@ -73,7 +75,7 @@ impl Input {
             return Err(format!("stream offset {at} exceeds snapshot length {}", bytes.len()));
         }
         let mut stream = Stream([0; stream::SIZE]);
-        MAKE_STREAM.call(m, [stream.0.as_mut_ptr() as usize, bytes.as_ptr() as usize, bytes.len(), 0, 1, 0, 0, 0])?;
+        stream::MAKE.call(m, [stream.0.as_mut_ptr() as usize, bytes.as_ptr() as usize, bytes.len(), 0, 1, 0, 0, 0])?;
         // Borrow the common base, including its name, character, put-back
         // flag and line number. Neither name nor buffers are ours to free
         // through a native destructor; only Rust's byte allocation is owned.
@@ -201,5 +203,36 @@ mid_hook! {
     LOAD_HOOK(ctx) -> Next = LOAD_NEXT => {
         ctx.rax = load(ctx.rcx, ctx.rdx);
         Exit::Next
+    }
+}
+
+unsafe fn skip_unknown_block(reader: usize) {
+    // `0x170ada0` only overwrites `reader + 0x440` when the key is followed by
+    // an operator (`=`, `<`, `>`), and `0x170a4e0` leaves `reader + 0x440`
+    // uncleared after skipping a block. Verify that the lexer itself is on `{`
+    // (`token_type == 3`) before skipping so a stale `3` from an earlier block
+    // never swallows following header entries on a bare token.
+    let val_slot = (reader + READER_VALUE_TYPE) as *mut i32;
+    if val_slot.read() != 3 {
+        return;
+    }
+    let lexer = ((reader + READER_TOKENIZER) as *const usize).read();
+    if lexer == 0 || ((lexer + TOKEN_TYPE) as *const i32).read() != 3 {
+        val_slot.write(0);
+        return;
+    }
+    SKIP_BLOCK_FN.get()(reader);
+    val_slot.write(0);
+}
+
+mid_hook! {
+    META_UNKNOWN_HOOK(ctx) -> Continue = META_LOOP_CONTINUE => {
+        // `reader` lives at `[rbp - 0x50]` (`0xb298d2`), and its current value
+        // token type sits at `reader + 0x440`. When an unknown top-level key
+        // opens a `{ ... }` block (type 3, e.g. `revolution={ ... }` right
+        // before `start_date=`), skip the entire block so the closing `}` does
+        // not swallow the following stop marker.
+        unsafe { skip_unknown_block(ctx.rbp.wrapping_sub(0x50)) };
+        Exit::Continue
     }
 }

@@ -56,6 +56,7 @@ pub mod stream {
     pub const ALT_VTABLE: usize = 0x1d92200;
     pub const GET_CHAR_SLOT: usize = 0x08;
     pub const READ_BYTES_SLOT: usize = 0x20;
+    pub const MAKE: crate::points::GameFunction<8> = crate::points::GameFunction::at(0x171ebc0);
     pub const WRITE_SLOT: usize = 0x50;
     pub const IS_NOT_EOF_SLOT: usize = 0x58;
     pub const SEEK_SLOT: usize = 0x60;
@@ -81,6 +82,7 @@ pub mod stream {
     pub(super) fn points() -> Vec<crate::points::Point> {
         use crate::points::Point;
         vec![
+            Point::keep(MAKE, "4c 8b dc 49 89 5b 08 49 89 6b 10 49 89 73 18 49 89 7b 20", "memory stream constructor"),
             Point::keep(
                 0x171ec8fusize,
                 "48 8d 05 c2 16 6a 00 48 89 03 48 89 73 38 48 89 6b 40 4c 89 73 48 89 7b 50 c6 43 54 00 0f b6 84 24 80 00 00 00 88 43 55 0f b6 84 24 88 00 00 00 88 43 56",
@@ -152,11 +154,18 @@ pub mod commands_rva {
 /// Shared native save-writer constants and token representation.
 pub mod saves_rva {
     use super::GameFunction;
+    use crate::points::Function;
     use std::sync::atomic::AtomicUsize;
     pub const WRITE_TOKEN: GameFunction<2> = GameFunction::at(0x1708870);
     pub const WRITE_CLOSE: GameFunction<1> = GameFunction::at(0x17087e0);
     pub static WRITE_CLOSE_ADDR: AtomicUsize = AtomicUsize::new(0);
+    pub const SKIP_BLOCK: usize = 0x170a4e0;
+    pub static SKIP_BLOCK_FN: Function<unsafe extern "C" fn(usize)> = Function::new();
     pub const WRITER_DEPTH: usize = 0x8;
+    pub const READER_TOKENIZER: usize = 0x28;
+    pub const READER_VALUE_TYPE: usize = 0x440;
+    pub const TOKENIZER_NEXT: usize = 0x8;
+    pub const TOKEN_TYPE: usize = 0x14;
     pub const EQUALS: u32 = 1;
     pub const NUMBER: u32 = 0xc;
     pub const TOKEN_TEXT_LEN: usize = 512;
@@ -213,6 +222,13 @@ pub fn points() -> Vec<Point> {
         Point::keep(saves_rva::WRITE_CLOSE, "40 53 48 81 ec 30 02 00 00 ff 49 08 48 8b d9", "save writer closes a block")
             .uses(&[saves_rva::WRITER_DEPTH])
             .recorded(&saves_rva::WRITE_CLOSE_ADDR),
+        Point::keep(
+            saves_rva::SKIP_BLOCK,
+            "40 57 48 83 ec 20 83 b9 40 04 00 00 03 48 8b f9 75 50 48 8b 49 28 48 89 5c 24 30 33 db 48 8b 01 ff 50 08 85 c0 74 2e 66 0f 1f 84 00 00 00 00 00 48 8b 4f 28 8b 41 14 83 f8 03",
+            "save reader skips a block",
+        )
+        .recorded(saves_rva::SKIP_BLOCK_FN.slot())
+        .uses(&[saves_rva::READER_VALUE_TYPE, saves_rva::READER_TOKENIZER, saves_rva::TOKENIZER_NEXT, saves_rva::TOKEN_TYPE]),
     ]);
     all
 }

@@ -45,20 +45,12 @@ const UNKNOWN_ENTRY_NEXT: usize = 0x7552c0;
 const UNKNOWN_ENTRY_KEY: usize = 0x7552c3;
 const CONTENT_REGISTRY: usize = 0x7e2d40;
 const ENTRY_HANDLED: usize = 0x752d61;
-/// The game's own way of skipping a block, which reads the reader's fields
-/// below as the framework does.
-const SKIP_BLOCK: usize = 0x170a4e6;
 const LOAD: usize = 0x5cdc60;
 
 /// The reader of a save: its tokenizer, the key of the entry it stands in,
 /// and the type of the value after the key's `=`.
-const READER_TOKENIZER: usize = 0x28;
+use eu4_harmony_core_native::objects::saves_rva::{READER_TOKENIZER, READER_VALUE_TYPE, TOKENIZER_NEXT, TOKEN_TYPE};
 const READER_KEY_TEXT: usize = 0x34;
-const READER_VALUE_TYPE: usize = 0x440;
-/// The tokenizer: the method that reads the next token, returning 0 at the
-/// end; the token's type, followed by its text.
-const TOKENIZER_NEXT: usize = 0x8;
-const TOKEN_TYPE: usize = 0x14;
 const TOKEN_TEXT: usize = TOKEN_TYPE + 4;
 
 /// Token types, the same for what the writer takes and what the tokenizer
@@ -577,12 +569,6 @@ pub fn points() -> Vec<Point> {
         ),
         Point::keep(CONTENT_REGISTRY, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 4f 8f c4", "content registry").recorded(&REGISTRY),
         Point::keep(ENTRY_HANDLED, "48 8b 9c 24 90 0b 00 00 48 81 c4 50 0b 00 00", "world has read an entry"),
-        Point::keep(
-            SKIP_BLOCK,
-            "83 b9 40 04 00 00 03 48 8b f9 75 50 48 8b 49 28 48 89 5c 24 30 33 db 48 8b 01 ff 50 08 85 c0 74 2e 66 0f 1f 84 00 00 00 00 00 48 8b 4f 28 8b 41 14 83 f8 03",
-            "save reader skips a block",
-        )
-        .uses(&[READER_VALUE_TYPE, READER_TOKENIZER, TOKENIZER_NEXT, TOKEN_TYPE]),
         Point::observe(LOAD, "48 89 5c 24 18 55 56 57 48 8b ec 48 81 ec 80 00", "save loader", 4, Some(load_before), Some(load_after)),
     ]
 }
