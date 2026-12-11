@@ -2,7 +2,7 @@
 //! without what it owns. A country's array of bytes, a mercenary company's
 //! leader, a country's rebel factions and the agents its AI started are let
 //! go with them.
-use super::teardown::InFlight;
+use super::teardown::{self, InFlight};
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
@@ -60,9 +60,8 @@ fn country_going(call: &mut Call) {
     let m = call.memory();
     let country = call.arg(0);
     let freed = (|| {
-        let bytes = m.ptr(country + country::ENTRY_BYTES)?;
+        let bytes = teardown::take_ptr_field(&m, country, country::ENTRY_BYTES)?;
         if bytes != 0 {
-            m.write_in_process(country + country::ENTRY_BYTES, &0usize.to_le_bytes())?;
             let _letting_go = LettingGo::new("country's array of bytes");
             eu4_harmony_core_native::game_heap::delete(&m, bytes, 0)?;
         }

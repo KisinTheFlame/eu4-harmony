@@ -239,6 +239,7 @@ pub(super) fn points() -> Vec<Point> {
             INPUT_MOUSE,
             MOUSE_SET_CURSOR_SLOT,
         ]),
+        Point::keep(CURSOR_MANAGER_SET_BUSY, "40 53 48 83 ec 30 48 8d 59 08 48 89 5c 24 20 c6 44 24 28 00 48 8b 0b 84 d2", "cursor manager set busy"),
         Point::mid_hook(APP_RUN_CURSOR, "48 8b 1d 00 67 e8 00", "application loop cursor reapply", &APP_RUN_CURSOR_HOOK).uses(&[LAST_CURSOR_SLOT]),
         Point::keep(
             APP_RUN_CURSOR_BODY,

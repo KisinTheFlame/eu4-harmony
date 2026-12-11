@@ -29,7 +29,7 @@ impl<T> InFlight<T> {
     pub(super) fn take(&self, owner: usize) -> Option<T> {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let at = guard.iter().rposition(|(k, _)| *k == owner)?;
-        Some(guard.swap_remove(at).1)
+        Some(guard.remove(at).1)
     }
 
     pub(super) fn take_or_default(&self, owner: usize) -> T
@@ -41,10 +41,10 @@ impl<T> InFlight<T> {
 }
 
 impl<T> InFlight<Vec<T>> {
-    /// Appends `items` to an existing entry for `owner`, or pushes a new entry.
+    /// Appends `items` to the most recent entry for `owner`, or pushes a new entry.
     pub(super) fn extend(&self, owner: usize, items: Vec<T>) {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.iter_mut().find(|(k, _)| *k == owner) {
+        match guard.iter_mut().rfind(|(k, _)| *k == owner) {
             Some((_, existing)) => existing.extend(items),
             None => guard.push((owner, items)),
         }
@@ -158,10 +158,21 @@ mod tests {
         assert_eq!(store.take(0x100), Some(1));
         assert_eq!(store.take(0x100), None);
 
+        // Removing an earlier interleaved owner must preserve LIFO order for nested owners.
+        store.push(0x200, 10);
+        store.push(0x100, 20);
+        store.push(0x100, 30);
+        assert_eq!(store.take(0x200), Some(10));
+        assert_eq!(store.take(0x100), Some(30));
+        assert_eq!(store.take(0x100), Some(20));
+
+        // `extend` targets the most recent nested entry for an owner.
         let vec_store: InFlight<Vec<usize>> = InFlight::new();
-        vec_store.extend(0x300, vec![10, 20]);
+        vec_store.push(0x300, vec![1]);
+        vec_store.push(0x300, vec![10, 20]);
         vec_store.extend(0x300, vec![30]);
         assert_eq!(vec_store.take_or_default(0x300), vec![10, 20, 30]);
+        assert_eq!(vec_store.take_or_default(0x300), vec![1]);
         assert!(vec_store.take_or_default(0x300).is_empty());
     }
 
