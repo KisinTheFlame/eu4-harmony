@@ -16,9 +16,11 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::objects::stream::{
-    FILE_VTABLE as FILE_STREAM_VTABLE, LAST_CHAR as STREAM_LAST_CHAR, LINE as STREAM_LINE, PUTBACK as STREAM_PUTBACK, VTABLE as MEMORY_STREAM_VTABLE,
+    FILE_VTABLE as FILE_STREAM_VTABLE, LAST_CHAR as STREAM_LAST_CHAR, LINE as STREAM_LINE, POSITION as STREAM_POSITION, PUTBACK as STREAM_PUTBACK,
+    READ_BYTES as STREAM_READ_BYTES, SEEK as STREAM_SEEK, VTABLE as MEMORY_STREAM_VTABLE,
 };
 use eu4_harmony_core_native::points::{Function, Point};
+use eu4_harmony_core_native::text_lexer::{self, PEEKED, STREAM as LEXER_STREAM, TOK_TEXT as TEXT, TOK_TEXT_SIZE as TEXT_SIZE};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -189,15 +191,6 @@ const TEXT_COMMENT_TAIL: usize = 0x170e8bf;
 /// `0x40` stack bytes, and popping `rdi`.
 const TEXT_EPILOGUE: usize = 0x170ea71;
 const BINARY_TOKEN: usize = 0x170ebf0;
-const LEXER_STREAM: usize = 0x08;
-const LAST_RESULT: usize = 0x10;
-const TEXT: usize = 0x18;
-const TEXT_SIZE: usize = 0x200;
-const PEEKED: usize = 0x21c;
-
-const STREAM_READ_BYTES: usize = 0x20;
-const STREAM_SEEK: usize = 0x60;
-const STREAM_POSITION: usize = 0x80;
 
 static TEXT_ORIGINAL: Function<NextToken> = Function::new();
 static BINARY_ORIGINAL: Function<NextToken> = Function::new();
@@ -459,14 +452,7 @@ unsafe fn next_token_with(lexer: usize, original: NextToken, skip_bom: bool) -> 
 
 #[called_by_game]
 unsafe extern "C" fn text_token(lexer: usize) -> i32 {
-    if *((lexer + PEEKED) as *const u8) == 1 {
-        *((lexer + PEEKED) as *mut u8) = 0;
-        return *((lexer + LAST_RESULT) as *const i32);
-    }
-    if let Some(res) = eu4_harmony_core_native::text_lexer::try_fast_text_token(lexer, TEXT_ORIGINAL.get()) {
-        return res;
-    }
-    next_token_with(lexer, TEXT_ORIGINAL.get(), true)
+    text_lexer::run_text_token(lexer, TEXT_ORIGINAL.get(), |l, orig| next_token_with(l, orig, true))
 }
 
 #[called_by_game]

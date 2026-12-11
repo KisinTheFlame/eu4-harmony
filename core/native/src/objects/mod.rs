@@ -66,6 +66,7 @@ pub mod stream {
     pub const MODE: usize = 0x10;
     pub const WRITING: usize = 0x14;
     pub const NAME: usize = 0x18;
+    pub const READ_BYTES: usize = 0x20;
     pub const GROWING: usize = 0x38;
     pub const BUFFER: usize = 0x40;
     pub const KEPT: usize = 0x48;
@@ -74,6 +75,8 @@ pub mod stream {
     pub const FULL: usize = 0x54;
     pub const OWNS_BUFFER: usize = 0x55;
     pub const OWNS_GROWING: usize = 0x56;
+    pub const SEEK: usize = 0x60;
+    pub const POSITION: usize = 0x80;
 
     pub(super) fn points() -> Vec<crate::points::Point> {
         use crate::points::Point;

@@ -16,6 +16,7 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::application::functions::CRT_SSCANF;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
+use eu4_harmony_core_native::text_lexer::{self, TOKEN_SIZE, TOK_EOF};
 use std::cell::RefCell;
 use std::ffi::c_char;
 
@@ -25,7 +26,6 @@ const REPORT_PARSE_ERROR: usize = 0x170a080;
 const FMT_PERCENT_D: usize = 0x1d64d54;
 const LOOKUP_TAG: usize = 0x286120;
 
-const TOKEN_SIZE: usize = 520; // 4 * 128 + 8 bytes copied by `0x41efc0`
 const EMPTY_TAG: u64 = 0x002d_2d2d; // "---"
 const TAG_TABLE_LEN: usize = 36 * 36 * 36;
 
@@ -128,33 +128,26 @@ unsafe extern "C" fn read_u16_array(reader: usize, vec_ptr: usize) {
 
         loop {
             let lexer = ((reader + 0x28) as *const usize).read();
-            if ((lexer + 0x21c) as *const u8).read() == 0 {
-                let kind = lexer_next(lexer);
-                ((lexer + 0x10) as *mut i32).write(kind);
-                if kind == 0 {
-                    ((lexer + 0x14) as *mut i32).write(0x13);
-                }
-                ((lexer + 0x21c) as *mut u8).write(1);
-            }
+            text_lexer::ensure_peeked(lexer, |l| lexer_next(l));
 
-            let tok_kind = ((lexer + 0x14) as *const i32).read();
-            if tok_kind == 4 || tok_kind == 0x13 {
+            let tok_kind = text_lexer::token_type(lexer);
+            if tok_kind == 4 || tok_kind == TOK_EOF {
                 break;
             }
 
             lexer_next(lexer);
             let lexer = ((reader + 0x28) as *const usize).read();
-            if ((lexer + 0x18) as *const u8).read() == b'@' {
+            if text_lexer::token_text_ptr(lexer).read() == b'@' {
                 let expanded = EXPAND_VAR_FN.get()(reader, var_buf.0.as_mut_ptr());
-                std::ptr::copy_nonoverlapping(expanded, (lexer + 0x14) as *mut u8, TOKEN_SIZE);
+                std::ptr::copy_nonoverlapping(expanded, text_lexer::token_struct_ptr(lexer), TOKEN_SIZE);
             }
 
-            let str_ptr = (lexer + 0x18) as *const u8;
+            let str_ptr = text_lexer::token_text_ptr(lexer);
             let val: u16 = match fast_parse_decimal_u16(str_ptr) {
                 Some((v, text_len)) => {
                     let mut text = [0u8; 10];
                     std::ptr::copy_nonoverlapping(str_ptr, text.as_mut_ptr(), text_len);
-                    last_fast_token = Some((((lexer + 0x14) as *const i32).read(), text, text_len));
+                    last_fast_token = Some((text_lexer::token_type(lexer), text, text_len));
                     if check {
                         let mut native_val: i32 = 0;
                         let ok = CRT_SSCANF_FN.get()(str_ptr, fmt_d, &mut native_val);
@@ -168,7 +161,7 @@ unsafe extern "C" fn read_u16_array(reader: usize, vec_ptr: usize) {
                 None => {
                     // Mirror vanilla `0x41efc0`: copy the full token into `reader + 0x440`
                     // before `sscanf` / `REPORT_ERROR_FN` so error diagnostics see it.
-                    std::ptr::copy_nonoverlapping((lexer + 0x14) as *const u8, (reader + 0x440) as *mut u8, TOKEN_SIZE);
+                    std::ptr::copy_nonoverlapping(text_lexer::token_struct_ptr(lexer), (reader + 0x440) as *mut u8, TOKEN_SIZE);
                     last_fast_token = None;
                     let mut native_val: i32 = 0;
                     if CRT_SSCANF_FN.get()(str_ptr, fmt_d, &mut native_val) == 0 {
@@ -187,7 +180,7 @@ unsafe extern "C" fn read_u16_array(reader: usize, vec_ptr: usize) {
         }
 
         // Preserve `reader + 0x440` holding the last parsed integer token (not
-        // the lookahead `}` / EOF now sitting in `lexer + 0x14`).
+        // the lookahead `}` / EOF now sitting in `lexer + TOK_TYPE`).
         if let Some((kind, text, len)) = last_fast_token {
             ((reader + 0x440) as *mut i32).write(kind);
             std::ptr::copy_nonoverlapping(text.as_ptr(), (reader + 0x444) as *mut u8, len);
@@ -196,9 +189,9 @@ unsafe extern "C" fn read_u16_array(reader: usize, vec_ptr: usize) {
         let lexer = ((reader + 0x28) as *const usize).read();
         lexer_next(lexer);
         let lexer = ((reader + 0x28) as *const usize).read();
-        if ((lexer + 0x18) as *const u8).read() == b'@' {
+        if text_lexer::token_text_ptr(lexer).read() == b'@' {
             let expanded = EXPAND_VAR_FN.get()(reader, var_buf.0.as_mut_ptr());
-            std::ptr::copy_nonoverlapping(expanded, (lexer + 0x14) as *mut u8, TOKEN_SIZE);
+            std::ptr::copy_nonoverlapping(expanded, text_lexer::token_struct_ptr(lexer), TOKEN_SIZE);
         }
     });
 }
