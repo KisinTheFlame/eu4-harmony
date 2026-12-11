@@ -1,7 +1,7 @@
 ﻿//! The capability catalogue (ADR one-capability-catalogue), as the core runs
 //! its requests: through the capability layer (`crate::game`), for both of
-//! its callers, remote control's engine (`crate::remote`), which runs them as
-//! the player, and the Lua host (`crate::lua`), which runs them as the
+//! its callers, remote control's engine (`eu4_harmony_core_remote`), which runs them as
+//! the player, and the Lua host (`eu4_harmony_core_lua`), which runs them as the
 //! extension calling. Both reach it through one seam, [`Catalogue`]: a
 //! request runs at once or answers at a later safe point ([`Outcome`],
 //! [`Wait`]).
@@ -742,7 +742,7 @@ pub trait Wait: Send {
     /// The process is about to end, as the game starts `eu4.exe` again: the
     /// answer to write while it can, if it has one of its own. Without one,
     /// it is answered as every other request then
-    /// (`crate::remote::Engine::end`).
+    /// (`eu4_harmony_core_remote::Engine::end`).
     fn ending(&mut self, _signals: &signals::Buffer) -> Option<Response> {
         None
     }

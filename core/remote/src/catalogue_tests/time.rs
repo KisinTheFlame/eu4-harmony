@@ -1,6 +1,6 @@
 //! The time capabilities driven through the engine, a fake clock behind them.
 use super::answer;
-use crate::remote::{Engine, Reply};
+use crate::{Engine, Reply};
 use eu4_harmony_core_capabilities::catalogue::{process, signals::KEPT, Place};
 use eu4_harmony_core_capabilities::fake_game::fake::{ok, quiet, Fake, PLENTY};
 use eu4_harmony_core_capabilities::game::{time::Pause, Status};

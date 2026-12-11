@@ -22,13 +22,13 @@
 //! a return to the main menu with the in-process return turned off), every
 //! client finds its pipe broken; the new process opens the pipe once the old
 //! one is gone. An in-process return keeps the pipe. Restarting, the
-//! engine first answers every request (`remote::Engine::end`), and the
+//! engine first answers every request (`crate::Engine::end`), and the
 //! process waits, up to 2 s, until the transport has written every answer
 //! and its client has read it, however large.
 //!
 //! The transport only reads and writes: it hands the engine typed requests and
 //! never touches game state.
-use crate::remote::Reply;
+use crate::Reply;
 use eu4_harmony_remote::{response_json, sent_from_json_with_dev, As, Code, Error, Request, Response};
 use std::{
     fs::File,
@@ -73,7 +73,7 @@ const BUFFER: u32 = 64 * 1024;
 /// its own.
 pub fn start() {
     let name = name();
-    if let Err(e) = serve(&name, crate::remote::submit, |line| log!("{line}")) {
+    if let Err(e) = serve(&name, crate::submit, |line| log!("{line}")) {
         log!("remote pipe: cannot open {name}: {e}");
     }
 }

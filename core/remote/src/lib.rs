@@ -1,7 +1,7 @@
 //! Remote control's engine (ADR remote-control-engine-and-transports).
 //! Transports hand it typed requests from any thread ([`submit`]); it runs them
-//! at the safe points (`crate::safe_point`) on the game's main thread, through
-//! the capability catalogue (`crate::capabilities::catalogue`), each as the player or as the
+//! at the safe points on the game's main thread, through
+//! the capability catalogue (`eu4_harmony_core_capabilities::catalogue`), each as the player or as the
 //! game as it asks (ADR requests-act-as-the-player-or-as-the-game), within a
 //! time budget per frame,
 //! and hands the responses back. A request that waits, such as one for the
@@ -19,9 +19,12 @@
 //! again, and the numbers start again with it; an in-process return keeps
 //! them. The restart ends this process's engine ([`Engine::end`]), whoever
 //! asked for the return: from then on it answers at once.
+#[macro_use]
+extern crate eu4_harmony_core_base;
+
 #[cfg(test)]
 mod catalogue_tests;
-pub(crate) mod pipe;
+pub mod pipe;
 #[cfg(test)]
 mod tests;
 
@@ -459,12 +462,12 @@ pub fn submit(request: Request, acting: As) -> Reply {
 
 /// Kept as a signal; the requests sent from now on belong to the next
 /// session.
-pub(crate) fn session_ended(reason: eu4_harmony_remote::signals::SessionEnd) {
+pub fn session_ended(reason: eu4_harmony_remote::signals::SessionEnd) {
     ENGINE.session_ended(reason);
 }
 
 /// Keeps what extensions just heard, then runs at the game's frame.
-pub(crate) fn safe_frame(session: u64, heard: &[Heard]) {
+pub fn safe_frame(session: u64, heard: &[Heard]) {
     ENGINE.hear(heard.iter().cloned());
     ENGINE.enter(session);
     ENGINE.run(&mut Live::remote(), &Place::Game, BUDGET);
@@ -472,25 +475,25 @@ pub(crate) fn safe_frame(session: u64, heard: &[Heard]) {
 
 /// The campaign changes (a save begins to load): requests that need a game
 /// sent before it never act on the next one.
-pub(crate) fn campaign_changes() {
+pub fn campaign_changes() {
     ENGINE.leave();
 }
 
 /// At a safe point with no game to read: `why` answers the requests that
 /// need one, or, when None, they wait.
-pub(crate) fn run_outside(why: Option<game::Fail>) {
+pub fn run_outside(why: Option<game::Fail>) {
     ENGINE.run(&mut Live::remote(), &Place::Outside(why.map(Error::from)), BUDGET);
 }
 
 /// At a game's frame with no game the player can play: `why` answers the
 /// requests that need one.
-pub(crate) fn run_unplayable(why: game::Fail) {
+pub fn run_unplayable(why: game::Fail) {
     ENGINE.run(&mut Live::remote(), &Place::Unplayable(Error::from(why)), BUDGET);
 }
 
 /// Before the game starts `eu4.exe` again, which ends this process: every
 /// request is answered while the pipe can still carry the answers, those sent
 /// later at once.
-pub(crate) fn restarting() {
+pub fn restarting() {
     ENGINE.end(menu::ending(), Duration::from_secs(2));
 }

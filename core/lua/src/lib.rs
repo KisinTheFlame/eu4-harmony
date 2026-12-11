@@ -1,14 +1,16 @@
 //! The core's side of the Lua host (`eu4_harmony_lua`,
 //! ADR extensions-are-lua-in-a-sandbox): loads every mod's extension at startup
-//! on [`LuaHost`], the running game, and calls its handlers at safe points
-//! (`crate::safe_point`).
+//! on `LuaHost`, the running game, and calls its handlers at safe points.
 //!
-//! [`LuaHost`] reaches the capability catalogue as the extension through one
-//! seam (`crate::capabilities::catalogue::Catalogue`), shared with remote
+//! `LuaHost` reaches the capability catalogue as the extension through one
+//! seam (`eu4_harmony_core_capabilities::catalogue::Catalogue`), shared with remote
 //! control's engine (ADR one-capability-catalogue); interface elements, the
-//! map, texts, persistence, and notices go through a single [`Surface`] port.
+//! map, texts, persistence, and notices go through a single `Surface` port.
 //! Each extension's log is `eu4-harmony/logs/extension-<id>.log`, with bounded
 //! older segments beside it.
+#[macro_use]
+extern crate eu4_harmony_core_base;
+
 mod http;
 
 use eu4_harmony_core_base::mods::DiscoveredMod;
@@ -708,13 +710,13 @@ impl<S: Surface> Host for LuaHost<S> {
 
 /// Log maintenance shares the safe frame's clock gate with the core. It
 /// never waits for an extension that is writing a line on another thread.
-pub(crate) fn maintain_logs(checkpoint: bool) {
+pub fn maintain_logs(checkpoint: bool) {
     RUNTIME.maintain_logs(checkpoint);
 }
 
 /// Closes all open extension journals and releases their file leases (e.g.
 /// right before a game-initiated restart spawns a replacement `eu4.exe`).
-pub(crate) fn close_logs() {
+pub fn close_logs() {
     RUNTIME.close_logs();
 }
 
@@ -782,7 +784,7 @@ fn not_loaded(m: &DiscoveredMod, e: &str) -> Message {
 
 /// Within an extension's own call, no extension is called again: one would
 /// run inside itself, its waiting tasks dropped under the task running.
-pub(crate) fn can_hear_end() -> bool {
+pub fn can_hear_end() -> bool {
     !eu4_harmony_lua::calling()
 }
 
@@ -791,11 +793,11 @@ pub(crate) fn can_hear_end() -> bool {
 /// save, when there is one, was written. Heard late, after the extension's
 /// call it ended in, the session's state is gone by then, as what ended
 /// it ran inside that call.
-pub(crate) fn session_ended(end: eu4_harmony_core_session::sessions::End) {
+pub fn session_ended(end: eu4_harmony_core_session::sessions::End) {
     RUNTIME.tell_ended(end);
 }
 
-pub(crate) fn safe_frame(heard: &[game::Heard]) {
+pub fn safe_frame(heard: &[game::Heard]) {
     RUNTIME.frame(heard);
 }
 
@@ -881,7 +883,7 @@ impl Clocks {
 /// Polls every live extension's `save_data` handler on the main thread
 /// (ADR save-data-is-asked-for-by-save-data). An extension that is stopped, has
 /// no `save_data`, returns `nil`, or fails contributes `None`.
-pub(crate) fn collect_save_data() -> Vec<(String, Option<serde_json::Value>)> {
+pub fn collect_save_data() -> Vec<(String, Option<serde_json::Value>)> {
     RUNTIME.collect_save_data()
 }
 

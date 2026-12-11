@@ -1065,7 +1065,6 @@ mod tests {
 
         let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("core");
         let mut checkable = BTreeSet::new();
-        collect_checkable(&core_dir.join("src"), &mut checkable);
         for entry in std::fs::read_dir(&core_dir).unwrap().map(Result::unwrap) {
             let path = entry.path();
             let sub_src = path.join("src");

@@ -1,8 +1,8 @@
 //! Whole-core static audits and offline `eu4.exe` dependency-point checks.
 //!
-//! Scans both `core/src/` and every extracted `core/<crate>/src/` sub-crate
-//! (such as `core/base` and `core/native`) so safety invariants cover the
-//! entire core regardless of crate boundaries.
+//! Scans every `core/<crate>/src/` crate (including `core/app`, `core/base`,
+//! and `core/native`) so safety invariants cover the entire core regardless
+//! of crate boundaries.
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::{
     blank_non_code_after_cfg_test, check, describe, disjoint, hex, malformed, strip_comments_and_cfg_test, Action, Checked, Lookup, Module, Place,
@@ -10,34 +10,33 @@ use eu4_harmony_core_native::points::{
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 
-/// All production/library source roots belonging to the core (`core/src` plus
-/// each sibling `core/<subcrate>/src` except proc-macros and native-sys),
-/// paired with their virtual top-level module prefix.
-pub(super) fn core_source_roots() -> Vec<(Option<String>, PathBuf)> {
-    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut roots = vec![(None, core_dir.join("src"))];
+/// All production/library source roots belonging to the core (`core/<crate>/src`
+/// except proc-macros and native-sys), paired with their crate directory name.
+pub(super) fn core_source_roots() -> Vec<(String, PathBuf)> {
+    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut roots = Vec::new();
     for entry in std::fs::read_dir(core_dir).unwrap().map(Result::unwrap) {
         let path = entry.path();
         if !path.is_dir() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if matches!(name.as_str(), "src" | "macros" | "native-sys" | "localisation" | "target") {
+        if matches!(name.as_str(), "macros" | "native-sys" | "localisation" | "target") {
             continue;
         }
         let sub_src = path.join("src");
         if sub_src.is_dir() && path.join("Cargo.toml").is_file() {
-            roots.push((Some(name), sub_src));
+            roots.push((name, sub_src));
         }
     }
     roots.sort_by(|a, b| a.0.cmp(&b.0));
     roots
 }
 
-/// Every `.rs` source file across `core/src` and extracted `core/<crate>/src`
-/// sub-crates, with its owning root and optional crate module prefix.
+/// Every `.rs` source file across `core/<crate>/src` crates, with its owning
+/// root and crate module prefix.
 pub(super) struct CoreSource {
-    pub(super) prefix: Option<String>,
+    pub(super) prefix: String,
     pub(super) root: PathBuf,
     pub(super) path: PathBuf,
 }
@@ -45,15 +44,12 @@ pub(super) struct CoreSource {
 impl CoreSource {
     pub(super) fn rel_display(&self) -> String {
         let rel = self.path.strip_prefix(&self.root).unwrap().display().to_string().replace('\\', "/");
-        match &self.prefix {
-            Some(p) => format!("{p}/{rel}"),
-            None => rel,
-        }
+        format!("{}/{rel}", self.prefix)
     }
 
     pub(super) fn module_path(&self) -> Vec<String> {
         let rel = self.path.strip_prefix(&self.root).unwrap();
-        let mut parts: Vec<String> = self.prefix.iter().cloned().collect();
+        let mut parts = vec![self.prefix.clone()];
         if let Some(parent) = rel.parent() {
             parts.extend(parent.components().map(|c| c.as_os_str().to_string_lossy().into_owned()));
         }
@@ -92,7 +88,7 @@ pub(super) fn all_core_sources() -> Vec<CoreSource> {
 /// change the same bytes.
 #[test]
 fn every_point_is_well_formed() {
-    let points = crate::app::this_build::declared();
+    let points = crate::this_build::declared();
     let problems: Vec<String> = points.iter().flat_map(malformed).collect();
     assert!(problems.is_empty(), "{problems:#?}");
     // Exports are far from the image and from each other.
@@ -113,7 +109,7 @@ fn every_point_is_well_formed() {
 /// bytes, or right after them, where the jump's own bytes end.
 #[test]
 fn every_jump_resumes_at_code_a_point_checks() {
-    let points = crate::app::this_build::declared();
+    let points = crate::this_build::declared();
     let checked: Vec<(usize, usize)> = points
         .iter()
         .filter(|p| p.method.is_none())
@@ -139,7 +135,7 @@ fn every_jump_resumes_at_code_a_point_checks() {
 #[test]
 fn every_point_uses_what_it_names() {
     let mut wrong = Vec::new();
-    for point in crate::app::this_build::declared().iter().filter(|p| !p.uses.is_empty()) {
+    for point in crate::this_build::declared().iter().filter(|p| !p.uses.is_empty()) {
         let Place::Rva(rva) = point.place else { continue };
         let code = eu4_harmony_analysis::instructions(&hex(point.bytes).unwrap(), rva);
         let carried: Vec<u64> = code.iter().flat_map(eu4_harmony_analysis::values).collect();
@@ -236,7 +232,7 @@ fn every_game_address_is_named_in_one_file() {
 #[test]
 fn every_rva_keep_point_is_declared_once() {
     let mut by_rva: std::collections::BTreeMap<usize, Vec<&'static str>> = std::collections::BTreeMap::new();
-    for point in crate::app::this_build::declared() {
+    for point in crate::this_build::declared() {
         if let (Place::Rva(rva), Action::Keep) = (point.place, point.action) {
             by_rva.entry(rva).or_default().push(point.what);
         }
@@ -349,7 +345,7 @@ fn map_game(path: &std::path::Path) -> (Memory, std::collections::HashMap<String
 fn every_point_matches_the_installed_game() {
     with_game(|m, lookup| {
         assert_eq!(eu4_harmony_core_native::baseline::recognize(&m).unwrap(), "1.37.5");
-        let points = crate::app::this_build::declared();
+        let points = crate::this_build::declared();
         let addresses = check(m, &points, lookup).unwrap();
         assert_eq!(addresses.len(), points.len());
     });
@@ -361,9 +357,9 @@ fn every_point_matches_the_installed_game() {
 #[ignore]
 fn observers_forward_every_argument_their_function_reads() {
     let mut found = None;
-    with_game(|m, lookup| found = Some((m, check(m, &crate::app::this_build::declared(), lookup).unwrap())));
+    with_game(|m, lookup| found = Some((m, check(m, &crate::this_build::declared(), lookup).unwrap())));
     let (m, addresses) = found.unwrap();
-    let points = crate::app::this_build::declared();
+    let points = crate::this_build::declared();
     let image = unsafe { eu4_harmony_analysis::loaded(m.base) };
     let mut short = Vec::new();
     for (point, &at) in points.iter().zip(&addresses) {
@@ -391,17 +387,14 @@ fn observers_forward_every_argument_their_function_reads() {
 
 /// Resolves `eu4_harmony_core_<subcrate>::`, `crate::`, `self::`, and
 /// nested `super::` prefixes against the current module path `scope` and
-/// optional extracted sub-crate prefix `crate_prefix`.
-fn qualify_path(raw: &str, scope: &[String], crate_prefix: Option<&str>) -> String {
+/// crate prefix `crate_prefix`.
+fn qualify_path(raw: &str, scope: &[String], crate_prefix: &str) -> String {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("eu4_harmony_core_") {
         return rest.to_string();
     }
     if let Some(rest) = trimmed.strip_prefix("crate::") {
-        return match crate_prefix {
-            Some(prefix) => format!("{prefix}::{rest}"),
-            None => rest.to_string(),
-        };
+        return format!("{crate_prefix}::{rest}");
     }
     if let Some(rest) = trimmed.strip_prefix("self::") {
         return if scope.is_empty() { rest.to_string() } else { format!("{}::{rest}", scope.join("::")) };
@@ -440,7 +433,7 @@ impl RvaIndex {
         let mut game_fn_sets: HashMap<String, BTreeSet<usize>> = HashMap::new();
         struct Forwarded {
             scope: Vec<String>,
-            prefix: Option<String>,
+            prefix: String,
             name: String,
             rhs: String,
             is_game_fn: bool,
@@ -565,7 +558,7 @@ impl RvaIndex {
             if target.is_empty() || !target.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') {
                 continue;
             }
-            let q_target = qualify_path(target, &scope, prefix.as_deref());
+            let q_target = qualify_path(target, &scope, &prefix);
             let val = Self::resolve_qualified(&qualified_scalars, &q_target).or_else(|| {
                 (!q_target.contains("::")).then(|| scalar_sets.get(&q_target).filter(|s| s.len() == 1).map(|s| *s.iter().next().unwrap())).flatten()
             });
@@ -623,7 +616,7 @@ impl RvaIndex {
 /// `raw_src` and resolves it using `super::`/`self::`/`crate::`-aware paths,
 /// file-local constants (including forwarded constants), qualified module
 /// paths, and uniquely named crate-wide constants.
-fn memory_at_rvas(raw_src: &str, file_mod: &[String], crate_prefix: Option<&str>, index: &RvaIndex) -> Vec<(String, usize)> {
+fn memory_at_rvas(raw_src: &str, file_mod: &[String], crate_prefix: &str, index: &RvaIndex) -> Vec<(String, usize)> {
     let code = blank_non_code_after_cfg_test(raw_src);
     let hex = |token: &str| token.strip_prefix("0x").and_then(|digits| usize::from_str_radix(&digits.replace('_', ""), 16).ok());
     let mut aliases: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -780,7 +773,7 @@ fn declared_speed_up_name(raw_src: &str) -> Option<String> {
 fn every_memory_at_address_is_checked() {
     let files = all_core_sources();
     let index = RvaIndex::build(&files);
-    let checked = Checked::of(&crate::app::this_build::declared());
+    let checked = Checked::of(&crate::this_build::declared());
     let mut unchecked = Vec::new();
     for src in &files {
         let rel = src.rel_display();
@@ -790,7 +783,7 @@ fn every_memory_at_address_is_checked() {
         }
         let text = std::fs::read_to_string(&src.path).unwrap();
         let file_mod = src.module_path();
-        for (expr, rva) in memory_at_rvas(&text, &file_mod, src.prefix.as_deref(), &index) {
+        for (expr, rva) in memory_at_rvas(&text, &file_mod, &src.prefix, &index) {
             if !checked.contains(rva) {
                 unchecked.push(format!("{rel}: {expr} -> {rva:#x} is not covered by any dependency point"));
             }
@@ -809,7 +802,7 @@ fn every_memory_at_address_is_checked() {
 fn speed_ups_do_not_borrow_other_speed_ups_points() {
     let files = all_core_sources();
     let index = RvaIndex::build(&files);
-    let base_checked = Checked::of(&crate::app::this_build::base_points());
+    let base_checked = Checked::of(&crate::this_build::base_points());
     let mut decls: Vec<(std::path::PathBuf, Option<std::path::PathBuf>, String)> = Vec::new();
     let mut decl_files = std::collections::HashSet::new();
     for src in &files {
@@ -827,7 +820,7 @@ fn speed_ups_do_not_borrow_other_speed_ups_points() {
 
     let mut borrowed = Vec::new();
     for (decl_file, dir_scope, name) in &decls {
-        let Some(su_points) = crate::app::this_build::speed_up_points(name) else { continue };
+        let Some(su_points) = crate::this_build::speed_up_points(name) else { continue };
         let own_checked = Checked::of(&su_points);
         for src in &files {
             let in_scope = &src.path == decl_file || (dir_scope.as_ref().is_some_and(|d| src.path.starts_with(d)) && !decl_files.contains(&src.path));
@@ -837,7 +830,7 @@ fn speed_ups_do_not_borrow_other_speed_ups_points() {
             let text = std::fs::read_to_string(&src.path).unwrap();
             let file_mod = src.module_path();
             let rel = src.rel_display();
-            for (expr, rva) in memory_at_rvas(&text, &file_mod, src.prefix.as_deref(), &index) {
+            for (expr, rva) in memory_at_rvas(&text, &file_mod, &src.prefix, &index) {
                 if !base_checked.contains(rva) && !own_checked.contains(rva) {
                     borrowed.push(format!("{rel} ({name}): {expr} -> {rva:#x} is not checked by base points or `{name}` itself"));
                 }
@@ -1204,7 +1197,7 @@ fn speed_ups_do_not_reference_other_speed_up_modules() {
     struct SpeedUpDecl {
         decl_file: PathBuf,
         dir_scope: Option<PathBuf>,
-        prefix: Option<String>,
+        prefix: String,
         rel_mod: Vec<String>,
         name: String,
     }
@@ -1216,7 +1209,7 @@ fn speed_ups_do_not_reference_other_speed_up_modules() {
         let text = std::fs::read_to_string(&src.path).unwrap();
         let Some(name) = declared_speed_up_name(&text) else { continue };
         let full_mod = src.module_path();
-        let rel_mod = full_mod[usize::from(src.prefix.is_some())..].to_vec();
+        let rel_mod = full_mod[1..].to_vec();
         if rel_mod.is_empty() {
             continue;
         }
@@ -1242,7 +1235,7 @@ fn speed_ups_do_not_reference_other_speed_up_modules() {
             let text = std::fs::read_to_string(&src.path).unwrap();
             let prod = blank_non_code_after_cfg_test(&text);
             let src_full_mod = src.module_path();
-            let src_rel_mod = &src_full_mod[usize::from(src.prefix.is_some())..];
+            let src_rel_mod = &src_full_mod[1..];
             let src_parent = &src_rel_mod[..src_rel_mod.len().saturating_sub(1)];
 
             for dst in &decls {
@@ -1274,8 +1267,8 @@ fn speed_ups_do_not_reference_other_speed_up_modules() {
                             references = true;
                         }
                     }
-                } else if let Some(dst_prefix) = dst.prefix.as_deref() {
-                    let crate_ident = format!("eu4_harmony_core_{}", dst_prefix.replace('-', "_"));
+                } else {
+                    let crate_ident = format!("eu4_harmony_core_{}", dst.prefix.replace('-', "_"));
                     if contains_path_token(&prod, &format!("{crate_ident}::{dst_joined}")) {
                         references = true;
                     } else if dst_parent.is_empty() {
