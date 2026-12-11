@@ -35,8 +35,9 @@ const MENU_FRAME: usize = 0x10d2e80;
 pub(crate) const FIXED_BACKGROUND_SPRITE: &str = "GFX_eu4harmony_fixed_window_background";
 
 /// Callback resolving a truncated single-line `CEditBox` tooltip against a lazy
-/// reader for the native tooltip's existing main string.
-pub type EditBoxTooltip = fn(&Memory, usize, &mut dyn FnMut() -> Vec<u8>) -> Option<Vec<u8>>;
+/// reader for the native tooltip's existing main string (`None` aborts the
+/// merge when reading the native string fails).
+pub type EditBoxTooltip = fn(&Memory, usize, &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>>;
 
 /// Callbacks wired by top-level `app` so `interface` never depends on
 /// `lua`, `speed`, `text`, or `framework_ui`.
@@ -87,7 +88,7 @@ pub(crate) fn framework_tooltip_at() -> Option<Vec<u8>> {
     HOOKS.get().and_then(|h| (h.framework_tooltip_at)())
 }
 
-pub(crate) fn edit_box_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Vec<u8>) -> Option<Vec<u8>> {
+pub(crate) fn edit_box_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     HOOKS.get().and_then(|h| (h.edit_box_tooltip)(m, target, existing))
 }
 
