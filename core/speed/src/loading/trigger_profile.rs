@@ -328,9 +328,9 @@ impl ProfileIndex {
     }
 
     /// Cap per-worker compound-trigger memoization map to keep parallel batch
-    /// peak memory bounded (~1.1 MiB per worker) while preserving pointer
+    /// peak memory bounded (~272 KiB per worker) while preserving pointer
     /// locality across sorted trigger chunks via rolling clears.
-    const MAX_MEMO_ENTRIES: usize = 65_536;
+    const MAX_MEMO_ENTRIES: usize = 8_192;
 
     /// Matches a live `CTrigger` against the interned profile nodes, using
     /// `scratch` stacks to avoid heap allocations and `memo` (`u32::MAX` = no
@@ -429,6 +429,7 @@ fn clear_thread_memo() {
             m.memo.clear();
             m.memo.shrink_to_fit();
             m.scratch.clear();
+            m.scratch.shrink_to_fit();
         }
     });
 }
@@ -621,6 +622,9 @@ pub fn join_background_free() {
 #[called_by_game]
 unsafe extern "C" fn free_registered() {
     eu4_harmony_core_base::guarded("registered triggers free", || {
+        // Release the InitGame profile index once the trigger registry is freed
+        // (post-startup lookups remain rare and rebuild on demand if needed).
+        *BUILT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         clear_thread_memo();
         let handle = BG_FREE.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {

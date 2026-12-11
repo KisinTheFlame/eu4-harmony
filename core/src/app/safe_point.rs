@@ -217,6 +217,7 @@ pub fn game_frame() {
     }
     match game::begin_frame(&m) {
         Ok(frame) => {
+            eu4_harmony_core_speed::on_game_frame();
             sessions::frame_ran();
             if frame.new_session() {
                 eu4_harmony_core_dev::new_session();
@@ -242,6 +243,7 @@ pub fn game_frame() {
         Err(fail) if fail.status == game::Status::NotReady => return,
         // No game to play (observing, say), once it lasts.
         Err(fail) => {
+            eu4_harmony_core_speed::on_game_frame();
             sessions::set_at(At::Game);
             if sessions::frame_failed() {
                 remote::run_unplayable(fail);

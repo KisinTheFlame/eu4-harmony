@@ -18,13 +18,14 @@
 //! fall back to native `0x16fb030` without displacing the active index. In
 //! `0x14b34a0`, misses and `$`-free hits construct the returned `std::string`
 //! directly via `0x95110`, forwarding `$`-bearing hits to native `0x14b34a0`.
+use crate::hazard::HazardCell;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string::{self, CLEAR_STORE, FIND_TEXT, LOCALISATION, LOCALIZE_AT};
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::ffi::c_char;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// `0x14b4320(folder, load_all)`: loads `localisation` and `localisation/replace`.
@@ -47,26 +48,18 @@ type LookupStringFn = unsafe extern "C" fn(usize, *const c_char, usize, u32) -> 
 
 static ORIGINAL_LOOKUP_STRING: Function<LookupStringFn> = Function::new();
 
-/// Raw owning pointer to a retired [`FlatLocIndex`], relinquished via
-/// `Box::into_raw` before publication so concurrent readers never alias a
-/// live `Box` (`noalias`).
-#[expect(dead_code, reason = "retains leaked FlatLocIndex pointers so allocations stay rooted")]
-struct RetiredIndex(*mut FlatLocIndex);
-// SAFETY: `FlatLocIndex` is immutable once published via `ACTIVE_INDEX` and
-// never freed while readers may hold a pointer to it.
-unsafe impl Send for RetiredIndex {}
-
 static LOAD_DEPTH: AtomicU32 = AtomicU32::new(0);
 static LOAD_GEN: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_INDEX: AtomicPtr<FlatLocIndex> = AtomicPtr::new(std::ptr::null_mut());
-static BUILD_LOCK: Mutex<Vec<RetiredIndex>> = Mutex::new(Vec::new());
+static ACTIVE_INDEX: HazardCell<FlatLocIndex> = HazardCell::new();
+static BUILD_LOCK: Mutex<()> = Mutex::new(());
 
 pub const SPEED_UP: SpeedUp = SpeedUp::new("loc-lookup", "loading", points, true);
 
 fn on_load_begin(_: &mut Call) {
     LOAD_DEPTH.fetch_add(1, Ordering::AcqRel);
     LOAD_GEN.fetch_add(1, Ordering::Release);
-    ACTIVE_INDEX.store(std::ptr::null_mut(), Ordering::Release);
+    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    ACTIVE_INDEX.clear();
 }
 
 fn on_load_end(_: &mut Call) {
@@ -75,7 +68,8 @@ fn on_load_end(_: &mut Call) {
 
 fn on_store_cleared(_: &mut Call) {
     LOAD_GEN.fetch_add(1, Ordering::Release);
-    ACTIVE_INDEX.store(std::ptr::null_mut(), Ordering::Release);
+    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    ACTIVE_INDEX.clear();
 }
 
 fn points() -> Vec<Point> {
@@ -175,7 +169,7 @@ struct FlatLocIndex {
 
 impl FlatLocIndex {
     fn build(gen: u64, collection: usize, entries_begin: usize, entries_end: usize, pairs: &[(u64, u32)]) -> Option<Self> {
-        let cap = (pairs.len().saturating_mul(2)).next_power_of_two().max(128);
+        let cap = (pairs.len().saturating_mul(10) / 7).next_power_of_two().max(128);
         let mask = cap - 1;
         let mut slots = vec![Slot::EMPTY; cap].into_boxed_slice();
         for &(raw_hash, offset) in pairs {
@@ -217,41 +211,43 @@ impl FlatLocIndex {
     }
 }
 
-unsafe fn rebuild_index(gen: u64, collection: usize, begin: usize, end: usize) -> Option<*const FlatLocIndex> {
-    let mut retired = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if LOAD_DEPTH.load(Ordering::Acquire) != 0 || LOAD_GEN.load(Ordering::Acquire) != gen {
-        return None;
-    }
-    let existing = ACTIVE_INDEX.load(Ordering::Acquire);
-    if !existing.is_null() {
-        let e = &*existing;
-        if e.gen == gen && e.collection == collection && e.entries_begin == begin && e.entries_end == end {
-            return Some(existing);
+unsafe fn rebuild_index(gen: u64, collection: usize, begin: usize, end: usize, hash: u32) -> Option<Option<u32>> {
+    let (answer, prev) = {
+        let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if LOAD_DEPTH.load(Ordering::Acquire) != 0 || LOAD_GEN.load(Ordering::Acquire) != gen {
+            return None;
         }
-    }
-    let cur_begin = *(collection.wrapping_add(COL_ENTRIES_BEGIN) as *const usize);
-    let cur_end = *(collection.wrapping_add(COL_ENTRIES_END) as *const usize);
-    if cur_begin != begin || cur_end != end || cur_begin == 0 || cur_end <= cur_begin {
-        return None;
-    }
-    let count = (cur_end - cur_begin) / ENTRY_SIZE;
-    if count < MIN_ENTRIES_TO_INDEX {
-        return None;
-    }
-    let mut pairs = Vec::with_capacity(count);
-    for i in 0..count {
-        let entry = cur_begin + i * ENTRY_SIZE;
-        let h = *(entry as *const u64);
-        let off = *((entry + 8) as *const u32);
-        pairs.push((h, off));
-    }
-    if LOAD_DEPTH.load(Ordering::Acquire) != 0 || LOAD_GEN.load(Ordering::Acquire) != gen {
-        return None;
-    }
-    let ptr = Box::into_raw(Box::new(FlatLocIndex::build(gen, collection, cur_begin, cur_end, &pairs)?));
-    ACTIVE_INDEX.store(ptr, Ordering::Release);
-    retired.push(RetiredIndex(ptr));
-    Some(ptr)
+        if let Some(e) = ACTIVE_INDEX.pin() {
+            if e.gen == gen && e.collection == collection && e.entries_begin == begin && e.entries_end == end {
+                return Some(e.get(hash));
+            }
+        }
+        let cur_begin = *(collection.wrapping_add(COL_ENTRIES_BEGIN) as *const usize);
+        let cur_end = *(collection.wrapping_add(COL_ENTRIES_END) as *const usize);
+        if cur_begin != begin || cur_end != end || cur_begin == 0 || cur_end <= cur_begin {
+            return None;
+        }
+        let count = (cur_end - cur_begin) / ENTRY_SIZE;
+        if count < MIN_ENTRIES_TO_INDEX {
+            return None;
+        }
+        let mut pairs = Vec::with_capacity(count);
+        for i in 0..count {
+            let entry = cur_begin + i * ENTRY_SIZE;
+            let h = *(entry as *const u64);
+            let off = *((entry + 8) as *const u32);
+            pairs.push((h, off));
+        }
+        if LOAD_DEPTH.load(Ordering::Acquire) != 0 || LOAD_GEN.load(Ordering::Acquire) != gen {
+            return None;
+        }
+        let built = Box::new(FlatLocIndex::build(gen, collection, cur_begin, cur_end, &pairs)?);
+        let answer = built.get(hash);
+        let prev = ACTIVE_INDEX.replace(Some(built));
+        (answer, prev)
+    };
+    drop(prev);
+    Some(answer)
 }
 
 #[inline]
@@ -273,16 +269,21 @@ unsafe fn fast_find(collection: usize, hash: u64) -> Option<usize> {
         return None;
     }
     let gen = LOAD_GEN.load(Ordering::Acquire);
-    let mut ptr = ACTIVE_INDEX.load(Ordering::Acquire).cast_const();
-    let valid = !ptr.is_null() && {
-        let idx = &*ptr;
-        idx.gen == gen && idx.collection == collection && idx.entries_begin == begin && idx.entries_end == end
+    let hash32 = hash as u32;
+    let found = if let Some(idx) = ACTIVE_INDEX.pin() {
+        if idx.gen == gen && idx.collection == collection && idx.entries_begin == begin && idx.entries_end == end {
+            Some(idx.get(hash32))
+        } else {
+            None
+        }
+    } else {
+        None
     };
-    if !valid {
-        ptr = rebuild_index(gen, collection, begin, end)?;
-    }
-    let idx = &*ptr;
-    match idx.get(hash as u32) {
+    let offset = match found {
+        Some(o) => o,
+        None => rebuild_index(gen, collection, begin, end, hash32)?,
+    };
+    match offset {
         Some(offset) => {
             let arena = *(store.wrapping_add(STORE_ARENA) as *const usize);
             Some(arena.wrapping_add(offset as usize))
