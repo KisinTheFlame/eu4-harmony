@@ -194,6 +194,7 @@ dependencies = [
  "eu4-harmony-core-fonts",
  "eu4-harmony-core-framework-ui",
  "eu4-harmony-core-interface",
+ "eu4-harmony-core-lua",
  "eu4-harmony-core-native",
  "eu4-harmony-core-render",
  "eu4-harmony-core-repairs",
@@ -205,13 +206,9 @@ dependencies = [
  "eu4-harmony-folders",
  "eu4-harmony-loc",
  "eu4-harmony-logging",
- "eu4-harmony-lua",
- "eu4-harmony-manifest",
  "eu4-harmony-remote",
- "reqwest",
  "serde",
  "serde_json",
- "tokio",
  "windows-sys",
 ]
 
@@ -299,6 +296,24 @@ dependencies = [
  "eu4-harmony-lua",
  "eu4-harmony-remote",
  "serde_json",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-lua"
+version = "1.3.6"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-capabilities",
+ "eu4-harmony-core-interface",
+ "eu4-harmony-core-session",
+ "eu4-harmony-logging",
+ "eu4-harmony-lua",
+ "eu4-harmony-manifest",
+ "eu4-harmony-remote",
+ "reqwest",
+ "serde_json",
+ "tokio",
  "windows-sys",
 ]
 

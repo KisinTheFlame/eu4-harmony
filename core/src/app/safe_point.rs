@@ -23,7 +23,7 @@
 //! frame that is not ready. What begins and ends a session, and where the
 //! safe point is, is told to the sessions (`eu4_harmony_core_session::sessions`).
 //!
-//! The extensions (`crate::lua`) and remote control (`crate::remote`) are the
+//! The extensions (`eu4_harmony_core_lua`) and remote control (`crate::remote`) are the
 //! two [`Listener`]s of [`Listeners`], which says in one place what they hear
 //! and in what order:
 //!
@@ -38,8 +38,9 @@
 //! - A game's safe frame: what happened since the last one, in its order
 //!   (`game::Frame::heard`), first to the extensions, then to remote control,
 //!   which keeps what they just heard and runs.
-use crate::{lua, remote};
+use crate::remote;
 use eu4_harmony_core_capabilities::game::{self, Heard};
+use eu4_harmony_core_lua as lua;
 use eu4_harmony_core_repairs as repairs;
 use eu4_harmony_core_session::sessions::{self, At, End};
 use std::sync::{

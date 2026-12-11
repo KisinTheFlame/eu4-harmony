@@ -19,7 +19,6 @@ extern crate eu4_harmony_core_base;
 static HEAP: eu4_harmony_core_base::heap::Counting = eu4_harmony_core_base::heap::Counting;
 
 mod app;
-mod lua;
 mod remote;
 
 /// Called by the proxy from its DllMain. Returns 0 on success.

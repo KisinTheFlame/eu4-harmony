@@ -17,6 +17,7 @@ eu4-harmony-core-dev = { path = "dev" }
 eu4-harmony-core-fonts = { path = "fonts" }
 eu4-harmony-core-framework-ui = { path = "framework_ui" }
 eu4-harmony-core-interface = { path = "interface" }
+eu4-harmony-core-lua = { path = "lua" }
 eu4-harmony-core-native = { path = "native" }
 eu4-harmony-core-render = { path = "render" }
 eu4-harmony-core-repairs = { path = "repairs" }
@@ -28,15 +29,9 @@ eu4-harmony-core-world = { path = "world" }
 eu4-harmony-folders = { path = "../folders" }
 eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-logging = { path = "../logging" }
-eu4-harmony-lua = { path = "../lua" }
-eu4-harmony-manifest = { path = "../manifest" }
 eu4-harmony-remote = { path = "../remote" }
-# http.fetch (src/lua/http.rs): the system's proxy and, through SChannel, its
-# certificates; one tokio thread sends every request.
-reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
 windows-sys = { workspace = true, features = [
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",

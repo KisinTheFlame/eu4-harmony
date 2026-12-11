@@ -15,11 +15,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Explicit allowed dependency list for each of the 3 in-crate production DAG
+/// Explicit allowed dependency list for each of the 2 in-crate production DAG
 /// nodes under `core/src/` (dependencies may name either another in-crate node
 /// or an extracted `core/*` crate registered in [`EXTRACTED_CRATE_DAG`]).
 const PRODUCTION_DAG: &[(&str, &[&str])] = &[
-    ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
     (
         "app",
@@ -588,6 +587,7 @@ const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
     ("fonts", &["base"]),
     ("framework_ui", &["base", "fonts", "render"]),
     ("interface", &["base", "native", "render", "world"]),
+    ("lua", &["base", "capabilities", "interface", "session"]),
     ("native", &["base"]),
     ("render", &["base", "native"]),
     ("repairs", &["base", "native"]),

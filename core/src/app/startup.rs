@@ -5,7 +5,7 @@
 //! splice. What it hands the framework is worked out first, as values
 //! ([`Found`], [`Setup`]) the startup report's text is made from, and
 //! applied after.
-use crate::{lua, remote::pipe};
+use crate::remote::pipe;
 use eu4_harmony_core_base::lang;
 use eu4_harmony_core_base::loc;
 use eu4_harmony_core_base::mods;
@@ -15,6 +15,7 @@ use eu4_harmony_core_base::settings;
 use eu4_harmony_core_framework_ui::mods_window::Card;
 use eu4_harmony_core_framework_ui::update_notes;
 use eu4_harmony_core_interface::ui;
+use eu4_harmony_core_lua as lua;
 use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::splice::{Element, Plan};
 use eu4_harmony_core_session::saves;
