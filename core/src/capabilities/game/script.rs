@@ -160,6 +160,7 @@ pub fn set_flag(WorldSession { m, world, .. }: WorldSession, args::SetFlag { sco
     let Some(set) = flag_set(m, &world, scope)? else { return absent(scope) };
     let id = with_string(m, name.as_bytes(), |at| FLAG_ID.call(m, [at]))? as u16;
     SET_FLAG.call(m, [set, id as usize, BEFORE_ANY_DAY])?;
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
     Ok(())
 }
 
@@ -169,6 +170,7 @@ pub fn clear_flag(WorldSession { m, world, .. }: WorldSession, args::ClearFlag {
     let Some(set) = flag_set(m, &world, scope)? else { return Ok(()) };
     if let Some(id) = flag_id(m, name.as_bytes())? {
         CLEAR_FLAG.call(m, [set, id as usize])?;
+        eu4_harmony_core_native::speed_up::note_world_state_changed();
     }
     Ok(())
 }
@@ -192,6 +194,7 @@ pub fn set_variable(WorldSession { m, world, .. }: WorldSession, args::SetVariab
     let held = variables_of(m, &world, scope)?;
     let thousandths: i32 = (value * 1000.0).round() as i32;
     with_string(m, name.as_bytes(), |at| SET_VARIABLE.call(m, [held, at, &thousandths as *const i32 as usize]))?;
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
     Ok(())
 }
 
@@ -216,6 +219,7 @@ pub fn fire_event(WorldSession { m, world, .. }: WorldSession, args::FireEvent {
     }
     let manager = EVENT_MANAGER.call(m, [])?;
     TRIGGER_EVENT.call(m, [manager, fired, scope.address()])?;
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
     Ok(())
 }
 

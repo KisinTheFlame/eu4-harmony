@@ -97,6 +97,7 @@ const REQUIRED_CHECKED: &[&str] = &[
     "trade-dirty",
     "map-name-cache",
     "triggered-modifiers",
+    "alert-refresh",
 ];
 
 /// `dlc-verify` is omitted because direct `CreateProcessW` test-game launches

@@ -61,9 +61,9 @@ panic = false
 # daily-strength, country-knowledge, opinion-cache, trade-range,
 # mercenary-checks, country-modifier-reset, trade-node-presence,
 # nationalism-timeout, relation-monthly-fast, army-upkeep-cache,
-# core-loss-history, war-declare-batch, trade-dirty, map-name-cache and
-# triggered-modifiers (group "frames"); music, lookups, children,
-# province-shapes,
+# core-loss-history, war-declare-batch, trade-dirty, map-name-cache,
+# triggered-modifiers and alert-refresh (group "frames"); music, lookups,
+# children, province-shapes,
 # country-distances, discovery-spread, province-modifiers, ui-texture-preload,
 # flag-atlas, token-lookup, opens, listed-folders, transfer-copy, save-input,
 # save-list-sort, stack-walks, naval-supply, save-switch-reset, save-parse,
@@ -84,7 +84,7 @@ game-paths = []
 # country-knowledge, opinion-cache, trade-range, mercenary-checks,
 # country-modifier-reset, trade-node-presence, nationalism-timeout,
 # relation-monthly-fast, army-upkeep-cache, core-loss-history, trade-dirty,
-# map-name-cache and triggered-modifiers. Each
+# map-name-cache, triggered-modifiers and alert-refresh. Each
 # difference is logged, and the startup report counts the answers checked and
 # those that differed.
 checked = []
