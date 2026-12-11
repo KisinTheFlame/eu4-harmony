@@ -60,8 +60,8 @@ pub fn plan_ui(
     include: impl Fn(usize) -> bool,
     plan: &mut eu4_harmony_core_native::splice::Plan,
 ) -> (Vec<String>, Vec<eu4_harmony_core_base::hosts::Host>) {
-    let (mut notes, frames) = ui::splice_mod_fragments(mods, include, plan);
-    notes.extend(windows::splice_entries(plan));
+    let (notes, frames) = ui::splice_mod_fragments(mods, include, plan);
+    windows::splice_entries(plan);
     (notes, frames)
 }
 

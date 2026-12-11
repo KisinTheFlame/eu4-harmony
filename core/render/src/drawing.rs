@@ -376,7 +376,7 @@ impl MainLoopState {
 
 /// RAII scope marking the OS main thread as executing concurrent presentation
 /// work under `PresentationLock` so `LOCK_ORDER` records every game lock it
-/// acquires (including `move_camera_l1`, L1 updates, `flush_textures`, and draw).
+/// acquires (including `move_camera_l1`, L1 updates, and draw).
 struct LearnLocksGuard(u32);
 
 impl LearnLocksGuard {

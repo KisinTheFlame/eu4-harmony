@@ -281,9 +281,9 @@ const STRIP_WINDOW: &str = "floating_buttons";
 
 /// Splices the entry buttons of the windows declared at startup into the
 /// panel button strip, adapting their geometry and scaling to the active
-/// `.gui` definition; what could not be, as notes. A window whose entry
-/// button an extension reload adds shows it from the next start.
-pub(crate) fn splice_entries(plan: &mut eu4_harmony_core_native::splice::Plan) -> Vec<String> {
+/// `.gui` definition. A window whose entry button an extension reload adds
+/// shows it from the next start.
+pub(crate) fn splice_entries(plan: &mut eu4_harmony_core_native::splice::Plan) {
     let entries: Vec<live::EntryDecl> = with(|all| {
         let mut out = Vec::new();
         for d in all.wanted.declared() {
@@ -302,7 +302,6 @@ pub(crate) fn splice_entries(plan: &mut eu4_harmony_core_native::splice::Plan) -
         out
     });
     splice_entry_list(plan, entries);
-    Vec::new()
 }
 
 fn splice_entry_list(plan: &mut eu4_harmony_core_native::splice::Plan, entries: Vec<live::EntryDecl>) {

@@ -877,4 +877,26 @@ mod tests {
         LOG_RENDERER_FALLBACKS.store(prev, Ordering::Release);
         assert_eq!(seen, "0x200 2x 0 ms (2 masked), 0x900 1x 20 ms");
     }
+
+    #[test]
+    fn guarded_rvas_cover_every_installed_crossing_hook() {
+        use eu4_harmony_core_native::points::{Action, Place};
+
+        let rvas = guarded_rvas();
+        for p in points() {
+            if matches!(p.action, Action::Keep) {
+                continue;
+            }
+            if let Place::Rva(rva) = p.place {
+                // `SCENE_BEGINS` resets vertex-declaration state on the presenting thread;
+                // `ENTER_SECTION`/`ACQUIRE_SRW` are IAT lock-order guards; `RENDERER_TABLE`
+                // vtable slots are guarded as a table rather than individual RVAs.
+                let in_renderer_table = (RENDERER_TABLE_AT..RENDERER_TABLE_AT + 8 * RENDERER_TABLE.len()).contains(&rva);
+                if matches!(rva, SCENE_BEGINS | ENTER_SECTION | ACQUIRE_SRW) || in_renderer_table {
+                    continue;
+                }
+                assert!(rvas.contains(&(rva as u32)), "installed crossings hook {rva:#x} ({}) is missing from crossings::guarded_rvas()", p.what);
+            }
+        }
+    }
 }

@@ -9,7 +9,7 @@
 //! - [`fallback_inline`]: discards staged artifacts and draws synchronously;
 //! - [`draw_prepared`]: advances L1 visual followers (`icons`, `tooltip`,
 //!   `slides`), manages GUI draw-list reuse and `PREPARED_DRAW_THREAD` via
-//!   RAII, flushes staged textures, and invokes `0x8183b0`;
+//!   RAII, and invokes `0x8183b0`;
 //! - [`reset_all`]: clears all staged presentation artifacts and wall-clock
 //!   anchors in one place on quiesce, idler switch, or shutdown.
 use super::{crossings, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD};

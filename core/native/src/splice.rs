@@ -29,8 +29,6 @@ type WantsFn = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
 /// A change to one game file.
 #[derive(Clone)]
 pub enum Addition {
-    /// Text inserted before the closing brace of the named `windowType`.
-    Window { window: String, text: String },
     /// Text appended to the end of the file.
     Append(String),
     /// What `edit` makes of the file; `what` names it when it fails.
@@ -43,7 +41,6 @@ pub enum Addition {
 impl fmt::Debug for Addition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Window { window, text } => f.debug_struct("Window").field("window", window).field("text", text).finish(),
             Self::Append(text) => f.debug_tuple("Append").field(text).finish(),
             Self::Edit { what, .. } => f.debug_struct("Edit").field("what", what).finish_non_exhaustive(),
             Self::DynamicEdit { what, .. } => f.debug_struct("DynamicEdit").field("what", what).finish_non_exhaustive(),
@@ -131,18 +128,18 @@ impl Plan {
             if added.is_empty() {
                 return Ok(text.to_string());
             }
-            pdx::splice_window(text, window.as_ref(), &added)
+            let at = tokens[block.close].start;
+            let mut out = String::with_capacity(text.len() + added.len());
+            out.push_str(&text[..at]);
+            out.push_str(&added);
+            out.push_str(&text[at..]);
+            Ok(out)
         });
         self.everywhere.push(Everywhere { start: "interface/", end: ".gui", wants, addition: Addition::DynamicEdit { what, edit } });
     }
 
     pub fn add(&mut self, normalized: &str, addition: Addition) {
         self.by_file.entry(normalized.to_string()).or_default().push(addition);
-    }
-
-    /// Adds `addition` before every other addition to the file.
-    pub fn add_first(&mut self, normalized: &str, addition: Addition) {
-        self.by_file.entry(normalized.to_string()).or_default().insert(0, addition);
     }
 }
 
@@ -158,7 +155,6 @@ pub fn apply_for_path(path: &str, text: &str, additions: &[Addition]) -> Result<
     let mut text = text.to_string();
     for addition in additions {
         match addition {
-            Addition::Window { window, text: added } => text = pdx::splice_window(&text, window, added)?,
             Addition::Append(added) => {
                 text.push('\n');
                 text.push_str(added);
@@ -179,7 +175,6 @@ pub fn apply_best_effort(path: &str, text: &str, additions: &[Addition]) -> (Str
     let mut errors = Vec::new();
     for addition in additions {
         let next = match addition {
-            Addition::Window { window, text: added } => pdx::splice_window(&current, window, added),
             Addition::Append(added) => {
                 current.push('\n');
                 current.push_str(added);
@@ -245,9 +240,12 @@ mod tests {
     }
 
     #[test]
-    fn appends_follow_window_splices_in_order() {
+    fn appends_and_best_effort_edits_apply_in_order() {
         let file = "guiTypes = { windowType = { name = \"w\" } }";
-        let out = apply(file, &[Addition::Append("spriteTypes = {}".into()), Addition::Window { window: "w".into(), text: " X ".into() }]).unwrap();
+        let mut plan = Plan::default();
+        plan.add("interface/test.gui", Addition::Append("spriteTypes = {}".into()));
+        plan.splice_gui_window("w", "test window", " X ".into());
+        let out = apply_for_path("interface/test.gui", file, &plan.for_file("interface/test.gui", file.as_bytes())).unwrap();
         assert!(out.ends_with("\nspriteTypes = {}"));
         assert!(out.contains(" X }"));
         let edited = apply(file, &[Addition::Edit { what: "upper", edit: |t| Ok(t.to_uppercase()) }]).unwrap();
@@ -255,11 +253,10 @@ mod tests {
         let failed = apply(file, &[Addition::Edit { what: "nothing", edit: |_| Err("no".into()) }]);
         assert_eq!(failed.unwrap_err(), "nothing: no");
 
-        let (partial, errors) = super::apply_best_effort(
-            "interface/test.gui",
-            file,
-            &[Addition::Window { window: "missing".into(), text: " M ".into() }, Addition::Window { window: "w".into(), text: " OK ".into() }],
-        );
+        let mut best_effort_plan = Plan::default();
+        best_effort_plan.edit_gui_window("w", "failing edit", |_, _, _, _| Err("boom".into()));
+        best_effort_plan.splice_gui_window("w", "ok splice", " OK ".into());
+        let (partial, errors) = super::apply_best_effort("interface/test.gui", file, &best_effort_plan.for_file("interface/test.gui", file.as_bytes()));
         assert_eq!(errors.len(), 1);
         assert!(partial.contains(" OK }"), "{partial}");
     }
