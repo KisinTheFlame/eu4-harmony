@@ -1,5 +1,5 @@
 //! Native Windows message box prompts shown by `version.dll` when Harmony's
-//! core DLL cannot be found or fails to load.
+//! core DLL is present but fails to load or lacks its bootstrap export.
 //!
 //! Kept self-contained and cold-path only: `user32.dll` is loaded dynamically
 //! from System32 only when a prompt is actually shown, so normal startups and
@@ -29,11 +29,8 @@ const ERROR_VIRUS_INFECTED: u32 = 225;
 const ERROR_VIRUS_DELETED: u32 = 226;
 const ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION: u32 = 4551;
 
-/// Why the proxy could not hand startup off to `eu4_harmony_core.dll`.
+/// Why the proxy could not hand startup off to a located `eu4_harmony_core.dll`.
 pub(crate) enum CoreProblem<'a> {
-    /// No `eu4_harmony_core.dll` was found beside `version.dll` or in
-    /// Harmony's official Steam Workshop folders.
-    Missing,
     /// `LoadLibraryExW` failed on the core DLL at `path`.
     LoadFailed { path: &'a Path, error: u32 },
     /// The DLL at `path` loaded, but did not export `eu4_harmony_bootstrap`.
@@ -97,78 +94,8 @@ fn language_from_settings(text: &str) -> Option<Language> {
 
 fn format_message(language: Language, problem: &CoreProblem<'_>) -> String {
     match problem {
-        CoreProblem::Missing => missing_message(language).to_string(),
         CoreProblem::LoadFailed { path, error } => load_failed_message(language, &path.display().to_string(), *error),
         CoreProblem::MissingBootstrap { path } => missing_bootstrap_message(language, &path.display().to_string()),
-    }
-}
-
-fn missing_message(language: Language) -> &'static str {
-    match language {
-        Language::SimpChinese => {
-            "未找到 Harmony 核心文件（eu4-harmony\\eu4_harmony_core.dll），本次未加载 Harmony，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）。\n\n\
-             这通常是安装不完整或文件被安全软件移除导致的：\n\
-             • Steam 创意工坊安装：请确认已订阅 Harmony 并等待 Steam 下载完成。\n\
-             • 手动压缩包安装：请将压缩包里的 eu4-harmony 文件夹与 version.dll 一起放到游戏目录（eu4.exe 旁）。\n\
-             • 请检查安全软件是否误删或隔离了核心文件。\n\n\
-             如果你不再使用 Harmony（或需要联机），请从游戏目录删除或移走 version.dll。"
-        }
-        Language::TradChinese => {
-            "未找到 Harmony 核心檔案（eu4-harmony\\eu4_harmony_core.dll），本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的 Mod 不會生效）。\n\n\
-             這通常是安裝不完整或檔案被防毒軟體移除所致：\n\
-             • Steam 工作坊安裝：請確認已訂閱 Harmony 並等待 Steam 下載完成。\n\
-             • 手動壓縮檔安裝：請將壓縮檔中的 eu4-harmony 資料夾連同 version.dll 一起放到遊戲資料夾（eu4.exe 旁）。\n\
-             • 請檢查防毒軟體是否誤刪或隔離了核心檔案。\n\n\
-             如果你不再使用 Harmony（或需要多人連線），請從遊戲資料夾刪除或移走 version.dll。"
-        }
-        Language::Japanese => {
-            "Harmony のコアファイル（eu4-harmony\\eu4_harmony_core.dll）が見つからないため、Harmony は読み込まれませんでした。ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）。\n\n\
-             通常、導入が不完全であるか、セキュリティソフトによりファイルが削除・隔離されています：\n\
-             • Steam ワークショップから導入した場合：Harmony をサブスクライブし、Steam のダウンロードが完了しているか確認してください。\n\
-             • 手動アーカイブから導入した場合：eu4-harmony フォルダも version.dll と一緒にゲームフォルダ（eu4.exe の隣）へ配置してください。\n\
-             • セキュリティソフトがコアファイルを削除・隔離していないか確認してください。\n\n\
-             Harmony を使用しない場合（またはマルチプレイ時）は、ゲームフォルダから version.dll を削除するか移動してください。"
-        }
-        Language::Korean => {
-            "Harmony 핵심 파일(eu4-harmony\\eu4_harmony_core.dll)을 찾을 수 없어 Harmony가 로드되지 않았습니다. 게임은 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다).\n\n\
-             보통 설치가 완료되지 않았거나 보안 프로그램이 파일을 제거한 경우 발생합니다:\n\
-             • Steam 창작마당 설치: Harmony를 구독 중이며 Steam 다운로드가 완료되었는지 확인해 주세요.\n\
-             • 수동 압축 파일 설치: 압축 파일의 eu4-harmony 폴더도 version.dll과 함께 게임 폴더(eu4.exe 옆)에 넣어 주세요.\n\
-             • 백신 또는 보안 프로그램이 핵심 파일을 삭제하거나 격리하지 않았는지 확인해 주세요.\n\n\
-             Harmony를 더 이상 사용하지 않거나 멀티플레이를 하려면 게임 폴더에서 version.dll을 삭제하거나 옮겨 주세요."
-        }
-        Language::French => {
-            "Le fichier principal de Harmony (eu4-harmony\\eu4_harmony_core.dll) est introuvable. Harmony n'a donc pas été chargé et le jeu va se lancer sans modification (les mods basés sur Harmony seront inactifs).\n\n\
-             Cela indique généralement une installation incomplète ou une suppression par un logiciel de sécurité :\n\
-             • Installation via le Steam Workshop : vérifiez que vous êtes abonné à Harmony et que Steam a terminé le téléchargement.\n\
-             • Installation manuelle par archive : placez également le dossier eu4-harmony dans le dossier du jeu à côté de eu4.exe et version.dll.\n\
-             • Vérifiez si votre antivirus a supprimé ou mis en quarantaine ce fichier.\n\n\
-             Si vous ne souhaitez plus utiliser Harmony (ou pour jouer en multijoueur), supprimez ou déplacez version.dll hors du dossier du jeu."
-        }
-        Language::German => {
-            "Die Kerndatei von Harmony (eu4-harmony\\eu4_harmony_core.dll) wurde nicht gefunden. Harmony wurde daher nicht geladen und das Spiel startet unverändert (Mods, die auf Harmony aufbauen, sind inaktiv).\n\n\
-             Dies deutet meist auf eine unvollständige Installation oder eine Entfernung durch Sicherheitssoftware hin:\n\
-             • Steam-Workshop-Installation: Stellen Sie sicher, dass Harmony abonniert ist und Steam den Download abgeschlossen hat.\n\
-             • Manuelle Archiv-Installation: Kopieren Sie auch den Ordner eu4-harmony zusammen mit version.dll in den Spielordner neben eu4.exe.\n\
-             • Prüfen Sie, ob eine Antivirensoftware die Datei entfernt oder in Quarantäne verschoben hat.\n\n\
-             Wenn Sie Harmony nicht mehr verwenden möchten (oder im Mehrspielermodus spielen wollen), löschen oder verschieben Sie version.dll aus dem Spielordner."
-        }
-        Language::Spanish => {
-            "No se encontró el archivo principal de Harmony (eu4-harmony\\eu4_harmony_core.dll). Harmony no se cargó y el juego se ejecutará sin cambios (los mods que dependen de Harmony permanecerán inactivos).\n\n\
-             Esto suele ocurrir cuando la instalación está incompleta o un software de seguridad eliminó el archivo:\n\
-             • Instalación desde Steam Workshop: asegúrate de estar suscrito a Harmony y de que Steam haya terminado de descargarlo.\n\
-             • Instalación manual desde archivo comprimido: extrae también la carpeta eu4-harmony en la carpeta del juego junto a eu4.exe y version.dll.\n\
-             • Comprueba si tu antivirus eliminó o puso en cuarentena el archivo.\n\n\
-             Si ya no quieres usar Harmony (o vas a jugar en multijugador), elimina o mueve version.dll fuera de la carpeta del juego."
-        }
-        _ => {
-            "Harmony's core file (eu4-harmony\\eu4_harmony_core.dll) was not found, so Harmony was not loaded and the game will run unmodified (mods built on Harmony will be inactive).\n\n\
-             This usually means the installation is incomplete or security software removed the file:\n\
-             • Steam Workshop install: make sure you are subscribed to Harmony and Steam has finished downloading it.\n\
-             • Manual archive install: place the eu4-harmony folder into the game folder next to eu4.exe alongside version.dll.\n\
-             • Check whether antivirus or security software removed or quarantined the file.\n\n\
-             If you no longer want to use Harmony (or want to play multiplayer), delete or move version.dll out of the game folder."
-        }
     }
 }
 
@@ -370,12 +297,9 @@ mod tests {
             Language::Spanish,
         ];
         for lang in languages {
-            let missing = format_message(lang, &CoreProblem::Missing);
             let failed = format_message(lang, &CoreProblem::LoadFailed { path, error: 126 });
             let blocked_codes = [ERROR_ACCESS_DENIED, ERROR_VIRUS_INFECTED, ERROR_VIRUS_DELETED, ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION];
             let invalid = format_message(lang, &CoreProblem::MissingBootstrap { path });
-            assert!(missing.contains("eu4_harmony_core.dll"), "{lang:?}: {missing}");
-            assert!(missing.contains("version.dll"), "{lang:?}: {missing}");
             assert!(failed.contains("126") && failed.contains("eu4_harmony_core.dll"), "{lang:?}: {failed}");
             assert!(invalid.contains("eu4_harmony_bootstrap") && invalid.contains("eu4_harmony_core.dll"), "{lang:?}: {invalid}");
             for code in blocked_codes {
@@ -386,12 +310,23 @@ mod tests {
                 }
             }
             if matches!(lang, Language::SimpChinese | Language::TradChinese) {
-                for text in [&missing, &failed, &invalid] {
+                for text in [&failed, &invalid] {
                     assert!(!text.contains(['"', '\'', '“', '”', '‘', '’']), "forbidden quote in {lang:?}: {text}");
                 }
             }
         }
         // Unlisted languages fall back to English.
-        assert_eq!(format_message(Language::Russian, &CoreProblem::Missing), format_message(Language::English, &CoreProblem::Missing));
+        assert_eq!(
+            format_message(Language::Russian, &CoreProblem::LoadFailed { path, error: 126 }),
+            format_message(Language::English, &CoreProblem::LoadFailed { path, error: 126 })
+        );
+        assert_eq!(
+            format_message(Language::Russian, &CoreProblem::LoadFailed { path, error: ERROR_ACCESS_DENIED }),
+            format_message(Language::English, &CoreProblem::LoadFailed { path, error: ERROR_ACCESS_DENIED })
+        );
+        assert_eq!(
+            format_message(Language::Russian, &CoreProblem::MissingBootstrap { path }),
+            format_message(Language::English, &CoreProblem::MissingBootstrap { path })
+        );
     }
 }

@@ -97,7 +97,7 @@ l_german:
  EU4HARMONY_MODS_NETWORK:0 "Daten über das Internet mit $HOSTS$ austauschen"
  EU4HARMONY_MODS_DECLARED:0 "Die Mod gibt dies selbst an: Es sagt, was sie tun kann, nicht was sie tut."
  EU4HARMONY_MODS_NOTHING_BEYOND:0 "Diese Mod tut nichts über das Spiel hinaus."
- EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Die Mehrspieler-Unterstützung für Harmony ist in Arbeit. Derzeit unterstützt Harmony nur den Einzelspielermodus; um im Mehrspieler zu spielen, verschieben Sie version.dll vorübergehend aus dem Spielordner."
+ EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Die Mehrspieler-Unterstützung für Harmony ist in Arbeit. Derzeit unterstützt Harmony nur den Einzelspielermodus; um im Mehrspieler zu spielen, deabonnieren Sie Harmony oder verschieben Sie version.dll vorübergehend aus dem Spielordner."
  EU4HARMONY_WEIGHT_100:0 "Dünn"
  EU4HARMONY_WEIGHT_200:0 "Extraleicht"
  EU4HARMONY_WEIGHT_300:0 "Leicht"

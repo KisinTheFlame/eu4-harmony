@@ -97,7 +97,7 @@ l_trad_chinese:
  EU4HARMONY_MODS_NETWORK:0 "透過網際網路與 $HOSTS$ 收發資料"
  EU4HARMONY_MODS_DECLARED:0 "以上由 Mod 自行宣告：說明它能做什麼，不代表它實際做了什麼。"
  EU4HARMONY_MODS_NOTHING_BEYOND:0 "這個 Mod 不做遊戲之外的事。"
- EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Harmony 的多人遊戲支援正在路上。目前僅支援單人遊戲；如需連線對戰，請暫時移走遊戲資料夾中的 version.dll。"
+ EU4HARMONY_MULTIPLAYER_UNSUPPORTED:0 "Harmony 的多人遊戲支援正在路上。目前僅支援單人遊戲；如需連線對戰，請取消訂閱 Harmony 或暫時移走遊戲資料夾中的 version.dll。"
  EU4HARMONY_WEIGHT_100:0 "極細"
  EU4HARMONY_WEIGHT_200:0 "特細"
  EU4HARMONY_WEIGHT_300:0 "細體"
