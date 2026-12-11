@@ -15,33 +15,30 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Explicit allowed dependency list for each of the 2 in-crate production DAG
-/// nodes under `core/src/` (dependencies may name either another in-crate node
-/// or an extracted `core/*` crate registered in [`EXTRACTED_CRATE_DAG`]).
-const PRODUCTION_DAG: &[(&str, &[&str])] = &[
-    ("remote", &["base", "capabilities"]),
-    (
-        "app",
-        &[
-            "base",
-            "fonts",
-            "native",
-            "text",
-            "render",
-            "repairs",
-            "speed",
-            "tweaks",
-            "session",
-            "interface",
-            "world",
-            "capabilities",
-            "lua",
-            "remote",
-            "framework_ui",
-            "dev",
-        ],
-    ),
-];
+/// Explicit allowed dependency list for the remaining in-crate production DAG
+/// node (`app`) under `core/src/` (dependencies name extracted `core/*` crates
+/// registered in [`EXTRACTED_CRATE_DAG`]).
+const PRODUCTION_DAG: &[(&str, &[&str])] = &[(
+    "app",
+    &[
+        "base",
+        "fonts",
+        "native",
+        "text",
+        "render",
+        "repairs",
+        "speed",
+        "tweaks",
+        "session",
+        "interface",
+        "world",
+        "capabilities",
+        "lua",
+        "remote",
+        "framework_ui",
+        "dev",
+    ],
+)];
 
 fn src_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -589,6 +586,7 @@ const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
     ("interface", &["base", "native", "render", "world"]),
     ("lua", &["base", "capabilities", "interface", "session"]),
     ("native", &["base"]),
+    ("remote", &["base", "capabilities"]),
     ("render", &["base", "native"]),
     ("repairs", &["base", "native"]),
     ("session", &["base", "native", "world"]),

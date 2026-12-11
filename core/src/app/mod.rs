@@ -15,7 +15,6 @@ mod startup;
 mod startup_failure;
 pub(crate) mod this_build;
 
-use crate::remote;
 use eu4_harmony_core_base::{self as base, heap, icu, lang, log, notice, paths, report, settings};
 use eu4_harmony_core_capabilities as capabilities;
 use eu4_harmony_core_dev as dev;
@@ -23,6 +22,7 @@ use eu4_harmony_core_framework_ui as framework_ui;
 use eu4_harmony_core_interface as interface;
 use eu4_harmony_core_lua as lua;
 use eu4_harmony_core_native::{self as native, baseline, memory, points};
+use eu4_harmony_core_remote as remote;
 use eu4_harmony_core_render as render;
 use eu4_harmony_core_repairs as repairs;
 use eu4_harmony_core_session as session;

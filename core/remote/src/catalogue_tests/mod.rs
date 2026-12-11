@@ -1,5 +1,5 @@
 //! End-to-end tests driving stateful capability catalogue groups through
-//! [`crate::remote::Engine`] backed by `eu4_harmony_core_capabilities::fake_game::fake::Fake`.
+//! [`crate::Engine`] backed by `eu4_harmony_core_capabilities::fake_game::fake::Fake`.
 
 mod console;
 mod diplomacy;
@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 /// What came back for a reply, in JSON; null when nothing came yet.
-pub(super) fn answer(reply: &crate::remote::Reply) -> Value {
+pub(super) fn answer(reply: &crate::Reply) -> Value {
     reply.wait(Duration::ZERO).map_or(Value::Null, |r| response_json(&r))
 }
 
@@ -25,7 +25,7 @@ fn a_fake_game_can_script_bound_groups_through_the_engine() {
         countries::{CountryAnswer, CountryRequest},
         texts::{TextAnswer, TextRequest},
     };
-    let engine = crate::remote::Engine::new(fake::quiet);
+    let engine = crate::Engine::new(fake::quiet);
     let mut game = fake::Fake {
         scripted: Some(Box::new(|request| match request {
             Request::Country(CountryRequest::Hostile { .. }) => Some(Ok(Answer::Country(CountryAnswer::Hostile(true)))),

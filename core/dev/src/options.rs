@@ -77,7 +77,7 @@ pub struct HeapCensus {
 }
 
 /// The test games' pipes have no options: the pipe is the one
-/// `-harmony_test_game` names (`core/src/remote/pipe.rs`).
+/// `-harmony_test_game` names (`core/remote/src/pipe.rs`).
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct TestGames {}

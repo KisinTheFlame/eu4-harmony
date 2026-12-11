@@ -28,7 +28,7 @@
 //!
 //! The transport only reads and writes: it hands the engine typed requests and
 //! never touches game state.
-use crate::remote::Reply;
+use crate::Reply;
 use eu4_harmony_remote::{response_json, sent_from_json_with_dev, As, Code, Error, Request, Response};
 use std::{
     fs::File,
@@ -73,7 +73,7 @@ const BUFFER: u32 = 64 * 1024;
 /// its own.
 pub fn start() {
     let name = name();
-    if let Err(e) = serve(&name, crate::remote::submit, |line| log!("{line}")) {
+    if let Err(e) = serve(&name, crate::submit, |line| log!("{line}")) {
         log!("remote pipe: cannot open {name}: {e}");
     }
 }

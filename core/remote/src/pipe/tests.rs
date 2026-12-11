@@ -1,7 +1,7 @@
 //! Test clients on pipes of the tests' own, an engine behind each, run every
 //! millisecond by a fake game on a thread of its own.
 use super::*;
-use crate::remote::Engine;
+use crate::Engine;
 use eu4_harmony_core_capabilities::catalogue::Place;
 use eu4_harmony_core_capabilities::fake_game::fake::Fake;
 use eu4_harmony_remote::{signals::Signal, ArmyId};
