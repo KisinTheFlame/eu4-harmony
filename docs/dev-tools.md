@@ -134,7 +134,7 @@ Decompiles functions to C pseudocode through a local Ghidra installation without
 
 ## Developer builds
 
-The core has two development features (`core/Cargo.toml`): `dev-test-games` (test-game pipes only, used for player-equivalent test runs) and `dev` (which includes `dev-test-games` and all development tools):
+The core has two development features (`core/app/Cargo.toml`): `dev-test-games` (test-game pipes only, used for player-equivalent test runs) and `dev` (which includes `dev-test-games` and all development tools):
 
 ```
 cargo build --release --features eu4-harmony-core/dev-test-games

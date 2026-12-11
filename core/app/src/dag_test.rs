@@ -1,44 +1,66 @@
-//! Static architecture guard for the top-level submodule DAG of
-//! `eu4-harmony-core`.
+//! Static architecture guard for the `core/*` workspace crate DAG.
 //!
 //! Enforces:
-//! 1. Every file or directory directly under `core/src/` (other than `lib.rs`)
-//!    is registered as an explicit DAG node.
-//! 2. The declared production dependency graph is strictly acyclic.
-//! 3. Production code in each node only imports `crate::<target>`,
-//!    `eu4_harmony_core_<target>`, or `super::`-relative paths to sibling
-//!    top-level nodes from its declared allowed dependency list (unit tests are relaxed).
+//! 1. Every `core/<name>/Cargo.toml` crate (other than `macros` and
+//!    `native-sys`) is registered in [`CORE_CRATE_DAG`].
+//! 2. The declared production crate dependency graph is strictly acyclic.
+//! 3. Every `core/<name>/Cargo.toml`'s production `[dependencies]` match its
+//!    declared `eu4-harmony-core-*` edges, and `core/app/src/` uses every
+//!    crate declared for `app`.
 //! 4. Production modules under `capabilities/game/`, `session/`, and
 //!    `interface/` form strictly acyclic internal dependency graphs.
-//! 5. `lib.rs` keeps all top-level submodules private (`mod`, never `pub mod`).
+//! 5. `core/app/src/lib.rs` keeps all top-level submodules private (`mod`,
+//!    never `pub mod` or `pub(crate) mod`).
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Explicit allowed dependency list for the remaining in-crate production DAG
-/// node (`app`) under `core/src/` (dependencies name extracted `core/*` crates
-/// registered in [`EXTRACTED_CRATE_DAG`]).
-const PRODUCTION_DAG: &[(&str, &[&str])] = &[(
-    "app",
-    &[
-        "base",
-        "fonts",
-        "native",
-        "text",
-        "render",
-        "repairs",
-        "speed",
-        "tweaks",
-        "session",
-        "interface",
-        "world",
-        "capabilities",
-        "lua",
-        "remote",
-        "framework_ui",
-        "dev",
-    ],
-)];
+/// Explicit allowed production `eu4-harmony-core-*` dependencies for every
+/// crate under `core/<name>/Cargo.toml` (excluding `macros` and `native-sys`),
+/// keeping the workspace crate graph strictly acyclic and explicit.
+const CORE_CRATE_DAG: &[(&str, &[&str])] = &[
+    (
+        "app",
+        &[
+            "base",
+            "capabilities",
+            "dev",
+            "fonts",
+            "framework_ui",
+            "interface",
+            "lua",
+            "native",
+            "remote",
+            "render",
+            "repairs",
+            "session",
+            "speed",
+            "text",
+            "tweaks",
+            "world",
+        ],
+    ),
+    ("base", &[]),
+    ("capabilities", &["base", "interface", "native", "render", "session", "world"]),
+    ("dev", &["base", "native", "render", "world"]),
+    ("fonts", &["base"]),
+    ("framework_ui", &["base", "fonts", "render"]),
+    ("interface", &["base", "native", "render", "world"]),
+    ("lua", &["base", "capabilities", "interface", "session"]),
+    ("native", &["base"]),
+    ("remote", &["base", "capabilities"]),
+    ("render", &["base", "native"]),
+    ("repairs", &["base", "native"]),
+    ("session", &["base", "native", "world"]),
+    ("speed", &["base", "native"]),
+    ("text", &["base", "fonts", "native"]),
+    ("tweaks", &["base", "native"]),
+    ("world", &["base", "native"]),
+];
+
+fn core_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
 
 fn src_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -317,23 +339,10 @@ fn prefixed_targets(code: &str, prefix: &[u8]) -> BTreeSet<String> {
     targets
 }
 
-/// Extracts every top-level target module referenced via `crate::<target>`,
-/// `crate::{ ... }`, `super::` chains reaching `src_root`, or directly via an
-/// extracted `eu4_harmony_core_<target>` crate name in already-cleaned Rust source.
-fn crate_targets(code: &str, root: &Path, file: &Path) -> BTreeSet<String> {
-    let mut targets = prefixed_targets(code, b"crate::");
-    if let Ok(rel) = file.strip_prefix(root) {
-        let depth = rel.components().count();
-        let supers = if file.file_name().is_some_and(|n| n == "mod.rs") { depth.saturating_sub(1) } else { depth };
-        if supers > 0 {
-            let super_prefix = "super::".repeat(supers);
-            for ident in prefixed_targets(code, super_prefix.as_bytes()) {
-                if PRODUCTION_DAG.iter().any(|&(node, _)| node == ident) {
-                    targets.insert(ident);
-                }
-            }
-        }
-    }
+/// Extracts every `eu4_harmony_core_<target>` crate name referenced in
+/// already-cleaned Rust source.
+fn core_crate_targets(code: &str) -> BTreeSet<String> {
+    let mut targets = BTreeSet::new();
     let prefix = b"eu4_harmony_core_";
     let bytes = code.as_bytes();
     let len = bytes.len();
@@ -348,7 +357,7 @@ fn crate_targets(code: &str, root: &Path, file: &Path) -> BTreeSet<String> {
             }
             if j > start {
                 let ident = &code[start..j];
-                if EXTRACTED_CRATE_DAG.iter().any(|&(node, _)| node == ident) {
+                if CORE_CRATE_DAG.iter().any(|&(node, _)| node == ident) {
                     targets.insert(ident.to_string());
                 }
             }
@@ -361,32 +370,15 @@ fn crate_targets(code: &str, root: &Path, file: &Path) -> BTreeSet<String> {
 }
 
 #[test]
-fn top_level_nodes_match_dag_manifest() {
-    let root = src_root();
-    let mut actual = BTreeSet::new();
-    for entry in fs::read_dir(&root).unwrap().map(Result::unwrap) {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "lib.rs" {
-            continue;
-        }
-        let stem = name.strip_suffix(".rs").unwrap_or(&name).to_string();
-        actual.insert(stem);
-    }
-    let expected: BTreeSet<String> = PRODUCTION_DAG.iter().map(|(n, _)| (*n).to_string()).collect();
-    assert_eq!(actual, expected, "top-level entries under core/src/ must match the declared DAG nodes");
-}
-
-#[test]
-fn production_dag_is_strictly_acyclic() {
-    let all_entries: Vec<(&str, &[&str])> = PRODUCTION_DAG.iter().chain(EXTRACTED_CRATE_DAG.iter()).copied().collect();
-    let nodes: BTreeSet<&str> = all_entries.iter().map(|(n, _)| *n).collect();
-    assert_eq!(nodes.len(), all_entries.len(), "in-crate nodes and extracted crates must be disjoint");
+fn core_crate_dag_is_strictly_acyclic() {
+    let nodes: BTreeSet<&str> = CORE_CRATE_DAG.iter().map(|(n, _)| *n).collect();
+    assert_eq!(nodes.len(), CORE_CRATE_DAG.len(), "CORE_CRATE_DAG entries must be unique");
     let mut indegree: BTreeMap<&str, usize> = nodes.iter().map(|&n| (n, 0)).collect();
     let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for &(node, deps) in &all_entries {
+    for &(node, deps) in CORE_CRATE_DAG {
         for &dep in deps {
-            assert!(nodes.contains(dep), "node `{node}` lists unknown dependency `{dep}`");
-            assert_ne!(node, dep, "node `{node}` cannot depend on itself");
+            assert!(nodes.contains(dep), "crate `{node}` lists unknown dependency `{dep}`");
+            assert_ne!(node, dep, "crate `{node}` cannot depend on itself");
             *indegree.get_mut(node).unwrap() += 1;
             dependents.entry(dep).or_default().push(node);
         }
@@ -405,63 +397,34 @@ fn production_dag_is_strictly_acyclic() {
             }
         }
     }
-    assert_eq!(visited, nodes.len(), "declared production DAG contains a cycle");
+    assert_eq!(visited, nodes.len(), "declared CORE_CRATE_DAG contains a cycle");
 }
 
 #[test]
-fn production_imports_respect_dag_edges() {
+fn app_production_imports_match_declared_core_crates() {
     let root = src_root();
+    let (_, allowed_list) = CORE_CRATE_DAG.iter().find(|&&(n, _)| n == "app").expect("app must be in CORE_CRATE_DAG");
+    let allowed: BTreeSet<&str> = allowed_list.iter().copied().collect();
+    let mut files = Vec::new();
+    collect_rs(&root, &mut files);
+    let mut used = BTreeSet::new();
     let mut violations = Vec::new();
-    for &(node, allowed_list) in PRODUCTION_DAG {
-        let allowed: BTreeSet<&str> = allowed_list.iter().copied().collect();
-        let mut files = Vec::new();
-        collect_rs(&root.join(node), &mut files);
-        for file in files {
-            let rel = file.strip_prefix(&root).unwrap();
-            if is_test_only_file(rel) {
-                continue;
+    for file in files {
+        let rel = file.strip_prefix(&root).unwrap();
+        if is_test_only_file(rel) {
+            continue;
+        }
+        let text = fs::read_to_string(&file).unwrap();
+        let cleaned = strip_non_production(&text);
+        for target in core_crate_targets(&cleaned) {
+            if !allowed.contains(target.as_str()) {
+                violations.push(format!("app ({}) -> {target}", rel.display()));
             }
-            let text = fs::read_to_string(&file).unwrap();
-            let cleaned = strip_non_production(&text);
-            for target in crate_targets(&cleaned, &root, &file) {
-                if target == node {
-                    continue;
-                }
-                if !allowed.contains(target.as_str()) {
-                    violations.push(format!("{node} ({}) -> {target}", rel.display()));
-                }
-            }
+            used.insert(target);
         }
     }
     assert!(violations.is_empty(), "DAG dependency violations:\n{}", violations.join("\n"));
-}
-
-#[test]
-fn production_dag_has_no_unused_edges() {
-    let root = src_root();
-    let mut unused = Vec::new();
-    for &(node, allowed_list) in PRODUCTION_DAG {
-        let mut files = Vec::new();
-        collect_rs(&root.join(node), &mut files);
-        let mut used = BTreeSet::new();
-        for file in files {
-            if is_test_only_file(file.strip_prefix(&root).unwrap()) {
-                continue;
-            }
-            let text = fs::read_to_string(&file).unwrap();
-            let cleaned = strip_non_production(&text);
-            for target in crate_targets(&cleaned, &root, &file) {
-                if target != node {
-                    used.insert(target);
-                }
-            }
-        }
-        for &dep in allowed_list {
-            if !used.contains(dep) {
-                unused.push(format!("{node} -> {dep}"));
-            }
-        }
-    }
+    let unused: Vec<String> = allowed_list.iter().filter(|&&dep| !used.contains(dep)).map(|dep| format!("app -> {dep}")).collect();
     assert!(unused.is_empty(), "unused declared DAG edges:\n{}", unused.join("\n"));
 }
 
@@ -544,19 +507,19 @@ fn assert_submodules_acyclic(sub_root: &Path, crate_prefix: &[u8], label: &str) 
 
 #[test]
 fn capabilities_game_submodules_are_strictly_acyclic() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities").join("src").join("game");
+    let root = core_dir().join("capabilities").join("src").join("game");
     assert_submodules_acyclic(&root, b"crate::game::", "capabilities/game");
 }
 
 #[test]
 fn session_submodules_are_strictly_acyclic() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("session").join("src");
+    let root = core_dir().join("session").join("src");
     assert_submodules_acyclic(&root, b"crate::", "session");
 }
 
 #[test]
 fn interface_submodules_are_strictly_acyclic() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("interface").join("src");
+    let root = core_dir().join("interface").join("src");
     assert_submodules_acyclic(&root, b"crate::", "interface");
 }
 
@@ -574,33 +537,11 @@ fn crate_root_exposes_only_bootstrap() {
     }
 }
 
-/// Allowed production `eu4-harmony-core-*` dependencies for every extracted
-/// library sub-crate under `core/<name>/Cargo.toml`, keeping the workspace
-/// crate graph aligned with the core DAG.
-const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
-    ("base", &[]),
-    ("capabilities", &["base", "interface", "native", "render", "session", "world"]),
-    ("dev", &["base", "native", "render", "world"]),
-    ("fonts", &["base"]),
-    ("framework_ui", &["base", "fonts", "render"]),
-    ("interface", &["base", "native", "render", "world"]),
-    ("lua", &["base", "capabilities", "interface", "session"]),
-    ("native", &["base"]),
-    ("remote", &["base", "capabilities"]),
-    ("render", &["base", "native"]),
-    ("repairs", &["base", "native"]),
-    ("session", &["base", "native", "world"]),
-    ("speed", &["base", "native"]),
-    ("text", &["base", "fonts", "native"]),
-    ("tweaks", &["base", "native"]),
-    ("world", &["base", "native"]),
-];
-
 #[test]
-fn extracted_core_crates_respect_dag_edges() {
-    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+fn core_crates_respect_dag_edges() {
+    let core_dir = core_dir();
     let mut discovered = BTreeSet::new();
-    for entry in fs::read_dir(core_dir).unwrap().map(Result::unwrap) {
+    for entry in fs::read_dir(&core_dir).unwrap().map(Result::unwrap) {
         let path = entry.path();
         if !path.is_dir() || !path.join("Cargo.toml").is_file() {
             continue;
@@ -611,11 +552,11 @@ fn extracted_core_crates_respect_dag_edges() {
         }
         discovered.insert(name);
     }
-    let expected: BTreeSet<String> = EXTRACTED_CRATE_DAG.iter().map(|(n, _)| (*n).to_string()).collect();
-    assert_eq!(discovered, expected, "extracted core/* library crates must be registered in EXTRACTED_CRATE_DAG");
+    let expected: BTreeSet<String> = CORE_CRATE_DAG.iter().map(|(n, _)| (*n).to_string()).collect();
+    assert_eq!(discovered, expected, "core/* crates must be registered in CORE_CRATE_DAG");
 
     let mut problems = Vec::new();
-    for &(node, allowed_list) in EXTRACTED_CRATE_DAG {
+    for &(node, allowed_list) in CORE_CRATE_DAG {
         let manifest = fs::read_to_string(core_dir.join(node).join("Cargo.toml")).unwrap();
         let mut in_prod_deps = false;
         let mut actual = BTreeSet::new();

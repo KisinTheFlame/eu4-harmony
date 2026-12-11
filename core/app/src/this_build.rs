@@ -76,7 +76,7 @@ mod tests {
     /// would fail only when the framework first used one of them.
     #[test]
     fn every_module_s_points_are_collected() {
-        let files = crate::app::points_audit_test::all_core_sources();
+        let files = crate::points_audit_test::all_core_sources();
         // Each module's text, by its path, an inline module's apart.
         let mut texts: BTreeMap<Vec<String>, String> = BTreeMap::new();
         let mut declaring = Vec::new();

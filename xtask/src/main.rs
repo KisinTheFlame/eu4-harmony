@@ -348,11 +348,11 @@ fn has_ignored_test(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// Discovers every `core` or `core/*` crate declaring at least one `#[ignore]`
-/// game-file offline check so new extracted crates are picked up automatically.
+/// Discovers every `core/*` crate declaring at least one `#[ignore]`
+/// game-file offline check so new crates under `core/` are picked up automatically.
 fn offline_check_player_packages(repo_root: &Path) -> Result<Vec<String>> {
     let core_root = repo_root.join("core");
-    let mut crate_dirs = vec![core_root.clone()];
+    let mut crate_dirs = Vec::new();
     for entry in std::fs::read_dir(&core_root).map_err(|e| format!("cannot read {}: {e}", core_root.display()))? {
         let path = entry.map_err(|e| format!("cannot read {}: {e}", core_root.display()))?.path();
         if path.is_dir() && path.join("Cargo.toml").is_file() {

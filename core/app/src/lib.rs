@@ -1,8 +1,28 @@
-//! Top-level application orchestration, wiring, and process bootstrap.
+//! EU4 Harmony core (`cdylib` composition root, `core/app/`). Loaded by the
+//! `version.dll` proxy during process start (deferred past `DllMain` via the
+//! host IAT so the Windows loader lock is released before
+//! `eu4_harmony_bootstrap` runs, while remaining compatible with older proxies
+//! that call it from `DllMain`). `eu4_harmony_bootstrap` checks the executable
+//! and installs every dependency point, all or none
+//! (ADR framework-succeeds-or-fails-as-a-whole). Everything that needs the
+//! game's own setup (its file system, the user directory) waits for the game's
+//! first `PHYSFS_init`, on the game thread. When startup fails nothing is
+//! hooked; a thread of its own writes the report and tells the player.
 //!
-//! `app` is the root node of the core DAG: it depends on all other submodules
-//! to assemble dependency points, register cross-node callbacks, drive startup,
-//! and coordinate safe points. No other production submodule may depend on `app`.
+//! `app` is the root node of the core crate DAG: it depends on all 16 library
+//! sub-crates under `core/` to assemble dependency points, register cross-crate
+//! callbacks, drive startup, and coordinate safe points. No other crate may
+//! depend on `app`.
+#[macro_use]
+extern crate eu4_harmony_core_base;
+
+// Miri's Windows `std::alloc::System` over-aligned header wrapper conflicts
+// with Stacked Borrows when wrapped by a custom `#[global_allocator]`; let
+// Miri use its built-in allocator during UB checks.
+#[cfg(not(miri))]
+#[global_allocator]
+static HEAP: eu4_harmony_core_base::heap::Counting = eu4_harmony_core_base::heap::Counting;
+
 #[cfg(test)]
 mod dag_test;
 #[cfg(test)]
@@ -13,7 +33,7 @@ mod shutdown;
 mod speed_registry;
 mod startup;
 mod startup_failure;
-pub(crate) mod this_build;
+mod this_build;
 
 use eu4_harmony_core_base::{self as base, heap, icu, lang, log, notice, paths, report, settings};
 use eu4_harmony_core_capabilities as capabilities;
@@ -468,8 +488,14 @@ fn deferred_init() {
     native::physfs::set_framework_files(&all);
 }
 
+/// Called by the proxy from its DllMain (or deferred host IAT entry). Returns 0 on success.
+#[no_mangle]
+pub extern "system" fn eu4_harmony_bootstrap() -> u32 {
+    bootstrap_entry()
+}
+
 /// Entry point invoked by `eu4_harmony_bootstrap`. Returns 0 on success.
-pub(crate) fn bootstrap_entry() -> u32 {
+fn bootstrap_entry() -> u32 {
     match std::panic::catch_unwind(bootstrap) {
         Ok(Ok(())) => 0,
         Ok(Err(Failure { reason, notice, outdated_proxy, triage })) => {
