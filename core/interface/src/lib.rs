@@ -53,6 +53,18 @@ pub fn set_hooks(hooks: InterfaceHooks) {
     let _ = HOOKS.set(hooks);
 }
 
+/// Plans all host-window `.gui` splices for startup: mod interface fragments,
+/// adapted button areas, and panel button strip entry buttons.
+pub fn plan_ui(
+    mods: &[eu4_harmony_core_base::mods::DiscoveredMod],
+    include: impl Fn(usize) -> bool,
+    plan: &mut eu4_harmony_core_native::splice::Plan,
+) -> (Vec<String>, Vec<eu4_harmony_core_base::hosts::Host>) {
+    let (mut notes, frames) = ui::splice_mod_fragments(mods, include, plan);
+    notes.extend(windows::splice_entries(plan));
+    (notes, frames)
+}
+
 pub(crate) fn mod_id(extension: usize) -> Option<String> {
     HOOKS.get().and_then(|h| (h.mod_id)(extension))
 }

@@ -16,7 +16,6 @@ use eu4_harmony_core_framework_ui::mods_window::Card;
 use eu4_harmony_core_framework_ui::update_notes;
 use eu4_harmony_core_interface::ui;
 use eu4_harmony_core_native::physfs;
-use eu4_harmony_core_native::splice;
 use eu4_harmony_core_native::splice::{Element, Plan};
 use eu4_harmony_core_session::saves;
 use eu4_harmony_core_speed::loading;
@@ -174,10 +173,7 @@ pub(crate) fn run(game_dir: PathBuf, installed: &str) {
     let data_dir = user_dir.join("eu4-harmony").join("data");
     let outcomes = lua::load(&mods, &logs, &data_dir);
     let included = |i: usize| outcomes[i].included;
-    let built_ui = splice::build(&mods, included, &mut plan);
-    let mut ui_notes = built_ui.notes;
-    let frames = ui::splice_button_areas(&mut plan, &built_ui.slots, built_ui.button_areas);
-    ui_notes.extend(eu4_harmony_core_interface::windows::splice_entries(&mut plan));
+    let (ui_notes, frames) = eu4_harmony_core_interface::plan_ui(&mods, included, &mut plan);
     for note in &ui_notes {
         log!("ui: {note}");
     }
