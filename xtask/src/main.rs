@@ -10,6 +10,8 @@ mod decompile;
 mod disasm;
 mod files;
 mod game;
+#[cfg(test)]
+mod hygiene_tests;
 mod profile;
 mod release;
 mod saves;
