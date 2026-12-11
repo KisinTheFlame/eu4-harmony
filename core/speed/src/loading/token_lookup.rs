@@ -20,8 +20,10 @@
 //! thousands of dynamic tokens to `[0x242b8a0..0x242b8a8]`. On a miss while
 //! `dyn_end` differs from the snapshot, lookup falls back to native `0x6e4880`
 //! and waits for `dyn_end` to stay unchanged across a burst of lookups before
-//! publishing one fresh snapshot atomically through `AtomicPtr`.
+//! publishing one fresh snapshot atomically through [`crate::hazard::HazardCell`],
+//! reclaiming retired snapshots once concurrent readers finish.
 //! Non-ASCII inputs fall back to `0x6e4880` to preserve CRT locale semantics.
+use crate::hazard::HazardCell;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::objects::commands_rva::TOKENS_READY;
@@ -29,7 +31,7 @@ use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
 use std::ffi::c_char;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const LOOKUP: usize = 0x6e4880;
@@ -47,7 +49,9 @@ static ORIGINAL_LOOKUP: Function<Lookup> = Function::new();
 pub const SPEED_UP: SpeedUp = SpeedUp::new("token-lookup", "loading", points, true);
 
 fn on_destroy_tokens(_: &mut Call) {
-    TABLE.store(std::ptr::null_mut(), Ordering::Release);
+    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    TABLE_EPOCH.store(0, Ordering::Release);
+    TABLE.clear();
 }
 
 fn points() -> Vec<Point> {
@@ -159,7 +163,8 @@ impl HotSlot {
 }
 
 struct HotCache {
-    tbl_ptr: usize,
+    epoch: u64,
+    root: usize,
     dyn_begin: usize,
     dyn_end: usize,
     slots: Box<[HotSlot; HOT_SLOTS]>,
@@ -167,14 +172,20 @@ struct HotCache {
 
 impl HotCache {
     fn new() -> Self {
-        Self { tbl_ptr: 0, dyn_begin: 0, dyn_end: 0, slots: Box::new([HotSlot::EMPTY; HOT_SLOTS]) }
+        Self { epoch: 0, root: 0, dyn_begin: 0, dyn_end: 0, slots: Box::new([HotSlot::EMPTY; HOT_SLOTS]) }
     }
 
     #[inline]
-    fn ensure_epoch(&mut self, tbl_ptr: usize, dyn_begin: usize, dyn_end: usize) {
-        if self.tbl_ptr != tbl_ptr || self.dyn_begin != dyn_begin || self.dyn_end != dyn_end {
+    fn matches(&self, epoch: u64, root: usize, dyn_begin: usize, dyn_end: usize) -> bool {
+        self.epoch == epoch && self.root == root && self.dyn_begin == dyn_begin && self.dyn_end == dyn_end
+    }
+
+    #[inline]
+    fn ensure_epoch(&mut self, epoch: u64, root: usize, dyn_begin: usize, dyn_end: usize) {
+        if !self.matches(epoch, root, dyn_begin, dyn_end) {
             self.slots.fill(HotSlot::EMPTY);
-            self.tbl_ptr = tbl_ptr;
+            self.epoch = epoch;
+            self.root = root;
             self.dyn_begin = dyn_begin;
             self.dyn_end = dyn_end;
         }
@@ -240,6 +251,7 @@ fn hash_tag(hash: u64) -> u16 {
 }
 
 struct FlatTokenTable {
+    epoch: u64,
     root: usize,
     dyn_begin: usize,
     dyn_end: usize,
@@ -250,8 +262,10 @@ struct FlatTokenTable {
 }
 
 impl FlatTokenTable {
-    fn from_arena(root: usize, dyn_begin: usize, dyn_end: usize, arena: Vec<u8>, entries: &[(u32, u16, usize)]) -> Self {
-        let cap = (entries.len().max(16) * 2).next_power_of_two();
+    fn from_arena(epoch: u64, root: usize, dyn_begin: usize, dyn_end: usize, arena: Vec<u8>, entries: &[(u32, u16, usize)]) -> Self {
+        // Keep load factor ~0.70 (vs 0.50 with *2) so 16-byte linear-probing
+        // slots stay cache-line local without doubling size right past a power of two.
+        let cap = (entries.len().max(16).saturating_mul(10) / 7).next_power_of_two();
         let mask = cap - 1;
         let mut slots = vec![Slot::EMPTY; cap];
 
@@ -281,7 +295,7 @@ impl FlatTokenTable {
             }
         }
 
-        Self { root, dyn_begin, dyn_end, mask, arena: arena.into_boxed_slice(), slots: slots.into_boxed_slice() }
+        Self { epoch, root, dyn_begin, dyn_end, mask, arena: arena.into_boxed_slice(), slots: slots.into_boxed_slice() }
     }
 
     #[inline]
@@ -316,8 +330,13 @@ impl FlatTokenTable {
     }
 }
 
-/// Active immutable snapshot for lock-free lookups.
-static TABLE: AtomicPtr<FlatTokenTable> = AtomicPtr::new(std::ptr::null_mut());
+/// Active immutable snapshot for lock-free lookups, with hazard-pointer
+/// reclamation of retired tables on rebuild or teardown.
+static TABLE: HazardCell<FlatTokenTable> = HazardCell::new();
+/// Monotonic epoch of the currently active snapshot (`0` when empty/destroyed),
+/// used as an ABA-free validation key for thread-local `HOT_CACHE`.
+static TABLE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static NEXT_TABLE_EPOCH: AtomicU64 = AtomicU64::new(1);
 /// Last observed `(dyn_begin, dyn_end)` and consecutive lookups where both
 /// stayed unchanged, plus whether a stale miss actually occurred since the last
 /// snapshot. Coalesces startup's 48 dynamic-token registration sites into only
@@ -327,10 +346,8 @@ static LAST_SEEN_DYN_END: AtomicUsize = AtomicUsize::new(0);
 static STABLE_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 static SAW_STALE_MISS: AtomicBool = AtomicBool::new(false);
 const REBUILD_AFTER_STABLE_LOOKUPS: usize = 32_768;
-/// Serializes rebuilds and retains raw addresses of retired snapshots for the
-/// process lifetime (only a handful of rebuilds across startup) so concurrent
-/// lock-free readers never observe moved, aliased, or freed memory.
-static BUILD_LOCK: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Serializes snapshot rebuilds and teardown against `TABLE.replace` / `clear`.
+static BUILD_LOCK: Mutex<()> = Mutex::new(());
 
 /// Iterative traversal of the game's ternary search tree rooted at `root`,
 /// writing all lowercased keys into a single contiguous `arena` and recording
@@ -402,48 +419,48 @@ unsafe fn collect_tst(root: usize, arena: &mut Vec<u8>, out: &mut Vec<(u32, u16,
     true
 }
 
-unsafe fn rebuild_table(a: TokenAddrs, root: usize, dyn_begin: usize, dyn_end: usize) -> Option<*const FlatTokenTable> {
-    let mut retired = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let cur = TABLE.load(Ordering::Acquire);
-    if !cur.is_null() {
-        let t = &*cur;
-        if t.root == root && t.matches_dyn_bounds(dyn_begin, dyn_end) {
-            return Some(cur);
+unsafe fn rebuild_table(a: TokenAddrs, root: usize, dyn_begin: usize, dyn_end: usize) -> bool {
+    let prev = {
+        let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cur) = TABLE.pin() {
+            if cur.root == root && cur.matches_dyn_bounds(dyn_begin, dyn_end) {
+                return true;
+            }
         }
-    }
-    let root_before = (a.root as *const usize).read_volatile();
-    let dyn_begin_before = (a.dyn_begin as *const usize).read_volatile();
-    let dyn_end_before = (a.dyn_end as *const usize).read_volatile();
-    if root_before != root || dyn_begin_before != dyn_begin || dyn_end_before != dyn_end {
-        return None;
-    }
-    std::sync::atomic::fence(Ordering::SeqCst);
-    let mut arena = Vec::with_capacity(256 * 1024);
-    let mut entries = Vec::with_capacity(16_384);
-    if !collect_tst(root, &mut arena, &mut entries) {
-        return None;
-    }
-    std::sync::atomic::fence(Ordering::SeqCst);
-    let root_after = (a.root as *const usize).read_volatile();
-    let dyn_begin_after = (a.dyn_begin as *const usize).read_volatile();
-    let dyn_end_after = (a.dyn_end as *const usize).read_volatile();
-    if root_after != root || dyn_begin_after != dyn_begin || dyn_end_after != dyn_end {
-        return None;
-    }
-    let ptr = Box::into_raw(Box::new(FlatTokenTable::from_arena(root, dyn_begin, dyn_end, arena, &entries)));
-    // Retain the leaked pointer before publishing `TABLE` so a `Vec` growth OOM
-    // panic can never leave `TABLE` pointing at freed memory, and no `Box`
-    // unique handle exists while concurrent readers access `*ptr`.
-    retired.push(ptr as usize);
-    // Reset stale-miss tracking under `BUILD_LOCK` before publishing `TABLE`
-    // so only the thread that actually built a fresh table clears it, and any
-    // newer dynamic-token miss observed after publication is never clobbered.
-    LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
-    LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
-    STABLE_LOOKUPS.store(0, Ordering::Relaxed);
-    SAW_STALE_MISS.store(false, Ordering::Relaxed);
-    TABLE.store(ptr, Ordering::Release);
-    Some(ptr)
+        let root_before = (a.root as *const usize).read_volatile();
+        let dyn_begin_before = (a.dyn_begin as *const usize).read_volatile();
+        let dyn_end_before = (a.dyn_end as *const usize).read_volatile();
+        if root_before != root || dyn_begin_before != dyn_begin || dyn_end_before != dyn_end {
+            return false;
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let mut arena = Vec::with_capacity(256 * 1024);
+        let mut entries = Vec::with_capacity(16_384);
+        if !collect_tst(root, &mut arena, &mut entries) {
+            return false;
+        }
+        std::sync::atomic::fence(Ordering::SeqCst);
+        let root_after = (a.root as *const usize).read_volatile();
+        let dyn_begin_after = (a.dyn_begin as *const usize).read_volatile();
+        let dyn_end_after = (a.dyn_end as *const usize).read_volatile();
+        if root_after != root || dyn_begin_after != dyn_begin || dyn_end_after != dyn_end {
+            return false;
+        }
+        let epoch = NEXT_TABLE_EPOCH.fetch_add(1, Ordering::Relaxed);
+        let built = Box::new(FlatTokenTable::from_arena(epoch, root, dyn_begin, dyn_end, arena, &entries));
+        // Reset stale-miss tracking under `BUILD_LOCK` before publishing `TABLE`
+        // so only the thread that actually built a fresh table clears it, and any
+        // newer dynamic-token miss observed after publication is never clobbered.
+        LAST_SEEN_DYN_BEGIN.store(dyn_begin, Ordering::Relaxed);
+        LAST_SEEN_DYN_END.store(dyn_end, Ordering::Relaxed);
+        STABLE_LOOKUPS.store(0, Ordering::Relaxed);
+        SAW_STALE_MISS.store(false, Ordering::Relaxed);
+        let prev = TABLE.replace(Some(built));
+        TABLE_EPOCH.store(epoch, Ordering::Release);
+        prev
+    };
+    drop(prev);
+    true
 }
 
 /// Fast core lookup shared by `lookup_token` and `fast_lexer`.
@@ -461,29 +478,49 @@ unsafe fn lookup_core(a: TokenAddrs, text: *const u8, hash: u64, len: usize) -> 
 
     let dyn_begin = (a.dyn_begin as *const usize).read_volatile();
     let dyn_end = (a.dyn_end as *const usize).read_volatile();
-    let mut tbl = TABLE.load(Ordering::Acquire);
-    if tbl.is_null() || (*tbl).root != root {
-        let rebuilt = rebuild_table(a, root, dyn_begin, dyn_end)?;
-        tbl = rebuilt.cast_mut();
-    }
 
-    let exact_epoch = (*tbl).matches_dyn_bounds(dyn_begin, dyn_end);
-    if exact_epoch && len <= HOT_MAX_KEY {
+    let active_epoch = TABLE_EPOCH.load(Ordering::Acquire);
+    if active_epoch != 0 && len <= HOT_MAX_KEY {
         let hit = HOT_CACHE.with(|c| {
-            let mut cache = c.borrow_mut();
-            cache.ensure_epoch(tbl as usize, dyn_begin, dyn_end);
-            cache.get(text, hash, len)
+            let cache = c.borrow();
+            if cache.matches(active_epoch, root, dyn_begin, dyn_end) {
+                cache.get(text, hash, len)
+            } else {
+                None
+            }
         });
         if let Some(val) = hit {
             return Some(val);
         }
     }
 
-    let mut fast = (*tbl).get(text, hash, len);
+    let mut probed = None;
+    if let Some(tbl) = TABLE.pin() {
+        if tbl.root == root {
+            probed = Some((tbl.epoch, tbl.matches_dyn_bounds(dyn_begin, dyn_end), tbl.get(text, hash, len)));
+        }
+    }
+
+    let (tbl_epoch, exact_epoch, mut fast) = match probed {
+        Some(hit) => hit,
+        None => {
+            if !rebuild_table(a, root, dyn_begin, dyn_end) {
+                return None;
+            }
+            let tbl = TABLE.pin()?;
+            if tbl.root != root {
+                return None;
+            }
+            (tbl.epoch, tbl.matches_dyn_bounds(dyn_begin, dyn_end), tbl.get(text, hash, len))
+        }
+    };
+
     if exact_epoch {
-        if len <= HOT_MAX_KEY {
+        if len <= HOT_MAX_KEY && TABLE_EPOCH.load(Ordering::Acquire) == tbl_epoch {
             HOT_CACHE.with(|c| {
-                c.borrow_mut().put(text, hash, len, fast);
+                let mut cache = c.borrow_mut();
+                cache.ensure_epoch(tbl_epoch, root, dyn_begin, dyn_end);
+                cache.put(text, hash, len, fast);
             });
         }
         return Some(fast);
@@ -507,10 +544,13 @@ unsafe fn lookup_core(a: TokenAddrs, text: *const u8, hash: u64, len: usize) -> 
 
     if ready_to_rebuild {
         STABLE_LOOKUPS.store(0, Ordering::Relaxed);
-        if let Some(rebuilt) = rebuild_table(a, root, dyn_begin, dyn_end) {
-            tbl = rebuilt.cast_mut();
+        if rebuild_table(a, root, dyn_begin, dyn_end) {
             if fast == 0 {
-                fast = (*tbl).get(text, hash, len);
+                let tbl = TABLE.pin()?;
+                if tbl.root != root {
+                    return None;
+                }
+                fast = tbl.get(text, hash, len);
             }
         } else if fast == 0 {
             return None;
@@ -590,7 +630,7 @@ mod tests {
             arena.extend_from_slice(k);
             entries.push((offset, k.len() as u16, v));
         }
-        let table = FlatTokenTable::from_arena(1, 0x100, 0x200, arena, &entries);
+        let table = FlatTokenTable::from_arena(1, 1, 0x100, 0x200, arena, &entries);
         assert!(table.matches_dyn_bounds(0x100, 0x200));
         // Reallocation that lands on the same `dyn_end` with a new `dyn_begin` (ABA) must miss.
         assert!(!table.matches_dyn_bounds(0x080, 0x200));
