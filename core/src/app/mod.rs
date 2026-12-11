@@ -222,7 +222,12 @@ unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_vo
 
 fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
     let baseline = baseline::recognize(&m).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Baseline))?;
-    icu::load()?;
+    icu::load().map_err(|reason| Failure {
+        reason,
+        notice: Some(notice::Message::new("EU4HARMONY_STARTUP_OLD_WINDOWS")),
+        outdated_proxy: false,
+        triage: None,
+    })?;
     dev::load(&paths::core_dir()?)?;
     if dev::fail_startup() {
         return Err("fail-startup is on in dev.toml's [test-switches]".to_string().into());
@@ -400,10 +405,12 @@ fn fail_startup(reason: String, mut told: Option<notice::Message>, outdated_prox
         if let Some(dir) = &user_dir {
             lang::decide(dir, settings::read(dir).language);
         }
+        let mut severity = notice::Severity::Warning;
         if outdated_proxy {
             if let Some(dir) = game_dir.as_deref() {
                 if proxy::sync_and_restart(dir, user_dir.as_deref()) == proxy::Outcome::UpdatedRestartFailed {
                     told = Some(notice::Message::new("EU4HARMONY_PROXY_UPDATED_RESTART"));
+                    severity = notice::Severity::Info;
                 }
             }
         }
@@ -411,6 +418,8 @@ fn fail_startup(reason: String, mut told: Option<notice::Message>, outdated_prox
         if let Some(d) = &diagnosis {
             log!("startup diagnosis: {}", d.summary());
             told = Some(d.notice());
+        } else if told.is_none() && triage.is_some() {
+            told = Some(notice::Message::new("EU4HARMONY_STARTUP_GAME_MISMATCH"));
         }
         report_header(game_dir.as_deref());
         if let Some(d) = &diagnosis {
@@ -422,14 +431,11 @@ fn fail_startup(reason: String, mut told: Option<notice::Message>, outdated_prox
             log!("startup failed in an unattended run, ending the game: {}", reason.replace('\n', "; "));
             unsafe { TerminateProcess(GetCurrentProcess(), 3) };
         }
-        // A changed game can fail every point; the report keeps the full list.
+        // Keep the message box concise; the startup report holds every line.
         const SHOWN: usize = 8;
         let lines: Vec<&str> = reason.lines().collect();
-        let detail = match lines.len().checked_sub(SHOWN) {
-            Some(more) if more > 0 => format!("{}\n… ({more} more in eu4-harmony/logs/report.txt)", lines[..SHOWN].join("\n")),
-            _ => reason.clone(),
-        };
-        notice::tell_and_wait(&told.unwrap_or_else(|| notice::Message::new("EU4HARMONY_STARTUP_FAILED").arg("DETAIL", detail)));
+        let detail = if lines.len() > SHOWN { format!("{}\n…", lines[..SHOWN].join("\n")) } else { reason.clone() };
+        notice::tell_and_wait(severity, &told.unwrap_or_else(|| notice::Message::new("EU4HARMONY_STARTUP_FAILED").arg("DETAIL", detail)));
     });
 }
 

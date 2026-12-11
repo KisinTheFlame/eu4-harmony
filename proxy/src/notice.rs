@@ -21,6 +21,11 @@ const MB_ICONWARNING: u32 = 0x0000_0030;
 const MB_SETFOREGROUND: u32 = 0x0001_0000;
 const MB_TOPMOST: u32 = 0x0004_0000;
 
+/// Win32 error codes that directly indicate Windows or security software
+/// blocked loading the core DLL (`ERROR_ACCESS_DENIED`, `ERROR_VIRUS_INFECTED`).
+const ERROR_ACCESS_DENIED: u32 = 5;
+const ERROR_VIRUS_INFECTED: u32 = 225;
+
 /// Why the proxy could not hand startup off to `eu4_harmony_core.dll`.
 pub(crate) enum CoreProblem<'a> {
     /// No `eu4_harmony_core.dll` was found beside `version.dll` or in
@@ -98,105 +103,161 @@ fn format_message(language: Language, problem: &CoreProblem<'_>) -> String {
 fn missing_message(language: Language) -> &'static str {
     match language {
         Language::SimpChinese => {
-            "Harmony 没能启动，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）：找不到核心文件 eu4-harmony\\eu4_harmony_core.dll。\n\n\
+            "未找到 Harmony 核心文件（eu4-harmony\\eu4_harmony_core.dll），本次未加载 Harmony，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）。\n\n\
+             这通常是安装不完整或文件被安全软件移除导致的：\n\
              • Steam 创意工坊安装：请确认已订阅 Harmony 并等待 Steam 下载完成。\n\
              • 手动压缩包安装：请将压缩包里的 eu4-harmony 文件夹与 version.dll 一起放到游戏目录（eu4.exe 旁）。\n\
-             • 也请检查杀毒软件是否误删或隔离了核心文件。\n\n\
+             • 请检查安全软件是否误删或隔离了核心文件。\n\n\
              如果你不再使用 Harmony（或需要联机），请从游戏目录删除或移走 version.dll。"
         }
         Language::TradChinese => {
-            "Harmony 無法啟動，遊戲將以原版執行（基於 Harmony 的模組不會生效）：找不到核心檔案 eu4-harmony\\eu4_harmony_core.dll。\n\n\
+            "未找到 Harmony 核心檔案（eu4-harmony\\eu4_harmony_core.dll），本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的模組不會生效）。\n\n\
+             這通常是安裝不完整或檔案被防毒軟體移除所致：\n\
              • Steam 工作坊安裝：請確認已訂閱 Harmony 並等待 Steam 下載完成。\n\
              • 手動壓縮檔安裝：請將壓縮檔中的 eu4-harmony 資料夾連同 version.dll 一起放到遊戲資料夾（eu4.exe 旁）。\n\
-             • 也請檢查防毒軟體是否誤刪或隔離了核心檔案。\n\n\
+             • 請檢查防毒軟體是否誤刪或隔離了核心檔案。\n\n\
              如果你不再使用 Harmony（或需要多人連線），請從遊戲資料夾刪除或移走 version.dll。"
         }
         Language::Japanese => {
-            "Harmony を起動できなかったため、ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）：コアファイル eu4-harmony\\eu4_harmony_core.dll が見つかりません。\n\n\
+            "Harmony のコアファイル（eu4-harmony\\eu4_harmony_core.dll）が見つからないため、Harmony は読み込まれませんでした。ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）。\n\n\
+             通常、導入が不完全であるか、セキュリティソフトによりファイルが削除・隔離されています：\n\
              • Steam ワークショップから導入した場合：Harmony をサブスクライブし、Steam のダウンロードが完了しているか確認してください。\n\
              • 手動アーカイブから導入した場合：eu4-harmony フォルダも version.dll と一緒にゲームフォルダ（eu4.exe の隣）へ配置してください。\n\
-             • セキュリティソフトがコアファイルを削除・隔離していないかも確認してください。\n\n\
+             • セキュリティソフトがコアファイルを削除・隔離していないか確認してください。\n\n\
              Harmony を使用しない場合（またはマルチプレイ時）は、ゲームフォルダから version.dll を削除するか移動してください。"
         }
         Language::Korean => {
-            "Harmony를 시작하지 못해 게임이 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다): 핵심 파일 eu4-harmony\\eu4_harmony_core.dll을 찾을 수 없습니다.\n\n\
+            "Harmony 핵심 파일(eu4-harmony\\eu4_harmony_core.dll)을 찾을 수 없어 Harmony가 로드되지 않았습니다. 게임은 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다).\n\n\
+             보통 설치가 완료되지 않았거나 보안 프로그램이 파일을 제거한 경우 발생합니다:\n\
              • Steam 창작마당 설치: Harmony를 구독 중이며 Steam 다운로드가 완료되었는지 확인해 주세요.\n\
              • 수동 압축 파일 설치: 압축 파일의 eu4-harmony 폴더도 version.dll과 함께 게임 폴더(eu4.exe 옆)에 넣어 주세요.\n\
-             • 백신 프로그램이 핵심 파일을 삭제하거나 격리하지 않았는지도 확인해 주세요.\n\n\
+             • 백신 또는 보안 프로그램이 핵심 파일을 삭제하거나 격리하지 않았는지 확인해 주세요.\n\n\
              Harmony를 더 이상 사용하지 않거나 멀티플레이를 하려면 게임 폴더에서 version.dll을 삭제하거나 옮겨 주세요."
         }
         Language::French => {
-            "Harmony n'a pas pu démarrer, le jeu va donc se lancer sans modification (les mods basés sur Harmony seront inactifs) : le fichier eu4-harmony\\eu4_harmony_core.dll est introuvable.\n\n\
+            "Le fichier principal de Harmony (eu4-harmony\\eu4_harmony_core.dll) est introuvable. Harmony n'a donc pas été chargé et le jeu va se lancer sans modification (les mods basés sur Harmony seront inactifs).\n\n\
+             Cela indique généralement une installation incomplète ou une suppression par un logiciel de sécurité :\n\
              • Installation via le Steam Workshop : vérifiez que vous êtes abonné à Harmony et que Steam a terminé le téléchargement.\n\
              • Installation manuelle par archive : placez également le dossier eu4-harmony dans le dossier du jeu à côté de eu4.exe et version.dll.\n\
-             • Vérifiez aussi que votre antivirus n'a pas supprimé ou mis en quarantaine ce fichier.\n\n\
+             • Vérifiez si votre antivirus a supprimé ou mis en quarantaine ce fichier.\n\n\
              Si vous ne souhaitez plus utiliser Harmony (ou pour jouer en multijoueur), supprimez ou déplacez version.dll hors du dossier du jeu."
         }
         Language::German => {
-            "Harmony konnte nicht starten, daher läuft das Spiel unverändert (Mods, die auf Harmony aufbauen, sind inaktiv): Die Datei eu4-harmony\\eu4_harmony_core.dll wurde nicht gefunden.\n\n\
+            "Die Kerndatei von Harmony (eu4-harmony\\eu4_harmony_core.dll) wurde nicht gefunden. Harmony wurde daher nicht geladen und das Spiel startet unverändert (Mods, die auf Harmony aufbauen, sind inaktiv).\n\n\
+             Dies deutet meist auf eine unvollständige Installation oder eine Entfernung durch Sicherheitssoftware hin:\n\
              • Steam-Workshop-Installation: Stellen Sie sicher, dass Harmony abonniert ist und Steam den Download abgeschlossen hat.\n\
              • Manuelle Archiv-Installation: Kopieren Sie auch den Ordner eu4-harmony zusammen mit version.dll in den Spielordner neben eu4.exe.\n\
-             • Prüfen Sie außerdem, ob eine Antivirensoftware die Datei entfernt oder in Quarantäne verschoben hat.\n\n\
+             • Prüfen Sie, ob eine Antivirensoftware die Datei entfernt oder in Quarantäne verschoben hat.\n\n\
              Wenn Sie Harmony nicht mehr verwenden möchten (oder im Mehrspielermodus spielen wollen), löschen oder verschieben Sie version.dll aus dem Spielordner."
         }
         Language::Spanish => {
-            "Harmony no pudo iniciarse, por lo que el juego se ejecutará sin cambios (los mods que dependen de Harmony permanecerán inactivos): no se encontró eu4-harmony\\eu4_harmony_core.dll.\n\n\
+            "No se encontró el archivo principal de Harmony (eu4-harmony\\eu4_harmony_core.dll). Harmony no se cargó y el juego se ejecutará sin cambios (los mods que dependen de Harmony permanecerán inactivos).\n\n\
+             Esto suele ocurrir cuando la instalación está incompleta o un software de seguridad eliminó el archivo:\n\
              • Instalación desde Steam Workshop: asegúrate de estar suscrito a Harmony y de que Steam haya terminado de descargarlo.\n\
              • Instalación manual desde archivo comprimido: extrae también la carpeta eu4-harmony en la carpeta del juego junto a eu4.exe y version.dll.\n\
-             • Comprueba además si tu antivirus eliminó o puso en cuarentena el archivo.\n\n\
+             • Comprueba si tu antivirus eliminó o puso en cuarentena el archivo.\n\n\
              Si ya no quieres usar Harmony (o vas a jugar en multijugador), elimina o mueve version.dll fuera de la carpeta del juego."
         }
         _ => {
-            "Harmony could not start, so the game will run unmodified (mods built on Harmony will be inactive): could not find eu4-harmony\\eu4_harmony_core.dll.\n\n\
+            "Harmony's core file (eu4-harmony\\eu4_harmony_core.dll) was not found, so Harmony was not loaded and the game will run unmodified (mods built on Harmony will be inactive).\n\n\
+             This usually means the installation is incomplete or security software removed the file:\n\
              • Steam Workshop install: make sure you are subscribed to Harmony and Steam has finished downloading it.\n\
              • Manual archive install: place the eu4-harmony folder into the game folder next to eu4.exe alongside version.dll.\n\
-             • Also check whether antivirus software removed or quarantined the core DLL.\n\n\
+             • Check whether antivirus or security software removed or quarantined the file.\n\n\
              If you no longer want to use Harmony (or want to play multiplayer), delete or move version.dll out of the game folder."
         }
     }
 }
 
 fn load_failed_message(language: Language, path: &str, error: u32) -> String {
+    if matches!(error, ERROR_ACCESS_DENIED | ERROR_VIRUS_INFECTED) {
+        return load_blocked_message(language, path, error);
+    }
     match language {
         Language::SimpChinese => format!(
-            "Harmony 没能启动，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）：无法加载核心文件（Windows 错误码 {error}）。\n\n\
+            "无法加载 Harmony 核心文件（Windows 错误码 {error}），通常是因为安全软件拦截了该文件或下载不完整。本次未加载 Harmony，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）。\n\n\
              文件位置：{path}\n\n\
-             这通常是因为杀毒软件拦截了该文件，或文件下载不完整。请将该文件加入杀毒软件排除项、重新下载 Harmony，或查看游戏文档目录下的 eu4-harmony\\logs\\proxy.log。"
+             请将该文件加入安全软件排除项或重新下载 Harmony 后重试；详情见游戏文档目录下的 eu4-harmony\\logs\\proxy.log。"
         ),
         Language::TradChinese => format!(
-            "Harmony 無法啟動，遊戲將以原版執行（基於 Harmony 的模組不會生效）：無法載入核心檔案（Windows 錯誤碼 {error}）。\n\n\
+            "無法載入 Harmony 核心檔案（Windows 錯誤碼 {error}），通常是因為防毒軟體攔截了該檔案或下載不完整。本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的模組不會生效）。\n\n\
              檔案位置：{path}\n\n\
-             這通常是防毒軟體攔截了該檔案，或檔案下載不完整所致。請將其加入防毒排除項目、重新下載 Harmony，或查看遊戲文件資料夾下的 eu4-harmony\\logs\\proxy.log。"
+             請將該檔案加入防毒軟體排除項目或重新下載 Harmony 後重試；詳情請見遊戲文件資料夾下的 eu4-harmony\\logs\\proxy.log。"
         ),
         Language::Japanese => format!(
-            "Harmony を起動できなかったため、ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）：コアファイルを読み込めませんでした（Windows エラー {error}）。\n\n\
+            "Harmony のコアファイルを読み込めませんでした（Windows エラー {error}）。通常、セキュリティソフトによるブロックやダウンロードの不完全さが原因です。Harmony は読み込まれず、ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）。\n\n\
              パス：{path}\n\n\
-             セキュリティソフトによるブロックやダウンロード破損が原因の場合があります。除外設定に追加するか Harmony を再ダウンロードし、必要に応じてドキュメントフォルダ内の eu4-harmony\\logs\\proxy.log を確認してください。"
+             セキュリティソフトの除外設定に追加するか Harmony を再ダウンロードして再度お試しください。詳細はドキュメントフォルダ内の eu4-harmony\\logs\\proxy.log に記録されています。"
         ),
         Language::Korean => format!(
-            "Harmony를 시작하지 못해 게임이 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다): 핵심 파일을 불러오지 못했습니다(Windows 오류 {error}).\n\n\
+            "Harmony 핵심 파일을 불러오지 못했습니다(Windows 오류 {error}). 보통 보안 프로그램의 차단이나 불완전한 다운로드가 원인입니다. Harmony는 로드되지 않으며 게임은 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다).\n\n\
              경로: {path}\n\n\
-             백신 프로그램의 차단이나 불완전한 다운로드가 원인일 수 있습니다. 백신 예외에 추가하거나 Harmony를 다시 다운로드하고, 필요하면 문서 폴더의 eu4-harmony\\logs\\proxy.log를 확인해 주세요."
+             보안 프로그램 예외에 추가하거나 Harmony를 다시 다운로드한 뒤 다시 시도해 주세요. 자세한 내용은 문서 폴더의 eu4-harmony\\logs\\proxy.log에서 확인할 수 있습니다."
         ),
         Language::French => format!(
-            "Harmony n'a pas pu démarrer, le jeu va donc se lancer sans modification (les mods basés sur Harmony seront inactifs) : impossible de charger le fichier principal (erreur Windows {error}).\n\n\
+            "Windows n'a pas pu charger le fichier principal de Harmony (erreur Windows {error}), généralement à cause d'un blocage par l'antivirus ou d'un téléchargement incomplet. Harmony n'a pas été chargé et le jeu va se lancer sans modification (les mods basés sur Harmony seront inactifs).\n\n\
              Chemin : {path}\n\n\
-             Cela provient généralement d'un blocage par l'antivirus ou d'un téléchargement incomplet. Ajoutez le fichier aux exclusions de votre antivirus, retéléchargez Harmony ou consultez eu4-harmony\\logs\\proxy.log dans le dossier Documents du jeu."
+             Ajoutez ce fichier aux exclusions de votre antivirus ou retéléchargez Harmony, puis réessayez. Les détails figurent dans eu4-harmony\\logs\\proxy.log dans le dossier Documents du jeu."
         ),
         Language::German => format!(
-            "Harmony konnte nicht starten, daher läuft das Spiel unverändert (Mods, die auf Harmony aufbauen, sind inaktiv): Die Kerndatei konnte nicht geladen werden (Windows-Fehler {error}).\n\n\
+            "Windows konnte die Kerndatei von Harmony nicht laden (Windows-Fehler {error}), meist wegen einer Blockierung durch Sicherheitssoftware oder eines unvollständigen Downloads. Harmony wurde nicht geladen und das Spiel läuft unverändert (Mods, die auf Harmony aufbauen, sind inaktiv).\n\n\
              Pfad: {path}\n\n\
-             Dies wird meist durch eine Antivirensoftware oder einen unvollständigen Download verursacht. Fügen Sie die Datei zu den Ausnahmen hinzu, laden Sie Harmony erneut herunter oder prüfen Sie eu4-harmony\\logs\\proxy.log im Dokumente-Ordner des Spiels."
+             Fügen Sie die Datei zu den Ausnahmen Ihrer Antivirensoftware hinzu oder laden Sie Harmony erneut herunter, und versuchen Sie es erneut. Einzelheiten stehen in eu4-harmony\\logs\\proxy.log im Dokumente-Ordner des Spiels."
         ),
         Language::Spanish => format!(
-            "Harmony no pudo iniciarse, por lo que el juego se ejecutará sin cambios (los mods que dependen de Harmony permanecerán inactivos): no se pudo cargar el archivo principal (error de Windows {error}).\n\n\
+            "Windows no pudo cargar el archivo principal de Harmony (error de Windows {error}), normalmente debido a un bloqueo del antivirus o a una descarga incompleta. Harmony no se cargó y el juego se ejecutará sin cambios (los mods que dependen de Harmony permanecerán inactivos).\n\n\
              Ruta: {path}\n\n\
-             Esto suele deberse a un bloqueo del antivirus o a una descarga incompleta. Añade el archivo a las exclusiones del antivirus, vuelve a descargar Harmony o revisa eu4-harmony\\logs\\proxy.log en la carpeta Documentos del juego."
+             Añade este archivo a las exclusiones de tu antivirus o vuelve a descargar Harmony e inténtalo de nuevo. Los detalles están en eu4-harmony\\logs\\proxy.log en la carpeta Documentos del juego."
         ),
         _ => format!(
-            "Harmony could not start, so the game will run unmodified (mods built on Harmony will be inactive): failed to load the core DLL (Windows error {error}).\n\n\
+            "Windows could not load Harmony's core file (Windows error {error}), usually due to antivirus blocking or an incomplete download. Harmony was not loaded and the game will run unmodified (mods built on Harmony will be inactive).\n\n\
              Path: {path}\n\n\
-             This is usually caused by antivirus software blocking the file or an incomplete download. Add it to your antivirus exclusions, redownload Harmony, or check eu4-harmony\\logs\\proxy.log in the game's documents folder."
+             Add this file to your antivirus exclusions or redownload Harmony, then try again. Details are in eu4-harmony\\logs\\proxy.log in the game's user folder."
+        ),
+    }
+}
+
+fn load_blocked_message(language: Language, path: &str, error: u32) -> String {
+    match language {
+        Language::SimpChinese => format!(
+            "Windows 或安全软件阻止加载 Harmony 核心文件（错误码 {error}），本次未加载 Harmony，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）。\n\n\
+             文件位置：{path}\n\n\
+             请将该文件加入安全软件的信任/排除列表（或检查文件夹访问权限）后重新启动游戏；详情见游戏文档目录下的 eu4-harmony\\logs\\proxy.log。"
+        ),
+        Language::TradChinese => format!(
+            "Windows 或防毒軟體阻止載入 Harmony 核心檔案（錯誤碼 {error}），本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的模組不會生效）。\n\n\
+             檔案位置：{path}\n\n\
+             請將該檔案加入防毒軟體的信任／排除清單（或檢查資料夾存取權限）後重新啟動遊戲；詳情請見遊戲文件資料夾下的 eu4-harmony\\logs\\proxy.log。"
+        ),
+        Language::Japanese => format!(
+            "Windows またはセキュリティソフトによって Harmony のコアファイルの読み込みがブロックされました（エラー {error}）。Harmony は読み込まれず、ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）。\n\n\
+             パス：{path}\n\n\
+             このファイルをセキュリティソフトの除外リストに追加する（またはフォルダのアクセス権限を確認する）してからゲームを再起動してください。詳細はドキュメントフォルダ内の eu4-harmony\\logs\\proxy.log に記録されています。"
+        ),
+        Language::Korean => format!(
+            "Windows 또는 보안 프로그램이 Harmony 핵심 파일의 로드를 차단했습니다(오류 {error}). Harmony는 로드되지 않으며 게임은 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다).\n\n\
+             경로: {path}\n\n\
+             이 파일을 보안 프로그램 예외 목록에 추가하거나 폴더 접근 권한을 확인한 뒤 게임을 다시 시작해 주세요. 자세한 내용은 문서 폴더의 eu4-harmony\\logs\\proxy.log에서 확인할 수 있습니다."
+        ),
+        Language::French => format!(
+            "Windows ou un logiciel de sécurité a empêché le chargement du fichier principal de Harmony (erreur Windows {error}). Harmony n'a pas été chargé et le jeu va se lancer sans modification (les mods basés sur Harmony seront inactifs).\n\n\
+             Chemin : {path}\n\n\
+             Ajoutez ce fichier aux exclusions de votre antivirus (ou vérifiez les autorisations du dossier) puis relancez le jeu. Les détails figurent dans eu4-harmony\\logs\\proxy.log dans le dossier Documents du jeu."
+        ),
+        Language::German => format!(
+            "Windows oder Sicherheitssoftware hat das Laden der Kerndatei von Harmony blockiert (Windows-Fehler {error}). Harmony wurde nicht geladen und das Spiel läuft unverändert (Mods, die auf Harmony aufbauen, sind inaktiv).\n\n\
+             Pfad: {path}\n\n\
+             Fügen Sie diese Datei zu den Ausnahmen Ihrer Antivirensoftware hinzu (oder prüfen Sie die Ordnerberechtigungen) und starten Sie das Spiel erneut. Einzelheiten stehen in eu4-harmony\\logs\\proxy.log im Dokumente-Ordner des Spiels."
+        ),
+        Language::Spanish => format!(
+            "Windows o un software de seguridad impidió cargar el archivo principal de Harmony (error de Windows {error}). Harmony no se cargó y el juego se ejecutará sin cambios (los mods que dependen de Harmony permanecerán inactivos).\n\n\
+             Ruta: {path}\n\n\
+             Añade este archivo a las exclusiones de tu antivirus (o revisa los permisos de la carpeta) y vuelve a iniciar el juego. Los detalles están en eu4-harmony\\logs\\proxy.log en la carpeta Documentos del juego."
+        ),
+        _ => format!(
+            "Windows or security software blocked Harmony's core file from loading (Windows error {error}), so Harmony was not loaded and the game will run unmodified (mods built on Harmony will be inactive).\n\n\
+             Path: {path}\n\n\
+             Add this file to your antivirus exclusions (or check folder permissions) and start the game again. Details are in eu4-harmony\\logs\\proxy.log in the game's user folder."
         ),
     }
 }
@@ -204,44 +265,44 @@ fn load_failed_message(language: Language, path: &str, error: u32) -> String {
 fn missing_bootstrap_message(language: Language, path: &str) -> String {
     match language {
         Language::SimpChinese => format!(
-            "Harmony 没能启动，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）：核心文件已损坏或与当前 version.dll 不匹配（缺少 eu4_harmony_bootstrap 导出）。\n\n\
+            "检测到 Harmony 核心文件不完整，或与游戏目录中的 version.dll 版本不匹配，本次未加载 Harmony，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）。\n\n\
              文件位置：{path}\n\n\
-             请重新下载 Harmony，并确认游戏目录中的 version.dll 与核心文件来自同一版本。"
+             这通常是下载未完成或手动覆盖安装时遗漏文件导致的。请重新下载最新版 Harmony，并确认游戏目录中的 version.dll 与核心文件来自同一版本（缺少入口：eu4_harmony_bootstrap）。"
         ),
         Language::TradChinese => format!(
-            "Harmony 無法啟動，遊戲將以原版執行（基於 Harmony 的模組不會生效）：核心檔案已損毀或與目前的 version.dll 不相符（缺少 eu4_harmony_bootstrap 匯出）。\n\n\
+            "偵測到 Harmony 核心檔案不完整，或與遊戲資料夾中的 version.dll 版本不相符，本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的模組不會生效）。\n\n\
              檔案位置：{path}\n\n\
-             請重新下載 Harmony，並確認遊戲資料夾中的 version.dll 與核心檔案來自相同版本。"
+             這通常是下載未完成或手動覆蓋安裝時遺漏檔案所致。請重新下載最新版 Harmony，並確認遊戲資料夾中的 version.dll 與核心檔案來自相同版本（缺少進入點：eu4_harmony_bootstrap）。"
         ),
         Language::Japanese => format!(
-            "Harmony を起動できなかったため、ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）：コアファイルが破損しているか、現在の version.dll と一致しません（eu4_harmony_bootstrap が見つかりません）。\n\n\
+            "Harmony のコアファイルが不完全であるか、ゲームフォルダ内の version.dll とバージョンが一致しません。Harmony は読み込まれず、ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）。\n\n\
              パス：{path}\n\n\
-             Harmony を再ダウンロードし、ゲームフォルダの version.dll と同じバージョンであることを確認してください。"
+             通常、ダウンロードの中断や手動更新時のファイル差し替え漏れが原因です。最新版の Harmony を再ダウンロードし、ゲームフォルダの version.dll と同じバージョンであることを確認してください（eu4_harmony_bootstrap が見つかりません）。"
         ),
         Language::Korean => format!(
-            "Harmony를 시작하지 못해 게임이 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다): 핵심 파일이 손상되었거나 현재 version.dll과 일치하지 않습니다(eu4_harmony_bootstrap 내보내기 누락).\n\n\
+            "Harmony 핵심 파일이 불완전하거나 게임 폴더의 version.dll과 버전이 일치하지 않습니다. Harmony는 로드되지 않으며 게임은 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다).\n\n\
              경로: {path}\n\n\
-             Harmony를 다시 다운로드하고 게임 폴더의 version.dll과 핵심 파일이 같은 버전인지 확인해 주세요."
+             보통 다운로드가 완료되지 않았거나 수동 업데이트 중 일부 파일이 누락된 경우 발생합니다. 최신 Harmony를 다시 다운로드하고 게임 폴더의 version.dll과 핵심 파일이 같은 버전인지 확인해 주세요(eu4_harmony_bootstrap 누락)."
         ),
         Language::French => format!(
-            "Harmony n'a pas pu démarrer, le jeu va donc se lancer sans modification (les mods basés sur Harmony seront inactifs) : le fichier principal est corrompu ou incompatible avec version.dll (export eu4_harmony_bootstrap manquant).\n\n\
+            "Le fichier principal de Harmony semble incomplet ou ne correspond pas à la version de version.dll dans le dossier du jeu. Harmony n'a pas été chargé et le jeu va se lancer sans modification (les mods basés sur Harmony seront inactifs).\n\n\
              Chemin : {path}\n\n\
-             Retéléchargez Harmony et vérifiez que version.dll dans le dossier du jeu provient de la même version."
+             Cela arrive généralement après un téléchargement incomplet ou une mise à jour manuelle partielle. Retéléchargez Harmony et vérifiez que version.dll dans le dossier du jeu provient de la même version (export manquant : eu4_harmony_bootstrap)."
         ),
         Language::German => format!(
-            "Harmony konnte nicht starten, daher läuft das Spiel unverändert (Mods, die auf Harmony aufbauen, sind inaktiv): Die Kerndatei ist beschädigt oder passt nicht zu version.dll (Export eu4_harmony_bootstrap fehlt).\n\n\
+            "Die Kerndatei von Harmony ist unvollständig oder passt nicht zur version.dll im Spielordner. Harmony wurde nicht geladen und das Spiel läuft unverändert (Mods, die auf Harmony aufbauen, sind inaktiv).\n\n\
              Pfad: {path}\n\n\
-             Laden Sie Harmony erneut herunter und stellen Sie sicher, dass version.dll im Spielordner aus derselben Version stammt."
+             Dies passiert meist nach einem unvollständigen Download oder einem teilweisen manuellen Update. Laden Sie Harmony erneut herunter und stellen Sie sicher, dass version.dll im Spielordner aus derselben Version stammt (Export fehlt: eu4_harmony_bootstrap)."
         ),
         Language::Spanish => format!(
-            "Harmony no pudo iniciarse, por lo que el juego se ejecutará sin cambios (los mods que dependen de Harmony permanecerán inactivos): el archivo principal está dañado o no coincide con version.dll (falta la exportación eu4_harmony_bootstrap).\n\n\
+            "El archivo principal de Harmony parece estar incompleto o no coincide con version.dll en la carpeta del juego. Harmony no se cargó y el juego se ejecutará sin cambios (los mods que dependen de Harmony permanecerán inactivos).\n\n\
              Ruta: {path}\n\n\
-             Vuelve a descargar Harmony y comprueba que version.dll en la carpeta del juego corresponda a la misma versión."
+             Esto suele ocurrir tras una descarga incompleta o una actualización manual parcial. Vuelve a descargar Harmony y comprueba que version.dll en la carpeta del juego corresponda a la misma versión (falta la exportación: eu4_harmony_bootstrap)."
         ),
         _ => format!(
-            "Harmony could not start, so the game will run unmodified (mods built on Harmony will be inactive): the core DLL is corrupted or does not match version.dll (missing eu4_harmony_bootstrap export).\n\n\
+            "Harmony's core file appears incomplete or does not match the version.dll in the game folder, so Harmony was not loaded and the game will run unmodified (mods built on Harmony will be inactive).\n\n\
              Path: {path}\n\n\
-             Redownload Harmony and make sure version.dll in the game folder comes from the same release."
+             This usually happens after an incomplete download or a partial manual update. Redownload Harmony and make sure version.dll in the game folder comes from the same release (missing export: eu4_harmony_bootstrap)."
         ),
     }
 }
@@ -308,13 +369,15 @@ mod tests {
         for lang in languages {
             let missing = format_message(lang, &CoreProblem::Missing);
             let failed = format_message(lang, &CoreProblem::LoadFailed { path, error: 126 });
+            let blocked = format_message(lang, &CoreProblem::LoadFailed { path, error: ERROR_VIRUS_INFECTED });
             let invalid = format_message(lang, &CoreProblem::MissingBootstrap { path });
             assert!(missing.contains("eu4_harmony_core.dll"), "{lang:?}: {missing}");
             assert!(missing.contains("version.dll"), "{lang:?}: {missing}");
             assert!(failed.contains("126") && failed.contains("eu4_harmony_core.dll"), "{lang:?}: {failed}");
+            assert!(blocked.contains("225") && blocked.contains("eu4_harmony_core.dll") && blocked != failed, "{lang:?}: {blocked}");
             assert!(invalid.contains("eu4_harmony_bootstrap") && invalid.contains("eu4_harmony_core.dll"), "{lang:?}: {invalid}");
             if matches!(lang, Language::SimpChinese | Language::TradChinese) {
-                for text in [&missing, &failed, &invalid] {
+                for text in [&missing, &failed, &blocked, &invalid] {
                     assert!(!text.contains(['"', '\'', '“', '”', '‘', '’']), "forbidden quote in {lang:?}: {text}");
                 }
             }

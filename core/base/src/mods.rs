@@ -82,13 +82,13 @@ pub fn discover(user_dir: &Path) -> Result<(Vec<DiscoveredMod>, Vec<Skipped>)> {
         let HarmonyMod { manifest, layout } = match HarmonyMod::read(&dir) {
             Ok(read) => read,
             Err(e) => {
-                let notice = Message::new("EU4HARMONY_SKIPPED_MANIFEST").arg("MOD", &descriptor.name).arg("DETAIL", &e);
+                let notice = Message::new("EU4HARMONY_SKIPPED_MANIFEST").arg("MOD", &descriptor.name).arg("DETAIL", &e).in_game_only();
                 notes.push(Skipped { text: format!("{}: bad manifest: {e}", descriptor.name), notice: Some(notice) });
                 continue;
             }
         };
         if mods.iter().any(|m: &DiscoveredMod| m.manifest.id == manifest.id) {
-            let notice = Message::new("EU4HARMONY_SKIPPED_DUPLICATE_ID").arg("MOD", &descriptor.name).arg("ID", &manifest.id);
+            let notice = Message::new("EU4HARMONY_SKIPPED_DUPLICATE_ID").arg("MOD", &descriptor.name).arg("ID", &manifest.id).in_game_only();
             notes.push(Skipped {
                 text: format!("{}: id {:?} is already used by an earlier mod in the playset", descriptor.name, manifest.id),
                 notice: Some(notice),
