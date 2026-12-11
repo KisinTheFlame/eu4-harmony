@@ -1,6 +1,115 @@
 {
   "releases": [
     {
+      "version": "1.3.7",
+      "languages": {
+        "english": {
+          "summary": "Fixes base-game War Overview sorting flicker on ties and restores the unresponsive enemy War Exhaustion sort header.",
+          "highlights": [
+            {
+              "title": "Base-game fix: War Overview list order flipping on ties",
+              "detail": "Fixed a base-game issue where tied participants and battles in the War Overview panel swapped order on every daily refresh, and war leaders were not consistently pinned at the top."
+            },
+            {
+              "title": "Base-game fix: unresponsive enemy war exhaustion sort header",
+              "detail": "Fixed a base-game issue where clicking the enemy War Exhaustion sort header in the War Overview panel had no effect."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Corrige le clignotement du tri dans l'aperçu de guerre en cas d'égalité et répare l'en-tête de tri de la lassitude de guerre ennemie.",
+          "highlights": [
+            {
+              "title": "Correction du jeu de base : ordre instable dans l'aperçu de guerre",
+              "detail": "Correction d'un problème du jeu de base qui inversait à chaque jour l'ordre des participants et des batailles à égalité dans l'aperçu de guerre, sans maintenir de manière fiable les chefs de guerre en haut de liste."
+            },
+            {
+              "title": "Correction du jeu de base : tri de la lassitude de guerre ennemie inactif",
+              "detail": "Correction d'un problème du jeu de base qui empêchait tout effet lors d'un clic sur l'en-tête de tri de la lassitude de guerre ennemie dans l'aperçu de guerre."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Behebt das tägliche Umspringen gleichwertiger Einträge in der Kriegsübersicht und repariert die nicht reagierende Spaltenüberschrift für gegnerische Kriegsmüdigkeit.",
+          "highlights": [
+            {
+              "title": "Basisspiel-Korrektur: Umspringende Sortierung in der Kriegsübersicht",
+              "detail": "Ein Problem im Basisspiel wurde behoben, bei dem gleichwertige Kriegsteilnehmer und Schlachten in der Kriegsübersicht bei jeder täglichen Aktualisierung die Reihenfolge tauschten und Kriegsführer nicht zuverlässig oben blieben."
+            },
+            {
+              "title": "Basisspiel-Korrektur: Unwirksamer Sortierkopf für gegnerische Kriegsmüdigkeit",
+              "detail": "Ein Problem im Basisspiel wurde behoben, bei dem ein Klick auf die Spaltenüberschrift für gegnerische Kriegsmüdigkeit in der Kriegsübersicht keine Wirkung zeigte."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Corrige el cambio constante de orden en empates del resumen de guerra y repara el botón de ordenación de hastío bélico enemigo.",
+          "highlights": [
+            {
+              "title": "Corrección del juego base: orden inestable en el resumen de guerra",
+              "detail": "Se ha corregido un problema del juego base por el que los participantes y batallas empatados en el panel de resumen de guerra intercambiaban su orden cada día y los líderes de guerra no se mantenían siempre arriba."
+            },
+            {
+              "title": "Corrección del juego base: cabecera de hastío bélico enemigo sin respuesta",
+              "detail": "Se ha corregido un problema del juego base por el que hacer clic en la cabecera de ordenación de hastío bélico enemigo en el resumen de guerra no tenía ningún efecto."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "修复游戏本体战争总览界面同分项每日跳动换序以及敌方厌战度排序表头点击无效的问题。",
+          "highlights": [
+            {
+              "title": "本体修复：战争总览同分参战国与战役列表每日跳动换序",
+              "detail": "修复了游戏本体的一个问题，曾导致战争总览面板中数值相同的参战国与战役在每次每日刷新时来回颠倒顺序，且战争领袖未稳定置顶。"
+            },
+            {
+              "title": "本体修复：战争总览敌方厌战度排序表头点击无效",
+              "detail": "修复了游戏本体的一个问题，曾导致点击战争总览面板中的敌方厌战度排序表头没有任何反应。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "修復遊戲本體戰爭總覽介面同分項每日跳動換序以及敵方厭戰度排序標頭點擊無效的問題。",
+          "highlights": [
+            {
+              "title": "本體修復：戰爭總覽同分參戰國與戰役清單每日跳動換序",
+              "detail": "修復了遊戲本體的一個問題，曾導致戰爭總覽面板中數值相同的參戰國與戰役在每次每日重新整理時來回顛倒順序，且戰爭領袖未穩定置頂。"
+            },
+            {
+              "title": "本體修復：戰爭總覽敵方厭戰度排序標頭點擊無效",
+              "detail": "修復了遊戲本體的一個問題，曾導致點擊戰爭總覽面板中的敵方厭戰度排序標頭沒有任何反應。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "バニラの戦争概要画面で同値項目が毎日入れ替わる問題と、敵の厭戦度ソート見出しが反応しない問題を修正しました。",
+          "highlights": [
+            {
+              "title": "ゲーム本体の修正：戦争概要の同値項目が毎日入れ替わる不具合",
+              "detail": "ゲーム本体の問題により、戦争概要パネルで同値の参戦国や戦闘が毎日の更新ごとに入れ替わり、戦争指導国も安定して先頭に固定されない不具合を修正しました。"
+            },
+            {
+              "title": "ゲーム本体の修正：敵の厭戦度ソート見出しが反応しない不具合",
+              "detail": "ゲーム本体の問題により、戦争概要パネルの敵側厭戦度ソート見出しをクリックしても何も起きない不具合を修正しました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "바닐라 전쟁 개요 창에서 동점 항목의 순서가 매일 뒤바뀌던 문제와 적 전쟁 피로도 정렬 버튼이 작동하지 않던 문제를 수정했습니다.",
+          "highlights": [
+            {
+              "title": "게임 본체 수정: 전쟁 개요 동점 목록 순서가 매일 뒤바뀌는 문제",
+              "detail": "게임 본체의 문제로 전쟁 개요 패널에서 값이 같은 참전국과 전투 목록이 매일 갱신될 때마다 순서가 뒤바뀌고 전쟁 지도국이 안정적으로 상단에 고정되지 않던 문제를 수정했습니다."
+            },
+            {
+              "title": "게임 본체 수정: 적 전쟁 피로도 정렬 헤더 클릭 무반응",
+              "detail": "게임 본체의 문제로 전쟁 개요 패널의 적 전쟁 피로도 정렬 헤더를 클릭해도 아무 반응이 없던 문제를 수정했습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.6",
       "languages": {
         "english": {

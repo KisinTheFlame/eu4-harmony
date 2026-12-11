@@ -13,10 +13,14 @@
 //! `eu4-harmony\eu4_harmony_core.dll` beside this DLL, where a developer or
 //! manual archive installs it, and the same file in Harmony's own Workshop
 //! items across Steam libraries, where players get it and Steam updates it
-//! (ADR the-framework-ships-on-the-workshop). If no core is found or it fails
-//! to load, the proxy logs the failure into `proxy.log` in the user folder's
-//! `eu4-harmony\logs\`, shows a warning dialog (unless running unattended),
-//! and lets the game run unmodified.
+//! (ADR the-framework-ships-on-the-workshop). If no core is found, the proxy
+//! logs the searched paths into `proxy.log` in the user folder's
+//! `eu4-harmony\logs\` and lets the game run unmodified without a message box,
+//! so unsubscribing on the Workshop returns the game to vanilla without
+//! deleting `version.dll` (ADR proxy-silent-when-core-missing). If a core is
+//! found but fails to load or lacks `eu4_harmony_bootstrap`, the proxy logs the
+//! failure, shows a warning message box (unless running unattended), and lets
+//! the game run unmodified.
 //!
 //! DllMain runs under the Windows loader lock, so it avoids loading the core
 //! or enabling hooks there. Instead it patches the single `KERNEL32.dll`
@@ -332,7 +336,6 @@ fn load_core(under_loader_lock: bool) {
                     None => {
                         let looked: Vec<String> = places.iter().map(|p| p.display().to_string()).collect();
                         report(&format!("no core found, so the game runs without Harmony; looked at {}", looked.join(", ")));
-                        notice::tell(dir, &cmd, notice::CoreProblem::Missing, under_loader_lock);
                         return;
                     }
                 }
@@ -346,6 +349,7 @@ fn load_core(under_loader_lock: bool) {
         if named.is_some() {
             report("ending the game: the core -harmony_core names did not load");
             unsafe { TerminateProcess(GetCurrentProcess(), 3) };
+            return;
         }
         notice::tell(dir, &cmd, notice::CoreProblem::LoadFailed { path: &core_path, error }, under_loader_lock);
         return;

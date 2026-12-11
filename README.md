@@ -78,7 +78,7 @@ Unsubscribe from Harmony and delete `version.dll` from the game folder (restore 
 - **How do I migrate from the old double-byte CJK patch or bitmap font mods?**
   Replace the old `version.dll` with Harmony's, disable old bitmap font mods (no longer needed and they interfere with system fonts), and keep your translation mod enabled. Existing saves load directly.
 - **Does Harmony support multiplayer?**
-  Multiplayer support is on the way. Currently Harmony is single-player only and disables the main-menu Multiplayer button. To play multiplayer, temporarily move `version.dll` out of the game folder.
+  Multiplayer support is on the way. Currently Harmony is single-player only and disables the main-menu Multiplayer button. To play multiplayer, unsubscribe from Harmony or temporarily move `version.dll` out of the game folder.
 - **Are my saves compatible if I remove Harmony later?**
   Harmony itself does not break save files, except that custom names you type with Harmony are stored in UTF-8 and display as garbled text without it. If you use a Harmony mod that saves its own extension data into saves, those saves are not guaranteed to load without Harmony.
 - **Why did non-Ironman achievements not work on an existing save?**

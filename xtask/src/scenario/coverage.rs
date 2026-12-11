@@ -207,6 +207,7 @@ mod tests {
             ("new_start", Target::Scenario("sessions")),
             ("pages", Target::Scenario("sessions")),
             ("timeline", Target::Scenario("repairs")),
+            ("war_overview", Target::Scenario("repairs")),
         ];
         let release = expanded(&["release".into()]);
         let declared = declared_repairs();
