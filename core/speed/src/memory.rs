@@ -21,3 +21,9 @@ pub(crate) const TOKEN_TEXT_OFFSET: usize = 0x04;
 pub(crate) const TOKEN_TEXT_CAP: usize = 0x200;
 /// Offset of `CToken::is_quoted` (`u8`) immediately following `char[512]`.
 pub(crate) const TOKEN_QUOTED_OFFSET: usize = 0x204;
+
+/// Ensures the reserved 140 MiB application scratch region is committed for
+/// the duration of `f` when `ptr` points inside it.
+pub(crate) fn with_scratch_for_ptr<R>(ptr: usize, f: impl FnOnce() -> R) -> R {
+    scratch_buffer::with_scratch_for_ptr(ptr, f)
+}

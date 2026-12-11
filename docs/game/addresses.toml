@@ -616,6 +616,7 @@
 "0x1ed4aa" = { kind = "code", notes = ["game/scripts/triggers.md"] }
 "0x1eebc0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1ef660" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x1f0240" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x1f6b20" = { kind = "function", notes = ["game/scripts/scripts.md"] }
 "0x1f7860" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x1f9340" = { kind = "function", notes = ["game/program/startup.md"] }
@@ -693,7 +694,7 @@
 "0x212b30" = { kind = "leaf", notes = ["game/program/startup.md"] }
 "0x212c18" = { kind = "code", notes = ["game/program/allocation.md"] }
 "0x212cd0" = { kind = "function", notes = ["game/program/allocation.md"] }
-"0x215610" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x215610" = { kind = "function", notes = ["game/program/saves.md", "game/provinces/institutions-ages-monuments.md"] }
 "0x21b3c0" = { kind = "function", notes = ["game/military/sieges.md"] }
 "0x21b42b" = { kind = "code", notes = ["game/military/sieges.md"] }
 "0x21b453" = { kind = "code", notes = ["game/military/sieges.md"] }
@@ -1663,6 +1664,7 @@
 "0x5ca070" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/saves.md"] }
 "0x5cace8" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x5cb110" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/saves.md"] }
+"0x5cb580" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x5cbb00" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md", "game/program/saves.md"] }
 "0x5cbde0" = { kind = "function", name = "save write", notes = ["game/interface/frame-lifecycle.md", "game/interface/input.md", "game/interface/main-menu.md", "game/program/saves.md"] }
 "0x5cbec3" = { kind = "code", notes = ["game/interface/main-menu.md", "game/program/saves.md"] }
@@ -1679,6 +1681,7 @@
 "0x5ccc18" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x5ccfe0" = { kind = "function", name = "save description constructor", notes = ["game/program/saves.md"] }
 "0x5cd120" = { kind = "function", notes = ["game/program/allocation.md", "game/program/load-preparation.md", "game/program/saves.md"] }
+"0x5cd4f0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x5cd550" = { kind = "function", name = "save game-state stream", notes = ["game/program/saves.md"] }
 "0x5cdb80" = { kind = "function", name = "save metadata stream", notes = ["game/program/saves.md"] }
 "0x5cdc60" = { kind = "function", name = "save loader", notes = ["game/day/country-daily-update.md", "game/interface/main-menu.md", "game/program/saves.md"] }
@@ -3575,6 +3578,10 @@
 "0xb147a0" = { kind = "function", notes = ["game/countries/subjects.md"] }
 "0xb19590" = { kind = "function", name = "remove forbidden characters", notes = ["game/interface/text-input.md"] }
 "0xb22910" = { kind = "leaf", name = "subject type allows", notes = ["game/countries/subjects.md"] }
+"0xb28ee0" = { kind = "function", notes = ["game/program/saves.md"] }
+"0xb295b1" = { kind = "code", notes = ["game/program/saves.md"] }
+"0xb2981c" = { kind = "code", notes = ["game/program/saves.md"] }
+"0xb298d2" = { kind = "code", notes = ["game/program/saves.md"] }
 "0xb29ca0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0xb30f60" = { kind = "function", notes = ["game/military/recruiting.md"] }
 "0xb35b80" = { kind = "code", notes = ["game/countries/modifiers.md"] }
@@ -4791,6 +4798,7 @@
 "0x11108c0" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x1111385" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x1111bae" = { kind = "code", notes = ["game/interface/camera.md"] }
+"0x11149e0" = { kind = "leaf", notes = ["game/program/saves.md"] }
 "0x1115350" = { kind = "function", notes = ["game/program/allocation.md"] }
 "0x11175e0" = { kind = "leaf", notes = ["game/interface/main-menu.md"] }
 "0x1117670" = { kind = "function", notes = ["game/interface/main-menu.md", "game/interface/unicode-text.md"] }
@@ -4811,9 +4819,15 @@
 "0x11281c0" = { kind = "function", notes = ["game/day/random.md"] }
 "0x112aba0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x112b3cf" = { kind = "code", notes = ["game/day/dates.md"] }
+"0x112c080" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x112c2b0" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
 "0x112c2f8" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x112daa0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x112dce0" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x112e830" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x112efa0" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x112f520" = { kind = "code", notes = ["game/program/saves.md"] }
+"0x112f5f0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x1130bb0" = { kind = "function", notes = ["game/countries/achievements.md", "game/program/save-transfer-copy.md"] }
 "0x1130c4d" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x1130f0e" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
@@ -4830,6 +4844,7 @@
 "0x1134a40" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x11376b0" = { kind = "function", notes = ["game/program/save-transfer-copy.md"] }
 "0x11388f0" = { kind = "function", notes = ["game/interface/search.md"] }
+"0x113b990" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x114133c" = { kind = "leaf", notes = ["game/program/save-transfer-copy.md"] }
 "0x1141380" = { kind = "function", notes = ["game/interface/search.md"] }
 "0x1141780" = { kind = "function", notes = ["game/interface/search.md"] }
@@ -4882,6 +4897,10 @@
 "0x1170b00" = { kind = "function", notes = ["game/military/army-orders.md"] }
 "0x1170ba0" = { kind = "function", notes = ["game/interface/window-construction.md"] }
 "0x1172a90" = { kind = "function", name = "load and save windows' destructor", notes = ["game/interface/main-menu.md"] }
+"0x1172e30" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x1173a19" = { kind = "code", notes = ["game/program/saves.md"] }
+"0x1173a67" = { kind = "code", notes = ["game/program/saves.md"] }
+"0x1173e0e" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x11756b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1176020" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1179130" = { kind = "function", notes = ["game/day/frame-and-idlers.md"] }
@@ -4912,6 +4931,12 @@
 "0x11bddf0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x11be0b0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x11be2d0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x11bf350" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x11bf9d0" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x11bfbc0" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x11bfbe8" = { kind = "code", notes = ["game/program/saves.md"] }
+"0x11bfbfc" = { kind = "code", notes = ["game/program/saves.md"] }
+"0x11bfd6e" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x11c0930" = { kind = "function", notes = ["game/program/allocation.md"] }
 "0x11c1d80" = { kind = "function", notes = ["game/military/recruiting.md"] }
 "0x11c1e38" = { kind = "code", notes = ["game/provinces/provinces.md"] }
@@ -5688,6 +5713,7 @@
 "0x14e4145" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x14e41d6" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x14e4240" = { kind = "function", notes = ["game/program/saves.md"] }
+"0x14e4430" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x14e44d0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x14e4500" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x14e4570" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -5806,13 +5832,14 @@
 "0x152e0f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x152e220" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x152e2bc" = { kind = "code", notes = ["game/interface/window-elements.md"] }
-"0x152e910" = { kind = "function", name = "list add", notes = ["game/interface/window-elements.md", "game/interface/window-ordering.md"] }
+"0x152e910" = { kind = "function", name = "list add", notes = ["game/interface/window-elements.md", "game/interface/window-ordering.md", "game/program/saves.md"] }
+"0x152eada" = { kind = "code", notes = ["game/program/saves.md"] }
 "0x1530150" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1530640" = { kind = "function", name = "list box detaches its entries", notes = ["game/interface/main-menu.md"] }
 "0x15315e0" = { kind = "function", name = "show the list root and its rows", notes = ["game/interface/panel-entry-text.md"] }
 "0x1531710" = { kind = "function", name = "hide the list root", notes = ["game/interface/panel-entry-text.md"] }
 "0x1531750" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x1531850" = { kind = "function", name = "list box layout", notes = ["game/diplomacy/peace.md", "game/interface/window-ordering.md"] }
+"0x1531850" = { kind = "function", name = "list box layout", notes = ["game/diplomacy/peace.md", "game/interface/window-ordering.md", "game/program/saves.md"] }
 "0x1531e00" = { kind = "function", name = "list mouse input", notes = ["game/interface/extension-windows.md", "game/interface/window-activation.md"] }
 "0x15320f0" = { kind = "function", name = "list clear", notes = ["game/interface/window-elements.md"] }
 "0x1532310" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -6251,6 +6278,7 @@
 "0x15ccc90" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x15cccf0" = { kind = "function", notes = ["game/program/headless.md"] }
 "0x15cce80" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x15ccef0" = { kind = "leaf", notes = ["game/program/saves.md"] }
 "0x15cd570" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x15cf0d0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x15cfe40" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -6579,6 +6607,7 @@
 "0x1714d77" = { kind = "code", notes = ["game/program/user-folder.md"] }
 "0x1714d83" = { kind = "code", notes = ["game/program/user-folder.md"] }
 "0x1715bb0" = { kind = "function", name = "file move", notes = ["game/program/saves.md"] }
+"0x1716dd0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x17181d0" = { kind = "function", notes = ["game/program/user-folder.md"] }
 "0x1718300" = { kind = "function", name = "the game's open", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/text-input.md", "game/program/loading.md", "game/program/save-transfer-copy.md", "game/program/startup.md", "game/program/user-folder.md"] }
 "0x1718f80" = { kind = "function", notes = ["game/scripts/parameterized-script.md"] }
@@ -6675,6 +6704,7 @@
 "0x19f6e40" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
 "0x19f6ea0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x19f6ec0" = { kind = "leaf", notes = ["game/program/loading.md"] }
+"0x19f7270" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x19f7530" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x19f7cb0" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
 "0x19f7f60" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -6689,7 +6719,7 @@
 "0x19f9980" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x19fad70" = { kind = "function", name = "PhysFS's lookup of a file", notes = ["game/program/loading.md"] }
 "0x19fb700" = { kind = "function", notes = ["game/program/loading.md"] }
-"0x1a05220" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x1a05220" = { kind = "function", notes = ["game/program/loading.md", "game/program/saves.md"] }
 "0x1a05e60" = { kind = "function", name = "PhysFS grabs a mutex", notes = ["game/program/loading.md"] }
 "0x1a06150" = { kind = "leaf", name = "PhysFS releases a mutex", notes = ["game/program/loading.md"] }
 "0x1a061d0" = { kind = "function", name = "PhysFS stat", notes = ["game/program/loading.md"] }

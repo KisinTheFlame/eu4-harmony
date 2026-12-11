@@ -35,6 +35,7 @@ use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use windows_sys::Win32::System::Memory::{VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE};
 
@@ -91,13 +92,28 @@ struct ObservedCaller {
     what: &'static str,
 }
 
-/// All 3 callers of `[app + 0x338]` (90 MiB).
+/// Callers of `[app + 0x338]` (90 MiB) that always use the buffer directly.
+/// `0x5cd120` is handled separately below so `zip-extract`'s fast path (which
+/// never touches `[app + 0x338]`) avoids committing and decommitting 140 MiB
+/// per compressed save when scanning save lists.
 #[rustfmt::skip]
-const LARGE_CALLERS: [ObservedCaller; 3] = [
-    ObservedCaller { rva: 0x5cd120, bytes: "48 89 5c 24 08 48 89 74 24 10 55 57 41 54 41 56 41 57", argc: 5, what: "read compressed save uses 90 MiB scratch" },
+const LARGE_CALLERS: [ObservedCaller; 2] = [
     ObservedCaller { rva: 0x5ce5f0, bytes: "48 89 4c 24 08 53 56 57 41 54 41 55 41 56 41 57", argc: 1, what: "write compressed save uses 90 MiB scratch" },
     ObservedCaller { rva: 0x812b10, bytes: "48 89 5c 24 08 55 56 57 41 56 41 57 48 8d 6c 24 b0", argc: 3, what: "F10 map screenshot uses 90 MiB scratch" },
 ];
+
+const ZIP_READ_CALLER: ObservedCaller =
+    ObservedCaller { rva: 0x5cd120, bytes: "48 89 5c 24 08 48 89 74 24 10 55 57 41 54 41 56 41 57", argc: 5, what: "read compressed save uses 90 MiB scratch" };
+
+/// Cloud save-list population (`0x112f5f0`) constructs one `0x11c0930` entry
+/// per cloud save; holding the scratch region across the outer loop avoids
+/// per-entry 140 MiB commit/decommit churn.
+const CLOUD_LIST_CALLER: ObservedCaller = ObservedCaller {
+    rva: 0x112f5f0,
+    bytes: "48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57",
+    argc: 2,
+    what: "cloud save list holds 50 MiB scratch across entries",
+};
 
 /// The 14 entry-observed callers of `[app + 0x330]` (50 MiB), including
 /// `CTextureHandler::ReloadTexture` (`0x16c4220`); the remaining two
@@ -185,9 +201,10 @@ fn points() -> Vec<Point> {
         Point::keep(TRANSFER_AFTER_RELEASE, "48 8b 4d d0 e8 19 e5 9b 00", "file transfer add continues after scratch decommit"),
     ];
 
-    for c in LARGE_CALLERS.into_iter().chain(SMALL_CALLERS) {
+    for c in LARGE_CALLERS.into_iter().chain(SMALL_CALLERS).chain([CLOUD_LIST_CALLER]) {
         out.push(Point::observe(c.rva, c.bytes, c.what, c.argc, Some(before_caller), Some(after_caller)));
     }
+    out.push(Point::observe(ZIP_READ_CALLER.rva, ZIP_READ_CALLER.bytes, ZIP_READ_CALLER.what, ZIP_READ_CALLER.argc, Some(before_zip_read), Some(after_caller)));
     out
 }
 
@@ -229,6 +246,40 @@ impl RegionState {
 }
 
 static SCRATCH_REGION: Mutex<RegionState> = Mutex::new(RegionState { base: 0, size: 0, active: 0 });
+/// Lock-free copy of `SCRATCH_REGION.base` so `with_scratch_for_ptr` can skip
+/// mutex acquisition when `ptr` does not point into the reserved 140 MiB block.
+static RESERVED_BASE: AtomicUsize = AtomicUsize::new(0);
+
+struct ScopedScratchHold(bool);
+
+impl Drop for ScopedScratchHold {
+    fn drop(&mut self) {
+        if self.0 {
+            HELD_ON_THREAD.with(|n| n.set(n.get().saturating_sub(1)));
+            let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
+            region.release();
+        }
+    }
+}
+
+/// Ensures the reserved 140 MiB scratch region is committed for the duration of
+/// `f` if (and only if) `ptr` points inside it. Used by `zip-extract`'s native
+/// fallback path so `0x5cd120` only commits when native `0x153bce0` actually runs.
+pub(crate) fn with_scratch_for_ptr<R>(ptr: usize, f: impl FnOnce() -> R) -> R {
+    let base = RESERVED_BASE.load(Ordering::Acquire);
+    let _hold = if base != 0 && ptr >= base && ptr < base.saturating_add(TOTAL_SIZE) {
+        let mut region = SCRATCH_REGION.lock().unwrap_or_else(|e| e.into_inner());
+        if region.base != 0 && ptr >= region.base && ptr < region.base.saturating_add(region.size) && region.acquire() != 0 {
+            HELD_ON_THREAD.with(|n| n.set(n.get() + 1));
+            ScopedScratchHold(true)
+        } else {
+            ScopedScratchHold(false)
+        }
+    } else {
+        ScopedScratchHold(false)
+    };
+    f()
+}
 
 thread_local! {
     /// Number of active observer-held scratch references on the current thread.
@@ -252,6 +303,7 @@ unsafe fn reserve_scratch_buffer(app: usize) -> usize {
     region.base = ptr;
     region.size = TOTAL_SIZE;
     region.active = 0;
+    RESERVED_BASE.store(ptr, Ordering::Release);
     ptr
 }
 
@@ -266,6 +318,7 @@ unsafe fn release_reserved_locked(region: &mut RegionState, app: usize) {
     region.base = 0;
     region.size = 0;
     region.active = 0;
+    RESERVED_BASE.store(0, Ordering::Release);
     if app != 0 {
         let base_slot = (app + APP_BASE_OFFSET) as *mut usize;
         if base_slot.read() == base {
@@ -292,6 +345,16 @@ fn before_caller(call: &mut Call) {
         HELD_ON_THREAD.with(|n| n.set(n.get() + 1));
         call.set_state(1);
     }
+}
+
+/// `0x5cd120` only stores `[app+0x338]` in `zip_reader+0x50` for `0x153bce0`.
+/// When `zip-extract` is enabled, its method 0/8 fast path never touches that
+/// buffer and its native fallback calls `with_scratch_for_ptr` on demand.
+fn before_zip_read(call: &mut Call) {
+    if crate::loading::zip_extract_active() {
+        return;
+    }
+    before_caller(call);
 }
 
 fn after_caller(call: &mut Call) {
