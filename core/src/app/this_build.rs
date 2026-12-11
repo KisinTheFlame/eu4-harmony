@@ -43,7 +43,7 @@ pub(crate) fn base_points() -> Vec<Point> {
 
 #[cfg(test)]
 pub(crate) fn speed_up_points(name: &str) -> Option<Vec<Point>> {
-    super::speed_registry::ALL.iter().find(|s| s.name == name).map(|s| (s.points)())
+    super::speed_registry::all().find(|s| s.name == name).map(|s| (s.points)())
 }
 
 pub(crate) fn installed(m: Memory) -> Vec<Point> {
@@ -139,15 +139,15 @@ mod tests {
         // Every speed-up is collected once in its owning crate (`speed::ALL`
         // or `app::speed_registry` for `render::drawing`), and
         // `app::speed_registry` composes `speed::ALL`.
-        let speed_ups = vec!["app".to_string(), "speed_registry".to_string()];
+        let speed_registry = vec!["app".to_string(), "speed_registry".to_string()];
         let speed_crate = vec!["speed".to_string()];
-        assert!(texts[&speed_ups].contains("eu4_harmony_core_speed::ALL"), "app::speed_registry must compose eu4_harmony_core_speed::ALL");
+        assert!(texts[&speed_registry].contains("eu4_harmony_core_speed::ALL"), "app::speed_registry must compose eu4_harmony_core_speed::ALL");
         let mut loose = Vec::new();
         for module in &declaring {
             let mut at = module.clone();
             // Up the parents, each collecting the one below, to this module.
             let reached = loop {
-                if collects(&this, &at) || (at != speed_ups && collects(&speed_ups, &at)) || (at != speed_crate && collects(&speed_crate, &at)) {
+                if collects(&this, &at) || (at != speed_crate && collects(&speed_crate, &at)) || (at != speed_registry && collects(&speed_registry, &at)) {
                     break true;
                 }
                 let Some(parent) = at.split_last().map(|(_, parent)| parent.to_vec()) else { break false };
