@@ -152,4 +152,32 @@ mod tests {
         assert!(notes.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn skipped_harmony_mod_notices_are_in_game_only() {
+        let dir = std::env::temp_dir().join(format!("eu4-harmony-mods-skipped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = dir.join("mod").join("first");
+        let dup = dir.join("mod").join("dup");
+        let bad = dir.join("mod").join("bad");
+        for d in [&first, &dup, &bad] {
+            std::fs::create_dir_all(d.join("eu4-harmony")).unwrap();
+        }
+        std::fs::write(first.join("eu4-harmony").join("manifest.toml"), "id = \"same\"\napi_version = \"0.3\"\n").unwrap();
+        std::fs::write(dup.join("eu4-harmony").join("manifest.toml"), "id = \"same\"\napi_version = \"0.3\"\n").unwrap();
+        std::fs::write(bad.join("eu4-harmony").join("manifest.toml"), "not valid toml = [").unwrap();
+        std::fs::write(dir.join("mod").join("first.mod"), "name=\"First\"\npath=\"mod/first\"\n").unwrap();
+        std::fs::write(dir.join("mod").join("dup.mod"), "name=\"Dup\"\npath=\"mod/dup\"\n").unwrap();
+        std::fs::write(dir.join("mod").join("bad.mod"), "name=\"Bad\"\npath=\"mod/bad\"\n").unwrap();
+        std::fs::write(dir.join("dlc_load.json"), r#"{"enabled_mods":["mod/first.mod","mod/dup.mod","mod/bad.mod"]}"#).unwrap();
+
+        let (mods, notes) = discover(&dir).unwrap();
+        assert_eq!(mods.len(), 1);
+        let notices: Vec<_> = notes.iter().filter_map(|n| n.notice.as_ref()).collect();
+        assert_eq!(notices.len(), 2);
+        assert!(notices.iter().all(|m| m.is_in_game_only()));
+        assert_eq!(notices[0].key(), "EU4HARMONY_SKIPPED_DUPLICATE_ID");
+        assert_eq!(notices[1].key(), "EU4HARMONY_SKIPPED_MANIFEST");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

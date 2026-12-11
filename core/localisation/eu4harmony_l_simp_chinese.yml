@@ -11,7 +11,7 @@ l_simp_chinese:
  EU4HARMONY_STARTUP_UNSUPPORTED_OR_MODIFIED_EXE:0 "检测到当前 eu4.exe 与 Steam 平台的 Windows 版 1.37.5 不一致——游戏可能不是 1.37.5，或 eu4.exe 已被修改或损坏。本次未加载 Harmony，游戏将以原版运行。\n\n请在 Steam 中确认游戏版本为 1.37.5，并右键《欧陆风云4》→ 属性 → 已安装文件 → 验证游戏文件的完整性以恢复原版 eu4.exe，然后重新启动游戏。"
  EU4HARMONY_STARTUP_CONFLICTING_DLLS:0 "检测到游戏目录中同时加载了其他第三方 DLL，与 Harmony 存在冲突（$DLLS$）。为避免游戏异常，本次未加载 Harmony，游戏将以原版运行。\n\n请将这些文件移出游戏目录，然后重新启动游戏。"
  EU4HARMONY_STARTUP_OLD_WINDOWS:0 "当前 Windows 版本过旧，缺少系统内置的 icu.dll 组件，而 Harmony 需要 Windows 10 1903 或更高版本。本次未加载 Harmony，游戏将以原版运行。\n\n如需使用 Harmony，请升级 Windows 系统；如果不再使用 Harmony，请从游戏目录删除或移走 version.dll。"
- EU4HARMONY_STARTUP_GAME_MISMATCH:0 "检测到当前运行的《欧陆风云4》游戏文件或内存状态与 Harmony 支持的 Steam 1.37.5 不一致。为避免游戏崩溃，本次未加载 Harmony，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）。\n\n常见原因包括：\n• 第三方注入工具、游戏覆盖层、外部补丁或安全软件在启动时修改了游戏内存；\n• 当前游戏版本尚未受此版本 Harmony 支持。\n\n完整校验详情已写入游戏文档目录下的 eu4-harmony/logs/report.txt。"
+ EU4HARMONY_STARTUP_GAME_MISMATCH:0 "检测到当前运行的《欧陆风云4》游戏文件或内存状态与 Harmony 支持的 Steam 平台的 Windows 版 1.37.5 不一致。为避免游戏崩溃，本次未加载 Harmony，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）。\n\n常见原因包括：\n• 第三方注入工具、游戏覆盖层、外部补丁或安全软件在启动时修改了游戏内存；\n• 当前游戏版本尚未受此版本 Harmony 支持。\n\n完整校验详情已写入游戏文档目录下的 eu4-harmony/logs/report.txt。"
  EU4HARMONY_PROXY_OUTDATED:0 "游戏目录里的 version.dll 版本过旧，无法与当前版本 Harmony 配合。本次未加载 Harmony，游戏将以原版运行（基于 Harmony 的 Mod 不会生效）。\n\n请从最新版 Harmony（Steam 创意工坊文件夹或压缩包）中重新复制 version.dll 到游戏目录，覆盖 eu4.exe 旁的旧文件。"
  EU4HARMONY_PROXY_UPDATED_RESTART:0 "Harmony 已自动更新游戏目录里的 version.dll，但未能自动重启游戏。\n\n更新已完成，请手动关闭游戏后重新启动，即可使用新版本。"
  EU4HARMONY_PROXY_UPDATE_FAILED:0 "未能自动更新游戏目录里的 version.dll（目录可能只读或被占用）。游戏仍可继续运行，你也可以从最新版 Harmony（Steam 创意工坊文件夹或压缩包）手动复制 version.dll 到 eu4.exe 旁覆盖。"

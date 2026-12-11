@@ -1262,8 +1262,12 @@ mod tests {
         assert_eq!(full, 3, "{messages:?}");
         assert_eq!(summaries.len(), 1, "{messages:?}");
         assert_eq!(duplicate_session_lines, 0, "{messages:?}");
-        // First error notified the player once.
-        assert!(surface.notices.lock().unwrap().iter().any(|(k, _)| k == "errors:failing"));
+        // First error notified the player once, in-game only.
+        assert!(
+            surface.notices.lock().unwrap().iter().any(|(k, msg)| k == "errors:failing" && msg.contains("in_game_only: true")),
+            "{:?}",
+            surface.notices.lock().unwrap()
+        );
 
         drop(runtime);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1283,7 +1287,10 @@ mod tests {
         host.stopped(&ext, "exceeded instruction budget");
         assert_eq!(*surface.cleanups.lock().unwrap(), [(0, None)]);
         let notices = surface.notices.lock().unwrap();
-        assert!(notices.iter().any(|(k, msg)| k == "stopped:stopper" && msg.contains("EU4HARMONY_STOPPED")), "{notices:?}");
+        assert!(
+            notices.iter().any(|(k, msg)| k == "stopped:stopper" && msg.contains("EU4HARMONY_STOPPED") && msg.contains("in_game_only: true")),
+            "{notices:?}"
+        );
 
         drop(runtime);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1346,9 +1353,9 @@ mod tests {
         let notices = surface.notices.lock().unwrap();
         assert_eq!(notices.len(), 2);
         assert_eq!(notices[0].0, "load:gamma");
-        assert!(notices[0].1.contains("EU4HARMONY_API_MISMATCH"), "{}", notices[0].1);
+        assert!(notices[0].1.contains("EU4HARMONY_API_MISMATCH") && notices[0].1.contains("in_game_only: true"), "{}", notices[0].1);
         assert_eq!(notices[1].0, "load:delta");
-        assert!(notices[1].1.contains("EU4HARMONY_NOT_LOADED"), "{}", notices[1].1);
+        assert!(notices[1].1.contains("EU4HARMONY_NOT_LOADED") && notices[1].1.contains("in_game_only: true"), "{}", notices[1].1);
 
         // Unsupported executable skips loading extensions without posting per-mod load notices.
         let unsupported = ExtensionRuntime::new();

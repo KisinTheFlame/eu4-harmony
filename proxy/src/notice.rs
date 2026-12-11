@@ -22,9 +22,12 @@ const MB_SETFOREGROUND: u32 = 0x0001_0000;
 const MB_TOPMOST: u32 = 0x0004_0000;
 
 /// Win32 error codes that directly indicate Windows or security software
-/// blocked loading the core DLL (`ERROR_ACCESS_DENIED`, `ERROR_VIRUS_INFECTED`).
+/// blocked loading the core DLL (`ERROR_ACCESS_DENIED`, `ERROR_VIRUS_INFECTED`,
+/// `ERROR_VIRUS_DELETED`, `ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION`).
 const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_VIRUS_INFECTED: u32 = 225;
+const ERROR_VIRUS_DELETED: u32 = 226;
+const ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION: u32 = 4551;
 
 /// Why the proxy could not hand startup off to `eu4_harmony_core.dll`.
 pub(crate) enum CoreProblem<'a> {
@@ -111,7 +114,7 @@ fn missing_message(language: Language) -> &'static str {
              如果你不再使用 Harmony（或需要联机），请从游戏目录删除或移走 version.dll。"
         }
         Language::TradChinese => {
-            "未找到 Harmony 核心檔案（eu4-harmony\\eu4_harmony_core.dll），本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的模組不會生效）。\n\n\
+            "未找到 Harmony 核心檔案（eu4-harmony\\eu4_harmony_core.dll），本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的 Mod 不會生效）。\n\n\
              這通常是安裝不完整或檔案被防毒軟體移除所致：\n\
              • Steam 工作坊安裝：請確認已訂閱 Harmony 並等待 Steam 下載完成。\n\
              • 手動壓縮檔安裝：請將壓縮檔中的 eu4-harmony 資料夾連同 version.dll 一起放到遊戲資料夾（eu4.exe 旁）。\n\
@@ -170,7 +173,7 @@ fn missing_message(language: Language) -> &'static str {
 }
 
 fn load_failed_message(language: Language, path: &str, error: u32) -> String {
-    if matches!(error, ERROR_ACCESS_DENIED | ERROR_VIRUS_INFECTED) {
+    if matches!(error, ERROR_ACCESS_DENIED | ERROR_VIRUS_INFECTED | ERROR_VIRUS_DELETED | ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION) {
         return load_blocked_message(language, path, error);
     }
     match language {
@@ -180,19 +183,19 @@ fn load_failed_message(language: Language, path: &str, error: u32) -> String {
              请将该文件加入安全软件排除项或重新下载 Harmony 后重试；详情见游戏文档目录下的 eu4-harmony\\logs\\proxy.log。"
         ),
         Language::TradChinese => format!(
-            "無法載入 Harmony 核心檔案（Windows 錯誤碼 {error}），通常是因為防毒軟體攔截了該檔案或下載不完整。本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的模組不會生效）。\n\n\
+            "無法載入 Harmony 核心檔案（Windows 錯誤碼 {error}），通常是因為防毒軟體攔截了該檔案或下載不完整。本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的 Mod 不會生效）。\n\n\
              檔案位置：{path}\n\n\
              請將該檔案加入防毒軟體排除項目或重新下載 Harmony 後重試；詳情請見遊戲文件資料夾下的 eu4-harmony\\logs\\proxy.log。"
         ),
         Language::Japanese => format!(
             "Harmony のコアファイルを読み込めませんでした（Windows エラー {error}）。通常、セキュリティソフトによるブロックやダウンロードの不完全さが原因です。Harmony は読み込まれず、ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）。\n\n\
              パス：{path}\n\n\
-             セキュリティソフトの除外設定に追加するか Harmony を再ダウンロードして再度お試しください。詳細はドキュメントフォルダ内の eu4-harmony\\logs\\proxy.log に記録されています。"
+             セキュリティソフトの除外設定に追加するか Harmony を再ダウンロードして再度お試しください。詳細はゲームのドキュメントフォルダ内の eu4-harmony\\logs\\proxy.log に記録されています。"
         ),
         Language::Korean => format!(
             "Harmony 핵심 파일을 불러오지 못했습니다(Windows 오류 {error}). 보통 보안 프로그램의 차단이나 불완전한 다운로드가 원인입니다. Harmony는 로드되지 않으며 게임은 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다).\n\n\
              경로: {path}\n\n\
-             보안 프로그램 예외에 추가하거나 Harmony를 다시 다운로드한 뒤 다시 시도해 주세요. 자세한 내용은 문서 폴더의 eu4-harmony\\logs\\proxy.log에서 확인할 수 있습니다."
+             보안 프로그램 예외에 추가하거나 Harmony를 다시 다운로드한 뒤 다시 시도해 주세요. 자세한 내용은 게임 문서 폴더의 eu4-harmony\\logs\\proxy.log에서 확인할 수 있습니다."
         ),
         Language::French => format!(
             "Windows n'a pas pu charger le fichier principal de Harmony (erreur Windows {error}), généralement à cause d'un blocage par l'antivirus ou d'un téléchargement incomplet. Harmony n'a pas été chargé et le jeu va se lancer sans modification (les mods basés sur Harmony seront inactifs).\n\n\
@@ -225,19 +228,19 @@ fn load_blocked_message(language: Language, path: &str, error: u32) -> String {
              请将该文件加入安全软件的信任/排除列表（或检查文件夹访问权限）后重新启动游戏；详情见游戏文档目录下的 eu4-harmony\\logs\\proxy.log。"
         ),
         Language::TradChinese => format!(
-            "Windows 或防毒軟體阻止載入 Harmony 核心檔案（錯誤碼 {error}），本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的模組不會生效）。\n\n\
+            "Windows 或防毒軟體阻止載入 Harmony 核心檔案（錯誤碼 {error}），本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的 Mod 不會生效）。\n\n\
              檔案位置：{path}\n\n\
              請將該檔案加入防毒軟體的信任／排除清單（或檢查資料夾存取權限）後重新啟動遊戲；詳情請見遊戲文件資料夾下的 eu4-harmony\\logs\\proxy.log。"
         ),
         Language::Japanese => format!(
             "Windows またはセキュリティソフトによって Harmony のコアファイルの読み込みがブロックされました（エラー {error}）。Harmony は読み込まれず、ゲームは通常版として起動します（Harmony 対応 Mod は有効になりません）。\n\n\
              パス：{path}\n\n\
-             このファイルをセキュリティソフトの除外リストに追加する（またはフォルダのアクセス権限を確認する）してからゲームを再起動してください。詳細はドキュメントフォルダ内の eu4-harmony\\logs\\proxy.log に記録されています。"
+             このファイルをセキュリティソフトの除外リストに追加するか、フォルダのアクセス権限を確認してからゲームを再起動してください。詳細はゲームのドキュメントフォルダ内の eu4-harmony\\logs\\proxy.log に記録されています。"
         ),
         Language::Korean => format!(
             "Windows 또는 보안 프로그램이 Harmony 핵심 파일의 로드를 차단했습니다(오류 {error}). Harmony는 로드되지 않으며 게임은 기본 상태로 실행됩니다(Harmony 기반 모드는 적용되지 않습니다).\n\n\
              경로: {path}\n\n\
-             이 파일을 보안 프로그램 예외 목록에 추가하거나 폴더 접근 권한을 확인한 뒤 게임을 다시 시작해 주세요. 자세한 내용은 문서 폴더의 eu4-harmony\\logs\\proxy.log에서 확인할 수 있습니다."
+             이 파일을 보안 프로그램 예외 목록에 추가하거나 폴더 접근 권한을 확인한 뒤 게임을 다시 시작해 주세요. 자세한 내용은 게임 문서 폴더의 eu4-harmony\\logs\\proxy.log에서 확인할 수 있습니다."
         ),
         Language::French => format!(
             "Windows ou un logiciel de sécurité a empêché le chargement du fichier principal de Harmony (erreur Windows {error}). Harmony n'a pas été chargé et le jeu va se lancer sans modification (les mods basés sur Harmony seront inactifs).\n\n\
@@ -270,7 +273,7 @@ fn missing_bootstrap_message(language: Language, path: &str) -> String {
              这通常是下载未完成或手动覆盖安装时遗漏文件导致的。请重新下载最新版 Harmony，并确认游戏目录中的 version.dll 与核心文件来自同一版本（缺少入口：eu4_harmony_bootstrap）。"
         ),
         Language::TradChinese => format!(
-            "偵測到 Harmony 核心檔案不完整，或與遊戲資料夾中的 version.dll 版本不相符，本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的模組不會生效）。\n\n\
+            "偵測到 Harmony 核心檔案不完整，或與遊戲資料夾中的 version.dll 版本不相符，本次未載入 Harmony，遊戲將以原版執行（基於 Harmony 的 Mod 不會生效）。\n\n\
              檔案位置：{path}\n\n\
              這通常是下載未完成或手動覆蓋安裝時遺漏檔案所致。請重新下載最新版 Harmony，並確認遊戲資料夾中的 version.dll 與核心檔案來自相同版本（缺少進入點：eu4_harmony_bootstrap）。"
         ),
@@ -369,15 +372,21 @@ mod tests {
         for lang in languages {
             let missing = format_message(lang, &CoreProblem::Missing);
             let failed = format_message(lang, &CoreProblem::LoadFailed { path, error: 126 });
-            let blocked = format_message(lang, &CoreProblem::LoadFailed { path, error: ERROR_VIRUS_INFECTED });
+            let blocked_codes = [ERROR_ACCESS_DENIED, ERROR_VIRUS_INFECTED, ERROR_VIRUS_DELETED, ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION];
             let invalid = format_message(lang, &CoreProblem::MissingBootstrap { path });
             assert!(missing.contains("eu4_harmony_core.dll"), "{lang:?}: {missing}");
             assert!(missing.contains("version.dll"), "{lang:?}: {missing}");
             assert!(failed.contains("126") && failed.contains("eu4_harmony_core.dll"), "{lang:?}: {failed}");
-            assert!(blocked.contains("225") && blocked.contains("eu4_harmony_core.dll") && blocked != failed, "{lang:?}: {blocked}");
             assert!(invalid.contains("eu4_harmony_bootstrap") && invalid.contains("eu4_harmony_core.dll"), "{lang:?}: {invalid}");
+            for code in blocked_codes {
+                let blocked = format_message(lang, &CoreProblem::LoadFailed { path, error: code });
+                assert!(blocked.contains(&code.to_string()) && blocked.contains("eu4_harmony_core.dll") && blocked != failed, "{lang:?} ({code}): {blocked}");
+                if matches!(lang, Language::SimpChinese | Language::TradChinese) {
+                    assert!(!blocked.contains(['"', '\'', '“', '”', '‘', '’']), "forbidden quote in {lang:?}: {blocked}");
+                }
+            }
             if matches!(lang, Language::SimpChinese | Language::TradChinese) {
-                for text in [&missing, &failed, &blocked, &invalid] {
+                for text in [&missing, &failed, &invalid] {
                     assert!(!text.contains(['"', '\'', '“', '”', '‘', '’']), "forbidden quote in {lang:?}: {text}");
                 }
             }
