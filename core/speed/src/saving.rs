@@ -24,6 +24,9 @@ use eu4_harmony_core_native::objects::stream;
 /// do not trigger another reallocation.
 const STREAM_RESERVE_SLACK: usize = 64 * 1024;
 
+/// `objects::stream` registers the alternate vtable via `Point::method` at
+/// `ALT_VTABLE + WRITE_SLOT`, so compare against that checked address rather
+/// than `m.at(ALT_VTABLE)`.
 pub(crate) fn is_memory_stream_vtable(m: Memory, vtable: usize) -> bool {
     vtable == m.at(stream::VTABLE) || vtable.wrapping_add(stream::WRITE_SLOT) == m.at(stream::ALT_VTABLE + stream::WRITE_SLOT)
 }
@@ -63,7 +66,12 @@ pub(crate) fn reserve_memory_stream(m: Memory, out: usize, additional: usize) {
         return;
     }
     if cur_len > 0 {
-        unsafe { std::ptr::copy_nonoverlapping(begin as *const u8, new_buf as *mut u8, cur_len) };
+        let dst = unsafe { std::slice::from_raw_parts_mut(new_buf as *mut u8, cur_len) };
+        if m.read_into(begin, dst).is_err() {
+            let mut temp = [new_buf, new_buf, new_buf + target_cap];
+            let _ = VECTOR_ADOPT.call(&m, [&raw mut temp as usize, 0, 0, 0]);
+            return;
+        }
     }
     let _ = VECTOR_ADOPT.call(&m, [growing, new_buf, cur_len, target_cap]);
 }

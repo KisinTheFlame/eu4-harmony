@@ -390,11 +390,15 @@ mid_hook! {
 
 mid_hook! {
     SAVE_FIX_773370_EXIT_HOOK(ctx) -> Done = SAVE_FIX_773370_DONE => {
-        unsafe { rebuild_range_by_id(ctx.r13, 1) };
-        let m = eu4_harmony_core_native::hooked_memory();
-        if let Err(e) = VECTOR_U32_DTOR.call(&m, [ctx.frame_addr(-0x11)]) {
-            log_once!("province-modifiers: 0x773370 custom nation vector dtor failed: {e}");
-        }
+        eu4_harmony_core_base::guarded("0x773370 province modifiers", || {
+            unsafe { rebuild_range_by_id(ctx.r13, 1) };
+        });
+        eu4_harmony_core_base::guarded("0x773370 custom nation vector dtor", || {
+            let m = eu4_harmony_core_native::hooked_memory();
+            if let Err(e) = VECTOR_U32_DTOR.call(&m, [ctx.frame_addr(-0x11)]) {
+                log_once!("province-modifiers: 0x773370 custom nation vector dtor failed: {e}");
+            }
+        });
         Exit::Done
     }
 }

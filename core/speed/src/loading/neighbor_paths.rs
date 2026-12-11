@@ -323,7 +323,11 @@ unsafe fn try_apply_cache(key: MapKey) -> bool {
             sig.push((to_id, out.edge_type == 3));
             edges_for_hash.push((to_id, out.edge_type));
         }
-        if cache.last_hash_sigs[idx] != sig {
+        let expected_hash_bytes = (count * 3 + 1) * std::mem::size_of::<i32>();
+        let hash_begin = unsafe { *((entry + STATIC_HASH_VEC) as *const usize) };
+        let hash_end = unsafe { *((entry + STATIC_HASH_VEC + 8) as *const usize) };
+        let hash_intact = hash_begin != 0 && hash_end.checked_sub(hash_begin) == Some(expected_hash_bytes);
+        if !hash_intact || cache.last_hash_sigs[idx] != sig {
             let table = build_neighbor_hash_table(&edges_for_hash);
             unsafe { write_neighbor_hash_vec(entry, &table) };
             cache.last_hash_sigs[idx] = sig;
