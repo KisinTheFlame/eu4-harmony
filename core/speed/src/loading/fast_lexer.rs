@@ -19,7 +19,7 @@
 use crate::loading::token_lookup;
 use eu4_harmony_core_native::objects::stream::{
     AT as STREAM_AT, BUFFER as STREAM_BUFFER, CAPACITY as STREAM_CAPACITY, FULL as STREAM_FULL, GROWING as STREAM_GROWING, KEPT as STREAM_KEPT,
-    LINE as STREAM_LINE, VTABLE as MEMORY_STREAM_VTABLE,
+    LAST_CHAR as STREAM_LAST_CHAR, LINE as STREAM_LINE, PUTBACK as STREAM_PUTBACK, VTABLE as MEMORY_STREAM_VTABLE,
 };
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -32,9 +32,6 @@ const TOK_TEXT: usize = 0x18;
 const TOK_TEXT_SIZE: usize = 0x200;
 const TOK_QUOTED: usize = 0x218;
 
-const STREAM_LAST_CHAR: usize = 0x0c;
-const STREAM_PUTBACK: usize = 0x0d;
-
 const MAX_QUOTED_LEN: usize = 0x1fe;
 const MAX_WORD_LEN: usize = TOK_TEXT_SIZE - 1;
 
@@ -42,6 +39,7 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("fast-lexer", "loading", points, true
 
 fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x170e7a0usize, "48 8d 77 18 83 c0 df 40 88 2e c6 47 19 00", "text lexer token text buffer at +0x18").uses(&[TOK_TEXT]),
         Point::keep(
             0x170e7dc,
             "44 89 7f 14 b8 01 00 00 00 c6 87 18 02 00 00 00",
@@ -52,12 +50,14 @@ fn points() -> Vec<Point> {
             0x171ee3d,
             "4c 63 4a 4c 03 4a 48 44 3b c9 7c 0d b0 ff 41 8d 49 01 89 4a 4c 88 42 0c c3 44 3b 4a 50 7c 13 49 8b 08 41 0f b6 04 09 41 8d 49 01 89 4a 4c 88 42 0c c3 48 8b 4a 40",
             "CMemoryStream::GetChar buffer/kept/at/capacity layout",
-        ),
+        )
+        .uses(&[STREAM_AT, STREAM_KEPT, STREAM_LAST_CHAR, STREAM_CAPACITY, STREAM_BUFFER]),
         Point::keep(
             0x153d4b0,
             "48 8b 41 38 48 85 c0 74 07 8b 50 08 2b 10 eb 02 33 d2 80 79 54 00",
             "CMemoryStream::IsNotEof full flag at +0x54",
-        ),
+        )
+        .uses(&[STREAM_GROWING, STREAM_FULL]),
     ]
 }
 

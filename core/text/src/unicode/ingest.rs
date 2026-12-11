@@ -15,7 +15,9 @@
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
-use eu4_harmony_core_native::objects::stream::{FILE_VTABLE as FILE_STREAM_VTABLE, VTABLE as MEMORY_STREAM_VTABLE};
+use eu4_harmony_core_native::objects::stream::{
+    FILE_VTABLE as FILE_STREAM_VTABLE, LAST_CHAR as STREAM_LAST_CHAR, LINE as STREAM_LINE, PUTBACK as STREAM_PUTBACK, VTABLE as MEMORY_STREAM_VTABLE,
+};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -193,7 +195,6 @@ const TEXT: usize = 0x18;
 const TEXT_SIZE: usize = 0x200;
 const PEEKED: usize = 0x21c;
 
-const STREAM_LAST_CHAR: usize = 0x0c;
 const STREAM_READ_BYTES: usize = 0x20;
 const STREAM_SEEK: usize = 0x60;
 const STREAM_POSITION: usize = 0x80;
@@ -499,7 +500,14 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(REGISTER, "44 89 4c 24 20 4c 89 44 24 18 53 57 41 55 41 56", "localisation entry registration").recorded(REGISTER_AT.slot()),
         // How the import reads its context and calls the registration.
         Point::keep(0x16fd720usize, "48 8b 84 24 a0 00 00 00 48 8b 48 10 44 8b 08 0f b6 50 04 eb 2d", "localisation import context"),
-        Point::replace(TEXT_TOKEN, "40 57 48 83 ec 40 80 b9 1c 02 00 00 01 48 8b f9", "script lexer next token", text_token as NextToken, &TEXT_ORIGINAL),
+        Point::replace(
+            TEXT_TOKEN,
+            "40 57 48 83 ec 40 80 b9 1c 02 00 00 01 48 8b f9 75 10 8b 41 10 c6 81 1c 02 00 00 00 48 83 c4 40 5f c3",
+            "script lexer next token",
+            text_token as NextToken,
+            &TEXT_ORIGINAL,
+        )
+        .uses(&[PEEKED, LAST_RESULT]),
         Point::keep(0x170e722usize, "48 89 5c 24 50 48 8b 59 08 48 8b cb 48 89 6c 24 58 48 8b 03 ff 50 08", "script lexer prologue spills and stream read")
             .uses(&[LEXER_STREAM]),
         Point::keep(0x170e77cusize, "48 89 74 24 60 4c 89 6c 24 30 4c 89 7c 24 20", "script lexer callee-saved spills"),
@@ -511,9 +519,16 @@ pub(super) fn points() -> Vec<Point> {
             &COMMENT_TAIL_RESUME,
         ),
         Point::keep(TEXT_EPILOGUE, "4c 8b 6c 24 30 48 8b 74 24 60 4c 8b 7c 24 20 48 8b 5c 24 50 48 8b 6c 24 58 48 83 c4 40 5f c3", "script lexer epilogue"),
-        Point::keep(0x171ee10usize, "0f b6 41 0c 48 8b d1 3c 0a 75 03 ff 41 08 80 79 0d 00", "memory stream last char and putback").uses(&[STREAM_LAST_CHAR]),
-        Point::keep(0x1710680usize, "40 53 48 83 ec 20 0f b6 41 0c 48 8b d9 3c 0a 75 03 ff 41 08 80 79 0d 00", "file stream last char and putback")
-            .uses(&[STREAM_LAST_CHAR]),
+        Point::keep(0x171ee10usize, "0f b6 41 0c 48 8b d1 3c 0a 75 03 ff 41 08 80 79 0d 00", "memory stream last char and putback").uses(&[
+            STREAM_LAST_CHAR,
+            STREAM_LINE,
+            STREAM_PUTBACK,
+        ]),
+        Point::keep(0x1710680usize, "40 53 48 83 ec 20 0f b6 41 0c 48 8b d9 3c 0a 75 03 ff 41 08 80 79 0d 00", "file stream last char and putback").uses(&[
+            STREAM_LAST_CHAR,
+            STREAM_LINE,
+            STREAM_PUTBACK,
+        ]),
         Point::method(MEMORY_STREAM_VTABLE, STREAM_READ_BYTES, 0x171eed0, "memory stream ReadBytes"),
         Point::method(MEMORY_STREAM_VTABLE, STREAM_SEEK, 0x171efb0, "memory stream Seek"),
         Point::method(MEMORY_STREAM_VTABLE, STREAM_POSITION, 0x153d4a0, "memory stream GetPosition"),
