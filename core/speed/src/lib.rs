@@ -12,6 +12,7 @@ extern crate eu4_harmony_core_native;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod ai_strategy;
+pub mod alert_refresh;
 pub mod army_checks;
 pub mod army_upkeep_cache;
 pub mod core_loss_history;
@@ -45,7 +46,7 @@ pub mod war_declare_batch;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 
 /// Every speed-up owned by `eu4-harmony-core-speed`, in registration order.
-pub static ALL: [&SpeedUp; 64] = [
+pub static ALL: [&SpeedUp; 65] = [
     &pops::SPEED_UP,
     &loading::music::SPEED_UP,
     &loading::lookups::SPEED_UP,
@@ -110,6 +111,7 @@ pub static ALL: [&SpeedUp; 64] = [
     &trade_dirty::SPEED_UP,
     &map_name_cache::SPEED_UP,
     &triggered_modifiers::SPEED_UP,
+    &alert_refresh::SPEED_UP,
 ];
 
 /// Monotonic campaign/world generation incremented whenever the game resets,

@@ -11,6 +11,7 @@
 //! (docs/game/scripts/game-console.md).
 use super::{fail, GResult, Status, WorldSession};
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::console::{result, GLOBAL as CONSOLE};
 use eu4_harmony_core_native::points::{GameFunction, Point};
@@ -31,14 +32,21 @@ pub fn points() -> Vec<Point> {
         // Running a command: the words at r8, the first looked up, a command
         // only developers may run refused while they are locked (0x18), the
         // result at rdx, filled in as the refusal shows.
-        Point::keep(
+        Point::observe(
             RUN,
             "48 89 5c 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 d0 48 81 ec 30 01 00 00 49 8b f0 48 8b fa 4c 8b e1 \
              33 db 44 8b f3 89 5c 24 20 88 5c 24 40 48 89 5c 24 48 66 0f 6f 05 2c 09 6a 00 f3 0f 7f 44 24 58 88 5c 24 48 41 b0 01 48 8b 16 \
              e8 87 fc ff ff 48 89 85 80 00 00 00 48 85 c0 0f 84 39 06 00 00 38 18 75 61 41 38 5c 24 18 74 5a",
             "game console run",
+            3,
+            None,
+            Some(console_ran),
         ),
     ]
+}
+
+fn console_ran(_: &mut Call) {
+    eu4_harmony_core_native::speed_up::note_world_state_changed();
 }
 
 /// Runs `command` in the game console, as the player would type it, such as

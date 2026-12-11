@@ -9,8 +9,26 @@
 use super::points::Point;
 use eu4_harmony_core_base::Result;
 #[cfg(feature = "dev")]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+
+/// Monotonic sequence bumped whenever game state observable by UI may have
+/// changed (executed commands, game console runs, discrete input, or direct
+/// script mutations).
+static WORLD_STATE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Records that world or UI-observable state may have changed.
+#[inline]
+pub fn note_world_state_changed() {
+    WORLD_STATE_SEQ.fetch_add(1, Ordering::Release);
+}
+
+/// Returns the current world-state change sequence.
+#[inline]
+pub fn world_state_seq() -> u64 {
+    WORLD_STATE_SEQ.load(Ordering::Acquire)
+}
 
 /// One speed-up.
 pub struct SpeedUp {
