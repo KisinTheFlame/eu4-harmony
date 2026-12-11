@@ -28,7 +28,7 @@
 //!
 //! Checked mode (`speed::checked`) compares every trade-range answer (witness
 //! hits and misses alike) against the game's original `0x3520d0`.
-use crate::campaign_cache::{province_has_core, subject_relation_type, tag_idx, tag_valid, FastMap, WorldEpoch};
+use crate::campaign_cache::{province_has_core, subject_relation_type, tag_idx, tag_valid, FastMap, WorldEpoch, SUBJECT_TYPE_OBJ};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::campaign::{
     country::{
@@ -67,7 +67,6 @@ const WORLD_COUNTRY_ARRAY_END: usize = WORLD_COUNTRY_ARRAY + 8;
 
 const COUNTRY_GOV: usize = 0x1420;
 const COUNTRY_RELATIONS_END: usize = COUNTRY_RELATIONS + 8;
-const SUBJECT_TYPE_OBJ: usize = 0x40;
 const SUBJECT_TYPE_LENDS_TRADE_RANGE: usize = 0x11f;
 const GOV_REFORM_FLAG_OFFSET: usize = 0x38;
 const DEFAULT_GOV_1_OFFSET: usize = 0x78;

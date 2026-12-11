@@ -54,7 +54,7 @@ const PROV_OWNER_HIST_E: usize = PROV_OWNER_HIST_B + 8;
 const PROV_CORE_HIST_E: usize = PROV_CORE_HIST_B + 8;
 /// Embedded `CHistory` at `prov + 0x30`: list head `+0x20`, tail `+0x28`, count `+0x30`.
 const PROV_TREE: usize = 0x30;
-const TREE_NODE_CHILDREN_HEAD: usize = 0x20;
+use crate::campaign_cache::HIST_NODE_CHILD_HEAD as TREE_NODE_CHILDREN_HEAD;
 const PROV_TREE_HEAD: usize = PROV_TREE + TREE_NODE_CHILDREN_HEAD;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

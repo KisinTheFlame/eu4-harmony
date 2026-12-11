@@ -16,11 +16,11 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::objects::stream::{
-    FILE_VTABLE as FILE_STREAM_VTABLE, LAST_CHAR as STREAM_LAST_CHAR, LINE as STREAM_LINE, POSITION as STREAM_POSITION, PUTBACK as STREAM_PUTBACK,
-    READ_BYTES as STREAM_READ_BYTES, SEEK as STREAM_SEEK, VTABLE as MEMORY_STREAM_VTABLE,
+    FILE_VTABLE as FILE_STREAM_VTABLE, LAST_CHAR as STREAM_LAST_CHAR, LINE as STREAM_LINE, POSITION_SLOT as STREAM_POSITION_SLOT, PUTBACK as STREAM_PUTBACK,
+    READ_BYTES_SLOT as STREAM_READ_BYTES_SLOT, SEEK_SLOT as STREAM_SEEK_SLOT, VTABLE as MEMORY_STREAM_VTABLE,
 };
 use eu4_harmony_core_native::points::{Function, Point};
-use eu4_harmony_core_native::text_lexer::{self, PEEKED, STREAM as LEXER_STREAM, TOK_TEXT as TEXT, TOK_TEXT_SIZE as TEXT_SIZE};
+use eu4_harmony_core_native::text_lexer::{self, LAST_RESULT, PEEKED, STREAM as LEXER_STREAM, TOK_TEXT as TEXT, TOK_TEXT_SIZE as TEXT_SIZE};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -261,16 +261,16 @@ unsafe fn skip_utf8_bom(stream: usize, mem_vtable: usize, file_vtable: usize) ->
     if vtable != mem_vtable && vtable != file_vtable {
         return false;
     }
-    let get_pos: StreamPosition = std::mem::transmute(*((vtable + STREAM_POSITION) as *const usize));
+    let get_pos: StreamPosition = std::mem::transmute(*((vtable + STREAM_POSITION_SLOT) as *const usize));
     if get_pos(stream) != 0 {
         return false;
     }
-    let read_bytes: StreamReadBytes = std::mem::transmute(*((vtable + STREAM_READ_BYTES) as *const usize));
+    let read_bytes: StreamReadBytes = std::mem::transmute(*((vtable + STREAM_READ_BYTES_SLOT) as *const usize));
     let mut buf = [0u8; 3];
     if read_bytes(stream, buf.as_mut_ptr(), 3) != 0 && buf == UTF8_BOM {
         return true;
     }
-    let seek: StreamSeek = std::mem::transmute(*((vtable + STREAM_SEEK) as *const usize));
+    let seek: StreamSeek = std::mem::transmute(*((vtable + STREAM_SEEK_SLOT) as *const usize));
     if seek(stream, 0) == 0 {
         log_once!("unicode: stream seek(0) failed after non-BOM probe on stream {stream:#x}");
     }
@@ -506,20 +506,20 @@ pub(super) fn points() -> Vec<Point> {
         ),
         Point::keep(TEXT_EPILOGUE, "4c 8b 6c 24 30 48 8b 74 24 60 4c 8b 7c 24 20 48 8b 5c 24 50 48 8b 6c 24 58 48 83 c4 40 5f c3", "script lexer epilogue"),
         Point::keep(0x171ee10usize, "0f b6 41 0c 48 8b d1 3c 0a 75 03 ff 41 08 80 79 0d 00", "memory stream last char and putback").uses(&[
-            STREAM_LAST_CHAR,
             STREAM_LINE,
+            STREAM_LAST_CHAR,
             STREAM_PUTBACK,
         ]),
         Point::keep(0x1710680usize, "40 53 48 83 ec 20 0f b6 41 0c 48 8b d9 3c 0a 75 03 ff 41 08 80 79 0d 00", "file stream last char and putback").uses(&[
-            STREAM_LAST_CHAR,
             STREAM_LINE,
+            STREAM_LAST_CHAR,
             STREAM_PUTBACK,
         ]),
-        Point::method(MEMORY_STREAM_VTABLE, STREAM_READ_BYTES, 0x171eed0, "memory stream ReadBytes"),
-        Point::method(MEMORY_STREAM_VTABLE, STREAM_SEEK, 0x171efb0, "memory stream Seek"),
-        Point::method(MEMORY_STREAM_VTABLE, STREAM_POSITION, 0x153d4a0, "memory stream GetPosition"),
-        Point::method(FILE_STREAM_VTABLE, STREAM_READ_BYTES, 0x17106f0, "file stream ReadBytes"),
-        Point::method(FILE_STREAM_VTABLE, STREAM_SEEK, 0x1710b00, "file stream Seek"),
+        Point::method(MEMORY_STREAM_VTABLE, STREAM_READ_BYTES_SLOT, 0x171eed0, "memory stream ReadBytes"),
+        Point::method(MEMORY_STREAM_VTABLE, STREAM_SEEK_SLOT, 0x171efb0, "memory stream Seek"),
+        Point::method(MEMORY_STREAM_VTABLE, STREAM_POSITION_SLOT, 0x153d4a0, "memory stream GetPosition"),
+        Point::method(FILE_STREAM_VTABLE, STREAM_READ_BYTES_SLOT, 0x17106f0, "file stream ReadBytes"),
+        Point::method(FILE_STREAM_VTABLE, STREAM_SEEK_SLOT, 0x1710b00, "file stream Seek"),
         Point::replace(
             BINARY_TOKEN,
             "48 89 5c 24 20 55 56 57 48 8b ec 48 83 ec 40 48",
@@ -735,9 +735,9 @@ mod tests {
     #[test]
     fn skips_leading_utf8_bom_and_rewinds_otherwise() {
         let mut vtable = [0usize; 17];
-        vtable[STREAM_READ_BYTES / 8] = fake_read as *const () as usize;
-        vtable[STREAM_SEEK / 8] = fake_seek as *const () as usize;
-        vtable[STREAM_POSITION / 8] = fake_pos as *const () as usize;
+        vtable[STREAM_READ_BYTES_SLOT / 8] = fake_read as *const () as usize;
+        vtable[STREAM_SEEK_SLOT / 8] = fake_seek as *const () as usize;
+        vtable[STREAM_POSITION_SLOT / 8] = fake_pos as *const () as usize;
         let vt_addr = &raw const vtable as usize;
 
         let make =

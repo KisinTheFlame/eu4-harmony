@@ -15,8 +15,9 @@
 use crate::objects::stream;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-/// `CTextLexer` field offsets verified by dependency points in `ingest.rs` and
-/// `fast_lexer.rs`.
+/// `CTextLexer` field offsets: `STREAM` and `PEEKED` are verified by
+/// `unicode::ingest`, `TOK_TYPE` and `TOK_QUOTED` by `loading::fast_lexer`,
+/// and `LAST_RESULT`/`TOK_TEXT` sit contiguously inside the embedded `CToken`.
 pub const STREAM: usize = 0x08;
 pub const LAST_RESULT: usize = 0x10;
 pub const TOK_TYPE: usize = 0x14;
@@ -207,6 +208,7 @@ pub unsafe fn commit_token(lexer: usize, stream_ptr: usize, tok_type: u32, quote
             *dst.add(1) = 0;
         }
         TokenPayload::Slice(slice) => {
+            debug_assert!(slice.len() < TOK_TEXT_SIZE, "token slice exceeds CToken buffer");
             if !slice.is_empty() {
                 std::ptr::copy_nonoverlapping(slice.as_ptr(), dst, slice.len());
             }

@@ -22,14 +22,17 @@
 //!
 //! Checked mode (`speed::checked`) compares every cache hit (and zero-unit
 //! return) against the game's original `0x34af20`.
+use super::campaign_cache::{self, tag_idx};
 use super::modifier_set::ModifierSetView;
 use eu4_harmony_core_base::called_by_game;
+#[cfg(test)]
+use eu4_harmony_core_native::objects::campaign::tag;
 use eu4_harmony_core_native::objects::campaign::{
     classes::ARMY as ARMY_VTABLE,
     countries, country,
     globals::{COUNTRY_MANAGER, WORLD},
     modifiers::{OWN as MODIFIERS_OWN, STATE as MODIFIERS_STATE},
-    regiment, tag,
+    regiment,
     technology::MIL as MIL_TECH_INDEX,
     unit,
 };
@@ -76,7 +79,7 @@ const MOD_ALLOW_MERC_DRILL: i32 = 0x21f;
 
 #[inline]
 unsafe fn upkeep_transforms_absent(m: &eu4_harmony_core_native::memory::Memory) -> bool {
-    unsafe { crate::campaign_cache::modifier_transforms_absent(m, &UPKEEP_COUNTRY_MODS) }
+    unsafe { campaign_cache::modifier_transforms_absent(m, &UPKEEP_COUNTRY_MODS) }
 }
 
 type ArmyBaseUpkeepFn = unsafe extern "C" fn(usize, *mut [i32; 5]) -> *mut [i32; 5];
@@ -206,11 +209,6 @@ static SHARED_CACHE: OnceLock<Box<[CacheSlot]>> = OnceLock::new();
 #[inline]
 fn shared_cache() -> &'static [CacheSlot] {
     SHARED_CACHE.get_or_init(|| (0..MAX_COUNTRIES).map(|_| CacheSlot::new()).collect::<Vec<_>>().into_boxed_slice())
-}
-
-#[inline]
-fn tag_idx(t: u64) -> i16 {
-    (t >> tag::INDEX) as i16
 }
 
 #[inline]

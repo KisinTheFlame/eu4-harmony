@@ -19,7 +19,7 @@
 use crate::loading::token_lookup;
 use eu4_harmony_core_native::objects::stream::{
     AT as STREAM_AT, BUFFER as STREAM_BUFFER, CAPACITY as STREAM_CAPACITY, FULL as STREAM_FULL, GROWING as STREAM_GROWING, KEPT as STREAM_KEPT,
-    LAST_CHAR as STREAM_LAST_CHAR, LINE as STREAM_LINE, PUTBACK as STREAM_PUTBACK, VTABLE as MEMORY_STREAM_VTABLE,
+    LAST_CHAR as STREAM_LAST_CHAR, VTABLE as MEMORY_STREAM_VTABLE,
 };
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
@@ -282,9 +282,9 @@ unsafe fn fast_text_token(lexer: usize, original: NativeNextToken) -> i32 {
             TokenPayload::Slice(s) => s.to_vec(),
         };
         let game_ret = original(lexer);
-        let game_type = *((lexer + TOK_TYPE) as *const u32);
+        let game_type = text_lexer::token_type(lexer) as u32;
         let game_quoted = *((lexer + TOK_QUOTED) as *const u8);
-        let game_text = text_lexer::read_cstr_bounded((lexer + TOK_TEXT) as *const u8);
+        let game_text = text_lexer::read_cstr_bounded(text_lexer::token_text_ptr(lexer));
         let game_state = text_lexer::read_stream_state(stream);
         let same = game_ret == 1 && game_type == tok.tok_type && game_quoted == tok.quoted && game_text == fast_text && game_state == tok.state;
         speed::compared(&SPEED_UP, same, || {

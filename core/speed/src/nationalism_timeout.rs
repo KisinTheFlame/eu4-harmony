@@ -51,8 +51,7 @@ const DEFINE_NATIONALISM_YEARS: usize = 0x233f504;
 
 /// Modifier ID `0xc2` (`years_of_nationalism`) read from country modifiers in `0xa08700`.
 const MOD_YEARS_OF_NATIONALISM: i32 = 0xc2;
-const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
-const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * MODIFIER_TYPE_SIZE + MODIFIER_TRANSFORM_OFFSET;
+const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * MODIFIER_TYPE_SIZE + crate::campaign_cache::MODIFIER_TRANSFORM_OFFSET;
 
 const LOGGER_ACTIVE_FLAG: usize = 0x38;
 const PROVINCE_PREV_OWNER_FIELD: usize = 0x460;

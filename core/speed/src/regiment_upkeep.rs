@@ -18,8 +18,8 @@
 //! In checked mode (`speed::checked`), `0xd5474c` evaluates `0xaebeb0` before
 //! and after merging the remaining 638 country modifiers into `local_108` and
 //! verifies that every regiment's upkeep matches the game's answer.
+use super::campaign_cache;
 use super::modifier_set::{self, LiveModifierSet, MergeSource, ModifierSetView, ModifierStorage};
-use eu4_harmony_core_native::objects::campaign::modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::Cell;
@@ -38,8 +38,6 @@ const REGIMENT_UPKEEP_FN: usize = 0xaebeb0;
 
 /// The 8 modifier IDs read by `0xaebeb0` when `param_3 == 0`.
 const UPKEEP_MODIFIERS: [i32; 8] = [0x15b, 0x15c, 0x1fa, 0x201, 0x202, 0x203, 0x204, 0x23f];
-/// Offset of the optional value-transform object pointer inside a `modifier_type` record.
-const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
 
 static UPKEEP_FN_AT: AtomicUsize = AtomicUsize::new(0);
 /// Non-zero once checked mode is observed so the unchecked path skips verification.
@@ -56,17 +54,7 @@ thread_local! {
 #[inline]
 unsafe fn upkeep_transforms_absent() -> bool {
     let m = eu4_harmony_core_native::hooked_memory();
-    let base = unsafe { *(m.at(MODIFIER_TYPES) as *const usize) };
-    if base == 0 {
-        return false;
-    }
-    for &id in &UPKEEP_MODIFIERS {
-        let transform = unsafe { *((base + (id as usize) * MODIFIER_TYPE_SIZE + MODIFIER_TRANSFORM_OFFSET) as *const usize) };
-        if transform != 0 {
-            return false;
-        }
-    }
-    true
+    unsafe { campaign_cache::modifier_transforms_absent(&m, &UPKEEP_MODIFIERS) }
 }
 
 unsafe fn filter_country_modifiers(set: usize, country_mods: usize) {

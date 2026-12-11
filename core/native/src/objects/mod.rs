@@ -55,8 +55,11 @@ pub mod stream {
     pub const VTABLE: usize = 0x1dc0358;
     pub const ALT_VTABLE: usize = 0x1d92200;
     pub const GET_CHAR_SLOT: usize = 0x08;
+    pub const READ_BYTES_SLOT: usize = 0x20;
     pub const WRITE_SLOT: usize = 0x50;
     pub const IS_NOT_EOF_SLOT: usize = 0x58;
+    pub const SEEK_SLOT: usize = 0x60;
+    pub const POSITION_SLOT: usize = 0x80;
     pub const SIZE_SLOT: usize = 0x88;
     pub const WRITE_FN: usize = 0x171f290;
     pub const SIZE: usize = 0x58;
@@ -66,7 +69,6 @@ pub mod stream {
     pub const MODE: usize = 0x10;
     pub const WRITING: usize = 0x14;
     pub const NAME: usize = 0x18;
-    pub const READ_BYTES: usize = 0x20;
     pub const GROWING: usize = 0x38;
     pub const BUFFER: usize = 0x40;
     pub const KEPT: usize = 0x48;
@@ -75,8 +77,6 @@ pub mod stream {
     pub const FULL: usize = 0x54;
     pub const OWNS_BUFFER: usize = 0x55;
     pub const OWNS_GROWING: usize = 0x56;
-    pub const SEEK: usize = 0x60;
-    pub const POSITION: usize = 0x80;
 
     pub(super) fn points() -> Vec<crate::points::Point> {
         use crate::points::Point;
@@ -91,7 +91,7 @@ pub mod stream {
             Point::method(VTABLE, IS_NOT_EOF_SLOT, 0x153d4b0, "memory stream IsNotEof"),
             Point::method(VTABLE, SIZE_SLOT, 0x1f0d70, "memory stream GetSize"),
             Point::method(FILE_VTABLE, 0, 0x1710510, "file stream destructor"),
-            Point::method(FILE_VTABLE, 0x80, 0x1710c10, "file stream position"),
+            Point::method(FILE_VTABLE, POSITION_SLOT, 0x1710c10, "file stream position"),
             Point::method(FILE_VTABLE, SIZE_SLOT, 0x1710bd0, "file stream GetSize"),
             Point::method(ALT_VTABLE, WRITE_SLOT, WRITE_FN, "alternate memory stream write"),
         ]

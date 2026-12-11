@@ -22,9 +22,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
-const SUBJECT_TYPE_OBJ: usize = 0x40;
-const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
-const HIST_NODE_CHILD_HEAD: usize = 0x20;
+pub(crate) const SUBJECT_TYPE_OBJ: usize = 0x40;
+pub(crate) const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
+pub(crate) const HIST_NODE_CHILD_HEAD: usize = 0x20;
 const HIST_NODE_CHILD_TAIL: usize = 0x28;
 const HIST_NODE_CHILD_COUNT: usize = 0x30;
 
@@ -141,6 +141,9 @@ impl RelationIdentityCache {
         if self.verified.get(&diplo).copied() == Some(layout) {
             if checked {
                 let still_ok = unsafe { verify_identity_relations(diplo, rel_begin, count) };
+                if !still_ok {
+                    self.verified.remove(&diplo);
+                }
                 on_checked(still_ok);
                 return still_ok;
             }
@@ -164,6 +167,9 @@ thread_local! {
 /// points back to `diplo` and carries target tag index `i`.
 #[inline]
 pub(crate) unsafe fn verify_identity_relations(diplo: usize, rel_begin: usize, count: usize) -> bool {
+    if count > (i16::MAX as usize) + 1 {
+        return false;
+    }
     for i in 0..count {
         let slot = rel_begin + i * COUNTRY_RELATION_SIZE;
         if unsafe { *(slot as *const usize) } != diplo {
@@ -259,7 +265,7 @@ pub(crate) struct HistVecSig {
 pub(crate) unsafe fn read_hist_vec_sig(begin_addr: usize, end_addr: usize) -> HistVecSig {
     let begin = unsafe { *(begin_addr as *const usize) };
     let end = unsafe { *(end_addr as *const usize) };
-    if begin != 0 && end > begin {
+    if begin != 0 && end.saturating_sub(begin) >= 8 {
         let last_ptr = unsafe { *((end - 8) as *const usize) };
         let (last_date, last_tag) = if last_ptr != 0 {
             (unsafe { *((last_ptr + HISTORY_ENTRY_DATE) as *const i32) }, unsafe { *((last_ptr + HISTORY_ENTRY_TAG) as *const u64) })
@@ -315,6 +321,9 @@ pub(crate) unsafe fn modifier_transforms_absent(m: &Memory, ids: &[i32]) -> bool
         return false;
     }
     for &id in ids {
+        if id < 0 {
+            return false;
+        }
         let transform = unsafe { *((base + (id as usize) * MODIFIER_TYPE_SIZE + MODIFIER_TRANSFORM_OFFSET) as *const usize) };
         if transform != 0 {
             return false;
