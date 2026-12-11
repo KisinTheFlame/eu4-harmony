@@ -681,7 +681,11 @@ impl<S: Surface> Host for LuaHost<S> {
         // The player is told in a game the framework runs in.
         if self.surface.supported() {
             log!("extension {:?}: error in {from}: {message}", extension.id());
-            self.surface.post_notice(&format!("errors:{}", extension.id()), Repeat::Session, Message::new("EU4HARMONY_ERRORS").arg("MOD", extension.name()));
+            self.surface.post_notice(
+                &format!("errors:{}", extension.id()),
+                Repeat::Session,
+                Message::new("EU4HARMONY_ERRORS").arg("MOD", extension.name()).in_game_only(),
+            );
         }
     }
 
@@ -692,7 +696,7 @@ impl<S: Surface> Host for LuaHost<S> {
             self.surface.post_notice(
                 &format!("stopped:{}", extension.id()),
                 Repeat::Run,
-                Message::new("EU4HARMONY_STOPPED").arg("MOD", extension.name()).arg("DETAIL", reason),
+                Message::new("EU4HARMONY_STOPPED").arg("MOD", extension.name()).arg("DETAIL", reason).in_game_only(),
             );
         }
     }
@@ -765,9 +769,13 @@ pub fn reload(_: Caller, args::Reload { id }: args::Reload) -> game::GResult<Rel
 fn not_loaded(m: &DiscoveredMod, e: &str) -> Message {
     let provided = eu4_harmony_remote::API_VERSION;
     if !m.manifest.built_for(provided) {
-        return Message::new("EU4HARMONY_API_MISMATCH").arg("MOD", &m.descriptor.name).arg("BUILT", &m.manifest.api_version).arg("PROVIDED", provided);
+        return Message::new("EU4HARMONY_API_MISMATCH")
+            .arg("MOD", &m.descriptor.name)
+            .arg("BUILT", &m.manifest.api_version)
+            .arg("PROVIDED", provided)
+            .in_game_only();
     }
-    Message::new("EU4HARMONY_NOT_LOADED").arg("MOD", &m.descriptor.name).arg("DETAIL", e)
+    Message::new("EU4HARMONY_NOT_LOADED").arg("MOD", &m.descriptor.name).arg("DETAIL", e).in_game_only()
 }
 
 // ---------- dispatch ----------
@@ -1254,8 +1262,12 @@ mod tests {
         assert_eq!(full, 3, "{messages:?}");
         assert_eq!(summaries.len(), 1, "{messages:?}");
         assert_eq!(duplicate_session_lines, 0, "{messages:?}");
-        // First error notified the player once.
-        assert!(surface.notices.lock().unwrap().iter().any(|(k, _)| k == "errors:failing"));
+        // First error notified the player once, in-game only.
+        assert!(
+            surface.notices.lock().unwrap().iter().any(|(k, msg)| k == "errors:failing" && msg.contains("in_game_only: true")),
+            "{:?}",
+            surface.notices.lock().unwrap()
+        );
 
         drop(runtime);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1275,7 +1287,10 @@ mod tests {
         host.stopped(&ext, "exceeded instruction budget");
         assert_eq!(*surface.cleanups.lock().unwrap(), [(0, None)]);
         let notices = surface.notices.lock().unwrap();
-        assert!(notices.iter().any(|(k, msg)| k == "stopped:stopper" && msg.contains("EU4HARMONY_STOPPED")), "{notices:?}");
+        assert!(
+            notices.iter().any(|(k, msg)| k == "stopped:stopper" && msg.contains("EU4HARMONY_STOPPED") && msg.contains("in_game_only: true")),
+            "{notices:?}"
+        );
 
         drop(runtime);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1338,9 +1353,9 @@ mod tests {
         let notices = surface.notices.lock().unwrap();
         assert_eq!(notices.len(), 2);
         assert_eq!(notices[0].0, "load:gamma");
-        assert!(notices[0].1.contains("EU4HARMONY_API_MISMATCH"), "{}", notices[0].1);
+        assert!(notices[0].1.contains("EU4HARMONY_API_MISMATCH") && notices[0].1.contains("in_game_only: true"), "{}", notices[0].1);
         assert_eq!(notices[1].0, "load:delta");
-        assert!(notices[1].1.contains("EU4HARMONY_NOT_LOADED"), "{}", notices[1].1);
+        assert!(notices[1].1.contains("EU4HARMONY_NOT_LOADED") && notices[1].1.contains("in_game_only: true"), "{}", notices[1].1);
 
         // Unsupported executable skips loading extensions without posting per-mod load notices.
         let unsupported = ExtensionRuntime::new();

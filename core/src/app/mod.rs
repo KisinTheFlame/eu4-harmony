@@ -222,7 +222,13 @@ unsafe fn before_any_present(renderer: usize, device: Option<*mut std::ffi::c_vo
 
 fn start(m: memory::Memory) -> std::result::Result<String, Failure> {
     let baseline = baseline::recognize(&m).map_err(|reason| Failure::mismatch(reason, startup_failure::FailureStage::Baseline))?;
-    icu::load()?;
+    icu::load().map_err(|reason| {
+        if icu::is_missing_system_icu(&reason) {
+            Failure { reason, notice: Some(notice::Message::new("EU4HARMONY_STARTUP_OLD_WINDOWS")), outdated_proxy: false, triage: None }
+        } else {
+            Failure::from(reason)
+        }
+    })?;
     dev::load(&paths::core_dir()?)?;
     if dev::fail_startup() {
         return Err("fail-startup is on in dev.toml's [test-switches]".to_string().into());
@@ -372,11 +378,39 @@ fn report_header(game_dir: Option<&std::path::Path>) {
     }
 }
 
+/// Chooses the blocking startup dialog's severity and localized message from
+/// the startup failure state and cold-path diagnosis.
+fn resolve_startup_dialog(
+    reason: &str,
+    told: Option<notice::Message>,
+    updated_restart_failed: bool,
+    diagnosis: Option<&startup_failure::Diagnosis>,
+    has_triage: bool,
+) -> (notice::Severity, notice::Message) {
+    if updated_restart_failed {
+        return (notice::Severity::Info, notice::Message::new("EU4HARMONY_PROXY_UPDATED_RESTART"));
+    }
+    if let Some(message) = told {
+        return (notice::Severity::Warning, message);
+    }
+    if let Some(d) = diagnosis {
+        return (notice::Severity::Warning, d.notice());
+    }
+    if has_triage {
+        return (notice::Severity::Warning, notice::Message::new("EU4HARMONY_STARTUP_GAME_MISMATCH"));
+    }
+    // Keep the message box concise; the startup report holds every line.
+    const SHOWN: usize = 8;
+    let lines: Vec<&str> = reason.lines().collect();
+    let detail = if lines.len() > SHOWN { format!("{}\n…", lines[..SHOWN].join("\n")) } else { reason.to_string() };
+    (notice::Severity::Warning, notice::Message::new("EU4HARMONY_STARTUP_FAILED").arg("DETAIL", detail))
+}
+
 /// Startup failed and nothing was hooked: writes the log and report and tells
 /// the player, from a thread of its own since the loader lock is held here.
 /// A hidden start ends the game instead: without the framework it could be
 /// neither used nor hidden.
-fn fail_startup(reason: String, mut told: Option<notice::Message>, outdated_proxy: bool, triage: Option<startup_failure::FailureStage>) {
+fn fail_startup(reason: String, told: Option<notice::Message>, outdated_proxy: bool, triage: Option<startup_failure::FailureStage>) {
     let game_dir = base::game_dir().map(std::path::Path::to_path_buf);
     std::thread::spawn(move || {
         let (user_dir, user_dir_err) = match game_dir.as_deref() {
@@ -400,17 +434,15 @@ fn fail_startup(reason: String, mut told: Option<notice::Message>, outdated_prox
         if let Some(dir) = &user_dir {
             lang::decide(dir, settings::read(dir).language);
         }
-        if outdated_proxy {
-            if let Some(dir) = game_dir.as_deref() {
-                if proxy::sync_and_restart(dir, user_dir.as_deref()) == proxy::Outcome::UpdatedRestartFailed {
-                    told = Some(notice::Message::new("EU4HARMONY_PROXY_UPDATED_RESTART"));
-                }
-            }
-        }
-        let diagnosis = if told.is_none() { triage.zip(game_dir.as_deref()).and_then(|(stage, dir)| startup_failure::diagnose(dir, stage)) } else { None };
+        let updated_restart_failed =
+            outdated_proxy && game_dir.as_deref().is_some_and(|dir| proxy::sync_and_restart(dir, user_dir.as_deref()) == proxy::Outcome::UpdatedRestartFailed);
+        let diagnosis = if !updated_restart_failed && told.is_none() {
+            triage.zip(game_dir.as_deref()).and_then(|(stage, dir)| startup_failure::diagnose(dir, stage))
+        } else {
+            None
+        };
         if let Some(d) = &diagnosis {
             log!("startup diagnosis: {}", d.summary());
-            told = Some(d.notice());
         }
         report_header(game_dir.as_deref());
         if let Some(d) = &diagnosis {
@@ -422,14 +454,8 @@ fn fail_startup(reason: String, mut told: Option<notice::Message>, outdated_prox
             log!("startup failed in an unattended run, ending the game: {}", reason.replace('\n', "; "));
             unsafe { TerminateProcess(GetCurrentProcess(), 3) };
         }
-        // A changed game can fail every point; the report keeps the full list.
-        const SHOWN: usize = 8;
-        let lines: Vec<&str> = reason.lines().collect();
-        let detail = match lines.len().checked_sub(SHOWN) {
-            Some(more) if more > 0 => format!("{}\n… ({more} more in eu4-harmony/logs/report.txt)", lines[..SHOWN].join("\n")),
-            _ => reason.clone(),
-        };
-        notice::tell_and_wait(&told.unwrap_or_else(|| notice::Message::new("EU4HARMONY_STARTUP_FAILED").arg("DETAIL", detail)));
+        let (severity, message) = resolve_startup_dialog(&reason, told, updated_restart_failed, diagnosis.as_ref(), triage.is_some());
+        notice::tell_and_wait(severity, &message);
     });
 }
 
@@ -511,6 +537,7 @@ mod cross_crate_tests {
             for key in required(language) {
                 let (text, english) = (loc::framework_raw(language, key).unwrap(), loc::framework_raw(Language::English, key).unwrap());
                 assert_eq!(shape(text), shape(english), "{language:?} {key}");
+                assert!(!text.replace("\\n", "").contains('\\'), "{language:?} {key} contains an unsupported backslash escape: {text}");
             }
             if matches!(language, Language::SimpChinese | Language::TradChinese) {
                 for key in loc::framework_keys_in(language) {
@@ -522,5 +549,33 @@ mod cross_crate_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn startup_dialog_resolution_covers_all_paths() {
+        use super::{resolve_startup_dialog, startup_failure::Diagnosis};
+        use eu4_harmony_core_base::notice::{Message, Severity};
+
+        let (sev, msg) = resolve_startup_dialog("old proxy", Some(Message::new("EU4HARMONY_PROXY_OUTDATED")), true, None, false);
+        assert_eq!((sev, msg.key()), (Severity::Info, "EU4HARMONY_PROXY_UPDATED_RESTART"));
+
+        let (sev, msg) = resolve_startup_dialog("old proxy", Some(Message::new("EU4HARMONY_PROXY_OUTDATED")), false, None, false);
+        assert_eq!((sev, msg.key()), (Severity::Warning, "EU4HARMONY_PROXY_OUTDATED"));
+
+        let (sev, msg) = resolve_startup_dialog("no icu", Some(Message::new("EU4HARMONY_STARTUP_OLD_WINDOWS")), false, None, false);
+        assert_eq!((sev, msg.key()), (Severity::Warning, "EU4HARMONY_STARTUP_OLD_WINDOWS"));
+
+        let diagnosis = Diagnosis::WrongVersion { version: "1.36.2".into() };
+        let (sev, msg) = resolve_startup_dialog("mismatch", None, false, Some(&diagnosis), true);
+        assert_eq!((sev, msg.key()), (Severity::Warning, "EU4HARMONY_STARTUP_WRONG_VERSION"));
+
+        let (sev, msg) = resolve_startup_dialog("mismatch", None, false, None, true);
+        assert_eq!((sev, msg.key()), (Severity::Warning, "EU4HARMONY_STARTUP_GAME_MISMATCH"));
+
+        let long_reason = (1..=10).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let (sev, msg) = resolve_startup_dialog(&long_reason, None, false, None, false);
+        assert_eq!((sev, msg.key()), (Severity::Warning, "EU4HARMONY_STARTUP_FAILED"));
+        let debug = format!("{msg:?}");
+        assert!(debug.contains("line 8") && !debug.contains("line 9") && debug.contains('…'), "{debug}");
     }
 }

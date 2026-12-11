@@ -6,10 +6,13 @@
 //! Notices wait in a queue for the notice window of the framework UI
 //! (`framework_ui`), which shows them one at a time, over the main menu and
 //! the game alike, and asks [`current`] what to show. When the framework UI
-//! cannot be drawn, the queue is flushed to Windows message boxes and later
-//! notices go straight there. A failed startup or a fatal error goes straight
-//! to a message box ([`tell_and_wait`]). While the game is hidden
-//! (`crate::tweaks::hidden`), no message box is shown: the log has every notice.
+//! cannot be drawn, eligible notices are flushed to Windows message boxes and
+//! later eligible notices go straight there; notices marked
+//! [`Message::in_game_only`] (such as Harmony mod issues) stay in the log only.
+//! Startup prompts and fatal errors go straight to a blocking message box
+//! ([`tell_and_wait`]). While the game is hidden or unattended
+//! (`runtime::is_hidden` or `runtime::unattended`), no message box is shown:
+//! the log has every notice.
 //!
 //! A notice is a framework localisation key with its values; it is put into
 //! words, in the player language, when it is shown.
@@ -24,11 +27,14 @@ use std::sync::{LazyLock, Mutex};
 pub struct Message {
     key: &'static str,
     args: Vec<(&'static str, String)>,
+    /// Shown only in the in-game notice window (and always logged); never
+    /// popped as a native Windows message box when the framework UI falls back.
+    in_game_only: bool,
 }
 
 impl Message {
     pub fn new(key: &'static str) -> Self {
-        Self { key, args: Vec::new() }
+        Self { key, args: Vec::new(), in_game_only: false }
     }
 
     pub fn arg(mut self, name: &'static str, value: impl Into<String>) -> Self {
@@ -36,9 +42,50 @@ impl Message {
         self
     }
 
+    /// Marks this notice for the in-game notice window only, so it does not
+    /// open a Windows message box if the framework UI falls back.
+    pub fn in_game_only(mut self) -> Self {
+        self.in_game_only = true;
+        self
+    }
+
+    /// The framework localisation key of this notice.
+    pub fn key(&self) -> &'static str {
+        self.key
+    }
+
+    /// Whether this notice is restricted to the in-game notice window and logs.
+    pub fn is_in_game_only(&self) -> bool {
+        self.in_game_only
+    }
+
     fn words(&self, language: Language) -> String {
         let args: Vec<(&str, &str)> = self.args.iter().map(|(n, v)| (*n, v.as_str())).collect();
         loc::framework(language, self.key, &args)
+    }
+}
+
+/// Severity of a blocking Windows message box ([`tell_and_wait`]), choosing
+/// the native icon so informational notices and environment warnings are not
+/// presented as framework crashes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Severity {
+    /// Informational prompt (for example, restart after an automatic update).
+    Info,
+    /// Environment, installation or startup warning; the game continues unmodified.
+    Warning,
+    /// Fatal framework error; the game is about to close.
+    Error,
+}
+
+impl Severity {
+    fn icon(self) -> u32 {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING};
+        match self {
+            Self::Info => MB_ICONINFORMATION,
+            Self::Warning => MB_ICONWARNING,
+            Self::Error => MB_ICONERROR,
+        }
     }
 }
 
@@ -93,6 +140,32 @@ impl Notices {
         }
         told
     }
+    /// Enqueues `message` in `Window` mode, or returns it to show in a Windows
+    /// message box in `MessageBox` mode unless it is [`Message::in_game_only`].
+    fn accept(&mut self, key: &str, repeat: Repeat, session: u64, message: Message) -> Option<Message> {
+        if !self.tells(key, repeat, session) {
+            return None;
+        }
+        match self.mode {
+            Mode::Window => {
+                let number = self.next;
+                self.next += 1;
+                self.queue.push_back((number, message));
+                None
+            }
+            Mode::MessageBox => (!message.in_game_only).then_some(message),
+        }
+    }
+
+    /// Switches to `MessageBox` mode and returns the pending notices eligible
+    /// for Windows message boxes.
+    fn switch_to_message_box(&mut self) -> Option<Vec<Message>> {
+        if self.mode == Mode::MessageBox {
+            return None;
+        }
+        self.mode = Mode::MessageBox;
+        Some(self.current.take().into_iter().chain(self.queue.drain(..)).map(|(_, m)| m).filter(|m| !m.in_game_only).collect())
+    }
 }
 
 /// Tells the player about a problem, without blocking the game: of the
@@ -100,17 +173,8 @@ impl Notices {
 pub fn post(key: &str, repeat: Repeat, message: Message) {
     log!("notice: {}", message.words(Language::English).replace('\n', " "));
     let session = runtime::session_number();
-    let mut n = notices();
-    if !n.tells(key, repeat, session) {
-        return;
-    }
-    match n.mode {
-        Mode::Window => {
-            let number = n.next;
-            n.next += 1;
-            n.queue.push_back((number, message));
-        }
-        Mode::MessageBox => message_box(&message),
+    if let Some(message) = notices().accept(key, repeat, session, message) {
+        message_box(&message);
     }
 }
 
@@ -147,22 +211,18 @@ pub fn dismiss() {
     notices().current = None;
 }
 
-/// The notice window cannot be drawn this session: shows the current and
-/// queued notices in message boxes, and sends later notices there too.
+/// The notice window cannot be drawn this session: shows the eligible current
+/// and queued notices in message boxes, and sends later eligible notices there
+/// too. Notices marked [`Message::in_game_only`] stay in the log only.
 pub fn fall_back(reason: &str) {
-    let mut n = notices();
-    if n.mode == Mode::MessageBox {
-        return;
-    }
+    let Some(pending) = notices().switch_to_message_box() else { return };
     log!("notices fall back to message boxes: {reason}");
-    n.mode = Mode::MessageBox;
-    let pending: Vec<Message> = n.current.take().into_iter().chain(n.queue.drain(..)).map(|(_, m)| m).collect();
     pending.iter().for_each(message_box);
 }
 
 fn show(message: &Message, style: u32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK, MB_SETFOREGROUND};
-    if runtime::is_hidden() {
+    if runtime::is_hidden() || runtime::unattended() {
         return;
     }
     let text: Vec<u16> = message.words(lang::ui()).encode_utf16().chain([0]).collect();
@@ -171,17 +231,17 @@ fn show(message: &Message, style: u32) {
 }
 
 fn message_box(message: &Message) {
-    let message = Message { key: message.key, args: message.args.clone() };
+    let message = message.clone();
     std::thread::spawn(move || show(&message, windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING));
 }
 
-/// Shows `message` in a message box and waits until the player closes it. For
-/// a failed startup and a fatal error, where there is no notice window and no
-/// game to keep running alongside it.
-pub fn tell_and_wait(message: &Message) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_TOPMOST};
+/// Shows `message` in a message box with the icon for `severity` and waits
+/// until the player closes it. For startup notices, update prompts, and fatal
+/// errors where there is no notice window.
+pub fn tell_and_wait(severity: Severity, message: &Message) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MB_TOPMOST;
     log!("notice: {}", message.words(Language::English).replace('\n', " "));
-    show(message, MB_ICONERROR | MB_TOPMOST);
+    show(message, severity.icon() | MB_TOPMOST);
 }
 
 #[cfg(test)]
@@ -219,5 +279,37 @@ mod tests {
         assert!(n.tells("session", Repeat::Session, 2));
         assert!(n.tells("always", Repeat::Always, 1));
         assert!(n.tells("always", Repeat::Always, 1));
+    }
+
+    /// Notices marked `in_game_only` (such as Harmony mod notices) stay in the
+    /// in-game queue while the notice window works, but are skipped when
+    /// notices fall back to Windows message boxes (whether active in `current`,
+    /// queued, or posted after the fallback).
+    #[test]
+    fn in_game_only_notices_never_fall_back_to_message_boxes() {
+        let mut n = Notices {
+            mode: Mode::Window,
+            shown: HashMap::new(),
+            queue: VecDeque::new(),
+            current: Some((1, Message::new("EU4HARMONY_SKIPPED_MANIFEST").in_game_only())),
+            next: 2,
+        };
+        assert!(n.accept("mod:1", Repeat::Run, 0, Message::new("EU4HARMONY_NOT_LOADED").in_game_only()).is_none());
+        assert!(n.accept("font:1", Repeat::Run, 0, Message::new("EU4HARMONY_FONT_MISSING")).is_none());
+        let pending = n.switch_to_message_box().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].key(), "EU4HARMONY_FONT_MISSING");
+        assert!(n.switch_to_message_box().is_none(), "second fallback switch is a no-op");
+        assert!(n.accept("mod:2", Repeat::Run, 0, Message::new("EU4HARMONY_STOPPED").in_game_only()).is_none());
+        let shown = n.accept("save:1", Repeat::Always, 0, Message::new("EU4HARMONY_IRONMAN_SAVE_FAILED"));
+        assert_eq!(shown.as_ref().map(Message::key), Some("EU4HARMONY_IRONMAN_SAVE_FAILED"));
+    }
+
+    #[test]
+    fn severity_maps_to_expected_windows_message_box_icons() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING};
+        assert_eq!(Severity::Info.icon(), MB_ICONINFORMATION);
+        assert_eq!(Severity::Warning.icon(), MB_ICONWARNING);
+        assert_eq!(Severity::Error.icon(), MB_ICONERROR);
     }
 }

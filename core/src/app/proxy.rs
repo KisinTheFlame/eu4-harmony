@@ -92,7 +92,10 @@ pub(crate) fn sync_once() {
                 Outcome::Unchanged => {}
                 Outcome::UpdatedRestartFailed => {
                     // `prepare_feedback` already decided the player language.
-                    eu4_harmony_core_base::notice::tell_and_wait(&eu4_harmony_core_base::notice::Message::new("EU4HARMONY_PROXY_UPDATED_RESTART"));
+                    eu4_harmony_core_base::notice::tell_and_wait(
+                        eu4_harmony_core_base::notice::Severity::Info,
+                        &eu4_harmony_core_base::notice::Message::new("EU4HARMONY_PROXY_UPDATED_RESTART"),
+                    );
                 }
                 Outcome::Failed => {
                     // The loaded proxy is still compatible, so let the game start and

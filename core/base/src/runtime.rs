@@ -175,7 +175,7 @@ pub fn fatal(detail: &str) -> ! {
         panic!("fatal: {detail}");
     }
     log!("fatal error, ending the game: {detail}");
-    notice::tell_and_wait(&notice::Message::new("EU4HARMONY_FATAL").arg("DETAIL", detail));
+    notice::tell_and_wait(notice::Severity::Error, &notice::Message::new("EU4HARMONY_FATAL").arg("DETAIL", detail));
     unsafe { TerminateProcess(GetCurrentProcess(), 3) };
     unreachable!("the process was terminated")
 }
