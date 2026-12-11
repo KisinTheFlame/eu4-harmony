@@ -59,7 +59,13 @@ fn content_before(call: &mut Call) {
         Some(Content::Managed(target)) => {
             let managed = crate::windows::managed_tooltip(target).or_else(|| crate::ui::managed_tooltip(target)).or_else(|| super::multiplayer_tooltip(target));
             if managed.is_none() {
-                if let Some(merged) = super::edit_box_tooltip(&m, target, &mut || game_string::read(&m, aggregate).unwrap_or_default()) {
+                if let Some(merged) = super::edit_box_tooltip(&m, target, &mut || match game_string::read(&m, aggregate) {
+                    Ok(text) => Some(text),
+                    Err(e) => {
+                        log_once!("edit box tooltip read failed: {e}");
+                        None
+                    }
+                }) {
                     if let Err(e) = replace_main(&m, aggregate, &merged) {
                         log!("edit box tooltip merge failed: {e}");
                     }
