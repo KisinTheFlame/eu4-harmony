@@ -27,6 +27,7 @@
 //! Checked mode (`speed::checked`) verifies both speed-ups against the game's
 //! own logic (full 72-byte relation slot comparison for skipped truce calls,
 //! decay timer verification, and full identity-map verification).
+use crate::campaign_cache::{tag_idx, verify_or_cache_identity_relations, WorldEpoch};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::campaign::{
     country::{
@@ -34,13 +35,10 @@ use eu4_harmony_core_native::objects::campaign::{
         TAG as COUNTRY_TAG,
     },
     globals::WORLD,
-    tag,
     world::DATE as WORLD_DATE,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const UPDATE_DIPLO_ACTIONS: usize = 0x28ab40;
@@ -85,49 +83,6 @@ static UPDATE_TRUCE_AT: AtomicUsize = AtomicUsize::new(0);
 static CALC_TRUCE_EXPIRY_AT: AtomicUsize = AtomicUsize::new(0);
 static DECAY_TIMER_AT: AtomicUsize = AtomicUsize::new(0);
 
-#[derive(Default)]
-struct IdentityCache {
-    world_gen: u64,
-    world_ptr: usize,
-    verified: HashMap<usize, (usize, usize)>,
-}
-
-impl IdentityCache {
-    #[inline]
-    fn sync(&mut self, world_gen: u64, world_ptr: usize) {
-        if self.world_gen != world_gen || self.world_ptr != world_ptr {
-            self.verified.clear();
-            self.world_gen = world_gen;
-            self.world_ptr = world_ptr;
-        }
-    }
-}
-
-thread_local! {
-    static IDENTITY_CACHE: RefCell<IdentityCache> = RefCell::new(IdentityCache::default());
-}
-
-#[inline]
-fn tag_idx(t: u64) -> i16 {
-    (t >> tag::INDEX) as i16
-}
-
-/// Checks whether every slot `i` in `diplo + 0x18..+0x20` points back to
-/// `diplo` and carries target tag index `i`.
-#[inline]
-unsafe fn verify_identity_relations(diplo: usize, rel_begin: usize, count: usize) -> bool {
-    for i in 0..count {
-        let slot = rel_begin + i * COUNTRY_RELATION_SIZE;
-        if unsafe { *(slot as *const usize) } != diplo {
-            return false;
-        }
-        if tag_idx(unsafe { *((slot + COUNTRY_RELATION_OTHER) as *const u64) }) != i as i16 {
-            return false;
-        }
-    }
-    true
-}
-
 #[called_by_game]
 unsafe extern "C" fn update_diplo_actions_hook(diplo: usize) {
     if diplo == 0 {
@@ -149,26 +104,11 @@ unsafe extern "C" fn update_diplo_actions_hook(diplo: usize) {
     let world_gen = super::world_generation();
     let checked = speed::checked(&SPEED_UP);
 
-    let layout = (rel_begin, count);
-    let is_identity = IDENTITY_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        cache.sync(world_gen, world);
-        if cache.verified.get(&diplo).copied() == Some(layout) {
-            if checked {
-                let still_ok = unsafe { verify_identity_relations(diplo, rel_begin, count) };
-                speed::compared(&SPEED_UP, still_ok, || format!("relation-monthly-fast (0x28ab40): identity map broken for diplo={diplo:#x}"));
-                return still_ok;
-            }
-            return true;
-        }
-        if unsafe { verify_identity_relations(diplo, rel_begin, count) } {
-            cache.verified.insert(diplo, layout);
-            true
-        } else {
-            cache.verified.remove(&diplo);
-            false
-        }
-    });
+    let is_identity = unsafe {
+        verify_or_cache_identity_relations(WorldEpoch::new(world_gen, world), diplo, rel_begin, count, checked, |still_ok| {
+            speed::compared(&SPEED_UP, still_ok, || format!("relation-monthly-fast (0x28ab40): identity map broken for diplo={diplo:#x}"));
+        })
+    };
 
     if !is_identity {
         return unsafe { ORIGINAL_UPDATE_DIPLO_ACTIONS.get()(diplo) };
@@ -452,6 +392,8 @@ fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::campaign_cache::verify_identity_relations;
+    use eu4_harmony_core_native::objects::campaign::tag;
 
     #[test]
     fn identity_relation_verifier_accepts_identity_and_rejects_mismatch() {

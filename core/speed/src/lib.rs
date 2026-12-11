@@ -15,6 +15,7 @@ pub mod ai_strategy;
 pub mod alert_refresh;
 pub mod army_checks;
 pub mod army_upkeep_cache;
+mod campaign_cache;
 pub mod core_loss_history;
 pub mod country_knowledge;
 pub mod country_modifier_reset;

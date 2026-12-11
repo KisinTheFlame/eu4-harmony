@@ -28,7 +28,6 @@ use eu4_harmony_core_native::objects::campaign::{
     classes::ARMY as ARMY_VTABLE,
     countries, country,
     globals::{COUNTRY_MANAGER, WORLD},
-    modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES},
     modifiers::{OWN as MODIFIERS_OWN, STATE as MODIFIERS_STATE},
     regiment, tag,
     technology::MIL as MIL_TECH_INDEX,
@@ -74,21 +73,10 @@ const TECH_LEVELS_END: usize = 0x130;
 /// land entries plus maintenance, mercenary, special-unit, and drill gates).
 const UPKEEP_COUNTRY_MODS: [i32; 9] = [0x3a, 0x3c, 0x3f, 0x40, 0x41, 0x83, 0x198, 0x21f, 0x247];
 const MOD_ALLOW_MERC_DRILL: i32 = 0x21f;
-const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
 
 #[inline]
 unsafe fn upkeep_transforms_absent(m: &eu4_harmony_core_native::memory::Memory) -> bool {
-    let base = unsafe { *(m.at(MODIFIER_TYPES) as *const usize) };
-    if base == 0 {
-        return false;
-    }
-    for &id in &UPKEEP_COUNTRY_MODS {
-        let transform = unsafe { *((base + (id as usize) * MODIFIER_TYPE_SIZE + MODIFIER_TRANSFORM_OFFSET) as *const usize) };
-        if transform != 0 {
-            return false;
-        }
-    }
-    true
+    unsafe { crate::campaign_cache::modifier_transforms_absent(m, &UPKEEP_COUNTRY_MODS) }
 }
 
 type ArmyBaseUpkeepFn = unsafe extern "C" fn(usize, *mut [i32; 5]) -> *mut [i32; 5];
