@@ -4,30 +4,58 @@
 //! (docs/game/provinces/province-view.md).
 use super::administration::checks as refuse;
 use super::commands::{write, Block};
-use super::{action, administration::MOST_CONSTRUCTIONS, context_any, game, signals, thousandths, with_state, Ctx, GResult, Session, Tag};
+use super::{action, administration::MOST_CONSTRUCTIONS, context_any, game, geography, signals, thousandths, with_state, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
+use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
         campaign::{building as fields, construction, country, province as field},
         list,
     };
+use eu4_harmony_core_native::physfs;
 use eu4_harmony_core_native::points::{GameFunction, Point};
-use eu4_harmony_remote::buildings::{args, BuildingConstruction, BuildingOption, BuildingOptions};
+use eu4_harmony_remote::buildings::{
+    args, BuildingCandidate, BuildingCandidates, BuildingConstruction, BuildingDefinition, BuildingOption, BuildingOptions, BuildingPanel, BuildingPanelIcon,
+    BuildingPanelLabel, BuildingPanelSlot,
+};
 use eu4_harmony_remote::choices::{Amount, Choice, Resource};
-use eu4_harmony_remote::{Date, ProvinceId};
+use eu4_harmony_remote::{CountryTag, Date, ProvinceId};
+use std::collections::{BTreeSet, HashSet};
 
 /// The building database, made by its getter: its buildings by index, a
 /// vector of pointers at `+0x10`, index 0 the placeholder for none.
 const DATABASE: usize = 0x242ba88;
 const BY_INDEX: usize = 0x10;
+/// `CBuilding` fields read for `catalog` and `candidates`: the lower-tier
+/// building it replaces (`+0x20`), its base cost in thousandths (`+0x740`),
+/// how many trade goods it applies to (`+0x75c`), and whether it is excluded
+/// from generic `"manufactory"` resolution (`+0x77b`).
+const OBSOLETES: usize = 0x20;
+const BASE_COST: usize = 0x740;
+const MANUFACTORY_GOODS_COUNT: usize = 0x75c;
+const NOT_GENERIC_MANUFACTORY: usize = 0x77b;
 /// Whether a country may build a building in a province: (country,
 /// building, province, reasons, 0, 0, 0), as the build command asks it but
 /// with the reasons; and its price, (country, out, building, province), the
 /// out fixed-point ducats.
 const CAN_BUILD: GameFunction<7> = GameFunction::at(0x32acb0);
 const PRICE: GameFunction<4> = GameFunction::at(0x32a420);
+/// Localized display name of a building for a province's owner (or default
+/// when `province` is null): `(building, out_string, province) -> out_string`.
+const BUILDING_NAME: GameFunction<3> = GameFunction::at(0x1e0290);
+/// Resolves the generic manufactory building for a trade good from the
+/// building database: `(database, trade_good) -> building` (placeholder index
+/// 0 when none matches).
+const RESOLVE_MANUFACTORY: GameFunction<2> = GameFunction::at(0x1eda10);
+/// Macrobuilder expected benefit of building `building` in `province`:
+/// `(building, province, out_current, out_benefit, out_decimals, out_unit, out_is_percent)`.
+const BENEFIT: GameFunction<7> = GameFunction::at(0x1ea740);
+/// Key standing for the province panel's generic goods manufactory slot.
+const GENERIC_MANUFACTORY: &str = "manufactory";
+/// Maximum subject tags read from `country::SUBJECTS`.
+const MOST_SUBJECTS: usize = 4096;
 /// Whether a country may cancel the building being built: (province,
 /// building, tag, reasons).
 const CAN_CANCEL: GameFunction<4> = GameFunction::at(0xa1b540);
@@ -50,6 +78,13 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x26936dusize, "48 8b 50 10 48 8b 40 18 48 2b c2 48 c1 f8 03 3b c8 7d 13 48 8b 04 ca", "buildings by index").uses(&[BY_INDEX]),
         Point::keep(CAN_BUILD, "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54", "build check"),
         Point::keep(PRICE, "48 89 5c 24 18 56 57 41 56 48 83 ec 20 49 8b f1 4c 8b f2 4c", "building price"),
+        Point::keep(BUILDING_NAME, "40 53 48 83 ec 20 48 8b da 4c 8b c9 4d 85 c0 0f 84 95 00 00 00", "building localized name"),
+        Point::keep(RESOLVE_MANUFACTORY, "40 53 48 8b 59 30 4c 8b da 4c 8b 49 28 0f 1f 00 4c 3b cb 74 52", "manufactory for trade good"),
+        Point::keep(BENEFIT, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57", "macrobuilder building benefit"),
+        Point::keep(0x32a436usize, "45 8b 90 40 07 00 00 44 89 12 4d 85 c9 74 46 4d 8b 40 20", "building base cost and obsoletes")
+            .uses(&[BASE_COST, OBSOLETES]),
+        Point::keep(0x1eda2dusize, "49 63 82 5c 07 00 00", "building manufactory goods count").uses(&[MANUFACTORY_GOODS_COUNT]),
+        Point::keep(0x1eda62usize, "41 80 ba 7b 07 00 00 00", "building generic manufactory flag").uses(&[NOT_GENERIC_MANUFACTORY]),
         Point::keep(CAN_CANCEL, "48 89 5c 24 08 48 89 6c 24 18 48 89 74 24 20 57 48 83 ec 60", "cancel building check"),
         // The cancel check reads the construction's building and builder.
         Point::keep(0xa1b576usize, "48 8b 80 80 00 00 00", "construction building").uses(&[construction::MAKES]),
@@ -181,6 +216,158 @@ fn can_build(m: &Memory, ctx: &Ctx, province: usize, building: usize) -> GResult
     Ok(Choice::cannot(reasons, cost))
 }
 
+/// Expected benefit per 1000 ducats of cost (integer thousandths). Matches
+/// macrobuilder `case 5` ordering within a building while staying comparable
+/// across generic manufactories with different base costs.
+fn benefit_per_cost(benefit: i32, cost: i32) -> i64 {
+    if cost > 0 {
+        i64::from(benefit) * 1_000_000 / i64::from(cost)
+    } else {
+        i64::from(benefit) * 1_000
+    }
+}
+
+/// Every building defined by the game and loaded mods, in database index order.
+pub fn catalog(Session { m, ctx, .. }: Session) -> GResult<Vec<BuildingDefinition>> {
+    let sample_province = with_state(|s| s.geography.addresses(m, &ctx))?
+        .into_iter()
+        .find(|&p| m.u64(p + field::OWNER).ok().map(Tag) == Some(ctx.player))
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    for &building in database(m)?.iter().skip(1) {
+        let k = key(m, building)?;
+        let name = game_text::plain(&game_string::written(m, |s| BUILDING_NAME.call(m, [building, s, sample_province]))?.1).trim().to_string();
+        let base_cost = m.i32(building + BASE_COST)?;
+        let obsoletes_ptr = m.ptr(building + OBSOLETES)?;
+        let obsoletes = if obsoletes_ptr != 0 && m.u32(obsoletes_ptr + fields::INDEX)? != 0 {
+            Some(key(m, obsoletes_ptr)?)
+        } else {
+            None
+        };
+        let is_manufactory = m.i32(building + MANUFACTORY_GOODS_COUNT)? > 0 && m.u8(building + NOT_GENERIC_MANUFACTORY)? == 0;
+        out.push(BuildingDefinition { building: k, name, base_cost, obsoletes, is_manufactory });
+    }
+    Ok(out)
+}
+
+/// Tags of the player's direct subjects (`country::SUBJECTS`).
+fn subject_tags(m: &Memory, country_ptr: usize) -> GResult<Vec<Tag>> {
+    let begin = m.ptr(country_ptr + country::SUBJECTS)?;
+    let count = containers::span(begin, m.ptr(country_ptr + country::SUBJECTS + 8)?, 8, MOST_SUBJECTS)?;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let bytes = m.bytes(begin, count * 8)?;
+    Ok(bytes.chunks_exact(8).map(|b| Tag(u64::from_le_bytes(b.try_into().unwrap()))).filter(|t| t.valid()).collect())
+}
+
+/// Macrobuilder-style candidate evaluation for `building` (or `"manufactory"`).
+pub fn candidates(Session { m, ctx, .. }: Session, args::Candidates { building: asked, include_subjects }: args::Candidates) -> GResult<BuildingCandidates> {
+    let treasury = m.i32(ctx.country + country::TREASURY)?;
+    let generic_manufactory = asked == GENERIC_MANUFACTORY;
+    let db_ptr = m.ptr(m.at(DATABASE))?;
+    let fixed_target = if generic_manufactory {
+        None
+    } else {
+        Some(named(m, &asked)?)
+    };
+
+    let mut owners = BTreeSet::new();
+    owners.insert(ctx.player.0);
+    if include_subjects.unwrap_or(false) {
+        for subject in subject_tags(m, ctx.country)? {
+            owners.insert(subject.0);
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for province in with_state(|s| s.geography.addresses(m, &ctx))? {
+        let owner = Tag(m.u64(province + field::OWNER)?);
+        if !owner.valid() || !owners.contains(&owner.0) {
+            continue;
+        }
+        let (target, index, resolved_key) = match fixed_target {
+            Some((b, i)) => (b, i, asked.clone()),
+            None => {
+                if db_ptr == 0 {
+                    continue;
+                }
+                let trade_good = m.ptr(province + field::TRADE_GOOD)?;
+                if trade_good == 0 {
+                    continue;
+                }
+                let resolved = RESOLVE_MANUFACTORY.call(m, [db_ptr, trade_good])?;
+                if resolved == 0 {
+                    continue;
+                }
+                let idx = m.u32(resolved + fields::INDEX)?;
+                if idx == 0 {
+                    continue;
+                }
+                (resolved, idx, key(m, resolved)?)
+            }
+        };
+        if stands(m, province, index)? {
+            continue;
+        }
+
+        let (may, text) = game_string::written(m, |out| CAN_BUILD.call(m, [ctx.country, target, province, out, 0, 0, 0]).map_err(super::Fail::from))?;
+        let can_ignore_treasury = may as u8 != 0;
+        let mut cost = 0i32;
+        PRICE.call(m, [ctx.country, &mut cost as *mut i32 as usize, target, province])?;
+        let can = can_ignore_treasury && cost <= treasury;
+        let mut reasons = if can { Vec::new() } else { super::administration::reasons(&text) };
+        if cost > treasury {
+            reasons.push(format!("the treasury has {} ducats, and this costs {}", thousandths(treasury), thousandths(cost)));
+        }
+
+        let benefit = if can_ignore_treasury {
+            let (mut current, mut value, mut decimals) = (0i32, 0i32, 0i32);
+            BENEFIT.call(
+                m,
+                [
+                    target,
+                    province,
+                    &mut current as *mut i32 as usize,
+                    &mut value as *mut i32 as usize,
+                    &mut decimals as *mut i32 as usize,
+                    0,
+                    0,
+                ],
+            )?;
+            value
+        } else {
+            0
+        };
+        let bpc = benefit_per_cost(benefit, cost);
+        let (tax, prod, mp) = geography::development_parts(m, province)?;
+        let development = tax.saturating_add(prod).saturating_add(mp);
+        let id = m.u32(province + field::ID)?;
+
+        candidates.push(BuildingCandidate {
+            province: ProvinceId(id),
+            owner: CountryTag(owner.letters()),
+            resolved_building: resolved_key,
+            can,
+            can_ignore_treasury,
+            reasons,
+            cost,
+            benefit,
+            benefit_per_cost: bpc,
+            development,
+        });
+    }
+
+    candidates.sort_by(|a, b| {
+        b.benefit_per_cost
+            .cmp(&a.benefit_per_cost)
+            .then_with(|| b.development.cmp(&a.development))
+            .then_with(|| a.province.0.cmp(&b.province.0))
+    });
+
+    Ok(BuildingCandidates { building: asked, treasury, candidates })
+}
+
 /// What the building panel offers the player in a province now, and what is
 /// being built there; in the player's view not in another country's
 /// province, as the province view does not show it, and an undiscovered
@@ -279,8 +466,359 @@ pub fn destroy(Session { m, ctx, commands, .. }: Session, args::Destroy { provin
     action::post(commands, &destroy_text(ctx.player, id, index), "destroy it")
 }
 
+/// Tokenizes Paradox `.gui` text, stripping `#` line comments outside quotes.
+#[derive(Debug, PartialEq, Eq)]
+enum GuiToken {
+    Word(String),
+    Str(String),
+    Eq,
+    LBrace,
+    RBrace,
+}
+
+fn tokenize_gui(input: &str) -> Vec<GuiToken> {
+    let mut out = Vec::new();
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+        } else if b == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'=' {
+            out.push(GuiToken::Eq);
+            i += 1;
+        } else if b == b'{' {
+            out.push(GuiToken::LBrace);
+            i += 1;
+        } else if b == b'}' {
+            out.push(GuiToken::RBrace);
+            i += 1;
+        } else if b == b'"' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            out.push(GuiToken::Str(input[start..i].to_string()));
+            if i < bytes.len() {
+                i += 1;
+            }
+        } else {
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'=' | b'{' | b'}' | b'#' | b'"') {
+                i += 1;
+            }
+            out.push(GuiToken::Word(input[start..i].to_string()));
+        }
+    }
+    out
+}
+
+fn token_str(t: &GuiToken) -> Option<&str> {
+    match t {
+        GuiToken::Str(s) | GuiToken::Word(s) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn skip_block(tokens: &[GuiToken], mut i: usize) -> usize {
+    if tokens.get(i) != Some(&GuiToken::LBrace) {
+        return i;
+    }
+    let mut depth = 0usize;
+    while i < tokens.len() {
+        match tokens[i] {
+            GuiToken::LBrace => depth += 1,
+            GuiToken::RBrace => {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    break;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    i
+}
+
+fn parse_xy(tokens: &[GuiToken], mut i: usize) -> (i32, i32, usize) {
+    let (mut x, mut y) = (0, 0);
+    if tokens.get(i) != Some(&GuiToken::LBrace) {
+        return (x, y, i);
+    }
+    i += 1;
+    let mut depth = 1usize;
+    while i < tokens.len() && depth > 0 {
+        match &tokens[i] {
+            GuiToken::LBrace => {
+                depth += 1;
+                i += 1;
+            }
+            GuiToken::RBrace => {
+                depth -= 1;
+                i += 1;
+            }
+            GuiToken::Word(k) if depth == 1 && tokens.get(i + 1) == Some(&GuiToken::Eq) => {
+                if let Some(v) = tokens.get(i + 2).and_then(token_str).and_then(|s| s.parse::<i32>().ok()) {
+                    if k.eq_ignore_ascii_case("x") {
+                        x = v;
+                    } else if k.eq_ignore_ascii_case("y") {
+                        y = v;
+                    }
+                    i += 3;
+                } else {
+                    i += 2;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    (x, y, i)
+}
+
+#[derive(Default)]
+struct GuiWidget {
+    name: String,
+    sprite: String,
+    text: String,
+    format: String,
+    x: i32,
+    y: i32,
+    max_width: i32,
+    max_height: i32,
+    frame: u32,
+}
+
+fn parse_widget_block(tokens: &[GuiToken], mut i: usize) -> (GuiWidget, usize) {
+    let mut w = GuiWidget { frame: 1, ..GuiWidget::default() };
+    if tokens.get(i) != Some(&GuiToken::LBrace) {
+        return (w, i);
+    }
+    i += 1;
+    let mut depth = 1usize;
+    while i < tokens.len() && depth > 0 {
+        match &tokens[i] {
+            GuiToken::LBrace => {
+                depth += 1;
+                i += 1;
+            }
+            GuiToken::RBrace => {
+                depth -= 1;
+                i += 1;
+            }
+            GuiToken::Word(k) if depth == 1 && tokens.get(i + 1) == Some(&GuiToken::Eq) => {
+                if tokens.get(i + 2) == Some(&GuiToken::LBrace) {
+                    if k.eq_ignore_ascii_case("position") {
+                        let (x, y, next) = parse_xy(tokens, i + 2);
+                        w.x = x;
+                        w.y = y;
+                        i = next;
+                    } else {
+                        i = skip_block(tokens, i + 2);
+                    }
+                } else if let Some(val) = tokens.get(i + 2).and_then(token_str) {
+                    if k.eq_ignore_ascii_case("name") {
+                        w.name = val.to_string();
+                    } else if k.eq_ignore_ascii_case("spriteType") || k.eq_ignore_ascii_case("quadTextureSprite") {
+                        w.sprite = val.to_string();
+                    } else if k.eq_ignore_ascii_case("text") {
+                        w.text = val.to_string();
+                    } else if k.eq_ignore_ascii_case("format") {
+                        w.format = val.to_string();
+                    } else if k.eq_ignore_ascii_case("maxWidth") {
+                        w.max_width = val.parse().unwrap_or(0);
+                    } else if k.eq_ignore_ascii_case("maxHeight") {
+                        w.max_height = val.parse().unwrap_or(0);
+                    } else if k.eq_ignore_ascii_case("frame") {
+                        w.frame = val.parse::<u32>().unwrap_or(1).max(1);
+                    }
+                    i += 3;
+                } else {
+                    i += 2;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    (w, i)
+}
+
+/// Parses every `windowType` inside a `.gui` file that represents the native
+/// building panel (`new_buildings_entry2`, `new_buildings_entry`, or any
+/// window containing `build_marketplace`) and returns the richest candidate.
+fn parse_building_panel_gui(
+    source: &str,
+    valid_buildings: &HashSet<String>,
+    resolve_text: &impl Fn(&str) -> String,
+) -> Option<BuildingPanel> {
+    let tokens = tokenize_gui(source);
+    let mut best: Option<(bool, BuildingPanel)> = None;
+    let mut i = 0;
+    while i + 2 < tokens.len() {
+        let is_window = matches!(&tokens[i], GuiToken::Word(w) if w.eq_ignore_ascii_case("windowType"))
+            && tokens[i + 1] == GuiToken::Eq
+            && tokens[i + 2] == GuiToken::LBrace;
+        if !is_window {
+            i += 1;
+            continue;
+        }
+        // Inspect direct children of this windowType without skipping nested windows
+        // (we only advance `i` by 3 so nested windowTypes inside parent windows are still visited).
+        let mut cur = i + 3;
+        let mut depth = 1usize;
+        let mut win_name = String::new();
+        let mut icons = Vec::new();
+        let mut labels = Vec::new();
+        let mut slots = Vec::new();
+        let mut seen_slots = HashSet::new();
+        while cur < tokens.len() && depth > 0 {
+            match &tokens[cur] {
+                GuiToken::LBrace => {
+                    depth += 1;
+                    cur += 1;
+                }
+                GuiToken::RBrace => {
+                    depth -= 1;
+                    cur += 1;
+                }
+                GuiToken::Word(k) if depth == 1 && tokens.get(cur + 1) == Some(&GuiToken::Eq) => {
+                    if k.eq_ignore_ascii_case("name") {
+                        if let Some(val) = tokens.get(cur + 2).and_then(token_str) {
+                            win_name = val.to_string();
+                            cur += 3;
+                            continue;
+                        }
+                    }
+                    if tokens.get(cur + 2) == Some(&GuiToken::LBrace) {
+                        if k.eq_ignore_ascii_case("iconType") {
+                            let (w, next) = parse_widget_block(&tokens, cur + 2);
+                            if !w.sprite.is_empty() && !w.name.eq_ignore_ascii_case("current_building") && w.x >= 0 && w.y >= 0 {
+                                icons.push(BuildingPanelIcon { sprite: w.sprite, frame: w.frame, x: w.x, y: w.y });
+                            }
+                            cur = next;
+                            continue;
+                        } else if k.eq_ignore_ascii_case("instantTextBoxType") {
+                            let (w, next) = parse_widget_block(&tokens, cur + 2);
+                            let is_cost = w.name.ends_with("_cost") || w.text.starts_with("2000") || w.text == "...";
+                            if !is_cost && !w.text.is_empty() && w.x >= 0 && w.y >= 0 {
+                                let align = match w.format.to_ascii_lowercase().as_str() {
+                                    "centre" | "center" => "center",
+                                    "right" => "right",
+                                    _ => "left",
+                                }
+                                .to_string();
+                                let resolved = resolve_text(&w.text);
+                                labels.push(BuildingPanelLabel {
+                                    text: if resolved.is_empty() { w.text } else { resolved },
+                                    x: w.x,
+                                    y: w.y,
+                                    width: w.max_width.max(40),
+                                    height: w.max_height.max(18),
+                                    align,
+                                });
+                            }
+                            cur = next;
+                            continue;
+                        } else if k.eq_ignore_ascii_case("checkboxType") || k.eq_ignore_ascii_case("guiButtonType") {
+                            let (w, next) = parse_widget_block(&tokens, cur + 2);
+                            if let Some(key) = w.name.strip_prefix("build_") {
+                                let valid = key == GENERIC_MANUFACTORY || valid_buildings.contains(key);
+                                if valid && w.x >= 0 && w.y >= 0 && seen_slots.insert(key.to_string()) {
+                                    slots.push(BuildingPanelSlot {
+                                        building: key.to_string(),
+                                        sprite: format!("GFX_{key}"),
+                                        x: w.x,
+                                        y: w.y,
+                                    });
+                                }
+                            }
+                            cur = next;
+                            continue;
+                        } else {
+                            cur = skip_block(&tokens, cur + 2);
+                            continue;
+                        }
+                    }
+                    cur += 2;
+                }
+                _ => cur += 1,
+            }
+        }
+        let preferred = win_name.eq_ignore_ascii_case("new_buildings_entry2") || win_name.eq_ignore_ascii_case("new_buildings_entry");
+        if !slots.is_empty() && (preferred || slots.iter().any(|s| s.building == "marketplace")) {
+            let mut max_x = 396;
+            let mut max_y = 0;
+            for s in &slots {
+                max_x = max_x.max(s.x + 52);
+                max_y = max_y.max(s.y + 68);
+            }
+            for ic in &icons {
+                max_x = max_x.max(ic.x + 48);
+                max_y = max_y.max(ic.y + 42);
+            }
+            for l in &labels {
+                max_x = max_x.max(l.x + l.width.min(180));
+                max_y = max_y.max(l.y + l.height);
+            }
+            let panel = BuildingPanel { width: max_x, height: max_y, icons, labels, slots };
+            let replace = match &best {
+                None => true,
+                Some((best_pref, best_panel)) => (panel.slots.len(), preferred) > (best_panel.slots.len(), *best_pref),
+            };
+            if replace {
+                best = Some((preferred, panel));
+            }
+        }
+        i += 3;
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Effective native building panel layout parsed from the loaded `.gui` files.
+pub fn panel(Session { m, .. }: Session) -> GResult<BuildingPanel> {
+    let mut valid = HashSet::new();
+    for &building in database(m)?.iter().skip(1) {
+        valid.insert(key(m, building)?);
+    }
+    let resolve_text = |text_key: &str| {
+        game_string::unformatted(m, text_key)
+            .ok()
+            .map(|raw| game_text::plain(&raw).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| text_key.to_string())
+    };
+    let candidates = [
+        "interface/provinceview.gui",
+        "interface/macrobuildinterface_override.gui",
+        "interface/macrobuildinterface.gui",
+    ];
+    let mut best: Option<BuildingPanel> = None;
+    for path in candidates {
+        let Ok(bytes) = physfs::read(path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some(parsed) = parse_building_panel_gui(&text, &valid, &resolve_text) {
+            if best.as_ref().is_none_or(|b| parsed.slots.len() > b.slots.len()) {
+                best = Some(parsed);
+            }
+        }
+    }
+    best.ok_or_else(|| "could not parse native building panel from interface/*.gui".to_string().into())
+}
+
 crate::capabilities::catalogue::bind! {
     eu4_harmony_remote::buildings: BuildingRequest => BuildingAnswer;
+    Catalog => catalog;
+    Panel => panel;
+    Candidates => candidates;
     Options => options;
     Build => build;
     Cancel => cancel;
@@ -458,5 +996,167 @@ mod tests {
         assert!(options(player_view, args::Options { province: ProvinceId(2) }).unwrap().constructing.is_none());
         drop(discovered);
         drop(discovered_tur);
+    }
+
+    extern "C" fn stub_building_name(building: usize, out: usize, _province: usize) -> usize {
+        let key = game_string::key(&Memory { base: 0 }, building + fields::NAME).unwrap();
+        let label = format!("Loc({key})");
+        unsafe { write_reason(out, label.as_bytes()) };
+        out
+    }
+
+    extern "C" fn stub_price(_country: usize, out: *mut i32, building: usize, province: usize) -> usize {
+        let id = unsafe { *(province as *const u32).byte_add(field::ID) };
+        let base = unsafe { *(building as *const i32).byte_add(BASE_COST) };
+        unsafe { *out = if id == 1 { base / 2 } else { base } };
+        out as usize
+    }
+
+    extern "C" fn stub_benefit(_building: usize, province: usize, current: *mut i32, benefit: *mut i32, decimals: *mut i32, _: usize, _: usize) -> usize {
+        let id = unsafe { *(province as *const u32).byte_add(field::ID) };
+        unsafe {
+            *current = 0;
+            *decimals = 2;
+            *benefit = match id {
+                1 => 200, // cost 50k -> bpc 4000
+                2 => 500, // subject province, cost 100k -> bpc 5000
+                3 => 300, // cost 100k -> bpc 3000
+                _ => 0,
+            };
+        }
+        0
+    }
+
+    extern "C" fn stub_resolve_manufactory(db: usize, trade_good: usize) -> usize {
+        let begin = unsafe { *((db + BY_INDEX) as *const *const usize) };
+        if trade_good == 0xdead {
+            unsafe { *begin.add(4) } // textile at index 4
+        } else {
+            unsafe { *begin } // index 0 placeholder
+        }
+    }
+
+    #[test]
+    fn catalog_and_candidates_rank_by_benefit_per_cost_support_subjects_and_resolve_manufactories() {
+        extern "C" fn stub_base_tax(_: usize, out: usize, province: usize) -> usize {
+            unsafe { *(out as *mut i32) = *((province + field::BASE_TAX) as *const i32) };
+            out
+        }
+        extern "C" fn stub_base_prod(_: usize, out: usize, province: usize) -> usize {
+            unsafe { *(out as *mut i32) = *((province + field::BASE_PRODUCTION) as *const i32) };
+            out
+        }
+        extern "C" fn stub_base_mp(_: usize, out: usize, province: usize) -> usize {
+            unsafe { *(out as *mut i32) = *((province + field::BASE_MANPOWER) as *const i32) };
+            out
+        }
+
+        let image = Image::new();
+        image
+            .strings()
+            .function(CAN_BUILD.rva(), can_build as *const ())
+            .function(PRICE.rva(), stub_price as *const ())
+            .function(BUILDING_NAME.rva(), stub_building_name as *const ())
+            .function(BENEFIT.rva(), stub_benefit as *const ())
+            .function(RESOLVE_MANUFACTORY.rva(), stub_resolve_manufactory as *const ())
+            .function(0x6de7a0, stub_base_tax as *const ())
+            .function(0x6de830, stub_base_prod as *const ())
+            .function(0x6de8c0, stub_base_mp as *const ());
+
+        let make_building = |index: u32, key: &str, cost: i32, obsoletes: u64, goods: i32, excluded: u8| {
+            Object::new(NOT_GENERIC_MANUFACTORY + 8)
+                .u32(fields::INDEX, index)
+                .u64(OBSOLETES, obsoletes)
+                .string(fields::NAME, key)
+                .i32(BASE_COST, cost)
+                .i32(MANUFACTORY_GOODS_COUNT, goods)
+                .u8(NOT_GENERIC_MANUFACTORY, excluded)
+        };
+        let none = make_building(0, "", 0, 0, 0, 0);
+        let workshop = make_building(1, "workshop", 100_000, 0, 0, 0);
+        let counting = make_building(2, "counting_house", 400_000, workshop.at() as u64, 0, 0);
+        let furnace = make_building(3, "furnace", 500_000, 0, 1, 1);
+        let textile = make_building(4, "textile", 500_000, 0, 2, 0);
+        let database = Object::new(BY_INDEX + 16).vector(
+            BY_INDEX,
+            &[none.at() as u64, workshop.at() as u64, counting.at() as u64, furnace.at() as u64, textile.at() as u64],
+        );
+        image.u64(DATABASE, database.at() as u64);
+
+        let provinces = Provinces::new(&image, 4);
+        provinces.owner(1, tur()).i32(1, field::BASE_TAX, 5_000).u64(1, field::TRADE_GOOD, 0xdead);
+        provinces.owner(2, byz()).i32(2, field::BASE_TAX, 8_000).u64(2, field::TRADE_GOOD, 0xbeef);
+        provinces.owner(3, tur()).i32(3, field::BASE_TAX, 12_000).u64(3, field::TRADE_GOOD, 0xdead);
+
+        let player = Object::country(tur(), country::SUBJECTS + 24).i32(country::TREASURY, 75_000).vector(country::SUBJECTS, &[byz().0]);
+        let countries = Object::countries(&[&player]);
+        let session = buffers::session(image.memory(), provinces.world(), tur(), player.at(), countries.at(), Caller::Remote(As::Player));
+
+        let cat = catalog(session).unwrap();
+        assert_eq!(cat.len(), 4);
+        assert_eq!(cat[0], BuildingDefinition { building: "workshop".into(), name: "Loc(workshop)".into(), base_cost: 100_000, obsoletes: None, is_manufactory: false });
+        assert_eq!(cat[1].obsoletes.as_deref(), Some("workshop"));
+        assert!(!cat[2].is_manufactory, "furnace has NOT_GENERIC_MANUFACTORY set");
+        assert!(cat[3].is_manufactory);
+
+        // Player-only workshop: province 1 (bpc 4000, cost 50k <= 75k -> can=true) beats province 3 (bpc 3000, cost 100k > 75k -> can=false, can_ignore_treasury=true).
+        let own = candidates(session, args::Candidates { building: "workshop".into(), include_subjects: Some(false) }).unwrap();
+        assert_eq!(own.treasury, 75_000);
+        let summary: Vec<_> = own.candidates.iter().map(|c| (c.province.0, c.can, c.can_ignore_treasury, c.cost, c.benefit_per_cost)).collect();
+        assert_eq!(summary, [(1, true, true, 50_000, 4_000), (3, false, true, 100_000, 3_000)]);
+
+        // Including subjects puts BYZ province 2 (bpc 5000) first.
+        let with_sub = candidates(session, args::Candidates { building: "workshop".into(), include_subjects: Some(true) }).unwrap();
+        let ids: Vec<_> = with_sub.candidates.iter().map(|c| (c.province.0, c.owner)).collect();
+        assert_eq!(ids, [(2, CountryTag(*b"BYZ")), (1, CountryTag(*b"TUR")), (3, CountryTag(*b"TUR"))]);
+
+        // Generic manufactory resolves only provinces with matching trade good (1 and 3 -> textile), skipping 2.
+        let mfg = candidates(session, args::Candidates { building: "manufactory".into(), include_subjects: Some(true) }).unwrap();
+        let mfg_ids: Vec<_> = mfg.candidates.iter().map(|c| (c.province.0, c.resolved_building.as_str())).collect();
+        assert_eq!(mfg_ids, [(1, "textile"), (3, "textile")]);
+
+        // Unknown building key is rejected as invalid_argument.
+        let err = candidates(session, args::Candidates { building: "nonexistent".into(), include_subjects: None }).unwrap_err();
+        assert_eq!(err.status, Status::InvalidArgument);
+
+        drop((none, workshop, counting, furnace, textile, database, provinces, player, countries, image));
+    }
+
+    #[test]
+    fn parse_building_panel_gui_extracts_banners_labels_arrows_and_mod_slots() {
+        let gui = r#"
+        guiTypes = {
+            windowType = {
+                name = "new_buildings_entry2"
+                position = { x = 0 y = 0 }
+                size = { x = 400 y = 480 }
+                iconType = { name = "trade_banner" position = { x = 4 y = 0 } spriteType = "GFX_banner_left_3" }
+                instantTextBoxType = { name = "title_trade" position = { x = 44 y = 9 } maxWidth = 120 maxHeight = 18 text = "TRADE" }
+                iconType = { name = "trade_icon" spriteType = "GFX_macro_buildings_category_strip" position = { x = 15 y = 3 } frame = 1 }
+                checkboxType = { name = "build_marketplace" position = { x = 9 y = 32 } quadTextureSprite = "GFX_courthouse_muslimgfx" }
+                instantTextBoxType = { name = "marketplace_cost" position = { x = 9 y = 82 } text = "2000" }
+                iconType = { name = "arrow" position = { x = 53 y = 41 } spriteType = "GFX_building_upgrade_icon" }
+                checkboxType = { name = "build_custom_canal" position = { x = 61 y = 32 } quadTextureSprite = "GFX_courthouse_muslimgfx" }
+                checkboxType = { name = "build_removed_building" position = { x = 113 y = 32 } quadTextureSprite = "GFX_courthouse_muslimgfx" }
+                checkboxType = { name = "build_manufactory" position = { x = 9 y = 420 } quadTextureSprite = "GFX_courthouse_muslimgfx" }
+                iconType = { name = "current_building" spriteType = "GFX_unitpanel_button_large_glow" position = { x = 0 y = 0 } }
+            }
+        }
+        "#;
+        let valid: HashSet<String> = ["marketplace", "custom_canal"].into_iter().map(String::from).collect();
+        let panel = parse_building_panel_gui(gui, &valid, &|k| format!("Loc({k})")).unwrap();
+        assert_eq!(panel.icons.len(), 3, "current_building glow is skipped");
+        assert_eq!(panel.icons[0], BuildingPanelIcon { sprite: "GFX_banner_left_3".into(), frame: 1, x: 4, y: 0 });
+        assert_eq!(panel.labels.len(), 1, "cost placeholders are skipped");
+        assert_eq!(panel.labels[0].text, "Loc(TRADE)");
+        let keys: Vec<_> = panel.slots.iter().map(|s| (s.building.as_str(), s.sprite.as_str(), s.x, s.y)).collect();
+        assert_eq!(
+            keys,
+            [
+                ("marketplace", "GFX_marketplace", 9, 32),
+                ("custom_canal", "GFX_custom_canal", 61, 32),
+                ("manufactory", "GFX_manufactory", 9, 420),
+            ]
+        );
     }
 }

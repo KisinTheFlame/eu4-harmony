@@ -338,6 +338,9 @@ game.window = setmetatable({
   close = function(name)
     set_window("close", name)
   end,
+  define = function(name, spec)
+    set_window("define", name, nil, nil, spec)
+  end,
 }, {
   __index = function(_, window)
     return setmetatable({}, {

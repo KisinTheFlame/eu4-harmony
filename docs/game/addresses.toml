@@ -603,11 +603,17 @@
 "0x1dc973" = { kind = "code", notes = ["game/military/recruiting.md"] }
 "0x1dcff0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1dd060" = { kind = "function", name = "battle deleting destructor", notes = ["game/interface/main-menu.md"] }
-"0x1e52c0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0x1e0290" = { kind = "function", name = "CBuilding::GetName", notes = ["game/provinces/province-view.md"] }
+"0x1e03f0" = { kind = "function", notes = ["game/provinces/province-view.md"] }
+"0x1e52c0" = { kind = "function", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
 "0x1e5390" = { kind = "function", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
 "0x1e5500" = { kind = "function", notes = ["game/program/startup.md"] }
 "0x1e5ea6" = { kind = "code", notes = ["game/provinces/provinces.md"] }
+"0x1ea740" = { kind = "function", name = "CBuilding::GetMacrobuilderBenefit", notes = ["game/provinces/province-view.md"] }
 "0x1ed4aa" = { kind = "code", notes = ["game/scripts/triggers.md"] }
+"0x1eda10" = { kind = "function", name = "CBuildingDatabase::GetManufactoryForTradeGood", notes = ["game/provinces/province-view.md"] }
+"0x1eda2d" = { kind = "code", notes = ["game/provinces/province-view.md"] }
+"0x1eda62" = { kind = "code", notes = ["game/provinces/province-view.md"] }
 "0x1eebc0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1ef660" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x1f6b20" = { kind = "function", notes = ["game/scripts/scripts.md"] }
@@ -1161,6 +1167,8 @@
 "0x3296b0" = { kind = "function", name = "modifiers copy", notes = ["game/interface/main-menu.md"] }
 "0x329f70" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x32a420" = { kind = "function", name = "building price", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
+"0x32a436" = { kind = "code", notes = ["game/provinces/province-view.md"] }
+"0x32a445" = { kind = "code", notes = ["game/provinces/province-view.md"] }
 "0x32a920" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x32acb0" = { kind = "function", name = "build check", notes = ["game/provinces/province-view.md", "game/provinces/provinces.md"] }
 "0x32e2d0" = { kind = "leaf", name = "idea group slot free", notes = ["game/countries/countries.md", "game/countries/government.md"] }
@@ -4799,6 +4807,7 @@
 "0x11c4390" = { kind = "function", notes = ["game/day/time.md"] }
 "0x11c76f0" = { kind = "function", notes = ["game/military/leaders.md"] }
 "0x11c78b9" = { kind = "code", notes = ["game/military/leaders.md"] }
+"0x1201380" = { kind = "function", name = "CMacroBuildInterface::UpdateBuildingProvinces", notes = ["game/provinces/province-view.md"] }
 "0x1206de0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x1206e80" = { kind = "code", name = "missionary upkeep factor", notes = ["game/diplomacy/envoys.md"] }
 "0x1219c24" = { kind = "code", notes = ["game/provinces/provinces.md"] }

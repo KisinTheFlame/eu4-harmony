@@ -695,7 +695,8 @@ fn one_text_description_reaches_window_row_host_and_popup_fields_without_aliasin
     "#;
     let (e, host) = load_texts("shared-visible-text", main, &[("COUNT", "§YCount $N$§!\nReady")]).unwrap();
     let expected = Text::declaration(&serde_json::json!({"key":"COUNT","values":{"N":3}}), &|_| true).unwrap();
-    let window = &e.windows()[0];
+    let windows = e.windows();
+    let window = &windows[0];
     assert_eq!(window.title.as_ref(), Some(&expected));
     assert!(matches!(&window.widgets[0].kind, layout::Kind::Text { text: Some(text), .. } if text == &expected));
     assert!(matches!(&window.widgets[1].kind, layout::Kind::Button { text: Some(text), .. } if text == &expected));

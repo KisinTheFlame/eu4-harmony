@@ -161,7 +161,7 @@ impl FakeMod {
         let extension = eu4_harmony_lua::open(0, &m, fake.clone())?;
         {
             let mut store = fake.store();
-            store.windows.declare(extension.index(), &source.manifest.id, extension.windows());
+            store.windows.declare(extension.index(), &source.manifest.id, &extension.windows());
             if !layout.ui.is_empty() {
                 store.hosted.declare(extension.index(), report.elements.into_iter().map(|e| (e.name, e.kind.is_button())));
             }
@@ -958,7 +958,7 @@ impl Host for Fake {
         let mut store = self.store();
         store.hosted.forget(extension);
         store.map = None;
-        store.windows.declare(extension, new.id(), new.windows());
+        store.windows.declare(extension, new.id(), &new.windows());
     }
 }
 
