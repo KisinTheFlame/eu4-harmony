@@ -21,7 +21,7 @@
 //! `PHYSFS_read`, and `PHYSFS_close`, handing the cached bytes directly to the
 //! game's own decoder (`0x16cc6e0`), D3D9 upload, transparency mask builder,
 //! and cleanup code. Consumed entries are freed immediately, and any unconsumed
-//! entries expire automatically after 15 seconds.
+//! entries expire automatically after 20 seconds of inactivity.
 use crate::loading_times::SAVE_READ as SAVE_READ_5CF740;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
@@ -35,7 +35,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const WORLD_INIT_81AB20: usize = 0x81ab20;
@@ -72,7 +72,7 @@ const SPRITE_ENTRY_TEX2_PTR: usize = 0x88;
 
 const MAX_TEXTURE_FILE_BYTES: usize = 0x1000000; // 16 MiB (matches 0x16c2cb7)
 const MAX_CACHE_TOTAL_BYTES: usize = 96 * 1024 * 1024;
-const CACHE_TTL: Duration = Duration::from_secs(15);
+const CACHE_TTL: Duration = Duration::from_secs(20);
 const PRELOAD_WORKERS: usize = 2;
 
 type WorldInitFn = unsafe extern "C" fn(usize);
@@ -99,18 +99,90 @@ struct PreloadedTexture {
 struct PreloadState {
     entries: HashMap<String, PreloadedTexture>,
     total_bytes: usize,
-    created_at: Option<Instant>,
+    touched_at: Option<Instant>,
+    consumed_any: bool,
+    active_save_reads: usize,
     cancel: Option<Arc<AtomicBool>>,
 }
 
 impl PreloadState {
     fn new() -> Self {
-        Self { entries: HashMap::new(), total_bytes: 0, created_at: None, cancel: None }
+        Self { entries: HashMap::new(), total_bytes: 0, touched_at: None, consumed_any: false, active_save_reads: 0, cancel: None }
     }
 }
 
-static PRELOAD: LazyLock<Mutex<PreloadState>> = LazyLock::new(|| Mutex::new(PreloadState::new()));
-static PRELOAD_NON_EMPTY: AtomicBool = AtomicBool::new(false);
+struct PreloadStore {
+    state: Mutex<PreloadState>,
+    wake: Condvar,
+    non_empty: AtomicBool,
+}
+
+impl PreloadStore {
+    fn new() -> Self {
+        Self { state: Mutex::new(PreloadState::new()), wake: Condvar::new(), non_empty: AtomicBool::new(false) }
+    }
+
+    fn reap_after_ttl(&self, cancel: &AtomicBool, active_readers: &AtomicUsize, gate: &eu4_harmony_core_base::ShutdownGate, ttl: Duration) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancel.load(Ordering::Acquire) || gate.is_shutting_down() {
+                return;
+            }
+            if active_readers.load(Ordering::Acquire) > 0 || st.active_save_reads > 0 {
+                st = self.wake.wait(st).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            if st.entries.is_empty() {
+                if !st.consumed_any {
+                    st.touched_at = None;
+                }
+                return;
+            }
+            let Some(touched) = st.touched_at else {
+                return;
+            };
+            let Some(wait) = ttl.checked_sub(touched.elapsed()).filter(|w| !w.is_zero()) else {
+                if let Some(c) = st.cancel.take() {
+                    c.store(true, Ordering::Release);
+                }
+                st.entries.clear();
+                st.entries.shrink_to_fit();
+                st.total_bytes = 0;
+                st.touched_at = None;
+                st.consumed_any = false;
+                self.non_empty.store(false, Ordering::Release);
+                return;
+            };
+            let (guard, _) = self.wake.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner());
+            st = guard;
+        }
+    }
+
+    fn clear(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old) = st.cancel.take() {
+            old.store(true, Ordering::Release);
+        }
+        st.entries.clear();
+        st.entries.shrink_to_fit();
+        st.total_bytes = 0;
+        st.touched_at = None;
+        st.consumed_any = false;
+        self.non_empty.store(false, Ordering::Release);
+        self.wake.notify_all();
+    }
+
+    fn finish_save_read(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.active_save_reads = st.active_save_reads.saturating_sub(1);
+        if st.touched_at.is_some() {
+            st.touched_at = Some(Instant::now());
+        }
+        self.wake.notify_all();
+    }
+}
+
+static PRELOAD: LazyLock<PreloadStore> = LazyLock::new(PreloadStore::new);
 
 /// Gates preload worker threads against `PHYSFS_deinit` so no background
 /// thread calls `PHYSFS_*` during or after shutdown teardown.
@@ -126,6 +198,7 @@ pub fn begin_shutdown() {
 /// Cancels active UI texture preload workers and waits up to `limit` for them
 /// to exit before `PHYSFS_deinit`. Returns `true` when no worker remains active.
 pub fn shutdown(limit: Duration) -> bool {
+    WORKERS.begin_shutdown();
     clear_preload();
     WORKERS.shutdown_and_wait(limit)
 }
@@ -153,7 +226,7 @@ fn points() -> Vec<Point> {
             "save read entry for early UI texture preload",
             1,
             Some(on_save_read_start),
-            None,
+            Some(on_save_read_end),
         ),
         Point::mid_hook(
             LOAD_TEXTURE_CHECK,
@@ -360,68 +433,127 @@ unsafe fn collect_unloaded_ui_textures_from_db(db: usize) -> Vec<(String, String
     eager
 }
 
+struct ReaderGuard {
+    active_readers: Arc<AtomicUsize>,
+}
+
+impl Drop for ReaderGuard {
+    fn drop(&mut self) {
+        if self.active_readers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // Take the state mutex before notifying so the reaper cannot miss
+            // the `active_readers == 0` transition, and refresh the idle clock
+            // so the TTL window starts once background reading finishes.
+            let mut st = PRELOAD.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.touched_at.is_some() {
+                st.touched_at = Some(Instant::now());
+            }
+            PRELOAD.wake.notify_all();
+        }
+    }
+}
+
 fn start_background_preload(paths: Vec<(String, String)>) {
     if paths.is_empty() {
         return;
     }
     let cancel = Arc::new(AtomicBool::new(false));
+    let stop_reading = Arc::new(AtomicBool::new(false));
     {
-        let mut st = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = PRELOAD.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = st.cancel.take() {
             old.store(true, Ordering::Release);
         }
         st.entries.clear();
         st.total_bytes = 0;
-        st.created_at = Some(Instant::now());
+        st.touched_at = Some(Instant::now());
+        st.consumed_any = false;
         st.cancel = Some(cancel.clone());
-        PRELOAD_NON_EMPTY.store(false, Ordering::Release);
+        PRELOAD.non_empty.store(false, Ordering::Release);
+        PRELOAD.wake.notify_all();
     }
 
     let paths = Arc::new(paths);
     let next = Arc::new(AtomicUsize::new(0));
+    // Hold one sentinel reader count across the spawn loop so an early-finishing
+    // worker 0 cannot observe `active_readers == 0` before worker 1 is spawned.
+    let active_readers = Arc::new(AtomicUsize::new(1));
+    let spawn_guard = ReaderGuard { active_readers: active_readers.clone() };
     let worker_count = PRELOAD_WORKERS.min(paths.len());
+    let mut reaper_assigned = false;
 
     for i in 0..worker_count {
         let Some(lease) = WORKERS.try_enter() else {
-            return;
+            break;
         };
+        let is_reaper = !reaper_assigned;
         let paths = paths.clone();
         let next = next.clone();
         let cancel = cancel.clone();
-        let _ = std::thread::Builder::new().name(format!("eu4-harmony ui-tex {i}")).spawn(move || {
+        let stop_reading = stop_reading.clone();
+        let worker_readers = active_readers.clone();
+        active_readers.fetch_add(1, Ordering::AcqRel);
+        let spawned = std::thread::Builder::new().name(format!("eu4-harmony ui-tex {i}")).spawn(move || {
             let _lease = lease;
-            eu4_harmony_core_base::guarded("ui texture preload worker", || loop {
-                if cancel.load(Ordering::Acquire) || WORKERS.is_shutting_down() {
-                    return;
-                }
-                let idx = next.fetch_add(1, Ordering::Relaxed);
-                if idx >= paths.len() {
-                    return;
-                }
-                let (key, raw) = &paths[idx];
-                let Some(resolved) = (unsafe { resolve_via_physfs(raw) }) else {
-                    continue;
-                };
-                if cancel.load(Ordering::Acquire) || WORKERS.is_shutting_down() {
-                    return;
-                }
-                let Some(bytes) = (unsafe { read_physfs_file(&resolved) }) else {
-                    continue;
-                };
-                let size = bytes.len();
-                let mut st = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
-                if cancel.load(Ordering::Acquire) || WORKERS.is_shutting_down() {
-                    return;
-                }
-                if st.total_bytes.saturating_add(size) > MAX_CACHE_TOTAL_BYTES {
-                    cancel.store(true, Ordering::Release);
-                    return;
-                }
-                st.total_bytes += size;
-                st.entries.insert(key.clone(), PreloadedTexture { resolved_path: resolved, bytes });
-                PRELOAD_NON_EMPTY.store(true, Ordering::Release);
-            });
+            {
+                let _reader_guard = ReaderGuard { active_readers: worker_readers.clone() };
+                eu4_harmony_core_base::guarded("ui texture preload worker", || loop {
+                    if cancel.load(Ordering::Acquire) || stop_reading.load(Ordering::Acquire) || WORKERS.is_shutting_down() {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= paths.len() {
+                        break;
+                    }
+                    let (key, raw) = &paths[idx];
+                    let Some(resolved) = (unsafe { resolve_via_physfs(raw) }) else {
+                        continue;
+                    };
+                    if cancel.load(Ordering::Acquire) || stop_reading.load(Ordering::Acquire) || WORKERS.is_shutting_down() {
+                        break;
+                    }
+                    let Some(bytes) = (unsafe { read_physfs_file(&resolved) }) else {
+                        continue;
+                    };
+                    let size = bytes.len();
+                    let mut st = PRELOAD.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if cancel.load(Ordering::Acquire) || stop_reading.load(Ordering::Acquire) || WORKERS.is_shutting_down() {
+                        break;
+                    }
+                    if st.total_bytes.saturating_add(size) > MAX_CACHE_TOTAL_BYTES {
+                        stop_reading.store(true, Ordering::Release);
+                        break;
+                    }
+                    st.total_bytes += size;
+                    st.entries.insert(key.clone(), PreloadedTexture { resolved_path: resolved, bytes });
+                    PRELOAD.non_empty.store(true, Ordering::Release);
+                });
+            }
+            if is_reaper {
+                eu4_harmony_core_base::guarded("ui texture preload reaper", || {
+                    PRELOAD.reap_after_ttl(&cancel, &worker_readers, &WORKERS, CACHE_TTL);
+                });
+            }
         });
+        if spawned.is_ok() {
+            if is_reaper {
+                reaper_assigned = true;
+            }
+        } else if active_readers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let _st = PRELOAD.state.lock().unwrap_or_else(|e| e.into_inner());
+            PRELOAD.wake.notify_all();
+        }
+    }
+
+    drop(spawn_guard);
+
+    if !reaper_assigned {
+        // No worker thread started; drop the empty batch's timestamp so later
+        // preload triggers do not treat it as an active preload.
+        let mut st = PRELOAD.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.cancel.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+            st.cancel = None;
+            st.touched_at = None;
+        }
     }
 }
 
@@ -429,15 +561,7 @@ fn start_background_preload(paths: Vec<(String, String)>) {
 /// world reset so returning to the main menu or switching saves never retains
 /// stale preload memory.
 pub(crate) fn clear_preload() {
-    let mut st = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(old) = st.cancel.take() {
-        old.store(true, Ordering::Release);
-    }
-    st.entries.clear();
-    st.entries.shrink_to_fit();
-    st.total_bytes = 0;
-    st.created_at = None;
-    PRELOAD_NON_EMPTY.store(false, Ordering::Release);
+    PRELOAD.clear();
     let _ = PENDING_BYTES.try_with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
             *slot = None;
@@ -446,16 +570,22 @@ pub(crate) fn clear_preload() {
 }
 
 fn reuse_recent_preload(refresh_ttl: bool) -> bool {
-    let mut st = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
-    let recent = st.created_at.is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+    let mut st = PRELOAD.state.lock().unwrap_or_else(|e| e.into_inner());
+    let recent = st.touched_at.is_some_and(|t| t.elapsed() < CACHE_TTL);
     if recent && refresh_ttl {
-        st.created_at = Some(Instant::now());
+        st.touched_at = Some(Instant::now());
+        PRELOAD.wake.notify_all();
     }
     recent
 }
 
 fn on_save_read_start(call: &mut Call) {
-    if reuse_recent_preload(false) {
+    let reuse = {
+        let mut st = PRELOAD.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.active_save_reads = st.active_save_reads.saturating_add(1);
+        st.touched_at.is_some_and(|t| t.elapsed() < CACHE_TTL)
+    };
+    if reuse {
         return;
     }
     let m = call.memory();
@@ -470,6 +600,13 @@ fn on_save_read_start(call: &mut Call) {
     }
 }
 
+fn on_save_read_end(_call: &mut Call) {
+    // Slow-disk / overhaul-mod save parsing in `0x5cf740` can exceed `CACHE_TTL`;
+    // `active_save_reads` pauses TTL reaping during `0x5cf740`, and finishing
+    // refreshes the idle clock for the upcoming UI build (`0x81af10` / `0x81ab20`).
+    PRELOAD.finish_save_read();
+}
+
 #[called_by_game]
 unsafe extern "C" fn world_init_with_preload(idler: usize) {
     eu4_harmony_core_base::guarded("ui texture preload start", || {
@@ -482,7 +619,7 @@ unsafe extern "C" fn world_init_with_preload(idler: usize) {
 }
 
 unsafe fn try_preload_hit(path_str_ptr: usize, ret_slot: usize, file_slot: usize, tmp_str: usize) -> usize {
-    if !PRELOAD_NON_EMPTY.load(Ordering::Acquire) {
+    if !PRELOAD.non_empty.load(Ordering::Acquire) {
         return 0;
     }
     let raw_bytes = unsafe { game_string::text(path_str_ptr as *const u8) };
@@ -492,24 +629,32 @@ unsafe fn try_preload_hit(path_str_ptr: usize, ret_slot: usize, file_slot: usize
     let key = normalize_key(raw_str);
 
     let entry = {
-        let mut st = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(created) = st.created_at {
-            if created.elapsed() > CACHE_TTL {
-                if let Some(c) = st.cancel.take() {
-                    c.store(true, Ordering::Release);
+        let mut st = PRELOAD.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.active_save_reads == 0 {
+            if let Some(touched) = st.touched_at {
+                if touched.elapsed() > CACHE_TTL {
+                    if let Some(c) = st.cancel.take() {
+                        c.store(true, Ordering::Release);
+                    }
+                    st.entries.clear();
+                    st.entries.shrink_to_fit();
+                    st.total_bytes = 0;
+                    st.touched_at = None;
+                    st.consumed_any = false;
+                    PRELOAD.non_empty.store(false, Ordering::Release);
+                    PRELOAD.wake.notify_all();
+                    return 0;
                 }
-                st.entries.clear();
-                st.total_bytes = 0;
-                st.created_at = None;
-                PRELOAD_NON_EMPTY.store(false, Ordering::Release);
-                return 0;
             }
         }
         let taken = st.entries.remove(&key);
         if let Some(ref t) = taken {
             st.total_bytes = st.total_bytes.saturating_sub(t.bytes.len());
+            st.touched_at = Some(Instant::now());
+            st.consumed_any = true;
             if st.entries.is_empty() {
-                PRELOAD_NON_EMPTY.store(false, Ordering::Release);
+                PRELOAD.non_empty.store(false, Ordering::Release);
+                PRELOAD.wake.notify_all();
             }
         }
         taken
@@ -613,5 +758,76 @@ mod tests {
         assert_eq!(normalize_key(r"/gfx\\接口//图标_é.DDS"), "gfx/接口/图标_é.dds");
         assert_eq!(stem_without_file_extension("gfx/interface/v1.37/icon"), None);
         assert_eq!(stem_without_file_extension("gfx/interface/v1.37/icon.png"), Some("gfx/interface/v1.37/icon"));
+    }
+    #[test]
+    fn reap_after_ttl_pauses_during_save_read_frees_idle_and_wakes_on_clear() {
+        let store = PreloadStore::new();
+        let gate = eu4_harmony_core_base::ShutdownGate::new();
+        let readers = AtomicUsize::new(0);
+
+        // 1. Active save read pauses TTL expiration until `finish_save_read` runs.
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut st = store.state.lock().unwrap();
+            st.entries.insert("gfx/interface/test.dds".into(), PreloadedTexture { resolved_path: "gfx/interface/test.dds".into(), bytes: vec![1, 2, 3, 4] });
+            st.total_bytes = 4;
+            st.touched_at = Some(Instant::now());
+            st.active_save_reads = 1;
+            st.cancel = Some(cancel.clone());
+            store.non_empty.store(true, Ordering::Release);
+        }
+        std::thread::scope(|s| {
+            let store_ref = &store;
+            let cancel_ref = &cancel;
+            let readers_ref = &readers;
+            let gate_ref = &gate;
+            let reaper = s.spawn(move || store_ref.reap_after_ttl(cancel_ref, readers_ref, gate_ref, Duration::from_millis(30)));
+            std::thread::sleep(Duration::from_millis(60));
+            // Still retained because the save read has not finished yet.
+            assert!(!store.state.lock().unwrap().entries.is_empty());
+            store.finish_save_read();
+            reaper.join().unwrap();
+        });
+        {
+            let st = store.state.lock().unwrap();
+            assert!(st.entries.is_empty());
+            assert_eq!(st.total_bytes, 0);
+            assert!(st.touched_at.is_none());
+            assert!(!store.non_empty.load(Ordering::Acquire));
+        }
+
+        // 2. Clearing preload wakes a waiting reaper immediately rather than blocking for the full TTL.
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        {
+            let mut st = store.state.lock().unwrap();
+            st.entries.insert("gfx/interface/test2.dds".into(), PreloadedTexture { resolved_path: "gfx/interface/test2.dds".into(), bytes: vec![5; 8] });
+            st.total_bytes = 8;
+            st.touched_at = Some(Instant::now());
+            st.cancel = Some(cancel2.clone());
+            store.non_empty.store(true, Ordering::Release);
+        }
+        let started = Instant::now();
+        std::thread::scope(|s| {
+            let store_ref = &store;
+            let cancel_ref = &cancel2;
+            let readers_ref = &readers;
+            let gate_ref = &gate;
+            let reaper = s.spawn(move || store_ref.reap_after_ttl(cancel_ref, readers_ref, gate_ref, Duration::from_secs(10)));
+            std::thread::sleep(Duration::from_millis(20));
+            store.clear();
+            reaper.join().unwrap();
+        });
+        assert!(started.elapsed() < Duration::from_secs(2), "clear should wake reaper promptly");
+
+        // 3. Empty batch with no consumed textures clears its stale timestamp.
+        let cancel3 = Arc::new(AtomicBool::new(false));
+        {
+            let mut st = store.state.lock().unwrap();
+            st.touched_at = Some(Instant::now());
+            st.consumed_any = false;
+            st.cancel = Some(cancel3.clone());
+        }
+        store.reap_after_ttl(&cancel3, &readers, &gate, Duration::from_secs(10));
+        assert!(store.state.lock().unwrap().touched_at.is_none());
     }
 }
