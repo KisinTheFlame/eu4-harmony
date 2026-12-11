@@ -134,6 +134,16 @@ pub fn on_world_reset() {
     loading::ui_textures::clear_preload();
     loading::if_else_chain::invalidate();
     loading::font_parse::clear_cache();
+    loading::save_parse::clear_tag_cache();
+    loading::children::clear_current_thread();
+}
+
+/// Releases load-scoped transient caches once a ready in-game frame has
+/// completed rendering (so unconsumed UI texture preload bytes release
+/// immediately without interfering with main-menu setup transitions).
+#[inline]
+pub fn on_game_frame() {
+    loading::ui_textures::clear_preload_if_active();
 }
 
 /// Returns the current monotonic world generation (always `>= 1`).

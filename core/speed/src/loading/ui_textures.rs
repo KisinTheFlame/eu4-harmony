@@ -71,7 +71,7 @@ const SPRITE_ENTRY_TEX1_PTR: usize = 0x80;
 const SPRITE_ENTRY_TEX2_PTR: usize = 0x88;
 
 const MAX_TEXTURE_FILE_BYTES: usize = 0x1000000; // 16 MiB (matches 0x16c2cb7)
-const MAX_CACHE_TOTAL_BYTES: usize = 96 * 1024 * 1024;
+const MAX_CACHE_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 const CACHE_TTL: Duration = Duration::from_secs(20);
 const PRELOAD_WORKERS: usize = 2;
 
@@ -115,11 +115,12 @@ struct PreloadStore {
     state: Mutex<PreloadState>,
     wake: Condvar,
     non_empty: AtomicBool,
+    active: AtomicBool,
 }
 
 impl PreloadStore {
     fn new() -> Self {
-        Self { state: Mutex::new(PreloadState::new()), wake: Condvar::new(), non_empty: AtomicBool::new(false) }
+        Self { state: Mutex::new(PreloadState::new()), wake: Condvar::new(), non_empty: AtomicBool::new(false), active: AtomicBool::new(false) }
     }
 
     fn reap_after_ttl(&self, cancel: &AtomicBool, active_readers: &AtomicUsize, gate: &eu4_harmony_core_base::ShutdownGate, ttl: Duration) {
@@ -136,9 +137,11 @@ impl PreloadStore {
                 if !st.consumed_any {
                     st.touched_at = None;
                 }
+                self.active.store(false, Ordering::Release);
                 return;
             }
             let Some(touched) = st.touched_at else {
+                self.active.store(false, Ordering::Release);
                 return;
             };
             let Some(wait) = ttl.checked_sub(touched.elapsed()).filter(|w| !w.is_zero()) else {
@@ -151,6 +154,7 @@ impl PreloadStore {
                 st.touched_at = None;
                 st.consumed_any = false;
                 self.non_empty.store(false, Ordering::Release);
+                self.active.store(false, Ordering::Release);
                 return;
             };
             let (guard, _) = self.wake.wait_timeout(st, wait).unwrap_or_else(|e| e.into_inner());
@@ -169,6 +173,7 @@ impl PreloadStore {
         st.touched_at = None;
         st.consumed_any = false;
         self.non_empty.store(false, Ordering::Release);
+        self.active.store(false, Ordering::Release);
         self.wake.notify_all();
     }
 
@@ -469,6 +474,7 @@ fn start_background_preload(paths: Vec<(String, String)>) {
         st.consumed_any = false;
         st.cancel = Some(cancel.clone());
         PRELOAD.non_empty.store(false, Ordering::Release);
+        PRELOAD.active.store(true, Ordering::Release);
         PRELOAD.wake.notify_all();
     }
 
@@ -553,6 +559,7 @@ fn start_background_preload(paths: Vec<(String, String)>) {
         if st.cancel.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
             st.cancel = None;
             st.touched_at = None;
+            PRELOAD.active.store(false, Ordering::Release);
         }
     }
 }
@@ -567,6 +574,16 @@ pub(crate) fn clear_preload() {
             *slot = None;
         }
     });
+}
+
+/// Fast-path release invoked after a ready in-game frame completes so any
+/// unconsumed preloaded texture bytes (including in observe mode) are freed
+/// immediately without locking on steady-state frames.
+#[inline]
+pub(crate) fn clear_preload_if_active() {
+    if PRELOAD.active.load(Ordering::Acquire) {
+        clear_preload();
+    }
 }
 
 fn reuse_recent_preload(refresh_ttl: bool) -> bool {
@@ -642,6 +659,7 @@ unsafe fn try_preload_hit(path_str_ptr: usize, ret_slot: usize, file_slot: usize
                     st.touched_at = None;
                     st.consumed_any = false;
                     PRELOAD.non_empty.store(false, Ordering::Release);
+                    PRELOAD.active.store(false, Ordering::Release);
                     PRELOAD.wake.notify_all();
                     return 0;
                 }

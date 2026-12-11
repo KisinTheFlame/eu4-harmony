@@ -8,17 +8,19 @@
 //!    non-trivial syntax (signs, whitespace, hex, overflow).
 //! 2. `0x286120(country_mgr, out_tag, str_ptr, case_sensitive)`: vanilla hashes
 //!    3-character tags into 64 buckets (~22 entries each) and scans linearly
-//!    with CRT `_strnicmp`/`strncmp`. This replacement maintains a thread-local
-//!    flat `36^3` table indexed by `[0-9A-Z]{3}` invalidated on world resets or
-//!    country-count changes (`country_mgr + 0x100`), falling back to an inline
-//!    zero-CRT bucket scan for unusual tags or case collisions.
+//!    with CRT `_strnicmp`/`strncmp`. This replacement maintains one shared
+//!    lock-free `36^3` table via [`crate::hazard::HazardCell`] indexed by
+//!    `[0-9A-Z]{3}` invalidated on world resets or country-count changes
+//!    (`country_mgr + 0x100`), falling back to an inline zero-CRT bucket scan
+//!    for unusual tags or case collisions.
+use crate::hazard::HazardCell;
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::application::functions::CRT_SSCANF;
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use eu4_harmony_core_native::text_lexer::{self, TOKEN_SIZE, TOK_EOF};
-use std::cell::RefCell;
 use std::ffi::c_char;
+use std::sync::Mutex;
 
 const READ_U16_ARRAY: usize = 0x41efc0;
 const EXPAND_VAR_TOKEN: usize = 0x170aa00;
@@ -234,12 +236,8 @@ struct TagCache {
 }
 
 impl TagCache {
-    fn new() -> Self {
-        Self { world_gen: 0, mgr: 0, country_count: -1, table: vec![0u64; TAG_TABLE_LEN].into_boxed_slice() }
-    }
-
-    unsafe fn refresh(&mut self, world_gen: u64, mgr: usize, country_count: i32) {
-        self.table.fill(0);
+    unsafe fn build(world_gen: u64, mgr: usize, country_count: i32) -> Self {
+        let mut table = vec![0u64; TAG_TABLE_LEN].into_boxed_slice();
         for bucket in 0..64usize {
             let base = mgr + bucket * 0x18;
             let count = ((base + 0x154) as *const i32).read();
@@ -254,7 +252,7 @@ impl TagCache {
             for &tag in entries {
                 let bytes = tag.to_le_bytes();
                 if let Some(key) = encode_tag_key(bytes[0], bytes[1], bytes[2]) {
-                    let slot = &mut self.table[key];
+                    let slot = &mut table[key];
                     if *slot == 0 {
                         *slot = tag;
                     } else if *slot != tag {
@@ -263,14 +261,47 @@ impl TagCache {
                 }
             }
         }
-        self.world_gen = world_gen;
-        self.mgr = mgr;
-        self.country_count = country_count;
+        Self { world_gen, mgr, country_count, table }
     }
 }
 
-thread_local! {
-    static TAG_CACHE: RefCell<Option<TagCache>> = const { RefCell::new(None) };
+/// Shared lock-free tag lookup table across all threads (365 KiB total instead
+/// of one 365 KiB table per calling thread).
+static TAG_CACHE: HazardCell<TagCache> = HazardCell::new();
+static TAG_BUILD_LOCK: Mutex<()> = Mutex::new(());
+
+/// Releases the shared tag table on world reset so returning to the main menu
+/// retains zero stale country-tag memory.
+pub(crate) fn clear_tag_cache() {
+    let _guard = TAG_BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    TAG_CACHE.clear();
+}
+
+unsafe fn rebuild_tag_cache(world_gen: u64, mgr: usize, country_count: i32, key: usize) -> Option<u64> {
+    let (val, prev) = {
+        let _guard = TAG_BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::world_generation() != world_gen {
+            return None;
+        }
+        let cur_count = ((mgr + 0x100) as *const i32).read();
+        if cur_count != country_count || cur_count <= 0 {
+            return None;
+        }
+        if let Some(existing) = TAG_CACHE.pin() {
+            if existing.world_gen == world_gen && existing.mgr == mgr && existing.country_count == country_count {
+                return Some(existing.table[key]);
+            }
+        }
+        let built = Box::new(TagCache::build(world_gen, mgr, country_count));
+        if crate::world_generation() != world_gen || ((mgr + 0x100) as *const i32).read() != country_count {
+            return None;
+        }
+        let val = built.table[key];
+        let prev = TAG_CACHE.replace(Some(built));
+        (val, prev)
+    };
+    drop(prev);
+    Some(val)
 }
 
 /// Inline zero-CRT exact match of `0x286120`'s 64-bucket linear scan.
@@ -335,33 +366,32 @@ unsafe extern "C" fn lookup_tag(mgr: usize, out_tag: *mut u64, str_ptr: *const u
             let b1 = *str_ptr.add(1);
             let b2 = if b1 == 0 { 0 } else { *str_ptr.add(2) };
             if let Some(key) = encode_tag_key(b0, b1, b2) {
-                let world_gen = crate::world_generation();
                 let country_count = ((mgr + 0x100) as *const i32).read();
-                let cached = TAG_CACHE
-                    .try_with(|cell| {
-                        let Ok(mut slot) = cell.try_borrow_mut() else {
-                            return u64::MAX;
-                        };
-                        let cache = slot.get_or_insert_with(TagCache::new);
-                        if cache.world_gen != world_gen || cache.mgr != mgr || cache.country_count != country_count || country_count <= 0 {
-                            cache.refresh(world_gen, mgr, country_count);
-                        }
-                        cache.table[key]
-                    })
-                    .unwrap_or(u64::MAX);
-                if cached == 0 {
-                    EMPTY_TAG
-                } else if cached == u64::MAX {
+                if country_count <= 0 {
                     bucket_scan(mgr, str_ptr, case_sensitive)
-                } else if case_sensitive != 0 {
-                    let tb = cached.to_le_bytes();
-                    if tb[0] == b0 && tb[1] == b1 && tb[2] == b2 {
-                        cached
-                    } else {
-                        EMPTY_TAG
-                    }
                 } else {
-                    cached
+                    let world_gen = crate::world_generation();
+                    let hit = TAG_CACHE
+                        .pin()
+                        .and_then(|snap| (snap.world_gen == world_gen && snap.mgr == mgr && snap.country_count == country_count).then(|| snap.table[key]));
+                    let cached = match hit {
+                        Some(v) => v,
+                        None => rebuild_tag_cache(world_gen, mgr, country_count, key).unwrap_or(u64::MAX),
+                    };
+                    if cached == 0 {
+                        EMPTY_TAG
+                    } else if cached == u64::MAX {
+                        bucket_scan(mgr, str_ptr, case_sensitive)
+                    } else if case_sensitive != 0 {
+                        let tb = cached.to_le_bytes();
+                        if tb[0] == b0 && tb[1] == b1 && tb[2] == b2 {
+                            cached
+                        } else {
+                            EMPTY_TAG
+                        }
+                    } else {
+                        cached
+                    }
                 }
             } else {
                 bucket_scan(mgr, str_ptr, case_sensitive)
