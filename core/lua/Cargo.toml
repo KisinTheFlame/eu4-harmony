@@ -28,5 +28,8 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+[dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
+
 [lints]
 workspace = true

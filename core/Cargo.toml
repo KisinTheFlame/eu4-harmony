@@ -28,7 +28,6 @@ eu4-harmony-core-text = { path = "text" }
 eu4-harmony-core-tweaks = { path = "tweaks" }
 eu4-harmony-core-world = { path = "world" }
 eu4-harmony-folders = { path = "../folders" }
-eu4-harmony-loc = { path = "../loc" }
 eu4-harmony-logging = { path = "../logging" }
 eu4-harmony-remote = { path = "../remote" }
 serde = { workspace = true }
@@ -50,6 +49,7 @@ eu4-harmony-analysis = { path = "../analysis" }
 eu4-harmony-core-base = { path = "base", features = ["testing"] }
 eu4-harmony-core-native = { path = "native", features = ["testing"] }
 eu4-harmony-core-text = { path = "text", features = ["testing"] }
+eu4-harmony-loc = { path = "../loc" }
 
 [features]
 # Serves remote control on the test game's own pipe, the one

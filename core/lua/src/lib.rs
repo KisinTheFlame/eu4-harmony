@@ -1,11 +1,11 @@
 //! The core's side of the Lua host (`eu4_harmony_lua`,
 //! ADR extensions-are-lua-in-a-sandbox): loads every mod's extension at startup
-//! on [`LuaHost`], the running game, and calls its handlers at safe points.
+//! on `LuaHost`, the running game, and calls its handlers at safe points.
 //!
-//! [`LuaHost`] reaches the capability catalogue as the extension through one
+//! `LuaHost` reaches the capability catalogue as the extension through one
 //! seam (`eu4_harmony_core_capabilities::catalogue::Catalogue`), shared with remote
 //! control's engine (ADR one-capability-catalogue); interface elements, the
-//! map, texts, persistence, and notices go through a single [`Surface`] port.
+//! map, texts, persistence, and notices go through a single `Surface` port.
 //! Each extension's log is `eu4-harmony/logs/extension-<id>.log`, with bounded
 //! older segments beside it.
 #[macro_use]

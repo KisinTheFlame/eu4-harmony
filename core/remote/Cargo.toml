@@ -27,6 +27,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+eu4-harmony-core-base = { path = "../base", features = ["testing"] }
 eu4-harmony-core-capabilities = { path = "../capabilities", features = ["testing"] }
 eu4-harmony-core-native = { path = "../native" }
 eu4-harmony-core-render = { path = "../render" }
