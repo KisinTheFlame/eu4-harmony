@@ -189,6 +189,7 @@ version = "1.3.6"
 dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-core-base",
+ "eu4-harmony-core-capabilities",
  "eu4-harmony-core-dev",
  "eu4-harmony-core-fonts",
  "eu4-harmony-core-framework-ui",
@@ -224,6 +225,23 @@ dependencies = [
  "eu4-harmony-logging",
  "eu4-harmony-manifest",
  "miniz_oxide",
+ "windows-sys",
+]
+
+[[package]]
+name = "eu4-harmony-core-capabilities"
+version = "1.3.6"
+dependencies = [
+ "eu4-harmony-core-base",
+ "eu4-harmony-core-interface",
+ "eu4-harmony-core-native",
+ "eu4-harmony-core-render",
+ "eu4-harmony-core-session",
+ "eu4-harmony-core-text",
+ "eu4-harmony-core-world",
+ "eu4-harmony-folders",
+ "eu4-harmony-remote",
+ "serde_json",
  "windows-sys",
 ]
 

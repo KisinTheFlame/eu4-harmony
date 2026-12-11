@@ -15,11 +15,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Explicit allowed dependency list for each of the 4 in-crate production DAG
+/// Explicit allowed dependency list for each of the 3 in-crate production DAG
 /// nodes under `core/src/` (dependencies may name either another in-crate node
 /// or an extracted `core/*` crate registered in [`EXTRACTED_CRATE_DAG`]).
 const PRODUCTION_DAG: &[(&str, &[&str])] = &[
-    ("capabilities", &["base", "native", "render", "session", "interface", "world"]),
     ("lua", &["base", "interface", "session", "capabilities"]),
     ("remote", &["base", "capabilities"]),
     (
@@ -45,9 +44,6 @@ const PRODUCTION_DAG: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Test-only node allowed dependencies.
-const FAKE_GAME_ALLOWED: &[&str] = &["base", "native", "render", "session", "world", "capabilities", "remote"];
-
 fn src_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
 }
@@ -65,7 +61,10 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn is_test_only_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == "tests.rs" || name.ends_with("_test.rs") || name.ends_with("_tests.rs") || path.components().any(|c| c.as_os_str() == "tests")
+    name == "tests.rs"
+        || name.ends_with("_test.rs")
+        || name.ends_with("_tests.rs")
+        || path.components().any(|c| c.as_os_str().to_str().is_some_and(|s| s == "tests" || s.ends_with("_tests")))
 }
 
 /// Strips comments, string/char literals, and `#[cfg(test)]`-gated items/blocks
@@ -333,7 +332,7 @@ fn crate_targets(code: &str, root: &Path, file: &Path) -> BTreeSet<String> {
         if supers > 0 {
             let super_prefix = "super::".repeat(supers);
             for ident in prefixed_targets(code, super_prefix.as_bytes()) {
-                if PRODUCTION_DAG.iter().any(|&(node, _)| node == ident) || ident == "fake_game" {
+                if PRODUCTION_DAG.iter().any(|&(node, _)| node == ident) {
                     targets.insert(ident);
                 }
             }
@@ -377,8 +376,7 @@ fn top_level_nodes_match_dag_manifest() {
         let stem = name.strip_suffix(".rs").unwrap_or(&name).to_string();
         actual.insert(stem);
     }
-    let mut expected: BTreeSet<String> = PRODUCTION_DAG.iter().map(|(n, _)| (*n).to_string()).collect();
-    expected.insert("fake_game".to_string());
+    let expected: BTreeSet<String> = PRODUCTION_DAG.iter().map(|(n, _)| (*n).to_string()).collect();
     assert_eq!(actual, expected, "top-level entries under core/src/ must match the declared DAG nodes");
 }
 
@@ -423,7 +421,8 @@ fn production_imports_respect_dag_edges() {
         let mut files = Vec::new();
         collect_rs(&root.join(node), &mut files);
         for file in files {
-            if is_test_only_file(&file) {
+            let rel = file.strip_prefix(&root).unwrap();
+            if is_test_only_file(rel) {
                 continue;
             }
             let text = fs::read_to_string(&file).unwrap();
@@ -433,8 +432,7 @@ fn production_imports_respect_dag_edges() {
                     continue;
                 }
                 if !allowed.contains(target.as_str()) {
-                    let rel = file.strip_prefix(&root).unwrap().display();
-                    violations.push(format!("{node} ({rel}) -> {target}"));
+                    violations.push(format!("{node} ({}) -> {target}", rel.display()));
                 }
             }
         }
@@ -451,7 +449,7 @@ fn production_dag_has_no_unused_edges() {
         collect_rs(&root.join(node), &mut files);
         let mut used = BTreeSet::new();
         for file in files {
-            if is_test_only_file(&file) {
+            if is_test_only_file(file.strip_prefix(&root).unwrap()) {
                 continue;
             }
             let text = fs::read_to_string(&file).unwrap();
@@ -469,29 +467,6 @@ fn production_dag_has_no_unused_edges() {
         }
     }
     assert!(unused.is_empty(), "unused declared DAG edges:\n{}", unused.join("\n"));
-}
-
-#[test]
-fn fake_game_imports_respect_its_allowlist() {
-    let root = src_root();
-    let allowed: BTreeSet<&str> = FAKE_GAME_ALLOWED.iter().copied().collect();
-    let mut files = Vec::new();
-    collect_rs(&root.join("fake_game"), &mut files);
-    let mut violations = Vec::new();
-    for file in files {
-        let text = fs::read_to_string(&file).unwrap();
-        let cleaned = strip_non_production(&text);
-        for target in crate_targets(&cleaned, &root, &file) {
-            if target == "fake_game" {
-                continue;
-            }
-            if !allowed.contains(target.as_str()) {
-                let rel = file.strip_prefix(&root).unwrap().display();
-                violations.push(format!("fake_game ({rel}) -> {target}"));
-            }
-        }
-    }
-    assert!(violations.is_empty(), "fake_game dependency violations:\n{}", violations.join("\n"));
 }
 
 fn assert_submodules_acyclic(sub_root: &Path, crate_prefix: &[u8], label: &str) {
@@ -515,12 +490,12 @@ fn assert_submodules_acyclic(sub_root: &Path, crate_prefix: &[u8], label: &str) 
     let mut edges: BTreeMap<String, BTreeSet<String>> = all_nodes.iter().map(|n| (n.clone(), BTreeSet::new())).collect();
     for (module, files) in &modules {
         for file in files {
-            if is_test_only_file(file) {
+            let rel = file.strip_prefix(sub_root).unwrap();
+            if is_test_only_file(rel) {
                 continue;
             }
             let cleaned = strip_non_production(&fs::read_to_string(file).unwrap());
             // Count directory depth below `sub_root` to determine which `super::` chain resolves to it.
-            let rel = file.strip_prefix(sub_root).unwrap();
             let depth = rel.components().count();
             // `foo.rs` (depth 1) or `foo/mod.rs` (depth 2, file_name == "mod.rs"): 1 `super::` reaches `sub_root`.
             // `foo/bar.rs` (depth 2, file_name != "mod.rs"): 2 `super::` reach `sub_root`.
@@ -573,7 +548,8 @@ fn assert_submodules_acyclic(sub_root: &Path, crate_prefix: &[u8], label: &str) 
 
 #[test]
 fn capabilities_game_submodules_are_strictly_acyclic() {
-    assert_submodules_acyclic(&src_root().join("capabilities").join("game"), b"crate::capabilities::game::", "capabilities/game");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities").join("src").join("game");
+    assert_submodules_acyclic(&root, b"crate::game::", "capabilities/game");
 }
 
 #[test]
@@ -607,6 +583,7 @@ fn crate_root_exposes_only_bootstrap() {
 /// crate graph aligned with the core DAG.
 const EXTRACTED_CRATE_DAG: &[(&str, &[&str])] = &[
     ("base", &[]),
+    ("capabilities", &["base", "interface", "native", "render", "session", "world"]),
     ("dev", &["base", "native", "render", "world"]),
     ("fonts", &["base"]),
     ("framework_ui", &["base", "fonts", "render"]),

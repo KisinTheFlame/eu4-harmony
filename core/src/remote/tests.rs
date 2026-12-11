@@ -2,11 +2,12 @@
 //! scripted catalogue behind it: what the engine itself does with requests,
 //! whatever they ask. What a group of the catalogue does is tested with the
 //! group (`crate::capabilities::catalogue`).
+use super::catalogue_tests::answer;
 use super::*;
-use crate::capabilities::catalogue::{process, signals, Outcome, Poll};
-use crate::fake_game::{
+use eu4_harmony_core_capabilities::catalogue::{process, signals, Outcome, Poll};
+use eu4_harmony_core_capabilities::fake_game::{
     buffers::{byz, tur, wal},
-    fake::{self, answer, ok, PLENTY},
+    fake::{self, ok, PLENTY},
 };
 
 const ARMY: u64 = 4_294_967_377;

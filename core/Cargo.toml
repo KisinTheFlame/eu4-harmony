@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 eu4-harmony-core-base = { path = "base" }
+eu4-harmony-core-capabilities = { path = "capabilities" }
 eu4-harmony-core-dev = { path = "dev" }
 eu4-harmony-core-fonts = { path = "fonts" }
 eu4-harmony-core-framework-ui = { path = "framework_ui" }
@@ -49,9 +50,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
-    "Win32_System_Memory",
     "Win32_System_Environment",
-    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_EventLog",
     "Win32_System_IO",
@@ -66,9 +65,9 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 eu4-harmony-analysis = { path = "../analysis" }
 eu4-harmony-core-base = { path = "base", features = ["testing"] }
+eu4-harmony-core-capabilities = { path = "capabilities", features = ["testing"] }
 eu4-harmony-core-native = { path = "native", features = ["testing"] }
 eu4-harmony-core-text = { path = "text", features = ["testing"] }
-eu4-harmony-core-world = { path = "world", features = ["testing"] }
 
 [features]
 # Serves remote control on the test game's own pipe, the one
@@ -77,7 +76,7 @@ eu4-harmony-core-world = { path = "world", features = ["testing"] }
 dev-test-games = []
 # A developer build with all development tools included, configured in dev.toml
 # (core/dev/src/lib.rs, docs/dev-tools.md). A player build has none of them.
-dev = ["dev-test-games", "eu4-harmony-core-dev/dev", "eu4-harmony-core-framework-ui/dev", "eu4-harmony-core-native/dev", "eu4-harmony-core-render/dev", "eu4-harmony-core-repairs/dev", "eu4-harmony-core-speed/dev", "eu4-harmony-core-text/dev", "eu4-harmony-core-world/dev"]
+dev = ["dev-test-games", "eu4-harmony-core-capabilities/dev", "eu4-harmony-core-dev/dev", "eu4-harmony-core-framework-ui/dev", "eu4-harmony-core-native/dev", "eu4-harmony-core-render/dev", "eu4-harmony-core-repairs/dev", "eu4-harmony-core-speed/dev", "eu4-harmony-core-text/dev", "eu4-harmony-core-world/dev"]
 
 [lints]
 workspace = true
