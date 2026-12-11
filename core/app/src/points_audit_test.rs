@@ -341,7 +341,7 @@ fn map_game(path: &std::path::Path) -> (Memory, std::collections::HashMap<String
 /// Every dependency point against the installed game:
 /// `EU4_GAME_DIR=<install dir> cargo test -p eu4-harmony-core -- --ignored`
 #[test]
-#[ignore]
+#[ignore = "needs the game, EU4_GAME_DIR"]
 fn every_point_matches_the_installed_game() {
     with_game(|m, lookup| {
         assert_eq!(eu4_harmony_core_native::baseline::recognize(&m).unwrap(), "1.37.5");
@@ -354,7 +354,7 @@ fn every_point_matches_the_installed_game() {
 /// Every observe point forwards at least as many arguments as its function
 /// reads, by the function's code: same environment variable as above.
 #[test]
-#[ignore]
+#[ignore = "needs the game, EU4_GAME_DIR"]
 fn observers_forward_every_argument_their_function_reads() {
     let mut found = None;
     with_game(|m, lookup| found = Some((m, check(m, &crate::this_build::declared(), lookup).unwrap())));
