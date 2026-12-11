@@ -5,7 +5,14 @@
 use crate::Result;
 use std::ffi::{c_char, c_void};
 use std::sync::OnceLock;
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows_sys::Win32::{
+    Foundation::GetLastError,
+    System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32},
+};
+
+/// Win32 `ERROR_MOD_NOT_FOUND`: `System32\icu.dll` does not exist on this OS.
+const ERROR_MOD_NOT_FOUND: u32 = 126;
+const MISSING_SYSTEM_ICU: &str = "Windows has no icu.dll (Windows 10 1903 or later is needed)";
 
 type Status = i32;
 type OpenUtf8 = unsafe extern "C" fn(*mut c_void, *const c_char, i64, *mut Status) -> *mut c_void;
@@ -44,13 +51,23 @@ pub struct LineBreak {
 
 static ICU: OnceLock<std::result::Result<Icu, String>> = OnceLock::new();
 
+/// Whether an error returned by [`load`] means Windows lacks `System32\icu.dll`
+/// (older than Windows 10 1903), as opposed to an unexpected load or export error.
+pub fn is_missing_system_icu(error: &str) -> bool {
+    error == MISSING_SYSTEM_ICU
+}
+
 /// Loads the system ICU once.
 pub fn load() -> Result<&'static Icu> {
     ICU.get_or_init(|| {
         let name: Vec<u16> = "icu.dll\0".encode_utf16().collect();
         let module = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if module.is_null() {
-            return Err("Windows has no icu.dll (Windows 10 1903 or later is needed)".into());
+            let err = unsafe { GetLastError() };
+            if err == ERROR_MOD_NOT_FOUND {
+                return Err(MISSING_SYSTEM_ICU.into());
+            }
+            return Err(format!("cannot load system icu.dll (Windows error {err})"));
         }
         let find = |symbol: &[u8]| {
             unsafe { GetProcAddress(module, symbol.as_ptr()) }

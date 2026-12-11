@@ -45,6 +45,7 @@ mod threat_balance;
 mod timeline;
 mod trade_nodes;
 mod waiting;
+mod war_overview;
 
 pub use cursor::simulation_suppressed_rvas as cursor_simulation_suppressed_rvas;
 pub use session_interface::around_in_process_reset;
@@ -260,6 +261,7 @@ repair_table! {
     new_start::REPAIR,
     pages::REPAIR,
     timeline::REPAIR,
+    war_overview::REPAIR,
 }
 
 /// Names of every declared repair, in registration order.
