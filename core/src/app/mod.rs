@@ -41,9 +41,7 @@ static STARTUP: OnceLock<String> = OnceLock::new();
 /// 1. Process/diagnostics providers and settings listeners.
 /// 2. Game-hook entrypoints (IoC): native hook sites hand control up to `app`
 ///    and sibling domains (invoked outside the caller's internal locks).
-/// 3. Lifecycle broadcasts and leaf-only invalidation callbacks: `sessions`
-///    notifies outside its state lock; `on_texture_replaced` only evicts a
-///    leaf cache entry before the old D3D9 texture is dropped.
+/// 3. Lifecycle broadcasts: `sessions` notifies outside its state lock.
 fn wire_all() {
     // 1. Diagnostics, logging, report providers, and settings listeners.
     dev::install_probes();
@@ -113,8 +111,7 @@ fn wire_all() {
         answer_framework_ui: framework_ui::answer_debug,
     });
 
-    // 3. Leaf-only invalidation and lock-free lifecycle broadcasts.
-    text::unicode::set_on_texture_replaced(render::drawing::evict_texture_desc);
+    // 3. Lock-free lifecycle broadcasts.
     session::sessions::set_listener(|happening| {
         use session::sessions::Happening;
         match happening {

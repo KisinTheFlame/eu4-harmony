@@ -483,21 +483,7 @@ fn declared_guarded_rvas() -> BTreeSet<u32> {
     }
 
     let deferred_src = include_str!("../../../core/render/src/drawing/deferred.rs");
-    for name in [
-        "MAP_TEXT",
-        "DAILY_REFRESH",
-        "MONTHLY_REFRESH",
-        "OWNER_TOLD",
-        "MINIMAP",
-        "PORT_MODEL",
-        "PROVINCE_MAP_UPLOAD_FN",
-        "TEXTURE_UPLOAD_FN",
-        "TEXTURE_DESC_FN",
-        "TEXTURE_RELEASE_FN",
-        "MESH_LET_GO",
-        "SAVE_ERROR_POPUP",
-        "MESSAGE_DISPATCH",
-    ] {
+    for name in ["MAP_TEXT", "DAILY_REFRESH", "MONTHLY_REFRESH", "OWNER_TOLD", "MINIMAP", "PORT_MODEL", "MESH_LET_GO", "SAVE_ERROR_POPUP", "MESSAGE_DISPATCH"] {
         if let Some(rva) = parse_const_hex(deferred_src, name) {
             rvas.insert(rva);
         }

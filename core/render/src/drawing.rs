@@ -1371,7 +1371,6 @@ fn idler_switches() {
     quiesce_simulation(true);
     #[cfg(feature = "dev")]
     crossings::flush_seen_for_dev(m.at(0usize));
-    deferred::clear_texture_desc_cache();
     crossings::reset_lock_order(&m);
 }
 
@@ -1382,19 +1381,13 @@ pub fn pause_for_main_draw() {
     quiesce_simulation(true);
 }
 
-/// Quiesces simulation and invalidates texture descriptor caches before a
-/// Direct3D 9 device reset on the OS main thread.
+/// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.
 pub(super) fn device_reset() {
     quiesce_simulation(false);
-    deferred::clear_texture_desc_cache();
 }
 
 pub fn tooltip_invalidated(owner: usize) {
     tooltip::owner_invalidated(owner);
-}
-
-pub fn evict_texture_desc(wrapper: usize, d3d_tex: usize) {
-    deferred::evict_texture_desc(wrapper, d3d_tex);
 }
 
 fn app_frame_after(call: &mut Call) {
