@@ -232,6 +232,43 @@ pub fn to_utf8(text: &[u8]) -> String {
     chars(text).map(|(c, _)| c).collect()
 }
 
+/// Summary of `§` color codes in a game-text slice, parsed on `game_text`
+/// character boundaries so UTF-8 bytes equal to `0xA7` (such as `大` `E5 A4 A7`
+/// or `秋` `E7 A7 8B`) are never mistaken for `§`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorState {
+    /// Whether the text contains at least one complete `§` color code (`§X` or `§!`).
+    pub has_color: bool,
+    /// Whether a `§X` color code remains open (not closed by a later `§!`) at
+    /// the end of the text.
+    pub unclosed: bool,
+    /// Byte length of the text excluding any incomplete trailing `§` without a
+    /// following code character, so appending `§!` or `\n` cannot have its
+    /// first byte consumed as a color code.
+    pub complete_len: usize,
+}
+
+/// Scans `text` on `game_text` character boundaries and reports whether it
+/// contains any `§` color codes, whether one remains unclosed at the end, and
+/// the byte length excluding any incomplete trailing `§`.
+pub fn color_state(text: &[u8]) -> ColorState {
+    let mut has_color = false;
+    let mut unclosed = false;
+    let mut complete_len = text.len();
+    let mut chars = chars(text);
+    while let Some((c, range)) = chars.next() {
+        if c == '§' {
+            if let Some((code, _)) = chars.next() {
+                has_color = true;
+                unclosed = code != '!';
+            } else {
+                complete_len = range.start;
+            }
+        }
+    }
+    ColorState { has_color, unclosed, complete_len }
+}
+
 /// Text the game keeps, as UTF-8 with its colors left out and its icons
 /// written as their names: a color (`§` and one character) is left out, and
 /// an icon (`£`, its name, and the character that ends it) becomes its name
@@ -356,5 +393,41 @@ mod tests {
         assert_eq!(&ch[..3], "中".as_bytes());
         assert_eq!(write_char('😀', &mut ch), 4);
         assert_eq!(&ch[..4], "😀".as_bytes());
+    }
+
+    #[test]
+    fn color_state_ignores_utf8_0xa7_and_tracks_unclosed_colors() {
+        assert_eq!(color_state(b""), ColorState { has_color: false, unclosed: false, complete_len: 0 });
+        // `大` (`E5 A4 A7`) has `0xA7` as its 3rd byte; `秋` (`E7 A7 8B`) has `0xA7` as its 2nd byte.
+        assert!("大".as_bytes().contains(&0xa7));
+        assert!("秋".as_bytes().contains(&0xa7));
+        let ming = from_str("大明第一军团");
+        assert_eq!(color_state(&ming), ColorState { has_color: false, unclosed: false, complete_len: ming.len() });
+        let autumn = from_str("秋收佣兵团");
+        assert_eq!(color_state(&autumn), ColorState { has_color: false, unclosed: false, complete_len: autumn.len() });
+
+        let green = from_str("§G+10%§!");
+        assert_eq!(color_state(&green), ColorState { has_color: true, unclosed: false, complete_len: green.len() });
+        let mixed = from_str("士气 §G+10%§!");
+        assert_eq!(color_state(&mixed), ColorState { has_color: true, unclosed: false, complete_len: mixed.len() });
+        let red = from_str("§R赤字");
+        assert_eq!(color_state(&red), ColorState { has_color: true, unclosed: true, complete_len: red.len() });
+        let reopened = from_str("§G+10%§! 与 §R-5%");
+        assert_eq!(color_state(&reopened), ColorState { has_color: true, unclosed: true, complete_len: reopened.len() });
+        let reset = from_str("§!重置");
+        assert_eq!(color_state(&reset), ColorState { has_color: true, unclosed: false, complete_len: reset.len() });
+
+        // Consecutive `§`: the first consumes the second as its color code, while
+        // an odd trailing `§` (single-byte or UTF-8) is excluded from `complete_len`.
+        assert_eq!(color_state(b"\xa7"), ColorState { has_color: false, unclosed: false, complete_len: 0 });
+        assert_eq!(color_state("§".as_bytes()), ColorState { has_color: false, unclosed: false, complete_len: 0 });
+        assert_eq!(color_state(b"\xa7\xa7"), ColorState { has_color: true, unclosed: true, complete_len: 2 });
+        assert_eq!(color_state(b"\xa7\xa7!"), ColorState { has_color: true, unclosed: true, complete_len: 3 });
+        assert_eq!(color_state(b"\xa7\xa7\xa7"), ColorState { has_color: true, unclosed: true, complete_len: 2 });
+        assert_eq!(color_state(b"abc\xa7"), ColorState { has_color: false, unclosed: false, complete_len: 3 });
+        assert_eq!(color_state(b"\xa7Rabc\xa7"), ColorState { has_color: true, unclosed: true, complete_len: 5 });
+        assert_eq!(color_state("abc§".as_bytes()), ColorState { has_color: false, unclosed: false, complete_len: 3 });
+        // Truncated UTF-8 sequence ending in `0xA7` falls back to 1252 `§` and is trimmed.
+        assert_eq!(color_state(b"abc\xe5\xa7"), ColorState { has_color: false, unclosed: false, complete_len: 4 });
     }
 }

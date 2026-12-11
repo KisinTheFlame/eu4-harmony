@@ -2,6 +2,19 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.8
+
+**New features & improvements**
+
+- **Silent vanilla fallback after unsubscribing**: Leaving `version.dll` in the game folder after unsubscribing from Harmony on the Steam Workshop now launches vanilla EU4 silently instead of showing a missing-core warning box.
+- **Clearer Windows startup and update prompts**: Startup, update, and proxy dialogs now use matching info, warning, and error icons with clearer messages in all 8 languages for outdated Windows versions, game version mismatches, and antivirus blocks, while mod notices stay inside the game's notice window.
+
+**Harmony fixes**
+
+- **Single-line text box tooltips with Chinese text or color codes**: Fixed an issue where hovering over single-line text boxes containing certain Chinese characters could lose the yellow title highlight, unclosed color codes could bleed into the game's tooltip below, and a tooltip read failure could overwrite the game's original tooltip.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.7.
+
 ## 1.3.7
 
 **Base-game fixes**

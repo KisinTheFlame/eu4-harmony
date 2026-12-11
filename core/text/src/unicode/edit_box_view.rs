@@ -345,24 +345,34 @@ fn compute_click_column(state: Option<BoxState>, full_text: &[u8], rel_x: i32, m
 /// Merges `full_text` into a tooltip's existing main text without duplicating
 /// it. Returns `None` when no change is needed.
 fn merge_tooltip(full_text: &[u8], existing_main: &[u8]) -> Option<Vec<u8>> {
-    if full_text.is_empty() {
+    let color = game_text::color_state(full_text);
+    let body = &full_text[..color.complete_len];
+    let plain_full = game_text::plain(body);
+    if plain_full.is_empty() {
         return None;
     }
     if existing_main.is_empty() {
-        return Some(full_text.to_vec());
+        let mut out = Vec::with_capacity(body.len() + if color.unclosed { 2 } else { 0 });
+        out.extend_from_slice(body);
+        if color.unclosed {
+            out.extend_from_slice(b"\xa7!");
+        }
+        return Some(out);
     }
-    let plain_full = game_text::plain(full_text);
     let plain_existing = game_text::plain(existing_main);
-    if !plain_full.is_empty() && plain_existing.contains(&plain_full) {
+    if plain_existing.contains(&plain_full) {
         return None;
     }
-    let mut out = Vec::with_capacity(full_text.len() + existing_main.len() + 6);
-    if !full_text.contains(&0xa7) {
+    let mut out = Vec::with_capacity(body.len() + existing_main.len() + 6);
+    if !color.has_color {
         out.extend_from_slice(b"\xa7Y");
-        out.extend_from_slice(full_text);
+        out.extend_from_slice(body);
         out.extend_from_slice(b"\xa7!\n");
     } else {
-        out.extend_from_slice(full_text);
+        out.extend_from_slice(body);
+        if color.unclosed {
+            out.extend_from_slice(b"\xa7!");
+        }
         out.push(b'\n');
     }
     out.extend_from_slice(existing_main);
@@ -615,8 +625,9 @@ fn destroy_before(call: &mut Call) {
 /// Returns the merged native tooltip text when `target` is a live, visible,
 /// unfocused, non-password single-line `CEditBox` whose displayed text is
 /// currently ellipsized; `existing` is evaluated only when `target` is
-/// truncated.
-pub fn merged_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Vec<u8>) -> Option<Vec<u8>> {
+/// truncated, and returning `None` skips the merge so an unreadable native
+/// tooltip is never overwritten.
+pub fn merged_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     if !VIEWS.lock().unwrap_or_else(|e| e.into_inner()).is_truncated(target) {
         return None;
     }
@@ -630,7 +641,8 @@ pub fn merged_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> V
     if full.is_empty() || full.contains(&b'\n') {
         return None;
     }
-    merge_tooltip(&full, &existing())
+    let existing = existing()?;
+    merge_tooltip(&full, &existing)
 }
 
 pub fn points() -> Vec<Point> {
@@ -806,5 +818,41 @@ mod tests {
         let merged = views.tooltip_for(id, &formatted, &mut || native.clone()).unwrap();
         assert_eq!(game_text::to_utf8(&merged), "§R特殊§!名称\n说明");
         assert_eq!(views.tooltip_for(id, &formatted, &mut Vec::new), Some(formatted));
+
+        // Mixed-color text keeps its own formatting without prepending `§Y`.
+        let mixed = game_text::from_str("士气 §G+10%§!");
+        let merged_mixed = merge_tooltip(&mixed, &native).unwrap();
+        assert_eq!(game_text::to_utf8(&merged_mixed), "士气 §G+10%§!\n说明");
+
+        // UTF-8 characters containing raw byte `0xA7` (such as `大` = `E5 A4 A7`)
+        // are not mistaken for `§` color codes and still get the `§Y...§!` wrapper.
+        let cjk_0xa7 = game_text::from_str("大明第一军团");
+        assert!(cjk_0xa7.contains(&0xa7));
+        let merged_cjk = merge_tooltip(&cjk_0xa7, &native).unwrap();
+        assert_eq!(game_text::to_utf8(&merged_cjk), "§Y大明第一军团§!\n说明");
+
+        // Unclosed color codes are closed before both existing text and any
+        // native delayed text that follows an empty main string.
+        let unclosed = game_text::from_str("§R赤字");
+        let merged_unclosed = merge_tooltip(&unclosed, &native).unwrap();
+        assert_eq!(game_text::to_utf8(&merged_unclosed), "§R赤字§!\n说明");
+        let empty_unclosed = merge_tooltip(&unclosed, b"").unwrap();
+        assert_eq!(game_text::to_utf8(&empty_unclosed), "§R赤字§!");
+
+        // A dangling trailing `§` is trimmed so it cannot swallow `§!` or `\n`.
+        let dangling = merge_tooltip(b"\xa7Rfoo\xa7", &native).unwrap();
+        assert_eq!(game_text::to_utf8(&dangling), "§Rfoo§!\n说明");
+        let plain_dangling = merge_tooltip(b"foo\xa7", &native).unwrap();
+        assert_eq!(game_text::to_utf8(&plain_dangling), "§Yfoo§!\n说明");
+        assert_eq!(merge_tooltip(b"foo\xa7", b""), Some(b"foo".to_vec()));
+        assert_eq!(merge_tooltip(b"foo\xa7", b"foo"), None);
+        assert_eq!(merge_tooltip(b"\xa7", &native), None);
+
+        // Color-only text has no visible content and must not prepend a blank line
+        // or populate an otherwise empty tooltip with invisible color escapes.
+        for invisible in [b"\xa7R".as_slice(), b"\xa7!", b"\xa7R\xa7!", b"\xa7R\xa7"] {
+            assert_eq!(merge_tooltip(invisible, &native), None);
+            assert_eq!(merge_tooltip(invisible, b""), None);
+        }
     }
 }
