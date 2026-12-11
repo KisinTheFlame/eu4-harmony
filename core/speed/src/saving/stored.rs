@@ -26,7 +26,7 @@ const DEFLATE: usize = 0x153c790;
 const DEFLATE_READS: usize = 0x153c834;
 const DEFLATE_WRITES: usize = 0x153c8f2;
 /// A stream's methods: its size, a move to a place, a read, a write.
-const STREAM_SIZE: usize = 0x88;
+const STREAM_SIZE: usize = stream::SIZE_SLOT;
 const STREAM_SEEK: usize = 0x60;
 const STREAM_READ: usize = 0x20;
 const STREAM_WRITE: usize = stream::WRITE_SLOT;
@@ -81,6 +81,7 @@ fn memory_stream_parts(m: Memory, s: usize, expected_size: usize) -> Option<(usi
         return None;
     }
     let kept = usize::try_from(m.i32(s + stream::KEPT).ok()?).ok()?;
+    let cap_fixed = usize::try_from(m.i32(s + stream::CAPACITY).ok()?).ok()?;
     let buf = if kept > 0 {
         let p = m.ptr(s + stream::BUFFER).ok()?;
         if p == 0 {
@@ -102,6 +103,9 @@ fn memory_stream_parts(m: Memory, s: usize, expected_size: usize) -> Option<(usi
     } else {
         (0, 0)
     };
+    if kept > 0 && grow_len > 0 && kept != cap_fixed {
+        return None;
+    }
     if kept.checked_add(grow_len)? != expected_size {
         return None;
     }
