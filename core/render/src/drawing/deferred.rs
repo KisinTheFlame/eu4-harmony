@@ -201,6 +201,27 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
+/// Every function RVA guarded by a deferred or crossing-protected hook in this module.
+pub(super) fn guarded_rvas() -> &'static [u32] {
+    &[
+        MAP_TEXT as u32,
+        DAILY_REFRESH as u32,
+        MONTHLY_REFRESH as u32,
+        OWNER_TOLD as u32,
+        MINIMAP as u32,
+        MAP_MODE_SET as u32,
+        PORT_MODEL as u32,
+        MESH_LET_GO as u32,
+        SAVE_ERROR_POPUP as u32,
+        MESSAGE_DISPATCH as u32,
+    ]
+}
+
+/// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
+pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
+    &[(SAVE_POST_UI as u32, SAVE_POST_SKIP as u32)]
+}
+
 /// A text floating on the map (`AnimatedMapText`, eu3idler.cpp): the in-game
 /// idler, a province, the text's type and its text, and a number; it makes
 /// the text and puts it on the province's list of the map's, which the
@@ -920,5 +941,24 @@ mod tests {
 
         let log = MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
         assert_eq!(log, vec![("action", a1_init), ("action", a2_init), ("msg", m2_init)]);
+    }
+
+    #[test]
+    fn guarded_metadata_covers_every_installed_hook_point() {
+        use eu4_harmony_core_native::points::{Action, Place};
+
+        let rvas = guarded_rvas();
+        let ranges = guarded_ranges();
+        for p in points() {
+            let is_hook = !matches!(p.action, Action::Keep);
+            if !is_hook {
+                continue;
+            }
+            if let Place::Rva(rva) = p.place {
+                let rva = rva as u32;
+                let covered = rvas.contains(&rva) || ranges.iter().any(|&(lo, hi)| rva >= lo && rva < hi);
+                assert!(covered, "deferred hook {} ({rva:#x}) missing from guarded_rvas/guarded_ranges", p.what);
+            }
+        }
     }
 }

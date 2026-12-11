@@ -1836,6 +1836,7 @@ dependencies = [
  "eu4-harmony-analysis",
  "eu4-harmony-client",
  "eu4-harmony-core-base",
+ "eu4-harmony-core-render",
  "eu4-harmony-core-repairs",
  "eu4-harmony-core-speed",
  "eu4-harmony-folders",

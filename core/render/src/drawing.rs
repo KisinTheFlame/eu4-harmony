@@ -1390,6 +1390,18 @@ pub fn tooltip_invalidated(owner: usize) {
     tooltip::owner_invalidated(owner);
 }
 
+/// Every function RVA guarded by crossing observers or deferred hooks in `drawing`.
+pub fn guarded_crossing_rvas() -> Vec<u32> {
+    let mut rvas = crossings::guarded_rvas();
+    rvas.extend_from_slice(deferred::guarded_rvas());
+    rvas
+}
+
+/// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
+pub fn guarded_crossing_ranges() -> &'static [(u32, u32)] {
+    deferred::guarded_ranges()
+}
+
 fn app_frame_after(call: &mut Call) {
     if !on_main() {
         return;

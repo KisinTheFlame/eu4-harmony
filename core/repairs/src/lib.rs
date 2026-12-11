@@ -44,6 +44,7 @@ mod timeline;
 mod trade_nodes;
 mod waiting;
 
+pub use cursor::simulation_suppressed_rvas as cursor_simulation_suppressed_rvas;
 pub use session_interface::around_in_process_reset;
 
 use eu4_harmony_core_native::{memory::Memory, objects::campaign::world, points::Point};

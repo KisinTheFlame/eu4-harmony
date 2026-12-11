@@ -309,6 +309,12 @@ pub(super) fn points() -> Vec<Point> {
     .collect()
 }
 
+/// Every function RVA guarded directly by crossing observers in this module
+/// (`CROSSINGS_AT`, `PLACE_RESET`, and `UNIT_DESTROYED`).
+pub(super) fn guarded_rvas() -> Vec<u32> {
+    CROSSINGS_AT.iter().map(|&(rva, _, _, _)| rva as u32).chain([PLACE_RESET as u32, UNIT_DESTROYED as u32]).collect()
+}
+
 /// The crossings the day reaches, at their entries (docs/game/interface/frame-lifecycle.md,
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches", "An event's window, met half made"): the RVA, its first
