@@ -309,6 +309,12 @@ pub(super) fn points() -> Vec<Point> {
     .collect()
 }
 
+/// Every function RVA guarded directly by crossing observers in this module
+/// (`CROSSINGS_AT`, `PLACE_RESET`, and `UNIT_DESTROYED`).
+pub(super) fn guarded_rvas() -> Vec<u32> {
+    CROSSINGS_AT.iter().map(|&(rva, _, _, _)| rva as u32).chain([PLACE_RESET as u32, UNIT_DESTROYED as u32]).collect()
+}
+
 /// The crossings the day reaches, at their entries (docs/game/interface/frame-lifecycle.md,
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches", "An event's window, met half made"): the RVA, its first
@@ -387,7 +393,7 @@ const RENDERER_TABLE: [usize; 81] = [
     0x16d4f00, 0x16d4e70, 0x16d6990, 0x16d6fc0, 0x16d65d0, 0x16d6640, 0x16d6890, 0x16d5e00, 0x16d5f20, 0x16d79b0, 0x16d76d0, 0x16d7760, 0x16d7930, 0x16d22e0,
     0x16d73e0, 0x16d70d0, 0x16d71b0, 0x16d8560, 0x16d50e0, 0, 0x16d4e90, 0x16d5f10, 0x16d7110, 0, 0x16dab80, 0x16d8e60, 0x16d8e50, 0x16d8990, 0, 0x16d8080, 0,
     0x16d7dd0, 0x16d4c50, 0x16d8eb0, 0x16d7030, 0x16d4da0, 0x16d8820, 0x16d4e00, 0x16d4e50, 0x16d8ea0, 0x16d8d30, 0, 0x16d8d70, 0, 0, 0x16d4c10, 0x16d8ed0,
-    0x16d8e20, 0x16d96f0, 0x16d4b20, 0x16d4a40, 0x16d4db0, 0x16d4bb0, 0x16d8d20, 0x16d66f0, 0x16d7de0, 0, 0x16d80f0, 0x16d4fa0, 0x16d9750, 0x16d7770,
+    0x16d8e20, 0x16d96f0, 0x16d4b20, 0x16d4a40, 0x16d4db0, 0x16d4bb0, 0x16d8d20, 0x16d66f0, 0x16d7de0, 0x16d7f30, 0x16d80f0, 0x16d4fa0, 0x16d9750, 0x16d7770,
     0x16d79c0, 0x16d88c0, 0x16d8ca0, 0x16d4c80, 0x16d82b0, 0x16d7e70,
 ];
 static RENDERER_ORIGINALS: [AtomicUsize; 81] = [const { AtomicUsize::new(0) }; 81];
@@ -870,5 +876,27 @@ mod tests {
         let seen = tracker.take_seen_for_dev(base);
         LOG_RENDERER_FALLBACKS.store(prev, Ordering::Release);
         assert_eq!(seen, "0x200 2x 0 ms (2 masked), 0x900 1x 20 ms");
+    }
+
+    #[test]
+    fn guarded_rvas_cover_every_installed_crossing_hook() {
+        use eu4_harmony_core_native::points::{Action, Place};
+
+        let rvas = guarded_rvas();
+        for p in points() {
+            if matches!(p.action, Action::Keep) {
+                continue;
+            }
+            if let Place::Rva(rva) = p.place {
+                // `SCENE_BEGINS` resets vertex-declaration state on the presenting thread;
+                // `ENTER_SECTION`/`ACQUIRE_SRW` are IAT lock-order guards; `RENDERER_TABLE`
+                // vtable slots are guarded as a table rather than individual RVAs.
+                let in_renderer_table = (RENDERER_TABLE_AT..RENDERER_TABLE_AT + 8 * RENDERER_TABLE.len()).contains(&rva);
+                if matches!(rva, SCENE_BEGINS | ENTER_SECTION | ACQUIRE_SRW) || in_renderer_table {
+                    continue;
+                }
+                assert!(rvas.contains(&(rva as u32)), "installed crossings hook {rva:#x} ({}) is missing from crossings::guarded_rvas()", p.what);
+            }
+        }
     }
 }

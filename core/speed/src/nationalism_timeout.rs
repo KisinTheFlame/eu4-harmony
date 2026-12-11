@@ -24,6 +24,9 @@
 //! Checked mode (`speed::checked`) compares every cache hit against the game's
 //! original `0xa08c10`.
 use super::modifier_set::ModifierSetView;
+use crate::campaign_cache::{
+    modifier_transforms_absent, province_has_core, read_hist_tree_sig, read_hist_vec_sig, tag_idx, tag_valid, HistTreeSig, HistVecSig, WorldEpoch,
+};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::campaign::{
     countries,
@@ -33,11 +36,10 @@ use eu4_harmony_core_native::objects::campaign::{
     modifier_type::{SIZE as MODIFIER_TYPE_SIZE, TYPES as MODIFIER_TYPES},
     modifiers::{OWN as MODIFIERS_OWN, STATE as MODIFIERS_STATE},
     province::{
-        CITY_BIT as PROVINCE_IS_CITY, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, COLONY_SIZE as PROVINCE_COLONY_POP, CORES as PROVINCE_CORES,
-        CORE_HISTORY as PROVINCE_CORE_HIST_BEGIN, HIDDEN as PROVINCE_FLAGS, HISTORY_ENTRY_DATE as HIST_ENTRY_DATE, HISTORY_ENTRY_TAG as HIST_ENTRY_TAG,
-        ID as PROVINCE_ID, OWNER as PROVINCE_OWNER, OWNER_HISTORY as PROVINCE_OWNER_HIST_BEGIN, SEPARATISM as PROVINCE_SEPARATISM,
+        CITY_BIT as PROVINCE_IS_CITY, COLONIAL_REGION as PROVINCE_COLONIAL_REGION, COLONY_SIZE as PROVINCE_COLONY_POP,
+        CORE_HISTORY as PROVINCE_CORE_HIST_BEGIN, HIDDEN as PROVINCE_FLAGS, ID as PROVINCE_ID, OWNER as PROVINCE_OWNER,
+        OWNER_HISTORY as PROVINCE_OWNER_HIST_BEGIN, SEPARATISM as PROVINCE_SEPARATISM,
     },
-    tag,
     world::DATE as WORLD_DATE,
 };
 use eu4_harmony_core_native::points::{Function, Point};
@@ -49,8 +51,7 @@ const DEFINE_NATIONALISM_YEARS: usize = 0x233f504;
 
 /// Modifier ID `0xc2` (`years_of_nationalism`) read from country modifiers in `0xa08700`.
 const MOD_YEARS_OF_NATIONALISM: i32 = 0xc2;
-const MODIFIER_TRANSFORM_OFFSET: usize = 0x40;
-const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * MODIFIER_TYPE_SIZE + MODIFIER_TRANSFORM_OFFSET;
+const MOD_C2_TRANSFORM_BYTE_OFFSET: usize = (MOD_YEARS_OF_NATIONALISM as usize) * MODIFIER_TYPE_SIZE + crate::campaign_cache::MODIFIER_TRANSFORM_OFFSET;
 
 const LOGGER_ACTIVE_FLAG: usize = 0x38;
 const PROVINCE_PREV_OWNER_FIELD: usize = 0x460;
@@ -64,9 +65,6 @@ const PROVINCE_PREV_OWNER_2_TAG: usize = 0x2e06;
 const COUNTRY_HIST_HEAD: usize = 0x11c8;
 const COUNTRY_HIST_TAIL: usize = 0x11d0;
 const COUNTRY_HIST_COUNT: usize = 0x11d8;
-const HIST_NODE_CHILD_HEAD: usize = 0x20;
-const HIST_NODE_CHILD_TAIL: usize = 0x28;
-const HIST_NODE_CHILD_COUNT: usize = 0x30;
 const COUNTRY_TYPE_OBJ: usize = 0x2448;
 const COUNTRY_TYPE_PRIMITIVE_FLAG: usize = 0x178;
 const SUBJECT_TYPE_NO_NAT_SAME_CONT: usize = 0x144;
@@ -76,15 +74,6 @@ const MAX_PROVINCE_ID: usize = 16_384;
 
 type GetNationalismTimeoutFn = unsafe extern "C" fn(usize, *mut i32, *const i32, u8, u8) -> *mut i32;
 static ORIGINAL_GET_NATIONALISM_TIMEOUT: Function<GetNationalismTimeoutFn> = Function::new();
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct HistVecSig {
-    begin: usize,
-    end: usize,
-    last_ptr: usize,
-    last_date: i32,
-    last_tag: u64,
-}
 
 /// Hours per game year (`365 * 24`), used by `0xa08c10` to scale `extra_nat`.
 const HOURS_PER_YEAR: i32 = 0x2238;
@@ -108,12 +97,7 @@ struct NatFingerprint {
     prev2_tag: u64,
     has_owner_core: bool,
     overlord_tag: u64,
-    owner_hist_head: usize,
-    owner_hist_tail: usize,
-    owner_hist_count: u32,
-    owner_hist_tail_child_head: usize,
-    owner_hist_tail_child_tail: usize,
-    owner_hist_tail_child_count: u32,
+    owner_hist_tree: HistTreeSig,
     owner_mod_state: u32,
     owner_mod_c2: i32,
     subject_no_nat: u8,
@@ -205,18 +189,15 @@ struct CachedEntry {
 
 #[derive(Default)]
 struct ProvinceCache {
-    world_gen: u64,
-    world_ptr: usize,
+    epoch: WorldEpoch,
     slots: Vec<Option<CachedEntry>>,
 }
 
 impl ProvinceCache {
     #[inline]
     fn sync(&mut self, world_gen: u64, world_ptr: usize) {
-        if self.world_gen != world_gen || self.world_ptr != world_ptr {
+        if self.epoch.sync(world_gen, world_ptr) {
             self.slots.clear();
-            self.world_gen = world_gen;
-            self.world_ptr = world_ptr;
         }
     }
 
@@ -239,40 +220,8 @@ thread_local! {
 }
 
 #[inline]
-fn tag_idx(t: u64) -> i16 {
-    (t >> tag::INDEX) as i16
-}
-
-#[inline]
-fn tag_valid(t: u64) -> bool {
-    ((t >> tag::VALID) as u8) != 0
-}
-
-#[inline]
-unsafe fn read_hist_vec_sig(begin_addr: usize, end_addr: usize) -> HistVecSig {
-    let begin = unsafe { *(begin_addr as *const usize) };
-    let end = unsafe { *(end_addr as *const usize) };
-    if begin != 0 && end > begin {
-        let last_ptr = unsafe { *((end - 8) as *const usize) };
-        let (last_date, last_tag) = if last_ptr != 0 {
-            (unsafe { *((last_ptr + HIST_ENTRY_DATE) as *const i32) }, unsafe { *((last_ptr + HIST_ENTRY_TAG) as *const u64) })
-        } else {
-            (0, 0)
-        };
-        HistVecSig { begin, end, last_ptr, last_date, last_tag }
-    } else {
-        HistVecSig { begin, end, last_ptr: 0, last_date: 0, last_tag: 0 }
-    }
-}
-
-#[inline]
 unsafe fn modifier_c2_transform_absent(m: &eu4_harmony_core_native::memory::Memory) -> bool {
-    let base = unsafe { *(m.at(MODIFIER_TYPES) as *const usize) };
-    if base == 0 {
-        return false;
-    }
-    let transform = unsafe { *((base + MOD_C2_TRANSFORM_BYTE_OFFSET) as *const usize) };
-    transform == 0
+    unsafe { modifier_transforms_absent(m, &[MOD_YEARS_OF_NATIONALISM]) }
 }
 
 /// Reads `(state, value)` for country modifier `0xc2` directly from
@@ -311,22 +260,6 @@ unsafe fn read_country_mod_c2(country: usize) -> Option<(u32, i32)> {
         return None;
     };
     Some((state, val))
-}
-
-#[inline]
-unsafe fn province_has_core(prov: usize, owner_idx: i16) -> bool {
-    let mut cur = unsafe { *((prov + PROVINCE_CORES) as *const *const u64) };
-    let end = unsafe { *((prov + PROVINCE_CORES + 8) as *const *const u64) };
-    if cur.is_null() {
-        return false;
-    }
-    while cur < end {
-        if tag_idx(unsafe { *cur }) == owner_idx {
-            return true;
-        }
-        cur = unsafe { cur.add(1) };
-    }
-    false
 }
 
 #[inline]
@@ -423,21 +356,7 @@ unsafe fn build_fingerprint(
     let core_hist = unsafe { read_hist_vec_sig(prov + PROVINCE_CORE_HIST_BEGIN, prov + PROVINCE_CORE_HIST_END) };
     let has_owner_core = unsafe { province_has_core(prov, owner_idx) };
 
-    let owner_hist_head = unsafe { *((owner + COUNTRY_HIST_HEAD) as *const usize) };
-    let owner_hist_tail = unsafe { *((owner + COUNTRY_HIST_TAIL) as *const usize) };
-    let owner_hist_count = unsafe { *((owner + COUNTRY_HIST_COUNT) as *const u32) };
-    let (owner_hist_tail_child_head, owner_hist_tail_child_tail, owner_hist_tail_child_count) = if owner_hist_tail != 0 {
-        let tail_node = unsafe { *(owner_hist_tail as *const usize) };
-        if tail_node != 0 {
-            (unsafe { *((tail_node + HIST_NODE_CHILD_HEAD) as *const usize) }, unsafe { *((tail_node + HIST_NODE_CHILD_TAIL) as *const usize) }, unsafe {
-                *((tail_node + HIST_NODE_CHILD_COUNT) as *const u32)
-            })
-        } else {
-            (0, 0, 0)
-        }
-    } else {
-        (0, 0, 0)
-    };
+    let owner_hist_tree = unsafe { read_hist_tree_sig(owner + COUNTRY_HIST_HEAD) };
 
     Some(NatFingerprint {
         owner_tag,
@@ -455,12 +374,7 @@ unsafe fn build_fingerprint(
         prev2_tag,
         has_owner_core,
         overlord_tag,
-        owner_hist_head,
-        owner_hist_tail,
-        owner_hist_count,
-        owner_hist_tail_child_head,
-        owner_hist_tail_child_tail,
-        owner_hist_tail_child_count,
+        owner_hist_tree,
         owner_mod_state,
         owner_mod_c2,
         subject_no_nat,
@@ -616,12 +530,7 @@ mod tests {
             prev2_tag: 0,
             has_owner_core: true,
             overlord_tag: 0,
-            owner_hist_head: 0,
-            owner_hist_tail: 0,
-            owner_hist_count: 0,
-            owner_hist_tail_child_head: 0,
-            owner_hist_tail_child_tail: 0,
-            owner_hist_tail_child_count: 0,
+            owner_hist_tree: HistTreeSig { head: 0, tail: 0, count: 0, tail_child_head: 0, tail_child_tail: 0, tail_child_count: 0 },
             owner_mod_state: 2,
             owner_mod_c2: 0,
             subject_no_nat: 0,

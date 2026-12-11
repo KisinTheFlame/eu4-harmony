@@ -19,18 +19,14 @@
 use crate::loading::token_lookup;
 use eu4_harmony_core_native::objects::stream::{
     AT as STREAM_AT, BUFFER as STREAM_BUFFER, CAPACITY as STREAM_CAPACITY, FULL as STREAM_FULL, GROWING as STREAM_GROWING, KEPT as STREAM_KEPT,
-    LAST_CHAR as STREAM_LAST_CHAR, LINE as STREAM_LINE, PUTBACK as STREAM_PUTBACK, VTABLE as MEMORY_STREAM_VTABLE,
+    LAST_CHAR as STREAM_LAST_CHAR, VTABLE as MEMORY_STREAM_VTABLE,
 };
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
-use eu4_harmony_core_native::text_lexer::{self, NativeNextToken};
+use eu4_harmony_core_native::text_lexer::{
+    self, NativeNextToken, StreamState, TokenPayload, STREAM as LEXER_STREAM, TOK_QUOTED, TOK_TEXT, TOK_TEXT_SIZE, TOK_TYPE,
+};
 use std::sync::OnceLock;
-
-const LEXER_STREAM: usize = 0x08;
-const TOK_TYPE: usize = 0x14;
-const TOK_TEXT: usize = 0x18;
-const TOK_TEXT_SIZE: usize = 0x200;
-const TOK_QUOTED: usize = 0x218;
 
 const MAX_QUOTED_LEN: usize = 0x1fe;
 const MAX_WORD_LEN: usize = TOK_TEXT_SIZE - 1;
@@ -79,20 +75,6 @@ fn memory_stream_vtable() -> usize {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct StreamState {
-    line: i32,
-    last_char: u8,
-    putback: u8,
-    at: i32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TokenPayload<'a> {
-    Single(u8),
-    Slice(&'a [u8]),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FastToken<'a> {
     tok_type: u32,
     quoted: u8,
@@ -103,17 +85,18 @@ struct FastToken<'a> {
 /// Lookup table classifying bytes `0..256` for the ASCII fast path:
 /// - `1`: ASCII whitespace (`0x09..=0x0d`, `0x20`)
 /// - `2`: one of the 12 single-char / comment / quote delimiters in `0x170e700`
-/// - `3`: fallback byte (`0x00`, `0x10..=0x13`, `0x80..=0xff`)
+/// - `3`: fallback byte (`text_lexer::needs_unicode_fallback`)
 /// - `0`: ordinary ASCII word byte
 const CHAR_CLASS: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = 0usize;
     while i < 256 {
-        t[i] = if matches!(i, 0 | 0x10..=0x13 | 0x80..=0xff) {
+        let b = i as u8;
+        t[i] = if text_lexer::needs_unicode_fallback(b) {
             3
-        } else if matches!(i, 0x09..=0x0d | 0x20) {
+        } else if matches!(b, 0x09..=0x0d | 0x20) {
             1
-        } else if matches!(i as u8, b'!' | b'"' | b'#' | b'(' | b')' | b',' | b';' | b'<' | b'=' | b'>' | b'{' | b'}') {
+        } else if matches!(b, b'!' | b'"' | b'#' | b'(' | b')' | b',' | b';' | b'<' | b'=' | b'>' | b'{' | b'}') {
             2
         } else {
             0
@@ -155,7 +138,7 @@ where
         return None;
     }
     // Let `ingest.rs` perform its once-per-stream UTF-8 BOM probe at offset 0.
-    if initial.at == 0 && initial.last_char == 0 && initial.putback == 0 {
+    if text_lexer::stream_needs_bom_probe(initial) {
         return None;
     }
 
@@ -280,103 +263,14 @@ where
     }
 }
 
-/// Returns the contiguous backing slice of a single-segment `CMemoryStream`, or
-/// `None` if `stream` is not a `CMemoryStream`, has its `full` flag set, or
-/// spans both fixed and growing storage.
-#[inline]
-unsafe fn contiguous_memory_stream<'a>(stream: usize, mem_vtable: usize) -> Option<&'a [u8]> {
-    if stream == 0 || *(stream as *const usize) != mem_vtable {
-        return None;
-    }
-    if *((stream + STREAM_FULL) as *const u8) != 0 {
-        return None;
-    }
-    let growing = *((stream + STREAM_GROWING) as *const usize);
-    let kept = *((stream + STREAM_KEPT) as *const i32);
-    let cap = *((stream + STREAM_CAPACITY) as *const i32);
-    if growing == 0 {
-        if kept <= 0 || kept > cap {
-            return None;
-        }
-        let buf = *((stream + STREAM_BUFFER) as *const usize);
-        if buf == 0 {
-            return None;
-        }
-        return Some(std::slice::from_raw_parts(buf as *const u8, kept as usize));
-    }
-    if kept == 0 && cap == 0 {
-        let begin = *(growing as *const usize);
-        let end = *((growing + 8) as *const usize);
-        if begin == 0 || end <= begin {
-            return None;
-        }
-        let len = end - begin;
-        if len > i32::MAX as usize {
-            return None;
-        }
-        return Some(std::slice::from_raw_parts(begin as *const u8, len));
-    }
-    None
-}
-
-#[inline]
-unsafe fn read_stream_state(stream: usize) -> StreamState {
-    StreamState {
-        line: *((stream + STREAM_LINE) as *const i32),
-        last_char: *((stream + STREAM_LAST_CHAR) as *const u8),
-        putback: *((stream + STREAM_PUTBACK) as *const u8),
-        at: *((stream + STREAM_AT) as *const i32),
-    }
-}
-
-#[inline]
-unsafe fn write_stream_state(stream: usize, state: StreamState) {
-    *((stream + STREAM_LINE) as *mut i32) = state.line;
-    *((stream + STREAM_LAST_CHAR) as *mut u8) = state.last_char;
-    *((stream + STREAM_PUTBACK) as *mut u8) = state.putback;
-    *((stream + STREAM_AT) as *mut i32) = state.at;
-}
-
-#[inline]
-unsafe fn commit_token(lexer: usize, stream: usize, tok: FastToken<'_>) {
-    *((lexer + TOK_TYPE) as *mut u32) = tok.tok_type;
-    *((lexer + TOK_QUOTED) as *mut u8) = tok.quoted;
-    let dst = (lexer + TOK_TEXT) as *mut u8;
-    match tok.payload {
-        TokenPayload::Single(b) => {
-            *dst = b;
-            *dst.add(1) = 0;
-        }
-        TokenPayload::Slice(slice) => {
-            if !slice.is_empty() {
-                std::ptr::copy_nonoverlapping(slice.as_ptr(), dst, slice.len());
-            }
-            *dst.add(slice.len()) = 0;
-        }
-    }
-    write_stream_state(stream, tok.state);
-}
-
-unsafe fn read_cstr_bounded(ptr: *const u8) -> Vec<u8> {
-    let mut out = Vec::new();
-    for i in 0..TOK_TEXT_SIZE {
-        let b = *ptr.add(i);
-        if b == 0 {
-            break;
-        }
-        out.push(b);
-    }
-    out
-}
-
 /// Fast-path callback invoked by `eu4_harmony_core_text::unicode::ingest` for
 /// `0x170e700`. Returns `>= 0` when handled, or `-1` to fall back.
 unsafe fn fast_text_token(lexer: usize, original: NativeNextToken) -> i32 {
     let stream = *((lexer + LEXER_STREAM) as *const usize);
-    let Some(buf) = contiguous_memory_stream(stream, memory_stream_vtable()) else {
+    let Some(buf) = text_lexer::contiguous_memory_stream(stream, memory_stream_vtable()) else {
         return -1;
     };
-    let initial = read_stream_state(stream);
+    let initial = text_lexer::read_stream_state(stream);
     let check = speed::checked(&SPEED_UP);
     let Some(tok) = scan_fast_token(buf, initial, |word| token_lookup::lookup_ascii_slice(word, check)) else {
         return -1;
@@ -388,10 +282,10 @@ unsafe fn fast_text_token(lexer: usize, original: NativeNextToken) -> i32 {
             TokenPayload::Slice(s) => s.to_vec(),
         };
         let game_ret = original(lexer);
-        let game_type = *((lexer + TOK_TYPE) as *const u32);
+        let game_type = text_lexer::token_type(lexer) as u32;
         let game_quoted = *((lexer + TOK_QUOTED) as *const u8);
-        let game_text = read_cstr_bounded((lexer + TOK_TEXT) as *const u8);
-        let game_state = read_stream_state(stream);
+        let game_text = text_lexer::read_cstr_bounded(text_lexer::token_text_ptr(lexer));
+        let game_state = text_lexer::read_stream_state(stream);
         let same = game_ret == 1 && game_type == tok.tok_type && game_quoted == tok.quoted && game_text == fast_text && game_state == tok.state;
         speed::compared(&SPEED_UP, same, || {
             format!(
@@ -411,7 +305,7 @@ unsafe fn fast_text_token(lexer: usize, original: NativeNextToken) -> i32 {
         return game_ret;
     }
 
-    commit_token(lexer, stream, tok);
+    text_lexer::commit_token(lexer, stream, tok.tok_type, tok.quoted, tok.payload, tok.state);
     1
 }
 

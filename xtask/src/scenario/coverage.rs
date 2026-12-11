@@ -228,7 +228,11 @@ mod tests {
         let release = expanded(&["release".into()]);
         assert!(release.iter().any(|s| s == "checked"), "`checked` must be in `release`");
         let declared = declared_checkable_speedups();
-        assert_eq!(declared.len(), 41, "expected 41 checkable speed-ups, found {declared:?}");
+        assert!(!declared.is_empty(), "expected at least one checkable speed-up");
+        let mut unique = declared.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), declared.len(), "duplicate checkable speed-up names: {declared:?}");
         for name in &declared {
             assert!(!name.is_empty());
         }

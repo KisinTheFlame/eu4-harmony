@@ -10,16 +10,15 @@
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.
-use super::{drawing_on, on_main, on_sim, APP, APP_IDLER, APP_MAP};
+use super::{drawing_on, on_sim, APP, APP_IDLER, APP_MAP};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::globals::WORLD;
 use eu4_harmony_core_native::points::{Function, Point};
-use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Mutex, RwLock,
+    Mutex,
 };
 
 /// Bounded queue and reentry guard for main-thread calls deferred to frame
@@ -136,36 +135,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(PORT_MODEL_FROM_MARKERS_A - 5, "e8 49 1e 00 00", "a port's model in the markers update, first"),
         Point::keep(PORT_MODEL_FROM_MARKERS_B - 5, "e8 13 1e 00 00", "a port's model in the markers update, second"),
         Point::keep(PORT_MODEL_FROM_MARKERS_C - 5, "e8 03 1d 00 00", "a port's model in the markers update, third"),
-        Point::keep(0x10b7e3a, "4c 8b 87 60 02 00 00", "a minimap's texture").uses(&[MINIMAP_TEXTURE]),
-        Point::mid_hook(MINIMAP_UPLOAD_CALL, "45 8b c5 ff 15 02 95 f1 00", "the minimap's texture uploaded", &MINIMAP_UPLOAD_HOOK)
-            .uses(&[TEXTURE_UPLOAD_SLOT]),
-        Point::keep(MINIMAP_UPLOAD_DONE, "48 8d 97 68 02 00 00", "the minimap's texture upload done"),
-        Point::keep(0x10a8c91, "48 8b 85 98 16 00 00", "the map mode color texture").uses(&[MAP_COLORS_TEXTURE]),
-        Point::mid_hook(MAP_COLORS_UPLOAD_CALL, "49 8b ce ff 15 3b 86 f2 00", "the map mode color texture uploaded", &MAP_COLORS_UPLOAD_HOOK)
-            .uses(&[TEXTURE_UPLOAD_SLOT]),
-        Point::keep(MAP_COLORS_UPLOAD_DONE, "39 5f 7c 7e 1d", "the map mode color texture upload done"),
-        Point::replace(
-            PROVINCE_MAP_UPLOAD_FN,
-            "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 70",
-            "a province map texture uploaded",
-            province_map_upload as ProvinceMapUploadFn,
-            &ORIGINAL_PROVINCE_MAP_UPLOAD,
-        ),
-        Point::keep(TEXTURE_UPLOAD_FN, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 60 48 8b 84 24 98 00 00", "the graphics back end's texture upload"),
-        Point::replace(
-            TEXTURE_DESC_FN,
-            "48 85 c9 0f 84 38 01 00 00 53 48 83 ec 40 48 8b 09",
-            "a texture's dimensions and format",
-            get_texture_desc as TextureDescFn,
-            &ORIGINAL_TEXTURE_DESC,
-        ),
-        Point::replace(
-            TEXTURE_RELEASE_FN,
-            "48 85 c9 74 63 53 48 83 ec 20 48 8b d9 48 89 7c 24 30",
-            "a texture's Direct3D interfaces released",
-            release_texture as TextureReleaseFn,
-            &ORIGINAL_TEXTURE_RELEASE,
-        ),
         Point::replace_hook(OWNER_TOLD, "4c 8b c9 83 fa ff", "the map told of a province's new owner", &OWNER_TOLD_HOOK),
         // mov rcx, [r13 + 0x1e00]; test rcx, rcx; je; mov rax, [rcx];
         // call [rax + 0x2a8]: the day's call of the interface's daily refresh.
@@ -232,6 +201,27 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
+/// Every function RVA guarded by a deferred or crossing-protected hook in this module.
+pub(super) fn guarded_rvas() -> &'static [u32] {
+    &[
+        MAP_TEXT as u32,
+        DAILY_REFRESH as u32,
+        MONTHLY_REFRESH as u32,
+        OWNER_TOLD as u32,
+        MINIMAP as u32,
+        MAP_MODE_SET as u32,
+        PORT_MODEL as u32,
+        MESH_LET_GO as u32,
+        SAVE_ERROR_POPUP as u32,
+        MESSAGE_DISPATCH as u32,
+    ]
+}
+
+/// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
+pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
+    &[(SAVE_POST_UI as u32, SAVE_POST_SKIP as u32)]
+}
+
 /// A text floating on the map (`AnimatedMapText`, eu3idler.cpp): the in-game
 /// idler, a province, the text's type and its text, and a number; it makes
 /// the text and puts it on the province's list of the map's, which the
@@ -294,39 +284,6 @@ const PORT_MODEL_FROM_TRADE: usize = 0x474d16;
 const PORT_MODEL_FROM_MARKERS_A: usize = 0x1321a67;
 const PORT_MODEL_FROM_MARKERS_B: usize = 0x1321a9d;
 const PORT_MODEL_FROM_MARKERS_C: usize = 0x1321bad;
-/// Direct3D 9 texture uploads via `[0x1fd1378]` (`0x16d7e70`, 4-byte RGBA
-/// upload through `D3DXLoadSurfaceFromMemory`). Running these uploads on the
-/// main thread while the drawing thread is inside `Present` blocks on
-/// Direct3D 9's internal device critical section; capturing the CPU pixel
-/// buffers and flushing them on the drawing thread before drawing removes that
-/// lock stall without racing on world state:
-/// - `0x10b7e6d` in `0x10b6c50` (`eu3minimap.cpp`): minimap texture (`[minimap + 0x260]`).
-/// - `0x10a8d34` in `0x10a8c30` (`pdxmaptexturegeneration.cpp`): map-mode color texture (`[pdxmap + 0x1698]`).
-/// - `0x12ef4e0` (`pdxmaptexturegeneration.cpp`): province color & stripe textures (`*slot_ptr`), replaced at entry when `*slot_ptr` is already created.
-const MINIMAP_TEXTURE: usize = 0x260;
-const MINIMAP_UPLOAD_CALL: usize = 0x10b7e6d;
-const MINIMAP_UPLOAD_DONE: usize = 0x10b7ea0;
-const MAP_COLORS_TEXTURE: usize = 0x1698;
-const MAP_COLORS_UPLOAD_CALL: usize = 0x10a8d34;
-const MAP_COLORS_UPLOAD_DONE: usize = 0x10a8d3d;
-const PROVINCE_MAP_UPLOAD_FN: usize = 0x12ef4e0;
-type ProvinceMapUploadFn = unsafe extern "C" fn(usize, usize, usize, u32, u32);
-static ORIGINAL_PROVINCE_MAP_UPLOAD: Function<ProvinceMapUploadFn> = Function::new();
-const TEXTURE_UPLOAD_SLOT: usize = 0x1fd1378;
-const TEXTURE_UPLOAD_FN: usize = 0x16d7e70;
-
-/// `0x16d7f30(wrapper, out[4])` calls `IDirect3DTexture9::GetLevelDesc(0)` to
-/// read the immutable `(width, height, format, bpp)` of a texture, blocking on
-/// Direct3D 9's device critical section whenever the drawing thread is inside
-/// `Present`. Caching by `(wrapper, *wrapper)` and evicting in `0x16d8080`
-/// (the single back-end function that releases `*wrapper`) plus device reset
-/// removes those repeated lock stalls cleanly.
-const TEXTURE_DESC_FN: usize = 0x16d7f30;
-const TEXTURE_RELEASE_FN: usize = 0x16d8080;
-type TextureDescFn = unsafe extern "C" fn(usize, *mut u32);
-type TextureReleaseFn = unsafe extern "C" fn(usize);
-static ORIGINAL_TEXTURE_DESC: Function<TextureDescFn> = Function::new();
-static ORIGINAL_TEXTURE_RELEASE: Function<TextureReleaseFn> = Function::new();
 /// A mesh object's scalar deleting destructor (`pdxmeshobject.cpp`, the slot
 /// 0 of its vtable `0x1d92408`, called through it only): the object and
 /// whether to free it (bit 0). It takes the object off its mesh's list of
@@ -645,321 +602,6 @@ fn port_model(entry: usize, province: usize, map: usize, flag: u32, from: usize)
     true
 }
 
-/// Latest CPU pixel buffers staged by the main thread for upload on the
-/// drawing thread before its next frame, coalesced by owner `slot_ptr` (the
-/// address holding the game's `GfxTexture*`), plus recycled pixel buffers so
-/// steady-state frames do not allocate.
-struct PendingTexture {
-    slot_ptr: usize,
-    renderer: usize,
-    texture: usize,
-    width: u32,
-    height: u32,
-    pixels: Vec<u8>,
-}
-
-struct TextureUpload {
-    slot_ptr: usize,
-    renderer: usize,
-    pixels: usize,
-    width: u32,
-    height: u32,
-    texture: usize,
-}
-
-struct PendingTextures {
-    staged: Vec<PendingTexture>,
-    recycle: Vec<Vec<u8>>,
-}
-
-impl PendingTextures {
-    const fn new() -> Self {
-        Self { staged: Vec::new(), recycle: Vec::new() }
-    }
-
-    fn take_buffer(&mut self, len: usize) -> Vec<u8> {
-        // Prefer the smallest recycled buffer that already fits `len`, else any recycled buffer.
-        let best = self
-            .recycle
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.capacity() >= len)
-            .min_by_key(|(_, b)| b.capacity())
-            .map(|(i, _)| i)
-            .or_else(|| (!self.recycle.is_empty()).then_some(0));
-        let mut buf = best.map_or_else(Vec::new, |i| self.recycle.swap_remove(i));
-        buf.resize(len, 0);
-        buf
-    }
-
-    fn return_buffer(&mut self, buf: Vec<u8>) {
-        if self.recycle.len() < 8 {
-            self.recycle.push(buf);
-        }
-    }
-
-    fn evict_slot(&mut self, slot_ptr: usize) {
-        if let Some(idx) = self.staged.iter().position(|p| p.slot_ptr == slot_ptr) {
-            let old = self.staged.swap_remove(idx);
-            self.return_buffer(old.pixels);
-        }
-    }
-
-    fn stage(&mut self, m: &Memory, upload: TextureUpload) -> Result<bool, &'static str> {
-        if !m.ptr(upload.slot_ptr).is_ok_and(|t| t == upload.texture) {
-            return Err("slot pointer does not hold texture");
-        }
-        let len = (upload.width as usize) * (upload.height as usize) * 4;
-        if let Some(idx) = self.staged.iter().position(|p| p.slot_ptr == upload.slot_ptr) {
-            let mut buf = self.take_buffer(len);
-            if let Err(e) = m.read_into(upload.pixels, &mut buf) {
-                log_once!("drawing deferred: cannot read replacement texture pixels at {:#x} ({}x{}): {e}", upload.pixels, upload.width, upload.height);
-                self.return_buffer(buf);
-                let old = self.staged.swap_remove(idx);
-                self.return_buffer(old.pixels);
-                return Ok(false);
-            }
-            let existing = &mut self.staged[idx];
-            let old_buf = std::mem::replace(&mut existing.pixels, buf);
-            existing.renderer = upload.renderer;
-            existing.texture = upload.texture;
-            existing.width = upload.width;
-            existing.height = upload.height;
-            self.return_buffer(old_buf);
-            return Ok(true);
-        }
-        let mut buf = self.take_buffer(len);
-        if let Err(e) = m.read_into(upload.pixels, &mut buf) {
-            log_once!("drawing deferred: cannot read texture pixels at {:#x} ({}x{}): {e}", upload.pixels, upload.width, upload.height);
-            self.return_buffer(buf);
-            return Ok(false);
-        }
-        self.staged.push(PendingTexture {
-            slot_ptr: upload.slot_ptr,
-            renderer: upload.renderer,
-            texture: upload.texture,
-            width: upload.width,
-            height: upload.height,
-            pixels: buf,
-        });
-        Ok(true)
-    }
-}
-
-static PENDING_TEXTURES: Mutex<PendingTextures> = Mutex::new(PendingTextures::new());
-static SLOT_MISMATCH_LOGGED: AtomicBool = AtomicBool::new(false);
-
-fn defer_texture_upload_inner(slot_ptr: usize, renderer: usize, pixels: usize, width: u32, height: u32, texture: usize) -> bool {
-    if !on_sim()
-        || !defer_active()
-        || slot_ptr == 0
-        || renderer == 0
-        || pixels == 0
-        || texture == 0
-        || width == 0
-        || height == 0
-        || width > 8192
-        || height > 8192
-    {
-        // When falling back to a direct main-thread GPU upload (for example
-        // during `S_PRESENT_OCCLUDED` fallback), evict any older staged upload
-        // for the same slot so recovery cannot overwrite newer pixels.
-        if slot_ptr != 0 && on_main() {
-            PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).evict_slot(slot_ptr);
-        }
-        return false;
-    }
-    let m = eu4_harmony_core_native::hooked_memory();
-    let staged = {
-        let mut state = PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-        state.stage(&m, TextureUpload { slot_ptr, renderer, pixels, width, height, texture })
-    };
-    match staged {
-        Ok(staged) => staged,
-        Err(reason) => {
-            eu4_harmony_core_base::broken_invariant(
-                &SLOT_MISMATCH_LOGGED,
-                format_args!("drawing texture upload ({reason}): slot={slot_ptr:#x} texture={texture:#x}"),
-            );
-            false
-        }
-    }
-}
-
-#[called_by_game]
-unsafe extern "C" fn province_map_upload(renderer: usize, slot_ptr: usize, pixels: usize, width: u32, height: u32) {
-    if slot_ptr != 0 {
-        let texture = unsafe { *(slot_ptr as *const usize) };
-        if texture != 0 && defer_texture_upload_inner(slot_ptr, renderer, pixels, width, height, texture) {
-            return;
-        }
-    }
-    unsafe { ORIGINAL_PROVINCE_MAP_UPLOAD.get()(renderer, slot_ptr, pixels, width, height) };
-}
-
-unsafe fn call_texture_upload_slot(renderer: usize, pixels: usize, width: u32, height: u32, bpp: u32, texture: usize) {
-    type UploadTexture = unsafe extern "C" fn(usize, usize, u32, u32, u32, usize);
-    let slot = eu4_harmony_core_native::hooked_memory().at(TEXTURE_UPLOAD_SLOT);
-    let upload: UploadTexture = unsafe { std::mem::transmute(*(slot as *const usize)) };
-    unsafe { upload(renderer, pixels, width, height, bpp, texture) };
-}
-
-mid_hook! {
-    MINIMAP_UPLOAD_HOOK(ctx) -> Done = MINIMAP_UPLOAD_DONE => {
-        if !defer_texture_upload_inner(ctx.rdi + MINIMAP_TEXTURE, ctx.rcx, ctx.rdx, ctx.r13d(), ctx.r9d(), ctx.r8) {
-            let bpp = unsafe { *(ctx.stack_addr(0x20) as *const u32) };
-            let texture = unsafe { *(ctx.stack_addr(0x28) as *const usize) };
-            ctx.set_r8d(ctx.r13d());
-            unsafe { call_texture_upload_slot(ctx.rcx, ctx.rdx, ctx.r13d(), ctx.r9d(), bpp, texture) };
-        }
-        Exit::Done
-    }
-}
-
-mid_hook! {
-    MAP_COLORS_UPLOAD_HOOK(ctx) -> Done = MAP_COLORS_UPLOAD_DONE => {
-        if !defer_texture_upload_inner(ctx.rbp + MAP_COLORS_TEXTURE, ctx.r14, ctx.r11, ctx.r10d(), ctx.r9d(), ctx.rax) {
-            let bpp = unsafe { *(ctx.stack_addr(0x20) as *const u32) };
-            let texture = unsafe { *(ctx.stack_addr(0x28) as *const usize) };
-            ctx.rcx = ctx.r14;
-            unsafe { call_texture_upload_slot(ctx.r14, ctx.rdx, ctx.r8d(), ctx.r9d(), bpp, texture) };
-        }
-        Exit::Done
-    }
-}
-
-/// Uploads all staged RGBA texture pixel buffers into Direct3D 9. Called on
-/// the drawing thread under the presentation lock (outside `Present`), or on
-/// the main thread immediately before inline fallback drawing once `Present`
-/// has returned.
-pub(super) fn flush_textures(m: &Memory) {
-    let pending = {
-        let mut state = PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-        if state.staged.is_empty() {
-            return;
-        }
-        std::mem::take(&mut state.staged)
-    };
-    type UploadTexture = unsafe extern "C" fn(usize, *const u8, u32, u32, u32, usize);
-    let upload: UploadTexture = unsafe { std::mem::transmute(m.at(TEXTURE_UPLOAD_FN)) };
-    for item in &pending {
-        if m.ptr(item.slot_ptr).is_ok_and(|t| t == item.texture) {
-            unsafe { upload(item.renderer, item.pixels.as_ptr(), item.width, item.height, 4, item.texture) };
-        }
-    }
-    let mut state = PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    for item in pending {
-        state.return_buffer(item.pixels);
-    }
-}
-
-/// Discards any staged texture uploads on idler switch, shutdown, or device reset.
-pub(super) fn clear_textures() {
-    let mut state = PENDING_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    let old = std::mem::take(&mut state.staged);
-    for item in old {
-        state.return_buffer(item.pixels);
-    }
-}
-
-/// Cached immutable level-0 descriptor returned by `0x16d7f30`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CachedTexDesc {
-    width: u32,
-    height: u32,
-    format_and_bpp: Option<(u32, u32)>,
-}
-
-static TEX_DESC_CACHE: std::sync::LazyLock<RwLock<HashMap<(usize, usize), CachedTexDesc>>> = std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
-static TEX_DESC_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// Clears cached texture descriptors (called before Direct3D device reset and
-/// on idler switches).
-pub(super) fn clear_texture_desc_cache() {
-    TEX_DESC_GEN.fetch_add(1, Ordering::AcqRel);
-    TEX_DESC_CACHE.write().unwrap_or_else(|e| e.into_inner()).clear();
-}
-
-/// Evicts cached texture descriptors matching `wrapper` or `d3d_tex`, called
-/// from `0x16d8080` and whenever framework code replaces `*wrapper` directly.
-pub(super) fn evict_texture_desc(wrapper: usize, d3d_tex: usize) {
-    if wrapper == 0 && d3d_tex == 0 {
-        return;
-    }
-    TEX_DESC_GEN.fetch_add(1, Ordering::AcqRel);
-    let mut cache = TEX_DESC_CACHE.write().unwrap_or_else(|e| e.into_inner());
-    if wrapper != 0 && d3d_tex != 0 {
-        cache.remove(&(wrapper, d3d_tex));
-    }
-    cache.retain(|&(w, t), _| (wrapper == 0 || w != wrapper) && (d3d_tex == 0 || t != d3d_tex));
-}
-
-fn cache_texture_desc_if_fresh(key: (usize, usize), desc: CachedTexDesc, generation: u64, current_d3d_tex: impl FnOnce() -> usize) -> bool {
-    if desc.width == 0 || desc.height == 0 {
-        return false;
-    }
-    let mut cache = TEX_DESC_CACHE.write().unwrap_or_else(|e| e.into_inner());
-    if TEX_DESC_GEN.load(Ordering::Acquire) != generation || current_d3d_tex() != key.1 {
-        return false;
-    }
-    cache.insert(key, desc);
-    true
-}
-
-#[called_by_game]
-unsafe extern "C" fn get_texture_desc(wrapper: usize, out: *mut u32) {
-    if wrapper == 0 || out.is_null() {
-        return;
-    }
-    let generation = TEX_DESC_GEN.load(Ordering::Acquire);
-    let d3d_tex = unsafe { *(wrapper as *const usize) };
-    if d3d_tex == 0 {
-        return;
-    }
-    let key = (wrapper, d3d_tex);
-    if let Some(desc) = TEX_DESC_CACHE.read().unwrap_or_else(|e| e.into_inner()).get(&key).copied() {
-        unsafe {
-            *out = desc.width;
-            *out.add(1) = desc.height;
-            if let Some((fmt, bpp)) = desc.format_and_bpp {
-                *out.add(2) = fmt;
-                *out.add(3) = bpp;
-            }
-        }
-        return;
-    }
-    if on_sim() && drawing_on() {
-        super::crossings::renderer_crossing(eu4_harmony_core_native::hooked_memory().at(TEXTURE_DESC_FN));
-    }
-    const UNSET: u32 = u32::MAX;
-    let mut probe = [0u32, 0u32, UNSET, UNSET];
-    unsafe { ORIGINAL_TEXTURE_DESC.get()(wrapper, probe.as_mut_ptr()) };
-    let desc = CachedTexDesc { width: probe[0], height: probe[1], format_and_bpp: (probe[2] != UNSET).then_some((probe[2], probe[3])) };
-    unsafe {
-        *out = desc.width;
-        *out.add(1) = desc.height;
-        if let Some((fmt, bpp)) = desc.format_and_bpp {
-            *out.add(2) = fmt;
-            *out.add(3) = bpp;
-        }
-    }
-    cache_texture_desc_if_fresh(key, desc, generation, || unsafe { *(wrapper as *const usize) });
-}
-
-#[called_by_game]
-unsafe extern "C" fn release_texture(wrapper: usize) {
-    let d3d_tex = if wrapper != 0 { unsafe { *(wrapper as *const usize) } } else { 0 };
-    if wrapper != 0 {
-        evict_texture_desc(wrapper, d3d_tex);
-    }
-    unsafe { ORIGINAL_TEXTURE_RELEASE.get()(wrapper) };
-    if wrapper != 0 {
-        // Evict again after `*wrapper` has been updated/cleared so a concurrent
-        // `get_texture_desc` that raced before release cannot repopulate a stale entry.
-        evict_texture_desc(wrapper, d3d_tex);
-    }
-}
-
 replace_hook! {
     PORT_MODEL_HOOK(ctx) => {
         let from = unsafe { *(ctx.stack_addr(0) as *const usize) };
@@ -1231,173 +873,6 @@ mod tests {
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
     }
 
-    #[test]
-    fn pending_textures_rejects_mismatched_slot_and_coalesces_matching_uploads() {
-        let m = Memory { base: 0 };
-        let mut pending = PendingTextures::new();
-        let tex_a: usize = 0x1111_2222;
-        let tex_b: usize = 0x3333_4444;
-        let wrong_slot: usize = 0xdead_beef;
-        let pixels_1: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
-        let pixels_2: [u8; 8] = [9, 10, 11, 12, 13, 14, 15, 16];
-
-        // A wrong slot_ptr (such as reading call_rust!'s frame pointer instead of the
-        // game's saved rbp) must be rejected instead of staging an upload that
-        // flush_textures would silently drop.
-        assert!(pending
-            .stage(
-                &m,
-                TextureUpload {
-                    slot_ptr: &wrong_slot as *const usize as usize,
-                    renderer: 1,
-                    pixels: pixels_1.as_ptr() as usize,
-                    width: 2,
-                    height: 1,
-                    texture: tex_a
-                }
-            )
-            .is_err());
-        assert!(pending.staged.is_empty());
-
-        // Matching slots stage cleanly, coalesce by slot_ptr, and keep distinct slots separate.
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload {
-                    slot_ptr: &tex_a as *const usize as usize,
-                    renderer: 1,
-                    pixels: pixels_1.as_ptr() as usize,
-                    width: 2,
-                    height: 1,
-                    texture: tex_a
-                }
-            ),
-            Ok(true)
-        );
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload {
-                    slot_ptr: &tex_a as *const usize as usize,
-                    renderer: 2,
-                    pixels: pixels_2.as_ptr() as usize,
-                    width: 2,
-                    height: 1,
-                    texture: tex_a
-                }
-            ),
-            Ok(true)
-        );
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload {
-                    slot_ptr: &tex_b as *const usize as usize,
-                    renderer: 3,
-                    pixels: pixels_1.as_ptr() as usize,
-                    width: 2,
-                    height: 1,
-                    texture: tex_b
-                }
-            ),
-            Ok(true)
-        );
-        assert_eq!(pending.staged.len(), 2);
-        assert_eq!(pending.staged[0].renderer, 2);
-        assert_eq!(pending.staged[0].pixels, pixels_2);
-        assert_eq!(pending.staged[1].slot_ptr, &tex_b as *const usize as usize);
-        assert_eq!(pending.staged[1].pixels, pixels_1);
-    }
-
-    extern "C" fn capture_slot(slot_ptr: usize) -> usize {
-        slot_ptr
-    }
-
-    #[unsafe(naked)]
-    extern "C" fn map_colors_rbp_slot_probe(_game_rbp: usize) -> usize {
-        std::arch::naked_asm!(
-            "push rbp",
-            "mov rbp, rcx",
-            call_rust!(
-                "mov rcx, qword ptr [rbp]",
-                "add rcx, {slot_off}",
-                call capture_slot -> rax
-            ),
-            "pop rbp",
-            "ret",
-            slot_off = const MAP_COLORS_TEXTURE,
-            capture_slot = sym capture_slot,
-        );
-    }
-
-    #[test]
-    fn map_colors_slot_ptr_uses_saved_game_rbp_through_call_rust() {
-        let base = 0x1000_0000usize;
-        assert_eq!(map_colors_rbp_slot_probe(base), base + MAP_COLORS_TEXTURE);
-    }
-
-    static TEX_DESC_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn evict_texture_desc_clears_matching_wrapper_or_texture_entries() {
-        let _guard = TEX_DESC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let desc = CachedTexDesc { width: 512, height: 512, format_and_bpp: Some((0xb, 4)) };
-        {
-            let mut cache = TEX_DESC_CACHE.write().unwrap_or_else(|e| e.into_inner());
-            cache.insert((0x9001, 0xa001), desc);
-            cache.insert((0x9001, 0xa002), desc);
-            cache.insert((0x9002, 0xa001), desc);
-            cache.insert((0x9003, 0xa003), desc);
-        }
-        evict_texture_desc(0x9001, 0xa001);
-        let cache = TEX_DESC_CACHE.read().unwrap_or_else(|e| e.into_inner());
-        assert!(!cache.contains_key(&(0x9001, 0xa001)));
-        assert!(!cache.contains_key(&(0x9001, 0xa002)), "same wrapper evicted");
-        assert!(!cache.contains_key(&(0x9002, 0xa001)), "same d3d texture evicted");
-        assert!(cache.contains_key(&(0x9003, 0xa003)), "unrelated entry preserved");
-        drop(cache);
-        evict_texture_desc(0x9003, 0xa003);
-    }
-
-    #[test]
-    fn texture_desc_cache_skips_zero_results_and_stale_generations() {
-        let _guard = TEX_DESC_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let valid = CachedTexDesc { width: 256, height: 128, format_and_bpp: Some((0xb, 4)) };
-        let empty = CachedTexDesc { width: 0, height: 0, format_and_bpp: None };
-        let gen = TEX_DESC_GEN.load(Ordering::Acquire);
-        assert!(!cache_texture_desc_if_fresh((0x9100, 0xa100), empty, gen, || 0xa100));
-        assert!(!cache_texture_desc_if_fresh((0x9100, 0xa100), valid, gen, || 0xa101));
-        assert!(!cache_texture_desc_if_fresh((0x9100, 0xa100), valid, gen.wrapping_sub(1), || 0xa100));
-        assert!(cache_texture_desc_if_fresh((0x9100, 0xa100), valid, gen, || 0xa100));
-        evict_texture_desc(0x9100, 0xa100);
-    }
-
-    #[test]
-    fn pending_textures_evict_slot_drops_only_matching_slot() {
-        let mut pending = PendingTextures::new();
-        let tex_a = 0x100usize;
-        let tex_b = 0x200usize;
-        let pixels = [1u8, 2, 3, 4];
-        let m = Memory { base: 0 };
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload { slot_ptr: &tex_a as *const usize as usize, renderer: 1, pixels: pixels.as_ptr() as usize, width: 1, height: 1, texture: tex_a }
-            ),
-            Ok(true)
-        );
-        assert_eq!(
-            pending.stage(
-                &m,
-                TextureUpload { slot_ptr: &tex_b as *const usize as usize, renderer: 1, pixels: pixels.as_ptr() as usize, width: 1, height: 1, texture: tex_b }
-            ),
-            Ok(true)
-        );
-        pending.evict_slot(&tex_a as *const usize as usize);
-        assert_eq!(pending.staged.len(), 1);
-        assert_eq!(pending.staged[0].slot_ptr, &tex_b as *const usize as usize);
-    }
-
     static MSG_DROP_LOG: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());
 
     fn record_msg_destroy(ptr: usize) {
@@ -1466,5 +941,24 @@ mod tests {
 
         let log = MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
         assert_eq!(log, vec![("action", a1_init), ("action", a2_init), ("msg", m2_init)]);
+    }
+
+    #[test]
+    fn guarded_metadata_covers_every_installed_hook_point() {
+        use eu4_harmony_core_native::points::{Action, Place};
+
+        let rvas = guarded_rvas();
+        let ranges = guarded_ranges();
+        for p in points() {
+            let is_hook = !matches!(p.action, Action::Keep);
+            if !is_hook {
+                continue;
+            }
+            if let Place::Rva(rva) = p.place {
+                let rva = rva as u32;
+                let covered = rvas.contains(&rva) || ranges.iter().any(|&(lo, hi)| rva >= lo && rva < hi);
+                assert!(covered, "deferred hook {} ({rva:#x}) missing from guarded_rvas/guarded_ranges", p.what);
+            }
+        }
     }
 }

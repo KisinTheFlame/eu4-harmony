@@ -206,6 +206,17 @@ mid_hook! {
 /// nothing.
 pub(super) const REPAIR: super::Repair = super::Repair { points, ..super::Repair::NONE };
 
+/// Cursor manager `set_busy` (`0x4708d0`, reached from `0x5cbde0` during
+/// `DO_AUTOSAVE`): safe on the simulation thread because `set_cursor_hook`
+/// suppresses `CallerThread::Simulation` calls to `CMouse::SetCursor` and
+/// offloaded autosaves reject tablet mode (`OTHER_CAMERA != 0`).
+const CURSOR_MANAGER_SET_BUSY: usize = 0x4708d0;
+
+/// Function RVAs whose simulation-thread cursor mutations are suppressed by this repair.
+pub fn simulation_suppressed_rvas() -> &'static [u32] {
+    &[MOUSE_SET_CURSOR as u32, CURSOR_MANAGER_SET_BUSY as u32]
+}
+
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::method(MOUSE_VTABLE, MOUSE_SET_CURSOR_SLOT, MOUSE_SET_CURSOR, "mouse set cursor method")
@@ -228,6 +239,7 @@ pub(super) fn points() -> Vec<Point> {
             INPUT_MOUSE,
             MOUSE_SET_CURSOR_SLOT,
         ]),
+        Point::keep(CURSOR_MANAGER_SET_BUSY, "40 53 48 83 ec 30 48 8d 59 08 48 89 5c 24 20 c6 44 24 28 00 48 8b 0b 84 d2", "cursor manager set busy"),
         Point::mid_hook(APP_RUN_CURSOR, "48 8b 1d 00 67 e8 00", "application loop cursor reapply", &APP_RUN_CURSOR_HOOK).uses(&[LAST_CURSOR_SLOT]),
         Point::keep(
             APP_RUN_CURSOR_BODY,

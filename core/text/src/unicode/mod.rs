@@ -61,11 +61,6 @@ pub fn release_d3d9() -> usize {
     fill::release_d3d9()
 }
 
-/// Registers a callback invoked when a font page replaces `*wrapper` directly.
-pub fn set_on_texture_replaced(f: fn(usize, usize)) {
-    fill::set_on_texture_replaced(f);
-}
-
 /// Installs pre-parsed above-0xFF glyphs for `font` from `.fnt` virtual `path`
 /// and updates startup glyph counts.
 pub fn install_preparsed_font_glyphs(font: usize, path: &str, entries: &[glyphs::HighGlyph], duplicates: u64) {
@@ -78,7 +73,6 @@ pub fn install_preparsed_font_glyphs(font: usize, path: &str, entries: &[glyphs:
 pub fn verify_preparsed_font_glyphs(font: usize, entries: &[glyphs::HighGlyph]) -> bool {
     glyphs::matches_preparsed(font, entries)
 }
-
 /// Logs Unicode text-rendering timing costs when the reporting interval elapses.
 pub fn log_costs_when_due() {
     costs::log_when_due();

@@ -27,51 +27,16 @@
 //! Checked mode (`speed::checked`) runs the original history scans on cache
 //! hits and verifies both `(last_lost_date, last_core_date)` outputs match
 //! bit-for-bit.
+use crate::campaign_cache::{read_hist_tree_sig, read_hist_vec_sig, tag_idx, FastMap, HistTreeSig, HistVecSig, WorldEpoch};
 use eu4_harmony_core_native::objects::campaign::{
     countries::LIST as COUNTRIES_LIST,
     country::TAG as COUNTRY_TAG,
     globals::{COUNTRY_MANAGER, WORLD},
-    province::{
-        CORE_HISTORY as PROV_CORE_HIST_B, HISTORY_ENTRY_DATE as ENTRY_DATE_OFF, HISTORY_ENTRY_TAG as ENTRY_TAG_OFF, ID as PROVINCE_ID,
-        OWNER_HISTORY as PROV_OWNER_HIST_B,
-    },
-    tag,
+    province::{CORE_HISTORY as PROV_CORE_HIST_B, ID as PROVINCE_ID, OWNER_HISTORY as PROV_OWNER_HIST_B},
 };
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-
-#[derive(Default)]
-struct FastHash(u64);
-
-impl Hasher for FastHash {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    #[inline]
-    fn write_i32(&mut self, i: i32) {
-        self.0 = (self.0.rotate_left(5) ^ (i as u32 as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    #[inline]
-    fn write_i16(&mut self, i: i16) {
-        self.0 = (self.0.rotate_left(5) ^ (i as u16 as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHash>>;
 
 /// Start of the three history scans inside `0x302ee0` (24 bytes).
 const HIST_SCAN_START: usize = 0x302ff2;
@@ -89,32 +54,14 @@ const PROV_OWNER_HIST_E: usize = PROV_OWNER_HIST_B + 8;
 const PROV_CORE_HIST_E: usize = PROV_CORE_HIST_B + 8;
 /// Embedded `CHistory` at `prov + 0x30`: list head `+0x20`, tail `+0x28`, count `+0x30`.
 const PROV_TREE: usize = 0x30;
-const TREE_NODE_CHILDREN_HEAD: usize = 0x20;
-const TREE_NODE_CHILDREN_TAIL: usize = 0x28;
-const TREE_NODE_CHILDREN_COUNT: usize = 0x30;
+use crate::campaign_cache::HIST_NODE_CHILD_HEAD as TREE_NODE_CHILDREN_HEAD;
 const PROV_TREE_HEAD: usize = PROV_TREE + TREE_NODE_CHILDREN_HEAD;
-const PROV_TREE_TAIL: usize = PROV_TREE + TREE_NODE_CHILDREN_TAIL;
-const PROV_TREE_COUNT: usize = PROV_TREE + TREE_NODE_CHILDREN_COUNT;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct VecTailSig {
-    begin: usize,
-    end: usize,
-    last_ptr: usize,
-    last_date: i32,
-    last_tag: u64,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct ProvHistSig {
-    owner_hist: VecTailSig,
-    core_hist: VecTailSig,
-    tree_head: usize,
-    tree_tail: usize,
-    tree_count: u32,
-    tail_child_head: usize,
-    tail_child_tail: usize,
-    tail_child_count: u32,
+    owner_hist: HistVecSig,
+    core_hist: HistVecSig,
+    tree: HistTreeSig,
 }
 
 #[derive(Clone, Copy)]
@@ -137,8 +84,7 @@ struct PendingStore {
 
 #[derive(Default)]
 struct CoreHistCache {
-    world_gen: u64,
-    world_ptr: usize,
+    epoch: WorldEpoch,
     entries: FastMap<(i16, i32), CachedDates>,
     pending: Option<PendingStore>,
 }
@@ -146,11 +92,9 @@ struct CoreHistCache {
 impl CoreHistCache {
     #[inline]
     fn sync(&mut self, world_gen: u64, world_ptr: usize) {
-        if self.world_gen != world_gen || self.world_ptr != world_ptr {
+        if self.epoch.sync(world_gen, world_ptr) {
             self.entries.clear();
             self.pending = None;
-            self.world_gen = world_gen;
-            self.world_ptr = world_ptr;
         }
     }
 }
@@ -160,47 +104,12 @@ thread_local! {
 }
 
 #[inline]
-fn tag_idx(t: u64) -> i16 {
-    (t >> tag::INDEX) as i16
-}
-
-#[inline]
-unsafe fn read_vec_tail(begin_addr: usize, end_addr: usize) -> VecTailSig {
-    let begin = unsafe { *(begin_addr as *const usize) };
-    let end = unsafe { *(end_addr as *const usize) };
-    if begin != 0 && end > begin {
-        let last_ptr = unsafe { *((end - 8) as *const usize) };
-        let (last_date, last_tag) = if last_ptr != 0 {
-            (unsafe { *((last_ptr + ENTRY_DATE_OFF) as *const i32) }, unsafe { *((last_ptr + ENTRY_TAG_OFF) as *const u64) })
-        } else {
-            (0, 0)
-        };
-        VecTailSig { begin, end, last_ptr, last_date, last_tag }
-    } else {
-        VecTailSig { begin, end, last_ptr: 0, last_date: 0, last_tag: 0 }
-    }
-}
-
-#[inline]
 unsafe fn read_prov_hist_sig(prov: usize) -> ProvHistSig {
-    let owner_hist = unsafe { read_vec_tail(prov + PROV_OWNER_HIST_B, prov + PROV_OWNER_HIST_E) };
-    let core_hist = unsafe { read_vec_tail(prov + PROV_CORE_HIST_B, prov + PROV_CORE_HIST_E) };
-    let tree_head = unsafe { *((prov + PROV_TREE_HEAD) as *const usize) };
-    let tree_tail = unsafe { *((prov + PROV_TREE_TAIL) as *const usize) };
-    let tree_count = unsafe { *((prov + PROV_TREE_COUNT) as *const u32) };
-    let (tail_child_head, tail_child_tail, tail_child_count) = if tree_tail != 0 {
-        let node = unsafe { *(tree_tail as *const usize) };
-        if node != 0 {
-            (unsafe { *((node + TREE_NODE_CHILDREN_HEAD) as *const usize) }, unsafe { *((node + TREE_NODE_CHILDREN_TAIL) as *const usize) }, unsafe {
-                *((node + TREE_NODE_CHILDREN_COUNT) as *const u32)
-            })
-        } else {
-            (0, 0, 0)
-        }
-    } else {
-        (0, 0, 0)
-    };
-    ProvHistSig { owner_hist, core_hist, tree_head, tree_tail, tree_count, tail_child_head, tail_child_tail, tail_child_count }
+    ProvHistSig {
+        owner_hist: unsafe { read_hist_vec_sig(prov + PROV_OWNER_HIST_B, prov + PROV_OWNER_HIST_E) },
+        core_hist: unsafe { read_hist_vec_sig(prov + PROV_CORE_HIST_B, prov + PROV_CORE_HIST_E) },
+        tree: unsafe { read_hist_tree_sig(prov + PROV_TREE_HEAD) },
+    }
 }
 
 /// Called at `0x302ff2` before the three history scans.
@@ -337,14 +246,9 @@ mod tests {
     fn core_hist_cache_invalidates_on_world_generation() {
         let mut cache = CoreHistCache::default();
         let sig = ProvHistSig {
-            owner_hist: VecTailSig { begin: 1, end: 9, last_ptr: 2, last_date: 100, last_tag: 3 },
-            core_hist: VecTailSig { begin: 0, end: 0, last_ptr: 0, last_date: 0, last_tag: 0 },
-            tree_head: 10,
-            tree_tail: 20,
-            tree_count: 2,
-            tail_child_head: 30,
-            tail_child_tail: 40,
-            tail_child_count: 1,
+            owner_hist: HistVecSig { begin: 1, end: 9, last_ptr: 2, last_date: 100, last_tag: 3 },
+            core_hist: HistVecSig { begin: 0, end: 0, last_ptr: 0, last_date: 0, last_tag: 0 },
+            tree: HistTreeSig { head: 10, tail: 20, count: 2, tail_child_head: 30, tail_child_tail: 40, tail_child_count: 1 },
         };
         cache.sync(1, 0x1000);
         cache.entries.insert((5, 183), CachedDates { sig, last_lost_date: 50_000_000, last_core_date: 49_000_000 });
@@ -355,6 +259,7 @@ mod tests {
 
     #[test]
     fn read_prov_hist_sig_detects_tail_entry_and_child_list_changes() {
+        use eu4_harmony_core_native::objects::campaign::province::{HISTORY_ENTRY_DATE as ENTRY_DATE_OFF, HISTORY_ENTRY_TAG as ENTRY_TAG_OFF};
         let mut entry = [0u64; 16];
         let entry_base = entry.as_mut_ptr() as usize;
         unsafe {
@@ -366,8 +271,8 @@ mod tests {
         let tail_node_base = tail_node.as_mut_ptr() as usize;
         unsafe {
             *((tail_node_base + TREE_NODE_CHILDREN_HEAD) as *mut usize) = 0xaaa0;
-            *((tail_node_base + TREE_NODE_CHILDREN_TAIL) as *mut usize) = 0xbbb0;
-            *((tail_node_base + TREE_NODE_CHILDREN_COUNT) as *mut u32) = 2;
+            *((tail_node_base + TREE_NODE_CHILDREN_HEAD + 8) as *mut usize) = 0xbbb0;
+            *((tail_node_base + TREE_NODE_CHILDREN_HEAD + 0x10) as *mut u32) = 2;
         }
         let tail_list_link = [tail_node_base];
 
@@ -377,15 +282,15 @@ mod tests {
             *((prov_base + PROV_OWNER_HIST_B) as *mut usize) = owner_vec.as_ptr() as usize;
             *((prov_base + PROV_OWNER_HIST_E) as *mut usize) = owner_vec.as_ptr().add(1) as usize;
             *((prov_base + PROV_TREE_HEAD) as *mut usize) = tail_list_link.as_ptr() as usize;
-            *((prov_base + PROV_TREE_TAIL) as *mut usize) = tail_list_link.as_ptr() as usize;
-            *((prov_base + PROV_TREE_COUNT) as *mut u32) = 1;
+            *((prov_base + PROV_TREE_HEAD + 8) as *mut usize) = tail_list_link.as_ptr() as usize;
+            *((prov_base + PROV_TREE_HEAD + 0x10) as *mut u32) = 1;
         }
 
         let s1 = unsafe { read_prov_hist_sig(prov_base) };
         assert_eq!(s1.owner_hist.last_date, 50_000_000);
-        assert_eq!(s1.tail_child_count, 2);
+        assert_eq!(s1.tree.tail_child_count, 2);
 
-        unsafe { *((tail_node_base + TREE_NODE_CHILDREN_COUNT) as *mut u32) = 3 };
+        unsafe { *((tail_node_base + TREE_NODE_CHILDREN_HEAD + 0x10) as *mut u32) = 3 };
         let s2 = unsafe { read_prov_hist_sig(prov_base) };
         assert_ne!(s1, s2);
     }

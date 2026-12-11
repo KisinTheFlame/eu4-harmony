@@ -31,15 +31,14 @@
 //!
 //! Checked mode (`speed::checked`) compares all four flags for every `(A, B)`
 //! pair against the game's original per-province logic.
+use crate::campaign_cache::{province_has_core as province_has_core_of, subject_relation_type, tag_idx, tag_valid, FastMap};
 use eu4_harmony_core_native::objects::campaign::{
     adjacency::{KIND as ADJ_KIND, SIZE as ADJ_STRIDE},
     countries,
     country::{
         CAPITAL as COUNTRY_CAPITAL, OVERLORD as COUNTRY_OVERLORD, OWNED as COUNTRY_OWNED_DATA, OWNED_COUNT as COUNTRY_OWNED_COUNT,
-        PRIMARY_CULTURE as COUNTRY_PRIMARY_CULTURE, RELATIONS as COUNTRY_RELATIONS, RELATION_SIZE as COUNTRY_RELATION_STRIDE,
-        STATE_RELIGION as COUNTRY_RELIGION, TAG as COUNTRY_TAG,
+        PRIMARY_CULTURE as COUNTRY_PRIMARY_CULTURE, STATE_RELIGION as COUNTRY_RELIGION, TAG as COUNTRY_TAG,
     },
-    country_diplomacy::{SUBJECTS as DIPLO_SUBJECTS, SUBJECT_COUNT as DIPLO_SUBJECT_COUNT},
     functions::{IS_SEPARATED as PROVINCE_OVERSEAS_FN, PAPACY_CURIA, SUBJECT_TYPE as SUBJECT_TYPE_FN},
     geometry::ADJACENT as GEOM_ADJ_BEGIN,
     globals::{COUNTRY_MANAGER, WORLD},
@@ -54,30 +53,6 @@ use eu4_harmony_core_native::objects::campaign::{
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-
-#[derive(Default)]
-struct FastHash(u64);
-
-impl Hasher for FastHash {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-    #[inline]
-    fn write_i16(&mut self, i: i16) {
-        self.0 = (self.0 ^ (i as u16 as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHash>>;
 
 const OUTER_LOOP_ENTRY: usize = 0x94145f;
 const OUTER_LOOP_ENTRY_DONE: usize = 0x94146e;
@@ -97,7 +72,6 @@ const PROVINCE_BORDERS_TAG_FN: usize = 0xa1d330;
 
 const CULTURE_GROUP: usize = 0x88;
 const COUNTRY_IS_SUBJECT: usize = COUNTRY_OVERLORD + 7;
-const COUNTRY_RELATIONS_END: usize = COUNTRY_RELATIONS + 8;
 const SUBJECT_TYPE_EXTENDS_BORDER: usize = 0x121;
 const SUBJECT_TYPE_COLONIAL_CORES: usize = 0x143;
 const WORLD_PROVINCES_END: usize = WORLD_PROVINCES + 8;
@@ -157,16 +131,6 @@ thread_local! {
     static STATE: RefCell<RefreshStack> = RefCell::new(RefreshStack::default());
 }
 
-#[inline]
-fn tag_idx(t: u64) -> i16 {
-    (t >> tag::INDEX) as i16
-}
-
-#[inline]
-fn tag_valid(t: u64) -> bool {
-    ((t >> tag::VALID) as u8) != 0
-}
-
 /// Checks whether subject `subject` has a subject-type flag `+0x121 != 0` with
 /// its overlord (`0xa1d330` logic).
 unsafe fn subject_extends_border(subject: usize) -> bool {
@@ -177,48 +141,7 @@ unsafe fn subject_extends_border(subject: usize) -> bool {
     if overlord_idx < 0 {
         return false;
     }
-    let rel_base = unsafe { *((subject + COUNTRY_RELATIONS) as *const usize) };
-    let rel_end = unsafe { *((subject + COUNTRY_RELATIONS_END) as *const usize) };
-    let rel_count = rel_end.saturating_sub(rel_base) / COUNTRY_RELATION_STRIDE;
-    if rel_base == 0 || (overlord_idx as usize) >= rel_count {
-        return false;
-    }
-    let rel = rel_base + (overlord_idx as usize) * COUNTRY_RELATION_STRIDE;
-    let diplo_obj = unsafe { *(rel as *const usize) };
-    if diplo_obj == 0 {
-        return false;
-    }
-    let target_kind = tag_idx(unsafe { *((rel + 0x10) as *const u64) }) as i32;
-    let pairs_ptr = unsafe { *((diplo_obj + DIPLO_SUBJECTS) as *const *const i32) };
-    let pairs_count = unsafe { *((diplo_obj + DIPLO_SUBJECT_COUNT) as *const i32) };
-    if pairs_ptr.is_null() || pairs_count <= 0 {
-        return false;
-    }
-    for i in 0..(pairs_count as usize) {
-        let entry = unsafe { pairs_ptr.add(i * 4) };
-        if unsafe { *entry } == target_kind {
-            let obj = unsafe { *((entry as usize + 8) as *const usize) };
-            if obj != 0 {
-                let stype = unsafe { *((obj + 0x40) as *const usize) };
-                return stype != 0 && unsafe { *((stype + SUBJECT_TYPE_EXTENDS_BORDER) as *const u8) } != 0;
-            }
-            return false;
-        }
-    }
-    false
-}
-
-#[inline]
-unsafe fn province_has_core_of(prov: usize, country_idx: i16) -> bool {
-    let mut cur = unsafe { *((prov + PROVINCE_CORES_BEGIN) as *const *const u64) };
-    let end = unsafe { *((prov + PROVINCE_CORES_END) as *const *const u64) };
-    while cur != end {
-        if tag_idx(unsafe { *cur }) == country_idx {
-            return true;
-        }
-        cur = unsafe { cur.add(1) };
-    }
-    false
+    unsafe { subject_relation_type(subject, overlord_idx as usize) }.is_some_and(|stype| unsafe { *((stype + SUBJECT_TYPE_EXTENDS_BORDER) as *const u8) } != 0)
 }
 
 #[inline]

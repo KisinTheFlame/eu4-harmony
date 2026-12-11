@@ -57,7 +57,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::text::{self as objects, font::OWN_GLYPHS, textures};
 use eu4_harmony_core_native::points::Point;
 use std::ffi::c_void;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::LazyLock;
 use windows::core::Interface;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct3D9::*;
@@ -138,19 +138,6 @@ static SYSTEM: LazyLock<Option<SystemFonts>> = LazyLock::new(|| match SystemFont
     }
 });
 static PAGES: LazyLock<Shared<PageTexture, Look>> = LazyLock::new(Default::default);
-static ON_TEXTURE_REPLACED: OnceLock<fn(usize, usize)> = OnceLock::new();
-
-/// Registers a callback invoked with `(wrapper, old_d3d_tex)` right before a
-/// font page replaces `*wrapper` directly outside `0x16d8080`.
-pub(super) fn set_on_texture_replaced(f: fn(usize, usize)) {
-    let _ = ON_TEXTURE_REPLACED.set(f);
-}
-
-fn notify_texture_replaced(wrapper: usize, old: *mut c_void) {
-    if let Some(f) = ON_TEXTURE_REPLACED.get() {
-        f(wrapper, old as usize);
-    }
-}
 
 /// The largest page: glyphs' places are read as signed 16-bit numbers.
 const LARGEST: u32 = 16384;
@@ -767,7 +754,6 @@ impl LoadHost<PageTexture, Look> for FillHost<'_> {
         if let Some(shading) = commit.shading {
             map_field::shade(shading);
         }
-        notify_texture_replaced(self.wrapper, old);
         if !old.is_null() {
             unsafe { drop(IDirect3DTexture9::from_raw(old)) };
         }
@@ -904,7 +890,6 @@ impl Game<PageTexture> for InGame<'_> {
                 std::ptr::write_bytes((font + objects::font::TEXT_KEYS) as *mut i32, 0, objects::font::TEXT_SLOTS);
             }
         }
-        notify_texture_replaced(wrapper, old);
         if !old.is_null() {
             unsafe { drop(IDirect3DTexture9::from_raw(old)) };
         }

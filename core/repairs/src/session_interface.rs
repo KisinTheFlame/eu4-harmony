@@ -4,6 +4,7 @@
 //! what the map manager's destructor leaves, let go as it goes. The returns
 //! it is gone after pass for what its interface may show until then
 //! ([`super::waiting`]).
+use super::teardown::{self, InFlight};
 use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
@@ -14,7 +15,6 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
 };
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// `(map manager)`: the map manager's destructor, which its deleting
 /// destructor (its vtable's first slot) calls as the application's idler
@@ -39,9 +39,9 @@ struct SessionInterface {
 }
 
 /// The map manager an in-process return lets go at the idler switch.
-static LEAVING: AtomicUsize = AtomicUsize::new(0);
-/// The map manager that return lets go is gone ([`map_manager_gone`]).
-static GONE: AtomicBool = AtomicBool::new(false);
+static LEAVING: InFlight<()> = InFlight::new();
+/// The map manager currently tearing down from that return ([`map_manager_gone`]).
+static GOING: InFlight<()> = InFlight::new();
 
 impl SessionInterface {
     /// Before an in-process return takes the session's interface down. A
@@ -59,7 +59,7 @@ impl SessionInterface {
             if window != 0 && m.u8(node + list::REMOVED)? == 0 && m.u8(window + message_window::CLOSING)? == 0 {
                 let popup = m.ptr(window + message_window::POPUP)?;
                 if popup != 0 && !popups.contains(&popup) {
-                    m.write(window + message_window::POPUP, &0usize.to_le_bytes())?;
+                    m.write_in_process(window + message_window::POPUP, &0usize.to_le_bytes())?;
                     let _letting_go = LettingGo::new("message window's popup");
                     m.call(m.vslot(popup, 0)?, &[popup, 1])?;
                 }
@@ -75,10 +75,10 @@ impl SessionInterface {
         for field in manager_fields::SESSION_WINDOWS {
             if self.popups.contains(&m.ptr(self.manager + field)?) {
                 log!("repair: the reset let the popup at {field:#x} go");
-                m.write(self.manager + field, &0usize.to_le_bytes())?;
+                m.write_in_process(self.manager + field, &0usize.to_le_bytes())?;
             }
         }
-        LEAVING.store(self.manager, Ordering::Relaxed);
+        LEAVING.push(self.manager, ());
         Ok(())
     }
 }
@@ -99,7 +99,7 @@ pub fn around_in_process_reset(m: &Memory, manager: usize, reset: &mut dyn FnMut
 /// switched the map manager out, it uses that interface.
 fn map_manager_going(call: &mut Call) {
     let manager = call.arg(0);
-    if LEAVING.compare_exchange(manager, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+    if LEAVING.take(manager).is_none() {
         return;
     }
     let m = call.memory();
@@ -108,7 +108,7 @@ fn map_manager_going(call: &mut Call) {
         Err(e) => log!("repair: the session's interface was not let go: {e}"),
     }
     super::map_manager_going(&m, manager);
-    GONE.store(true, Ordering::Relaxed);
+    GOING.push(manager, ());
 }
 
 /// The map manager that return lets go is gone, and its interface with it:
@@ -119,8 +119,8 @@ fn map_manager_going(call: &mut Call) {
 /// windows of them in its lists, and its destructor, at a later return, called
 /// into one the GUI's sweep had freed (a pure call), about once in ten rounds
 /// (docs/research/interface-evidence.md).
-fn map_manager_gone(_: &mut Call) {
-    if GONE.swap(false, Ordering::Relaxed) {
+fn map_manager_gone(call: &mut Call) {
+    if GOING.take(call.arg(0)).is_some() {
         super::waiting::Moment::Return.passed();
     }
 }
@@ -134,9 +134,8 @@ fn let_session_interface_go(m: &Memory, manager: usize) -> eu4_harmony_core_base
     let _letting_go = LettingGo::new("session's interface");
     let mut gone = 0;
     let mut take = |field: usize| -> eu4_harmony_core_base::Result<usize> {
-        let object = m.ptr(manager + field)?;
+        let object = teardown::take_ptr_field(m, manager, field)?;
         if object != 0 {
-            m.write(manager + field, &0usize.to_le_bytes())?;
             gone += 1;
         }
         Ok(object)
@@ -181,11 +180,10 @@ fn interface_building(call: &mut Call) {
     let manager = call.arg(0);
     let m = call.memory();
     let let_go = (|| {
-        let holder = m.ptr(manager + manager_fields::MESSAGE_ICON_HOLDER)?;
+        let holder = teardown::take_ptr_field(&m, manager, manager_fields::MESSAGE_ICON_HOLDER)?;
         if holder == 0 {
             return Ok(());
         }
-        m.write(manager + manager_fields::MESSAGE_ICON_HOLDER, &0usize.to_le_bytes())?;
         let _letting_go = LettingGo::new("message icon holder");
         let_message_icons_go(&m, holder)
     })();

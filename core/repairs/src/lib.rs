@@ -4,7 +4,8 @@
 //! right and declares the repair as its `REPAIR`; [`REPAIRS`] holds them all.
 //!
 //! Here is what they share: letting the game's memory go ([`LettingGo`]),
-//! what waits to be let go until the game can no longer use it
+//! before/after destructor handoff and `Memory`-level teardown primitives
+//! ([`teardown`]), what waits to be let go until the game can no longer use it
 //! ([`waiting`]), and the moments of the sessions a repair acts on, which the
 //! sessions tell (`crate::session::sessions`) and a repair declares: the main menu
 //! shown, the world's clear, the world's reset, after which all say what they
@@ -38,12 +39,14 @@ mod save_checksum;
 mod session_interface;
 mod sprite_types;
 mod supporters;
+mod teardown;
 mod text_boxes;
 mod threat_balance;
 mod timeline;
 mod trade_nodes;
 mod waiting;
 
+pub use cursor::simulation_suppressed_rvas as cursor_simulation_suppressed_rvas;
 pub use session_interface::around_in_process_reset;
 
 use eu4_harmony_core_native::{memory::Memory, objects::campaign::world, points::Point};
@@ -305,7 +308,7 @@ mod tests {
     fn every_repair_is_among_the_repairs() {
         let text = include_str!("lib.rs");
         let modules: std::collections::BTreeSet<&str> =
-            text.lines().filter_map(|l| l.strip_prefix("mod ").and_then(|r| r.strip_suffix(';'))).filter(|&m| m != "waiting").collect();
+            text.lines().filter_map(|l| l.strip_prefix("mod ").and_then(|r| r.strip_suffix(';'))).filter(|&m| !matches!(m, "waiting" | "teardown")).collect();
         let names: Vec<&str> = super::repair_names().collect();
         let unique_names: std::collections::BTreeSet<&str> = names.iter().copied().collect();
         assert!(modules.len() > 10, "the repairs' modules were not found");

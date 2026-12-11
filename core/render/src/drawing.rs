@@ -376,7 +376,7 @@ impl MainLoopState {
 
 /// RAII scope marking the OS main thread as executing concurrent presentation
 /// work under `PresentationLock` so `LOCK_ORDER` records every game lock it
-/// acquires (including `move_camera_l1`, L1 updates, `flush_textures`, and draw).
+/// acquires (including `move_camera_l1`, L1 updates, and draw).
 struct LearnLocksGuard(u32);
 
 impl LearnLocksGuard {
@@ -1371,7 +1371,6 @@ fn idler_switches() {
     quiesce_simulation(true);
     #[cfg(feature = "dev")]
     crossings::flush_seen_for_dev(m.at(0usize));
-    deferred::clear_texture_desc_cache();
     crossings::reset_lock_order(&m);
 }
 
@@ -1382,19 +1381,25 @@ pub fn pause_for_main_draw() {
     quiesce_simulation(true);
 }
 
-/// Quiesces simulation and invalidates texture descriptor caches before a
-/// Direct3D 9 device reset on the OS main thread.
+/// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.
 pub(super) fn device_reset() {
     quiesce_simulation(false);
-    deferred::clear_texture_desc_cache();
 }
 
 pub fn tooltip_invalidated(owner: usize) {
     tooltip::owner_invalidated(owner);
 }
 
-pub fn evict_texture_desc(wrapper: usize, d3d_tex: usize) {
-    deferred::evict_texture_desc(wrapper, d3d_tex);
+/// Every function RVA guarded by crossing observers or deferred hooks in `drawing`.
+pub fn guarded_crossing_rvas() -> Vec<u32> {
+    let mut rvas = crossings::guarded_rvas();
+    rvas.extend_from_slice(deferred::guarded_rvas());
+    rvas
+}
+
+/// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
+pub fn guarded_crossing_ranges() -> &'static [(u32, u32)] {
+    deferred::guarded_ranges()
 }
 
 fn app_frame_after(call: &mut Call) {

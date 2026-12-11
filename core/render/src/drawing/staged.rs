@@ -9,10 +9,10 @@
 //! - [`fallback_inline`]: discards staged artifacts and draws synchronously;
 //! - [`draw_prepared`]: advances L1 visual followers (`icons`, `tooltip`,
 //!   `slides`), manages GUI draw-list reuse and `PREPARED_DRAW_THREAD` via
-//!   RAII, flushes staged textures, and invokes `0x8183b0`;
+//!   RAII, and invokes `0x8183b0`;
 //! - [`reset_all`]: clears all staged presentation artifacts and wall-clock
 //!   anchors in one place on quiesce, idler switch, or shutdown.
-use super::{crossings, deferred, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD};
+use super::{crossings, direct1, icons, marks, prepare, slides, tooltip, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD};
 use eu4_harmony_core_native::memory::Memory;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -194,8 +194,6 @@ trait PresentationSubs {
     fn discard_placing_icons(&mut self);
     fn clear_all_icons(&mut self);
     fn clear_crossings(&mut self);
-    fn clear_textures(&mut self);
-    fn flush_textures(&mut self);
     fn draw_inline_native(&mut self, idler: usize);
     fn step_l1_followers(&mut self, idler: usize) -> bool;
     fn draw_prepared_native(&mut self, idler: usize, length: f32);
@@ -261,14 +259,6 @@ impl PresentationSubs for LiveSubs<'_> {
 
     fn clear_crossings(&mut self) {
         crossings::clear();
-    }
-
-    fn clear_textures(&mut self) {
-        deferred::clear_textures();
-    }
-
-    fn flush_textures(&mut self) {
-        deferred::flush_textures(self.m);
     }
 
     fn draw_inline_native(&mut self, idler: usize) {
@@ -355,7 +345,6 @@ fn fallback_inline_with(index: &PreparedIndex, subs: &mut impl PresentationSubs,
     index.clear_idler();
     subs.discard_placing_icons();
     subs.clear_crossings();
-    subs.flush_textures();
     subs.draw_inline_native(idler);
 }
 
@@ -363,7 +352,6 @@ fn draw_prepared_with(index: &PreparedIndex, reuse: &GuiReuseState, subs: &mut i
     let dirty = if is_l1 { subs.step_l1_followers(idler) } else { true };
     let reuse_epoch = index.gui_reuse_epoch();
     reuse.begin_frame(seq, reuse_epoch, dirty);
-    subs.flush_textures();
     struct EndReuse<'a>(&'a GuiReuseState);
     impl Drop for EndReuse<'_> {
         fn drop(&mut self) {
@@ -380,7 +368,6 @@ fn reset_all_with(index: &PreparedIndex, subs: &mut impl PresentationSubs, on_ma
     subs.clear_tooltip();
     subs.clear_marks();
     subs.clear_crossings();
-    subs.clear_textures();
     if on_main {
         reset_camera();
         subs.reset_slides();
@@ -518,12 +505,6 @@ mod tests {
         fn clear_crossings(&mut self) {
             self.events.push("clear_crossings");
         }
-        fn clear_textures(&mut self) {
-            self.events.push("clear_textures");
-        }
-        fn flush_textures(&mut self) {
-            self.events.push("flush_textures");
-        }
         fn draw_inline_native(&mut self, _: usize) {
             self.events.push("draw_inline");
         }
@@ -605,7 +586,6 @@ mod tests {
                 "clear_marks",
                 "discard_placing_icons",
                 "clear_crossings",
-                "flush_textures",
                 "draw_inline"
             ]
         );
@@ -615,7 +595,7 @@ mod tests {
         let mut cam_reset = false;
         reset_all_with(&index, &mut subs, true, || cam_reset = true);
         assert!(cam_reset);
-        assert_eq!(subs.events, ["clear_all_icons", "clear_tooltip", "clear_marks", "clear_crossings", "clear_textures", "reset_slides"]);
+        assert_eq!(subs.events, ["clear_all_icons", "clear_tooltip", "clear_marks", "clear_crossings", "reset_slides"]);
     }
 
     #[test]
@@ -630,7 +610,7 @@ mod tests {
         GUI_REUSE.with(|reuse| {
             draw_prepared_with(&index, reuse, &mut subs, 0x200, seq, 0.016, false);
         });
-        assert_eq!(subs.events, ["flush_textures", "draw_prepared"]);
+        assert_eq!(subs.events, ["draw_prepared"]);
         assert_eq!(subs.reentrant_reuse_results, [false]);
         // Outside a prepared draw, `can_reuse_gui_lists` reports false.
         assert!(!can_reuse_gui_lists(0x10, false));
@@ -642,7 +622,7 @@ mod tests {
         GUI_REUSE.with(|reuse| {
             draw_prepared_with(&index, reuse, &mut subs, 0x200, seq, 0.007, true);
         });
-        assert_eq!(subs.events, ["step_l1", "flush_textures", "draw_prepared"]);
+        assert_eq!(subs.events, ["step_l1", "draw_prepared"]);
         assert_eq!(subs.reentrant_reuse_results, [false, true]);
 
         // Switching camera invalidates reuse for that draw; dirty L1 resets it.
