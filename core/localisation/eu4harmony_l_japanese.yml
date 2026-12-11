@@ -16,7 +16,7 @@ l_japanese:
  EU4HARMONY_PROXY_UPDATED_RESTART:0 "Harmony はゲームフォルダ内の version.dll を更新しましたが、ゲームを自動で再起動できませんでした。\n\n更新は完了しています。ゲームを手動で閉じてからもう一度起動すると、新しいバージョンが有効になります。"
  EU4HARMONY_PROXY_UPDATE_FAILED:0 "ゲームフォルダ内の version.dll を自動更新できませんでした（フォルダが読み取り専用または使用中の可能性があります）。このままプレイできますが、最新版の Harmony（Steam ワークショップのフォルダまたは配布アーカイブ）から version.dll を eu4.exe の隣へ手動でコピーすることもできます。"
  EU4HARMONY_PROXY_RESTARTING:0 "Harmony が更新されました。ゲームを再起動しています…"
- EU4HARMONY_FATAL:0 "Harmony で予期しないエラーが発生したため、ゲーム状態を保護するために終了します。\n\n$DETAIL$\n\n詳細はゲームのドキュメントフォルダ内の eu4-harmony/logs/core.log に記録されています。問題報告の際はこのファイルを添付してください。"
+ EU4HARMONY_FATAL:0 "Harmony で予期しないエラーが発生したため、ゲーム状態を保護するために終了します。\n\n$DETAIL$\n\n詳細はゲームのユーザーフォルダ内の eu4-harmony/logs/core.log に記録されています。問題報告の際はこのファイルを添付してください。"
  EU4HARMONY_API_MISMATCH:0 "Mod「$MOD$」を読み込めませんでした：Harmony の機能バージョン $BUILT$ 向けに作成されていますが、現在の Harmony はバージョン $PROVIDED$ を提供しています。一致するように Mod または Harmony を更新してください。"
  EU4HARMONY_NOT_LOADED:0 "Mod「$MOD$」を読み込めませんでした：\n$DETAIL$"
  EU4HARMONY_STOPPED:0 "Mod「$MOD$」の拡張機能を停止しました：$DETAIL$"
