@@ -520,9 +520,30 @@ fn every_chinese_localisation_file_uses_corner_brackets() {
     assert!(violations.is_empty(), "Chinese localisation quote violations:\n  {}", violations.join("\n  "));
 }
 
+/// Maps tracked repo-relative POSIX paths to their Git index EOL attribute
+/// (`i/lf`, `i/crlf`, `i/mixed`, `i/-text`, `i/none`) when running inside Git.
+fn git_index_eols(root: &Path) -> Option<std::collections::HashMap<String, String>> {
+    let out = Command::new("git").current_dir(root).args(["ls-files", "--eol", "-z"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut map = std::collections::HashMap::new();
+    for record in out.stdout.split(|&b| b == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let line = String::from_utf8_lossy(record);
+        let Some((meta, rel)) = line.split_once('\t') else { continue };
+        let Some(index_eol) = meta.split_whitespace().next() else { continue };
+        map.insert(rel.to_string(), index_eol.to_string());
+    }
+    Some(map)
+}
+
 #[test]
 fn source_files_have_lf_endings_and_expected_utf8_bom() {
     let root = repo();
+    let index_eols = git_index_eols(&root);
     let mut violations = Vec::new();
 
     for path in repo_files(&root) {
@@ -537,8 +558,17 @@ fn source_files_have_lf_endings_and_expected_utf8_bom() {
             continue;
         }
         let bytes = fs::read(&path).unwrap_or_else(|e| panic!("cannot read {rel}: {e}"));
-        if bytes.contains(&b'\r') {
-            violations.push(format!("{rel}: contains CR/CRLF line endings (use LF)"));
+        // For tracked files, check the Git index EOL so Windows checkouts with
+        // `core.autocrlf=true` do not false-fail on worktree conversion; for
+        // untracked files (or non-Git trees), check the on-disk bytes directly.
+        match index_eols.as_ref().and_then(|m| m.get(&rel)).map(String::as_str) {
+            Some("i/crlf" | "i/mixed") => violations.push(format!("{rel}: Git index contains CR/CRLF line endings (use LF)")),
+            Some(_) => {}
+            None => {
+                if bytes.contains(&b'\r') {
+                    violations.push(format!("{rel}: contains CR/CRLF line endings (use LF)"));
+                }
+            }
         }
         let has_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
