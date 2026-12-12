@@ -1,6 +1,115 @@
 {
   "releases": [
     {
+      "version": "1.3.9",
+      "languages": {
+        "english": {
+          "summary": "Adds new mod capabilities for building catalogs, macrobuilder ranking, dynamic mod windows, and tributary tribute management.",
+          "highlights": [
+            {
+              "title": "For mods: building catalog, macrobuilder ranking, and dynamic windows",
+              "detail": "Harmony Mods can now discover all vanilla and custom mod buildings, rank buildable provinces (including subjects) by benefit per cost, inspect the active building panel layout, and update their custom window layouts at runtime."
+            },
+            {
+              "title": "For mods: tributary tribute inspection and switching",
+              "detail": "Harmony Mods can now inspect a tributary's current tribute type, expected yearly tribute amounts, and cooldown, and switch tribute types through the game's standard action queue."
+            }
+          ]
+        },
+        "french": {
+          "summary": "Ajoute de nouvelles capacités pour les mods : catalogue de bâtiments, classement de macro-construction, fenêtres dynamiques et gestion des tributs.",
+          "highlights": [
+            {
+              "title": "Pour les mods : catalogue de bâtiments, classement et fenêtres dynamiques",
+              "detail": "Les mods Harmony peuvent désormais lister tous les bâtiments du jeu de base et des mods, classer les provinces constructibles (y compris les sujets) par rendement selon le coût, lire la disposition active du panneau de bâtiments et mettre à jour leurs fenêtres en cours de partie."
+            },
+            {
+              "title": "Pour les mods : consultation et changement des tributs des tributaires",
+              "detail": "Les mods Harmony peuvent désormais consulter le type de tribut actuel d'un tributaire, les montants annuels attendus et le délai de changement, puis modifier le type de tribut via la file d'actions standard du jeu."
+            }
+          ]
+        },
+        "german": {
+          "summary": "Fügt neue Mod-Fähigkeiten für Gebäudekataloge, Makrobau-Ranglisten, dynamische Mod-Fenster und Tributverwaltung hinzu.",
+          "highlights": [
+            {
+              "title": "Für Mods: Gebäudekatalog, Makrobau-Rangliste und dynamische Fenster",
+              "detail": "Harmony-Mods können jetzt alle Basisspiel- und Mod-Gebäude erkennen, bebaubare Provinzen (einschließlich Untertanen) nach Nutzen pro Kosten sortieren, das aktive Gebäudepanel-Layout auslesen und eigene Fensterlayouts zur Laufzeit aktualisieren."
+            },
+            {
+              "title": "Für Mods: Tributabfrage und Tributwechsel für Tributstaaten",
+              "detail": "Harmony-Mods können jetzt die aktuelle Tributart, erwartete jährliche Tributmengen und die Abklingzeit eines Tributstaats abfragen und die Tributart über die reguläre Aktionswarteschlange des Spiels wechseln."
+            }
+          ]
+        },
+        "spanish": {
+          "summary": "Añade nuevas capacidades para mods: catálogo de edificios, clasificación del macroconstructor, ventanas dinámicas y gestión de tributos.",
+          "highlights": [
+            {
+              "title": "Para mods: catálogo de edificios, clasificación y ventanas dinámicas",
+              "detail": "Los mods de Harmony ahora pueden detectar todos los edificios del juego base y de mods, ordenar provincias edificables (incluidos súbditos) por beneficio por coste, consultar el diseño activo del panel de edificios y actualizar sus ventanas en tiempo de ejecución."
+            },
+            {
+              "title": "Para mods: consulta y cambio de tributo de tributarios",
+              "detail": "Los mods de Harmony ahora pueden consultar el tipo de tributo actual de un tributario, las cantidades anuales previstas y el tiempo de espera, y cambiar el tipo de tributo mediante la cola de acciones estándar del juego."
+            }
+          ]
+        },
+        "simp_chinese": {
+          "summary": "为和鸣扩展 Mod 新增建筑目录与宏建造候选排序、动态窗口布局以及朝贡国朝贡管理能力。",
+          "highlights": [
+            {
+              "title": "面向 Mod：建筑目录、宏建造候选排序与动态窗口布局",
+              "detail": "和鸣扩展 Mod 现已支持读取原版与大型 Mod 的全部建筑清单、按性价比排序可建造省份（含属国省份）、读取当前生效的建筑面板布局，并在运行期间动态调整自定义窗口布局。"
+            },
+            {
+              "title": "面向 Mod：朝贡国朝贡查询与切换",
+              "detail": "和鸣扩展 Mod 现已支持查询朝贡国当前的朝贡类型、预计年度朝贡额与冷却时间，并通过游戏标准指令队列切换朝贡类型。"
+            }
+          ]
+        },
+        "trad_chinese": {
+          "summary": "為和鳴擴充 Mod 新增建築目錄與巨集建造候選排序、動態視窗版面以及朝貢國朝貢管理能力。",
+          "highlights": [
+            {
+              "title": "面向 Mod：建築目錄、巨集建造候選排序與動態視窗版面",
+              "detail": "和鳴擴充 Mod 現已支援讀取原版與大型 Mod 的全部建築清單、依性價比排序可建造省份（含屬國省份）、讀取目前生效的建築面板版面，並在執行期間動態調整自訂視窗版面。"
+            },
+            {
+              "title": "面向 Mod：朝貢國朝貢查詢與切換",
+              "detail": "和鳴擴充 Mod 現已支援查詢朝貢國目前的朝貢類型、預計年度朝貢額與冷卻時間，並透過遊戲標準指令佇列切換朝貢類型。"
+            }
+          ]
+        },
+        "japanese": {
+          "summary": "Mod 向けに建築一覧・マクロビルダー候補順位・動的ウィンドウ再定義および朝貢国の朝貢管理機能を追加しました。",
+          "highlights": [
+            {
+              "title": "Mod 向け：建築一覧・マクロビルダー候補順位・動的ウィンドウ",
+              "detail": "Harmony 対応 Mod からバニラおよび各種 Mod の全建築一覧の取得、従属国を含む建設可能プロヴィンスの費用対効果順ランキング、現在の建築パネル配置の取得、実行中のカスタムウィンドウ再定義ができるようになりました。"
+            },
+            {
+              "title": "Mod 向け：朝貢国の朝貢内容の確認と切り替え",
+              "detail": "Harmony 対応 Mod から朝貢国の現在の朝貢種別、年間予想朝貢量、変更クールダウンを確認し、ゲームの標準コマンド経由で朝貢種別を切り替えられるようになりました。"
+            }
+          ]
+        },
+        "korean": {
+          "summary": "모드용 건물 목록·매크로 빌더 후보 정렬·동적 창 레이아웃 및 조공국 조공 관리 기능을 추가했습니다.",
+          "highlights": [
+            {
+              "title": "모드 기능: 건물 목록, 매크로 빌더 후보 정렬 및 동적 창",
+              "detail": "Harmony 모드가 이제 바닐라 및 커스텀 모드의 모든 건물 목록을 조회하고, 속국을 포함한 건설 가능 프로빈스를 비용 대비 효과 순으로 정렬하며, 활성 건물 패널 레이아웃을 읽고 실행 중 사용자 지정 창 레이아웃을 갱신할 수 있습니다."
+            },
+            {
+              "title": "모드 기능: 조공국 조공 조회 및 전환",
+              "detail": "Harmony 모드가 이제 조공국의 현재 조공 유형, 예상 연간 조공량 및 재변경 대기 시간을 조회하고 게임의 표준 명령 경로로 조공 유형을 전환할 수 있습니다."
+            }
+          ]
+        }
+      }
+    },
+    {
       "version": "1.3.8",
       "languages": {
         "english": {
