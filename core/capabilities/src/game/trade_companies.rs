@@ -1,4 +1,4 @@
-﻿//! Trade companies: what the province view offers for a province's trade
+//! Trade companies: what the province view offers for a province's trade
 //! company, adding the province to it and removing it, and the trade
 //! company investments of its area, through the game's own commands
 //! (docs/game/diplomacy/envoys.md, "Trade companies").

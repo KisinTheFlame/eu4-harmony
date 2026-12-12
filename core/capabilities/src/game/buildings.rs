@@ -1,4 +1,4 @@
-﻿//! Buildings: what the province view's building panel offers the player in a
+//! Buildings: what the province view's building panel offers the player in a
 //! province, building, cancelling and destroying a building there through the
 //! game's own commands, and the signal of a building finished
 //! (docs/game/provinces/province-view.md).

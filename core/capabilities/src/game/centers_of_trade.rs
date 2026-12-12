@@ -1,4 +1,4 @@
-﻿//! Centers of trade: what the province view's center of trade button offers,
+//! Centers of trade: what the province view's center of trade button offers,
 //! and upgrading and downgrading one through the game's own command
 //! (docs/game/diplomacy/envoys.md, "Centers of trade").
 use super::commands::{write, Block};

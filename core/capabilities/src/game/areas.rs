@@ -1,4 +1,4 @@
-﻿//! A country's share of an area and its governing costs. State projections
+//! A country's share of an area and its governing costs. State projections
 //! preserve territorial cores, use the loaded static modifiers, and cross-check
 //! the arithmetic against the game's getters (docs/game/provinces/area-governing-cost.md).
 use super::{geography, modifiers, with_state, GResult, Session, Status, Tag};

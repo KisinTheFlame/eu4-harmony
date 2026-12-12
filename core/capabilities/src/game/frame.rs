@@ -1,4 +1,4 @@
-﻿//! What a game's safe frame heard (GLOSSARY: Signal). What the frame read of
+//! What a game's safe frame heard (GLOSSARY: Signal). What the frame read of
 //! the game, [`Observed`], and what the session's frames before it showed,
 //! kept in a [`Recall`], decide what happened since the last frame: a
 //! [`Frame`], which extensions and remote control hear ([`Frame::heard`]).

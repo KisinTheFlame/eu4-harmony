@@ -19,12 +19,12 @@ concurrency:
 permissions:
   contents: read
 
-# The build, the tests and the developer build use the release profile, so
-# that they are built as a player's build is, with no debug assertions and no
-# overflow checks, but without optimization or debug info: CI checks that they
-# build, link and pass, and neither speed nor PDB symbols matter there.
-# Optimizing the workspace took about three quarters of the time spent
-# compiling it, most of it in the (de)serializing of every request and answer.
+# The build jobs use the release profile without debug assertions or overflow
+# checks, matching a player's build, while the test jobs turn debug assertions
+# and overflow checks on so every `debug_assert!` invariant runs in CI.
+# Optimization and debug info stay off across CI because optimizing the
+# workspace took about three quarters of the compile time, most of it in the
+# (de)serializing of every request and answer.
 env:
   CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
   CARGO_PROFILE_RELEASE_LTO: "false"
@@ -51,6 +51,9 @@ jobs:
 
   test:
     runs-on: windows-2025
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
     steps:
       - uses: actions/checkout@v7
       - name: Rust
@@ -65,6 +68,9 @@ jobs:
   # remote capabilities, run beside the player build's tests.
   dev-test:
     runs-on: windows-2025
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
     steps:
       - uses: actions/checkout@v7
       - name: Rust

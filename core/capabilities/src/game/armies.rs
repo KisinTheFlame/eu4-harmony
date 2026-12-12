@@ -1,4 +1,4 @@
-﻿//! The player's armies and the armies they can see: reading them, the routes
+//! The player's armies and the armies they can see: reading them, the routes
 //! the game would choose, and moving and stopping them.
 //!
 //! An extension's order installs a route that stays its own until someone

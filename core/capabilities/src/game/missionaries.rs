@@ -1,4 +1,4 @@
-﻿//! Missionaries: what the province view's missionary button offers the
+//! Missionaries: what the province view's missionary button offers the
 //! player in a province, sending and recalling one through the game's own
 //! command, and the number of missionaries the game sends by itself
 //! (docs/game/diplomacy/envoys.md, "Missionaries").

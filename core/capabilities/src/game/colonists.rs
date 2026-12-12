@@ -1,4 +1,4 @@
-﻿//! Colonists: what the province view offers the player for colonizing a
+//! Colonists: what the province view offers the player for colonizing a
 //! province, expelling a minority into a new colony and promoting settlement
 //! growth, and carrying each out through the game's own commands
 //! (docs/game/diplomacy/envoys.md, "Colonists").

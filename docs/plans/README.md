@@ -20,11 +20,7 @@ Choose work from a measured cost, explain the native reads/writes/shared state, 
 
 ## Drawing
 
-The accepted direction keeps the simulation and live GUI in one process; the separate drawing thread remains a fixed framework part. Full world double buffering and simulation relocation are not built. Any further separation needs a new ownership and synchronization argument, not the old aspiration that every role should never wait. See the [simulation/interface decision](../adr/2026-11-10-simulation-and-interface-take-turns.md) and [native frame lifecycle](../game/interface/frame-lifecycle.md).
-
-## Release QA
-
-Systematic upgrade of `cargo xtask scenario release` (global health audit, player-centric equivalence snapshots, 17-scenario topology, and anti-drift coverage guards) is tracked in [release-qa.md](release-qa.md).
+Single-player simulation now runs off the OS main thread and the earlier separate drawing thread has been retired ([ADR simulation-runs-off-the-main-thread](../adr/2026-12-01-simulation-runs-off-the-main-thread.md)). Full world double buffering is not built; any further separation of live GUI and simulation still requires an ownership and synchronization argument based on reads, writes and shared state. See [native frame lifecycle](../game/interface/frame-lifecycle.md).
 
 ## Other validation limits
 

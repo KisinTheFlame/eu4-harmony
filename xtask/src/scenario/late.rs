@@ -504,7 +504,7 @@ fn play_checked(game: &mut Game, parameters: &Parameters, record: &mut Value) ->
     let launch1_parsed = read_checked_report(&user);
 
     // Phase 1b: Second Harmony launch (now `music.txt` is populated, exercising
-    // `music` speed-up checks alongside all remaining 19 checkable speed-ups).
+    // `music` speed-up checks alongside every remaining reachable checkable speed-up).
     game.restart()?;
 
     if let Some(vanilla_1800) = &vanilla_1800 {
