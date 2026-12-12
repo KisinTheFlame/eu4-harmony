@@ -39,7 +39,7 @@ pub const FLAG_SIZE: (i32, i32) = (92, 92);
 const SPACING: i32 = 6;
 
 /// Names an extension's window may not have: `game.window`'s own.
-const RESERVED_WINDOWS: [&str; 2] = ["open", "close"];
+const RESERVED_WINDOWS: [&str; 3] = ["open", "close", "define"];
 /// The name an entry button is set by, which no game widget may have.
 pub const ENTRY: &str = "entry";
 

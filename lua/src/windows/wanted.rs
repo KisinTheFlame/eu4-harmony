@@ -142,31 +142,38 @@ impl Windows {
     /// Initial values are state, not a fallback applied again by a native
     /// binding. An explicitly cleared tooltip therefore stays empty.
     fn initialize_texts(&mut self, extension: usize) {
-        let Some(declared) = self.declared.iter().find(|d| d.extension == extension) else { return };
-        for window in &declared.windows {
-            if window.entry.is_none() && window.widgets.iter().all(|p| p.name.is_none()) {
-                continue;
-            }
-            let wanted = self.wanted.entry((extension, window.name.clone())).or_default();
-            for placed in &window.widgets {
-                if let Some(name) = &placed.name {
-                    let properties = wanted.set.entry(name.clone()).or_default();
-                    properties.insert("tooltip", Property::Tooltip(placed.tooltip.clone().unwrap_or_default()));
-                    if let Kind::Text { text, .. } = &placed.kind {
-                        properties.insert("text", Property::Text(text.clone().unwrap_or_default()));
-                    }
+        let windows: Vec<Window> = match self.declared.iter().find(|d| d.extension == extension) {
+            Some(declared) => declared.windows.clone(),
+            None => return,
+        };
+        for window in &windows {
+            self.initialize_window_texts(extension, window);
+        }
+    }
+
+    fn initialize_window_texts(&mut self, extension: usize, window: &Window) {
+        if window.entry.is_none() && window.widgets.iter().all(|p| p.name.is_none()) {
+            return;
+        }
+        let wanted = self.wanted.entry((extension, window.name.clone())).or_default();
+        for placed in &window.widgets {
+            if let Some(name) = &placed.name {
+                let properties = wanted.set.entry(name.clone()).or_default();
+                properties.insert("tooltip", Property::Tooltip(placed.tooltip.clone().unwrap_or_default()));
+                if let Kind::Text { text, .. } = &placed.kind {
+                    properties.insert("text", Property::Text(text.clone().unwrap_or_default()));
                 }
             }
-            if let Some(entry) = &window.entry {
-                let properties = wanted.set.entry(crate::layout::ENTRY.into()).or_default();
-                for property in [
-                    Property::Tooltip(entry.tooltip.clone().unwrap_or_default()),
-                    Property::Visible(entry.visible),
-                    Property::Enabled(entry.enabled),
-                    Property::Number(entry.value),
-                ] {
-                    properties.insert(property.name(), property);
-                }
+        }
+        if let Some(entry) = &window.entry {
+            let properties = wanted.set.entry(crate::layout::ENTRY.into()).or_default();
+            for property in [
+                Property::Tooltip(entry.tooltip.clone().unwrap_or_default()),
+                Property::Visible(entry.visible),
+                Property::Enabled(entry.enabled),
+                Property::Number(entry.value),
+            ] {
+                properties.insert(property.name(), property);
             }
         }
     }
@@ -457,6 +464,22 @@ impl Windows {
             WindowChange::Close(name) => {
                 let seen = self.show(extension, &name, false);
                 self.seen.extend(seen);
+            }
+            WindowChange::Define { id, window } => {
+                let name = window.name.clone();
+                if let Some(declared) = self.declared.iter_mut().find(|d| d.extension == extension) {
+                    match declared.windows.iter().position(|w| w.name == name) {
+                        Some(at) => declared.windows[at] = window.clone(),
+                        None => declared.windows.push(window.clone()),
+                    }
+                } else {
+                    self.declared.push(Declared { extension, id, windows: vec![window.clone()] });
+                }
+                if let Some(wanted) = self.wanted.get_mut(&(extension, name)) {
+                    wanted.set.clear();
+                    wanted.rows.clear();
+                }
+                self.initialize_window_texts(extension, &window);
             }
             WindowChange::Set { window, widget, value } => {
                 self.wanted.entry((extension, window)).or_default().set.entry(widget).or_default().insert(value.name(), value);
@@ -790,5 +813,29 @@ mod tests {
         all.declare(0, "a", &[]);
         assert!(!all.is_open(0, "tracker"));
         assert_eq!(all.declared().iter().map(|d| d.extension).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
+    fn define_replaces_a_window_layout_while_keeping_open_state() {
+        let mut all = Windows::default();
+        let initial = crate::layout::read(
+            &serde_json::json!({ "build": { "size": [300, 200], "items": [{ "type": "text", "name": "a", "size": [100, 20] }] } }),
+            &|_| true,
+        )
+        .unwrap();
+        all.declare(0, "m", &initial);
+        all.change(0, WindowChange::Open("build".into()), true).unwrap();
+        let updated = crate::layout::read(
+            &serde_json::json!({ "build": { "size": [400, 260], "items": [{ "type": "text", "name": "b", "size": [120, 20], "text": { "text": "Hello" } }] } }),
+            &|_| true,
+        )
+        .unwrap()
+        .pop()
+        .unwrap();
+        all.change(0, WindowChange::Define { id: "m".into(), window: updated }, true).unwrap();
+        let resolved = all.resolved_window(0, "build", |_| None).unwrap();
+        assert!(resolved.open, "redefining keeps open state");
+        assert!(resolved.widgets.contains_key("b") && !resolved.widgets.contains_key("a"));
+        assert_eq!(resolved.widgets["b"].get("text"), Some(&Property::Text("Hello".into())));
     }
 }

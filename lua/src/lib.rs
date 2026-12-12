@@ -279,8 +279,8 @@ pub struct Extension {
     /// host runs is written.
     main: usize,
     handlers: Table,
-    /// The windows its `main.lua` returns, laid out.
-    windows: Vec<layout::Window>,
+    /// The windows its `main.lua` returns (and any updated via `game.window.define`), laid out.
+    windows: std::sync::RwLock<Vec<layout::Window>>,
     images: Vec<images::Image>,
     /// The `game` every handler gets.
     game: Table,
@@ -472,7 +472,7 @@ pub fn open(index: usize, m: &Mod, host: Arc<dyn Host>) -> Result<Arc<Extension>
         lua: opened.lua,
         main: opened.main_state as usize,
         handlers,
-        windows,
+        windows: std::sync::RwLock::new(windows),
         images,
         game: opened.game,
         press: opened.press,
@@ -506,9 +506,17 @@ impl Extension {
         self.state().stopped.clone()
     }
 
-    /// The windows its `main.lua` returns, laid out, in name order.
-    pub fn windows(&self) -> &[layout::Window] {
-        &self.windows
+    /// The windows its `main.lua` returns (plus dynamic definitions), laid out.
+    pub fn windows(&self) -> Vec<layout::Window> {
+        self.windows.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn define_window(&self, window: layout::Window) {
+        let mut guard = self.windows.write().unwrap_or_else(|e| e.into_inner());
+        match guard.iter().position(|w| w.name == window.name) {
+            Some(at) => guard[at] = window,
+            None => guard.push(window),
+        }
     }
 
     /// Validated entry images, kept alive with the extension's declaration.

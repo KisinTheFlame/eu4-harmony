@@ -743,7 +743,7 @@ pub fn load(mods: &[DiscoveredMod], log_dir: &Path, data_dir: &Path) -> Vec<Load
 
 /// The windows an extension's main.lua returns, for the framework to build.
 fn declare_windows(extension: &Extension) {
-    eu4_harmony_core_interface::windows::declare(extension.index(), extension.id(), extension.windows(), extension.images());
+    eu4_harmony_core_interface::windows::declare(extension.index(), extension.id(), &extension.windows(), extension.images());
 }
 
 /// What an extension reload came to.

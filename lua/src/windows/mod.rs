@@ -18,6 +18,11 @@ use mlua::{Lua, Table, Value as LuaValue};
 pub enum WindowChange {
     Open(String),
     Close(String),
+    /// Replaces or defines an extension window's layout dynamically at runtime.
+    Define {
+        id: String,
+        window: Window,
+    },
     /// A property of one of a window's game widgets, or of its entry button
     /// (`widget` is [`layout::ENTRY`]).
     Set {

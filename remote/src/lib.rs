@@ -902,6 +902,9 @@ kinds! {
     /// A kind of monarch power: `"adm"`, `"dip"` or `"mil"` (see
     /// [`choices::PowerKind`]).
     PowerKind "power_kind" "adm" (choices::PowerKind) => choices::PowerKind::shape(), word::<choices::PowerKind>;
+    /// A tributary's tribute type: `"none"`, `"cash"`, `"adm"`, `"dip"`,
+    /// `"mil"` or `"manpower"` (see [`subjects::TributeType`]).
+    TributeType "tribute_type" "adm" (subjects::TributeType) => subjects::TributeType::shape(), word::<subjects::TributeType>;
     /// Army IDs, such as `["4294967377", "4294967378"]`, which a command
     /// line writes `4294967377,4294967378` (see [`ArmyList`]).
     Armies "armies" "4294967377,4294967378" (ArmyList) => list(Shape::Integer),

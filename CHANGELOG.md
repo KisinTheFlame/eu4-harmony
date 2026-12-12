@@ -2,6 +2,15 @@
 
 What changed in each version of Harmony that players and mod authors notice. Merging a version PR automatically publishes its section as the GitHub Release notes; a local Steam Workshop upload uses the same section as its change note (`cargo xtask workshop-upload`).
 
+## 1.3.9
+
+**For mod authors**
+
+- **Building catalog, macrobuilder ranking, and dynamic mod windows**: Harmony Mods can now discover all vanilla and custom mod buildings, rank buildable provinces (including subjects) by benefit per cost, inspect the active building panel layout, and update their custom window layouts at runtime.
+- **Tributary tribute inspection and switching**: Harmony Mods can now inspect a tributary's current tribute type, expected yearly tribute amounts, and cooldown, and switch tribute types through the game's standard action queue.
+
+The core updates through Steam Workshop automatically on launch (and `version.dll` self-updates automatically when newer). Manual framework downloads include the updated core, proxy and bundled fonts in the same layout as 1.3.8.
+
 ## 1.3.8
 
 **New features & improvements**
