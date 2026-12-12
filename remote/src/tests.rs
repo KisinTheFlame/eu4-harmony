@@ -364,6 +364,8 @@ fn kinds_from_text() {
     assert_eq!(Kind::Keys.json("Control+Return"), Some(json!("ctrl+enter")));
     assert_eq!(Kind::Button.json("right"), Some(json!("right")));
     assert_eq!(Kind::PowerKind.json("dip"), Some(json!("dip")));
+    assert_eq!(Kind::TributeType.json("manpower"), Some(json!("manpower")));
+    assert_eq!(Kind::TributeType.json("none"), Some(json!("none")));
     for (kind, bad) in [
         (Kind::Provinces, "151,Paris"),
         (Kind::Provinces, ""),
@@ -382,6 +384,9 @@ fn kinds_from_text() {
         (Kind::Button, "back"),
         (Kind::Direction, "sideways"),
         (Kind::PowerKind, "ADM"),
+        (Kind::TributeType, "ADM"),
+        (Kind::TributeType, "ducats"),
+        (Kind::TributeType, ""),
     ] {
         assert_eq!(kind.json(bad), None, "{kind:?} {bad}");
     }

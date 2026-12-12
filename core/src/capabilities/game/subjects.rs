@@ -17,8 +17,8 @@ use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::{
     choices::Choice,
-    subjects::{args, SubjectInteraction as Listed, SubjectLibertyDesire},
-    ProvinceId,
+    subjects::{args, SubjectInteraction as Listed, SubjectLibertyDesire, SubjectTributeOption, SubjectTributeOptions, TributeType},
+    Date, ProvinceId,
 };
 
 /// An interaction: its key, its number (the key's token), the static object
@@ -137,6 +137,86 @@ const RELEASE: &str = "release this colony";
 /// by.
 const SUBJECT_TOKEN: u32 = 0x2992;
 const OVERLORD_TOKEN: u32 = 0x2993;
+
+/// Whether a subject type can send tribute (Mandate of Heaven DLC active and
+/// `CSubjectType + 0x14e` `can_send_tribute` set): `(subject_type) -> bool`.
+const CAN_SEND_TRIBUTE: GameFunction<1> = GameFunction::at(0xb225d0);
+/// `CSubjectTribute` vtable used by `0x2bf050`, `0xb1b350`, `0xb1bcc0` and
+/// `0xb1b280`.
+const SUBJECT_TRIBUTE_VTABLE: usize = 0x1c7b340;
+/// `CSubjectTribute::GetAmount(tribute, out_i32) -> out_i32`: estimated yearly
+/// tribute in integer thousandths (`0` for `none` or insufficient base).
+const TRIBUTE_AMOUNT: GameFunction<2> = GameFunction::at(0xb1b350);
+/// `CSubjectTribute::IsBlocked(tribute, reasons_or_null) -> bool`: checks
+/// zero-amount (for non-`none` when campaign started) and the 1-month
+/// `0x35bf` cooldown on the subject, appending localized tooltip reasons when
+/// `reasons_or_null != 0`.
+const TRIBUTE_BLOCKED: GameFunction<2> = GameFunction::at(0xb1bcc0);
+/// `CSubjectTribute::GetTypeName(tribute, out_std_string) -> out_std_string`:
+/// localized tribute type name (`NOTHING`, `HINT_DUCATS_TITLE`, `ADM_POWER`,
+/// `DIP_POWER`, `MIL_POWER`, `manpower`).
+const TRIBUTE_TYPE_NAME: GameFunction<2> = GameFunction::at(0xb1b280);
+/// `set_tribute_type` command vtable, check (`IsValid`, slot `+0x40`), and
+/// command token (`0x35c0`).
+const SET_TRIBUTE_VTABLE: usize = 0x1c53090;
+const SET_TRIBUTE_CHECK_RVA: usize = 0x2bf050;
+const SET_TRIBUTE_COMMAND_TOKEN: u32 = 0x35c0;
+/// Current tribute type byte (`0..=5`, `6` unset) on `CCountry`.
+const COUNTRY_TRIBUTE_TYPE: usize = 0x28a6;
+/// Subject cooldown vector `{ token: u32, expiry: i32 }` begin/end on `CCountry`.
+const COUNTRY_COOLDOWNS_BEGIN: usize = 0xeb8;
+const COUNTRY_COOLDOWNS_END: usize = 0xec0;
+/// Token for `tribute_type` (both the cooldown entry key and the command key).
+const TRIBUTE_TYPE_TOKEN: u32 = 0x35bf;
+/// Token for `subject_country` in `set_tribute_type`.
+const SUBJECT_COUNTRY_TOKEN: u32 = 0x3018;
+/// What the player does changing a subject's tribute type, as refusals say.
+const SET_TRIBUTE: &str = "change this subject's tribute type";
+
+/// Game enum byte (`0..=5`) stored at `CCountry + 0x28a6` and written by
+/// `set_tribute_type`.
+const fn tribute_code(kind: TributeType) -> u8 {
+    match kind {
+        TributeType::None => 0,
+        TributeType::Cash => 1,
+        TributeType::Adm => 2,
+        TributeType::Dip => 3,
+        TributeType::Mil => 4,
+        TributeType::Manpower => 5,
+    }
+}
+
+/// Maps a `CCountry + 0x28a6` byte (`0..=5`) to a [`TributeType`]; returns
+/// `None` for the unset sentinel (`6`) or any unknown value.
+const fn tribute_from_code(code: u8) -> Option<TributeType> {
+    match code {
+        0 => Some(TributeType::None),
+        1 => Some(TributeType::Cash),
+        2 => Some(TributeType::Adm),
+        3 => Some(TributeType::Dip),
+        4 => Some(TributeType::Mil),
+        5 => Some(TributeType::Manpower),
+        _ => None,
+    }
+}
+
+/// Stack-constructed `CSubjectTribute` (0x20 bytes), matching `0x2bf050`.
+#[repr(C)]
+struct SubjectTribute {
+    vtable: usize,
+    kind: u32,
+    _pad0: u32,
+    subject: u64,
+    tribute_type: u8,
+    _pad1: [u8; 3],
+    _neg: i32,
+}
+
+impl SubjectTribute {
+    fn new(m: &Memory, subject: Tag, tribute_type: TributeType) -> Self {
+        Self { vtable: m.at(SUBJECT_TRIBUTE_VTABLE), kind: 0x165, _pad0: 0, subject: subject.0, tribute_type: tribute_code(tribute_type), _pad1: [0; 3], _neg: -1000 }
+    }
+}
 
 pub fn points() -> Vec<Point> {
     // Each interaction's class, and its object, as its initializer makes it.
@@ -266,6 +346,33 @@ pub fn points() -> Vec<Point> {
             .uses(&[SEND_OFFICERS_LIBERTY]),
         Point::keep(0x3cd070usize, "8b 05 d6 0c f7 01 89 44 24 40 4c 8d 44 24 40 48 8d 54 24 48 e8 07 07 00 00", "divert_trade liberty desire")
             .uses(&[DIVERT_TRADE_LIBERTY]),
+        // Tributary tribute type: capability check, CSubjectTribute amount /
+        // UI block check / localized type name, subject storage and cooldown
+        // vector, and the `set_tribute_type` command check and writer tokens.
+        Point::keep(CAN_SEND_TRIBUTE, "40 57 48 83 ec 20 80 3d 4f d9 81 01 00 48 8b f9", "subject type can send tribute"),
+        Point::keep(TRIBUTE_AMOUNT, "40 53 48 83 ec 20 48 8b da 33 c0 89 02 44 0f b6 49 18", "tribute yearly amount"),
+        Point::keep(TRIBUTE_BLOCKED, "4c 8b dc 49 89 5b 10 49 89 6b 20 56 57 41 56 48 83 ec 60", "tribute UI block and reasons"),
+        Point::keep(TRIBUTE_TYPE_NAME, "48 89 54 24 10 53 48 83 ec 50 48 8b da 33 d2 89 54 24 20 0f b6 41 18", "tribute type localized name"),
+        Point::method(SET_TRIBUTE_VTABLE, 0x40, SET_TRIBUTE_CHECK_RVA, "set_tribute_type command check slot"),
+        Point::keep(SET_TRIBUTE_CHECK_RVA, "40 53 48 83 ec 40 80 79 57 00 48 8b d9 0f 84 90 00 00 00", "set_tribute_type command check"),
+        Point::keep(0x2bf081usize, "83 b9 44 13 00 00 00 75 06 80 79 26 07 75 63", "set_tribute_type subject exists")
+            .uses(&[country_fields::OWNED_COUNT, tag::REBELS as usize]),
+        Point::keep(0x2bee10usize, "b8 c0 35 00 00 c3", "set_tribute_type command token").uses(&[SET_TRIBUTE_COMMAND_TOKEN as usize]),
+        Point::keep(
+            0x2bf0a6usize,
+            "48 8d 05 93 c2 9b 01 c7 44 24 28 65 01 00 00 48 89 44 24 20 48 8b 43 50 48 89 44 24 30 0f b6 43 58 88 44 24 38 c7 44 24 3c 18 fc ff ff",
+            "CSubjectTribute layout",
+        )
+        .uses(&[SUBJECT_TRIBUTE_VTABLE]),
+        Point::keep(0x2be387usize, "0f b6 41 58 41 88 86 a6 28 00 00", "country tribute_type field").uses(&[COUNTRY_TRIBUTE_TYPE]),
+        Point::keep(
+            0xb1be30usize,
+            "4c 8b 86 c0 0e 00 00 48 8b 8e b8 0e 00 00 66 90 49 3b c8 74 7a 81 39 bf 35 00 00 75 07 8b 51 04 3b d0 7f 06",
+            "country tribute cooldown vector",
+        )
+        .uses(&[COUNTRY_COOLDOWNS_END, COUNTRY_COOLDOWNS_BEGIN, TRIBUTE_TYPE_TOKEN as usize]),
+        Point::keep(0x2bee3dusize, "0f b6 5f 58 ba bf 35 00 00", "set_tribute_type tribute_type token").uses(&[TRIBUTE_TYPE_TOKEN as usize]),
+        Point::keep(0x2bee87usize, "ba 18 30 00 00", "set_tribute_type subject_country token").uses(&[SUBJECT_COUNTRY_TOKEN as usize]),
     ]);
     points
 }
@@ -484,11 +591,149 @@ fn letters(tag: Tag) -> String {
     String::from_utf8_lossy(&tag.letters()).into_owned()
 }
 
+/// Plain Unicode reason lines from `0xb1bcc0` (preserving both bulleted
+/// lines like `ZERO_TRIBUTE`/`CHANGE_TRIBUTE_COOLDOWN` and unbulleted follow-up
+/// lines like `TRIBUTE_NOT_ENOUGH_DEV`).
+///
+/// `0x14bb940` prefixes bulleted reasons with `§R- ` even when `0xb1b520`
+/// (`TRIBUTE_NOT_ENOUGH_DEV`) omitted a trailing newline, so we split on that
+/// color-coded bullet marker before stripping `§` codes and then strip bullets
+/// with [`super::unbulleted`].
+fn tribute_reason_lines(text: &[u8]) -> Vec<String> {
+    let decoded = game_text::to_utf8(text).replace("§R- ", "\n§R- ").replace("§R－", "\n§R－");
+    game_text::plain(&game_text::from_str(&decoded))
+        .lines()
+        .map(|line| super::unbulleted(line).trim_end())
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `subject`'s country exists (`OWNED_COUNT != 0` or special tag 7, as
+/// `0x2bf050` and `0xf59660` require) and its subject type supports tribute
+/// under the active DLCs.
+fn can_send_tribute(m: &Memory, subject: Tag, country: usize) -> GResult<bool> {
+    if m.i32(country + country_fields::OWNED_COUNT)? == 0 && subject.kind() != tag::REBELS {
+        return Ok(false);
+    }
+    let kind = functions::SUBJECT_TYPE.call(m, [country])?;
+    Ok(kind != 0 && CAN_SEND_TRIBUTE.call(m, [kind])? as u8 != 0)
+}
+
+/// Active one-month tribute change cooldown expiry date on `country`, if any,
+/// scanning past expired `0x35bf` entries to match `0xb1bcc0` and `0xf59660`.
+fn tribute_cooldown_until(m: &Memory, country: usize, today: i32) -> GResult<Option<Date>> {
+    const MAX_COOLDOWN_ENTRIES: usize = 4096;
+    let begin = m.ptr(country + COUNTRY_COOLDOWNS_BEGIN)?;
+    let end = m.ptr(country + COUNTRY_COOLDOWNS_END)?;
+    if begin == 0 && end == 0 {
+        return Ok(None);
+    }
+    if begin == 0 {
+        return Err("null cooldown vector with non-null end".to_string().into());
+    }
+    let count = eu4_harmony_core_native::containers::span(begin, end, 8, MAX_COOLDOWN_ENTRIES)?;
+    for idx in 0..count {
+        let entry = begin + idx * 8;
+        if m.u32(entry)? == TRIBUTE_TYPE_TOKEN {
+            let expiry = m.i32(entry + 4)?;
+            if expiry > today {
+                return Ok(Some(Date(expiry)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Computes estimated yearly tribute amount (integer thousandths) and UI
+/// availability/reasons for switching `subject` to `kind`.
+fn evaluate_tribute_choice(m: &Memory, tribute: &SubjectTribute, kind: TributeType, active: bool) -> GResult<(i32, Choice)> {
+    let tribute_ptr = tribute as *const SubjectTribute as usize;
+    let mut amount = 0i32;
+    let out = &mut amount as *mut i32 as usize;
+    if TRIBUTE_AMOUNT.call(m, [tribute_ptr, out])? != out {
+        return Err("tribute amount getter returned an unexpected pointer".to_string().into());
+    }
+    if active {
+        return Ok((amount, Choice::cannot(Vec::new(), Vec::new())));
+    }
+    let ui_blocked = TRIBUTE_BLOCKED.call(m, [tribute_ptr, 0])? as u8 != 0;
+    let zero_blocked = kind != TributeType::None && amount < 1;
+    if !ui_blocked && !zero_blocked {
+        return Ok((amount, Choice::can(Vec::new())));
+    }
+    let mut reasons = if ui_blocked {
+        let said = game_string::written(m, |s| TRIBUTE_BLOCKED.call(m, [tribute_ptr, s]))?.1;
+        tribute_reason_lines(&said)
+    } else {
+        Vec::new()
+    };
+    if zero_blocked && reasons.is_empty() {
+        let fallback = super::content::name(m, "ZERO_TRIBUTE").unwrap_or_else(|_| "Amount too small".into());
+        if !fallback.is_empty() {
+            reasons.push(fallback);
+        }
+    }
+    Ok((amount, Choice::cannot(reasons, Vec::new())))
+}
+
+/// Written form of `set_tribute_type`, matching `0x2bee20`.
+fn set_tribute_written(subject: Tag, tribute_type: TributeType) -> String {
+    write("set_tribute_type", Block::new().word("tribute_type", tribute_code(tribute_type)).tag("subject_country", subject.letters()))
+}
+
+/// Tribute state and available tribute types for one of the player's subjects.
+pub fn tribute_options(Session { m, ctx, .. }: Session, args::TributeOptions { subject }: args::TributeOptions) -> GResult<SubjectTributeOptions> {
+    let subject = countries::named(m, &ctx, subject)?;
+    let country = subject_of(m, &ctx, subject)?;
+    if !can_send_tribute(m, subject, country)? {
+        return Ok(SubjectTributeOptions { can_send_tribute: false, current: None, cooldown_until: None, options: Vec::new() });
+    }
+    let current = tribute_from_code(m.u8(country + COUNTRY_TRIBUTE_TYPE)?);
+    let cooldown_until = tribute_cooldown_until(m, country, ctx.date)?;
+    let mut options = Vec::with_capacity(TributeType::ALL.len());
+    for kind in TributeType::ALL {
+        let active = current == Some(kind);
+        let tribute = SubjectTribute::new(m, subject, kind);
+        let (amount, choice) = evaluate_tribute_choice(m, &tribute, kind, active)?;
+        let tribute_ptr = &tribute as *const SubjectTribute as usize;
+        let name = game_text::plain(&game_string::written(m, |s| TRIBUTE_TYPE_NAME.call(m, [tribute_ptr, s]))?.1).trim().to_string();
+        options.push(SubjectTributeOption { tribute_type: kind, name, active, amount, choice });
+    }
+    Ok(SubjectTributeOptions { can_send_tribute: true, current, cooldown_until, options })
+}
+
+/// Changes the tribute type demanded from one of the player's tributary
+/// subjects, enforcing the subjects view's checks (including the 1-month
+/// cooldown) before posting `set_tribute_type` (whose own check `0x2bf050`
+/// also runs inside the command layer).
+pub fn set_tribute(Session { m, ctx, commands, .. }: Session, args::SetTribute { subject, tribute_type }: args::SetTribute) -> GResult<()> {
+    let subject = countries::named(m, &ctx, subject)?;
+    let country = subject_of(m, &ctx, subject)?;
+    if !can_send_tribute(m, subject, country)? {
+        return fail(Status::Rejected, format!("{} cannot send tribute", letters(subject)));
+    }
+    let current = tribute_from_code(m.u8(country + COUNTRY_TRIBUTE_TYPE)?);
+    if current == Some(tribute_type) {
+        let msg = if tribute_type == TributeType::None {
+            format!("{} already sends no tribute", letters(subject))
+        } else {
+            format!("{} already pays {} tribute", letters(subject), tribute_type.as_str())
+        };
+        return fail(Status::Rejected, msg);
+    }
+    let tribute = SubjectTribute::new(m, subject, tribute_type);
+    let (_, choice) = evaluate_tribute_choice(m, &tribute, tribute_type, false)?;
+    action::carry_out(commands, &choice, SET_TRIBUTE, || Ok(set_tribute_written(subject, tribute_type)))
+}
+
 crate::capabilities::catalogue::bind! {
     eu4_harmony_remote::subjects: SubjectRequest => SubjectAnswer;
     LibertyDesire => liberty_desire;
     Options => options;
     Interact => interact;
+    TributeOptions => tribute_options;
+    SetTribute => set_tribute;
 }
 
 #[cfg(test)]
@@ -663,6 +908,342 @@ mod tests {
             assert_eq!(interact(b"SER", "grant_province", None, Some(0)).0, Status::NotFound);
             assert_eq!(interact(b"SER", "scutage", None, None), (Status::Rejected, "the game does not offer scutage toward SER".into()));
             assert!(record::posted().is_empty());
+        }
+
+        thread_local! {
+            static STUB_CAN_TRIBUTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            static STUB_ON_COOLDOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            static STUB_UI_ZERO_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+            static STUB_MIL_AMOUNT: std::cell::Cell<i32> = const { std::cell::Cell::new(1_000) };
+        }
+
+        extern "C" fn stub_subject_type(_country: usize) -> usize {
+            0x1234
+        }
+
+        extern "C" fn stub_can_send_tribute(_kind: usize) -> usize {
+            usize::from(STUB_CAN_TRIBUTE.with(|c| c.get()))
+        }
+
+        extern "C" fn stub_tribute_amount(tribute: *const SubjectTribute, out: *mut i32) -> usize {
+            let code = unsafe { (*tribute).tribute_type };
+            let amount = match code {
+                0 => 0,       // none
+                1 => 2_000,   // cash: 2 ducats
+                2 => 0,       // adm: too small
+                3 => 1_000,   // dip: 1 point
+                4 => STUB_MIL_AMOUNT.with(|c| c.get()),
+                5 => 300_000, // manpower
+                _ => 0,
+            };
+            unsafe { *out = amount };
+            out as usize
+        }
+
+        extern "C" fn stub_tribute_blocked(tribute: *const SubjectTribute, out: usize) -> usize {
+            let code = unsafe { (*tribute).tribute_type };
+            let mut blocked = false;
+            if code == 2 && STUB_UI_ZERO_CHECK.with(|c| c.get()) {
+                blocked = true;
+                if out != 0 {
+                    unsafe {
+                        let raw = game_text::from_str("§R- Amount too small§!\nIn order to give 1 ADM, needs 34 total Development (Currently 5).");
+                        buffers::write_reason(out, &raw);
+                    }
+                }
+            }
+            if STUB_ON_COOLDOWN.with(|c| c.get()) {
+                blocked = true;
+                if out != 0 {
+                    unsafe {
+                        let raw = game_text::from_str("§R- You can only change Tribute once every month.§!\n");
+                        buffers::write_reason(out, &raw);
+                    }
+                }
+            }
+            usize::from(blocked)
+        }
+
+        extern "C" fn stub_tribute_name(tribute: *const SubjectTribute, out: usize) -> usize {
+            let code = unsafe { (*tribute).tribute_type };
+            let label: &[u8] = match code {
+                0 => b"Nothing",
+                1 => b"Ducats",
+                2 => b"Administrative Power",
+                3 => b"Diplomatic Power",
+                4 => b"Military Power",
+                5 => b"Manpower",
+                _ => b"",
+            };
+            unsafe { buffers::write_reason(out, label) };
+            out
+        }
+
+        struct TributeFixture<'a> {
+            can_tribute: bool,
+            owned_count: i32,
+            current: u8,
+            today: i32,
+            cooldowns: &'a [(u32, i32)],
+            ui_zero_check: bool,
+            mil_amount: i32,
+        }
+
+        fn with_tributary_fixture(cfg: TributeFixture<'_>, action: impl FnOnce(Session) -> GResult<()>) -> GResult<()> {
+            STUB_CAN_TRIBUTE.with(|c| c.set(cfg.can_tribute));
+            STUB_ON_COOLDOWN.with(|c| c.set(cfg.cooldowns.iter().any(|&(tok, exp)| tok == TRIBUTE_TYPE_TOKEN && exp > cfg.today)));
+            STUB_UI_ZERO_CHECK.with(|c| c.set(cfg.ui_zero_check));
+            STUB_MIL_AMOUNT.with(|c| c.set(cfg.mil_amount));
+            let image = Image::new();
+            image
+                .strings()
+                .function(functions::SUBJECT_TYPE.rva(), stub_subject_type as *const ())
+                .function(CAN_SEND_TRIBUTE.rva(), stub_can_send_tribute as *const ())
+                .function(TRIBUTE_AMOUNT.rva(), stub_tribute_amount as *const ())
+                .function(TRIBUTE_BLOCKED.rva(), stub_tribute_blocked as *const ())
+                .function(TRIBUTE_TYPE_NAME.rva(), stub_tribute_name as *const ());
+            let m = image.memory();
+            let size = (COUNTRY_TRIBUTE_TYPE + 16).max(OVERLORD_VALID + 1).max(country_fields::OWNED_COUNT + 4);
+            let mut cooldown_buf = Vec::with_capacity(cfg.cooldowns.len() * 8);
+            for &(token, expiry) in cfg.cooldowns {
+                cooldown_buf.extend_from_slice(&token.to_le_bytes());
+                cooldown_buf.extend_from_slice(&expiry.to_le_bytes());
+            }
+            let (turkey, wallachia) = (Object::country(tur(), size), Object::country(wal(), size));
+            let mut serbia = Object::country(ser(), size)
+                .u64(country_fields::OVERLORD, tur().0)
+                .i32(country_fields::OWNED_COUNT, cfg.owned_count)
+                .u8(COUNTRY_TRIBUTE_TYPE, cfg.current);
+            if !cooldown_buf.is_empty() {
+                let ptr = cooldown_buf.as_ptr() as usize;
+                serbia = serbia
+                    .u64(COUNTRY_COOLDOWNS_BEGIN, ptr as u64)
+                    .u64(COUNTRY_COOLDOWNS_END, (ptr + cooldown_buf.len()) as u64);
+            }
+            let countries = Object::countries(&[&turkey, &serbia, &wallachia]);
+            let manager = image.country_manager(&countries);
+            let mut session = buffers::session(m, 0, tur(), turkey.at(), countries.at(), Caller::Remote(As::Player));
+            session.ctx.date = cfg.today;
+            let result = action(session);
+            drop((turkey, serbia, wallachia, countries, manager, image, cooldown_buf));
+            result
+        }
+
+        fn with_tributary(
+            can_tribute: bool,
+            current: u8,
+            today: i32,
+            cooldown_expiry: Option<i32>,
+            action: impl FnOnce(Session) -> GResult<()>,
+        ) -> GResult<()> {
+            let entries: Vec<(u32, i32)> = cooldown_expiry.map(|exp| vec![(TRIBUTE_TYPE_TOKEN, exp)]).unwrap_or_default();
+            with_tributary_fixture(
+                TributeFixture { can_tribute, owned_count: 5, current, today, cooldowns: &entries, ui_zero_check: true, mil_amount: 1_000 },
+                action,
+            )
+        }
+
+        #[test]
+        fn tribute_reason_lines_splits_color_bullets_and_strips_cjk_bullets() {
+            // English: TRIBUTE_NOT_ENOUGH_DEV without trailing newline followed by §R- cooldown.
+            let en = game_text::from_str(
+                "§R- Amount too small§!\nIn order to give 1 adm, needs 34 total Development (Currently 5).§R- You can only change Tribute once every month.§!\n",
+            );
+            assert_eq!(
+                tribute_reason_lines(&en),
+                [
+                    "Amount too small",
+                    "In order to give 1 adm, needs 34 total Development (Currently 5).",
+                    "You can only change Tribute once every month.",
+                ]
+            );
+            // CJK ending with `）` (no period) and nested `- －` / `•` bullets.
+            let zh = game_text::from_str(
+                "§R- －数额过小§!\n需要 34 总发展度（当前 5）§R- • 每月只能更改一次贡品§!\n",
+            );
+            assert_eq!(tribute_reason_lines(&zh), ["数额过小", "需要 34 总发展度（当前 5）", "每月只能更改一次贡品"]);
+        }
+
+        #[test]
+        fn tribute_options_reports_non_tributary_and_tributary_states_and_reasons() {
+            let mut non_trib = None;
+            with_tributary(false, 6, 100, None, |s| {
+                non_trib = Some(super::super::tribute_options(s, args::TributeOptions { subject: CountryTag(*b"SER") })?);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(non_trib.unwrap(), SubjectTributeOptions { can_send_tribute: false, current: None, cooldown_until: None, options: Vec::new() });
+
+            // 0-province subject is treated as unable to send tribute (matches 0x2bf050).
+            let mut landless = None;
+            with_tributary_fixture(
+                TributeFixture { can_tribute: true, owned_count: 0, current: 1, today: 100, cooldowns: &[], ui_zero_check: true, mil_amount: 1_000 },
+                |s| {
+                    landless = Some(super::super::tribute_options(s, args::TributeOptions { subject: CountryTag(*b"SER") })?);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(!landless.unwrap().can_send_tribute);
+
+            let mut trib = None;
+            with_tributary(true, 1, 100, None, |s| {
+                trib = Some(super::super::tribute_options(s, args::TributeOptions { subject: CountryTag(*b"SER") })?);
+                Ok(())
+            })
+            .unwrap();
+            let trib = trib.unwrap();
+            assert!(trib.can_send_tribute);
+            assert_eq!(trib.current, Some(TributeType::Cash));
+            assert_eq!(trib.cooldown_until, None);
+            assert_eq!(trib.options.len(), 6);
+            // Cash is active -> cannot re-select.
+            assert!(trib.options[1].active && !trib.options[1].choice.can && trib.options[1].amount == 2_000);
+            // Adm is 0 -> blocked with both bulleted and unbulleted reason lines preserved.
+            assert!(!trib.options[2].choice.can && trib.options[2].amount == 0);
+            assert_eq!(trib.options[2].choice.reasons, ["Amount too small", "In order to give 1 ADM, needs 34 total Development (Currently 5)."]);
+            // Dip and None are allowed.
+            assert!(trib.options[0].choice.can && trib.options[3].choice.can && trib.options[3].amount == 1_000);
+
+            // Cooldown boundary: expiry == today is NOT active.
+            let mut boundary = None;
+            with_tributary(true, 1, 100, Some(100), |s| {
+                boundary = Some(super::super::tribute_options(s, args::TributeOptions { subject: CountryTag(*b"SER") })?);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(boundary.as_ref().unwrap().cooldown_until, None);
+            assert!(boundary.unwrap().options[0].choice.can);
+
+            // Multiple cooldown entries: other tokens + expired 0x35bf ahead of active 0x35bf.
+            let mut multi = None;
+            with_tributary_fixture(
+                TributeFixture {
+                    can_tribute: true,
+                    owned_count: 5,
+                    current: 1,
+                    today: 100,
+                    cooldowns: &[(0x1234, 999), (TRIBUTE_TYPE_TOKEN, 90), (TRIBUTE_TYPE_TOKEN, 150), (0x5678, 200)],
+                    ui_zero_check: true,
+                    mil_amount: 1_000,
+                },
+                |s| {
+                    multi = Some(super::super::tribute_options(s, args::TributeOptions { subject: CountryTag(*b"SER") })?);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let multi = multi.unwrap();
+            assert_eq!(multi.cooldown_until, Some(Date(150)));
+            assert!(!multi.options[0].choice.can);
+            assert_eq!(multi.options[0].choice.reasons, ["You can only change Tribute once every month."]);
+
+            // Unset sentinel (6): current is None, no option is active.
+            let mut unset = None;
+            with_tributary(true, 6, 100, None, |s| {
+                unset = Some(super::super::tribute_options(s, args::TributeOptions { subject: CountryTag(*b"SER") })?);
+                Ok(())
+            })
+            .unwrap();
+            let unset = unset.unwrap();
+            assert_eq!(unset.current, None);
+            assert!(unset.options.iter().all(|o| !o.active));
+
+            // zero_blocked && !ui_blocked fallback (e.g. negative amount or world+0x7484 == 0).
+            let mut neg = None;
+            with_tributary_fixture(
+                TributeFixture { can_tribute: true, owned_count: 5, current: 1, today: 100, cooldowns: &[], ui_zero_check: false, mil_amount: -1_000 },
+                |s| {
+                    neg = Some(super::super::tribute_options(s, args::TributeOptions { subject: CountryTag(*b"SER") })?);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let neg = neg.unwrap();
+            assert!(!neg.options[2].choice.can && !neg.options[2].choice.reasons.is_empty());
+            assert!(!neg.options[4].choice.can && neg.options[4].amount == -1_000 && !neg.options[4].choice.reasons.is_empty());
+        }
+
+        #[test]
+        fn set_tribute_enforces_checks_and_posts_set_tribute_type_command() {
+            assert_eq!(
+                set_tribute_written(game_tag(b"KOR", 4), TributeType::Adm),
+                r#"set_tribute_type={ tribute_type=2 subject_country="KOR" }"#
+            );
+            with_tributary(false, 6, 100, None, |s| {
+                assert_eq!(
+                    refused(super::super::set_tribute(s, args::SetTribute { subject: CountryTag(*b"SER"), tribute_type: TributeType::Cash })),
+                    (Status::Rejected, "SER cannot send tribute".into())
+                );
+                Ok(())
+            })
+            .unwrap();
+            with_tributary_fixture(
+                TributeFixture { can_tribute: true, owned_count: 0, current: 1, today: 100, cooldowns: &[], ui_zero_check: true, mil_amount: 1_000 },
+                |s| {
+                    assert_eq!(
+                        refused(super::super::set_tribute(s, args::SetTribute { subject: CountryTag(*b"SER"), tribute_type: TributeType::None })),
+                        (Status::Rejected, "SER cannot send tribute".into())
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+            with_tributary(true, 1, 100, None, |s| {
+                assert_eq!(
+                    refused(super::super::set_tribute(s, args::SetTribute { subject: CountryTag(*b"WAL"), tribute_type: TributeType::Dip })),
+                    (Status::Rejected, "WAL is not a subject of the player's".into())
+                );
+                Ok(())
+            })
+            .unwrap();
+            with_tributary(true, 1, 100, None, |s| {
+                assert_eq!(
+                    refused(super::super::set_tribute(s, args::SetTribute { subject: CountryTag(*b"SER"), tribute_type: TributeType::Cash })),
+                    (Status::Rejected, "SER already pays cash tribute".into())
+                );
+                Ok(())
+            })
+            .unwrap();
+            with_tributary(true, 0, 100, None, |s| {
+                assert_eq!(
+                    refused(super::super::set_tribute(s, args::SetTribute { subject: CountryTag(*b"SER"), tribute_type: TributeType::None })),
+                    (Status::Rejected, "SER already sends no tribute".into())
+                );
+                Ok(())
+            })
+            .unwrap();
+            with_tributary(true, 1, 100, None, |s| {
+                let (status, msg) = refused(super::super::set_tribute(s, args::SetTribute { subject: CountryTag(*b"SER"), tribute_type: TributeType::Adm }));
+                assert_eq!(status, Status::Rejected);
+                assert!(msg.contains("Amount too small") && msg.contains("34 total Development"), "{msg}");
+                Ok(())
+            })
+            .unwrap();
+            with_tributary(true, 1, 100, Some(150), |s| {
+                let (status, msg) = refused(super::super::set_tribute(s, args::SetTribute { subject: CountryTag(*b"SER"), tribute_type: TributeType::Dip }));
+                assert_eq!(status, Status::Rejected);
+                assert!(msg.contains("once every month"), "{msg}");
+                Ok(())
+            })
+            .unwrap();
+            assert!(record::posted().is_empty());
+
+            with_tributary(true, 6, 100, None, |s| {
+                super::super::set_tribute(s, args::SetTribute { subject: CountryTag(*b"SER"), tribute_type: TributeType::None })
+            })
+            .unwrap();
+            with_tributary(true, 1, 100, None, |s| {
+                super::super::set_tribute(s, args::SetTribute { subject: CountryTag(*b"SER"), tribute_type: TributeType::Dip })
+            })
+            .unwrap();
+            assert_eq!(
+                record::posted(),
+                [
+                    r#"set_tribute_type={ tribute_type=0 subject_country="SER" }"#,
+                    r#"set_tribute_type={ tribute_type=3 subject_country="SER" }"#,
+                ]
+            );
         }
     }
 
