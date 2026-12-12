@@ -638,7 +638,7 @@ mod tests {
                 assert_eq!(real_only[0].0, Variant::Real);
             }
         }
-        let fixed = [Kind::UnitKind, Kind::Button, Kind::Direction, Kind::Keys, Kind::PowerKind, Kind::Terms];
+        let fixed = [Kind::UnitKind, Kind::Button, Kind::Direction, Kind::Keys, Kind::PowerKind, Kind::TributeType, Kind::Terms];
         let any = capabilities().into_iter().next().unwrap();
         for kind in Kind::ALL.iter().filter(|k| !fixed.contains(k)) {
             assert!(!edges(&any, "x", *kind).is_empty(), "{kind:?} has no edge values");
