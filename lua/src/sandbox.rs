@@ -478,11 +478,26 @@ fn window_change(lua: &Lua, at: &Calling, op: &str, name: &str, widget: Option<&
         return Err(mlua::Error::runtime(format!("{what}: the game is reached only from a handler, not at the top of main.lua")));
     }
     let Some(extension) = super::extension_of(lua) else { return Err(mlua::Error::runtime(format!("{what}: the extension is not loaded"))) };
+    if op == "define" {
+        let spec = super::values::to_json(value).map_err(|e| mlua::Error::runtime(format!("{what}: {e}")))?;
+        let mut map = serde_json::Map::new();
+        map.insert(name.to_string(), spec);
+        let mut parsed = crate::layout::read(&serde_json::Value::Object(map), &|key| at.host.text(extension.id(), key).is_some())
+            .map_err(|e| mlua::Error::runtime(format!("{what}: {e}")))?;
+        let window = parsed.pop().ok_or_else(|| mlua::Error::runtime(format!("{what}: empty window definition")))?;
+        if window.entry.is_some() {
+            return Err(mlua::Error::runtime(format!("{what}: entry buttons are declared in main.lua's windows, not in game.window.define")));
+        }
+        let change = windows::WindowChange::Define { id: extension.id().to_string(), window: window.clone() };
+        at.host.window(at.index, change).map_err(|e| mlua::Error::runtime(format!("{what}: {e}")))?;
+        extension.define_window(window);
+        return Ok(());
+    }
     let declared = extension.windows();
     let change = match (op, widget, property) {
-        ("open", _, _) => windows::open_or_close(declared, true, name),
-        ("close", _, _) => windows::open_or_close(declared, false, name),
-        (_, Some(widget), Some(property)) => windows::set(declared, name, widget, property, value),
+        ("open", _, _) => windows::open_or_close(&declared, true, name),
+        ("close", _, _) => windows::open_or_close(&declared, false, name),
+        (_, Some(widget), Some(property)) => windows::set(&declared, name, widget, property, value),
         _ => Err("set as game.window.<window>.<widget>.<property> = value".to_string()),
     }
     .map_err(mlua::Error::runtime)?;

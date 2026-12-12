@@ -178,7 +178,14 @@ pub fn forget(extension: usize) {
 
 /// A change an extension makes to its windows, checked by the Lua host.
 pub fn change(extension: usize, change: WindowChange, in_game: bool) -> Result<(), String> {
-    with(|all| all.wanted.change(extension, change, in_game))
+    with(|all| {
+        let redefined = matches!(change, WindowChange::Define { .. });
+        all.wanted.change(extension, change, in_game)?;
+        if redefined {
+            all.generation += 1;
+        }
+        Ok(())
+    })
 }
 
 /// The tooltip content retained independently of a native binding.
