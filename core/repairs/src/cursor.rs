@@ -172,8 +172,7 @@ unsafe extern "C" fn set_cursor_hook(mouse: usize, idx: i32) {
 
 /// Drains a pending background-thread cursor request on the OS main thread at
 /// the top of `CApplication::Run`.
-#[called_by_game]
-extern "C" fn drain_pending_cursor() {
+fn drain_pending_cursor() {
     let idx = PENDING_CURSOR_INDEX.swap(-1, Ordering::AcqRel);
     if idx < 0 {
         return;
@@ -191,28 +190,32 @@ extern "C" fn drain_pending_cursor() {
     apply_cursor_on_main(&m, mouse, idx);
 }
 
-resume!(APP_RUN_CURSOR_RESUME: APP_RUN_CURSOR_NEXT = APP_RUN_CURSOR_DONE);
-
-/// Replaces the per-iteration cursor stomp in `CApplication::Run`
-/// (`0x14c2dd9..0x14c2e0e`): skips directly to `0x14c2e0e` on the common path
-/// when no non-main background thread queued a cursor change.
-#[unsafe(naked)]
-extern "C" fn app_run_cursor_stub() {
-    std::arch::naked_asm!(
-        "cmp dword ptr [rip + {pending}], 0",
-        "jl 2f",
-        call_rust!(call drain),
-        "2:",
-        "jmp qword ptr [rip + {next}]",
-        pending = sym PENDING_CURSOR_INDEX,
-        drain = sym drain_pending_cursor,
-        next = sym APP_RUN_CURSOR_NEXT,
-    );
+mid_hook! {
+    /// Replaces the per-iteration cursor stomp in `CApplication::Run`
+    /// (`0x14c2dd9..0x14c2e0e`): skips directly to `0x14c2e0e` on the common path
+    /// when no non-main background thread queued a cursor change.
+    APP_RUN_CURSOR_HOOK(_ctx) -> Done = APP_RUN_CURSOR_DONE => {
+        if PENDING_CURSOR_INDEX.load(Ordering::Relaxed) >= 0 {
+            drain_pending_cursor();
+        }
+        Exit::Done
+    }
 }
 
 /// The repair as the world reset sees it ([`super::REPAIRS`]): it counts
 /// nothing.
 pub(super) const REPAIR: super::Repair = super::Repair { points, ..super::Repair::NONE };
+
+/// Cursor manager `set_busy` (`0x4708d0`, reached from `0x5cbde0` during
+/// `DO_AUTOSAVE`): safe on the simulation thread because `set_cursor_hook`
+/// suppresses `CallerThread::Simulation` calls to `CMouse::SetCursor` and
+/// offloaded autosaves reject tablet mode (`OTHER_CAMERA != 0`).
+const CURSOR_MANAGER_SET_BUSY: usize = 0x4708d0;
+
+/// Function RVAs whose simulation-thread cursor mutations are suppressed by this repair.
+pub fn simulation_suppressed_rvas() -> &'static [u32] {
+    &[MOUSE_SET_CURSOR as u32, CURSOR_MANAGER_SET_BUSY as u32]
+}
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -236,14 +239,8 @@ pub(super) fn points() -> Vec<Point> {
             INPUT_MOUSE,
             MOUSE_SET_CURSOR_SLOT,
         ]),
-        Point::jump(
-            APP_RUN_CURSOR,
-            "48 8b 1d 00 67 e8 00",
-            "application loop cursor reapply",
-            app_run_cursor_stub as *const () as usize,
-            &APP_RUN_CURSOR_RESUME,
-        )
-        .uses(&[LAST_CURSOR_SLOT]),
+        Point::keep(CURSOR_MANAGER_SET_BUSY, "40 53 48 83 ec 30 48 8d 59 08 48 89 5c 24 20 c6 44 24 28 00 48 8b 0b 84 d2", "cursor manager set busy"),
+        Point::mid_hook(APP_RUN_CURSOR, "48 8b 1d 00 67 e8 00", "application loop cursor reapply", &APP_RUN_CURSOR_HOOK).uses(&[LAST_CURSOR_SLOT]),
         Point::keep(
             APP_RUN_CURSOR_BODY,
             "48 85 db 74 29 e8 06 17 27 00 48 8b f8 48 85 c0 74 0d 48 89 58 08 48 8b 0b ff 15 29 40 6a 00 48 8b cf e8 d9 29 27 00 48 89 1d d2 66 e8 00",

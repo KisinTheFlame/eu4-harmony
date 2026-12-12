@@ -264,6 +264,13 @@ const STREAM_LOCALE_LOCK: usize = 0x233cdd0;
 /// explicitly preserve and seed `*TEXTURE_MANAGER_LOCK` rather than relying on
 /// image-range retention alone.
 const TEXTURE_MANAGER_LOCK: usize = 0x242b818;
+/// Pointer to the heap-allocated `CRITICAL_SECTION` guarding `CShaderCache`
+/// (`0x16c6240`, `0x16c6a50`, `0x16c6df0`).
+const SHADER_CACHE_LOCK: usize = 0x242b820;
+/// Pointer to the heap-allocated `CRITICAL_SECTION` guarding PhysFS
+/// (`0x19f76f5` -> `0x1a05e60` -> `EnterCriticalSection`). Initialized during
+/// `PHYSFS_init` (so zero at bootstrap, then seeded on every `reset_lock_order`).
+use eu4_harmony_core_native::objects::application::globals::PHYSFS_STATE_LOCK as PHYSFS_LOCK;
 
 pub(super) fn points() -> Vec<Point> {
     [
@@ -284,6 +291,8 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[STREAM_LOCALE_LOCK]),
         Point::keep(0x1a5f520, "48 8d 0d a9 d8 8d 00 48 ff 25 2a 72 10 00", "lock-zero LeaveCriticalSection").uses(&[STREAM_LOCALE_LOCK]),
         Point::keep(0x16c40d6, "48 8b 0d 3b 77 d6 00 ff 15 6d 26 4a 00", "texture manager lock EnterCriticalSection").uses(&[TEXTURE_MANAGER_LOCK]),
+        Point::keep(0x16c627d, "48 8b 0d 9c 55 d6 00 ff 15 c6 04 4a 00", "shader cache lock EnterCriticalSection").uses(&[SHADER_CACHE_LOCK]),
+        Point::keep(0x19f76f5, "48 8b 0d 3c 1b 94 00 e8 5f e7 00 00", "PhysFS mutex acquire").uses(&[PHYSFS_LOCK]),
     ]
     .into_iter()
     .chain(CROSSINGS_AT.iter().map(|&(rva, bytes, what, argc)| Point::observe(rva, bytes, what, argc, Some(crossed), None)))
@@ -300,11 +309,17 @@ pub(super) fn points() -> Vec<Point> {
     .collect()
 }
 
+/// Every function RVA guarded directly by crossing observers in this module
+/// (`CROSSINGS_AT`, `PLACE_RESET`, and `UNIT_DESTROYED`).
+pub(super) fn guarded_rvas() -> Vec<u32> {
+    CROSSINGS_AT.iter().map(|&(rva, _, _, _)| rva as u32).chain([PLACE_RESET as u32, UNIT_DESTROYED as u32]).collect()
+}
+
 /// The crossings the day reaches, at their entries (docs/game/interface/frame-lifecycle.md,
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches", "An event's window, met half made"): the RVA, its first
 /// bytes, what it is, the arguments it reads.
-const CROSSINGS_AT: [(usize, &str, &str, u32); 10] = [
+const CROSSINGS_AT: [(usize, &str, &str, u32); 11] = [
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
@@ -315,6 +330,7 @@ const CROSSINGS_AT: [(usize, &str, &str, u32); 10] = [
     (0x1240490, "48 8b c4 48 89 58 10", "a row added to the message log", 4),
     (0x828c00, "48 89 5c 24 08", "an event's window shown to the player", 4),
     (0x78f040, "48 89 5c 24 08", "canal map graphics updated", 1),
+    (0x158bf50, "40 53 48 83 ec 20 48 8b d9 b9 f0 00 00 00 e8 71 73 4a 00", "a mesh instance created", 1),
 ];
 
 fn crossed(call: &mut Call) {
@@ -377,7 +393,7 @@ const RENDERER_TABLE: [usize; 81] = [
     0x16d4f00, 0x16d4e70, 0x16d6990, 0x16d6fc0, 0x16d65d0, 0x16d6640, 0x16d6890, 0x16d5e00, 0x16d5f20, 0x16d79b0, 0x16d76d0, 0x16d7760, 0x16d7930, 0x16d22e0,
     0x16d73e0, 0x16d70d0, 0x16d71b0, 0x16d8560, 0x16d50e0, 0, 0x16d4e90, 0x16d5f10, 0x16d7110, 0, 0x16dab80, 0x16d8e60, 0x16d8e50, 0x16d8990, 0, 0x16d8080, 0,
     0x16d7dd0, 0x16d4c50, 0x16d8eb0, 0x16d7030, 0x16d4da0, 0x16d8820, 0x16d4e00, 0x16d4e50, 0x16d8ea0, 0x16d8d30, 0, 0x16d8d70, 0, 0, 0x16d4c10, 0x16d8ed0,
-    0x16d8e20, 0x16d96f0, 0x16d4b20, 0x16d4a40, 0x16d4db0, 0x16d4bb0, 0x16d8d20, 0x16d66f0, 0x16d7de0, 0, 0x16d80f0, 0x16d4fa0, 0x16d9750, 0x16d7770,
+    0x16d8e20, 0x16d96f0, 0x16d4b20, 0x16d4a40, 0x16d4db0, 0x16d4bb0, 0x16d8d20, 0x16d66f0, 0x16d7de0, 0x16d7f30, 0x16d80f0, 0x16d4fa0, 0x16d9750, 0x16d7770,
     0x16d79c0, 0x16d88c0, 0x16d8ca0, 0x16d4c80, 0x16d82b0, 0x16d7e70,
 ];
 static RENDERER_ORIGINALS: [AtomicUsize; 81] = [const { AtomicUsize::new(0) }; 81];
@@ -526,15 +542,22 @@ static ORIGINAL_ACQUIRE_SRW: AtomicUsize = AtomicUsize::new(0);
 const LOCK_ORDER_CAPACITY: usize = 256;
 static LOCK_ORDER: LockOrder<LOCK_ORDER_CAPACITY> = LockOrder::new();
 
-fn persistent_locks(m: &eu4_harmony_core_native::memory::Memory) -> [usize; 1] {
-    match m.ptr(m.at(TEXTURE_MANAGER_LOCK)) {
-        Ok(lock) => [lock],
+fn persistent_locks(m: &eu4_harmony_core_native::memory::Memory) -> [usize; 3] {
+    let read = |rva: usize, name: &str, reported: &AtomicBool| match m.ptr(m.at(rva)) {
+        Ok(lock) => lock,
         Err(e) => {
-            static REPORTED: AtomicBool = AtomicBool::new(false);
-            eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: cannot read TEXTURE_MANAGER_LOCK: {e}"));
-            [0]
+            eu4_harmony_core_base::broken_invariant(reported, format_args!("drawing crossings: cannot read {name}: {e}"));
+            0
         }
-    }
+    };
+    static TEX_REPORTED: AtomicBool = AtomicBool::new(false);
+    static SHADER_REPORTED: AtomicBool = AtomicBool::new(false);
+    static PHYSFS_REPORTED: AtomicBool = AtomicBool::new(false);
+    [
+        read(TEXTURE_MANAGER_LOCK, "TEXTURE_MANAGER_LOCK", &TEX_REPORTED),
+        read(SHADER_CACHE_LOCK, "SHADER_CACHE_LOCK", &SHADER_REPORTED),
+        read(PHYSFS_LOCK, "PHYSFS_LOCK", &PHYSFS_REPORTED),
+    ]
 }
 
 /// Seeds long-lived heap locks known to be taken during concurrent main-thread
@@ -570,14 +593,18 @@ pub(super) fn reset_lock_order(m: &eu4_harmony_core_native::memory::Memory) {
 
 #[called_by_game]
 unsafe extern "system" fn section_entered(section: usize) {
-    lock_taken(section, ENTER_SECTION);
+    if drawing_on() {
+        lock_taken(section, ENTER_SECTION);
+    }
     let enter: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(ORIGINAL_ENTER_SECTION.load(Ordering::Acquire)) };
     unsafe { enter(section) }
 }
 
 #[called_by_game]
 unsafe extern "system" fn srw_taken(lock: usize) {
-    lock_taken(lock, ACQUIRE_SRW);
+    if drawing_on() {
+        lock_taken(lock, ACQUIRE_SRW);
+    }
     let acquire: unsafe extern "system" fn(usize) = unsafe { std::mem::transmute(ORIGINAL_ACQUIRE_SRW.load(Ordering::Acquire)) };
     unsafe { acquire(lock) }
 }
@@ -849,5 +876,27 @@ mod tests {
         let seen = tracker.take_seen_for_dev(base);
         LOG_RENDERER_FALLBACKS.store(prev, Ordering::Release);
         assert_eq!(seen, "0x200 2x 0 ms (2 masked), 0x900 1x 20 ms");
+    }
+
+    #[test]
+    fn guarded_rvas_cover_every_installed_crossing_hook() {
+        use eu4_harmony_core_native::points::{Action, Place};
+
+        let rvas = guarded_rvas();
+        for p in points() {
+            if matches!(p.action, Action::Keep) {
+                continue;
+            }
+            if let Place::Rva(rva) = p.place {
+                // `SCENE_BEGINS` resets vertex-declaration state on the presenting thread;
+                // `ENTER_SECTION`/`ACQUIRE_SRW` are IAT lock-order guards; `RENDERER_TABLE`
+                // vtable slots are guarded as a table rather than individual RVAs.
+                let in_renderer_table = (RENDERER_TABLE_AT..RENDERER_TABLE_AT + 8 * RENDERER_TABLE.len()).contains(&rva);
+                if matches!(rva, SCENE_BEGINS | ENTER_SECTION | ACQUIRE_SRW) || in_renderer_table {
+                    continue;
+                }
+                assert!(rvas.contains(&(rva as u32)), "installed crossings hook {rva:#x} ({}) is missing from crossings::guarded_rvas()", p.what);
+            }
+        }
     }
 }

@@ -225,8 +225,7 @@ fn speed_mod_with(army: usize, compute: impl FnOnce(usize) -> i32) -> (i32, bool
     (val, false)
 }
 
-#[called_by_game]
-extern "C" fn fort_pass_for_stub(army: usize) -> u32 {
+fn fort_pass_for_stub(army: usize) -> u32 {
     let (val, hit) = fort_pass_with(army, |a| unsafe { native_fort_pass(a) });
     if hit && speed::checked(&SPEED_UP) {
         let game = unsafe { native_fort_pass(army) };
@@ -235,8 +234,7 @@ extern "C" fn fort_pass_for_stub(army: usize) -> u32 {
     u32::from(val)
 }
 
-#[called_by_game]
-extern "C" fn speed_mod_for_stub(army: usize, out: *mut i32) -> usize {
+fn speed_mod_for_stub(army: usize, out: *mut i32) -> usize {
     let (val, hit) = speed_mod_with(army, |a| unsafe { native_speed_mod(a, out) });
     unsafe { *out = val };
     if hit && speed::checked(&SPEED_UP) {
@@ -284,8 +282,7 @@ fn walk_route_history(
     (r12, r13)
 }
 
-#[called_by_game]
-unsafe extern "C" fn route_walk_for_stub(army: usize, current: usize, country_handle: usize, init_r12: usize, init_r13: usize, out_r13: *mut usize) -> usize {
+unsafe fn route_walk_for_stub(army: usize, current: usize, country_handle: usize, init_r12: usize, init_r13: usize) -> (usize, usize) {
     let m = eu4_harmony_core_native::hooked_memory();
     let head = unsafe { *((army + PATH) as *const usize) };
     let tail = unsafe { *((army + PATH + 8) as *const usize) };
@@ -339,8 +336,7 @@ unsafe extern "C" fn route_walk_for_stub(army: usize, current: usize, country_ha
         });
     }
 
-    unsafe { *out_r13 = r13 };
-    r12
+    (r12, r13)
 }
 
 /// Runs the game's original copy-prepend-walk-free route walk for checked-mode
@@ -416,52 +412,27 @@ unsafe fn native_route_walk(army: usize, current: usize, country_handle: usize, 
     (r12, r13)
 }
 
-resume!(FORT_PASS_RESUME: FORT_PASS_DONE_AT = FORT_PASS_DONE);
-resume!(ROUTE_WALK_RESUME: ROUTE_WALK_DONE_AT = ROUTE_WALK_DONE);
-resume!(SPEED_MOD_RESUME: SPEED_MOD_DONE_AT = SPEED_MOD_DONE);
-
-#[unsafe(naked)]
-extern "C" fn fort_pass_stub() {
-    std::arch::naked_asm!(
-        call_rust!(call fort_pass_for_stub -> eax),
-        "jmp qword ptr [rip + {done}]",
-        fort_pass_for_stub = sym fort_pass_for_stub,
-        done = sym FORT_PASS_DONE_AT,
-    );
+mid_hook! {
+    FORT_PASS_HOOK(ctx) -> Done = FORT_PASS_DONE => {
+        ctx.set_eax(fort_pass_for_stub(ctx.rcx));
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn route_walk_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "lea rax, [rsp + 0x40]",
-            "mov qword ptr [rsp + 0x28], rax",
-            "mov qword ptr [rsp + 0x20], r13",
-            "mov r9, r12",
-            "mov r8, rdi",
-            "mov rdx, qword ptr [rbp]",
-            "mov rcx, rbx",
-            call route_walk_for_stub -> r12,
-            "mov r13, qword ptr [rsp + 0x40]",
-        ),
-        "jmp qword ptr [rip + {done}]",
-        route_walk_for_stub = sym route_walk_for_stub,
-        done = sym ROUTE_WALK_DONE_AT,
-    );
+mid_hook! {
+    ROUTE_WALK_HOOK(ctx) -> Done = ROUTE_WALK_DONE => {
+        let (new_r12, new_r13) = unsafe { route_walk_for_stub(ctx.rbx, ctx.rbp, ctx.rdi, ctx.r12, ctx.r13) };
+        ctx.r12 = new_r12;
+        ctx.r13 = new_r13;
+        Exit::Done
+    }
 }
 
-#[unsafe(naked)]
-extern "C" fn speed_mod_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, qword ptr [rbp]",
-            "lea rdx, [rbp + 0x78]",
-            call speed_mod_for_stub -> rax,
-        ),
-        "jmp qword ptr [rip + {done}]",
-        speed_mod_for_stub = sym speed_mod_for_stub,
-        done = sym SPEED_MOD_DONE_AT,
-    );
+mid_hook! {
+    SPEED_MOD_HOOK(ctx) -> Done = SPEED_MOD_DONE => {
+        ctx.rax = speed_mod_for_stub(ctx.rbp, ctx.stack_addr(0x70) as *mut i32);
+        Exit::Done
+    }
 }
 
 /// Checked, every cached fort-pass and speed check and every in-place route
@@ -479,32 +450,19 @@ fn points() -> Vec<Point> {
             &ORIGINAL_THREAT_UPDATE_ARMY,
         ),
         Point::replace(ARMY_SEARCH, "4c 89 4c 24 20 89 54 24 10 48 89 4c 24 08 55 53", "army search", army_search as ArmySearch, &ORIGINAL_ARMY_SEARCH),
-        Point::jump(
-            FORT_PASS_CALL,
-            "45 33 c0 ba e0 00 00 00 e8 4a b8 ff ff",
-            "fort zone check asks whether army ignores forts",
-            fort_pass_stub as *const () as usize,
-            &FORT_PASS_RESUME,
-        ),
+        Point::mid_hook(FORT_PASS_CALL, "45 33 c0 ba e0 00 00 00 e8 4a b8 ff ff", "fort zone check asks whether army ignores forts", &FORT_PASS_HOOK),
         Point::keep(FORT_PASS_DONE, "84 c0 0f 85 57 06 00 00", "fort zone check branches on ignore-forts"),
         Point::keep(UNIT_HAS_MODIFIER, "48 89 5c 24 08 48 89 74 24 10 4c 89 4c 24 20 55", "unit boolean modifier check"),
-        Point::jump(
-            ROUTE_WALK_START,
-            "48 8d 93 00 01 00 00 48 8d 4c 24 38 e8 55 98 47 ff",
-            "fort zone check copies route history",
-            route_walk_stub as *const () as usize,
-            &ROUTE_WALK_RESUME,
-        )
-        .uses(&[PATH]),
+        Point::mid_hook(ROUTE_WALK_START, "48 8d 93 00 01 00 00 48 8d 4c 24 38 e8 55 98 47 ff", "fort zone check copies route history", &ROUTE_WALK_HOOK)
+            .uses(&[PATH]),
         Point::keep(ROUTE_WALK_DONE, "49 8b 46 28 0f b6 88 2a 02 00 00 80 e1 01", "fort zone check after route history walk"),
         Point::keep(COPY_ROUTE_LIST, "48 89 5c 24 10 48 89 6c 24 18 48 89 4c 24 08 56", "route list copy constructor"),
         Point::keep(PROVINCE_FORT_ZOC, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "province fort zone of control"),
-        Point::jump(
+        Point::mid_hook(
             SPEED_MOD_CALL,
             "45 33 c9 41 b8 fb 00 00 00 48 8d 54 24 70 48 8b cd e8 03 9e b9 00",
             "army movement speed reads movement speed modifier",
-            speed_mod_stub as *const () as usize,
-            &SPEED_MOD_RESUME,
+            &SPEED_MOD_HOOK,
         ),
         Point::keep(SPEED_MOD_DONE, "8b 18 81 c3 e8 03 00 00", "army movement speed adds base speed"),
         Point::keep(UNIT_MODIFIER_VALUE, "48 89 5c 24 08 44 88 4c 24 20 55 56 57 41 54 41", "unit numeric modifier lookup"),

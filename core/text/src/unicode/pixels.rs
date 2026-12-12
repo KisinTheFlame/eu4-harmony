@@ -25,7 +25,6 @@
 use super::buttons;
 use super::fill;
 use super::glyphs::Glyph;
-use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::objects::text::text_texture;
 use eu4_harmony_core_native::points::Point;
 use std::cell::Cell;
@@ -48,11 +47,6 @@ const BUTTON_QUAD_DONE: usize = 0x1598594;
 /// -1; lea r8, [rbp-0x40]`.
 const TEXTURE_SHOWN: usize = 0x1551a73;
 const TEXTURE_SHOWN_DONE: usize = 0x1551a7d;
-
-resume!(BEGIN_RESUME: BEGUN = MAIN_TEXT_BEGUN);
-resume!(MAIN_QUAD_RESUME: MAIN_QUAD_DONE = MAIN_TEXT_QUAD_DONE);
-resume!(BUTTON_QUAD_RESUME: BUTTON_DONE = BUTTON_QUAD_DONE);
-resume!(TEXTURE_RESUME: TEXTURE_DONE = TEXTURE_SHOWN_DONE);
 
 /// How GUI units become pixels: x in pixels is `ax * x + bx`, y is
 /// `ay * y + by`; GUI y grows upward, so `ay` is negative.
@@ -167,15 +161,13 @@ thread_local! {
 }
 
 /// Main text with `font` begins.
-#[called_by_game]
-extern "C" fn main_text_begins(font: usize) {
+fn main_text_begins(font: usize) {
     MAIN.set(fill::device_of(font).and_then(|device| Transform::of(&device)))
 }
 
 /// Main text's glyph `glyph`: its corners, `left` and `bottom` and the
 /// `right` and `top` after them, snapped in place; the origin at `origin`.
-#[called_by_game]
-unsafe extern "C" fn main_text_quad(glyph: usize, left: *mut f32, bottom: *mut f32, right_top: *mut [f32; 2], origin: *const [f32; 3]) {
+unsafe fn main_text_quad(glyph: usize, left: *mut f32, bottom: *mut f32, right_top: *mut [f32; 2], origin: *const [f32; 3]) {
     let Some(t) = MAIN.get() else { return };
     let g = record(glyph);
     let (o, [right, top]) = unsafe { (*origin, *right_top) };
@@ -187,49 +179,40 @@ unsafe extern "C" fn main_text_quad(glyph: usize, left: *mut f32, bottom: *mut f
     }
 }
 
-/// Replaces `movsx eax, word [rdx]; movd xmm0, [r14+0x978]`, with the glyph
-/// in `rdx`, its left in `xmm4` (and the game's `[rsp+0x50]`), its right in
-/// `xmm14`, its bottom in `xmm2` (and `[rsp+0x70]`) and its top in `xmm15`;
-/// the origin at the game's `[rbp-0x20]`.
-#[unsafe(naked)]
-extern "C" fn main_text_quad_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdx",
-            "lea rdx, [rsp + 0xd0]",
-            "lea r8, [rsp + 0xb0]",
-            "movss dword ptr [rsp + 0x40], xmm14",
-            "movss dword ptr [rsp + 0x44], xmm15",
-            "lea r9, [rsp + 0x40]",
-            "mov rax, [rbp]",
-            "sub rax, 0x20",
-            "mov [rsp + 0x20], rax",
-            call snapped,
-            "movss xmm14, dword ptr [rsp + 0x40]",
-            "movss xmm15, dword ptr [rsp + 0x44]",
-        ),
-        "movss dword ptr [rsp + 0x50], xmm4",
-        "movss dword ptr [rsp + 0x70], xmm2",
-        "movsx eax, word ptr [rdx]",
-        "movd xmm0, dword ptr [r14 + {page_width}]",
-        "jmp qword ptr [rip + {done}]",
-        snapped = sym main_text_quad,
-        page_width = const eu4_harmony_core_native::objects::text::font::PAGE_SIZE,
-        done = sym MAIN_QUAD_DONE,
-    );
+mid_hook! {
+    /// Replaces `movsx eax, word [rdx]; movd xmm0, [r14+0x978]`, with the glyph
+    /// in `rdx`, its left in `xmm4` (and the game's `[rsp+0x50]`), its right in
+    /// `xmm14`, its bottom in `xmm2` (and `[rsp+0x70]`) and its top in `xmm15`;
+    /// the origin at the game's `[rbp-0x20]`.
+    MAIN_TEXT_QUAD_HOOK(ctx) -> Done = MAIN_TEXT_QUAD_DONE => {
+        let mut left = ctx.xmm_f32(4);
+        let mut bottom = ctx.xmm_f32(2);
+        let mut right_top = [ctx.xmm_f32(14), ctx.xmm_f32(15)];
+        unsafe { main_text_quad(ctx.rdx, &mut left, &mut bottom, &mut right_top, ctx.frame_addr(-0x20) as *const [f32; 3]) };
+        ctx.set_xmm_f32(4, left);
+        ctx.set_xmm_f32(2, bottom);
+        ctx.set_xmm_f32(14, right_top[0]);
+        ctx.set_xmm_f32(15, right_top[1]);
+        unsafe {
+            *(ctx.stack_addr(0x50) as *mut f32) = left;
+            *(ctx.stack_addr(0x70) as *mut f32) = bottom;
+        }
+        ctx.set_eax(unsafe { *(ctx.rdx as *const i16) } as i32 as u32);
+        let page_width = unsafe { *((ctx.r14 + eu4_harmony_core_native::objects::text::font::PAGE_SIZE) as *const u32) };
+        ctx.xmm[0] = [0; 16];
+        ctx.xmm[0][..4].copy_from_slice(&page_width.to_le_bytes());
+        Exit::Done
+    }
 }
 
-/// Replaces `mov rax, -1` once main text has set its origin; the font is in
-/// `r14`.
-#[unsafe(naked)]
-extern "C" fn main_text_begin_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, r14", call begins),
-        "mov rax, -1",
-        "jmp qword ptr [rip + {begun}]",
-        begins = sym main_text_begins,
-        begun = sym BEGUN,
-    );
+mid_hook! {
+    /// Replaces `mov rax, -1` once main text has set its origin; the font is in
+    /// `r14`.
+    MAIN_TEXT_BEGIN_HOOK(ctx) -> Begun = MAIN_TEXT_BEGUN => {
+        main_text_begins(ctx.r14);
+        ctx.rax = usize::MAX;
+        Exit::Begun
+    }
 }
 
 /// Button text's glyph `glyph` of `font`, at pen `pen` with the font's
@@ -238,8 +221,8 @@ extern "C" fn main_text_begin_stub() {
 /// `ints` holds the game's left and right (`r10d`, `r11d`) and `top` its top
 /// (the game's `[rbp+0x2c]`); all three are replaced by their floats' bits,
 /// and the bottom's bits are returned.
-#[called_by_game]
-unsafe extern "C" fn button_quad(font: usize, glyph: usize, ints: *mut [u64; 2], top: *mut i32, bottom: u32, pen: u32, scale: u32, ox: u32, oy: u32) -> u32 {
+#[expect(clippy::too_many_arguments, reason = "mirrors the button-text quad hook inputs")]
+unsafe fn button_quad(font: usize, glyph: usize, ints: *mut [u64; 2], top: *mut i32, bottom: u32, pen: u32, scale: u32, ox: u32, oy: u32) -> u32 {
     let (bottom, pen, scale) = (f32::from_bits(bottom), f32::from_bits(pen), f32::from_bits(scale));
     let g = record(glyph);
     let left = pen + g.x_offset as f32 * scale;
@@ -256,39 +239,41 @@ unsafe extern "C" fn button_quad(font: usize, glyph: usize, ints: *mut [u64; 2],
     q.bottom.to_bits()
 }
 
-/// Replaces `cvttss2si eax, xmm1; movd xmm2, eax`: the glyph's exact bottom
-/// is in `xmm1`, its left and right cut to whole GUI units in `r10d` and
-/// `r11d`, its top in the game's `[rbp+0x2c]`; the glyph in `r8`, the font in
-/// `rdi`, the pen in `xmm10`, the scale in `xmm11`, the origin in `xmm14` and
-/// `xmm15`. The conversions of the four back to floats are written out
-/// (see [`points`]), so floats' bits go where the ints were.
-#[unsafe(naked)]
-extern "C" fn button_quad_stub() {
-    std::arch::naked_asm!(
-        call_rust!(
-            "mov rcx, rdi",
-            "mov rdx, r8",
-            "lea r8, [rsp + 0x78]",
-            "mov r9, [rbp]",
-            "add r9, 0x2c",
-            "movd dword ptr [rsp + 0x20], xmm1",
-            "movd dword ptr [rsp + 0x28], xmm10",
-            "movd dword ptr [rsp + 0x30], xmm11",
-            "movd dword ptr [rsp + 0x38], xmm14",
-            "movd dword ptr [rsp + 0x40], xmm15",
-            call snapped -> eax,
-        ),
-        "movd xmm2, eax",
-        "jmp qword ptr [rip + {done}]",
-        snapped = sym button_quad,
-        done = sym BUTTON_DONE,
-    );
+mid_hook! {
+    /// Replaces `cvttss2si eax, xmm1; movd xmm2, eax`: the glyph's exact bottom
+    /// is in `xmm1`, its left and right cut to whole GUI units in `r10d` and
+    /// `r11d`, its top in the game's `[rbp+0x2c]`; the glyph in `r8`, the font in
+    /// `rdi`, the pen in `xmm10`, the scale in `xmm11`, the origin in `xmm14` and
+    /// `xmm15`. The conversions of the four back to floats are written out
+    /// (see [`points`]), so floats' bits go where the ints were.
+    BUTTON_QUAD_HOOK(ctx) -> Done = BUTTON_QUAD_DONE => {
+        let mut ints = [ctx.r10 as u64, ctx.r11 as u64];
+        let top = ctx.frame_addr(0x2c) as *mut i32;
+        let bottom_bits = unsafe {
+            button_quad(
+                ctx.rdi,
+                ctx.r8,
+                &mut ints,
+                top,
+                ctx.xmm_f32(1).to_bits(),
+                ctx.xmm_f32(10).to_bits(),
+                ctx.xmm_f32(11).to_bits(),
+                ctx.xmm_f32(14).to_bits(),
+                ctx.xmm_f32(15).to_bits(),
+            )
+        };
+        ctx.r10 = ints[0] as usize;
+        ctx.r11 = ints[1] as usize;
+        ctx.set_eax(bottom_bits);
+        ctx.xmm[2] = [0; 16];
+        ctx.xmm[2][..4].copy_from_slice(&bottom_bits.to_le_bytes());
+        Exit::Done
+    }
 }
 
 /// The text texture of `element` is shown with `matrix`, which goes to the
 /// vertex shader's constants next.
-#[called_by_game]
-unsafe extern "C" fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
+unsafe fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
     unsafe {
         let wrapper = *((element + text_texture::TEXTURE) as *const usize);
         // A texture a power of two across shows only the part of it the text
@@ -325,38 +310,29 @@ unsafe extern "C" fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
     }
 }
 
-/// Replaces `mov r9d, -1; lea r8, [rbp-0x40]` as a text texture is shown:
-/// the element is in `rbx`, the matrix at the game's `[rbp-0x40]`.
-#[unsafe(naked)]
-extern "C" fn texture_shown_stub() {
-    std::arch::naked_asm!(
-        call_rust!("mov rcx, rbx", "mov rdx, [rbp]", "sub rdx, 0x40", call shown),
-        "mov r9d, -1",
-        "lea r8, [rbp - 0x40]",
-        "jmp qword ptr [rip + {done}]",
-        shown = sym texture_shown,
-        done = sym TEXTURE_DONE,
-    );
+mid_hook! {
+    /// Replaces `mov r9d, -1; lea r8, [rbp-0x40]` as a text texture is shown:
+    /// the element is in `rbx`, the matrix at the game's `[rbp-0x40]`.
+    TEXTURE_SHOWN_HOOK(ctx) -> Done = TEXTURE_SHOWN_DONE => {
+        unsafe { texture_shown(ctx.rbx, ctx.frame_addr(-0x40) as *mut [f32; 16]) };
+        ctx.set_r9d(u32::MAX);
+        ctx.r8 = ctx.frame_addr(-0x40);
+        Exit::Done
+    }
 }
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::jump(MAIN_TEXT_BEGIN, "48 c7 c0 ff ff ff ff", "text drawing begins", main_text_begin_stub as *const () as usize, &BEGIN_RESUME),
-        Point::jump(
-            MAIN_TEXT_QUAD,
-            "0f bf 02 66 41 0f 6e 86 78 09 00 00",
-            "text drawing glyph corners",
-            main_text_quad_stub as *const () as usize,
-            &MAIN_QUAD_RESUME,
-        )
-        .uses(&[eu4_harmony_core_native::objects::text::font::PAGE_SIZE]),
-        Point::jump(BUTTON_QUAD, "f3 0f 2c c1 66 0f 6e d0", "button text glyph corners", button_quad_stub as *const () as usize, &BUTTON_QUAD_RESUME),
+        Point::mid_hook(MAIN_TEXT_BEGIN, "48 c7 c0 ff ff ff ff", "text drawing begins", &MAIN_TEXT_BEGIN_HOOK),
+        Point::mid_hook(MAIN_TEXT_QUAD, "0f bf 02 66 41 0f 6e 86 78 09 00 00", "text drawing glyph corners", &MAIN_TEXT_QUAD_HOOK)
+            .uses(&[eu4_harmony_core_native::objects::text::font::PAGE_SIZE]),
+        Point::mid_hook(BUTTON_QUAD, "f3 0f 2c c1 66 0f 6e d0", "button text glyph corners", &BUTTON_QUAD_HOOK),
         // The four corners go into the vertices as floats already.
         Point::write(0x1598594usize, "0f 5b d2", "button text bottom kept", "0f 1f 00"),
         Point::write(0x159859cusize, "0f 5b c0", "button text left kept", "0f 1f 00"),
         Point::write(0x1598601usize, "0f 5b ff", "button text top kept", "0f 1f 00"),
         Point::write(0x1598643usize, "0f 5b c0", "button text right kept", "0f 1f 00"),
-        Point::jump(TEXTURE_SHOWN, "41 b9 ff ff ff ff 4c 8d 45 c0", "text texture matrix", texture_shown_stub as *const () as usize, &TEXTURE_RESUME),
+        Point::mid_hook(TEXTURE_SHOWN, "41 b9 ff ff ff ff 4c 8d 45 c0", "text texture matrix", &TEXTURE_SHOWN_HOOK),
     ]
 }
 

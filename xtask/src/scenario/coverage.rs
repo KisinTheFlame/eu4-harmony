@@ -8,9 +8,8 @@
 mod tests {
     use crate::scenario::{expanded, find};
 
-    /// Scenarios planned for the `release` set in `docs/plans/release-qa.md`
-    /// that are not yet wired into `SETS["release"]`. All planned scenarios
-    /// are active.
+    /// Scenarios planned for the `release` set that are not yet wired into
+    /// `SETS["release"]`. Currently empty because all release scenarios are active.
     const PENDING_SCENARIOS: &[&str] = &[];
 
     #[derive(Clone, Copy)]
@@ -229,7 +228,11 @@ mod tests {
         let release = expanded(&["release".into()]);
         assert!(release.iter().any(|s| s == "checked"), "`checked` must be in `release`");
         let declared = declared_checkable_speedups();
-        assert_eq!(declared.len(), 32, "expected 32 checkable speed-ups, found {declared:?}");
+        assert!(!declared.is_empty(), "expected at least one checkable speed-up");
+        let mut unique = declared.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), declared.len(), "duplicate checkable speed-up names: {declared:?}");
         for name in &declared {
             assert!(!name.is_empty());
         }

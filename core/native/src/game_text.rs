@@ -152,6 +152,31 @@ pub fn from_str(text: &str) -> Vec<u8> {
     out
 }
 
+/// Encodes `text` into `out` without allocating; returns the byte count written.
+///
+/// The game-text encoding of a UTF-8 string is never longer than `text.len()`,
+/// so callers must supply `out.len() >= text.len()` (a shorter slice panics).
+pub fn from_str_into(text: &str, out: &mut [u8]) -> usize {
+    let mut pos = 0;
+    for c in text.chars() {
+        pos += write_char(c, &mut out[pos..]);
+    }
+    pos
+}
+
+/// Encodes `c` into the start of `out` as its Windows-1252 byte or UTF-8
+/// sequence and returns the number of bytes written (1..=4).
+#[inline]
+pub fn write_char(c: char, out: &mut [u8]) -> usize {
+    match single_byte(c as u32) {
+        Some(b) => {
+            out[0] = b;
+            1
+        }
+        None => c.encode_utf8(out).len(),
+    }
+}
+
 /// Appends `c` to game text: its Windows-1252 byte when it has one, or its
 /// UTF-8.
 pub fn push(out: &mut Vec<u8>, c: char) {
@@ -349,6 +374,25 @@ mod tests {
         assert!(is_cjk('한'));
         assert!(!is_cjk('A'));
         assert!(!is_cjk('¿'));
+    }
+
+    #[test]
+    fn from_str_into_and_write_char_match_from_str() {
+        for text in ["", "ASCII", "§YGröße€ …", "中文£gold£", "😀aé中"] {
+            let expected = from_str(text);
+            let mut buf = vec![0u8; text.len()];
+            let n = from_str_into(text, &mut buf);
+            assert_eq!(&buf[..n], expected.as_slice(), "text={text:?}");
+        }
+        let mut ch = [0u8; 4];
+        assert_eq!(write_char('A', &mut ch), 1);
+        assert_eq!(ch[0], b'A');
+        assert_eq!(write_char('€', &mut ch), 1);
+        assert_eq!(ch[0], 0x80);
+        assert_eq!(write_char('中', &mut ch), 3);
+        assert_eq!(&ch[..3], "中".as_bytes());
+        assert_eq!(write_char('😀', &mut ch), 4);
+        assert_eq!(&ch[..4], "😀".as_bytes());
     }
 
     #[test]
