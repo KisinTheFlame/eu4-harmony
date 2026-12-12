@@ -626,6 +626,7 @@ mod tests {
         }
 
         let drops = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(AtomicUsize::new(0));
         let host = Arc::new(HazardCell::<Tracked>::new());
         let done = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(Barrier::new(5));
@@ -634,6 +635,7 @@ mod tests {
             let h = Arc::clone(&host);
             let d = Arc::clone(&done);
             let r = Arc::clone(&ready);
+            let o = Arc::clone(&observed);
             readers.push(std::thread::spawn(move || {
                 r.wait();
                 let mut seen = 0usize;
@@ -641,6 +643,7 @@ mod tests {
                     if let Some(pin) = h.pin() {
                         assert!(pin.payload.iter().all(|&v| v == pin.gen), "torn replaced snapshot read");
                         seen += 1;
+                        o.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 seen
@@ -651,7 +654,15 @@ mod tests {
         ready.wait();
         for gen in 1..=GENERATIONS {
             let prev = host.replace(Some(Box::new(Tracked { gen, payload: [gen; 8], drops: Arc::clone(&drops) })));
+            if gen % 16 == 0 {
+                std::thread::yield_now();
+            }
             drop(prev);
+        }
+        // Guarantee at least one reader pins the active snapshot before clear()
+        // so loaded CI runners cannot starve all readers until done is set.
+        while observed.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
         }
         host.clear();
         done.store(true, Ordering::Relaxed);
