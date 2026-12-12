@@ -443,7 +443,7 @@ fn draw_tooltip(out: &mut Vec<Command>, measure: &dyn Measure, screen: (f32, f32
     }
     let widest = lines.iter().map(|line| measure.width(line, TIP_SIZE)).fold(0.0_f32, f32::max);
     let w = (widest + 2.0 * PAD_X).ceil();
-    let h = (lines.len() as f32 * TIP_LINE + 2.0 * PAD_Y - 4.0).ceil();
+    let h = (lines.len() as f32 * TIP_LINE - (TIP_LINE - TIP_SIZE) + 2.0 * PAD_Y).ceil();
 
     let mut x = mouse.0 + 14.0;
     if x + w > screen.0 - MARGIN {
@@ -462,7 +462,7 @@ fn draw_tooltip(out: &mut Vec<Command>, measure: &dyn Measure, screen: (f32, f32
     out.push(Command::RoundFill { rect, color: widgets::LIST, radius: 5.0 });
     out.push(Command::RoundStroke { rect, color: widgets::BORDER_GOLD_SOFT, radius: 5.0, thickness: 1.0 });
     for (n, line) in lines.into_iter().enumerate() {
-        out.push(Command::text(x + PAD_X, y + PAD_Y + n as f32 * TIP_LINE - 1.0, line, TIP_SIZE, widgets::TEXT));
+        out.push(Command::text(x + PAD_X, y + PAD_Y + n as f32 * TIP_LINE, line, TIP_SIZE, widgets::TEXT));
     }
 }
 
@@ -1001,7 +1001,7 @@ impl<H: UiHost> Shell<H> {
                             radius: 4.0,
                         });
                     }
-                    let ty = r.y + ((r.h - CORNER_TEXT_SIZE) / 2.0).round() - 2.0;
+                    let ty = r.y + ((r.h - CORNER_TEXT_SIZE) / 2.0).round();
                     if item.is_brand {
                         out.push(Command::RoundFill {
                             rect: Rect { x: r.x + 14.0, y: r.y + ((r.h - 14.0) / 2.0).round(), w: 3.5, h: 14.0 },
@@ -1070,7 +1070,7 @@ impl<H: UiHost> Shell<H> {
             Command::Fill { rect: Rect { x: 0.0, y: 0.0, w: self.screen.0, h: self.screen.1 }, color: 0x80000000 },
             Command::RoundFill { rect: r, color: widgets::BACKGROUND, radius: 6.0 },
             Command::RoundStroke { rect: r, color: widgets::BORDER_WINDOW, radius: 6.0, thickness: 1.0 },
-            Command::text(r.x + 24.0, r.y + 14.0, text, widgets::TEXT_SIZE, widgets::TITLE_TEXT),
+            Command::text(r.x + 24.0, r.y + ((r.h - widgets::TEXT_SIZE) / 2.0).round(), text, widgets::TEXT_SIZE, widgets::TITLE_TEXT),
         ]
     }
     /// Projects the live framework UI layout and topmost modal stack state for
