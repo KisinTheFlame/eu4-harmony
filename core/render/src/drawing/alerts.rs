@@ -149,6 +149,13 @@ impl AlertTooltips {
         Ok(Self { enabled: true, entries })
     }
 
+    /// Rotate the first title each publication so a missing font character
+    /// or an upload failure cannot spend every scene's budget on one banner.
+    pub(super) fn titles(&self, sequence: u64) -> impl Iterator<Item = &[u8]> {
+        let (before, after) = self.entries.split_at(sequence as usize % self.entries.len().max(1));
+        after.iter().chain(before).map(|(_, value)| value.main.as_slice())
+    }
+
     /// Only the world owner checks replayed input. The simulation may
     /// advance while the GUI still shows the last complete publication.
     pub(super) fn unchanged(&self, m: &Memory, idler: usize) -> bool {
@@ -235,6 +242,22 @@ mod tests {
         assert_eq!(value.delayed, b"@ENG");
         assert_eq!(value.flags, [1, 1, 0, 1]);
         assert_eq!(value.position, GuiPos::new(-2, 7));
+    }
+
+    #[test]
+    fn title_preparation_rotates_through_visible_main_strings_only() {
+        let mut data = vec![0u8; COUNT * STRIDE];
+        let mut window = [0u8; window::OPEN + 1];
+        window[window::OPEN] = 1;
+        for (index, text) in [b"one", b"two"].into_iter().enumerate() {
+            let at = slot(&mut data, index, &window);
+            inline(&mut data[at..], text);
+            inline(&mut data[at + game_string::OBJECT..], b"delayed");
+        }
+        let captured = AlertTooltips::collect(&M, data.as_ptr() as usize, |_| Ok(Some(Banner(42)))).unwrap();
+        assert!(captured.titles(1).eq([b"two", b"one"]));
+        assert!(captured.titles(2).eq([b"one", b"two"]));
+        assert!(AlertTooltips::default().titles(1).next().is_none());
     }
 
     #[test]

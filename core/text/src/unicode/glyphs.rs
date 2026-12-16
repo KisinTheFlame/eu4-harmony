@@ -164,11 +164,34 @@ pub(super) fn resident(at: usize, scalars: impl Iterator<Item = u32>) -> bool {
     resident_in(&FONTS, at, scalars)
 }
 
-fn resident_in(fonts: &RwLock<HashMap<usize, Font>>, at: usize, mut scalars: impl Iterator<Item = u32>) -> bool {
-    let Ok(fonts) = fonts.try_read() else { return false };
-    let Some(font) = fonts.get(&at) else { return false };
-    let Some(set) = &font.set else { return false };
-    scalars.all(|scalar| set.get(scalar).is_some() || font.added.contains_key(&scalar))
+fn resident_in(fonts: &RwLock<HashMap<usize, Font>>, at: usize, scalars: impl Iterator<Item = u32>) -> bool {
+    missing_in(fonts, at, scalars, &mut [0]).is_some_and(|missing| missing.is_empty())
+}
+
+/// Collect a bounded set of distinct misses under one read lock. Release
+/// it before filling any of them, since a fill writes this same table.
+pub(super) fn missing(at: usize, scalars: impl Iterator<Item = u32>, out: &mut [u32]) -> &[u32] {
+    missing_in(&FONTS, at, scalars, out).unwrap_or_default()
+}
+
+fn missing_in<'a>(fonts: &RwLock<HashMap<usize, Font>>, at: usize, scalars: impl Iterator<Item = u32>, out: &'a mut [u32]) -> Option<&'a [u32]> {
+    let fonts = fonts.try_read().ok()?;
+    let font = fonts.get(&at)?;
+    let set = font.set.as_ref()?;
+    let mut count = 0;
+    if out.is_empty() {
+        return Some(out);
+    }
+    for scalar in scalars {
+        if set.get(scalar).is_none() && !font.added.contains_key(&scalar) && !out[..count].contains(&scalar) {
+            out[count] = scalar;
+            count += 1;
+            if count == out.len() {
+                break;
+            }
+        }
+    }
+    Some(&out[..count])
 }
 
 /// The glyph for a code point above 0xFF, or null when the font at `font`
@@ -267,16 +290,20 @@ mod tests {
         let fonts = RwLock::new(HashMap::from([(1, Font::default())]));
         let scalars = || "中国".chars().map(u32::from);
         assert!(!resident_in(&fonts, 1, scalars()));
+        assert_eq!(missing_in(&fonts, 1, scalars(), &mut [0; 2]), None);
         {
             let mut entries = fonts.write().unwrap();
             let font = entries.get_mut(&1).unwrap();
             font.set = Some(shared(vec![(0x4e2d, glyph(1))]));
             assert!(!resident_in(&fonts, 1, scalars()));
+            assert_eq!(missing_in(&fonts, 1, scalars(), &mut [0; 2]), None);
         }
         assert!(!resident_in(&fonts, 1, scalars()));
         fonts.write().unwrap().get_mut(&1).unwrap().added.insert(0x56fd, Box::new(glyph(2)));
         assert!(resident_in(&fonts, 1, scalars()));
         assert!(!resident_in(&fonts, 2, scalars()));
+        let titles = "中国辩辩太席售，".chars().map(u32::from);
+        assert_eq!(missing_in(&fonts, 1, titles, &mut [0; 4]).unwrap(), "辩太席售".chars().map(u32::from).collect::<Vec<_>>());
     }
 
     #[test]

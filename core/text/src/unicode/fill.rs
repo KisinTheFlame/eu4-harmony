@@ -379,7 +379,28 @@ fn draw(look: &Look, scalar: u32, tone: Tone) -> Option<Drawn> {
 /// hold: drawn into its page the first time. Null when the font is not filled
 /// or no system font has the character.
 pub fn glyph(font: usize, scalar: u32) -> *const Glyph {
-    let glyph = PAGES.lock().glyph(font, scalar, draw);
+    glyph_on(PAGES.lock(), font, scalar)
+}
+
+/// Optional work must not wait for a loading font or a full recording
+/// queue. Skip synchronous uploads while the renderer is resetting.
+pub(super) fn prepare_glyphs(font: usize, scalars: &[u32], busy: impl Fn() -> bool) {
+    for &scalar in scalars {
+        if busy() {
+            break;
+        }
+        let Some(pages) = PAGES.try_lock() else { break };
+        let Some(page) = pages.texture_of(font) else { break };
+        if font_device::recording(&page.device).is_none() {
+            break;
+        }
+        glyph_on(pages, font, scalar);
+    }
+}
+
+fn glyph_on(mut pages: pages::Guard<'_, PageTexture, Look>, font: usize, scalar: u32) -> *const Glyph {
+    let glyph = pages.glyph(font, scalar, draw);
+    drop(pages);
     match glyph {
         // The page keeps what it drew for every font that draws from it; the
         // font gets the record the game reads in its glyph table, where the

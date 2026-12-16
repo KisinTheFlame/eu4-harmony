@@ -861,6 +861,10 @@ impl<T, L> Shared<T, L> {
     pub fn lock(&self) -> Guard<'_, T, L> {
         Guard { pages: self.pages.lock().unwrap_or_else(|e| e.into_inner()), due: &self.due }
     }
+
+    pub fn try_lock(&self) -> Option<Guard<'_, T, L>> {
+        Some(Guard { pages: self.pages.try_lock().ok()?, due: &self.due })
+    }
 }
 
 /// The pages while their lock is held; what became due meanwhile is handed
@@ -1072,6 +1076,19 @@ mod tests {
 
     fn glyph(pages: &Shared<Memory, ()>, scalar: u32, draws: &Cell<u32>) -> Option<Glyph> {
         pages.lock().glyph(FONT, scalar, square(draws))
+    }
+
+    #[test]
+    fn optional_glyphs_do_not_wait_for_a_font_load() {
+        let pages = pages((64, 64), None, false);
+        let loading = pages.lock();
+        assert!(pages.try_lock().is_none());
+        drop(loading);
+        let draws = Cell::new(0);
+        let first = pages.try_lock().unwrap().glyph(FONT, 0x4e00, square(&draws));
+        assert!(first.is_some());
+        assert_eq!(glyph(&pages, 0x4e00, &draws), first);
+        assert_eq!(draws.get(), 1);
     }
 
     #[test]

@@ -210,7 +210,7 @@ trait PresentationSubs {
     fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()>;
     fn capture_flags(&mut self, draft: &mut Draft) -> Result<()>;
     fn same_flags(&mut self, frame: &Frame) -> Result<bool>;
-    fn capture_alerts(&mut self, idler: usize) -> AlertTooltips;
+    fn capture_alerts(&mut self, idler: usize, sequence: u64) -> AlertTooltips;
     fn same_alerts(&mut self, frame: &Frame) -> bool;
     fn superseded(&self) -> Option<&'static str>;
     fn submit(&mut self, frame: &Frame) -> Result<()>;
@@ -263,8 +263,12 @@ impl PresentationSubs for LiveSubs<'_> {
         frame.data.flags.unchanged(self.m, frame.idler())
     }
 
-    fn capture_alerts(&mut self, idler: usize) -> AlertTooltips {
-        AlertTooltips::capture(self.m, idler)
+    fn capture_alerts(&mut self, idler: usize, sequence: u64) -> AlertTooltips {
+        let alerts = AlertTooltips::capture(self.m, idler);
+        if super::main_owns_presentation() && super::drawing_on() {
+            tooltip::prepare_titles(self.m, idler, alerts.titles(sequence));
+        }
+        alerts
     }
 
     fn same_alerts(&mut self, frame: &Frame) -> bool {
@@ -630,7 +634,7 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
         if !frames.owns(&draft) {
             return Err("reset while capturing GUI flags".into());
         }
-        draft.alerts = subs.capture_alerts(idler);
+        draft.alerts = subs.capture_alerts(idler, draft.sequence);
         if let Some(layer) = subs.superseded() {
             return Err(format!("{layer} changed during final capture"));
         }
@@ -811,7 +815,7 @@ mod tests {
         fn same_flags(&mut self, _: &Frame) -> Result<bool> {
             Ok(!self.flag_change)
         }
-        fn capture_alerts(&mut self, _: usize) -> AlertTooltips {
+        fn capture_alerts(&mut self, _: usize, _: u64) -> AlertTooltips {
             self.events.push("capture_alerts");
             AlertTooltips::default()
         }

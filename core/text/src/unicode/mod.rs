@@ -36,7 +36,7 @@ pub use breaks::with_reused_text;
 pub use caption::{caption_bytes, caption_font};
 use eu4_harmony_core_native::{physfs::File, points::Point, splice::Plan};
 pub use search::CountrySearchKey;
-pub use text_loops::plain_caption_ready;
+pub use text_loops::{plain_caption_ready, prepare_caption_glyphs};
 
 /// Framework font files mounted into the game's file system at startup.
 pub fn files() -> Vec<File> {

@@ -59,6 +59,8 @@ For the [local GUI counter](../../dev-tools.md#performance-windows), a newly sho
 
 The [resource checks](../../../core/render/src/drawing/tooltip/readiness.rs) verify the owner (`0x1d83788` at `0x14147a6`), holder (`0x1d99230` at `0x15a0d50`) and text node reached through `holder+0xd0`. Construction sets `node+0x118` at `0x15a10b6`, but `0x1414de9` clears this hit target. The holder looks up its font at `0x15a1166` and keeps it at `+0x1e8`. Showing and hiding the holder (`0x15a1580` and `0x15a15a0`) also activate or release its text node (`0x1d933b0`). The show path at `0x1550b43` can recompose the saved `+0x230` text when `+0x2d8` is set, even if the new tooltip required no layout. Both the saved and supplied text matter for resource checks.
 
+While [capturing alerts](../../../core/render/src/drawing/staged.rs) under the presentation lock, the main thread can prepare missing [system font glyphs](font-textures.md) in that same font. Each capture scans up to 1 KiB of visible banners' main text and tries up to four distinct missing characters from the supported Chinese and punctuation ranges. Delayed text does not consume this budget. The ordinary page growth rules still apply. Display checks the actual glyphs again even when preparation succeeded.
+
 ### Tooltip line breaks and inline formatting
 
 At `0x1415eb4` the game sets the [editor's](text-input.md) byte limit to one million. At `0x1415ee4` it takes the holder's width (`+0x140`) minus three times its inset (`+0x144`). It inserts formatted text at `0x1415f33` through `0x1536b80` and the empty editor's append path `0x153a080`. The line builder `0x15373a0` dispatches through slot `+0x198` to `0x1537480`.
