@@ -155,6 +155,14 @@ impl Executor {
         self.lock().slot.busy()
     }
 
+    /// An offered loan also signals progress, but still belongs to the
+    /// simulation until the next poll. Do not inspect the world or sleep
+    /// through that checkpoint or a completed batch awaiting its receipt.
+    pub(super) fn can_pace_idle(&self) -> bool {
+        let m = self.lock();
+        !m.draining && m.slot == Slot::Ready(None)
+    }
+
     pub(super) fn can_lend(&self) -> bool {
         self.lock().slot.can_lend()
     }

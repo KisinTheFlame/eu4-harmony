@@ -22,6 +22,8 @@ struct MockHost<'a> {
     current_idler: usize,
     crossing_held: Option<usize>,
     display_hz: u32,
+    vsync_active: bool,
+    screenshot_active: bool,
     display_queries: Cell<usize>,
     l1_locks_held: Cell<bool>,
     wait_result: DeadlineWake,
@@ -84,6 +86,8 @@ impl<'a> MockHost<'a> {
             current_idler: 0x900,
             crossing_held: None,
             display_hz: 60,
+            vsync_active: true,
+            screenshot_active: false,
             display_queries: Cell::new(0),
             l1_locks_held: Cell::new(false),
             wait_result: DeadlineWake::Reached,
@@ -167,6 +171,9 @@ impl FrameHost for MockHost<'_> {
     fn replay_finished(&mut self) {
         self.events.push("replay_finished");
     }
+    fn finish_uploads(&mut self, _: &Self::Frame) {
+        self.events.push("finish_uploads");
+    }
     fn return_loan(&mut self, _: Loan) {
         self.events.push("returned");
     }
@@ -198,6 +205,12 @@ impl FrameHost for MockHost<'_> {
         assert!(!self.l1_locks_held.get(), "display_refresh_rate must never be queried while holding L1 presentation locks");
         self.display_queries.set(self.display_queries.get() + 1);
         self.display_hz
+    }
+    fn vsync_active(&self) -> bool {
+        self.vsync_active
+    }
+    fn screenshot_active(&self) -> bool {
+        self.screenshot_active
     }
     fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
         self.wait_calls.push((until, wake_mode));
@@ -358,6 +371,39 @@ fn config(limit: FrameRateLimit, display_hz: u32) -> FrameRateConfig {
 }
 
 const COMMANDS: Work = Work::Commands(Session { world: 0x1000, session: 0x20 });
+
+#[test]
+fn fast_days_honor_the_cap_without_deferring_dispatch_or_skipping_uploads() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 144);
+    let mut host = MockHost::new(&turn, t0);
+    host.vsync_active = false;
+    host.display_hz = 144;
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.dispatched, Some(COMMANDS));
+    assert_eq!(host.presented, 1);
+
+    host.clock = t0 + Duration::from_millis(3);
+    host.events.clear();
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.dispatched, Some(COMMANDS));
+    assert_eq!(host.presented, 1);
+    assert!(host.events.contains(&"complete_prepared_full_frame"));
+    assert!(host.events.ends_with(&["sealed", "submitted", "finish_uploads", "release_pres"]));
+
+    // A screenshot or pause forces an immediate full presentation.
+    host.clock = t0 + Duration::from_millis(6);
+    host.screenshot_active = true;
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.presented, 2);
+    host.clock = t0 + Duration::from_millis(9);
+    host.screenshot_active = false;
+    host.paused_after = Some(true);
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.presented, 3);
+    assert_eq!(host.dispatched, None);
+}
 
 #[test]
 fn idle_full_turn_stages_dispatches_session_update_and_draws_concurrently() {

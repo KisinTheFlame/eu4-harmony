@@ -19,8 +19,10 @@ fn assert_ready(executor: &Executor, ready: bool) {
 #[test]
 fn an_uninterrupted_batch_acknowledges_once_and_never_overwrites_a_completion() {
     let world = Executor::new();
+    assert!(world.can_pace_idle());
     assert_eq!(world.poll(false), Access::Normal(None));
     assert!(world.submit(Work::Commands(SESSION)));
+    assert!(!world.can_pace_idle());
     assert_ready(&world, false);
     assert!(world.can_lend());
     assert!(!world.submit(Work::Save));
@@ -34,8 +36,10 @@ fn an_uninterrupted_batch_acknowledges_once_and_never_overwrites_a_completion() 
     }
     world.complete(request);
     assert_ready(&world, true);
+    assert!(!world.can_pace_idle());
     assert!(!world.submit(Work::Save));
     assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
+    assert!(world.can_pace_idle());
     assert_eq!(world.poll(false), Access::Normal(None));
     assert_eq!(world.take_yield_stats(), (0, Duration::ZERO));
     assert!(world.submit(Work::Save));
@@ -83,7 +87,9 @@ fn input_survives_a_save_and_the_command_only_turn_until_the_first_checkpoint() 
             world.complete(batch);
         });
         assert_ready(&world, true);
+        assert!(!world.can_pace_idle());
         let Access::Interface(loan) = world.poll(false) else { panic!("missed the first checkpoint") };
+        assert!(!world.can_pace_idle());
         world.begin_input_pass();
         world.return_loan(loan);
     });

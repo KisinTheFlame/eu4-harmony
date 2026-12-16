@@ -463,7 +463,7 @@ fn fallback_inline_with(frames: &Publication, subs: &mut impl PresentationSubs, 
     subs.draw_inline_native(idler);
 }
 
-fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut impl PresentationSubs, frame: &Frame, length: f32, is_l1: bool) -> Result<()> {
+fn upload_with(frames: &Publication, subs: &mut impl PresentationSubs, frame: &Frame) -> Result<()> {
     if !frames.valid(frame) {
         return Err("retired before upload".into());
     }
@@ -471,6 +471,11 @@ fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut im
     if !frames.valid(frame) {
         return Err("retired during upload".into());
     }
+    Ok(())
+}
+
+fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut impl PresentationSubs, frame: &Frame, length: f32, is_l1: bool) -> Result<()> {
+    upload_with(frames, subs, frame)?;
     let dirty = !is_l1 || subs.step_l1_followers(frame);
     // Uploads and native setters can invoke callbacks, revoke resources
     // or tear down the entire scene. Bind the native lists only now.
@@ -538,13 +543,13 @@ pub(super) fn reset_camera_dt() {
 /// Enters paired wall-clock `dt` overrides for camera updates, UI window
 /// slides, and 3D skeletal/particle animations around `CInGameIdler::Update`
 /// (`0x8137c0`).
-pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &'static AtomicU32) -> FrameDtGuards {
+pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &'static AtomicU32, capture_for_l1: bool) -> FrameDtGuards {
     let now = Instant::now();
     let cam_dt = CAMERA_CLOCK.with(|c| c.borrow_mut().take_step(now));
     FrameDtGuards {
         _camera: DtOverrideGuard::enter(cam_active, cam_value, cam_dt),
         _slide: slides::enter_dt_guard(now),
-        _animations: animations::enter_dt_guard(now),
+        _animations: animations::enter_dt_guard(now, capture_for_l1),
     }
 }
 
@@ -635,6 +640,16 @@ fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs) 
 /// Both consumers hold the exact same map, flag and window values. The
 /// simulation may now advance, but no draw reads another publication.
 pub(super) fn draw_prepared(m: &Memory, frame: &Frame, length: f32, is_l1: bool) -> bool {
+    with_frame(m, frame, is_l1, |subs| GUI_REUSE.with(|reuse| draw_prepared_with(&FRAMES, reuse, subs, frame, length, is_l1)))
+}
+
+/// Skipping Present must not leave a pending transfer that would force
+/// the next normal frame down the inline recovery path.
+pub(super) fn finish_uploads(m: &Memory, frame: &Frame) {
+    with_frame(m, frame, false, |subs| upload_with(&FRAMES, subs, frame));
+}
+
+fn with_frame(m: &Memory, frame: &Frame, is_l1: bool, action: impl FnOnce(&mut LiveSubs<'_>) -> Result<()>) -> bool {
     if PRESENTING.replace(true) {
         return false;
     }
@@ -647,7 +662,7 @@ pub(super) fn draw_prepared(m: &Memory, frame: &Frame, length: f32, is_l1: bool)
     let _guard = PresentGuard;
     let mut subs = LiveSubs { m };
     let _flags = flags::activate(&frame.data.flags, is_l1);
-    let result = GUI_REUSE.with(|reuse| draw_prepared_with(&FRAMES, reuse, &mut subs, frame, length, is_l1));
+    let result = action(&mut subs);
     if let Err(e) = result {
         if FRAMES.retire(frame.data.sequence, true) {
             snapshot::reset();

@@ -80,6 +80,7 @@ pub(super) trait FrameHost {
     fn submit(&mut self, work: Work) -> bool;
     fn replay_finished(&mut self);
     fn seal(&mut self, idler: usize) -> Option<Self::Frame>;
+    fn finish_uploads(&mut self, frame: &Self::Frame);
     fn draw(&mut self, frame: &Self::Frame, draw_started: Instant) -> bool;
     fn has_l2_pending(&self) -> bool;
     fn is_sim_busy(&self) -> bool;
@@ -90,6 +91,8 @@ pub(super) trait FrameHost {
     fn current_idler(&self) -> usize;
     fn crossing_held_back(&self) -> Option<usize>;
     fn display_refresh_rate(&self) -> u32;
+    fn vsync_active(&self) -> bool;
+    fn screenshot_active(&self) -> bool;
     fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake;
     fn wait_unavailable(&mut self);
     fn read_l1_camera_state(&self, idler: usize, can_live_hit_test: bool) -> Option<L1CameraState>;
@@ -126,6 +129,7 @@ pub(super) trait FrameHost {
 struct NativeFrame {
     stage: bool,
     draft: Option<usize>,
+    skipped_for_cap: bool,
     save: bool,
     borrowed: Option<MidDayYieldState>,
     cancelled: bool,
@@ -179,7 +183,9 @@ impl Scheduler {
         }
         // The game may skip Present altogether during device loss, even
         // when drawing inline. Sleep outside the presentation ticket.
-        if host.presented() == presented {
+        // A capped draw already has a deadline. The next display turn
+        // or the app-frame observer waits for it, or an earlier tick.
+        if !self.native.get().skipped_for_cap && host.presented() == presented {
             host.wait_unavailable();
         }
     }
@@ -252,6 +258,17 @@ impl Scheduler {
         if let Some(perf_rate) = self.pacing.borrow_mut().note_presented(chosen, draw_started, host.now(), held_back, || host.display_refresh_rate()) {
             config.set_target_rate(perf_rate);
         }
+    }
+
+    pub(super) fn plan_idle_frame_wait(
+        &self,
+        config: &FrameRateConfig,
+        now: Instant,
+        vsync_active: bool,
+        next_day_due: Option<Instant>,
+        query_display: impl FnOnce() -> u32,
+    ) -> Option<Instant> {
+        self.pacing.borrow_mut().plan_idle_frame_wait(config.chosen_limit(), now, vsync_active, next_day_due, query_display)
     }
 
     fn refresh_hints(&self, host: &impl FrameHost) {
@@ -421,6 +438,18 @@ impl Scheduler {
                 return;
             }
             let started = host.now();
+            // Only presentation may be omitted. Keep the captured world,
+            // command dispatch and every pending graphics transfer intact.
+            if running
+                && self
+                    .pacing
+                    .borrow_mut()
+                    .should_skip_full_draw(config.chosen_limit(), started, host.vsync_active(), host.screenshot_active(), || host.display_refresh_rate())
+            {
+                self.native.set(NativeFrame { skipped_for_cap: true, ..self.native.get() });
+                host.finish_uploads(&frame);
+                return;
+            }
             let drew = host.draw(&frame, started);
             self.note_presented(host, config, started, !drew);
         }
