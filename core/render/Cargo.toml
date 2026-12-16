@@ -26,6 +26,7 @@ windows-sys = { workspace = true, features = [
 ] }
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D9",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",

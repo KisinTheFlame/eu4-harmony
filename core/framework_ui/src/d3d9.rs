@@ -1,154 +1,124 @@
-//! Draws the framework UI's commands with the game's Direct3D 9 device, at the
-//! end of a frame: untextured quads for fills, quads from the text page for
-//! text. Everything the game had set on the device is put back afterwards.
+//! Only the submitting thread owns the state block and dynamic texture.
+//! Replay uses its actual device and never borrows a widget or locks the UI.
+mod geometry;
+
 use super::text::{UiFont, PAGE};
-use super::widgets::{Color, Command, Rect};
+use super::widgets::Command;
+use eu4_harmony_core_render::d3d9::{real, stream};
+use geometry::{Overlay, Vertex};
+use std::cell::RefCell;
 use std::ffi::c_void;
-use windows::core::Interface;
-use windows::Win32::Foundation::RECT;
+use std::sync::Arc;
+use windows::core::{Interface, HRESULT};
+use windows::Win32::Foundation::{RECT, S_OK};
 use windows::Win32::Graphics::Direct3D9::*;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Vertex {
-    x: f32,
-    y: f32,
-    z: f32,
-    rhw: f32,
-    color: u32,
-    u: f32,
-    v: f32,
-}
 const FVF: u32 = D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1;
 
+// Query the producer's logical device before the frame is published.
+// The native clip calculation depends on the origin as well as the size.
+pub(super) unsafe fn prepare(device: *mut c_void, font: &UiFont, commands: &[Command], scale: f32) -> windows::core::Result<Overlay> {
+    let device = IDirect3DDevice9::from_raw_borrowed(&device).expect("frame checked for a live device");
+    let mut viewport = D3DVIEWPORT9::default();
+    device.GetViewport(&mut viewport)?;
+    let bounds = RECT {
+        left: viewport.X as i32,
+        top: viewport.Y as i32,
+        right: (viewport.X.saturating_add(viewport.Width)).min(i32::MAX as u32) as i32,
+        bottom: (viewport.Y.saturating_add(viewport.Height)).min(i32::MAX as u32) as i32,
+    };
+
+    Ok(Overlay::prepare(font, commands, scale, bounds))
+}
+
+pub(super) unsafe fn submit(device: *mut c_void, overlay: Overlay) {
+    if overlay.batches.is_empty() {
+        return;
+    }
+    let raw = real(device);
+    if stream::recording(raw) {
+        stream::record(overlay.bytes(), move |device| draw(device, &overlay));
+    } else if let Some(device) = IDirect3DDevice9::from_raw_borrowed(&raw) {
+        let _ = draw(device, &overlay);
+    }
+}
+
+thread_local! {
+    static BACKEND: RefCell<Option<Backend>> = const { RefCell::new(None) };
+}
+
+fn clear() {
+    BACKEND.with_borrow_mut(|slot| {
+        // Keep the empty slot initialized: its on_exit callback remains
+        // registered if this is a listener notification without a Reset.
+        if let Some(backend) = slot {
+            *backend = Backend::default();
+        }
+    });
+}
+
+pub(super) fn release() {
+    clear();
+    if stream::active() {
+        stream::record(0, |_| {
+            clear();
+            S_OK
+        });
+    }
+}
+
+fn draw(device: &IDirect3DDevice9, overlay: &Overlay) -> HRESULT {
+    BACKEND.with_borrow_mut(|slot| {
+        let backend = slot.get_or_insert_with(|| {
+            if stream::on_worker() {
+                // Release before the thread exits, outside the Windows loader lock.
+                stream::on_exit(clear);
+            }
+            Backend::default()
+        });
+        let result = unsafe { backend.draw(device, overlay) };
+        backend.finish(result)
+    })
+}
+
 #[derive(Default)]
-pub struct Backend {
+struct Backend {
     texture: Option<IDirect3DTexture9>,
+    uploaded: Option<Arc<[u8]>>,
     state: Option<IDirect3DStateBlock9>,
 }
 
-// The device and its objects are used only on the thread that presents.
-unsafe impl Send for Backend {}
-
-/// A rectangle in GUI units, in pixels.
-fn pixels(r: Rect, scale: f32) -> Rect {
-    let (x0, y0) = ((r.x * scale).round(), (r.y * scale).round());
-    Rect { x: x0, y: y0, w: ((r.x + r.w) * scale).round() - x0, h: ((r.y + r.h) * scale).round() - y0 }
-}
-
-/// Clamps a GUI clip rectangle to the active Direct3D viewport bounds. Returns
-/// `None` when the clamped scissor rectangle is empty or inverted, so callers
-/// skip drawing instead of passing an invalid `RECT` to `SetScissorRect`.
-fn clamp_scissor_rect(rect: Rect, scale: f32, bounds: RECT) -> Option<RECT> {
-    let p = pixels(rect, scale);
-    let left = (p.x.round() as i32).clamp(bounds.left, bounds.right);
-    let top = (p.y.round() as i32).clamp(bounds.top, bounds.bottom);
-    let right = ((p.x + p.w).round() as i32).clamp(bounds.left, bounds.right);
-    let bottom = ((p.y + p.h).round() as i32).clamp(bounds.top, bounds.bottom);
-    (left < right && top < bottom).then_some(RECT { left, top, right, bottom })
-}
-
-fn quad(out: &mut Vec<Vertex>, r: Rect, color: Color, uv: Option<Rect>) {
-    // Direct3D 9 puts pixel centres on whole coordinates.
-    let (x0, y0, x1, y1) = (r.x - 0.5, r.y - 0.5, r.x + r.w - 0.5, r.y + r.h - 0.5);
-    let (u0, v0, u1, v1) = uv.map_or((0.0, 0.0, 0.0, 0.0), |t| (t.x / PAGE as f32, t.y / PAGE as f32, (t.x + t.w) / PAGE as f32, (t.y + t.h) / PAGE as f32));
-    let v = |x, y, u, v| Vertex { x, y, z: 0.0, rhw: 1.0, color, u, v };
-    out.extend([v(x0, y0, u0, v0), v(x1, y0, u1, v0), v(x0, y1, u0, v1), v(x1, y0, u1, v0), v(x1, y1, u1, v1), v(x0, y1, u0, v1)]);
-}
-
-const CORNER_STEPS: usize = 6;
-
-fn rounded_ring(r: Rect, radius: f32) -> [(f32, f32); (CORNER_STEPS + 1) * 4] {
-    use std::f32::consts::{FRAC_PI_2, PI};
-    let (x0, y0, x1, y1) = (r.x - 0.5, r.y - 0.5, r.x + r.w - 0.5, r.y + r.h - 0.5);
-    let rad = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
-    let corners = [(x0 + rad, y0 + rad, PI), (x1 - rad, y0 + rad, PI + FRAC_PI_2), (x1 - rad, y1 - rad, 0.0), (x0 + rad, y1 - rad, FRAC_PI_2)];
-    let mut ring = [(0.0, 0.0); (CORNER_STEPS + 1) * 4];
-    let mut k = 0;
-    for (cx, cy, start) in corners {
-        for s in 0..=CORNER_STEPS {
-            let a = start + FRAC_PI_2 * (s as f32 / CORNER_STEPS as f32);
-            ring[k] = (cx + a.cos() * rad, cy + a.sin() * rad);
-            k += 1;
-        }
-    }
-    ring
-}
-
-fn round_quad(out: &mut Vec<Vertex>, r: Rect, color: Color, radius: f32) {
-    if r.w <= 0.0 || r.h <= 0.0 {
-        return;
-    }
-    if radius <= 0.5 {
-        quad(out, r, color, None);
-        return;
-    }
-    let ring = rounded_ring(r, radius);
-    let center = Vertex { x: r.x + r.w / 2.0 - 0.5, y: r.y + r.h / 2.0 - 0.5, z: 0.0, rhw: 1.0, color, u: 0.0, v: 0.0 };
-    let v = |(x, y): (f32, f32)| Vertex { x, y, z: 0.0, rhw: 1.0, color, u: 0.0, v: 0.0 };
-    for i in 0..ring.len() {
-        let a = ring[i];
-        let b = ring[(i + 1) % ring.len()];
-        out.extend([center, v(a), v(b)]);
-    }
-}
-
-fn round_stroke(out: &mut Vec<Vertex>, r: Rect, color: Color, radius: f32, thickness: f32) {
-    if r.w <= 0.0 || r.h <= 0.0 {
-        return;
-    }
-    let t = thickness.max(1.0).min(r.w / 2.0).min(r.h / 2.0);
-    if radius <= 0.5 {
-        quad(out, Rect { x: r.x, y: r.y, w: r.w, h: t }, color, None);
-        quad(out, Rect { x: r.x, y: r.y + r.h - t, w: r.w, h: t }, color, None);
-        if r.h > 2.0 * t {
-            quad(out, Rect { x: r.x, y: r.y + t, w: t, h: r.h - 2.0 * t }, color, None);
-            quad(out, Rect { x: r.x + r.w - t, y: r.y + t, w: t, h: r.h - 2.0 * t }, color, None);
-        }
-        return;
-    }
-    let inner = Rect { x: r.x + t, y: r.y + t, w: (r.w - 2.0 * t).max(0.0), h: (r.h - 2.0 * t).max(0.0) };
-    let outer_ring = rounded_ring(r, radius);
-    let inner_ring = rounded_ring(inner, (radius - t).max(0.0));
-    let v = |(x, y): (f32, f32)| Vertex { x, y, z: 0.0, rhw: 1.0, color, u: 0.0, v: 0.0 };
-    for i in 0..outer_ring.len() {
-        let j = (i + 1) % outer_ring.len();
-        let (o0, o1, i0, i1) = (v(outer_ring[i]), v(outer_ring[j]), v(inner_ring[i]), v(inner_ring[j]));
-        out.extend([o0, o1, i0, o1, i1, i0]);
-    }
-}
-
 impl Backend {
-    /// Drops what lives in the device's default pool, before the game resets it.
-    pub fn release(&mut self) {
-        self.texture = None;
-        self.state = None;
+    fn finish(&mut self, result: windows::core::Result<()>) -> HRESULT {
+        if let Err(e) = result {
+            // Report the failure to the frame while forcing a fresh upload
+            // on the next draw, even if it uses the same glyph page.
+            log!("framework UI draw failed: {e}");
+            *self = Self::default();
+            return e.code();
+        }
+        S_OK
     }
 
-    unsafe fn texture(&mut self, device: &IDirect3DDevice9, font: &UiFont) -> windows::core::Result<IDirect3DTexture9> {
+    unsafe fn texture(&mut self, device: &IDirect3DDevice9, alpha: &Arc<[u8]>) -> windows::core::Result<IDirect3DTexture9> {
         if self.texture.is_none() {
             let mut texture = None;
             device.CreateTexture(PAGE, PAGE, 1, D3DUSAGE_DYNAMIC as u32, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &mut texture, std::ptr::null_mut())?;
             self.texture = texture;
-            font.mark_dirty();
         }
         let texture = self.texture.clone().expect("texture just made");
-        if let Some(alpha) = font.take_page() {
+        if !self.uploaded.as_ref().is_some_and(|page| Arc::ptr_eq(page, alpha)) {
             let mut locked = D3DLOCKED_RECT::default();
-            if let Err(e) = texture.LockRect(0, &mut locked, std::ptr::null(), D3DLOCK_DISCARD as u32) {
-                font.mark_dirty();
-                return Err(e);
-            }
+            texture.LockRect(0, &mut locked, std::ptr::null(), D3DLOCK_DISCARD as u32)?;
             for row in 0..PAGE as usize {
                 let line = (locked.pBits as *mut u8).add(row * locked.Pitch as usize);
                 for col in 0..PAGE as usize {
                     (line.add(col * 4) as *mut u32).write_unaligned((alpha[row * PAGE as usize + col] as u32) << 24 | 0x00ff_ffff);
                 }
             }
-            if let Err(e) = texture.UnlockRect(0) {
-                font.mark_dirty();
-                return Err(e);
-            }
+
+            texture.UnlockRect(0)?;
+            self.uploaded = Some(alpha.clone());
         }
         Ok(texture)
     }
@@ -197,10 +167,7 @@ impl Backend {
         Ok(())
     }
 
-    unsafe fn flush(device: &IDirect3DDevice9, vertices: &mut Vec<Vertex>, texture: Option<&IDirect3DTexture9>) -> windows::core::Result<()> {
-        if vertices.is_empty() {
-            return Ok(());
-        }
+    unsafe fn flush(device: &IDirect3DDevice9, vertices: &[Vertex], texture: Option<&IDirect3DTexture9>) -> windows::core::Result<()> {
         match texture {
             Some(t) => device.SetTexture(0, t)?,
             None => {
@@ -214,133 +181,38 @@ impl Backend {
             device.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE.0 as u32)?;
             device.SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE.0 as u32)?;
         }
-        vertices.clear();
         Ok(())
     }
 
-    /// Draws `commands` (in GUI units, `scale` pixels each) on `device` (an
-    /// `IDirect3DDevice9*`) in a scene of their own, after the game's scene
-    /// has ended and before it presents, leaving the device as the game had
-    /// it. With no commands the device is left alone.
-    ///
-    /// # Safety
-    /// `device` is null or the game's live device.
-    pub unsafe fn draw(&mut self, device: *mut c_void, font: &UiFont, commands: &[Command], scale: f32) -> windows::core::Result<()> {
-        let Some(device) = IDirect3DDevice9::from_raw_borrowed(&device) else { return Ok(()) };
-        if commands.is_empty() {
-            return Ok(());
-        }
+    unsafe fn draw(&mut self, device: &IDirect3DDevice9, overlay: &Overlay) -> windows::core::Result<()> {
         device.BeginScene()?;
-        let drawn = self.draw_scene(device, font, commands, scale);
+        let drawn = self.draw_scene(device, overlay);
         device.EndScene()?;
         drawn
     }
 
-    unsafe fn draw_scene(&mut self, device: &IDirect3DDevice9, font: &UiFont, commands: &[Command], scale: f32) -> windows::core::Result<()> {
-        // Lay out text first, so the page holds every glyph before it is uploaded.
-        let texts: Vec<(Option<&eu4_harmony_core_base::settings::Face>, &str, f32, f32, f32)> = commands
-            .iter()
-            .filter_map(|c| match c {
-                Command::Text { x, y, text, size, face, .. } => Some((face.as_ref(), text.as_str(), *size, *x, *y)),
-                Command::Fill { .. } | Command::RoundFill { .. } | Command::RoundStroke { .. } | Command::Clip(_) => None,
-            })
-            .collect();
-        let texts = font.layout_frame(&texts);
-        let texture = self.texture(device, font)?;
+    unsafe fn draw_scene(&mut self, device: &IDirect3DDevice9, overlay: &Overlay) -> windows::core::Result<()> {
+        let texture = self.texture(device, &overlay.coverage)?;
         if self.state.is_none() {
             self.state = Some(device.CreateStateBlock(D3DSBT_ALL)?);
         }
         let state = self.state.clone().expect("state block just made");
         state.Capture()?;
-        let mut viewport = D3DVIEWPORT9::default();
-        device.GetViewport(&mut viewport)?;
-        let bounds = RECT {
-            left: viewport.X as i32,
-            top: viewport.Y as i32,
-            right: (viewport.X.saturating_add(viewport.Width)).min(i32::MAX as u32) as i32,
-            bottom: (viewport.Y.saturating_add(viewport.Height)).min(i32::MAX as u32) as i32,
-        };
-        let outline_step = scale.max(1.0).round();
+
         let drawn = (|| {
             Self::set_states(device)?;
-            let mut vertices = Vec::new();
-            let mut textured = false;
-            let mut clipped_out = false;
-            let mut next_text = texts.iter();
-            for c in commands {
-                match c {
-                    Command::Clip(clip) => {
-                        Self::flush(device, &mut vertices, textured.then_some(&texture))?;
-                        if let Some(rect) = clip {
-                            if let Some(scissor) = clamp_scissor_rect(*rect, scale, bounds) {
-                                clipped_out = false;
-                                device.SetScissorRect(&scissor)?;
-                                device.SetRenderState(D3DRS_SCISSORTESTENABLE, 1)?;
-                            } else {
-                                clipped_out = true;
-                                device.SetRenderState(D3DRS_SCISSORTESTENABLE, 0)?;
-                            }
-                        } else {
-                            clipped_out = false;
-                            device.SetRenderState(D3DRS_SCISSORTESTENABLE, 0)?;
-                        }
+            let mut clip = None;
+            for batch in &overlay.batches {
+                if clip != batch.clip {
+                    clip = batch.clip;
+                    if let Some(scissor) = clip {
+                        device.SetScissorRect(&scissor)?;
                     }
-                    Command::Fill { rect, color } => {
-                        if clipped_out {
-                            continue;
-                        }
-                        if textured {
-                            Self::flush(device, &mut vertices, Some(&texture))?;
-                            textured = false;
-                        }
-                        quad(&mut vertices, pixels(*rect, scale), *color, None);
-                    }
-                    Command::RoundFill { rect, color, radius } => {
-                        if clipped_out {
-                            continue;
-                        }
-                        if textured {
-                            Self::flush(device, &mut vertices, Some(&texture))?;
-                            textured = false;
-                        }
-                        round_quad(&mut vertices, pixels(*rect, scale), *color, *radius * scale);
-                    }
-                    Command::RoundStroke { rect, color, radius, thickness } => {
-                        if clipped_out {
-                            continue;
-                        }
-                        if textured {
-                            Self::flush(device, &mut vertices, Some(&texture))?;
-                            textured = false;
-                        }
-                        round_stroke(&mut vertices, pixels(*rect, scale), *color, *radius * scale, (*thickness * scale).max(1.0));
-                    }
-                    Command::Text { color, outline, .. } => {
-                        let quads = next_text.next().expect("one layout per text");
-                        if clipped_out {
-                            continue;
-                        }
-                        if !textured {
-                            Self::flush(device, &mut vertices, None)?;
-                            textured = true;
-                        }
-                        if *outline {
-                            const OFFSETS: [(f32, f32); 8] =
-                                [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)];
-                            for q in quads {
-                                for (dx, dy) in OFFSETS {
-                                    let shifted = Rect { x: q.screen.x + dx * outline_step, y: q.screen.y + dy * outline_step, ..q.screen };
-                                    quad(&mut vertices, shifted, 0xd805080d, Some(q.page));
-                                }
-                            }
-                        }
-                        for q in quads {
-                            quad(&mut vertices, q.screen, *color, Some(q.page));
-                        }
-                    }
+                    device.SetRenderState(D3DRS_SCISSORTESTENABLE, u32::from(clip.is_some()))?;
                 }
+                Self::flush(device, &overlay.vertices[batch.vertices.clone()], batch.textured.then_some(&texture))?;
             }
-            Self::flush(device, &mut vertices, textured.then_some(&texture))
+            Ok(())
         })();
         state.Apply()?;
         drawn
@@ -350,19 +222,16 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::E_OUTOFMEMORY;
 
     #[test]
-    fn clamp_scissor_rect_bounds_and_rejects_empty_or_offscreen_clips() {
-        let bounds = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-        // Partially off-screen right/bottom (e.g., 720p at 2x GUI scale) clamps safely.
-        assert_eq!(
-            clamp_scissor_rect(Rect { x: -10.0, y: 100.0, w: 800.0, h: 500.0 }, 2.0, bounds),
-            Some(RECT { left: 0, top: 200, right: 1280, bottom: 720 })
-        );
-        // Entirely below viewport returns None instead of an inverted/empty RECT.
-        assert_eq!(clamp_scissor_rect(Rect { x: 20.0, y: 800.0, w: 400.0, h: 200.0 }, 1.0, bounds), None);
-        // Zero or negative dimensions return None.
-        assert_eq!(clamp_scissor_rect(Rect { x: 10.0, y: 10.0, w: 0.0, h: 50.0 }, 1.0, bounds), None);
-        assert_eq!(clamp_scissor_rect(Rect { x: 10.0, y: 10.0, w: -5.0, h: 50.0 }, 1.0, bounds), None);
+    fn failed_draw_reports_the_device_error_and_invalidates_the_upload() {
+        let page = Arc::<[u8]>::from([1, 2]);
+        let mut backend = Backend { uploaded: Some(page.clone()), ..Backend::default() };
+        assert_eq!(backend.finish(Err(E_OUTOFMEMORY.into())), E_OUTOFMEMORY);
+        assert!(backend.uploaded.is_none());
+        backend.uploaded = Some(page.clone());
+        assert_eq!(backend.finish(Ok(())), S_OK);
+        assert!(Arc::ptr_eq(backend.uploaded.as_ref().unwrap(), &page));
     }
 }

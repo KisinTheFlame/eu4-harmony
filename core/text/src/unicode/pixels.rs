@@ -24,6 +24,7 @@
 //! moved to pixel edges and shown at its own size.
 use super::buttons;
 use super::fill;
+use super::font_device;
 use super::glyphs::Glyph;
 use eu4_harmony_core_native::objects::{BitmapFont, TextTexture};
 use eu4_harmony_core_native::points::Point;
@@ -85,17 +86,12 @@ impl Transform {
     }
 
     fn of(device: &IDirect3DDevice9) -> Option<Self> {
-        let (mut m, mut viewport) = ([0f32; 16], D3DVIEWPORT9::default());
-        unsafe {
-            if let Err(e) = device.GetVertexShaderConstantF(0, m.as_mut_ptr(), 4) {
-                log_once!("text pixels: GetVertexShaderConstantF failed, text snapping skipped: {e}");
-                return None;
-            }
-            if let Err(e) = device.GetViewport(&mut viewport) {
-                log_once!("text pixels: GetViewport failed, text snapping skipped: {e}");
-                return None;
-            }
-        }
+        let mut m = [0f32; 16];
+        let viewport = font_device::projection(device, Some(&mut m))
+            .map_err(|e| {
+                log_once!("text pixels: projection unavailable, text snapping skipped: {e}");
+            })
+            .ok()?;
         Self::new(&m, &viewport)
     }
 
@@ -367,16 +363,14 @@ unsafe fn texture_dimensions(wrapper: usize, raw: *mut c_void) -> Option<[u32; 2
 }
 
 unsafe fn current_viewport(raw_texture: *mut c_void) -> Option<D3DVIEWPORT9> {
-    if let Some(result) = fill::with_device(|device| {
-        let mut viewport = D3DVIEWPORT9::default();
-        match unsafe { device.GetViewport(&mut viewport) } {
-            Ok(()) => Some(viewport),
-            Err(e) => {
+    let read = |device: &IDirect3DDevice9| {
+        font_device::projection(device, None)
+            .map_err(|e| {
                 log_once!("text pixels: GetViewport failed in texture_shown: {e}");
-                None
-            }
-        }
-    }) {
+            })
+            .ok()
+    };
+    if let Some(result) = fill::with_device(read) {
         return result;
     }
     let texture = unsafe { IDirect3DTexture9::from_raw_borrowed(&raw_texture) }?;
@@ -387,12 +381,7 @@ unsafe fn current_viewport(raw_texture: *mut c_void) -> Option<D3DVIEWPORT9> {
             return None;
         }
     };
-    let mut viewport = D3DVIEWPORT9::default();
-    if let Err(e) = unsafe { device.GetViewport(&mut viewport) } {
-        log_once!("text pixels: GetViewport failed in texture_shown: {e}");
-        return None;
-    }
-    Some(viewport)
+    read(&device)
 }
 
 /// The text texture of `element` is shown with `matrix`, which goes to the

@@ -65,13 +65,12 @@ page `+0x928`. Otherwise it saves that value before collecting either
 list. The precise meaning of this value is unverified.
 
 At `0xf3a194` the native dispatch has selected assimilation and resolved
-the country in R14 and the page in R15. When their values differ, Harmony
-can prepare the lists while the game looks up and switches children.
-Outside scheduled frames this is limited to the constructor's refresh of
-that page on the main thread, with drawing and its interface thread
-running, simulation idle and no intervening world reset. Only the native
-gate decides whether to reach the consumer. A changed country with the
-same value still follows the game's early return.
+the country in R14 and the page in R15. A changed country with the same
+value still follows the game's early return. Harmony waits until after
+this gate to collect the lists. Outside scheduled frames it handles only
+the constructor's first refresh of that page on the main thread, with
+the drawing speed-up active, simulation idle and no intervening world
+reset.
 
 The collector at `0x2fc600` walks the owned province ID array at country
 `+0x1338` (count `+0x1344`). It skips provinces whose colonial region at
@@ -101,10 +100,11 @@ the inline storage through `0x17394f0`.
   `0xf3a4e6` reloads count, data and page before comparing the lists.
 
 Native object identity matters only through equality during collection.
-The OS main thread assigns ordinals to cultures and groups in each
-capture. The [interface thread](../../../core/render/src/drawing/ui/culture.rs)
-computes both ordered lists from these ordinals and eligibility flags.
-At the consumer the main thread captures the input again. A matching
-answer resolves to pointers from this capture. Otherwise the native
-collectors run immediately. The main thread retains the page dispatch,
-visibility checks, assimilation gate and all control updates.
+At either consumer the [main thread](../../../core/render/src/drawing/ui/culture.rs)
+assigns ordinals to cultures and groups in the current capture. It
+computes both ordered lists from these ordinals and eligibility flags,
+reusing the last pair for equal input. Even on a cache hit it resolves
+the ordinals through the current capture. This lets native addresses
+change without retaining stale pointers. If the inputs or temporary
+arrays cannot be acquired, the native collectors still run. The game
+retains page dispatch, visibility checks and all control updates.

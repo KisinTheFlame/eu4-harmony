@@ -2,7 +2,7 @@
 //! frame. Only its own assimilation collection can use this scope. In
 //! particular this never enables ordinary pages or a nested frame.
 use super::super::{current, generation};
-use crate::drawing::{drawing_on, WORLD_EXECUTOR};
+use crate::drawing::WORLD_EXECUTOR;
 use eu4_harmony_core_native::{hooked_memory, points::Point};
 use std::cell::Cell;
 
@@ -29,7 +29,7 @@ thread_local! {
 
 impl Scope {
     fn active(self) -> bool {
-        current(self.generation) && drawing_on() && !WORLD_EXECUTOR.busy()
+        current(self.generation) && !WORLD_EXECUTOR.busy()
     }
 }
 

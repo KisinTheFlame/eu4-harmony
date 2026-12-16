@@ -1941,6 +1941,7 @@
 "0x6eb6e0" = { kind = "leaf", name = "the tooltips' update", notes = ["game/interface/frame-lifecycle.md", "game/interface/panel-entry-text.md"] }
 "0x6eb9f0" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x6ebd10" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
+"0x6ebf25" = { kind = "code", name = "draw a five-point outline", notes = ["game/interface/rendering-architecture.md"] }
 "0x6ec450" = { kind = "function", notes = ["game/interface/map-drawing-reads.md", "game/provinces/map-modes.md"] }
 "0x6ec57e" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x6ec652" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
@@ -2458,6 +2459,7 @@
 "0x8107f6" = { kind = "code", notes = ["game/day/time.md"] }
 "0x811aa0" = { kind = "leaf", name = "map manager session", notes = ["game/day/time.md", "game/military/recruiting.md"] }
 "0x811b20" = { kind = "leaf", name = "player country", notes = ["game/military/armies.md", "game/provinces/fog-of-war.md"] }
+"0x81231f" = { kind = "code", name = "call the native back buffer screenshot in a game", notes = ["game/interface/rendering-architecture.md"] }
 "0x812b10" = { kind = "function", notes = ["game/program/allocation.md"] }
 "0x812b9b" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x812e20" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -5036,6 +5038,7 @@
 "0x10c7b21" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x10c8f50" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x10c8f9c" = { kind = "code", notes = ["game/program/load-preparation.md"] }
+"0x10c9f66" = { kind = "code", name = "load the texture save function", notes = ["game/interface/rendering-architecture.md"] }
 "0x10c9f8f" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x10c9ff2" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x10ca038" = { kind = "code", notes = ["game/program/load-preparation.md"] }
@@ -5072,6 +5075,7 @@
 "0x10d8330" = { kind = "function", name = "main menu switched out", notes = ["game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x10d8440" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/main-menu.md"] }
 "0x10d8eb8" = { kind = "code", notes = ["game/countries/achievements.md"] }
+"0x10d99f4" = { kind = "code", name = "call the native back buffer screenshot in the front end", notes = ["game/interface/rendering-architecture.md"] }
 "0x10d9aa0" = { kind = "function", notes = ["game/program/allocation.md"] }
 "0x10da17b" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x10da420" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -5882,6 +5886,8 @@
 "0x140cdc0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1410e20" = { kind = "function", notes = ["game/day/random.md"] }
 "0x1411cb0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
+"0x141441c" = { kind = "code", name = "draw a single graph point", notes = ["game/interface/rendering-architecture.md"] }
+"0x14144a8" = { kind = "code", name = "draw a fifty-point graph line", notes = ["game/interface/rendering-architecture.md"] }
 "0x1414780" = { kind = "function", name = "construct the tooltip owner", notes = ["game/interface/panel-entry-text.md"] }
 "0x1414b60" = { kind = "function", name = "delete the tooltip owner", notes = ["game/interface/panel-entry-text.md"] }
 "0x1414c00" = { kind = "function", name = "rebuild the tooltip graphical holder", notes = ["game/interface/panel-entry-text.md"] }
@@ -6127,7 +6133,8 @@
 "0x14c25a0" = { kind = "function", name = "the application's frame", notes = ["game/day/frame-and-idlers.md", "game/day/frame-scheduling.md", "game/day/safe-points.md", "game/day/time.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/program/headless.md"] }
 "0x14c267c" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14c2692" = { kind = "code", notes = ["game/program/headless.md"] }
-"0x14c26b3" = { kind = "code", notes = ["game/program/headless.md"] }
+"0x14c26b3" = { kind = "code", name = "read the graphics object for application frame pacing", notes = ["game/interface/rendering-architecture.md", "game/program/headless.md"] }
+"0x14c26c6" = { kind = "code", name = "read graphics presentation status", notes = ["game/interface/rendering-architecture.md"] }
 "0x14c26e7" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x14c2730" = { kind = "code", notes = ["game/interface/rendering-architecture.md"] }
 "0x14c2811" = { kind = "code", notes = ["game/day/safe-points.md"] }
@@ -6983,6 +6990,7 @@
 "0x15a6bd0" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
 "0x15a7020" = { kind = "function", notes = ["game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md"] }
 "0x15a73a0" = { kind = "code", notes = ["game/interface/rendering-architecture.md"] }
+"0x15a73a6" = { kind = "code", name = "resume the shadow pass after Present", notes = ["game/interface/rendering-architecture.md"] }
 "0x15a74e0" = { kind = "function", name = "CPdxParticleObject destructor", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15a75d0" = { kind = "function", name = "CPdxParticleObject mark visible", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15a7640" = { kind = "function", notes = ["game/interface/rendering-architecture.md"] }
@@ -7236,27 +7244,29 @@
 "0x16d4f00" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md", "game/interface/map-labels.md", "game/interface/rendering-architecture.md"] }
 "0x16d4fa0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md"] }
 "0x16d4fcf" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x16d50e0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/frame-lifecycle.md"] }
+"0x16d50e0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/frame-lifecycle.md", "game/interface/rendering-architecture.md"] }
 "0x16d5430" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16d5e00" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md"] }
 "0x16d5f20" = { kind = "function", name = "create a DX9 vertex buffer", notes = ["game/interface/canal-rendering.md", "game/interface/gui-drawing.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md"] }
 "0x16d6530" = { kind = "code", notes = ["game/interface/map-vegetation.md"] }
 "0x16d658d" = { kind = "code", notes = ["game/interface/map-vegetation.md"] }
 "0x16d65d0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/interface/map-vegetation.md"] }
-"0x16d6640" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md"] }
+"0x16d6640" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md", "game/interface/rendering-architecture.md"] }
 "0x16d66be" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x16d66f0" = { kind = "function", name = "write a vertex buffer from several segments", notes = ["game/interface/rendering-architecture.md"] }
 "0x16d6890" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md"] }
 "0x16d6990" = { kind = "function", name = "create a DX9 index buffer", notes = ["game/interface/canal-rendering.md", "game/interface/gui-drawing.md", "game/interface/map-labels.md"] }
 "0x16d6fc0" = { kind = "function", name = "release a DX9 index buffer and recycle or delete its wrapper", notes = ["game/interface/gui-drawing.md"] }
-"0x16d7030" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md"] }
+"0x16d7030" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
 "0x16d70d0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md"] }
+"0x16d7110" = { kind = "function", name = "allocate a shader constant buffer", notes = ["game/interface/gui-drawing.md"] }
 "0x16d71b0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md"] }
 "0x16d73e0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md"] }
 "0x16d7770" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md"] }
 "0x16d79c0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md"] }
 "0x16d7aa0" = { kind = "function", name = "texture creation", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16d7de0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
-"0x16d7e70" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/provinces/map-modes.md"] }
+"0x16d7e70" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/rendering-architecture.md", "game/provinces/map-modes.md"] }
 "0x16d7f00" = { kind = "code", name = "copy pixels to the level-zero texture surface", notes = ["game/provinces/map-modes.md"] }
 "0x16d7f06" = { kind = "code", name = "surface copy result before release", notes = ["game/provinces/map-modes.md"] }
 "0x16d7f0e" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
@@ -7268,6 +7278,8 @@
 "0x16d8360" = { kind = "function", name = "bind a texture and apply changed pixel sampler states", notes = ["game/interface/gui-drawing.md"] }
 "0x16d8399" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x16d8560" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
+"0x16d8820" = { kind = "function", name = "copy render target zero into a texture", notes = ["game/interface/rendering-architecture.md"] }
+"0x16d88c0" = { kind = "function", name = "copy between render target textures", notes = ["game/interface/rendering-architecture.md"] }
 "0x16d8990" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/program/world-interface-coupling.md"] }
 "0x16d8ca0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/rendering-architecture.md"] }
 "0x16d8d20" = { kind = "leaf", name = "a function of the graphics back end's table", notes = ["game/interface/frame-lifecycle.md"] }
@@ -7276,10 +7288,11 @@
 "0x16d8ea0" = { kind = "leaf", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/program/loading.md"] }
 "0x16d8ed0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/rendering-architecture.md", "game/program/headless.md"] }
 "0x16d903d" = { kind = "code", name = "D3D9 PresentationInterval selection", notes = ["game/interface/rendering-architecture.md"] }
-"0x16d911f" = { kind = "code", notes = ["game/program/loading.md"] }
+"0x16d911f" = { kind = "code", name = "set the Direct3D 9Ex device creation flags", notes = ["game/interface/rendering-architecture.md", "game/program/loading.md"] }
+"0x16d9177" = { kind = "code", name = "set the Direct3D 9 device creation flags", notes = ["game/interface/rendering-architecture.md"] }
 "0x16d96f0" = { kind = "function", name = "D3D9 device release", notes = ["game/interface/rendering-architecture.md", "game/program/startup.md"] }
-"0x16d9750" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/frame-lifecycle.md"] }
-"0x16da460" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/frame-lifecycle.md"] }
+"0x16d9750" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/frame-lifecycle.md", "game/interface/rendering-architecture.md"] }
+"0x16da460" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/frame-lifecycle.md", "game/interface/rendering-architecture.md"] }
 "0x16dd0b0" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x16dd0c2" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x16f7a20" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -7632,6 +7645,8 @@
 "0x1b66d70" = { kind = "data", notes = ["game/program/several-games.md"] }
 "0x1b66d78" = { kind = "data", notes = ["game/program/several-games.md"] }
 "0x1b66dc8" = { kind = "data", notes = ["game/program/several-games.md"] }
+"0x1b670d8" = { kind = "data", name = "D3DXLoadSurfaceFromMemory import", notes = ["game/interface/rendering-architecture.md"] }
+"0x1b67108" = { kind = "data", name = "D3DXCreateLine import", notes = ["game/interface/rendering-architecture.md"] }
 "0x1b676f0" = { kind = "data", name = "SteamAPI_Shutdown import", notes = ["game/program/startup.md"] }
 "0x1c1d7a0" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x1c1d890" = { kind = "data", notes = ["game/program/loading.md"] }
@@ -8221,12 +8236,13 @@
 "0x1fd10f8" = { kind = "data", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1130" = { kind = "data", notes = ["game/interface/rendering-architecture.md"] }
 "0x1fd1150" = { kind = "data", notes = ["game/program/loading.md"] }
+"0x1fd1158" = { kind = "data", name = "save a texture slot", notes = ["game/interface/rendering-architecture.md"] }
 "0x1fd1168" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1170" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x1fd1178" = { kind = "data", notes = ["game/interface/map-labels.md", "game/program/loading.md"] }
 "0x1fd1180" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-vegetation.md"] }
 "0x1fd1188" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md"] }
-"0x1fd1190" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md"] }
+"0x1fd1190" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1198" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-vegetation.md"] }
 "0x1fd11a0" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x1fd11a8" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md", "game/program/loading.md"] }
@@ -8235,13 +8251,16 @@
 "0x1fd11e0" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x1fd11e8" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-name-shader.md"] }
 "0x1fd11f0" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-name-shader.md", "game/interface/rendering-architecture.md"] }
+"0x1fd11f8" = { kind = "data", name = "draw a screen line slot", notes = ["game/interface/rendering-architecture.md"] }
 "0x1fd1200" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1208" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
+"0x1fd1218" = { kind = "data", name = "create a shader constant buffer slot", notes = ["game/interface/gui-drawing.md"] }
 "0x1fd1220" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1248" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1250" = { kind = "data", notes = ["game/interface/drawing-boundaries.md", "game/interface/gui-drawing.md"] }
 "0x1fd1258" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
-"0x1fd1278" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
+"0x1fd1278" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
+"0x1fd1288" = { kind = "data", name = "copy render target zero slot", notes = ["game/interface/rendering-architecture.md"] }
 "0x1fd1290" = { kind = "data", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/message-button-drawing.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1298" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md"] }
 "0x1fd12a0" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
@@ -8258,12 +8277,15 @@
 "0x1fd1300" = { kind = "data", notes = ["game/interface/main-menu.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1308" = { kind = "data", notes = ["game/interface/rendering-architecture.md"] }
 "0x1fd1310" = { kind = "data", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1fd1318" = { kind = "data", name = "write a vertex buffer from several segments slot", notes = ["game/interface/rendering-architecture.md"] }
 "0x1fd1320" = { kind = "data", name = "texture creation slot", notes = ["game/interface/font-textures.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/minimap.md", "game/interface/rendering-architecture.md", "game/provinces/map-modes.md"] }
 "0x1fd1328" = { kind = "data", notes = ["game/interface/drawing-boundaries.md", "game/interface/font-textures.md", "game/interface/gui-drawing.md"] }
 "0x1fd1330" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/rendering-architecture.md", "game/program/load-preparation.md"] }
 "0x1fd1338" = { kind = "data", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-vegetation.md"] }
+"0x1fd1340" = { kind = "data", name = "save the back buffer slot", notes = ["game/interface/rendering-architecture.md"] }
 "0x1fd1348" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md"] }
 "0x1fd1350" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md"] }
+"0x1fd1358" = { kind = "data", name = "copy between render targets slot", notes = ["game/interface/rendering-architecture.md"] }
 "0x1fd1360" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/rendering-architecture.md"] }
 "0x1fd1368" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/program/loading.md"] }
 "0x1fd1370" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }

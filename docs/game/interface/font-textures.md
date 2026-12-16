@@ -103,8 +103,12 @@ Read 2026-11-02, from the code and from the device in the running game (the proj
 
 ## Threads
 
-- Fonts are created by the loading thread while `.gfx` files are parsed [V]. Text in the main menu and in the game is drawn by the main thread [I]; the loading screen is drawn and presented by another thread (tested, see `framework_ui/hook.rs`).
+- Fonts are created by the loading thread while `.gfx` files are parsed [V]. The main thread produces text for the main menu and the game [I]. A separate thread produces the loading screen (tested, see [safe points](../day/safe-points.md)).
 - The device is created with `D3DCREATE_MULTITHREADED` (0x44) (tested; set at 0x16d911f).
+
+With [device commands recorded](rendering-architecture.md#device-commands-in-harmony), text alignment needs the current producer's viewport and vertex shader registers c0–c3. A texture's `GetDevice` returns the real device, which can still be processing the previous target. The Unicode module therefore consults the recording view for these reads.
+
+The [page writer](../../../core/text/src/unicode/fill.rs) can fill a private page immediately. After publication each new glyph carries its own pixel bytes and destination rectangle. The drawing thread fills the staging texture and calls `UpdateSurface` in one operation, before the staging texture can be reused. Mip generation follows in order. The page retains failed writes for retry within a shared byte limit. Growth waits for the old page's writes and requires a successful `StretchRect` before changing the texture and UVs.
 
 ## Constraints from batches and caches
 

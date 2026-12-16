@@ -76,7 +76,7 @@ impl textures::Image for Image {
     fn upload(&self, texture: Texture, mut upload: impl FnMut(Texture, Extent, &[u8]) -> Result<()>) -> Result<()> {
         upload(texture, self.size, &self.pixels)?;
         #[cfg(feature = "dev")]
-        log!("drawing: province colors uploaded, mode {}, option {}, {}x{}", self.mode, self.option, self.size.width, self.size.height);
+        log!("drawing: province colors submitted, mode {}, option {}, {}x{}", self.mode, self.option, self.size.width, self.size.height);
         Ok(())
     }
 
@@ -105,7 +105,7 @@ mid_hook! {
     TRANSFER(ctx) -> Native = TEST_TEXTURE, Records = UPDATE_RECORDS => {
         ctx.rax = unsafe { *((ctx.rbp + COLOR_TEXTURE) as *const usize) };
         // Initial creation, explicit mode changes, extension tickets and
-        // inline draws must have completed their upload when the call returns.
+        // inline draws must submit the update at its original position.
         // The separate CPU-only map export never reaches this point.
         if ctx.rax != 0 && ctx.rdi != 0 && PREPARING.get() == ctx.rdi {
             let m = eu4_harmony_core_native::hooked_memory();

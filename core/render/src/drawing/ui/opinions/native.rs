@@ -71,37 +71,22 @@ fn select(m: &Memory, view: usize) -> Result<Option<Refresh>> {
     if !active() || m.i32(view + TAB)? != 1 {
         return Ok(None);
     }
-    let filter = Filter::new(m.i32(view + FILTER)?);
+    let mut filter = Filter::new(m.i32(view + FILTER)?);
     let target = Tag(m.u64(view + TARGET)?);
     let query = game_string::read(m, view + QUERY)?;
     if query.contains(&0) {
         return Ok(None);
     }
-    select_rows(&OPINIONS, active, target, filter, query, |filter| capture::read(m, target, filter))
+    // Sample every live value, including access grants, before deciding
+    // whether an edit can reuse the previous country table.
+    let input = capture::read(m, target, &mut filter)?;
+    Ok(select_rows(&OPINIONS, active, input, filter, query))
 }
 
-fn select_rows(
-    page: &Page<Request, Selection>,
-    valid: impl Fn() -> bool,
-    target: Tag,
-    mut filter: Filter,
-    query: Vec<u8>,
-    sample: impl FnOnce(&mut Filter) -> Result<Input>,
-) -> Result<Option<Refresh>> {
-    // Overlap search and grouping with the live sample. Do not trust
-    // the previous sample, even on a second refresh in the same frame.
-    let previous = page.previous(|last| {
-        if last.source.input.target != target {
-            return None;
-        }
-        if let Some(edit) = last.edit(&filter, &query) {
-            page.prefetch(edit, &valid);
-        }
-        Some(last.source.clone())
-    });
-    let input = sample(&mut filter)?;
+fn select_rows(page: &Page<Request, Selection>, valid: impl Fn() -> bool, input: Input, filter: Filter, query: Vec<u8>) -> Option<Refresh> {
+    let previous = page.previous(|last| last.source.clone());
     let request = Request::checked(previous, input, filter, query);
-    Ok(page.request(request, valid).map(|selection| Refresh { selection, next: 0, applied: 0 }))
+    page.resolve(request, valid, super::compute).map(|selection| Refresh { selection, next: 0, applied: 0 })
 }
 
 replace_hook! {

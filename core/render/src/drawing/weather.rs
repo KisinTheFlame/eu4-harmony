@@ -97,7 +97,7 @@ impl super::textures::Image for Image {
             let nonzero = |pixels: &[u8], channel: usize| pixels.chunks_exact(TEXEL_BYTES).filter(|p| p[channel] != 0).count();
             let blending = |pixels: &[u8]| pixels.chunks_exact(TEXEL_BYTES).filter(|p| p[0] != p[1]).count();
             log!(
-                "drawing: fog and weather uploaded, {}x{}, nonzero A {} R {} snow {} mud {}, changing snow {} mud {}",
+                "drawing: fog and weather submitted, {}x{}, nonzero A {} R {} snow {} mud {}, changing snow {} mud {}",
                 self.size.width,
                 self.size.height,
                 nonzero(&self.fog, 3),

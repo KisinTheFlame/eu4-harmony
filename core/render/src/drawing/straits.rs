@@ -2,6 +2,7 @@
 //! it reaches TRANSFER. Keep the native blockade query and color calculation
 //! there. Only the renderer retains a device allocation.
 use super::{map::SHOW_BORDERS, prepare, vertices, SETTINGS};
+use crate::d3d9::uploads::Ticket;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
@@ -102,10 +103,10 @@ struct Resident {
     transfer: Transfer,
 }
 
-#[derive(PartialEq, Eq)]
 enum Transfer {
     Ready,
     Uploading,
+    Queued(Ticket),
     Complete,
 }
 
@@ -114,7 +115,15 @@ struct Slot(Mutex<Option<Resident>>);
 
 impl Slot {
     fn lock(&self) -> MutexGuard<'_, Option<Resident>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(resident) = slot.as_mut() {
+            if let Transfer::Queued(ticket) = &resident.transfer {
+                if let Some(success) = ticket.result() {
+                    resident.transfer = if success { Transfer::Complete } else { Transfer::Ready };
+                }
+            }
+        }
+        slot
     }
 
     fn stage(&self, m: &Memory, mesh: usize, vector: usize, source: usize) -> Result<()> {
@@ -128,13 +137,13 @@ impl Slot {
         self.lock().take_if(|r| r.target.is_some_and(|target| target.mesh == mesh));
     }
 
-    fn submit_with(&self, vertices: &Arc<Vertices>, upload: impl FnOnce(Target, &[u8]) -> Result<()>) -> Result<()> {
+    fn submit_with(&self, vertices: &Arc<Vertices>, upload: impl FnOnce(Target, &[u8]) -> Result<Ticket>) -> Result<()> {
         let matches = |r: &&mut Resident| Arc::ptr_eq(vertices, &r.vertices);
         let target = {
             let mut slot = self.lock();
             let r = slot.as_mut().filter(matches).ok_or("straits superseded")?;
             match r.transfer {
-                Transfer::Complete => return Ok(()),
+                Transfer::Complete | Transfer::Queued(_) => return Ok(()),
                 Transfer::Uploading => return Err("strait upload already in progress".into()),
                 Transfer::Ready => {}
             }
@@ -143,9 +152,10 @@ impl Slot {
             target
         };
         let result = upload(target, &vertices.data);
-        self.lock().as_mut().filter(matches).ok_or("straits retired during upload")?.transfer =
-            if result.is_ok() { Transfer::Complete } else { Transfer::Ready };
-        result
+        let mut slot = self.lock();
+        let current = slot.as_mut().filter(matches).ok_or("straits retired during upload")?;
+        current.transfer = Transfer::Queued(result.inspect_err(|_| current.transfer = Transfer::Ready)?);
+        Ok(())
     }
 }
 
@@ -185,11 +195,11 @@ pub(super) fn capture(m: &Memory, layers: usize, visible: bool) -> Result<Arc<Ve
     let target = Target::read(m, m.ptr(layers + MESH)?)?;
     let mut slot = SLOT.lock();
     if let Some(r) = slot.as_mut().filter(|r| r.target == target) {
-        if r.transfer == Transfer::Uploading {
+        if matches!(r.transfer, Transfer::Uploading) {
             return Err("straits still uploading".into());
         }
         #[cfg(feature = "dev")]
-        if let Some(target) = target.filter(|_| r.transfer == Transfer::Ready) {
+        if let Some(target) = target.filter(|_| matches!(r.transfer, Transfer::Ready)) {
             let vector = layers + VECTOR;
             let native = target.copy(m, vector, m.ptr(vector)?)?;
             if native.data != r.vertices.data {
@@ -221,15 +231,15 @@ pub(super) fn submit(m: &Memory, data: &Arc<Vertices>) -> Result<()> {
         if Target::read(m, target.mesh)? != Some(target) || vertices::capacity(m, target.handle, STRIDE)? != bytes.len() {
             return Err("strait buffer replaced".into());
         }
-        vertices::upload(m, target.handle, 0, STRIDE, bytes, 0)?;
+        let ticket = vertices::update(m, target.handle, 0, STRIDE, bytes, 0)?;
         #[cfg(feature = "dev")]
-        log!("drawing: straits uploaded, {} vertices", bytes.len() / STRIDE);
-        Ok(())
+        log!("drawing: straits submitted, {} vertices", bytes.len() / STRIDE);
+        Ok(ticket)
     })
 }
 
 pub(super) fn flush_inline(m: &Memory) {
-    let data = SLOT.lock().as_ref().filter(|r| r.transfer == Transfer::Ready).map(|r| r.vertices.clone());
+    let data = SLOT.lock().as_ref().filter(|r| matches!(r.transfer, Transfer::Ready)).map(|r| r.vertices.clone());
     if let Some(data) = data {
         if let Err(e) = submit(m, &data) {
             log_once!("drawing: inline strait upload failed: {e}");
@@ -245,11 +255,11 @@ pub(super) fn drain(m: &Memory) {
 pub(super) fn reset() {
     // A retry still belongs to the mesh until RELEASE. Losing this copy
     // would leave an old buffer with an already-consumed +0x33d request.
-    SLOT.lock().take_if(|r| r.transfer == Transfer::Complete);
+    SLOT.lock().take_if(|r| matches!(r.transfer, Transfer::Complete));
 }
 
 pub(super) fn pending() -> bool {
-    SLOT.lock().as_ref().is_some_and(|r| r.transfer != Transfer::Complete)
+    SLOT.lock().as_ref().is_some_and(|r| matches!(r.transfer, Transfer::Ready | Transfer::Uploading))
 }
 
 pub(super) fn superseded() -> bool {
@@ -287,17 +297,17 @@ mod tests {
         *slot.lock() = Some(Resident { target, vertices: frame.clone(), transfer: Transfer::Ready });
         slot.release(4);
         assert!(slot.submit_with(&frame, |_, _| Err("device lost".into())).is_err());
-        assert!(slot.lock().as_ref().unwrap().transfer == Transfer::Ready);
+        assert!(matches!(slot.lock().as_ref().unwrap().transfer, Transfer::Ready));
         slot.submit_with(&frame, |_, data| {
             assert!(slot.submit_with(&frame, |_, _| unreachable!()).is_err());
             assert_eq!(data, &frame.data);
-            Ok(())
+            Ok(Ticket::default())
         })
         .unwrap();
         slot.submit_with(&frame, |_, _| unreachable!()).unwrap();
         slot.release(5);
         *slot.lock() = Some(Resident { target, vertices: Arc::new(Vertices::default()), transfer: Transfer::Ready });
         assert!(slot.submit_with(&frame, |_, _| unreachable!()).is_err());
-        assert!(slot.lock().as_ref().unwrap().transfer == Transfer::Ready);
+        assert!(matches!(slot.lock().as_ref().unwrap().transfer, Transfer::Ready));
     }
 }

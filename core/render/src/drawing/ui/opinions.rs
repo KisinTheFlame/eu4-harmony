@@ -9,7 +9,7 @@ use eu4_harmony_core_native::objects::campaign::Tag;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_text::unicode::CountrySearchKey;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = native::points();
@@ -183,12 +183,10 @@ fn build(input: &Input) -> Table {
     Table { target: input.target, slots, name, opinion, by_tag }
 }
 
-// The country table is independent of edits and column clicks. The single
-// interface thread builds it once, even if a second edit supersedes the
-// first before it has finished. The main thread never waits on this cell.
+// Only a new country sample requires rebuilding search keys and ranks.
 struct Source {
     input: Input,
-    table: OnceLock<Arc<Table>>,
+    table: Arc<Table>,
 }
 
 pub(super) struct Request {
@@ -206,32 +204,14 @@ impl PartialEq for Request {
 impl Eq for Request {}
 
 impl Request {
-    // Start an edit against the last table while the main thread samples
-    // the world. A new access filter has no recorded permissions yet.
-    fn edit(&self, filter: &Filter, query: &[u8]) -> Option<Self> {
-        let filter = if matches!(filter, Filter::Access(_)) {
-            if !matches!(self.filter, Filter::Access(_)) {
-                return None;
-            }
-            &self.filter
-        } else {
-            filter
-        };
-        if filter == &self.filter && query == self.query {
-            return None;
-        }
-        Some(Self { source: self.source.clone(), filter: filter.clone(), query: query.to_vec() })
-    }
-
     fn checked(previous: Option<Arc<Source>>, input: Input, filter: Filter, query: Vec<u8>) -> Self {
-        let source = previous.filter(|source| source.input == input).unwrap_or_else(|| Arc::new(Source { input, table: OnceLock::new() }));
+        let source = previous.filter(|source| source.input == input).unwrap_or_else(|| Arc::new(Source { table: Arc::new(build(&input)), input }));
         Self { source, filter, query }
     }
 }
 
 pub(super) fn compute(request: &Request) -> Selection {
-    let table = request.source.table.get_or_init(|| Arc::new(build(&request.source.input)));
-    Selection::new(table.clone(), &request.filter, &request.query)
+    Selection::new(request.source.table.clone(), &request.filter, &request.query)
 }
 
 // Prefix counts give each equal-key group a range in either direction,

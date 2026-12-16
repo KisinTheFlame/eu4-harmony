@@ -224,6 +224,47 @@ fn reset_load_and_stop_recall_offered_or_borrowed_worlds() {
 }
 
 #[test]
+fn draining_world_services_synchronous_device_messages_but_preserves_posted_input() {
+    use std::ptr::null_mut;
+    use windows_sys::core::w;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    // A message-only window gives the test its own Win32 queue and needs
+    // neither an interactive desktop nor the game's window procedure.
+    let hwnd = unsafe { CreateWindowExW(0, w!("STATIC"), w!("test"), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null_mut()) };
+    assert!(!hwnd.is_null());
+    assert_ne!(unsafe { PostMessageW(hwnd, WM_KEYDOWN, 65, 0) }, 0);
+    let world = Executor::new();
+    assert!(world.submit_commands(SESSION));
+    let window = hwnd as usize;
+    let sent = thread::scope(|scope| {
+        // The simulation needs a free queue slot. Present cannot free it
+        // until the window thread has serviced its synchronous request.
+        let (release, slot) = std::sync::mpsc::channel();
+        let simulation = &world;
+        scope.spawn(move || {
+            let request = simulation.receive().unwrap().request;
+            slot.recv().unwrap();
+            simulation.complete(request);
+        });
+        let drawing = scope.spawn(move || {
+            let mut length = 0;
+            let sent = unsafe { SendMessageTimeoutW(window as _, WM_GETTEXTLENGTH, 0, 0, SMTO_BLOCK, 2000, &mut length) };
+            release.send(()).unwrap();
+            sent != 0 && length == 4
+        });
+        world.drain(true, false, false);
+        drawing.join().unwrap()
+    });
+    let mut message = std::mem::MaybeUninit::<MSG>::uninit();
+    let posted = unsafe { PeekMessageW(message.as_mut_ptr(), hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE) };
+    unsafe { DestroyWindow(hwnd) };
+    assert!(sent, "the drawing thread timed out waiting for the window thread");
+    assert_ne!(posted, 0);
+    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
+}
+
+#[test]
 fn cancellation_before_checkpoint_keeps_worker_crossings_live_until_completion() {
     let world = Executor::new();
     let pres = Presentation::new();
@@ -234,7 +275,7 @@ fn cancellation_before_checkpoint_keeps_worker_crossings_live_until_completion()
     thread::scope(|scope| {
         scope.spawn(|| world.drain(true, false, false));
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !world.lock().draining {
+        while world.lock().drains == 0 {
             assert!(Instant::now() < deadline);
             thread::yield_now();
         }

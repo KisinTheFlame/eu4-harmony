@@ -72,7 +72,8 @@ pub(super) enum DeferredCleanup {
 pub(super) trait FrameHost {
     type Frame;
     fn now(&self) -> Instant;
-    fn presented(&self) -> u64;
+    fn submitted(&self) -> u64;
+    fn drawing_full(&self) -> bool;
     fn staged_active(&self) -> bool;
 
     fn poll_world(&mut self, needs_frame: bool) -> Access;
@@ -174,7 +175,7 @@ impl Scheduler {
             return;
         }
         let _reset = Reset(self);
-        let presented = host.presented();
+        let submitted = host.submitted();
         match host.poll_world(!host.staged_active()) {
             Access::Normal(receipt) => host.with_presentation_lock(|h| self.normal(h, config, idler, receipt)),
             Access::Interface(loan) => host.with_presentation_lock(|h| self.interface(h, config, idler, loan)),
@@ -185,7 +186,7 @@ impl Scheduler {
         // when drawing inline. Sleep outside the presentation ticket.
         // A capped draw already has a deadline. The next display turn
         // or the app-frame observer waits for it, or an earlier tick.
-        if !self.native.get().skipped_for_cap && host.presented() == presented {
+        if !self.native.get().skipped_for_cap && host.submitted() == submitted {
             host.wait_unavailable();
         }
     }
@@ -223,8 +224,10 @@ impl Scheduler {
                     }
                 }
             }
-            let presented = host.presented();
-            current == idler && host.draw_l1_staged(current, held, started) && host.presented() != presented
+            // Input still has to be classified and offered to the live
+            // interface even when the drawing thread has no free slot.
+            let submitted = host.submitted();
+            current == idler && !host.drawing_full() && host.draw_l1_staged(current, held, started) && host.submitted() != submitted
         });
         if !drew {
             host.note_l1_skipped();
@@ -328,9 +331,7 @@ impl Scheduler {
         host.restore_mid_day_flags_for_resume(state);
         host.return_loan(loan);
         if let Some(frame) = frame {
-            let started = host.now();
-            let drew = host.draw(&frame, started);
-            self.note_presented(host, config, started, !drew);
+            self.submit_frame(host, config, &frame, false);
         }
     }
 
@@ -431,22 +432,32 @@ impl Scheduler {
             if self.native.get().cancelled {
                 return;
             }
-            let started = host.now();
-            // Only presentation may be omitted. Keep the captured world,
-            // command dispatch and every pending graphics transfer intact.
-            if running
-                && self
-                    .pacing
-                    .borrow_mut()
-                    .should_skip_full_draw(config.chosen_limit(), started, host.vsync_active(), host.screenshot_active(), || host.display_refresh_rate())
-            {
-                self.native.set(NativeFrame { skipped_for_cap: true, ..self.native.get() });
-                host.finish_uploads(&frame);
-                return;
-            }
-            let drew = host.draw(&frame, started);
-            self.note_presented(host, config, started, !drew);
+            self.submit_frame(host, config, &frame, running);
         }
+    }
+
+    fn submit_frame<H: FrameHost>(&self, host: &mut H, config: &FrameRateConfig, frame: &H::Frame, can_cap: bool) {
+        let started = host.now();
+        // Only omit work before recording the draw. Keep the captured
+        // world, command dispatch and every pending graphics transfer.
+        // Queue pressure, unlike a frame cap, has no existing deadline:
+        // step() waits for input or simulation progress outside the lock.
+        if host.drawing_full() {
+            host.finish_uploads(frame);
+            return;
+        }
+        if can_cap
+            && self
+                .pacing
+                .borrow_mut()
+                .should_skip_full_draw(config.chosen_limit(), started, host.vsync_active(), host.screenshot_active(), || host.display_refresh_rate())
+        {
+            self.native.set(NativeFrame { skipped_for_cap: true, ..self.native.get() });
+            host.finish_uploads(frame);
+            return;
+        }
+        let drew = host.draw(frame, started);
+        self.note_presented(host, config, started, !drew);
     }
 
     /// Reentrant reset or load must return borrowed world flags before

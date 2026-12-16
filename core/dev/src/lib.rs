@@ -72,8 +72,10 @@ pub fn install_probes() {
     probes::install_performance(PerformanceProbes {
         frame_prepared: performance::prepared,
         frame_invalidated: performance::invalidated,
-        submission_begins: performance::probe_submission_begins,
-        submission_ends: performance::probe_submission_ends,
+        seal_submission: performance::seal_submission,
+        replay_begins: performance::replay_begins,
+        begin_sealed_submission: performance::begin_sealed_submission,
+        submission_ends: performance::submission_ends,
         input_pumped: performance::input_pumped,
         device_reset: || performance::interruption("device reset"),
     });

@@ -1,8 +1,8 @@
-//! The OS thread owns input, presentation and the normal frame clock.
+//! The OS thread owns input, native widgets and the normal frame clock.
 //! Native session work runs on a single consumer. It can lend the world
 //! for one interface invocation, but it cannot present or start another
-//! command batch on its own. A separate interface thread builds page
-//! contents from owned values. Only the OS thread touches native widgets.
+//! command batch on its own. The drawing thread takes ordered device
+//! commands, without borrowing the world or holding the presentation lock.
 mod animations;
 mod arrows;
 mod borders;
@@ -32,12 +32,12 @@ mod textures;
 mod tooltip;
 mod ui;
 mod vegetation;
-mod vertices;
 mod weather;
 mod world;
 
 pub use icons::{begin_map_icons, retire_map_icon};
 
+use crate::d3d9::{stream, uploads::vertices};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::memory::Memory;
@@ -68,7 +68,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use world::{Access, Executor, Loan, Session, Work};
 
-pub const SPEED_UP: SpeedUp = SpeedUp::new("drawing-thread", "frames", points, false);
+pub const SPEED_UP: SpeedUp = SpeedUp::new("drawing-thread", "frames", super::drawing_points, false);
 
 /// `CInGameIdler` (`MAP_MANAGER`) vtable slot `+0x20` (`INGAME_FRAME`).
 const INGAME_FRAME_SLOT: usize = 0x20;
@@ -194,7 +194,7 @@ const APP_FOCUS: usize = 0xb8;
 const APP_PUMP_QUITS: usize = 0x2f8;
 const APP_MINIMIZED: usize = 0x2f9;
 const APP_SESSION: usize = 0x370;
-const GRAPHICS_PRESENT_OK: usize = 0x530;
+pub(super) const GRAPHICS_PRESENT_OK: usize = 0x530;
 /// The console's debug country, whose values the debug text works out.
 const DEBUG_COUNTRY: usize = 0x2340040;
 /// First GUI scene pass walk gate (`0x14dd049`).
@@ -237,7 +237,7 @@ pub(super) fn frame_pacing_points() -> Vec<Point> {
     ]
 }
 
-fn points() -> Vec<Point> {
+pub(super) fn points() -> Vec<Point> {
     vec![
         Point::method(MAP_MANAGER, INGAME_FRAME_SLOT, INGAME_FRAME, "in-game idler frame")
             .redirected(ingame_frame_hook as *const () as usize, &ORIGINAL_INGAME_FRAME),
@@ -349,7 +349,6 @@ fn points() -> Vec<Point> {
     .chain(gui::points())
     .chain(straits::points())
     .chain(vegetation::points())
-    .chain(vertices::points())
     .chain(weather::points())
     .chain(crossings::points())
     .chain(parallel::points())
@@ -545,13 +544,13 @@ impl DrawingStats {
 static STATS: DrawingStats = DrawingStats::new();
 static PRESENT_TIMING: stats::PresentTiming = stats::PresentTiming::new();
 
-/// Records the wall-clock duration of one main-thread Direct3D 9 `Present`
+/// Records the wall-clock duration of one Direct3D 9 `Present`
 /// call for the periodic `drawing:` log summary.
 pub(super) fn record_present_duration(elapsed: Duration) {
     PRESENT_TIMING.record(elapsed);
 }
 
-/// Records the completion timestamp of one main-thread `Present` call into the
+/// Records the completion timestamp of one `Present` call into the
 /// zero-allocation frame-interval histogram.
 pub(super) fn note_main_present(now: Instant) {
     MAIN_LOOP.with(|s| {
@@ -567,6 +566,14 @@ fn sim_holds() -> bool {
 
 pub fn main_holds() -> bool {
     PRESENTATION.main_holds_presentation()
+}
+
+/// Process device receipts only when no simulation crossing can be
+/// changing the game's presentation state. Leave busy receipts queued.
+pub(super) fn try_with_presentation(f: impl FnOnce()) {
+    if let Some(_pres) = PRESENTATION.try_present() {
+        f();
+    }
 }
 
 /// Whether the simulation thread currently holds `PresentationLock` (for
@@ -677,7 +684,6 @@ pub fn set(frame_rate_limit: eu4_harmony_core_base::settings::FrameRateLimit) {
         match spawned {
             Ok(handle) => {
                 *SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-                ui::start();
             }
             Err(e) => {
                 SIM_SPAWNED.store(false, Ordering::Release);
@@ -991,6 +997,12 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: Some(orig), autosave: None };
     TURN.with(|t| t.step(&mut host, &PACING, idler));
+    // Inline frames must finish native work even when both drawing
+    // slots are occupied. Delay any backpressure for their sealed batch
+    // until the world loan and presentation ticket have been returned.
+    if !main_holds() {
+        stream::pace();
+    }
     maybe_log_stats(m.base);
 }
 
@@ -1003,8 +1015,11 @@ struct LiveHost<'a> {
 
 impl FrameHost for LiveHost<'_> {
     type Frame = staged::Frame;
-    fn presented(&self) -> u64 {
-        super::present::presented()
+    fn submitted(&self) -> u64 {
+        super::present::submitted()
+    }
+    fn drawing_full(&self) -> bool {
+        stream::full()
     }
     fn now(&self) -> Instant {
         Instant::now()
@@ -1280,7 +1295,14 @@ impl FrameHost for LiveHost<'_> {
 
     fn drain_world(&mut self, on_main: bool, reset_world: bool, stop: bool) {
         ui::reset();
-        PRESENTATION.with_main_presentation_suspended(on_main, || WORLD_EXECUTOR.drain(on_main, reset_world, stop));
+        PRESENTATION.with_main_presentation_suspended(on_main, || {
+            WORLD_EXECUTOR.drain(on_main, reset_world, stop);
+            // No further world writes can enter the old stream. Complete
+            // its draws before retiring any native or device resources.
+            if on_main {
+                super::present::drain();
+            }
+        });
     }
 
     fn cleanup_after_quiesce(&mut self, on_main: bool, deferred_cleanup: schedule::DeferredCleanup) {
@@ -1307,6 +1329,11 @@ impl FrameHost for LiveHost<'_> {
                 deferred::free_meshes();
             }
         }
+        // Replaying deferred callbacks and draining layer snapshots can
+        // enqueue final uploads. Keep those in this world too.
+        if deferred_cleanup == schedule::DeferredCleanup::Drain {
+            PRESENTATION.with_main_presentation_suspended(true, super::present::drain);
+        }
     }
 }
 
@@ -1327,11 +1354,11 @@ fn same_live_world(m: &Memory, idler: usize, world_before: usize) -> bool {
 
 /// Runs `0x8183b0(idler)` on the OS main thread with `HEAD` and `PASSES`
 /// rebuilds skipped (already performed during `prepare`), while holding
-/// `PresentationLock` through `Present`.
+/// `PresentationLock` through command recording only.
 fn run_prepared_draw(m: &Memory, frame: &staged::Frame, length: f32, is_l1: bool) -> bool {
     let _learn = LearnLocksGuard::enter();
-    let before = super::present::presented();
-    staged::draw_prepared(m, frame, length, is_l1) && super::present::presented() != before
+    let before = super::present::submitted();
+    staged::draw_prepared(m, frame, length, is_l1) && super::present::submitted() != before
 }
 
 /// Hook at `0x815919` (`call 0x8183b0` inside `0x8137c0`).
@@ -1699,6 +1726,15 @@ pub(super) fn on_app_frame_after(call: &mut Call) {
         stop();
         return;
     }
+    // Menus can present without entering the in-game scheduler. A
+    // capped frame or incomplete scene can still have persistent writes.
+    // A full queue keeps those writes ahead of the next frame.
+    if !main_holds() {
+        stream::pace();
+        if !stream::full() {
+            stream::flush();
+        }
+    }
     let normal = (call.arg(1) & 0xff) != 0;
     if !normal {
         return;
@@ -1726,11 +1762,12 @@ pub fn stop() {
     let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: None, autosave: None };
     TURN.with(|t| t.quiesce(&mut host, on_main(), DeferredCleanup::Discard));
-    ui::stop();
+    ui::log_stats();
     let handle = SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(handle) = handle {
         let _ = handle.join();
     }
+    crate::d3d9::front::shutdown();
     eu4_harmony_core_base::threads::clear_all_work_sets();
     PACING.stop();
     log!("drawing: the game quits; the simulation thread stopped");

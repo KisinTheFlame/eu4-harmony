@@ -41,6 +41,7 @@
 //! locked a band at a time made Direct3D keep several copies of each, 425 MB
 //! for the map's.
 use super::costs;
+use super::font_device::{self, Failures, Pixels, Staging};
 use super::framework_fonts;
 use super::glyphs::{self, Glyph};
 use super::map_field::{self, Shading};
@@ -58,9 +59,9 @@ use eu4_harmony_core_native::objects::{BitmapFont, GraphicsContext, Renderer, Te
 use eu4_harmony_core_native::points::Point;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::{LazyLock, RwLock};
+use std::sync::{LazyLock, OnceLock, RwLock};
 use windows::core::Interface;
-use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D9::*;
 
 /// Releases a texture and frees its wrapper (wrapper).
@@ -73,7 +74,9 @@ pub struct PageTexture {
     device: IDirect3DDevice9,
     texture: IDirect3DTexture9,
     /// The system-memory texture glyphs are written through, and its size.
-    staging: Option<(u32, u32, IDirect3DTexture9)>,
+    staging: Staging,
+    /// Present only after the game has adopted this page.
+    published: OnceLock<Failures>,
     /// The page has mip levels, which the card makes from its first.
     mips: bool,
 }
@@ -83,29 +86,69 @@ pub struct PageTexture {
 unsafe impl Send for PageTexture {}
 
 impl Texture for PageTexture {
-    /// Writes a glyph's pixels through a staging texture kept for the page
-    /// and made larger when a glyph needs it.
-    fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: &[u8]) -> eu4_harmony_core_base::Result<()> {
-        if !matches!(&self.staging, Some((w, h, _)) if *w >= width && *h >= height) {
-            let (w, h) = (width.next_multiple_of(64), height.next_multiple_of(64));
-            self.staging = Some((w, h, staging(&self.device, w, h)?));
+    fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: Vec<u8>) -> eu4_harmony_core_base::Result<()> {
+        if width == 0 || height == 0 {
+            return Ok(());
         }
-        let (_, _, staging) = self.staging.as_ref().expect("made above");
-        put(&self.device, &self.texture, staging, x, y, width, height, data).map_err(|e| e.to_string())
+        let pixels = Pixels::new(x, y, width, height, data)?;
+        let staging = self.staging.for_glyph(&self.device, &pixels)?;
+        if let (Some(failures), Some(drawing)) = (self.published.get(), font_device::recording(&self.device)) {
+            (drawing.upload)(&self.texture, staging, failures.reserve(pixels)?);
+            Ok(())
+        } else {
+            pixels.put(&self.device, &self.texture, staging).map_err(|e| e.to_string())
+        }
+    }
+
+    fn retry_uploads(&mut self) -> bool {
+        let Some(failures) = self.published.get().cloned() else { return false };
+        let mut wrote = false;
+        for upload in failures.take() {
+            let Ok(staging) = self.staging.for_glyph(&self.device, upload.pixels()) else {
+                upload.failed();
+                continue;
+            };
+            if let Some(drawing) = font_device::recording(&self.device) {
+                (drawing.upload)(&self.texture, staging, upload);
+                wrote = true;
+            } else {
+                // The page lock serializes immediate access on the original
+                // device, using the staging texture sized for this upload.
+                wrote |= unsafe { upload.execute(&self.device, &self.texture, staging) }.is_ok();
+            }
+        }
+        wrote
     }
 
     /// A new texture, the old one's pixels copied into it on the card.
     fn grown(&self, (width, height): (u32, u32), (to_width, to_height): (u32, u32)) -> eu4_harmony_core_base::Result<Self> {
         let texture = page_texture(&self.device, to_width, to_height, self.mips)?;
+        // Growth commits new UVs, invalidates layouts and releases the old
+        // texture. Wait only here, not for each new character. A failed copy
+        // must leave the old page and all its placements intact for retry.
+        if let Some(failures) = self.published.get() {
+            if let Some(drawing) = font_device::recording(&self.device) {
+                if !(drawing.drain)() {
+                    return Err("device retired during font page growth".into());
+                }
+            }
+            if !failures.is_empty() {
+                return Err("font page still has failed glyph uploads".into());
+            }
+        }
         let drawn = RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 };
         unsafe { self.device.StretchRect(&surface(&self.texture)?, &drawn, &surface(&texture)?, &drawn, D3DTEXF_NONE) }
             .map_err(|e| format!("copying the page: {e}"))?;
-        Ok(Self { device: self.device.clone(), texture, staging: self.staging.clone(), mips: self.mips })
+        Ok(Self { device: self.device.clone(), texture, staging: self.staging.clone(), published: self.published.clone(), mips: self.mips })
     }
 
     fn make_mips(&self) {
         if self.mips {
-            unsafe { self.texture.GenerateMipSubLevels() };
+            if let Some(drawing) = font_device::recording(&self.device) {
+                (drawing.mips)(&self.texture);
+            } else {
+                unsafe { self.texture.GenerateMipSubLevels() };
+            }
         }
     }
 }
@@ -177,7 +220,7 @@ fn page_entry(m: &Memory, font: usize) -> eu4_harmony_core_base::Result<(usize, 
 /// text is drawn, and so glyphs filled in, on more threads than one.
 fn device(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<IDirect3DDevice9> {
     let raw = m.ptr(m.ptr(manager + TextureManager::RENDERER)? + Renderer::DEVICE)? as *mut c_void;
-    let device = unsafe { IDirect3DDevice9::from_raw_borrowed(&raw) }.ok_or("no device")?.clone();
+    let device = font_device::real(unsafe { IDirect3DDevice9::from_raw_borrowed(&raw) }.ok_or("no device")?);
     device.cast::<IDirect3DDevice9Ex>().map_err(|_| "not a Direct3D 9Ex device".to_string())?;
     let mut made = D3DDEVICE_CREATION_PARAMETERS::default();
     unsafe { device.GetCreationParameters(&mut made) }.map_err(|e| format!("device creation parameters: {e}"))?;
@@ -185,46 +228,6 @@ fn device(m: &Memory, manager: usize) -> eu4_harmony_core_base::Result<IDirect3D
         return Err("the device is not multithreaded".into());
     }
     Ok(device)
-}
-
-/// A system-memory texture to write a page through.
-fn staging(device: &IDirect3DDevice9, width: u32, height: u32) -> eu4_harmony_core_base::Result<IDirect3DTexture9> {
-    let mut texture = None;
-    unsafe { device.CreateTexture(width, height, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &mut texture, std::ptr::null_mut()) }
-        .map_err(|e| format!("staging texture: {e}"))?;
-    texture.ok_or_else(|| "no staging texture".to_string())
-}
-
-/// Writes `width` × `height` pixels at (x, y) of `page`, given as rows of
-/// A8R8G8B8 pixels, through `staging`, a system-memory texture at least that
-/// large, from which the device copies them into the page.
-#[expect(clippy::too_many_arguments, reason = "the device, the textures, a rectangle and its pixels; a struct would only rename them")]
-fn put(
-    device: &IDirect3DDevice9,
-    page: &IDirect3DTexture9,
-    staging: &IDirect3DTexture9,
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-    data: &[u8],
-) -> windows::core::Result<()> {
-    if width == 0 || height == 0 {
-        return Ok(());
-    }
-    let row = width as usize * 4;
-    let rect = RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 };
-    let at = POINT { x: x as i32, y: y as i32 };
-    let mut locked = D3DLOCKED_RECT::default();
-    unsafe {
-        staging.LockRect(0, &mut locked, &rect, 0)?;
-        for n in 0..height as usize {
-            let line = (locked.pBits as *mut u8).add(n * locked.Pitch as usize);
-            std::ptr::copy_nonoverlapping(data.as_ptr().add(n * row), line, row);
-        }
-        staging.UnlockRect(0)?;
-        device.UpdateSurface(&staging.GetSurfaceLevel(0)?, &rect, &page.GetSurfaceLevel(0)?, &at)
-    }
 }
 
 /// A page texture's pixels.
@@ -681,7 +684,7 @@ fn make_page(
     let texture = page_texture(device, width, height, mips)?;
     log!("fill: {width}x{height} page texture: creating it {}", creating.end());
     let shading = field.map(|spread| Shading { spread, ink, outline });
-    let texture = PageTexture { device: device.clone(), texture, staging: None, mips };
+    let texture = PageTexture { device: device.clone(), texture, staging: Staging::default(), published: OnceLock::new(), mips };
     let look = Look { face, ink, outline, field, em: scaled.em, base: scaled.baseline, density, tones: Vec::new() };
     Ok((Made { texture, size: (width, height), max, name, map }, look, shading))
 }
@@ -832,6 +835,7 @@ impl LoadHost<PageTexture, Look> for FillHost<'_> {
         // the texture wrapper swap, activate map SDF shading if applicable,
         // and release the original bitmap texture.
         let old = self.m.ptr(self.wrapper)? as *mut c_void;
+        texture.published.get_or_init(Failures::default);
         let new_tex = texture.texture.clone().into_raw();
         unsafe {
             *(self.wrapper as *mut *mut c_void) = new_tex;
@@ -1051,6 +1055,9 @@ pub fn want_room_everywhere() {
 /// Pages that asked for room grow, at the frame the main thread presents
 /// ([`pages::present_with`]).
 pub fn grow_pages() {
+    if font_device::retries_due() {
+        PAGES.lock().retry_uploads();
+    }
     let m = eu4_harmony_core_native::hooked_memory();
     pages::present_with(&PAGES, &mut InGame { m: &m }, draw);
 }

@@ -113,6 +113,7 @@ Every call reaches DX9 through the table: no direct call of any of its DX9 funct
 | `0x1fd1198` | `0x16d6890` | vertex buffers (SetStreamSource) | wrapper array and optional offset and stride arrays. Stream zero supplies the vertex count at renderer `+0x100` |
 | `0x1fd11e0` | `0x16d70d0` | an index buffer (SetIndices) | wrapper and index count for renderer `+0x104` |
 | `0x1fd1170` | `0x16d4e70` | the topology | none: writes the renderer's `+0x28` |
+| `0x1fd1218` | `0x16d7110` | allocate a constant buffer | byte size, rounded up to a scalar count |
 | `0x1fd11d0` | `0x16d22e0` | a constant buffer's memory filled | copies from the pointer into the buffer's memory (`[buffer+8]`): no device call |
 | `0x1fd11e8` | `0x16d71b0` | constants uploaded (SetPixelShaderConstantF, SetVertexShaderConstantF by the flags) | the buffer's memory, its size `[buffer]`, or the count given |
 | `0x1fd11f0` | `0x16d8560` | textures and samplers (SetTexture, SetSamplerState) | wrapper array and optional sampler pointers, including the [previous pixel sampler](#dx9-resource-lifetime) |
@@ -123,6 +124,8 @@ Every call reaches DX9 through the table: no direct call of any of its DX9 funct
 | `0x1fd1360`, `0x1fd1290`, `0x1fd1298`, `0x1fd1368` | `0x16d8ca0`, `0x16d4e00`, `0x16d4e50`, `0x16d4c80` | the render target, BeginScene, EndScene, Clear | — |
 | `0x1fd1258`, `0x1fd12c0`, `0x1fd12c8` | `0x8f450`, `0x955a0`, `0x955a0` | conditional calls around a texture load, skipped on DX9 | — |
 | `0x1fd1220`, `0x1fd1248` | `0x8f480`, `0x955a0` | nothing with DX9 | — |
+
+The scalar count stored by `0x16d7110` is the requested byte count rounded up to units of four bytes. The allocation at buffer `+8` rounds up again to four scalars per register. `0x16d22e0` copies only the specified scalars (−1 selects the stored count). `0x16d71b0` sends whole registers to the pixel shader for flag bit 0 and the vertex shader for bit 1. The tail of the last register can therefore be uninitialized. The [device recording](../../../core/render/src/d3d9/ops/state.rs) preserves the register bytes without interpreting that tail as floats.
 
 ## Ordinary sprites and composed text
 
@@ -168,8 +171,8 @@ Beyond the walk's own writes (above):
 
 ## Risks, and what static reading cannot settle
 
-- **Batching within one list.** Harmony copies the scissor, constants and sprite vertices, retains COM references and binding fields for textures and text mesh buffers, and resolves the effect at submission. A COM reference keeps the object alive. Its pixels or vertices can still change. Under the presentation lock the OS main thread submits in order before direct text, a native draw or the end of the list and releases each command after submission.
-- **Shared resources.** The sprite device listener (`0x1d952c0`) releases and clears the shared vertex buffer in `0x156e880` and recreates it in `0x156e8b0`. Graphics teardown (`0x14dc8c0`) releases both constant buffers. The batch provides no guarantee for replay on another thread or in a later frame.
+- **Batching within one list.** Harmony copies the scissor, constants and sprite vertices, retains COM references and binding fields for textures and text mesh buffers, and resolves the effect when it submits the batch to the game's back end. The OS main thread does this under the presentation lock before direct text, a native draw or the end of the list. The GUI batch ends here. Both batched and native nodes can issue [device commands](rendering-architecture.md#device-commands-in-harmony) in the same stream.
+- **Shared resources.** The sprite device listener (`0x1d952c0`) releases and clears the shared vertex buffer in `0x156e880` and recreates it in `0x156e8b0`. Graphics teardown (`0x14dc8c0`) releases both constant buffers. A COM reference keeps the object alive while its contents can change. Recording the bytes of each [resource update](rendering-architecture.md#resource-updates-and-copies) in draw order protects earlier draws from a later overwrite.
 - **Freshness.** Reusing the first list still requires sampling current draw values. [Map icons](frame-lifecycle.md) and tooltips can move between updates. Replaying earlier constants would freeze their positions, animation and hover state.
 - Still open are the full mapping of GUI classes to nodes, any device access outside the table in untraced paths and frame selection across all animated sprite types.
 

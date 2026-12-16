@@ -85,20 +85,15 @@ and filter. It samples discovery, localized names, filter records and
 both opinion values again, even within the same frame. Only filter 3
 requires a separate military access check for each eligible country.
 
-The [interface thread](../../../core/render/src/drawing/ui/opinions.rs)
-builds a table of search keys, filter membership, formatted columns and
-sort ranks from copies of the country data. It reuses that table across
-edits and filter changes, applies the query and filter, and computes the
+The [main thread](../../../core/render/src/drawing/ui/opinions/native.rs)
+reuses the last [country table](../../../core/render/src/drawing/ui/opinions.rs)
+only when the fresh country data matches. The table holds search keys,
+filter membership, formatted columns and sort ranks. An edit or filter
+change can reuse the table while computing a new selection, including
 row numbers in candidate order and the ranges of tied rows for both sorts.
-No window, country or list addresses cross to this thread.
-
-For the same target, an edit can run against the previous sample while
-the main thread collects the new one. Switching to filter 3 skips this
-early start because the previous sample lacks access results. The
-[main thread](../../../core/render/src/drawing/ui/opinions/native.rs)
-uses a ready selection only if the fresh sample, query, filter and any
-access results match in the current generation. Otherwise the game runs
-its native refresh immediately.
+The last selection also remains valid if the table, normalized query,
+filter and any access results match in the current generation. A nested
+refresh retires the outer row cursor and takes the native path.
 
 The main thread binds the controls, picks the live sort and direction
 and fills each tie range in incoming chain order. It checks the entire

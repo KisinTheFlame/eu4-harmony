@@ -113,7 +113,7 @@ All three apply shadows, distance fog and terra incognita after the blend. The w
 
 ## What the framework does
 
-[Prepared drawing](../../../core/render/src/drawing/colors.rs) copies both layers after the native fill and any extension overrides. The full image, its dimensions, mode and option travel with the frame's border inputs. A scheduled update of an existing texture runs on the OS main thread before the prepared drawing begins. Repeating that frame reuses the resident texture. Explicit mode switches, first creation and synchronous draws finish their transfers inside the native renderer.
+[Prepared drawing](../../../core/render/src/drawing/colors.rs) copies both layers after the native fill and any extension overrides. The full image, its dimensions, mode and option travel with the frame's border inputs. The OS main thread submits a scheduled transfer before recording the view. Explicit mode switches, first creation and inline draws submit at their original sites. With [device commands recorded](../interface/rendering-architecture.md#device-commands-in-harmony), the drawing thread updates an existing texture before the draws that use it. Repeated views reuse the texture. The [scheduled transfer](../../../core/render/src/drawing/textures.rs) remains available for retry if the copy fails.
 
 `map.rs` colors provinces without touching any army or mission: it switches to the unrest mode and overwrites the second layer's entries for its provinces after the game has written them.
 

@@ -12,6 +12,7 @@ pub mod edit_box_view;
 mod fill;
 mod fitted_text;
 mod floating_text;
+pub mod font_device;
 mod font_load;
 mod framework_fonts;
 mod glyphs;

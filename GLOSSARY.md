@@ -187,15 +187,18 @@ A whole frame (`is_normal = 0`) the game runs while a day is still being worked 
 _Avoid_: inserted frame, nested frame
 
 **Simulation thread**:
-The framework thread that runs single-player daily updates (`CWorld::DailyUpdate`) and local autosaves off the OS main thread (ADR simulation-runs-off-the-main-thread). The OS main thread keeps the Win32 window, message pump, input handling, interface updates and Direct3D 9 drawing (`Present` and `Reset`), pacing L1 presentation-only frames at the display's refresh rate or configured frame rate limit while a day is in flight.
-_Avoid_: worker thread (for the simulation thread), drawing thread (retired)
+The framework thread that runs single-player daily updates (`CWorld::DailyUpdate`) and local autosaves off the OS main thread ([ADR simulation-runs-off-the-main-thread](docs/adr/2026-12-01-simulation-runs-off-the-main-thread.md)). The OS main thread handles the window, messages, input and interface updates. While a day is in progress it can record a new view of a prepared frame as the camera moves.
+_Avoid_: worker thread (for the simulation thread)
+
+**Drawing thread**:
+The framework thread that executes recorded Direct3D 9 commands in order, including resource updates, draw calls and `Present` ([ADR record-device-commands-for-the-drawing-thread](docs/adr/2026-12-16-record-device-commands-for-the-drawing-thread.md)). It uses the data and graphics resources held by the commands. The OS main thread keeps device creation, `Reset` and final release.
 
 **Crossing**:
 A place where the simulation thread's day code reaches into the interface's or the graphics' own state, such as a popup made, the map mode set again or a unit's model let go. The simulation thread takes the presentation lock at each crossing, or, where it reads nothing back, defers the call to the OS main thread's next frame instead.
 _Avoid_: callback, UI hook
 
 **Presentation lock**:
-The one lock between the OS main thread and the simulation thread: the OS main thread holds it for each interface update, frame preparation, draw and `Present`, and the simulation thread takes it only at an un-deferred crossing or ordered game lock, so that the interface's and renderer's objects are never used by both at once.
+The lock that protects the game's live interface and renderer objects during concurrent simulation. The OS main thread holds it while updating the interface, preparing a frame and walking the scene. The simulation thread takes it at a crossing that cannot be deferred or to preserve the order of game locks. The drawing thread executes recorded commands without this lock.
 _Avoid_: render lock, UI mutex
 
 **Performance window**:

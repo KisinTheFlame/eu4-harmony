@@ -45,6 +45,13 @@ pub fn is_wired() -> bool {
 
 use eu4_harmony_core_native::points::Point;
 
+/// The frame scheduler and the device recorder share one speed-up switch.
+fn drawing_points() -> Vec<Point> {
+    let mut all = drawing::points();
+    all.extend(d3d9::points());
+    all
+}
+
 pub fn points() -> Vec<Point> {
     let mut all = present::points();
     all.extend(vsync::points());

@@ -15,11 +15,15 @@ Such a frame does not feed the day: the random-forbidden flag is set (a draw giv
 
 ### Off-main-thread single-player simulation
 
-When `drawing-thread` is active in single-player, Harmony moves `CSession::Update` (`0x14ca360`, which drains queued session commands and runs `CWorld::DailyUpdate` `0x758430`) onto a dedicated framework simulation thread registered via `0x171e7e0`, while the OS main thread keeps the Win32 window, message pump, input handling, interface updates, framework UI, and Direct3D 9 drawing (`Present` and `Reset`).
+When `drawing-thread` is active in single-player, Harmony moves `CSession::Update` (`0x14ca360`, which drains queued session commands and runs `CWorld::DailyUpdate` `0x758430`) onto a dedicated framework simulation thread registered via `0x171e7e0`. The OS main thread keeps the Win32 window, message pump, input handling, interface updates, framework UI layout and device reset. On DX9 the [drawing thread](../interface/rendering-architecture.md#device-commands-in-harmony) executes recorded device commands and calls Present.
 
-At `0x769ea0` a simulation running on the worker can lend the world to the main thread for one interface update (`0x8137c0(idler, 0)`). This is the L2 path for input, throttled hover updates and limited retries when no frame is available. It preserves the native random and daily-update flags around the call. The L1 path can update the camera (`0x109bee0`) and present an existing frame while the worker continues.
+At `0x769ea0` a simulation running on the worker can lend the world to the main thread for one interface update (`0x8137c0(idler, 0)`). This is the L2 path for input, throttled hover updates and limited retries when no frame is available. It preserves the native random and daily-update flags around the call. The L1 path can update the camera (`0x109bee0`) and record a new view of a prepared frame while the worker continues.
+
+When two batches are outstanding, the scheduler can skip recording a view from a prepared frame. It still handles input, returns any world loan and preserves pending uploads. An inline native pass must keep its state changes. It can seal a third batch before yielding outside the presentation lock. Further recording at capacity waits for a slot. An iteration without a submission waits for a deadline, input or simulation progress. Scheduling counts an accepted submission separately from a successful device Present.
 
 In-game loads (`0x5d0580`), idler switches (`0x14c2839`), return to main menu or restart (`0x14c2500`), and shutdown drain outstanding world work first. See [ADR schedule-world-work-and-presentation-independently](../../adr/2026-12-16-schedule-world-work-and-presentation-independently.md) for command ordering, handoff and wakeups.
+
+While draining world work, the main thread can be waiting for a simulation crossing that needs space in the device queue. Present can in turn be waiting for a reply from the window procedure. During either wait the main thread [dispatches synchronous window messages](../../../core/render/src/window_input.rs) outside the mailbox or queue lock and leaves posted input for the game. A nested transition keeps the [world mailbox](../../../core/render/src/drawing/world.rs) closed to new requests until the outermost drain finishes.
 
 ## POPS waits on the main thread
 

@@ -22,7 +22,8 @@ struct MockHost<'a> {
     refuse: bool,
     fail_seal: bool,
     device_lost: bool,
-    presented: u64,
+    drawing_full: bool,
+    submitted: u64,
     in_callbacks: bool,
     reset_at: Option<&'static str>,
     blocked: bool,
@@ -86,7 +87,8 @@ impl<'a> MockHost<'a> {
             refuse: false,
             fail_seal: false,
             device_lost: false,
-            presented: 0,
+            drawing_full: false,
+            submitted: 0,
             in_callbacks: false,
             reset_at: None,
             blocked: false,
@@ -124,8 +126,11 @@ impl<'a> MockHost<'a> {
 
 impl FrameHost for MockHost<'_> {
     type Frame = usize;
-    fn presented(&self) -> u64 {
-        self.presented
+    fn submitted(&self) -> u64 {
+        self.submitted
+    }
+    fn drawing_full(&self) -> bool {
+        self.drawing_full
     }
     fn now(&self) -> Instant {
         self.clock
@@ -239,7 +244,7 @@ impl FrameHost for MockHost<'_> {
     }
     fn draw_l1_staged(&mut self, _: usize, held: Option<usize>, _: Instant) -> bool {
         if self.l1_draw_succeeds && held.is_none() {
-            self.presented += u64::from(!self.device_lost);
+            self.submitted += u64::from(!self.device_lost);
             self.events.push("draw_l1");
             true
         } else {
@@ -316,7 +321,7 @@ impl FrameHost for MockHost<'_> {
         } else {
             self.prepared = 0;
             self.events.push("inline_draw");
-            self.presented += u64::from(!self.device_lost);
+            self.submitted += u64::from(!self.device_lost);
         }
     }
     fn run_session_update_sync(&mut self, _: Session) {
@@ -357,7 +362,7 @@ impl FrameHost for MockHost<'_> {
             self.turn.quiesce(self, true, DeferredCleanup::Keep);
         }
         self.events.push("draw_staged_full");
-        self.presented += u64::from(!self.device_lost);
+        self.submitted += u64::from(!self.device_lost);
         true
     }
 
@@ -395,13 +400,13 @@ fn fast_days_honor_the_cap_without_deferring_dispatch_or_skipping_uploads() {
     host.display_hz = 144;
     turn.step(&mut host, &cfg, 0x900);
     assert_eq!(host.dispatched, Some(COMMANDS));
-    assert_eq!(host.presented, 1);
+    assert_eq!(host.submitted, 1);
 
     host.clock = t0 + Duration::from_millis(3);
     host.events.clear();
     turn.step(&mut host, &cfg, 0x900);
     assert_eq!(host.dispatched, Some(COMMANDS));
-    assert_eq!(host.presented, 1);
+    assert_eq!(host.submitted, 1);
     assert!(host.events.contains(&"complete_prepared_full_frame"));
     assert!(host.events.ends_with(&["sealed", "submitted", "finish_uploads", "release_pres"]));
 
@@ -409,12 +414,12 @@ fn fast_days_honor_the_cap_without_deferring_dispatch_or_skipping_uploads() {
     host.clock = t0 + Duration::from_millis(6);
     host.screenshot_active = true;
     turn.step(&mut host, &cfg, 0x900);
-    assert_eq!(host.presented, 2);
+    assert_eq!(host.submitted, 2);
     host.clock = t0 + Duration::from_millis(9);
     host.screenshot_active = false;
     host.paused_after = Some(true);
     turn.step(&mut host, &cfg, 0x900);
-    assert_eq!(host.presented, 3);
+    assert_eq!(host.submitted, 3);
     assert_eq!(host.dispatched, None);
 }
 
@@ -770,6 +775,57 @@ fn missing_present_paces_inline_full_loan_and_display_even_with_a_valid_frame() 
             }
         }
     }
+}
+
+#[test]
+fn a_full_draw_queue_preserves_commands_loans_and_uploads_and_waits_outside_the_lock() {
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    for access in [Access::Normal(None), Access::Interface(Loan(1))] {
+        let now = Instant::now();
+        let turn = Scheduler::new(now);
+        let mut host = MockHost::new(&turn, now);
+        host.drawing_full = true;
+        host.next_turn = access;
+        turn.step(&mut host, &cfg, 0x900);
+        assert_eq!(host.submitted, 0);
+        let handoff = if access == Access::Normal(None) { "submitted" } else { "returned" };
+        assert!(host.events.ends_with(&[handoff, "finish_uploads", "release_pres", "wait_unavailable"]));
+        host.drawing_full = false;
+        turn.step(&mut host, &cfg, 0x900);
+        assert_eq!(host.submitted, 1);
+    }
+}
+
+#[test]
+fn a_full_queue_keeps_the_paused_native_frame_and_its_inline_callbacks() {
+    let now = Instant::now();
+    let turn = Scheduler::new(now);
+    let mut host = MockHost::new(&turn, now);
+    host.paused_before = true;
+    host.drawing_full = true;
+    host.trigger_autosave = true;
+    turn.step(&mut host, &config(FrameRateLimit::Unlimited, 60), 0x900);
+    assert_eq!(host.events, ["acquire_pres", "replay_deferred", "orig_full", "autosave_inline", "inline_draw", "replay_finished", "release_pres"]);
+    assert_eq!(host.submitted, 1);
+}
+
+#[test]
+fn full_queue_still_classifies_l1_input_and_earns_a_deadline() {
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    let now = Instant::now();
+    let turn = Scheduler::new(now);
+    let mut host = MockHost::new(&turn, now);
+    host.drawing_full = true;
+    host.next_turn = Access::Display;
+    host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"request_l2_input"));
+    assert!(!host.events.contains(&"draw_l1"));
+    host.clock += Duration::from_millis(1);
+    host.drawing_full = false;
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.wait_calls.len(), 1);
+    assert_eq!(host.submitted, 1);
 }
 
 #[test]

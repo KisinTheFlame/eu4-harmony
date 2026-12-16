@@ -2,6 +2,7 @@
 //! partial write before that stack is reused. The game still chooses the
 //! font, layout, page, slot, UVs and indices.
 use super::vertices;
+use crate::d3d9::uploads::Ticket;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::mid_hook::MidContext;
@@ -72,17 +73,18 @@ struct Target {
 }
 
 impl Target {
-    fn upload(self, m: &Memory, write: &Write) -> Result<()> {
+    fn upload(self, m: &Memory, write: &Write) -> Result<Ticket> {
         if !super::on_main() || m.ptr(self.handle)? != self.device {
             return Err("map name vertex buffer unavailable".into());
         }
-        vertices::upload(m, self.handle, write.first_byte, STRIDE, &write.data, 1)
+        vertices::update(m, self.handle, write.first_byte, STRIDE, &write.data, 1)
     }
 }
 
 struct Upload {
     target: Target,
     write: Arc<Write>,
+    ticket: Option<Ticket>,
 }
 
 enum Builder {
@@ -118,7 +120,7 @@ impl Upload {
             #[cfg(feature = "dev")]
             curved: matches!(builder, Builder::Curved { .. }),
         });
-        Ok(Self { target, write })
+        Ok(Self { target, write, ticket: None })
     }
 }
 
@@ -133,15 +135,46 @@ struct State {
     revision: u64,
     published: u64,
     queue: VecDeque<Upload>,
+    scheduled: usize,
     retry: bool,
 }
 
 impl State {
+    // Earlier entries may overlap later ones in a page. On failure replay
+    // the whole suffix, in order, even if a later entry already succeeded.
+    fn poll(&mut self) {
+        while let Some(ticket) = self.queue.front().and_then(|upload| upload.ticket.as_ref()) {
+            match ticket.result() {
+                None => return,
+                Some(true) => {
+                    self.queue.pop_front();
+                    self.scheduled -= 1;
+                }
+                Some(false) => {
+                    for upload in self.queue.iter_mut().take(self.scheduled) {
+                        upload.ticket = None;
+                    }
+                    self.scheduled = 0;
+                    self.retry = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Upload) -> bool) {
+        self.changed();
+        self.queue.retain(keep);
+        self.scheduled = self.queue.iter().take_while(|u| u.ticket.is_some()).count();
+        self.retry &= self.scheduled < self.queue.len();
+    }
+
     fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
 
     fn push(&mut self, upload: Upload) -> bool {
+        self.poll();
         if self.queue.len() >= MAX_WRITES {
             return false;
         }
@@ -151,18 +184,14 @@ impl State {
     }
 
     fn retire(&mut self, first: usize) {
-        self.changed();
-        self.queue.retain(|u| u.target.pages != first && u.target.pages != first + VECTOR_BYTES);
-        self.retry &= !self.queue.is_empty();
+        self.retain(|u| u.target.pages != first && u.target.pages != first + VECTOR_BYTES);
     }
 
     // A direct write can follow a failed flush. Never replay older contents
     // over a slot that the game has since assigned to a different label.
     fn native(&mut self, handle: usize, first: usize, count: usize) {
         let end = first + count * STRIDE;
-        self.changed();
-        self.queue.retain(|u| u.target.handle != handle || u.write.first_byte >= end || u.write.first_byte + u.write.data.len() <= first);
-        self.retry &= !self.queue.is_empty();
+        self.retain(|u| u.target.handle != handle || u.write.first_byte >= end || u.write.first_byte + u.write.data.len() <= first);
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -170,12 +199,14 @@ impl State {
     }
 
     fn capture(&mut self) -> Snapshot {
+        self.poll();
         self.published = self.revision;
         self.snapshot()
     }
 
-    fn waiting(&self, unpublished_only: bool) -> Option<Snapshot> {
-        if self.queue.is_empty() || (unpublished_only && (self.retry || self.published == self.revision)) {
+    fn waiting(&mut self, unpublished_only: bool) -> Option<Snapshot> {
+        self.poll();
+        if self.scheduled == self.queue.len() || (unpublished_only && (self.retry || self.published == self.revision)) {
             return None;
         }
         Some(self.snapshot())
@@ -187,8 +218,8 @@ impl State {
         if self.revision != frame.revision {
             return Err("map name vertices superseded".into());
         }
-        let Some(front) = self.queue.front() else { return Ok(None) };
-        let index = frame.writes.len().checked_sub(self.queue.len()).ok_or("incomplete name vertex batch")?;
+        let Some(front) = self.queue.get(self.scheduled) else { return Ok(None) };
+        let index = frame.writes.len().checked_sub(self.queue.len() - self.scheduled).ok_or("incomplete name vertex batch")?;
         let write = &frame.writes[index];
         if !Arc::ptr_eq(write, &front.write) {
             return Err("map name vertex order changed".into());
@@ -205,24 +236,31 @@ impl Store {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn submit(&self, frame: &Snapshot, mut upload: impl FnMut(Target, &Write) -> Result<()>) -> Result<()> {
+    fn submit(&self, frame: &Snapshot, mut upload: impl FnMut(Target, &Write) -> Result<Ticket>) -> Result<()> {
+        self.lock().poll();
         loop {
             let Some((target, write)) = self.lock().next(frame)? else { return Ok(()) };
             // No lock across device calls. A reset or a nested submit
             // must never acknowledge the next upload on the same page.
             let result = upload(target, write);
             let mut state = self.lock();
-            if state.revision != frame.revision || state.queue.front().is_none_or(|u| !std::ptr::eq(u.write.as_ref(), write)) {
+            let index = state.scheduled;
+            if state.revision != frame.revision || state.queue.get(index).is_none_or(|u| !std::ptr::eq(u.write.as_ref(), write)) {
                 return Err("map name vertices retired during upload".into());
             }
             state.retry = result.is_err();
-            result?;
-            state.queue.pop_front();
+            let ticket = result?;
+            if index == 0 && ticket.result() == Some(true) {
+                state.queue.pop_front();
+            } else {
+                state.queue[index].ticket = Some(ticket);
+                state.scheduled += 1;
+            }
         }
     }
 }
 
-static STORE: Store = Store(Mutex::new(State { revision: 0, published: 0, queue: VecDeque::new(), retry: false }));
+static STORE: Store = Store(Mutex::new(State { revision: 0, published: 0, queue: VecDeque::new(), scheduled: 0, retry: false }));
 
 pub(super) fn capture() -> Snapshot {
     STORE.lock().capture()
@@ -233,18 +271,18 @@ impl Snapshot {
         #[cfg(feature = "dev")]
         let (mut curved, mut straight) = (0, 0);
         STORE.submit(self, |target, write| {
-            target.upload(m, write)?;
+            let ticket = target.upload(m, write)?;
             #[cfg(feature = "dev")]
             if write.curved {
                 curved += 1;
             } else {
                 straight += 1;
             }
-            Ok(())
+            Ok(ticket)
         })?;
         #[cfg(feature = "dev")]
         if curved + straight != 0 {
-            log!("drawing: map name vertices matched the native fill and uploaded, curved={curved} straight={straight}");
+            log!("drawing: map name vertices matched the native fill and submitted, curved={curved} straight={straight}");
         }
         Ok(())
     }
@@ -256,7 +294,9 @@ pub(super) fn superseded() -> bool {
 }
 
 pub(super) fn retrying() -> bool {
-    STORE.lock().retry
+    let mut state = STORE.lock();
+    state.poll();
+    state.retry
 }
 
 fn flush(m: &Memory, unpublished_only: bool) {
@@ -379,7 +419,7 @@ mod tests {
             #[cfg(feature = "dev")]
             curved: false,
         });
-        Upload { target, write }
+        Upload { target, write, ticket: None }
     }
 
     #[test]
@@ -417,13 +457,43 @@ mod tests {
         store
             .submit(&frame, |_, w| {
                 page[w.first_byte..w.first_byte + w.data.len()].copy_from_slice(&w.data);
-                Ok(())
+                Ok(Ticket::default())
             })
             .unwrap();
         assert_eq!(&page[..4 * STRIDE], &[2; 4 * STRIDE]);
         assert_eq!(&page[4 * STRIDE..], &[1; 4 * STRIDE]);
         store.submit(&frame, |_, _| panic!("duplicate paused upload")).unwrap();
         assert!(store.lock().waiting(false).is_none());
+    }
+
+    #[test]
+    fn late_failure_replays_the_suffix_including_newer_writes_to_the_same_slot() {
+        let store = Store::default();
+        for value in 1..=3 {
+            store.lock().push(upload(7, 0, value, 4));
+        }
+        let frame = store.lock().capture();
+        let mut reports = Vec::new();
+        store
+            .submit(&frame, |_, _| {
+                let (ticket, report) = Ticket::deferred();
+                reports.push(report);
+                Ok(ticket)
+            })
+            .unwrap();
+        store.submit(&frame, |_, _| panic!("duplicated in-flight write")).unwrap();
+        for (report, success) in reports.into_iter().zip([true, false, true]) {
+            report(success);
+        }
+        let mut replay = Vec::new();
+        store
+            .submit(&frame, |_, write| {
+                replay.push(write.data[0]);
+                Ok(Ticket::default())
+            })
+            .unwrap();
+        assert_eq!(replay, [2, 3]);
+        assert!(store.lock().queue.is_empty());
     }
 
     #[test]
@@ -440,7 +510,7 @@ mod tests {
                 if w.data[0] == 2 {
                     Err("device lost".into())
                 } else {
-                    Ok(())
+                    Ok(Ticket::default())
                 }
             })
             .is_err());
@@ -452,7 +522,7 @@ mod tests {
         store
             .submit(&retry, |_, w| {
                 values.push(w.data[0]);
-                Ok(())
+                Ok(Ticket::default())
             })
             .unwrap();
         assert_eq!(values, [1, 2, 2, 3]);
@@ -490,7 +560,7 @@ mod tests {
             .submit(&frame, |_, _| {
                 store.lock().retire(7);
                 assert!(store.lock().push(upload(7, 0, 4, 4)));
-                Ok(())
+                Ok(Ticket::default())
             })
             .is_err());
         assert!(store.submit(&frame, |_, _| panic!("recycled handle")).is_err());

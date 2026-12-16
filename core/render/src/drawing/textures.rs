@@ -2,6 +2,10 @@
 //! image and its destination. Frames share only the image. Updating a pair
 //! counts as one submission, including retries after a partial device copy.
 use super::{colors, weather};
+use crate::d3d9::{
+    stream,
+    uploads::{self, Ticket},
+};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
@@ -107,7 +111,10 @@ mid_hook! {
 }
 
 impl Renderer {
-    pub(super) fn upload(self, m: &Memory, texture: Texture, size: Extent, pixels: &[u8]) -> Result<()> {
+    pub(super) fn upload(self, m: &Memory, texture: Texture, size: Extent, pixels: &[u8]) -> Result<Ticket> {
+        if stream::active() {
+            return uploads::queue_texture(m, texture.device(m)?, size.width, size.height, pixels);
+        }
         if size.byte_len()? != pixels.len() {
             return Err("inconsistent map texture size".into());
         }
@@ -117,7 +124,8 @@ impl Renderer {
         let called = m.call(update, &[self.0, source, size.width as usize, size.height as usize, TEXEL_BYTES, texture.0]);
         let transfer = COPYING.replace(previous);
         called?;
-        transfer.ok_or("missing map texture transfer")?.check()
+        transfer.ok_or("missing map texture transfer")?.check()?;
+        Ok(Ticket::default())
     }
 }
 
@@ -133,6 +141,27 @@ struct Resident<I: Image> {
     image: Arc<I>,
     handles: I::Handles,
     pending: Option<Renderer>,
+    queued: Vec<Ticket>,
+}
+
+impl<I: Image> Resident<I> {
+    // A pending pair is ordered before subsequent draws. Keep the image
+    // for recovery, but do not schedule it twice while the copy is pending.
+    fn ready(&self) -> bool {
+        self.pending.is_some() && self.queued.is_empty()
+    }
+
+    fn poll(&mut self) {
+        if self.queued.is_empty() {
+            return;
+        }
+        if self.queued.iter().any(|ticket| ticket.result() == Some(false)) {
+            self.queued.clear();
+        } else if self.queued.iter().all(|ticket| ticket.result() == Some(true)) {
+            self.pending = None;
+            self.queued.clear();
+        }
+    }
 }
 
 pub(super) struct Slot<I: Image>(Mutex<Option<Resident<I>>>);
@@ -143,7 +172,11 @@ impl<I: Image> Slot<I> {
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Resident<I>>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(resident) = slot.as_mut() {
+            resident.poll();
+        }
+        slot
     }
 
     pub(super) fn reset(&self) {
@@ -151,11 +184,11 @@ impl<I: Image> Slot<I> {
     }
 
     fn pending(&self) -> bool {
-        self.lock().as_ref().is_some_and(|p| p.pending.is_some())
+        self.lock().as_ref().is_some_and(Resident::ready)
     }
 
     pub(super) fn stage(&self, image: I, handles: I::Handles, renderer: Renderer) {
-        *self.lock() = Some(Resident { image: Arc::new(image), handles, pending: Some(renderer) });
+        *self.lock() = Some(Resident { image: Arc::new(image), handles, pending: Some(renderer), queued: Vec::new() });
     }
 
     fn capture(&self, m: &Memory, layers: usize) -> Result<Arc<I>> {
@@ -163,7 +196,7 @@ impl<I: Image> Slot<I> {
         let mut current = self.lock();
         if let Some(p) = current.as_mut().filter(|p| p.handles == handles) {
             #[cfg(feature = "dev")]
-            if p.pending.is_some() {
+            if p.ready() {
                 let reference = I::read(m, layers)?;
                 if *p.image != reference {
                     // Inline recovery must use the last completed native fill.
@@ -178,7 +211,7 @@ impl<I: Image> Slot<I> {
         // retain an old target if reading the new source fails.
         *current = None;
         let image = Arc::new(I::read(m, layers)?);
-        *current = Some(Resident { image: image.clone(), handles, pending: None });
+        *current = Some(Resident { image: image.clone(), handles, pending: None, queued: Vec::new() });
         Ok(image)
     }
 
@@ -188,23 +221,24 @@ impl<I: Image> Slot<I> {
         self.submit_with(image, |renderer, texture, size, pixels| renderer.upload(m, texture, size, pixels))
     }
 
-    fn submit_with(&self, image: &Arc<I>, mut upload: impl FnMut(Renderer, Texture, Extent, &[u8]) -> Result<()>) -> Result<()> {
+    fn submit_with(&self, image: &Arc<I>, mut upload: impl FnMut(Renderer, Texture, Extent, &[u8]) -> Result<Ticket>) -> Result<()> {
         let matches = |p: &&mut Resident<I>| Arc::ptr_eq(&p.image, image);
         let stale = || format!("{} superseded", I::NAME);
         let (renderer, handles) = {
             let mut current = self.lock();
             let p = current.as_mut().filter(matches).ok_or_else(stale)?;
-            let Some(renderer) = p.pending else { return Ok(()) };
+            let Some(renderer) = p.pending.filter(|_| p.ready()) else { return Ok(()) };
             (renderer, p.handles)
         };
+        let mut queued = Vec::new();
         image.upload(handles, |texture, size, pixels| {
-            upload(renderer, texture, size, pixels).map_err(|e| format!("{}: {e}", I::NAME))?;
+            queued.push(upload(renderer, texture, size, pixels).map_err(|e| format!("{}: {e}", I::NAME))?);
             // A device release during the first call retires the second
             // destination too. Do not enter the driver with that handle.
             self.lock().as_mut().filter(matches).ok_or_else(stale)?;
             Ok(())
         })?;
-        self.lock().as_mut().filter(matches).ok_or_else(stale)?.pending = None;
+        self.lock().as_mut().filter(matches).ok_or_else(stale)?.queued = queued;
         Ok(())
     }
 
@@ -215,7 +249,7 @@ impl<I: Image> Slot<I> {
     }
 
     pub(super) fn flush_inline(&self, m: &Memory) {
-        let image = self.lock().as_ref().and_then(|p| p.pending.map(|_| p.image.clone()));
+        let image = self.lock().as_ref().filter(|p| p.ready()).map(|p| p.image.clone());
         if let Some(image) = image {
             if let Err(e) = self.submit(m, &image) {
                 log_once!("drawing: inline map texture upload failed: {e}");
@@ -338,7 +372,7 @@ mod tests {
         slot.submit_with(&new, |r, t, _, _| {
             assert_eq!(r.0, 3);
             assert_eq!(t, Texture(5));
-            Ok(())
+            Ok(Ticket::default())
         })
         .unwrap();
         assert!(!slot.pending());
@@ -347,13 +381,44 @@ mod tests {
         assert!(slot
             .submit_with(&old, |_, _, _, _| {
                 stage();
-                Ok(())
+                Ok(Ticket::default())
             })
             .is_err());
         assert!(slot.pending());
         slot.reset();
         assert!(!slot.pending());
         assert!(slot.submit_with(&new, |_, _, _, _| panic!("submitted to a retired texture")).is_err());
+    }
+
+    #[test]
+    fn keep_both_weather_images_until_the_device_confirms_both_copies() {
+        let slot = Slot::<weather::Image>::new();
+        let handles = weather::Handles { fog: Texture(1), mud: Texture(2) };
+        slot.stage(weather::Image::default(), handles, Renderer(3));
+        let image = slot.lock().as_ref().unwrap().image.clone();
+        let mut reports = Vec::new();
+        slot.submit_with(&image, |_, _, _, _| {
+            let (ticket, report) = Ticket::deferred();
+            reports.push(report);
+            Ok(ticket)
+        })
+        .unwrap();
+        slot.retire_uploaded();
+        slot.submit_with(&image, |_, _, _, _| panic!("duplicated in-flight transfer")).unwrap();
+        assert!(!slot.pending());
+        for (report, success) in reports.into_iter().zip([true, false]) {
+            report(success);
+        }
+        assert!(slot.pending());
+        let mut retried = Vec::new();
+        slot.submit_with(&image, |_, texture, _, _| {
+            retried.push(texture);
+            Ok(Ticket::default())
+        })
+        .unwrap();
+        assert_eq!(retried, [handles.fog, handles.mud]);
+        slot.retire_uploaded();
+        assert!(slot.lock().is_none());
     }
 
     #[test]
@@ -372,14 +437,14 @@ mod tests {
                 if target == handles.mud {
                     return Err("device lost".into());
                 }
-                Ok(())
+                Ok(Ticket::default())
             })
             .is_err());
         slot.retire_uploaded();
         assert!(slot.pending());
         slot.submit_with(&image, |_, target, _, _| {
             calls.push(target);
-            Ok(())
+            Ok(Ticket::default())
         })
         .unwrap();
         assert_eq!(calls, [handles.fog, handles.mud, handles.fog, handles.mud]);
@@ -390,7 +455,7 @@ mod tests {
             .submit_with(&next, |_, target, _, _| {
                 assert_eq!(target, handles.fog);
                 slot.reset();
-                Ok(())
+                Ok(Ticket::default())
             })
             .is_err());
         assert!(!slot.pending());

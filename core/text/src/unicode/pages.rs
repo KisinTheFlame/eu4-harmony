@@ -40,7 +40,12 @@ const NAMES: u8 = 2;
 pub trait Texture: Sized {
     /// Writes `width` × `height` pixels at (x, y), given as rows of A8R8G8B8
     /// pixels.
-    fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: &[u8]) -> eu4_harmony_core_base::Result<()>;
+    fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: Vec<u8>) -> eu4_harmony_core_base::Result<()>;
+    /// Retry writes that failed after the glyph's placement was committed.
+    /// True when the texture needs fresh mip levels.
+    fn retry_uploads(&mut self) -> bool {
+        false
+    }
     /// A texture of `size` (width, height) holding this one's pixels of
     /// `drawn`, its top left, where they are.
     fn grown(&self, drawn: (u32, u32), size: (u32, u32)) -> eu4_harmony_core_base::Result<Self>;
@@ -217,7 +222,7 @@ impl<T: Texture> Page<T> {
                 }
                 return Err(DrawError::NoRoom);
             };
-            if let Err(e) = self.texture.put(placed.x, placed.y, width, height, &pixels) {
+            if let Err(e) = self.texture.put(placed.x, placed.y, width, height, pixels) {
                 self.atlas.undo(placed);
                 if !std::mem::replace(&mut self.upload_failed, true) {
                     log!("fill: cannot write a glyph: {e}");
@@ -667,6 +672,15 @@ impl<T: Texture, L> Pages<T, L> {
         Ok(())
     }
 
+    pub fn retry_uploads(&mut self) {
+        for (page, _) in self.pages.values_mut() {
+            if page.texture.retry_uploads() {
+                page.mips_stale = true;
+                self.due |= GROW;
+            }
+        }
+    }
+
     /// Every page asks for room (the test switch `grow-pages`).
     #[cfg(any(test, feature = "dev"))]
     pub fn want_room_everywhere(&mut self) {
@@ -949,11 +963,12 @@ mod tests {
         mips: Cell<u32>,
         fail_put: bool,
         fail_grow: bool,
+        retry_once: bool,
     }
 
     impl Memory {
         fn new((width, height): (u32, u32)) -> Self {
-            Self { width, pixels: vec![0; (width * height) as usize], mips: Cell::new(0), fail_put: false, fail_grow: false }
+            Self { width, pixels: vec![0; (width * height) as usize], mips: Cell::new(0), fail_put: false, fail_grow: false, retry_once: false }
         }
 
         fn at(&self, x: u32, y: u32) -> u8 {
@@ -962,7 +977,7 @@ mod tests {
     }
 
     impl Texture for Memory {
-        fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: &[u8]) -> eu4_harmony_core_base::Result<()> {
+        fn put(&mut self, x: u32, y: u32, width: u32, height: u32, data: Vec<u8>) -> eu4_harmony_core_base::Result<()> {
             if self.fail_put {
                 return Err("device lost".into());
             }
@@ -972,6 +987,10 @@ mod tests {
                 }
             }
             Ok(())
+        }
+
+        fn retry_uploads(&mut self) -> bool {
+            std::mem::take(&mut self.retry_once)
         }
 
         fn grown(&self, (width, height): (u32, u32), size: (u32, u32)) -> eu4_harmony_core_base::Result<Self> {
@@ -1235,6 +1254,23 @@ mod tests {
         glyph(&pages, 'a' as u32, &draws);
         present(&pages, &mut world);
         assert_eq!(pages.lock().texture(WRAPPER).unwrap().mips.get(), 1);
+    }
+
+    #[test]
+    fn a_late_upload_retry_rebuilds_mips_without_placing_the_glyph_again() {
+        let pages = pages((64, 64), None, false);
+        let mut world = World::default();
+        let draws = Cell::new(0);
+        let first = glyph(&pages, 'a' as u32, &draws);
+        present(&pages, &mut world);
+        pages.lock().pages.pages.get_mut(&WRAPPER).unwrap().0.texture.retry_once = true;
+        for _ in 0..2 {
+            pages.lock().retry_uploads();
+            present(&pages, &mut world);
+        }
+        assert_eq!(pages.lock().texture(WRAPPER).unwrap().mips.get(), 2);
+        assert_eq!(glyph(&pages, 'a' as u32, &draws), first);
+        assert_eq!(draws.get(), 1);
     }
 
     #[test]

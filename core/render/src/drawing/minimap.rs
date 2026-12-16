@@ -4,6 +4,7 @@
 //! sprite. Only updates of an existing texture may wait for drawing.
 use super::textures::{Extent, Renderer, Texture, TEXEL_BYTES, UPDATE_TEXTURE};
 use super::{APP, APP_IDLER};
+use crate::d3d9::uploads::Ticket;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{application::SCRATCH_BYTES, InGameIdler};
@@ -95,23 +96,33 @@ struct Target {
 }
 
 impl Target {
-    fn upload(self, m: &Memory, image: &Image) -> Result<()> {
+    fn upload(self, m: &Memory, image: &Image) -> Result<Ticket> {
         if !super::on_main() || self.surface.texture.device(m)? != self.surface.device_texture {
             return Err("minimap destination unavailable".into());
         }
-        self.renderer.upload(m, self.surface.texture, image.size, &image.pixels)?;
+        let ticket = self.renderer.upload(m, self.surface.texture, image.size, &image.pixels)?;
         #[cfg(feature = "dev")]
-        log!("drawing: minimap uploaded, {}x{}", image.size.width, image.size.height);
-        Ok(())
+        log!("drawing: minimap submitted, {}x{}", image.size.width, image.size.height);
+        Ok(ticket)
     }
 }
 
-#[derive(Clone, Copy)]
 enum Transfer {
     Resident(Option<Surface>),
     BeforeDraw(Target),
     Published(Target),
+    Queued(Target, Ticket),
     Retry(Target),
+}
+
+impl Transfer {
+    fn ordered_surface(&self) -> Option<Surface> {
+        match self {
+            Self::Resident(surface) => *surface,
+            Self::Queued(target, _) => Some(target.surface),
+            _ => None,
+        }
+    }
 }
 
 struct Current {
@@ -146,7 +157,15 @@ struct Store(Mutex<State>);
 
 impl Store {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = state.current.as_mut() {
+            if let Transfer::Queued(target, ref ticket) = c.transfer {
+                if let Some(success) = ticket.result() {
+                    c.transfer = if success { Transfer::Resident(Some(target.surface)) } else { Transfer::Retry(target) };
+                }
+            }
+        }
+        state
     }
 
     fn replace(&self, widget: usize, image: Image, transfer: Transfer) {
@@ -155,13 +174,12 @@ impl Store {
         // A command-only turn can redraw the minimap before dispatching
         // the next day. Keep the previous frame and its resident pixels
         // together until a world frame actually publishes the new image.
-        if let Transfer::BeforeDraw(target) = transfer {
+        if let Transfer::BeforeDraw(target) = next.transfer {
             if !state.changed
-                && state.current.as_ref().is_some_and(|old| {
-                    old.widget == widget
-                        && old.image.size == next.image.size
-                        && matches!(old.transfer, Transfer::Resident(Some(surface)) if surface == target.surface)
-                })
+                && state
+                    .current
+                    .as_ref()
+                    .is_some_and(|old| old.widget == widget && old.image.size == next.image.size && old.transfer.ordered_surface() == Some(target.surface))
             {
                 state.staged = Some(next);
                 return;
@@ -189,21 +207,20 @@ impl Store {
         }))
     }
 
-    fn submit(&self, frame: &Snapshot, upload: impl FnOnce(Target, &Image) -> Result<()>) -> Result<()> {
+    fn submit(&self, frame: &Snapshot, upload: impl FnOnce(Target, &Image) -> Result<Ticket>) -> Result<()> {
         let Some(image) = &frame.0 else {
             return if self.lock().current.is_none() { Ok(()) } else { Err("minimap appeared after publication".into()) };
         };
         let matches = |c: &&Current| Arc::ptr_eq(&c.image, image);
-        let transfer = self.lock().current.as_ref().filter(matches).ok_or("minimap superseded")?.transfer;
-        let target = match transfer {
-            Transfer::Resident(_) => return Ok(()),
+        let target = match self.lock().current.as_ref().filter(matches).ok_or("minimap superseded")?.transfer {
+            Transfer::Resident(_) | Transfer::Queued(..) => return Ok(()),
             Transfer::BeforeDraw(t) | Transfer::Published(t) | Transfer::Retry(t) => t,
         };
         let result = upload(target, image);
         let mut state = self.lock();
         let current = state.current.as_mut().filter(|c| Arc::ptr_eq(&c.image, image)).ok_or("minimap retired during upload")?;
-        current.transfer = if result.is_ok() { Transfer::Resident(Some(target.surface)) } else { Transfer::Retry(target) };
-        result
+        current.transfer = Transfer::Queued(target, result.inspect_err(|_| current.transfer = Transfer::Retry(target))?);
+        Ok(())
     }
 
     fn retrying(&self) -> bool {
@@ -215,7 +232,7 @@ impl Store {
         state.promote();
         let current = state.current.as_ref()?;
         match current.transfer {
-            Transfer::Resident(_) => None,
+            Transfer::Resident(_) | Transfer::Queued(..) => None,
             Transfer::Published(_) | Transfer::Retry(_) if unpublished_only => None,
             _ => Some(Snapshot(Some(current.image.clone()))),
         }
@@ -313,8 +330,9 @@ mid_hook! {
         match Image::copy(&m, size, ctx.rdx) {
             Ok(image) => {
                 let action = transfer(&m, widget, Renderer(ctx.rcx), ctx.r8).unwrap_or(Transfer::Resident(None));
+                let deferred = matches!(action, Transfer::BeforeDraw(_));
                 STORE.replace(widget, image, action);
-                if matches!(action, Transfer::BeforeDraw(_)) {
+                if deferred {
                     return Exit::Bind;
                 }
             }
@@ -384,7 +402,7 @@ pub(in crate::drawing) mod tests {
             STORE
                 .submit(&frame, |_, image| {
                     copied.push(image.pixels[0]);
-                    Ok(())
+                    Ok(Ticket::default())
                 })
                 .unwrap();
         });
@@ -438,7 +456,7 @@ pub(in crate::drawing) mod tests {
         store
             .submit(&next, |_, i| {
                 assert_eq!(i.pixels[0], 3);
-                Ok(())
+                Ok(Ticket::default())
             })
             .unwrap();
         store.submit(&next, |_, _| panic!("duplicate upload")).unwrap();
@@ -485,6 +503,31 @@ pub(in crate::drawing) mod tests {
     }
 
     #[test]
+    fn retired_minimap_cannot_report_failure_for_a_replacement() {
+        let store = Store::default();
+        store.replace(3, image(1), Transfer::BeforeDraw(target()));
+        let first = store.capture();
+        let (ticket, report) = Ticket::deferred();
+        store.submit(&first, |_, _| Ok(ticket)).unwrap();
+        store.submit(&first, |_, _| panic!("duplicate upload")).unwrap();
+        store.replace(3, image(2), Transfer::BeforeDraw(target()));
+        let second = store.capture();
+        report(false);
+        assert!(!store.retrying());
+        let (ticket, report) = Ticket::deferred();
+        store.submit(&second, |_, _| Ok(ticket)).unwrap();
+        report(false);
+        assert!(store.retrying());
+        store
+            .submit(&second, |_, image| {
+                assert_eq!(image.pixels[0], 2);
+                Ok(Ticket::default())
+            })
+            .unwrap();
+        assert!(!store.retrying());
+    }
+
+    #[test]
     fn latest_full_redraw_wins_and_repeated_draws_do_not_upload_again() {
         let store = Store::default();
         store.replace(3, image(1), Transfer::BeforeDraw(target()));
@@ -499,7 +542,7 @@ pub(in crate::drawing) mod tests {
                 calls += 1;
                 assert_eq!(t.renderer.0, 19);
                 assert_eq!(i.pixels, [2, 23, 71, 255]);
-                Ok(())
+                Ok(Ticket::default())
             })
             .unwrap();
         assert_eq!(calls, 1);
@@ -520,7 +563,7 @@ pub(in crate::drawing) mod tests {
         store
             .submit(&retry, |_, i| {
                 assert_eq!(i.pixels, [7, 23, 71, 255]);
-                Ok(())
+                Ok(Ticket::default())
             })
             .unwrap();
         assert!(!store.retrying());
@@ -536,7 +579,7 @@ pub(in crate::drawing) mod tests {
             .submit(&old, |_, _| {
                 store.retire(3);
                 store.replace(4, image(7), Transfer::BeforeDraw(target()));
-                Ok(())
+                Ok(Ticket::default())
             })
             .is_err());
         store.retire(3);

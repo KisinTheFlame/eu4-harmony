@@ -68,7 +68,7 @@ impl Slot {
 struct Mailbox {
     slot: Slot,
     next: u64,
-    draining: bool,
+    drains: usize,
     asked: Option<Instant>,
     retried: bool,
     yields: u64,
@@ -93,7 +93,7 @@ pub(super) struct Executor {
 impl Executor {
     pub(super) const fn new() -> Self {
         Self {
-            mailbox: Mutex::new(Mailbox { slot: Slot::Ready(None), next: 0, draining: false, asked: None, retried: false, yields: 0, latency: Duration::ZERO }),
+            mailbox: Mutex::new(Mailbox { slot: Slot::Ready(None), next: 0, drains: 0, asked: None, retried: false, yields: 0, latency: Duration::ZERO }),
             worker: Condvar::new(),
             wake: OnceLock::new(),
             input: AtomicBool::new(false),
@@ -165,7 +165,7 @@ impl Executor {
     /// through that checkpoint or a completed batch awaiting its receipt.
     pub(super) fn can_pace_idle(&self) -> bool {
         let m = self.lock();
-        !m.draining && matches!(m.slot, Slot::Ready(None))
+        m.drains == 0 && matches!(m.slot, Slot::Ready(None))
     }
 
     pub(super) fn can_lend(&self) -> bool {
@@ -176,7 +176,7 @@ impl Executor {
     /// of intervening draws, including an entire non-yielding native phase.
     pub(super) fn poll(&self, needs_frame: bool) -> Access {
         let mut m = self.lock();
-        if m.draining {
+        if m.drains != 0 {
             return Access::Unavailable;
         }
         match m.slot {
@@ -225,7 +225,7 @@ impl Executor {
 
     fn submit(&self, work: Work) -> Result<(), Work> {
         let mut m = self.lock();
-        if m.draining || !matches!(m.slot, Slot::Ready(None)) {
+        if m.drains != 0 || !matches!(m.slot, Slot::Ready(None)) {
             return Err(work);
         }
         m.retried = false;
@@ -277,7 +277,7 @@ impl Executor {
         presentation.leave_simulation();
         {
             let mut m = self.lock();
-            if let (Some(since), false, Slot::Running(r)) = (m.asked.take(), m.draining, &m.slot) {
+            if let (Some(since), 0, Slot::Running(r)) = (m.asked.take(), m.drains, &m.slot) {
                 let r = *r;
                 let loan = Loan(m.issue());
                 m.yields += 1;
@@ -319,7 +319,9 @@ impl Executor {
         if matches!(m.slot, Slot::Stopped) {
             return;
         }
-        m.draining = true;
+        // Synchronous window dispatch can reenter through another
+        // transition. Only the last drain may reopen the mailbox.
+        m.drains += 1;
         self.requested.store(false, Ordering::Release);
         m.asked = None;
         loop {
@@ -327,6 +329,7 @@ impl Executor {
                 Slot::Offered(r, _) => self.resume(&mut m, r),
                 Slot::Borrowed(r, _) if on_main => self.resume(&mut m, r),
                 Slot::Ready(_) | Slot::Stopped => break,
+                _ if on_main => m = crate::window_input::wait_for_worker(&self.worker, m, || self.lock()),
                 _ => m = self.wait(m),
             }
         }
@@ -335,7 +338,7 @@ impl Executor {
         } else if reset_world && !matches!(m.slot, Slot::Stopped) {
             m.slot = Slot::Ready(None);
         }
-        m.draining = false;
+        m.drains -= 1;
         if reset_world || stop {
             self.input.store(false, Ordering::Release);
         }

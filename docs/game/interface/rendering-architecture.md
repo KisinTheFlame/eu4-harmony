@@ -14,6 +14,7 @@
 | Slot | DX9 function | What |
 | --- | --- | --- |
 | `0x1fd12d8` | `0x16d8ed0` | Make the device |
+| `0x1fd12e8` | `0x16d96f0` | Release the device |
 | `0x1fd12e0` | `0x16d8e20` | Is the device lost |
 | `0x1fd1308`, `0x1fd12f8`, `0x1fd12f0` | `0x16d4bb0`, `0x16d4a40`, `0x16d4b20` | Before, during and after a device reset |
 | `0x1fd1290`, `0x1fd1298` | `0x16d4e00`, `0x16d4e50` | BeginScene, EndScene |
@@ -55,6 +56,8 @@ The main menu's frame draws the same way, without units and overlays. The mouse 
 
 For 1.37.5 on DX9. The renderer at graphics `+0x88` contains the device at renderer `+8`. Graphics construction (`0x14d9a20`) publishes the graphics pointer, calls the device factory at `0x1fd12d8` (two call sites) and uses the same restoration routine as a successful reset. The DX9 factory `0x16d8ed0` has paths for both Direct3D 9Ex and 9. The [application's normal exit](../program/startup.md) can skip graphics destruction. When the destructor `0x14dad30` does run, it calls slot `0x1fd12e8` (DX9 `0x16d96f0`) and clears the graphics global.
 
+Both calls in the factory pass behavior flags `0x44` (hardware vertex processing and `D3DCREATE_MULTITHREADED`). The 9Ex path sets the flags at `0x16d911f` and the 9 path at `0x16d9177`. The returned renderer and the success byte at the second argument are separate outputs. A non-null renderer alone does not establish successful creation.
+
 The six direct calls found to `0x14df050` are in `0x8183b0`, `0x10d4390`, `0x1179740`, `0x11bb450`, `0x11bb4f0` and `0x1256e20`. The device test `0x16d8e20` maps success to 0, D3DERR_DEVICENOTRESET to 2 and other nonzero results to 1.
 
 | Input to the check | Effect on graphics state and return |
@@ -80,7 +83,42 @@ DX9 Present (`0x16d4db0`) writes renderer `+0x132` and returns zero on failure o
 | `0x470ab7` | Cursor managers `0x470860` and `0x4708d0` call `0x470980`. With `0x233ff4f` set and the required GUI objects present, its show branch draws the second GUI tree and can present. See [cursor handling](input.md). |
 | `0x10b38da` | `0x10b3600` with a nonzero third argument and a loading texture draws the first GUI tree in a scene and can present. With a zero third argument it calls the font's `+0x50` method instead. The canal call at `0x78f0b9` passes zero. |
 | `0x11798a8`, `0x11bb4d3`, `0x12579f2` | Separate tails in `0x1179740`, `0x11bb450` and `0x1256e20` after their own scene operations. All three check and update graphics `+0x530`. |
-| `0x15a73a0` | The shadow path `0x10a55c0` → `0x15a7020` can call Present when `0x233ff2a` is set, before restoring its render target. This branch ignores the returned byte. Its use in ordinary play is unverified. |
+| `0x15a73a0` | The shadow path `0x10a55c0` → `0x15a7020` can call Present when `0x233ff2a` is set. It resumes at `0x15a73a6` to restore its render target and ignores the returned byte. Its use in ordinary play is unverified. |
+
+## Resource updates and copies
+
+Several DX9 slots change an existing resource through its own COM interface or through D3DX. Recording only the device's state setters and draw calls misses these writes. In particular a [font buffer](gui-drawing.md#string-lifetime-and-vertex-reuse) can supply one draw and then take new vertices before the next draw.
+
+| Slot | DX9 function | Operation |
+| --- | --- | --- |
+| `0x1fd1190` | `0x16d6640` | Write a vertex buffer at the byte offset in argument 5. A negative count takes the full capacity. Otherwise take the smaller of count and capacity. |
+| `0x1fd1318` | `0x16d66f0` | Concatenate segments from parallel pointer and vertex-count arrays. Arguments 5–7 supply segment count, byte offset and lock mode. The lock size caps the total at capacity, but the copy loop uses the individual counts unchanged. |
+| `0x1fd1278` | `0x16d7030` | Write two-byte indices at offset zero. A count of zero or less takes the entire index buffer. |
+| `0x1fd1378` | `0x16d7e70` | Get mip level zero, call `D3DXLoadSurfaceFromMemory` through `0x1b670d8` and release the surface. The source format is fixed at `D3DFMT_A8R8G8B8` even though the pitch is width times argument 5. |
+| `0x1fd1288` | `0x16d8820` | Get render target zero, then use `StretchRect` to copy it into the destination texture's first level. |
+| `0x1fd1358` | `0x16d88c0` | Copy between textures with `StretchRect`. Prefer the source surface at wrapper `+0x18` when present, otherwise use its first level and skip a self-copy. |
+| `0x1fd11f8` | `0x16d50e0` | Lazily create a line object at renderer `+0x1c8`. Set width, begin, draw the point array with the packed color, then end. |
+| `0x1fd1340`, `0x1fd1158` | `0x16d9750`, `0x16da460` | Save a copy of the back buffer or a texture through D3DX. Both need the results of earlier drawing. These are separate from [Harmony's screenshot](screenshots.md). |
+
+All three buffer writers test usage bit `0x200`. When set, mode 1 selects discard and other modes select no-overwrite. Otherwise the lock flags are zero. The native writers return no copy result to the caller.
+
+The line helper takes a width in XMM2, a pointer to pairs of floats in R9 and four color floats through the fifth argument. It multiplies each channel by 255 and truncates before packing ARGB. The calls at `0x6ebf25`, `0x141441c` and `0x14144a8` pass 5, 1 and 50 points respectively. Harmony copies only the indicated points and uses a private line object created through `0x1b67108` on the drawing thread. The native screenshot calls at `0x81231f` and `0x10d99f4` and the texture save path through `0x10c9f66` instead need an immediate result. They finish pending work before the original file operations run on the caller.
+
+## Device commands in Harmony
+
+With the drawing speed-up active on DX9, [Harmony records device commands](../../adr/2026-12-16-record-device-commands-for-the-drawing-thread.md) below the native renderer's caches. After successful creation the renderer's `+8` holds a [private device view](../../../core/render/src/d3d9/front.rs). The real device and its method table stay intact. A resource's `GetDevice` still returns the real interface. This matters for [font page writes and text alignment](font-textures.md#threads).
+
+The producer runs the native scene, including all calls back into the GUI and all changes to the renderer's cached bindings. It tracks scene nesting, render target zero, the viewport and the first four vertex shader constant registers. This lets a nested BeginScene fail immediately, a target switch reset the viewport and a text lookup read the projection just set for its target even when the device is still working on an earlier view.
+
+The [ordered stream](../../../core/render/src/d3d9/stream.rs) retains the actual COM resources and copies the payload of each update. It can seal a batch before Present when the recording reaches 16 MiB. A single larger transfer stays intact. The [scheduler](../day/frame-scheduling.md#off-main-thread-single-player-simulation) limits outstanding batches. A write that cannot be recorded safely, such as a texture source with a different pixel stride, waits for outstanding work before running inline. The native renderer can omit unchanged bindings and later frames can sample earlier writes. A held frame therefore flushes recorded changes even when it skips presentation.
+
+The [framework UI](../../../core/framework_ui/src/d3d9.rs) contributes geometry, clip rectangles and an immutable version of its font page. The drawing thread owns the corresponding state block and dynamic texture. Commands for late tooltips follow the framework UI and precede [screenshot readback](screenshots.md). The loading thread bypasses these main-thread steps.
+
+The return byte from a queued Present means the stream accepted the frame. The drawing thread calls the real device and reports the HRESULT. The main thread collects [completed results](../../../core/render/src/present/submission.rs) at application frame entry when it can acquire the presentation lock, and at transitions. It updates renderer `+0x132`. A failed ordinary or loading presentation can clear graphics `+0x530` before the application reads the graphics pointer at `0x14c26b3` and the status byte at `0x14c26c6`. The shadow call cannot change this byte. A later success leaves the native device check in charge of restoring it. Only an unattended window accepts occlusion as success.
+
+Invalidation drains the stream and retires dependent resources even if no device Reset follows. The actual Reset stops playback and clears recorded state. Playback resumes only on success. The game retains ownership of the final device reference. The framework detaches its view before native release or on early exit.
+
+A [synchronous window message](../day/frame-scheduling.md#off-main-thread-single-player-simulation) can retire the device during a wait. The [queue](../../../core/render/src/d3d9/stream/queue.rs) checks its generation after waking and checks for newly recorded commands before it reports an empty stream. If the generation changed, a waiting device call must abandon its old arguments even if a new device is already available.
 
 ## World inputs inside drawing
 

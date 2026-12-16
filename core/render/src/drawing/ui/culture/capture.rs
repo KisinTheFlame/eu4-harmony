@@ -1,19 +1,15 @@
 //! Only the game thread sees countries, province lists or vtables.
-use super::{Core, Id, Input, Owned, CULTURE};
+use super::{Core, Id, Input, Owned};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::containers::{self, MOST};
-use eu4_harmony_core_native::memory::{hooked_memory, Memory};
+use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{list, Country, Province, World};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::collections::HashMap;
 
 const EFFECTIVE: GameFunction<1> = GameFunction::at(0x2fc810);
-const MECHANIC: GameFunction<1> = GameFunction::at(0x7b30d0);
 const OTHER: GameFunction<2> = GameFunction::at(0x2fc470);
 const ASSIMILATED: GameFunction<2> = GameFunction::at(0x2fc600);
-const RULES: usize = 0x38;
-const PAGE_COUNT: usize = 0x928;
-const COUNTRY_COUNT: usize = 0x1358;
 const CORE_HEAD: usize = 0x1378;
 const PROMOTED: usize = 0x1230;
 const GROUP: usize = 0x88;
@@ -21,9 +17,6 @@ const MEMBERS: usize = 0x10;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(MECHANIC, "40 53 48 83 ec 60 48 8b 99 d0 01 00 00 48 85 db", "government assimilation rule"),
-        Point::keep(0xf399aa, "48 8b 88 20 14 00 00 48 85 c9 74 1c 48 83 c1 38 e8 11 97 87 ff 83 78 14 00 74 0d", "choose the government cultures window").uses(&[Country::GOVERNMENT, RULES, containers::ARRAY_COUNT]),
-        Point::keep(0xf3a352, "41 8b 86 58 13 00 00 41 39 87 28 09 00 00 0f 84 f7 04 00 00 41 89 87 28 09 00 00", "assimilation refresh gate").uses(&[COUNTRY_COUNT, PAGE_COUNT]),
         Point::keep(EFFECTIVE, "48 89 5c 24 08 57 48 83 ec 20", "country's effective culture group"),
         Point::keep(0xf39c38, "49 8b cd e8 d0 2b 3c ff 48 8b d8 48 8b 10 48 8b c8 ff 52 40", "effective culture group validity").uses(&[Province::VALID]),
         Point::keep(0xf39c62, "48 8b 5b 10", "effective culture group's first member").uses(&[MEMBERS]),
@@ -39,39 +32,6 @@ pub(super) fn points() -> Vec<Point> {
 pub(super) enum Mode {
     Ordinary,
     Assimilation,
-}
-
-fn ordinary(m: &Memory, country: Country) -> Result<bool> {
-    let government = country.government(m)?;
-    if government == 0 {
-        // A hidden page can skip its refresh. Do not instantiate the
-        // effective group's fallback government on a speculative read.
-        return Ok(false);
-    }
-    let rule = MECHANIC.call(m, [government + RULES])?;
-    Ok(m.i32(rule + containers::ARRAY_COUNT)? == 0)
-}
-
-pub(super) fn prefetch(addr: usize) {
-    if !CULTURE.cold() {
-        return;
-    }
-    let m = hooked_memory();
-    let Some(country) = Country::from_addr(addr) else { return };
-    // The page may change countries or choose another child before use.
-    // Never cache a country, the page, or even the local reverse map.
-    if ordinary(&m, country).unwrap_or(false) {
-        if let Ok(snapshot) = capture(&m, Mode::Ordinary, country) {
-            CULTURE.prefetch(snapshot.input, super::super::active);
-        }
-    }
-}
-
-pub(super) fn assimilation(m: &Memory, page: usize, country: Country) -> Result<Option<Input>> {
-    if m.i32(page + PAGE_COUNT)? == m.i32(country.addr() + COUNTRY_COUNT)? {
-        return Ok(None);
-    }
-    Ok(Some(capture(m, Mode::Assimilation, country)?.input))
 }
 
 pub(super) struct Snapshot {
@@ -196,30 +156,6 @@ pub(super) fn verify(m: &Memory, mode: Mode, country: Country, table: usize, pai
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_absent_government_never_calls_the_rule_lookup() {
-        let m = Memory { base: 0 };
-        let bytes = vec![0u8; Country::GOVERNMENT + size_of::<usize>()];
-        let country = Country::from_addr(bytes.as_ptr() as usize).unwrap();
-        assert!(!ordinary(&m, country).unwrap());
-    }
-
-    #[test]
-    fn an_unchanged_gate_skips_capture_even_after_switching_countries() {
-        let m = Memory { base: 0 };
-        let mut page = vec![0u8; PAGE_COUNT + 4];
-        let mut a = vec![0u8; COUNTRY_COUNT + 4];
-        let mut b = a.clone();
-        for count in [0i32, 54, -1] {
-            page[PAGE_COUNT..].copy_from_slice(&count.to_le_bytes());
-            for bytes in [&mut a, &mut b] {
-                bytes[COUNTRY_COUNT..].copy_from_slice(&count.to_le_bytes());
-                let country = Country::from_addr(bytes.as_ptr() as usize).unwrap();
-                assert!(assimilation(&m, page.as_ptr() as usize, country).unwrap().is_none());
-            }
-        }
-    }
 
     #[test]
     fn province_ids_must_be_inside_the_current_world_before_any_virtual_call() {

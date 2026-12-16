@@ -6,10 +6,25 @@
 //! depend on `dev`.
 use super::memory::Memory;
 
-/// Opaque token carried across a frame's `Present` call for performance timing.
-/// Its payload lives inside `dev::performance`, never leaked across this seam.
+/// The attribution of a finished frame travels with it to the device thread.
+/// Generation zero means the producer was outside a collection window.
 #[cfg(feature = "dev")]
-pub struct Submission(pub bool);
+#[derive(Default)]
+pub struct SealedSubmission {
+    pub generation: u64,
+    pub update: Option<u64>,
+}
+
+#[cfg(not(feature = "dev"))]
+pub struct SealedSubmission;
+
+/// Only the device call is timed. Queueing and replay precede this token.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+pub struct Submission {
+    pub sealed: SealedSubmission,
+    pub began: Option<std::time::Instant>,
+}
 
 #[cfg(not(feature = "dev"))]
 pub struct Submission;
@@ -31,7 +46,9 @@ pub struct DrawingProbes {
 pub struct PerformanceProbes {
     pub frame_prepared: fn(),
     pub frame_invalidated: fn(),
-    pub submission_begins: fn() -> Submission,
+    pub seal_submission: fn() -> SealedSubmission,
+    pub replay_begins: fn(),
+    pub begin_sealed_submission: fn(SealedSubmission) -> Submission,
     pub submission_ends: fn(Submission, bool, bool),
     pub input_pumped: fn(u32, usize),
     pub device_reset: fn(),
@@ -143,13 +160,38 @@ pub fn drawing_frame_ends(watched: bool) {
 pub fn drawing_frame_ends(_watched: bool) {}
 
 #[cfg(feature = "dev")]
-pub fn submission_begins() -> Submission {
-    PERFORMANCE.get().map_or(Submission(false), |h| (h.submission_begins)())
+pub fn seal_submission() -> SealedSubmission {
+    PERFORMANCE.get().map_or_else(SealedSubmission::default, |h| (h.seal_submission)())
 }
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
-pub fn submission_begins() -> Submission {
+pub fn seal_submission() -> SealedSubmission {
+    SealedSubmission
+}
+
+#[cfg(feature = "dev")]
+pub fn replay_begins() {
+    if let Some(h) = PERFORMANCE.get() {
+        (h.replay_begins)();
+    }
+}
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub fn replay_begins() {}
+
+#[cfg(feature = "dev")]
+pub fn begin_sealed_submission(sealed: SealedSubmission) -> Submission {
+    PERFORMANCE.get().map_or_else(Submission::default, |h| (h.begin_sealed_submission)(sealed))
+}
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub fn begin_sealed_submission(_sealed: SealedSubmission) -> Submission {
     Submission
+}
+
+#[inline]
+pub fn submission_begins() -> Submission {
+    begin_sealed_submission(seal_submission())
 }
 
 #[cfg(feature = "dev")]

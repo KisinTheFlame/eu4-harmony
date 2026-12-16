@@ -1,21 +1,13 @@
 use super::*;
 
 #[test]
-fn construction_has_only_one_chance_to_collect() {
-    let page = Page::new();
+fn first_collection_is_ready_in_the_constructor_and_revoked_on_reset() {
+    let page = super::super::Page::new();
     let input = |culture| Input::Assimilation(vec![Owned { culture: Id(culture), group: Id(1), colonial: false }]);
-    let collect = |culture| rows(&page, input(culture), Some(|| true));
-    assert_eq!(collect(1), None);
-    page.compute(|_| panic!("an empty slot must stay empty"));
-
-    page.prefetch(input(1), || true);
-    assert_eq!(collect(1), None);
-    assert_eq!(collect(2), None);
-    page.compute(compute);
-    assert_eq!(collect(1).unwrap().cultures, [Id(1)]);
-    assert_eq!(collect(2), None);
-    page.compute(|_| panic!("a miss must not queue a second calculation"));
-    assert_eq!(rows(&page, input(1), Some(|| false)), None);
+    let collect = |culture, current| page.resolve(input(culture), || current, compute);
+    assert_eq!(collect(1, true).unwrap().cultures, [Id(1)]);
+    assert_eq!(collect(1, false), None);
+    assert_eq!(collect(2, true).unwrap().cultures, [Id(2)]);
 }
 
 fn core(id: u32, owned: bool, in_group: bool) -> Core {
@@ -61,7 +53,7 @@ fn assimilation_keeps_first_non_colonial_occurrence_of_each_culture_and_group() 
 }
 
 #[test]
-fn the_worker_handles_modded_lists_beyond_both_inline_capacities() {
+fn collection_handles_modded_lists_beyond_both_inline_capacities() {
     let input = Input::Assimilation((0..501).rev().map(|i| Owned { culture: Id(i), group: Id(i / 2), colonial: false }).collect());
     let output = compute(&input);
     assert_eq!(output.cultures, (0..501).rev().map(Id).collect::<Vec<_>>());

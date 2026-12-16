@@ -4,10 +4,8 @@
 //! window, and in the main menu and the in-game menu the corner bar that opens
 //! them.
 //!
-//! [`frame`] runs once a frame on the main thread or the drawing thread, just
-//! before the game presents (`hook`); the window procedure ([`input`]) hands
-//! it the mouse and keyboard on the window's thread. The two share it under a
-//! lock.
+//! [`frame`] and the window procedure ([`input`]) share the UI under a lock.
+//! Only the resulting geometry and glyph coverage reach the drawing thread.
 #[macro_use]
 extern crate eu4_harmony_core_base;
 
@@ -284,13 +282,8 @@ struct Shell<H: UiHost> {
 
 struct FrameworkUi {
     font: text::UiFont,
-    backend: d3d9::Backend,
     shell: Shell<LiveHost>,
 }
-
-// Its Direct3D objects are used only on the main thread; DirectWrite, which
-// the window's thread reaches through the font, is free-threaded.
-unsafe impl Send for FrameworkUi {}
 
 static UI: Mutex<Option<FrameworkUi>> = Mutex::new(None);
 static FAILED: AtomicBool = AtomicBool::new(false);
@@ -1253,7 +1246,7 @@ impl FrameworkUi {
     fn new() -> eu4_harmony_core_base::Result<Self> {
         let ui_settings = Settings { language: Some(lang::ui()), ..settings::current() };
         let font = text::UiFont::for_settings(&ui_settings)?;
-        Ok(Self { font, backend: d3d9::Backend::default(), shell: Shell::new(LiveHost::new()) })
+        Ok(Self { font, shell: Shell::new(LiveHost::new()) })
     }
 
     fn sync_font_language(&self) {
@@ -1283,7 +1276,7 @@ pub fn handle_input(event: input::Event) -> bool {
     taken
 }
 
-/// Draws the framework UI on `device` (an `IDirect3DDevice9*`); called on the
+/// Prepares the framework UI for `device` (an `IDirect3DDevice9*`); called on the
 /// main thread once a frame, after the game's scene has ended, just before it
 /// presents. `scale` is the game's clamped GUI scale and `in_game_menu` says
 /// whether the pause/ESC menu is currently open.
@@ -1323,17 +1316,20 @@ pub unsafe fn frame(device: *mut c_void, scale: f32, in_game_menu: bool, frame: 
     ui.sync_font_language();
     MODAL.store(ui.shell.modal(), Ordering::Relaxed);
     let commands = ui.shell.commands(&ui.font);
-    if let Err(e) = unsafe { ui.backend.draw(device, &ui.font, &commands, scale) } {
-        log!("framework UI draw failed: {e}");
-        ui.backend.release();
+    if commands.is_empty() {
+        return;
+    }
+    let overlay = unsafe { d3d9::prepare(device, &ui.font, &commands, scale) };
+    drop(guard);
+    match overlay {
+        Ok(overlay) => unsafe { d3d9::submit(device, overlay) },
+        Err(e) => log!("framework UI preparation failed: {e}"),
     }
 }
 
 /// The game is about to reset the device; what lives in its default pool goes.
 pub fn device_reset() {
-    if let Some(ui) = UI.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        ui.backend.release();
-    }
+    d3d9::release();
 }
 
 /// Read-only inspection of the live framework UI layout and state for

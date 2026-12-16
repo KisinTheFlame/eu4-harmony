@@ -1,5 +1,21 @@
-//! Direct3D 9 device primitives owned by the `render` node: viewport query,
-//! explicit `Present`, and the last presented device handle.
+//! Direct3D 9 recording interface, ordered drawing thread and device queries.
+pub(crate) mod extras;
+mod fonts;
+pub(crate) mod front;
+mod ops;
+pub mod stream;
+pub(crate) mod uploads;
+
+pub(crate) use front::producer;
+pub use front::real;
+
+pub(crate) fn points() -> Vec<eu4_harmony_core_native::points::Point> {
+    let mut points = front::points();
+    points.extend(uploads::points());
+    points.extend(extras::points());
+    points
+}
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 use windows::core::Interface;
@@ -85,23 +101,13 @@ pub unsafe fn screen(device: *mut c_void) -> (f32, f32) {
     (viewport.Width as f32, viewport.Height as f32)
 }
 
-/// Calls `IDirect3DDevice9::Present` directly so unattended / hidden-start
-/// runs can handle `S_PRESENT_OCCLUDED` without stalling.
-///
-/// # Safety
-/// `device` is null or the game's live `IDirect3DDevice9*`.
-pub(crate) unsafe fn present(device: *mut c_void) -> windows::core::Result<()> {
-    let Some(device) = IDirect3DDevice9::from_raw_borrowed(&device) else { return Ok(()) };
-    device.Present(std::ptr::null(), std::ptr::null(), windows::Win32::Foundation::HWND::default(), std::ptr::null())
-}
-
 /// Simulates a third-party `Present` overlay executing `BeginScene..EndScene`
-/// on the live Direct3D 9 device (developer-build probe for verifying that the
-/// presentation lock remains held through `Present`).
+/// on the live Direct3D 9 device to exercise exclusive access through `Present`.
 ///
 /// # Safety
-/// `device` is null or the game's live `IDirect3DDevice9*`, called on the OS
-/// main thread right before `Present` outside any active scene.
+/// `device` is null or the game's live `IDirect3DDevice9*`. The caller is the
+/// drawing thread or the main thread holding the presentation lock, right
+/// before `Present` outside any active scene.
 #[cfg(feature = "dev")]
 pub unsafe fn overlay_scene_probe(device: *mut c_void) -> windows::core::Result<()> {
     let Some(device) = IDirect3DDevice9::from_raw_borrowed(&device) else { return Ok(()) };

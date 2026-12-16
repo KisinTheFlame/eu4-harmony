@@ -137,87 +137,27 @@ fn validates_every_native_row_before_reordering_any_links() {
 }
 
 #[test]
-fn withdrawn_access_returns_the_refresh_to_native_even_when_the_edit_is_ready() {
-    let page = Page::new();
-    let select = |query: &[u8], granted: bool| {
-        select_rows(
-            &page,
-            || true,
-            tag(9),
-            Filter::new(3),
-            query.to_vec(),
-            |filter| {
-                *filter = Filter::Access(vec![false, false, false, granted, false]);
-                Ok(input())
-            },
-        )
-        .unwrap()
-    };
-    assert!(select(b"", true).is_none());
-    page.compute(compute);
-    let first = select(b"", true).unwrap();
-    assert_eq!(first.selection.count, 1);
-
-    let result = select_rows(
-        &page,
-        || true,
-        tag(9),
-        Filter::new(3),
-        b"alp".to_vec(),
-        |filter| {
-            let mut finished = false;
-            page.compute(|request| {
-                assert_eq!(request.query, b"alp");
-                let preview = compute(request);
-                assert_eq!(preview.count, 1);
-                finished = true;
-                preview
-            });
-            assert!(finished);
-            *filter = Filter::Access(vec![false; 5]);
-            Ok(input())
-        },
-    )
-    .unwrap();
-    assert!(result.is_none());
-    page.compute(compute);
-    let confirmed = select(b"alp", false).unwrap();
-    assert_eq!(confirmed.selection.count, 0);
-    assert!(Arc::ptr_eq(&first.selection.table, &confirmed.selection.table));
-}
-
-#[test]
 fn edits_keep_the_table_but_live_opinion_and_access_changes_invalidate_the_answer() {
-    let first = Request::checked(None, input(), Filter::All, vec![]);
-    let full = compute(&first);
-    assert!(first.edit(&Filter::All, b"").is_none());
-    let edit = first.edit(&Filter::Hostile, b"alp").unwrap();
-    let filtered = compute(&edit);
+    let page = Page::new();
+    let select = |input, filter, query: &[u8]| select_rows(&page, || true, input, filter, query.to_vec()).unwrap().selection;
+    let full = select(input(), Filter::All, b"");
+    assert!(Arc::ptr_eq(&full, &select(input(), Filter::All, b"")));
+    let filtered = select(input(), Filter::Hostile, b"alp");
     assert!(Arc::ptr_eq(&full.table, &filtered.table));
     assert_eq!(filtered.count, 2);
-    let confirmed = Request::checked(Some(first.source.clone()), input(), Filter::Hostile, b"alp".to_vec());
-    assert!(edit == confirmed);
+
+    let granted = select(input(), Filter::Access(vec![false, false, false, true, false]), b"alp");
+    let withdrawn = select(input(), Filter::Access(vec![false; 5]), b"alp");
+    assert_eq!(granted.count, 1);
+    assert_eq!(withdrawn.count, 0);
+    assert!(Arc::ptr_eq(&full.table, &withdrawn.table));
+    assert_eq!(order(&withdrawn, 0, true), Vec::<usize>::new());
+
     let mut changed = input();
     changed.countries[2].visible.as_mut().unwrap().towards_target += 1;
-    let fresh = Request::checked(Some(first.source.clone()), changed, Filter::Hostile, b"alp".to_vec());
-    assert!(fresh != edit);
-    assert!(!Arc::ptr_eq(&filtered.table, &compute(&fresh).table));
-
-    // Entering access needs a live sample, even when all grants are false.
-    let access = Filter::new(3);
-    assert!(edit.edit(&access, b"").is_none());
-    let grants = Filter::Access(vec![false, false, false, true, false]);
-    let granted = Request::checked(Some(first.source.clone()), input(), grants, vec![]);
-    let preview = granted.edit(&access, b"alp").unwrap();
-    let withdrawn = Request::checked(Some(first.source.clone()), input(), Filter::Access(vec![false; 5]), b"alp".to_vec());
-    assert!(preview != withdrawn);
-    let before = compute(&preview);
-    let after = compute(&withdrawn);
-    assert_eq!(before.count, 1);
-    assert_eq!(after.count, 0);
-    assert!(Arc::ptr_eq(&full.table, &after.table));
-    assert_eq!(order(&after, 0, true), Vec::<usize>::new());
-
-    let reset = Request::checked(None, input(), Filter::All, vec![]);
-    assert!(reset != first);
+    let fresh = select(changed, Filter::Hostile, b"alp");
+    assert!(!Arc::ptr_eq(&full.table, &fresh.table));
+    page.clear();
+    let reset = select(input(), Filter::All, b"");
+    assert!(!Arc::ptr_eq(&fresh.table, &reset.table));
 }
