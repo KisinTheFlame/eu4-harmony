@@ -1,6 +1,8 @@
 //! Compare the order of day boundaries and the commands they generate.
-//! Loading the same save twice in one EU4 process does not reset its RNG.
-use super::{logs::Mark, Build, Game, Parameter, Parameters, Played, Scenario, Stop};
+use super::{
+    command_log::{compare, Log, Mode, SEED},
+    Build, Game, Parameter, Parameters, Played, Scenario, Stop,
+};
 use eu4_harmony_remote::{
     menu::MenuRequest,
     session::Session,
@@ -11,11 +13,6 @@ use serde_json::{json, Value};
 pub struct SimulationOrder;
 
 const SAVE: &str = "test-regular-1444";
-const SEED: u32 = 74681;
-const COMMANDS: &str = r#"[command-log]
-enabled = true
-types = ["setrandom", "daily_tick", "diplomaticactioncommand", "select_event_option"]
-"#;
 
 impl Scenario for SimulationOrder {
     fn name(&self) -> &'static str {
@@ -43,8 +40,8 @@ impl Scenario for SimulationOrder {
     }
 
     fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
-        let reference = play(game, true, record)?;
-        let threaded = play(game, false, record)?;
+        let reference = play(game, Mode::Main, record)?;
+        let threaded = play(game, Mode::Simulation, record)?;
         game.check(record["main"]["start"] == record["simulation"]["start"], "the saves started on different dates")?;
         compare(&reference, &threaded)
     }
@@ -59,15 +56,8 @@ impl Scenario for SimulationOrder {
     }
 }
 
-fn play(game: &mut Game, main_thread: bool, record: &mut Value) -> Played<Vec<String>> {
-    let user = game.user()?;
-    let mark = Mark::of(&user);
-    let mut options = COMMANDS.to_owned();
-    if main_thread {
-        options.push_str("[test-switches]\ngame-paths = [\"drawing-thread\"]\n");
-    }
-    game.options(Some(options));
-    game.restart_with_seed(Some(SEED))?;
+fn play(game: &mut Game, mode: Mode, record: &mut Value) -> Played<Vec<String>> {
+    let mark = mode.start(game)?;
     let session: Session = game.ask(&MenuRequest::Load { save: SAVE.into() })?;
     let () = game.ask(&TimeRequest::Pause {})?;
     let start: Time = game.ask(&TimeRequest::Get {})?;
@@ -78,28 +68,10 @@ fn play(game: &mut Game, main_thread: bool, record: &mut Value) -> Played<Vec<St
         advanced.stopped == time::Stop::Date && now.date.0 - session.date.0 == 48 && now.date == advanced.date && now.paused && now.speed == 5,
         format!("expected two consecutive days at speed 5 from {}, got {now:?} ({})", session.date, advanced.reason),
     )?;
-    // time.get can answer before the paused frame executes its event
-    // choices. Leave the session normally before ending its process.
-    game.return_to_menu()?;
-    game.end();
-    let lines = mark.since(&user.core_log());
-    let mode = if main_thread { "main" } else { "simulation" };
-    let expected = if main_thread { "drawing: simulation on the main thread," } else { "drawing: simulation thread started (tid " };
-    let core = eu4_harmony_logging::CORE;
-    let tid = |line: &str| line.split_once(" tid=")?.1.split_once(' ')?.0.parse::<u32>().ok();
-    let owner = lines.iter().find(|line| eu4_harmony_logging::record_message(line, core).is_some_and(|m| m.starts_with(expected))).and_then(|line| tid(line));
-    game.check(owner.is_some(), format!("missing {expected}"))?;
-    let mut messages = Vec::new();
-    for line in &lines {
-        if let Some(command) = eu4_harmony_logging::record_message(line, core).filter(|m| m.starts_with("command #")) {
-            if command.contains(" daily_tick:") {
-                game.check(tid(line) == owner, format!("the {mode} thread did not execute {command}"))?;
-            }
-            messages.push(command.to_owned());
-        }
-    }
-    let Trace { commands, ticks } = read(&messages)?;
-    record[mode] = json!({"start":session.date,"end":now.date,"thread":owner,"commands":commands.len(),"ticks":ticks});
+    let log = mode.finish(game, mark)?;
+    let owner = log.owner;
+    let Trace { commands, ticks } = trace(log)?;
+    record[mode.name()] = json!({"start":session.date,"end":now.date,"thread":owner,"commands":commands.len(),"ticks":ticks});
     Ok(commands)
 }
 
@@ -109,38 +81,34 @@ struct Trace {
     ticks: Vec<usize>,
 }
 
-fn read(messages: &[String]) -> Played<Trace> {
+fn trace(log: Log) -> Played<Trace> {
     let mut commands = Vec::new();
     let mut seeded = false;
     let mut ticks = Vec::new();
     let mut diplomacy = false;
     let mut choices = false;
-    for line in messages.iter().filter_map(|line| line.strip_prefix("command #")) {
-        let malformed = || Stop::Failed(format!("unrecognized command in log: {line}"));
-        let (index, command) = line.split_once(' ').ok_or_else(malformed)?;
-        if index.parse::<usize>().ok() != Some(commands.len()) {
-            return Err(Stop::Failed(format!("expected command #{}, got #{index}", commands.len())));
-        }
-        let (header, body) = command.split_once(": ").ok_or_else(malformed)?;
-        match header.rsplit_once(' ').ok_or_else(malformed)?.1 {
+    for command in log.commands {
+        let text = command.text;
+        match command.kind.as_str() {
             "setrandom" if ticks.is_empty() => {
-                if !body.contains(&format!(" seed={SEED} ")) {
-                    return Err(Stop::Failed(format!("expected launch seed {SEED}, got {command}")));
+                if !text.contains(&format!(" seed={SEED} ")) {
+                    return Err(Stop::Failed(format!("expected launch seed {SEED}, got {text}")));
                 }
                 // The load itself consumes draws. Later commands may report
                 // a nonzero count by the time the session is ready.
-                seeded |= body.split_ascii_whitespace().any(|token| token == "count=0");
+                seeded |= text.split_ascii_whitespace().any(|token| token == "count=0");
             }
-            "daily_tick" => ticks.push(commands.len()),
+            "daily_tick" => {
+                if command.tid != log.owner {
+                    return Err(Stop::Failed(format!("expected thread {}, got {} for {text}", log.owner, command.tid)));
+                }
+                ticks.push(commands.len());
+            }
             "diplomaticactioncommand" if !ticks.is_empty() => diplomacy = true,
             "select_event_option" if !ticks.is_empty() => choices = true,
             _ => {}
         }
-        // A command can wait for a different number of frames. Keep its
-        // identity, sender, full payload and position in the executed stream.
-        let (left, right) = command.split_once(" tickstamp=").ok_or_else(malformed)?;
-        let (_, rest) = right.split_once(' ').ok_or_else(malformed)?;
-        commands.push(format!("{left} {rest}"));
+        commands.push(text);
     }
     if !seeded || ticks.len() != 2 || !diplomacy || !choices {
         return Err(Stop::Failed(format!("incomplete command log (seeded={seeded}, daily ticks={ticks:?}, diplomacy={diplomacy}, choices={choices})")));
@@ -148,19 +116,15 @@ fn read(messages: &[String]) -> Played<Trace> {
     Ok(Trace { commands, ticks })
 }
 
-fn compare(reference: &[String], threaded: &[String]) -> Played<()> {
-    for i in 0..reference.len().max(threaded.len()) {
-        if reference.get(i) != threaded.get(i) {
-            let at = |commands: &[String]| commands.get(i).map_or("<end>", String::as_str).chars().take(200).collect::<String>();
-            return Err(Stop::Failed(format!("command #{i} differs: main thread {}, simulation thread {}", at(reference), at(threaded))));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read(messages: &[String]) -> Played<Trace> {
+        let mut lines = vec!["log tid=8 source=core drawing: simulation thread started (tid 8)".into()];
+        lines.extend(messages.iter().map(|message| format!("log tid=8 source=core {message}")));
+        trace(Mode::Simulation.read(&lines)?)
+    }
 
     fn example() -> Vec<String> {
         [

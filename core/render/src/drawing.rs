@@ -58,7 +58,7 @@ use eu4_harmony_core_native::objects::{
         functions::{DO_AUTOSAVE as DO_AUTOSAVE_RVA, DO_AUTOSAVE_BYTES, IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},
         globals::{RANDOM_FORBIDDEN, WORLD},
     },
-    InGameIdler, World,
+    Application, GameSession, InGameIdler, World,
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
@@ -130,6 +130,9 @@ pub type Autosave = Box<dyn FnOnce() + Send>;
 
 /// External callbacks wired once by `app` into the `drawing` coordinator.
 pub struct DrawingHooks {
+    /// Submit a diplomatic redraw once the outermost participant batch has
+    /// flushed its simulation changes. The world and generation are identities.
+    pub after_participants: fn(World, u64, fn(World, u64)),
     /// Process local input against a live prepared scene under the presentation ticket.
     pub interact: fn(&Memory, usize) -> interaction::Progress,
     /// Ask the extensions on the OS main thread before sealing the frame.
@@ -231,6 +234,7 @@ pub fn main_draw_point(before: fn(&mut Call)) -> Point {
 /// even when the `drawing-thread` speed-up is routed to the game path.
 pub(super) fn frame_pacing_points() -> Vec<Point> {
     vec![
+        Point::keep(0x14c2600, "48 8d 77 40", "the application's current idler slot").uses(&[APP_IDLER]),
         Point::keep(0x769fb7, "48 8b 87 70 03 00 00 48 8b 48 58", "session command handler pointer").uses(&[APP_SESSION, SESSION_HANDLER]),
         Point::method(LOCAL_HANDLER_VTABLE, 0x0, 0x15800d0, "local command handler vtable"),
         Point::keep(0x14c2692, "80 bf f9 02 00 00 00 74 18", "the frame's minimized check").uses(&[APP_MINIMIZED]),
@@ -244,6 +248,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(MAP_MANAGER, INGAME_FRAME_SLOT, INGAME_FRAME, "in-game idler frame")
             .redirected(ingame_frame_hook as *const () as usize, &ORIGINAL_INGAME_FRAME),
         Point::keep(SESSION_UPDATE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "session update"),
+        Point::keep(0x813fae, "49 8b 8d 30 03 00 00 e8 56 b8 9f ff", "the in-game frame updates its own application's session")
+            .uses(&[InGameIdler::APPLICATION]),
         Point::mid_hook(0x20f86b, "48 8b 8f 70 03 00 00", "load the session for the frame update", &FRAME_SESSION).uses(&[APP_SESSION]),
         Point::keep(0x20f872, "e8 e9 aa 2b 01", "update the session once this frame"),
         Point::keep(0x20f877, "48 83 3d f9 05 13 02 00", "check the world before clearing the session callback").uses(&[WORLD]),
@@ -802,7 +808,7 @@ unsafe extern "C" fn autosave_check_hook(idler: usize) {
 }
 
 fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
-    if single_player_session(m, idler).is_none() || is_game_paused(m, idler) {
+    if single_player_session(m, idler).is_none() || game_paused(m, idler) != Some(false) {
         return false;
     }
     let Ok(app) = m.ptr(idler + InGameIdler::APPLICATION) else {
@@ -903,10 +909,10 @@ fn live_single_player_session(m: &Memory, idler: usize) -> Option<Session> {
         return None;
     }
     let app = m.ptr(m.at(APP)).ok().filter(|&a| a != 0)?;
-    if [APP_QUITS, APP_PUMP_QUITS, APP_MINIMIZED].iter().any(|&at| m.u8(app + at).is_ok_and(|b| b != 0)) {
+    if [APP_QUITS, APP_PUMP_QUITS, APP_MINIMIZED].iter().any(|&at| m.u8(app + at).ok() != Some(0)) {
         return None;
     }
-    if m.u8(idler + InGameIdler::RETURN).is_ok_and(|b| b != 0) {
+    if m.u8(idler + InGameIdler::RETURN).ok()? != 0 {
         return None;
     }
     let session = m.ptr(app + APP_SESSION).ok().filter(|&s| s != 0)?;
@@ -929,16 +935,44 @@ fn single_player_session(m: &Memory, idler: usize) -> Option<Session> {
 }
 
 /// Whether the single-player session is currently paused (player pause or
-/// pausing popup).
-fn is_game_paused(m: &Memory, idler: usize) -> bool {
-    let Ok(pause_ptr) = m.ptr(idler + InGameIdler::PAUSE) else {
-        return true;
-    };
-    if pause_ptr == 0 {
-        return true;
-    }
+/// pausing popup). A missing pause object permits neither kind of handoff.
+fn game_paused(m: &Memory, idler: usize) -> Option<bool> {
+    let pause_ptr = m.ptr(idler + InGameIdler::PAUSE).ok().filter(|&p| p != 0)?;
     let query: unsafe extern "C" fn(usize) -> u8 = unsafe { std::mem::transmute(m.at(PAUSE_QUERY.rva())) };
-    unsafe { query(pause_ptr) != 0 }
+    Some(unsafe { query(pause_ptr) != 0 })
+}
+
+/// The world and the application must still agree on the command's
+/// interface receiver, both at handoff and during deferred replay.
+struct IdlerOwners {
+    world: World,
+    app: Application,
+}
+
+fn idler_owners(m: &Memory, idler: usize) -> Option<IdlerOwners> {
+    let world = World::current(m).ok()??;
+    let app = Application::current(m).ok()??;
+    (idler != 0
+        && !world.clearing(m).ok()?
+        && world.map_manager(m).ok()??.addr() == idler
+        && m.ptr(app.addr() + APP_IDLER).ok()? == idler
+        && m.ptr(idler).ok()? == m.at(MAP_MANAGER))
+    .then_some(IdlerOwners { world, app })
+}
+
+/// The native frame enters 0x20f810 through the idler's application
+/// (0x813fae), while the queue was found through the global application.
+fn owns_paused_session(m: &Memory, idler: usize, player: Session) -> bool {
+    let Some(IdlerOwners { world, app }) = idler_owners(m, idler) else { return false };
+    world.addr() == player.world && m.ptr(idler + InGameIdler::APPLICATION) == Ok(app.addr()) && m.ptr(app.addr() + APP_SESSION) == Ok(player.session)
+}
+
+/// Outside the map manager's frame, nested orders must still be
+/// accepted by the session (0x14ca2d0). Leave stage transitions and
+/// other updates that do more than drain a local batch in place.
+fn can_dispatch_paused(m: &Memory, session: usize) -> bool {
+    GameSession::from_addr(session)
+        .is_some_and(|s| m.u8(session + SESSION_ACTIVE_B).is_ok_and(|b| b != 0) && s.starting(m) == Ok(false) && s.executes_commands(m) == Ok(true))
 }
 
 /// Lock-free read of the local command handler's `tbb::concurrent_queue` and
@@ -1109,9 +1143,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn wait_unavailable(&mut self) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjectsEx, QS_ALLINPUT};
-        // A command-only pass may be ready much sooner. Never wait on
-        // the permanently signaled event of a stopped or idle worker.
-        let event = if self.is_sim_busy() { WORLD_EXECUTOR.progress_event() } else { 0 };
+        let event = WORLD_EXECUTOR.pending_progress_event();
         let handles = [event as _];
         unsafe { MsgWaitForMultipleObjectsEx(u32::from(event != 0), handles.as_ptr(), 8, QS_ALLINPUT, 0) };
     }
@@ -1211,8 +1243,12 @@ impl FrameHost for LiveHost<'_> {
         single_player_session(self.m, idler)
     }
 
-    fn is_game_paused(&self, idler: usize) -> bool {
-        is_game_paused(self.m, idler)
+    fn game_paused(&self, idler: usize) -> Option<bool> {
+        game_paused(self.m, idler)
+    }
+
+    fn can_dispatch_paused(&self, idler: usize, session: Session) -> bool {
+        owns_paused_session(self.m, idler, session) && can_dispatch_paused(self.m, session.session)
     }
 
     fn main_draws(&self) -> bool {
@@ -1342,7 +1378,7 @@ impl FrameHost for LiveHost<'_> {
             schedule::DeferredCleanup::Keep => {}
             schedule::DeferredCleanup::Drain => {
                 let _pres = PRESENTATION.acquire_presentation();
-                deferred::done(self.m);
+                deferred::drain(self.m);
                 deferred::free_meshes();
             }
             schedule::DeferredCleanup::Discard => {
@@ -1710,7 +1746,7 @@ fn next_unpaused_day_due(m: &Memory, app: usize, now: Instant) -> Option<Instant
         return None;
     }
     let _ = live_single_player_session(m, idler)?;
-    if is_game_paused(m, idler) {
+    if game_paused(m, idler) != Some(false) {
         return None;
     }
     let speed_idx = m.i32(world + World::SPEED).ok()?;
@@ -1904,7 +1940,7 @@ fn maybe_log_stats(base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare_scene_with, DrawingHooks};
+    use super::{can_dispatch_paused, prepare_scene_with, DrawingHooks, GameSession, SESSION_ACTIVE_B};
     use eu4_harmony_core_native::memory::Memory;
     use std::cell::RefCell;
 
@@ -1913,9 +1949,60 @@ mod tests {
     }
 
     #[test]
+    fn paused_commands_must_belong_to_the_session_the_native_frame_will_update() {
+        use super::{FrameHost, InGameIdler, LiveHost, Session, World, APP, APP_IDLER, APP_SESSION, MAP_MANAGER, SPEED_UP, WORLD};
+        use eu4_harmony_core_native::test_image::{Image, Object};
+
+        let mut declared = eu4_harmony_core_native::objects::points();
+        declared.extend((SPEED_UP.points)());
+        eu4_harmony_core_native::points::register_checked(&declared);
+        let image = Image::new();
+        let m = image.memory();
+        let host = LiveHost { m, orig: None, autosave: None };
+        let session = Object::new(GameSession::HELD + 1).u8(SESSION_ACTIVE_B, 1).u32(GameSession::STATE, GameSession::RUNNING);
+        let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
+        let idler = Object::new(InGameIdler::APPLICATION + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::APPLICATION, app.at() as u64);
+        app.set(APP_IDLER, &idler.at().to_le_bytes());
+        let world = Object::new(World::CLEARING + 1).u64(World::MAP_MANAGER, idler.at() as u64);
+        image.u64(APP, app.at() as u64).u64(WORLD, world.at() as u64);
+        let player = Session { world: world.at(), session: session.at() };
+        let ready = || host.can_dispatch_paused(idler.at(), player);
+        assert!(ready());
+        assert!(!host.can_dispatch_paused(idler.at(), Session { world: 0, ..player }));
+        for (owner, field) in [(&app, APP_SESSION), (&app, APP_IDLER), (&world, World::MAP_MANAGER), (&idler, InGameIdler::APPLICATION)] {
+            let original = m.ptr(owner.at() + field).unwrap();
+            owner.set(field, &0usize.to_le_bytes());
+            assert!(!ready(), "field {field:#x}");
+            owner.set(field, &original.to_le_bytes());
+            assert!(ready());
+        }
+        world.set(World::CLEARING, &[1]);
+        assert!(!ready());
+    }
+
+    #[test]
+    fn paused_dispatch_requires_a_local_session_that_can_take_and_run_orders() {
+        let m = Memory { base: 0 };
+        let mut session = [0u8; GameSession::HELD + 1];
+        assert!(!can_dispatch_paused(&m, 0));
+        session[SESSION_ACTIVE_B] = 1;
+        for state in 0u32..=32 {
+            session[GameSession::STATE..][..4].copy_from_slice(&state.to_le_bytes());
+            let ready = matches!(state, 2 | 4 | 6 | 14 | 15);
+            assert_eq!(can_dispatch_paused(&m, session.as_ptr() as usize), ready, "state {state}");
+            for flag in [SESSION_ACTIVE_B, GameSession::STARTING, GameSession::HELD, GameSession::EXECUTING] {
+                session[flag] ^= 1;
+                assert!(!can_dispatch_paused(&m, session.as_ptr() as usize), "state {state}, flag {flag}");
+                session[flag] ^= 1;
+            }
+        }
+    }
+
+    #[test]
     fn prepare_scene_grows_font_pages_before_window_ordering() {
         ORDER.with(|o| o.borrow_mut().clear());
         let hooks = DrawingHooks {
+            after_participants: |world, generation, submit| submit(world, generation),
             interact: |_, _| Default::default(),
             prepare_autosave: |save| Box::new(save),
             prepare_scene: |_| {

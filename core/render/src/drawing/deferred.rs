@@ -1,23 +1,15 @@
-//! The deferred calls : what the main
-//! thread asks of the interface and the graphics and waits for nothing of,
-//! kept and done by it as the next frame is prepared ([`done`]), while it
-//! holds the lock and the frame's update has finished: a text floating on the
-//! map, a message dispatched to the interface (its popup, message-list icon,
-//! map text, and message-log row), an event window shown to the player, the
-//! interface's daily and monthly refreshes, the map told of a province's new
-//! owner, the map's province and sea names rebuilt, the minimap drawn again,
-//! a mesh object let go; and, from the day's and the commands' code, the map
-//! mode set, a port's model, and a province's flag model. Until then the
-//! drawing thread draws on, as
-//! nothing changed. Done anywhere else, each would be a crossing, which holds
-//! the frame prepared back to the next update: from the commands' step before
-//! a day, through the whole day.
-use super::{drawing_on, on_sim_work, APP, APP_IDLER};
-use eu4_harmony_core_base::called_by_game;
+//! Interface and graphics calls whose results the simulation does not use.
+//! The main thread replays them in order when it gets the world back, before
+//! the next native interface pass. A world transition drains the old calls
+//! before its objects can disappear. Shutdown discards them.
+use super::{drawing_on, idler_owners, on_sim_work, APP, APP_IDLER};
+use eu4_harmony_core_base::{called_by_game, thread_id};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::mid_hook::Replace;
 use eu4_harmony_core_native::objects::{
     campaign::{
+        classes::MAP_MANAGER,
         functions::{SCOPE_COPY, SCOPE_DESTROY, SHOW_EVENT},
         globals::WORLD,
     },
@@ -26,23 +18,38 @@ use eu4_harmony_core_native::objects::{
 use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU32, AtomicU64, Ordering},
     Mutex,
 };
 
-/// Bounded queue and reentry guard for main-thread calls deferred to frame
-/// preparation.
+/// Simulation producers and a single, reentrant main-thread consumer.
 struct DeferredQueue<T> {
     items: Mutex<Vec<T>>,
     count: AtomicU64,
-    doing: AtomicBool,
+    replay_thread: AtomicU32,
+    generation: AtomicU64,
 }
 
-struct DoingGuard<'a, T>(&'a DeferredQueue<T>);
+struct DoingGuard<'a, T> {
+    queue: &'a DeferredQueue<T>,
+    generation: u64,
+}
+
+impl<T> DoingGuard<'_, T> {
+    fn current(&self) -> bool {
+        self.queue.generation() == self.generation
+    }
+
+    fn pending(&self, items: Vec<T>) -> impl Iterator<Item = T> + '_ {
+        items.into_iter().take_while(|_| self.current())
+    }
+}
 
 impl<T> Drop for DoingGuard<'_, T> {
     fn drop(&mut self) {
-        self.0.doing.store(false, Ordering::Release);
+        if self.current() {
+            self.queue.replay_thread.store(0, Ordering::Release);
+        }
     }
 }
 
@@ -67,11 +74,14 @@ enum DeferredAction {
 
 impl<T> DeferredQueue<T> {
     const fn new() -> Self {
-        Self { items: Mutex::new(Vec::new()), count: AtomicU64::new(0), doing: AtomicBool::new(false) }
+        Self { items: Mutex::new(Vec::new()), count: AtomicU64::new(0), replay_thread: AtomicU32::new(0), generation: AtomicU64::new(0) }
     }
 
     fn is_doing(&self) -> bool {
-        self.doing.load(Ordering::Acquire)
+        // A transition inside a borrowed interface pass can resume the
+        // simulation before this thread returns from a replayed callback.
+        let owner = self.replay_thread.load(Ordering::Acquire);
+        owner != 0 && owner == thread_id()
     }
 
     fn decide(&self, on_sim: bool, active: bool, policy: DeferPolicy) -> DeferredAction {
@@ -101,12 +111,26 @@ impl<T> DeferredQueue<T> {
     }
 
     fn take_for_execution(&self) -> Option<(Vec<T>, DoingGuard<'_, T>)> {
+        if self.is_doing() {
+            return None;
+        }
         let taken = std::mem::take(&mut *self.items.lock().unwrap_or_else(|e| e.into_inner()));
         if taken.is_empty() {
             return None;
         }
-        self.doing.store(true, Ordering::Release);
-        Some((taken, DoingGuard(self)))
+        self.replay_thread.store(thread_id(), Ordering::Release);
+        Some((taken, DoingGuard { queue: self, generation: self.generation() }))
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    /// Only a world transition or shutdown invalidates the consumer's
+    /// detached batch, even when the new world reuses its addresses.
+    fn revoke_replay(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.replay_thread.store(0, Ordering::Release);
     }
 
     fn logged(&self) -> u64 {
@@ -114,8 +138,10 @@ impl<T> DeferredQueue<T> {
     }
 }
 
+mod minimap;
+
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
         Point::replace(
             MESH_LET_GO,
             "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18",
@@ -134,7 +160,15 @@ pub(super) fn points() -> Vec<Point> {
             monthly_refresh as MonthlyRefresh,
             &ORIGINAL_MONTHLY_REFRESH,
         ),
-        Point::replace_hook(MINIMAP, "48 8b c4 48 89 58 10", "the minimap drawn again", &MINIMAP_HOOK),
+        Point::method(MAP_MANAGER, LEDGER_REFRESH_SLOT, LEDGER_REFRESH, "the in-game idler's ledger refresh"),
+        Point::keep(0x48a23c, "48 8b 89 00 1e 00 00 48 8b 01 ff 90 d8 02 00 00", "a decision requests a ledger refresh")
+            .uses(&[WORLD_INTERFACE, LEDGER_REFRESH_SLOT]),
+        Point::replace_hook(LEDGER_REFRESH, "48 8b 89 78 16 00 00", "refresh the ledger if visible", &LEDGER_REFRESH_HOOK),
+        Point::keep(
+            LEDGER_REFRESH + 7,
+            "48 85 c9 74 11 48 8b 41 38 80 b8 f5 00 00 00 00 0f 85 93 29 96 00 c3",
+            "the ledger visibility check and tail call",
+        ),
         Point::replace_hook(MAP_MODE_SET, "48 89 5c 24 08 48 89 6c 24 10", "the map mode set", &MAP_MODE_HOOK),
         Point::replace_hook(PORT_MODEL, "48 8b c4 4c 89 40 18", "a port's model", &PORT_MODEL_HOOK),
         Point::replace_hook(FLAG_MODEL, "48 89 5c 24 10 4c 89 4c 24 20 55 56 57 41 56 41 57", "a province's flag model", &FLAG_MODEL_HOOK),
@@ -226,7 +260,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x828c20, "48 8b 05 51 72 b1 01 80 b8 e0 74 00 00 00 74 30", "show event world active guard").uses(&[WORLD, WORLD_MESSAGES_ACTIVE]),
         Point::keep(0x10b9eeb, "48 8b 3d 86 5f 28 01 40 38 b7 84 74 00 00 0f 84 fe 00 00 00", "event window open guard")
             .uses(&[WORLD, WORLD_EVENT_WINDOW_OPEN]),
-    ]
+    ];
+    points.extend(minimap::points());
+    points
 }
 
 /// Every function RVA guarded by a deferred or crossing-protected hook in this module.
@@ -235,9 +271,10 @@ pub(super) fn guarded_rvas() -> &'static [u32] {
         MAP_TEXT as u32,
         DAILY_REFRESH as u32,
         MONTHLY_REFRESH as u32,
+        LEDGER_REFRESH as u32,
         OWNER_TOLD as u32,
         PROVINCE_NAMES as u32,
-        MINIMAP as u32,
+        minimap::REDRAW as u32,
         MAP_MODE_SET as u32,
         PORT_MODEL as u32,
         FLAG_MODEL as u32,
@@ -250,7 +287,7 @@ pub(super) fn guarded_rvas() -> &'static [u32] {
 
 /// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
 pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
-    &[(SAVE_POST_UI as u32, SAVE_POST_SKIP as u32), super::canals::GUARDED]
+    &[(SAVE_POST_UI as u32, SAVE_POST_SKIP as u32), super::canals::GUARDED, minimap::GUARDED]
 }
 
 /// A text floating on the map (`AnimatedMapText`, eu3idler.cpp): the in-game
@@ -274,6 +311,12 @@ static ORIGINAL_DAILY_REFRESH: Function<DailyRefresh> = Function::new();
 const MONTHLY_REFRESH: usize = 0x81e280;
 type MonthlyRefresh = unsafe extern "C" fn(usize) -> usize;
 static ORIGINAL_MONTHLY_REFRESH: Function<MonthlyRefresh> = Function::new();
+/// Decisions (0x48a246), building orders (0x268fdb) and great project
+/// construction (0x25f419) request this refresh without using a result.
+/// Intercept it before even the first ledger read (idler + 0x1678). The
+/// original checks visibility and tail-calls 0x118c190 for the current page.
+const LEDGER_REFRESH: usize = 0x8297e0;
+const LEDGER_REFRESH_SLOT: usize = 0x2d8;
 const WORLD_INTERFACE: usize = World::MAP_MANAGER;
 /// The graphical map told that a province changed owner (`0xa00598`,
 /// `0xa0e734`): its map entry's flag `+0x13f8` gets bit 3 (`|= 8`), or every
@@ -297,15 +340,6 @@ const OWNER_TOLD: usize = 0x10af990;
 /// frame preparation eliminates the crossing and collapses multiple discoveries
 /// into one main-thread rebuild.
 const PROVINCE_NAMES: usize = 0x10af270;
-/// The minimap drawn again (`0x10b6c50`: the minimap and a flag): its texture
-/// made from `map/minimap_base.bmp` once and the countries' colors, which
-/// the drawing draws. It answers nothing its callers read, and they call it
-/// directly, so that it is entered through a passthrough `replace_hook!` that
-/// preserves every register. The in-game frame calls it before
-/// its commands when the idler's `+0x33b` asks for it (`0x8143b5`–`0x8143eb`),
-/// so that it held the frame back through the day that followed; the
-/// interface's daily refresh calls it too (`0x833b7d`).
-const MINIMAP: usize = eu4_harmony_core_native::objects::map_rva::MINIMAP_REDRAW;
 /// The in-game idler's map mode set (`0x821ff0`, its slot `+0xc8`: the idler,
 /// the map mode, two flags): the names made again, the colors asked for, the
 /// windows that show the map mode told. Nearly a hundred places call it
@@ -565,16 +599,15 @@ fn destroy_game_scope(scope_ptr: usize) {
     unsafe { destroy(scope_ptr) };
 }
 
-/// What the day asked of the interface and waits for nothing of: done at the
-/// next application frame, before its update. Until then the drawing thread
-/// draws on, as nothing changed.
+/// Keep the order of the simulation's requests across commands and days.
 enum Deferred {
     MapText { idler: usize, province: u32, kind: Vec<u8>, text: Vec<u8>, number: usize, last: usize },
     DailyRefresh { interface: usize },
     MonthlyRefresh { interface: usize },
+    LedgerRefresh { idler: usize },
     OwnerTold { map: usize, province: i32 },
     ProvinceNames { map: usize },
-    Minimap { idler: usize, minimap: usize, flag: u32 },
+    Minimap(minimap::Request),
     MapMode { idler: usize, mode: u32, first: u32, second: u32 },
     PortModel { entry: usize, province: usize, map: usize, flag: u32 },
     FlagModel { entry: usize, map: usize, owner_index: i32, country_tag: u64 },
@@ -689,6 +722,24 @@ unsafe extern "C" fn monthly_refresh(interface: usize) -> usize {
     unsafe { ORIGINAL_MONTHLY_REFRESH.get()(interface) }
 }
 
+// Keep each request in place among messages and events. Page callbacks
+// decide whether to refresh, and an earlier call can clear the dirty flag.
+fn ledger_refresh(queue: &DeferredQueue<Deferred>, idler: usize, on_sim: bool) -> Replace {
+    if queue.decide(on_sim, on_sim, DeferPolicy::DeferOnly) != DeferredAction::Defer {
+        return Replace::Original;
+    }
+    if idler != 0 {
+        queue.push(Deferred::LedgerRefresh { idler });
+    }
+    Replace::Return
+}
+
+replace_hook! {
+    LEDGER_REFRESH_HOOK(ctx) => {
+        ledger_refresh(&DEFERRED, ctx.rcx, on_sim_work())
+    }
+}
+
 /// Whether the map's owner mark waits for the next frame.
 fn owner_told(map: usize, province: i32) -> bool {
     if !deferring() {
@@ -733,20 +784,6 @@ replace_hook! {
             Replace::Original
         }
     }
-}
-
-/// Whether the minimap's drawing waits for the next frame; once for each
-/// minimap and flag in a frame.
-fn minimap(minimap: usize, flag: u32) -> bool {
-    if !defer_or_cross(true, MINIMAP) {
-        return false;
-    }
-    let m = eu4_harmony_core_native::hooked_memory();
-    let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
-    let flag = flag & 0xff;
-    let due = Deferred::Minimap { idler, minimap, flag };
-    DEFERRED.push_if_absent(due, |d| matches!(d, Deferred::Minimap { minimap: m, flag: f, .. } if *m == minimap && *f == flag));
-    true
 }
 
 /// Whether the map mode's set waits for the next frame: from a moved capital.
@@ -829,16 +866,6 @@ replace_hook! {
     FLAG_MODEL_HOOK(ctx) => {
         let from = unsafe { *(ctx.stack_addr(0) as *const usize) };
         if flag_model(ctx.rcx, ctx.rdx, ctx.r8d() as i32, ctx.r9 as u64, from) {
-            Replace::Return
-        } else {
-            Replace::Original
-        }
-    }
-}
-
-replace_hook! {
-    MINIMAP_HOOK(ctx) => {
-        if minimap(ctx.rcx, ctx.edx()) {
             Replace::Return
         } else {
             Replace::Original
@@ -998,7 +1025,15 @@ mid_hook! {
 /// process shutdown where game objects may already be tearing down), dropping
 /// owned `DeferredMessage` and `DeferredEventScope` buffers cleanly.
 pub(super) fn discard() {
+    DEFERRED.revoke_replay();
     let _ = DEFERRED.take_for_execution();
+}
+
+/// Finish the old world's pending calls. A callback that triggered this
+/// transition can no longer use its saved objects when it returns.
+pub(super) fn drain(m: &Memory) {
+    DEFERRED.revoke_replay();
+    done(m);
 }
 
 /// Records the last queued index for each `(entry, map)` `FlagModel` item so
@@ -1014,12 +1049,37 @@ fn last_flag_model_indices(deferred: &[Deferred]) -> HashMap<(usize, usize), usi
     last
 }
 
-/// The calls deferred, done as the game would have done them, by the main
-/// thread holding the lock: as a frame is prepared, after its update, and
-/// before the idler is switched or the game quits. Those whose idler,
-/// interface or map has gone since are left out; every mesh object is let go.
+/// Check both owners immediately before invoking a command's UI callback.
+/// The simulation only passed along the receiver's identity.
+fn is_current_idler(m: &Memory, idler: usize) -> bool {
+    idler_owners(m, idler).is_some()
+}
+
+/// Either virtual call can return to a revoked batch. Check the generation
+/// before using the saved interface again, even if its address is unchanged.
+fn replay_save_post_ui(m: &Memory, doing: &DoingGuard<'_, Deferred>, interface: usize) {
+    let Ok(is_in_game) = m.vslot(interface, IDLER_IS_IN_GAME_SLOT) else { return };
+    if !m.call(is_in_game, &[interface]).is_ok_and(|r| r as u8 != 0) || !doing.current() {
+        return;
+    }
+    if let Some(dialog) = m.ptr(interface + InGameIdler::MENU).ok().filter(|&p| p != 0) {
+        let elem = dialog + SAVE_DIALOG_GUI;
+        if let Ok(hide) = m.vslot(elem, SAVE_DIALOG_HIDE) {
+            let _ = m.call(hide, &[elem]);
+            if !doing.current() {
+                return;
+            }
+        }
+    }
+    if let Some(camera) = m.ptr(interface + InGameIdler::CAMERA).ok().filter(|&p| p != 0) {
+        let _ = m.write(camera + Camera::LOCKED, &[0]);
+    }
+}
+
+/// Replay while the main thread holds the world and presentation lock.
+/// A callback may switch worlds. Never use the saved receivers after that.
 pub(super) fn done(m: &Memory) {
-    let Some((deferred, _doing)) = DEFERRED.take_for_execution() else {
+    let Some((deferred, doing)) = DEFERRED.take_for_execution() else {
         return;
     };
     let last_flag_models = last_flag_model_indices(&deferred);
@@ -1047,7 +1107,8 @@ pub(super) fn done(m: &Memory) {
             0
         }
     };
-    for (idx, d) in deferred.into_iter().enumerate() {
+    let mut redraws = minimap::Redraws::default();
+    for (idx, d) in doing.pending(deferred).enumerate() {
         match d {
             Deferred::MapText { idler: of, province, kind, text, number, last } if of == idler => unsafe {
                 // Made as the game makes them, for the call to destroy.
@@ -1071,10 +1132,11 @@ pub(super) fn done(m: &Memory) {
             Deferred::MonthlyRefresh { interface: of } if of == interface => unsafe {
                 ORIGINAL_MONTHLY_REFRESH.get()(of);
             },
-            Deferred::Minimap { idler: of, minimap, flag } if of == idler && super::minimap::is_current(m, idler, minimap) => unsafe {
-                let draw: unsafe extern "C" fn(usize, u32) = MINIMAP_HOOK.original();
-                draw(minimap, flag);
+            Deferred::LedgerRefresh { idler } if is_current_idler(m, idler) => unsafe {
+                let refresh: unsafe extern "C" fn(usize) = LEDGER_REFRESH_HOOK.original();
+                refresh(idler);
             },
+            Deferred::Minimap(request) => redraws.replay(m, idler, request),
             Deferred::MapMode { idler: of, mode, first, second } if of == idler => unsafe {
                 let set: unsafe extern "C" fn(usize, u32, u32, u32) = MAP_MODE_HOOK.original();
                 set(of, mode, first, second);
@@ -1090,21 +1152,7 @@ pub(super) fn done(m: &Memory) {
             Deferred::SaveErrorPopup { code } if interface != 0 => unsafe {
                 ORIGINAL_SAVE_ERROR_POPUP.get()(code);
             },
-            Deferred::SavePostUi { interface: of } if of == interface => {
-                if let Ok(is_in_game_fn) = m.vslot(of, IDLER_IS_IN_GAME_SLOT) {
-                    if m.call(is_in_game_fn, &[of]).is_ok_and(|r| (r as u8) != 0) {
-                        if let Some(dialog) = m.ptr(of + InGameIdler::MENU).ok().filter(|&p| p != 0) {
-                            let elem = dialog + SAVE_DIALOG_GUI;
-                            if let Ok(hide_fn) = m.vslot(elem, SAVE_DIALOG_HIDE) {
-                                let _ = m.call(hide_fn, &[elem]);
-                            }
-                        }
-                        if let Some(camera) = m.ptr(of + InGameIdler::CAMERA).ok().filter(|&p| p != 0) {
-                            let _ = m.write(camera + Camera::LOCKED, &[0]);
-                        }
-                    }
-                }
-            }
+            Deferred::SavePostUi { interface: of } if of == interface => replay_save_post_ui(m, &doing, of),
             Deferred::MessageDispatch { interface: of, handler, mut message } if of == interface => {
                 let (msg_ptr, action_ptr) = message.take_for_dispatch();
                 unsafe { ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg_ptr, action_ptr) };
@@ -1155,6 +1203,131 @@ mod tests {
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOnly), DeferredAction::RunNow);
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: true }), DeferredAction::RunNow);
         assert_eq!(queue.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
+    }
+
+    #[test]
+    fn ledger_refresh_keeps_each_request_in_command_order() {
+        let queue = DeferredQueue::new();
+        // A synchronous session and the ordinary interface update run inline.
+        assert_eq!(ledger_refresh(&queue, 1, false), Replace::Original);
+        assert_eq!(ledger_refresh(&queue, 0, true), Replace::Return);
+        assert_eq!(queue.logged(), 0);
+        // The receiver is just an identity. No ledger pointer can be read
+        // from these addresses, and no duplicate may jump an earlier call.
+        assert_eq!(ledger_refresh(&queue, 1, true), Replace::Return);
+        queue.push(Deferred::DailyRefresh { interface: 1 });
+        assert_eq!(ledger_refresh(&queue, 1, true), Replace::Return);
+        let (items, replay) = queue.take_for_execution().unwrap();
+        assert!(matches!(
+            items.as_slice(),
+            [Deferred::LedgerRefresh { idler: 1 }, Deferred::DailyRefresh { interface: 1 }, Deferred::LedgerRefresh { idler: 1 }]
+        ));
+        assert_eq!(ledger_refresh(&queue, 1, true), Replace::Original);
+        assert_eq!(queue.logged(), 3);
+        assert!(queue.take_for_execution().is_none());
+        assert_eq!(replay.pending(items).count(), 3);
+    }
+
+    #[test]
+    fn only_the_live_in_game_idler_may_receive_command_refreshes() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let mut declared = eu4_harmony_core_native::objects::points();
+        declared.extend((crate::drawing::SPEED_UP.points)());
+        eu4_harmony_core_native::points::register_checked(&declared);
+        let image = Image::new();
+        let m = image.memory();
+        let idler = Object::new(8).u64(0, m.at(MAP_MANAGER) as u64);
+        let app = Object::new(APP_IDLER + 8).u64(APP_IDLER, idler.at() as u64);
+        let world = Object::new(World::CLEARING + 1).u64(WORLD_INTERFACE, idler.at() as u64);
+        image.u64(APP, app.at() as u64).u64(WORLD, world.at() as u64);
+        assert!(is_current_idler(m, idler.at()));
+        app.set(APP_IDLER, &0usize.to_le_bytes());
+        assert!(!is_current_idler(m, idler.at()));
+        app.set(APP_IDLER, &idler.at().to_le_bytes());
+        world.set(WORLD_INTERFACE, &0usize.to_le_bytes());
+        assert!(!is_current_idler(m, idler.at()));
+        world.set(WORLD_INTERFACE, &idler.at().to_le_bytes());
+        world.set(World::CLEARING, &[1]);
+        assert!(!is_current_idler(m, idler.at()));
+        world.set(World::CLEARING, &[0]);
+        idler.set(0, &0usize.to_le_bytes());
+        assert!(!is_current_idler(m, idler.at()));
+    }
+
+    #[test]
+    fn a_resumed_simulation_still_defers_during_main_thread_replay() {
+        let queue = DeferredQueue::new();
+        queue.push(Deferred::DailyRefresh { interface: 1 });
+        let (items, replay) = queue.take_for_execution().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                assert!(!queue.is_doing());
+                assert_eq!(ledger_refresh(&queue, 1, true), Replace::Return);
+            });
+        });
+        assert!(queue.take_for_execution().is_none(), "nested ordinary replay must not overtake the current batch");
+        assert_eq!(replay.pending(items).count(), 1);
+        drop(replay);
+        let (next, _replay) = queue.take_for_execution().unwrap();
+        assert!(matches!(next.as_slice(), [Deferred::LedgerRefresh { idler: 1 }]));
+    }
+
+    #[test]
+    fn switching_worlds_revokes_detached_calls_even_if_the_idler_address_is_reused() {
+        let queue = DeferredQueue::new();
+        queue.push(Deferred::DailyRefresh { interface: 1 });
+        queue.push(Deferred::LedgerRefresh { idler: 1 });
+        let (items, replay) = queue.take_for_execution().unwrap();
+        let mut pending = replay.pending(items);
+        assert!(matches!(pending.next(), Some(Deferred::DailyRefresh { .. })));
+        queue.revoke_replay();
+        // An empty drain during a callback must revoke the outer batch too.
+        assert!(queue.take_for_execution().is_none());
+        assert_eq!(ledger_refresh(&queue, 1, true), Replace::Return);
+        let (new_items, new_replay) = queue.take_for_execution().unwrap();
+        assert!(pending.next().is_none());
+        drop(pending);
+        drop(replay);
+        assert!(queue.is_doing());
+        assert_eq!(new_replay.pending(new_items).count(), 1);
+    }
+
+    #[test]
+    fn post_save_cleanup_stops_after_each_callback_that_switches_worlds() {
+        use eu4_harmony_core_native::test_image::Object;
+        static QUEUE: DeferredQueue<Deferred> = DeferredQueue::new();
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        extern "C" fn stay(_: usize) -> usize {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            1
+        }
+        extern "C" fn switch(_: usize) -> usize {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            QUEUE.revoke_replay();
+            1
+        }
+        let m = Memory { base: 0 };
+        let camera = Object::new(Camera::LOCKED + 1);
+        let idler_class = Object::new(IDLER_IS_IN_GAME_SLOT + 8);
+        let dialog_class = Object::new(SAVE_DIALOG_HIDE + 8);
+        let dialog = Object::new(SAVE_DIALOG_GUI + 8).u64(SAVE_DIALOG_GUI, dialog_class.at() as u64);
+        let interface = Object::new(InGameIdler::MENU + 8)
+            .u64(0, idler_class.at() as u64)
+            .u64(InGameIdler::MENU, dialog.at() as u64)
+            .u64(InGameIdler::CAMERA, camera.at() as u64);
+        // Keep the same addresses across all three replays.
+        let stay = stay as *const () as usize;
+        let switch = switch as *const () as usize;
+        for (check, hide, calls, locked) in [(switch, stay, 1, 1), (stay, switch, 2, 1), (stay, stay, 2, 0)] {
+            idler_class.set(IDLER_IS_IN_GAME_SLOT, &check.to_le_bytes());
+            dialog_class.set(SAVE_DIALOG_HIDE, &hide.to_le_bytes());
+            camera.set(Camera::LOCKED, &[1]);
+            QUEUE.push(Deferred::SavePostUi { interface: interface.at() });
+            let (_, replay) = QUEUE.take_for_execution().unwrap();
+            replay_save_post_ui(&m, &replay, interface.at());
+            assert_eq!(CALLS.swap(0, Ordering::Relaxed), calls);
+            assert_eq!(m.u8(camera.at() + Camera::LOCKED), Ok(locked));
+        }
     }
 
     static MSG_DROP_LOG: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());

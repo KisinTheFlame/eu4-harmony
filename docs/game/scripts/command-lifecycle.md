@@ -26,7 +26,7 @@
 1. The interface, the AI (`0xbfe50`, 184 call sites) or the simulation itself makes the command.
 2. It is posted with `0x14ca2d0` or `0x14ca210`, stamped, and handed to the session's handler.
 3. Even in single player, the local handler (`0x1580370`) writes the command out and makes the command that runs from that copy, as a network command would be. So the check runs on "a command object of its own" ([recruiting.md](../military/recruiting.md)).
-4. In the next in-game frame, `CSession::Update` `0x14ca360` executes the queued commands (`0x14ca870`, the main thread only): it asks the check again and drops a command that fails it ("Discarding invalid command!"), then calls before, execute and after.
+4. At the next eligible update, `CSession::Update` (`0x14ca360`) runs the batch (`0x14ca870`). It asks the check again, drops a command that fails it ("Discarding invalid command!") and calls before, execute and after as the session mode requires. Harmony can run the [whole single-player batch](../day/frame-scheduling.md#off-main-thread-single-player-simulation) on the simulation thread.
 
 Commands' written form, the factory and the one place every executed command passes: [commands.md](commands.md).
 

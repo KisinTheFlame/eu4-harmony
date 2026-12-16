@@ -94,6 +94,7 @@ fn wire_all() {
             before_reset: shutdown::release_d3d9_overlays_and_caches,
         },
         drawing: render::DrawingHooks {
+            after_participants: speed::war_declare_batch::after_participants,
             prepare_autosave: session::saves::prepare_autosave,
             prepare_scene: interface::window_ordering::prepare_scene,
             prepare_scene_for_wheel: interface::window_ordering::prepare_scene_for_wheel,

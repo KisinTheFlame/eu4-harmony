@@ -17,6 +17,27 @@ fn assert_ready(executor: &Executor, ready: bool) {
 }
 
 #[test]
+fn a_quick_batch_wakes_the_main_thread_even_before_the_first_wait() {
+    let world = Executor::new();
+    assert_eq!(world.pending_progress_event(), 0);
+    assert!(world.submit_commands(SESSION));
+    world.complete(world.receive().unwrap().request);
+    let ready = world.pending_progress_event();
+    assert_ne!(ready, 0);
+    assert_ready(&world, true);
+    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
+    assert_eq!(world.pending_progress_event(), 0);
+    assert!(world.submit_commands(SESSION));
+    assert_eq!(world.pending_progress_event(), ready);
+    let batch = world.receive().unwrap().request;
+    assert_eq!(world.pending_progress_event(), ready);
+    assert_ready(&world, false);
+    world.complete(batch);
+    world.drain(true, true, true);
+    assert_eq!(world.pending_progress_event(), 0);
+}
+
+#[test]
 fn autosave_runs_once_on_handoff_inline_or_rejection() {
     let main = thread::current().id();
     for (dispatch, reject) in [(true, false), (false, false), (true, true)] {
@@ -120,7 +141,9 @@ fn input_survives_a_save_and_the_command_only_turn_until_the_first_checkpoint() 
         });
         assert_ready(&world, true);
         assert!(!world.can_pace_idle());
+        assert_ne!(world.pending_progress_event(), 0);
         let Access::Interface(loan) = world.poll(false) else { panic!("missed the first checkpoint") };
+        assert_eq!(world.pending_progress_event(), 0);
         assert!(!world.can_pace_idle());
         world.begin_input_pass();
         world.return_loan(loan);
@@ -311,6 +334,7 @@ fn cancellation_before_checkpoint_keeps_worker_crossings_live_until_completion()
             thread::yield_now();
         }
         assert_eq!(world.poll(false), Access::Unavailable);
+        assert_eq!(world.pending_progress_event(), 0);
         world.checkpoint(&pres);
         assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
         assert!(pres.try_present().is_none());

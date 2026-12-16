@@ -13,6 +13,7 @@
 mod achievements;
 mod campaign;
 mod cli;
+mod command_log;
 mod concurrency;
 mod coverage;
 mod crash_dumps;
@@ -27,6 +28,7 @@ mod late;
 mod leak;
 mod logs;
 mod mod_compat;
+mod paused_commands;
 mod perf;
 mod quarantine;
 mod repairs;
@@ -204,6 +206,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &concurrency::Concurrency,
         &drawing_crossings::DrawingCrossings,
         &simulation_order::SimulationOrder,
+        &paused_commands::PausedCommands,
         &framework_ui::FrameworkUi,
         &achievements::Achievements,
         &extension_actions::ExtensionActions,

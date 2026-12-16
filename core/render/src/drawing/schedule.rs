@@ -105,7 +105,8 @@ pub(super) trait FrameHost {
     fn replay_deferred(&mut self);
     fn world_ptr(&self) -> usize;
     fn single_player_session(&self, idler: usize) -> Option<Session>;
-    fn is_game_paused(&self, idler: usize) -> bool;
+    fn game_paused(&self, idler: usize) -> Option<bool>;
+    fn can_dispatch_paused(&self, idler: usize, session: Session) -> bool;
     fn main_draws(&self) -> bool;
     fn same_live_world(&self, idler: usize, world_before: usize) -> bool;
     fn local_command_queue_nonempty(&self, session: usize) -> bool;
@@ -451,13 +452,16 @@ impl Scheduler {
         if self.receipt.get().is_some_and(|r| r.world != world || player.is_some_and(|s| s != r)) {
             self.receipt.set(None);
         }
-        let can_async = player.is_some() && !host.is_game_paused(idler) && !host.main_draws();
+        let paused = player.and_then(|_| host.game_paused(idler));
+        let can_dispatch = paused.is_some() && !host.main_draws();
+        let can_async = can_dispatch && paused == Some(false);
 
-        // After an autosave-only dispatch the original tick may still
-        // be queued. With a completion, the remaining orders belong to
-        // the NEXT native batch. Their replies must follow the next tick.
-        if let Some(session) = player.filter(|s| can_async && self.receipt.get() != Some(*s)) {
-            if host.local_command_queue_nonempty(session.session) {
+        // A paused frame leaves the player's orders queued, just as a
+        // save can leave the original tick queued. Only hand off the
+        // upcoming session call. With a receipt, any further orders
+        // belong to the NEXT batch, after this frame's input pass.
+        if let Some(session) = player.filter(|s| can_dispatch && self.receipt.get() != Some(*s)) {
+            if host.local_command_queue_nonempty(session.session) && (can_async || host.can_dispatch_paused(idler, session)) {
                 host.replay_finished();
                 if !self.native.get().cancelled && host.submit_commands(session) {
                     return;
@@ -495,7 +499,7 @@ impl Scheduler {
         if !self.continue_normal(host, idler, world) {
             return;
         }
-        let running = can_async && !host.is_game_paused(idler);
+        let running = can_async && host.game_paused(idler) == Some(false);
         let session = player.filter(|s| running && host.single_player_session(idler) == Some(*s));
         if native.save {
             self.native.set(NativeFrame { save: false, ..self.native.get() });

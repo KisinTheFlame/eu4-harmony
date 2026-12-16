@@ -44,6 +44,7 @@ struct MockHost<'a> {
     session: Option<usize>,
     paused_before: bool,
     paused_after: Option<bool>,
+    paused_batch_ready: bool,
     main_draws: bool,
     queue_before_frame: bool,
     queue_nonempty: bool,
@@ -108,6 +109,7 @@ impl<'a> MockHost<'a> {
             session: Some(0x20),
             paused_before: false,
             paused_after: None,
+            paused_batch_ready: true,
             main_draws: false,
             queue_before_frame: false,
             queue_nonempty: true,
@@ -175,6 +177,9 @@ impl FrameHost for MockHost<'_> {
         (!self.fail_seal && self.prepared == idler).then_some(idler)
     }
     fn replay_finished(&mut self) {
+        if self.reset_at == Some("replay") {
+            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+        }
         self.events.push("replay_finished");
     }
     fn finish_uploads(&mut self, _: &Self::Frame) {
@@ -271,8 +276,13 @@ impl FrameHost for MockHost<'_> {
     fn single_player_session(&self, _: usize) -> Option<Session> {
         self.session.map(|session| Session { world: self.world, session })
     }
-    fn is_game_paused(&self, _: usize) -> bool {
-        self.paused_before
+    fn game_paused(&self, _: usize) -> Option<bool> {
+        Some(self.paused_before)
+    }
+    fn can_dispatch_paused(&self, idler: usize, session: Session) -> bool {
+        assert_eq!(Some(session), self.single_player_session(self.current_idler));
+        assert!(self.paused_before && self.queue_before_frame && !self.main_draws);
+        self.paused_batch_ready && idler == self.current_idler
     }
     fn main_draws(&self) -> bool {
         self.main_draws
@@ -497,6 +507,7 @@ fn a_paused_or_inline_frame_resumes_once_then_processes_input_normally() {
         host.normal(&cfg);
         host.paused_before = pause;
         host.main_draws = !pause;
+        host.queue_nonempty = false;
         for resumed in [true, false] {
             host.events.clear();
             host.normal(&cfg);
@@ -504,6 +515,94 @@ fn a_paused_or_inline_frame_resumes_once_then_processes_input_normally() {
             assert!(host.events.contains(&"inline_draw"));
             assert_eq!(host.dispatched, None);
         }
+    }
+}
+
+#[test]
+fn a_paused_order_runs_before_the_next_input_pass_and_its_reply_waits_one_batch() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.paused_before = true;
+    host.staged_active = false;
+    host.trigger_autosave = true;
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.dispatched, None);
+    assert!(host.queue_before_frame);
+    for reply in [true, false] {
+        host.events.clear();
+        turn.step(&mut host, &cfg, 0x900);
+        assert_eq!(host.dispatched, Some(COMMANDS));
+        assert_eq!(host.events, ["acquire_pres", "replay_deferred", "replay_finished", "submitted", "release_pres", "wait_unavailable"]);
+        // An order posted from inside the batch must survive a device
+        // reset without taking the completed session call's place.
+        host.queue_before_frame = reply;
+        host.queue_nonempty = reply;
+        turn.quiesce(&mut host, true, DeferredCleanup::Keep);
+        host.events.clear();
+        turn.step(&mut host, &cfg, 0x900);
+        assert_eq!(host.dispatched, None);
+        assert_eq!(
+            host.events,
+            ["acquire_pres", "replay_deferred", "orig_full", "skipped_session_update", "autosave_inline", "inline_draw", "replay_finished", "release_pres"]
+        );
+    }
+    host.events.clear();
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.dispatched, None);
+    assert!(!host.events.contains(&"skipped_session_update"));
+}
+
+#[test]
+fn a_paused_frame_keeps_ineligible_or_rejected_work_in_the_native_session_call() {
+    for reason in ["multiplayer", "inline", "held", "idler changed", "refused"] {
+        let t0 = Instant::now();
+        let turn = Scheduler::new(t0);
+        let cfg = config(FrameRateLimit::Hz(60), 60);
+        let mut host = MockHost::new(&turn, t0);
+        host.paused_before = true;
+        host.queue_before_frame = true;
+        host.queue_nonempty = false;
+        match reason {
+            "multiplayer" => host.session = None,
+            "inline" => host.main_draws = true,
+            "held" => host.paused_batch_ready = false,
+            "idler changed" => host.current_idler += 1,
+            _ => host.refuse = true,
+        }
+        for _ in 0..2 {
+            host.events.clear();
+            host.normal(&cfg);
+            assert_eq!(host.dispatched, None);
+            assert!(host.events.ends_with(&["orig_full", "inline_draw", "replay_finished"]), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_paused_handoff_retries_after_reset_and_resumes_after_unpause() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.paused_before = true;
+    host.queue_before_frame = true;
+    host.reset_at = Some("replay");
+    host.normal(&cfg);
+    assert_eq!(host.dispatched, None);
+    assert!(!host.events.contains(&"orig_full"));
+    host.reset_at = None;
+    host.normal(&cfg);
+    assert_eq!(host.dispatched, Some(COMMANDS));
+    host.paused_before = false;
+    host.queue_nonempty = false;
+    for resumed in [true, false] {
+        host.events.clear();
+        host.normal(&cfg);
+        assert_eq!(host.dispatched, None);
+        assert!(host.events.contains(&"staged"));
+        assert_eq!(host.events.contains(&"skipped_session_update"), resumed);
     }
 }
 

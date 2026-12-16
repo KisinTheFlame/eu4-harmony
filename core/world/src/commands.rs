@@ -321,7 +321,7 @@ fn post_with(text: &str, around: impl FnOnce(&dyn Fn() -> GResult<()>) -> GResul
     if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return Err(Refused::NotTaken);
     }
-    if !executes(m, session)? {
+    if !GameSession::from_addr(session).ok_or(Refused::NotTaken)?.executes_commands(m)? {
         let flag = |field| m.u8(session + field).unwrap_or(0xff);
         log!(
             "commands: the session executes no commands now (state {}, executing {}, held {}, starting {})",
@@ -388,14 +388,6 @@ pub fn passes(text: &str) -> Result<bool, Refused> {
         Some(Refused::Check) => Ok(false),
         Some(refusal) => Err(refusal),
     }
-}
-
-/// Whether the session's update would execute commands now: in a state in
-/// which it runs its queue, with no command executing and none held back.
-fn executes(m: &Memory, session: usize) -> GResult<bool> {
-    let state = m.u32(session + GameSession::STATE)?;
-    let runs = (state < 32 && GameSession::RUNS_QUEUE >> state & 1 == 1) || (state == GameSession::RUNNING && m.u8(session + GameSession::STARTING)? == 0);
-    Ok(runs && m.u8(session + GameSession::EXECUTING)? == 0 && m.u8(session + GameSession::HELD)? == 0)
 }
 
 /// Stamps the command with the session's sender and tick, as the session's

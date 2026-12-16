@@ -2,7 +2,11 @@
 //! the commands the player gives and carries them out at its next update
 //! (docs/game/military/recruiting.md, docs/game/scripts/commands.md).
 use super::{campaign::classes::MAP_MANAGER, InGameIdler};
-use crate::points::{GameFunction, Point};
+use crate::{
+    memory::Memory,
+    points::{GameFunction, Point},
+};
+use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
@@ -34,6 +38,14 @@ impl GameSession {
     pub const RUNS_QUEUE: u32 = 0xc014;
     /// Running session state ID.
     pub const RUNNING: u32 = 6;
+
+    /// Whether the session update can execute commands in the current
+    /// state, with no command executing and none held back.
+    pub fn executes_commands(self, m: &Memory) -> Result<bool> {
+        let state = self.state(m)?;
+        let runs = (state < 32 && Self::RUNS_QUEUE >> state & 1 == 1) || (state == Self::RUNNING && !self.starting(m)?);
+        Ok(runs && !self.executing(m)? && !self.held(m)?)
+    }
 }
 
 pub fn points() -> Vec<Point> {

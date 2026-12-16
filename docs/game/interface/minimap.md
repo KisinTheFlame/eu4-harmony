@@ -12,9 +12,13 @@ The map manager's `+0x10e0` points to the [minimap panel](main-menu.md). The pan
 | --- | --- | --- |
 | `0x8339f0` at `0x833b7d` | 0 | [Daily interface refresh](frame-lifecycle.md) when both panel and widget exist |
 | `0x8137c0` at `0x8143eb` | 0 | At `0x8143b5`, idler `+0x33a` is zero and `+0x33b` is one. The caller clears `+0x33b` before testing the two pointers. |
-| `0x4ea820` at `0x4eb0b0` | 0 | [Joining a war while paused](../diplomacy/diplomacy.md#executing-a-declaration-of-war-and-joining-participants) can request multiple redraws. |
+| `0x4ea820` at `0x4eb0b0` | 0 | [Joining a war](../diplomacy/diplomacy.md#executing-a-declaration-of-war-and-joining-participants) can request multiple redraws. |
 | `0x10b6b0d`, `0x82baf1`, `0x124892b`, `0x1248956` | 1 | Widget creation and panel setup. The transfer of control at `0x124892b` is a tail jump. |
 | `0x8918da`, `0x8923ba`, `0xe53e45`, `0xe5437b` | 1 | Other direct requests through the map manager's current panel and widget |
+
+For a diplomatic action involving the player or observed country, `0x4eb086` tests `world+0x7484`. At `0x4eb08f` the game loads `world+0x1e00`, then the panel at `0x4eb096` and the widget at `0x4eb0a2`. Missing either pointer skips to `0x4eb0b5`. By the time `0x10b6c50` runs, the caller has already read both GUI pointers.
+
+[Harmony](../../../core/render/src/drawing/deferred/minimap.rs) hands off simulation requests at `0x4eb08f`, before either GUI lookup. The [war participant batch](../../../core/speed/src/war_declare_batch.rs) can hold the world identity and generation until the outermost batch exits. The main thread checks that world and idler again and resolves the current widget. Requests with flag zero for that widget need only one redraw during replay. Main-thread calls retain the native pointer tests and call site.
 
 ## Pixels
 

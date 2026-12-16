@@ -12,7 +12,7 @@ use eu4_harmony_core_native::points::Point;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-const WIDGET: usize = 0x778;
+pub(super) const WIDGET: usize = 0x778;
 const TEXTURE: usize = 0x260;
 const SCRATCH: usize = 0x70;
 const SIXTH_ARGUMENT: usize = 0x28;
@@ -44,8 +44,16 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(super) fn is_current(m: &Memory, idler: usize, widget: usize) -> bool {
-    idler != 0 && widget != 0 && m.ptr(idler + InGameIdler::MINIMAP).is_ok_and(|panel| panel != 0 && m.ptr(panel + WIDGET) == Ok(widget))
+pub(super) fn current_widget(m: &Memory, idler: usize) -> Option<usize> {
+    if idler == 0 {
+        return None;
+    }
+    let panel = m.ptr(idler + InGameIdler::MINIMAP).ok().filter(|&p| p != 0)?;
+    m.ptr(panel + WIDGET).ok().filter(|&p| p != 0)
+}
+
+fn is_current(m: &Memory, idler: usize, widget: usize) -> bool {
+    current_widget(m, idler) == Some(widget)
 }
 
 struct Image {

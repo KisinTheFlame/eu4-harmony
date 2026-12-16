@@ -115,7 +115,22 @@ impl Executor {
         if let Some(&handle) = self.wake.get() {
             return handle;
         }
+        self.event(&self.lock())
+    }
+
+    /// A short command can finish before the main thread drops the
+    /// presentation ticket. Keep its ready receipt (or loan) as a wakeup,
+    /// but never spin on the signaled event of an idle or stopped worker.
+    pub(super) fn pending_progress_event(&self) -> isize {
         let m = self.lock();
+        if m.drains == 0 && matches!(m.slot, Slot::Queued(_) | Slot::Running(_) | Slot::Offered(..) | Slot::Ready(Some(_))) {
+            self.event(&m)
+        } else {
+            0
+        }
+    }
+
+    fn event(&self, m: &Mailbox) -> isize {
         let idle = !m.slot.busy();
         *self.wake.get_or_init(|| {
             use windows_sys::Win32::System::Threading::CreateEventW;

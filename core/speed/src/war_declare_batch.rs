@@ -1,4 +1,4 @@
-//! Batch per-join war refreshes and paused minimap redraws inside
+//! Batch per-join war refreshes and diplomatic minimap redraws inside
 //! `CDeclareWarAction::AddParticipants` (`0x502e80`) and the accept path of
 //! `CCallAllyAction::Execute` (`0x53e100`), plus in-place enemy-list string
 //! building on the decline path of `0x53e100`.
@@ -12,8 +12,8 @@
 //!    (`0x363f40`, running `CalculateModifier` `0x327dc0 -> 0x93d130 ->
 //!    0x3ca1a0` liberty desire across all sibling subjects: O(N^3) work),
 //!    followed by `0x3648b0` (combat/army/fort updates) in `0x53e100`, and
-//!    then `0x4ea820` calls `0x10b6c50` (minimap redraw) once per subject when
-//!    paused.
+//!    then `0x4ea820` can call `0x10b6c50` (minimap redraw) once per subject
+//!    when the player or observed country is involved and `world+0x7484` is set.
 //! 2. When a non-subject ally subsequently accepts (`action+0x34 == 2`) a
 //!    queued call to arms via `0x14ca870 -> 0x4e7c50 -> 0x4ea820 -> 0x53e100`
 //!    with `action+0x50 == 1`, `0x53d710` populates `0x53e100`'s enemy list
@@ -38,8 +38,10 @@
 //! 2. `0x3648b0` (post-war-change combat/army/fort update), preserving
 //!    first-seen country order and OR-ing its boolean flag;
 //! 3. `0xd8f790` (war country-knowledge refresh), deduplicated per war;
-//! 4. `0x4eb0b0` (`call 0x10b6c50`, paused minimap redraw inside `0x4ea820`),
-//!    coalesced per minimap pointer until the outermost batch exits.
+//! 4. `0x4eb0b0` (`call 0x10b6c50`, minimap redraw inside `0x4ea820`),
+//!    coalesced per minimap pointer until the outermost batch exits. When
+//!    the simulation hands off the redraw before the widget lookup at
+//!    `0x4eb08f`, the same batch holds only the world's identity instead.
 //!
 //! Opinion cache updates (`0xa6f540 -> 0x38b340`) stay immediate so every
 //! flushed `0x363f40` observes the updated "+25 In War Together" opinion when
@@ -57,7 +59,11 @@
 
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
-use eu4_harmony_core_native::objects::{diplomacy::functions::ACCEPTS as WOULD_AI_ACCEPT_FN, map_rva::MINIMAP_REDRAW, DiplomaticAction};
+use eu4_harmony_core_native::objects::{
+    diplomacy::functions::ACCEPTS as WOULD_AI_ACCEPT_FN,
+    map_rva::{DIPLO_MINIMAP_NEXT, MINIMAP_REDRAW},
+    DiplomaticAction, World,
+};
 use eu4_harmony_core_native::points::{Function, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::RefCell;
@@ -93,7 +99,6 @@ const POST_ACCEPT_LOOP_CALL: usize = 0x5404a0;
 const POST_ACCEPT_LOOP_NEXT: usize = 0x5404a7;
 
 const DIPLO_MINIMAP_CALL: usize = 0x4eb0b0;
-const DIPLO_MINIMAP_NEXT: usize = 0x4eb0b5;
 const MINIMAP_UPDATE: usize = MINIMAP_REDRAW;
 
 const APPEND_SEP_CALL: usize = 0x540f3a;
@@ -153,10 +158,10 @@ struct WarPostEntry {
     param2: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct MinimapEntry {
-    minimap: usize,
-    flag: u32,
+#[derive(Clone, Copy)]
+enum MinimapEntry {
+    Widget { minimap: usize, flag: u32 },
+    World { world: World, generation: u64, submit: fn(World, u64) },
 }
 
 #[derive(Default)]
@@ -219,15 +224,25 @@ impl BatchState {
         true
     }
 
-    fn enqueue_minimap(&mut self, minimap: usize, flag: u32) -> bool {
+    fn enqueue_minimap(&mut self, redraw: MinimapEntry) -> bool {
         if !self.is_deferring_minimap() {
             return false;
         }
-        if let Some(entry) = self.minimaps.iter_mut().find(|e| e.minimap == minimap) {
-            entry.flag |= flag;
-        } else {
-            self.minimaps.push(MinimapEntry { minimap, flag });
+        for entry in &mut self.minimaps {
+            match (entry, redraw) {
+                (MinimapEntry::Widget { minimap, flag }, MinimapEntry::Widget { minimap: next, flag: extra }) if *minimap == next => {
+                    *flag |= extra;
+                    return true;
+                }
+                (MinimapEntry::World { world, generation, .. }, MinimapEntry::World { world: next, generation: epoch, .. })
+                    if *world == next && *generation == epoch =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
         }
+        self.minimaps.push(redraw);
         true
     }
 
@@ -368,8 +383,7 @@ fn points() -> Vec<Point> {
             &POST_ACCEPT_LOOP_HOOK,
         ),
         Point::keep(POST_ACCEPT_LOOP_NEXT, "44 0f b6 b5 a8 0f 00 00 4c 8b 7c 24 78", "call-to-arms accept continues after enemy loop"),
-        Point::mid_hook(DIPLO_MINIMAP_CALL, "e8 9b bb bc 00", "coalesce paused minimap redraws during war participant batch", &DIPLO_MINIMAP_HOOK),
-        Point::keep(DIPLO_MINIMAP_NEXT, "4c 8d 5c 24 60 49 8b 5b 30 49 8b 6b 38 49 8b e3", "diplomatic action wrapper continues after minimap redraw"),
+        Point::mid_hook(DIPLO_MINIMAP_CALL, "e8 9b bb bc 00", "coalesce minimap redraws during war participant batch", &DIPLO_MINIMAP_HOOK),
         Point::keep(MINIMAP_UPDATE, "48 8b c4 48 89 58 10 48 89 48 08 55 56 57 41 54 41 55 41 56", "minimap redraw entry").recorded(MINIMAP_UPDATE_FN.slot()),
         Point::mid_hook(APPEND_SEP_CALL, "48 8d 15 73 ad 6f 01", "append comma separator in place in call-to-arms decline enemy list", &APPEND_SEP_HOOK),
         Point::keep(APPEND_SEP_NEXT, "4c 8b 55 68 45 33 c9 45 33 c0 33 d2", "call-to-arms decline enemy list loads next country name"),
@@ -447,7 +461,10 @@ fn flush_minimaps_with(mut run_minimap: impl FnMut(MinimapEntry)) {
 }
 
 unsafe fn flush_minimaps() {
-    flush_minimaps_with(|e| MINIMAP_UPDATE_FN.get()(e.minimap, e.flag));
+    flush_minimaps_with(|e| match e {
+        MinimapEntry::Widget { minimap, flag } => MINIMAP_UPDATE_FN.get()(minimap, flag),
+        MinimapEntry::World { world, generation, submit } => submit(world, generation),
+    });
 }
 
 struct BatchGuard {
@@ -703,9 +720,20 @@ unsafe fn flush_standalone_accept() {
     }
 }
 
+fn batched(redraw: MinimapEntry) -> bool {
+    STATE.try_with(|s| s.borrow_mut().enqueue_minimap(redraw)).unwrap_or(false)
+}
+
+/// The simulation cannot look up a widget to reach the usual call-site
+/// hook. Keep the same submission order even inside a nested call to arms.
+pub fn after_participants(world: World, generation: u64, submit: fn(World, u64)) {
+    if !batched(MinimapEntry::World { world, generation, submit }) {
+        submit(world, generation);
+    }
+}
+
 unsafe fn maybe_redraw_minimap(minimap: usize, flag: u32) {
-    let deferred = STATE.try_with(|s| s.borrow_mut().enqueue_minimap(minimap, flag)).unwrap_or(false);
-    if !deferred {
+    if !batched(MinimapEntry::Widget { minimap, flag }) {
         MINIMAP_UPDATE_FN.get()(minimap, flag);
     }
 }
@@ -749,9 +777,34 @@ mid_hook! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use MinimapEntry::Widget;
 
     fn reset_state() {
         STATE.with(|s| *s.borrow_mut() = BatchState::default());
+    }
+
+    #[test]
+    fn simulation_redraws_wait_for_the_outermost_participant_and_keep_world_generations_distinct() {
+        thread_local! {
+            static SUBMITTED: RefCell<Vec<(World, u64)>> = const { RefCell::new(Vec::new()) };
+        }
+        fn submit(world: World, generation: u64) {
+            SUBMITTED.with(|s| s.borrow_mut().push((world, generation)));
+        }
+
+        reset_state();
+        let world = World::from_addr(0x10).unwrap();
+        after_participants(world, 0, submit);
+        let outer = BatchGuard::enter(true);
+        {
+            let _nested = BatchGuard::enter(false);
+            after_participants(world, 1, submit);
+            after_participants(world, 1, submit);
+        }
+        after_participants(world, 2, submit);
+        SUBMITTED.with(|s| assert_eq!(s.borrow().as_slice(), [(world, 0)]));
+        drop(outer);
+        SUBMITTED.with(|s| assert_eq!(s.borrow().as_slice(), [(world, 0), (world, 1), (world, 2)]));
     }
 
     #[test]
@@ -760,7 +813,7 @@ mod tests {
         assert!(!st.enqueue_war_status(0x100, 14450101, 1, 1));
         assert!(!st.enqueue_war_post(0x100, 1));
         assert!(!st.enqueue_knowledge(0x200));
-        assert!(!st.enqueue_minimap(0x300, 0));
+        assert!(!st.enqueue_minimap(Widget { minimap: 0x300, flag: 0 }));
         assert!(!st.has_pending_simulation());
         assert!(st.minimaps.is_empty());
     }
@@ -781,9 +834,9 @@ mod tests {
         assert!(st.enqueue_knowledge(0x901));
         assert!(st.enqueue_knowledge(0x900));
 
-        assert!(st.enqueue_minimap(0x500, 0));
-        assert!(st.enqueue_minimap(0x500, 1));
-        assert!(st.enqueue_minimap(0x500, 0));
+        assert!(st.enqueue_minimap(Widget { minimap: 0x500, flag: 0 }));
+        assert!(st.enqueue_minimap(Widget { minimap: 0x500, flag: 1 }));
+        assert!(st.enqueue_minimap(Widget { minimap: 0x500, flag: 0 }));
 
         let (status, post, wars) = st.take_simulation();
         assert_eq!(
@@ -795,7 +848,7 @@ mod tests {
         assert!(!st.has_pending_simulation());
 
         let minimaps = st.take_minimaps();
-        assert_eq!(minimaps, [MinimapEntry { minimap: 0x500, flag: 1 }]);
+        assert!(matches!(minimaps.as_slice(), [Widget { minimap: 0x500, flag: 1 }]));
         assert!(st.minimaps.is_empty());
     }
 
@@ -806,14 +859,14 @@ mod tests {
         assert!(!st.enqueue_war_post(0x10, 1));
         assert!(!st.enqueue_knowledge(0x900));
         // Paused barriers still coalesce minimap redraws until outermost exit.
-        assert!(st.enqueue_minimap(0x500, 0));
+        assert!(st.enqueue_minimap(Widget { minimap: 0x500, flag: 0 }));
 
         st.paused = 0;
         st.flushing = true;
         assert!(!st.enqueue_war_status(0x10, 100, 1, 1));
         assert!(!st.enqueue_war_post(0x10, 1));
         assert!(!st.enqueue_knowledge(0x900));
-        assert!(!st.enqueue_minimap(0x500, 0));
+        assert!(!st.enqueue_minimap(Widget { minimap: 0x500, flag: 0 }));
     }
 
     #[test]

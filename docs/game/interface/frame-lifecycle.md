@@ -71,6 +71,14 @@ Through pointers, and so not in the graph, the day also calls the in-game idler'
 
 So the day does not leave the interface and the graphics alone while it runs: it makes and destroys windows, textures and models, sets the map mode and draws a combat result into a texture of its own, in the middle of its phases, from a country's, a province's or a battle's own code. A drawing on another thread meanwhile would read the GUI manager's windows, the textures and the map's scene as they are changed. Which of these places a day of a late game reaches, how often and how far into the day, was not measured.
 
+### Ledger refresh from commands
+
+After a [decision's effect](../scripts/triggers.md), the game checks the player table at `world+0x1d48..+0x1d50`. If the table is empty or the country's entry is nonzero, it loads `world+0x1e00` at `0x48a23c` and calls slot `+0x2d8` at `0x48a246`. Building execution (`0x1c4e490` slot `+0x48` → `0x2688f0`) calls this slot at `0x268fdb`. The great project construction check (`0x1c4af88` slot `+0x40` → `0x25eca0`) calls it at `0x25f419`. Even a command check can therefore change the interface.
+
+For the in-game idler (`0x1cb8460`) that slot is `0x8297e0`, also called directly at `0x815d8e` in the interface frame. It requires a ledger at `idler+0x1678` and a visible window (`[ledger+0x38]+0xf5`) before jumping to `0x118c190`. The latter checks the current page and dirty byte (`ledger+0x48/+0x4c`), can rebuild filters, title and page content through GUI calls including `0x152ae10`, and clears the dirty byte.
+
+[Deferred calls](../../../core/render/src/drawing/deferred.rs) intercept `0x8297e0` before the ledger read. Each simulation request carries only the idler identity and keeps its place among messages and events. On regaining the world, the main thread checks that both application and world still have that in-game idler, then lets the original function test visibility and page state. A world change during replay invalidates the remaining calls even if the idler address is reused. Main-thread calls go directly to the original.
+
 ## What the drawing reaches of the game state (read 2026-11-09)
 
 The same graph followed from the drawing (`0x8183b0`) reaches 1,936 functions, 126 of them referring to the world (`[0x233fe78]`) and 187 to the country manager (`[0x233d8d0]`): nearly all through its first step, the map mode's colors (`0x10a8c30` → `0x12fd9b0` → `0x12f0b40`), which works each province's color out from the live game state ([map-modes.md](../provinces/map-modes.md)). Followed without that step, it reaches 950 functions:
@@ -246,7 +254,7 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x7b0f25` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x7b2388` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x80e670` | leaf | `CInGameIdler` vtable `+0x228`; checks `[idler + 0x1178]` and `[idler + 0x12d0]` (`CMessageLog*`) and tail-jumps to `0x1241af0` |
-| `0x813fba` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
+| `0x813fba` | code | Return from the normal frame's [session update](../scripts/commands.md#local-command-order-across-days), also referenced at speed 5 (2026-11-10) |
 | `0x8143b5` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x8143eb` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x815921` | code | the in-game frame after its drawing |

@@ -75,6 +75,7 @@ mod tests {
                 before_reset: || {},
             },
             drawing: DrawingHooks {
+                after_participants: |world, generation, submit| submit(world, generation),
                 prepare_autosave: |save| Box::new(save),
                 prepare_scene: |_| Ok(()),
                 prepare_scene_for_wheel: |_, _| Ok(()),
