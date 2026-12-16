@@ -161,7 +161,7 @@ impl Snapshot {
     }
 }
 
-pub(super) fn pending() -> bool {
+pub(super) fn retrying() -> bool {
     SLOT.lock().status == Status::Retry
 }
 
@@ -247,10 +247,22 @@ replace_hook! {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::drawing) mod tests {
     use super::*;
 
     const CANALS: Layer = Layer(1);
+
+    pub(in crate::drawing) fn check_skipped_frame() {
+        use crate::drawing::snapshot;
+        SLOT.stage(CANALS, Bitmap::sample(1));
+        let frame = Snapshot::capture();
+        snapshot::finish_skipped(|| panic!("a canal alone can wait"));
+        assert!(snapshot::ready_for_native_pass());
+        assert!(SLOT.submit_with(&frame, |_, _| Err("device unavailable".into()), |_| unreachable!()).is_err());
+        assert!(!snapshot::ready_for_native_pass());
+        SLOT.submit_with(&frame, |_, _| Ok(()), |_| Ok(())).unwrap();
+        assert!(snapshot::ready_for_native_pass());
+    }
 
     #[test]
     fn the_published_frame_is_independent_of_the_next_edit_and_skipped_updates() {

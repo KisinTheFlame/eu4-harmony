@@ -266,16 +266,11 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn submit(&mut self, frame: &Frame) -> Result<()> {
-        let world = &frame.data.world;
-        if !world.meshes.current() {
-            return Err("retired mesh bindings".into());
-        }
-        world.submit(self.m)
+        frame.data.world.submit(self.m)
     }
 
     fn flush_unpublished(&mut self) {
-        super::minimap::flush_unpublished(self.m);
-        super::glyphs::flush_unpublished(self.m);
+        snapshot::flush_unpublished(self.m);
     }
 
     fn mark_crossings_prepared(&mut self) {
@@ -558,7 +553,7 @@ pub(super) fn enter_frame_dt_guards(cam_active: &'static AtomicU32, cam_value: &
 /// Called at the native draw site. Temporary highlights, requests and the
 /// current GUI scene still belong together here. Do not expose the draft.
 pub(super) fn stage_or_fallback(m: &Memory, idler: usize, allow_stage: bool) -> bool {
-    let can_stage = allow_stage && !snapshot::pending() && !flags::pending() && !super::meshes::diagnostics(m);
+    let can_stage = allow_stage && snapshot::ready_for_native_pass() && !flags::pending() && !super::meshes::diagnostics(m);
     stage_or_fallback_with(&FRAMES, &mut LiveSubs { m }, idler, can_stage)
 }
 
@@ -642,16 +637,21 @@ fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs) 
 /// Both consumers hold the exact same map, flag and window values. The
 /// simulation may now advance, but no draw reads another publication.
 pub(super) fn draw_prepared(m: &Memory, frame: &Frame, length: f32, is_l1: bool) -> bool {
-    with_frame(m, frame, is_l1, |subs| GUI_REUSE.with(|reuse| draw_prepared_with(&FRAMES, reuse, subs, frame, length, is_l1)))
+    with_frame(&FRAMES, &mut LiveSubs { m }, frame, is_l1, |subs| GUI_REUSE.with(|reuse| draw_prepared_with(&FRAMES, reuse, subs, frame, length, is_l1)))
 }
 
-/// Skipping Present must not leave a pending transfer that would force
-/// the next normal frame down the inline recovery path.
 pub(super) fn finish_uploads(m: &Memory, frame: &Frame) {
-    with_frame(m, frame, false, |subs| upload_with(&FRAMES, subs, frame));
+    snapshot::finish_skipped(|| {
+        let _learn = super::LearnLocksGuard::enter();
+        finish_uploads_with(&FRAMES, &mut LiveSubs { m }, frame);
+    });
 }
 
-fn with_frame(m: &Memory, frame: &Frame, is_l1: bool, action: impl FnOnce(&mut LiveSubs<'_>) -> Result<()>) -> bool {
+fn finish_uploads_with(frames: &Publication, subs: &mut impl PresentationSubs, frame: &Frame) {
+    with_frame(frames, subs, frame, false, |subs| upload_with(frames, subs, frame));
+}
+
+fn with_frame<S: PresentationSubs>(frames: &Publication, subs: &mut S, frame: &Frame, is_l1: bool, action: impl FnOnce(&mut S) -> Result<()>) -> bool {
     if PRESENTING.replace(true) {
         return false;
     }
@@ -662,17 +662,16 @@ fn with_frame(m: &Memory, frame: &Frame, is_l1: bool, action: impl FnOnce(&mut L
         }
     }
     let _guard = PresentGuard;
-    let mut subs = LiveSubs { m };
     let _flags = flags::activate(&frame.data.flags, is_l1);
-    let result = action(&mut subs);
+    let result = action(subs);
     if let Err(e) = result {
-        if FRAMES.retire(frame.data.sequence, true) {
-            snapshot::reset();
+        if frames.retire(frame.data.sequence, true) {
+            subs.clear_snapshot();
             log!("drawing: invalidated map frame: {e}");
         }
         return false;
     }
-    FRAMES.valid(frame)
+    frames.valid(frame)
 }
 
 /// Clears every staged presentation artifact and resets camera/slide clocks.
@@ -698,6 +697,8 @@ mod tests {
         stale: bool,
         flag_error: bool,
         flag_change: bool,
+        submissions: usize,
+        fail_submit: bool,
         retire_on_capture: Option<Arc<Publication>>,
         retire_on_submit: Option<Arc<Publication>>,
         retire_on_follow: Option<Arc<Publication>>,
@@ -757,6 +758,10 @@ mod tests {
             self.stale.then_some("map labels")
         }
         fn submit(&mut self, _: &Frame) -> Result<()> {
+            self.submissions += 1;
+            if self.fail_submit {
+                return Err("device unavailable".into());
+            }
             if let Some(frames) = self.retire_on_submit.take() {
                 frames.clear();
             }
@@ -966,6 +971,29 @@ mod tests {
             assert_eq!(subs.events.last(), Some(&"capture_scene"));
             assert_eq!(frames.current().unwrap().idler(), 0x101);
         }
+    }
+
+    #[test]
+    fn a_capped_frame_never_draws_and_a_failed_upload_requires_one_inline_recovery() {
+        let frames = Publication::default();
+        let mut subs = MockSubs::default();
+        let frame = frames.commit(frames.begin(3).unwrap()).unwrap();
+        finish_uploads_with(&frames, &mut subs, &frame);
+        assert!(frames.valid(&frame));
+        assert_eq!(subs.submissions, 1);
+        assert!(subs.events.is_empty());
+
+        subs.fail_submit = true;
+        let next = frames.commit(frames.begin(3).unwrap()).unwrap();
+        finish_uploads_with(&frames, &mut subs, &next);
+        assert!(!frames.active());
+        assert_eq!(subs.submissions, 2);
+        assert_eq!(subs.events, ["clear_snapshot"]);
+        subs.fail_submit = false;
+        assert!(!stage_or_fallback_with(&frames, &mut subs, 3, true));
+        assert_eq!(subs.events.last(), Some(&"draw_inline"));
+        assert!(stage_or_fallback_with(&frames, &mut subs, 3, true));
+        assert!(seal_with(&frames, &mut subs, 3).is_some());
     }
 
     #[test]

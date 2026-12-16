@@ -499,7 +499,7 @@ const MAP_OFF: usize = 0x818aff;
 mid_hook! {
     MAP_ENABLED(ctx) -> Enabled = MAP_ON, Disabled = MAP_OFF => {
         let enabled = ctx.rbx as u8 != 0;
-        if enabled && (is_prepared_draw() || !snapshot::pending()) {
+        if enabled && (is_prepared_draw() || snapshot::ready_for_native_pass()) {
             Exit::Enabled
         } else {
             Exit::Disabled
@@ -1262,10 +1262,7 @@ impl FrameHost for LiveHost<'_> {
         staged::seal(self.m, idler)
     }
     fn finish_uploads(&mut self, frame: &Self::Frame) {
-        if snapshot::pending() {
-            let _learn = LearnLocksGuard::enter();
-            staged::finish_uploads(self.m, frame);
-        }
+        staged::finish_uploads(self.m, frame);
     }
     fn draw(&mut self, frame: &Self::Frame, draw_started: Instant) -> bool {
         let length = MAIN_LOOP.with(|s| {

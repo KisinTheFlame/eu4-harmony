@@ -240,7 +240,7 @@ pub(super) fn superseded() -> bool {
 
 // A new minimap often precedes frame preparation. Only a failed submission
 // needs to force the next draw down the inline recovery path.
-pub(super) fn pending() -> bool {
+pub(super) fn retrying() -> bool {
     STORE.retrying()
 }
 
@@ -350,7 +350,7 @@ replace_hook! {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::drawing) mod tests {
     use super::*;
 
     fn image(value: u8) -> Image {
@@ -362,6 +362,35 @@ mod tests {
         let slot = std::ptr::addr_of!(DEVICE) as usize;
         let texture = Texture::read(&Memory { base: 0 }, std::ptr::addr_of!(slot) as usize).unwrap();
         Target { renderer: Renderer(19), surface: Surface { texture, device_texture: DEVICE } }
+    }
+
+    pub(in crate::drawing) fn check_skipped_frame() {
+        use crate::drawing::{colors, snapshot, textures::COLORS};
+        let target = target();
+        STORE.replace(3, image(7), Transfer::BeforeDraw(target));
+        let frame = capture();
+        assert!(snapshot::ready_for_native_pass());
+        snapshot::finish_skipped(|| panic!("a minimap alone can wait"));
+
+        COLORS.stage(colors::Image::default(), target.surface.texture, target.renderer);
+        snapshot::finish_skipped(|| {
+            COLORS.reset();
+            assert!(STORE.submit(&frame, |_, _| Err("device unavailable".into())).is_err());
+        });
+        assert!(retrying());
+        assert!(!snapshot::ready_for_native_pass());
+        let mut copied = Vec::new();
+        snapshot::finish_skipped(|| {
+            STORE
+                .submit(&frame, |_, image| {
+                    copied.push(image.pixels[0]);
+                    Ok(())
+                })
+                .unwrap();
+        });
+        assert_eq!(copied, [7]);
+        assert!(snapshot::ready_for_native_pass());
+        snapshot::finish_skipped(|| panic!("already resident"));
     }
 
     #[test]

@@ -255,7 +255,7 @@ pub(super) fn superseded() -> bool {
     state.revision != state.published
 }
 
-pub(super) fn pending() -> bool {
+pub(super) fn retrying() -> bool {
     STORE.lock().retry
 }
 

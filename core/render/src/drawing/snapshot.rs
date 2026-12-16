@@ -22,6 +22,9 @@ pub(super) struct WorldSnapshot {
 
 impl WorldSnapshot {
     pub(super) fn submit(&self, m: &Memory) -> Result<()> {
+        if !self.meshes.current() {
+            return Err("retired mesh bindings".into());
+        }
         self.images.submit(m)?;
         straits::submit(m, &self.straits)?;
         vegetation::submit(m, &self.vegetation)?;
@@ -29,9 +32,7 @@ impl WorldSnapshot {
         self.minimap.submit(m)?;
         self.glyphs.submit(m)
     }
-}
 
-impl WorldSnapshot {
     /// Repaint after a map callback must keep the scene captured by the
     /// original native preparation, including its resource identity.
     pub(super) fn capture(&mut self, m: &Memory, idler: usize, repaint: bool) -> Result<()> {
@@ -60,8 +61,26 @@ pub(super) fn reset() {
     meshes::reset();
 }
 
-pub(super) fn pending() -> bool {
-    textures::pending() || straits::pending() || vegetation::pending() || canals::pending() || minimap::pending() || glyphs::pending()
+/// Check before consuming new requests and again after an inline retry.
+/// The first three layers have already consumed native requests. The
+/// others can carry new work across frames, but not a failed submission.
+pub(super) fn ready_for_native_pass() -> bool {
+    let unfinished = textures::pending() || straits::pending() || vegetation::pending();
+    !unfinished && !canals::retrying() && !minimap::retrying() && !glyphs::retrying()
+}
+
+/// At the frame rate limit, leave deferrable work for a later draw.
+/// If any layer blocks the next preparation, submit the whole sealed
+/// frame in normal order. Each layer skips its own completed transfers.
+pub(super) fn finish_skipped(submit: impl FnOnce()) {
+    if !ready_for_native_pass() {
+        submit();
+    }
+}
+
+pub(super) fn flush_unpublished(m: &Memory) {
+    minimap::flush_unpublished(m);
+    glyphs::flush_unpublished(m);
 }
 
 pub(super) fn superseded_layer() -> Option<&'static str> {
@@ -111,4 +130,21 @@ pub(super) fn release_resources() {
     minimap::reset();
     glyphs::reset();
     names::invalidate();
+}
+
+#[test]
+fn capped_frames_defer_new_images_but_submit_mixed_batches_and_preserve_failed_transfers() {
+    // Keep checks using the live slots together. The per-layer tests
+    // own local stores so they can run in parallel with this one.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            textures::COLORS.reset();
+            minimap::reset();
+            canals::reset();
+        }
+    }
+    let _reset = Reset;
+    canals::tests::check_skipped_frame();
+    minimap::tests::check_skipped_frame();
 }
