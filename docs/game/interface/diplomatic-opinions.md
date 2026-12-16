@@ -80,14 +80,27 @@ the world and must stay with native input processing.
 
 ## Ownership in Harmony
 
-The OS main thread samples discovery, localized names, filter records,
-both cache values and, only under filter 3, native military access. The
-[interface thread](../../../core/render/src/drawing/ui/opinions.rs)
-turns these owned values into search keys, filter
-membership, both formatted columns and ranks for both sorts. A refresh
-accepts an answer only for equal input in the current world generation.
-The main thread applies the live query, filter and sort direction
-to this table. Missing results use the native refresh immediately. The main
-thread validates the entire sort chain before changing its forward links.
-A mismatch leaves the chain for the native merge. The table owns no
-window, country or list addresses.
+At each refresh the OS main thread reads the target, normalized query
+and filter. It samples discovery, localized names, filter records and
+both opinion values again, even within the same frame. Only filter 3
+requires a separate military access check for each eligible country.
+
+The [interface thread](../../../core/render/src/drawing/ui/opinions.rs)
+builds a table of search keys, filter membership, formatted columns and
+sort ranks from copies of the country data. It reuses that table across
+edits and filter changes, applies the query and filter, and computes the
+row numbers in candidate order and the ranges of tied rows for both sorts.
+No window, country or list addresses cross to this thread.
+
+For the same target, an edit can run against the previous sample while
+the main thread collects the new one. Switching to filter 3 skips this
+early start because the previous sample lacks access results. The
+[main thread](../../../core/render/src/drawing/ui/opinions/native.rs)
+uses a ready selection only if the fresh sample, query, filter and any
+access results match in the current generation. Otherwise the game runs
+its native refresh immediately.
+
+The main thread binds the controls, picks the live sort and direction
+and fills each tie range in incoming chain order. It checks the entire
+chain before changing any forward links. A mismatch leaves the chain
+for the native merge. Layout, scrolling and input remain native.

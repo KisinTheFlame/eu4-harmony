@@ -7,11 +7,11 @@ fn tag(i: u64) -> Tag {
 }
 
 fn candidate(i: u64, name: &[u8], towards_target: i16, from_target: i16) -> Candidate {
-    Candidate { tag: tag(i), visible: Some(Details { name: name.to_vec(), towards_target, from_target, access: i == 3 }) }
+    Candidate { tag: tag(i), visible: Some(Details { name: name.to_vec(), towards_target, from_target }) }
 }
 
-fn table() -> Arc<Output> {
-    Arc::new(compute(&Input {
+fn input() -> Input {
+    Input {
         target: tag(9),
         countries: vec![
             candidate(1, b"Beta", 10, -2),
@@ -21,7 +21,11 @@ fn table() -> Arc<Output> {
             candidate(33, b"Zeta", 0, 0),
         ],
         filters: Filters { neighbors: vec![2, 2], neighbor_bits: 34, hostile: vec![1], special: [2, 12, 23], additional: vec![3], human: vec![2, 3] },
-    }))
+    }
+}
+
+fn table() -> Arc<Table> {
+    Arc::new(build(&input()))
 }
 
 fn order(selection: &Selection, sort: i32, reverse: bool) -> Vec<usize> {
@@ -37,7 +41,7 @@ fn order(selection: &Selection, sort: i32, reverse: bool) -> Vec<usize> {
 
 #[test]
 fn assignment_and_both_sort_directions_preserve_native_ties() {
-    let all = Selection::new(table(), 0, b"");
+    let all = Selection::new(table(), &Filter::All, b"");
     assert_eq!(all.ordinal, [Some(0), None, Some(1), Some(2), Some(3)]);
     assert_eq!(order(&all, 0, false), [1, 2, 0, 3]);
     assert_eq!(order(&all, 0, true), [3, 0, 1, 2]);
@@ -49,15 +53,16 @@ fn assignment_and_both_sort_directions_preserve_native_ties() {
 #[test]
 fn the_last_neighbor_word_can_have_unused_high_bits() {
     let filters = Filters { neighbors: vec![0, u32::MAX], neighbor_bits: 33, ..Default::default() };
-    assert!(filters.matches(tag(9), tag(32), false).neighbor);
-    assert!(!filters.matches(tag(9), tag(34), false).neighbor);
+    assert!(filters.matches(tag(9), tag(32)).neighbor);
+    assert!(!filters.matches(tag(9), tag(34)).neighbor);
 }
 
 #[test]
 fn each_filter_and_query_renumbers_the_matching_rows_only() {
     let shared = table();
     let kept = |filter, query: &[u8]| {
-        let selection = Selection::new(shared.clone(), filter, query);
+        let selection =
+            Selection::new(shared.clone(), &if filter == 3 { Filter::Access(vec![false, false, false, true, false]) } else { Filter::new(filter) }, query);
         selection.ordinal.iter().enumerate().filter_map(|(i, ordinal)| ordinal.map(|_| shared.slots[i].tag.index())).collect::<Vec<_>>()
     };
     assert_eq!(kept(1, b""), [1, 33]);
@@ -66,23 +71,23 @@ fn each_filter_and_query_renumbers_the_matching_rows_only() {
     assert_eq!(kept(4, b""), [2, 3]);
     assert_eq!(kept(2, b"alp"), [2, 3]);
     assert!(kept(1, b"alp").is_empty());
-    let filtered = Selection::new(shared, 0, b"eta");
+    let filtered = Selection::new(shared, &Filter::All, b"eta");
     assert_eq!(order(&filtered, 0, true), [1, 0]);
 }
 
 #[test]
 fn search_folds_accents_but_name_sort_uses_original_bytes() {
-    let table = Arc::new(compute(&Input {
+    let table = Arc::new(build(&Input {
         target: tag(9),
         countries: vec![candidate(1, "Éire".as_bytes(), 0, 0), candidate(2, b"Aire", 0, 0)],
         filters: Filters::default(),
     }));
-    let matches = Selection::new(table, 0, b"ire");
+    let matches = Selection::new(table, &Filter::All, b"ire");
     assert_eq!(order(&matches, 0, false), [1, 0]);
     // ASCII lowercase runs before accent folding. An uppercase accented
     // letter becomes an uppercase ASCII letter after that first pass.
-    assert_eq!(Selection::new(matches.table.clone(), 0, b"eire").count, 0);
-    assert_eq!(Selection::new(matches.table, 0, b"Eire").count, 1);
+    assert_eq!(Selection::new(matches.table.clone(), &Filter::All, b"eire").count, 0);
+    assert_eq!(Selection::new(matches.table, &Filter::All, b"Eire").count, 1);
 }
 
 #[test]
@@ -99,7 +104,7 @@ fn signed_opinion_text_uses_native_color_and_sign() {
 #[test]
 fn validates_every_native_row_before_reordering_any_links() {
     let m = Memory { base: 0 };
-    let selection = Selection::new(table(), 4, b"");
+    let selection = Arc::new(Selection::new(table(), &Filter::Human, b""));
     let refresh = Refresh { selection, next: 5, applied: 2 };
     let mut rows = [[0u8; 0x158]; 2];
     let mut nodes = [[0usize; 3]; 2];
@@ -129,4 +134,40 @@ fn validates_every_native_row_before_reordering_any_links() {
     assert_eq!(refresh.ordered_nodes(&m, reversed, 0, true), Some(vec![last, first]));
     assert_eq!(refresh.ordered_nodes(&m, reversed, 1, false), Some(vec![first, last]));
     std::hint::black_box((rows, nodes));
+}
+
+#[test]
+fn edits_keep_the_table_but_live_opinion_and_access_changes_invalidate_the_answer() {
+    let first = Request::checked(None, input(), Filter::All, vec![]);
+    let full = compute(&first);
+    assert!(first.edit(&Filter::All, b"").is_none());
+    let edit = first.edit(&Filter::Hostile, b"alp").unwrap();
+    let filtered = compute(&edit);
+    assert!(Arc::ptr_eq(&full.table, &filtered.table));
+    assert_eq!(filtered.count, 2);
+    let confirmed = Request::checked(Some(first.source.clone()), input(), Filter::Hostile, b"alp".to_vec());
+    assert!(edit == confirmed);
+    let mut changed = input();
+    changed.countries[2].visible.as_mut().unwrap().towards_target += 1;
+    let fresh = Request::checked(Some(first.source.clone()), changed, Filter::Hostile, b"alp".to_vec());
+    assert!(fresh != edit);
+    assert!(!Arc::ptr_eq(&filtered.table, &compute(&fresh).table));
+
+    // Entering access needs a live sample, even when all grants are false.
+    let access = Filter::new(3);
+    assert!(edit.edit(&access, b"").is_none());
+    let grants = Filter::Access(vec![false, false, false, true, false]);
+    let granted = Request::checked(Some(first.source.clone()), input(), grants, vec![]);
+    let preview = granted.edit(&access, b"alp").unwrap();
+    let withdrawn = Request::checked(Some(first.source.clone()), input(), Filter::Access(vec![false; 5]), b"alp".to_vec());
+    assert!(preview != withdrawn);
+    let before = compute(&preview);
+    let after = compute(&withdrawn);
+    assert_eq!(before.count, 1);
+    assert_eq!(after.count, 0);
+    assert!(Arc::ptr_eq(&full.table, &after.table));
+    assert_eq!(order(&after, 0, true), Vec::<usize>::new());
+
+    let reset = Request::checked(None, input(), Filter::All, vec![]);
+    assert!(reset != first);
 }

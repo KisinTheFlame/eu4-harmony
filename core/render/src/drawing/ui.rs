@@ -22,7 +22,7 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 static CULTURE: Page<culture::Input, culture::Output> = Page::new();
-static OPINIONS: Page<opinions::Input, opinions::Output> = Page::new();
+static OPINIONS: Page<opinions::Request, opinions::Selection> = Page::new();
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU64 = AtomicU64::new(0);

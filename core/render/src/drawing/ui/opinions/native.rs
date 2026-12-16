@@ -1,5 +1,5 @@
 use super::super::{active, OPINIONS};
-use super::{capture, Column, Selection};
+use super::{capture, Column, Filter, Request, Selection};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string, hooked_memory,
@@ -11,7 +11,7 @@ use eu4_harmony_core_native::{
     },
     points::Point,
 };
-use std::{cell::RefCell, ffi::CStr};
+use std::{cell::RefCell, ffi::CStr, sync::Arc};
 
 #[cfg(test)]
 #[path = "tests.rs"]
@@ -58,7 +58,7 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 struct Refresh {
-    selection: Selection,
+    selection: Arc<Selection>,
     next: usize,
     applied: usize,
 }
@@ -71,15 +71,24 @@ fn select(m: &Memory, view: usize) -> Result<Option<Refresh>> {
     if !active() || m.i32(view + TAB)? != 1 {
         return Ok(None);
     }
-    let filter = m.i32(view + FILTER)?;
+    let mut filter = Filter::new(m.i32(view + FILTER)?);
     let target = Tag(m.u64(view + TARGET)?);
-    let input = capture::read(m, target, filter)?;
-    let Some(table) = OPINIONS.request(input) else { return Ok(None) };
     let query = game_string::read(m, view + QUERY)?;
     if query.contains(&0) {
         return Ok(None);
     }
-    Ok(Some(Refresh { selection: Selection::new(table, filter, &query), next: 0, applied: 0 }))
+    // Overlap search and grouping with the live sample. Do not trust
+    // the previous sample, even on a second refresh in the same frame.
+    let last = OPINIONS.lock().clone();
+    let previous = last.filter(|job| job.input.source.input.target == target).map(|job| {
+        if let Some(edit) = job.input.edit(&filter, &query) {
+            OPINIONS.prefetch(edit);
+        }
+        job.input.source.clone()
+    });
+    let input = capture::read(m, target, &mut filter)?;
+    let request = Request::checked(previous, input, filter, query);
+    Ok(OPINIONS.request(request).map(|selection| Refresh { selection, next: 0, applied: 0 }))
 }
 
 replace_hook! {
@@ -247,6 +256,8 @@ mid_hook! {
         }
         unsafe { *(ctx.rbx as *mut usize) = next };
         OPINIONS.applied(nodes.len());
+        #[cfg(feature = "dev")]
+        refresh.selection.log_application();
         Exit::Relink
     }
 }

@@ -1,6 +1,6 @@
 //! Read only at the entrance to the game's own opinion refresh. Only
 //! owned values and country tags escape this module.
-use super::{Candidate, Details, Filters, Input};
+use super::{Candidate, Details, Filter, Filters, Input};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     containers, game_string,
@@ -138,7 +138,7 @@ fn access(m: &Memory, target: Country, tag: Tag) -> Result<bool> {
     Ok(false)
 }
 
-pub(super) fn read(m: &Memory, target: Tag, filter: i32) -> Result<Input> {
+pub(super) fn read(m: &Memory, target: Tag, filter: &mut Filter) -> Result<Input> {
     let world = World::current(m)?.ok_or("missing world")?;
     let manager = CountryManager::current(m)?.ok_or("missing country manager")?;
     let table = manager.list(m)?.ok_or("missing country table")?;
@@ -169,7 +169,7 @@ pub(super) fn read(m: &Memory, target: Tag, filter: i32) -> Result<Input> {
             None
         } else {
             let canonical = lookup(tag)?;
-            if filter == 1 && tag.index() as usize >= filters.neighbor_bits {
+            if matches!(filter, Filter::Neighbors) && tag.index() as usize >= filters.neighbor_bits {
                 return Err("invalid opinion neighbor index".into());
             }
             let name = COUNTRY_NAME.call(m, [country.addr() + Country::TAG, 0, 0, 0])?;
@@ -178,13 +178,11 @@ pub(super) fn read(m: &Memory, target: Tag, filter: i32) -> Result<Input> {
                 return Err("unsupported diplomacy name".into());
             }
             remaining -= name.len();
-            Some(Details {
-                name,
-                towards_target: opinion(m, canonical, target)?,
-                from_target: opinion(m, selected, tag)?,
-                access: filter == 3 && access(m, selected, tag)?,
-            })
+            Some(Details { name, towards_target: opinion(m, canonical, target)?, from_target: opinion(m, selected, tag)? })
         };
+        if let Filter::Access(grants) = filter {
+            grants.push(details.is_some() && access(m, selected, tag)?);
+        }
         countries.push(Candidate { tag, visible: details });
     }
     Ok(Input { target, countries, filters })
