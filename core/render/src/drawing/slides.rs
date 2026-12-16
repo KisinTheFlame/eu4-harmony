@@ -13,7 +13,7 @@
 //! reading world state, running completion callbacks, or hiding the window.
 //! [`DtOverrideGuard`] overrides `0x6ea380`'s `dt` on full and L2 frames with the
 //! matching wall-clock delta since the last L1/L2/full step so slides progress
-//! at uniform wall-clock speed and complete cleanly under `WorldGate`.
+//! at uniform wall-clock speed and finish during exclusive world access.
 use super::staged::{DtOverrideGuard, WallClockDt};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::functions::SET_POSITION as WINDOW_SET_POSITION;
@@ -54,7 +54,7 @@ const MAX_SLIDE_NODES: usize = 2048;
 
 /// Minimum `dt` fed to `0x6ea380` on full/L2 frames so a window whose L1 step
 /// was clamped to `elapsed == duration` is guaranteed to pass `elapsed + dt >
-/// duration` and finish cleanly under `WorldGate`.
+/// duration` and finish during exclusive world access.
 const FULL_FRAME_MIN_DT: f32 = 1e-4;
 const MAX_SLIDE_DT: f32 = 0.1;
 

@@ -406,6 +406,74 @@ fn every_point_matches_the_installed_game() {
     });
 }
 
+/// Use the game's actual unwind codes on a private image. No game code runs.
+#[test]
+#[ignore = "needs the game, EU4_GAME_DIR"]
+fn return_hooks_preserve_windows_unwind() {
+    use eu4_harmony_core_base::stack::Context;
+    use eu4_harmony_core_native::points::with_test_hooks;
+    use windows_sys::Win32::System::{
+        Diagnostics::Debug::{RtlVirtualUnwind, IMAGE_RUNTIME_FUNCTION_ENTRY, UNW_FLAG_UHANDLER},
+        Memory::{VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE},
+    };
+
+    #[derive(Debug, PartialEq)]
+    struct Unwind {
+        caller: u64,
+        stack: u64,
+        frame: u64,
+        handler: Option<usize>,
+        data: usize,
+    }
+
+    with_game(|game, _| {
+        assert_eq!(eu4_harmony_core_native::baseline::recognize(&game).unwrap(), "1.37.5");
+        let image = unsafe { eu4_harmony_analysis::loaded(game.base) };
+        let table = eu4_harmony_analysis::ExceptionTable::from_mapped(image).unwrap();
+        let copy = unsafe { VirtualAlloc(std::ptr::null(), image.len(), MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE) };
+        assert!(!copy.is_null());
+        let m = Memory { base: copy as usize };
+        m.write(m.base, image).unwrap();
+        let stack: [u64; 512] = std::array::from_fn(|n| n as u64);
+        let unwind = |rva: usize| {
+            let entry = table.entry(rva as u32).unwrap();
+            let mut function = IMAGE_RUNTIME_FUNCTION_ENTRY { BeginAddress: entry.begin, EndAddress: entry.end, ..Default::default() };
+            function.Anonymous.UnwindInfoAddress = entry.unwind;
+            let mut c = Context::zeroed();
+            c.0.Rip = (m.base + rva) as u64;
+            c.0.Rsp = stack.as_ptr() as u64;
+            c.0.Rbp = c.0.Rsp + 0x100;
+            let mut data = std::ptr::null_mut();
+            let mut frame = 0;
+            let handler =
+                unsafe { RtlVirtualUnwind(UNW_FLAG_UHANDLER, m.base as u64, c.0.Rip, &function, &mut c.0, &mut data, &mut frame, std::ptr::null_mut()) };
+            Unwind { caller: c.0.Rip, stack: c.0.Rsp - stack.as_ptr() as u64, frame, handler: handler.map(|h| h as usize), data: data as usize }
+        };
+        let hooks: Vec<_> = crate::this_build::declared().into_iter().filter(|p| matches!(p.action, Action::Jump { after_call: true, .. })).collect();
+        assert!(!hooks.is_empty());
+        let original: Vec<_> = hooks
+            .iter()
+            .map(|p| {
+                let Place::Rva(rva) = p.place else { unreachable!() };
+                (rva, unwind(rva))
+            })
+            .collect();
+        with_test_hooks(m, &hooks, || {
+            for (point, (rva, before)) in hooks.iter().zip(&original) {
+                let Action::Jump { site: Some(site), .. } = point.action else { unreachable!() };
+                assert_eq!(site.load(std::sync::atomic::Ordering::Acquire), m.base + rva);
+                assert!(before.stack > 8);
+                assert_eq!(unwind(*rva), *before, "{}", describe(point));
+            }
+        });
+        let restored = unsafe { eu4_harmony_analysis::loaded(m.base) } == image;
+        assert_ne!(unsafe { VirtualFree(copy, 0, MEM_RELEASE) }, 0);
+        assert!(restored, "removing the return hooks changed the image");
+        let handlers = original.iter().filter(|(_, u)| u.handler.is_some()).count();
+        eprintln!("Verified {} return hooks including {handlers} termination handlers", hooks.len());
+    });
+}
+
 /// Every observe point forwards at least as many arguments as its function
 /// reads, by the function's code: same environment variable as above.
 #[test]

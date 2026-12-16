@@ -86,8 +86,9 @@ mod tests {
             let mut inline: Option<(String, Vec<String>)> = None;
             let mut previous = "";
             for line in text.lines() {
-                // A file's tests, at its end, declare nothing of the game's.
-                if previous == "#[cfg(test)]" && line.starts_with("mod tests") {
+                // Inline tests end a file. A separate `mod tests;` can
+                // precede production point declarations and collectors.
+                if previous == "#[cfg(test)]" && line == "mod tests {" {
                     break;
                 }
                 previous = line;

@@ -60,7 +60,7 @@ mod tests {
         wire(RenderHooks {
             frame: FrameHooks { grow_font_pages: || {}, main_frame_done: || {}, overlay_before_present: |_, _| {}, discard_late: || {}, before_reset: || {} },
             drawing: DrawingHooks {
-                poll_save_data: || {},
+                poll_save_data: || None,
                 prepare_scene: |_| Ok(()),
                 prepare_scene_for_wheel: |_, _| Ok(()),
                 hit_list_top_owner: |_| Ok(None),

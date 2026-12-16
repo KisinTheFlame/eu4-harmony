@@ -1,5 +1,5 @@
-//! What the OS main thread prepares while holding `WorldGate` before releasing
-//! the world lock to the simulation thread: the parts of the game's drawing
+//! What the OS main thread prepares before handing the world back to the
+//! simulation thread. This includes the parts of the game's drawing
 //! (and post-draw work) that read the world, draw into an interface texture, or
 //! prepare live GUI lists so subsequent prepared and L1 draws never read
 //! mutable world state concurrently with `CWorld::DailyUpdate`.
@@ -19,21 +19,26 @@
 //!   border meshes across all three camera views. Prepared/L1 draws then skip
 //!   the first steps, skip map-name rebuilds, and run off-screen passes with no
 //!   rebuilds requested.
-use super::{direct1, direct3, is_prepared_draw, APP, APP_MAP, IDLER_CAMERA, IDLER_MAP, SETTINGS};
+use super::{colors, direct1, direct3, staged, weather, APP, APP_MAP, IDLER_CAMERA, IDLER_MAP, PDX_MAP, SETTINGS};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::camera::{camera as cam_fields, CameraViews};
 use eu4_harmony_core_native::points::{GameFunction, Point};
-use std::sync::atomic::{AtomicU32, Ordering};
+
+pub(super) fn rebuilding_passes() -> bool {
+    weather::preparing()
+}
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        // cmp byte ptr [rbx + 0x25a0], 0: the names due, in the 3D map's drawing.
-        Point::keep(0x10a5b55, "80 bb a0 25 00 00 00", "the map's names due").uses(&[MAP_NAMES_DUE]),
-        // mov dword ptr [rbx + 0x638], 15; mov rcx, rbx; call 0x10a9be0; mov byte ptr [rbx + 0x25a0], 0.
-        // Prepared/L1 draws jump past `0x10a9be0` without clearing `MAP_NAMES_DUE`
-        // so mid-day name invalidations never halt L1 rendering and are rebuilt
-        // safely by `prepare::make_names` at the next full frame.
-        Point::mid_hook(NAMES_MADE, "c7 83 38 06 00 00 0f 00 00 00", "the map's names made in the drawing", &NAMES_MADE_HOOK).uses(&[MAP_NAMES_LEVEL]),
+        Point::mid_hook(
+            0x10a5b55,
+            "80 bb a0 25 00 00 00 8b 83 40 06 00 00 89 83 fc 00 00 00 74 1c",
+            "copy name fade and test for a pending rebuild",
+            &NAMES_DUE_HOOK,
+        )
+        .uses(&[MAP_NAMES_DUE, FADE, FRAME_FADE]),
+        Point::keep(0x10a5b6a, "45 33 c0", "begin a name rebuild"),
+        Point::keep(NAMES_MADE, "c7 83 38 06 00 00 0f 00 00 00", "reset the map name level before rebuilding").uses(&[MAP_NAMES_LEVEL]),
         Point::keep(NAMES_GO_ON, "48 8b cb e8 61 40 00 00 c6 83 a0 25 00 00 00", "the map's names call in the drawing").uses(&[MAP_NAMES_DUE]),
         Point::keep(NAMES_SKIP, "4c 8b 4b 60 4d 8b c5", "after the map's names in the drawing"),
         // cmp byte ptr [r15 + 0x34], 0; jne; cmp byte ptr [r15 + 0x44], 0; je
@@ -56,7 +61,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(PASSES_ASKED_GO_ON, "48 89 44 24 30 4c 89 54 24 28 4c 89 5c 24 20 49 8b 97 00 12 00 00 e8 26 c9 88 00", "the off-screen passes called")
             .uses(&[IDLER_CAMERA]),
         Point::keep(PASSES, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 54", "the off-screen passes"),
-        Point::mid_hook(PASSES_SUFFIX, "48 8b 3d c4 11 15 01", "the off-screen passes' camera suffix", &PASSES_SUFFIX_HOOK).uses(&[SETTINGS]),
+        Point::mid_hook_after_call(PASSES_SUFFIX, "48 8b 3d c4 11 15 01", "the off-screen passes' camera suffix", &PASSES_SUFFIX_HOOK).uses(&[SETTINGS]),
         Point::keep(PASSES_SUFFIX_GO_ON, "80 bf 3b 01 00 00 00", "the off-screen passes' camera suffix goes on"),
         Point::keep(PASSES_SUFFIX_EPILOGUE, "48 8b 5c 24 30 48 8b 74 24 38 48 83 c4 20 5f c3", "the off-screen passes' epilogue"),
         // Camera main view passed to entity system update (0x81586a):
@@ -131,7 +136,7 @@ pub(super) fn points() -> Vec<Point> {
 /// The graphical map's flag that its names are to be made again.
 use eu4_harmony_core_native::objects::text::map::NAMES_DUE as MAP_NAMES_DUE;
 /// The graphical map's names' level, which the names are made for.
-const MAP_NAMES_LEVEL: usize = 0x638;
+pub(super) const MAP_NAMES_LEVEL: usize = 0x638;
 /// The map's names made again (rcx the graphical map, edx the level, r8b
 /// whether even for the level they have): from the countries and the
 /// provinces, their meshes through the back end. The 3D map's drawing does
@@ -142,15 +147,23 @@ const NAMES_MADE: usize = 0x10a5b6d;
 const NAMES_GO_ON: usize = 0x10a5b77;
 const NAMES_SKIP: usize = 0x10a5b86;
 
+const FADE: usize = 0x640;
+const FRAME_FADE: usize = 0xfc;
+
 mid_hook! {
-    NAMES_MADE_HOOK(ctx) -> GoesOn = NAMES_GO_ON, Skip = NAMES_SKIP => {
-        if is_prepared_draw() {
-            return Exit::Skip;
+    NAMES_DUE_HOOK(ctx) -> Rebuild = 0x10a5b6a, Skip = NAMES_SKIP => {
+        // The camera animates this value on every draw, including L1.
+        let fade = unsafe { *((ctx.rbx + FADE) as *const u32) };
+        ctx.rax = fade as usize;
+        unsafe { *((ctx.rbx + FRAME_FADE) as *mut u32) = fade };
+        if staged::completed(Completed::Names) || unsafe { *((ctx.rbx + MAP_NAMES_DUE) as *const u8) } == 0 {
+            Exit::Skip
+        } else {
+            Exit::Rebuild
         }
-        unsafe { *((ctx.rbx + MAP_NAMES_LEVEL) as *mut u32) = 0xf };
-        Exit::GoesOn
     }
 }
+
 /// The settings' master volume, and the floor above which the ambient sound
 /// is worked out.
 const MASTER_VOLUME: usize = 0xb4;
@@ -196,14 +209,11 @@ const PASSES_ASKED_GO_ON: usize = 0x81889f;
 const PASSES_SUFFIX: usize = 0x12dac1d;
 const PASSES_SUFFIX_GO_ON: usize = 0x12dac24;
 const PASSES_SUFFIX_EPILOGUE: usize = 0x12dac7a;
-/// Thread ID currently running main-thread `prepare::passes`, or 0.
-static SKIP_PASSES_SUFFIX_THREAD: AtomicU32 = AtomicU32::new(0);
 const IDLER_PASSES: usize = 0x338;
 
 mid_hook! {
     PASSES_SUFFIX_HOOK(ctx) -> GoesOn = PASSES_SUFFIX_GO_ON, Epilogue = PASSES_SUFFIX_EPILOGUE => {
-        let skip = SKIP_PASSES_SUFFIX_THREAD.load(Ordering::Acquire);
-        if skip != 0 && skip == eu4_harmony_core_base::thread_id() {
+        if rebuilding_passes() {
             return Exit::Epilogue;
         }
         ctx.rdi = unsafe { *(eu4_harmony_core_native::hooked_memory().at(SETTINGS) as *const usize) };
@@ -217,7 +227,7 @@ static mut NO_PASSES: [u8; 8] = [0; 8];
 
 mid_hook! {
     PASSES_ASKED_HOOK(ctx) -> Done = PASSES_ASKED_GO_ON => {
-        if is_prepared_draw() {
+        if staged::completed(Completed::Passes) {
             let base = (&raw mut NO_PASSES) as *mut u8 as usize;
             ctx.r8 = base;
             ctx.r9 = base + 1;
@@ -235,14 +245,28 @@ mid_hook! {
     }
 }
 
+/// An inline recovery resumes after the last completed native step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Completed {
+    #[default]
+    None,
+    Tooltips,
+    Colors,
+    Passes,
+    Names,
+}
+
 /// For a prepared frame drawn concurrently with simulation, in the drawing's
 /// order: the first steps, the off-screen passes' rebuilds, the map's names,
 /// and retaining always-visible ambient map-frame meshes across all three
 /// camera views so L1 panning never exposes the red out-of-bounds strip.
-pub(super) fn frame(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+pub(super) fn frame(m: &Memory, idler: usize, done: &mut Completed) -> eu4_harmony_core_base::Result<()> {
     first_steps(m, idler)?;
+    *done = Completed::Colors;
     passes(m, idler)?;
+    *done = Completed::Passes;
     make_names(m)?;
+    *done = Completed::Names;
     keep_map_frame_meshes(m, idler)
 }
 
@@ -262,7 +286,7 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
         if now >= m.u64(idler + IDLER_COLORS_AT)? as i64 {
             let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
             let (mode, arg) = (m.u32(idler + IDLER_MAP_MODE)? as usize, m.u32(idler + IDLER_MAP_MODE_ARG)? as usize);
-            unsafe { direct3(m, COLORS)(map, mode, arg) };
+            colors::prepare(map, || unsafe { direct3(m, COLORS)(map, mode, arg) });
             m.write(idler + IDLER_COLORS_DUE, &[0])?;
             m.write(idler + IDLER_COLORS_ASKED, &[0])?;
         }
@@ -273,7 +297,7 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
 /// The off-screen passes ([`PASSES`]) as the drawing calls them, with the
 /// idler's own bytes: only the rebuilds they ask for are done here; when no
 /// rebuild byte is set, `0x10a51e0` does nothing to flags or world-derived
-/// state and is skipped, and when a rebuild runs, `passes_suffix_stub` skips
+/// state and is skipped, and when a rebuild runs, `PASSES_SUFFIX_HOOK` skips
 /// the camera-dependent suffix (`0x12dac1d..0x12dac7a`) so the drawing thread
 /// runs it once without colliding with `Present`.
 fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
@@ -292,18 +316,10 @@ fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     if !asked {
         return Ok(());
     }
-    struct SkipSuffixGuard;
-    impl Drop for SkipSuffixGuard {
-        fn drop(&mut self) {
-            SKIP_PASSES_SUFFIX_THREAD.store(0, Ordering::Release);
-        }
-    }
-    SKIP_PASSES_SUFFIX_THREAD.store(eu4_harmony_core_base::thread_id(), Ordering::Release);
-    let _guard = SkipSuffixGuard;
     let byte = |i: usize| (idler + IDLER_PASSES + i) as *mut u8;
     type Passes = unsafe extern "C" fn(usize, usize, *mut u8, *mut u8, *mut u8, *mut u8, *mut u8);
     let run: Passes = unsafe { std::mem::transmute(m.at(PASSES)) };
-    unsafe { run(map, camera, byte(0), byte(1), byte(2), byte(4), byte(5)) };
+    weather::prepare(m.ptr(map + PDX_MAP)?, || unsafe { run(map, camera, byte(0), byte(1), byte(2), byte(4), byte(5)) });
     Ok(())
 }
 
@@ -316,7 +332,7 @@ fn make_names(m: &Memory) -> eu4_harmony_core_base::Result<()> {
     }
     let level = m.u32(map + MAP_NAMES_LEVEL)?;
     m.write(map + MAP_NAMES_LEVEL, &15u32.to_le_bytes())?;
-    unsafe { direct3(m, MAKE_NAMES)(map, level as usize, 0) };
+    super::glyphs::prepare(|| unsafe { direct3(m, MAKE_NAMES)(map, level as usize, 0) });
     m.write(map + MAP_NAMES_DUE, &[0])?;
     Ok(())
 }
@@ -358,20 +374,20 @@ const ENTITY_MESH: usize = 0x10;
 const ENTITY_VISIBLE: usize = 0xe8;
 const MESH_FLAGS: usize = 0x50;
 const MESH_SUBMIT_SLOT: usize = 0x78;
-const MESH_OPAQUE_LISTS: usize = 0x2358840;
-const MESH_TRANSPARENT_LISTS: usize = 0x23588d0;
+pub(super) const MESH_OPAQUE_LISTS: usize = 0x2358840;
+pub(super) const MESH_TRANSPARENT_LISTS: usize = 0x23588d0;
 const MESH_VIEW_STRIDE: usize = 0x18;
-const MESH_VIEW_COUNT: usize = 3;
-const MESH_DRAW_ITEM_MESH: usize = 0x08;
-const MESH_DRAW_ITEM_SIZE: usize = 0x50;
+pub(super) const MESH_VIEW_COUNT: usize = 3;
+pub(super) const MESH_DRAW_ITEM_MESH: usize = 0x08;
+pub(super) const MESH_DRAW_ITEM_SIZE: usize = 0x50;
 /// `CAmbientObjectInstance(mem, obj, bucket) -> inst`.
 const AMBIENT_INSTANCE_CTOR: GameFunction<3> = GameFunction::at(0xe14cc0);
 /// `mesh->vtbl[+0x78](mesh, view_idx, camera_view)`.
 const MESH_SUBMIT: GameFunction<3> = GameFunction::at(0x15400a0);
 
 /// Ensures every non-hidden `always_visible = yes` ambient object is spawned
-/// and submitted to all three camera views (`0..3`) before releasing
-/// `WorldGate` to concurrent/L1 presentation.
+/// and submitted to all three camera views (`0..3`) before sealing the
+/// frame for concurrent presentation.
 fn keep_map_frame_meshes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
     let camera = m.ptr(idler + IDLER_CAMERA)?;

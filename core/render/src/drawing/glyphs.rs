@@ -1,0 +1,526 @@
+//! Both map name builders finish their vertices on the stack. Copy each
+//! partial write before that stack is reused. The game still chooses the
+//! font, layout, page, slot, UVs and indices.
+use super::vertices;
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::mid_hook::MidContext;
+use eu4_harmony_core_native::points::Point;
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const STRIDE: usize = 20;
+const PAGE_VERTICES: usize = 18_000;
+const SLOT_BYTES: usize = 0xe10;
+const TASK_PAGES: usize = 0x10;
+const VECTOR_BYTES: usize = 0x18;
+const BYTE_OFFSET: usize = 0x20;
+const MODE: usize = 0x28;
+const CURVED_CALL: usize = 0xfd6e8f;
+const CURVED_DONE: usize = 0xfd6e95;
+const STRAIGHT_CALL: usize = 0xfd77dd;
+const STRAIGHT_DONE: usize = 0xfd77e3;
+const RELEASE_NEXT: usize = 0xfd812e;
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(0xfd5636, "c6 44 24 20 01 33 d2 44 8d 4a 14 41 b8 50 46 00 00 48 8b c8 41 ff d2", "straight name page capacity and stride").uses(&[STRIDE, PAGE_VERTICES]),
+        Point::keep(0xfd6ff6, "c6 44 24 20 01 33 d2 44 8d 4a 14 41 b8 50 46 00 00 48 8b c8 41 ff d2", "curved name page capacity and stride").uses(&[STRIDE, PAGE_VERTICES]),
+        Point::keep(
+            0xfd6e5a,
+            "49 8b 54 24 10 44 0f bf 57 20 49 c1 e2 05 4c 03 12 49 8b 12 0f bf 4f 22 44 69 d1 10 0e 00 00 c7 44 24 28 01 00 00 00 44 89 54 24 20 45 8b ce",
+            "curved name task pages, vertex buffer, byte offset, lock mode and count",
+        ).uses(&[TASK_PAGES, SLOT_BYTES, BYTE_OFFSET, MODE]),
+        Point::mid_hook(0xfd6e89, "4c 8b c3 48 8b c8", "capture the curved map name vertices", &CURVED),
+        Point::keep(CURVED_CALL, "ff 15 fb a2 ff 00", "upload the curved name slot"),
+        Point::keep(CURVED_DONE, "90 48 8d 8d 90 00 00 00", "destroy the temporary curved name strings"),
+        Point::keep(
+            0xfd77a0,
+            "0f bf 4d 22 4c 8d 43 04 44 0f bf 5d 20 45 8b ce 48 8b bd 40 01 00 00 44 69 d1 10 0e 00 00 49 c1 e3 05 c7 44 24 28 01 00 00 00 48 8b 4f 70 44 89 54 24 20 48 8b 11",
+            "straight name vertices, count, pages, byte offset and lock mode",
+        ).uses(&[SLOT_BYTES, BYTE_OFFSET, MODE]),
+        Point::mid_hook(0xfd77d6, "48 8b c8 49 8b 14 13", "capture the straight map name vertices", &STRAIGHT),
+        Point::keep(STRAIGHT_CALL, "ff 15 ad 99 ff 00", "upload the straight name slot"),
+        Point::keep(STRAIGHT_DONE, "48 8b 4f 78 4c 8d 45 00", "append the straight name draw record"),
+        Point::keep(0xfd810c, "4c 8b f9 48 8b 89 90 00 00 00 48 85 c9 74 05 e8 a0 b8 73 00 49 8d 7f 48", "wait for the name task and select the first page vector end"),
+        Point::mid_hook(0xfd8124, "48 ba cd cc cc cc cc cc cc cc", "retire both sets of map name pages before release", &RELEASE),
+        Point::keep(RELEASE_NEXT, "41 bc 02 00 00 00 45 33 ed", "release both name page vectors"),
+        Point::keep(0xfd81f0, "48 8b 5f f8 48 03 de 48 8b 0b 48 85 c9 74 09 ff 15 83 8f ff 00", "read the page vector at rdi minus one pointer and release its buffers"),
+        Point::keep(0xfd8249, "48 83 c7 18 49 83 ec 01 0f 85 e9 fe ff ff", "advance to the next name page vector").uses(&[VECTOR_BYTES]),
+    ]
+}
+
+// At most 28.125 MiB of vertex data in one batch, even for a mod that
+// repeatedly reuses slots. A full batch can be submitted before continuing.
+const MAX_WRITES: usize = 8192;
+
+struct Write {
+    first_byte: usize,
+    data: Vec<u8>,
+    #[cfg(feature = "dev")]
+    curved: bool,
+}
+
+// Only the renderer keeps the handles. The address of the vector itself
+// survives page array growth and identifies which layer releases the page.
+#[derive(Clone, Copy)]
+struct Target {
+    pages: usize,
+    handle: usize,
+    device: usize,
+}
+
+impl Target {
+    fn upload(self, m: &Memory, write: &Write) -> Result<()> {
+        if !super::on_main() || m.ptr(self.handle)? != self.device {
+            return Err("map name vertex buffer unavailable".into());
+        }
+        vertices::upload(m, self.handle, write.first_byte, STRIDE, &write.data, 1)
+    }
+}
+
+struct Upload {
+    target: Target,
+    write: Arc<Write>,
+}
+
+enum Builder {
+    Curved { task: usize },
+    Straight { pages: usize },
+}
+
+impl Upload {
+    fn copy(m: &Memory, builder: Builder, handle: usize, source: usize, count: usize, first_byte: usize) -> Result<Self> {
+        let pages = match builder {
+            Builder::Curved { task } => m.ptr(task + TASK_PAGES)?,
+            Builder::Straight { pages } => pages,
+        };
+        if pages == 0
+            || count == 0
+            || count > SLOT_BYTES / STRIDE
+            || !count.is_multiple_of(4)
+            || !first_byte.is_multiple_of(SLOT_BYTES)
+            || first_byte >= PAGE_VERTICES * STRIDE
+            || vertices::capacity(m, handle, STRIDE)? != PAGE_VERTICES * STRIDE
+        {
+            return Err("invalid map name vertex slot".into());
+        }
+        let target = Target { pages, handle, device: m.ptr(handle)? };
+        let data = m.bytes(source, count * STRIDE)?;
+        #[cfg(feature = "dev")]
+        if data != m.bytes(source, count * STRIDE)? {
+            return Err("map name vertices changed during capture".into());
+        }
+        let write = Arc::new(Write {
+            first_byte,
+            data,
+            #[cfg(feature = "dev")]
+            curved: matches!(builder, Builder::Curved { .. }),
+        });
+        Ok(Self { target, write })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Snapshot {
+    revision: u64,
+    writes: Vec<Arc<Write>>,
+}
+
+#[derive(Default)]
+struct State {
+    revision: u64,
+    published: u64,
+    queue: VecDeque<Upload>,
+    retry: bool,
+}
+
+impl State {
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn push(&mut self, upload: Upload) -> bool {
+        if self.queue.len() >= MAX_WRITES {
+            return false;
+        }
+        self.changed();
+        self.queue.push_back(upload);
+        true
+    }
+
+    fn retire(&mut self, first: usize) {
+        self.changed();
+        self.queue.retain(|u| u.target.pages != first && u.target.pages != first + VECTOR_BYTES);
+        self.retry &= !self.queue.is_empty();
+    }
+
+    // A direct write can follow a failed flush. Never replay older contents
+    // over a slot that the game has since assigned to a different label.
+    fn native(&mut self, handle: usize, first: usize, count: usize) {
+        let end = first + count * STRIDE;
+        self.changed();
+        self.queue.retain(|u| u.target.handle != handle || u.write.first_byte >= end || u.write.first_byte + u.write.data.len() <= first);
+        self.retry &= !self.queue.is_empty();
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { revision: self.revision, writes: self.queue.iter().map(|u| u.write.clone()).collect() }
+    }
+
+    fn capture(&mut self) -> Snapshot {
+        self.published = self.revision;
+        self.snapshot()
+    }
+
+    fn waiting(&self, unpublished_only: bool) -> Option<Snapshot> {
+        if self.queue.is_empty() || (unpublished_only && (self.retry || self.published == self.revision)) {
+            return None;
+        }
+        Some(self.snapshot())
+    }
+
+    // Each successful upload removes one entry. A retry may use either
+    // the original frame or a later capture of the unsubmitted suffix.
+    fn next<'a>(&self, frame: &'a Snapshot) -> Result<Option<(Target, &'a Write)>> {
+        if self.revision != frame.revision {
+            return Err("map name vertices superseded".into());
+        }
+        let Some(front) = self.queue.front() else { return Ok(None) };
+        let index = frame.writes.len().checked_sub(self.queue.len()).ok_or("incomplete name vertex batch")?;
+        let write = &frame.writes[index];
+        if !Arc::ptr_eq(write, &front.write) {
+            return Err("map name vertex order changed".into());
+        }
+        Ok(Some((front.target, write)))
+    }
+}
+
+#[derive(Default)]
+struct Store(Mutex<State>);
+
+impl Store {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn submit(&self, frame: &Snapshot, mut upload: impl FnMut(Target, &Write) -> Result<()>) -> Result<()> {
+        loop {
+            let Some((target, write)) = self.lock().next(frame)? else { return Ok(()) };
+            // No lock across device calls. A reset or a nested submit
+            // must never acknowledge the next upload on the same page.
+            let result = upload(target, write);
+            let mut state = self.lock();
+            if state.revision != frame.revision || state.queue.front().is_none_or(|u| !std::ptr::eq(u.write.as_ref(), write)) {
+                return Err("map name vertices retired during upload".into());
+            }
+            state.retry = result.is_err();
+            result?;
+            state.queue.pop_front();
+        }
+    }
+}
+
+static STORE: Store = Store(Mutex::new(State { revision: 0, published: 0, queue: VecDeque::new(), retry: false }));
+
+pub(super) fn capture() -> Snapshot {
+    STORE.lock().capture()
+}
+
+impl Snapshot {
+    pub(super) fn submit(&self, m: &Memory) -> Result<()> {
+        #[cfg(feature = "dev")]
+        let (mut curved, mut straight) = (0, 0);
+        STORE.submit(self, |target, write| {
+            target.upload(m, write)?;
+            #[cfg(feature = "dev")]
+            if write.curved {
+                curved += 1;
+            } else {
+                straight += 1;
+            }
+            Ok(())
+        })?;
+        #[cfg(feature = "dev")]
+        if curved + straight != 0 {
+            log!("drawing: map name vertices matched the native fill and uploaded, curved={curved} straight={straight}");
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn superseded() -> bool {
+    let state = STORE.lock();
+    state.revision != state.published
+}
+
+pub(super) fn pending() -> bool {
+    STORE.lock().retry
+}
+
+fn flush(m: &Memory, unpublished_only: bool) {
+    let waiting = STORE.lock().waiting(unpublished_only);
+    if let Some(frame) = waiting {
+        if let Err(e) = frame.submit(m) {
+            log_once!("drawing: inline map name upload failed: {e}");
+        }
+    }
+}
+
+pub(super) fn flush_inline(m: &Memory) {
+    flush(m, false);
+}
+
+pub(super) fn flush_unpublished(m: &Memory) {
+    flush(m, true);
+}
+
+pub(super) fn before_rebuild(m: &Memory) {
+    if super::on_main() {
+        flush_inline(m);
+    }
+    // A rebuild may remove every label without uploading anything.
+    STORE.lock().changed();
+}
+
+pub(super) fn drain(m: &Memory) {
+    PREPARING.set(false);
+    flush_inline(m);
+}
+
+pub(super) fn reset() {
+    PREPARING.set(false);
+    let mut state = STORE.lock();
+    *state = State { revision: state.revision.wrapping_add(1), published: state.published, ..State::default() };
+}
+
+thread_local! {
+    static PREPARING: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn prepare<R>(run: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PREPARING.set(self.0 && PREPARING.get());
+        }
+    }
+    let _guard = Guard(PREPARING.replace(true));
+    run()
+}
+
+fn collect(ctx: &MidContext, builder: Builder) -> bool {
+    // Both sites just wrote these two DWORD arguments in the current frame.
+    let first = unsafe { *(ctx.stack_addr(BYTE_OFFSET as isize) as *const u32) } as usize;
+    let mode = unsafe { *(ctx.stack_addr(MODE as isize) as *const u32) };
+    let count = ctx.r9d() as usize;
+    if PREPARING.get() && super::on_main() && super::main_holds() && mode == 1 {
+        let m = eu4_harmony_core_native::hooked_memory();
+        match Upload::copy(&m, builder, ctx.rdx, ctx.r8, count, first) {
+            Ok(upload) => {
+                let mut state = STORE.lock();
+                if state.push(upload) {
+                    // Include this write before entering the driver. A
+                    // nested release can then retire the entire batch.
+                    let full = state.queue.len() == MAX_WRITES;
+                    drop(state);
+                    if full {
+                        flush_inline(&m);
+                    }
+                    return true;
+                }
+            }
+            Err(e) => {
+                log_once!("drawing: using native map name upload: {e}");
+                flush_inline(&m);
+            }
+        }
+    }
+    STORE.lock().native(ctx.rdx, first, count);
+    false
+}
+
+mid_hook! {
+    CURVED(ctx) -> Native = CURVED_CALL, Done = CURVED_DONE => {
+        ctx.r8 = ctx.rbx;
+        ctx.rcx = ctx.rax;
+        if collect(ctx, Builder::Curved { task: ctx.r12 }) { Exit::Done } else { Exit::Native }
+    }
+}
+
+mid_hook! {
+    STRAIGHT(ctx) -> Native = STRAIGHT_CALL, Done = STRAIGHT_DONE => {
+        let pages = ctx.rcx;
+        ctx.rcx = ctx.rax;
+        ctx.rdx = unsafe { *(ctx.r11.wrapping_add(ctx.rdx) as *const usize) };
+        if collect(ctx, Builder::Straight { pages }) { Exit::Done } else { Exit::Native }
+    }
+}
+
+mid_hook! {
+    RELEASE(ctx) -> Next = RELEASE_NEXT => {
+        ctx.rdx = 0xcccc_cccc_cccc_cccd;
+        STORE.lock().retire(ctx.rdi - size_of::<usize>());
+        super::names::invalidate();
+        Exit::Next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn upload(pages: usize, slot: usize, value: u8, count: usize) -> Upload {
+        let target = Target { pages, handle: pages + 1, device: pages + 2 };
+        let write = Arc::new(Write {
+            first_byte: slot * SLOT_BYTES,
+            data: vec![value; count * STRIDE],
+            #[cfg(feature = "dev")]
+            curved: false,
+        });
+        Upload { target, write }
+    }
+
+    #[test]
+    fn both_builders_copy_the_last_slot_before_the_stack_is_reused() {
+        let m = Memory { base: 0 };
+        let wrapper = [17, STRIDE | (PAGE_VERTICES << 32), 0];
+        let task = [0usize, 0, 42];
+        let handle = wrapper.as_ptr() as usize;
+        let mut scratch = [23u8; SLOT_BYTES];
+        let first = 99 * SLOT_BYTES;
+        for builder in [Builder::Curved { task: task.as_ptr() as usize }, Builder::Straight { pages: 42 }] {
+            scratch.fill(31);
+            let upload = Upload::copy(&m, builder, handle, scratch.as_ptr() as usize, 180, first).unwrap();
+            scratch.fill(0);
+            assert_eq!(upload.target.pages, 42);
+            assert_eq!(upload.target.device, 17);
+            assert_eq!(upload.write.first_byte, first);
+            assert_eq!(upload.write.data, [31; SLOT_BYTES]);
+        }
+        for (count, offset) in [(0, 0), (3, 0), (184, 0), (4, first + 1), (4, first + SLOT_BYTES), (usize::MAX, 0)] {
+            assert!(Upload::copy(&m, Builder::Straight { pages: 42 }, handle, scratch.as_ptr() as usize, count, offset).is_err());
+        }
+    }
+
+    #[test]
+    fn repeated_slots_replay_in_order_and_a_paused_frame_does_not_replay_twice() {
+        let store = Store::default();
+        let empty = store.lock().capture();
+        assert!(store.lock().push(upload(5, 0, 1, 8)));
+        assert!(store.lock().push(upload(5, 0, 2, 4)));
+        assert!(store.submit(&empty, |_, _| panic!("stale empty frame")).is_err());
+        let frame = store.lock().capture();
+        assert!(store.lock().waiting(true).is_none());
+        let mut page = [0; STRIDE * 8];
+        store
+            .submit(&frame, |_, w| {
+                page[w.first_byte..w.first_byte + w.data.len()].copy_from_slice(&w.data);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(&page[..4 * STRIDE], &[2; 4 * STRIDE]);
+        assert_eq!(&page[4 * STRIDE..], &[1; 4 * STRIDE]);
+        store.submit(&frame, |_, _| panic!("duplicate paused upload")).unwrap();
+        assert!(store.lock().waiting(false).is_none());
+    }
+
+    #[test]
+    fn skipped_draws_retain_only_the_unsubmitted_suffix_on_failure() {
+        let store = Store::default();
+        for value in 1..=3 {
+            assert!(store.lock().push(upload(7, 3, value, 4)));
+        }
+        let frame = store.lock().waiting(true).unwrap();
+        let mut values = Vec::new();
+        assert!(store
+            .submit(&frame, |_, w| {
+                values.push(w.data[0]);
+                if w.data[0] == 2 {
+                    Err("device lost".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .is_err());
+        assert!(store.lock().retry);
+        assert!(store.lock().waiting(true).is_none());
+        let retry = store.lock().waiting(false).unwrap();
+        assert_eq!(retry.writes.len(), 2);
+        assert!(Arc::ptr_eq(&retry.writes[0], &frame.writes[1]));
+        store
+            .submit(&retry, |_, w| {
+                values.push(w.data[0]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(values, [1, 2, 2, 3]);
+        assert!(!store.lock().retry);
+        store.submit(&frame, |_, _| panic!("already recovered")).unwrap();
+    }
+
+    #[test]
+    fn synchronous_writes_after_failure_protect_new_labels_and_keep_other_slots() {
+        let store = Store::default();
+        assert!(store.lock().push(upload(5, 0, 1, 8)));
+        assert!(store.lock().push(upload(5, 1, 2, 4)));
+        assert!(store.lock().push(upload(15, 0, 3, 4)));
+        let frame = store.lock().capture();
+        assert!(store.submit(&frame, |_, _| Err("device lost".into())).is_err());
+        store.lock().native(6, 0, 4);
+        assert!(store.submit(&frame, |_, _| panic!("superseded frame")).is_err());
+        let retry = store.lock().waiting(false).unwrap();
+        assert_eq!(retry.writes.len(), 2);
+        assert_eq!(retry.writes[0].data[0], 2);
+        assert_eq!(retry.writes[1].data[0], 3);
+        store.lock().native(6, SLOT_BYTES, 4);
+        store.lock().native(16, 0, 4);
+        assert!(!store.lock().retry);
+    }
+
+    #[test]
+    fn retirement_during_submit_clears_both_vectors_and_preserves_the_other_layer() {
+        let store = Store::default();
+        assert!(store.lock().push(upload(7, 0, 1, 4)));
+        assert!(store.lock().push(upload(7 + VECTOR_BYTES, 0, 2, 4)));
+        assert!(store.lock().push(upload(77, 0, 3, 4)));
+        let frame = store.lock().capture();
+        assert!(store
+            .submit(&frame, |_, _| {
+                store.lock().retire(7);
+                assert!(store.lock().push(upload(7, 0, 4, 4)));
+                Ok(())
+            })
+            .is_err());
+        assert!(store.submit(&frame, |_, _| panic!("recycled handle")).is_err());
+        let current = store.lock().capture();
+        assert_eq!(current.writes.len(), 2);
+        assert_eq!(current.writes[0].data[0], 3);
+        assert_eq!(current.writes[1].data[0], 4);
+    }
+
+    #[test]
+    fn full_queue_does_not_overwrite_the_first_retry() {
+        let mut state = State::default();
+        for _ in 0..MAX_WRITES {
+            assert!(state.push(upload(7, 0, 1, 4)));
+        }
+        let frame = state.capture();
+        assert!(!state.push(upload(7, 0, 2, 4)));
+        assert_eq!(state.queue.len(), MAX_WRITES);
+        assert_eq!(state.next(&frame).unwrap().unwrap().1.data[0], 1);
+    }
+
+    #[test]
+    fn only_the_planned_scope_collects_and_a_nested_transition_ends_it() {
+        assert!(!PREPARING.get());
+        prepare(|| {
+            prepare(|| assert!(PREPARING.get()));
+            assert!(PREPARING.get());
+            prepare(|| PREPARING.set(false));
+            assert!(!PREPARING.get());
+        });
+        assert!(!PREPARING.get());
+    }
+}

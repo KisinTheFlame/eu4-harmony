@@ -1,0 +1,558 @@
+//! The minimap uses the application's shared scratch buffer. Own the final
+//! pixels before 0x10b7ea7 returns that buffer. The native redraw still
+//! computes the coast mask, fog, terrain and unit markers and binds the
+//! sprite. Only updates of an existing texture may wait for drawing.
+use super::textures::{Extent, Renderer, Texture, TEXEL_BYTES, UPDATE_TEXTURE};
+use super::{map_manager, APP, APP_IDLER};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::application::SCRATCH_BYTES;
+use eu4_harmony_core_native::points::Point;
+use std::cell::Cell;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const WIDGET: usize = 0x778;
+const TEXTURE: usize = 0x260;
+const SCRATCH: usize = 0x70;
+const SIXTH_ARGUMENT: usize = 0x28;
+const UPDATE: usize = 0x10b7e65;
+const BIND: usize = 0x10b7ea0;
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(
+            0x833b63,
+            "48 8b 87 e0 10 00 00 48 85 c0 74 13 48 8b 88 78 07 00 00 48 85 c9 74 07 33 d2 e8 ce 30 88 00",
+            "the daily refresh redraws the current minimap",
+        )
+        .uses(&[map_manager::MINIMAP, WIDGET]),
+        Point::keep(0x10b6eff, "44 8b 68 08 44 89 6c 24 40 44 8b 40 0c 44 89 44 24 48", "minimap bitmap width and height"),
+        Point::keep(
+            0x10b7e33,
+            "48 8b bd 90 01 00 00 4c 8b 87 60 02 00 00 48 8b 87 e8 01 00 00 48 8b 88 88 00 00 00 8b 5c 24 48 48 8b 54 24 70 44 8b cb 4d 85 c0 74 18",
+            "minimap widget, texture, renderer, height and final pixels",
+        )
+        .uses(&[TEXTURE, SCRATCH]),
+        Point::mid_hook(0x10b7e60, "4c 89 44 24 28", "destination of the existing minimap texture update", &TRANSFER).uses(&[SIXTH_ARGUMENT]),
+        Point::keep(UPDATE, "c7 44 24 20 04 00 00 00 45 8b c5 ff 15 02 95 f1 00 eb 28", "update the full minimap and continue at sprite binding")
+            .uses(&[TEXEL_BYTES, UPDATE_TEXTURE]),
+        Point::keep(0x10b7e91, "45 8b c5 e8 27 92 60 00", "create the minimap texture with initial pixels"),
+        Point::mid_hook_after_call(0x10b7e99, "48 89 87 60 02 00 00", "remember the initial minimap image", &CREATED).uses(&[TEXTURE]),
+        Point::keep(BIND, "48 8d 97 68 02 00 00", "look up the minimap sprite before binding its texture"),
+        Point::replace_hook(0x10b6b30, "48 89 5c 24 08 57 48 83 ec 20", "retire the minimap when its widget is destroyed", &DESTROY),
+    ]
+}
+
+pub(super) fn is_current(m: &Memory, idler: usize, widget: usize) -> bool {
+    idler != 0 && widget != 0 && m.ptr(idler + map_manager::MINIMAP).is_ok_and(|panel| panel != 0 && m.ptr(panel + WIDGET) == Ok(widget))
+}
+
+struct Image {
+    size: Extent,
+    pixels: Vec<u8>,
+}
+
+impl Image {
+    fn copy(m: &Memory, size: Extent, source: usize) -> Result<Self> {
+        let len = size.byte_len()?;
+        if len > SCRATCH_BYTES {
+            return Err("minimap exceeds application scratch space".into());
+        }
+        let pixels = m.bytes(source, len)?;
+        #[cfg(feature = "dev")]
+        {
+            if pixels != m.bytes(source, len)? {
+                return Err("minimap pixels changed during capture".into());
+            }
+            log!("drawing: minimap image matches the native fill, {}x{}, {len} bytes", size.width, size.height);
+        }
+        Ok(Self { size, pixels })
+    }
+}
+
+// A missing minimap is valid during interface construction. No native
+// widget, scratch pointer, renderer or texture is published with the image.
+#[derive(Default)]
+pub(super) struct Snapshot(Option<Arc<Image>>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Surface {
+    texture: Texture,
+    device_texture: usize,
+}
+
+impl Surface {
+    fn read(m: &Memory, widget: usize) -> Result<Self> {
+        let texture = Texture::read(m, widget + TEXTURE)?;
+        Ok(Self { texture, device_texture: texture.device(m)? })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Target {
+    renderer: Renderer,
+    surface: Surface,
+}
+
+impl Target {
+    fn upload(self, m: &Memory, image: &Image) -> Result<()> {
+        if !super::on_main() || self.surface.texture.device(m)? != self.surface.device_texture {
+            return Err("minimap destination unavailable".into());
+        }
+        self.renderer.upload(m, self.surface.texture, image.size, &image.pixels)?;
+        #[cfg(feature = "dev")]
+        log!("drawing: minimap uploaded, {}x{}", image.size.width, image.size.height);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Transfer {
+    Resident(Option<Surface>),
+    BeforeDraw(Target),
+    Published(Target),
+    Retry(Target),
+}
+
+struct Current {
+    // Identity only. Submission never reads the widget or its panel.
+    widget: usize,
+    image: Arc<Image>,
+    transfer: Transfer,
+}
+
+#[derive(Default)]
+struct State {
+    current: Option<Current>,
+    staged: Option<Current>,
+    changed: bool,
+}
+
+impl State {
+    fn promote(&mut self) {
+        if let Some(next) = self.staged.take() {
+            self.current = Some(next);
+            self.changed = true;
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self { changed: true, ..Self::default() };
+    }
+}
+
+#[derive(Default)]
+struct Store(Mutex<State>);
+
+impl Store {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn replace(&self, widget: usize, image: Image, transfer: Transfer) {
+        let next = Current { widget, image: Arc::new(image), transfer };
+        let mut state = self.lock();
+        // A command-only turn can redraw the minimap before dispatching
+        // the next day. Keep the previous frame and its resident pixels
+        // together until a world frame actually publishes the new image.
+        if let Transfer::BeforeDraw(target) = transfer {
+            if !state.changed
+                && state.current.as_ref().is_some_and(|old| {
+                    old.widget == widget
+                        && old.image.size == next.image.size
+                        && matches!(old.transfer, Transfer::Resident(Some(surface)) if surface == target.surface)
+                })
+            {
+                state.staged = Some(next);
+                return;
+            }
+        }
+        *state = State { current: Some(next), staged: None, changed: true };
+    }
+
+    fn retire(&self, widget: usize) {
+        let mut state = self.lock();
+        if state.current.as_ref().is_some_and(|c| c.widget == widget) {
+            state.reset();
+        }
+    }
+
+    fn capture(&self) -> Snapshot {
+        let mut state = self.lock();
+        state.promote();
+        state.changed = false;
+        Snapshot(state.current.as_mut().map(|c| {
+            if let Transfer::BeforeDraw(target) = c.transfer {
+                c.transfer = Transfer::Published(target);
+            }
+            c.image.clone()
+        }))
+    }
+
+    fn submit(&self, frame: &Snapshot, upload: impl FnOnce(Target, &Image) -> Result<()>) -> Result<()> {
+        let Some(image) = &frame.0 else {
+            return if self.lock().current.is_none() { Ok(()) } else { Err("minimap appeared after publication".into()) };
+        };
+        let matches = |c: &&Current| Arc::ptr_eq(&c.image, image);
+        let transfer = self.lock().current.as_ref().filter(matches).ok_or("minimap superseded")?.transfer;
+        let target = match transfer {
+            Transfer::Resident(_) => return Ok(()),
+            Transfer::BeforeDraw(t) | Transfer::Published(t) | Transfer::Retry(t) => t,
+        };
+        let result = upload(target, image);
+        let mut state = self.lock();
+        let current = state.current.as_mut().filter(|c| Arc::ptr_eq(&c.image, image)).ok_or("minimap retired during upload")?;
+        current.transfer = if result.is_ok() { Transfer::Resident(Some(target.surface)) } else { Transfer::Retry(target) };
+        result
+    }
+
+    fn retrying(&self) -> bool {
+        self.lock().current.as_ref().is_some_and(|c| matches!(c.transfer, Transfer::Retry(_)))
+    }
+
+    fn waiting(&self, unpublished_only: bool) -> Option<Snapshot> {
+        let mut state = self.lock();
+        state.promote();
+        let current = state.current.as_ref()?;
+        match current.transfer {
+            Transfer::Resident(_) => None,
+            Transfer::Published(_) | Transfer::Retry(_) if unpublished_only => None,
+            _ => Some(Snapshot(Some(current.image.clone()))),
+        }
+    }
+}
+
+static STORE: Store = Store(Mutex::new(State { current: None, staged: None, changed: false }));
+
+pub(super) fn capture() -> Snapshot {
+    STORE.capture()
+}
+
+impl Snapshot {
+    pub(super) fn submit(&self, m: &Memory) -> Result<()> {
+        STORE.submit(self, |target, image| target.upload(m, image))
+    }
+}
+
+pub(super) fn superseded() -> bool {
+    STORE.lock().changed
+}
+
+// A new minimap often precedes frame preparation. Only a failed submission
+// needs to force the next draw down the inline recovery path.
+pub(super) fn pending() -> bool {
+    STORE.retrying()
+}
+
+fn flush(m: &Memory, unpublished_only: bool) {
+    if let Some(frame) = STORE.waiting(unpublished_only) {
+        if let Err(e) = frame.submit(m) {
+            log_once!("drawing: inline minimap update failed: {e}");
+        }
+    }
+}
+
+pub(super) fn flush_inline(m: &Memory) {
+    flush(m, false);
+}
+
+// Without an active prepared frame no L1 reader can use the old image.
+pub(super) fn flush_unpublished(m: &Memory) {
+    flush(m, true);
+}
+
+pub(super) fn drain(m: &Memory) {
+    before_draw();
+    // A transition may leave this widget alive. Its scratch pixels cannot
+    // be recovered after redraw, so keep the last image until destruction.
+    flush_inline(m);
+}
+
+pub(super) fn reset() {
+    before_draw();
+    STORE.lock().reset();
+}
+
+thread_local! {
+    static PREPARING: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn prepare<R>(run: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            // A nested draw or transition also closes the outer scope.
+            PREPARING.set(self.0 && PREPARING.get());
+        }
+    }
+    let _guard = Guard(PREPARING.replace(true));
+    run()
+}
+
+pub(super) fn before_draw() {
+    PREPARING.set(false);
+}
+
+fn transfer(m: &Memory, widget: usize, renderer: Renderer, wrapper: usize) -> Result<Transfer> {
+    let surface = Surface::read(m, widget)?;
+    if !PREPARING.get() || !super::on_main() || !super::main_holds() {
+        return Ok(Transfer::Resident(Some(surface)));
+    }
+    let idler = m.ptr(m.ptr(m.at(APP))? + APP_IDLER)?;
+    if !is_current(m, idler, widget) || m.ptr(widget + TEXTURE)? != wrapper {
+        return Ok(Transfer::Resident(None));
+    }
+    Ok(Transfer::BeforeDraw(Target { renderer, surface }))
+}
+
+mid_hook! {
+    TRANSFER(ctx) -> Native = UPDATE, Bind = BIND => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        let size = Extent { width: ctx.r13d(), height: ctx.r9d() };
+        let widget = ctx.rdi;
+        match Image::copy(&m, size, ctx.rdx) {
+            Ok(image) => {
+                let action = transfer(&m, widget, Renderer(ctx.rcx), ctx.r8).unwrap_or(Transfer::Resident(None));
+                STORE.replace(widget, image, action);
+                if matches!(action, Transfer::BeforeDraw(_)) {
+                    return Exit::Bind;
+                }
+            }
+            Err(e) => {
+                STORE.retire(widget);
+                log!("drawing: using native minimap transfer: {e}");
+            }
+        }
+        unsafe { *(ctx.stack_addr(SIXTH_ARGUMENT as isize) as *mut usize) = ctx.r8 };
+        Exit::Native
+    }
+}
+
+mid_hook! {
+    CREATED(ctx) -> Bind = BIND => {
+        unsafe { *((ctx.rdi + TEXTURE) as *mut usize) = ctx.rax };
+        let size = Extent { width: ctx.r13d(), height: ctx.ebx() };
+        let m = eu4_harmony_core_native::hooked_memory();
+        let source = m.ptr(ctx.stack_addr(SCRATCH as isize));
+        match source.and_then(|pixels| Image::copy(&m, size, pixels)) {
+            Ok(image) if ctx.rax != 0 => STORE.replace(ctx.rdi, image, Transfer::Resident(Surface::read(&m, ctx.rdi).ok())),
+            _ => STORE.retire(ctx.rdi),
+        }
+        Exit::Bind
+    }
+}
+
+replace_hook! {
+    DESTROY(ctx) => {
+        STORE.retire(ctx.rcx);
+        Replace::Original
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(value: u8) -> Image {
+        Image { size: Extent { width: 1, height: 1 }, pixels: vec![value, 23, 71, 255] }
+    }
+
+    fn target() -> Target {
+        static DEVICE: usize = 0x1234;
+        let slot = std::ptr::addr_of!(DEVICE) as usize;
+        let texture = Texture::read(&Memory { base: 0 }, std::ptr::addr_of!(slot) as usize).unwrap();
+        Target { renderer: Renderer(19), surface: Surface { texture, device_texture: DEVICE } }
+    }
+
+    #[test]
+    fn cold_and_synchronous_images_outlive_the_entire_scratch_buffer() {
+        let store = Store::default();
+        let empty = store.capture();
+        store.submit(&empty, |_, _| panic!("missing widget")).unwrap();
+        let mut pixels = [1u8, 2, 3, 255, 50, 60, 70, 255, 23, 42, 65, 255, 88, 99, 111, 255];
+        let expected = pixels;
+        let size = Extent { width: 2, height: 2 };
+        let first = Image::copy(&Memory { base: 0 }, size, pixels.as_ptr() as usize).unwrap();
+        store.replace(5, first, Transfer::Resident(Some(target().surface)));
+        pixels.fill(0);
+        assert!(store.submit(&empty, |_, _| panic!("different generation")).is_err());
+        let frame = store.capture();
+        assert!(!store.lock().changed);
+        assert_eq!(frame.0.as_ref().unwrap().size, size);
+        assert_eq!(frame.0.as_ref().unwrap().pixels, expected);
+        store.submit(&frame, |_, _| panic!("initial texture was created synchronously")).unwrap();
+        let idle = store.capture();
+        assert!(Arc::ptr_eq(frame.0.as_ref().unwrap(), idle.0.as_ref().unwrap()));
+        store.replace(5, image(99), Transfer::Resident(Some(target().surface)));
+        assert!(store.lock().changed);
+        assert!(store.submit(&frame, |_, _| panic!("stale frame")).is_err());
+        assert_eq!(frame.0.as_ref().unwrap().pixels, expected);
+        store.submit(&store.capture(), |_, _| panic!("duplicate paused refresh")).unwrap();
+    }
+
+    #[test]
+    fn a_turn_without_publication_keeps_l1_on_the_resident_image_until_the_next_world_frame() {
+        let store = Store::default();
+        store.replace(3, image(1), Transfer::Resident(Some(target().surface)));
+        let old = store.capture();
+        store.replace(3, image(2), Transfer::BeforeDraw(target()));
+        let first = Arc::downgrade(&store.lock().staged.as_ref().unwrap().image);
+        store.replace(3, image(3), Transfer::BeforeDraw(target()));
+        assert!(first.upgrade().is_none());
+        assert!(!store.lock().changed);
+        store.submit(&old, |_, _| panic!("L1 updated a resident image")).unwrap();
+        assert_eq!(old.0.as_ref().unwrap().pixels[0], 1);
+        let next = store.capture();
+        assert!(store.lock().staged.is_none());
+        assert!(store.submit(&old, |_, _| panic!("stale L1")).is_err());
+        assert!(store.waiting(true).is_none());
+        store
+            .submit(&next, |_, i| {
+                assert_eq!(i.pixels[0], 3);
+                Ok(())
+            })
+            .unwrap();
+        store.submit(&next, |_, _| panic!("duplicate upload")).unwrap();
+    }
+
+    #[test]
+    fn replacing_the_surface_or_reusing_a_destroyed_widget_always_retires_the_old_frame() {
+        let store = Store::default();
+        for destroy in [false, true] {
+            let mut destination = target();
+            store.replace(3, image(1), Transfer::Resident(Some(destination.surface)));
+            let old = store.capture();
+            store.replace(3, image(2), Transfer::BeforeDraw(destination));
+            if destroy {
+                store.retire(3);
+            } else {
+                destination.surface.device_texture += 8;
+            }
+            store.replace(3, image(3), Transfer::BeforeDraw(destination));
+            assert!(store.lock().changed);
+            assert!(store.lock().staged.is_none());
+            assert!(store.submit(&old, |_, _| panic!("retired device")).is_err());
+            assert_eq!(store.waiting(true).unwrap().0.unwrap().pixels[0], 3);
+        }
+    }
+
+    #[test]
+    fn drain_promotes_the_last_staged_image_and_reset_forgets_it_even_after_failure() {
+        let store = Store::default();
+        store.replace(3, image(1), Transfer::Resident(Some(target().surface)));
+        let old = store.capture();
+        store.replace(3, image(2), Transfer::BeforeDraw(target()));
+        let drain = store.waiting(false).unwrap();
+        assert_eq!(drain.0.as_ref().unwrap().pixels[0], 2);
+        assert!(store.submit(&drain, |_, _| Err("device unavailable".into())).is_err());
+        assert!(store.retrying());
+        assert!(store.submit(&old, |_, _| panic!("stale frame")).is_err());
+        let retry = store.waiting(false).unwrap();
+        assert!(Arc::ptr_eq(retry.0.as_ref().unwrap(), drain.0.as_ref().unwrap()));
+        store.lock().reset();
+        assert!(store.submit(&retry, |_, _| panic!("resource reset")).is_err());
+        assert!(!store.retrying());
+        assert!(store.waiting(false).is_none());
+    }
+
+    #[test]
+    fn latest_full_redraw_wins_and_repeated_draws_do_not_upload_again() {
+        let store = Store::default();
+        store.replace(3, image(1), Transfer::BeforeDraw(target()));
+        store.replace(3, image(2), Transfer::BeforeDraw(target()));
+        assert!(!store.retrying());
+        let frame = store.capture();
+        assert!(store.waiting(true).is_none());
+        assert!(store.waiting(false).is_some());
+        let mut calls = 0;
+        store
+            .submit(&frame, |t, i| {
+                calls += 1;
+                assert_eq!(t.renderer.0, 19);
+                assert_eq!(i.pixels, [2, 23, 71, 255]);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(calls, 1);
+        assert!(store.waiting(false).is_none());
+        store.submit(&frame, |_, _| panic!("duplicate L1 upload")).unwrap();
+    }
+
+    #[test]
+    fn skipped_draws_and_failed_uploads_keep_the_complete_image_for_inline_recovery() {
+        let store = Store::default();
+        store.replace(3, image(7), Transfer::BeforeDraw(target()));
+        let skipped = store.waiting(true).unwrap();
+        assert!(store.submit(&skipped, |_, _| Err("device unavailable".into())).is_err());
+        assert!(store.retrying());
+        assert!(store.waiting(true).is_none());
+        let retry = store.waiting(false).unwrap();
+        assert!(Arc::ptr_eq(skipped.0.as_ref().unwrap(), retry.0.as_ref().unwrap()));
+        store
+            .submit(&retry, |_, i| {
+                assert_eq!(i.pixels, [7, 23, 71, 255]);
+                Ok(())
+            })
+            .unwrap();
+        assert!(!store.retrying());
+        assert!(store.waiting(false).is_none());
+    }
+
+    #[test]
+    fn destruction_and_replacement_during_upload_do_not_acknowledge_the_next_widget() {
+        let store = Store::default();
+        store.replace(3, image(7), Transfer::BeforeDraw(target()));
+        let old = store.capture();
+        assert!(store
+            .submit(&old, |_, _| {
+                store.retire(3);
+                store.replace(4, image(7), Transfer::BeforeDraw(target()));
+                Ok(())
+            })
+            .is_err());
+        store.retire(3);
+        assert!(store.waiting(true).is_some());
+        assert!(store.submit(&old, |_, _| panic!("stale texture")).is_err());
+        let next = store.capture();
+        store.retire(4);
+        assert!(store.submit(&next, |_, _| panic!("destroyed texture")).is_err());
+        assert!(store.waiting(false).is_none());
+    }
+
+    #[test]
+    fn replays_require_the_widget_still_owned_by_the_current_panel() {
+        let m = Memory { base: 0 };
+        let mut idler = vec![0u8; map_manager::MINIMAP + 8];
+        let mut panel = vec![0u8; WIDGET + 8];
+        let at = idler.as_ptr() as usize;
+        assert!(!is_current(&m, at, 7));
+        idler[map_manager::MINIMAP..].copy_from_slice(&(panel.as_ptr() as usize).to_le_bytes());
+        panel[WIDGET..].copy_from_slice(&7usize.to_le_bytes());
+        assert!(is_current(&m, at, 7));
+        panel[WIDGET..].copy_from_slice(&8usize.to_le_bytes());
+        assert!(!is_current(&m, at, 7));
+        assert!(!is_current(&m, at, 0));
+    }
+
+    #[test]
+    fn the_draw_site_closes_preparation_even_inside_a_nested_frame() {
+        assert!(!PREPARING.get());
+        prepare(|| {
+            assert!(PREPARING.get());
+            prepare(|| assert!(PREPARING.get()));
+            assert!(PREPARING.get());
+            prepare(before_draw);
+            assert!(!PREPARING.get());
+        });
+        assert!(!PREPARING.get());
+    }
+
+    #[test]
+    fn invalid_extents_cannot_read_beyond_application_scratch() {
+        let m = Memory { base: 0 };
+        let source = [0u8; 4];
+        for (width, height) in [(0, 1), (1, 0), (u32::MAX, 2), (8192, 8192)] {
+            assert!(Image::copy(&m, Extent { width, height }, source.as_ptr() as usize).is_err());
+        }
+    }
+}

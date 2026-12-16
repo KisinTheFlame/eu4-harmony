@@ -1,0 +1,827 @@
+use super::*;
+use eu4_harmony_core_base::settings::FrameRateLimit;
+use std::time::Duration;
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
+struct MockHost<'a> {
+    turn: &'a Scheduler,
+    clock: Instant,
+    staged_active: bool,
+    l2_pending: bool,
+
+    sim_busy: bool,
+    next_turn: Access,
+    last_begin: Option<bool>,
+    waiting: Option<Session>,
+    refuse: bool,
+    fail_seal: bool,
+    device_lost: bool,
+    presented: u64,
+    in_callbacks: bool,
+    reset_at: Option<&'static str>,
+    blocked: bool,
+    current_idler: usize,
+    crossing_held: Option<usize>,
+    display_hz: u32,
+    display_queries: Cell<usize>,
+    l1_locks_held: Cell<bool>,
+    wait_result: DeadlineWake,
+    wait_calls: Vec<(Instant, MsgWakeMode)>,
+    camera_state: Option<L1CameraState>,
+    camera_state_reads: Cell<usize>,
+    last_live_hit_test: Cell<Option<bool>>,
+    camera_suppress_calls: Vec<bool>,
+    l1_draw_succeeds: bool,
+    world: usize,
+    session: Option<usize>,
+    paused_before: bool,
+    paused_after: Option<bool>,
+    main_draws: bool,
+    queue_before_frame: bool,
+    queue_nonempty: bool,
+    stage_succeeds: bool,
+    trigger_autosave: bool,
+    quiesce_inside_frame: bool,
+    prepared: usize,
+
+    dispatched: Option<Work>,
+    hints: GuiHintsSnapshot,
+    events: Vec<&'static str>,
+}
+
+impl<'a> MockHost<'a> {
+    fn normal(&mut self, cfg: &FrameRateConfig) {
+        self.turn.running.set(true);
+        let _reset = Reset(self.turn);
+        self.dispatched = None;
+        let receipt = self.waiting.take();
+        self.turn.normal(self, cfg, 0x900, receipt);
+    }
+
+    fn loan(&mut self, cfg: &FrameRateConfig) {
+        self.turn.running.set(true);
+        let _reset = Reset(self.turn);
+        self.turn.interface(self, cfg, 0x900, Loan(1));
+    }
+
+    fn new(turn: &'a Scheduler, clock: Instant) -> Self {
+        Self {
+            turn,
+            clock,
+            staged_active: true,
+            l2_pending: false,
+
+            sim_busy: true,
+            next_turn: Access::Normal(None),
+            last_begin: None,
+            waiting: None,
+            refuse: false,
+            fail_seal: false,
+            device_lost: false,
+            presented: 0,
+            in_callbacks: false,
+            reset_at: None,
+            blocked: false,
+            current_idler: 0x900,
+            crossing_held: None,
+            display_hz: 60,
+            display_queries: Cell::new(0),
+            l1_locks_held: Cell::new(false),
+            wait_result: DeadlineWake::Reached,
+            wait_calls: Vec::new(),
+            camera_state: Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false }),
+            camera_state_reads: Cell::new(0),
+            last_live_hit_test: Cell::new(None),
+            camera_suppress_calls: Vec::new(),
+            l1_draw_succeeds: true,
+            world: 0x1000,
+            session: Some(0x20),
+            paused_before: false,
+            paused_after: None,
+            main_draws: false,
+            queue_before_frame: false,
+            queue_nonempty: true,
+            stage_succeeds: true,
+            trigger_autosave: false,
+            quiesce_inside_frame: false,
+            prepared: 0,
+            dispatched: None,
+            hints: GuiHintsSnapshot { blocks_wheel: false, edit_box_focused: false, cursor: Some(ClientCursor::new(100, 100)) },
+            events: Vec::new(),
+        }
+    }
+}
+
+impl FrameHost for MockHost<'_> {
+    type Frame = usize;
+    fn presented(&self) -> u64 {
+        self.presented
+    }
+    fn now(&self) -> Instant {
+        self.clock
+    }
+    fn staged_active(&self) -> bool {
+        self.staged_active
+    }
+
+    fn poll_world(&mut self, needs_frame: bool) -> Access {
+        self.last_begin = Some(needs_frame);
+        self.l2_pending = false;
+        match self.next_turn {
+            Access::Normal(_) => {
+                self.dispatched = None;
+                Access::Normal(self.waiting.take())
+            }
+            other => other,
+        }
+    }
+    fn has_l2_pending(&self) -> bool {
+        self.l2_pending
+    }
+    fn is_sim_busy(&self) -> bool {
+        self.sim_busy
+    }
+    fn request_l2_input(&mut self) {
+        self.l2_pending = true;
+        self.events.push("request_l2_input");
+    }
+
+    fn submit(&mut self, work: Work) -> bool {
+        if self.refuse {
+            return false;
+        }
+        self.dispatched = Some(work);
+        if let Work::Commands(session) = work {
+            self.waiting = Some(session);
+        }
+        self.events.push("submitted");
+        true
+    }
+
+    fn seal(&mut self, idler: usize) -> Option<Self::Frame> {
+        if self.reset_at == Some("seal") {
+            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+        }
+        self.events.push("sealed");
+        (!self.fail_seal && self.prepared == idler).then_some(idler)
+    }
+    fn replay_finished(&mut self) {
+        self.events.push("replay_finished");
+    }
+    fn return_loan(&mut self, _: Loan) {
+        self.events.push("returned");
+    }
+    fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.events.push("acquire_pres");
+        let r = f(self);
+        self.events.push("release_pres");
+        r
+    }
+
+    fn try_display(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
+        if self.blocked {
+            return false;
+        }
+        self.events.push("acquire_l1_locks");
+        self.l1_locks_held.set(true);
+        let r = f(self);
+        self.l1_locks_held.set(false);
+        self.events.push("release_l1_locks");
+        r
+    }
+    fn current_idler(&self) -> usize {
+        self.current_idler
+    }
+    fn crossing_held_back(&self) -> Option<usize> {
+        self.crossing_held
+    }
+    fn display_refresh_rate(&self) -> u32 {
+        assert!(!self.l1_locks_held.get(), "display_refresh_rate must never be queried while holding L1 presentation locks");
+        self.display_queries.set(self.display_queries.get() + 1);
+        self.display_hz
+    }
+    fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
+        self.wait_calls.push((until, wake_mode));
+        self.events.push("wait_l1_deadline");
+        self.wait_result
+    }
+    fn wait_unavailable(&mut self) {
+        self.events.push("wait_unavailable");
+    }
+    fn read_l1_camera_state(&self, _: usize, can_live_hit_test: bool) -> Option<L1CameraState> {
+        self.camera_state_reads.set(self.camera_state_reads.get() + 1);
+        self.last_live_hit_test.set(Some(can_live_hit_test));
+        self.camera_state
+    }
+    fn reset_camera_dt(&mut self) {
+        self.events.push("reset_camera_dt");
+    }
+    fn run_camera_update_l1(&mut self, _: usize, suppress_events: bool) {
+        self.camera_suppress_calls.push(suppress_events);
+        self.events.push(if suppress_events { "camera_l1_suppressed" } else { "camera_l1" });
+    }
+    fn draw_l1_staged(&mut self, _: usize, held: Option<usize>, _: Instant) -> bool {
+        if self.l1_draw_succeeds && held.is_none() {
+            self.presented += u64::from(!self.device_lost);
+            self.events.push("draw_l1");
+            true
+        } else {
+            self.events.push("skip_l1_held");
+            false
+        }
+    }
+    fn note_l1_skipped(&mut self) {}
+    fn replay_deferred(&mut self) {
+        self.events.push("replay_deferred");
+    }
+    fn world_ptr(&self) -> usize {
+        self.world
+    }
+    fn single_player_session(&self, _: usize) -> Option<Session> {
+        self.session.map(|session| Session { world: self.world, session })
+    }
+    fn is_game_paused(&self, _: usize) -> bool {
+        self.paused_before
+    }
+    fn main_draws(&self) -> bool {
+        self.main_draws
+    }
+    fn same_live_world(&self, _: usize, world_before: usize) -> bool {
+        world_before != 0 && self.world == world_before
+    }
+    fn local_command_queue_nonempty(&self, _: usize) -> bool {
+        self.queue_before_frame
+    }
+    fn enter_mid_day_flags(&mut self, world: usize) -> MidDayYieldState {
+        self.events.push("enter_mid_day_flags");
+        MidDayYieldState { world, saved_rand: 0, saved_daily: 1 }
+    }
+    fn restore_mid_day_flags_for_resume(&mut self, _: MidDayYieldState) {
+        self.events.push("restore_mid_day_resume");
+    }
+    fn restore_mid_day_flags_for_quiesce(&mut self, _: MidDayYieldState) {
+        self.events.push("restore_mid_day_quiesce");
+    }
+    fn restore_random_forbidden(&mut self, _: u8) {
+        self.events.push("restore_random_forbidden");
+    }
+    fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
+        self.events.push(if is_normal == 1 { "orig_full" } else { "orig_l2" });
+        if is_normal == 1 && self.session.is_some_and(|session| self.turn.resume_session(session)) {
+            self.events.push("skipped_session_update");
+            assert!(!self.session.is_some_and(|session| self.turn.resume_session(session)));
+        }
+        if is_normal == 1 {
+            self.queue_before_frame = self.queue_nonempty;
+        }
+        if self.trigger_autosave {
+            match self.turn.on_autosave_check(|| true) {
+                AutosaveCheckAction::DeferMidDay => self.events.push("autosave_deferred_mid_day"),
+                AutosaveCheckAction::Offloaded => self.events.push("autosave_offloaded"),
+                AutosaveCheckAction::RunInline => self.events.push("autosave_inline"),
+            }
+        }
+        if self.quiesce_inside_frame {
+            self.turn.quiesce(self, true, DeferredCleanup::Drain);
+            return;
+        }
+        if self.reset_at == Some("frame") {
+            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+            return;
+        }
+        if let Some(p) = self.paused_after {
+            self.paused_before = p;
+        }
+        if self.turn.should_stage_draw() && self.stage_succeeds {
+            self.prepared = idler;
+            self.turn.record_staged_draw(idler);
+            self.events.push("staged");
+        } else {
+            self.prepared = 0;
+            self.events.push("inline_draw");
+            self.presented += u64::from(!self.device_lost);
+        }
+    }
+    fn run_session_update_sync(&mut self, _: Session) {
+        if self.reset_at == Some("sync") {
+            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+        }
+        self.events.push("session_update_sync");
+    }
+    fn poll_save_data(&mut self) {
+        if self.reset_at == Some("data") {
+            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+        }
+        self.events.push("poll_save_data");
+    }
+    fn run_autosave_sync(&mut self) {
+        self.events.push("autosave_sync_fallback");
+    }
+    fn read_gui_input_hints(&self) -> GuiHintsSnapshot {
+        self.hints
+    }
+    fn complete_prepared_full_frame(&mut self) {
+        self.events.push("complete_prepared_full_frame");
+
+        if self.in_callbacks {
+            self.turn.quiesce(self, true, DeferredCleanup::Drain);
+        }
+    }
+    fn draw(&mut self, _: &Self::Frame, _: Instant) -> bool {
+        if self.reset_at == Some("draw") {
+            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+        }
+        self.events.push("draw_staged_full");
+        self.presented += u64::from(!self.device_lost);
+        true
+    }
+
+    fn drain_world(&mut self, _: bool, reset_world: bool, _: bool) {
+        if reset_world {
+            self.waiting = None;
+        }
+        self.events.push("quiesce_gate");
+    }
+    fn cleanup_after_quiesce(&mut self, _: bool, deferred: DeferredCleanup) {
+        self.prepared = 0;
+        self.events.push(match deferred {
+            DeferredCleanup::Keep => "cleanup_after_quiesce_keep",
+            DeferredCleanup::Drain => "cleanup_after_quiesce",
+            DeferredCleanup::Discard => "cleanup_after_quiesce_discard",
+        });
+    }
+}
+
+fn config(limit: FrameRateLimit, display_hz: u32) -> FrameRateConfig {
+    let cfg = FrameRateConfig::new();
+    cfg.set_limit(limit, display_hz);
+    cfg
+}
+
+const COMMANDS: Work = Work::Commands(Session { world: 0x1000, session: 0x20 });
+
+#[test]
+fn idle_full_turn_stages_dispatches_session_update_and_draws_concurrently() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.normal(&cfg);
+    assert_eq!(host.dispatched, Some(COMMANDS));
+    assert_eq!(host.events, ["replay_deferred", "orig_full", "staged", "complete_prepared_full_frame", "sealed", "submitted", "draw_staged_full"]);
+    assert!(!turn.resume_session(0x20));
+    assert!(!turn.should_stage_draw());
+}
+
+#[test]
+fn idle_full_turn_runs_the_next_batch_synchronously_when_staging_fails() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.stage_succeeds = false;
+    host.normal(&cfg);
+    assert_eq!(host.dispatched, None);
+    assert_eq!(host.events, ["replay_deferred", "orig_full", "inline_draw", "replay_finished", "session_update_sync"]);
+    host.events.clear();
+    host.normal(&cfg);
+    assert_eq!(host.events, ["replay_deferred", "orig_full", "skipped_session_update", "inline_draw", "replay_finished", "session_update_sync"]);
+}
+
+#[test]
+fn replies_wait_for_the_next_batch_even_when_a_day_yields_or_the_device_resets() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.normal(&cfg);
+    assert!(matches!(host.dispatched, Some(Work::Commands(_))));
+    host.next_turn = Access::Display;
+    turn.step(&mut host, &cfg, 0x900);
+    host.loan(&cfg);
+    turn.quiesce(&mut host, true, DeferredCleanup::Keep);
+
+    // The day posted orders. The full frame must put its next tick
+    // behind those orders BEFORE they execute and post their replies.
+    for _ in 0..2 {
+        assert!(host.queue_before_frame);
+        host.events.clear();
+        host.normal(&cfg);
+        assert_eq!(
+            host.events,
+            ["replay_deferred", "orig_full", "skipped_session_update", "staged", "complete_prepared_full_frame", "sealed", "submitted", "draw_staged_full"]
+        );
+        assert!(matches!(host.dispatched, Some(Work::Commands(_))));
+    }
+}
+
+#[test]
+fn a_paused_or_inline_frame_resumes_once_then_processes_input_normally() {
+    for pause in [true, false] {
+        let t0 = Instant::now();
+        let turn = Scheduler::new(t0);
+        let cfg = config(FrameRateLimit::Hz(60), 60);
+        let mut host = MockHost::new(&turn, t0);
+        host.normal(&cfg);
+        host.paused_before = pause;
+        host.main_draws = !pause;
+        for resumed in [true, false] {
+            host.events.clear();
+            host.normal(&cfg);
+            assert_eq!(host.events.contains(&"skipped_session_update"), resumed);
+            assert!(host.events.contains(&"inline_draw"));
+            assert_eq!(host.dispatched, None);
+        }
+    }
+}
+
+#[test]
+fn an_empty_slow_frame_does_not_claim_the_following_update() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.queue_nonempty = false;
+    host.normal(&cfg);
+    assert_eq!(host.dispatched, None);
+    host.queue_before_frame = true;
+    host.events.clear();
+    host.normal(&cfg);
+    assert_eq!(host.events, ["replay_deferred", "replay_finished", "submitted"]);
+    assert!(matches!(host.dispatched, Some(Work::Commands(_))));
+}
+
+#[test]
+fn an_advance_never_crosses_world_session_or_lifecycle_boundaries() {
+    for change in ["world", "session", "load", "stop"] {
+        let t0 = Instant::now();
+        let turn = Scheduler::new(t0);
+        let cfg = config(FrameRateLimit::Hz(60), 60);
+        let mut host = MockHost::new(&turn, t0);
+        host.normal(&cfg);
+        match change {
+            "world" => host.world += 1,
+            "session" => host.session = Some(0x21),
+            "load" => turn.quiesce(&mut host, true, DeferredCleanup::Drain),
+            _ => turn.quiesce(&mut host, true, DeferredCleanup::Discard),
+        }
+        host.events.clear();
+        host.normal(&cfg);
+        assert_eq!(host.events, ["replay_deferred", "replay_finished", "submitted"], "{change}");
+    }
+}
+
+#[test]
+fn failed_staging_keeps_the_sync_autosave_ahead_of_the_queued_tick() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.trigger_autosave = true;
+    host.stage_succeeds = false;
+    host.normal(&cfg);
+    assert_eq!(host.events, ["replay_deferred", "orig_full", "autosave_offloaded", "inline_draw", "replay_finished", "autosave_sync_fallback"]);
+    host.events.clear();
+    host.normal(&cfg);
+    assert_eq!(host.events, ["replay_deferred", "replay_finished", "submitted"]);
+    assert!(matches!(host.dispatched, Some(Work::Commands(_))));
+}
+
+#[test]
+fn idle_full_turn_offloads_local_autosave_without_bundling_and_falls_back_on_pause() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.trigger_autosave = true;
+    host.normal(&cfg);
+    assert_eq!(host.dispatched, Some(Work::Save));
+    assert!(host.events.contains(&"autosave_offloaded"));
+    assert!(host.events.contains(&"poll_save_data"));
+    assert!(!host.events.contains(&"autosave_sync_fallback"));
+
+    let mut paused_host = MockHost::new(&turn, t0);
+    paused_host.trigger_autosave = true;
+    paused_host.paused_after = Some(true);
+    paused_host.normal(&cfg);
+    assert_eq!(paused_host.dispatched, None);
+    assert!(paused_host.events.contains(&"autosave_offloaded"));
+    assert!(paused_host.events.contains(&"autosave_sync_fallback"));
+}
+
+#[test]
+fn idle_full_turn_drains_preexisting_queue_before_running_next_ingame_frame() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.trigger_autosave = true;
+    host.normal(&cfg);
+    assert_eq!(host.dispatched, Some(Work::Save));
+    assert!(host.queue_before_frame);
+
+    host.trigger_autosave = false;
+    host.dispatched = None;
+    host.events.clear();
+    host.normal(&cfg);
+    assert_eq!(host.dispatched, Some(COMMANDS));
+    assert_eq!(host.events, ["replay_deferred", "replay_finished", "submitted"]);
+
+    host.dispatched = None;
+    host.events.clear();
+    host.normal(&cfg);
+    assert!(host.events.contains(&"orig_full"));
+}
+
+#[test]
+
+fn l2_yielded_turn_defers_autosave_and_handles_nested_quiesce_without_touching_stale_world() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.trigger_autosave = true;
+    host.loan(&cfg);
+    assert_eq!(
+        host.events,
+        [
+            "enter_mid_day_flags",
+            "replay_deferred",
+            "orig_l2",
+            "autosave_deferred_mid_day",
+            "staged",
+            "sealed",
+            "restore_mid_day_resume",
+            "returned",
+            "draw_staged_full"
+        ]
+    );
+
+    let mut quiesced_host = MockHost::new(&turn, t0);
+    quiesced_host.quiesce_inside_frame = true;
+    quiesced_host.loan(&cfg);
+    assert_eq!(
+        quiesced_host.events,
+        ["enter_mid_day_flags", "replay_deferred", "orig_l2", "restore_mid_day_quiesce", "quiesce_gate", "restore_random_forbidden", "cleanup_after_quiesce"]
+    );
+}
+
+#[test]
+fn l1_unlimited_held_back_by_crossing_paces_at_display_refresh_after_releasing_locks() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Unlimited, 144);
+    let mut host = MockHost::new(&turn, t0);
+    host.display_hz = 100;
+    host.next_turn = Access::Display;
+    host.crossing_held = Some(7);
+
+    // Turn 1: held back -> resets camera dt, skips camera advance and draw,
+    // drops L1 presentation locks, and advances pacing under display refresh
+    // even when limit is Unlimited.
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.last_begin, Some(false));
+    assert!(host.wait_calls.is_empty());
+    assert_eq!(host.display_queries.get(), 1);
+    assert_eq!(host.last_live_hit_test.get(), Some(false));
+    assert_eq!(host.events, ["acquire_l1_locks", "reset_camera_dt", "skip_l1_held", "release_l1_locks"]);
+    assert!(host.camera_suppress_calls.is_empty(), "held-back L1 turn must not advance camera invisibly");
+
+    // Turn 2 (1 ms later, still held back): must sleep interruptibly until the 10 ms display deadline.
+    host.events.clear();
+    host.clock = t0 + Duration::from_millis(1);
+    host.wait_result = DeadlineWake::MessageArrived;
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.wait_calls.len(), 1);
+    assert_eq!(host.wait_calls[0].0, t0 + Duration::from_millis(10));
+    assert_eq!(host.wait_calls[0].1, MsgWakeMode::AllInput);
+    assert!(!host.events.contains(&"acquire_l1_locks"), "MessageArrived wake must skip draw immediately");
+
+    // Turn 3 (2 s later, display refresh cache expired): refreshes display rate outside locks.
+    host.events.clear();
+    host.wait_calls.clear();
+    host.clock = t0 + Duration::from_secs(2);
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.display_queries.get(), 2);
+    assert_eq!(host.events, ["acquire_l1_locks", "reset_camera_dt", "skip_l1_held", "release_l1_locks"]);
+}
+
+#[test]
+fn failed_publication_keeps_logical_update_and_never_draws_an_old_frame() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    for failed_seal in [true, false] {
+        let mut host = MockHost::new(&turn, t0);
+        host.fail_seal = failed_seal;
+        host.refuse = !failed_seal;
+        turn.step(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"complete_prepared_full_frame"));
+        assert!(host.events.contains(&"session_update_sync"));
+        assert_eq!(host.events.contains(&"draw_staged_full"), !failed_seal);
+        assert_eq!(host.events.contains(&"wait_unavailable"), failed_seal);
+        assert!(host.dispatched.is_none());
+    }
+}
+
+#[test]
+fn callback_cancellation_neither_dispatches_nor_replays_an_unsealed_frame() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.in_callbacks = true;
+    host.trigger_autosave = true;
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"complete_prepared_full_frame"));
+    assert!(!host.events.contains(&"sealed"));
+    assert!(!host.events.contains(&"draw_staged_full"));
+    assert!(host.dispatched.is_none());
+    assert!(!host.events.contains(&"autosave_sync_fallback"));
+}
+
+#[test]
+fn reset_keeps_only_unsubmitted_saves_and_completed_batches() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    for at in ["frame", "data", "seal", "draw"] {
+        let scheduler = Scheduler::new(t0);
+        let mut host = MockHost::new(&scheduler, t0);
+        host.trigger_autosave = true;
+        host.reset_at = Some(at);
+        scheduler.step(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"cleanup_after_quiesce_keep"));
+        let sync = host.events.iter().filter(|e| **e == "autosave_sync_fallback").count();
+        assert_eq!(sync + usize::from(host.dispatched == Some(Work::Save)), 1, "{at}");
+        assert!(!host.events.contains(&"session_update_sync"));
+        host.trigger_autosave = false;
+        host.reset_at = None;
+        scheduler.step(&mut host, &cfg, 0x900);
+        assert_eq!(host.dispatched, Some(COMMANDS));
+    }
+
+    let scheduler = Scheduler::new(t0);
+    let mut host = MockHost::new(&scheduler, t0);
+    host.stage_succeeds = false;
+    host.reset_at = Some("sync");
+    scheduler.step(&mut host, &cfg, 0x900);
+    host.events.clear();
+    host.reset_at = None;
+    scheduler.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"skipped_session_update"));
+}
+
+#[test]
+fn shutdown_waits_for_messages_and_forbids_recursive_dispatch() {
+    let now = Instant::now();
+    let scheduler = Scheduler::new(now);
+    let mut host = MockHost::new(&scheduler, now);
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    host.next_turn = Access::Unavailable;
+    scheduler.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.events, ["wait_unavailable"]);
+    scheduler.running.set(true);
+    host.next_turn = Access::Normal(None);
+    scheduler.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.events, ["wait_unavailable"]);
+}
+
+#[test]
+fn missing_present_paces_inline_full_loan_and_display_even_with_a_valid_frame() {
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    let t0 = Instant::now();
+    for access in [Access::Normal(None), Access::Interface(Loan(1)), Access::Display] {
+        for inline in [true, false] {
+            let turn = Scheduler::new(t0);
+            let mut host = MockHost::new(&turn, t0);
+            host.next_turn = access;
+            host.device_lost = true;
+            host.stage_succeeds = !inline;
+            turn.step(&mut host, &cfg, 0x900);
+            if access == Access::Display {
+                assert!(host.events.contains(&"draw_l1"));
+                host.clock += Duration::from_millis(1);
+                turn.step(&mut host, &cfg, 0x900);
+                assert_eq!(host.wait_calls.len(), 1);
+            } else {
+                assert!(host.events.ends_with(&["release_pres", "wait_unavailable"]));
+            }
+        }
+    }
+}
+
+#[test]
+fn contention_does_not_block_the_window_and_earns_a_deadline() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.blocked = true;
+    host.next_turn = Access::Display;
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.is_empty());
+    host.clock += Duration::from_millis(1);
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.wait_calls.len(), 1);
+}
+
+#[test]
+fn l1_camera_routing_resets_dt_when_blocked_and_escalates_gui_wheel_and_edit_arrows_to_l2() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+
+    // 1. Blocked camera resets dt and skips camera_update_l1.
+    let mut host = MockHost::new(&turn, t0);
+    host.next_turn = Access::Display;
+    host.camera_state = Some(L1CameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: true, has_arrow: false });
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"reset_camera_dt"));
+    assert!(host.camera_suppress_calls.is_empty());
+
+    // 2. Refresh hints at (100, 100), move cursor >= 4 px, then send wheel:
+    //    - When live hit-test says cursor is still on open map (`gui_blocks_wheel == false`),
+    //      display zooms immediately on L1 without requesting L2.
+    host.events.clear();
+    host.next_turn = Access::Normal(None);
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(
+        turn.on_forwarded_input(ForwardedInput {
+            message: WM_MOUSEMOVE,
+            wparam: 0,
+            lparam: (100 << 16) | 120,
+            wheel_cursor: None,
+            prepared_active: true,
+            sim_can_yield: true,
+            now: t0,
+        }),
+        L2Request::None
+    );
+    host.events.clear();
+    host.next_turn = Access::Display;
+    host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: true, has_arrow: false });
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.last_live_hit_test.get(), Some(true));
+    assert_eq!(host.camera_suppress_calls, [false]);
+    assert!(!host.events.contains(&"request_l2_input"));
+    assert!(host.events.contains(&"draw_l1"));
+
+    // GUI input stays in the native list. The display can still advance.
+    host.events.clear();
+    host.camera_suppress_calls.clear();
+    host.l2_pending = false;
+    host.next_turn = Access::Display;
+    host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"request_l2_input"));
+
+    assert_eq!(host.camera_suppress_calls, [true]);
+    assert!(host.events.contains(&"request_l2_input"));
+    assert!(host.events.contains(&"draw_l1"));
+
+    // 4. Held-back crossing with pending wheel resets camera dt and escalates to L2 without stepping camera.
+    host.events.clear();
+    host.camera_suppress_calls.clear();
+    host.l2_pending = false;
+    host.next_turn = Access::Display;
+    host.crossing_held = Some(0x1234);
+    host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.last_live_hit_test.get(), Some(false));
+    assert!(host.events.contains(&"reset_camera_dt"));
+    assert!(host.events.contains(&"request_l2_input"));
+    assert!(host.camera_suppress_calls.is_empty());
+
+    // 5. Arrow key with focused edit box suppresses camera events and requests L2 while busy.
+    host.crossing_held = None;
+    host.events.clear();
+    host.camera_suppress_calls.clear();
+    host.next_turn = Access::Display;
+    host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: true, has_wheel: false, has_arrow: true });
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.camera_suppress_calls, [true]);
+    assert!(host.events.contains(&"request_l2_input"));
+}
+
+#[test]
+fn an_empty_frame_requests_a_checkpoint_without_waiting() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Display, 120);
+    let mut host = MockHost::new(&turn, t0);
+    host.staged_active = false;
+    host.next_turn = Access::Normal(None);
+
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.last_begin, Some(true));
+    assert_eq!(host.events.first(), Some(&"acquire_pres"));
+    assert_eq!(host.events.last(), Some(&"release_pres"));
+}
+
+#[test]
+fn finish_stop_discards_deferred_queue_instead_of_replaying_ui() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let mut host = MockHost::new(&turn, t0);
+    turn.quiesce(&mut host, true, DeferredCleanup::Discard);
+    assert_eq!(host.events, ["quiesce_gate", "cleanup_after_quiesce_discard"]);
+}

@@ -18,6 +18,7 @@ use eu4_harmony_core_native::{
 use eu4_harmony_remote::binary as base64;
 use serde_json::Value;
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     sync::{atomic::AtomicUsize, Mutex},
 };
@@ -328,16 +329,53 @@ pub(super) fn wait_background_save() {
     }
 }
 
-/// Polls live Lua `save_data` handlers on the OS main thread right before
-/// dispatching an asynchronous local autosave to the simulation thread.
-pub fn poll_live() {
-    if !eu4_harmony_core_base::is_main_thread() {
-        return;
+fn collect_save_data() -> Vec<(String, Option<Value>)> {
+    SAVE_HOOKS.get().map_or_else(Vec::new, |h| (h.collect_save_data)())
+}
+
+fn poll(on_main: bool, collect: impl FnOnce() -> Vec<(String, Option<Value>)>) -> Option<BTreeMap<String, Value>> {
+    if !with_data(|d| d.should_poll_live(on_main)) {
+        return None;
     }
-    if with_data(|d| d.should_poll_live(true)) {
-        let polled = SAVE_HOOKS.get().map_or_else(Vec::new, |h| (h.collect_save_data)());
-        let _ = with_data(|d| d.apply_polled(polled));
+    let polled = collect();
+    Some(with_data(|d| d.apply_polled(polled)))
+}
+
+thread_local! {
+    // Only the native autosave call can consume its snapshot. A save while
+    // the frame is still being prepared must poll its own handlers.
+    static FALLBACK_DATA: Cell<Option<BTreeMap<String, Value>>> = const { Cell::new(None) };
+}
+
+pub type AutosaveFallback = Box<dyn FnOnce(&mut dyn FnMut())>;
+
+fn synchronous_fallback(data: BTreeMap<String, Value>) -> AutosaveFallback {
+    Box::new(move |save| {
+        // The native call can fail before it reaches the world writer.
+        struct Restore(Option<BTreeMap<String, Value>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                FALLBACK_DATA.set(self.0.take());
+            }
+        }
+        let _restore = Restore(FALLBACK_DATA.replace(Some(data)));
+        save();
+    })
+}
+
+/// Polls Lua before dispatch. The worker reads `current`. If dispatch fails,
+/// the same frame can instead run the native save with this exact snapshot.
+pub fn poll_live() -> Option<AutosaveFallback> {
+    poll(eu4_harmony_core_base::is_main_thread(), collect_save_data).map(synchronous_fallback)
+}
+
+fn data_for_write(on_main: bool, collect: impl FnOnce() -> Vec<(String, Option<Value>)>) -> BTreeMap<String, Value> {
+    if on_main {
+        if let Some(data) = FALLBACK_DATA.take().or_else(|| poll(true, collect)) {
+            return data;
+        }
     }
+    with_data(|d| d.current.clone())
 }
 
 /// Writes the entry with the game's writer, after the world's game state and
@@ -353,12 +391,7 @@ fn write_entry(m: Memory, writer: usize) -> Result<()> {
     if !role.is_sequential_world() {
         log!("saves: the world is written off the main thread ({}); the data from each extension's last save_data is written", role.label());
     }
-    let data = if with_data(|d| d.should_poll_live(role.is_main())) {
-        let polled = SAVE_HOOKS.get().map_or_else(Vec::new, |h| (h.collect_save_data)());
-        with_data(|d| d.apply_polled(polled))
-    } else {
-        with_data(|d| d.current.clone())
-    };
+    let data = data_for_write(role.is_main(), collect_save_data);
     if data.is_empty() {
         return Ok(());
     }
@@ -637,6 +670,36 @@ mod tests {
             }
         }
         assert_eq!(std::mem::size_of::<GameToken>(), 0x208);
+    }
+
+    #[test]
+    fn autosave_fallback_reuses_only_its_own_poll_even_when_the_writer_never_runs() {
+        keep_for(["counter".into()]);
+        begin_session();
+        let calls = Cell::new(0);
+        let collect = || {
+            calls.set(calls.get() + 1);
+            vec![("counter".to_owned(), Some(json!(calls.get())))]
+        };
+        let prepare = || synchronous_fallback(poll(true, collect).unwrap());
+        let write = || data_for_write(true, collect)["counter"].clone();
+
+        let fallback = prepare();
+        assert_eq!(write(), json!(2), "an unrelated save before fallback polls independently");
+        fallback(&mut || assert_eq!(write(), json!(1)));
+        assert_eq!(calls.get(), 2);
+
+        let failed = prepare();
+        failed(&mut || {});
+        assert_eq!(write(), json!(4), "an early return cannot suppress the next poll");
+
+        let dispatched = prepare();
+        assert_eq!(data_for_write(false, collect)["counter"], json!(5));
+        drop(dispatched);
+        assert_eq!(write(), json!(6));
+        assert_eq!(calls.get(), 6);
+        clear_session();
+        keep_for([]);
     }
 
     #[test]

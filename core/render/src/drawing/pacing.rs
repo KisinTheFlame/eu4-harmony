@@ -145,11 +145,10 @@ pub(super) enum PaceOutcome {
 pub(super) enum L2Request {
     /// Handle purely on L1 without waking or waiting on simulation.
     None,
-    /// Urgent discrete input (click, key, IME, drag, wheel over known blocking GUI):
-    /// waits up to `L2_YIELD_MAX_WAIT` and re-latches on timeout.
+    /// Discrete input (click, key, IME, drag or wheel over the interface)
+    /// stays pending until a checkpoint or a normal frame serves it.
     Discrete,
-    /// Best-effort hover refresh (bare cursor motion >= 4 px during a long yieldable
-    /// day): waits briefly and drops on timeout so non-yielding stretches never stall L1.
+    /// Throttled hover refresh on a long day. No caller waits for a loan.
     Hover,
 }
 
@@ -165,7 +164,7 @@ pub(super) struct ForwardedInput {
     pub(super) now: Instant,
 }
 
-/// Cached GUI hover/focus state refreshed under `WorldGate` at the end of every
+/// Cached GUI hover/focus state refreshed before handing back the world after every
 /// full and L2 frame so Win32 `WndProc` never dereferences live GUI pointers
 /// without holding a lock, while still noticing cursor motion onto new panels.
 struct GuiInputHints {
@@ -230,8 +229,7 @@ impl InputPacingPolicy {
         }
     }
 
-    /// Refreshes cached GUI hover/focus hints after a full or L2 frame while
-    /// holding `WorldGate`.
+    /// Refreshes cached GUI hover/focus hints during exclusive world access.
     pub(super) fn refresh_hints(&mut self, blocks_wheel: bool, edit_box_focused: bool, cursor: Option<ClientCursor>, now: Instant) {
         self.hints.refresh(blocks_wheel, edit_box_focused, cursor);
         self.last_hover_l2 = Some(now);

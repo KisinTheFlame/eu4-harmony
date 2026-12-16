@@ -1,7 +1,7 @@
 //! Tooltip preparation and L1 cursor-following under the simulation-thread
 //! model. The in-game frame normally updates tooltips after its drawing
 //! (`0x6eb6e0` → `0x1414ef0`). For staged frames, the OS main thread runs
-//! [`update`] while holding `WorldGate` before staging and skips the post-draw
+//! [`update`] during exclusive world access and skips the post-draw
 //! `0x6eb6e0` call; between full/L2 frames, L1 frames move the prepared tooltip
 //! window with the live cursor ([`follow_cursor`]). For inline/paused frames,
 //! `0x815946` runs `0x6eb6e0` natively after `0xe1ac80` clears temporary map

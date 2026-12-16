@@ -12,8 +12,8 @@
 //!   hooks (such as Steam or GPU overlays that run `BeginScene..EndScene`
 //!   inside `Present`) never overlap simulation-thread crossings, and no
 //!   world-reading hooks (`grow_font_pages`, `main_frame_done`,
-//!   `input::presenting`) run inside `Present` (they run under `WorldGate`
-//!   before releasing the world lock).
+//!   `input::presenting`) run inside `Present` (they run before the OS thread
+//!   seals the frame and dispatches world work).
 use super::{d3d9, drawing};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::hooks::Call;
@@ -295,8 +295,8 @@ pub(super) fn grow_font_pages() {
 }
 
 /// Runs main-frame completion (`safe_point::presented`, text costs, and queued
-/// remote input playback) for a prepared full frame while `WorldGate` is still
-/// held, before releasing the world lock to a concurrent `SimJob`.
+/// remote input playback) for a prepared full frame before the OS thread
+/// publishes it and hands the world to the simulation thread.
 pub(super) fn complete_prepared_full_frame() {
     let device = d3d9::last_device();
     let frame = (!device.is_null()).then(|| frame_size_from_d3d9(device));
@@ -312,6 +312,16 @@ fn current_thread() -> PresentThread {
 }
 
 struct LiveBackend;
+
+thread_local! {
+    static PRESENTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Successful main-thread submissions. Neither a valid prepared frame
+/// nor a successful device check guarantees the game reached Present.
+pub(super) fn presented() -> u64 {
+    PRESENTED.get()
+}
 
 impl PresentBackend for LiveBackend {
     type Token = probes::Submission;
@@ -357,6 +367,9 @@ impl PresentBackend for LiveBackend {
     }
 
     fn submission_ends(&mut self, token: Self::Token, success: bool, main_thread: bool) {
+        if main_thread && success {
+            PRESENTED.set(presented().wrapping_add(1));
+        }
         probes::submission_ends(token, success, main_thread);
     }
 
@@ -551,7 +564,7 @@ mod tests {
         // PresentationLock held through Present (protecting third-party
         // Present overlay hooks from overlapping simulation crossings) and
         // never run world-touching hooks (`grow_font_pages`, `main_frame_done`,
-        // `input`) outside WorldGate.
+        // `input`) during concurrent presentation.
         let mut prepared = FakeBackend::new();
         prepared.prepared = true;
         assert_eq!(run_present(PresentThread::Main, &hold, Some(&hooks), &mut prepared, 0x2000), 1);

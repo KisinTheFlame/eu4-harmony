@@ -6,8 +6,8 @@
 //! not deferred): in a day the simulation thread takes the presentation lock
 //! there, and the prepared frame is marked changed so L1 drawing holds back
 //! until the next full update finishes what the crossing began.
-use super::sim::SimCrossing;
-use super::{drawing_on, on_sim_work, sim_holds, GATE};
+use super::presentation::SimCrossing;
+use super::{drawing_on, on_sim_work, sim_holds, PRESENTATION};
 use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::points::Point;
@@ -111,10 +111,10 @@ impl CrossingsTracker {
         }
     }
 
-    /// Runs a simulation-thread crossing through [`super::sim::TwoThreadGate`],
+    /// Runs a simulation-thread crossing through [`super::presentation::Presentation`],
     /// taking the presentation lock and recording hold-back while simulation
     /// concurrency is active.
-    fn record_sim_crossing(&self, drawing_on: bool, on_sim: bool, into: usize, now: Instant, gate: &super::sim::TwoThreadGate) -> bool {
+    fn record_sim_crossing(&self, drawing_on: bool, on_sim: bool, into: usize, now: Instant, gate: &super::presentation::Presentation) -> bool {
         if !on_sim || !drawing_on {
             return false;
         }
@@ -129,7 +129,7 @@ impl CrossingsTracker {
 
     /// Runs a simulation-thread renderer call: skips work when simulation
     /// already holds the presentation lock, and otherwise records a crossing.
-    fn renderer_call(&self, drawing_on: bool, on_sim: bool, into: usize, now: Instant, gate: &super::sim::TwoThreadGate) -> bool {
+    fn renderer_call(&self, drawing_on: bool, on_sim: bool, into: usize, now: Instant, gate: &super::presentation::Presentation) -> bool {
         if !on_sim || !drawing_on || gate.sim_holds_presentation() {
             return false;
         }
@@ -347,16 +347,16 @@ pub(super) fn points() -> Vec<Point> {
         Point::observe(PLACE_RESET, "48 8b c4 48 89 58 10 48", "a unit's place worked out again", 2, Some(place_reset), None),
         // test dl, dl; je; call; mov rcx, [rbx + 0x70]; test rcx, rcx; je;
         // mov rax, [rcx]; lea edx, [rdi + 1]; call [rax]; mov [rbx + 0x70], rdi
-        Point::keep(0x14488c3, "84 d2 74 24 e8 64 f3 ff ff 48 8b 4b 70 48 85 c9 74 0c 48 8b 01 8d 57 01 ff 10 48 89 7b 70", "a unit's place's model let go")
-            .uses(&[PLACE_MODEL]),
+        Point::keep(0x14488c3, "84 d2 74 24 e8 64 f3 ff ff 48 8b 4b 70 48 85 c9 74 0c 48 8b 01 8d 57 01 ff 10 48 89 7b 70", "release a unit's movement arrow")
+            .uses(&[PLACE_ARROW]),
         Point::observe(SCENE_BEGINS, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9", "the renderer begins a scene", 1, Some(scene_begins), None),
         // mov qword ptr [rdi + 0x108], 0: the vertex declaration it keeps
         // forgotten.
         Point::keep(0x16d4e2f, "48 c7 87 08 01 00 00 00 00 00 00", "a scene forgets the renderer's vertex declaration").uses(&[RENDERER_DECLARATION]),
         Point::observe(UNIT_DESTROYED, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "a unit's destructor", 1, Some(unit_destroyed), None),
         // mov rbx, [rcx + 0x1a8]; ...; mov rcx, [rbx + 0x70]; test rcx, rcx; je
-        Point::keep(0xd3b147, "48 8b 99 a8 01 00 00 45 33 ed 48 85 db 74 35 48 8b 4b 70 48 85 c9 74 0d", "a unit's place's model let go with the unit")
-            .uses(&[UNIT_PLACE, PLACE_MODEL]),
+        Point::keep(0xd3b147, "48 8b 99 a8 01 00 00 45 33 ed 48 85 db 74 35 48 8b 4b 70 48 85 c9 74 0d", "release a unit's movement arrow with the unit")
+            .uses(&[UNIT_PLACE, PLACE_ARROW]),
         Point::keep(
             0x1a5f44c,
             "40 53 48 83 ec 20 33 db 48 8d 15 d5 d8 8d 00 45 33 c0 48 8d 0c 9b 48 8d 0c ca ba a0 0f 00 00 e8 b0 d7 00 00 85 c0 74 11 ff 05 e6 da 8d 00 ff c3 83 fb 0e 72 d3",
@@ -412,7 +412,7 @@ pub(super) fn guarded_rvas() -> Vec<u32> {
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches"): the RVA, its first bytes, what it is, the arguments it
 /// reads.
-const CROSSINGS_AT: [(usize, &str, &str, u32); 13] = [
+const CROSSINGS_AT: [(usize, &str, &str, u32); 12] = [
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
@@ -421,7 +421,6 @@ const CROSSINGS_AT: [(usize, &str, &str, u32); 13] = [
     (0xe428b0, "48 89 5c 24 08", "a country's window to the player", 4),
     (0x123f800, "48 89 5c 24 10", "an item of the message list", 4),
     (0x1240490, "48 8b c4 48 89 58 10", "a row added to the message log", 4),
-    (0x78f040, "48 89 5c 24 08", "canal map graphics updated", 1),
     (0x158bf50, "40 53 48 83 ec 20 48 8b d9 b9 f0 00 00 00 e8 71 73 4a 00", "a mesh instance created", 1),
     (0x169e5e0, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20", "an animation instance created", 2),
     (0x16a08f0, "48 89 5c 24 10 48 89 4c 24 08 55 56 57", "an animation instance changed", 3),
@@ -440,6 +439,8 @@ replace_hook! {
     ANIM_DESTROYED_HOOK(ctx) => {
         if ctx.rcx != 0 {
             crossing(eu4_harmony_core_native::hooked_memory().at(ANIM_DESTROYED));
+            // A mesh can replace its skeleton without deleting the mesh.
+            super::meshes::retire(ctx.rcx);
         }
         Replace::Original
     }
@@ -475,16 +476,16 @@ fn crossed(call: &mut Call) {
 }
 
 /// A unit's place on the map, kept beside the unit at its `+0x1a8`, and the
-/// model the map's markers made for it (`+0x70`), which the drawing draws.
+/// movement arrow made for it by the map markers (`+0x70`).
 const UNIT_PLACE: usize = 0x1a8;
-const PLACE_MODEL: usize = 0x70;
+const PLACE_ARROW: usize = 0x70;
 /// A unit's place worked out again from the unit (`0x1448880`): with its
-/// second argument set, it first lets the place's model go. The unit's
-/// constructor calls it so for a place just made, with no model yet; the
-/// map's markers, for a unit moved at once. Only the model let go is a
-/// crossing: the rest is the place's own, which the drawing does not read.
+/// second argument set, it first releases the place's arrow. The unit's
+/// constructor calls it for a new place with no arrow yet. The
+/// map markers call it for a unit moved at once. Keep this destruction
+/// guarded even with the arrow's mesh retained by the renderer.
 const PLACE_RESET: usize = 0x1448880;
-/// A unit's destructor (`0xd3b130`), which lets its place's model go
+/// A unit's destructor (`0xd3b130`), which releases its movement arrow
 /// before anything else.
 const UNIT_DESTROYED: usize = 0xd3b130;
 
@@ -516,7 +517,7 @@ fn scene_begins(call: &mut Call) {
     match current_thread_role() {
         ThreadRole::Main => {}
         role @ (ThreadRole::Simulation | ThreadRole::SimParallelWorker) => {
-            if drawing_on() && GATE.is_sim_running() {
+            if drawing_on() && PRESENTATION.is_sim_running() {
                 renderer_crossing(call.observed().unwrap_or(0));
             } else {
                 log_unexpected_scene(role);
@@ -582,7 +583,7 @@ pub(super) fn renderer_crossing(into: usize) {
     if !on_sim_work() {
         return;
     }
-    if TRACKER.renderer_call(true, true, into, Instant::now(), &GATE) {
+    if TRACKER.renderer_call(true, true, into, Instant::now(), &PRESENTATION) {
         #[cfg(feature = "dev")]
         log_unheld_renderer_call(into);
         eu4_harmony_core_native::probes::frame_invalidated();
@@ -862,7 +863,7 @@ fn lock_taken(lock: usize, by: usize) {
         LockAction::WarnOverflow => {
             log!("drawing: concurrent drawing took more than {LOCK_ORDER_CAPACITY} of the game's locks; the rest are not kept in order");
         }
-        LockAction::TakePresentationFirst => match GATE.sim_cross_presentation() {
+        LockAction::TakePresentationFirst => match PRESENTATION.sim_cross_presentation() {
             SimCrossing::Acquired => {
                 TRACKER.record_lock_order(m.at(by), true);
                 log_unexpected_lock_order(&m, lock, by);
@@ -888,7 +889,7 @@ pub(super) fn mesh_let_go(into: usize) {
     if role.in_main_domain() {
         return;
     }
-    let held = if role.in_simulation_domain() && GATE.is_sim_running() {
+    let held = if role.in_simulation_domain() && PRESENTATION.is_sim_running() {
         crossing(into);
         sim_holds()
     } else {
@@ -922,12 +923,12 @@ const MOST_UNHELD_LOGGED: u32 = 20;
 fn place_reset(call: &mut Call) {
     let m = call.memory();
     if call.arg(1) as u8 != 0 {
-        match m.ptr(call.arg(0) + PLACE_MODEL) {
-            Ok(model) if model != 0 => crossing(call.observed().unwrap_or(0)),
+        match m.ptr(call.arg(0) + PLACE_ARROW) {
+            Ok(arrow) if arrow != 0 => crossing(call.observed().unwrap_or(0)),
             Ok(_) => {}
             Err(e) => {
                 static REPORTED: AtomicBool = AtomicBool::new(false);
-                eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: place_reset cannot read PLACE_MODEL: {e}"));
+                eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: place_reset cannot read PLACE_ARROW: {e}"));
             }
         }
     }
@@ -935,12 +936,12 @@ fn place_reset(call: &mut Call) {
 
 fn unit_destroyed(call: &mut Call) {
     let m = call.memory();
-    match m.ptr(call.arg(0) + UNIT_PLACE).and_then(|place| if place == 0 { Ok(0) } else { m.ptr(place + PLACE_MODEL) }) {
-        Ok(model) if model != 0 => crossing(call.observed().unwrap_or(0)),
+    match m.ptr(call.arg(0) + UNIT_PLACE).and_then(|place| if place == 0 { Ok(0) } else { m.ptr(place + PLACE_ARROW) }) {
+        Ok(arrow) if arrow != 0 => crossing(call.observed().unwrap_or(0)),
         Ok(_) => {}
         Err(e) => {
             static REPORTED: AtomicBool = AtomicBool::new(false);
-            eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: unit_destroyed cannot read model: {e}"));
+            eu4_harmony_core_base::broken_invariant(&REPORTED, format_args!("drawing crossings: unit_destroyed cannot read arrow: {e}"));
         }
     }
 }
@@ -954,7 +955,7 @@ pub(super) fn crossing(into: usize) {
     if !on_sim_work() {
         return;
     }
-    if TRACKER.record_sim_crossing(true, true, into, Instant::now(), &GATE) {
+    if TRACKER.record_sim_crossing(true, true, into, Instant::now(), &PRESENTATION) {
         eu4_harmony_core_native::probes::frame_invalidated();
     }
 }
@@ -1041,13 +1042,11 @@ mod tests {
 
     #[test]
     fn renderer_call_skips_when_drawing_off_or_sim_holds_and_crosses_when_unheld() {
-        let gate = super::super::sim::TwoThreadGate::new();
+        let gate = super::super::presentation::Presentation::new();
         let tracker = CrossingsTracker::new();
         let now = Instant::now();
 
-        let turn = gate.begin_main_turn(true, None);
-        gate.end_main_turn(turn, Some(super::super::sim::SimJob { app: 1, session: 1, run_autosave: false, run_session_update: true }));
-        let _ = gate.sim_take_job().expect("job");
+        gate.enter_simulation();
 
         assert!(!tracker.renderer_call(false, true, 0x1000, now, &gate));
         assert!(!gate.sim_holds_presentation());
@@ -1059,9 +1058,9 @@ mod tests {
 
         assert!(!tracker.renderer_call(true, true, 0x3000, now, &gate));
 
-        gate.sim_frame_check();
+        gate.sim_release_crossing();
         assert!(!gate.sim_holds_presentation());
-        gate.sim_finish_job();
+        gate.leave_simulation();
 
         // Once the job ends (`NotInJob`), a crossing attempt must neither hold
         // back frames nor record a crossing.

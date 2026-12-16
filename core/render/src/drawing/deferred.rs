@@ -250,7 +250,7 @@ pub(super) fn guarded_rvas() -> &'static [u32] {
 
 /// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
 pub(super) fn guarded_ranges() -> &'static [(u32, u32)] {
-    &[(SAVE_POST_UI as u32, SAVE_POST_SKIP as u32)]
+    &[(SAVE_POST_UI as u32, SAVE_POST_SKIP as u32), super::canals::GUARDED]
 }
 
 /// A text floating on the map (`AnimatedMapText`, eu3idler.cpp): the in-game
@@ -441,7 +441,7 @@ struct DeferredMessage {
 
 // SAFETY: `DeferredMessage` owns its heap allocation exclusively and is only
 // transferred from the simulation thread to the OS main thread through
-// `DEFERRED`'s `Mutex` while synchronized by `WorldGate` before replay.
+// `DEFERRED`'s `Mutex` and replayed only with exclusive world access.
 unsafe impl Send for DeferredMessage {}
 
 impl DeferredMessage {
@@ -521,8 +521,7 @@ struct DeferredEventScope {
 
 // SAFETY: `DeferredEventScope` owns its heap allocation and deep-copied child
 // scopes exclusively, and is only transferred from simulation threads to the
-// OS main thread through `DEFERRED`'s `Mutex` while synchronized by `WorldGate`
-// before replay.
+// OS main thread through `DEFERRED`'s `Mutex`. Replay needs exclusive world access.
 unsafe impl Send for DeferredEventScope {}
 
 impl DeferredEventScope {
@@ -858,6 +857,7 @@ unsafe extern "C" fn mesh_let_go(mesh: usize, free: u32) -> usize {
     }
     let m = eu4_harmony_core_native::hooked_memory();
     super::crossings::mesh_let_go(m.at(MESH_LET_GO));
+    super::meshes::retire(mesh);
     unsafe { ORIGINAL_MESH_LET_GO.get()(mesh, free) }
 }
 
@@ -872,6 +872,7 @@ pub(super) fn free_meshes() {
         std::mem::take(&mut *queue)
     };
     for (mesh, free) in freed {
+        super::meshes::retire(mesh);
         unsafe { ORIGINAL_MESH_LET_GO.get()(mesh, free) };
     }
 }
@@ -1070,7 +1071,7 @@ pub(super) fn done(m: &Memory) {
             Deferred::MonthlyRefresh { interface: of } if of == interface => unsafe {
                 ORIGINAL_MONTHLY_REFRESH.get()(of);
             },
-            Deferred::Minimap { idler: of, minimap, flag } if of == idler => unsafe {
+            Deferred::Minimap { idler: of, minimap, flag } if of == idler && super::minimap::is_current(m, idler, minimap) => unsafe {
                 let draw: unsafe extern "C" fn(usize, u32) = MINIMAP_HOOK.original();
                 draw(minimap, flag);
             },
