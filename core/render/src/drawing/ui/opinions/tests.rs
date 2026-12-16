@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{select_rows, Page, Refresh, FROM_TARGET, ROW_COUNTRY, ROW_INTERFACE, ROW_TARGET, TOWARDS_TARGET};
+use super::{select_rows, Page, Refresh, Step, FROM_TARGET, ROW_COUNTRY, ROW_INTERFACE, ROW_TARGET, TOWARDS_TARGET};
 use eu4_harmony_core_native::memory::Memory;
 
 fn tag(i: u64) -> Tag {
@@ -12,6 +12,7 @@ fn candidate(i: u64, name: &[u8], towards_target: i16, from_target: i16) -> Cand
 
 fn input() -> Input {
     Input {
+        viewer: tag(7),
         target: tag(9),
         countries: vec![
             candidate(1, b"Beta", 10, -2),
@@ -25,7 +26,7 @@ fn input() -> Input {
 }
 
 fn table() -> Arc<Table> {
-    Arc::new(build(&input()))
+    Arc::new(build(input()))
 }
 
 fn order(selection: &Selection, sort: i32, reverse: bool) -> Vec<usize> {
@@ -63,7 +64,7 @@ fn each_filter_and_query_renumbers_the_matching_rows_only() {
     let kept = |filter, query: &[u8]| {
         let selection =
             Selection::new(shared.clone(), &if filter == 3 { Filter::Access(vec![false, false, false, true, false]) } else { Filter::new(filter) }, query);
-        selection.ordinal.iter().enumerate().filter_map(|(i, ordinal)| ordinal.map(|_| shared.slots[i].tag.index())).collect::<Vec<_>>()
+        selection.ordinal.iter().enumerate().filter_map(|(i, ordinal)| ordinal.map(|_| shared.input.countries[i].tag.index())).collect::<Vec<_>>()
     };
     assert_eq!(kept(1, b""), [1, 33]);
     assert_eq!(kept(2, b""), [1, 2, 3]);
@@ -77,7 +78,8 @@ fn each_filter_and_query_renumbers_the_matching_rows_only() {
 
 #[test]
 fn search_folds_accents_but_name_sort_uses_original_bytes() {
-    let table = Arc::new(build(&Input {
+    let table = Arc::new(build(Input {
+        viewer: tag(7),
         target: tag(9),
         countries: vec![candidate(1, "Éire".as_bytes(), 0, 0), candidate(2, b"Aire", 0, 0)],
         filters: Filters::default(),
@@ -96,7 +98,7 @@ fn signed_opinion_text_uses_native_color_and_sign() {
     assert_eq!(Column::new(i16::MIN).text(), b"\xa7R-32768");
     assert_eq!(Column::new(i16::MAX).text(), b"\xa7G+32767");
     let first = table();
-    let row = first.slots[0].row.as_ref().unwrap();
+    let row = first.rows[0].as_ref().unwrap();
     assert_eq!(row.towards_target.text(), b"\xa7G+10");
     assert_eq!(row.from_target.text(), b"\xa7R-2");
 }
@@ -108,8 +110,8 @@ fn validates_every_native_row_before_reordering_any_links() {
     let refresh = Refresh { selection, next: 5, applied: 2 };
     let mut rows = [[0u8; 0x158]; 2];
     let mut nodes = [[0usize; 3]; 2];
-    for (i, slot) in refresh.selection.table.slots[2..4].iter().enumerate() {
-        let row = slot.row.as_ref().unwrap();
+    for (i, slot) in refresh.selection.table.input.countries[2..4].iter().enumerate() {
+        let row = refresh.selection.table.rows[2 + i].as_ref().unwrap();
         rows[i][ROW_TARGET..ROW_TARGET + 8].copy_from_slice(&tag(9).0.to_le_bytes());
         rows[i][ROW_COUNTRY..ROW_COUNTRY + 8].copy_from_slice(&slot.tag.0.to_le_bytes());
         rows[i][TOWARDS_TARGET..TOWARDS_TARGET + 4].copy_from_slice(&row.towards_target.value.to_le_bytes());
@@ -134,6 +136,51 @@ fn validates_every_native_row_before_reordering_any_links() {
     assert_eq!(refresh.ordered_nodes(&m, reversed, 0, true), Some(vec![last, first]));
     assert_eq!(refresh.ordered_nodes(&m, reversed, 1, false), Some(vec![first, last]));
     std::hint::black_box((rows, nodes));
+}
+
+#[test]
+fn the_selection_drives_binding_and_leaves_the_native_cursor_at_the_first_unprocessed_country() {
+    let mut refresh = select_rows(&Page::new(), || true, input(), Filter::Human, Vec::new()).unwrap();
+    assert_eq!(refresh.advance(tag(7), tag(9), 5), Some(Step::Bind { skip: 2, country: tag(2) }));
+    assert_eq!(refresh.binding(tag(9), tag(2)), Some(2));
+    assert_eq!(refresh.binding(tag(9), tag(3)), None);
+    assert_eq!(refresh.binding(tag(9), Tag(tag(2).0 | 1)), None);
+    assert_eq!(refresh.binding(tag(5), tag(2)), None);
+    assert_eq!(refresh.next, 3);
+    assert_eq!(refresh.advance(tag(7), tag(9), 2), None);
+    refresh.applied += 1;
+    assert_eq!(refresh.advance(tag(7), tag(9), 2), Some(Step::Bind { skip: 0, country: tag(3) }));
+    refresh.applied += 1;
+    assert_eq!(refresh.advance(tag(7), tag(9), 1), Some(Step::Done));
+    assert_eq!(refresh.next, 5);
+    let mut none = select_rows(&Page::new(), || true, input(), Filter::Neighbors, b"alp".to_vec()).unwrap();
+    assert_eq!(none.advance(tag(7), tag(9), 5), Some(Step::Done));
+    assert_eq!(none.next, 5);
+}
+
+#[test]
+fn a_mismatched_view_or_range_never_advances_the_binding_cursor() {
+    let mut refresh = select_rows(&Page::new(), || true, input(), Filter::All, Vec::new()).unwrap();
+    assert_eq!(refresh.advance(tag(6), tag(9), 5), None);
+    assert_eq!(refresh.advance(tag(7), Tag(tag(9).0 | 1), 5), None);
+    assert_eq!(refresh.advance(tag(7), tag(9), 6), None);
+    assert_eq!(refresh.next, 0);
+    assert_eq!(refresh.advance(tag(7), tag(9), 5), Some(Step::Bind { skip: 0, country: tag(1) }));
+}
+
+#[test]
+fn a_renamed_country_uses_the_new_unfolded_display_bytes_only_in_the_new_refresh() {
+    let page = Page::new();
+    let mut first = select_rows(&page, || true, input(), Filter::All, Vec::new()).unwrap();
+    let mut changed = input();
+    let name = "Éire with a long name".as_bytes();
+    changed.countries[0].visible.as_mut().unwrap().name = name.to_vec();
+    let mut second = select_rows(&page, || true, changed, Filter::All, b"ire".to_vec()).unwrap();
+    for (refresh, expected) in [(&mut first, b"Beta".as_slice()), (&mut second, name)] {
+        assert_eq!(refresh.advance(tag(7), tag(9), 5), Some(Step::Bind { skip: 0, country: tag(1) }));
+        let index = refresh.binding(tag(9), tag(1)).unwrap();
+        assert_eq!(refresh.selection.table.input.countries[index].visible.as_ref().unwrap().name, expected);
+    }
 }
 
 #[test]

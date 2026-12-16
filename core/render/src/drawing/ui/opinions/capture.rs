@@ -185,5 +185,5 @@ pub(super) fn read(m: &Memory, target: Tag, filter: &mut Filter) -> Result<Input
         }
         countries.push(Candidate { tag, visible: details });
     }
-    Ok(Input { target, countries, filters })
+    Ok(Input { viewer, target, countries, filters })
 }

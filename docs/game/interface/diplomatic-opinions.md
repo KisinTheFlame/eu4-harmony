@@ -95,6 +95,21 @@ The last selection also remains valid if the table, normalized query,
 filter and any access results match in the current generation. A nested
 refresh retires the outer row cursor and takes the native path.
 
+The [row cursor](../../../core/render/src/drawing/ui/opinions/native.rs) at
+`0xefc230` checks the viewer (`0xefc182`), target and remaining span
+(`0xefc209`, cursor at `[rbp-0x79]`, end at `[rbp-0x11]`). It skips to
+the next selected ordinal and puts its full tag in native scratch storage
+(`[rbp-0x19]`, also used at `0xefc4f8`). Reuse at `0xefc5e1` and creation
+at `0xefc745` both take that tag by value. The native increment at
+`0xefc767` still advances from the selected row. Exhaustion goes to
+`0xefc78a` to remove surplus rows. A failed check resumes the original
+walk at `0xefc23a` after loading the current country and its provinces.
+
+When the country index changes, `0xef3dd3` can copy the sampled display
+name through `0x152ad90`, bypassing the second lookup at `0xef3dd9`.
+The copy uses the original bytes before search normalization. Native flag
+and button binding resumes at `0xef3df5`.
+
 The main thread binds the controls, picks the live sort and direction
 and fills each tie range in incoming chain order. It checks the entire
 chain before changing any forward links. A mismatch leaves the chain

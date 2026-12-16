@@ -4527,14 +4527,26 @@
 "0xef2c90" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xef30d1" = { kind = "code", notes = ["game/diplomacy/diplomacy.md"] }
 "0xef3d70" = { kind = "function", name = "bind the two countries and update a diplomatic opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef3dd3" = { kind = "code", name = "select the name for a changed opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef3dd9" = { kind = "code", name = "look up and copy the opinion row's display name", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef3df5" = { kind = "code", name = "bind the flag after setting the opinion row name", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef4550" = { kind = "leaf", name = "diplomatic opinion row click", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef4560" = { kind = "function", name = "diplomatic opinion row hover", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef6b23" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0xef79cf" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0xefa000" = { kind = "function", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc090" = { kind = "function", name = "diplomacy country list refresh and filter", notes = ["game/interface/diplomatic-opinions.md", "game/interface/search.md"] }
+"0xefc182" = { kind = "code", name = "select the viewer for diplomatic opinions", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc209" = { kind = "code", name = "initialize the opinion candidate range", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc230" = { kind = "code", name = "read the current opinion candidate", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc23a" = { kind = "code", name = "read the opinion candidate's province count", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc38f" = { kind = "code", notes = ["game/interface/diplomatic-opinions.md", "game/interface/search.md"] }
 "0xefc394" = { kind = "code", notes = ["game/interface/search.md"] }
+"0xefc4f8" = { kind = "code", name = "save the candidate tag during hostile filtering", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc5e1" = { kind = "code", name = "select a reused or new opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc745" = { kind = "code", name = "bind a new diplomatic opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc767" = { kind = "code", name = "advance the opinion candidate cursor", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc78a" = { kind = "code", name = "remove surplus opinion rows", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc826" = { kind = "code", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefd450" = { kind = "function", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf01870" = { kind = "function", name = "set the selected country in the diplomacy view", notes = ["game/interface/diplomatic-opinions.md", "game/interface/message-pop-up-actions.md"] }
@@ -6468,7 +6480,7 @@
 "0x152ab70" = { kind = "function", name = "handle text-box input", notes = ["game/interface/panel-entry-text.md", "game/interface/window-activation.md"] }
 "0x152ac90" = { kind = "function", name = "show a text box", notes = ["game/interface/panel-entry-text.md", "game/provinces/province-view.md"] }
 "0x152ad10" = { kind = "function", name = "hide a text box", notes = ["game/interface/interface-bindings.md", "game/interface/panel-entry-text.md", "game/provinces/province-view.md"] }
-"0x152ad90" = { kind = "function", name = "store text in a text box", notes = ["game/interface/frame-lifecycle.md"] }
+"0x152ad90" = { kind = "function", name = "store text in a text box", notes = ["game/interface/diplomatic-opinions.md", "game/interface/frame-lifecycle.md"] }
 "0x152ae10" = { kind = "function", name = "text box setter", notes = ["game/interface/diplomatic-opinions.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/interface-bindings.md", "game/interface/panel-entry-text.md"] }
 "0x152af90" = { kind = "function", name = "place a text box in oriented coordinates", notes = ["game/interface/panel-entry-text.md"] }
 "0x152b060" = { kind = "function", name = "read the text-box position", notes = ["game/interface/panel-entry-text.md"] }

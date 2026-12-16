@@ -19,6 +19,7 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(PartialEq, Eq)]
 struct Input {
+    viewer: Tag,
     target: Tag,
     // One slot per active country, including undiscovered and landless ones.
     countries: Vec<Candidate>,
@@ -134,14 +135,9 @@ struct Row {
     from_target: Column,
 }
 
-struct Slot {
-    tag: Tag,
-    row: Option<Row>,
-}
-
 struct Table {
-    target: Tag,
-    slots: Vec<Slot>,
+    input: Input,
+    rows: Vec<Option<Row>>,
     by_tag: HashMap<u64, usize>,
     name: Vec<usize>,
     opinion: Vec<usize>,
@@ -160,10 +156,10 @@ fn ranks(count: usize, indices: &mut [usize], compare: impl Fn(usize, usize) -> 
     ranks
 }
 
-fn build(input: &Input) -> Table {
+fn build(input: Input) -> Table {
     let mut indices = Vec::new();
     let mut by_tag = HashMap::new();
-    let mut slots = Vec::with_capacity(input.countries.len());
+    let mut rows = Vec::with_capacity(input.countries.len());
     for (index, country) in input.countries.iter().enumerate() {
         let row = country.visible.as_ref().map(|details| {
             indices.push(index);
@@ -175,43 +171,37 @@ fn build(input: &Input) -> Table {
                 from_target: Column::new(details.from_target),
             }
         });
-        slots.push(Slot { tag: country.tag, row });
+        rows.push(row);
     }
     let details = |i: usize| input.countries[i].visible.as_ref().unwrap();
-    let name = ranks(slots.len(), &mut indices, |a, b| details(a).name.cmp(&details(b).name));
-    let opinion = ranks(slots.len(), &mut indices, |a, b| details(a).towards_target.cmp(&details(b).towards_target));
-    Table { target: input.target, slots, name, opinion, by_tag }
-}
-
-// Only a new country sample requires rebuilding search keys and ranks.
-struct Source {
-    input: Input,
-    table: Arc<Table>,
+    let name = ranks(rows.len(), &mut indices, |a, b| details(a).name.cmp(&details(b).name));
+    let opinion = ranks(rows.len(), &mut indices, |a, b| details(a).towards_target.cmp(&details(b).towards_target));
+    Table { input, rows, name, opinion, by_tag }
 }
 
 pub(super) struct Request {
-    source: Arc<Source>,
+    table: Arc<Table>,
     filter: Filter,
     query: Vec<u8>,
 }
 
 impl PartialEq for Request {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.source, &other.source) && self.filter == other.filter && self.query == other.query
+        Arc::ptr_eq(&self.table, &other.table) && self.filter == other.filter && self.query == other.query
     }
 }
 
 impl Eq for Request {}
 
 impl Request {
-    fn checked(previous: Option<Arc<Source>>, input: Input, filter: Filter, query: Vec<u8>) -> Self {
-        let source = previous.filter(|source| source.input == input).unwrap_or_else(|| Arc::new(Source { table: Arc::new(build(&input)), input }));
-        Self { source, filter, query }
+    fn checked(previous: Option<Arc<Table>>, input: Input, filter: Filter, query: Vec<u8>) -> Self {
+        let table = previous.filter(|table| table.input == input).unwrap_or_else(|| Arc::new(build(input)));
+        Self { table, filter, query }
     }
 }
 
 pub(super) fn compute(request: &Request) -> Selection {
-    Selection::new(request.source.table.clone(), &request.filter, &request.query)
+    Selection::new(request.table.clone(), &request.filter, &request.query)
 }
 
 // Prefix counts give each equal-key group a range in either direction,
@@ -245,11 +235,11 @@ impl Selection {
     fn new(table: Arc<Table>, filter: &Filter, query: &[u8]) -> Self {
         let mut count = 0;
         let ordinal: Vec<_> = table
-            .slots
+            .rows
             .iter()
             .enumerate()
-            .map(|(index, slot)| {
-                let row = slot.row.as_ref()?;
+            .map(|(index, row)| {
+                let row = row.as_ref()?;
                 if !filter.includes(index, &row.membership) || (!query.is_empty() && !row.search.matches(query)) {
                     return None;
                 }
@@ -282,7 +272,13 @@ impl Selection {
         static SEEN: AtomicU16 = AtomicU16::new(0);
         let bit = 1 << (self.filter * 2 + usize::from(self.searching));
         if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-            log!("drawing: opinion selection applied (filter {}, search {}, {} rows)", self.filter, self.searching, self.count);
+            log!(
+                "drawing: opinion selection applied (filter {}, search {}, {} rows from {} candidates)",
+                self.filter,
+                self.searching,
+                self.count,
+                self.ordinal.len()
+            );
         }
     }
 

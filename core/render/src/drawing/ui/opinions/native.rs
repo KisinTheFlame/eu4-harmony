@@ -7,7 +7,7 @@ use eu4_harmony_core_native::{
     objects::{
         campaign::Tag,
         gui::{functions::TEXT_SET, list_entry, window},
-        list, Country,
+        list, Country, World,
     },
     points::Point,
 };
@@ -28,6 +28,11 @@ const ROW_TARGET: usize = 0x140;
 const ROW_COUNTRY: usize = 0x148;
 const TOWARDS_TARGET: usize = 0x150;
 const FROM_TARGET: usize = 0x154;
+// Frame locals below RBP in the opinion list refresh.
+const CURSOR: usize = 0x79;
+const END: usize = 0x11;
+const TAG: usize = 0x19;
+const COPY_TEXT: usize = 0x152ad90;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -36,11 +41,30 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xefc1b1, "49 8b 85 38 01 00 00", "diplomatic opinion target").uses(&[TARGET]),
         Point::keep(0xefc416, "41 8b 8d ac 09 00 00", "diplomatic opinion filter").uses(&[FILTER]),
         Point::keep(0xefc349, "4d 8d 8d 78 0a 00 00", "diplomatic opinion query").uses(&[QUERY]),
+        Point::keep(
+            0xefc182,
+            "41 80 bc 24 66 1e 00 00 07 75 15 41 80 bc 24 6f 1e 00 00 00 74 0a 49 8b 9c 24 68 1e 00 00 eb 08 49 8b 9c 24 60 1e 00 00",
+            "opinion viewer in RBX",
+        )
+        .uses(&[World::IN_VIEW, World::PLAYER]),
+        Point::keep(0xefc209, "49 8b 94 24 08 1d 00 00 48 89 55 87 49 63 84 24 14 1d 00 00 48 8d 04 c2 48 89 45 ef", "opinion candidate range")
+            .uses(const { &[World::COUNTRIES, World::COUNTRIES_COUNT, CURSOR.wrapping_neg(), END.wrapping_neg()] }),
         Point::mid_hook(0xefc230, "48 8b 32 4c 8b 86 38 13 00 00", "diplomatic opinion candidate", &CANDIDATE).uses(&[Country::OWNED]),
         Point::keep(0xefc23a, "48 63 86 44 13 00 00", "native opinion visibility").uses(&[Country::OWNED_COUNT]),
         Point::keep(0xefc2b3, "4c 8d 66 20 49 8b 04 24", "diplomatic opinion candidate tag").uses(&[Country::TAG]),
+        Point::keep(0xefc4f8, "49 8b 04 24 48 89 45 e7", "opinion candidate tag scratch slot").uses(const { &[TAG.wrapping_neg()] }),
         Point::keep(0xefc5e1, "48 85 ff 74 1c 48 8b 0f 48 8b 7f 10 4d 8b 04 24 49 8b 95 38 01 00 00 e8 73 77 ff ff", "bind a diplomatic opinion row"),
-        Point::keep(0xefc76f, "48 83 c2 08 48 89 55 87", "next diplomatic opinion candidate"),
+        Point::keep(0xefc745, "4d 8b 04 24 49 8b 95 38 01 00 00 49 8b ce e8 18 76 ff ff", "bind a new diplomatic opinion row"),
+        Point::keep(
+            0xefc767,
+            "4c 8b 65 8f 48 8b 55 87 48 83 c2 08 48 89 55 87 4c 8b 7d b7 48 3b 55 ef 74 09 4c 8b 75 bf e9 a6 fa ff ff",
+            "next diplomatic opinion candidate",
+        ),
+        Point::keep(0xefc78a, "48 85 ff 74 36 90", "remove surplus diplomatic opinion rows"),
+        Point::mid_hook(0xef3dd3, "48 8b d8 45 33 c9", "diplomatic opinion country name", &NAME),
+        Point::keep(0xef3dd9, "45 33 c0 33 d2 48 8d 4d 77 e8 b9 54 39 ff 45 33 c0 48 8b d0 48 8b cb e8 9b 6f 63 00", "native opinion name lookup and copy"),
+        Point::keep(0xef3df5, "48 8b 46 50 4c 8b 68 58", "bind the country flag after copying the name"),
+        Point::keep(COPY_TEXT, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 83 7a 18 10", "copy country name into a text box"),
         Point::mid_hook(0xef3ed7, "4c 89 be 40 01 00 00 4c 89 b6 48 01 00 00", "opinion row tags", &COLUMNS).uses(&[ROW_TARGET, ROW_COUNTRY]),
         Point::keep(0xef3ee5, "4c 8b 05 e4 99 44 01", "native opinion lookup"),
         Point::keep(0xef3f3b, "44 39 a6 50 01 00 00", "opinion towards the selected country").uses(&[TOWARDS_TARGET]),
@@ -84,7 +108,7 @@ fn select(m: &Memory, view: usize) -> Result<Option<Refresh>> {
 }
 
 fn select_rows(page: &Page<Request, Selection>, valid: impl Fn() -> bool, input: Input, filter: Filter, query: Vec<u8>) -> Option<Refresh> {
-    let previous = page.previous(|last| last.source.clone());
+    let previous = page.previous(|last| last.table.clone());
     let request = Request::checked(previous, input, filter, query);
     page.resolve(request, valid, super::compute).map(|selection| Refresh { selection, next: 0, applied: 0 })
 }
@@ -113,33 +137,99 @@ replace_hook! {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Bind { skip: usize, country: Tag },
+    Done,
+}
+
+impl Refresh {
+    fn advance(&mut self, viewer: Tag, target: Tag, remaining: usize) -> Option<Step> {
+        let input = &self.selection.table.input;
+        let pending = &self.selection.ordinal[self.next..];
+        if input.viewer != viewer || input.target != target || pending.len() != remaining {
+            return None;
+        }
+        let Some(skip) = pending.iter().position(Option::is_some) else {
+            self.next += pending.len();
+            return Some(Step::Done);
+        };
+        if pending[skip] != Some(self.applied) {
+            return None;
+        }
+        let country = input.countries[self.next + skip].tag;
+        self.next += skip + 1;
+        Some(Step::Bind { skip, country })
+    }
+
+    fn binding(&self, target: Tag, country: Tag) -> Option<usize> {
+        let input = &self.selection.table.input;
+        let index = self.next.checked_sub(1)?;
+        (input.target == target && input.countries[index].tag == country && self.selection.ordinal[index] == Some(self.applied)).then_some(index)
+    }
+}
+
 mid_hook! {
-    CANDIDATE(ctx) -> Native = 0xefc23a, Include = 0xefc5e1, Skip = 0xefc76f => {
-        ctx.rsi = unsafe { *(ctx.rdx as *const usize) };
-        let include = CURRENT.with_borrow_mut(|state| {
+    CANDIDATE(ctx) -> Native = 0xefc23a, Include = 0xefc5e1, Done = 0xefc78a => {
+        let step = CURRENT.with_borrow_mut(|state| {
             let refresh = state.as_mut()?;
-            let index = refresh.next;
-            let table = &refresh.selection.table;
-            if !active() || !table.slots.get(index).is_some_and(|slot| {
-                slot.tag.0 == unsafe { *((ctx.rsi + Country::TAG) as *const u64) }
-            }) {
-                *state = None;
+            let end = unsafe { *((ctx.rbp - END) as *const usize) };
+            let target = unsafe { *((ctx.r13 + TARGET) as *const u64) };
+            let bytes = end.checked_sub(ctx.rdx)?;
+            if !active() || !bytes.is_multiple_of(8) {
                 return None;
             }
-            refresh.next += 1;
-            Some(refresh.selection.ordinal[index].is_some())
+            refresh.advance(Tag(ctx.rbx as u64), Tag(target), bytes / 8)
         });
-        match include {
-            Some(true) => {
-                ctx.r12 = ctx.rsi + Country::TAG;
+        match step {
+            Some(Step::Bind { skip, country }) => {
+                // Both creation and reuse read [R12] by value. Keep the tag
+                // in the native frame across constructors and nested calls.
+                // Its normal loop increment then resumes at the right country
+                // even if a callback revokes our cursor during binding.
+                ctx.r12 = ctx.rbp - TAG;
+                unsafe {
+                    *(ctx.r12 as *mut u64) = country.0;
+                    *((ctx.rbp - CURSOR) as *mut usize) = ctx.rdx + skip * 8;
+                }
                 Exit::Include
             }
-            Some(false) => Exit::Skip,
+            Some(Step::Done) => Exit::Done,
             None => {
+                CURRENT.take();
+                ctx.rsi = unsafe { *(ctx.rdx as *const usize) };
                 ctx.r8 = unsafe { *((ctx.rsi + Country::OWNED) as *const usize) };
                 Exit::Native
             }
         }
+    }
+}
+
+mid_hook! {
+    NAME(ctx) -> Native = 0xef3dd9, Flag = 0xef3df5 => {
+        ctx.rbx = ctx.rax;
+        ctx.r9 = 0;
+        // Only a changed country index reaches this point. Use the raw
+        // display bytes from the same lookup as the native row, never its
+        // folded search key. The setter copies even a non-inline name.
+        let mut text = game_string::empty();
+        let Some(()) = CURRENT.with_borrow(|state| {
+            let refresh = state.as_ref().filter(|_| active())?;
+            let index = refresh.binding(Tag(ctx.r15 as u64), Tag(ctx.r14 as u64))?;
+            let name = &refresh.selection.table.input.countries[index].visible.as_ref()?.name;
+            // Append only copies bytes. Drop the borrow before calling the
+            // text box, which can in turn update other native controls.
+            unsafe { game_string::append(text.as_mut_ptr() as usize, name) };
+            Some(())
+        }) else { return Exit::Native };
+        unsafe {
+            let copy: unsafe extern "C" fn(usize, *const u8, u8) = std::mem::transmute(hooked_memory().at(COPY_TEXT));
+            copy(ctx.rbx, text.as_ptr().cast(), 0);
+            game_string::destroy(text.as_mut_ptr().cast());
+        }
+        #[cfg(feature = "dev")]
+        log_once!("drawing: opinion names bound from captured display bytes");
+        Exit::Flag
     }
 }
 
@@ -172,14 +262,11 @@ mid_hook! {
         }
         let Some(columns) = CURRENT.with_borrow_mut(|state| {
             let refresh = state.as_mut()?;
-            let table = &refresh.selection.table;
-            let index = refresh.next.checked_sub(1)?;
-            let slot = table.slots.get(index)?;
-            if !active() || table.target.0 != ctx.r15 as u64 || slot.tag.0 != ctx.r14 as u64
-                || refresh.selection.ordinal[index] != Some(refresh.applied) {
+            if !active() {
                 return None;
             }
-            let row = slot.row.as_ref()?;
+            let index = refresh.binding(Tag(ctx.r15 as u64), Tag(ctx.r14 as u64))?;
+            let row = refresh.selection.table.rows[index].as_ref()?;
             refresh.applied += 1;
             Some(Columns { towards: row.towards_target, from: row.from_target })
         }) else { return Exit::Native };
@@ -200,7 +287,7 @@ struct Columns {
 impl Refresh {
     fn ordered_nodes(&self, m: &Memory, head: usize, sort: i32, reverse: bool) -> Option<Vec<usize>> {
         let selection = &self.selection;
-        if self.next != selection.table.slots.len() || self.applied != selection.count {
+        if self.next != selection.ordinal.len() || self.applied != selection.count {
             return None;
         }
         let mut order = selection.order(sort, reverse)?;
@@ -215,8 +302,8 @@ impl Refresh {
             if std::mem::replace(&mut seen[ordinal], true) {
                 return None;
             }
-            let row = selection.table.slots[index].row.as_ref()?;
-            if m.u64(item + ROW_TARGET).ok()? != selection.table.target.0
+            let row = selection.table.rows[index].as_ref()?;
+            if m.u64(item + ROW_TARGET).ok()? != selection.table.input.target.0
                 || m.i32(item + TOWARDS_TARGET).ok()? != row.towards_target.value
                 || m.i32(item + FROM_TARGET).ok()? != row.from_target.value
             {
