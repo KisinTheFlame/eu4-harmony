@@ -99,6 +99,11 @@ pub mod map {
 /// texture, 0x1552040 builds the mesh that shows it and 0x1551840 draws the
 /// mesh.
 pub mod text_texture {
+    pub const CLASS: usize = 0x1d933b0;
+    pub const DIRTY: usize = 0x2db;
+    /// Pixel correction resumes here with the matrix in R8. GUI capture
+    /// starts at this instruction, before the native constant upload.
+    pub const CONSTANTS_READY: usize = 0x1551a7d;
     /// The texture's wrapper, its `IDirect3DTexture9` first; null until the
     /// text is drawn.
     pub const TEXTURE: usize = 0x278;
@@ -201,6 +206,10 @@ pub fn points() -> Vec<Point> {
         // Showing an element's text texture: the texture set for the draw,
         // the size the mesh is built from, and the first vertex and the
         // extent the mesh builder keeps.
+        Point::keep(0x155072cusize, "48 8d 05 7d 2c 84 00 48 89 03", "composed text node").uses(&[text_texture::CLASS]),
+        Point::method(text_texture::CLASS, 0x58, 0x1550950, "draw composed GUI text"),
+        Point::keep(0x155096ausize, "80 b9 db 02 00 00 00", "text animation needs a restart").uses(&[text_texture::DIRTY]),
+        Point::keep(0x15509b6usize, "48 83 bf 78 02 00 00 00", "text needs composition").uses(&[text_texture::TEXTURE]),
         Point::keep(0x1551ac3usize, "4c 8d 83 78 02 00 00", "text texture shown").uses(&[text_texture::TEXTURE]),
         Point::keep(0x155209eusize, "8b 89 80 02 00 00", "text texture mesh width").uses(&[text_texture::SIZE]),
         Point::keep(0x1552050usize, "44 8b 81 84 02 00 00", "text texture mesh height").uses(&[text_texture::SIZE + 4]),

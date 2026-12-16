@@ -5299,6 +5299,7 @@
 "0x1233d70" = { kind = "function", name = "make a masked shield node", notes = ["game/interface/gui-drawing.md"] }
 "0x1233de0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x1234090" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
+"0x12343c0" = { kind = "leaf", name = "compute four components of a matrix product", notes = ["game/interface/gui-drawing.md"] }
 "0x1235060" = { kind = "function", name = "update a mercenary company entry", notes = ["game/interface/panel-entry-text.md", "game/military/leaders.md"] }
 "0x1235885" = { kind = "code", notes = ["game/interface/panel-entry-text.md"] }
 "0x12358d7" = { kind = "code", notes = ["game/interface/panel-entry-text.md"] }
@@ -6244,6 +6245,9 @@
 "0x14dc3fd" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x14dc409" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x14dc5d0" = { kind = "function", name = "meshes and particles", notes = ["game/program/loading.md"] }
+"0x14dc765" = { kind = "code", name = "request 112 bytes for sprite constants", notes = ["game/interface/gui-drawing.md"] }
+"0x14dc811" = { kind = "code", name = "request 112 bytes for composed text constants", notes = ["game/interface/gui-drawing.md"] }
+"0x14dc8c0" = { kind = "function", name = "deinitialize graphics and release shared buffers", notes = ["game/interface/gui-drawing.md"] }
 "0x14dcd30" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/map-drawing-reads.md", "game/program/loading.md"] }
 "0x14dcde0" = { kind = "function", name = "draw the scene for one camera view", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/movement-arrows.md", "game/interface/scene-mesh-submission.md"] }
 "0x14dcf90" = { kind = "function", name = "set up native GUI drawing state", notes = ["game/interface/gui-drawing.md", "game/interface/panel-entry-text.md"] }
@@ -6256,9 +6260,14 @@
 "0x14dd2b8" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd2bd" = { kind = "code", name = "first ordinary GUI draw-list return", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md"] }
 "0x14dd350" = { kind = "function", name = "draw a prepared GUI node list", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
+"0x14dd376" = { kind = "code", name = "read the end of the GUI draw list after the context query", notes = ["game/interface/gui-drawing.md"] }
+"0x14dd38a" = { kind = "code", name = "skip an empty GUI draw list", notes = ["game/interface/gui-drawing.md"] }
+"0x14dd3b0" = { kind = "code", name = "reload GUI draw list storage for the next node", notes = ["game/interface/gui-drawing.md"] }
+"0x14dd4ac" = { kind = "code", name = "query GUI node state and animation time", notes = ["game/interface/gui-drawing.md"] }
 "0x14dd4c1" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd4e2" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd4ee" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x14dd530" = { kind = "code", name = "GUI draw list epilogue", notes = ["game/interface/gui-drawing.md"] }
 "0x14dd540" = { kind = "function", name = "prepare and draw the second gui list", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/message-button-drawing.md", "game/interface/rendering-architecture.md", "game/interface/window-ordering.md"] }
 "0x14dd566" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd56b" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
@@ -6657,10 +6666,14 @@
 "0x1550c90" = { kind = "function", name = "a text element deactivated", notes = ["game/interface/message-button-drawing.md"] }
 "0x1550d10" = { kind = "function", name = "a text element given its text", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
 "0x1550e90" = { kind = "function", name = "a text element laid out into its texture", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
-"0x1551840" = { kind = "function", name = "draw the prepared text mesh", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-ordering.md"] }
+"0x1551840" = { kind = "function", name = "draw the prepared text mesh", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-ordering.md"] }
 "0x15519fe" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x1551a66" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x1551a6e" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
+"0x1551a73" = { kind = "code", name = "select the full constant count for composed text", notes = ["game/interface/gui-drawing.md"] }
+"0x1551a7d" = { kind = "code", name = "prepared text constants ready in R8", notes = ["game/interface/gui-drawing.md"] }
+"0x1551a83" = { kind = "code", name = "fill the composed text constant buffer", notes = ["game/interface/gui-drawing.md"] }
+"0x1551afe" = { kind = "code", name = "composed text mesh draw epilogue", notes = ["game/interface/gui-drawing.md"] }
 "0x1551d80" = { kind = "function", name = "text texture node destructor", notes = ["game/interface/message-button-drawing.md"] }
 "0x1551f20" = { kind = "function", name = "text texture device loss", notes = ["game/interface/message-button-drawing.md"] }
 "0x1551fa0" = { kind = "function", name = "restore text texture after device reset", notes = ["game/interface/message-button-drawing.md"] }
@@ -6741,16 +6754,25 @@
 "0x156b873" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x156ba70" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/world-interface-coupling.md"] }
 "0x156be90" = { kind = "function", notes = ["game/interface/minimap.md"] }
-"0x156bfb0" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md"] }
+"0x156bfb0" = { kind = "function", name = "prepare and draw a sprite with a selected effect", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md"] }
 "0x156c032" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x156c7e0" = { kind = "code", notes = ["game/interface/main-menu.md"] }
-"0x156cab0" = { kind = "function", notes = ["game/day/frame-scheduling.md"] }
+"0x156c7f9" = { kind = "code", name = "load the sprite sampler array for texture slot zero", notes = ["game/interface/gui-drawing.md"] }
+"0x156c9cd" = { kind = "code", name = "load the shared sprite constant buffer for filling", notes = ["game/interface/gui-drawing.md"] }
+"0x156ca3f" = { kind = "code", name = "load the shared sprite vertex buffer for writing", notes = ["game/interface/gui-drawing.md"] }
+"0x156cab0" = { kind = "function", name = "select an ordinary sprite effect by visual state", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md"] }
 "0x156d730" = { kind = "function", name = "sprite type unload", notes = ["game/interface/main-menu.md"] }
 "0x156dab0" = { kind = "function", name = "test sprite transparency", notes = ["game/interface/gui-drawing.md"] }
 "0x156dc30" = { kind = "leaf", name = "check sprite frame bounds", notes = ["game/interface/gui-drawing.md"] }
+"0x156dd10" = { kind = "function", name = "rebuild the ordinary sprite quad and frame UV step", notes = ["game/interface/gui-drawing.md"] }
+"0x156df24" = { kind = "code", name = "store the sprite frame UV step", notes = ["game/interface/gui-drawing.md"] }
+"0x156e01f" = { kind = "code", name = "test whether the sprite quad needs a half-pixel shift", notes = ["game/interface/gui-drawing.md"] }
 "0x156e0a0" = { kind = "function", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
 "0x156e119" = { kind = "code", notes = ["game/interface/font-textures.md"] }
 "0x156e800" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x156e880" = { kind = "function", name = "release the shared sprite vertex buffer", notes = ["game/interface/gui-drawing.md"] }
+"0x156e8b0" = { kind = "function", name = "create the shared sprite vertex buffer", notes = ["game/interface/gui-drawing.md"] }
+"0x156e8d3" = { kind = "code", name = "request four 20-byte sprite vertices", notes = ["game/interface/gui-drawing.md"] }
 "0x1570e60" = { kind = "leaf", notes = ["game/interface/window-activation.md"] }
 "0x1570e70" = { kind = "function", name = "window background constructor", notes = ["game/interface/extension-windows.md"] }
 "0x1570eaa" = { kind = "code", name = "window background constructor's vtable", notes = ["game/interface/extension-windows.md"] }
@@ -6973,7 +6995,7 @@
 "0x15ba760" = { kind = "function", name = "test a GUI sprite against its type", notes = ["game/interface/gui-drawing.md"] }
 "0x15bd0d0" = { kind = "function", name = "create a mesh vertex buffer", notes = ["game/interface/movement-arrows.md"] }
 "0x15bd120" = { kind = "function", name = "fill a mesh vertex buffer", notes = ["game/interface/movement-arrows.md"] }
-"0x15bd180" = { kind = "function", name = "submit the text mesh drawing", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md", "game/interface/message-button-drawing.md", "game/interface/movement-arrows.md", "game/interface/panel-entry-text.md"] }
+"0x15bd180" = { kind = "function", name = "submit the text mesh drawing", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md", "game/interface/message-button-drawing.md", "game/interface/movement-arrows.md", "game/interface/panel-entry-text.md"] }
 "0x15bd3f0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x15bd460" = { kind = "function", notes = ["game/interface/drawing-boundaries.md", "game/interface/main-menu.md"] }
 "0x15bd4ac" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -8069,8 +8091,8 @@
 "0x1d93c08" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1d94478" = { kind = "data", notes = ["game/interface/gui-loading.md"] }
 "0x1d94728" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
-"0x1d952c0" = { kind = "data", notes = ["game/program/loading.md"] }
-"0x1d952d8" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
+"0x1d952c0" = { kind = "data", name = "sprite vertex buffer device listener vtable", notes = ["game/interface/gui-drawing.md", "game/program/loading.md"] }
+"0x1d952d8" = { kind = "data", name = "ordinary sprite type vtable", notes = ["game/interface/gui-drawing.md"] }
 "0x1d954b0" = { kind = "data", notes = ["game/interface/extension-windows.md", "game/interface/window-activation.md", "game/interface/window-placement.md"] }
 "0x1d96088" = { kind = "data", notes = ["game/scripts/command-lifecycle.md"] }
 "0x1d96178" = { kind = "data", notes = ["game/scripts/command-lifecycle.md", "game/scripts/commands.md"] }
@@ -8446,7 +8468,8 @@
 "0x2349580" = { kind = "data", notes = ["game/day/frame-and-idlers.md", "game/program/startup.md"] }
 "0x2349598" = { kind = "data", notes = ["game/program/localisation-loading.md"] }
 "0x23495a8" = { kind = "data", notes = ["game/program/headless.md"] }
-"0x23495b0" = { kind = "data", notes = ["game/program/loading.md"] }
+"0x23495b0" = { kind = "data", name = "shared sprite vertex buffer pointer", notes = ["game/interface/gui-drawing.md", "game/program/loading.md"] }
+"0x23495c0" = { kind = "data", name = "shared sprite constant buffer pointer", notes = ["game/interface/gui-drawing.md"] }
 "0x23495c8" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x23495d8" = { kind = "data", notes = ["game/interface/font-textures.md"] }
 "0x2349600" = { kind = "data", notes = ["game/program/loading.md"] }
@@ -8455,9 +8478,9 @@
 "0x2349650" = { kind = "data", name = "movement arrow path callback", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
 "0x2349658" = { kind = "data", name = "movement arrow draw values callback", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
 "0x2349660" = { kind = "data", name = "movement arrow height callback", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
-"0x2349688" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
+"0x2349688" = { kind = "data", name = "progress bar constant buffer pointer", notes = ["game/interface/gui-drawing.md"] }
 "0x2349690" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
-"0x2349698" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
+"0x2349698" = { kind = "data", name = "composed text constant buffer pointer", notes = ["game/interface/gui-drawing.md"] }
 "0x23496a0" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x23496b0" = { kind = "data", notes = ["game/interface/window-activation.md"] }
 "0x23496b8" = { kind = "data", notes = ["game/program/crash-handling.md"] }
@@ -8524,7 +8547,7 @@
 "0x23682a0" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x242b818" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/program/load-preparation.md"] }
 "0x242b820" = { kind = "data", notes = ["game/program/loading.md"] }
-"0x242b828" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
+"0x242b828" = { kind = "data", name = "fallback GUI effect record", notes = ["game/interface/gui-drawing.md"] }
 "0x242b830" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x242b888" = { kind = "data", notes = ["game/countries/modifiers.md", "game/program/architecture.md", "game/provinces/provinces.md"] }
 "0x242b8a0" = { kind = "data", notes = ["game/program/loading.md", "game/program/saves.md"] }

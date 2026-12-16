@@ -1,0 +1,347 @@
+//! Produce ordered GUI draws from the current scene, after tooltip filtering.
+//! Both trees and every L1 refresh sample their own controls. Only commands
+//! that cannot retire or overwrite each other's resources can share a run.
+//! They own vertex data and shader constants, but borrow the renderer's
+//! bindings for that run, inside one presentation on the device thread.
+mod backend;
+mod sprite;
+mod text;
+
+use eu4_harmony_core_native::{
+    memory::Memory,
+    objects::{
+        campaign::functions::{NO_OP, ZERO},
+        gui::{
+            classes::CONTAINER as WINDOW,
+            text_renderer::{CLIP_ENABLED as CLIPPED, CLIP_RECT as SCISSOR},
+        },
+        text::text_texture::CLASS as TEXT,
+    },
+    points::Point,
+};
+use std::cell::Cell;
+
+const LIST: usize = 0x14dd376;
+const NATIVE: usize = 0x14dd37d;
+const DONE: usize = 0x14dd530;
+const TRANSFORM: usize = 0xac;
+const HEIGHT: usize = 0x325bc;
+const WIDTH: usize = 0x325c0;
+const NORMAL_STATE: usize = 0xb0;
+const CLIP_STATE: usize = 0xc0;
+const SET_RASTERIZER: usize = 0x1fd1350;
+const SET_SCISSOR: usize = 0x1fd12a8;
+const DRAW: usize = 0x58;
+const TIME: usize = 0x98;
+const STATE: usize = 0xb8;
+const SPRITE: usize = 0x1d9b568;
+const ICON: usize = 0x1d93c08;
+
+pub(super) fn points() -> Vec<Point> {
+    let mut points = vec![
+        Point::keep(0x14dd360, "48 8b 05 99 3e af 00 4c 8b f1 48 8b 89 88 00 00 00 48 8b da ff d0", "GUI graphics, draw list and context"),
+        Point::mid_hook_after_call(LIST, "4c 8b 43 08 4c 8b f8", "consume GUI scene commands", &DRAW_LIST),
+        Point::keep(NATIVE, "4c 2b 03 49 c1 f8 03 4d 63 e8 45 85 c0 0f 8e a0 01 00 00", "native GUI draw list count"),
+        Point::keep(DONE, "48 83 c4 58 41 5f 41 5e 41 5d 5b c3", "return from GUI drawing"),
+        Point::keep(0x14dd3b0, "48 8b 03 48 8b 34 e8 44 0f b6 a6 30 01 00 00", "GUI node and clip flag").uses(&[CLIPPED]),
+        Point::keep(0x14dd3f0, "48 8b 86 28 01 00 00", "GUI node scissor rectangle").uses(&[SCISSOR]),
+        Point::keep(0x14dd436, "41 0f b7 86 bc 25 03 00", "GUI vertical clip limit").uses(&[HEIGHT]),
+        Point::keep(0x14dd458, "41 0f b7 86 c0 25 03 00", "GUI horizontal clip limit").uses(&[WIDTH]),
+        Point::keep(0x14dd48b, "49 8b 96 c0 00 00 00 49 8b cf ff 15 b5 3e af 00", "enable GUI scissor").uses(&[CLIP_STATE, SET_RASTERIZER]),
+        Point::keep(0x14dd49b, "48 8d 94 24 80 00 00 00 49 8b cf ff 15 fc 3d af 00", "set GUI scissor rectangle").uses(&[SET_SCISSOR]),
+        Point::keep(0x14dd4ac, "48 8b 3e 48 8b ce ff 97 b8 00 00 00 48 8b 16 48 8b ce 0f b7 d8 ff 92 98 00 00 00", "GUI visual state and animation time")
+            .uses(&[STATE, TIME]),
+        Point::keep(
+            0x14dd4c7,
+            "48 c7 44 24 30 00 00 00 00 4c 8d 8e ac 00 00 00 66 89 5c 24 28 4d 8b c7 49 8b d6 f3 0f 11 44 24 20 48 8b ce ff 57 58",
+            "GUI draw arguments",
+        )
+        .uses(&[TRANSFORM, DRAW]),
+        Point::keep(0x14dd4f3, "49 8b 96 b0 00 00 00 49 8b cf ff 15 4d 3e af 00", "restore GUI rasterizer").uses(&[NORMAL_STATE, SET_RASTERIZER]),
+        Point::keep(0x15449a6, "48 8d 05 8b b8 81 00", "window container").uses(&[WINDOW]),
+        Point::method(WINDOW, DRAW, NO_OP, "container has no drawing"),
+        Point::method(WINDOW, STATE, ZERO, "constant window visual state"),
+        Point::method(WINDOW, TIME, 0xe3f90, "constant window time"),
+        Point::keep(0xe3f90, "0f 57 c0 c3", "zero animation time"),
+        Point::keep(0x1558889, "48 8d 05 78 b3 83 00", "GUI icon node").uses(&[ICON]),
+        Point::keep(0x15bd29c, "48 8d 05 c5 e2 7d 00", "GUI sprite node").uses(&[SPRITE]),
+        Point::method(SPRITE, DRAW, 0x15bd540, "draw GUI sprite"),
+        Point::method(ICON, DRAW, 0x1558b90, "draw GUI icon"),
+        Point::method(SPRITE, STATE, 0x15bd820, "sprite visual state"),
+        Point::method(SPRITE, TIME, 0x15bd7f0, "sprite animation time"),
+        Point::keep(0x15bd820, "0f b7 81 f0 01 00 00 c3", "read only sprite visual state"),
+        Point::keep(0x15bd7f0, "f3 0f 10 81 e0 01 00 00 c3", "read only sprite animation time"),
+        Point::keep(0x1550b20, "0f b7 81 bc 01 00 00 c3", "read only icon or label visual state"),
+        Point::keep(0x1550af0, "f3 0f 10 81 b8 01 00 00 c3", "read only icon or label animation time"),
+    ];
+    for class in [TEXT, ICON] {
+        points.push(Point::method(class, STATE, 0x1550b20, "icon or label visual state"));
+        points.push(Point::method(class, TIME, 0x1550af0, "icon or label animation time"));
+    }
+    points.extend(backend::points());
+    points.extend(sprite::points());
+    points.extend(text::points());
+    points
+}
+
+#[derive(Clone, Copy)]
+struct Pass {
+    l1: bool,
+    overlay: bool,
+}
+
+thread_local! {
+    static NEXT: Cell<Option<Pass>> = const { Cell::new(None) };
+}
+
+/// Only the two outer lists in the prepared draw. While consuming either
+/// list, leave a nested draw (or a separately presented tooltip) native.
+pub(super) fn enter(l1: bool) -> impl Drop {
+    struct Restore(Option<Pass>, std::marker::PhantomData<*const ()>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NEXT.set(self.0);
+        }
+    }
+    Restore(NEXT.replace(Some(Pass { l1, overlay: false })), std::marker::PhantomData)
+}
+
+mid_hook! {
+    DRAW_LIST(ctx) -> Native = NATIVE, Done = DONE => {
+        // Just after the context query. The game's extra nonvolatile saves
+        // below this point are paired only with the native loop's restores.
+        let end = unsafe { *((ctx.rbx + 8) as *const usize) };
+        let Some(pass) = NEXT.take() else {
+            ctx.r8 = end;
+            ctx.r15 = ctx.rax;
+            return Exit::Native;
+        };
+        let target = Target { graphics: ctx.r14, context: ctx.rax };
+        let count = (end.wrapping_sub(unsafe { *(ctx.rbx as *const usize) }) >> 3) as i32;
+        draw_list(&eu4_harmony_core_native::hooked_memory(), &target, ctx.rbx, count.max(0) as usize, pass);
+        NEXT.set((!pass.overlay).then_some(Pass { overlay: true, ..pass }));
+        Exit::Done
+    }
+}
+
+struct Target {
+    graphics: usize,
+    context: usize,
+}
+
+struct Pose {
+    transform: [f32; 16],
+    time: f32,
+    state: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+struct Rect {
+    left: i16,
+    top: i16,
+    right: i16,
+    bottom: i16,
+}
+
+impl Rect {
+    fn intersect(self, width: i16, height: i16) -> Option<Self> {
+        let visible = Self { top: self.top.max(0), left: self.left.max(0), bottom: self.bottom.min(height), right: self.right.min(width) };
+        (visible.top < visible.bottom && visible.left < visible.right).then_some(visible)
+    }
+}
+
+impl Target {
+    fn rasterizer(&self, m: &Memory, state: usize) {
+        unsafe {
+            let set: unsafe extern "C" fn(usize, usize) = *(m.at(SET_RASTERIZER) as *const _);
+            set(self.context, *((self.graphics + state) as *const usize));
+        }
+    }
+
+    fn clipped(&self, m: &Memory, rect: Option<Rect>, draw: impl FnOnce()) {
+        if let Some(rect) = rect {
+            self.rasterizer(m, CLIP_STATE);
+            unsafe {
+                let set: unsafe extern "C" fn(usize, *const Rect) = *(m.at(SET_SCISSOR) as *const _);
+                set(self.context, &rect);
+            }
+            draw();
+            self.rasterizer(m, NORMAL_STATE);
+        } else {
+            draw();
+        }
+    }
+}
+
+struct Visual {
+    state: u16,
+    time: f32,
+}
+
+fn visual(node: usize) -> Visual {
+    unsafe {
+        let state: unsafe extern "C" fn(usize) -> u16 = *((*(node as *const usize) + STATE) as *const _);
+        let state = state(node);
+        let time: unsafe extern "C" fn(usize) -> f32 = *((*(node as *const usize) + TIME) as *const _);
+        Visual { state, time: time(node) }
+    }
+}
+
+fn draw_native(node: usize, target: &Target, pose: &Pose) {
+    unsafe {
+        let draw: unsafe extern "C" fn(usize, usize, usize, *const f32, f32, u16, usize) = *((*(node as *const usize) + DRAW) as *const _);
+        draw(node, target.graphics, target.context, pose.transform.as_ptr(), pose.time, pose.state, 0);
+    }
+}
+
+enum Packet {
+    Sprite(sprite::Packet),
+    Text(text::Packet),
+}
+
+struct Command {
+    clip: Option<Rect>,
+    packet: Packet,
+}
+
+impl Command {
+    fn submit(&self, m: &Memory, target: &Target, backend: &backend::Backend) {
+        target.clipped(m, self.clip, || match &self.packet {
+            Packet::Sprite(sprite) => sprite.submit(backend),
+            Packet::Text(text) => text.submit(backend),
+        });
+    }
+}
+
+// Fixed stack space per list. Device objects cannot escape the call.
+const LIMIT: usize = 8;
+struct Batch<T> {
+    items: [Option<T>; LIMIT],
+    count: usize,
+}
+
+impl<T> Batch<T> {
+    fn new() -> Self {
+        Self { items: [const { None }; LIMIT], count: 0 }
+    }
+
+    fn push(&mut self, item: T, counts: &mut Counts, submit: impl FnMut(&T)) {
+        self.items[self.count] = Some(item);
+        self.count += 1;
+        if self.count == LIMIT {
+            self.flush(counts, submit);
+        }
+    }
+
+    fn flush(&mut self, counts: &mut Counts, mut submit: impl FnMut(&T)) {
+        counts.batches += usize::from(self.count != 0);
+        counts.multi += usize::from(self.count > 1);
+        for item in &mut self.items[..self.count] {
+            submit(item.as_ref().unwrap());
+            *item = None;
+        }
+        self.count = 0;
+    }
+}
+
+fn draw_list(m: &Memory, target: &Target, list: usize, count: usize, pass: Pass) {
+    let backend = backend::Backend::new(m, target.context);
+    dispatch(m, target, list, count, |item| item.submit(m, target, &backend)).report(pass, count);
+}
+
+fn dispatch(m: &Memory, target: &Target, list: usize, count: usize, mut submit: impl FnMut(&Command)) -> Counts {
+    let mut batch = Batch::<Command>::new();
+    let mut counts = Counts::default();
+    for i in 0..count {
+        // As in the original loop, retain the count but reload the vector's
+        // storage after native calls. Never retain a slice of borrowed nodes.
+        let node = unsafe { *((*(list as *const usize) as *const usize).add(i)) };
+        let clip = if unsafe { *((node + CLIPPED) as *const u8) } != 0 {
+            let rect = unsafe { *((node + SCISSOR) as *const Rect) };
+            let width = unsafe { *((target.graphics + WIDTH) as *const i16) };
+            let height = unsafe { *((target.graphics + HEIGHT) as *const i16) };
+            let Some(rect) = rect.intersect(width, height) else {
+                counts.culled += 1;
+                continue;
+            };
+            Some(rect)
+        } else {
+            None
+        };
+        let table = unsafe { *(node as *const usize) };
+        let class = table.wrapping_sub(m.base);
+        if class == WINDOW && clip.is_none() {
+            counts.containers += 1;
+            continue;
+        }
+        if matches!(class, SPRITE | ICON | TEXT) {
+            // Only these getters are verified reads without side effects.
+            // Rejected paths are safe to run in full after draining.
+            let Visual { state, time } = visual(node);
+            let pose = Pose { state, time, transform: unsafe { *((node + TRANSFORM) as *const [f32; 16]) } };
+            let packet = if class == TEXT {
+                text::capture(m, node, target, &pose).map(Packet::Text)
+            } else {
+                sprite::capture(m, node, target, &pose).map(Packet::Sprite)
+            };
+            if let Some(packet) = packet {
+                match packet {
+                    Packet::Sprite(_) => counts.sprites += 1,
+                    Packet::Text(_) => counts.text += 1,
+                }
+                batch.push(Command { clip, packet }, &mut counts, &mut submit);
+                continue;
+            }
+            counts.native_text += usize::from(class == TEXT);
+            counts.native_sprites += usize::from(class != TEXT);
+        }
+        // A native draw can change textures, render targets or the device
+        // state. Finish all earlier commands before even querying its state.
+        batch.flush(&mut counts, &mut submit);
+        counts.native += 1;
+        target.clipped(m, clip, || {
+            let Visual { state, time } = visual(node);
+            unsafe {
+                let draw: unsafe extern "C" fn(usize, usize, usize, usize, f32, u16, usize) = *((table + DRAW) as *const _);
+                draw(node, target.graphics, target.context, node + TRANSFORM, time, state, 0);
+            }
+        });
+    }
+    batch.flush(&mut counts, submit);
+    counts
+}
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Default)]
+struct Counts {
+    culled: usize,
+    containers: usize,
+    sprites: usize,
+    text: usize,
+    native: usize,
+    native_sprites: usize,
+    native_text: usize,
+    batches: usize,
+    multi: usize,
+}
+
+impl Counts {
+    fn report(&self, pass: Pass, nodes: usize) {
+        if !cfg!(feature = "dev") {
+            return;
+        }
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SAMPLES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+        let index = usize::from(pass.l1) * 2 + usize::from(pass.overlay);
+        let sample = SAMPLES[index].fetch_add(1, Ordering::Relaxed) + 1;
+        if sample <= 4 || sample.is_power_of_two() {
+            let mode = if pass.l1 { "L1" } else { "prepared" };
+            let tree = if pass.overlay { "overlay" } else { "main" };
+            let Self { culled, containers, sprites, text, native, native_sprites, native_text, batches, multi } = self;
+            log!("drawing: GUI commands mode={mode} tree={tree} sample={sample} nodes={nodes} culled={culled} containers={containers} sprites={sprites} text={text} native={native} native_sprites={native_sprites} native_text={native_text} batches={batches} multi={multi}");
+        }
+    }
+}

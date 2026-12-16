@@ -12,6 +12,7 @@ mod crossings;
 mod deferred;
 mod flags;
 mod glyphs;
+mod gui;
 mod icons;
 mod map;
 mod meshes;
@@ -346,6 +347,7 @@ fn points() -> Vec<Point> {
     .chain(minimap::points())
     .chain(names::points())
     .chain(glyphs::points())
+    .chain(gui::points())
     .chain(straits::points())
     .chain(vegetation::points())
     .chain(vertices::points())

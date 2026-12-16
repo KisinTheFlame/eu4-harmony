@@ -9,7 +9,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         gui::{element, functions::SETUP_RENDER_STATE as SETUP},
-        text::text_texture,
+        text::text_texture::{self, CLASS as NODE_CLASS, DIRTY as NODE_DIRTY},
     },
     points::{GameFunction, Point},
 };
@@ -28,8 +28,6 @@ const DELETE_OWNER: usize = 0x1414b60;
 const DELETE_HOLDER: usize = 0x15a1240;
 const OWNER_HOLDER: usize = 8;
 const HOLDER_NODE: usize = 0xd0;
-const NODE_DIRTY: usize = 0x2db;
-const NODE_CLASS: usize = 0x1d933b0;
 const GRAPHICS_RENDERER: usize = 0x88;
 
 static HANDOFF: Mutex<Handoff> = Mutex::new(Handoff::new());
@@ -187,14 +185,10 @@ pub(crate) fn points() -> Vec<Point> {
         Point::observe(INVALIDATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b 79 08", "native tooltip holder invalidation", 1, Some(owner_invalidated), None),
         Point::observe(DELETE_OWNER, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "native tooltip owner deletion", 2, Some(owner_invalidated), None),
         Point::observe(DELETE_HOLDER, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9", "native tooltip holder deletion", 2, Some(holder_deleted), None),
-        Point::method(NODE_CLASS, 0x58, 0x1550950, "native tooltip text node draw"),
-        Point::keep(0x155072cusize, "48 8d 05 7d 2c 84 00 48 89 03", "native tooltip text node class").uses(&[NODE_CLASS]),
         Point::keep(0x1414f03usize, "48 8b 49 08", "native tooltip current holder").uses(&[OWNER_HOLDER]),
         Point::keep(0x15a10afusize, "48 89 86 d0 00 00 00", "native tooltip holder node").uses(&[HOLDER_NODE]),
         Point::keep(0x14dec9busize, "48 85 c0 74 16 80 b8 c5 00 00 00 00 74 0d 80 b8 c4 00 00 00 00", "native tooltip hit visibility and death")
             .uses(&[element::VISIBLE, element::DEAD]),
-        Point::keep(0x155096ausize, "80 b9 db 02 00 00 00", "native tooltip layout ready").uses(&[NODE_DIRTY]),
-        Point::keep(0x15509b6usize, "48 83 bf 78 02 00 00 00", "native tooltip texture ready").uses(&[text_texture::TEXTURE]),
         Point::keep(0x14dd36ausize, "48 8b 89 88 00 00 00", "native tooltip graphics renderer").uses(&[GRAPHICS_RENDERER]),
     ]
 }

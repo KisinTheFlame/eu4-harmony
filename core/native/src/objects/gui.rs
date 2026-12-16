@@ -33,6 +33,8 @@ pub mod classes {
     /// [`super::window::GUI`].
     pub const WINDOW: usize = 0x1d926b0;
     pub const WINDOW_GUI: usize = 0x1d929d0;
+    /// Drawing container shared by windows and attached scrollbars.
+    pub const CONTAINER: usize = 0x1d60238;
     pub const ARMY_PANEL: usize = 0x1d87088;
     pub const MAIN_MENU: usize = 0x1d5a8c8;
     pub const MAIN_MENU_FIRST_PAGE: usize = 0x1d5bf10;

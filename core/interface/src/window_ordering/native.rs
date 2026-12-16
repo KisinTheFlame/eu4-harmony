@@ -14,7 +14,10 @@ const HITS: GameFunction<4> = GameFunction::at(0x14dda50);
 const INSERT: GameFunction<3> = GameFunction::at(0xcc220);
 const QUALIFY: GameFunction<1> = GameFunction::at(0x14defd0);
 const COUNT: usize = 0x23494d0;
-pub(super) use eu4_harmony_core_native::objects::gui::text_box::{RENDERER as TEXT_NODE, SCROLLBAR as TEXT_SCROLLBAR};
+pub(super) use eu4_harmony_core_native::objects::gui::{
+    classes::CONTAINER as SCROLLBAR_CONTAINER_CLASS,
+    text_box::{RENDERER as TEXT_NODE, SCROLLBAR as TEXT_SCROLLBAR},
+};
 use eu4_harmony_core_native::objects::{
     campaign::functions::YES,
     gui::{
@@ -37,7 +40,6 @@ const RETIRED: usize = 0xf4;
 pub(super) const PARENT_SLOT: usize = 0xe8;
 pub(super) const SCROLLBAR_CLASS: usize = 0x1d93748;
 pub(super) const SCROLLBAR_PARENT: usize = 0x1554660;
-pub(super) const SCROLLBAR_CONTAINER_CLASS: usize = 0x1d60238;
 pub(super) const BASE_ICON_CLASS: usize = 0x1d96d00;
 pub(super) const GAME_ICON_CLASS: usize = 0x1d585c8;
 pub(super) const ICON_PARENT: usize = 0x1586190;

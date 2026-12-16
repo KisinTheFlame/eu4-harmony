@@ -104,6 +104,9 @@ pub mod functions {
     /// `()`: answers yes; answers no. Many classes' methods are one of them.
     pub const YES: usize = 0x8f440;
     pub const NO: usize = 0x8f450;
+    /// Shared virtual methods that return integer zero or do nothing.
+    pub const ZERO: usize = 0x8f480;
+    pub const NO_OP: usize = 0x955a0;
     /// `CInGameIdler::Update(idler, is_normal)`: the in-game frame method
     /// (`MAP_MANAGER` vtable slot `+0x20`).
     pub const MAP_MANAGER_FRAME: usize = 0x8137c0;
@@ -1140,6 +1143,8 @@ pub fn points() -> Vec<Point> {
             SubjectRelation::TYPE,
         ]),
         Point::keep(NO, "32 c0 c3", "answers no"),
+        Point::keep(ZERO, "33 c0 c3", "returns integer zero"),
+        Point::keep(NO_OP, "c2 00 00", "empty virtual method"),
         // A subject relation made: its class, its subject type.
         Point::keep(0x4e5d4busize, "48 8d 05 06 ba 79 01 48 89 03 4c 89 63 40", "subject relation")
             .uses(&[classes::SUBJECT_RELATION, SubjectRelation::TYPE]),

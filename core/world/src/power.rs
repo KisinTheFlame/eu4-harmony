@@ -11,7 +11,7 @@ use super::{action, commands::Commands, conditions, GResult, Tag};
 use eu4_harmony_core_native::{
     game_string, game_text,
     memory::Memory,
-    objects::campaign::country,
+    objects::campaign::{country, functions},
     points::{GameFunction, Point},
 };
 use eu4_harmony_remote::choices::PowerKind;
@@ -72,7 +72,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(CHECK, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8b ec 48 81 ec 80 00 00 00", "power spending check"),
         // It sets the mark, the class, and the province's ID.
         Point::keep(ABOUT_PROVINCE, "c7 41 08 65 01 00 00 48 8d 05 f2 65 30 01 48 89", "power spending about a province").uses(&[SPENDING_CLASS]),
-        Point::keep(0x955a0usize, "c2 00 00", "power spending destructor"),
+        Point::method(SPENDING_CLASS, 0x28, functions::NO_OP, "power spending destructor"),
         // The cost switches on the spending's kind.
         Point::keep(0x952711usize, "48 63 49 10 83 f9 29", "power spending cost's kinds").uses(&[KIND]),
         // The check of the spend_power command compares the cost with the

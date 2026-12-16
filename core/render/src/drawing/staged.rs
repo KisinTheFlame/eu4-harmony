@@ -381,7 +381,9 @@ impl PresentationSubs for LiveSubs<'_> {
         let _guard = DrawGuard;
 
         let watched = eu4_harmony_core_native::probes::drawing_frame_begins(self.m);
+        let _gui = super::gui::enter(is_l1);
         unsafe { direct1(self.m, DRAWING)(idler) };
+        drop(_gui);
         eu4_harmony_core_native::probes::drawing_frame_ends(watched);
         Ok(())
     }

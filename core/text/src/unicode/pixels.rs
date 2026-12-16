@@ -53,7 +53,6 @@ const BUTTON_QUAD_DONE: usize = 0x1598594;
 /// A text texture shown, before its matrix goes to the constants: `mov r9d,
 /// -1; lea r8, [rbp-0x40]`.
 const TEXTURE_SHOWN: usize = 0x1551a73;
-const TEXTURE_SHOWN_DONE: usize = 0x1551a7d;
 
 /// How GUI units become pixels: x in pixels is `ax * x + bx`, y is
 /// `ay * y + by`; GUI y grows upward, so `ay` is negative.
@@ -438,7 +437,7 @@ unsafe fn texture_shown(element: usize, matrix: *mut [f32; 16]) {
 mid_hook! {
     /// Replaces `mov r9d, -1; lea r8, [rbp-0x40]` as a text texture is shown:
     /// the element is in `rbx`, the matrix at the game's `[rbp-0x40]`.
-    TEXTURE_SHOWN_HOOK(ctx) -> Done = TEXTURE_SHOWN_DONE => {
+    TEXTURE_SHOWN_HOOK(ctx) -> Done = text_texture::CONSTANTS_READY => {
         unsafe { texture_shown(ctx.rbx, ctx.frame_addr(-0x40) as *mut [f32; 16]) };
         ctx.set_r9d(u32::MAX);
         ctx.r8 = ctx.frame_addr(-0x40);
