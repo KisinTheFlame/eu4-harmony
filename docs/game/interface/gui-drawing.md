@@ -6,7 +6,7 @@ In EU4 1.37.5, `0x8183b0` calls `0x14dd010` and `0x14dd540` to draw the GUI. Bot
 
 `0x14dd010(graphics)` and `0x14dd540(graphics)` take the graphics object (`[0x23494b8]`, [architecture.md](../program/architecture.md)) and do the same for two trees of scene nodes embedded in it: the first the one at `graphics+0x110`, its draw list at `+0x298`; the second the one at `+0x2b0`, its list at `+0x438` (inferred: the layer drawn over the first, as it is drawn after it).
 
-1. `0x14dcf90`: the viewport from `graphics+0x325bc` (slot `0x1fd12d0`), then the blend state `graphics+0x90` (`0x1fd1348`) and the rasterizer state `graphics+0xb0` (`0x1fd1350`), through the context slot `0x1fd1200`.
+1. `0x14dcf90`: the viewport from `graphics+0x325bc` (slot `0x1fd12d0`), then the depth/stencil state `graphics+0x90` (`0x1fd1348`) and the rasterizer state `graphics+0xb0` (`0x1fd1350`), through the context slot `0x1fd1200`.
 2. The tree is walked depth first (the root's children by `+0xf8`, the next sibling; the children at `+0x100`; `0x14dd7a0` recursing): for each node, its slot `+0x70` (shown) and, with children, `+0x270` (any child shown). A shown node gets its world transform written at `+0xac`–`+0xeb` (its parent's, moved by the node's place at `+0x9c`, `+0xa0`), the rendered objects' counter `[0x23494d0]` counted up, its slot `+0x48` called, and the node appended to the tree's draw list.
 3. In the first pass, unless the other camera is on (`0x233ff4f`), `0x14dda50(graphics, list, graphics+0x48, graphics+0x58)` tests the list against the cursor point and fills `graphics+0x58` with the nodes under it. A separate loop copies nodes with a GUI owner at `+0x118` from the entire draw list into `graphics+0x70`, not from the cursor hit list. The second pass does not build these input lists ([window-ordering.md](window-ordering.md), "Drawing and input", correction from the 2026-11-14 static reading).
 4. `0x14dd350(graphics, list)` draws either list. After the context query, `0x14dd376`–`0x14dd38a` computes the signed count once from `(end - begin) / 8`. Each iteration reloads `begin` at `0x14dd3b0`. An empty list goes straight to the epilogue at `0x14dd530`.
@@ -106,35 +106,55 @@ Every call reaches DX9 through the table: no direct call of any of its DX9 funct
 | --- | --- | --- | --- |
 | `0x1fd1200` | `0xcf460` | the context | the renderer |
 | `0x1fd12d0` | `0x16d4c10` | the viewport (SetViewport) | a viewport struct (24 bytes), cached in the renderer |
-| `0x1fd1348`, `0x1fd1350`, `0x1fd11d8` | `0x16d7770`, `0x16d79c0`, `0x16d73e0` | blend, rasterizer, and depth or blend state objects (SetRenderState, 10, 4 and 12 at most) | the state object, against the renderer's cache |
+| `0x1fd1348`, `0x1fd1350`, `0x1fd11d8` | `0x16d7770`, `0x16d79c0`, `0x16d73e0` | depth/stencil, rasterizer and blend state (SetRenderState) | state values compared with the renderer's cached values |
 | `0x1fd12a8` | `0x16d8d30` | the scissor (SetScissorRect) | four i16 at the pointer |
 | `0x1fd12a0` | `0x16d8ea0` | the wireframe switch | none: writes the renderer's `+0x131` |
-| `0x1fd11a0` | `0x16d5e00` | a shader pair and its vertex declaration (SetVertexDeclaration, SetVertexShader, SetPixelShader) | the effect object |
-| `0x1fd1198` | `0x16d6890` | vertex buffers (SetStreamSource) | an array of buffers and of strides at pointers; the first's count into the renderer's `+0x100` |
-| `0x1fd11e0` | `0x16d70d0` | an index buffer (SetIndices) | the buffer |
+| `0x1fd11a0` | `0x16d5e00` | a shader pair and its vertex declaration (SetVertexDeclaration, SetVertexShader, SetPixelShader) | the shader set at the effect's first pointer |
+| `0x1fd1198` | `0x16d6890` | vertex buffers (SetStreamSource) | wrapper array and optional offset and stride arrays. Stream zero supplies the vertex count at renderer `+0x100` |
+| `0x1fd11e0` | `0x16d70d0` | an index buffer (SetIndices) | wrapper and index count for renderer `+0x104` |
 | `0x1fd1170` | `0x16d4e70` | the topology | none: writes the renderer's `+0x28` |
 | `0x1fd11d0` | `0x16d22e0` | a constant buffer's memory filled | copies from the pointer into the buffer's memory (`[buffer+8]`): no device call |
 | `0x1fd11e8` | `0x16d71b0` | constants uploaded (SetPixelShaderConstantF, SetVertexShaderConstantF by the flags) | the buffer's memory, its size `[buffer]`, or the count given |
-| `0x1fd11f0` | `0x16d8560` | a texture and its samplers (SetTexture, SetSamplerState) | the texture object |
-| `0x1fd1190`, `0x1fd1278` | `0x16d6640`, `0x16d7030` | a vertex or index buffer written (Lock, a copy, Unlock; discard or no-overwrite by the flags) | the source at the pointer, `stride × count` bytes |
+| `0x1fd11f0` | `0x16d8560` | textures and samplers (SetTexture, SetSamplerState) | wrapper array and optional sampler pointers, including the [previous pixel sampler](#dx9-resource-lifetime) |
+| `0x1fd1190`, `0x1fd1278` | `0x16d6640`, `0x16d7030` | a vertex or index buffer written (Lock, copy, Unlock) | the source at the pointer, `stride × count` bytes for vertices or `2 × count` for indices. Wrapper flags at `+0x10` or `+0xc` respectively and the write mode control discard or no-overwrite |
 | `0x1fd1168`, `0x1fd1208` | `0x16d4f00`, `0x16d4e90` | draw indexed, draw (DrawIndexedPrimitive, DrawPrimitive) | the renderer's topology and count |
-| `0x1fd1320`, `0x1fd1370`, `0x1fd1328`, `0x1fd1330`, `0x1fd1188` | `0x16d7de0`, `0x16d82b0`, `0x16d7f30`, `0x16d80f0`, `0x16d65d0` | a texture or a render target made, a texture's description, a texture or a buffer let go | — |
+| `0x1fd1320`, `0x1fd1370`, `0x1fd1328` | `0x16d7de0`, `0x16d82b0`, `0x16d7f30` | create a texture or a render target, query a texture's description | — |
+| `0x1fd1330`, `0x1fd1188`, `0x1fd1180` | `0x16d80f0`, `0x16d65d0`, `0x16d6fc0` | release a texture, vertex buffer or index buffer | the game's wrapper |
 | `0x1fd1360`, `0x1fd1290`, `0x1fd1298`, `0x1fd1368` | `0x16d8ca0`, `0x16d4e00`, `0x16d4e50`, `0x16d4c80` | the render target, BeginScene, EndScene, Clear | — |
 | `0x1fd1258`, `0x1fd12c0`, `0x1fd12c8` | `0x8f450`, `0x955a0`, `0x955a0` | conditional calls around a texture load, skipped on DX9 | — |
 | `0x1fd1220`, `0x1fd1248` | `0x8f480`, `0x955a0` | nothing with DX9 | — |
 
 ## Ordinary sprites and composed text
 
-Both paths select an effect at `graphics+0x580` (stride `0x38`) or the fallback record at `0x242b828` for a negative index. Its first two pointers select shaders and blend state. Its `+0x20` points to the sampler array. Each shared constant buffer holds only the most recent fill. Other paths use separate buffers, including `[0x2349688]` for progress bars (`0x15d8780`), `[0x2349690]` for `0x15d9f80`, `[0x2340090]` and `[0x2340098]`.
+**Effect selection.** Sprites (`0x156cb27`) and composed text (`0x1550a5d`) test the sign of the effect index. A negative index selects the fallback record at `0x242b828`. Otherwise both paths index the array at `graphics+0x580` (sprite base calculation at `0x156cb2f`) without checking the upper bound. At `0x14d91d9` the graphics constructor (`0x14d8f10`) specifies a stride of `0x38` and a count of `0x400` for this array, limiting indices to 0–1023.
+
+The first two pointers in each record select shaders and blend state. The graphics destructor passes `graphics+0x560` to `0x16c6170`, which walks the active records starting at offset `+0x20` from that address. At `0x16c61c7` it subtracts the sampler array's start (`record+0x20`) from its end (`record+0x28`) and shifts right by three to count the eight-byte pointers. Reading sampler entry 5 therefore requires at least six entries.
+
+Each shared constant buffer holds only the most recent fill. Other paths use separate buffers, including `[0x2349688]` for progress bars (`0x15d8780`), `[0x2349690]` for `0x15d9f80`, `[0x2340090]` and `[0x2340098]`.
 
 **Sprites.** For type vtable `0x1d952d8`, the ordinary branch of `0x15bd540` and the icon draw `0x1558b90` reach type slot `+0xb8` (`0x156cab0`). It selects the effect by visual state and calls `0x156bfb0`.
 
 1. If the type is dirty (`+0x148`) or its scale (`+0x130`) changed, slot `+0xe0` (`0x156dd10`) clears the flag and rebuilds four vertices at type `+0xe0`. It writes the frame UV step at `0x156df24` and tests `0x1fd1220` at `0x156e01f`. DX9 applies a half-pixel shift (−0.5, +0.5). This refresh writes CPU data. The caller stores the selected frame at type `+0x13c` and replaces the transform's scale word with 1 before projection. The unrotated path uses `0x12343c0`, adding products in lane order 1, 0, 2, 3.
-2. At `0x156c7f9` the game takes the sampler array for texture slot 0. An icon override takes precedence over type `+0x1d8`. With neither texture the draw returns early. A texture at type `+0x1e0` also binds slot 5.
+2. At `0x156c7f9` the game takes sampler entry 0. An icon override takes precedence over type `+0x1d8`. With neither texture the draw returns early. A texture at type `+0x1e0` also uses entry 5. Each sampler can override its default slot.
 3. `0x156c9cd` loads `[0x23495c0]` for the fill and subsequent upload. The allocation at `0x14dc765` requests `0x70` bytes. The matrix, color with scaled alpha, frame UV offsets and two times occupy the first 26 floats. The last explicit store is at offset `+0x64`. Harmony zeroes the final eight bytes. Whether any shader reads them is unknown.
 4. After blend state, shaders and topology 4, `0x156ca3f` loads `[0x23495b0]` for the vertex write, followed by binding and drawing. The allocation at `0x156e8d3` specifies four 20-byte vertices.
 
 **Composed text.** With `node+0x2db` clear and a texture at `+0x278`, `0x1550950` reaches `0x1551840` without restarting animation or composing a texture. At `0x1551a7d` the selected frame is already stored at `node+0x2c0` and R8 points to the complete stack constants, after any [pixel alignment](font-textures.md) at `0x1551a73`. The fill at `0x1551a83` uses `[0x2349698]` (`0x70` bytes at `0x14dc811`). The upload and texture, blend and shader bindings precede the [mesh test](message-button-drawing.md#from-a-ready-node-to-a-mesh-submission) in `0x15bd180`. Even an empty mesh leaves those state changes in place. The epilogue starts at `0x1551afe`.
+
+### DX9 resource lifetime
+
+**Texture binding.** Both GUI paths pass pixel-stage flag 1 to `0x16d8560`. A null wrapper selects the fallback at renderer `+0xf8`. The bind reads only the COM texture at wrapper `+0` and the sRGB byte at `+8`, setting both even on a sampler cache hit. It does not retain the wrapper.
+
+**Pointers cached by the renderer.** A non-null sampler supplies the slot at sampler `+8`. When its pointer differs from the one at renderer `+0x140 + 8 × slot`, `0x16d8360` compares fields at `+0xc` through `+0x24` with the previous sampler if present. The renderer stores the new pointer for the next bind. Similarly, `0x16d5e00` caches the shader set pointer at `+0x108`. Temporary copies of these objects can leave stale pointers in the renderer.
+
+**Binding a mesh.** For a nonempty mesh at `node+0x298`, `0x15bd180` binds stream zero with offset zero and no stride override. `0x16d6890` skips a null wrapper or null COM buffer. Otherwise it reads the COM buffer at `+0`, stride at `+8` and vertex count at `+0xc`. An index wrapper at `node+0x2b0` selects `0x16d70d0`, which passes its `+0` to SetIndices even if null and reads the count at `+8`. Neither bind retains the wrapper. The zero counts passed to `0x16d4e90` or `0x16d4f00` select the counts cached by the binds.
+
+**Both resources can change in place.**
+
+- At `0x1551593` the node passes its existing texture as argument three to font slot `+0x40`. If the level-zero dimensions match, `0x1596660` skips destruction and allocation at `0x15978cf`. The same wrapper becomes the target through `0x16d8ca0`, which reads surfaces at `+0x10` and `+0x20` and stores the wrapper at renderer `+0x138`. A successful [BeginScene](message-button-drawing.md#deferred-texture-generation) allows a clear and redraw without changing the sampled texture's address.
+- `0x1552040` runs after composition, on the missing-texture path, on restoration and from setters `0x15517c0`, `0x15517d0` and `0x15517f0`. It updates the frame UV step at `node+0x2c4` before size checks that can leave an old mesh intact. With valid dimensions it creates a four-vertex buffer through `0x15bd0d0` only if both mesh counts are zero. At `0x155253f` it calls `0x15bd120` to upload four 20-byte vertices from the stack to the buffer at `node+0x2a8`, including on reuse. The call alone cannot establish a successful upload. `0x16d6640` skips the copy on a null lock result.
+
+**Destruction.** On [invalidation](rendering-architecture.md#device-check-and-reset), even without a device reset, the [text listener](message-button-drawing.md#device-listeners-and-retained-labels) calls `0x1551f20` to clear the mesh counts and release the texture and both buffers when present. `0x16d80f0` calls `0x16d8080` through `0x1fd1250` to release the texture and surfaces before deleting the wrapper. `0x16d65d0` and `0x16d6fc0` release the COM buffer and can pool its wrapper for reuse by `0x16d5f20` and `0x16d6990`.
 
 ## What the drawing reads and writes as it draws
 
@@ -148,8 +168,8 @@ Beyond the walk's own writes (above):
 
 ## Risks, and what static reading cannot settle
 
-- **Batching within one list.** Preserve the node and type writes in order. Copy the scissor, constants and sprite vertices before another node can overwrite them. Submit each draw in order on the OS main thread, including its buffer writes, before any intervening native draw can change resources, device state or render targets, and before leaving the list.
-- **Resource lifetime.** Copying a binding leaves the underlying device object borrowed. The sprite device listener (`0x1d952c0`) releases and clears the vertex buffer in `0x156e880` and recreates it in `0x156e8b0`. Graphics teardown (`0x14dc8c0`) releases both constant buffers. [Text resources](message-button-drawing.md#device-listeners-and-retained-labels) can also be replaced. Raw handles alone cannot support replay on another thread or in a later frame.
+- **Batching within one list.** Harmony copies the scissor, constants and sprite vertices, retains COM references and binding fields for textures and text mesh buffers, and resolves the effect at submission. A COM reference keeps the object alive. Its pixels or vertices can still change. Under the presentation lock the OS main thread submits in order before direct text, a native draw or the end of the list and releases each command after submission.
+- **Shared resources.** The sprite device listener (`0x1d952c0`) releases and clears the shared vertex buffer in `0x156e880` and recreates it in `0x156e8b0`. Graphics teardown (`0x14dc8c0`) releases both constant buffers. The batch provides no guarantee for replay on another thread or in a later frame.
 - **Freshness.** Reusing the first list still requires sampling current draw values. [Map icons](frame-lifecycle.md) and tooltips can move between updates. Replaying earlier constants would freeze their positions, animation and hover state.
 - Still open are the full mapping of GUI classes to nodes, any device access outside the table in untraced paths and frame selection across all animated sprite types.
 

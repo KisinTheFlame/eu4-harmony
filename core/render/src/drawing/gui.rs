@@ -1,13 +1,16 @@
 //! Produce ordered GUI draws from the current scene, after tooltip filtering.
 //! Both trees and every L1 refresh sample their own controls. Only commands
 //! that cannot retire or overwrite each other's resources can share a run.
-//! They own vertex data and shader constants, but borrow the renderer's
-//! bindings for that run, inside one presentation on the device thread.
+//! Commands retain the device resources, never the controls' wrappers.
+//! The presentation lock and the native draw barriers below still protect
+//! their contents. A reference alone cannot prevent an in-place rewrite.
 mod backend;
 mod direct_text;
+mod resources;
 mod sprite;
 mod text;
 
+use backend::{Geometry, Packet};
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
@@ -81,6 +84,7 @@ pub(super) fn points() -> Vec<Point> {
     }
     points.extend(backend::points());
     points.extend(direct_text::points());
+    points.extend(resources::points());
     points.extend(sprite::points());
     points.extend(text::points());
     points
@@ -199,11 +203,6 @@ fn draw_native(node: usize, target: &Target, pose: &Pose) {
     }
 }
 
-enum Packet {
-    Sprite(sprite::Packet),
-    Text(text::Packet),
-}
-
 struct Command {
     clip: Option<Rect>,
     packet: Packet,
@@ -211,15 +210,12 @@ struct Command {
 
 impl Command {
     fn submit(&self, m: &Memory, target: &Target, backend: &backend::Backend) {
-        target.clipped(m, self.clip, || match &self.packet {
-            Packet::Sprite(sprite) => sprite.submit(backend),
-            Packet::Text(text) => text.submit(backend),
-        });
+        target.clipped(m, self.clip, || backend.submit(&self.packet));
     }
 }
 
 fn draw_list(m: &Memory, target: &Target, list: usize, count: usize, pass: Pass) {
-    let backend = backend::Backend::new(m, target.context);
+    let backend = backend::Backend::new(m, target);
     Batch::dispatch(m, target, list, count, |item| item.submit(m, target, &backend)).report(pass, count);
 }
 
@@ -270,11 +266,7 @@ impl<F: FnMut(&Command)> Batch<F> {
             // Rejected paths are safe to run in full after draining.
             let Visual { state, time } = visual(node);
             let pose = Pose { state, time, transform: unsafe { *((node + TRANSFORM) as *const [f32; 16]) } };
-            let packet = if class == TextTexture::CLASS {
-                text::capture(m, node, target, &pose).map(Packet::Text)
-            } else {
-                sprite::capture(m, node, target, &pose).map(Packet::Sprite)
-            };
+            let packet = if class == TextTexture::CLASS { text::capture(m, node, target, &pose) } else { sprite::capture(m, node, target, &pose) };
             if let Some(packet) = packet {
                 self.push(Command { clip, packet });
                 return;
@@ -302,9 +294,9 @@ impl<F: FnMut(&Command)> Batch<F> {
     }
 
     fn push(&mut self, item: Command) {
-        match item.packet {
-            Packet::Sprite(_) => self.counts.sprites += 1,
-            Packet::Text(_) => self.counts.text += 1,
+        match item.packet.geometry {
+            Geometry::Sprite { .. } => self.counts.sprites += 1,
+            Geometry::Text(_) => self.counts.text += 1,
         }
         self.items[self.count] = Some(item);
         self.count += 1;

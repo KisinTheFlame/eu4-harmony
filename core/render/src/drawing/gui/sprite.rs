@@ -1,16 +1,17 @@
 //! Ordinary GUI sprites. The type is shared scratch: even a later native
 //! draw can depend on the scale, color, frame and quad left by this one.
-//! Finish those writes during capture. Only the renderer handles survive
+//! Finish those writes during capture. Keep the textures and draw values
 //! until this batch is drained, before the next native draw or reset.
-use super::{backend::Backend, Pose, Target, ICON, NO_OP, SPRITE};
+use super::{
+    backend::{Effect, Geometry, Packet, SPRITE_CONSTANTS, SPRITE_QUAD},
+    resources::Texture,
+    Pose, Target, ICON, NO_OP, SPRITE,
+};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
 
 const TYPE: usize = 0x1d952d8;
 const REBUILD: usize = 0x156dd10;
-const DEFAULT_EFFECT: usize = 0x242b828;
-const QUAD: usize = 0x23495b0;
-const CONSTANTS: usize = 0x23495c0;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
@@ -40,7 +41,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x156caca, "44 8b 99 a0 01 00 00", "default effect index").uses(&[0x1a0]),
         Point::keep(0x156caf3, "44 8b 9b ac 01 00 00 eb 2b 44 8b 9b a4 01 00 00 eb 22 44 8b 9b a8 01 00 00 eb 19 44 8b 9b b0 01 00 00 eb 10 44 8b 9b b8 01 00 00 eb 07 44 8b 9b b4 01 00 00", "sprite effects for states two through seven").uses(&[0x1ac, 0x1a4, 0x1a8, 0x1b0, 0x1b8, 0x1b4]),
         Point::keep(0x156cb94, "f3 ca 56 01 fc ca 56 01 05 cb 56 01 0e cb 56 01 17 cb 56 01 20 cb 56 01", "sprite effect jump table"),
-        Point::keep(0x156cb2f, "4c 8d 82 80 05 00 00 48 6b c8 38 4c 03 c1 eb 07 4c 8d 05 e2 ec eb 00", "graphics effect records and fallback").uses(&[0x580, 0x38, DEFAULT_EFFECT]),
         Point::keep(0x156bfea, "80 b9 8c 02 00 00 00 0f 84 86 00 00 00 83 b9 58 02 00 00 ff", "leave lazy load diagnostics to the game").uses(&[0x28c, 0x258]),
         Point::keep(0x156c084, "f3 0f 10 43 3c 80 bf 48 01 00 00 00 75 0b 0f 2e 87 30 01 00 00 7a 02 74 17 f3 0f 11 87 30 01 00 00 48 8b 07 48 8b d6 48 8b cf ff 90 e0 00 00 00", "refresh the quad when dirty or resized").uses(&[0x130, 0x148]),
         Point::keep(0x156c0be, "ff c8 45 33 e4 3b 8f 90 00 00 00 41 0f 43 c4 89 87 3c 01 00 00 8b 85 50 04 00 00 85 c0 75 09 44 89 a7 3c 01 00 00 eb 0a 7e 08 ff c8 89 87 3c 01 00 00", "select and override the sprite frame").uses(&[0x90, 0x13c]),
@@ -54,10 +54,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x156c843, "f3 0f 10 9f d4 00 00 00 f3 0f 59 9f 60 02 00 00", "multiply alpha by node opacity").uses(&[0xd4, 0x260]),
         Point::keep(0x156c8b3, "48 8d 8f 40 01 00 00", "frame UV step").uses(&[0x140]),
         Point::keep(0x156c99f, "f3 41 0f 10 87 b8 25 03 00 f3 0f 11 85 e0 00 00 00 f3 0f 10 8d 38 04 00 00 f3 0f 11 8d e4 00 00 00", "current and animation start times"),
-        Point::keep(0x14dc765, "ba 70 00 00 00 48 89 05 d7 cd e6 00 48 8b 05 a0 4a af 00 ff d0 48 8b 8f 88 00 00 00 ba a0 00 00 00 48 89 05 33 ce e6 00", "sprite constant buffer size").uses(&[0x70, CONSTANTS]),
-        Point::keep(0x156e8d3, "41 b9 14 00 00 00 c6 44 24 20 01 48 8b 88 88 00 00 00 45 8d 41 f0 41 ff d2 48 89 05 bd ac dd 00", "sprite quad allocation").uses(&[0x14, QUAD]),
-        Point::keep(0x156c9cd, "48 8b 15 ec cb dd 00 48 8b ce ff 15 f3 47 a6 00", "fill shared sprite constants").uses(&[CONSTANTS]),
-        Point::keep(0x156ca3f, "48 8b 15 6a cb dd 00", "update the shared sprite quad").uses(&[QUAD]),
+        Point::keep(0x14dc765, "ba 70 00 00 00 48 89 05 d7 cd e6 00 48 8b 05 a0 4a af 00 ff d0 48 8b 8f 88 00 00 00 ba a0 00 00 00 48 89 05 33 ce e6 00", "sprite constant buffer size").uses(&[0x70, SPRITE_CONSTANTS]),
+        Point::keep(0x156e8d3, "41 b9 14 00 00 00 c6 44 24 20 01 48 8b 88 88 00 00 00 45 8d 41 f0 41 ff d2 48 89 05 bd ac dd 00", "sprite quad allocation").uses(&[0x14, SPRITE_QUAD]),
+        Point::keep(0x156c9cd, "48 8b 15 ec cb dd 00 48 8b ce ff 15 f3 47 a6 00", "fill shared sprite constants").uses(&[SPRITE_CONSTANTS]),
+        Point::keep(0x156ca3f, "48 8b 15 6a cb dd 00", "update the shared sprite quad").uses(&[SPRITE_QUAD]),
         Point::keep(0x156ca01, "49 8b 56 08 48 8b ce ff 15 ca 47 a6 00 49 8b 16 48 8b ce ff 15 86 47 a6 00 ba 04 00 00 00 48 8b ce ff 15 48 47 a6 00 4c 8d 87 e0 00 00 00", "sprite effect, topology and vertices").uses(&[8, 0xe0]),
     ];
     for class in [SPRITE, ICON] {
@@ -65,37 +65,6 @@ pub(super) fn points() -> Vec<Point> {
         points.push(Point::method(class, 0x1f8, 0x8d190, "node color for a sprite"));
     }
     points
-}
-
-struct Texture {
-    handle: usize,
-    sampler: usize,
-}
-
-pub(super) struct Packet {
-    texture: Texture,
-    secondary: Texture,
-    shader: usize,
-    blend: usize,
-    buffer: usize,
-    quad: usize,
-    constants: [u32; 28],
-    vertices: [u32; 20],
-}
-
-impl Packet {
-    pub(super) fn submit(&self, device: &Backend) {
-        device.texture(self.texture.handle, 0, self.texture.sampler);
-        if self.secondary.handle != 0 {
-            device.texture(self.secondary.handle, 5, self.secondary.sampler);
-        }
-        device.constants(self.buffer, &self.constants);
-        device.states(self.blend, self.shader);
-        device.topology(4);
-        device.upload(self.quad, &self.vertices);
-        device.vertices(self.quad);
-        device.draw();
-    }
 }
 
 fn effect_offset(state: u16) -> usize {
@@ -140,15 +109,13 @@ fn project(mut world: [f32; 16], projection: [f32; 16]) -> [u32; 16] {
 struct Sources {
     buffer: usize,
     quad: usize,
-    default_effect: usize,
     rebuild: unsafe extern "C" fn(usize, usize),
 }
 
 pub(super) fn capture(m: &Memory, node: usize, target: &Target, pose: &Pose) -> Option<Packet> {
     let sources = Sources {
-        buffer: m.ptr(m.at(CONSTANTS)).ok()?,
-        quad: m.ptr(m.at(QUAD)).ok()?,
-        default_effect: m.at(DEFAULT_EFFECT),
+        buffer: m.ptr(m.at(SPRITE_CONSTANTS)).ok()?,
+        quad: m.ptr(m.at(SPRITE_QUAD)).ok()?,
         rebuild: unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(usize, usize)>(m.at(REBUILD)) },
     };
     // This is the game's current draw list entry. Like the original +0x58
@@ -178,16 +145,10 @@ impl Sources {
             return None;
         }
         let index = m.i32(sprite + effect_offset(pose.state)).ok()?;
-        let effect = if index < 0 { self.default_effect } else { target.graphics + 0x580 + index as usize * 0x38 };
         let secondary = m.ptr(sprite + 0x1e0).ok()?;
-        let samplers = m.ptr(effect + 0x20).ok()?;
-        if secondary != 0 && samplers == 0 {
-            return None;
-        }
-        let texture = Texture { handle, sampler: if samplers == 0 { 0 } else { m.ptr(samplers).ok()? } };
-        let secondary = Texture { handle: secondary, sampler: if secondary == 0 { 0 } else { m.ptr(samplers.checked_add(0x28)?).ok()? } };
-        let shader = m.ptr(effect).ok()?;
-        let blend = m.ptr(effect + 8).ok()?;
+        let effect = Effect::checked(m, target.graphics, index, secondary != 0)?;
+        let texture = unsafe { Texture::retain(m, handle)? };
+        let secondary = if secondary == 0 { None } else { Some(unsafe { Texture::retain(m, secondary)? }) };
         let graphics = m.ptr(sprite + 0x48).ok()?;
         let mut matrix = [0; 64];
         m.read_into(graphics + 0x498, &mut matrix).ok()?;
@@ -243,7 +204,7 @@ impl Sources {
             constants[19] = (rgba[3] * opacity).to_bits();
             constants[20..26].copy_from_slice(&[frame * u, frame * v, next * u, next * v, now, time].map(f32::to_bits));
             let vertices = *((sprite + 0xe0) as *const [u32; 20]);
-            Some(Packet { texture, secondary, shader, blend, buffer: self.buffer, quad: self.quad, constants, vertices })
+            Some(Packet { effect, texture, constants, geometry: Geometry::Sprite { secondary, vertices } })
         }
     }
 }
@@ -289,7 +250,7 @@ mod tests {
         let samplers = [30usize, 0, 0, 0, 0, 35];
         let quad = [1usize, 20 | (4 << 32)];
         let count = 28u32;
-        let sources = Sources { buffer: (&raw const count) as usize, quad: quad.as_ptr() as usize, default_effect: 0, rebuild };
+        let sources = Sources { buffer: (&raw const count) as usize, quad: quad.as_ptr() as usize, rebuild };
         let pose = Pose { transform: [0.; 16], time: 13., state: 3 };
         let capture = || unsafe { sources.extract(&m, node, &target, &pose) };
         let word = |address, value: usize| m.write(address, &value.to_le_bytes()).unwrap();
@@ -299,9 +260,16 @@ mod tests {
         word(sprite, TYPE);
         word(sprite + 0x48, target.graphics);
         word(sprite + 0x90, 4);
-        word(sprite + 0x1d8, 11);
-        word(sprite + 0x1e0, 22);
+        let primary = super::super::resources::TestResource::new();
+        let secondary = super::super::resources::TestResource::new();
+        let icon = super::super::resources::TestResource::new();
+        let diffuse = [primary.at(), 0];
+        let other = [secondary.at(), 0];
+        let replacement = [icon.at(), 0];
+        word(sprite + 0x1d8, diffuse.as_ptr() as usize);
+        word(sprite + 0x1e0, other.as_ptr() as usize);
         word(target.graphics + 0x580 + 0x20, samplers.as_ptr() as usize);
+        word(target.graphics + 0x580 + 0x28, samplers.as_ptr_range().end as usize);
         float(target.graphics + 0x325b8, 17.);
         float(node + 0x54, 0.75);
         float(node + 0x1e4, 0.5);
@@ -318,6 +286,12 @@ mod tests {
         assert_eq!(m.u8(node + 0x1fd).unwrap(), 1);
         assert_eq!(m.u32(sprite + 0x130).unwrap(), 0);
         float(node + 0x1a8, 0.);
+        let effect = sprite + effect_offset(pose.state);
+        word(effect, 1024);
+        assert!(capture().is_none());
+        assert_eq!(m.u8(node + 0x1f2).unwrap(), 1);
+        assert_eq!(m.u32(sprite + 0x130).unwrap(), 0);
+        word(effect, 0);
         let first = capture().unwrap();
         assert_eq!(m.u8(node + 0x1f2).unwrap(), 0);
         assert_eq!(m.u8(node + 0x1fd).unwrap(), 0);
@@ -327,17 +301,19 @@ mod tests {
         assert_eq!(m.u32(sprite + 0x260).unwrap(), 1f32.to_bits());
         word(node, ICON);
         word(node + 0x1b0, sprite);
-        word(node + 0x218, 33);
+        word(node + 0x218, replacement.as_ptr() as usize);
         float(node + 0x1e8, 1.);
         float(sprite + 0xe0, 9.);
         let second = capture().unwrap();
-        assert_eq!(second.vertices[0], 9f32.to_bits());
-        assert_eq!(second.texture.handle, 33);
+        let Geometry::Sprite { vertices, .. } = &second.geometry else { panic!("expected icon") };
+        assert_eq!(vertices[0], 9f32.to_bits());
         assert_eq!(second.constants[19], 0.75f32.to_bits());
         assert_eq!(second.constants[25], 13f32.to_bits());
-        assert_eq!(first.vertices, [7; 20]);
-        assert_eq!((first.texture.handle, first.texture.sampler), (11, 30));
-        assert_eq!((first.secondary.handle, first.secondary.sampler), (22, 35));
+        assert_eq!((primary.references(), secondary.references(), icon.references()), (2, 3, 2));
+        drop(second);
+        assert_eq!((primary.references(), secondary.references(), icon.references()), (2, 2, 1));
+        let Geometry::Sprite { vertices, .. } = &first.geometry else { panic!("expected sprite") };
+        assert_eq!(*vertices, [7; 20]);
         assert_eq!(&first.constants[19..26], &[0.375, 0.5, 0., 0.75, 0., 17., 17.].map(f32::to_bits));
     }
 }

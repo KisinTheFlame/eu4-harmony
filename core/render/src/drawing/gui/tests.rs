@@ -68,26 +68,29 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
     let quad = Object::new(16).u64(0, 1).u32(8, 20).u32(12, 4);
     let buffer = Object::new(4).u32(0, 28);
     image.u64(0x23495b0, quad.at() as u64).u64(0x23495c0, buffer.at() as u64);
-    let sprite_type = Object::new(0x290).u64(0, m.at(0x1d952d8usize) as u64).u64(0x48, graphics.at() as u64).u64(0x1d8, 11);
+    let texture = resources::TestResource::new();
+    let wrapper = Object::new(16).u64(0, texture.at() as u64);
+    let sprite_type = Object::new(0x290).u64(0, m.at(0x1d952d8usize) as u64).u64(0x48, graphics.at() as u64).u64(0x1d8, wrapper.at() as u64);
     let node = |class| Object::new(0x300).u64(0, (m.base + class) as u64);
     let sprite = node(SPRITE).points_to(0x1b8, sprite_type);
     // Each label's stand-in constant buffer starts at +8. Only the first
     // matches the native size, so the second needs a complete native retry.
-    let label = node(TextTexture::CLASS).u64(TextTexture::TEXTURE, 22).u32(8, 28);
-    let rejected = node(TextTexture::CLASS).u64(TextTexture::TEXTURE, 33).u32(8, 29);
+    let label = node(TextTexture::CLASS).u64(TextTexture::TEXTURE, wrapper.at() as u64).u32(8, 28);
+    let rejected = node(TextTexture::CLASS).u64(TextTexture::TEXTURE, wrapper.at() as u64).u32(8, 29);
     let other = node(unknown).u8(CLIPPED, 1).i32(SCISSOR + 4, 20 | (30 << 16));
     let (s, t, r, u) = (sprite.at(), label.at(), rejected.at(), other.at());
     let dispatch = |nodes: &[usize]| {
         let list = Object::new(24).u64(0, nodes.as_ptr() as u64);
         Batch::dispatch(m, &target, list.at(), nodes.len(), |cmd| {
-            record(match cmd.packet {
-                Packet::Sprite(_) => Sprite,
-                Packet::Text(_) => Text,
+            record(match cmd.packet.geometry {
+                Geometry::Sprite { .. } => Sprite,
+                Geometry::Text(_) => Text,
             })
         })
     };
 
     let main = dispatch(&[s, t, r, s, u, t]);
+    assert_eq!(texture.references(), 1);
     let mut expected = vec![State(s), Time(s), State(t), Time(t), Capture(t)];
     expected.extend([State(r), Time(r), Capture(r), Sprite, Text, State(r), Time(r), Native(r)]);
     expected.extend([State(s), Time(s), Sprite, Rasterizer(1), Scissor, State(u), Time(u), Native(u), Rasterizer(0)]);
@@ -96,6 +99,7 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
     assert_eq!((main.sprites, main.text, main.native_text, main.native, main.batches, main.multi), (2, 2, 1, 2, 3, 1));
 
     let overlay = dispatch(&[s; 9]);
+    assert_eq!(texture.references(), 1);
     let mut expected = [State(s), Time(s)].repeat(8);
     expected.extend([Sprite; 8]);
     expected.extend([State(s), Time(s), Sprite]);
