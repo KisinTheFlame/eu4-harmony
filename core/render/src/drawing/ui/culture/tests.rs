@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn construction_has_only_one_chance_to_collect() {
+    let page = Page::new();
+    let input = |culture| Input::Assimilation(vec![Owned { culture: Id(culture), group: Id(1), colonial: false }]);
+    let collect = |culture| rows(&page, input(culture), Some(|| true));
+    assert_eq!(collect(1), None);
+    page.compute(|_| panic!("an empty slot must stay empty"));
+
+    page.prefetch(input(1), || true);
+    assert_eq!(collect(1), None);
+    assert_eq!(collect(2), None);
+    page.compute(compute);
+    assert_eq!(collect(1).unwrap().cultures, [Id(1)]);
+    assert_eq!(collect(2), None);
+    page.compute(|_| panic!("a miss must not queue a second calculation"));
+    assert_eq!(rows(&page, input(1), Some(|| false)), None);
+}
+
 fn core(id: u32, owned: bool, in_group: bool) -> Core {
     Core { culture: Id(id), owned, in_group }
 }

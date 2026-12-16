@@ -62,7 +62,7 @@ pub(super) fn prefetch(addr: usize) {
     // Never cache a country, the page, or even the local reverse map.
     if ordinary(&m, country).unwrap_or(false) {
         if let Ok(snapshot) = capture(&m, Mode::Ordinary, country) {
-            CULTURE.prefetch(snapshot.input);
+            CULTURE.prefetch(snapshot.input, super::super::active);
         }
     }
 }

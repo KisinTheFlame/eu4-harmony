@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{Refresh, FROM_TARGET, ROW_COUNTRY, ROW_INTERFACE, ROW_TARGET, TOWARDS_TARGET};
+use super::{select_rows, Page, Refresh, FROM_TARGET, ROW_COUNTRY, ROW_INTERFACE, ROW_TARGET, TOWARDS_TARGET};
 use eu4_harmony_core_native::memory::Memory;
 
 fn tag(i: u64) -> Tag {
@@ -134,6 +134,56 @@ fn validates_every_native_row_before_reordering_any_links() {
     assert_eq!(refresh.ordered_nodes(&m, reversed, 0, true), Some(vec![last, first]));
     assert_eq!(refresh.ordered_nodes(&m, reversed, 1, false), Some(vec![first, last]));
     std::hint::black_box((rows, nodes));
+}
+
+#[test]
+fn withdrawn_access_returns_the_refresh_to_native_even_when_the_edit_is_ready() {
+    let page = Page::new();
+    let select = |query: &[u8], granted: bool| {
+        select_rows(
+            &page,
+            || true,
+            tag(9),
+            Filter::new(3),
+            query.to_vec(),
+            |filter| {
+                *filter = Filter::Access(vec![false, false, false, granted, false]);
+                Ok(input())
+            },
+        )
+        .unwrap()
+    };
+    assert!(select(b"", true).is_none());
+    page.compute(compute);
+    let first = select(b"", true).unwrap();
+    assert_eq!(first.selection.count, 1);
+
+    let result = select_rows(
+        &page,
+        || true,
+        tag(9),
+        Filter::new(3),
+        b"alp".to_vec(),
+        |filter| {
+            let mut finished = false;
+            page.compute(|request| {
+                assert_eq!(request.query, b"alp");
+                let preview = compute(request);
+                assert_eq!(preview.count, 1);
+                finished = true;
+                preview
+            });
+            assert!(finished);
+            *filter = Filter::Access(vec![false; 5]);
+            Ok(input())
+        },
+    )
+    .unwrap();
+    assert!(result.is_none());
+    page.compute(compute);
+    let confirmed = select(b"alp", false).unwrap();
+    assert_eq!(confirmed.selection.count, 0);
+    assert!(Arc::ptr_eq(&first.selection.table, &confirmed.selection.table));
 }
 
 #[test]

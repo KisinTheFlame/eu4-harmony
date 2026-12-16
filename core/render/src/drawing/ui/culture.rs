@@ -7,13 +7,14 @@ mod initial;
 #[cfg(test)]
 mod tests;
 
-use super::CULTURE;
+use super::{active, Page, CULTURE};
 use capture::{capture, prefetch, Mode};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::hooked_memory;
 use eu4_harmony_core_native::objects::Country;
 use eu4_harmony_core_native::points::Point;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// A dense ordinal in one capture. A new capture with the same equality
 /// relationships can reuse the plan even if every native address changed.
@@ -155,11 +156,11 @@ mid_hook! {
         // The native dispatch has already checked government and mechanic
         // and resolved the final country, even when the page tag changed.
         let page = ctx.r15;
-        if super::active() || initial::active(page) {
+        if active() || initial::active(page) {
             if let Some(country) = Country::from_addr(ctx.r14) {
                 match capture::assimilation(&hooked_memory(), page, country) {
-                    Ok(Some(input)) if initial::active(page) => initial::prefetch(page, input),
-                    Ok(Some(input)) => CULTURE.prefetch(input),
+                    Ok(Some(input)) if initial::active(page) => CULTURE.prefetch(input, || initial::active(page)),
+                    Ok(Some(input)) => CULTURE.prefetch(input, active),
                     Ok(None) => {
                         #[cfg(feature = "dev")]
                         log_once!("drawing: assimilation refresh skipped by native gate");
@@ -176,15 +177,25 @@ mid_hook! {
     }
 }
 
+fn rows(page: &Page<Input, Output>, input: Input, initial: Option<impl FnOnce() -> bool>) -> Option<Arc<Output>> {
+    if let Some(valid) = initial {
+        // The native gate has closed for this value. A second calculation
+        // after a miss would have no consumer.
+        page.ready_only(input, valid)
+    } else {
+        page.request(input, active)
+    }
+}
+
 fn prepare(mode: Mode, page: usize, country: usize, vtable: usize) -> Result<Option<arrays::Pair>> {
     let constructing = matches!(mode, Mode::Assimilation) && initial::active(page);
-    if !constructing && !super::active() {
+    if !constructing && !active() {
         return Ok(None);
     }
     let m = hooked_memory();
     let country = Country::from_addr(country).ok_or("missing government country")?;
     let snapshot = capture(&m, mode, country)?;
-    let rows = if constructing { initial::answer(page, &snapshot.input) } else { CULTURE.request(snapshot.input) };
+    let rows = rows(&CULTURE, snapshot.input, constructing.then_some(|| initial::active(page)));
     let Some(rows) = rows else {
         #[cfg(feature = "dev")]
         if matches!(mode, Mode::Assimilation) {

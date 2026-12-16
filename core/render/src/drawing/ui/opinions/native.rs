@@ -1,5 +1,5 @@
-use super::super::{active, OPINIONS};
-use super::{capture, Column, Filter, Request, Selection};
+use super::super::{active, Page, OPINIONS};
+use super::{capture, Column, Filter, Input, Request, Selection};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string, hooked_memory,
@@ -71,24 +71,37 @@ fn select(m: &Memory, view: usize) -> Result<Option<Refresh>> {
     if !active() || m.i32(view + TAB)? != 1 {
         return Ok(None);
     }
-    let mut filter = Filter::new(m.i32(view + FILTER)?);
+    let filter = Filter::new(m.i32(view + FILTER)?);
     let target = Tag(m.u64(view + TARGET)?);
     let query = game_string::read(m, view + QUERY)?;
     if query.contains(&0) {
         return Ok(None);
     }
+    select_rows(&OPINIONS, active, target, filter, query, |filter| capture::read(m, target, filter))
+}
+
+fn select_rows(
+    page: &Page<Request, Selection>,
+    valid: impl Fn() -> bool,
+    target: Tag,
+    mut filter: Filter,
+    query: Vec<u8>,
+    sample: impl FnOnce(&mut Filter) -> Result<Input>,
+) -> Result<Option<Refresh>> {
     // Overlap search and grouping with the live sample. Do not trust
     // the previous sample, even on a second refresh in the same frame.
-    let last = OPINIONS.lock().clone();
-    let previous = last.filter(|job| job.input.source.input.target == target).map(|job| {
-        if let Some(edit) = job.input.edit(&filter, &query) {
-            OPINIONS.prefetch(edit);
+    let previous = page.previous(|last| {
+        if last.source.input.target != target {
+            return None;
         }
-        job.input.source.clone()
+        if let Some(edit) = last.edit(&filter, &query) {
+            page.prefetch(edit, &valid);
+        }
+        Some(last.source.clone())
     });
-    let input = capture::read(m, target, &mut filter)?;
+    let input = sample(&mut filter)?;
     let request = Request::checked(previous, input, filter, query);
-    Ok(OPINIONS.request(request).map(|selection| Refresh { selection, next: 0, applied: 0 }))
+    Ok(page.request(request, valid).map(|selection| Refresh { selection, next: 0, applied: 0 }))
 }
 
 replace_hook! {
