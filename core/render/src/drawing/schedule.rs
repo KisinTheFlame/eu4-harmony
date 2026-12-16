@@ -3,7 +3,7 @@
 //! Only a completed command batch can replace the session call of a normal
 //! frame. A draw, a save or an input loan cannot do so.
 use super::pacing::{DeadlineWake, ForwardedInput, FrameRateConfig, InputPacingPolicy, L2Request, MsgWakeMode, PaceOutcome, WaitPlan};
-use super::world::{Access, Loan, Session, Work};
+use super::world::{Access, Loan, Session};
 
 use crate::input::ClientCursor;
 use std::cell::{Cell, RefCell};
@@ -77,7 +77,7 @@ pub(super) trait FrameHost {
 
     fn poll_world(&mut self, needs_frame: bool) -> Access;
     fn return_loan(&mut self, loan: Loan);
-    fn submit(&mut self, work: Work) -> bool;
+    fn submit_commands(&mut self, session: Session) -> bool;
     fn replay_finished(&mut self);
     fn seal(&mut self, idler: usize) -> Option<Self::Frame>;
     fn finish_uploads(&mut self, frame: &Self::Frame);
@@ -114,8 +114,8 @@ pub(super) trait FrameHost {
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8);
 
     fn run_session_update_sync(&mut self, session: Session);
-    fn poll_save_data(&mut self);
-    fn run_autosave_sync(&mut self);
+    fn prepare_autosave(&mut self);
+    fn run_autosave(&mut self, allow_dispatch: bool);
     fn read_gui_input_hints(&self) -> GuiHintsSnapshot;
     fn complete_prepared_full_frame(&mut self);
 
@@ -353,7 +353,7 @@ impl Scheduler {
         }
         if native.cancelled && native.save {
             self.native.set(NativeFrame { save: false, ..native });
-            host.run_autosave_sync();
+            host.run_autosave(false);
         }
         !native.cancelled
     }
@@ -379,7 +379,7 @@ impl Scheduler {
         if let Some(session) = player.filter(|s| can_async && self.receipt.get() != Some(*s)) {
             if host.local_command_queue_nonempty(session.session) {
                 host.replay_finished();
-                if !self.native.get().cancelled && host.submit(Work::Commands(session)) {
+                if !self.native.get().cancelled && host.submit_commands(session) {
                     return;
                 }
             }
@@ -405,7 +405,7 @@ impl Scheduler {
         // or post commands before finalizing either the display or work.
         self.refresh_hints(host);
         if native.save && native.draft.is_some() {
-            host.poll_save_data();
+            host.prepare_autosave();
             if !self.continue_normal(host, idler, world) {
                 return;
             }
@@ -418,15 +418,9 @@ impl Scheduler {
         let session = player.filter(|s| running && host.single_player_session(idler) == Some(*s));
         if native.save {
             self.native.set(NativeFrame { save: false, ..self.native.get() });
-            if session.is_some() && frame.is_some() {
-                if !host.submit(Work::Save) {
-                    host.run_autosave_sync();
-                }
-            } else {
-                host.run_autosave_sync();
-            }
+            host.run_autosave(session.is_some() && frame.is_some());
         } else if let Some(session) = session {
-            if host.local_command_queue_nonempty(session.session) && (frame.is_none() || !host.submit(Work::Commands(session))) {
+            if host.local_command_queue_nonempty(session.session) && (frame.is_none() || !host.submit_commands(session)) {
                 // Nested device resets preserve the batch. Loads and
                 // shutdown revoke it even if the address is reused.
                 self.receipt.set(Some(session));

@@ -17,15 +17,21 @@ pub(super) struct Session {
     pub session: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Work {
     Commands(Session),
-    Save,
+    Save(super::Autosave),
 }
 
+// Only the worker owns the operation once it starts. The mailbox keeps
+// the identity and completion information needed at checkpoints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Request {
     number: u64,
+    session: Option<Session>,
+}
+
+pub(super) struct Dispatch {
+    pub request: Request,
     pub work: Work,
 }
 
@@ -40,10 +46,9 @@ pub(super) enum Access {
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
     Ready(Option<Session>),
-    Queued(Request),
+    Queued(Work),
     Running(Request),
     Offered(Request, Loan),
     Borrowed(Request, Loan),
@@ -51,12 +56,12 @@ enum Slot {
 }
 
 impl Slot {
-    fn busy(self) -> bool {
+    fn busy(&self) -> bool {
         matches!(self, Self::Queued(_) | Self::Running(_))
     }
 
-    fn can_lend(self) -> bool {
-        matches!(self, Self::Queued(r) | Self::Running(r) if matches!(r.work, Work::Commands(_)))
+    fn can_lend(&self) -> bool {
+        matches!(self, Self::Queued(Work::Commands(_)) | Self::Running(Request { session: Some(_), .. }))
     }
 }
 
@@ -160,7 +165,7 @@ impl Executor {
     /// through that checkpoint or a completed batch awaiting its receipt.
     pub(super) fn can_pace_idle(&self) -> bool {
         let m = self.lock();
-        !m.draining && m.slot == Slot::Ready(None)
+        !m.draining && matches!(m.slot, Slot::Ready(None))
     }
 
     pub(super) fn can_lend(&self) -> bool {
@@ -203,29 +208,48 @@ impl Executor {
         }
     }
 
-    pub(super) fn submit(&self, work: Work) -> bool {
-        let mut m = self.lock();
-        if m.draining || m.slot != Slot::Ready(None) {
-            return false;
+    pub(super) fn submit_commands(&self, session: Session) -> bool {
+        self.submit(Work::Commands(session)).is_ok()
+    }
+
+    /// The caller still owns the world on rejection. Run the very same
+    /// operation inline, outside the mailbox lock.
+    pub(super) fn run_autosave(&self, save: super::Autosave, allow_dispatch: bool) {
+        if !allow_dispatch {
+            return save();
         }
-        let request = Request { number: m.issue(), work };
+        if let Err(Work::Save(rejected)) = self.submit(Work::Save(save)) {
+            rejected();
+        }
+    }
+
+    fn submit(&self, work: Work) -> Result<(), Work> {
+        let mut m = self.lock();
+        if m.draining || !matches!(m.slot, Slot::Ready(None)) {
+            return Err(work);
+        }
         m.retried = false;
-        m.slot = Slot::Queued(request);
+        m.slot = Slot::Queued(work);
         // A save can leave both input and a queued tick. The worker may
         // reach its first checkpoint before the next OS frame.
         self.arm_loan(&mut m, false);
         self.signal(false);
         self.worker.notify_all();
-        true
+        Ok(())
     }
 
-    pub(super) fn receive(&self) -> Option<Request> {
+    pub(super) fn receive(&self) -> Option<Dispatch> {
         let mut m = self.lock();
         loop {
-            match m.slot {
-                Slot::Queued(request) => {
-                    m.slot = Slot::Running(request);
-                    return Some(request);
+            match &m.slot {
+                Slot::Queued(work) => {
+                    let session = match work {
+                        Work::Commands(session) => Some(*session),
+                        Work::Save(_) => None,
+                    };
+                    let request = Request { number: m.issue(), session };
+                    let Slot::Queued(work) = std::mem::replace(&mut m.slot, Slot::Running(request)) else { unreachable!() };
+                    return Some(Dispatch { request, work });
                 }
                 Slot::Stopped => return None,
                 _ => m = self.wait(m),
@@ -235,13 +259,10 @@ impl Executor {
 
     pub(super) fn complete(&self, request: Request) {
         let mut m = self.lock();
-        assert_eq!(m.slot, Slot::Running(request));
+        assert!(matches!(m.slot, Slot::Running(r) if r == request));
         self.requested.store(false, Ordering::Release);
         m.asked = None;
-        m.slot = Slot::Ready(match request.work {
-            Work::Commands(session) => Some(session),
-            Work::Save => None,
-        });
+        m.slot = Slot::Ready(request.session);
         self.signal(true);
         self.worker.notify_all();
     }
@@ -256,7 +277,8 @@ impl Executor {
         presentation.leave_simulation();
         {
             let mut m = self.lock();
-            if let (Slot::Running(r), Some(since), false) = (m.slot, m.asked.take(), m.draining) {
+            if let (Some(since), false, Slot::Running(r)) = (m.asked.take(), m.draining, &m.slot) {
+                let r = *r;
                 let loan = Loan(m.issue());
                 m.yields += 1;
                 m.latency += since.elapsed();
@@ -294,7 +316,7 @@ impl Executor {
     /// ticket first. A device reset keeps an unconsumed session completion.
     pub(super) fn drain(&self, on_main: bool, reset_world: bool, stop: bool) {
         let mut m = self.lock();
-        if m.slot == Slot::Stopped {
+        if matches!(m.slot, Slot::Stopped) {
             return;
         }
         m.draining = true;
@@ -310,7 +332,7 @@ impl Executor {
         }
         if stop {
             m.slot = Slot::Stopped;
-        } else if reset_world && m.slot != Slot::Stopped {
+        } else if reset_world && !matches!(m.slot, Slot::Stopped) {
             m.slot = Slot::Ready(None);
         }
         m.draining = false;

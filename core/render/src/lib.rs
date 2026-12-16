@@ -68,7 +68,7 @@ mod tests {
                 before_reset: || {},
             },
             drawing: DrawingHooks {
-                poll_save_data: || None,
+                prepare_autosave: |save| Box::new(save),
                 prepare_scene: |_| Ok(()),
                 prepare_scene_for_wheel: |_, _| Ok(()),
                 hit_list_top_owner: |_| Ok(None),

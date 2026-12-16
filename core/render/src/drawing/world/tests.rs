@@ -17,16 +17,48 @@ fn assert_ready(executor: &Executor, ready: bool) {
 }
 
 #[test]
+fn autosave_runs_once_on_handoff_inline_or_rejection() {
+    let main = thread::current().id();
+    for (dispatch, reject) in [(true, false), (false, false), (true, true)] {
+        let world = Executor::new();
+        if reject {
+            // Leave a receipt outstanding so the executor cannot accept work.
+            assert!(world.submit_commands(SESSION));
+            world.complete(world.receive().unwrap().request);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        world.run_autosave(Box::new(move || tx.send(thread::current().id()).unwrap()), dispatch);
+        if dispatch && !reject {
+            assert!(rx.try_recv().is_err());
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let dispatch = world.receive().unwrap();
+                    let Work::Save(save) = dispatch.work else { panic!("expected a save") };
+                    save();
+                    world.complete(dispatch.request);
+                });
+                world.drain(true, false, false);
+                assert_ne!(rx.try_recv().unwrap(), main);
+            });
+        } else {
+            assert_eq!(rx.try_recv().unwrap(), main);
+        }
+        assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+        assert_eq!(world.poll(false), Access::Normal(reject.then_some(SESSION)));
+    }
+}
+
+#[test]
 fn an_uninterrupted_batch_acknowledges_once_and_never_overwrites_a_completion() {
     let world = Executor::new();
     assert!(world.can_pace_idle());
     assert_eq!(world.poll(false), Access::Normal(None));
-    assert!(world.submit(Work::Commands(SESSION)));
+    assert!(world.submit_commands(SESSION));
     assert!(!world.can_pace_idle());
     assert_ready(&world, false);
     assert!(world.can_lend());
-    assert!(!world.submit(Work::Save));
-    let request = world.receive().unwrap();
+    assert!(world.submit(Work::Save(Box::new(|| {}))).is_err());
+    let request = world.receive().unwrap().request;
     world.request_input();
     assert!(world.pending_input());
     for _ in 0..8 {
@@ -37,23 +69,23 @@ fn an_uninterrupted_batch_acknowledges_once_and_never_overwrites_a_completion() 
     world.complete(request);
     assert_ready(&world, true);
     assert!(!world.can_pace_idle());
-    assert!(!world.submit(Work::Save));
+    assert!(world.submit(Work::Save(Box::new(|| {}))).is_err());
     assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
     assert!(world.can_pace_idle());
     assert_eq!(world.poll(false), Access::Normal(None));
     assert_eq!(world.take_yield_stats(), (0, Duration::ZERO));
-    assert!(world.submit(Work::Save));
+    world.run_autosave(Box::new(|| {}), true);
     world.request_input();
     assert_eq!(world.poll(true), Access::Display);
     assert!(!world.can_lend());
     assert!(!world.requested.load(Ordering::Acquire));
-    let save = world.receive().unwrap();
+    let save = world.receive().unwrap().request;
     assert_ne!(save.number, request.number);
     world.complete(save);
     assert_eq!(world.poll(false), Access::Normal(None));
     world.drain(true, true, true);
-    assert_eq!(world.receive(), None);
-    assert!(!world.submit(Work::Commands(SESSION)));
+    assert!(world.receive().is_none());
+    assert!(!world.submit_commands(SESSION));
     assert_eq!(world.poll(false), Access::Unavailable);
 }
 
@@ -61,10 +93,10 @@ fn an_uninterrupted_batch_acknowledges_once_and_never_overwrites_a_completion() 
 fn input_survives_a_save_and_the_command_only_turn_until_the_first_checkpoint() {
     let world = Executor::new();
     let pres = Presentation::new();
-    assert!(world.submit(Work::Save));
+    world.run_autosave(Box::new(|| {}), true);
     world.request_input();
     assert_eq!(world.poll(false), Access::Display);
-    let save = world.receive().unwrap();
+    let save = world.receive().unwrap().request;
     for _ in 0..4 {
         assert_eq!(world.poll(true), Access::Display);
         assert!(!world.pending_input(), "a save cannot interrupt the display wait for a loan");
@@ -75,12 +107,12 @@ fn input_survives_a_save_and_the_command_only_turn_until_the_first_checkpoint() 
 
     // The queued tick goes first. No native frame or second poll in between.
     assert_eq!(world.poll(false), Access::Normal(None));
-    assert!(world.submit(Work::Commands(SESSION)));
+    assert!(world.submit_commands(SESSION));
     assert!(world.requested.load(Ordering::Acquire));
     assert!(!world.pending_input(), "the worker already knows about this request");
     thread::scope(|scope| {
         scope.spawn(|| {
-            let batch = world.receive().unwrap();
+            let batch = world.receive().unwrap().request;
             pres.enter_simulation();
             world.checkpoint(&pres);
             pres.leave_simulation();
@@ -95,7 +127,7 @@ fn input_survives_a_save_and_the_command_only_turn_until_the_first_checkpoint() 
     });
     assert_eq!(world.take_yield_stats().0, 1);
     assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
-    assert!(world.submit(Work::Commands(SESSION)));
+    assert!(world.submit_commands(SESSION));
     assert_eq!(world.poll(false), Access::Display);
     assert!(!world.requested.load(Ordering::Acquire));
 }
@@ -103,13 +135,13 @@ fn input_survives_a_save_and_the_command_only_turn_until_the_first_checkpoint() 
 #[test]
 fn a_normal_input_pass_after_a_save_leaves_no_loan_for_the_next_batch() {
     let world = Executor::new();
-    assert!(world.submit(Work::Save));
-    let save = world.receive().unwrap();
+    world.run_autosave(Box::new(|| {}), true);
+    let save = world.receive().unwrap().request;
     world.request_input();
     world.complete(save);
     assert_eq!(world.poll(false), Access::Normal(None));
     world.begin_input_pass();
-    assert!(world.submit(Work::Commands(SESSION)));
+    assert!(world.submit_commands(SESSION));
     assert_eq!(world.poll(false), Access::Display);
     assert!(!world.requested.load(Ordering::Acquire));
 }
@@ -119,12 +151,12 @@ fn input_during_an_interface_pass_gets_a_distinct_loan() {
     let world = Executor::new();
     let pres = Presentation::new();
     let next = Barrier::new(2);
-    assert!(world.submit(Work::Commands(SESSION)));
+    assert!(world.submit_commands(SESSION));
     world.request_input();
     assert_eq!(world.poll(false), Access::Display);
     thread::scope(|scope| {
         scope.spawn(|| {
-            let r = world.receive().unwrap();
+            let r = world.receive().unwrap().request;
             pres.enter_simulation();
             assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
             world.checkpoint(&pres);
@@ -167,11 +199,11 @@ fn reset_load_and_stop_recall_offered_or_borrowed_worlds() {
         for (reset, stop) in [(false, false), (true, false), (true, true)] {
             let world = Executor::new();
             let pres = Presentation::new();
-            assert!(world.submit(Work::Commands(SESSION)));
+            assert!(world.submit_commands(SESSION));
             assert_eq!(world.poll(true), Access::Display);
             thread::scope(|scope| {
                 scope.spawn(|| {
-                    let r = world.receive().unwrap();
+                    let r = world.receive().unwrap().request;
                     pres.enter_simulation();
                     world.checkpoint(&pres);
                     assert!(pres.is_sim_running());
@@ -195,8 +227,8 @@ fn reset_load_and_stop_recall_offered_or_borrowed_worlds() {
 fn cancellation_before_checkpoint_keeps_worker_crossings_live_until_completion() {
     let world = Executor::new();
     let pres = Presentation::new();
-    assert!(world.submit(Work::Commands(SESSION)));
-    let batch = world.receive().unwrap();
+    assert!(world.submit_commands(SESSION));
+    let batch = world.receive().unwrap().request;
     pres.enter_simulation();
     assert_eq!(world.poll(true), Access::Display);
     thread::scope(|scope| {
@@ -221,11 +253,11 @@ fn missing_display_requests_one_retry_but_never_suppresses_input() {
     let world = Executor::new();
     let pres = Presentation::new();
     let resume = Barrier::new(2);
-    assert!(world.submit(Work::Commands(SESSION)));
+    assert!(world.submit_commands(SESSION));
     assert_eq!(world.poll(true), Access::Display);
     thread::scope(|scope| {
         scope.spawn(|| {
-            let request = world.receive().unwrap();
+            let request = world.receive().unwrap().request;
             pres.enter_simulation();
             world.checkpoint(&pres);
             resume.wait();
@@ -255,12 +287,12 @@ fn nested_device_reset_drops_presentation_before_waiting_for_the_worker() {
     let world = Executor::new();
     let pres = Presentation::new();
     let ready = Barrier::new(2);
-    assert!(world.submit(Work::Commands(SESSION)));
+    assert!(world.submit_commands(SESSION));
     let outer = pres.acquire_presentation();
     let inner = pres.acquire_presentation();
     thread::scope(|scope| {
         scope.spawn(|| {
-            let req = world.receive().unwrap();
+            let req = world.receive().unwrap().request;
             pres.enter_simulation();
             ready.wait();
             assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);

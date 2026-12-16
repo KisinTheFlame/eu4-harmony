@@ -124,14 +124,13 @@ pub type GuiOwnerPredicate = fn(&Memory, usize) -> bool;
 /// Read-only live GUI hit-test callback wired by `app` into `drawing`.
 pub type HitListAnyOwnerAt = fn(&Memory, super::input::GameCursor, GuiOwnerPredicate) -> eu4_harmony_core_base::Result<bool>;
 
-/// Runs one synchronous autosave with the extension data polled for it.
-pub type AutosaveFallback = Box<dyn FnOnce(&mut dyn FnMut())>;
+/// One native autosave with its extension data, ready for either thread.
+pub type Autosave = Box<dyn FnOnce() + Send>;
 
 /// External callbacks wired once by `app` into the `drawing` coordinator.
 pub struct DrawingHooks {
-    /// OS main-thread callback polling live Lua `save_data` handlers right
-    /// before dispatching a local autosave to the simulation thread.
-    pub poll_save_data: fn() -> Option<AutosaveFallback>,
+    /// Ask the extensions on the OS main thread before sealing the frame.
+    pub prepare_autosave: fn(fn()) -> Autosave,
     /// Prepares GUI window ordering on the OS main thread while staging a
     /// prepared frame.
     pub prepare_scene: fn(&Memory) -> eu4_harmony_core_base::Result<()>,
@@ -711,23 +710,28 @@ fn run_sim() {
     eu4_harmony_core_base::set_sim_thread(eu4_harmony_core_base::thread_id());
     log!("drawing: simulation thread started (tid {})", eu4_harmony_core_base::thread_id());
 
-    while let Some(request) = WORLD_EXECUTOR.receive() {
+    while let Some(dispatch) = WORLD_EXECUTOR.receive() {
         PRESENTATION.enter_simulation();
-        match request.work {
+        match dispatch.work {
             Work::Commands(session) => run_session_update(&m, session),
-            Work::Save => {
-                let save_fn: unsafe extern "C" fn() = unsafe { std::mem::transmute(m.at(DO_AUTOSAVE.rva())) };
-                unsafe { save_fn() };
+            Work::Save(save) => {
+                save();
                 STATS.async_saves.fetch_add(1, Ordering::Relaxed);
             }
         }
         eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Simulation);
         PRESENTATION.leave_simulation();
-        WORLD_EXECUTOR.complete(request);
+        WORLD_EXECUTOR.complete(dispatch.request);
     }
 
     eu4_harmony_core_base::set_sim_thread(0);
     log!("drawing: simulation thread exited");
+}
+
+fn native_autosave() {
+    let m = eu4_harmony_core_native::hooked_memory();
+    let save: unsafe extern "C" fn() = unsafe { std::mem::transmute(m.at(DO_AUTOSAVE.rva())) };
+    unsafe { save() };
 }
 
 /// Execute one native session batch under exclusive world ownership.
@@ -985,7 +989,7 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     }
 
     let m = eu4_harmony_core_native::hooked_memory();
-    let mut host = LiveHost { m: &m, orig: Some(orig), autosave_fallback: None };
+    let mut host = LiveHost { m: &m, orig: Some(orig), autosave: None };
     TURN.with(|t| t.step(&mut host, &PACING, idler));
     maybe_log_stats(m.base);
 }
@@ -993,8 +997,8 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
 struct LiveHost<'a> {
     m: &'a Memory,
     orig: Option<InGameFrame>,
-    // Private to this frame. A successful handoff or world change drops it.
-    autosave_fallback: Option<AutosaveFallback>,
+    // Moves into the executor on handoff. A world change drops it here.
+    autosave: Option<Autosave>,
 }
 
 impl FrameHost for LiveHost<'_> {
@@ -1016,8 +1020,8 @@ impl FrameHost for LiveHost<'_> {
     fn return_loan(&mut self, loan: Loan) {
         WORLD_EXECUTOR.return_loan(loan);
     }
-    fn submit(&mut self, work: Work) -> bool {
-        WORLD_EXECUTOR.submit(work)
+    fn submit_commands(&mut self, session: Session) -> bool {
+        WORLD_EXECUTOR.submit_commands(session)
     }
     fn has_l2_pending(&self) -> bool {
         WORLD_EXECUTOR.pending_input()
@@ -1233,18 +1237,14 @@ impl FrameHost for LiveHost<'_> {
         run_session_update(self.m, session);
     }
 
-    fn poll_save_data(&mut self) {
-        self.autosave_fallback = HOOKS.get().and_then(|h| eu4_harmony_core_base::guarded("poll save data", h.poll_save_data));
+    fn prepare_autosave(&mut self) {
+        self.autosave = HOOKS.get().map(|h| eu4_harmony_core_base::guarded("poll save data", || (h.prepare_autosave)(native_autosave)));
     }
 
-    fn run_autosave_sync(&mut self) {
-        let save_fn: unsafe extern "C" fn() = unsafe { std::mem::transmute(self.m.at(DO_AUTOSAVE.rva())) };
-        let mut save = || unsafe { save_fn() };
-        if let Some(fallback) = self.autosave_fallback.take() {
-            fallback(&mut save);
-        } else {
-            save();
-        }
+    fn run_autosave(&mut self, allow_dispatch: bool) {
+        // A reset before preparation leaves polling to the native writer.
+        let save = self.autosave.take().unwrap_or_else(|| Box::new(native_autosave));
+        WORLD_EXECUTOR.run_autosave(save, allow_dispatch);
     }
 
     fn read_gui_input_hints(&self) -> GuiHintsSnapshot {
@@ -1602,7 +1602,7 @@ fn quiesce_simulation(drain_deferred: bool) {
         return;
     }
     let m = eu4_harmony_core_native::hooked_memory();
-    let mut host = LiveHost { m: &m, orig: None, autosave_fallback: None };
+    let mut host = LiveHost { m: &m, orig: None, autosave: None };
     let cleanup = if drain_deferred { DeferredCleanup::Drain } else { DeferredCleanup::Keep };
     TURN.with(|t| t.quiesce(&mut host, on_main(), cleanup));
 }
@@ -1724,7 +1724,7 @@ pub fn stop() {
     // thread BEFORE clearing `PACING` so deferrals and crossings stay active
     // until the simulation thread has completely exited.
     let m = eu4_harmony_core_native::hooked_memory();
-    let mut host = LiveHost { m: &m, orig: None, autosave_fallback: None };
+    let mut host = LiveHost { m: &m, orig: None, autosave: None };
     TURN.with(|t| t.quiesce(&mut host, on_main(), DeferredCleanup::Discard));
     ui::stop();
     let handle = SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -1862,7 +1862,7 @@ mod tests {
     fn prepare_scene_grows_font_pages_before_window_ordering() {
         ORDER.with(|o| o.borrow_mut().clear());
         let hooks = DrawingHooks {
-            poll_save_data: || None,
+            prepare_autosave: |save| Box::new(save),
             prepare_scene: |_| {
                 ORDER.with(|o| o.borrow_mut().push("prepare_scene"));
                 Ok(())

@@ -2,6 +2,13 @@ use super::*;
 use eu4_harmony_core_base::settings::FrameRateLimit;
 use std::time::Duration;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    Commands(Session),
+    Save,
+}
+
 struct MockHost<'a> {
     turn: &'a Scheduler,
     clock: Instant,
@@ -149,14 +156,12 @@ impl FrameHost for MockHost<'_> {
         self.events.push("request_l2_input");
     }
 
-    fn submit(&mut self, work: Work) -> bool {
+    fn submit_commands(&mut self, session: Session) -> bool {
         if self.refuse {
             return false;
         }
-        self.dispatched = Some(work);
-        if let Work::Commands(session) = work {
-            self.waiting = Some(session);
-        }
+        self.dispatched = Some(Work::Commands(session));
+        self.waiting = Some(session);
         self.events.push("submitted");
         true
     }
@@ -320,14 +325,22 @@ impl FrameHost for MockHost<'_> {
         }
         self.events.push("session_update_sync");
     }
-    fn poll_save_data(&mut self) {
+    fn prepare_autosave(&mut self) {
         if self.reset_at == Some("data") {
             self.turn.quiesce(self, true, DeferredCleanup::Keep);
         }
-        self.events.push("poll_save_data");
+        if self.reset_at == Some("load") {
+            self.turn.quiesce(self, true, DeferredCleanup::Drain);
+        }
+        self.events.push("prepare_autosave");
     }
-    fn run_autosave_sync(&mut self) {
-        self.events.push("autosave_sync_fallback");
+    fn run_autosave(&mut self, allow_dispatch: bool) {
+        if allow_dispatch && !self.refuse {
+            self.dispatched = Some(Work::Save);
+            self.events.push("submitted");
+        } else {
+            self.events.push("autosave_sync_fallback");
+        }
     }
     fn read_gui_input_hints(&self) -> GuiHintsSnapshot {
         self.hints
@@ -542,7 +555,7 @@ fn idle_full_turn_offloads_local_autosave_without_bundling_and_falls_back_on_pau
     host.normal(&cfg);
     assert_eq!(host.dispatched, Some(Work::Save));
     assert!(host.events.contains(&"autosave_offloaded"));
-    assert!(host.events.contains(&"poll_save_data"));
+    assert!(host.events.contains(&"prepare_autosave"));
     assert!(!host.events.contains(&"autosave_sync_fallback"));
 
     let mut paused_host = MockHost::new(&turn, t0);
@@ -674,15 +687,19 @@ fn callback_cancellation_neither_dispatches_nor_replays_an_unsealed_frame() {
     let t0 = Instant::now();
     let turn = Scheduler::new(t0);
     let cfg = config(FrameRateLimit::Hz(60), 60);
-    let mut host = MockHost::new(&turn, t0);
-    host.in_callbacks = true;
-    host.trigger_autosave = true;
-    turn.step(&mut host, &cfg, 0x900);
-    assert!(host.events.contains(&"complete_prepared_full_frame"));
-    assert!(!host.events.contains(&"sealed"));
-    assert!(!host.events.contains(&"draw_staged_full"));
-    assert!(host.dispatched.is_none());
-    assert!(!host.events.contains(&"autosave_sync_fallback"));
+    for during_poll in [false, true] {
+        let mut host = MockHost::new(&turn, t0);
+        host.in_callbacks = !during_poll;
+        host.reset_at = during_poll.then_some("load");
+        host.trigger_autosave = true;
+        turn.step(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"complete_prepared_full_frame"));
+        assert_eq!(host.events.contains(&"prepare_autosave"), during_poll);
+        assert!(!host.events.contains(&"sealed"));
+        assert!(!host.events.contains(&"draw_staged_full"));
+        assert!(host.dispatched.is_none());
+        assert!(!host.events.contains(&"autosave_sync_fallback"));
+    }
 }
 
 #[test]

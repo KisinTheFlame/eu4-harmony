@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    sync::{atomic::AtomicUsize, Mutex},
+    sync::{atomic::AtomicUsize, Arc, LazyLock, Mutex},
 };
 
 /// In the world's write of itself into a save (`0x74ff30(world, writer)`), the
@@ -71,6 +71,9 @@ struct LoadFrame {
     read: Option<Result<BTreeMap<String, Value>>>,
 }
 
+// The session and a prepared save share the values until the next change.
+type ExtensionData = Arc<BTreeMap<String, Value>>;
+
 /// Authoritative lifecycle of extension save data across nested save reads,
 /// pre-session ironman setup saves, session start (`on_session`), mid-session
 /// main-thread or background saves, and in-place extension reloads.
@@ -79,9 +82,9 @@ struct SaveData {
     extensions: BTreeSet<String>,
     frames: Vec<LoadFrame>,
     /// Data from a completed world-replacing load not yet handed to `on_session`.
-    pending_session: Option<BTreeMap<String, Value>>,
+    pending_session: Option<ExtensionData>,
     /// Data written into a save if written right now.
-    current: BTreeMap<String, Value>,
+    current: ExtensionData,
     /// True once the active session's initial data has been handed to
     /// `on_session`, making live `save_data` handlers authoritative on the main
     /// thread. False between `load_finished` and `begin_session`, protecting
@@ -125,13 +128,13 @@ impl SaveData {
         match filtered {
             Ok(data) => {
                 let count = data.len();
-                self.current = data.clone();
-                self.pending_session = Some(data);
+                self.current = Arc::new(data);
+                self.pending_session = Some(self.current.clone());
                 Ok(Some(count))
             }
             Err(e) => {
-                self.current.clear();
-                self.pending_session = Some(BTreeMap::new());
+                self.current = ExtensionData::default();
+                self.pending_session = Some(self.current.clone());
                 Err(e)
             }
         }
@@ -147,7 +150,7 @@ impl SaveData {
                 true
             }
             None => {
-                self.current.clear();
+                self.current = ExtensionData::default();
                 false
             }
         }
@@ -159,17 +162,17 @@ impl SaveData {
 
     fn clear_session(&mut self) {
         self.pending_session = None;
-        self.current.clear();
+        self.current = ExtensionData::default();
         self.delivered = false;
     }
 
     fn reloaded(&mut self, id: &str, carried: Option<Value>) {
         match carried {
             Some(v) if self.extensions.contains(id) => {
-                self.current.insert(id.to_string(), v);
+                Arc::make_mut(&mut self.current).insert(id.to_string(), v);
             }
             _ => {
-                self.current.remove(id);
+                Arc::make_mut(&mut self.current).remove(id);
             }
         }
     }
@@ -178,14 +181,20 @@ impl SaveData {
         on_main_thread && self.delivered
     }
 
-    fn apply_polled(&mut self, polled: Vec<(String, Option<Value>)>) -> BTreeMap<String, Value> {
+    fn apply_polled(&mut self, polled: Vec<(String, Option<Value>)>) -> ExtensionData {
+        // A save_data handler can start an in-game load. A reset or a
+        // completed load revokes the old session's data until the next
+        // safe frame delivers on_session.
+        if !self.delivered {
+            return self.current.clone();
+        }
         for (id, value) in polled {
             match value {
                 Some(v) if self.extensions.contains(&id) => {
-                    self.current.insert(id, v);
+                    Arc::make_mut(&mut self.current).insert(id, v);
                 }
                 _ => {
-                    self.current.remove(&id);
+                    Arc::make_mut(&mut self.current).remove(&id);
                 }
             }
         }
@@ -193,8 +202,7 @@ impl SaveData {
     }
 }
 
-static SAVE_DATA: Mutex<SaveData> =
-    Mutex::new(SaveData { extensions: BTreeSet::new(), frames: Vec::new(), pending_session: None, current: BTreeMap::new(), delivered: false });
+static SAVE_DATA: LazyLock<Mutex<SaveData>> = LazyLock::new(Mutex::default);
 
 fn with_data<T>(f: impl FnOnce(&mut SaveData) -> T) -> T {
     f(&mut SAVE_DATA.lock().unwrap_or_else(|e| e.into_inner()))
@@ -333,65 +341,50 @@ fn collect_save_data() -> Vec<(String, Option<Value>)> {
     SAVE_HOOKS.get().map_or_else(Vec::new, |h| (h.collect_save_data)())
 }
 
-fn poll(on_main: bool, collect: impl FnOnce() -> Vec<(String, Option<Value>)>) -> Option<BTreeMap<String, Value>> {
-    if !with_data(|d| d.should_poll_live(on_main)) {
-        return None;
+fn capture(on_main: bool) -> ExtensionData {
+    if let Some(data) = with_data(|d| (!d.should_poll_live(on_main)).then(|| d.current.clone())) {
+        return data;
     }
-    let polled = collect();
-    Some(with_data(|d| d.apply_polled(polled)))
+    // An extension can call back into the framework. Never hold SAVE_DATA across Lua.
+    let polled = collect_save_data();
+    with_data(|d| d.apply_polled(polled))
 }
 
 thread_local! {
-    // Only the native autosave call can consume its snapshot. A save while
-    // the frame is still being prepared must poll its own handlers.
-    static FALLBACK_DATA: Cell<Option<BTreeMap<String, Value>>> = const { Cell::new(None) };
+    // The native world writer takes no extension argument. Only the thread
+    // inside the prepared native call can consume its data.
+    static AUTOSAVE_DATA: Cell<Option<ExtensionData>> = const { Cell::new(None) };
 }
 
-pub type AutosaveFallback = Box<dyn FnOnce(&mut dyn FnMut())>;
-
-fn synchronous_fallback(data: BTreeMap<String, Value>) -> AutosaveFallback {
-    Box::new(move |save| {
+/// Ask the extensions on the main thread. Run once on either thread or
+/// drop the whole save if the world changes before handoff.
+pub fn prepare_autosave(save: fn()) -> Box<dyn FnOnce() + Send> {
+    let data = capture(eu4_harmony_core_base::is_main_thread());
+    Box::new(move || {
         // The native call can fail before it reaches the world writer.
-        struct Restore(Option<BTreeMap<String, Value>>);
+        struct Restore(Option<ExtensionData>);
         impl Drop for Restore {
             fn drop(&mut self) {
-                FALLBACK_DATA.set(self.0.take());
+                AUTOSAVE_DATA.set(self.0.take());
             }
         }
-        let _restore = Restore(FALLBACK_DATA.replace(Some(data)));
+        let _restore = Restore(AUTOSAVE_DATA.replace(Some(data)));
         save();
     })
 }
 
-/// Polls Lua before dispatch. The worker reads `current`. If dispatch fails,
-/// the same frame can instead run the native save with this exact snapshot.
-pub fn poll_live() -> Option<AutosaveFallback> {
-    poll(eu4_harmony_core_base::is_main_thread(), collect_save_data).map(synchronous_fallback)
-}
-
-fn data_for_write(on_main: bool, collect: impl FnOnce() -> Vec<(String, Option<Value>)>) -> BTreeMap<String, Value> {
-    if on_main {
-        if let Some(data) = FALLBACK_DATA.take().or_else(|| poll(true, collect)) {
-            return data;
-        }
-    }
-    with_data(|d| d.current.clone())
+fn data_for_write(on_main: bool) -> ExtensionData {
+    AUTOSAVE_DATA.take().unwrap_or_else(|| capture(on_main))
 }
 
 /// Writes the entry with the game's writer, after the world's game state and
 /// before the checksum is taken of it.
 fn write_entry(m: Memory, writer: usize) -> Result<()> {
-    // Each extension's data is what its save_data returns now once the session
-    // has delivered `on_session` (ADR save-data-is-asked-for-by-save-data).
-    // Before `on_session` (an ironman setup save on load) or off the main
-    // thread, the authoritative `current` map is written without polling Lua.
-    // For simulation-thread local autosaves, `poll_live()` was already called
-    // on the OS main thread immediately before dispatching the save job.
     let role = eu4_harmony_core_base::current_thread_role();
     if !role.is_sequential_world() {
         log!("saves: the world is written off the main thread ({}); the data from each extension's last save_data is written", role.label());
     }
-    let data = data_for_write(role.is_main(), collect_save_data);
+    let data = data_for_write(role.is_main());
     if data.is_empty() {
         return Ok(());
     }
@@ -673,33 +666,90 @@ mod tests {
     }
 
     #[test]
-    fn autosave_fallback_reuses_only_its_own_poll_even_when_the_writer_never_runs() {
+    fn autosave_writes_its_own_poll_on_either_thread_and_releases_it_if_unused() {
+        use eu4_harmony_core_base::{is_main_thread, thread_id, MAIN_THREAD};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        thread_local! {
+            static DURING_POLL: Cell<Option<fn()>> = const { Cell::new(None) };
+        }
+        fn collect() -> Vec<(String, Option<Value>)> {
+            assert!(is_main_thread());
+            if let Some(run) = DURING_POLL.take() {
+                run();
+            }
+            vec![("counter".into(), Some(json!(CALLS.fetch_add(1, Relaxed) + 1)))]
+        }
+        fn written() -> Value {
+            let data = data_for_write(is_main_thread());
+            decode(&read_back(&entry(&data))).unwrap().remove("counter").unwrap()
+        }
+        let previous = MAIN_THREAD.swap(thread_id(), Relaxed);
+        set_hooks(SaveHooks { collect_save_data: collect, join_parallel_save: |_| {}, wait_background_save: || {} });
         keep_for(["counter".into()]);
         begin_session();
-        let calls = Cell::new(0);
-        let collect = || {
-            calls.set(calls.get() + 1);
-            vec![("counter".to_owned(), Some(json!(calls.get())))]
-        };
-        let prepare = || synchronous_fallback(poll(true, collect).unwrap());
-        let write = || data_for_write(true, collect)["counter"].clone();
 
-        let fallback = prepare();
-        assert_eq!(write(), json!(2), "an unrelated save before fallback polls independently");
-        fallback(&mut || assert_eq!(write(), json!(1)));
-        assert_eq!(calls.get(), 2);
+        let fallback = prepare_autosave(|| assert_eq!(written(), json!(1)));
+        assert_eq!(written(), json!(2));
+        fallback();
+        assert_eq!(CALLS.load(Relaxed), 2);
 
-        let failed = prepare();
-        failed(&mut || {});
-        assert_eq!(write(), json!(4), "an early return cannot suppress the next poll");
+        let dispatched = prepare_autosave(|| assert_eq!(written(), json!(3)));
+        assert_eq!(written(), json!(4));
+        std::thread::spawn(move || {
+            dispatched();
+            assert_eq!(written(), json!(4), "ordinary background writes use the latest data");
+        })
+        .join()
+        .unwrap();
+        assert_eq!(CALLS.load(Relaxed), 4);
 
-        let dispatched = prepare();
-        assert_eq!(data_for_write(false, collect)["counter"], json!(5));
-        drop(dispatched);
-        assert_eq!(write(), json!(6));
-        assert_eq!(calls.get(), 6);
+        let cancelled = prepare_autosave(|| panic!("cancelled save ran"));
+        let data = with_data(|d| Arc::downgrade(&d.current));
+        assert_eq!(written(), json!(6));
+        drop(cancelled);
+        assert!(data.upgrade().is_none());
+
+        prepare_autosave(|| {})();
+        assert_eq!(written(), json!(8), "an early return cannot suppress the next poll");
+        let failed = prepare_autosave(|| {});
+        assert_eq!(written(), json!(10));
+        std::thread::spawn(move || {
+            failed();
+            assert_eq!(written(), json!(10), "an early return cannot affect a later background write");
+        })
+        .join()
+        .unwrap();
+        assert_eq!(CALLS.load(Relaxed), 10);
+
+        // Cancelling the autosave after a reset must leave the new session's
+        // setup save empty even though the old handler returned a value.
+        DURING_POLL.set(Some(clear_session));
+        drop(prepare_autosave(|| panic!("cancelled save ran")));
+        assert!(data_for_write(true).is_empty());
+        assert!(data_for_write(false).is_empty());
+        assert!(!begin_session());
+
+        // A load that finishes inside the handler supplies both the setup
+        // save and on_session, even before the next safe frame.
+        DURING_POLL.set(Some(|| {
+            clear_session();
+            with_data(|d| {
+                d.load_began(0x1000, 0x2000);
+                assert!(d.entry_read(Ok(BTreeMap::from([("counter".into(), json!(42))]))));
+                assert_eq!(d.load_finished(|_, _| Ok(true)).unwrap(), Some(1));
+            });
+        }));
+        drop(prepare_autosave(|| panic!("cancelled save ran")));
+        assert_eq!(written(), json!(42));
+        assert_eq!(data_for_write(false)["counter"], json!(42));
+        assert_eq!(CALLS.load(Relaxed), 12);
+        assert!(begin_session());
+        assert_eq!(get("counter"), Some(json!(42)));
         clear_session();
         keep_for([]);
+        MAIN_THREAD.store(previous, Relaxed);
     }
 
     #[test]
