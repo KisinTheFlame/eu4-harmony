@@ -4,6 +4,7 @@
 //! They own vertex data and shader constants, but borrow the renderer's
 //! bindings for that run, inside one presentation on the device thread.
 mod backend;
+mod direct_text;
 mod sprite;
 mod text;
 
@@ -12,7 +13,7 @@ use eu4_harmony_core_native::{
     objects::{
         campaign::functions::{NO_OP, ZERO},
         gui::{
-            classes::CONTAINER as WINDOW,
+            classes::{CONTAINER as WINDOW, TEXT_RENDERER},
             text_renderer::{CLIP_ENABLED as CLIPPED, CLIP_RECT as SCISSOR},
         },
         TextTexture,
@@ -79,6 +80,7 @@ pub(super) fn points() -> Vec<Point> {
         points.push(Point::method(class, TIME, 0x1550af0, "icon or label animation time"));
     }
     points.extend(backend::points());
+    points.extend(direct_text::points());
     points.extend(sprite::points());
     points.extend(text::points());
     points
@@ -200,6 +202,7 @@ fn draw_native(node: usize, target: &Target, pose: &Pose) {
 enum Packet {
     Sprite(sprite::Packet),
     Text(text::Packet),
+    DirectText(direct_text::Packet),
 }
 
 struct Command {
@@ -212,6 +215,7 @@ impl Command {
         target.clipped(m, self.clip, || match &self.packet {
             Packet::Sprite(sprite) => sprite.submit(backend),
             Packet::Text(text) => text.submit(backend),
+            Packet::DirectText(text) => text.submit(),
         });
     }
 }
@@ -279,15 +283,22 @@ impl<F: FnMut(&Command)> Batch<F> {
             self.counts.native_text += usize::from(class == TextTexture::CLASS);
             self.counts.native_sprites += usize::from(class != TextTexture::CLASS);
         }
-        self.native(m, target, node, table, clip);
-    }
-
-    fn native(&mut self, m: &Memory, target: &Target, node: usize, table: usize, clip: Option<Rect>) {
         // A native draw can change textures, render targets or the device
         // state. Finish all earlier commands before even querying its state.
         self.flush();
-        self.counts.native += 1;
         target.clipped(m, clip, || {
+            if class == TEXT_RENDERER {
+                // The font can load a page or replace a vertex buffer.
+                // Submit alone, with both node writes inside this scissor.
+                match direct_text::draw(m, node, |text| {
+                    self.push(Command { clip: None, packet: Packet::DirectText(text) });
+                    self.flush();
+                }) {
+                    Ok(()) => return,
+                    Err(reason) => self.counts.direct_fallback.record(reason),
+                }
+            }
+            self.counts.native += 1;
             let Visual { state, time } = visual(node);
             unsafe {
                 let draw: Draw = *((table + DRAW) as *const _);
@@ -300,6 +311,7 @@ impl<F: FnMut(&Command)> Batch<F> {
         match item.packet {
             Packet::Sprite(_) => self.counts.sprites += 1,
             Packet::Text(_) => self.counts.text += 1,
+            Packet::DirectText(_) => self.counts.direct_text += 1,
         }
         self.items[self.count] = Some(item);
         self.count += 1;
@@ -328,6 +340,8 @@ struct Counts {
     containers: usize,
     sprites: usize,
     text: usize,
+    direct_text: usize,
+    direct_fallback: direct_text::Fallbacks,
     native: usize,
     native_sprites: usize,
     native_text: usize,
@@ -347,8 +361,10 @@ impl Counts {
         if sample <= 4 || sample.is_power_of_two() {
             let mode = if pass.l1 { "L1" } else { "prepared" };
             let tree = if pass.overlay { "overlay" } else { "main" };
-            let Self { culled, containers, sprites, text, native, native_sprites, native_text, batches, multi } = self;
-            log!("drawing: GUI commands mode={mode} tree={tree} sample={sample} nodes={nodes} culled={culled} containers={containers} sprites={sprites} text={text} native={native} native_sprites={native_sprites} native_text={native_text} batches={batches} multi={multi}");
+            let Self { culled, containers, sprites, text, direct_text, direct_fallback, native, native_sprites, native_text, batches, multi } = self;
+            let direct_text::Fallbacks { clip, font, length, format } = direct_fallback;
+            let native_direct_text = clip + font + length + format;
+            log!("drawing: GUI commands mode={mode} tree={tree} sample={sample} nodes={nodes} culled={culled} containers={containers} sprites={sprites} text={text} native={native} native_sprites={native_sprites} native_text={native_text} batches={batches} multi={multi} direct_text={direct_text} native_direct_text={native_direct_text} direct_clip={clip} direct_font={font} direct_length={length} direct_format={format}");
         }
     }
 }

@@ -23,6 +23,7 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
         Scissor,
         Sprite,
         Text,
+        DirectText,
     }
     use Event::*;
     thread_local! {
@@ -58,7 +59,7 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
     let image = Image::new();
     let m = image.memory();
     let unknown = 0x1000;
-    for class in [SPRITE, TextTexture::CLASS, unknown] {
+    for class in [SPRITE, TextTexture::CLASS, TEXT_RENDERER, unknown] {
         image.u64(class + STATE, state as *const () as u64).u64(class + TIME, time as *const () as u64).u64(class + DRAW, draw as *const () as u64);
     }
     image.u64(SET_RASTERIZER, rasterizer as *const () as u64).u64(SET_SCISSOR, scissor as *const () as u64);
@@ -82,6 +83,7 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
             record(match cmd.packet {
                 Packet::Sprite(_) => Sprite,
                 Packet::Text(_) => Text,
+                Packet::DirectText(_) => DirectText,
             })
         })
     };
@@ -101,6 +103,27 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
     assert_eq!(EVENTS.take(), expected);
     assert_eq!((overlay.batches, overlay.multi), (2, 1));
     assert!(size_of::<Batch<fn(&Command)>>() <= 3072);
+
+    let font = Object::new(8).u64(0, (m.base + eu4_harmony_core_native::objects::BitmapFont::CLASS) as u64);
+    let ordinary = || node(TEXT_RENDERER).string(0x1b0, "1444").u64(0x258, font.at() as u64);
+    let value = ordinary();
+    let inner = ordinary().u8(0x278, 1);
+    let special = ordinary().string(0x1b0, "@FRA").u8(0x280, 1);
+    let empty = ordinary().string(0x1b0, "");
+    let other_font = ordinary().points_to(0x258, Object::new(8));
+    let native = [inner.at(), special.at(), empty.at(), other_font.at()];
+    let mut nodes = vec![s, value.at(), t];
+    nodes.extend(native);
+    let counts = dispatch(&nodes);
+    let mut expected = vec![State(s), Time(s), Sprite, DirectText, State(t), Time(t), Capture(t), Text];
+    for node in native {
+        expected.extend([State(node), Time(node), Native(node)]);
+        assert_eq!(m.u32(node + 0x260), Ok(0));
+    }
+    assert_eq!(EVENTS.take(), expected);
+    assert_eq!((counts.direct_text, counts.native, counts.batches, counts.multi), (1, 4, 3, 0));
+    let direct_text::Fallbacks { clip, font, length, format } = counts.direct_fallback;
+    assert_eq!((clip, font, length, format), (1, 1, 1, 1));
 }
 
 #[test]
@@ -148,7 +171,7 @@ fn native_draw_uses_the_original_draw_method_and_transform_but_reloads_the_time_
     assert_eq!(m.u32(live.at() + TRANSFORM), Ok(1));
 }
 
-fn declared() -> Vec<Point> {
+pub(super) fn declared() -> Vec<Point> {
     let mut declared = eu4_harmony_core_native::objects::points();
     declared.extend((crate::drawing::SPEED_UP.points)());
     declared
@@ -157,7 +180,7 @@ fn declared() -> Vec<Point> {
 #[test]
 fn dispatch_and_backend_addresses_are_verified() {
     let checked = eu4_harmony_core_native::points::Checked::of(&declared());
-    for address in [LIST, NATIVE, DONE, WINDOW, TextTexture::CLASS, SPRITE, ICON, SET_RASTERIZER, SET_SCISSOR] {
+    for address in [LIST, NATIVE, DONE, WINDOW, TextTexture::CLASS, TEXT_RENDERER, SPRITE, ICON, SET_RASTERIZER, SET_SCISSOR] {
         assert!(checked.contains(address), "{address:#x}");
     }
 }

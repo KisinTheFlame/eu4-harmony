@@ -4809,6 +4809,7 @@
 "0x109ac9c" = { kind = "code", name = "select inline flag emblem", notes = ["game/interface/gui-drawing.md"] }
 "0x109aff0" = { kind = "leaf", name = "horizontal advance for an inline country flag", notes = ["game/interface/gui-drawing.md"] }
 "0x109b290" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
+"0x109b780" = { kind = "function", name = "release the inline flag buffer and bitmap text buffers", notes = ["game/interface/gui-drawing.md"] }
 "0x109b830" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/main-menu.md"] }
 "0x109b871" = { kind = "code", name = "camera class", notes = ["game/interface/camera.md"] }
 "0x109bbba" = { kind = "code", name = "camera heights", notes = ["game/interface/camera.md"] }
@@ -6875,6 +6876,8 @@
 "0x1594290" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x1594360" = { kind = "function", name = "font table destructor", notes = ["game/interface/unicode-text.md"] }
 "0x15943d0" = { kind = "leaf", notes = ["game/interface/unicode-text.md"] }
+"0x1594490" = { kind = "function", name = "construct the base bitmap font", notes = ["game/interface/gui-drawing.md"] }
+"0x15949a0" = { kind = "function", name = "clear the text cache and release its vertex buffers and the shared text buffer", notes = ["game/interface/gui-drawing.md"] }
 "0x15953c0" = { kind = "function", name = "font load", notes = ["game/interface/font-textures.md", "game/interface/unicode-text.md", "game/program/loading.md"] }
 "0x15954fb" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x1595570" = { kind = "function", name = "bitmap font .fnt loader", notes = ["game/interface/unicode-text.md", "game/program/loading.md"] }
@@ -6911,15 +6914,23 @@
 "0x159840f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1598453" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15987f0" = { kind = "code", name = "restore previous render target", notes = ["game/interface/message-button-drawing.md"] }
-"0x15988e0" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md", "game/interface/unicode-text.md", "game/program/saves.md"] }
+"0x15988e0" = { kind = "function", name = "draw bitmap text directly with the font's vertex buffer cache", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md", "game/interface/unicode-text.md", "game/program/saves.md"] }
+"0x1598e24" = { kind = "code", name = "check for expired text keys after a miss in a full cache", notes = ["game/interface/gui-drawing.md"] }
 "0x1599682" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159972c" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159a38b" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x159a7a4" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x159b0bd" = { kind = "code", name = "choose slot 39 if no text cache slot is available", notes = ["game/interface/gui-drawing.md"] }
 "0x159b113" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x159b154" = { kind = "code", name = "store the text key, time and triangle count after drawing", notes = ["game/interface/gui-drawing.md"] }
+"0x159b1f3" = { kind = "code", name = "refresh a text cache hit and swap it with slot zero", notes = ["game/interface/gui-drawing.md"] }
+"0x159b310" = { kind = "code", name = "bind the font page and draw the cached glyphs", notes = ["game/interface/gui-drawing.md"] }
 "0x159b470" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159b68b" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159b7c0" = { kind = "function", notes = ["game/interface/text-input.md", "game/interface/unicode-text.md"] }
+"0x159ba40" = { kind = "leaf", name = "save and set the bitmap font's primary color", notes = ["game/interface/gui-drawing.md"] }
+"0x159baf0" = { kind = "leaf", name = "set the bitmap font's secondary color", notes = ["game/interface/gui-drawing.md"] }
+"0x159bbc0" = { kind = "leaf", name = "restore the primary font color and reset the secondary color channels", notes = ["game/interface/gui-drawing.md"] }
 "0x159c600" = { kind = "function", notes = ["game/interface/gui-drawing.md", "game/interface/unicode-text.md"] }
 "0x159c837" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159cec9" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
@@ -7041,8 +7052,10 @@
 "0x15f2d20" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
 "0x15f3b40" = { kind = "function", name = "construct the text-box renderer", notes = ["game/interface/panel-entry-text.md"] }
 "0x15f3ea0" = { kind = "function", name = "read the text renderer size", notes = ["game/interface/panel-entry-text.md"] }
-"0x15f3f20" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md"] }
+"0x15f3f20" = { kind = "function", name = "draw the text-box renderer through the bitmap font", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md"] }
+"0x15f41b5" = { kind = "code", name = "call the font's direct text draw from the text-box renderer", notes = ["game/interface/gui-drawing.md"] }
 "0x15f41b9" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x15f41e2" = { kind = "code", name = "write the text rectangle back from the world transform", notes = ["game/interface/gui-drawing.md"] }
 "0x15f4240" = { kind = "function", name = "resolve the text renderer position", notes = ["game/interface/panel-entry-text.md"] }
 "0x15f42c0" = { kind = "function", name = "set text renderer text and truncate", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/interface-bindings.md", "game/interface/panel-entry-text.md"] }
 "0x15f440f" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
@@ -7984,7 +7997,8 @@
 "0x1d548f8" = { kind = "data", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x1d54a38" = { kind = "data", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x1d54d58" = { kind = "data", notes = ["game/diplomacy/questions-and-offers.md"] }
-"0x1d57170" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
+"0x1d57170" = { kind = "data", name = "EU4 bitmap font vtable", notes = ["game/interface/gui-drawing.md"] }
+"0x1d57290" = { kind = "data", name = "EU4 bitmap font device listener vtable", notes = ["game/interface/gui-drawing.md"] }
 "0x1d57348" = { kind = "data", notes = ["game/interface/camera.md", "game/interface/main-menu.md"] }
 "0x1d57510" = { kind = "data", notes = ["game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
 "0x1d57768" = { kind = "data", notes = ["game/interface/window-placement.md", "game/interface/window-visibility.md"] }
@@ -8104,8 +8118,8 @@
 "0x1d97630" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1d979c0" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1d97ef0" = { kind = "data", notes = ["game/interface/window-elements.md"] }
-"0x1d99108" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
-"0x1d99120" = { kind = "data", notes = ["game/interface/unicode-text.md"] }
+"0x1d99108" = { kind = "data", name = "base bitmap font device listener vtable", notes = ["game/interface/gui-drawing.md"] }
+"0x1d99120" = { kind = "data", name = "base bitmap font vtable", notes = ["game/interface/gui-drawing.md", "game/interface/unicode-text.md"] }
 "0x1d99230" = { kind = "data", name = "tooltip text-holder class", notes = ["game/interface/panel-entry-text.md"] }
 "0x1d997c0" = { kind = "data", notes = ["game/interface/interface-bindings.md"] }
 "0x1d99d10" = { kind = "data", name = "movement arrow vtable", notes = ["game/interface/movement-arrows.md"] }
@@ -8542,6 +8556,7 @@
 "0x2358a18" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x2358a30" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x2358a60" = { kind = "data", notes = ["game/interface/unicode-text.md"] }
+"0x235ba60" = { kind = "data", name = "shared scratch space for bitmap text vertices", notes = ["game/interface/gui-drawing.md"] }
 "0x2367f40" = { kind = "data", notes = ["game/interface/frame-lifecycle.md"] }
 "0x2367fd0" = { kind = "data", name = "movement arrow view lists", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
 "0x23682a0" = { kind = "data", notes = ["game/program/loading.md"] }
