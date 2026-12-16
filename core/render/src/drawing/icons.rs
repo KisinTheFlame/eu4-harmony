@@ -6,15 +6,14 @@ mod batch;
 mod projection;
 mod province;
 
-use super::IDLER_CAMERA;
 use batch::{Batch, Bindings, Placement, Window};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
     mid_hook::MidContext,
     objects::{
-        camera::CameraViews,
         gui::{functions::SET_POSITION, window},
+        CameraViews, InGameIdler,
     },
     points::Point,
 };
@@ -98,7 +97,7 @@ pub fn begin_map_icons(m: &Memory, idler: usize) {
         return;
     }
     let read = || -> Result<()> {
-        let views = CameraViews::read(m, m.ptr(idler + IDLER_CAMERA)?)?;
+        let views = CameraViews::read(m, m.ptr(idler + InGameIdler::CAMERA)?)?;
         let camera = Camera::from_views(m, views)?;
         let mut state = state();
         state.frames.begin(camera);

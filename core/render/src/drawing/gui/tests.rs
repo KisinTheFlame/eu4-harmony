@@ -1,8 +1,5 @@
 use super::*;
-use eu4_harmony_core_native::{
-    objects::text::text_texture::TEXTURE,
-    test_image::{Image, Object},
-};
+use eu4_harmony_core_native::test_image::{Image, Object};
 
 #[test]
 fn scissor_intersection_keeps_native_word_order_and_rejects_empty_edges() {
@@ -61,7 +58,7 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
     let image = Image::new();
     let m = image.memory();
     let unknown = 0x1000;
-    for class in [SPRITE, TEXT, unknown] {
+    for class in [SPRITE, TextTexture::CLASS, unknown] {
         image.u64(class + STATE, state as *const () as u64).u64(class + TIME, time as *const () as u64).u64(class + DRAW, draw as *const () as u64);
     }
     image.u64(SET_RASTERIZER, rasterizer as *const () as u64).u64(SET_SCISSOR, scissor as *const () as u64);
@@ -75,8 +72,8 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
     let sprite = node(SPRITE).points_to(0x1b8, sprite_type);
     // Each label's stand-in constant buffer starts at +8. Only the first
     // matches the native size, so the second needs a complete native retry.
-    let label = node(TEXT).u64(TEXTURE, 22).u32(8, 28);
-    let rejected = node(TEXT).u64(TEXTURE, 33).u32(8, 29);
+    let label = node(TextTexture::CLASS).u64(TextTexture::TEXTURE, 22).u32(8, 28);
+    let rejected = node(TextTexture::CLASS).u64(TextTexture::TEXTURE, 33).u32(8, 29);
     let other = node(unknown).u8(CLIPPED, 1).i32(SCISSOR + 4, 20 | (30 << 16));
     let (s, t, r, u) = (sprite.at(), label.at(), rejected.at(), other.at());
     let dispatch = |nodes: &[usize]| {
@@ -160,7 +157,7 @@ fn declared() -> Vec<Point> {
 #[test]
 fn dispatch_and_backend_addresses_are_verified() {
     let checked = eu4_harmony_core_native::points::Checked::of(&declared());
-    for address in [LIST, NATIVE, DONE, WINDOW, TEXT, SPRITE, ICON, SET_RASTERIZER, SET_SCISSOR] {
+    for address in [LIST, NATIVE, DONE, WINDOW, TextTexture::CLASS, SPRITE, ICON, SET_RASTERIZER, SET_SCISSOR] {
         assert!(checked.contains(address), "{address:#x}");
     }
 }

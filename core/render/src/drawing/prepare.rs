@@ -19,9 +19,9 @@
 //!   border meshes across all three camera views. Prepared/L1 draws then skip
 //!   the first steps, skip map-name rebuilds, and run off-screen passes with no
 //!   rebuilds requested.
-use super::{colors, direct1, direct3, staged, weather, APP, APP_MAP, IDLER_CAMERA, IDLER_MAP, PDX_MAP, SETTINGS};
+use super::{colors, direct1, direct3, staged, weather, APP, IDLER_MAP, PDX_MAP, SETTINGS};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::camera::{camera as cam_fields, CameraViews};
+use eu4_harmony_core_native::objects::{Application, Camera, CameraViews, GraphicalMap, InGameIdler};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 
 pub(super) fn rebuilding_passes() -> bool {
@@ -36,10 +36,10 @@ pub(super) fn points() -> Vec<Point> {
             "copy name fade and test for a pending rebuild",
             &NAMES_DUE_HOOK,
         )
-        .uses(&[MAP_NAMES_DUE, FADE, FRAME_FADE]),
+        .uses(&[GraphicalMap::NAMES_DUE, FADE, FRAME_FADE]),
         Point::keep(0x10a5b6a, "45 33 c0", "begin a name rebuild"),
         Point::keep(NAMES_MADE, "c7 83 38 06 00 00 0f 00 00 00", "reset the map name level before rebuilding").uses(&[MAP_NAMES_LEVEL]),
-        Point::keep(NAMES_GO_ON, "48 8b cb e8 61 40 00 00 c6 83 a0 25 00 00 00", "the map's names call in the drawing").uses(&[MAP_NAMES_DUE]),
+        Point::keep(NAMES_GO_ON, "48 8b cb e8 61 40 00 00 c6 83 a0 25 00 00 00", "the map's names call in the drawing").uses(&[GraphicalMap::NAMES_DUE]),
         Point::keep(NAMES_SKIP, "4c 8b 4b 60 4d 8b c5", "after the map's names in the drawing"),
         // cmp byte ptr [r15 + 0x34], 0; jne; cmp byte ptr [r15 + 0x44], 0; je
         Point::keep(0x818619, "41 80 7f 34 00 75 07 41 80 7f 44 00 74 3a", "the map mode's colors' flags").uses(&[IDLER_COLORS_DUE, IDLER_COLORS_ASKED]),
@@ -59,14 +59,15 @@ pub(super) fn points() -> Vec<Point> {
         // mov [rsp + 0x30], rax; mov [rsp + 0x28], r10; mov [rsp + 0x20], r11;
         // mov rdx, [r15 + 0x1200]; call PASSES
         Point::keep(PASSES_ASKED_GO_ON, "48 89 44 24 30 4c 89 54 24 28 4c 89 5c 24 20 49 8b 97 00 12 00 00 e8 26 c9 88 00", "the off-screen passes called")
-            .uses(&[IDLER_CAMERA]),
+            .uses(&[InGameIdler::CAMERA]),
         Point::keep(PASSES, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 41 54", "the off-screen passes"),
         Point::mid_hook_after_call(PASSES_SUFFIX, "48 8b 3d c4 11 15 01", "the off-screen passes' camera suffix", &PASSES_SUFFIX_HOOK).uses(&[SETTINGS]),
         Point::keep(PASSES_SUFFIX_GO_ON, "80 bf 3b 01 00 00 00", "the off-screen passes' camera suffix goes on"),
         Point::keep(PASSES_SUFFIX_EPILOGUE, "48 8b 5c 24 30 48 8b 74 24 38 48 83 c4 20 5f c3", "the off-screen passes' epilogue"),
         // Camera main view passed to entity system update (0x81586a):
         // mov rcx, [r13 + 0x1200]; lea rax, [rcx + 0x30]
-        Point::keep(0x81586a, "49 8b 8d 00 12 00 00 48 8d 41 30", "the camera's main view for 3D mesh submission").uses(&[IDLER_CAMERA, cam_fields::MAIN_VIEW]),
+        Point::keep(0x81586a, "49 8b 8d 00 12 00 00 48 8d 41 30", "the camera's main view for 3D mesh submission")
+            .uses(&[InGameIdler::CAMERA, Camera::MAIN_VIEW]),
         // CGraphicalMap::UpdateAmbientObjects (0x10a8180): 16 horizontal buckets at map+0x120 (stride 0x38)
         // and the camera's world-wrap views (+0x248 left, +0x460 right) gated by +0x778 and +0x678/+0x679.
         Point::keep(0x10a8200, "49 8d bc 24 2c 01 00 00 48 89 bd 40 01 00 00 bb 10 00 00 00", "the map's ambient object buckets")
@@ -76,13 +77,13 @@ pub(super) fn points() -> Vec<Point> {
             "49 8b 44 24 20 80 b8 78 07 00 00 00 74 12 80 b8 78 06 00 00 00 74 09 4c 8d a8 48 02 00 00",
             "the camera's left world-wrap view",
         )
-        .uses(&[cam_fields::WRAPS, cam_fields::LEFT_WRAP_ACTIVE, cam_fields::LEFT_WRAP_VIEW]),
+        .uses(&[Camera::WRAPS, Camera::LEFT_WRAP_ACTIVE, Camera::LEFT_WRAP_VIEW]),
         Point::keep(
             0x10a8272,
             "49 8b 44 24 20 80 b8 78 07 00 00 00 0f 84 fe 02 00 00 80 b8 79 06 00 00 00 0f 84 f1 02 00 00 4c 8d a8 60 04 00 00",
             "the camera's right world-wrap view",
         )
-        .uses(&[cam_fields::WRAPS, cam_fields::RIGHT_WRAP_ACTIVE, cam_fields::RIGHT_WRAP_VIEW]),
+        .uses(&[Camera::WRAPS, Camera::RIGHT_WRAP_ACTIVE, Camera::RIGHT_WRAP_VIEW]),
         Point::keep(0x10a84b0, "4c 8d 77 f4 49 8b 46 20 49 2b 46 18 48 c1 f8 03", "an ambient bucket's object list")
             .uses(&[AMBIENT_BUCKET_OBJECTS, AMBIENT_BUCKET_OBJECTS_END]),
         Point::keep(0x10a84e0, "49 8b 46 18 48 8b 0c d8 48 8b 41 58", "an ambient object's type pointer").uses(&[AMBIENT_BUCKET_OBJECTS, AMBIENT_OBJECT_TYPE]),
@@ -133,8 +134,6 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-/// The graphical map's flag that its names are to be made again.
-use eu4_harmony_core_native::objects::text::map::NAMES_DUE as MAP_NAMES_DUE;
 /// The graphical map's names' level, which the names are made for.
 pub(super) const MAP_NAMES_LEVEL: usize = 0x638;
 /// The map's names made again (rcx the graphical map, edx the level, r8b
@@ -156,7 +155,7 @@ mid_hook! {
         let fade = unsafe { *((ctx.rbx + FADE) as *const u32) };
         ctx.rax = fade as usize;
         unsafe { *((ctx.rbx + FRAME_FADE) as *mut u32) = fade };
-        if staged::completed(Completed::Names) || unsafe { *((ctx.rbx + MAP_NAMES_DUE) as *const u8) } == 0 {
+        if staged::completed(Completed::Names) || unsafe { *((ctx.rbx + GraphicalMap::NAMES_DUE) as *const u8) } == 0 {
             Exit::Skip
         } else {
             Exit::Rebuild
@@ -276,7 +275,7 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
     let volume = f32::from_bits(m.u32(settings + MASTER_VOLUME)?);
     let floor = f32::from_bits(m.u32(m.at(VOLUME_FLOOR))?);
     if volume > floor {
-        let (map, camera) = (m.ptr(idler + IDLER_MAP)?, m.ptr(idler + IDLER_CAMERA)?);
+        let (map, camera) = (m.ptr(idler + IDLER_MAP)?, m.ptr(idler + InGameIdler::CAMERA)?);
         unsafe { direct3(m, AMBIENT)(idler + IDLER_SOUND, map, camera) };
     }
     if m.u8(idler + IDLER_COLORS_DUE)? != 0 || m.u8(idler + IDLER_COLORS_ASKED)? != 0 {
@@ -284,7 +283,7 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
         let at = unsafe { direct1(m, CLOCK)(&mut now as *mut i64 as usize) };
         let now = if at != 0 { m.u64(at)? as i64 } else { now };
         if now >= m.u64(idler + IDLER_COLORS_AT)? as i64 {
-            let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
+            let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
             let (mode, arg) = (m.u32(idler + IDLER_MAP_MODE)? as usize, m.u32(idler + IDLER_MAP_MODE_ARG)? as usize);
             colors::prepare(map, || unsafe { direct3(m, COLORS)(map, mode, arg) });
             m.write(idler + IDLER_COLORS_DUE, &[0])?;
@@ -301,8 +300,8 @@ fn first_steps(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
 /// the camera-dependent suffix (`0x12dac1d..0x12dac7a`) so the drawing thread
 /// runs it once without colliding with `Present`.
 fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
-    let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
-    let camera = m.ptr(idler + IDLER_CAMERA)?;
+    let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
+    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
     if map == 0 || camera == 0 {
         return Ok(());
     }
@@ -326,14 +325,14 @@ fn passes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
 /// The map's names made again when they are due, as the 3D map's drawing
 /// makes them.
 fn make_names(m: &Memory) -> eu4_harmony_core_base::Result<()> {
-    let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
-    if map == 0 || m.u8(map + MAP_NAMES_DUE)? == 0 {
+    let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
+    if map == 0 || m.u8(map + GraphicalMap::NAMES_DUE)? == 0 {
         return Ok(());
     }
     let level = m.u32(map + MAP_NAMES_LEVEL)?;
     m.write(map + MAP_NAMES_LEVEL, &15u32.to_le_bytes())?;
     super::glyphs::prepare(|| unsafe { direct3(m, MAKE_NAMES)(map, level as usize, 0) });
-    m.write(map + MAP_NAMES_DUE, &[0])?;
+    m.write(map + GraphicalMap::NAMES_DUE, &[0])?;
     Ok(())
 }
 
@@ -389,8 +388,8 @@ const MESH_SUBMIT: GameFunction<3> = GameFunction::at(0x15400a0);
 /// and submitted to all three camera views (`0..3`) before sealing the
 /// frame for concurrent presentation.
 fn keep_map_frame_meshes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
-    let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
-    let camera = m.ptr(idler + IDLER_CAMERA)?;
+    let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
+    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
     if map == 0 || camera == 0 {
         return Ok(());
     }
@@ -550,15 +549,15 @@ mod tests {
     fn wrap_view_falls_back_to_main_view_when_inactive() {
         let base = 0x1000;
         let views = CameraViews {
-            main: base + cam_fields::MAIN_VIEW,
-            left: base + cam_fields::LEFT_WRAP_VIEW,
-            right: base + cam_fields::RIGHT_WRAP_VIEW,
+            main: base + Camera::MAIN_VIEW,
+            left: base + Camera::LEFT_WRAP_VIEW,
+            right: base + Camera::RIGHT_WRAP_VIEW,
             left_active: false,
             right_active: true,
         };
-        assert_eq!(views.mesh_submission_views(), [base + cam_fields::MAIN_VIEW, base + cam_fields::MAIN_VIEW, base + cam_fields::RIGHT_WRAP_VIEW]);
+        assert_eq!(views.mesh_submission_views(), [base + Camera::MAIN_VIEW, base + Camera::MAIN_VIEW, base + Camera::RIGHT_WRAP_VIEW]);
         let (active, count) = views.active_addrs();
-        assert_eq!(&active[..count], &[base + cam_fields::MAIN_VIEW, base + cam_fields::RIGHT_WRAP_VIEW]);
+        assert_eq!(&active[..count], &[base + Camera::MAIN_VIEW, base + Camera::RIGHT_WRAP_VIEW]);
     }
 
     #[test]

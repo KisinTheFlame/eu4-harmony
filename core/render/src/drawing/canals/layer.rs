@@ -4,7 +4,7 @@
 use super::super::textures::Extent;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{camera::grid, campaign::globals::MAP};
+use eu4_harmony_core_native::objects::{campaign::globals::MAP, Map};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 
 const CANAL_BITMAP: usize = 0x300;
@@ -29,7 +29,7 @@ const GEOMETRY: GameFunction<6> = GameFunction::at(0x12e18b0);
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x12e42a0, "48 8b 05 31 bc 05 01 48 8b 80 00 03 00 00 c3", "canal bitmap in the map").uses(&[MAP, CANAL_BITMAP]),
-        Point::keep(0x12e1ddb, "41 8b 7e 28 89 7d 40 45 8b 7e 2c", "dimensions of the river layer scan").uses(&[grid::WIDTH, grid::HEIGHT]),
+        Point::keep(0x12e1ddb, "41 8b 7e 28 89 7d 40 45 8b 7e 2c", "dimensions of the river layer scan").uses(&[Map::GRID_WIDTH, Map::GRID_HEIGHT]),
         Point::keep(0x12e3373, "41 8b 50 08 89 54 24 28 41 8b 48 0c", "dimensions of the traced bitmap").uses(&[WIDTH, HEIGHT]),
         Point::keep(0x12e1e95, "41 0f af 48 10 41 8b c6 41 0f af 40 1c 03 c8 48 63 c9 49 8b 40 28 0f b6 14 01", "bitmap pixel stride, pitch and base").uses(&[STEP, PITCH, PIXELS]),
         Point::keep(0x78f1bd, "8b 41 1c 0f af 41 0c 83 c0 07 4c 63 c0 ba ff 00 00 00 48 8b 49 28 e8 28 6c 2a 01", "canal bitmap size including padding on removal").uses(&[PITCH, HEIGHT, PADDING as usize, PIXELS]),
@@ -86,7 +86,7 @@ impl Bitmap {
 
     pub(super) fn capture(m: &Memory) -> Result<Self> {
         let map = m.ptr(m.at(MAP))?;
-        let size = Extent { width: m.u32(map + grid::WIDTH)?, height: m.u32(map + grid::HEIGHT)? };
+        let size = Extent { width: m.u32(map + Map::GRID_WIDTH)?, height: m.u32(map + Map::GRID_HEIGHT)? };
         let bitmap = Self::copy(m, m.ptr(map + CANAL_BITMAP)?, size)?;
         #[cfg(feature = "dev")]
         log!("drawing: canal bitmap captured, {}x{}, pitch {}", size.width, size.height, bitmap.pitch);

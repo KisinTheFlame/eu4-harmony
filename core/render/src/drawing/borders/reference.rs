@@ -2,9 +2,9 @@
 //! loop runs once for the comparison. Both classifiers see its exact output.
 //! This does not run a second draw, advance the clock or submit any commands.
 use super::{classify, segments, visible_segments, Lists, Snapshot, Visible, COUNTS, LISTS, PREPARE, VECTOR_SIZE};
-use crate::drawing::IDLER_CAMERA;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::InGameIdler;
 use eu4_harmony_core_native::points::GameFunction;
 use std::cell::RefCell;
 
@@ -50,7 +50,7 @@ pub(super) fn verify(m: &Memory, snapshot: &Snapshot, idler: usize, layer: usize
     if !due {
         return Ok(false);
     }
-    let result = m.ptr(idler + IDLER_CAMERA).and_then(|camera| {
+    let result = m.ptr(idler + InGameIdler::CAMERA).and_then(|camera| {
         if camera == 0 {
             return Err("missing camera during border comparison".into());
         }

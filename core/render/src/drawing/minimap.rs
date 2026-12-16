@@ -3,10 +3,10 @@
 //! computes the coast mask, fog, terrain and unit markers and binds the
 //! sprite. Only updates of an existing texture may wait for drawing.
 use super::textures::{Extent, Renderer, Texture, TEXEL_BYTES, UPDATE_TEXTURE};
-use super::{map_manager, APP, APP_IDLER};
+use super::{APP, APP_IDLER};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::application::SCRATCH_BYTES;
+use eu4_harmony_core_native::objects::{application::SCRATCH_BYTES, InGameIdler};
 use eu4_harmony_core_native::points::Point;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,7 +25,7 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 87 e0 10 00 00 48 85 c0 74 13 48 8b 88 78 07 00 00 48 85 c9 74 07 33 d2 e8 ce 30 88 00",
             "the daily refresh redraws the current minimap",
         )
-        .uses(&[map_manager::MINIMAP, WIDGET]),
+        .uses(&[InGameIdler::MINIMAP, WIDGET]),
         Point::keep(0x10b6eff, "44 8b 68 08 44 89 6c 24 40 44 8b 40 0c 44 89 44 24 48", "minimap bitmap width and height"),
         Point::keep(
             0x10b7e33,
@@ -44,7 +44,7 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 pub(super) fn is_current(m: &Memory, idler: usize, widget: usize) -> bool {
-    idler != 0 && widget != 0 && m.ptr(idler + map_manager::MINIMAP).is_ok_and(|panel| panel != 0 && m.ptr(panel + WIDGET) == Ok(widget))
+    idler != 0 && widget != 0 && m.ptr(idler + InGameIdler::MINIMAP).is_ok_and(|panel| panel != 0 && m.ptr(panel + WIDGET) == Ok(widget))
 }
 
 struct Image {
@@ -551,11 +551,11 @@ pub(in crate::drawing) mod tests {
     #[test]
     fn replays_require_the_widget_still_owned_by_the_current_panel() {
         let m = Memory { base: 0 };
-        let mut idler = vec![0u8; map_manager::MINIMAP + 8];
+        let mut idler = vec![0u8; InGameIdler::MINIMAP + 8];
         let mut panel = vec![0u8; WIDGET + 8];
         let at = idler.as_ptr() as usize;
         assert!(!is_current(&m, at, 7));
-        idler[map_manager::MINIMAP..].copy_from_slice(&(panel.as_ptr() as usize).to_le_bytes());
+        idler[InGameIdler::MINIMAP..].copy_from_slice(&(panel.as_ptr() as usize).to_le_bytes());
         panel[WIDGET..].copy_from_slice(&7usize.to_le_bytes());
         assert!(is_current(&m, at, 7));
         panel[WIDGET..].copy_from_slice(&8usize.to_le_bytes());

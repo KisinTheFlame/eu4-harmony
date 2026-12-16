@@ -11,7 +11,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
 
 native_object! {
-    /// A set of modifiers (`CModifierSet`, `campaign::modifier_set`).
+    /// A set of modifiers (`CModifierSet`).
     pub struct ModifierSet {
         /// Nonzero when values are indexed directly by modifier ID rather than stored as `(id, value)` pairs.
         by_modifier: bool @ 0x10,
@@ -26,6 +26,13 @@ native_object! {
     }
 }
 
+impl ModifierSet {
+    /// Byte size of one `(modifier_id: i32, value: i32)` pair in [`Self::PAIRS`].
+    pub const PAIR: usize = 8;
+    /// Sentinel modifier index marking an unused slot when [`Self::BY_MODIFIER`] is set.
+    pub const NONE: i32 = 0x286;
+}
+
 native_object! {
     /// A province owner/core history entry (`Province::OWNER_HISTORY`, `Province::CORE_HISTORY`).
     pub struct HistoryEntry {
@@ -37,7 +44,7 @@ native_object! {
 }
 
 native_object! {
-    /// A kind of building (`common/buildings`, `campaign::building`).
+    /// A kind of building (`common/buildings`).
     pub struct Building {
         /// Index in the building database (`i32`; `0` for the none placeholder).
         index: i32 @ 0x14,
@@ -84,7 +91,7 @@ native_object! {
 }
 
 native_object! {
-    /// A province's map geometry data (`campaign::geometry`, at [`Province::GEOMETRY`]).
+    /// A province's map geometry data (at [`Province::GEOMETRY`]).
     pub struct ProvinceGeometry {
         /// Province display name (`std::string`).
         sub name: NativeString @ 0x10,
@@ -155,6 +162,12 @@ native_object! {
 native_object! {
     /// The map singleton (`CMap`, at [`globals::MAP`]).
     pub struct Map {
+        /// Province ID grid (`*const i16`, row-major from bottom row up, width [`Self::GRID_WIDTH`]).
+        grid_ids: usize @ 0x10,
+        /// Map pixel width (`i32`).
+        grid_width: i32 @ 0x28,
+        /// Map pixel height (`i32`).
+        grid_height: i32 @ 0x2c,
         /// Contiguous province storage (`std::vector<Province>`).
         sub provinces: StructVec<Province> @ 0x6f0,
         /// Terrain definitions (`std::vector<Terrain*>`).
@@ -195,7 +208,7 @@ native_object! {
     pub struct Province (size = 0x2e10) {
         /// Province ID (`i32`).
         id: i32 @ 0x20,
-        /// Map geometry data pointer (`campaign::geometry`).
+        /// Map geometry data pointer (`ProvinceGeometry*`).
         geometry: Option<ProvinceGeometry> @ 0x28,
         /// Owner-change history vector (`std::vector<HistoryEntry*>`).
         sub owner_history: PtrVec<HistoryEntry> @ 0x88,
@@ -255,7 +268,7 @@ native_object! {
         fogged: u8 @ 0x959,
         /// Center of trade pointer (`0` for none).
         center_of_trade: usize @ 0x960,
-        /// Embedded modifier set (`campaign::modifier_set`).
+        /// Embedded modifier set (`CModifierSet`).
         sub modifiers: ModifierSet @ 0x998,
         /// Residual fort level while mothballed (`i32`).
         fort_level_mothballed: i32 @ 0x2ddc,

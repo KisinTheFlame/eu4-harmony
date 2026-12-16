@@ -1,8 +1,9 @@
 //! Complete frame values published by the world owner. Never hold the
 //! publication lock while traversing game memory or consuming a frame.
-use super::{arrows, borders, canals, glyphs, map, meshes, minimap, names, straits, textures, vegetation, APP, APP_MAP, PDX_MAP};
+use super::{arrows, borders, canals, glyphs, map, meshes, minimap, names, straits, textures, vegetation, APP, PDX_MAP};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::Application;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -36,7 +37,7 @@ impl WorldSnapshot {
     /// Repaint after a map callback must keep the scene captured by the
     /// original native preparation, including its resource identity.
     pub(super) fn capture(&mut self, m: &Memory, idler: usize, repaint: bool) -> Result<()> {
-        let map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
+        let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
         let layers = m.ptr(map + PDX_MAP)?;
         let state = self.map.capture(m, idler)?;
         self.arrows = arrows::snapshot()?;

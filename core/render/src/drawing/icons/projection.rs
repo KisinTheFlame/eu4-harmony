@@ -1,11 +1,10 @@
 //! The two transforms in 0x132e210 use different heights. Only the screen
 //! projection uses the icon's y. Depth is evaluated at a fixed 19 map units.
-use super::super::IDLER_CAMERA;
 use super::province::{Frustum, Province};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{camera::CameraViews, gui::globals::SCALE as GRAPHICS},
+    objects::{gui::globals::SCALE as GRAPHICS, CameraViews, InGameIdler},
     points::Point,
 };
 
@@ -136,7 +135,7 @@ impl Camera {
     }
 
     pub fn read(m: &Memory, idler: usize) -> Result<Self> {
-        let camera = m.ptr(idler + IDLER_CAMERA)?;
+        let camera = m.ptr(idler + InGameIdler::CAMERA)?;
         let views = CameraViews::read(m, camera)?;
         Self::from_views(m, views)
     }

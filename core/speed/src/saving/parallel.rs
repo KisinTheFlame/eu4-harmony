@@ -37,9 +37,11 @@ use crate::pool::{Work, WorkerPool};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::commands_rva::{STREAM_VTABLE, TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE};
-use eu4_harmony_core_native::objects::saves_rva::{GameToken, EQUALS, NUMBER, WRITER_DEPTH, WRITE_TOKEN};
-use eu4_harmony_core_native::objects::stream;
+use eu4_harmony_core_native::objects::{
+    commands_rva::{TOKENS_LAST, TOKENS_READY, TOKEN_NAMES, WRITER_VTABLE},
+    saves_rva::{GameToken, EQUALS, NUMBER, WRITER_DEPTH, WRITE_TOKEN},
+    Country, MemoryStream, Province, World,
+};
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::Cell;
@@ -62,20 +64,15 @@ const COUNTRIES: usize = 0x75174c;
 const COUNTRIES_ITEMS: usize = 0x751752;
 const COUNTRIES_END: usize = 0x7517b4;
 
-/// The world's provinces: an array of objects of `PROVINCE_SIZE` bytes at
-/// `[world + PROVINCE_ARRAY]`, as many as the pointers from
-/// `[world + PROVINCE_FIRST]` to `[world + PROVINCE_LAST]`; each has its id at
-/// `+PROVINCE_ID` (0 for none) and writes itself with its method `+8`.
-const PROVINCE_FIRST: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_BEGIN;
-const PROVINCE_LAST: usize = eu4_harmony_core_native::objects::World::PROVINCE_SLOTS_END;
-use eu4_harmony_core_native::objects::campaign::{province::SIZE as PROVINCE_SIZE, world::PROVINCES as PROVINCE_ARRAY};
-const PROVINCE_ID: usize = eu4_harmony_core_native::objects::Province::ID;
+/// The world's provinces: an array of objects of [`Province::SIZE`] bytes at
+/// `[world + World::PROVINCES]`, as many as the pointers from
+/// `[world + World::PROVINCE_SLOTS_BEGIN]` to `[world + World::PROVINCE_SLOTS_END]`;
+/// each has its id at `+Province::ID` (0 for none) and writes itself with its
+/// method `+8`.
 const WRITE_ITSELF: usize = 0x8;
 /// The world's countries: as many as its method `+0x40` says, pointers at
-/// `[world + COUNTRY_ARRAY]`; each has its tag at `+COUNTRY_TAG`.
+/// `[world + World::ALL_COUNTRIES_BEGIN]`; each has its tag at `+Country::TAG`.
 const COUNTRY_COUNT: usize = 0x40;
-const COUNTRY_ARRAY: usize = eu4_harmony_core_native::objects::World::ALL_COUNTRIES_BEGIN;
-const COUNTRY_TAG: usize = eu4_harmony_core_native::objects::Country::TAG;
 
 /// `(string, &tag)`: a tag as a `std::string`, which
 /// `game_string::destroy_checked` lets go; `(writer, &key, country)`: a
@@ -92,10 +89,8 @@ const MAKE_TOKEN_TEXTS: GameFunction<0> = GameFunction::at(0x170d250);
 const WRITER_STREAM: usize = 0x10;
 const WRITER_SIZE: usize = 0x20;
 
-/// The game's memory stream, whose layout is `eu4_harmony_core_native::objects::stream`.
-const MEMORY_STREAM: [usize; 2] = [stream::ALT_VTABLE, STREAM_VTABLE];
-const STREAM_WRITE_SLOT: usize = stream::WRITE_SLOT;
-const STREAM_WRITE: usize = stream::WRITE_FN;
+/// The game's memory stream vtables (`MemoryStream`).
+const MEMORY_STREAM: [usize; 2] = [MemoryStream::ALT_VTABLE, MemoryStream::VTABLE];
 
 /// The two functions that hold the value being written in a static object
 /// and return it (`(value) -> object`; the object's methods write the value):
@@ -341,7 +336,7 @@ mid_hook! {
             Exit::Done
         } else {
             ctx.set_edi(ctx.r13d());
-            ctx.rax = unsafe { *((ctx.r14 + PROVINCE_LAST) as *const usize) };
+            ctx.rax = unsafe { *((ctx.r14 + World::PROVINCE_SLOTS_END) as *const usize) };
             Exit::Game
         }
     }
@@ -369,7 +364,7 @@ fn append(m: Memory, stream: usize, outputs: &[Vec<u8>]) -> Result<()> {
 }
 
 fn write_pieces(m: Memory, stream: usize, pieces: &[&[u8]]) -> Result<()> {
-    let write = m.vslot(stream, STREAM_WRITE_SLOT)?;
+    let write = m.vslot(stream, MemoryStream::WRITE_SLOT)?;
     for piece in pieces.iter().filter(|p| !p.is_empty()) {
         m.call(write, &[stream, piece.as_ptr() as usize, piece.len()])?;
     }
@@ -415,7 +410,7 @@ fn splice(m: Memory, stream: usize, inserts: &[(u32, Vec<Vec<u8>>)]) -> Result<(
     }
     pieces.push(&tail[(from - first) as usize..]);
     // The stream writes over what it holds from where it stands.
-    unsafe { *((stream + stream::AT) as *mut u32) = first };
+    unsafe { *((stream + MemoryStream::AT) as *mut u32) = first };
     write_pieces(m, stream, &pieces)?;
     let expected = end as usize + inserts.iter().flat_map(|(_, runs)| runs).map(Vec::len).sum::<usize>();
     match position(m, stream)? as usize {
@@ -426,25 +421,25 @@ fn splice(m: Memory, stream: usize, inserts: &[(u32, Vec<Vec<u8>>)]) -> Result<(
 
 /// Where a memory stream stands: how many bytes were written into it.
 fn position(m: Memory, stream: usize) -> Result<u32> {
-    m.u32(stream + stream::AT)
+    m.u32(stream + MemoryStream::AT)
 }
 
 /// The bytes a memory stream holds from `from` to `to`: in its buffer up to
 /// its capacity, and past that in its growing part.
 fn read(m: Memory, stream: usize, from: u32, to: u32) -> Result<Vec<u8>> {
     let (from, to) = (from as usize, to as usize);
-    let capacity = m.u32(stream + stream::CAPACITY)? as usize;
+    let capacity = m.u32(stream + MemoryStream::CAPACITY)? as usize;
     let mut out = Vec::with_capacity(to.saturating_sub(from));
     let fixed = to.min(capacity);
     if from < fixed {
-        let buffer = m.ptr(stream + stream::BUFFER)?;
-        if buffer == 0 || (m.u32(stream + stream::KEPT)? as usize) < fixed {
+        let buffer = m.ptr(stream + MemoryStream::BUFFER)?;
+        if buffer == 0 || (m.u32(stream + MemoryStream::KEPT)? as usize) < fixed {
             return Err("the stream's buffer does not hold what was written".into());
         }
         out.extend(m.bytes(buffer + from, fixed - from)?);
     }
     if to > capacity {
-        let growing = m.ptr(stream + stream::GROWING)?;
+        let growing = m.ptr(stream + MemoryStream::GROWING)?;
         if growing == 0 {
             return Err("the stream holds more than its buffer and has no growing part".into());
         }
@@ -479,7 +474,7 @@ struct Writing {
     outputs: Vec<Mutex<Option<Result<Vec<u8>>>>>,
     /// Copies of the game's writer and stream, which each run's start from.
     writer: [u8; WRITER_SIZE],
-    stream_copy: [u8; stream::SIZE],
+    stream_copy: [u8; MemoryStream::SIZE],
     /// What the game's two static objects hold, which each thread of the
     /// pool's copies start from.
     holders: [u8; 2 * HOLDER_SIZE],
@@ -500,18 +495,19 @@ impl Writing {
         let stream = m.ptr(writer + WRITER_STREAM)?;
         // By the vtable's write, which a point checks.
         let vtable = m.ptr(stream)?;
-        if !MEMORY_STREAM.iter().any(|&v| vtable + STREAM_WRITE_SLOT == m.at(v + STREAM_WRITE_SLOT)) {
+        if !MEMORY_STREAM.iter().any(|&v| vtable + MemoryStream::WRITE_SLOT == m.at(v + MemoryStream::WRITE_SLOT)) {
             return Err("the writer's stream is not a memory stream".into());
         }
         let items = match which {
             Loop::Provinces => {
-                let count = ((m.u64(world + PROVINCE_LAST)?.wrapping_sub(m.u64(world + PROVINCE_FIRST)?) as i64 >> 3) as i32).max(0) as usize;
-                let array = m.ptr(world + PROVINCE_ARRAY)?;
-                (0..count).map(|i| array + i * PROVINCE_SIZE).collect::<Vec<_>>()
+                let count =
+                    ((m.u64(world + World::PROVINCE_SLOTS_END)?.wrapping_sub(m.u64(world + World::PROVINCE_SLOTS_BEGIN)?) as i64 >> 3) as i32).max(0) as usize;
+                let array = m.ptr(world + World::PROVINCES)?;
+                (0..count).map(|i| array + i * Province::SIZE).collect::<Vec<_>>()
             }
             Loop::Countries => {
                 let count = (m.call(m.vslot(world, COUNTRY_COUNT)?, &[world])? as i32).max(0) as usize;
-                let array = m.ptr(world + COUNTRY_ARRAY)?;
+                let array = m.ptr(world + World::ALL_COUNTRIES_BEGIN)?;
                 (0..count).map(|i| m.ptr(array + i * 8)).collect::<Result<Vec<_>>>()?
             }
         };
@@ -548,7 +544,7 @@ impl Writing {
             next: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
             writer: m.bytes(writer, WRITER_SIZE)?.try_into().unwrap(),
-            stream_copy: m.bytes(stream, stream::SIZE)?.try_into().unwrap(),
+            stream_copy: m.bytes(stream, MemoryStream::SIZE)?.try_into().unwrap(),
             holders,
             equals,
             mxcsr: mxcsr(),
@@ -592,22 +588,22 @@ impl Writing {
         let mut capacity = self.first_buffer;
         loop {
             let mut out: Vec<u8> = Vec::with_capacity(capacity);
-            let mut stream = Object::<{ stream::SIZE }>(self.stream_copy);
-            stream.set(stream::GROWING, 0usize);
-            stream.set(stream::BUFFER, out.as_mut_ptr() as usize);
-            stream.set(stream::KEPT, 0u32);
-            stream.set(stream::AT, 0u32);
-            stream.set(stream::CAPACITY, capacity as u32);
-            stream.set(stream::FULL, 0u8);
-            stream.set(stream::OWNS_BUFFER, 0u8);
-            stream.set(stream::OWNS_GROWING, 0u8);
+            let mut stream = Object::<{ MemoryStream::SIZE }>(self.stream_copy);
+            stream.set(MemoryStream::GROWING, 0usize);
+            stream.set(MemoryStream::BUFFER, out.as_mut_ptr() as usize);
+            stream.set(MemoryStream::KEPT, 0u32);
+            stream.set(MemoryStream::AT, 0u32);
+            stream.set(MemoryStream::CAPACITY, capacity as u32);
+            stream.set(MemoryStream::FULL, 0u8);
+            stream.set(MemoryStream::OWNS_BUFFER, 0u8);
+            stream.set(MemoryStream::OWNS_GROWING, 0u8);
             let mut writer = Object::<WRITER_SIZE>(self.writer);
             writer.set(WRITER_STREAM, stream.address());
             let depth: i32 = writer.get(WRITER_DEPTH);
             for &item in &self.items[items.clone()] {
                 self.write_item(m, writer.address(), item)?;
             }
-            if stream.get::<u8>(stream::FULL) != 0 {
+            if stream.get::<u8>(MemoryStream::FULL) != 0 {
                 capacity *= 2;
                 if capacity > MOST_BUFFER {
                     return Err(format!("a run of the {} writes more than {MOST_BUFFER} bytes", self.which.name()));
@@ -617,7 +613,7 @@ impl Writing {
             if writer.get::<i32>(WRITER_DEPTH) != depth {
                 return Err(format!("a run of the {} ends at another depth", self.which.name()));
             }
-            unsafe { out.set_len(stream.get::<u32>(stream::AT) as usize) };
+            unsafe { out.set_len(stream.get::<u32>(MemoryStream::AT) as usize) };
             return Ok(out);
         }
     }
@@ -626,7 +622,7 @@ impl Writing {
     fn write_item(&self, m: Memory, writer: usize, item: usize) -> Result<()> {
         match self.which {
             Loop::Provinces => {
-                let id = m.i32(item + PROVINCE_ID)?;
+                let id = m.i32(item + Province::ID)?;
                 if id == 0 {
                     return Ok(());
                 }
@@ -637,7 +633,7 @@ impl Writing {
                 m.call(m.vslot(item, WRITE_ITSELF)?, &[item, writer])?;
             }
             Loop::Countries => {
-                let tag = m.u64(item + COUNTRY_TAG)?;
+                let tag = m.u64(item + Country::TAG)?;
                 let mut key = Object::<0x20>([0; 0x20]);
                 TAG_STRING.call(&m, [key.address(), &tag as *const u64 as usize])?;
                 let written = WRITE_COUNTRY.call(&m, [writer, key.address(), item]);
@@ -808,7 +804,7 @@ pub fn replace_compare_points(points: &mut Vec<Point>) {
 
 fn points() -> Vec<Point> {
     vec![
-        Point::mid_hook(PROVINCES, "41 8b fd 49 8b 86 98 1c 00 00", "provinces' loop", &PROVINCES_HOOK).uses(&[PROVINCE_LAST]),
+        Point::mid_hook(PROVINCES, "41 8b fd 49 8b 86 98 1c 00 00", "provinces' loop", &PROVINCES_HOOK).uses(&[World::PROVINCE_SLOTS_END]),
         // The loop the framework writes as the game does: each province with
         // an id, `-id`, `=` and the province's own write.
         Point::keep(
@@ -822,10 +818,10 @@ fn points() -> Vec<Point> {
             "provinces' items",
         )
         .uses(&[
-            PROVINCE_FIRST,
-            PROVINCE_ARRAY,
-            PROVINCE_ID,
-            PROVINCE_SIZE,
+            World::PROVINCE_SLOTS_BEGIN,
+            World::PROVINCES,
+            Province::ID,
+            Province::SIZE,
             NUMBER as usize,
             EQUALS as usize,
             TOKEN_NAMES,
@@ -844,7 +840,7 @@ fn points() -> Vec<Point> {
              8b 06 49 8b ce ff 50 40 3b f8 7c ac",
             "countries' items",
         )
-        .uses(&[COUNTRY_COUNT, COUNTRY_ARRAY, COUNTRY_TAG]),
+        .uses(&[COUNTRY_COUNT, World::ALL_COUNTRIES_BEGIN, Country::TAG]),
         Point::keep(COUNTRIES_END, "48 8b ce e8 24 70 fb 00", "countries' loop ends"),
         Point::keep(TAG_STRING, "40 53 48 83 ec 20 33 c0 48 c7 41 18 0f 00 00 00", "tag as a string"),
         Point::keep(WRITE_COUNTRY, "48 89 5c 24 08 48 89 74 24 10 57 48 81 ec 30 02", "save writer writes a country"),
@@ -857,12 +853,12 @@ fn points() -> Vec<Point> {
         )
         .uses(&[WRITER_VTABLE, WRITER_STREAM]),
         Point::keep(
-            STREAM_WRITE,
+            MemoryStream::WRITE_FN,
             "40 57 41 54 41 56 41 57 48 83 ec 38 48 83 79 38 00 4d 8b f8 4c 63 71 50 4c 8b e2 48 8b f9 75 1c 48 63 51 4c 49 03 d0 49 3b d6 7e 10 c6 41 54 01",
             "memory stream writes",
         )
-        .uses(&[stream::GROWING, stream::CAPACITY, stream::AT, stream::FULL]),
-        Point::method(MEMORY_STREAM[1], STREAM_WRITE_SLOT, STREAM_WRITE, "other memory stream's write"),
+        .uses(&[MemoryStream::GROWING, MemoryStream::CAPACITY, MemoryStream::AT, MemoryStream::FULL]),
+        Point::method(MEMORY_STREAM[1], MemoryStream::WRITE_SLOT, MemoryStream::WRITE_FN, "other memory stream's write"),
         Point::replace(VALUE_HOLDER, "40 53 48 83 ec 20 65 48 8b 04 25 58 00 00 00 48", "save value holder", value_holder as Holder, &ORIGINAL_VALUE_HOLDER),
         Point::keep(VALUE_HOLDER_STORES, "39 05 7d cc 2f 02 7f 1b 48 89 1d 64 cc 2f 02 48 8d 05 4d cc 2f 02 c6 05 5e cc 2f 02 00", "save value holder stores")
             .uses(&[VALUE_OBJECT_GUARD, VALUE_OBJECT_VALUE, VALUE_OBJECT, VALUE_OBJECT_BYTE]),
@@ -915,8 +911,8 @@ mod tests {
     fn every_address_taken_is_checked() {
         let taken = [
             WRITER_VTABLE,
-            MEMORY_STREAM[0] + STREAM_WRITE_SLOT,
-            MEMORY_STREAM[1] + STREAM_WRITE_SLOT,
+            MEMORY_STREAM[0] + MemoryStream::WRITE_SLOT,
+            MEMORY_STREAM[1] + MemoryStream::WRITE_SLOT,
             TOKEN_NAMES,
             TOKENS_LAST,
             TOKENS_READY,
@@ -958,11 +954,11 @@ mod tests {
         assert_eq!(o.address() % 16, 0);
     }
 
-    /// In-process double-segment memory stream layout matching `native::objects::stream`
+    /// In-process double-segment memory stream layout matching `MemoryStream`
     /// so `read()` and `splice()` can be exercised directly across fixed + growing segments.
     struct FakeStream {
         vtable: Box<[usize; 16]>,
-        stream: Box<Object<{ stream::SIZE }>>,
+        stream: Box<Object<{ MemoryStream::SIZE }>>,
         fixed: Box<[u8]>,
         growing_buf: Vec<u8>,
         growing_hdr: Box<[usize; 3]>,
@@ -971,11 +967,11 @@ mod tests {
     extern "C" fn fake_stream_write(stream_ptr: usize, data_ptr: usize, len: usize) -> usize {
         unsafe {
             let bytes = std::slice::from_raw_parts(data_ptr as *const u8, len);
-            let at_ptr = (stream_ptr + stream::AT) as *mut u32;
-            let kept_ptr = (stream_ptr + stream::KEPT) as *mut u32;
-            let cap = *((stream_ptr + stream::CAPACITY) as *const u32) as usize;
-            let fixed = *((stream_ptr + stream::BUFFER) as *const usize) as *mut u8;
-            let growing = *((stream_ptr + stream::GROWING) as *const usize) as *mut usize;
+            let at_ptr = (stream_ptr + MemoryStream::AT) as *mut u32;
+            let kept_ptr = (stream_ptr + MemoryStream::KEPT) as *mut u32;
+            let cap = *((stream_ptr + MemoryStream::CAPACITY) as *const u32) as usize;
+            let fixed = *((stream_ptr + MemoryStream::BUFFER) as *const usize) as *mut u8;
+            let growing = *((stream_ptr + MemoryStream::GROWING) as *const usize) as *mut usize;
             let mut pos = *at_ptr as usize;
             for &b in bytes {
                 if pos < cap {
@@ -1002,16 +998,16 @@ mod tests {
     impl FakeStream {
         fn new(fixed_cap: usize, growing_cap: usize) -> Self {
             let mut vtable = Box::new([0usize; 16]);
-            vtable[STREAM_WRITE_SLOT / 8] = fake_stream_write as *const () as usize;
+            vtable[MemoryStream::WRITE_SLOT / 8] = fake_stream_write as *const () as usize;
             let fixed = vec![0u8; fixed_cap].into_boxed_slice();
             let mut growing_buf = vec![0u8; growing_cap];
             let g_start = growing_buf.as_mut_ptr() as usize;
             let growing_hdr = Box::new([g_start, g_start, g_start + growing_cap]);
-            let mut stream = Box::new(Object::<{ stream::SIZE }>([0; stream::SIZE]));
+            let mut stream = Box::new(Object::<{ MemoryStream::SIZE }>([0; MemoryStream::SIZE]));
             stream.set(0, vtable.as_ptr() as usize);
-            stream.set(stream::BUFFER, fixed.as_ptr() as usize);
-            stream.set(stream::CAPACITY, fixed_cap as u32);
-            stream.set(stream::GROWING, growing_hdr.as_ptr() as usize);
+            stream.set(MemoryStream::BUFFER, fixed.as_ptr() as usize);
+            stream.set(MemoryStream::CAPACITY, fixed_cap as u32);
+            stream.set(MemoryStream::GROWING, growing_hdr.as_ptr() as usize);
             Self { vtable, stream, fixed, growing_buf, growing_hdr }
         }
 

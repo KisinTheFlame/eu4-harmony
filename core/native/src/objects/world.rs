@@ -1,14 +1,16 @@
 //! Strongly typed handles for the campaign world (`CWorld`) and country
 //! manager (`CCountryManager`) singletons.
 use crate::{
-    layout::{self, NativeString, PtrCArray, PtrList, PtrVec, ValVec},
+    layout::{self, NativeString, PtrCArray, PtrList, PtrVec, StructVec, ValVec},
     memory::Memory,
     objects::{
+        application,
+        camera::Camera,
         campaign::{globals, Tag},
         country::Country,
         province::Province,
     },
-    points::Point,
+    points::{GameFunction, Point},
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
@@ -26,7 +28,7 @@ native_object! {
 native_object! {
     /// A game event definition.
     pub struct Event {
-        /// Numeric ID used in event logs and trigger counters.
+        /// Numeric event ID (`u32`), used in event logs and trigger counters.
         number: u32 @ 0x14,
         /// Event ID in script files (`std::string`, e.g. `flavor_fra.1`).
         sub name: NativeString @ 0x20,
@@ -76,7 +78,7 @@ native_object! {
 }
 
 native_object! {
-    /// The map manager's pause state (`campaign::pause`).
+    /// The map manager's pause state (`InGameIdler::PAUSE`).
     pub struct PauseState {
         /// Nonzero when the player (or remote control/extension) paused the game.
         mut player_paused: bool @ 0x48,
@@ -141,12 +143,86 @@ native_object! {
         minimap: usize @ 0x10e0,
         /// Panel button strip (`floating_buttons` window pointer).
         panel_buttons: usize @ 0x1198,
+        /// Active map camera (`CCamera*`).
+        camera: Option<Camera> @ 0x1200,
         /// Nonzero when returning to the main menu on the next frame.
         r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.
         menu: usize @ 0x12f0,
         /// Diplomatic message icon holder (`gui::message_icon_holder`).
         message_icon_holder: usize @ 0x1400,
+    }
+}
+
+impl InGameIdler {
+    /// The application, as every idler keeps it.
+    pub const APPLICATION: usize = application::idler::APPLICATION;
+    /// Vtable offset of the refresh method.
+    pub const REFRESH: usize = 0xc8;
+    /// Vtable offset of the method returning the session ([`super::GameSession`]).
+    pub const SESSION: usize = 0x80;
+    /// Vtable offset of `CInGameIdler::ShowEvent`.
+    pub const SHOW_EVENT: usize = 0x108;
+    /// Vtable offset of a popup window's `Update` method answering whether it stays.
+    pub const POPUP_UPDATE: usize = 0x18;
+    /// Session-scoped interface windows allocated by rebuild (`0x81af10`) and
+    /// never freed by `CInGameIdler`'s destructor.
+    pub const SESSION_WINDOWS: [usize; 19] =
+        [0x12e0, 0x558, 0x1450, 0x11b8, 0x11b0, 0x1b80, 0x5ba0, 0x1280, 0x1288, 0x1290, 0x1270, 0x1278, 0x12c0, 0x12a8, 0x12b0, 0x1228, 0x1230, 0x1408, 0x1458];
+    /// Releases the outliner: `(outliner)`.
+    pub const LET_OUTLINER_GO: GameFunction<1> = GameFunction::at(0x81dc30);
+    /// Releases the map modes panel: `(panel)`.
+    pub const LET_MAP_MODES_GO: GameFunction<1> = GameFunction::at(0x81de20);
+    /// `(map_manager, window)`: removes a window from [`Self::WINDOWS`].
+    pub const TAKE_WINDOW_OFF: GameFunction<2> = GameFunction::at(0x6ecc80);
+    /// Session-scoped objects released via dedicated teardown functions.
+    pub const SESSION_OBJECTS: [(usize, GameFunction<1>); 2] = [(0x1418, Self::LET_OUTLINER_GO), (0x2448, Self::LET_MAP_MODES_GO)];
+    /// Byte size of [`Self::MESSAGE_ICON_HOLDER`].
+    pub const MESSAGE_ICON_HOLDER_SIZE: usize = 0x7000;
+}
+
+native_object! {
+    /// The campaign's achievements manager (`globals::ACHIEVEMENTS`).
+    pub struct Achievements {
+        /// Nonzero when the startup game checksum matches vanilla (`u8`).
+        vanilla_game_checksum: bool @ 0x02,
+        /// Achievements still earnable in this campaign (`std::vector<i16>`).
+        sub when_possible: ValVec<i16> @ 0x38,
+        /// Completed achievements (`std::vector<i16>`).
+        sub completed: ValVec<i16> @ 0x50,
+        /// Expected player tag for achievement eligibility (`Tag`).
+        player_tag: Tag @ 0x80,
+        /// Achievements saved while ineligible (`std::vector<i16>`).
+        sub when_not: ValVec<i16> @ 0x88,
+    }
+}
+
+impl Achievements {
+    /// Offsets of all three achievement ID vectors on [`Achievements`].
+    pub const LISTS: [usize; 3] = [Self::WHEN_POSSIBLE, Self::WHEN_NOT, Self::COMPLETED];
+    /// Empty country tag (`"---\0\0\0\0\0"`) written into [`Self::PLAYER_TAG`] at reset.
+    pub const EMPTY_PLAYER_TAG: u64 = u64::from_le_bytes(*b"---\0\0\0\0\0");
+
+    /// Reads the live global achievements manager pointer from [`globals::ACHIEVEMENTS`].
+    #[inline]
+    pub fn current(m: &Memory) -> Result<Option<Self>> {
+        Ok(Self::from_addr(m.ptr(m.at(globals::ACHIEVEMENTS))?))
+    }
+}
+
+native_object! {
+    /// Stack-built in-game load request (`0x50` bytes).
+    pub struct LoadRequest (size = 0x50) {
+        /// Save name without `.eu4` (`std::string`).
+        sub name: NativeString @ 0x00,
+        /// Subfolders below `save games` (`std::vector<std::string>`).
+        sub folders: StructVec<NativeString> @ 0x20,
+        /// Active map manager (`CInGameIdler*`).
+        map_manager: Option<InGameIdler> @ 0x38,
+        /// Nonzero when loading from Steam Cloud.
+        cloud: bool @ 0x40,
+        /// Context pointer returned by `0x8bf160` (may be null).
+        context: usize @ 0x48,
     }
 }
 
@@ -270,12 +346,22 @@ native_object! {
         countries: usize @ 0x1d08,
         /// Number of active countries in [`Self::COUNTRIES`] (`i32`).
         countries_count: i32 @ 0x1d14,
+        /// Per-country human-player flags (`std::vector<i32>`, indexed by country tag index).
+        sub humans: ValVec<i32> @ 0x1d48,
+        /// Date of the player's last alliance-family offer (`i32`).
+        mut alliance_offer_date: i32 @ 0x1d90,
+        /// Sender tag of the player's last alliance-family offer (`Tag`, unaligned).
+        mut alliance_offer_from: Tag @ 0x1d94,
+        /// Date of the player's last peace offer (`i32`).
+        mut peace_offer_date: i32 @ 0x1d9c,
+        /// Sender tag of the player's last peace offer (`Tag`).
+        mut peace_offer_from: Tag @ 0x1da0,
         /// Current game date in hours since 5000 BC (`i32`, `docs/game/day/dates.md`).
         date: i32 @ 0x1dd0,
         /// Nonzero once the player chose to play past [`globals::END_DATE`].
         mut play_on: bool @ 0x1dd8,
-        /// Seconds accumulated since the last posted `DailyTick`.
-        mut day_accumulator: f32 @ 0x1df8,
+        /// Frame-time accumulator (`f32` seconds since last posted `DailyTick`).
+        day_accumulator: f32 @ 0x1df8,
         /// The in-game map manager / idler (`CInGameIdler*`).
         map_manager: Option<InGameIdler> @ 0x1e00,
         /// Current game speed (`0` for speed 1 .. `4` for speed 5).

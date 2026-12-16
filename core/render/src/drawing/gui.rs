@@ -15,7 +15,7 @@ use eu4_harmony_core_native::{
             classes::CONTAINER as WINDOW,
             text_renderer::{CLIP_ENABLED as CLIPPED, CLIP_RECT as SCISSOR},
         },
-        text::text_texture::CLASS as TEXT,
+        TextTexture,
     },
     points::Point,
 };
@@ -74,7 +74,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1550b20, "0f b7 81 bc 01 00 00 c3", "read only icon or label visual state"),
         Point::keep(0x1550af0, "f3 0f 10 81 b8 01 00 00 c3", "read only icon or label animation time"),
     ];
-    for class in [TEXT, ICON] {
+    for class in [TextTexture::CLASS, ICON] {
         points.push(Point::method(class, STATE, 0x1550b20, "icon or label visual state"));
         points.push(Point::method(class, TIME, 0x1550af0, "icon or label animation time"));
     }
@@ -262,12 +262,12 @@ impl<F: FnMut(&Command)> Batch<F> {
             self.counts.containers += 1;
             return;
         }
-        if matches!(class, SPRITE | ICON | TEXT) {
+        if matches!(class, SPRITE | ICON | TextTexture::CLASS) {
             // Only these getters are verified reads without side effects.
             // Rejected paths are safe to run in full after draining.
             let Visual { state, time } = visual(node);
             let pose = Pose { state, time, transform: unsafe { *((node + TRANSFORM) as *const [f32; 16]) } };
-            let packet = if class == TEXT {
+            let packet = if class == TextTexture::CLASS {
                 text::capture(m, node, target, &pose).map(Packet::Text)
             } else {
                 sprite::capture(m, node, target, &pose).map(Packet::Sprite)
@@ -276,8 +276,8 @@ impl<F: FnMut(&Command)> Batch<F> {
                 self.push(Command { clip, packet });
                 return;
             }
-            self.counts.native_text += usize::from(class == TEXT);
-            self.counts.native_sprites += usize::from(class != TEXT);
+            self.counts.native_text += usize::from(class == TextTexture::CLASS);
+            self.counts.native_sprites += usize::from(class != TextTexture::CLASS);
         }
         self.native(m, target, node, table, clip);
     }

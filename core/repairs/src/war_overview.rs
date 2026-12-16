@@ -40,8 +40,9 @@ use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        campaign::{functions::COUNTRY_NAME, geometry, province, Tag},
+        campaign::{functions::COUNTRY_NAME, Tag},
         gui::window,
+        Province, ProvinceGeometry,
     },
     points::{Function, Point},
 };
@@ -382,11 +383,11 @@ fn read_battles(m: &Memory, head: usize, column: BattleSortColumn) -> eu4_harmon
             if prov == 0 {
                 return Err("null battle province".into());
             }
-            let geom = m.ptr(prov + province::GEOMETRY)?;
+            let geom = m.ptr(prov + Province::GEOMETRY)?;
             if geom == 0 {
                 return Err("null battle province geometry".into());
             }
-            (m.u8(geom + geometry::TERRAIN)? & geometry::LAND) != 0
+            (m.u8(geom + ProvinceGeometry::TERRAIN)? & ProvinceGeometry::LAND) != 0
         } else {
             false
         };
@@ -565,7 +566,7 @@ pub(super) fn points() -> Vec<Point> {
             "48 8d 48 18 49 0f 44 c8 48 8b 01 48 8b 88 10 01 00 00 48 8b 41 28 f6 80 28 02 00 00 08",
             "war battle item land-or-naval terrain check",
         )
-        .uses(&[BATTLE_PTR, BATTLE_RESULT_PROVINCE, province::GEOMETRY, geometry::TERRAIN, geometry::LAND as usize]),
+        .uses(&[BATTLE_PTR, BATTLE_RESULT_PROVINCE, Province::GEOMETRY, ProvinceGeometry::TERRAIN, ProvinceGeometry::LAND as usize]),
         Point::keep(
             0x1498fa4usize,
             "49 8d 48 18 48 8b 10 48 81 c2 18 01 00 00",

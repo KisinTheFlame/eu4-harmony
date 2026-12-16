@@ -2,11 +2,7 @@
 //! correction. Preserve the native shader clock, animation origin, colors
 //! and matrix together, even for controls that move between updates.
 use super::{backend::Backend, Pose, Target, NO_OP};
-use eu4_harmony_core_native::{
-    memory::Memory,
-    objects::text::text_texture::{self, DIRTY},
-    points::Point,
-};
+use eu4_harmony_core_native::{memory::Memory, objects::TextTexture, points::Point};
 use std::cell::Cell;
 
 const MESH: usize = 0x298;
@@ -16,14 +12,14 @@ const CONSTANTS: usize = 0x2349698;
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x1550971, "49 8b e9", "save the text transform from R9 in RBP"),
-        Point::method(super::TEXT, 0xc0, NO_OP, "empty pre-draw text method"),
+        Point::method(TextTexture::CLASS, 0xc0, NO_OP, "empty pre-draw text method"),
         Point::keep(0x1550a91, "4c 8b 0d 00 8c df 00", "text constant buffer").uses(&[CONSTANTS]),
         Point::keep(0x14dc811, "ba 70 00 00 00 48 8b 8f 88 00 00 00 ff d0 48 89 05 72 ce e6 00", "text constant buffer size").uses(&[0x70, CONSTANTS]),
         Point::keep(0x1550ab6, "48 89 6c 24 20 e8 80 0d 00 00", "pass the saved transform as the fifth argument to text mesh preparation"),
         Point::keep(0x1551863, "4d 8b f9 49 8b f0 48 8b fa 48 8b d9 48 83 b9 78 02 00 00 00 75 32", "text buffer, effect, context and node")
-            .uses(&[text_texture::TEXTURE]),
+            .uses(&[TextTexture::TEXTURE]),
         Point::keep(0x15518b2, "48 8b 95 00 01 00 00 48 8d 4d c0", "text transform argument").uses(&[TRANSFORM_ARG as usize]),
-        Point::mid_hook(text_texture::CONSTANTS_READY, "49 8b d7 48 8b cf", "take the completed text constants before upload", &CAPTURE),
+        Point::mid_hook(TextTexture::CONSTANTS_READY, "49 8b d7 48 8b cf", "take the completed text constants before upload", &CAPTURE),
         Point::keep(0x1551aac, "48 8b 46 20", "text sampler array").uses(&[0x20]),
         Point::keep(0x1551ad6, "48 8b 56 08", "text blend state").uses(&[8]),
         Point::keep(0x1551ae3, "48 8b 16", "text shaders"),
@@ -66,7 +62,7 @@ impl Packet {
         Some(Self {
             buffer,
             constants,
-            texture: m.ptr(node + text_texture::TEXTURE).ok()?,
+            texture: m.ptr(node + TextTexture::TEXTURE).ok()?,
             sampler: if samplers == 0 { 0 } else { m.ptr(samplers).ok()? },
             blend: m.ptr(effect + 8).ok()?,
             shaders: m.ptr(effect).ok()?,
@@ -103,7 +99,7 @@ thread_local! {
 pub(super) fn capture(m: &Memory, node: usize, target: &Target, pose: &Pose) -> Option<Packet> {
     // Only this branch can run before the preceding commands have drained:
     // no clock restart, texture creation, scene switch or mesh rebuild.
-    if TRANSFORM.get() != 0 || m.u8(node + DIRTY).ok()? != 0 || m.ptr(node + text_texture::TEXTURE).ok()? == 0 {
+    if TRANSFORM.get() != 0 || m.u8(node + TextTexture::DIRTY).ok()? != 0 || m.ptr(node + TextTexture::TEXTURE).ok()? == 0 {
         return None;
     }
     // Use the address of this call's pose only as an identity. A nested
@@ -151,7 +147,7 @@ mod tests {
         expected[24] = 15.25f32.to_bits();
         expected[25] = 10.5f32.to_bits();
         let packet = {
-            let node = Object::new(0x300).u64(text_texture::TEXTURE, 11).u32(MESH, 4).u64(MESH + 0x10, 55).u64(MESH + 0x18, 66).u32(MESH + 0x20, 5);
+            let node = Object::new(0x300).u64(TextTexture::TEXTURE, 11).u32(MESH, 4).u64(MESH + 0x10, 55).u64(MESH + 0x18, 66).u32(MESH + 0x20, 5);
             let effect = Object::new(0x28).u64(0, 22).u64(8, 33).points_to(0x20, Object::new(8).u64(0, 44));
             let words = expected;
             Packet::read(&m, node.at(), effect.at(), buffer.at(), words.as_ptr() as usize).unwrap()
@@ -171,7 +167,7 @@ mod tests {
     #[test]
     fn empty_mesh_keeps_state_and_unexpected_constant_count_refuses_capture() {
         let m = Memory { base: 0 };
-        let node = Object::new(0x300).u64(text_texture::TEXTURE, 11);
+        let node = Object::new(0x300).u64(TextTexture::TEXTURE, 11);
         let effect = Object::new(0x28).u64(0, 22).u64(8, 33);
         let buffer = Object::new(4);
         let words = [42u32; 28];
@@ -196,9 +192,9 @@ mod tests {
         let target = Target { graphics: 0, context: 0 };
         let pose = Pose { transform: [0.; 16], time: 0., state: 1 };
         assert!(capture(&m, node.as_ptr() as usize, &target, &pose).is_none());
-        node[text_texture::TEXTURE] = 1;
-        node[DIRTY] = 1;
+        node[TextTexture::TEXTURE] = 1;
+        node[TextTexture::DIRTY] = 1;
         assert!(capture(&m, node.as_ptr() as usize, &target, &pose).is_none());
-        assert_eq!(node[DIRTY], 1);
+        assert_eq!(node[TextTexture::DIRTY], 1);
     }
 }

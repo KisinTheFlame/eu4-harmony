@@ -12,7 +12,7 @@
 //! nothing changed. Done anywhere else, each would be a crossing, which holds
 //! the frame prepared back to the next update: from the commands' step before
 //! a day, through the whole day.
-use super::{drawing_on, on_sim_work, APP, APP_IDLER, APP_MAP};
+use super::{drawing_on, on_sim_work, APP, APP_IDLER};
 use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -21,7 +21,7 @@ use eu4_harmony_core_native::objects::{
         functions::{SCOPE_COPY, SCOPE_DESTROY, SHOW_EVENT},
         globals::WORLD,
     },
-    World,
+    Application, Camera, InGameIdler, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
 use std::collections::HashMap;
@@ -177,11 +177,11 @@ pub(super) fn points() -> Vec<Point> {
             "post-save dialog hide and camera unlock body",
         )
         .uses(&[
-            eu4_harmony_core_native::objects::campaign::map_manager::MENU,
+            InGameIdler::MENU,
             SAVE_DIALOG_GUI,
             SAVE_DIALOG_HIDE,
-            super::IDLER_CAMERA,
-            eu4_harmony_core_native::objects::camera::camera::LOCKED,
+            InGameIdler::CAMERA,
+            Camera::LOCKED,
         ]),
         Point::keep(SAVE_POST_SKIP, "48 8d 4d d8 e8 c2 8d ac ff", "post-save cleanup resume"),
         Point::replace(
@@ -1040,7 +1040,7 @@ pub(super) fn done(m: &Memory) {
             0
         }
     };
-    let map = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_MAP)) {
+    let map = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::MAP)) {
         Ok(v) => v,
         Err(e) => {
             log_once!("drawing deferred: cannot read current map in done(): {e}");
@@ -1093,14 +1093,14 @@ pub(super) fn done(m: &Memory) {
             Deferred::SavePostUi { interface: of } if of == interface => {
                 if let Ok(is_in_game_fn) = m.vslot(of, IDLER_IS_IN_GAME_SLOT) {
                     if m.call(is_in_game_fn, &[of]).is_ok_and(|r| (r as u8) != 0) {
-                        if let Some(dialog) = m.ptr(of + eu4_harmony_core_native::objects::campaign::map_manager::MENU).ok().filter(|&p| p != 0) {
+                        if let Some(dialog) = m.ptr(of + InGameIdler::MENU).ok().filter(|&p| p != 0) {
                             let elem = dialog + SAVE_DIALOG_GUI;
                             if let Ok(hide_fn) = m.vslot(elem, SAVE_DIALOG_HIDE) {
                                 let _ = m.call(hide_fn, &[elem]);
                             }
                         }
-                        if let Some(camera) = m.ptr(of + super::IDLER_CAMERA).ok().filter(|&p| p != 0) {
-                            let _ = m.write(camera + eu4_harmony_core_native::objects::camera::camera::LOCKED, &[0]);
+                        if let Some(camera) = m.ptr(of + InGameIdler::CAMERA).ok().filter(|&p| p != 0) {
+                            let _ = m.write(camera + Camera::LOCKED, &[0]);
                         }
                     }
                 }

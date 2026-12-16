@@ -348,7 +348,7 @@ pub mod sprite_type {
 }
 
 /// What holds the diplomatic message icons, at the map manager's
-/// `campaign::map_manager::MESSAGE_ICON_HOLDER`.
+/// `InGameIdler::MESSAGE_ICON_HOLDER`.
 pub mod message_icon_holder {
     /// The icons, a [`super::super::list`] of [`super::message_icon`]s.
     pub const ICONS: usize = 0x4c78;
@@ -390,10 +390,10 @@ pub mod diplomacy_dialog {
     pub const MARK: usize = 0x1c0;
     pub const MARK_CONTEXT: usize = 0x1c8;
     pub const MARK_FUNCTION: usize = 0x1d0;
-    /// Its own copy of the diplomatic action (`diplomacy::action`).
+    /// Its own copy of the diplomatic action ([`super::super::DiplomaticAction`]).
     pub const ACTION: usize = 0x238;
     /// How long one about an action takes an answer: up to this many months
-    /// after the action was made (`diplomacy::action::MADE`), as
+    /// after the action was made ([`super::super::DiplomaticAction::MADE`]), as
     /// its check ([`super::dialog::VALID`]) adds them with the game's own
     /// adding of months (0x14c8030); after that the check declines it.
     pub const ANSWER_MONTHS: usize = 2;
@@ -707,7 +707,7 @@ pub fn points() -> Vec<Point> {
         // Offers (docs/game/diplomacy/questions-and-offers.md). Switching map modes
         // hides every message icon.
         Point::keep(0x8221aausize, "48 8b 9e 00 14 00 00 48 8b 9b 78 4c 00 00", "message icons")
-            .uses(&[campaign::map_manager::MESSAGE_ICON_HOLDER, message_icon_holder::ICONS]),
+            .uses(&[super::InGameIdler::MESSAGE_ICON_HOLDER, message_icon_holder::ICONS]),
         // A clicked icon hands its dialog to the open dialogs and is done.
         Point::keep(0x10807a6usize, "48 8b 89 00 1e 00 00 e8 5e c5 66 ff 48 c7 43 20 00 00 00 00 c6 83 40 01 00 00 01", "message icon clicked")
             .uses(&[message_icon::DIALOG, message_icon::DONE]),
@@ -729,7 +729,7 @@ pub fn points() -> Vec<Point> {
             "48 89 5c 24 18 55 56 57 48 83 ec 30 48 8b f9 48 8b b1 38 02 00 00 48 89 74 24 20 8b 6e 34 89 6c 24 28 c7 46 34 02 00 00 00",
             "action dialog accept",
         )
-        .uses(&[diplomacy_dialog::ACTION, super::diplomacy::action::STATE]),
+        .uses(&[diplomacy_dialog::ACTION, super::DiplomaticAction::STATE]),
         // Adding months (docs/game/day/dates.md), which the offers do as it
         // does: a year for each twelve, then the rest through the months.
         Point::keep(ADD_MONTHS, "85 d2 0f 84 e4 00 00 00 48 89 74 24 20 57 48 83 ec 20 8b fa 48 89 5c 24 30 b8 ab aa aa 2a", "adding months"),
@@ -739,7 +739,7 @@ pub fn points() -> Vec<Point> {
         // The main menu (docs/game/interface/main-menu.md). The continue box: single
         // player, then the setup shown and found among the pages.
         Point::keep(0x10ef62eusize, "c6 80 10 09 00 00 01 48 8b 05 3c 08 25 01 44 89 b0 7c 74 00 00 c7 80 b4 23 00 00 01 00 00 00", "continue box mode")
-            .uses(&[main_menu::CONTINUING, campaign::globals::WORLD, campaign::world::MULTIPLAYER, campaign::world::SETUP]),
+            .uses(&[main_menu::CONTINUING, campaign::globals::WORLD, super::World::MULTIPLAYER, super::World::SETUP]),
         Point::keep(0x10ef66eusize, "48 8b 80 e8 08 00 00 48 8b 48 18 4c 8d 61 d8", "continue box setup page")
             .uses(&[main_menu::PAGES, main_menu::SETUP_PAGE as usize * 8]),
         // `-start_tag`: the main menu's frame shows the setup.

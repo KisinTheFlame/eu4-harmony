@@ -7,13 +7,12 @@ use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-        campaign,
-        diplomacy::action,
-        gui::{
-            classes as gui_classes, dialog, diplomacy_dialog as diplomacy, element, functions as gui_functions, message_icon as icon, message_icon_holder,
-            text_box, window as gui_window,
-        },
-    };
+    gui::{
+        classes as gui_classes, dialog, diplomacy_dialog as diplomacy, element, functions as gui_functions, message_icon as icon, message_icon_holder,
+        text_box, window as gui_window,
+    },
+    DiplomaticAction, InGameIdler,
+};
 use eu4_harmony_remote::{
     offers::{args, Offer},
     CountryTag, Date,
@@ -100,7 +99,7 @@ fn listed(m: &Memory, ctx: &Ctx) -> GResult<Vec<Held>> {
 fn held(m: &Memory, ctx: &Ctx) -> GResult<Vec<Held>> {
     let manager = map_manager(m, ctx)?;
     let mut dialogs = Vec::new();
-    let holder = m.ptr(manager + campaign::map_manager::MESSAGE_ICON_HOLDER)?;
+    let holder = m.ptr(manager + InGameIdler::MESSAGE_ICON_HOLDER)?;
     if holder != 0 {
         for icon in containers::items(m, holder + message_icon_holder::ICONS, containers::MOST)? {
             let dialog = m.ptr(icon + icon::DIALOG)?;
@@ -109,19 +108,19 @@ fn held(m: &Memory, ctx: &Ctx) -> GResult<Vec<Held>> {
             }
         }
     }
-    dialogs.extend(containers::items(m, manager + campaign::map_manager::OPEN_DIALOGS, containers::MOST)?.into_iter().map(|dialog| (dialog, None)));
+    dialogs.extend(containers::items(m, manager + InGameIdler::OPEN_DIALOGS, containers::MOST)?.into_iter().map(|dialog| (dialog, None)));
     let mut out: Vec<Held> = Vec::new();
     for (dialog, icon) in dialogs {
         if m.u8(dialog + dialog::DONE)? != 0 || !is_about_action(m, dialog)? {
             continue;
         }
         let action = m.ptr(dialog + diplomacy::ACTION)?;
-        if action == 0 || m.i32(action + action::STATE)? != 0 || Tag(m.u64(action + action::TO)?).index() != ctx.player.index() {
+        if action == 0 || m.i32(action + DiplomaticAction::STATE)? != 0 || Tag(m.u64(action + DiplomaticAction::TO)?).index() != ctx.player.index() {
             continue;
         }
-        let id = m.u32(action + action::ID)?;
+        let id = m.u32(action + DiplomaticAction::ID)?;
         if !out.iter().any(|w| w.id == id) {
-            out.push(Held { dialog, icon, action, id, made: m.i32(action + action::MADE)? });
+            out.push(Held { dialog, icon, action, id, made: m.i32(action + DiplomaticAction::MADE)? });
         }
     }
     Ok(out)
@@ -140,7 +139,7 @@ fn read(m: &Memory, w: &Held) -> GResult<Offer> {
     let window = m.ptr(w.dialog + dialog::WINDOW)?;
     Ok(Offer {
         id: w.id,
-        from: CountryTag(Tag(m.u64(w.action + action::FROM)?).letters()),
+        from: CountryTag(Tag(m.u64(w.action + DiplomaticAction::FROM)?).letters()),
         date: Date(w.made),
 
         title: text(m, window, "Title")?,
@@ -215,7 +214,7 @@ mod tests {
         buffers::{self, Image, Object},
         Caller, Fail,
     };
-    use eu4_harmony_core_native::objects::gui::message_icon_holder;
+    use eu4_harmony_core_native::objects::{campaign::classes, gui::message_icon_holder, World};
     use std::cell::RefCell;
 
     /// A dialog the game's own check no longer lets be answered, in a byte
@@ -263,7 +262,8 @@ mod tests {
             .u64(dialog::VALID, valid as *const () as u64);
         let ven = Tag(u64::from_le_bytes(*b"VEN\0\0\0\0\0"));
         let dialog = |id: u32, to: Tag, stale: bool| {
-            let action = Object::new(action::ID + 4).u64(action::FROM, tur().0).u64(action::TO, to.0).u32(action::ID, id);
+            let action =
+                Object::new(DiplomaticAction::ID + 4).u64(DiplomaticAction::FROM, tur().0).u64(DiplomaticAction::TO, to.0).u32(DiplomaticAction::ID, id);
             let dialog = Object::new(diplomacy::ACTION + 8).u64(0, vtable.at() as u64).u8(STALE, stale.into());
             let at = dialog.at() as u64;
             dialog
@@ -277,11 +277,11 @@ mod tests {
         let icon = Object::new(icon::DONE + 8).points_to(icon::DIALOG, held);
         let icon_at = icon.at();
         let holder = Object::new(message_icon_holder::ICONS + 0x18).list(message_icon_holder::ICONS, vec![(icon, false)]);
-        let manager = Object::new(campaign::map_manager::MESSAGE_ICON_HOLDER + 8)
-            .u64(0, m.at(campaign::classes::MAP_MANAGER) as u64)
-            .points_to(campaign::map_manager::MESSAGE_ICON_HOLDER, holder)
-            .list(campaign::map_manager::OPEN_DIALOGS, vec![(open, false), (stale, false), (elsewhere, false)]);
-        let world = Object::new(campaign::world::MAP_MANAGER + 8).points_to(campaign::world::MAP_MANAGER, manager);
+        let manager = Object::new(InGameIdler::MESSAGE_ICON_HOLDER + 8)
+            .u64(0, m.at(classes::MAP_MANAGER) as u64)
+            .points_to(InGameIdler::MESSAGE_ICON_HOLDER, holder)
+            .list(InGameIdler::OPEN_DIALOGS, vec![(open, false), (stale, false), (elsewhere, false)]);
+        let world = Object::new(World::MAP_MANAGER + 8).points_to(World::MAP_MANAGER, manager);
         let country = Object::country(byz(), 0);
         let countries = Object::countries(&[&country]);
         let session = buffers::session(m, world.at(), byz(), country.at(), countries.at(), Caller::Remote(As::Player));

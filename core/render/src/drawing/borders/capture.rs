@@ -3,12 +3,12 @@
 use super::classify::{Inputs, Province as Mark};
 use super::segments::Segments;
 use super::{GEOMETRY_EPOCH, RECORDS};
-use crate::drawing::{map, APP, APP_MAP, FRAME_DRAWN, PDX_MAP};
+use crate::drawing::{map, APP, FRAME_DRAWN, PDX_MAP};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::globals::MAP;
-use eu4_harmony_core_native::objects::{InGameIdler, Map, Province, World};
+use eu4_harmony_core_native::objects::{Application, InGameIdler, Map, Province, World};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use std::sync::atomic::Ordering;
 
@@ -104,7 +104,7 @@ impl Snapshot {
         if count == 0 || first != world.provinces(m)? {
             return Err("border province arrays disagree".into());
         }
-        let graphical_map = m.ptr(m.ptr(m.at(APP))? + APP_MAP)?;
+        let graphical_map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
         let layer = m.ptr(graphical_map + PDX_MAP)?.checked_add(BORDERS).ok_or("invalid border layer")?;
         self.geometry = Some(GEOMETRY_EPOCH.load(Ordering::Acquire));
         // The four explicit refresh routes still run in place. Move only the
