@@ -5997,6 +5997,7 @@
 "0x141548a" = { kind = "code", name = "query the ordinary tooltip hit", notes = ["game/interface/panel-entry-text.md"] }
 "0x141548f" = { kind = "code", name = "ordinary tooltip hit return", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415494" = { kind = "code", name = "read the previous tooltip target", notes = ["game/interface/panel-entry-text.md"] }
+"0x14154b0" = { kind = "code", name = "truncate the tooltip hit time to whole seconds", notes = ["game/interface/panel-entry-text.md"] }
 "0x14154ba" = { kind = "code", name = "initialize both tooltip strings and placement flags", notes = ["game/interface/panel-entry-text.md"] }
 "0x14154ec" = { kind = "code", name = "begin tooltip provider selection", notes = ["game/interface/panel-entry-text.md"] }
 "0x14154f3" = { kind = "code", name = "check the tooltip hit before asking a provider", notes = ["game/interface/panel-entry-text.md"] }
@@ -6011,15 +6012,23 @@
 "0x1415816" = { kind = "code", name = "branch to ordinary tooltip placement", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415997" = { kind = "code", name = "apply the tooltip's horizontal offset", notes = ["game/interface/panel-entry-text.md"] }
 "0x14159d2" = { kind = "code", name = "the tooltip's place worked out", notes = ["game/interface/frame-lifecycle.md", "game/interface/panel-entry-text.md"] }
+"0x1415a5b" = { kind = "code", name = "save the original main tooltip string", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415a7e" = { kind = "code", name = "save the original delayed tooltip string", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415abd" = { kind = "code", name = "save the tooltip hit", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415acf" = { kind = "code", name = "release temporary tooltip strings", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415bf0" = { kind = "function", name = "prepare the final tooltip content", notes = ["game/interface/main-menu.md", "game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
+"0x1415c08" = { kind = "code", name = "establish the tooltip text frame and save the owner", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415c4b" = { kind = "code", name = "read the clock before expanding the tooltip", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415c8f" = { kind = "code", name = "copy the separator for delayed tooltip text", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415d2c" = { kind = "code", name = "clear the tooltip change flag", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415d40" = { kind = "code", name = "compare the selected tooltip text with the cached text", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415e1a" = { kind = "code", name = "count the standalone tooltip editor", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415eb4" = { kind = "code", name = "set the tooltip editor byte limit", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415ee4" = { kind = "code", name = "calculate the tooltip editor width", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415f33" = { kind = "code", name = "insert tooltip text into the editor", notes = ["game/interface/panel-entry-text.md"] }
 "0x141631e" = { kind = "code", name = "read the editor count on tooltip cleanup", notes = ["game/interface/panel-entry-text.md"] }
 "0x1416326" = { kind = "code", name = "store the decremented editor count", notes = ["game/interface/panel-entry-text.md"] }
+"0x1416425" = { kind = "code", name = "release the selected tooltip string", notes = ["game/interface/panel-entry-text.md"] }
 "0x14164a0" = { kind = "function", name = "offset the tooltip and keep it wholly on screen", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1417b90" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
 "0x1418e70" = { kind = "function", notes = ["game/military/units.md", "game/provinces/trade-range-and-naval-supply.md"] }

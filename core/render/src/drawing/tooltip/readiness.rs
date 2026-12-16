@@ -1,6 +1,6 @@
 //! Check the exact objects that the tooltip editor and the composed text
 //! node will use. Never call a provider or ask a font to load missing data.
-use super::{AlertTooltip, TOOLTIPS_WINDOW, WINDOW_GUI};
+use super::{TOOLTIPS_WINDOW, WINDOW_GUI};
 use crate::drawing::caption_flag_ready;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -26,7 +26,6 @@ const EDITOR_LIMIT: usize = 1_000_000;
 // Each hard wrap asks both the game and ICU about a suffix. Bound their
 // combined input even for a mod with many overlong lines in one tooltip.
 const FIT_BUDGET: usize = 16 * 1024;
-const SEPARATOR: &[u8] = b"\n--------------\n";
 const ACTIVE: usize = 0x120;
 const RECOMPOSE: usize = 0x2d8;
 const FONT_COLORS: usize = 0x980;
@@ -112,25 +111,33 @@ pub(super) fn holder(m: &Memory, owner: usize) -> Result<Option<usize>> {
     Ok((node != 0 && m.ptr(node)? == m.at(TextTexture::CLASS)).then_some(holder))
 }
 
-pub(super) fn ready(m: &Memory, holder: usize, content: &AlertTooltip) -> Result<bool> {
-    let node = m.ptr(holder + WINDOW_GUI)?;
-    if m.u8(node + TextTexture::FORMATTING)? == 0 {
-        return Ok(false);
-    }
+pub(super) fn font(m: &Memory, holder: usize) -> Result<Option<usize>> {
     // 0x1415bf0 looks up the editor's font by name but sets the color
     // through the cached font. A miss can log and substitute another font.
     let graphics = m.ptr(holder + GRAPHICS)?;
     let font = m.ptr(holder + FONT)?;
     if graphics == 0 || font == 0 || m.ptr(font)? != m.at(BitmapFont::GAME_CLASS) || caption_font(m, graphics, holder + FONT_NAME)? != Some(font) {
+        return Ok(None);
+    }
+    Ok(Some(font))
+}
+
+/// The exact text the editor is about to receive, after the game's clock
+/// selected either the main text alone or the expanded tooltip.
+pub(super) fn ready(m: &Memory, holder: usize, text: &[u8]) -> Result<bool> {
+    let node = m.ptr(holder + WINDOW_GUI)?;
+    if m.u8(node + TextTexture::FORMATTING)? == 0 {
         return Ok(false);
     }
+    let Some(font) = font(m, holder)? else { return Ok(false) };
     let check = |bytes: &[u8]| supported(m, font, bytes, |tag| caption_flag_ready(m, font, tag));
-    if !check(&content.main)? || !check(&content.delayed)? || !wraps_safely(m, holder, font, content)? {
+    if !check(text)? || !wraps_safely(m, holder, font, text)? {
         return Ok(false);
     }
     // Even when 0x1415bf0 skips layout for unchanged text, showing the
     // holder can rebuild its previous texture from the saved node fields.
     if m.u8(node + ACTIVE)? == 0 && m.u8(node + RECOMPOSE)? != 0 {
+        let graphics = m.ptr(holder + GRAPHICS)?;
         return Ok(m.ptr(node + TextTexture::GRAPHICS)? == graphics
             && caption_font(m, graphics, node + TextTexture::FONT_NAME)? == Some(font)
             && check(&game_string::read(m, node + TextTexture::LABEL)?)?);
@@ -143,11 +150,8 @@ pub(super) fn ready(m: &Memory, holder: usize, content: &AlertTooltip) -> Result
 /// Thus every possible next line starts with another complete word. Only
 /// the long-word path uses 0x1537210's count directly: a character boundary
 /// can still split @ENG or make a color marker consume the inserted LF.
-fn wraps_safely(m: &Memory, holder: usize, font: usize, content: &AlertTooltip) -> Result<bool> {
-    let separator = if content.delayed.is_empty() { &[][..] } else { SEPARATOR };
-    // supported() has already excluded other ASCII whitespace and NUL.
-    let parts = [content.main.trim_ascii(), separator, content.delayed.trim_ascii()];
-    let length = parts.iter().map(|s| s.len()).sum::<usize>();
+fn wraps_safely(m: &Memory, holder: usize, font: usize, text: &[u8]) -> Result<bool> {
+    let length = text.len();
     if length > EDITOR_LIMIT {
         return Ok(false);
     }
@@ -158,16 +162,14 @@ fn wraps_safely(m: &Memory, holder: usize, font: usize, content: &AlertTooltip) 
     if reserve < 0 || width <= reserve {
         return Ok(false);
     }
-    if !parts.iter().any(|s| s.contains(&b'@') || (s.contains(&COLOR) && game_text::chars(s).any(|(c, _)| c == '§'))) {
+    if !text.contains(&b'@') && !(text.contains(&COLOR) && game_text::chars(text).any(|(c, _)| c == '§')) {
         return Ok(true);
     }
     // Only validated text reaches the width loop. It skips colors, reads
     // resident glyphs and kerning, and adds the fixed flag advance without
     // looking up a country. The Unicode glyph hook needs a trailing NUL.
     let mut buffer = Vec::with_capacity(length + 1);
-    buffer.extend_from_slice(parts[0]);
-    buffer.extend_from_slice(separator);
-    buffer.extend_from_slice(parts[2]);
+    buffer.extend_from_slice(text);
     buffer.push(0);
     let measure = |bytes: &[u8]| MEASURE.call(m, [font, bytes.as_ptr() as usize, bytes.len(), 1]).map(|w| w as i32);
     let mut budget = FIT_BUDGET;
@@ -189,29 +191,19 @@ fn wraps_safely(m: &Memory, holder: usize, font: usize, content: &AlertTooltip) 
             return Ok(false);
         }
         let start = word.as_ptr() as usize - buffer.as_ptr() as usize;
-        let mut safe_cut = |rest: &[u8]| -> Result<bool> {
-            if rest.len() > budget {
-                return Ok(false);
-            }
-            budget -= rest.len();
-            let cut = fitted(m, font, width as u16, rest)?;
-            Ok(cut > 0
-                && cut < word.len()
-                && game_text::floor_boundary(word, cut) == cut
-                && !matches!(game_text::char_before(word, cut), Some(('§', _)))
-                && (0..=width - reserve).contains(&measure(&word[cut..])?))
-        };
-        if !safe_cut(&buffer[start..])? {
+        let rest = &buffer[start..];
+        if rest.len() > budget {
             return Ok(false);
         }
-        // 0x1415bf0 may also pass just the main text to the editor. Its
-        // shorter suffix changes the fit search and ICU's input.
-        if start < parts[0].len() && !separator.is_empty() {
-            let mut main = parts[0][start..].to_vec();
-            main.push(0);
-            if !safe_cut(&main)? {
-                return Ok(false);
-            }
+        budget -= rest.len();
+        let cut = fitted(m, font, width as u16, rest)?;
+        if cut == 0
+            || cut >= word.len()
+            || game_text::floor_boundary(word, cut) != cut
+            || matches!(game_text::char_before(word, cut), Some(('§', _)))
+            || !(0..=width - reserve).contains(&measure(&word[cut..])?)
+        {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -278,7 +270,6 @@ fn supported(m: &Memory, font: usize, mut bytes: &[u8], mut flag: impl FnMut([u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::GuiPos;
     use eu4_harmony_core_native::{
         objects::{GraphicsContext, TextureEntry, TextureManager},
         test_image::{Image, Object},
@@ -343,47 +334,40 @@ mod tests {
         let image = test_image();
         let m = image.memory();
         let holder = Object::new(PADDING + 4).i32(WIDTH, 50);
-        let check = |main: &str, delayed: &str| {
-            let text = AlertTooltip { main: game_text::from_str(main), delayed: game_text::from_str(delayed), flags: [1; 4], position: GuiPos::new(0, 0) };
-            wraps_safely(m, holder.at(), 1, &text).unwrap()
-        };
-        assert!(check("§Y宿敌太少§!", "你需要至少3个宿敌，以消除对力量投射和得分的惩罚。\n\n§G右键点击以忽略§!"));
+        let check = |text: &str| wraps_safely(m, holder.at(), 1, &game_text::from_str(text)).unwrap();
+        assert!(check("§Y宿敌太少§!\n--------------\n你需要至少3个宿敌，以消除对力量投射和得分的惩罚。\n\n§G右键点击以忽略§!"));
         assert!(check(
-            "§Y议会中席位太少。§!",
-            "您的国家需要至少§Y8§!个议会席位，而现在仅有§R5§!个。如果你不增加席位数量，剩余席位将自动分配。\n\n§G右键点击以忽略§!",
+            "§Y议会中席位太少。§!\n--------------\n您的国家需要至少§Y8§!个议会席位，而现在仅有§R5§!个。如果你不增加席位数量，剩余席位将自动分配。\n\n§G右键点击以忽略§!",
         ));
     }
 
     #[test]
-    fn wrapping_must_preserve_codes_in_both_strings() {
+    fn wrapping_must_preserve_codes_in_the_selected_text() {
         let image = test_image();
         let m = image.memory();
         // Each word may use 30 units after padding and the reserved O.
         let holder = Object::new(PADDING + 4).i32(WIDTH, 38).i32(PADDING, 2);
-        let check = |main: &str, delayed: &str| {
-            let text = AlertTooltip { main: game_text::from_str(main), delayed: game_text::from_str(delayed), flags: [1; 4], position: GuiPos::new(0, 0) };
-            wraps_safely(m, holder.at(), 1, &text).unwrap()
-        };
-        assert!(check("  §Y123456@ENG§! @ENG  @FRA\n@ENG\r ", "大国正大国正@ENG"));
-        assert!(!check("1234567@ENG", ""));
-        assert!(!check("@ENG@FRA", ""));
-        assert!(!check("@ENG\n1234567@FRA", ""));
-        assert!(!check("first word", "1234567@FRA"));
-        assert!(!check("123456\r@ENG", "")); // A CR is not a line break.
-        assert!(!check("123456789012345§Yx", ""));
+        let check = |text: &str| wraps_safely(m, holder.at(), 1, &game_text::from_str(text)).unwrap();
+        assert!(check("§Y123456@ENG§! @ENG  @FRA\n@ENG\n--------------\n大国正大国正@ENG"));
+        assert!(!check("1234567@ENG"));
+        assert!(!check("@ENG@FRA"));
+        assert!(!check("@ENG\n1234567@FRA"));
+        assert!(!check("first word\n--------------\n1234567@FRA"));
+        assert!(!check("123456\r@ENG")); // A CR is not a line break.
+        assert!(!check("123456789012345§Yx"));
         // The combined text breaks before §Y. The shorter main-only text
         // would insert a line feed between the marker and its color.
-        assert!(!check("123456789012345§Yx", "later"));
-        assert!(check("ok", "123456789012345§Yx\nmore"));
+        assert!(check("123456789012345§Yx\n--------------\nlater"));
+        assert!(check("ok\n--------------\n123456789012345§Yx\nmore"));
         holder.set(WIDTH, &26u16.to_le_bytes());
-        assert!(check("@ENG", ""));
-        assert!(!check("@ENG", "x")); // The separator is too wide.
+        assert!(check("@ENG"));
+        assert!(!check("@ENG\n--------------\nx")); // The separator is too wide.
         holder.set(WIDTH, &11u16.to_le_bytes());
-        assert!(!check("@ENG", ""));
-        assert!(check("大国", "")); // The A7 here is a continuation byte.
+        assert!(!check("@ENG"));
+        assert!(check("大国")); // The A7 here is a continuation byte.
         for width in [5u16, 6, 7, 8] {
             holder.set(WIDTH, &width.to_le_bytes());
-            assert!(!check("plain", ""));
+            assert!(!check("plain"));
         }
     }
 
@@ -392,9 +376,11 @@ mod tests {
         let image = test_image();
         let m = image.memory();
         let holder = Object::new(PADDING + 4).i32(WIDTH, 360);
-        let mut text = AlertTooltip { main: vec![b'a'; EDITOR_LIMIT - SEPARATOR.len()], delayed: vec![b' '], flags: [1; 4], position: GuiPos::new(0, 0) };
+        let separator = b"\n--------------\n";
+        let mut text = vec![b'a'; EDITOR_LIMIT - separator.len()];
+        text.extend_from_slice(separator);
         assert!(wraps_safely(m, holder.at(), 1, &text).unwrap());
-        text.delayed.push(b'x');
+        text.push(b'x');
         assert!(!wraps_safely(m, holder.at(), 1, &text).unwrap());
     }
 
@@ -412,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tooltip_needs_its_named_font_page_and_all_text_it_may_show() {
+    fn a_tooltip_needs_the_named_font_and_only_the_text_it_can_draw_now() {
         let image = test_image();
         let m = image.memory();
         image.u64(BitmapFont::GAME_CLASS + 0x40, (m.base + 0x1596660) as u64).u64(BitmapFont::GAME_CLASS + 0x70, (m.base + 0x159ec30) as u64);
@@ -437,11 +423,10 @@ mod tests {
             .string(TextTexture::LABEL, "@ENG");
         holder.set(WINDOW_GUI, &node.at().to_le_bytes());
         let owner = Object::new(16).u64(0, m.at(OWNER) as u64).u64(TOOLTIPS_WINDOW, holder.at() as u64);
-        let mut text = AlertTooltip { main: b"England".to_vec(), delayed: vec![], flags: [1, 0, 0, 1], position: GuiPos::new(0, 0) };
-        let can_show = |text: &AlertTooltip| super::holder(m, owner.at()).unwrap().is_some_and(|holder| ready(m, holder, text).unwrap());
-        assert!(can_show(&text));
+        let can_show = |text: &[u8]| super::holder(m, owner.at()).unwrap().is_some_and(|holder| ready(m, holder, text).unwrap());
+        assert!(can_show(b"England"));
         let yellow = usize::from(b'Y') * COLOR_SIZE;
-        text.main = game_text::from_str("§YEngland§!");
+        let text = game_text::from_str("§YEngland§!");
         font.set(FONT_COLORS + yellow, &[COLOR]);
         image.i32(GLOBAL_COLORS + yellow, i32::from(COLOR));
         assert!(!can_show(&text));
@@ -453,9 +438,11 @@ mod tests {
         assert!(!color_ready(m, font.at(), b'D', |_| false).unwrap());
         assert!(color_ready(m, font.at(), b'D', |code| code == b'D').unwrap());
         assert!(!color_ready(m, font.at(), b'@', |_| true).unwrap());
-        text.delayed = b"@ENG".to_vec();
-        assert!(!can_show(&text));
-        text.delayed.clear();
+        for delayed in ["@ENG", "§Dunknown§!", "缺字", "£gold£"] {
+            let expanded = game_text::from_str(&format!("§YEngland§!\n--------------\n{delayed}"));
+            assert!(!can_show(&expanded));
+            assert!(can_show(&text));
+        }
         node.set(RECOMPOSE, &[1]);
         assert!(!can_show(&text));
         node.set(ACTIVE, &[1]);

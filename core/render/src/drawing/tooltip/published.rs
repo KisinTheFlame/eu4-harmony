@@ -22,7 +22,10 @@ use std::{
 
 const PROVIDERS: usize = 0x14154f3;
 const COMMIT: usize = 0x14156fb;
+const PLACE: usize = 0x141570f;
 const RELEASE: usize = 0x1415acf;
+const COMPARE: usize = 0x1415d45;
+const RELEASE_TEXT: usize = 0x1416425;
 const HIDE: GameFunction<1> = GameFunction::at(0x1415340);
 const TARGET: usize = 0xa8;
 const ELAPSED: usize = 0xcc;
@@ -39,7 +42,14 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14154ba, "4c 89 6c 24 50 66 0f 6f 05 c9 c7 9a 00 66 0f 7f 44 24 60 c6 44 24 50 00 4c 89 6c 24 70 66 0f 7f 45 80 c6 44 24 70 00 c7 45 90 01 00 00 01 4c 89 6d 94", "initialize both tooltip strings, flags and position"),
         Point::mid_hook(0x14154ec, "49 c7 c7 ff ff ff ff", "choose the tooltip provider", &PROVIDER),
         Point::keep(PROVIDERS, "4d 85 f6 0f 84 92 00 00 00", "native tooltip providers"),
-        Point::keep(COMMIT, "48 8d 54 24 50 48 8b ce e8 e8 04 00 00 0f b6 f8", "commit the tooltip and remember whether the text changed"),
+        Point::keep(COMMIT, "48 8d 54 24 50 48 8b ce e8 e8 04 00 00", "commit the tooltip"),
+        Point::keep(0x1415c08, "48 8d ac 24 40 ff ff ff 48 81 ec c0 01 00 00 48 8b da 4c 8b e9", "tooltip text frame and owner in r13"),
+        Point::keep(0x1415d2c, "40 32 f6 4d 8d 75 30 49 8b d6 49 83 7e 18 10 72 03 49 8b 16", "initialize the text-change result to false"),
+        Point::mid_hook(0x1415d40, "48 8d 4c 24 70", "check the text selected by the tooltip clock", &SELECTED_TEXT),
+        Point::keep(COMPARE, "48 83 7d 88 10 48 0f 43 4c 24 70 4c 8b 45 80", "read the selected tooltip string for comparison"),
+        Point::keep(RELEASE_TEXT, "48 8b 55 88 48 83 fa 10 72 2e", "release the selected tooltip string"),
+        Point::mid_hook_after_call(0x1415708, "0f b6 f8 41 8b 0c 24", "place only a committed tooltip", &AFTER_COMMIT),
+        Point::keep(PLACE, "39 8e a0 00 00 00 75 11", "compare the tooltip cursor with its previous position"),
         Point::keep(0x141580f, "80 3d 39 a7 f2 00 00 0f 84 7b 01 00 00", "ordinary tooltip placement preserves the change flag"),
         Point::keep(RELEASE, "48 8b 55 88 48 83 fa 10 72 2e", "release the temporary tooltip strings"),
     ]
@@ -56,7 +66,7 @@ enum Stage {
     Selecting,
     Deferred { hit: usize },
     Rejected,
-    Supplied,
+    Supplied { hit: usize },
     Placed { changed: bool, moved: bool },
     Cancelled,
 }
@@ -182,7 +192,7 @@ pub(super) fn full_delta(m: &Memory, idler: usize, native: f32) -> f32 {
 }
 
 pub(super) fn placed(changed: bool, moved: bool) {
-    if STAGE.get() == Stage::Supplied {
+    if tooltip_supplied() {
         STAGE.set(Stage::Placed { changed, moved });
     }
 }
@@ -204,10 +214,10 @@ pub fn reject_nested_tooltip() {
     }
 }
 
-/// The aggregate already contains the validated bytes from the managed
-/// control or alert. Only the framework's own suppression takes priority.
+/// The aggregate contains both strings from the exact hit. Only the
+/// framework's own suppression takes priority.
 pub fn tooltip_supplied() -> bool {
-    STAGE.get() == Stage::Supplied
+    matches!(STAGE.get(), Stage::Supplied { .. })
 }
 
 fn inside(cursor: GameCursor, size: FrameSize) -> bool {
@@ -252,7 +262,7 @@ fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool) -> bool {
         return false;
     }
     STAGE.set(match result {
-        Ok(true) => Stage::Supplied,
+        Ok(true) => Stage::Supplied { hit },
         Ok(false) => Stage::Deferred { hit },
         Err(_) => Stage::Rejected,
     });
@@ -276,6 +286,61 @@ mid_hook! {
                 reject_nested_tooltip();
                 Exit::Discard
             }
+        }
+    }
+}
+
+/// 0x1415bf0 has trimmed the main text and applied the game's delay.
+/// The temporary string is complete but the cached text and texture have
+/// not changed. Let the game dispose of it if layout needs a full pass.
+fn can_commit(ready: impl FnOnce() -> Result<bool>) -> bool {
+    match STAGE.get() {
+        Stage::Native => true,
+        Stage::Supplied { hit } => {
+            let supported = ready() == Ok(true);
+            if !tooltip_supplied() {
+                return false;
+            }
+            if !supported {
+                STAGE.set(Stage::Deferred { hit });
+            }
+            supported
+        }
+        _ => false,
+    }
+}
+
+mid_hook! {
+    SELECTED_TEXT(ctx) -> Compare = COMPARE, Discard = RELEASE_TEXT => {
+        ctx.rcx = ctx.stack_addr(0x70);
+        if can_commit(|| {
+            let m = eu4_harmony_core_native::hooked_memory();
+            let Some(holder) = readiness::holder(&m, ctx.r13)? else { return Ok(false) };
+            // This stack string is private to the suspended native call.
+            let text = unsafe { game_string::text(ctx.rcx as *const u8) };
+            readiness::ready(&m, holder, text)
+        }) {
+            Exit::Compare
+        } else {
+            Exit::Discard
+        }
+    }
+}
+
+/// A false result can also mean unchanged text. Only a rejected local
+/// commit skips placement and the writes to the owner's strings and hit.
+fn can_place() -> bool {
+    matches!(STAGE.get(), Stage::Native | Stage::Supplied { .. })
+}
+
+mid_hook! {
+    AFTER_COMMIT(ctx) -> Place = PLACE, Discard = RELEASE => {
+        if can_place() {
+            ctx.rdi = ctx.rax & 0xff;
+            ctx.rcx = unsafe { (ctx.r12 as *const u32).read_unaligned() } as usize;
+            Exit::Place
+        } else {
+            Exit::Discard
         }
     }
 }
@@ -342,18 +407,11 @@ pub fn display_tooltip(
         return Ok(());
     };
     let visible = m.u8(holder + element::VISIBLE)? != 0;
-    let supported = match request {
-        Some(request) if request.target != 0 && readiness::ready(m, holder, &request.content)? => Some(request),
-        _ => None,
-    };
-    if supported.is_none() && !local {
-        return Ok(());
-    }
     if can_hit {
         let _scope = Scope;
         let elapsed = f32::from_bits(m.u32(owner + ELAPSED)?);
         let dt = TIMING.with_borrow_mut(|timing| timing.display(Instant::now()));
-        REQUEST.set(supported);
+        REQUEST.set(request);
         STAGE.set(Stage::Selecting);
         let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
         unsafe { update(idler, dt) };
@@ -425,7 +483,7 @@ mod tests {
             defer_truncated_tooltip();
             assert!(REQUEST.take().is_none());
             assert!(STAGE.get() == Stage::Selecting);
-            STAGE.set(Stage::Supplied);
+            STAGE.set(Stage::Supplied { hit: 7 });
             assert!(tooltip_supplied());
             reset();
             placed(true, false);
@@ -435,10 +493,53 @@ mod tests {
     }
 
     #[test]
+    fn only_local_updates_check_the_games_selected_text_before_placement() {
+        assert!(can_commit(|| panic!("full update owns layout")));
+        assert!(can_place());
+        let _scope = Scope;
+        STAGE.set(Stage::Supplied { hit: 7 });
+        assert!(can_commit(|| Ok(true)));
+        assert!(can_place());
+        placed(true, false);
+        assert!(STAGE.get() == Stage::Placed { changed: true, moved: false });
+    }
+
+    #[test]
+    fn a_deferred_expansion_preserves_only_the_same_hit_and_its_pending_fade() {
+        let _scope = Scope;
+        STAGE.set(Stage::Supplied { hit: 7 });
+        assert!(!can_commit(|| Ok(false)));
+        assert!(!can_place());
+        placed(true, false);
+        assert!(STAGE.get() == Stage::Deferred { hit: 7 });
+        TIMING.with_borrow_mut(|timing| timing.local = Some(Fade::AwaitingPixels));
+        let mut turn = Progress::default();
+        assert!(!keep_deferred(8, true, 0.016, || panic!("different hit"), &mut turn).unwrap());
+        assert!(!turn.tooltip);
+        assert!(keep_deferred(7, true, 0.016, || Ok(Holder::Textured), &mut turn).unwrap());
+        assert!(turn.tooltip);
+        reset();
+    }
+
+    #[test]
+    fn a_nested_update_or_invalidation_during_checks_cannot_resume_layout() {
+        for cancel in [reject_nested_tooltip, reset] {
+            let _scope = Scope;
+            STAGE.set(Stage::Supplied { hit: 7 });
+            assert!(!can_commit(|| {
+                cancel();
+                Ok(true)
+            }));
+            assert!(!can_commit(|| panic!("rejected presentation")));
+            assert!(!can_place());
+        }
+    }
+
+    #[test]
     fn placement_distinguishes_delayed_content_from_cursor_motion() {
         let _scope = Scope;
         for changed in [true, false] {
-            STAGE.set(Stage::Supplied);
+            STAGE.set(Stage::Supplied { hit: 7 });
             placed(changed, !changed);
             assert!(STAGE.get() == Stage::Placed { changed, moved: !changed });
         }
