@@ -31,6 +31,7 @@ mod perf;
 mod quarantine;
 mod repairs;
 mod sessions;
+mod simulation_order;
 mod snapshot;
 mod sweep;
 mod text;
@@ -202,6 +203,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &mod_compat::ModCompat,
         &concurrency::Concurrency,
         &drawing_crossings::DrawingCrossings,
+        &simulation_order::SimulationOrder,
         &framework_ui::FrameworkUi,
         &achievements::Achievements,
         &extension_actions::ExtensionActions,
@@ -254,6 +256,7 @@ const SETS: &[Set] = &[
             "mod-compat",
             "concurrency",
             "drawing-crossings",
+            "simulation-order",
             "framework-ui",
             "achievements",
             "extension-actions",
@@ -1056,9 +1059,20 @@ mod tests {
         assert_eq!(alone, ["perf-early", "perf-late"]);
         let release = expanded(&words("release"));
         assert!(release.iter().all(|s| find(s).is_some()), "{release:?}");
-        for required in
-            ["sweep", "sessions", "achievements", "extension-actions", "extensions", "windows", "repairs", "font-growth", "crash-dumps", "long-1800", "checked"]
-        {
+        for required in [
+            "sweep",
+            "sessions",
+            "achievements",
+            "extension-actions",
+            "extensions",
+            "windows",
+            "repairs",
+            "font-growth",
+            "crash-dumps",
+            "long-1800",
+            "checked",
+            "simulation-order",
+        ] {
             assert!(release.iter().any(|s| s == required), "{required} missing from release: {release:?}");
         }
         let smoke = expanded(&words("smoke"));

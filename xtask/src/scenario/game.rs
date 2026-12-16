@@ -552,11 +552,16 @@ impl Game {
     /// Starts the game afresh, ending it first if it runs; the seconds to its
     /// main menu.
     pub fn restart(&mut self) -> Played<f64> {
+        self.restart_with_seed(None)
+    }
+
+    /// EU4 applies the launch seed on the first load in a process only.
+    pub fn restart_with_seed(&mut self, seed: Option<u32>) -> Played<f64> {
         self.not_interrupted()?;
         if self.runs() {
             self.end();
         }
-        self.start()
+        self.start(seed)
     }
 
     /// A check: the scenario fails with `what` unless `holds`.
@@ -595,7 +600,7 @@ impl Game {
     fn started(&mut self) -> Played<()> {
         if !self.running {
             if !self.runs() {
-                self.start()?;
+                self.start(None)?;
             }
             self.running = true;
             self.beside = self.beside.max(self.run.others_running());
@@ -605,11 +610,12 @@ impl Game {
         Ok(())
     }
 
-    fn start(&mut self) -> Played<f64> {
+    fn start(&mut self, seed: Option<u32>) -> Played<f64> {
         self.transport.disconnect();
         let preserve_dlc_load = std::mem::take(&mut self.preserve_dlc_load);
         let corrupt_core = std::mem::take(&mut self.corrupt_core);
         let starting = Starting {
+            seed,
             saves: self.saves.clone(),
             options: self.options.clone(),
             mods: self.mods.clone(),
@@ -620,8 +626,14 @@ impl Game {
         };
         match self.run.start(&starting, self.menu_wait) {
             Ok(seconds) => {
-                self.started_with =
-                    Some(StartedWith { saves: self.saves.clone(), options: self.options.clone(), mods: self.mods.clone(), preserve_dlc_load, corrupt_core });
+                // A seeded process also changes AI scheduling. Never lend it to another scenario.
+                self.started_with = seed.is_none().then(|| StartedWith {
+                    saves: self.saves.clone(),
+                    options: self.options.clone(),
+                    mods: self.mods.clone(),
+                    preserve_dlc_load,
+                    corrupt_core,
+                });
                 self.running = true;
                 Ok(seconds)
             }
@@ -933,6 +945,18 @@ mod tests {
         assert_eq!(game.restart(), Ok(30.0));
         let ends_and_starts: Vec<Did> = m.did().into_iter().filter(|d| matches!(d, Did::End(_) | Did::Start)).collect();
         assert_eq!(ends_and_starts, [Did::End(GAME.id), Did::Start]);
+    }
+
+    #[test]
+    fn a_seed_applies_only_to_one_fresh_process() {
+        let (transport, _) = ScriptedTransport::new(|_| ok_json(json!({})));
+        let (m, mut game) = scripted_game(true, transport);
+        game.restart_with_seed(Some(74681)).unwrap();
+        assert!(game.runs());
+        game.next_scenario();
+        assert!(!game.runs());
+        game.restart().unwrap();
+        assert_eq!(m.starts.lock().unwrap().iter().map(|s| s.seed).collect::<Vec<_>>(), [Some(74681), None]);
     }
 
     #[test]
