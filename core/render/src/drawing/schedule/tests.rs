@@ -995,26 +995,31 @@ fn wheel_and_drag_have_local_priority_over_frame_waits_and_a_full_device_queue()
 }
 
 #[test]
-fn a_blink_invalidates_the_gui_without_requesting_the_world() {
+fn a_stationary_caret_or_tooltip_update_redraws_without_requesting_the_world() {
     let t0 = Instant::now();
     let cfg = config(FrameRateLimit::Unlimited, 60);
-    let turn = Scheduler::new(t0);
-    let mut host = MockHost::new(&turn, t0);
-    host.next_turn = Access::Display;
-    let progress = Progress { caret: true, ..Default::default() };
-    assert!(progress.changed());
-    host.progress = Some(progress);
-    turn.step(&mut host, &cfg, 0x900);
-    assert!(host.events.contains(&"interact"));
-    assert!(!host.events.contains(&"request_l2_input"));
-    assert_eq!(host.submitted, 1);
+    for progress in [
+        Progress { caret: true, ..Default::default() },
+        Progress { tooltip: true, ..Default::default() },
+        Progress { tooltip_motion: true, ..Default::default() },
+    ] {
+        let turn = Scheduler::new(t0);
+        let mut host = MockHost::new(&turn, t0);
+        host.next_turn = Access::Display;
+        assert!(progress.changed());
+        host.progress = Some(progress);
+        turn.step(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"interact"));
+        assert!(!host.events.contains(&"request_l2_input"));
+        assert_eq!(host.submitted, 1);
+    }
 }
 
 #[test]
 fn rejected_or_unavailable_pointer_input_stays_with_the_native_pass() {
     let t0 = Instant::now();
     let cfg = config(FrameRateLimit::Unlimited, 60);
-    for case in ["busy", "replaced", "crossing", "inactive", "inline", "mixed", "focus", "blocked", "drag", "hover"] {
+    for case in ["busy", "replaced", "crossing", "inactive", "inline", "mixed", "focus", "blocked", "drag", "hover", "tooltip"] {
         let turn = Scheduler::new(t0);
         let mut host = MockHost::new(&turn, t0);
         host.next_turn = Access::Display;
@@ -1036,8 +1041,12 @@ fn rejected_or_unavailable_pointer_input_stays_with_the_native_pass() {
                 input.message = WM_MOUSEMOVE;
                 input.wparam = 1;
             }
-            "hover" => {
-                host.progress.as_mut().unwrap().pointer = true;
+            "hover" | "tooltip" => {
+                // Displaying a known tooltip does not discharge the native
+                // dispatcher's unrelated hover listeners.
+                let progress = host.progress.as_mut().unwrap();
+                progress.pointer = case == "hover";
+                progress.tooltip = case == "tooltip";
                 input.message = WM_MOUSEMOVE;
             }
             _ => unreachable!(),
@@ -1045,8 +1054,10 @@ fn rejected_or_unavailable_pointer_input_stays_with_the_native_pass() {
         assert_eq!(turn.on_forwarded_input(input), L2Request::None);
         turn.step(&mut host, &cfg, 0x900);
         assert!(host.events.contains(&"request_l2_input"), "{case}");
-        if !matches!(case, "drag" | "hover") {
+        if !matches!(case, "drag" | "hover" | "tooltip") {
             assert!(!host.camera_suppress_calls.contains(&false), "{case}");
+        } else {
+            assert!(host.events.contains(&"interact"), "{case}");
         }
         if matches!(case, "busy" | "replaced" | "crossing" | "inactive" | "inline") {
             assert!(!host.events.contains(&"interact"), "{case}");

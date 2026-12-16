@@ -7,7 +7,7 @@ mod handoff;
 
 pub use drawing::{clear, discard_late, draw_late};
 pub(super) use drawing::{points, showing, with_handoff};
-pub(super) use handoff::{Content, Handoff};
+pub(super) use handoff::Content;
 
 /// Records the hovered element hit during tooltip presentation (including the
 /// alternative camera path whose scene lookup differs from normal cursor hits).

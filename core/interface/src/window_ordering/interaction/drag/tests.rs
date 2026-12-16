@@ -75,6 +75,7 @@ fn a_held_drag_uses_the_live_cursor_once_and_drops_capture_on_release() {
     assert_eq!(m.i32(root.at() + window::POSITION).unwrap(), 55);
     assert_eq!(m.i32(root.at() + window::POSITION + 4).unwrap(), -8);
     assert_eq!(advance(m, &scene).unwrap(), Drag::None);
+    assert!(captured());
     scene.gui_cursor = GuiPos::new(56, -7);
     assert_eq!(advance(m, &scene).unwrap(), Drag::Window);
     assert_eq!(m.i32(root.at() + window::POSITION).unwrap(), 1);
@@ -83,11 +84,12 @@ fn a_held_drag_uses_the_live_cursor_once_and_drops_capture_on_release() {
     // would. The source cursor still advances without reporting movement.
     scene.gui_cursor = GuiPos::new(57, -6);
     assert_eq!(advance(m, &scene).unwrap(), Drag::None);
+    assert!(captured());
     assert_eq!(m.i32(bg.at() + PREVIOUS).unwrap(), 57);
     mouse.set(LEFT_STATE, &[0]);
     scene.gui_cursor = GuiPos::new(60, 10);
     assert_eq!(advance(m, &scene).unwrap(), Drag::None);
-    assert_eq!(PRESSED.get(), None);
+    assert!(!captured());
     assert_eq!(m.i32(bg.at() + PREVIOUS).unwrap(), 57);
     // A sweep may compact the vector while a drag was held.
     mouse.set(LEFT_STATE, &[1]);

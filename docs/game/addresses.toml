@@ -450,6 +450,8 @@
 "0x15c050" = { kind = "function", notes = ["game/ai/ai.md"] }
 "0x15c230" = { kind = "function", notes = ["game/scripts/commands.md"] }
 "0x162260" = { kind = "function", notes = ["game/ai/ai.md"] }
+"0x1629e0" = { kind = "function", name = "release a vector of rows of eight-byte entries", notes = ["game/interface/gui-drawing.md"] }
+"0x1629fa" = { kind = "code", name = "read the end of a page's coordinate rows", notes = ["game/interface/gui-drawing.md"] }
 "0x168070" = { kind = "function", notes = ["game/ai/ai.md"] }
 "0x168db0" = { kind = "function", notes = ["game/ai/ai.md"] }
 "0x16b07c" = { kind = "code", notes = ["game/provinces/provinces.md"] }
@@ -1701,6 +1703,7 @@
 "0x5ae8a0" = { kind = "function", name = "factors emptied", notes = ["game/diplomacy/diplomacy.md"] }
 "0x5b5bb0" = { kind = "function", notes = ["game/program/startup.md"] }
 "0x5b6b80" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
+"0x5b7c60" = { kind = "function", name = "build a diplomatic offer tooltip", notes = ["game/interface/alerts.md"] }
 "0x5b8e80" = { kind = "function", notes = ["game/countries/names.md"] }
 "0x5b91f0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x5b9b40" = { kind = "function", notes = ["game/countries/names.md"] }
@@ -2541,7 +2544,8 @@
 "0x81591c" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-input-refresh.md"] }
 "0x815921" = { kind = "code", name = "the in-game frame after its drawing", notes = ["game/interface/frame-lifecycle.md"] }
 "0x815928" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
-"0x815949" = { kind = "code", name = "the tooltips updated after the drawing", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-input-refresh.md"] }
+"0x815946" = { kind = "code", name = "pass the idler to the post-draw tooltip update", notes = ["game/interface/panel-entry-text.md"] }
+"0x815949" = { kind = "code", name = "the tooltips updated after the drawing", notes = ["game/interface/frame-lifecycle.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
 "0x815bce" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
 "0x815c9f" = { kind = "code", name = "return to main menu", notes = ["game/interface/main-menu.md"] }
 "0x815ca9" = { kind = "code", notes = ["game/day/safe-points.md"] }
@@ -2645,7 +2649,8 @@
 "0x81ec3e" = { kind = "code", name = "map manager's message icon holder destroyed", notes = ["game/interface/main-menu.md"] }
 "0x81ec4d" = { kind = "code", notes = ["game/interface/alerts.md"] }
 "0x81ecf0" = { kind = "function", name = "rebuild the country view pages", notes = ["game/interface/government-cultures.md", "game/interface/rendering-architecture.md", "game/interface/window-construction.md"] }
-"0x81f020" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
+"0x81f020" = { kind = "function", name = "dispatch the in-game tooltip request", notes = ["game/interface/alerts.md", "game/interface/extension-windows.md"] }
+"0x81f089" = { kind = "code", name = "check the tooltip cursor against inclusive frame bounds", notes = ["game/interface/panel-entry-text.md"] }
 "0x81f0a9" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
 "0x81f0ea" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
 "0x81f4a0" = { kind = "function", name = "move the main and delayed tooltip strings", notes = ["game/interface/panel-entry-text.md"] }
@@ -2804,7 +2809,7 @@
 "0x8631b0" = { kind = "function", notes = ["game/military/leaders.md"] }
 "0x8631d1" = { kind = "code", notes = ["game/military/leaders.md"] }
 "0x863420" = { kind = "function", notes = ["game/military/leaders.md"] }
-"0x8650f0" = { kind = "leaf", notes = ["game/interface/window-elements.md"] }
+"0x8650f0" = { kind = "leaf", notes = ["game/interface/panel-entry-text.md", "game/interface/window-elements.md"] }
 "0x865100" = { kind = "function", notes = ["game/military/leaders.md"] }
 "0x865df0" = { kind = "function", name = "format a leader's skill pips", notes = ["game/interface/panel-entry-text.md"] }
 "0x8664e0" = { kind = "function", notes = ["game/military/leaders.md"] }
@@ -3918,7 +3923,12 @@
 "0xb800fe" = { kind = "code", notes = ["game/military/leaders.md"] }
 "0xb80504" = { kind = "code", notes = ["game/military/leaders.md"] }
 "0xb8081a" = { kind = "code", notes = ["game/military/leaders.md"] }
-"0xb81870" = { kind = "function", name = "the map manager's tooltip", notes = ["game/interface/extension-windows.md"] }
+"0xb81870" = { kind = "function", name = "the map manager's tooltip", notes = ["game/interface/alerts.md", "game/interface/extension-windows.md"] }
+"0xb818c0" = { kind = "code", name = "check tutorial mode before selecting a tooltip", notes = ["game/interface/alerts.md"] }
+"0xb81978" = { kind = "code", name = "test whether the ledger takes tooltip priority", notes = ["game/interface/alerts.md"] }
+"0xb83a21" = { kind = "code", name = "check for an alert tooltip scope", notes = ["game/interface/alerts.md"] }
+"0xb86b81" = { kind = "code", name = "load the alert manager for the current hit", notes = ["game/interface/alerts.md"] }
+"0xb86b88" = { kind = "code", name = "ask the alert manager for a tooltip", notes = ["game/interface/alerts.md"] }
 "0xb874f0" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xb87638" = { kind = "code", notes = ["game/countries/modifiers.md"] }
 "0xb877f0" = { kind = "function", notes = ["game/countries/countries.md"] }
@@ -4425,12 +4435,24 @@
 "0xdff7b4" = { kind = "code", notes = ["game/interface/alerts.md"] }
 "0xdffca0" = { kind = "function", name = "empty message icons", notes = ["game/interface/alerts.md", "game/interface/main-menu.md"] }
 "0xdffcf0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0xdffe50" = { kind = "function", name = "select an alert or diplomatic offer tooltip", notes = ["game/interface/alerts.md"] }
+"0xdffeb4" = { kind = "code", name = "read the scope of the alert hit", notes = ["game/interface/alerts.md"] }
+"0xdffed5" = { kind = "code", name = "select the first alert window", notes = ["game/interface/alerts.md"] }
+"0xdffeeb" = { kind = "code", name = "match the hit against the alert banner", notes = ["game/interface/alerts.md"] }
+"0xdfff00" = { kind = "code", name = "advance to the next alert slot", notes = ["game/interface/alerts.md"] }
+"0xdfff46" = { kind = "code", name = "handle a diplomatic message tooltip", notes = ["game/interface/alerts.md"] }
+"0xdfffa3" = { kind = "code", name = "rebuild the dynamic alert before copying its tooltip", notes = ["game/interface/alerts.md"] }
+"0xdfffb5" = { kind = "code", name = "select the stored alert tooltip", notes = ["game/interface/alerts.md"] }
+"0xe00090" = { kind = "function", name = "copy a tooltip aggregate", notes = ["game/interface/alerts.md"] }
+"0xe000ea" = { kind = "code", name = "copy delayed tooltip text", notes = ["game/interface/alerts.md"] }
+"0xe00121" = { kind = "code", name = "copy tooltip flags and position", notes = ["game/interface/alerts.md"] }
 "0xe006d4" = { kind = "code", notes = ["game/provinces/province-view.md"] }
 "0xe01070" = { kind = "function", notes = ["game/interface/alerts.md"] }
 "0xe02120" = { kind = "function", notes = ["game/interface/alerts.md"] }
 "0xe02260" = { kind = "function", name = "top-bar alert tooltip rebuild", notes = ["game/countries/countries.md", "game/interface/alerts.md"] }
 "0xe06fb0" = { kind = "function", name = "create top-bar alert window", notes = ["game/interface/alerts.md"] }
 "0xe075b0" = { kind = "function", name = "national decisions alert check", notes = ["game/interface/alerts.md", "game/interface/frame-lifecycle.md"] }
+"0xe0ab40" = { kind = "function", name = "refresh the alert in slot 75", notes = ["game/interface/alerts.md"] }
 "0xe0cc30" = { kind = "function", notes = ["game/interface/alerts.md"] }
 "0xe0cf40" = { kind = "function", name = "show top-bar alert", notes = ["game/interface/alerts.md"] }
 "0xe0cf80" = { kind = "function", name = "hide top-bar alert", notes = ["game/interface/alerts.md"] }
@@ -4842,6 +4864,7 @@
 "0x1097be0" = { kind = "code", notes = ["game/scripts/triggers.md"] }
 "0x1099f70" = { kind = "function", name = "prepare inline flag resources for a font", notes = ["game/interface/gui-drawing.md"] }
 "0x109a330" = { kind = "function", name = "draw an inline country flag in bitmap text", notes = ["game/interface/gui-drawing.md"] }
+"0x109a38f" = { kind = "code", name = "check the font's inline flag initialization", notes = ["game/interface/gui-drawing.md"] }
 "0x109a3b7" = { kind = "code", name = "look up inline flag after lazy font initialization", notes = ["game/interface/gui-drawing.md"] }
 "0x109a3d5" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x109a48a" = { kind = "code", name = "test the canonical country's related tag", notes = ["game/interface/gui-drawing.md"] }
@@ -4851,12 +4874,17 @@
 "0x109a5f7" = { kind = "code", name = "choose the usual inline flag record", notes = ["game/interface/gui-drawing.md"] }
 "0x109a6c3" = { kind = "code", name = "custom flag texture lookup", notes = ["game/interface/gui-drawing.md"] }
 "0x109a6dc" = { kind = "code", name = "ordinary flag atlas lookup", notes = ["game/interface/gui-drawing.md"] }
+"0x109a713" = { kind = "code", name = "count columns in the first flag atlas row", notes = ["game/interface/gui-drawing.md"] }
+"0x109a722" = { kind = "code", name = "choose the flag atlas row and column", notes = ["game/interface/gui-drawing.md"] }
+"0x109a761" = { kind = "code", name = "read the flag atlas dimensions", notes = ["game/interface/gui-drawing.md"] }
+"0x109a78a" = { kind = "code", name = "resolve the ordinary flag texture page", notes = ["game/interface/gui-drawing.md"] }
 "0x109a9be" = { kind = "code", name = "original country predicate for the flag shader", notes = ["game/interface/gui-drawing.md"] }
 "0x109aa09" = { kind = "code", name = "test the text lookup's flag kind", notes = ["game/interface/gui-drawing.md"] }
 "0x109aa13" = { kind = "code", name = "original country predicate for the flag tint", notes = ["game/interface/gui-drawing.md"] }
 "0x109aa2c" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x109aa3e" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x109ac9c" = { kind = "code", name = "select inline flag emblem", notes = ["game/interface/gui-drawing.md"] }
+"0x109ad40" = { kind = "function", name = "resolve an inline text icon and load its sprite on demand", notes = ["game/interface/panel-entry-text.md"] }
 "0x109aff0" = { kind = "leaf", name = "horizontal advance for an inline country flag", notes = ["game/interface/gui-drawing.md"] }
 "0x109b290" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x109b780" = { kind = "function", name = "release the inline flag buffer and bitmap text buffers", notes = ["game/interface/gui-drawing.md"] }
@@ -4998,8 +5026,11 @@
 "0x10b06b0" = { kind = "leaf", name = "dispatch province marker projection", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10b06e0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
 "0x10b2830" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
+"0x10b2879" = { kind = "code", name = "initialize the flag atlas index vector", notes = ["game/interface/gui-drawing.md"] }
 "0x10b2a00" = { kind = "function", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md"] }
+"0x10b2a84" = { kind = "code", name = "install the game font class", notes = ["game/interface/gui-drawing.md"] }
 "0x10b2b70" = { kind = "function", name = "flags and loading screens", notes = ["game/program/allocation.md", "game/program/load-preparation.md", "game/program/loading.md"] }
+"0x10b2c5f" = { kind = "code", name = "count flag atlas pages", notes = ["game/interface/gui-drawing.md"] }
 "0x10b2ee0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/loading.md"] }
 "0x10b3600" = { kind = "function", name = "draw status text or a loading screen", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/program/loading.md", "game/program/saves.md"] }
 "0x10b38da" = { kind = "code", notes = ["game/interface/rendering-architecture.md"] }
@@ -5079,6 +5110,7 @@
 "0x10c42e0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0x10c4780" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0x10c5ea0" = { kind = "function", notes = ["game/program/load-preparation.md"] }
+"0x10c5f06" = { kind = "code", name = "release a flag page's texture coordinates", notes = ["game/interface/gui-drawing.md"] }
 "0x10c5ff0" = { kind = "function", name = "validate flag atlas cache", notes = ["game/program/load-preparation.md"] }
 "0x10c6b48" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x10c6f73" = { kind = "code", notes = ["game/program/load-preparation.md"] }
@@ -5946,18 +5978,48 @@
 "0x141441c" = { kind = "code", name = "draw a single graph point", notes = ["game/interface/rendering-architecture.md"] }
 "0x14144a8" = { kind = "code", name = "draw a fifty-point graph line", notes = ["game/interface/rendering-architecture.md"] }
 "0x1414780" = { kind = "function", name = "construct the tooltip owner", notes = ["game/interface/panel-entry-text.md"] }
+"0x14147a6" = { kind = "code", name = "set the tooltip owner class", notes = ["game/interface/panel-entry-text.md"] }
 "0x1414b60" = { kind = "function", name = "delete the tooltip owner", notes = ["game/interface/panel-entry-text.md"] }
 "0x1414c00" = { kind = "function", name = "rebuild the tooltip graphical holder", notes = ["game/interface/panel-entry-text.md"] }
 "0x1414de9" = { kind = "code", name = "clear the tooltip node's hit target", notes = ["game/interface/panel-entry-text.md"] }
 "0x1414e50" = { kind = "function", name = "invalidate the tooltip graphical holder", notes = ["game/interface/panel-entry-text.md"] }
 "0x1414ef0" = { kind = "function", name = "update tooltip content and fade", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/program/architecture.md"] }
+"0x141514d" = { kind = "code", name = "read the cursor for a tooltip update", notes = ["game/interface/panel-entry-text.md"] }
+"0x141516c" = { kind = "code", name = "present the tooltip under the cursor", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415171" = { kind = "code", name = "compute tooltip opacity from elapsed time", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415212" = { kind = "code", name = "apply tooltip opacity to the text node", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415229" = { kind = "code", name = "test tooltip holder visibility after setting opacity", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415232" = { kind = "code", name = "advance the visible tooltip timer", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415253" = { kind = "code", name = "reset the hidden tooltip timer", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415340" = { kind = "function", name = "hide the tooltip and forget the previous target", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415390" = { kind = "function", name = "select and present the current tooltip", notes = ["game/interface/panel-entry-text.md"] }
 "0x141548a" = { kind = "code", name = "query the ordinary tooltip hit", notes = ["game/interface/panel-entry-text.md"] }
 "0x141548f" = { kind = "code", name = "ordinary tooltip hit return", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415494" = { kind = "code", name = "read the previous tooltip target", notes = ["game/interface/panel-entry-text.md"] }
+"0x14154ba" = { kind = "code", name = "initialize both tooltip strings and placement flags", notes = ["game/interface/panel-entry-text.md"] }
+"0x14154ec" = { kind = "code", name = "begin tooltip provider selection", notes = ["game/interface/panel-entry-text.md"] }
+"0x14154f3" = { kind = "code", name = "check the tooltip hit before asking a provider", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415510" = { kind = "code", name = "get the element's tooltip provider", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415552" = { kind = "code", name = "call the element's tooltip provider", notes = ["game/interface/panel-entry-text.md"] }
+"0x14155c6" = { kind = "code", name = "call the manager's tooltip provider", notes = ["game/interface/panel-entry-text.md"] }
+"0x14155ff" = { kind = "code", name = "query the tooltip shortcut", notes = ["game/interface/panel-entry-text.md"] }
+"0x14156fb" = { kind = "code", name = "prepare the final tooltip call", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415703" = { kind = "code", name = "submit the final tooltip aggregate", notes = ["game/interface/panel-entry-text.md"] }
-"0x14159d2" = { kind = "code", name = "the tooltip's place worked out", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1415708" = { kind = "code", name = "save the tooltip text-change result", notes = ["game/interface/panel-entry-text.md"] }
+"0x141580f" = { kind = "code", name = "select the tooltip placement path", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415816" = { kind = "code", name = "branch to ordinary tooltip placement", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415997" = { kind = "code", name = "apply the tooltip's horizontal offset", notes = ["game/interface/panel-entry-text.md"] }
+"0x14159d2" = { kind = "code", name = "the tooltip's place worked out", notes = ["game/interface/frame-lifecycle.md", "game/interface/panel-entry-text.md"] }
+"0x1415acf" = { kind = "code", name = "release temporary tooltip strings", notes = ["game/interface/panel-entry-text.md"] }
 "0x1415bf0" = { kind = "function", name = "prepare the final tooltip content", notes = ["game/interface/main-menu.md", "game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
+"0x1415c8f" = { kind = "code", name = "copy the separator for delayed tooltip text", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415e1a" = { kind = "code", name = "count the standalone tooltip editor", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415eb4" = { kind = "code", name = "set the tooltip editor byte limit", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415ee4" = { kind = "code", name = "calculate the tooltip editor width", notes = ["game/interface/panel-entry-text.md"] }
+"0x1415f33" = { kind = "code", name = "insert tooltip text into the editor", notes = ["game/interface/panel-entry-text.md"] }
+"0x141631e" = { kind = "code", name = "read the editor count on tooltip cleanup", notes = ["game/interface/panel-entry-text.md"] }
+"0x1416326" = { kind = "code", name = "store the decremented editor count", notes = ["game/interface/panel-entry-text.md"] }
 "0x14164a0" = { kind = "function", name = "offset the tooltip and keep it wholly on screen", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1417b90" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
 "0x1418e70" = { kind = "function", notes = ["game/military/units.md", "game/provinces/trade-range-and-naval-supply.md"] }
@@ -6301,6 +6363,8 @@
 "0x14daaf9" = { kind = "code", notes = ["game/program/allocation.md"] }
 "0x14dad30" = { kind = "function", name = "graphics destructor", notes = ["game/interface/rendering-architecture.md", "game/program/startup.md"] }
 "0x14db3c0" = { kind = "function", name = "look up a font by name", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
+"0x14db410" = { kind = "code", name = "select a font bucket by name", notes = ["game/interface/window-input-refresh.md"] }
+"0x14db47f" = { kind = "code", name = "follow the next font in the bucket", notes = ["game/interface/window-input-refresh.md"] }
 "0x14db6a0" = { kind = "function", name = "retire a standalone GUI scene node", notes = ["game/interface/extension-windows.md", "game/interface/window-elements.md", "game/interface/window-input-refresh.md", "game/interface/window-visibility.md"] }
 "0x14db7d0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14db870" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md", "game/program/loading.md"] }
@@ -6584,13 +6648,29 @@
 "0x153646f" = { kind = "code", name = "editor click", notes = ["game/interface/text-input.md"] }
 "0x15366c0" = { kind = "function", notes = ["game/interface/text-input.md", "game/interface/window-activation.md"] }
 "0x1536a31" = { kind = "code", name = "editor Shift with Left or Right", notes = ["game/interface/text-input.md"] }
-"0x1536b80" = { kind = "function", notes = ["game/interface/text-input.md"] }
+"0x1536b80" = { kind = "function", name = "insert text in the editor", notes = ["game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
 "0x1536c32" = { kind = "code", notes = ["game/interface/text-input.md"] }
 "0x1536e0d" = { kind = "code", notes = ["game/interface/text-input.md"] }
 "0x1536e37" = { kind = "code", notes = ["game/interface/text-input.md"] }
 "0x1536e57" = { kind = "code", notes = ["game/interface/text-input.md"] }
-"0x1537210" = { kind = "function", name = "editor line fit", notes = ["game/interface/text-input.md"] }
-"0x1537480" = { kind = "function", notes = ["game/interface/text-input.md"] }
+"0x1537210" = { kind = "function", name = "editor line fit", notes = ["game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
+"0x1537234" = { kind = "code", name = "reserve space with the editor font", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537260" = { kind = "code", name = "subtract the reserved space from the editor width", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537280" = { kind = "code", name = "measure the formatted prefix during editor line fit", notes = ["game/interface/panel-entry-text.md"] }
+"0x15373a0" = { kind = "function", name = "build the editor's lines", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537480" = { kind = "function", name = "split editor text into lines", notes = ["game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
+"0x15374b4" = { kind = "code", name = "measure the editor's reserve for the end of each line", notes = ["game/interface/panel-entry-text.md"] }
+"0x15374ec" = { kind = "code", name = "look for the first line feed in the editor", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537516" = { kind = "code", name = "read the editor's formatting flag for line measurement", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537521" = { kind = "code", name = "measure the current editor line before wrapping", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537534" = { kind = "code", name = "check for the first line overflow", notes = ["game/interface/panel-entry-text.md"] }
+"0x153753a" = { kind = "code", name = "divide by the editor width to estimate the number of lines", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537572" = { kind = "code", name = "find the first space on an overlong line", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537592" = { kind = "code", name = "load the font width method for the first word", notes = ["game/interface/panel-entry-text.md"] }
+"0x15375a3" = { kind = "code", name = "prepare to measure the first word on the line", notes = ["game/interface/panel-entry-text.md"] }
+"0x15375bc" = { kind = "code", name = "branch to a byte cut when the first word overflows", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537860" = { kind = "code", name = "start a line break within a word", notes = ["game/interface/panel-entry-text.md"] }
+"0x1537866" = { kind = "code", name = "find the byte count for a line break within a word", notes = ["game/interface/panel-entry-text.md"] }
 "0x15384d6" = { kind = "code", name = "editor left", notes = ["game/interface/text-input.md"] }
 "0x15384eb" = { kind = "code", name = "editor left at line start", notes = ["game/interface/text-input.md"] }
 "0x1538616" = { kind = "code", name = "editor right", notes = ["game/interface/text-input.md"] }
@@ -6599,7 +6679,12 @@
 "0x1539010" = { kind = "leaf", notes = ["game/interface/text-input.md"] }
 "0x1539250" = { kind = "code", name = "editor paste reads the clipboard", notes = ["game/interface/text-input.md"] }
 "0x1539604" = { kind = "code", name = "editor copy writes the clipboard", notes = ["game/interface/text-input.md"] }
-"0x1539820" = { kind = "function", notes = ["game/interface/text-input.md"] }
+"0x1539620" = { kind = "function", name = "replace the last byte of a wrapped line with a line feed", notes = ["game/interface/panel-entry-text.md"] }
+"0x1539659" = { kind = "code", name = "select a line feed to replace the trailing space", notes = ["game/interface/panel-entry-text.md"] }
+"0x1539820" = { kind = "function", name = "find the last space in the part of a line that fits", notes = ["game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
+"0x153985a" = { kind = "code", name = "search for the first space while wrapping text", notes = ["game/interface/panel-entry-text.md"] }
+"0x15398f1" = { kind = "code", name = "look for a further space while wrapping text", notes = ["game/interface/panel-entry-text.md"] }
+"0x153a080" = { kind = "function", name = "append text in the editor", notes = ["game/interface/panel-entry-text.md"] }
 "0x153a2e4" = { kind = "code", name = "editor append length cut", notes = ["game/interface/text-input.md"] }
 "0x153a6f5" = { kind = "code", name = "editor prepend length cut", notes = ["game/interface/text-input.md"] }
 "0x153a979" = { kind = "code", name = "editor insert length cut", notes = ["game/interface/text-input.md"] }
@@ -6703,6 +6788,11 @@
 "0x1548490" = { kind = "leaf", notes = ["game/interface/window-elements.md"] }
 "0x1548570" = { kind = "function", name = "window hide subwindows", notes = ["game/interface/main-menu.md"] }
 "0x1548700" = { kind = "leaf", name = "window button by name", notes = ["game/interface/interface-bindings.md", "game/interface/window-construction.md"] }
+"0x1548720" = { kind = "function", name = "look up a window button by name", notes = ["game/interface/alerts.md"] }
+"0x154873d" = { kind = "code", name = "search the first window button array", notes = ["game/interface/alerts.md"] }
+"0x1548761" = { kind = "code", name = "search the second window button array", notes = ["game/interface/alerts.md"] }
+"0x1548785" = { kind = "code", name = "search the third window button array", notes = ["game/interface/alerts.md"] }
+"0x15487a9" = { kind = "code", name = "report a missing window button", notes = ["game/interface/alerts.md"] }
 "0x1548d30" = { kind = "function", name = "window text box by name", notes = ["game/interface/interface-bindings.md", "game/interface/window-construction.md"] }
 "0x1549070" = { kind = "function", name = "window edit box by name", notes = ["game/provinces/province-view.md"] }
 "0x15492e0" = { kind = "function", name = "window icon by name", notes = ["game/interface/interface-bindings.md", "game/interface/window-construction.md", "game/interface/window-elements.md"] }
@@ -6723,14 +6813,15 @@
 "0x154e500" = { kind = "function", name = "apply a window operation to its element groups", notes = ["game/interface/extension-windows.md", "game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
 "0x154e580" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x154ed50" = { kind = "function", name = "access a subwindow table entry by name", notes = ["game/interface/window-ordering.md"] }
-"0x154f650" = { kind = "function", name = "find an element in parallel name and pointer arrays", notes = ["game/interface/window-ordering.md"] }
+"0x154f650" = { kind = "function", name = "find an element in parallel name and pointer arrays", notes = ["game/interface/alerts.md", "game/interface/window-ordering.md"] }
 "0x154f697" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15503cc" = { kind = "leaf", notes = ["game/interface/window-construction.md"] }
 "0x15503f0" = { kind = "function", name = "ASCII lowercase buffer in place", notes = ["game/interface/search.md"] }
-"0x15506e0" = { kind = "function", name = "construct a text-texture drawing node", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md"] }
+"0x15506e0" = { kind = "function", name = "construct a text-texture drawing node", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
 "0x1550725" = { kind = "code", name = "embedded listener for a text texture", notes = ["game/interface/message-button-drawing.md"] }
 "0x155072c" = { kind = "code", name = "install the text-texture drawing-node class", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md"] }
 "0x1550736" = { kind = "code", name = "listener class for a text texture", notes = ["game/interface/message-button-drawing.md"] }
+"0x1550895" = { kind = "code", name = "enable formatting in a new text node", notes = ["game/interface/window-input-refresh.md"] }
 "0x1550950" = { kind = "function", name = "a text element drawn", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-ordering.md"] }
 "0x15509ee" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x15509fb" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6740,11 +6831,18 @@
 "0x1550af0" = { kind = "leaf", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
 "0x1550b00" = { kind = "leaf", name = "set text node visual state", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1550b20" = { kind = "leaf", name = "get a drawing node visual state", notes = ["game/interface/window-ordering.md"] }
-"0x1550b30" = { kind = "function", name = "a text element activated", notes = ["game/interface/message-button-drawing.md", "game/interface/window-input-refresh.md"] }
+"0x1550b30" = { kind = "function", name = "a text element activated", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
+"0x1550b43" = { kind = "code", name = "reactivate the text node and test for recomposition", notes = ["game/interface/panel-entry-text.md"] }
+"0x1550c26" = { kind = "code", name = "use the saved graphics context for caption activation", notes = ["game/interface/window-input-refresh.md"] }
 "0x1550c33" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x1550c90" = { kind = "function", name = "a text element deactivated", notes = ["game/interface/message-button-drawing.md", "game/interface/window-input-refresh.md"] }
+"0x1550c90" = { kind = "function", name = "a text element deactivated", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
 "0x1550d10" = { kind = "function", name = "a text element given its text", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
-"0x1550e90" = { kind = "function", name = "a text element laid out into its texture", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/window-input-refresh.md"] }
+"0x1550e90" = { kind = "function", name = "a text element laid out into its texture", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
+"0x155138d" = { kind = "code", name = "resolve the font of a text texture", notes = ["game/interface/window-input-refresh.md"] }
+"0x15514c1" = { kind = "code", name = "select the text fitting method", notes = ["game/interface/window-input-refresh.md"] }
+"0x15514cd" = { kind = "code", name = "enable formatting when fitting a caption", notes = ["game/interface/window-input-refresh.md"] }
+"0x15514f3" = { kind = "code", name = "select the text composition method", notes = ["game/interface/window-input-refresh.md"] }
+"0x15514f7" = { kind = "code", name = "read the caption's composition formatting flag", notes = ["game/interface/window-input-refresh.md"] }
 "0x1551593" = { kind = "code", name = "pass the retained text texture to the font", notes = ["game/interface/gui-drawing.md"] }
 "0x15517c0" = { kind = "leaf", name = "set text node +0x224 and update the mesh", notes = ["game/interface/gui-drawing.md"] }
 "0x15517d0" = { kind = "leaf", name = "set text node +0x1e0 and +0x1e2 and update the mesh", notes = ["game/interface/gui-drawing.md"] }
@@ -7007,6 +7105,7 @@
 "0x1596193" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x1596660" = { kind = "function", name = "generate a composed text texture", notes = ["game/day/monthly-update.md", "game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/unicode-text.md", "game/interface/window-input-refresh.md"] }
 "0x1596729" = { kind = "code", name = "copy composed text", notes = ["game/interface/message-button-drawing.md"] }
+"0x1596b80" = { kind = "code", name = "measure a flag in composed text", notes = ["game/interface/window-input-refresh.md"] }
 "0x15978cf" = { kind = "code", name = "reuse a composed text target of matching size", notes = ["game/interface/gui-drawing.md"] }
 "0x15978d4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1597909" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -7016,11 +7115,17 @@
 "0x15979a4" = { kind = "code", name = "test BeginScene for composed text", notes = ["game/interface/message-button-drawing.md"] }
 "0x15979ac" = { kind = "code", name = "clear composed text texture", notes = ["game/interface/message-button-drawing.md"] }
 "0x15979c5" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1597bff" = { kind = "code", name = "bind a font page for text composition", notes = ["game/interface/window-input-refresh.md"] }
 "0x1597ca6" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1597cf7" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1597e04" = { kind = "code", name = "load the color byte during text composition", notes = ["game/interface/panel-entry-text.md"] }
+"0x1597e11" = { kind = "code", name = "skip pushing a missing color during text composition", notes = ["game/interface/unicode-text.md"] }
+"0x1597e6a" = { kind = "code", name = "restore the font page after a flag", notes = ["game/interface/window-input-refresh.md"] }
 "0x1597fa6" = { kind = "code", name = "check for an inline country flag in composed text", notes = ["game/interface/window-input-refresh.md"] }
+"0x159803d" = { kind = "code", name = "load the font's flag drawing method for composition", notes = ["game/interface/gui-drawing.md"] }
+"0x1598073" = { kind = "code", name = "pass the three-byte flag tag to the font", notes = ["game/interface/gui-drawing.md"] }
 "0x159807f" = { kind = "code", name = "call the font's flag method for composed text", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
-"0x1598082" = { kind = "code", name = "return from composed inline flag drawing", notes = ["game/interface/message-button-drawing.md"] }
+"0x1598082" = { kind = "code", name = "return from composed inline flag drawing", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
 "0x159840f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1598453" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15987f0" = { kind = "code", name = "restore previous render target", notes = ["game/interface/message-button-drawing.md"] }
@@ -7050,7 +7155,10 @@
 "0x159b310" = { kind = "code", name = "bind the font page and draw the cached glyphs", notes = ["game/interface/gui-drawing.md"] }
 "0x159b470" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159b68b" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
-"0x159b7c0" = { kind = "function", notes = ["game/interface/text-input.md", "game/interface/unicode-text.md"] }
+"0x159b7c0" = { kind = "function", name = "measure bitmap text width", notes = ["game/interface/panel-entry-text.md", "game/interface/text-input.md", "game/interface/unicode-text.md"] }
+"0x159b860" = { kind = "code", name = "measure text containing color codes and flags", notes = ["game/interface/panel-entry-text.md"] }
+"0x159b895" = { kind = "code", name = "check for an inline icon while measuring text", notes = ["game/interface/panel-entry-text.md"] }
+"0x159b8fb" = { kind = "code", name = "measure currency and key icons", notes = ["game/interface/panel-entry-text.md"] }
 "0x159ba40" = { kind = "leaf", name = "save and set the bitmap font's primary color", notes = ["game/interface/gui-drawing.md"] }
 "0x159baf0" = { kind = "leaf", name = "set the bitmap font's secondary color", notes = ["game/interface/gui-drawing.md"] }
 "0x159bbc0" = { kind = "leaf", name = "restore the primary font color and reset the secondary color channels", notes = ["game/interface/gui-drawing.md"] }
@@ -7062,15 +7170,30 @@
 "0x159e510" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159e761" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159ec30" = { kind = "function", name = "fit bitmap font text to a box", notes = ["game/interface/unicode-text.md", "game/interface/window-input-refresh.md"] }
+"0x159ee2b" = { kind = "code", name = "test for an inline flag when fitting text", notes = ["game/interface/window-input-refresh.md"] }
+"0x159ee31" = { kind = "code", name = "skip three tag bytes when fitting text", notes = ["game/interface/window-input-refresh.md"] }
+"0x159ee6f" = { kind = "code", name = "skip recording a cut inside an inline flag", notes = ["game/interface/window-input-refresh.md"] }
+"0x159f1db" = { kind = "code", name = "continue fitting after a formatting sequence", notes = ["game/interface/window-input-refresh.md"] }
 "0x159f510" = { kind = "function", name = "wrap and ellipsize text into a box", notes = ["game/interface/panel-entry-text.md", "game/interface/unicode-text.md"] }
+"0x15a0370" = { kind = "leaf", name = "measure the width of O for the editor", notes = ["game/interface/panel-entry-text.md"] }
 "0x15a0390" = { kind = "function", name = "pack a resolved text color into a vertex color", notes = ["game/interface/gui-drawing.md", "game/interface/unicode-text.md"] }
 "0x15a0410" = { kind = "function", name = "look up a text color by byte in the font or global table", notes = ["game/interface/unicode-text.md"] }
+"0x15a041b" = { kind = "code", name = "check for a reset to the current text color", notes = ["game/interface/unicode-text.md"] }
+"0x15a0443" = { kind = "code", name = "look up a color code in the bitmap font", notes = ["game/interface/unicode-text.md"] }
+"0x15a0447" = { kind = "code", name = "scale a color index for the font and global tables", notes = ["game/interface/unicode-text.md"] }
+"0x15a0483" = { kind = "code", name = "check the global text color before reporting a missing color", notes = ["game/interface/unicode-text.md"] }
 "0x15a04b2" = { kind = "code", notes = ["game/interface/stream-locks.md", "game/interface/unicode-text.md"] }
+"0x15a04e2" = { kind = "code", name = "return false for a missing font color", notes = ["game/interface/unicode-text.md"] }
 "0x15a04f0" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x15a0890" = { kind = "function", name = "font kerning map emplace", notes = ["game/program/loading.md"] }
 "0x15a0d20" = { kind = "function", name = "construct the tooltip text holder", notes = ["game/interface/panel-entry-text.md"] }
+"0x15a0d50" = { kind = "code", name = "set the tooltip holder class and graphics context", notes = ["game/interface/panel-entry-text.md"] }
+"0x15a10b6" = { kind = "code", name = "bind a tooltip text node to its holder", notes = ["game/interface/panel-entry-text.md"] }
+"0x15a1166" = { kind = "code", name = "look up the tooltip holder's font by name", notes = ["game/interface/panel-entry-text.md"] }
 "0x15a1240" = { kind = "function", name = "delete the tooltip text holder", notes = ["game/interface/panel-entry-text.md"] }
 "0x15a1540" = { kind = "function", name = "mark the tooltip text holder dead", notes = ["game/interface/panel-entry-text.md"] }
+"0x15a1580" = { kind = "leaf", name = "show a tooltip holder and activate its node", notes = ["game/interface/panel-entry-text.md"] }
+"0x15a15a0" = { kind = "leaf", name = "hide a tooltip holder and release its node", notes = ["game/interface/panel-entry-text.md"] }
 "0x15a2040" = { kind = "function", name = "reposition a graphics object", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x15a25d0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
 "0x15a2658" = { kind = "code", notes = ["game/interface/interface-bindings.md"] }
@@ -7125,6 +7248,8 @@
 "0x15aed40" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x15aeda0" = { kind = "leaf", name = "button frame", notes = ["game/interface/extension-windows.md", "game/interface/window-elements.md"] }
 "0x15aedc0" = { kind = "leaf", notes = ["game/interface/window-elements.md"] }
+"0x15aeea0" = { kind = "function", name = "read a button's shortcut text", notes = ["game/interface/panel-entry-text.md"] }
+"0x15aeebd" = { kind = "code", name = "check the button's key before its shortcut string", notes = ["game/interface/panel-entry-text.md"] }
 "0x15aefc0" = { kind = "function", name = "button input", notes = ["game/interface/interface-bindings.md", "game/interface/window-activation.md"] }
 "0x15afbec" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
 "0x15b17e0" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
@@ -7313,11 +7438,13 @@
 "0x16c2810" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16c2980" = { kind = "function", notes = ["game/interface/gui-drawing.md", "game/program/allocation.md"] }
 "0x16c2f12" = { kind = "code", notes = ["game/interface/font-textures.md"] }
-"0x16c35b0" = { kind = "function", notes = ["game/interface/font-textures.md", "game/program/load-preparation.md", "game/program/loading.md"] }
+"0x16c35b0" = { kind = "function", notes = ["game/interface/font-textures.md", "game/interface/panel-entry-text.md", "game/program/load-preparation.md", "game/program/loading.md"] }
 "0x16c3890" = { kind = "function", notes = ["game/program/load-preparation.md"] }
+"0x16c3990" = { kind = "function", name = "release a texture by name", notes = ["game/interface/panel-entry-text.md"] }
 "0x16c3a40" = { kind = "function", notes = ["game/interface/font-textures.md"] }
 "0x16c3e10" = { kind = "function", notes = ["game/interface/font-textures.md"] }
-"0x16c3f10" = { kind = "function", name = "load a missing texture manager entry on demand", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md", "game/interface/movement-arrows.md"] }
+"0x16c3f10" = { kind = "function", name = "load a missing texture manager entry on demand", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md", "game/interface/movement-arrows.md", "game/interface/panel-entry-text.md"] }
+"0x16c3f51" = { kind = "code", name = "locate the texture entry and test its wrapper", notes = ["game/interface/gui-drawing.md"] }
 "0x16c40b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x16c4220" = { kind = "function", notes = ["game/program/allocation.md"] }
 "0x16c43ab" = { kind = "code", notes = ["game/program/allocation.md"] }
@@ -7436,7 +7563,7 @@
 "0x1702000" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x17039a0" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
 "0x1703fa0" = { kind = "leaf", name = "insert the NUL-terminated bytes of a game string into a stream", notes = ["game/interface/gui-drawing.md"] }
-"0x17043c0" = { kind = "function", notes = ["game/program/user-folder.md", "game/scripts/game-console.md"] }
+"0x17043c0" = { kind = "function", name = "trim whitespace from a string", notes = ["game/interface/panel-entry-text.md", "game/program/user-folder.md", "game/scripts/game-console.md"] }
 "0x17046a0" = { kind = "function", name = "remove color codes from a string", notes = ["game/interface/text-formatting.md", "game/military/mercenary-names.md"] }
 "0x1704704" = { kind = "code", notes = ["game/interface/text-formatting.md"] }
 "0x17047c0" = { kind = "function", notes = ["game/scripts/game-console.md"] }
@@ -8123,6 +8250,7 @@
 "0x1d23ab8" = { kind = "data", notes = ["game/scripts/parameterized-script.md"] }
 "0x1d23b38" = { kind = "data", notes = ["game/scripts/triggers.md"] }
 "0x1d27048" = { kind = "data", notes = ["game/military/units.md"] }
+"0x1d28118" = { kind = "data", name = "separator for delayed tooltip text", notes = ["game/interface/panel-entry-text.md"] }
 "0x1d2ef60" = { kind = "data", notes = ["game/provinces/fog-of-war.md"] }
 "0x1d2ef78" = { kind = "data", notes = ["game/provinces/fog-of-war.md"] }
 "0x1d3a470" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
@@ -8151,7 +8279,7 @@
 "0x1d580d0" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x1d58108" = { kind = "data", notes = ["game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/interface/window-construction.md"] }
 "0x1d581f8" = { kind = "data", notes = ["game/interface/interface-bindings.md"] }
-"0x1d58218" = { kind = "data", name = "native button virtual table", notes = ["game/interface/interface-bindings.md", "game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-activation.md", "game/interface/window-elements.md", "game/interface/window-placement.md"] }
+"0x1d58218" = { kind = "data", name = "native button virtual table", notes = ["game/interface/alerts.md", "game/interface/interface-bindings.md", "game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-activation.md", "game/interface/window-elements.md", "game/interface/window-placement.md"] }
 "0x1d585c8" = { kind = "data", notes = ["game/interface/extension-windows.md", "game/interface/window-elements.md", "game/interface/window-placement.md"] }
 "0x1d58938" = { kind = "data", notes = ["game/interface/window-placement.md"] }
 "0x1d58d58" = { kind = "data", notes = ["game/interface/minimap.md"] }
@@ -8236,12 +8364,12 @@
 "0x1d91358" = { kind = "data", notes = ["game/interface/window-activation.md"] }
 "0x1d917d8" = { kind = "data", notes = ["game/interface/text-input.md"] }
 "0x1d91810" = { kind = "data", notes = ["game/interface/interface-bindings.md"] }
-"0x1d91a88" = { kind = "data", notes = ["game/interface/text-input.md"] }
+"0x1d91a88" = { kind = "data", notes = ["game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
 "0x1d91cd0" = { kind = "data", notes = ["game/program/saves.md"] }
 "0x1d92200" = { kind = "data", notes = ["game/program/saves.md"] }
 "0x1d92408" = { kind = "data", name = "scene mesh vtable", notes = ["game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
 "0x1d924a8" = { kind = "data", notes = ["game/day/frame-and-idlers.md"] }
-"0x1d926b0" = { kind = "data", notes = ["game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/interface/window-elements.md", "game/interface/window-ordering.md", "game/interface/window-placement.md", "game/interface/window-visibility.md"] }
+"0x1d926b0" = { kind = "data", notes = ["game/interface/alerts.md", "game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/interface/window-elements.md", "game/interface/window-ordering.md", "game/interface/window-placement.md", "game/interface/window-visibility.md"] }
 "0x1d929d0" = { kind = "data", notes = ["game/interface/main-menu.md", "game/interface/message-button-drawing.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-ordering.md", "game/interface/window-placement.md", "game/interface/window-visibility.md"] }
 "0x1d92c28" = { kind = "data", name = "show-element operation virtual table", notes = ["game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-visibility.md"] }
 "0x1d92c30" = { kind = "data", notes = ["game/interface/window-visibility.md"] }
@@ -8266,6 +8394,7 @@
 "0x1d97630" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1d979c0" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1d97ef0" = { kind = "data", notes = ["game/interface/window-elements.md"] }
+"0x1d98d80" = { kind = "data", name = "letter O for measuring editor line padding", notes = ["game/interface/panel-entry-text.md"] }
 "0x1d99108" = { kind = "data", name = "base bitmap font device listener vtable", notes = ["game/interface/gui-drawing.md"] }
 "0x1d99120" = { kind = "data", name = "base bitmap font vtable", notes = ["game/interface/gui-drawing.md", "game/interface/unicode-text.md"] }
 "0x1d99230" = { kind = "data", name = "tooltip text-holder class", notes = ["game/interface/panel-entry-text.md"] }
@@ -8287,7 +8416,7 @@
 "0x1da4910" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1da53d0" = { kind = "data", notes = ["game/countries/achievements.md"] }
 "0x1da5598" = { kind = "data", notes = ["game/countries/achievements.md"] }
-"0x1dbf598" = { kind = "data", notes = ["game/program/user-folder.md", "game/scripts/game-console.md"] }
+"0x1dbf598" = { kind = "data", name = "bytes trimmed from the ends of a string", notes = ["game/interface/panel-entry-text.md", "game/program/user-folder.md", "game/scripts/game-console.md"] }
 "0x1dbf7d0" = { kind = "data", notes = ["game/program/saves.md", "game/scripts/runtime.md"] }
 "0x1dbf7d8" = { kind = "data", notes = ["game/program/saves.md", "game/scripts/commands.md"] }
 "0x1dbf958" = { kind = "data", notes = ["game/interface/unicode-text.md", "game/program/saves.md", "game/scripts/runtime.md"] }
@@ -8598,7 +8727,7 @@
 "0x233ff46" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x233ff48" = { kind = "data", notes = ["game/diplomacy/peace.md", "game/provinces/provinces.md"] }
 "0x233ff4e" = { kind = "data", notes = ["game/interface/window-activation.md"] }
-"0x233ff4f" = { kind = "data", notes = ["game/interface/camera.md", "game/interface/gui-drawing.md", "game/interface/input.md", "game/interface/rendering-architecture.md", "game/interface/window-input-refresh.md", "game/program/headless.md"] }
+"0x233ff4f" = { kind = "data", notes = ["game/interface/camera.md", "game/interface/gui-drawing.md", "game/interface/input.md", "game/interface/panel-entry-text.md", "game/interface/rendering-architecture.md", "game/interface/window-input-refresh.md", "game/program/headless.md"] }
 "0x233ff59" = { kind = "data", notes = ["game/day/monthly-update.md"] }
 "0x233ff94" = { kind = "data", notes = ["game/military/units.md"] }
 "0x233ff98" = { kind = "data", notes = ["game/interface/interface-bindings.md", "game/provinces/map-modes.md"] }
@@ -8715,12 +8844,12 @@
 "0x2358a00" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x2358a18" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x2358a30" = { kind = "data", notes = ["game/program/loading.md"] }
-"0x2358a60" = { kind = "data", notes = ["game/interface/unicode-text.md"] }
+"0x2358a60" = { kind = "data", name = "global text color table", notes = ["game/interface/unicode-text.md"] }
 "0x235ba60" = { kind = "data", name = "shared scratch space for bitmap text vertices", notes = ["game/interface/gui-drawing.md"] }
 "0x2367f40" = { kind = "data", notes = ["game/interface/frame-lifecycle.md"] }
 "0x2367fd0" = { kind = "data", name = "movement arrow view lists", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
 "0x23682a0" = { kind = "data", notes = ["game/program/loading.md"] }
-"0x242b818" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/program/load-preparation.md"] }
+"0x242b818" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/panel-entry-text.md", "game/program/load-preparation.md"] }
 "0x242b820" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x242b828" = { kind = "data", name = "fallback GUI effect record", notes = ["game/interface/gui-drawing.md"] }
 "0x242b830" = { kind = "data", notes = ["game/program/loading.md"] }
@@ -8805,6 +8934,8 @@
 "0x2458fd0" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x2458fd8" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x2458fe0" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
+"0x2459110" = { kind = "data", name = "object tested on editor cleanup", notes = ["game/interface/panel-entry-text.md"] }
+"0x2459118" = { kind = "data", name = "shared editor count", notes = ["game/interface/panel-entry-text.md"] }
 "0x2459ac0" = { kind = "data", notes = ["game/interface/stream-formatting.md"] }
 "0x2459ac8" = { kind = "data", notes = ["game/interface/stream-formatting.md"] }
 "0x245ad00" = { kind = "data", notes = ["game/program/saves.md"] }

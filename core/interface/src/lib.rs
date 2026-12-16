@@ -21,6 +21,11 @@ use eu4_harmony_core_native::{
     objects::gui::{classes, element, functions, main_menu, window},
     points::Point,
 };
+use eu4_harmony_core_render::drawing::{
+    input_active,
+    interaction::{Progress, Remaining},
+    AlertTooltips,
+};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     OnceLock,
@@ -53,6 +58,21 @@ static HOOKS: OnceLock<InterfaceHooks> = OnceLock::new();
 
 pub fn set_hooks(hooks: InterfaceHooks) {
     let _ = HOOKS.set(hooks);
+}
+
+/// Run input first so hit testing sees the final layout for this turn.
+pub fn interact(m: &Memory, idler: usize, modal: bool, alerts: &AlertTooltips) -> Progress {
+    let mut progress = Progress::default();
+    let available = window_ordering::interact(m, idler, modal, &mut progress);
+    // A native control setter can pump a reset before the next hit test.
+    if !input_active(idler, alerts) {
+        return progress;
+    }
+    if let Err(error) = tooltips::advance(m, idler, alerts, available, &mut progress) {
+        progress.remaining = Remaining::World;
+        log_once!("tooltip display deferred to the native input pass: {error}");
+    }
+    progress
 }
 
 /// Plans all host-window `.gui` splices for startup: mod interface fragments,

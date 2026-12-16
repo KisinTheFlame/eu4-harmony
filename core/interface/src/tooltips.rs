@@ -5,10 +5,13 @@
 //! single-line edit boxes and ellipsized read-only text boxes (including
 //! `alwaystransparent = yes` overlays) merge their full text into the main
 //! string while keeping any native delayed text and flags intact.
-use super::tooltip_state::{self, with_handoff, Content, Handoff};
+mod hover;
+use super::tooltip_state::{self, with_handoff, Content};
 use super::truncated_text::{self, ClientCursor};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{game_string, hooks::Call, memory::Memory, points::Point};
+use eu4_harmony_core_render::drawing;
+pub(crate) use hover::advance;
 pub use tooltip_state::{clear, discard_late, draw_late};
 
 const PRESENT: usize = 0x1415390;
@@ -19,7 +22,12 @@ const HIT_ELEMENT: usize = 8;
 
 fn before(_: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
-        with_handoff(Handoff::begin);
+        with_handoff(|handoff| {
+            if handoff.presenting() {
+                drawing::reject_nested_tooltip();
+            }
+            handoff.begin();
+        });
     }
 }
 
@@ -48,6 +56,7 @@ fn hit_after(call: &mut Call) {
                         .and_then(|cursor| truncated_text::find_at(&m, call.arg(0), cursor, element))
                     {
                         tooltip_state::hit_truncated(truncated);
+                        drawing::defer_truncated_tooltip();
                     }
                 }
             }
@@ -72,6 +81,7 @@ fn content_before(call: &mut Call) {
             }
             Some(text)
         }
+        Some(Content::Managed { .. }) if drawing::tooltip_supplied() => return,
         Some(Content::Managed { target, truncated_text_box }) => {
             let managed = crate::windows::managed_tooltip(target).or_else(|| crate::ui::managed_tooltip(target)).or_else(|| super::multiplayer_tooltip(target));
             if managed.is_none() {
@@ -136,5 +146,6 @@ pub fn points() -> Vec<Point> {
         Point::observe(CONTENT, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "native tooltip final content", 2, Some(content_before), None),
     ];
     points.extend(tooltip_state::points());
+    points.extend(hover::points());
     points
 }

@@ -4,8 +4,8 @@
 mod publication;
 use super::prepare::Completed;
 use super::{
-    animations, borders, crossings, direct1, flags, icons, map, prepare, slides, snapshot, straits, tooltip, vegetation, DRAWING, DRAWING_LENGTH,
-    PREPARED_DRAW_THREAD,
+    animations, borders, crossings, direct1, flags, icons, interaction::Progress, map, prepare, slides, snapshot, straits, tooltip, vegetation, AlertTooltips,
+    DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
@@ -16,8 +16,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
-/// Shared wall-clock delta tracker used by UI window slide animations so L1
-/// and full/L2 frames advance at uniform 1.0x wall time.
+/// Wall-clock steps shared by display and full updates of a window slide or tooltip fade.
 pub(super) struct WallClockDt {
     last_step: Option<Instant>,
     min_full_dt: f32,
@@ -211,6 +210,8 @@ trait PresentationSubs {
     fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()>;
     fn capture_flags(&mut self, draft: &mut Draft) -> Result<()>;
     fn same_flags(&mut self, frame: &Frame) -> Result<bool>;
+    fn capture_alerts(&mut self, idler: usize) -> AlertTooltips;
+    fn same_alerts(&mut self, frame: &Frame) -> bool;
     fn superseded(&self) -> Option<&'static str>;
     fn submit(&mut self, frame: &Frame) -> Result<()>;
     fn flush_unpublished(&mut self);
@@ -219,6 +220,7 @@ trait PresentationSubs {
     fn notify_frame_prepared(&mut self);
     fn mark_tooltip_before_draw(&mut self, updated: bool);
     fn clear_tooltip(&mut self);
+    fn reset_tooltip(&mut self);
     fn clear_snapshot(&mut self);
     fn discard_placing_icons(&mut self);
     fn clear_all_icons(&mut self);
@@ -261,6 +263,14 @@ impl PresentationSubs for LiveSubs<'_> {
         frame.data.flags.unchanged(self.m, frame.idler())
     }
 
+    fn capture_alerts(&mut self, idler: usize) -> AlertTooltips {
+        AlertTooltips::capture(self.m, idler)
+    }
+
+    fn same_alerts(&mut self, frame: &Frame) -> bool {
+        frame.data.alerts.unchanged(self.m, frame.idler())
+    }
+
     fn superseded(&self) -> Option<&'static str> {
         snapshot::superseded_layer()
     }
@@ -291,6 +301,10 @@ impl PresentationSubs for LiveSubs<'_> {
 
     fn clear_tooltip(&mut self) {
         tooltip::clear();
+    }
+
+    fn reset_tooltip(&mut self) {
+        tooltip::reset();
     }
 
     fn clear_snapshot(&mut self) {
@@ -445,6 +459,8 @@ fn fallback_inline_with(frames: &Publication, subs: &mut impl PresentationSubs, 
     // Let `0x815946` run `0x6eb6e0` AFTER `0x815928` (`0xe1ac80`) clears
     // temporary map highlights, matching vanilla order on paused/inline frames.
     subs.mark_tooltip_before_draw(done >= Completed::Tooltips);
+    // Keep the elapsed time already spent on a local fade. The next
+    // inline native tooltip update still belongs to this idler.
     subs.clear_tooltip();
     subs.clear_snapshot();
     frames.clear();
@@ -493,7 +509,7 @@ fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut im
 fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_main: bool, reset_camera: impl FnOnce()) {
     frames.clear();
     subs.clear_all_icons();
-    subs.clear_tooltip();
+    subs.reset_tooltip();
     subs.clear_snapshot();
     subs.clear_crossings();
     if on_main {
@@ -523,6 +539,35 @@ pub(super) fn bump_gui_reuse_epoch() {
 
 pub(super) fn acquire(current_idler: usize, held: Option<usize>, must_draw_here: bool) -> Option<Frame> {
     FRAMES.acquire(current_idler, held, must_draw_here)
+}
+
+/// The presentation ticket protects live controls. Their captions and
+/// tooltips must see the same values as the draw that populated them.
+pub(super) fn interact(frame: &Frame, input: impl FnOnce(&AlertTooltips) -> Progress) -> Option<Progress> {
+    interact_with(&FRAMES, frame, input)
+}
+
+/// A control setter may pump a nested reset. Recheck the exact borrowed
+/// publication before resolving another native owner, even at a reused idler.
+pub fn input_active(idler: usize, alerts: &AlertTooltips) -> bool {
+    input_active_with(&FRAMES, idler, alerts)
+}
+
+fn input_active_with(frames: &Publication, idler: usize, alerts: &AlertTooltips) -> bool {
+    flags::input_active() && frames.current().is_some_and(|f| f.idler() == idler && std::ptr::eq(&f.data.alerts, alerts))
+}
+
+fn interact_with(frames: &Publication, frame: &Frame, input: impl FnOnce(&AlertTooltips) -> Progress) -> Option<Progress> {
+    if !frames.valid(frame) {
+        return None;
+    }
+    let progress = {
+        let _flags = flags::activate_for_input(&frame.data.flags);
+        input(&frame.data.alerts)
+    };
+    // A native setter may have pumped a reset. A surviving Arc keeps the
+    // bytes alive but cannot authorize camera dispatch on a replaced scene.
+    frames.valid(frame).then_some(progress)
 }
 
 pub(super) fn can_reuse_gui_lists(graphics: usize, other_camera: bool) -> bool {
@@ -582,6 +627,10 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
             }
         }
         subs.capture_flags(&mut draft)?;
+        if !frames.owns(&draft) {
+            return Err("reset while capturing GUI flags".into());
+        }
+        draft.alerts = subs.capture_alerts(idler);
         if let Some(layer) = subs.superseded() {
             return Err(format!("{layer} changed during final capture"));
         }
@@ -602,7 +651,7 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
 
 /// A command-only turn must never manufacture a partial new world. A
 /// deferred transfer can wait while the previous frame still owns its
-/// image. Resource or flag changes retire that entire publication.
+/// image. Resource or GUI value changes retire that entire publication.
 pub(super) fn replay_finished(m: &Memory) {
     replay_finished_with(&FRAMES, &mut LiveSubs { m });
 }
@@ -610,6 +659,8 @@ pub(super) fn replay_finished(m: &Memory) {
 fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs) {
     if let Some(frame) = frames.current() {
         let changed = match subs.same_flags(&frame) {
+            Ok(true) if !frames.valid(&frame) => return,
+            Ok(true) if !subs.same_alerts(&frame) => Some("alert tooltips"),
             Ok(true) => subs.superseded(),
             Ok(false) => Some("GUI flags"),
             Err(e) => {
@@ -697,9 +748,11 @@ mod tests {
         stale: bool,
         flag_error: bool,
         flag_change: bool,
+        alert_change: bool,
         submissions: usize,
         fail_submit: bool,
         retire_on_capture: Option<Arc<Publication>>,
+        retire_on_flags: Option<Arc<Publication>>,
         retire_on_submit: Option<Arc<Publication>>,
         retire_on_follow: Option<Arc<Publication>>,
         l1_dirty: bool,
@@ -745,6 +798,10 @@ mod tests {
         }
         fn capture_flags(&mut self, _: &mut Draft) -> Result<()> {
             self.events.push("capture_flags");
+            if let Some(frames) = self.retire_on_flags.take() {
+                frames.clear();
+                frames.commit(frames.begin(0x100).unwrap()).unwrap();
+            }
             if self.flag_error {
                 Err("bad country table".into())
             } else {
@@ -753,6 +810,13 @@ mod tests {
         }
         fn same_flags(&mut self, _: &Frame) -> Result<bool> {
             Ok(!self.flag_change)
+        }
+        fn capture_alerts(&mut self, _: usize) -> AlertTooltips {
+            self.events.push("capture_alerts");
+            AlertTooltips::default()
+        }
+        fn same_alerts(&mut self, _: &Frame) -> bool {
+            !self.alert_change
         }
         fn superseded(&self) -> Option<&'static str> {
             self.stale.then_some("map labels")
@@ -785,6 +849,9 @@ mod tests {
         }
         fn clear_tooltip(&mut self) {
             self.events.push("clear_tooltip");
+        }
+        fn reset_tooltip(&mut self) {
+            self.events.push("reset_tooltip");
         }
         fn clear_snapshot(&mut self) {
             self.events.push("clear_snapshot");
@@ -866,7 +933,7 @@ mod tests {
         );
         subs.events.clear();
         let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
-        assert_eq!(subs.events, ["capture_flags", "notify_prepared"]);
+        assert_eq!(subs.events, ["capture_flags", "capture_alerts", "notify_prepared"]);
         let repeated = frames.acquire(0x100, None, false).unwrap();
         assert!(Arc::ptr_eq(&initial.data, &repeated.data));
         assert!(frames.acquire(0x101, None, false).is_none());
@@ -906,15 +973,14 @@ mod tests {
         assert!(!completed(Completed::Colors));
         subs.events.clear();
         assert!(!stage_or_fallback_with(&frames, &mut subs, 0x100, false));
-        assert_eq!(subs.events.last(), Some(&"draw_inline"));
-        assert!(subs.events.contains(&"tooltip_before_draw:false"));
+        assert_eq!(subs.events, ["tooltip_before_draw:false", "clear_tooltip", "clear_snapshot", "discard_placing_icons", "clear_crossings", "draw_inline"]);
 
         // Full reset clears every staged artifact and resets both clocks on main.
         subs.events.clear();
         let mut cam_reset = false;
         reset_all_with(&frames, &mut subs, true, || cam_reset = true);
         assert!(cam_reset);
-        assert_eq!(subs.events, ["clear_all_icons", "clear_tooltip", "clear_snapshot", "clear_crossings", "reset_slides", "reset_animations"]);
+        assert_eq!(subs.events, ["clear_all_icons", "reset_tooltip", "clear_snapshot", "clear_crossings", "reset_slides", "reset_animations"]);
     }
 
     #[test]
@@ -923,16 +989,17 @@ mod tests {
         let mut subs = MockSubs::default();
         replay_finished_with(&frames, &mut subs);
         assert_eq!(subs.events, ["flush_unpublished"]);
-        for change_flag in [true, false] {
-            subs.flag_change = false;
+        for layer in ["flags", "alerts", "map"] {
+            subs = MockSubs::default();
             assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
             let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
             subs.events.clear();
             replay_finished_with(&frames, &mut subs);
             assert!(subs.events.is_empty());
             assert!(frames.valid(&initial));
-            subs.flag_change = change_flag;
-            subs.stale = !change_flag;
+            subs.flag_change = layer == "flags";
+            subs.alert_change = layer == "alerts";
+            subs.stale = layer == "map";
             replay_finished_with(&frames, &mut subs);
             assert_eq!(subs.events, ["clear_snapshot", "flush_unpublished"]);
             assert!(!frames.active());
@@ -947,7 +1014,7 @@ mod tests {
         subs.events.clear();
         subs.stale = true;
         let first = seal_with(&frames, &mut subs, 0x100).unwrap();
-        assert_eq!(subs.events, ["repaint", "capture_flags", "notify_prepared"]);
+        assert_eq!(subs.events, ["repaint", "capture_flags", "capture_alerts", "notify_prepared"]);
         assert!(seal_with(&frames, &mut subs, 0x100).is_none());
         assert!(frames.valid(&first));
         assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
@@ -960,6 +1027,46 @@ mod tests {
         subs.flag_error = false;
         assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
         assert!(seal_with(&frames, &mut subs, 0x100).is_some());
+    }
+
+    #[test]
+    fn a_reset_while_capturing_flags_cannot_read_alerts_or_revoke_a_new_frame_at_the_same_address() {
+        let frames = Arc::new(Publication::default());
+        let mut subs = MockSubs { retire_on_flags: Some(frames.clone()), ..MockSubs::default() };
+        assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        subs.events.clear();
+        assert!(seal_with(&frames, &mut subs, 0x100).is_none());
+        assert_eq!(subs.events, ["capture_flags"]);
+        assert_eq!(frames.current().unwrap().idler(), 0x100);
+    }
+
+    #[test]
+    fn local_input_borrows_one_publication_and_cannot_authorize_a_replaced_scene() {
+        let frames = Publication::default();
+        let frame = frames.commit(frames.begin(3).unwrap()).unwrap();
+        let progress = Progress { wheel: 1, ..Progress::default() };
+        assert!(!flags::input_active());
+        let result = interact_with(&frames, &frame, |alerts| {
+            assert!(flags::input_active());
+            assert!(std::ptr::eq(alerts, &frame.data.alerts));
+            assert!(input_active_with(&frames, 3, alerts));
+            assert!(!input_active_with(&frames, 4, alerts));
+            progress
+        });
+        assert_eq!(result, Some(progress));
+        assert!(!flags::input_active());
+        assert!(!input_active_with(&frames, 3, &frame.data.alerts));
+        let replaced = interact_with(&frames, &frame, |alerts| {
+            frames.clear();
+            frames.commit(frames.begin(3).unwrap()).unwrap();
+            assert!(!input_active_with(&frames, 3, alerts));
+            progress
+        });
+        assert_eq!(replaced, None);
+        assert!(!flags::input_active());
+        assert!(interact_with(&frames, &frame, |_| panic!("stale input")).is_none());
+        let current = frames.current().unwrap();
+        assert_eq!(interact_with(&frames, &current, |_| progress), Some(progress));
     }
 
     #[test]

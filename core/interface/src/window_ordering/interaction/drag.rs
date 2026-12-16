@@ -73,6 +73,10 @@ thread_local! {
     static PRESSED: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
+pub(super) fn captured() -> bool {
+    PRESSED.get().is_some()
+}
+
 fn registered(m: &Memory, manager: usize) -> Result<std::ops::Range<usize>> {
     let begin = m.ptr(manager + ELEMENTS)?;
     let end = m.ptr(manager + ELEMENTS + 8)?;

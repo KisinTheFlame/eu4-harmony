@@ -144,6 +144,7 @@ impl Modes {
 
 #[derive(Default, Debug, PartialEq, Eq)]
 struct Entry {
+    country: Tag,
     modes: Modes,
     pattern: Option<usize>,
     related: Option<Tag>,
@@ -217,7 +218,7 @@ impl Values {
         let always = matches!(tag.kind(), 2 | 6) || forced;
         let special = !always && SPECIAL_FLAG.call(m, [addr])? as u8 != 0;
         let modes = Modes { always, government, special };
-        let mut entry = Entry { modes, ..Default::default() };
+        let mut entry = Entry { country: tag, modes, ..Default::default() };
         if tag.kind() == 1 && !forced {
             // 0x375d90 checks the canonical country's relation but takes
             // the source tag and the capital from the original country.
@@ -274,7 +275,25 @@ impl Values {
 
     pub(super) fn lookup(&self, text: [u8; 3]) -> Tag {
         let Some(i) = bucket(text) else { return MISSING };
-        self.tags[self.buckets[i]..self.buckets[i + 1]].iter().copied().map(Tag).find(|tag| tag.letters() == text).unwrap_or(MISSING)
+        let Some(ends) = self.buckets.get(i..=i + 1) else { return MISSING };
+        self.tags[ends[0]..ends[1]].iter().copied().map(Tag).find(|tag| tag.letters() == text).unwrap_or(MISSING)
+    }
+
+    /// A missing lookup normally paints the placeholder at index zero.
+    /// Never treat that as evidence for a local input operation. A custom
+    /// design also needs a separate texture catalog and an emblem pass.
+    pub(super) fn caption_atlas(&self, letters: [u8; 3]) -> Option<usize> {
+        let country = |tag: Tag| {
+            let entry = self.entries.get(tag.index() as usize)?;
+            (tag.normal() && entry.country.normal()).then_some(entry)
+        };
+        let tag = self.lookup(letters);
+        let source = country(tag)?;
+        let display = country(source.related.unwrap_or(tag))?;
+        if display.modes.custom(true, false) || (source.related.is_some() && tag.kind() != 0 && source.tint.is_none()) {
+            return None;
+        }
+        Some(self.inline(tag).atlas)
     }
 
     pub(super) fn related(&self, tag: Tag) -> Option<Tag> {

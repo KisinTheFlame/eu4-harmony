@@ -41,6 +41,10 @@ impl SeenChars {
         Self([const { AtomicU64::new(0) }; 4])
     }
 
+    fn contains(&self, ch: u8) -> bool {
+        self.0[(ch >> 6) as usize].load(Ordering::Relaxed) & (1u64 << (ch & 63)) != 0
+    }
+
     /// Marks `ch` as logged and returns `true` only on the first call for `ch`.
     fn mark_if_new(&self, ch: u8) -> bool {
         let word = (ch >> 6) as usize;
@@ -50,6 +54,13 @@ impl SeenChars {
 }
 
 static SEEN_CHARS: SeenChars = SeenChars::new();
+
+/// The bit only goes from clear to set. Once observed, any later missing
+/// lookup takes the no-log return, even if another thread is still writing
+/// the first report. A readiness check never consumes the first report.
+pub fn missing_color_is_silent(code: u8) -> bool {
+    SEEN_CHARS.contains(code)
+}
 
 mid_hook! {
     /// Replaces `lea rax, [0x1d98fc0]` at `0x15a04b2`. On the first missing
@@ -91,7 +102,9 @@ mod tests {
     fn seen_chars_marks_each_byte_once_across_all_256_values() {
         let seen = SeenChars::new();
         for ch in 0u8..=255 {
+            assert!(!seen.contains(ch));
             assert!(seen.mark_if_new(ch), "first occurrence of byte {ch:#x} must log");
+            assert!(seen.contains(ch));
             assert!(!seen.mark_if_new(ch), "second occurrence of byte {ch:#x} must skip");
         }
         for ch in [0u8, 63, 64, b'I', b'D', 127, 128, 191, 192, 255] {

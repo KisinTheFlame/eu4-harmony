@@ -32,12 +32,18 @@ pub struct Progress {
     pub drag: Drag,
     pub pointer: bool,
     pub caret: bool,
+    /// New visible content, including delayed text.
+    pub tooltip: bool,
+    /// Retire any pending tooltip change before the next presentation.
+    pub tooltip_hidden: bool,
+    /// Position or opacity changed without selecting a new tooltip.
+    pub tooltip_motion: bool,
     pub remaining: Remaining,
 }
 
 impl Progress {
     pub fn changed(self) -> bool {
-        self.wheel != 0 || self.drag != Drag::None || self.pointer || self.caret
+        self.wheel != 0 || self.drag != Drag::None || self.pointer || self.caret || self.tooltip || self.tooltip_hidden || self.tooltip_motion
     }
 
     #[cfg(feature = "dev")]
@@ -48,6 +54,8 @@ impl Progress {
             dragged: self.drag == Drag::Window,
             pointer: self.pointer,
             caret: self.caret,
+            tooltip: self.tooltip,
+            tooltip_hidden: self.tooltip_hidden,
         }
     }
 }
@@ -64,5 +72,19 @@ mod tests {
         assert_eq!(changes.wheel, 0);
         assert!(changes.scrolled);
         assert!(!changes.dragged);
+    }
+
+    #[test]
+    fn moving_or_fading_a_tooltip_refreshes_geometry_without_counting_a_content_change() {
+        let turn = Progress { tooltip_motion: true, ..Default::default() };
+        assert!(turn.changed());
+        assert!(!turn.sample().tooltip);
+        let turn = Progress { tooltip: true, ..Default::default() };
+        assert!(turn.changed());
+        assert!(turn.sample().tooltip);
+        let turn = Progress { tooltip_hidden: true, ..Default::default() };
+        assert!(turn.changed());
+        assert!(turn.sample().tooltip_hidden);
+        assert!(!turn.sample().tooltip);
     }
 }

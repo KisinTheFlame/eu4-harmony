@@ -3,6 +3,7 @@
 //! for one interface invocation, but it cannot present or start another
 //! command batch on its own. The drawing thread takes ordered device
 //! commands, without borrowing the world or holding the presentation lock.
+mod alerts;
 mod animations;
 mod arrows;
 mod borders;
@@ -36,7 +37,11 @@ mod vegetation;
 mod weather;
 mod world;
 
+pub use alerts::{AlertTooltip, AlertTooltips};
+pub use flags::caption_flag_ready;
 pub use icons::{begin_map_icons, retire_map_icon};
+pub use staged::input_active;
+pub use tooltip::{defer_truncated_tooltip, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
 
 use crate::d3d9::{stream, uploads::vertices};
 use eu4_harmony_core_base::called_by_game;
@@ -133,8 +138,10 @@ pub struct DrawingHooks {
     /// Submit a diplomatic redraw once the outermost participant batch has
     /// flushed its simulation changes. The world and generation are identities.
     pub after_participants: fn(World, u64, fn(World, u64)),
-    /// Process local input against a live prepared scene under the presentation ticket.
-    pub interact: fn(&Memory, usize) -> interaction::Progress,
+    /// Process input under the presentation ticket with this scene's published values.
+    pub interact: fn(&Memory, usize, &AlertTooltips) -> interaction::Progress,
+    /// Whether a missing color can fall back without entering the game's logger.
+    pub missing_color_is_silent: fn(u8) -> bool,
     /// Ask the extensions on the OS main thread before sealing the frame.
     pub prepare_autosave: fn(fn()) -> Autosave,
     /// Prepares GUI window ordering on the OS main thread while staging a
@@ -361,6 +368,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(parallel::points())
     .chain(deferred::points())
     .chain(flags::points())
+    .chain(alerts::points())
     .chain(tooltip::points())
     .chain(ui::points())
     .chain(icons::points())
@@ -1098,7 +1106,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn interact(&mut self, idler: usize) -> Option<interaction::Progress> {
         let hooks = HOOKS.get()?;
-        let _scene = staged::acquire(idler, self.crossing_held_back(), self.main_draws())?;
+        let scene = staged::acquire(idler, self.crossing_held_back(), self.main_draws())?;
         // The native frame skips all dispatch after an occluded draw.
         // Application focus gates the map camera later, not GUI input.
         if self.m.u8(idler + IDLER_INPUT_ENABLED).ok()? == 0 {
@@ -1108,7 +1116,7 @@ impl FrameHost for LiveHost<'_> {
         use eu4_harmony_core_native::probes;
         #[cfg(feature = "dev")]
         let sample = probes::begin_interaction();
-        let progress = (hooks.interact)(self.m, idler);
+        let progress = staged::interact(&scene, |alerts| (hooks.interact)(self.m, idler, alerts))?;
         if progress.changed() {
             staged::bump_gui_reuse_epoch();
             #[cfg(feature = "dev")]
@@ -1948,14 +1956,21 @@ mod tests {
         static ORDER: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
     }
 
+    // All drawing tests share one checked-address set, whichever runs
+    // first. The Unicode module installs the editor fit hook used by tooltips.
+    pub(super) fn declared() -> Vec<super::Point> {
+        let mut declared = eu4_harmony_core_native::objects::points();
+        declared.extend(eu4_harmony_core_text::unicode::points());
+        declared.extend((super::SPEED_UP.points)());
+        declared
+    }
+
     #[test]
     fn paused_commands_must_belong_to_the_session_the_native_frame_will_update() {
-        use super::{FrameHost, InGameIdler, LiveHost, Session, World, APP, APP_IDLER, APP_SESSION, MAP_MANAGER, SPEED_UP, WORLD};
+        use super::{FrameHost, InGameIdler, LiveHost, Session, World, APP, APP_IDLER, APP_SESSION, MAP_MANAGER, WORLD};
         use eu4_harmony_core_native::test_image::{Image, Object};
 
-        let mut declared = eu4_harmony_core_native::objects::points();
-        declared.extend((SPEED_UP.points)());
-        eu4_harmony_core_native::points::register_checked(&declared);
+        eu4_harmony_core_native::points::register_checked(&declared());
         let image = Image::new();
         let m = image.memory();
         let host = LiveHost { m, orig: None, autosave: None };
@@ -2003,7 +2018,8 @@ mod tests {
         ORDER.with(|o| o.borrow_mut().clear());
         let hooks = DrawingHooks {
             after_participants: |world, generation, submit| submit(world, generation),
-            interact: |_, _| Default::default(),
+            interact: |_, _, _| Default::default(),
+            missing_color_is_silent: |_| false,
             prepare_autosave: |save| Box::new(save),
             prepare_scene: |_| {
                 ORDER.with(|o| o.borrow_mut().push("prepare_scene"));

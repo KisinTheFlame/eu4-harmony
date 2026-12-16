@@ -1,0 +1,566 @@
+//! Reuse the game's hit, clock, fade, text layout and placement. Only the
+//! interval between constructing a fresh aggregate and committing it can
+//! invoke world providers. A display turn must never enter that interval,
+//! even if the pointer moved between the GUI hit list and the native hit.
+use super::{readiness, AlertTooltip, IDLER_TOOLTIPS, OTHER_CAMERA, UPDATE};
+use crate::drawing::{flags, interaction::Progress, main_owns_presentation, staged::WallClockDt};
+use crate::input::{FrameSize, GameCursor};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_string,
+    memory::Memory,
+    objects::{
+        gui::{element, globals::SCALE},
+        TextTexture,
+    },
+    points::{GameFunction, Point},
+};
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
+
+const PROVIDERS: usize = 0x14154f3;
+const COMMIT: usize = 0x14156fb;
+const RELEASE: usize = 0x1415acf;
+const HIDE: GameFunction<1> = GameFunction::at(0x1415340);
+const TARGET: usize = 0xa8;
+const ELAPSED: usize = 0xcc;
+const FLAGS: usize = 2 * game_string::OBJECT;
+const POSITION: usize = FLAGS + 4;
+const FRAME_SIZE: usize = 0x488;
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(0x81f089, "f3 41 0f 10 18 0f 57 c0 0f 2f c3 0f 87 a5 03 00 00 f3 41 0f 10 48 04 0f 2f c1 0f 87 96 03 00 00 48 8b 05 08 a4 b2 01 48 8b 88 88 04 00 00 66 0f 6e c1 0f 5b c0 0f 2f d8 0f 87 78 03 00 00 48 c1 e9 20 66 0f 6e c1 0f 5b c0 0f 2f c8 0f 87 64 03 00 00", "tooltip manager's inclusive pixel bounds").uses(&[SCALE, FRAME_SIZE]),
+        Point::keep(0x1415494, "48 8b 9e a8 00 00 00 49 3b de", "previous tooltip target").uses(&[TARGET]),
+        Point::keep(0x1415171, "f3 0f 10 83 cc 00 00 00 f3 0f 59 05 57 c6 9a 00", "tooltip fade progress").uses(&[ELAPSED]),
+        Point::keep(HIDE, "40 53 48 83 ec 20 48 8b d9 48 8b 49 08 48 85 c9", "hide the current tooltip and forget its hit"),
+        Point::keep(0x14154ba, "4c 89 6c 24 50 66 0f 6f 05 c9 c7 9a 00 66 0f 7f 44 24 60 c6 44 24 50 00 4c 89 6c 24 70 66 0f 7f 45 80 c6 44 24 70 00 c7 45 90 01 00 00 01 4c 89 6d 94", "initialize both tooltip strings, flags and position"),
+        Point::mid_hook(0x14154ec, "49 c7 c7 ff ff ff ff", "choose the tooltip provider", &PROVIDER),
+        Point::keep(PROVIDERS, "4d 85 f6 0f 84 92 00 00 00", "native tooltip providers"),
+        Point::keep(COMMIT, "48 8d 54 24 50 48 8b ce e8 e8 04 00 00 0f b6 f8", "commit the tooltip and remember whether the text changed"),
+        Point::keep(0x141580f, "80 3d 39 a7 f2 00 00 0f 84 7b 01 00 00", "ordinary tooltip placement preserves the change flag"),
+        Point::keep(RELEASE, "48 8b 55 88 48 83 fa 10 72 2e", "release the temporary tooltip strings"),
+    ]
+}
+
+pub struct TooltipRequest {
+    pub target: usize,
+    pub content: AlertTooltip,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Native,
+    Selecting,
+    Deferred { hit: usize },
+    Rejected,
+    Supplied,
+    Placed { changed: bool, moved: bool },
+    Cancelled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fade {
+    AwaitingPixels,
+    Advancing,
+    Settled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder {
+    Hidden,
+    Untextured,
+    Textured,
+}
+
+impl Holder {
+    fn read(m: &Memory, holder: usize) -> Result<Self> {
+        if m.u8(holder + element::VISIBLE)? == 0 {
+            return Ok(Self::Hidden);
+        }
+        let node = m.ptr(holder + super::WINDOW_GUI)?;
+        let wrapper = if node == 0 { 0 } else { m.ptr(node + TextTexture::TEXTURE)? };
+        Ok(if wrapper != 0 && m.ptr(wrapper)? != 0 { Self::Textured } else { Self::Untextured })
+    }
+}
+
+impl Fade {
+    /// 0x1415171 sets opacity from the previous elapsed time. The first
+    /// Show can still be fully transparent even after this turn adds dt.
+    fn advance(self, elapsed: f32, was_shown: bool, holder: Holder, changed: bool, progress: &mut Progress) -> Self {
+        let shown = holder != Holder::Hidden;
+        let pending = shown && (changed || !was_shown || self == Self::AwaitingPixels);
+        // Require at least one 8-bit alpha step before claiming a change.
+        let visible = holder == Holder::Textured && elapsed.is_finite() && elapsed * 4. >= 1. / 255.;
+        let next = if pending && !visible {
+            Self::AwaitingPixels
+        } else if shown && elapsed < 0.25 {
+            Self::Advancing
+        } else {
+            Self::Settled
+        };
+        progress.tooltip = pending && visible;
+        progress.tooltip_hidden = was_shown && !visible;
+        progress.tooltip_motion |= self != Self::Settled || next != Self::Settled;
+        next
+    }
+}
+
+/// The holder can be hidden or lose its cached placement while the owner
+/// still owes only the time since the last display turn.
+struct Timing {
+    owner: usize,
+    clock: WallClockDt,
+    spent: bool,
+    local: Option<Fade>,
+}
+
+impl Timing {
+    const fn new(owner: usize) -> Self {
+        Self { owner, clock: WallClockDt::new(0., 0.25), spent: false, local: None }
+    }
+
+    fn select(&mut self, owner: usize) {
+        if self.owner != owner {
+            *self = Self::new(owner);
+        }
+    }
+
+    fn display(&mut self, now: Instant) -> f32 {
+        self.spent = true;
+        self.clock.take_l1(now).unwrap_or(0.)
+    }
+
+    fn dismiss(&mut self, now: Instant) {
+        self.display(now);
+        self.local = None;
+    }
+
+    fn full(&mut self, now: Instant, native: f32) -> f32 {
+        // A native pass owns any first visible pixels from now on.
+        self.local = None;
+        let elapsed = self.clock.take_full(now);
+        if std::mem::take(&mut self.spent) {
+            elapsed.unwrap_or(native)
+        } else {
+            native
+        }
+    }
+}
+
+thread_local! {
+    // Never borrow a frame across the native call. Even reentry after the
+    // request has been consumed cannot fall through to world providers.
+    static REQUEST: Cell<Option<TooltipRequest>> = const { Cell::new(None) };
+    static STAGE: Cell<Stage> = const { Cell::new(Stage::Native) };
+    static TIMING: RefCell<Timing> = const { RefCell::new(Timing::new(0)) };
+}
+
+pub(super) fn reset() {
+    if STAGE.get() != Stage::Native {
+        STAGE.set(Stage::Cancelled);
+        REQUEST.set(None);
+    }
+    TIMING.replace(Timing::new(0));
+}
+
+pub(super) fn owner_invalidated(owner: usize) {
+    if owner == 0 || TIMING.with_borrow(|timing| timing.owner == owner) {
+        reset();
+    }
+}
+
+/// Keep the original delta unless a display turn already spent part of it.
+pub(super) fn full_delta(m: &Memory, idler: usize, native: f32) -> f32 {
+    let owner = m.ptr(idler + IDLER_TOOLTIPS).unwrap_or(0);
+    TIMING.with_borrow_mut(|timing| {
+        timing.select(owner);
+        timing.full(Instant::now(), native)
+    })
+}
+
+pub(super) fn placed(changed: bool, moved: bool) {
+    if STAGE.get() == Stage::Supplied {
+        STAGE.set(Stage::Placed { changed, moved });
+    }
+}
+
+/// Truncated text above a banner would be merged into its main text.
+/// Defer that combination to the normal pass with the full text available.
+pub fn defer_truncated_tooltip() {
+    if STAGE.get() == Stage::Selecting {
+        REQUEST.set(None);
+    }
+}
+
+/// A nested presentation must neither consume the outer request nor
+/// certify its hit. Invalidation still forbids touching the retired owner.
+pub fn reject_nested_tooltip() {
+    if !matches!(STAGE.get(), Stage::Native | Stage::Cancelled) {
+        REQUEST.set(None);
+        STAGE.set(Stage::Rejected);
+    }
+}
+
+/// The aggregate already contains the validated bytes from the managed
+/// control or alert. Only the framework's own suppression takes priority.
+pub fn tooltip_supplied() -> bool {
+    STAGE.get() == Stage::Supplied
+}
+
+fn inside(cursor: GameCursor, size: FrameSize) -> bool {
+    let [x, y] = cursor.xy();
+    !size.is_empty() && x >= 0 && y >= 0 && x as f32 <= size.width as f32 && y as f32 <= size.height as f32
+}
+
+fn on_screen(m: &Memory, cursor: usize) -> Result<bool> {
+    let graphics = m.ptr(m.at(SCALE))?;
+    if graphics == 0 {
+        return Ok(false);
+    }
+    let size = m.u64(graphics + FRAME_SIZE)?;
+    let cursor = GameCursor::from_raw([m.i32(cursor)?, m.i32(cursor + 4)?]);
+    Ok(inside(cursor, FrameSize::new(size as u32, (size >> 32) as u32)))
+}
+
+fn supply(m: &Memory, aggregate: usize, hit: usize, request: Option<TooltipRequest>) -> Result<bool> {
+    let Some(request) = request.filter(|request| hit != 0 && request.target == hit) else {
+        return Ok(false);
+    };
+    let text = request.content;
+    for (offset, bytes) in [(0, text.main), (game_string::OBJECT, text.delayed)] {
+        if !bytes.is_empty() {
+            game_string::append_checked(m, aggregate + offset, &bytes)?;
+        }
+    }
+    m.write(aggregate + FLAGS, &text.flags)?;
+    m.write(aggregate + POSITION, text.position.xy().map(i32::to_le_bytes).as_flattened())?;
+    Ok(true)
+}
+
+fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool) -> bool {
+    if !in_bounds || hit == 0 {
+        STAGE.set(Stage::Rejected);
+        return false;
+    }
+    // An ellipsized overlay needs the full pass. Rounding in the prepared
+    // list can also suggest a neighbor while the precise hit is unchanged.
+    let result = supply(m, aggregate, hit, REQUEST.take());
+    if STAGE.get() != Stage::Selecting {
+        return false;
+    }
+    STAGE.set(match result {
+        Ok(true) => Stage::Supplied,
+        Ok(false) => Stage::Deferred { hit },
+        Err(_) => Stage::Rejected,
+    });
+    tooltip_supplied()
+}
+
+mid_hook! {
+    PROVIDER(ctx) -> Discard = RELEASE, Native = PROVIDERS, Present = COMMIT => {
+        ctx.r15 = usize::MAX;
+        match STAGE.get() {
+            Stage::Native => Exit::Native,
+            Stage::Selecting => {
+                let m = eu4_harmony_core_native::hooked_memory();
+                if select(&m, ctx.stack_addr(0x50), ctx.r14, on_screen(&m, ctx.r12) == Ok(true)) {
+                    Exit::Present
+                } else {
+                    Exit::Discard
+                }
+            }
+            _ => {
+                reject_nested_tooltip();
+                Exit::Discard
+            }
+        }
+    }
+}
+
+struct Scope;
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        REQUEST.set(None);
+        STAGE.set(Stage::Native);
+    }
+}
+
+/// The native pass also presents published targets. Recheck those even
+/// when rounding, modifiers or missing resources rule out a new request.
+fn local_target(previous: usize, request: Option<&TooltipRequest>, was_local: impl FnOnce(usize) -> bool) -> bool {
+    TIMING.with_borrow(|timing| timing.local.is_some()) || (previous != 0 && (request.is_some_and(|r| r.target == previous) || was_local(previous)))
+}
+
+/// RELEASE skips the commit but 0x1415171 still advances the holder's
+/// fade. Hiding it now would restart every full update at alpha zero
+/// and also lose the delayed-text timer.
+fn keep_deferred(previous: usize, visible: bool, elapsed: f32, holder: impl FnOnce() -> Result<Holder>, progress: &mut Progress) -> Result<bool> {
+    if !matches!(STAGE.get(), Stage::Deferred { hit } if hit == previous) {
+        return Ok(false);
+    }
+    // A local change may still be awaiting its first pixels. Never take
+    // credit for text supplied by the preceding full update.
+    if let Some(fade) = TIMING.with_borrow(|timing| timing.local) {
+        let next = fade.advance(elapsed, visible, holder()?, false, progress);
+        TIMING.with_borrow_mut(|timing| timing.local = Some(next));
+    } else {
+        progress.tooltip_motion = visible && elapsed < 0.25;
+    }
+    Ok(true)
+}
+
+/// Only the exact hit can consume these bytes. Unsupported hits dismiss a
+/// local tooltip and leave subsequent native input and hover work intact.
+pub fn display_tooltip(
+    m: &Memory,
+    idler: usize,
+    can_hit: bool,
+    request: Option<TooltipRequest>,
+    was_local: impl FnOnce(usize) -> bool,
+    progress: &mut Progress,
+) -> Result<()> {
+    if STAGE.get() != Stage::Native || !main_owns_presentation() || !flags::input_active() || m.u8(m.at(OTHER_CAMERA))? != 0 {
+        return Ok(());
+    }
+    let owner = m.ptr(idler + IDLER_TOOLTIPS)?;
+    if owner == 0 {
+        reset();
+        return Ok(());
+    }
+    TIMING.with_borrow_mut(|timing| timing.select(owner));
+    let previous = m.ptr(owner + TARGET)?;
+    let local = local_target(previous, request.as_ref(), was_local);
+    if request.is_none() && !local {
+        return Ok(());
+    }
+    let Some(holder) = readiness::holder(m, owner)? else {
+        reset();
+        return Ok(());
+    };
+    let visible = m.u8(holder + element::VISIBLE)? != 0;
+    let supported = match request {
+        Some(request) if request.target != 0 && readiness::ready(m, holder, &request.content)? => Some(request),
+        _ => None,
+    };
+    if supported.is_none() && !local {
+        return Ok(());
+    }
+    if can_hit {
+        let _scope = Scope;
+        let elapsed = f32::from_bits(m.u32(owner + ELAPSED)?);
+        let dt = TIMING.with_borrow_mut(|timing| timing.display(Instant::now()));
+        REQUEST.set(supported);
+        STAGE.set(Stage::Selecting);
+        let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
+        unsafe { update(idler, dt) };
+        if STAGE.get() == Stage::Cancelled || keep_deferred(previous, visible, elapsed, || Holder::read(m, holder), progress)? {
+            return Ok(());
+        }
+        if let Stage::Placed { changed, moved } = STAGE.get() {
+            let holder = Holder::read(m, holder)?;
+            progress.tooltip_motion = moved;
+            TIMING.with_borrow_mut(|timing| {
+                let fade = timing.local.unwrap_or(Fade::Settled);
+                timing.local = Some(fade.advance(elapsed, visible, holder, changed, progress));
+            });
+            return Ok(());
+        }
+    }
+    // The native hide helper skips 0x1415253, where an ordinary
+    // hidden update zeroes the timer. Keep the wall-clock boundary.
+    TIMING.with_borrow_mut(|timing| timing.dismiss(Instant::now()));
+    super::clear();
+    m.write(owner + ELAPSED, &0f32.to_le_bytes())?;
+    HIDE.call(m, [owner])?;
+    progress.tooltip_hidden = visible;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::GuiPos;
+    use eu4_harmony_core_native::test_image::Object;
+
+    fn request() -> TooltipRequest {
+        TooltipRequest { target: 7, content: AlertTooltip { main: Vec::new(), delayed: Vec::new(), flags: [1, 1, 0, 1], position: GuiPos::new(320, -45) } }
+    }
+
+    #[test]
+    fn a_clipped_banner_cannot_extend_the_manager_beyond_its_inclusive_pixel_bounds() {
+        let screen = FrameSize::new(1920, 1080);
+        for xy in [[0, 0], [1920, 1080]] {
+            assert!(inside(GameCursor::from_raw(xy), screen));
+        }
+        for xy in [[-1, 5], [5, -1], [1921, 1], [1, 1081]] {
+            assert!(!inside(GameCursor::from_raw(xy), screen));
+        }
+    }
+
+    #[test]
+    fn only_an_exact_nonzero_hit_can_write_the_fresh_aggregate() {
+        let m = Memory { base: 0 };
+        let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
+        for hit in [0, 8] {
+            assert!(!supply(&m, aggregate.at(), hit, Some(request())).unwrap());
+            assert_eq!(m.u32(aggregate.at() + FLAGS), Ok(0));
+        }
+        assert!(!supply(&m, aggregate.at(), 7, None).unwrap());
+        assert!(supply(&m, aggregate.at(), 7, Some(request())).unwrap());
+        assert_eq!(m.bytes(aggregate.at() + FLAGS, 4).unwrap(), request().content.flags);
+        assert_eq!(m.i32(aggregate.at() + POSITION), Ok(320));
+        assert_eq!(m.i32(aggregate.at() + POSITION + 4), Ok(-45));
+    }
+
+    #[test]
+    fn a_truncated_overlay_or_retired_owner_cannot_reopen_dispatch() {
+        {
+            let _scope = Scope;
+            REQUEST.set(Some(request()));
+            STAGE.set(Stage::Selecting);
+            defer_truncated_tooltip();
+            assert!(REQUEST.take().is_none());
+            assert!(STAGE.get() == Stage::Selecting);
+            STAGE.set(Stage::Supplied);
+            assert!(tooltip_supplied());
+            reset();
+            placed(true, false);
+            assert!(STAGE.get() == Stage::Cancelled);
+        }
+        assert!(STAGE.get() == Stage::Native);
+    }
+
+    #[test]
+    fn placement_distinguishes_delayed_content_from_cursor_motion() {
+        let _scope = Scope;
+        for changed in [true, false] {
+            STAGE.set(Stage::Supplied);
+            placed(changed, !changed);
+            assert!(STAGE.get() == Stage::Placed { changed, moved: !changed });
+        }
+    }
+
+    #[test]
+    fn a_shown_holder_requires_a_backing_texture() {
+        let m = Memory { base: 0 };
+        let wrapper = Object::new(8);
+        let node = Object::new(TextTexture::TEXTURE + 8).u64(TextTexture::TEXTURE, wrapper.at() as u64);
+        let holder = Object::new(super::super::WINDOW_GUI + 8).u64(super::super::WINDOW_GUI, node.at() as u64);
+        assert_eq!(Holder::read(&m, holder.at()), Ok(Holder::Hidden));
+        holder.set(element::VISIBLE, &[1]);
+        assert_eq!(Holder::read(&m, holder.at()), Ok(Holder::Untextured));
+        wrapper.set(0, &1usize.to_le_bytes());
+        assert_eq!(Holder::read(&m, holder.at()), Ok(Holder::Textured));
+    }
+
+    #[test]
+    fn content_counts_once_when_its_first_pixels_or_delayed_text_appear() {
+        let mut turn = Progress::default();
+        let fade = Fade::Settled.advance(0., false, Holder::Textured, true, &mut turn);
+        assert!(!turn.tooltip && turn.tooltip_motion);
+        let fade = fade.advance(0.016, true, Holder::Untextured, false, &mut turn);
+        assert!(!turn.tooltip && turn.tooltip_motion);
+        let fade = fade.advance(0.024, true, Holder::Textured, false, &mut turn);
+        assert!(turn.tooltip);
+        let fade = fade.advance(0.030, true, Holder::Textured, false, &mut turn);
+        assert!(!turn.tooltip);
+        let fade = fade.advance(1.1, true, Holder::Textured, true, &mut turn);
+        assert!(turn.tooltip);
+        let fade = fade.advance(1.2, true, Holder::Hidden, true, &mut turn);
+        assert!(!turn.tooltip && turn.tooltip_hidden);
+        assert!(fade == Fade::Settled);
+    }
+
+    #[test]
+    fn native_takes_over_the_first_visible_pixels_and_only_the_remaining_time() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut timing = Timing::new(7);
+        assert_eq!(timing.full(start, 0.5), 0.5);
+        assert_eq!(timing.display(at(8)), 0.008);
+        timing.local = Some(Fade::AwaitingPixels);
+        assert_eq!(timing.full(at(11), 0.011), 0.003);
+        assert!(timing.local.is_none());
+        assert_eq!(timing.full(at(15), 0.5), 0.5);
+        timing.display(at(17));
+        timing.dismiss(at(20));
+        assert_eq!(timing.full(at(26), 0.011), 0.006);
+        timing.display(at(28));
+        timing.select(8);
+        assert_eq!(timing.full(at(31), 0.005), 0.005);
+    }
+
+    #[test]
+    fn inline_keeps_the_clock_until_the_native_update_or_owner_invalidation() {
+        let m = Memory { base: 0 };
+        let idler = Object::new(IDLER_TOOLTIPS + 8).u64(IDLER_TOOLTIPS, 7);
+        reset();
+        assert_eq!(full_delta(&m, idler.at(), 0.5), 0.5);
+        TIMING.with_borrow_mut(|timing| timing.display(Instant::now()));
+        super::super::clear();
+        assert!(full_delta(&m, idler.at(), 0.5) <= 0.25);
+        TIMING.with_borrow_mut(|timing| timing.display(Instant::now()));
+        super::super::clear();
+        super::super::owner_invalidated(7);
+        assert_eq!(full_delta(&m, idler.at(), 0.5), 0.5);
+        reset();
+    }
+
+    #[test]
+    fn a_native_presentation_of_a_published_target_is_rechecked_even_without_a_request() {
+        reset();
+        assert!(local_target(7, None, |key| key == 7));
+        assert!(local_target(7, Some(&request()), |_| panic!("known hit")));
+        assert!(!local_target(0, None, |_| panic!("no previous GUI hit")));
+        assert!(!local_target(8, None, |key| key == 7));
+        TIMING.with_borrow_mut(|timing| timing.local = Some(Fade::Settled));
+        assert!(local_target(8, None, |_| panic!("previous local pass")));
+        reset();
+    }
+
+    #[test]
+    fn a_deferred_pass_keeps_only_the_previous_precise_hit() {
+        let m = Memory { base: 0 };
+        for (candidate, truncated, hit, in_bounds, keep) in [
+            (Some(7), true, 7, true, true),
+            (Some(7), true, 8, true, false),
+            (Some(8), false, 7, true, true),
+            (None, false, 7, true, true),
+            (None, false, 8, true, false),
+            (None, false, 0, true, false),
+            (Some(7), true, 7, false, false),
+        ] {
+            let _scope = Scope;
+            REQUEST.set(candidate.map(|target| TooltipRequest { target, ..request() }));
+            STAGE.set(Stage::Selecting);
+            if truncated {
+                defer_truncated_tooltip();
+            }
+            assert!(!select(&m, 0, hit, in_bounds));
+            let mut turn = Progress::default();
+            assert_eq!(keep_deferred(7, true, 0.05, || Ok(Holder::Textured), &mut turn).unwrap(), keep);
+            assert_eq!(turn.tooltip_motion, keep);
+            assert!(!turn.tooltip);
+            reject_nested_tooltip();
+            assert!(!keep_deferred(7, true, 0.05, || Ok(Holder::Textured), &mut turn).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_deferred_hit_can_show_a_pending_local_change_only_once() {
+        let _scope = Scope;
+        STAGE.set(Stage::Deferred { hit: 7 });
+        TIMING.with_borrow_mut(|timing| timing.local = Some(Fade::AwaitingPixels));
+        for first in [true, false] {
+            let mut turn = Progress::default();
+            assert!(keep_deferred(7, true, 0.05, || Ok(Holder::Textured), &mut turn).unwrap());
+            assert_eq!(turn.tooltip, first);
+        }
+        reset();
+    }
+}

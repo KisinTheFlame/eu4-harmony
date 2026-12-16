@@ -1,7 +1,7 @@
-//! One handoff for the map, the scene, flags and window placements. A
+//! One handoff for the map, GUI values and window placements. A
 //! draft is invisible until the last world callback has returned. Native
 //! resources are revocable, so a surviving reader cannot authorize a draw.
-use super::{flags, icons, snapshot::WorldSnapshot};
+use super::{flags, icons, snapshot::WorldSnapshot, AlertTooltips};
 use std::{
     marker::PhantomData,
     sync::{Arc, Mutex, MutexGuard},
@@ -13,6 +13,7 @@ pub(super) struct Draft {
     pub sequence: u64,
     pub world: Arc<WorldSnapshot>,
     pub flags: flags::Snapshot,
+    pub alerts: AlertTooltips,
     pub icons: icons::Snapshot,
 }
 
@@ -58,6 +59,7 @@ impl Publication {
         let mut next = state.spare.take().unwrap_or_default();
         if let Some(mut old) = state.current.take().and_then(Arc::into_inner) {
             old.icons = icons::Snapshot::default();
+            old.alerts = AlertTooltips::default();
             state.spare = Some(old);
         }
         next.idler = idler;

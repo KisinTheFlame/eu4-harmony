@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use crate::drawing::tests::declared;
 use eu4_harmony_core_native::test_image::{Image, Object};
 
 #[test]
@@ -178,12 +179,6 @@ fn native_draw_uses_the_original_draw_method_and_transform_but_reloads_the_time_
     let counts = Batch::dispatch(&m, &target, list.at(), 3, |_| panic!("unexpected command"));
     assert_eq!((counts.culled, counts.native, counts.containers), (1, 1, 1));
     assert_eq!(m.u32(live.at() + TRANSFORM), Ok(1));
-}
-
-pub(super) fn declared() -> Vec<Point> {
-    let mut declared = eu4_harmony_core_native::objects::points();
-    declared.extend((crate::drawing::SPEED_UP.points)());
-    declared
 }
 
 #[test]

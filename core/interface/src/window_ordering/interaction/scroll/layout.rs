@@ -91,7 +91,7 @@ pub(super) fn points() -> Vec<Point> {
 pub(super) fn visual(m: &Memory, node: usize) -> Result<bool> {
     let class = m.ptr(node)?;
     if class == m.at(TextTexture::CLASS) {
-        return caption::plain(m, node);
+        return caption::ready(m, node);
     }
     if class == m.at(classes::TEXT_RENDERER) {
         return Ok(true);

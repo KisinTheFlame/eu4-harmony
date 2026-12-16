@@ -88,6 +88,8 @@ native_object! {
 }
 
 impl BitmapFont {
+    /// Vtable of the derived bitmap font with EU4's inline flag methods.
+    pub const GAME_CLASS: usize = 0x1d57170;
     /// Vtable RVA of `CBitmapFont`.
     pub const CLASS: usize = 0x1d99120;
     /// Vtable offset of `(font, text, len, formatting) -> width`.
@@ -122,6 +124,11 @@ native_object! {
     /// Embedded text-texture fields on GUI elements that render text into a
     /// dedicated texture (buttons, instant text boxes, tooltips).
     pub struct TextTexture {
+        /// Text and font saved for activation after hiding a row.
+        sub label: NativeString @ 0x230,
+        sub font_name: NativeString @ 0x250,
+        /// Graphics context used to look up the saved font.
+        graphics: Option<GraphicsContext> @ 0x270,
         /// Backing texture wrapper pointer (its `IDirect3DTexture9` is at `+0`; `0` until drawn).
         texture: usize @ 0x278,
         /// Text width and height in GUI units (`[i32; 2]`).
@@ -132,6 +139,8 @@ native_object! {
         sub extent: InlineArray<f32, 2> @ 0x2d0,
         /// Nonzero when the composed text animation needs to restart.
         dirty: bool @ 0x2db,
+        /// The texture composer interprets inline format codes.
+        formatting: bool @ 0x2dc,
     }
 }
 

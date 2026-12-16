@@ -32,13 +32,17 @@ pub fn wheel_deferred(_: &'static str) {}
 /// A native input pass can process more than one wheel event. A list at
 /// its limit can consume the wheel without changing the displayed rows.
 #[cfg(feature = "dev")]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Interaction {
     pub wheel: u32,
     pub scrolled: bool,
     pub dragged: bool,
     pub pointer: bool,
     pub caret: bool,
+    /// New visible text. Position and fade updates alone are redraws.
+    pub tooltip: bool,
+    /// Revoke a previous visible result before the next submission.
+    pub tooltip_hidden: bool,
 }
 
 /// A command batch can cover several days, a day several loans, and a

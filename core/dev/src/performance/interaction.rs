@@ -36,6 +36,7 @@ pub(super) struct Local {
     drag: Counts,
     pointer: Counts,
     caret: Counts,
+    tooltip: Counts,
     last: Option<Threads>,
 }
 
@@ -75,10 +76,14 @@ impl Local {
         if changes.caret {
             add(&mut self.caret);
         }
+        if changes.tooltip {
+            add(&mut self.tooltip);
+        }
     }
 
-    pub(super) fn handled(&mut self, start: InteractionStart, now: InteractionStart, changes: Interaction) {
-        if start.generation != now.generation {
+    pub(super) fn handled(&mut self, start: InteractionStart, now: InteractionStart, mut changes: Interaction) {
+        let hidden = std::mem::take(&mut changes.tooltip_hidden);
+        if start.generation != now.generation || (!hidden && changes == Interaction::default()) {
             return;
         }
         self.count(changes, |c| c.handled += 1);
@@ -94,8 +99,11 @@ impl Local {
             frame.changes.dragged |= previous.changes.dragged;
             frame.changes.pointer |= previous.changes.pointer;
             frame.changes.caret |= previous.changes.caret;
+            // A second input turn can dismiss a tooltip before the device
+            // receives any of its pixels. Keep unrelated input in that frame.
+            frame.changes.tooltip |= previous.changes.tooltip && !hidden;
         }
-        self.pending = Some(frame);
+        self.pending = (frame.changes != Interaction::default()).then_some(frame);
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -123,7 +131,14 @@ impl Local {
     }
 
     pub(super) fn log(&self, generation: u64) {
-        for (kind, c) in [("wheel", &self.wheel), ("scroll", &self.scroll), ("drag", &self.drag), ("pointer", &self.pointer), ("caret", &self.caret)] {
+        for (kind, c) in [
+            ("wheel", &self.wheel),
+            ("scroll", &self.scroll),
+            ("drag", &self.drag),
+            ("pointer", &self.pointer),
+            ("caret", &self.caret),
+            ("tooltip", &self.tooltip),
+        ] {
             log!(
                 "performance window {generation}: local GUI {kind} handled={} during_day={} sealed={} presented={} same_day={}",
                 c.handled,
@@ -144,11 +159,33 @@ mod tests {
     use super::*;
 
     const START: InteractionStart = InteractionStart { generation: 1, day: 2, batch: Some(3), update: Some(4), gui_tid: 5, sim_tid: 6 };
-    const DRAG: Interaction = Interaction { wheel: 0, scrolled: false, dragged: true, pointer: false, caret: false };
+    const DRAG: Interaction = Interaction { wheel: 0, scrolled: false, dragged: true, pointer: false, caret: false, tooltip: false, tooltip_hidden: false };
+
+    #[test]
+    fn a_dismissal_before_submission_retracts_only_the_tooltip() {
+        let mut local = Local::default();
+        let show = Interaction { tooltip: true, ..Interaction::default() };
+        let hide = Interaction { tooltip_hidden: true, ..Interaction::default() };
+        local.handled(START, START, show);
+        local.handled(START, START, hide);
+        assert!(!local.pending());
+        local.handled(START, START, show);
+        local.handled(START, START, DRAG);
+        local.handled(START, START, hide);
+        let frame = local.seal(START, 5).unwrap();
+        local.presented(frame, START, 7);
+        assert_eq!(local.drag.same_day, 1);
+        assert_eq!(local.tooltip.handled, 2);
+        assert_eq!(local.tooltip.sealed, 0);
+        assert_eq!(local.tooltip.presented, 0);
+    }
 
     #[test]
     fn several_local_passes_attach_only_to_the_first_frame() {
         let mut local = Local::default();
+        local.handled(START, START, Interaction::default());
+        assert!(!local.pending());
+        local.handled(START, START, Interaction { tooltip: true, ..Interaction::default() });
         local.handled(START, START, Interaction { caret: true, ..Interaction::default() });
         local.handled(START, START, Interaction { wheel: 1, scrolled: true, ..Interaction::default() });
         local.handled(START, START, Interaction { wheel: 1, ..DRAG });
@@ -164,6 +201,8 @@ mod tests {
         assert_eq!(local.pointer.same_day, 0);
         assert_eq!(local.caret.handled, 1);
         assert_eq!(local.caret.same_day, 1);
+        assert_eq!(local.tooltip.handled, 1);
+        assert_eq!(local.tooltip.same_day, 1);
     }
 
     #[test]

@@ -90,12 +90,12 @@ fn a_short_heap_string_and_both_colors_reach_the_font_by_value_between_the_two_s
     image
         .u64(SET_RASTERIZER, rasterizer as *const () as u64)
         .u64(SET_SCISSOR, scissor as *const () as u64)
-        .u64(GAME_FONT + PRIMARY, primary as *const () as u64)
-        .u64(GAME_FONT + SECONDARY, secondary as *const () as u64)
-        .u64(GAME_FONT + DRAW_TEXT, text as *const () as u64)
-        .u64(GAME_FONT + RESTORE, restore as *const () as u64);
+        .u64(BitmapFont::GAME_CLASS + PRIMARY, primary as *const () as u64)
+        .u64(BitmapFont::GAME_CLASS + SECONDARY, secondary as *const () as u64)
+        .u64(BitmapFont::GAME_CLASS + DRAW_TEXT, text as *const () as u64)
+        .u64(BitmapFont::GAME_CLASS + RESTORE, restore as *const () as u64);
     let m = image.memory();
-    let font = Object::new(16).u64(0, (m.base + GAME_FONT) as u64);
+    let font = Object::new(16).u64(0, (m.base + BitmapFont::GAME_CLASS) as u64);
     let bytes = Object::new(32);
     bytes.set(0, b"123456789012345");
     let node = Object::new(0x288)
@@ -211,14 +211,14 @@ fn long_text_reuses_one_game_string_until_the_list_ends() {
     }
     let image = Image::new();
     image
-        .u64(GAME_FONT + PRIMARY, set as *const () as u64)
-        .u64(GAME_FONT + SECONDARY, set as *const () as u64)
-        .u64(GAME_FONT + DRAW_TEXT, text as *const () as u64)
-        .u64(GAME_FONT + RESTORE, restore as *const () as u64);
+        .u64(BitmapFont::GAME_CLASS + PRIMARY, set as *const () as u64)
+        .u64(BitmapFont::GAME_CLASS + SECONDARY, set as *const () as u64)
+        .u64(BitmapFont::GAME_CLASS + DRAW_TEXT, text as *const () as u64)
+        .u64(BitmapFont::GAME_CLASS + RESTORE, restore as *const () as u64);
     let m = image.memory();
     let label = |bytes: &[u8], formatting| {
         let node = Object::new(0x288).u64(0, (m.base + TEXT_RENDERER) as u64).u8(FORMATTING, formatting);
-        let font = Object::new(16).u64(0, (m.base + GAME_FONT) as u64).u64(8, node.at() as u64);
+        let font = Object::new(16).u64(0, (m.base + BitmapFont::GAME_CLASS) as u64).u64(8, node.at() as u64);
         let storage = Object::new(bytes.len().max(16) + 1);
         storage.set(0, bytes);
         node.points_to(FONT, font)

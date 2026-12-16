@@ -506,6 +506,8 @@ pub mod functions {
     pub const EDIT_BOX_HIDE: usize = 0x15340a0;
     pub const EDIT_BOX_BLUR: usize = 0x15353f0;
     pub const EDIT_BOX_PLACE: usize = 0x15357a0;
+    /// How many bytes of the remaining text fit on one line: (editor, std::string*).
+    pub const EDITOR_FIT_PREFIX: GameFunction<2> = GameFunction::at(0x1537210);
     pub const EDITOR_SELECT_LEFT: usize = 0x1538560;
     pub const EDITOR_SELECT_RIGHT: usize = 0x1538670;
     pub const EDITOR_CARET_MOVED: usize = 0x1535950;

@@ -5,6 +5,7 @@
 mod achievements;
 mod breaks;
 mod buttons;
+mod caption;
 mod costs;
 mod distance;
 mod edit_box;
@@ -32,6 +33,7 @@ mod text_loops;
 mod text_width;
 
 pub use breaks::with_reused_text;
+pub use caption::{caption_bytes, caption_font};
 use eu4_harmony_core_native::{physfs::File, points::Point, splice::Plan};
 pub use search::CountrySearchKey;
 pub use text_loops::plain_caption_ready;
@@ -100,6 +102,7 @@ pub fn points() -> Vec<Point> {
     points.extend(main_text::points());
     points.extend(fitted_text::points());
     points.extend(buttons::points());
+    points.extend(caption::points());
     points.extend(floating_text::points());
     points.extend(text_height::points());
     points.extend(strings::points());

@@ -209,10 +209,18 @@ fn page_entry(m: &Memory, font: usize) -> eu4_harmony_core_base::Result<(usize, 
     let index = m.i32(font + BitmapFont::PAGE_INDEX)?;
     let manager = m.ptr(m.ptr(font + BitmapFont::CONTEXT)? + GraphicsContext::TEXTURE_MANAGER)?;
     let (begin, end) = (m.ptr(manager + TextureManager::ENTRIES)?, m.ptr(manager + TextureManager::ENTRIES + 8)?);
-    if index < 0 || begin + (index as usize + 1) * TextureEntry::SIZE > end {
+    if index < 0 || begin == 0 || (index as usize + 1) * TextureEntry::SIZE > end.saturating_sub(begin) {
         return Err("font page index out of range".into());
     }
     Ok((manager, begin + index as usize * TextureEntry::SIZE))
+}
+
+/// Both passes of button composition can request the page through
+/// 0x16c3f10. Inspect it under the presentation locks without loading it.
+pub(super) fn font_page_ready(m: &Memory, font: usize) -> bool {
+    let Ok((_, entry)) = page_entry(m, font) else { return false };
+    let Ok(wrapper) = m.ptr(entry) else { return false };
+    wrapper != 0 && m.ptr(wrapper).is_ok_and(|texture| texture != 0)
 }
 
 /// The device, through the manager's renderer: a Direct3D 9Ex one, which

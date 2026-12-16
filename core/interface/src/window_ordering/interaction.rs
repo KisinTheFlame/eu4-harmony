@@ -131,13 +131,13 @@ impl Scene {
         }
     }
 
-    fn advance(&self, m: &Memory, idler: usize, progress: &mut Progress) -> Result<()> {
+    fn advance(&self, m: &Memory, idler: usize, progress: &mut Progress) -> Result<bool> {
         // A wheel updates the hit list before dispatch. Remember a move even
         // when it passes through the GUI and only the camera gets the notch.
         let moved = native::cursor_changed(m, self.scene, self.gui_cursor)?;
         events::process(m, idler, self, progress)?;
         if progress.remaining == Remaining::World || !self.allows_input(m)? {
-            return Ok(());
+            return Ok(false);
         }
         if moved {
             native::move_cursor(m, self.scene, self.gui_cursor)?;
@@ -153,35 +153,36 @@ impl Scene {
         if moved || progress.drag != Drag::None || progress.wheel != 0 {
             progress.pointer = pointer::advance(m, self)?;
         }
-        Ok(())
+        // A stationary or clamped drag still owns the cursor. Only
+        // actual geometry changes count in progress.drag.
+        Ok(!drag::captured())
     }
 }
 
 /// The scheduler holds both the presentation lock and a lease on this
 /// idler's prepared frame. No event or control address escapes that lease.
-pub fn interact(m: &Memory, idler: usize, modal: bool) -> Progress {
-    let mut progress = Progress::default();
+pub(crate) fn interact(m: &Memory, idler: usize, modal: bool, progress: &mut Progress) -> bool {
     if !main_owns_presentation() {
         progress.remaining = Remaining::World;
-        return progress;
+        return false;
     }
     let result = (|| {
         let order = super::live();
         if !modal && order.with_input(|input| input.idle()) && order.with_registry(|registry| registry.ready_for_input()) {
             if let Some(scene) = Scene::capture(m)? {
-                return scene.advance(m, idler, &mut progress);
+                return scene.advance(m, idler, progress);
             }
         }
         if events::pending(m, idler)? {
             progress.remaining = Remaining::World;
         }
-        Ok(())
+        Ok(false)
     })();
-    if let Err(error) = result {
+    result.unwrap_or_else(|error| {
         progress.remaining = Remaining::World;
         super::checked(Err(error));
-    }
-    progress
+        false
+    })
 }
 
 #[cfg(test)]

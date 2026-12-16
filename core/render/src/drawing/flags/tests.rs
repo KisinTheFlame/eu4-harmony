@@ -1,4 +1,4 @@
-use super::super::{activate, active, scope, Draw, Snapshot};
+use super::super::{activate, activate_for_input, active, input_values, scope, Draw, Snapshot};
 use super::*;
 use std::sync::Arc;
 
@@ -21,12 +21,50 @@ fn colony(texture: u32) -> Values {
     let tint = Color { rgba: [1, 2, 3, 4], ..Default::default() };
     result.entries = vec![
         Entry::default(),
-        Entry { related: Some(parent), tint: Some(tint), ..Default::default() },
-        Entry { modes: Modes { government: true, ..Default::default() }, pattern: Some(0), ..Default::default() },
-        Entry::default(),
+        Entry { country: colony, related: Some(parent), tint: Some(tint), ..Default::default() },
+        Entry { country: parent, modes: Modes { government: true, ..Default::default() }, pattern: Some(0), ..Default::default() },
+        Entry { country: tags[2], ..Default::default() },
     ];
     result.patterns.push(Pattern { texture, ..Default::default() });
     result
+}
+
+#[test]
+fn caption_lookup_rejects_incomplete_or_custom_flags_and_tracks_the_selected_frame() {
+    let mut values = colony(17);
+    assert_eq!(Values::default().caption_atlas(*b"FRA"), None);
+    assert_eq!(values.caption_atlas(*b"k_s"), Some(3));
+    assert_eq!(values.caption_atlas(*b"K_S"), None);
+    assert_eq!(values.caption_atlas(*b"FRA"), None);
+    assert_eq!(values.caption_atlas(*b"C00"), None);
+    values.entries[2].pattern = None;
+    assert_eq!(values.caption_atlas(*b"C00"), None);
+    values.entries[2].modes = Modes::default();
+    assert_eq!(values.caption_atlas(*b"C00"), Some(2));
+    let frame = Snapshot(Arc::new(values));
+    let current = || input_values(|v| v.caption_atlas(*b"C00")).flatten();
+    assert_eq!(current(), None);
+    {
+        let _scope = activate_for_input(&frame);
+        assert_eq!(current(), Some(2));
+        {
+            let _nested = activate(&frame, true);
+            assert_eq!(current(), None);
+        }
+        assert_eq!(current(), Some(2));
+    }
+    assert_eq!(current(), None);
+    let mut values = Arc::into_inner(frame.0).unwrap();
+    let tint = values.entries[1].tint.take();
+    assert_eq!(values.caption_atlas(*b"C00"), None);
+    values.entries[1].tint = tint;
+    values.entries[2] = Entry::default();
+    assert_eq!(values.caption_atlas(*b"C00"), None);
+    values.entries[1].related = Some(packed(b"BAD", -1, 0));
+    assert_eq!(values.caption_atlas(*b"C00"), None);
+    let changed = Snapshot(Arc::new(values));
+    let _scope = activate_for_input(&changed);
+    assert_eq!(current(), None);
 }
 
 #[test]

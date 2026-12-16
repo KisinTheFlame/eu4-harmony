@@ -27,7 +27,7 @@ use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::objects::gui::{
     editor::{CARET_MOVED, COLUMN, LINE, SELECT_LEFT, SELECT_RIGHT, TEXT},
-    functions::{EDITOR_SELECT_LEFT, EDITOR_SELECT_RIGHT},
+    functions::{EDITOR_FIT_PREFIX, EDITOR_SELECT_LEFT, EDITOR_SELECT_RIGHT},
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use std::cell::RefCell;
@@ -54,7 +54,6 @@ const APPEND_CUT: usize = 0x153a2e4;
 const APPEND_CUT_DONE: usize = 0x153a2ec;
 const PREPEND_CUT: usize = 0x153a6f5;
 const PREPEND_CUT_DONE: usize = 0x153a6fd;
-const FIT_PREFIX: usize = 0x1537210;
 const REMOVE_CHARS: usize = 0xb19590;
 const PASTE_GET: usize = 0x1539250;
 const PASTE_GOT: usize = 0x1539255;
@@ -453,7 +452,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(APPEND_CUT_DONE, "4c 39 43 10", "editor append cut done"),
         Point::mid_hook(PREPEND_CUT, "3b d1 0f 4e ca 44 8b c1", "editor prepend length cut", &PREPEND_CUT_HOOK),
         Point::keep(PREPEND_CUT_DONE, "4c 39 43 10", "editor prepend cut done"),
-        Point::replace(FIT_PREFIX, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "editor line fit", fit_prefix as Fit, &ORIGINAL_FIT),
+        Point::replace(EDITOR_FIT_PREFIX, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "editor line fit", fit_prefix as Fit, &ORIGINAL_FIT),
         Point::replace(
             REMOVE_CHARS,
             "40 53 56 57 41 54 48 83 ec 48 48 83 7a 18 10 4c",

@@ -30,11 +30,22 @@ end
 -- Keep the second window's list clear of both Activate buttons. The gap
 -- between Pick and its row number takes the wheel even while a row moves.
 local second = ptr_window("Pointer second", 280)
+second.size = { 620, 250 }
 second.items[2] = {
   type = "list", name = "choices", at = { 154, 66 }, size = { 162, 120 },
   row = { size = { 140, 40 }, items = {
     { type = "button", name = "pick", at = { 0, 0 }, size = { 79, 31 }, text = words("Pick") },
     { type = "text", name = "number", at = { 100, 0 }, size = { 40, 30 }, text = words("0") },
+  } },
+}
+
+-- Keep both captions in the same row. Only the inline flag differs.
+second.items[3] = {
+  type = "list", name = "flags", at = { 344, 66 }, size = { 252, 120 },
+  row = { size = { 230, 40 }, items = {
+    { type = "button", name = "england", at = { 0, 0 }, size = { 79, 31 }, text = words("@ENG Pick"), tooltip = words("England") },
+    { type = "button", name = "france", at = { 90, 0 }, size = { 79, 31 }, text = words("@FRA Pick"), tooltip = words("France") },
+    { type = "text", name = "index", at = { 190, 0 }, size = { 40, 30 }, text = words("0") },
   } },
 }
 
@@ -57,9 +68,13 @@ return {
         assert(answered == 1, "the native Return action ran more than once")
         assert(closed.a_last == 1 and closed.z_first == 1, "Return ran before both expected window closes")
         log("qa-window-ordering keyboard passed")
-        local rows = {}
-        for n = 1, 16 do rows[n] = { number = words(tostring(n)) } end
+        local rows, flags = {}, {}
+        for n = 1, 16 do
+          rows[n] = { number = words(tostring(n)) }
+          flags[n] = { index = words(tostring(n)) }
+        end
         game.window.ptr_second.choices.rows = rows
+        game.window.ptr_second.flags.rows = flags
         game.window.open("ptr_first")
         game.window.open("ptr_second")
         log("qa-ordering-pointer ready")
@@ -80,6 +95,8 @@ return {
   on_button = function(game, name, click)
     if name == "ptr_second.pick" then
       log("qa-ordering-row " .. click.row)
+    elseif name == "ptr_second.england" or name == "ptr_second.france" then
+      log("qa-ordering-flag " .. name .. " " .. click.row)
     elseif name == "ptr_first.activate" then
       clicks = clicks + 1
       assert(clicks == 1, "activating click ran more than once")

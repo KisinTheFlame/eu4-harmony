@@ -2,22 +2,25 @@
 //! model. The in-game frame normally updates tooltips after its drawing
 //! (`0x6eb6e0` → `0x1414ef0`). For staged frames, the OS main thread runs
 //! [`update`] during exclusive world access and skips the post-draw
-//! `0x6eb6e0` call; between full/L2 frames, L1 frames move the prepared tooltip
-//! window with the live cursor ([`follow_cursor`]). For inline/paused frames,
+//! `0x6eb6e0` call. Between full/L2 frames, L1 can select published content
+//! ([`display_tooltip`]) and follow the live cursor ([`follow_cursor`]). For inline/paused frames,
 //! `0x815946` runs `0x6eb6e0` natively after `0xe1ac80` clears temporary map
 //! highlights so hovered highlights stay visible.
-use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
+mod published;
+mod readiness;
+use super::{drawing_on, on_main, AlertTooltip, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::element;
 use eu4_harmony_core_native::points::Point;
+pub use published::{defer_truncated_tooltip, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const WINDOW_DEAD: usize = 0xc4;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut all = vec![
         // mov rax, [r13 + 0x11c0]; cmp byte ptr [rax + 0x530], 0; je;
         // movss xmm1, [r13 + 0x310]: the tooltips' update's condition and time,
         // after the drawing.
@@ -34,7 +37,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(UPDATE_AFTER_DRAWING, "49 8b cd e8 92 5d ed ff", "the tooltips updated after the drawing", &UPDATE_AFTER_DRAWING_HOOK),
         Point::keep(UPDATE_AFTER_DONE, "41 c6 45 70 01", "after the tooltips updated after the drawing"),
         // mov rcx, [rcx + 0x3b0]; test rcx, rcx: the idler's tooltips.
-        Point::keep(UPDATE, "48 8b 89 b0 03 00 00 48 85 c9", "the tooltips' update"),
+        Point::keep(UPDATE, "48 8b 89 b0 03 00 00 48 85 c9 0f 85 00 98 d2 00 c3", "the tooltips' update").uses(&[IDLER_TOOLTIPS]),
         Point::mid_hook(PLACED, "4c 8b 5e 08 48 8b 85 a0 00 00 00", "the tooltip's place worked out", &PLACED_HOOK),
         // mov [rbp + 0xa0], rax; lea r8, [r11 + 0x16c]; lea r9, [rbp + 0xa0];
         // mov edx, [r11 + 0x168]; lea rcx, [rbp + 0xa8]; call ORIENTED;
@@ -64,7 +67,10 @@ pub(super) fn points() -> Vec<Point> {
         // lea rdx, [rbp + 0xa8]; call [rax + 0x180]: the tooltip's size.
         Point::keep(0x14157cb, "48 8b 46 08 48 8b 88 d0 00 00 00 48 8b 01 48 8d 95 a8 00 00 00 ff 90 80 01 00 00", "the tooltip's size")
             .uses(&[TOOLTIPS_WINDOW, GUI_SIZE]),
-    ]
+    ];
+    all.extend(published::points());
+    all.extend(readiness::points());
+    all
 }
 
 /// The tooltips' update (`0x6eb6e0`: the idler's tooltips at its `+0x3b0`,
@@ -99,10 +105,10 @@ pub(super) fn mark_updated_before_draw(skip: bool) {
 mid_hook! {
     UPDATE_AFTER_DRAWING_HOOK(ctx) -> Done = UPDATE_AFTER_DONE => {
         if !SKIP_AFTER_DRAW.swap(false, Ordering::AcqRel) {
-            let update: unsafe extern "C" fn(usize, f32) =
-                unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(UPDATE)) };
+            let m = eu4_harmony_core_native::hooked_memory();
+            let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
             ctx.rcx = ctx.r13;
-            unsafe { update(ctx.r13, ctx.xmm_f32(1)) };
+            unsafe { update(ctx.r13, published::full_delta(&m, ctx.r13, ctx.xmm_f32(1))) };
         }
         Exit::Done
     }
@@ -165,26 +171,36 @@ struct Placed {
 /// The last placing, and the place the drawing thread last set from it.
 static PLACING: Mutex<Option<(Placed, GuiPos)>> = Mutex::new(None);
 
+/// Inline recovery still owes a native update at 0x815946. Keep the
+/// elapsed display time until that call consumes the remaining delta.
 pub(super) fn clear() {
     *PLACING.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// At every in-game frame, as it calls its drawing, by the main thread: the
-/// tooltips updated as the frame would after its drawing ([`UPDATE`]).
-pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+pub(super) fn reset() {
+    published::reset();
+    clear();
+}
+
+/// Read only by the world owner. Display turns use the sealed value.
+pub(super) fn enabled(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
     let map = m.ptr(idler + IDLER_MAP)?;
-    if map == 0 || m.u8(map + MAP_TOOLTIPS_ON)? == 0 {
+    Ok(map != 0 && m.u8(map + MAP_TOOLTIPS_ON)? != 0)
+}
+
+pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+    if !enabled(m, idler)? {
         return Ok(());
     }
     let time = f32::from_bits(m.u32(idler + IDLER_TOOLTIPS_TIME)?);
     let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
-    unsafe { update(idler, time) };
+    unsafe { update(idler, published::full_delta(m, idler, time)) };
     Ok(())
 }
 
 mid_hook! {
     PLACED_HOOK(ctx) -> Done = PLACED_GOES_ON => {
-        placed(ctx.rsi, ctx.r12, ctx.frame_addr(0xa0));
+        placed(ctx.rsi, ctx.r12, ctx.frame_addr(0xa0), ctx.rdi as u8 != 0);
         ctx.r11 = unsafe { *((ctx.rsi + 8) as *const usize) };
         ctx.rax = unsafe { *(ctx.frame_addr(0xa0) as *const usize) };
         Exit::Done
@@ -193,7 +209,7 @@ mid_hook! {
 
 /// The game works the tooltip's place out from the cursor at `cursor`, the
 /// place at `place_at`.
-fn placed(tooltips: usize, cursor: usize, place_at: usize) {
+fn placed(tooltips: usize, cursor: usize, place_at: usize, changed: bool) {
     if !on_main() || !drawing_on() {
         return;
     }
@@ -202,25 +218,25 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize) {
     match (pair(cursor), pair(place_at)) {
         (Ok(cursor), Ok(place)) => {
             let place = GuiPos::from_raw(place);
-            *PLACING.lock().unwrap_or_else(|e| e.into_inner()) = Some((Placed { tooltips, cursor: GameCursor::from_raw(cursor), place }, place));
+            let prior = PLACING.lock().unwrap_or_else(|e| e.into_inner()).replace((Placed { tooltips, cursor: GameCursor::from_raw(cursor), place }, place));
+            published::placed(changed, prior.is_none_or(|(_, last)| last != place));
         }
         _ => log!("drawing: the tooltip's place could not be read"),
     }
 }
 
-/// Before the drawing thread draws a frame, under the lock: the tooltip
-/// moved by what the cursor moved since the main thread placed it, kept on
-/// the screen as the game keeps it, and set as the game sets it. Returns
-/// whether the tooltip changed position.
 /// Clears the cached tooltip when its owner is invalidated or destroyed
 /// (`0` clears unconditionally).
 pub(super) fn owner_invalidated(owner: usize) {
+    published::owner_invalidated(owner);
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     if owner == 0 || placing.as_ref().is_some_and(|(p, _)| p.tooltips == owner) {
         *placing = None;
     }
 }
 
+/// Move the tooltip by the cursor delta since placement and keep it on
+/// screen, under the presentation lock. Returns whether the place changed.
 pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<bool> {
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     let Some((placed, set)) = placing.as_mut() else {

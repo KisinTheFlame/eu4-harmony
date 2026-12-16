@@ -89,10 +89,12 @@ enum Draw {
     Inline,
     Prepared,
     L1,
+    Interaction,
 }
 
 struct Active {
     values: Arc<Values>,
+    input_epoch: Option<u64>,
     #[cfg(feature = "dev")]
     draw: Draw,
 }
@@ -105,7 +107,7 @@ fn active() -> Option<Arc<Values>> {
     ACTIVE.with_borrow(|slot| slot.as_ref().map(|a| a.values.clone()))
 }
 
-fn scope(values: Arc<Values>, _draw: Draw) -> impl Drop {
+fn scope(values: Arc<Values>, draw: Draw) -> impl Drop {
     struct Restore(Option<Active>, std::marker::PhantomData<*const ()>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -114,14 +116,39 @@ fn scope(values: Arc<Values>, _draw: Draw) -> impl Drop {
     }
     let active = Active {
         values,
+        input_epoch: matches!(draw, Draw::Interaction).then(|| scratch().epoch),
         #[cfg(feature = "dev")]
-        draw: _draw,
+        draw,
     };
     Restore(ACTIVE.replace(Some(active)), std::marker::PhantomData)
 }
 
 pub(super) fn activate(values: &Snapshot, is_l1: bool) -> impl Drop + use<> {
     scope(values.0.clone(), if is_l1 { Draw::L1 } else { Draw::Prepared })
+}
+
+pub(super) fn activate_for_input(values: &Snapshot) -> impl Drop + use<> {
+    scope(values.0.clone(), Draw::Interaction)
+}
+
+fn input_values<T>(read: impl FnOnce(&Values) -> T) -> Option<T> {
+    ACTIVE.with_borrow(|state| {
+        let active = state.as_ref()?;
+        // A reset revokes new input, even while unwinding a nested draw.
+        // Any in-flight font hook still has its owned bytes through active().
+        (active.input_epoch? == scratch().epoch).then(|| read(&active.values))
+    })
+}
+
+pub(super) fn input_active() -> bool {
+    input_values(|_| ()).is_some()
+}
+
+/// Check the exact tag in the same frame the font hook will use in Show.
+/// A rejected caption leaves the entire input event with the world owner.
+pub fn caption_flag_ready(m: &Memory, font: usize, letters: [u8; 3]) -> Result<bool> {
+    let Some(atlas) = input_values(|values| values.caption_atlas(letters)).flatten() else { return Ok(false) };
+    font::ready(m, font, atlas)
 }
 
 pub(super) fn inline(m: &Memory, idler: usize) -> Option<impl Drop> {
@@ -158,7 +185,8 @@ fn note(kind: Use) {
     use std::sync::atomic::{AtomicU64, Ordering};
     let Some(draw) = ACTIVE.with_borrow(|slot| slot.as_ref().map(|a| a.draw)) else { return };
     const KINDS: usize = Use::Shield as usize + 1;
-    static CALLS: [AtomicU64; 3 * KINDS] = [const { AtomicU64::new(0) }; 3 * KINDS];
+    const DRAWS: usize = Draw::Interaction as usize + 1;
+    static CALLS: [AtomicU64; DRAWS * KINDS] = [const { AtomicU64::new(0) }; DRAWS * KINDS];
     let n = CALLS[draw as usize * KINDS + kind as usize].fetch_add(1, Ordering::Relaxed) + 1;
     if n.is_power_of_two() {
         log!("drawing: GUI flags {draw:?} {kind:?} count={n}");

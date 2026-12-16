@@ -20,6 +20,16 @@ The top-bar alert banners (up to 114 built-in alert types, indices `0x00..0x71`)
   - `0xe01070(mgr, button)` handles left-clicks on `alerticon_banner`; `0xe02120(mgr, button)` handles right-clicks (session dismiss, or Shift+right-click permanent disable).
   - `0xe02260(mgr, idx)` rebuilds an alert's `delayed_text` tooltip (including `ALERT_RIGHTCLICK`) and banner icon overlays (`0xe0cfb0`, `0xe0d180`).
 
+## Banner tooltips
+
+The [tooltip provider](panel-entry-text.md#final-tooltip-content) reaches `0x81f020` → `0xb81870`. Tutorial mode (`0xb818c0`, `world+0x7483`) and the open [ledger](frame-lifecycle.md#ledger-refresh-from-commands) (`0xb81978`) take precedence. For `alert_scope` (`0xb83a21`), `0xb86b81` loads `idler+0x1400` and calls `0xdffe50` at `0xb86b88`.
+
+- `0xdffeb4` checks the hit's scope at `+0x38`. From `0xdffed5` through `0xdfff00` the game walks the 114 windows. At `0xdffeeb` it compares the hit with each window's `alerticon_banner` (slot `+0x68`).
+- At `0xdfffa3` slot `0x4b` alone runs `0xe0ab40` before the copy. A diplomatic offer instead takes a separate path at `0xdfff46` through `0x5b7c60`.
+- `0xdfffb5` selects `base+0x58` for `0xe00090`. It copies the main and delayed strings up to their first NUL (`0xe000ea` for delayed), then four flags at `+0x40` and a position at `+0x44` (`0xe00121`).
+
+[Harmony](../../../core/render/src/drawing/alerts.rs) copies ordinary visible banners with the scene when the map's tooltip switch (`+0x530`) is on. It requires a live, open window (`0x1d926b0`) and a visible button (`0x1d58218`) with the expected scope. It uses `0x154f650` to search the same name and element arrays as `0x1548720` (`0x154873d`, `0x1548761`, `0x1548785`), stopping on a miss before the error path at `0x15487a9`. Each button address identifies a hit only in that scene. Dynamic slot `0x4b`, offers, explicit positions and the two overrides above require the game state.
+
 ## Per-frame update (`0xdf5860`)
 
 `CInGameIdler::Update` (`0x8137c0`) calls `0xdf5860(mgr)` at `0x8153c9` on every in-game frame — both normal (`is_normal == 1`) and frames inside a day (`is_normal == 0`, while `[world + 0x1e10] != 0`) — unless `[idler + 0x12e0]+0xbd != 0`. Its single caller is `0x8153c9`, and no simulation, AI, RNG, save, or checksum path reads `CAlertManager`.

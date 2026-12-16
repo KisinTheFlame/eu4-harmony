@@ -10,7 +10,6 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_text::unicode;
 
-const GAME_FONT: usize = 0x1d57170;
 const PRIMARY: usize = 0x88;
 const SECONDARY: usize = 0x90;
 const DRAW_TEXT: usize = 0x50;
@@ -34,7 +33,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(TEXT_RENDERER, DRAW, 0x15f3f20, "draw text box"),
         Point::method(TEXT_RENDERER, STATE, ZERO, "constant text box state"),
         Point::method(TEXT_RENDERER, TIME, 0xe3f90, "constant text box time"),
-        Point::keep(0x10b2a84, "48 8d 05 e5 46 ca 00 48 89 03", "game font class").uses(&[GAME_FONT]),
+        Point::keep(0x10b2a84, "48 8d 05 e5 46 ca 00 48 89 03", "game font class").uses(&[BitmapFont::GAME_CLASS]),
         Point::keep(0x15944c9, "48 8d 05 50 4c 80 00 48 89 01", "bitmap font class").uses(&[BitmapFont::CLASS]),
         Point::keep(0x15f3f36, "66 0f 6e 81 24 02 00 00 49 8b f1 0f 5b c0 4c 8b f2 49 8b e8 48 8d 97 d0 01 00 00 f3 0f 58 81 74 02 00 00 f3 44 0f 2c d0", "text box scroll offset and primary color")
             .uses(&[node::POS + 4, COLOR, OFFSET_Y]),
@@ -53,7 +52,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x159bacc, "41 8b 40 08 41 89 41 70 41 0f 10 40 10 41 0f 11 41 78 41 0f b6 40 20 41 88 81 88 00 00 00 c3", "primary font color fields").uses(&[8, 0x10, 0x20]),
         Point::keep(0x159baf0, "8b 42 08 89 81 c0 00 00 00 0f 10 42 10 0f 11 81 c8 00 00 00 0f b6 42 20 88 81 d8 00 00 00 c3", "secondary font color fields").uses(&[8, 0x10, 0x20]),
     ];
-    for class in [GAME_FONT, BitmapFont::CLASS] {
+    for class in [BitmapFont::GAME_CLASS, BitmapFont::CLASS] {
         points.extend([
             Point::method(class, PRIMARY, 0x159ba40, "set primary font color"),
             Point::method(class, SECONDARY, 0x159baf0, "set secondary font color"),
@@ -252,7 +251,7 @@ pub(super) fn draw(m: &Memory, node: usize, long_text: &mut LongText, counts: &m
             return false;
         }
         let font = *((node + FONT) as *const usize);
-        if font == 0 || !matches!((*(font as *const usize)).wrapping_sub(m.base), GAME_FONT | BitmapFont::CLASS) {
+        if font == 0 || !matches!((*(font as *const usize)).wrapping_sub(m.base), BitmapFont::GAME_CLASS | BitmapFont::CLASS) {
             counts.font += 1;
             return false;
         }

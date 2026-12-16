@@ -26,7 +26,7 @@ impl Scenario for Interaction {
     }
 
     fn about(&self) -> &'static str {
-        "scroll, drag and hit-test overlapping windows during speed-5 updates, checking actual submissions and camera isolation"
+        "scroll plain and flag buttons, hover and drag overlapping windows during speed-5 updates, checking actual submissions and camera isolation"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -61,41 +61,21 @@ impl Scenario for Interaction {
         let scale = window_scale(game)?;
         let px = |gui: u32| (f64::from(gui) * scale).round() as u32;
         let user = game.user()?;
-        let core = Mark::of(&user);
         let _: Camera = game.ask(&CameraRequest::Zoom { height: 550 })?;
         let () = game.ask(&TimeRequest::SetSpeed { speed: 5 })?;
         let () = game.ask(&TimeRequest::Resume {})?;
-        let () = game.ask(&PerformanceRequest::Begin { seconds: 120, input_probe: None })?;
-
-        // ptr_second.choices starts at (280 + 154, 140 + 66). Its first
-        // visible row's Pick button occupies x=434..513, its number x=534..574.
-        let click = |game: &mut Game, x, y| -> Played<()> {
-            game.ask(&InputRequest::Click { x: px(x), y: px(y), button: Some(Button::Left), count: None, modifiers: None, scale: None })
-        };
-        let scroll = |game: &mut Game, direction| -> Played<()> {
-            game.ask(&InputRequest::Scroll { x: px(524), y: px(221), direction, amount: Some(16), modifiers: None, scale: None })
-        };
-        click(game, 473, 221)?;
-        let top = visual::capture(game, Some(50))?;
         let camera: Camera = game.ask(&CameraRequest::Get {})?;
-        // Exercise both limits, including notches that cannot change the row.
-        // Checking only at the very end would miss opposite camera zooms.
-        for cycle in 0..3 {
-            scroll(game, Direction::Down)?;
-            if cycle == 0 {
-                click(game, 473, 221)?;
-                let changed = ROW_NUMBERS.difference(&top, &visual::capture(game, Some(50))?, scale)?;
-                record["changed"] = json!(changed);
-                game.check(changed > 0.005, format!("row numbers did not change after scrolling ({changed})"))?;
-            }
-            check_camera(game, &camera)?;
-            scroll(game, Direction::Up)?;
-            check_camera(game, &camera)?;
-        }
-        click(game, 473, 221)?;
-        let restored = ROW_NUMBERS.difference(&top, &visual::capture(game, Some(50))?, scale)?;
-        record["restored"] = json!(restored);
-        game.check(restored < 0.005, format!("row numbers did not return to the top ({restored})"))?;
+
+        // Separate measurements so neither list can satisfy the other's
+        // presentation check. Only the second list uses inline flags.
+        let core = Mark::of(&user);
+        let () = game.ask(&PerformanceRequest::Begin { seconds: 120, input_probe: None })?;
+        List::Flags.exercise(game, scale, &camera, &mut record["flags"])?;
+        List::Flags.collect(game, &core, &mut record["flags"])?;
+
+        let core = Mark::of(&user);
+        let () = game.ask(&PerformanceRequest::Begin { seconds: 120, input_probe: None })?;
+        let top = List::Plain.exercise(game, scale, &camera, record)?;
 
         // Drag the exposed background of ptr_first across ptr_second and
         // back. Finish with both Activate buttons in the same place. Only
@@ -111,7 +91,7 @@ impl Scenario for Interaction {
                 scale: None,
             })?;
         }
-        click(game, 358, 245)?;
+        let () = game.ask(&InputRequest::Click { x: px(358), y: px(245), button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
         wait_for_log(game, &mark, ORDERING_MOD, "qa-ordering-pointer first action once", Duration::from_secs(10))?;
         let moved = ORIGINAL_BUTTON.difference(&top, &visual::capture(game, Some(50))?, scale)?;
         record["moved"] = json!(moved);
@@ -119,43 +99,140 @@ impl Scenario for Interaction {
         press_key(game, "escape")?;
         wait_for_log(game, &mark, ORDERING_MOD, "qa-ordering-pointer passed", Duration::from_secs(10))?;
         check_camera(game, &camera)?;
-        let report: Report = game.ask(&PerformanceRequest::End {})?;
+        List::Plain.collect(game, &core, record)?;
         let () = game.ask(&TimeRequest::Pause {})?;
         let lines = mark.extension_messages(&user, ORDERING_MOD);
         let failures = extension_failures(&lines);
         let rows: Vec<_> = lines.iter().filter_map(|line| line.strip_prefix("qa-ordering-row ")).collect();
+        let flags: Vec<_> = lines.iter().filter_map(|line| line.strip_prefix("qa-ordering-flag ")).collect();
         record["rows"] = json!(rows);
-        record["observed"] = json!(report.observed);
+        record["flags"]["rows"] = json!(flags);
         game.check(failures.is_empty(), format!("ordering errors: {failures:?}"))?;
         // Exactly three 40-unit rows fit. At the bottom row 14 occupies
         // the slot held by row 1 at the top, even after surplus notches.
         game.check(rows == ["1", "14", "1"], format!("unexpected Pick actions: {rows:?}"))?;
-        game.check(
-            report.complete && report.observed.completed_days > 0 && report.observed.failed_submissions == 0,
-            format!("incomplete measurement: {:?}", report.observed),
-        )?;
-        let log = core.messages(&user.core_log(), eu4_harmony_logging::CORE);
-        for kind in ["wheel", "scroll", "drag", "pointer"] {
-            record[kind] = local_counts(&log, kind)?;
-        }
-        for kind in ["scroll", "drag"] {
-            game.check(record[kind]["presented"] != 0, format!("no independent {kind} reached the screen: {}", record[kind]))?;
-        }
+        game.check(flags == ["ptr_second.england 1", "ptr_second.france 14", "ptr_second.england 1"], format!("unexpected flag actions: {flags:?}"))?;
         game.return_to_menu()
     }
 
     fn report(&self, record: &Value) -> Vec<String> {
-        ["scroll", "drag"]
+        [("scroll", &record["scroll"]), ("drag", &record["drag"]), ("flag scroll", &record["flags"]["scroll"]), ("tooltip", &record["flags"]["tooltip"])]
             .into_iter()
-            .filter_map(|kind| {
-                let counts = record.get(kind)?;
-                Some(format!(
+            .filter(|(_, counts)| !counts.is_null())
+            .map(|(kind, counts)| {
+                format!(
                     "{kind}: {} local changes during simulation, {} presented, {} presented within the same update.",
                     counts["during_day"], counts["presented"], counts["same_day"]
-                ))
+                )
             })
             .collect()
     }
+}
+
+enum List {
+    Plain,
+    Flags,
+}
+
+impl List {
+    fn exercise(&self, game: &mut Game, scale: f64, camera: &Camera, record: &mut Value) -> Played<visual::Frame> {
+        // The two lists start at (280 + 154 or 344, 140 + 66).
+        // The gap between each 79-wide button and its number takes the wheel.
+        let first = match self {
+            Self::Plain => 434,
+            Self::Flags => FLAG_LEFT,
+        };
+        let last = match self {
+            Self::Plain => first,
+            Self::Flags => first + FLAG_STEP,
+        };
+        let px = |gui: u32| (f64::from(gui) * scale).round() as u32;
+        let move_to = |game: &mut Game, x, y| -> Played<()> { game.ask(&InputRequest::Move { x: px(x), y: px(y), modifiers: None, scale: None }) };
+        let capture = |game: &mut Game, button: u32| {
+            let () =
+                game.ask(&InputRequest::Click { x: px(button + 39), y: px(221), button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
+            // Keep hover tint and tooltips out of both comparisons.
+            move_to(game, last + 90, 221)?;
+            visual::capture(game, Some(50))
+        };
+        let scroll = |game: &mut Game, direction| -> Played<()> {
+            let () = game.ask(&InputRequest::Scroll { x: px(last + 90), y: px(221), direction, amount: Some(16), modifiers: None, scale: None })?;
+            check_camera(game, camera)
+        };
+        let top = capture(game, first)?;
+        // Exercise both limits, including notches that cannot change the row.
+        // Checking only at the very end would miss opposite camera zooms.
+        scroll(game, Direction::Down)?;
+        let bottom = capture(game, last)?;
+        scroll(game, Direction::Up)?;
+        // Only a tooltip transition during a day can count as a local
+        // presentation. Sample more than two visits to each flag.
+        let repeats = if matches!(self, Self::Flags) { 5 } else { 2 };
+        for _ in 0..repeats {
+            if matches!(self, Self::Flags) {
+                // Replace England's tooltip with France's and leave both.
+                // Allow the native quarter-second fade to finish.
+                for x in [first + 39, last + 39, last + 90] {
+                    move_to(game, x, 221)?;
+                    std::thread::sleep(Duration::from_millis(350));
+                }
+            }
+            scroll(game, Direction::Down)?;
+            scroll(game, Direction::Up)?;
+        }
+        let restored = capture(game, first)?;
+        check_camera(game, camera)?;
+        let numbers = GuiRect { left: f64::from(last + 100), top: 206.0, right: f64::from(last + 140), bottom: 326.0 };
+        let changed = numbers.difference(&top, &bottom, scale)?;
+        let returned = numbers.difference(&top, &restored, scale)?;
+        record["changed"] = json!(changed);
+        record["restored"] = json!(returned);
+        game.check(changed > 0.005, format!("row numbers did not change after scrolling ({changed})"))?;
+        game.check(returned < 0.005, format!("row numbers did not return to the top ({returned})"))?;
+        if matches!(self, Self::Flags) {
+            for (name, frame) in [("top", &top), ("bottom", &bottom), ("restored", &restored)] {
+                let contrast = flag_contrast(frame, scale)?;
+                record["contrast"][name] = json!(contrast);
+                game.check(contrast > 0.005, format!("England and France flags indistinguishable at {name} ({contrast})"))?;
+            }
+            let difference = FLAG_CAPTIONS.difference(&top, &restored, scale)?;
+            record["caption_restored"] = json!(difference);
+            game.check(difference < 0.005, format!("flag captions did not return to the top ({difference})"))?;
+        }
+        Ok(top)
+    }
+
+    fn collect(&self, game: &mut Game, core: &Mark, record: &mut Value) -> Played<()> {
+        let report: Report = game.ask(&PerformanceRequest::End {})?;
+        record["observed"] = json!(report.observed);
+        game.check(
+            report.complete && report.observed.completed_days > 0 && report.observed.failed_submissions == 0,
+            format!("incomplete measurement: {:?}", report.observed),
+        )?;
+        let log = core.messages(&game.user()?.core_log(), eu4_harmony_logging::CORE);
+        let other = match self {
+            Self::Plain => "drag",
+            Self::Flags => "tooltip",
+        };
+        for kind in ["wheel", "scroll", "pointer", other] {
+            record[kind] = local_counts(&log, kind)?;
+        }
+        if matches!(self, Self::Flags) {
+            let composed = flag_sample(&log);
+            record["composed_sample"] = json!(composed);
+            game.check(composed > 0, "no inline flag was composed from an interaction snapshot while scrolling")?;
+        }
+        for kind in ["scroll", other] {
+            game.check(record[kind]["presented"] != 0, format!("no independent {kind} reached the screen: {}", record[kind]))?;
+        }
+        Ok(())
+    }
+}
+
+// Only the font's actual caption lookup counts. A draw of an existing
+// texture or a lookup on a world-owned frame cannot satisfy this check.
+fn flag_sample(log: &[String]) -> u64 {
+    log.iter().filter_map(|line| line.strip_prefix("drawing: GUI flags Interaction Composed count=")?.parse().ok()).max().unwrap_or(0)
 }
 
 fn check_camera(game: &mut Game, before: &Camera) -> Played<()> {
@@ -171,8 +248,38 @@ struct GuiRect {
     bottom: f64,
 }
 
-const ROW_NUMBERS: GuiRect = GuiRect { left: 534.0, top: 206.0, right: 574.0, bottom: 326.0 };
+const FLAG_LEFT: u32 = 624;
+const FLAG_STEP: u32 = 90;
+const FLAG_CAPTIONS: GuiRect = GuiRect { left: 630.0, top: 210.0, right: 788.0, bottom: 234.0 };
 const ORIGINAL_BUTTON: GuiRect = GuiRect { left: 124.0, top: 230.0, right: 233.0, bottom: 261.0 };
+
+// Require the red of England and the blue of France at matching positions
+// in the two buttons. A large difference alone also accepts one flag
+// beside an empty caption or a tag drawn in white.
+fn flag_contrast(frame: &visual::Frame, scale: f64) -> Played<f64> {
+    let x = |g: u32| (f64::from(g) * scale * f64::from(frame.width) / f64::from(frame.frame_width)).round() as usize;
+    let y = |g: f64| (g * scale * f64::from(frame.height) / f64::from(frame.frame_height)).round() as usize;
+    let start = x(FLAG_LEFT + 6);
+    let end = x(FLAG_LEFT + 74);
+    let step = x(FLAG_STEP);
+    if start >= end || end + step > frame.width as usize || y(FLAG_CAPTIONS.bottom) > frame.height as usize {
+        return Err(Stop::Failed("flag captions outside capture".into()));
+    }
+    let balance = |bgr: &[u8]| i16::from(bgr[2]) - i16::from(bgr[0]);
+    let mut total = 0;
+    let mut distinct = 0;
+    for row in y(FLAG_CAPTIONS.top)..y(FLAG_CAPTIONS.bottom) {
+        let base = row * frame.width as usize;
+        for col in start..end {
+            let pixel = |x| frame.bgr.get((base + x) * 3..(base + x) * 3 + 3).ok_or_else(|| Stop::Failed("flag caption outside capture".into()));
+            if balance(pixel(col)?) >= 36 && balance(pixel(col + step)?) <= -36 {
+                distinct += 1;
+            }
+            total += 1;
+        }
+    }
+    Ok(f64::from(distinct) / f64::from(total.max(1)))
+}
 
 impl GuiRect {
     fn difference(&self, first: &visual::Frame, other: &visual::Frame, scale: f64) -> Played<f64> {
@@ -206,6 +313,36 @@ fn local_counts(log: &[String], kind: &str) -> Played<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flag_contrast_requires_color_in_the_expected_order() {
+        let mut frame = visual::Frame { width: 400, height: 120, frame_width: 800, frame_height: 240, bgr: vec![0; 400 * 120 * 3] };
+        let mut paint = |english: [u8; 3], french: [u8; 3]| {
+            for (x, color) in [(320, english), (365, french)] {
+                for pixel in frame.bgr[(110 * 400 + x) * 3..].chunks_exact_mut(3).take(8) {
+                    pixel.copy_from_slice(&color);
+                }
+            }
+            flag_contrast(&frame, 1.0).unwrap()
+        };
+        assert_eq!(paint([255; 3], [0; 3]), 0.0);
+        assert_eq!(paint([255, 0, 0], [0, 0, 255]), 0.0);
+        assert_eq!(paint([0, 0, 255], [128; 3]), 0.0);
+        assert_eq!(paint([128; 3], [255, 0, 0]), 0.0);
+        assert!(paint([0, 0, 255], [255, 0, 0]) > 0.005);
+    }
+
+    #[test]
+    fn only_interaction_caption_lookups_count_for_flag_buttons() {
+        let mut log = vec![
+            "drawing: GUI flags Inline Composed count=4".into(),
+            "drawing: GUI flags Interaction Direct count=8".into(),
+            "drawing: GUI flags Interaction Composed count=?".into(),
+        ];
+        assert_eq!(flag_sample(&log), 0);
+        log.push("drawing: GUI flags Interaction Composed count=2".into());
+        assert_eq!(flag_sample(&log), 2);
+    }
 
     #[test]
     fn a_wheel_notch_or_sealed_frame_does_not_count_as_a_presented_scroll() {

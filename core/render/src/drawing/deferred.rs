@@ -1231,9 +1231,7 @@ mod tests {
     #[test]
     fn only_the_live_in_game_idler_may_receive_command_refreshes() {
         use eu4_harmony_core_native::test_image::{Image, Object};
-        let mut declared = eu4_harmony_core_native::objects::points();
-        declared.extend((crate::drawing::SPEED_UP.points)());
-        eu4_harmony_core_native::points::register_checked(&declared);
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
         let m = image.memory();
         let idler = Object::new(8).u64(0, m.at(MAP_MANAGER) as u64);
