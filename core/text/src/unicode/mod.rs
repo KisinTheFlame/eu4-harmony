@@ -30,6 +30,7 @@ mod text_height;
 mod text_loops;
 mod text_width;
 
+pub use breaks::with_reused_text;
 use eu4_harmony_core_native::{physfs::File, points::Point, splice::Plan};
 pub use search::CountrySearchKey;
 

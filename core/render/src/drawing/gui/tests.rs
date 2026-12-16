@@ -83,7 +83,6 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
             record(match cmd.packet {
                 Packet::Sprite(_) => Sprite,
                 Packet::Text(_) => Text,
-                Packet::DirectText(_) => DirectText,
             })
         })
     };
@@ -104,26 +103,32 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
     assert_eq!((overlay.batches, overlay.multi), (2, 1));
     assert!(size_of::<Batch<fn(&Command)>>() <= 3072);
 
+    extern "C" fn restored(_: usize) {
+        record(DirectText);
+    }
+    direct_text::tests::bitmap_font(&image, restored);
     let font = Object::new(8).u64(0, (m.base + eu4_harmony_core_native::objects::BitmapFont::CLASS) as u64);
-    let ordinary = || node(TEXT_RENDERER).string(0x1b0, "1444").u64(0x258, font.at() as u64);
+    let ordinary = || node(TEXT_RENDERER).string(0x1b0, "1444").u64(0x258, font.at() as u64).i32(0x220, 2).i32(0x238, 9);
     let value = ordinary();
     let inner = ordinary().u8(0x278, 1);
     let special = ordinary().string(0x1b0, "@FRA").u8(0x280, 1);
+    let incomplete = ordinary().string(0x1b0, "{1").u8(0x280, 1);
     let empty = ordinary().string(0x1b0, "");
     let other_font = ordinary().points_to(0x258, Object::new(8));
-    let native = [inner.at(), special.at(), empty.at(), other_font.at()];
-    let mut nodes = vec![s, value.at(), t];
+    let native = [inner.at(), special.at(), incomplete.at(), other_font.at()];
+    let mut nodes = vec![s, value.at(), t, empty.at()];
     nodes.extend(native);
     let counts = dispatch(&nodes);
-    let mut expected = vec![State(s), Time(s), Sprite, DirectText, State(t), Time(t), Capture(t), Text];
+    let mut expected = vec![State(s), Time(s), Sprite, DirectText, State(t), Time(t), Capture(t), Text, DirectText];
     for node in native {
         expected.extend([State(node), Time(node), Native(node)]);
-        assert_eq!(m.u32(node + 0x260), Ok(0));
+        assert_eq!(m.u32(node + 0x268), Ok(0));
     }
     assert_eq!(EVENTS.take(), expected);
-    assert_eq!((counts.direct_text, counts.native, counts.batches, counts.multi), (1, 4, 3, 0));
-    let direct_text::Fallbacks { clip, font, length, format } = counts.direct_fallback;
-    assert_eq!((clip, font, length, format), (1, 1, 1, 1));
+    assert_eq!(m.u32(empty.at() + 0x268), Ok(9));
+    assert_eq!((counts.direct.short, counts.direct.empty, counts.native, counts.batches, counts.multi), (1, 1, 4, 4, 0));
+    let direct_text::Counts { clip, font, flag, incomplete, .. } = counts.direct;
+    assert_eq!((clip, font, flag, incomplete), (1, 1, 1, 1));
 }
 
 #[test]

@@ -34,7 +34,7 @@
 "0x8f450" = { kind = "leaf", name = "answers no", notes = ["game/countries/advisors.md", "game/countries/names.md", "game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/military/armies.md", "game/military/recruiting.md", "game/scripts/commands.md", "game/scripts/scripts.md"] }
 "0x8f480" = { kind = "leaf", name = "no task kind", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/interface/stream-formatting.md", "game/interface/window-input-refresh.md", "game/military/units.md"] }
 "0x8f670" = { kind = "leaf", name = "localisation value constructor", notes = ["game/countries/power-spending.md"] }
-"0x8fa80" = { kind = "function", name = "string insertion into a stream", notes = ["game/interface/stream-formatting.md"] }
+"0x8fa80" = { kind = "function", name = "string insertion into a stream", notes = ["game/interface/gui-drawing.md", "game/interface/stream-formatting.md"] }
 "0x8fd40" = { kind = "function", notes = ["game/interface/stream-formatting.md"] }
 "0x8fee0" = { kind = "function", name = "conditional unit-buffer flush", notes = ["game/interface/stream-formatting.md"] }
 "0x90320" = { kind = "function", name = "append repeated bytes to a string", notes = ["game/interface/text-formatting.md"] }
@@ -6877,6 +6877,7 @@
 "0x1594360" = { kind = "function", name = "font table destructor", notes = ["game/interface/unicode-text.md"] }
 "0x15943d0" = { kind = "leaf", notes = ["game/interface/unicode-text.md"] }
 "0x1594490" = { kind = "function", name = "construct the base bitmap font", notes = ["game/interface/gui-drawing.md"] }
+"0x1594930" = { kind = "function", name = "create a missing vertex buffer for a bitmap text cache slot", notes = ["game/interface/gui-drawing.md"] }
 "0x15949a0" = { kind = "function", name = "clear the text cache and release its vertex buffers and the shared text buffer", notes = ["game/interface/gui-drawing.md"] }
 "0x15953c0" = { kind = "function", name = "font load", notes = ["game/interface/font-textures.md", "game/interface/unicode-text.md", "game/program/loading.md"] }
 "0x15954fb" = { kind = "code", notes = ["game/program/loading.md"] }
@@ -6915,15 +6916,28 @@
 "0x1598453" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15987f0" = { kind = "code", name = "restore previous render target", notes = ["game/interface/message-button-drawing.md"] }
 "0x15988e0" = { kind = "function", name = "draw bitmap text directly with the font's vertex buffer cache", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md", "game/interface/unicode-text.md", "game/program/saves.md"] }
+"0x15989bc" = { kind = "code", name = "read the string size and select inline or indirect bytes by capacity", notes = ["game/interface/gui-drawing.md"] }
+"0x1598d3e" = { kind = "code", name = "hash the signed bytes of direct text", notes = ["game/interface/gui-drawing.md"] }
+"0x1598ddb" = { kind = "code", name = "save the completed bitmap text key", notes = ["game/interface/gui-drawing.md"] }
+"0x1598df6" = { kind = "code", name = "take a text cache hit on key equality", notes = ["game/interface/gui-drawing.md"] }
+"0x1598e02" = { kind = "code", name = "test for an empty text cache slot", notes = ["game/interface/gui-drawing.md"] }
 "0x1598e24" = { kind = "code", name = "check for expired text keys after a miss in a full cache", notes = ["game/interface/gui-drawing.md"] }
+"0x15995e3" = { kind = "code", name = "copy an extra byte after a dollar or section sign while measuring", notes = ["game/interface/gui-drawing.md"] }
 "0x1599682" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159972c" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x159a294" = { kind = "code", name = "resolve a color code while drawing direct text", notes = ["game/interface/gui-drawing.md"] }
+"0x159a2c7" = { kind = "code", name = "disable vertex caching for an inline flag", notes = ["game/interface/gui-drawing.md"] }
 "0x159a38b" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
+"0x159a40d" = { kind = "code", name = "disable vertex caching for a named icon", notes = ["game/interface/gui-drawing.md"] }
+"0x159a55d" = { kind = "code", name = "disable vertex caching for a currency sign", notes = ["game/interface/gui-drawing.md"] }
+"0x159a687" = { kind = "code", name = "disable vertex caching for an opening brace", notes = ["game/interface/gui-drawing.md"] }
 "0x159a7a4" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
+"0x159afa8" = { kind = "code", name = "disable vertex caching and flush a full text batch", notes = ["game/interface/gui-drawing.md"] }
 "0x159b0bd" = { kind = "code", name = "choose slot 39 if no text cache slot is available", notes = ["game/interface/gui-drawing.md"] }
 "0x159b113" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x159b154" = { kind = "code", name = "store the text key, time and triangle count after drawing", notes = ["game/interface/gui-drawing.md"] }
 "0x159b1f3" = { kind = "code", name = "refresh a text cache hit and swap it with slot zero", notes = ["game/interface/gui-drawing.md"] }
+"0x159b2d5" = { kind = "code", name = "log the input string on a text cache hit with no buffer", notes = ["game/interface/gui-drawing.md"] }
 "0x159b310" = { kind = "code", name = "bind the font page and draw the cached glyphs", notes = ["game/interface/gui-drawing.md"] }
 "0x159b470" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159b68b" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
@@ -6940,8 +6954,8 @@
 "0x159e761" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159ec30" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159f510" = { kind = "function", name = "wrap and ellipsize text into a box", notes = ["game/interface/panel-entry-text.md", "game/interface/unicode-text.md"] }
-"0x15a0390" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
-"0x15a0410" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
+"0x15a0390" = { kind = "function", name = "pack a resolved text color into a vertex color", notes = ["game/interface/gui-drawing.md", "game/interface/unicode-text.md"] }
+"0x15a0410" = { kind = "function", name = "look up a text color by byte in the font or global table", notes = ["game/interface/unicode-text.md"] }
 "0x15a04b2" = { kind = "code", notes = ["game/interface/stream-locks.md", "game/interface/unicode-text.md"] }
 "0x15a04f0" = { kind = "function", notes = ["game/interface/text-input.md"] }
 "0x15a0890" = { kind = "function", name = "font kerning map emplace", notes = ["game/program/loading.md"] }
@@ -7293,6 +7307,7 @@
 "0x17006e0" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0x1702000" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x17039a0" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
+"0x1703fa0" = { kind = "leaf", name = "insert the NUL-terminated bytes of a game string into a stream", notes = ["game/interface/gui-drawing.md"] }
 "0x17043c0" = { kind = "function", notes = ["game/program/user-folder.md", "game/scripts/game-console.md"] }
 "0x17046a0" = { kind = "function", name = "remove color codes from a string", notes = ["game/interface/text-formatting.md", "game/military/mercenary-names.md"] }
 "0x1704704" = { kind = "code", notes = ["game/interface/text-formatting.md"] }
@@ -8148,6 +8163,7 @@
 "0x1dc1594" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x1dc1604" = { kind = "data", name = "army location score's weight", notes = ["game/interface/timeline.md", "game/interface/unicode-text.md"] }
 "0x1dc161c" = { kind = "data", notes = ["game/program/loading.md"] }
+"0x1dc1730" = { kind = "data", name = "double constant 2.0 used for text cache expiration", notes = ["game/interface/gui-drawing.md"] }
 "0x1dc17f8" = { kind = "data", notes = ["game/interface/timeline.md"] }
 "0x1dc1820" = { kind = "data", notes = ["game/interface/timeline.md"] }
 "0x1dc1848" = { kind = "data", notes = ["game/interface/timeline.md"] }

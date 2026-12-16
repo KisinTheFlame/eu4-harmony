@@ -8,6 +8,7 @@ use eu4_harmony_core_native::{
     objects::{gui::text_renderer as node, BitmapFont},
     points::Point,
 };
+use eu4_harmony_core_text::unicode;
 
 const GAME_FONT: usize = 0x1d57170;
 const PRIMARY: usize = 0x88;
@@ -102,11 +103,50 @@ struct ParentSize {
     height: i32,
 }
 
-pub(super) struct Packet {
-    font: usize,
+type GameString = [usize; game_string::OBJECT / 8];
+
+// The game grows this string only when the next label needs more space.
+// Each draw list has its own, including on reentry. Nothing in the font
+// retains the string after +0x50: its cache stores a hash and vertices.
+pub(super) struct LongText(GameString);
+
+impl Default for LongText {
+    fn default() -> Self {
+        Self(game_string::empty())
+    }
+}
+
+impl LongText {
+    fn capacity(&self) -> usize {
+        self.0[game_string::CAPACITY / size_of::<usize>()]
+    }
+
+    fn copy(&mut self, m: &Memory, bytes: &[u8]) -> Result<&GameString, String> {
+        if bytes.len() > self.capacity() {
+            // Only growth can throw. Leave the old string intact until
+            // the game has allocated and filled its replacement.
+            let mut next = game_string::empty();
+            game_string::append_checked(m, next.as_mut_ptr() as usize, bytes)?;
+            *self = Self(next);
+        } else {
+            unsafe { game_string::assign(self.0.as_mut_ptr().cast(), bytes) };
+        }
+        Ok(&self.0)
+    }
+}
+
+impl Drop for LongText {
+    fn drop(&mut self) {
+        if self.capacity() > game_string::INLINE {
+            unsafe { game_string::destroy(self.0.as_mut_ptr().cast()) };
+        }
+    }
+}
+
+struct Packet<'a> {
     color: Color,
     secondary: Color,
-    text: [usize; game_string::OBJECT / 8],
+    text: &'a GameString,
     horizontal: i32,
     vertical: i32,
     orientation: i32,
@@ -118,60 +158,84 @@ pub(super) struct Packet {
     formatting: u8,
 }
 
-impl Packet {
-    pub(super) fn submit(&self) {
+impl Packet<'_> {
+    fn submit(self, font: usize) {
         type Set = unsafe extern "C" fn(usize, *const Color);
         type Draw = unsafe extern "C" fn(usize, *const usize, i32, i32, i32, *const f32, *const Bounds, Border, *const ParentSize, i32, u8);
         unsafe {
-            let table = *(self.font as *const usize);
+            let table = *(font as *const usize);
             let primary = *((table + PRIMARY) as *const Set);
             let secondary = *((table + SECONDARY) as *const Set);
             let draw = *((table + DRAW_TEXT) as *const Draw);
             let restore = *((table + RESTORE) as *const unsafe extern "C" fn(usize));
-            primary(self.font, &self.color);
-            secondary(self.font, &self.secondary);
-            draw(
-                self.font,
-                self.text.as_ptr(),
-                self.horizontal,
-                self.vertical,
-                self.orientation,
-                self.transform.as_ptr(),
-                &self.bounds,
-                self.border,
-                &self.parent,
-                self.effect,
-                self.formatting,
-            );
-            restore(self.font);
+            primary(font, &self.color);
+            secondary(font, &self.secondary);
+            let bytes = game_string::text(self.text.as_ptr().cast());
+            unicode::with_reused_text(bytes, || {
+                draw(
+                    font,
+                    self.text.as_ptr(),
+                    self.horizontal,
+                    self.vertical,
+                    self.orientation,
+                    self.transform.as_ptr(),
+                    &self.bounds,
+                    self.border,
+                    &self.parent,
+                    self.effect,
+                    self.formatting,
+                )
+            });
+            restore(font);
         }
     }
-}
-
-pub(super) enum Rejection {
-    Clip,
-    Font,
-    Length,
-    Format,
 }
 
 #[derive(Default)]
-pub(super) struct Fallbacks {
+pub(super) struct Counts {
+    pub empty: usize,
+    pub short: usize,
+    pub long: usize,
+    pub color: usize,
+    pub icon: usize,
+    pub other: usize,
+    pub lines: usize,
     pub clip: usize,
     pub font: usize,
     pub length: usize,
-    pub format: usize,
+    pub copy_error: usize,
+    pub flag: usize,
+    pub incomplete: usize,
 }
 
-impl Fallbacks {
-    pub(super) fn record(&mut self, reason: Rejection) {
-        match reason {
-            Rejection::Clip => self.clip += 1,
-            Rejection::Font => self.font += 1,
-            Rejection::Length => self.length += 1,
-            Rejection::Format => self.format += 1,
+impl Counts {
+    // Count just the first marker per accepted label. Only the game
+    // interprets its payload. A UTF-8 continuation can look like a marker.
+    fn record(&mut self, bytes: &[u8], formatting: bool) {
+        match bytes.len() {
+            0 => self.empty += 1,
+            1..=game_string::INLINE => self.short += 1,
+            _ => self.long += 1,
+        }
+        for (_, range) in game_text::chars(bytes) {
+            match bytes[range.start] {
+                b'\n' | b'\r' => self.lines += 1,
+                0xa7 if formatting => self.color += 1,
+                0xa3 if formatting => self.icon += 1,
+                b'$' | b'{' | 0xa4 if formatting => self.other += 1,
+                _ => continue,
+            }
+            break;
         }
     }
+}
+
+// Layout copies one more byte after $ or a color marker. The drawing
+// pass consumes two after an opening brace. A currency digit is optional.
+fn incomplete(bytes: &[u8]) -> bool {
+    bytes[bytes.len().saturating_sub(2)..].contains(&b'{')
+        || bytes.last() == Some(&b'$')
+        || (bytes.last() == Some(&0xa7) && game_text::char_before(bytes, bytes.len()).is_some_and(|(_, start)| start + 1 == bytes.len()))
 }
 
 fn truncate(value: f32) -> i32 {
@@ -179,29 +243,57 @@ fn truncate(value: f32) -> i32 {
     unsafe { _mm_cvttss_si32(_mm_set_ss(value)) }
 }
 
-pub(super) fn draw(m: &Memory, node: usize, submit: impl FnOnce(Packet)) -> Result<(), Rejection> {
+pub(super) fn draw(m: &Memory, node: usize, long_text: &mut LongText, counts: &mut Counts) -> bool {
     // As in 0x15f3f20 the current list entry remains live through the
     // synchronous font call. Reject before changing the node or the font.
     unsafe {
         if *((node + INNER_CLIP) as *const u8) != 0 {
-            return Err(Rejection::Clip);
+            counts.clip += 1;
+            return false;
         }
         let font = *((node + FONT) as *const usize);
         if font == 0 || !matches!((*(font as *const usize)).wrapping_sub(m.base), GAME_FONT | BitmapFont::CLASS) {
-            return Err(Rejection::Font);
+            counts.font += 1;
+            return false;
         }
         let bytes = game_string::text((node + TEXT) as *const u8);
-        if bytes.is_empty() || bytes.len() > game_string::INLINE {
-            return Err(Rejection::Length);
+        // 0x15989d8 caps the hash and layout at 32000, but the error
+        // logger can read the full string. Never pass a truncated copy.
+        if bytes.len() > 32000 {
+            counts.length += 1;
+            return false;
         }
         let formatting = *((node + FORMATTING) as *const u8);
-        // Both main-text loops advance by whole game characters. A UTF-8
-        // continuation byte can have the same value as a formatting code.
-        if formatting != 0 && game_text::chars(bytes).any(|(_, range)| matches!(bytes[range.start], b'@' | b'$' | b'{' | 0xa3 | 0xa4 | 0xa7)) {
-            return Err(Rejection::Format);
+        if formatting != 0 {
+            // Flags can reach the country manager. Neither layout nor
+            // drawing can introduce an ASCII @ absent from the input.
+            if bytes.contains(&b'@') {
+                counts.flag += 1;
+                return false;
+            }
+            if incomplete(bytes) {
+                counts.incomplete += 1;
+                return false;
+            }
         }
-        let mut text = game_string::empty();
-        game_string::set_inline(text.as_mut_ptr().cast(), bytes);
+        let mut inline;
+        let text = if bytes.len() <= game_string::INLINE {
+            inline = game_string::empty();
+            game_string::set_inline(inline.as_mut_ptr().cast(), bytes);
+            &inline
+        } else {
+            match long_text.copy(m, bytes) {
+                Ok(text) => text,
+                Err(error) => {
+                    counts.copy_error += 1;
+                    log_once!("drawing: could not copy GUI text: {error}");
+                    return false;
+                }
+            }
+        };
+        if cfg!(any(test, feature = "dev")) {
+            counts.record(bytes, formatting != 0);
+        }
         let width = *((node + node::WIDTH) as *const i32);
         let height = *((node + node::HEIGHT) as *const i32);
         let bounds = Bounds {
@@ -211,7 +303,6 @@ pub(super) fn draw(m: &Memory, node: usize, submit: impl FnOnce(Packet)) -> Resu
             height,
         };
         let packet = Packet {
-            font,
             text,
             bounds,
             formatting,
@@ -228,7 +319,7 @@ pub(super) fn draw(m: &Memory, node: usize, submit: impl FnOnce(Packet)) -> Resu
         // Both groups of stores end by replacing width and height. The
         // intermediate deltas have no readers. Reload after the font call.
         *((node + BOUNDS) as *mut Bounds) = bounds;
-        submit(packet);
+        packet.submit(font);
         let height = *((node + node::HEIGHT) as *const i32);
         *((node + BOUNDS) as *mut Bounds) = Bounds {
             x: truncate(*((node + node::WORLD_TX) as *const f32)),
@@ -237,160 +328,8 @@ pub(super) fn draw(m: &Memory, node: usize, submit: impl FnOnce(Packet)) -> Resu
             height,
         };
     }
-    Ok(())
+    true
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::{tests::declared, Batch, Packet as DrawPacket, Rect, Target, CLIPPED, CLIP_STATE, HEIGHT, SCISSOR, SET_RASTERIZER, SET_SCISSOR, WIDTH};
-    use super::*;
-    use eu4_harmony_core_native::test_image::{Image, Object};
-
-    #[test]
-    fn a_short_heap_string_and_both_colors_reach_the_font_by_value_between_the_two_stores() {
-        #[derive(Debug, PartialEq)]
-        enum Call {
-            Rasterizer(usize, [i32; 4]),
-            Scissor(Rect, [i32; 4]),
-            Primary(u32, [u32; 4], u8),
-            Secondary(u32, [u32; 4], u8),
-            Text(Vec<u8>, [i32; 3], f32, [i32; 4], u64, [i32; 2], i32, u8),
-            Restore,
-        }
-        thread_local! {
-            static CALLS: std::cell::RefCell<Vec<Call>> = const { std::cell::RefCell::new(Vec::new()) };
-        }
-        extern "C" fn rasterizer(node: usize, state: usize) {
-            CALLS.with_borrow_mut(|calls| calls.push(Call::Rasterizer(state, unsafe { *((node + BOUNDS) as *const [i32; 4]) })));
-        }
-        extern "C" fn scissor(node: usize, rect: *const Rect) {
-            CALLS.with_borrow_mut(|calls| unsafe { calls.push(Call::Scissor(*rect, *((node + BOUNDS) as *const [i32; 4]))) });
-        }
-        extern "C" fn primary(_: usize, color: *const Color) {
-            let color = color as usize;
-            CALLS.with_borrow_mut(|calls| unsafe {
-                calls.push(Call::Primary(*((color + 8) as *const u32), *((color + 16) as *const [u32; 4]), *((color + 32) as *const u8)));
-            });
-        }
-        extern "C" fn secondary(_: usize, color: *const Color) {
-            let color = color as usize;
-            CALLS.with_borrow_mut(|calls| unsafe {
-                calls.push(Call::Secondary(*((color + 8) as *const u32), *((color + 16) as *const [u32; 4]), *((color + 32) as *const u8)));
-            });
-        }
-        extern "C" fn text(
-            _: usize,
-            bytes: *const usize,
-            h: i32,
-            v: i32,
-            o: i32,
-            matrix: *const f32,
-            bounds: *const Bounds,
-            border: Border,
-            parent: *const ParentSize,
-            effect: i32,
-            formatting: u8,
-        ) {
-            CALLS.with_borrow_mut(|calls| unsafe {
-                let raw_border = (&raw const border).cast::<u64>().read_unaligned();
-                calls.push(Call::Text(
-                    game_string::text(bytes.cast()).to_vec(),
-                    [h, v, o],
-                    *matrix.add(12),
-                    *bounds.cast(),
-                    raw_border,
-                    *parent.cast(),
-                    effect,
-                    formatting,
-                ));
-            });
-        }
-        extern "C" fn restore(_: usize) {
-            CALLS.with_borrow_mut(|calls| calls.push(Call::Restore));
-        }
-        eu4_harmony_core_native::points::register_checked(&declared());
-        let image = Image::new();
-        image
-            .u64(SET_RASTERIZER, rasterizer as *const () as u64)
-            .u64(SET_SCISSOR, scissor as *const () as u64)
-            .u64(GAME_FONT + PRIMARY, primary as *const () as u64)
-            .u64(GAME_FONT + SECONDARY, secondary as *const () as u64)
-            .u64(GAME_FONT + DRAW_TEXT, text as *const () as u64)
-            .u64(GAME_FONT + RESTORE, restore as *const () as u64);
-        let m = image.memory();
-        let font = Object::new(8).u64(0, (m.base + GAME_FONT) as u64);
-        let bytes = Object::new(32);
-        bytes.set(0, b"123456789012345");
-        let node = Object::new(0x288)
-            .u64(0, (m.base + TEXT_RENDERER) as u64)
-            .u8(CLIPPED, 1)
-            .i32(SCISSOR, -1)
-            .i32(SCISSOR + 4, 120 | (200 << 16))
-            .u64(FONT, font.at() as u64)
-            .u64(TEXT, bytes.at() as u64)
-            .u64(TEXT + game_string::SIZE, 15)
-            .u64(TEXT + game_string::CAPACITY, 31)
-            .u32(COLOR + 8, 3)
-            .u32(COLOR + 0x10, 4)
-            .u8(COLOR + 0x20, 5)
-            .u32(SECOND_COLOR + 8, 6)
-            .u32(SECOND_COLOR + 0x1c, 7)
-            .u8(SECOND_COLOR + 0x20, 8)
-            .i32(node::POS, -5)
-            .i32(node::POS + 4, -12)
-            .u32(OFFSET_Y, 0.25f32.to_bits())
-            .i32(node::WIDTH, 100)
-            .i32(node::HEIGHT, 40)
-            .u32(node::WORLD_TX, 23.5f32.to_bits())
-            .u32(node::WORLD_TY, 41.75f32.to_bits())
-            .i32(HORIZONTAL, 2)
-            .i32(VERTICAL, 1)
-            .i32(node::ORIENTATION, 7)
-            .i32(node::PARENT_SIZE, 640)
-            .i32(node::PARENT_SIZE + 4, 480)
-            .i32(BORDER, 9)
-            .i32(BORDER + 4, 10)
-            .i32(EFFECT, -1)
-            .u8(FORMATTING, 1);
-        let bounds = || unsafe { *((node.at() + BOUNDS) as *const [i32; 4]) };
-        let graphics = Object::new(WIDTH + 8).i32(WIDTH, 640).i32(HEIGHT, 480).u64(CLIP_STATE, 1);
-        let target = Target { graphics: graphics.at(), context: node.at() };
-        let list = Object::new(24).vector(0, &[node.at() as u64]);
-        let counts = Batch::dispatch(m, &target, list.at(), 1, |command| {
-            let DrawPacket::DirectText(packet) = &command.packet else { panic!("wrong command") };
-            assert!(command.clip.is_none());
-            assert_eq!(bounds(), [-5, -11, 100, 40]);
-            bytes.set(0, b"X");
-            node.set(COLOR, &[0; 80]);
-            node.set(node::WORLD_TX, &31.5f32.to_le_bytes());
-            node.set(node::PARENT_SIZE, &[0; 8]);
-            packet.submit();
-        });
-        assert_eq!(counts.direct_text, 1);
-        assert_eq!(bounds(), [31, -1, 100, 40]);
-        assert_eq!(
-            CALLS.take(),
-            [
-                Call::Rasterizer(1, [0; 4]),
-                Call::Scissor(Rect { left: 0, top: 0, right: 120, bottom: 200 }, [0; 4]),
-                Call::Primary(3, [4, 0, 0, 0], 5),
-                Call::Secondary(6, [0, 0, 0, 7], 8),
-                Call::Text(b"123456789012345".to_vec(), [2, 1, 7], 23.5, [-5, -11, 100, 40], (10 << 32) | 9, [640, 480], -1, 1),
-                Call::Restore,
-                Call::Rasterizer(0, [31, -1, 100, 40]),
-            ]
-        );
-
-        node.set(TEXT + game_string::SIZE, &16u64.to_le_bytes());
-        assert!(matches!(draw(m, node.at(), |_| panic!("long text")), Err(Rejection::Length)));
-        node.set(TEXT + game_string::SIZE, &4u64.to_le_bytes());
-        bytes.set(0, "大1".as_bytes());
-        assert!(draw(m, node.at(), |_| {}).is_ok());
-        for marker in [b'@', b'$', b'{', 0xa3, 0xa4, 0xa7] {
-            bytes.set(3, &[marker]);
-            assert!(matches!(draw(m, node.at(), |_| panic!("formatted text")), Err(Rejection::Format)));
-        }
-        node.set(FORMATTING, &[0]);
-        assert!(draw(m, node.at(), |_| {}).is_ok());
-    }
-}
+pub(super) mod tests;

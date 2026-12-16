@@ -202,7 +202,6 @@ fn draw_native(node: usize, target: &Target, pose: &Pose) {
 enum Packet {
     Sprite(sprite::Packet),
     Text(text::Packet),
-    DirectText(direct_text::Packet),
 }
 
 struct Command {
@@ -215,7 +214,6 @@ impl Command {
         target.clipped(m, self.clip, || match &self.packet {
             Packet::Sprite(sprite) => sprite.submit(backend),
             Packet::Text(text) => text.submit(backend),
-            Packet::DirectText(text) => text.submit(),
         });
     }
 }
@@ -231,12 +229,13 @@ struct Batch<F> {
     items: [Option<Command>; LIMIT],
     count: usize,
     submit: F,
+    long_text: direct_text::LongText,
     counts: Counts,
 }
 
 impl<F: FnMut(&Command)> Batch<F> {
     fn dispatch(m: &Memory, target: &Target, list: usize, count: usize, submit: F) -> Counts {
-        let mut batch = Self { items: [const { None }; LIMIT], count: 0, submit, counts: Counts::default() };
+        let mut batch = Self { items: [const { None }; LIMIT], count: 0, submit, long_text: direct_text::LongText::default(), counts: Counts::default() };
         for i in 0..count {
             // As in the original loop, retain the count but reload the vector's
             // storage after native calls. Never retain a slice of borrowed nodes.
@@ -287,16 +286,11 @@ impl<F: FnMut(&Command)> Batch<F> {
         // state. Finish all earlier commands before even querying its state.
         self.flush();
         target.clipped(m, clip, || {
-            if class == TEXT_RENDERER {
-                // The font can load a page or replace a vertex buffer.
-                // Submit alone, with both node writes inside this scissor.
-                match direct_text::draw(m, node, |text| {
-                    self.push(Command { clip: None, packet: Packet::DirectText(text) });
-                    self.flush();
-                }) {
-                    Ok(()) => return,
-                    Err(reason) => self.counts.direct_fallback.record(reason),
-                }
+            // The font can load a page or replace a vertex buffer. It
+            // counts as one batch of its own, but never enters the queue.
+            if class == TEXT_RENDERER && direct_text::draw(m, node, &mut self.long_text, &mut self.counts.direct) {
+                self.counts.batches += 1;
+                return;
             }
             self.counts.native += 1;
             let Visual { state, time } = visual(node);
@@ -311,7 +305,6 @@ impl<F: FnMut(&Command)> Batch<F> {
         match item.packet {
             Packet::Sprite(_) => self.counts.sprites += 1,
             Packet::Text(_) => self.counts.text += 1,
-            Packet::DirectText(_) => self.counts.direct_text += 1,
         }
         self.items[self.count] = Some(item);
         self.count += 1;
@@ -340,8 +333,7 @@ struct Counts {
     containers: usize,
     sprites: usize,
     text: usize,
-    direct_text: usize,
-    direct_fallback: direct_text::Fallbacks,
+    direct: direct_text::Counts,
     native: usize,
     native_sprites: usize,
     native_text: usize,
@@ -361,10 +353,16 @@ impl Counts {
         if sample <= 4 || sample.is_power_of_two() {
             let mode = if pass.l1 { "L1" } else { "prepared" };
             let tree = if pass.overlay { "overlay" } else { "main" };
-            let Self { culled, containers, sprites, text, direct_text, direct_fallback, native, native_sprites, native_text, batches, multi } = self;
-            let direct_text::Fallbacks { clip, font, length, format } = direct_fallback;
-            let native_direct_text = clip + font + length + format;
-            log!("drawing: GUI commands mode={mode} tree={tree} sample={sample} nodes={nodes} culled={culled} containers={containers} sprites={sprites} text={text} native={native} native_sprites={native_sprites} native_text={native_text} batches={batches} multi={multi} direct_text={direct_text} native_direct_text={native_direct_text} direct_clip={clip} direct_font={font} direct_length={length} direct_format={format}");
+            let Self { culled, containers, sprites, text, direct, native, native_sprites, native_text, batches, multi } = self;
+            let direct_text::Counts { empty, short, long, color, icon, other, lines, clip, font, length, copy_error, flag, incomplete } = direct;
+            let direct_text = empty + short + long;
+            let format = flag + incomplete;
+            let native_direct_text = clip + font + length + format + copy_error;
+            log!("drawing: GUI commands mode={mode} tree={tree} sample={sample} nodes={nodes} culled={culled} containers={containers} sprites={sprites} text={text} \
+                native={native} native_sprites={native_sprites} native_text={native_text} batches={batches} multi={multi} \
+                direct_text={direct_text} native_direct_text={native_direct_text} direct_clip={clip} direct_font={font} direct_length={length} direct_format={format} \
+                direct_copy_error={copy_error} direct_empty={empty} direct_short={short} direct_long={long} direct_flag={flag} direct_incomplete={incomplete} \
+                first_color={color} first_icon={icon} first_other={other} first_break={lines}");
         }
     }
 }
