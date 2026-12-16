@@ -66,6 +66,7 @@ typedef struct _HOOK_ENTRY
     UINT8  backup[8];           // Original prologue of the target function.
 
     UINT8  patchAbove  : 1;     // Uses the hot patch area.
+    UINT8  afterCall   : 1;     // Keep a NOP at the return address for x64 unwind.
     UINT8  isEnabled   : 1;     // Enabled.
     UINT8  queueEnable : 1;     // Queued for enabling/disabling when != isEnabled.
 
@@ -165,6 +166,9 @@ static DWORD_PTR FindOldIP(PHOOK_ENTRY pHook, DWORD_PTR ip)
     UINT i;
 
     if (pHook->patchAbove && ip == ((DWORD_PTR)pHook->pTarget - sizeof(JMP_REL)))
+        return (DWORD_PTR)pHook->pTarget;
+
+    if (pHook->afterCall && ip == (DWORD_PTR)pHook->pTarget + 1)
         return (DWORD_PTR)pHook->pTarget;
 
     for (i = 0; i < pHook->nIP; ++i)
@@ -394,7 +398,7 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable)
 {
     PHOOK_ENTRY pHook = &g_hooks.pItems[pos];
     DWORD  oldProtect;
-    SIZE_T patchSize    = sizeof(JMP_REL);
+    SIZE_T patchSize    = sizeof(JMP_REL) + pHook->afterCall;
     LPBYTE pPatchTarget = (LPBYTE)pHook->pTarget;
 
     if (pHook->patchAbove)
@@ -408,9 +412,11 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable)
 
     if (enable)
     {
-        PJMP_REL pJmp = (PJMP_REL)pPatchTarget;
+        PJMP_REL pJmp = (PJMP_REL)(pPatchTarget + pHook->afterCall);
+        if (pHook->afterCall)
+            *pPatchTarget = 0x90;
         pJmp->opcode = 0xE9;
-        pJmp->operand = (UINT32)((LPBYTE)pHook->pDetour - (pPatchTarget + sizeof(JMP_REL)));
+        pJmp->operand = (UINT32)((LPBYTE)pHook->pDetour - ((LPBYTE)pJmp + sizeof(JMP_REL)));
 
         if (pHook->patchAbove)
         {
@@ -421,10 +427,7 @@ static MH_STATUS EnableHookLL(UINT pos, BOOL enable)
     }
     else
     {
-        if (pHook->patchAbove)
-            memcpy(pPatchTarget, pHook->backup, sizeof(JMP_REL) + sizeof(JMP_REL_SHORT));
-        else
-            memcpy(pPatchTarget, pHook->backup, sizeof(JMP_REL));
+        memcpy(pPatchTarget, pHook->backup, patchSize);
     }
 
     VirtualProtect(pPatchTarget, patchSize, oldProtect, &oldProtect);
@@ -576,7 +579,7 @@ MH_STATUS WINAPI MH_Uninitialize(VOID)
 }
 
 //-------------------------------------------------------------------------
-MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOriginal)
+static MH_STATUS CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOriginal, SIZE_T returnSpan)
 {
     MH_STATUS status = MH_OK;
 
@@ -597,7 +600,7 @@ MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOrigina
                     ct.pTarget     = pTarget;
                     ct.pDetour     = pDetour;
                     ct.pTrampoline = pBuffer;
-                    if (CreateTrampolineFunction(&ct))
+                    if (CreateTrampolineFunction(&ct, returnSpan))
                     {
                         PHOOK_ENTRY pHook = AddHookEntry();
                         if (pHook != NULL)
@@ -610,6 +613,7 @@ MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOrigina
 #endif
                             pHook->pTrampoline = ct.pTrampoline;
                             pHook->patchAbove  = ct.patchAbove;
+                            pHook->afterCall   = returnSpan != 0;
                             pHook->isEnabled   = FALSE;
                             pHook->queueEnable = FALSE;
                             pHook->nIP         = ct.nIP;
@@ -627,7 +631,7 @@ MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOrigina
                             }
                             else
                             {
-                                memcpy(pHook->backup, pTarget, sizeof(JMP_REL));
+                                memcpy(pHook->backup, pTarget, sizeof(JMP_REL) + pHook->afterCall);
                             }
 
                             if (ppOriginal != NULL)
@@ -671,6 +675,19 @@ MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOrigina
     LeaveSpinLock();
 
     return status;
+}
+
+//-------------------------------------------------------------------------
+MH_STATUS WINAPI MH_CreateHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOriginal)
+{
+    return CreateHook(pTarget, pDetour, ppOriginal, 0);
+}
+
+MH_STATUS WINAPI eu4h_CreateReturnHook(LPVOID pTarget, LPVOID pDetour, LPVOID *ppOriginal, SIZE_T returnSpan)
+{
+    if (returnSpan < sizeof(JMP_REL) + 1)
+        return MH_ERROR_UNSUPPORTED_FUNCTION;
+    return CreateHook(pTarget, pDetour, ppOriginal, returnSpan);
 }
 
 //-------------------------------------------------------------------------
