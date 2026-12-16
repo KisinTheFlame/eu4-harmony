@@ -1,5 +1,8 @@
 use super::*;
-use eu4_harmony_core_native::test_image::Object;
+use eu4_harmony_core_native::{
+    objects::text::text_texture::TEXTURE,
+    test_image::{Image, Object},
+};
 
 #[test]
 fn scissor_intersection_keeps_native_word_order_and_rejects_empty_edges() {
@@ -12,23 +15,95 @@ fn scissor_intersection_keeps_native_word_order_and_rejects_empty_edges() {
 }
 
 #[test]
-fn the_last_partial_run_drains_before_reentry_and_never_survives_a_list() {
-    let mut batch = Batch::new();
-    let mut counts = Counts::default();
-    let mut output = Vec::new();
-    for id in 0..LIMIT * 2 + 3 {
-        batch.push(id, &mut counts, |v| output.push(*v));
+fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
+    #[derive(Debug, PartialEq, Eq, Clone, Copy)]
+    enum Event {
+        State(usize),
+        Time(usize),
+        Capture(usize),
+        Native(usize),
+        Rasterizer(usize),
+        Scissor,
+        Sprite,
+        Text,
     }
-    assert_eq!(output.len(), LIMIT * 2);
-    batch.flush(&mut counts, |v| output.push(*v));
-    output.push(99); // native draw
-    batch.push(100, &mut counts, |v| output.push(*v));
-    batch.flush(&mut counts, |v| output.push(*v));
-    batch.flush(&mut counts, |_| panic!("repeated a draw"));
-    assert_eq!(output, (0..LIMIT * 2 + 3).chain([99, 100]).collect::<Vec<_>>());
-    assert_eq!((counts.batches, counts.multi), (4, 3));
-    assert!(batch.items.iter().all(Option::is_none));
-    assert!(size_of::<Batch<Command>>() <= 3072);
+    use Event::*;
+    thread_local! {
+        static EVENTS: std::cell::RefCell<Vec<Event>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn record(event: Event) {
+        EVENTS.with_borrow_mut(|events| events.push(event));
+    }
+    extern "C" fn state(node: usize) -> u16 {
+        record(State(node));
+        0
+    }
+    extern "C" fn time(node: usize) -> f32 {
+        record(Time(node));
+        0.
+    }
+    extern "C" fn draw(node: usize, graphics: usize, _: usize, transform: usize, _: f32, _: u16, _: usize) {
+        if transform == node + TRANSFORM {
+            record(Native(node));
+        } else {
+            record(Capture(node));
+            text::test_constants_ready(node, graphics + 0x580, node + 8);
+        }
+    }
+    extern "C" fn rasterizer(_: usize, state: usize) {
+        record(Rasterizer(state));
+    }
+    extern "C" fn scissor(_: usize, _: *const Rect) {
+        record(Scissor);
+    }
+
+    eu4_harmony_core_native::points::register_checked(&declared());
+    let image = Image::new();
+    let m = image.memory();
+    let unknown = 0x1000;
+    for class in [SPRITE, TEXT, unknown] {
+        image.u64(class + STATE, state as *const () as u64).u64(class + TIME, time as *const () as u64).u64(class + DRAW, draw as *const () as u64);
+    }
+    image.u64(SET_RASTERIZER, rasterizer as *const () as u64).u64(SET_SCISSOR, scissor as *const () as u64);
+    let graphics = Object::new(WIDTH + 8).i32(WIDTH, 1920).i32(HEIGHT, 1080).u64(CLIP_STATE, 1);
+    let target = Target { graphics: graphics.at(), context: 123 };
+    let quad = Object::new(16).u64(0, 1).u32(8, 20).u32(12, 4);
+    let buffer = Object::new(4).u32(0, 28);
+    image.u64(0x23495b0, quad.at() as u64).u64(0x23495c0, buffer.at() as u64);
+    let sprite_type = Object::new(0x290).u64(0, m.at(0x1d952d8usize) as u64).u64(0x48, graphics.at() as u64).u64(0x1d8, 11);
+    let node = |class| Object::new(0x300).u64(0, (m.base + class) as u64);
+    let sprite = node(SPRITE).points_to(0x1b8, sprite_type);
+    // Each label's stand-in constant buffer starts at +8. Only the first
+    // matches the native size, so the second needs a complete native retry.
+    let label = node(TEXT).u64(TEXTURE, 22).u32(8, 28);
+    let rejected = node(TEXT).u64(TEXTURE, 33).u32(8, 29);
+    let other = node(unknown).u8(CLIPPED, 1).i32(SCISSOR + 4, 20 | (30 << 16));
+    let (s, t, r, u) = (sprite.at(), label.at(), rejected.at(), other.at());
+    let dispatch = |nodes: &[usize]| {
+        let list = Object::new(24).u64(0, nodes.as_ptr() as u64);
+        Batch::dispatch(m, &target, list.at(), nodes.len(), |cmd| {
+            record(match cmd.packet {
+                Packet::Sprite(_) => Sprite,
+                Packet::Text(_) => Text,
+            })
+        })
+    };
+
+    let main = dispatch(&[s, t, r, s, u, t]);
+    let mut expected = vec![State(s), Time(s), State(t), Time(t), Capture(t)];
+    expected.extend([State(r), Time(r), Capture(r), Sprite, Text, State(r), Time(r), Native(r)]);
+    expected.extend([State(s), Time(s), Sprite, Rasterizer(1), Scissor, State(u), Time(u), Native(u), Rasterizer(0)]);
+    expected.extend([State(t), Time(t), Capture(t), Text]);
+    assert_eq!(EVENTS.take(), expected);
+    assert_eq!((main.sprites, main.text, main.native_text, main.native, main.batches, main.multi), (2, 2, 1, 2, 3, 1));
+
+    let overlay = dispatch(&[s; 9]);
+    let mut expected = [State(s), Time(s)].repeat(8);
+    expected.extend([Sprite; 8]);
+    expected.extend([State(s), Time(s), Sprite]);
+    assert_eq!(EVENTS.take(), expected);
+    assert_eq!((overlay.batches, overlay.multi), (2, 1));
+    assert!(size_of::<Batch<fn(&Command)>>() <= 3072);
 }
 
 #[test]
@@ -71,16 +146,20 @@ fn native_draw_uses_the_original_draw_method_and_transform_but_reloads_the_time_
     let graphics = Object::new(WIDTH + 8).i32(WIDTH, 1920).i32(HEIGHT, 1080);
     let m = Memory { base: 0 };
     let target = Target { graphics: graphics.at(), context: 123 };
-    let counts = dispatch(&m, &target, list.at(), 3, |_| panic!("unexpected command"));
+    let counts = Batch::dispatch(&m, &target, list.at(), 3, |_| panic!("unexpected command"));
     assert_eq!((counts.culled, counts.native, counts.containers), (1, 1, 1));
     assert_eq!(m.u32(live.at() + TRANSFORM), Ok(1));
 }
 
-#[test]
-fn dispatch_and_backend_addresses_are_verified() {
+fn declared() -> Vec<Point> {
     let mut declared = eu4_harmony_core_native::objects::points();
     declared.extend((crate::drawing::SPEED_UP.points)());
-    let checked = eu4_harmony_core_native::points::Checked::of(&declared);
+    declared
+}
+
+#[test]
+fn dispatch_and_backend_addresses_are_verified() {
+    let checked = eu4_harmony_core_native::points::Checked::of(&declared());
     for address in [LIST, NATIVE, DONE, WINDOW, TEXT, SPRITE, ICON, SET_RASTERIZER, SET_SCISSOR] {
         assert!(checked.contains(address), "{address:#x}");
     }

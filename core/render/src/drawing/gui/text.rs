@@ -131,6 +131,13 @@ mid_hook! {
     }
 }
 
+// Stand in for the game reaching CAPTURE with its stack constants.
+#[cfg(test)]
+pub(super) fn test_constants_ready(node: usize, effect: usize, buffer: usize) {
+    let words = [0u32; 28];
+    READY.set(Packet::read(&Memory { base: 0 }, node, effect, buffer, words.as_ptr() as usize));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

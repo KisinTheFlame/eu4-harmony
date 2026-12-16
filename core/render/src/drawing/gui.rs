@@ -188,10 +188,12 @@ fn visual(node: usize) -> Visual {
     }
 }
 
+type Draw = unsafe extern "C" fn(usize, usize, usize, usize, f32, u16, usize);
+
 fn draw_native(node: usize, target: &Target, pose: &Pose) {
     unsafe {
-        let draw: unsafe extern "C" fn(usize, usize, usize, *const f32, f32, u16, usize) = *((*(node as *const usize) + DRAW) as *const _);
-        draw(node, target.graphics, target.context, pose.transform.as_ptr(), pose.time, pose.state, 0);
+        let draw: Draw = *((*(node as *const usize) + DRAW) as *const _);
+        draw(node, target.graphics, target.context, pose.transform.as_ptr() as usize, pose.time, pose.state, 0);
     }
 }
 
@@ -214,56 +216,41 @@ impl Command {
     }
 }
 
-// Fixed stack space per list. Device objects cannot escape the call.
-const LIMIT: usize = 8;
-struct Batch<T> {
-    items: [Option<T>; LIMIT],
-    count: usize,
-}
-
-impl<T> Batch<T> {
-    fn new() -> Self {
-        Self { items: [const { None }; LIMIT], count: 0 }
-    }
-
-    fn push(&mut self, item: T, counts: &mut Counts, submit: impl FnMut(&T)) {
-        self.items[self.count] = Some(item);
-        self.count += 1;
-        if self.count == LIMIT {
-            self.flush(counts, submit);
-        }
-    }
-
-    fn flush(&mut self, counts: &mut Counts, mut submit: impl FnMut(&T)) {
-        counts.batches += usize::from(self.count != 0);
-        counts.multi += usize::from(self.count > 1);
-        for item in &mut self.items[..self.count] {
-            submit(item.as_ref().unwrap());
-            *item = None;
-        }
-        self.count = 0;
-    }
-}
-
 fn draw_list(m: &Memory, target: &Target, list: usize, count: usize, pass: Pass) {
     let backend = backend::Backend::new(m, target.context);
-    dispatch(m, target, list, count, |item| item.submit(m, target, &backend)).report(pass, count);
+    Batch::dispatch(m, target, list, count, |item| item.submit(m, target, &backend)).report(pass, count);
 }
 
-fn dispatch(m: &Memory, target: &Target, list: usize, count: usize, mut submit: impl FnMut(&Command)) -> Counts {
-    let mut batch = Batch::<Command>::new();
-    let mut counts = Counts::default();
-    for i in 0..count {
-        // As in the original loop, retain the count but reload the vector's
-        // storage after native calls. Never retain a slice of borrowed nodes.
-        let node = unsafe { *((*(list as *const usize) as *const usize).add(i)) };
+// Fixed stack space per list. Device objects cannot escape the call.
+const LIMIT: usize = 8;
+struct Batch<F> {
+    items: [Option<Command>; LIMIT],
+    count: usize,
+    submit: F,
+    counts: Counts,
+}
+
+impl<F: FnMut(&Command)> Batch<F> {
+    fn dispatch(m: &Memory, target: &Target, list: usize, count: usize, submit: F) -> Counts {
+        let mut batch = Self { items: [const { None }; LIMIT], count: 0, submit, counts: Counts::default() };
+        for i in 0..count {
+            // As in the original loop, retain the count but reload the vector's
+            // storage after native calls. Never retain a slice of borrowed nodes.
+            let node = unsafe { *((*(list as *const usize) as *const usize).add(i)) };
+            batch.draw(m, target, node);
+        }
+        batch.flush();
+        batch.counts
+    }
+
+    fn draw(&mut self, m: &Memory, target: &Target, node: usize) {
         let clip = if unsafe { *((node + CLIPPED) as *const u8) } != 0 {
             let rect = unsafe { *((node + SCISSOR) as *const Rect) };
             let width = unsafe { *((target.graphics + WIDTH) as *const i16) };
             let height = unsafe { *((target.graphics + HEIGHT) as *const i16) };
             let Some(rect) = rect.intersect(width, height) else {
-                counts.culled += 1;
-                continue;
+                self.counts.culled += 1;
+                return;
             };
             Some(rect)
         } else {
@@ -272,8 +259,8 @@ fn dispatch(m: &Memory, target: &Target, list: usize, count: usize, mut submit: 
         let table = unsafe { *(node as *const usize) };
         let class = table.wrapping_sub(m.base);
         if class == WINDOW && clip.is_none() {
-            counts.containers += 1;
-            continue;
+            self.counts.containers += 1;
+            return;
         }
         if matches!(class, SPRITE | ICON | TEXT) {
             // Only these getters are verified reads without side effects.
@@ -286,30 +273,50 @@ fn dispatch(m: &Memory, target: &Target, list: usize, count: usize, mut submit: 
                 sprite::capture(m, node, target, &pose).map(Packet::Sprite)
             };
             if let Some(packet) = packet {
-                match packet {
-                    Packet::Sprite(_) => counts.sprites += 1,
-                    Packet::Text(_) => counts.text += 1,
-                }
-                batch.push(Command { clip, packet }, &mut counts, &mut submit);
-                continue;
+                self.push(Command { clip, packet });
+                return;
             }
-            counts.native_text += usize::from(class == TEXT);
-            counts.native_sprites += usize::from(class != TEXT);
+            self.counts.native_text += usize::from(class == TEXT);
+            self.counts.native_sprites += usize::from(class != TEXT);
         }
+        self.native(m, target, node, table, clip);
+    }
+
+    fn native(&mut self, m: &Memory, target: &Target, node: usize, table: usize, clip: Option<Rect>) {
         // A native draw can change textures, render targets or the device
         // state. Finish all earlier commands before even querying its state.
-        batch.flush(&mut counts, &mut submit);
-        counts.native += 1;
+        self.flush();
+        self.counts.native += 1;
         target.clipped(m, clip, || {
             let Visual { state, time } = visual(node);
             unsafe {
-                let draw: unsafe extern "C" fn(usize, usize, usize, usize, f32, u16, usize) = *((table + DRAW) as *const _);
+                let draw: Draw = *((table + DRAW) as *const _);
                 draw(node, target.graphics, target.context, node + TRANSFORM, time, state, 0);
             }
         });
     }
-    batch.flush(&mut counts, submit);
-    counts
+
+    fn push(&mut self, item: Command) {
+        match item.packet {
+            Packet::Sprite(_) => self.counts.sprites += 1,
+            Packet::Text(_) => self.counts.text += 1,
+        }
+        self.items[self.count] = Some(item);
+        self.count += 1;
+        if self.count == LIMIT {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        self.counts.batches += usize::from(self.count != 0);
+        self.counts.multi += usize::from(self.count > 1);
+        for item in &mut self.items[..self.count] {
+            (self.submit)(item.as_ref().unwrap());
+            *item = None;
+        }
+        self.count = 0;
+    }
 }
 
 #[cfg(test)]
