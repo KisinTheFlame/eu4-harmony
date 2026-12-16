@@ -31,6 +31,7 @@ mod text_loops;
 mod text_width;
 
 use eu4_harmony_core_native::{physfs::File, points::Point, splice::Plan};
+pub use search::CountrySearchKey;
 
 /// Framework font files mounted into the game's file system at startup.
 pub fn files() -> Vec<File> {

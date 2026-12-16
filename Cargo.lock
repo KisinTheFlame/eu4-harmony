@@ -367,6 +367,7 @@ version = "1.3.14"
 dependencies = [
  "eu4-harmony-core-base",
  "eu4-harmony-core-native",
+ "eu4-harmony-core-text",
  "eu4-harmony-remote",
  "windows",
  "windows-sys",

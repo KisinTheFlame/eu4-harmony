@@ -28,6 +28,7 @@ mod staged;
 mod straits;
 mod textures;
 mod tooltip;
+mod ui;
 mod vegetation;
 mod vertices;
 mod weather;
@@ -349,6 +350,7 @@ fn points() -> Vec<Point> {
     .chain(deferred::points())
     .chain(flags::points())
     .chain(tooltip::points())
+    .chain(ui::points())
     .chain(icons::points())
     .chain(slides::points())
     .chain(animations::points())
@@ -651,6 +653,7 @@ pub fn set(frame_rate_limit: eu4_harmony_core_base::settings::FrameRateLimit) {
         match spawned {
             Ok(handle) => {
                 *SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+                ui::start();
             }
             Err(e) => {
                 SIM_SPAWNED.store(false, Ordering::Release);
@@ -945,6 +948,7 @@ fn local_command_queue_nonempty(m: &Memory, session: usize) -> bool {
 unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     let orig: InGameFrame = unsafe { std::mem::transmute(ORIGINAL_INGAME_FRAME.load(Ordering::Acquire)) };
     if !on_main() || !drawing_on() || is_normal == 0 {
+        let _suspended = ui::suspend();
         unsafe { orig(idler, is_normal) };
         return;
     }
@@ -1177,6 +1181,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         if let Some(orig) = self.orig {
+            let _pages = ui::frame();
             refresh_gui_hits_for_wheel(self.m, idler);
             let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE);
             WORLD_EXECUTOR.begin_input_pass();
@@ -1231,6 +1236,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn drain_world(&mut self, on_main: bool, reset_world: bool, stop: bool) {
+        ui::reset();
         PRESENTATION.with_main_presentation_suspended(on_main, || WORLD_EXECUTOR.drain(on_main, reset_world, stop));
     }
 
@@ -1581,6 +1587,7 @@ pub fn stop() {
     let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: None, autosave_fallback: None };
     TURN.with(|t| t.quiesce(&mut host, on_main(), DeferredCleanup::Discard));
+    ui::stop();
     let handle = SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(handle) = handle {
         let _ = handle.join();
@@ -1652,6 +1659,7 @@ fn maybe_log_stats(base: usize) {
         let l1_fps = (l1 - s.last_l1_drawn) as f64 / elapsed.as_secs_f64();
         let full_fps = (full - s.last_full_drawn) as f64 / elapsed.as_secs_f64();
         let crossings_log = crossings::logged(base);
+        ui::log_stats();
         let (sim_waited, draw_waited) = PRESENTATION.swap_presentation_waits();
         let (yields, yield_wait) = WORLD_EXECUTOR.take_yield_stats();
         let other = if crossings_log.other_by_count.is_empty() {

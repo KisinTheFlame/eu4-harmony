@@ -76,6 +76,20 @@ fn normalize_query(raw: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The searchable form of a country name. Building it needs only the raw
+/// name. The edit box has already folded the query when the list refreshes.
+pub struct CountrySearchKey(Vec<u8>);
+
+impl CountrySearchKey {
+    pub fn new(name: &[u8]) -> Self {
+        Self(normalize_query(name))
+    }
+
+    pub fn matches(&self, folded_query: &[u8]) -> bool {
+        find_in_bytes(&self.0, 0, folded_query, lang::player() == Language::SimpChinese, true) >= 0
+    }
+}
+
 fn byte_find(haystack: &[u8], pos: usize, needle: &[u8]) -> Option<usize> {
     if needle.len() > haystack.len() || pos > haystack.len() - needle.len() {
         return None;

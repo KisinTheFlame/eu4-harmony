@@ -12,6 +12,7 @@ name = "eu4_harmony_core_render"
 [dependencies]
 eu4-harmony-core-base = { path = "../base" }
 eu4-harmony-core-native = { path = "../native" }
+eu4-harmony-core-text = { path = "../text" }
 eu4-harmony-remote = { path = "../../remote" }
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
