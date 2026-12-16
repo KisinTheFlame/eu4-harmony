@@ -37,7 +37,7 @@ const FILL_OPINION_CACHE: usize = 0x424380;
 const GET_OPINION: usize = 0x3839b0;
 
 const COUNTRY_TAG_KIND: usize = COUNTRY_TAG + 6;
-const COUNTRY_OPINION_CACHE: usize = 0x2380;
+const COUNTRY_OPINION_CACHE: usize = eu4_harmony_core_native::objects::Country::OPINION_CACHE;
 const REBEL_KIND: u8 = 7;
 
 type FillOpinionCacheFn = unsafe extern "C" fn(usize, usize);

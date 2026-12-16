@@ -21,7 +21,7 @@ use std::sync::Mutex;
 /// A window's [`window::KILL`]: marks the window and its children dead;
 /// memory is freed later in the frame by the GUI manager's sweep.
 pub(super) const WINDOW_KILL: usize = 0x1547520;
-pub(super) const TEXT_SET: GameFunction<3> = GameFunction::at(0x152ae10);
+pub(super) use eu4_harmony_core_native::objects::gui::functions::TEXT_SET;
 const SUBSCRIBE: GameFunction<2> = GameFunction::at(0xfbe3f0);
 const SET_RIGHT_CLICK: GameFunction<2> = GameFunction::at(0x1593860);
 const SET_DOUBLE_CLICK: GameFunction<2> = GameFunction::at(0x1593870);
@@ -303,7 +303,6 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[mouse_input::DEVICE, mouse_input::KIND]),
         Point::keep(0x1592d23usize, "8b 4e 18 83 f9 01 75 7a 83 f8 05", "element input's mouse button").uses(&[mouse_input::BUTTON]),
         Point::keep(0x1592da5usize, "83 f8 03 75 7f 83 f9 02 0f 85 03 01 00 00", "element input's right press"),
-        Point::keep(TEXT_SET, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "text box setter"),
         Point::keep(SUBSCRIBE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 80", "signal subscribe"),
         Point::keep(SET_RIGHT_CLICK, "88 91 61 01 00 00 c3", "button right-click enable").uses(&[button::RIGHT_CLICK]),
         Point::keep(SET_DOUBLE_CLICK, "88 91 62 01 00 00 c3", "button double-click enable").uses(&[button::DOUBLE_CLICK]),

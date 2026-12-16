@@ -4,7 +4,6 @@
 //! "Government mechanics"). Part of the government group.
 use super::super::commands::{write, Block};
 use super::super::content::checks;
-use super::GOVERNMENT;
 use super::super::{action, conditions, content, modifiers, thousandths, Country, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
@@ -92,7 +91,7 @@ pub fn points() -> Vec<Point> {
     vec![
         // The interaction command's check finds the mechanic's state among
         // the government's and the interaction among the definition's.
-        Point::keep(0x2bfdadusize, "48 8b 88 20 14 00 00 4c 8b 41 28 48 8b 51 20", "government mechanic states").uses(&[GOVERNMENT, STATES]),
+        Point::keep(0x2bfdadusize, "48 8b 88 20 14 00 00 4c 8b 41 28 48 8b 51 20", "government mechanic states").uses(&[Country::GOVERNMENT, STATES]),
         Point::keep(0x2bfdc5usize, "4c 8b 12 41 8b 41 58 49 8b 4a 10 39 41 08", "mechanic definition token").uses(&[state::DEFINITION, definition::TOKEN]),
         Point::keep(0x2bfddbusize, "48 8b 81 e0 00 00 00 48 63 89 ec 00 00 00", "mechanic interactions")
             .uses(&[definition::INTERACTIONS + containers::ARRAY_DATA, definition::INTERACTIONS + containers::ARRAY_COUNT]),
@@ -139,7 +138,7 @@ fn entries(m: &Memory, array: usize) -> GResult<Vec<usize>> {
 
 /// The states of the player's government's mechanics.
 fn states(m: &Memory, country: Country) -> GResult<Vec<usize>> {
-    let government = country.read_at::<usize>(m, GOVERNMENT)?;
+    let government = country.government(m)?;
     if government == 0 {
         return Ok(Vec::new());
     }

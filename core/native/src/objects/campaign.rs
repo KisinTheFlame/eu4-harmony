@@ -69,6 +69,11 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    /// Country name lookup by tag, including custom and localized names.
+    pub const COUNTRY_NAME: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x2892a0);
+    /// Military access (country, target tag, include subjects, conditional, tooltip).
+    pub const COUNTRY_ACCESS: crate::points::GameFunction<5> = crate::points::GameFunction::at(0x368560);
+    pub const COUNTRY_ACCESS_BYTES: &str = "48 89 5c 24 18 48 89 54 24 10 55 56 57 41 54 41 55";
     /// The subject type a country is to its overlord: `(country)`, null for
     /// none.
     pub const SUBJECT_TYPE: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x3d79f0);
@@ -881,6 +886,12 @@ pub fn points() -> Vec<Point> {
         world::{Event, EventOption, EventWindow, MessageWindow, Outliner, PendingEvent, UnitView},
     };
     vec![
+        Point::keep(COUNTRY_ACCESS, COUNTRY_ACCESS_BYTES, "country military access check"),
+        Point::keep(
+            COUNTRY_NAME,
+            "40 55 53 56 57 41 56 48 8b ec 48 83 ec 40 4c 8b 1d 1b 46 0b 02",
+            "country name lookup by tag",
+        ),
         // The player's country, as the game's own getter reads it.
         Point::keep(
             0x811b20usize,

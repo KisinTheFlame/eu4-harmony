@@ -53,11 +53,17 @@ pub const CONTINUE: usize = 0x5d8;
 pub const CONTINUE_TASK: usize = 0x5d0;
 /// The map the game draws (`objects::text::map`).
 pub const MAP: usize = 0x360;
+/// `CApplication::Init` allocates a contiguous buffer shared by the
+/// minimap, texture loading and save files. Keep its bound checked even
+/// when the optional lazy scratch allocation is disabled.
+pub const SCRATCH_ALLOC: usize = 0x14c02e3;
+pub const SCRATCH_BYTES: usize = 0x8c0_0000;
 
 use crate::points::Point;
 
 pub fn points() -> Vec<Point> {
     vec![
+        Point::keep(SCRATCH_ALLOC, "b9 00 00 c0 08 e8 23 30 57 00", "application scratch allocation size").uses(&[SCRATCH_BYTES]),
         // The idler switch.
         Point::keep(0x14c2542usize, "c6 41 48 01", "idler switch pending").uses(&[SWITCH_PENDING]),
         // Startup making the main menu.

@@ -21,8 +21,7 @@ use eu4_harmony_remote::{
     government::{Government, Reform, ReformTier},
 };
 
-/// The country's government, its rank and its reform progress.
-pub(super) const GOVERNMENT: usize = 0x1420;
+/// The country's rank and reform progress.
 const RANK: usize = 0x2860;
 const REFORM_PROGRESS: usize = 0x9a68;
 /// The government: its type, and its reform stack, a `std::deque` of reform
@@ -71,7 +70,7 @@ pub fn points() -> Vec<Point> {
         // country's government and its type.
         Point::keep(0x40aab9usize, "48 8b 9f b8 01 00 00", "reform potential"),
         Point::keep(0x40aaefusize, "48 8b 9f 30 02 00 00 48 63 87 3c 02 00 00", "reform trigger"),
-        Point::keep(0x40ab2fusize, "49 8b b6 20 14 00 00 48 85 f6 74 06 48 8b 76 10", "country government").uses(&[GOVERNMENT, TYPE]),
+        Point::keep(0x40ab2fusize, "49 8b b6 20 14 00 00 48 85 f6 74 06 48 8b 76 10", "country government").uses(&[Country::GOVERNMENT, TYPE]),
         Point::keep(0x40ab97usize, "44 8b c0 48 8d 55 60 49 8b 8e 20 14 00 00 e8", "reform select cost"),
         Point::keep(0x40ac0ausize, "41 39 86 68 9a 00 00", "reform progress").uses(&[REFORM_PROGRESS]),
         Point::keep(0x40af54usize, "8b 05 72 35 f3 01 41 39 86 68 9a 00 00", "reform change cost").uses(&[CHANGE_COST]),
@@ -109,7 +108,7 @@ fn strengthen_choice(m: &Memory, country: Country, player: Tag) -> GResult<Choic
 
 /// The player's government object.
 fn government(m: &Memory, country: Country) -> GResult<usize> {
-    match country.read_at::<usize>(m, GOVERNMENT)? {
+    match country.government(m)? {
         0 => Err("the player has no government".to_string().into()),
         government => Ok(government),
     }
@@ -392,7 +391,7 @@ mod tests {
             .u64(stack + STACK_MAP_SIZE, 1)
             .u64(stack + STACK_FIRST, 0)
             .u64(stack + STACK_COUNT, 1);
-        let country = Object::country(fra(), REFORM_PROGRESS + 4).u64(GOVERNMENT, government.at() as u64).i32(RANK, rank).i32(REFORM_PROGRESS, 30_000);
+        let country = Object::country(fra(), REFORM_PROGRESS + 4).u64(Country::GOVERNMENT, government.at() as u64).i32(RANK, rank).i32(REFORM_PROGRESS, 30_000);
         let countries = Object::countries(&[&country]);
         let session = buffers::session(image.memory(), 0, fra(), country.at(), countries.at(), Caller::Remote(As::Player));
         France {

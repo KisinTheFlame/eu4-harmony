@@ -577,6 +577,8 @@ native_object! {
         owned: usize @ 0x1338,
         /// Number of owned provinces (`i32`).
         owned_count: i32 @ 0x1344,
+        /// Current government pointer, zero for a country without one.
+        government: usize @ 0x1420,
         /// Devotion (`i32` thousandths).
         devotion: i32 @ 0x1430,
         /// Meritocracy (`i32` thousandths).
@@ -609,6 +611,9 @@ native_object! {
         sub estates: StructVec<EstateEntry> @ 0x21b0,
         /// Head of rival node chain.
         rivals: usize @ 0x2248,
+        /// Cached signed opinions indexed by country tag.
+        opinion_cache: usize @ 0x2380,
+        opinion_cache_end: usize @ 0x2388,
         /// Technology state (`CTechnology*`).
         technology: Option<Technology> @ 0x2440,
         /// Technology group (`CTechGroup*`).

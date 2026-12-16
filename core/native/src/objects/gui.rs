@@ -475,6 +475,8 @@ pub mod functions {
 
     pub const FIND_BUTTON: GameFunction<2> = GameFunction::at(0x1548700);
     pub const FIND_TEXT: GameFunction<2> = GameFunction::at(0x1548d30);
+    /// Move a game string into a text box and update its renderer.
+    pub const TEXT_SET: GameFunction<3> = GameFunction::at(0x152ae10);
     pub const FIND_EDIT_BOX: GameFunction<2> = GameFunction::at(0x1549070);
     pub const FIND_ICON: GameFunction<2> = GameFunction::at(0x15492e0);
     pub const ELEMENT_NAME: GameFunction<1> = GameFunction::at(0xfbf480);
@@ -550,6 +552,7 @@ use crate::points::Point;
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*, *};
     vec![
+        Point::keep(TEXT_SET, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "text box setter"),
         // An edit box scaling its rectangle to pixels.
         Point::keep(
             0x15352edusize,

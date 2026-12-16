@@ -40,10 +40,10 @@ use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        campaign::{geometry, province, Tag},
+        campaign::{functions::COUNTRY_NAME, geometry, province, Tag},
         gui::window,
     },
-    points::{Function, GameFunction, Point},
+    points::{Function, Point},
 };
 use std::cmp::Ordering;
 
@@ -51,8 +51,6 @@ use std::cmp::Ordering;
 const SORT_PARTICIPANTS: usize = 0x1492f90;
 /// `CWarOverview::SortBattles(overview)`.
 const SORT_BATTLES: usize = 0x1493220;
-/// `CCountryManager::GetCountryName(&tag, 0, 0, 0) -> std::string*`.
-const COUNTRY_NAME: GameFunction<4> = GameFunction::at(0x2892a0);
 
 /// Click-handler `lea rdx, [rip+...]` that loads `"sort_them_war_exhaThemtion"`
 /// instead of `"sort_them_war_exhaustion"` (`0x1d89580`).
@@ -520,11 +518,6 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[NODE_PREV, NODE_NEXT, LIST_BOX_TAIL - LIST_BOX_HEAD, LIST_BOX_LAYOUT]),
         Point::method(LIST_BOX_CLASS, LIST_BOX_LAYOUT, LIST_BOX_LAYOUT_FN, "list box layout method"),
-        Point::keep(
-            COUNTRY_NAME,
-            "40 55 53 56 57 41 56 48 8b ec 48 83 ec 40 4c 8b 1d 1b 46 0b 02",
-            "country name lookup by tag",
-        ),
         Point::keep(0x14981b2usize, "48 8d 81 58 02 00 00", "war participant item war-leader flag").uses(&[ITEM_IS_WAR_LEADER]),
         Point::keep(0x14981ceusize, "48 8d 41 30", "war participant item tag").uses(&[ITEM_TAG]),
         Point::keep(0x14982dfusize, "48 8d 8a 18 01 00 00", "war participant item war enthusiasm").uses(&[ITEM_WAR_ENTHUSIASM]),

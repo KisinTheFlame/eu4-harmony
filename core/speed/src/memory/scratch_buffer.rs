@@ -31,6 +31,7 @@
 //! the reserved region with `VirtualFree(MEM_RELEASE)` and zeroes `[app+0x340]`
 //! so the native destructor never passes it to `operator delete`.
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::application::{SCRATCH_ALLOC, SCRATCH_BYTES as TOTAL_SIZE};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::SpeedUp;
 use std::cell::Cell;
@@ -39,9 +40,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use windows_sys::Win32::System::Memory::{VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE};
 
+#[cfg(test)]
 const SMALL_SIZE: usize = 0x320_0000; // 50 MiB (`+0x330`)
-const LARGE_SIZE: usize = 0x5a0_0000; // 90 MiB (`+0x338`)
-const TOTAL_SIZE: usize = SMALL_SIZE + LARGE_SIZE; // 140 MiB (`+0x340`)
 
 const APP_SMALL_OFFSET: usize = 0x330;
 const APP_LARGE_OFFSET: usize = 0x338;
@@ -49,7 +49,6 @@ const APP_BASE_OFFSET: usize = 0x340;
 
 /// Inside `CApplication::Init` (`0x14c02b0`): replaces `operator new(0x8c00000)`
 /// + `memset(0, 0x8c00000)` with `VirtualAlloc(MEM_RESERVE)`.
-const APP_INIT_ALLOC: usize = 0x14c02e3;
 const APP_INIT_AFTER: usize = 0x14c0300;
 /// `CApplication::~CApplication` (`0x14c0010`): releases reserved region before
 /// `[rbx+0x340]` reaches `operator delete`.
@@ -142,7 +141,7 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("scratch-buffer", "memory", points, f
 fn points() -> Vec<Point> {
     let mut out = vec![
         Point::mid_hook(
-            APP_INIT_ALLOC,
+            SCRATCH_ALLOC,
             "b9 00 00 c0 08 e8 23 30 57 00 48 8b f0 33 d2 41 b8 00 00 c0 08 48 8b c8 e8 00 5b 57 00",
             "CApplication::Init reserves 140 MiB scratch buffer lazily",
             &APP_INIT_ALLOC_HOOK,
