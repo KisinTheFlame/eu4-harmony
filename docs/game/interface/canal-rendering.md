@@ -1,0 +1,30 @@
+# Canal rendering
+
+The [map layers](map-drawing-reads.md) use the same builder for rivers and canals. A canal change has three distinct consequences. It affects ambient entities in the next map update, edits the bitmap from which the canal layer is built, and changes province connections. A mesh alone cannot reproduce the other two.
+
+## Effect and load order
+
+`add_canal` and `remove_canal` (`0x681690` and `0x681f90`) call `0x78fb30` on `[world + 0x1da8]`. It finds or creates a record by province and name in the array at `+0x30`, count at `+0x3c`, stride `0x40`. The province is at `+0x10`, the name at `+0x18` and the enabled byte at `+0x38`. An unchanged byte returns false. A change stores the byte, applies a one-record graphics change through `0x78f040` at `0x78fd10`, then calls `0x78f250` with the province and enabled byte.
+
+[Save initialization](../program/saves.md#canal-map-updates-during-save-initialization) uses `0x78fe60`. It first applies the saved ambient objects, then passes the entire list of saved canals to `0x78f040` at `0x790386` and the province list to `0x78f250`. The graphics function's optional status text precedes the bitmap changes and has no role in constructing the mesh.
+
+The province pass `0x78f250` uses the map's province records at `+0x6c0` and the endpoints at record offsets `+0x1f8` and `+0x1fc`. It adds or removes connections in both directions. An addition uses kind 4 and the through province at `+0x200`. If any connection changes, it calls `0xa41570` and `0x87f4e0`. See [province connections](../provinces/provinces.md) and [load preparation](../program/load-preparation.md). This pass depends on the province list, independently of whether a graphical asset was found.
+
+## Ambient visibility and bitmap composition
+
+`0x78f040` takes an array at `+8`, signed count at `+0x14`, stride `0x28`. Each entry holds a string and the enabled byte at `+0x20`. With a world, idler and map present, it proceeds in two passes.
+
+1. At `0x78f0f7`, `0x78ee30` searches all 16 graphical-map buckets at `+0x120`, stride `0x38`. In **each** bucket it compares object names at `+0x20` and writes the inverse enabled byte to the first matching object's hidden flag at `+0x68`. This happens even if bitmap membership is unchanged. The in-game update calls `0x10a6d00` at `0x815829`, which calls `0x10a8180` at `0x10a6d72`. Hidden objects cannot spawn. For an existing instance the hidden flag takes the removal path through `0x10a86a2`, releasing the entity if present, adjusting the type's count, clearing the spawned flag and removing the instance. The later river-layer draw has no corresponding entity update.
+2. At `0x78f126`, `0x78f040` starts processing the ordered active names at `[0x233fed8] + 0x738` through `+0x740`. It uses `0x1f68d0` to compare each name byte for byte before and after a requested change. Activation calls `0x8869e0`. It finds a matching definition at map `+0x708` (stride `0x38`, name at `+0x10`), takes the corresponding bitmap pointer from the array at `+0x720`, then copies a byte per pixel into the map's `+0x300` bitmap using the definition's offsets at `+0x30` and `+0x34`. It appends the name only if absent. A missing definition or source bitmap leaves membership unchanged. Deactivation removes the name via `0x4171c0`.
+
+If any removal succeeded, the code at `0x78f1aa` clears the entire destination to `0xff`, including row padding and seven trailing bytes, then reapplies every remaining name in order through `0x8869e0`. This preserves overlap order. If membership changed at least once and the layer's built flag at `+0x20` is set, `0x78f225` through `0x78f22b` dispatches a single rebuild through slot `+0x30`. This decision uses the accumulated changes, even if a later entry in the same list reversed an earlier one.
+
+## Geometry and resource lifetime
+
+The canal layer is at `pdxmap + 0x11e8`, vtable `0x1d748c8`. Its getter `0x12e42a0` returns the map's canal bitmap. Initial construction (`0x12e0c50`) allocates the layer's `+0x30` graphics resource. A rebuild (`0x12e0dd0`) reuses it. Both call `0x12e18b0` with the layer, bitmap, renderer from `[[layer + 8] + 0x88]`, batch vector at `+0x68`, vertex-buffer vector at `+0x38` and a vertex limit of 65,536 for mode zero or −1 otherwise.
+
+- `0x12e1cd0` releases the previous vertex buffers and clears the batch list. It scans the map width and height at `+0x28` and `+0x2c`, indexing bitmap pixels at `+0x28` by pixel stride `+0x10` and row pitch `+0x1c`. The tracer `0x12e3330` reads bitmap width and height at `+8` and `+0xc`. Height sampling uses `0x8905b0` on the map's height grid at `+0x1d8`. The scan therefore needs map geometry in addition to the supplied bitmap. The inspected path contains no lookup of the changing province or country state.
+- At `0x12e1947` and `0x12e1951` the batch and vertex build precedes the index build `0x12e15e0`. A zero count at `0x12e1605` returns before freeing previous indices. With no batches the draw returns at `0x12e0e88` before binding either buffer. A later nonzero build frees and replaces the previous index vector. Layer release (`0x12e0ce0`) releases both buffer sets and the resource at `+0x30`.
+- `0x12e0e40` consumes `0x2c`-byte batches. The first dword selects a vertex buffer. Modes 1 and 2 bind the first index buffer at `0x12e0f30`. Mode zero selects indices by batch number at `0x12e1479`. The Direct3D 9 creation routines `0x16d5f20` and `0x16d6990` can return a wrapper with a null device object. The presence of vector entries alone does not establish successful buffer creation.
+
+On the first activation the batch list can be nonempty before the first vertex-buffer call at `0x12e3231` (return address `0x12e3233`). A simultaneous draw in shared-index mode can then dereference a missing index vector at `0x12e0f37`. The entire rebuild must finish before those batches become drawable. These observations establish buffer usage and order. They do not establish that a successful device allocation guarantees a subsequent lock or upload succeeded.

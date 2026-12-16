@@ -8,6 +8,7 @@
 - **The interface over it** is in the style of Direct3D 10 (inferred from what its slots set): blend, depth and rasterizer state objects, input layouts, and shader constants kept in memory.
 - **Shaders.** They are the `gfx\FX\*.shader` files, built through HLSL (`0x16fa460`, compiled with `D3DXCompileShader` and cached in `shadercache\dx9\`) or GLSL.
 - **Present** is the slot at `0x1fd1300`, `0x16d4db0`.
+- **Simple DX9 entries.** In the initial table, `0x1fd1200` returns the embedded context at renderer `+0x20` (`0xcf460`). `0x1fd1130` returns true (`0x8f440`), `0x1fd1258` returns false (`0x8f450`), and `0x1fd1220` and `0x1fd12b0` return zero (`0x8f480`). `0x1fd1248`, `0x1fd12c0` and `0x1fd12c8` return immediately (`0x955a0`). The [lazy texture path](gui-drawing.md#what-the-drawing-reads-and-writes-as-it-draws) still takes its own lock.
 
 | Slot | DX9 function | What |
 | --- | --- | --- |
@@ -28,7 +29,7 @@
   - the sprite and font types `+0xe8`;
   - the 2D scene;
   - the texture manager `+0x480`.
-- Every frame begins with its device check `0x14df050`. A lost device skips the frame. A device that needs a reset is reset between invalidating (`0x14ddc70`) and restoring (`0x14ddd50`) every sprite type and listener.
+- The [device check and reset](#device-check-and-reset) gate scene submission. The in-game frame can already have updated ambient sound and map colors by then.
 
 **The in-game frame.** `0x8137c0` runs:
 
@@ -36,18 +37,57 @@
 2. the commands and time (above);
 3. the engine's services and the GUI's update (`0x14c5810`);
 4. drawing (`0x8183b0`), in this order:
-   1. the map mode's colors, when they changed;
+   1. the ambient sound check, then the map mode's colors when due;
    2. the device check;
    3. the map's off-screen passes;
    4. BeginScene and Clear;
    5. **the 3D map** (`0x10a59a0`): the map's layers, the map names and the 3D scene, once for each copy of the camera where the map wraps;
-   6. the sky and post-processing (inferred: bloom);
+   6. the sky and post-processing, then up to four [combat result views](map-drawing-reads.md);
    7. **the GUI** (`0x14dd010`, `0x14dd540`);
    8. debug and status text;
    9. EndScene;
    10. Present.
 
 The main menu's frame draws the same way, without units and overlays. The mouse cursor is a Windows cursor (`gfx\cursors\`, `SetCursor`; inferred: it is not drawn into the frame). The framework UI is drawn in the Present hook, after the game's EndScene ([safe-points.md](../day/safe-points.md)).
+
+## Device check and reset
+
+For 1.37.5 on DX9. The renderer at graphics `+0x88` contains the device at renderer `+8`. Graphics construction (`0x14d9a20`) publishes the graphics pointer, calls the device factory at `0x1fd12d8` (two call sites) and uses the same restoration routine as a successful reset. The DX9 factory `0x16d8ed0` has paths for both Direct3D 9Ex and 9. The [application's normal exit](../program/startup.md) can skip graphics destruction. When the destructor `0x14dad30` does run, it calls slot `0x1fd12e8` (DX9 `0x16d96f0`) and clears the graphics global.
+
+The six direct calls found to `0x14df050` are in `0x8183b0`, `0x10d4390`, `0x1179740`, `0x11bb450`, `0x11bb4f0` and `0x1256e20`. The device test `0x16d8e20` maps success to 0, D3DERR_DEVICENOTRESET to 2 and other nonzero results to 1.
+
+| Input to the check | Effect on graphics state and return |
+| --- | --- |
+| Result 0 | Set byte `+0x530` to 1 and return true. |
+| Nonzero result with byte `+0x530` set | Sleep for 1,000 ms, clear the byte and return false, even if the test returned 2. |
+| Result 1 with the byte clear | Return false. |
+| Result 2 with the byte clear | Invalidate, call slot `0x1fd12f8`, restore only on success and then write the word `0x0101` at `+0x530`. The check returns false on this invocation even after a successful reset. |
+
+Invalidation (`0x14ddc70`) walks the graphics buckets (count `+0xec`, table `+0xf0`, object slot `+0x60`) and the listener vector (`+0x518..+0x520`, slot `+8`). It releases the two resources at `0x2349628` and `0x2349610` when present, then calls the back end's before-reset slot. On DX9, `0x16d4bb0` releases and clears renderer `+0x10` and `+0x18` and calls through `+0x1c8` when present. Reset (`0x16d4a40`) calls the device with the parameters at renderer `+0x30`, sets renderer `+0x132` even on failure and clears cached bindings on success. Restoration (`0x14ddd50`) calls the back end first (`0x16d4b20` reacquires surfaces and binds states), then visits the bucket objects' `+0x68` and listeners' `+0x10`, then calls `0x15a7640`. The individual virtual targets are open.
+
+There is also a separate pair of calls in `0xe7b730`. It toggles a byte at graphics `+0x508` → `+0x100`, invalidates, logs “Reset occurred.”, restores and sets the same word without calling the device reset slot. Its dispatch and frequency remain open. A device-reset call count alone misses this invalidation.
+
+## Scene and presentation boundaries
+
+The scene is stateful. DX9 BeginScene (`0x16d4e00`) also binds a default state and clears the cached vertex declaration at renderer `+0x108`. EndScene (`0x16d4e50`) calls the device. The sky routine `0x10a5f30` tail-calls `0x10a6130`. With settings `+0x13d` enabled, the latter ends the current scene, can render into intermediate targets and begins a scene again for the composite. This code also reads map dimensions and a block at map database `+0x1ae0..+0x1b3f`. A scene pair can cover only part of a frame.
+
+DX9 Present (`0x16d4db0`) writes renderer `+0x132` and returns zero on failure or the occluded result. The ordinary wrapper `0x14ddc40` gates the call on graphics `+0x530` and writes the result back there. These are two different bytes. Seven references to slot `0x1fd1300` were found in the exception-directory ranges.
+
+| Site | Caller and condition |
+| --- | --- |
+| `0x14ddc52` | The wrapper called by in-game drawing and the front end. |
+| `0x470ab7` | Cursor managers `0x470860` and `0x4708d0` call `0x470980`. With `0x233ff4f` set and the required GUI objects present, its show branch draws the second GUI tree and can present. See [cursor handling](input.md). |
+| `0x10b38da` | `0x10b3600` with a nonzero third argument and a loading texture draws the first GUI tree in a scene and can present. With a zero third argument it calls the font's `+0x50` method instead. The canal call at `0x78f0b9` passes zero. |
+| `0x11798a8`, `0x11bb4d3`, `0x12579f2` | Separate tails in `0x1179740`, `0x11bb450` and `0x1256e20` after their own scene operations. All three check and update graphics `+0x530`. |
+| `0x15a73a0` | The shadow path `0x10a55c0` → `0x15a7020` can call Present when `0x233ff2a` is set, before restoring its render target. This branch ignores the returned byte. Its use in ordinary play is unverified. |
+
+## World inputs inside drawing
+
+At `0x818614`, before the device check, the in-game drawing routine calls `0x6e7a50` when the settings float at `+0xb4` exceeds −0.01. The ambient update increments a counter and, when its old value exceeds five, resets it and selects the country from world `+0x1e60` or `+0x1e68`. It samples the map grid through the database's `+0x6d8` and `+0x6c0` and updates gains. This is a side effect of entering drawing, including frames that later fail the device check.
+
+The [terrain and tree camera calculations](drawing-boundaries.md) have narrower inputs than their consumers. Terrain drawing (`0x12e6890`) tests mode 4 through world `+0x1e00` → `+0x2c`. Both tree drawing (`0x12e9130`) and the tree shadow pass (`0x12e9b00`) test for mode 0 or for mode 1 with settings `+0x14a` enabled. The [minimap](minimap.md) generates its own complete image. The optional marker pass queries units, countries and relations before the texture upload. The daily refresh calls `0x10b6c50` at `0x833b7d`. Its update of an existing texture uses slot `0x1fd1378` at `0x10b7e70`.
+
+## Map, GUI and input
 
 **The map.** The graphical map (`eu3graphicalmap.cpp`) is the application's `+0x360` (the in-game frame reads `[[idler+0x330]+0x360]`), so the main menu shows the same map behind its pages. Its renderer, the "pdxmap", is at its `+0x58`.
 
@@ -56,13 +96,14 @@ The main menu's frame draws the same way, without units and overlays. The mouse 
   | Offset | Layer |
   | --- | --- |
   | `+0x18` | Terrain and water |
-  | `+0xe8` | Trees |
-  | `+0x1160`, `+0x11e8` | Rivers (two of the same class) |
+  | `+0xe8` | [Trees](map-vegetation.md) |
+  | `+0x1160`, `+0x11e8` | [Rivers and canals](canal-rendering.md) |
   | `+0x1270` | Borders |
-  | `+0x1398` | Straits |
+  | `+0x1398` | [Straits](map-vegetation.md) |
   | `+0x13e8` | Lakes |
   | `+0x1440` | Sky |
 
+- **[Map labels](map-labels.md).** The graphical map holds province and sea names at `+0x4e8` and map mode names at `+0x590`. For each enabled view the renderer selects the active records and vertex pages of each layer.
 - **Map modes.** There are 85 (0–0x54).
   - A change goes through the idler's `+0xc8` (`0x821ff0`) to `0x10a8c30`.
   - That function fills a two-layer province color texture: the colors (`0x12f0b40`, through `0x12fd9b0`) and the stripes over them (`0x12fdcb0`) ([map-modes.md](../provinces/map-modes.md)).

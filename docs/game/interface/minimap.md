@@ -1,0 +1,34 @@
+# Minimap redraw
+
+The minimap has its own full-image texture. The [main map's color table and weather layers](map-drawing-reads.md) do not supply its pixels. The following paths are from static analysis of the Windows executable and the installed vanilla bitmap.
+
+## Widget and callers
+
+The map manager's `+0x10e0` points to the [minimap panel](main-menu.md). The panel's `+0x778` points to its image widget. During panel setup (`0x1248970`), `0x1249274` calls the widget constructor `0x10b67e0`. The constructor redraws the minimap at `0x10b6b0d` **before** the panel stores the widget pointer at `0x124928f`. The first redraw can therefore reach the renderer while the panel slot is still empty.
+
+`0x10b6c50(widget, rebuild_mask)` reads the low byte of the second argument. The flag controls a cached mask. Both values still produce a complete image when the dimensions are valid.
+
+| Caller | Flag | Condition or purpose |
+| --- | --- | --- |
+| `0x8339f0` at `0x833b7d` | 0 | [Daily interface refresh](frame-lifecycle.md) when both panel and widget exist |
+| `0x8137c0` at `0x8143eb` | 0 | At `0x8143b5`, idler `+0x33a` is zero and `+0x33b` is one. The caller clears `+0x33b` before testing the two pointers. |
+| `0x4ea820` at `0x4eb0b0` | 0 | [Joining a war while paused](../diplomacy/diplomacy.md#executing-a-declaration-of-war-and-joining-participants) can request multiple redraws. |
+| `0x10b6b0d`, `0x82baf1`, `0x124892b`, `0x1248956` | 1 | Widget creation and panel setup. The transfer of control at `0x124892b` is a tail jump. |
+| `0x8918da`, `0x8923ba`, `0xe53e45`, `0xe5437b` | 1 | Other direct requests through the map manager's current panel and widget |
+
+## Pixels
+
+1. The widget retains a decoded `map/minimap_base.bmp` at `+0x258`. The first redraw opens it at `0x10b6dbd` and decodes it at `0x10b6e52`. The width and height come from the bitmap's `+8` and `+0xc` at `0x10b6eff`. The vanilla file is 268 × 98, 24 bits per pixel. The output uses four bytes per pixel, or 105,056 bytes for that file. A zero map or bitmap dimension exits before acquiring scratch space.
+2. The destination is shared [application scratch memory](../program/allocation.md), loaded through `[0x242bf50] + 0x330` at `0x10b6fa6` and saved at `[rsp + 0x70]`. The vector at widget `+0x220` holds **one mask byte** per output pixel. A set flag or a different pixel count at `0x10b6fc5` rebuilds the mask. A sample region that contains heights both above and at or below 95 sets its byte (`0x10b7166`–`0x10b71b8`).
+3. The color pass reads player context through `0x74c190` at `0x10b722a`, map province IDs, province visibility fields and discovery bits. It copies or tints the base bitmap, using a bilinear height sample (`0x8905b0` at `0x10b74ab`) for the tint choice. It sets alpha to 255. A separate copy of the output at `0x10b766d` supplies the masked 3 × 3 filter. The center weight is 8, the other eight weights are 1, and the divisor is 16. For a block starting at column x, row y, the destination is **column x, row y + 1** (`0x10b77db`–`0x10b7802`).
+4. An optional marker pass requires settings `+0x149` and the game or thread checks at `0x10b785b`–`0x10b78a5`. It visits province unit lists (`+0x350`), obtains a country through virtual slot `+0x138` and consults the player tag, country bitset `+0x1b50` and relations `+0x1510`. It projects province positions from the graphical map's `0x1400`-byte records. The lookup `0x10b9860` compares coordinates divided by five on each axis. Within a cell, `0x10b9400` preserves the first position and the caller keeps the largest marker class at `0x10b7bdf`. The paint loop writes a solid cross and blended corners.
+
+## Upload and lifetime
+
+At `0x10b7e33` the full image is ready. The widget is in `rdi`, the renderer in `rcx`, the scratch pointer in `rdx`, the width in `r13d` and the height in `ebx` and `r9d` by `0x10b7e5b`.
+
+- With a texture at widget `+0x260`, `0x10b7e60` saves the wrapper from `r8` as argument six. The call at `0x10b7e70` through `[0x1fd1378]` updates level zero from the full BGRA image with a pitch of four times the width. `0x10b7e76` is the jump **after** the copy.
+- With an empty slot, `0x10b7e94` calls `0x16c10c0` with format 11 and the initial pixels. It creates a single-level texture through `[0x1fd1320]`. The widget receives the returned wrapper at `0x10b7e99`.
+- Both paths continue at `0x10b7ea0`. The graphics object's sprite lookup `0x14df580` uses the name at widget `+0x268`. If found, `0x156be90` at `0x10b7ec8` sets the sprite's texture at `+0x1d8` and its dimensions at `+0xa8/+0xac`. This path no longer reads the scratch pixels. The framework's [scratch guard](../../../core/speed/src/memory/scratch_buffer.rs) releases its use of the shared allocation at `0x10b7ea7`.
+
+The widget's deleting destructor (`0x10b6b30`, slot `+0x38` of `0x1d58d58`) retires its two GUI nodes through `0x10b6bd0` and releases the decoded bitmap, sprite name and mask. It has no direct texture release at `+0x260`. The final owner of that wrapper and whether the same wrapper survives every graphics reset remain unconfirmed.

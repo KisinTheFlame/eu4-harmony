@@ -50,6 +50,14 @@ Read from the code on 2026-11-03, for the layer to execute a command at once (AD
 - The day is posted in the map manager's frame ([time.md](../day/time.md)), so at the framework's safe point after that frame a day posted then is still queued: running the queue there runs it. Tested: a build that ran the queue at its safe point hung the game at speed 5, at the first command it posted while time ran. The main thread's stack showed why: the day the queue held ran there, past its budget it ran a whole application frame ([architecture.md](../program/architecture.md), frames inside a day), whose Present came back into the framework's safe point, which waited on a lock its outer call held.
 - **Not known**: which state a single player game is in while it is played (it is one the update executes commands in: every command the layer executed was taken); what `+0x840`'s step does.
 
+### Local command order across days
+
+The [normal in-game frame](../interface/frame-lifecycle.md) calls `0x20f810` at `0x813fb5`. With a session present, it installs the command callback, loads the session from the application at `0x20f86b` and calls `0x14ca360` at `0x20f872`. At `0x20f877` it checks for a world before clearing the callback. Other callers also update the session independently, including `0x80fd16`.
+
+The local handler transfers the current commands at `0x15801c0` **before** `0x14ca870` runs them. Commands posted during execution go back to the incoming queue. They need a later transfer to reach the execution list. The normal frame checks for an autosave at `0x8152e5`, then checks for a pause at `0x8152fd`. If time is running it calls the [time step](../day/time-architecture.md) at `0x815312`.
+
+This order matters when a day posts orders that in turn produce replies. If the time step posts the next `daily_tick` in the same frame, the incoming queue already contains those orders. The next update takes the orders and the tick together. Replies generated while executing the orders therefore run **after** the tick. If an intervening frame processes the orders before another tick is due, the replies can run **before** that tick. The same seed alone does not guarantee the same day when comparing continuous play against a stop between days.
+
 ## Kinds of command
 
 From the vtables' slots (a slot that is not the base's answer, `0x8f450`, is the class's own):

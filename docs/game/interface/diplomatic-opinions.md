@@ -1,0 +1,93 @@
+# Diplomatic opinions
+
+EU4 1.37.5. Addresses are RVAs. The country diplomacy view owns a selected
+tag at `+0x138`. Its opinions tab is `+0x9b8 == 1`. Two paths refresh
+`diploopinion_list` in the view's window at `+0xa0`.
+
+- `0xf0bdc0` dispatches to `0xefc090` at `0xf0be63`. View updates at
+  `0xefa000` and `0xefd450` reach it. The sort and filter handler
+  `0xf0e2a0` changes the selection and tail-calls the same dispatcher.
+- The edit handler `0xf160d0` copies and normalizes `sort_search_edit`
+  into the view's string at `+0xa78` and calls the refresh directly at
+  `0xf16166`. See [Search and filter boxes](search.md) for byte matching,
+  accent folding and Simplified Chinese pinyin.
+
+## Candidate order and filters
+
+`0xefc090` walks the world's active countries (`+0x1d08`, count
+`+0x1d14`). It first looks for **any** owned province (IDs at country
+`+0x1338`, count `+0x1344`) that passes discovery. The viewer is the
+player at world `+0x1e60`, replaced by the valid country in view at
+`+0x1e68` in observe mode. A province passes if bit 4 of its byte at
+`+0x959` is clear, the viewer is invalid or of kind 7, or the viewer's bit
+in the words at province `+0x5e0` is set. A landless country never passes.
+
+The selected tag index is excluded. With a nonempty search, a candidate's
+current display name from `0x2892a0` is lowercased, folded and matched at
+`0xefc38f`. Remaining candidates are tested against the view's `+0x9ac`.
+
+| Value | Condition for inclusion |
+|---|---|
+| 1 | `0x1292e0` tests the candidate index in the selected country's neighbor bitset. Words start at `+0x1af0` and the logical bit count is at `+0x1b08`. |
+| 2 | The index occurs in the selected country's 16-byte hostile records (`+0x1548`, count `+0x1554`), either index is a special country, or the candidate occurs in the tag vector at `+0x2218` through `+0x2220`. |
+| 3 | `0x368560(selected, candidate, 1, 0, null)` grants military access, or a 16-byte record in the relation's list (`+0x80`, count `+0x8c`) matches the relation's other tag index. The relation slot is at `selected->relations + index * 0x48`. |
+| 4 | A player in the chain starting at world `+0xa50` has that country index (tag at `+0x24`, next at `+0x60`). |
+| Other | No further test. |
+
+The exact meanings of the additional hostile tags and the fallback access
+records remain open. Their membership tests above are visible in the code.
+
+## Rows, sort and interaction
+
+The list method at slot `+0x58` supplies rows to reuse in candidate order.
+On exhaustion the game constructs another `countryactionentry` with
+`0xef1af0`. It calls `0xef3d70` for both reused and new rows. A change
+of country index updates the country name, flag and button bindings.
+Both full tags are written every time. The selected tag goes to row
+`+0x140` and the candidate to `+0x148`.
+
+| Control | Cached signed value | Source |
+|---|---|---|
+| `country_opinion` | row `+0x150` | candidate's opinion of selected |
+| `country_opinion_2` | row `+0x154` | selected's opinion of candidate |
+
+Each direction reads a signed 16-bit value from the owning country's
+vector at `+0x2380` through `+0x2388`, indexed by the other tag, with
+zero past the end. Only changed values trigger text box writes at
+`0x152ae10`. The decimal digits come from `0x1706270`. Positive numbers
+start with bytes `a7 47 2b`, all others with `a7 52`. The game then
+refreshes the flag and action buttons, removes excess rows and sorts
+the list starting at list box `+0xe0`. Nodes here refer to the row's
+interface at `+0x38`.
+
+| Sort at view `+0x9a8` | Reverse byte `+0x9b5` clear | Reverse byte set |
+|---|---|---|
+| 0 | `0xf1bbc0` by ascending name | `0xf1bb20` by descending name |
+| 1 | `0xf1bd80` by descending first column | `0xf1bc60` by ascending first column |
+
+The merges `0xf1d450` and `0xf1d350` compare original display bytes with
+`0x85f660`. The numeric merges `0xf1d610` and `0xf1d550` compare just
+the first column. All take the left node on equality. The order for
+ties is therefore the **incoming sort chain**, even when a different
+order supplied the rows for reuse. After sorting, `0xefc826` repairs
+the previous links and tail with `0x42a2e0`. The refresh restores the
+scroll position and invokes native list layout and window updates.
+
+Clicking a row reaches `0xef4550`, which reads the candidate and jumps
+to `0xf01870`. Hover at `0xef4560` calls `0xe1acc0` for highlighting
+and may request a fresh breakdown from `0x383860`. These paths can affect
+the world and must stay with native input processing.
+
+## Ownership in Harmony
+
+The OS main thread samples discovery, localized names, filter records,
+both cache values and, only under filter 3, native military access. The
+[interface thread](../../../core/render/src/drawing/ui/opinions.rs)
+turns these owned values into search keys, filter
+membership, both formatted columns and ranks for both sorts. A refresh
+accepts an answer only for equal input in the current world generation.
+The main thread applies the live query, filter and sort direction
+to this table. Missing results use the native refresh immediately. The main
+thread validates the entire sort chain before changing its forward links.
+A mismatch leaves the chain for the native merge. The table owns no
+window, country or list addresses.
