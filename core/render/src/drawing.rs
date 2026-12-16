@@ -14,6 +14,7 @@ mod flags;
 mod glyphs;
 mod gui;
 mod icons;
+pub mod interaction;
 mod map;
 mod meshes;
 mod minimap;
@@ -44,9 +45,11 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::{
     classes::EDIT_BOX_LISTENER,
     edit_box,
+    events::NEXT as EVENT_NEXT,
     functions::SETUP_RENDER_STATE,
     globals::{MANAGER as GUI_MANAGER, OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
     manager::FOCUSED_LISTENER,
+    mouse_input::{BUTTON as EVENT_SUBTYPE, DEVICE as EVENT_KIND},
     scene::FIRST_SCENE_WALK_START as GUI_WALK_START,
 };
 use eu4_harmony_core_native::objects::{
@@ -98,10 +101,7 @@ const TBB_QUEUE_INVALID: usize = 0x110;
 
 /// World field toggled around mid-day frames (`0x769efb`, `0x769f24`).
 const WORLD_IN_MID_DAY: usize = 0x1e18;
-const IDLER_EVENTS: usize = 0x1208;
-const EVENT_KIND: usize = 0x50;
-const EVENT_SUBTYPE: usize = 0x18;
-const EVENT_NEXT: usize = 0x60;
+const IDLER_INPUT_ENABLED: usize = 0x1607;
 const GUI_HOVERED: usize = 0x130;
 const GUI_ELEMENT_ALLOWS_WHEEL: usize = 0x8a;
 
@@ -130,6 +130,8 @@ pub type Autosave = Box<dyn FnOnce() + Send>;
 
 /// External callbacks wired once by `app` into the `drawing` coordinator.
 pub struct DrawingHooks {
+    /// Process local input against a live prepared scene under the presentation ticket.
+    pub interact: fn(&Memory, usize) -> interaction::Progress,
     /// Ask the extensions on the OS main thread before sealing the frame.
     pub prepare_autosave: fn(fn()) -> Autosave,
     /// Prepares GUI window ordering on the OS main thread while staging a
@@ -260,14 +262,13 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[SESSION_CALLBACK_CTX, SESSION_COMMAND_CALLBACK, SESSION_CALLBACK_FN]),
         Point::keep(0x769efb, "c6 81 18 1e 00 00 01", "world mid-day frame flag").uses(&[WORLD_IN_MID_DAY]),
-        Point::keep(0x831005, "4c 8d b9 08 12 00 00 49 8b 17", "in-game idler event list").uses(&[IDLER_EVENTS]),
+        Point::keep(0x81501b, "41 80 bd 07 16 00 00 00", "in-game input enabled after drawing").uses(&[IDLER_INPUT_ENABLED]),
         Point::keep(0x109e7a1, "8b 43 50 85 c0 75 3d 8b 43 18 83 f8 04", "camera input event kind and wheel subtype").uses(&[EVENT_KIND, EVENT_SUBTYPE]),
         Point::keep(
             0x109e7e5,
             "83 f8 01 75 54 8b 03 85 c0 74 4e 83 7b 08 ff 74 48 3d 52 00 00 40",
             "camera input keyboard event arrow-key check",
         ),
-        Point::keep(0x109e83e, "48 8b 43 60 48 8b d8", "camera input event list next pointer").uses(&[EVENT_NEXT]),
         Point::keep(0x109ebf6, "48 8b 05 f3 a8 2a 01 48 8b 88 30 01 00 00 48 85 c9 74 0b 38 91 8a 00 00 00", "hovered GUI element wheel guard")
             .uses(&[GUI_MANAGER, GUI_HOVERED, GUI_ELEMENT_ALLOWS_WHEEL]),
         Point::keep(0x15801e0, "48 8b 95 18 01 00 00 48 8b 8a 80 00 00 00 90 4c 8b 02 90 48 8b 82 80 00", "local command handler concurrent queue")
@@ -1045,7 +1046,7 @@ impl FrameHost for LiveHost<'_> {
         WORLD_EXECUTOR.busy()
     }
     fn request_l2_input(&mut self) {
-        WORLD_EXECUTOR.request_input();
+        WORLD_EXECUTOR.request_from_display();
     }
 
     fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -1053,12 +1054,33 @@ impl FrameHost for LiveHost<'_> {
         f(self)
     }
 
-    fn try_display(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
+    fn try_display<R: Default>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let Some(_pres) = PRESENTATION.try_present() else {
-            return false;
+            return R::default();
         };
         let _learn = LearnLocksGuard::enter();
         f(self)
+    }
+
+    fn interact(&mut self, idler: usize) -> Option<interaction::Progress> {
+        let hooks = HOOKS.get()?;
+        let _scene = staged::acquire(idler, self.crossing_held_back(), self.main_draws())?;
+        // The native frame skips all dispatch after an occluded draw.
+        // Application focus gates the map camera later, not GUI input.
+        if self.m.u8(idler + IDLER_INPUT_ENABLED).ok()? == 0 {
+            return None;
+        }
+        #[cfg(feature = "dev")]
+        use eu4_harmony_core_native::probes;
+        #[cfg(feature = "dev")]
+        let sample = probes::begin_interaction();
+        let progress = (hooks.interact)(self.m, idler);
+        if progress.changed() {
+            staged::bump_gui_reuse_epoch();
+            #[cfg(feature = "dev")]
+            probes::end_interaction(sample, progress.sample());
+        }
+        Some(progress)
     }
 
     fn current_idler(&self) -> usize {
@@ -1104,7 +1126,7 @@ impl FrameHost for LiveHost<'_> {
             if holds || other || !focus {
                 return Ok(L1CameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false });
             }
-            let events_addr = idler + IDLER_EVENTS;
+            let events_addr = idler + InGameIdler::EVENTS;
             let has_wheel = event_list_has_wheel(self.m, events_addr);
             // Short-circuit when no wheel event is queued (avoids per-frame
             // `HIT_LIST` scans), and never dereference invalidated GUI lists
@@ -1139,7 +1161,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool) {
         let update = || -> eu4_harmony_core_base::Result<()> {
-            let event_list = if suppress_events { NO_EVENTS.as_ptr() as usize } else { idler + IDLER_EVENTS };
+            let event_list = if suppress_events { NO_EVENTS.as_ptr() as usize } else { idler + InGameIdler::EVENTS };
             let dt = staged::take_camera_l1_dt(Instant::now());
             let camera = self.m.ptr(idler + InGameIdler::CAMERA)?;
             let (a, b) = (self.m.ptr(idler + IDLER_CAMERA_A)?, self.m.ptr(idler + IDLER_CAMERA_B)?);
@@ -1263,7 +1285,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn read_gui_input_hints(&self) -> GuiHintsSnapshot {
-        GuiHintsSnapshot { blocks_wheel: gui_blocks_wheel(self.m), edit_box_focused: gui_edit_box_focused(self.m), cursor: super::input::client_cursor_now() }
+        GuiHintsSnapshot { edit_box_focused: gui_edit_box_focused(self.m), cursor: super::input::client_cursor_now() }
     }
 
     fn complete_prepared_full_frame(&mut self) {
@@ -1432,7 +1454,7 @@ fn event_list_has_arrow(m: &Memory, events_addr: usize) -> bool {
 /// dispatches a pending wheel event when the cursor moved while L1 frames were
 /// reusing GUI draw lists.
 fn refresh_gui_hits_for_wheel(m: &Memory, idler: usize) {
-    if !staged::is_active() || !event_list_has_wheel(m, idler + IDLER_EVENTS) {
+    if !staged::is_active() || !event_list_has_wheel(m, idler + InGameIdler::EVENTS) {
         return;
     }
     let Some(cursor) = super::input::game_cursor(m) else {
@@ -1507,11 +1529,6 @@ fn gui_edit_box_focused(m: &Memory) -> bool {
 /// mid-day L2 yield when required.
 pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam: isize) {
     let prepared_active = drawing_on() && staged::is_active();
-    // Without a displayed camera there is no L1 hit test to route the
-    // wheel. Leave the event in the native queue for an interface pass.
-    if drawing_on() && !prepared_active && message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL {
-        WORLD_EXECUTOR.request_input();
-    }
     let sim_can_yield = prepared_active && WORLD_EXECUTOR.can_lend();
     let wheel_cursor =
         (message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL && prepared_active).then(super::input::client_cursor_now).flatten();
@@ -1521,11 +1538,6 @@ pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam
     match request {
         L2Request::None => {}
         L2Request::Discrete => request_l2_yield(),
-        L2Request::Hover => {
-            if drawing_on() && WORLD_EXECUTOR.busy() {
-                WORLD_EXECUTOR.request_input();
-            }
-        }
     }
 }
 
@@ -1807,6 +1819,11 @@ pub const fn drawing_rva() -> usize {
 }
 
 #[cfg(feature = "dev")]
+pub fn running_batch() -> Option<u64> {
+    WORLD_EXECUTOR.running_batch()
+}
+
+#[cfg(feature = "dev")]
 pub fn target_interval() -> Option<Duration> {
     PACING.target_interval()
 }
@@ -1899,6 +1916,7 @@ mod tests {
     fn prepare_scene_grows_font_pages_before_window_ordering() {
         ORDER.with(|o| o.borrow_mut().clear());
         let hooks = DrawingHooks {
+            interact: |_, _| Default::default(),
             prepare_autosave: |save| Box::new(save),
             prepare_scene: |_| {
                 ORDER.with(|o| o.borrow_mut().push("prepare_scene"));

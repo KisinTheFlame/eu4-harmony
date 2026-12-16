@@ -161,13 +161,20 @@ pub(super) enum PaceOutcome {
 /// Cooperative mid-day L2 yield request classified for a forwarded Win32 message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum L2Request {
-    /// Handle purely on L1 without waking or waiting on simulation.
+    /// No immediate loan. Pointer input first gets a chance to run locally.
     None,
     /// Discrete input (click, key, IME, drag or wheel over the interface)
     /// stays pending until a checkpoint or a normal frame serves it.
     Discrete,
-    /// Throttled hover refresh on a long day. No caller waits for a loan.
-    Hover,
+}
+
+/// WndProc runs before SDL appends the actual events. Only remember
+/// which refreshes are due. The native list owns the events and their order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PointerWake {
+    pub wheel: bool,
+    pub drag_due: bool,
+    pub hover_due: bool,
 }
 
 /// One forwarded game-bound Win32 input message classified by [`InputPacingPolicy`].
@@ -186,7 +193,6 @@ pub(super) struct ForwardedInput {
 /// full and L2 frame so Win32 `WndProc` never dereferences live GUI pointers
 /// without holding a lock, while still noticing cursor motion onto new panels.
 struct GuiInputHints {
-    blocks_wheel: bool,
     edit_box_focused: bool,
     cursor_moved_for_hover: bool,
     last_l2_cursor: Option<ClientCursor>,
@@ -194,11 +200,10 @@ struct GuiInputHints {
 
 impl GuiInputHints {
     const fn new() -> Self {
-        Self { blocks_wheel: false, edit_box_focused: false, cursor_moved_for_hover: false, last_l2_cursor: None }
+        Self { edit_box_focused: false, cursor_moved_for_hover: false, last_l2_cursor: None }
     }
 
-    fn refresh(&mut self, blocks_wheel: bool, edit_box_focused: bool, cursor: Option<ClientCursor>) {
-        self.blocks_wheel = blocks_wheel;
+    fn refresh(&mut self, edit_box_focused: bool, cursor: Option<ClientCursor>) {
         self.edit_box_focused = edit_box_focused;
         self.cursor_moved_for_hover = false;
         self.last_l2_cursor = cursor;
@@ -214,10 +219,6 @@ impl GuiInputHints {
         }
     }
 
-    fn wheel_needs_l2(&self) -> bool {
-        self.blocks_wheel
-    }
-
     fn clear(&mut self) {
         *self = Self::new();
     }
@@ -226,6 +227,7 @@ impl GuiInputHints {
 /// Main-thread L1/L2 input classification and L1 deadline/wakeup planner.
 pub(super) struct InputPacingPolicy {
     hints: GuiInputHints,
+    pointer: PointerWake,
     last_drag_l2: Option<Instant>,
     last_hover_l2: Option<Instant>,
     next_l1: Instant,
@@ -238,6 +240,7 @@ impl InputPacingPolicy {
     pub(super) fn new(now: Instant) -> Self {
         Self {
             hints: GuiInputHints::new(),
+            pointer: PointerWake::default(),
             last_drag_l2: None,
             last_hover_l2: None,
             next_l1: now,
@@ -248,17 +251,22 @@ impl InputPacingPolicy {
     }
 
     /// Refreshes cached GUI hover/focus hints during exclusive world access.
-    pub(super) fn refresh_hints(&mut self, blocks_wheel: bool, edit_box_focused: bool, cursor: Option<ClientCursor>, now: Instant) {
-        self.hints.refresh(blocks_wheel, edit_box_focused, cursor);
+    pub(super) fn refresh_hints(&mut self, edit_box_focused: bool, cursor: Option<ClientCursor>, now: Instant) {
+        self.hints.refresh(edit_box_focused, cursor);
         self.last_hover_l2 = Some(now);
     }
 
     /// Resets cached GUI hints and drag/hover throttles on quiesce or shutdown.
     pub(super) fn clear(&mut self) {
         self.hints.clear();
+        self.pointer = PointerWake::default();
         self.last_drag_l2 = None;
         self.last_hover_l2 = None;
         self.last_msg_wake_until = None;
+    }
+
+    pub(super) fn take_pointer(&mut self) -> PointerWake {
+        std::mem::take(&mut self.pointer)
     }
 
     /// Classifies one game-bound Win32 message forwarded by `window_input`,
@@ -278,26 +286,23 @@ impl InputPacingPolicy {
             return L2Request::Discrete;
         }
         if message == WM_MOUSEWHEEL {
-            if prepared_active {
-                if let Some(cursor) = wheel_cursor {
-                    self.hints.note_cursor_moved(cursor);
-                }
-                // Only yield eagerly from `WndProc` when the last frame already
-                // knew the cursor was over a wheel-blocking GUI element. When
-                // the cursor moved from open map space, L1 runs a zero-mutation
-                // live hit-test under `PresentationLock` so open-map zooming
-                // stays instant while panel scrolling still escalates to L2.
-                if self.hints.wheel_needs_l2() {
-                    return L2Request::Discrete;
-                }
+            if !prepared_active {
+                return L2Request::Discrete;
             }
+            if let Some(cursor) = wheel_cursor {
+                self.hints.note_cursor_moved(cursor);
+            }
+            self.pointer.wheel = true;
             return L2Request::None;
         }
         if message == WM_MOUSEMOVE {
             if (forwarded_wparam & MK_LBUTTON_MASK) != 0 {
                 if self.last_drag_l2.is_none_or(|prev| now.saturating_duration_since(prev) >= L2_DRAG_YIELD_INTERVAL) {
                     self.last_drag_l2 = Some(now);
-                    return L2Request::Discrete;
+                    if !prepared_active {
+                        return L2Request::Discrete;
+                    }
+                    self.pointer.drag_due = true;
                 }
                 return L2Request::None;
             }
@@ -309,7 +314,7 @@ impl InputPacingPolicy {
                 && self.last_hover_l2.is_none_or(|prev| now.saturating_duration_since(prev) >= L2_HOVER_YIELD_INTERVAL)
             {
                 self.last_hover_l2 = Some(now);
-                return L2Request::Hover;
+                self.pointer.hover_due = true;
             }
             return L2Request::None;
         }
@@ -662,7 +667,7 @@ mod tests {
         assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_SHIFT as usize, repeat_lparam, t0)), L2Request::None);
 
         // Map panning (middle button, short mouse move, arrows without edit box) stays on L1.
-        policy.refresh_hints(false, false, Some(ClientCursor::new(500, 400)), t0);
+        policy.refresh_hints(false, Some(ClientCursor::new(500, 400)), t0);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_MBUTTONDOWN, 0, 0, t0)), L2Request::None);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_LEFT as usize, 0, t0)), L2Request::None);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_UP as usize, 0, t0)), L2Request::None);
@@ -685,25 +690,30 @@ mod tests {
                 .on_forwarded_input(ForwardedInput { sim_can_yield: false, ..forwarded(WM_MOUSEMOVE, 0, pack_lparam(540, 400), t0 + L2_HOVER_YIELD_INTERVAL) }),
             L2Request::None
         );
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, 0, pack_lparam(540, 400), t0 + L2_HOVER_YIELD_INTERVAL)), L2Request::Hover);
+        assert_eq!(policy.take_pointer(), PointerWake { wheel: true, ..Default::default() });
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, 0, pack_lparam(540, 400), t0 + L2_HOVER_YIELD_INTERVAL)), L2Request::None);
+        assert_eq!(policy.take_pointer(), PointerWake { hover_due: true, ..Default::default() });
         assert_eq!(
             policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, 0, pack_lparam(560, 400), t0 + L2_HOVER_YIELD_INTERVAL + Duration::from_millis(10))),
             L2Request::None
         );
 
-        // Refreshing over a scrollable panel + focused edit box keeps wheel and arrow keys on Discrete L2.
-        policy.refresh_hints(true, true, Some(ClientCursor::new(520, 400)), t0);
-        assert_eq!(policy.on_forwarded_input(forwarded_wheel(ClientCursor::new(520, 400), t0)), L2Request::Discrete);
+        // Focus keeps arrows on L2. A prepared scene gets first refusal
+        // on the wheel, even if the previous frame was over a panel.
+        policy.refresh_hints(true, Some(ClientCursor::new(520, 400)), t0);
+        let wheel = forwarded_wheel(ClientCursor::new(520, 400), t0);
+        assert_eq!(policy.on_forwarded_input(wheel), L2Request::None);
+        assert_eq!(policy.take_pointer(), PointerWake { wheel: true, ..Default::default() });
+        assert_eq!(policy.on_forwarded_input(ForwardedInput { prepared_active: false, ..wheel }), L2Request::Discrete);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_LEFT as usize, 0, t0)), L2Request::Discrete);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYUP, VK_RIGHT as usize, 0, t0)), L2Request::Discrete);
 
         // Left-button drag throttles Discrete L2 yields to 8 ms and resets on release or focus loss.
         assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, t0)), L2Request::Discrete);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, MK_LBUTTON_MASK, pack_lparam(525, 400), t0 + Duration::from_millis(3))), L2Request::None);
-        assert_eq!(
-            policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, MK_LBUTTON_MASK, pack_lparam(530, 400), t0 + L2_DRAG_YIELD_INTERVAL)),
-            L2Request::Discrete
-        );
+        assert_eq!(policy.take_pointer(), PointerWake::default());
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, MK_LBUTTON_MASK, pack_lparam(530, 400), t0 + L2_DRAG_YIELD_INTERVAL)), L2Request::None);
+        assert_eq!(policy.take_pointer(), PointerWake { drag_due: true, ..Default::default() });
         assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONUP, 0, 0, t0 + Duration::from_millis(12))), L2Request::Discrete);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, 0, pack_lparam(535, 400), t0 + Duration::from_millis(25))), L2Request::None);
     }

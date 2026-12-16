@@ -67,6 +67,12 @@ impl Registry {
         self.dirty && self.held == 0
     }
 
+    /// Local hit-testing cannot precede a pending native placement or
+    /// observe an extension window halfway through reconciliation.
+    pub(super) fn ready_for_input(&self) -> bool {
+        !self.dirty && self.held == 0
+    }
+
     pub fn release_hold(&mut self) {
         self.held -= 1;
     }

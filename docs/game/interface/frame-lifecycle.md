@@ -190,6 +190,12 @@ For eligible 0x448-byte events in the state vector at `+0x240`, `0x14f5c40` test
 
 The reader of that last vector is unidentified. The writes establish effects on presentation and audio. Whether a consumer also changes simulation state remains open.
 
+## Panel reads before a crossing
+
+The simulation can inspect a window before it reaches the code that takes the presentation lock. On an ownership change, `0x139bff0` calls the province view's slot `+0x40` and reads its province at `+0x958` before calling `0x1347a50`. That slot (`0x1348370`) checks the open byte at `+0xf5` of the root at `view+0xa0` and, if necessary, of the alternate root at `[view+0x2f0]+0x558`. Another panel check, `0x1054a20`, calls the root's `+0x2f0` method before reading `+0xf5`. For `0x10a10f0` the method tests whether the slide state at `+0x564` is 2.
+
+Consequently the presentation lock alone cannot authorize changing which province is selected, opening or closing a panel, or changing its slide state. The [local interface pass](window-input-refresh.md#interaction-during-a-day) limits its changes to the checked controls and their scene geometry.
+
 ## Off-main-thread and L1 invariants
 
 Because vanilla EU4 relies on a synchronous, VSync-paced main loop, decoupling simulation onto a dedicated thread (ADR simulation-runs-off-the-main-thread) exposes three recurring hazards that must hold across every change:
@@ -287,7 +293,7 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0xe0fe50` | function | Referenced while examining a frame drawn while the ai stage is waited for; complete role not established |
 | `0xfd7be2` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
 | `0xfd7c00` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
-| `0x1054a20` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
+| `0x1054a20` | function | Check the panel's root and its slide state before reading its open byte |
 | `0x109e9f6` | code | Referenced while examining the drawing thread tried (2026-11-09); complete role not established |
 | `0x109eabb` | code | Referenced while examining the drawing thread tried (2026-11-09); complete role not established |
 | `0x10a1180` | function | Referenced while examining what the map's drawing writes for the next update (watched 2026-11-09); complete role not established |
@@ -314,7 +320,7 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x12de4f6` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
 | `0x12e99b9` | code | Referenced while examining what the whole scenario set found (2026-11-09); complete role not established |
 | `0x1316660` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
-| `0x1348370` | leaf | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
+| `0x1348370` | leaf | Check whether either province view root is open |
 | `0x13f968f` | code | Referenced while examining the game's locks, in one order (found 2026-11-11); complete role not established |
 | `0x13f9694` | code | Referenced while examining the game's locks, in one order (found 2026-11-11); complete role not established |
 | `0x14159d2` | code | the tooltip's place worked out |
@@ -366,7 +372,7 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x15ba630` | leaf | Referenced while examining the war overview after the drawing (found 2026-11-11); complete role not established |
 | `0x15bd4ac` | code | Referenced while examining the war overview after the drawing (found 2026-11-11); complete role not established |
 | `0x15bd91b` | code | Referenced while examining the war overview after the drawing (found 2026-11-11); complete role not established |
-| `0x15e4f00` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
+| `0x15e4f00` | function | Read elapsed seconds on a performance counter timer, also used by the [edit box caret](text-input.md#2-the-edit-box) |
 | `0x15f41b9` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
 | `0x1640000` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x169bd80` | function | `CAnimationManager::Update(mgr, dt_f64)`; advances `[mgr + 0x18]` and dispatches `0x169bf90` across all skeletal animation instances |

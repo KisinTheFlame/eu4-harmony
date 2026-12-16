@@ -24,6 +24,57 @@ All sixteen node vtables referring to visibility method `0x1148230` were enumera
 
 Repeated preparation must not inflate the rendered-node statistic. A refresh adapter must preserve and restore that counter while holding the presentation lock, including its failure exit. Updating only the old vectors' order is insufficient: newly shown nodes may be absent from them, and hiding a parent may retire descendants from the traversal.
 
+## Interaction during a day
+
+The [local interface pass](../../../core/interface/src/window_ordering/interaction.rs) runs on the OS main thread with the presentation lock and a prepared scene for the current idler. It respects the game's [input enable byte](../program/headless.md) at `idler+0x1607` and skips interaction during an active input dispatch or change of window order. A simulation crossing can invalidate the scene. The pass keeps no event, hit or owner pointers across turns. [Panel reads before a crossing](frame-lifecycle.md#panel-reads-before-a-crossing) limit which fields it may change.
+
+The pass uses the current cursor scaled by `scene+0x4d8/+0x4dc` and truncated to GUI coordinates. When the cursor moves, `0x14dda50` refreshes the hits. Harmony follows the [native candidate order and rank rules](window-activation.md#hit-state-freshness-is-more-than-list-order) in temporary storage. The next native input pass still needs the manager's last hit (`+0x130`) and each control's previous hover state (`+0xaa`). Geometry changes require a new traversal (`0x14dd7a0`) and fresh drawing, hit and owner vectors even if the cursor stayed still. Local changes invalidate drawing list reuse even when no frame can be submitted that turn.
+
+### Scrolling
+
+Harmony checks the [whole queue](input.md#the-in-game-event-list) before taking a wheel event. The local pass requires an intact list of wheel events alone, no active modal input and an idle dispatcher. A wheel press can release the object at `manager+0x140`. Listeners at `manager+0x188` can run before and after dispatch. Either requires the normal input path.
+
+The native manager computes hit ranks at the start of a batch. A wheel event in `0x14ea3d0` can encounter a row hidden by a previous step, but does not run another geometric hit test. The local pass keeps the initial hits through the wheel batch, rechecks visibility and supplies the target's rank result at `+0x8f` only during the wheel handler. It restores the old byte afterwards. Each accepted step removes one head node, even at a scroll limit. On the first unhandled step the remaining events stay in order. A change of scroll position requires a fresh scene at the end of the batch.
+
+The hit walk starts in front. A window, button, background or text box covering the list can take the wheel itself. The button checks `0x1593610` (listener slot `+0x80`) and `0x1593690` (`+0x78`). Even the ordinary delegates `0x8360b0` and `0x836080` can call targets at `+0xb0` and `+0xc0`. A background can send a hover notification on a wheel event. The [foreground checks](../../../core/interface/src/window_ordering/interaction/scroll/prefix.rs) must establish that each earlier candidate leaves the event and game state alone. An unknown target ends local dispatch.
+
+The [list and text handlers](window-activation.md#what-the-concrete-handlers-do) reach their scrollbars through offsets `+0x1e0` and `+0x1a0` from their respective GUI objects. The scrollbar interface (`+0xc8`, table `0x1d939b0`) reads the value at `scrollbar+0x4ec` via `0x15554a0`. The setter `0x15554b0` calls `0x1555590`, which can notify subscribers twice, through `+0x10` (`0x1552b20`) and then `+8` (at `0x1555648`). For the delegate at `0x1d5a7c8` the first method (`0x10ddb50`) checks a target at `+0x40`. The second (`0x474180`) calls the change handler at `+0x10` with the adjusted receiver. Local scrolling requires the control's own change handler as the only subscriber, with the first target empty.
+
+- A text box receives `0x152b310` and applies the negative scroll position to its renderer at `+0x274`.
+- A list receives `0x1531ce0` and recalculates capacity (`0x1532680`) and layout (`0x1531850`). Each row can query size (`0x152e120`), set position (`0x152e0d0`), change parent (`0x152e090`) or [show and hide a subtree](window-visibility.md) through `0x10cbd90` and `0x152e1a0`.
+
+The [layout checks](../../../core/interface/src/window_ordering/interaction/scroll/layout.rs) follow these operations through every row and its children, including rows outside the visible area. The image size method `0x15bd8b0` may reach `0x156da40`, which needs a populated cache to avoid loading a resource. Shield size `0x1233dc0` reads the dimensions directly. Unfamiliar row methods, extra notifications or a show operation that could initialize or change the global hints object leave scrolling to the native interface pass. Two lists on one panel can therefore take different paths.
+
+Hiding one row can release the last reference to a texture that a later row needs. The [sprite checks](../../../core/interface/src/window_ordering/interaction/dimensions.rs) exclude lazy images with animations on rows and scrollbars because reloading can invoke animation handlers. A lazy row image with an explicit texture path also needs a visible reference or a loaded texture when the scroll begins.
+
+A row button with a [composed label](message-button-drawing.md#deferred-texture-generation) can reach the world even without an input listener. Hiding the node (`0x1550c90`) can discard its texture. Showing it again (`0x1550b30`) then calls `0x1550e90` with the saved label at `+0x230` and font name at `+0x250`. During composition `0x1596660` tests for `@` at `0x1597fa6` and can [look up a country's flag](gui-drawing.md#inline-country-flags) at `0x159807f`.
+
+The [caption check](../../../core/interface/src/window_ordering/interaction/scroll/layout/caption.rs) requires a style (`0x1d9d850`) with at least one frame and an exact font name match in the game's lookup table (`0x14db3c0`). The font must use the expected [fitting and composition methods](unicode-text.md#the-fonts-text-methods), including `0x159ec30` for fitting. Both passes advance by whole characters. A UTF-8 continuation byte cannot introduce a formatting code.
+
+The [plain label check](../../../core/text/src/unicode/text_loops.rs) accepts 1–255 bytes of UTF-8 containing ASCII letters, digits, spaces, `.,-+()`, Han characters (U+3400–4DBF and U+4E00–9FFF) and selected CJK punctuation. Every non-ASCII glyph must already be present in that font's sealed glyph set or its later additions. An embedded NUL, formatting, an inline object, a missing glyph or contention on the [font table](../../../core/text/src/unicode/glyphs.rs) leaves the event for ordinary input.
+
+### Moving a window
+
+An ordinary background press reaches `0x1572640` through `0x1571570`. It saves the cursor at `background+0x1d8` and requests state 4, possibly delayed by a timer. The subsequent drag runs from the per-element update `0x1571870`, even without another motion event. It checks the held button (`0x162e340`) and compares the current cursor with the saved one. The background can still be dragging after the cursor leaves its rectangle. Harmony remembers its index in the manager's element vector (`+0x110`) and rechecks the live element and its drag state there.
+
+For a checked window delegate, `0x8361d0` calls the [native move and clamp](extension-windows.md) at `0x1547170`. Even this path asks the window for its size (`0x154a490`) and sets its position (`0x15472e0`) through virtual methods. The background size reader `0x1571540` can reach a sprite query (`0x1558d80` or `0x15bd8b0`) that calls `0x156da40` to load an uncached resource. Local movement requires a known chain with the size ready. Updating the saved cursor after the move keeps the next native pass from applying the same delta again. The initial press, release and changes to focus stay in the ordinary dispatcher.
+
+### Dragging a scrollbar thumb
+
+The scrollbar constructor `0x1552b80` sets up the movement delegate at `scrollbar+0x210`. Its target `0x15553c0` sets the dragging flag at `+0x104` and sends the current GUI cursor to `0x15551d0`. On a vertical bar this measures the thumb and upper arrow. The game maps travel to a scroll value in `0x15542f0` and calls `0x1555590` only when the value changes. The reverse calculation (`0x15541e0` through `0x1554220`) and placement (`0x1555af0` through `0x1571cf0`) update the thumb's own position at `thumb+0x178`.
+
+The [drag handler](../../../core/interface/src/window_ordering/interaction/drag.rs) finds the captured background by its registration index, even when the cursor leaves the thumb. Local movement requires an ordinary vertical list scrollbar (`+0x508` zero) with local placement (`+0x6b0` zero). The delegate must belong to the bar, which must point back to this thumb through `+0x158`. The [list's change listener and row layout](#scrolling) must pass the same checks as for the wheel. A change in either the value or the thumb position invalidates the scene lists. Pressing the track (`0x15561f0`) and releasing the thumb (`0x1555450`) remain in ordinary input. Release clears the flag and calls slot `+0x28` on the subscribers.
+
+### Button appearance
+
+Calling the entire GUI update with an empty queue still runs every eligible control's `+0x40` method. The game button method `0x10b5720` can look up a country through `0x10b4f50`. Its base update `0x1593020` selects a state, and `0x15ae7e0` routes hover or rest to `0x15ae3d0` or `0x15ae1f0`. Those transitions can notify listeners, start timers and play sounds. Even the visual helper `0x15ae880` writes `button+0x26c`, which affects the next transition.
+
+For an ordinary button at rest or hovered, with no active timer, extra picture or popup, the local pass can change the primary node at `button+0x290` through its `+0xa0` method. The text (`0x1550b00`), icon (`0x1558ce0`) and sprite (`0x15bd800`) methods set the visual state and any required redraw flags. Rest and hover use states 1 and 3, or 5 and 7 when selected. The game retains control of button state, hover transitions and sound. The [cursor icon](input.md#cursor-handles-and-sdl) also needs the world.
+
+### Edit box caret
+
+The [blink timer](text-input.md#2-the-edit-box) can run even when the pointer is still. A change of caret visibility requires fresh scene lists. The ordinary caret image (`0x1d9b568`, sprite type `0x1d952d8`) can [load or release its texture](main-menu.md#a-return-after-time-ran) as it blinks. The local pass uses the native show and hide methods under the existing presentation and texture locks. It requires cached dimensions and an empty animation vector (`+0x150/+0x158` on the sprite type) because texture loading checks for animations at `0x156e15c`. Text and keyboard input stay in the original queue.
+
 ## Native vector ownership
 
 The traversal and hit collector append directly when capacity remains. On growth they call `0xcc220(vector, insertion_position, pointer_to_value)`, whose entire body was read. This grows capacity by roughly one half, allocates through `0x950b0`, copies the pointer value and existing pointer ranges, then calls `0xc9d60` to release old storage and set the new begin, end and capacity end. `0x950b0` uses operator new, with 32-byte alignment and an original-allocation pointer before buffers of at least 4096 bytes. `0xc9d60` applies the matching deallocation convention through operator delete.

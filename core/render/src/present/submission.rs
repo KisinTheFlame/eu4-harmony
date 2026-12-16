@@ -35,7 +35,7 @@ pub(super) unsafe fn present_unattended(raw: *mut c_void) -> bool {
 
 pub(super) fn publish(origin: Origin, _prepared: bool) -> bool {
     let unattended = eu4_harmony_core_base::unattended();
-    let metadata = (origin != Origin::Loading).then(probes::seal_submission);
+    let metadata = (origin != Origin::Loading).then(|| probes::seal_submission(_prepared && origin == Origin::Main));
     #[cfg(feature = "dev")]
     if _prepared
         && super::SIMULATE_OVERLAY.load(std::sync::atomic::Ordering::Acquire)

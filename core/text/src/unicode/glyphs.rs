@@ -157,6 +157,20 @@ pub fn insert(font: usize, scalar: u32, glyph: Glyph) -> bool {
     }
 }
 
+/// Check the loaded set without sealing a font, filling its page or
+/// borrowing any draw-local temporary glyphs. Loaded glyphs remain at the
+/// same address until the font is cleared or destroyed.
+pub(super) fn resident(at: usize, scalars: impl Iterator<Item = u32>) -> bool {
+    resident_in(&FONTS, at, scalars)
+}
+
+fn resident_in(fonts: &RwLock<HashMap<usize, Font>>, at: usize, mut scalars: impl Iterator<Item = u32>) -> bool {
+    let Ok(fonts) = fonts.try_read() else { return false };
+    let Some(font) = fonts.get(&at) else { return false };
+    let Some(set) = &font.set else { return false };
+    scalars.all(|scalar| set.get(scalar).is_some() || font.added.contains_key(&scalar))
+}
+
 /// The glyph for a code point above 0xFF, or null when the font at `font`
 /// has none. The pointer stays valid until the font is cleared or forgotten,
 /// or, for a temporary glyph, until its draw call ends.
@@ -246,6 +260,23 @@ mod tests {
 
     fn glyph(x: u16) -> Glyph {
         Glyph { x, width: 12, height: 14, advance: 12, ..Default::default() }
+    }
+
+    #[test]
+    fn resident_glyphs_require_the_same_loaded_font_without_waiting_for_a_writer() {
+        let fonts = RwLock::new(HashMap::from([(1, Font::default())]));
+        let scalars = || "中国".chars().map(u32::from);
+        assert!(!resident_in(&fonts, 1, scalars()));
+        {
+            let mut entries = fonts.write().unwrap();
+            let font = entries.get_mut(&1).unwrap();
+            font.set = Some(shared(vec![(0x4e2d, glyph(1))]));
+            assert!(!resident_in(&fonts, 1, scalars()));
+        }
+        assert!(!resident_in(&fonts, 1, scalars()));
+        fonts.write().unwrap().get_mut(&1).unwrap().added.insert(0x56fd, Box::new(glyph(2)));
+        assert!(resident_in(&fonts, 1, scalars()));
+        assert!(!resident_in(&fonts, 2, scalars()));
     }
 
     #[test]

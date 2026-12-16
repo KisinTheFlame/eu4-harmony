@@ -16,7 +16,7 @@ use eu4_harmony_core_native::{
     objects::{
         campaign::functions::{NO_OP, ZERO},
         gui::{
-            classes::{CONTAINER as WINDOW, TEXT_RENDERER},
+            classes::{CONTAINER as WINDOW, IMAGE as SPRITE, TEXT_RENDERER},
             text_renderer::{CLIP_ENABLED as CLIPPED, CLIP_RECT as SCISSOR},
         },
         TextTexture,
@@ -38,7 +38,6 @@ const SET_SCISSOR: usize = 0x1fd12a8;
 const DRAW: usize = 0x58;
 const TIME: usize = 0x98;
 const STATE: usize = 0xb8;
-const SPRITE: usize = 0x1d9b568;
 const ICON: usize = 0x1d93c08;
 
 pub(super) fn points() -> Vec<Point> {
@@ -68,7 +67,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(WINDOW, TIME, 0xe3f90, "constant window time"),
         Point::keep(0xe3f90, "0f 57 c0 c3", "zero animation time"),
         Point::keep(0x1558889, "48 8d 05 78 b3 83 00", "GUI icon node").uses(&[ICON]),
-        Point::keep(0x15bd29c, "48 8d 05 c5 e2 7d 00", "GUI sprite node").uses(&[SPRITE]),
         Point::method(SPRITE, DRAW, 0x15bd540, "draw GUI sprite"),
         Point::method(ICON, DRAW, 0x1558b90, "draw GUI icon"),
         Point::method(SPRITE, STATE, 0x15bd820, "sprite visual state"),

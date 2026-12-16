@@ -27,12 +27,23 @@ local function ptr_window(title, x)
   }
 end
 
+-- Keep the second window's list clear of both Activate buttons. The gap
+-- between Pick and its row number takes the wheel even while a row moves.
+local second = ptr_window("Pointer second", 280)
+second.items[2] = {
+  type = "list", name = "choices", at = { 154, 66 }, size = { 162, 120 },
+  row = { size = { 140, 40 }, items = {
+    { type = "button", name = "pick", at = { 0, 0 }, size = { 79, 31 }, text = words("Pick") },
+    { type = "text", name = "number", at = { 100, 0 }, size = { 40, 30 }, text = words("0") },
+  } },
+}
+
 return {
   windows = {
     z_first = kb_window("Ordering: opened first", 100),
     a_last = kb_window("Ordering: opened last", 140),
     ptr_first = ptr_window("Pointer first", 100),
-    ptr_second = ptr_window("Pointer second", 280),
+    ptr_second = second,
   },
   on_session = function(game)
     active, frames, refreshed, closed, answered, reopening = true, 0, false, {}, 0, false
@@ -46,6 +57,9 @@ return {
         assert(answered == 1, "the native Return action ran more than once")
         assert(closed.a_last == 1 and closed.z_first == 1, "Return ran before both expected window closes")
         log("qa-window-ordering keyboard passed")
+        local rows = {}
+        for n = 1, 16 do rows[n] = { number = words(tostring(n)) } end
+        game.window.ptr_second.choices.rows = rows
         game.window.open("ptr_first")
         game.window.open("ptr_second")
         log("qa-ordering-pointer ready")
@@ -63,8 +77,10 @@ return {
     refreshed = true
     log("qa-window-ordering text and repeated open applied")
   end,
-  on_button = function(game, name)
-    if name == "ptr_first.activate" then
+  on_button = function(game, name, click)
+    if name == "ptr_second.pick" then
+      log("qa-ordering-row " .. click.row)
+    elseif name == "ptr_first.activate" then
       clicks = clicks + 1
       assert(clicks == 1, "activating click ran more than once")
       armed = true

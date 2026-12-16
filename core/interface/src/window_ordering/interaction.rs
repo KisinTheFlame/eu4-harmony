@@ -1,0 +1,211 @@
+//! Main-thread work on a live, prepared GUI. Never dispatch the complete
+//! manager update here: it also invokes arbitrary listeners, releases focus
+//! and sweeps nodes whose owners are still in the prepared vectors.
+mod caret;
+mod dimensions;
+mod drag;
+mod events;
+mod pointer;
+mod scroll;
+
+use super::native;
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    containers,
+    memory::Memory,
+    objects::gui::{
+        globals::OTHER_CAMERA,
+        scene::{CURSOR_SCALE_X, CURSOR_SCALE_Y},
+    },
+    points::Point,
+    probes::wheel_deferred,
+};
+use eu4_harmony_core_render::{
+    drawing::{
+        interaction::{Drag, Progress, Remaining},
+        main_owns_presentation,
+    },
+    input::{game_cursor, GuiPos},
+};
+
+const EVENT_MODE: usize = 0x19;
+const FILTER_OWNERS: usize = 0x1a;
+const INPUT_BLOCKED: usize = 0x138;
+const FOCUS: usize = 0x140;
+const INPUT_LISTENERS: usize = 0x188;
+
+pub(super) fn points() -> Vec<Point> {
+    let mut all = vec![
+        Point::keep(0x14e9c00usize, "0f b6 46 19", "GUI input event mode").uses(&[EVENT_MODE]),
+        Point::keep(0x14ea55ausize, "80 7e 1a 00", "GUI mouse owner filter").uses(&[FILTER_OWNERS]),
+        Point::keep(0x14ea551usize, "80 be 38 01 00 00 00", "GUI mouse dispatch suppression").uses(&[INPUT_BLOCKED]),
+        Point::keep(0x14ea508usize, "4c 8b ae 40 01 00 00", "GUI focus before mouse dispatch").uses(&[FOCUS]),
+        Point::keep(0x14e9c28usize, "48 2b 86 88 01 00 00", "GUI event listener vector").uses(&[INPUT_LISTENERS]),
+        Point::keep(0x14e9c1eusize, "48 8b 86 90 01 00 00", "GUI event listener end").uses(&[INPUT_LISTENERS + 8]),
+    ];
+    all.extend(caret::points());
+    all.extend(events::points());
+    all.extend(dimensions::points());
+    all.extend(drag::points());
+    all.extend(pointer::points());
+    all.extend(scroll::points());
+    all
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wheel {
+    Pass,
+    World,
+    Handled,
+    Scrolled,
+}
+
+/// Only valid for the duration of one scheduler turn. Hit and owner vectors
+/// can move on every geometry change; never keep their contents across calls.
+struct Scene {
+    manager: usize,
+    scene: usize,
+    gui_cursor: GuiPos,
+}
+
+impl Scene {
+    fn capture(m: &Memory) -> Result<Option<Self>> {
+        if m.u8(m.at(OTHER_CAMERA))? != 0 {
+            return Ok(None);
+        }
+        let Some((manager, scene)) = native::scene(m)? else {
+            return Ok(None);
+        };
+        let Some(cursor) = game_cursor(m) else {
+            return Ok(None);
+        };
+        let scale = [f32::from_bits(m.u32(scene + CURSOR_SCALE_X)?), f32::from_bits(m.u32(scene + CURSOR_SCALE_Y)?)];
+        if !scale.iter().all(|v| v.is_finite() && *v > 0.) {
+            return Ok(None);
+        }
+        Ok(Some(Self { manager, scene, gui_cursor: cursor.to_gui(scale) }))
+    }
+
+    fn allows_input(&self, m: &Memory) -> Result<bool> {
+        Ok(m.u8(self.manager + INPUT_BLOCKED)? == 0 && m.u8(self.manager + EVENT_MODE)? == 0 && m.u8(self.manager + FILTER_OWNERS)? == 0)
+    }
+
+    fn allows_wheel(&self, m: &Memory) -> Result<bool> {
+        // 0x14e9a70 invokes listeners both before and after dispatch.
+        // 0x14ea3d0 treats a wheel notch as a press and can release focus.
+        if !self.allows_input(m)? {
+            wheel_deferred("input mode");
+        } else if m.ptr(self.manager + FOCUS)? != 0 {
+            wheel_deferred("focus");
+        } else if m.ptr(self.manager + INPUT_LISTENERS)? != m.ptr(self.manager + INPUT_LISTENERS + 8)? {
+            wheel_deferred("input listeners");
+        } else {
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn hits(&self, m: &Memory) -> Result<Vec<usize>> {
+        containers::pointers(m, self.scene + native::HIT_LIST, 100_000)
+    }
+
+    fn owners(&self, m: &Memory) -> Result<Vec<usize>> {
+        containers::pointers(m, self.scene + native::OWNER_LIST, 100_000)
+    }
+
+    fn rebuild(&self, m: &Memory) -> Result<()> {
+        native::rebuild_lists(m, self.scene, None)
+    }
+
+    fn scroll(&self, m: &Memory, batch: &mut Option<scroll::Batch>, event: usize) -> Result<Wheel> {
+        if !self.allows_wheel(m)? {
+            return Ok(Wheel::World);
+        }
+        if batch.is_none() {
+            native::move_cursor(m, self.scene, self.gui_cursor)?;
+            *batch = scroll::Batch::capture(m, self)?;
+        }
+        match batch {
+            Some(batch) => batch.wheel(m, event),
+            None => Ok(Wheel::World),
+        }
+    }
+
+    fn advance(&self, m: &Memory, idler: usize, progress: &mut Progress) -> Result<()> {
+        // A wheel updates the hit list before dispatch. Remember a move even
+        // when it passes through the GUI and only the camera gets the notch.
+        let moved = native::cursor_changed(m, self.scene, self.gui_cursor)?;
+        events::process(m, idler, self, progress)?;
+        if progress.remaining == Remaining::World || !self.allows_input(m)? {
+            return Ok(());
+        }
+        if moved {
+            native::move_cursor(m, self.scene, self.gui_cursor)?;
+        }
+        if progress.remaining != Remaining::Camera {
+            progress.drag = drag::advance(m, self)?;
+        }
+        let blink = caret::advance(m, self);
+        if progress.drag != Drag::None || matches!(blink, Ok(true)) {
+            self.rebuild(m)?;
+        }
+        progress.caret = blink?;
+        if moved || progress.drag != Drag::None || progress.wheel != 0 {
+            progress.pointer = pointer::advance(m, self)?;
+        }
+        Ok(())
+    }
+}
+
+/// The scheduler holds both the presentation lock and a lease on this
+/// idler's prepared frame. No event or control address escapes that lease.
+pub fn interact(m: &Memory, idler: usize, modal: bool) -> Progress {
+    let mut progress = Progress::default();
+    if !main_owns_presentation() {
+        progress.remaining = Remaining::World;
+        return progress;
+    }
+    let result = (|| {
+        let order = super::live();
+        if !modal && order.with_input(|input| input.idle()) && order.with_registry(|registry| registry.ready_for_input()) {
+            if let Some(scene) = Scene::capture(m)? {
+                return scene.advance(m, idler, &mut progress);
+            }
+        }
+        if events::pending(m, idler)? {
+            progress.remaining = Remaining::World;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        progress.remaining = Remaining::World;
+        super::checked(Err(error));
+    }
+    progress
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_native::test_image::Object;
+
+    #[test]
+    fn a_wheel_with_focus_or_input_listeners_never_reaches_the_camera() {
+        let m = Memory { base: 0 };
+        let manager = Object::new(0x1a0);
+        let scene = Scene { manager: manager.at(), scene: 0, gui_cursor: GuiPos::new(5, 9) };
+        assert!(scene.allows_wheel(&m).unwrap());
+        // A retained empty vector has identical non-null begin and end.
+        manager.set(INPUT_LISTENERS, &8usize.to_le_bytes());
+        manager.set(INPUT_LISTENERS + 8, &8usize.to_le_bytes());
+        assert!(scene.allows_wheel(&m).unwrap());
+        for field in [INPUT_BLOCKED, FILTER_OWNERS, EVENT_MODE, FOCUS, INPUT_LISTENERS + 8] {
+            let old = m.u8(manager.at() + field).unwrap();
+            manager.set(field, &[1]);
+            // Neither the scene nor the event is valid: this must stop
+            // before even touching the hit list or starting dispatch.
+            assert_eq!(scene.scroll(&m, &mut None, 0).unwrap(), Wheel::World);
+            manager.set(field, &[old]);
+        }
+    }
+}

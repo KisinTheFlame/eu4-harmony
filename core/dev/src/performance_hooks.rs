@@ -5,6 +5,7 @@ use super::performance;
 use eu4_harmony_core_native::{hooks::Call, points::Point};
 use eu4_harmony_core_world as game;
 use eu4_harmony_remote::performance::{PerformanceAnswer, PerformanceRequest};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub fn answer(request: PerformanceRequest) -> game::GResult<PerformanceAnswer> {
     if !super::options::options().performance.enabled {
@@ -47,16 +48,28 @@ pub fn session_ended() {
     }
 }
 
+// Bound overlap to the native day itself. In particular, an end hook that
+// waits for the performance recorder must not extend the observed interval.
+static DAY_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn day_open() -> bool {
+    DAY_OPEN.load(Ordering::Acquire)
+}
+
 fn day_begins(call: &mut Call) {
     if performance::active() {
         match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::World::DATE) {
-            Ok(date) => performance::day_begins(date),
+            Ok(date) => {
+                performance::day_begins(date);
+                DAY_OPEN.store(true, Ordering::Release);
+            }
             Err(_) => performance::interruption("day date unavailable"),
         }
     }
 }
 
 fn day_ends(call: &mut Call) {
+    DAY_OPEN.store(false, Ordering::Release);
     if performance::active() {
         match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::World::DATE) {
             Ok(date) => performance::day_ends(date, call.faulted()),

@@ -209,6 +209,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &extension_actions::ExtensionActions,
         &extensions::Extensions,
         &windows::Windows,
+        &windows::Interaction,
         &repairs::Repairs,
         &quarantine::Quarantine,
         &font_growth::FontGrowth,

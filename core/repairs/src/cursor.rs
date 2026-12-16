@@ -21,6 +21,7 @@
 //! local autosaves calling `0x4708d0`).
 use eu4_harmony_core_base::{called_by_game, current_thread_role, main_thread, ThreadRole};
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::gui::{globals::INPUT as INPUT_GLOBAL, mouse_input::MOUSE_OBJECT as INPUT_MOUSE};
 use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
@@ -35,11 +36,6 @@ const MOUSE_CURSOR_INDEX: usize = 0xf0;
 const MOUSE_CURSORS: usize = 0x150;
 const CURSOR_COUNT: usize = 28;
 const CURSOR_TABLE_BYTES: usize = CURSOR_COUNT * 8;
-
-/// `CInput` global (`0x23494e8`) and its `CMouse*` field (`+0x8`), read by
-/// `0x470860` and `0x4708d0`.
-const INPUT_GLOBAL: usize = 0x23494e8;
-const INPUT_MOUSE: usize = 0x8;
 
 /// Global pointer to the last applied `HCURSOR` slot (`&mouse->cursors[idx]`),
 /// read and written only by `0x14c2dd9`, `0x14c2e07`, and `0x162e467`.

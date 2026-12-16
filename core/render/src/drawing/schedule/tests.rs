@@ -1,7 +1,7 @@
 use super::*;
 use eu4_harmony_core_base::settings::FrameRateLimit;
 use std::time::Duration;
-use windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_MOUSEMOVE, WM_MOUSEWHEEL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Work {
@@ -13,8 +13,6 @@ struct MockHost<'a> {
     turn: &'a Scheduler,
     clock: Instant,
     staged_active: bool,
-    l2_pending: bool,
-
     sim_busy: bool,
     next_turn: Access,
     last_begin: Option<bool>,
@@ -37,6 +35,7 @@ struct MockHost<'a> {
     wait_result: DeadlineWake,
     wait_calls: Vec<(Instant, MsgWakeMode)>,
     camera_state: Option<L1CameraState>,
+    progress: Option<Progress>,
     camera_state_reads: Cell<usize>,
     last_live_hit_test: Cell<Option<bool>>,
     camera_suppress_calls: Vec<bool>,
@@ -78,8 +77,6 @@ impl<'a> MockHost<'a> {
             turn,
             clock,
             staged_active: true,
-            l2_pending: false,
-
             sim_busy: true,
             next_turn: Access::Normal(None),
             last_begin: None,
@@ -102,6 +99,7 @@ impl<'a> MockHost<'a> {
             wait_result: DeadlineWake::Reached,
             wait_calls: Vec::new(),
             camera_state: Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false }),
+            progress: Some(Progress::default()),
             camera_state_reads: Cell::new(0),
             last_live_hit_test: Cell::new(None),
             camera_suppress_calls: Vec::new(),
@@ -118,7 +116,7 @@ impl<'a> MockHost<'a> {
             quiesce_inside_frame: false,
             prepared: 0,
             dispatched: None,
-            hints: GuiHintsSnapshot { blocks_wheel: false, edit_box_focused: false, cursor: Some(ClientCursor::new(100, 100)) },
+            hints: GuiHintsSnapshot { edit_box_focused: false, cursor: Some(ClientCursor::new(100, 100)) },
             events: Vec::new(),
         }
     }
@@ -141,7 +139,6 @@ impl FrameHost for MockHost<'_> {
 
     fn poll_world(&mut self, needs_frame: bool) -> Access {
         self.last_begin = Some(needs_frame);
-        self.l2_pending = false;
         match self.next_turn {
             Access::Normal(_) => {
                 self.dispatched = None;
@@ -151,13 +148,12 @@ impl FrameHost for MockHost<'_> {
         }
     }
     fn has_l2_pending(&self) -> bool {
-        self.l2_pending
+        false // Display requests are armed immediately.
     }
     fn is_sim_busy(&self) -> bool {
         self.sim_busy
     }
     fn request_l2_input(&mut self) {
-        self.l2_pending = true;
         self.events.push("request_l2_input");
     }
 
@@ -194,9 +190,9 @@ impl FrameHost for MockHost<'_> {
         r
     }
 
-    fn try_display(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
+    fn try_display<R: Default>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         if self.blocked {
-            return false;
+            return R::default();
         }
         self.events.push("acquire_l1_locks");
         self.l1_locks_held.set(true);
@@ -207,6 +203,18 @@ impl FrameHost for MockHost<'_> {
     }
     fn current_idler(&self) -> usize {
         self.current_idler
+    }
+    fn interact(&mut self, idler: usize) -> Option<Progress> {
+        assert_eq!(idler, self.current_idler);
+        assert!(self.l1_locks_held.get() && self.sim_busy);
+        if self.crossing_held.is_some() || !self.staged_active || self.main_draws {
+            return None;
+        }
+        self.events.push("interact");
+        if self.reset_at == Some("interact") {
+            self.turn.quiesce(self, true, DeferredCleanup::Keep);
+        }
+        self.progress
     }
     fn crossing_held_back(&self) -> Option<usize> {
         self.crossing_held
@@ -223,6 +231,7 @@ impl FrameHost for MockHost<'_> {
         self.screenshot_active
     }
     fn wait_for_l1_deadline(&mut self, until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake {
+        assert!(!self.l1_locks_held.get());
         self.wait_calls.push((until, wake_mode));
         self.events.push("wait_l1_deadline");
         self.wait_result
@@ -829,6 +838,170 @@ fn full_queue_still_classifies_l1_input_and_earns_a_deadline() {
 }
 
 #[test]
+fn a_pointer_delivered_between_staging_and_publication_waits_for_local_dispatch() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    let turn = Scheduler::new(t0);
+    let mut host = MockHost::new(&turn, t0);
+    let wheel = ForwardedInput { message: WM_MOUSEWHEEL, wparam: 0, lparam: 0, wheel_cursor: None, prepared_active: false, sim_can_yield: false, now: t0 };
+    turn.record_staged_draw(0x900);
+    assert_eq!(turn.on_forwarded_input(wheel), L2Request::None);
+    turn.native.take();
+    host.next_turn = Access::Display;
+    host.progress = Some(Progress { wheel: 1, scrolled: true, ..Default::default() });
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"interact"));
+    assert!(!host.events.contains(&"request_l2_input"));
+
+    turn.record_staged_draw(0x900);
+    assert_eq!(turn.on_forwarded_input(wheel), L2Request::None);
+    turn.native.take();
+    host.staged_active = false;
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"request_l2_input"));
+}
+
+#[test]
+fn wheel_and_drag_have_local_priority_over_frame_waits_and_a_full_device_queue() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let turn = Scheduler::new(t0);
+    let mut host = MockHost::new(&turn, t0);
+    host.next_turn = Access::Display;
+    host.drawing_full = true;
+    let wheel = ForwardedInput { message: WM_MOUSEWHEEL, wparam: 0, lparam: 0, wheel_cursor: None, prepared_active: true, sim_can_yield: true, now: t0 };
+    assert_eq!(turn.on_forwarded_input(wheel), L2Request::None);
+    host.progress = Some(Progress { wheel: 1, scrolled: true, ..Default::default() });
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.events.iter().filter(|e| **e == "interact").count(), 1);
+    assert!(!host.events.contains(&"request_l2_input"));
+    assert_eq!(host.submitted, 0);
+
+    host.clock += Duration::from_millis(1);
+    host.events.clear();
+    host.wait_result = DeadlineWake::MessageArrived;
+    assert_eq!(turn.on_forwarded_input(ForwardedInput { message: WM_MOUSEMOVE, wparam: 1, now: host.clock, ..wheel }), L2Request::None);
+    host.progress = Some(Progress { drag: Drag::Window, remaining: Remaining::Motion, ..Default::default() });
+    turn.step(&mut host, &cfg, 0x900);
+    assert_eq!(host.events, ["acquire_l1_locks", "interact", "release_l1_locks", "wait_l1_deadline"]);
+
+    host.clock += Duration::from_millis(20);
+    host.events.clear();
+    host.drawing_full = false;
+    host.progress = Some(Progress { drag: Drag::Scrollbar, remaining: Remaining::Motion, ..Default::default() });
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"reset_camera_dt"));
+    assert!(!host.events.contains(&"camera_l1"));
+    assert_eq!(host.submitted, 1);
+}
+
+#[test]
+fn a_blink_invalidates_the_gui_without_requesting_the_world() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    let turn = Scheduler::new(t0);
+    let mut host = MockHost::new(&turn, t0);
+    host.next_turn = Access::Display;
+    let progress = Progress { caret: true, ..Default::default() };
+    assert!(progress.changed());
+    host.progress = Some(progress);
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"interact"));
+    assert!(!host.events.contains(&"request_l2_input"));
+    assert_eq!(host.submitted, 1);
+}
+
+#[test]
+fn rejected_or_unavailable_pointer_input_stays_with_the_native_pass() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    for case in ["busy", "replaced", "crossing", "inactive", "inline", "mixed", "focus", "blocked", "drag", "hover"] {
+        let turn = Scheduler::new(t0);
+        let mut host = MockHost::new(&turn, t0);
+        host.next_turn = Access::Display;
+        let mut input =
+            ForwardedInput { message: WM_MOUSEWHEEL, wparam: 0, lparam: 0, wheel_cursor: None, prepared_active: true, sim_can_yield: true, now: t0 };
+        match case {
+            "busy" => host.blocked = true,
+            "replaced" => host.current_idler = 9,
+            "crossing" => host.crossing_held = Some(7),
+            "inactive" => host.staged_active = false,
+            "inline" => host.main_draws = true,
+            "mixed" => host.progress.as_mut().unwrap().remaining = Remaining::World,
+            "focus" => host.progress = None,
+            "blocked" => {
+                host.progress.as_mut().unwrap().remaining = Remaining::Camera;
+                host.camera_state.as_mut().unwrap().camera_blocked = true;
+            }
+            "drag" => {
+                input.message = WM_MOUSEMOVE;
+                input.wparam = 1;
+            }
+            "hover" => {
+                host.progress.as_mut().unwrap().pointer = true;
+                input.message = WM_MOUSEMOVE;
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(turn.on_forwarded_input(input), L2Request::None);
+        turn.step(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"request_l2_input"), "{case}");
+        if !matches!(case, "drag" | "hover") {
+            assert!(!host.camera_suppress_calls.contains(&false), "{case}");
+        }
+        if matches!(case, "busy" | "replaced" | "crossing" | "inactive" | "inline") {
+            assert!(!host.events.contains(&"interact"), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_native_suffix_cannot_be_retargeted_between_the_display_and_a_loan() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    for remaining in [Remaining::World, Remaining::Camera] {
+        let turn = Scheduler::new(t0);
+        let mut host = MockHost::new(&turn, t0);
+        host.next_turn = Access::Display;
+        host.progress.as_mut().unwrap().remaining = remaining;
+        host.camera_state.as_mut().unwrap().gui_blocks_wheel = remaining == Remaining::Camera;
+        host.camera_state.as_mut().unwrap().has_wheel = true;
+        let wheel = ForwardedInput { message: WM_MOUSEWHEEL, wparam: 0, lparam: 0, wheel_cursor: None, prepared_active: true, sim_can_yield: true, now: t0 };
+        assert_eq!(turn.on_forwarded_input(wheel), L2Request::None);
+        turn.step(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"request_l2_input"));
+
+        // Cursor moved back onto open map before the native world checkpoint.
+        host.events.clear();
+        host.progress = Some(Progress::default());
+        host.camera_state.as_mut().unwrap().gui_blocks_wheel = false;
+        turn.step(&mut host, &cfg, 0x900);
+        assert_eq!(host.camera_suppress_calls, [true, true]);
+        assert!(!host.events.contains(&"interact"));
+        assert!(!host.events.contains(&"request_l2_input"));
+
+        host.loan(&cfg);
+        turn.step(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"interact"));
+        assert_eq!(host.camera_suppress_calls, [true, true, false]);
+    }
+}
+
+#[test]
+fn a_reset_during_interaction_cannot_advance_the_retired_camera_or_submit_a_frame() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    let turn = Scheduler::new(t0);
+    let mut host = MockHost::new(&turn, t0);
+    host.next_turn = Access::Display;
+    host.reset_at = Some("interact");
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(host.events.contains(&"interact"));
+    assert_eq!(host.camera_state_reads.get(), 0);
+    assert_eq!(host.submitted, 0);
+}
+
+#[test]
 fn contention_does_not_block_the_window_and_earns_a_deadline() {
     let t0 = Instant::now();
     let turn = Scheduler::new(t0);
@@ -887,7 +1060,6 @@ fn l1_camera_routing_resets_dt_when_blocked_and_escalates_gui_wheel_and_edit_arr
     // GUI input stays in the native list. The display can still advance.
     host.events.clear();
     host.camera_suppress_calls.clear();
-    host.l2_pending = false;
     host.next_turn = Access::Display;
     host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
     turn.step(&mut host, &cfg, 0x900);
@@ -898,9 +1070,9 @@ fn l1_camera_routing_resets_dt_when_blocked_and_escalates_gui_wheel_and_edit_arr
     assert!(host.events.contains(&"draw_l1"));
 
     // 4. Held-back crossing with pending wheel resets camera dt and escalates to L2 without stepping camera.
+    turn.begin_native_input();
     host.events.clear();
     host.camera_suppress_calls.clear();
-    host.l2_pending = false;
     host.next_turn = Access::Display;
     host.crossing_held = Some(0x1234);
     host.camera_state = Some(L1CameraState { camera_blocked: false, gui_blocks_wheel: true, edit_box_focused: false, has_wheel: true, has_arrow: false });
@@ -911,6 +1083,7 @@ fn l1_camera_routing_resets_dt_when_blocked_and_escalates_gui_wheel_and_edit_arr
     assert!(host.camera_suppress_calls.is_empty());
 
     // 5. Arrow key with focused edit box suppresses camera events and requests L2 while busy.
+    turn.begin_native_input();
     host.crossing_held = None;
     host.events.clear();
     host.camera_suppress_calls.clear();

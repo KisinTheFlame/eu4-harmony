@@ -30,7 +30,7 @@ pub(super) const HIDE: usize = 0x15aead0;
 pub(super) const SET_ENABLED: GameFunction<2> = GameFunction::at(0xfaab30);
 /// A button's [`element::INPUT`] `(button, input, …)`, which hands the input
 /// to the elements' base `0x1592bd0` unless the button is disabled.
-const BUTTON_INPUT: usize = 0x15aefc0;
+pub(crate) const BUTTON_INPUT: usize = 0x15aefc0;
 
 /// The keys held down with a click, as bits.
 pub const MODIFIER_SHIFT: u32 = 1;

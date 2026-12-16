@@ -5,6 +5,8 @@
 
 /// Globals, by RVA.
 pub mod globals {
+    /// CInput, whose mouse is at [`super::mouse_input::MOUSE_OBJECT`].
+    pub const INPUT: usize = 0x23494e8;
     /// The GUI manager.
     pub const MANAGER: usize = 0x23494f0;
     /// A different camera suppresses the ordinary scene's input preparation.
@@ -22,6 +24,11 @@ pub mod classes {
     /// enable method and state.
     pub const BACKGROUND: usize = 0x1d954b0;
     pub const TEXT_BOX: usize = 0x1d8fd10;
+    /// The ordinary list root, separate from its input element.
+    pub const LIST_BOX: usize = 0x1d90ea0;
+    /// The prepared sprite node and the resource it uses to draw.
+    pub const IMAGE: usize = 0x1d9b568;
+    pub const IMAGE_TYPE: usize = 0x1d952d8;
     /// A text box's graphical node (`0x15f3b40`), which tracks truncation and
     /// hit-test geometry.
     pub const TEXT_RENDERER: usize = 0x1da1d40;
@@ -130,6 +137,8 @@ pub mod button {
 /// [`mouse_input::RELEASED`], or [`mouse_input::DOUBLE`] for a press that
 /// soon follows another), with which button, from which device.
 pub mod mouse_input {
+    /// The mouse object on CInput.
+    pub const MOUSE_OBJECT: usize = 0x8;
     pub const KIND: usize = 0x14;
     pub const BUTTON: usize = 0x18;
     pub const DEVICE: usize = 0x50;
@@ -175,6 +184,8 @@ pub mod callback {
 pub mod events {
     pub const RECORD: usize = 0x20;
     pub const POST: usize = 0x18;
+    /// Link in the idler's queue of input events.
+    pub const NEXT: usize = 0x60;
 }
 
 /// A window, [`classes::WINDOW`].
@@ -223,6 +234,7 @@ pub mod window_gui {
 
 /// A list box, in a window.
 pub mod list_box {
+    pub const LAYOUT: usize = 0xd8;
     pub const ELEMENT: usize = 8;
     pub const ELEMENT_CLASS: usize = 0x1d90fd8;
     pub const SHOW: usize = 0x1533224;
@@ -554,6 +566,8 @@ use crate::points::Point;
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*, *};
     vec![
+        Point::keep(0x831005usize, "4c 8d b9 08 12 00 00 49 8b 17", "in-game idler event list").uses(&[super::InGameIdler::EVENTS]),
+        Point::keep(0x109e83eusize, "48 8b 43 60 48 8b d8", "camera input event list next pointer").uses(&[events::NEXT]),
         Point::keep(TEXT_SET, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "text box setter"),
         // An edit box scaling its rectangle to pixels.
         Point::keep(
@@ -671,6 +685,9 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x10b55fcusize, "48 8d 05 15 2c ca 00 49 89 04 24 48 8d 05 ea 2b ca 00", "button and signal classes")
             .uses(&[classes::BUTTON, classes::SIGNAL]),
         Point::keep(0x1529d66usize, "48 8d 0d a3 5f 86 00", "text box class").uses(&[classes::TEXT_BOX]),
+        Point::method(classes::LIST_BOX, list_box::LAYOUT, 0x1531850, "list box layout method"),
+        Point::keep(0x15bd29cusize, "48 8d 05 c5 e2 7d 00", "GUI sprite node").uses(&[classes::IMAGE]),
+        Point::keep(0x156bab7usize, "48 8d 05 1a 98 82 00", "ordinary sprite type").uses(&[classes::IMAGE_TYPE]),
         Point::keep(0x80afc4usize, "48 8d 05 fd d0 4a 01", "callback class").uses(&[classes::CALLBACK]),
         Point::keep(0x1543feausize, "48 8d 05 bf e6 84 00", "window class").uses(&[classes::WINDOW]),
         Point::keep(0x1543ff4usize, "48 8d 05 d5 e9 84 00", "window interface class").uses(&[classes::WINDOW_GUI]),

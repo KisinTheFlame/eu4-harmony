@@ -133,6 +133,37 @@ fn input_survives_a_save_and_the_command_only_turn_until_the_first_checkpoint() 
 }
 
 #[test]
+fn a_display_request_arms_the_next_checkpoint_without_another_os_poll() {
+    let world = Executor::new();
+    let pres = Presentation::new();
+    assert!(world.submit_commands(SESSION));
+    let request = world.receive().unwrap().request;
+    assert_eq!(world.poll(false), Access::Display);
+    #[cfg(feature = "dev")]
+    let before = world.running_batch().unwrap();
+    world.request_from_display();
+    assert!(world.requested.load(Ordering::Acquire));
+    assert!(!world.pending_input());
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            pres.enter_simulation();
+            world.checkpoint(&pres);
+            pres.leave_simulation();
+        });
+        assert_ready(&world, true);
+        let Access::Interface(loan) = world.poll(false) else { panic!("missing loan") };
+        #[cfg(feature = "dev")]
+        assert!(world.running_batch().is_none());
+        world.begin_input_pass();
+        world.return_loan(loan);
+    });
+    #[cfg(feature = "dev")]
+    assert_ne!(before, world.running_batch().unwrap());
+    world.complete(request);
+    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
+}
+
+#[test]
 fn a_normal_input_pass_after_a_save_leaves_no_loan_for_the_next_batch() {
     let world = Executor::new();
     world.run_autosave(Box::new(|| {}), true);

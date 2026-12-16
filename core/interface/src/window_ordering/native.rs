@@ -7,7 +7,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     points::{GameFunction, Point},
 };
-use eu4_harmony_core_render::input::GameCursor;
+use eu4_harmony_core_render::input::{GameCursor, GuiPos};
 
 const WALK: GameFunction<5> = GameFunction::at(0x14dd7a0);
 const HITS: GameFunction<4> = GameFunction::at(0x14dda50);
@@ -27,11 +27,11 @@ use eu4_harmony_core_native::objects::{
         text_renderer::OWNER,
     },
 };
-const HIT_LIST: usize = 0x58;
-const OWNER_LIST: usize = 0x70;
+pub(super) const HIT_LIST: usize = 0x58;
+pub(super) const OWNER_LIST: usize = 0x70;
 const CURSOR: usize = 0x48;
 const PREPARED_CURSOR: usize = 0x50;
-const HIT_STATE: usize = 0x8f;
+pub(super) const HIT_STATE: usize = 0x8f;
 const CURRENT_HIT: usize = 0x130;
 pub(super) const ROOT: usize = 0x110;
 const WINDOW_NODE: usize = 0xa30;
@@ -430,7 +430,31 @@ fn top_owner_in_hit_list(m: &Memory, hit_list: usize) -> Result<Option<usize>> {
     Ok(None)
 }
 
-fn rebuild_lists(m: &Memory, scene: usize, manager_for_input_reset: Option<usize>) -> Result<()> {
+fn packed_cursor(cursor: GuiPos) -> u64 {
+    let [x, y] = cursor.xy();
+    u64::from((x as f32).to_bits()) | (u64::from((y as f32).to_bits()) << 32)
+}
+
+pub(super) fn cursor_changed(m: &Memory, scene: usize, cursor: GuiPos) -> Result<bool> {
+    Ok(m.u64(scene + PREPARED_CURSOR)? != packed_cursor(cursor))
+}
+
+/// The geometry of a prepared scene is still current. Only the pointer
+/// moved. Follow the hit-only pass at 0x14ea3d0, leaving owner eligibility
+/// and the previous hover for the next complete input pass.
+pub(super) fn move_cursor(m: &Memory, scene: usize, cursor: GuiPos) -> Result<bool> {
+    if !cursor_changed(m, scene, cursor)? {
+        return Ok(false);
+    }
+    let position = packed_cursor(cursor);
+    m.write(scene + CURSOR, &position.to_le_bytes())?;
+    clear(m, scene + HIT_LIST)?;
+    HITS.call(m, [scene, scene + DRAW_LIST, scene + CURSOR, scene + HIT_LIST])?;
+    m.write(scene + PREPARED_CURSOR, &position.to_le_bytes())?;
+    Ok(true)
+}
+
+pub(super) fn rebuild_lists(m: &Memory, scene: usize, manager_for_input_reset: Option<usize>) -> Result<()> {
     let saved_count = m.bytes(m.at(COUNT), 4)?;
     let result = (|| {
         for offset in [DRAW_LIST, HIT_LIST, OWNER_LIST] {
@@ -491,6 +515,37 @@ mod tests {
         append_all(&m, vector, &[0xaa, 0xbb]).unwrap();
         assert_eq!(header[1], begin + 2 * std::mem::size_of::<usize>());
         assert_eq!(&storage[..2], &[0xaa, 0xbb]);
+    }
+
+    #[test]
+    fn pointer_motion_uses_the_prepared_geometry_once_per_scaled_position() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        // Model one successful native hit by appending an entry through the
+        // vector's current end. A stale end, or a second walk, would leave
+        // a different marker in the buffer.
+        unsafe extern "C" fn collect(_: usize, draw: usize, position: usize, hits: usize) -> usize {
+            let m = Memory { base: 0 };
+            let end = m.ptr(hits + 8).unwrap();
+            let value = m.u64(position).unwrap() ^ m.u64(draw).unwrap();
+            m.write(end, &value.to_le_bytes()).unwrap();
+            m.write(hits + 8, &(end + 8).to_le_bytes()).unwrap();
+            0
+        }
+        let image = Image::new();
+        image.function(HITS.rva(), collect as *const ());
+        let m = image.memory();
+        let storage = Object::new(16);
+        let scene = Object::new(0x300).u64(HIT_LIST, storage.at() as u64).u64(HIT_LIST + 8, storage.at() as u64 + 8).u64(DRAW_LIST, 42);
+        let pos = GuiPos::new(-2, 9);
+        assert!(move_cursor(m, scene.at(), pos).unwrap());
+        let point = m.u64(scene.at() + PREPARED_CURSOR).unwrap();
+        assert_eq!(point as u32, (-2f32).to_bits());
+        assert_eq!((point >> 32) as u32, 9f32.to_bits());
+        assert_eq!(m.u64(storage.at()).unwrap(), point ^ 42);
+        scene.set(DRAW_LIST, &43u64.to_le_bytes());
+        assert!(!move_cursor(m, scene.at(), pos).unwrap());
+        assert_eq!(m.u64(storage.at()).unwrap(), point ^ 42);
+        assert_eq!(m.u64(storage.at() + 8).unwrap(), 0);
     }
 
     #[test]

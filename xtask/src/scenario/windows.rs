@@ -35,6 +35,9 @@ use std::{
 
 pub struct Windows;
 
+mod interaction;
+pub use interaction::Interaction;
+
 const LIFETIME_MOD: &str = "qa-windows";
 const ORDERING_MOD: &str = "qa-window-ordering";
 const CLEAN_SAVE: &str = "test-regular-1444";
@@ -124,30 +127,14 @@ impl Scenario for Windows {
         // in one launch (loading a saved game avoids the new-game startup_screen dialog).
         game.mods(vec![mod_path(ORDERING_MOD)]);
         game.restart()?;
-        let ui_scale = read_setting(&user.path().join("settings.txt"), "game_ui_scale")
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|&s| s > 0.25 && s <= 4.0)
-            .unwrap_or(1.0);
+        let ui_scale = window_scale(game)?;
         let _: Session = game.ask(&MenuRequest::Load { save: CLEAN_SAVE.into() })?;
         let () = game.ask(&TimeRequest::Pause {})?;
         answer_questions(game)?;
-        let ord_mark = Mark::of_extension(&user, ORDERING_MOD);
-        let reloaded: Reloaded = game.ask(&ExtensionRequest::Reload { id: ORDERING_MOD.into() })?;
-        game.check(reloaded.session, "qa-window-ordering reloaded without an active session")?;
-
         // 2a. Keyboard reverse open-order dispatch and non-activating text refresh.
-        wait_for_log(game, &ord_mark, ORDERING_MOD, "qa-window-ordering text and repeated open applied", Duration::from_secs(30))?;
-        press_key(game, "escape")?;
-        wait_for_log(game, &ord_mark, ORDERING_MOD, "qa-window-ordering last closed; first reopened", Duration::from_secs(20))?;
-        press_key(game, "escape")?;
-        wait_for_log(game, &ord_mark, ORDERING_MOD, "qa-window-ordering reopened first closed by Escape", Duration::from_secs(20))?;
-        press_key(game, "enter")?;
-        wait_for_log(game, &ord_mark, ORDERING_MOD, "qa-window-ordering keyboard passed", Duration::from_secs(20))?;
-        wait_for_log(game, &ord_mark, ORDERING_MOD, "qa-ordering-pointer ready", Duration::from_secs(20))?;
+        let ord_mark = open_pointer_windows(game)?;
 
-        // 2b. Pointer click activation without replay; wait briefly for hit lists.
-        std::thread::sleep(Duration::from_millis(500));
-        let _: Session = game.session()?;
+        // 2b. Pointer click activation without replay.
         // `ptr_first` sits at top_left offset (100, 140), button `activate` at (24, 90)
         // with size (109, 31): GUI center is (178.5, 245.5), scaled by game_ui_scale.
         let click_x = (178.5 * ui_scale).round() as u32;
@@ -418,6 +405,31 @@ fn course(game: &mut Game, name: &str, record: &mut Value) -> Played<()> {
     let _: Session = game.session()?;
     record["courses"].as_array_mut().expect("courses declared").push(json!(name));
     Ok(())
+}
+
+fn window_scale(game: &Game) -> Played<f64> {
+    Ok(read_setting(&game.user()?.path().join("settings.txt"), "game_ui_scale")
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|&s| s > 0.25 && s <= 4.0)
+        .unwrap_or(1.0))
+}
+
+fn open_pointer_windows(game: &mut Game) -> Played<Mark> {
+    let mark = Mark::of_extension(&game.user()?, ORDERING_MOD);
+    let reloaded: Reloaded = game.ask(&ExtensionRequest::Reload { id: ORDERING_MOD.into() })?;
+    game.check(reloaded.session, "qa-window-ordering reloaded without an active session")?;
+    wait_for_log(game, &mark, ORDERING_MOD, "qa-window-ordering text and repeated open applied", Duration::from_secs(30))?;
+    press_key(game, "escape")?;
+    wait_for_log(game, &mark, ORDERING_MOD, "qa-window-ordering last closed; first reopened", Duration::from_secs(20))?;
+    press_key(game, "escape")?;
+    wait_for_log(game, &mark, ORDERING_MOD, "qa-window-ordering reopened first closed by Escape", Duration::from_secs(20))?;
+    press_key(game, "enter")?;
+    wait_for_log(game, &mark, ORDERING_MOD, "qa-window-ordering keyboard passed", Duration::from_secs(20))?;
+    wait_for_log(game, &mark, ORDERING_MOD, "qa-ordering-pointer ready", Duration::from_secs(20))?;
+    // Opening the windows precedes building their first hit lists.
+    std::thread::sleep(Duration::from_millis(500));
+    let _: Session = game.session()?;
+    Ok(mark)
 }
 
 fn press_key(game: &mut Game, name: &str) -> Played<()> {

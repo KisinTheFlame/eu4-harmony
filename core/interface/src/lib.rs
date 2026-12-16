@@ -271,6 +271,7 @@ mod tests {
         let mut all = super::points();
         all.extend(eu4_harmony_core_render::points());
         all.extend(eu4_harmony_core_world::points());
+        all.extend(eu4_harmony_core_native::game_heap::points());
         all.extend(eu4_harmony_core_native::game_string::points());
         all.extend(eu4_harmony_core_native::objects::points());
         all

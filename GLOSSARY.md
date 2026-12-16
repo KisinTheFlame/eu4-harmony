@@ -183,11 +183,11 @@ A sensitive capability as a mod's manifest declares it. In this version the play
 _Avoid_: grant, right, access
 
 **Frame inside a day**:
-A whole frame (`is_normal = 0`) the game runs while a day is still being worked out. It executes no commands and draws no random numbers. With the simulation thread, the OS main thread runs one cooperatively when discrete input arrives (parking the simulation thread briefly at `0x769ea0`) to update the interface and stage the frame.
+A whole frame (`is_normal = 0`) the game runs while a day is still being worked out. It executes no commands and draws no random numbers. When input requires the world, the OS main thread can run one cooperatively to update the interface and stage the frame, parking the simulation thread briefly at `0x769ea0`.
 _Avoid_: inserted frame, nested frame
 
 **Simulation thread**:
-The framework thread that runs single-player daily updates (`CWorld::DailyUpdate`) and local autosaves off the OS main thread ([ADR simulation-runs-off-the-main-thread](docs/adr/2026-12-01-simulation-runs-off-the-main-thread.md)). The OS main thread handles the window, messages, input and interface updates. While a day is in progress it can record a new view of a prepared frame as the camera moves.
+The framework thread that runs single-player daily updates (`CWorld::DailyUpdate`) and local autosaves off the OS main thread ([ADR simulation-runs-off-the-main-thread](docs/adr/2026-12-01-simulation-runs-off-the-main-thread.md)). The OS main thread handles the window, messages, input and interface updates. While a day is in progress it can [update controls locally](docs/game/interface/window-input-refresh.md#interaction-during-a-day), move the camera and record a new view of a prepared frame.
 _Avoid_: worker thread (for the simulation thread)
 
 **Drawing thread**:

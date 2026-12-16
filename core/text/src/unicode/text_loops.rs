@@ -30,6 +30,24 @@ use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::objects::BitmapFont;
 
+/// Whether fitting and composing this caption can use only existing glyphs
+/// and no formatting or inline objects. Call while the UI owns the font.
+/// ASCII never requests a fill. Both button passes and single-line fitting
+/// step by whole characters, so a continuation byte cannot introduce markup.
+pub fn plain_caption_ready(font: usize, bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    plain_caption(text) && (text.is_ascii() || glyphs::resident(font, text.chars().filter(|c| !c.is_ascii()).map(u32::from)))
+}
+
+fn plain_caption(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || " .,-+()".contains(c)
+                || matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0x3001 | 0x3002 | 0xff08 | 0xff09 | 0xff0c | 0xff1a)
+        })
+}
+
 /// The glyph `font` draws for `c`.
 pub fn glyph(font: usize, c: char) -> *const Glyph {
     let table = font + BitmapFont::OWN_GLYPHS;
@@ -163,6 +181,20 @@ mod tests {
 
     fn record(x: u16) -> Glyph {
         Glyph { x, width: 12, height: 14, advance: 12, ..Default::default() }
+    }
+
+    #[test]
+    fn plain_captions_need_whole_characters_in_the_same_loaded_font() {
+        let font = 0x7100_0130;
+        assert!(plain_caption_ready(font, b"Select (1)"));
+        let label = "大国正 (1)";
+        assert!(plain_caption(label));
+        assert!(!plain_caption_ready(font, label.as_bytes()));
+        for text in ["中@ENG", "£x£", "¤", "§Y国", "¿中", "国{1}", "国\\n", "国\u{10}", "国\u{f0000}"] {
+            assert!(!plain_caption(text));
+        }
+        assert!(!plain_caption_ready(font, b"\x93"));
+        assert!(!plain_caption_ready(font, &label.as_bytes()[..2]));
     }
 
     #[test]

@@ -1,0 +1,101 @@
+use super::*;
+use eu4_harmony_core_native::{
+    objects::{campaign::functions::YES, gui::text_renderer::OWNER},
+    test_image::{Image, Object},
+};
+use eu4_harmony_core_render::input::GuiPos;
+
+fn listener(m: &Memory, receiver: &Object) -> Object {
+    Object::new(0x50).u64(0, m.at(DELEGATE) as u64).u64(RECEIVER, receiver.at() as u64).u64(CHANGED, m.at(TEXT_CHANGED) as u64)
+}
+
+pub(super) fn scrollbar(m: &Memory, callback: Object) -> Object {
+    let graphic = || {
+        Object::new(8).points_to(
+            0,
+            Object::new(0x188)
+                .u64(SET_NODE_POSITION, m.at(MOVE_NODE) as u64)
+                .u64(NODE_POSITION, m.at(NODE_ORIGIN) as u64)
+                .u64(dimensions::NODE_SIZE, m.at(dimensions::TILED_SIZE) as u64),
+        )
+    };
+    let button = || Object::new(0x298).u64(0, m.at(classes::BUTTON) as u64).points_to(native::BUTTON_NODE, graphic());
+    Object::new(0x700)
+        .u64(0, m.at(native::SCROLLBAR_CLASS) as u64)
+        .u64(BAR_INTERFACE, m.at(BAR_CLASS) as u64)
+        .u64(native::SCROLLBAR_CONTAINER, m.at(classes::CONTAINER) as u64)
+        .points_to(THUMB, Object::new(0x200).u64(0, m.at(classes::BACKGROUND) as u64).points_to(native::ATTACHED_NODE, graphic()))
+        .points_to(TRACK, Object::new(0x188).u64(0, m.at(TRACK_CLASS) as u64).points_to(TRACK_NODE, graphic()))
+        .points_to(DECREMENT, button())
+        .points_to(INCREMENT, button())
+        .list(LISTENERS, vec![(callback, false)])
+}
+
+#[test]
+fn each_scroll_change_must_only_update_its_own_control() {
+    let image = Image::new();
+    let m = image.memory();
+    let receiver = Object::new(0x100);
+    let callback = listener(m, &receiver);
+    let first = Object::new(0x18).u64(list::ITEM, callback.at() as u64);
+    let bar = Object::new(0xe0).u64(LISTENERS, first.at() as u64);
+    let accepted = || own_listener(m, bar.at(), receiver.at(), m.at(TEXT_CHANGED)).unwrap();
+    assert!(accepted());
+    assert!(!own_listener(m, bar.at(), receiver.at(), m.at(LIST_CHANGED)).unwrap());
+    for offset in [ADJUSTMENT, VALUE_CALLBACK] {
+        callback.set(offset, &[1]);
+        assert!(!accepted());
+        callback.set(offset, &[0]);
+    }
+    first.set(list::NEXT, &first.at().to_le_bytes());
+    assert!(!accepted());
+}
+
+// The test's wheel handler consumes a hit even at its last step.
+extern "system" fn scroll_once(owner: usize, event: usize) {
+    let m = Memory { base: 0 };
+    if m.u8(owner + native::HIT_STATE) == Ok(1) {
+        let Ok(bar) = m.ptr(owner + text_box::SCROLLBAR) else { return };
+        let _ = m.write(bar + BAR_VALUE, &1f32.to_le_bytes());
+        let _ = m.write(event + native::HANDLED, &1u16.to_le_bytes());
+    }
+}
+
+#[test]
+fn wheel_keeps_the_native_hover_state_and_stops_at_the_first_consumer() {
+    let image = Image::new();
+    let m = image.memory();
+    image
+        .u64(classes::TEXT_BOX, m.at(YES) as u64)
+        .u64(classes::TEXT_BOX + 8, m.at(0x15528d0usize) as u64)
+        .u64(classes::TEXT_BOX + DISPATCH, m.at(ELEMENT_INPUT) as u64)
+        .function(TEXT_WHEEL.rva(), scroll_once as *const ());
+    let manager = Object::new(0x200);
+    let control =
+        || Object::new(0x210).u64(0, m.at(classes::TEXT_BOX) as u64).i32(0x60, -1).u64(0xb8, manager.at() as u64).u8(element::VISIBLE, 1).u8(TEXT_MASK, 1);
+    let target = control();
+    let front = control();
+    let lower = Object::new(0x120).u64(OWNER, target.at() as u64).u64(0, m.at(classes::TEXT_RENDERER) as u64);
+    let upper = Object::new(0x120).u64(OWNER, front.at() as u64);
+    let bar = scrollbar(m, listener(m, &target));
+    target.set(text_box::SCROLLBAR, &bar.at().to_le_bytes());
+    target.set(text_box::RENDERER, &lower.at().to_le_bytes());
+    let nodes = Object::new(0x80).vector(native::HIT_LIST, &[lower.at() as u64, upper.at() as u64]);
+    let scene = Scene { manager: manager.at(), scene: nodes.at(), gui_cursor: GuiPos::new(0, 0) };
+    let event = Object::new(0x58);
+    // The upper control cannot inherit the lower control's listener.
+    front.set(text_box::SCROLLBAR, &bar.at().to_le_bytes());
+    let batch = Batch::capture(m, &scene).unwrap().unwrap();
+    assert_eq!(batch.wheel(m, event.at()).unwrap(), Wheel::World);
+    assert_eq!(m.u16(event.at() + native::HANDLED).unwrap(), 0);
+    front.set(TEXT_IGNORES_WHEEL, &[1]);
+    for expected in [Wheel::Scrolled, Wheel::Handled] {
+        event.set(native::HANDLED, &[0, 0]);
+        assert_eq!(batch.wheel(m, event.at()).unwrap(), expected);
+        assert_eq!(m.u16(event.at() + native::HANDLED).unwrap(), 1);
+        assert_eq!(m.u8(target.at() + native::HIT_STATE).unwrap(), 0);
+    }
+    target.set(element::VISIBLE, &[0]);
+    event.set(native::HANDLED, &[0, 0]);
+    assert_eq!(batch.wheel(m, event.at()).unwrap(), Wheel::Pass);
+}

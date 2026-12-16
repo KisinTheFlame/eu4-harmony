@@ -145,6 +145,8 @@ native_object! {
         panel_buttons: usize @ 0x1198,
         /// Active map camera (`CCamera*`).
         camera: Option<Camera> @ 0x1200,
+        /// Native input events waiting for the GUI and map camera.
+        addr events @ 0x1208,
         /// Nonzero when returning to the main menu on the next frame.
         r#return: bool @ 0x12e9,
         /// Top-level in-game menu container window pointer.

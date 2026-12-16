@@ -41,7 +41,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::{functions::COUNTRY_NAME, Tag},
-        gui::window,
+        gui::{list_box::LAYOUT as LIST_BOX_LAYOUT, window},
         Province, ProvinceGeometry,
     },
     points::{Function, Point},
@@ -69,11 +69,8 @@ const BATTLE_SORT_COLUMN: usize = 0x3b0;
 const BATTLE_SORT_REVERSE: usize = 0x3b4;
 
 /// `listBoxType` (`0x1d90ea0`) display-list and layout offsets.
-const LIST_BOX_CLASS: usize = 0x1d90ea0;
 const LIST_BOX_HEAD: usize = 0xe0;
 const LIST_BOX_TAIL: usize = 0xe8;
-const LIST_BOX_LAYOUT: usize = 0xd8;
-const LIST_BOX_LAYOUT_FN: usize = 0x1531850;
 
 /// Doubly-linked node offsets in `[listbox + LIST_BOX_HEAD]`.
 const NODE_ITEM: usize = 0x00;
@@ -518,7 +515,6 @@ pub(super) fn points() -> Vec<Point> {
             "war overview participant list relink and layout",
         )
         .uses(&[NODE_PREV, NODE_NEXT, LIST_BOX_TAIL - LIST_BOX_HEAD, LIST_BOX_LAYOUT]),
-        Point::method(LIST_BOX_CLASS, LIST_BOX_LAYOUT, LIST_BOX_LAYOUT_FN, "list box layout method"),
         Point::keep(0x14981b2usize, "48 8d 81 58 02 00 00", "war participant item war-leader flag").uses(&[ITEM_IS_WAR_LEADER]),
         Point::keep(0x14981ceusize, "48 8d 41 30", "war participant item tag").uses(&[ITEM_TAG]),
         Point::keep(0x14982dfusize, "48 8d 8a 18 01 00 00", "war participant item war enthusiasm").uses(&[ITEM_WAR_ENTHUSIASM]),

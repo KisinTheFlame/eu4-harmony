@@ -2,6 +2,7 @@
 //! retained. Native calls run outside state borrows and candidate iteration.
 mod course;
 mod input;
+mod interaction;
 mod native;
 mod placement;
 mod registry;
@@ -10,6 +11,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
 use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
+pub use interaction::interact;
 use registry::Registry;
 pub use registry::{Identity, Owned};
 use std::{
@@ -22,6 +24,7 @@ use std::{
 
 static ORDERING_BROKEN_LOGGED: AtomicBool = AtomicBool::new(false);
 static ACTIVATION_BROKEN_LOGGED: AtomicBool = AtomicBool::new(false);
+const ELEMENT_INPUT: usize = 0x1552800;
 
 fn checked(result: Result<()>) {
     if let Err(error) = result {
@@ -359,6 +362,7 @@ fn batch_after(call: &mut Call) {
 pub fn points() -> Vec<Point> {
     let mut points = native::points();
     points.extend(placement::points());
+    points.extend(interaction::points());
     points.extend([
         Point::observe(
             0x14ea3d0usize,
@@ -385,7 +389,7 @@ pub fn points() -> Vec<Point> {
             Some(event_after),
         ),
         Point::observe(
-            0x1552800usize,
+            ELEMENT_INPUT,
             "48 89 74 24 18 48 89 7c 24 20 41 56 48 83 ec 20 83 7a 50 03",
             "native GUI accepted input",
             3,

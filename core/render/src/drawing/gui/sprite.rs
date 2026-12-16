@@ -8,9 +8,9 @@ use super::{
     Pose, Target, ICON, NO_OP, SPRITE,
 };
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::gui::classes::IMAGE_TYPE as TYPE;
 use eu4_harmony_core_native::points::Point;
 
-const TYPE: usize = 0x1d952d8;
 const REBUILD: usize = 0x156dd10;
 
 pub(super) fn points() -> Vec<Point> {
@@ -32,7 +32,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1558bc2, "48 8b 8f b0 01 00 00", "image sprite type").uses(&[0x1b0]),
         Point::keep(0x1558bf6, "8b 87 e8 01 00 00 89 81 60 02 00 00", "image opacity").uses(&[0x1e8]),
         Point::keep(0x1558c53, "48 8b 87 18 02 00 00", "image texture override").uses(&[0x218]),
-        Point::keep(0x156bab7, "48 8d 05 1a 98 82 00", "ordinary sprite type").uses(&[TYPE]),
         Point::method(TYPE, 0xb8, 0x156cab0, "ordinary sprite effect selection"),
         Point::method(TYPE, 0xe0, REBUILD, "refresh the ordinary sprite quad"),
         Point::keep(REBUILD, "48 8b c4 53 48 81 ec a0 00 00 00 44 8b 99 a8 00 00 00", "rebuild positions and UVs"),

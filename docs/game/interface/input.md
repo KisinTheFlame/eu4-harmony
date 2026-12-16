@@ -10,6 +10,14 @@ What remote control's input (docs/game/interface/input.md, I1) relies on. Addres
 - **The framework reads key state where the game does not**: a click on a button an extension bound, in a vanilla window or an extension window, carries the shift and ctrl held as it comes (`ui::modifiers`). `GetKeyState` follows the keys the thread's message queue has handed out, and a message handed to the window procedure directly never passes through the queue, so it sees the player's keys but not remote control's; the framework therefore adds the modifiers remote control has handed the game as held (`game::input::modifiers_held`). A modifier is pressed a frame before the click and let go a frame after it, and the game calls a button's click back while it updates the frame the button was let go in, before the next frame's steps are handed over, so the modifier is still held then (tried, [validation evidence](../../research/mechanics-evidence.md)).
 - **The speed keys** are the characters `+` and `-`: on a US keyboard shift and `=`, and `-`; or the keypad's plus and minus (tried). The `=` key alone does nothing.
 
+## The in-game event list
+
+The pump writes motion at `0x156a3a3` and wheel input at `0x156a494`. A desktop wheel event has source 0, kind 3, button 4 and a signed step of one. The idler's `0x81f9c0` passes the list at `idler+0x1208` to `0x836f10`, which copies the `0x58`-byte event into a `0x70`-byte node. A forwarded Windows message can wake the main thread before SDL has appended the corresponding event.
+
+The first scans in `0x830fd0` run **before** [GUI dispatch](window-activation.md#event-sources-and-the-single-event-seam). They include dismissal on release (`0x6e9370`), double-click handling (`0x1193b20`) and source 3 input (`0x15a28c0`). A later event can therefore change which window receives an earlier wheel event. Motion also feeds `0x10a87c0` on the graphical map.
+
+The ordinary mouse walk stops on any nonzero 16-bit mask at `event+0x54`. Bit 0 decides whether the GUI manager removes the event at `0x14e9d50`. The [camera](camera.md#mouse-wheel-zoom-and-gliding-read-2026-11-25) at `0x109e750` checks source and button before checking that mask. Leaving a handled wheel event in the list can still zoom the map. [Local scrolling](window-input-refresh.md#scrolling) must unlink each consumed node exactly once, update both neighbors, the endpoints and the count, and release the node with the game's allocator.
+
 ## Where the cursor is
 
 The game reads the cursor's position once a frame, in its input device's update (`0x162ddb0`, and `0x162e2d0`, which answers it unless `[0x233ff4f]`), through `0x14e5e50(point, full screen, borderless)`, which writes the position in pixels of the window's client area:

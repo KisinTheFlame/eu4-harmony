@@ -6,6 +6,60 @@
 //! depend on `dev`.
 use super::memory::Memory;
 
+/// Bound diagnostic volume even on a continuous stream of touchpad input.
+/// Reasons are fixed labels at the rejection sites, never names or text
+/// from controls. A rejected wheel remains in the game's own input queue.
+#[cfg(feature = "dev")]
+pub fn wheel_deferred(reason: &'static str) {
+    use std::{cell::RefCell, collections::BTreeMap};
+    thread_local! {
+        static COUNTS: RefCell<BTreeMap<&'static str, u64>> = const { RefCell::new(BTreeMap::new()) };
+    }
+    let count = COUNTS.with_borrow_mut(|counts| {
+        let n = counts.entry(reason).or_default();
+        *n += 1;
+        *n
+    });
+    if count.is_power_of_two() {
+        eu4_harmony_core_base::log!("drawing: wheel deferred to native input ({reason}, count={count})");
+    }
+}
+
+#[cfg(not(feature = "dev"))]
+#[inline(always)]
+pub fn wheel_deferred(_: &'static str) {}
+
+/// A native input pass can process more than one wheel event. A list at
+/// its limit can consume the wheel without changing the displayed rows.
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Default)]
+pub struct Interaction {
+    pub wheel: u32,
+    pub scrolled: bool,
+    pub dragged: bool,
+    pub pointer: bool,
+    pub caret: bool,
+}
+
+/// A command batch can cover several days, a day several loans, and a
+/// prepared interface several display refreshes. Check all three identities.
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct InteractionStart {
+    pub generation: u64,
+    pub day: u64,
+    pub batch: Option<u64>,
+    pub update: Option<u64>,
+    pub gui_tid: u32,
+    pub sim_tid: u32,
+}
+
+#[cfg(feature = "dev")]
+pub struct LocalFrame {
+    pub start: InteractionStart,
+    pub changes: Interaction,
+}
+
 /// The attribution of a finished frame travels with it to the device thread.
 /// Generation zero means the producer was outside a collection window.
 #[cfg(feature = "dev")]
@@ -13,6 +67,7 @@ use super::memory::Memory;
 pub struct SealedSubmission {
     pub generation: u64,
     pub update: Option<u64>,
+    pub local: Option<LocalFrame>,
 }
 
 #[cfg(not(feature = "dev"))]
@@ -46,7 +101,9 @@ pub struct DrawingProbes {
 pub struct PerformanceProbes {
     pub frame_prepared: fn(),
     pub frame_invalidated: fn(),
-    pub seal_submission: fn() -> SealedSubmission,
+    pub begin_interaction: fn() -> InteractionStart,
+    pub end_interaction: fn(InteractionStart, Interaction),
+    pub seal_submission: fn(bool) -> SealedSubmission,
     pub replay_begins: fn(),
     pub begin_sealed_submission: fn(SealedSubmission) -> Submission,
     pub submission_ends: fn(Submission, bool, bool),
@@ -160,12 +217,24 @@ pub fn drawing_frame_ends(watched: bool) {
 pub fn drawing_frame_ends(_watched: bool) {}
 
 #[cfg(feature = "dev")]
-pub fn seal_submission() -> SealedSubmission {
-    PERFORMANCE.get().map_or_else(SealedSubmission::default, |h| (h.seal_submission)())
+pub fn begin_interaction() -> InteractionStart {
+    PERFORMANCE.get().map_or_else(InteractionStart::default, |h| (h.begin_interaction)())
+}
+
+#[cfg(feature = "dev")]
+pub fn end_interaction(start: InteractionStart, changes: Interaction) {
+    if let Some(h) = PERFORMANCE.get() {
+        (h.end_interaction)(start, changes);
+    }
+}
+
+#[cfg(feature = "dev")]
+pub fn seal_submission(prepared_main: bool) -> SealedSubmission {
+    PERFORMANCE.get().map_or_else(SealedSubmission::default, |h| (h.seal_submission)(prepared_main))
 }
 #[cfg(not(feature = "dev"))]
 #[inline(always)]
-pub fn seal_submission() -> SealedSubmission {
+pub fn seal_submission(_prepared_main: bool) -> SealedSubmission {
     SealedSubmission
 }
 
@@ -191,7 +260,7 @@ pub fn begin_sealed_submission(_sealed: SealedSubmission) -> Submission {
 
 #[inline]
 pub fn submission_begins() -> Submission {
-    begin_sealed_submission(seal_submission())
+    begin_sealed_submission(seal_submission(false))
 }
 
 #[cfg(feature = "dev")]

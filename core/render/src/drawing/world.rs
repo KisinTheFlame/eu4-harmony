@@ -143,6 +143,16 @@ impl Executor {
         self.input.store(true, Ordering::Release);
     }
 
+    /// The display turn has already polled. A native-only event found
+    /// during its local pass should not miss the very next checkpoint.
+    pub(super) fn request_from_display(&self) {
+        let mut m = self.lock();
+        if m.drains == 0 && !matches!(m.slot, Slot::Stopped) {
+            self.request_input();
+            self.arm_loan(&mut m, false);
+        }
+    }
+
     /// A normal turn may submit the queued tick without touching the
     /// native event list. Only a native frame serves that input. New
     /// input during the pass can request another loan.
@@ -158,6 +168,15 @@ impl Executor {
 
     pub(super) fn busy(&self) -> bool {
         self.lock().slot.busy()
+    }
+
+    /// Identify one uninterrupted interval of command execution. Each
+    /// offered loan advances `next` even when the same request resumes.
+    /// A submission sample must never wait for a mailbox owner.
+    #[cfg(feature = "dev")]
+    pub(super) fn running_batch(&self) -> Option<u64> {
+        let m = self.mailbox.try_lock().ok()?;
+        (m.drains == 0 && matches!(m.slot, Slot::Running(Request { session: Some(_), .. }))).then_some(m.next)
     }
 
     /// An offered loan also signals progress, but still belongs to the
