@@ -2,7 +2,6 @@
 //! manager update here: it also invokes arbitrary listeners, releases focus
 //! and sweeps nodes whose owners are still in the prepared vectors.
 mod caret;
-mod dimensions;
 mod drag;
 mod events;
 mod pointer;
@@ -45,7 +44,6 @@ pub(super) fn points() -> Vec<Point> {
     ];
     all.extend(caret::points());
     all.extend(events::points());
-    all.extend(dimensions::points());
     all.extend(drag::points());
     all.extend(pointer::points());
     all.extend(scroll::points());

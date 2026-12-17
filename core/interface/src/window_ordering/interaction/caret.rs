@@ -1,12 +1,13 @@
 //! Advance only the edit box's native blink. The other half of the edit
 //! tick measures text and positions the IME, and belongs to normal input.
-use super::{dimensions, Scene, FOCUS};
+use super::{Scene, FOCUS};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::gui::{classes, edit_box, element, manager, text_renderer},
     points::{GameFunction, Point},
 };
+use eu4_harmony_core_render::drawing::resources::sprite::{self, Operation};
 
 const DISABLED: usize = 0x261;
 const SHOWN: usize = 0x270;
@@ -25,11 +26,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(CLOCK, 8, 0x15e4ea0, "start the caret timer"),
         Point::method(CLOCK, 0x10, 0x15e4ed0, "stop the caret timer"),
         Point::method(CLOCK, 0x28, 0x15e4f00, "elapsed caret time"),
-        Point::method(classes::IMAGE, 0x60, 0x15bd460, "show caret image"),
-        Point::method(classes::IMAGE, 0x68, 0x15bd500, "hide caret image"),
-        Point::method(classes::IMAGE, 0x70, 0x1148230, "caret image visibility"),
-        Point::method(classes::IMAGE, 0x168, 0x15ba180, "position caret image when shown"),
-        Point::method(classes::IMAGE, dimensions::NODE_SIZE, 0x15bd8b0, "caret image dimensions"),
     ]
 }
 
@@ -56,14 +52,7 @@ pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<bool> {
     let Some(edit) = focused(m, scene.manager)? else { return Ok(false) };
     let timer = m.ptr(edit + TIMER)?;
     let node = m.ptr(edit + edit_box::CARET_SPRITE)?;
-    if timer == 0 || m.ptr(timer)? != m.at(CLOCK) || node == 0 || m.ptr(node)? != m.at(classes::IMAGE) {
-        return Ok(false);
-    }
-    // The ordinary cursor is lazy. Show and Hide must balance its texture
-    // references under the presentation and texture locks. Exclude animated
-    // types whose load can rebuild effects and invoke animation callbacks.
-    let sprite = m.ptr(node + dimensions::IMAGE_SPRITE)?;
-    if sprite == 0 || m.ptr(sprite)? != m.at(classes::IMAGE_TYPE) || m.u64(sprite + dimensions::CACHED_SIZE)? == 0 || !dimensions::static_sprite(m, sprite)? {
+    if timer == 0 || m.ptr(timer)? != m.at(CLOCK) || !sprite::check(m, node, Operation::Blink)?.ready() {
         return Ok(false);
     }
     let before = m.u8(edit + SHOWN)?;
@@ -91,7 +80,7 @@ mod tests {
         image.function(BLINK.rva(), show as *const ());
         let m = image.memory();
         let sprite = Object::new(0x290).u64(0, m.at(classes::IMAGE_TYPE) as u64).u8(sprite_type::LAZY, 1).i32(sprite_type::TEXTURE, -1);
-        let node = Object::new(0x1c0).u64(0, m.at(classes::IMAGE) as u64).u64(dimensions::IMAGE_SPRITE, sprite.at() as u64);
+        let node = Object::new(0x1c0).u64(0, m.at(classes::IMAGE) as u64).u64(0x1b8, sprite.at() as u64);
         let edit = Object::new(0x280)
             .u64(0, m.at(classes::EDIT_BOX) as u64)
             .u8(element::VISIBLE, 1)
@@ -112,10 +101,7 @@ mod tests {
             edit.set(field, &[old]);
         }
         assert!(!advance(m, &scene).unwrap());
-        sprite.set(dimensions::CACHED_SIZE, &32usize.to_le_bytes());
-        sprite.set(dimensions::ANIMATIONS + 8, &152usize.to_le_bytes());
-        assert!(!advance(m, &scene).unwrap());
-        sprite.set(dimensions::ANIMATIONS + 8, &0usize.to_le_bytes());
+        sprite.set(0xa8, &32usize.to_le_bytes());
         assert!(advance(m, &scene).unwrap());
         assert!(!advance(m, &scene).unwrap());
     }

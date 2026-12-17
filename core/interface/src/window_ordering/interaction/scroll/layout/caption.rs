@@ -3,8 +3,7 @@
 //! runs. Inspect the saved caption and its actual font before entering layout.
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{memory::Memory, objects::TextTexture, points::Point};
-use eu4_harmony_core_render::drawing::caption_flag_ready;
-use eu4_harmony_core_text::unicode::{caption_bytes, caption_font, plain_caption_ready};
+use eu4_harmony_core_render::drawing::resources::{self, Readiness};
 
 const STYLE: usize = 0x1b0;
 const BUTTON_STYLE: usize = 0x1d9d850;
@@ -27,35 +26,12 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-/// Fitting skips all three bytes after '@' without recording a cut in
-/// them. Composition copies all three to the same word before wrapping.
-/// Check every tag, even those the final width might truncate away.
-fn supported(font: usize, label: &[u8], mut flag: impl FnMut([u8; 3]) -> Result<bool>) -> Result<bool> {
-    let mut pieces = label.split(|&byte| byte == b'@');
-    let plain = |text: &[u8]| text.is_empty() || plain_caption_ready(font, text);
-    if label.is_empty() || !plain(pieces.next().unwrap()) {
-        return Ok(false);
-    }
-    for piece in pieces {
-        let Some((letters, tail)) = piece.split_first_chunk::<3>() else { return Ok(false) };
-        if !letters.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') || !plain(tail) || !flag(*letters)? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Native activation runs before the display scene, under its texture locks.
-pub(super) fn ready(m: &Memory, node: usize) -> Result<bool> {
+pub(super) fn check(m: &Memory, node: usize) -> Result<Readiness> {
     let style = m.ptr(node + STYLE)?;
-    let graphics = m.ptr(node + TextTexture::GRAPHICS)?;
-    if style == 0 || m.ptr(style)? != m.at(BUTTON_STYLE) || m.i32(style + FRAMES)? <= 0 || graphics == 0 {
-        return Ok(false);
+    if style == 0 || m.ptr(style)? != m.at(BUTTON_STYLE) || m.i32(style + FRAMES)? <= 0 {
+        return Ok(Readiness::Native);
     }
-    let mut text = [0; 256];
-    let Some(label) = caption_bytes(m, node + TextTexture::LABEL, &mut text)? else { return Ok(false) };
-    let Some(font) = caption_font(m, graphics, node + TextTexture::FONT_NAME)? else { return Ok(false) };
-    supported(font, label, |letters| Ok(m.u8(node + TextTexture::FORMATTING)? != 0 && caption_flag_ready(m, font, letters)?))
+    resources::caption(m, node)
 }
 
 #[cfg(test)]
@@ -65,19 +41,6 @@ mod tests {
         objects::{BitmapFont, GraphicsContext, TextureEntry, TextureManager},
         test_image::Object,
     };
-
-    #[test]
-    fn flags_are_exact_three_byte_keys_between_whole_plain_runs() {
-        let known = |letters: [u8; 3]| Ok(matches!(&letters, b"ENG" | b"C00" | b"k_s"));
-        for text in ["Pick", "@ENG", "@C00@ENG", "The @k_s (1)", "@ENGPick"] {
-            assert!(supported(0, text.as_bytes(), known).unwrap(), "{text:?}");
-        }
-        for text in ["", "@", "@E", "@EN", "@E@ENG", "@EN@", "@ENG@", "@ENG@eng", "@ENG@BAD", "§Y@ENG", "@ENG£x£", "@ENG中"] {
-            assert!(!supported(0, text.as_bytes(), known).unwrap(), "{text:?}");
-        }
-        assert!(!supported(0, b"@\x93AB", |_| Ok(true)).unwrap());
-        assert!(!supported(0, b"@{1}", |_| Ok(true)).unwrap());
-    }
 
     #[test]
     fn no_flag_is_admitted_without_an_input_frame() {
@@ -106,10 +69,10 @@ mod tests {
         let node = caption("vic_18", "Pick");
         assert!(super::super::visual(&m, node.at()).unwrap());
         for text in ["@ENG", "My {x}", "£army£", "§Rred", "A\0@TAG", "Line\n2", "\\@", "$KEY$"] {
-            assert!(!ready(&m, caption("vic_18", text).at()).unwrap(), "{text:?}");
+            assert!(!check(&m, caption("vic_18", text).at()).unwrap().ready(), "{text:?}");
         }
-        assert!(!ready(&m, caption("missing", "Pick").at()).unwrap());
+        assert!(!check(&m, caption("missing", "Pick").at()).unwrap().ready());
         style.set(FRAMES, &0i32.to_le_bytes());
-        assert!(!ready(&m, node.at()).unwrap());
+        assert!(!check(&m, node.at()).unwrap().ready());
     }
 }

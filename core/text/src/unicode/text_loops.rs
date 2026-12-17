@@ -26,58 +26,9 @@
 //! has the character (control characters), as the loops expect.
 use super::fill;
 use super::glyphs::{self, Glyph};
-use eu4_harmony_core_base::{called_by_game, Result};
+use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_core_native::objects::BitmapFont;
-
-/// Whether fitting and composing this caption can use only existing glyphs
-/// and no formatting or inline objects. Call while the UI owns the font.
-/// ASCII never requests a fill. Both button passes and single-line fitting
-/// step by whole characters, so a continuation byte cannot introduce markup.
-pub fn plain_caption_ready(font: usize, bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else { return false };
-    plain_caption(text) && (text.is_ascii() || glyphs::resident(font, text.chars().filter(|c| !c.is_ascii()).map(u32::from)))
-}
-
-fn plain_caption(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || " .,-+()".contains(c) || chinese_caption_char(c))
-}
-
-fn chinese_caption_char(c: char) -> bool {
-    matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0x3001 | 0x3002 | 0xff08 | 0xff09 | 0xff0c | 0xff1a)
-}
-
-fn caption_scalars<'a>(titles: impl Iterator<Item = &'a [u8]> + 'a) -> impl Iterator<Item = u32> + 'a {
-    // Inspect at most 341 three-byte candidates. Skip an oversized title
-    // whole so even a mod's first title cannot crowd out all the others.
-    let mut remaining = 1024usize;
-    titles
-        .filter(move |title| {
-            let Some(left) = remaining.checked_sub(title.len()) else { return false };
-            remaining = left;
-            true
-        })
-        .flat_map(game_text::chars)
-        .filter_map(|(c, _)| chinese_caption_char(c).then_some(c as u32))
-}
-
-/// Main thread only, under the presentation lock. Four fills cover the
-/// measured cold banner set while bounding rasterization and uploads per
-/// scene. A failed fill never authorizes display. The caller still checks
-/// actual residency when the game chooses the text to compose.
-pub fn prepare_caption_glyphs<'a>(
-    titles: impl Iterator<Item = &'a [u8]> + 'a,
-    font: impl FnOnce() -> Result<Option<usize>>,
-    busy: impl Fn() -> bool,
-) -> Result<()> {
-    let mut scalars = caption_scalars(titles).peekable();
-    if scalars.peek().is_none() {
-        return Ok(());
-    }
-    let Some(font) = font()? else { return Ok(()) };
-    fill::prepare_glyphs(font, glyphs::missing(font, scalars, &mut [0; 4]), busy);
-    Ok(())
-}
 
 /// The glyph `font` draws for `c`.
 pub fn glyph(font: usize, c: char) -> *const Glyph {
@@ -212,31 +163,6 @@ mod tests {
 
     fn record(x: u16) -> Glyph {
         Glyph { x, width: 12, height: 14, advance: 12, ..Default::default() }
-    }
-
-    #[test]
-    fn prepare_only_supported_characters_in_whole_budgeted_titles() {
-        let oversized = "字".repeat(342);
-        let title = [b"@ENG\xa7Y".as_slice(), "大，辩".as_bytes(), b"\xa7!\x93", "¿😀".as_bytes()].concat();
-        let padding = vec![b'x'; 1024 - title.len() - 2];
-        let titles = [oversized.as_bytes(), &title, &padding, "国".as_bytes()];
-        assert!(caption_scalars(titles.into_iter()).eq("大，辩".chars().map(u32::from)));
-        prepare_caption_glyphs([b"@ENG\xa7Y".as_slice()].into_iter(), || panic!("no font lookup"), || panic!("no upload")).unwrap();
-        prepare_caption_glyphs(["大".as_bytes()].into_iter(), || Ok(None), || panic!("no upload")).unwrap();
-    }
-
-    #[test]
-    fn plain_captions_need_whole_characters_in_the_same_loaded_font() {
-        let font = 0x7100_0130;
-        assert!(plain_caption_ready(font, b"Select (1)"));
-        let label = "大国正 (1)";
-        assert!(plain_caption(label));
-        assert!(!plain_caption_ready(font, label.as_bytes()));
-        for text in ["中@ENG", "£x£", "¤", "§Y国", "¿中", "国{1}", "国\\n", "国\u{10}", "国\u{f0000}"] {
-            assert!(!plain_caption(text));
-        }
-        assert!(!plain_caption_ready(font, b"\x93"));
-        assert!(!plain_caption_ready(font, &label.as_bytes()[..2]));
     }
 
     #[test]

@@ -19,11 +19,14 @@
 //! Temporary glyphs (ADR built-in-unicode-module) take code points from U+F0000
 //! up for as long as one draw call runs, so text shaped as a whole can travel
 //! through the game's per-character code as ordinary characters.
+use super::font_device::Captions;
 pub use eu4_harmony_core_native::objects::text::{FontGlyph as Glyph, HighGlyph};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 
 /// The first code point temporary glyphs use.
@@ -54,9 +57,22 @@ struct Font {
     set: Option<Arc<Set>>,
     /// Glyphs added since, each kept where it is.
     added: HashMap<u32, Box<Glyph>>,
+    /// Only a system font can fill a missing glyph. A reload at the same
+    /// address must never inherit the previous font's pending requests.
+    generation: Option<NonZeroU64>,
+    page: Weak<Captions>,
 }
 
-static FONTS: LazyLock<RwLock<HashMap<usize, Font>>> = LazyLock::new(Default::default);
+impl Font {
+    fn system(page: Weak<Captions>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let generation = NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)).ok().and_then(NonZeroU64::new);
+        Self { set: Some(shared(Vec::new())), generation, page, ..Default::default() }
+    }
+}
+
+type Fonts = RwLock<HashMap<usize, Font>>;
+static FONTS: LazyLock<Fonts> = LazyLock::new(Default::default);
 /// Every set some font holds, by a hash of its glyphs.
 static SETS: LazyLock<Mutex<HashMap<u64, Vec<Weak<Set>>>>> = LazyLock::new(Default::default);
 /// Pre-parsed `.fnt` glyph sets cached by normalized virtual path so fonts
@@ -115,10 +131,8 @@ pub fn install_preparsed(font: usize, path: &str, entries: &[HighGlyph]) {
         }
     };
     let mut fonts = FONTS.write().unwrap_or_else(|e| e.into_inner());
-    let entry = fonts.entry(font).or_default();
-    entry.loading.clear();
-    entry.seen.clear();
-    entry.set = Some(set);
+    // No placements or requests from a former system page apply to this file.
+    fonts.insert(font, Font { set: Some(set), ..Default::default() });
 }
 
 /// Returns whether the glyphs currently stored for `font` match `entries`
@@ -157,41 +171,96 @@ pub fn insert(font: usize, scalar: u32, glyph: Glyph) -> bool {
     }
 }
 
-/// Check the loaded set without sealing a font, filling its page or
-/// borrowing any draw-local temporary glyphs. Loaded glyphs remain at the
-/// same address until the font is cleared or destroyed.
-pub(super) fn resident(at: usize, scalars: impl Iterator<Item = u32>) -> bool {
-    resident_in(&FONTS, at, scalars)
+/// A request outlives a presentation turn, never the identity of the font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GlyphRequest {
+    generation: NonZeroU64,
+    scalar: u32,
 }
 
-fn resident_in(fonts: &RwLock<HashMap<usize, Font>>, at: usize, scalars: impl Iterator<Item = u32>) -> bool {
-    missing_in(fonts, at, scalars, &mut [0]).is_some_and(|missing| missing.is_empty())
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptionGlyph {
+    Ready,
+    Missing,
+    Busy,
+    InvalidFont,
+    Unsupported,
 }
 
-/// Collect a bounded set of distinct misses under one read lock. Release
-/// it before filling any of them, since a fill writes this same table.
-pub(super) fn missing(at: usize, scalars: impl Iterator<Item = u32>, out: &mut [u32]) -> &[u32] {
-    missing_in(&FONTS, at, scalars, out).unwrap_or_default()
+/// Probe the non-ASCII characters of one caption under a single read lock.
+/// The caller owns the live bitmap font and parses formatting. Only collect
+/// requests locally in `missing`: it runs under that lock and a later
+/// unsupported character can still disqualify the entire caption.
+pub fn caption_glyphs(font: usize, scalars: impl Iterator<Item = char>, missing: impl FnMut(GlyphRequest)) -> CaptionGlyph {
+    caption_glyphs_in(&FONTS, font, scalars, missing)
 }
 
-fn missing_in<'a>(fonts: &RwLock<HashMap<usize, Font>>, at: usize, scalars: impl Iterator<Item = u32>, out: &'a mut [u32]) -> Option<&'a [u32]> {
-    let fonts = fonts.try_read().ok()?;
-    let font = fonts.get(&at)?;
-    let set = font.set.as_ref()?;
-    let mut count = 0;
-    if out.is_empty() {
-        return Some(out);
+fn caption_glyphs_in(fonts: &Fonts, at: usize, scalars: impl Iterator<Item = char>, mut missing: impl FnMut(GlyphRequest)) -> CaptionGlyph {
+    let Ok(fonts) = fonts.try_read() else { return CaptionGlyph::Busy };
+    let Some(font) = fonts.get(&at) else { return CaptionGlyph::InvalidFont };
+    let Some(set) = &font.set else { return CaptionGlyph::Busy };
+    let page = font.page.upgrade();
+    if font.generation.is_some() && page.is_none() {
+        return CaptionGlyph::InvalidFont;
     }
-    for scalar in scalars {
-        if set.get(scalar).is_none() && !font.added.contains_key(&scalar) && !out[..count].contains(&scalar) {
-            out[count] = scalar;
-            count += 1;
-            if count == out.len() {
-                break;
+    let pending = match &page {
+        Some(page) => match page.pending() {
+            Some(pending) => Some(pending),
+            None => return CaptionGlyph::Busy,
+        },
+        None => None,
+    };
+    let mut status = CaptionGlyph::Ready;
+    for scalar in scalars.map(u32::from) {
+        if !matches!(scalar, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0x3001 | 0x3002 | 0xff08 | 0xff09 | 0xff0c | 0xff1a) {
+            return CaptionGlyph::Unsupported;
+        }
+        if let Some(glyph) = font.added.get(&scalar) {
+            if pending.as_ref().is_some_and(|pending| pending(glyph)) {
+                status = CaptionGlyph::Busy;
+            }
+        } else if set.get(scalar).is_none() {
+            let Some(generation) = font.generation else { return CaptionGlyph::Unsupported };
+            missing(GlyphRequest { generation, scalar });
+            if status == CaptionGlyph::Ready {
+                status = CaptionGlyph::Missing;
             }
         }
     }
-    Some(&out[..count])
+    status
+}
+
+impl GlyphRequest {
+    /// The page lock pins the owner while drawing. Never hold the table
+    /// lock over rasterization or an upload. A failed write lock leaves
+    /// the glyph on the page for the next turn to pick up without redrawing.
+    pub(super) fn prepare(self, draw: impl FnOnce(usize, u32, &Arc<Captions>) -> Result<Glyph, CaptionGlyph>) -> CaptionGlyph {
+        self.prepare_in(&FONTS, draw)
+    }
+
+    fn prepare_in(self, fonts: &Fonts, draw: impl FnOnce(usize, u32, &Arc<Captions>) -> Result<Glyph, CaptionGlyph>) -> CaptionGlyph {
+        let (at, page) = {
+            let Ok(fonts) = fonts.try_read() else { return CaptionGlyph::Busy };
+            let Some((&at, font)) = fonts.iter().find(|(_, font)| font.generation == Some(self.generation)) else {
+                return CaptionGlyph::InvalidFont;
+            };
+            let Some(page) = font.page.upgrade() else { return CaptionGlyph::InvalidFont };
+            if font.added.contains_key(&self.scalar) {
+                return CaptionGlyph::Ready;
+            }
+            (at, page)
+        };
+        let glyph = match draw(at, self.scalar, &page) {
+            Ok(glyph) => glyph,
+            Err(reason) => return reason,
+        };
+        let Ok(mut fonts) = fonts.try_write() else { return CaptionGlyph::Busy };
+        let Some(font) = fonts.get_mut(&at).filter(|font| font.generation == Some(self.generation)) else {
+            return CaptionGlyph::InvalidFont;
+        };
+        font.added.entry(self.scalar).or_insert_with(|| Box::new(glyph));
+        CaptionGlyph::Ready
+    }
 }
 
 /// The glyph for a code point above 0xFF, or null when the font at `font`
@@ -222,9 +291,9 @@ pub fn get(at: usize, scalar: u32) -> *const Glyph {
 
 /// The font at `font` keeps none of the glyphs its file brought (the system
 /// font look draws them all); glyphs added after this are its own.
-pub fn clear(font: usize) {
+pub(super) fn clear(font: usize, page: Weak<Captions>) {
     let mut fonts = FONTS.write().unwrap_or_else(|e| e.into_inner());
-    fonts.insert(font, Font { set: Some(shared(Vec::new())), ..Default::default() });
+    fonts.insert(font, Font::system(page));
 }
 
 /// The font at `font` is being destroyed.
@@ -286,24 +355,80 @@ mod tests {
     }
 
     #[test]
-    fn resident_glyphs_require_the_same_loaded_font_without_waiting_for_a_writer() {
+    fn captions_distinguish_loading_missing_and_unsupported_glyphs_without_waiting() {
         let fonts = RwLock::new(HashMap::from([(1, Font::default())]));
-        let scalars = || "中国".chars().map(u32::from);
-        assert!(!resident_in(&fonts, 1, scalars()));
-        assert_eq!(missing_in(&fonts, 1, scalars(), &mut [0; 2]), None);
+        let probe = |text: &str| caption_glyphs_in(&fonts, 1, text.chars(), |_| panic!("no fill on a bitmap page"));
+        assert_eq!(probe("中"), CaptionGlyph::Busy);
+        assert_eq!(caption_glyphs_in(&fonts, 2, "中".chars(), |_| unreachable!()), CaptionGlyph::InvalidFont);
         {
             let mut entries = fonts.write().unwrap();
-            let font = entries.get_mut(&1).unwrap();
-            font.set = Some(shared(vec![(0x4e2d, glyph(1))]));
-            assert!(!resident_in(&fonts, 1, scalars()));
-            assert_eq!(missing_in(&fonts, 1, scalars(), &mut [0; 2]), None);
+            entries.get_mut(&1).unwrap().set = Some(shared(vec![(0x4e2d, glyph(1))]));
+            assert_eq!(probe("中"), CaptionGlyph::Busy);
         }
-        assert!(!resident_in(&fonts, 1, scalars()));
-        fonts.write().unwrap().get_mut(&1).unwrap().added.insert(0x56fd, Box::new(glyph(2)));
-        assert!(resident_in(&fonts, 1, scalars()));
-        assert!(!resident_in(&fonts, 2, scalars()));
-        let titles = "中国辩辩太席售，".chars().map(u32::from);
-        assert_eq!(missing_in(&fonts, 1, titles, &mut [0; 4]).unwrap(), "辩太席售".chars().map(u32::from).collect::<Vec<_>>());
+        assert_eq!(probe("中"), CaptionGlyph::Ready);
+        for text in ["中国", "£", "¤", "§", "¿", "😀", "\u{f0000}"] {
+            assert_eq!(probe(text), CaptionGlyph::Unsupported);
+        }
+    }
+
+    fn request(fonts: &Fonts, at: usize) -> GlyphRequest {
+        let mut out = Vec::new();
+        assert_eq!(caption_glyphs_in(fonts, at, "国".chars(), |r| out.push(r)), CaptionGlyph::Missing);
+        out[0]
+    }
+
+    #[test]
+    fn a_busy_cache_retries_but_a_reloaded_font_cannot_take_the_request() {
+        let page = Arc::new(Captions::default());
+        let font = || Font::system(Arc::downgrade(&page));
+        let fonts = RwLock::new(HashMap::from([(1, font()), (2, font())]));
+        let first = request(&fonts, 1);
+        assert_eq!(request(&fonts, 1), first);
+        assert_ne!(request(&fonts, 2), first);
+        let mut reader = None;
+        let status = first.prepare_in(&fonts, |at, scalar, actual| {
+            assert!(Arc::ptr_eq(actual, &page));
+            assert_eq!((at, scalar), (1, '国' as u32));
+            reader = Some(fonts.read().unwrap());
+            Ok(glyph(1))
+        });
+        assert_eq!(status, CaptionGlyph::Busy);
+        drop(reader);
+        assert_eq!(request(&fonts, 1), first);
+        assert_eq!(first.prepare_in(&fonts, |_, _, _| Ok(glyph(1))), CaptionGlyph::Ready);
+        assert_eq!(first.prepare_in(&fonts, |_, _, _| unreachable!()), CaptionGlyph::Ready);
+        assert_eq!(caption_glyphs_in(&fonts, 1, "国".chars(), |_| unreachable!()), CaptionGlyph::Ready);
+        fonts.write().unwrap().insert(1, font());
+        assert_eq!(first.prepare_in(&fonts, |_, _, _| unreachable!()), CaptionGlyph::InvalidFont);
+        let second = request(&fonts, 1);
+        let status = second.prepare_in(&fonts, |_, _, _| {
+            fonts.write().unwrap().insert(1, font());
+            Ok(glyph(2))
+        });
+        assert_eq!(status, CaptionGlyph::InvalidFont);
+        assert_ne!(request(&fonts, 1), second);
+        drop(page);
+        assert_eq!(caption_glyphs_in(&fonts, 1, "国".chars(), |_| unreachable!()), CaptionGlyph::InvalidFont);
+    }
+
+    #[test]
+    fn shared_placements_wait_for_upload_without_hiding_later_unsupported_characters() {
+        use super::super::font_device::{Failures, Pixels, UPLOAD_TEST};
+
+        let _exclusive = UPLOAD_TEST.lock().unwrap();
+        let page = Arc::new(Captions::default());
+        let font = || Font::system(Arc::downgrade(&page));
+        let fonts = RwLock::new(HashMap::from([(1, font()), (2, font())]));
+        let pixels = Pixels::new(1, 0, 1, 1, vec![0; 4]).unwrap();
+        let _upload = Failures::default().reserve(pixels).unwrap().for_caption(&page).unwrap();
+        for at in [1, 2] {
+            let status = request(&fonts, at).prepare_in(&fonts, |_, _, _| Ok(glyph(1)));
+            assert_eq!(status, CaptionGlyph::Ready);
+            let probe = |text: &str| caption_glyphs_in(&fonts, at, text.chars(), |_| {});
+            assert_eq!(probe("国"), CaptionGlyph::Busy);
+            assert_eq!(probe("国中"), CaptionGlyph::Busy);
+            assert_eq!(probe("中国😀"), CaptionGlyph::Unsupported);
+        }
     }
 
     #[test]
@@ -342,7 +467,7 @@ mod tests {
         assert!(get(b, 0x5b57).is_null());
         assert_eq!(unsafe { *get(a, 0x5b57) }.x, 5);
         // Cleared, a font keeps only what it adds.
-        clear(c);
+        clear(c, Weak::new());
         assert!(get(c, 0x8bd5).is_null());
         assert!(insert(c, 0x8bd5, glyph(7)));
         assert_eq!(unsafe { *get(c, 0x8bd5) }.x, 7);

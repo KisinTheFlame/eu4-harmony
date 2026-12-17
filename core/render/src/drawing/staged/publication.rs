@@ -70,6 +70,12 @@ impl Publication {
         Some(next)
     }
 
+    /// Optional work runs both while sealing and after publication.
+    /// Never wait under a font page lock, including during a nested reset.
+    pub fn generation_is(&self, sequence: u64) -> bool {
+        self.0.try_lock().is_ok_and(|state| state.generation == sequence)
+    }
+
     pub fn owns(&self, draft: &Draft) -> bool {
         self.state().generation == draft.sequence
     }
@@ -143,7 +149,9 @@ mod tests {
     fn pending_capture_and_borrowed_readers_cannot_cross_a_reset_or_reused_address() {
         let frames = Publication::default();
         let old = frames.begin(6).unwrap();
+        assert!(frames.generation_is(old.sequence));
         frames.clear();
+        assert!(!frames.generation_is(old.sequence));
         assert!(!frames.stage(old));
         assert!(frames.stage(frames.begin(6).unwrap()));
         assert!(frames.current().is_none());
@@ -151,9 +159,11 @@ mod tests {
         frames.clear();
         assert!(frames.commit(draft).is_none());
         let first = frames.commit(frames.begin(6).unwrap()).unwrap();
+        assert!(frames.generation_is(first.data.sequence));
         let again = frames.acquire(6, None, false).unwrap();
         assert!(Arc::ptr_eq(&first.data, &again.data));
         let second = frames.commit(frames.begin(6).unwrap()).unwrap();
+        assert!(!frames.generation_is(first.data.sequence));
         assert!(!frames.valid(&first));
         assert!(!frames.retire(first.data.sequence, true));
         assert!(frames.valid(&second));

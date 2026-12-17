@@ -2,7 +2,7 @@
 //! the draws using them. Private pages still get immediate upload results:
 //! the font loader can roll back before replacing the game's bitmap page.
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use windows::core::Result;
 use windows::Win32::Foundation::{E_INVALIDARG, POINT, RECT};
 use windows::Win32::Graphics::Direct3D9::{IDirect3DDevice9, IDirect3DTexture9, D3DFMT_A8R8G8B8, D3DLOCKED_RECT, D3DPOOL_SYSTEMMEM, D3DVIEWPORT9};
@@ -55,6 +55,9 @@ pub(super) fn recording(device: &IDirect3DDevice9) -> Option<&'static Drawing> {
 const LIMIT: usize = 64 * 1024 * 1024;
 static RESERVED: AtomicUsize = AtomicUsize::new(0);
 static RETRY: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+pub(super) static UPLOAD_TEST: Mutex<()> = Mutex::new(());
 
 pub(super) fn retries_due() -> bool {
     RETRY.swap(false, Ordering::Acquire)
@@ -126,7 +129,35 @@ impl Pixels {
     }
 }
 
-struct Pending(Pixels);
+/// A page may be shared by several fonts. While an optional upload is in
+/// flight, none may bake its pixels into a persistent caption texture.
+/// The page owns this list. A new page at the same address gets a new list.
+#[derive(Default)]
+pub(super) struct Captions {
+    active: AtomicBool,
+    pending: Mutex<Vec<Slot>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Slot {
+    x: u32,
+    y: u32,
+}
+
+impl Captions {
+    // Leave room for several batches, even if the device stops replaying.
+    const LIMIT: usize = 64;
+
+    /// Take at most one lock per caption and none on an idle page.
+    pub fn pending(&self) -> Option<impl Fn(&super::glyphs::Glyph) -> bool + '_> {
+        let slots = if self.active.load(Ordering::Acquire) { Some(self.pending.try_lock().ok()?) } else { None };
+        Some(move |glyph: &super::glyphs::Glyph| {
+            glyph.width != 0 && glyph.height != 0 && slots.as_ref().is_some_and(|slots| slots.contains(&Slot { x: glyph.x.into(), y: glyph.y.into() }))
+        })
+    }
+}
+
+struct Pending(Pixels, Option<Weak<Captions>>);
 
 impl Pending {
     fn charge(pixels: &Pixels) -> usize {
@@ -155,7 +186,7 @@ impl Failures {
         RESERVED
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(cost).filter(|&bytes| bytes <= LIMIT))
             .map_err(|_| "too many outstanding font page writes".to_string())?;
-        Ok(Upload { pending: Pending(pixels), failures: self.clone() })
+        Ok(Upload { pending: Pending(pixels, None), failures: self.clone() })
     }
 
     /// Take the failures before reissuing them. Each entry gets at most
@@ -174,6 +205,27 @@ pub struct Upload {
 }
 
 impl Upload {
+    /// Register before submitting. Rejection leaves the page free to undo
+    /// the placement. The same pending write survives cancellation and retry.
+    pub(super) fn for_caption(mut self, page: &Arc<Captions>) -> eu4_harmony_core_base::Result<Self> {
+        let mut slots = page.pending.try_lock().map_err(|_| "caption uploads busy")?;
+        if slots.len() >= Captions::LIMIT {
+            return Err("too many pending caption uploads".into());
+        }
+        slots.push(Slot { x: self.pixels().x, y: self.pixels().y });
+        page.active.store(true, Ordering::Release);
+        self.pending.1 = Some(Arc::downgrade(page));
+        Ok(self)
+    }
+
+    fn succeeded(self) {
+        let Some(page) = self.pending.1.as_ref().and_then(Weak::upgrade) else { return };
+        let mut slots = page.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = Slot { x: self.pixels().x, y: self.pixels().y };
+        slots.retain(|&s| s != slot);
+        page.active.store(!slots.is_empty(), Ordering::Release);
+    }
+
     pub fn bytes(&self) -> usize {
         self.pending.0.data.capacity()
     }
@@ -195,6 +247,8 @@ impl Upload {
         let result = self.pixels().put(device, page, staging);
         if result.is_err() {
             self.failed();
+        } else {
+            self.succeeded();
         }
         result
     }
@@ -214,6 +268,7 @@ mod tests {
 
     #[test]
     fn outstanding_writes_keep_their_own_pixels_and_retry_only_on_their_page() {
+        let _exclusive = UPLOAD_TEST.lock().unwrap();
         let page = Failures::default();
         let next = Failures::default();
         let glyph = |x, byte| Pixels::new(x, 5, 2, 1, vec![byte; 8]).unwrap();
@@ -245,6 +300,41 @@ mod tests {
         drop(second);
         drop(round);
         drop(page);
+        assert_eq!(RESERVED.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn only_success_on_the_original_page_releases_a_caption_slot() {
+        let _exclusive = UPLOAD_TEST.lock().unwrap();
+        let failures = Failures::default();
+        let page = Arc::new(Captions::default());
+        let reserve = |page, x| failures.reserve(Pixels::new(x, 5, 1, 1, vec![0; 4]).unwrap()).unwrap().for_caption(page);
+        let glyph = super::super::glyphs::Glyph { x: 1, y: 5, width: 1, height: 1, ..Default::default() };
+        let first = reserve(&page, 1).unwrap();
+        assert!(page.pending().unwrap()(&glyph));
+        {
+            let _busy = page.pending.lock().unwrap();
+            assert!(page.pending().is_none());
+            assert!(reserve(&page, 2).is_err());
+        }
+        first.failed();
+        assert!(retries_due());
+        let retry = failures.take().next().unwrap();
+        assert!(page.pending().unwrap()(&glyph));
+        let replacement = Arc::new(Captions::default());
+        let next = reserve(&replacement, 1).unwrap();
+        retry.succeeded();
+        assert!(!page.pending().unwrap()(&glyph));
+        assert!(replacement.pending().unwrap()(&glyph));
+        let mut queued = vec![next];
+        for x in 2..=Captions::LIMIT as u32 {
+            queued.push(reserve(&replacement, x).unwrap());
+        }
+        assert!(reserve(&replacement, 100).is_err());
+        for upload in queued {
+            upload.succeeded();
+        }
+        assert!(!replacement.active.load(Ordering::Acquire));
         assert_eq!(RESERVED.load(Ordering::Relaxed), 0);
     }
 }

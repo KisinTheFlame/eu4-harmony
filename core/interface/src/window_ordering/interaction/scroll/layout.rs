@@ -3,22 +3,20 @@
 //! Only the presentation owner may walk this graph.
 mod caption;
 
-use super::{
-    super::dimensions::{self, CACHED_SIZE, IMAGE_SPRITE},
-    native,
-};
+use super::native;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     containers,
     memory::Memory,
     objects::{
-        gui::{classes, element, globals, list_box, sprite_type, text_box, window},
+        gui::{classes, element, globals, list_box, text_box, window},
         list, TextTexture,
     },
     points::Point,
 };
+use eu4_harmony_core_render::drawing::resources::sprite::{self, Operation};
 
-use classes::{IMAGE, IMAGE_TYPE, LIST_BOX as LIST_CLASS};
+use classes::LIST_BOX as LIST_CLASS;
 const ROWS: usize = 0xe0;
 const ROW_INDEX: usize = 0xf8;
 const INDEX_CLASS: usize = 0x1d90318;
@@ -34,9 +32,6 @@ const ON_SHOW: usize = 0x10b4b70;
 const SHOW_CONTEXT: usize = 0x2340088;
 const TRACK_SHOW: usize = 0x230;
 pub(super) const BUTTON_ATTACHMENT: usize = super::super::pointer::POPUP;
-const SHIELD: usize = 0x1d7e848;
-const SHIELD_TYPE: usize = 0x1d6ac00;
-const TEXTURE_PATH_LENGTH: usize = 0x80;
 
 // The window operation visitor also covers subwindows and seven associative
 // groups. Those can include other lists or controls with their own handlers.
@@ -75,11 +70,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x154e81b, "48 8b 85 80 06 00 00 48 2b 85 78 06 00 00", "visit window vector").uses(&[VECTORS[5]]),
         Point::keep(0x154e85b, "48 8b 85 b0 06 00 00 48 2b 85 a8 06 00 00", "visit window vector").uses(&[VECTORS[6]]),
         Point::keep(0x154e89b, "48 8b 85 70 07 00 00 48 2b 85 68 07 00 00", "visit window vector").uses(&[VECTORS[7]]),
-        Point::keep(0x13a8e26, "48 8d 05 1b 5a 9d 00", "row shield").uses(&[SHIELD]),
-        Point::keep(0x15bd49b, "48 39 87 80 00 00 00", "sprite with an explicit texture path").uses(&[TEXTURE_PATH_LENGTH]),
-        Point::keep(0x12329ee, "48 8d 05 0b 82 b3 00", "row shield type").uses(&[SHIELD_TYPE]),
-        Point::method(IMAGE_TYPE, 0x78, 0x156da40, "sprite size"),
-        Point::method(SHIELD_TYPE, 0x78, 0x1233dc0, "shield size"),
     ];
     points.extend(caption::points());
     for (slot, method) in ROW_METHODS {
@@ -91,29 +81,12 @@ pub(super) fn points() -> Vec<Point> {
 pub(super) fn visual(m: &Memory, node: usize) -> Result<bool> {
     let class = m.ptr(node)?;
     if class == m.at(TextTexture::CLASS) {
-        return caption::ready(m, node);
+        return Ok(caption::check(m, node)?.ready());
     }
     if class == m.at(classes::TEXT_RENDERER) {
         return Ok(true);
     }
-    if class != m.at(IMAGE) && class != m.at(SHIELD) {
-        return Ok(false);
-    }
-    let sprite = m.ptr(node + IMAGE_SPRITE)?;
-    let kind = m.ptr(sprite)?;
-    // Shield dimensions are stored directly. The ordinary size query can
-    // synchronously load and unload a texture when both dimensions are zero.
-    if kind != m.at(SHIELD_TYPE) && (kind != m.at(IMAGE_TYPE) || m.u64(sprite + CACHED_SIZE)? == 0) {
-        return Ok(false);
-    }
-    // Defer lazy graphics that are already cold at dispatch. Layout can
-    // still hide the last reference and show a later row with the same
-    // sprite, under the ordinary presentation and texture lock order.
-    if m.u8(sprite + sprite_type::LAZY)? != 1 {
-        return Ok(true);
-    }
-    Ok(dimensions::static_sprite(m, sprite)?
-        && (m.u32(sprite + sprite_type::SHOWN)? != 0 || m.i32(sprite + sprite_type::TEXTURE)? != -1 || m.ptr(sprite + TEXTURE_PATH_LENGTH)? == 0))
+    Ok(sprite::check(m, node, Operation::RowVisibility)?.ready())
 }
 
 fn child(m: &Memory, owner: usize) -> Result<bool> {
@@ -309,23 +282,9 @@ mod tests {
     }
 
     #[test]
-    fn reject_cold_dimensions_and_first_use_of_lazy_textures() {
-        let m = Memory { base: 0x140000000 };
-        let kind = Object::new(0x290).u64(0, m.at(IMAGE_TYPE) as u64).u8(sprite_type::LAZY, 1).i32(sprite_type::TEXTURE, -1).u64(TEXTURE_PATH_LENGTH, 20);
-        let image = Object::new(IMAGE_SPRITE + 8).u64(0, m.at(IMAGE) as u64).u64(IMAGE_SPRITE, kind.at() as u64);
-        assert!(!visual(&m, image.at()).unwrap());
-        kind.set(CACHED_SIZE, &20u32.to_le_bytes());
-        assert!(!visual(&m, image.at()).unwrap());
-        kind.set(sprite_type::SHOWN, &4u32.to_le_bytes());
-        assert!(visual(&m, image.at()).unwrap());
-        kind.set(dimensions::ANIMATIONS + 8, &16usize.to_le_bytes());
-        assert!(!visual(&m, image.at()).unwrap());
-    }
-
-    #[test]
     fn buttons_and_labels_cannot_dispatch_nested_controls() {
         let m = Memory { base: 0x140000000 };
-        let shield = Object::new(IMAGE_SPRITE + 8).u64(0, m.at(SHIELD) as u64).points_to(IMAGE_SPRITE, Object::new(0x290).u64(0, m.at(SHIELD_TYPE) as u64));
+        let shield = Object::new(0x1c0).u64(0, m.at(0x1d7e848usize) as u64).points_to(0x1b8, Object::new(0x290).u64(0, m.at(0x1d6ac00usize) as u64));
         let button = Object::new(native::BUTTON_NODE + 8).u64(0, m.at(classes::BUTTON) as u64).points_to(native::BUTTON_NODE, shield);
         let text = Object::new(text_box::SCROLLBAR + 8)
             .u64(0, m.at(classes::TEXT_BOX) as u64)

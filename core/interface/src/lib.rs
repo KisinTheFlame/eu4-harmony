@@ -290,6 +290,7 @@ mod tests {
     fn declared_for_tests() -> Vec<super::Point> {
         let mut all = super::points();
         all.extend(eu4_harmony_core_render::points());
+        all.extend((eu4_harmony_core_render::drawing::SPEED_UP.points)());
         all.extend(eu4_harmony_core_world::points());
         all.extend(eu4_harmony_core_native::game_heap::points());
         all.extend(eu4_harmony_core_native::game_string::points());

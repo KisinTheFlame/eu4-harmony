@@ -70,6 +70,8 @@ Static follow-up on 1.37.5 (2026-12-15). **Drawing formatted text can reach the 
 
 At `0x109a713` the game reads the first texture-coordinate row at page `+8`. Its length in eight-byte entries gives the column count. `0x109a722` divides the page-relative cell by that count and indexes a row (`0x18` bytes) and column. It also reads page dimensions at `+0x20/+0x24` (`0x109a761`). Page teardown passes the row vector to `0x1629e0` at `0x10c5f06` before freeing the page. `0x1629fa` reads the vector's end at `+8`. Local composition checks the actual row and column because the last row can be shorter.
 
+The ordinary branch copies the texture wrapper at page `+0` to `[rbp-0x58]` and passes the address of that slot to `[0x1fd11f0]` at `0x109ab62`. For [local input](window-input-refresh.md#interaction-during-a-day), the published flag supplies the country index. The [font check](../../../core/render/src/drawing/flags/font.rs) follows it through the current graphics context on each use. Only the selected page needs positive dimensions, a valid cell, a wrapper and a non-null [device texture](#dx9-resource-lifetime). A coordinate of zero is valid. A page address or a previous successful check cannot establish readiness after the atlas changes.
+
 The text tag, the country's own tag and the displayed country's tag have distinct roles.
 
 - The three-byte lookup at `0x109a3b7` uses 64 buckets in the manager. The uppercase byte sum selects the bucket. The data pointer and signed count are at `+0x148` and `+0x154`, with a stride of `0x18`. Within that bucket `0x286120` compares the original bytes in order. The first exact match supplies the packed tag. A miss supplies `0x002d2d2d` (`---`, index zero). Its signed 16-bit index selects the original country.
@@ -148,7 +150,7 @@ Each shared constant buffer holds only the most recent fill. Other paths use sep
 
 ### DX9 resource lifetime
 
-**Texture binding.** Both GUI paths pass pixel-stage flag 1 to `0x16d8560`. A null wrapper selects the fallback at renderer `+0xf8`. The bind reads only the COM texture at wrapper `+0` and the sRGB byte at `+8`, setting both even on a sampler cache hit. It does not retain the wrapper.
+**Texture binding.** Both GUI paths pass pixel-stage flag 1 to `0x16d8560`. A null wrapper selects the fallback at renderer `+0xf8`. The bind reads only the COM texture at wrapper `+0` and the sRGB byte at `+8`, both on a sampler change (`0x16d8385`) and on a sampler cache hit (`0x16d863a`). It does not retain the wrapper.
 
 **Pointers cached by the renderer.** A non-null sampler supplies the slot at sampler `+8`. When its pointer differs from the one at renderer `+0x140 + 8 × slot`, `0x16d8360` compares fields at `+0xc` through `+0x24` with the previous sampler if present. The renderer stores the new pointer for the next bind. Similarly, `0x16d5e00` caches the shader set pointer at `+0x108`. Temporary copies of these objects can leave stale pointers in the renderer.
 

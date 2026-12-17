@@ -6,6 +6,7 @@
 use super::{active, capture::Pattern};
 #[cfg(feature = "dev")]
 use super::{note, Use};
+use crate::drawing::resources::texture_ready;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::mid_hook::MidContext;
 use eu4_harmony_core_native::objects::{
@@ -102,7 +103,9 @@ pub(super) fn ready(m: &Memory, font: usize, atlas: usize) -> Result<bool> {
     }
     let pages = ValVec::<usize>::from_addr(graphics + FLAG_PAGES).unwrap();
     let Some(page) = pages.get(m, (index / per_page) as usize, containers::MOST)? else { return Ok(false) };
-    if page == 0 || m.ptr(page)? == 0 || m.i32(page + UV_WIDTH)? <= 0 || m.i32(page + UV_HEIGHT)? <= 0 {
+    // The page holds a wrapper. The sampler binds its first word, which
+    // can be null even with a complete coordinate grid.
+    if page == 0 || !texture_ready(m, page)? || m.i32(page + UV_WIDTH)? <= 0 || m.i32(page + UV_HEIGHT)? <= 0 {
         return Ok(false);
     }
     // The game divides by the first row's length before reading the
@@ -215,7 +218,13 @@ mod tests {
     fn the_flag_page_and_selected_coordinates_must_already_exist() {
         let m = Memory { base: 0x140000000 };
         let rows = Object::new(0x30).vector(0, &[0, 0]).vector(0x18, &[0]);
-        let page = Object::new(0x28).u64(0, 1).u64(UV_ROWS, rows.at() as u64).u64(UV_ROWS + 8, (rows.at() + 0x30) as u64).i32(UV_WIDTH, 2).i32(UV_HEIGHT, 2);
+        let wrapper = Object::new(8).u64(0, 1);
+        let page = Object::new(0x28)
+            .u64(0, wrapper.at() as u64)
+            .u64(UV_ROWS, rows.at() as u64)
+            .u64(UV_ROWS + 8, (rows.at() + 0x30) as u64)
+            .i32(UV_WIDTH, 2)
+            .i32(UV_HEIGHT, 2);
         let graphics =
             Object::new(FLAGS_PER_PAGE + 4).vector(FLAG_INDICES, &[258 << 32, 259]).vector(FLAG_PAGES, &[0, page.at() as u64]).i32(FLAGS_PER_PAGE, 256);
         let font = Object::new(INITIALIZED + 1)
@@ -236,7 +245,11 @@ mod tests {
         page.set(UV_WIDTH, &2i32.to_le_bytes());
         page.set(0, &0u64.to_le_bytes());
         assert!(!ready(&m, font.at(), 1).unwrap());
-        page.set(0, &1u64.to_le_bytes());
+        page.set(0, &wrapper.at().to_le_bytes());
+        wrapper.set(0, &0u64.to_le_bytes());
+        assert!(!ready(&m, font.at(), 1).unwrap());
+        wrapper.set(0, &2u64.to_le_bytes());
+        assert!(ready(&m, font.at(), 1).unwrap());
         rows.set(8, &m.ptr(rows.at()).unwrap().to_le_bytes());
         assert!(!ready(&m, font.at(), 1).unwrap());
         page.set(UV_ROWS + 8, &rows.at().to_le_bytes());

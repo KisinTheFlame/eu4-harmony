@@ -3,7 +3,7 @@
 //! invoke world providers. A display turn must never enter that interval,
 //! even if the pointer moved between the GUI hit list and the native hit.
 use super::{readiness, AlertTooltip, IDLER_TOOLTIPS, OTHER_CAMERA, UPDATE};
-use crate::drawing::{flags, interaction::Progress, main_owns_presentation, staged::WallClockDt};
+use crate::drawing::{flags, interaction::Progress, main_owns_presentation, resources, staged::WallClockDt};
 use crate::input::{FrameSize, GameCursor};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -91,8 +91,7 @@ impl Holder {
             return Ok(Self::Hidden);
         }
         let node = m.ptr(holder + super::WINDOW_GUI)?;
-        let wrapper = if node == 0 { 0 } else { m.ptr(node + TextTexture::TEXTURE)? };
-        Ok(if wrapper != 0 && m.ptr(wrapper)? != 0 { Self::Textured } else { Self::Untextured })
+        Ok(if node != 0 && resources::texture_ready(m, node + TextTexture::TEXTURE)? { Self::Textured } else { Self::Untextured })
     }
 }
 
@@ -318,7 +317,7 @@ mid_hook! {
             let Some(holder) = readiness::holder(&m, ctx.r13)? else { return Ok(false) };
             // This stack string is private to the suspended native call.
             let text = unsafe { game_string::text(ctx.rcx as *const u8) };
-            readiness::ready(&m, holder, text)
+            Ok(readiness::check(&m, holder, text)?.ready())
         }) {
             Exit::Compare
         } else {

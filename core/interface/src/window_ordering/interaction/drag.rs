@@ -1,6 +1,6 @@
 //! Continue an established background drag without dispatching another press,
 //! changing focus, or running a button's release and hover listeners.
-use super::{dimensions, native, pointer::STATE, scroll, Scene};
+use super::{native, pointer::STATE, scroll, Scene};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     containers,
@@ -12,7 +12,11 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
 };
-use eu4_harmony_core_render::drawing::{self, interaction::Drag};
+use eu4_harmony_core_render::drawing::{
+    self,
+    interaction::Drag,
+    resources::sprite::{self, Operation},
+};
 use std::cell::Cell;
 
 const ELEMENTS: usize = 0x110;
@@ -63,6 +67,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x15471f5usize, "4c 8b 80 58 01 00 00 48 8b 87 70 01 00 00", "window size and scene for drag").uses(&[WINDOW_SIZE, WINDOW_SCENE]),
         Point::method(classes::WINDOW, WINDOW_SIZE, GET_SIZE, "window drag size"),
         Point::method(classes::BACKGROUND, 0x2d0, 0x1571540, "window background dimensions"),
+        Point::method(classes::CONTAINER, 0x180, 0x1148120, "window container dimensions"),
+        Point::keep(0x1571540usize, "40 53 48 83 ec 20 48 8b 89 68 01 00 00 48 8b da 48 8b 01 ff 90 80 01 00 00", "background node dimensions")
+            .uses(&[native::ATTACHED_NODE, 0x180]),
         Point::method(classes::CONTAINER, 0x168, 0x15ba180, "move the window container"),
     ]
 }
@@ -226,7 +233,7 @@ fn movable_window(m: &Memory, scene: usize, bg: usize, root: usize) -> Result<bo
         && m.ptr(root + window::GUI)? == m.at(classes::WINDOW_GUI)
         && m.vslot(root, WINDOW_SIZE)? == m.at(GET_SIZE)
         && m.vslot(root, window::SET_POSITION)? == m.at(functions::SET_POSITION)
-        && dimensions::measured(m, m.ptr(bg + native::ATTACHED_NODE)?)?
+        && sprite::check(m, m.ptr(bg + native::ATTACHED_NODE)?, Operation::Measure)?.ready()
         && m.ptr(native::window_node(m, root)?)? == m.at(classes::CONTAINER))
 }
 

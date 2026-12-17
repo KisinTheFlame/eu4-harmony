@@ -4,8 +4,8 @@
 mod publication;
 use super::prepare::Completed;
 use super::{
-    animations, borders, crossings, direct1, flags, icons, interaction::Progress, map, prepare, slides, snapshot, straits, tooltip, vegetation, AlertTooltips,
-    DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
+    animations, borders, crossings, direct1, flags, icons, interaction::Progress, map, prepare, resources, slides, snapshot, straits, tooltip, vegetation,
+    AlertTooltips, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
@@ -210,7 +210,7 @@ trait PresentationSubs {
     fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()>;
     fn capture_flags(&mut self, draft: &mut Draft) -> Result<()>;
     fn same_flags(&mut self, frame: &Frame) -> Result<bool>;
-    fn capture_alerts(&mut self, idler: usize, sequence: u64) -> AlertTooltips;
+    fn capture_alerts(&mut self, draft: &Draft) -> AlertTooltips;
     fn same_alerts(&mut self, frame: &Frame) -> bool;
     fn superseded(&self) -> Option<&'static str>;
     fn submit(&mut self, frame: &Frame) -> Result<()>;
@@ -263,11 +263,9 @@ impl PresentationSubs for LiveSubs<'_> {
         frame.data.flags.unchanged(self.m, frame.idler())
     }
 
-    fn capture_alerts(&mut self, idler: usize, sequence: u64) -> AlertTooltips {
-        let alerts = AlertTooltips::capture(self.m, idler);
-        if super::main_owns_presentation() && super::drawing_on() {
-            tooltip::prepare_titles(self.m, idler, alerts.titles(sequence));
-        }
+    fn capture_alerts(&mut self, draft: &Draft) -> AlertTooltips {
+        let alerts = AlertTooltips::capture(self.m, draft.idler);
+        resources::publish(self.m, draft.sequence, &draft.flags, alerts.titles(draft.sequence), || tooltip::font(self.m, draft.idler));
         alerts
     }
 
@@ -512,6 +510,7 @@ fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut im
 
 fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_main: bool, reset_camera: impl FnOnce()) {
     frames.clear();
+    resources::reset();
     subs.clear_all_icons();
     subs.reset_tooltip();
     subs.clear_snapshot();
@@ -530,7 +529,12 @@ fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_mai
 /// Native submission rejected a list. Its resources cannot be reused.
 pub(super) fn invalidate() {
     FRAMES.clear();
+    resources::reset();
     snapshot::reset();
+}
+
+pub(super) fn resource_frame_current(sequence: u64) -> bool {
+    FRAMES.generation_is(sequence)
 }
 
 pub(super) fn is_active() -> bool {
@@ -567,7 +571,7 @@ fn interact_with(frames: &Publication, frame: &Frame, input: impl FnOnce(&AlertT
     }
     let progress = {
         let _flags = flags::activate_for_input(&frame.data.flags);
-        input(&frame.data.alerts)
+        resources::interact(frame.data.sequence, || input(&frame.data.alerts))
     };
     // A native setter may have pumped a reset. A surviving Arc keeps the
     // bytes alive but cannot authorize camera dispatch on a replaced scene.
@@ -634,7 +638,7 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
         if !frames.owns(&draft) {
             return Err("reset while capturing GUI flags".into());
         }
-        draft.alerts = subs.capture_alerts(idler, draft.sequence);
+        draft.alerts = subs.capture_alerts(&draft);
         if let Some(layer) = subs.superseded() {
             return Err(format!("{layer} changed during final capture"));
         }
@@ -815,7 +819,7 @@ mod tests {
         fn same_flags(&mut self, _: &Frame) -> Result<bool> {
             Ok(!self.flag_change)
         }
-        fn capture_alerts(&mut self, _: usize, _: u64) -> AlertTooltips {
+        fn capture_alerts(&mut self, _: &Draft) -> AlertTooltips {
             self.events.push("capture_alerts");
             AlertTooltips::default()
         }

@@ -16,7 +16,7 @@ pub(super) fn scrollbar(m: &Memory, callback: Object) -> Object {
             Object::new(0x188)
                 .u64(SET_NODE_POSITION, m.at(MOVE_NODE) as u64)
                 .u64(NODE_POSITION, m.at(NODE_ORIGIN) as u64)
-                .u64(dimensions::NODE_SIZE, m.at(dimensions::TILED_SIZE) as u64),
+                .u64(0x180, m.at(0x162edf0usize) as u64),
         )
     };
     let button = || Object::new(0x298).u64(0, m.at(classes::BUTTON) as u64).points_to(native::BUTTON_NODE, graphic());
@@ -51,14 +51,15 @@ fn each_scroll_change_must_only_update_its_own_control() {
     assert!(!accepted());
 }
 
-// The test's wheel handler consumes a hit even at its last step.
+// With a usable range the text handler consumes even a non-hit. Only
+// the hit branch may change the scrollbar.
 extern "system" fn scroll_once(owner: usize, event: usize) {
     let m = Memory { base: 0 };
     if m.u8(owner + native::HIT_STATE) == Ok(1) {
         let Ok(bar) = m.ptr(owner + text_box::SCROLLBAR) else { return };
         let _ = m.write(bar + BAR_VALUE, &1f32.to_le_bytes());
-        let _ = m.write(event + native::HANDLED, &1u16.to_le_bytes());
     }
+    let _ = m.write(event + native::HANDLED, &1u16.to_le_bytes());
 }
 
 #[test]
@@ -89,6 +90,12 @@ fn wheel_keeps_the_native_hover_state_and_stops_at_the_first_consumer() {
     assert_eq!(batch.wheel(m, event.at()).unwrap(), Wheel::World);
     assert_eq!(m.u16(event.at() + native::HANDLED).unwrap(), 0);
     front.set(TEXT_IGNORES_WHEEL, &[1]);
+    target.set(0x60, &0i32.to_le_bytes());
+    let ranked = Batch::capture(m, &scene).unwrap().unwrap();
+    assert!(!ranked.0[1].hit);
+    assert_eq!(ranked.wheel(m, event.at()).unwrap(), Wheel::Handled);
+    assert_eq!(m.u32(bar.at() + BAR_VALUE).unwrap(), 0);
+    target.set(0x60, &(-1i32).to_le_bytes());
     for expected in [Wheel::Scrolled, Wheel::Handled] {
         event.set(native::HANDLED, &[0, 0]);
         assert_eq!(batch.wheel(m, event.at()).unwrap(), expected);

@@ -11,7 +11,10 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::globals::COUNTRY_MANAGER;
 use eu4_harmony_core_native::points::Point;
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, MutexGuard,
+};
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = capture::points();
@@ -27,13 +30,15 @@ pub(super) struct Snapshot(Arc<Values>);
 
 #[derive(Default)]
 struct Scratch {
-    epoch: u64,
     spare: Option<Snapshot>,
     retry: bool,
 }
 
+// Revoke input without taking the scratch lock in a font or tooltip callback.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
 fn scratch() -> MutexGuard<'static, Scratch> {
-    static SCRATCH: Mutex<Scratch> = Mutex::new(Scratch { epoch: 0, spare: None, retry: false });
+    static SCRATCH: Mutex<Scratch> = Mutex::new(Scratch { spare: None, retry: false });
     SCRATCH.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -43,7 +48,8 @@ pub(super) fn pending() -> bool {
 
 pub(super) fn reset() {
     let mut state = scratch();
-    *state = Scratch { epoch: state.epoch.wrapping_add(1), ..Scratch::default() };
+    EPOCH.fetch_add(1, Ordering::Release);
+    *state = Scratch::default();
 }
 
 impl Snapshot {
@@ -51,10 +57,10 @@ impl Snapshot {
         if Arc::get_mut(&mut self.0).is_none() {
             self.0 = Arc::default();
         }
-        let epoch = scratch().epoch;
+        let epoch = EPOCH.load(Ordering::Acquire);
         let result = Arc::get_mut(&mut self.0).unwrap().capture(m, idler);
         let mut state = scratch();
-        if state.epoch != epoch {
+        if EPOCH.load(Ordering::Acquire) != epoch {
             return Err("GUI reset during flag capture".into());
         }
         state.retry = result.is_err();
@@ -66,6 +72,11 @@ impl Snapshot {
     pub(super) fn unchanged(&self, m: &Memory, idler: usize) -> Result<bool> {
         sample(m, idler, |current| current == self)
     }
+
+    /// During preparation the draft's values are not yet active for input.
+    pub(super) fn caption_flag_ready(&self, m: &Memory, font: usize, letters: [u8; 3]) -> Result<bool> {
+        self.0.caption_flag_ready(m, font, letters)
+    }
 }
 
 // Short-lived storage for inline draws and comparisons. Never use it
@@ -73,12 +84,12 @@ impl Snapshot {
 fn sample<T>(m: &Memory, idler: usize, use_values: impl FnOnce(&Snapshot) -> T) -> Result<T> {
     let (epoch, mut values) = {
         let mut state = scratch();
-        (state.epoch, state.spare.take().unwrap_or_default())
+        (EPOCH.load(Ordering::Acquire), state.spare.take().unwrap_or_default())
     };
     values.capture(m, idler)?;
     let result = use_values(&values);
     let mut state = scratch();
-    if state.epoch == epoch {
+    if EPOCH.load(Ordering::Acquire) == epoch {
         state.spare = Some(values);
     }
     Ok(result)
@@ -116,7 +127,7 @@ fn scope(values: Arc<Values>, draw: Draw) -> impl Drop {
     }
     let active = Active {
         values,
-        input_epoch: matches!(draw, Draw::Interaction).then(|| scratch().epoch),
+        input_epoch: matches!(draw, Draw::Interaction).then(|| EPOCH.load(Ordering::Acquire)),
         #[cfg(feature = "dev")]
         draw,
     };
@@ -136,7 +147,7 @@ fn input_values<T>(read: impl FnOnce(&Values) -> T) -> Option<T> {
         let active = state.as_ref()?;
         // A reset revokes new input, even while unwinding a nested draw.
         // Any in-flight font hook still has its owned bytes through active().
-        (active.input_epoch? == scratch().epoch).then(|| read(&active.values))
+        (active.input_epoch? == EPOCH.load(Ordering::Acquire)).then(|| read(&active.values))
     })
 }
 
@@ -146,9 +157,15 @@ pub(super) fn input_active() -> bool {
 
 /// Check the exact tag in the same frame the font hook will use in Show.
 /// A rejected caption leaves the entire input event with the world owner.
-pub fn caption_flag_ready(m: &Memory, font: usize, letters: [u8; 3]) -> Result<bool> {
-    let Some(atlas) = input_values(|values| values.caption_atlas(letters)).flatten() else { return Ok(false) };
-    font::ready(m, font, atlas)
+pub(super) fn caption_flag_ready(m: &Memory, font: usize, letters: [u8; 3]) -> Result<bool> {
+    input_values(|values| values.caption_flag_ready(m, font, letters)).unwrap_or(Ok(false))
+}
+
+impl Values {
+    fn caption_flag_ready(&self, m: &Memory, font: usize, letters: [u8; 3]) -> Result<bool> {
+        let Some(atlas) = self.caption_atlas(letters) else { return Ok(false) };
+        font::ready(m, font, atlas)
+    }
 }
 
 pub(super) fn inline(m: &Memory, idler: usize) -> Option<impl Drop> {
@@ -182,7 +199,6 @@ enum Use {
 
 #[cfg(feature = "dev")]
 fn note(kind: Use) {
-    use std::sync::atomic::{AtomicU64, Ordering};
     let Some(draw) = ACTIVE.with_borrow(|slot| slot.as_ref().map(|a| a.draw)) else { return };
     const KINDS: usize = Use::Shield as usize + 1;
     const DRAWS: usize = Draw::Interaction as usize + 1;

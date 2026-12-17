@@ -188,15 +188,9 @@ pub(super) fn enabled(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result
     Ok(map != 0 && m.u8(map + MAP_TOOLTIPS_ON)? != 0)
 }
 
-pub(super) fn prepare_titles<'a>(m: &Memory, idler: usize, titles: impl Iterator<Item = &'a [u8]> + 'a) {
-    let font = || {
-        let Some(holder) = readiness::holder(m, m.ptr(idler + IDLER_TOOLTIPS)?)? else { return Ok(None) };
-        readiness::font(m, holder)
-    };
-    // An optional upload must not wait for queue space under the page lock.
-    if let Err(e) = eu4_harmony_core_text::unicode::prepare_caption_glyphs(titles, font, crate::d3d9::stream::full) {
-        log_once!("drawing: alert title font unavailable: {e}");
-    }
+pub(super) fn font(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Option<usize>> {
+    let Some(holder) = readiness::holder(m, m.ptr(idler + IDLER_TOOLTIPS)?)? else { return Ok(None) };
+    readiness::font(m, holder)
 }
 
 pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {

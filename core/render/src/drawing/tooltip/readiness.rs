@@ -1,7 +1,7 @@
 //! Check the exact objects that the tooltip editor and the composed text
 //! node will use. Never call a provider or ask a font to load missing data.
 use super::{TOOLTIPS_WINDOW, WINDOW_GUI};
-use crate::drawing::caption_flag_ready;
+use crate::drawing::resources::{self, Readiness};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string, game_text,
@@ -12,7 +12,7 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
 };
-use eu4_harmony_core_text::unicode::{caption_font, plain_caption_ready};
+use eu4_harmony_core_text::unicode::caption_font;
 
 const OWNER: usize = 0x1d83788;
 const HOLDER: usize = 0x1d99230;
@@ -28,10 +28,6 @@ const EDITOR_LIMIT: usize = 1_000_000;
 const FIT_BUDGET: usize = 16 * 1024;
 const ACTIVE: usize = 0x120;
 const RECOMPOSE: usize = 0x2d8;
-const FONT_COLORS: usize = 0x980;
-const GLOBAL_COLORS: usize = 0x2358a60;
-// 0x15a0447 triples the byte index, doubles it and then scales by eight.
-const COLOR_SIZE: usize = 3 * 2 * 8;
 const COLOR: u8 = 0xa7;
 
 pub(super) fn points() -> Vec<Point> {
@@ -79,21 +75,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1537260, "44 0f b7 65 68 41 8b c6 99 44 2b e1", "subtract the reserve from the editor width").uses(&[editor::WIDTH]),
         Point::keep(0x1537280, "48 8b 8d 98 00 00 00 44 8b c3 44 0f b6 8d e4 00 00 00 48 8b 11 4c 8b 52 60 49 8b d7 41 ff d2", "fit a formatted prefix")
             .uses(&[editor::FONT, editor::FORMATTING]),
-        Point::keep(0x15a041b, "41 80 fa 21 75 22", "reset to the current font color"),
-        Point::keep(0x15a0443, "41 0f b6 c2 48 8d 0c 40 48 03 c9 49 8d 14 c9 80 ba 80 09 00 00 a7 74 28", "look up a color in the tooltip font")
-            .uses(&[FONT_COLORS]),
-        Point::keep(0x15a0483, "48 8d 15 d6 85 db 00 80 3c ca a7 74 22", "look up the global color before reporting a missing color").uses(&[GLOBAL_COLORS]),
-        Point::keep(
-            0x159b860,
-            "3c a7 75 0a ff c7 48 ff c3 e9 2b 01 00 00 3c 40 75 23 49 8b 07 83 c7 03 48 83 c3 03 49 8b cf ff 90 f8 00 00 00",
-            "measure color codes and three-byte flags",
-        ),
-        Point::keep(0x159b895, "3c a3 75 62", "measure a named inline icon"),
-        Point::keep(
-            0x159b8fb,
-            "3c a4 75 09 f3 0f 58 f7 e9 91 00 00 00 3c 7b 75 0e 83 c7 02 f3 41 0f 58 f0 48 83 c3 02 eb 7f",
-            "measure currency and key icons",
-        ),
     ]
 }
 
@@ -124,25 +105,28 @@ pub(super) fn font(m: &Memory, holder: usize) -> Result<Option<usize>> {
 
 /// The exact text the editor is about to receive, after the game's clock
 /// selected either the main text alone or the expanded tooltip.
-pub(super) fn ready(m: &Memory, holder: usize, text: &[u8]) -> Result<bool> {
+pub(super) fn check(m: &Memory, holder: usize, text: &[u8]) -> Result<Readiness> {
     let node = m.ptr(holder + WINDOW_GUI)?;
-    if m.u8(node + TextTexture::FORMATTING)? == 0 {
-        return Ok(false);
+    if text.len() > EDITOR_LIMIT || m.u8(node + TextTexture::FORMATTING)? == 0 {
+        return Ok(Readiness::Native);
     }
-    let Some(font) = font(m, holder)? else { return Ok(false) };
-    let check = |bytes: &[u8]| supported(m, font, bytes, |tag| caption_flag_ready(m, font, tag));
-    if !check(text)? || !wraps_safely(m, holder, font, text)? {
-        return Ok(false);
-    }
+    let Some(font) = font(m, holder)? else { return Ok(Readiness::Native) };
     // Even when 0x1415bf0 skips layout for unchanged text, showing the
     // holder can rebuild its previous texture from the saved node fields.
-    if m.u8(node + ACTIVE)? == 0 && m.u8(node + RECOMPOSE)? != 0 {
+    let hidden = if m.u8(node + ACTIVE)? == 0 && m.u8(node + RECOMPOSE)? != 0 {
         let graphics = m.ptr(holder + GRAPHICS)?;
-        return Ok(m.ptr(node + TextTexture::GRAPHICS)? == graphics
-            && caption_font(m, graphics, node + TextTexture::FONT_NAME)? == Some(font)
-            && check(&game_string::read(m, node + TextTexture::LABEL)?)?);
+        if m.ptr(node + TextTexture::GRAPHICS)? != graphics || caption_font(m, graphics, node + TextTexture::FONT_NAME)? != Some(font) {
+            return Ok(Readiness::Native);
+        }
+        Some(game_string::read(m, node + TextTexture::LABEL)?)
+    } else {
+        None
+    };
+    let resources = resources::tooltip(m, font, text, hidden.as_deref())?;
+    if resources.ready() && !wraps_safely(m, holder, font, text)? {
+        return Ok(Readiness::Native);
     }
-    Ok(true)
+    Ok(resources)
 }
 
 /// The editor (0x1537480) accepts the line up to LF if it fits. Otherwise,
@@ -225,46 +209,6 @@ fn fitted(m: &Memory, font: usize, width: u16, rest: &[u8]) -> Result<usize> {
     bytes[editor::FORMATTING] = 1;
     let string = [rest.as_ptr() as usize, 0, len, len];
     EDITOR_FIT_PREFIX.call(m, [editor.0.as_ptr() as usize, string.as_ptr() as usize])
-}
-
-/// 0x15a0410 reports a missing color to the log on its first use. Both
-/// tables use the color marker itself as the missing-entry sentinel.
-fn color_ready(m: &Memory, font: usize, code: u8, silent: impl FnOnce(u8) -> bool) -> Result<bool> {
-    let offset = usize::from(code) * COLOR_SIZE;
-    Ok(code == b'!'
-        || (code.is_ascii_alphanumeric() && (m.u8(font + FONT_COLORS + offset)? != COLOR || m.u8(m.at(GLOBAL_COLORS) + offset)? != COLOR || silent(code))))
-}
-
-/// The editor and the font see game text. Step over whole characters so
-/// continuation bytes cannot turn into color or icon markers. Icon width
-/// alone can load a sprite (0x109ad40), before the first pixel is drawn.
-fn supported(m: &Memory, font: usize, mut bytes: &[u8], mut flag: impl FnMut([u8; 3]) -> Result<bool>) -> Result<bool> {
-    while let Some((&first, rest)) = bytes.split_first() {
-        bytes = match first {
-            COLOR => match rest.split_first() {
-                Some((&code, tail)) if color_ready(m, font, code, |c| crate::drawing::HOOKS.get().is_some_and(|h| (h.missing_color_is_silent)(c)))? => tail,
-                _ => return Ok(false),
-            },
-            b'@' => {
-                let Some((tag, tail)) = rest.split_first_chunk::<3>() else { return Ok(false) };
-                if !tag.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') || !flag(*tag)? {
-                    return Ok(false);
-                }
-                tail
-            }
-            0xa3 | 0xa4 | b'{' | b'}' | b'$' => return Ok(false),
-            b'\n' | b'\r' | b' ' => rest,
-            byte if byte.is_ascii_graphic() => rest,
-            _ => {
-                let (character, tail) = bytes.split_at(game_text::len_at(bytes, 0));
-                if !plain_caption_ready(font, character) {
-                    return Ok(false);
-                }
-                tail
-            }
-        }
-    }
-    Ok(true)
 }
 
 #[cfg(test)]
@@ -385,19 +329,6 @@ mod tests {
     }
 
     #[test]
-    fn only_whole_game_codes_and_available_flags_reach_layout() {
-        let m = Memory { base: 0 };
-        let font = Object::new(FONT_COLORS + 256 * COLOR_SIZE);
-        let check = |label: &str| supported(&m, font.at(), &game_text::from_str(label), |tag| Ok(matches!(&tag, b"ENG" | b"C00"))).unwrap();
-        for text in ["", "§YYou have a free Advisor Slot§!", "§R-1.5%§!\n§G+2§!", "§W@ENG@C00§!"] {
-            assert!(check(text), "{text:?}");
-        }
-        for text in ["§", "§@ENG", "A\0@ENG", "@", "@EN", "@E\nG", "@ENG@FRA", "£gold£", "¤", "{1}", "$KEY$", "大"] {
-            assert!(!check(text), "{text:?}");
-        }
-    }
-
-    #[test]
     fn a_tooltip_needs_the_named_font_and_only_the_text_it_can_draw_now() {
         let image = test_image();
         let m = image.memory();
@@ -406,7 +337,7 @@ mod tests {
         let mut entry = [0; TextureEntry::SIZE / 8];
         entry[0] = page.at() as u64;
         let manager = Object::new(24).vector(TextureManager::ENTRIES, &entry);
-        let font = Object::new(FONT_COLORS + 256 * COLOR_SIZE).u64(0, m.at(BitmapFont::GAME_CLASS) as u64).string(BitmapFont::NAME, "vic_18");
+        let font = Object::new(BitmapFont::PAGE_INDEX + 4 + 0x3000).u64(0, m.at(BitmapFont::GAME_CLASS) as u64).string(BitmapFont::NAME, "vic_18");
         let graphics = Object::new(GraphicsContext::TEXTURE_MANAGER + 8)
             .points_to(GraphicsContext::TEXTURE_MANAGER, manager)
             .i32(0xdc, 1)
@@ -423,22 +354,11 @@ mod tests {
             .string(TextTexture::LABEL, "@ENG");
         holder.set(WINDOW_GUI, &node.at().to_le_bytes());
         let owner = Object::new(16).u64(0, m.at(OWNER) as u64).u64(TOOLTIPS_WINDOW, holder.at() as u64);
-        let can_show = |text: &[u8]| super::holder(m, owner.at()).unwrap().is_some_and(|holder| ready(m, holder, text).unwrap());
+        let can_show = |text: &[u8]| super::holder(m, owner.at()).unwrap().is_some_and(|holder| check(m, holder, text).unwrap().ready());
         assert!(can_show(b"England"));
-        let yellow = usize::from(b'Y') * COLOR_SIZE;
         let text = game_text::from_str("§YEngland§!");
-        font.set(FONT_COLORS + yellow, &[COLOR]);
-        image.i32(GLOBAL_COLORS + yellow, i32::from(COLOR));
-        assert!(!can_show(&text));
-        image.i32(GLOBAL_COLORS + yellow, 0);
         assert!(can_show(&text));
-        let missing = usize::from(b'D') * COLOR_SIZE;
-        font.set(FONT_COLORS + missing, &[COLOR]);
-        image.i32(GLOBAL_COLORS + missing, i32::from(COLOR));
-        assert!(!color_ready(m, font.at(), b'D', |_| false).unwrap());
-        assert!(color_ready(m, font.at(), b'D', |code| code == b'D').unwrap());
-        assert!(!color_ready(m, font.at(), b'@', |_| true).unwrap());
-        for delayed in ["@ENG", "§Dunknown§!", "缺字", "£gold£"] {
+        for delayed in ["@ENG", "§?unknown§!", "缺字", "£gold£"] {
             let expanded = game_text::from_str(&format!("§YEngland§!\n--------------\n{delayed}"));
             assert!(!can_show(&expanded));
             assert!(can_show(&text));

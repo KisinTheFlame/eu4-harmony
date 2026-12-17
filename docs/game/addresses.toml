@@ -4883,6 +4883,7 @@
 "0x109aa13" = { kind = "code", name = "original country predicate for the flag tint", notes = ["game/interface/gui-drawing.md"] }
 "0x109aa2c" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x109aa3e" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
+"0x109ab62" = { kind = "code", name = "bind the inline flag texture", notes = ["game/interface/gui-drawing.md"] }
 "0x109ac9c" = { kind = "code", name = "select inline flag emblem", notes = ["game/interface/gui-drawing.md"] }
 "0x109ad40" = { kind = "function", name = "resolve an inline text icon and load its sprite on demand", notes = ["game/interface/panel-entry-text.md"] }
 "0x109aff0" = { kind = "leaf", name = "horizontal advance for an inline country flag", notes = ["game/interface/gui-drawing.md"] }
@@ -7271,6 +7272,7 @@
 "0x15bd180" = { kind = "function", name = "submit the text mesh drawing", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md", "game/interface/message-button-drawing.md", "game/interface/movement-arrows.md", "game/interface/panel-entry-text.md"] }
 "0x15bd3f0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x15bd460" = { kind = "function", notes = ["game/interface/drawing-boundaries.md", "game/interface/main-menu.md", "game/interface/text-input.md"] }
+"0x15bd49b" = { kind = "code", name = "check the texture path before loading a lazy sprite on show", notes = ["game/interface/window-input-refresh.md"] }
 "0x15bd4ac" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15bd500" = { kind = "function", notes = ["game/interface/main-menu.md", "game/interface/text-input.md"] }
 "0x15bd540" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md"] }
@@ -7512,8 +7514,10 @@
 "0x16d8120" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/message-button-drawing.md"] }
 "0x16d82b0" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
 "0x16d8360" = { kind = "function", name = "bind a texture and apply changed pixel sampler states", notes = ["game/interface/gui-drawing.md"] }
+"0x16d8385" = { kind = "code", name = "read the device texture and sRGB flag when the sampler changes", notes = ["game/interface/gui-drawing.md"] }
 "0x16d8399" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x16d8560" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/interface/gui-drawing.md", "game/interface/rendering-architecture.md"] }
+"0x16d863a" = { kind = "code", name = "read the device texture and sRGB flag on a sampler cache hit", notes = ["game/interface/gui-drawing.md"] }
 "0x16d8820" = { kind = "function", name = "copy render target zero into a texture", notes = ["game/interface/rendering-architecture.md"] }
 "0x16d88c0" = { kind = "function", name = "copy between render target textures", notes = ["game/interface/rendering-architecture.md"] }
 "0x16d8990" = { kind = "function", name = "a function of the graphics back end's table", notes = ["game/program/world-interface-coupling.md"] }

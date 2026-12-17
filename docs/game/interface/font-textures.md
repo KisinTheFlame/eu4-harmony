@@ -125,6 +125,14 @@ The [page writer](../../../core/text/src/unicode/fill.rs) can fill a private pag
 - Main text submits its vertices every 0x48c of them (0x159afa0); the shared vertex buffer holds 1200 vertices.
 
 
+### Preparing glyphs for local input
+
+The [local input pass](window-input-refresh.md#resources-for-local-input) checks non-ASCII characters in the font's [loaded set and later additions](../../../core/text/src/unicode/glyphs.rs). It accepts U+3400–4DBF, U+4E00–9FFF, U+3001, U+3002, U+FF08, U+FF09, U+FF0C and U+FF1A. A bitmap font can supply an existing glyph. Only a system font can supply a missing one. The request identifies the font by generation and the character by Unicode scalar. A replacement font at the same address gets a different generation.
+
+[Preparation](../../../core/text/src/unicode/fill.rs) checks the generation and page identity again and uses nonblocking access to the page and font tables. It needs a published page, a recording device and room in the command stream. Contention or lack of page space can defer the work. The ordinary page growth rules apply. A failed write before submission undoes the placement. If the page accepts the glyph but the font table is busy, a retry can reuse its placement.
+
+A glyph can already have coordinates while its pixels are still queued. The [page](../../../core/text/src/unicode/font_device.rs) tracks up to 64 pending caption uploads by position across all fonts that share it. Local composition declines a glyph at a pending position until `UpdateSurface` succeeds. A [canceled command](../../../core/render/src/d3d9/fonts.rs) or failed copy keeps the position pending through the [page writer's retry](#threads). Growth preserves the list. A newly created page starts a fresh list even if its address is reused.
+
 ## Native texture formats and map-page appearance
 
 The engine format converter `0x16f9850` maps formats 1/2 to DXT1, 3/4 to DXT3, 5/6 to DXT5 and `0xb`/`0xc` to A8R8G8B8. These are format identifiers, not image addresses.

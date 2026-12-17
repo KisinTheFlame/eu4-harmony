@@ -55,10 +55,7 @@ fn a_held_drag_uses_the_live_cursor_once_and_drops_capture_on_release() {
         .u32(STATE, 1)
         .u64(HOST, root.at() as u64)
         .points_to(button::SIGNAL + signal::AFTER_LISTENERS, listener(m, root.at(), m.at(MOVE)))
-        .points_to(
-            native::ATTACHED_NODE,
-            Object::new(8).points_to(0, Object::new(dimensions::NODE_SIZE + 8).u64(dimensions::NODE_SIZE, m.at(dimensions::TILED_SIZE) as u64)),
-        );
+        .points_to(native::ATTACHED_NODE, Object::new(8).points_to(0, Object::new(0x188).u64(0x180, m.at(0x162edf0usize) as u64)));
     root.set(window::BACKGROUND, &bg.at().to_le_bytes());
     let mut registered = [0; 131];
     registered[130] = bg.at() as u64;

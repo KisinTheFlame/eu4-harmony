@@ -4,7 +4,7 @@
 mod layout;
 mod prefix;
 
-use super::{super::ELEMENT_INPUT, dimensions, native, pointer, Scene, Wheel};
+use super::{super::ELEMENT_INPUT, native, pointer, Scene, Wheel};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
@@ -14,6 +14,10 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
     probes::wheel_deferred,
+};
+use eu4_harmony_core_render::drawing::resources::{
+    self,
+    sprite::{self, Operation},
 };
 
 const DISPATCH: usize = 0x10;
@@ -162,8 +166,6 @@ fn ordinary_bar(m: &Memory, bar: usize) -> Result<bool> {
         return Ok(false);
     }
     let button = m.at(classes::BUTTON);
-    // The four checked size methods are confined to native graphics
-    // nodes. Asking for an unmeasured sprite could trigger a first load.
     for (field, class, graphic) in [
         (THUMB, m.at(classes::BACKGROUND), native::ATTACHED_NODE),
         (TRACK, m.at(TRACK_CLASS), TRACK_NODE),
@@ -171,7 +173,7 @@ fn ordinary_bar(m: &Memory, bar: usize) -> Result<bool> {
         (INCREMENT, button, native::BUTTON_NODE),
     ] {
         let child = m.ptr(bar + field)?;
-        if child == 0 || m.ptr(child)? != class || !dimensions::can_relayout(m, m.ptr(child + graphic)?)? {
+        if child == 0 || m.ptr(child)? != class || !sprite::check(m, m.ptr(child + graphic)?, Operation::Relayout)?.ready() {
             return Ok(false);
         }
         if class == button {
@@ -250,7 +252,12 @@ impl Batch {
             if m.u8(owner + element::VISIBLE)? == 0 || m.u8(owner + element::DEAD)? != 0 {
                 continue;
             }
-            match route(m, owner, candidate.hit)? {
+            // A non-hit text box can still consume the wheel. Preserve
+            // native dispatch, but do not prepare resources for rows
+            // that this candidate cannot expose.
+            let check = || route(m, owner, candidate.hit);
+            let route = if candidate.hit { check() } else { resources::probe_only(check) }?;
+            match route {
                 Route::Next => continue,
                 Route::World(reason) => {
                     wheel_deferred(reason);

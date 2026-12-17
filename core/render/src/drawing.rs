@@ -24,6 +24,7 @@ mod pacing;
 mod parallel;
 mod prepare;
 mod presentation;
+pub mod resources;
 mod schedule;
 mod slides;
 mod snapshot;
@@ -38,7 +39,6 @@ mod weather;
 mod world;
 
 pub use alerts::{AlertTooltip, AlertTooltips};
-pub use flags::caption_flag_ready;
 pub use icons::{begin_map_icons, retire_map_icon};
 pub use staged::input_active;
 pub use tooltip::{defer_truncated_tooltip, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
@@ -369,6 +369,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(deferred::points())
     .chain(flags::points())
     .chain(alerts::points())
+    .chain(resources::points())
     .chain(tooltip::points())
     .chain(ui::points())
     .chain(icons::points())
