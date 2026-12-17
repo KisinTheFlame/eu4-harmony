@@ -1,6 +1,6 @@
 //! The view makes a row once and can leave it in place across many days.
 //! Its country's current random seed is then the wrong seed for this order.
-use super::{sending, Binding, Source};
+use super::{queue, sending, Binding, Listener, Source};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
@@ -106,6 +106,7 @@ impl CountryScope {
 
 struct Order {
     binding: Binding,
+    listener: Option<Listener>,
     key: Vec<u8>,
     scope: CountryScope,
 }
@@ -148,7 +149,7 @@ fn built(call: &mut Call) {
         return;
     }
     let Some(row) = call.result().filter(|&row| row != 0 && row == call.arg(0)) else { return };
-    let binding = match bind(&call.memory(), row) {
+    let mut binding = match bind(&call.memory(), row) {
         Ok(Some(binding)) => binding,
         Ok(None) => return,
         Err(e) => {
@@ -158,6 +159,17 @@ fn built(call: &mut Call) {
     };
     let mut rows = ROWS.lock().unwrap();
     if call.state() == rows.generation && rows.entries.len() < 10_000 {
+        if let Some(owner) = rows.buttons.remove(&row).filter(|&owner| owner != 0) {
+            #[cfg(feature = "dev")]
+            {
+                use std::sync::atomic::{AtomicU32, Ordering};
+                static COUNT: AtomicU32 = AtomicU32::new(0);
+                if COUNT.fetch_add(1, Ordering::Relaxed) < 256 {
+                    log!("drawing: GUI decision owner={owner:x} binding={:?}", binding.binding);
+                }
+            }
+            Arc::get_mut(&mut binding).unwrap().listener = Some(Listener::publish(owner, queue::Order::Decision(binding.binding)));
+        }
         rows.entries.insert(row, binding);
     }
 }
@@ -196,7 +208,7 @@ fn read_row(m: &Memory, row: usize) -> Result<Option<Order>> {
     if key.is_empty() || key.contains(&0) {
         return Ok(None);
     }
-    Ok(Some(Order { binding: Binding::new(), key, scope }))
+    Ok(Some(Order { binding: Binding::new(), listener: None, key, scope }))
 }
 
 replace_hook! {
@@ -235,19 +247,13 @@ impl Rows {
     }
 }
 
-pub(super) fn bound(button: usize) -> Option<Binding> {
-    let rows = ROWS.lock().unwrap();
-    let (&row, _) = rows.buttons.iter().find(|&(_, &b)| b == button)?;
-    Some(rows.entries.get(&row)?.binding)
-}
-
-pub(super) fn post(m: &Memory, binding: Binding) -> Result<()> {
+pub(super) fn post(m: &Memory, binding: Binding, changing: impl FnOnce()) -> Result<()> {
     let (row, decision) = {
         let rows = ROWS.lock().unwrap();
         let (&row, order) = rows.entries.iter().find(|(_, o)| o.binding == binding).ok_or("decision retired")?;
         (row, Decision(Arc::downgrade(order)))
     };
-    sending(Source::Decision(row), || decision.send(m, true))
+    sending(Source::Decision(row), || decision.send(m, true, changing))
 }
 
 /// Rebuilding even at the same address revokes the old order.
@@ -255,11 +261,14 @@ pub(super) struct Decision(Weak<Order>);
 
 impl Decision {
     pub(super) fn submit(self, m: &Memory) -> Result<()> {
-        self.send(m, false)
+        self.send(m, false, || {})
     }
 
-    fn send(self, m: &Memory, queued: bool) -> Result<()> {
+    fn send(self, m: &Memory, queued: bool, changing: impl FnOnce()) -> Result<()> {
         let order = self.0.upgrade().ok_or("decision row retired")?;
+        if order.listener.as_ref().is_some_and(|button| !button.current()) {
+            return Err("decision row rebound".into());
+        }
         if !queued && super::queue::pending_decision(order.binding) {
             return Err("decision already submitted from this control".into());
         }
@@ -294,8 +303,13 @@ impl Decision {
         let mut storage = [0u64; SCOPE_SIZE / 8];
         let scope = storage.as_mut_ptr() as usize;
         SCOPE.call(m, [scope, order.scope.country.0 as usize, 0, order.scope.seed as usize])?;
+        changing();
         let posted = POST.call(m, [database, definition, scope]);
-        SCOPE_DESTROY.call(m, [scope])?;
+        // POST has already copied the scope. Cleanup cannot revoke
+        // admission or make it safe for this button to send again.
+        if let Err(error) = SCOPE_DESTROY.call(m, [scope]) {
+            log!("drawing: decision scope cleanup after posting failed: {error}");
+        }
         posted?;
         #[cfg(feature = "dev")]
         log!("drawing: submitted decision {}", String::from_utf8_lossy(&order.key));
@@ -415,18 +429,21 @@ mod tests {
         let m = image.memory();
         let row = entry();
         let rebind = || {
-            let order = bind(m, row.at()).unwrap().unwrap();
-            let mut rows = ROWS.lock().unwrap();
-            rows.entries.insert(row.at(), order);
-            rows.buttons.insert(row.at(), 55);
+            let mut order = bind(m, row.at()).unwrap().unwrap();
+            Arc::get_mut(&mut order).unwrap().listener = Some(Listener::publish(55, queue::Order::Decision(order.binding)));
+            ROWS.lock().unwrap().entries.insert(row.at(), order);
+        };
+        let bound = |owner| {
+            let queue::Order::Decision(binding) = crate::drawing::actions::published(owner)?.order else { return None };
+            Some(binding)
         };
         rebind();
         let stale = bound(55).unwrap();
         rebind();
         let current = bound(55).unwrap();
-        assert!(super::post(m, stale).is_err());
+        assert!(super::post(m, stale, || {}).is_err());
         assert!(CALLS.take().is_empty());
-        assert!(super::post(m, current).is_err());
+        assert!(super::post(m, current, || {}).is_err());
         let checks = || {
             [
                 CallRecord::Find(b"qa_click".to_vec()),
@@ -438,12 +455,12 @@ mod tests {
         };
         assert_eq!(CALLS.take(), checks());
         definition.set(POTENTIAL, &[1]);
-        super::post(m, current).unwrap();
+        super::post(m, current, || {}).unwrap();
         let calls = CALLS.take();
         assert_eq!(calls[..5], checks());
         assert_eq!(calls[5..], [CallRecord::Make { country: TAG, province: 0, seed: RANDOM }, CallRecord::Post, CallRecord::Destroy]);
         reset();
-        assert!(super::post(m, current).is_err());
+        assert!(super::post(m, current, || {}).is_err());
     }
 
     #[test]

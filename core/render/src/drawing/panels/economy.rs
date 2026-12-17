@@ -7,12 +7,14 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
 };
 
-const CLASS: usize = 0x1d38d68;
+pub(super) const CLASS: usize = 0x1d38d68;
 const MAINTENANCE: GameFunction<1> = GameFunction::at(0xeb7840);
 const ROWS: GameFunction<1> = GameFunction::at(0xeb7cb0);
 const BALANCE: GameFunction<1> = GameFunction::at(0xeb4280);
 const SLIDER_CHANGED: usize = 0xd0;
 const SLIDER_VALUE: usize = 0xe8;
+
+pub(super) const PAGE: super::HiddenPage = super::HiddenPage { index: 0, prepare, reusable };
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -28,7 +30,7 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(super) fn reusable(m: &Memory, page: usize) -> Result<bool> {
+fn reusable(m: &Memory, page: usize) -> Result<bool> {
     Ok(m.ptr(page)? == m.at(CLASS) && super::hidden(m, page)? && m.ptr(page + SLIDER_CHANGED)? == 0 && m.ptr(page + SLIDER_VALUE)? == 0)
 }
 
@@ -37,7 +39,7 @@ pub(super) fn reusable(m: &Memory, page: usize) -> Result<bool> {
 /// the current slider values for the same country. Its value setter notifies
 /// two empty handlers on a country change. Refuse any other binding before
 /// touching the page. Slot +0x38 would post maintenance commands.
-pub(super) fn prepare(m: &Memory, page: usize) -> Result<()> {
+fn prepare(m: &Memory, page: usize) -> Result<()> {
     super::check()?;
     let root = m.ptr(page + ROOT)?;
     if m.ptr(page)? != m.at(CLASS) || !super::hidden(m, page)? {
@@ -78,6 +80,7 @@ mod tests {
             .function(ROWS.rva(), record::<2> as *const ())
             .function(BALANCE.rva(), record::<3> as *const ());
         let m = image.memory();
+        let _scope = crate::drawing::ui::test_prepare(&image);
         let root = Object::new(window::OPEN + 1).u64(0, m.at(classes::WINDOW) as u64);
         let page = Object::new(SLIDER_VALUE + 8).u64(ROOT, root.at() as u64);
         assert!(prepare(m, page.at()).is_err());

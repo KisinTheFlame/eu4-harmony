@@ -39,6 +39,16 @@ extern "C" fn record(visitor: &mut Visitor, owner: usize) {
     visitor.elements.push(owner);
 }
 
+pub(super) fn elements(m: &Memory, root: usize) -> Result<Vec<usize>> {
+    let table = record as extern "C" fn(&mut Visitor, usize);
+    let mut visitor = Visitor { table: &table, elements: Vec::new() };
+    VISIT.call(m, [root, std::ptr::addr_of_mut!(visitor) as usize])?;
+    super::super::check()?;
+    // The background is handled separately before the visitor.
+    visitor.elements.push(m.ptr(root + window::BACKGROUND)?);
+    Ok(visitor.elements)
+}
+
 #[derive(Default)]
 pub(super) struct Children {
     nodes: HashMap<usize, Gate>,
@@ -84,13 +94,7 @@ impl Children {
         if depth.is_some_and(|level| level > 32) {
             return Err("nested country navigation windows".into());
         }
-        let table = record as extern "C" fn(&mut Visitor, usize);
-        let mut visitor = Visitor { table: &table, elements: Vec::new() };
-        VISIT.call(m, [root, std::ptr::addr_of_mut!(visitor) as usize])?;
-        super::super::check()?;
-        // The background is handled separately before the visitor.
-        visitor.elements.push(m.ptr(root + window::BACKGROUND)?);
-        for owner in visitor.elements {
+        for owner in elements(m, root)? {
             if owner == 0 || m.u8(owner + element::DEAD)? != 0 {
                 continue;
             }
@@ -130,7 +134,20 @@ impl Children {
 }
 
 #[cfg(test)]
+pub(super) use tests::test_visit;
+
+#[cfg(test)]
 mod tests {
+    pub(in crate::drawing::panels::scene) fn test_visit(image: &eu4_harmony_core_native::test_image::Image) {
+        extern "C" fn visit(root: usize, visitor: &mut Visitor) {
+            let apply = unsafe { *visitor.table };
+            for i in 1..=5 {
+                apply(visitor, unsafe { *((root + 8 * i) as *const usize) });
+            }
+        }
+        image.function(VISIT.rva(), visit as *const ());
+    }
+
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
 
@@ -153,6 +170,7 @@ mod tests {
         let image = Image::new();
         image.function(TextTexture::ACTIVATE.rva(), activate as *const ());
         let m = image.memory();
+        let _scope = crate::drawing::ui::test_prepare(&image);
         let node = Object::new(0x2e0).u64(0, m.at(TextTexture::CLASS) as u64).u8(TextTexture::RECOMPOSE, 1);
         let idle = Object::new(0x2e0).u64(0, m.at(TextTexture::CLASS) as u64);
         let mut children = Children::default();
@@ -170,6 +188,7 @@ mod tests {
         let image = Image::new();
         image.function(VISIT.rva(), visit as *const ());
         let m = image.memory();
+        let _scope = crate::drawing::ui::test_prepare(&image);
         let owner = |class: usize| Object::new(0x300).u64(0, (m.base + class) as u64);
         let button = owner(classes::BUTTON).u64(BUTTON, 1).u64(LABEL, 2);
         let background = owner(classes::BACKGROUND).u64(BACK, 3);
@@ -207,6 +226,7 @@ mod tests {
         let image = Image::new();
         image.function(VISIT.rva(), visit as *const ());
         let m = image.memory();
+        let _scope = crate::drawing::ui::test_prepare(&image);
         let node = Object::new(0x180);
         let button = Object::new(0x300).u64(0, (m.base + classes::BUTTON) as u64).u64(BUTTON, 7);
         let child =

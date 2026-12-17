@@ -138,13 +138,14 @@ fn mixed_lists_submit_before_native_access_at_capacity_and_at_each_tree_end() {
 
 #[test]
 fn an_early_end_or_nested_frame_cannot_steal_the_next_tree() {
-    let frame = enter(false);
+    static GENERATION: AtomicU64 = AtomicU64::new(1);
+    let frame = enter(false, &GENERATION, 1);
     let first = NEXT.take().unwrap();
     assert!(!first.l1 && !first.overlay);
     assert!(NEXT.take().is_none());
     NEXT.set(Some(Pass { overlay: true, ..first }));
     {
-        let _inner = enter(true);
+        let _inner = enter(true, &GENERATION, 1);
         let inner = NEXT.get().unwrap();
         assert!(inner.l1 && !inner.overlay);
     }
@@ -179,6 +180,44 @@ fn native_draw_uses_the_original_draw_method_and_transform_but_reloads_the_time_
     let counts = Batch::dispatch(&m, &target, list.at(), 3, |_| panic!("unexpected command"));
     assert_eq!((counts.culled, counts.native, counts.containers), (1, 1, 1));
     assert_eq!(m.u32(live.at() + TRANSFORM), Ok(1));
+}
+
+#[test]
+fn a_reset_in_a_native_draw_stops_scissor_restore_and_later_visits_at_the_same_address() {
+    static GENERATION: AtomicU64 = AtomicU64::new(3);
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    extern "C" fn state(_: usize) -> u16 {
+        0
+    }
+    extern "C" fn time(_: usize) -> f32 {
+        0.
+    }
+    extern "C" fn rasterizer(_: usize, _: usize) {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+    }
+    extern "C" fn scissor(_: usize, _: *const Rect) {}
+    extern "C" fn draw(_: usize, _: usize, _: usize, _: usize, _: f32, _: u16, _: usize) {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        GENERATION.fetch_add(1, Ordering::Release);
+    }
+    let image = Image::new();
+    let m = image.memory();
+    image.u64(SET_RASTERIZER, rasterizer as *const () as u64).u64(SET_SCISSOR, scissor as *const () as u64);
+    let class = Object::new(STATE + 8).u64(STATE, state as *const () as u64).u64(TIME, time as *const () as u64).u64(DRAW, draw as *const () as u64);
+    let node = Object::new(CLIPPED + 1).u64(0, class.at() as u64).u8(CLIPPED, 1).i32(SCISSOR + 4, 20 | (30 << 16));
+    let list = Object::new(24).vector(0, &[node.at() as u64; 2]);
+    let graphics = Object::new(WIDTH + 8).i32(WIDTH, 1920).i32(HEIGHT, 1080);
+    let target = Target { graphics: graphics.at(), context: 123 };
+    let _walk = enter(true, &GENERATION, 3);
+    let counts = Batch::dispatch(m, &target, list.at(), 2, |_| panic!("unexpected command"));
+    assert_eq!(counts.native, 1);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+    assert!(!current());
+    {
+        let _new_walk = enter(false, &GENERATION, 4);
+        assert!(current());
+    }
+    assert!(!current());
 }
 
 #[test]

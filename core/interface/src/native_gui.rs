@@ -7,7 +7,6 @@
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
-    hooks::Call,
     memory::Memory,
     objects::{
         campaign::tag,
@@ -274,14 +273,12 @@ pub(super) fn set_country(m: &Memory, object: usize, letters: &str) -> Result<()
 /// nothing (docs/game/interface/interface-bindings.md, "From input to a click").
 /// On the framework's buttons it is made a press, whose release is then a
 /// right click as the first's was.
-fn button_input(call: &mut Call) {
-    let (button, input) = (call.arg(0), call.arg(1));
+pub(super) fn button_input(m: &Memory, button: usize, input: usize) {
     let Ok(taking) = TAKING_RIGHT.try_lock() else { return };
     if !taking.contains(&button) {
         return;
     }
     drop(taking);
-    let m = call.memory();
     let field = |at: usize| m.u32(input + at).ok();
     if field(mouse_input::KIND) == Some(mouse_input::DOUBLE)
         && field(mouse_input::BUTTON) == Some(mouse_input::RIGHT)
@@ -295,7 +292,6 @@ fn button_input(call: &mut Call) {
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::observe(BUTTON_INPUT, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b d9 49 8b f8 48 8b 89", "button input", 3, Some(button_input), None),
         Point::method(classes::BUTTON, element::INPUT, BUTTON_INPUT, "button input method"),
         // The base reads what happened, the device and the mouse button,
         // and drops a right double click (0x1592da5: neither 3 nor 4).
@@ -388,12 +384,18 @@ mod tests {
         assert!(TAKING_RIGHT.lock().unwrap().contains(&btn.at()));
         assert_eq!((m.u8(btn.at() + button::RIGHT_CLICK).unwrap(), m.u8(btn.at() + button::DOUBLE_CLICK).unwrap()), (1, 1));
 
+        let input = Object::new(0x58).u32(mouse_input::KIND, mouse_input::DOUBLE).u32(mouse_input::BUTTON, mouse_input::RIGHT);
+        button_input(m, btn.at(), input.at());
+        assert_eq!(m.u32(input.at() + mouse_input::KIND).unwrap(), mouse_input::PRESSED);
         // Clean unlink restores original right/double flags and removes TAKING_RIGHT.
         sub.unlink(m).unwrap();
         assert!(!sub.linked() && !sub.subscribed(m).unwrap());
         assert!(!TAKING_RIGHT.lock().unwrap().contains(&btn.at()));
         assert_eq!((m.u8(btn.at() + button::RIGHT_CLICK).unwrap(), m.u8(btn.at() + button::DOUBLE_CLICK).unwrap()), (0, 1));
 
+        input.set(mouse_input::KIND, &mouse_input::DOUBLE.to_le_bytes());
+        button_input(m, btn.at(), input.at());
+        assert_eq!(m.u32(input.at() + mouse_input::KIND).unwrap(), mouse_input::DOUBLE);
         // Even if unlink is refused because the signal is dispatching (CHANGING = 1), TAKING_RIGHT drops the dead button.
         sub.link(m).unwrap();
         unsafe { *((btn.at() + button::SIGNAL + signal::LISTENERS + list::CHANGING) as *mut u8) = 1 };

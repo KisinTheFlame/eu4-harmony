@@ -26,6 +26,7 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const LIST: usize = 0x14dd376;
 const NATIVE: usize = 0x14dd37d;
@@ -99,24 +100,42 @@ struct Pass {
 
 thread_local! {
     static NEXT: Cell<Option<Pass>> = const { Cell::new(None) };
+    static WALK: Cell<Option<Walk>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+struct Walk {
+    generation: &'static AtomicU64,
+    sequence: u64,
+}
+
+// Device waits can pump a reset. Invalidate both trees, including a
+// pending overlay and a native fallback after a failed command capture.
+#[inline]
+fn current() -> bool {
+    WALK.get().is_none_or(|walk| walk.generation.load(Ordering::Acquire) == walk.sequence)
 }
 
 /// Only the two outer lists in the prepared draw. While consuming either
 /// list, leave a nested draw (or a separately presented tooltip) native.
-pub(super) fn enter(l1: bool) -> impl Drop {
-    struct Restore(Option<Pass>, std::marker::PhantomData<*const ()>);
+pub(super) fn enter(l1: bool, generation: &'static AtomicU64, sequence: u64) -> impl Drop {
+    struct Restore(Option<Pass>, Option<Walk>, std::marker::PhantomData<*const ()>);
     impl Drop for Restore {
         fn drop(&mut self) {
             NEXT.set(self.0);
+            WALK.set(self.1);
         }
     }
-    Restore(NEXT.replace(Some(Pass { l1, overlay: false })), std::marker::PhantomData)
+    Restore(NEXT.replace(Some(Pass { l1, overlay: false })), WALK.replace(Some(Walk { generation, sequence })), std::marker::PhantomData)
 }
 
 mid_hook! {
     DRAW_LIST(ctx) -> Native = NATIVE, Done = DONE => {
         // Just after the context query. The game's extra nonvolatile saves
         // below this point are paired only with the native loop's restores.
+        if !current() {
+            return Exit::Done;
+        }
         let end = unsafe { *((ctx.rbx + 8) as *const usize) };
         let Some(pass) = NEXT.take() else {
             ctx.r8 = end;
@@ -169,12 +188,19 @@ impl Target {
     fn clipped(&self, m: &Memory, rect: Option<Rect>, draw: impl FnOnce()) {
         if let Some(rect) = rect {
             self.rasterizer(m, CLIP_STATE);
+            if !current() {
+                return;
+            }
             unsafe {
                 let set: unsafe extern "C" fn(usize, *const Rect) = *(m.at(SET_SCISSOR) as *const _);
                 set(self.context, &rect);
             }
-            draw();
-            self.rasterizer(m, NORMAL_STATE);
+            if current() {
+                draw();
+            }
+            if current() {
+                self.rasterizer(m, NORMAL_STATE);
+            }
         } else {
             draw();
         }
@@ -186,12 +212,16 @@ struct Visual {
     time: f32,
 }
 
-fn visual(node: usize) -> Visual {
+fn visual(node: usize) -> Option<Visual> {
     unsafe {
         let state: unsafe extern "C" fn(usize) -> u16 = *((*(node as *const usize) + STATE) as *const _);
         let state = state(node);
+        if !current() {
+            return None;
+        }
         let time: unsafe extern "C" fn(usize) -> f32 = *((*(node as *const usize) + TIME) as *const _);
-        Visual { state, time: time(node) }
+        let time = time(node);
+        current().then_some(Visual { state, time })
     }
 }
 
@@ -235,6 +265,9 @@ impl<F: FnMut(&Command)> Batch<F> {
         let mut batch = Self { items: [const { None }; LIMIT], count: 0, submit, long_text: direct_text::LongText::default(), counts: Counts::default() };
         let mut textures = super::panels::projected().then(|| projected::Textures::new(m));
         for i in 0..count {
+            if !current() {
+                break;
+            }
             // As in the original loop, retain the count but reload the vector's
             // storage after native calls. Never retain a slice of borrowed nodes.
             let node = unsafe { *((*(list as *const usize) as *const usize).add(i)) };
@@ -244,11 +277,13 @@ impl<F: FnMut(&Command)> Batch<F> {
                     continue;
                 }
             }
-            batch.draw(m, target, node);
+            if current() {
+                batch.draw(m, target, node);
+            }
         }
         batch.flush();
         if let Some(textures) = textures {
-            if super::panels::projected() {
+            if current() && super::panels::projected() {
                 textures.keep();
             }
         }
@@ -277,9 +312,12 @@ impl<F: FnMut(&Command)> Batch<F> {
         if matches!(class, SPRITE | ICON | TextTexture::CLASS) {
             // Only these getters are verified reads without side effects.
             // Rejected paths are safe to run in full after draining.
-            let Visual { state, time } = visual(node);
+            let Some(Visual { state, time }) = visual(node) else { return };
             let pose = Pose { state, time, transform: unsafe { *((node + TRANSFORM) as *const [f32; 16]) } };
             let packet = if class == TextTexture::CLASS { text::capture(m, node, target, &pose) } else { sprite::capture(m, node, target, &pose) };
+            if !current() {
+                return;
+            }
             if let Some(packet) = packet {
                 self.push(Command { clip, packet });
                 return;
@@ -290,6 +328,9 @@ impl<F: FnMut(&Command)> Batch<F> {
         // A native draw can change textures, render targets or the device
         // state. Finish all earlier commands before even querying its state.
         self.flush();
+        if !current() {
+            return;
+        }
         target.clipped(m, clip, || {
             // The font can load a page or replace a vertex buffer. It
             // counts as one batch of its own, but never enters the queue.
@@ -297,8 +338,11 @@ impl<F: FnMut(&Command)> Batch<F> {
                 self.counts.batches += 1;
                 return;
             }
+            if !current() {
+                return;
+            }
             self.counts.native += 1;
-            let Visual { state, time } = visual(node);
+            let Some(Visual { state, time }) = visual(node) else { return };
             unsafe {
                 let draw: Draw = *((table + DRAW) as *const _);
                 draw(node, target.graphics, target.context, node + TRANSFORM, time, state, 0);
@@ -322,7 +366,9 @@ impl<F: FnMut(&Command)> Batch<F> {
         self.counts.batches += usize::from(self.count != 0);
         self.counts.multi += usize::from(self.count > 1);
         for item in &mut self.items[..self.count] {
-            (self.submit)(item.as_ref().unwrap());
+            if current() {
+                (self.submit)(item.as_ref().unwrap());
+            }
             *item = None;
         }
         self.count = 0;

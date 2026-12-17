@@ -185,13 +185,25 @@ impl Executor {
         self.lock().slot.busy()
     }
 
+    /// An offer wakes the main thread, but only poll transfers ownership.
+    /// A pending receipt and a drain likewise do not authorize UI reads.
+    pub(super) fn main_owns(&self) -> bool {
+        let m = self.lock();
+        m.drains == 0 && matches!(m.slot, Slot::Ready(None) | Slot::Borrowed(..))
+    }
+
     /// Identify one uninterrupted interval of command execution. Each
     /// offered loan advances `next` even when the same request resumes.
     /// A submission sample must never wait for a mailbox owner.
     #[cfg(feature = "dev")]
     pub(super) fn running_batch(&self) -> Option<u64> {
+        self.running_request(false)
+    }
+
+    #[cfg(feature = "dev")]
+    pub(super) fn running_request(&self, save: bool) -> Option<u64> {
         let m = self.mailbox.try_lock().ok()?;
-        (m.drains == 0 && matches!(m.slot, Slot::Running(Request { session: Some(_), .. }))).then_some(m.next)
+        (m.drains == 0 && matches!(m.slot, Slot::Running(request) if request.session.is_none() == save)).then_some(m.next)
     }
 
     /// An offered loan also signals progress, but still belongs to the

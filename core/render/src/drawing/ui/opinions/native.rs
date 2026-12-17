@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::super::{Refresh, View, OPINIONS};
+use super::super::{fallback, installed, Refresh, OPINIONS};
 use super::capture;
 use super::rows::{Binding, BoundRow, Column, Filter, Pair, Step};
 use eu4_harmony_core_base::Result;
@@ -99,16 +99,12 @@ thread_local! {
     static CURRENT: RefCell<Option<Walk>> = const { RefCell::new(None) };
 }
 
-fn select(m: &Memory, view: usize) -> Result<Option<Walk>> {
-    let Some(refresh) = Refresh::scheduled(View::Opinions) else { return Ok(None) };
-    if m.i32(view + TAB)? != 1 {
-        return Ok(None);
-    }
+fn select(refresh: Refresh, m: &Memory, view: usize) -> Result<Option<Walk>> {
     let filter = Filter::new(m.i32(view + FILTER)?);
     let target = Tag(m.u64(view + TARGET)?);
     let query = game_string::read(m, view + QUERY)?;
     if query.contains(&0) {
-        return Ok(None);
+        return Err("unsupported opinion query".into());
     }
     // Sample again at each native entry, including edits and sort changes.
     // An earlier callback can have changed the world within the same frame.
@@ -121,13 +117,28 @@ replace_hook! {
     REFRESH(ctx) => {
         // A nested refresh may replace the page or its controls. Retire
         // the outer cursor too, so neither can consume the other's rows.
+        let permit = Refresh::scheduled();
         if CURRENT.take().is_some() {
+            fallback("diplomacy", "reentered");
             return Replace::Original;
         }
-        let plan = match select(&hooked_memory(), ctx.rcx) {
+        let Some(permit) = permit else {
+            fallback("diplomacy", "no_permit");
+            return Replace::Original;
+        };
+        let m = hooked_memory();
+        // The native routine immediately returns on another tab. There
+        // is no opinion walk to sample or to fall back to in that case.
+        match m.i32(ctx.rcx + TAB) {
+            Ok(1) => {}
+            Ok(_) => return Replace::Original,
+            Err(_) => { fallback("diplomacy", "tab"); return Replace::Original; }
+        }
+        let plan = match select(permit, &m, ctx.rcx) {
             Ok(Some(plan)) => plan,
-            Ok(None) => return Replace::Original,
+            Ok(None) => { fallback("diplomacy", "expired"); return Replace::Original; }
             Err(_error) => {
+                fallback("diplomacy", "capture");
                 #[cfg(feature = "dev")]
                 log_once!("drawing: opinion capture failed: {}", _error);
                 return Replace::Original;
@@ -138,6 +149,14 @@ replace_hook! {
         unsafe { refresh(ctx.rcx) };
         CURRENT.take();
         Replace::Return
+    }
+}
+
+// The first lost row turns the rest of this walk over to the game.
+// Further native candidates have no outstanding plan to reject.
+fn abandon(reason: &'static str) {
+    if CURRENT.take().is_some() {
+        fallback("diplomacy", reason);
     }
 }
 
@@ -168,7 +187,7 @@ mid_hook! {
             }
             Some(Step::Done) => Exit::Done,
             None => {
-                CURRENT.take();
+                abandon("candidate");
                 ctx.rsi = unsafe { *(ctx.rdx as *const usize) };
                 ctx.r8 = unsafe { *((ctx.rsi + Country::OWNED) as *const usize) };
                 Exit::Native
@@ -196,7 +215,7 @@ mid_hook! {
             // text box, which can in turn update other native controls.
             unsafe { game_string::append(text.as_mut_ptr() as usize, name) };
             Some(())
-        }) else { return Exit::Native };
+        }) else { abandon("name"); return Exit::Native };
         unsafe {
             let copy: unsafe extern "C" fn(usize, *const u8, u8) = std::mem::transmute(hooked_memory().at(COPY_TEXT));
             copy(ctx.rbx, text.as_ptr().cast(), 0);
@@ -248,16 +267,17 @@ mid_hook! {
         let Some(columns) = CURRENT.with_borrow_mut(|state| {
             let walk = state.as_mut().filter(|walk| walk.refresh.valid())?;
             walk.binding.columns(Pair { target: Tag(ctx.r15 as u64), country: Tag(ctx.r14 as u64) })
-        }) else { return Exit::Native };
+        }) else { abandon("columns"); return Exit::Native };
         let m = hooked_memory();
         match unsafe { set_column(&m, ctx.rsi, TOWARDS_TARGET, c"country_opinion", columns.towards, current) } {
-            Change::Deferred => return Exit::Native,
+            Change::Deferred => { abandon("setter"); return Exit::Native; },
             Change::Unchanged => {}
             Change::Written => {
                 // The setter may have pumped a nested refresh. Complete the
                 // exact native cache store even then. The game reloads both
                 // tags and computes the other column from the current row.
                 if !current() {
+                    abandon("setter");
                     ctx.r12 = columns.towards.value as u32 as usize;
                     ctx.rbx = usize::MAX;
                     return Exit::CacheFirst;
@@ -266,7 +286,7 @@ mid_hook! {
             }
         }
         match unsafe { set_column(&m, ctx.rsi, FROM_TARGET, c"country_opinion_2", columns.from, current) } {
-            Change::Deferred => Exit::Native,
+            Change::Deferred => { abandon("setter"); Exit::Native },
             Change::Unchanged => Exit::Buttons,
             Change::Written => {
                 // No further captured values are needed. Resume the native
@@ -336,10 +356,12 @@ mid_hook! {
         ctx.rcx = unsafe { *((ctx.r13 + SORT) as *const u32) } as usize;
         let Some(Walk { refresh, binding }) = CURRENT.take() else { return Exit::Native };
         if !refresh.valid() {
+            fallback("diplomacy", "expired");
             return Exit::Native;
         }
         let reverse = unsafe { *((ctx.r13 + REVERSE) as *const u8) } != 0;
         let Some(nodes) = ordered_nodes(&binding, &hooked_memory(), ctx.rbx, ctx.rcx as i32, reverse) else {
+            fallback("diplomacy", "order");
             #[cfg(feature = "dev")]
             log_once!("drawing: using native diplomatic opinion order (sort {}, {} candidates, {}/{} rows)", ctx.rcx as i32, binding.next, binding.applied, binding.selection.count);
             return Exit::Native;
@@ -353,6 +375,7 @@ mid_hook! {
         }
         unsafe { *(ctx.rbx as *mut usize) = next };
         OPINIONS.applied(nodes.len());
+        installed("diplomacy");
         #[cfg(feature = "dev")]
         let _ = log_application(&hooked_memory(), &binding, &nodes, ctx.rcx as i32, reverse);
         Exit::Relink

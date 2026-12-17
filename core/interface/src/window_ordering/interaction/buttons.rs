@@ -17,7 +17,7 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 use eu4_harmony_core_render::drawing::{
-    interaction::{bound_action, BoundAction},
+    interaction::{input_lifetime, Action},
     panels,
 };
 use std::cell::RefCell;
@@ -37,6 +37,7 @@ const MODIFIER: usize = 8;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::replace_hook(BUTTON_INPUT, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b d9 49 8b f8 48 8b 89", "button input", &DISPATCH),
         Point::keep(0x14ea4bb, "44 38 25 8c 5a e5 00 74 44 48 8b 05 2d f0 e5 00", "secondary input state on mouse release")
             .uses(&[SECONDARY_INPUT, SECONDARY_STATE]),
         Point::keep(0x14ea4ef, "c6 80 b9 00 00 00 01", "secondary input release notification").uses(&[RELEASED]),
@@ -53,33 +54,6 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-#[derive(Clone, PartialEq, Eq)]
-enum Action {
-    Panel(panels::Button),
-    Order(BoundAction),
-}
-
-impl Action {
-    fn resolve(idler: usize, owner: usize) -> Option<Self> {
-        panels::resolve(idler, owner).map(Self::Panel).or_else(|| bound_action(owner).map(Self::Order))
-    }
-
-    fn apply(self, m: &Memory, idler: usize, scene: &Scene) -> Result<()> {
-        match self {
-            Self::Panel(button) => {
-                if button.apply(m, idler)? {
-                    scene.rebuild(m)?;
-                }
-            }
-            Self::Order(order) => {
-                // The queue reports refusals. Never replay a consumed click.
-                let _ = order.enqueue();
-            }
-        }
-        Ok(())
-    }
-}
-
 /// The key is for equality only. Never read an earlier turn's control
 /// through it. Even a reused address must match its original binding.
 #[derive(Clone, PartialEq, Eq)]
@@ -90,8 +64,8 @@ pub(super) struct Press {
 
 impl Press {
     #[cfg(test)]
-    pub(super) fn order(key: usize, order: BoundAction) -> Self {
-        Self { key, action: Action::Order(order) }
+    pub(super) fn order(key: usize, order: eu4_harmony_core_render::drawing::interaction::BoundAction) -> Self {
+        Self { key, action: Action::from(order) }
     }
 
     pub(super) fn resolve(idler: usize, key: usize) -> Option<Self> {
@@ -99,10 +73,11 @@ impl Press {
     }
 
     pub(super) fn still_bound(&self, m: &Memory) -> Result<bool> {
-        match &self.action {
-            Action::Panel(button) => button.still_bound(m, self.key),
-            Action::Order(order) => order.still_bound(m, self.key),
-        }
+        self.action.still_bound(m, self.key)
+    }
+
+    pub(super) fn trace(&self, edge: &str, result: &str) {
+        self.action.trace(self.key, edge, result);
     }
 }
 
@@ -128,44 +103,92 @@ fn release(m: &Memory, scene: &Scene, pressed: &Press, over: bool) -> Result<boo
     Ok(false)
 }
 
-pub(super) fn cancel(m: &Memory, scene: Option<&Scene>, native: &[Press]) -> Result<()> {
-    let local = PRESS.take();
+pub(super) fn cancel(m: &Memory, scene: Option<&Scene>, native: &[Press], right: bool) -> Result<()> {
+    let local = if right { None } else { PRESS.take() };
     if let Some(scene) = scene {
         for pressed in local.iter().chain(native) {
+            if right {
+                for node in scene.owners(m)? {
+                    let owner = m.ptr(node + OWNER)?;
+                    if owner == pressed.key && m.ptr(owner)? == m.at(classes::BUTTON) {
+                        m.write(owner + pointer::RELEASING, &[0])?;
+                        break;
+                    }
+                }
+            }
             release(m, scene, pressed, false)?;
         }
     }
     Ok(())
 }
 
-/// The ordinary manager can resume between the two edges. Its event
-/// dispatcher supplies the live receiver, so no earlier pointer is used.
-pub(in super::super) fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<()> {
-    let local = PRESS.with_borrow(|p| p.as_ref().filter(|p| p.key == owner).cloned());
-    let Some(press) = local.or_else(|| super::events::native_press(owner)) else { return Ok(()) };
-    if m.u32(event + mouse::DEVICE)? != mouse::MOUSE
-        || m.u32(event + mouse::KIND)? != 4
-        || m.u32(event + mouse::BUTTON)? != 1
-        || m.ptr(owner)? != m.at(classes::BUTTON)
-        || m.i32(owner + pointer::STATE)? != 1
-    {
-        return Ok(());
+// Both 0x14ea150 (keyboard) and 0x1552800 (mouse) reach this void
+// method. Keep the framework's rapid right-click conversion, then
+// check the actual receiver immediately before its native handler.
+eu4_harmony_core_native::replace_hook! {
+    DISPATCH(ctx) => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        crate::native_gui::button_input(&m, ctx.rcx, ctx.rdx);
+        match native_handler(&m, ctx.rcx, ctx.rdx) {
+            Ok(true) => Replace::Original,
+            Ok(false) => Replace::Return,
+            Err(error) => {
+                log!("ui: button dispatch verification failed: {error}");
+                Replace::Return
+            }
+        }
     }
-    let current = press.still_bound(m);
-    if !matches!(current, Ok(true)) {
-        // 0x1593c80 sends only from state 1. Let the release finish its
-        // ordinary cleanup without firing the replacement's listener.
-        m.write(owner + pointer::STATE, &0i32.to_le_bytes())?;
+}
+
+pub(super) fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<bool> {
+    let reserved = super::events::reserved(owner, event);
+    let left = PRESS.with_borrow(|p| p.as_ref().filter(|p| p.key == owner).cloned()).or_else(|| super::events::native_press(owner, false));
+    let right = super::events::native_press(owner, true);
+    if reserved.is_none() && left.is_none() && right.is_none() {
+        return Ok(true);
     }
-    current.map(|_| ())
+    let release = m.u32(event + mouse::DEVICE)? == mouse::MOUSE && m.u32(event + mouse::KIND)? == 4;
+    let secondary = release && m.u32(event + mouse::BUTTON)? == mouse::RIGHT;
+    let held = if secondary {
+        right
+    } else if release && m.u32(event + mouse::BUTTON)? == 1 {
+        left
+    } else {
+        None
+    };
+    // A callback can restore the old binding after the release has
+    // already been reserved for a different row. Require both edges.
+    let Some(press) = held.as_ref().or(reserved.as_ref()) else { return Ok(true) };
+    let check = input_lifetime();
+    let valid = if reserved.as_ref().is_some_and(|release| release != press) { Ok(false) } else { press.still_bound(m) };
+    check()?;
+    let accepted = matches!(valid, Ok(true));
+    press.trace(if release { "release" } else { "dispatch" }, if accepted { "checked" } else { "rebound" });
+    if !accepted {
+        // 0x1593c80 uses state 1 for the left release. The right
+        // release tests its separate latch at 0x1592e44.
+        if release && m.ptr(owner)? == m.at(classes::BUTTON) {
+            if secondary {
+                m.write(owner + pointer::RELEASING, &[0])?;
+            }
+            if m.i32(owner + pointer::STATE)? == 1 {
+                m.write(owner + pointer::STATE, &0i32.to_le_bytes())?;
+            }
+        }
+        m.write(event + native::HANDLED, &u16::MAX.to_le_bytes())?;
+    }
+    valid
 }
 
 pub(in super::super) fn native_end(m: &Memory, event: usize) -> Result<()> {
-    if m.u32(event + mouse::DEVICE)? == mouse::MOUSE && m.u32(event + mouse::BUTTON)? == 1 {
+    if m.u32(event + mouse::DEVICE)? == mouse::MOUSE {
+        let button = m.u32(event + mouse::BUTTON)?;
         let kind = m.u32(event + mouse::KIND)?;
-        if matches!(kind, 3..=5) {
-            reset();
-            super::events::native_edge(event, kind);
+        if matches!(kind, 3..=5) && matches!(button, 1 | 2) {
+            if button == 1 {
+                reset();
+            }
+            super::events::native_edge(event, kind, button == mouse::RIGHT);
         }
     }
     Ok(())
@@ -267,30 +290,46 @@ fn route(m: &Memory, owner: usize, hit: bool, shortcut: Option<Shortcut>) -> Res
     Ok(if mask == 0 || prefix::uncaptured(m, owner)? { Route::Pass } else { Route::Native })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Target {
+    pub(super) node: usize,
+    pub(super) owner: usize,
+}
+
+// A native filter may consume a shortcut or let it reach a later button.
+// Local dispatch stops at that uncertainty. Handoff keeps the ordered
+// candidate chain so neither a filter nor its successor can change identity.
+fn shortcuts(m: &Memory, scene: &Scene, key: Shortcut, mut visit: impl FnMut(Target, Route) -> bool) -> Result<()> {
+    for node in scene.owners(m)?.into_iter().rev() {
+        let owner = m.ptr(node + OWNER)?;
+        if owner == 0 || !native::visible_owner(m, owner)? || m.u8(owner + KEYBOARD)? == 0 {
+            continue;
+        }
+        let target = Target { node, owner };
+        let route = route(m, owner, true, Some(key))?;
+        if route != Route::Pass && !visit(target, route) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn target(m: &Memory, scene: &Scene, shortcut: Option<Shortcut>) -> Result<Option<usize>> {
     if let Some(key) = shortcut {
-        // 0x14ea150 visits the entire prepared vector in reverse, without
-        // the cursor test or the ordinary mouse candidate limit.
-        for node in scene.owners(m)?.into_iter().rev() {
-            let owner = m.ptr(node + OWNER)?;
-            if owner == 0 || !native::visible_owner(m, owner)? || m.u8(owner + KEYBOARD)? == 0 {
-                continue;
-            }
-            match route(m, owner, true, Some(key))? {
-                Route::Pass => {}
-                Route::Native => return Ok(None),
-                Route::Button => return Ok(Some(owner)),
-            }
-        }
-    } else {
-        native::move_cursor(m, scene.scene, scene.gui_cursor)?;
-        let Some(candidates) = pointer::candidates(m, scene)? else { return Ok(None) };
-        for candidate in candidates {
-            match route(m, candidate.owner, candidate.hit, None)? {
-                Route::Pass => {}
-                Route::Native => return Ok(None),
-                Route::Button => return Ok(Some(candidate.owner)),
-            }
+        let mut first = None;
+        shortcuts(m, scene, key, |target, route| {
+            first = (route == Route::Button).then_some(target.owner);
+            false
+        })?;
+        return Ok(first);
+    }
+    native::move_cursor(m, scene.scene, scene.gui_cursor)?;
+    let Some(candidates) = pointer::candidates(m, scene)? else { return Ok(None) };
+    for candidate in candidates {
+        match route(m, candidate.owner, candidate.hit, None)? {
+            Route::Pass => {}
+            Route::Native => return Ok(None),
+            Route::Button => return Ok(Some(candidate.owner)),
         }
     }
     Ok(None)
@@ -302,17 +341,28 @@ pub(super) enum Input {
     Key(usize),
 }
 
-pub(super) fn shortcut_owner(m: &Memory, scene: &Scene, event: usize) -> Result<Option<usize>> {
-    if !scene.allows_input(m)? || !available(m, scene.manager)? || m.ptr(scene.manager + super::FOCUS)? != 0 {
-        return Ok(None);
+pub(super) fn shortcut_targets(m: &Memory, scene: &Scene, event: usize) -> Result<Vec<Target>> {
+    let mut targets = Vec::new();
+    if !scene.allows_input(m)? || !available(m, scene.manager)? {
+        return Ok(targets);
     }
-    let Some(shortcut) = Shortcut::read(m, scene.manager, event)? else { return Ok(None) };
-    target(m, scene, Some(shortcut))
+    let Some(shortcut) = Shortcut::read(m, scene.manager, event)? else { return Ok(targets) };
+    let focus = m.ptr(scene.manager + super::FOCUS)?;
+    if focus != 0 && m.u8(focus + element::VISIBLE)? != 0 {
+        targets.push(Target { owner: focus, node: 0 });
+    }
+    // A listener can clear the click's taken flag. Keep all later
+    // matches for native handoff, preserving traversal order.
+    shortcuts(m, scene, shortcut, |candidate, _| {
+        targets.push(candidate);
+        true
+    })?;
+    Ok(targets)
 }
 
 pub(super) fn hover(m: &Memory, idler: usize, scene: &Scene) -> Result<bool> {
     let Some(owner) = target(m, scene, None)? else { return Ok(false) };
-    Ok(Action::resolve(idler, owner).is_some())
+    Ok(Action::resolve(idler, owner).as_ref().is_some_and(Action::local))
 }
 
 pub(super) fn dispatch(m: &Memory, idler: usize, scene: &Scene, input: Input, consume: impl FnOnce() -> Result<()>) -> Result<bool> {
@@ -335,14 +385,19 @@ pub(super) fn dispatch(m: &Memory, idler: usize, scene: &Scene, input: Input, co
         m,
         scene,
         input,
-        |owner| Ok(Action::resolve(idler, owner)),
+        |owner| Ok(Action::resolve(idler, owner).filter(Action::local)),
         || {
             if state != 0 {
                 m.write(state + RELEASED, &[1])?;
             }
             consume()
         },
-        |action| action.apply(m, idler, scene),
+        |action| {
+            if action.apply(m, idler)? {
+                scene.rebuild(m)?;
+            }
+            Ok(())
+        },
     )
 }
 
@@ -376,6 +431,7 @@ fn dispatch_with(
             if !pointer::press(m, press.key, true, true)? {
                 return Ok(false);
             }
+            press.trace("press", "local");
             PRESS.replace(Some(press));
             None
         }
@@ -383,10 +439,12 @@ fn dispatch_with(
             let Some(press) = PRESS.take() else { return Ok(false) };
             let over = binding.as_ref() == Some(&press);
             let send = release(m, scene, &press, over)? && over;
+            press.trace("release", if send { "local" } else { "cancelled" });
             send.then_some(press.action)
         }
         Input::Key(_) => {
             let Some(binding) = binding else { return Ok(false) };
+            binding.trace("shortcut", "local");
             Some(binding.action)
         }
     };

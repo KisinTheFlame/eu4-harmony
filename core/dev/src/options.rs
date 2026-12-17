@@ -106,9 +106,33 @@ pub struct GuiStop {
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum GuiInput {
-    Click { x: u32, y: u32, button: Option<Button> },
-    Move { x: u32, y: u32 },
-    Scroll { x: u32, y: u32, direction: Direction, amount: u32 },
+    Click {
+        x: u32,
+        y: u32,
+        button: Option<Button>,
+    },
+    #[serde(rename = "mouse_down")]
+    MouseDown {
+        x: u32,
+        y: u32,
+        button: Option<Button>,
+    },
+    #[serde(rename = "mouse_up")]
+    MouseUp {
+        x: u32,
+        y: u32,
+        button: Option<Button>,
+    },
+    Move {
+        x: u32,
+        y: u32,
+    },
+    Scroll {
+        x: u32,
+        y: u32,
+        direction: Direction,
+        amount: u32,
+    },
     Key(Keys),
 }
 
@@ -118,6 +142,8 @@ impl GuiInput {
         use eu4_harmony_core_render::input::Action;
         match *self {
             Self::Click { x, y, button } => Action::Click { at: (x, y), button: button.unwrap_or(Button::Left), count: 1, modifiers: vec![] },
+            Self::MouseDown { x, y, button } => Action::MouseDown { at: (x, y), button: button.unwrap_or(Button::Left) },
+            Self::MouseUp { x, y, button } => Action::MouseUp { at: (x, y), button: button.unwrap_or(Button::Left) },
             Self::Move { x, y } => Action::Move { at: (x, y), modifiers: vec![] },
             Self::Scroll { x, y, direction, amount } => Action::Scroll { at: (x, y), direction, amount, modifiers: vec![] },
             Self::Key(ref keys) => Action::Keys { keys: keys.0.clone(), repeat: 1 },
@@ -191,6 +217,8 @@ pub struct TestSwitches {
     pub camera_tour: Vec<CameraStop>,
     /// Unscaled screen input and minimum waits before each isolated L1 screenshot.
     pub gui_tour: Vec<GuiStop>,
+    /// Hold the GUI route on an autosave, then the camera on the next command batch.
+    pub gui_during_save: bool,
 }
 
 /// The test switch `agents-order`.
@@ -309,8 +337,11 @@ impl Options {
             return Err("camera-tour requires concurrent simulation".into());
         }
         let gui = &self.test_switches.gui_tour;
-        if !gui.is_empty() && (self.crossings.enabled || !stops.is_empty()) {
-            return Err("gui-tour requires concurrent simulation and cannot run with camera-tour".into());
+        if !gui.is_empty() && self.crossings.enabled {
+            return Err("gui-tour requires concurrent simulation".into());
+        }
+        if self.test_switches.gui_during_save != (!gui.is_empty() && !stops.is_empty()) {
+            return Err("use gui-during-save exactly when combining gui-tour and camera-tour".into());
         }
         if gui.len() > 32 || gui.iter().map(|s| u64::from(s.ms)).sum::<u64>() >= 30_000 {
             return Err("gui-tour takes at most 32 stops and must finish within 30 seconds".into());
@@ -387,7 +418,8 @@ impl Options {
             lines.push(format!("camera tour: {} stops on one publication", switches.camera_tour.len()));
         }
         if !switches.gui_tour.is_empty() {
-            lines.push(format!("gui tour: {} stops on one publication", switches.gui_tour.len()));
+            let phase = if switches.gui_during_save { " during an autosave before the camera tour" } else { "" };
+            lines.push(format!("gui tour: {} stops on one publication{phase}", switches.gui_tour.len()));
         }
         lines.push(format!(
             "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, grow-pages-on-menu {}, fixed-rng-seed {}",
@@ -509,6 +541,14 @@ mod tests {
     }
 
     #[test]
+    fn a_save_and_the_following_batch_need_two_explicit_routes() {
+        let parse = |routes| Options::parse(&format!("[test-switches]\ngui-during-save=true\n{routes}"));
+        assert!(parse("gui-tour=[{}]").is_err());
+        assert!(parse("camera-tour=[{x=1,y=1,height=200}]").is_err());
+        assert!(parse("gui-tour=[{}]\ncamera-tour=[{x=1,y=1,height=200}]").is_ok());
+    }
+
+    #[test]
     fn gui_tour_uses_remote_keys_and_rejects_conflicting_and_unbounded_scripts() {
         let parse = |steps: &str| Options::parse(&format!("[test-switches]\ngui-tour = [{steps}]"));
         let opts = parse(r#"{frames=2}, {input={click={x=51,y=53}}}, {input={key="ctrl+s"}}, {input={move={x=7,y=8}},ms=650}, {input={scroll={x=7,y=8,direction="down",amount=2}}}"#).unwrap();
@@ -535,6 +575,11 @@ mod tests {
             frames(&action, &Held::default()),
             [vec![Step::Move(51, 53)], vec![Step::Button(Button::Left, true)], vec![Step::Button(Button::Left, false)]]
         );
+        let split = Options::parse("[test-switches]\ngui-tour=[{input={mouse_down={x=51,y=53}}},{input={mouse_up={x=51,y=53}}}]").unwrap();
+        for (stop, down) in split.test_switches.gui_tour.iter().zip([true, false]) {
+            let action = stop.input.as_ref().unwrap().action();
+            assert_eq!(frames(&action, &Held::default()), [vec![Step::Move(51, 53)], vec![Step::Button(Button::Left, down)]]);
+        }
     }
 
     #[test]

@@ -6,13 +6,156 @@ mod event;
 mod queue;
 mod taxes;
 
+pub(super) use queue::generation;
 pub(super) use queue::replay;
-pub use queue::{bound_action, navigate, war_taxes, BoundAction, Refusal, Status, Ticket};
+pub use queue::{war_taxes, BoundAction, Refusal, Status, Ticket};
 pub(super) use taxes::displayed_war_taxes;
 
+use super::panels;
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{hooked_memory, points::Point};
-use std::cell::RefCell;
+use eu4_harmony_core_native::{hooked_memory, memory::Memory, points::Point};
+use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
+
+// Native constructors publish their command once. The owner is only a
+// lookup key. A destructor running after address reuse must leave the
+// replacement's registration intact. No listener lock crosses a game call.
+static LISTENERS: Mutex<BTreeMap<usize, BoundAction>> = Mutex::new(BTreeMap::new());
+
+struct Listener {
+    owner: usize,
+    action: BoundAction,
+}
+
+impl Listener {
+    fn publish(owner: usize, order: queue::Order) -> Self {
+        let action = queue::bind(order);
+        LISTENERS.lock().unwrap().insert(owner, action);
+        Self { owner, action }
+    }
+
+    fn current(&self) -> bool {
+        published(self.owner) == Some(self.action)
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let mut listeners = LISTENERS.lock().unwrap();
+        if listeners.get(&self.owner) == Some(&self.action) {
+            listeners.remove(&self.owner);
+        }
+    }
+}
+
+pub(super) fn published(owner: usize) -> Option<BoundAction> {
+    LISTENERS.lock().unwrap().get(&owner).copied()
+}
+
+impl BoundAction {
+    pub(super) fn current(self, m: &Memory, owner: usize) -> Result<Option<Self>> {
+        match self.order {
+            queue::Order::WarTaxes { .. } => taxes::current_war_taxes(m),
+            _ => Ok(published(owner)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Command {
+    Ready(BoundAction),
+    Stale,
+    Row(panels::Row),
+}
+
+impl Command {
+    pub(super) fn navigation(intent: panels::Intent) -> Self {
+        Self::Ready(queue::bind(queue::Order::Navigate(intent)))
+    }
+
+    pub(super) fn intent(self) -> Option<panels::Intent> {
+        match self {
+            Self::Ready(BoundAction { order: queue::Order::Navigate(intent), .. }) => Some(intent),
+            _ => None,
+        }
+    }
+}
+
+/// One credential for local dispatch, shortcuts, deferred input and
+/// release across frames. Only page controls need a navigation context.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Action {
+    page: Option<panels::Context>,
+    value: Command,
+}
+
+impl From<BoundAction> for Action {
+    fn from(order: BoundAction) -> Self {
+        Self { page: None, value: Command::Ready(order) }
+    }
+}
+
+impl Action {
+    pub(super) fn page(page: panels::Context, value: Command) -> Self {
+        Self { page: Some(page), value }
+    }
+
+    pub fn resolve(idler: usize, owner: usize) -> Option<Self> {
+        panels::resolve(idler, owner).or_else(|| published(owner).map(Self::from))
+    }
+
+    pub fn local(&self) -> bool {
+        !matches!(self.value, Command::Row(_))
+    }
+
+    /// Called only during exclusive native dispatch, with a freshly
+    /// identified receiver. A held action never supplies a live pointer.
+    pub fn still_bound(&self, m: &Memory, owner: usize) -> Result<bool> {
+        let now = match (&self.page, self.value) {
+            (Some(page), _) => page.current(m, owner, self.value)?,
+            (None, Command::Ready(order)) => order.current(m, owner)?.map(Command::Ready),
+            _ => None,
+        };
+        let valid = match (self.value, now) {
+            (Command::Ready(order), Some(Command::Ready(current))) => order.accepts_native(Some(current)),
+            (Command::Row(row), Some(Command::Row(current))) => row == current,
+            _ => false,
+        };
+        #[cfg(feature = "dev")]
+        if !valid {
+            log!("drawing: GUI binding owner={owner:x} expected={:?} current={now:?}", self.value);
+        }
+        Ok(valid)
+    }
+
+    pub fn trace(&self, owner: usize, edge: &str, result: &str) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static TRACES: AtomicU32 = AtomicU32::new(0);
+        if !super::interaction::TRACE_BUTTONS || TRACES.fetch_add(1, Ordering::Relaxed) >= 2048 {
+            return;
+        }
+        match self.value {
+            Command::Row(row) => log!("drawing: GUI row {row:?} owner={owner:x} edge={edge} result={result}"),
+            Command::Ready(order) => log!("drawing: GUI binding {order:?} owner={owner:x} edge={edge} result={result}"),
+            _ => {}
+        }
+    }
+
+    /// Only a local change in navigation requires a new candidate walk.
+    pub fn apply(&self, m: &Memory, idler: usize) -> Result<bool> {
+        match self.value {
+            Command::Stale => Ok(false),
+            Command::Row(_) => Err("row requires native dispatch".into()),
+            Command::Ready(order) => {
+                if let Some(intent) = self.value.intent() {
+                    panels::apply(m, idler, intent, order)?;
+                    return Ok(true);
+                }
+                let _ = order.enqueue();
+                Ok(false)
+            }
+        }
+    }
+}
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = event::points();

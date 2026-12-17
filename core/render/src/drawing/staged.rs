@@ -156,6 +156,21 @@ pub(super) struct FrameDtGuards {
 static FRAMES: LazyLock<Publication> = LazyLock::new(Publication::default);
 static GUI_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+/// Only an exclusive owner can establish or compare this witness. A
+/// simulation batch may change the live world during an ordinary display.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Origin {
+    player: super::Session,
+    state: u64,
+}
+
+impl Origin {
+    fn read(m: &Memory, idler: usize) -> Option<Self> {
+        let player = super::single_player_session(m, idler)?;
+        super::owns_paused_session(m, idler, player).then(|| Self { player, state: eu4_harmony_core_native::speed_up::world_state_seq() })
+    }
+}
+
 /// The world-derived input values for one committed scene. Alerts can
 /// answer a first hit. A native provider's result can only extend its hit.
 #[derive(Default)]
@@ -225,6 +240,8 @@ trait PresentationSubs {
     fn same_flags(&mut self, frame: &Frame) -> Result<bool>;
     fn capture_alerts(&mut self, draft: &Draft) -> AlertTooltips;
     fn same_alerts(&mut self, frame: &Frame) -> bool;
+    fn same_world(&self, draft: &Draft) -> bool;
+    fn discard_interface(&mut self);
     fn superseded(&self) -> Option<&'static str>;
     fn submit(&mut self, frame: &Frame) -> Result<()>;
     fn flush_unpublished(&mut self);
@@ -271,6 +288,9 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()> {
+        if !repaint {
+            draft.origin = Origin::read(self.m, draft.idler);
+        }
         Arc::get_mut(&mut draft.world).ok_or("borrowed scene draft")?.capture(self.m, draft.idler, repaint)
     }
 
@@ -298,6 +318,19 @@ impl PresentationSubs for LiveSubs<'_> {
 
     fn same_alerts(&mut self, frame: &Frame) -> bool {
         frame.data.input.alerts.unchanged(self.m, frame.idler())
+    }
+
+    fn same_world(&self, draft: &Draft) -> bool {
+        draft.origin.is_some()
+            && draft.origin == Origin::read(self.m, draft.idler)
+            && draft.world.meshes.current()
+            && draft.icons.active()
+            && crossings::holding_back().is_none()
+    }
+
+    fn discard_interface(&mut self) {
+        panels::reset();
+        tooltip::reset();
     }
 
     fn superseded(&self) -> Option<&'static str> {
@@ -432,7 +465,7 @@ impl PresentationSubs for LiveSubs<'_> {
             return Err("retired while applying panel visibility".into());
         }
         let watched = eu4_harmony_core_native::probes::drawing_frame_begins(self.m);
-        let _gui = super::gui::enter(is_l1);
+        let _gui = super::gui::enter(is_l1, &FRAMES.generation, lease.data.sequence);
         unsafe { direct1(self.m, DRAWING)(idler) };
         drop(_gui);
         eu4_harmony_core_native::probes::drawing_frame_ends(watched);
@@ -582,12 +615,6 @@ pub(super) fn invalidate() {
 }
 
 pub(super) fn resource_frame_current(sequence: u64) -> bool {
-    FRAMES.generation_is(sequence)
-}
-
-/// A page refresh can synchronously reset the world, even before the
-/// draft becomes visible. Check ownership between native calls.
-pub(super) fn generation_current(sequence: u64) -> bool {
     FRAMES.current_generation(sequence)
 }
 
@@ -720,22 +747,7 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
                 return Err("reset while refreshing the map".into());
             }
         }
-        draft.input.panels = subs.prepare_panels(&draft)?;
-        if !frames.owns(&draft) {
-            return Err("reset while preparing GUI panels".into());
-        }
-        subs.capture_flags(&mut draft)?;
-        if !frames.owns(&draft) {
-            return Err("reset while capturing GUI flags".into());
-        }
-        draft.input.alerts = subs.capture_alerts(&draft);
-        // A visible banner already has an independently validated source
-        // for first hover, even after another button has been visited.
-        draft.input.hover = draft.input.hover.take().filter(|hit| !hit.is_banner(&draft.input.alerts));
-        if let Some(layer) = subs.superseded() {
-            return Err(format!("{layer} changed during final capture"));
-        }
-        Ok(())
+        capture_interface(frames, subs, &mut draft, None)
     };
     if let Err(e) = finish() {
         if frames.retire(draft.sequence, true) {
@@ -750,9 +762,43 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
     Some(frame)
 }
 
-/// A command-only turn must never manufacture a partial new world. A
-/// deferred transfer can wait while the previous frame still owns its
-/// image. Resource or GUI value changes retire that entire publication.
+/// Finish a complete interface under the same ownership as the world.
+fn capture_interface(frames: &Publication, subs: &mut impl PresentationSubs, draft: &mut Draft, previous: Option<&Frame>) -> Result<()> {
+    draft.input.panels = subs.prepare_panels(draft)?;
+    if !frames.owns(draft) {
+        return Err("reset while preparing GUI panels".into());
+    }
+    if previous.is_some() {
+        // Reconciliation can replace the windows that supplied both the
+        // native draw and hit lists. Build them after the last page setter.
+        subs.prepare_scene()?;
+        if !frames.owns(draft) {
+            return Err("reset while rebuilding GUI lists".into());
+        }
+    }
+    subs.capture_flags(draft)?;
+    if !frames.owns(draft) {
+        return Err("reset while capturing GUI flags".into());
+    }
+    if previous.is_some_and(|frame| frame.data.flags != draft.flags) {
+        return Err("country flags changed".into());
+    }
+    draft.input.alerts = subs.capture_alerts(draft);
+    if !frames.owns(draft) {
+        return Err("reset while capturing alerts".into());
+    }
+    // A visible banner already has an independently validated source
+    // for first hover, even after another button has been visited.
+    draft.input.hover = draft.input.hover.take().filter(|hit| !hit.is_banner(&draft.input.alerts));
+    if let Some(layer) = subs.superseded() {
+        return Err(format!("{layer} changed during final capture"));
+    }
+    if previous.is_some() && !subs.same_world(draft) {
+        return Err("world changed while rebuilding GUI".into());
+    }
+    Ok(())
+}
+
 pub(super) fn replay_finished(m: &Memory, replay: Replay) {
     replay_finished_with(&FRAMES, &mut LiveSubs { m }, replay, |idler| {
         if replay == (Replay::SaveCleanup { idler }) {
@@ -764,48 +810,82 @@ pub(super) fn replay_finished(m: &Memory, replay: Replay) {
     });
 }
 
+/// The absence of a completed session receipt permits a command-only
+/// handoff. It does not authorize mixing a new interface with arbitrary
+/// map data. Check ownership and resources on both sides of recapture.
 fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, replay: Replay, resume: impl FnOnce(usize) -> Option<SavedBatch>) {
-    if let Some(frame) = frames.current() {
-        // Replaying a command can change a dynamic provider even with
-        // identical map, banner and flag values. Only a save that merely
-        // delayed this very scene's batch leaves the usual hit checks intact.
+    let Some(frame) = frames.current() else {
+        subs.flush_unpublished();
+        return;
+    };
+    let mut sequence = frame.data.sequence;
+    let reconcile = || -> Result<u64> {
+        if replay == Replay::Invalidated || !subs.same_world(&frame.data) {
+            return Err("world or resources invalidated".into());
+        }
+        if let Some(layer) = subs.superseded() {
+            return Err(layer.into());
+        }
         if let Some(hover) = &frame.data.input.hover {
             if frame.data.input.saved.is_none_or(|saved| resume(frame.idler()) != Some(saved)) {
                 hover.revoke();
             }
         }
-        let changed = if replay == Replay::InterfaceChanged {
-            // A crossing can already have destroyed a popup or child
-            // control. Never inspect that scene to decide on reuse.
-            Some("interface")
-        } else {
-            match subs.same_flags(&frame) {
-                Ok(true) if !frames.valid(&frame) => return,
-                Ok(true) if !subs.same_alerts(&frame) => Some("alert tooltips"),
-                Ok(true) if !subs.same_panels(&frame) => Some("GUI panels"),
-                Ok(true) => subs.superseded(),
-                Ok(false) => Some("GUI flags"),
-                Err(e) => {
-                    log!("drawing: GUI flags could not be checked: {e}");
-                    Some("unavailable flags")
-                }
+        if !subs.same_flags(&frame)? {
+            return Err("country flags changed".into());
+        }
+        if !frames.valid(&frame) {
+            return Err("reset during validation".into());
+        }
+        // A displaced control may already have been destroyed. Never
+        // validate its address or inherit its binding in the replacement.
+        if replay != Replay::InterfaceChanged && subs.same_alerts(&frame) && frames.valid(&frame) && subs.same_panels(&frame) {
+            if frames.valid(&frame) && subs.same_world(&frame.data) && subs.superseded().is_none() {
+                return Ok(sequence);
             }
+            return Err("world changed during validation".into());
+        }
+        let mut draft = frames.refresh(&frame).ok_or("retired before GUI refresh")?;
+        sequence = draft.sequence;
+        subs.discard_interface();
+        capture_interface(frames, subs, &mut draft, Some(&frame))?;
+        frames.commit(draft).ok_or("retired before GUI publication")?;
+        Ok(sequence)
+    };
+    let result = reconcile();
+    #[cfg(feature = "dev")]
+    {
+        let before = frame.data.sequence;
+        let world = frame.data.world_sequence;
+        let (outcome, after, reason) = match &result {
+            Ok(after) if *after == before => ("kept", *after, "unchanged"),
+            Ok(after) => ("refreshed", *after, "interface"),
+            Err(error) => ("retired", 0, error.as_str()),
         };
-        let Some(_layer) = changed else { return };
-        if !frames.retire(frame.data.sequence, false) {
-            return;
-        }
-        #[cfg(feature = "dev")]
-        {
-            static RETIRED: AtomicU64 = AtomicU64::new(0);
-            let retired = RETIRED.fetch_add(1, Ordering::Relaxed) + 1;
-            if retired.is_power_of_two() {
-                log!("drawing: retired {retired} prepared frames before simulation resumed, latest change in {_layer}");
-            }
-        }
-        subs.clear_snapshot();
+        log!("drawing: GUI handoff outcome={outcome} before={before} after={after} world={world} reason={reason}");
+        HANDOFF.set(result.as_ref().ok().copied());
     }
-    subs.flush_unpublished();
+    if result.is_err() && frames.retire(sequence, false) {
+        subs.clear_snapshot();
+        subs.flush_unpublished();
+    }
+}
+
+#[cfg(feature = "dev")]
+thread_local! {
+    static HANDOFF: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn note_displayed(frame: &Frame) {
+    if HANDOFF.get() == Some(frame.sequence()) {
+        if let Some(batch) = super::running_batch() {
+            HANDOFF.set(None);
+            let sequence = frame.sequence();
+            let world = frame.data.world_sequence;
+            log!("drawing: GUI handoff displayed sequence={sequence} world={world} batch={batch}");
+        }
+    }
 }
 
 /// Both consumers hold the exact same map, flag and window values. The
@@ -869,6 +949,7 @@ mod tests {
         fail_frame: bool,
         fail_snapshot: bool,
         stale: bool,
+        world_changed: bool,
         flag_error: bool,
         flag_change: bool,
         panel_change: bool,
@@ -955,6 +1036,12 @@ mod tests {
         }
         fn same_alerts(&mut self, _: &Frame) -> bool {
             !self.alert_change
+        }
+        fn same_world(&self, draft: &Draft) -> bool {
+            !self.world_changed && draft.origin.is_none_or(|origin| origin.state == eu4_harmony_core_native::speed_up::world_state_seq())
+        }
+        fn discard_interface(&mut self) {
+            self.events.push("discard_interface");
         }
         fn superseded(&self) -> Option<&'static str> {
             self.stale.then_some("map labels")
@@ -1157,12 +1244,105 @@ mod tests {
     }
 
     #[test]
+    fn a_real_input_revision_survives_both_handoffs_but_the_next_world_write_revokes_them() {
+        use crate::drawing::{InGameIdler, World, APP, APP_IDLER, APP_SESSION, LOCAL_HANDLER_VTABLE, MAP_MANAGER, SESSION_HANDLER, WORLD};
+        use eu4_harmony_core_native::{
+            speed_up,
+            test_image::{Image, Object},
+        };
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        let handler = Object::new(8).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
+        let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
+        let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
+        let idler = Object::new(InGameIdler::RETURN + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::APPLICATION, app.at() as u64);
+        app.set(APP_IDLER, &idler.at().to_le_bytes());
+        let world = Object::new(World::CLEARING + 1).u64(World::MAP_MANAGER, idler.at() as u64);
+        image.u64(APP, app.at() as u64).u64(WORLD, world.at() as u64);
+        let frames = Publication::default();
+        let mut draft = frames.begin(idler.at()).unwrap();
+        draft.origin = Some(Origin::read(m, idler.at()).unwrap());
+        let initial = frames.commit(draft).unwrap();
+        let mut subs = MockSubs::default();
+        for replay in [Replay::Other, Replay::InterfaceChanged] {
+            let ui = speed_up::ui_state_seq();
+            speed_up::note_discrete_input();
+            assert_ne!(ui, speed_up::ui_state_seq());
+            assert!(initial.data.origin == Origin::read(m, idler.at()));
+            replay_finished_with(&frames, &mut subs, replay, |_| None);
+            assert!(Arc::ptr_eq(&initial.data.world, &frames.current().unwrap().data.world));
+        }
+        speed_up::note_world_state_changed();
+        assert!(initial.data.origin != Origin::read(m, idler.at()));
+        replay_finished_with(&frames, &mut subs, Replay::InterfaceChanged, |_| None);
+        assert!(!frames.active());
+    }
+
+    #[test]
+    fn a_rejection_or_interface_refresh_allows_long_batches_on_the_same_world() {
+        for layer in ["rejected", "input", "alerts", "panels"] {
+            let frames = Publication::default();
+            let mut subs = MockSubs::default();
+            assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+            let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
+            subs.events.clear();
+            subs.alert_change = layer == "alerts";
+            subs.panel_change = layer == "panels";
+            let replay = if layer == "input" { Replay::InterfaceChanged } else { Replay::Other };
+            replay_finished_with(&frames, &mut subs, replay, |_| None);
+            let next = frames.acquire(0x100, None, false).unwrap();
+            assert!(Arc::ptr_eq(&initial.data.world, &next.data.world));
+            if layer == "rejected" {
+                assert!(frames.valid(&initial));
+                assert!(subs.events.is_empty());
+            } else {
+                assert!(!frames.valid(&initial));
+                assert_ne!(initial.data.sequence, next.data.sequence);
+                assert_eq!(subs.events, ["discard_interface", "prepare_panels", "prepare_scene", "capture_flags", "capture_alerts"]);
+                assert!(interact_with(&frames, &initial, |_| panic!("old input")).is_none());
+            }
+            subs.camera_changed = true;
+            let reuse = GuiReuseState::new();
+            for _ in 0..128 {
+                let display = frames.acquire(0x100, None, false).unwrap();
+                assert!(Arc::ptr_eq(&next.data, &display.data));
+                draw_prepared_with(&frames, &reuse, &mut subs, &display, 0.016, true).unwrap();
+            }
+            assert_eq!(subs.submissions, 128);
+            assert_eq!(subs.events.iter().filter(|&&event| event == "follow_camera").count(), 128);
+            assert!(!subs.events.contains(&"capture_scene"));
+        }
+    }
+
+    #[test]
+    fn gui_refresh_cannot_commit_or_revoke_a_replacement_at_the_same_address() {
+        for step in ["panels", "flags"] {
+            let frames = Arc::new(Publication::default());
+            let mut subs = MockSubs::default();
+            let initial = frames.commit(frames.begin(0x100).unwrap()).unwrap();
+            if step == "panels" {
+                subs.retire_on_panels = Some(frames.clone());
+            } else {
+                subs.retire_on_flags = Some(frames.clone());
+            }
+            replay_finished_with(&frames, &mut subs, Replay::InterfaceChanged, |_| None);
+            assert!(!frames.valid(&initial));
+            let replacement = frames.acquire(0x100, None, false).unwrap();
+            assert!(!Arc::ptr_eq(&initial.data.world, &replacement.data.world));
+            assert!(!subs.events.contains(&"capture_alerts"));
+            assert!(!subs.events.contains(&"clear_snapshot"));
+            assert!(!subs.events.contains(&"flush_unpublished"));
+        }
+    }
+
+    #[test]
     fn command_only_turns_keep_the_previous_publication_or_retire_it_before_flushing() {
         let frames = Publication::default();
         let mut subs = MockSubs::default();
         replay_finished_with(&frames, &mut subs, Replay::Other, |_| None);
         assert_eq!(subs.events, ["flush_unpublished"]);
-        for layer in ["flags", "alerts", "panels", "map", "input"] {
+        for layer in ["flags", "crossing", "world", "map", "lists"] {
             subs = MockSubs::default();
             assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
             let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
@@ -1171,12 +1351,15 @@ mod tests {
             assert!(subs.events.is_empty());
             assert!(frames.valid(&initial));
             subs.flag_change = layer == "flags";
-            subs.panel_change = layer == "panels";
-            subs.alert_change = layer == "alerts";
+            subs.world_changed = layer == "world";
+            subs.fail_scene = layer == "lists";
             subs.stale = layer == "map";
-            let replay = if layer == "input" { Replay::InterfaceChanged } else { Replay::Other };
+            let replay = if layer == "crossing" { Replay::Invalidated } else { Replay::InterfaceChanged };
             replay_finished_with(&frames, &mut subs, replay, |_| None);
-            assert_eq!(subs.events, ["clear_snapshot", "flush_unpublished"]);
+            assert!(subs.events.ends_with(&["clear_snapshot", "flush_unpublished"]));
+            assert!(!subs.events.contains(&"capture_alerts"));
+            assert!(draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &initial, 0., true).is_err());
+            assert_eq!(subs.submissions, 0);
             assert!(!frames.active());
         }
     }

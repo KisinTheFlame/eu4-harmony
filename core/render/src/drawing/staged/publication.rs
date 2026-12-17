@@ -1,7 +1,8 @@
 //! One handoff for the map, GUI values and window placements. A
 //! draft is invisible until the last world callback has returned. Native
 //! resources are revocable, so a surviving reader cannot authorize a draw.
-use super::{flags, icons, snapshot::WorldSnapshot, SceneInput};
+use super::{flags, icons, snapshot::WorldSnapshot, Origin, SceneInput};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     marker::PhantomData,
     sync::{Arc, Mutex, MutexGuard},
@@ -12,6 +13,9 @@ pub(super) struct Draft {
     pub idler: usize,
     pub sequence: u64,
     pub world: Arc<WorldSnapshot>,
+    pub origin: Option<Origin>,
+    #[cfg(feature = "dev")]
+    pub world_sequence: u64,
     pub flags: flags::Snapshot,
     pub input: SceneInput,
     pub icons: icons::Snapshot,
@@ -37,7 +41,6 @@ impl Frame {
 
 #[derive(Default)]
 struct State {
-    generation: u64,
     draft: Option<Draft>,
     current: Option<Arc<Draft>>,
     // Alternate value storage so the previous mesh bindings can be live
@@ -47,11 +50,16 @@ struct State {
 }
 
 #[derive(Default)]
-pub(super) struct Publication(Mutex<State>);
+pub(super) struct Publication {
+    state: Mutex<State>,
+    // Advance only under the state lock. A native callback can check
+    // revocation without taking that lock under a device or font lock.
+    pub generation: AtomicU64,
+}
 
 impl Publication {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn begin(&self, idler: usize) -> Option<Draft> {
@@ -59,7 +67,7 @@ impl Publication {
         if state.retry_inline {
             return None;
         }
-        state.generation = state.generation.wrapping_add(1);
+        let sequence = self.advance();
         state.draft = None;
         let mut next = state.spare.take().unwrap_or_default();
         if let Some(mut old) = state.current.take().and_then(Arc::into_inner) {
@@ -68,17 +76,40 @@ impl Publication {
             state.spare = Some(old);
         }
         next.idler = idler;
-        next.sequence = state.generation;
+        next.sequence = sequence;
+        next.origin = None;
+        #[cfg(feature = "dev")]
+        {
+            next.world_sequence = sequence;
+        }
         if Arc::get_mut(&mut next.world).is_none() {
             next.world = Arc::default();
         }
         Some(next)
     }
 
-    /// Optional work runs both while sealing and after publication.
-    /// Never wait under a font page lock, including during a nested reset.
-    pub fn generation_is(&self, sequence: u64) -> bool {
-        self.0.try_lock().is_ok_and(|state| state.generation == sequence)
+    /// Withdraw the old controls before calling any native GUI code.
+    /// Only the world and its exact marker batch may cross this handoff.
+    pub fn refresh(&self, frame: &Frame) -> Option<Draft> {
+        let mut state = self.state();
+        let source = state.current.as_ref().filter(|current| Arc::ptr_eq(current, &frame.data))?;
+        let draft = Draft {
+            sequence: self.advance(),
+            idler: source.idler,
+            origin: source.origin,
+            world: source.world.clone(),
+            icons: source.icons.clone(),
+            #[cfg(feature = "dev")]
+            world_sequence: source.world_sequence,
+            flags: Default::default(),
+            input: Default::default(),
+        };
+        state.current = None;
+        Some(draft)
+    }
+
+    fn advance(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::Release).wrapping_add(1)
     }
 
     pub fn owns(&self, draft: &Draft) -> bool {
@@ -86,12 +117,12 @@ impl Publication {
     }
 
     pub fn current_generation(&self, sequence: u64) -> bool {
-        self.state().generation == sequence
+        self.generation.load(Ordering::Acquire) == sequence
     }
 
     pub fn stage(&self, draft: Draft) -> bool {
         let mut state = self.state();
-        if state.generation != draft.sequence {
+        if !self.owns(&draft) {
             return false;
         }
         state.draft = Some(draft);
@@ -104,7 +135,7 @@ impl Publication {
 
     pub fn commit(&self, draft: Draft) -> Option<Frame> {
         let mut state = self.state();
-        if state.generation != draft.sequence {
+        if !self.owns(&draft) {
             return None;
         }
         let data = Arc::new(draft);
@@ -142,16 +173,18 @@ impl Publication {
     // Give the next native frame that opportunity to prevent starvation.
     pub fn retire(&self, sequence: u64, retry_inline: bool) -> bool {
         let mut state = self.state();
-        if state.generation != sequence {
+        if !self.current_generation(sequence) {
             return false;
         }
-        *state = State { generation: state.generation.wrapping_add(1), retry_inline, ..State::default() };
+        self.advance();
+        *state = State { retry_inline, ..State::default() };
         true
     }
 
     pub fn clear(&self) {
         let mut state = self.state();
-        *state = State { generation: state.generation.wrapping_add(1), ..State::default() };
+        self.advance();
+        *state = State::default();
     }
 }
 
@@ -163,9 +196,9 @@ mod tests {
     fn pending_capture_and_borrowed_readers_cannot_cross_a_reset_or_reused_address() {
         let frames = Publication::default();
         let old = frames.begin(6).unwrap();
-        assert!(frames.generation_is(old.sequence));
+        assert!(frames.current_generation(old.sequence));
         frames.clear();
-        assert!(!frames.generation_is(old.sequence));
+        assert!(!frames.current_generation(old.sequence));
         assert!(!frames.stage(old));
         assert!(frames.stage(frames.begin(6).unwrap()));
         assert!(frames.current().is_none());
@@ -173,11 +206,11 @@ mod tests {
         frames.clear();
         assert!(frames.commit(draft).is_none());
         let first = frames.commit(frames.begin(6).unwrap()).unwrap();
-        assert!(frames.generation_is(first.data.sequence));
+        assert!(frames.current_generation(first.data.sequence));
         let again = frames.acquire(6, None, false).unwrap();
         assert!(Arc::ptr_eq(&first.data, &again.data));
         let second = frames.commit(frames.begin(6).unwrap()).unwrap();
-        assert!(!frames.generation_is(first.data.sequence));
+        assert!(!frames.current_generation(first.data.sequence));
         assert!(!frames.valid(&first));
         assert!(!frames.retire(first.data.sequence, true));
         assert!(frames.valid(&second));

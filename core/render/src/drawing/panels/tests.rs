@@ -9,7 +9,7 @@ fn navigation() -> Navigation {
         controls.roots.tabs[i] = i + 200;
         controls.close[i] = i + 300;
     }
-    Navigation { controls, ready, player: Tag(1), binding: 7 }
+    Navigation { controls, ready, player: Tag(1), binding: 7, generation: actions::generation() }
 }
 
 #[test]

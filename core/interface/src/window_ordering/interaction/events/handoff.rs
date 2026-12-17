@@ -1,26 +1,22 @@
 //! Keep a native event on the control the player actually saw. A
 //! page can fail to open during replay or still be sliding into position.
 //! Nested native list changes and unknown event sources remain native.
-mod row;
 use super::{buttons, list, mouse, native, remove, Scene, EVENT_NEXT, HANDLED, MAX_EVENTS, PREVIOUS, REMOVED};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::{gui::text_renderer::OWNER, InGameIdler},
 };
-use eu4_harmony_core_render::drawing::panels;
-pub(super) use row::points;
-use row::Row;
+use eu4_harmony_core_render::drawing::{interaction::input_lifetime, panels};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Target {
-    node: usize,
-    owner: usize,
-}
+use buttons::Target;
 
 impl Target {
     fn projected(self, m: &Memory) -> Result<bool> {
+        if panels::visible(self.owner) == Some(true) {
+            return Ok(true);
+        }
         let mut node = self.node;
         for _ in 0..128 {
             if node == 0 {
@@ -41,40 +37,21 @@ impl Target {
 #[derive(Clone, PartialEq, Eq)]
 enum Destination {
     Retired,
-    Mouse(Rc<[Target]>),
-    Shortcut(Option<usize>),
+    Hits(Rc<[Target]>),
 }
 
 impl Destination {
     fn buttons(&self, mut resolve: impl FnMut(usize) -> Option<buttons::Press>) -> Rc<[buttons::Press]> {
         match self {
-            Self::Mouse(hits) => hits.iter().filter_map(|hit| resolve(hit.owner)).collect(),
-            Self::Shortcut(owner) => owner.iter().copied().filter_map(resolve).collect(),
+            Self::Hits(hits) => hits.iter().filter_map(|hit| resolve(hit.owner)).collect(),
             Self::Retired => Rc::default(),
-        }
-    }
-
-    fn row(&self, m: &Memory) -> Result<Row> {
-        match self {
-            Self::Retired => Ok(Row::Unknown),
-            Self::Mouse(hits) => {
-                for &hit in hits.iter() {
-                    let row = Row::read(m, hit)?;
-                    if row != Row::Outside {
-                        return Ok(row);
-                    }
-                }
-                Ok(Row::Outside)
-            }
-            Self::Shortcut(Some(owner)) => Row::read(m, Target { node: m.ptr(owner + native::BUTTON_NODE)?, owner: *owner }),
-            Self::Shortcut(None) => Ok(Row::Outside),
         }
     }
 
     fn projected(&self, m: &Memory) -> Result<bool> {
         match self {
             Self::Retired => Ok(true),
-            Self::Mouse(hits) => {
+            Self::Hits(hits) => {
                 for hit in hits.iter() {
                     if hit.projected(m)? {
                         return Ok(true);
@@ -82,11 +59,6 @@ impl Destination {
                 }
                 Ok(false)
             }
-            Self::Shortcut(Some(owner)) => {
-                let node = m.ptr(owner + native::BUTTON_NODE)?;
-                Target { node, owner: *owner }.projected(m)
-            }
-            Self::Shortcut(None) => Ok(false),
         }
     }
 }
@@ -103,7 +75,7 @@ fn mouse_target(m: &Memory, scene: &Scene) -> Result<Destination> {
             }
         }
     }
-    Ok(Destination::Mouse(hits.into()))
+    Ok(Destination::Hits(hits.into()))
 }
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 struct Event {
@@ -153,20 +125,30 @@ struct Pending {
 
 struct Reservation {
     destination: Destination,
-    projected: Option<Row>,
+    projected: bool,
     buttons: Rc<[buttons::Press]>,
 }
 
 impl Reservation {
     fn new(destination: Destination) -> Self {
-        Self { destination, projected: None, buttons: Rc::default() }
+        Self { destination, projected: false, buttons: Rc::default() }
     }
 
-    fn valid(&self, m: &Memory, event: Event, lost_navigation: bool) -> Result<bool> {
-        if let Some(row) = self.projected {
-            if lost_navigation || (event.button != 4 && (row == Row::Unknown || row != self.destination.row(m)?)) {
-                return Ok(false);
-            }
+    fn trace(&self, event: Event, result: &str) {
+        let edge = match event.kind {
+            0 => "shortcut",
+            mouse::PRESSED => "press",
+            4 => "release",
+            _ => "other",
+        };
+        for press in self.buttons.iter() {
+            press.trace(edge, result);
+        }
+    }
+
+    fn valid(&self, m: &Memory, lost_navigation: bool) -> Result<bool> {
+        if self.projected && lost_navigation {
+            return Ok(false);
         }
         for press in self.buttons.iter() {
             if !press.still_bound(m)? {
@@ -183,8 +165,8 @@ impl Reservation {
 #[derive(Default)]
 struct Native {
     queue: usize,
-    presses: HashMap<usize, Rc<[buttons::Press]>>,
-    held: Option<Rc<[buttons::Press]>>,
+    reservations: HashMap<usize, Rc<[buttons::Press]>>,
+    held: [Option<Rc<[buttons::Press]>>; 2],
 }
 
 thread_local! {
@@ -200,24 +182,28 @@ pub(in super::super::super) fn forget_input() {
 pub(in super::super::super) fn batch_end(queue: usize) {
     NATIVE.with_borrow_mut(|n| {
         if n.queue == queue {
-            n.presses = HashMap::new();
+            n.reservations = HashMap::new();
         }
     })
 }
 
-pub(in super::super) fn native_edge(node: usize, kind: u32) {
+pub(in super::super) fn native_edge(node: usize, kind: u32, right: bool) {
     NATIVE.with_borrow_mut(|n| {
-        n.held = if kind == mouse::PRESSED { n.presses.remove(&node) } else { None };
+        n.held[usize::from(right)] = if kind == mouse::PRESSED { n.reservations.remove(&node) } else { None };
     })
 }
 
-pub(in super::super) fn native_press(owner: usize) -> Option<buttons::Press> {
-    NATIVE.with_borrow(|n| n.held.as_ref()?.iter().find(|p| p.key == owner).cloned())
+pub(in super::super) fn native_press(owner: usize, right: bool) -> Option<buttons::Press> {
+    NATIVE.with_borrow(|n| n.held[usize::from(right)].as_ref()?.iter().find(|p| p.key == owner).cloned())
 }
 
-fn cancel(m: &Memory, scene: Option<&Scene>) -> Result<()> {
-    let native = NATIVE.with_borrow_mut(|n| n.held.take());
-    buttons::cancel(m, scene, native.as_deref().unwrap_or_default())
+pub(in super::super) fn reserved(owner: usize, event: usize) -> Option<buttons::Press> {
+    NATIVE.with_borrow(|n| n.reservations.get(&event)?.iter().find(|p| p.key == owner).cloned())
+}
+
+fn cancel(m: &Memory, scene: Option<&Scene>, right: bool) -> Result<()> {
+    let native = NATIVE.with_borrow_mut(|n| n.held[usize::from(right)].take());
+    buttons::cancel(m, scene, native.as_deref().unwrap_or_default(), right)
 }
 
 pub fn reserve_input(m: &Memory, idler: usize, retired: bool) -> Result<()> {
@@ -249,10 +235,10 @@ fn capture(m: &Memory, idler: usize, events: &[Event]) -> Result<bool> {
     let resolve = |owner| buttons::Press::resolve(idler, owner);
     let mut mouse_buttons = None;
     for &event in events {
-        let destination = if event.kind == 0 { Destination::Shortcut(buttons::shortcut_owner(m, &scene, event.node)?) } else { mouse.clone() };
+        let destination = if event.kind == 0 { Destination::Hits(buttons::shortcut_targets(m, &scene, event.node)?.into()) } else { mouse.clone() };
         let buttons = match event.button {
             0 => destination.buttons(resolve),
-            1 => mouse_buttons.get_or_insert_with(|| mouse.buttons(resolve)).clone(),
+            1 | 2 => mouse_buttons.get_or_insert_with(|| mouse.buttons(resolve)).clone(),
             _ => Rc::default(),
         };
         // A native page can also have an independent binding. Leave all
@@ -261,14 +247,17 @@ fn capture(m: &Memory, idler: usize, events: &[Event]) -> Result<bool> {
             continue;
         }
         let on_page = if event.kind == 0 { projected && destination.projected(m)? } else { mouse_projected };
-        let row = on_page.then(|| if event.button == 4 { Row::Outside } else { destination.row(m).unwrap_or(Row::Unknown) });
         PENDING.with_borrow_mut(|pending| {
             if pending.idler != idler {
                 *pending = Pending { idler, ..Default::default() };
             }
             // Never let a new cursor retarget an earlier click.
             if pending.events.len() < MAX_EVENTS {
-                pending.events.entry(event).or_insert(Reservation { destination, projected: row, buttons });
+                pending.events.entry(event).or_insert_with(|| {
+                    let reservation = Reservation { destination, projected: on_page, buttons };
+                    reservation.trace(event, "reserved");
+                    reservation
+                });
             }
         });
     }
@@ -292,7 +281,9 @@ impl Pending {
     /// Losing the scene cannot turn an unverified action into a native
     /// click. Retire only reserved nodes before reporting the failure.
     fn check(&self, m: &Memory, queue: usize, lost_navigation: bool, prepare: impl FnOnce() -> Result<Option<(Scene, Destination)>>) -> Result<()> {
+        let check = input_lifetime();
         let prepared = prepare();
+        check()?;
         let Ok(Some((scene, mouse))) = &prepared else {
             self.retain(m, queue, None, |_| Ok(None), true)?;
             return prepared.map(|_| ());
@@ -303,7 +294,7 @@ impl Pending {
             Some(scene),
             |event| {
                 if event.kind == 0 {
-                    Ok(Some(Destination::Shortcut(buttons::shortcut_owner(m, scene, event.node)?)))
+                    Ok(Some(Destination::Hits(buttons::shortcut_targets(m, scene, event.node)?.into())))
                 } else {
                     Ok(Some(mouse.clone()))
                 }
@@ -321,6 +312,7 @@ impl Pending {
         lost_navigation: bool,
     ) -> Result<()> {
         let mut error = None;
+        let check = input_lifetime();
         let mut presses = HashMap::new();
         for event in input_events(m, queue)? {
             let Some(expected) = self.events.get(&event) else { continue };
@@ -328,10 +320,20 @@ impl Pending {
                 if now.as_ref() != Some(&expected.destination) {
                     return Ok(false);
                 }
-                expected.valid(m, event, lost_navigation)
+                expected.valid(m, lost_navigation)
             });
+            check()?;
+            expected.trace(
+                event,
+                match &valid {
+                    Ok(true) => "accepted",
+                    Err(_) => "error",
+                    Ok(false) if lost_navigation && expected.projected => "navigation",
+                    Ok(false) => "rejected",
+                },
+            );
             if valid == Ok(true) {
-                if event.kind == mouse::PRESSED && event.button == 1 && !expected.buttons.is_empty() {
+                if !expected.buttons.is_empty() {
                     presses.insert(event.node, expected.buttons.clone());
                 }
             } else {
@@ -339,16 +341,18 @@ impl Pending {
                     error = Some(reason)
                 }
                 remove(m, queue, event.node)?;
-                if event.button == 1 && event.kind == 4 {
-                    if let Err(reason) = cancel(m, scene) {
+                check()?;
+                if matches!(event.button, 1 | 2) && event.kind == 4 {
+                    if let Err(reason) = cancel(m, scene, event.button == mouse::RIGHT) {
                         error = Some(reason)
                     }
+                    check()?;
                 }
             }
         }
         NATIVE.with_borrow_mut(|n| {
             n.queue = queue;
-            n.presses = presses;
+            n.reservations = presses;
         });
         error.map_or(Ok(()), Err)
     }
@@ -389,8 +393,8 @@ mod tests {
         let owner = control.at();
         let node = Object::new(0x120).u64(OWNER, owner as u64);
         control.set(native::BUTTON_NODE, &node.at().to_le_bytes());
-        let mouse = Destination::Mouse(Rc::from([Target { owner, node: node.at() }]));
-        let key = Destination::Shortcut(Some(owner));
+        let mouse = Destination::Hits(Rc::from([Target { owner, node: node.at() }]));
+        let key = Destination::Hits(Rc::from([Target { owner, node: node.at() }]));
         let order = war_taxes(player, false);
         for mode in ["unchanged", "late", "wrong player", "release", "invalid", "queued"] {
             forget_input();
@@ -404,7 +408,7 @@ mod tests {
                 if event.button <= 1 {
                     let destination = destination(event);
                     let buttons = destination.buttons(|key| Some(buttons::Press::order(key, order)));
-                    let projected = (mode != "late").then(|| destination.row(m).unwrap());
+                    let projected = mode != "late";
                     pending.events.insert(event, Reservation { destination, projected, buttons });
                 }
             }
@@ -424,17 +428,60 @@ mod tests {
             assert_eq!(m.ptr(nodes[0].at() + EVENT_NEXT).unwrap(), nodes[1].at());
             if matches!(mode, "unchanged" | "release") {
                 assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 5);
-                buttons::native_handler(m, owner, nodes[2].at()).unwrap();
+                assert!(buttons::native_handler(m, owner, nodes[2].at()).unwrap());
+                // An earlier callback in the same native batch can
+                // change a binding after the whole list was admitted.
+                country.set(Country::WAR_TAXES, &[1]);
+                assert!(buttons::native_handler(m, owner + 1, nodes[4].at()).unwrap());
+                assert!(!buttons::native_handler(m, owner, nodes[4].at()).unwrap());
+                assert_ne!(m.u16(nodes[4].at() + HANDLED).unwrap(), 0);
+                country.set(Country::WAR_TAXES, &[0]);
                 control.set(pointer::STATE, &1i32.to_le_bytes());
                 buttons::native_end(m, nodes[2].at()).unwrap();
                 batch_end(queue.at());
                 if mode == "release" {
                     country.set(Country::WAR_TAXES, &[1]);
                 }
-                buttons::native_handler(m, owner, nodes[3].at()).unwrap();
+                assert_eq!(buttons::native_handler(m, owner, nodes[3].at()).unwrap(), mode == "unchanged");
                 assert_eq!(m.i32(owner + pointer::STATE).unwrap(), i32::from(mode == "unchanged"));
                 buttons::native_end(m, nodes[3].at()).unwrap();
-                assert!(native_press(owner).is_none());
+                assert!(native_press(owner, false).is_none());
+                country.set(Country::WAR_TAXES, &[0]);
+                let right = [button(3, 2), button(4, 2)];
+                let queue = list_of(&right);
+                let mut pending = Pending::default();
+                let event = input_events(m, queue.at()).unwrap()[0];
+                let buttons = mouse.buttons(|key| Some(buttons::Press::order(key, order)));
+                pending.events.insert(event, Reservation { destination: mouse.clone(), projected: true, buttons });
+                pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone())), false).unwrap();
+                assert!(buttons::native_handler(m, owner, right[0].at()).unwrap());
+                control.set(pointer::RELEASING, &[1]);
+                buttons::native_end(m, right[0].at()).unwrap();
+                batch_end(queue.at());
+                if mode == "release" {
+                    country.set(Country::WAR_TAXES, &[1]);
+                }
+                assert_eq!(buttons::native_handler(m, owner, right[1].at()).unwrap(), mode == "unchanged");
+                assert_eq!(m.u8(owner + pointer::RELEASING).unwrap(), u8::from(mode == "unchanged"));
+                buttons::native_end(m, right[1].at()).unwrap();
+                assert!(native_press(owner, true).is_none());
+                // Press on A, reserve the release on B, then have an
+                // earlier native callback restore A before dispatch.
+                country.set(Country::WAR_TAXES, &[0]);
+                let edges = [button(3, 1), button(4, 1)];
+                for (index, edge) in edges.iter().enumerate() {
+                    let queue = list_of(std::slice::from_ref(edge));
+                    country.set(Country::WAR_TAXES, &[index as u8]);
+                    let event = input_events(m, queue.at()).unwrap()[0];
+                    let buttons = mouse.buttons(|key| Some(buttons::Press::order(key, war_taxes(player, index == 1))));
+                    let mut pending = Pending::default();
+                    pending.events.insert(event, Reservation { destination: mouse.clone(), projected: true, buttons });
+                    pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone())), false).unwrap();
+                    country.set(Country::WAR_TAXES, &[0]);
+                    assert_eq!(buttons::native_handler(m, owner, edge.at()).unwrap(), index == 0);
+                    buttons::native_end(m, edge.at()).unwrap();
+                    batch_end(queue.at());
+                }
             } else {
                 assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 2, "{mode}");
                 assert_eq!(m.ptr(queue.at() + list::TAIL).unwrap(), nodes[1].at());
@@ -451,7 +498,7 @@ mod tests {
         let queue = list_of(&nodes);
         let mut pending = Pending::default();
         for event in input_events(m, queue.at()).unwrap().into_iter().take(2) {
-            pending.events.insert(event, Reservation::new(Destination::Mouse(Rc::from([]))));
+            pending.events.insert(event, Reservation::new(Destination::Hits(Rc::from([]))));
         }
         let result = pending.check(m, queue.at(), false, || Err("refresh failed".into()));
         assert_eq!(result, Err("refresh failed".into()));
@@ -470,15 +517,21 @@ mod tests {
         let queue = list_of(&nodes);
         let events = input_events(m, queue.at()).unwrap();
         let mut pending = Pending::default();
-        pending.events.insert(events[0], Reservation::new(Destination::Mouse(Rc::from([]))));
-        pending.events.insert(events[1], Reservation::new(Destination::Shortcut(Some(10))));
-        pending.events.insert(events[2], Reservation::new(Destination::Shortcut(Some(11))));
+        pending.events.insert(events[0], Reservation::new(Destination::Hits(Rc::from([]))));
+        pending.events.insert(events[1], Reservation::new(Destination::Hits(Rc::from([Target { owner: 10, node: 1 }]))));
+        pending.events.insert(events[2], Reservation::new(Destination::Hits(Rc::from([Target { owner: 11, node: 1 }]))));
         pending
             .retain(
                 m,
                 queue.at(),
                 None,
-                |event| Ok(Some(if event.kind == 0 { Destination::Shortcut(Some(11)) } else { Destination::Mouse(Rc::from([Target { owner: 4, node: 3 }])) })),
+                |event| {
+                    Ok(Some(if event.kind == 0 {
+                        Destination::Hits(Rc::from([Target { owner: 11, node: 1 }]))
+                    } else {
+                        Destination::Hits(Rc::from([Target { owner: 4, node: 3 }]))
+                    }))
+                },
                 false,
             )
             .unwrap();
@@ -498,13 +551,10 @@ mod tests {
             let mut pending = Pending::default();
             for event in input_events(m, queue.at()).unwrap() {
                 if event.button != 2 && event.kind != 0 {
-                    pending.events.insert(
-                        event,
-                        Reservation { destination: Destination::Mouse(Rc::from([target])), projected: Some(Row::Outside), buttons: Rc::default() },
-                    );
+                    pending.events.insert(event, Reservation { destination: Destination::Hits(Rc::from([target])), projected: true, buttons: Rc::default() });
                 }
             }
-            pending.retain(m, queue.at(), None, |_| Ok(Some(Destination::Mouse(Rc::from([target])))), lost).unwrap();
+            pending.retain(m, queue.at(), None, |_| Ok(Some(Destination::Hits(Rc::from([target])))), lost).unwrap();
             if lost {
                 assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 3);
                 assert_eq!(m.ptr(queue.at() + list::HEAD).unwrap(), nodes[1].at());

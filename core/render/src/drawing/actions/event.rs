@@ -2,7 +2,7 @@
 //! window for the same event must not supply either one. Capture the option
 //! index where the game adds its answer button. The index counts even
 //! options the game left out of the list.
-use super::{sending, Binding, Source};
+use super::{queue::Order, sending, Binding, Listener, Source};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     containers, hooked_memory,
@@ -73,7 +73,7 @@ struct Answers {
     event: Event,
     question: Arc<Question>,
     answered: bool,
-    buttons: BTreeMap<usize, u32>,
+    buttons: BTreeMap<usize, Listener>,
 }
 
 // The simulation thread removes pending events. Share only identities,
@@ -128,38 +128,33 @@ fn bind(m: &Memory, address: usize, button: usize, option: u32) -> Result<()> {
         }
     }
     if let Some(answers) = windows.get_mut(&address).filter(|a| a.buttons.len() < MAX_OPTIONS as usize) {
-        answers.buttons.insert(button, option);
+        let order = Order::Answer { binding: answers.binding, pending: answers.question.pending, option };
+        // Drop before publishing even if a constructor repeats an option.
+        answers.buttons.remove(&button);
+        answers.buttons.insert(button, Listener::publish(button, order));
     }
     Ok(())
 }
 
-pub(super) struct Choice {
-    pub(super) binding: Binding,
-    pub(super) pending: i32,
-    pub(super) option: u32,
-}
-
-pub(super) fn bound(button: usize) -> Option<Choice> {
-    WINDOWS.lock().unwrap().values().find_map(|answers| {
-        let option = *answers.buttons.get(&button)?;
-        Some(Choice { binding: answers.binding, pending: answers.question.pending, option })
-    })
+fn offered(listener: &Listener) -> Option<u32> {
+    let Order::Answer { option, .. } = listener.action.order else { return None };
+    listener.current().then_some(option)
 }
 
 /// Resolve the original window only at the exclusive handoff. The game
 /// filtered the choices at insertion. Its option trigger can change later
 /// without changing the options it offered to this particular question.
-pub(super) fn post(m: &Memory, binding: Binding, pending: i32, option: u32) -> Result<()> {
+pub(super) fn post(m: &Memory, binding: Binding, pending: i32, option: u32, changing: impl FnOnce()) -> Result<()> {
     let answer = {
         let windows = WINDOWS.lock().unwrap();
         let (&address, answers) = windows.iter().find(|(_, a)| a.binding == binding).ok_or("event window retired")?;
-        if answers.question.pending != pending || !answers.buttons.values().any(|&i| i == option) {
+        if answers.question.pending != pending || !answers.buttons.values().any(|button| offered(button) == Some(option)) {
             return Err("event answer no longer offered".into());
         }
         answers.answer(address, option).ok_or("missing event window")?
     };
     sending(Source::Question(answer.window.addr()), || {
-        if !answer.send(m)? {
+        if !answer.send(m, changing)? {
             return Err("event already retired".into());
         }
         Ok(())
@@ -227,15 +222,15 @@ impl Answers {
 pub(super) fn lookup(address: usize, button: usize) -> Option<Answer> {
     let windows = WINDOWS.lock().unwrap();
     let answers = windows.get(&address)?;
-    answers.answer(address, *answers.buttons.get(&button)?)
+    answers.answer(address, offered(answers.buttons.get(&button)?)?)
 }
 
 impl Answer {
     pub(super) fn submit(self, m: &Memory) -> Result<()> {
-        self.send(m).map(|_| ())
+        self.send(m, || {}).map(|_| ())
     }
 
-    fn send(self, m: &Memory) -> Result<bool> {
+    fn send(self, m: &Memory, changing: impl FnOnce()) -> Result<bool> {
         let question = self.question.upgrade().ok_or("event window retired")?;
         let world = World::current(m)?.ok_or("missing event world")?;
         if world != question.world || world.player(m)? != self.player || world.multiplayer(m)? != 0 || self.window.event(m)? != Some(self.event) {
@@ -248,6 +243,7 @@ impl Answer {
             return Ok(false);
         }
         let Some(record) = question.record(m, self.event)? else {
+            changing();
             CLOSE.call(m, [self.window.addr()])?;
             return Ok(false);
         };
@@ -256,6 +252,7 @@ impl Answer {
         if record.deadline(m)? < world.date(m)? {
             return Err("event answer expired".into());
         }
+        changing();
         if !claim(*question) {
             CLOSE.call(m, [self.window.addr()])?;
             return Ok(false);

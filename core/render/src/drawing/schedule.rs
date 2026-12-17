@@ -387,6 +387,11 @@ impl Scheduler {
         f.stage && !f.cancelled
     }
 
+    #[cfg(test)]
+    pub(super) fn set_test_cancelled(&self, cancelled: bool) {
+        self.native.set(NativeFrame { cancelled, ..self.native.get() });
+    }
+
     pub(super) fn cancelled(&self) -> bool {
         self.native.get().cancelled
     }
@@ -430,7 +435,7 @@ impl Scheduler {
     fn interface(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize, loan: Loan) {
         let state = host.enter_mid_day_flags(host.world_ptr());
         self.native.set(NativeFrame { borrowed: Some(state), ..Default::default() });
-        let replay = host.replay_deferred();
+        host.replay_deferred();
         if self.native.get().cancelled {
             return;
         }
@@ -442,7 +447,7 @@ impl Scheduler {
             return;
         }
         self.refresh_hints(host);
-        let frame = self.finish(host, idler, replay);
+        let frame = self.finish(host, idler);
         if self.native.take().cancelled {
             return;
         }
@@ -453,14 +458,13 @@ impl Scheduler {
         }
     }
 
-    fn finish<H: FrameHost>(&self, host: &mut H, idler: usize, replay: Replay) -> Option<H::Frame> {
+    fn finish<H: FrameHost>(&self, host: &mut H, idler: usize) -> Option<H::Frame> {
         if self.native.get().draft == Some(idler) {
             host.seal(idler)
         } else {
-            // An inline or skipped draw leaves the previous publication.
-            // A displaced control invalidates it even if no flag changed.
-            // A save receipt no longer protects it after native input.
-            host.replay_finished(if replay == Replay::InterfaceChanged { replay } else { Replay::Other });
+            // After native input with no draft, neither a save receipt nor
+            // a harmless rejection proves that the old holders survived.
+            host.replay_finished(Replay::Invalidated);
             None
         }
     }
@@ -508,7 +512,12 @@ impl Scheduler {
                     other => other,
                 };
                 host.replay_finished(replay);
-                if !self.native.get().cancelled && host.submit_commands(session) {
+                // Rebuilding a changed GUI enters native code. Verify the
+                // receiver again before handing back the session.
+                if self.native.get().cancelled || host.current_idler() != idler || !host.same_live_world(idler, world) {
+                    return;
+                }
+                if host.single_player_session(idler) == Some(session) && host.submit_commands(session) {
                     return;
                 }
             }
@@ -540,7 +549,7 @@ impl Scheduler {
                 return;
             }
         }
-        let frame = self.finish(host, idler, replay);
+        let frame = self.finish(host, idler);
         if !self.continue_normal(host, idler, world) {
             return;
         }

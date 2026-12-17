@@ -126,7 +126,11 @@ the viewer and opinions tab without calling selection.
   evaluating hidden actions from a previous target.
 - `0xefc88d` hides the refreshed list if the root is closed. Layout runs
   last to show it. Preparation restores the viewer, tab and pending flags
-  even on a failed native call, unless the frame lost ownership.
+  even on a failed native call. A nested frame hook can invalidate the
+  walk while leaving those temporary writes in place. Restoration checks
+  the original draft, world, idler and live window again, and resolves
+  the original country before restoring its dirty byte. It cannot start
+  another walk. A reset revokes restoration too.
 
 A closed page targeting another country awaits native navigation.
 The action path through `0xf0bdc0` can rebuild the actions and write its
@@ -185,3 +189,11 @@ The main thread binds the controls, picks the live sort and direction
 and fills each tie range in incoming chain order. It checks the entire
 chain before changing any forward links. A mismatch leaves the chain
 for the native merge. Layout, scrolling and input remain native.
+
+The closed page and the selected page both enter this walk at `0xefc090`.
+An unselected opinions tab returns immediately at the check at `0xefc0b4`
+and has no list to sample. A developer build counts an installation only
+after validating and linking the whole chain. A rejected capture or
+interrupted row walk hands the remaining work back to the game. Native
+scroll restoration, layout and hiding on a closed page still run after
+a successful installation.

@@ -1,5 +1,6 @@
 //! Populate the player's existing diplomacy page without selecting a
 //! country. Selection also plays sound, changes maps and tracks a capital.
+use super::ui::{diplomacy_target, DiplomacyTarget, RELATIONS_DIRTY};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
@@ -9,7 +10,7 @@ use eu4_harmony_core_native::{
             diplomacy_page::{TAB, TARGET},
             window,
         },
-        Country, CountryManager, InGameIdler, World,
+        InGameIdler,
     },
     points::{GameFunction, Point},
 };
@@ -27,9 +28,10 @@ const SPECIAL: usize = 0x9bc;
 const UPDATE: usize = 0x9be;
 const PENDING_TAG_VALID: usize = 0x9c7;
 const LIST_DIRTY: usize = 0xde8;
-const RELATIONS_DIRTY: usize = 0x2884;
 const OPINIONS: i32 = 1;
 const FEEDBACK_MAP: i32 = 0x33;
+
+pub(super) const PAGE: super::HiddenPage = super::HiddenPage { index: 4, prepare, reusable };
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -71,34 +73,21 @@ thread_local! {
 // No list nodes or action objects are detached or destroyed here.
 mid_hook! {
     ACTION_ROWS(ctx) -> Actions = 0xf15ee0, Opinions = 0xf15ef5 => {
-        ctx.rbx = if HIDDEN_OPINIONS.get() == Some(ctx.rsi) { 0 } else { unsafe { *(ctx.rax as *const usize) } };
+        ctx.rbx = if HIDDEN_OPINIONS.get() == Some(ctx.rsi) && super::check().is_ok() { 0 } else { unsafe { *(ctx.rax as *const usize) } };
         if ctx.rbx == 0 { Exit::Opinions } else { Exit::Actions }
     }
 }
 
-fn player_country(m: &Memory, page: usize) -> Result<Country> {
-    let world = World::current(m)?.ok_or("missing diplomacy world")?;
-    let idler = world.map_manager(m)?.ok_or("missing diplomacy map manager")?;
-    let player = world.player(m)?;
-    if !player.normal() || m.ptr(page)? != m.at(CLASS) || m.ptr(page + IDLER)? != idler.addr() || Tag(m.u64(page + TARGET)?) != player {
+fn player_country(m: &Memory, page: usize) -> Result<DiplomacyTarget> {
+    if m.ptr(page)? != m.at(CLASS) {
+        return Err("unexpected diplomacy page".into());
+    }
+    let target = diplomacy_target(m, m.ptr(page + IDLER)?)?;
+    if Tag(m.u64(page + TARGET)?) != target.tag() {
         return Err("diplomacy page does not target the player".into());
     }
-    for special in SPECIAL_COUNTRIES {
-        if m.i32(m.at(special))? == i32::from(player.index()) {
-            return Err("special diplomacy target".into());
-        }
-    }
-    let manager = CountryManager::current(m)?.ok_or("missing diplomacy country manager")?;
-    if i32::from(player.index()) >= manager.count(m)? {
-        return Err("invalid diplomacy player index".into());
-    }
-    let table = manager.list(m)?.ok_or("missing diplomacy country table")?;
-    let country = table.get(m, player.index() as usize)?.ok_or("missing diplomacy player")?;
-    if country.tag(m)? != player || country.owned_count(m)? <= 0 {
-        return Err("inactive diplomacy player".into());
-    }
     let window = m.ptr(page + WINDOW)?;
-    if window == 0 || m.u8(window + window::DEAD)? != 0 || m.u8(window + window::OPEN)? != 0 || m.u8(page + SPECIAL)? != 0 || idler.mode(m)? == FEEDBACK_MAP {
+    if window == 0 || m.u8(window + window::DEAD)? != 0 || m.u8(window + window::OPEN)? != 0 || m.u8(page + SPECIAL)? != 0 || target.mode == FEEDBACK_MAP {
         return Err("diplomacy page cannot be prepared in this mode".into());
     }
     // The detail update can consume the tag at +0x9c0 when its country
@@ -106,10 +95,10 @@ fn player_country(m: &Memory, page: usize) -> Result<Country> {
     if m.u8(page + PENDING_TAG_VALID)? != 0 {
         return Err("diplomacy page has a pending country".into());
     }
-    Ok(country)
+    Ok(target)
 }
 
-pub(super) fn reusable(m: &Memory, page: usize) -> Result<bool> {
+fn reusable(m: &Memory, page: usize) -> Result<bool> {
     super::check()?;
     Ok(player_country(m, page).is_ok() && matches!(m.i32(page + TAB)?, 0 | OPINIONS))
 }
@@ -118,10 +107,11 @@ pub(super) fn reusable(m: &Memory, page: usize) -> Result<bool> {
 /// seeds the target but leaves the viewer and tab for the first selection.
 /// Only borrow scalar fields. In particular the relation list owns its
 /// rebuilt widgets and the page owns its new tooltip strings.
-pub(super) fn prepare(m: &Memory, page: usize) -> Result<()> {
+fn prepare(m: &Memory, page: usize) -> Result<()> {
     super::check()?;
     let country = player_country(m, page)?;
-    let player = country.tag(m)?;
+    let idler = m.ptr(page + IDLER)?;
+    let player = country.tag();
     let root = m.ptr(page + WINDOW)?;
     let viewer = m.u64(page + VIEWER)?;
     let tab = m.i32(page + TAB)?;
@@ -131,13 +121,16 @@ pub(super) fn prepare(m: &Memory, page: usize) -> Result<()> {
     let update = m.u8(page + UPDATE)?;
     let tab_dirty = m.u8(page + TAB_DIRTY)?;
     let list = m.u8(page + LIST_DIRTY)?;
-    let relations = m.u8(country.addr() + RELATIONS_DIRTY)?;
 
     // The native detail pass can select a new country if the viewer or
     // target has changed. Recheck its preconditions after each callback.
     let verify = || -> Result<()> {
         super::check()?;
-        if player_country(m, page)? != country || m.ptr(page + WINDOW)? != root || m.u64(page + VIEWER)? != player.0 || m.i32(page + TAB)? != OPINIONS {
+        if !country.same_player(&player_country(m, page)?)
+            || m.ptr(page + WINDOW)? != root
+            || m.u64(page + VIEWER)? != player.0
+            || m.i32(page + TAB)? != OPINIONS
+        {
             return Err("diplomacy selection changed during refresh".into());
         }
         Ok(())
@@ -161,10 +154,8 @@ pub(super) fn prepare(m: &Memory, page: usize) -> Result<()> {
     // Native faults return through the SEH guard. If a callback retired
     // this world, neither pointer is valid for restoration. Otherwise
     // attempt every restore, preserving any newly raised dirty flags.
-    // In particular trade_dirty can leave a 2 for the UI, but a fresh
-    // diplomatic mutation writes 1 and must win over that older value.
-    super::check()?;
-    if m.ptr(page)? != m.at(CLASS) || m.ptr(page + WINDOW)? != root || m.u8(root + window::DEAD)? != 0 || country.tag(m)? != player {
+    country.check_restoration(m)?;
+    if m.ptr(page)? != m.at(CLASS) || m.ptr(page + IDLER)? != idler || m.ptr(page + WINDOW)? != root || m.u8(root + window::DEAD)? != 0 {
         return Err("diplomacy objects retired during refresh".into());
     }
     let restore = |address, old| if old != 0 && m.u8(address)? == 0 { m.write(address, &[old]) } else { Ok(()) };
@@ -173,7 +164,7 @@ pub(super) fn prepare(m: &Memory, page: usize) -> Result<()> {
         .and(restore(page + UPDATE, update))
         .and(restore(page + TAB_DIRTY, tab_dirty))
         .and(restore(page + LIST_DIRTY, list))
-        .and(restore(country.addr() + RELATIONS_DIRTY, relations))
+        .and(country.restore(m))
         .and(result)
 }
 
@@ -181,7 +172,7 @@ pub(super) fn prepare(m: &Memory, page: usize) -> Result<()> {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::{
-        objects::campaign::globals,
+        objects::{campaign::globals, Country, CountryManager, World},
         test_image::{Image, Object},
     };
 
@@ -201,6 +192,14 @@ mod tests {
                 *country.add(RELATIONS_DIRTY) = 0;
             }
         }
+        extern "C" fn interrupt(page: *mut u8) {
+            content(page);
+            drop(crate::drawing::ui::suspend());
+        }
+        extern "C" fn retire(page: *mut u8) {
+            interrupt(page);
+            crate::drawing::ui::reset();
+        }
         extern "C" fn layout(page: *mut u8) {
             unsafe { *page.add(8) *= 2 };
         }
@@ -216,7 +215,7 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
         let idler = Object::new(InGameIdler::MODE + 4);
-        let world = Object::new(World::PLAYER + 8).u64(World::PLAYER, PLAYER).u64(World::MAP_MANAGER, idler.at() as u64);
+        let world = Object::new(World::CLEARING + 1).u64(World::PLAYER, PLAYER).u64(World::MAP_MANAGER, idler.at() as u64);
         let country = Object::new(RELATIONS_DIRTY + 1).u64(Country::TAG, PLAYER).i32(Country::OWNED_COUNT, 1).u8(RELATIONS_DIRTY, 2);
         let table = Object::new(16).u64(8, country.at() as u64);
         let manager = Object::new(CountryManager::COUNT + 4).u64(CountryManager::LIST, table.at() as u64).i32(CountryManager::COUNT, 2);
@@ -237,6 +236,9 @@ mod tests {
             .u8(LIST_DIRTY, 1)
             .u8(UPDATE, 1);
 
+        assert!(prepare(m, page.at()).is_err());
+        let _owner = super::super::ui::test_owner(m, idler.at());
+        let _scope = super::super::ui::prepare(1).unwrap();
         let run = || prepare(m, page.at());
         assert!(!reusable(m, page.at()).unwrap());
         assert!(run().is_err()); // Same index, different tag.
@@ -275,5 +277,24 @@ mod tests {
         image.function(LAYOUT.rva(), layout as *const ());
         run().unwrap();
         check(6);
+
+        // A reentrant frame can revoke the walk without changing any
+        // objects. Restore the borrowed fields but never run details.
+        image.function(CONTENT.rva(), interrupt as *const ());
+        assert!(run().is_err());
+        check(1);
+        assert!(super::super::check().is_err());
+        assert!(run().is_err());
+        drop(_scope);
+
+        // On a real reset, even an unchanged address no longer names
+        // an object to which the interrupted frame can write.
+        let _next = super::super::ui::prepare(1).unwrap();
+        image.function(CONTENT.rva(), retire as *const ());
+        assert!(run().is_err());
+        assert_eq!(m.u64(page.at() + VIEWER).unwrap(), PLAYER);
+        assert_eq!(m.i32(page.at() + TAB).unwrap(), OPINIONS);
+        assert_eq!(m.u8(country.at() + RELATIONS_DIRTY).unwrap(), 0);
+        assert!(super::super::check().is_err());
     }
 }

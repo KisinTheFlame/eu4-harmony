@@ -9,7 +9,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
-use super::{Refresh, View, CULTURE};
+use super::{fallback, installed, Refresh, CULTURE};
 use capture::Mode;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::hooked_memory;
@@ -75,7 +75,7 @@ mid_hook! {
     ORDINARY(ctx) -> Native = NATIVE_ORDINARY, Apply = APPLY_ORDINARY => {
         ctx.rdx = ctx.rbp - CULTURES;
         ctx.rcx = ctx.r13;
-        let Some(refresh) = Refresh::scheduled(View::Culture) else { return Exit::Native };
+        let Some(refresh) = Refresh::scheduled() else { fallback("government", "no_permit"); return Exit::Native };
         match prepare(&refresh, Mode::Ordinary, ctx.r13, ctx.rdi) {
             Ok(Some(pair)) if pair.valid() => unsafe {
                 // At this point the native function has built only the
@@ -84,10 +84,11 @@ mid_hook! {
                 *((ctx.rbp + OTHER_SLOT) as *mut usize) = *((ctx.r12 + OTHER_LIST) as *const usize);
                 pair.install(ctx, Mode::Ordinary);
                 development::rebuilding();
+                installed("government");
                 Exit::Apply
             },
-            Err(e) => { log_once!("drawing: ordinary cultures unavailable: {e}"); Exit::Native }
-            Ok(_) => Exit::Native,
+            Err(e) => { fallback("government", "capture"); log_once!("drawing: ordinary cultures unavailable: {e}"); Exit::Native }
+            Ok(_) => { fallback("government", "expired"); Exit::Native },
         }
     }
 }
@@ -97,14 +98,15 @@ mid_hook! {
         ctx.rdx = ctx.rbp - CULTURES;
         ctx.rcx = ctx.r14;
         let table = unsafe { *(ctx.rdx as *const usize) };
-        let Some(refresh) = Refresh::initial(ctx.r15).or_else(|| Refresh::scheduled(View::Culture)) else { return Exit::Native };
+        let Some(refresh) = Refresh::assimilation(ctx.r15) else { fallback("government", "no_permit"); return Exit::Native };
         match prepare(&refresh, Mode::Assimilation, ctx.r14, table) {
             Ok(Some(pair)) if pair.valid() => unsafe {
                 pair.install(ctx, Mode::Assimilation);
+                installed("government");
                 Exit::Apply
             },
-            Err(e) => { log_once!("drawing: assimilation cultures unavailable: {e}"); Exit::Native }
-            Ok(_) => Exit::Native,
+            Err(e) => { fallback("government", "capture"); log_once!("drawing: assimilation cultures unavailable: {e}"); Exit::Native }
+            Ok(_) => { fallback("government", "expired"); Exit::Native },
         }
     }
 }

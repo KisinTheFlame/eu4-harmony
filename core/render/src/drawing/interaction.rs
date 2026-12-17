@@ -1,6 +1,6 @@
 //! Result of an interface turn on the main thread, under presentation
 //! ownership but without a loan of the world. The native queue stays in place.
-pub use super::actions::{bound_action, navigate, war_taxes, BoundAction, Refusal, Status, Ticket};
+pub use super::actions::{war_taxes, Action, BoundAction, Refusal, Status, Ticket};
 pub use super::minimap::camera::{minimap_pressed, press_minimap, MINIMAP_INPUT};
 use super::{staged, GUI_HOVERED, GUI_MANAGER, HOOKS};
 use eu4_harmony_core_base::Result;
@@ -12,6 +12,20 @@ use eu4_harmony_core_native::objects::{Camera, InGameIdler};
 pub const MAX_EVENTS: usize = 65_536;
 
 pub const TRACE_BUTTONS: bool = cfg!(feature = "dev");
+
+/// A native callback can retire the input list, even while rechecking
+/// a binding. Use the command queue's world generation before touching
+/// the dispatcher's old event or receiver again.
+pub fn input_lifetime() -> impl Fn() -> Result<()> {
+    let epoch = super::actions::generation();
+    move || {
+        if super::actions::generation() == epoch {
+            Ok(())
+        } else {
+            Err("native input list retired".into())
+        }
+    }
+}
 
 /// 0x831137 and 0x109e75f. Only an active desktop camera will take
 /// wheel events and then zero their delta under a blocking hover.

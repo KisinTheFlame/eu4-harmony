@@ -2,7 +2,7 @@
 //! call, including the two province walks that revisit the same owner.
 mod rows;
 
-use super::{data, Refresh, Tag, View};
+use super::{data, Refresh, Tag};
 use eu4_harmony_core_base::{lang, Result};
 use eu4_harmony_core_native::{
     game_string, hooked_memory,
@@ -233,7 +233,7 @@ macro_rules! enumerate {
         replace_hook! {
             $hook(ctx) => {
                 CURRENT.take();
-                let Some(refresh) = Refresh::scheduled(View::Ledger) else { return Replace::Original };
+                let Some(refresh) = Refresh::scheduled() else { return Replace::Original };
                 let enumeration = match Enumeration::start(refresh, ctx.rcx, $by_province, $source) {
                     Ok(value) => value,
                     Err(_error) => {

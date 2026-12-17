@@ -42,6 +42,9 @@ struct Request {
 
 impl Request {
     fn read(self, m: &Memory, node: usize, record: usize, buffer: usize, source: usize) -> Option<Packet> {
+        if !super::current() {
+            return None;
+        }
         let effect = Effect::text(m, self.graphics, record)?;
         if m.u32(buffer).ok()? != 28 {
             return None;

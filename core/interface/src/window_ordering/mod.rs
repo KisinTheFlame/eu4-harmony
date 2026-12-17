@@ -314,7 +314,6 @@ fn event_after(call: &mut Call) {
     checked(live().event_after(&call.memory(), call.faulted(), &mut LiveScene));
 }
 fn handler_before(call: &mut Call) {
-    checked(interaction::native_handler(&call.memory(), call.arg(0), call.arg(1)));
     if let Err(error) = live().handler_before(&call.memory(), call.arg(0), call.arg(1)) {
         eu4_harmony_core_base::broken_invariant(&ACTIVATION_BROKEN_LOGGED, format_args!("native window activation: {error}"));
     }

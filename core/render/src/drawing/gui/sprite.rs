@@ -195,6 +195,9 @@ impl Sources {
             if *((sprite + 0x148) as *const u8) != 0 || *((sprite + 0x130) as *const f32) != scale {
                 *((sprite + 0x130) as *mut f32) = scale;
                 (self.rebuild)(sprite, target.context);
+                if !super::current() {
+                    return None;
+                }
             }
             *((sprite + 0x13c) as *mut i32) = frame;
             let [u, v] = *((sprite + 0x140) as *const [f32; 2]);

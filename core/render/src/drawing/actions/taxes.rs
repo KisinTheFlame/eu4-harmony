@@ -34,7 +34,7 @@ struct Taxes {
 /// A nested frame can publish an economy page whose refresh was skipped.
 /// The button's explicit frame still shows the last completed refresh.
 pub(in crate::drawing) fn displayed_war_taxes(m: &Memory, frame: i32) -> Result<Option<BoundAction>> {
-    Ok(current(m)?.filter(|taxes| frame == 1 + i32::from(taxes.raised)).map(|taxes| war_taxes(taxes.player, taxes.raised)))
+    Ok(crate::drawing::ui::displayed_war_taxes(m, frame)?.map(|player| war_taxes(player, frame == 2)))
 }
 
 fn current(m: &Memory) -> Result<Option<Taxes>> {
@@ -49,20 +49,21 @@ fn current(m: &Memory) -> Result<Option<Taxes>> {
 fn setting(m: &Memory, player: Tag) -> Result<bool> {
     let manager = CountryManager::current(m)?.ok_or("missing country manager")?;
     let index = player.index();
-    if !player.normal() || i32::from(index) >= manager.count(m)? {
+    if !player.normal() {
         return Err("invalid player index".into());
     }
-    let country = manager.list(m)?.ok_or("missing country table")?.get(m, index as usize)?.ok_or("missing player")?;
+    let country = manager.array().get(m, index as usize, i16::MAX as usize + 1)?.ok_or("missing player")?;
     if country.tag(m)? != player {
         return Err("player country changed".into());
     }
     country.war_taxes(m)
 }
 
-pub(super) fn post(m: &Memory, world: World, player: Tag, raised: bool) -> Result<()> {
+pub(super) fn post(m: &Memory, world: World, player: Tag, raised: bool, changing: impl FnOnce()) -> Result<()> {
     if world.player(m)? != player || setting(m, player)? != raised {
         return Err("war taxes or player changed".into());
     }
+    changing();
     TOGGLE.call(m, [])?;
     Ok(())
 }
@@ -91,6 +92,7 @@ mod tests {
         CALLS.set(CALLS.get() + 1);
         if NATIVE_TAIL.get() != 0 {
             let _ = Memory { base: 0 }.write(NATIVE_TAIL.get(), &41u64.to_le_bytes());
+            drawing::TURN.with(|turn| turn.set_test_cancelled(true));
         }
     }
 
@@ -117,12 +119,20 @@ mod tests {
             .u64(COUNTRY_MANAGER, manager.at() as u64)
             .function(TOGGLE.rva(), toggle as *const ());
         let click = current_war_taxes(m).unwrap().unwrap();
+        let stale = click.enqueue().unwrap();
+        country.set(Country::WAR_TAXES, &[1]);
+        let rejected = replay(m);
+        assert!(rejected.attempted && !rejected.interface_changed);
+        assert_eq!(stale.status(), Status::Rejected);
+        country.set(Country::WAR_TAXES, &[0]);
         let refused = click.enqueue().unwrap();
-        assert!(replay(m).attempted);
+        assert!(replay(m).interface_changed);
         assert_eq!(refused.status(), Status::Rejected);
         NATIVE_TAIL.set(queue.at() + drawing::TBB_QUEUE_TAIL);
         let posted = click.enqueue().unwrap();
         assert!(replay(m).attempted);
+        assert!(drawing::TURN.with(drawing::Scheduler::cancelled));
+        drawing::TURN.with(|turn| turn.set_test_cancelled(false));
         NATIVE_TAIL.set(0);
         assert_eq!(posted.status(), Status::Posted);
         assert_eq!(CALLS.take(), 2);
@@ -134,7 +144,7 @@ mod tests {
         assert_eq!(click.enqueue(), Err(Refusal::Duplicate));
         handler.set(drawing::LOCAL_HANDLER_LIST_COUNT, &0u32.to_le_bytes());
         assert!(!replay(m).attempted);
-        assert!(click.still_bound(m, 1).unwrap());
+        assert!(click.accepts_native(click.current(m, 1).unwrap()));
     }
 
     #[test]
@@ -150,14 +160,14 @@ mod tests {
         let live = World::current(m).unwrap().unwrap();
         assert_eq!(current_war_taxes(m).unwrap(), Some(war_taxes(player, false)));
         country.set(Country::WAR_TAXES, &[1]);
-        assert!(post(m, live, player, false).is_err());
+        assert!(post(m, live, player, false, || {}).is_err());
         world.set(World::PLAYER, &(player.0 + 1).to_le_bytes());
-        assert!(post(m, live, player, true).is_err());
+        assert!(post(m, live, player, true, || {}).is_err());
         world.set(World::PLAYER, &player.0.to_le_bytes());
         country.set(Country::TAG, &(player.0 + 1).to_le_bytes());
-        assert!(post(m, live, player, true).is_err());
+        assert!(post(m, live, player, true, || {}).is_err());
         country.set(Country::TAG, &player.0.to_le_bytes());
-        post(m, live, player, true).unwrap();
+        post(m, live, player, true, || {}).unwrap();
         assert_eq!(CALLS.take(), 1);
     }
 }

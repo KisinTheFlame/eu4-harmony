@@ -8,7 +8,7 @@ mod events;
 mod pointer;
 mod scroll;
 
-pub(super) use buttons::{native_end, native_handler, reset};
+pub(super) use buttons::{native_end, reset};
 pub(super) use events::{batch_end, forget_input};
 pub use events::{recheck_input, reserve_input};
 pub(crate) use pointer::established_hover;

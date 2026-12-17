@@ -185,7 +185,9 @@ impl Packet<'_> {
                     self.formatting,
                 )
             });
-            restore(font);
+            if super::current() {
+                restore(font);
+            }
         }
     }
 }
@@ -319,6 +321,9 @@ pub(super) fn draw(m: &Memory, node: usize, long_text: &mut LongText, counts: &m
         // intermediate deltas have no readers. Reload after the font call.
         *((node + BOUNDS) as *mut Bounds) = bounds;
         packet.submit(font);
+        if !super::current() {
+            return true;
+        }
         let height = *((node + node::HEIGHT) as *const i32);
         *((node + BOUNDS) as *mut Bounds) = Bounds {
             x: truncate(*((node + node::WORLD_TX) as *const f32)),

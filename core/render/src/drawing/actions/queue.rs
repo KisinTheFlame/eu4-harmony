@@ -12,7 +12,7 @@ mod tests;
 const LIMIT: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Order {
+pub(super) enum Order {
     Answer { binding: Binding, pending: i32, option: u32 },
     Decision(Binding),
     WarTaxes { player: Tag, raised: bool },
@@ -37,7 +37,7 @@ impl Order {
         }
     }
 
-    fn post(self, m: &Memory) -> eu4_harmony_core_base::Result<Option<Tail>> {
+    fn post(self, m: &Memory, changed: &mut bool) -> eu4_harmony_core_base::Result<Option<Tail>> {
         let world = World::current(m)?.ok_or("no active world")?;
         let idler = world.map_manager(m)?.ok_or("no map manager")?.addr();
         let session = drawing::live_single_player_session(m, idler).ok_or("no local session")?;
@@ -51,21 +51,25 @@ impl Order {
         let handler = m.ptr(session.session + drawing::SESSION_HANDLER)?;
         let queue = m.ptr(handler + drawing::LOCAL_HANDLER_QUEUE)?;
         let before = m.u64(queue + drawing::TBB_QUEUE_TAIL)?;
+        let epoch = generation();
         match self {
-            Self::Answer { binding, pending, option } => event::post(m, binding, pending, option),
-            Self::Decision(binding) => decision::post(m, binding),
-            Self::WarTaxes { player, raised } => taxes::post(m, world, player, raised),
+            Self::Answer { binding, pending, option } => event::post(m, binding, pending, option, || *changed = true),
+            Self::Decision(binding) => decision::post(m, binding, || *changed = true),
+            Self::WarTaxes { player, raised } => taxes::post(m, world, player, raised, || *changed = true),
             Self::Navigate(_) => unreachable!(),
         }?;
-        if drawing::TURN.with(drawing::Scheduler::cancelled)
-            || drawing::live_single_player_session(m, idler) != Some(session)
+        // A nested device reset cancels this pass but keeps the native
+        // queue. Confirm admission even in that case. A world change
+        // invalidates the receipt before touching the old receiver.
+        if generation() != epoch
+            || !drawing::owns_paused_session(m, idler, session)
             || m.ptr(session.session + drawing::SESSION_HANDLER)? != handler
             || m.ptr(handler + drawing::LOCAL_HANDLER_QUEUE)? != queue
         {
             return Err("command receiver retired".into());
         }
         let after = m.u64(queue + drawing::TBB_QUEUE_TAIL)?;
-        if before == after {
+        if before == after || after.wrapping_sub(before) > i64::MAX as u64 {
             return Err("native sender did not enqueue the order".into());
         }
         Ok(Some(Tail(after)))
@@ -77,21 +81,11 @@ impl Order {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoundAction {
     generation: u64,
-    order: Order,
+    pub(super) order: Order,
 }
 
-/// Capture at publication. The button address stays in the binding index.
-pub fn bound_action(button: usize) -> Option<BoundAction> {
-    if button == 0 {
-        return None;
-    }
-    let generation = QUEUE.lock().unwrap().generation;
-    let order = if let Some(answer) = event::bound(button) {
-        Order::Answer { binding: answer.binding, pending: answer.pending, option: answer.option }
-    } else {
-        Order::Decision(decision::bound(button)?)
-    };
-    Some(BoundAction { generation, order })
+pub(super) fn bind(order: Order) -> BoundAction {
+    QUEUE.lock().unwrap().bind(order)
 }
 
 /// Capture the *current* setting so a stale toggle cannot reverse a
@@ -100,9 +94,8 @@ pub fn war_taxes(player: Tag, raised: bool) -> BoundAction {
     QUEUE.lock().unwrap().bind(Order::WarTaxes { player, raised })
 }
 
-pub fn navigate(intent: panels::Intent) -> Result<Ticket, Refusal> {
-    let action = QUEUE.lock().unwrap().bind(Order::Navigate(intent));
-    action.enqueue()
+pub(in crate::drawing) fn generation() -> u64 {
+    QUEUE.lock().unwrap().generation
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +108,7 @@ pub enum Refusal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Pending,
-    /// The native sender returned, or navigation was reconciled. Only
+    /// The native queue advanced, or navigation was reconciled. Only
     /// the simulation's subsequent publication can confirm the effect.
     Posted,
     Rejected,
@@ -134,17 +127,8 @@ impl Ticket {
 
 impl BoundAction {
     pub(in crate::drawing) fn accepts_native(self, current: Option<Self>) -> bool {
-        current == Some(self) && !QUEUE.lock().unwrap().conflicts(self.order)
-    }
-
-    /// Called only during exclusive native dispatch. The caller also
-    /// checks that the captured button still belongs to the same panel.
-    pub fn still_bound(self, m: &Memory, button: usize) -> eu4_harmony_core_base::Result<bool> {
-        let current = match self.order {
-            Order::WarTaxes { .. } => taxes::current_war_taxes(m)?,
-            _ => bound_action(button),
-        };
-        Ok(self.accepts_native(current))
+        let queue = QUEUE.lock().unwrap();
+        self.generation == queue.generation && current == Some(self) && !queue.conflicts(self.order)
     }
 
     pub fn enqueue(self) -> Result<Ticket, Refusal> {
@@ -253,6 +237,9 @@ pub(super) fn pending_decision(binding: Binding) -> bool {
 #[derive(Default)]
 pub(in crate::drawing) struct ReplayReport {
     pub attempted: bool,
+    /// Set before a native write, including a sender that subsequently
+    /// fails. A projected navigation also needs reconciliation on refusal.
+    pub interface_changed: bool,
     pub lost_navigation: bool,
 }
 
@@ -262,7 +249,7 @@ pub(in crate::drawing) fn replay(m: &Memory) -> ReplayReport {
             QUEUE.lock().unwrap().complete_through(head);
         }
     }
-    drain(&QUEUE, |order| order.post(m), || drawing::TURN.with(drawing::Scheduler::cancelled))
+    drain(&QUEUE, |order, changed| order.post(m, changed), || drawing::TURN.with(drawing::Scheduler::cancelled))
 }
 
 fn completed_head(m: &Memory) -> Option<u64> {
@@ -282,7 +269,11 @@ fn completed_head(m: &Memory) -> Option<u64> {
 /// Take one prefix in input order. Never hold a queue or binding lock
 /// across native callbacks. A recursive pass cannot resend the active
 /// click, and a reset inside the sender invalidates even its receipt.
-fn drain(queue: &Mutex<Queue>, mut post: impl FnMut(Order) -> eu4_harmony_core_base::Result<Option<Tail>>, cancelled: impl Fn() -> bool) -> ReplayReport {
+fn drain(
+    queue: &Mutex<Queue>,
+    mut post: impl FnMut(Order, &mut bool) -> eu4_harmony_core_base::Result<Option<Tail>>,
+    cancelled: impl Fn() -> bool,
+) -> ReplayReport {
     let mut q = queue.lock().unwrap();
     let mut report = ReplayReport::default();
     if q.sending.is_some() {
@@ -298,7 +289,8 @@ fn drain(queue: &Mutex<Queue>, mut post: impl FnMut(Order) -> eu4_harmony_core_b
         q.sending = Some(request);
         drop(q);
         let Ticket(n) = request.ticket;
-        let outcome = if report.lost_navigation { Err("previous navigation failed".into()) } else { post(request.order) };
+        report.interface_changed |= matches!(request.order, Order::Navigate(_));
+        let outcome = if report.lost_navigation { Err("previous navigation failed".into()) } else { post(request.order, &mut report.interface_changed) };
         let status = match &outcome {
             Ok(_) => {
                 #[cfg(feature = "dev")]

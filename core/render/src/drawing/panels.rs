@@ -9,7 +9,11 @@ mod scene;
 #[cfg(test)]
 mod tests;
 
-use super::{interaction::navigate, staged};
+use super::{
+    actions::{self, Action, BoundAction, Command},
+    staged,
+    ui::{self, check, player},
+};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
@@ -20,7 +24,6 @@ use eu4_harmony_core_native::{
             Tag,
         },
         gui::{classes, functions, window},
-        CountryManager, World,
     },
     points::{GameFunction, Point},
 };
@@ -36,6 +39,7 @@ use std::{
 pub use scene::projected;
 pub(super) use scene::tab_frame;
 pub use scene::visible;
+pub(super) use scene::Row;
 
 const CURRENT: usize = 0x1108;
 const FIRST: usize = 0x1110;
@@ -89,7 +93,7 @@ fn find_button(m: &Memory, root: usize, name: &CStr) -> Result<usize> {
     }
     let mut button = 0usize;
     BUTTON.call(m, [root, name.as_ptr() as usize, std::ptr::addr_of_mut!(button) as usize])?;
-    check_if_preparing()?;
+    check()?;
     Ok(button)
 }
 
@@ -102,28 +106,13 @@ fn tabs(m: &Memory, root: usize) -> Result<usize> {
     game_string::append_checked(m, at, b"countryview_tabs")?;
     let child = functions::FIND_WINDOW.call(m, [root, at, 0]);
     game_string::destroy_checked(m, at)?;
-    check_if_preparing()?;
+    check()?;
     child
 }
 
 fn hidden(m: &Memory, page: usize) -> Result<bool> {
     let root = m.ptr(page + ROOT)?;
     Ok(root != 0 && m.u8(root + window::DEAD)? == 0 && m.u8(root + window::OPEN)? == 0)
-}
-
-fn player(m: &Memory, idler: usize) -> Result<Option<Tag>> {
-    let Some(world) = World::current(m)? else { return Ok(None) };
-    if world.clearing(m)? || world.multiplayer(m)? != 0 || world.map_manager(m)?.is_none_or(|map| map.addr() != idler) {
-        return Ok(None);
-    }
-    let tag = world.player(m)?;
-    let Some(manager) = CountryManager::current(m)? else { return Ok(None) };
-    if !tag.normal() || tag.kind() == World::OBSERVE || i32::from(tag.index()) >= manager.count(m)? {
-        return Ok(None);
-    }
-    let Some(table) = manager.list(m)? else { return Ok(None) };
-    let Some(country) = table.get(m, tag.index() as usize)? else { return Ok(None) };
-    Ok((country.tag(m)? == tag && country.owned_count(m)? > 0).then_some(tag))
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -162,7 +151,7 @@ fn controls(m: &Memory, idler: usize) -> Result<Controls> {
     }
     let topbar = m.ptr(top + TOP_WINDOW)?;
     let selected = (OPEN.call(m, [idler])? as u8 != 0).then_some(last);
-    check_if_preparing()?;
+    check()?;
     let mut roots = Roots { idler, common, topbar, selected, ..Default::default() };
     let strip = tabs(m, common)?;
     let shield = find_button(m, topbar, c"player_shield")?;
@@ -233,6 +222,7 @@ struct Navigation {
     player: Tag,
     ready: [bool; 14],
     binding: u64,
+    generation: u64,
 }
 
 impl Navigation {
@@ -256,7 +246,7 @@ impl Navigation {
         } else {
             return None;
         };
-        if after.open && !self.ready[after.last] {
+        if !self.ready[after.last] {
             return None;
         }
         Some(Intent { player: self.player, before, after, binding: self.binding })
@@ -265,7 +255,6 @@ impl Navigation {
 
 struct Prepared {
     navigation: Arc<Navigation>,
-    selection: Mutex<Selection>,
     scene: scene::Scene,
     touched: AtomicU16,
 }
@@ -313,6 +302,12 @@ fn can_inherit(old: &Navigation, touched: u16, roots: &Roots, index: usize) -> b
     old.ready[index] && touched & (1 << index) == 0 && old.controls.roots.selected != Some(index) && roots.selected != Some(index)
 }
 
+struct HiddenPage {
+    index: usize,
+    prepare: fn(&Memory, usize) -> Result<()>,
+    reusable: fn(&Memory, usize) -> Result<bool>,
+}
+
 fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let controls = controls(m, idler)?;
@@ -323,87 +318,35 @@ fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
     if let Some(index) = roots.selected {
         ready[index] = true;
     }
-    if !super::TURN.with(super::Scheduler::borrowed) && World::current(m)?.is_some_and(|w| m.u8(w.addr() + super::WORLD_IN_MID_DAY) == Ok(0)) {
-        for index in [0, 2, 3, 4] {
-            let page = m.ptr(pages(m, idler)? + index * 8)?;
-            if page == 0 || roots.pages[index] != m.ptr(page + ROOT)? || !hidden(m, page)? || m.u8(roots.pages[index] + PROHIBITED)? != 0 {
-                continue;
-            }
-            let prepare = match index {
-                0 => economy::prepare,
-                4 => diplomacy::prepare,
-                _ => court::prepare,
-            };
-            match prepare(m, page) {
-                Ok(()) => ready[index] = true,
-                Err(_error) => {
-                    #[cfg(feature = "dev")]
-                    log_once!("drawing: hidden country page {index} unavailable: {_error}");
-                }
-            }
-            check()?;
-        }
-    } else if let Some(p) = prior.filter(|p| p.touched.load(Ordering::Acquire) != u16::MAX && p.scene.unchanged(m)) {
-        check()?;
-        let old = &p.navigation;
-        for index in [0, 2, 3, 4] {
-            if can_inherit(old, p.touched.load(Ordering::Acquire), roots, index) {
-                let page = m.ptr(pages(m, idler)? + index * 8)?;
-                if page != 0 && roots.pages[index] == m.ptr(page + ROOT)? && hidden(m, page)? && m.u8(roots.pages[index] + PROHIBITED)? == 0 {
-                    ready[index] = match index {
-                        0 => economy::reusable(m, page),
-                        4 => diplomacy::reusable(m, page),
-                        _ => court::reusable(m, page),
-                    }
-                    .unwrap_or(false);
-                    check()?;
-                }
-            }
-        }
-    }
+    let refresh = ui::can_update_hidden()?;
+    let reusable = prior.filter(|p| !refresh && p.touched.load(Ordering::Acquire) != u16::MAX && p.scene.unchanged(m, &p.navigation.controls.roots));
     check()?;
+    for HiddenPage { index, prepare, reusable: validate } in [economy::PAGE, court::COURT_PAGE, court::GOVERNMENT_PAGE, diplomacy::PAGE] {
+        if !refresh && !reusable.as_ref().is_some_and(|p| can_inherit(&p.navigation, p.touched.load(Ordering::Acquire), roots, index)) {
+            continue;
+        }
+        let page = m.ptr(pages(m, idler)? + index * 8)?;
+        if page == 0 || roots.pages[index] != m.ptr(page + ROOT)? || !hidden(m, page)? || m.u8(roots.pages[index] + PROHIBITED)? != 0 {
+            continue;
+        }
+        let result = if refresh { prepare(m, page).map(|()| true) } else { validate(m, page) };
+        #[cfg(feature = "dev")]
+        if let Err(error) = &result {
+            log_once!("drawing: hidden country page {index} unavailable: {error}");
+        }
+        ready[index] = result.unwrap_or(false);
+        check()?;
+    }
     if self::player(m, idler)? != Some(player) || self::controls(m, idler)? != controls {
         return Err("country controls replaced while refreshing".into());
     }
-    let selection = Mutex::new(controls.selection());
-    let scene = scene::capture(m, roots, &ready)?;
-    let navigation = Arc::new(Navigation { controls, player, ready, binding });
-    Ok(Panels(Some(Arc::new(Prepared { navigation, selection, scene, touched: AtomicU16::new(0) }))))
-}
-
-thread_local! {
-    static PREPARING: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-fn check_if_preparing() -> Result<()> {
-    if PREPARING.get().is_some() {
-        check()?;
-    }
-    Ok(())
-}
-
-/// A game callback may replace the scene, even on the main thread. No
-/// access to an earlier handle (including restoration) survives that call.
-fn check() -> Result<()> {
-    #[cfg(test)]
-    if PREPARING.get().is_none() {
-        return Ok(());
-    }
-    if super::TURN.with(super::Scheduler::cancelled) || !super::main_holds() || !PREPARING.get().is_some_and(staged::generation_current) {
-        return Err("country refresh expired".into());
-    }
-    Ok(())
+    let scene = scene::capture(m, roots, &mut ready)?;
+    let navigation = Arc::new(Navigation { controls, player, ready, binding, generation: actions::generation() });
+    Ok(Panels(Some(Arc::new(Prepared { navigation, scene, touched: AtomicU16::new(0) }))))
 }
 
 pub(super) fn prepare(m: &Memory, idler: usize, sequence: u64) -> Result<Panels> {
-    struct Lease(Option<u64>);
-    impl Drop for Lease {
-        fn drop(&mut self) {
-            PREPARING.set(self.0);
-        }
-    }
-    let _lease = Lease(PREPARING.replace(Some(sequence)));
-    check()?;
+    let _scope = ui::prepare(sequence)?;
     let Some(player) = player(m, idler)? else {
         reset();
         return Ok(Panels::default());
@@ -420,11 +363,12 @@ pub(super) fn prepare(m: &Memory, idler: usize, sequence: u64) -> Result<Panels>
 }
 
 pub(super) fn unchanged(m: &Memory, idler: usize, panels: &Panels) -> bool {
+    let _scope = ui::frame(idler);
     panels.0.as_ref().is_none_or(|p| {
         p.touched.load(Ordering::Acquire) == 0
             && player(m, idler).ok().flatten() == Some(p.navigation.player)
             && controls(m, idler).is_ok_and(|live| live == p.navigation.controls)
-            && p.scene.unchanged(m)
+            && p.scene.unchanged(m, &p.navigation.controls.roots)
     })
 }
 
@@ -463,93 +407,69 @@ pub(super) fn enter(_m: &Memory, idler: usize, panels: &Panels) -> Result<Guard>
     Ok(guard)
 }
 
-// A replay can retire PREVIOUS before native dispatch. Carry only the
-// immutable control identities and the action seen at press time.
+// Native dispatch can outlive the publication. Keep only the immutable
+// control keys, player and the selection that supplied this binding.
 #[derive(Clone)]
-pub struct Button {
+pub(super) struct Context {
     navigation: Arc<Navigation>,
-    action: Action,
+    before: Selection,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Action {
-    Navigate(Intent),
-    Command(scene::Command),
-}
-
-impl PartialEq for Button {
+impl PartialEq for Context {
     fn eq(&self, other: &Self) -> bool {
-        self.navigation.binding == other.navigation.binding && self.action == other.action
+        self.navigation.binding == other.navigation.binding && self.before == other.before
     }
 }
+impl Eq for Context {}
 
-impl Eq for Button {}
-
-pub fn resolve(idler: usize, owner: usize) -> Option<Button> {
+pub(super) fn resolve(idler: usize, owner: usize) -> Option<Action> {
     ACTIVE.with_borrow(|active| {
         let p = active.0.as_ref()?;
         if idler != p.navigation.controls.roots.idler {
             return None;
         }
-        let before = *p.selection.lock().unwrap();
-        let action = if let Some(intent) = p.navigation.resolve(before, owner) {
-            Action::Navigate(intent)
-        } else {
-            before.selected().filter(|&index| index == 0)?;
-            Action::Command(p.scene.action(owner)?)
-        };
-        Some(Button { navigation: p.navigation.clone(), action })
+        let before = p.scene.selection(p.navigation.controls.selection());
+        let value =
+            if let Some(intent) = p.navigation.resolve(before, owner) { Command::navigation(intent) } else { p.scene.action(before.selected()?, owner)? };
+        Some(Action::page(Context { navigation: p.navigation.clone(), before }, value))
     })
 }
 
-impl Button {
-    /// Resolve the live idler first. An earlier address is only a key.
-    /// This runs exclusively during native input with the world stopped.
-    pub fn still_bound(&self, m: &Memory, owner: usize) -> Result<bool> {
+impl Context {
+    pub(super) fn current(&self, m: &Memory, owner: usize, expected: Command) -> Result<Option<Command>> {
         let nav = &self.navigation;
         let idler = nav.controls.roots.idler;
-        if player(m, idler)? != Some(nav.player) {
-            return Ok(false);
+        if nav.generation != actions::generation() || player(m, idler)? != Some(nav.player) {
+            return Ok(None);
         }
         let live = controls(m, idler)?;
-        Ok(match self.action {
-            Action::Navigate(intent) => nav.accepts_release(&live, owner, intent),
-            Action::Command(scene::Command::Stale) => false,
-            Action::Command(scene::Command::Ready(order)) => {
-                nav.controls.same_windows(&live)
-                    && live.roots.selected == Some(0)
-                    && matches!(scene::live_action(m, &live.roots, owner)?, Some(scene::Command::Ready(now)) if order.accepts_native(Some(now)))
-            }
-        })
-    }
-
-    /// Only a local change in navigation requires a new candidate walk.
-    pub fn apply(&self, m: &Memory, idler: usize) -> Result<bool> {
-        match self.action {
-            Action::Navigate(intent) => apply(m, idler, intent).map(|()| true),
-            Action::Command(scene::Command::Stale) => Ok(false),
-            Action::Command(scene::Command::Ready(order)) => {
-                let _ = order.enqueue();
-                Ok(false)
-            }
+        if !nav.controls.same_windows(&live) || live.selection() != self.before {
+            return Ok(None);
         }
+        if let Some(intent) = expected.intent() {
+            return Ok(nav.accepts_release(&live, owner, intent).then_some(expected));
+        }
+        scene::live_action(m, &live.roots, owner, expected)
     }
 }
 
-fn apply(m: &Memory, idler: usize, intent: Intent) -> Result<()> {
+pub(super) fn apply(m: &Memory, idler: usize, intent: Intent, action: BoundAction) -> Result<()> {
     let p = ACTIVE.with_borrow(|active| active.0.clone()).ok_or("missing country scene")?;
     let roots = &p.navigation.controls.roots;
-    if roots.idler != idler || p.navigation.binding != intent.binding || p.navigation.player != intent.player || *p.selection.lock().unwrap() != intent.before {
+    if roots.idler != idler
+        || p.navigation.binding != intent.binding
+        || p.navigation.player != intent.player
+        || p.scene.selection(p.navigation.controls.selection()) != intent.before
+    {
         return Err("stale country navigation".into());
     }
     if intent.after == intent.before {
         return Ok(());
     }
-    navigate(intent).map_err(|error| format!("country navigation refused: {error:?}"))?;
+    action.enqueue().map_err(|error| format!("country navigation refused: {error:?}"))?;
     REBUILD.set(true);
     staged::bump_gui_reuse_epoch();
     p.scene.show(m, intent.after.selected())?;
-    *p.selection.lock().unwrap() = intent.after;
     Ok(())
 }
 

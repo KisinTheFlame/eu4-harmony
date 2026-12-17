@@ -150,7 +150,7 @@ fn label_settled(m: &Memory, button: usize) -> Result<bool> {
 
 const COUNTRY_REFRESH: usize = 0x518;
 const HELD: usize = 0x101;
-const RELEASING: usize = 0x102;
+pub(super) const RELEASING: usize = 0x102;
 pub(super) const STATE: usize = 0x124;
 const SELECTED: usize = 0x128;
 const BUTTON_TIMER: usize = 0x158;

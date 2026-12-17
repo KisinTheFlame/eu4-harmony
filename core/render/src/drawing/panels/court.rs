@@ -20,6 +20,9 @@ const COURT: usize = 0x1d3a168;
 const FAMILY: GameFunction<1> = GameFunction::at(0xed2be0);
 const ACTIONS: GameFunction<1> = GameFunction::at(0xed1ad0);
 
+pub(super) const COURT_PAGE: super::HiddenPage = super::HiddenPage { index: 2, prepare, reusable };
+pub(super) const GOVERNMENT_PAGE: super::HiddenPage = super::HiddenPage { index: 3, prepare, reusable };
+
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xed0abb, "48 8d 05 a6 96 e6 00 48 89 07", "court page class").uses(&[COURT]),
@@ -43,7 +46,7 @@ fn closed(m: &Memory, root: usize) -> Result<bool> {
     Ok(root != 0 && m.u8(root + window::DEAD)? == 0 && m.u8(root + window::OPEN)? == 0)
 }
 
-pub(super) fn reusable(m: &Memory, page: usize) -> Result<bool> {
+fn reusable(m: &Memory, page: usize) -> Result<bool> {
     Ok(updates(m, page).is_ok())
 }
 
@@ -78,7 +81,7 @@ fn updates(m: &Memory, page: usize) -> Result<[GameFunction<1>; 2]> {
     Ok(updates)
 }
 
-pub(super) fn prepare(m: &Memory, page: usize) -> Result<()> {
+fn prepare(m: &Memory, page: usize) -> Result<()> {
     let updates = updates(m, page)?;
     let class = m.ptr(page)?;
     let root = m.ptr(page + ROOT)?;
@@ -126,6 +129,7 @@ mod tests {
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
         let m = image.memory();
+        let _scope = crate::drawing::ui::test_prepare(&image);
         image
             .u64(classes::WINDOW + window::FIND_WINDOW, m.at(FIND_WINDOW) as u64)
             .function(FIND_WINDOW.rva(), child as *const ())

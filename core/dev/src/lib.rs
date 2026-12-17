@@ -116,8 +116,9 @@ pub fn load(core_dir: &Path) -> Result<()> {
         };
         if !gui.is_empty() {
             let route = gui.iter().map(|p| GuiStop { input: p.input.as_ref().map(options::GuiInput::action), frames: p.frames, ms: p.ms }).collect();
-            drawing::gui_tour(user.join("gui-tour"), route);
-        } else {
+            drawing::gui_tour(user.join("gui-tour"), route, switches.gui_during_save);
+        }
+        if !stops.is_empty() {
             let route = stops.iter().map(|p| CameraStop { x: p.x, y: p.y, height: p.height, glide: p.glide, input: p.input }).collect();
             drawing::camera_tour(user.join("camera-tour"), route);
         }

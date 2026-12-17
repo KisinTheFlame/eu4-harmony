@@ -8,7 +8,7 @@ use eu4_harmony_core_native::{
     objects::gui::sprite_type,
     points::{GameFunction, Point},
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 const SHOW: usize = 0x15bd460;
 const LOAD: GameFunction<1> = GameFunction::at(0x156e0a0);
@@ -29,31 +29,46 @@ pub(super) fn points() -> Vec<Point> {
 
 pub(super) struct Textures<'a> {
     m: &'a Memory,
-    held: Vec<usize>,
+    generation: u64,
+    keep: bool,
 }
 
-// Only the main thread draws the projected lists. Keep one reference per
-// cold type across display turns until the next native interface pass.
-// Take the vector out before calling game code, including during cleanup.
+// Keep every acquired share reachable by nested reset cleanup. Pop one
+// share at a time so even a reset inside RELEASE sees the remaining types.
+// An outer cleanup must never consume the new owner's shares.
 thread_local! {
-    static HELD: Cell<Vec<usize>> = const { Cell::new(Vec::new()) };
+    static HELD: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
 }
 
 pub(in crate::drawing) fn release_projection(m: &Memory) {
-    drop(Textures::new(m));
+    let generation = GENERATION.get().wrapping_add(1);
+    GENERATION.set(generation);
+    while GENERATION.get() == generation {
+        let Some(kind) = HELD.with_borrow_mut(Vec::pop) else { break };
+        if let Err(error) = Textures::release(m, kind) {
+            log_once!("drawing: projected sprite cleanup failed: {error}");
+        }
+    }
 }
 
 impl<'a> Textures<'a> {
     pub(super) fn new(m: &'a Memory) -> Self {
-        Self { m, held: HELD.take() }
+        Self { m, generation: GENERATION.get(), keep: false }
     }
 
     pub(super) fn keep(mut self) {
-        self.held.append(&mut HELD.take());
-        HELD.set(std::mem::take(&mut self.held));
+        self.keep = true;
+    }
+
+    fn current(&self) -> bool {
+        GENERATION.get() == self.generation && super::current()
     }
 
     pub(super) fn prepare(&mut self, node: usize, flush: impl FnOnce()) -> Result<()> {
+        if !self.current() {
+            return Err("retired projection".into());
+        }
         let m = self.m;
         if m.vslot(node, 0x60)? != m.at(SHOW) {
             return Ok(());
@@ -70,18 +85,23 @@ impl<'a> Textures<'a> {
             return Err("cold sprite has no first show".into());
         }
         flush();
+        if !self.current() {
+            return Err("projection retired during flush".into());
+        }
         LOAD.call(m, [kind])?;
+        if !self.current() {
+            return Err("projection retired during load".into());
+        }
         if m.i32(kind + sprite_type::TEXTURE)? == -1 {
             return Err("sprite texture did not load".into());
         }
         let count = m.u32(kind + sprite_type::SHOWN)?;
         m.write(kind + sprite_type::SHOWN, &(count + 1).to_le_bytes())?;
-        self.held.push(kind);
+        HELD.with_borrow_mut(|held| held.push(kind));
         Ok(())
     }
 
-    fn release(&self, kind: usize) -> Result<()> {
-        let m = self.m;
+    fn release(m: &Memory, kind: usize) -> Result<()> {
         let left = m.u32(kind + sprite_type::SHOWN)?.checked_sub(1).ok_or("missing sprite reference")?;
         m.write(kind + sprite_type::SHOWN, &left.to_le_bytes())?;
         if left == 0 {
@@ -93,10 +113,8 @@ impl<'a> Textures<'a> {
 
 impl Drop for Textures<'_> {
     fn drop(&mut self) {
-        for &kind in &self.held {
-            if let Err(error) = self.release(kind) {
-                log_once!("drawing: projected sprite cleanup failed: {error}");
-            }
+        if !self.keep && self.current() {
+            release_projection(self.m);
         }
     }
 }
@@ -112,6 +130,82 @@ mod tests {
 
     extern "C" fn release(kind: usize) {
         unsafe { *((kind + sprite_type::TEXTURE) as *mut i32) = -1 }
+    }
+
+    #[test]
+    fn nested_release_drains_the_old_table_and_leaves_reused_addresses_to_the_new_owner() {
+        thread_local! { static RESET_BASE: Cell<Option<usize>> = const { Cell::new(None) }; }
+        extern "C" fn reset(kind: usize) {
+            release(kind);
+            if let Some(base) = RESET_BASE.take() {
+                release_projection(&Memory { base });
+                // The nested owner has already acquired a new share here.
+                unsafe {
+                    *((kind + sprite_type::TEXTURE) as *mut i32) = 42;
+                    *((kind + sprite_type::SHOWN) as *mut u32) = 1;
+                }
+                HELD.with_borrow_mut(|held| held.push(kind));
+            }
+        }
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image.function(RELEASE.rva(), reset as *const ());
+        let m = image.memory();
+        RESET_BASE.set(Some(m.base));
+        let held = || Object::new(0x290).i32(sprite_type::TEXTURE, 3).i32(sprite_type::SHOWN, 1);
+        let old = held();
+        let reused = held();
+        HELD.with_borrow_mut(|held| held.extend([old.at(), reused.at()]));
+        release_projection(m);
+        assert_eq!(m.u32(old.at() + sprite_type::SHOWN), Ok(0));
+        assert_eq!(m.i32(old.at() + sprite_type::TEXTURE), Ok(-1));
+        assert_eq!(m.u32(reused.at() + sprite_type::SHOWN), Ok(1));
+        assert_eq!(m.i32(reused.at() + sprite_type::TEXTURE), Ok(42));
+        release_projection(m);
+        assert_eq!(m.u32(reused.at() + sprite_type::SHOWN), Ok(0));
+        assert_eq!(m.i32(reused.at() + sprite_type::TEXTURE), Ok(-1));
+    }
+
+    #[test]
+    fn a_reset_during_load_can_release_the_old_table_without_touching_reused_types() {
+        thread_local! { static BASE: Cell<usize> = const { Cell::new(0) }; }
+        extern "C" fn reset(kind: usize) {
+            release_projection(&Memory { base: BASE.get() });
+            // The same address now belongs to a different sprite and device.
+            unsafe {
+                *((kind + sprite_type::TEXTURE) as *mut i32) = 42;
+                *((kind + sprite_type::SHOWN) as *mut u32) = 8;
+            }
+        }
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image.function(LOAD.rva(), load as *const ()).function(RELEASE.rva(), release as *const ());
+        let m = image.memory();
+        BASE.set(m.base);
+        let class = Object::new(0x68).u64(0x60, m.at(SHOW) as u64);
+        let kind = || Object::new(0x290).u64(PATH_LENGTH, 8).i32(sprite_type::TEXTURE, -1).u8(sprite_type::LAZY, 1);
+        let old = kind();
+        let cold = kind();
+        let node = Object::new(0x1c0).u64(0, class.at() as u64).u64(TYPE, old.at() as u64);
+        let mut textures = Textures::new(m);
+        textures.prepare(node.at(), || {}).unwrap();
+        assert_eq!(m.u32(old.at() + sprite_type::SHOWN), Ok(1));
+        node.set(TYPE, &cold.at().to_le_bytes());
+        image.function(LOAD.rva(), reset as *const ());
+        assert!(textures.prepare(node.at(), || {}).is_err());
+        assert_eq!(m.u32(old.at() + sprite_type::SHOWN), Ok(0));
+        assert_eq!(m.i32(old.at() + sprite_type::TEXTURE), Ok(-1));
+        old.set(sprite_type::SHOWN, &7u32.to_le_bytes());
+        drop(textures);
+        release_projection(m);
+        assert_eq!(m.u32(old.at() + sprite_type::SHOWN), Ok(7));
+        assert_eq!(m.u32(cold.at() + sprite_type::SHOWN), Ok(8));
+        assert_eq!(m.i32(cold.at() + sprite_type::TEXTURE), Ok(42));
+
+        cold.set(sprite_type::SHOWN, &0u32.to_le_bytes());
+        cold.set(sprite_type::TEXTURE, &(-1i32).to_le_bytes());
+        assert!(Textures::new(m).prepare(node.at(), || release_projection(m)).is_err());
+        assert_eq!(m.i32(cold.at() + sprite_type::TEXTURE), Ok(-1));
     }
 
     #[test]

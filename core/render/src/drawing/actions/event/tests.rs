@@ -5,6 +5,17 @@ use eu4_harmony_core_native::{
 };
 use std::{cell::RefCell, sync::MutexGuard};
 
+struct Choice {
+    binding: Binding,
+    pending: i32,
+    option: u32,
+}
+
+fn bound(button: usize) -> Option<Choice> {
+    let Order::Answer { binding, pending, option } = crate::drawing::actions::published(button)?.order else { return None };
+    Some(Choice { binding, pending, option })
+}
+
 static TEST: Mutex<()> = Mutex::new(());
 const PLAYER: u64 = u64::from_le_bytes(*b"FRA\0\x01\0\0\x01");
 
@@ -64,7 +75,7 @@ fn an_expired_click_leaves_the_first_automatic_answer_to_the_game() {
     bind(game.m, window.at(), 500, 1).unwrap();
     let choice = bound(500).unwrap();
     game.world.set(World::DATE, &101i32.to_le_bytes());
-    assert!(post(game.m, choice.binding, choice.pending, choice.option).is_err());
+    assert!(post(game.m, choice.binding, choice.pending, choice.option, || panic!("expired answer wrote to the GUI")).is_err());
     assert!(lookup(window.at(), 500).unwrap().submit(game.m).is_err());
     assert_eq!(game.m.u8(window.at() + EventWindow::OPEN).unwrap(), 1);
     assert!(SENT.take().is_empty());
@@ -85,7 +96,7 @@ fn a_choice_on_the_last_day_blocks_timeout_until_the_command_runs() {
     bind(game.m, duplicate.at(), 501, 1).unwrap();
     bind(game.m, other.at(), 502, 1).unwrap();
     let choice = bound(500).unwrap();
-    post(game.m, choice.binding, choice.pending, choice.option).unwrap();
+    post(game.m, choice.binding, choice.pending, choice.option, || {}).unwrap();
     game.world.set(World::DATE, &101i32.to_le_bytes());
     assert!(!automatic(window.at()));
     assert!(!automatic(duplicate.at()));
@@ -97,7 +108,7 @@ fn a_choice_on_the_last_day_blocks_timeout_until_the_command_runs() {
 fn a_published_answer_cannot_switch_to_a_rebuilt_window_or_a_new_player() {
     let game = Game::new();
     let window = game.window(11);
-    let answer = |choice: Choice| post(game.m, choice.binding, choice.pending, choice.option);
+    let answer = |choice: Choice| post(game.m, choice.binding, choice.pending, choice.option, || {});
     bind(game.m, window.at(), 500, 1).unwrap();
     let old = bound(500).unwrap();
     forget(window.at());
@@ -110,7 +121,10 @@ fn a_published_answer_cannot_switch_to_a_rebuilt_window_or_a_new_player() {
     let other = game.window(11);
     bind(game.m, other.at(), 501, 3).unwrap();
     answer(bound(500).unwrap()).unwrap();
-    assert!(answer(bound(501).unwrap()).is_err());
+    let duplicate = bound(501).unwrap();
+    let mut changed = false;
+    assert!(post(game.m, duplicate.binding, duplicate.pending, duplicate.option, || changed = true).is_err());
+    assert!(changed, "even a refused duplicate can close its window");
     assert_eq!(game.m.u8(other.at() + EventWindow::OPEN).unwrap(), 0);
     assert_eq!(SENT.take(), [(window.at(), 2)]);
 }

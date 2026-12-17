@@ -19,7 +19,7 @@ fn navigation_and_taxes_replay_in_click_order_and_lost_navigation_rejects_the_su
         let mut sent = Vec::new();
         let report = drain(
             &queue,
-            |order| {
+            |order, _| {
                 sent.push(order);
                 if fail {
                     return Err("retired panel".into());
@@ -28,7 +28,7 @@ fn navigation_and_taxes_replay_in_click_order_and_lost_navigation_rejects_the_su
             },
             || false,
         );
-        assert!(report.attempted);
+        assert!(report.attempted && report.interface_changed);
         assert_eq!(report.lost_navigation, fail);
         let q = queue.lock().unwrap();
         assert_eq!(sent, &expected[..if fail { 1 } else { 3 }]);
@@ -47,10 +47,10 @@ fn an_order_posted_during_a_loan_waits_for_the_next_native_transfer() {
     assert_eq!(enqueue(), Err(Refusal::Duplicate));
     drain(
         &queue,
-        |_| {
+        |_, _| {
             assert_eq!(queue.lock().unwrap().status(first), Status::Pending);
             assert_eq!(enqueue(), Err(Refusal::Duplicate));
-            drain(&queue, |_| unreachable!(), || false);
+            drain(&queue, |_, _| unreachable!(), || false);
             Ok(Some(Tail(18)))
         },
         || false,
@@ -70,7 +70,7 @@ fn a_nested_device_reset_leaves_only_the_untouched_suffix_for_the_next_pass() {
     let cancelled = Cell::new(false);
     drain(
         &queue,
-        |order| {
+        |order, _| {
             assert_eq!(order, CLICK);
             cancelled.set(true);
             Ok(Some(Tail(7)))
@@ -79,7 +79,7 @@ fn a_nested_device_reset_leaves_only_the_untouched_suffix_for_the_next_pass() {
     );
     assert_eq!(queue.lock().unwrap().status(first), Status::Posted);
     assert_eq!(queue.lock().unwrap().status(second), Status::Pending);
-    drain(&queue, |_| Err("retired".into()), || false);
+    drain(&queue, |_, _| Err("retired".into()), || false);
     assert_eq!(queue.lock().unwrap().status(second), Status::Rejected);
 }
 
@@ -91,7 +91,7 @@ fn a_world_reset_inside_the_sender_revokes_even_the_active_ticket() {
     let second = push(&queue, Order::Decision(Binding::new()));
     drain(
         &queue,
-        |_| {
+        |_, _| {
             queue.lock().unwrap().reset();
             push(&queue, CLICK);
             Ok(Some(Tail(9)))
@@ -118,9 +118,9 @@ fn a_full_queue_refuses_without_replacing_a_click_and_receipts_expire() {
     assert_eq!(q.enqueue(q.bind(CLICK)), Err(Refusal::Full));
     assert_eq!(q.status(first), Status::Pending);
     let queue = Mutex::new(q);
-    drain(&queue, |_| Ok(None), || false);
+    drain(&queue, |_, _| Ok(None), || false);
     assert_eq!(queue.lock().unwrap().status(first), Status::Posted);
     push(&queue, CLICK);
-    drain(&queue, |_| Ok(None), || false);
+    drain(&queue, |_, _| Ok(None), || false);
     assert_eq!(queue.lock().unwrap().status(first), Status::Expired);
 }

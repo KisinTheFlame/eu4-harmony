@@ -1083,9 +1083,11 @@ pub(super) enum Replay {
     SaveCleanup {
         idler: usize,
     },
-    /// A crossing or a locally handled click can invalidate the scene.
-    /// Even a rejected order can leave the projected page out of date.
+    /// A local sender or projected navigation needs new interface values.
     InterfaceChanged,
+    /// A crossing, world callback or skipped native frame can have
+    /// replaced objects outside the local interface.
+    Invalidated,
     Other,
 }
 
@@ -1183,7 +1185,9 @@ pub(super) fn done(m: &Memory) -> Replay {
             _ => {}
         }
     }
-    Replay::Other
+    // Only the isolated save cleanup above and an empty queue can
+    // certify that no deferred world callback ran.
+    Replay::Invalidated
 }
 
 #[cfg(test)]

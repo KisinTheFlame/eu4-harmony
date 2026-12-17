@@ -1,7 +1,7 @@
 //! Read only at the entrance to the game's own opinion refresh. Only
 //! owned values and country tags escape this module.
 use super::super::{
-    data::{opinion, raw_name, Countries, Opinions, Provinces},
+    data::{opinion, raw_name, special_countries, Countries, Opinions, Provinces},
     Refresh,
 };
 use super::rows::{Candidate, Details, Filter, Filters, Input, Sample};
@@ -10,7 +10,7 @@ use eu4_harmony_core_native::{
     containers,
     memory::Memory,
     objects::{
-        campaign::{functions::COUNTRY_ACCESS, globals::SPECIAL_COUNTRIES, Tag},
+        campaign::{functions::COUNTRY_ACCESS, Tag},
         Country, Province, World,
     },
     points::Point,
@@ -65,9 +65,7 @@ impl Filters {
         for i in 0..count(target.hostile_count(m)?)? {
             filters.hostile.push(m.i32(hostile + Country::HOSTILE_SIZE * i)?);
         }
-        for (index, addr) in filters.special.iter_mut().zip(SPECIAL_COUNTRIES) {
-            *index = m.i32(m.at(addr))?;
-        }
+        filters.special = special_countries(m)?;
         let begin = m.ptr(target.addr() + ADDITIONAL)?;
         let end = m.ptr(target.addr() + ADDITIONAL_END)?;
         for i in 0..containers::span(begin, end, 8, MOST)? {

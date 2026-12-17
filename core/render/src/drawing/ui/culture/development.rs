@@ -3,7 +3,7 @@
 //! using the country the row itself selected, and retires before the next.
 use super::super::data::Provinces;
 use super::rows::{Development, Id, StateTotals};
-use super::{Refresh, View};
+use super::Refresh;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     containers, hooked_memory,
@@ -75,7 +75,7 @@ impl Sample {
                 if getter.call(m, [p.addr(), out, 1, 0])? != out {
                     return Err("unexpected province development result".into());
                 }
-                refresh.check_read()?;
+                refresh.check()?;
                 Ok(value)
             };
             let tax = base(TAX)?;
@@ -104,10 +104,11 @@ thread_local! {
 }
 
 pub(super) unsafe fn scoped(page: usize, update: unsafe extern "C" fn(usize)) -> Replace {
+    let refresh = Refresh::scheduled();
     if CURRENT.take().is_some() {
         return Replace::Original;
     }
-    let Some(refresh) = Refresh::scheduled(View::Culture) else { return Replace::Original };
+    let Some(refresh) = refresh else { return Replace::Original };
     CURRENT.set(Some(Walk { refresh, constructing: false, sample: None }));
     unsafe { update(page) };
     CURRENT.take();
@@ -117,7 +118,7 @@ pub(super) unsafe fn scoped(page: usize, update: unsafe extern "C" fn(usize)) ->
 // New rows may use a different country even within the same page update.
 pub(super) fn rebuilding() {
     if CURRENT.take().is_some() {
-        CURRENT.set(Refresh::scheduled(View::Culture).map(|refresh| Walk { refresh, constructing: true, sample: None }));
+        CURRENT.set(Refresh::scheduled().map(|refresh| Walk { refresh, constructing: true, sample: None }));
     }
 }
 

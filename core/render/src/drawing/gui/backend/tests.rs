@@ -206,4 +206,20 @@ fn real_list_binds_retained_resources_in_order_and_releases_them_before_native_d
         ]
     );
     assert_eq!((texture.references(), vb.references(), ib.references()), (1, 1, 1));
+
+    // Simulate replacing the device inside the first bind. Neither the
+    // other sampler, the remainder of this run nor the fallback may run.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static GENERATION: AtomicU64 = AtomicU64::new(42);
+    unsafe extern "C" fn reset(_: usize, _: u32, _: *const *const Texture, _: u32, _: u32, _: *const usize) {
+        record(Draw);
+        GENERATION.fetch_add(1, Ordering::Release);
+    }
+    image.u64(0x1fd11f0, reset as *const () as u64);
+    wrapper.set(0, &texture.at().to_le_bytes());
+    let list = Object::new(24).vector(0, &[sprite.at() as u64, sprite.at() as u64, other.at() as u64]);
+    let _walk = super::super::enter(true, &GENERATION, 42);
+    draw_list(m, &target, list.at(), 3, Pass { l1: true, overlay: false });
+    assert_eq!(CALLS.take(), [Draw]);
+    assert_eq!(texture.references(), 1);
 }

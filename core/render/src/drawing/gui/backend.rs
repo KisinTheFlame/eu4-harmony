@@ -166,47 +166,54 @@ impl Backend {
         }
     }
 
-    fn constants(&self, slot: usize, words: &[u32; 28]) {
-        unsafe {
-            let buffer = *(self.memory.at(slot) as *const usize);
-            (self.fill)(self.context, buffer, words.as_ptr(), -1);
-            (self.upload_constants)(self.context, buffer, 3, 0, 0, -1);
-        }
-    }
-
     pub(super) fn submit(&self, packet: &Packet) {
-        // The device and its effect table are stable until this run
-        // drains. Read their bindings here, in native submission order.
+        // A device wait can pump a reset even in the middle of a packet.
+        // No argument of the next call may read the old effect table.
+        macro_rules! issue {
+            ($call:expr) => {{
+                $call;
+                if !super::current() {
+                    return;
+                }
+            }};
+        }
         let effect = packet.effect.record(&self.memory, self.graphics);
         let context = self.context;
+        macro_rules! constants {
+            ($slot:expr) => {{
+                let buffer = *(self.memory.at($slot) as *const usize);
+                issue!((self.fill)(context, buffer, packet.constants.as_ptr(), -1));
+                issue!((self.upload_constants)(context, buffer, 3, 0, 0, -1));
+            }};
+        }
         unsafe {
             let samplers = *((effect + 0x20) as *const *const usize);
             if matches!(packet.geometry, Geometry::Text(_)) {
-                self.constants(TEXT_CONSTANTS, &packet.constants);
+                constants!(TEXT_CONSTANTS);
             }
-            (self.bind_texture)(context, 1, &std::ptr::from_ref(&packet.texture), 1, 0, samplers);
+            issue!((self.bind_texture)(context, 1, &std::ptr::from_ref(&packet.texture), 1, 0, samplers));
             if let Geometry::Sprite { secondary, .. } = &packet.geometry {
                 if let Some(texture) = secondary {
-                    (self.bind_texture)(context, 1, &std::ptr::from_ref(texture), 1, 5, samplers.add(5));
+                    issue!((self.bind_texture)(context, 1, &std::ptr::from_ref(texture), 1, 5, samplers.add(5)));
                 }
-                self.constants(SPRITE_CONSTANTS, &packet.constants);
+                constants!(SPRITE_CONSTANTS);
             }
-            (self.set_blend)(context, *((effect + 8) as *const usize));
-            (self.set_shaders)(context, *(effect as *const usize));
+            issue!((self.set_blend)(context, *((effect + 8) as *const usize)));
+            issue!((self.set_shaders)(context, *(effect as *const usize)));
             match &packet.geometry {
                 Geometry::Sprite { vertices, .. } => {
-                    (self.topology)(context, 4);
+                    issue!((self.topology)(context, 4));
                     let quad = *(self.memory.at(SPRITE_QUAD) as *const usize);
-                    (self.write)(context, quad, vertices.as_ptr(), 4, 0, 0);
-                    (self.bind_vertices)(context, 1, &(quad as *const VertexBuffer), 0, 0, 0);
+                    issue!((self.write)(context, quad, vertices.as_ptr(), 4, 0, 0));
+                    issue!((self.bind_vertices)(context, 1, &(quad as *const VertexBuffer), 0, 0, 0));
                 }
                 // 0x15bd180 tests the count only after all state changes.
                 Geometry::Text(None) => return,
                 Geometry::Text(Some(mesh)) => {
-                    (self.bind_vertices)(context, 1, &std::ptr::from_ref(&mesh.vertices), 0, 0, 0);
-                    (self.topology)(context, mesh.topology);
+                    issue!((self.bind_vertices)(context, 1, &std::ptr::from_ref(&mesh.vertices), 0, 0, 0));
+                    issue!((self.topology)(context, mesh.topology));
                     if let Some(indices) = &mesh.indices {
-                        (self.bind_indices)(context, indices);
+                        issue!((self.bind_indices)(context, indices));
                         (self.draw_indexed)(context, 0, 0, 0);
                         return;
                     }

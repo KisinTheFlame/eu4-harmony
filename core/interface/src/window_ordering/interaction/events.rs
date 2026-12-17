@@ -18,7 +18,7 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_render::drawing::interaction::{camera_accepts_input, minimap_pressed, press_minimap, Progress, Remaining, MAX_EVENTS};
 pub(in super::super) use handoff::{batch_end, forget_input};
-pub(super) use handoff::{native_edge, native_press};
+pub(super) use handoff::{native_edge, native_press, reserved};
 pub use handoff::{recheck_input, reserve_input};
 
 const DELTA: usize = 0x1c;
@@ -34,7 +34,7 @@ const POPUP: usize = 0x23496a8;
 const POPUP_ACTIVE: usize = 0x218;
 
 pub(super) fn points() -> Vec<Point> {
-    let mut points = vec![
+    vec![
         Point::keep(0x831039, "49 8b 8e 28 05 00 00 e8 2b 83 eb ff", "dismiss this window before GUI dispatch").uses(&[DISMISS_ON_RELEASE]),
         Point::keep(0x831045, "49 8b 8e 78 16 00 00 48 85 c9 74 15 48 8b 41 38 80 b8 f5 00 00 00 00", "active list overlay receives input first").uses(&[
             InGameIdler::OVERLAY,
@@ -57,9 +57,7 @@ pub(super) fn points() -> Vec<Point> {
         ]),
         Point::keep(0x14e9d71, "49 3b 5e 08 75 04 49 89 4e 08 ba 70 00 00 00", "GUI input list tail and event size").uses(&[list::TAIL, NODE_SIZE]),
         Point::keep(0x14e9d88, "41 ff 4e 10", "GUI input list count").uses(&[list::COUNT]),
-    ];
-    points.extend(handoff::points());
-    points
+    ]
 }
 
 enum Batch {

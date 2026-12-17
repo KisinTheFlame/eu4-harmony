@@ -1,9 +1,9 @@
-//! One isolated run on a real publication. The simulation thread owns the
-//! command batch and the timeout, without a presentation ticket. The display
+//! Each route holds one real publication. The simulation thread owns the
+//! command batch or autosave and the timeout, without a presentation ticket. The display
 //! takes the run out of the gate across all game calls, screenshot work and I/O.
 use super::{
-    running_batch,
     staged::{self, Frame},
+    WORLD_EXECUTOR,
 };
 use crate::screenshot::{self, Shot};
 use eu4_harmony_core_base::Result;
@@ -47,6 +47,7 @@ pub(super) trait Route: Send {
 pub(super) enum Kind {
     Camera,
     Gui,
+    Save,
 }
 
 struct Run {
@@ -70,13 +71,36 @@ struct Test {
 }
 
 static TEST: OnceLock<Test> = OnceLock::new();
+static SAVE: OnceLock<Test> = OnceLock::new();
+
+/// GUI scenarios check the refresh source both before and after the hold.
+pub(super) fn trace_samples() -> bool {
+    TEST.get().is_some_and(|test| test.kind == Kind::Gui) || SAVE.get().is_some()
+}
 
 pub(super) fn install(folder: PathBuf, kind: Kind, stops: usize, route: impl Route + 'static) {
-    let _ = TEST.set(Test { folder, kind, stops, gate: Mutex::new(Gate::Ready(Box::new(route))), resume: Condvar::new() });
+    let slot = if kind == Kind::Save { &SAVE } else { &TEST };
+    let _ = slot.set(Test { folder, kind, stops, gate: Mutex::new(Gate::Ready(Box::new(route))), resume: Condvar::new() });
+}
+
+pub(super) fn hold_save() {
+    if let Some(test) = SAVE.get() {
+        hold_route(test);
+    }
 }
 
 pub(super) fn hold() {
-    let Some(test) = TEST.get() else { return };
+    // The second route must observe the first command dispatch after the
+    // save. Checking that it kept the same world belongs to the scenario.
+    if SAVE.get().is_some_and(|save| !matches!(*save.lock(), Gate::Finished(Ok(())))) {
+        return;
+    }
+    if let Some(test) = TEST.get() {
+        hold_route(test);
+    }
+}
+
+fn hold_route(test: &Test) {
     if !test.folder.join("start").is_file() {
         return;
     }
@@ -87,28 +111,33 @@ pub(super) fn hold() {
     }
     // A concurrent drain either sees the hold and cancels it, or prevents
     // this nonblocking sample from recognizing a running command.
-    let Some(batch) = running_batch() else { return };
+    let Some(batch) = test.request() else { return };
     let Gate::Ready(route) = std::mem::replace(&mut *gate, Gate::Held(None)) else { unreachable!() };
     let started = Instant::now();
     let at = Sample { index: 0, batch, sequence, started };
     *gate = Gate::Held(Some(Run { route, at, shot: None }));
-    if test.kind == Kind::Gui {
-        log!("gui tour: held batch {batch}");
+    let work = if test.kind == Kind::Save { "save" } else { "batch" };
+    if test.kind != Kind::Camera {
+        log!("gui tour: held {work} {batch}");
     }
     // Only the worker reports the outcome. In particular, a late PNG or
     // cancellation cannot race the timeout and produce a second verdict.
     match (test.kind, test.wait(gate, LIMIT.saturating_sub(started.elapsed()))) {
-        (Kind::Gui, Err(reason)) => log!("gui tour: failed ({reason})"),
+        (Kind::Gui | Kind::Save, Err(reason)) => log!("gui tour: failed ({reason})"),
         (Kind::Camera, Err(reason)) => log!("camera tour: failed ({reason})"),
-        (Kind::Gui, Ok(())) => {
-            log!("gui tour: captured {} stops on batch {batch}", test.stops);
-            log!("gui tour: resumed batch {batch}");
+        (Kind::Gui | Kind::Save, Ok(())) => {
+            log!("gui tour: captured {} stops on {work} {batch}", test.stops);
+            log!("gui tour: resumed {work} {batch}");
         }
         (Kind::Camera, Ok(())) => log!("camera tour: completed {} stops", test.stops),
     }
 }
 
 impl Test {
+    fn request(&self) -> Option<u64> {
+        WORLD_EXECUTOR.running_request(self.kind == Kind::Save)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Gate> {
         self.gate.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -139,7 +168,7 @@ pub(super) fn cancel() {
 // These checks cover known live-world alternatives in prepared draws.
 // They complement the loan and publication checks, not arbitrary reads.
 pub(super) fn world_access(reason: &'static str) {
-    if let Some(test) = TEST.get() {
+    for test in [SAVE.get(), TEST.get()].into_iter().flatten() {
         test.end(Err(reason.into()));
     }
 }
@@ -152,7 +181,7 @@ enum Step {
 
 impl Run {
     fn before(&mut self, test: &Test, m: &Memory, frame: &Frame) -> Result<Step> {
-        self.at.verify(running_batch(), Some(frame.sequence()))?;
+        self.at.verify(test.request(), Some(frame.sequence()))?;
         if let Some(shot) = &self.shot {
             let Some(result) = shot.taken() else { return Ok(Step::Wait) };
             let image = result.map_err(|e| e.message)?;
@@ -174,13 +203,9 @@ impl Run {
 }
 
 pub(super) fn observe(m: &Memory, frame: &Frame, draw: impl FnOnce() -> bool) -> bool {
-    let Some(test) = TEST.get() else { return draw() };
-    let Some(mut run) = ({
-        let mut gate = test.lock();
-        match &mut *gate {
-            Gate::Held(slot) => slot.take(),
-            _ => None,
-        }
+    let Some((test, mut run)) = [SAVE.get(), TEST.get()].into_iter().flatten().find_map(|test| match &mut *test.lock() {
+        Gate::Held(slot) => slot.take().map(|run| (test, run)),
+        _ => None,
     }) else {
         return draw();
     };
@@ -204,7 +229,7 @@ pub(super) fn observe(m: &Memory, frame: &Frame, draw: impl FnOnce() -> bool) ->
     let started = Instant::now();
     let drawn = draw();
     let elapsed = started.elapsed();
-    let result = run.at.verify(running_batch(), staged::current_sequence(frame.idler())).and_then(|_| {
+    let result = run.at.verify(test.request(), staged::current_sequence(frame.idler())).and_then(|_| {
         if !drawn {
             Err("L1 draw dropped".into())
         } else if matches!(step, Step::Capture) {

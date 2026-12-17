@@ -6,9 +6,11 @@ mod bindings;
 mod children;
 mod walk;
 
-use super::{Roots, TABS};
+use super::{Roots, Selection, TABS};
+use crate::drawing::actions::Command;
 use crate::input::GuiPos;
-pub(super) use bindings::Command;
+pub(super) use bindings::live_action;
+pub(in crate::drawing) use bindings::Row;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
@@ -55,6 +57,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1547dd6, "83 7b e8 00 74 0d", "window GUI minus 0x18 controls its own drawing node"),
         Point::keep(0x15aeb36, "80 b9 00 01 00 00 00", "button show prohibition").uses(&[BUTTON_HIDDEN]),
     ];
+    points.extend(bindings::points());
     points.extend(walk::points());
     points.extend(children::points());
     points
@@ -156,13 +159,7 @@ pub(super) struct Scene {
     bindings: bindings::Bindings,
 }
 
-/// Rebind on the native input side under world ownership after the
-/// displayed publication has already been retired.
-pub(super) fn live_action(m: &Memory, roots: &Roots, owner: usize) -> Result<Option<Command>> {
-    Ok(bindings::capture(m, roots)?.action(owner))
-}
-
-pub(super) fn capture(m: &Memory, roots: &Roots, ready: &[bool; TABS.len()]) -> Result<Scene> {
+pub(super) fn capture(m: &Memory, roots: &Roots, ready: &mut [bool; TABS.len()]) -> Result<Scene> {
     let common = Window::capture(m, roots.common)?;
     let front = m.ptr(roots.idler + FRONT)?;
     let mut layout = Layout {
@@ -181,14 +178,28 @@ pub(super) fn capture(m: &Memory, roots: &Roots, ready: &[bool; TABS.len()]) -> 
             *sprite = m.ptr(button + BUTTON)?;
         }
     }
+    let bindings = bindings::capture(m, roots, ready)?;
     layout.children.navigation(m, common.root)?;
     for (index, page) in layout.pages.iter().enumerate() {
+        if !bindings.can_project(index) {
+            // Leave opening this page to the native manager. The original
+            // click stays in the queue, before any local choice is shown.
+            ready[index] = false;
+            #[cfg(feature = "dev")]
+            {
+                static SEEN: AtomicU64 = AtomicU64::new(0);
+                let flag = 1 << index;
+                if SEEN.fetch_or(flag, Ordering::Relaxed) & flag == 0 {
+                    log!("drawing: native country navigation for page {index} with unsupported list entries");
+                }
+            }
+        }
         if ready[index] && roots.selected != Some(index) {
             layout.children.page(m, page.root)?;
         }
     }
     layout.children.prepare_captions(m)?;
-    Ok(Scene { layout: Arc::new(layout), choice: Mutex::new(None), bindings: bindings::capture(m, roots)? })
+    Ok(Scene { layout: Arc::new(layout), choice: Mutex::new(None), bindings })
 }
 
 #[derive(Clone, Copy)]
@@ -205,11 +216,15 @@ impl Scene {
         self.choice.lock().unwrap().is_some()
     }
 
-    pub(super) fn action(&self, owner: usize) -> Option<Command> {
-        self.bindings.action(owner)
+    pub(super) fn selection(&self, original: Selection) -> Selection {
+        self.choice.lock().unwrap().map_or(original, |choice| Selection { last: choice.page, open: !choice.closing })
     }
-    pub(super) fn unchanged(&self, m: &Memory) -> bool {
-        self.bindings.unchanged(m, self.layout.pages[0].root)
+
+    pub(super) fn action(&self, page: usize, owner: usize) -> Option<Command> {
+        self.bindings.action(page, owner)
+    }
+    pub(super) fn unchanged(&self, m: &Memory, roots: &Roots) -> bool {
+        self.bindings.unchanged(m, roots)
     }
 
     pub(super) fn show(&self, _m: &Memory, target: Option<usize>) -> Result<()> {

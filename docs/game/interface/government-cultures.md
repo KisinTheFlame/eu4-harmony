@@ -165,3 +165,10 @@ the ordinals through the current capture. This lets native addresses
 change without retaining stale pointers. If the inputs or temporary
 arrays cannot be acquired, the native collectors still run. The game
 retains page dispatch, visibility checks and all control updates.
+
+The two [closed-page updates](court-and-government.md) reach these same
+consumers through the calls at `0xf37e04` and `0xf37292`. A developer
+build reports a government list hit only after installing both arrays.
+The comparison against the game's collector on a separate temporary is
+independent of a fallback to the original collector on the game's own
+stack. The ordinary list during construction still takes that fallback.

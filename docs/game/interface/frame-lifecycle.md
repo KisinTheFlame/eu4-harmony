@@ -216,21 +216,32 @@ The reader of that last vector is unidentified. The writes establish effects on 
 
 The OS main thread samples [government cultures](government-cultures.md),
 [diplomatic opinions](diplomatic-opinions.md) and the [ledger country
-filter](search.md) during the game's own refresh. A [scheduled
-pass](../../../core/render/src/drawing/ui.rs) requires world access and
-the presentation lock. A redraw of a prepared frame grants neither page
-access nor a new sample. The sole exception before the first pass is the
+filter](search.md) during the game's own refresh. The [scheduler](../../../core/render/src/drawing/schedule.rs)
+can enter [UI sampling](../../../core/render/src/drawing/ui.rs) only after
+accepting a normal turn or an interface loan and taking the presentation
+lock. A checkpoint offer still belongs to simulation. A display turn
+cannot start a sample, even if simulation finishes while the main thread
+holds the lock. The sole exception before the first pass is the
 [initial assimilation list](government-cultures.md#assimilation-view) for
 the page under construction, while simulation is idle.
+
+Replaying navigation and running the native frame can each refresh the
+current page. Both scopes end before sealing. Preparing a closed page
+opens a new scope for that exact draft, using the same index readers,
+row calculations and native binding hooks. A frame inside a day can
+validate continuously hidden pages but cannot run their opening updates.
+The [country pages](../../../core/render/src/drawing/panels.rs) supply
+their own opening and reuse checks.
 
 Each [refresh](../../../core/render/src/drawing/ui/refresh.rs) borrows the
 current world's [indexes](../../../core/render/src/drawing/ui/data.rs).
 Active country order determines row assignment. A tag indexes the country
 manager's separate table. Province IDs index the current contiguous
-province array. Reentering the same page retires the earlier walk. Entering
-or leaving a nested frame retires all walks, even if the world stays the
-same. Returning from a call outside the scheduler can restore permission
-to start a new walk. It cannot revive the old one.
+province array. Starting another walk retires its predecessor, even if
+the first has temporarily handed control to a native setter. Reentering
+the frame hook revokes the interrupted sampling scope. Returning cannot
+restore it. The next scope still requires the same world, idler and reset
+generation.
 
 Only copied values enter the row calculations. The culture and opinion
 pages each keep one input and answer for reuse after an equal sample.

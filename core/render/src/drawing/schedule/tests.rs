@@ -179,12 +179,19 @@ impl FrameHost for MockHost<'_> {
         (!self.fail_seal && self.prepared == idler).then_some(idler)
     }
     fn replay_finished(&mut self, replay: Replay) {
+        if replay == Replay::Invalidated {
+            self.staged_active = false;
+        }
+        if self.reset_at == Some("replace idler") {
+            self.current_idler += 1;
+        }
         if self.reset_at == Some("replay") {
             self.turn.quiesce(self, true, DeferredCleanup::Keep);
         }
         self.events.push(match replay {
             Replay::SaveCleanup { .. } => "save_cleanup",
             Replay::InterfaceChanged => "interface_changed",
+            Replay::Invalidated => "invalidated",
             Replay::Other => "replay_finished",
         });
     }
@@ -471,10 +478,10 @@ fn idle_full_turn_runs_the_next_batch_synchronously_when_staging_fails() {
     host.stage_succeeds = false;
     host.normal(&cfg);
     assert_eq!(host.dispatched, None);
-    assert_eq!(host.events, ["replay_deferred", "orig_full", "inline_draw", "replay_finished", "session_update_sync"]);
+    assert_eq!(host.events, ["replay_deferred", "orig_full", "inline_draw", "invalidated", "session_update_sync"]);
     host.events.clear();
     host.normal(&cfg);
-    assert_eq!(host.events, ["replay_deferred", "orig_full", "skipped_session_update", "inline_draw", "replay_finished", "session_update_sync"]);
+    assert_eq!(host.events, ["replay_deferred", "orig_full", "skipped_session_update", "inline_draw", "invalidated", "session_update_sync"]);
 }
 
 #[test]
@@ -552,7 +559,7 @@ fn a_paused_order_runs_before_the_next_input_pass_and_its_reply_waits_one_batch(
         assert_eq!(host.dispatched, None);
         assert_eq!(
             host.events,
-            ["acquire_pres", "replay_deferred", "orig_full", "skipped_session_update", "autosave_inline", "inline_draw", "replay_finished", "release_pres"]
+            ["acquire_pres", "replay_deferred", "orig_full", "skipped_session_update", "autosave_inline", "inline_draw", "invalidated", "release_pres"]
         );
     }
     host.events.clear();
@@ -582,9 +589,23 @@ fn a_paused_frame_keeps_ineligible_or_rejected_work_in_the_native_session_call()
             host.events.clear();
             host.normal(&cfg);
             assert_eq!(host.dispatched, None);
-            assert!(host.events.ends_with(&["orig_full", "inline_draw", "replay_finished"]), "{reason}");
+            assert!(host.events.ends_with(&["orig_full", "inline_draw", "invalidated"]), "{reason}");
         }
     }
+}
+
+#[test]
+fn replacing_the_idler_during_gui_reconciliation_stops_the_old_turn() {
+    let t0 = Instant::now();
+    let turn = Scheduler::new(t0);
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    let mut host = MockHost::new(&turn, t0);
+    host.queue_before_frame = true;
+    host.reset_at = Some("replace idler");
+    host.replay = Replay::InterfaceChanged;
+    host.normal(&cfg);
+    assert_eq!(host.events, ["replay_deferred", "interface_changed"]);
+    assert_eq!(host.dispatched, None);
 }
 
 #[test]
@@ -658,7 +679,7 @@ fn failed_staging_keeps_the_sync_autosave_ahead_of_the_queued_tick() {
     host.trigger_autosave = true;
     host.stage_succeeds = false;
     host.normal(&cfg);
-    assert_eq!(host.events, ["replay_deferred", "orig_full", "autosave_offloaded", "inline_draw", "replay_finished", "autosave_sync_fallback"]);
+    assert_eq!(host.events, ["replay_deferred", "orig_full", "autosave_offloaded", "inline_draw", "invalidated", "autosave_sync_fallback"]);
     host.events.clear();
     host.normal(&cfg);
     assert_eq!(host.events, ["replay_deferred", "replay_finished", "submitted"]);
@@ -701,13 +722,13 @@ fn no_replacement_frame_still_retires_a_changed_scene_after_a_loan_or_normal_inp
         } else {
             host.normal(&cfg);
         }
-        assert!(host.events.contains(&"interface_changed"));
+        assert!(host.events.contains(&"invalidated"));
         assert!(!host.events.contains(&"replay_finished"));
     }
 }
 
 #[test]
-fn local_actions_retire_their_scene_before_dispatching_a_paused_or_running_batch() {
+fn local_actions_reconcile_their_scene_before_dispatching_a_paused_or_running_batch() {
     let t0 = Instant::now();
     let cfg = config(FrameRateLimit::Hz(60), 60);
     for paused in [true, false] {
@@ -719,6 +740,30 @@ fn local_actions_retire_their_scene_before_dispatching_a_paused_or_running_batch
         host.normal(&cfg);
         assert_eq!(host.events, ["replay_deferred", "interface_changed", "submitted"]);
         assert_eq!(host.dispatched, Some(COMMANDS));
+    }
+}
+
+#[test]
+fn a_command_first_handoff_allows_camera_updates_until_an_actual_revocation() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    for replay in [Replay::Other, Replay::InterfaceChanged, Replay::Invalidated] {
+        let turn = Scheduler::new(t0);
+        let mut host = MockHost::new(&turn, t0);
+        host.queue_before_frame = true;
+        host.replay = replay;
+        host.normal(&cfg);
+        assert_eq!(host.dispatched, Some(COMMANDS));
+        host.next_turn = Access::Display;
+        host.l1_draw_succeeds = host.staged_active;
+        for _ in 0..40 {
+            host.clock += Duration::from_millis(20);
+            turn.step(&mut host, &cfg, 0x900);
+            assert_eq!(host.last_begin, Some(replay == Replay::Invalidated));
+        }
+        let expected = if replay == Replay::Invalidated { 0 } else { 40 };
+        assert_eq!(host.submitted, expected);
+        assert_eq!(host.camera_suppress_calls.len() as u64, expected);
     }
 }
 
@@ -956,7 +1001,7 @@ fn a_full_queue_keeps_the_paused_native_frame_and_its_inline_callbacks() {
     host.drawing_full = true;
     host.trigger_autosave = true;
     turn.step(&mut host, &config(FrameRateLimit::Unlimited, 60), 0x900);
-    assert_eq!(host.events, ["acquire_pres", "replay_deferred", "orig_full", "autosave_inline", "inline_draw", "replay_finished", "release_pres"]);
+    assert_eq!(host.events, ["acquire_pres", "replay_deferred", "orig_full", "autosave_inline", "inline_draw", "invalidated", "release_pres"]);
     assert_eq!(host.submitted, 1);
 }
 

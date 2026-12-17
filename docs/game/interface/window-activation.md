@@ -56,8 +56,54 @@ different [diplomatic opinion row](diplomatic-opinions.md#rows-sort-and-interact
 At `0xefc6c4` the constructor installs the final row table `0x1d3a8a8`
 and list entry table `0x1d3a7e8` at `+0x38`. The list entry's window
 at `+8` links the hit to both tags. A reused row needs an unchanged
-pair. For other projected rows an unverified binding prevents delivery
-of the deferred click. Scrolling still addresses the list itself.
+pair. Scrolling still addresses the list itself.
+
+The [row adapters](../../../core/render/src/drawing/panels/scene/bindings/rows.rs)
+walk the prepared windows and lists before offering local navigation.
+The visitor at `0x154e6fa` supplies the GUI element at list root `+8`.
+A list with an unrecognized interactive row leaves navigation to the
+native manager before the page can be projected. Plain labels and
+icons without input filters or listeners need no business key.
+Native dispatch repeats the walk under exclusive ownership. A window
+address is only a lookup key.
+
+- Government culture rows install tables `0x1d419c0` and `0x1d41900`
+  at `0xf2e10b`. The row's `+0x58` points to the definition. The
+  confirmation at `0xf30084` uses its index at `+0x90`. The primary,
+  promotion and demotion buttons have distinct roles.
+- Economy sliders use `0x1d38a90` and `0x1d38de0` at `0xeb26eb`.
+  The page pointer at `+0x58` comes from `0xeb1f93`. The constructor
+  at `0xeb7cb0` keeps sliders at page offsets `+0x680` (colonies),
+  `+0x690` (missions), `+0x6c0` (corruption), `+0x6b0` (land) and
+  `+0x6a0` (navy). The setting and part identify the recipient.
+- The court row at `0xeccc50` retains the power and person read at
+  `0xece990`. Its refresh at `0xecd760` examines all three country
+  seats by advisor type and power, keeping the empty advisor from
+  `0x2458c48` if none matches. The sampler resolves the current
+  [occupant](../countries/advisors.md) before reading the ID at
+  `+0x10`. A stale pointer from a row cannot supply the ID.
+- The diplomacy relation row at `0xef66c0` and its derived rows at
+  `0xedc5d0`, `0xedc690` and `0xedc750` keep an overlapping box at
+  `+0x58`. Its final class
+  is installed at `0x163cd07`. The list at box `+0xf0` has its
+  connections at `+0x10` (`0x9a920`). The shield reuse loop at
+  `0xef6ac0` tests `+0x190`. The normal, value and progress shields
+  come from `0xef46f0`, `0xef5ab0` and `0xef7560`. All use
+  `0xef49e0` to set the country. Their listener at `0xef5740`
+  reads the target tag at `+0x50`.
+- The decision constructor at `0x1062710` supplies one listener
+  lifetime for its select button, checkbox and labels. Only the
+  select button can submit the decision.
+
+Selecting Aachen from the opinion list exposes two more interactive
+rows on the foreign country's page. The diplomatic action constructor
+at `0xef1db0` installs entry table `0x1d3b750`. The category constructor
+at `0xef3360` installs `0x1d3a918`. Both expose `button_diploaction`.
+The opinion click itself passed both identity checks. Once the new
+rows were present, the next publication left that page under native
+navigation. Opening it while the simulation is busy can therefore wait
+for native input. Cover both row types and repeat the foreign-country
+transition when extending diplomatic action support.
 
 On either a native or a projected page, an unsupported event or a
 wheel in a batch can leave both edges of a click for native dispatch.
@@ -71,9 +117,14 @@ At `0x830fd0` the copy of the input list serves secondary input. The
 ordinary manager call at `0x8310a2` receives the original list. The
 mouse dispatcher at `0x14ea3d0` therefore identifies the pressed node
 even when the manager later deletes it. Once dispatched, the press
-keeps its binding until release. If a later frame has rebound the same
-control, the common element dispatcher clears state 1 before the
-release can trigger the new action.
+keeps its binding until release, separately for each mouse button.
+The button method at `0x15aefc0` receives the button, event and input
+source from both keyboard and mouse dispatch. It returns no value.
+Rechecking the actual recipient here also catches changes made by
+an earlier callback in the same input batch. A mismatched release
+clears state 1 and, for the right button, the latch set at `0x1592e1d`
+and tested at `0x1592e44`. Only the mismatched event is marked handled.
+Unreserved button input proceeds through the ordinary handler.
 
 ## Observe acceptance through the common element dispatcher
 

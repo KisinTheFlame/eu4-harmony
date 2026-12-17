@@ -190,7 +190,7 @@
 "0x9a1f0" = { kind = "function", name = "governing capacity share", notes = ["game/countries/countries.md"] }
 "0x9a205" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0x9a670" = { kind = "function", notes = ["game/provinces/religion.md"] }
-"0x9a920" = { kind = "leaf", notes = ["game/countries/names.md", "game/provinces/religion.md"] }
+"0x9a920" = { kind = "leaf", notes = ["game/countries/names.md", "game/interface/window-activation.md", "game/provinces/religion.md"] }
 "0x9aa80" = { kind = "function", notes = ["game/interface/camera.md", "game/provinces/provinces.md", "game/provinces/trade.md"] }
 "0x9af40" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x9b210" = { kind = "function", name = "message action destructor", notes = ["game/interface/frame-lifecycle.md"] }
@@ -4596,6 +4596,8 @@
 "0xe9db4b" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0xea2000" = { kind = "code", notes = ["game/program/architecture.md"] }
 "0xeb1c70" = { kind = "function", notes = ["game/countries/power-spending.md"] }
+"0xeb1f93" = { kind = "code", name = "store the page that owns an economy row", notes = ["game/interface/window-activation.md"] }
+"0xeb26eb" = { kind = "code", name = "install the economy slider row and list entry vtables", notes = ["game/interface/window-activation.md"] }
 "0xeb2bf0" = { kind = "function", name = "construct the economy page", notes = ["game/countries/power-spending.md", "game/interface/window-construction.md"] }
 "0xeb3500" = { kind = "function", name = "bind the economy controls", notes = ["game/countries/power-spending.md"] }
 "0xeb3d00" = { kind = "function", name = "open the economy page", notes = ["game/countries/power-spending.md"] }
@@ -4607,7 +4609,7 @@
 "0xeb7840" = { kind = "function", name = "seed maintenance costs", notes = ["game/countries/power-spending.md"] }
 "0xeb78bf" = { kind = "code", name = "colonial upkeep factor", notes = ["game/diplomacy/envoys.md"] }
 "0xeb78c6" = { kind = "code", notes = ["game/diplomacy/envoys.md"] }
-"0xeb7cb0" = { kind = "function", name = "refresh the economy rows and controls", notes = ["game/countries/power-spending.md"] }
+"0xeb7cb0" = { kind = "function", name = "refresh the economy rows and controls", notes = ["game/countries/power-spending.md", "game/interface/window-activation.md"] }
 "0xec0691" = { kind = "code", name = "read war taxes for the economy button frame", notes = ["game/countries/power-spending.md"] }
 "0xec06ab" = { kind = "code", name = "find the war taxes button and set its frame", notes = ["game/countries/power-spending.md"] }
 "0xec0dd0" = { kind = "function", name = "open the bank loan confirmation", notes = ["game/countries/power-spending.md"] }
@@ -4630,6 +4632,9 @@
 "0xecc820" = { kind = "function", notes = ["game/countries/advisors.md"] }
 "0xecc8dd" = { kind = "code", notes = ["game/countries/advisors.md"] }
 "0xecc955" = { kind = "code", notes = ["game/countries/advisors.md"] }
+"0xeccc50" = { kind = "function", name = "construct a court advisor row", notes = ["game/interface/window-activation.md"] }
+"0xecd760" = { kind = "function", name = "refresh a court advisor row from the country seats", notes = ["game/interface/window-activation.md"] }
+"0xece990" = { kind = "leaf", name = "forward the advisor power and person on activation", notes = ["game/interface/window-activation.md"] }
 "0xecfd20" = { kind = "function", name = "court personality slot tooltip", notes = ["game/countries/names.md"] }
 "0xecfde2" = { kind = "code", notes = ["game/countries/names.md"] }
 "0xed0400" = { kind = "function", notes = ["game/countries/names.md"] }
@@ -4644,6 +4649,9 @@
 "0xed666c" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xed6860" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0xed6d90" = { kind = "function", notes = ["game/countries/power-spending.md"] }
+"0xedc5d0" = { kind = "function", name = "construct the first derived diplomatic relation row", notes = ["game/interface/window-activation.md"] }
+"0xedc690" = { kind = "function", name = "construct a diplomatic relation row with values", notes = ["game/interface/window-activation.md"] }
+"0xedc750" = { kind = "function", name = "construct the third derived diplomatic relation row", notes = ["game/interface/window-activation.md"] }
 "0xedef60" = { kind = "function", notes = ["game/diplomacy/diplomacy.md", "game/diplomacy/peace.md"] }
 "0xedfa40" = { kind = "function", name = "agree to a diplomatic action", notes = ["game/diplomacy/diplomacy.md"] }
 "0xedfb30" = { kind = "code", notes = ["game/diplomacy/peace.md"] }
@@ -4663,12 +4671,13 @@
 "0xee6ac0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xee7780" = { kind = "function", name = "check costs before declaring war", notes = ["game/diplomacy/diplomacy.md"] }
 "0xef1af0" = { kind = "function", name = "construct a countryactionentry row", notes = ["game/interface/diplomatic-opinions.md"] }
-"0xef1db0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
+"0xef1db0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md", "game/interface/window-activation.md"] }
 "0xef21c0" = { kind = "leaf", notes = ["game/diplomacy/diplomacy.md"] }
 "0xef21e0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xef2276" = { kind = "code", notes = ["game/diplomacy/diplomacy.md"] }
 "0xef2c90" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xef30d1" = { kind = "code", notes = ["game/diplomacy/diplomacy.md"] }
+"0xef3360" = { kind = "function", name = "construct a diplomatic action category row", notes = ["game/interface/window-activation.md"] }
 "0xef3d70" = { kind = "function", name = "bind the two countries and update a diplomatic opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef3dd3" = { kind = "code", name = "select the name for a changed opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef3dd9" = { kind = "code", name = "look up and copy the opinion row's display name", notes = ["game/interface/diplomatic-opinions.md"] }
@@ -4680,13 +4689,21 @@
 "0xef44c1" = { kind = "code", name = "refresh the opinion row buttons", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef4550" = { kind = "leaf", name = "diplomatic opinion row click", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef4560" = { kind = "function", name = "diplomatic opinion row hover", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef46f0" = { kind = "function", name = "construct a diplomatic shield", notes = ["game/interface/window-activation.md"] }
+"0xef49e0" = { kind = "function", name = "set the country on a diplomatic shield", notes = ["game/interface/window-activation.md"] }
+"0xef5740" = { kind = "leaf", name = "handle activation of a diplomatic shield", notes = ["game/interface/window-activation.md"] }
+"0xef5ab0" = { kind = "function", name = "construct a diplomatic shield with a value", notes = ["game/interface/window-activation.md"] }
+"0xef66c0" = { kind = "function", name = "construct a diplomatic relation row", notes = ["game/interface/window-activation.md"] }
+"0xef6ac0" = { kind = "function", name = "reuse diplomatic shields in the overlapping box", notes = ["game/interface/window-activation.md"] }
 "0xef6b23" = { kind = "code", notes = ["game/interface/main-menu.md"] }
+"0xef7560" = { kind = "function", name = "construct a diplomatic shield with a progress bar", notes = ["game/interface/window-activation.md"] }
 "0xef79cf" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0xef7b20" = { kind = "function", name = "construct the diplomacy page", notes = ["game/interface/diplomatic-opinions.md", "game/interface/window-construction.md"] }
 "0xef8bb0" = { kind = "function", name = "initialize the diplomacy page target", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefa000" = { kind = "function", name = "update diplomacy page details", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc048" = { kind = "code", name = "reselect the diplomacy target", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc090" = { kind = "function", name = "diplomacy country list refresh and filter", notes = ["game/interface/diplomatic-opinions.md", "game/interface/search.md"] }
+"0xefc0b4" = { kind = "code", name = "check whether the diplomatic opinions tab is selected", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc182" = { kind = "code", name = "select the viewer for diplomatic opinions", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc209" = { kind = "code", name = "initialize the opinion candidate range", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc230" = { kind = "code", name = "read the current opinion candidate", notes = ["game/interface/diplomatic-opinions.md"] }
@@ -4738,6 +4755,7 @@
 "0xf2bed0" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0xf2c130" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0xf2e010" = { kind = "function", name = "construct an ordinary government culture row", notes = ["game/interface/government-cultures.md"] }
+"0xf2e10b" = { kind = "code", name = "install the ordinary culture row and list entry vtables", notes = ["game/interface/window-activation.md"] }
 "0xf2e864" = { kind = "code", name = "update a new culture row", notes = ["game/interface/government-cultures.md"] }
 "0xf2e869" = { kind = "code", name = "return to the culture row constructor", notes = ["game/interface/government-cultures.md"] }
 "0xf2eb00" = { kind = "function", name = "refresh an ordinary culture row", notes = ["game/interface/government-cultures.md"] }
@@ -4753,6 +4771,7 @@
 "0xf2eee0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0xf2fcf0" = { kind = "function", name = "confirm setting the primary culture", notes = ["game/countries/power-spending.md", "game/interface/government-cultures.md"] }
 "0xf30020" = { kind = "function", name = "confirm promoting a culture", notes = ["game/countries/power-spending.md", "game/interface/government-cultures.md"] }
+"0xf30084" = { kind = "code", name = "read the culture index for promotion confirmation", notes = ["game/interface/window-activation.md"] }
 "0xf30350" = { kind = "function", name = "confirm demoting a culture", notes = ["game/interface/government-cultures.md"] }
 "0xf307f0" = { kind = "function", name = "construct an assimilation culture row", notes = ["game/interface/government-cultures.md"] }
 "0xf31540" = { kind = "function", name = "construct an assimilation culture group row", notes = ["game/interface/government-cultures.md"] }
@@ -4958,7 +4977,7 @@
 "0x105bbc0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x105c3cb" = { kind = "code", notes = ["game/scripts/triggers.md"] }
 "0x105cec0" = { kind = "code", notes = ["game/countries/government.md"] }
-"0x1062710" = { kind = "function", name = "construct a decision row", notes = ["game/scripts/triggers.md"] }
+"0x1062710" = { kind = "function", name = "construct a decision row", notes = ["game/interface/window-activation.md", "game/scripts/triggers.md"] }
 "0x1062b31" = { kind = "code", name = "locate decision allow triggers", notes = ["game/scripts/triggers.md"] }
 "0x1062b38" = { kind = "code", name = "supply the scope of the decision row", notes = ["game/scripts/triggers.md"] }
 "0x1062b3f" = { kind = "code", name = "evaluate the decision allow triggers", notes = ["game/scripts/triggers.md"] }
@@ -7071,6 +7090,7 @@
 "0x154e4a0" = { kind = "function", name = "move a window to the second scene tree", notes = ["game/interface/window-ordering.md"] }
 "0x154e500" = { kind = "function", name = "apply a window operation to its element groups", notes = ["game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
 "0x154e580" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
+"0x154e6fa" = { kind = "code", name = "visit a list through its GUI element", notes = ["game/interface/window-activation.md"] }
 "0x154ed50" = { kind = "function", name = "access a subwindow table entry by name", notes = ["game/interface/window-ordering.md"] }
 "0x154f620" = { kind = "leaf", name = "smoothstep", notes = ["game/interface/gui-drawing.md"] }
 "0x154f650" = { kind = "function", name = "find an element in parallel name and pointer arrays", notes = ["game/interface/alerts.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
@@ -7317,6 +7337,8 @@
 "0x1592bd0" = { kind = "function", name = "base button input and shortcut handling", notes = ["game/interface/extension-windows.md", "game/interface/interface-bindings.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md"] }
 "0x1592d2b" = { kind = "code", name = "button double click", notes = ["game/interface/interface-bindings.md"] }
 "0x1592da5" = { kind = "code", name = "element input's right press", notes = ["game/interface/interface-bindings.md"] }
+"0x1592e1d" = { kind = "code", name = "set the right mouse button latch", notes = ["game/interface/window-activation.md"] }
+"0x1592e44" = { kind = "code", name = "test the right mouse button latch", notes = ["game/interface/window-activation.md"] }
 "0x1592eb6" = { kind = "code", notes = ["game/interface/interface-bindings.md"] }
 "0x1592f02" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x1592f3f" = { kind = "code", notes = ["game/interface/window-activation.md"] }
@@ -7619,6 +7641,7 @@
 "0x162eee0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x162f3a0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x163cc10" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x163cd07" = { kind = "code", name = "install the overlapping elements box vtable", notes = ["game/interface/window-activation.md"] }
 "0x163d6f0" = { kind = "function", name = "list kill", notes = ["game/interface/main-menu.md"] }
 "0x163d760" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x163d790" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -8546,18 +8569,23 @@
 "0x1d2ef60" = { kind = "data", notes = ["game/provinces/fog-of-war.md"] }
 "0x1d2ef78" = { kind = "data", notes = ["game/provinces/fog-of-war.md"] }
 "0x1d38610" = { kind = "data", name = "economy slider listener vtable", notes = ["game/countries/power-spending.md"] }
+"0x1d38a90" = { kind = "data", name = "economy slider row vtable", notes = ["game/interface/window-activation.md"] }
 "0x1d38d68" = { kind = "data", name = "economy page vtable", notes = ["game/countries/power-spending.md", "game/interface/frame-lifecycle.md"] }
+"0x1d38de0" = { kind = "data", name = "economy slider list entry vtable", notes = ["game/interface/window-activation.md"] }
 "0x1d3a168" = { kind = "data", name = "countrycourtview vtable", notes = ["game/interface/court-and-government.md", "game/interface/frame-lifecycle.md"] }
 "0x1d3a470" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
 "0x1d3a648" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d3a778" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d3a7e8" = { kind = "data", name = "diplomatic opinion list entry vtable", notes = ["game/interface/window-activation.md"] }
 "0x1d3a8a8" = { kind = "data", name = "diplomatic opinion row vtable", notes = ["game/interface/window-activation.md"] }
+"0x1d3a918" = { kind = "data", name = "diplomatic action category list entry vtable", notes = ["game/interface/window-activation.md"] }
 "0x1d3ac40" = { kind = "data", name = "diplomacy page vtable", notes = ["game/interface/diplomatic-opinions.md", "game/interface/frame-lifecycle.md"] }
+"0x1d3b750" = { kind = "data", name = "diplomatic action list entry vtable", notes = ["game/interface/window-activation.md"] }
 "0x1d3b810" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
 "0x1d3bf70" = { kind = "data", name = "war cost confirmation vtable", notes = ["game/diplomacy/diplomacy.md"] }
 "0x1d3c180" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
-"0x1d419c0" = { kind = "data", name = "ordinary culture row vtable", notes = ["game/interface/government-cultures.md"] }
+"0x1d41900" = { kind = "data", name = "ordinary culture list entry vtable", notes = ["game/interface/window-activation.md"] }
+"0x1d419c0" = { kind = "data", name = "ordinary culture row vtable", notes = ["game/interface/government-cultures.md", "game/interface/window-activation.md"] }
 "0x1d41a48" = { kind = "data", name = "countrygovernmentview vtable", notes = ["game/interface/court-and-government.md", "game/interface/government-cultures.md"] }
 "0x1d45188" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d49e28" = { kind = "data", notes = ["game/interface/main-menu.md"] }
@@ -9233,6 +9261,7 @@
 "0x2458c00" = { kind = "data", notes = ["game/program/saves.md"] }
 "0x2458c08" = { kind = "data", notes = ["game/program/saves.md"] }
 "0x2458c10" = { kind = "data", notes = ["game/program/saves.md"] }
+"0x2458c48" = { kind = "data", name = "empty advisor pointer", notes = ["game/interface/window-activation.md"] }
 "0x2458ce8" = { kind = "data", notes = ["game/provinces/religion.md"] }
 "0x2458e70" = { kind = "data", notes = ["game/military/armies.md"] }
 "0x2458e80" = { kind = "data", notes = ["game/program/saves.md"] }

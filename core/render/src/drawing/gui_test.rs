@@ -25,9 +25,10 @@ pub struct GuiStop {
     pub ms: u32,
 }
 
-pub fn gui_tour(folder: PathBuf, stops: Vec<GuiStop>) {
+pub fn gui_tour(folder: PathBuf, stops: Vec<GuiStop>, during_save: bool) {
     let frames = "index\tsequence\tbatch\tsubmitted\tstarted_us\thandled_us\tcaptured_us\thandled_frame\tinput\n".into();
-    display_test::install(folder, display_test::Kind::Gui, stops.len(), Tour { stops, frames, size: None, pending: None });
+    let kind = if during_save { display_test::Kind::Save } else { display_test::Kind::Gui };
+    display_test::install(folder, kind, stops.len(), Tour { stops, frames, size: None, pending: None });
 }
 
 struct Tour {

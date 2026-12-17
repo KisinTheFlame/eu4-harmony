@@ -19,13 +19,17 @@ fn assert_ready(executor: &Executor, ready: bool) {
 #[test]
 fn a_quick_batch_wakes_the_main_thread_even_before_the_first_wait() {
     let world = Executor::new();
+    assert!(world.main_owns());
     assert_eq!(world.pending_progress_event(), 0);
     assert!(world.submit_commands(SESSION));
+    assert!(!world.main_owns());
     world.complete(world.receive().unwrap().request);
+    assert!(!world.main_owns());
     let ready = world.pending_progress_event();
     assert_ne!(ready, 0);
     assert_ready(&world, true);
     assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
+    assert!(world.main_owns());
     assert_eq!(world.pending_progress_event(), 0);
     assert!(world.submit_commands(SESSION));
     assert_eq!(world.pending_progress_event(), ready);
@@ -34,6 +38,7 @@ fn a_quick_batch_wakes_the_main_thread_even_before_the_first_wait() {
     assert_ready(&world, false);
     world.complete(batch);
     world.drain(true, true, true);
+    assert!(!world.main_owns());
     assert_eq!(world.pending_progress_event(), 0);
 }
 
@@ -142,11 +147,14 @@ fn input_survives_a_save_and_the_command_only_turn_until_the_first_checkpoint() 
         assert_ready(&world, true);
         assert!(!world.can_pace_idle());
         assert_ne!(world.pending_progress_event(), 0);
+        assert!(!world.main_owns());
         let Access::Interface(loan) = world.poll(false) else { panic!("missed the first checkpoint") };
+        assert!(world.main_owns());
         assert_eq!(world.pending_progress_event(), 0);
         assert!(!world.can_pace_idle());
         world.begin_input_pass();
         world.return_loan(loan);
+        assert!(!world.main_owns());
     });
     assert_eq!(world.take_yield_stats().0, 1);
     assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
@@ -184,6 +192,26 @@ fn a_display_request_arms_the_next_checkpoint_without_another_os_poll() {
     assert_ne!(before, world.running_batch().unwrap());
     world.complete(request);
     assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
+}
+
+#[test]
+#[cfg(feature = "dev")]
+fn a_save_hold_and_the_next_command_hold_identify_different_requests() {
+    let world = Executor::new();
+    world.run_autosave(Box::new(|| {}), true);
+    assert_eq!(world.running_request(true), None);
+    let save = world.receive().unwrap().request;
+    assert_eq!(world.running_request(true), Some(save.number));
+    assert_eq!(world.running_batch(), None);
+    world.complete(save);
+    assert_eq!(world.running_request(true), None);
+    assert_eq!(world.poll(false), Access::Normal(None));
+    assert!(world.submit_commands(SESSION));
+    let batch = world.receive().unwrap().request;
+    assert_ne!(save.number, batch.number);
+    assert_eq!(world.running_batch(), Some(batch.number));
+    assert_eq!(world.running_request(true), None);
+    world.complete(batch);
 }
 
 #[test]

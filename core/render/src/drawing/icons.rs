@@ -262,8 +262,14 @@ fn record(ctx: &MidContext, priority: i32) {
     state.frames.building.insert(Window(ctx.r14), placement);
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Snapshot(Option<Arc<Batch>>);
+
+impl Snapshot {
+    pub(super) fn active(&self) -> bool {
+        self.0.as_ref().is_none_or(|batch| batch.active())
+    }
+}
 
 pub(super) fn capture(idler: usize) -> Snapshot {
     let mut state = state();

@@ -771,6 +771,8 @@ fn run_sim() {
                 run_session_update(&m, session);
             }
             Work::Save(save) => {
+                #[cfg(feature = "dev")]
+                display_test::hold_save();
                 save();
                 STATS.async_saves.fetch_add(1, Ordering::Relaxed);
             }
@@ -1096,8 +1098,10 @@ fn local_command_queue_nonempty(m: &Memory, session: usize) -> bool {
 #[called_by_game]
 unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     let orig: InGameFrame = unsafe { std::mem::transmute(ORIGINAL_INGAME_FRAME.load(Ordering::Acquire)) };
+    // Even if simulation finishes during a display turn, a constructor
+    // or a nested native update cannot acquire a page read from it.
+    let _suspended = ui::suspend();
     if !on_main() || !drawing_on() || is_normal == 0 {
-        let _suspended = ui::suspend();
         unsafe { orig(idler, is_normal) };
         return;
     }
@@ -1158,6 +1162,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let _pres = PRESENTATION.acquire_presentation();
+        let _owner = ui::owner(self.m, self.current_idler());
         f(self)
     }
 
@@ -1298,6 +1303,8 @@ impl FrameHost for LiveHost<'_> {
         if !draw() {
             return false;
         }
+        #[cfg(feature = "dev")]
+        staged::note_displayed(&frame);
         STATS.l1_drawn.fetch_add(1, Ordering::Relaxed);
         true
     }
@@ -1307,6 +1314,8 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn replay_deferred(&mut self) -> deferred::Replay {
+        // Replaying navigation can itself open and refresh a page.
+        let _pages = ui::frame(self.current_idler());
         // The worker may have finished between SDL delivery and polling.
         // In that case the suffix never went through local_input.
         let crossed = self.crossing_held_back().is_some();
@@ -1348,7 +1357,34 @@ impl FrameHost for LiveHost<'_> {
                     if report.lost_navigation && !TURN.with(Scheduler::cancelled) {
                         TURN.with(Scheduler::navigation_lost);
                     }
-                    if crossed || report.attempted {
+                    let cancelled = TURN.with(Scheduler::cancelled);
+                    let invalidated = crossed || replay == deferred::Replay::Invalidated || cancelled;
+                    #[cfg(feature = "dev")]
+                    if report.attempted || crossed {
+                        let local = if report.interface_changed {
+                            "interface"
+                        } else if report.attempted {
+                            "rejected"
+                        } else {
+                            "none"
+                        };
+                        let cause = if cancelled {
+                            "reset"
+                        } else if crossed {
+                            "crossing"
+                        } else if replay == deferred::Replay::Invalidated {
+                            "deferred"
+                        } else {
+                            "local"
+                        };
+                        let effect = if invalidated { "invalidated" } else { local };
+                        let sequence = staged::published_sequence().unwrap_or_default();
+                        log!("drawing: GUI replay effect={effect} sequence={sequence} local={local} cause={cause}");
+                    }
+                    if invalidated {
+                        return deferred::Replay::Invalidated;
+                    }
+                    if report.interface_changed {
                         return deferred::Replay::InterfaceChanged;
                     }
                 }
@@ -1421,7 +1457,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         if let Some(orig) = self.orig {
-            let _pages = ui::frame();
+            let _pages = ui::frame(idler);
             restore_panel_lists(self.m, false);
             if TURN.with(Scheduler::cancelled) {
                 return;
@@ -1649,6 +1685,9 @@ fn recheck_input(call: &mut Call) {
 fn restore_panel_lists(m: &Memory, crossed: bool) {
     if panels::take_rebuild() || crossed {
         gui::release_projection(m);
+        if TURN.with(Scheduler::cancelled) {
+            return;
+        }
         if let Some(hooks) = HOOKS.get() {
             if let Err(error) = (hooks.prepare_scene)(m) {
                 log!("drawing: GUI panel lists could not be restored: {error}");

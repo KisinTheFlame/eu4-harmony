@@ -65,6 +65,17 @@ fn shortcuts_use_both_bindings_and_stop_at_a_foreground_owner_without_a_binding(
     )
     .unwrap());
     key.set(MODIFIER, &0i32.to_le_bytes());
+    front.set(OTHER_KEY + button::MODIFIER, &0i32.to_le_bytes());
+    front.set(prefix::INPUT_FILTER, &1usize.to_le_bytes());
+    assert_eq!(selected(), None);
+    let candidates = || shortcut_targets(m, &scene, key.at()).unwrap().into_iter().map(|t| t.owner).collect::<Vec<_>>();
+    assert_eq!(candidates(), [front.at(), back.at()]);
+    let focus = control(m, &manager);
+    manager.set(super::super::FOCUS, &focus.at().to_le_bytes());
+    assert_eq!(candidates(), [focus.at(), front.at(), back.at()]);
+    front.set(prefix::INPUT_FILTER, &0usize.to_le_bytes());
+    assert_eq!(candidates(), [focus.at(), front.at(), back.at()]);
+    front.set(prefix::INPUT_FILTER, &1usize.to_le_bytes());
     front.set(0x8c, &[1]);
     assert_eq!(selected(), None);
     front.set(element::DEAD, &[1]);
@@ -82,8 +93,8 @@ fn release_rechecks_the_original_order_even_if_the_same_address_is_reused() {
     let node = node(&button);
     let layout = Object::new(0x90).vector(native::OWNER_LIST, &[node.at() as u64]).vector(native::HIT_LIST, &[node.at() as u64]);
     let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
-    let original = Action::Order(war_taxes(Tag(7), false));
-    let other = Action::Order(war_taxes(Tag(7), true));
+    let original = Action::from(war_taxes(Tag(7), false));
+    let other = Action::from(war_taxes(Tag(7), true));
     for release in [None, Some(other), Some(original.clone())] {
         let consumed = Cell::new(0);
         let consume = || {
