@@ -6,9 +6,11 @@
 //! their contents. A reference alone cannot prevent an in-place rewrite.
 mod backend;
 mod direct_text;
+mod projected;
 mod resources;
 mod sprite;
 mod text;
+pub(super) use projected::release_projection;
 
 use backend::{Geometry, Packet};
 use eu4_harmony_core_native::{
@@ -82,6 +84,7 @@ pub(super) fn points() -> Vec<Point> {
     }
     points.extend(backend::points());
     points.extend(direct_text::points());
+    points.extend(projected::points());
     points.extend(resources::points());
     points.extend(sprite::points());
     points.extend(text::points());
@@ -230,13 +233,25 @@ struct Batch<F> {
 impl<F: FnMut(&Command)> Batch<F> {
     fn dispatch(m: &Memory, target: &Target, list: usize, count: usize, submit: F) -> Counts {
         let mut batch = Self { items: [const { None }; LIMIT], count: 0, submit, long_text: direct_text::LongText::default(), counts: Counts::default() };
+        let mut textures = super::panels::projected().then(|| projected::Textures::new(m));
         for i in 0..count {
             // As in the original loop, retain the count but reload the vector's
             // storage after native calls. Never retain a slice of borrowed nodes.
             let node = unsafe { *((*(list as *const usize) as *const usize).add(i)) };
+            if let Some(textures) = &mut textures {
+                if let Err(error) = textures.prepare(node, || batch.flush()) {
+                    log_once!("drawing: projected sprite unavailable: {error}");
+                    continue;
+                }
+            }
             batch.draw(m, target, node);
         }
         batch.flush();
+        if let Some(textures) = textures {
+            if super::panels::projected() {
+                textures.keep();
+            }
+        }
         batch.counts
     }
 

@@ -82,7 +82,11 @@ impl Publication {
     }
 
     pub fn owns(&self, draft: &Draft) -> bool {
-        self.state().generation == draft.sequence
+        self.current_generation(draft.sequence)
+    }
+
+    pub fn current_generation(&self, sequence: u64) -> bool {
+        self.state().generation == sequence
     }
 
     pub fn stage(&self, draft: Draft) -> bool {
@@ -110,6 +114,11 @@ impl Publication {
 
     pub fn active(&self) -> bool {
         self.state().current.is_some()
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn published_sequence(&self) -> Option<u64> {
+        self.state().current.as_ref().map(|frame| frame.sequence)
     }
 
     pub fn current(&self) -> Option<Frame> {

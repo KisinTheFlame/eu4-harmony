@@ -1080,7 +1080,12 @@ fn replay_save_post_ui(m: &Memory, doing: &DoingGuard<'_, Deferred>, interface: 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Replay {
-    SaveCleanup { idler: usize },
+    SaveCleanup {
+        idler: usize,
+    },
+    /// A crossing or a locally handled click can invalidate the scene.
+    /// Even a rejected order can leave the projected page out of date.
+    InterfaceChanged,
     Other,
 }
 

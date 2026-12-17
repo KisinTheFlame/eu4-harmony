@@ -11,15 +11,15 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
 };
 
+/// A content trigger's verdict: `(trigger, scope) -> bool`, true when every
+/// condition holds.
+pub use eu4_harmony_core_native::objects::campaign::functions::EVALUATE;
 pub use eu4_harmony_core_native::objects::campaign::functions::SCOPE;
 /// Copies a scope: `(scope, from)`, as the game copies a scope it keeps
 /// before evaluating in it (the imperial incident's pick, `0xc1a77`).
 use eu4_harmony_core_native::objects::campaign::functions::SCOPE_COPY;
 /// Frees what a scope owns, without freeing the scope.
 pub use eu4_harmony_core_native::objects::campaign::functions::SCOPE_DESTROY;
-/// A content trigger's verdict: `(trigger, scope) -> bool`, true when every
-/// condition holds.
-pub const EVALUATE: GameFunction<2> = GameFunction::at(0xb98200);
 /// A content trigger's lines: `(trigger, out, scope, negated, indent, mode)`.
 pub const LINES: GameFunction<6> = GameFunction::at(0xb97cd0);
 /// The scope's size.
@@ -32,7 +32,6 @@ const FROM: usize = 0x18;
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(EVALUATE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 59 08 48 8b f2 48 63 41 14", "condition verdict"),
         Point::keep(LINES, "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57", "condition lines"),
         // The scope maker starts FROM at the scope itself; the bribe
         // command's execute points its country's scope's FROM at the seat's

@@ -101,6 +101,8 @@ fn wire_all() {
             hit_list_top_owner: interface::window_ordering::hit_list_top_owner,
             hit_list_any_owner_at: interface::window_ordering::hit_list_any_owner_at,
             interact: |m, idler, alerts| interface::interact(m, idler, framework_ui::modal(), alerts),
+            reserve_input: interface::reserve_input,
+            recheck_input: interface::recheck_input,
             missing_color_is_silent: repairs::missing_color_is_silent,
         },
         input: render::InputHooks { is_modal: framework_ui::modal, on_event: framework_ui::handle_input, on_wheel: tweaks::camera_zoom::before_sdl_wheel },

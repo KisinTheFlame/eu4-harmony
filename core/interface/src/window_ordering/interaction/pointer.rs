@@ -10,7 +10,6 @@ use eu4_harmony_core_native::{
         campaign::functions::YES,
         gui::{
             classes::{BUTTON, TEXT_RENDERER},
-            element::{DEAD, VISIBLE},
             text_renderer::OWNER,
         },
     },
@@ -47,7 +46,7 @@ fn qualify(m: &Memory, manager: usize, nodes: &[usize]) -> Result<Option<Vec<Can
     let mut candidates: Vec<Candidate> = Vec::with_capacity(nodes.len().min(LIMIT));
     for &node in nodes.iter().rev() {
         let owner = m.ptr(node + OWNER)?;
-        if owner == 0 || m.u8(owner + VISIBLE)? == 0 || m.u8(owner + DEAD)? != 0 {
+        if !native::visible_owner(m, owner)? {
             continue;
         }
         // Hit collection evaluated slot zero. If that gate has changed
@@ -191,6 +190,42 @@ fn idle(m: &Memory, owner: usize) -> Result<bool> {
     Ok(timer != 0 && m.vslot(timer, 0x30)? == m.at(TIMER_RUNNING) && m.u8(timer + TIMER_STOPPED)? != 0)
 }
 
+/// Keep the ordinary state byte in sync with the picture. If the next
+/// release belongs to native input, 0x1593c80 must see the press. Avoid
+/// calling 0x1593ba0 and 0x1593c80 here: both also broadcast to listeners.
+pub(super) fn press(m: &Memory, owner: usize, down: bool, over: bool) -> Result<bool> {
+    let state = m.i32(owner + STATE)?;
+    if !(if down { matches!(state, 0 | 2) } else { state == 1 }) || !idle(m, owner)? {
+        return Ok(false);
+    }
+    let node = m.ptr(owner + native::BUTTON_NODE)?;
+    if node == 0 {
+        return Ok(false);
+    }
+    let hover = over && m.u8(owner + SKIP_HOVER)? == 0;
+    let state = if down {
+        1i32
+    } else if over {
+        2
+    } else {
+        0
+    };
+    m.write(owner + STATE, &state.to_le_bytes())?;
+    if let Some((setter, _)) = leaf(m, node)? {
+        let normal = if m.u8(owner + SELECTED)? == 0 { 1 } else { 5 };
+        let frame = normal
+            + if down {
+                1
+            } else if hover {
+                2
+            } else {
+                0
+            };
+        setter.call(m, [node, frame])?;
+    }
+    Ok(true)
+}
+
 fn transition(m: &Memory, owner: usize, current: u16, over: bool) -> Result<Option<usize>> {
     // A local picture change cannot update the secondary label.
     if !matches!(m.i32(owner + STATE)?, 0 | 2)
@@ -229,7 +264,7 @@ pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<bool> {
         // An unknown hit stack cannot predict a new hover. Undo any earlier
         // local transition using the last complete pass's signal state.
         let over = if candidates.is_none() { m.i32(owner + SIGNAL_STATE)? == 3 } else { Some(owner) == target };
-        if (!over && !matches!(current, 3 | 7)) || m.u8(owner + VISIBLE)? == 0 || m.u8(owner + DEAD)? != 0 {
+        if (!over && !matches!(current, 3 | 7)) || !native::visible_owner(m, owner)? {
             continue;
         }
         if let Some(state) = transition(m, owner, current, over)? {
@@ -275,6 +310,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x15ae8a0, "89 99 6c 02 00 00", "button signal state").uses(&[SIGNAL_STATE]),
         Point::keep(0x15ae8fa, "48 8b 01 ff 90 10 03 00 00 bb 03 00 00 00 ba 07 00 00 00 84 c0 66 0f 45 da", "hovered button states"),
         Point::keep(0x15ae8d1, "48 ff a0 a0 00 00 00", "set the button image state").uses(&[SET_IMAGE]),
+        Point::keep(0x1593c0f, "c7 87 24 01 00 00 01 00 00 00", "left button pressed").uses(&[STATE]),
+        Point::keep(0x1593cf7, "c7 87 24 01 00 00 02 00 00 00", "left button released").uses(&[STATE]),
+        Point::keep(0x15ae915, "48 8b 01 ff 90 10 03 00 00 bb 02 00 00 00 ba 06 00 00 00 84 c0 66 0f 45 da", "pressed button frames"),
         Point::keep(SET_SPRITE, "66 3b 91 f0 01 00 00 66 89 91 f0 01 00 00 74 07 c6 81 f2 01 00 00 01 c3", "change sprite state and restart animation")
             .uses(&[SPRITE_FRAME]),
         Point::keep(SET_ICON, "66 89 91 bc 01 00 00 c3", "change icon state").uses(&[IMAGE_FRAME]),

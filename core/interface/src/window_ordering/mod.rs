@@ -12,6 +12,7 @@ use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
 use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
 pub(crate) use interaction::{established_hover, interact};
+pub use interaction::{recheck_input, reserve_input};
 use registry::Registry;
 pub use registry::{Identity, Owned};
 use std::{
@@ -252,6 +253,8 @@ pub fn detach_host(root: usize) {
     live().detach_host(root);
 }
 pub fn clear() {
+    interaction::reset();
+    interaction::forget_input();
     live().clear();
 }
 
@@ -305,9 +308,13 @@ fn passive_before(call: &mut Call) {
     checked(live().passive_before(&call.memory(), call.arg(1), &mut LiveScene));
 }
 fn event_after(call: &mut Call) {
+    if !call.faulted() {
+        checked(interaction::native_end(&call.memory(), call.arg(1)));
+    }
     checked(live().event_after(&call.memory(), call.faulted(), &mut LiveScene));
 }
 fn handler_before(call: &mut Call) {
+    checked(interaction::native_handler(&call.memory(), call.arg(0), call.arg(1)));
     if let Err(error) = live().handler_before(&call.memory(), call.arg(0), call.arg(1)) {
         eu4_harmony_core_base::broken_invariant(&ACTIVATION_BROKEN_LOGGED, format_args!("native window activation: {error}"));
     }
@@ -356,6 +363,7 @@ fn prepend_to_first_root_before(call: &mut Call) {
     }
 }
 fn batch_after(call: &mut Call) {
+    interaction::batch_end(call.arg(3));
     checked(live().batch_after(&call.memory(), call.faulted(), &mut LiveScene));
 }
 

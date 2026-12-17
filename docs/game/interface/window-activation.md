@@ -29,6 +29,52 @@ The mouse loop starts at `0x14ea538`. It stops as soon as the **whole 16-bit** h
 
 The function remembers the prior object at `manager+0x140`. On a press, if that object did not receive a dispatch and remains the same, it calls its slot `+0xc0` and clears the field. Releases also call `0x14eb740` and may finish a retained object at global `0x23496b0`. These calls are before the function's return. The detailed work of arbitrary virtual handlers and the drag-related tail target `0x15e68d0` is not claimed here.
 
+### Holding a button between native passes
+
+The desktop left press in `0x1593ba0` checks state and timer, writes 1
+to the state at `+0x124` and then calls listeners. The release
+`0x1593c80` sends a click only from state 1 with a positive release
+argument. It transitions to 2 before sending. A release with no press
+can still run other release listeners. The [local button pass](../../../core/interface/src/window_ordering/interaction/buttons.rs)
+keeps the state and picture changes separate from the listener calls.
+The ordinary pressed and selected-pressed image states in `0x15ae880`
+are 2 and 6. On a handoff to the native dispatcher, the live receiver
+must still have its original binding before the press can produce a
+click.
+
+Startup at `0x205ef4` sets the byte at `0x233ff4e`. The release check
+at `0x14ea4bb` uses it to notify the object at `0x23494f8`, setting
+`+0xb9` to 1 at `0x14ea4ef`. Plain Escape sets the same byte before
+ordinary keyboard dispatch. This notification leaves the dispatcher's
+handled mask unchanged. With no object yet allocated, Harmony leaves
+the event to native initialization.
+
+The [handoff check](../../../core/interface/src/window_ordering/interaction/events/handoff.rs)
+compares the projected mouse candidates or shortcut recipient with the
+native ones after navigation, before dispatch. The same window can serve a
+different [diplomatic opinion row](diplomatic-opinions.md#rows-sort-and-interaction).
+At `0xefc6c4` the constructor installs the final row table `0x1d3a8a8`
+and list entry table `0x1d3a7e8` at `+0x38`. The list entry's window
+at `+8` links the hit to both tags. A reused row needs an unchanged
+pair. For other projected rows an unverified binding prevents delivery
+of the deferred click. Scrolling still addresses the list itself.
+
+On either a native or a projected page, an unsupported event or a
+wheel in a batch can leave both edges of a click for native dispatch.
+The reservation keeps the action published for each known receiver,
+including controls outside lists. Before dispatch, both the binding and
+the absence of a conflicting command are checked. Retiring the published
+scene cannot change this identity. An invalid click or shortcut is
+removed from the list without consuming unrelated input.
+
+At `0x830fd0` the copy of the input list serves secondary input. The
+ordinary manager call at `0x8310a2` receives the original list. The
+mouse dispatcher at `0x14ea3d0` therefore identifies the pressed node
+even when the manager later deletes it. Once dispatched, the press
+keeps its binding until release. If a later frame has rebound the same
+control, the common element dispatcher clears state 1 before the
+release can trigger the new action.
+
 ## Observe acceptance through the common element dispatcher
 
 The complete `0x1552800(gui, event, input_source)` is the common GUI slot `+0x10`. For ordinary mouse input it calls GUI slot `+0x48` and returns; only source 3 first updates animations. A table-reference search found 52 tables carrying this function. The following concrete supported classes were checked directly:
@@ -77,7 +123,7 @@ The complete keyboard dispatcher `0x14ea150(manager, event)` was read through it
 The order inside the dispatcher is:
 
 1. Call `0x1560b60(event)` and return immediately if it succeeds. Its complete body requires a nonzero key at `event+0` and modifiers at `+8` other than -1, then accepts either modifiers 3 with the key matching the conversion of `0x63`, or `event+4 == 0x35`. It does not write the handled mask. The conversion helper `0x1a4ae3c`, also read completely, returns its input with ASCII uppercase converted to lowercase in the default branch, or uses the locale table through `0x1a4abc4`; a -1 result falls back to `0x63`. The locale helper's complete body was read, but its runtime-library dependencies were not reconstructed. This early exclusion must not be confused with an accepted GUI shortcut.
-2. For Escape (`event+0 == 0x1b`) with modifiers zero, if `manager+0x230 != 0`, `manager+0x248 != 0`, and `manager+0x231 == 0`, clear the two bytes at `+0x230/+0x231`, set the whole handled word to `0xffff`, and return. Otherwise, if global byte `0x233ff4e` is nonzero, obtain the singleton through `0x14ef4a0` and set its `+0xb9` byte. This latter branch continues dispatch and does not itself mark the event handled. The singleton getter and constructor `0x14ee2d0` were read completely; the constructor initializes state and resolves a resource through virtual calls. The product identity of this state and the capture fields is not established here.
+2. For Escape (`event+0 == 0x1b`) with modifiers zero, if `manager+0x230 != 0`, `manager+0x248 != 0`, and `manager+0x231 == 0`, clear the two bytes at `+0x230/+0x231`, set the whole handled word to `0xffff`, and return. Otherwise, if global byte `0x233ff4e` is nonzero, obtain the [button menu](#button-menu-dismissal) through `0x14ef4a0` and set its `+0xb9` byte. This latter branch continues dispatch and does not itself mark the event handled. The constructor `0x14ee2d0` initializes state and resolves a resource through virtual calls. The product identity of the capture fields is not established here.
 3. If `manager+0x230` and `manager+0x248` are nonzero, the source is 1 and the key is nonzero, walk the sentinel list at `manager+0x240` forward, calling each entry's listener slot `+0x18` with the event. This loop does not stop on a listener's handled result. It then sets `event+0x54 = 0xffff` and returns even when the list was empty. These capture conditions have priority over ordinary GUI shortcuts; reordering scene nodes does not change them.
 4. If `manager+0x140` is nonnull and that object's shown byte `+0xc5` is nonzero, give it an opportunity through slot `+0x48`, provided the whole handled word is still zero. Afterward, any nonzero handled word returns immediately. This priority call does **not** use the normal candidate's `+0x8d`, dead-byte, manager `+0x138`, or conditional slot `+0x18` gates. Calling it a retained priority object describes the observed behavior; the pointer alone does not identify every product-level modal or focus owner.
 5. Only then collect and dispatch the ordinary shortcut candidates. An already-handled event never reaches this walk.
@@ -157,6 +203,24 @@ The [frame scheduler](../../../core/render/src/drawing/schedule.rs) holds the pr
 
 The native mouse loop's return provides local traversal exclusion. Reentrant input, modal and focus decisions and prepared-list rebuilding still require separate checks. The [device commands](rendering-architecture.md#device-commands-in-harmony) consumed by the drawing thread contain no window nodes.
 
+
+## Button menu dismissal
+
+The map manager's tooltip for `ButtonMenuButton` gets the menu at
+`0xb81fc1` and reads the matching button's text with `0x14ef280`.
+That lookup walks the entries at menu `+0x88` and continues into the
+child menu at `+0xd0`. The menu is shared through `0x23494f8`.
+
+The dismissal request is a byte at menu `+0xb9`. The standalone helper
+`0x14eb6f0` makes the same request as the mouse release path when
+`0x233ff4e` is set. The frame at `0x14c5810` checks that flag, gets the
+menu at `0x14c5b0d` and calls `0x14eea00` at `0x14c5b18`, before updating
+the GUI manager. A pending request propagates to the child at
+`0x14eea30`. The word store at `0x14eea37` sets the closing byte at
+`+0xb8` and clears the request. The same update recurses into the child.
+It changes the fade fraction at `+0xbc`, positions each button with
+`0x14ee400` and its method `+0x288`, applies the fraction through
+`+0xf0` and hides the buttons through `+0x90` at zero.
 
 ## Other recorded addresses
 

@@ -173,6 +173,7 @@ pub(super) enum L2Request {
 /// which refreshes are due. The native list owns the events and their order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct PointerWake {
+    pub button: bool,
     pub wheel: bool,
     pub drag_due: bool,
     pub hover_due: bool,
@@ -287,8 +288,8 @@ impl InputPacingPolicy {
     /// native queue. Neither a redraw nor a consumed wheel certifies a hit.
     pub(super) fn needs_refresh(&mut self, wake: PointerWake, progress: Option<Progress>) -> bool {
         let local = progress.filter(|p| matches!(p.remaining, Remaining::Empty | Remaining::Motion));
-        let hover = wake.hover_due && local.is_some_and(|p| p.hover_served);
-        let drag = wake.drag_due && local.is_some_and(|p| p.drag != Drag::None);
+        let hover = wake.hover_due && local.is_some_and(|p| p.hover_served || p.button);
+        let drag = wake.drag_due && local.is_some_and(|p| p.drag != Drag::None || p.button);
         if hover {
             // A local placement did not run the dispatcher's hover listeners.
             // The very next move can leave the button, even within 33 ms.
@@ -322,11 +323,31 @@ impl InputPacingPolicy {
             self.hints.note_cursor_moved(ClientCursor::from_lparam(lparam));
         }
         let edit_box_focused = prepared_active && self.hints.edit_box_focused;
+        if matches!(message, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK) {
+            self.last_drag_l2 = (message != WM_LBUTTONUP).then_some(now);
+            // WndProc cannot identify a GUI target. Wait for SDL to finish
+            // appending the events and test their ordered prefix on display.
+            if prepared_active {
+                self.pointer.button = true;
+                return L2Request::None;
+            }
+            return L2Request::Discrete;
+        }
         if is_l2_discrete_input(message, forwarded_wparam, lparam, edit_box_focused) {
-            if matches!(message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK) {
-                self.last_drag_l2 = Some(now);
-            } else if message == WM_LBUTTONUP {
-                self.last_drag_l2 = None;
+            // Shortcuts can be rebound. A key's destination is only
+            // known once the scene and the native event are both present.
+            if prepared_active && !edit_box_focused {
+                match message {
+                    WM_KEYDOWN => {
+                        self.pointer.button = true;
+                        return L2Request::None;
+                    }
+                    // 0x1569c70 records the release without creating a
+                    // GUI node. A key can also own an adjacent text node.
+                    WM_KEYUP => return L2Request::None,
+                    WM_CHAR if self.pointer.button => return L2Request::None,
+                    _ => {}
+                }
             }
             return L2Request::Discrete;
         }
@@ -607,8 +628,7 @@ fn is_l2_discrete_input(message: u32, wparam: WPARAM, lparam: LPARAM, edit_box_f
     const VK_RMENU: WPARAM = 0xa5;
     const PREVIOUS_KEY_DOWN: LPARAM = 1 << 30;
     match message {
-        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_XBUTTONDOWN | WM_XBUTTONUP
-        | WM_XBUTTONDBLCLK | WM_MOUSEHWHEEL => true,
+        WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK | WM_MOUSEHWHEEL => true,
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             if !edit_box_focused && matches!(wparam, VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN) {
                 return false;
@@ -719,16 +739,21 @@ mod tests {
         let mut policy = InputPacingPolicy::new(t0);
         let repeat_lparam: LPARAM = 1 << 30;
 
-        // Discrete clicks, keys, IME, horizontal wheel, and initial modifier press yield immediately.
+        // Defer possible shortcuts until SDL has produced an event. Text and IME still yield.
         assert_eq!(policy.on_forwarded_input(forwarded(WM_RBUTTONDOWN, 0, 0, t0)), L2Request::Discrete);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_XBUTTONDOWN, 0, 0, t0)), L2Request::Discrete);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_MOUSEHWHEEL, 0, 0, t0)), L2Request::Discrete);
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_SPACE as usize, 0, t0)), L2Request::Discrete);
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_F15 as usize, 0, t0)), L2Request::Discrete);
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_CHAR, 'a' as usize, 0, t0)), L2Request::Discrete);
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_SPACE as usize, 0, t0)), L2Request::None);
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_F15 as usize, 0, t0)), L2Request::None);
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_CHAR, 'a' as usize, 0, t0)), L2Request::None);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_IME_STARTCOMPOSITION, 0, 0, t0)), L2Request::Discrete);
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_SHIFT as usize, 0, t0)), L2Request::Discrete);
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_SHIFT as usize, 0, t0)), L2Request::None);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYDOWN, VK_SHIFT as usize, repeat_lparam, t0)), L2Request::None);
+
+        assert_eq!(policy.take_pointer(), PointerWake { button: true, ..Default::default() });
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYUP, VK_F15 as usize, 0, t0)), L2Request::None);
+        assert_eq!(policy.take_pointer(), PointerWake::default());
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_CHAR, 'a' as usize, 0, t0)), L2Request::Discrete);
 
         // Map panning (middle button, short mouse move, arrows without edit box) stays on L1.
         policy.refresh_hints(false, Some(ClientCursor::new(500, 400)), t0);
@@ -773,12 +798,12 @@ mod tests {
         assert_eq!(policy.on_forwarded_input(forwarded(WM_KEYUP, VK_RIGHT as usize, 0, t0)), L2Request::Discrete);
 
         // Left-button drag throttles Discrete L2 yields to 8 ms and resets on release or focus loss.
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, t0)), L2Request::Discrete);
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, t0)), L2Request::None);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, MK_LBUTTON_MASK, pack_lparam(525, 400), t0 + Duration::from_millis(3))), L2Request::None);
-        assert_eq!(policy.take_pointer(), PointerWake::default());
+        assert_eq!(policy.take_pointer(), PointerWake { button: true, ..Default::default() });
         assert_eq!(policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, MK_LBUTTON_MASK, pack_lparam(530, 400), t0 + L2_DRAG_YIELD_INTERVAL)), L2Request::None);
         assert_eq!(policy.take_pointer(), PointerWake { drag_due: true, ..Default::default() });
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONUP, 0, 0, t0 + Duration::from_millis(12))), L2Request::Discrete);
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONUP, 0, 0, t0 + Duration::from_millis(12))), L2Request::None);
         assert_eq!(policy.on_forwarded_input(forwarded(WM_MOUSEMOVE, 0, pack_lparam(535, 400), t0 + Duration::from_millis(25))), L2Request::None);
     }
 
@@ -804,7 +829,7 @@ mod tests {
 
         // Starting a left-button drag caps the L1 wait at last_drag + 8 ms and returns SkipDraw when reached.
         let drag_start = t0 + Duration::from_millis(3);
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, drag_start)), L2Request::Discrete);
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, drag_start)), L2Request::None);
         let drag_deadline = drag_start + L2_DRAG_YIELD_INTERVAL;
         let (drag_plan, _) = policy.plan_wait(60, drag_start + Duration::from_millis(1), true, false, false, || 60);
         assert_eq!(drag_plan, WaitPlan::Wait { until: drag_deadline, wake_mode: MsgWakeMode::AllInput, capped_for_drag: true });
@@ -820,7 +845,7 @@ mod tests {
         // Presenting clears `last_msg_wake_until` and re-anchors after a long full frame.
         let full_start = t0 + Duration::from_millis(40);
         let _ = policy.note_presented(60, full_start, full_start + Duration::from_millis(2), false, || 60);
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONUP, 0, 0, full_start + Duration::from_millis(2))), L2Request::Discrete);
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONUP, 0, 0, full_start + Duration::from_millis(2))), L2Request::None);
         let (reanchored, _) = policy.plan_wait(60, full_start + Duration::from_millis(3), true, false, false, || 60);
         assert_eq!(reanchored, WaitPlan::Wait { until: full_start + interval, wake_mode: MsgWakeMode::AllInput, capped_for_drag: false });
 
@@ -896,7 +921,7 @@ mod tests {
         let drag_base = switched_t + Duration::from_secs(2);
         assert_eq!(policy.note_presented(UNLIMITED, drag_base, drag_base, true, || 60), None);
         let drag_start = drag_base + Duration::from_millis(1);
-        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, drag_start)), L2Request::Discrete);
+        assert_eq!(policy.on_forwarded_input(forwarded(WM_LBUTTONDOWN, MK_LBUTTON_MASK, 0, drag_start)), L2Request::None);
         assert_eq!(
             policy.plan_wait(UNLIMITED, drag_start + Duration::from_millis(1), true, false, true, || 60),
             (WaitPlan::Wait { until: drag_start + L2_DRAG_YIELD_INTERVAL, wake_mode: MsgWakeMode::AllInput, capped_for_drag: true }, None)

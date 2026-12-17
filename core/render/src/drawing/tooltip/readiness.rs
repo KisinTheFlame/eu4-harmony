@@ -27,10 +27,8 @@ const EDITOR_LIMIT: usize = 1_000_000;
 // Each hard wrap asks both the game and ICU about a suffix. Bound their
 // combined input even for a mod with many overlong lines in one tooltip.
 const FIT_BUDGET: usize = 16 * 1024;
-const ACTIVE: usize = 0x120;
 const SAVED_WIDTH: usize = 0x218;
 const SAVED_PADDING: usize = 0x21c;
-const RECOMPOSE: usize = 0x2d8;
 const COLOR: u8 = 0xa7;
 
 pub(super) fn points() -> Vec<Point> {
@@ -44,14 +42,14 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x15a1580, "c6 81 c5 00 00 00 01 48 8b 89 d0 00 00 00 48 8b 01 48 ff 60 60", "show and activate the tooltip node")
             .uses(&[element::VISIBLE, WINDOW_GUI]),
         // The caption points already check TextTexture slots +0x60 and +0x70.
-        Point::keep(0x1550b30, "48 89 5c 24 08 57 48 83 ec 70 48 8b d9 48 8b 01 ff 50 70", "check the previous active state before showing text"),
-        Point::keep(0x1148230, "0f b6 81 20 01 00 00 c3", "return the node's active byte").uses(&[ACTIVE]),
+        Point::keep(TextTexture::ACTIVATE, "48 89 5c 24 08 57 48 83 ec 70 48 8b d9 48 8b 01 ff 50 70", "check the previous active state before showing text"),
+        Point::keep(0x1148230, "0f b6 81 20 01 00 00 c3", "return the node's active byte").uses(&[TextTexture::ACTIVE]),
         Point::keep(0x14160ae, "49 8b 84 24 44 01 00 00 48 89 44 24 38 66 44 89 7c 24 30 41 0f b7 84 24 40 01 00 00 66 89 44 24 28",
             "pass the tooltip padding and width to composition").uses(&[PADDING, WIDTH]),
         Point::keep(0x1551316, "44 0f b7 75 78 66 44 89 75 68 66 45 89 b4 24 18 02 00 00 44 0f b7 ad 80 00 00 00 66 45 89 ac 24 1a 02 00 00 48 8b 85 88 00 00 00 49 89 84 24 1c 02 00 00",
             "save the width and padding of active composed text").uses(&[SAVED_WIDTH, SAVED_PADDING]),
         Point::keep(0x1550b43, "c6 83 20 01 00 00 01 80 bb d8 02 00 00 00 0f 84 16 01 00 00 84 c0 0f 85 0e 01 00 00", "recompose a hidden text node on show")
-            .uses(&[ACTIVE, RECOMPOSE]),
+            .uses(&[TextTexture::ACTIVE, TextTexture::RECOMPOSE]),
         Point::method(BitmapFont::GAME_CLASS, BitmapFont::GET_WIDTH, BitmapFont::GET_WIDTH_FN, "measure a tooltip line"),
         Point::keep(MEASURE, "48 8b c4 41 56 48 81 ec f0 00 00 00 0f 29 70 c8", "measure formatted tooltip text"),
         Point::method(BitmapFont::GAME_CLASS, 0xa8, 0x15a0370, "measure the space reserved at the end of a tooltip line"),
@@ -123,7 +121,7 @@ pub(super) fn check(m: &Memory, holder: usize, text: &[u8], cached_owner: Option
         return Ok(Readiness::Native);
     }
     let Some(font) = font(m, holder)? else { return Ok(Readiness::Native) };
-    let active = m.u8(node + ACTIVE)? != 0;
+    let active = m.u8(node + TextTexture::ACTIVE)? != 0;
     let saved_font = || -> Result<bool> {
         let graphics = m.ptr(holder + GRAPHICS)?;
         Ok(m.ptr(node + TextTexture::GRAPHICS)? == graphics && caption_font(m, graphics, node + TextTexture::FONT_NAME)? == Some(font))
@@ -149,7 +147,7 @@ pub(super) fn check(m: &Memory, holder: usize, text: &[u8], cached_owner: Option
     }
     // Even when 0x1415bf0 skips layout for unchanged text, showing the
     // holder can rebuild its previous texture from the saved node fields.
-    let hidden = if !active && m.u8(node + RECOMPOSE)? != 0 {
+    let hidden = if !active && m.u8(node + TextTexture::RECOMPOSE)? != 0 {
         if !saved_font()? {
             return Ok(Readiness::Native);
         }
@@ -396,8 +394,8 @@ mod tests {
         with_tooltip(|m, owner, holder, node, page| {
             let texture = Object::new(8).u64(0, 1);
             let node = node
-                .u8(ACTIVE, 1)
-                .u8(RECOMPOSE, 1)
+                .u8(TextTexture::ACTIVE, 1)
+                .u8(TextTexture::RECOMPOSE, 1)
                 .u64(TextTexture::TEXTURE, texture.at() as u64)
                 .i32(TextTexture::SIZE, 170)
                 .i32(TextTexture::SIZE + 4, 144)
@@ -420,7 +418,7 @@ mod tests {
                 assert!(!cached(&changed));
                 for (object, offset) in [
                     (&holder, element::VISIBLE),
-                    (&node, ACTIVE),
+                    (&node, TextTexture::ACTIVE),
                     (&node, TextTexture::SIZE),
                     (&node, TextTexture::SIZE + 4),
                     (&node, SAVED_WIDTH),
@@ -451,9 +449,9 @@ mod tests {
                 assert!(!can_show(&expanded));
                 assert!(can_show(&text));
             }
-            node.set(RECOMPOSE, &[1]);
+            node.set(TextTexture::RECOMPOSE, &[1]);
             assert!(!can_show(&text));
-            node.set(ACTIVE, &[1]);
+            node.set(TextTexture::ACTIVE, &[1]);
             assert!(can_show(&text));
             page.set(0, &0usize.to_le_bytes());
             assert!(!can_show(&text));

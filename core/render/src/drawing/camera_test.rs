@@ -1,18 +1,11 @@
-//! One isolated test-game run. Hold a real command batch before its first
-//! native update, without a presentation ticket or a world loan. The ordinary
-//! display loop continues to pump input, step the camera and submit L1 draws.
-//! The worker owns the timeout even if the display stops making progress.
+//! Camera gestures and projection counts on a held display test.
 mod input;
 
 use super::{
-    running_batch,
-    staged::{self, Frame},
+    display_test::{self, Route, Sample},
+    staged::Frame,
 };
-use crate::{
-    input::GuiPos,
-    present,
-    screenshot::{self, Shot},
-};
+use crate::{input::GuiPos, present};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
@@ -22,9 +15,8 @@ use std::{
     cell::RefCell,
     fmt::Write,
     fs,
-    path::PathBuf,
-    sync::{Arc, Condvar, Mutex, OnceLock},
-    time::{Duration, Instant},
+    path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub struct CameraStop {
@@ -35,82 +27,8 @@ pub struct CameraStop {
     pub input: bool,
 }
 
-struct Test {
-    folder: PathBuf,
-    stops: Vec<CameraStop>,
-    gate: Mutex<Gate>,
-    resume: Condvar,
-}
-
-enum Gate {
-    Ready,
-    // Only the main thread takes the tour out, never holding the mutex
-    // across game calls, screenshot work or disk I/O.
-    Held(Option<Tour>),
-    Finished,
-}
-
-static TEST: OnceLock<Test> = OnceLock::new();
-
 pub fn camera_tour(folder: PathBuf, stops: Vec<CameraStop>) {
-    let _ = TEST.set(Test { folder, stops, gate: Mutex::new(Gate::Ready), resume: Condvar::new() });
-}
-
-pub(super) fn hold() {
-    let Some(test) = TEST.get() else { return };
-    if !test.folder.join("start").is_file() || !staged::is_active() {
-        return;
-    }
-    // A concurrent drain either sees the hold and cancels it, or prevents
-    // this nonblocking sample from recognizing a running command.
-    let mut gate = test.gate.lock().unwrap_or_else(|e| e.into_inner());
-    if !matches!(*gate, Gate::Ready) {
-        return;
-    }
-    let Some(batch) = running_batch() else { return };
-    *gate = Gate::Held(Some(Tour::new(batch)));
-    test.wait(gate, Duration::from_secs(30));
-}
-
-impl Test {
-    fn wait(&self, gate: std::sync::MutexGuard<'_, Gate>, timeout: Duration) -> bool {
-        let (mut gate, _) = self.resume.wait_timeout_while(gate, timeout, |g| matches!(g, Gate::Held(_))).unwrap_or_else(|e| e.into_inner());
-        if matches!(*gate, Gate::Held(_)) {
-            *gate = Gate::Finished;
-            drop(gate);
-            log!("camera tour: failed (simulation wait timed out)");
-            return false;
-        }
-        true
-    }
-
-    fn end(&self, result: Result<()>) {
-        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(*gate, Gate::Held(_)) {
-            *gate = Gate::Finished;
-            self.resume.notify_one();
-            drop(gate);
-            match result {
-                Ok(()) => log!("camera tour: completed {} stops", self.stops.len()),
-                Err(reason) => log!("camera tour: failed ({reason})"),
-            }
-        }
-    }
-}
-
-pub(super) fn cancel() {
-    if let Some(test) = TEST.get() {
-        test.end(Err("world drained".into()));
-    }
-}
-
-// These are the known live-world alternatives at prepared map draw sites.
-// Checking them supplements the batch and publication checks. It is not a
-// general-purpose memory read detector.
-pub(super) fn world_access(reason: &'static str) {
-    if let Some(test) = TEST.get() {
-        test.end(Err(reason.into()));
-    }
+    display_test::install(folder, display_test::Kind::Camera, stops.len(), Tour::new(stops));
 }
 
 #[derive(Default)]
@@ -177,10 +95,8 @@ pub(super) fn strength_window(position: GuiPos, width: i32, height: i32) {
 
 struct Tour {
     playback: input::Playback,
-    batch: u64,
-    sequence: Option<u64>,
-    index: usize,
-    shot: Option<Arc<Shot>>,
+    stops: Vec<CameraStop>,
+    view: Option<View>,
     gliding_from: Option<View>,
     glide_frames: usize,
     frames: String,
@@ -188,13 +104,11 @@ struct Tour {
 }
 
 impl Tour {
-    fn new(batch: u64) -> Self {
+    fn new(stops: Vec<CameraStop>) -> Self {
         Self {
             playback: input::Playback::default(),
-            batch,
-            sequence: None,
-            index: 0,
-            shot: None,
+            stops,
+            view: None,
             gliding_from: None,
             glide_frames: 0,
             frames: "index\tsequence\tbatch\tsubmitted\tx\ty\theight\tleft\tright\tunits\tmeshes\ticons\tstrength_windows\tdraw_us\tglide_frames\tparticles\n"
@@ -202,52 +116,36 @@ impl Tour {
             windows: "index\tx\ty\twidth\theight\n".into(),
         }
     }
+}
 
-    fn verify(&mut self, batch: Option<u64>, sequence: u64) -> Result<()> {
-        if batch != Some(self.batch) || *self.sequence.get_or_insert(sequence) != sequence {
-            return Err(format!("stop {}: world batch or publication changed", self.index));
+impl Drop for Tour {
+    fn drop(&mut self) {
+        if self.view.is_some() {
+            DRAW.take();
         }
-        Ok(())
     }
+}
 
-    fn before(&mut self, test: &Test, m: &Memory, frame: &Frame) -> Result<Step> {
-        self.verify(running_batch(), frame.sequence())?;
-        if let Some(shot) = &self.shot {
-            let Some(result) = shot.taken() else { return Ok(Step::Wait) };
-            let image = result.map_err(|e| e.message)?;
-            fs::write(test.folder.join(format!("{}.png", self.index)), image.png).map_err(|e| e.to_string())?;
-            self.shot = None;
-            self.index += 1;
-            self.glide_frames = 0;
-            if self.index == test.stops.len() {
-                fs::write(test.folder.join("windows.tsv"), &self.windows).map_err(|e| e.to_string())?;
-                fs::write(test.folder.join("frames.tsv"), &self.frames).map_err(|e| e.to_string())?;
-                return Ok(Step::Done);
-            }
-        }
-        // The PNG can finish encoding just before the presenting thread
-        // unlocks the previous surface. Keep drawing while that happens.
-        if screenshot::is_active() {
-            return Ok(Step::Wait);
-        }
-        let stop = &test.stops[self.index];
+impl Route for Tour {
+    fn ready(&mut self, at: &Sample, m: &Memory, frame: &Frame) -> Result<bool> {
+        let stop = &self.stops[at.index];
         let idler = frame.idler();
         let camera = m.ptr(idler + InGameIdler::CAMERA)?;
         if camera == 0 || m.ptr(camera)? != m.at(Camera::CLASS) || m.u8(camera + Camera::LOCKED)? != 0 {
             return Err("missing or locked camera".into());
         }
         if stop.input {
-            if !self.playback.advance(self.index, m, camera)? {
-                return Ok(Step::Wait);
+            if !self.playback.advance(at.index, m, camera)? {
+                return Ok(false);
             }
-        } else if self.index != 0 {
+        } else if at.index != 0 {
             if let Some(origin) = self.gliding_from {
                 let current = View::read(m, camera)?;
                 if !current.near(stop) {
                     if current != origin {
                         self.glide_frames += 1;
                     }
-                    return Ok(Step::Wait);
+                    return Ok(false);
                 }
                 if self.glide_frames == 0 {
                     return Err("glide reached its destination without an intermediate view".into());
@@ -262,27 +160,35 @@ impl Tour {
                 functions::LOOK_FROM.call(m, [camera, goal.as_ptr() as usize])?;
                 if stop.glide {
                     self.gliding_from = Some(View::read(m, camera)?);
-                    return Ok(Step::Wait);
+                    return Ok(false);
                 }
             }
             functions::SETTLE.call(m, [camera])?;
         }
         let view = View::read(m, camera)?;
         if !stop.input && !view.near(stop) {
-            return Err(format!("stop {}: camera is at {view:?}", self.index));
+            return Err(format!("stop {}: camera is at {view:?}", at.index));
         }
-        self.shot = Some(screenshot::request(100).map_err(|e| e.message)?);
-        Ok(Step::Capture(view))
+        self.view = Some(view);
+        DRAW.set(Some(Counts::default()));
+        Ok(true)
     }
 
-    fn record(&mut self, view: View, counts: Counts, elapsed: Duration) -> Result<()> {
+    fn save(&self, folder: &Path) -> Result<()> {
+        fs::write(folder.join("windows.tsv"), &self.windows).map_err(|e| e.to_string())?;
+        fs::write(folder.join("frames.tsv"), &self.frames).map_err(|e| e.to_string())
+    }
+
+    fn record(&mut self, at: &Sample, elapsed: Duration) -> Result<()> {
+        let view = self.view.take().ok_or("missing camera view")?;
+        let counts = DRAW.take().ok_or("missing projection reports")?;
         let models = counts.models.ok_or("missing model projection")?;
         let icons = counts.icons.ok_or("missing icon projection")?;
         let particles = counts.particles.ok_or("missing particle projection")?;
         if counts.windows.len() != icons.strength {
             return Err("missing strength window bounds".into());
         }
-        let index = self.index;
+        let index = at.index;
         for window in counts.windows {
             let [x, y] = window.position.xy();
             writeln!(self.windows, "{index}\t{x}\t{y}\t{}\t{}", window.width, window.height).unwrap();
@@ -290,8 +196,8 @@ impl Tour {
         writeln!(
             self.frames,
             "{index}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{particles}",
-            self.sequence.unwrap(),
-            self.batch,
+            at.sequence,
+            at.batch,
             present::submitted(),
             view.x,
             view.y,
@@ -306,14 +212,9 @@ impl Tour {
             self.glide_frames
         )
         .unwrap();
+        self.glide_frames = 0;
         Ok(())
     }
-}
-
-enum Step {
-    Wait,
-    Capture(View),
-    Done,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,100 +250,25 @@ impl View {
     }
 }
 
-pub(super) fn observe(m: &Memory, frame: &Frame, draw: impl FnOnce() -> bool) -> bool {
-    let Some(test) = TEST.get() else { return draw() };
-    let Some(mut tour) = ({
-        let mut gate = test.gate.lock().unwrap_or_else(|e| e.into_inner());
-        match &mut *gate {
-            Gate::Held(run) => run.take(),
-            _ => None,
-        }
-    }) else {
-        return draw();
-    };
-    // A panic can be caught by a native hook outside this function. Do not
-    // leave a partly observed frame or wait for the simulation timeout.
-    struct InFlight<'a>(&'a Test);
-    impl Drop for InFlight<'_> {
-        fn drop(&mut self) {
-            if std::thread::panicking() {
-                DRAW.take();
-                self.0.end(Err("interrupted display".into()));
-            }
-        }
-    }
-    let _guard = InFlight(test);
-    let step = match tour.before(test, m, frame) {
-        Ok(step) => step,
-        Err(reason) => {
-            test.end(Err(reason));
-            return draw();
-        }
-    };
-    if matches!(step, Step::Capture(_)) {
-        DRAW.set(Some(Counts::default()));
-    }
-    let started = Instant::now();
-    let drawn = draw();
-    let elapsed = started.elapsed();
-    let counts = DRAW.take();
-    let result = tour.verify(running_batch(), frame.sequence()).and_then(|_| {
-        if !drawn || staged::current_sequence(frame.idler()) != Some(frame.sequence()) {
-            Err("L1 draw dropped or publication retired".into())
-        } else if let Step::Capture(view) = step {
-            tour.record(view, counts.unwrap(), elapsed)
-        } else {
-            Ok(())
-        }
-    });
-    if result.is_err() || matches!(step, Step::Done) {
-        test.end(result);
-    } else if let Gate::Held(slot) = &mut *test.gate.lock().unwrap_or_else(|e| e.into_inner()) {
-        *slot = Some(tour);
-    }
-    drawn
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_returned_loan_or_new_publication_breaks_a_tour() {
-        let mut tour = Tour::new(7);
-        tour.verify(Some(7), 18).unwrap();
-        tour.verify(Some(7), 18).unwrap();
-        assert!(tour.verify(Some(8), 18).is_err());
-        assert!(tour.verify(None, 18).is_err());
-        assert!(tour.verify(Some(7), 19).is_err());
-    }
-
-    #[test]
-    fn timeout_or_cancellation_even_inside_draw_frees_the_worker() {
-        let test = Test { folder: PathBuf::new(), stops: vec![], gate: Mutex::new(Gate::Held(None)), resume: Condvar::new() };
-        assert!(!test.wait(test.gate.lock().unwrap(), Duration::ZERO));
-        assert!(matches!(*test.gate.lock().unwrap(), Gate::Finished));
-        std::thread::scope(|scope| {
-            let mut gate = test.gate.lock().unwrap();
-            *gate = Gate::Held(None);
-            scope.spawn(|| test.end(Err("drained".into())));
-            assert!(test.wait(gate, Duration::from_secs(5)));
-            assert!(matches!(*test.gate.lock().unwrap(), Gate::Finished));
-        });
-    }
-
-    #[test]
     fn a_frame_without_all_projection_reports_cannot_pass() {
-        let mut tour = Tour::new(7);
-        tour.verify(Some(7), 18).unwrap();
+        let mut tour = Tour::new(vec![]);
+        let at = Sample { index: 0, batch: 7, sequence: 18, started: std::time::Instant::now() };
         let view = View { x: 2800, y: 1500, height: 120, left: false, right: false };
-        assert!(tour.record(view, Counts::default(), Duration::ZERO).is_err());
+        tour.view = Some(view);
+        DRAW.set(Some(Counts::default()));
+        assert!(tour.record(&at, Duration::ZERO).is_err());
+        tour.view = Some(view);
         DRAW.set(Some(Counts::default()));
         meshes(3, 7);
         icons(5, 1);
         particles(2);
         strength_window(GuiPos::new(6, 7), 80, 42);
-        tour.record(view, DRAW.take().unwrap(), Duration::from_micros(51)).unwrap();
+        tour.record(&at, Duration::from_micros(51)).unwrap();
         assert_eq!(tour.windows.lines().last().unwrap(), "0\t6\t7\t80\t42");
         let line = tour.frames.lines().last().unwrap();
         assert!(line.starts_with("0\t18\t7\t"));

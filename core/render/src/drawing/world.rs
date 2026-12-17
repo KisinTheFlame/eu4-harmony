@@ -357,7 +357,7 @@ impl Executor {
         // transition. Only the last drain may reopen the mailbox.
         m.drains += 1;
         #[cfg(feature = "dev")]
-        super::camera_test::cancel();
+        super::display_test::cancel();
         self.requested.store(false, Ordering::Release);
         m.asked = None;
         loop {

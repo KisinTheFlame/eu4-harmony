@@ -71,6 +71,11 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    /// In-game input dispatcher, called with the idler.
+    pub const IN_GAME_INPUT: usize = 0x830fd0;
+    pub const IN_GAME_INPUT_BYTES: &str = "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57";
+    /// A content trigger's verdict: (trigger, scope) -> bool.
+    pub const EVALUATE: crate::points::GameFunction<2> = crate::points::GameFunction::at(0xb98200);
     /// Makes an event scope (scope, country tag by value, province, seed).
     pub const SCOPE: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x94590);
     /// Country name lookup by tag, including custom and localized names.
@@ -114,6 +119,12 @@ pub mod functions {
     /// `CInGameIdler::Update(idler, is_normal)`: the in-game frame method
     /// (`MAP_MANAGER` vtable slot `+0x20`).
     pub const MAP_MANAGER_FRAME: usize = 0x8137c0;
+    /// `(idler)`: close the game's big panels, including an open country view.
+    pub const CLOSE_PANELS: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x80c6e0);
+    /// `(idler, page)`: open a country view page by index.
+    pub const OPEN_VIEW: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x820990);
+    /// `(idler)`: close the country view if open, otherwise reopen the last page.
+    pub const TOGGLE_VIEW: crate::points::GameFunction<1> = crate::points::GameFunction::at(0x8205e0);
     /// `CWorld::DailyUpdate(world)`: advances the campaign by one day.
     pub const DAILY_UPDATE: usize = 0x758430;
     pub const DAILY_UPDATE_BYTES: &str = "48 8b c4 55 53 56 57 41 54 41 55 41 56 41 57 48";
@@ -783,6 +794,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x488160usize, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 a7 39 fa 01 48 85 c0", "decisions database").uses(&[DECISIONS]),
         Point::keep(SCOPE, "48 89 51 2c 48 8d 05 bd 3b ba 01 48 89 01 33 d2 c7 41 08 65 01 00 00", "scope maker"),
         Point::keep(SCOPE_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 48 8b 99 c0 00 00 00 48 8b f9 48 85 db", "scope destructor"),
+        Point::keep(EVALUATE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 59 08 48 8b f2 48 63 41 14", "condition verdict"),
         Point::keep(SCOPE_COPY, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 20 48 8b ea 48 8b f1 c7 41 08 65 01", "scope copy"),
     ]
 }

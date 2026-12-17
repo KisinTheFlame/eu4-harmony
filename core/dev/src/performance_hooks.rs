@@ -102,18 +102,15 @@ fn input_consumed(_: &mut Call) {
     }
 }
 
-/// In-game input dispatcher (`0x830fd0`, reads `idler` in `rcx`).
-const IN_GAME_INPUT: usize = 0x830fd0;
-
 pub fn points() -> Vec<Point> {
     use eu4_harmony_core_native::objects::campaign::functions::{
-        DAILY_UPDATE, DAILY_UPDATE_BYTES, IRONMAN_SAVE, IRONMAN_SAVE_BYTES, LOCAL_SAVE, LOCAL_SAVE_BYTES,
+        DAILY_UPDATE, DAILY_UPDATE_BYTES, IN_GAME_INPUT, IN_GAME_INPUT_BYTES, IRONMAN_SAVE, IRONMAN_SAVE_BYTES, LOCAL_SAVE, LOCAL_SAVE_BYTES,
     };
     vec![
         eu4_harmony_core_render::drawing::main_draw_point(main_draws),
         Point::observe(DAILY_UPDATE, DAILY_UPDATE_BYTES, "performance: daily update", 1, Some(day_begins), Some(day_ends)),
         Point::observe(LOCAL_SAVE, LOCAL_SAVE_BYTES, "performance: local save", 1, Some(save_begins), Some(save_ends)),
         Point::observe(IRONMAN_SAVE, IRONMAN_SAVE_BYTES, "performance: local ironman save", 1, Some(save_begins), Some(save_ends)),
-        Point::observe(IN_GAME_INPUT, "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57", "performance: in-game input consumed", 1, None, Some(input_consumed)),
+        Point::observe(IN_GAME_INPUT, IN_GAME_INPUT_BYTES, "performance: in-game input consumed", 1, None, Some(input_consumed)),
     ]
 }

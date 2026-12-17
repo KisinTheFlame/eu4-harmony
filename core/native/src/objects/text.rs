@@ -124,6 +124,8 @@ native_object! {
     /// Embedded text-texture fields on GUI elements that render text into a
     /// dedicated texture (buttons, instant text boxes, tooltips).
     pub struct TextTexture {
+        /// Whether this scene node has been activated.
+        active: bool @ 0x120,
         /// Text and font saved for activation after hiding a row.
         sub label: NativeString @ 0x230,
         sub font_name: NativeString @ 0x250,
@@ -137,6 +139,8 @@ native_object! {
         sub corner: InlineArray<f32, 2> @ 0x2c8,
         /// Mesh extent `(dx, dy)` to top-right in GUI units (`[f32; 2]`).
         sub extent: InlineArray<f32, 2> @ 0x2d0,
+        /// The next activation must compose the stored caption.
+        recompose: bool @ 0x2d8,
         /// Nonzero when the composed text animation needs to restart.
         dirty: bool @ 0x2db,
         /// The texture composer interprets inline format codes.
@@ -145,6 +149,7 @@ native_object! {
 }
 
 impl TextTexture {
+    pub const ACTIVATE: GameFunction<1> = GameFunction::at(0x1550b30);
     /// Vtable RVA of the composed text node.
     pub const CLASS: usize = 0x1d933b0;
     /// Pixel correction resumes here with the matrix in R8. GUI capture

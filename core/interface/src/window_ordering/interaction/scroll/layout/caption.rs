@@ -11,7 +11,7 @@ const FRAMES: usize = 0x8c;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::method(TextTexture::CLASS, 0x60, 0x1550b30, "activate a button caption"),
+        Point::method(TextTexture::CLASS, 0x60, TextTexture::ACTIVATE.rva(), "activate a button caption"),
         Point::method(TextTexture::CLASS, 0x68, 0x1550c90, "release a button caption"),
         Point::method(TextTexture::CLASS, 0x70, 0x1148230, "read caption visibility"),
         Point::method(TextTexture::CLASS, 0x168, 0x15ba180, "position a button caption"),

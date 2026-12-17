@@ -3,18 +3,18 @@ use eu4_harmony_core_native::test_image::{Image, Object};
 
 /// The fixtures own the backing allocations. Record the sized delete in
 /// the first word of each retired event to check owner, size and count.
-extern "C" fn release(node: usize, size: usize) -> usize {
+pub(super) extern "C" fn release(node: usize, size: usize) -> usize {
     // SAFETY: each test constructs aligned, writable Object nodes and keeps
     // them alive through the call. Nothing else writes that word.
     unsafe { *(node as *mut usize) += size };
     0
 }
 
-fn wheel() -> Object {
+pub(super) fn wheel() -> Object {
     Object::new(NODE_SIZE).u32(mouse::KIND, mouse::PRESSED).u32(mouse::BUTTON, 4).i32(DELTA, -1)
 }
 
-fn list_of(nodes: &[Object]) -> Object {
+pub(super) fn list_of(nodes: &[Object]) -> Object {
     let addr = |n: &Object| n.at() as u64;
     for (index, n) in nodes.iter().enumerate() {
         let previous = index.checked_sub(1).map_or(0, |i| nodes[i].at());
@@ -171,6 +171,21 @@ fn motion_allows_dragging_without_taking_the_maps_input() {
 }
 
 #[test]
+fn inspect_distinguishes_shortcuts_with_text_from_camera_and_preserves_barriers() {
+    let m = Memory { base: 0 };
+    let key = || Object::new(NODE_SIZE).u32(mouse::DEVICE, 1).u32(0, b't'.into());
+    let text = || Object::new(NODE_SIZE).u32(mouse::DEVICE, 2).u8(CHARACTER, b't');
+    let nodes = [button(1, 0), key(), text(), button(3, 1), button(4, 1)];
+    let queue = list_of(&nodes);
+    assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Navigation(Navigation { shortcuts: true, left: true, camera: false, .. })));
+    nodes[4].set(CAPTURE, &[1]);
+    assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Keep(Remaining::World)));
+    let nodes = [text(), key()];
+    let queue = list_of(&nodes);
+    assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Keep(Remaining::World)));
+}
+
+#[test]
 fn only_a_known_pass_through_wheel_reaches_the_camera() {
     let m = Memory { base: 0 };
     let nodes = [wheel()];
@@ -184,7 +199,7 @@ fn only_a_known_pass_through_wheel_reaches_the_camera() {
     }
 }
 
-fn button(kind: u32, button: u32) -> Object {
+pub(super) fn button(kind: u32, button: u32) -> Object {
     Object::new(NODE_SIZE).u32(mouse::KIND, kind).u32(mouse::BUTTON, button)
 }
 

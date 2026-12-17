@@ -145,6 +145,7 @@ pub(super) struct Scheduler {
     running: Cell<bool>,
     receipt: Cell<Option<Session>>,
     reserved_for_native: Cell<bool>,
+    navigation_lost: Cell<bool>,
     pacing: RefCell<InputPacingPolicy>,
     resource_deadline: Cell<Instant>,
 }
@@ -172,6 +173,7 @@ impl Scheduler {
             running: Cell::new(false),
             receipt: Cell::new(None),
             reserved_for_native: Cell::new(false),
+            navigation_lost: Cell::new(false),
             pacing: RefCell::new(InputPacingPolicy::new(now)),
             resource_deadline: Cell::new(now),
         }
@@ -255,15 +257,15 @@ impl Scheduler {
         }
         let refresh = self.pacing.borrow_mut().needs_refresh(wake, result);
         // A missed ticket leaves the entire native event sequence for the
-        // interface pass. Never let later input retarget a reserved wheel.
+        // interface pass. Never let a later cursor position retarget it.
         let Some(progress) = result else {
-            if refresh || wake.wheel {
-                self.reserved_for_native.set(wake.wheel);
+            if refresh || wake.wheel || wake.button {
+                self.reserved_for_native.set(wake.wheel || wake.button);
                 host.request_l2_input();
             }
             return CameraInput::Hold;
         };
-        if progress.remaining == Remaining::World {
+        if progress.remaining == Remaining::World || (wake.button && !progress.button && progress.remaining != Remaining::Camera) {
             self.reserved_for_native.set(true);
             host.request_l2_input();
             return CameraInput::SuppressEvents;
@@ -385,6 +387,24 @@ impl Scheduler {
         f.stage && !f.cancelled
     }
 
+    pub(super) fn cancelled(&self) -> bool {
+        self.native.get().cancelled
+    }
+
+    pub(super) fn borrowed(&self) -> bool {
+        self.native.get().borrowed.is_some()
+    }
+
+    // A session handoff can separate replay and the next live input
+    // pass. Preserve this even across a device reset, like the suffix.
+    pub(super) fn navigation_lost(&self) {
+        self.navigation_lost.set(true);
+    }
+
+    pub(super) fn take_lost_navigation(&self) -> bool {
+        self.navigation_lost.take()
+    }
+
     pub(super) fn autosave_pending(&self) -> bool {
         self.native.get().save
     }
@@ -410,7 +430,7 @@ impl Scheduler {
     fn interface(&self, host: &mut impl FrameHost, config: &FrameRateConfig, idler: usize, loan: Loan) {
         let state = host.enter_mid_day_flags(host.world_ptr());
         self.native.set(NativeFrame { borrowed: Some(state), ..Default::default() });
-        host.replay_deferred();
+        let replay = host.replay_deferred();
         if self.native.get().cancelled {
             return;
         }
@@ -422,7 +442,7 @@ impl Scheduler {
             return;
         }
         self.refresh_hints(host);
-        let frame = self.finish(host, idler);
+        let frame = self.finish(host, idler, replay);
         if self.native.take().cancelled {
             return;
         }
@@ -433,11 +453,14 @@ impl Scheduler {
         }
     }
 
-    fn finish<H: FrameHost>(&self, host: &mut H, idler: usize) -> Option<H::Frame> {
+    fn finish<H: FrameHost>(&self, host: &mut H, idler: usize, replay: Replay) -> Option<H::Frame> {
         if self.native.get().draft == Some(idler) {
             host.seal(idler)
         } else {
-            host.replay_finished(Replay::Other);
+            // An inline or skipped draw leaves the previous publication.
+            // A displaced control invalidates it even if no flag changed.
+            // A save receipt no longer protects it after native input.
+            host.replay_finished(if replay == Replay::InterfaceChanged { replay } else { Replay::Other });
             None
         }
     }
@@ -480,7 +503,11 @@ impl Scheduler {
         // belong to the NEXT batch, after this frame's input pass.
         if let Some(session) = player.filter(|s| can_dispatch && self.receipt.get() != Some(*s)) {
             if host.local_command_queue_nonempty(session.session) && (can_async || host.can_dispatch_paused(idler, session)) {
-                host.replay_finished(if can_async && receipt.is_none() { replay } else { Replay::Other });
+                let replay = match replay {
+                    Replay::SaveCleanup { .. } if !can_async || receipt.is_some() => Replay::Other,
+                    other => other,
+                };
+                host.replay_finished(replay);
                 if !self.native.get().cancelled && host.submit_commands(session) {
                     return;
                 }
@@ -513,7 +540,7 @@ impl Scheduler {
                 return;
             }
         }
-        let frame = self.finish(host, idler);
+        let frame = self.finish(host, idler, replay);
         if !self.continue_normal(host, idler, world) {
             return;
         }
@@ -570,6 +597,7 @@ impl Scheduler {
             if reset {
                 self.receipt.set(None);
                 self.reserved_for_native.set(false);
+                self.navigation_lost.set(false);
             }
             let save = !reset && self.native.get().save;
             self.native.replace(NativeFrame { cancelled: true, save, ..Default::default() }).borrowed

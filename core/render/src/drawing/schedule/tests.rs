@@ -1,7 +1,7 @@
 use super::*;
 use eu4_harmony_core_base::settings::FrameRateLimit;
 use std::time::Duration;
-use windows_sys::Win32::UI::WindowsAndMessaging::{WM_MOUSEMOVE, WM_MOUSEWHEEL};
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Work {
@@ -184,6 +184,7 @@ impl FrameHost for MockHost<'_> {
         }
         self.events.push(match replay {
             Replay::SaveCleanup { .. } => "save_cleanup",
+            Replay::InterfaceChanged => "interface_changed",
             Replay::Other => "replay_finished",
         });
     }
@@ -687,6 +688,41 @@ fn idle_full_turn_offloads_local_autosave_without_bundling_and_falls_back_on_pau
 }
 
 #[test]
+fn no_replacement_frame_still_retires_a_changed_scene_after_a_loan_or_normal_input() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    for loan in [true, false] {
+        let turn = Scheduler::new(t0);
+        let mut host = MockHost::new(&turn, t0);
+        host.stage_succeeds = false;
+        host.replay = Replay::InterfaceChanged;
+        if loan {
+            host.loan(&cfg);
+        } else {
+            host.normal(&cfg);
+        }
+        assert!(host.events.contains(&"interface_changed"));
+        assert!(!host.events.contains(&"replay_finished"));
+    }
+}
+
+#[test]
+fn local_actions_retire_their_scene_before_dispatching_a_paused_or_running_batch() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Hz(60), 60);
+    for paused in [true, false] {
+        let turn = Scheduler::new(t0);
+        let mut host = MockHost::new(&turn, t0);
+        host.paused_before = paused;
+        host.queue_before_frame = true;
+        host.replay = Replay::InterfaceChanged;
+        host.normal(&cfg);
+        assert_eq!(host.events, ["replay_deferred", "interface_changed", "submitted"]);
+        assert_eq!(host.dispatched, Some(COMMANDS));
+    }
+}
+
+#[test]
 fn idle_full_turn_drains_preexisting_queue_before_running_next_ingame_frame() {
     let t0 = Instant::now();
     let turn = Scheduler::new(t0);
@@ -1121,6 +1157,48 @@ fn rejected_or_unavailable_pointer_input_stays_with_the_native_pass() {
         if matches!(case, "busy" | "replaced" | "crossing" | "inactive" | "inline") {
             assert!(!host.events.contains(&"interact"), "{case}");
         }
+    }
+}
+
+#[test]
+fn a_button_can_consume_a_click_or_shortcut_before_a_loan_even_with_a_full_draw_queue() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    let turn = Scheduler::new(t0);
+    let mut host = MockHost::new(&turn, t0);
+    host.next_turn = Access::Display;
+    host.drawing_full = true;
+    host.progress = Some(Progress { button: true, remaining: Remaining::Motion, ..Default::default() });
+    let input = ForwardedInput { message: WM_LBUTTONDOWN, wparam: 1, lparam: 0, wheel_cursor: None, prepared_active: true, sim_can_yield: true, now: t0 };
+    assert_eq!(turn.on_forwarded_input(ForwardedInput { prepared_active: false, ..input }), L2Request::Discrete);
+    for (message, wparam) in [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0), (WM_KEYDOWN, 0x70)] {
+        host.events.clear();
+        assert_eq!(turn.on_forwarded_input(ForwardedInput { message, wparam, ..input }), L2Request::None);
+        turn.step(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"interact"));
+        assert!(!host.events.contains(&"request_l2_input"));
+        assert!(!turn.reserved_for_native.get());
+    }
+}
+
+#[test]
+fn an_unclaimed_button_or_a_native_suffix_reserves_the_rest_of_the_input_pass() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    for progress in [None, Some(Progress::default()), Some(Progress { button: true, remaining: Remaining::World, ..Default::default() })] {
+        let turn = Scheduler::new(t0);
+        let mut host = MockHost::new(&turn, t0);
+        host.next_turn = Access::Display;
+        host.progress = progress;
+        let input = ForwardedInput { message: WM_LBUTTONUP, wparam: 0, lparam: 0, wheel_cursor: None, prepared_active: true, sim_can_yield: true, now: t0 };
+        assert_eq!(turn.on_forwarded_input(input), L2Request::None);
+        turn.step(&mut host, &cfg, 0x900);
+        assert!(host.events.contains(&"request_l2_input"));
+        host.events.clear();
+        host.progress = Some(Progress { button: true, ..Default::default() });
+        turn.step(&mut host, &cfg, 0x900);
+        assert!(!host.events.contains(&"interact"));
+        assert!(!host.camera_suppress_calls.contains(&false));
     }
 }
 

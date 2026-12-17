@@ -82,6 +82,8 @@ mod tests {
                 hit_list_top_owner: |_| Ok(None),
                 hit_list_any_owner_at: |_, _, _| Ok(false),
                 interact: |_, _, _| Default::default(),
+                reserve_input: |_, _, _| Ok(()),
+                recheck_input: |_, _, _| Ok(()),
                 missing_color_is_silent: |_| false,
             },
             input: InputHooks { is_modal: || false, on_event: |_| false, on_wheel: |_| {} },

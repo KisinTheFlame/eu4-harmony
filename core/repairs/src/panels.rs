@@ -19,7 +19,10 @@ use super::LettingGo;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{gui::window as gui_window, InGameIdler},
+    objects::{
+        gui::{classes::GOVERNMENT_VIEW, window as gui_window},
+        InGameIdler,
+    },
     points::{GameFunction, Point},
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -274,7 +277,6 @@ const DOMESTIC_DOCTRINE_SELECT: usize = 0x668;
 /// its reform chooser, a 0x500-byte object with its window at
 /// [`REFORM_SELECT_WINDOW`] and its deleting destructor in its second slot.
 const GOVERNMENT_VIEW_DELETE: usize = 0xf33470;
-const GOVERNMENT_VIEW: usize = 0x1d41a48;
 const GOVERNMENT_REFORM_SELECT: usize = 0x500;
 const REFORM_SELECT: usize = 0x1d52598;
 const REFORM_SELECT_DELETE: GameFunction<2> = GameFunction::at(0x1056d90);

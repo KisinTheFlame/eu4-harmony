@@ -244,7 +244,20 @@ before frame publication, with no separate publication of page results.
 
 The simulation can inspect a window before it reaches the code that takes the presentation lock. On an ownership change, `0x139bff0` calls the province view's slot `+0x40` and reads its province at `+0x958` before calling `0x1347a50`. That slot (`0x1348370`) checks the open byte at `+0xf5` of the root at `view+0xa0` and, if necessary, of the alternate root at `[view+0x2f0]+0x558`. Another panel check, `0x1054a20`, calls the root's `+0x2f0` method before reading `+0xf5`. For `0x10a10f0` the method tests whether the slide state at `+0x564` is 2.
 
-Consequently the presentation lock alone cannot authorize changing which province is selected, opening or closing a panel, or changing its slide state. The [local interface pass](window-input-refresh.md#interaction-during-a-day) limits its changes to the checked controls and their scene geometry.
+The [monthly AI budget](../day/monthly-update.md) at `0x122790` calls the expense calculation `0x36a540` at `0x1228ae`. After the three advisor salaries, it tests the idler's slot `+0x58`. The in-game table `0x1cb8460` has `0x8f450` there, which returns false. The following reads need no GUI call that takes the presentation lock.
+
+1. At `0x36a63c`, `0x8208a0(idler)` walks the country pages at `idler+0x1110..0x1118` until a non-null page answers true at slot `+0x40`. Economy, court and diplomacy (vtables `0x1d38d68`, `0x1d3a168`, `0x1d3ac40`) all use `0x1054a20` above. A visible window sliding closed can therefore count as closed.
+2. If any page answers true and the selected index at `idler+0x1108` is zero, `0x36a658` through `0x36a679` copy four signed integers from **page zero** at `+0x58c`, `+0x598`, `+0x590` and `+0x594` to expense slots 1, 2, 4 and 5 respectively. Otherwise the game calculates those values from the country argument. There is no comparison with the player tag in this branch. These offsets belong to the page object, distinct from its window's position at `window+0x598`.
+
+Even a temporary change to the selected index, page vector, root pointer, open byte, slide state or stored expenses could affect a concurrent calculation. The [local interface pass](window-input-refresh.md#interaction-during-a-day) can use its own page choice and the scene walk's transform, clipping, draw and hit outputs. These outputs do not enter either calculation above. The [native input lists](window-input-refresh.md) must reflect the native pages again before the next native dispatch. This analysis covers these readers only.
+
+### Commands that change the country view
+
+Commands can also write the GUI without first opening a window. The [government reform command](../countries/government.md) at `0x2c0800` and [country controller command](../countries/achievements.md) at `0x277570` can call `0x8208a0` and, when a page is open, refresh the tabs through `0x8217d0` (calls at `0x2c0a08` and `0x278b24`). That function finds `countryview_tabs` under the root at `idler+0x16f0`, sets each tab's frame to 2 for the selected index or 1 otherwise, and updates whether the subjects and estates buttons accept input. On the ordinary game button, slot `+0xa8` (`0x15aeda0`) writes the frame to `button+0x270` and forwards it to the node at `button+0x290`.
+
+The [religion reform command](../provinces/religion.md) at `0x2ae680` can [open a page by index](message-pop-up-actions.md) directly at `0x2af1ec` (`0x820990`, index 1). Opening updates the selected index, can hide other pages, refreshes the tabs, and may add the root to the [windows holding the game paused](../day/time.md). The toggle `0x8205e0` tests the current open state and can either close the selected page or reopen it. Closing the big panels (`0x80c6e0`) also calls the toggle when a page is open.
+
+The [crossings](../../../core/render/src/drawing/crossings.rs) guard the toggle and tab refresh. The [existing observers](../../../core/interface/src/windows/live.rs) guard opening by index and closing the big panels before updating extension windows. A nested refresh shares the simulation's presentation lock. Drawing from the previous preparation remains suspended until a new preparation even after the lock is released.
 
 ## Off-main-thread and L1 invariants
 
@@ -276,7 +289,7 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x2d0ae3` | code | Referenced while examining the drawing on a thread of its own while the next day runs; complete role not established |
 | `0x2f15a4` | code | Referenced while examining the war overview after the drawing (found 2026-11-11); complete role not established |
 | `0x338bd0` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
-| `0x36a540` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
+| `0x36a540` | function | Calculate country expenses, reading the economy page when selected and open |
 | `0x5c3384` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x6bed3e` | code | Referenced while examining frames late at speed 5 (measured 2026-11-10); complete role not established |
 | `0x6e9f68` | code | a floating text's strings destroyed |
@@ -312,7 +325,7 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x81aa92` | code | Referenced while examining what the map's drawing writes for the next update (watched 2026-11-09); complete role not established |
 | `0x81aaa3` | code | Referenced while examining what the whole scenario set found (2026-11-09); complete role not established |
 | `0x81aab0` | code | Referenced while examining what the map's drawing writes for the next update (watched 2026-11-09); complete role not established |
-| `0x8208a0` | function | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
+| `0x8208a0` | function | Check whether any country page is open |
 | `0x821850` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x8218c0` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |
 | `0x8218dc` | code | Referenced while examining the crossings a late day reaches (found 2026-11-09); complete role not established |

@@ -3,7 +3,7 @@
 //! particular this never enables ordinary pages or a nested frame.
 use super::super::{current, generation};
 use crate::drawing::WORLD_EXECUTOR;
-use eu4_harmony_core_native::{hooked_memory, points::Point};
+use eu4_harmony_core_native::{hooked_memory, objects::gui::functions::GOVERNMENT_CULTURES, points::Point};
 use std::cell::Cell;
 
 const RETURN: usize = 0xf3344f;
@@ -13,7 +13,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xf33447, "48 8b cf e8 11 04 00 00", "initialize government controls during construction"),
         Point::keep(RETURN, "90 48 8b c7", "return the new government page"),
         Point::keep(0xf3467a, "48 ff 60 48", "tail call the first government refresh"),
-        Point::replace_hook(0xf37b30, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20", "scope the first government refresh", &INITIAL),
+        Point::replace_hook(GOVERNMENT_CULTURES, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20", "scope the first government refresh", &INITIAL),
     ]
 }
 

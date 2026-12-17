@@ -31,6 +31,7 @@ use crate::{
     native_gui::{self, Callback},
 };
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::objects::campaign::functions::{CLOSE_PANELS, OPEN_VIEW};
 use eu4_harmony_core_native::{
     game_text,
     hooks::Call,
@@ -59,14 +60,8 @@ pub(super) use lifecycle::Events as ReconcileEvents;
 pub const WINDOWS_FILE: &str = "interface/eu4harmony_windows.gui";
 pub const POPUPS_FILE: &str = "interface/eu4harmony_popups.gui";
 
-/// The idler's: close the views over the map, and every big panel.
+/// The idler's views over the map.
 const CLOSE_VIEWS: GameFunction<1> = GameFunction::at(0x818080);
-const CLOSE_PANELS: GameFunction<1> = GameFunction::at(0x80c6e0);
-/// The idler's opening of one of its views by number `(idler, view)`, which
-/// closes the others in a loop of its own, not through [`CLOSE_PANELS`]: the
-/// diplomacy view from a country's shield or the map
-/// (docs/game/interface/message-pop-up-actions.md §3).
-const OPEN_VIEW: usize = 0x820990;
 /// The idler's opening of the diplomacy view on a country `(idler, tag)`,
 /// as a click on one of the game's shields does
 /// (docs/game/interface/message-pop-up-actions.md §3).
@@ -499,7 +494,10 @@ pub fn session_ended() {
 /// The game closes its big panels, or opens one of its views: the extension
 /// windows that are big panels close too, but when the framework itself
 /// closes them to open one.
-fn panels_closing(_: &mut Call) {
+fn panels_closing(call: &mut Call) {
+    // A command can open a page directly. Take presentation ownership
+    // before the extension windows mutex, even during a nested open.
+    eu4_harmony_core_render::drawing::guard_panel_change(call);
     if !OPENING.load(Ordering::Relaxed) {
         with(|all| all.close_panels());
     }

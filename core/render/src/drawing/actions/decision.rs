@@ -1,5 +1,6 @@
 //! The view makes a row once and can leave it in place across many days.
 //! Its country's current random seed is then the wrong seed for this order.
+use super::{sending, Binding, Source};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
@@ -7,7 +8,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::{
-            functions::{SCOPE, SCOPE_DESTROY},
+            functions::{EVALUATE, SCOPE, SCOPE_DESTROY},
             globals::DECISIONS,
             Tag,
         },
@@ -35,10 +36,17 @@ const VECTORS: [usize; 3] = [0x68, 0x80, 0x98];
 const SCOPE_SIZE: usize = 0xd0;
 const FIND: GameFunction<2> = GameFunction::at(0x8e9f0);
 const POST: GameFunction<3> = GameFunction::at(0x488050);
+const ALLOW: usize = 0xa8;
+const POTENTIAL: usize = 0x30;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::observe(0x1062710, "48 89 5c 24 18 4c 89 4c 24 20 48 89 54 24 10", "build a decision row", 6, Some(begin), Some(built)),
+        Point::mid_hook(0x1062b38, "48 8d 97 00 03 00 00", "remember the decision's select button", &SELECT).uses(&[ROW_SCOPE]),
+        Point::keep(0x1062b3f, "e8 bc 56 b3 ff 49 8b 0f 4c 8b 81 80 00 00 00 0f b6 d0 49 8b cf 41 ff d0", "enable the decision button in r15"),
+        Point::keep(0x1062b31, "48 81 c1 a8 00 00 00", "decision allow trigger").uses(&[ALLOW]),
+        Point::keep(0x48782e, "48 8d 59 30 48 89 5c 24 60 48 8b cb e8 d1 1e 70 00 4c 8d 35 ca 07 7b 01 4c 89 33", "construct the decision potential trigger").uses(&[POTENTIAL]),
+        Point::keep(0x48a76b, "48 8b 5e 38 48 63 46 44", "decision potential children").uses(&[POTENTIAL + 8, POTENTIAL + 0x14]),
         Point::observe(0x1062ef0, "48 89 5c 24 08 57 48 83 ec 20", "destroy a decision row", 2, Some(retire), None),
         Point::replace_hook(0x1063660, "40 53 48 83 ec 20", "take a decision", &TAKE),
         Point::keep(0x106366e, "48 8b 93 f0 02 00 00 4c 8d 83 00 03 00 00 48 83 c4 20 5b e9 ca 49 42 ff", "the row's decision and scope")
@@ -97,6 +105,7 @@ impl CountryScope {
 }
 
 struct Order {
+    binding: Binding,
     key: Vec<u8>,
     scope: CountryScope,
 }
@@ -105,14 +114,31 @@ struct Order {
 struct Rows {
     generation: usize,
     entries: BTreeMap<usize, Arc<Order>>,
+    buttons: BTreeMap<usize, usize>,
 }
 
-static ROWS: Mutex<Rows> = Mutex::new(Rows { generation: 0, entries: BTreeMap::new() });
+static ROWS: Mutex<Rows> = Mutex::new(Rows { generation: 0, entries: BTreeMap::new(), buttons: BTreeMap::new() });
 
 fn begin(call: &mut Call) {
     let mut rows = ROWS.lock().unwrap();
     rows.entries.remove(&call.arg(0));
+    rows.buttons.remove(&call.arg(0));
     call.set_state(rows.generation);
+}
+
+// The constructor takes this path only for select_button. The other
+// listeners on a decision row toggle its notice or handle the info icon.
+mid_hook! {
+    SELECT(ctx) -> Check = 0x1062b3f => {
+        ctx.rdx = ctx.rdi + ROW_SCOPE;
+        if super::super::on_main() {
+            let mut rows = ROWS.lock().unwrap();
+            if rows.buttons.len() < 10_000 {
+                rows.buttons.insert(ctx.rdi, ctx.r15);
+            }
+        }
+        Exit::Check
+    }
 }
 
 fn built(call: &mut Call) {
@@ -137,7 +163,9 @@ fn built(call: &mut Call) {
 }
 
 fn retire(call: &mut Call) {
-    ROWS.lock().unwrap().entries.remove(&call.arg(0));
+    let mut rows = ROWS.lock().unwrap();
+    rows.entries.remove(&call.arg(0));
+    rows.buttons.remove(&call.arg(0));
 }
 
 pub(super) fn reset() {
@@ -168,7 +196,7 @@ fn read_row(m: &Memory, row: usize) -> Result<Option<Order>> {
     if key.is_empty() || key.contains(&0) {
         return Ok(None);
     }
-    Ok(Some(Order { key, scope }))
+    Ok(Some(Order { binding: Binding::new(), key, scope }))
 }
 
 replace_hook! {
@@ -199,6 +227,7 @@ impl Rows {
     fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.entries.clear();
+        self.buttons.clear();
     }
 
     fn lookup(&self, row: usize) -> Option<Decision> {
@@ -206,12 +235,34 @@ impl Rows {
     }
 }
 
+pub(super) fn bound(button: usize) -> Option<Binding> {
+    let rows = ROWS.lock().unwrap();
+    let (&row, _) = rows.buttons.iter().find(|&(_, &b)| b == button)?;
+    Some(rows.entries.get(&row)?.binding)
+}
+
+pub(super) fn post(m: &Memory, binding: Binding) -> Result<()> {
+    let (row, decision) = {
+        let rows = ROWS.lock().unwrap();
+        let (&row, order) = rows.entries.iter().find(|(_, o)| o.binding == binding).ok_or("decision retired")?;
+        (row, Decision(Arc::downgrade(order)))
+    };
+    sending(Source::Decision(row), || decision.send(m, true))
+}
+
 /// Rebuilding even at the same address revokes the old order.
 pub(super) struct Decision(Weak<Order>);
 
 impl Decision {
     pub(super) fn submit(self, m: &Memory) -> Result<()> {
+        self.send(m, false)
+    }
+
+    fn send(self, m: &Memory, queued: bool) -> Result<()> {
         let order = self.0.upgrade().ok_or("decision row retired")?;
+        if !queued && super::queue::pending_decision(order.binding) {
+            return Err("decision already submitted from this control".into());
+        }
         let database = m.ptr(m.at(DECISIONS))?;
         if database == 0 || player(m)? != Some(order.scope.country) {
             return Err("decision owner changed".into());
@@ -219,6 +270,24 @@ impl Decision {
         let definition = resolve(m, database, &order.key)?;
         if definition == 0 {
             return Err("decision no longer exists".into());
+        }
+        if queued {
+            // 0x48a6f0 shares one fresh scope between allow and potential.
+            // The predicates can write to it. Do not post that copy.
+            let mut storage = [0u64; SCOPE_SIZE / 8];
+            let scope = storage.as_mut_ptr() as usize;
+            SCOPE.call(m, [scope, order.scope.country.0 as usize, 0, order.scope.seed as usize])?;
+            let allowed = [ALLOW, POTENTIAL].into_iter().try_for_each(|offset| -> Result<()> {
+                if EVALUATE.call(m, [definition + offset, scope])? & 0xff == 0 {
+                    return Err("decision conditions changed".into());
+                }
+                Ok(())
+            });
+            SCOPE_DESTROY.call(m, [scope])?;
+            allowed?;
+            if !ROWS.lock().unwrap().entries.values().any(|current| Arc::ptr_eq(current, &order)) {
+                return Err("decision retired during validation".into());
+            }
         }
         // 0x488050 copies the scope before it posts. The native command
         // still checks allow and potential at execution, in that order.
@@ -296,6 +365,7 @@ mod tests {
     enum CallRecord {
         Find(Vec<u8>),
         Make { country: u64, province: u32, seed: u32 },
+        Check(usize),
         Post,
         Destroy,
     }
@@ -321,6 +391,59 @@ mod tests {
 
     extern "C" fn destroy(_: usize) {
         CALLS.with_borrow_mut(|calls| calls.push(CallRecord::Destroy));
+    }
+
+    extern "C" fn check(trigger: usize, _: usize) -> u8 {
+        CALLS.with_borrow_mut(|calls| calls.push(CallRecord::Check(trigger)));
+        unsafe { *(trigger as *const u8) }
+    }
+
+    #[test]
+    fn deferred_decisions_use_the_original_binding_and_validate_in_command_order() {
+        register_checked(&crate::drawing::tests::declared());
+        let world = Object::new(World::CLEARING + 1).u64(World::PLAYER, TAG).u64(World::MAP_MANAGER, 1);
+        let definition = Object::new(ALLOW + 1).u8(ALLOW, 1);
+        let image = Image::new();
+        image
+            .u64(WORLD, world.at() as u64)
+            .u64(DECISIONS, definition.at() as u64 + 1)
+            .function(FIND.rva(), find as *const ())
+            .function(SCOPE.rva(), make as *const ())
+            .function(EVALUATE.rva(), check as *const ())
+            .function(POST.rva(), post as *const ())
+            .function(SCOPE_DESTROY.rva(), destroy as *const ());
+        let m = image.memory();
+        let row = entry();
+        let rebind = || {
+            let order = bind(m, row.at()).unwrap().unwrap();
+            let mut rows = ROWS.lock().unwrap();
+            rows.entries.insert(row.at(), order);
+            rows.buttons.insert(row.at(), 55);
+        };
+        rebind();
+        let stale = bound(55).unwrap();
+        rebind();
+        let current = bound(55).unwrap();
+        assert!(super::post(m, stale).is_err());
+        assert!(CALLS.take().is_empty());
+        assert!(super::post(m, current).is_err());
+        let checks = || {
+            [
+                CallRecord::Find(b"qa_click".to_vec()),
+                CallRecord::Make { country: TAG, province: 0, seed: RANDOM },
+                CallRecord::Check(definition.at() + ALLOW),
+                CallRecord::Check(definition.at() + POTENTIAL),
+                CallRecord::Destroy,
+            ]
+        };
+        assert_eq!(CALLS.take(), checks());
+        definition.set(POTENTIAL, &[1]);
+        super::post(m, current).unwrap();
+        let calls = CALLS.take();
+        assert_eq!(calls[..5], checks());
+        assert_eq!(calls[5..], [CallRecord::Make { country: TAG, province: 0, seed: RANDOM }, CallRecord::Post, CallRecord::Destroy]);
+        reset();
+        assert!(super::post(m, current).is_err());
     }
 
     #[test]

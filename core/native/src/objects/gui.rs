@@ -18,6 +18,7 @@ pub mod globals {
 
 /// Classes, by vtable RVA.
 pub mod classes {
+    pub const GOVERNMENT_VIEW: usize = 0x1d41a48;
     pub const BUTTON: usize = 0x1d58218;
     /// What a window builds the button its definition names by `backGround`
     /// as: a button of its own input (`+0x48`, `0x1571570`) with a button's
@@ -77,6 +78,9 @@ pub mod manager {
 
 /// The scene, at [`manager::SCENE`].
 pub mod scene {
+    /// The scene embeds its first root. Each child stores its parent pointer.
+    pub const ROOT: usize = 0x110;
+    pub const PARENT: usize = 0x110;
     /// Current frame's prepared GUI draw-order node vector (`std::vector<Node*>`).
     pub const DRAW_LIST: usize = 0x298;
     /// The screen's width and height in GUI units, i32 each.
@@ -94,6 +98,8 @@ pub mod scene {
 
 /// What buttons and text boxes share.
 pub mod element {
+    /// An icon with this byte set stays hidden when its window opens.
+    pub const ICON_HIDDEN: usize = 0x1e1;
     /// A nonzero byte lets an unhandled wheel reach the map camera.
     pub const ALLOWS_WHEEL: usize = 0x8a;
     /// Nonzero once the element is marked dead, u8.
@@ -133,6 +139,8 @@ pub mod button {
     pub const MODIFIER: usize = 8;
     /// The bound index, e.g. the country shown by a shield.
     pub const INDEX: usize = 0x138;
+    /// Explicit sprite frame, independent of hover and press state.
+    pub const FRAME: usize = 0x270;
     /// Its click signal (see [`super::signal`]).
     pub const SIGNAL: usize = 0xc8;
     /// Whether it reports right clicks, u8, and the method that sets it.
@@ -202,8 +210,16 @@ pub mod events {
     pub const NEXT: usize = 0x60;
 }
 
+/// The country and tab selected in the diplomacy page.
+pub mod diplomacy_page {
+    pub const TARGET: usize = 0x138;
+    pub const TAB: usize = 0x9b8;
+}
+
 /// A window, [`classes::WINDOW`].
 pub mod window {
+    /// Container node in the GUI scene.
+    pub const NODE: usize = 0xa30;
     /// Its interface, [`super::classes::WINDOW_GUI`].
     pub const GUI: usize = 0x30;
     /// Whether it has been killed, u8 (set by `WINDOW_KILL`).
@@ -501,6 +517,8 @@ pub mod editor {
 pub mod functions {
     use crate::points::GameFunction;
 
+    pub const GOVERNMENT_CULTURES: GameFunction<1> = GameFunction::at(0xf37b30);
+    pub const GOVERNMENT_CONTROLS: GameFunction<1> = GameFunction::at(0xf35910);
     pub const FIND_BUTTON: GameFunction<2> = GameFunction::at(0x1548700);
     pub const FIND_TEXT: GameFunction<2> = GameFunction::at(0x1548d30);
     /// Move a game string into a text box and update its renderer.
@@ -582,6 +600,8 @@ use crate::points::Point;
 pub fn points() -> Vec<Point> {
     use self::{functions::*, globals::*, *};
     vec![
+        Point::keep(0x15464b0, "49 8b 86 30 0a 00 00 49 8d 4e 30 48 89 88 18 01 00 00", "window container GUI owner").uses(&[window::NODE, window::GUI, text_renderer::OWNER]),
+        Point::keep(0x14dd098, "49 8d 9e 10 01 00 00", "first GUI scene root").uses(&[scene::ROOT]),
         Point::keep(0x831005usize, "4c 8d b9 08 12 00 00 49 8b 17", "in-game idler event list").uses(&[super::InGameIdler::EVENTS]),
         Point::keep(0x109e83eusize, "48 8b 43 60 48 8b d8", "camera input event list next pointer").uses(&[events::NEXT]),
         Point::keep(TEXT_SET, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57", "text box setter"),
@@ -820,10 +840,10 @@ pub fn points() -> Vec<Point> {
         ),
         Point::method(list_box::ELEMENT_CLASS, element::INPUT, 0x1531e00, "list mouse input method"),
         // Their elements: frames, icons shown and hidden, flags.
-        Point::keep(BUTTON_FRAME, "89 91 70 02 00 00 48 8b 89 90 02 00 00 0f bf d2 48 8b 01 48 ff a0 a8 00", "button frame"),
+        Point::keep(BUTTON_FRAME, "89 91 70 02 00 00 48 8b 89 90 02 00 00 0f bf d2 48 8b 01 48 ff a0 a8 00", "button frame").uses(&[button::FRAME]),
         Point::keep(ICON_FRAMES[0], "48 8b 89 68 01 00 00 48 8b 01 48 ff a0 a8 00 00 00", "icon frame"),
         Point::keep(ICON_FRAMES[1], "40 53 48 83 ec 20 89 91 e4 01 00 00 48 8b d9", "icon box frame"),
-        Point::keep(ICON_SHOWS[0], "80 b9 e1 01 00 00 00 75 1f c6 81 c5 00 00 00 01", "icon show"),
+        Point::keep(ICON_SHOWS[0], "80 b9 e1 01 00 00 00 75 1f c6 81 c5 00 00 00 01", "icon show").uses(&[element::ICON_HIDDEN]),
         Point::keep(ICON_SHOWS[1], "c6 81 c5 00 00 00 01 48 8b 89 68 01 00 00", "icon box show"),
         Point::keep(ICON_HIDES[0], "c6 81 c5 00 00 00 00 c7 81 94 01 00 00 00 00 00", "icon hide"),
         Point::keep(ICON_HIDES[1], "c6 81 c5 00 00 00 00 48 8b 89 68 01 00 00", "icon box hide"),

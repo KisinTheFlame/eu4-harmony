@@ -17,19 +17,19 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 
-const BASE_INPUT: usize = 0x1592bd0;
-const BACKGROUND_INPUT: usize = 0x1571570;
-const EDIT_INPUT: usize = 0x1534190;
-const WINDOW_INPUT: usize = 0x1546a50;
+pub(in super::super) const BASE_INPUT: usize = 0x1592bd0;
+pub(in super::super) const BACKGROUND_INPUT: usize = 0x1571570;
+pub(in super::super) const EDIT_INPUT: usize = 0x1534190;
+pub(in super::super) const WINDOW_INPUT: usize = 0x1546a50;
 const WINDOW_WHEEL: usize = 0x108;
 const CAPTURE_METHOD: usize = 0x15529a0;
 const CAPTURE_SLOT: usize = 0x18;
 const CAPTURE: usize = 0x8c;
-const STATE_METHOD: usize = 0x1148250;
-const STATE_SLOT: usize = 0x258;
-const DISABLED_CAPTURE: usize = 0x12c;
-const INPUT_FILTER: usize = 0x140;
-const BUTTON_PARENT: usize = 0x228;
+pub(in super::super) const STATE_METHOD: usize = 0x1148250;
+pub(in super::super) const STATE_SLOT: usize = 0x258;
+pub(in super::super) const DISABLED_CAPTURE: usize = 0x12c;
+pub(in super::super) const INPUT_FILTER: usize = 0x140;
+pub(in super::super) const BUTTON_PARENT: usize = 0x228;
 const WHEEL_WITH_SENDER: usize = 0x78;
 const WHEEL: usize = 0x80;
 const FORWARD_WITH_SENDER: usize = 0x836080;
@@ -106,7 +106,7 @@ fn silent_wheel(m: &Memory, owner: usize) -> Result<bool> {
     Ok(node == 0)
 }
 
-fn uncaptured(m: &Memory, owner: usize) -> Result<bool> {
+pub(in super::super) fn uncaptured(m: &Memory, owner: usize) -> Result<bool> {
     Ok(m.vslot(owner, CAPTURE_SLOT)? == m.at(CAPTURE_METHOD) && m.u8(owner + CAPTURE)? == 0)
 }
 

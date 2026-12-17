@@ -32,7 +32,7 @@
 "0x8edc0" = { kind = "function", name = "localisation of two values", notes = ["game/countries/power-spending.md", "game/provinces/province-view.md"] }
 "0x8ee90" = { kind = "function", name = "localisation value destructor", notes = ["game/countries/power-spending.md"] }
 "0x8f440" = { kind = "leaf", name = "a leader is one", notes = ["game/countries/advisors.md", "game/countries/names.md", "game/countries/subjects.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/message-pop-up-actions.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md", "game/military/armies.md", "game/provinces/province-view.md", "game/provinces/religion.md", "game/provinces/trade.md", "game/scripts/scripts.md"] }
-"0x8f450" = { kind = "leaf", name = "answers no", notes = ["game/countries/advisors.md", "game/countries/names.md", "game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/military/armies.md", "game/military/recruiting.md", "game/scripts/commands.md", "game/scripts/scripts.md"] }
+"0x8f450" = { kind = "leaf", name = "answers no", notes = ["game/countries/advisors.md", "game/countries/names.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/military/armies.md", "game/military/recruiting.md", "game/scripts/commands.md", "game/scripts/scripts.md"] }
 "0x8f480" = { kind = "leaf", name = "no task kind", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/interface/stream-formatting.md", "game/interface/window-input-refresh.md", "game/military/units.md"] }
 "0x8f670" = { kind = "leaf", name = "localisation value constructor", notes = ["game/countries/power-spending.md"] }
 "0x8fa80" = { kind = "function", name = "string insertion into a stream", notes = ["game/interface/gui-drawing.md", "game/interface/stream-formatting.md"] }
@@ -397,7 +397,8 @@
 "0x11b70b" = { kind = "code", notes = ["game/countries/advisors.md"] }
 "0x11dc00" = { kind = "function", notes = ["game/ai/ai.md"] }
 "0x11eda0" = { kind = "function", notes = ["game/military/recruiting.md"] }
-"0x122790" = { kind = "function", notes = ["game/ai/ai.md", "game/day/monthly-update.md"] }
+"0x122790" = { kind = "function", name = "update the monthly AI budget", notes = ["game/ai/ai.md", "game/day/monthly-update.md", "game/interface/frame-lifecycle.md"] }
+"0x1228ae" = { kind = "code", name = "calculate expenses for the monthly AI budget", notes = ["game/interface/frame-lifecycle.md"] }
 "0x124150" = { kind = "function", name = "countries gathered freed", notes = ["game/diplomacy/diplomacy.md"] }
 "0x129270" = { kind = "leaf", name = "army panel army", notes = ["game/interface/interface-bindings.md"] }
 "0x1292e0" = { kind = "function", name = "test the country's neighbor bit for a tag", notes = ["game/interface/diplomatic-opinions.md"] }
@@ -685,6 +686,7 @@
 "0x205c94" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x205ca0" = { kind = "code", notes = ["game/program/localisation-loading.md"] }
 "0x205ca5" = { kind = "code", notes = ["game/program/loading.md"] }
+"0x205ef4" = { kind = "code", name = "enable button menu dismissal on mouse release at startup", notes = ["game/interface/window-activation.md"] }
 "0x206060" = { kind = "function", notes = ["game/program/startup.md"] }
 "0x2060f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x206260" = { kind = "function", name = "the main menu's part", notes = ["game/program/loading.md"] }
@@ -858,6 +860,7 @@
 "0x264fb0" = { kind = "function", name = "takes expelled minorities", notes = ["game/diplomacy/envoys.md"] }
 "0x264ff0" = { kind = "function", name = "may expel the minority", notes = ["game/diplomacy/envoys.md"] }
 "0x2660e0" = { kind = "function", notes = ["game/military/leaders.md", "game/scripts/commands.md"] }
+"0x267acc" = { kind = "leaf", name = "dispatch a page close through slot 0x68", notes = ["game/interface/window-construction.md"] }
 "0x267b40" = { kind = "leaf", name = "unit type name", notes = ["game/provinces/provinces.md"] }
 "0x267df0" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x267e20" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
@@ -914,6 +917,7 @@
 "0x277310" = { kind = "function", notes = ["game/countries/achievements.md", "game/day/time.md", "game/interface/main-menu.md"] }
 "0x277570" = { kind = "function", notes = ["game/countries/achievements.md", "game/interface/frame-lifecycle.md"] }
 "0x2788be" = { kind = "code", notes = ["game/countries/achievements.md"] }
+"0x278b24" = { kind = "code", name = "refresh the country tabs after a controller change", notes = ["game/interface/frame-lifecycle.md"] }
 "0x279310" = { kind = "function", notes = ["game/program/save-transfer-copy.md"] }
 "0x279405" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
 "0x279435" = { kind = "code", notes = ["game/program/save-transfer-copy.md"] }
@@ -1004,7 +1008,8 @@
 "0x2ab380" = { kind = "function", notes = ["game/countries/subjects.md"] }
 "0x2ab780" = { kind = "function", notes = ["game/countries/subjects.md"] }
 "0x2ad400" = { kind = "function", notes = ["game/countries/subjects.md"] }
-"0x2ae680" = { kind = "function", notes = ["game/provinces/religion.md"] }
+"0x2ae680" = { kind = "function", name = "execute a religious reform", notes = ["game/interface/frame-lifecycle.md", "game/provinces/religion.md"] }
+"0x2af1ec" = { kind = "code", name = "open page one during religious reform", notes = ["game/interface/frame-lifecycle.md"] }
 "0x2af4b0" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x2af581" = { kind = "code", name = "reform sponsor's valid byte", notes = ["game/provinces/religion.md"] }
 "0x2b1740" = { kind = "leaf", notes = ["game/countries/power-spending.md"] }
@@ -1045,7 +1050,8 @@
 "0x2bfdad" = { kind = "leaf", name = "government mechanic states", notes = ["game/countries/government.md"] }
 "0x2bfddb" = { kind = "leaf", name = "mechanic interactions", notes = ["game/countries/government.md"] }
 "0x2c052b" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x2c0800" = { kind = "function", notes = ["game/countries/government.md"] }
+"0x2c0800" = { kind = "function", name = "execute a government reform", notes = ["game/countries/government.md", "game/interface/frame-lifecycle.md"] }
+"0x2c0a08" = { kind = "code", name = "refresh the tabs after a government reform", notes = ["game/interface/frame-lifecycle.md"] }
 "0x2c0b80" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x2c12c0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x2c16e0" = { kind = "function", notes = ["game/countries/government.md"] }
@@ -1250,6 +1256,7 @@
 "0x33b600" = { kind = "function", name = "may go bankrupt", notes = ["game/countries/power-spending.md"] }
 "0x33cd50" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0x33cdd0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
+"0x33ce40" = { kind = "leaf", name = "read the country's war taxes flag", notes = ["game/countries/power-spending.md"] }
 "0x33ce70" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0x33d6c0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x33e060" = { kind = "function", name = "may take a loan", notes = ["game/countries/power-spending.md"] }
@@ -1330,7 +1337,10 @@
 "0x3663b0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x367390" = { kind = "function", notes = ["game/diplomacy/dependency-teardown.md"] }
 "0x368560" = { kind = "function", notes = ["game/interface/diplomatic-opinions.md", "game/military/army-checks-in-searches.md", "game/military/units.md"] }
-"0x36a540" = { kind = "function", notes = ["game/day/monthly-update.md", "game/interface/alerts.md", "game/interface/frame-lifecycle.md"] }
+"0x36a540" = { kind = "function", name = "calculate country expenses", notes = ["game/day/monthly-update.md", "game/interface/alerts.md", "game/interface/frame-lifecycle.md"] }
+"0x36a63c" = { kind = "code", name = "check open pages before calculating expenses", notes = ["game/interface/frame-lifecycle.md"] }
+"0x36a658" = { kind = "code", name = "copy maintenance costs from the economy page", notes = ["game/interface/frame-lifecycle.md"] }
+"0x36a679" = { kind = "code", name = "finish copying the economy page costs", notes = ["game/interface/frame-lifecycle.md"] }
 "0x36a6ae" = { kind = "code", notes = ["game/diplomacy/envoys.md"] }
 "0x36dfa0" = { kind = "function", name = "secondary religion candidates", notes = ["game/provinces/religion.md"] }
 "0x36e300" = { kind = "function", notes = ["game/provinces/tolerance-in-a-province.md"] }
@@ -1426,7 +1436,7 @@
 "0x3db150" = { kind = "function", notes = ["game/countries/countries.md", "game/countries/power-spending.md"] }
 "0x3db184" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0x3db1e0" = { kind = "code", notes = ["game/countries/countries.md"] }
-"0x3db490" = { kind = "function", name = "national focus may change", notes = ["game/countries/countries.md", "game/countries/power-spending.md"] }
+"0x3db490" = { kind = "function", name = "national focus may change", notes = ["game/countries/countries.md", "game/countries/power-spending.md", "game/interface/court-and-government.md"] }
 "0x3db4b3" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0x3db4bf" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0x3dbce0" = { kind = "function", name = "transfer occupation check", notes = ["game/diplomacy/peace.md"] }
@@ -1596,6 +1606,7 @@
 "0x47f380" = { kind = "function", notes = ["game/interface/search.md"] }
 "0x481f90" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x4877d0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
+"0x48782e" = { kind = "code", name = "construct the potential trigger in a decision", notes = ["game/scripts/triggers.md"] }
 "0x487cc0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x488050" = { kind = "function", name = "post a decision with its scope", notes = ["game/countries/government.md", "game/scripts/triggers.md"] }
 "0x4880a4" = { kind = "code", name = "get the decision key for the command", notes = ["game/scripts/triggers.md"] }
@@ -1607,6 +1618,8 @@
 "0x48a246" = { kind = "code", name = "request a ledger refresh after a decision", notes = ["game/interface/frame-lifecycle.md"] }
 "0x48a6f0" = { kind = "function", name = "recheck the decision's allow and potential", notes = ["game/scripts/triggers.md"] }
 "0x48a705" = { kind = "code", name = "copy the scope and look up the decision for validation", notes = ["game/scripts/triggers.md"] }
+"0x48a739" = { kind = "code", name = "read the decision allow triggers", notes = ["game/scripts/triggers.md"] }
+"0x48a76b" = { kind = "code", name = "read the decision potential triggers", notes = ["game/scripts/triggers.md"] }
 "0x48b300" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x48c940" = { kind = "function", notes = ["game/countries/subjects.md", "game/interface/map-drawing-reads.md", "game/program/startup.md"] }
 "0x4a19cb" = { kind = "code", notes = ["game/countries/power-spending.md"] }
@@ -1975,7 +1988,7 @@
 "0x6e9370" = { kind = "function", name = "check for a window dismissal before GUI dispatch", notes = ["game/interface/input.md"] }
 "0x6e9860" = { kind = "function", name = "a text floating on the map", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md", "game/program/world-interface-coupling.md"] }
 "0x6e9f68" = { kind = "code", name = "a floating text's strings destroyed", notes = ["game/interface/frame-lifecycle.md"] }
-"0x6ea0b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/timeline.md"] }
+"0x6ea0b0" = { kind = "function", name = "schedule a color refresh for the current map mode", notes = ["game/interface/diplomatic-opinions.md", "game/interface/frame-lifecycle.md", "game/interface/timeline.md"] }
 "0x6ea0b9" = { kind = "code", notes = ["game/interface/timeline.md"] }
 "0x6ea0be" = { kind = "code", notes = ["game/interface/timeline.md"] }
 "0x6ea127" = { kind = "code", notes = ["game/interface/timeline.md"] }
@@ -2488,7 +2501,7 @@
 "0x80c5c0" = { kind = "function", name = "refresh province colors with the current mode and option", notes = ["game/provinces/map-modes.md"] }
 "0x80c5f5" = { kind = "code", notes = ["game/provinces/map-modes.md"] }
 "0x80c670" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
-"0x80c6e0" = { kind = "function", name = "closing the big panels", notes = ["game/interface/extension-windows.md", "game/interface/message-pop-up-actions.md"] }
+"0x80c6e0" = { kind = "function", name = "closing the big panels", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/message-pop-up-actions.md"] }
 "0x80c9f0" = { kind = "function", name = "laying out the panel button strip", notes = ["game/interface/drawing-boundaries.md", "game/interface/extension-windows.md", "game/interface/panel-entry-text.md"] }
 "0x80cdcb" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
 "0x80cdf2" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
@@ -2676,7 +2689,8 @@
 "0x81e8f0" = { kind = "function", notes = ["game/interface/alerts.md", "game/interface/extension-windows.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x81ec3e" = { kind = "code", name = "map manager's message icon holder destroyed", notes = ["game/interface/main-menu.md"] }
 "0x81ec4d" = { kind = "code", notes = ["game/interface/alerts.md"] }
-"0x81ecf0" = { kind = "function", name = "rebuild the country view pages", notes = ["game/interface/government-cultures.md", "game/interface/rendering-architecture.md", "game/interface/window-construction.md"] }
+"0x81ecf0" = { kind = "function", name = "rebuild the country view pages", notes = ["game/countries/power-spending.md", "game/interface/court-and-government.md", "game/interface/government-cultures.md", "game/interface/rendering-architecture.md", "game/interface/window-construction.md"] }
+"0x81ee3b" = { kind = "code", name = "store the economy page", notes = ["game/countries/power-spending.md"] }
 "0x81f020" = { kind = "function", name = "dispatch the in-game tooltip request", notes = ["game/interface/alerts.md", "game/interface/extension-windows.md", "game/interface/panel-entry-text.md"] }
 "0x81f089" = { kind = "code", name = "check the tooltip cursor against inclusive frame bounds", notes = ["game/interface/panel-entry-text.md"] }
 "0x81f0a9" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
@@ -2687,10 +2701,18 @@
 "0x81ffb0" = { kind = "function", notes = ["game/interface/window-construction.md"] }
 "0x82007a" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x82008f" = { kind = "code", notes = ["game/interface/main-menu.md"] }
-"0x8208a0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
-"0x820990" = { kind = "function", name = "opening one of the idler's views", notes = ["game/day/time.md", "game/interface/message-pop-up-actions.md"] }
-"0x821420" = { kind = "function", name = "opening the diplomacy view on a country", notes = ["game/interface/message-pop-up-actions.md"] }
+"0x8205e0" = { kind = "function", name = "toggle the country view", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-construction.md"] }
+"0x820645" = { kind = "code", name = "commit the selected page before closing", notes = ["game/countries/power-spending.md"] }
+"0x8208a0" = { kind = "function", name = "check whether any country page is open", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-construction.md"] }
+"0x820990" = { kind = "function", name = "opening one of the idler's views", notes = ["game/day/time.md", "game/interface/court-and-government.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-construction.md"] }
+"0x820aa4" = { kind = "code", name = "commit an open page before switching tabs", notes = ["game/countries/power-spending.md"] }
+"0x820ae6" = { kind = "code", name = "hide the shared page window", notes = ["game/interface/gui-drawing.md"] }
+"0x820c43" = { kind = "code", name = "call the incoming country page before raising its window", notes = ["game/interface/window-construction.md"] }
+"0x820c61" = { kind = "code", name = "bring the selected page forward", notes = ["game/interface/gui-drawing.md"] }
+"0x820ca3" = { kind = "code", name = "bring the last overlay forward", notes = ["game/interface/gui-drawing.md", "game/interface/window-construction.md"] }
+"0x821420" = { kind = "function", name = "opening the diplomacy view on a country", notes = ["game/interface/diplomatic-opinions.md", "game/interface/message-pop-up-actions.md"] }
 "0x8214e0" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
+"0x8217d0" = { kind = "function", name = "refresh the country view tabs", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/window-construction.md"] }
 "0x821850" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x8218c0" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x8218dc" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -2772,7 +2794,7 @@
 "0x8363d0" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
 "0x8363f0" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
 "0x836410" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
-"0x836430" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
+"0x836430" = { kind = "leaf", name = "forward a listener call through slot 0x10", notes = ["game/countries/power-spending.md", "game/interface/interface-bindings.md"] }
 "0x8364d0" = { kind = "function", name = "wheel callback with sender", notes = ["game/interface/interface-bindings.md", "game/interface/window-input-refresh.md"] }
 "0x8364f0" = { kind = "function", name = "wheel callback without sender", notes = ["game/interface/interface-bindings.md", "game/interface/window-input-refresh.md"] }
 "0x836510" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
@@ -3967,6 +3989,7 @@
 "0xb81870" = { kind = "function", name = "the map manager's tooltip", notes = ["game/interface/alerts.md", "game/interface/extension-windows.md", "game/interface/panel-entry-text.md"] }
 "0xb818c0" = { kind = "code", name = "check tutorial mode before selecting a tooltip", notes = ["game/interface/alerts.md"] }
 "0xb81978" = { kind = "code", name = "test whether the ledger takes tooltip priority", notes = ["game/interface/alerts.md"] }
+"0xb81fc1" = { kind = "code", name = "get the button menu for the map manager tooltip", notes = ["game/interface/window-activation.md"] }
 "0xb83a21" = { kind = "code", name = "check for an alert tooltip scope", notes = ["game/interface/alerts.md"] }
 "0xb86b81" = { kind = "code", name = "load the alert manager for the current hit", notes = ["game/interface/alerts.md"] }
 "0xb86b88" = { kind = "code", name = "ask the alert manager for a tooltip", notes = ["game/interface/alerts.md"] }
@@ -4573,16 +4596,34 @@
 "0xe9db4b" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0xea2000" = { kind = "code", notes = ["game/program/architecture.md"] }
 "0xeb1c70" = { kind = "function", notes = ["game/countries/power-spending.md"] }
-"0xeb4aa0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
+"0xeb2bf0" = { kind = "function", name = "construct the economy page", notes = ["game/countries/power-spending.md", "game/interface/window-construction.md"] }
+"0xeb3500" = { kind = "function", name = "bind the economy controls", notes = ["game/countries/power-spending.md"] }
+"0xeb3d00" = { kind = "function", name = "open the economy page", notes = ["game/countries/power-spending.md"] }
+"0xeb3d40" = { kind = "function", name = "open the economy page from another tab", notes = ["game/countries/power-spending.md"] }
+"0xeb3e50" = { kind = "leaf", name = "maintenance command thunk", notes = ["game/countries/power-spending.md"] }
+"0xeb3e60" = { kind = "function", name = "post the maintenance settings", notes = ["game/countries/power-spending.md"] }
+"0xeb4280" = { kind = "function", name = "update the economy balance and loans", notes = ["game/countries/power-spending.md"] }
+"0xeb4aa0" = { kind = "function", name = "price the maintenance sliders", notes = ["game/countries/power-spending.md", "game/diplomacy/envoys.md"] }
+"0xeb7840" = { kind = "function", name = "seed maintenance costs", notes = ["game/countries/power-spending.md"] }
 "0xeb78bf" = { kind = "code", name = "colonial upkeep factor", notes = ["game/diplomacy/envoys.md"] }
 "0xeb78c6" = { kind = "code", notes = ["game/diplomacy/envoys.md"] }
+"0xeb7cb0" = { kind = "function", name = "refresh the economy rows and controls", notes = ["game/countries/power-spending.md"] }
+"0xec0691" = { kind = "code", name = "read war taxes for the economy button frame", notes = ["game/countries/power-spending.md"] }
+"0xec06ab" = { kind = "code", name = "find the war taxes button and set its frame", notes = ["game/countries/power-spending.md"] }
+"0xec0dd0" = { kind = "function", name = "open the bank loan confirmation", notes = ["game/countries/power-spending.md"] }
+"0xec1560" = { kind = "function", name = "toggle war taxes", notes = ["game/countries/power-spending.md"] }
+"0xec1714" = { kind = "code", name = "look up the player for war taxes", notes = ["game/countries/power-spending.md"] }
+"0xec1724" = { kind = "code", name = "check the current war taxes setting", notes = ["game/countries/power-spending.md"] }
 "0xec1740" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xec17cb" = { kind = "code", notes = ["game/countries/power-spending.md"] }
-"0xec1aa0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
+"0xec1856" = { kind = "code", name = "post the war taxes command", notes = ["game/countries/power-spending.md"] }
+"0xec1aa0" = { kind = "function", name = "economy page tooltip", notes = ["game/countries/power-spending.md"] }
 "0xec28ad" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xec3440" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xec368d" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xec3e9d" = { kind = "code", notes = ["game/countries/power-spending.md"] }
+"0xec4c50" = { kind = "function", name = "construct the bank loan confirmation", notes = ["game/countries/power-spending.md"] }
+"0xec5fe0" = { kind = "function", name = "forward a slider value", notes = ["game/countries/power-spending.md"] }
 "0xec8c80" = { kind = "function", notes = ["game/countries/advisors.md"] }
 "0xec9440" = { kind = "function", notes = ["game/countries/advisors.md"] }
 "0xec9be0" = { kind = "function", notes = ["game/countries/advisors.md"] }
@@ -4592,9 +4633,13 @@
 "0xecfd20" = { kind = "function", name = "court personality slot tooltip", notes = ["game/countries/names.md"] }
 "0xecfde2" = { kind = "code", notes = ["game/countries/names.md"] }
 "0xed0400" = { kind = "function", notes = ["game/countries/names.md"] }
-"0xed26c0" = { kind = "function", notes = ["game/countries/names.md"] }
+"0xed0a10" = { kind = "function", name = "construct the country court view", notes = ["game/interface/court-and-government.md", "game/interface/window-construction.md"] }
+"0xed1090" = { kind = "function", name = "bind the court controls", notes = ["game/interface/court-and-government.md"] }
+"0xed17a0" = { kind = "function", name = "open the court page", notes = ["game/interface/court-and-government.md"] }
+"0xed1ad0" = { kind = "function", name = "update court controls and action availability", notes = ["game/interface/court-and-government.md"] }
+"0xed26c0" = { kind = "function", name = "refresh a court personality list", notes = ["game/countries/names.md", "game/interface/court-and-government.md"] }
 "0xed2847" = { kind = "code", notes = ["game/countries/names.md"] }
-"0xed2be0" = { kind = "function", notes = ["game/countries/names.md", "game/countries/power-spending.md"] }
+"0xed2be0" = { kind = "function", name = "refresh the ruling family and national focus", notes = ["game/countries/names.md", "game/countries/power-spending.md", "game/interface/court-and-government.md"] }
 "0xed65f0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0xed666c" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xed6860" = { kind = "function", notes = ["game/countries/power-spending.md"] }
@@ -4612,6 +4657,9 @@
 "0xee4685" = { kind = "code", notes = ["game/diplomacy/diplomacy.md"] }
 "0xee633b" = { kind = "code", name = "declare war window gathers", notes = ["game/diplomacy/diplomacy.md"] }
 "0xee6550" = { kind = "code", name = "declare war window allies", notes = ["game/diplomacy/diplomacy.md"] }
+"0xee6830" = { kind = "function", name = "construct the war cost confirmation", notes = ["game/diplomacy/diplomacy.md"] }
+"0xee6a10" = { kind = "function", name = "accept the war cost confirmation", notes = ["game/diplomacy/diplomacy.md"] }
+"0xee6a50" = { kind = "function", name = "cancel the war cost confirmation", notes = ["game/diplomacy/diplomacy.md"] }
 "0xee6ac0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md"] }
 "0xee7780" = { kind = "function", name = "check costs before declaring war", notes = ["game/diplomacy/diplomacy.md"] }
 "0xef1af0" = { kind = "function", name = "construct a countryactionentry row", notes = ["game/interface/diplomatic-opinions.md"] }
@@ -4634,7 +4682,10 @@
 "0xef4560" = { kind = "function", name = "diplomatic opinion row hover", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef6b23" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0xef79cf" = { kind = "code", notes = ["game/interface/main-menu.md"] }
-"0xefa000" = { kind = "function", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef7b20" = { kind = "function", name = "construct the diplomacy page", notes = ["game/interface/diplomatic-opinions.md", "game/interface/window-construction.md"] }
+"0xef8bb0" = { kind = "function", name = "initialize the diplomacy page target", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefa000" = { kind = "function", name = "update diplomacy page details", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc048" = { kind = "code", name = "reselect the diplomacy target", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc090" = { kind = "function", name = "diplomacy country list refresh and filter", notes = ["game/interface/diplomatic-opinions.md", "game/interface/search.md"] }
 "0xefc182" = { kind = "code", name = "select the viewer for diplomatic opinions", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc209" = { kind = "code", name = "initialize the opinion candidate range", notes = ["game/interface/diplomatic-opinions.md"] }
@@ -4644,23 +4695,35 @@
 "0xefc394" = { kind = "code", notes = ["game/interface/search.md"] }
 "0xefc4f8" = { kind = "code", name = "save the candidate tag during hostile filtering", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc5e1" = { kind = "code", name = "select a reused or new opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc6c4" = { kind = "code", name = "install the diplomatic opinion row and list entry tables", notes = ["game/interface/window-activation.md"] }
 "0xefc745" = { kind = "code", name = "bind a new diplomatic opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc767" = { kind = "code", name = "advance the opinion candidate cursor", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc78a" = { kind = "code", name = "remove surplus opinion rows", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xefc826" = { kind = "code", notes = ["game/interface/diplomatic-opinions.md"] }
-"0xefd450" = { kind = "function", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefc88d" = { kind = "code", name = "hide refreshed opinions when the page is closed", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xefd450" = { kind = "function", name = "refresh diplomacy page contents", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xf002c0" = { kind = "function", name = "open the diplomacy page", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xf004a0" = { kind = "function", name = "switch to the diplomacy page", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xf006e0" = { kind = "function", name = "close the diplomacy page", notes = ["game/interface/diplomatic-opinions.md", "game/interface/window-construction.md"] }
+"0xf00840" = { kind = "function", name = "switch away from the diplomacy page", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xf00980" = { kind = "function", name = "show the opinion controls", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf01870" = { kind = "function", name = "set the selected country in the diplomacy view", notes = ["game/interface/diplomatic-opinions.md", "game/interface/message-pop-up-actions.md"] }
-"0xf01dc0" = { kind = "function", notes = ["game/day/country-daily-update.md"] }
+"0xf01dc0" = { kind = "function", name = "refresh the relations list", notes = ["game/day/country-daily-update.md", "game/interface/diplomatic-opinions.md"] }
 "0xf01df3" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
-"0xf01e09" = { kind = "code", notes = ["game/day/country-daily-update.md"] }
+"0xf01e09" = { kind = "code", name = "consume the country and page relation flags", notes = ["game/day/country-daily-update.md", "game/interface/diplomatic-opinions.md"] }
 "0xf0acd0" = { kind = "function", notes = ["game/diplomacy/diplomacy.md", "game/diplomacy/peace.md"] }
 "0xf0afb6" = { kind = "code", notes = ["game/diplomacy/peace.md"] }
 "0xf0bdc0" = { kind = "function", name = "refresh the selected diplomacy tab", notes = ["game/diplomacy/diplomacy.md", "game/interface/diplomatic-opinions.md"] }
 "0xf0be63" = { kind = "code", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf0c105" = { kind = "code", notes = ["game/diplomacy/diplomacy.md"] }
+"0xf0c8f2" = { kind = "code", name = "store the diplomatic group selection", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf0d9b0" = { kind = "function", name = "refresh diplomacy after sending an action", notes = ["game/diplomacy/diplomacy.md"] }
+"0xf0dcb0" = { kind = "function", name = "update the layout of the diplomacy page", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf0e2a0" = { kind = "function", name = "handle diplomatic opinion sort and filter changes", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf15c30" = { kind = "function", notes = ["game/interface/message-pop-up-actions.md"] }
+"0xf15e00" = { kind = "function", name = "update diplomatic action and opinion rows", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xf15ed0" = { kind = "code", name = "first diplomatic action row", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xf15ef5" = { kind = "code", name = "update diplomatic opinion rows", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf160d0" = { kind = "function", name = "handle edits to the diplomatic opinion search", notes = ["game/interface/diplomatic-opinions.md", "game/interface/search.md"] }
 "0xf16166" = { kind = "code", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xf1bb20" = { kind = "function", name = "sort diplomatic opinion rows by descending country name", notes = ["game/interface/diplomatic-opinions.md"] }
@@ -4693,27 +4756,29 @@
 "0xf30350" = { kind = "function", name = "confirm demoting a culture", notes = ["game/interface/government-cultures.md"] }
 "0xf307f0" = { kind = "function", name = "construct an assimilation culture row", notes = ["game/interface/government-cultures.md"] }
 "0xf31540" = { kind = "function", name = "construct an assimilation culture group row", notes = ["game/interface/government-cultures.md"] }
-"0xf32d60" = { kind = "function", name = "construct the country government view", notes = ["game/interface/government-cultures.md"] }
+"0xf32d60" = { kind = "function", name = "construct the country government view", notes = ["game/interface/government-cultures.md", "game/interface/window-construction.md"] }
 "0xf33409" = { kind = "code", name = "zero the assimilation refresh value", notes = ["game/interface/government-cultures.md"] }
 "0xf3344a" = { kind = "code", name = "initialize the government controls", notes = ["game/interface/government-cultures.md"] }
 "0xf3344f" = { kind = "code", name = "resume the government page constructor", notes = ["game/interface/government-cultures.md"] }
 "0xf33470" = { kind = "function", name = "government view deleting destructor", notes = ["game/interface/main-menu.md"] }
-"0xf33860" = { kind = "function", name = "bind the government controls and refresh the page", notes = ["game/countries/power-spending.md", "game/interface/government-cultures.md"] }
+"0xf33860" = { kind = "function", name = "bind the government controls and refresh the page", notes = ["game/countries/power-spending.md", "game/interface/court-and-government.md", "game/interface/government-cultures.md"] }
 "0xf3467a" = { kind = "code", name = "tail call the first government page refresh", notes = ["game/interface/government-cultures.md"] }
 "0xf347b0" = { kind = "function", name = "assign the cached culture pointer array", notes = ["game/interface/government-cultures.md"] }
+"0xf34890" = { kind = "function", name = "open the government page", notes = ["game/interface/court-and-government.md"] }
 "0xf34fd0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
-"0xf35910" = { kind = "function", name = "update government controls and culture lists", notes = ["game/interface/government-cultures.md"] }
+"0xf35910" = { kind = "function", name = "update government controls and culture lists", notes = ["game/interface/court-and-government.md", "game/interface/government-cultures.md"] }
 "0xf35c60" = { kind = "code", name = "update an accepted culture row", notes = ["game/interface/government-cultures.md"] }
 "0xf35c69" = { kind = "code", name = "advance to the next accepted culture", notes = ["game/interface/government-cultures.md"] }
 "0xf35c90" = { kind = "code", name = "update a row of other cultures", notes = ["game/interface/government-cultures.md"] }
 "0xf35c99" = { kind = "code", name = "advance to the next other culture", notes = ["game/interface/government-cultures.md"] }
 "0xf37292" = { kind = "code", notes = ["game/interface/government-cultures.md"] }
-"0xf37b30" = { kind = "function", name = "refresh the primary culture label and visible lists", notes = ["game/interface/government-cultures.md"] }
+"0xf37b30" = { kind = "function", name = "refresh the primary culture label and visible lists", notes = ["game/interface/court-and-government.md", "game/interface/government-cultures.md"] }
 "0xf37e04" = { kind = "code", notes = ["game/interface/government-cultures.md"] }
 "0xf38260" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xf383ed" = { kind = "code", notes = ["game/countries/government.md"] }
+"0xf39590" = { kind = "function", name = "switch the government page background and culture lists", notes = ["game/interface/court-and-government.md"] }
 "0xf39980" = { kind = "function", name = "choose the government culture view", notes = ["game/interface/government-cultures.md"] }
-"0xf399e0" = { kind = "function", name = "refresh the accepted and other culture lists", notes = ["game/interface/government-cultures.md"] }
+"0xf399e0" = { kind = "function", name = "refresh the accepted and other culture lists", notes = ["game/interface/court-and-government.md", "game/interface/government-cultures.md"] }
 "0xf39bee" = { kind = "code", notes = ["game/interface/government-cultures.md"] }
 "0xf39f13" = { kind = "code", notes = ["game/interface/government-cultures.md"] }
 "0xf39fe0" = { kind = "function", name = "rebuild a changed government culture list", notes = ["game/interface/government-cultures.md"] }
@@ -4880,6 +4945,9 @@
 "0x1051fd0" = { kind = "function", notes = ["game/military/discipline.md"] }
 "0x1053a9f" = { kind = "code", notes = ["game/military/discipline.md"] }
 "0x1053abc" = { kind = "code", notes = ["game/military/discipline.md"] }
+"0x1054610" = { kind = "function", name = "construct a country page", notes = ["game/interface/window-construction.md"] }
+"0x10547a0" = { kind = "function", name = "close the active country page", notes = ["game/interface/window-construction.md"] }
+"0x1054840" = { kind = "function", name = "refresh a country page before showing it", notes = ["game/interface/court-and-government.md", "game/interface/gui-drawing.md"] }
 "0x1054a20" = { kind = "function", name = "check panel root visibility and slide state", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10555ae" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x1056d90" = { kind = "function", name = "reform chooser deleting destructor", notes = ["game/interface/main-menu.md"] }
@@ -4891,6 +4959,9 @@
 "0x105c3cb" = { kind = "code", notes = ["game/scripts/triggers.md"] }
 "0x105cec0" = { kind = "code", notes = ["game/countries/government.md"] }
 "0x1062710" = { kind = "function", name = "construct a decision row", notes = ["game/scripts/triggers.md"] }
+"0x1062b31" = { kind = "code", name = "locate decision allow triggers", notes = ["game/scripts/triggers.md"] }
+"0x1062b38" = { kind = "code", name = "supply the scope of the decision row", notes = ["game/scripts/triggers.md"] }
+"0x1062b3f" = { kind = "code", name = "evaluate the decision allow triggers", notes = ["game/scripts/triggers.md"] }
 "0x1062ef0" = { kind = "function", name = "destroy a decision row", notes = ["game/scripts/triggers.md"] }
 "0x1063020" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x10632c4" = { kind = "code", notes = ["game/scripts/triggers.md"] }
@@ -5196,10 +5267,11 @@
 "0x10bb8ad" = { kind = "code", name = "advance past a visible event option", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bb8c8" = { kind = "code", name = "advance past a hidden event option", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bbeb0" = { kind = "function", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bbffb" = { kind = "code", name = "check the last day to answer a pending event", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bc220" = { kind = "function", name = "handle a click on an event option", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bc2b9" = { kind = "code", name = "send the chosen event option", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bc2d0" = { kind = "function", name = "event option chosen", notes = ["game/diplomacy/questions-and-offers.md"] }
-"0x10bc580" = { kind = "function", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc580" = { kind = "function", name = "send the automatic answer to an expired event", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bc860" = { kind = "function", name = "event text", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10c22c0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10c3a70" = { kind = "function", notes = ["game/countries/power-spending.md"] }
@@ -6004,6 +6076,7 @@
 "0x139d9bb" = { kind = "code", name = "reform's power", notes = ["game/provinces/religion.md"] }
 "0x139da22" = { kind = "code", name = "reform's index", notes = ["game/provinces/religion.md"] }
 "0x139fae0" = { kind = "function", notes = ["game/provinces/religion.md"] }
+"0x13a8d80" = { kind = "leaf", name = "store the sprite frame", notes = ["game/interface/gui-drawing.md"] }
 "0x13a8db0" = { kind = "function", name = "masked shield node deleting destructor", notes = ["game/interface/gui-drawing.md"] }
 "0x13a8df0" = { kind = "function", name = "construct a masked shield node", notes = ["game/interface/gui-drawing.md"] }
 "0x13a9090" = { kind = "function", name = "draw a masked shield node", notes = ["game/interface/gui-drawing.md"] }
@@ -6026,6 +6099,7 @@
 "0x13b177d" = { kind = "code", notes = ["game/military/sieges.md"] }
 "0x13b17f1" = { kind = "code", notes = ["game/military/sieges.md"] }
 "0x13b1865" = { kind = "code", notes = ["game/military/sieges.md"] }
+"0x13b54a0" = { kind = "function", name = "refresh government mechanics", notes = ["game/interface/court-and-government.md"] }
 "0x13b68e0" = { kind = "function", name = "start panel deleting destructor", notes = ["game/interface/main-menu.md"] }
 "0x13b6cc0" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x13b6d95" = { kind = "code", notes = ["game/countries/achievements.md"] }
@@ -6351,6 +6425,7 @@
 "0x149ad00" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/window-construction.md"] }
 "0x149ad60" = { kind = "function", notes = ["game/interface/window-construction.md"] }
 "0x149ade0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/window-construction.md"] }
+"0x149bd50" = { kind = "function", name = "update scripted window controls", notes = ["game/interface/court-and-government.md"] }
 "0x14a1ce0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x14a24e0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x14a6000" = { kind = "code", notes = ["game/program/architecture.md"] }
@@ -6438,8 +6513,10 @@
 "0x14c4470" = { kind = "function", notes = ["game/program/headless.md", "game/program/several-games.md", "game/program/startup.md"] }
 "0x14c4496" = { kind = "code", notes = ["game/program/headless.md", "game/program/several-games.md"] }
 "0x14c462d" = { kind = "code", notes = ["game/program/headless.md"] }
-"0x14c5810" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md"] }
+"0x14c5810" = { kind = "function", name = "update the GUI", notes = ["game/day/frame-scheduling.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md"] }
 "0x14c5a4d" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x14c5b0d" = { kind = "code", name = "get the button menu before updating the GUI manager", notes = ["game/interface/window-activation.md"] }
+"0x14c5b18" = { kind = "code", name = "update the button menu before the GUI manager", notes = ["game/interface/window-activation.md"] }
 "0x14c6220" = { kind = "function", notes = ["game/program/startup.md"] }
 "0x14c6290" = { kind = "function", notes = ["game/scripts/commands.md"] }
 "0x14c64d0" = { kind = "leaf", notes = ["game/scripts/commands.md"] }
@@ -6556,10 +6633,13 @@
 "0x14dd73d" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x14dd742" = { kind = "code", name = "second ordinary GUI draw-list return", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md"] }
 "0x14dd7a0" = { kind = "function", name = "walk GUI nodes into the draw list", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
+"0x14dd81f" = { kind = "code", name = "decide whether the GUI node needs a transform", notes = ["game/interface/gui-drawing.md"] }
+"0x14dd8aa" = { kind = "code", name = "check the GUI node before clipping and appending it", notes = ["game/interface/gui-drawing.md"] }
 "0x14dd8c2" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x14dd92d" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x14dd935" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
 "0x14dd972" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
+"0x14dda14" = { kind = "code", name = "finish a level of the GUI tree walk", notes = ["game/interface/gui-drawing.md"] }
 "0x14dda40" = { kind = "code", notes = ["game/interface/window-input-refresh.md"] }
 "0x14dda50" = { kind = "function", name = "collect GUI node hits in draw order", notes = ["game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
 "0x14ddb9a" = { kind = "code", notes = ["game/interface/gui-drawing.md"] }
@@ -6643,6 +6723,8 @@
 "0x14ea335" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14ea366" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14ea3d0" = { kind = "function", name = "dispatch one native mouse event", notes = ["game/interface/camera.md", "game/interface/extension-windows.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
+"0x14ea4bb" = { kind = "code", name = "check whether mouse release can dismiss the button menu", notes = ["game/interface/window-activation.md"] }
+"0x14ea4ef" = { kind = "code", name = "request button menu dismissal on mouse release", notes = ["game/interface/window-activation.md"] }
 "0x14ea538" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14ea56d" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14ea57d" = { kind = "code", notes = ["game/interface/window-activation.md"] }
@@ -6652,6 +6734,7 @@
 "0x14eac80" = { kind = "function", notes = ["game/interface/gui-loading.md", "game/interface/rendering-architecture.md"] }
 "0x14eb360" = { kind = "function", name = "register a gui element with the manager", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/message-button-drawing.md", "game/interface/window-construction.md", "game/interface/window-placement.md"] }
 "0x14eb4b0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
+"0x14eb6f0" = { kind = "function", name = "request button menu dismissal", notes = ["game/interface/window-activation.md"] }
 "0x14eb740" = { kind = "function", name = "check popup dismissal on release", notes = ["game/interface/camera.md", "game/interface/window-activation.md"] }
 "0x14eb7d0" = { kind = "function", name = "reading an interface file", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md"] }
 "0x14ec630" = { kind = "leaf", notes = ["game/interface/gui-loading.md"] }
@@ -6662,6 +6745,11 @@
 "0x14ed760" = { kind = "function", notes = ["game/program/world-interface-coupling.md"] }
 "0x14ee2b8" = { kind = "leaf", notes = ["game/interface/extension-windows.md"] }
 "0x14ee2d0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
+"0x14ee400" = { kind = "function", name = "position a button menu entry", notes = ["game/interface/window-activation.md"] }
+"0x14eea00" = { kind = "function", name = "update the button menu fade and visibility", notes = ["game/interface/window-activation.md"] }
+"0x14eea30" = { kind = "code", name = "pass the dismissal request to the child button menu", notes = ["game/interface/window-activation.md"] }
+"0x14eea37" = { kind = "code", name = "start closing the button menu and clear its dismissal request", notes = ["game/interface/window-activation.md"] }
+"0x14ef280" = { kind = "function", name = "find button menu text", notes = ["game/interface/window-activation.md"] }
 "0x14ef4a0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x14efec0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x14f09b0" = { kind = "function", name = "choose an entity attachment", notes = ["game/interface/map-drawing-reads.md"] }
@@ -6737,6 +6825,7 @@
 "0x152aaf0" = { kind = "function", name = "text box destructor", notes = ["game/interface/interface-bindings.md"] }
 "0x152ab70" = { kind = "function", name = "handle text-box input", notes = ["game/interface/panel-entry-text.md", "game/interface/window-activation.md"] }
 "0x152ac90" = { kind = "function", name = "show a text box", notes = ["game/interface/panel-entry-text.md", "game/provinces/province-view.md"] }
+"0x152ac96" = { kind = "code", name = "check whether the text box may show its renderer", notes = ["game/interface/gui-drawing.md"] }
 "0x152ad10" = { kind = "function", name = "hide a text box", notes = ["game/interface/interface-bindings.md", "game/interface/panel-entry-text.md", "game/provinces/province-view.md"] }
 "0x152ad90" = { kind = "function", name = "store text in a text box", notes = ["game/interface/diplomatic-opinions.md", "game/interface/frame-lifecycle.md"] }
 "0x152ae10" = { kind = "function", name = "text box setter", notes = ["game/interface/diplomatic-opinions.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/interface-bindings.md", "game/interface/panel-entry-text.md"] }
@@ -6913,7 +7002,7 @@
 "0x15464b0" = { kind = "code", notes = ["game/interface/window-placement.md"] }
 "0x15464bb" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
 "0x1546510" = { kind = "function", name = "window destructor", notes = ["game/interface/main-menu.md", "game/interface/window-construction.md", "game/interface/window-visibility.md"] }
-"0x1546560" = { kind = "function", name = "append a window graphics node to the first gui root", notes = ["game/interface/message-pop-up-actions.md"] }
+"0x1546560" = { kind = "function", name = "append a window graphics node to the first gui root", notes = ["game/interface/gui-drawing.md", "game/interface/message-pop-up-actions.md"] }
 "0x15465a0" = { kind = "function", name = "move a window container to its parent's end", notes = ["game/interface/extension-windows.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
 "0x15465f0" = { kind = "function", name = "move a window container to its parent's beginning", notes = ["game/interface/extension-windows.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
 "0x1546660" = { kind = "function", notes = ["game/interface/window-placement.md"] }
@@ -6922,27 +7011,28 @@
 "0x1546a30" = { kind = "leaf", notes = ["game/interface/extension-windows.md"] }
 "0x1546a50" = { kind = "function", name = "window wheel and input-catching handler", notes = ["game/interface/extension-windows.md", "game/interface/window-activation.md"] }
 "0x1546a5a" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
-"0x1546ac0" = { kind = "function", name = "window slide update", notes = ["game/interface/extension-windows.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
+"0x1546ac0" = { kind = "function", name = "window slide update", notes = ["game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x1546ce6" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x1546d50" = { kind = "function", name = "window slide to", notes = ["game/interface/extension-windows.md", "game/interface/main-menu.md"] }
 "0x1546e70" = { kind = "function", name = "check a child element's window bounds", notes = ["game/interface/gui-loading.md", "game/interface/message-button-drawing.md", "game/interface/window-construction.md"] }
 "0x1547170" = { kind = "function", name = "move a dragged window within screen bounds", notes = ["game/interface/extension-windows.md", "game/interface/window-input-refresh.md"] }
-"0x15472e0" = { kind = "function", name = "window position", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/window-input-refresh.md"] }
+"0x15472e0" = { kind = "function", name = "window position", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/window-input-refresh.md"] }
 "0x1547370" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
 "0x1547520" = { kind = "function", name = "window kill", notes = ["game/interface/extension-windows.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/interface/window-elements.md", "game/interface/window-visibility.md"] }
 "0x1547910" = { kind = "leaf", notes = ["game/interface/window-construction.md", "game/interface/window-visibility.md"] }
 "0x1547a50" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/main-menu.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
 "0x1547a75" = { kind = "code", notes = ["game/interface/window-visibility.md"] }
-"0x1547b00" = { kind = "function", name = "window hide", notes = ["game/interface/extension-windows.md", "game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/interface/window-visibility.md"] }
+"0x1547b00" = { kind = "function", name = "window hide", notes = ["game/interface/court-and-government.md", "game/interface/extension-windows.md", "game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/interface/window-visibility.md"] }
 "0x1547b1a" = { kind = "code", notes = ["game/interface/window-visibility.md"] }
 "0x1547c00" = { kind = "function", name = "window slide hide", notes = ["game/interface/main-menu.md"] }
 "0x1547c60" = { kind = "function", notes = ["game/interface/window-construction.md"] }
-"0x1547cc0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
+"0x1547cc0" = { kind = "function", name = "show a window without visiting child controls", notes = ["game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
 "0x1547cef" = { kind = "code", name = "window background", notes = ["game/interface/extension-windows.md"] }
 "0x1547d0b" = { kind = "code", notes = ["game/interface/window-visibility.md"] }
-"0x1547d90" = { kind = "function", name = "window show", notes = ["game/interface/extension-windows.md", "game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-construction.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
+"0x1547d90" = { kind = "function", name = "window show", notes = ["game/interface/court-and-government.md", "game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-construction.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
 "0x1547de9" = { kind = "code", notes = ["game/interface/window-visibility.md"] }
-"0x1547e70" = { kind = "function", name = "window slide show", notes = ["game/interface/main-menu.md"] }
+"0x1547e05" = { kind = "code", name = "visit the window elements to show them", notes = ["game/interface/gui-drawing.md"] }
+"0x1547e70" = { kind = "function", name = "window slide show", notes = ["game/interface/gui-drawing.md", "game/interface/main-menu.md"] }
 "0x1547ec0" = { kind = "function", notes = ["game/interface/window-construction.md"] }
 "0x1547f10" = { kind = "function", name = "move a named window child to the end", notes = ["game/interface/extension-windows.md", "game/interface/window-ordering.md", "game/interface/window-placement.md"] }
 "0x1547f53" = { kind = "code", notes = ["game/interface/window-placement.md"] }
@@ -6960,6 +7050,7 @@
 "0x1548761" = { kind = "code", name = "search the second window button array", notes = ["game/interface/alerts.md"] }
 "0x1548785" = { kind = "code", name = "search the third window button array", notes = ["game/interface/alerts.md"] }
 "0x15487a9" = { kind = "code", name = "report a missing window button", notes = ["game/interface/alerts.md"] }
+"0x1548920" = { kind = "leaf", name = "find an optional window button by name", notes = ["game/interface/window-input-refresh.md"] }
 "0x1548d30" = { kind = "function", name = "window text box by name", notes = ["game/interface/interface-bindings.md", "game/interface/window-construction.md"] }
 "0x1549070" = { kind = "function", name = "window edit box by name", notes = ["game/provinces/province-view.md"] }
 "0x15492e0" = { kind = "function", name = "window icon by name", notes = ["game/interface/interface-bindings.md", "game/interface/window-construction.md", "game/interface/window-elements.md"] }
@@ -6978,10 +7069,11 @@
 "0x154dd30" = { kind = "function", notes = ["game/interface/window-visibility.md"] }
 "0x154e2f0" = { kind = "function", notes = ["game/interface/window-ordering.md"] }
 "0x154e4a0" = { kind = "function", name = "move a window to the second scene tree", notes = ["game/interface/window-ordering.md"] }
-"0x154e500" = { kind = "function", name = "apply a window operation to its element groups", notes = ["game/interface/extension-windows.md", "game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
+"0x154e500" = { kind = "function", name = "apply a window operation to its element groups", notes = ["game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-ordering.md", "game/interface/window-visibility.md"] }
 "0x154e580" = { kind = "code", notes = ["game/interface/message-button-drawing.md"] }
 "0x154ed50" = { kind = "function", name = "access a subwindow table entry by name", notes = ["game/interface/window-ordering.md"] }
-"0x154f650" = { kind = "function", name = "find an element in parallel name and pointer arrays", notes = ["game/interface/alerts.md", "game/interface/window-ordering.md"] }
+"0x154f620" = { kind = "leaf", name = "smoothstep", notes = ["game/interface/gui-drawing.md"] }
+"0x154f650" = { kind = "function", name = "find an element in parallel name and pointer arrays", notes = ["game/interface/alerts.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
 "0x154f697" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15503cc" = { kind = "leaf", notes = ["game/interface/window-construction.md"] }
 "0x15503f0" = { kind = "function", name = "ASCII lowercase buffer in place", notes = ["game/interface/search.md"] }
@@ -6999,11 +7091,11 @@
 "0x1550af0" = { kind = "leaf", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
 "0x1550b00" = { kind = "leaf", name = "set text node visual state", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1550b20" = { kind = "leaf", name = "get a drawing node visual state", notes = ["game/interface/window-ordering.md"] }
-"0x1550b30" = { kind = "function", name = "a text element activated", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
-"0x1550b43" = { kind = "code", name = "reactivate the text node and test for recomposition", notes = ["game/interface/panel-entry-text.md"] }
+"0x1550b30" = { kind = "function", name = "a text element activated", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
+"0x1550b43" = { kind = "code", name = "reactivate the text node and test for recomposition", notes = ["game/interface/gui-drawing.md", "game/interface/panel-entry-text.md"] }
 "0x1550c26" = { kind = "code", name = "use the saved graphics context for caption activation", notes = ["game/interface/window-input-refresh.md"] }
 "0x1550c33" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x1550c90" = { kind = "function", name = "a text element deactivated", notes = ["game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
+"0x1550c90" = { kind = "function", name = "a text element deactivated", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
 "0x1550d10" = { kind = "function", name = "a text element given its text", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
 "0x1550e90" = { kind = "function", name = "a text element laid out into its texture", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
 "0x1551316" = { kind = "code", name = "save the text node's width and padding", notes = ["game/interface/panel-entry-text.md"] }
@@ -7024,7 +7116,7 @@
 "0x1551a7d" = { kind = "code", name = "prepared text constants ready in R8", notes = ["game/interface/gui-drawing.md"] }
 "0x1551a83" = { kind = "code", name = "fill the composed text constant buffer", notes = ["game/interface/gui-drawing.md"] }
 "0x1551afe" = { kind = "code", name = "composed text mesh draw epilogue", notes = ["game/interface/gui-drawing.md"] }
-"0x1551d80" = { kind = "function", name = "text texture node destructor", notes = ["game/interface/message-button-drawing.md"] }
+"0x1551d80" = { kind = "function", name = "text texture node destructor", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
 "0x1551f20" = { kind = "function", name = "text texture device loss", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
 "0x1551fa0" = { kind = "function", name = "restore text texture after device reset", notes = ["game/interface/message-button-drawing.md"] }
 "0x1552040" = { kind = "function", name = "update the composed text mesh", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md"] }
@@ -7037,7 +7129,7 @@
 "0x15529a0" = { kind = "leaf", notes = ["game/interface/window-activation.md"] }
 "0x15529e0" = { kind = "function", name = "own an animation", notes = ["game/interface/interface-bindings.md"] }
 "0x1552aa0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
-"0x1552b20" = { kind = "function", name = "send a scrollbar value to listeners", notes = ["game/interface/window-input-refresh.md"] }
+"0x1552b20" = { kind = "function", name = "send a scrollbar value to listeners", notes = ["game/countries/power-spending.md", "game/interface/window-input-refresh.md"] }
 "0x1552b80" = { kind = "function", name = "construct a scrollbar", notes = ["game/interface/window-input-refresh.md", "game/interface/window-placement.md"] }
 "0x1552bfc" = { kind = "code", notes = ["game/interface/window-placement.md"] }
 "0x15531f1" = { kind = "code", notes = ["game/interface/window-input-refresh.md", "game/interface/window-placement.md"] }
@@ -7054,8 +7146,8 @@
 "0x15553c0" = { kind = "leaf", name = "move a captured scrollbar thumb", notes = ["game/interface/window-input-refresh.md"] }
 "0x1555450" = { kind = "function", name = "release the scrollbar thumb and notify subscribers", notes = ["game/interface/window-input-refresh.md"] }
 "0x15554a0" = { kind = "leaf", name = "read the scrollbar value", notes = ["game/interface/window-input-refresh.md"] }
-"0x15554b0" = { kind = "function", name = "set the scrollbar value and position the thumb", notes = ["game/interface/window-input-refresh.md"] }
-"0x1555590" = { kind = "function", name = "apply a scrollbar delta and optionally notify listeners", notes = ["game/interface/window-input-refresh.md"] }
+"0x15554b0" = { kind = "function", name = "set the scrollbar value and position the thumb", notes = ["game/countries/power-spending.md", "game/interface/window-input-refresh.md"] }
+"0x1555590" = { kind = "function", name = "apply a scrollbar delta and optionally notify listeners", notes = ["game/countries/power-spending.md", "game/interface/window-input-refresh.md"] }
 "0x1555648" = { kind = "code", name = "call the scrollbar change listener", notes = ["game/interface/window-input-refresh.md"] }
 "0x1555af0" = { kind = "function", name = "place the scrollbar thumb", notes = ["game/interface/window-input-refresh.md"] }
 "0x15561f0" = { kind = "function", name = "handle a scrollbar track press", notes = ["game/interface/window-input-refresh.md"] }
@@ -7105,7 +7197,7 @@
 "0x1565ac0" = { kind = "function", name = "CGraphicsSettings constructor", notes = ["game/interface/rendering-architecture.md"] }
 "0x1566e00" = { kind = "function", name = "CGraphicsSettings::ReadMember", notes = ["game/interface/rendering-architecture.md"] }
 "0x1567130" = { kind = "function", name = "CGraphicsSettings::WriteMembers", notes = ["game/interface/rendering-architecture.md"] }
-"0x1569c70" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/interface/alerts.md", "game/interface/camera.md", "game/interface/input.md", "game/interface/text-input.md"] }
+"0x1569c70" = { kind = "function", name = "pump SDL events for the active idler", notes = ["game/day/frame-and-idlers.md", "game/interface/alerts.md", "game/interface/camera.md", "game/interface/input.md", "game/interface/text-input.md"] }
 "0x1569d75" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x1569da0" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x1569dc1" = { kind = "code", notes = ["game/interface/input.md"] }
@@ -7140,14 +7232,14 @@
 "0x156dd10" = { kind = "function", name = "rebuild the ordinary sprite quad and frame UV step", notes = ["game/interface/gui-drawing.md"] }
 "0x156df24" = { kind = "code", name = "store the sprite frame UV step", notes = ["game/interface/gui-drawing.md"] }
 "0x156e01f" = { kind = "code", name = "test whether the sprite quad needs a half-pixel shift", notes = ["game/interface/gui-drawing.md"] }
-"0x156e0a0" = { kind = "function", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/panel-entry-text.md"] }
+"0x156e0a0" = { kind = "function", name = "load sprite type textures and animation resources", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/panel-entry-text.md"] }
 "0x156e119" = { kind = "code", notes = ["game/interface/font-textures.md"] }
 "0x156e15c" = { kind = "code", name = "check for sprite animations on texture load", notes = ["game/interface/window-input-refresh.md"] }
-"0x156e800" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x156e800" = { kind = "function", name = "release the sprite type texture", notes = ["game/interface/gui-drawing.md", "game/interface/main-menu.md"] }
 "0x156e880" = { kind = "function", name = "release the shared sprite vertex buffer", notes = ["game/interface/gui-drawing.md"] }
 "0x156e8b0" = { kind = "function", name = "create the shared sprite vertex buffer", notes = ["game/interface/gui-drawing.md"] }
 "0x156e8d3" = { kind = "code", name = "request four 20-byte sprite vertices", notes = ["game/interface/gui-drawing.md"] }
-"0x1570e60" = { kind = "leaf", notes = ["game/interface/window-activation.md"] }
+"0x1570e60" = { kind = "leaf", name = "check whether the background accepts hits", notes = ["game/interface/gui-drawing.md", "game/interface/window-activation.md"] }
 "0x1570e70" = { kind = "function", name = "window background constructor", notes = ["game/interface/extension-windows.md"] }
 "0x1570eaa" = { kind = "code", name = "window background constructor's vtable", notes = ["game/interface/extension-windows.md"] }
 "0x1571140" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
@@ -7158,6 +7250,7 @@
 "0x15717be" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x1571870" = { kind = "function", name = "update background button state and drag", notes = ["game/interface/window-input-refresh.md"] }
 "0x1571cf0" = { kind = "function", name = "icon box place", notes = ["game/interface/extension-windows.md", "game/interface/window-input-refresh.md"] }
+"0x1571d80" = { kind = "leaf", name = "show the background sprite", notes = ["game/interface/gui-drawing.md"] }
 "0x1571dc0" = { kind = "leaf", name = "element place", notes = ["game/interface/extension-windows.md"] }
 "0x15722d0" = { kind = "leaf", notes = ["game/interface/window-elements.md"] }
 "0x1572450" = { kind = "function", name = "window background state changed", notes = ["game/interface/extension-windows.md"] }
@@ -7194,7 +7287,7 @@
 "0x15857d0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/window-elements.md", "game/interface/window-placement.md"] }
 "0x15857fc" = { kind = "code", notes = ["game/interface/window-elements.md"] }
 "0x1585c80" = { kind = "function", name = "icon place", notes = ["game/interface/extension-windows.md", "game/interface/window-placement.md"] }
-"0x1585e80" = { kind = "leaf", name = "icon show", notes = ["game/interface/window-elements.md", "game/interface/window-placement.md"] }
+"0x1585e80" = { kind = "leaf", name = "icon show", notes = ["game/interface/gui-drawing.md", "game/interface/window-elements.md", "game/interface/window-placement.md"] }
 "0x1585eb0" = { kind = "leaf", name = "icon hide", notes = ["game/interface/window-elements.md", "game/interface/window-placement.md"] }
 "0x1585ed0" = { kind = "leaf", name = "icon frame", notes = ["game/interface/window-elements.md"] }
 "0x1586190" = { kind = "function", notes = ["game/interface/window-placement.md"] }
@@ -7245,8 +7338,8 @@
 "0x1593860" = { kind = "leaf", name = "button right-click enable", notes = ["game/interface/interface-bindings.md", "game/interface/message-pop-up-actions.md"] }
 "0x1593870" = { kind = "leaf", name = "button double-click enable", notes = ["game/interface/interface-bindings.md"] }
 "0x1593b70" = { kind = "function", name = "set the button's shortcut record", notes = ["game/interface/extension-windows.md"] }
-"0x1593ba0" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
-"0x1593c80" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
+"0x1593ba0" = { kind = "function", name = "handle the left press on a desktop button", notes = ["game/interface/extension-windows.md", "game/interface/window-activation.md"] }
+"0x1593c80" = { kind = "function", name = "handle the release on a desktop button", notes = ["game/interface/interface-bindings.md", "game/interface/window-activation.md"] }
 "0x1593f80" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
 "0x15940e0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x15941f0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
@@ -7421,7 +7514,7 @@
 "0x15ae44c" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x15ae5ca" = { kind = "code", name = "check for a secondary label during button hover", notes = ["game/interface/window-input-refresh.md"] }
 "0x15ae7e0" = { kind = "function", name = "select the game button visual transition", notes = ["game/interface/window-input-refresh.md"] }
-"0x15ae880" = { kind = "function", name = "set the game button signal and visual state", notes = ["game/interface/message-button-drawing.md", "game/interface/window-input-refresh.md"] }
+"0x15ae880" = { kind = "function", name = "set the game button signal and visual state", notes = ["game/interface/message-button-drawing.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md"] }
 "0x15ae930" = { kind = "function", name = "button place", notes = ["game/interface/extension-windows.md"] }
 "0x15ae9c0" = { kind = "function", name = "attach a button's graphics nodes to their parent", notes = ["game/interface/message-button-drawing.md", "game/interface/window-placement.md"] }
 "0x15ae9d4" = { kind = "code", notes = ["game/interface/window-placement.md"] }
@@ -7429,8 +7522,10 @@
 "0x15aea30" = { kind = "function", notes = ["game/interface/window-construction.md"] }
 "0x15aead0" = { kind = "function", name = "element hide", notes = ["game/interface/interface-bindings.md", "game/interface/message-button-drawing.md"] }
 "0x15aeb30" = { kind = "function", name = "element show", notes = ["game/interface/interface-bindings.md", "game/interface/message-button-drawing.md"] }
+"0x15aeb36" = { kind = "code", name = "check whether a button can be shown", notes = ["game/interface/gui-drawing.md"] }
+"0x15aeb49" = { kind = "code", name = "show the button sprite and check for a label", notes = ["game/interface/gui-drawing.md"] }
 "0x15aed40" = { kind = "function", notes = ["game/interface/window-elements.md"] }
-"0x15aeda0" = { kind = "leaf", name = "button frame", notes = ["game/interface/extension-windows.md", "game/interface/window-elements.md"] }
+"0x15aeda0" = { kind = "leaf", name = "button frame", notes = ["game/countries/power-spending.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/window-elements.md"] }
 "0x15aedc0" = { kind = "leaf", notes = ["game/interface/window-elements.md"] }
 "0x15aeea0" = { kind = "function", name = "read a button's shortcut text", notes = ["game/interface/panel-entry-text.md"] }
 "0x15aeebd" = { kind = "code", name = "check the button's key before its shortcut string", notes = ["game/interface/panel-entry-text.md"] }
@@ -7438,6 +7533,7 @@
 "0x15afbec" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
 "0x15b17e0" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
 "0x15b1ea0" = { kind = "leaf", notes = ["game/interface/gui-drawing.md"] }
+"0x15ba180" = { kind = "function", name = "translate the scene container", notes = ["game/interface/gui-drawing.md"] }
 "0x15ba25d" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15ba630" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
 "0x15ba760" = { kind = "function", name = "test a GUI sprite against its type", notes = ["game/interface/gui-drawing.md"] }
@@ -7445,11 +7541,13 @@
 "0x15bd120" = { kind = "function", name = "fill a mesh vertex buffer", notes = ["game/interface/gui-drawing.md", "game/interface/movement-arrows.md"] }
 "0x15bd180" = { kind = "function", name = "submit the text mesh drawing", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md", "game/interface/message-button-drawing.md", "game/interface/movement-arrows.md", "game/interface/panel-entry-text.md"] }
 "0x15bd3f0" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
-"0x15bd460" = { kind = "function", notes = ["game/interface/drawing-boundaries.md", "game/interface/main-menu.md", "game/interface/text-input.md"] }
+"0x15bd460" = { kind = "function", name = "show a counted sprite", notes = ["game/interface/drawing-boundaries.md", "game/interface/main-menu.md", "game/interface/text-input.md"] }
+"0x15bd478" = { kind = "code", name = "load a lazy texture for the first visible sprite", notes = ["game/interface/gui-drawing.md"] }
 "0x15bd49b" = { kind = "code", name = "check the texture path before loading a lazy sprite on show", notes = ["game/interface/window-input-refresh.md"] }
 "0x15bd4ac" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x15bd500" = { kind = "function", notes = ["game/interface/main-menu.md", "game/interface/text-input.md"] }
-"0x15bd540" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md"] }
+"0x15bd500" = { kind = "function", name = "hide a counted sprite", notes = ["game/interface/main-menu.md", "game/interface/text-input.md"] }
+"0x15bd513" = { kind = "code", name = "release a lazy texture when the last sprite hides", notes = ["game/interface/gui-drawing.md"] }
+"0x15bd540" = { kind = "function", name = "draw an ordinary sprite", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md"] }
 "0x15bd79f" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x15bd800" = { kind = "leaf", name = "set sprite state and mark a frame change", notes = ["game/interface/window-input-refresh.md"] }
 "0x15bd8b0" = { kind = "function", name = "read image size from a sprite", notes = ["game/interface/window-input-refresh.md"] }
@@ -7506,7 +7604,7 @@
 "0x15f44e0" = { kind = "function", name = "test a cursor hit on a text renderer", notes = ["game/interface/panel-entry-text.md"] }
 "0x15f45d0" = { kind = "leaf", name = "store the text renderer position", notes = ["game/interface/panel-entry-text.md"] }
 "0x15f5e50" = { kind = "leaf", notes = ["game/interface/window-visibility.md"] }
-"0x15f5e60" = { kind = "leaf", name = "show the supplied gui element", notes = ["game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-visibility.md"] }
+"0x15f5e60" = { kind = "leaf", name = "show the supplied gui element", notes = ["game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/message-pop-up-actions.md", "game/interface/window-visibility.md"] }
 "0x162dd30" = { kind = "function", name = "mouse deleting destructor", notes = ["game/interface/input.md"] }
 "0x162ddb0" = { kind = "function", notes = ["game/interface/input.md"] }
 "0x162e2d0" = { kind = "function", notes = ["game/interface/input.md"] }
@@ -7629,10 +7727,11 @@
 "0x16c2810" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16c2980" = { kind = "function", notes = ["game/interface/gui-drawing.md", "game/program/allocation.md"] }
 "0x16c2f12" = { kind = "code", notes = ["game/interface/font-textures.md"] }
-"0x16c35b0" = { kind = "function", notes = ["game/interface/font-textures.md", "game/interface/panel-entry-text.md", "game/program/load-preparation.md", "game/program/loading.md"] }
+"0x16c35b0" = { kind = "function", name = "acquire a texture manager entry by path", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/panel-entry-text.md", "game/program/load-preparation.md", "game/program/loading.md"] }
 "0x16c3890" = { kind = "function", notes = ["game/program/load-preparation.md"] }
 "0x16c3990" = { kind = "function", name = "release a texture by name", notes = ["game/interface/panel-entry-text.md"] }
 "0x16c3a40" = { kind = "function", notes = ["game/interface/font-textures.md"] }
+"0x16c3ca0" = { kind = "function", name = "release a texture manager entry", notes = ["game/interface/gui-drawing.md"] }
 "0x16c3e10" = { kind = "function", notes = ["game/interface/font-textures.md"] }
 "0x16c3f10" = { kind = "function", name = "load a missing texture manager entry on demand", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-labels.md", "game/interface/map-vegetation.md", "game/interface/movement-arrows.md", "game/interface/panel-entry-text.md"] }
 "0x16c3f51" = { kind = "code", name = "locate the texture entry and test its wrapper", notes = ["game/interface/gui-drawing.md"] }
@@ -8446,13 +8545,20 @@
 "0x1d28118" = { kind = "data", name = "separator for delayed tooltip text", notes = ["game/interface/panel-entry-text.md"] }
 "0x1d2ef60" = { kind = "data", notes = ["game/provinces/fog-of-war.md"] }
 "0x1d2ef78" = { kind = "data", notes = ["game/provinces/fog-of-war.md"] }
+"0x1d38610" = { kind = "data", name = "economy slider listener vtable", notes = ["game/countries/power-spending.md"] }
+"0x1d38d68" = { kind = "data", name = "economy page vtable", notes = ["game/countries/power-spending.md", "game/interface/frame-lifecycle.md"] }
+"0x1d3a168" = { kind = "data", name = "countrycourtview vtable", notes = ["game/interface/court-and-government.md", "game/interface/frame-lifecycle.md"] }
 "0x1d3a470" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
 "0x1d3a648" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d3a778" = { kind = "data", notes = ["game/interface/main-menu.md"] }
+"0x1d3a7e8" = { kind = "data", name = "diplomatic opinion list entry vtable", notes = ["game/interface/window-activation.md"] }
+"0x1d3a8a8" = { kind = "data", name = "diplomatic opinion row vtable", notes = ["game/interface/window-activation.md"] }
+"0x1d3ac40" = { kind = "data", name = "diplomacy page vtable", notes = ["game/interface/diplomatic-opinions.md", "game/interface/frame-lifecycle.md"] }
 "0x1d3b810" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
+"0x1d3bf70" = { kind = "data", name = "war cost confirmation vtable", notes = ["game/diplomacy/diplomacy.md"] }
 "0x1d3c180" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
 "0x1d419c0" = { kind = "data", name = "ordinary culture row vtable", notes = ["game/interface/government-cultures.md"] }
-"0x1d41a48" = { kind = "data", name = "countrygovernmentview vtable", notes = ["game/interface/government-cultures.md"] }
+"0x1d41a48" = { kind = "data", name = "countrygovernmentview vtable", notes = ["game/interface/court-and-government.md", "game/interface/government-cultures.md"] }
 "0x1d45188" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d49e28" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d4a140" = { kind = "data", notes = ["game/interface/window-elements.md"] }
@@ -8966,6 +9072,7 @@
 "0x23494e0" = { kind = "data", name = "last applied cursor slot pointer", notes = ["game/interface/input.md"] }
 "0x23494e8" = { kind = "data", notes = ["game/interface/input.md", "game/interface/interface-bindings.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/program/startup.md"] }
 "0x23494f0" = { kind = "data", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/interface/text-input.md", "game/interface/window-activation.md", "game/interface/window-construction.md"] }
+"0x23494f8" = { kind = "data", name = "button menu pointer", notes = ["game/interface/window-activation.md"] }
 "0x2349518" = { kind = "data", name = "entity manager global", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x2349528" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x2349538" = { kind = "data", notes = ["game/program/loading.md"] }

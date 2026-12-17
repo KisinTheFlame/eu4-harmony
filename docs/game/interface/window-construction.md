@@ -46,6 +46,34 @@ Note also that the root window has slots of its own that take a `std::string*`. 
 - `+0x1c0` (`0x15481a0`) has the prototype `(root, const std::string* name, bool warn)`. It searches the subwindow table at `root+0x958..+0x960`, whose entries are 0x28 bytes, `{std::string name, Window*}`. When nothing is found it returns 0; when `warn` is true it also logs `Attempt to access nonexistent subwindow`;
 - the army panel uses `+0x180` to get `mission_settings_win`; the top bar uses `+0x1c0`.
 
+### Country pages and their shared window
+
+The factory `0x81ecf0` deletes the old country pages, populates the fourteen
+slots at `idler+0x1110..0x1118` and selects the court at `idler+0x1108`.
+The shared `countryview` window is at `idler+0x16f0`. Its `countryview_tabs`
+child holds the buttons. The individual pages each have another window at
+`page+0xa0`. The common constructor `0x1054610` creates that window, hides
+its root through slot `+0x48` and looks up the optional `close_button` through
+slot `+0x78`. The callback `0x267acc` dispatches to page slot `+0x68`.
+For economy, court and diplomacy this is `0x10547a0`, which calls the toggle
+`0x8205e0` only if `0x8208a0` finds an open page.
+
+| Page | Index | Constructor | Tab |
+| --- | --- | --- | --- |
+| [Economy](../countries/power-spending.md) | 0 | `0xeb2bf0` | `tab_economy` |
+| [Court](court-and-government.md) | 2 | `0xed0a10` | `tab_court` |
+| [Government](court-and-government.md) | 3 | `0xf32d60` | `tab_gov` |
+| [Diplomacy](diplomatic-opinions.md) | 4 | `0xef7b20` | `tab_diplomacy` |
+
+The toggle reopens the last index through `0x820990`. Switching pages can
+call the departing page's `+0x38` and `+0x28`, update the shared strip via
+`0x8217d0`, and call the incoming page's `+0x20`. The outgoing economy
+callback can post maintenance commands. Diplomacy's `0xf006e0` can leave
+map mode 51. The ordering calls at `0x820c43..0x820ca3` raise the page
+window, top bar, shared window and the window at `idler+0x1410` in sequence.
+See [simulation reads of these controls](frame-lifecycle.md) and
+[root and child visibility](window-visibility.md).
+
 ## 2. The persistent host window: `topbar`
 
 ### 2.1 Pointer chain and checks (verified)

@@ -125,6 +125,16 @@ grow-pages-on-menu = false
 # For the standard test-game layout, start at { x = 2842, y = 1494, height = 220 }
 # and append up to nine consecutive { x = 0, y = 0, height = 0, input = true }
 # stops to drive minimap jumps, middle drag and wheel events through the window.
+# Alternatively, create gui-tour/start to drive screen inputs during the same
+# kind of hold. Each stop writes a PNG and a row in gui-tour/frames.tsv.
+# Omit input for a baseline. Both waits start after the last input frame.
+# gui-tour = [
+#   { frames = 2 },
+#   { input = { click = { x = 51, y = 53 } }, frames = 3 },
+#   { input = { move = { x = 151, y = 265 } }, ms = 750 },
+#   { input = { scroll = { x = 151, y = 265, direction = "down", amount = 2 } } },
+#   { input = { key = "escape" } },
+# ]
 
 # Logs what a game function writes to memory that was there before it was
 # called: the heap's blocks and eu4.exe's data, by the instruction and the

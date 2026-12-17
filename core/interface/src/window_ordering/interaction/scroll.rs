@@ -2,7 +2,7 @@
 //! controls followed by a self-contained scroller can run without the world.
 //! Leave the original event intact when an owner needs the full input pass.
 mod layout;
-mod prefix;
+pub(super) mod prefix;
 pub(super) use prefix::quiet_motion;
 
 use super::{super::ELEMENT_INPUT, native, pointer, Scene, Wheel};
@@ -21,9 +21,9 @@ use eu4_harmony_core_render::drawing::resources::{
     sprite::{self, Operation},
 };
 
-const DISPATCH: usize = 0x10;
-const LIST_WHEEL: GameFunction<2> = GameFunction::at(0x1531e00);
-const TEXT_WHEEL: GameFunction<2> = GameFunction::at(0x152ab70);
+pub(super) const DISPATCH: usize = 0x10;
+pub(super) const LIST_WHEEL: GameFunction<2> = GameFunction::at(0x1531e00);
+pub(super) const TEXT_WHEEL: GameFunction<2> = GameFunction::at(0x152ab70);
 const LIST_BAR: usize = 0x1e0;
 const TEXT_IGNORES_WHEEL: usize = 0x208;
 const TEXT_MASK: usize = 0xa8;
@@ -264,7 +264,7 @@ impl Batch {
     pub(super) fn wheel(&self, m: &Memory, event: usize) -> Result<Wheel> {
         for candidate in &self.0 {
             let owner = candidate.owner;
-            if m.u8(owner + element::VISIBLE)? == 0 || m.u8(owner + element::DEAD)? != 0 {
+            if !native::visible_owner(m, owner)? {
                 continue;
             }
             // A non-hit text box can still consume the wheel. Preserve

@@ -75,6 +75,10 @@ pub fn interact(m: &Memory, idler: usize, modal: bool, input: &SceneInput) -> Pr
     progress
 }
 
+/// Remember mouse input left on a projected country page before restoring
+/// the native tree. Check its target again after navigation is replayed.
+pub use window_ordering::{recheck_input, reserve_input};
+
 /// Plans all host-window `.gui` splices for startup: mod interface fragments,
 /// adapted button areas, and panel button strip entry buttons.
 pub fn plan_ui(

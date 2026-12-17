@@ -6,6 +6,7 @@
 //! `memory-account`, `test-switches`, `call-trace` and `write-watch` act only
 //! when configured or requested (`core/dev.toml.example` shows every option).
 use eu4_harmony_core_base::Result;
+use eu4_harmony_remote::input::{Button, Direction, Keys};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 #[cfg(feature = "dev")]
@@ -96,6 +97,36 @@ pub struct CameraStop {
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+pub struct GuiStop {
+    pub input: Option<GuiInput>,
+    pub frames: u32,
+    pub ms: u32,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum GuiInput {
+    Click { x: u32, y: u32, button: Option<Button> },
+    Move { x: u32, y: u32 },
+    Scroll { x: u32, y: u32, direction: Direction, amount: u32 },
+    Key(Keys),
+}
+
+#[cfg(feature = "dev")]
+impl GuiInput {
+    pub fn action(&self) -> eu4_harmony_core_render::input::Action {
+        use eu4_harmony_core_render::input::Action;
+        match *self {
+            Self::Click { x, y, button } => Action::Click { at: (x, y), button: button.unwrap_or(Button::Left), count: 1, modifiers: vec![] },
+            Self::Move { x, y } => Action::Move { at: (x, y), modifiers: vec![] },
+            Self::Scroll { x, y, direction, amount } => Action::Scroll { at: (x, y), direction, amount, modifiers: vec![] },
+            Self::Key(ref keys) => Action::Keys { keys: keys.0.clone(), repeat: 1 },
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct CommandLog {
     /// Logs commands the game executes through the command layer.
     pub enabled: bool,
@@ -158,6 +189,8 @@ pub struct TestSwitches {
     pub fixed_rng_seed: Option<u32>,
     /// Camera positions to visit on one publication in an isolated test game.
     pub camera_tour: Vec<CameraStop>,
+    /// Unscaled screen input and minimum waits before each isolated L1 screenshot.
+    pub gui_tour: Vec<GuiStop>,
 }
 
 /// The test switch `agents-order`.
@@ -275,6 +308,16 @@ impl Options {
         if !stops.is_empty() && self.crossings.enabled {
             return Err("camera-tour requires concurrent simulation".into());
         }
+        let gui = &self.test_switches.gui_tour;
+        if !gui.is_empty() && (self.crossings.enabled || !stops.is_empty()) {
+            return Err("gui-tour requires concurrent simulation and cannot run with camera-tour".into());
+        }
+        if gui.len() > 32 || gui.iter().map(|s| u64::from(s.ms)).sum::<u64>() >= 30_000 {
+            return Err("gui-tour takes at most 32 stops and must finish within 30 seconds".into());
+        }
+        if gui.iter().any(|step| matches!(step.input, Some(GuiInput::Scroll { amount, .. }) if !(1..=100).contains(&amount))) {
+            return Err("gui-tour scroll takes 1 to 100 notches".into());
+        }
         if self.heap_census.enabled && self.write_watch.active() {
             return Err("[heap-census] and [write-watch] cannot both be enabled: suspended threads may hold a census lock".into());
         }
@@ -301,6 +344,9 @@ impl Options {
         }
         if !self.test_switches.camera_tour.is_empty() {
             return Err("camera-tour requires the drawing-thread speed-up".into());
+        }
+        if !self.test_switches.gui_tour.is_empty() {
+            return Err("gui-tour requires the drawing-thread speed-up".into());
         }
         Ok(())
     }
@@ -339,6 +385,9 @@ impl Options {
         let switches = &self.test_switches;
         if !switches.camera_tour.is_empty() {
             lines.push(format!("camera tour: {} stops on one publication", switches.camera_tour.len()));
+        }
+        if !switches.gui_tour.is_empty() {
+            lines.push(format!("gui tour: {} stops on one publication", switches.gui_tour.len()));
         }
         lines.push(format!(
             "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, grow-pages-on-menu {}, fixed-rng-seed {}",
@@ -457,6 +506,35 @@ mod tests {
         assert!(parse(glide).is_err());
         assert!(parse(&[start; 33].join(",")).is_err());
         assert!(parse("{x=5632,y=300,height=100}").is_err());
+    }
+
+    #[test]
+    fn gui_tour_uses_remote_keys_and_rejects_conflicting_and_unbounded_scripts() {
+        let parse = |steps: &str| Options::parse(&format!("[test-switches]\ngui-tour = [{steps}]"));
+        let opts = parse(r#"{frames=2}, {input={click={x=51,y=53}}}, {input={key="ctrl+s"}}, {input={move={x=7,y=8}},ms=650}, {input={scroll={x=7,y=8,direction="down",amount=2}}}"#).unwrap();
+        assert_eq!(opts.test_switches.gui_tour.len(), 5);
+        assert_eq!(opts.test_switches.gui_tour[2].input, Some(GuiInput::Key(Keys::parse("ctrl+s").unwrap())));
+        assert!(opts.validate_drawing_speed_up(true).is_err());
+        assert!(parse(r#"{input={key="not_a_key"}}"#).is_err());
+        assert!(parse(r#"{input={scroll={x=7,y=8,direction="down",amount=0}}}"#).is_err());
+        assert!(parse("{ms=20000},{ms=10000}").is_err());
+        assert!(parse(&["{}"; 33].join(",")).is_err());
+        assert!(Options::parse("[test-switches]\ngui-tour=[{}]\ncamera-tour=[{x=1,y=1,height=200}]").is_err());
+        assert!(Options::parse("[test-switches]\ngui-tour=[{}]\n[crossings]\nenabled=true").is_err());
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn gui_tour_delivers_the_remote_click_plan_with_no_implicit_gesture_for_a_baseline() {
+        use eu4_harmony_core_render::input::plan::{frames, Held, Step};
+        let opts = Options::parse("[test-switches]\ngui-tour=[{frames=2}, {input={click={x=51,y=53}}, ms=450}]").unwrap();
+        let stops = opts.test_switches.gui_tour;
+        assert!(stops[0].input.is_none());
+        let action = stops[1].input.as_ref().unwrap().action();
+        assert_eq!(
+            frames(&action, &Held::default()),
+            [vec![Step::Move(51, 53)], vec![Step::Button(Button::Left, true)], vec![Step::Button(Button::Left, false)]]
+        );
     }
 
     #[test]

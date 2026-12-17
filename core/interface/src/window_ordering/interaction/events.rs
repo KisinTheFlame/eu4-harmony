@@ -1,23 +1,28 @@
 //! The in-game idler's input list, owned by the main thread. Keep SDL's
 //! original nodes until a native control has actually accepted an event.
+mod handoff;
 use super::{
     super::native::{self, HANDLED},
-    drag, pointer, scroll, Scene, Wheel,
+    buttons, drag, pointer, scroll, Scene, Wheel,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_heap,
     memory::Memory,
     objects::{
-        gui::{element::ALLOWS_WHEEL, events::NEXT as EVENT_NEXT, mouse_input as mouse, window},
+        gui::{element::ALLOWS_WHEEL, events::NEXT as EVENT_NEXT, manager, mouse_input as mouse, window},
         list, InGameIdler,
     },
     points::Point,
     probes::wheel_deferred,
 };
 use eu4_harmony_core_render::drawing::interaction::{camera_accepts_input, minimap_pressed, press_minimap, Progress, Remaining, MAX_EVENTS};
+pub(in super::super) use handoff::{batch_end, forget_input};
+pub(super) use handoff::{native_edge, native_press};
+pub use handoff::{recheck_input, reserve_input};
 
 const DELTA: usize = 0x1c;
+const CHARACTER: usize = 0x10;
 const CAPTURE: usize = 0x56;
 const PREVIOUS: usize = 0x58;
 const REMOVED: usize = 0x68;
@@ -29,7 +34,7 @@ const POPUP: usize = 0x23496a8;
 const POPUP_ACTIVE: usize = 0x218;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
         Point::keep(0x831039, "49 8b 8e 28 05 00 00 e8 2b 83 eb ff", "dismiss this window before GUI dispatch").uses(&[DISMISS_ON_RELEASE]),
         Point::keep(0x831045, "49 8b 8e 78 16 00 00 48 85 c9 74 15 48 8b 41 38 80 b8 f5 00 00 00 00", "active list overlay receives input first").uses(&[
             InGameIdler::OVERLAY,
@@ -43,6 +48,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x109e7d4, "83 7b 14 03 75 64 83 f8 03", "camera middle button press").uses(&[mouse::KIND]),
         Point::keep(0x109e82f, "3d 4f 00 00 40", "camera right arrow key"),
         Point::keep(0x14e9c12, "88 43 56", "input event capture flag").uses(&[CAPTURE]),
+        Point::keep(0x14e9ca0, "48 8b 8e 10 02 00 00 48 85 c9 74 49 48 8b 01 48 8d 53 10", "focused character delivery")
+            .uses(&[manager::FOCUSED_LISTENER, CHARACTER]),
         Point::keep(0x14e9d44, "45 38 66 14 74 06 c6 43 68 01 eb 3c 48 8b 4b 58", "GUI input list removal during a walk").uses(&[
             list::CHANGING,
             REMOVED,
@@ -50,7 +57,9 @@ pub(super) fn points() -> Vec<Point> {
         ]),
         Point::keep(0x14e9d71, "49 3b 5e 08 75 04 49 89 4e 08 ba 70 00 00 00", "GUI input list tail and event size").uses(&[list::TAIL, NODE_SIZE]),
         Point::keep(0x14e9d88, "41 ff 4e 10", "GUI input list count").uses(&[list::COUNT]),
-    ]
+    ];
+    points.extend(handoff::points());
+    points
 }
 
 enum Batch {
@@ -65,6 +74,9 @@ struct Navigation {
     wheel: bool,
     release: bool,
     prior_press: bool,
+    left: bool,
+    shortcuts: bool,
+    camera: bool,
 }
 
 impl Navigation {
@@ -77,7 +89,7 @@ impl Navigation {
             return Ok(false);
         }
         let selection = m.ptr(idler + InGameIdler::SELECTION)?;
-        if selection == 0 || m.u8(selection + InGameIdler::SELECTION_ACTIVE)? != 0 || self.prior_press && !minimap_pressed(idler) {
+        if selection == 0 || m.u8(selection + InGameIdler::SELECTION_ACTIVE)? != 0 || self.prior_press && !minimap_pressed(idler) && !buttons::held() {
             return Ok(false);
         }
         if self.release {
@@ -87,6 +99,63 @@ impl Navigation {
                 return Ok(false);
             }
         }
+        Ok(true)
+    }
+
+    /// The whole list has already passed inspect(). Retain motion for the
+    /// map. Release each accepted node before applying its action, and
+    /// obtain a fresh candidate list for the next click or shortcut.
+    fn buttons(&self, m: &Memory, idler: usize, scene: &Scene, progress: &mut Progress) -> Result<bool> {
+        if self.camera
+            || self.wheel
+            || !(self.left || self.shortcuts)
+            || minimap_pressed(idler)
+            || drag::captured()
+            || !scene.allows_wheel(m)?
+            || !buttons::available(m, scene.manager)?
+            || !self.available(m, idler)?
+            || (self.shortcuts && m.ptr(scene.manager + manager::FOCUSED_LISTENER)? != 0)
+        {
+            return Ok(false);
+        }
+        let queue = idler + InGameIdler::EVENTS;
+        let mut node = m.ptr(queue + list::HEAD)?;
+        let mut motion = false;
+        let mut typed = None;
+        while node != 0 {
+            let next = m.ptr(node + EVENT_NEXT)?;
+            let input = match m.u32(node + mouse::DEVICE)? {
+                mouse::MOUSE if m.u32(node + mouse::KIND)? == 1 => {
+                    motion = true;
+                    typed = None;
+                    node = next;
+                    continue;
+                }
+                mouse::MOUSE if m.u32(node + mouse::KIND)? == mouse::PRESSED => buttons::Input::Press,
+                mouse::MOUSE => buttons::Input::Release,
+                1 => buttons::Input::Key(node),
+                2 if typed == Some(m.u8(node + CHARACTER)?.to_ascii_lowercase()) => {
+                    // Only the matching key's immediate character, with no
+                    // focused listener, has no remaining consumer.
+                    remove(m, queue, node)?;
+                    typed = None;
+                    node = next;
+                    continue;
+                }
+                _ => return Ok(false),
+            };
+            typed = if matches!(input, buttons::Input::Key(_)) {
+                u8::try_from(m.u32(node)?).ok().filter(u8::is_ascii).map(|byte| byte.to_ascii_lowercase())
+            } else {
+                None
+            };
+            if !buttons::dispatch(m, idler, scene, input, || remove(m, queue, node))? {
+                return Ok(false);
+            }
+            progress.button = true;
+            node = next;
+        }
+        progress.remaining = if motion { Remaining::Motion } else { Remaining::Empty };
         Ok(true)
     }
 
@@ -187,17 +256,22 @@ fn inspect(m: &Memory, queue: usize) -> Result<Batch> {
                     wheel_deferred("wheel capture or delta");
                     return Ok(Batch::Keep(Remaining::World));
                 }
-                (mouse::PRESSED, 3) => {}
+                (mouse::PRESSED, 3) => navigation.camera = true,
                 (mouse::PRESSED, 1) if m.u8(node + CAPTURE)? == 0 => {
                     navigation.first_press.get_or_insert(node);
+                    navigation.left = true;
                 }
                 (4, button @ (1 | 3)) if m.u8(node + CAPTURE)? == 0 => {
                     navigation.release = true;
                     navigation.prior_press |= button == 1 && navigation.first_press.is_none();
+                    navigation.camera |= button == 3;
+                    navigation.left |= button == 1;
                 }
                 _ => return Ok(Batch::Keep(Remaining::World)),
             },
-            1 if (0x4000_004f..=0x4000_0052).contains(&m.u32(node)?) => {}
+            1 if (0x4000_004f..=0x4000_0052).contains(&m.u32(node)?) => navigation.camera = true,
+            1 if m.u8(node + CAPTURE)? == 0 => navigation.shortcuts = true,
+            2 if navigation.shortcuts && m.u8(node + CAPTURE)? == 0 => {}
             _ => return Ok(Batch::Keep(Remaining::World)),
         }
         previous = node;
@@ -213,7 +287,7 @@ fn inspect(m: &Memory, queue: usize) -> Result<Batch> {
         Batch::Keep(Remaining::Motion)
     } else if wheels == count {
         Batch::Wheels(count)
-    } else if navigation.first_press.is_some() || navigation.release || wheels != 0 {
+    } else if navigation.first_press.is_some() || navigation.release || wheels != 0 || navigation.shortcuts {
         navigation.wheel = wheels != 0;
         Batch::Navigation(navigation)
     } else {
@@ -246,7 +320,14 @@ pub(super) fn process(m: &Memory, idler: usize, scene: &Scene, progress: &mut Pr
     let mut batch = None;
     let queue = idler + InGameIdler::EVENTS;
     match inspect(m, queue)? {
-        Batch::Navigation(turn) => progress.remaining = turn.route(m, idler, scene)?,
+        Batch::Navigation(turn) => {
+            if !turn.buttons(m, idler, scene, progress)? {
+                if turn.left || turn.shortcuts {
+                    super::trace(format_args!("deferred input: left={} shortcut={} held={}", turn.left, turn.shortcuts, buttons::held()));
+                }
+                progress.remaining = if turn.shortcuts || progress.button || buttons::held() { Remaining::World } else { turn.route(m, idler, scene)? };
+            }
+        }
         Batch::Keep(route) => progress.remaining = route,
         Batch::Wheels(count) => {
             dispatch(m, queue, count, progress, move |event| scene.scroll(m, &mut batch, event), || scene.rebuild(m))?;
@@ -258,6 +339,9 @@ pub(super) fn process(m: &Memory, idler: usize, scene: &Scene, progress: &mut Pr
                 apply_camera_guard(m, idler, &owners)?;
             }
         }
+    }
+    if progress.remaining == Remaining::World {
+        reserve_input(m, idler, false)?;
     }
     Ok(())
 }

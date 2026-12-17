@@ -39,7 +39,7 @@ impl WorldSnapshot {
     /// original native preparation, including its resource identity.
     pub(super) fn capture(&mut self, m: &Memory, idler: usize, repaint: bool) -> Result<()> {
         #[cfg(feature = "dev")]
-        super::camera_test::world_access("world capture");
+        super::display_test::world_access("world capture");
         let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
         let layers = m.ptr(map + PDX_MAP)?;
         let state = self.map.capture(m, idler)?;

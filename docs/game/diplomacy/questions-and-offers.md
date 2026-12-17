@@ -31,25 +31,38 @@ window `+0x128`. At `0x10bb81f` and `0x10bb826` the window passes its list
 at `+0x208` and the button slot at `[rbp+0x118]` to `0xdf120`. The button that moves the camera has a separate listener at
 `+0x308`.
 
-[Player actions](../../../core/render/src/drawing/actions.rs) use the native
-click listener for both questions and [decisions](../scripts/triggers.md).
-Input order, press and release, focus, and sound remain with the game. The
-listener submits a bound choice once, synchronously, to the same native
-sender as the original listener. Only an unbound control takes the original
-path. Neither a refusal nor a fault retries the click. The [session
-batch](../scripts/commands.md#local-command-order-across-days) still checks
-and executes each resulting order.
+[Player actions](../../../core/render/src/drawing/actions.rs) use the same
+native senders for questions and [decisions](../scripts/triggers.md)
+whether the ordinary listener receives a click or the display takes it
+while simulation runs. In the latter case the [queue](../../../core/render/src/drawing/actions/queue.rs)
+holds the original binding number and choice until the next exclusive
+interface pass. It replays accepted clicks and navigation in input order
+after deferred calls and before the remaining native input. The window
+and its scope stay with the game. A sender can post to the incoming queue
+during a day, after the local handler has already transferred its commands.
+The resulting order then waits for a later [session batch](../scripts/commands.md#local-command-order-across-days).
+Posting alone does not establish that the command ran.
 
 For a single-player question [the binding](../../../core/render/src/drawing/actions/event.rs)
 pairs each actual answer button with the original option number at list
 insertion. It matches the window's pending ID and event definition in the
-world once. Rebuilding the controls, destroying the window (`0x10ba030`),
+world. Replay checks the binding, player, open byte, pending ID and event
+definition again. Rebuilding the controls, destroying the window (`0x10ba030`),
 or leaving the world revokes that binding. At `0x10bc220` a bound click
 uses the saved number directly instead of walking the list and parsing a
 button name. The original listener
 jumps to `0x10bc2d0` at `0x10bc2b9`. This sender still copies the **window's own scope**,
 including its original random state. It can close the window before the
 command runs.
+
+The deadline is inclusive. At `0x10bbffb` the popup update compares the
+pending record's signed day at `+0x20` with the world's day at `+0x1dd0`.
+Only a later day reaches the timeout path. This test precedes the read
+of the open byte. Even a closed window can therefore reach the automatic
+sender `0x10bc580` while the player's command awaits execution. A late
+answer leaves the question open and unclaimed for the game. For a bound
+window the automatic sender and the player claim the same pending ID,
+so only the first can send.
 
 The command check `0x6f2da0` resolves only the event definition. The
 execution `0x6f2700` applies effects before calling `0x7570b0` at

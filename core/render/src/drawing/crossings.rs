@@ -10,6 +10,7 @@ use super::presentation::SimCrossing;
 use super::{drawing_on, on_sim_work, sim_holds, PRESENTATION};
 use eu4_harmony_core_base::{called_by_game, current_thread_role, ThreadRole};
 use eu4_harmony_core_native::hooks::Call;
+use eu4_harmony_core_native::objects::campaign::functions::{CLOSE_PANELS, OPEN_VIEW, TOGGLE_VIEW};
 use eu4_harmony_core_native::objects::Renderer;
 use eu4_harmony_core_native::points::Point;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -345,6 +346,7 @@ fn is_exempt_leaf_lock(lock: usize, base: usize, exempt_heap: &ExemptHeapLocks) 
 
 pub(super) fn points() -> Vec<Point> {
     [
+        Point::observe(TOGGLE_VIEW, "48 89 5c 24 08 48 89 6c 24 10", "toggle the country view", 1, Some(guard_panel_change), None),
         Point::observe(PLACE_RESET, "48 8b c4 48 89 58 10 48", "a unit's place worked out again", 2, Some(place_reset), None),
         // test dl, dl; je; call; mov rcx, [rbx + 0x70]; test rcx, rcx; je;
         // mov rax, [rcx]; lea edx, [rdi + 1]; call [rax]; mov [rbx + 0x70], rdi
@@ -398,22 +400,26 @@ pub(super) fn points() -> Vec<Point> {
     .collect()
 }
 
-/// Every function RVA guarded directly by crossing observers in this module
-/// (`CROSSINGS_AT`, `PLACE_RESET`, `UNIT_DESTROYED`, and the 3D animation /
-/// particle mutation hooks).
+/// Include the two panel entries guarded by the existing extension window
+/// observers in `windows::live::panels_closing`.
 pub(super) fn guarded_rvas() -> Vec<u32> {
     CROSSINGS_AT
         .iter()
         .map(|&(rva, _, _, _)| rva as u32)
+        .chain([CLOSE_PANELS.rva() as u32, OPEN_VIEW.rva() as u32, TOGGLE_VIEW.rva() as u32])
         .chain([PLACE_RESET as u32, UNIT_DESTROYED as u32, ANIM_DESTROYED as u32, ANIM_UPDATED_NOW as u32, PARTICLE_DESTROYED as u32, PARTICLE_STOPPED as u32])
         .collect()
 }
+
+/// A government reform command can refresh the tabs without changing pages.
+const REFRESH_TABS: usize = 0x8217d0;
 
 /// The crossings the day reaches, at their entries (docs/game/interface/frame-lifecycle.md,
 /// "Where the day reaches the interface and the graphics", "The crossings a
 /// late day reaches"): the RVA, its first bytes, what it is, the arguments it
 /// reads.
-const CROSSINGS_AT: [(usize, &str, &str, u32); 12] = [
+const CROSSINGS_AT: [(usize, &str, &str, u32); 13] = [
+    (REFRESH_TABS, "48 89 5c 24 08 48 89 74 24 10", "refresh the country view tabs", 1),
     (0x8c1430, "4c 89 44 24 18", "a message's popup", 3),
     (0x10a03f0, "48 89 5c 24 18", "a window made", 5),
     (0x1347a50, "48 89 5c 24 10", "the map's markers of a province", 3),
@@ -476,6 +482,27 @@ replace_hook! {
 
 fn crossed(call: &mut Call) {
     crossing(call.observed().unwrap_or(0));
+}
+
+/// Also called by the extension window observers for opening a page by
+/// index and closing the big panels. A page opened and closed within a
+/// single interface pass can have changed even if both roots end up hidden.
+pub fn guard_panel_change(call: &mut Call) {
+    if !super::on_main() {
+        if on_sim_work() {
+            crossed(call);
+            // The crossing is cleared before the next frame captures its
+            // panels. A loan must still discard the old hidden pages.
+            super::panels::invalidate_pages();
+        }
+        return;
+    }
+    let m = call.memory();
+    if call.observed() == Some(m.at(OPEN_VIEW)) {
+        super::panels::opened(call.arg(0), Some(call.arg(1) as u32 as usize));
+    } else if call.observed() == Some(m.at(TOGGLE_VIEW)) {
+        super::panels::opened(call.arg(0), None);
+    }
 }
 
 /// A unit's place on the map, kept beside the unit at its `+0x1a8`, and the
@@ -1069,6 +1096,48 @@ mod tests {
         tracker.clear();
         assert!(!tracker.record_sim_crossing(true, true, 0x4000, now, &gate));
         assert_eq!(tracker.holding_back(), None);
+    }
+
+    #[test]
+    fn a_command_opening_a_page_excludes_display_through_the_nested_tab_refresh() {
+        use super::super::presentation::Presentation;
+        use std::sync::mpsc;
+
+        let gate = Presentation::new();
+        let tracker = CrossingsTracker::new();
+        let guarded = guarded_rvas();
+        for entry in [CLOSE_PANELS.rva(), TOGGLE_VIEW.rva(), OPEN_VIEW.rva(), REFRESH_TABS] {
+            assert!(guarded.contains(&(entry as u32)));
+        }
+        let display = gate.acquire_presentation();
+        gate.enter_simulation();
+        assert!(!tracker.record_sim_crossing(true, false, OPEN_VIEW.rva(), Instant::now(), &gate));
+        std::thread::scope(|scope| {
+            let (entered, ready) = mpsc::channel();
+            let (resume, wait) = mpsc::channel();
+            let gate = &gate;
+            let tracker = &tracker;
+            scope.spawn(move || {
+                entered.send(()).unwrap();
+                for entry in [OPEN_VIEW.rva(), REFRESH_TABS] {
+                    assert!(tracker.record_sim_crossing(true, true, entry, Instant::now(), gate));
+                }
+                entered.send(()).unwrap();
+                wait.recv().unwrap();
+                gate.leave_simulation();
+            });
+            ready.recv().unwrap();
+            assert_eq!(tracker.holding_back(), None);
+            drop(display);
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(gate.try_present().is_none());
+            resume.send(()).unwrap();
+        });
+        let _display = gate.try_present().unwrap();
+        assert_eq!(tracker.holding_back(), Some(OPEN_VIEW.rva()));
+        tracker.frame_prepared(Instant::now());
+        assert_eq!(tracker.holding_back(), None);
+        assert_eq!(tracker.logged(0).taken, 1);
     }
 
     #[test]

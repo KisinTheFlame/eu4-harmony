@@ -153,7 +153,8 @@ impl Sources {
         m.read_into(graphics + 0x498, &mut matrix).ok()?;
         let projection = std::array::from_fn(|i| f32::from_le_bytes(matrix.as_chunks::<4>().0[i]));
         let now = f32::from_bits(m.u32(target.graphics + 0x325b8).ok()?);
-        let frame = frame(pose.state, m.u32(sprite + 0x90).ok()?, m.i32(node + 0x64).ok()?);
+        let explicit = super::super::panels::tab_frame(node).unwrap_or(m.i32(node + 0x64).ok()?);
+        let frame = frame(pose.state, m.u32(sprite + 0x90).ok()?, explicit);
         // The native 112-byte upload writes through the two times at
         // +0x60 and +0x64. Zero the final two uninitialized stack words.
         let mut constants = [0; 28];

@@ -1,4 +1,5 @@
 use super::*;
+use eu4_harmony_core_native::objects::gui::element::{DEAD, VISIBLE};
 use eu4_harmony_core_native::test_image::{Image, Object};
 use eu4_harmony_core_render::input::GuiPos;
 
@@ -163,6 +164,30 @@ fn only_idle_button_pictures_transition() {
 extern "C" fn set_sprite(node: usize, frame: usize) -> usize {
     (Memory { base: 0 }).write(node + SPRITE_FRAME, &(frame as u16).to_le_bytes()).unwrap();
     0
+}
+
+#[test]
+fn a_press_survives_motion_and_can_finish_hovered_or_cancelled() {
+    let image = image();
+    image.function(SET_SPRITE.rva(), set_sprite as *const ());
+    let m = image.memory();
+    let manager = Object::new(0x520);
+    let button = owner(m, &manager, 0).u8(SELECTED, 1);
+    let node = sprite(m, &button);
+    button.set(native::BUTTON_NODE, &node.at().to_le_bytes());
+    let layout = Object::new(0x90).vector(native::OWNER_LIST, &[node.at() as u64]).vector(native::HIT_LIST, &[]);
+    let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
+    for (over, frame, state) in [(true, 7, 2), (false, 5, 0)] {
+        assert!(press(m, button.at(), true, true).unwrap());
+        assert!(!advance(m, &scene).unwrap());
+        assert_eq!(m.u16(node.at() + SPRITE_FRAME).unwrap(), 6);
+        assert_eq!(m.i32(button.at() + STATE).unwrap(), 1);
+        assert!(press(m, button.at(), false, over).unwrap());
+        assert_eq!(m.u16(node.at() + SPRITE_FRAME).unwrap(), frame);
+        assert_eq!(m.i32(button.at() + STATE).unwrap(), state);
+        assert_eq!(m.i32(button.at() + SIGNAL_STATE).unwrap(), 1);
+        assert!(!press(m, button.at(), false, over).unwrap());
+    }
 }
 
 #[test]

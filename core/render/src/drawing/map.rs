@@ -145,7 +145,7 @@ pub(super) fn current() -> Option<State> {
 fn native_global(rva: usize) -> usize {
     #[cfg(feature = "dev")]
     if rva == WORLD {
-        super::camera_test::world_access("map world fallback");
+        super::display_test::world_access("map world fallback");
     }
     unsafe { *(eu4_harmony_core_native::hooked_memory().at(rva) as *const usize) }
 }

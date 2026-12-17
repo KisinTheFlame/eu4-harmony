@@ -16,6 +16,7 @@ const QUALIFY: GameFunction<1> = GameFunction::at(0x14defd0);
 const COUNT: usize = 0x23494d0;
 pub(super) use eu4_harmony_core_native::objects::gui::{
     classes::{CONTAINER as SCROLLBAR_CONTAINER_CLASS, ICON as GAME_ICON_CLASS},
+    scene::{PARENT, ROOT},
     text_box::{RENDERER as TEXT_NODE, SCROLLBAR as TEXT_SCROLLBAR},
 };
 use eu4_harmony_core_native::objects::{
@@ -25,6 +26,7 @@ use eu4_harmony_core_native::objects::{
         globals::OTHER_CAMERA,
         scene::{CURSOR_SCALE_X, CURSOR_SCALE_Y, DRAW_LIST, FIRST_SCENE_WALK_START},
         text_renderer::OWNER,
+        window::NODE as WINDOW_NODE,
     },
 };
 pub(super) const HIT_LIST: usize = 0x58;
@@ -35,9 +37,7 @@ pub(super) const HIT_STATE: usize = 0x8f;
 pub(super) const WAS_HIT: usize = 0xaa;
 pub(super) const MOUSE_CANDIDATES: usize = 0x30;
 pub(super) const CURRENT_HIT: usize = 0x130;
-pub(super) const ROOT: usize = 0x110;
-const WINDOW_NODE: usize = 0xa30;
-const CHILDREN_SHOWN: usize = 0x178;
+pub(super) const CHILDREN_SHOWN: usize = 0x178;
 const RETIRED: usize = 0xf4;
 pub(super) const PARENT_SLOT: usize = 0xe8;
 pub(super) const SCROLLBAR_CLASS: usize = 0x1d93748;
@@ -49,7 +49,6 @@ pub(super) const BUTTON_NODE: usize = 0x290;
 pub(super) const BUTTON_EXTRA: usize = 0x188;
 pub(super) const SCROLLBAR_CONTAINER: usize = 0x528;
 pub(super) const ATTACHED_NODE: usize = 0x168;
-pub(super) use super::placement::PARENT;
 
 pub(super) fn scene(m: &Memory) -> Result<Option<(usize, usize)>> {
     let manager = m.ptr(m.at(eu4_harmony_core_native::objects::gui::globals::MANAGER))?;
@@ -190,7 +189,6 @@ pub(super) fn host_nodes(
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0x1547534usize, "c6 81 f4 00 00 00 01", "window retirement flag").uses(&[RETIRED]),
-        Point::keep(0x15464b0usize, "49 8b 86 30 0a 00 00 49 8d 4e 30 48 89 88 18 01 00 00", "window container GUI owner").uses(&[WINDOW_NODE, OWNER]),
         Point::keep(0x1547d0busize, "48 8b 83 30 0a 00 00 c6 80 78 01 00 00 01", "window child traversal gate").uses(&[CHILDREN_SHOWN]),
         Point::keep(0x14dd80dusize, "ff 92 70 02 00 00", "scene child traversal method slot").uses(&[0x270]),
         Point::keep(0x11483a0usize, "0f b6 81 78 01 00 00 c3", "window child traversal eligibility"),
@@ -214,7 +212,6 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[OWNER, VISIBLE, DEAD]),
         Point::keep(0x14e9a9dusize, "4c 89 a1 30 01 00 00", "GUI manager current hit reset").uses(&[CURRENT_HIT]),
         Point::keep(0x14e9e7ausize, "0f b6 83 8f 00 00 00 88 83 aa 00 00 00 c6 83 8f 00 00 00 00", "save and reset GUI hit state").uses(&[HIT_STATE, WAS_HIT]),
-        Point::keep(0x14dd098usize, "49 8d 9e 10 01 00 00", "first GUI scene root").uses(&[ROOT]),
         Point::keep(0x14dd236usize, "40 38 35 12 2d e6 00", "other camera skips ordinary GUI input lists").uses(&[OTHER_CAMERA]),
         Point::keep(0x15ae9d4usize, "48 8b 89 90 02 00 00", "attached button node").uses(&[BUTTON_NODE]),
         Point::keep(0x15ae9fausize, "48 8b 8b 88 01 00 00", "attached button secondary node").uses(&[BUTTON_EXTRA]),
@@ -359,16 +356,26 @@ fn validate_draw_list_len(draw_begin: usize, draw_end: usize) -> Result<Option<u
     Ok(Some(draw_len))
 }
 
+/// The panel walk can present a closed window and its background. Use
+/// that same visibility for hit ranks and camera occlusion. Destruction
+/// always wins, including when a button address is about to be recycled.
+pub(super) fn visible_owner(m: &Memory, owner: usize) -> Result<bool> {
+    if owner == 0 || m.u8(owner + DEAD)? != 0 {
+        return Ok(false);
+    }
+    match eu4_harmony_core_render::drawing::panels::visible(owner) {
+        Some(visible) => Ok(visible),
+        None => Ok(m.u8(owner + VISIBLE)? != 0),
+    }
+}
+
 fn any_matching_owner(m: &Memory, nodes: &[usize], matches: fn(&Memory, usize) -> bool) -> Result<bool> {
     for &node in nodes.iter().rev() {
         if node == 0 {
             continue;
         }
         let owner = m.ptr(node + OWNER)?;
-        if owner == 0 {
-            continue;
-        }
-        if m.u8(owner + VISIBLE)? != 0 && m.u8(owner + DEAD)? == 0 && matches(m, owner) {
+        if visible_owner(m, owner)? && matches(m, owner) {
             return Ok(true);
         }
     }
@@ -421,10 +428,7 @@ fn top_owner_in_hit_list(m: &Memory, hit_list: usize) -> Result<Option<usize>> {
             continue;
         }
         let owner = m.ptr(node + OWNER)?;
-        if owner == 0 {
-            continue;
-        }
-        if m.u8(owner + VISIBLE)? != 0 && m.u8(owner + DEAD)? == 0 {
+        if visible_owner(m, owner)? {
             return Ok(Some(owner));
         }
     }

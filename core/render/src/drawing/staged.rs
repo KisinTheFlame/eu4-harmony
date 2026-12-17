@@ -4,8 +4,8 @@
 mod publication;
 use super::prepare::Completed;
 use super::{
-    animations, borders, crossings, direct1, flags, icons, interaction::Progress, map, prepare, resources, slides, snapshot, straits, tooltip, vegetation,
-    AlertTooltips, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
+    animations, borders, crossings, direct1, flags, icons, interaction::Progress, map, panels, prepare, resources, slides, snapshot, straits, tooltip,
+    vegetation, AlertTooltips, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
 };
 use super::{deferred::Replay, SavedBatch};
 use eu4_harmony_core_base::Result;
@@ -160,6 +160,7 @@ static GUI_EPOCH: AtomicU64 = AtomicU64::new(1);
 /// answer a first hit. A native provider's result can only extend its hit.
 #[derive(Default)]
 pub struct SceneInput {
+    pub panels: panels::Panels,
     pub alerts: AlertTooltips,
     pub hover: Option<tooltip::Retained>,
     saved: Option<SavedBatch>,
@@ -218,6 +219,8 @@ trait PresentationSubs {
     fn update_tooltips(&mut self, idler: usize) -> SceneInput;
     fn prepare_frame(&mut self, idler: usize, done: &mut Completed) -> Result<()>;
     fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()>;
+    fn prepare_panels(&mut self, draft: &Draft) -> Result<panels::Panels>;
+    fn same_panels(&mut self, frame: &Frame) -> bool;
     fn capture_flags(&mut self, draft: &mut Draft) -> Result<()>;
     fn same_flags(&mut self, frame: &Frame) -> Result<bool>;
     fn capture_alerts(&mut self, draft: &Draft) -> AlertTooltips;
@@ -269,6 +272,14 @@ impl PresentationSubs for LiveSubs<'_> {
 
     fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()> {
         Arc::get_mut(&mut draft.world).ok_or("borrowed scene draft")?.capture(self.m, draft.idler, repaint)
+    }
+
+    fn prepare_panels(&mut self, draft: &Draft) -> Result<panels::Panels> {
+        panels::prepare(self.m, draft.idler, draft.sequence)
+    }
+
+    fn same_panels(&mut self, frame: &Frame) -> bool {
+        panels::unchanged(self.m, frame.idler(), &frame.data.input.panels)
     }
 
     fn capture_flags(&mut self, draft: &mut Draft) -> Result<()> {
@@ -326,6 +337,7 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn clear_snapshot(&mut self) {
+        panels::reset();
         snapshot::reset();
     }
 
@@ -415,6 +427,10 @@ impl PresentationSubs for LiveSubs<'_> {
         PREPARED_DRAW_THREAD.store(eu4_harmony_core_base::thread_id(), Ordering::Release);
         let _guard = DrawGuard;
 
+        let _panels = panels::enter(self.m, idler, &lease.data.input.panels)?;
+        if !FRAMES.valid(lease) {
+            return Err("retired while applying panel visibility".into());
+        }
         let watched = eu4_harmony_core_native::probes::drawing_frame_begins(self.m);
         let _gui = super::gui::enter(is_l1);
         unsafe { direct1(self.m, DRAWING)(idler) };
@@ -560,6 +576,7 @@ fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_mai
 /// Native submission rejected a list. Its resources cannot be reused.
 pub(super) fn invalidate() {
     FRAMES.clear();
+    panels::reset();
     resources::reset();
     snapshot::reset();
 }
@@ -568,8 +585,19 @@ pub(super) fn resource_frame_current(sequence: u64) -> bool {
     FRAMES.generation_is(sequence)
 }
 
+/// A page refresh can synchronously reset the world, even before the
+/// draft becomes visible. Check ownership between native calls.
+pub(super) fn generation_current(sequence: u64) -> bool {
+    FRAMES.current_generation(sequence)
+}
+
 pub(super) fn is_active() -> bool {
     FRAMES.active()
+}
+
+#[cfg(feature = "dev")]
+pub(super) fn published_sequence() -> Option<u64> {
+    FRAMES.published_sequence()
 }
 
 pub(super) fn current_sequence(idler: usize) -> Option<u64> {
@@ -584,9 +612,24 @@ pub(super) fn acquire(current_idler: usize, held: Option<usize>, must_draw_here:
     FRAMES.acquire(current_idler, held, must_draw_here)
 }
 
+/// Wheel ownership is also tested outside the main input walk. Use
+/// the visibility of the scene that supplied the native hit lists.
+pub(super) fn with_panels<T>(m: &Memory, idler: usize, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    let frame = FRAMES.current().filter(|f| f.idler() == idler).ok_or("missing GUI frame")?;
+    let _panels = panels::enter(m, idler, &frame.data.input.panels)?;
+    if !FRAMES.valid(&frame) {
+        return Err("retired before GUI wheel dispatch".into());
+    }
+    read()
+}
+
 /// The presentation ticket protects live controls. Their captions and
 /// tooltips must see the same values as the draw that populated them.
-pub(super) fn interact(frame: &Frame, input: impl FnOnce(&SceneInput) -> Progress) -> Option<Progress> {
+pub(super) fn interact(m: &Memory, frame: &Frame, input: impl FnOnce(&SceneInput) -> Progress) -> Option<Progress> {
+    if !FRAMES.valid(frame) {
+        return None;
+    }
+    let _panels = panels::enter(m, frame.idler(), &frame.data.input.panels).ok()?;
     interact_with(&FRAMES, frame, input)
 }
 
@@ -614,7 +657,14 @@ fn interact_with(frames: &Publication, frame: &Frame, input: impl FnOnce(&SceneI
 }
 
 pub(super) fn can_reuse_gui_lists(graphics: usize, other_camera: bool) -> bool {
-    GUI_REUSE.with(|reuse| reuse.can_reuse(graphics, other_camera))
+    GUI_REUSE.with(|reuse| {
+        if panels::projected() {
+            // A local slide changes the walk even at a fixed camera.
+            reuse.walked.set(None);
+            return false;
+        }
+        reuse.can_reuse(graphics, other_camera)
+    })
 }
 
 pub(super) fn take_camera_l1_dt(now: Instant) -> f32 {
@@ -670,6 +720,10 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
                 return Err("reset while refreshing the map".into());
             }
         }
+        draft.input.panels = subs.prepare_panels(&draft)?;
+        if !frames.owns(&draft) {
+            return Err("reset while preparing GUI panels".into());
+        }
         subs.capture_flags(&mut draft)?;
         if !frames.owns(&draft) {
             return Err("reset while capturing GUI flags".into());
@@ -700,7 +754,7 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
 /// deferred transfer can wait while the previous frame still owns its
 /// image. Resource or GUI value changes retire that entire publication.
 pub(super) fn replay_finished(m: &Memory, replay: Replay) {
-    replay_finished_with(&FRAMES, &mut LiveSubs { m }, |idler| {
+    replay_finished_with(&FRAMES, &mut LiveSubs { m }, replay, |idler| {
         if replay == (Replay::SaveCleanup { idler }) {
             super::idler_owners(m, idler)?;
             SavedBatch::capture(m, idler)
@@ -710,7 +764,7 @@ pub(super) fn replay_finished(m: &Memory, replay: Replay) {
     });
 }
 
-fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, resume: impl FnOnce(usize) -> Option<SavedBatch>) {
+fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, replay: Replay, resume: impl FnOnce(usize) -> Option<SavedBatch>) {
     if let Some(frame) = frames.current() {
         // Replaying a command can change a dynamic provider even with
         // identical map, banner and flag values. Only a save that merely
@@ -720,14 +774,21 @@ fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, 
                 hover.revoke();
             }
         }
-        let changed = match subs.same_flags(&frame) {
-            Ok(true) if !frames.valid(&frame) => return,
-            Ok(true) if !subs.same_alerts(&frame) => Some("alert tooltips"),
-            Ok(true) => subs.superseded(),
-            Ok(false) => Some("GUI flags"),
-            Err(e) => {
-                log!("drawing: GUI flags could not be checked: {e}");
-                Some("unavailable flags")
+        let changed = if replay == Replay::InterfaceChanged {
+            // A crossing can already have destroyed a popup or child
+            // control. Never inspect that scene to decide on reuse.
+            Some("interface")
+        } else {
+            match subs.same_flags(&frame) {
+                Ok(true) if !frames.valid(&frame) => return,
+                Ok(true) if !subs.same_alerts(&frame) => Some("alert tooltips"),
+                Ok(true) if !subs.same_panels(&frame) => Some("GUI panels"),
+                Ok(true) => subs.superseded(),
+                Ok(false) => Some("GUI flags"),
+                Err(e) => {
+                    log!("drawing: GUI flags could not be checked: {e}");
+                    Some("unavailable flags")
+                }
             }
         };
         let Some(_layer) = changed else { return };
@@ -810,10 +871,12 @@ mod tests {
         stale: bool,
         flag_error: bool,
         flag_change: bool,
+        panel_change: bool,
         alert_change: bool,
         submissions: usize,
         fail_submit: bool,
         retire_on_capture: Option<Arc<Publication>>,
+        retire_on_panels: Option<Arc<Publication>>,
         retire_on_flags: Option<Arc<Publication>>,
         retire_on_submit: Option<Arc<Publication>>,
         retire_on_follow: Option<Arc<Publication>>,
@@ -859,6 +922,17 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+        fn prepare_panels(&mut self, draft: &Draft) -> Result<panels::Panels> {
+            self.events.push("prepare_panels");
+            if let Some(frames) = self.retire_on_panels.take() {
+                frames.clear();
+                frames.commit(frames.begin(draft.idler).unwrap()).unwrap();
+            }
+            Ok(Default::default())
+        }
+        fn same_panels(&mut self, _: &Frame) -> bool {
+            !self.panel_change
         }
         fn capture_flags(&mut self, _: &mut Draft) -> Result<()> {
             self.events.push("capture_flags");
@@ -1001,7 +1075,7 @@ mod tests {
         );
         subs.events.clear();
         let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
-        assert_eq!(subs.events, ["capture_flags", "capture_alerts", "notify_prepared"]);
+        assert_eq!(subs.events, ["prepare_panels", "capture_flags", "capture_alerts", "notify_prepared"]);
         let repeated = frames.acquire(0x100, None, false).unwrap();
         assert!(Arc::ptr_eq(&initial.data, &repeated.data));
         assert!(frames.acquire(0x101, None, false).is_none());
@@ -1070,14 +1144,14 @@ mod tests {
             draft.input.saved = Some(saved);
             let scene = frames.commit(draft).unwrap();
             let hover = scene.data.input.hover.as_ref().unwrap();
-            replay_finished_with(&frames, &mut subs, |idler| {
+            replay_finished_with(&frames, &mut subs, Replay::Other, |idler| {
                 assert_eq!(idler, scene.idler());
                 resumed
             });
             assert!(frames.valid(&scene));
             assert_eq!(usable(hover), resumed == Some(saved));
-            replay_finished_with(&frames, &mut subs, |_| None);
-            replay_finished_with(&frames, &mut subs, |_| Some(saved));
+            replay_finished_with(&frames, &mut subs, Replay::Other, |_| None);
+            replay_finished_with(&frames, &mut subs, Replay::Other, |_| Some(saved));
             assert!(!usable(hover), "a subsequent match must not revive a revoked hit");
         }
     }
@@ -1086,20 +1160,22 @@ mod tests {
     fn command_only_turns_keep_the_previous_publication_or_retire_it_before_flushing() {
         let frames = Publication::default();
         let mut subs = MockSubs::default();
-        replay_finished_with(&frames, &mut subs, |_| None);
+        replay_finished_with(&frames, &mut subs, Replay::Other, |_| None);
         assert_eq!(subs.events, ["flush_unpublished"]);
-        for layer in ["flags", "alerts", "map"] {
+        for layer in ["flags", "alerts", "panels", "map", "input"] {
             subs = MockSubs::default();
             assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
             let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
             subs.events.clear();
-            replay_finished_with(&frames, &mut subs, |_| None);
+            replay_finished_with(&frames, &mut subs, Replay::Other, |_| None);
             assert!(subs.events.is_empty());
             assert!(frames.valid(&initial));
             subs.flag_change = layer == "flags";
+            subs.panel_change = layer == "panels";
             subs.alert_change = layer == "alerts";
             subs.stale = layer == "map";
-            replay_finished_with(&frames, &mut subs, |_| None);
+            let replay = if layer == "input" { Replay::InterfaceChanged } else { Replay::Other };
+            replay_finished_with(&frames, &mut subs, replay, |_| None);
             assert_eq!(subs.events, ["clear_snapshot", "flush_unpublished"]);
             assert!(!frames.active());
         }
@@ -1113,7 +1189,7 @@ mod tests {
         subs.events.clear();
         subs.stale = true;
         let first = seal_with(&frames, &mut subs, 0x100).unwrap();
-        assert_eq!(subs.events, ["repaint", "capture_flags", "capture_alerts", "notify_prepared"]);
+        assert_eq!(subs.events, ["repaint", "prepare_panels", "capture_flags", "capture_alerts", "notify_prepared"]);
         assert!(seal_with(&frames, &mut subs, 0x100).is_none());
         assert!(frames.valid(&first));
         assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
@@ -1129,13 +1205,24 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_while_preparing_panels_stops_capture_even_at_the_same_address() {
+        let frames = Arc::new(Publication::default());
+        let mut subs = MockSubs { retire_on_panels: Some(frames.clone()), ..MockSubs::default() };
+        assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
+        subs.events.clear();
+        assert!(seal_with(&frames, &mut subs, 0x100).is_none());
+        assert_eq!(subs.events, ["prepare_panels"]);
+        assert_eq!(frames.current().unwrap().idler(), 0x100);
+    }
+
+    #[test]
     fn a_reset_while_capturing_flags_cannot_read_alerts_or_revoke_a_new_frame_at_the_same_address() {
         let frames = Arc::new(Publication::default());
         let mut subs = MockSubs { retire_on_flags: Some(frames.clone()), ..MockSubs::default() };
         assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
         subs.events.clear();
         assert!(seal_with(&frames, &mut subs, 0x100).is_none());
-        assert_eq!(subs.events, ["capture_flags"]);
+        assert_eq!(subs.events, ["prepare_panels", "capture_flags"]);
         assert_eq!(frames.current().unwrap().idler(), 0x100);
     }
 

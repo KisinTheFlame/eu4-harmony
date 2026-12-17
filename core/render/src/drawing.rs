@@ -13,6 +13,12 @@ mod borders;
 mod camera_test;
 #[cfg(feature = "dev")]
 pub use camera_test::{camera_tour, CameraStop};
+#[cfg(feature = "dev")]
+mod display_test;
+#[cfg(feature = "dev")]
+mod gui_test;
+#[cfg(feature = "dev")]
+pub use gui_test::{gui_tour, GuiStop};
 mod canals;
 mod colors;
 mod crossings;
@@ -27,6 +33,7 @@ mod meshes;
 mod minimap;
 mod names;
 mod pacing;
+pub mod panels;
 mod parallel;
 mod particles;
 mod prepare;
@@ -47,6 +54,7 @@ mod weather;
 mod world;
 
 pub use alerts::AlertTooltips;
+pub use crossings::guard_panel_change;
 pub use icons::{begin_map_icons, retire_map_icon};
 pub use staged::{input_active, SceneInput};
 pub use tooltip::{
@@ -72,7 +80,9 @@ use eu4_harmony_core_native::objects::gui::{
 use eu4_harmony_core_native::objects::{
     campaign::{
         classes::MAP_MANAGER,
-        functions::{DO_AUTOSAVE as DO_AUTOSAVE_RVA, DO_AUTOSAVE_BYTES, IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME},
+        functions::{
+            DO_AUTOSAVE as DO_AUTOSAVE_RVA, DO_AUTOSAVE_BYTES, IN_GAME_INPUT, IN_GAME_INPUT_BYTES, IS_PAUSED as PAUSE_QUERY, MAP_MANAGER_FRAME as INGAME_FRAME,
+        },
         globals::{RANDOM_FORBIDDEN, WORLD},
     },
     Application, GameSession, InGameIdler, World,
@@ -151,6 +161,10 @@ pub struct DrawingHooks {
     pub after_participants: fn(World, u64, fn(World, u64)),
     /// Process input under the presentation ticket with this scene's published values.
     pub interact: fn(&Memory, usize, &SceneInput) -> interaction::Progress,
+    /// Remember the destination of native input still on a projected page.
+    pub reserve_input: fn(&Memory, usize, bool) -> eu4_harmony_core_base::Result<()>,
+    /// Verify it after navigation, immediately before native dispatch.
+    pub recheck_input: fn(&Memory, usize, bool) -> eu4_harmony_core_base::Result<()>,
     /// Whether a missing color can fall back without entering the game's logger.
     pub missing_color_is_silent: fn(u8) -> bool,
     /// Ask the extensions on the OS main thread before sealing the frame.
@@ -265,6 +279,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(MAP_MANAGER, INGAME_FRAME_SLOT, INGAME_FRAME, "in-game idler frame")
             .redirected(ingame_frame_hook as *const () as usize, &ORIGINAL_INGAME_FRAME),
         Point::keep(SESSION_UPDATE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "session update"),
+        Point::observe(IN_GAME_INPUT, IN_GAME_INPUT_BYTES, "verify projected input before native dispatch", 1, Some(recheck_input), None),
         Point::keep(0x813fae, "49 8b 8d 30 03 00 00 e8 56 b8 9f ff", "the in-game frame updates its own application's session")
             .uses(&[InGameIdler::APPLICATION]),
         Point::mid_hook(0x20f86b, "48 8b 8f 70 03 00 00", "load the session for the frame update", &FRAME_SESSION).uses(&[APP_SESSION]),
@@ -382,6 +397,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(deferred::points())
     .chain(flags::points())
     .chain(actions::points())
+    .chain(panels::points())
     .chain(alerts::points())
     .chain(resources::points())
     .chain(tooltip::points())
@@ -751,7 +767,7 @@ fn run_sim() {
         match dispatch.work {
             Work::Commands(session) => {
                 #[cfg(feature = "dev")]
-                camera_test::hold();
+                display_test::hold();
                 run_session_update(&m, session);
             }
             Work::Save(save) => {
@@ -1165,7 +1181,7 @@ impl FrameHost for LiveHost<'_> {
         use eu4_harmony_core_native::probes;
         #[cfg(feature = "dev")]
         let sample = probes::begin_interaction();
-        let progress = staged::interact(&scene, |input| (hooks.interact)(self.m, idler, input))?;
+        let progress = staged::interact(self.m, &scene, |input| (hooks.interact)(self.m, idler, input))?;
         if progress.changed() {
             staged::bump_gui_reuse_epoch();
             #[cfg(feature = "dev")]
@@ -1220,7 +1236,7 @@ impl FrameHost for LiveHost<'_> {
             } else if !can_live_hit_test {
                 true
             } else {
-                gui_blocks_wheel(self.m) || gui_blocks_wheel_at_live_cursor(self.m)
+                staged::with_panels(self.m, idler, || Ok(gui_blocks_wheel(self.m) || gui_blocks_wheel_at_live_cursor(self.m)))?
             };
             Ok(L1CameraState {
                 camera_blocked: false,
@@ -1252,7 +1268,7 @@ impl FrameHost for LiveHost<'_> {
             let camera_update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(self.m.at(CAMERA_UPDATE.rva())) };
             let advance = || unsafe { camera_update(camera, a, b, event_list, dt) };
             if !suppress_events && event_list_has_wheel(self.m, event_list) {
-                interaction::with_wheel_hover(self.m, idler, advance)?;
+                staged::with_panels(self.m, idler, || interaction::with_wheel_hover(self.m, idler, advance))?;
             } else {
                 advance();
             }
@@ -1278,7 +1294,7 @@ impl FrameHost for LiveHost<'_> {
         });
         let draw = || run_prepared_draw(self.m, &frame, length, true);
         #[cfg(feature = "dev")]
-        let draw = || camera_test::observe(self.m, &frame, draw);
+        let draw = || display_test::observe(self.m, &frame, draw);
         if !draw() {
             return false;
         }
@@ -1291,7 +1307,54 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn replay_deferred(&mut self) -> deferred::Replay {
-        let replay = minimap::prepare(|| glyphs::prepare(|| deferred::done(self.m)));
+        // The worker may have finished between SDL delivery and polling.
+        // In that case the suffix never went through local_input.
+        let crossed = self.crossing_held_back().is_some();
+        if crossed {
+            panels::invalidate_pages();
+        }
+        if panels::has_projection() || (!crossed && staged::is_active()) {
+            if let Some(hooks) = HOOKS.get() {
+                let idler = self.current_idler();
+                // A crossing can destroy the nodes in the native lists
+                // without retiring the publication that supplied them.
+                let result = if crossed {
+                    TURN.with(Scheduler::navigation_lost);
+                    (hooks.reserve_input)(self.m, idler, true)
+                } else {
+                    staged::with_panels(self.m, idler, || (hooks.reserve_input)(self.m, idler, false))
+                };
+                if let Err(error) = result {
+                    log!("drawing: could not reserve projected input: {error}");
+                    TURN.with(Scheduler::navigation_lost);
+                }
+            }
+        }
+        if TURN.with(Scheduler::cancelled) {
+            return deferred::Replay::Other;
+        }
+        restore_panel_lists(self.m, crossed);
+        if TURN.with(Scheduler::cancelled) {
+            return deferred::Replay::Other;
+        }
+        let replay = minimap::prepare(|| {
+            glyphs::prepare(|| {
+                let replay = deferred::done(self.m);
+                // Drain earlier simulation effects first. Submit the local prefix
+                // in input order, before checking the native session queue or
+                // dispatching the untouched suffix in the next interface pass.
+                if !TURN.with(Scheduler::cancelled) {
+                    let report = actions::replay(self.m);
+                    if report.lost_navigation && !TURN.with(Scheduler::cancelled) {
+                        TURN.with(Scheduler::navigation_lost);
+                    }
+                    if crossed || report.attempted {
+                        return deferred::Replay::InterfaceChanged;
+                    }
+                }
+                replay
+            })
+        });
         staged::bump_gui_reuse_epoch();
         replay
     }
@@ -1359,7 +1422,14 @@ impl FrameHost for LiveHost<'_> {
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         if let Some(orig) = self.orig {
             let _pages = ui::frame();
+            restore_panel_lists(self.m, false);
+            if TURN.with(Scheduler::cancelled) {
+                return;
+            }
             refresh_gui_hits_for_wheel(self.m, idler);
+            if TURN.with(Scheduler::cancelled) {
+                return;
+            }
             let capture_for_l1 = TURN.with(Scheduler::should_stage_draw);
             let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE, capture_for_l1);
             WORLD_EXECUTOR.begin_input_pass();
@@ -1413,7 +1483,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn drain_world(&mut self, on_main: bool, reset_world: bool, stop: bool) {
-        if on_main && reset_world {
+        if reset_world {
             actions::reset();
         }
         ui::reset();
@@ -1428,6 +1498,10 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn cleanup_after_quiesce(&mut self, on_main: bool, deferred_cleanup: schedule::DeferredCleanup) {
+        if on_main {
+            let _pres = PRESENTATION.acquire_presentation();
+            gui::release_projection(self.m);
+        }
         if on_main && deferred_cleanup == schedule::DeferredCleanup::Drain {
             let _pres = PRESENTATION.acquire_presentation();
             snapshot::drain(self.m);
@@ -1551,6 +1625,36 @@ fn event_list_has_arrow(m: &Memory, events_addr: usize) -> bool {
         visited += 1;
     }
     false
+}
+
+/// An inline session update at 0x813fae can change the page or put a
+/// popup in front of it. Recheck at 0x815028, before the dispatcher
+/// copies the queue. Occluded frames may never reach this call.
+fn recheck_input(call: &mut Call) {
+    if !on_main() || !main_holds() || TURN.with(Scheduler::cancelled) {
+        return;
+    }
+    if let Some(hooks) = HOOKS.get() {
+        let m = eu4_harmony_core_native::hooked_memory();
+        let lost = TURN.with(Scheduler::take_lost_navigation);
+        if let Err(error) = (hooks.recheck_input)(&m, call.arg(0), lost) {
+            log!("drawing: could not verify projected input: {error}");
+        }
+    }
+}
+
+/// A display pass can change which roots participate in all three
+/// prepared lists without moving the cursor or opening a live page.
+/// Restore live ordering before a native callback can inspect the lists.
+fn restore_panel_lists(m: &Memory, crossed: bool) {
+    if panels::take_rebuild() || crossed {
+        gui::release_projection(m);
+        if let Some(hooks) = HOOKS.get() {
+            if let Err(error) = (hooks.prepare_scene)(m) {
+                log!("drawing: GUI panel lists could not be restored: {error}");
+            }
+        }
+    }
 }
 
 /// Refreshes the native GUI scene's `HIT_LIST` before `CInGameIdler::Update`
@@ -2132,6 +2236,8 @@ mod tests {
         let hooks = DrawingHooks {
             after_participants: |world, generation, submit| submit(world, generation),
             interact: |_, _, _| Default::default(),
+            reserve_input: |_, _, _| Ok(()),
+            recheck_input: |_, _, _| Ok(()),
             missing_color_is_silent: |_| false,
             prepare_autosave: |save| Box::new(save),
             prepare_scene: |_| {

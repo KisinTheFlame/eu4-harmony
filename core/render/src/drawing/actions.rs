@@ -1,8 +1,14 @@
-//! Bind an order when the game builds its control. Only the native click
-//! listener may submit it, at the same point in the original dispatch. Keep
-//! the native command queue as the sole owner of order and execution.
+//! A click on a published control carries its original binding until the
+//! next exclusive interface pass. Only then may we resolve native objects
+//! and call the game's sender. The session still executes its own queue.
 mod decision;
 mod event;
+mod queue;
+mod taxes;
+
+pub(super) use queue::replay;
+pub use queue::{bound_action, navigate, war_taxes, BoundAction, Refusal, Status, Ticket};
+pub(super) use taxes::displayed_war_taxes;
 
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{hooked_memory, points::Point};
@@ -11,12 +17,25 @@ use std::cell::RefCell;
 pub(super) fn points() -> Vec<Point> {
     let mut points = event::points();
     points.extend(decision::points());
+    points.extend(taxes::points());
     points
 }
 
 pub(super) fn reset() {
+    queue::reset();
     event::reset();
     decision::reset();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Binding(u64);
+
+impl Binding {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,22 +66,24 @@ fn submit<T>(source: Source, lookup: impl FnOnce() -> Result<Option<T>>, send: i
     let result = match lookup() {
         Ok(None) => return false,
         Err(error) => Err(error),
-        Ok(Some(order)) => {
-            struct Sending;
-            impl Drop for Sending {
-                fn drop(&mut self) {
-                    SENDING.with_borrow_mut(Vec::pop);
-                }
-            }
-            SENDING.with_borrow_mut(|stack| stack.push(source));
-            let _sending = Sending;
-            send(order)
-        }
+        Ok(Some(order)) => sending(source, || send(order)),
     };
     if let Err(error) = result {
         log!("drawing: skipped click on {source:?}: {error}");
     }
     true
+}
+
+fn sending(source: Source, send: impl FnOnce() -> Result<()>) -> Result<()> {
+    struct Sending;
+    impl Drop for Sending {
+        fn drop(&mut self) {
+            SENDING.with_borrow_mut(Vec::pop);
+        }
+    }
+    SENDING.with_borrow_mut(|stack| stack.push(source));
+    let _sending = Sending;
+    send()
 }
 
 #[cfg(test)]

@@ -42,6 +42,64 @@ Every command below was found by its type token: the command classes answer it f
 
 ## The economy
 
+The country page factory `0x81ecf0` stores the result of `0xeb2bf0` in
+slot 0 at `0x81ee3b`. This is `countryeconomyview`, vtable `0x1d38d68`,
+with its window at `+0xa0`. The constructor binds the named controls
+through `0xeb3500`. Opening via slot `+0x18` (`0xeb3d00`) does three
+updates before showing the window. Each uses the player's country,
+including the country in view in observer mode.
+
+1. `0xeb7840` seeds the page's costs for colonies, missionaries, armies,
+   fleets and rooting out corruption.
+2. Slot `+0x48` (`0xeb7cb0`) builds the income and expense rows if the
+   respective lists are empty. It calculates amounts and breakdowns
+   using provinces, diplomatic relations and modifiers, including
+   expansion-dependent rows. It writes the income total at `+0x578`
+   and into `incomes_total`, prices the slider settings through
+   `0xeb4aa0`, refreshes the inflation graph and sets the button states.
+   At `0xec0691` it calls `0x33ce40` to read the country's war taxes
+   byte (`+0xd08`). It finds `raise_wartaxes` at `0xec06ab`, sets frame
+   1 plus that Boolean and caches the inverse at page `+0x5f4`. The
+   button method `0x15aeda0` stores this frame at button `+0x270` before
+   forwarding it to the sprite. Hover and press use a separate state.
+3. Slot `+0x50` (`0xeb4280`) prices the sliders again, sums the expenses
+   at `+0x5bc` and writes `expenses_total` and `balance`. The balance is
+   the difference between the page totals. Thus the monthly ledger
+   alone cannot reproduce the page with unsubmitted slider settings.
+   It updates the loan rows and custom text and can call `+0x48` again
+   when the loan count, treasury, war taxes, inflation or eligibility for
+   bankruptcy changes. Both slots skip a nested frame (`world+0x1e18`)
+   once this update has set page `+0x5f6`.
+
+Slot `+0x20` (`0xeb3d40`) uses the same three updates with a window
+call between the first two and hides the repayment child at the end.
+The [country page switch](../interface/message-pop-up-actions.md)
+calls `+0x38` on each open page at `0x820aa4`, and the country window
+toggle calls it on the selected page at `0x820645` when closing.
+
+The five sliders get their initial values before subscribing the
+page's listener at `+0xc0`. On later refreshes `0xeb4aa0` sets them
+only if the country index differs from the one cached at `+0x57c`.
+The value setter `0x15554b0` calls `0x1555590` with notifications on.
+It dispatches listener slot `+0x10` via `0x1552b20`, then slot `+8`.
+The economy listener (`0x1d38610`) routes those through `0xec5fe0`
+and `0x836430` to empty function pointers at page `+0xe8` and `+0xd0`.
+Its other bindings and page slot `+0x38` reach `0xeb3e50` → `0xeb3e60`,
+which posts separate commands for colonies, corruption, missionaries
+and the army and fleet pair when their controls exist. These bindings
+are outside the three updates. The loan button `0xec0dd0` also has
+a separate step, constructing the confirmation via `0xec4c50` before
+the player can order the loan.
+
+The `raise_wartaxes` press handler `0xec1560` needs no page argument.
+It looks up the `war_taxes` sound and can play it before looking up
+the player's country in the country manager's table at `+0x118`
+(`0xec1714`). It tests the current war taxes byte at `0xec1724` and
+builds the opposite setting. The session checks can return early,
+before the post at `0xec1856`. Calling the handler on the main thread
+requires a current player and the same initial setting as the button
+the player pressed. Command execution is a separate step below.
+
 - **The economy view** (`0xec1aa0`):
   - **Take a loan** (`take_loan`, `0xec28ad`): `0x33e060(country, text)` false → `NO_MORE_BANKLOANS` and its text, `NO_MORE_BANKLOANS_TOO_MANY` (`LOANNUM`, `MAXNUM`) when the bank loans (those whose lender's tag is not valid, the byte `+0x27` of the loan) reach `0x33eb70(country)` (at least 3), `NO_MORE_BANKLOANS_UNCONDITIONAL` when `+0x2883` is set; then `0x3ed490(country)` true → `NO_NATION_RUINING_LOANS` (`DATE` from country `+0x2738`, `OPTION` the localised `FE_BLOCK_NATION_RUINING`), the host's rule against ruining a nation; else `TAKE_BANK_LOAN` with `AMOUNT`, `max(loan_size (+0x1105, a byte) × estimated_loan (+0xe3c), 1000) / 1000` ducats. **The command reckons the same when it runs** (`take_bank_loan`'s execute `0x5d54e0`, `0x5d558e`): the loan (`0x86aed0`) is of those ducats (`+0x2c`) and the treasury gets them × 1000 (`0x338540`, ledger 9). `estimated_loan` is written by `0x93fe30` (its callers not followed), and changes as soon as the income does: tested, developing Paris's tax raised the loan offered from 128 to 129 at once, and a loan then taken was of 129 and raised the treasury by 129; across a month's end with nothing done it stayed 128.
   - **Reduce inflation** (`combat_inflation`, `0xec3e9d`): the modifier `may_not_reduce_inflation` (`0xf0`, `0x8e7b60(0x93d750(country + 0x28c0) + 8, 0xf0)`) → `CAN_NOT_REDUCE_INFLATION_TT`; inflation at 0 or below → `NO_INFLATION` (`VAL` 0); the cost above the administrative points → `CV_COMBAT_INFLATION_NOPOWER` (`POWER_COST`, `POWER_AVAILABLE`); else `CV_COMBAT_INFLATION_DESC`. The button's own verdict is `0x38d5a0(country)`, which also asks `can_reduce_inflation`.

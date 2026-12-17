@@ -10,15 +10,17 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::Tag,
-        gui::{functions::TEXT_SET, list_entry, window},
+        gui::{
+            diplomacy_page::{TAB, TARGET},
+            functions::TEXT_SET,
+            list_entry, window,
+        },
         list, Country, World,
     },
     points::Point,
 };
 use std::{cell::RefCell, ffi::CStr};
 
-const TAB: usize = 0x9b8;
-const TARGET: usize = 0x138;
 const FILTER: usize = 0x9ac;
 const QUERY: usize = 0xa78;
 const SORT: usize = 0x9a8;

@@ -6,6 +6,7 @@ use eu4_harmony_core_native::{
 use std::{cell::RefCell, sync::MutexGuard};
 
 static TEST: Mutex<()> = Mutex::new(());
+const PLAYER: u64 = u64::from_le_bytes(*b"FRA\0\x01\0\0\x01");
 
 thread_local! {
     static SENT: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
@@ -27,7 +28,7 @@ struct Game {
     m: &'static Memory,
     world: Object,
     event: Object,
-    _pending: Object,
+    pending: Object,
 }
 
 impl Game {
@@ -44,14 +45,74 @@ impl Game {
             .i32(PendingEvent::ID, 11)
             .u64(PendingEvent::SIZE + PendingEvent::EVENT, event.at() as u64)
             .i32(PendingEvent::SIZE + PendingEvent::ID, 12);
-        let world = Object::new(World::MULTIPLAYER + 4).u64(World::PENDING_EVENTS, pending.at() as u64).i32(World::PENDING_EVENT_COUNT, 2);
+        let world =
+            Object::new(World::MULTIPLAYER + 4).u64(World::PLAYER, PLAYER).u64(World::PENDING_EVENTS, pending.at() as u64).i32(World::PENDING_EVENT_COUNT, 2);
         image.u64(WORLD, world.at() as u64).function(EventWindow::CHOOSE.rva(), choose as *const ()).function(CLOSE.rva(), close as *const ());
-        Self { _guard: guard, _image: image, m, world, event, _pending: pending }
+        Self { _guard: guard, _image: image, m, world, event, pending }
     }
 
     fn window(&self, id: i32) -> Object {
         Object::new(EventWindow::OPEN + 1).u64(EventWindow::EVENT, self.event.at() as u64).i32(EventWindow::PENDING, id).u8(EventWindow::OPEN, 1)
     }
+}
+
+#[test]
+fn an_expired_click_leaves_the_first_automatic_answer_to_the_game() {
+    let game = Game::new();
+    let window = game.window(11);
+    game.pending.set(PendingEvent::DEADLINE, &100i32.to_le_bytes());
+    bind(game.m, window.at(), 500, 1).unwrap();
+    let choice = bound(500).unwrap();
+    game.world.set(World::DATE, &101i32.to_le_bytes());
+    assert!(post(game.m, choice.binding, choice.pending, choice.option).is_err());
+    assert!(lookup(window.at(), 500).unwrap().submit(game.m).is_err());
+    assert_eq!(game.m.u8(window.at() + EventWindow::OPEN).unwrap(), 1);
+    assert!(SENT.take().is_empty());
+    assert!(automatic(window.at()));
+    assert!(!automatic(window.at()));
+    assert!(automatic(0));
+}
+
+#[test]
+fn a_choice_on_the_last_day_blocks_timeout_until_the_command_runs() {
+    let game = Game::new();
+    let window = game.window(11);
+    let duplicate = game.window(11);
+    let other = game.window(12);
+    game.pending.set(PendingEvent::DEADLINE, &100i32.to_le_bytes());
+    game.world.set(World::DATE, &100i32.to_le_bytes());
+    bind(game.m, window.at(), 500, 1).unwrap();
+    bind(game.m, duplicate.at(), 501, 1).unwrap();
+    bind(game.m, other.at(), 502, 1).unwrap();
+    let choice = bound(500).unwrap();
+    post(game.m, choice.binding, choice.pending, choice.option).unwrap();
+    game.world.set(World::DATE, &101i32.to_le_bytes());
+    assert!(!automatic(window.at()));
+    assert!(!automatic(duplicate.at()));
+    assert!(automatic(other.at()));
+    assert_eq!(SENT.take(), [(window.at(), 1)]);
+}
+
+#[test]
+fn a_published_answer_cannot_switch_to_a_rebuilt_window_or_a_new_player() {
+    let game = Game::new();
+    let window = game.window(11);
+    let answer = |choice: Choice| post(game.m, choice.binding, choice.pending, choice.option);
+    bind(game.m, window.at(), 500, 1).unwrap();
+    let old = bound(500).unwrap();
+    forget(window.at());
+    bind(game.m, window.at(), 500, 2).unwrap();
+    assert!(answer(old).is_err());
+    game.world.set(World::PLAYER, &(PLAYER + 1).to_le_bytes());
+    assert!(answer(bound(500).unwrap()).is_err());
+    assert!(lookup(window.at(), 500).unwrap().submit(game.m).is_err());
+    game.world.set(World::PLAYER, &PLAYER.to_le_bytes());
+    let other = game.window(11);
+    bind(game.m, other.at(), 501, 3).unwrap();
+    answer(bound(500).unwrap()).unwrap();
+    assert!(answer(bound(501).unwrap()).is_err());
+    assert_eq!(game.m.u8(other.at() + EventWindow::OPEN).unwrap(), 0);
+    assert_eq!(SENT.take(), [(window.at(), 2)]);
 }
 
 #[test]

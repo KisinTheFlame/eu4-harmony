@@ -82,6 +82,60 @@ columns call `0x383860` in opposite directions. A fresh breakdown can
 [post a command to correct the cache](../diplomacy/diplomacy.md).
 These paths stay with native input processing.
 
+## Opening the page and changing countries
+
+The constructor `0xef7b20` sets the tab to 0 (actions). Its initializer
+`0xef8bb0` seeds the target from the player or observed country. Opening
+through slots `+0x18` and `+0x20` of `0x1d3ac40` (`0xf002c0`, `0xf004a0`)
+refreshes the page through `+0x48` and `+0x50`, then selects the stored
+target. Closing (`0xf006e0`, `0xf00840`) leaves that target in place.
+Opening on a particular country through `0x821420` selects the requested
+tag after opening page 4.
+
+Selection writes the viewer at `+0x148`. It switches from actions to
+opinions for the viewer and from opinions to actions for another country.
+Changing countries refreshes rival and enemy shields. In map modes 5,
+8 and 9, selection can also register the capital with the map manager.
+The layout update `0xf0dcb0` shows the opinion controls through
+`0xf00980`. Tab 2 can switch to the diplomacy feedback map (mode 51)
+and another tab can switch back.
+
+### Preparing a closed page
+
+The [page preparation](../../../core/render/src/drawing/panels/diplomacy.rs)
+runs while the main thread owns both the interface and the world. It
+requires a live player and matching full target tag, a closed root, the
+ordinary layout and no feedback tab or feedback map. It temporarily sets
+the viewer and opinions tab without calling selection.
+
+- `0xefd450` fills country details and refreshes the selected tab.
+  Its map invalidation through `0x6ea0b0` only affects mode 51.
+  The relation list refresh `0xf01dc0` clears two bytes at `0xf01e09`,
+  country `+0x2884` and page `+0xde8`. Preparation preserves pending
+  updates including the [trade scan's third state](../day/country-daily-update.md).
+- `0xefa000` updates rivals, force limits, manpower, corruption, spy
+  information and scripted controls. A different viewer, invalid or
+  special target, or eliminated country can reach selection at `0xefc048`.
+  Preparation checks these conditions again before entering this update.
+  It preserves the tab refresh byte at `+0x8b0` and skips pages with a
+  valid tag at `+0x9c0`. The create-vassal tooltip tests that tag for
+  `VASSALPENDING2`. The update can consume it once the country exists.
+  The row update `0xf15e00` normally walks both lists through slot `+0x40`
+  on each entry. At `0xf15ed0` the prepared page takes the empty action
+  list branch to `0xf15ef5`, keeping the opinion walk. This avoids
+  evaluating hidden actions from a previous target.
+- `0xefc88d` hides the refreshed list if the root is closed. Layout runs
+  last to show it. Preparation restores the viewer, tab and pending flags
+  even on a failed native call, unless the frame lost ownership.
+
+A closed page targeting another country awaits native navigation.
+The action path through `0xf0bdc0` can rebuild the actions and write its
+group selection back to the world at `+0x2468` through `0xf0c8f2`.
+The consequences of each scripted condition and indirect control
+update in modded windows have not been established. The opinion list
+can hide and show its row windows during preparation. Check for
+[hints and sounds](window-visibility.md) when testing repeated refreshes.
+
 ## Ownership in Harmony
 
 At each [scheduled refresh](frame-lifecycle.md#page-values-during-a-native-refresh)

@@ -9,7 +9,7 @@ use eu4_harmony_core_native::{
     containers, hooked_memory,
     memory::Memory,
     mid_hook::Replace,
-    objects::{Country, Province, World},
+    objects::{gui::functions::GOVERNMENT_CONTROLS, Country, Province, World},
     points::{GameFunction, Point},
 };
 use std::{cell::Cell, collections::HashMap};
@@ -27,7 +27,7 @@ const CREATED: usize = 0xf2e869;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::replace_hook(0xf35910, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "scope the government row updates", &UPDATE),
+        Point::replace_hook(GOVERNMENT_CONTROLS, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "scope the government row updates", &UPDATE),
         Point::keep(0xf35c60, "48 8b 0b 48 8b 01 ff 50 40", "update an accepted culture row"),
         Point::keep(ACCEPTED, "48 8b 43 10", "next accepted culture row"),
         Point::keep(0xf35c90, "48 8b 0b 48 8b 01 ff 50 40", "update another culture row"),

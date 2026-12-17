@@ -268,7 +268,7 @@ mid_hook! {
         #[cfg(feature = "dev")]
         reference::observe(ctx.r12, ctx.r15 as u32);
         #[cfg(feature = "dev")]
-        super::camera_test::world_access("native border classifier");
+        super::display_test::world_access("native border classifier");
         ctx.rax = unsafe { *(m.at(MAP) as *const usize) };
         ctx.rbx = unsafe { *(m.at(WORLD) as *const usize) };
         Exit::Native

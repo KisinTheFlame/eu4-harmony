@@ -1,12 +1,16 @@
 //! Main-thread work on a live, prepared GUI. Never dispatch the complete
 //! manager update here: it also invokes arbitrary listeners, releases focus
 //! and sweeps nodes whose owners are still in the prepared vectors.
+mod buttons;
 mod caret;
 mod drag;
 mod events;
 mod pointer;
 mod scroll;
 
+pub(super) use buttons::{native_end, native_handler, reset};
+pub(super) use events::{batch_end, forget_input};
+pub use events::{recheck_input, reserve_input};
 pub(crate) use pointer::established_hover;
 
 use super::native;
@@ -35,6 +39,14 @@ const INPUT_BLOCKED: usize = 0x138;
 const FOCUS: usize = 0x140;
 const INPUT_LISTENERS: usize = 0x188;
 
+fn trace(args: std::fmt::Arguments<'_>) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    if eu4_harmony_core_render::drawing::interaction::TRACE_BUTTONS && COUNT.fetch_add(1, Ordering::Relaxed) < 180 {
+        log!("drawing: GUI dispatch {args}");
+    }
+}
+
 pub(super) fn points() -> Vec<Point> {
     let mut all = vec![
         Point::keep(0x14e9c00usize, "0f b6 46 19", "GUI input event mode").uses(&[EVENT_MODE]),
@@ -45,6 +57,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14e9c1eusize, "48 8b 86 90 01 00 00", "GUI event listener end").uses(&[INPUT_LISTENERS + 8]),
     ];
     all.extend(caret::points());
+    all.extend(buttons::points());
     all.extend(events::points());
     all.extend(drag::points());
     all.extend(pointer::points());
@@ -150,16 +163,17 @@ impl Scene {
             self.rebuild(m)?;
         }
         progress.caret = blink?;
-        if moved || progress.drag.moved() || progress.wheel != 0 {
+        if moved || progress.drag.moved() || progress.wheel != 0 || progress.button {
             progress.pointer = pointer::advance(m, self)?;
         }
+        progress.button = progress.button || buttons::held() || (moved && buttons::hover(m, idler, self)?);
         // A pending or stationary drag also rules out selecting a tooltip.
-        Ok(!drag::captured())
+        Ok(!drag::captured() && !buttons::held())
     }
 }
 
 /// The scheduler holds both the presentation lock and a lease on this
-/// idler's prepared frame. No event or control address escapes that lease.
+/// idler's prepared frame. Retained keys are for comparison only.
 pub(crate) fn interact(m: &Memory, idler: usize, modal: bool, progress: &mut Progress) -> bool {
     if !main_owns_presentation() {
         progress.remaining = Remaining::World;

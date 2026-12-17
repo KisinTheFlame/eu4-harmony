@@ -1,5 +1,6 @@
 //! Result of an interface turn on the main thread, under presentation
 //! ownership but without a loan of the world. The native queue stays in place.
+pub use super::actions::{bound_action, navigate, war_taxes, BoundAction, Refusal, Status, Ticket};
 pub use super::minimap::camera::{minimap_pressed, press_minimap, MINIMAP_INPUT};
 use super::{staged, GUI_HOVERED, GUI_MANAGER, HOOKS};
 use eu4_harmony_core_base::Result;
@@ -9,6 +10,8 @@ use eu4_harmony_core_native::objects::{Camera, InGameIdler};
 /// A long simulation turn can retain thousands of native motion nodes.
 /// Validate and inspect the same extent for GUI, wheel and keyboard input.
 pub const MAX_EVENTS: usize = 65_536;
+
+pub const TRACE_BUTTONS: bool = cfg!(feature = "dev");
 
 /// 0x831137 and 0x109e75f. Only an active desktop camera will take
 /// wheel events and then zero their delta under a blocking hover.
@@ -80,6 +83,8 @@ impl Drag {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Progress {
+    /// A checked button press, release or shortcut, including a held press.
+    pub button: bool,
     /// Wheel events removed, including ones accepted at a list's end.
     pub wheel: u32,
     /// At least one accepted wheel event moved the list or text.
@@ -101,7 +106,7 @@ pub struct Progress {
 
 impl Progress {
     pub fn changed(self) -> bool {
-        self.wheel != 0 || self.drag.moved() || self.pointer || self.caret || self.tooltip || self.tooltip_hidden || self.tooltip_motion
+        self.button || self.wheel != 0 || self.drag.moved() || self.pointer || self.caret || self.tooltip || self.tooltip_hidden || self.tooltip_motion
     }
 
     #[cfg(feature = "dev")]

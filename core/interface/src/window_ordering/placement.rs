@@ -8,6 +8,7 @@
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
+    objects::gui::scene::PARENT,
     points::{GameFunction, Point},
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -17,7 +18,6 @@ const PREVIOUS: usize = 0xf0;
 const NEXT: usize = 0xf8;
 const FIRST: usize = 0x100;
 const LAST: usize = 0x108;
-pub(super) const PARENT: usize = 0x110;
 const DETACH_SLOT: usize = 0xe0;
 const DETACH: GameFunction<1> = GameFunction::at(0x1562390);
 const PREPEND: GameFunction<2> = GameFunction::at(0x1562480);
