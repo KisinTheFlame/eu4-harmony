@@ -1,7 +1,7 @@
 //! Compare new sight lines from one publication with the game's drawing path.
 use super::{
     logs::Mark,
-    visual::{self, Frame},
+    visual::{read_table, screenshot, Frame},
     Build, Game, Parameter, Parameters, Played, Scenario, Stop,
 };
 use eu4_harmony_remote::{
@@ -194,21 +194,6 @@ struct Submission {
     glide_frames: usize,
 }
 
-fn read_table<T: serde::de::DeserializeOwned>(path: &Path) -> Played<Vec<T>> {
-    let text = fs::read_to_string(path).map_err(io)?;
-    let mut lines = text.lines();
-    let names = lines.next().unwrap_or_default().split('\t').collect::<Vec<_>>();
-    lines
-        .map(|line| {
-            let mut row = json!({});
-            for (key, cell) in names.iter().zip(line.split('\t')) {
-                row[*key] = json!(cell.parse::<i64>().map_err(|_| Stop::Failed(format!("invalid camera measurement {line}")))?);
-            }
-            serde_json::from_value(row).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))
-        })
-        .collect()
-}
-
 fn verify(frames: &[Submission], fog: bool) -> Result<(), String> {
     if frames.len() != ROUTE.len() {
         return Err(format!("expected {} stops, got {}", ROUTE.len(), frames.len()));
@@ -237,11 +222,6 @@ fn verify(frames: &[Submission], fog: bool) -> Result<(), String> {
         return Err("the glide lost its wrap view".into());
     }
     Ok(())
-}
-
-fn screenshot(path: &Path) -> Played<Frame> {
-    let (width, height, bgr) = visual::decode_png_bgr(&fs::read(path).map_err(io)?).map_err(Stop::Failed)?;
-    Ok(Frame { width, height, frame_width: width, frame_height: height, bgr })
 }
 
 #[derive(Debug, Serialize)]

@@ -25,6 +25,7 @@ mod features;
 mod font_growth;
 mod framework_ui;
 mod game;
+mod gui_tour;
 mod late;
 mod leak;
 mod logs;
@@ -202,6 +203,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &sessions::Sessions,
         &campaign::Campaign,
         &camera_tour::CameraTour,
+        &gui_tour::GuiTour,
         &features::Features,
         &text::Text,
         &mod_compat::ModCompat,
@@ -1085,7 +1087,7 @@ mod tests {
         assert_eq!(smoke, ["campaign", "extension-actions"]);
         let perf = expanded(&words("perf"));
         assert_eq!(perf, ["perf-early", "perf-late"]);
-        for diagnostic in ["camera-tour", "perf-early", "perf-late", "growth", "leak"] {
+        for diagnostic in ["camera-tour", "gui-tour", "perf-early", "perf-late", "growth", "leak"] {
             assert!(!release.iter().any(|s| s == diagnostic), "release must not include diagnostic {diagnostic}: {release:?}");
             assert!(find(diagnostic).is_some(), "diagnostic {diagnostic} must stay registered");
         }
