@@ -135,7 +135,7 @@ Recorded sites and partially understood addresses; a listing is not a complete f
 | `0x9b240` | function | Referenced while examining the databases; complete role not established |
 | `0x2855b0` | function | Referenced while examining the databases; complete role not established |
 | `0x46cf00` | function | Referenced while examining the databases; complete role not established |
-| `0x46fab0` | function | Loads `common/customizable_localization` database from `0x208620` |
+| `0x46fab0` | function | Loads `customizable_localization` database from `0x208620` |
 | `0x5b91f0` | function | Referenced while examining the databases with l4; complete role not established |
 | `0x728570` | function | Referenced while examining the databases; complete role not established |
 | `0x72e4a0` | function | Referenced while examining the databases; complete role not established |

@@ -82,6 +82,8 @@ Found by scanning `.rdata` for vtables with the command layout ([commands.md](..
 
 ## Government mechanics
 
+The [government view](mechanic-windows.md#government-powers-and-interactions) decides which powers get separate rows and how the interaction buttons reach the command.
+
 Read on 2026-11-11, from the code and from a new game as the Mamluks in memory, for the `government` group's `mechanics` and `interact`.
 
 - **The mechanics a government has**: a `std::vector` of state objects at government `+0x20` (`0x2bfdad` `48 8b 88 20 14 00 00 4c 8b 41 28 48 8b 51 20`), one for each mechanic its reforms' `government_abilities` give; a state keeps its definition at `+0x10`, its country at `+0x18`, and its powers' values in a hash map from `+0x20` (slots of 0x100 bytes at `+0x28`, mask `+0x34`, the longest probe `+0x38`; read by `0x7bc0c0`). The Mamluks' 1444 government had one, `mamluk_mechanic`.
@@ -105,4 +107,3 @@ Read on 2026-11-11, from the code and from a new game as the Mamluks in memory, 
 - The key's place in a crown land interaction (`+0x18` by the reader `0x72835a`, whose object may not be the interaction).
 - Where the game completes and fails an agenda, and in which scope it asks `task_requirements` there; the framework asks them in the agenda's own scope.
 - Whether the parliament view refuses a bribe whose `trigger` does not hold, and its texts for a seat that asks none or backs the issue already; the framework says those in its own words.
-- Which of a mechanic's powers and interactions the government view shows, beyond the interactions' `potential`; the framework lists every power.

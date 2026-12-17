@@ -2,6 +2,11 @@
 
 Window lifetime and scene traversal, accepted input, text, fonts, the camera and rendering state.
 
+For mods, see [which names create windows](interface/gui-loading.md#which-names-create-windows),
+[how country mechanics select templates](countries/mechanic-windows.md),
+[how content scripts drive native controls](scripts/content-windows.md)
+and [how `custom_gui` binds scripted controls](scripts/scripted-gui.md).
+
 - [The map camera](interface/camera.md)
 - [Top-bar alerts (`CAlertManager`)](interface/alerts.md)
 - [Canal rendering](interface/canal-rendering.md)
