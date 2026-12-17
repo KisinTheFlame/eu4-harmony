@@ -2,6 +2,7 @@
 //! order war taxes. Use the game's live interface in a separate process
 //! for comparison. No reference click can populate the held game's panels.
 use super::{
+    camera_tour,
     command_log::{self, Log, Mode},
     days_between,
     logs::Mark,
@@ -21,7 +22,11 @@ use eu4_harmony_remote::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub struct GuiTour;
 
@@ -35,13 +40,18 @@ struct Click {
 // country window takes 300 ms to slide in from the left.
 const SHIELD: Click = Click { x: 51, y: 53 };
 const ECONOMY: Click = Click { x: 140, y: 190 };
+const DIPLOMACY_TAB: Click = Click { x: 101, y: 190 };
+const GOVERNMENT_TAB: Click = Click { x: 63, y: 190 };
+const RAISE: Click = Click { x: 68, y: 660 };
+const DURING_SAVE: &[Option<Click>] = &[None, Some(RAISE), None];
 const ROUTE: &[Option<Click>] = &[
     None,
     Some(SHIELD),
     Some(ECONOMY),
-    Some(Click { x: 101, y: 190 }), // Diplomacy
+    Some(DIPLOMACY_TAB),
+    Some(GOVERNMENT_TAB),
     Some(ECONOMY),
-    Some(Click { x: 68, y: 660 }),  // Raise war taxes
+    Some(RAISE),
     Some(Click { x: 532, y: 157 }), // Close
 ];
 const SETTLE_MS: u64 = 450;
@@ -49,12 +59,13 @@ const WAIT_FRAMES: u64 = 2;
 const FRANCE: CountryTag = CountryTag(*b"FRA");
 const MAINTENANCE: [&str; 4] = ["change_colonial_maintenance", "root_out_corruption_command", "change_missionary_maintenance", "change_maintenance"];
 const TAX: &str = "raise_war_taxes";
+const ORDERS: [&str; 7] = ["navigation", "navigation", "navigation", "navigation", "navigation", "war_taxes", "navigation"];
 
-fn options(mode: Mode) -> String {
+fn options(mode: Mode, route: &[Option<Click>]) -> String {
     let switch = match mode {
         Mode::Main => r#"game-paths = ["drawing-thread"]"#.to_owned(),
         Mode::Simulation => {
-            let stops = ROUTE
+            let stops = route
                 .iter()
                 .map(|click| {
                     let input = click.map_or_else(String::new, |Click { x, y }| format!(", input={{click={{x={x},y={y}}}}}"));
@@ -90,8 +101,8 @@ fn french_orders(log: &Log) -> Played<Vec<String>> {
     Ok(orders)
 }
 
-fn begin(game: &mut Game, mode: Mode) -> Played<Date> {
-    game.options(Some(options(mode)));
+fn begin(game: &mut Game, settings: String) -> Played<Date> {
+    game.options(Some(settings));
     game.restart()?;
     let session: Session = game.ask(&MenuRequest::Start { country: Some(FRANCE) })?;
     game.check(!session.observing && session.player == Some(FRANCE), format!("expected France, got {session:?}"))?;
@@ -138,7 +149,7 @@ impl Scenario for GuiTour {
     }
 
     fn about(&self) -> &'static str {
-        "compare France's court, economy and diplomacy on one publication with the game's panels and verify one war tax order"
+        "compare France's court, economy, diplomacy and government on one publication, check both list refresh paths and verify one war tax order"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -150,10 +161,17 @@ impl Scenario for GuiTour {
     }
 
     fn parameters(&self) -> &'static [Parameter] {
-        &[]
+        &[Parameter {
+            name: "handoff",
+            default: "false",
+            about: "order war taxes during an autosave and cross the seam on the same world in the next command batch",
+        }]
     }
 
-    fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
+    fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
+        if parameters.flag("handoff")? {
+            return handoff(game, record);
+        }
         let user = game.user()?;
         let out = user.logs().join("gui-tour");
         let reference = out.join("reference");
@@ -162,7 +180,7 @@ impl Scenario for GuiTour {
         let mut native = vec![];
         for mode in [Mode::Main, Mode::Simulation] {
             let mark = Mark::of(&user);
-            let date = begin(game, mode)?;
+            let date = begin(game, options(mode, ROUTE))?;
             let clicks = Mark::of(&user);
             let path = match mode {
                 Mode::Main => {
@@ -188,12 +206,17 @@ impl Scenario for GuiTour {
             capture(game, Some(SHIELD), &path.join("reopened.png"))?;
             let taxes = check_taxes(game, true);
             record[mode.name()] = json!({"date":now, "raised":taxes.is_ok()});
-            game.end();
+            // Stop counting commands before leaving the reopened Economy
+            // panel a third time. These visits exercise ordinary refreshes.
             let log = mode.read(&mark.since(&user.core_log()))?;
             record[mode.name()]["owner"] = json!(log.owner);
             record[mode.name()]["commands"] = json!(log.commands.iter().filter(|c| c.text.contains("\"FRA\"")).map(|c| &c.text).collect::<Vec<_>>());
             if matches!(mode, Mode::Simulation) {
                 let events = clicks.messages(&user.core_log(), CORE);
+                capture(game, Some(GOVERNMENT_TAB), &held.join("normal-government.png"))?;
+                capture(game, Some(DIPLOMACY_TAB), &held.join("normal-diplomacy.png"))?;
+                let messages = mark.messages(&user.core_log(), CORE);
+                record["samples"] = json!(messages.iter().filter(|line| line.starts_with(SAMPLE) && line.ends_with(" count=1")).collect::<Vec<_>>());
                 if let Some(reason) = events.iter().find(|line| line.starts_with("gui tour: failed")) {
                     return Err(Stop::Failed(reason.clone()));
                 }
@@ -201,8 +224,10 @@ impl Scenario for GuiTour {
                 record["frames"] = json!(frames);
                 let images = compare(&reference, &held, record);
                 verify(&frames, &events).map_err(Stop::Failed)?;
+                verify_reads(&messages).map_err(Stop::Failed)?;
                 images?;
             }
+            game.end();
             taxes?;
             let orders = french_orders(&log)?;
             match mode {
@@ -226,6 +251,127 @@ impl Scenario for GuiTour {
     }
 }
 
+// An autosave, unlike a completed command batch, leaves no session receipt.
+// A tax order therefore dispatches before the next full native frame.
+fn handoff(game: &mut Game, record: &mut Value) -> Played<()> {
+    let user = game.user()?;
+    let mark = Mark::of(&user);
+    let settings = options(Mode::Simulation, DURING_SAVE) + "gui-during-save = true\n" + &camera_tour::after_save_settings();
+    let date = begin(game, settings)?;
+    let out = user.logs().join("gui-tour");
+    fs::create_dir_all(&out).map_err(io)?;
+    let () = game.ask(&TimeRequest::SetSpeed { speed: 1 })?;
+    camera_tour::start_at_paris(game)?;
+    capture(game, Some(SHIELD), &out.join("court.png"))?;
+    capture(game, Some(ECONOMY), &out.join("economy.png"))?;
+    let gui = user.path().join("gui-tour");
+    let camera = user.path().join("camera-tour");
+    for folder in [&gui, &camera] {
+        fs::create_dir_all(folder).map_err(io)?;
+        fs::write(folder.join("start"), []).map_err(io)?;
+    }
+    let () = game.ask(&TimeRequest::Resume {})?;
+    game.console("autosave")?;
+    // No remote world request during either hold.
+    let deadline = Instant::now() + Duration::from_secs(70);
+    loop {
+        let messages = mark.messages(&user.core_log(), CORE);
+        if let Some(error) = messages.iter().find(|s| s.starts_with("gui tour: failed") || s.starts_with("camera tour: failed")) {
+            return Err(Stop::Failed(error.clone()));
+        }
+        if messages.iter().any(|s| s.starts_with("camera tour: completed")) {
+            break;
+        }
+        if Instant::now() > deadline {
+            return Err(Stop::Failed("no command batch after the autosave".into()));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let () = game.ask(&TimeRequest::Pause {})?;
+    check_taxes(game, true)?;
+    let saved = user.save_games().join("autosave.eu4").metadata().map_err(io)?.len();
+    let after = game.session()?.date;
+    game.end();
+    fs::rename(gui, out.join("save")).map_err(io)?;
+    fs::rename(camera, out.join("camera")).map_err(io)?;
+    let frames: Vec<Submission> = read_table(&out.join("save/frames.tsv"))?;
+    *record = json!({"frames":frames, "date":date, "after":after, "save_bytes":saved});
+    let crossing = camera_tour::after_save(&out.join("camera"), &mut record["camera"])?;
+    let log = Mode::Simulation.read(&mark.since(&user.core_log()))?;
+    let french: Vec<_> = log.commands.iter().filter(|c| c.text.contains("\"FRA\"")).collect();
+    game.check(
+        saved > 0 && matches!(french.as_slice(), [c] if c.kind == TAX && c.tid == log.owner && c.text.contains("sender=1 members={ dummy=\"FRA\" dummy=yes }")),
+        "expected one French war tax command on the simulation thread and a written save",
+    )?;
+    let events: Vec<_> = mark
+        .messages(&user.core_log(), CORE)
+        .into_iter()
+        .filter(|s| {
+            s.starts_with("gui tour:")
+                || s.starts_with("camera tour:")
+                || s.contains("GUI order")
+                || s.starts_with("drawing: GUI replay")
+                || s.starts_with("drawing: GUI handoff")
+                || s.starts_with("command #") && s.contains("\"FRA\"")
+        })
+        .collect();
+    record["events"] = json!(events);
+    verify_handoff(&frames, &crossing, &events).map_err(Stop::Failed)
+}
+
+fn verify_handoff(frames: &[Submission], crossing: &camera_tour::Crossing, events: &[String]) -> Result<(), String> {
+    verify_stops(frames, DURING_SAVE)?;
+    let save = frames[0].batch;
+    let world = frames[0].sequence;
+    let camera_tour::Crossing { batch, sequence, first_submission, stops } = *crossing;
+    let fail = || format!("expected a single GUI refresh retaining world {world} before the next batch, got {events:?}");
+    let start = events.iter().position(|s| s == &format!("gui tour: held save {save}")).ok_or_else(fail)?;
+    let [_, queued, captured, resumed, posted, replay, refresh, displayed, done, command, tail @ ..] = &events[start..] else { return Err(fail()) };
+    let order =
+        queued.strip_prefix("drawing: queued GUI order ").and_then(|s| s.strip_suffix(" (war_taxes)")).and_then(|s| s.parse::<u64>().ok()).ok_or_else(fail)?;
+    if batch != save + 1
+        || sequence != world + 1
+        || first_submission <= frames.last().unwrap().submitted
+        || captured != &format!("gui tour: captured {} stops on save {save}", frames.len())
+        || resumed != &format!("gui tour: resumed save {save}")
+        || posted != &format!("drawing: GUI order {order} (war_taxes) posted")
+        || replay != &format!("drawing: GUI replay effect=interface sequence={world} local=interface cause=local")
+        || refresh != &format!("drawing: GUI handoff outcome=refreshed before={world} after={sequence} world={world} reason=interface")
+        || displayed != &format!("drawing: GUI handoff displayed sequence={sequence} world={world} batch={batch}")
+        || done != &format!("camera tour: completed {stops} stops")
+        || !command.starts_with("command #")
+        || !command.contains("raise_war_taxes:")
+        || tail.iter().any(|s| s.contains("GUI order") || s.starts_with("command #"))
+    {
+        return Err(fail());
+    }
+    Ok(())
+}
+
+const SAMPLE: &str = "drawing: ui sample ";
+
+fn verify_reads(messages: &[String]) -> Result<(), String> {
+    let position = |prefix: &str| messages.iter().position(|line| line.starts_with(prefix)).ok_or_else(|| format!("missing {prefix}"));
+    let held = position("gui tour: held batch ")?;
+    let resumed = position("gui tour: resumed batch ")?;
+    if resumed <= held || messages[held..resumed].iter().any(|line| line.starts_with(SAMPLE)) {
+        return Err("expected a held display with no list refresh".into());
+    }
+    for (source, phase) in [("hidden", &messages[..held]), ("normal", &messages[resumed..])] {
+        for page in ["government", "diplomacy"] {
+            let prefix = format!("{SAMPLE}source={source} page={page} ");
+            let installed = |line: &str| line.strip_prefix(&prefix).is_some_and(|result| result.starts_with("outcome=hit reason=installed "));
+            if !phase.iter().any(|line| installed(line)) {
+                return Err(format!("missing {source} refresh of {page}"));
+            }
+            if let Some(failed) = messages.iter().find(|line| line.starts_with(&prefix) && !installed(line)) {
+                return Err(format!("unexpected list refresh result: {failed}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Submission {
     index: usize,
@@ -239,9 +385,9 @@ struct Submission {
     input: u64,
 }
 
-fn verify(frames: &[Submission], messages: &[String]) -> Result<(), String> {
-    if frames.len() != ROUTE.len() {
-        return Err(format!("expected {} GUI stops, got {}", ROUTE.len(), frames.len()));
+fn verify_stops(frames: &[Submission], route: &[Option<Click>]) -> Result<(), String> {
+    if frames.len() != route.len() {
+        return Err(format!("expected {} GUI stops, got {}", route.len(), frames.len()));
     }
     let origin = &frames[0];
     let batch = origin.batch;
@@ -257,7 +403,7 @@ fn verify(frames: &[Submission], messages: &[String]) -> Result<(), String> {
             || f.started_us < previous_time
             || f.handled_us < f.started_us
             || f.captured_us.saturating_sub(f.handled_us) < SETTLE_MS * 1000
-            || if ROUTE[index].is_some() { f.input <= previous_input } else { f.input != 0 }
+            || if route[index].is_some() { f.input <= previous_input } else { f.input != 0 }
         {
             return Err(format!("stop {index} changed generation, missed input or captured too early: {f:?}"));
         }
@@ -265,23 +411,39 @@ fn verify(frames: &[Submission], messages: &[String]) -> Result<(), String> {
         previous_frame = f.submitted;
         previous_input = f.input;
     }
+    Ok(())
+}
+
+fn verify(frames: &[Submission], messages: &[String]) -> Result<(), String> {
+    verify_stops(frames, ROUTE)?;
+    let batch = frames[0].batch;
     let events: Vec<_> = messages
         .iter()
         .map(String::as_str)
-        .filter(|s| s.starts_with("gui tour:") || s.contains("GUI order") && s.contains("(war_taxes)") || s.starts_with("command #") && s.contains("\"FRA\""))
+        .filter(|s| s.starts_with("gui tour:") || s.contains("GUI order") || s.starts_with("command #") && s.contains("\"FRA\""))
         .collect();
-    let failed = || format!("expected one war tax order queued during the hold and executed after it, got {events:?}");
-    let [held, queued, captured, resumed, after @ ..] = events.as_slice() else { return Err(failed()) };
-    let ticket = queued
-        .strip_prefix("drawing: queued GUI order ")
-        .and_then(|s| s.strip_suffix(" (war_taxes)"))
-        .and_then(|s| s.parse::<u64>().ok())
-        .ok_or_else(failed)?;
-    if *held != format!("gui tour: held batch {batch}")
-        || *captured != format!("gui tour: captured {} stops on batch {batch}", ROUTE.len())
-        || *resumed != format!("gui tour: resumed batch {batch}")
-        || after.iter().filter(|s| !s.starts_with("command #")).copied().collect::<Vec<_>>() != [format!("drawing: GUI order {ticket} (war_taxes) posted")]
-        || !after.iter().any(|s| s.starts_with("command #") && s.contains("dummy=\"FRA\""))
+    let failed = || format!("expected the held inputs to be posted once, in order after release, got {events:?}");
+    let mut stream = events.iter().copied();
+    if stream.next() != Some(format!("gui tour: held batch {batch}").as_str()) {
+        return Err(failed());
+    }
+    let mut receipts = Vec::new();
+    let mut previous = 0;
+    for kind in ORDERS {
+        let ticket = stream
+            .next()
+            .and_then(|s| s.strip_prefix("drawing: queued GUI order "))
+            .and_then(|s| s.strip_suffix(&format!(" ({kind})")))
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&n| n > previous)
+            .ok_or_else(failed)?;
+        previous = ticket;
+        receipts.push(format!("drawing: GUI order {ticket} ({kind}) posted"));
+    }
+    if stream.next() != Some(format!("gui tour: captured {} stops on batch {batch}", ROUTE.len()).as_str())
+        || stream.next() != Some(format!("gui tour: resumed batch {batch}").as_str())
+        || !stream.clone().filter(|s| !s.starts_with("command #")).eq(receipts)
+        || !stream.any(|s| s.starts_with("command #") && s.contains("dummy=\"FRA\""))
     {
         return Err(failed());
     }
@@ -330,6 +492,7 @@ const ECONOMY_FIELDS: &[Region] = &[
     region("loan amount", 339, 650, 370, 669),
 ];
 const DIPLOMACY: &[Region] = &[region("ruler", 98, 313, 254, 334), region("country list", 318, 560, 438, 652), region("opinions", 447, 560, 505, 652)];
+const GOVERNMENT: &[Region] = &[region("accepted cultures", 38, 598, 199, 677), region("other cultures", 314, 598, 468, 677)];
 const ECONOMY_BUTTONS: &[Region] = &[
     region("take loan", 286, 641, 337, 678),
     region("repay loan", 399, 641, 436, 678),
@@ -385,14 +548,16 @@ impl Closure {
 
 fn compare(reference: &Path, held: &Path, record: &mut Value) -> Played<()> {
     let mut failures = vec![];
-    for (name, fields) in [("1", COURT), ("2", ECONOMY_FIELDS), ("3", DIPLOMACY), ("4", ECONOMY_FIELDS), ("5", ECONOMY_FIELDS), ("reopened", ECONOMY_FIELDS)] {
+    for (name, fields) in
+        [("1", COURT), ("2", ECONOMY_FIELDS), ("3", DIPLOMACY), ("4", GOVERNMENT), ("5", ECONOMY_FIELDS), ("6", ECONOMY_FIELDS), ("reopened", ECONOMY_FIELDS)]
+    {
         let file = format!("{name}.png");
         let expected = screenshot(&reference.join(&file))?;
         let actual = screenshot(&held.join(&file))?;
         if name == "3" && !french_arms(&expected, &actual, record) {
             failures.push(format!("wrong French shield: {}", record["shield"]));
         }
-        if matches!(name, "2" | "4" | "5" | "reopened") {
+        if matches!(name, "2" | "5" | "6" | "reopened") {
             for button in ECONOMY_BUTTONS {
                 record["button_differences"][name][button.name] = json!(button.difference(&expected, &actual));
             }
@@ -406,13 +571,13 @@ fn compare(reference: &Path, held: &Path, record: &mut Value) -> Played<()> {
                 failures.push(format!("{name} {} differs by {diff:.3}", field.name));
             }
         }
-        if matches!(name, "4" | "5" | "reopened") {
+        if matches!(name, "5" | "6" | "reopened") {
             let native = CHECK.green(&expected);
             let shown = CHECK.green(&actual);
             record["check_pixels"][name] = json!({"reference":native,"held":shown});
             // The live game raises taxes immediately. The other game
             // cannot execute this order until the simulation resumes.
-            if (native >= 60) != (name != "4") || (shown >= 60) != (name == "reopened") {
+            if (native >= 60) != (name != "5") || (shown >= 60) != (name == "reopened") {
                 failures.push(format!("{name} war tax check mark: reference={native}, held={shown}"));
             }
         }
@@ -421,14 +586,14 @@ fn compare(reference: &Path, held: &Path, record: &mut Value) -> Played<()> {
     // animation or map drawing differences cannot stand in for closing.
     for (name, dir) in [("reference", reference), ("held", held)] {
         let start = screenshot(&dir.join("0.png"))?;
-        let end = screenshot(&dir.join("6.png"))?;
-        let closure = Closure::measure(&start, &screenshot(&dir.join("5.png"))?, &end);
+        let end = screenshot(&dir.join("7.png"))?;
+        let closure = Closure::measure(&start, &screenshot(&dir.join("6.png"))?, &end);
         record["closed"][name] = json!(closure);
         if !closure.closed() {
             failures.push(format!("{name}: the map did not return after closing ({})", record["closed"][name]));
         }
         let mut previous = start;
-        for index in 1..=4 {
+        for index in 1..=5 {
             let panel = screenshot(&dir.join(format!("{index}.png")))?;
             if BODY.difference(&previous, &panel) < 0.2 {
                 failures.push(format!("{name}: click {index} did not switch panels"));
@@ -467,15 +632,79 @@ mod tests {
     }
 
     #[test]
-    fn one_hold_must_span_the_entire_script_and_end_before_the_order() {
-        let mut messages = [
-            "gui tour: held batch 7".to_string(),
-            "drawing: queued GUI order 9 (war_taxes)".into(),
-            format!("gui tour: captured {} stops on batch 7", ROUTE.len()),
+    fn the_next_batch_must_draw_the_old_world_with_new_controls_before_any_command_runs() {
+        let mut frames = samples();
+        frames.truncate(3);
+        frames[2].input = 0;
+        let mut crossing = camera_tour::Crossing { batch: 8, sequence: 44, first_submission: 377, stops: 5 };
+        let events = [
+            "gui tour: held save 7",
+            "drawing: queued GUI order 2 (war_taxes)",
+            "gui tour: captured 3 stops on save 7",
+            "gui tour: resumed save 7",
+            "drawing: GUI order 2 (war_taxes) posted",
+            "drawing: GUI replay effect=interface sequence=43 local=interface cause=local",
+            "drawing: GUI handoff outcome=refreshed before=43 after=44 world=43 reason=interface",
+            "drawing: GUI handoff displayed sequence=44 world=43 batch=8",
+            "camera tour: completed 5 stops",
+            "command #0 id 26 raise_war_taxes: ...",
+        ]
+        .map(String::from);
+        assert_eq!(verify_handoff(&frames, &crossing, &events), Ok(()));
+        for cause in ["crossing", "deferred", "reset"] {
+            let mut changed = events.clone();
+            changed[5] = events[5].replace("cause=local", &format!("cause={cause}"));
+            assert!(verify_handoff(&frames, &crossing, &changed).is_err());
+        }
+        for i in [6, 7] {
+            let mut changed = events.clone();
+            changed[i] = events[i].replace("world=43", "world=44");
+            assert!(verify_handoff(&frames, &crossing, &changed).is_err());
+        }
+        let mut changed = events.to_vec();
+        changed.push(events[4].clone());
+        assert!(verify_handoff(&frames, &crossing, &changed).is_err());
+        changed.pop();
+        changed.swap(8, 9);
+        assert!(verify_handoff(&frames, &crossing, &changed).is_err());
+        crossing.batch += 1;
+        assert!(verify_handoff(&frames, &crossing, &events).is_err());
+    }
+
+    #[test]
+    fn list_installation_is_required_in_both_phases_and_forbidden_during_the_hold() {
+        let hit = |source, page| format!("{SAMPLE}source={source} page={page} outcome=hit reason=installed count=1");
+        let messages = [
+            hit("hidden", "government"),
+            hit("hidden", "diplomacy"),
+            "gui tour: held batch 7".into(),
             "gui tour: resumed batch 7".into(),
-            "drawing: GUI order 9 (war_taxes) posted".into(),
-            "command #0 id 30 raise_war_taxes: raise_war_taxes={ members={ dummy=\"FRA\" dummy=yes } }".into(),
+            hit("normal", "diplomacy"),
+            hit("normal", "government"),
         ];
+        assert_eq!(verify_reads(&messages), Ok(()));
+        for i in 0..messages.len() {
+            let mut missing = messages.clone();
+            missing[i] = hit("initial", "government");
+            assert!(verify_reads(&missing).is_err());
+        }
+        let mut changed = messages.to_vec();
+        changed.insert(3, hit("normal", "government"));
+        assert!(verify_reads(&changed).is_err());
+        changed[3] = String::new();
+        changed.push(hit("hidden", "diplomacy").replace("hit", "fallback"));
+        assert!(verify_reads(&changed).is_err());
+    }
+
+    #[test]
+    fn one_hold_must_span_the_entire_script_and_end_before_the_order() {
+        let mut messages = vec!["gui tour: held batch 7".to_string()];
+        let tickets = || ORDERS.iter().enumerate().map(|(i, kind)| format!("{} ({kind})", i + 9));
+        messages.extend(tickets().map(|id| format!("drawing: queued GUI order {id}")));
+        messages.push(format!("gui tour: captured {} stops on batch 7", ROUTE.len()));
+        messages.push("gui tour: resumed batch 7".into());
+        messages.extend(tickets().map(|id| format!("drawing: GUI order {id} posted")));
+        messages.push("command #0 id 30 raise_war_taxes: raise_war_taxes={ members={ dummy=\"FRA\" dummy=yes } }".into());
         assert_eq!(verify(&samples(), &messages), Ok(()));
         let reject = |change: fn(&mut Submission)| {
             let mut frames = samples();
@@ -487,10 +716,13 @@ mod tests {
         reject(|f| f.input -= 1);
         reject(|f| f.handled_frame = f.submitted - WAIT_FRAMES);
         reject(|f| f.captured_us = f.handled_us);
-        messages.swap(3, 5);
-        assert!(verify(&samples(), &messages).is_err());
-        messages.swap(3, 5);
-        messages.swap(1, 2);
+        let last = messages.len() - 1;
+        for (i, j) in [(1, 2), (last - 1, last - 2), (2, last)] {
+            messages.swap(i, j);
+            assert!(verify(&samples(), &messages).is_err());
+            messages.swap(i, j);
+        }
+        messages.push(messages[last - 1].clone());
         assert!(verify(&samples(), &messages).is_err());
     }
 

@@ -37,14 +37,17 @@ const fn glide(to: View) -> View {
 }
 
 const PARIS: View = view(2842, 1494, 120);
+const WEST: View = view(5610, 325, 260);
+const EAST: View = view(22, 325, 260);
+const AFTER_SAVE: &[View] = &[PARIS, WEST, glide(EAST), glide(WEST), PARIS];
 const ROUTE: &[View] = &[
     PARIS,
     glide(view(2806, 1548, 120)), // London
     view(4928, 1232, 120),        // Kyoto
     view(4928, 1232, 1300),
     glide(view(4928, 1232, 180)),
-    view(5610, 325, 260), // Fiji and Tonga on opposite sides of the seam
-    glide(view(22, 325, 260)),
+    WEST, // Fiji and Tonga on opposite sides of the seam
+    glide(EAST),
     view(1254, 1187, 140), // Mexico
     PARIS,
 ];
@@ -93,9 +96,17 @@ fn io(err: std::io::Error) -> Stop {
     Stop::Failed(format!("camera tour: {err}"))
 }
 
-fn settings() -> String {
-    let stops = ROUTE.iter().map(|&View { x, y, height, glide }| format!("{{ x = {x}, y = {y}, height = {height}, glide = {glide} }}")).collect::<Vec<_>>();
-    format!("{SEED}camera-tour = [{}]\n", stops.join(", "))
+fn settings(route: &[View]) -> String {
+    let stops = route.iter().map(|&View { x, y, height, glide }| format!("{{ x = {x}, y = {y}, height = {height}, glide = {glide} }}")).collect::<Vec<_>>();
+    format!("camera-tour = [{}]\n", stops.join(", "))
+}
+
+pub(super) fn after_save_settings() -> String {
+    settings(AFTER_SAVE)
+}
+
+pub(super) fn start_at_paris(game: &mut Game) -> Played<()> {
+    look(game, PARIS)
 }
 
 const SEED: &str = "[test-switches]\nfixed-rng-seed = 111444\n";
@@ -132,9 +143,9 @@ impl Scenario for CameraTour {
         fs::create_dir_all(&out).map_err(io)?;
         reference(game, &out)?;
         game.end();
-        game.options(Some(settings()));
+        game.options(Some(format!("{SEED}{}", settings(ROUTE))));
         start(game, fog)?;
-        look(game, PARIS)?;
+        start_at_paris(game)?;
         let mark = Mark::of(&user);
         let capture = user.path().join("camera-tour");
         fs::create_dir_all(&capture).map_err(io)?;
@@ -150,7 +161,7 @@ impl Scenario for CameraTour {
         )?;
         let frames: Vec<Submission> = read_table(&held.join("frames.tsv"))?;
         *record = json!({"frames":frames, "comparisons":[]});
-        verify(&frames, fog).map_err(Stop::Failed)?;
+        verify(&frames, ROUTE, fog).map_err(Stop::Failed)?;
         for (i, frame) in frames.iter().enumerate() {
             let expected = screenshot(&out.join(format!("reference-{i}.png")))?;
             let actual = screenshot(&held.join(format!("{i}.png")))?;
@@ -194,12 +205,27 @@ struct Submission {
     glide_frames: usize,
 }
 
-fn verify(frames: &[Submission], fog: bool) -> Result<(), String> {
-    if frames.len() != ROUTE.len() {
-        return Err(format!("expected {} stops, got {}", ROUTE.len(), frames.len()));
+pub(super) struct Crossing {
+    pub batch: u64,
+    pub sequence: u64,
+    pub first_submission: u64,
+    pub stops: usize,
+}
+
+pub(super) fn after_save(path: &Path, record: &mut Value) -> Played<Crossing> {
+    let frames: Vec<Submission> = read_table(&path.join("frames.tsv"))?;
+    *record = json!(frames);
+    verify(&frames, AFTER_SAVE, true).map_err(Stop::Failed)?;
+    let first = &frames[0];
+    Ok(Crossing { batch: first.batch, sequence: first.sequence, first_submission: first.submitted, stops: frames.len() })
+}
+
+fn verify(frames: &[Submission], route: &[View], fog: bool) -> Result<(), String> {
+    if frames.len() != route.len() {
+        return Err(format!("expected {} stops, got {}", route.len(), frames.len()));
     }
     let origin = &frames[0];
-    for (i, (f, goal)) in frames.iter().zip(ROUTE).enumerate() {
+    for (i, (f, goal)) in frames.iter().zip(route).enumerate() {
         if f.index != i || f.sequence != origin.sequence || f.batch != origin.batch || (i > 0 && frames[i - 1].submitted >= f.submitted) {
             return Err(format!("stop {i} changed publication or repeated a frame: {f:?}"));
         }
@@ -209,17 +235,14 @@ fn verify(frames: &[Submission], fog: bool) -> Result<(), String> {
         // From London, France can see the edge of the continent. Models
         // can intersect the frustum without a counter inside the screen.
         // Leave that stop to the independent screenshot comparison.
-        let hidden = goal.height == 1300 || fog && (2..=7).contains(&i);
-        if !(fog && i == 1) && ((f.units == 0) != hidden || (f.strength_windows == 0) != hidden) {
+        let hidden = goal.height == 1300 || fog && goal.x != PARIS.x;
+        if !(fog && goal.x == 2806) && ((f.units == 0) != hidden || (f.strength_windows == 0) != hidden) {
             return Err(format!("stop {i} has unexpected unit visibility: {f:?}"));
         }
-    }
-    let before = &frames[5];
-    let after = &frames[6];
-    // The nearest copy can remain active as the center crosses the seam.
-    // The exact endpoints and intermediate frames were checked above.
-    if before.left + before.right != 1 || after.left + after.right != 1 {
-        return Err("the glide lost its wrap view".into());
+        // The same wrapped copy can stay active on either side of the seam.
+        if (goal.x == WEST.x || goal.x == EAST.x) && f.left + f.right != 1 {
+            return Err("the glide lost its wrap view".into());
+        }
     }
     Ok(())
 }
@@ -345,13 +368,13 @@ mod tests {
     #[test]
     fn a_trip_must_stay_on_one_publication_and_cross_the_seam() {
         let mut stops = frames();
-        assert!(verify(&stops, false).is_ok());
-        assert!(verify(&stops, true).is_err());
+        assert!(verify(&stops, ROUTE, false).is_ok());
+        assert!(verify(&stops, ROUTE, true).is_err());
         stops[6].sequence += 1;
-        assert!(verify(&stops, false).is_err());
+        assert!(verify(&stops, ROUTE, false).is_err());
         stops[6].sequence -= 1;
         stops[6].right = 0;
-        assert!(verify(&stops, false).is_err());
+        assert!(verify(&stops, ROUTE, false).is_err());
     }
 
     #[test]
