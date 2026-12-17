@@ -11,6 +11,7 @@
 //! (docs/dev-tools.md#test-games). Only cargo, for the builds, and the game run as
 //! programs of their own.
 mod achievements;
+mod camera_tour;
 mod campaign;
 mod cli;
 mod command_log;
@@ -200,6 +201,7 @@ fn all() -> Vec<&'static dyn Scenario> {
         &sweep::Sweep,
         &sessions::Sessions,
         &campaign::Campaign,
+        &camera_tour::CameraTour,
         &features::Features,
         &text::Text,
         &mod_compat::ModCompat,
@@ -1083,7 +1085,7 @@ mod tests {
         assert_eq!(smoke, ["campaign", "extension-actions"]);
         let perf = expanded(&words("perf"));
         assert_eq!(perf, ["perf-early", "perf-late"]);
-        for diagnostic in ["perf-early", "perf-late", "growth", "leak"] {
+        for diagnostic in ["camera-tour", "perf-early", "perf-late", "growth", "leak"] {
             assert!(!release.iter().any(|s| s == diagnostic), "release must not include diagnostic {diagnostic}: {release:?}");
             assert!(find(diagnostic).is_some(), "diagnostic {diagnostic} must stay registered");
         }

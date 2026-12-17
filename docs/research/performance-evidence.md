@@ -10,6 +10,23 @@ Four checked normal-return boundaries ultimately removed the chain. Timing used 
 
 The final A/B/B/A comparison repeated approximately 70% lower submission P99. One prototype window had higher system load and slower daily progress; the second pair had nearly unchanged progress. Interface age and maxima did not consistently improve. All eight windows completed without lost events or failed submissions; all four games ended without a crash. Five-second process samples saw no other game but cannot exclude brief overlap or unrelated work. Disturbed, interrupted and overflowing diagnostics were excluded from attribution. Cold construction, exceptions, custom virtual implementations, late-game scenes and universal daily-rate cost remain unestablished. The behavior was adopted later; these remain experimental measurements.
 
+## Publishing a scene for any camera
+
+The [camera tour](../../xtask/src/scenario/camera_tour.rs) compared nine views, including zoom and a seam crossing, against native drawing while holding one publication. Each new publication still blocks camera redraws during [exclusive preparation](../../core/render/src/drawing/schedule.rs). Separate speed 5 measurements kept the camera over Paris at height 120. Each used one fresh hidden test game per build and role, release mode with developer tools, seed 111444, 3840×2160 and 144 Hz VSync. The reference was `99de0a93` (core DLL SHA-256 prefix `49B67D29`). The tour and final measurements used `1A390703`. The r2 and r3 builds were intermediate.
+
+| Speed 5, reference → candidate | Completed days | Active seconds | Successful submissions/s | Interval P99 (ms) | Gaps over 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Observer, final | 170 → 103 | 10.08 → 10.06 | 142.3 → 81.6 | 11.767 → 50.025 | 0 → 9 |
+| France, final | 100 → 100 | 6.06 → 6.92 | 141.5 → 115.5 | 13.343 → 23.191 | 0 → 0 |
+| Observer, r2 `D72E55D4` | 170 → 51 | 10.08 → 10.13 | 142.3 → 84.3 | 11.767 → 84.204 | 0 → 50 |
+| France, r3 `D7A5E29A` | 100 → 100 | 6.06 → 7.87 | 141.5 → 114.1 | 13.343 → 26.025 | 0 → 0 |
+
+In `core.log`, pair each `minimap submitted` with the last `minimap image matches` since the previous submission. This span brackets preparation and includes other main-thread work. From reference to final, the spans occupied 0.524 of 6.526 s (8%) and 4.270 of 9.758 s (44%) across the first 100 intervals between daily minimap fills after observer resume. The rest fell from 6.002 to 5.488 s. In France the spans grew from 0.452 to 1.453 s (7% to 21% of the active window).
+
+The [mesh timer](../../core/render/src/drawing/meshes.rs) stops after binding, before developer validation. On sampled frames 4–64 the final observer build captured roughly 28,000 placements in 17.0–17.6 ms versus 1,175 in about 0.3 ms. France captured 10,900 in 5.7–7.5 ms versus 1,120 in about 0.3 ms. The [tree traversal](../../core/render/src/drawing/meshes/scene.rs) shares roots across views. We found no quadratic scan or evidence that the immutable snapshot interface must change or that updates must be incremental.
+
+For a repeat, alternate builds under controlled load with the same driver. Use `performance.begin` and `performance.end` around ten seconds after observer resume or France's `time.advance` for 100 days after taking the first opening event option. Compare only active segments and time marker work, capture, validation and repeated draws separately. Paused windows used inline drawing. Observer drivers differed in build profile and the windows covered different dates. These samples cannot isolate the effect of fog or predict player build performance.
+
 ## Startup and loading
 
 Music-cache state, file cache, playset, tracing and background work affected startup substantially. The 2026-11-14 large-mod comparison used cached music, all DLC, hidden starts and no other EU4. Alternating optimized/native paths shortened startup with Guixu, the player's playset and 2000 AD; detailed times remain in Performance. Guixu checks matched 76,964 localisation answers, 2,826,796 trigger-profile answers, 1,067,167 directory lookups and 268,395 missing-path lookups. A twenty-year checked scenario passed. Console `verify_loc` and `reloadloc` worked. First-ever language selection, command-line localisation import/export/purge/verify and category-5 `-debug` output were not exercised interactively.
