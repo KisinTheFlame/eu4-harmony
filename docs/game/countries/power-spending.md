@@ -91,14 +91,27 @@ are outside the three updates. The loan button `0xec0dd0` also has
 a separate step, constructing the confirmation via `0xec4c50` before
 the player can order the loan.
 
-The `raise_wartaxes` press handler `0xec1560` needs no page argument.
-It looks up the `war_taxes` sound and can play it before looking up
-the player's country in the country manager's table at `+0x118`
-(`0xec1714`). It tests the current war taxes byte at `0xec1724` and
-builds the opposite setting. The session checks can return early,
-before the post at `0xec1856`. Calling the handler on the main thread
-requires a current player and the same initial setting as the button
-the player pressed. Command execution is a separate step below.
+The constructor stores `0xec1560` at page `+0x360` at `0xeb2f43`.
+At `0xeb3711` the page subscribes its [click listener](../interface/interface-bindings.md)
+at `+0x350` to `raise_wartaxes`. Listener slot `+0x18` (`0x836430`)
+forwards to that function. The handler needs no page argument.
+
+1. It looks up the `war_taxes` sound and can play it at `0xec1688`.
+   It then takes the tag at world `+0x1e60`, or `+0x1e68` when the
+   first has kind 7 and the second is valid. It indexes the country
+   manager's table at `+0x118` (`0xec1714`), tests country `+0xd08`
+   at `0xec1724` and puts the opposite setting and the country's
+   own tag (`+0x20`) in the command. Calling the handler for a saved
+   click requires the same player and initial setting the button showed.
+2. It asks the object at country `+0x1888` for the session via slot
+   `+0x80` at `0xec17d8`. The [post](../scripts/commands.md) is inline.
+   Neither `0x14ca210` nor `0x14ca2d0` is called. A missing handler or
+   both session bytes `+0x55` and `+0x80d` clear can stop it here
+   (command slots `+0x80` and `+0x58` both answer false). Otherwise it
+   writes sender and stamp and calls slot `+0x30` of the handler at
+   session `+0x58` directly at `0xec1856`. The local handler
+   `0x1580370` receives an already chosen country and setting.
+   Command execution is a separate step below.
 
 - **The economy view** (`0xec1aa0`):
   - **Take a loan** (`take_loan`, `0xec28ad`): `0x33e060(country, text)` false → `NO_MORE_BANKLOANS` and its text, `NO_MORE_BANKLOANS_TOO_MANY` (`LOANNUM`, `MAXNUM`) when the bank loans (those whose lender's tag is not valid, the byte `+0x27` of the loan) reach `0x33eb70(country)` (at least 3), `NO_MORE_BANKLOANS_UNCONDITIONAL` when `+0x2883` is set; then `0x3ed490(country)` true → `NO_NATION_RUINING_LOANS` (`DATE` from country `+0x2738`, `OPTION` the localised `FE_BLOCK_NATION_RUINING`), the host's rule against ruining a nation; else `TAKE_BANK_LOAN` with `AMOUNT`, `max(loan_size (+0x1105, a byte) × estimated_loan (+0xe3c), 1000) / 1000` ducats. **The command reckons the same when it runs** (`take_bank_loan`'s execute `0x5d54e0`, `0x5d558e`): the loan (`0x86aed0`) is of those ducats (`+0x2c`) and the treasury gets them × 1000 (`0x338540`, ledger 9). `estimated_loan` is written by `0x93fe30` (its callers not followed), and changes as soon as the income does: tested, developing Paris's tax raised the loan offered from 128 to 129 at once, and a loan then taken was of 129 and raised the treasury by 129; across a month's end with nothing done it stayed 128.

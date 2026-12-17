@@ -56,6 +56,14 @@ functions. Click is the function the host registers. Many small click
 functions end in a jump to the shared helper and can be missed by a
 direct caller search.
 
+In the executable, `0x149bd50` has 26 calls and four jumps, including one
+recursive call. Of the 30 calls to `0x149af80`, one is recursive and two
+are in the state window, leaving 28 distinct hosts. These are supported
+paths. In the shipped files, all 33 `scripted = yes` declarations found
+under `interface/*.gui` are buttons in the missions view. Their 33 distinct
+names match the 33 definitions in `mission_previews.txt`. The examples of
+the other kinds in `example.txt` are comments.
+
 | Host window | ROOT | Bind | Refresh | Tooltip | Click |
 | --- | --- | --- | --- | --- | --- |
 | `ages_view` | Player | `0xdeb070` | `0xdeb980` | `0xdec390` | `0xdeade0` |
@@ -131,25 +139,91 @@ hides the button and skips the rest of its update. Otherwise `trigger`
 sets whether the button is enabled. See [what scripted conditions can
 read](../interface/gui-world-reads.md#scope-of-scripted-conditions).
 
-- Ordinary buttons and icons take their sprite frame from `0xdc78c0`.
-  The variable path divides the stored value by 1,000. The clause path
-  takes the first nonnegative frame number with no conditions or passing
-  conditions, defaulting to zero. Shields take a separate country path.
-  Text boxes use the element name as a localisation key.
-- An ordinary child window passes the same arguments on to refresh.
-  For a scripted child (flag at its GUI definition `+0xd8`), a missing
-  `custom_window` definition skips the subtree. A failed `potential`
-  hides it and skips the subtree. A passing one shows it and recurses.
-- `0x149af80` checks the hovered element name against the window's
-  scripted name arrays, then searches child windows. A match uses the
-  script's tooltip key at `+0xa8`. Buttons also build delayed text from
-  the trigger block (`0xb97cd0`) and effect description (effect slot
-  `+0x58`). Hover does not reuse a scope or verdict from refresh.
+### Values and writes during refresh
+
+The host arguments determine the initial scopes. The definition kind
+and name select the script. Refresh returns no collection of results.
+It reuses one pair of scopes for the controls of a window, writing to
+each live element as it goes. A missing element or definition leaves
+that element untouched. A failed condition can actively hide it.
+
+| Element | Result before the write | What refresh does with it |
+| --- | --- | --- |
+| Button or shield | Visibility, then enabled state | On failure of `potential`, slot `+0x2f8` hides and sets button byte `+0x100`. On success, `+0x300` clears it and `+0x88` shows the button **before** the trigger result goes to `+0x80`. |
+| Ordinary button or icon | Signed frame number from `0xdc78c0` | After the visibility calls, slot `+0xa8` receives the frame. The button method stores all 32 bits and passes the signed low 16 bits to the sprite. |
+| Text box | Visibility, then expanded game text | Failure calls `+0x90` and sets byte `+0x19c`. Success clears it, calls `+0x88` and moves the resulting string into element `+0x170` through `0x152ae10`, which updates the renderer and scrollbar. |
+| Scripted child window (definition byte `+0xd8`) | Visibility | If it differs from byte `+0xf5`, call show or hide on the interface at `+0x30`. Failure or a missing script skips the entire subtree. |
+
+An ordinary child or a passing scripted child gets a fresh recursive
+call with the same host arguments. Thus the result of a child's own
+conditions alone does not say whether refresh visited it.
+
+**Frames.** A nonempty `frame_variable` at definition `+0xe0` takes
+precedence for a country or nonzero province scope. The
+[variable lookup](../interface/gui-world-reads.md#scope-of-scripted-conditions)
+returns zero for a missing key. The game divides by 1,000 with truncation
+toward zero and returns immediately, even for a miss. Without that path,
+it walks the 0x90-byte clauses at `+0xd0` (count `+0xdc`). It returns
+the first nonnegative number with no conditions or passing conditions,
+defaulting to zero.
+
+**Shields.** The shield reader `0xdc7ab0` stores the flag ID for
+`global_event_target` at definition `+0x1b8` and `open_country` at
+`+0x1b0` (default true). Slot `+0x48` (`0xdc7bf0`) takes no host scope.
+It calls `0x76f3e0`, which searches the world's 0x28-byte records at
+`+0x23d0` by ID at record `+0x24`. A miss logs an undefined event target
+and returns a fallback record. The getter copies the tag at record
+`+0x14`. Even with that value, the [shield setter](../interface/gui-drawing.md#masked-shields)
+at button slot `+0x218` reads countries to choose the displayed flag and
+colors. Slot `+0x1b0` receives the original index. Refresh also adds or
+removes the [country click receiver](../interface/message-pop-up-actions.md)
+at map manager helper `+0x278` according to `open_country`, and adds the
+right click receiver at `+0x358` if absent. These are separate from the
+host's scripted button receiver.
+
+### Text and hover
+
+Text boxes use the element name as the localisation key. Hover uses the
+definition's key at `+0xa8`. Both pass the lookup result from `0x14b34a0`
+to `0xb78d50` with a formatter built by `0x1face0` and linked to the
+current scope. The expanded game text survives the scope. Inside
+brackets the formatter follows dotted names through `0x1fbab0`, which can resolve live countries,
+provinces and event targets. In `0x1fb2f0` a matching customizable
+localisation definition can call `0x46f740` to test conditions, take
+the first match or choose by weights using scope `+0x38`, then look up
+and expand the selected text recursively.
+
+`0x149af80` tries the hovered name against the window's button, text box
+and icon arrays in that order, then searches children if unhandled. It
+does not repeat the ancestor visibility tests. The caller gets a handled
+flag and game text at output `+0`. Only buttons (including shields)
+also write the delayed string at `+0x20`. Both this helper and the
+name-only fallback build that string from trigger lines, a paragraph
+break after nonempty lines and the effect description. Unlike refresh,
+`0xb97cd0` here tests each direct trigger child and asks for its text
+even after an earlier failure.
+
+**Temporary event targets.** Descriptions share a vector on the world
+at `+0x23e8` (begin), `+0x23f0` (end) and `+0x23f8` (capacity end),
+separate from the global event targets used by shields. For example,
+the description method `0x690330` for `SAVE_EVENT_TARGET_EFFECT` calls
+`0x76fc70` to update or append a 0x28-byte country or province record.
+The scope resolver `0x6fde10` can look it up through `0x76f9b0`.
+
+The button's effect description (slot `+0x58`, `0x5ede10`) increments
+the global depth at `0x233fe40` and decrements it on return. At depth
+zero the scripted GUI's separate `FROM` leads to `0x6fb0e0`. It follows
+`+0x18` to the self-linked scope and clears both that scope's vector
+at `+0x98` and the world's temporary vector by setting each end to its
+begin. These writes clean up shared tooltip state. They give no evidence
+that hovering changes the outcome of play.
 
 ## What a click sends
 
-`0x149ae80` reads the button name through element slot `+0xa0`. With
-neither a valid target country nor a nonnegative province ID, it copies
+Of the 22 distinct click functions in the table, 19 end in jumps to
+`0x149ae80` and parliament calls it. The helper reads the button name
+through element slot `+0xa0`. With neither a valid target country nor
+a nonnegative province ID, it copies
 `FROM` into the target tag. The shared player handler `0xdeade0` and the
 papacy handler `0x12c9b70` go directly to the same command constructor
 `0x998d0` with both tags equal and province `-1`. All three post through
@@ -172,10 +246,33 @@ The [command check](command-lifecycle.md) (slot `+0x40`, `0xc3580` →
 name. It reconstructs `ROOT` from a valid target tag or, failing that,
 a nonnegative province ID. It rejects a missing target and evaluates
 the button's own `potential` and `trigger` again. It does not walk the
-windows containing the button or check their visibility.
+windows containing the button or check their visibility. In this
+method the country tests inspect the tags' valid bytes. There is no
+separate array bounds check, comparison of sender to `FROM`, or check
+of a shield's displayed tag. Script conditions can impose further tests.
 
 Execution (slot `+0x48`, `0xc3590` → `0x2c3fe0`) rebuilds the scopes from
 the command, looks up the definition again and calls the effect block's
 slot `+0x78`. A selection change after posting cannot redirect the
 command through the panel. The host, element pointer and earlier
 condition results are absent from the payload.
+
+### A mission preview from refresh to execution
+
+`preview_branch_batch_1_missions_1` and its `_highlighted` counterpart
+occupy the same position with different sprites. Their potentials test
+`currently_selected_branch` with opposite signs. Both use the same title,
+trigger and effect. With mission key `HAB` active for batch 1, the
+[branch trigger](../interface/gui-world-reads.md#scope-of-scripted-conditions)
+tests `hre_size = 1`. The selected branch test for that key reads
+`hab_hre_branch`. The key test itself reads the country flag
+`can_choose_HAB_1_branching_missions`.
+
+The click carries the particular button name and the missions view's
+two tags. If the ordinary button's potential now fails because the branch
+was selected in the meantime, the check drops the command even if the
+highlighted button would pass. On success, `preview_mission_branch` in
+`common/scripted_effects/02_scripted_effects_preview_missions.txt` clears
+the batch's branching flags, runs the branch 1 effect (for this key it
+sets `HAB_loc_preview_1_for_1` and `hab_hre_branch`) and runs a hidden
+`swap_non_generic_missions`. The next refresh tests both names again.

@@ -41,6 +41,103 @@ viewer's modifiers from `0x93d750(country+0x28c0)` and a null explanation
 
 ## Country pages
 
+### What the two refresh slots read
+
+The [factory](window-construction.md#country-pages-and-their-shared-window)
+at `0x81ecf0` fills fourteen entries. The frame tests each page's open
+state at `0x814133` before calling slot `+0x50` at `0x814148`. Another
+path calls `+0x48` then `+0x50` on the selected open page at
+`0x814e8a` and `0x814ea2` when page `+0xb8` is set and world `+0x1e18`
+is clear. Neither call supplies a list of requested properties.
+
+**At least 25 of the 28 distinct functions read world data directly.**
+Twelve functions in each slot read a country field beyond its own tag.
+Economy's `+0x48` is the 25th. It reads a diplomatic record returned by
+a query. Every page has at least one such reader. This lower bound
+measures entry coverage alone. It says nothing about the fraction of
+instructions, time or work needed to change the readers.
+
+The table follows factory order. Each cell gives the function and one
+example from its own instructions. To reproduce it, take the primary
+vtable stored at offset zero by each constructor after `0x1054610`, then
+use `cargo xtask disasm slots:<vtable>:48:50`. Unless marked otherwise,
+the offsets start at the country pointer loaded from
+`[manager+0x118][signed tag index]`. The tag can come from the page
+itself, as in diplomacy (`+0x138`). The count excludes country identity
+checks, viewer and manager lookups, address calculations and passing
+pointers.
+
+| Page | Slot `+0x48` | Slot `+0x50` |
+| --- | --- | --- |
+| Economy | `0xeb7cb0` diplomatic record, below | `0xeb4280` treasury `+0xbb0` |
+| Technology | `0x10161a0` delegates to rows | `0x1015e50` innovativeness `+0x2438` |
+| Court | `0xed2be0` ruler `+0x1280` | `0xed1ad0` heir `+0x1298` |
+| Government | `0xf37b30` primary culture `+0x1228` | `0xf35910` owned province IDs `+0x1338` |
+| Diplomacy | `0xefd450` target prestige `+0xcf8` | `0xefa000` target province count `+0x1344` |
+| Trade | `0x10230f0` embargoes via both countries' `+0x1510` | `0x10215a0` mercantilism `+0x1098` |
+| Religion | `0xfec140` state religion `+0xf30` for the tolerance icon | `0xfe8190` state religion `+0xf30` for the curia |
+| Missions | `0xfc4690` target list size `+0x99fc` | `0xfc4650` forwards to `+0x48` and helpers |
+| Decisions | `0xfcb190` [trigger scope seed](../scripts/triggers.md) `+0x20fc` | `0xfcadf0` tests row conditions and dispatches `+0x48` |
+| Ideas | `0xfa8060` idea groups `+0x1438..+0x1440` | `0xfa6b90` monarch points `+0x260..+0x268` |
+| Stability | `0xf87e80` saves stability `+0xbd8` at page `+0x470` | `0xf871a0` compares `+0xbd8` with that copy |
+| Military | `0xfb2d90` byte `+0x10a8` selects the slacken button frame | `0xfafb40` military points `+0x268` |
+| Subjects | `0xf52d10` subject tags `+0x1a18..+0x1a20` | `0xf50d20` overlord `+0x18f0` |
+| Estates | `0xf295f0` estate count from `+0x21b0..+0x21b8` | `0xf28e00` subtracts each estate's land share (estate `+0x20`) from 100,000 |
+
+The three other entries also have paths to country fields. Technology
+calls `0x1009b10` for each row. The row stores the viewer's technology
+pointer (`+0x2440`) at row `+0x150` and reads the category's level
+through the pointer's `+0x128` at `0x1009b98..0x1009bb7`. Missions
+calls `+0x48` at `0xfc465c`. That method compares the page's nested
+lists with the target's at `+0x99f0`, down to individual eight-byte
+entries. Decisions tests potential and allow through slot `+0x30`
+before a tail jump to `+0x48` at `0xfcb0ff`.
+
+### Shared queries and their limits
+
+For the six queries below, counting direct call instructions in the 28
+bodies gives 133 sites in **15 distinct functions**. All 15 also read
+fields directly. These are both slots of economy, court, diplomacy,
+religion and military, `+0x48` of ideas and stability, and `+0x50` of
+government, trade and subjects. A site in a loop counts once. Other
+queries and indirect calls remain outside this count.
+
+| Query | Sites | Functions |
+| --- | ---: | ---: |
+| Country modifiers `0x93d750` | 69 | 11 |
+| One modifier `0x8e6bd0` | 40 | 10 |
+| Reforms `0x40a6d0` | 13 | 4 |
+| Subject type `0x3d79f0` | 7 | 3 |
+| Bankruptcy check `0x33b600` | 2 | 2 |
+| Ideas taken in groups without the `free` flag `0x332750` | 2 | 2 |
+
+- **A pointer still needs interpretation.** At `0xeb86fc` economy calls
+  `0x28bcd0` on the viewer's diplomacy at `+0x14f8`. It returns the first
+  record pointer at entry `+8` from the array at diplomacy `+0x2d8` or,
+  if empty, `+0x2c0`, or null. The page reads the viewer's own tag at
+  country `+0x20` (`0xeb8706`, excluded) and compares its index with
+  the tag at record `+0x10`. On a match it tests record `+0x40` at
+  `0xeb8723` to choose which list gets the tag at `+0x18`. The exact
+  meaning of that byte is unknown.
+- **A value query coexists with direct reads.** Trade loads
+  mercantilism at `0x10221c4` and compares it with page `+0x328` before
+  asking for [modifiers](../countries/modifiers.md) at `0x1022238`.
+  `0x93d750(country+0x28c0)` normally returns a pointer into the country
+  at `+0x28c8` (`0x93d77f`, `0x93d9cb`). A calculation conflict can
+  return the fallback object at `0x245bb20`. Trade passes the set at
+  result `+8` to `0x8e6bd0` with kind `0xb7`. That function writes a
+  value and returns the output address. Trade compares the value with
+  page `+0x32c`. Military asks `0x951980` for the cost of
+  recruiting a general at `0xfafff3`, then compares it directly with
+  country `+0x268` at `0xfb0006`.
+- **The shared name lookup covers scripted controls.** All
+  fourteen `+0x50` methods reach [scripted refresh](../scripts/scripted-gui.md)
+  at `0x149bd50` directly (ten calls, four tail jumps). It looks up
+  custom definitions by name. Trade has already read mercantilism before
+  that call at `0x1022dd3`. Economy can still read treasury after it.
+
+### Further reads by page
+
 **Economy.** [Opening the page](../countries/power-spending.md#the-economy)
 at `0xeb3d00` seeds costs and calls slots `+0x48` and `+0x50` before showing
 the window. The former (`0xeb7cb0`) builds missing lists. The latter
@@ -55,6 +152,9 @@ inputs with the page's previous values at `0xeb4715` through `0xeb479d`.
 | Inflation | `+0xbd4` | `+0x5d8` |
 | May declare bankruptcy | `0x33b600(country, null)` | `+0x5f5` |
 
+The two slots read the same war taxes byte differently. At `0xec06cb`
+the first calls `0x33ce40`, a load and return. At `0xeb476b` the second
+tests the byte in place.
 Scripted controls run at `0xeb4752` before the first comparison. A loan
 count or treasury change branches to the loan display. A difference in
 any of the last three tests can call `+0x48` again at `0xeb47a9`.
