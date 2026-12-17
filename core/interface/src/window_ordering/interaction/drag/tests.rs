@@ -38,7 +38,10 @@ fn a_held_drag_uses_the_live_cursor_once_and_drops_capture_on_release() {
     let m = image.memory();
     let mouse = Object::new(0x120).points_to(0, Object::new(0x100).u64(LEFT_BUTTON, m.at(LEFT_DOWN) as u64)).u8(LEFT_STATE, 1);
     let input = Object::new(0x10).u64(mouse_input::MOUSE_OBJECT, mouse.at() as u64);
+    image.u64(globals::INPUT, 0);
+    assert_eq!(left_down(m).unwrap(), None);
     image.u64(globals::INPUT, input.at() as u64).function(MOVE.rva(), record as *const ());
+    assert_eq!(left_down(m).unwrap(), Some(true));
     let root = Object::new(0xa38)
         .points_to(0, Object::new(WINDOW_SIZE + 8).u64(WINDOW_SIZE, m.at(GET_SIZE) as u64).u64(window::SET_POSITION, m.at(functions::SET_POSITION) as u64))
         .u64(window::GUI, m.at(classes::WINDOW_GUI) as u64)
@@ -80,10 +83,11 @@ fn a_held_drag_uses_the_live_cursor_once_and_drops_capture_on_release() {
     // The stand-in now leaves the same position, just as a screen clamp
     // would. The source cursor still advances without reporting movement.
     scene.gui_cursor = GuiPos::new(57, -6);
-    assert_eq!(advance(m, &scene).unwrap(), Drag::None);
+    assert_eq!(advance(m, &scene).unwrap(), Drag::Clamped);
     assert!(captured());
     assert_eq!(m.i32(bg.at() + PREVIOUS).unwrap(), 57);
     mouse.set(LEFT_STATE, &[0]);
+    assert_eq!(left_down(m).unwrap(), Some(false));
     scene.gui_cursor = GuiPos::new(60, 10);
     assert_eq!(advance(m, &scene).unwrap(), Drag::None);
     assert!(!captured());

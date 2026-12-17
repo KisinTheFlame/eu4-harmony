@@ -24,7 +24,7 @@ use eu4_harmony_core_native::{
 use eu4_harmony_core_render::drawing::{
     input_active,
     interaction::{Progress, Remaining},
-    AlertTooltips,
+    SceneInput,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -61,14 +61,14 @@ pub fn set_hooks(hooks: InterfaceHooks) {
 }
 
 /// Run input first so hit testing sees the final layout for this turn.
-pub fn interact(m: &Memory, idler: usize, modal: bool, alerts: &AlertTooltips) -> Progress {
+pub fn interact(m: &Memory, idler: usize, modal: bool, input: &SceneInput) -> Progress {
     let mut progress = Progress::default();
     let available = window_ordering::interact(m, idler, modal, &mut progress);
     // A native control setter can pump a reset before the next hit test.
-    if !input_active(idler, alerts) {
+    if !input_active(idler, input) {
         return progress;
     }
-    if let Err(error) = tooltips::advance(m, idler, alerts, available, &mut progress) {
+    if let Err(error) = tooltips::advance(m, idler, input, available, &mut progress) {
         progress.remaining = Remaining::World;
         log_once!("tooltip display deferred to the native input pass: {error}");
     }
@@ -231,6 +231,7 @@ fn menu_after(call: &mut Call) {
 
 fn button_destroy(call: &mut Call) {
     let button = call.arg(0);
+    eu4_harmony_core_render::drawing::tooltip_button_destroyed(button);
     let _ = MULTIPLAYER_BUTTON.compare_exchange(button, 0, Ordering::Relaxed, Ordering::Relaxed);
     native_gui::drop_taking_right(button);
     ui::button_gone(call.memory(), button);

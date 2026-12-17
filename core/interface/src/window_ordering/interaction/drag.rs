@@ -118,13 +118,16 @@ fn pressed(call: &mut Call) {
     }
 }
 
-fn held(m: &Memory) -> Result<bool> {
+pub(super) fn left_down(m: &Memory) -> Result<Option<bool>> {
     let input = m.ptr(m.at(globals::INPUT))?;
     if input == 0 {
-        return Ok(false);
+        return Ok(None);
     }
     let mouse = m.ptr(input + mouse_input::MOUSE_OBJECT)?;
-    Ok(mouse != 0 && m.vslot(mouse, LEFT_BUTTON)? == m.at(LEFT_DOWN) && m.u8(mouse + LEFT_STATE)? != 0)
+    if mouse == 0 || m.vslot(mouse, LEFT_BUTTON)? != m.at(LEFT_DOWN) {
+        return Ok(None);
+    }
+    Ok(Some(m.u8(mouse + LEFT_STATE)? != 0))
 }
 
 struct Receiver {
@@ -168,7 +171,7 @@ fn only_move(m: &Memory, background: usize, expected: GameFunction<4>) -> Result
 pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<Drag> {
     let Some(index) = PRESSED.get() else { return Ok(Drag::None) };
     let elements = registered(m, scene.manager)?;
-    if index >= elements.len() / 8 || !held(m)? {
+    if index >= elements.len() / 8 || left_down(m)? != Some(true) {
         PRESSED.set(None);
         return Ok(Drag::None);
     }
@@ -202,7 +205,7 @@ pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<Drag> {
         if m.u64(object + window::POSITION)? != before {
             Drag::Window
         } else {
-            Drag::None
+            Drag::Clamped
         }
     } else {
         if !scroll::list_thumb(m, object, listener, bg)? {
@@ -214,7 +217,7 @@ pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<Drag> {
         if m.u32(object + scroll::BAR_VALUE)? != value || m.u64(bg + THUMB_POSITION)? != position {
             Drag::Scrollbar
         } else {
-            Drag::None
+            Drag::Clamped
         }
     };
     // Even at an edge the native tick must not repeat the delta.

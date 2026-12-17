@@ -32,6 +32,22 @@ The [local interface pass](../../../core/interface/src/window_ordering/interacti
 
 The pass uses the current cursor scaled by `scene+0x4d8/+0x4dc` and truncated to GUI coordinates. When the cursor moves, `0x14dda50` refreshes the hits. Harmony follows the [native candidate order and rank rules](window-activation.md#hit-state-freshness-is-more-than-list-order) in temporary storage. The next native input pass still needs the manager's last hit (`+0x130`) and each control's previous hover state (`+0xaa`). Geometry changes require a new traversal (`0x14dd7a0`) and fresh drawing, hit and owner vectors even if the cursor stayed still. Local changes invalidate drawing list reuse even when no frame can be submitted that turn.
 
+### When motion needs another native update
+
+The [scheduler](../../../core/render/src/drawing/schedule.rs) checks for a hover refresh after four client pixels of movement and 33 ms since the last native update or request. It keeps ordinary motion in the [native queue](input.md#the-in-game-event-list). Changing a button picture or placing text cannot by itself satisfy that refresh.
+
+The [hit check](../../../core/interface/src/window_ordering/interaction/pointer.rs) compares the entire current stack with the game's most recent mouse candidates. At `0x14defd0` the game fills the vector at `scene+0x30` and visits the entries back to front. The collector stores the owner at entry `+8` at `0x14deb7d` and advances the vector end by 16 bytes. The mouse dispatcher can refill it before a later event. Compare the owner keys in order, duplicates included. Only dereference owners from current hits. The actual rank result must also agree for every owner. After the element update, `0x14e9e7a` copies `+0x8f` to `+0xaa` before clearing `+0x8f`.
+
+The foremost button must still own `manager+0x130` with native hover state 2 and signal state 3. Focus, manager listeners, an active button transition, country refresh or an unknown motion handler require native work. Even a motion event can call the filter at `button+0x140` before `0x1592bd0` tests its kind. A background at `0x1571570` can signal an enter or leave when its hit changes. After GUI dispatch, `0x830fd0` passes whether `manager+0x130` is empty to `0x10a87c0`. With a GUI owner, map input clears the hovered province instead of looking it up from the motion nodes.
+
+The [map input pass](../military/army-orders.md) has a separate motion path. At `0x116e511` it checks mouse slot `+0x88` and, with the left button down and a GUI owner, can call the owner's `+0x180` and reach `0x1170230`. A hover refresh therefore requires the game's own left button state to be known and released.
+
+Only a successful [tooltip placement](panel-entry-text.md#displaying-copied-content-during-a-day) with a ready texture and unchanged target can complete this check. A local success leaves the next motion eligible for an immediate native refresh if it crosses a control. A rejected hit, missing resource, pending native suffix or unavailable presentation ticket still requests native work. The normal frame and command order are unchanged.
+
+During an established drag, the checked move can consume a delta at the screen or scrollbar limit. This holds the camera and satisfies the 8 ms drag request without claiming a geometry change. A pending press or unrecognized movement delegate cannot claim that delta.
+
+In developer builds, `drawing: pointer refresh` reports the local and requested hover and drag counts with the drawing statistics. These count scheduler decisions. Several requests can share one actual world loan, or a normal frame can serve them.
+
 ### Resources for local input
 
 The scene supplies the country values and banner strings that require world access. Managed buttons and list rows supply their own saved text. The OS main thread checks the current native controls, fonts, flag atlas and sprites under the presentation lock. The [resource checks](../../../core/render/src/drawing/resources.rs) can report missing system font glyphs. They cannot call a tooltip provider, look up a country or load a missing texture. An unsupported operation stays with the ordinary game update.
@@ -95,6 +111,8 @@ The [drag handler](../../../core/interface/src/window_ordering/interaction/drag.
 Calling the entire GUI update with an empty queue still runs every eligible control's `+0x40` method. The game button method `0x10b5720` can look up a country through `0x10b4f50`. Its base update `0x1593020` selects a state, and `0x15ae7e0` routes hover or rest to `0x15ae3d0` or `0x15ae1f0`. Those transitions can notify listeners, start timers and play sounds. Even the visual helper `0x15ae880` writes `button+0x26c`, which affects the next transition.
 
 For an ordinary button at rest or hovered, with no active timer, extra picture or popup, the local pass can change the primary node at `button+0x290` through its `+0xa0` method. The text (`0x1550b00`), icon (`0x1558ce0`) and sprite (`0x15bd800`) methods set the visual state and any required redraw flags. Rest and hover use states 1 and 3, or 5 and 7 when selected. The game retains control of button state, hover transitions and sound. The [cursor icon](input.md#cursor-handles-and-sdl) also needs the world.
+
+Continuing a native hover on a labeled button does not require changing its picture. Signal state 3 skips the sound and both notifications in `0x15ae3d0`. Its tail at `0x15ae5ca` still checks for a label at `button+0x188` and reads the primary node's definition through slot `+0x278`. The getter `0x98780` returns `[node+0x28]`. Only type `0x36` at `definition+8` copies `definition+0x1c0` into the label's [effect index](gui-drawing.md) at `+0x27c`. Harmony requires a known getter and text renderer and, for that type, an already equal index. An outstanding change stays with the game.
 
 ### Edit box caret
 

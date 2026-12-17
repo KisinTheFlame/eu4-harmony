@@ -119,6 +119,16 @@ pub mod element {
 }
 
 pub mod button {
+    /// The direct tooltip provider, the button definition and the fallback
+    /// shortcut string within that definition.
+    pub const PROVIDER: usize = 0x58;
+    pub const DEFINITION: usize = 0xb0;
+    pub const SHORTCUT: usize = 0x220;
+    /// The key record on the button and the modifier within the record.
+    pub const KEY: usize = 0x104;
+    pub const MODIFIER: usize = 8;
+    /// The bound index, e.g. the country shown by a shield.
+    pub const INDEX: usize = 0x138;
     /// Its click signal (see [`super::signal`]).
     pub const SIGNAL: usize = 0xc8;
     /// Whether it reports right clicks, u8, and the method that sets it.
@@ -814,7 +824,15 @@ pub fn points() -> Vec<Point> {
         Point::keep(ICON_HIDES[0], "c6 81 c5 00 00 00 00 c7 81 94 01 00 00 00 00 00", "icon hide"),
         Point::keep(ICON_HIDES[1], "c6 81 c5 00 00 00 00 48 8b 89 68 01 00 00", "icon box hide"),
         Point::keep(SET_COUNTRY, "48 85 d2 74 5f 48 89 74 24 18 41 56 48 83 ec 30 48 8b 01 48 8b f2", "flag country"),
-        Point::keep(SET_INDEX, "89 91 38 01 00 00 c3", "flag index"),
+        Point::keep(SET_INDEX, "89 91 38 01 00 00 c3", "flag index").uses(&[button::INDEX]),
+        Point::method(classes::BUTTON, 0x1c0, 0xfaab80, "button index getter"),
+        Point::keep(0xfaab80, "8b 81 38 01 00 00 c3", "button index").uses(&[button::INDEX]),
+        Point::method(classes::BUTTON, 0x228, 0x8650f0, "button tooltip provider getter"),
+        Point::keep(0x8650f0, "48 8b 41 58 c3", "button tooltip provider").uses(&[button::PROVIDER]),
+        Point::method(classes::BUTTON, 0x198, 0x15aeea0, "button shortcut getter"),
+        Point::keep(0x15aeea0, "48 89 5c 24 08 48 89 54 24 10 57 48 83 ec 30", "button shortcut"),
+        Point::keep(0x15aeebd, "48 8d 91 04 01 00 00 48 8b cb e8 c4 12 fb ff c7 44 24 20 01 00 00 00 48 83 7b 10 00 75 37 48 8b 97 b0 00 00 00 48 81 c2 20 02 00 00 48 83 7a 18 10 72 03", "button key and fallback shortcut").uses(&[button::KEY, button::DEFINITION, button::SHORTCUT]),
+        Point::keep(0x15601c0, "44 39 22 0f 84 34 07 00 00 83 7a 08 ff 0f 84 2a 07 00 00", "check the key and modifier").uses(&[button::MODIFIER]),
         Point::method(classes::BUTTON, element::FRAME, BUTTON_FRAME, "button frame method"),
         Point::method(classes::BUTTON, button::SET_COUNTRY, SET_COUNTRY.rva(), "button country method"),
         Point::method(classes::BUTTON, element::INDEX, SET_INDEX.rva(), "button index method"),

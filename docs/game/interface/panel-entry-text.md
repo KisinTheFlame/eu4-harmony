@@ -39,11 +39,27 @@ At `0x14156fb` the game sets up the call to `0x1415bf0(tooltips, aggregate)` mad
 
 Rebuilding text uses a standalone editor (`0x1d91a88`) without subscribers. It still updates the shared editor count (`0x2459118`) at `0x1415e1a` and `0x141631e`–`0x1416326` with non-atomic operations. A count of one after the decrement also checks the object at `0x2459110` for cleanup. Tooltip layout therefore writes shared state even when all text has already been copied.
 
-During native input the framework observes the final content. A managed native hit replaces both strings with its current content, including an explicit empty value, while retaining native placement flags. An unmanaged hit leaves both strings and all flags untouched. A hit pointer is held only for this presentation call, reset at its entry and return. It cannot persist across destroyed rows, closed windows or sessions. Window elements, entries and supported hosted elements use the same bound-element content and visibility gate.
+During native input the framework observes the final content. A managed native hit replaces both strings with its current content, including an explicit empty value, while retaining native placement flags. An unmanaged hit leaves both strings and all flags untouched. The observer borrows a hit only for the presentation call. A published address serves only as an equality key. Window elements, entries and supported hosted elements use the same bound-element content and visibility gate.
 
 ### Displaying copied content during a day
 
-The [local pass](../../../core/interface/src/tooltips/hover.rs) can use a managed button's own text or the current scene's [banner text](alerts.md#banner-tooltips). It requires a visible button without a provider, no drag and at most motion left in the input queue. A banner must also lack a shortcut.
+The [local pass](../../../core/interface/src/tooltips/hover.rs) requires a visible button, no drag and at most motion left in the input queue. For a first hover, it can use a managed button's own text or the current scene's [banner text](alerts.md#banner-tooltips). Both require a button without a provider. A banner must also lack a shortcut.
+
+For other ordinary buttons the first hit runs the native provider. This matters even when the expected text is known. For example, the `DefaultShieldTooltip` branch of `0xb81870` calls `0xe1acc0` to [highlight the country and its cores](map-drawing-reads.md) before looking up its name. Every full or borrowed interface update still runs native tooltip selection.
+
+During the staged update, [Harmony](../../../core/render/src/drawing/tooltip/retained.rs) copies the two strings at the entry to `0x1415bf0`, after shortcut formatting. It requires a nonempty main string, default flags and no modifier, framework override or truncated overlay. Both strings and the fallback shortcut together must fit in 64 KiB. The placement at `0x14159d2` precedes the store at `0x1415abd`. Only a successful return from `0x1415390` with the same owner and hit at `owner+0xa8` confirms the value. The [scene](../../../core/render/src/drawing/staged.rs) publishes that one result alongside its flags and banners. A banner with its own published value keeps its original rules.
+
+The copied result lasts only for the same ongoing hover. A new scene, a map repaint before sealing, button destruction, loss of the owner, a modifier, a wheel step or a drag prevents reuse. A wheel can bind new data to an unchanged row address. After a leave the native hide helper clears the previous hit, so returning requires a new native result. A revoked result cannot keep its old text through a deferred expansion.
+
+A command-only turn normally revokes the result even if the flags and banners match. A [background autosave](../program/saves.md) can delay the very [batch](../scripts/commands.md#local-command-order-across-days) this scene would otherwise dispatch immediately. Before selecting the tooltip, Harmony records the session, local handler, queue and both queue tickets on that save frame. The same hover can continue only when replay completed just the save dialog and camera cleanup for the same idler, the world change sequence and all those identities still match, and the staging list and invalid count were empty at both checks. A new order, even a replacement that leaves the queue length unchanged, or a save error popup blocks this exception. No replay can restore a revoked result.
+
+An unchanged button address alone cannot identify a [shield's country](message-pop-up-actions.md). The setter `0xfaab90` writes the bound index at `+0x138`. Slot `+0x1c0` (`0xfaab80`) of the button vtable `0x1d58218` reads it. Harmony checks that index again along with the provider, definition and shortcut. At `0x15601c0` the key formatter `0x1560190` tests the key at the start of its record and the modifier eight bytes into it. The fallback can change in place, so the check also compares its bytes. A changed binding retires the copied result for the rest of this scene.
+
+The [panel button strip](extension-windows.md#when-a-slot-changes-panels)
+can change after the staged tooltip update in the drawing call at
+`0x81591c`. Later in the frame, `0x815d72` can call `0x80c9f0` and
+`0x830700` can reuse the papacy's button for the Holy Roman Empire.
+The shortcut then changes from F2 to F4 at the same address.
 
 The prepared hit list suggests a target. The [presentation call](../../../core/render/src/drawing/tooltip/published.rs) asks the game for the precise hit again. The manager tests both cursor coordinates against inclusive pixel bounds at `0x81f089`. At `0x14154ec` only an exact, in-bounds match can fill the two strings, flags and position and continue at `0x14156fb`. The game still handles delayed text, fade and placement.
 
@@ -51,7 +67,7 @@ The prologue at `0x1415c08` establishes the stack frame and keeps the owner in `
 
 When the selected text cannot be laid out locally, `0x1416425` releases it without changing the cache or showing the holder. At the return to `0x1415708` the local pass skips directly to `0x1415acf` to release the aggregate without changing the placement, saved strings or hit. An unchanged but accepted string still goes through placement. A deferred expansion keeps the same hit's existing tooltip until the next eligible update. A different hit dismisses the old tooltip, even if the game requested the expansion immediately.
 
-A [truncated overlay](#truncated-read-only-text-boxes) needs the full update to merge its text. Even without new content, the local pass can ask the game to recheck a previous button or banner. This covers a held modifier, missing resources and a missing or different candidate in the prepared list. If the precise, in-bounds hit still matches the previous target at `owner+0xa8`, the pass releases the temporary strings at `0x1415acf` without replacing or hiding the tooltip. The existing text and placement survive while the outer update advances the fade. A different precise hit cannot retain the old tooltip. A nested presentation cannot use the outer request, and invalidation cancels it without touching the retired owner.
+A [truncated overlay](#truncated-read-only-text-boxes) needs the full update to merge its text. Even without new content, the local pass can ask the game to recheck a previous button or banner. This covers a held modifier, missing resources and a missing or different candidate in the prepared list. Only when the precise, in-bounds hit matches the previous target at `owner+0xa8` can the pass keep the tooltip. For a copied result it then rechecks the owner and button binding, even if the prepared list suggested a neighbor. On success the pass releases the temporary strings at `0x1415acf` without replacing or hiding the tooltip. The existing text and placement survive while the outer update advances the fade. A nested presentation cannot use the outer request, and invalidation cancels it without touching the retired owner.
 
 The [in-game frame](frame-lifecycle.md) passes the idler at `0x815946` and updates tooltips at `0x815949`, after drawing. A staged frame has already run this update and skips the call. Both paths use the game's frame interval unless a local update or dismissal has intervened for this owner. In that case the next update takes only the wall time since the last such pass, capped at 0.25 seconds. Clearing the saved position for inline drawing preserves this timing. Replacing or invalidating the owner discards it.
 
@@ -63,6 +79,30 @@ The [resource pass](window-input-refresh.md#resources-for-local-input) can antic
 
 Preparation starts after the input call returns. Reaching the deadline can defer more glyphs. It never shortens the text passed to the game's [layout code](#tooltip-line-breaks-and-inline-formatting). An upload cannot resume a deferred layout or reenter the tooltip update. The next eligible pass checks the hit, selection and resources again.
 
+### Showing unchanged text
+
+At `0x1415d2f` the game takes the cached source string at `owner+0x30`.
+The holder's copy at `+0x178` already includes line breaks. The game
+compares the selected source length at `0x1415d54` and then the bytes
+with `memcmp`. Equality at `0x1415d61` jumps over layout to `0x1416406`,
+which hides an empty tooltip or shows the holder through slot `+0x88`.
+
+Showing the holder (`0x15a1580`) calls node slot `+0x60` (`0x1550b30`).
+Slot `+0x70` (`0x1148230`) reads the previous active byte at `node+0x120`
+before the write at `0x1550b43`. An already active node skips composition
+even with `+0x2d8` set. Hiding it (`0x1550c90`) clears the active byte and
+releases the background and any composed texture at `+0x278`.
+
+For the same ongoing hover, the [local resource check](../../../core/render/src/drawing/tooltip/readiness.rs)
+can therefore accept an already composed tooltip with icons. The retained
+request must still match the owner and hit. The selected text must be
+nonempty, contain no NUL and match the cached source byte for byte.
+The holder must be visible and its formatted node active, with positive
+dimensions, a ready texture and matching graphics and font. At `0x14160ae`
+the game passes the holder's width (`+0x140`) and padding (`+0x144`) to
+composition. They must match the values saved at `0x1551316` in the node
+(`+0x218` and `+0x21c`). Otherwise the ordinary layout checks still apply.
+
 ### Tooltip line breaks and inline formatting
 
 At `0x1415eb4` the game sets the [editor's](text-input.md) byte limit to one million. At `0x1415ee4` it takes the holder's width (`+0x140`) minus three times its inset (`+0x144`). It inserts formatted text at `0x1415f33` through `0x1536b80` and the empty editor's append path `0x153a080`. The line builder `0x15373a0` dispatches through slot `+0x198` to `0x1537480`.
@@ -73,7 +113,21 @@ When that word fits, `0x1539820` searches for ASCII spaces (`0x153985a`, `0x1539
 
 `0x1537210` receives the entire remaining string, including later lines. It reads the editor's font at `+0x98` (`0x1537234`), width at `+0x68` (`0x1537260`) and formatting flag at `+0xe4` (`0x1537280`). It probes byte counts against that buffer. The [Unicode module](text-input.md) then adjusts the count to a character boundary and looks for an earlier permitted break.
 
-`0x159b7c0` measures whole color codes and flags (`0x159b860`). Its named icon branch at `0x159b895` can load a sprite through `0x109ad40` while measuring `£` text. Currency and key icons follow at `0x159b8fb`. The local path admits the reset code `§!`, alphanumeric [color codes](unicode-text.md#the-fonts-text-methods) and available [ordinary flags](gui-drawing.md#inline-country-flags). Icons require native input. An undefined color requires the full update until the repair has claimed its first log entry. The readiness check only reads the repair's bit. It passes the original code through for the game's own fallback.
+`0x159b7c0` measures whole color codes and flags (`0x159b860`). Its named icon branch starts at `0x159b895`. Currency and key icons follow at `0x159b8fb`. The local layout path admits the reset code `§!`, alphanumeric [color codes](unicode-text.md#the-fonts-text-methods) and available [ordinary flags](gui-drawing.md#inline-country-flags). An undefined color requires the full update until the repair has claimed its first log entry. The readiness check only reads the repair's bit. It passes the original code through for the game's own fallback.
+
+Laying out icons again requires native input even if the game has shown
+them before. The bitmap font (`0x1d57170`) can change resources in both
+measurement and composition.
+
+- For `¤`, slot `+0xd0` (`0x109b220`) selects one of seven records that
+  `0x1099f70` initializes on first use. It passes the record to slot
+  `+0x118` (`0x109b290`), where `0x16c3f10` can load the texture.
+- For a named icon such as `£dip` followed by a space, slots `+0xe8`,
+  `+0xf0` and `+0xd8` (`0x109b000`, `0x109b060` and `0x109b0d0`) all call
+  `0x109ad40`. It looks up the name with `0x14df580`, first with the
+  prefix `GFX_text_`, then `GFX_`. For a matching sprite it calls
+  `0x156e0a0` if `sprite+0x28c` is 1 and writes zero to the byte in
+  either case.
 
 Before local layout, Harmony checks the selected string against the byte limit, including any separator the game inserted. Every tooltip requires positive space after reserving the width of `O`. If the selected string contains a color or flag, Harmony measures each word delimited by a space or LF in the complete NUL-terminated text.
 

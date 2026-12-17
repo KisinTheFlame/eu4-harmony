@@ -50,6 +50,7 @@ struct MockHost<'a> {
     queue_nonempty: bool,
     stage_succeeds: bool,
     trigger_autosave: bool,
+    replay: Replay,
     quiesce_inside_frame: bool,
     prepared: usize,
 
@@ -115,6 +116,7 @@ impl<'a> MockHost<'a> {
             queue_nonempty: true,
             stage_succeeds: true,
             trigger_autosave: false,
+            replay: Replay::Other,
             quiesce_inside_frame: false,
             prepared: 0,
             dispatched: None,
@@ -176,11 +178,14 @@ impl FrameHost for MockHost<'_> {
         self.events.push("sealed");
         (!self.fail_seal && self.prepared == idler).then_some(idler)
     }
-    fn replay_finished(&mut self) {
+    fn replay_finished(&mut self, replay: Replay) {
         if self.reset_at == Some("replay") {
             self.turn.quiesce(self, true, DeferredCleanup::Keep);
         }
-        self.events.push("replay_finished");
+        self.events.push(match replay {
+            Replay::SaveCleanup { .. } => "save_cleanup",
+            Replay::Other => "replay_finished",
+        });
     }
     fn finish_uploads(&mut self, _: &Self::Frame) {
         self.events.push("finish_uploads");
@@ -267,8 +272,9 @@ impl FrameHost for MockHost<'_> {
         }
     }
     fn note_l1_skipped(&mut self) {}
-    fn replay_deferred(&mut self) {
+    fn replay_deferred(&mut self) -> Replay {
         self.events.push("replay_deferred");
+        std::mem::replace(&mut self.replay, Replay::Other)
     }
     fn world_ptr(&self) -> usize {
         self.world
@@ -692,11 +698,12 @@ fn idle_full_turn_drains_preexisting_queue_before_running_next_ingame_frame() {
     assert!(host.queue_before_frame);
 
     host.trigger_autosave = false;
+    host.replay = Replay::SaveCleanup { idler: 0x900 };
     host.dispatched = None;
     host.events.clear();
     host.normal(&cfg);
     assert_eq!(host.dispatched, Some(COMMANDS));
-    assert_eq!(host.events, ["replay_deferred", "replay_finished", "submitted"]);
+    assert_eq!(host.events, ["replay_deferred", "save_cleanup", "submitted"]);
 
     host.dispatched = None;
     host.events.clear();
@@ -1013,6 +1020,58 @@ fn a_stationary_caret_or_tooltip_update_redraws_without_requesting_the_world() {
         assert!(!host.events.contains(&"request_l2_input"));
         assert_eq!(host.submitted, 1);
     }
+}
+
+#[test]
+fn an_established_hover_stays_local_until_the_first_unserved_move() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    for remaining in [Remaining::Empty, Remaining::Motion] {
+        let turn = Scheduler::new(t0);
+        let mut host = MockHost::new(&turn, t0);
+        host.next_turn = Access::Display;
+        turn.pacing.borrow_mut().refresh_hints(false, Some(ClientCursor::new(0, 0)), t0);
+        // Once settled, repeating the exact hover should not require
+        // content changes or a new native input pass.
+        for (ms, served) in [(33, true), (66, true), (67, false)] {
+            host.clock = t0 + Duration::from_millis(ms);
+            let motion = ForwardedInput {
+                message: WM_MOUSEMOVE,
+                wparam: 0,
+                lparam: ms as isize,
+                wheel_cursor: None,
+                prepared_active: true,
+                sim_can_yield: true,
+                now: host.clock,
+            };
+            assert_eq!(turn.on_forwarded_input(motion), L2Request::None);
+            host.progress = Some(Progress { remaining, hover_served: served, ..Default::default() });
+            assert!(!host.progress.unwrap().changed());
+            turn.step(&mut host, &cfg, 0x900);
+            assert_eq!(host.events.contains(&"request_l2_input"), !served);
+            assert!(host.events.contains(&"interact"));
+            host.events.clear();
+        }
+        assert_eq!(host.submitted, 3);
+    }
+}
+
+#[test]
+fn clamping_a_checked_drag_owns_the_delta_without_dirtying_the_picture() {
+    let t0 = Instant::now();
+    let cfg = config(FrameRateLimit::Unlimited, 60);
+    let turn = Scheduler::new(t0);
+    let mut host = MockHost::new(&turn, t0);
+    host.next_turn = Access::Display;
+    let motion = ForwardedInput { message: WM_MOUSEMOVE, wparam: 1, lparam: 0, wheel_cursor: None, prepared_active: true, sim_can_yield: true, now: t0 };
+    assert_eq!(turn.on_forwarded_input(motion), L2Request::None);
+    host.progress = Some(Progress { drag: Drag::Clamped, remaining: Remaining::Motion, ..Default::default() });
+    assert!(!host.progress.unwrap().changed());
+    turn.step(&mut host, &cfg, 0x900);
+    assert!(!host.events.contains(&"request_l2_input"));
+    assert!(host.events.contains(&"reset_camera_dt"));
+    assert!(!host.events.contains(&"camera_l1"));
+    assert_eq!(host.submitted, 1);
 }
 
 #[test]

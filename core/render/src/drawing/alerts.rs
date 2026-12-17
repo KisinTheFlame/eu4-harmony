@@ -1,6 +1,7 @@
 //! The in-game alert manager has already built these tooltip values when
 //! the scene is sealed. Only the owner walks its fixed array. Presentation
 //! matches the actual GUI hit within that publication, even on first hover.
+use super::TooltipContent;
 use crate::input::GuiPos;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -62,15 +63,6 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-/// The original game bytes, before shortcut formatting and delayed display.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AlertTooltip {
-    pub main: Vec<u8>,
-    pub delayed: Vec<u8>,
-    pub flags: [u8; 4],
-    pub position: GuiPos,
-}
-
 /// Equality key for a GUI button within this scene only. Never dereferenced.
 #[derive(Debug, PartialEq, Eq)]
 struct Banner(usize);
@@ -78,7 +70,7 @@ struct Banner(usize);
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AlertTooltips {
     enabled: bool,
-    entries: Vec<(Banner, AlertTooltip)>,
+    entries: Vec<(Banner, TooltipContent)>,
 }
 
 impl AlertTooltips {
@@ -144,7 +136,7 @@ impl AlertTooltips {
             }
             remaining -= size;
             let position = GuiPos::new(m.i32(tooltip + POSITION)?, m.i32(tooltip + POSITION + 4)?);
-            entries.push((hit, AlertTooltip { main, delayed, flags, position }));
+            entries.push((hit, TooltipContent { main, delayed, flags, position }));
         }
         Ok(Self { enabled: true, entries })
     }
@@ -167,7 +159,7 @@ impl AlertTooltips {
         self.enabled
     }
 
-    pub fn get(&self, hit: usize) -> Option<&AlertTooltip> {
+    pub fn get(&self, hit: usize) -> Option<&TooltipContent> {
         self.entries.iter().find(|(key, _)| key.0 == hit).map(|(_, value)| value)
     }
 }

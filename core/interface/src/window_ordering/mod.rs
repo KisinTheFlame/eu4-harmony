@@ -11,7 +11,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
 use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
-pub(crate) use interaction::interact;
+pub(crate) use interaction::{established_hover, interact};
 use registry::Registry;
 pub use registry::{Identity, Owned};
 use std::{

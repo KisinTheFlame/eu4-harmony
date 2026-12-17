@@ -39,10 +39,13 @@ mod vegetation;
 mod weather;
 mod world;
 
-pub use alerts::{AlertTooltip, AlertTooltips};
+pub use alerts::AlertTooltips;
 pub use icons::{begin_map_icons, retire_map_icon};
-pub use staged::input_active;
-pub use tooltip::{defer_truncated_tooltip, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
+pub use staged::{input_active, SceneInput};
+pub use tooltip::{
+    defer_truncated_tooltip, display_tooltip, finish_tooltip, reject_nested_tooltip, retain_tooltip, tooltip_button_destroyed, tooltip_supplied,
+    TooltipContent, TooltipRequest,
+};
 
 use crate::d3d9::{stream, uploads::vertices};
 use eu4_harmony_core_base::called_by_game;
@@ -140,7 +143,7 @@ pub struct DrawingHooks {
     /// flushed its simulation changes. The world and generation are identities.
     pub after_participants: fn(World, u64, fn(World, u64)),
     /// Process input under the presentation ticket with this scene's published values.
-    pub interact: fn(&Memory, usize, &AlertTooltips) -> interaction::Progress,
+    pub interact: fn(&Memory, usize, &SceneInput) -> interaction::Progress,
     /// Whether a missing color can fall back without entering the game's logger.
     pub missing_color_is_silent: fn(u8) -> bool,
     /// Ask the extensions on the OS main thread before sealing the frame.
@@ -986,6 +989,36 @@ fn can_dispatch_paused(m: &Memory, session: usize) -> bool {
         .is_some_and(|s| m.u8(session + SESSION_ACTIVE_B).is_ok_and(|b| b != 0) && s.starting(m) == Ok(false) && s.executes_commands(m) == Ok(true))
 }
 
+/// A background save can postpone the batch that would have followed
+/// this scene immediately. Compare both queue tickets, never just the
+/// length. A partial transfer or an unstable read cannot certify a batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SavedBatch {
+    player: Session,
+    handler: usize,
+    queue: usize,
+    head: u64,
+    tail: u64,
+    world_state: u64,
+}
+
+impl SavedBatch {
+    fn capture(m: &Memory, idler: usize) -> Option<Self> {
+        let player = single_player_session(m, idler)?;
+        let handler = m.ptr(player.session + SESSION_HANDLER).ok()?;
+        if m.u32(handler + LOCAL_HANDLER_LIST_COUNT).ok()? != 0 {
+            return None;
+        }
+        let queue = m.ptr(handler + LOCAL_HANDLER_QUEUE).ok().filter(|&q| q != 0)?;
+        let tail = m.u64(queue + TBB_QUEUE_TAIL).ok()?;
+        let head = m.u64(queue + TBB_QUEUE_HEAD).ok()?;
+        if head == tail || m.u64(queue + TBB_QUEUE_INVALID).ok()? != 0 || m.u64(queue + TBB_QUEUE_TAIL).ok()? != tail {
+            return None;
+        }
+        Some(Self { player, handler, queue, head, tail, world_state: eu4_harmony_core_native::speed_up::world_state_seq() })
+    }
+}
+
 /// Lock-free read of the local command handler's `tbb::concurrent_queue` and
 /// staging list (`0x15801e0..0x158020e`, `0x158030b`) to check whether any
 /// command (`DailyTick` or player/AI order) is queued.
@@ -1119,7 +1152,7 @@ impl FrameHost for LiveHost<'_> {
         use eu4_harmony_core_native::probes;
         #[cfg(feature = "dev")]
         let sample = probes::begin_interaction();
-        let progress = staged::interact(&scene, |alerts| (hooks.interact)(self.m, idler, alerts))?;
+        let progress = staged::interact(&scene, |input| (hooks.interact)(self.m, idler, input))?;
         if progress.changed() {
             staged::bump_gui_reuse_epoch();
             #[cfg(feature = "dev")]
@@ -1241,9 +1274,10 @@ impl FrameHost for LiveHost<'_> {
         STATS.l1_skipped.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn replay_deferred(&mut self) {
-        minimap::prepare(|| glyphs::prepare(|| deferred::done(self.m)));
+    fn replay_deferred(&mut self) -> deferred::Replay {
+        let replay = minimap::prepare(|| glyphs::prepare(|| deferred::done(self.m)));
         staged::bump_gui_reuse_epoch();
+        replay
     }
 
     fn world_ptr(&self) -> usize {
@@ -1339,8 +1373,8 @@ impl FrameHost for LiveHost<'_> {
         super::present::complete_prepared_full_frame();
     }
 
-    fn replay_finished(&mut self) {
-        staged::replay_finished(self.m);
+    fn replay_finished(&mut self, replay: deferred::Replay) {
+        staged::replay_finished(self.m, replay);
     }
     fn seal(&mut self, idler: usize) -> Option<Self::Frame> {
         staged::seal(self.m, idler)
@@ -1827,6 +1861,8 @@ pub fn stop() {
     let m = eu4_harmony_core_native::hooked_memory();
     let mut host = LiveHost { m: &m, orig: None, autosave: None };
     TURN.with(|t| t.quiesce(&mut host, on_main(), DeferredCleanup::Discard));
+    #[cfg(feature = "dev")]
+    TURN.with(|t| t.log_pointer_stats());
     ui::log_stats();
     let handle = SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(handle) = handle {
@@ -1929,6 +1965,8 @@ fn maybe_log_stats(base: usize) {
             rate => format!("{rate}"),
         };
         let crossings_log = crossings::logged(base);
+        #[cfg(feature = "dev")]
+        TURN.with(|t| t.log_pointer_stats());
         ui::log_stats();
         let (sim_waited, draw_waited) = PRESENTATION.swap_presentation_waits();
         let (yields, yield_wait) = WORLD_EXECUTOR.take_yield_stats();
@@ -1969,9 +2007,43 @@ mod tests {
     // first. The Unicode module installs the editor fit hook used by tooltips.
     pub(super) fn declared() -> Vec<super::Point> {
         let mut declared = eu4_harmony_core_native::objects::points();
+        declared.extend(super::frame_pacing_points());
         declared.extend(eu4_harmony_core_text::unicode::points());
         declared.extend((super::SPEED_UP.points)());
         declared
+    }
+
+    #[test]
+    fn a_postponed_command_batch_must_keep_both_queue_tickets() {
+        use super::*;
+        use eu4_harmony_core_native::test_image::{Image, Object};
+
+        eu4_harmony_core_native::points::register_checked(&declared());
+        let image = Image::new();
+        let m = image.memory();
+        let queue = Object::new(TBB_QUEUE_INVALID + 8).u64(TBB_QUEUE_HEAD, 10).u64(TBB_QUEUE_TAIL, 21);
+        let handler = Object::new(LOCAL_HANDLER_QUEUE + 8).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64).u64(LOCAL_HANDLER_QUEUE, queue.at() as u64);
+        let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
+        let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
+        let idler = Object::new(InGameIdler::RETURN + 1);
+        let world = Object::new(World::MULTIPLAYER + 4);
+        image.u64(APP, app.at() as u64).u64(WORLD, world.at() as u64);
+        let read = || SavedBatch::capture(m, idler.at());
+        let original = read().unwrap();
+        assert_eq!(original.head, 10);
+        assert_eq!(original.tail, 21);
+        queue.set(TBB_QUEUE_TAIL, &22u64.to_le_bytes());
+        assert_ne!(read(), Some(original));
+        queue.set(TBB_QUEUE_HEAD, &11u64.to_le_bytes());
+        assert_ne!(read(), Some(original));
+        handler.set(LOCAL_HANDLER_LIST_COUNT, &[1]);
+        assert_eq!(read(), None);
+        handler.set(LOCAL_HANDLER_LIST_COUNT, &[0]);
+        queue.set(TBB_QUEUE_INVALID, &[1]);
+        assert_eq!(read(), None);
+        queue.set(TBB_QUEUE_INVALID, &[0]);
+        queue.set(TBB_QUEUE_HEAD, &22u64.to_le_bytes());
+        assert_eq!(read(), None);
     }
 
     #[test]

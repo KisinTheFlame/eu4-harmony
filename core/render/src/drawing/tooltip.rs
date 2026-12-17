@@ -8,16 +8,28 @@
 //! highlights so hovered highlights stay visible.
 mod published;
 mod readiness;
-use super::{drawing_on, on_main, AlertTooltip, IDLER_MAP, OTHER_CAMERA};
+mod retained;
+use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::element;
 use eu4_harmony_core_native::points::Point;
 pub use published::{defer_truncated_tooltip, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
+pub use retained::{finish_tooltip, retain_tooltip, tooltip_button_destroyed, Retained};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const WINDOW_DEAD: usize = 0xc4;
+
+/// The two original game strings before the tooltip clock selects one
+/// or both for layout, with their native placement information.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TooltipContent {
+    pub main: Vec<u8>,
+    pub delayed: Vec<u8>,
+    pub flags: [u8; 4],
+    pub position: GuiPos,
+}
 
 pub(super) fn points() -> Vec<Point> {
     let mut all = vec![
@@ -178,6 +190,7 @@ pub(super) fn clear() {
 }
 
 pub(super) fn reset() {
+    retained::invalidate();
     published::reset();
     clear();
 }
@@ -193,14 +206,13 @@ pub(super) fn font(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Op
     readiness::font(m, holder)
 }
 
-pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
+pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Option<Retained>> {
     if !enabled(m, idler)? {
-        return Ok(());
+        return Ok(None);
     }
     let time = f32::from_bits(m.u32(idler + IDLER_TOOLTIPS_TIME)?);
     let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
-    unsafe { update(idler, published::full_delta(m, idler, time)) };
-    Ok(())
+    Ok(retained::capture(|| unsafe { update(idler, published::full_delta(m, idler, time)) }))
 }
 
 mid_hook! {
@@ -225,6 +237,7 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize, changed: bool) {
             let place = GuiPos::from_raw(place);
             let prior = PLACING.lock().unwrap_or_else(|e| e.into_inner()).replace((Placed { tooltips, cursor: GameCursor::from_raw(cursor), place }, place));
             published::placed(changed, prior.is_none_or(|(_, last)| last != place));
+            retained::placed(tooltips);
         }
         _ => log!("drawing: the tooltip's place could not be read"),
     }
@@ -233,6 +246,7 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize, changed: bool) {
 /// Clears the cached tooltip when its owner is invalidated or destroyed
 /// (`0` clears unconditionally).
 pub(super) fn owner_invalidated(owner: usize) {
+    retained::invalidate();
     published::owner_invalidated(owner);
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     if owner == 0 || placing.as_ref().is_some_and(|(p, _)| p.tooltips == owner) {

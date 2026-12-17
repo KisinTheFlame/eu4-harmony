@@ -15,6 +15,7 @@ use eu4_harmony_core_native::{
 use eu4_harmony_core_text::unicode::caption_font;
 
 const OWNER: usize = 0x1d83788;
+pub(super) const CACHED_TEXT: usize = 0x30;
 const HOLDER: usize = 0x1d99230;
 const GRAPHICS: usize = 0xc8;
 const FONT_NAME: usize = 0x100;
@@ -27,6 +28,8 @@ const EDITOR_LIMIT: usize = 1_000_000;
 // combined input even for a mod with many overlong lines in one tooltip.
 const FIT_BUDGET: usize = 16 * 1024;
 const ACTIVE: usize = 0x120;
+const SAVED_WIDTH: usize = 0x218;
+const SAVED_PADDING: usize = 0x21c;
 const RECOMPOSE: usize = 0x2d8;
 const COLOR: u8 = 0xa7;
 
@@ -38,6 +41,15 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[FONT_NAME, GRAPHICS, FONT]),
         Point::method(HOLDER, 0x88, 0x15a1580, "show a tooltip"),
         Point::method(HOLDER, 0x90, 0x15a15a0, "hide a tooltip"),
+        Point::keep(0x15a1580, "c6 81 c5 00 00 00 01 48 8b 89 d0 00 00 00 48 8b 01 48 ff 60 60", "show and activate the tooltip node")
+            .uses(&[element::VISIBLE, WINDOW_GUI]),
+        // The caption points already check TextTexture slots +0x60 and +0x70.
+        Point::keep(0x1550b30, "48 89 5c 24 08 57 48 83 ec 70 48 8b d9 48 8b 01 ff 50 70", "check the previous active state before showing text"),
+        Point::keep(0x1148230, "0f b6 81 20 01 00 00 c3", "return the node's active byte").uses(&[ACTIVE]),
+        Point::keep(0x14160ae, "49 8b 84 24 44 01 00 00 48 89 44 24 38 66 44 89 7c 24 30 41 0f b7 84 24 40 01 00 00 66 89 44 24 28",
+            "pass the tooltip padding and width to composition").uses(&[PADDING, WIDTH]),
+        Point::keep(0x1551316, "44 0f b7 75 78 66 44 89 75 68 66 45 89 b4 24 18 02 00 00 44 0f b7 ad 80 00 00 00 66 45 89 ac 24 1a 02 00 00 48 8b 85 88 00 00 00 49 89 84 24 1c 02 00 00",
+            "save the width and padding of active composed text").uses(&[SAVED_WIDTH, SAVED_PADDING]),
         Point::keep(0x1550b43, "c6 83 20 01 00 00 01 80 bb d8 02 00 00 00 0f 84 16 01 00 00 84 c0 0f 85 0e 01 00 00", "recompose a hidden text node on show")
             .uses(&[ACTIVE, RECOMPOSE]),
         Point::method(BitmapFont::GAME_CLASS, BitmapFont::GET_WIDTH, BitmapFont::GET_WIDTH_FN, "measure a tooltip line"),
@@ -105,17 +117,40 @@ pub(super) fn font(m: &Memory, holder: usize) -> Result<Option<usize>> {
 
 /// The exact text the editor is about to receive, after the game's clock
 /// selected either the main text alone or the expanded tooltip.
-pub(super) fn check(m: &Memory, holder: usize, text: &[u8]) -> Result<Readiness> {
+pub(super) fn check(m: &Memory, holder: usize, text: &[u8], cached_owner: Option<usize>) -> Result<Readiness> {
     let node = m.ptr(holder + WINDOW_GUI)?;
     if text.len() > EDITOR_LIMIT || m.u8(node + TextTexture::FORMATTING)? == 0 {
         return Ok(Readiness::Native);
     }
     let Some(font) = font(m, holder)? else { return Ok(Readiness::Native) };
+    let active = m.u8(node + ACTIVE)? != 0;
+    let saved_font = || -> Result<bool> {
+        let graphics = m.ptr(holder + GRAPHICS)?;
+        Ok(m.ptr(node + TextTexture::GRAPHICS)? == graphics && caption_font(m, graphics, node + TextTexture::FONT_NAME)? == Some(font))
+    };
+    // 0x1415d54 compares the complete selected bytes, before wrapping.
+    // Equality skips the editor. Show still runs, but an active node
+    // keeps its pixels without resolving even one inline resource.
+    if let Some(owner) = cached_owner {
+        if active
+            && !text.is_empty()
+            && !text.contains(&0)
+            && m.u8(holder + element::VISIBLE)? != 0
+            && m.u16(holder + WIDTH)? == m.u16(node + SAVED_WIDTH)?
+            && m.u64(holder + PADDING)? == m.u64(node + SAVED_PADDING)?
+            && m.i32(node + TextTexture::SIZE)? > 0
+            && m.i32(node + TextTexture::SIZE + 4)? > 0
+            && resources::texture_ready(m, node + TextTexture::TEXTURE)?
+            && saved_font()?
+            && game_string::read(m, owner + CACHED_TEXT)? == text
+        {
+            return Ok(Readiness::Ready);
+        }
+    }
     // Even when 0x1415bf0 skips layout for unchanged text, showing the
     // holder can rebuild its previous texture from the saved node fields.
-    let hidden = if m.u8(node + ACTIVE)? == 0 && m.u8(node + RECOMPOSE)? != 0 {
-        let graphics = m.ptr(holder + GRAPHICS)?;
-        if m.ptr(node + TextTexture::GRAPHICS)? != graphics || caption_font(m, graphics, node + TextTexture::FONT_NAME)? != Some(font) {
+    let hidden = if !active && m.u8(node + RECOMPOSE)? != 0 {
+        if !saved_font()? {
             return Ok(Readiness::Native);
         }
         Some(game_string::read(m, node + TextTexture::LABEL)?)
@@ -328,8 +363,7 @@ mod tests {
         assert!(!wraps_safely(m, holder.at(), 1, &text).unwrap());
     }
 
-    #[test]
-    fn a_tooltip_needs_the_named_font_and_only_the_text_it_can_draw_now() {
+    fn with_tooltip(run: impl FnOnce(&Memory, Object, Object, Object, Object)) {
         let image = test_image();
         let m = image.memory();
         image.u64(BitmapFont::GAME_CLASS + 0x40, (m.base + 0x1596660) as u64).u64(BitmapFont::GAME_CLASS + 0x70, (m.base + 0x159ec30) as u64);
@@ -353,27 +387,82 @@ mod tests {
             .string(TextTexture::FONT_NAME, "vic_18")
             .string(TextTexture::LABEL, "@ENG");
         holder.set(WINDOW_GUI, &node.at().to_le_bytes());
-        let owner = Object::new(16).u64(0, m.at(OWNER) as u64).u64(TOOLTIPS_WINDOW, holder.at() as u64);
-        let can_show = |text: &[u8]| super::holder(m, owner.at()).unwrap().is_some_and(|holder| check(m, holder, text).unwrap().ready());
-        assert!(can_show(b"England"));
-        let text = game_text::from_str("§YEngland§!");
-        assert!(can_show(&text));
-        for delayed in ["@ENG", "§?unknown§!", "缺字", "£gold£"] {
-            let expanded = game_text::from_str(&format!("§YEngland§!\n--------------\n{delayed}"));
-            assert!(!can_show(&expanded));
+        let owner = Object::new(CACHED_TEXT + game_string::OBJECT).u64(0, m.at(OWNER) as u64).u64(TOOLTIPS_WINDOW, holder.at() as u64);
+        run(m, owner, holder, node, page);
+    }
+
+    #[test]
+    fn only_the_same_selected_text_can_keep_an_active_tooltips_pixels() {
+        with_tooltip(|m, owner, holder, node, page| {
+            let texture = Object::new(8).u64(0, 1);
+            let node = node
+                .u8(ACTIVE, 1)
+                .u8(RECOMPOSE, 1)
+                .u64(TextTexture::TEXTURE, texture.at() as u64)
+                .i32(TextTexture::SIZE, 170)
+                .i32(TextTexture::SIZE + 4, 144)
+                .i32(SAVED_WIDTH, 360);
+            holder.set(element::VISIBLE, &[1]);
+            let cached = |text: &[u8]| check(m, holder.at(), text, Some(owner.at())).unwrap().ready();
+            for example in
+                ["Debase Currency gives §Y172§W¤,", "Monthly Production Income: §G+0.03§!¤", "No Rival selected.\n--------------\n§G-33.0%§!£dip  cost"]
+            {
+                let text = game_text::from_str(example);
+                owner.set(CACHED_TEXT, &(text.as_ptr() as usize).to_le_bytes());
+                owner.set(CACHED_TEXT + game_string::SIZE, &text.len().to_le_bytes());
+                owner.set(CACHED_TEXT + game_string::CAPACITY, &text.len().to_le_bytes());
+                assert!(cached(&text));
+                assert!(!check(m, holder.at(), &text, None).unwrap().ready());
+                let mut changed = text.clone();
+                changed[0] = b'X';
+                assert!(!cached(&changed));
+                changed.extend_from_slice(b"\n--------------\nmore");
+                assert!(!cached(&changed));
+                for (object, offset) in [
+                    (&holder, element::VISIBLE),
+                    (&node, ACTIVE),
+                    (&node, TextTexture::SIZE),
+                    (&node, TextTexture::SIZE + 4),
+                    (&node, SAVED_WIDTH),
+                    (&holder, PADDING),
+                    (&node, TextTexture::FONT_NAME),
+                    (&page, 0),
+                    (&texture, 0),
+                ] {
+                    let original = m.u8(object.at() + offset).unwrap();
+                    object.set(offset, &[u8::from(original == 0)]);
+                    assert!(!cached(&text), "{offset:#x}");
+                    object.set(offset, &[original]);
+                }
+                assert!(cached(&text));
+            }
+        });
+    }
+
+    #[test]
+    fn a_tooltip_needs_the_named_font_and_only_the_text_it_can_draw_now() {
+        with_tooltip(|m, owner, holder, node, page| {
+            let can_show = |text: &[u8]| super::holder(m, owner.at()).unwrap().is_some_and(|holder| check(m, holder, text, None).unwrap().ready());
+            assert!(can_show(b"England"));
+            let text = game_text::from_str("§YEngland§!");
             assert!(can_show(&text));
-        }
-        node.set(RECOMPOSE, &[1]);
-        assert!(!can_show(&text));
-        node.set(ACTIVE, &[1]);
-        assert!(can_show(&text));
-        page.set(0, &0usize.to_le_bytes());
-        assert!(!can_show(&text));
-        page.set(0, &1usize.to_le_bytes());
-        holder.set(FONT_NAME, b"vic_19");
-        assert!(!can_show(&text));
-        holder.set(FONT_NAME, b"vic_18");
-        holder.set(element::DEAD, &[1]);
-        assert_eq!(super::holder(m, owner.at()).unwrap(), None);
+            for delayed in ["@ENG", "§?unknown§!", "缺字", "£gold£"] {
+                let expanded = game_text::from_str(&format!("§YEngland§!\n--------------\n{delayed}"));
+                assert!(!can_show(&expanded));
+                assert!(can_show(&text));
+            }
+            node.set(RECOMPOSE, &[1]);
+            assert!(!can_show(&text));
+            node.set(ACTIVE, &[1]);
+            assert!(can_show(&text));
+            page.set(0, &0usize.to_le_bytes());
+            assert!(!can_show(&text));
+            page.set(0, &1usize.to_le_bytes());
+            holder.set(FONT_NAME, b"vic_19");
+            assert!(!can_show(&text));
+            holder.set(FONT_NAME, b"vic_18");
+            holder.set(element::DEAD, &[1]);
+            assert_eq!(super::holder(m, owner.at()).unwrap(), None);
+        });
     }
 }

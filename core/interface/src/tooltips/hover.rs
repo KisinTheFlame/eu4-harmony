@@ -4,32 +4,19 @@ use crate::window_ordering;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::gui::{classes, element},
-    points::Point,
+    objects::gui::{
+        button::{DEFINITION, KEY, PROVIDER, SHORTCUT},
+        classes, element,
+    },
 };
 use eu4_harmony_core_render::{
     drawing::{
         display_tooltip,
         interaction::{Drag, Progress, Remaining},
-        AlertTooltip, AlertTooltips, TooltipRequest,
+        SceneInput, TooltipContent, TooltipRequest,
     },
     input::GuiPos,
 };
-
-const PROVIDER: usize = 0x58;
-const KEY: usize = 0x104;
-const DEFINITION: usize = 0xb0;
-const SHORTCUT: usize = 0x220;
-
-pub(super) fn points() -> Vec<Point> {
-    vec![
-        Point::method(classes::BUTTON, 0x228, 0x8650f0, "button tooltip provider getter"),
-        Point::keep(0x8650f0, "48 8b 41 58 c3", "button tooltip provider").uses(&[PROVIDER]),
-        Point::method(classes::BUTTON, 0x198, 0x15aeea0, "button shortcut getter"),
-        Point::keep(0x15aeea0, "48 89 5c 24 08 48 89 54 24 10 57 48 83 ec 30", "button shortcut"),
-        Point::keep(0x15aeebd, "48 8d 91 04 01 00 00 48 8b cb e8 c4 12 fb ff c7 44 24 20 01 00 00 00 48 83 7b 10 00 75 37 48 8b 97 b0 00 00 00 48 81 c2 20 02 00 00 48 83 7a 18 10 72 03", "button key and fallback shortcut").uses(&[KEY, DEFINITION, SHORTCUT]),
-    ]
-}
 
 fn without_provider_or_shortcut(m: &Memory, target: usize) -> Result<bool> {
     if m.ptr(target)? != m.at(classes::BUTTON) || m.ptr(target + PROVIDER)? != 0 || m.i32(target + KEY)? != 0 {
@@ -43,7 +30,12 @@ fn managed(hit: usize) -> Option<Vec<u8>> {
     crate::windows::managed_tooltip(hit).or_else(|| crate::ui::managed_tooltip(hit))
 }
 
-fn candidate(m: &Memory, hit: usize, alerts: &AlertTooltips) -> Result<Option<AlertTooltip>> {
+pub(super) fn unmodified() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+    crate::modifiers_held() == Default::default() && [VK_CONTROL, VK_SHIFT, VK_MENU].iter().all(|&key| unsafe { GetKeyState(key as i32) } >= 0)
+}
+
+fn candidate(m: &Memory, idler: usize, hit: usize, input: &SceneInput) -> Result<Option<TooltipContent>> {
     if m.u8(hit + element::DEAD)? != 0 || m.u8(hit + element::VISIBLE)? == 0 {
         return Ok(None);
     }
@@ -53,34 +45,42 @@ fn candidate(m: &Memory, hit: usize, alerts: &AlertTooltips) -> Result<Option<Al
         if m.ptr(hit)? != m.at(classes::BUTTON) || m.ptr(hit + PROVIDER)? != 0 {
             return Ok(None);
         }
-        return Ok(Some(AlertTooltip { main: text, delayed: Vec::new(), flags: [1, 0, 0, 1], position: GuiPos::new(0, 0) }));
+        return Ok(Some(TooltipContent { main: text, delayed: Vec::new(), flags: [1, 0, 0, 1], position: GuiPos::new(0, 0) }));
     }
-    let Some(alert) = alerts.get(hit) else { return Ok(None) };
-    Ok(without_provider_or_shortcut(m, hit)?.then(|| alert.clone()))
+    if let Some(alert) = input.alerts.get(hit) {
+        return Ok(without_provider_or_shortcut(m, hit)?.then(|| alert.clone()));
+    }
+    let Some(hover) = &input.hover else { return Ok(None) };
+    Ok(hover.continuation(m, idler, hit)?.cloned())
 }
 
-pub(crate) fn advance(m: &Memory, idler: usize, alerts: &AlertTooltips, available: bool, progress: &mut Progress) -> Result<()> {
+pub(crate) fn advance(m: &Memory, idler: usize, input: &SceneInput, available: bool, progress: &mut Progress) -> Result<()> {
     let can_hit = available
-        && alerts.enabled()
+        && input.alerts.enabled()
         && matches!(progress.remaining, Remaining::Empty | Remaining::Motion)
         && progress.drag == Drag::None
         // A deferred hit skips the final content observer, including its
         // suppression under a non-modal framework control.
         && crate::framework_tooltip_at().is_none();
-    // Modifiers prevent local supply but still allow the game to check
-    // whether the cursor has left the previous target.
-    let request = if can_hit && crate::modifiers_held() == Default::default() {
-        match window_ordering::hit_list_top_owner(m)? {
-            Some(target) => candidate(m, target, alerts)?.map(|content| TooltipRequest { target, content }),
-            None => None,
+    let supply = can_hit && unmodified();
+    // A scrolled row can bind different data without changing its address.
+    // Only the native update can establish a new provider result for it.
+    if !supply || progress.wheel != 0 {
+        if let Some(hover) = &input.hover {
+            hover.revoke();
         }
-    } else {
-        None
+    }
+    let target = if supply { window_ordering::hit_list_top_owner(m)? } else { None };
+    let request = match target {
+        Some(target) => candidate(m, idler, target, input)?.map(|content| TooltipRequest { target, content }),
+        None => None,
     };
     // A full update may have painted the old hit. Its pointer is an
     // identity key only: never follow an old hit into a removed panel.
-    let was_local = |previous| alerts.get(previous).is_some() || managed(previous).is_some();
-    display_tooltip(m, idler, can_hit, request, was_local, progress)
+    let was_local = |previous| input.alerts.get(previous).is_some() || managed(previous).is_some();
+    let established = request.as_ref().is_some_and(|r| window_ordering::established_hover(m, r.target));
+    progress.hover_served = display_tooltip(m, idler, can_hit, request, input.hover.as_ref(), was_local, progress)? && established;
+    Ok(())
 }
 
 #[cfg(test)]

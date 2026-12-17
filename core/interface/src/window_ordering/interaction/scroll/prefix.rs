@@ -1,7 +1,10 @@
 //! Prove that a foreground candidate leaves a mouse wheel event untouched.
 //! Even candidates without hover can intercept it. Never invoke a listener
 //! to find out: an unrecognized path leaves the whole event for the game.
-use super::super::pointer::{DISABLED, STATE};
+use super::super::{
+    native::WAS_HIT,
+    pointer::{DISABLED, STATE},
+};
 use crate::native_gui::BUTTON_INPUT;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -27,7 +30,6 @@ const STATE_SLOT: usize = 0x258;
 const DISABLED_CAPTURE: usize = 0x12c;
 const INPUT_FILTER: usize = 0x140;
 const BUTTON_PARENT: usize = 0x228;
-const WAS_HIT: usize = 0xaa;
 const WHEEL_WITH_SENDER: usize = 0x78;
 const WHEEL: usize = 0x80;
 const FORWARD_WITH_SENDER: usize = 0x836080;
@@ -90,6 +92,44 @@ fn uncaptured(m: &Memory, owner: usize) -> Result<bool> {
     Ok(m.vslot(owner, CAPTURE_SLOT)? == m.at(CAPTURE_METHOD) && m.u8(owner + CAPTURE)? == 0)
 }
 
+fn ordinary_parent(m: &Memory, owner: usize) -> Result<bool> {
+    let parent = m.ptr(owner + BUTTON_PARENT)?;
+    if parent == 0 {
+        return Ok(true);
+    }
+    let gate = m.vslot(parent, 0x270)?;
+    Ok(gate == m.at(YES) || gate == m.at(0x11483a0usize))
+}
+
+/// A motion node remains queued for the game, including any native mask
+/// and map handling. Postpone it only for a settled hit with no callback.
+pub(in super::super) fn quiet_motion(m: &Memory, owner: usize) -> Result<bool> {
+    if m.vslot(owner, super::DISPATCH)? != m.at(super::ELEMENT_INPUT) {
+        return Ok(false);
+    }
+    let input = m.vslot(owner, element::INPUT)?;
+    if input == m.at(NO_OP) || input == m.at(super::LIST_WHEEL) || input == m.at(super::TEXT_WHEEL) {
+        return Ok(true);
+    }
+    if input == m.at(WINDOW_INPUT) {
+        return Ok(m.vslot(owner, CAPTURE_SLOT)? == m.at(CAPTURE_METHOD));
+    }
+    if input != m.at(BUTTON_INPUT) && input != m.at(BASE_INPUT) && input != m.at(BACKGROUND_INPUT) {
+        return Ok(false);
+    }
+    if m.vslot(owner, STATE_SLOT)? != m.at(STATE_METHOD) || !matches!(m.i32(owner + STATE)?, 0 | 2) {
+        return Ok(false);
+    }
+    if input == m.at(BACKGROUND_INPUT) {
+        // The caller has compared the old and new hit bits.
+        return Ok(true);
+    }
+    // The base button calls its input filter before checking event kind.
+    Ok(m.ptr(owner + INPUT_FILTER)? == 0
+        && m.vslot(owner, CAPTURE_SLOT)? == m.at(CAPTURE_METHOD)
+        && (input != m.at(BUTTON_INPUT) || ordinary_parent(m, owner)?))
+}
+
 pub(super) fn passes(m: &Memory, owner: usize, hit: bool) -> Result<bool> {
     let input = m.vslot(owner, element::INPUT)?;
     if input == m.at(NO_OP) || input == m.at(EDIT_INPUT) {
@@ -100,14 +140,8 @@ pub(super) fn passes(m: &Memory, owner: usize, hit: bool) -> Result<bool> {
         return Ok(m.u8(owner + WINDOW_WHEEL)? == 0 && uncaptured(m, owner)?);
     }
     if input == m.at(BUTTON_INPUT) {
-        let parent = m.ptr(owner + BUTTON_PARENT)?;
-        if parent != 0 {
-            // Only pure traversal gates. Require the base input path to be
-            // safe even if the parent would suppress it.
-            let gate = m.vslot(parent, 0x270)?;
-            if gate != m.at(YES) && gate != m.at(0x11483a0usize) {
-                return Ok(false);
-            }
+        if !ordinary_parent(m, owner)? {
+            return Ok(false);
         }
         if m.u8(owner + DISABLED)? != 0 {
             return Ok(true);

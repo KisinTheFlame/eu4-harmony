@@ -7,6 +7,8 @@ mod events;
 mod pointer;
 mod scroll;
 
+pub(crate) use pointer::established_hover;
+
 use super::native;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -21,7 +23,7 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_render::{
     drawing::{
-        interaction::{Drag, Progress, Remaining},
+        interaction::{Progress, Remaining},
         main_owns_presentation,
     },
     input::{game_cursor, GuiPos},
@@ -144,15 +146,14 @@ impl Scene {
             progress.drag = drag::advance(m, self)?;
         }
         let blink = caret::advance(m, self);
-        if progress.drag != Drag::None || matches!(blink, Ok(true)) {
+        if progress.drag.moved() || matches!(blink, Ok(true)) {
             self.rebuild(m)?;
         }
         progress.caret = blink?;
-        if moved || progress.drag != Drag::None || progress.wheel != 0 {
+        if moved || progress.drag.moved() || progress.wheel != 0 {
             progress.pointer = pointer::advance(m, self)?;
         }
-        // A stationary or clamped drag still owns the cursor. Only
-        // actual geometry changes count in progress.drag.
+        // A pending or stationary drag also rules out selecting a tooltip.
         Ok(!drag::captured())
     }
 }

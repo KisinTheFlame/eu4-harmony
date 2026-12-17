@@ -3,6 +3,7 @@
 //! Leave the original event intact when an owner needs the full input pass.
 mod layout;
 mod prefix;
+pub(super) use prefix::quiet_motion;
 
 use super::{super::ELEMENT_INPUT, native, pointer, Scene, Wheel};
 use eu4_harmony_core_base::Result;

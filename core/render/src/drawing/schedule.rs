@@ -2,8 +2,9 @@
 //! can run, an input loan is ready, or the display needs a refresh.
 //! Only a completed command batch can replace the session call of a normal
 //! frame. A draw, a save or an input loan cannot do so.
+use super::deferred::Replay;
 use super::interaction::{Drag, Progress, Remaining};
-use super::pacing::{DeadlineWake, ForwardedInput, FrameRateConfig, InputPacingPolicy, L2Request, MsgWakeMode, PaceOutcome, PointerWake, WaitPlan};
+use super::pacing::{DeadlineWake, ForwardedInput, FrameRateConfig, InputPacingPolicy, L2Request, MsgWakeMode, PaceOutcome, WaitPlan};
 use super::world::{Access, Loan, Session};
 
 use crate::input::ClientCursor;
@@ -79,7 +80,7 @@ pub(super) trait FrameHost {
     fn poll_world(&mut self, needs_frame: bool) -> Access;
     fn return_loan(&mut self, loan: Loan);
     fn submit_commands(&mut self, session: Session) -> bool;
-    fn replay_finished(&mut self);
+    fn replay_finished(&mut self, replay: Replay);
     fn seal(&mut self, idler: usize) -> Option<Self::Frame>;
     fn finish_uploads(&mut self, frame: &Self::Frame);
     fn draw(&mut self, frame: &Self::Frame, draw_started: Instant) -> bool;
@@ -102,7 +103,7 @@ pub(super) trait FrameHost {
     fn run_camera_update_l1(&mut self, idler: usize, suppress_events: bool);
     fn draw_l1_staged(&mut self, current: usize, held: Option<usize>, draw_started: Instant) -> bool;
     fn note_l1_skipped(&mut self);
-    fn replay_deferred(&mut self);
+    fn replay_deferred(&mut self) -> Replay;
     fn world_ptr(&self) -> usize;
     fn single_player_session(&self, idler: usize) -> Option<Session>;
     fn game_paused(&self, idler: usize) -> Option<bool>;
@@ -180,6 +181,11 @@ impl Scheduler {
         self.resource_deadline.get()
     }
 
+    #[cfg(feature = "dev")]
+    pub(super) fn log_pointer_stats(&self) {
+        self.pacing.borrow_mut().log_stats();
+    }
+
     /// Classifies one forwarded game-bound Win32 message and returns what
     /// cooperative mid-day L2 yield (if any) should be requested.
     pub(super) fn on_forwarded_input(&self, mut input: ForwardedInput) -> L2Request {
@@ -247,11 +253,11 @@ impl Scheduler {
         if self.native.get().cancelled {
             return CameraInput::Hold;
         }
-        // A hover can need business data even after the local hit changed.
-        // A drag that changed geometry needs no such refresh. A missed ticket
-        // leaves the entire native event sequence for the interface pass.
+        let refresh = self.pacing.borrow_mut().needs_refresh(wake, result);
+        // A missed ticket leaves the entire native event sequence for the
+        // interface pass. Never let later input retarget a reserved wheel.
         let Some(progress) = result else {
-            if wake != PointerWake::default() {
+            if refresh || wake.wheel {
                 self.reserved_for_native.set(wake.wheel);
                 host.request_l2_input();
             }
@@ -262,7 +268,7 @@ impl Scheduler {
             host.request_l2_input();
             return CameraInput::SuppressEvents;
         }
-        if wake.hover_due || (wake.drag_due && progress.drag == Drag::None) {
+        if refresh {
             host.request_l2_input();
         }
         if progress.drag != Drag::None {
@@ -379,6 +385,10 @@ impl Scheduler {
         f.stage && !f.cancelled
     }
 
+    pub(super) fn autosave_pending(&self) -> bool {
+        self.native.get().save
+    }
+
     pub(super) fn record_staged_draw(&self, idler: usize) {
         self.native.set(NativeFrame { draft: Some(idler), ..self.native.get() });
     }
@@ -427,7 +437,7 @@ impl Scheduler {
         if self.native.get().draft == Some(idler) {
             host.seal(idler)
         } else {
-            host.replay_finished();
+            host.replay_finished(Replay::Other);
             None
         }
     }
@@ -451,7 +461,7 @@ impl Scheduler {
         if let Some(session) = receipt {
             self.receipt.set(Some(session));
         }
-        host.replay_deferred();
+        let replay = host.replay_deferred();
         if self.native.get().cancelled {
             return;
         }
@@ -470,7 +480,7 @@ impl Scheduler {
         // belong to the NEXT batch, after this frame's input pass.
         if let Some(session) = player.filter(|s| can_dispatch && self.receipt.get() != Some(*s)) {
             if host.local_command_queue_nonempty(session.session) && (can_async || host.can_dispatch_paused(idler, session)) {
-                host.replay_finished();
+                host.replay_finished(if can_async && receipt.is_none() { replay } else { Replay::Other });
                 if !self.native.get().cancelled && host.submit_commands(session) {
                     return;
                 }

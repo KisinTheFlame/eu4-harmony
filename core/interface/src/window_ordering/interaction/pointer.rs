@@ -1,22 +1,25 @@
 //! Resolve the native hit stack without running the manager's input pass.
 //! The active pass owns focus, signals, timers and sound. Only the picture on
 //! an ordinary button can follow the pointer between two such passes.
-use super::{super::native, Scene};
+use super::{super::native, scroll, Scene};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
+    containers,
     memory::Memory,
     objects::{
         campaign::functions::YES,
         gui::{
-            classes::BUTTON,
+            classes::{BUTTON, TEXT_RENDERER},
             element::{DEAD, VISIBLE},
             text_renderer::OWNER,
         },
     },
     points::{GameFunction, Point},
 };
+use native::{MOUSE_CANDIDATES, WAS_HIT};
 
 const LIMIT: usize = 1000;
+const ENTRY: usize = 0x10;
 const QUALIFY: usize = 0x15528d0;
 const RANK_LIMIT: usize = 0x60;
 const MANAGER: usize = 0xb8;
@@ -82,6 +85,70 @@ fn hovered(candidates: &[Candidate]) -> Option<usize> {
     candidates.iter().find(|c| c.takes_pointer).filter(|c| c.hit).map(|c| c.owner)
 }
 
+/// The scene keeps the last native mouse candidate array. Compare only
+/// its keys, including duplicates. Every dereference comes from the fresh
+/// hit list. A different owner behind the same button can also need a
+/// leave or enter notification.
+pub(crate) fn established_hover(m: &Memory, target: usize) -> bool {
+    // The map can still start a selection over a GUI owner while the
+    // native left button is down, even with only motion left in the queue.
+    if super::drag::left_down(m) != Ok(Some(false)) {
+        return false;
+    }
+    let Ok(Some((manager, scene))) = native::scene(m) else { return false };
+    matches_dispatch(m, manager, scene, target).unwrap_or(false)
+}
+
+fn matches_dispatch(m: &Memory, manager: usize, scene: usize, target: usize) -> Result<bool> {
+    if m.ptr(manager + native::CURRENT_HIT)? != target
+        || m.ptr(manager + super::FOCUS)? != 0
+        || m.ptr(manager + super::INPUT_LISTENERS)? != m.ptr(manager + super::INPUT_LISTENERS + 8)?
+        || m.u8(manager + COUNTRY_REFRESH)? != 0
+    {
+        return Ok(false);
+    }
+    let nodes = containers::pointers(m, scene + native::HIT_LIST, 100_000)?;
+    let Some(current) = qualify(m, manager, &nodes)? else { return Ok(false) };
+    let dispatched = scene + MOUSE_CANDIDATES;
+    let begin = m.ptr(dispatched)?;
+    let count = containers::span(begin, m.ptr(dispatched + 8)?, ENTRY, LIMIT)?;
+    if count != current.len() || count == LIMIT || hovered(&current) != Some(target) {
+        return Ok(false);
+    }
+    for (index, candidate) in current.iter().enumerate() {
+        if m.ptr(begin + index * ENTRY + 8)? != candidate.owner
+            || (m.u8(candidate.owner + WAS_HIT)? != 0) != candidate.hit
+            || !scroll::quiet_motion(m, candidate.owner)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(m.ptr(target)? == m.at(BUTTON) && m.i32(target + STATE)? == 2 && m.i32(target + SIGNAL_STATE)? == 3 && idle(m, target)? && label_settled(m, target)?)
+}
+
+const DEFINITION_SLOT: usize = 0x278;
+const GET_DEFINITION: usize = 0x98780;
+const DEFINITION: usize = 0x28;
+const KIND: usize = 8;
+const STYLED: u32 = 0x36;
+const HOVER_EFFECT: usize = 0x1c0;
+const TEXT_EFFECT: usize = 0x27c;
+
+/// Even with signal state 3, 0x15ae3d0 can copy the hover effect to
+/// the label. Leave a pending change to the native update.
+fn label_settled(m: &Memory, button: usize) -> Result<bool> {
+    let label = m.ptr(button + native::BUTTON_EXTRA)?;
+    if label == 0 {
+        return Ok(true);
+    }
+    let node = m.ptr(button + native::BUTTON_NODE)?;
+    if node == 0 || m.ptr(label)? != m.at(TEXT_RENDERER) || m.vslot(node, DEFINITION_SLOT)? != m.at(GET_DEFINITION) {
+        return Ok(false);
+    }
+    let definition = m.ptr(node + DEFINITION)?;
+    Ok(definition != 0 && (m.u32(definition + KIND)? != STYLED || m.u32(definition + HOVER_EFFECT)? == m.u32(label + TEXT_EFFECT)?))
+}
+
 const COUNTRY_REFRESH: usize = 0x518;
 const HELD: usize = 0x101;
 const RELEASING: usize = 0x102;
@@ -116,18 +183,21 @@ fn leaf(m: &Memory, node: usize) -> Result<Option<(GameFunction<2>, usize)>> {
     }
 }
 
-fn transition(m: &Memory, owner: usize, current: u16, over: bool) -> Result<Option<usize>> {
-    if !matches!(m.i32(owner + STATE)?, 0 | 2)
-        || !matches!(m.i32(owner + SIGNAL_STATE)?, 1 | 3)
-        || m.u8(owner + HELD)? != 0
-        || m.u8(owner + RELEASING)? != 0
-        || m.ptr(owner + native::BUTTON_EXTRA)? != 0
-        || m.ptr(owner + POPUP)? != 0
-    {
-        return Ok(None);
+fn idle(m: &Memory, owner: usize) -> Result<bool> {
+    if m.u8(owner + HELD)? != 0 || m.u8(owner + RELEASING)? != 0 || m.ptr(owner + POPUP)? != 0 {
+        return Ok(false);
     }
     let timer = m.ptr(owner + BUTTON_TIMER)?;
-    if timer == 0 || m.vslot(timer, 0x30)? != m.at(TIMER_RUNNING) || m.u8(timer + TIMER_STOPPED)? == 0 {
+    Ok(timer != 0 && m.vslot(timer, 0x30)? == m.at(TIMER_RUNNING) && m.u8(timer + TIMER_STOPPED)? != 0)
+}
+
+fn transition(m: &Memory, owner: usize, current: u16, over: bool) -> Result<Option<usize>> {
+    // A local picture change cannot update the secondary label.
+    if !matches!(m.i32(owner + STATE)?, 0 | 2)
+        || !matches!(m.i32(owner + SIGNAL_STATE)?, 1 | 3)
+        || m.ptr(owner + native::BUTTON_EXTRA)? != 0
+        || !idle(m, owner)?
+    {
         return Ok(None);
     }
     let normal = if m.u8(owner + SELECTED)? != 0 { 5 } else { 1 };
@@ -172,6 +242,7 @@ pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<bool> {
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x14deb7d, "48 89 42 08 48 83 43 08 10", "store the mouse candidate owner and advance the vector end").uses(&[8, ENTRY]),
         Point::keep(0x14deff0, "ba e8 03 00 00 e8 f6 fa ff ff", "maximum mouse candidates").uses(&[LIMIT]),
         Point::keep(0x14df020, "48 8b 06 8b d3 48 8b 4c 07 08 48 8b 01 ff 50 08 83 eb 01", "assign hit ranks back to front").uses(&[8]),
         Point::keep(QUALIFY, "48 89 5c 24 08 57 48 83 ec 20 48 8b 01 8b fa 48 8b d9 ff 10 84 c0 74 2f", "hit eligibility gate"),
@@ -193,6 +264,13 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(BUTTON, 0x310, 0xfaabb0, "button selection"),
         Point::keep(0xfaabb0, "0f b6 81 28 01 00 00 c3", "selected button flag").uses(&[SELECTED]),
         Point::keep(0x15ae4f9, "48 8b 8f 98 01 00 00", "button popup on hover").uses(&[POPUP]),
+        Point::keep(GET_DEFINITION, "48 8b 41 28 c3", "drawing node definition").uses(&[DEFINITION]),
+        Point::keep(
+            0x15ae5ca,
+            "48 83 bf 88 01 00 00 00 0f 28 74 24 30 74 39 48 8b 8f 90 02 00 00 48 8b 01 ff 90 78 02 00 00 83 78 08 36 75 23 48 8b 8f 90 02 00 00 48 8b 9f 88 01 00 00 48 8b 01 ff 90 78 02 00 00 8b 88 c0 01 00 00 89 8b 7c 02 00 00",
+            "copy the hover effect to a button label",
+        )
+        .uses(&[native::BUTTON_EXTRA, native::BUTTON_NODE, DEFINITION_SLOT, KIND, STYLED as usize, HOVER_EFFECT, TEXT_EFFECT]),
         Point::keep(0x15ae88a, "80 b9 68 02 00 00 00", "button suppresses hover effect").uses(&[SKIP_HOVER]),
         Point::keep(0x15ae8a0, "89 99 6c 02 00 00", "button signal state").uses(&[SIGNAL_STATE]),
         Point::keep(0x15ae8fa, "48 8b 01 ff 90 10 03 00 00 bb 03 00 00 00 ba 07 00 00 00 84 c0 66 0f 45 da", "hovered button states"),

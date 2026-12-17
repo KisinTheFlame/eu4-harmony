@@ -14,13 +14,20 @@ pub enum Remaining {
     World,
 }
 
-/// Actual geometry changed by a captured drag during this turn.
+/// A checked drag owns the delta even when it reached a limit.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Drag {
     #[default]
     None,
+    Clamped,
     Window,
     Scrollbar,
+}
+
+impl Drag {
+    pub fn moved(self) -> bool {
+        matches!(self, Self::Window | Self::Scrollbar)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -30,6 +37,9 @@ pub struct Progress {
     /// At least one accepted wheel event moved the list or text.
     pub scrolled: bool,
     pub drag: Drag,
+    /// The native dispatcher already established this exact hover and
+    /// the current publication served its content. Independent of redraw.
+    pub hover_served: bool,
     pub pointer: bool,
     pub caret: bool,
     /// New visible content, including delayed text.
@@ -43,7 +53,7 @@ pub struct Progress {
 
 impl Progress {
     pub fn changed(self) -> bool {
-        self.wheel != 0 || self.drag != Drag::None || self.pointer || self.caret || self.tooltip || self.tooltip_hidden || self.tooltip_motion
+        self.wheel != 0 || self.drag.moved() || self.pointer || self.caret || self.tooltip || self.tooltip_hidden || self.tooltip_motion
     }
 
     #[cfg(feature = "dev")]

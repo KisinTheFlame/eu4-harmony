@@ -33,6 +33,11 @@ fn before(_: &mut Call) {
 
 fn after(call: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() {
+        if call.faulted() {
+            drawing::reject_nested_tooltip();
+        } else {
+            drawing::finish_tooltip(&call.memory(), call.arg(0));
+        }
         with_handoff(|handoff| handoff.end(call.faulted()));
     }
 }
@@ -98,6 +103,8 @@ fn content_before(call: &mut Call) {
                     if let Err(e) = replace_main(&m, aggregate, &merged) {
                         log!("tooltip merge failed: {e}");
                     }
+                } else if truncated_text_box.is_none() && hover::unmodified() {
+                    drawing::retain_tooltip(&m, call.arg(0), target, aggregate);
                 }
                 return;
             }
@@ -146,6 +153,5 @@ pub fn points() -> Vec<Point> {
         Point::observe(CONTENT, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "native tooltip final content", 2, Some(content_before), None),
     ];
     points.extend(tooltip_state::points());
-    points.extend(hover::points());
     points
 }

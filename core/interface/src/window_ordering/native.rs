@@ -32,7 +32,9 @@ pub(super) const OWNER_LIST: usize = 0x70;
 const CURSOR: usize = 0x48;
 const PREPARED_CURSOR: usize = 0x50;
 pub(super) const HIT_STATE: usize = 0x8f;
-const CURRENT_HIT: usize = 0x130;
+pub(super) const WAS_HIT: usize = 0xaa;
+pub(super) const MOUSE_CANDIDATES: usize = 0x30;
+pub(super) const CURRENT_HIT: usize = 0x130;
 pub(super) const ROOT: usize = 0x110;
 const WINDOW_NODE: usize = 0xa30;
 const CHILDREN_SHOWN: usize = 0x178;
@@ -197,7 +199,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(WALK, "4d 85 c0 0f 84 97 02 00 00 4c 8b dc 4d 89 43 18", "GUI traversal without drawing"),
         Point::keep(HITS, "4c 8b dc 55 57 41 54 41 56 41 57 48 83 ec 50", "GUI cursor hit collection"),
         Point::keep(INSERT, "40 53 55 41 55 41 57 48 83 ec 28 48 8b 41 08", "native pointer vector insertion"),
-        Point::keep(QUALIFY, "48 89 5c 24 10 56 48 83 ec 20 48 8d 71 30 48 8b d9", "GUI hit eligibility refresh"),
+        Point::keep(QUALIFY, "48 89 5c 24 10 56 48 83 ec 20 48 8d 71 30 48 8b d9", "GUI hit eligibility refresh").uses(&[MOUSE_CANDIDATES]),
         Point::keep(0x14dd8b3usize, "ff 05 17 bc e6 00", "traversal node statistic").uses(&[COUNT]),
         Point::keep(FIRST_SCENE_WALK_START, "49 8b 46 58 49 8d 56 58 48 89 42 08 49 8d be 98 02 00 00 49 8b 46 70", "GUI prepared vector headers")
             .uses(&[HIT_LIST, DRAW_LIST, OWNER_LIST]),
@@ -212,7 +214,7 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[OWNER, VISIBLE, DEAD]),
         Point::keep(0x14e9a9dusize, "4c 89 a1 30 01 00 00", "GUI manager current hit reset").uses(&[CURRENT_HIT]),
-        Point::keep(0x14e9e87usize, "c6 83 8f 00 00 00 00", "GUI hit state reset").uses(&[HIT_STATE]),
+        Point::keep(0x14e9e7ausize, "0f b6 83 8f 00 00 00 88 83 aa 00 00 00 c6 83 8f 00 00 00 00", "save and reset GUI hit state").uses(&[HIT_STATE, WAS_HIT]),
         Point::keep(0x14dd098usize, "49 8d 9e 10 01 00 00", "first GUI scene root").uses(&[ROOT]),
         Point::keep(0x14dd236usize, "40 38 35 12 2d e6 00", "other camera skips ordinary GUI input lists").uses(&[OTHER_CAMERA]),
         Point::keep(0x15ae9d4usize, "48 8b 89 90 02 00 00", "attached button node").uses(&[BUTTON_NODE]),

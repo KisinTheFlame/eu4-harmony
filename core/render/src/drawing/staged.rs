@@ -7,6 +7,7 @@ use super::{
     animations, borders, crossings, direct1, flags, icons, interaction::Progress, map, prepare, resources, slides, snapshot, straits, tooltip, vegetation,
     AlertTooltips, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
 };
+use super::{deferred::Replay, SavedBatch};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 pub(super) use publication::Frame;
@@ -155,6 +156,15 @@ pub(super) struct FrameDtGuards {
 static FRAMES: LazyLock<Publication> = LazyLock::new(Publication::default);
 static GUI_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+/// The world-derived input values for one committed scene. Alerts can
+/// answer a first hit. A native provider's result can only extend its hit.
+#[derive(Default)]
+pub struct SceneInput {
+    pub alerts: AlertTooltips,
+    pub hover: Option<tooltip::Retained>,
+    saved: Option<SavedBatch>,
+}
+
 /// Tracks whether the current prepared draw may reuse the GUI draw list built
 /// on an earlier frame. Uses `Cell` (never `RefCell`) because the game's
 /// `0x8183b0` draw hook re-enters [`can_reuse_gui_lists`] synchronously from
@@ -205,7 +215,7 @@ thread_local! {
 /// tested deterministically without live game memory.
 trait PresentationSubs {
     fn prepare_scene(&mut self) -> Result<()>;
-    fn update_tooltips(&mut self, idler: usize);
+    fn update_tooltips(&mut self, idler: usize) -> SceneInput;
     fn prepare_frame(&mut self, idler: usize, done: &mut Completed) -> Result<()>;
     fn capture_scene(&mut self, draft: &mut Draft, repaint: bool) -> Result<()>;
     fn capture_flags(&mut self, draft: &mut Draft) -> Result<()>;
@@ -241,10 +251,15 @@ impl PresentationSubs for LiveSubs<'_> {
         super::prepare_scene(self.m)
     }
 
-    fn update_tooltips(&mut self, idler: usize) {
-        if let Err(e) = tooltip::update(self.m, idler) {
+    fn update_tooltips(&mut self, idler: usize) -> SceneInput {
+        // Sample before the provider. Frame and save callbacks can still
+        // execute commands or post orders before publication.
+        let saved = if super::TURN.with(super::Scheduler::autosave_pending) { SavedBatch::capture(self.m, idler) } else { None };
+        let hover = tooltip::update(self.m, idler).unwrap_or_else(|e| {
             log!("drawing: the tooltips could not be updated: {e}");
-        }
+            None
+        });
+        SceneInput { saved, hover, ..Default::default() }
     }
 
     fn prepare_frame(&mut self, idler: usize, done: &mut Completed) -> Result<()> {
@@ -270,7 +285,7 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn same_alerts(&mut self, frame: &Frame) -> bool {
-        frame.data.alerts.unchanged(self.m, frame.idler())
+        frame.data.input.alerts.unchanged(self.m, frame.idler())
     }
 
     fn superseded(&self) -> Option<&'static str> {
@@ -428,7 +443,7 @@ fn stage_or_fallback_with(frames: &Publication, subs: &mut impl PresentationSubs
         fallback_inline_with(frames, subs, idler, Completed::None);
         return false;
     }
-    subs.update_tooltips(idler);
+    draft.input = subs.update_tooltips(idler);
     if !frames.owns(&draft) {
         return false;
     }
@@ -551,27 +566,27 @@ pub(super) fn acquire(current_idler: usize, held: Option<usize>, must_draw_here:
 
 /// The presentation ticket protects live controls. Their captions and
 /// tooltips must see the same values as the draw that populated them.
-pub(super) fn interact(frame: &Frame, input: impl FnOnce(&AlertTooltips) -> Progress) -> Option<Progress> {
+pub(super) fn interact(frame: &Frame, input: impl FnOnce(&SceneInput) -> Progress) -> Option<Progress> {
     interact_with(&FRAMES, frame, input)
 }
 
 /// A control setter may pump a nested reset. Recheck the exact borrowed
 /// publication before resolving another native owner, even at a reused idler.
-pub fn input_active(idler: usize, alerts: &AlertTooltips) -> bool {
-    input_active_with(&FRAMES, idler, alerts)
+pub fn input_active(idler: usize, input: &SceneInput) -> bool {
+    input_active_with(&FRAMES, idler, input)
 }
 
-fn input_active_with(frames: &Publication, idler: usize, alerts: &AlertTooltips) -> bool {
-    flags::input_active() && frames.current().is_some_and(|f| f.idler() == idler && std::ptr::eq(&f.data.alerts, alerts))
+fn input_active_with(frames: &Publication, idler: usize, input: &SceneInput) -> bool {
+    flags::input_active() && frames.current().is_some_and(|f| f.idler() == idler && std::ptr::eq(&f.data.input, input))
 }
 
-fn interact_with(frames: &Publication, frame: &Frame, input: impl FnOnce(&AlertTooltips) -> Progress) -> Option<Progress> {
+fn interact_with(frames: &Publication, frame: &Frame, input: impl FnOnce(&SceneInput) -> Progress) -> Option<Progress> {
     if !frames.valid(frame) {
         return None;
     }
     let progress = {
         let _flags = flags::activate_for_input(&frame.data.flags);
-        resources::interact(frame.data.sequence, || input(&frame.data.alerts))
+        resources::interact(frame.data.sequence, || input(&frame.data.input))
     };
     // A native setter may have pumped a reset. A surviving Arc keeps the
     // bytes alive but cannot authorize camera dispatch on a replaced scene.
@@ -629,6 +644,7 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
             return Err("idler replaced before publication".into());
         }
         if subs.superseded().is_some() {
+            draft.input.hover = None;
             subs.capture_scene(&mut draft, true)?;
             if !frames.owns(&draft) {
                 return Err("reset while refreshing the map".into());
@@ -638,7 +654,10 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
         if !frames.owns(&draft) {
             return Err("reset while capturing GUI flags".into());
         }
-        draft.alerts = subs.capture_alerts(&draft);
+        draft.input.alerts = subs.capture_alerts(&draft);
+        // A visible banner already has an independently validated source
+        // for first hover, even after another button has been visited.
+        draft.input.hover = draft.input.hover.take().filter(|hit| !hit.is_banner(&draft.input.alerts));
         if let Some(layer) = subs.superseded() {
             return Err(format!("{layer} changed during final capture"));
         }
@@ -660,12 +679,27 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
 /// A command-only turn must never manufacture a partial new world. A
 /// deferred transfer can wait while the previous frame still owns its
 /// image. Resource or GUI value changes retire that entire publication.
-pub(super) fn replay_finished(m: &Memory) {
-    replay_finished_with(&FRAMES, &mut LiveSubs { m });
+pub(super) fn replay_finished(m: &Memory, replay: Replay) {
+    replay_finished_with(&FRAMES, &mut LiveSubs { m }, |idler| {
+        if replay == (Replay::SaveCleanup { idler }) {
+            super::idler_owners(m, idler)?;
+            SavedBatch::capture(m, idler)
+        } else {
+            None
+        }
+    });
 }
 
-fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs) {
+fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, resume: impl FnOnce(usize) -> Option<SavedBatch>) {
     if let Some(frame) = frames.current() {
+        // Replaying a command can change a dynamic provider even with
+        // identical map, banner and flag values. Only a save that merely
+        // delayed this very scene's batch leaves the usual hit checks intact.
+        if let Some(hover) = &frame.data.input.hover {
+            if frame.data.input.saved.is_none_or(|saved| resume(frame.idler()) != Some(saved)) {
+                hover.revoke();
+            }
+        }
         let changed = match subs.same_flags(&frame) {
             Ok(true) if !frames.valid(&frame) => return,
             Ok(true) if !subs.same_alerts(&frame) => Some("alert tooltips"),
@@ -778,8 +812,9 @@ mod tests {
                 Ok(())
             }
         }
-        fn update_tooltips(&mut self, _: usize) {
+        fn update_tooltips(&mut self, _: usize) -> SceneInput {
             self.events.push("update_tooltips");
+            SceneInput::default()
         }
         fn prepare_frame(&mut self, _: usize, done: &mut Completed) -> Result<()> {
             self.events.push("prepare_frame");
@@ -992,23 +1027,54 @@ mod tests {
     }
 
     #[test]
+    fn only_the_same_batch_after_save_cleanup_can_continue_a_native_hover() {
+        let frames = Publication::default();
+        let mut subs = MockSubs::default();
+        let player = super::super::Session { world: 10, session: 20 };
+        let saved = SavedBatch { player, handler: 1, queue: 2, head: 10, tail: 21, world_state: 30 };
+        for resumed in [
+            Some(saved),
+            None,
+            Some(SavedBatch { world_state: 31, ..saved }),
+            Some(SavedBatch { head: 11, tail: 22, ..saved }),
+            Some(SavedBatch { player: super::super::Session { session: 21, ..player }, ..saved }),
+        ] {
+            let (hit, usable) = tooltip::Retained::test_presentation();
+            let mut draft = frames.begin(0x100).unwrap();
+            draft.input.hover = Some(hit);
+            draft.input.saved = Some(saved);
+            let scene = frames.commit(draft).unwrap();
+            let hover = scene.data.input.hover.as_ref().unwrap();
+            replay_finished_with(&frames, &mut subs, |idler| {
+                assert_eq!(idler, scene.idler());
+                resumed
+            });
+            assert!(frames.valid(&scene));
+            assert_eq!(usable(hover), resumed == Some(saved));
+            replay_finished_with(&frames, &mut subs, |_| None);
+            replay_finished_with(&frames, &mut subs, |_| Some(saved));
+            assert!(!usable(hover), "a subsequent match must not revive a revoked hit");
+        }
+    }
+
+    #[test]
     fn command_only_turns_keep_the_previous_publication_or_retire_it_before_flushing() {
         let frames = Publication::default();
         let mut subs = MockSubs::default();
-        replay_finished_with(&frames, &mut subs);
+        replay_finished_with(&frames, &mut subs, |_| None);
         assert_eq!(subs.events, ["flush_unpublished"]);
         for layer in ["flags", "alerts", "map"] {
             subs = MockSubs::default();
             assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
             let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
             subs.events.clear();
-            replay_finished_with(&frames, &mut subs);
+            replay_finished_with(&frames, &mut subs, |_| None);
             assert!(subs.events.is_empty());
             assert!(frames.valid(&initial));
             subs.flag_change = layer == "flags";
             subs.alert_change = layer == "alerts";
             subs.stale = layer == "map";
-            replay_finished_with(&frames, &mut subs);
+            replay_finished_with(&frames, &mut subs, |_| None);
             assert_eq!(subs.events, ["clear_snapshot", "flush_unpublished"]);
             assert!(!frames.active());
         }
@@ -1054,20 +1120,20 @@ mod tests {
         let frame = frames.commit(frames.begin(3).unwrap()).unwrap();
         let progress = Progress { wheel: 1, ..Progress::default() };
         assert!(!flags::input_active());
-        let result = interact_with(&frames, &frame, |alerts| {
+        let result = interact_with(&frames, &frame, |input| {
             assert!(flags::input_active());
-            assert!(std::ptr::eq(alerts, &frame.data.alerts));
-            assert!(input_active_with(&frames, 3, alerts));
-            assert!(!input_active_with(&frames, 4, alerts));
+            assert!(std::ptr::eq(input, &frame.data.input));
+            assert!(input_active_with(&frames, 3, input));
+            assert!(!input_active_with(&frames, 4, input));
             progress
         });
         assert_eq!(result, Some(progress));
         assert!(!flags::input_active());
-        assert!(!input_active_with(&frames, 3, &frame.data.alerts));
-        let replaced = interact_with(&frames, &frame, |alerts| {
+        assert!(!input_active_with(&frames, 3, &frame.data.input));
+        let replaced = interact_with(&frames, &frame, |input| {
             frames.clear();
             frames.commit(frames.begin(3).unwrap()).unwrap();
-            assert!(!input_active_with(&frames, 3, alerts));
+            assert!(!input_active_with(&frames, 3, input));
             progress
         });
         assert_eq!(replaced, None);

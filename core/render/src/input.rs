@@ -514,16 +514,16 @@ pub fn cursor(from_remote: bool) -> Result<Cursor, Error> {
 pub struct HeldModifiers {
     pub shift: bool,
     pub ctrl: bool,
+    pub alt: bool,
 }
 
-/// Whether remote control has handed the game shift and ctrl as held: for
-/// what reads the modifiers as a click comes (`ui::modifiers`), since the
+/// Modifiers remote control has handed the game for clicks and hovers. The
 /// keys given reach the window procedure without passing through the
 /// message queue whose keys `GetKeyState` follows. A modifier is pressed a
 /// frame before the click it modifies and let go a frame after it.
 pub fn modifiers_held() -> HeldModifiers {
     let s = state();
-    HeldModifiers { shift: s.held.key("shift"), ctrl: s.held.key("ctrl") }
+    HeldModifiers { shift: s.held.key("shift"), ctrl: s.held.key("ctrl"), alt: s.held.key("alt") }
 }
 
 /// Just before the main thread presents a frame `size` pixels large: hands

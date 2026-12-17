@@ -106,6 +106,23 @@ The 2026-11-14 static study [window-ordering.md](window-ordering.md) supersedes 
 - `0x830700` finds `f_button_<slot>` (window `+0x68`), `menubar_floating_bg_<slot>` (`+0xc8`) and `floating_number_<slot>` (`+0x98`); for a visible one it shows the button (`+0x88`), sets its frame (`+0xa8`, `0x15aeda0`: `button+0x270`, then the sprite's `+0xa8`), writes the kind to `button+0x10`, shows the background and the number (`TEXT_SET` with the number made by `0x17039a0`); for a hidden one it hides all three.
 - `0x81add0` subscribes the strip's one callback to `f_button_1..8` and `hre_strip_glow` by name (verified), so an element spliced into the window is not wired to it.
 
+### When a slot changes panels
+
+The first two calls to `0x830700` are for the papacy (kind 1) and the
+Holy Roman Empire (kind 3). If the first is hidden and the second visible,
+the second gets `f_button_1`. The shortcut table at `0x830fa8` selects
+F2 through F10 by kind. At `0x830e3d` the game calls button slot `+0x318`
+(`0x1593b70` on `0x1d58218`). It parses the shortcut with `0x155fdb0`
+and writes the 16-byte record at `button+0x104`, including the modifier
+at `+0x10c`. The store at `0x830e99` writes the kind at `button+0x10`.
+
+The tooltip dispatcher `0xb7caf0` initializes the two strings and default
+flags with `0x8daa0`. Buttons `f_button_1` through `f_button_8` share the
+branch at `0xb7f9fb`. At `0xb7fa31` it calls `0xe9880` to read the kind
+from `+0x10`. The table at `0xb81494` sends kind 1 to `0xb7fa56`
+(`M_VATICAN_BUTTON`) and kind 3 to `0xb7fb0a` (`M_HRE_BUTTON`). Thus both
+the text and the shortcut can change during [one hover](panel-entry-text.md#displaying-copied-content-during-a-day).
+
 ### The places (from `menubar.gui`, all `LOWER_RIGHT`)
 
 | Slot `k` | Button `f_button_k` | Background `menubar_floating_bg_k` | Number `floating_number_k` |

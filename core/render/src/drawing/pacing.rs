@@ -5,6 +5,7 @@
 //! request a cooperative L2 yield" and "how long L1 sleeps and which Win32
 //! message mask wakes it" inside one pure in-process module, cutting the
 //! former bidirectional dependency between `window_input` and `drawing`.
+use super::interaction::{Drag, Progress, Remaining};
 use crate::input::ClientCursor;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -177,6 +178,15 @@ pub(super) struct PointerWake {
     pub hover_due: bool,
 }
 
+#[cfg(feature = "dev")]
+#[derive(Default)]
+struct PointerStats {
+    hover_local: u64,
+    hover_requested: u64,
+    drag_local: u64,
+    drag_requested: u64,
+}
+
 /// One forwarded game-bound Win32 input message classified by [`InputPacingPolicy`].
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ForwardedInput {
@@ -228,6 +238,8 @@ impl GuiInputHints {
 pub(super) struct InputPacingPolicy {
     hints: GuiInputHints,
     pointer: PointerWake,
+    #[cfg(feature = "dev")]
+    stats: PointerStats,
     last_drag_l2: Option<Instant>,
     last_hover_l2: Option<Instant>,
     next_l1: Instant,
@@ -241,6 +253,8 @@ impl InputPacingPolicy {
         Self {
             hints: GuiInputHints::new(),
             pointer: PointerWake::default(),
+            #[cfg(feature = "dev")]
+            stats: PointerStats::default(),
             last_drag_l2: None,
             last_hover_l2: None,
             next_l1: now,
@@ -267,6 +281,37 @@ impl InputPacingPolicy {
 
     pub(super) fn take_pointer(&mut self) -> PointerWake {
         std::mem::take(&mut self.pointer)
+    }
+
+    /// Resolve throttled refreshes separately from ownership of the
+    /// native queue. Neither a redraw nor a consumed wheel certifies a hit.
+    pub(super) fn needs_refresh(&mut self, wake: PointerWake, progress: Option<Progress>) -> bool {
+        let local = progress.filter(|p| matches!(p.remaining, Remaining::Empty | Remaining::Motion));
+        let hover = wake.hover_due && local.is_some_and(|p| p.hover_served);
+        let drag = wake.drag_due && local.is_some_and(|p| p.drag != Drag::None);
+        if hover {
+            // A local placement did not run the dispatcher's hover listeners.
+            // The very next move can leave the button, even within 33 ms.
+            self.last_hover_l2 = None;
+        }
+        #[cfg(feature = "dev")]
+        {
+            self.stats.hover_local += u64::from(hover);
+            self.stats.hover_requested += u64::from(wake.hover_due && !hover);
+            self.stats.drag_local += u64::from(drag);
+            self.stats.drag_requested += u64::from(wake.drag_due && !drag);
+        }
+        (wake.hover_due && !hover) || (wake.drag_due && !drag)
+    }
+
+    #[cfg(feature = "dev")]
+    pub(super) fn log_stats(&mut self) {
+        let PointerStats { hover_local, hover_requested, drag_local, drag_requested } = std::mem::take(&mut self.stats);
+        if hover_local + hover_requested + drag_local + drag_requested > 0 {
+            log!(
+                "drawing: pointer refresh hover_local={hover_local} hover_requested={hover_requested} drag_local={drag_local} drag_requested={drag_requested}"
+            );
+        }
     }
 
     /// Classifies one game-bound Win32 message forwarded by `window_input`,

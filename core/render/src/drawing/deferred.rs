@@ -1057,30 +1057,38 @@ fn is_current_idler(m: &Memory, idler: usize) -> bool {
 
 /// Either virtual call can return to a revoked batch. Check the generation
 /// before using the saved interface again, even if its address is unchanged.
-fn replay_save_post_ui(m: &Memory, doing: &DoingGuard<'_, Deferred>, interface: usize) {
-    let Ok(is_in_game) = m.vslot(interface, IDLER_IS_IN_GAME_SLOT) else { return };
+fn replay_save_post_ui(m: &Memory, doing: &DoingGuard<'_, Deferred>, interface: usize) -> bool {
+    let Ok(is_in_game) = m.vslot(interface, IDLER_IS_IN_GAME_SLOT) else { return false };
     if !m.call(is_in_game, &[interface]).is_ok_and(|r| r as u8 != 0) || !doing.current() {
-        return;
+        return false;
     }
+    let mut hidden = false;
     if let Some(dialog) = m.ptr(interface + InGameIdler::MENU).ok().filter(|&p| p != 0) {
         let elem = dialog + SAVE_DIALOG_GUI;
         if let Ok(hide) = m.vslot(elem, SAVE_DIALOG_HIDE) {
-            let _ = m.call(hide, &[elem]);
+            hidden = m.call(hide, &[elem]).is_ok();
             if !doing.current() {
-                return;
+                return false;
             }
         }
     }
     if let Some(camera) = m.ptr(interface + InGameIdler::CAMERA).ok().filter(|&p| p != 0) {
-        let _ = m.write(camera + Camera::LOCKED, &[0]);
+        return m.write(camera + Camera::LOCKED, &[0]).is_ok() && hidden;
     }
+    false
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Replay {
+    SaveCleanup { idler: usize },
+    Other,
 }
 
 /// Replay while the main thread holds the world and presentation lock.
 /// A callback may switch worlds. Never use the saved receivers after that.
-pub(super) fn done(m: &Memory) {
+pub(super) fn done(m: &Memory) -> Replay {
     let Some((deferred, doing)) = DEFERRED.take_for_execution() else {
-        return;
+        return Replay::Other;
     };
     let last_flag_models = last_flag_model_indices(&deferred);
     let idler = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)) {
@@ -1107,6 +1115,7 @@ pub(super) fn done(m: &Memory) {
             0
         }
     };
+    let single = deferred.len() == 1;
     let mut redraws = minimap::Redraws::default();
     for (idx, d) in doing.pending(deferred).enumerate() {
         match d {
@@ -1152,7 +1161,13 @@ pub(super) fn done(m: &Memory) {
             Deferred::SaveErrorPopup { code } if interface != 0 => unsafe {
                 ORIGINAL_SAVE_ERROR_POPUP.get()(code);
             },
-            Deferred::SavePostUi { interface: of } if of == interface => replay_save_post_ui(m, &doing, of),
+            Deferred::SavePostUi { interface: of } if of == interface => {
+                // A failure popup or another UI callback in this batch
+                // can change the active window or its provider.
+                if replay_save_post_ui(m, &doing, of) && single && of == idler {
+                    return Replay::SaveCleanup { idler };
+                }
+            }
             Deferred::MessageDispatch { interface: of, handler, mut message } if of == interface => {
                 let (msg_ptr, action_ptr) = message.take_for_dispatch();
                 unsafe { ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg_ptr, action_ptr) };
@@ -1163,6 +1178,7 @@ pub(super) fn done(m: &Memory) {
             _ => {}
         }
     }
+    Replay::Other
 }
 
 #[cfg(test)]
@@ -1322,7 +1338,7 @@ mod tests {
             camera.set(Camera::LOCKED, &[1]);
             QUEUE.push(Deferred::SavePostUi { interface: interface.at() });
             let (_, replay) = QUEUE.take_for_execution().unwrap();
-            replay_save_post_ui(&m, &replay, interface.at());
+            assert_eq!(replay_save_post_ui(&m, &replay, interface.at()), locked == 0);
             assert_eq!(CALLS.swap(0, Ordering::Relaxed), calls);
             assert_eq!(m.u8(camera.at() + Camera::LOCKED), Ok(locked));
         }

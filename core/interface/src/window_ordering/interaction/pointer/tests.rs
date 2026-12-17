@@ -15,7 +15,13 @@ fn owner(m: &Memory, manager: &Object, rank: i32) -> Object {
 fn image() -> Image {
     let image = Image::new();
     let m = image.memory();
-    image.u64(BUTTON, m.at(BUTTON_GATE) as u64).u64(BUTTON + 8, m.at(QUALIFY) as u64);
+    image
+        .u64(BUTTON, m.at(BUTTON_GATE) as u64)
+        .u64(BUTTON + 8, m.at(QUALIFY) as u64)
+        .u64(BUTTON + 0x10, m.at(0x1552800usize) as u64)
+        .u64(BUTTON + 0x18, m.at(0x15529a0usize) as u64)
+        .u64(BUTTON + 0x48, m.at(crate::native_gui::BUTTON_INPUT) as u64)
+        .u64(BUTTON + 0x258, m.at(0x1148250usize) as u64);
     image
 }
 
@@ -39,6 +45,83 @@ fn duplicate_owner_takes_foremost_rank_without_losing_events() {
     assert_eq!(hovered(&hits), Some(button.at()));
     button.set(DISABLED, &[1]);
     assert!(qualify(m, manager.at(), &[nodes[0].at()]).unwrap().is_none());
+}
+
+#[test]
+fn only_a_native_hover_on_the_entire_current_stack_can_reuse_the_dispatch() {
+    let image = image();
+    let m = image.memory();
+    let manager = Object::new(0x520);
+    let front = owner(m, &manager, 0).u8(WAS_HIT, 1).i32(STATE, 2).i32(SIGNAL_STATE, 3);
+    let behind = owner(m, &manager, 0);
+    let front_node = sprite(m, &front);
+    let behind_node = sprite(m, &behind);
+    manager.set(native::CURRENT_HIT, &front.at().to_le_bytes());
+    let scene = Object::new(0x90)
+        .vector(native::HIT_LIST, &[behind_node.at() as u64, front_node.at() as u64])
+        .vector(MOUSE_CANDIDATES, &[0, front.at() as u64, 0, behind.at() as u64]);
+    let settled = || matches_dispatch(m, manager.at(), scene.at(), front.at()).unwrap();
+    assert!(settled());
+    for (object, offset) in [
+        (&manager, COUNTRY_REFRESH),
+        (&manager, super::super::FOCUS),
+        (&manager, super::super::INPUT_LISTENERS),
+        (&front, WAS_HIT),
+        (&front, SIGNAL_STATE),
+        (&front, STATE),
+        (&front, HELD),
+        (&front, POPUP),
+        (&front, 0x140), // Even motion calls a button's input filter.
+        (&behind, 0x140),
+        (&behind, WAS_HIT),
+        (&behind, DEAD),
+    ] {
+        let old = m.u8(object.at() + offset).unwrap();
+        object.set(offset, &[old ^ 1]);
+        assert!(!settled(), "{offset:#x}");
+        object.set(offset, &[old]);
+    }
+    // The old array can still refer to a retired control. Do not
+    // dereference it even when the top hit and length are unchanged.
+    let dispatch = m.ptr(scene.at() + MOUSE_CANDIDATES).unwrap();
+    m.write(dispatch + ENTRY + 8, &1usize.to_le_bytes()).unwrap();
+    assert!(!settled());
+    m.write(dispatch + ENTRY + 8, &behind.at().to_le_bytes()).unwrap();
+    assert!(settled());
+    image.u64(BUTTON + 0x48, 1);
+    assert!(!settled());
+    image.u64(BUTTON + 0x48, m.at(crate::native_gui::BUTTON_INPUT) as u64);
+    manager.set(native::CURRENT_HIT, &behind.at().to_le_bytes());
+    assert!(!settled());
+}
+
+#[test]
+fn a_labeled_button_can_continue_a_native_hover_only_after_the_effect_has_settled() {
+    let image = image();
+    let m = image.memory();
+    let manager = Object::new(0x520);
+    let definition = Object::new(HOVER_EFFECT + 4).u32(KIND, STYLED).i32(HOVER_EFFECT, -1);
+    let methods = Object::new(DEFINITION_SLOT + 8).u64(DEFINITION_SLOT, m.at(GET_DEFINITION) as u64);
+    let label = Object::new(TEXT_EFFECT + 4).u64(0, m.at(TEXT_RENDERER) as u64).i32(TEXT_EFFECT, -1);
+    let button = owner(m, &manager, -1).u8(WAS_HIT, 1).i32(STATE, 2).i32(SIGNAL_STATE, 3).u64(native::BUTTON_EXTRA, label.at() as u64);
+    let node = sprite(m, &button).u64(0, methods.at() as u64).u64(DEFINITION, definition.at() as u64);
+    button.set(native::BUTTON_NODE, &node.at().to_le_bytes());
+    manager.set(native::CURRENT_HIT, &button.at().to_le_bytes());
+    let scene = Object::new(0x90).vector(native::HIT_LIST, &[node.at() as u64]).vector(MOUSE_CANDIDATES, &[0, button.at() as u64]);
+    let settled = || matches_dispatch(m, manager.at(), scene.at(), button.at()).unwrap();
+    assert!(settled());
+    assert_eq!(transition(m, button.at(), 3, false).unwrap(), None);
+    label.set(TEXT_EFFECT, &0i32.to_le_bytes());
+    assert!(!settled());
+    assert_eq!(m.i32(label.at() + TEXT_EFFECT).unwrap(), 0);
+    definition.set(KIND, &0x10fu32.to_le_bytes());
+    assert!(settled());
+    for (object, offset) in [(&label, 0), (&methods, DEFINITION_SLOT), (&node, DEFINITION), (&button, native::BUTTON_NODE)] {
+        let original = m.ptr(object.at() + offset).unwrap();
+        object.set(offset, &0usize.to_le_bytes());
+        assert!(!settled());
+        object.set(offset, &original.to_le_bytes());
+    }
 }
 
 #[test]
