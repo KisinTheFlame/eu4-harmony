@@ -10,6 +10,7 @@ Window lifetime and scene traversal, accepted input, text, fonts, the camera and
 - [Windows of the framework's own, the game's big panels and the panel button strip: a static study](interface/extension-windows.md)
 - [Font page textures](interface/font-textures.md)
 - [In-game frames and their state access](interface/frame-lifecycle.md)
+- [World data read by the GUI](interface/gui-world-reads.md)
 - [Government culture lists](interface/government-cultures.md)
 - [The GUI's drawing](interface/gui-drawing.md)
 - [GUI definitions and window factories](interface/gui-loading.md)

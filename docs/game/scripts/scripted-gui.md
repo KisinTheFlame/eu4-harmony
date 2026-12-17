@@ -1,0 +1,181 @@
+# Scripted GUI hosts, scopes and button commands
+
+A host window supplies the live elements and the selection. A definition in
+`common/custom_gui` supplies the script. For example, vanilla
+`interface/countrymissionsview.gui` puts a `guiButtonType` named
+`select_current_branch_batch_1_missions` with `scripted = yes` inside
+`countrymissionsview`. The matching `custom_button` in
+`common/custom_gui/mission_previews.txt` supplies its `potential`, `trigger`,
+`effect` and `tooltip`. A mod can add descendants, including windows inside
+ordinary windows. The paths below start at existing hosts. They provide no
+way to create an independently opened top-level window from a `custom_window`.
+
+## What gets bound
+
+The database loader `0x208620` gets the scripted GUI database
+(`0xdc6890`, pointer at `0x242bee0`) and passes the `/custom_gui` path to
+`0xdc6aa0` at `0x20e747`. Its file reader calls `0xdc70d0`, which stores
+definitions by kind. The window instance points at its GUI definition
+at `+0xe0`. The two sets meet by name during refresh. For example,
+`0xdc5e30` returns the first button definition whose name at `+0x10`
+matches the length and bytes of the requested name. The lookup takes
+no host identifier.
+
+| Script kind | Names in the GUI definition | Window lookup slot | Script lookup | Pointer array in the database |
+| --- | --- | --- | --- | --- |
+| `custom_button`, `custom_shield` | `+0x2a0` | `+0x70` | `0xdc5e30` | `+0x08` |
+| `custom_text_box` | `+0x2b8` | `+0xa0` | `0xdc60b0` | `+0x20` |
+| `custom_icon` | `+0x2d0` | `+0xd0` | `0xdc6330` | `+0x38` |
+| `custom_window` | Child list at `+0x240` | `+0x180` | `0xdc65b0` | `+0x50` |
+
+The first three name arrays have data at array `+8`, count at `+0x14`
+and 0x20-byte entries. Child links advance through `+0x28`.
+`0xdecf00(window, receiver)` finds each scripted button, checks the list
+at button `+0xd0` and adds the receiver through button `+0xc8` slot `+8`
+only if absent. It repeats this for child windows with the same receiver.
+Binding stores no selected country or province in the button.
+
+## Where the scope comes from
+
+The host passes a player tag (`FROM`), an optional country tag and a
+province ID separately to refresh (`0x149bd50`) and to the window tooltip
+helper (`0x149af80`). Each builds fresh [scopes](triggers.md#the-scope).
+A country with its valid byte set wins as `ROOT`, then a nonnegative
+province ID, then `FROM`. The usual empty pair is the invalid `---` tag
+and `-1`. Some hosts keep a player tag on the panel. Others read it from
+the game at the point of use, as in `0x763810`, which chooses the country
+in view at `+0x1e68` when `+0x1e66 == 7` and `+0x1e6f != 0`, otherwise
+the tag at `+0x1e60`.
+
+The table counts native host paths, grouping faction variants together.
+`common/custom_gui/example.txt` lists 26 groups. In 1.37.5 the binding
+and refresh calls also cover `topbar`, `colonisationpanel` and `siege`,
+giving 21 player, two target country and six province paths. Names follow
+the shipped `.gui` files. Bind, refresh and tooltip are the calling
+functions. Click is the function the host registers. Many small click
+functions end in a jump to the shared helper and can be missed by a
+direct caller search.
+
+| Host window | ROOT | Bind | Refresh | Tooltip | Click |
+| --- | --- | --- | --- | --- | --- |
+| `ages_view` | Player | `0xdeb070` | `0xdeb980` | `0xdec390` | `0xdeade0` |
+| `celestial_window` | Player | `0xe25f30` | `0xe27b60` | `0xe27c90` | `0xdeade0` |
+| `countryeconomyview` | Player | `0xeb3500` | `0xeb4280` | `0xec1aa0` | `0xeb7800` |
+| `countrycourtview` | Player | `0xed1090` | `0xed1ad0` | `0xed6d90` | `0xed6d50` |
+| `countryestatesview` | Player | `0xf27850` | `0xf28e00` | `0xf29710` | `0xf24ae0` |
+| `countrygovernmentview` | Player | `0xf33860` | `0xf35910` | `0xf3a8a0` | `0xf34850` |
+| `natives_window` | Player | `0xf49fd0` | `0xf4a4f0` | `0xf4bba0` | `0xdeade0` |
+| `countrysubjectview` | Player | `0xf4fc10` | `0xf50d20` | `0xf53210` | `0xf4f770` |
+| `countrystabilityview` | Player | `0xf85130` | `0xf871a0` | `0xf8a4d0` | `0xf84820` |
+| `countryideasview` | Player | `0xfa65d0` | `0xfa6b90` | `0xfa8b40` | `0xdeade0` |
+| `countrymilitaryview` | Player | `0xfaedc0` | `0xfafb40` | `0xfb4d30` | `0xdeade0` |
+| `countrydecisionsview` | Player | `0xfcaa70` | `0xfcadf0` | `0xfce800` | `0xfcaa30` |
+| `countryreligionview` | Player | `0xfe5850` | `0xfe8190` | `0xfee1d0` | `0xfe55d0` |
+| `countrytechnologyview` | Player | `0x10149d0` | `0x1015e50` | `0x1016390` | `0x1014970` |
+| `countrytradeview` | Player | `0x101f7a0` | `0x10215a0` | `0x1024c40` | `0x1026f40` |
+| `*_faction_view` | Player | `0x10c2b70` | `0x10c35e0` | `0x10c3380` | `0xdeade0` |
+| `hre_window` | Player | `0x115ad20` | `0x115b7e0` | `0x115efe0` | `0xdeade0` |
+| `parliament_window` | Player | `0x12bf3a0` | `0x12c1520` | `0x12bfa40` | `0x12bf6c0` |
+| `papacy_window` | Player | `0x12c9cb0` | `0x12d30e0` | `0x12d0ae0` | `0x12c9b70` |
+| `reforms_window` | Player | `0x139dda0` | `0x139e0a0` | `0x139ef00` | `0x139fc00` |
+| `topbar` | Player | `0x1431a80` | `0x1435530` | See below | `0xdeade0` |
+| `countrydiplomacyview` | Target | `0xef8bb0` | `0xefa000` | `0xf0eef0` | `0xf0eed0` |
+| `countrymissionsview` | Target | `0xfc2a80` | `0xfc4650` | `0xfc4fc0` | `0xfc2a60` |
+| `colonisationpanel` | Province | `0xe30460` | `0xe31a50` | `0xe340d0` | `0xe395a0` |
+| `state_window` | Province | `0x1344680` | `0x13468d0` | `0x134b230` | `0x1343c10` |
+| `province_window` | Province | `0x136c0d0` | `0x1373fd0` | `0x1379580` | `0x136d620` |
+| `buildings_window` | Province | `0x138dc80` | `0x1390880` | `0x1393710` | `0x138dc30` |
+| `siege` | Province | `0x13ac580` | `0x13ad9c0` | `0x13b09e0` | `0x13ac970` |
+| `TradeNodeInterface` | Province | `0x13d1720` | `0x13cfb60` | `0x13d1d90` | `0x13d1a10` |
+
+- **Target country.** Diplomacy reads the target at panel `+0x138` and
+  `FROM` at `+0x148`. Missions reads them at `+0x1d0` and `+0x1d8`.
+  For example, the missions refresh, tooltip and click paths read this
+  pair independently at `0xfc4669`, `0xfc5075` and `0xfc2a60`.
+- **Province.** The province pointers are at host `+0x560` for colonization,
+  `+0x958` for the state window, `+0x20` for the province window, `+0x58`
+  for buildings and `+0x48` for a siege. The ID is at province `+0x20`.
+  Colonization and siege clicks return when the pointer is null.
+  The trade node view follows `+0xf8` then `+0xa8` and uses the
+  [node's location province](../provinces/trade.md) at node `+0xdc`.
+- **State window.** Binding and refresh use the `state_window` child found
+  by `0x1353790`. The tooltip starts at the enclosing window at `+0xa0`.
+  It tries the province if present (`0x134b328`) and, if absent or
+  unhandled, tries the player (`0x134b3d7`).
+- **Top bar.** The [constructor](../interface/window-construction.md)
+  stores `0xdeade0` at `+0x480` (`0x1431448`–`0x143144f`). Binding passes
+  the receiver at `+0x440` and the window at `+0x658`. No top bar call to
+  `0x149af80` was found. The general tooltip dispatcher `0xb7caf0` has
+  a separate fallback after the registered windows decline the element.
+  It checks the scripted flag through `0xb89190` and calls `0x149b6d0` at
+  `0xb7f54d` with player scope. This helper tries button, text box and icon
+  definitions by name. Which individual top bar elements reach this path
+  has not been verified in play.
+
+## Refresh and hover
+
+The button constructor `0xdc5cd0` calls `0xdc5b80` and through it
+`0xdc5a70`. A button contains two [trigger blocks](triggers.md#the-trigger-object).
+Each has a child array at block `+8` and a reader interface at block
+`+0x38`. These offsets all refer to the same button definition.
+
+| Clause | Block | Child pointers | Count | Reader |
+| --- | --- | --- | --- | --- |
+| `potential` | `+0x30` | `+0x38` | `+0x44` | `+0x68` |
+| `trigger` | `+0x100` | `+0x108` | `+0x114` | `+0x138` |
+
+`0xdc74e0` reads `trigger` and the effect block at `+0x178` and delegates
+the common fields including `potential` to `0xdc7560`. Refresh evaluates
+each child through slot `+0x30` until one fails. A failed `potential`
+hides the button and skips the rest of its update. Otherwise `trigger`
+sets whether the button is enabled. See [what scripted conditions can
+read](../interface/gui-world-reads.md#scope-of-scripted-conditions).
+
+- Ordinary buttons and icons take their sprite frame from `0xdc78c0`.
+  The variable path divides the stored value by 1,000. The clause path
+  takes the first nonnegative frame number with no conditions or passing
+  conditions, defaulting to zero. Shields take a separate country path.
+  Text boxes use the element name as a localisation key.
+- An ordinary child window passes the same arguments on to refresh.
+  For a scripted child (flag at its GUI definition `+0xd8`), a missing
+  `custom_window` definition skips the subtree. A failed `potential`
+  hides it and skips the subtree. A passing one shows it and recurses.
+- `0x149af80` checks the hovered element name against the window's
+  scripted name arrays, then searches child windows. A match uses the
+  script's tooltip key at `+0xa8`. Buttons also build delayed text from
+  the trigger block (`0xb97cd0`) and effect description (effect slot
+  `+0x58`). Hover does not reuse a scope or verdict from refresh.
+
+## What a click sends
+
+`0x149ae80` reads the button name through element slot `+0xa0`. With
+neither a valid target country nor a nonnegative province ID, it copies
+`FROM` into the target tag. The shared player handler `0xdeade0` and the
+papacy handler `0x12c9b70` go directly to the same command constructor
+`0x998d0` with both tags equal and province `-1`. All three post through
+`0x14ca2d0`.
+
+The command is `click_custom_button` (token `0x3eaf` at `0x231c218`,
+vtable `0x1c397d0`, size 0x88). `0xc6a70` copies the payload. The
+[written form](commands.md) contains these four values in order
+(`0xc34d0` → `0xc7c40` to write, `0xc3480` → `0xc7a40` to read).
+
+| Command offset | Value |
+| --- | --- |
+| `+0x80` | `FROM` country tag, separate from the command sender at `+0x38` |
+| `+0x60` | Button name as a game string |
+| `+0x54` | Target country tag |
+| `+0x50` | Province ID |
+
+The [command check](command-lifecycle.md) (slot `+0x40`, `0xc3580` →
+`0x2c4550`) requires a valid `FROM` tag and a button definition found by
+name. It reconstructs `ROOT` from a valid target tag or, failing that,
+a nonnegative province ID. It rejects a missing target and evaluates
+the button's own `potential` and `trigger` again. It does not walk the
+windows containing the button or check their visibility.
+
+Execution (slot `+0x48`, `0xc3590` → `0x2c3fe0`) rebuilds the scopes from
+the command, looks up the definition again and calls the effect block's
+slot `+0x78`. A selection change after posting cannot redirect the
+command through the panel. The host, element pointer and earlier
+condition results are absent from the payload.

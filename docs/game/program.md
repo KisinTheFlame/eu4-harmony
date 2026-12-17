@@ -15,5 +15,6 @@ Program layers, startup, files, saves, process boundaries and persistent object 
 - [Startup](program/startup.md)
 - [The user folder: how the game reads `userdir.txt`](program/user-folder.md)
 - [The seams between the world and the interface](program/world-interface-coupling.md)
+- [World objects and their lifetimes](program/world-storage.md)
 
 Related systems: [The day and its time](day.md), [Scripts and commands](scripts.md), [The interface, text and input](interface.md).

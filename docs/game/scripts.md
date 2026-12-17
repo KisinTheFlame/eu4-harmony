@@ -7,6 +7,7 @@ Script scope and evaluation, triggers, parameterized text, command construction 
 - [The game console](scripts/game-console.md)
 - [Parameterized scripted triggers and effects, compiled for each use](scripts/parameterized-script.md)
 - [Script](scripts/runtime.md)
+- [Scripted GUI hosts, scopes and button commands](scripts/scripted-gui.md)
 - [Flags, variables and firing events](scripts/scripts.md)
 - [Triggers and their tooltips](scripts/triggers.md)
 

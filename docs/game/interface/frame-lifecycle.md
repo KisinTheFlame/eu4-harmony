@@ -260,6 +260,8 @@ The [monthly AI budget](../day/monthly-update.md) at `0x122790` calls the expens
 1. At `0x36a63c`, `0x8208a0(idler)` walks the country pages at `idler+0x1110..0x1118` until a non-null page answers true at slot `+0x40`. Economy, court and diplomacy (vtables `0x1d38d68`, `0x1d3a168`, `0x1d3ac40`) all use `0x1054a20` above. A visible window sliding closed can therefore count as closed.
 2. If any page answers true and the selected index at `idler+0x1108` is zero, `0x36a658` through `0x36a679` copy four signed integers from **page zero** at `+0x58c`, `+0x598`, `+0x590` and `+0x594` to expense slots 1, 2, 4 and 5 respectively. Otherwise the game calculates those values from the country argument. There is no comparison with the player tag in this branch. These offsets belong to the page object, distinct from its window's position at `window+0x598`.
 
+The monthly AI budget uses only expense slots 6, 9 and 11, so none of the four amounts copied from the page affects that subtraction. [Other callers of the expense calculation](../day/simulation-interface.md#which-callers-use-the-economy-page) use different sets of slots.
+
 Even a temporary change to the selected index, page vector, root pointer, open byte, slide state or stored expenses could affect a concurrent calculation. The [local interface pass](window-input-refresh.md#interaction-during-a-day) can use its own page choice and the scene walk's transform, clipping, draw and hit outputs. These outputs do not enter either calculation above. The [native input lists](window-input-refresh.md) must reflect the native pages again before the next native dispatch. This analysis covers these readers only.
 
 ### Commands that change the country view
