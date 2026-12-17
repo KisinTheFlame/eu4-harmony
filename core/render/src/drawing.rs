@@ -1028,7 +1028,7 @@ struct SavedBatch {
     queue: usize,
     head: u64,
     tail: u64,
-    world_state: u64,
+    ui_state: u64,
 }
 
 impl SavedBatch {
@@ -1044,7 +1044,7 @@ impl SavedBatch {
         if head == tail || m.u64(queue + TBB_QUEUE_INVALID).ok()? != 0 || m.u64(queue + TBB_QUEUE_TAIL).ok()? != tail {
             return None;
         }
-        Some(Self { player, handler, queue, head, tail, world_state: eu4_harmony_core_native::speed_up::world_state_seq() })
+        Some(Self { player, handler, queue, head, tail, ui_state: eu4_harmony_core_native::speed_up::ui_state_seq() })
     }
 }
 

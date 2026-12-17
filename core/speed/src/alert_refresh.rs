@@ -264,7 +264,7 @@ fn decide_alert_pass(mgr: usize, country_tag: u64, country_ptr: usize) -> bool {
     }
 
     let date = unsafe { *((world_ptr + World::DATE) as *const i32) };
-    let dirty_seq = speed::world_state_seq();
+    let dirty_seq = speed::ui_state_seq();
     let masks = unsafe { read_alert_masks(mgr) };
     let sig = AlertSig {
         world_gen: super::world_generation(),
@@ -317,7 +317,7 @@ fn finish_alert_pass(mgr: usize) {
 
     let post = unsafe { snapshot_alerts(mgr) };
     STATE.with(|s| s.borrow_mut().record_post_active(post.masks.active));
-    if speed::world_state_seq() != pending.dirty_seq {
+    if speed::ui_state_seq() != pending.dirty_seq {
         return;
     }
     let mut mismatch: Option<(usize, &'static str)> = None;
@@ -386,8 +386,12 @@ fn input_enqueue_before(call: &mut Call) {
     }
     let device = unsafe { *((event + mouse_input::DEVICE) as *const u32) };
     let kind = unsafe { *((event + mouse_input::KIND) as *const u32) };
+    note_input(device, kind);
+}
+
+fn note_input(device: u32, kind: u32) {
     if device != mouse_input::MOUSE || kind != MOUSE_MOVE_KIND {
-        speed::note_world_state_changed();
+        speed::note_discrete_input();
     }
 }
 
@@ -500,6 +504,27 @@ mod tests {
             dismissed_mask: 0,
             disabled_mask: 0,
         }
+    }
+
+    #[test]
+    fn a_click_invalidates_alerts_but_only_a_world_change_invalidates_the_map() {
+        let mut state = RefreshState::default();
+        let world = speed::world_state_seq();
+        let signature = || sig(100, speed::ui_state_seq());
+        let before = signature();
+        assert_eq!(state.decide(before, 1), PassDecision::Full);
+        state.record_post_active(1);
+        note_input(mouse_input::MOUSE, MOUSE_MOVE_KIND);
+        assert_eq!(signature(), before);
+        for kind in [mouse_input::PRESSED, mouse_input::DOUBLE] {
+            note_input(mouse_input::MOUSE, kind);
+            assert_eq!(state.decide(signature(), 1), PassDecision::Full);
+            state.record_post_active(1);
+            assert_eq!(speed::world_state_seq(), world);
+        }
+        speed::note_world_state_changed();
+        assert_ne!(speed::world_state_seq(), world);
+        assert_eq!(state.decide(signature(), 1), PassDecision::Full);
     }
 
     #[test]

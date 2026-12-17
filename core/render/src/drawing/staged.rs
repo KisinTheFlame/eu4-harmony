@@ -1130,11 +1130,11 @@ mod tests {
         let frames = Publication::default();
         let mut subs = MockSubs::default();
         let player = super::super::Session { world: 10, session: 20 };
-        let saved = SavedBatch { player, handler: 1, queue: 2, head: 10, tail: 21, world_state: 30 };
+        let saved = SavedBatch { player, handler: 1, queue: 2, head: 10, tail: 21, ui_state: 30 };
         for resumed in [
             Some(saved),
             None,
-            Some(SavedBatch { world_state: 31, ..saved }),
+            Some(SavedBatch { ui_state: 31, ..saved }),
             Some(SavedBatch { head: 11, tail: 22, ..saved }),
             Some(SavedBatch { player: super::super::Session { session: 21, ..player }, ..saved }),
         ] {
