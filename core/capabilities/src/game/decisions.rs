@@ -8,6 +8,7 @@ use super::{action, conditions, content, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::campaign::globals::DECISIONS as DATABASE;
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::decisions::args;
@@ -15,7 +16,6 @@ use eu4_harmony_remote::{choices::Choice, decisions::Decision};
 
 /// The decisions' database: `+0x10` and `+0x18` the decisions in load
 /// order, a `std::vector` of pointers.
-const DATABASE: usize = 0x242bb18;
 const ORDER: usize = 0x10;
 /// A decision's fields.
 const KEY: usize = 0x10;
@@ -29,8 +29,6 @@ const MOST: usize = 10_000;
 
 pub fn points() -> Vec<Point> {
     vec![
-        // The database's maker, which keeps it in the global.
-        Point::keep(0x488160usize, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 a7 39 fa 01 48 85 c0", "decisions database").uses(&[DATABASE]),
         // The decisions view walks the vector, asks `potential` then `allow`
         // (each a content trigger's children, at its `+8` and `+0x14`), and
         // sorts out the major ones.

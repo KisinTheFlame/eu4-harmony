@@ -3,6 +3,7 @@
 //! for one interface invocation, but it cannot present or start another
 //! command batch on its own. The drawing thread takes ordered device
 //! commands, without borrowing the world or holding the presentation lock.
+mod actions;
 mod alerts;
 mod animations;
 mod arrows;
@@ -368,6 +369,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(parallel::points())
     .chain(deferred::points())
     .chain(flags::points())
+    .chain(actions::points())
     .chain(alerts::points())
     .chain(resources::points())
     .chain(tooltip::points())
@@ -1361,6 +1363,9 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn drain_world(&mut self, on_main: bool, reset_world: bool, stop: bool) {
+        if on_main && reset_world {
+            actions::reset();
+        }
         ui::reset();
         PRESENTATION.with_main_presentation_suspended(on_main, || {
             WORLD_EXECUTOR.drain(on_main, reset_world, stop);
@@ -1388,6 +1393,9 @@ impl FrameHost for LiveHost<'_> {
             schedule::DeferredCleanup::Drain => {
                 let _pres = PRESENTATION.acquire_presentation();
                 deferred::drain(self.m);
+                // Replaying a final popup can bind new controls in the
+                // outgoing world. They must not survive address reuse.
+                actions::reset();
                 deferred::free_meshes();
             }
             schedule::DeferredCleanup::Discard => {

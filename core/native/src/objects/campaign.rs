@@ -29,6 +29,8 @@ pub mod globals {
     /// The religions ([`crate::objects::ReligionDatabase`]), made on first use
     /// and kept until the process ends.
     pub const RELIGIONS: usize = 0x242bd98;
+    /// The decisions database, made on first use.
+    pub const DECISIONS: usize = 0x242bb18;
     /// Fixed-point zero army-strength constant used for attached units sharing
     /// their leader's province.
     pub const ZERO_STRENGTH_CONST: usize = 0x23582d0;
@@ -69,6 +71,8 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    /// Makes an event scope (scope, country tag by value, province, seed).
+    pub const SCOPE: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x94590);
     /// Country name lookup by tag, including custom and localized names.
     pub const COUNTRY_NAME: crate::points::GameFunction<4> = crate::points::GameFunction::at(0x2892a0);
     /// Military access (country, target tag, include subjects, conditional, tooltip).
@@ -727,6 +731,7 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[classes::EVENT_WINDOW, EventWindow::EVENT, EventWindow::SCOPE, EventWindow::PENDING, EventWindow::OPEN]),
         // Choosing an option logs the event's id, and closes the window.
+        Point::keep(EventWindow::CHOOSE, "48 89 5c 24 08 48 89 74 24 10 55 57 41 56 48 8d 6c 24 c0", "event option chosen"),
         Point::keep(0x10bc44cusize, "48 8b 56 48 48 83 c2 20", "event id").uses(&[EventWindow::EVENT, Event::NAME]),
         Point::keep(0x10bc54busize, "c6 86 24 01 00 00 00", "event window closed").uses(&[EventWindow::OPEN]),
         // The event window's title and options.
@@ -775,6 +780,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(PROVINCE_FORT_ZOC, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 48", "province fort zone of control"),
         Point::keep(UNIT_HAS_MODIFIER, "48 89 5c 24 08 48 89 74 24 10 4c 89 4c 24 20 55", "unit boolean modifier check"),
         Point::keep(0xd4535busize, "ff 90 18 01 00 00 84 c0", "unit locked-in-movement vtable slot").uses(&[Unit::LOCKED_IN_MOVE_SLOT]),
+        Point::keep(0x488160usize, "48 89 5c 24 10 57 48 83 ec 20 48 8b 05 a7 39 fa 01 48 85 c0", "decisions database").uses(&[DECISIONS]),
+        Point::keep(SCOPE, "48 89 51 2c 48 8d 05 bd 3b ba 01 48 89 01 33 d2 c7 41 08 65 01 00 00", "scope maker"),
         Point::keep(SCOPE_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 48 8b 99 c0 00 00 00 48 8b f9 48 85 db", "scope destructor"),
         Point::keep(SCOPE_COPY, "48 89 5c 24 18 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 83 ec 20 48 8b ea 48 8b f1 c7 41 08 65 01", "scope copy"),
     ]

@@ -67,6 +67,11 @@ native_object! {
     }
 }
 
+impl EventWindow {
+    /// Posts an option with the original window scope and closes the window.
+    pub const CHOOSE: GameFunction<2> = GameFunction::at(0x10bc2d0);
+}
+
 native_object! {
     /// One of the menubar's message windows.
     pub struct MessageWindow {

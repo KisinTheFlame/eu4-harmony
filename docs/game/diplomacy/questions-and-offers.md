@@ -20,6 +20,46 @@ Baseline 1.37.5. All addresses are RVAs. Found by reading eu4.exe on 2026-10-29;
 - **An event** (`CEvent`): `+0x14` its number, `+0x20` its id (`std::string`, `flavor_fra.1`), `+0x790` its options (a vector of pointers), `+0x7e0` its title's localisation key (`std::string`), `+0x808` and `+0x814` its descriptions with their triggers. **An option**: `+0x88` its name's localisation key, `+0xa8` its trigger; `0x6f6b30(option, scope)` says whether the player may choose it, and the event window shows only those (`0x10bb5c3`), numbering every option all the same.
 - **Texts**: `0x10bc860(result, scope, key, tag)` returns, in `result`, a localisation key's text with the scope's names filled in (THISCOUNTRY, FROMCOUNTRY, pronouns and so on); `key` is a `std::string` taken by value, which it destroys; every caller passes the tag `---` (`0x2d2d2d`) as `tag`. The event window uses it for the title, for the description key `0x6edfb0(event, result, scope)` picks, and for each option. Tested: called with the window's scope, it gave the title, description and options the window showed, in Chinese. The description then has `§W` turned into `§b`, which the framework leaves out with every other color code.
 
+### Player clicks and the original option number
+
+The window builds its controls at `0x10ba1a0` (also its virtual method
+`+0x50`). It asks `0x6f6b30` at `0x10bb5c3`. The counter at
+`[rbp+0x120]` advances both when the option is shown (`0x10bb8ad`) and
+when it is hidden (`0x10bb8c8`). The window reads that counter at `0x10bb724` and
+the event number at `0x10bb74c` to name two buttons. Only the answer button subscribes to the listener at
+window `+0x128`. At `0x10bb81f` and `0x10bb826` the window passes its list
+at `+0x208` and the button slot at `[rbp+0x118]` to `0xdf120`. The button that moves the camera has a separate listener at
+`+0x308`.
+
+[Player actions](../../../core/render/src/drawing/actions.rs) use the native
+click listener for both questions and [decisions](../scripts/triggers.md).
+Input order, press and release, focus, and sound remain with the game. The
+listener submits a bound choice once, synchronously, to the same native
+sender as the original listener. Only an unbound control takes the original
+path. Neither a refusal nor a fault retries the click. The [session
+batch](../scripts/commands.md#local-command-order-across-days) still checks
+and executes each resulting order.
+
+For a single-player question [the binding](../../../core/render/src/drawing/actions/event.rs)
+pairs each actual answer button with the original option number at list
+insertion. It matches the window's pending ID and event definition in the
+world once. Rebuilding the controls, destroying the window (`0x10ba030`),
+or leaving the world revokes that binding. At `0x10bc220` a bound click
+uses the saved number directly instead of walking the list and parsing a
+button name. The original listener
+jumps to `0x10bc2d0` at `0x10bc2b9`. This sender still copies the **window's own scope**,
+including its original random state. It can close the window before the
+command runs.
+
+The command check `0x6f2da0` resolves only the event definition. The
+execution `0x6f2700` applies effects before calling `0x7570b0` at
+`0x6f29d3` to remove the pending ID. A bound answer claims the ID before
+posting, including for other open windows for that same question. Removal
+also retires the ID for answers made elsewhere. A click on an open window
+for a retired ID calls the native close method `0x10b9a20` without applying
+the effect again. Automatic answers and remote control keep their original
+senders. Their removal becomes visible to bindings when the command runs.
+
 ## Offers
 
 ### Where they are kept

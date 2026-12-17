@@ -17,7 +17,7 @@ use eu4_harmony_remote::{
 
 /// `(window, option)`: what clicking an option's button in an event window
 /// does: sends the game the command that chooses it and closes the window.
-const CHOOSE: GameFunction<2> = GameFunction::at(0x10bc2d0);
+const CHOOSE: GameFunction<2> = EventWindow::CHOOSE;
 /// `(result, scope, key, tag)`: the text of a localisation key, with the
 /// scope's names filled in, as the event window shows it. Returns a
 /// `std::string` in `result`; takes `key`, a `std::string`, by value and
@@ -189,7 +189,6 @@ pub fn points() -> Vec<Point> {
         // It makes the event window (0x10b9a50) and adds it to its own
         // popups (0x6ecae0, this in rcx).
         Point::keep(0x828c43usize, "4c 8b ce 4c 8b c5 48 8b d3 48 8b c8 e8 fc 0d 89 00 90 48 8b d0 48 8b cb e8 80 3e ec ff", "event window shown"),
-        Point::keep(CHOOSE, "48 89 5c 24 08 48 89 74 24 10 55 57 41 56 48 8d 6c 24 c0", "event option chosen"),
         Point::keep(LOCALIZE, "48 8b c4 4c 89 48 20 4c 89 40 18 48 89 50 10 48 89 48 08 55 53 56 57 41 54 41 55 41 56 41 57", "event text"),
         Point::keep(0x487b4dusize, "41 b9 2d 2d 2d 00 4c 8b c0 48 8b d3 48 8d 4c 24 20 e8 fd 4c c3 00", "event text call").uses(&[RouteOptions::NO_TAG as usize]),
         // The event window's description and options.

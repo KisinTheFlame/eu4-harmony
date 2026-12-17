@@ -11,8 +11,7 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
 };
 
-/// Makes a scope: `(scope, country tag by value, province, 0)`.
-pub const SCOPE: GameFunction<4> = GameFunction::at(0x94590);
+pub use eu4_harmony_core_native::objects::campaign::functions::SCOPE;
 /// Copies a scope: `(scope, from)`, as the game copies a scope it keeps
 /// before evaluating in it (the imperial incident's pick, `0xc1a77`).
 use eu4_harmony_core_native::objects::campaign::functions::SCOPE_COPY;
@@ -33,7 +32,6 @@ const FROM: usize = 0x18;
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(SCOPE, "48 89 51 2c 48 8d 05 bd 3b ba 01 48 89 01 33 d2 c7 41 08 65 01 00 00", "scope maker"),
         Point::keep(EVALUATE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b 59 08 48 8b f2 48 63 41 14", "condition verdict"),
         Point::keep(LINES, "48 89 5c 24 18 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54 41 55 41 56 41 57", "condition lines"),
         // The scope maker starts FROM at the scope itself; the bribe
