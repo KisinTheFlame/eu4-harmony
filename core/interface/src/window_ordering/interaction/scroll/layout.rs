@@ -17,12 +17,15 @@ use eu4_harmony_core_native::{
 use eu4_harmony_core_render::drawing::resources::sprite::{self, Operation};
 
 use classes::LIST_BOX as LIST_CLASS;
-const ROWS: usize = 0xe0;
+use eu4_harmony_core_native::objects::gui::{
+    list_box::ROWS,
+    list_entry::{self, ENTRY_WINDOW as ROW_WINDOW},
+};
 const ROW_INDEX: usize = 0xf8;
-const INDEX_CLASS: usize = 0x1d90318;
-const ROW_WINDOW: usize = 8;
+use list_box::INDEX_CLASS;
 const ORDINARY_ROW: usize = 0x1d4a140;
-const ROW_METHODS: [(usize, usize); 6] = [(0x10, 0x152e0d0), (0x28, 0x152e120), (0x50, 0x10cbd90), (0x60, 0x152e1a0), (0x90, 0x955a0), (0x88, 0x152e090)];
+const ROW_METHODS: [(usize, usize); 6] =
+    [(0x10, list_entry::PLACE), (0x28, 0x152e120), (0x50, 0x10cbd90), (0x60, 0x152e1a0), (0x90, 0x955a0), (0x88, 0x152e090)];
 const HIDE_LISTENERS: usize = 8;
 const ENABLED: usize = 0x8d;
 const SHOW_SOUND: usize = 0xa18;
@@ -40,14 +43,11 @@ const VECTORS: [usize; 8] = [0x5b8, 0x618, 0x708, 0x738, 0x648, 0x678, 0x6a8, 0x
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
-        Point::keep(0x152e2bc, "48 8d 05 dd 2b 86 00", "standard list root").uses(&[LIST_CLASS]),
         Point::keep(0x15310bf, "48 8d 05 52 f2 85 00 48 89 87 f8 00 00 00", "list row index").uses(&[INDEX_CLASS, ROW_INDEX]),
         Point::method(LIST_CLASS, list_box::ENTRIES, 0x1530610, "list entries via row index"),
         Point::method(INDEX_CLASS, list_box::ENTRIES, 0x9a920, "list row index entries"),
         Point::method(LIST_CLASS, 0x110, 0x1532680, "recompute list capacity"),
         Point::method(LIST_CLASS, 0x108, 0x15323a0, "size list to its rows"),
-        Point::keep(0x1531980, "48 8b be e0 00 00 00", "first row for layout").uses(&[ROWS]),
-        Point::keep(0x152e0d0, "48 8b 49 08", "row window for layout").uses(&[ROW_WINDOW]),
         Point::keep(0x1543fb5, "4c 89 61 08", "row window listeners").uses(&[HIDE_LISTENERS]),
         Point::keep(0x1547dbf, "80 bb 8d 00 00 00 00", "show enables a disabled subtree").uses(&[ENABLED]),
         Point::keep(0x1547b7a, "48 8b 97 18 0a 00 00", "stop window show sound").uses(&[SHOW_SOUND]),

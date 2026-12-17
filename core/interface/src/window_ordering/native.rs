@@ -40,7 +40,7 @@ pub(super) const CURRENT_HIT: usize = 0x130;
 pub(super) const CHILDREN_SHOWN: usize = 0x178;
 const RETIRED: usize = 0xf4;
 pub(super) const PARENT_SLOT: usize = 0xe8;
-pub(super) const SCROLLBAR_CLASS: usize = 0x1d93748;
+pub(super) use eu4_harmony_core_native::objects::gui::classes::SCROLLBAR as SCROLLBAR_CLASS;
 pub(super) const SCROLLBAR_PARENT: usize = 0x1554660;
 pub(super) const BASE_ICON_CLASS: usize = 0x1d96d00;
 pub(super) const ICON_PARENT: usize = 0x1586190;
@@ -222,7 +222,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(BASE_ICON_CLASS, PARENT_SLOT, ICON_PARENT, "attached base icon parent method"),
         Point::method(GAME_ICON_CLASS, PARENT_SLOT, ICON_PARENT, "attached game icon parent method"),
         Point::keep(0x1552872usize, "66 83 7e 54 00", "native input handled mask").uses(&[HANDLED]),
-        Point::keep(0x1552bfcusize, "48 8d 05 45 0b 84 00 48 89 01", "attached scrollbar class").uses(&[SCROLLBAR_CLASS]),
         Point::keep(0x15531f1usize, "49 8d b6 28 05 00 00", "attached scrollbar embedded container").uses(&[SCROLLBAR_CONTAINER]),
         Point::keep(0x155321fusize, "48 8d 05 12 d0 80 00 48 89 06", "attached scrollbar container class").uses(&[SCROLLBAR_CONTAINER_CLASS]),
         Point::method(SCROLLBAR_CLASS, PARENT_SLOT, SCROLLBAR_PARENT, "attached scrollbar parent method"),

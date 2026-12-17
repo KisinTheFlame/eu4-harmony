@@ -28,7 +28,7 @@ const CAPTURE: usize = 0x8c;
 pub(in super::super) const STATE_METHOD: usize = 0x1148250;
 pub(in super::super) const STATE_SLOT: usize = 0x258;
 pub(in super::super) const DISABLED_CAPTURE: usize = 0x12c;
-pub(in super::super) const INPUT_FILTER: usize = 0x140;
+pub(in super::super) use button::INPUT_FILTER;
 pub(in super::super) const BUTTON_PARENT: usize = 0x228;
 const WHEEL_WITH_SENDER: usize = 0x78;
 const WHEEL: usize = 0x80;

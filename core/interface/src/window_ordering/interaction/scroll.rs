@@ -7,6 +7,7 @@ pub(super) use prefix::quiet_motion;
 
 use super::{super::ELEMENT_INPUT, native, pointer, Scene, Wheel};
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::objects::gui::scrollbar::{DECREMENT, INCREMENT, THUMB, TRACK};
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
@@ -39,12 +40,8 @@ const MOVE_NODE: usize = 0x15ba180;
 const MOVE_STRETCHED: usize = 0x162f0b0;
 const BAR_INTERFACE: usize = 0xc8;
 const BAR_CLASS: usize = 0x1d939b0;
-const THUMB: usize = 0x158;
-const TRACK: usize = 0x2f0;
 const TRACK_NODE: usize = 0x180;
 const TRACK_CLASS: usize = 0x1da2940;
-const DECREMENT: usize = 0x2f8;
-const INCREMENT: usize = 0x3e0;
 const LOWER_LIMIT: usize = 0x4c8;
 const UPPER_LIMIT: usize = 0x4d0;
 const LISTENERS: usize = 0xd0;
@@ -59,7 +56,6 @@ const TEXT_CHANGED: usize = 0x152b310;
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
         Point::keep(0x14ea57d, "ff 50 10", "GUI candidate input dispatch").uses(&[DISPATCH]),
-        Point::keep(0x152e2c6, "48 8d 05 0b 2d 86 00", "list element handling the wheel").uses(&[list_box::ELEMENT_CLASS]),
         Point::keep(LIST_WHEEL, "48 89 5c 24 08 57 48 83 ec 30 83 7a 50 00", "list wheel handler"),
         Point::keep(0x1531e1a, "48 83 b9 e0 01 00 00 00", "list element scrollbar").uses(&[LIST_BAR]),
         Point::method(classes::TEXT_BOX, element::INPUT, TEXT_WHEEL.rva(), "text wheel method"),
@@ -84,16 +80,17 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(STRETCHED_ORIGIN, "0f b7 81 50 01 00 00 f3 0f 10", "read stretched node position"),
         Point::keep(MOVE_NODE, "48 89 5c 24 10 57 48 81 ec 80 00 00 00", "move measured node"),
         Point::keep(MOVE_STRETCHED, "48 83 ec 58 66 0f 6e 02 48 8d", "move stretched node"),
-        Point::keep(0x1555990, "48 8b 89 58 01 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8b f0 02 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8b f8 02 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8b e0 03 00 00 48 8b 01 ff 90 88 00 00 00", "scrollbar child controls").uses(&[THUMB, TRACK, DECREMENT, INCREMENT]),
         Point::keep(0x15530bf, "4d 89 86 c8 04 00 00 4d 89 86 d0 04 00 00", "scrollbar limit controls").uses(&[LOWER_LIMIT, UPPER_LIMIT]),
         Point::keep(0x15f6b9b, "48 8d 05 9e bd 7a 00", "scrollbar track class").uses(&[TRACK_CLASS]),
         Point::keep(0x15f7427, "48 8b 89 80 01 00 00", "scrollbar track node").uses(&[TRACK_NODE]),
-        Point::keep(0x1555636, "48 8b 9b d0 00 00 00 48 85 db 74 12 48 8b 0b 48 8b 01 ff 50 08 48 8b 5b 10", "notify scrollbar subscribers").uses(&[LISTENERS, list::NEXT]),
+        Point::keep(0x1555636, "48 8b 9b d0 00 00 00 48 85 db 74 12 48 8b 0b 48 8b 01 ff 50 08 48 8b 5b 10", "notify scrollbar subscribers")
+            .uses(&[LISTENERS, list::NEXT]),
         Point::keep(0x152f82f, "48 8d 05 aa 24 00 00 48 89 45 a7 89 75 af 48 8d 05 84 af 82 00", "list scrollbar delegate").uses(&[LIST_CHANGED, DELEGATE]),
         Point::keep(0x1529f21, "48 8d 0d e8 13 00 00", "text scrollbar delegate").uses(&[TEXT_CHANGED]),
         Point::method(DELEGATE, 8, 0x474180, "notify control of scrollbar change"),
         Point::method(DELEGATE, 0x10, 0x10ddb50, "notify control of scrollbar value"),
-        Point::keep(0x474180, "48 8b 51 10 48 8b c1 48 85 d2 74 0b 48 63 49 18 48 03 48 08 48 ff e2", "scrollbar receiver and member callback").uses(&[CHANGED, ADJUSTMENT, RECEIVER]),
+        Point::keep(0x474180, "48 8b 51 10 48 8b c1 48 85 d2 74 0b 48 63 49 18 48 03 48 08 48 ff e2", "scrollbar receiver and member callback")
+            .uses(&[CHANGED, ADJUSTMENT, RECEIVER]),
         Point::keep(0x10ddb54, "4c 8b 51 40", "optional scrollbar value callback").uses(&[VALUE_CALLBACK]),
     ];
     points.extend(layout::points());

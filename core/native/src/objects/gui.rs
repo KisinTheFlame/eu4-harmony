@@ -29,6 +29,8 @@ pub mod classes {
     pub const TEXT_BOX: usize = 0x1d8fd10;
     /// The ordinary list root, separate from its input element.
     pub const LIST_BOX: usize = 0x1d90ea0;
+    pub const OVERLAPPING_BOX: usize = 0x1da4910;
+    pub const SCROLLBAR: usize = 0x1d93748;
     /// The prepared sprite node and the resource it uses to draw.
     pub const IMAGE: usize = 0x1d9b568;
     pub const IMAGE_TYPE: usize = 0x1d952d8;
@@ -129,6 +131,7 @@ pub mod element {
 }
 
 pub mod button {
+    pub const INPUT_FILTER: usize = 0x140;
     /// The direct tooltip provider, the button definition and the fallback
     /// shortcut string within that definition.
     pub const PROVIDER: usize = 0x58;
@@ -262,8 +265,18 @@ pub mod window_gui {
     pub const HIDE: usize = 0x90;
 }
 
+/// A scrollbar's four child controls.
+pub mod scrollbar {
+    pub const THUMB: usize = 0x158;
+    pub const TRACK: usize = 0x2f0;
+    pub const DECREMENT: usize = 0x2f8;
+    pub const INCREMENT: usize = 0x3e0;
+}
+
 /// A list box, in a window.
 pub mod list_box {
+    pub const INDEX_CLASS: usize = 0x1d90318;
+    pub const ROWS: usize = 0xe0;
     pub const LAYOUT: usize = 0xd8;
     pub const ELEMENT: usize = 8;
     pub const ELEMENT_CLASS: usize = 0x1d90fd8;
@@ -282,6 +295,8 @@ pub mod list_box {
 /// A list box's row, [`SIZE`] bytes of the game's heap, which the list box
 /// owns once it has it: the window it is built from, at [`WINDOW`].
 pub mod list_entry {
+    pub const ENTRY_WINDOW: usize = 8;
+    pub const PLACE: usize = 0x152e0d0;
     pub const SIZE: usize = 0x50;
     pub const WINDOW: usize = 0x40;
 }
@@ -721,6 +736,12 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x10b55fcusize, "48 8d 05 15 2c ca 00 49 89 04 24 48 8d 05 ea 2b ca 00", "button and signal classes")
             .uses(&[classes::BUTTON, classes::SIGNAL]),
         Point::keep(0x1529d66usize, "48 8d 0d a3 5f 86 00", "text box class").uses(&[classes::TEXT_BOX]),
+        Point::keep(0x152e2c6, "48 8d 05 0b 2d 86 00", "list element handling the wheel").uses(&[list_box::ELEMENT_CLASS]),
+        Point::keep(0x1555990, "48 8b 89 58 01 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8b f0 02 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8b f8 02 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8b e0 03 00 00 48 8b 01 ff 90 88 00 00 00", "scrollbar child controls").uses(&[scrollbar::THUMB, scrollbar::TRACK, scrollbar::DECREMENT, scrollbar::INCREMENT]),
+        Point::keep(0x152e2bc, "48 8d 05 dd 2b 86 00", "standard list root").uses(&[classes::LIST_BOX]),
+        Point::keep(0x152e0d0, "48 8b 49 08", "row window for layout").uses(&[list_entry::ENTRY_WINDOW]),
+        Point::keep(0x1531980, "48 8b be e0 00 00 00", "first row for layout").uses(&[list_box::ROWS]),
+        Point::keep(0x1552bfcusize, "48 8d 05 45 0b 84 00 48 89 01", "attached scrollbar class").uses(&[classes::SCROLLBAR]),
         Point::method(classes::LIST_BOX, list_box::LAYOUT, 0x1531850, "list box layout method"),
         Point::keep(0x15bd29cusize, "48 8d 05 c5 e2 7d 00", "GUI sprite node").uses(&[classes::IMAGE]),
         Point::keep(0x156bab7usize, "48 8d 05 1a 98 82 00", "ordinary sprite type").uses(&[classes::IMAGE_TYPE]),

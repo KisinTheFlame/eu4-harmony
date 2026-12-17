@@ -1,13 +1,13 @@
 //! Advisors: the player's advisors and the pool the court view offers to
 //! hire from, and hiring, firing and promoting them through the game's own
 //! commands, as the court view posts them (docs/game/countries/advisors.md).
-use super::commands::{write, Block};
 use super::army::FIND_ID;
+use super::commands::{write, Block};
 use super::{action, commands, content, thousandths, Ctx, GResult, Session, Tag};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::functions, Province};
+use eu4_harmony_core_native::objects::{campaign::functions, Country, Province};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::advisors::args;
 use eu4_harmony_remote::{
@@ -18,7 +18,7 @@ use eu4_harmony_remote::{
 /// The country's advisors, one pointer for each kind of monarch power, by
 /// its index; a seat with none holds the game's empty advisor, whose
 /// [`REAL`] method answers no.
-const SEATS: usize = 0x14e0;
+const SEATS: usize = Country::ADVISOR_SEATS;
 /// The world's advisor pools, an array of pointers by the country's tag
 /// index; a pool's list of the advisors offered, from [`POOL_FIRST`], is of
 /// nodes holding the advisor (filled in as found) and its ID at
@@ -144,7 +144,10 @@ fn read(m: &Memory, ctx: &Ctx, advisor: usize) -> GResult<Advisor> {
     let (culture, religion) = (m.ptr(advisor + advisor::CULTURE)?, m.ptr(advisor + advisor::RELIGION)?);
     let mut discount = m.i32(advisor + advisor::DISCOUNT)?;
     let mut salary = 0i32;
-    SALARY.call(m, [&mut salary as *mut i32 as usize, ctx.player.0 as usize, skill as usize, seat(power), culture, religion, &mut discount as *mut i32 as usize, 0])?;
+    SALARY.call(
+        m,
+        [&mut salary as *mut i32 as usize, ctx.player.0 as usize, skill as usize, seat(power), culture, religion, &mut discount as *mut i32 as usize, 0],
+    )?;
     Ok(Advisor {
         id: m.u32(advisor + advisor::NUMBER)?,
         name: game_string::shown(m, advisor + advisor::NAME)?,

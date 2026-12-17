@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `(list)`: a list's kill, the method its window's kill calls on it.
 const LIST_KILL: usize = 0x163d6f0;
 /// A list's class, and the kill's place in it.
-const LIST: usize = 0x1da4910;
+use eu4_harmony_core_native::objects::gui::classes::OVERLAPPING_BOX as LIST;
 const LIST_KILL_SLOT: usize = 0x78;
 /// The list's flag that it was killed, and its signal, whose connections
 /// are its entries: a list of nodes at `+0x10`, each with its entry at `+0`

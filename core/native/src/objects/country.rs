@@ -774,6 +774,8 @@ native_object! {
 }
 
 impl Country {
+    /// Three advisor pointers, one seat per monarch power.
+    pub const ADVISOR_SEATS: usize = 0x14e0;
     pub const HOSTILE_SIZE: usize = 16;
     pub const UNIT_KINDS: usize = UNIT_KINDS;
     pub const RELATION_SIZE: usize = 0x48;
