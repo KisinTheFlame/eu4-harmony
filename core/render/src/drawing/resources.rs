@@ -9,7 +9,7 @@ use crate::d3d9::stream;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{memory::Memory, points::Point};
 use eu4_harmony_core_text::unicode::{prepare_glyph, CaptionGlyph, GlyphRequest};
-use std::cell::Cell;
+use std::{cell::Cell, collections::HashSet, hash::Hash, time::Instant};
 
 pub use text::caption;
 pub(super) use text::tooltip;
@@ -41,28 +41,52 @@ impl Readiness {
     }
 }
 
-// Four fills cover the measured cold banner set. Keep at most one more
-// turn's worth of real misses, never text, native addresses or input events.
-const FILLS: usize = 4;
-const LIMIT: usize = 2 * FILLS;
-
+// Keep only distinct eligible scalars from the current probes, in first
+// use order. Repeated text in a long tooltip must not grow the batch.
 struct Batch<K> {
     pending: Vec<K>,
+    seen: HashSet<K>,
 }
 
-impl<K: Copy + Eq> Batch<K> {
-    const fn new() -> Self {
-        Self { pending: Vec::new() }
+impl<K: Copy + Eq + Hash> Batch<K> {
+    fn new() -> Self {
+        Self { pending: Vec::new(), seen: HashSet::new() }
     }
 
     fn request(&mut self, key: K) {
-        if self.pending.len() < LIMIT && !self.pending.contains(&key) {
+        if self.seen.insert(key) {
             self.pending.push(key);
         }
     }
 
-    fn prepare(&mut self, mut attempt: impl FnMut(K) -> CaptionGlyph) {
-        let done = self.pending.iter().take(FILLS).take_while(|&&key| attempt(key) != CaptionGlyph::Busy).count();
+    fn merge(&mut self, other: Self) {
+        if self.seen.is_empty() {
+            *self = other;
+        } else {
+            for key in other.pending {
+                self.request(key);
+            }
+        }
+    }
+
+    // A missing face can leave the same unsupported key at the front on
+    // every probe. Resume only at a key the new probe actually requested.
+    fn resume(&mut self, key: K) {
+        if let Some(index) = self.pending.iter().position(|&k| k == key) {
+            self.pending.rotate_left(index);
+        }
+    }
+
+    fn prepare(&mut self, real: bool, mut time_left: impl FnMut() -> bool, mut attempt: impl FnMut(K) -> CaptionGlyph) {
+        let mut done = 0;
+        for &key in &self.pending {
+            // A slow frame must still advance real demand. A glyph is
+            // indivisible, but never start another one past the deadline.
+            if (!(real && done == 0) && !time_left()) || attempt(key) == CaptionGlyph::Busy {
+                break;
+            }
+            done += 1;
+        }
         self.pending.drain(..done);
     }
 }
@@ -72,7 +96,7 @@ struct Outstanding<K> {
     work: Batch<K>,
 }
 
-impl<K: Copy + Eq> Outstanding<K> {
+impl<K: Copy + Eq + Hash> Outstanding<K> {
     fn for_publication(last: Option<Self>, sequence: u64) -> Batch<K> {
         last.filter(|turn| turn.sequence.wrapping_add(1) == sequence).map_or_else(Batch::new, |turn| turn.work)
     }
@@ -82,6 +106,7 @@ thread_local! {
     // The editor hook cannot borrow the suspended caller's stack.
     static INPUT: Cell<Option<Batch<GlyphRequest>>> = const { Cell::new(None) };
     static OUTSTANDING: Cell<Option<Outstanding<GlyphRequest>>> = const { Cell::new(None) };
+    static RESUME: Cell<Option<(u64, GlyphRequest)>> = const { Cell::new(None) };
 }
 
 fn busy(sequence: u64) -> bool {
@@ -95,12 +120,10 @@ fn attempt(sequence: u64, key: GlyphRequest) -> CaptionGlyph {
     prepare_glyph(key, || busy(sequence))
 }
 
-fn report(missing: Vec<GlyphRequest>) {
-    if !missing.is_empty() {
+fn report(missing: Batch<GlyphRequest>) {
+    if !missing.pending.is_empty() {
         if let Some(mut work) = INPUT.take() {
-            for key in missing {
-                work.request(key);
-            }
+            work.merge(missing);
             INPUT.set(Some(work));
         }
     }
@@ -126,10 +149,13 @@ pub(super) fn interact<R>(sequence: u64, run: impl FnOnce() -> R) -> R {
     // Probe current demand again. A new hit must never queue behind a
     // previous hover. All event and control borrows end before preparation.
     OUTSTANDING.set(None);
+    let resume = RESUME.take();
     let result = run();
     if let Some(mut work) = INPUT.take() {
-        work.prepare(|key| attempt(sequence, key));
-        if !work.pending.is_empty() && staged::resource_frame_current(sequence) {
+        if let Some((_, key)) = resume.filter(|&(s, _)| s == sequence) {
+            work.resume(key);
+        }
+        if prepare_real(sequence, &mut work) {
             OUTSTANDING.set(Some(Outstanding { sequence, work }));
         }
     }
@@ -139,9 +165,23 @@ pub(super) fn interact<R>(sequence: u64, run: impl FnOnce() -> R) -> R {
 pub(super) fn reset() {
     INPUT.set(None);
     OUTSTANDING.set(None);
+    RESUME.set(None);
 }
 
-/// Give unserved real demand the first slots. Predictions are cheap to
+fn prepare_real(sequence: u64, work: &mut Batch<GlyphRequest>) -> bool {
+    if work.pending.is_empty() {
+        return false;
+    }
+    let until = super::TURN.with(|turn| turn.resource_deadline());
+    work.prepare(true, || Instant::now() < until, |key| attempt(sequence, key));
+    if let Some(&key) = work.pending.first().filter(|_| staged::resource_frame_current(sequence)) {
+        RESUME.set(Some((sequence, key)));
+        return true;
+    }
+    false
+}
+
+/// Give unserved real demand priority. Predictions are cheap to
 /// regenerate each publication, so discard any that do not fit this turn.
 pub(super) fn publish<'a>(
     m: &Memory,
@@ -151,15 +191,20 @@ pub(super) fn publish<'a>(
     font: impl FnOnce() -> Result<Option<usize>>,
 ) {
     let mut work = Outstanding::for_publication(OUTSTANDING.take(), sequence);
-    if busy(sequence) {
+    RESUME.set(None);
+    prepare_real(sequence, &mut work);
+    if !work.pending.is_empty() {
         return;
     }
-    if work.pending.len() < FILLS {
-        if let Err(error) = text::predict(m, flags, titles, font, &mut work) {
-            log_once!("drawing: GUI text prediction unavailable: {error}");
-        }
+    let until = super::TURN.with(|turn| turn.resource_deadline());
+    let time_left = || Instant::now() < until;
+    if !time_left() || busy(sequence) {
+        return;
     }
-    work.prepare(|key| attempt(sequence, key));
+    if let Err(error) = text::predict(m, flags, titles, font, &mut work, time_left) {
+        log_once!("drawing: GUI text prediction unavailable: {error}");
+    }
+    work.prepare(false, time_left, |key| attempt(sequence, key));
 }
 
 #[cfg(test)]
@@ -167,27 +212,85 @@ mod tests {
     use super::*;
 
     #[test]
-    fn real_misses_precede_predictions_with_one_budget_and_no_duplicates() {
+    fn one_turn_can_prepare_every_distinct_key_in_a_long_caption() {
         let mut work = Batch::new();
-        for key in [1, 1, 2, 3, 4, 5, 5, 6] {
+        for key in (0..256).cycle().take(300_000) {
             work.request(key);
         }
+        assert_eq!(work.pending.len(), 256);
         let mut attempted = Vec::new();
-        work.prepare(|key| {
-            attempted.push(key);
-            CaptionGlyph::Ready
-        });
-        assert_eq!(attempted, [1, 2, 3, 4]);
-        let mut publish = Outstanding::for_publication(Some(Outstanding { sequence: 11, work }), 12);
-        for key in [7, 6, 8, 9] {
-            publish.request(key);
+        work.prepare(
+            true,
+            || true,
+            |key| {
+                attempted.push(key);
+                CaptionGlyph::Ready
+            },
+        );
+        assert!(attempted.into_iter().eq(0..256));
+        assert!(work.pending.is_empty());
+    }
+
+    #[test]
+    fn real_misses_precede_predictions_and_elapsed_time_decides_where_to_stop() {
+        let mut work = Batch::new();
+        for key in 0..40 {
+            work.request(key);
         }
-        publish.prepare(|key| {
+        let clock = Cell::new(0);
+        let mut attempted = Vec::new();
+        let mut attempt = |key| {
             attempted.push(key);
+            clock.set(clock.get() + if key == 10 { 5 } else { 1 });
             CaptionGlyph::Ready
-        });
-        assert_eq!(attempted, [1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(publish.pending, [9]);
+        };
+        work.prepare(true, || clock.get() < 12, &mut attempt);
+        assert_eq!(work.pending[0], 11);
+        let mut publish = Outstanding::for_publication(Some(Outstanding { sequence: 11, work }), 12);
+        publish.prepare(true, || clock.get() < 45, &mut attempt);
+        let mut predictions = Batch::new();
+        for key in [3, 39, 40, 41] {
+            predictions.request(key);
+        }
+        publish.merge(predictions);
+        publish.prepare(false, || clock.get() < 45, &mut attempt);
+        assert!(attempted.into_iter().eq(0..41));
+        assert_eq!(publish.pending, [41]);
+    }
+
+    #[test]
+    fn a_late_turn_advances_only_real_demand_and_skips_repeated_missing_faces() {
+        let probe = |keys| {
+            let mut work = Batch::new();
+            for key in keys {
+                work.request(key);
+            }
+            work
+        };
+        let mut work = probe([1, 2, 3]);
+        work.prepare(
+            true,
+            || false,
+            |key| {
+                assert_eq!(key, 1);
+                CaptionGlyph::Unsupported
+            },
+        );
+        let resume = work.pending[0];
+        let mut fresh = probe([1, 2, 3]);
+        fresh.resume(resume);
+        fresh.prepare(
+            true,
+            || false,
+            |key| {
+                assert_eq!(key, 2);
+                CaptionGlyph::Ready
+            },
+        );
+        let mut different = probe([4, 5, 6]);
+        different.resume(resume);
+        different.prepare(false, || false, |_| panic!("no time for predictions"));
+        assert_eq!(different.pending, [4, 5, 6]);
     }
 
     #[test]
@@ -196,16 +299,19 @@ mod tests {
         for key in 0..100 {
             work.request(key);
         }
-        assert_eq!(work.pending.len(), LIMIT);
         let mut attempted = Vec::new();
-        work.prepare(|key| {
-            attempted.push(key);
-            if key == 1 {
-                CaptionGlyph::Busy
-            } else {
-                CaptionGlyph::InvalidFont
-            }
-        });
+        work.prepare(
+            true,
+            || true,
+            |key| {
+                attempted.push(key);
+                if key == 1 {
+                    CaptionGlyph::Busy
+                } else {
+                    CaptionGlyph::InvalidFont
+                }
+            },
+        );
         assert_eq!(attempted, [0, 1]);
         assert_eq!(work.pending[0], 1);
         let next = Outstanding::for_publication(Some(Outstanding { sequence: 11, work }), 13);

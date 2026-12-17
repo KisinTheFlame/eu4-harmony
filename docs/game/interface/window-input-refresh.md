@@ -36,12 +36,18 @@ The pass uses the current cursor scaled by `scene+0x4d8/+0x4dc` and truncated to
 
 The scene supplies the country values and banner strings that require world access. Managed buttons and list rows supply their own saved text. The OS main thread checks the current native controls, fonts, flag atlas and sprites under the presentation lock. The [resource checks](../../../core/render/src/drawing/resources.rs) can report missing system font glyphs. They cannot call a tooltip provider, look up a country or load a missing texture. An unsupported operation stays with the ordinary game update.
 
-The main thread can [prepare glyphs](font-textures.md#preparing-glyphs-for-local-input) at two points. Each pass tries at most four distinct combinations of font generation and character.
+Requests retain only a font generation and Unicode scalar. The main thread keeps each pair once, in order of first use. It can [prepare glyphs](font-textures.md#preparing-glyphs-for-local-input) at two points.
 
-- During local input, wheel steps, a captured scrollbar and the [selected tooltip](panel-entry-text.md#displaying-copied-content-during-a-day) share one allowance. A wheel candidate that missed the hit test can still affect propagation, so Harmony checks it without requesting glyphs. Preparation starts after the input call returns and releases its candidates, provided the same scene is still current.
-- At [scene publication](../../../core/render/src/drawing/staged.rs), pending requests from the immediately preceding scene take priority over predictions from visible [banner titles](alerts.md#banner-tooltips). The starting title rotates and the scan covers at most 1 KiB of main text. Delayed text enters through actual tooltip selection. Predictions expire at the end of this pass.
+- During local input, wheel steps, a captured scrollbar and the [selected tooltip](panel-entry-text.md#displaying-copied-content-during-a-day) contribute to the same list. A wheel candidate that missed the hit test can still affect propagation, so Harmony checks it without requesting glyphs. Preparation starts after the input call returns and releases its candidates, provided the same scene is still current.
+- At [scene publication](../../../core/render/src/drawing/staged.rs), Harmony first tries any requests left from the immediately preceding scene. They expire after this pass.
 
-Up to eight distinct requests can wait. A busy resource stops the pass at that request. Unsupported characters and retired fonts are skipped. A new input turn replaces outstanding demand with what the controls need now. A reset discards it. No request holds a native pointer, an input event or a tooltip string. Preparing a glyph never authorizes a later layout by itself.
+Each input turn replaces outstanding requests with current demand. If the same scene still needs the first unserved glyph, preparation resumes there and wraps around the new list. This lets later characters get a turn even when the system has no font for the first one. A reset clears both the requests and the starting position.
+
+After serving actual demand, publication can use spare time to predict glyphs for visible [banner titles](alerts.md#banner-tooltips). The starting title rotates. To bound temporary storage, the [prediction scan](../../../core/render/src/drawing/resources/text.rs) takes at most 1 KiB of main text in total, skipping titles that do not fit whole. Predictions expire at the end of this pass. Actual tooltip selection can request glyphs for a longer title and its delayed text.
+
+The [scheduler](../../../core/render/src/drawing/schedule.rs) sets the deadline for glyph preparation once per turn, before input or native updates. The [pacing policy](../../../core/render/src/drawing/pacing.rs) uses the next display deadline within one frame interval. With unlimited drawing it uses one display refresh interval from the start of the turn. In either case the deadline falls within 8 ms of the start to preserve drag responsiveness. An active drag can impose an earlier deadline.
+
+Harmony checks the time between glyphs and between predicted titles. It lets a glyph in progress finish. Even if the deadline has already passed, the first request from actual input gets one attempt. Predictions get no such exception. A full device queue, a busy resource or a change of scene stops preparation even on the first request. Harmony skips unsupported characters and retired fonts. A later layout still requires a fresh resource check.
 
 ### Scrolling
 

@@ -1,7 +1,7 @@
 //! The editor and the caption compositor both fit formatted game text.
 //! A button's composition can disable formatting even though fitting cannot.
 //! Never infer support for an editor code from the button path or vice versa.
-use super::{flags, report, Batch, Readiness, FILLS, LIMIT};
+use super::{flags, report, Batch, Readiness};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{game_text, memory::Memory, objects::TextTexture, points::Point};
 use eu4_harmony_core_text::unicode::{caption_bytes, caption_font, caption_glyphs, CaptionGlyph, GlyphRequest};
@@ -53,7 +53,7 @@ fn inspect(
     font: usize,
     layout: Layout,
     text: &[u8],
-    missing: &mut Vec<GlyphRequest>,
+    missing: &mut Batch<GlyphRequest>,
     mut flag: impl FnMut([u8; 3]) -> Result<bool>,
 ) -> Result<Readiness> {
     if layout != Layout::Editor && text.is_empty() {
@@ -93,17 +93,11 @@ fn inspect(
     // The only accepted single-byte non-ASCII token is the color marker.
     // Inspect the other characters under a single try-read of the font.
     let scalars = game_text::chars(text).filter_map(|(c, span)| (span.len() > 1).then_some(c));
-    Ok(
-        match caption_glyphs(font, scalars, |key| {
-            if missing.len() < LIMIT && !missing.contains(&key) {
-                missing.push(key);
-            }
-        }) {
-            CaptionGlyph::Ready => Readiness::Ready,
-            CaptionGlyph::Busy | CaptionGlyph::Missing => Readiness::Pending,
-            CaptionGlyph::InvalidFont | CaptionGlyph::Unsupported => Readiness::Native,
-        },
-    )
+    Ok(match caption_glyphs(font, scalars, |key| missing.request(key)) {
+        CaptionGlyph::Ready => Readiness::Ready,
+        CaptionGlyph::Busy | CaptionGlyph::Missing => Readiness::Pending,
+        CaptionGlyph::InvalidFont | CaptionGlyph::Unsupported => Readiness::Native,
+    })
 }
 
 /// Check every key before layout, even those fitting might elide. Keep a
@@ -117,7 +111,7 @@ pub fn caption(m: &Memory, node: usize) -> Result<Readiness> {
     let Some(label) = caption_bytes(m, node + TextTexture::LABEL, &mut text)? else { return Ok(Readiness::Native) };
     let Some(font) = caption_font(m, graphics, node + TextTexture::FONT_NAME)? else { return Ok(Readiness::Native) };
     let formatted = m.u8(node + TextTexture::FORMATTING)? != 0;
-    let mut missing = Vec::new();
+    let mut missing = Batch::new();
     let status = inspect(m, font, Layout::Button { formatted }, label, &mut missing, |tag| flags::caption_flag_ready(m, font, tag))?;
     if status == Readiness::Pending {
         report(missing);
@@ -128,7 +122,7 @@ pub fn caption(m: &Memory, node: usize) -> Result<Readiness> {
 /// Only report from the selected-text hook. When Show can also recompose
 /// the hidden label, a native-only token in either string rules out both.
 pub(in crate::drawing) fn tooltip(m: &Memory, font: usize, selected: &[u8], hidden: Option<&[u8]>) -> Result<Readiness> {
-    let mut missing = Vec::new();
+    let mut missing = Batch::new();
     let mut status = Readiness::Ready;
     for bytes in std::iter::once(selected).chain(hidden) {
         match inspect(m, font, Layout::Editor, bytes, &mut missing, |tag| flags::caption_flag_ready(m, font, tag))? {
@@ -147,28 +141,28 @@ pub(super) fn predict<'a>(
     titles: impl Iterator<Item = &'a [u8]>,
     font: impl FnOnce() -> Result<Option<usize>>,
     work: &mut Batch<GlyphRequest>,
+    time_left: impl Fn() -> bool,
 ) -> Result<()> {
     let mut remaining = 1024usize;
     let mut labels = titles
+        .take_while(|_| time_left())
         .filter(|label| {
             let Some(left) = remaining.checked_sub(label.len()) else { return false };
             remaining = left;
             !label.is_ascii()
         })
         .peekable();
-    if labels.peek().is_none() {
+    if labels.peek().is_none() || !time_left() {
         return Ok(());
     }
     let Some(font) = font()? else { return Ok(()) };
     for label in labels {
-        let mut missing = Vec::new();
+        if !time_left() {
+            break;
+        }
+        let mut missing = Batch::new();
         if inspect(m, font, Layout::Editor, label, &mut missing, |tag| flags.caption_flag_ready(m, font, tag))? == Readiness::Pending {
-            for key in missing {
-                work.request(key);
-            }
-            if work.pending.len() >= FILLS {
-                break;
-            }
+            work.merge(missing);
         }
     }
     Ok(())
@@ -188,8 +182,9 @@ mod tests {
         let oversized = [b'x'; 1025];
         let chinese = "中".as_bytes();
         let labels = [whole.as_slice(), chinese];
-        predict(&m, &flags, labels.into_iter(), || panic!("past the scan limit"), &mut work).unwrap();
+        predict(&m, &flags, labels.into_iter(), || panic!("past the scan limit"), &mut work, || true).unwrap();
         let labels = [oversized.as_slice(), chinese, chinese];
+        predict(&m, &flags, labels.into_iter(), || panic!("past the deadline"), &mut work, || false).unwrap();
         let mut lookups = 0;
         predict(
             &m,
@@ -200,6 +195,7 @@ mod tests {
                 Ok(None)
             },
             &mut work,
+            || true,
         )
         .unwrap();
         assert_eq!(lookups, 1);
@@ -211,7 +207,7 @@ mod tests {
         let m = Memory { base: 0 };
         let font = Object::new(FONT_COLORS + 256 * COLOR_SIZE);
         let check = |label: &str| {
-            inspect(&m, font.at(), Layout::Editor, &game_text::from_str(label), &mut Vec::new(), |tag| Ok(matches!(&tag, b"ENG" | b"C00"))).unwrap().ready()
+            inspect(&m, font.at(), Layout::Editor, &game_text::from_str(label), &mut Batch::new(), |tag| Ok(matches!(&tag, b"ENG" | b"C00"))).unwrap().ready()
         };
         for text in ["", "§YYou have a free Advisor Slot§!", "§R-1.5%§!\n§G+2§!", "§W@ENG@C00§!"] {
             assert!(check(text), "{text:?}");
@@ -224,7 +220,7 @@ mod tests {
     #[test]
     fn flags_are_exact_three_byte_keys_between_whole_plain_runs() {
         let m = Memory { base: 0 };
-        let supported = |s: &[u8], formatted: bool| inspect(&m, 0, Layout::Button { formatted }, s, &mut Vec::new(), known).unwrap().ready();
+        let supported = |s: &[u8], formatted: bool| inspect(&m, 0, Layout::Button { formatted }, s, &mut Batch::new(), known).unwrap().ready();
         fn known(letters: [u8; 3]) -> Result<bool> {
             Ok(matches!(&letters, b"ENG" | b"C00" | b"k_s"))
         }

@@ -145,6 +145,7 @@ pub(super) struct Scheduler {
     receipt: Cell<Option<Session>>,
     reserved_for_native: Cell<bool>,
     pacing: RefCell<InputPacingPolicy>,
+    resource_deadline: Cell<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -171,8 +172,14 @@ impl Scheduler {
             receipt: Cell::new(None),
             reserved_for_native: Cell::new(false),
             pacing: RefCell::new(InputPacingPolicy::new(now)),
+            resource_deadline: Cell::new(now),
         }
     }
+
+    pub(super) fn resource_deadline(&self) -> Instant {
+        self.resource_deadline.get()
+    }
+
     /// Classifies one forwarded game-bound Win32 message and returns what
     /// cooperative mid-day L2 yield (if any) should be requested.
     pub(super) fn on_forwarded_input(&self, mut input: ForwardedInput) -> L2Request {
@@ -190,6 +197,7 @@ impl Scheduler {
             return;
         }
         let _reset = Reset(self);
+        self.resource_deadline.set(self.pacing.borrow_mut().resource_deadline(config.chosen_limit(), host.now(), || host.display_refresh_rate()));
         let submitted = host.submitted();
         match host.poll_world(!host.staged_active()) {
             Access::Normal(receipt) => host.with_presentation_lock(|h| self.normal(h, config, idler, receipt)),

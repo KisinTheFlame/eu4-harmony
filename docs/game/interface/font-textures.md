@@ -131,7 +131,9 @@ The [local input pass](window-input-refresh.md#resources-for-local-input) checks
 
 [Preparation](../../../core/text/src/unicode/fill.rs) checks the generation and page identity again and uses nonblocking access to the page and font tables. It needs a published page, a recording device and room in the command stream. Contention or lack of page space can defer the work. The ordinary page growth rules apply. A failed write before submission undoes the placement. If the page accepts the glyph but the font table is busy, a retry can reuse its placement.
 
-A glyph can already have coordinates while its pixels are still queued. The [page](../../../core/text/src/unicode/font_device.rs) tracks up to 64 pending caption uploads by position across all fonts that share it. Local composition declines a glyph at a pending position until `UpdateSurface` succeeds. A [canceled command](../../../core/render/src/d3d9/fonts.rs) or failed copy keeps the position pending through the [page writer's retry](#threads). Growth preserves the list. A newly created page starts a fresh list even if its address is reused.
+A glyph can already have coordinates while its pixels are still queued. The [page](../../../core/text/src/unicode/font_device.rs) tracks pending caption uploads by position across all fonts that share it. Each position can have only one pending write. The shared 64 MiB limit on outstanding font writes bounds these uploads without a separate count per page.
+
+Local composition declines a glyph at a pending position until `UpdateSurface` succeeds. A [canceled command](../../../core/render/src/d3d9/fonts.rs) or failed copy keeps both the position and the byte charge through the [page writer's retry](#threads). Growth preserves the set of pending positions. The page releases the set's storage when the last copy succeeds. A new page starts with an empty set even if it reuses an old address.
 
 ## Native texture formats and map-page appearance
 

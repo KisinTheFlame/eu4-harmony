@@ -1,6 +1,7 @@
 //! The renderer records writes to published font pages in the same order as
 //! the draws using them. Private pages still get immediate upload results:
 //! the font loader can roll back before replacing the game's bitmap page.
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use windows::core::Result;
@@ -135,19 +136,16 @@ impl Pixels {
 #[derive(Default)]
 pub(super) struct Captions {
     active: AtomicBool,
-    pending: Mutex<Vec<Slot>>,
+    pending: Mutex<HashSet<Slot>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Slot {
     x: u32,
     y: u32,
 }
 
 impl Captions {
-    // Leave room for several batches, even if the device stops replaying.
-    const LIMIT: usize = 64;
-
     /// Take at most one lock per caption and none on an idle page.
     pub fn pending(&self) -> Option<impl Fn(&super::glyphs::Glyph) -> bool + '_> {
         let slots = if self.active.load(Ordering::Acquire) { Some(self.pending.try_lock().ok()?) } else { None };
@@ -209,10 +207,11 @@ impl Upload {
     /// the placement. The same pending write survives cancellation and retry.
     pub(super) fn for_caption(mut self, page: &Arc<Captions>) -> eu4_harmony_core_base::Result<Self> {
         let mut slots = page.pending.try_lock().map_err(|_| "caption uploads busy")?;
-        if slots.len() >= Captions::LIMIT {
-            return Err("too many pending caption uploads".into());
+        // Every occupied position has a live, byte-charged Pending until
+        // success or page destruction, including across canceled batches.
+        if !slots.insert(Slot { x: self.pixels().x, y: self.pixels().y }) {
+            return Err("caption position already pending".into());
         }
-        slots.push(Slot { x: self.pixels().x, y: self.pixels().y });
         page.active.store(true, Ordering::Release);
         self.pending.1 = Some(Arc::downgrade(page));
         Ok(self)
@@ -222,8 +221,11 @@ impl Upload {
         let Some(page) = self.pending.1.as_ref().and_then(Weak::upgrade) else { return };
         let mut slots = page.pending.lock().unwrap_or_else(|e| e.into_inner());
         let slot = Slot { x: self.pixels().x, y: self.pixels().y };
-        slots.retain(|&s| s != slot);
-        page.active.store(!slots.is_empty(), Ordering::Release);
+        slots.remove(&slot);
+        if slots.is_empty() {
+            *slots = HashSet::new();
+            page.active.store(false, Ordering::Release);
+        }
     }
 
     pub fn bytes(&self) -> usize {
@@ -327,14 +329,23 @@ mod tests {
         assert!(!page.pending().unwrap()(&glyph));
         assert!(replacement.pending().unwrap()(&glyph));
         let mut queued = vec![next];
-        for x in 2..=Captions::LIMIT as u32 {
+        for x in 2..=256 {
             queued.push(reserve(&replacement, x).unwrap());
         }
-        assert!(reserve(&replacement, 100).is_err());
+        let charged = RESERVED.load(Ordering::Relaxed);
+        assert!(reserve(&replacement, 1).is_err());
+        assert_eq!(RESERVED.load(Ordering::Relaxed), charged);
+        queued.pop().unwrap().failed();
+        let last = super::super::glyphs::Glyph { x: 256, ..glyph };
         for upload in queued {
             upload.succeeded();
         }
+        assert!(!replacement.pending().unwrap()(&glyph));
+        assert!(replacement.pending().unwrap()(&last));
+        assert!(retries_due());
+        failures.take().next().unwrap().succeeded();
         assert!(!replacement.active.load(Ordering::Acquire));
+        assert_eq!(replacement.pending.lock().unwrap().capacity(), 0);
         assert_eq!(RESERVED.load(Ordering::Relaxed), 0);
     }
 }

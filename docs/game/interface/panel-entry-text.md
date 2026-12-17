@@ -59,7 +59,9 @@ For the [local GUI counter](../../dev-tools.md#performance-windows), a newly sho
 
 The [resource checks](../../../core/render/src/drawing/tooltip/readiness.rs) verify the owner (`0x1d83788` at `0x14147a6`), holder (`0x1d99230` at `0x15a0d50`) and text node reached through `holder+0xd0`. Construction sets `node+0x118` at `0x15a10b6`, but `0x1414de9` clears this hit target. The holder looks up its font at `0x15a1166` and keeps it at `+0x1e8`. Showing and hiding the holder (`0x15a1580` and `0x15a15a0`) also activate or release its text node (`0x1d933b0`). The show path at `0x1550b43` can recompose the saved `+0x230` text when `+0x2d8` is set, even if the new tooltip required no layout. Both the saved and supplied text matter for resource checks.
 
-The [resource pass](window-input-refresh.md#resources-for-local-input) can anticipate visible banner titles. Only the game's clock selects the text to display, including any delayed portion. A check at `0x1415d40` can report missing system font glyphs for preparation after the native call returns. It never reenters the update to display them. The next eligible pass checks the hit, the game's selection and the resources again.
+The [resource pass](window-input-refresh.md#resources-for-local-input) can anticipate visible banner titles. The game still decides when to include delayed text. At `0x1415d40` the local check can request missing system font glyphs for the entire selection and any saved text that showing the holder could recompose. Unsupported formatting in either string rules out requests for both.
+
+Preparation starts after the input call returns. Reaching the deadline can defer more glyphs. It never shortens the text passed to the game's [layout code](#tooltip-line-breaks-and-inline-formatting). An upload cannot resume a deferred layout or reenter the tooltip update. The next eligible pass checks the hit, selection and resources again.
 
 ### Tooltip line breaks and inline formatting
 

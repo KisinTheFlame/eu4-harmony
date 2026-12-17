@@ -328,6 +328,25 @@ impl InputPacingPolicy {
         self.last_drag_l2.map(|last| last + L2_DRAG_YIELD_INTERVAL)
     }
 
+    /// Take one reading before input or native work starts. An idle wait
+    /// can end right at next_l1, so align a new turn to the same cadence as
+    /// note_presented. An uncapped turn has no wait: use the display rate
+    /// for optional work only. Never occupy the presentation lock for a
+    /// whole slow frame at the expense of the shortest input yield.
+    pub(super) fn resource_deadline(&mut self, chosen: u32, started: Instant, query_display: impl FnOnce() -> u32) -> Instant {
+        let (_, rate) = self.refresh_display_rate(chosen, started, query_display);
+        let interval = Duration::from_secs_f64(1.0 / rate.max(1) as f64);
+        let until = if chosen == UNLIMITED {
+            started + interval
+        } else if self.next_l1 > started {
+            self.next_l1.min(started + interval)
+        } else {
+            advance_next_l1(self.next_l1, started, started, interval)
+        };
+        let until = until.min(started + L2_DRAG_YIELD_INTERVAL);
+        self.active_drag_deadline().map_or(until, |drag| until.min(drag))
+    }
+
     fn refresh_display_rate(&mut self, chosen: u32, now: Instant, query_display: impl FnOnce() -> u32) -> (u32, u32) {
         if (chosen == 0 || chosen == UNLIMITED) && self.display_checked.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1)) {
             self.display_rate = query_display();
@@ -764,6 +783,23 @@ mod tests {
         assert_eq!(policy.plan_wait(60, full_start + Duration::from_millis(3), true, true, false, || 60).0, WaitPlan::SkipDraw);
         assert_eq!(policy.plan_wait(60, full_start + Duration::from_millis(3), false, false, false, || 60).0, WaitPlan::SkipDraw);
         assert_eq!(policy.plan_wait(UNLIMITED, full_start + Duration::from_millis(3), true, false, false, || 60).0, WaitPlan::DrawNow);
+    }
+
+    #[test]
+    fn optional_work_shares_the_visual_clock_without_advancing_it() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut policy = InputPacingPolicy::new(start);
+        assert_eq!(policy.resource_deadline(24, start, || unreachable!()), start + L2_DRAG_YIELD_INTERVAL);
+        policy.note_presented(100, start, start + ms(2), false, || unreachable!());
+        assert_eq!(policy.resource_deadline(100, start + ms(7), || unreachable!()), start + ms(10));
+        assert_eq!(policy.resource_deadline(100, start + ms(18), || unreachable!()), start + ms(20));
+        assert_eq!(policy.next_l1, start + ms(10));
+        let resumed = start + ms(100);
+        assert_eq!(policy.resource_deadline(UNLIMITED, resumed, || 200), resumed + ms(5));
+        policy.last_drag_l2 = Some(resumed);
+        assert_eq!(policy.resource_deadline(UNLIMITED, resumed + ms(6), || unreachable!()), resumed + L2_DRAG_YIELD_INTERVAL);
+        assert_eq!(policy.resource_deadline(UNLIMITED, resumed + ms(9), || unreachable!()), resumed + L2_DRAG_YIELD_INTERVAL);
     }
 
     #[test]
