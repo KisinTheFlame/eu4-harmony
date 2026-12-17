@@ -49,6 +49,63 @@ culture pointers to its cache. Only changed lists save the scroll
 position, clear the control, create rows with `0xf2e010`, apply the current
 sort through `0xf3e530`, restore scrolling and copy the new cache.
 
+## Ordinary row development
+
+The government update at `0xf35910` walks the existing accepted and other
+rows **before** reconciling the page tag. The loops at `0xf35c60` and
+`0xf35c90` call slot `+0x40` of each row (vtable `0x1d419c0`), returning to
+`0xf35c69` and `0xf35c99`. A rebuild can later create rows for a different
+country. The constructor calls the same update directly at `0xf2e864` and
+resumes at `0xf2e869`.
+
+That row update, `0xf2eb00`, resolves the player, or the valid country in
+view while observing. At `0xf2eb51` it indexes the country table and keeps
+the result in RSI. At `0xf2eb6b` it takes two output addresses in the row
+(RDI). At `0xf2eb73` it loads the row's culture pointer
+from `+0x58`. The call at `0xf2eb7a` passes the country, the culture, the
+whole development slot at `+0x60` and the share slot at `+0x64` to `0x2fcfa0`.
+The row resumes at `0xf2eb7f` with the `dev` text
+lookup. It formats the share as an integer percentage and refreshes the
+three buttons. The sort and the controls keep using the original row.
+
+The calculation at `0x2fcfa0` clears both outputs and at `0x2fcfc7`
+reads the country's **owned province IDs** at `+0x1338` (count `+0x1344`).
+At `0x2fcfe2` each ID indexes the world's province array at `+0x1ca8`
+with stride `0x2e10`. A province contributes only when its
+[state pointer](../provinces/provinces.md#state-or-territory-area-and-state-edict)
+at `+0x2e0` is non-null. At `0x2fd020` the game starts the three calls for
+base tax (`0xa0d6b0`), production (`0xa0dff0`) and manpower (`0xa0db50`).
+Each receives the province, an output pointer, 1 and a null explanation.
+This path reads the province's owner and includes that owner's tribal
+development in its capital, truncating each bonus toward zero to whole
+points before addition. It writes the result in thousandths through the
+output pointer and returns that pointer.
+
+At `0x2fd0a4` the three-part sum goes into the country total and, when
+the province culture at `+0x440` matches, into the share slot. All additions
+wrap at 32 bits. If the total is zero, the whole slot stays zero and the
+share slot retains the matching sum. Otherwise the whole value is the
+signed matching sum divided by 1000. The share is that sum multiplied by
+1000 in signed 64 bits and divided by the signed country total, truncated
+toward zero and stored as the low 32 bits.
+
+[Harmony](../../../core/render/src/drawing/ui/culture/development.rs)
+samples these three getters once per contributing province on the first
+row of each walk. The two existing lists share a walk. Construction gets
+a fresh walk after the ordinary list inputs have been installed. Either
+walk can be empty. The [row calculation](../../../core/render/src/drawing/ui/culture/rows.rs)
+uses copied values and dense culture ordinals. The address lookup lasts
+only for the scheduled page update. An unexpected caller, a changed
+country, a nested page update or an expired refresh discards the walk.
+Developer builds compare both outputs with the original for every row
+before writing them.
+
+This covers the row's own calculation. Other calls to `0x2fcfa0` still
+run, including the primary culture check at `0x2fa425` and the government
+tooltip at `0xf3ba40`. The promote check at `0x2fae60` has its own province
+walk. The select, promote and demote clicks at `0xf2fcf0`, `0xf30020` and
+`0xf30350` still build their [confirmation dialogs](../countries/power-spending.md#cultures).
+
 ## Assimilation view
 
 The interface build at `0x81af10` calls the page factory at `0x81bc9d`.

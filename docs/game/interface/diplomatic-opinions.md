@@ -74,19 +74,25 @@ the previous links and tail with `0x42a2e0`. The refresh restores the
 scroll position and invokes native list layout and window updates.
 
 Clicking a row reaches `0xef4550`, which reads the candidate and jumps
-to `0xf01870`. Hover at `0xef4560` calls `0xe1acc0` for highlighting
-and may request a fresh breakdown from `0x383860`. These paths can affect
-the world and must stay with native input processing.
+to `0xf01870`. Selection checks the viewer's relationship and discovery
+of the capital. It can switch tabs, play a sound and change the map.
+Hover at `0xef4560` calls `0xe1acc0` for highlighting before testing
+which column was hit. Even the name gets this effect. The two opinion
+columns call `0x383860` in opposite directions. A fresh breakdown can
+[post a command to correct the cache](../diplomacy/diplomacy.md).
+These paths stay with native input processing.
 
 ## Ownership in Harmony
 
-At each refresh the OS main thread reads the target, normalized query
-and filter. It samples discovery, localized names, filter records and
-both opinion values again, even within the same frame. Only filter 3
-requires a separate military access check for each eligible country.
+At each [scheduled refresh](frame-lifecycle.md#page-values-during-a-native-refresh)
+the OS main thread reads the target, normalized query and filter. It
+samples discovery, localized names, filter records and both opinion
+values again, even within the same frame. The selected country's
+opinion vector supplies one whole column. Only filter 3 requires a
+separate military access check for each eligible country.
 
 The [main thread](../../../core/render/src/drawing/ui/opinions/native.rs)
-reuses the last [country table](../../../core/render/src/drawing/ui/opinions.rs)
+reuses the last [country table](../../../core/render/src/drawing/ui/opinions/rows.rs)
 only when the fresh country data matches. The table holds search keys,
 filter membership, formatted columns and sort ranks. An edit or filter
 change can reuse the table while computing a new selection, including
@@ -109,6 +115,17 @@ When the country index changes, `0xef3dd3` can copy the sampled display
 name through `0x152ad90`, bypassing the second lookup at `0xef3dd9`.
 The copy uses the original bytes before search normalization. Native flag
 and button binding resumes at `0xef3df5`.
+
+The stores at `0xef3ed7` update both tags on every bind. The first
+lookup at `0xef3f0d` reads the candidate's opinion vector bounds
+(`+0x2380/+0x2388`) to test the selected country's index. At `0xef41da`
+the game caches the first changed value from R12D, reloads both row
+tags and looks up the second value. If the first text setter interrupts
+the refresh, Harmony resumes at that store with RBX set to the native
+string scan's initial -1. This keeps the first text and cache together
+and leaves the second lookup to the game. The last changed column always
+resumes at the game's store from R14D at `0xef44ba`. Both button updates
+still run at `0xef44c1`.
 
 The main thread binds the controls, picks the live sort and direction
 and fills each tie range in incoming chain order. It checks the entire

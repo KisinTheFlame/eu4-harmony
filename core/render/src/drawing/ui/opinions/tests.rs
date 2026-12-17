@@ -1,8 +1,14 @@
-use super::super::*;
-use super::{select_rows, Page, Refresh, Step, FROM_TARGET, ROW_COUNTRY, ROW_INTERFACE, ROW_TARGET, TOWARDS_TARGET};
-use eu4_harmony_core_native::memory::Memory;
+use super::*;
 
-fn tag(i: u64) -> Tag {
+fn select_rows(page: &Page<Request, Selection>, input: Input, filter: Filter, query: Vec<u8>) -> Option<Binding> {
+    Sample { input, filter }.select(page, || true, query)
+}
+
+fn pair(target: Tag, country: Tag) -> Pair {
+    Pair { target, country }
+}
+
+pub(in crate::drawing::ui::opinions) fn tag(i: u64) -> Tag {
     Tag((i << 32) | 0x0100_0000_0000_0000)
 }
 
@@ -104,63 +110,31 @@ fn signed_opinion_text_uses_native_color_and_sign() {
 }
 
 #[test]
-fn validates_every_native_row_before_reordering_any_links() {
-    let m = Memory { base: 0 };
-    let selection = Arc::new(Selection::new(table(), &Filter::Human, b""));
-    let refresh = Refresh { selection, next: 5, applied: 2 };
-    let mut rows = [[0u8; 0x158]; 2];
-    let mut nodes = [[0usize; 3]; 2];
-    for (i, slot) in refresh.selection.table.input.countries[2..4].iter().enumerate() {
-        let row = refresh.selection.table.rows[2 + i].as_ref().unwrap();
-        rows[i][ROW_TARGET..ROW_TARGET + 8].copy_from_slice(&tag(9).0.to_le_bytes());
-        rows[i][ROW_COUNTRY..ROW_COUNTRY + 8].copy_from_slice(&slot.tag.0.to_le_bytes());
-        rows[i][TOWARDS_TARGET..TOWARDS_TARGET + 4].copy_from_slice(&row.towards_target.value.to_le_bytes());
-        rows[i][FROM_TARGET..FROM_TARGET + 4].copy_from_slice(&row.from_target.value.to_le_bytes());
-        nodes[i][0] = rows[i].as_ptr() as usize + ROW_INTERFACE;
-    }
-    let first = nodes[0].as_ptr() as usize;
-    let last = nodes[1].as_ptr() as usize;
-    nodes[0][2] = last;
-    let head = std::ptr::from_ref(&first) as usize;
-    assert_eq!(refresh.ordered_nodes(&m, head, 1, true), Some(vec![last, first]));
-    rows[1][ROW_COUNTRY] ^= 1;
-    assert!(refresh.ordered_nodes(&m, head, 1, true).is_none());
-    assert_eq!(nodes[0][2], last);
-    rows[1][ROW_COUNTRY] ^= 1;
-    nodes[1][2] = first;
-    assert!(refresh.ordered_nodes(&m, head, 1, true).is_none());
-    nodes[0][2] = 0;
-    let reversed = std::ptr::from_ref(&last) as usize;
-    // The names tie. The sort chain, not the country table, decides.
-    assert_eq!(refresh.ordered_nodes(&m, reversed, 0, false), Some(vec![last, first]));
-    assert_eq!(refresh.ordered_nodes(&m, reversed, 0, true), Some(vec![last, first]));
-    assert_eq!(refresh.ordered_nodes(&m, reversed, 1, false), Some(vec![first, last]));
-    std::hint::black_box((rows, nodes));
-}
-
-#[test]
 fn the_selection_drives_binding_and_leaves_the_native_cursor_at_the_first_unprocessed_country() {
-    let mut refresh = select_rows(&Page::new(), || true, input(), Filter::Human, Vec::new()).unwrap();
+    let mut refresh = select_rows(&Page::new(), input(), Filter::Human, Vec::new()).unwrap();
     assert_eq!(refresh.advance(tag(7), tag(9), 5), Some(Step::Bind { skip: 2, country: tag(2) }));
-    assert_eq!(refresh.binding(tag(9), tag(2)), Some(2));
-    assert_eq!(refresh.binding(tag(9), tag(3)), None);
-    assert_eq!(refresh.binding(tag(9), Tag(tag(2).0 | 1)), None);
-    assert_eq!(refresh.binding(tag(5), tag(2)), None);
+    assert_eq!(refresh.name(pair(tag(9), tag(2))), Some(b"Alpha".as_slice()));
+    assert_eq!(refresh.name(pair(tag(9), tag(3))), None);
+    assert_eq!(refresh.name(pair(tag(9), Tag(tag(2).0 | 1))), None);
+    assert_eq!(refresh.name(pair(tag(5), tag(2))), None);
     assert_eq!(refresh.next, 3);
     assert_eq!(refresh.advance(tag(7), tag(9), 2), None);
-    refresh.applied += 1;
+    let columns = refresh.columns(pair(tag(9), tag(2))).unwrap();
+    assert_eq!(columns.towards.text(), b"\xa7G+10");
+    assert_eq!(columns.from.text(), b"\xa7G+17");
+    assert!(refresh.columns(pair(tag(9), tag(2))).is_none());
     assert_eq!(refresh.advance(tag(7), tag(9), 2), Some(Step::Bind { skip: 0, country: tag(3) }));
-    refresh.applied += 1;
+    refresh.columns(pair(tag(9), tag(3))).unwrap();
     assert_eq!(refresh.advance(tag(7), tag(9), 1), Some(Step::Done));
     assert_eq!(refresh.next, 5);
-    let mut none = select_rows(&Page::new(), || true, input(), Filter::Neighbors, b"alp".to_vec()).unwrap();
+    let mut none = select_rows(&Page::new(), input(), Filter::Neighbors, b"alp".to_vec()).unwrap();
     assert_eq!(none.advance(tag(7), tag(9), 5), Some(Step::Done));
     assert_eq!(none.next, 5);
 }
 
 #[test]
 fn a_mismatched_view_or_range_never_advances_the_binding_cursor() {
-    let mut refresh = select_rows(&Page::new(), || true, input(), Filter::All, Vec::new()).unwrap();
+    let mut refresh = select_rows(&Page::new(), input(), Filter::All, Vec::new()).unwrap();
     assert_eq!(refresh.advance(tag(6), tag(9), 5), None);
     assert_eq!(refresh.advance(tag(7), Tag(tag(9).0 | 1), 5), None);
     assert_eq!(refresh.advance(tag(7), tag(9), 6), None);
@@ -171,22 +145,21 @@ fn a_mismatched_view_or_range_never_advances_the_binding_cursor() {
 #[test]
 fn a_renamed_country_uses_the_new_unfolded_display_bytes_only_in_the_new_refresh() {
     let page = Page::new();
-    let mut first = select_rows(&page, || true, input(), Filter::All, Vec::new()).unwrap();
+    let mut first = select_rows(&page, input(), Filter::All, Vec::new()).unwrap();
     let mut changed = input();
     let name = "Éire with a long name".as_bytes();
     changed.countries[0].visible.as_mut().unwrap().name = name.to_vec();
-    let mut second = select_rows(&page, || true, changed, Filter::All, b"ire".to_vec()).unwrap();
+    let mut second = select_rows(&page, changed, Filter::All, b"ire".to_vec()).unwrap();
     for (refresh, expected) in [(&mut first, b"Beta".as_slice()), (&mut second, name)] {
         assert_eq!(refresh.advance(tag(7), tag(9), 5), Some(Step::Bind { skip: 0, country: tag(1) }));
-        let index = refresh.binding(tag(9), tag(1)).unwrap();
-        assert_eq!(refresh.selection.table.input.countries[index].visible.as_ref().unwrap().name, expected);
+        assert_eq!(refresh.name(pair(tag(9), tag(1))).unwrap(), expected);
     }
 }
 
 #[test]
 fn edits_keep_the_table_but_live_opinion_and_access_changes_invalidate_the_answer() {
     let page = Page::new();
-    let select = |input, filter, query: &[u8]| select_rows(&page, || true, input, filter, query.to_vec()).unwrap().selection;
+    let select = |input, filter, query: &[u8]| select_rows(&page, input, filter, query.to_vec()).unwrap().selection;
     let full = select(input(), Filter::All, b"");
     assert!(Arc::ptr_eq(&full, &select(input(), Filter::All, b"")));
     let filtered = select(input(), Filter::Hostile, b"alp");
@@ -207,4 +180,71 @@ fn edits_keep_the_table_but_live_opinion_and_access_changes_invalidate_the_answe
     page.clear();
     let reset = select(input(), Filter::All, b"");
     assert!(!Arc::ptr_eq(&fresh.table, &reset.table));
+}
+
+#[test]
+fn every_filter_and_search_binds_in_country_order_and_sorts_the_incoming_chain_stably() {
+    let page = Page::new();
+    let cases = [
+        (Filter::All, &[0, 2, 3, 4][..]),
+        (Filter::Neighbors, &[0, 4]),
+        (Filter::Hostile, &[0, 2, 3]),
+        (Filter::Access(vec![true, false, false, true, true]), &[0, 3, 4]),
+        (Filter::Human, &[2, 3]),
+    ];
+    for (filter, members) in cases {
+        for query in ["", "alp", "eta", "absent"] {
+            let source = input();
+            let details = |i: usize| source.countries[i].visible.as_ref().unwrap();
+            let wanted =
+                members.iter().copied().filter(|&i| String::from_utf8_lossy(&details(i).name).to_ascii_lowercase().contains(query)).collect::<Vec<_>>();
+            let mut binding = select_rows(&page, input(), filter.clone(), query.as_bytes().to_vec()).unwrap();
+            let mut next = 0;
+            for &index in &wanted {
+                let country = source.countries[index].tag;
+                let pair = Pair { target: source.target, country };
+                let step = binding.advance(source.viewer, source.target, source.countries.len() - next);
+                assert_eq!(step, Some(Step::Bind { skip: index - next, country }));
+                assert_eq!(binding.name(pair), Some(details(index).name.as_slice()));
+                let columns = binding.columns(pair).unwrap();
+                assert_eq!(columns.towards.value, i32::from(details(index).towards_target));
+                assert_eq!(columns.from.value, i32::from(details(index).from_target));
+                next = index + 1;
+            }
+            assert_eq!(binding.advance(source.viewer, source.target, source.countries.len() - next), Some(Step::Done));
+            let incoming: Vec<_> = wanted.into_iter().rev().collect();
+            for sort in [0, 1] {
+                for reverse in [true, false] {
+                    let mut expected = incoming.clone();
+                    expected.sort_by(|&a, &b| {
+                        let cmp = if sort == 0 { details(a).name.cmp(&details(b).name) } else { details(b).towards_target.cmp(&details(a).towards_target) };
+                        if reverse {
+                            cmp.reverse()
+                        } else {
+                            cmp
+                        }
+                    });
+                    let mut position = binding.positions(sort, reverse).unwrap();
+                    let mut actual = vec![usize::MAX; incoming.len()];
+                    for &index in &incoming {
+                        let row = BoundRow {
+                            pair: pair(source.target, source.countries[index].tag),
+                            towards: details(index).towards_target.into(),
+                            from: details(index).from_target.into(),
+                        };
+                        actual[position(row).unwrap()] = index;
+                    }
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+}
+
+pub(in crate::drawing::ui::opinions) fn completed() -> Binding {
+    Binding { selection: Arc::new(Selection::new(table(), &Filter::Human, b"")), next: 5, applied: 2 }
+}
+
+pub(in crate::drawing::ui::opinions) fn column(value: i16) -> Column {
+    Column::new(value)
 }

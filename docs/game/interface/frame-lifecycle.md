@@ -198,6 +198,34 @@ For eligible 0x448-byte events in the state vector at `+0x240`, `0x14f5c40` test
 
 The reader of that last vector is unidentified. The writes establish effects on presentation and audio. Whether a consumer also changes simulation state remains open.
 
+## Page values during a native refresh
+
+The OS main thread samples [government cultures](government-cultures.md),
+[diplomatic opinions](diplomatic-opinions.md) and the [ledger country
+filter](search.md) during the game's own refresh. A [scheduled
+pass](../../../core/render/src/drawing/ui.rs) requires world access and
+the presentation lock. A redraw of a prepared frame grants neither page
+access nor a new sample. The sole exception before the first pass is the
+[initial assimilation list](government-cultures.md#assimilation-view) for
+the page under construction, while simulation is idle.
+
+Each [refresh](../../../core/render/src/drawing/ui/refresh.rs) borrows the
+current world's [indexes](../../../core/render/src/drawing/ui/data.rs).
+Active country order determines row assignment. A tag indexes the country
+manager's separate table. Province IDs index the current contiguous
+province array. Reentering the same page retires the earlier walk. Entering
+or leaving a nested frame retires all walks, even if the world stays the
+same. Returning from a call outside the scheduler can restore permission
+to start a new walk. It cannot revive the old one.
+
+Only copied values enter the row calculations. The culture and opinion
+pages each keep one input and answer for reuse after an equal sample.
+The ledger discards its filter and repeated owner results when its
+enumerator returns. Native handles stay with the current walk, including
+the mapping from culture ordinals to game objects. Draining world work
+revokes every refresh and clears both page caches. The game binds rows
+before frame publication, with no separate publication of page results.
+
 ## Panel reads before a crossing
 
 The simulation can inspect a window before it reaches the code that takes the presentation lock. On an ownership change, `0x139bff0` calls the province view's slot `+0x40` and reads its province at `+0x958` before calling `0x1347a50`. That slot (`0x1348370`) checks the open byte at `+0xf5` of the root at `view+0xa0` and, if necessary, of the alternate root at `[view+0x2f0]+0x558`. Another panel check, `0x1054a20`, calls the root's `+0x2f0` method before reading `+0xf5`. For `0x10a10f0` the method tests whether the slide state at `+0x564` is 2.

@@ -1,24 +1,14 @@
-use super::{frame, reset, suspend, FRAME, GENERATION};
-use std::sync::atomic::Ordering;
-
 #[test]
-fn nested_native_frame_cannot_inherit_page_access_or_restore_a_revoked_generation() {
-    assert!(FRAME.get().is_none());
+fn row_modules_do_not_import_native_access() {
+    use eu4_harmony_core_native::points::blank_non_code_after_cfg_test;
+
+    for (page, source) in
+        [("culture", include_str!("culture/rows.rs")), ("opinions", include_str!("opinions/rows.rs")), ("ledger", include_str!("ledger/rows.rs"))]
     {
-        let _outer = frame();
-        let generation = FRAME.get().unwrap();
-        {
-            let _inner = suspend();
-            assert!(FRAME.get().is_none());
+        let code = blank_non_code_after_cfg_test(source);
+        let compact: String = code.split_whitespace().collect();
+        for dependency in ["eu4_harmony_core_native", "hooked_memory", "unsafe", "*mut", "*const", "data::", "native::", "capture::", "Refresh"] {
+            assert!(!compact.contains(dependency), "{page} rows depend on {dependency}");
         }
-        assert_eq!(FRAME.get(), Some(generation));
-        {
-            let _inner = suspend();
-            reset();
-        }
-        assert_ne!(FRAME.get(), Some(GENERATION.load(Ordering::Acquire)));
     }
-    assert!(FRAME.get().is_none());
-    let _next = frame();
-    assert_eq!(FRAME.get(), Some(GENERATION.load(Ordering::Acquire)));
 }

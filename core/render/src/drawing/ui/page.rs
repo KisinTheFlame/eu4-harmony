@@ -18,7 +18,7 @@ pub(super) struct Page<I, O> {
     rows: AtomicU64,
 }
 
-impl<I: Eq, O> Page<I, O> {
+impl<I: Eq + Send + Sync + 'static, O: Send + Sync + 'static> Page<I, O> {
     pub(super) const fn new() -> Self {
         Self { current: Mutex::new(None), computed: AtomicU64::new(0), used: AtomicU64::new(0), rows: AtomicU64::new(0) }
     }
@@ -35,7 +35,9 @@ impl<I: Eq, O> Page<I, O> {
         self.lock().as_ref().map(|entry| read(&entry.input))
     }
 
-    pub(super) fn resolve(&self, input: I, valid: impl Fn() -> bool, build: impl FnOnce(&I) -> O) -> Option<Arc<O>> {
+    // Only the liveness check may borrow the native refresh. A function
+    // pointer keeps the builder from closing over its caller's handles.
+    pub(super) fn resolve(&self, input: I, valid: impl Fn() -> bool, build: fn(&I) -> O) -> Option<Arc<O>> {
         {
             let slot = self.lock();
             if !valid() {

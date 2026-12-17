@@ -1,89 +1,21 @@
 //! The government view still chooses the child window and the refresh
-//! cadence. Prepare only the two ordered input lists that its row builders
-//! consume, before the native sort, scroll restoration and button binding.
+//! cadence. Prepare its two ordered lists and ordinary rows' development
+//! before native sorting, scroll restoration and button binding.
 mod arrays;
 mod capture;
-mod initial;
+mod development;
+pub(super) mod initial;
+mod rows;
 #[cfg(test)]
 mod tests;
 
-use super::{active, CULTURE};
-use capture::{capture, Mode};
+use super::{Refresh, View, CULTURE};
+use capture::Mode;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::hooked_memory;
 use eu4_harmony_core_native::objects::Country;
 use eu4_harmony_core_native::points::Point;
-use std::collections::HashSet;
-
-/// A dense ordinal in one capture. A new capture with the same equality
-/// relationships can reuse the plan even if every native address changed.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) struct Id(u32);
-
-#[derive(PartialEq, Eq)]
-pub(super) struct Core {
-    owned: bool,
-    culture: Id,
-    in_group: bool,
-}
-
-#[derive(PartialEq, Eq)]
-pub(super) struct Owned {
-    colonial: bool,
-    culture: Id,
-    group: Id,
-}
-
-#[derive(PartialEq, Eq)]
-pub(super) enum Input {
-    Ordinary { primary: Id, members: Option<Vec<Id>>, promoted: Vec<Id>, cores: Vec<Core> },
-    Assimilation(Vec<Owned>),
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Output {
-    cultures: Vec<Id>,
-    // Accepted cultures in the ordinary view, groups in the assimilation view.
-    related: Vec<Id>,
-}
-
-pub(super) fn compute(input: &Input) -> Output {
-    let mut cultures = vec![];
-    let mut related = vec![];
-    let mut seen = HashSet::new();
-    match input {
-        Input::Ordinary { primary, members, promoted, cores } => {
-            // Native group order is copied verbatim. Only promotions
-            // suppress duplicates against that initial list.
-            related = members.clone().unwrap_or_else(|| vec![*primary]);
-            seen.extend(related.iter().copied());
-            related.extend(promoted.iter().copied().filter(|id| seen.insert(*id)));
-
-            // The other list tests the group pointer, even for an invalid
-            // group. It never tests membership of the first list itself.
-            seen.clear();
-            seen.insert(*primary);
-            seen.extend(promoted.iter().copied());
-            for core in cores {
-                if core.owned && !core.in_group && seen.insert(core.culture) {
-                    cultures.push(core.culture);
-                }
-            }
-        }
-        Input::Assimilation(owned) => {
-            let mut groups = HashSet::new();
-            for province in owned {
-                if !province.colonial && seen.insert(province.culture) {
-                    cultures.push(province.culture);
-                    if groups.insert(province.group) {
-                        related.push(province.group);
-                    }
-                }
-            }
-        }
-    }
-    Output { cultures, related }
-}
+pub(super) use rows::{Input, Output};
 
 const ACCEPTED_LIST: usize = 0x6e8;
 const OTHER_LIST: usize = 0x778;
@@ -99,6 +31,7 @@ const APPLY_ASSIMILATION: usize = 0xf3a4e6;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = capture::points();
+    points.extend(development::points());
     points.extend(initial::points());
     points.extend([
         Point::keep(0xf399e0, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 98 48 81 ec 68 01 00 00 4c 8b e1", "ordinary culture frame and page"),
@@ -123,21 +56,16 @@ pub(super) fn points() -> Vec<Point> {
     points
 }
 
-fn prepare(mode: Mode, page: usize, country: usize, vtable: usize) -> Result<Option<arrays::Pair>> {
-    let constructing = matches!(mode, Mode::Assimilation) && initial::active(page);
-    if !constructing && !active() {
-        return Ok(None);
-    }
+fn prepare(refresh: &Refresh, mode: Mode, country: usize, vtable: usize) -> Result<Option<arrays::Pair<'_>>> {
     let m = hooked_memory();
     let country = Country::from_addr(country).ok_or("missing government country")?;
-    let snapshot = capture(&m, mode, country)?;
-    let valid = || if constructing { initial::active(page) } else { active() };
-    let Some(rows) = CULTURE.resolve(snapshot.input, valid, compute) else {
+    let snapshot = capture::read(refresh, &m, mode, country)?;
+    let Some(rows) = CULTURE.resolve(snapshot.input, || refresh.valid(), rows::compute) else {
         return Ok(None);
     };
-    let pair = arrays::Pair::new(&m, &rows, &snapshot.objects)?;
+    let pair = snapshot.bindings.bind(&m, &rows)?;
     #[cfg(feature = "dev")]
-    capture::verify(&m, mode, country, vtable, &pair)?;
+    capture::verify(refresh, &m, mode, country, vtable, &pair)?;
     #[cfg(not(feature = "dev"))]
     let _ = vtable;
     Ok(Some(pair))
@@ -147,17 +75,19 @@ mid_hook! {
     ORDINARY(ctx) -> Native = NATIVE_ORDINARY, Apply = APPLY_ORDINARY => {
         ctx.rdx = ctx.rbp - CULTURES;
         ctx.rcx = ctx.r13;
-        match prepare(Mode::Ordinary, ctx.r12, ctx.r13, ctx.rdi) {
-            Ok(Some(pair)) => unsafe {
+        let Some(refresh) = Refresh::scheduled(View::Culture) else { return Exit::Native };
+        match prepare(&refresh, Mode::Ordinary, ctx.r13, ctx.rdi) {
+            Ok(Some(pair)) if pair.valid() => unsafe {
                 // At this point the native function has built only the
                 // second array. Both use the same vtable in RDI.
                 *((ctx.rbp + ACCEPTED_SLOT) as *mut usize) = *((ctx.r12 + ACCEPTED_LIST) as *const usize);
                 *((ctx.rbp + OTHER_SLOT) as *mut usize) = *((ctx.r12 + OTHER_LIST) as *const usize);
                 pair.install(ctx, Mode::Ordinary);
+                development::rebuilding();
                 Exit::Apply
             },
             Err(e) => { log_once!("drawing: ordinary cultures unavailable: {e}"); Exit::Native }
-            Ok(None) => Exit::Native,
+            Ok(_) => Exit::Native,
         }
     }
 }
@@ -167,13 +97,14 @@ mid_hook! {
         ctx.rdx = ctx.rbp - CULTURES;
         ctx.rcx = ctx.r14;
         let table = unsafe { *(ctx.rdx as *const usize) };
-        match prepare(Mode::Assimilation, ctx.r15, ctx.r14, table) {
-            Ok(Some(pair)) => unsafe {
+        let Some(refresh) = Refresh::initial(ctx.r15).or_else(|| Refresh::scheduled(View::Culture)) else { return Exit::Native };
+        match prepare(&refresh, Mode::Assimilation, ctx.r14, table) {
+            Ok(Some(pair)) if pair.valid() => unsafe {
                 pair.install(ctx, Mode::Assimilation);
                 Exit::Apply
             },
             Err(e) => { log_once!("drawing: assimilation cultures unavailable: {e}"); Exit::Native }
-            Ok(None) => Exit::Native,
+            Ok(_) => Exit::Native,
         }
     }
 }

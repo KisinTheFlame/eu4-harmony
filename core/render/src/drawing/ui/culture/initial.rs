@@ -28,19 +28,26 @@ thread_local! {
 }
 
 impl Scope {
-    fn active(self) -> bool {
-        current(self.generation) && !WORLD_EXECUTOR.busy()
+    fn active(self, page: usize) -> bool {
+        self.accepts(page, current, || WORLD_EXECUTOR.busy())
+    }
+
+    fn accepts(self, page: usize, current: impl FnOnce(u64) -> bool, busy: impl FnOnce() -> bool) -> bool {
+        self.page == page && current(self.generation) && !busy()
     }
 }
 
-pub(super) fn active(page: usize) -> bool {
-    INITIAL_PAGE.get().is_some_and(|scope| scope.page == page && scope.active())
+pub(in crate::drawing::ui) fn active(page: usize) -> bool {
+    INITIAL_PAGE.get().is_some_and(|scope| scope.active(page))
 }
 
 replace_hook! {
     INITIAL(ctx) => {
         let scope = Scope { page: ctx.rcx, generation: generation() };
-        if unsafe { *(ctx.stack_addr(0) as *const usize) } != hooked_memory().at(RETURN) || !scope.active() || INITIAL_PAGE.get().is_some() {
+        if unsafe { *(ctx.stack_addr(0) as *const usize) } != hooked_memory().at(RETURN) {
+            return unsafe { super::development::scoped(ctx.rcx, INITIAL.original()) };
+        }
+        if !scope.active(ctx.rcx) || INITIAL_PAGE.get().is_some() {
             return Replace::Original;
         }
         INITIAL_PAGE.set(Some(scope));
@@ -48,5 +55,21 @@ replace_hook! {
         unsafe { refresh(ctx.rcx) };
         INITIAL_PAGE.take();
         Replace::Return
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_current_page_on_the_idle_main_thread_can_collect_during_construction() {
+        let scope = Scope { page: 17, generation: 4 };
+        let current = |generation| generation == 4;
+        assert!(scope.accepts(17, current, || false));
+        assert!(!scope.accepts(18, current, || false));
+        assert!(!scope.accepts(17, |generation| generation == 5, || false));
+        assert!(!scope.accepts(17, |_| false, || false));
+        assert!(!scope.accepts(17, current, || true));
     }
 }

@@ -1,5 +1,9 @@
-use super::super::{active, Page, OPINIONS};
-use super::{capture, Column, Filter, Input, Request, Selection};
+#[cfg(test)]
+mod tests;
+
+use super::super::{Refresh, View, OPINIONS};
+use super::capture;
+use super::rows::{Binding, BoundRow, Column, Filter, Pair, Step};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string, hooked_memory,
@@ -11,11 +15,7 @@ use eu4_harmony_core_native::{
     },
     points::Point,
 };
-use std::{cell::RefCell, ffi::CStr, sync::Arc};
-
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;
+use std::{cell::RefCell, ffi::CStr};
 
 const TAB: usize = 0x9b8;
 const TARGET: usize = 0x138;
@@ -32,6 +32,7 @@ const FROM_TARGET: usize = 0x154;
 const CURSOR: usize = 0x79;
 const END: usize = 0x11;
 const TAG: usize = 0x19;
+const CACHE_FIRST: usize = 0xef41da;
 const COPY_TEXT: usize = 0x152ad90;
 
 pub(super) fn points() -> Vec<Point> {
@@ -72,6 +73,12 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xef3f48, "48 8b 4e 40 48 8b 01 48 8d 15 52 95 e4 00 ff 90 98 00 00 00", "opinion text lookup")
             .uses(&[list_entry::WINDOW, window::FIND_TEXT]),
         Point::keep(0xef44c1, "48 8b 4e 40 48 85 c9", "opinion row button refresh"),
+        Point::keep(
+            CACHE_FIRST,
+            "44 89 a6 50 01 00 00 4c 8b be 40 01 00 00 4c 8b b6 48 01 00 00 4c 8b 05 da 96 44 01",
+            "cache the first opinion and reload both row tags",
+        )
+        .uses(&[TOWARDS_TARGET, ROW_TARGET, ROW_COUNTRY]),
         Point::keep(0xefc79a, "48 8d 4b 38 48 8b 01", "opinion row list interface").uses(&[ROW_INTERFACE]),
         Point::keep(0xefc7c5, "49 8d 9f e0 00 00 00", "opinion list for sorting"),
         Point::mid_hook(0xefc7cc, "41 8b 8d a8 09 00 00", "diplomatic opinion ordering", &ORDER).uses(&[SORT]),
@@ -81,36 +88,31 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-struct Refresh {
-    selection: Arc<Selection>,
-    next: usize,
-    applied: usize,
+struct Walk {
+    refresh: Refresh,
+    binding: Binding,
 }
 
 thread_local! {
-    static CURRENT: RefCell<Option<Refresh>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Option<Walk>> = const { RefCell::new(None) };
 }
 
-fn select(m: &Memory, view: usize) -> Result<Option<Refresh>> {
-    if !active() || m.i32(view + TAB)? != 1 {
+fn select(m: &Memory, view: usize) -> Result<Option<Walk>> {
+    let Some(refresh) = Refresh::scheduled(View::Opinions) else { return Ok(None) };
+    if m.i32(view + TAB)? != 1 {
         return Ok(None);
     }
-    let mut filter = Filter::new(m.i32(view + FILTER)?);
+    let filter = Filter::new(m.i32(view + FILTER)?);
     let target = Tag(m.u64(view + TARGET)?);
     let query = game_string::read(m, view + QUERY)?;
     if query.contains(&0) {
         return Ok(None);
     }
-    // Sample every live value, including access grants, before deciding
-    // whether an edit can reuse the previous country table.
-    let input = capture::read(m, target, &mut filter)?;
-    Ok(select_rows(&OPINIONS, active, input, filter, query))
-}
-
-fn select_rows(page: &Page<Request, Selection>, valid: impl Fn() -> bool, input: Input, filter: Filter, query: Vec<u8>) -> Option<Refresh> {
-    let previous = page.previous(|last| last.table.clone());
-    let request = Request::checked(previous, input, filter, query);
-    page.resolve(request, valid, super::compute).map(|selection| Refresh { selection, next: 0, applied: 0 })
+    // Sample again at each native entry, including edits and sort changes.
+    // An earlier callback can have changed the world within the same frame.
+    let sample = capture::read(&refresh, m, target, filter)?;
+    let Some(binding) = sample.select(&OPINIONS, || refresh.valid(), query) else { return Ok(None) };
+    Ok(Some(Walk { refresh, binding }))
 }
 
 replace_hook! {
@@ -137,49 +139,17 @@ replace_hook! {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Step {
-    Bind { skip: usize, country: Tag },
-    Done,
-}
-
-impl Refresh {
-    fn advance(&mut self, viewer: Tag, target: Tag, remaining: usize) -> Option<Step> {
-        let input = &self.selection.table.input;
-        let pending = &self.selection.ordinal[self.next..];
-        if input.viewer != viewer || input.target != target || pending.len() != remaining {
-            return None;
-        }
-        let Some(skip) = pending.iter().position(Option::is_some) else {
-            self.next += pending.len();
-            return Some(Step::Done);
-        };
-        if pending[skip] != Some(self.applied) {
-            return None;
-        }
-        let country = input.countries[self.next + skip].tag;
-        self.next += skip + 1;
-        Some(Step::Bind { skip, country })
-    }
-
-    fn binding(&self, target: Tag, country: Tag) -> Option<usize> {
-        let input = &self.selection.table.input;
-        let index = self.next.checked_sub(1)?;
-        (input.target == target && input.countries[index].tag == country && self.selection.ordinal[index] == Some(self.applied)).then_some(index)
-    }
-}
-
 mid_hook! {
     CANDIDATE(ctx) -> Native = 0xefc23a, Include = 0xefc5e1, Done = 0xefc78a => {
         let step = CURRENT.with_borrow_mut(|state| {
-            let refresh = state.as_mut()?;
+            let walk = state.as_mut().filter(|walk| walk.refresh.valid())?;
             let end = unsafe { *((ctx.rbp - END) as *const usize) };
             let target = unsafe { *((ctx.r13 + TARGET) as *const u64) };
             let bytes = end.checked_sub(ctx.rdx)?;
-            if !active() || !bytes.is_multiple_of(8) {
+            if !bytes.is_multiple_of(8) {
                 return None;
             }
-            refresh.advance(Tag(ctx.rbx as u64), Tag(target), bytes / 8)
+            walk.binding.advance(Tag(ctx.rbx as u64), Tag(target), bytes / 8)
         });
         match step {
             Some(Step::Bind { skip, country }) => {
@@ -205,6 +175,10 @@ mid_hook! {
     }
 }
 
+fn current() -> bool {
+    CURRENT.with_borrow(|state| state.as_ref().is_some_and(|walk| walk.refresh.valid()))
+}
+
 mid_hook! {
     NAME(ctx) -> Native = 0xef3dd9, Flag = 0xef3df5 => {
         ctx.rbx = ctx.rax;
@@ -214,9 +188,8 @@ mid_hook! {
         // folded search key. The setter copies even a non-inline name.
         let mut text = game_string::empty();
         let Some(()) = CURRENT.with_borrow(|state| {
-            let refresh = state.as_ref().filter(|_| active())?;
-            let index = refresh.binding(Tag(ctx.r15 as u64), Tag(ctx.r14 as u64))?;
-            let name = &refresh.selection.table.input.countries[index].visible.as_ref()?.name;
+            let walk = state.as_ref().filter(|walk| walk.refresh.valid())?;
+            let name = walk.binding.name(Pair { target: Tag(ctx.r15 as u64), country: Tag(ctx.r14 as u64) })?;
             // Append only copies bytes. Drop the borrow before calling the
             // text box, which can in turn update other native controls.
             unsafe { game_string::append(text.as_mut_ptr() as usize, name) };
@@ -233,27 +206,37 @@ mid_hook! {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    Unchanged,
+    Deferred,
+    Written,
+}
+
 // Called inside the game's row setter. Only inline strings cross this ABI.
 // The game moves the text into its control and clears the source.
-unsafe fn set_column(m: &Memory, row: usize, at: usize, key: &CStr, column: Column) {
-    let cached = (row + at) as *mut i32;
-    if unsafe { *cached } == column.value {
-        return;
+unsafe fn set_column(m: &Memory, row: usize, at: usize, key: &CStr, column: Column, valid: impl Fn() -> bool) -> Change {
+    if unsafe { *((row + at) as *const i32) } == column.value {
+        return Change::Unchanged;
     }
     let window = unsafe { *((row + list_entry::WINDOW) as *const usize) };
     let vtable = unsafe { *(window as *const usize) };
     let find: unsafe extern "C" fn(usize, *const std::ffi::c_char) -> usize = unsafe { *((vtable + window::FIND_TEXT) as *const _) };
     let set: unsafe extern "C" fn(usize, *mut u8, u8) = unsafe { std::mem::transmute(m.at(TEXT_SET)) };
+    let control = unsafe { find(window, key.as_ptr()) };
+    if !valid() {
+        return Change::Deferred;
+    }
     let mut text = game_string::empty();
     unsafe {
         game_string::set_inline(text.as_mut_ptr().cast(), column.text());
-        set(find(window, key.as_ptr()), text.as_mut_ptr().cast(), 0);
-        *cached = column.value;
+        set(control, text.as_mut_ptr().cast(), 0);
     }
+    Change::Written
 }
 
 mid_hook! {
-    COLUMNS(ctx) -> Native = 0xef3ee5, Buttons = 0xef44c1 => {
+    COLUMNS(ctx) -> Native = 0xef3ee5, Buttons = 0xef44c1, CacheFirst = CACHE_FIRST, CacheSecond = 0xef44ba => {
         // Replay both stores even on a miss. Click and tooltip callbacks
         // read these tags from the row, independently of the text cache.
         unsafe {
@@ -261,75 +244,102 @@ mid_hook! {
             *((ctx.rsi + ROW_COUNTRY) as *mut usize) = ctx.r14;
         }
         let Some(columns) = CURRENT.with_borrow_mut(|state| {
-            let refresh = state.as_mut()?;
-            if !active() {
-                return None;
-            }
-            let index = refresh.binding(Tag(ctx.r15 as u64), Tag(ctx.r14 as u64))?;
-            let row = refresh.selection.table.rows[index].as_ref()?;
-            refresh.applied += 1;
-            Some(Columns { towards: row.towards_target, from: row.from_target })
+            let walk = state.as_mut().filter(|walk| walk.refresh.valid())?;
+            walk.binding.columns(Pair { target: Tag(ctx.r15 as u64), country: Tag(ctx.r14 as u64) })
         }) else { return Exit::Native };
         let m = hooked_memory();
-        unsafe {
-            set_column(&m, ctx.rsi, TOWARDS_TARGET, c"country_opinion", columns.towards);
-            set_column(&m, ctx.rsi, FROM_TARGET, c"country_opinion_2", columns.from);
+        match unsafe { set_column(&m, ctx.rsi, TOWARDS_TARGET, c"country_opinion", columns.towards, current) } {
+            Change::Deferred => return Exit::Native,
+            Change::Unchanged => {}
+            Change::Written => {
+                // The setter may have pumped a nested refresh. Complete the
+                // exact native cache store even then. The game reloads both
+                // tags and computes the other column from the current row.
+                if !current() {
+                    ctx.r12 = columns.towards.value as u32 as usize;
+                    ctx.rbx = usize::MAX;
+                    return Exit::CacheFirst;
+                }
+                unsafe { *((ctx.rsi + TOWARDS_TARGET) as *mut i32) = columns.towards.value };
+            }
         }
-        Exit::Buttons
+        match unsafe { set_column(&m, ctx.rsi, FROM_TARGET, c"country_opinion_2", columns.from, current) } {
+            Change::Deferred => Exit::Native,
+            Change::Unchanged => Exit::Buttons,
+            Change::Written => {
+                // No further captured values are needed. Resume the native
+                // cache store and both button updates unconditionally.
+                ctx.r14 = columns.from.value as u32 as usize;
+                Exit::CacheSecond
+            }
+        }
     }
 }
 
-struct Columns {
-    towards: Column,
-    from: Column,
+fn ordered_nodes(binding: &Binding, m: &Memory, head: usize, sort: i32, reverse: bool) -> Option<Vec<usize>> {
+    let mut position = binding.positions(sort, reverse)?;
+    let mut nodes = vec![0; binding.selection.count];
+    let mut node = m.ptr(head).ok()?;
+    for _ in 0..nodes.len() {
+        let item = m.ptr(node).ok()?.checked_sub(ROW_INTERFACE)?;
+        let bound = BoundRow {
+            pair: Pair { target: Tag(m.u64(item + ROW_TARGET).ok()?), country: Tag(m.u64(item + ROW_COUNTRY).ok()?) },
+            towards: m.i32(item + TOWARDS_TARGET).ok()?,
+            from: m.i32(item + FROM_TARGET).ok()?,
+        };
+        nodes[position(bound)?] = node;
+        node = m.ptr(node + list::NEXT).ok()?;
+    }
+    (node == 0).then_some(nodes)
 }
 
-impl Refresh {
-    fn ordered_nodes(&self, m: &Memory, head: usize, sort: i32, reverse: bool) -> Option<Vec<usize>> {
-        let selection = &self.selection;
-        if self.next != selection.ordinal.len() || self.applied != selection.count {
-            return None;
-        }
-        let mut order = selection.order(sort, reverse)?;
-        let mut nodes = vec![0; selection.count];
-        let mut seen = vec![false; selection.count];
-        let mut node = m.ptr(head).ok()?;
-        for _ in 0..selection.count {
-            let item = m.ptr(node).ok()?.checked_sub(ROW_INTERFACE)?;
-            let country = m.u64(item + ROW_COUNTRY).ok()?;
-            let &index = selection.table.by_tag.get(&country)?;
-            let ordinal = selection.ordinal[index]?;
-            if std::mem::replace(&mut seen[ordinal], true) {
-                return None;
-            }
-            let row = selection.table.rows[index].as_ref()?;
-            if m.u64(item + ROW_TARGET).ok()? != selection.table.input.target.0
-                || m.i32(item + TOWARDS_TARGET).ok()? != row.towards_target.value
-                || m.i32(item + FROM_TARGET).ok()? != row.from_target.value
-            {
-                return None;
-            }
-            nodes[order(index)] = node;
-            node = m.ptr(node + list::NEXT).ok()?;
-        }
-        if node != 0 {
-            return None;
-        }
-        Some(nodes)
+// One sample per filter, search state, column and direction. Read the
+// verified chain after installation, including both signed columns. The
+// digest excludes native addresses so separate games can be compared.
+#[cfg(feature = "dev")]
+fn log_application(m: &Memory, binding: &Binding, nodes: &[usize], sort: i32, reverse: bool) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    let selection = &binding.selection;
+    let filter = selection.filter;
+    let searching = selection.searching;
+    let bit = 1 << (filter * 8 + usize::from(searching) * 4 + sort as usize * 2 + usize::from(reverse));
+    if SEEN.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+        return Ok(());
     }
+    let mut digest = 0xcbf29ce484222325u64;
+    let mut first = None;
+    let mut last = None;
+    for &node in nodes {
+        let item = m.ptr(node)?.checked_sub(ROW_INTERFACE).ok_or("missing opinion row")?;
+        let country = Tag(m.u64(item + ROW_COUNTRY)?);
+        first.get_or_insert(country.index());
+        last = Some(country.index());
+        for value in [m.u64(item + ROW_TARGET)?, country.0, m.u64(item + TOWARDS_TARGET)?] {
+            for byte in value.to_le_bytes() {
+                digest = (digest ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+    log!(
+        "drawing: opinion selection applied (filter {filter}, search {searching}, {} rows from {} candidates) sort={sort} reverse={reverse} first={first:?} last={last:?} digest={digest:016x}",
+        nodes.len(),
+        selection.ordinal.len()
+    );
+    Ok(())
 }
 
 mid_hook! {
     ORDER(ctx) -> Native = 0xefc7d3, Relink = 0xefc826 => {
         ctx.rcx = unsafe { *((ctx.r13 + SORT) as *const u32) } as usize;
-        let Some(refresh) = CURRENT.take() else { return Exit::Native };
-        if !active() {
+        let Some(Walk { refresh, binding }) = CURRENT.take() else { return Exit::Native };
+        if !refresh.valid() {
             return Exit::Native;
         }
         let reverse = unsafe { *((ctx.r13 + REVERSE) as *const u8) } != 0;
-        let Some(nodes) = refresh.ordered_nodes(&hooked_memory(), ctx.rbx, ctx.rcx as i32, reverse) else {
+        let Some(nodes) = ordered_nodes(&binding, &hooked_memory(), ctx.rbx, ctx.rcx as i32, reverse) else {
             #[cfg(feature = "dev")]
-            log_once!("drawing: using native diplomatic opinion order (sort {}, {} candidates, {}/{} rows)", ctx.rcx as i32, refresh.next, refresh.applied, refresh.selection.count);
+            log_once!("drawing: using native diplomatic opinion order (sort {}, {} candidates, {}/{} rows)", ctx.rcx as i32, binding.next, binding.applied, binding.selection.count);
             return Exit::Native;
         };
         // No writes until every node matches. As in the native merge,
@@ -342,7 +352,7 @@ mid_hook! {
         unsafe { *(ctx.rbx as *mut usize) = next };
         OPINIONS.applied(nodes.len());
         #[cfg(feature = "dev")]
-        refresh.selection.log_application();
+        let _ = log_application(&hooked_memory(), &binding, &nodes, ctx.rcx as i32, reverse);
         Exit::Relink
     }
 }

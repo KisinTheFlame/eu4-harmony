@@ -1,5 +1,5 @@
 use super::Page;
-use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[test]
@@ -16,18 +16,18 @@ fn same_values_share_one_calculation_and_repeated_refreshes_can_use_it() {
 
 #[test]
 fn reset_revokes_cached_and_in_progress_answers_even_when_the_input_repeats() {
-    let page = Page::new();
-    let current = Cell::new(true);
-    let valid = || current.get();
-    let first = page.resolve(7, valid, |_| 100).unwrap();
-    let revoked = page.resolve(8, valid, |_| {
-        current.set(false);
-        page.clear();
+    static PAGE: Page<u8, i32> = Page::new();
+    static CURRENT: AtomicBool = AtomicBool::new(true);
+    let valid = || CURRENT.load(Ordering::Acquire);
+    let first = PAGE.resolve(7, valid, |_| 100).unwrap();
+    let revoked = PAGE.resolve(8, valid, |_| {
+        CURRENT.store(false, Ordering::Release);
+        PAGE.clear();
         200
     });
     assert!(revoked.is_none());
-    assert!(page.previous(|_| ()).is_none());
+    assert!(PAGE.previous(|_| ()).is_none());
     assert_eq!(*first, 100);
-    current.set(true);
-    assert_eq!(page.resolve(7, valid, |_| 300).as_deref(), Some(&300));
+    CURRENT.store(true, Ordering::Release);
+    assert_eq!(PAGE.resolve(7, valid, |_| 300).as_deref(), Some(&300));
 }

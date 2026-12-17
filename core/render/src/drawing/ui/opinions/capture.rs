@@ -1,17 +1,17 @@
 //! Read only at the entrance to the game's own opinion refresh. Only
 //! owned values and country tags escape this module.
-use super::{Candidate, Details, Filter, Filters, Input};
+use super::super::{
+    data::{opinion, raw_name, Countries, Opinions, Provinces},
+    Refresh,
+};
+use super::rows::{Candidate, Details, Filter, Filters, Input, Sample};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    containers, game_string,
+    containers,
     memory::Memory,
     objects::{
-        campaign::{
-            functions::{COUNTRY_ACCESS, COUNTRY_NAME},
-            globals::SPECIAL_COUNTRIES,
-            Tag,
-        },
-        Country, CountryManager, Province, World,
+        campaign::{functions::COUNTRY_ACCESS, globals::SPECIAL_COUNTRIES, Tag},
+        Country, Province, World,
     },
     points::Point,
 };
@@ -27,7 +27,6 @@ const ACCESS_LIST: usize = 0x80;
 const ACCESS_COUNT: usize = 0x8c;
 const ACCESS_STRIDE: usize = 0x10;
 const MOST: usize = i16::MAX as usize + 1;
-const MAX_TEXT: usize = 4096;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -38,7 +37,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xefc460, "48 8b 41 24 48 8b 49 60", "diplomacy player tag and next player").uses(&[PLAYER_TAG, NEXT_PLAYER]),
         Point::keep(0xefc4c4, "48 8b 8a 80 00 00 00 4c 63 82 8c 00 00 00 49 c1 e0 04", "access records").uses(&[ACCESS_LIST, ACCESS_COUNT]),
         Point::keep(0xefc4ea, "48 83 c1 10", "access record stride").uses(&[ACCESS_STRIDE]),
-        Point::keep(0xef3f0d, "48 8b 8a 80 23 00 00 48 8b 82 88 23 00 00", "opinion vector bounds").uses(&[Country::OPINION_CACHE, Country::OPINION_CACHE_END]),
         Point::keep(0xefc519, "49 8b 96 48 15 00 00 4d 63 86 54 15 00 00", "hostile records").uses(&[Country::HOSTILE, Country::HOSTILE_COUNT]),
         Point::keep(0xefc4af, "49 8b 86 10 15 00 00 48 8b 14 c8 48 8b 44 c8 10", "opinion relation").uses(&[Country::RELATIONS, Country::RELATION_OTHER]),
     ]
@@ -87,7 +85,7 @@ impl Filters {
     }
 }
 
-fn visible(m: &Memory, country: Country, provinces: usize, viewer: Tag) -> Result<bool> {
+fn visible(m: &Memory, country: Country, provinces: &Provinces<'_>, viewer: Tag) -> Result<bool> {
     let owned = country.owned(m)?;
     let n = country.owned_count(m)? as usize;
     if n > 1 << 20 {
@@ -98,8 +96,7 @@ fn visible(m: &Memory, country: Country, provinces: usize, viewer: Tag) -> Resul
     }
     let index = count(viewer.index().into())?;
     for i in 0..n {
-        let id = m.u32(owned + 4 * i)? as usize;
-        let p = provinces + id * Province::SIZE;
+        let p = provinces.get(m.i32(owned + 4 * i)?)?.addr();
         if m.u8(p + Province::FOGGED)? & Province::UNDISCOVERED_BIT == 0
             || m.u32(m.ptr(p + Province::DISCOVERED_BY)? + (index / 32) * 4)? & (1 << (index % 32)) != 0
         {
@@ -109,21 +106,12 @@ fn visible(m: &Memory, country: Country, provinces: usize, viewer: Tag) -> Resul
     Ok(false)
 }
 
-fn opinion(m: &Memory, country: Country, other: Tag) -> Result<i16> {
-    let begin = country.opinion_cache(m)?;
-    let n = containers::span(begin, country.opinion_cache_end(m)?, 2, MOST)?;
-    let index = other.index() as usize;
-    if index < n {
-        Ok(m.u16(begin + index * 2)? as i16)
-    } else {
-        Ok(0)
-    }
-}
-
 // This predicate follows live subject and war relations. Consult the
 // game's tooltip-free path only while the access filter is selected.
-fn access(m: &Memory, target: Country, tag: Tag) -> Result<bool> {
-    if COUNTRY_ACCESS.call(m, [target.addr(), tag.0 as usize, 1, 0, 0])? as u8 != 0 {
+fn access(refresh: &Refresh, m: &Memory, target: Country, tag: Tag) -> Result<bool> {
+    let granted = COUNTRY_ACCESS.call(m, [target.addr(), tag.0 as usize, 1, 0, 0])? as u8 != 0;
+    refresh.check()?;
+    if granted {
         return Ok(true);
     }
     let relation = target.relations(m)? + tag.index() as usize * Country::RELATION_SIZE;
@@ -138,52 +126,41 @@ fn access(m: &Memory, target: Country, tag: Tag) -> Result<bool> {
     Ok(false)
 }
 
-pub(super) fn read(m: &Memory, target: Tag, filter: &mut Filter) -> Result<Input> {
-    let world = World::current(m)?.ok_or("missing world")?;
-    let manager = CountryManager::current(m)?.ok_or("missing country manager")?;
-    let table = manager.list(m)?.ok_or("missing country table")?;
-    let limit = count(manager.count(m)?)?;
-    let lookup = |tag: Tag| {
-        if tag.index() as usize >= limit {
-            return Err("invalid opinion tag".into());
-        }
-        table.get(m, tag.index() as usize)?.ok_or_else(|| String::from("missing opinion country"))
-    };
-    let selected = lookup(target)?;
+pub(super) fn read(refresh: &Refresh, m: &Memory, target: Tag, mut filter: Filter) -> Result<Sample> {
+    let source = Countries::new(refresh, m)?;
+    let selected = source.get(target)?;
     if selected.tag(m)?.index() != target.index() {
         return Err("noncanonical diplomacy target".into());
     }
-    let filters = Filters::capture(m, world, selected)?;
-    let player = world.player(m)?;
-    let in_view = world.in_view(m)?;
-    let viewer = if player.kind() == World::OBSERVE && in_view.valid() { in_view } else { player };
-    let provinces = world.provinces(m)?;
-    let active = world.countries(m)?;
-    let n = count(world.countries_count(m)?)?;
+    let filters = Filters::capture(m, source.world()?, selected)?;
+    let viewer = source.viewer()?;
+    let provinces = source.provinces()?;
+    let active = source.active()?;
+    let opinions = Opinions::new(refresh, m, selected)?;
+    let n = active.len();
     let mut countries = Vec::with_capacity(n);
     let mut remaining = 1 << 20;
     for i in 0..n {
-        let country = Country::from_addr(m.ptr(active + 8 * i)?).ok_or("missing active country")?;
+        let country = active.get(i)?;
         let tag = country.tag(m)?;
-        let details = if tag.index() == target.index() || !visible(m, country, provinces, viewer)? {
+        let details = if tag.index() == target.index() || !visible(m, country, &provinces, viewer)? {
             None
         } else {
-            let canonical = lookup(tag)?;
+            let canonical = source.get(tag)?;
             if matches!(filter, Filter::Neighbors) && tag.index() as usize >= filters.neighbor_bits {
                 return Err("invalid opinion neighbor index".into());
             }
-            let name = COUNTRY_NAME.call(m, [country.addr() + Country::TAG, 0, 0, 0])?;
-            let name = game_string::read(m, name)?;
-            if name.len() > remaining || name.len() > MAX_TEXT || name.contains(&0) {
-                return Err("unsupported diplomacy name".into());
+            let name = raw_name(refresh, m, country)?;
+            if name.len() > remaining {
+                return Err("opinion names exceed the byte budget".into());
             }
             remaining -= name.len();
-            Some(Details { name, towards_target: opinion(m, canonical, target)?, from_target: opinion(m, selected, tag)? })
+            Some(Details { name, towards_target: opinion(refresh, m, canonical, target)?, from_target: opinions.get(tag)? })
         };
-        if let Filter::Access(grants) = filter {
-            grants.push(details.is_some() && access(m, selected, tag)?);
+        if let Filter::Access(grants) = &mut filter {
+            grants.push(details.is_some() && access(refresh, m, selected, tag)?);
         }
         countries.push(Candidate { tag, visible: details });
     }
-    Ok(Input { viewer, target, countries, filters })
+    Ok(Sample { input: Input { viewer, target, countries, filters }, filter })
 }

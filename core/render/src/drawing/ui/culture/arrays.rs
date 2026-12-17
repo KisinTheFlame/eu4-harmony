@@ -1,6 +1,6 @@
 //! Populate the game's two stack temporaries. A spill belongs to us until
 //! both arrays are ready, then to the native destructors on the same frame.
-use super::{Id, Mode, Output, CULTURE};
+use super::{rows::Id, Mode, Output, Refresh, CULTURE};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::mid_hook::MidContext;
 use eu4_harmony_core_native::{game_heap, memory::Memory};
@@ -81,14 +81,32 @@ impl Drop for Pending {
     }
 }
 
-pub(super) struct Pair {
+/// Only the capture that supplied the input may resolve its ordinals.
+/// The cache holds neither the addresses nor the permission to apply them.
+pub(super) struct Bindings<'r> {
+    refresh: &'r Refresh,
+    objects: Vec<usize>,
+}
+
+impl<'r> Bindings<'r> {
+    pub(super) fn new(refresh: &'r Refresh, objects: Vec<usize>) -> Self {
+        Self { refresh, objects }
+    }
+
+    pub(super) fn bind(self, m: &Memory, rows: &Output) -> Result<Pair<'r>> {
+        Ok(Pair { refresh: self.refresh, cultures: Pending::new(m, &rows.cultures, &self.objects)?, related: Pending::new(m, &rows.related, &self.objects)? })
+    }
+}
+
+pub(super) struct Pair<'r> {
+    refresh: &'r Refresh,
     cultures: Pending,
     related: Pending,
 }
 
-impl Pair {
-    pub(super) fn new(m: &Memory, rows: &Output, objects: &[usize]) -> Result<Self> {
-        Ok(Self { cultures: Pending::new(m, &rows.cultures, objects)?, related: Pending::new(m, &rows.related, objects)? })
+impl Pair<'_> {
+    pub(super) fn valid(&self) -> bool {
+        self.refresh.valid()
     }
 
     #[cfg(feature = "dev")]

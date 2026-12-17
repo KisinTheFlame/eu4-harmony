@@ -1,5 +1,8 @@
 //! Only the game thread sees countries, province lists or vtables.
-use super::{Core, Id, Input, Owned};
+use super::super::data::Provinces;
+use super::arrays::Bindings;
+use super::rows::{Core, Id, Input, Owned};
+use super::Refresh;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::containers::{self, MOST};
 use eu4_harmony_core_native::memory::Memory;
@@ -34,100 +37,115 @@ pub(super) enum Mode {
     Assimilation,
 }
 
-pub(super) struct Snapshot {
+pub(super) struct Snapshot<'r> {
     pub(super) input: Input,
-    pub(super) objects: Vec<usize>,
+    pub(super) bindings: Bindings<'r>,
+}
+
+struct Object {
+    id: Id,
+    group: Option<usize>,
 }
 
 #[derive(Default)]
 struct Objects {
-    ids: HashMap<usize, Id>,
+    entries: HashMap<usize, Object>,
     values: Vec<usize>,
 }
 
 impl Objects {
-    fn id(&mut self, addr: usize) -> Id {
-        *self.ids.entry(addr).or_insert_with(|| {
+    fn object(&mut self, addr: usize) -> &mut Object {
+        self.entries.entry(addr).or_insert_with(|| {
             let index = self.values.len();
             self.values.push(addr);
-            Id(index as u32)
+            Object { id: Id(index as u32), group: None }
         })
+    }
+
+    fn id(&mut self, addr: usize) -> Id {
+        self.object(addr).id
+    }
+
+    // Many provinces share a culture. Read its group at most once during
+    // this collection, and never for an unowned core alone.
+    fn culture(&mut self, m: &Memory, addr: usize, need_group: bool) -> Result<&Object> {
+        let object = self.object(addr);
+        if need_group && object.group.is_none() {
+            object.group = Some(m.ptr(addr + GROUP)?);
+        }
+        Ok(object)
     }
 }
 
-fn valid(m: &Memory, object: usize) -> Result<bool> {
-    Ok(m.call(m.vslot(object, Province::VALID)?, &[object])? as u8 != 0)
+fn valid(refresh: &Refresh, m: &Memory, object: usize) -> Result<bool> {
+    let answer = m.call(m.vslot(object, Province::VALID)?, &[object])?;
+    refresh.check()?;
+    Ok(answer as u8 != 0)
 }
 
 fn pointers(m: &Memory, head: usize) -> Result<Vec<usize>> {
     containers::chain(m, m.ptr(head)?, list::NEXT, MOST)?.into_iter().map(|node| m.ptr(node)).collect()
 }
 
-fn province_at(base: usize, count: usize, id: i32) -> Result<Province> {
-    let index = usize::try_from(id).ok().filter(|&i| i < count).ok_or("invalid government province ID")?;
-    Province::at_index(base, index).ok_or_else(|| "missing government province".into())
-}
-
-pub(super) fn capture(m: &Memory, mode: Mode, country: Country) -> Result<Snapshot> {
-    let world = World::current(m)?.ok_or("missing government world")?;
-    let base = world.provinces(m)?;
-    let end = m.ptr(world.addr() + World::PROVINCES + 8)?;
-    let count = containers::span(base, end, Province::SIZE, MOST)?;
-    let province = |addr| province_at(base, count, m.i32(addr)?);
+pub(super) fn read<'r>(refresh: &'r Refresh, m: &Memory, mode: Mode, country: Country) -> Result<Snapshot<'r>> {
+    let provinces = Provinces::new(refresh, m)?;
     let mut objects = Objects::default();
     let input = match mode {
         Mode::Ordinary => {
             let owner = country.tag(m)?.index();
             let primary = objects.id(country.primary_culture(m)?);
             let group = EFFECTIVE.call(m, [country.addr()])?;
-            let members = if valid(m, group)? { Some(pointers(m, group + MEMBERS)?.into_iter().map(|p| objects.id(p)).collect()) } else { None };
+            refresh.check()?;
+            let members = if valid(refresh, m, group)? { Some(pointers(m, group + MEMBERS)?.into_iter().map(|p| objects.id(p)).collect()) } else { None };
             let promoted = pointers(m, country.addr() + PROMOTED)?.into_iter().map(|p| objects.id(p)).collect();
             let mut cores = vec![];
             let mut node = m.ptr(country.addr() + CORE_HEAD)?;
             while node != 0 {
-                if cores.len() >= count {
+                if cores.len() >= provinces.len() {
                     return Err("too many government cores".into());
                 }
-                let p = province(node)?;
+                let p = provinces.get(m.i32(node)?)?;
                 let owned = p.owner(m)?.index() == owner;
-                let culture = p.culture(m)?;
-                let in_group = owned && m.ptr(culture + GROUP)? == group;
-                cores.push(Core { owned, culture: objects.id(culture), in_group });
+                let culture = objects.culture(m, p.culture(m)?, owned)?;
+                cores.push(Core { owned, culture: culture.id, in_group: owned && culture.group == Some(group) });
                 node = m.ptr(node + list::NEXT)?;
             }
             Input::Ordinary { primary, members, promoted, cores }
         }
         Mode::Assimilation => {
             let first = country.owned(m)?;
-            let owned_count = containers::bounded(country.owned_count(m)?, count)?;
+            let owned_count = containers::bounded(country.owned_count(m)?, provinces.len())?;
             let mut owned = Vec::with_capacity(owned_count);
             for i in 0..owned_count {
-                let p = province(first + i * size_of::<i32>())?;
-                let colonial = valid(m, p.colonial_region(m)?)?;
-                let culture = if colonial { 0 } else { p.culture(m)? };
-                let group = if colonial { 0 } else { m.ptr(culture + GROUP)? };
-                owned.push(Owned { colonial, culture: objects.id(culture), group: objects.id(group) });
+                let p = provinces.get(m.i32(first + i * size_of::<i32>())?)?;
+                let colonial = valid(refresh, m, p.colonial_region(m)?)?;
+                let culture = objects.culture(m, if colonial { 0 } else { p.culture(m)? }, !colonial)?;
+                let group = culture.group.unwrap_or_default();
+                owned.push(Owned { colonial, culture: culture.id, group: objects.id(group) });
             }
             Input::Assimilation(owned)
         }
     };
-    Ok(Snapshot { input, objects: objects.values })
+    Ok(Snapshot { input, bindings: Bindings::new(refresh, objects.values) })
 }
 
 /// Ask the original province collector and independently walk native
 /// pointers for the inlined second list. Compare every row, in order.
 #[cfg(feature = "dev")]
-pub(super) fn verify(m: &Memory, mode: Mode, country: Country, table: usize, pair: &super::arrays::Pair) -> Result<()> {
+pub(super) fn verify(refresh: &Refresh, m: &Memory, mode: Mode, country: Country, table: usize, pair: &super::arrays::Pair<'_>) -> Result<()> {
+    refresh.check()?;
     let build = match mode {
         Mode::Ordinary => OTHER,
         Mode::Assimilation => ASSIMILATED,
     };
     let cultures = super::arrays::reference(m, table, country.addr(), build)?;
+    refresh.check()?;
     let mut related = vec![];
     match mode {
         Mode::Ordinary => {
             let group = EFFECTIVE.call(m, [country.addr()])?;
-            if valid(m, group)? {
+            refresh.check()?;
+            if valid(refresh, m, group)? {
                 related = pointers(m, group + MEMBERS)?;
             } else {
                 related.push(country.primary_culture(m)?);
@@ -158,11 +176,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn province_ids_must_be_inside_the_current_world_before_any_virtual_call() {
-        let base = 0x1000;
-        assert!(province_at(base, 2, -1).is_err());
-        assert_eq!(province_at(base, 2, 1).unwrap().addr(), base + Province::SIZE);
-        assert!(province_at(base, 2, 2).is_err());
-        assert!(province_at(base, 0, 0).is_err());
+    fn one_group_lookup_per_culture_and_capture() {
+        let m = Memory { base: 0 };
+        let mut group = 42usize;
+        let culture = std::ptr::addr_of_mut!(group) as usize - GROUP;
+        let mut objects = Objects::default();
+        let unowned = objects.culture(&m, culture, false).unwrap();
+        assert_eq!(unowned.group, None);
+        let id = unowned.id;
+        assert_eq!(objects.culture(&m, culture, true).unwrap().group, Some(42));
+        group = 55;
+        assert_eq!(objects.id(culture), id);
+        assert_eq!(objects.culture(&m, culture, true).unwrap().group, Some(42));
+        assert_eq!(Objects::default().culture(&m, culture, true).unwrap().group, Some(group));
     }
 }

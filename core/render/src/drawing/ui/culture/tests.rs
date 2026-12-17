@@ -1,4 +1,36 @@
-use super::*;
+use super::rows::*;
+
+#[test]
+fn a_shared_state_total_includes_other_cultures_and_preserves_fractional_development() {
+    let mut totals = StateTotals::default();
+    assert_eq!(totals.row(None), Development::default());
+    totals.add(Id(0), 500, 300, 199);
+    totals.add(Id(1), 700, 1000, 300);
+    totals.add(Id(0), 250, 500, 1);
+    assert_eq!(totals.row(Some(Id(0))), Development { whole: 1, share: 466 });
+    assert_eq!(totals.row(Some(Id(1))), Development { whole: 2, share: 533 });
+    assert_eq!(totals.row(None), Development::default());
+}
+
+#[test]
+fn a_zero_denominator_leaves_the_matching_sum_in_the_native_share_slot() {
+    let mut totals = StateTotals::default();
+    totals.add(Id(0), 1500, 0, 0);
+    totals.add(Id(1), -1500, 0, 0);
+    assert_eq!(totals.row(Some(Id(0))), Development { whole: 0, share: 1500 });
+    assert_eq!(totals.row(Some(Id(1))), Development { whole: 0, share: -1500 });
+}
+
+#[test]
+fn state_development_wraps_before_the_signed_wide_division() {
+    let mut totals = StateTotals::default();
+    totals.add(Id(0), i32::MAX, 1, 0);
+    assert_eq!(totals.row(Some(Id(0))), Development { whole: -2_147_483, share: 1000 });
+    totals.add(Id(0), -1, 0, 0);
+    totals.add(Id(1), 1, 0, 0);
+    assert_eq!(totals.row(Some(Id(0))), Development { whole: 2_147_483, share: -999 });
+    assert_eq!(totals.row(Some(Id(1))), Development::default());
+}
 
 #[test]
 fn first_collection_is_ready_in_the_constructor_and_revoked_on_reset() {

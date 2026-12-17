@@ -1139,15 +1139,21 @@
 "0x2f7e90" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x2f9c50" = { kind = "function", notes = ["game/day/monthly-update.md"] }
 "0x2fa1f0" = { kind = "function", name = "may set the primary culture", notes = ["game/countries/power-spending.md"] }
+"0x2fa425" = { kind = "code", name = "check development for a primary culture change", notes = ["game/interface/government-cultures.md"] }
 "0x2fa99b" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0x2faa27" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0x2faaf0" = { kind = "function", name = "accepted culture slots", notes = ["game/countries/power-spending.md"] }
-"0x2fae60" = { kind = "function", name = "may promote a culture", notes = ["game/countries/power-spending.md"] }
+"0x2fae60" = { kind = "function", name = "may promote a culture", notes = ["game/countries/power-spending.md", "game/interface/government-cultures.md"] }
 "0x2fb700" = { kind = "function", name = "may demote a culture", notes = ["game/countries/power-spending.md"] }
 "0x2fc3e0" = { kind = "function", name = "accepts culture", notes = ["game/countries/advisors.md", "game/countries/power-spending.md"] }
 "0x2fc470" = { kind = "function", name = "collect other cultures from owned cores", notes = ["game/interface/government-cultures.md"] }
 "0x2fc600" = { kind = "function", name = "collect cultures for assimilation from owned provinces", notes = ["game/interface/government-cultures.md"] }
 "0x2fc810" = { kind = "function", name = "country's effective culture group", notes = ["game/countries/power-spending.md", "game/interface/government-cultures.md"] }
+"0x2fcfa0" = { kind = "function", name = "development in states for a culture", notes = ["game/interface/government-cultures.md"] }
+"0x2fcfc7" = { kind = "code", name = "read owned provinces for culture development", notes = ["game/interface/government-cultures.md"] }
+"0x2fcfe2" = { kind = "code", name = "check the province's state for culture development", notes = ["game/interface/government-cultures.md"] }
+"0x2fd020" = { kind = "code", name = "sum base values with tribal development", notes = ["game/interface/government-cultures.md"] }
+"0x2fd0a4" = { kind = "code", name = "accumulate development and calculate the culture's share", notes = ["game/interface/government-cultures.md"] }
 "0x2ffc60" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/provinces/tolerance-in-a-province.md"] }
 "0x2ffd8c" = { kind = "code", notes = ["game/provinces/tolerance-in-a-province.md"] }
 "0x2ffde8" = { kind = "code", notes = ["game/provinces/tolerance-in-a-province.md"] }
@@ -1959,7 +1965,7 @@
 "0x6ea1c0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x6ea380" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/day/time.md", "game/diplomacy/questions-and-offers.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x6ea72e" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
-"0x6eaa10" = { kind = "function", notes = ["game/countries/achievements.md", "game/day/time.md", "game/scripts/game-console.md"] }
+"0x6eaa10" = { kind = "function", name = "session check for window pauses and the ledger's human player filter", notes = ["game/countries/achievements.md", "game/day/time.md", "game/interface/search.md", "game/scripts/game-console.md"] }
 "0x6eb6e0" = { kind = "leaf", name = "the tooltips' update", notes = ["game/interface/frame-lifecycle.md", "game/interface/panel-entry-text.md"] }
 "0x6eb9f0" = { kind = "function", notes = ["game/countries/achievements.md"] }
 "0x6ebd10" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
@@ -3403,7 +3409,9 @@
 "0xa0b1f3" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0xa0b740" = { kind = "function", name = "province manpower getter", notes = ["game/provinces/provinces.md"] }
 "0xa0d180" = { kind = "function", notes = ["game/provinces/provinces.md"] }
-"0xa0d6b0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0xa0d6b0" = { kind = "function", name = "province base tax including tribal development", notes = ["game/interface/government-cultures.md", "game/provinces/provinces.md"] }
+"0xa0db50" = { kind = "function", name = "province base manpower including tribal development", notes = ["game/interface/government-cultures.md"] }
+"0xa0dff0" = { kind = "function", name = "province base production including tribal development", notes = ["game/interface/government-cultures.md"] }
 "0xa0e734" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0xa0e748" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0xa0e755" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -4582,6 +4590,11 @@
 "0xef3dd3" = { kind = "code", name = "select the name for a changed opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef3dd9" = { kind = "code", name = "look up and copy the opinion row's display name", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef3df5" = { kind = "code", name = "bind the flag after setting the opinion row name", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef3ed7" = { kind = "code", name = "store both countries on an opinion row", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef3f0d" = { kind = "code", name = "read the candidate's opinion vector bounds", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef41da" = { kind = "code", name = "cache the first opinion and reload the row tags", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef44ba" = { kind = "code", name = "cache the second opinion on the row", notes = ["game/interface/diplomatic-opinions.md"] }
+"0xef44c1" = { kind = "code", name = "refresh the opinion row buttons", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef4550" = { kind = "leaf", name = "diplomatic opinion row click", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef4560" = { kind = "function", name = "diplomatic opinion row hover", notes = ["game/interface/diplomatic-opinions.md"] }
 "0xef6b23" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -4627,13 +4640,22 @@
 "0xf2bed0" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0xf2c130" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0xf2e010" = { kind = "function", name = "construct an ordinary government culture row", notes = ["game/interface/government-cultures.md"] }
+"0xf2e864" = { kind = "code", name = "update a new culture row", notes = ["game/interface/government-cultures.md"] }
+"0xf2e869" = { kind = "code", name = "return to the culture row constructor", notes = ["game/interface/government-cultures.md"] }
+"0xf2eb00" = { kind = "function", name = "refresh an ordinary culture row", notes = ["game/interface/government-cultures.md"] }
+"0xf2eb51" = { kind = "code", name = "resolve the country for the culture row", notes = ["game/interface/government-cultures.md"] }
+"0xf2eb6b" = { kind = "code", name = "select development and share outputs on the row", notes = ["game/interface/government-cultures.md"] }
+"0xf2eb73" = { kind = "code", name = "read the row's culture", notes = ["game/interface/government-cultures.md"] }
+"0xf2eb7a" = { kind = "code", name = "calculate development for a culture row", notes = ["game/interface/government-cultures.md"] }
+"0xf2eb7f" = { kind = "code", name = "bind the culture development label", notes = ["game/interface/government-cultures.md"] }
 "0xf2ecb0" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xf2ed54" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xf2edd6" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xf2eddf" = { kind = "code", notes = ["game/countries/power-spending.md"] }
 "0xf2eee0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
-"0xf2fcf0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
-"0xf30020" = { kind = "function", notes = ["game/countries/power-spending.md"] }
+"0xf2fcf0" = { kind = "function", name = "confirm setting the primary culture", notes = ["game/countries/power-spending.md", "game/interface/government-cultures.md"] }
+"0xf30020" = { kind = "function", name = "confirm promoting a culture", notes = ["game/countries/power-spending.md", "game/interface/government-cultures.md"] }
+"0xf30350" = { kind = "function", name = "confirm demoting a culture", notes = ["game/interface/government-cultures.md"] }
 "0xf307f0" = { kind = "function", name = "construct an assimilation culture row", notes = ["game/interface/government-cultures.md"] }
 "0xf31540" = { kind = "function", name = "construct an assimilation culture group row", notes = ["game/interface/government-cultures.md"] }
 "0xf32d60" = { kind = "function", name = "construct the country government view", notes = ["game/interface/government-cultures.md"] }
@@ -4646,6 +4668,10 @@
 "0xf347b0" = { kind = "function", name = "assign the cached culture pointer array", notes = ["game/interface/government-cultures.md"] }
 "0xf34fd0" = { kind = "function", notes = ["game/countries/power-spending.md"] }
 "0xf35910" = { kind = "function", name = "update government controls and culture lists", notes = ["game/interface/government-cultures.md"] }
+"0xf35c60" = { kind = "code", name = "update an accepted culture row", notes = ["game/interface/government-cultures.md"] }
+"0xf35c69" = { kind = "code", name = "advance to the next accepted culture", notes = ["game/interface/government-cultures.md"] }
+"0xf35c90" = { kind = "code", name = "update a row of other cultures", notes = ["game/interface/government-cultures.md"] }
+"0xf35c99" = { kind = "code", name = "advance to the next other culture", notes = ["game/interface/government-cultures.md"] }
 "0xf37292" = { kind = "code", notes = ["game/interface/government-cultures.md"] }
 "0xf37b30" = { kind = "function", name = "refresh the primary culture label and visible lists", notes = ["game/interface/government-cultures.md"] }
 "0xf37e04" = { kind = "code", notes = ["game/interface/government-cultures.md"] }
@@ -4661,6 +4687,7 @@
 "0xf3a352" = { kind = "code", notes = ["game/interface/government-cultures.md"] }
 "0xf3a3b3" = { kind = "code", notes = ["game/interface/government-cultures.md"] }
 "0xf3a4e6" = { kind = "code", notes = ["game/interface/government-cultures.md"] }
+"0xf3ba40" = { kind = "code", name = "calculate culture development for the government tooltip", notes = ["game/interface/government-cultures.md"] }
 "0xf3e530" = { kind = "function", name = "sort government culture rows", notes = ["game/interface/government-cultures.md"] }
 "0xf3ee70" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0xf4cfb0" = { kind = "function", notes = ["game/interface/window-elements.md"] }
@@ -5331,14 +5358,29 @@
 "0x1179500" = { kind = "function", notes = ["game/day/frame-and-idlers.md"] }
 "0x1179740" = { kind = "function", notes = ["game/interface/rendering-architecture.md"] }
 "0x11798a8" = { kind = "code", notes = ["game/interface/rendering-architecture.md"] }
+"0x117aed0" = { kind = "function", name = "construct a ledger page descriptor", notes = ["game/interface/search.md"] }
+"0x117be40" = { kind = "function", name = "construct the ledger and register pages", notes = ["game/interface/search.md"] }
 "0x118a6f0" = { kind = "function", name = "ledger deleting destructor", notes = ["game/interface/main-menu.md"] }
 "0x118a8e0" = { kind = "function", notes = ["game/day/time.md"] }
 "0x118b8b0" = { kind = "function", notes = ["game/day/time.md"] }
-"0x118c190" = { kind = "function", name = "refresh the current ledger page and filters", notes = ["game/interface/frame-lifecycle.md"] }
+"0x118c190" = { kind = "function", name = "refresh the current ledger page and filters", notes = ["game/interface/frame-lifecycle.md", "game/interface/search.md"] }
 "0x1193b20" = { kind = "function", name = "list double-click processing before GUI dispatch", notes = ["game/interface/input.md"] }
+"0x11956c0" = { kind = "function", name = "build ledger rows for the global province overview", notes = ["game/interface/search.md"] }
 "0x11985a0" = { kind = "function", name = "ledger country filter", notes = ["game/interface/search.md"] }
+"0x1198614" = { kind = "code", name = "get ledger filter entries", notes = ["game/interface/search.md"] }
+"0x1198627" = { kind = "code", name = "check whether the ledger includes a human player filter", notes = ["game/interface/search.md"] }
+"0x1198640" = { kind = "code", name = "check the number of ledger filters", notes = ["game/interface/search.md"] }
+"0x11986e5" = { kind = "code", name = "follow the ledger filter list to the war enemies box", notes = ["game/interface/search.md"] }
+"0x1198701" = { kind = "code", name = "read war enemies for the ledger", notes = ["game/interface/search.md"] }
+"0x1198755" = { kind = "code", name = "read war allies for the ledger", notes = ["game/interface/search.md"] }
+"0x119888f" = { kind = "code", name = "find the ledger text filter", notes = ["game/interface/search.md"] }
 "0x11989ba" = { kind = "code", notes = ["game/interface/search.md"] }
 "0x11989bf" = { kind = "code", notes = ["game/interface/search.md"] }
+"0x1198a90" = { kind = "function", name = "build ledger rows for active countries", notes = ["game/interface/search.md"] }
+"0x119ad20" = { kind = "function", name = "build ledger score rows", notes = ["game/interface/search.md"] }
+"0x119cbd0" = { kind = "function", name = "build ledger technology rows", notes = ["game/interface/search.md"] }
+"0x119d050" = { kind = "function", name = "build ledger advisor rows", notes = ["game/interface/search.md"] }
+"0x119d7a0" = { kind = "function", name = "build ledger leader rows", notes = ["game/interface/search.md"] }
 "0x11a1ef0" = { kind = "function", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
 "0x11a554f" = { kind = "code", notes = ["game/day/dates.md"] }
 "0x11a5707" = { kind = "code", notes = ["game/day/dates.md"] }
@@ -5346,6 +5388,7 @@
 "0x11a9f57" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0x11a9f76" = { kind = "code", name = "budget income", notes = ["game/countries/countries.md"] }
 "0x11ade66" = { kind = "code", name = "budget expenses", notes = ["game/countries/countries.md"] }
+"0x11af130" = { kind = "function", name = "build ledger rows for centers of trade", notes = ["game/interface/search.md"] }
 "0x11bb450" = { kind = "function", notes = ["game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/program/saves.md"] }
 "0x11bb4d3" = { kind = "code", notes = ["game/interface/rendering-architecture.md"] }
 "0x11bb4f0" = { kind = "function", notes = ["game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/program/loading.md"] }
@@ -8271,6 +8314,7 @@
 "0x1d3a778" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d3b810" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
 "0x1d3c180" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
+"0x1d419c0" = { kind = "data", name = "ordinary culture row vtable", notes = ["game/interface/government-cultures.md"] }
 "0x1d41a48" = { kind = "data", name = "countrygovernmentview vtable", notes = ["game/interface/government-cultures.md"] }
 "0x1d45188" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d49e28" = { kind = "data", notes = ["game/interface/main-menu.md"] }
