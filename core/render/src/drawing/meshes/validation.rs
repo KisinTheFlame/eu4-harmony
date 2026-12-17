@@ -4,7 +4,14 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-pub(super) fn check(m: &Memory, b: &Resident, lists: [usize; 3], elapsed: Duration) -> Result<()> {
+pub(super) const CAMERA: usize = 0x20;
+
+pub(super) fn check(m: &Memory, map: usize, b: &Resident, elapsed: Duration) -> Result<()> {
+    let lists = [MESH_OPAQUE_LISTS, MESH_TRANSPARENT_LISTS, SHADOW].map(|rva| m.at(rva));
+    let mut projected = Projected::default();
+    projected.select(b, &projection::views(m, m.ptr(map + CAMERA)?)?)?;
+    let mut first = None;
+    let mut differences = 0;
     static FRAMES: AtomicUsize = AtomicUsize::new(0);
     let number = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     let mut items = Vec::new();
@@ -17,23 +24,26 @@ pub(super) fn check(m: &Memory, b: &Resident, lists: [usize; 3], elapsed: Durati
             read(m, base, &mut views)?;
         }
         for (view, source) in views.into_iter().enumerate() {
-            let target = b.headers[pass][view];
+            let target = &projected.draws[pass][view];
             let n = source.count::<Draw>(eu4_harmony_core_native::containers::MOST)?;
-            if n != target.count::<Draw>(eu4_harmony_core_native::containers::MOST)? {
-                return Err("mesh submission count differs from native".into());
-            }
             items.resize(n, Draw::default());
             unsafe {
                 read(m, source.start, &mut items)?;
             }
-            let order = &b.values.order[b.values.passes[pass][view].clone()];
-            for (i, (entry, index)) in items.iter().zip(order).enumerate() {
-                let local = unsafe { &*(target.start as *const Draw).add(i) };
-                let slot = index.slot as usize;
-                let object = &b.objects[slot];
-                if local.level != entry.level || local.transform != entry.transform || local.object != std::ptr::from_ref(object) as usize {
-                    return Err("mesh order, detail or transform differs from native".into());
+            // The native pass also sees off-screen producers. A difference
+            // in view selection should leave the candidate frame available
+            // for inspection. A corrupt resource binding still rejects it.
+            for i in 0..n.max(target.len()) {
+                let entry = items.get(i);
+                let slot = entry.and_then(|entry| b.instances.get(&entry.object)).copied();
+                if !matches!((entry,slot,target.get(i)),(Some(source),Some(slot),Some(local))
+                    if local.level==source.level && local.transform==source.transform && local.object==std::ptr::from_ref(&b.objects[slot]) as usize)
+                {
+                    first.get_or_insert((pass, view, i, n, target.len()));
+                    differences += 1;
                 }
+                let (Some(entry), Some(slot)) = (entry, slot) else { continue };
+                let object = &b.objects[slot];
                 if std::mem::replace(&mut inspected[slot], true) {
                     continue;
                 }
@@ -79,9 +89,14 @@ pub(super) fn check(m: &Memory, b: &Resident, lists: [usize; 3], elapsed: Durati
     static LAST: AtomicUsize = AtomicUsize::new(0);
     let key = (rings[0] << 32) | rings[1];
     if LAST.swap(key, Ordering::Relaxed) != key || number.is_power_of_two() {
-        let counts = b.values.passes.each_ref().map(|views| views.each_ref().map(|v| v.len()));
+        let counts = projected.draws.each_ref().map(|views| views.each_ref().map(Vec::len));
         let bytes = b.bytes();
-        log!("drawing: mesh lists matched native, frame {number}, by pass and view {counts:?}, placements={}, animated={}, materials={parts}, selection={rings:?}, binding and values={bytes} bytes, capture={} us", b.objects.len(), b.animation_count(),elapsed.as_micros());
+        log!(
+            "drawing: mesh projection frame {number}, by pass and view {counts:?}, native differences={differences}, first (pass, view, index, native, projected)={first:?}, placements={}, animated={}, materials={parts}, selection={rings:?}, binding and values={bytes} bytes, capture={} us",
+            b.objects.len(),
+            b.animation_count(),
+            elapsed.as_micros()
+        );
     }
     Ok(())
 }

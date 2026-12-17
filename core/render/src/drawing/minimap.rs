@@ -2,9 +2,11 @@
 //! pixels before 0x10b7ea7 returns that buffer. The native redraw still
 //! computes the coast mask, fog, terrain and unit markers and binds the
 //! sprite. Only updates of an existing texture may wait for drawing.
+pub(super) mod camera;
 use super::textures::{Extent, Renderer, Texture, TEXEL_BYTES, UPDATE_TEXTURE};
 use super::{APP, APP_IDLER};
 use crate::d3d9::uploads::Ticket;
+pub(super) use camera::follow_camera;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{application::SCRATCH_BYTES, InGameIdler};
@@ -20,7 +22,7 @@ const UPDATE: usize = 0x10b7e65;
 const BIND: usize = 0x10b7ea0;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
         Point::keep(
             0x833b63,
             "48 8b 87 e0 10 00 00 48 85 c0 74 13 48 8b 88 78 07 00 00 48 85 c9 74 07 33 d2 e8 ce 30 88 00",
@@ -41,7 +43,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook_after_call(0x10b7e99, "48 89 87 60 02 00 00", "remember the initial minimap image", &CREATED).uses(&[TEXTURE]),
         Point::keep(BIND, "48 8d 97 68 02 00 00", "look up the minimap sprite before binding its texture"),
         Point::replace_hook(0x10b6b30, "48 89 5c 24 08 57 48 83 ec 20", "retire the minimap when its widget is destroyed", &DESTROY),
-    ]
+    ];
+    points.extend(camera::points());
+    points
 }
 
 pub(super) fn current_widget(m: &Memory, idler: usize) -> Option<usize> {

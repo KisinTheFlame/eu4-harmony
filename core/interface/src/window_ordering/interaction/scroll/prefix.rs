@@ -36,6 +36,10 @@ const FORWARD_WITH_SENDER: usize = 0x836080;
 const FORWARD: usize = 0x8360b0;
 const TARGET_WITH_SENDER: usize = 0xc0;
 const TARGET: usize = 0xb0;
+const CALLBACK_WITH_SENDER: usize = 0x8364d0;
+const CALLBACK: usize = 0x8364f0;
+const FUNCTION_WITH_SENDER: usize = 0x68;
+const FUNCTION: usize = 0x60;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -56,6 +60,14 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1593635usize, "48 ff a0 80 00 00 00", "wheel listener").uses(&[WHEEL]),
         Point::keep(FORWARD_WITH_SENDER, "48 83 ec 28 4c 8b 89 c0 00 00 00 48 8b c1 4d 85 c9 74 15", "wheel delegate with sender").uses(&[TARGET_WITH_SENDER]),
         Point::keep(FORWARD, "48 83 ec 28 4c 8b 81 b0 00 00 00 48 8b c1 4d 85 c0 74 15", "wheel delegate").uses(&[TARGET]),
+        Point::keep(
+            CALLBACK_WITH_SENDER,
+            "48 83 ec 28 48 8b 41 68 48 85 c0 74 0d 48 8b 49 08 ff d0 b0 01 48 83 c4 28 c3 48 83 c4 28 c3",
+            "wheel callback with sender",
+        )
+        .uses(&[FUNCTION_WITH_SENDER]),
+        Point::keep(CALLBACK, "48 83 ec 28 48 8b 41 60 48 85 c0 74 0d 48 8b 49 08 ff d0 b0 01 48 83 c4 28 c3 48 83 c4 28 c3", "wheel callback")
+            .uses(&[FUNCTION]),
     ]
 }
 
@@ -64,8 +76,14 @@ pub(super) fn points() -> Vec<Point> {
 fn inert(m: &Memory, listener: usize) -> Result<bool> {
     let plain = m.vslot(listener, WHEEL)?;
     let with_sender = m.vslot(listener, WHEEL_WITH_SENDER)?;
-    Ok((plain == m.at(NO) || (plain == m.at(FORWARD) && m.ptr(listener + TARGET)? == 0))
-        && (with_sender == m.at(NO) || (with_sender == m.at(FORWARD_WITH_SENDER) && m.ptr(listener + TARGET_WITH_SENDER)? == 0)))
+    // The two callback methods load the function into RAX before the
+    // null check. An empty slot thus returns false in AL.
+    let plain_idle =
+        plain == m.at(NO) || (plain == m.at(FORWARD) && m.ptr(listener + TARGET)? == 0) || (plain == m.at(CALLBACK) && m.ptr(listener + FUNCTION)? == 0);
+    Ok(plain_idle
+        && (with_sender == m.at(NO)
+            || (with_sender == m.at(FORWARD_WITH_SENDER) && m.ptr(listener + TARGET_WITH_SENDER)? == 0)
+            || (with_sender == m.at(CALLBACK_WITH_SENDER) && m.ptr(listener + FUNCTION_WITH_SENDER)? == 0)))
 }
 
 fn silent_wheel(m: &Memory, owner: usize) -> Result<bool> {
@@ -132,8 +150,8 @@ pub(in super::super) fn quiet_motion(m: &Memory, owner: usize) -> Result<bool> {
 
 pub(super) fn passes(m: &Memory, owner: usize, hit: bool) -> Result<bool> {
     let input = m.vslot(owner, element::INPUT)?;
-    if input == m.at(NO_OP) || input == m.at(EDIT_INPUT) {
-        // An edit box handles only the left button on a mouse event.
+    if input == m.at(NO_OP) || input == m.at(EDIT_INPUT) || input == m.at(eu4_harmony_core_render::drawing::interaction::MINIMAP_INPUT) {
+        // Edit boxes and the minimap only handle the left mouse button.
         return Ok(true);
     }
     if input == m.at(WINDOW_INPUT) {
@@ -188,6 +206,26 @@ mod tests {
     fn delegate() -> Object {
         let methods = Object::new(WHEEL + 8).u64(WHEEL_WITH_SENDER, M.at(FORWARD_WITH_SENDER) as u64).u64(WHEEL, M.at(FORWARD) as u64);
         Object::new(TARGET_WITH_SENDER + 8).points_to(0, methods)
+    }
+
+    #[test]
+    fn the_minimap_passes_the_wheel_even_at_a_qualified_hit() {
+        let owner = candidate(eu4_harmony_core_render::drawing::interaction::MINIMAP_INPUT.rva());
+        assert!(passes(&M, owner.at(), true).unwrap());
+    }
+
+    #[test]
+    fn a_click_callback_is_transparent_only_with_both_wheel_functions_empty() {
+        let methods = Object::new(WHEEL + 8).u64(WHEEL_WITH_SENDER, M.at(CALLBACK_WITH_SENDER) as u64).u64(WHEEL, M.at(CALLBACK) as u64);
+        let listener = Object::new(FUNCTION_WITH_SENDER + 8).points_to(0, methods);
+        let address = listener.at();
+        let button = candidate(BUTTON_INPUT).points_to(button::SIGNAL + signal::AFTER_LISTENERS, listener);
+        assert!(passes(&M, button.at(), true).unwrap());
+        for field in [FUNCTION, FUNCTION_WITH_SENDER] {
+            M.write(address + field, &1usize.to_le_bytes()).unwrap();
+            assert!(!passes(&M, button.at(), true).unwrap());
+            M.write(address + field, &0usize.to_le_bytes()).unwrap();
+        }
     }
 
     #[test]

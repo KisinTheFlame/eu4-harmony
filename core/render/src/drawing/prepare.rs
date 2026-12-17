@@ -15,13 +15,12 @@
 //! - [`frame`], for a prepared frame, in the drawing's order: its two first
 //!   steps (docs/game/interface/frame-lifecycle.md, "The drawing's first
 //!   steps"), the off-screen passes' rebuilds, the map's names when due
-//!   (docs/game/interface/map-drawing-reads.md), and always-visible ambient map
-//!   border meshes across all three camera views. Prepared/L1 draws then skip
+//!   (docs/game/interface/map-drawing-reads.md). Prepared/L1 draws then skip
 //!   the first steps, skip map-name rebuilds, and run off-screen passes with no
 //!   rebuilds requested.
 use super::{colors, direct1, direct3, staged, weather, APP, IDLER_MAP, PDX_MAP, SETTINGS};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{Application, Camera, CameraViews, GraphicalMap, InGameIdler};
+use eu4_harmony_core_native::objects::{Application, Camera, GraphicalMap, InGameIdler};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 
 pub(super) fn rebuilding_passes() -> bool {
@@ -68,49 +67,6 @@ pub(super) fn points() -> Vec<Point> {
         // mov rcx, [r13 + 0x1200]; lea rax, [rcx + 0x30]
         Point::keep(0x81586a, "49 8b 8d 00 12 00 00 48 8d 41 30", "the camera's main view for 3D mesh submission")
             .uses(&[InGameIdler::CAMERA, Camera::MAIN_VIEW]),
-        // CGraphicalMap::UpdateAmbientObjects (0x10a8180): 16 horizontal buckets at map+0x120 (stride 0x38)
-        // and the camera's world-wrap views (+0x248 left, +0x460 right) gated by +0x778 and +0x678/+0x679.
-        Point::keep(0x10a8200, "49 8d bc 24 2c 01 00 00 48 89 bd 40 01 00 00 bb 10 00 00 00", "the map's ambient object buckets")
-            .uses(&[MAP_AMBIENT_BUCKETS + 0xc, MAP_AMBIENT_BUCKET_COUNT]),
-        Point::keep(
-            0x10a8247,
-            "49 8b 44 24 20 80 b8 78 07 00 00 00 74 12 80 b8 78 06 00 00 00 74 09 4c 8d a8 48 02 00 00",
-            "the camera's left world-wrap view",
-        )
-        .uses(&[Camera::WRAPS, Camera::LEFT_WRAP_ACTIVE, Camera::LEFT_WRAP_VIEW]),
-        Point::keep(
-            0x10a8272,
-            "49 8b 44 24 20 80 b8 78 07 00 00 00 0f 84 fe 02 00 00 80 b8 79 06 00 00 00 0f 84 f1 02 00 00 4c 8d a8 60 04 00 00",
-            "the camera's right world-wrap view",
-        )
-        .uses(&[Camera::WRAPS, Camera::RIGHT_WRAP_ACTIVE, Camera::RIGHT_WRAP_VIEW]),
-        Point::keep(0x10a84b0, "4c 8d 77 f4 49 8b 46 20 49 2b 46 18 48 c1 f8 03", "an ambient bucket's object list")
-            .uses(&[AMBIENT_BUCKET_OBJECTS, AMBIENT_BUCKET_OBJECTS_END]),
-        Point::keep(0x10a84e0, "49 8b 46 18 48 8b 0c d8 48 8b 41 58", "an ambient object's type pointer").uses(&[AMBIENT_BUCKET_OBJECTS, AMBIENT_OBJECT_TYPE]),
-        Point::keep(0x10a84f1, "8b 90 80 00 00 00 85 d2 7e 0c 39 90 88 00 00 00", "an ambient type's instance limit")
-            .uses(&[AMBIENT_TYPE_MAX, AMBIENT_TYPE_COUNT]),
-        Point::keep(0x10a8507, "80 79 60 00 0f 85 c0 00 00 00 80 79 68 00", "an ambient object's spawned and hidden flags")
-            .uses(&[AMBIENT_OBJECT_SPAWNED, AMBIENT_OBJECT_HIDDEN]),
-        Point::keep(0x10a8520, "40 38 b8 84 00 00 00", "an ambient type's always_visible flag").uses(&[AMBIENT_TYPE_ALWAYS_VISIBLE]),
-        Point::keep(0x10a852d, "b9 28 00 00 00 e8 9d ad 98 00", "an ambient object instance's allocation size").uses(&[AMBIENT_INSTANCE_SIZE]),
-        Point::keep(0x10a8555, "49 8b 94 24 a8 04 00 00 49 3b 94 24 b0 04 00 00", "the map's spawned ambient instances end and capacity")
-            .uses(&[MAP_AMBIENT_INSTANCES + 8, MAP_AMBIENT_INSTANCES + 16]),
-        Point::keep(0x10a85a3, "4c 8d 44 24 20 49 8d 8c 24 a0 04 00 00", "the map's spawned ambient instances vector").uses(&[MAP_AMBIENT_INSTANCES]),
-        Point::keep(0x10a85c3, "48 8b 41 58 ff 80 88 00 00 00", "an ambient type's spawned counter increment").uses(&[AMBIENT_OBJECT_TYPE, AMBIENT_TYPE_COUNT]),
-        Point::keep(0x10a85eb, "48 83 c7 38", "an ambient bucket's stride").uses(&[AMBIENT_BUCKET_STRIDE]),
-        Point::keep(0x10a865f, "4c 8b 43 08 4d 85 c0 74 29", "an ambient instance's entity pointer").uses(&[AMBIENT_INSTANCE_ENTITY]),
-        Point::keep(AMBIENT_INSTANCE_CTOR, "48 8b c4 48 89 58 20 55 56 57 41 56 41 57 48 8d", "ambient object instance constructor"),
-        // 3D entity visibility and mesh submission (0x14f5c40 -> 0x15400a0 -> 0x2358840 / 0x23588d0).
-        Point::keep(0x14f7f26, "41 80 bd e8 00 00 00 00 0f 84 7a 01 00 00 49 8b 4d 10", "a 3D entity's visible flag and mesh pointer")
-            .uses(&[ENTITY_VISIBLE, ENTITY_MESH]),
-        Point::keep(0x14f7f78, "49 8b 4d 10 48 8b 01 4d 8b c4 8b b5 98 0e 00 00 8b d6 ff 50 78", "a 3D mesh's submission vtable call")
-            .uses(&[ENTITY_MESH, MESH_SUBMIT_SLOT]),
-        Point::keep(
-            MESH_SUBMIT,
-            "4c 8b dc 49 89 5b 10 49 89 73 18 49 89 7b 20 55 49 8d 6b a1 48 81 ec 90 00 00 00 f6 41 50 01",
-            "3D mesh submission into view render lists",
-        )
-        .uses(&[MESH_FLAGS]),
         Point::keep(0x1540200, "48 89 42 08", "a mesh draw item's mesh pointer").uses(&[MESH_DRAW_ITEM_MESH]),
         Point::keep(0x1540224, "49 83 41 08 50", "a mesh draw item's stride").uses(&[MESH_DRAW_ITEM_SIZE]),
         Point::keep(
@@ -256,9 +212,7 @@ pub(super) enum Completed {
 }
 
 /// For a prepared frame drawn concurrently with simulation, in the drawing's
-/// order: the first steps, the off-screen passes' rebuilds, the map's names,
-/// and retaining always-visible ambient map-frame meshes across all three
-/// camera views so L1 panning never exposes the red out-of-bounds strip.
+/// order: the first steps, the off-screen passes' rebuilds and map names.
 pub(super) fn frame(m: &Memory, idler: usize, done: &mut Completed) -> eu4_harmony_core_base::Result<()> {
     first_steps(m, idler)?;
     *done = Completed::Colors;
@@ -266,7 +220,7 @@ pub(super) fn frame(m: &Memory, idler: usize, done: &mut Completed) -> eu4_harmo
     *done = Completed::Passes;
     make_names(m)?;
     *done = Completed::Names;
-    keep_map_frame_meshes(m, idler)
+    Ok(())
 }
 
 /// The drawing's first steps, as the drawing does them (`0x8185e7`–`0x81865c`).
@@ -336,237 +290,9 @@ fn make_names(m: &Memory) -> eu4_harmony_core_base::Result<()> {
     Ok(())
 }
 
-/// Camera and ambient-object offsets used by [`keep_map_frame_meshes`].
-///
-/// The game renders the decorative wooden top and bottom map borders
-/// (`frame_top_*_entity` / `frame_bottom_*_entity`) as `always_visible = yes`
-/// ambient objects (`type + 0x84 != 0`) partitioned across 16 horizontal
-/// buckets (`map + 0x120`, stride `0x38`). On a normal full frame:
-/// 1. `0x10a8180` lazily spawns each bucket's ambient objects only once the
-///    camera frustum intersects that bucket.
-/// 2. `0x815914` -> `0x14f8180` -> `0x14f5c40` frustum-culls 3D entities into
-///    the three per-view mesh draw lists (`0x2358840` opaque, `0x23588d0`
-///    transparent, `0x2358960` shadow; stride `0x18` per view).
-///
-/// On L1 frames, the camera pans (and may activate world-wrap views 1 and 2)
-/// without re-running `0x10a8180` or `0x14f8180`. Any border segment that was
-/// not spawned yet or was frustum-culled on the previous full frame is missing
-/// from `0x2358840[0..3]`, revealing the flat red out-of-bounds strip until the
-/// next full frame. Pre-spawning unspawned `always_visible` ambient objects
-/// (once per map, ~22 static border meshes) and ensuring each is present in
-/// all three views' mesh render lists eliminates the red gap with zero L1 work.
-const MAP_AMBIENT_BUCKETS: usize = 0x120;
-const MAP_AMBIENT_BUCKET_COUNT: usize = 16;
-const AMBIENT_BUCKET_STRIDE: usize = 0x38;
-const AMBIENT_BUCKET_OBJECTS: usize = 0x18;
-const AMBIENT_BUCKET_OBJECTS_END: usize = 0x20;
-const MAP_AMBIENT_INSTANCES: usize = 0x4a0;
-const AMBIENT_INSTANCE_SIZE: usize = 0x28;
-const AMBIENT_INSTANCE_ENTITY: usize = 0x08;
-const AMBIENT_OBJECT_TYPE: usize = 0x58;
-const AMBIENT_OBJECT_SPAWNED: usize = 0x60;
-const AMBIENT_OBJECT_HIDDEN: usize = 0x68;
-const AMBIENT_TYPE_MAX: usize = 0x80;
-const AMBIENT_TYPE_ALWAYS_VISIBLE: usize = 0x84;
-const AMBIENT_TYPE_COUNT: usize = 0x88;
-const ENTITY_MESH: usize = 0x10;
-const ENTITY_VISIBLE: usize = 0xe8;
-const MESH_FLAGS: usize = 0x50;
-const MESH_SUBMIT_SLOT: usize = 0x78;
 pub(super) const MESH_OPAQUE_LISTS: usize = 0x2358840;
 pub(super) const MESH_TRANSPARENT_LISTS: usize = 0x23588d0;
 const MESH_VIEW_STRIDE: usize = 0x18;
 pub(super) const MESH_VIEW_COUNT: usize = 3;
 pub(super) const MESH_DRAW_ITEM_MESH: usize = 0x08;
 pub(super) const MESH_DRAW_ITEM_SIZE: usize = 0x50;
-/// `CAmbientObjectInstance(mem, obj, bucket) -> inst`.
-const AMBIENT_INSTANCE_CTOR: GameFunction<3> = GameFunction::at(0xe14cc0);
-/// `mesh->vtbl[+0x78](mesh, view_idx, camera_view)`.
-const MESH_SUBMIT: GameFunction<3> = GameFunction::at(0x15400a0);
-
-/// Ensures every non-hidden `always_visible = yes` ambient object is spawned
-/// and submitted to all three camera views (`0..3`) before sealing the
-/// frame for concurrent presentation.
-fn keep_map_frame_meshes(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<()> {
-    let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
-    let camera = m.ptr(idler + InGameIdler::CAMERA)?;
-    if map == 0 || camera == 0 {
-        return Ok(());
-    }
-    pre_spawn_always_visible_ambient(m, map)?;
-    submit_always_visible_ambient_meshes(m, map, camera)
-}
-
-fn within_spawn_limit(max_instances: i32, current_instances: i32) -> bool {
-    max_instances <= 0 || current_instances <= max_instances
-}
-
-fn pre_spawn_always_visible_ambient(m: &Memory, map: usize) -> eu4_harmony_core_base::Result<()> {
-    for bucket_idx in 0..MAP_AMBIENT_BUCKET_COUNT {
-        let bucket = map + MAP_AMBIENT_BUCKETS + bucket_idx * AMBIENT_BUCKET_STRIDE;
-        let begin = m.ptr(bucket + AMBIENT_BUCKET_OBJECTS)?;
-        let end = m.ptr(bucket + AMBIENT_BUCKET_OBJECTS_END)?;
-        if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
-            continue;
-        }
-        let count = (end - begin) / 8;
-        for i in 0..count {
-            let obj = m.ptr(begin + i * 8)?;
-            if obj == 0 {
-                continue;
-            }
-            let obj_type = m.ptr(obj + AMBIENT_OBJECT_TYPE)?;
-            if obj_type == 0 || m.u8(obj_type + AMBIENT_TYPE_ALWAYS_VISIBLE)? == 0 {
-                continue;
-            }
-            if m.u8(obj + AMBIENT_OBJECT_SPAWNED)? != 0 || m.u8(obj + AMBIENT_OBJECT_HIDDEN)? != 0 {
-                continue;
-            }
-            let max_instances = m.i32(obj_type + AMBIENT_TYPE_MAX)?;
-            let cur_instances = m.i32(obj_type + AMBIENT_TYPE_COUNT)?;
-            if !within_spawn_limit(max_instances, cur_instances) {
-                continue;
-            }
-            let mem = eu4_harmony_core_native::game_heap::new(m, AMBIENT_INSTANCE_SIZE)?;
-            if mem == 0 {
-                continue;
-            }
-            let inst = unsafe { direct3(m, AMBIENT_INSTANCE_CTOR)(mem, obj, bucket) };
-            push_ptr_vec(m, map + MAP_AMBIENT_INSTANCES, inst)?;
-            if m.u8(obj + AMBIENT_OBJECT_SPAWNED)? != 1 {
-                m.write(obj_type + AMBIENT_TYPE_COUNT, &(cur_instances.saturating_add(1)).to_le_bytes())?;
-            }
-            m.write(obj + AMBIENT_OBJECT_SPAWNED, &[1])?;
-        }
-    }
-    Ok(())
-}
-
-fn push_ptr_vec(m: &Memory, vec_addr: usize, value: usize) -> eu4_harmony_core_base::Result<()> {
-    let end = m.ptr(vec_addr + 8)?;
-    let cap = m.ptr(vec_addr + 16)?;
-    if end != 0 && end < cap {
-        m.write(end, &value.to_le_bytes())?;
-        m.write(vec_addr + 8, &(end + 8).to_le_bytes())?;
-    } else {
-        let mut slot = value;
-        unsafe { direct3(m, eu4_harmony_core_native::game_heap::PTR_VEC_EMPLACE_REALLOC)(vec_addr, end, &mut slot as *mut usize as usize) };
-    }
-    Ok(())
-}
-
-fn submit_always_visible_ambient_meshes(m: &Memory, map: usize, camera: usize) -> eu4_harmony_core_base::Result<()> {
-    let begin = m.ptr(map + MAP_AMBIENT_INSTANCES)?;
-    let end = m.ptr(map + MAP_AMBIENT_INSTANCES + 8)?;
-    if begin == 0 || end <= begin || !(end - begin).is_multiple_of(8) {
-        return Ok(());
-    }
-    let camera_views = CameraViews::read(m, camera)?.mesh_submission_views();
-    let mut submitted = [collect_view_meshes(m, 0)?, collect_view_meshes(m, 1)?, collect_view_meshes(m, 2)?];
-    let submit_addr = m.at(MESH_SUBMIT.rva());
-    let count = (end - begin) / 8;
-    for i in 0..count {
-        let inst = m.ptr(begin + i * 8)?;
-        if inst == 0 {
-            continue;
-        }
-        let obj = m.ptr(inst)?;
-        if obj == 0 || m.u8(obj + AMBIENT_OBJECT_HIDDEN)? != 0 {
-            continue;
-        }
-        let obj_type = m.ptr(obj + AMBIENT_OBJECT_TYPE)?;
-        if obj_type == 0 || m.u8(obj_type + AMBIENT_TYPE_ALWAYS_VISIBLE)? == 0 {
-            continue;
-        }
-        let entity = m.ptr(inst + AMBIENT_INSTANCE_ENTITY)?;
-        if entity == 0 || m.u8(entity + ENTITY_VISIBLE)? == 0 {
-            continue;
-        }
-        let mesh = m.ptr(entity + ENTITY_MESH)?;
-        if mesh == 0 || (m.u8(mesh + MESH_FLAGS)? & 1) == 0 {
-            continue;
-        }
-        let vtable = m.ptr(mesh)?;
-        if vtable == 0 || m.ptr(vtable + MESH_SUBMIT_SLOT)? != submit_addr {
-            continue;
-        }
-        for view_idx in 0..MESH_VIEW_COUNT {
-            if submitted[view_idx].insert(mesh) {
-                unsafe { direct3(m, MESH_SUBMIT)(mesh, view_idx, camera_views[view_idx]) };
-            }
-        }
-    }
-    Ok(())
-}
-
-fn collect_view_meshes(m: &Memory, view_idx: usize) -> eu4_harmony_core_base::Result<std::collections::HashSet<usize>> {
-    let offset = view_idx * MESH_VIEW_STRIDE;
-    let mut meshes = std::collections::HashSet::new();
-    collect_mesh_list(m, m.at(MESH_OPAQUE_LISTS) + offset, &mut meshes)?;
-    collect_mesh_list(m, m.at(MESH_TRANSPARENT_LISTS) + offset, &mut meshes)?;
-    Ok(meshes)
-}
-
-fn collect_mesh_list(m: &Memory, vec_addr: usize, out: &mut std::collections::HashSet<usize>) -> eu4_harmony_core_base::Result<()> {
-    let begin = m.ptr(vec_addr)?;
-    let end = m.ptr(vec_addr + 8)?;
-    let Some(count) = mesh_list_item_count(begin, end) else {
-        return Ok(());
-    };
-    out.reserve(count);
-    for i in 0..count {
-        out.insert(m.ptr(begin + i * MESH_DRAW_ITEM_SIZE + MESH_DRAW_ITEM_MESH)?);
-    }
-    Ok(())
-}
-
-fn mesh_list_item_count(begin: usize, end: usize) -> Option<usize> {
-    if begin == 0 || end <= begin {
-        return None;
-    }
-    let bytes = end - begin;
-    if !bytes.is_multiple_of(MESH_DRAW_ITEM_SIZE) {
-        return None;
-    }
-    Some(bytes / MESH_DRAW_ITEM_SIZE)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn spawn_limit_matches_game_check() {
-        assert!(within_spawn_limit(0, 0));
-        assert!(within_spawn_limit(0, 100));
-        assert!(within_spawn_limit(-1, 100));
-        assert!(within_spawn_limit(5, 4));
-        assert!(within_spawn_limit(5, 5));
-        assert!(!within_spawn_limit(5, 6));
-    }
-
-    #[test]
-    fn wrap_view_falls_back_to_main_view_when_inactive() {
-        let base = 0x1000;
-        let views = CameraViews {
-            main: base + Camera::MAIN_VIEW,
-            left: base + Camera::LEFT_WRAP_VIEW,
-            right: base + Camera::RIGHT_WRAP_VIEW,
-            left_active: false,
-            right_active: true,
-        };
-        assert_eq!(views.mesh_submission_views(), [base + Camera::MAIN_VIEW, base + Camera::MAIN_VIEW, base + Camera::RIGHT_WRAP_VIEW]);
-        let (active, count) = views.active_addrs();
-        assert_eq!(&active[..count], &[base + Camera::MAIN_VIEW, base + Camera::RIGHT_WRAP_VIEW]);
-    }
-
-    #[test]
-    fn mesh_list_count_rejects_empty_and_misaligned_ranges() {
-        assert_eq!(mesh_list_item_count(0, 0), None);
-        assert_eq!(mesh_list_item_count(0, MESH_DRAW_ITEM_SIZE), None);
-        assert_eq!(mesh_list_item_count(0x1000, 0x1000), None);
-        assert_eq!(mesh_list_item_count(0x1000, 0x0ff0), None);
-        assert_eq!(mesh_list_item_count(0x1000, 0x1000 + 8), None);
-        assert_eq!(mesh_list_item_count(0x1000, 0x1000 + 3 * MESH_DRAW_ITEM_SIZE), Some(3));
-    }
-}

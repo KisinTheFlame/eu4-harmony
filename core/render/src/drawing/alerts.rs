@@ -15,7 +15,6 @@ use eu4_harmony_core_native::{
 };
 
 const TUTORIAL: usize = 0x7483;
-const OVERLAY: usize = 0x1678;
 const OVERLAY_WINDOW: usize = 0x38;
 const COUNT: usize = 0x72;
 const STRIDE: usize = 0xa8;
@@ -39,7 +38,7 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(0xb818c0, "48 8b 05 b1 e5 7b 01 44 38 b0 83 74 00 00", "tutorial overrides GUI tooltips").uses(&[TUTORIAL]),
         Point::keep(0xb81978, "49 8b 8f 78 16 00 00 48 85 c9 74 19 48 8b 41 38 80 b8 f5 00 00 00 00", "window with priority over alert tooltips").uses(&[
-            OVERLAY,
+            InGameIdler::OVERLAY,
             OVERLAY_WINDOW,
             window::OPEN,
         ]),
@@ -95,7 +94,7 @@ impl AlertTooltips {
         if m.u8(world.addr() + TUTORIAL)? != 0 {
             return Ok(no_banners);
         }
-        let overlay = m.ptr(idler + OVERLAY)?;
+        let overlay = m.ptr(idler + InGameIdler::OVERLAY)?;
         if overlay != 0 && m.u8(m.ptr(overlay + OVERLAY_WINDOW)? + window::OPEN)? != 0 {
             return Ok(no_banners);
         }

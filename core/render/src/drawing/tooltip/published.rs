@@ -449,14 +449,40 @@ pub fn display_tooltip(
             return Ok(holder == Holder::Textured && previous != 0 && m.ptr(owner + TARGET)? == previous);
         }
     }
+    dismiss(m, owner)?;
+    progress.tooltip_hidden = visible;
+    Ok(false)
+}
+
+/// At 0x81f020 a null hit asks the map for content. Keep a GUI hit
+/// intact when the map under it moves. Never call the map provider here.
+pub(in crate::drawing) fn dismiss_map(m: &Memory, idler: usize) -> Result<bool> {
+    if STAGE.get() != Stage::Native || m.u8(m.at(OTHER_CAMERA))? != 0 {
+        return Ok(false);
+    }
+    let owner = m.ptr(idler + IDLER_TOOLTIPS)?;
+    if owner == 0 || m.ptr(owner + TARGET)? != 0 {
+        return Ok(false);
+    }
+    let Some(holder) = readiness::holder(m, owner)? else { return Ok(false) };
+    if m.u8(holder + element::VISIBLE)? == 0 {
+        return Ok(false);
+    }
+    dismiss(m, owner)?;
+    Ok(true)
+}
+
+fn dismiss(m: &Memory, owner: usize) -> Result<()> {
     // The native hide helper skips 0x1415253, where an ordinary
     // hidden update zeroes the timer. Keep the wall-clock boundary.
-    TIMING.with_borrow_mut(|timing| timing.dismiss(Instant::now()));
+    TIMING.with_borrow_mut(|timing| {
+        timing.select(owner);
+        timing.dismiss(Instant::now());
+    });
     super::clear();
     m.write(owner + ELAPSED, &0f32.to_le_bytes())?;
     HIDE.call(m, [owner])?;
-    progress.tooltip_hidden = visible;
-    Ok(false)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -464,6 +490,42 @@ mod tests {
     use super::*;
     use crate::input::GuiPos;
     use eu4_harmony_core_native::test_image::Object;
+
+    #[test]
+    fn moving_the_map_dismisses_only_visible_map_text_and_resets_its_fade() {
+        use super::super::{TOOLTIPS_WINDOW, WINDOW_GUI};
+        use eu4_harmony_core_native::test_image::Image;
+
+        extern "C" fn hide(owner: usize) {
+            let holder = unsafe { *((owner + TOOLTIPS_WINDOW) as *const usize) };
+            unsafe { *((holder + element::VISIBLE) as *mut u8) = 0 };
+        }
+
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image.i32(OTHER_CAMERA, 0).function(HIDE.rva(), hide as *const ());
+        let m = image.memory();
+        let node = Object::new(8).u64(0, m.at(TextTexture::CLASS) as u64);
+        let holder = Object::new(WINDOW_GUI + 8).u64(0, m.at(readiness::HOLDER) as u64).u8(element::VISIBLE, 1).points_to(WINDOW_GUI, node);
+        let owner = Object::new(ELAPSED + 4)
+            .u64(0, m.at(readiness::OWNER) as u64)
+            .u64(TOOLTIPS_WINDOW, holder.at() as u64)
+            .u64(TARGET, 7)
+            .u32(ELAPSED, 0.25f32.to_bits());
+        let idler = Object::new(IDLER_TOOLTIPS + 8).u64(IDLER_TOOLTIPS, owner.at() as u64);
+        let moved = || dismiss_map(m, idler.at()).unwrap();
+        assert!(!moved());
+        owner.set(TARGET, &0usize.to_le_bytes());
+        image.i32(OTHER_CAMERA, 1);
+        assert!(!moved());
+        assert_eq!(m.u32(owner.at() + ELAPSED).unwrap(), 0.25f32.to_bits());
+        image.i32(OTHER_CAMERA, 0);
+        assert!(moved());
+        assert_eq!(m.u32(owner.at() + ELAPSED).unwrap(), 0);
+        assert_eq!(m.u8(holder.at() + element::VISIBLE).unwrap(), 0);
+        assert!(!moved());
+        reset();
+    }
 
     fn request() -> TooltipRequest {
         TooltipRequest { target: 7, content: TooltipContent { main: Vec::new(), delayed: Vec::new(), flags: [1, 1, 0, 1], position: GuiPos::new(320, -45) } }

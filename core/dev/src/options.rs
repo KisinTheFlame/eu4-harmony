@@ -82,6 +82,18 @@ pub struct HeapCensus {
 #[serde(deny_unknown_fields)]
 pub struct TestGames {}
 
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CameraStop {
+    pub x: u32,
+    pub y: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub glide: bool,
+    #[serde(default)]
+    pub input: bool,
+}
+
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommandLog {
@@ -144,6 +156,8 @@ pub struct TestSwitches {
     /// `-seed` flag (`[0x23581c0]`), keeping multi-threaded AI active
     /// (`core/dev/src/fixed_rng.rs`).
     pub fixed_rng_seed: Option<u32>,
+    /// Camera positions to visit on one publication in an isolated test game.
+    pub camera_tour: Vec<CameraStop>,
 }
 
 /// The test switch `agents-order`.
@@ -250,6 +264,17 @@ impl Options {
     /// Refuses `dev.toml` tool combinations that are mutually exclusive on
     /// their own, independent of speed-up group resolution.
     fn validate(&self) -> Result<()> {
+        let stops = &self.test_switches.camera_tour;
+        if stops.len() > 32
+            || stops.iter().enumerate().any(|(i, p)| {
+                i == 0 && (p.glide || p.input) || p.glide && p.input || !p.input && (p.x >= 5632 || p.y >= 2048 || !(50..=3000).contains(&p.height))
+            })
+        {
+            return Err("camera-tour takes at most 32 stops on the standard map, starting with a fixed camera position".into());
+        }
+        if !stops.is_empty() && self.crossings.enabled {
+            return Err("camera-tour requires concurrent simulation".into());
+        }
         if self.heap_census.enabled && self.write_watch.active() {
             return Err("[heap-census] and [write-watch] cannot both be enabled: suspended threads may hold a census lock".into());
         }
@@ -273,6 +298,9 @@ impl Options {
         }
         if self.write_watch.drawing {
             return Err("[write-watch] drawing = true requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
+        }
+        if !self.test_switches.camera_tour.is_empty() {
+            return Err("camera-tour requires the drawing-thread speed-up".into());
         }
         Ok(())
     }
@@ -309,6 +337,9 @@ impl Options {
             false => "command log: off".to_string(),
         });
         let switches = &self.test_switches;
+        if !switches.camera_tour.is_empty() {
+            lines.push(format!("camera tour: {} stops on one publication", switches.camera_tour.len()));
+        }
         lines.push(format!(
             "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, grow-pages-on-menu {}, fixed-rng-seed {}",
             on(switches.fail_startup),
@@ -414,6 +445,19 @@ pub fn report_lines() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_tour_requires_a_fixed_origin_and_concurrent_simulation() {
+        let parse = |stops: &str| Options::parse(&format!("[test-switches]\ncamera-tour = [{stops}]"));
+        let start = "{x=2842,y=1494,height=120}";
+        let glide = "{x=2,y=1400,height=100,glide=true}";
+        let opts = parse(&format!("{start},{glide}")).unwrap();
+        assert_eq!(opts.test_switches.camera_tour.len(), 2);
+        assert!(opts.validate_drawing_speed_up(true).is_err());
+        assert!(parse(glide).is_err());
+        assert!(parse(&[start; 33].join(",")).is_err());
+        assert!(parse("{x=5632,y=300,height=100}").is_err());
+    }
 
     #[test]
     fn a_section_left_out_takes_its_defaults() {

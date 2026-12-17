@@ -236,6 +236,7 @@ trait PresentationSubs {
     fn clear_all_icons(&mut self);
     fn clear_crossings(&mut self);
     fn draw_inline_native(&mut self, idler: usize);
+    fn follow_camera(&mut self, frame: &Frame) -> bool;
     fn step_l1_followers(&mut self, frame: &Frame) -> bool;
     fn draw_prepared_native(&mut self, lease: &Frame, length: f32, is_l1: bool) -> Result<()>;
     fn reset_slides(&mut self);
@@ -348,18 +349,31 @@ impl PresentationSubs for LiveSubs<'_> {
         unsafe { direct1(self.m, DRAWING)(idler) };
     }
 
-    fn step_l1_followers(&mut self, frame: &Frame) -> bool {
+    fn follow_camera(&mut self, frame: &Frame) -> bool {
         let idler = frame.idler();
-        let icons_moved = match icons::follow_camera(self.m, idler, &frame.data.icons) {
+        if let Err(e) = super::minimap::follow_camera(self.m, idler) {
+            log_once!("drawing: minimap viewport could not follow the camera: {e}");
+        }
+        if !FRAMES.valid(frame) {
+            return true;
+        }
+        let moved = match icons::follow_camera(self.m, idler, &frame.data.icons) {
             Ok(moved) => moved,
             Err(e) => {
                 log!("drawing: map icons could not follow camera: {e}");
                 true
             }
         };
-        if !FRAMES.valid(frame) {
-            return true;
+        if moved && FRAMES.valid(frame) {
+            if let Err(e) = tooltip::dismiss_map(self.m, idler) {
+                log_once!("drawing: could not dismiss the previous map tooltip: {e}");
+            }
         }
+        moved
+    }
+
+    fn step_l1_followers(&mut self, frame: &Frame) -> bool {
+        let idler = frame.idler();
         let tooltip_moved = match tooltip::follow_cursor(self.m, idler) {
             Ok(moved) => moved,
             Err(e) => {
@@ -377,19 +391,14 @@ impl PresentationSubs for LiveSubs<'_> {
                 true
             }
         };
-        if !FRAMES.valid(frame) {
-            return true;
-        }
-        if let Err(e) = animations::advance_l1(self.m, idler) {
-            log!("drawing: 3D animations could not advance: {e}");
-        }
-        icons_moved || tooltip_moved || slides_moved
+        tooltip_moved || slides_moved
     }
 
     fn draw_prepared_native(&mut self, lease: &Frame, length: f32, is_l1: bool) -> Result<()> {
         let idler = lease.idler();
         let frame = &lease.data.world;
-        let _meshes = super::meshes::activate(self.m, &frame.meshes, is_l1).ok_or("retired mesh resources")?;
+        let _routes = super::routes::activate(self.m, &frame.routes)?;
+        let _meshes = super::meshes::activate(self.m, idler, &frame.meshes, is_l1)?;
         let _names = super::names::activate(&frame.names)?;
         let _arrows = super::arrows::activate(&frame.arrows, is_l1).ok_or("retired arrow meshes")?;
         let _map = map::activate(frame);
@@ -506,7 +515,14 @@ fn upload_with(frames: &Publication, subs: &mut impl PresentationSubs, frame: &F
 
 fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut impl PresentationSubs, frame: &Frame, length: f32, is_l1: bool) -> Result<()> {
     upload_with(frames, subs, frame)?;
-    let dirty = !is_l1 || subs.step_l1_followers(frame);
+    // A frame callback can move the camera after marker placement but
+    // before the first draw. Check the same camera as meshes and routes
+    // on every draw. Only display turns need an extra tooltip/slide step.
+    let camera_changed = subs.follow_camera(frame);
+    if !frames.valid(frame) {
+        return Err("retired during camera placement".into());
+    }
+    let dirty = !is_l1 || subs.step_l1_followers(frame) || camera_changed;
     // Uploads and native setters can invoke callbacks, revoke resources
     // or tear down the entire scene. Bind the native lists only now.
     if !frames.valid(frame) || subs.superseded().is_some() {
@@ -554,6 +570,10 @@ pub(super) fn resource_frame_current(sequence: u64) -> bool {
 
 pub(super) fn is_active() -> bool {
     FRAMES.active()
+}
+
+pub(super) fn current_sequence(idler: usize) -> Option<u64> {
+    FRAMES.current().filter(|frame| frame.idler() == idler).map(|frame| frame.data.sequence)
 }
 
 pub(super) fn bump_gui_reuse_epoch() {
@@ -797,6 +817,7 @@ mod tests {
         retire_on_flags: Option<Arc<Publication>>,
         retire_on_submit: Option<Arc<Publication>>,
         retire_on_follow: Option<Arc<Publication>>,
+        camera_changed: bool,
         l1_dirty: bool,
         reentrant_reuse_probe: Option<(usize, bool)>,
         reentrant_reuse_results: Vec<bool>,
@@ -918,10 +939,14 @@ mod tests {
                 "draw_inline"
             });
         }
-        fn step_l1_followers(&mut self, _: &Frame) -> bool {
+        fn follow_camera(&mut self, _: &Frame) -> bool {
             if let Some(frames) = self.retire_on_follow.take() {
                 frames.clear();
             }
+            self.events.push("follow_camera");
+            self.camera_changed
+        }
+        fn step_l1_followers(&mut self, _: &Frame) -> bool {
             self.events.push("step_l1");
             self.l1_dirty
         }
@@ -1181,17 +1206,17 @@ mod tests {
     fn native_resource_revocation_during_upload_or_positioning_prevents_draw() {
         let frames = Arc::new(Publication::default());
         let mut subs = MockSubs::default();
-        for upload in [true, false] {
+        for (upload, is_l1) in [(true, true), (false, false), (false, true)] {
             let frame = frames.commit(frames.begin(3).unwrap()).unwrap();
             if upload {
                 subs.retire_on_submit = Some(frames.clone());
             } else {
                 subs.retire_on_follow = Some(frames.clone());
             }
-            assert!(draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &frame, 0.1, true).is_err());
+            assert!(draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &frame, 0.1, is_l1).is_err());
             assert!(!subs.events.contains(&"draw_prepared"));
         }
-        assert_eq!(subs.events, ["step_l1"]);
+        assert_eq!(subs.events, ["follow_camera", "follow_camera"]);
     }
 
     #[test]
@@ -1206,7 +1231,7 @@ mod tests {
         GUI_REUSE.with(|reuse| {
             draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.016, false).unwrap();
         });
-        assert_eq!(subs.events, ["draw_prepared"]);
+        assert_eq!(subs.events, ["follow_camera", "draw_prepared"]);
         assert_eq!(subs.reentrant_reuse_results, [false]);
         // Outside a prepared draw, `can_reuse_gui_lists` reports false.
         assert!(!can_reuse_gui_lists(0x10, false));
@@ -1218,21 +1243,32 @@ mod tests {
         GUI_REUSE.with(|reuse| {
             draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.007, true).unwrap();
         });
-        assert_eq!(subs.events, ["step_l1", "draw_prepared"]);
+        assert_eq!(subs.events, ["follow_camera", "step_l1", "draw_prepared"]);
         assert_eq!(subs.reentrant_reuse_results, [false, true]);
+
+        // Reprojecting windows invalidates reuse but must not skip the
+        // display turn's visual clocks, even on the same publication.
+        subs.events.clear();
+        subs.camera_changed = true;
+        GUI_REUSE.with(|reuse| {
+            draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.007, true).unwrap();
+        });
+        assert_eq!(subs.events, ["follow_camera", "step_l1", "draw_prepared"]);
+        assert_eq!(subs.reentrant_reuse_results, [false, true, false]);
+        subs.camera_changed = false;
 
         // Switching camera invalidates reuse for that draw; dirty L1 resets it.
         subs.reentrant_reuse_probe = Some((0x10, true));
         GUI_REUSE.with(|reuse| {
             draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.007, true).unwrap();
         });
-        assert_eq!(subs.reentrant_reuse_results, [false, true, false]);
+        assert_eq!(subs.reentrant_reuse_results, [false, true, false, false]);
 
         subs.l1_dirty = true;
         GUI_REUSE.with(|reuse| {
             draw_prepared_with(&frames, reuse, &mut subs, &frame, 0.007, true).unwrap();
         });
-        assert_eq!(subs.reentrant_reuse_results, [false, true, false, false]);
+        assert_eq!(subs.reentrant_reuse_results, [false, true, false, false, false]);
     }
 
     #[test]

@@ -1,21 +1,30 @@
-//! The map submits markers, selection rings, animated entities, effects and
-//! scenery into the same three ordered lists per view. Bind completed draw
-//! data once, after the last ambient submission. Leave bone animation, GPU
-//! resources and the renderer's part cache on their original clocks.
+//! Freeze the ordered spatial trees and marker attachments while the main
+//! thread owns the world. Each draw selects its own three views and detail
+//! levels, using the original geometry, textures and animation resources.
+mod markers;
+mod projection;
 mod records;
+mod scene;
 #[cfg(test)]
 mod tests;
 #[cfg(feature = "dev")]
 mod validation;
 
-use super::prepare::{MESH_DRAW_ITEM_MESH, MESH_DRAW_ITEM_SIZE, MESH_OPAQUE_LISTS, MESH_TRANSPARENT_LISTS, MESH_VIEW_COUNT};
+use super::{
+    ambient, animations,
+    icons::province::Frustum,
+    particles,
+    prepare::{MESH_DRAW_ITEM_MESH, MESH_DRAW_ITEM_SIZE, MESH_OPAQUE_LISTS, MESH_TRANSPARENT_LISTS, MESH_VIEW_COUNT},
+};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::points::Point;
+use projection::Projected;
 use records::*;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub(super) const MANAGER: usize = 0x2349518;
 const SHADOW: usize = 0x2358960;
 const PART_CACHE: usize = 0x38;
 const DEBUG: [usize; 7] = [0x233ff3a, 0x233ff3b, 0x233ff3f, 0x233ff3e, 0x233ff43, 0x233ff42, 0x233ff47];
@@ -23,7 +32,11 @@ const DEBUG: [usize; 7] = [0x233ff3a, 0x233ff3b, 0x233ff3f, 0x233ff3e, 0x233ff43
 const TYPE_NAME: usize = 0x10;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = scene::points();
+    points.extend(markers::points());
+    points.extend([
+        #[cfg(feature = "dev")]
+        Point::keep(0x10a7c52, "48 8b 4e 20 48 8d 41 30", "camera for comparing native mesh submissions").uses(&[validation::CAMERA]),
         Point::keep(0x15407b8, "80 bd 98 02 00 00 00 4c 8d 0c 76", "select the current map view and pass"),
         Point::keep(0x15407ca, "48 8d 0d 6f 80 e1 00", "select opaque mesh submissions").uses(&[MESH_OPAQUE_LISTS]),
         Point::keep(0x15407d5, "4c 8d 05 f4 80 e1 00", "select transparent mesh submissions").uses(&[MESH_TRANSPARENT_LISTS]),
@@ -71,7 +84,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x153e348, "0f 11 83 b8 00 00 00 0f 11 83 c8 00 00 00 0f 11 83 d8 00 00 00", "object texture bindings"),
         #[cfg(feature = "dev")]
         Point::keep(0x1540457, "48 8b 53 08 48 83 c2 10 48 83 7a 18 10", "mesh type name").uses(&[TYPE_NAME]),
-    ]
+    ]);
+    points
 }
 
 // Diagnostic overlays call virtual methods on complete mesh objects. They
@@ -88,11 +102,12 @@ pub(super) struct Snapshot(Arc<Values>);
 #[derive(Default)]
 struct Store {
     current: Option<Arc<Resident>>,
+    spare: Option<Box<Projected>>,
     retired: bool,
     epoch: u64,
 }
 
-static STORE: Mutex<Store> = Mutex::new(Store { current: None, retired: false, epoch: 0 });
+static STORE: Mutex<Store> = Mutex::new(Store { current: None, spare: None, retired: false, epoch: 0 });
 
 fn store() -> MutexGuard<'static, Store> {
     STORE.lock().unwrap_or_else(|e| e.into_inner())
@@ -125,10 +140,8 @@ pub(super) fn reset() {
 }
 
 impl Snapshot {
-    pub(super) fn capture(&mut self, m: &Memory) -> Result<()> {
-        // The producer runs while the main thread owns the world. No
-        // resource is added after prepare::keep_map_frame_meshes. Recycle the
-        // last binding and the publication's spare arrays independently.
+    pub(super) fn capture(&mut self, m: &Memory, map: usize) -> Result<()> {
+        // Recycle the last binding and the publication's arrays independently.
         let (epoch, mut next) = {
             let mut state = store();
             (state.epoch, state.current.take().unwrap_or_default())
@@ -143,11 +156,10 @@ impl Snapshot {
         let values = Arc::get_mut(&mut self.0).unwrap();
         #[cfg(feature = "dev")]
         let start = std::time::Instant::now();
-        let lists = [MESH_OPAQUE_LISTS, MESH_TRANSPARENT_LISTS, SHADOW].map(|rva| m.at(rva));
-        resident.capture(m, values, lists)?;
+        scene::capture(m, map, resident, values)?;
         resident.bind(self.0.clone());
         #[cfg(feature = "dev")]
-        validation::check(m, resident, lists, start.elapsed())?;
+        validation::check(m, map, resident, start.elapsed())?;
         let mut state = store();
         if state.epoch != epoch {
             return Err("scene reset while binding meshes".into());
@@ -174,34 +186,51 @@ thread_local! {
     static ACTIVE: Cell<Option<Lists>> = const { Cell::new(None) };
 }
 
-pub(super) fn activate(m: &Memory, frame: &Snapshot, _is_l1: bool) -> Option<impl Drop> {
+pub(super) fn activate(m: &Memory, idler: usize, frame: &Snapshot, is_l1: bool) -> Result<impl Drop> {
     if diagnostics(m) {
         #[cfg(feature = "dev")]
         log_once!("drawing: retired mesh lists for native diagnostics");
-        return None;
+        return Err("native mesh diagnostics require an exclusive frame".into());
     }
-    let bound = store().usable().filter(|r| Arc::ptr_eq(&r.values, &frame.0)).cloned();
-    let Some(bound) = bound else {
-        #[cfg(feature = "dev")]
-        log_once!("drawing: retired mesh resources before presentation");
-        return None;
+    let (bound, mut projected, epoch) = {
+        let mut state = store();
+        let bound = state.usable().filter(|r| Arc::ptr_eq(&r.values, &frame.0)).cloned().ok_or("retired mesh resources")?;
+        (bound, state.spare.take().unwrap_or_default(), state.epoch)
     };
+    let views = projection::views(m, m.ptr(idler + eu4_harmony_core_native::objects::InGameIdler::CAMERA)?)?;
+    projected.select(&bound, &views)?;
+    if is_l1 {
+        animations::advance_visible(
+            m,
+            bound.objects.iter().zip(&projected.visible).filter_map(|(object, &visible)| (object.animation != 0).then_some((object.animation, visible))),
+        )?;
+    }
+    let particles = bound.particles.project(m, idler, &projected.roots, is_l1)?;
+    #[cfg(feature = "dev")]
+    super::camera_test::meshes(projected.units, projected.models);
     let lists = Lists {
-        bases: std::array::from_fn(|i| bound.headers[i].as_ptr() as usize),
+        bases: std::array::from_fn(|i| projected.headers[i].as_ptr() as usize),
         #[cfg(feature = "dev")]
-        is_l1: _is_l1,
+        is_l1,
     };
-    struct Restore {
+    struct Restore<P> {
+        _particles: P,
         old: Option<Lists>,
         _bound: Arc<Resident>,
+        projected: Option<Box<Projected>>,
+        epoch: u64,
         _main: std::marker::PhantomData<*const ()>,
     }
-    impl Drop for Restore {
+    impl<P> Drop for Restore<P> {
         fn drop(&mut self) {
             ACTIVE.set(self.old);
+            let mut state = store();
+            if self.epoch == state.epoch && state.spare.is_none() {
+                state.spare = self.projected.take();
+            }
         }
     }
-    Some(Restore { old: ACTIVE.replace(Some(lists)), _bound: bound, _main: std::marker::PhantomData })
+    Ok(Restore { _particles: particles, old: ACTIVE.replace(Some(lists)), _bound: bound, projected: Some(projected), epoch, _main: std::marker::PhantomData })
 }
 
 fn select(pass: usize, view_stride: usize, original: usize) -> usize {

@@ -1,9 +1,9 @@
-//! Native memory ends at the capture boundary. A submission carries a
-//! detail level and an index into the same frame's placements. The same
-//! placement can serve several cameras, shadows and reflections.
+//! Copy immutable placement data and bind the renderer's revocable resources
+//! separately. Only the projection step produces native draw records.
 use super::*;
 use eu4_harmony_core_native::containers::{self, MOST};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 pub(super) const KIND: usize = 8;
@@ -21,12 +21,8 @@ pub(super) const PART_SIZE: usize = 0x108;
 pub(super) const MATERIAL_SIZE: usize = 0x30;
 const MAX_CONSTANTS: usize = 0xd0 - 0x40; // local constant buffer minus the matrix
 
-#[derive(Clone, Copy)]
-pub(super) struct Submission {
-    pub slot: u32,
-    pub level: u32,
-}
 pub(super) struct Placement {
+    pub kind: usize,
     pub transform: [u32; 16],
     pub constants: Option<Range<usize>>,
     pub levels: Range<usize>,
@@ -38,8 +34,7 @@ type Material = [u32; MATERIAL_SIZE / 4];
 
 #[derive(Default)]
 pub(super) struct Values {
-    pub passes: [[Range<usize>; MESH_VIEW_COUNT]; 3],
-    pub order: Vec<Submission>,
+    pub scene: scene::Scene,
     pub placements: Vec<Placement>,
     pub constants: Vec<u8>,
     pub levels: Vec<Range<usize>>,
@@ -75,23 +70,6 @@ pub(super) struct Draw {
     pub transform: [u32; 16],
 }
 
-// A shadow pass often repeats the entire opaque list. Compare every
-// consumed word before sharing its range, without growing a second list.
-pub(super) fn same_draws(m: &Memory, mut start: usize, opaque: &[Draw]) -> Result<bool> {
-    let mut scratch = [Draw::default(); 32];
-    for chunk in opaque.chunks(scratch.len()) {
-        let shadow = &mut scratch[..chunk.len()];
-        unsafe {
-            read(m, start, shadow)?;
-        }
-        if !chunk.iter().zip(shadow).all(|(a, b)| a.object == b.object && a.level == b.level && a.transform == b.transform) {
-            return Ok(false);
-        }
-        start += std::mem::size_of_val(chunk);
-    }
-    Ok(true)
-}
-
 // Only the fields addressed by the normal and shadow loops. There is no
 // native vtable, owner, spatial link, or pointer to the mesh instance here.
 // The original type supplies the actual GPU parts. Its identity is also
@@ -101,7 +79,8 @@ pub(super) fn same_draws(m: &Memory, mut start: usize, opaque: &[Draw]) -> Resul
 pub(super) struct Object {
     unused: usize,
     pub kind: usize,
-    before_animation: [u8; SKELETON - 16],
+    pub transform: [u32; 16],
+    pub flags: u64,
     pub animation: usize,
     pub translucent: u8,
     before_constants: [u8; CONSTANTS - TRANSLUCENT - 1],
@@ -128,6 +107,8 @@ const _: () = {
     assert!(offset_of!(Draw, transform) == TRANSFORM);
     assert!(size_of::<Span>() == 0x18);
     assert!(offset_of!(Object, kind) == KIND);
+    assert!(offset_of!(Object, transform) == TRANSFORM);
+    assert!(offset_of!(Object, flags) == scene::FLAGS);
     assert!(offset_of!(Object, animation) == SKELETON);
     assert!(offset_of!(Object, translucent) == TRANSLUCENT);
     assert!(offset_of!(Object, constants) == CONSTANTS);
@@ -163,13 +144,13 @@ impl Object {
 // deduplication and destruction notifications, never as published IDs.
 #[derive(Default)]
 pub(super) struct Resident {
+    pub particles: particles::Bindings,
     pub values: Arc<Values>,
-    pub headers: [[Span; MESH_VIEW_COUNT]; 3],
-    pub draws: Vec<Draw>,
     pub objects: Vec<Object>,
     pub levels: Vec<Span>,
     pub instances: HashMap<usize, usize>,
     animations: HashSet<usize>,
+    materials: HashMap<u64, Range<usize>>,
 }
 
 impl Resident {
@@ -177,10 +158,9 @@ impl Resident {
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val;
         let values = &self.values;
-        size_of_val(&*self.draws)
+        values.scene.bytes()
             + size_of_val(&*self.objects)
             + size_of_val(&*self.levels)
-            + size_of_val(&*values.order)
             + size_of_val(&*values.placements)
             + values.constants.len()
             + size_of_val(&*values.levels)
@@ -193,64 +173,27 @@ impl Resident {
     }
 
     pub fn contains(&self, resource: usize) -> bool {
-        self.instances.contains_key(&resource) || self.animations.contains(&resource)
+        self.instances.contains_key(&resource) || self.animations.contains(&resource) || self.particles.contains(resource)
     }
 
-    pub fn capture(&mut self, m: &Memory, out: &mut Values, lists: [usize; 3]) -> Result<()> {
-        out.order.clear();
+    pub fn clear(&mut self, out: &mut Values) {
+        self.particles.reset();
+        self.materials.clear();
         out.placements.clear();
         out.constants.clear();
         out.levels.clear();
         out.materials.clear();
         self.instances.clear();
         self.animations.clear();
-        self.draws.clear();
         self.objects.clear();
         self.levels.clear();
-        for (pass, base) in lists.into_iter().enumerate() {
-            let mut views = [Span::default(); MESH_VIEW_COUNT];
-            unsafe {
-                read(m, base, &mut views)?;
-            }
-            for (view, span) in views.into_iter().enumerate() {
-                let start = self.draws.len();
-                let count = span.count::<Draw>(MOST - start)?;
-                if pass == 2 {
-                    let opaque = out.passes[0][view].clone();
-                    if count == opaque.len() && same_draws(m, span.start, &self.draws[opaque.clone()])? {
-                        out.passes[pass][view] = opaque;
-                        continue;
-                    }
-                }
-                self.draws.resize(start + count, Draw::default());
-                unsafe {
-                    read(m, span.start, &mut self.draws[start..])?;
-                }
-                for i in start..start + count {
-                    let command = self.draws[i];
-                    let existing = self.instances.get(&command.object).copied();
-                    // Some emitters submit one object with several matrices.
-                    // Never deduplicate by its address alone.
-                    let slot = match existing {
-                        Some(slot) if out.placements[slot].transform == command.transform => slot,
-                        _ => self.capture_object(m, out, &command)?,
-                    };
-                    let lod = command.level as usize;
-                    let placement = &out.placements[slot];
-                    if lod >= placement.levels.len() {
-                        return Err("mesh detail level outside material table".into());
-                    }
-                    out.order.push(Submission { slot: slot as u32, level: command.level });
-                }
-                out.passes[pass][view] = start..start + count;
-            }
-        }
-        Ok(())
     }
 
-    fn capture_object(&mut self, m: &Memory, out: &mut Values, command: &Draw) -> Result<usize> {
-        let raw = Object::read(m, command.object)?;
+    pub fn capture_object(&mut self, m: &Memory, out: &mut Values, mesh: usize, raw: Object, kind: usize) -> Result<()> {
         let slot = out.placements.len();
+        if slot >= MOST {
+            return Err("too many map mesh placements".into());
+        }
         let constants = if raw.constants == 0 {
             None
         } else {
@@ -295,21 +238,34 @@ impl Resident {
             unsafe {
                 read(m, level.start, &mut out.materials[start..])?;
             }
-            out.levels.push(start..start + len);
+            // Repeated scenery shares material bytes, including across
+            // types. Verify a hash hit against the complete level before
+            // redirecting a header. A collision only loses sharing.
+            let mut hash = DefaultHasher::new();
+            out.materials[start..].hash(&mut hash);
+            let key = hash.finish();
+            if let Some(shared) = self.materials.get(&key).filter(|range| out.materials[(*range).clone()] == out.materials[start..]) {
+                out.materials.truncate(start);
+                out.levels.push(shared.clone());
+            } else {
+                self.materials.insert(key, start..start + len);
+                out.levels.push(start..start + len);
+            }
         }
         out.placements.push(Placement {
-            transform: command.transform,
+            kind,
+            transform: raw.transform,
             constants,
             levels: first..first + count,
             translucent: raw.translucent,
             sampler: raw.sampler,
         });
-        self.instances.insert(command.object, slot);
+        self.instances.insert(mesh, slot);
         if raw.animation != 0 {
             self.animations.insert(raw.animation);
         }
         self.objects.push(Object { kind: raw.kind, animation: raw.animation, textures: raw.textures, ..Object::default() });
-        Ok(slot)
+        Ok(())
     }
 
     pub fn bind(&mut self, values: Arc<Values>) {
@@ -327,11 +283,6 @@ impl Resident {
             }
             object.levels = Span::of(&self.levels[placement.levels.clone()]);
         }
-        for (draw, command) in self.draws.iter_mut().zip(&values.order) {
-            let i = command.slot as usize;
-            *draw = Draw { level: command.level, padding: 0, object: std::ptr::from_ref(&self.objects[i]) as usize, transform: values.placements[i].transform };
-        }
-        self.headers = std::array::from_fn(|pass| std::array::from_fn(|view| Span::of(&self.draws[values.passes[pass][view].clone()])));
         self.values = values;
     }
 }

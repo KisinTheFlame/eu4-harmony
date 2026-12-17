@@ -19,8 +19,8 @@ const WIDTH: usize = 0x28;
 const HEIGHT: usize = 0x2c;
 pub(super) const SHOW_BORDERS: usize = 0x13a;
 pub(super) const POLITICAL_TERRAIN: usize = 0x14a;
-const SHAPES: usize = 0x6c0;
-const SHAPE_SIZE: usize = 0x230;
+pub(super) const SHAPES: usize = 0x6c0;
+pub(super) const SHAPE_SIZE: usize = 0x230;
 pub(super) const BLEND: usize = 0x1b40;
 const FIRST: usize = 0x1b44;
 const SECOND: usize = 0x1b48;
@@ -143,6 +143,10 @@ pub(super) fn current() -> Option<State> {
 }
 
 fn native_global(rva: usize) -> usize {
+    #[cfg(feature = "dev")]
+    if rva == WORLD {
+        super::camera_test::world_access("map world fallback");
+    }
     unsafe { *(eu4_harmony_core_native::hooked_memory().at(rva) as *const usize) }
 }
 

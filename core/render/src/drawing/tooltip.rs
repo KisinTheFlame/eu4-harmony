@@ -14,6 +14,7 @@ use crate::input::{GameCursor, GuiPos};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::element;
 use eu4_harmony_core_native::points::Point;
+pub(super) use published::dismiss_map;
 pub use published::{defer_truncated_tooltip, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
 pub use retained::{finish_tooltip, retain_tooltip, tooltip_button_destroyed, Retained};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -280,6 +281,12 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
     let Some(now) = crate::input::game_cursor(m) else {
         return Ok(false);
     };
+    // No GUI target means the map provider used a particular point. Its
+    // result cannot follow a moving cursor, even on a stationary camera.
+    if now != placed.cursor && m.ptr(placed.tooltips + published::TARGET)? == 0 {
+        drop(placing);
+        return dismiss_map(m, idler);
+    }
     let manager = m.ptr(placed.tooltips + TOOLTIPS_MANAGER)?;
     if manager == 0 {
         return Ok(false);

@@ -432,7 +432,7 @@ const CROSSINGS_AT: [(usize, &str, &str, u32); 12] = [
 /// pointer or omit unwind info, guarded with passthrough `replace_hook!`s so
 /// concurrent L1 skeletal/particle stepping never races simulation mutations.
 const ANIM_DESTROYED: usize = 0x169e6d0;
-const ANIM_UPDATED_NOW: usize = 0x169e780;
+pub(super) const ANIM_UPDATED_NOW: usize = 0x169e780;
 const PARTICLE_DESTROYED: usize = 0x16b79a0;
 const PARTICLE_STOPPED: usize = 0x16b8060;
 
@@ -460,6 +460,8 @@ replace_hook! {
     PARTICLE_DESTROYED_HOOK(ctx) => {
         if ctx.rcx != 0 {
             crossing(eu4_harmony_core_native::hooked_memory().at(PARTICLE_DESTROYED));
+            // The particle object's destructor frees its instance first.
+            super::meshes::retire(ctx.rcx);
         }
         Replace::Original
     }

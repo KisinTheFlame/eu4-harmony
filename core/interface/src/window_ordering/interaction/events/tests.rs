@@ -37,6 +37,7 @@ fn dispatch_keeps_the_initial_hits_and_rebuilds_on_handoff() {
     dispatch(
         m,
         head,
+        3,
         &mut progress,
         |event| {
             assert_eq!(m.ptr(head)?, event);
@@ -80,6 +81,7 @@ fn an_accepted_wheel_at_the_scroll_limit_does_not_reach_the_camera() {
     dispatch(
         m,
         queue.at(),
+        2,
         &mut progress,
         |event| {
             m.write(event + HANDLED, &1u16.to_le_bytes())?;
@@ -108,6 +110,7 @@ fn an_error_after_native_acceptance_cannot_replay_the_wheel() {
     let result = dispatch(
         m,
         queue.at(),
+        2,
         &mut progress,
         |event| {
             m.write(event + HANDLED, &1u16.to_le_bytes())?;
@@ -164,7 +167,7 @@ fn motion_allows_dragging_without_taking_the_maps_input() {
     assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Keep(Remaining::Motion)));
     let mixed = [motion(), wheel()];
     let queue = list_of(&mixed);
-    assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Keep(Remaining::World)));
+    assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Navigation(Navigation { wheel: true, first_press: None, .. })));
 }
 
 #[test]
@@ -174,9 +177,110 @@ fn only_a_known_pass_through_wheel_reaches_the_camera() {
     let queue = list_of(&nodes);
     for (outcome, expected) in [(Wheel::World, Remaining::World), (Wheel::Pass, Remaining::Camera)] {
         let mut progress = Progress::default();
-        dispatch(&m, queue.at(), &mut progress, |_| Ok(outcome), || unreachable!()).unwrap();
+        dispatch(&m, queue.at(), 1, &mut progress, |_| Ok(outcome), || unreachable!()).unwrap();
         assert_eq!(progress.remaining, expected);
         assert_eq!(m.ptr(queue.at()).unwrap(), nodes[0].at());
         assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 1);
+    }
+}
+
+fn button(kind: u32, button: u32) -> Object {
+    Object::new(NODE_SIZE).u32(mouse::KIND, kind).u32(mouse::BUTTON, button)
+}
+
+#[test]
+fn repeated_minimap_presses_leave_native_motion_and_releases_in_order() {
+    let image = Image::new();
+    image.function(game_heap::DELETE.rva(), release as *const ());
+    let m = image.memory();
+    let nodes = [button(1, 0), button(3, 1), button(4, 1), button(1, 0), button(3, 1), button(4, 1)];
+    let queue = list_of(&nodes);
+    let Batch::Navigation(turn) = inspect(m, queue.at()).unwrap() else { panic!() };
+    assert!(!turn.prior_press);
+    let mut accepted = Vec::new();
+    let route = turn
+        .press(m, queue.at(), |node| {
+            accepted.push(node);
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(route, Remaining::Camera);
+    assert_eq!(accepted, [nodes[1].at(), nodes[4].at()]);
+    assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 4);
+    assert_eq!(m.ptr(queue.at() + list::HEAD).unwrap(), nodes[0].at());
+    assert_eq!(m.ptr(queue.at() + list::TAIL).unwrap(), nodes[5].at());
+    for (a, b) in [(0, 2), (2, 3), (3, 5)] {
+        assert_eq!(m.ptr(nodes[a].at() + EVENT_NEXT).unwrap(), nodes[b].at());
+        assert_eq!(m.ptr(nodes[b].at() + PREVIOUS).unwrap(), nodes[a].at());
+    }
+    for i in [1, 4] {
+        assert_eq!(m.ptr(nodes[i].at()).unwrap(), NODE_SIZE);
+    }
+    let Batch::Navigation(turn) = inspect(m, queue.at()).unwrap() else { panic!() };
+    assert!(turn.prior_press);
+}
+
+#[test]
+fn a_missed_minimap_press_and_later_business_input_stay_native() {
+    let m = Memory { base: 0 };
+    let nodes = [button(3, 1), button(4, 1), button(3, 1)];
+    let queue = list_of(&nodes);
+    let Batch::Navigation(turn) = inspect(&m, queue.at()).unwrap() else { panic!() };
+    let route = turn
+        .press(&m, queue.at(), |node| {
+            assert_eq!(node, nodes[0].at());
+            Ok(false)
+        })
+        .unwrap();
+    assert_eq!(route, Remaining::World);
+    assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 3);
+    nodes[2].set(mouse::BUTTON, &mouse::RIGHT.to_le_bytes());
+    assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Keep(Remaining::World)));
+}
+
+#[test]
+fn a_long_middle_drag_and_release_can_be_followed_by_camera_wheel() {
+    let m = Memory { base: 0 };
+    let mut nodes = vec![button(3, 3)];
+    nodes.extend((0..400).map(|_| button(1, 0)));
+    nodes.extend([button(4, 3), wheel()]);
+    let queue = list_of(&nodes);
+    let Batch::Navigation(turn) = inspect(&m, queue.at()).unwrap() else { panic!() };
+    assert!(turn.release && turn.wheel && !turn.prior_press);
+}
+
+#[test]
+fn blocked_wheels_do_not_follow_the_cursor_to_the_next_minimap_jump() {
+    let image = Image::new();
+    image.function(game_heap::DELETE.rva(), release as *const ());
+    let m = image.memory();
+    let nodes = [
+        wheel(),
+        button(4, 1),
+        button(1, 0),
+        wheel(),
+        button(3, 3),
+        button(4, 3),
+        button(3, 1),
+        button(3, 4).u32(mouse::DEVICE, 1).u32(0, 0x4000_004f),
+        wheel(),
+    ];
+    let queue = list_of(&nodes);
+    let Batch::Navigation(turn) = inspect(m, queue.at()).unwrap() else { panic!() };
+    assert!(turn.wheel && turn.prior_press);
+    assert_eq!(turn.first_press, Some(nodes[6].at()));
+    assert_eq!(turn.press(m, queue.at(), |_| Ok(true)).unwrap(), Remaining::Camera);
+    remove_blocked_wheels(m, queue.at()).unwrap();
+    let Batch::Navigation(turn) = inspect(m, queue.at()).unwrap() else { panic!() };
+    assert!(!turn.wheel && turn.prior_press && turn.first_press.is_none());
+    assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 5);
+    let mut node = m.ptr(queue.at() + list::HEAD).unwrap();
+    for keep in [1, 2, 4, 5, 7] {
+        assert_eq!(node, nodes[keep].at());
+        node = m.ptr(node + EVENT_NEXT).unwrap();
+    }
+    assert_eq!(node, 0);
+    for removed in [0, 3, 6, 8] {
+        assert_eq!(m.ptr(nodes[removed].at()).unwrap(), NODE_SIZE);
     }
 }

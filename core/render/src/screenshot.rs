@@ -1,4 +1,5 @@
-//! Screenshots, for remote control only (ADR remote-control-uses-capabilities):
+//! Screenshots for remote control (ADR remote-control-uses-capabilities) and
+//! isolated developer camera tests:
 //! the frame the player sees, the framework UI included, as a PNG.
 //!
 //! The main thread seals requests into the next frame it submits, after the
@@ -79,6 +80,10 @@ pub fn screenshot(from_remote: bool, percent: u32) -> Result<Arc<Shot>, Error> {
     if !from_remote {
         return Err(Error::new(Code::Unavailable, "only remote control takes screenshots"));
     }
+    request(percent)
+}
+
+pub(super) fn request(percent: u32) -> Result<Arc<Shot>, Error> {
     check_scale(percent)?;
     let shot = Shot::new(percent);
     INBOX.ask(shot.clone())?;

@@ -25,6 +25,11 @@ pub(in crate::drawing) struct Frame {
 }
 
 impl Frame {
+    #[cfg(feature = "dev")]
+    pub(in crate::drawing) fn sequence(&self) -> u64 {
+        self.data.sequence
+    }
+
     pub(in crate::drawing) fn idler(&self) -> usize {
         self.data.idler
     }

@@ -14,9 +14,9 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_text::unicode::caption_font;
 
-const OWNER: usize = 0x1d83788;
+pub(super) const OWNER: usize = 0x1d83788;
 pub(super) const CACHED_TEXT: usize = 0x30;
-const HOLDER: usize = 0x1d99230;
+pub(super) const HOLDER: usize = 0x1d99230;
 const GRAPHICS: usize = 0xc8;
 const FONT_NAME: usize = 0x100;
 const WIDTH: usize = 0x140;

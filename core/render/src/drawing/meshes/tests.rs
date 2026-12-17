@@ -1,4 +1,6 @@
 use super::*;
+use scene::{Kind, Node, Root, Sphere};
+use std::ops::Range;
 
 fn capture(inconsistent: bool) -> Result<Resident> {
     let m = Memory { base: 0 };
@@ -24,86 +26,141 @@ fn capture(inconsistent: bool) -> Result<Resident> {
     let mut ring = Object::default();
     ring.kind = object.kind;
     ring.levels = object.levels;
-    let a = Draw { level: 0, padding: u32::MAX, object: std::ptr::from_ref(&object) as usize, transform: [0xff80_0000; 16] };
-    let b = Draw { object: std::ptr::from_ref(&ring) as usize, transform: [0x7fc0_4321; 16], ..a };
-    let c = Draw { transform: [0x8000_0000; 16], ..a };
-    let opaque = [a, b, a];
-    let other = [b, Draw { level: 1, ..a }];
-    let shadow = [c];
-    let empty = Span::default();
-    let views = [[Span::of(&opaque), empty, Span::of(&other)], [empty, Span::of(&opaque), empty], [Span::of(&other), Span::of(&shadow), Span::of(&other)]];
-    let mut v = Values::default();
     let mut bound = Resident::default();
-    bound.capture(&m, &mut v, views.each_ref().map(|view| view.as_ptr() as usize))?;
+    let mut values = Values::default();
+    let mesh = std::ptr::from_ref(&object) as usize;
+    let other = std::ptr::from_ref(&ring) as usize;
+    for (instance, mut raw, x) in [(mesh, object, 0.), (other, ring, 1.), (mesh, object, 100.)] {
+        raw.transform = [0x7fc0_4321; 16];
+        raw.transform[12..15].copy_from_slice(&[x, 0f32, -0.].map(f32::to_bits));
+        bound.capture_object(&m, &mut values, instance, raw, 0)?;
+    }
+    let scene = &mut values.scene;
+    scene.kinds.push(Kind { thresholds: 0..2, transparent: false, opaque: true });
+    scene.thresholds.extend([0., 16.]);
+    // The child is submitted with its root. A different root reuses the
+    // same instance with a different matrix near the opposite map edge.
+    for (x, slots) in [(0., 0..2), (100., 2..3)] {
+        scene.roots.push(Root { owner: None, bucket: None, sphere: Some(Sphere { center: [x, 0., 0.], radius: 1., distance_squared: 100. }), slots });
+    }
+    scene.members.extend([0, 1]);
+    for tree in &mut scene.trees {
+        tree.push(node(0..2, 1));
+    }
     let original = object.kind;
     materials.fill([0; 12]);
     colors.fill(0);
-    bound.bind(Arc::new(v));
+    bound.bind(Arc::new(values));
     assert_eq!(bound.objects[0].kind, original);
     Ok(bound)
 }
 
+fn node(members: Range<usize>, after: usize) -> Node {
+    Node { min: [-1.; 3], max: [1.; 3], members, after }
+}
+
+fn eye(x: f32) -> Option<Frustum> {
+    Some(Frustum { eye: [x, 0., 0.], ..Default::default() })
+}
+
 #[test]
-fn order_and_exact_matrices_survive_repeated_roots_selection_and_the_wrapped_views() {
+fn one_frozen_scene_supports_global_jumps_and_both_wraps_without_duplicate_submissions() {
     let b = capture(false).unwrap();
-    assert_eq!(b.objects.len(), 3);
-    assert_eq!(b.draws.len(), 11);
-    assert_eq!(b.values.passes[2][2], b.values.passes[0][2]);
-    assert_eq!(b.values.order.iter().map(|s| s.slot).collect::<Vec<_>>(), [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 2]);
-    let b = Arc::new(b);
-    for (pass, views) in b.headers.iter().enumerate() {
-        for (view, span) in views.iter().enumerate() {
-            let range = b.values.passes[pass][view].clone();
-            assert_eq!(span.count::<Draw>(11).unwrap(), range.len());
-            for (i, cmd) in b.values.order[range].iter().enumerate() {
-                let draw = unsafe { &*(span.start as *const Draw).add(i) };
-                let idx = cmd.slot as usize;
-                assert_eq!(draw.transform, [[0xff80_0000; 16], [0x7fc0_4321; 16], [0x8000_0000; 16]][idx]);
-                assert_eq!(draw.object, std::ptr::from_ref(&b.objects[idx]) as usize);
-                let object = unsafe { &*(draw.object as *const Object) };
-                if idx == 1 {
-                    assert_eq!(object.constants, 0);
-                    assert_eq!(object.animation, 0);
+    let mut projected = Projected::default();
+    let first = std::ptr::from_ref(&b.objects[0]) as usize;
+    let child = std::ptr::from_ref(&b.objects[1]) as usize;
+    let last = std::ptr::from_ref(&b.objects[2]) as usize;
+    for (views, expected) in [
+        ([eye(0.), None, None], [Some(0), None]),
+        ([eye(100.), None, None], [None, Some(0)]),
+        ([eye(0.), eye(100.), None], [Some(0), Some(1)]),
+        ([eye(100.), None, eye(0.)], [Some(2), Some(0)]),
+        ([eye(0.), eye(0.), eye(100.)], [Some(0), Some(2)]),
+        ([eye(50.), None, None], [None, None]),
+    ] {
+        projected.select(&b, &views).unwrap();
+        assert_eq!(projected.roots, expected);
+        assert_eq!(projected.visible, [expected[0].is_some(), expected[0].is_some(), expected[1].is_some()]);
+        for view in 0..3 {
+            let near = expected[0] == Some(view);
+            let far = expected[1] == Some(view);
+            let draws = |pass: usize| -> Vec<usize> { projected.draws[pass][view].iter().map(|d| d.object).collect() };
+            assert_eq!(draws(0), if near { vec![child] } else { vec![] });
+            assert_eq!(
+                draws(1),
+                if near {
+                    vec![first]
+                } else if far {
+                    vec![last]
                 } else {
-                    assert_eq!(object.animation, 0xbeef);
-                    assert_eq!(object.size, 96);
-                    assert_eq!(unsafe { *((object.constants + 95) as *const u8) }, 42);
-                    assert_eq!(object.textures, [10, 34, 53, 5, 0, 22]);
-                    assert_eq!(object.translucent, 1);
-                    assert_eq!(object.sampler, 4);
+                    vec![]
                 }
-                let material = unsafe { *(object.levels.start as *const Span) };
-                assert_eq!(unsafe { *(material.start as *const [[u32; 12]; 2]) }, [[3; 12], [5; 12]]);
+            );
+            assert_eq!(
+                draws(2),
+                if near {
+                    vec![first, child]
+                } else if far {
+                    vec![last]
+                } else {
+                    vec![]
+                }
+            );
+            for pass in 0..3 {
+                let header = projected.headers[pass][view];
+                let list = &projected.draws[pass][view];
+                assert_eq!(header.count::<Draw>(3).unwrap(), list.len());
+                assert_eq!(header.start, list.as_ptr() as usize);
+                for command in list {
+                    assert_eq!(command.transform[0], 0x7fc0_4321);
+                    assert_eq!(command.transform[14], (-0f32).to_bits());
+                }
             }
         }
     }
 }
 
 #[test]
-fn shadows_share_only_an_exact_ordered_match_of_every_consumed_word() {
-    let m = Memory { base: 0 };
-    let opaque = [Draw::default(); 37];
-    let mut shadow = opaque;
-    shadow[36].padding = 99;
-    assert!(same_draws(&m, shadow.as_ptr() as usize, &opaque).unwrap());
-    for difference in [Draw { object: 4, ..opaque[0] }, Draw { level: 1, ..opaque[0] }, Draw { transform: [0x8000_0000; 16], ..opaque[0] }] {
-        shadow[36] = difference;
-        assert!(!same_draws(&m, shadow.as_ptr() as usize, &opaque).unwrap());
+fn detail_and_visibility_compare_exact_thresholds_and_preserve_bound_resources() {
+    let b = capture(false).unwrap();
+    let mut projected = Projected::default();
+    assert_eq!(b.values.materials.len(), 3);
+    for (x, level) in [(0., 0), (4., 1), (3., 0)] {
+        projected.select(&b, &[eye(x), None, None]).unwrap();
+        let draw = projected.draws[1][0][0];
+        assert_eq!(draw.level, level);
+        let object = unsafe { &*(draw.object as *const Object) };
+        assert_eq!(object.animation, 0xbeef);
+        assert_eq!(object.size, 96);
+        assert_eq!(unsafe { *((object.constants + 95) as *const u8) }, 42);
+        assert_eq!(object.textures, [10, 34, 53, 5, 0, 22]);
+        assert_eq!(object.sampler, 4);
+        let material = unsafe { *(object.levels.start as *const Span).add(draw.level as usize) };
+        assert_eq!(unsafe { *(material.start as *const [u32; 12]) }, [if level == 0 { 3 } else { 5 }; 12]);
     }
+    projected.select(&b, &[eye(10.), None, None]).unwrap();
+    assert!(projected.roots.iter().all(Option::is_none));
 }
 
 #[test]
-fn a_second_camera_can_select_another_detail_level_of_the_same_placement() {
-    let b = capture(false).unwrap();
-    let a = &b.draws[0];
-    let other = &b.draws[4];
-    assert_eq!(a.object, other.object);
-    assert_eq!(a.level, 0);
-    assert_eq!(other.level, 1);
-    let object = unsafe { &*(other.object as *const Object) };
-    let lower = unsafe { *(object.levels.start as *const Span).add(other.level as usize) };
-    assert_eq!(lower.end - lower.start, MATERIAL_SIZE);
-    assert_eq!(unsafe { *(lower.start as *const [u32; 12]) }, [5; 12]);
+fn clipped_child_nodes_skip_descendants_but_the_root_is_unconditional() {
+    let mut b = capture(false).unwrap();
+    let scene = &mut Arc::get_mut(&mut b.values).unwrap().scene;
+    scene.trees[0] = vec![node(0..0, 3), node(0..0, 3), node(0..1, 3)];
+    scene.trees[0][1].min[0] = 5.;
+    let mut projected = Projected::default();
+    let mut view = Frustum::default();
+    view.planes[0] = [1., 0., 0., 1.];
+    projected.select(&b, &[Some(view), None, None]).unwrap();
+    assert_eq!(projected.roots, [None, None]);
+    let scene = &mut Arc::get_mut(&mut b.values).unwrap().scene;
+    scene.trees[0][0].min[0] = 5.;
+    scene.trees[0][0].members = 0..1;
+    projected.select(&b, &[Some(view), None, None]).unwrap();
+    assert_eq!(projected.roots, [Some(0), None]);
+    view.planes[0][3] = 1.001;
+    projected.select(&b, &[Some(view), None, None]).unwrap();
+    assert_eq!(projected.roots, [None, None]);
 }
 
 #[test]
@@ -135,11 +192,12 @@ fn inconsistent_material_table_rejects_the_entire_scene() {
 #[test]
 fn an_empty_scene_replaces_all_nine_lists() {
     let mut b = capture(false).unwrap();
-    let empty = [Span::default(); 3];
-    let mut v = Values::default();
-    b.capture(&Memory { base: 0 }, &mut v, [empty.as_ptr() as usize; 3]).unwrap();
-    b.bind(Arc::new(v));
-    assert!(b.headers.iter().flatten().all(|s| s.start == s.end));
-    assert!(b.objects.is_empty() && b.draws.is_empty() && b.levels.is_empty());
+    let mut projected = Projected::default();
+    projected.select(&b, &[eye(0.), None, None]).unwrap();
+    b.clear(&mut Values::default());
+    b.bind(Arc::default());
+    projected.select(&b, &[eye(0.), None, None]).unwrap();
+    assert!(projected.headers.iter().flatten().all(|s| s.start == s.end));
+    assert!(b.objects.is_empty() && projected.visible.is_empty() && b.levels.is_empty());
     assert!(!b.contains(0xbeef));
 }

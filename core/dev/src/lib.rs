@@ -102,7 +102,20 @@ pub fn install_probes() {}
 
 #[cfg(feature = "dev")]
 pub fn load(core_dir: &Path) -> Result<()> {
-    options::load(core_dir)
+    options::load(core_dir)?;
+    let stops = &options::options().test_switches.camera_tour;
+    if !stops.is_empty() {
+        use eu4_harmony_core_render::drawing::{self, CameraStop};
+        use eu4_harmony_folders::switch_value;
+        let line = eu4_harmony_core_base::paths::command_line();
+        let user = switch_value(line, "-userdir").map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+        let Some(user) = user.filter(|_| switch_value(line, "-harmony_test_game").is_some()) else {
+            return Err("camera-tour requires an isolated test game".into());
+        };
+        let route = stops.iter().map(|p| CameraStop { x: p.x, y: p.y, height: p.height, glide: p.glide, input: p.input }).collect();
+        drawing::camera_tour(user.join("camera-tour"), route);
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "dev"))]

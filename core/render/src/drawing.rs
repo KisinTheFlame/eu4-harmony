@@ -5,9 +5,14 @@
 //! commands, without borrowing the world or holding the presentation lock.
 mod actions;
 mod alerts;
+mod ambient;
 mod animations;
 mod arrows;
 mod borders;
+#[cfg(feature = "dev")]
+mod camera_test;
+#[cfg(feature = "dev")]
+pub use camera_test::{camera_tour, CameraStop};
 mod canals;
 mod colors;
 mod crossings;
@@ -23,9 +28,11 @@ mod minimap;
 mod names;
 mod pacing;
 mod parallel;
+mod particles;
 mod prepare;
 mod presentation;
 pub mod resources;
+mod routes;
 mod schedule;
 mod slides;
 mod snapshot;
@@ -54,6 +61,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::{
     classes::EDIT_BOX_LISTENER,
     edit_box,
+    element::ALLOWS_WHEEL,
     events::NEXT as EVENT_NEXT,
     functions::SETUP_RENDER_STATE,
     globals::{MANAGER as GUI_MANAGER, OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
@@ -112,7 +120,6 @@ const TBB_QUEUE_INVALID: usize = 0x110;
 const WORLD_IN_MID_DAY: usize = 0x1e18;
 const IDLER_INPUT_ENABLED: usize = 0x1607;
 const GUI_HOVERED: usize = 0x130;
-const GUI_ELEMENT_ALLOWS_WHEEL: usize = 0x8a;
 
 /// `CInGameIdler::CheckAutoSave` (`0x826bc0`), called at `0x8152e5` inside
 /// `CInGameIdler::Update`: shows `"AUTOSAVING"` for one frame (`idler+0x59c`)
@@ -232,7 +239,6 @@ const MAP_LENGTH: usize = 0x8188f4;
 const MAP_LENGTH_TAKEN: usize = 0x8188fd;
 const IDLER_CAMERA_A: usize = 0x68;
 const IDLER_CAMERA_B: usize = 0x60;
-const IDLER_HOLDS_CAMERA: usize = 0x1b80;
 const IDLER_HOLDS_CAMERA_2: usize = 0x3b0;
 
 #[cfg(feature = "dev")]
@@ -287,7 +293,7 @@ pub(super) fn points() -> Vec<Point> {
             "camera input keyboard event arrow-key check",
         ),
         Point::keep(0x109ebf6, "48 8b 05 f3 a8 2a 01 48 8b 88 30 01 00 00 48 85 c9 74 0b 38 91 8a 00 00 00", "hovered GUI element wheel guard")
-            .uses(&[GUI_MANAGER, GUI_HOVERED, GUI_ELEMENT_ALLOWS_WHEEL]),
+            .uses(&[GUI_MANAGER, GUI_HOVERED, ALLOWS_WHEEL]),
         Point::keep(0x15801e0, "48 8b 95 18 01 00 00 48 8b 8a 80 00 00 00 90 4c 8b 02 90 48 8b 82 80 00", "local command handler concurrent queue")
             .uses(&[LOCAL_HANDLER_QUEUE, TBB_QUEUE_TAIL, TBB_QUEUE_HEAD]),
         Point::keep(0x1580200, "48 8b 82 10 01 00 00 90 49 03 c0 48 3b c8", "local command handler concurrent queue invalid count")
@@ -338,7 +344,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(MAP_LENGTH, "f3 41 0f 10 9f 58 16 00 00", "the frame's length the 3D map is given", &MAP_LENGTH_HOOK).uses(&[IDLER_FRAME_LENGTH]),
         Point::keep(MAP_LENGTH_TAKEN, "4d 8b 87 00 12 00 00", "the camera the 3D map is given"),
         Point::keep(CAMERA_UPDATE, "48 89 5c 24 08 57 48 83 ec 70", "the camera's update"),
-        Point::keep(0x831137, "49 8b 8e 80 1b 00 00 80 79 18 00", "what holds the camera, first").uses(&[IDLER_HOLDS_CAMERA]),
+        Point::keep(0x831137, "49 8b 8e 80 1b 00 00 80 79 18 00", "map selection holds the camera").uses(&[InGameIdler::SELECTION, InGameIdler::SELECTION_ACTIVE]),
         Point::keep(0x831144, "49 8b 86 b0 03 00 00 80 b8 c8 00 00 00 00", "what holds the camera, second").uses(&[IDLER_HOLDS_CAMERA_2]),
         Point::keep(0x831154, "80 3d f4 ed b0 01 00", "the other camera's switch").uses(&[OTHER_CAMERA]),
         Point::keep(
@@ -361,6 +367,9 @@ pub(super) fn points() -> Vec<Point> {
     .chain(canals::points())
     .chain(map::points())
     .chain(meshes::points())
+    .chain(ambient::points())
+    .chain(particles::points())
+    .chain(routes::points())
     .chain(minimap::points())
     .chain(names::points())
     .chain(glyphs::points())
@@ -740,7 +749,11 @@ fn run_sim() {
     while let Some(dispatch) = WORLD_EXECUTOR.receive() {
         PRESENTATION.enter_simulation();
         match dispatch.work {
-            Work::Commands(session) => run_session_update(&m, session),
+            Work::Commands(session) => {
+                #[cfg(feature = "dev")]
+                camera_test::hold();
+                run_session_update(&m, session);
+            }
             Work::Save(save) => {
                 save();
                 STATS.async_saves.fetch_add(1, Ordering::Relaxed);
@@ -1194,12 +1207,7 @@ impl FrameHost for LiveHost<'_> {
 
     fn read_l1_camera_state(&self, idler: usize, can_live_hit_test: bool) -> Option<L1CameraState> {
         let read = || -> eu4_harmony_core_base::Result<L1CameraState> {
-            let hold_a = self.m.ptr(idler + IDLER_HOLDS_CAMERA)?;
-            let hold_b = self.m.ptr(idler + IDLER_HOLDS_CAMERA_2)?;
-            let holds = (hold_a != 0 && self.m.u8(hold_a + 0x18)? != 0) || (hold_b != 0 && self.m.u8(hold_b + 0xc8)? != 0);
-            let other = self.m.u8(self.m.at(OTHER_CAMERA))? != 0;
-            let focus = self.m.u8(self.m.ptr(self.m.at(APP))? + APP_FOCUS)? != 0;
-            if holds || other || !focus {
+            if !interaction::desktop_camera(self.m, idler)? {
                 return Ok(L1CameraState { camera_blocked: true, gui_blocks_wheel: false, edit_box_focused: false, has_wheel: false, has_arrow: false });
             }
             let events_addr = idler + InGameIdler::EVENTS;
@@ -1242,7 +1250,12 @@ impl FrameHost for LiveHost<'_> {
             let camera = self.m.ptr(idler + InGameIdler::CAMERA)?;
             let (a, b) = (self.m.ptr(idler + IDLER_CAMERA_A)?, self.m.ptr(idler + IDLER_CAMERA_B)?);
             let camera_update: unsafe extern "C" fn(usize, usize, usize, usize, f32) -> usize = unsafe { std::mem::transmute(self.m.at(CAMERA_UPDATE.rva())) };
-            unsafe { camera_update(camera, a, b, event_list, dt) };
+            let advance = || unsafe { camera_update(camera, a, b, event_list, dt) };
+            if !suppress_events && event_list_has_wheel(self.m, event_list) {
+                interaction::with_wheel_hover(self.m, idler, advance)?;
+            } else {
+                advance();
+            }
             Ok(())
         };
         if let Err(e) = update() {
@@ -1263,7 +1276,10 @@ impl FrameHost for LiveHost<'_> {
             s.last_frame = draw_started;
             dt
         });
-        if !run_prepared_draw(self.m, &frame, length, true) {
+        let draw = || run_prepared_draw(self.m, &frame, length, true);
+        #[cfg(feature = "dev")]
+        let draw = || camera_test::observe(self.m, &frame, draw);
+        if !draw() {
             return false;
         }
         STATS.l1_drawn.fetch_add(1, Ordering::Relaxed);
@@ -1502,7 +1518,7 @@ fn event_list_has_wheel(m: &Memory, events_addr: usize) -> bool {
         return false;
     };
     let mut visited = 0usize;
-    while node != 0 && visited < 256 {
+    while node != 0 && visited < interaction::MAX_EVENTS {
         let kind = m.i32(node + EVENT_KIND).unwrap_or(-1);
         let subtype = m.i32(node + EVENT_SUBTYPE).unwrap_or(-1);
         if kind == 0 && subtype == 4 {
@@ -1523,7 +1539,7 @@ fn event_list_has_arrow(m: &Memory, events_addr: usize) -> bool {
         return false;
     };
     let mut visited = 0usize;
-    while node != 0 && visited < 256 {
+    while node != 0 && visited < interaction::MAX_EVENTS {
         let kind = m.i32(node + EVENT_KIND).unwrap_or(-1);
         if kind == 1 {
             let key = m.u32(node).unwrap_or(0);
@@ -1555,23 +1571,17 @@ fn refresh_gui_hits_for_wheel(m: &Memory, idler: usize) {
     }
 }
 
-/// Whether the GUI manager's currently hovered element (or the foremost live,
-/// visible owner in the freshly prepared `HIT_LIST`) intercepts mouse-wheel
-/// scrolling (so wheel input scrolls a panel/list rather than zooming the map).
+/// Use the refreshed hit list. The native hover can still name a panel
+/// the mouse left between world updates.
 fn gui_blocks_wheel(m: &Memory) -> bool {
-    let hovered_blocks = m
-        .ptr(m.at(GUI_MANAGER))
-        .and_then(|gui| if gui == 0 { Ok(0) } else { m.ptr(gui + GUI_HOVERED) })
-        .and_then(|elem| if elem == 0 { Ok(false) } else { Ok(m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL)? == 0) })
-        .unwrap_or(false);
-    if hovered_blocks {
-        return true;
+    match HOOKS.get().and_then(|h| (h.hit_list_top_owner)(m).ok()) {
+        Some(owner) => owner.is_some_and(|elem| gui_element_blocks_wheel(m, elem)),
+        None => true,
     }
-    HOOKS.get().and_then(|h| (h.hit_list_top_owner)(m).ok().flatten()).is_some_and(|elem| m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL).is_ok_and(|v| v == 0))
 }
 
 fn gui_element_blocks_wheel(m: &Memory, elem: usize) -> bool {
-    m.u8(elem + GUI_ELEMENT_ALLOWS_WHEEL).is_ok_and(|v| v == 0)
+    m.u8(elem + ALLOWS_WHEEL).is_ok_and(|v| v == 0)
 }
 
 /// Checks whether any visible, live GUI element at the current game cursor
@@ -2011,6 +2021,28 @@ mod tests {
         declared.extend(eu4_harmony_core_text::unicode::points());
         declared.extend((super::SPEED_UP.points)());
         declared
+    }
+
+    #[test]
+    fn camera_guards_see_wheel_and_arrow_events_after_a_long_run_of_motion() {
+        use super::{event_list_has_arrow, event_list_has_wheel, EVENT_KIND, EVENT_NEXT, EVENT_SUBTYPE};
+        use eu4_harmony_core_native::objects::gui::mouse_input;
+        use eu4_harmony_core_native::test_image::Object;
+
+        let m = Memory { base: 0 };
+        let queue = Object::new(8);
+        let events: Vec<_> = (0..300).map(|_| Object::new(EVENT_NEXT + 8).u32(mouse_input::KIND, 1)).collect();
+        queue.set(0, &events[0].at().to_le_bytes());
+        for pair in events.windows(2) {
+            pair[0].set(EVENT_NEXT, &pair[1].at().to_le_bytes());
+        }
+        assert!(!event_list_has_wheel(&m, queue.at()));
+        assert!(!event_list_has_arrow(&m, queue.at()));
+        events[298].set(EVENT_SUBTYPE, &4i32.to_le_bytes());
+        events[299].set(EVENT_KIND, &1i32.to_le_bytes());
+        events[299].set(0, &0x4000_004fu32.to_le_bytes());
+        assert!(event_list_has_wheel(&m, queue.at()));
+        assert!(event_list_has_arrow(&m, queue.at()));
     }
 
     #[test]

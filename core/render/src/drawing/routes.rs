@@ -1,0 +1,471 @@
+//! A trade route can span several provinces. The original update also
+//! advances caravans, checks discovery and writes the trade icon. Keep
+//! those operations with the world owner. Repeat only the box test and
+//! the choice of view for a branch label when the camera moves.
+use super::{icons::province::Frustum, Application, APP, WORLD};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{containers, memory::Memory, objects::Camera, points::Point};
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const ROUTES: usize = 0x4b8;
+const FADE: usize = 0x100;
+const CAMERA: usize = 0x20;
+const CLASS: usize = 0x1d82450;
+const STYLE: usize = 8;
+const STYLE_INDEX: usize = 0x128;
+const FLAGS: usize = 0x50;
+const MODE: usize = 0x58;
+const MESH: usize = 0x60;
+const MAP: usize = 0x68;
+const CONSTANTS: usize = 0x70;
+const BOX: usize = 0xe0;
+const LISTS: usize = 0x2358730;
+const DEBUG: usize = 0x233ff32;
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(0x10a6d5c, "e8 5f 01 00 00 4c 8b c3 0f 28 ce 48 8b cd e8 21 0d 00 00", "trade route update before the province markers"),
+        Point::keep(0x10a6f47, "48 8b 57 20 80 ba 78 07 00 00 00 48 8d 42 30 48 89 44 24 40 74 1a 48 8d 82 48 02 00 00 48 89 44 24 48 48 8d 82 60 04 00 00 48 89 44 24 50", "trade routes use both wrap views when the map wraps").uses(&[CAMERA]),
+        Point::mid_hook(0x10a6f80, "48 2b 8f b8 04 00 00", "begin the complete trade route list after construction", &BEGIN).uses(&[ROUTES]),
+        Point::keep(0x10a6f87, "48 c1 f9 03 48 63 c1 48 89 44 24 58 85 c9 0f 8e 0b 05 00 00", "test for an empty route list after beginning capture"),
+        Point::mid_hook(0x10a7012, "f3 0f 10 87 00 01 00 00", "defer the trade route fade test to each draw", &HEIGHT).uses(&[FADE]),
+        Point::keep(0x10a701a, "41 0f 2f c2 0f 86 21 04 00 00", "skip trade routes at zero fade"),
+        Point::keep(0x10a710f, "48 8b 87 b8 04 00 00 49 8b d7 48 8b 0c f0 48 8b 01 ff 50 08", "test a trade route against the current view"),
+        Point::mid_hook_after_call(0x10a7123, "45 84 f6 0f 84 cd 01 00 00", "retain offscreen routes before checking the player", &CULL),
+        Point::keep(0x10a712c, "84 c0 74 63", "check restricted route visibility"),
+        Point::keep(0x10a72f9, "84 c0 0f 84 92 fe ff ff", "check ordinary route visibility"),
+        Point::keep(0x10a73c0, "f3 0f 10 44 24 38 f3 0f 10 74 24 34 f3 0f 10 4c 24 30 f3 0f 59 f6 f3 0f 59 c0 f3 0f 59 c9 f3 0f 58 f0 f3 0f 58 f1 0f 2f fe 76 03 0f 28 fe", "trade icon distance adds y, z and x in that order"),
+        Point::mid_hook(0x10a73ee, "48 8b 87 b8 04 00 00", "capture each eligible trade route once", &SUBMIT).uses(&[ROUTES]),
+        Point::keep(0x10a73f5, "4d 8b c7 41 8b d5 48 8b 0c f0 48 8b 01 ff 50 78", "submit the route to its view"),
+        Point::keep(0x10a7405, "44 0f 2f c6 49 8b c4 48 0f 46 85 88 00 00 00", "retain the first equally near trade route view"),
+        Point::method(CLASS, 8, 0x13fb0a0, "test the trade route box"),
+        Point::method(CLASS, 0x50, 0x13f6000, "read the trade route bounds"),
+        Point::method(CLASS, 0x78, 0x13f9c80, "append a trade route by style"),
+        Point::keep(0x13f6007, "48 8d 91 e0 00 00 00 48 8b c8 e8 ea 24 be ff b0 01", "trade route minimum and maximum").uses(&[BOX]),
+        Point::keep(0x13fb0fd, "48 8d 9e bc 01 00 00", "trade route plane cursor"),
+        Point::keep(0x13fb383, "f3 0f 59 33 f3 44 0f 59 43 fc f3 0f 59 43 04 f3 41 0f 58 f0 f3 0f 58 f0 f3 0f 58 73 08 0f 2f f7 77 15 48 ff c7 48 83 c3 10 48 83 ff 04 0f 8c 6c fd ff ff", "trade routes use the four side planes"),
+        Point::keep(0x13f9c80, "48 83 ec 28 48 8b 41 08 4c 8b d1 48 89 4c 24 30 48 8d 0d 99 ea f5 00 44 0f bf 88 28 01 00 00 48 63 c2 49 c1 e1 05 48 8d 04 40 48 8b 0c c1 48 83 c1 08", "index trade route styles within a view").uses(&[STYLE,STYLE_INDEX,LISTS]),
+        Point::replace_hook(0x13f6020, "48 89 5c 24 08 48 89 6c 24 10", "retire route bindings before mesh destruction", &RELEASE),
+        Point::keep(0x13f6043, "48 8d 05 06 c4 98 00 48 89 01 48 8b 49 60 48 85 c9 74 05 e8 95 ed ee ff", "release the route mesh").uses(&[CLASS,MESH]),
+        Point::mid_hook_after_call(0x13f9587, "48 8b 15 ea 68 f4 00", "use the renderer's map for trade route drawing", &GRAPHICS).uses(&[WORLD]),
+        Point::keep(0x13f958e, "48 8b 82 00 1e 00 00 48 8b 88 30 03 00 00 48 8b 81 60 03 00 00", "find the graphical map for inline drawing").uses(&[Application::MAP]),
+        Point::keep(0x13f95a3, "4c 8b 60 58 4c 89 65 28 f3 0f 10 80 fc 00 00 00", "trade route map layers and frame fade"),
+        Point::mid_hook(0x13f9617, "48 8d 15 12 f1 f5 00", "use projected trade routes", &FIRST).uses(&[LISTS]),
+        Point::keep(0x13f961e, "48 8b 44 ca 08 48 2b 04 ca 48 c1 f8 05", "count trade route styles"),
+        Point::mid_hook(0x13f9c39, "48 8d 15 f0 ea f5 00", "advance through projected trade routes", &NEXT).uses(&[LISTS]),
+        Point::keep(0x13f9c40, "48 8b 4d 30 4c 8b 65 28 48 83 c7 20", "next trade route style"),
+        Point::keep(0x13f9759, "41 f6 46 50 01 0f 84 c4 04 00 00 41 83 7e 58 00", "trade route visibility and effect variant").uses(&[FLAGS,MODE]),
+        Point::keep(0x13f97bc, "f3 41 0f 10 46 70 f3 0f 11 85 80 00 00 00 f3 41 0f 10 4e 74 f3 0f 11 8d 84 00 00 00 49 8b 46 68 f3 0f 10 80 00 01 00 00", "trade route constants and current camera fade").uses(&[CONSTANTS,MAP,FADE]),
+        Point::keep(0x13f986d, "49 8b d5 49 8b 4e 60 e8 07 39 1c 00 80 3d b2 66 f4 00 00", "trade route mesh and native debug geometry switch").uses(&[MESH,DEBUG]),
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Bounds {
+    min: [f32; 3],
+    max: [f32; 3],
+}
+
+impl Bounds {
+    pub(super) fn read(m: &Memory, route: usize) -> Result<Self> {
+        let mut bytes = [0; 24];
+        m.read_into(route + BOX, &mut bytes)?;
+        let value = |i| f32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        Ok(Self { min: std::array::from_fn(|i| value(4 * i)), max: std::array::from_fn(|i| value(12 + 4 * i)) })
+    }
+
+    fn intersects(&self, view: &Frustum) -> bool {
+        (0..3).all(|i| self.min[i] <= self.max[i]) && view.intersects_box(self.min, self.max)
+    }
+
+    pub(super) fn choose<'a>(&self, point: [f32; 3], views: impl Iterator<Item = (usize, &'a Frustum)>) -> Option<usize> {
+        let mut nearest = None;
+        let mut distance = f32::MAX;
+        for (index, view) in views {
+            if self.intersects(view) {
+                let [dx, dy, dz] = std::array::from_fn(|i| point[i] - view.eye[i]);
+                let d = dy * dy + dz * dz + dx * dx;
+                if d < distance {
+                    distance = d;
+                    nearest = Some(index);
+                }
+            }
+        }
+        nearest
+    }
+}
+
+fn graphical_map(m: &Memory) -> Result<usize> {
+    m.ptr(m.ptr(m.at(APP))? + Application::MAP)
+}
+
+pub(super) fn visible(m: &Memory) -> Result<bool> {
+    Ok(f32::from_bits(m.u32(graphical_map(m)? + FADE)?) > 0.0)
+}
+
+#[derive(Clone, Copy)]
+struct Route {
+    bounds: Bounds,
+    mode: u32,
+    constants: u64,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Snapshot(Arc<Vec<Route>>);
+
+// Never retain the route object. The style and vertex buffer belong to
+// the map renderer and are revoked before any route can release its mesh.
+struct Entry {
+    route: Route,
+    index: u16,
+    style: usize,
+    mesh: usize,
+}
+
+#[derive(Default)]
+struct Builder {
+    entries: Vec<Entry>,
+    faded_in: bool,
+    native: bool,
+    failed: bool,
+}
+
+impl Builder {
+    fn append(&mut self, m: &Memory, address: usize) -> Result<()> {
+        if m.u8(address + FLAGS)? & 1 == 0 {
+            return Ok(());
+        }
+        if self.entries.len() >= containers::MOST || m.ptr(address)? != m.at(CLASS) {
+            return Err("unexpected trade route".into());
+        }
+        let style = m.ptr(address + STYLE)?;
+        let index = m.u16(style + STYLE_INDEX)?;
+        let mesh = m.ptr(address + MESH)?;
+        if index > i16::MAX as u16 || mesh == 0 {
+            return Err("missing trade route graphics".into());
+        }
+        let route = Route { bounds: Bounds::read(m, address)?, mode: m.u32(address + MODE)?, constants: m.u64(address + CONSTANTS)? };
+        self.entries.push(Entry { route, index, style, mesh });
+        Ok(())
+    }
+
+    fn finish(mut self, map: usize) -> Result<Resident> {
+        if self.failed {
+            return Err("incomplete trade routes".into());
+        }
+        // The native draw walks styles in ascending order, then the
+        // original insertion order within a style.
+        self.entries.sort_by_key(|e| e.index);
+        let routes = Snapshot(Arc::new(self.entries.iter().map(|e| e.route).collect()));
+        let mut styles = Vec::new();
+        let mut objects = Vec::with_capacity(self.entries.len());
+        for group in self.entries.chunk_by(|a, b| a.index == b.index) {
+            let start = objects.len();
+            objects.extend(group.iter().map(|e| Object::new(e, map)));
+            styles.push(Style { address: group[0].style, range: start..objects.len() });
+        }
+        Ok(Resident { map, routes, objects, styles })
+    }
+}
+
+thread_local! {
+    static BUILD: RefCell<Option<Builder>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<Option<Draw>> = const { RefCell::new(None) };
+}
+
+mid_hook! {
+    BEGIN(ctx) -> Count = 0x10a6f87 => {
+        ctx.rcx = ctx.rcx.wrapping_sub(unsafe { *((ctx.rdi + ROUTES) as *const usize) });
+        // The following shift replaces the arithmetic flags. Native
+        // diagnostics need full control points and retain inline drawing.
+        let m = eu4_harmony_core_native::hooked_memory();
+        let collect = super::on_main() && super::recording_icons() && m.u8(m.at(DEBUG)) == Ok(0);
+        BUILD.replace(collect.then(Builder::default));
+        Exit::Count
+    }
+}
+
+mid_hook! {
+    HEIGHT(ctx) -> Compare = 0x10a701a => {
+        let fade = unsafe { *((ctx.rdi + FADE) as *const f32) };
+        ctx.xmm[0] = [0;16];
+        ctx.set_xmm_f32(0, BUILD.with_borrow_mut(|slot| {
+            let Some(builder) = slot else { return fade };
+            builder.faded_in = fade > 0.0;
+            1.0
+        }));
+        Exit::Compare
+    }
+}
+
+mid_hook! {
+    CULL(ctx) -> Restricted = 0x10a712c, Ordinary = 0x10a72f9 => {
+        BUILD.with_borrow_mut(|slot| {
+            if let Some(builder) = slot {
+                builder.native = builder.faded_in && ctx.rax as u8 != 0;
+                ctx.rax = 1;
+            }
+        });
+        // Both paths test al next. The two country checks on restricted
+        // routes still run before either the update or the submission.
+        if ctx.r14 as u8 != 0 { Exit::Restricted } else { Exit::Ordinary }
+    }
+}
+
+mid_hook! {
+    SUBMIT(ctx) -> Native = 0x10a73f5, Distance = 0x10a7405 => {
+        ctx.rax = unsafe { *((ctx.rdi + ROUTES) as *const usize) };
+        BUILD.with_borrow_mut(|slot| {
+            let Some(builder) = slot else { return Exit::Native };
+            // View zero always runs first and sees all eligible routes.
+            if ctx.r13 == 0 && !builder.failed {
+                let route = unsafe { *((ctx.rax as *const usize).add(ctx.rsi)) };
+                if let Err(e) = builder.append(&eu4_harmony_core_native::hooked_memory(),route) {
+                    builder.failed = true;
+                    log_once!("drawing: trade routes need inline drawing: {e}");
+                }
+            }
+            // Preserve the inline recovery lists, including the old fade.
+            if builder.native { Exit::Native } else { Exit::Distance }
+        })
+    }
+}
+
+#[repr(C)]
+struct Object {
+    prefix: [u8; FLAGS],
+    flags: u64,
+    mode: u64,
+    mesh: usize,
+    map: usize,
+    constants: u64,
+}
+
+struct Style {
+    address: usize,
+    range: std::ops::Range<usize>,
+}
+
+impl Object {
+    fn new(entry: &Entry, map: usize) -> Self {
+        Self { prefix: [0; FLAGS], flags: 1, mode: entry.route.mode.into(), mesh: entry.mesh, map, constants: entry.route.constants }
+    }
+}
+
+struct Resident {
+    map: usize,
+    routes: Snapshot,
+    objects: Vec<Object>,
+    styles: Vec<Style>,
+}
+
+impl Resident {
+    fn matches(&self, snapshot: &Snapshot) -> bool {
+        Arc::ptr_eq(&self.routes.0, &snapshot.0)
+    }
+}
+
+static CURRENT: Mutex<Option<Arc<Resident>>> = Mutex::new(None);
+
+fn current() -> MutexGuard<'static, Option<Arc<Resident>>> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn reset() {
+    BUILD.take();
+    *current() = None;
+}
+
+replace_hook! {
+    RELEASE(_ctx) => {
+        reset();
+        Replace::Original
+    }
+}
+
+pub(super) fn capture() -> Result<Snapshot> {
+    let map = graphical_map(&eu4_harmony_core_native::hooked_memory())?;
+    let resident = BUILD.take().ok_or("missing trade route update")?.finish(map)?;
+    let snapshot = resident.routes.clone();
+    *current() = Some(Arc::new(resident));
+    Ok(snapshot)
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Span {
+    start: usize,
+    end: usize,
+    capacity: usize,
+}
+
+impl Span {
+    fn of<T>(slice: &[T]) -> Self {
+        let start = slice.as_ptr() as usize;
+        let end = start + std::mem::size_of_val(slice);
+        Self { start, end, capacity: end }
+    }
+}
+
+#[repr(C)]
+struct Group {
+    style: usize,
+    members: Span,
+}
+
+const _: () = {
+    use std::mem::offset_of;
+    assert!(offset_of!(Object, flags) == FLAGS);
+    assert!(offset_of!(Object, mode) == MODE);
+    assert!(offset_of!(Object, mesh) == MESH);
+    assert!(offset_of!(Object, map) == MAP);
+    assert!(offset_of!(Object, constants) == CONSTANTS);
+    assert!(size_of::<Span>() == 0x18);
+    assert!(size_of::<Group>() == 0x20);
+    assert!(offset_of!(Group, members) == 8);
+};
+
+struct Draw {
+    resident: Arc<Resident>,
+    headers: [Span; 3],
+    _groups: Vec<Group>,
+    _members: Vec<usize>,
+}
+
+impl Draw {
+    fn project(resident: Arc<Resident>, views: [Option<Frustum>; 3]) -> Self {
+        // Each route can appear once per view. Reserve the full capacity
+        // before binding any native spans so their addresses cannot move.
+        let count = views.iter().flatten().count();
+        let mut members = Vec::with_capacity(resident.objects.len() * count);
+        let mut groups = Vec::with_capacity(resident.styles.len() * count);
+        let headers = views.map(|view| {
+            let first = groups.len();
+            if let Some(view) = view {
+                for style in &resident.styles {
+                    let start = members.len();
+                    for index in style.range.clone() {
+                        if resident.routes.0[index].bounds.intersects(&view) {
+                            members.push(std::ptr::from_ref(&resident.objects[index]) as usize);
+                        }
+                    }
+                    if members.len() > start {
+                        groups.push(Group { style: style.address, members: Span::of(&members[start..]) });
+                    }
+                }
+            }
+            Span::of(&groups[first..])
+        });
+        Self { resident, headers, _groups: groups, _members: members }
+    }
+}
+
+pub(super) fn activate(m: &Memory, snapshot: &Snapshot) -> Result<impl Drop> {
+    let resident = current().as_ref().filter(|r| r.matches(snapshot)).cloned().ok_or("retired trade routes")?;
+    if m.u8(m.at(DEBUG))? != 0 || graphical_map(m)? != resident.map {
+        return Err("trade route renderer changed".into());
+    }
+    // Submission precedes the current draw's fade increment. The shaders
+    // read the incremented value from this same renderer in the draw.
+    let mut views = [None; 3];
+    if visible(m)? {
+        let camera = Camera::from_addr(m.ptr(resident.map + CAMERA)?).ok_or("missing trade route camera")?;
+        let count = if camera.wraps(m)? { 3 } else { 1 };
+        for (slot, address) in views.iter_mut().take(count).zip(camera.views(m)?.all_addrs()) {
+            *slot = Some(Frustum::read(m, address)?);
+        }
+    }
+    struct Restore(Option<Draw>, std::marker::PhantomData<*const ()>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTIVE.replace(self.0.take());
+        }
+    }
+    Ok(Restore(ACTIVE.replace(Some(Draw::project(resident, views))), std::marker::PhantomData))
+}
+
+mid_hook! {
+    GRAPHICS(ctx) -> Native = 0x13f958e, Map = 0x13f95a3 => {
+        if let Some(map) = ACTIVE.with_borrow(|slot| slot.as_ref().map(|draw| draw.resident.map)) {
+            ctx.rax = map;
+            Exit::Map
+        } else {
+            ctx.rdx = unsafe { *(eu4_harmony_core_native::hooked_memory().at(WORLD) as *const usize) };
+            Exit::Native
+        }
+    }
+}
+
+fn headers() -> usize {
+    ACTIVE.with_borrow(|slot| slot.as_ref().map_or_else(|| eu4_harmony_core_native::hooked_memory().at(LISTS), |draw| draw.headers.as_ptr() as usize))
+}
+
+mid_hook! { FIRST(ctx) -> Draw = 0x13f961e => { ctx.rdx = headers(); Exit::Draw } }
+mid_hook! { NEXT(ctx) -> Draw = 0x13f9c40 => { ctx.rdx = headers(); Exit::Draw } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(x: f32) -> Frustum {
+        Frustum { eye: [x, 0., 0.], planes: [[1., 0., 0., -x - 2.], [-1., 0., 0., x - 2.], [0.; 4], [0.; 4]] }
+    }
+
+    fn entry(index: u16, mesh: usize, x: f32) -> Entry {
+        let bounds = Bounds { min: [x, 0., 0.], max: [x + 1., 1., 1.] };
+        Entry { route: Route { bounds, mode: 1, constants: 42 }, style: 100 + index as usize, index, mesh }
+    }
+
+    #[test]
+    fn empty_submissions_are_valid_but_never_reuse_an_earlier_binding() {
+        let previous = Builder::default().finish(77).unwrap();
+        let empty = Builder::default().finish(77).unwrap();
+        assert!(empty.matches(&empty.routes));
+        assert!(!empty.matches(&previous.routes));
+        let draw = Draw::project(Arc::new(empty), [Some(view(0.)); 3]);
+        assert!(draw.headers.iter().all(|s| s.start == s.end));
+        assert!(Builder { failed: true, ..Default::default() }.finish(77).is_err());
+    }
+
+    #[test]
+    fn route_icons_choose_the_closest_intersecting_view_and_keep_first_ties() {
+        let bounds = entry(0, 0, 2.).route.bounds;
+        let views = [view(6.), view(0.), view(4.)];
+        assert_eq!(bounds.choose([2., 0., 0.], views.iter().enumerate()), Some(1));
+        assert_eq!(bounds.choose([3., 0., 0.], views.iter().enumerate()), Some(2));
+        assert_eq!(bounds.choose([6., 0., 0.], views[..1].iter().enumerate()), None);
+        let empty = Bounds { min: [f32::MAX; 3], max: [f32::MIN; 3] };
+        assert_eq!(empty.choose([0.; 3], views.iter().enumerate()), None);
+    }
+
+    #[test]
+    fn one_publication_can_fade_out_jump_and_return_with_both_wraps() {
+        let builder = Builder { entries: vec![entry(2, 1, 0.), entry(0, 2, 2.), entry(2, 3, 100.), entry(2, 4, 1.)], ..Default::default() };
+        let resident = Arc::new(builder.finish(77).unwrap());
+        let check = |views, expected: &[Vec<(usize, Vec<usize>)>; 3]| {
+            let draw = Draw::project(resident.clone(), views);
+            for (span, expected) in draw.headers.iter().zip(expected) {
+                // Follow exactly the native style and object addresses.
+                let groups = unsafe { std::slice::from_raw_parts(span.start as *const Group, (span.end - span.start) / size_of::<Group>()) };
+                assert_eq!(groups.len(), expected.len());
+                for (group, (style, meshes)) in groups.iter().zip(expected) {
+                    assert_eq!(group.style, *style);
+                    let list = &group.members;
+                    let members = unsafe { std::slice::from_raw_parts(list.start as *const usize, (list.end - list.start) / size_of::<usize>()) };
+                    assert_eq!(members.len(), meshes.len());
+                    for (&member, &mesh) in members.iter().zip(meshes) {
+                        let object = unsafe { &*(member as *const Object) };
+                        assert_eq!((object.mesh, object.map, object.constants, object.mode, object.flags), (mesh, 77, 42, 1, 1));
+                    }
+                }
+            }
+        };
+        let near = vec![(100, vec![2]), (102, vec![1, 4])];
+        let distant = vec![(102, vec![3])];
+        check([Some(view(0.)), None, None], &[near.clone(), vec![], vec![]]);
+        check([None; 3], &[vec![], vec![], vec![]]);
+        check([Some(view(100.)), Some(view(0.)), None], &[distant.clone(), near.clone(), vec![]]);
+        check([Some(view(0.)), Some(view(-100.)), Some(view(100.))], &[near, vec![], distant]);
+    }
+}

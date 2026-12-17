@@ -9,6 +9,17 @@ use crate::{layout::InlineArray, memory::Memory, points::Point};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
 
+pub mod functions {
+    use crate::points::GameFunction;
+
+    /// The map manager aims at the nearest wrapped copy of (x, z), retaining the height.
+    pub const LOOK_AT_POSITION: GameFunction<3> = GameFunction::at(0x80fd70);
+    /// Aim at (x, height, z), clamping to the map. A locked camera ignores the goal.
+    pub const LOOK_FROM: GameFunction<2> = GameFunction::at(0x109d140);
+    /// Move to the goal immediately and rebuild the main and wrap views.
+    pub const SETTLE: GameFunction<1> = GameFunction::at(0x109cd80);
+}
+
 native_object! {
     /// The map camera (`CCamera`, vtable [`Self::CLASS`]).
     ///
@@ -83,33 +94,15 @@ impl CameraViews {
     pub const fn all_addrs(self) -> [usize; 3] {
         [self.main, self.left, self.right]
     }
-
-    /// Active view addresses in priority order (main first, then active wrap
-    /// views) together with the valid count (`1..=3`).
-    pub const fn active_addrs(self) -> ([usize; 3], usize) {
-        let mut out = [self.main, 0, 0];
-        let mut len = 1;
-        if self.left_active {
-            out[len] = self.left;
-            len += 1;
-        }
-        if self.right_active {
-            out[len] = self.right;
-            len += 1;
-        }
-        (out, len)
-    }
-
-    /// Camera view pointer for each of the 3 mesh render lists: uses the wrap
-    /// view when active and falls back to the main view when inactive so
-    /// uninitialized wrap transforms never feed LOD selection.
-    pub const fn mesh_submission_views(self) -> [usize; 3] {
-        [self.main, if self.left_active { self.left } else { self.main }, if self.right_active { self.right } else { self.main }]
-    }
 }
 
 pub fn points() -> Vec<Point> {
     vec![
+        Point::keep(functions::LOOK_AT_POSITION, "48 83 ec 38 4c 8b 91 00 12 00 00 44 8b ca 41 80 ba 78 07 00 00 00", "camera to a position")
+            .uses(&[InGameIdler::CAMERA, Camera::WRAPS]),
+        Point::keep(functions::LOOK_FROM, "80 b9 58 07 00 00 00 75 6b 8b 02 89 81 94 06 00 00", "camera goal").uses(&[Camera::LOCKED, Camera::GOAL_POSITION]),
+        Point::keep(functions::SETTLE, "48 89 5c 24 08 57 48 83 ec 20 8b 81 94 06 00 00 48 8b f9 89 81 7c 06 00 00", "camera to its goal")
+            .uses(&[Camera::GOAL_POSITION, Camera::POSITION]),
         // The camera's constructor: its class and the heights it may take.
         Point::keep(0x109b871usize, "48 8d 05 d0 ba cb 00 48 89 01", "camera class").uses(&[Camera::CLASS]),
         Point::keep(0x109bbbausize, "f3 0f 2c 05 52 2b 2a 01 89 87 ec 06 00 00 f3 0f 2c 05 a0 2b 2a 01 89 87 f0 06 00 00", "camera heights").uses(&[

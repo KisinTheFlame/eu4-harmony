@@ -1,10 +1,11 @@
 //! The two transforms in 0x132e210 use different heights. Only the screen
 //! projection uses the icon's y. Depth is evaluated at a fixed 19 map units.
 use super::province::{Frustum, Province};
+use crate::drawing::routes;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{gui::globals::SCALE as GRAPHICS, CameraViews, InGameIdler},
+    objects::{gui::globals::SCALE as GRAPHICS, Camera as NativeCamera, CameraViews, InGameIdler},
     points::Point,
 };
 
@@ -48,8 +49,7 @@ pub(super) struct Position {
 }
 
 impl Position {
-    pub const PARKED: Self = Self { x: -100_000, y: -100_000 };
-
+    #[cfg(any(test, feature = "dev"))]
     pub fn from_raw(raw: u64) -> Self {
         Self { x: raw as i32, y: (raw >> 32) as i32 }
     }
@@ -65,7 +65,14 @@ impl Position {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Projected {
+    pub position: Position,
+    pub depth: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Screen {
+    depth: f32,
     x: f32,
     y: f32,
 }
@@ -82,6 +89,7 @@ pub(super) struct Anchor {
     pub near: f32,
     pub far: f32,
     pub province: Option<Province>,
+    pub route: Option<routes::Bounds>,
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
@@ -117,7 +125,7 @@ impl View {
         }
         let x = (lane(0, y) / w * 0.5 + 0.5) * viewport.width as f32;
         let y = (lane(1, y) / w * -0.5 + 0.5) * viewport.height as f32;
-        (x.is_finite() && y.is_finite() && x.abs() <= 1_000_000.0 && y.abs() <= 1_000_000.0).then_some(Screen { x, y })
+        (x.is_finite() && y.is_finite() && x.abs() <= 1_000_000.0 && y.abs() <= 1_000_000.0).then_some(Screen { x, y, depth })
     }
 }
 
@@ -125,53 +133,62 @@ impl View {
 pub(super) struct Camera {
     pub viewport: Size,
     views: [Option<View>; 3],
+    active: [bool; 3],
+    routes_visible: bool,
 }
 
 impl Camera {
     #[cfg(test)]
     pub fn test(offset: f32, depth: f32) -> Self {
         let view = View([[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [offset, 0., depth, 1.]], Frustum::default());
-        Self { viewport: Size { width: 1920, height: 1080 }, views: [Some(view), None, None] }
+        Self { viewport: Size { width: 1920, height: 1080 }, views: [Some(view), None, None], active: [true, false, false], routes_visible: false }
     }
 
     pub fn read(m: &Memory, idler: usize) -> Result<Self> {
         let camera = m.ptr(idler + InGameIdler::CAMERA)?;
-        let views = CameraViews::read(m, camera)?;
-        Self::from_views(m, views)
+        Self::from_views(m, camera, CameraViews::read(m, camera)?)
     }
 
-    pub fn from_views(m: &Memory, views: CameraViews) -> Result<Self> {
+    pub fn from_views(m: &Memory, camera: usize, views: CameraViews) -> Result<Self> {
         let size = m.u64(m.ptr(m.at(GRAPHICS))? + SCREEN_SIZE)?;
         let viewport = Size { width: size as i32, height: (size >> 32) as i32 };
         if viewport.width <= 0 || viewport.height <= 0 {
             return Err("missing map icon viewport".into());
         }
-        let mut active = [None; 3];
-        let (addrs, count) = views.active_addrs();
-        for i in 0..count {
-            active[i] = Some(View::read(m, addrs[i])?);
+        let routes_visible = routes::visible(m)?;
+        let wraps = NativeCamera::from_addr(camera).ok_or("missing map icon camera")?.wraps(m)?;
+        let active = [true, views.left_active, views.right_active];
+        let mut read = [None; 3];
+        for (i, addr) in views.all_addrs().into_iter().enumerate() {
+            if active[i] || (routes_visible && wraps) {
+                read[i] = Some(View::read(m, addr)?);
+            }
         }
-        Ok(Self { viewport, views: active })
+        Ok(Self { viewport, views: read, active, routes_visible })
     }
 
-    // Units follow their province, even if their screen point is closer to
-    // the center of another copy. Other marker families have no such input.
-    pub fn place(&self, anchor: Anchor, size: Size) -> Option<Position> {
-        if let Some(province) = anchor.province {
-            let index = self.province_view(province)?;
-            return self.views[index].as_ref()?.project(anchor, self.viewport).map(|p| p.place(size));
-        }
-        let center = self.viewport.width as f32 * 0.5;
-        self.views
-            .iter()
-            .flatten()
-            .filter_map(|view| view.project(anchor, self.viewport))
-            .min_by(|a, b| (a.x - center).abs().total_cmp(&(b.x - center).abs()))
-            .map(|p| p.place(size))
+    // Province markers follow the province's chosen view. The trade route
+    // pass checks its source province too, but selects the closest eye among
+    // the views intersecting the route box, including both wrap copies.
+    pub fn project(&self, anchor: Anchor, size: Size) -> Option<Projected> {
+        let province_view = match anchor.province {
+            Some(province) => self.province_view(province)?,
+            None => 0,
+        };
+        let index = if let Some(bounds) = anchor.route {
+            if !self.routes_visible {
+                return None;
+            }
+            bounds.choose(anchor.point, self.views.iter().enumerate().filter_map(|(i, v)| v.as_ref().map(|v| (i, &v.1))))?
+        } else {
+            province_view
+        };
+        let screen = self.views[index].as_ref()?.project(anchor, self.viewport)?;
+        Some(Projected { position: screen.place(size), depth: screen.depth })
     }
 
     pub fn province_view(&self, province: Province) -> Option<usize> {
-        province.choose(self.views.iter().flatten().map(|v| &v.1).enumerate())
+        province.choose(self.views.iter().enumerate().filter(|(i, _)| self.active[*i]).filter_map(|(i, view)| view.as_ref().map(|v| (i, &v.1))))
     }
 }
 
@@ -181,15 +198,15 @@ mod tests {
 
     const SIZE: Size = Size { width: 31, height: 17 };
     const VIEWPORT: Size = Size { width: 1920, height: 1080 };
-    const ANCHOR: Anchor = Anchor { point: [0.0, 0.0, 0.0], near: 0.0, far: 0.995, province: None };
+    const ANCHOR: Anchor = Anchor { point: [0.0, 0.0, 0.0], near: 0.0, far: 0.995, province: None, route: None };
     fn identity() -> View {
         Camera::test(0., 0.5).views[0].unwrap()
     }
 
     #[test]
     fn truncation_uses_the_original_half_size_without_accumulating_delta_rounding() {
-        let original = Screen { x: 16.4, y: 7.7 };
-        let moved = Screen { x: 16.6, y: 7.4 };
+        let original = Screen { depth: 0.5, x: 16.4, y: 7.7 };
+        let moved = Screen { depth: 0.5, x: 16.6, y: 7.4 };
         assert_eq!(original.place(SIZE), Position { x: 0, y: 0 });
         assert_eq!(moved.place(SIZE), Position { x: 1, y: -1 });
         assert_eq!(Position::from_raw(moved.place(SIZE).packed() as u64), moved.place(SIZE));
@@ -202,7 +219,7 @@ mod tests {
         view.0[1][2] = 0.01;
         let depth = 0.5 + 19.0 * 0.01;
         let exact = Anchor { point: [0., 0.5, 0.], near: depth, far: depth, ..ANCHOR };
-        assert_eq!(view.project(exact, VIEWPORT), Some(Screen { x: 960., y: 270. }));
+        assert_eq!(view.project(exact, VIEWPORT), Some(Screen { depth, x: 960., y: 270. }));
         assert!(view.project(Anchor { far: 0.68, ..ANCHOR }, VIEWPORT).is_none());
         assert!(view.project(Anchor { near: 0.70, ..ANCHOR }, VIEWPORT).is_none());
         for invalid in [-2., 0., 0.0001, f32::NAN] {
@@ -212,13 +229,17 @@ mod tests {
     }
 
     #[test]
-    fn wrap_prefers_the_projection_closest_to_center_and_preserves_edge_hits() {
+    fn wrapped_icons_follow_the_province_and_preserve_edge_hits() {
         let mut other = identity();
         other.0[3][0] = -3.;
-        let camera = Camera { viewport: VIEWPORT, views: [Some(other), Some(identity()), None] };
-        assert_eq!(camera.place(ANCHOR, SIZE), Some(Position { x: 944, y: 531 }));
+        let camera = Camera { viewport: VIEWPORT, views: [Some(other), Some(identity()), None], active: [true, true, false], routes_visible: false };
         let unit = Anchor { province: Some(Province::default()), ..ANCHOR };
-        assert_eq!(camera.place(unit, SIZE), Some(Position { x: -1935, y: 531 }));
+        assert_eq!(camera.project(unit, SIZE).map(|p| p.position), Some(Position { x: -1935, y: 531 }));
+        let mut wrapped = camera;
+        wrapped.views[0].as_mut().unwrap().1.planes[0][3] = 1.;
+        assert_eq!(wrapped.project(unit, SIZE), Some(Projected { position: Position { x: 944, y: 531 }, depth: 0.5 }));
+        wrapped.active[1] = false;
+        assert_eq!(wrapped.project(unit, SIZE), None);
         assert!(Position { x: -31, y: 1080 }.intersects(SIZE, VIEWPORT));
         assert!(!Position { x: -32, y: 1080 }.intersects(SIZE, VIEWPORT));
         assert!(!Position { x: 1921, y: 1 }.intersects(SIZE, VIEWPORT));

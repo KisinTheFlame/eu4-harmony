@@ -32,7 +32,7 @@
 "0x8edc0" = { kind = "function", name = "localisation of two values", notes = ["game/countries/power-spending.md", "game/provinces/province-view.md"] }
 "0x8ee90" = { kind = "function", name = "localisation value destructor", notes = ["game/countries/power-spending.md"] }
 "0x8f440" = { kind = "leaf", name = "a leader is one", notes = ["game/countries/advisors.md", "game/countries/names.md", "game/countries/subjects.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/message-pop-up-actions.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md", "game/military/armies.md", "game/provinces/province-view.md", "game/provinces/religion.md", "game/provinces/trade.md", "game/scripts/scripts.md"] }
-"0x8f450" = { kind = "leaf", name = "answers no", notes = ["game/countries/advisors.md", "game/countries/names.md", "game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/military/armies.md", "game/military/recruiting.md", "game/scripts/commands.md", "game/scripts/scripts.md"] }
+"0x8f450" = { kind = "leaf", name = "answers no", notes = ["game/countries/advisors.md", "game/countries/names.md", "game/interface/extension-windows.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/military/armies.md", "game/military/recruiting.md", "game/scripts/commands.md", "game/scripts/scripts.md"] }
 "0x8f480" = { kind = "leaf", name = "no task kind", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/interface/stream-formatting.md", "game/interface/window-input-refresh.md", "game/military/units.md"] }
 "0x8f670" = { kind = "leaf", name = "localisation value constructor", notes = ["game/countries/power-spending.md"] }
 "0x8fa80" = { kind = "function", name = "string insertion into a stream", notes = ["game/interface/gui-drawing.md", "game/interface/stream-formatting.md"] }
@@ -326,6 +326,7 @@
 "0xe61f0" = { kind = "leaf", notes = ["game/military/sieges.md"] }
 "0xe6240" = { kind = "leaf", notes = ["game/military/sieges.md"] }
 "0xe6250" = { kind = "leaf", notes = ["game/military/sieges.md"] }
+"0xe66b0" = { kind = "leaf", name = "read the fixed zero priority of a combat marker", notes = ["game/interface/frame-lifecycle.md"] }
 "0xe7541" = { kind = "code", notes = ["game/countries/subjects.md"] }
 "0xe8f5b" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0xe9720" = { kind = "function", notes = ["game/military/routes.md"] }
@@ -824,6 +825,7 @@
 "0x24d630" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x24f3b0" = { kind = "leaf", name = "platform achievement unlocked", notes = ["game/countries/achievements.md"] }
 "0x24f9d0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
+"0x24fe10" = { kind = "leaf", name = "store the representative of a unit marker", notes = ["game/interface/frame-lifecycle.md"] }
 "0x24fff0" = { kind = "leaf", name = "construction progress", notes = ["game/provinces/provinces.md"] }
 "0x250000" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x251df0" = { kind = "function", notes = ["game/countries/country-knowledge.md", "game/provinces/provinces.md"] }
@@ -1335,6 +1337,7 @@
 "0x374a70" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x374c50" = { kind = "function", notes = ["game/ai/ai.md", "game/military/armies.md", "game/provinces/provinces.md"] }
 "0x374c91" = { kind = "code", notes = ["game/provinces/provinces.md"] }
+"0x3755e0" = { kind = "leaf", notes = ["game/interface/map-drawing-reads.md"] }
 "0x375650" = { kind = "function", notes = ["game/interface/timeline.md"] }
 "0x375d90" = { kind = "leaf", notes = ["game/interface/gui-drawing.md"] }
 "0x3781c0" = { kind = "function", name = "may move the capital", notes = ["game/countries/power-spending.md"] }
@@ -1970,7 +1973,7 @@
 "0x6e9210" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
 "0x6e92b0" = { kind = "function", name = "flag a map manager update", notes = ["game/diplomacy/diplomacy.md", "game/interface/map-vegetation.md"] }
 "0x6e9370" = { kind = "function", name = "check for a window dismissal before GUI dispatch", notes = ["game/interface/input.md"] }
-"0x6e9860" = { kind = "function", name = "a text floating on the map", notes = ["game/interface/frame-lifecycle.md", "game/program/loading.md", "game/program/world-interface-coupling.md"] }
+"0x6e9860" = { kind = "function", name = "a text floating on the map", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md", "game/program/world-interface-coupling.md"] }
 "0x6e9f68" = { kind = "code", name = "a floating text's strings destroyed", notes = ["game/interface/frame-lifecycle.md"] }
 "0x6ea0b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/timeline.md"] }
 "0x6ea0b9" = { kind = "code", notes = ["game/interface/timeline.md"] }
@@ -2269,7 +2272,7 @@
 "0x76a1b7" = { kind = "code", notes = ["game/day/safe-points.md"] }
 "0x76a20a" = { kind = "code", notes = ["game/day/frame-scheduling.md"] }
 "0x76c1a0" = { kind = "function", notes = ["game/day/monthly-update.md"] }
-"0x76d260" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x76d260" = { kind = "function", name = "set the current date", notes = ["game/interface/camera.md", "game/interface/main-menu.md"] }
 "0x76ed60" = { kind = "leaf", notes = ["game/provinces/fog-of-war.md"] }
 "0x770fe0" = { kind = "leaf", name = "institution appeared", notes = ["game/provinces/provinces.md"] }
 "0x771000" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -2463,6 +2466,7 @@
 "0x800300" = { kind = "function", name = "reform name", notes = ["game/countries/empires.md"] }
 "0x801440" = { kind = "function", notes = ["game/countries/empires.md"] }
 "0x801b60" = { kind = "function", notes = ["game/program/world-interface-coupling.md"] }
+"0x802370" = { kind = "function", name = "set the minimap camera goal", notes = ["game/interface/minimap.md"] }
 "0x8023b0" = { kind = "leaf", notes = ["game/day/frame-scheduling.md", "game/interface/drawing-boundaries.md", "game/interface/map-drawing-reads.md"] }
 "0x8023d0" = { kind = "leaf", notes = ["game/interface/drawing-boundaries.md", "game/interface/map-drawing-reads.md"] }
 "0x8024d0" = { kind = "leaf", notes = ["game/day/time.md"] }
@@ -2557,12 +2561,12 @@
 "0x8154a7" = { kind = "code", notes = ["game/diplomacy/peace.md"] }
 "0x8156ba" = { kind = "code", notes = ["game/interface/main-menu.md"] }
 "0x8156d3" = { kind = "code", notes = ["game/interface/input.md"] }
-"0x815711" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x815711" = { kind = "code", name = "call the alternate camera controller", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md"] }
 "0x81575d" = { kind = "code", notes = ["game/countries/achievements.md"] }
 "0x815816" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x815829" = { kind = "code", notes = ["game/interface/canal-rendering.md"] }
 "0x81582e" = { kind = "code", name = "return from updating map markers", notes = ["game/interface/movement-arrows.md"] }
-"0x81585c" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x81585c" = { kind = "code", name = "load the entity manager for the in-game frame", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x815914" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-construction.md"] }
 "0x81591c" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
 "0x815921" = { kind = "code", name = "the in-game frame after its drawing", notes = ["game/interface/frame-lifecycle.md"] }
@@ -2586,7 +2590,7 @@
 "0x816607" = { kind = "code", name = "restore the session posting flag", notes = ["game/military/recruiting.md", "game/scripts/commands.md"] }
 "0x816641" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x816ab0" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
-"0x816ad0" = { kind = "function", notes = ["game/military/army-orders.md"] }
+"0x816ad0" = { kind = "function", notes = ["game/interface/camera.md", "game/military/army-orders.md"] }
 "0x816b73" = { kind = "code", notes = ["game/day/time.md"] }
 "0x8171e0" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x81724f" = { kind = "code", notes = ["game/military/army-orders.md"] }
@@ -2668,11 +2672,12 @@
 "0x81dfb3" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x81e0c0" = { kind = "code", notes = ["game/program/headless.md"] }
 "0x81e280" = { kind = "function", name = "the interface's monthly refresh", notes = ["game/interface/frame-lifecycle.md"] }
+"0x81e89b" = { kind = "code", name = "request monthly floating tax text", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x81e8f0" = { kind = "function", notes = ["game/interface/alerts.md", "game/interface/extension-windows.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x81ec3e" = { kind = "code", name = "map manager's message icon holder destroyed", notes = ["game/interface/main-menu.md"] }
 "0x81ec4d" = { kind = "code", notes = ["game/interface/alerts.md"] }
 "0x81ecf0" = { kind = "function", name = "rebuild the country view pages", notes = ["game/interface/government-cultures.md", "game/interface/rendering-architecture.md", "game/interface/window-construction.md"] }
-"0x81f020" = { kind = "function", name = "dispatch the in-game tooltip request", notes = ["game/interface/alerts.md", "game/interface/extension-windows.md"] }
+"0x81f020" = { kind = "function", name = "dispatch the in-game tooltip request", notes = ["game/interface/alerts.md", "game/interface/extension-windows.md", "game/interface/panel-entry-text.md"] }
 "0x81f089" = { kind = "code", name = "check the tooltip cursor against inclusive frame bounds", notes = ["game/interface/panel-entry-text.md"] }
 "0x81f0a9" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
 "0x81f0ea" = { kind = "code", notes = ["game/interface/extension-windows.md"] }
@@ -2749,7 +2754,7 @@
 "0x831132" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x831137" = { kind = "code", name = "what holds the camera, first", notes = ["game/military/army-orders.md"] }
 "0x83117b" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x8311b3" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x8311b3" = { kind = "code", name = "update the desktop camera", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md"] }
 "0x8317c0" = { kind = "code", notes = ["game/military/units.md"] }
 "0x8318f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x8322c6" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -2768,8 +2773,8 @@
 "0x8363f0" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
 "0x836410" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
 "0x836430" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
-"0x8364d0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
-"0x8364f0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
+"0x8364d0" = { kind = "function", name = "wheel callback with sender", notes = ["game/interface/interface-bindings.md", "game/interface/window-input-refresh.md"] }
+"0x8364f0" = { kind = "function", name = "wheel callback without sender", notes = ["game/interface/interface-bindings.md", "game/interface/window-input-refresh.md"] }
 "0x836510" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
 "0x836530" = { kind = "leaf", name = "callback right click", notes = ["game/interface/interface-bindings.md"] }
 "0x836550" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
@@ -3384,6 +3389,7 @@
 "0x9f38d4" = { kind = "code", notes = ["game/day/monthly-update.md"] }
 "0x9f3f4f" = { kind = "code", notes = ["game/day/monthly-update.md"] }
 "0x9f4115" = { kind = "code", notes = ["game/day/monthly-update.md"] }
+"0x9f4911" = { kind = "code", name = "request floating tax text in the province update", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x9f4916" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x9f4b40" = { kind = "function", notes = ["game/day/random.md"] }
 "0x9f4d0a" = { kind = "code", notes = ["game/day/random.md"] }
@@ -3393,6 +3399,7 @@
 "0x9f51e8" = { kind = "code", notes = ["game/day/random.md"] }
 "0x9f52e0" = { kind = "function", notes = ["game/day/time-architecture.md", "game/interface/map-drawing-reads.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x9f5ee7" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
+"0x9f7770" = { kind = "function", name = "update a province after a date change", notes = ["game/interface/camera.md"] }
 "0x9f7a12" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x9f7a34" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x9f7a4d" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
@@ -3933,6 +3940,7 @@
 "0xb6b6c5" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0xb6dc60" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xb6dca5" = { kind = "code", notes = ["game/countries/countries.md"] }
+"0xb70140" = { kind = "leaf", name = "read a unit marker's previous priority", notes = ["game/interface/frame-lifecycle.md"] }
 "0xb74120" = { kind = "function", notes = ["game/countries/countries.md"] }
 "0xb74349" = { kind = "code", notes = ["game/countries/countries.md"] }
 "0xb74351" = { kind = "code", notes = ["game/countries/countries.md"] }
@@ -4493,6 +4501,8 @@
 "0xe0d180" = { kind = "function", notes = ["game/interface/alerts.md"] }
 "0xe0d650" = { kind = "function", name = "destroy top-bar alert window", notes = ["game/interface/alerts.md"] }
 "0xe0fe50" = { kind = "function", name = "parallel national decisions trigger sweep", notes = ["game/day/threads.md", "game/interface/alerts.md", "game/interface/frame-lifecycle.md"] }
+"0xe14350" = { kind = "function", name = "parse an ambient object type", notes = ["game/interface/map-drawing-reads.md"] }
+"0xe14cc0" = { kind = "function", name = "create an ambient object instance", notes = ["game/interface/map-drawing-reads.md"] }
 "0xe15030" = { kind = "function", notes = ["game/military/units.md"] }
 "0xe151a0" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
 "0xe17020" = { kind = "function", notes = ["game/provinces/religion.md"] }
@@ -4955,7 +4965,7 @@
 "0x109bcc1" = { kind = "code", notes = ["game/interface/camera.md"] }
 "0x109bee0" = { kind = "function", name = "the camera's update", notes = ["game/day/frame-scheduling.md", "game/interface/camera.md", "game/interface/frame-lifecycle.md"] }
 "0x109bf79" = { kind = "code", notes = ["game/interface/camera.md"] }
-"0x109c020" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
+"0x109c020" = { kind = "function", name = "update the alternate camera controller", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x109c9e0" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md"] }
 "0x109cd00" = { kind = "function", notes = ["game/interface/camera.md"] }
 "0x109cd80" = { kind = "function", name = "camera to its goal", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md", "game/interface/message-pop-up-actions.md"] }
@@ -5008,11 +5018,13 @@
 "0x10a2fb0" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0x10a2fbd" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0x10a38d0" = { kind = "function", notes = ["game/interface/map-labels.md"] }
+"0x10a3ba0" = { kind = "function", name = "project minimap corners", notes = ["game/interface/minimap.md"] }
 "0x10a3dd0" = { kind = "function", notes = ["game/military/army-orders.md"] }
 "0x10a3e50" = { kind = "function", notes = ["game/interface/camera.md", "game/interface/rendering-architecture.md"] }
 "0x10a44b0" = { kind = "function", notes = ["game/interface/map-labels.md"] }
 "0x10a4659" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0x10a466f" = { kind = "code", notes = ["game/interface/map-labels.md"] }
+"0x10a46c0" = { kind = "function", name = "look up the map point under the cursor", notes = ["game/interface/camera.md"] }
 "0x10a51e0" = { kind = "function", name = "the off-screen passes", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/map-vegetation.md"] }
 "0x10a521a" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a5290" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
@@ -5039,29 +5051,41 @@
 "0x10a6d00" = { kind = "function", notes = ["game/interface/canal-rendering.md", "game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/movement-arrows.md", "game/interface/window-ordering.md"] }
 "0x10a6d11" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a6d16" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x10a6d72" = { kind = "code", notes = ["game/interface/canal-rendering.md"] }
+"0x10a6d5c" = { kind = "code", name = "update trade routes before province markers", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a6d72" = { kind = "code", name = "update ambient objects", notes = ["game/interface/canal-rendering.md", "game/interface/map-drawing-reads.md"] }
 "0x10a6dbf" = { kind = "code", name = "walk the effective player's selected units", notes = ["game/interface/movement-arrows.md"] }
 "0x10a6df6" = { kind = "code", name = "visit the arrow's empty activation slot", notes = ["game/interface/movement-arrows.md"] }
 "0x10a6e04" = { kind = "code", name = "submit an arrow to map view zero", notes = ["game/interface/movement-arrows.md"] }
 "0x10a6e14" = { kind = "code", name = "submit an arrow to map view one", notes = ["game/interface/movement-arrows.md"] }
 "0x10a6e24" = { kind = "code", name = "submit an arrow to map view two", notes = ["game/interface/movement-arrows.md"] }
+"0x10a6e35" = { kind = "code", name = "read the projected marker count", notes = ["game/interface/frame-lifecycle.md"] }
+"0x10a6e57" = { kind = "code", name = "sort projected markers by depth", notes = ["game/interface/frame-lifecycle.md"] }
+"0x10a6e70" = { kind = "code", name = "check live marker windows before prepending them", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a6e95" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
-"0x10a6ec0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
-"0x10a71da" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a6ec0" = { kind = "function", name = "update trade routes and branch icons", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
+"0x10a71da" = { kind = "code", name = "check source marker eligibility for a trade branch label", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
+"0x10a72da" = { kind = "code", name = "place a trade branch label", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a74c0" = { kind = "function", name = "project province shapes", notes = ["game/day/threads.md", "game/interface/frame-lifecycle.md"] }
 "0x10a77a0" = { kind = "function", name = "select province marker view", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a7a90" = { kind = "function", name = "update province markers", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
 "0x10a7e40" = { kind = "code", name = "check province marker activity", notes = ["game/interface/frame-lifecycle.md"] }
-"0x10a7e62" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a7e62" = { kind = "code", name = "read marker activity before camera rejection", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10a7edb" = { kind = "code", name = "read province shape for icon placement", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a7eef" = { kind = "code", name = "read selected province view", notes = ["game/interface/frame-lifecycle.md"] }
+"0x10a7f5c" = { kind = "code", name = "pass the floating text distance test", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x10a7f61" = { kind = "code", name = "pass city detail and province fog", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x10a7f82" = { kind = "code", name = "update the marker for its selected view", notes = ["game/interface/frame-lifecycle.md"] }
 "0x10a7f87" = { kind = "code", name = "start walking marker entities before the unit slots", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x10a7fa9" = { kind = "code", name = "finish walking marker entities before the unit slots", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x10a806f" = { kind = "code", name = "propagate visibility to grouped marker entities", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x10a8180" = { kind = "function", name = "update map ambient entities", notes = ["game/interface/canal-rendering.md", "game/interface/map-drawing-reads.md"] }
-"0x10a86a2" = { kind = "code", notes = ["game/interface/canal-rendering.md"] }
-"0x10a87c0" = { kind = "function", name = "graphical map input", notes = ["game/interface/input.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md"] }
+"0x10a8475" = { kind = "code", name = "test ambient bucket bounds against a view plane", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a84f1" = { kind = "code", name = "check an ambient object's instance limit", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a852d" = { kind = "code", name = "create an ambient object for a qualifying bucket", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a859e" = { kind = "code", name = "skip an off-screen bucket", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a86a2" = { kind = "code", name = "remove expired or hidden ambient instances", notes = ["game/interface/canal-rendering.md", "game/interface/map-drawing-reads.md"] }
+"0x10a87af" = { kind = "code", name = "apply bucket visibility to ambient entities", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10a87c0" = { kind = "function", name = "graphical map input", notes = ["game/interface/camera.md", "game/interface/input.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md"] }
 "0x10a8930" = { kind = "function", notes = ["game/interface/main-menu.md", "game/program/loading.md", "game/program/world-interface-coupling.md"] }
 "0x10a8c30" = { kind = "function", name = "map renderer", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/interface/timeline.md", "game/provinces/map-modes.md"] }
 "0x10a8c67" = { kind = "code", name = "fill both province color layers", notes = ["game/provinces/map-modes.md"] }
@@ -5076,6 +5100,7 @@
 "0x10ac968" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0x10ad9f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x10ae980" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x10af120" = { kind = "function", name = "initialize an ambient object type", notes = ["game/interface/map-drawing-reads.md"] }
 "0x10af270" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/map-labels.md"] }
 "0x10af602" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0x10af641" = { kind = "code", notes = ["game/interface/map-labels.md"] }
@@ -5083,9 +5108,10 @@
 "0x10af85a" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0x10af96c" = { kind = "code", notes = ["game/interface/map-labels.md"] }
 "0x10af990" = { kind = "leaf", name = "the map told of a province's new owner", notes = ["game/interface/frame-lifecycle.md"] }
-"0x10afa70" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x10af9e0" = { kind = "function", name = "clear trade routes", notes = ["game/interface/map-drawing-reads.md"] }
+"0x10afa70" = { kind = "function", name = "build trade routes", notes = ["game/interface/map-drawing-reads.md", "game/program/loading.md"] }
 "0x10b06b0" = { kind = "leaf", name = "dispatch province marker projection", notes = ["game/interface/frame-lifecycle.md"] }
-"0x10b06e0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
+"0x10b06e0" = { kind = "function", name = "sort projected marker records by depth", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
 "0x10b2830" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/main-menu.md"] }
 "0x10b2879" = { kind = "code", name = "initialize the flag atlas index vector", notes = ["game/interface/gui-drawing.md"] }
 "0x10b2a00" = { kind = "function", notes = ["game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md"] }
@@ -5153,6 +5179,8 @@
 "0x10b7ea0" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x10b7ea7" = { kind = "code", notes = ["game/interface/minimap.md"] }
 "0x10b7ec8" = { kind = "code", notes = ["game/interface/minimap.md"] }
+"0x10b7fa0" = { kind = "function", name = "update the minimap outline", notes = ["game/interface/minimap.md"] }
+"0x10b8ad0" = { kind = "function", name = "handle a minimap left press", notes = ["game/interface/minimap.md"] }
 "0x10b9400" = { kind = "function", notes = ["game/interface/minimap.md"] }
 "0x10b9860" = { kind = "function", notes = ["game/interface/minimap.md"] }
 "0x10b9a20" = { kind = "leaf", name = "clear the event window's open flag", notes = ["game/diplomacy/questions-and-offers.md"] }
@@ -5375,7 +5403,7 @@
 "0x116c0a0" = { kind = "function", notes = ["game/military/units.md"] }
 "0x116cbe0" = { kind = "function", notes = ["game/interface/extension-windows.md"] }
 "0x116cd81" = { kind = "code", notes = ["game/military/army-orders.md"] }
-"0x116d6c0" = { kind = "function", notes = ["game/military/army-orders.md"] }
+"0x116d6c0" = { kind = "function", notes = ["game/interface/camera.md", "game/military/army-orders.md"] }
 "0x116e3ea" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x116e3ef" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x116e511" = { kind = "code", name = "check held mouse motion over a GUI owner", notes = ["game/interface/window-input-refresh.md"] }
@@ -5467,7 +5495,10 @@
 "0x1219c4a" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x1219c5e" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x1223ee0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1225350" = { kind = "function", name = "construct a combat marker holder", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1225f10" = { kind = "function", name = "bind a combat marker and copy its combat value", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1229425" = { kind = "code", notes = ["game/military/armies.md"] }
+"0x1229ad0" = { kind = "function", name = "update a unit marker's priority from the hovered element", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1229cf0" = { kind = "function", notes = ["game/provinces/provinces.md"] }
 "0x1229d2f" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x12329d0" = { kind = "function", name = "construct a masked shield type", notes = ["game/interface/gui-drawing.md"] }
@@ -5835,6 +5866,7 @@
 "0x131e750" = { kind = "function", name = "apply country flag and colors to an entity", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md"] }
 "0x131ecd0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1321880" = { kind = "function", name = "update a province marker", notes = ["game/day/frame-scheduling.md", "game/day/time.md", "game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md"] }
+"0x132194b" = { kind = "code", name = "check province fog and discovery for marker graphics", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1321a62" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
 "0x1321a98" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
 "0x1321ba8" = { kind = "code", notes = ["game/interface/drawing-boundaries.md"] }
@@ -5846,9 +5878,11 @@
 "0x13235a1" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13238b0" = { kind = "function", name = "a port's model", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x132390a" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
-"0x1323e50" = { kind = "function", notes = ["game/day/time.md"] }
+"0x1323e50" = { kind = "function", name = "update a province's floating texts", notes = ["game/day/time.md", "game/interface/scene-mesh-submission.md"] }
+"0x1324790" = { kind = "function", name = "rebuild province city and building entities", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1326c60" = { kind = "function", name = "choose a stack slot", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x1326fd0" = { kind = "function", name = "update province unit graphics", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md"] }
+"0x1327095" = { kind = "code", name = "scan restricted province unit stacks", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x13271a8" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132733e" = { kind = "code", name = "update a unit's place during marker work", notes = ["game/interface/movement-arrows.md"] }
 "0x13276d7" = { kind = "code", name = "store the stack representative", notes = ["game/interface/scene-mesh-submission.md"] }
@@ -5873,7 +5907,7 @@
 "0x132e118" = { kind = "code", name = "read a retiring map icon window", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e210" = { kind = "function", name = "a map icon's projection", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md", "game/provinces/reformation-centers.md"] }
 "0x132e29b" = { kind = "code", name = "substitute map height for icon depth", notes = ["game/interface/frame-lifecycle.md"] }
-"0x132e300" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md", "game/provinces/reformation-centers.md"] }
+"0x132e300" = { kind = "function", name = "place a map marker window", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/window-ordering.md", "game/provinces/reformation-centers.md"] }
 "0x132e3ac" = { kind = "code", name = "check the first map icon depth limit", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e3c3" = { kind = "code", name = "check the second map icon depth limit", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e4d5" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -5883,10 +5917,15 @@
 "0x132e5cc" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e5e2" = { kind = "code", name = "check the projected map icon rectangle", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e631" = { kind = "code", name = "adjust map icon sort depth", notes = ["game/interface/frame-lifecycle.md"] }
+"0x132e658" = { kind = "code", name = "apply a marker priority to the projected depth", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e770" = { kind = "function", name = "release a map icon holder", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132e860" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x132e9cc" = { kind = "code", name = "hide a trade good other than the selected one", notes = ["game/interface/frame-lifecycle.md"] }
+"0x132e9f4" = { kind = "code", name = "scale a trade goods marker by depth", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132f1c0" = { kind = "function", name = "update the reformation-center conversion map icon", notes = ["game/interface/frame-lifecycle.md", "game/provinces/reformation-centers.md"] }
+"0x132f2b6" = { kind = "code", name = "scale a conversion center by depth", notes = ["game/interface/frame-lifecycle.md"] }
 "0x132f43b" = { kind = "code", name = "reformation-center icon string-capacity read at the reported fault", notes = ["game/provinces/reformation-centers.md"] }
+"0x132f590" = { kind = "code", name = "skip the center sprite update when no conversion is active", notes = ["game/interface/frame-lifecycle.md"] }
 "0x13320a0" = { kind = "function", name = "fill unit map icon", notes = ["game/interface/frame-lifecycle.md", "game/program/world-interface-coupling.md"] }
 "0x1332205" = { kind = "code", name = "place a kind-6 unit icon", notes = ["game/interface/frame-lifecycle.md"] }
 "0x133220a" = { kind = "code", name = "test unit icon placement", notes = ["game/interface/frame-lifecycle.md"] }
@@ -5896,6 +5935,8 @@
 "0x133524c" = { kind = "code", name = "project the combat icon", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1335251" = { kind = "code", name = "test combat icon placement", notes = ["game/interface/frame-lifecycle.md"] }
 "0x133526a" = { kind = "code", name = "bind the combat to its icon holder", notes = ["game/interface/frame-lifecycle.md"] }
+"0x13378c0" = { kind = "function", name = "place a trade route branch icon", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
+"0x1337989" = { kind = "code", name = "pass the nearest eligible view to a trade branch marker", notes = ["game/interface/frame-lifecycle.md"] }
 "0x133a503" = { kind = "code", notes = ["game/day/dates.md"] }
 "0x133b0e0" = { kind = "function", notes = ["game/provinces/religion.md"] }
 "0x133c714" = { kind = "code", notes = ["game/provinces/province-view.md"] }
@@ -6050,13 +6091,22 @@
 "0x13d57a1" = { kind = "code", notes = ["game/provinces/trade.md"] }
 "0x13d58e0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x13d6570" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
-"0x13f9520" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
+"0x13f6000" = { kind = "function", name = "get the bounds of a trade route", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13f6020" = { kind = "function", name = "destroy a trade route", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13f6220" = { kind = "function", name = "initialize a trade route", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13f6bf0" = { kind = "function", name = "build a trade route's moving entities", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13f7780" = { kind = "function", name = "switch between land and naval trade models", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13f7ee0" = { kind = "function", name = "update a trade route's moving entities", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13f9520" = { kind = "function", name = "draw trade routes for one view", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x13f9587" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13f968f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x13f9694" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x13f9c80" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13f9c80" = { kind = "function", name = "append a trade route to a view by style", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13f9ce0" = { kind = "function", name = "build a trade route mesh", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13fb0a0" = { kind = "function", name = "test a trade route box against four view planes", notes = ["game/interface/map-drawing-reads.md"] }
 "0x13fd5f0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
-"0x13ff1a0" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13ff1a0" = { kind = "function", name = "construct a trade route style", notes = ["game/interface/map-drawing-reads.md"] }
+"0x13ffbe0" = { kind = "function", name = "create a trade route from a style", notes = ["game/interface/map-drawing-reads.md"] }
 "0x140c210" = { kind = "function", name = "tutorial hints deleting destructor", notes = ["game/interface/main-menu.md"] }
 "0x140cdc0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1410e20" = { kind = "function", notes = ["game/day/random.md"] }
@@ -6467,7 +6517,7 @@
 "0x14db47f" = { kind = "code", name = "follow the next font in the bucket", notes = ["game/interface/window-input-refresh.md"] }
 "0x14db6a0" = { kind = "function", name = "retire a standalone GUI scene node", notes = ["game/interface/extension-windows.md", "game/interface/window-elements.md", "game/interface/window-input-refresh.md", "game/interface/window-visibility.md"] }
 "0x14db7d0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
-"0x14db870" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md", "game/program/loading.md"] }
+"0x14db870" = { kind = "function", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/movement-arrows.md", "game/program/loading.md"] }
 "0x14db940" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x14dbb0b" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14dbdc0" = { kind = "function", name = "create a text drawing node", notes = ["game/interface/panel-entry-text.md", "game/interface/window-elements.md"] }
@@ -6480,7 +6530,7 @@
 "0x14dc765" = { kind = "code", name = "request 112 bytes for sprite constants", notes = ["game/interface/gui-drawing.md"] }
 "0x14dc811" = { kind = "code", name = "request 112 bytes for composed text constants", notes = ["game/interface/gui-drawing.md"] }
 "0x14dc8c0" = { kind = "function", name = "deinitialize graphics and release shared buffers", notes = ["game/interface/gui-drawing.md"] }
-"0x14dcd30" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/map-drawing-reads.md", "game/program/loading.md"] }
+"0x14dcd30" = { kind = "function", name = "draw scene meshes, floating texts and particles", notes = ["game/day/frame-scheduling.md", "game/interface/map-drawing-reads.md", "game/interface/particle-submission.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md"] }
 "0x14dcde0" = { kind = "function", name = "draw the scene for one camera view", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/movement-arrows.md", "game/interface/scene-mesh-submission.md"] }
 "0x14dcf90" = { kind = "function", name = "set up native GUI drawing state", notes = ["game/interface/gui-drawing.md", "game/interface/panel-entry-text.md"] }
 "0x14dd010" = { kind = "function", name = "prepare and draw the first gui list", notes = ["game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/map-drawing-reads.md", "game/interface/message-button-drawing.md", "game/interface/rendering-architecture.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
@@ -6526,7 +6576,7 @@
 "0x14deb7d" = { kind = "code", name = "store the mouse candidate owner and advance the vector end", notes = ["game/interface/window-input-refresh.md"] }
 "0x14debe0" = { kind = "function", name = "select the visible element under the cursor", notes = ["game/interface/panel-entry-text.md", "game/interface/text-input.md"] }
 "0x14dee60" = { kind = "function", name = "flush retired GUI scene nodes", notes = ["game/interface/window-input-refresh.md"] }
-"0x14defd0" = { kind = "function", notes = ["game/interface/window-activation.md", "game/interface/window-input-refresh.md"] }
+"0x14defd0" = { kind = "function", name = "collect the current GUI hits", notes = ["game/interface/camera.md", "game/interface/window-activation.md", "game/interface/window-input-refresh.md"] }
 "0x14df050" = { kind = "function", name = "test the graphics device and handle loss or reset", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md", "game/program/headless.md", "game/program/loading.md"] }
 "0x14df4f0" = { kind = "function", name = "unregister device listener", notes = ["game/interface/message-button-drawing.md"] }
 "0x14df580" = { kind = "function", notes = ["game/interface/minimap.md", "game/interface/panel-entry-text.md", "game/interface/window-elements.md"] }
@@ -6571,7 +6621,7 @@
 "0x14e90b2" = { kind = "code", name = "scene size", notes = ["game/interface/window-construction.md"] }
 "0x14e9160" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
 "0x14e93b0" = { kind = "function", notes = ["game/interface/gui-loading.md"] }
-"0x14e9a70" = { kind = "function", name = "dispatch input and update registered GUI elements", notes = ["game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/interface/text-input.md", "game/interface/window-activation.md"] }
+"0x14e9a70" = { kind = "function", name = "dispatch input and update registered GUI elements", notes = ["game/interface/camera.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/interface/text-input.md", "game/interface/window-activation.md"] }
 "0x14e9a9d" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14e9c72" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14e9c80" = { kind = "code", notes = ["game/interface/window-activation.md"] }
@@ -6579,6 +6629,7 @@
 "0x14e9c9b" = { kind = "code", notes = ["game/interface/text-input.md"] }
 "0x14e9ce5" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14e9d50" = { kind = "code", name = "unlink a handled GUI input event", notes = ["game/interface/input.md"] }
+"0x14e9e77" = { kind = "code", name = "run a live element's update slot", notes = ["game/interface/minimap.md"] }
 "0x14e9e7a" = { kind = "code", name = "save and reset GUI hit state", notes = ["game/interface/window-input-refresh.md"] }
 "0x14e9e87" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14e9fa0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/main-menu.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md"] }
@@ -6591,7 +6642,7 @@
 "0x14ea2a0" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14ea335" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14ea366" = { kind = "code", notes = ["game/interface/window-activation.md"] }
-"0x14ea3d0" = { kind = "function", name = "dispatch one native mouse event", notes = ["game/interface/extension-windows.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
+"0x14ea3d0" = { kind = "function", name = "dispatch one native mouse event", notes = ["game/interface/camera.md", "game/interface/extension-windows.md", "game/interface/window-activation.md", "game/interface/window-construction.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md"] }
 "0x14ea538" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14ea56d" = { kind = "code", notes = ["game/interface/window-activation.md"] }
 "0x14ea57d" = { kind = "code", notes = ["game/interface/window-activation.md"] }
@@ -6601,7 +6652,7 @@
 "0x14eac80" = { kind = "function", notes = ["game/interface/gui-loading.md", "game/interface/rendering-architecture.md"] }
 "0x14eb360" = { kind = "function", name = "register a gui element with the manager", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/message-button-drawing.md", "game/interface/window-construction.md", "game/interface/window-placement.md"] }
 "0x14eb4b0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
-"0x14eb740" = { kind = "function", notes = ["game/interface/window-activation.md"] }
+"0x14eb740" = { kind = "function", name = "check popup dismissal on release", notes = ["game/interface/camera.md", "game/interface/window-activation.md"] }
 "0x14eb7d0" = { kind = "function", name = "reading an interface file", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md"] }
 "0x14ec630" = { kind = "leaf", notes = ["game/interface/gui-loading.md"] }
 "0x14ec717" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -6613,6 +6664,7 @@
 "0x14ee2d0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x14ef4a0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x14efec0" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x14f09b0" = { kind = "function", name = "choose an entity attachment", notes = ["game/interface/map-drawing-reads.md"] }
 "0x14f0c90" = { kind = "function", name = "entity destructor", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x14f135b" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14f13b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6620,12 +6672,13 @@
 "0x14f18f0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14f1b60" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14f21a0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
-"0x14f2c00" = { kind = "function", name = "update entity spatial membership", notes = ["game/interface/frame-lifecycle.md"] }
-"0x14f3710" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x14f2c00" = { kind = "function", name = "update entity spatial membership", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
+"0x14f3710" = { kind = "function", name = "submit child entities with their parent view", notes = ["game/interface/frame-lifecycle.md", "game/interface/particle-submission.md", "game/interface/scene-mesh-submission.md"] }
 "0x14f38b0" = { kind = "function", name = "create child entities", notes = ["game/interface/frame-lifecycle.md"] }
-"0x14f3b80" = { kind = "function", name = "update child entities", notes = ["game/interface/frame-lifecycle.md"] }
+"0x14f3b80" = { kind = "function", name = "update child entities", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x14f4e5f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x14f5c40" = { kind = "function", name = "traverse the entity tree for update and submission", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
+"0x14f5c40" = { kind = "function", name = "traverse the entity tree for update and submission", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/particle-submission.md", "game/interface/scene-mesh-submission.md"] }
+"0x14f5f93" = { kind = "code", name = "keep the root of the spatial tree eligible", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x14f63e8" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14f640d" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14f6a9a" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6633,16 +6686,19 @@
 "0x14f7130" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14f7e9f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14f7eac" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
-"0x14f7f19" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x14f7f19" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x14f7f78" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x14f7f8a" = { kind = "code", name = "submit an entity mesh", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
-"0x14f80a0" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x14f7f95" = { kind = "code", name = "test the entity manager's attachment flag", notes = ["game/interface/particle-submission.md"] }
+"0x14f7fd6" = { kind = "code", name = "submit an attached object to the parent's view", notes = ["game/interface/particle-submission.md"] }
+"0x14f80a0" = { kind = "code", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x14f8180" = { kind = "function", name = "update the entity manager across views", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
 "0x14f8630" = { kind = "function", notes = ["game/program/loading.md", "game/program/world-interface-coupling.md"] }
 "0x14f8a11" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x14f90ba" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x14f90c7" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x14f9320" = { kind = "function", notes = ["game/program/loading.md", "game/program/world-interface-coupling.md"] }
+"0x14fa230" = { kind = "function", name = "look up an entity definition", notes = ["game/interface/map-drawing-reads.md"] }
 "0x14fa340" = { kind = "function", name = "create an entity", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/program/loading.md"] }
 "0x14fb1d0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14fb200" = { kind = "function", name = "update an entity transform", notes = ["game/interface/frame-lifecycle.md"] }
@@ -6653,11 +6709,14 @@
 "0x14fbf15" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14fc0b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14fc1a0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
-"0x14fc550" = { kind = "function", name = "set entity visibility", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
+"0x14fc550" = { kind = "function", name = "set entity visibility", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/particle-submission.md", "game/interface/scene-mesh-submission.md"] }
+"0x14fccf0" = { kind = "leaf", name = "test entity state and playback", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x14fcd70" = { kind = "leaf", name = "test entity playback", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x14fd930" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x14fe140" = { kind = "function", notes = ["game/program/world-interface-coupling.md"] }
 "0x14fea10" = { kind = "leaf", name = "append an entity animation event", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1500000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1504070" = { kind = "function", name = "find the longest transform axis", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1505dc0" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
 "0x1506d30" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
 "0x15098b0" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -6801,6 +6860,7 @@
 "0x153cfc0" = { kind = "function", notes = ["game/program/save-transfer-copy.md"] }
 "0x153d4a0" = { kind = "leaf", name = "memory stream position", notes = ["game/interface/unicode-text.md"] }
 "0x153d4b0" = { kind = "leaf", notes = ["game/program/saves.md"] }
+"0x153dbd0" = { kind = "leaf", name = "set skeletal visibility from the enabled and in-view bits of a mesh", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x153dc00" = { kind = "function", name = "replace the animation after a mesh type change", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x153dc7f" = { kind = "code", name = "destroy the previous animation on type change", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x153dd00" = { kind = "function", name = "copy sub-mesh default materials", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md"] }
@@ -6808,9 +6868,14 @@
 "0x153e260" = { kind = "function", name = "CPdxMesh constructor", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md", "game/program/loading.md"] }
 "0x153e371" = { kind = "code", name = "register the mesh type callback", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x153e560" = { kind = "function", name = "a mesh object's destructor", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
+"0x153feb0" = { kind = "function", name = "compute a mesh sphere", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1540000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1540030" = { kind = "function", name = "read or refresh a mesh sphere", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x15400a0" = { kind = "function", name = "submit scene mesh by view and detail level", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
+"0x15401b0" = { kind = "code", name = "select a mesh detail level by squared distance", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1540370" = { kind = "function", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md"] }
+"0x15404c0" = { kind = "function", name = "compose an attachment transform with its parent bone and mesh", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x1540580" = { kind = "leaf", name = "compose a bone transform with the parent mesh transform", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1540610" = { kind = "function", name = "draw opaque or transparent scene meshes", notes = ["game/interface/drawing-boundaries.md", "game/interface/map-drawing-reads.md", "game/interface/scene-mesh-submission.md"] }
 "0x154070c" = { kind = "code", notes = ["game/interface/map-drawing-reads.md"] }
 "0x15407e6" = { kind = "code", name = "select the opaque or transparent list", notes = ["game/interface/scene-mesh-submission.md"] }
@@ -6904,6 +6969,7 @@
 "0x154a7b0" = { kind = "leaf", notes = ["game/interface/extension-windows.md", "game/interface/frame-lifecycle.md"] }
 "0x154ac90" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x154ad60" = { kind = "leaf", name = "read an ordinary window's instance or definition name", notes = ["game/interface/window-activation.md"] }
+"0x154adc0" = { kind = "function", name = "test whether the current hit belongs to a window", notes = ["game/interface/frame-lifecycle.md"] }
 "0x154b260" = { kind = "function", notes = ["game/interface/window-ordering.md"] }
 "0x154b2f0" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x154bcb0" = { kind = "function", notes = ["game/interface/window-placement.md"] }
@@ -7121,7 +7187,7 @@
 "0x1580ff0" = { kind = "function", name = "queue a local command after reading it back", notes = ["game/scripts/commands.md"] }
 "0x1581820" = { kind = "function", name = "the game's spin lock", notes = ["game/day/threads.md", "game/program/loading.md", "game/scripts/scripts.md"] }
 "0x1581930" = { kind = "function", notes = ["game/interface/camera.md"] }
-"0x1581ff0" = { kind = "function", notes = ["game/interface/camera.md"] }
+"0x1581ff0" = { kind = "function", name = "cast a ray through a viewport position", notes = ["game/interface/camera.md", "game/interface/minimap.md"] }
 "0x1583000" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x1583c30" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x1584340" = { kind = "function", notes = ["game/interface/window-elements.md"] }
@@ -7135,6 +7201,7 @@
 "0x15861a0" = { kind = "code", notes = ["game/interface/window-placement.md"] }
 "0x15864b0" = { kind = "function", notes = ["game/interface/window-elements.md"] }
 "0x158675a" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1586bc0" = { kind = "function", name = "construct a particle type and register it in each view", notes = ["game/interface/particle-submission.md"] }
 "0x1587e10" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x1588560" = { kind = "function", name = "CPdxParticleType::CreateInstance", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1588950" = { kind = "function", notes = ["game/program/loading.md"] }
@@ -7301,6 +7368,7 @@
 "0x15a1540" = { kind = "function", name = "mark the tooltip text holder dead", notes = ["game/interface/panel-entry-text.md"] }
 "0x15a1580" = { kind = "leaf", name = "show a tooltip holder and activate its node", notes = ["game/interface/panel-entry-text.md"] }
 "0x15a15a0" = { kind = "leaf", name = "hide a tooltip holder and release its node", notes = ["game/interface/panel-entry-text.md"] }
+"0x15a1eb0" = { kind = "function", name = "test mesh visibility and update the in-view bit", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x15a2040" = { kind = "function", name = "reposition a graphics object", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x15a25d0" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
 "0x15a2658" = { kind = "code", notes = ["game/interface/interface-bindings.md"] }
@@ -7313,9 +7381,13 @@
 "0x15a7020" = { kind = "function", notes = ["game/interface/map-drawing-reads.md", "game/interface/rendering-architecture.md"] }
 "0x15a73a0" = { kind = "code", notes = ["game/interface/rendering-architecture.md"] }
 "0x15a73a6" = { kind = "code", name = "resume the shadow pass after Present", notes = ["game/interface/rendering-architecture.md"] }
-"0x15a74e0" = { kind = "function", name = "CPdxParticleObject destructor", notes = ["game/interface/frame-lifecycle.md"] }
-"0x15a75d0" = { kind = "function", name = "CPdxParticleObject mark visible", notes = ["game/interface/frame-lifecycle.md"] }
+"0x15a74e0" = { kind = "function", name = "CPdxParticleObject destructor", notes = ["game/interface/frame-lifecycle.md", "game/interface/particle-submission.md"] }
+"0x15a7540" = { kind = "leaf", name = "mirror particle object activation to the instance", notes = ["game/interface/particle-submission.md"] }
+"0x15a75d0" = { kind = "function", name = "CPdxParticleObject mark visible", notes = ["game/interface/frame-lifecycle.md", "game/interface/particle-submission.md"] }
 "0x15a7640" = { kind = "function", notes = ["game/interface/rendering-architecture.md"] }
+"0x15a79a0" = { kind = "function", name = "draw particle objects for one view", notes = ["game/interface/particle-submission.md"] }
+"0x15a7c33" = { kind = "code", name = "load particle lists for drawing", notes = ["game/interface/particle-submission.md"] }
+"0x15a843f" = { kind = "code", name = "resume the particle list walk", notes = ["game/interface/particle-submission.md"] }
 "0x15a93f0" = { kind = "function", name = "adjust the points of a movement arrow", notes = ["game/interface/movement-arrows.md"] }
 "0x15aa290" = { kind = "function", name = "movement arrow deleting destructor", notes = ["game/interface/movement-arrows.md"] }
 "0x15aa2b2" = { kind = "code", name = "release the mesh during arrow destruction", notes = ["game/interface/movement-arrows.md"] }
@@ -7335,6 +7407,10 @@
 "0x15aaf83" = { kind = "code", name = "upload the movement arrow vertices", notes = ["game/interface/movement-arrows.md"] }
 "0x15aafa0" = { kind = "function", name = "sample the movement centerline or arrow ribbon", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
 "0x15ab5e0" = { kind = "function", name = "append a movement arrow to its view and style", notes = ["game/interface/movement-arrows.md"] }
+"0x15ab7a0" = { kind = "function", name = "destroy a floating text", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x15ab810" = { kind = "leaf", name = "advance one floating text", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x15ab860" = { kind = "function", name = "draw floating map texts", notes = ["game/interface/scene-mesh-submission.md"] }
+"0x15abc40" = { kind = "function", name = "submit a floating text for a view", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x15ac670" = { kind = "function", name = "construct a button's gui state and graphics nodes", notes = ["game/interface/interface-bindings.md", "game/interface/message-button-drawing.md"] }
 "0x15ad841" = { kind = "code", notes = ["game/interface/interface-bindings.md"] }
 "0x15ad950" = { kind = "function", notes = ["game/interface/window-elements.md"] }
@@ -7402,6 +7478,7 @@
 "0x15d90d0" = { kind = "leaf", notes = ["game/interface/window-elements.md"] }
 "0x15d9f80" = { kind = "function", notes = ["game/interface/gui-drawing.md"] }
 "0x15da800" = { kind = "function", name = "allocate a text-texture drawing node", notes = ["game/interface/panel-entry-text.md"] }
+"0x15dad50" = { kind = "function", name = "create a floating map text object", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x15e4c20" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x15e4c80" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x15e4ea0" = { kind = "function", name = "start a performance counter timer", notes = ["game/interface/text-input.md"] }
@@ -7416,6 +7493,7 @@
 "0x15f19e0" = { kind = "function", notes = ["game/interface/window-activation.md"] }
 "0x15f2850" = { kind = "leaf", notes = ["game/interface/window-activation.md"] }
 "0x15f2d20" = { kind = "function", notes = ["game/interface/interface-bindings.md"] }
+"0x15f3220" = { kind = "function", name = "compute an empty entity sphere", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x15f3b40" = { kind = "function", name = "construct the text-box renderer", notes = ["game/interface/panel-entry-text.md"] }
 "0x15f3ea0" = { kind = "function", name = "read the text renderer size", notes = ["game/interface/panel-entry-text.md"] }
 "0x15f3f20" = { kind = "function", name = "draw the text-box renderer through the bitmap font", notes = ["game/day/frame-scheduling.md", "game/interface/gui-drawing.md"] }
@@ -7494,6 +7572,7 @@
 "0x169a2f0" = { kind = "function", notes = ["game/day/frame-and-idlers.md", "game/program/architecture.md", "game/program/loading.md"] }
 "0x169bd80" = { kind = "function", name = "CAnimationManager::Update", notes = ["game/day/threads.md", "game/interface/frame-lifecycle.md"] }
 "0x169bf90" = { kind = "function", name = "skeletal animation single-instance worker", notes = ["game/interface/frame-lifecycle.md"] }
+"0x169c0c5" = { kind = "code", name = "skip unchanged or hidden skeletal poses", notes = ["game/interface/frame-lifecycle.md"] }
 "0x169e000" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x169e034" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x169e05f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -7502,6 +7581,7 @@
 "0x169e5e0" = { kind = "function", name = "CAnimationManager::CreateInstance", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x169e6d0" = { kind = "function", name = "CAnimationManager::DestroyInstance", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x169e780" = { kind = "function", name = "CAnimationInstance::UpdateImmediate", notes = ["game/interface/frame-lifecycle.md"] }
+"0x169e92f" = { kind = "code", name = "compute the current skeletal pose when visible", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a08f0" = { kind = "function", name = "CAnimationInstance::SetAnimation", notes = ["game/interface/drawing-boundaries.md", "game/interface/frame-lifecycle.md"] }
 "0x16a2f10" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16a3190" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
@@ -7533,12 +7613,14 @@
 "0x16aacf0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16b05e0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16b1570" = { kind = "function", name = "particle range update worker", notes = ["game/interface/frame-lifecycle.md"] }
-"0x16b16a0" = { kind = "function", name = "particle range depth sort worker", notes = ["game/interface/frame-lifecycle.md"] }
+"0x16b16a0" = { kind = "function", name = "particle range depth sort worker", notes = ["game/interface/frame-lifecycle.md", "game/interface/particle-submission.md"] }
 "0x16b1770" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16b57b0" = { kind = "function", name = "CPdxParticleSystemManager::Update", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16b77a0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
-"0x16b79a0" = { kind = "function", name = "CPdxParticleSystemManager::DestroyInstance", notes = ["game/interface/frame-lifecycle.md"] }
+"0x16b79a0" = { kind = "function", name = "CPdxParticleSystemManager::DestroyInstance", notes = ["game/interface/frame-lifecycle.md", "game/interface/particle-submission.md"] }
+"0x16b7df0" = { kind = "function", name = "draw a particle emitter from its instance", notes = ["game/interface/particle-submission.md"] }
 "0x16b8060" = { kind = "leaf", name = "CPdxParticleInstance::StopEmitters", notes = ["game/interface/frame-lifecycle.md"] }
+"0x16b8180" = { kind = "leaf", name = "test a particle emitter flag", notes = ["game/interface/particle-submission.md"] }
 "0x16bbe5f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x16c10a0" = { kind = "function", notes = ["game/program/load-preparation.md"] }
 "0x16c10c0" = { kind = "function", notes = ["game/interface/minimap.md"] }
@@ -8420,6 +8502,8 @@
 "0x1d65590" = { kind = "data", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x1d65a08" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d65aa0" = { kind = "data", notes = ["game/interface/main-menu.md"] }
+"0x1d6a030" = { kind = "data", name = "combat marker holder vtable", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1d6a470" = { kind = "data", name = "unit marker holder vtable", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1d6ac00" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x1d6bad0" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x1d6d138" = { kind = "data", notes = ["game/day/frame-and-idlers.md"] }
@@ -8441,7 +8525,8 @@
 "0x1d809c8" = { kind = "data", notes = ["game/interface/timeline.md"] }
 "0x1d809d8" = { kind = "data", notes = ["game/interface/timeline.md"] }
 "0x1d809e8" = { kind = "data", notes = ["game/interface/timeline.md"] }
-"0x1d824c8" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
+"0x1d82450" = { kind = "data", name = "trade route vtable", notes = ["game/interface/map-drawing-reads.md"] }
+"0x1d824c8" = { kind = "data", name = "trade route submission vtable entry", notes = ["game/interface/map-drawing-reads.md"] }
 "0x1d83788" = { kind = "data", name = "tooltip owner class", notes = ["game/interface/panel-entry-text.md"] }
 "0x1d84238" = { kind = "data", notes = ["game/interface/window-construction.md"] }
 "0x1d84250" = { kind = "data", notes = ["game/interface/main-menu.md", "game/interface/window-construction.md"] }
@@ -8512,8 +8597,10 @@
 "0x1d99120" = { kind = "data", name = "base bitmap font vtable", notes = ["game/interface/gui-drawing.md", "game/interface/unicode-text.md"] }
 "0x1d99230" = { kind = "data", name = "tooltip text-holder class", notes = ["game/interface/panel-entry-text.md"] }
 "0x1d997c0" = { kind = "data", notes = ["game/interface/interface-bindings.md"] }
+"0x1d99c90" = { kind = "data", name = "particle object vtable", notes = ["game/interface/particle-submission.md"] }
 "0x1d99d10" = { kind = "data", name = "movement arrow vtable", notes = ["game/interface/movement-arrows.md"] }
 "0x1d99d94" = { kind = "data", notes = ["game/provinces/trade-range-and-naval-supply.md"] }
+"0x1d99da8" = { kind = "data", name = "floating map text vtable", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1d9a830" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1d9b568" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
 "0x1d9b848" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/main-menu.md", "game/interface/window-input-refresh.md"] }
@@ -8522,6 +8609,7 @@
 "0x1d9d850" = { kind = "data", name = "button caption style vtable", notes = ["game/interface/window-input-refresh.md"] }
 "0x1d9de50" = { kind = "data", name = "performance counter timer vtable", notes = ["game/interface/text-input.md"] }
 "0x1d9f0b8" = { kind = "data", notes = ["game/interface/window-activation.md"] }
+"0x1da1c68" = { kind = "data", name = "empty entity vtable", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x1da1d40" = { kind = "data", name = "text-box renderer class", notes = ["game/interface/gui-drawing.md", "game/interface/panel-entry-text.md", "game/interface/window-input-refresh.md"] }
 "0x1da3530" = { kind = "data", name = "mouse class", notes = ["game/interface/input.md", "game/program/headless.md"] }
 "0x1da3630" = { kind = "data", notes = ["game/interface/gui-drawing.md", "game/interface/window-input-refresh.md"] }
@@ -8773,6 +8861,7 @@
 "0x233e9e8" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233e9ec" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233ea04" = { kind = "data", notes = ["game/program/loading.md"] }
+"0x233ea7c" = { kind = "data", name = "floating text and city distance limit", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x233ea9c" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233eaa0" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233eab8" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
@@ -8826,7 +8915,7 @@
 "0x233fea8" = { kind = "data", notes = ["game/countries/government.md", "game/countries/power-spending.md", "game/interface/main-menu.md", "game/military/armies.md", "game/military/leaders.md", "game/provinces/provinces.md"] }
 "0x233fec0" = { kind = "data", notes = ["game/interface/main-menu.md", "game/military/leaders.md", "game/military/sieges.md"] }
 "0x233fed6" = { kind = "data", notes = ["game/countries/power-spending.md", "game/countries/subjects.md", "game/diplomacy/peace.md", "game/interface/interface-bindings.md", "game/military/armies.md", "game/military/sieges.md", "game/military/units.md", "game/provinces/provinces.md"] }
-"0x233fed8" = { kind = "data", notes = ["game/interface/camera.md", "game/interface/canal-rendering.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/movement-arrows.md", "game/military/units.md", "game/program/architecture.md", "game/program/loading.md", "game/program/startup.md", "game/provinces/map-modes.md", "game/provinces/provinces.md", "game/provinces/trade-range-and-naval-supply.md"] }
+"0x233fed8" = { kind = "data", notes = ["game/interface/camera.md", "game/interface/canal-rendering.md", "game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md", "game/interface/minimap.md", "game/interface/movement-arrows.md", "game/military/units.md", "game/program/architecture.md", "game/program/loading.md", "game/program/startup.md", "game/provinces/map-modes.md", "game/provinces/provinces.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x233fef8" = { kind = "data", notes = ["game/military/leaders.md"] }
 "0x233ff08" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
 "0x233ff24" = { kind = "data", notes = ["game/military/drill.md"] }
@@ -8834,6 +8923,7 @@
 "0x233ff2c" = { kind = "data", notes = ["game/countries/subjects.md", "game/military/sieges.md"] }
 "0x233ff2e" = { kind = "data", notes = ["game/interface/map-vegetation.md"] }
 "0x233ff30" = { kind = "data", notes = ["game/countries/power-spending.md", "game/diplomacy/peace.md", "game/provinces/provinces.md"] }
+"0x233ff32" = { kind = "data", name = "trade route diagnostic drawing switch", notes = ["game/interface/map-drawing-reads.md"] }
 "0x233ff33" = { kind = "data", notes = ["game/day/random.md"] }
 "0x233ff34" = { kind = "data", notes = ["game/military/sieges.md", "game/provinces/provinces.md"] }
 "0x233ff3c" = { kind = "data", notes = ["game/military/armies.md", "game/military/units.md"] }
@@ -8856,7 +8946,7 @@
 "0x2340030" = { kind = "data", notes = ["game/diplomacy/diplomacy.md"] }
 "0x2340040" = { kind = "data", notes = ["game/interface/frame-lifecycle.md", "game/interface/map-drawing-reads.md"] }
 "0x2340068" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
-"0x2340078" = { kind = "data", notes = ["game/program/loading.md"] }
+"0x2340078" = { kind = "data", notes = ["game/interface/minimap.md", "game/program/loading.md"] }
 "0x2340088" = { kind = "data", name = "hints object pointer", notes = ["game/interface/window-visibility.md"] }
 "0x2340090" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x2340098" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
@@ -8867,7 +8957,7 @@
 "0x2340160" = { kind = "data", notes = ["game/interface/main-menu.md", "game/military/armies.md"] }
 "0x2340308" = { kind = "data", notes = ["game/countries/empires.md", "game/scripts/scripts.md"] }
 "0x23494a0" = { kind = "data", notes = ["game/interface/frame-lifecycle.md", "game/program/loading.md"] }
-"0x23494a8" = { kind = "data", notes = ["game/day/random.md", "game/program/startup.md"] }
+"0x23494a8" = { kind = "data", notes = ["game/day/random.md", "game/interface/map-drawing-reads.md", "game/program/startup.md"] }
 "0x23494b0" = { kind = "data", notes = ["game/day/random.md", "game/program/architecture.md"] }
 "0x23494b4" = { kind = "data", notes = ["game/day/random.md", "game/program/architecture.md"] }
 "0x23494b8" = { kind = "data", name = "graphics context global pointer", notes = ["game/day/frame-and-idlers.md", "game/interface/camera.md", "game/interface/extension-windows.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/interface-bindings.md", "game/interface/map-drawing-reads.md", "game/interface/message-button-drawing.md", "game/interface/rendering-architecture.md", "game/interface/text-input.md", "game/program/loading.md"] }
@@ -8876,7 +8966,7 @@
 "0x23494e0" = { kind = "data", name = "last applied cursor slot pointer", notes = ["game/interface/input.md"] }
 "0x23494e8" = { kind = "data", notes = ["game/interface/input.md", "game/interface/interface-bindings.md", "game/interface/rendering-architecture.md", "game/interface/window-activation.md", "game/program/startup.md"] }
 "0x23494f0" = { kind = "data", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md", "game/interface/gui-drawing.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/interface/rendering-architecture.md", "game/interface/text-input.md", "game/interface/window-activation.md", "game/interface/window-construction.md"] }
-"0x2349518" = { kind = "data", name = "entity manager global", notes = ["game/interface/frame-lifecycle.md"] }
+"0x2349518" = { kind = "data", name = "entity manager global", notes = ["game/interface/frame-lifecycle.md", "game/interface/scene-mesh-submission.md"] }
 "0x2349528" = { kind = "data", notes = ["game/interface/main-menu.md"] }
 "0x2349538" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x2349570" = { kind = "data", notes = ["game/day/frame-and-idlers.md"] }
@@ -8898,7 +8988,7 @@
 "0x2349690" = { kind = "data", notes = ["game/interface/gui-drawing.md"] }
 "0x2349698" = { kind = "data", name = "composed text constant buffer pointer", notes = ["game/interface/gui-drawing.md"] }
 "0x23496a0" = { kind = "data", notes = ["game/program/loading.md"] }
-"0x23496b0" = { kind = "data", notes = ["game/interface/window-activation.md"] }
+"0x23496b0" = { kind = "data", name = "captured GUI input listener", notes = ["game/interface/camera.md", "game/interface/window-activation.md"] }
 "0x23496b8" = { kind = "data", notes = ["game/program/crash-handling.md"] }
 "0x23496e0" = { kind = "data", notes = ["game/interface/frame-lifecycle.md"] }
 "0x23496e8" = { kind = "data", name = "CPdxParticleSystemManager global", notes = ["game/interface/frame-lifecycle.md"] }
@@ -8941,7 +9031,7 @@
 "0x2358340" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x2358390" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
 "0x2358400" = { kind = "data", notes = ["game/interface/frame-lifecycle.md", "game/interface/window-ordering.md"] }
-"0x2358730" = { kind = "data", notes = ["game/interface/map-drawing-reads.md"] }
+"0x2358730" = { kind = "data", name = "trade route style lists by view", notes = ["game/interface/map-drawing-reads.md"] }
 "0x2358778" = { kind = "data", notes = ["game/program/localisation-loading.md"] }
 "0x2358780" = { kind = "data", notes = ["game/program/localisation-loading.md"] }
 "0x2358790" = { kind = "data", notes = ["game/program/localisation-loading.md"] }
@@ -8959,10 +9049,11 @@
 "0x2358a30" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x2358a60" = { kind = "data", name = "global text color table", notes = ["game/interface/unicode-text.md"] }
 "0x235ba60" = { kind = "data", name = "shared scratch space for bitmap text vertices", notes = ["game/interface/gui-drawing.md"] }
-"0x2367f40" = { kind = "data", notes = ["game/interface/frame-lifecycle.md"] }
+"0x2367f40" = { kind = "data", name = "particle object lists by view and type", notes = ["game/interface/frame-lifecycle.md", "game/interface/particle-submission.md"] }
 "0x2367fd0" = { kind = "data", name = "movement arrow view lists", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
+"0x2368060" = { kind = "data", name = "floating map text view lists", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x23682a0" = { kind = "data", notes = ["game/program/loading.md"] }
-"0x242b818" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/panel-entry-text.md", "game/program/load-preparation.md"] }
+"0x242b818" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/panel-entry-text.md", "game/program/load-preparation.md"] }
 "0x242b820" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x242b828" = { kind = "data", name = "fallback GUI effect record", notes = ["game/interface/gui-drawing.md"] }
 "0x242b830" = { kind = "data", notes = ["game/program/loading.md"] }

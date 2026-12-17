@@ -9,7 +9,11 @@
 //! (docs/game/interface/camera.md).
 use super::{map_manager, with_state, GResult, World, WorldSession};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{campaign::globals, Camera as NativeCamera, InGameIdler, Map};
+use eu4_harmony_core_native::objects::{
+    camera::functions::{LOOK_AT_POSITION, LOOK_FROM, SETTLE},
+    campaign::globals,
+    Camera as NativeCamera, InGameIdler, Map,
+};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_remote::{
     camera::{args, Camera},
@@ -19,26 +23,9 @@ use eu4_harmony_remote::{
 /// The map manager looking at a province (rcx the map manager, rdx the
 /// province), at its map data's position, keeping the camera's height.
 const LOOK_AT_PROVINCE: GameFunction<2> = GameFunction::at(0x80fe20);
-/// The map manager looking at a map position (rcx the map manager, edx x,
-/// r8d y), keeping the camera's height; where the map wraps, it takes the
-/// copy of the position nearest the camera.
-const LOOK_AT_POSITION: GameFunction<3> = GameFunction::at(0x80fd70);
-/// The camera's goal set to look at a point from its height (rcx the camera,
-/// rdx three f32: x, the height, z), kept on the map; nothing while the
-/// camera is locked.
-const LOOK_FROM: GameFunction<2> = GameFunction::at(0x109d140);
-/// The camera put at its goal at once (rcx the camera).
-const SETTLE: GameFunction<1> = GameFunction::at(0x109cd80);
 
 pub fn points() -> Vec<Point> {
-    vec![
-        Point::keep(LOOK_AT_PROVINCE, "48 83 ec 38 83 7a 20 00 0f 8e a9 00 00 00 48 8b 42 28 4c 8b 89 00 12 00 00 8b 50 7c", "camera to a province"),
-        Point::keep(LOOK_AT_POSITION, "48 83 ec 38 4c 8b 91 00 12 00 00 44 8b ca 41 80 ba 78 07 00 00 00", "camera to a position")
-            .uses(&[InGameIdler::CAMERA, NativeCamera::WRAPS]),
-        Point::keep(LOOK_FROM, "80 b9 58 07 00 00 00 75 6b 8b 02 89 81 94 06 00 00", "camera goal").uses(&[NativeCamera::LOCKED, NativeCamera::GOAL_POSITION]),
-        Point::keep(SETTLE, "48 89 5c 24 08 57 48 83 ec 20 8b 81 94 06 00 00 48 8b f9 89 81 7c 06 00 00", "camera to its goal")
-            .uses(&[NativeCamera::GOAL_POSITION, NativeCamera::POSITION]),
-    ]
+    vec![Point::keep(LOOK_AT_PROVINCE, "48 83 ec 38 83 7a 20 00 0f 8e a9 00 00 00 48 8b 42 28 4c 8b 89 00 12 00 00 8b 50 7c", "camera to a province")]
 }
 
 /// Where the camera looks now.
@@ -229,9 +216,9 @@ crate::catalogue::bind! {
 
 #[cfg(test)]
 mod tests {
-    use crate::game::As;
     use super::*;
     use crate::fake_game::buffers::tur;
+    use crate::game::As;
     use crate::game::{buffers::Image, buffers::Object, buffers::Provinces, commands::Commands, player::Player, Caller, Fail, Status, View};
     use eu4_harmony_core_native::objects::{campaign::classes, Province, World as NativeWorld};
 

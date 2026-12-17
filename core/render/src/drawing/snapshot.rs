@@ -1,6 +1,6 @@
 //! Complete frame values published by the world owner. Never hold the
 //! publication lock while traversing game memory or consuming a frame.
-use super::{arrows, borders, canals, glyphs, map, meshes, minimap, names, straits, textures, vegetation, APP, PDX_MAP};
+use super::{arrows, borders, canals, glyphs, map, meshes, minimap, names, routes, straits, textures, vegetation, APP, PDX_MAP};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::Application;
@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub(super) struct WorldSnapshot {
     pub(super) arrows: arrows::Snapshot,
     pub(super) meshes: meshes::Snapshot,
+    pub(super) routes: routes::Snapshot,
     pub(super) borders: borders::Snapshot,
     pub(super) map: map::Inputs,
     pub(super) straits: Arc<straits::Vertices>,
@@ -37,12 +38,15 @@ impl WorldSnapshot {
     /// Repaint after a map callback must keep the scene captured by the
     /// original native preparation, including its resource identity.
     pub(super) fn capture(&mut self, m: &Memory, idler: usize, repaint: bool) -> Result<()> {
+        #[cfg(feature = "dev")]
+        super::camera_test::world_access("world capture");
         let map = m.ptr(m.ptr(m.at(APP))? + Application::MAP)?;
         let layers = m.ptr(map + PDX_MAP)?;
         let state = self.map.capture(m, idler)?;
         self.arrows = arrows::snapshot()?;
         if !repaint {
-            self.meshes.capture(m)?;
+            self.meshes.capture(m, map)?;
+            self.routes = routes::capture()?;
         } else if !self.meshes.current() {
             return Err("scene resources retired".into());
         }
@@ -60,6 +64,7 @@ impl WorldSnapshot {
 pub(super) fn reset() {
     arrows::reset();
     meshes::reset();
+    routes::reset();
 }
 
 /// Check before consuming new requests and again after an inline retry.

@@ -33,7 +33,7 @@ const BACKGROUND_BLOCKED: usize = 0x1e8;
 pub(super) struct Candidate {
     pub(super) owner: usize,
     pub(super) hit: bool,
-    takes_pointer: bool,
+    pub(super) takes_pointer: bool,
 }
 
 /// `0x14deaf0` collects live owners, front to back. `0x14defd0` visits

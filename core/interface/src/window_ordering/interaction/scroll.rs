@@ -233,6 +233,20 @@ fn route(m: &Memory, owner: usize, hit: bool) -> Result<Route> {
     Ok(if prefix::passes(m, owner, hit)? { Route::Next } else { Route::World("foreground handler") })
 }
 
+/// A mixed camera batch cannot scroll a control ahead of an earlier
+/// event. Check the same candidate path without touching rows or glyphs.
+pub(super) fn passes_wheel(m: &Memory, owners: &[pointer::Candidate]) -> Result<bool> {
+    for owner in owners {
+        match resources::probe_only(|| route(m, owner.owner, owner.hit))? {
+            Route::Next => continue,
+            Route::World(reason) => wheel_deferred(reason),
+            Route::Local { .. } => wheel_deferred("other input over a scroller"),
+        }
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 /// The native manager qualifies the prepared hits once per batch. The
 /// accepted wheel paths may hide rows but cannot delete or create them.
 /// Discard this batch before rebuilding lists or returning to the game.

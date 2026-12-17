@@ -26,6 +26,8 @@ On the normal camera path `0x141514d` reads the cursor through `[owner+0x20]+0x6
 
 The hide helper `0x1415340` hides the holder, clears `+0x28` and the previous target (`+0xa8`) and resets `+0xa0` to (−10, −10). A caller that uses it outside the update must clear elapsed time separately.
 
+The in-game provider `0x81f020` treats a null hit as a map query. It can return province text even when the saved target is zero. The answer depends on both the cursor and the map camera. When either moves between world updates, the presentation can dismiss this text without invoking the provider. A non-null target belongs to the GUI and is independent of this test.
+
 For the normal camera, `0x1415390` calls `0x14debe0(scene, out_pair, cursor)` at `0x141548a`, returning at `0x141548f`. That complete hit-selection function takes the drawn nodes under the scaled cursor and scans them from topmost to bottommost. A node contributes its element at node `+0x118` when the element is visible (`+0xc5`) and not marked dead (`+0xc4`). The returned pair keeps the chosen element at `+8`. This test does not read the button's enabled state. The alternative-camera branch uses another scene query; the existing view callbacks can supply its actual element to the same presentation cycle.
 
 When the hit differs from the previous target (`0x1415494`), the game reads the clock and truncates the double to integer seconds at `0x14154b0`, saving the result at `owner+0xb0`. At `0x14154ba` the game builds an aggregate with a main game string at `+0`, a delayed game string at `+0x20` and native presentation flags after `+0x40`. At `0x14154ec` the aggregate is ready. The provider path starts at `0x14154f3`.

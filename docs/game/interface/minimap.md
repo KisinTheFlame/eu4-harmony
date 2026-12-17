@@ -20,6 +20,15 @@ For a diplomatic action involving the player or observed country, `0x4eb086` tes
 
 [Harmony](../../../core/render/src/drawing/deferred/minimap.rs) hands off simulation requests at `0x4eb08f`, before either GUI lookup. The [war participant batch](../../../core/speed/src/war_declare_batch.rs) can hold the world identity and generation until the outermost batch exits. The main thread checks that world and idler again and resolves the current widget. Requests with flag zero for that widget need only one redraw during replay. Main-thread calls retain the native pointer tests and call site.
 
+## Camera input and outline
+
+The constructor stores the graphical map (`0x2340078`) at widget `+0x1f8` and its camera (graphical map `+0x20`) at `+0x200`. It keeps the map dimensions at `+0x238/+0x23c` and the effective GUI's `minimap_size` at `+0x240/+0x242`. Two methods on table `0x1d58d58` work independently of the image redraw.
+
+- Input slot `+0x48` (`0x10b8ad0`) requires a qualified hit (`+0x8f`) and a left press (source 0, kind 3, button 1). It divides the event coordinates at `+0x20/+0x24` by the GUI scale at `[widget+0x1e8]+0x32600`, truncates, then subtracts the truncated origin from slot `+0x348`. Both offsets must be strictly inside the widget. Given offsets `dx, dy` and widget size `w, h`, the target is `x = (dx − 1) × (map width / w)`, `z = (h − (dy − 1)) × (map height / h)`. The map dimensions here come from `[0x233fed8]+0x28/+0x2c`. At `0x802370` the camera retains its goal height (`+0x698`) and calls [the ordinary goal setter](camera.md#moving-it) directly, without searching for a nearer wrapped copy. The widget ORs its `+0xa8` mask into `event+0x54`.
+- Update slot `+0x40` (`0x10b7fa0`) runs through the live element walk at `0x14e9e77`. It caches the origin at `+0x208/+0x20c` and camera x, z and height at `+0x210/+0x214/+0x218`. On a change, `0x10a3ba0` uses `0x1581ff0` to project the four viewport corners onto the map plane through the main view. The widget clips the outline across the seam and updates the two drawing nodes at `+0x248/+0x250` (vertex counts at node `+0x1178`).
+
+[Harmony](../../../core/render/src/drawing/minimap/camera.rs) checks the current panel, widget class, visibility and both camera references on the main thread. It lends the first qualified widget its hit bit only during the native press and unlinks the press only on native acceptance. The live outline follows the [desktop camera](camera.md#desktop-input-between-world-publications) on display turns even when the world image is unchanged.
+
 ## Pixels
 
 1. The widget retains a decoded `map/minimap_base.bmp` at `+0x258`. The first redraw opens it at `0x10b6dbd` and decodes it at `0x10b6e52`. The width and height come from the bitmap's `+8` and `+0xc` at `0x10b6eff`. The vanilla file is 268 × 98, 24 bits per pixel. The output uses four bytes per pixel, or 105,056 bytes for that file. A zero map or bitmap dimension exits before acquiring scratch space.

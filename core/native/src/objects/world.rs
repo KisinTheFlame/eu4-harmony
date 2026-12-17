@@ -158,10 +158,16 @@ native_object! {
         menu: usize @ 0x12f0,
         /// Diplomatic message icon holder (`gui::message_icon_holder`).
         message_icon_holder: usize @ 0x1400,
+        /// List overlay checked before the ordinary input pass.
+        overlay: usize @ 0x1678,
+        /// Map selection controller.
+        selection: usize @ 0x1b80,
     }
 }
 
 impl InGameIdler {
+    /// Selection controller flag that blocks the map camera.
+    pub const SELECTION_ACTIVE: usize = 0x18;
     /// The application, as every idler keeps it.
     pub const APPLICATION: usize = application::idler::APPLICATION;
     /// Vtable offset of the refresh method.

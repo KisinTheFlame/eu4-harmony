@@ -93,6 +93,7 @@ fn wheel_keeps_the_native_hover_state_and_stops_at_the_first_consumer() {
     target.set(0x60, &0i32.to_le_bytes());
     let ranked = Batch::capture(m, &scene).unwrap().unwrap();
     assert!(!ranked.0[1].hit);
+    assert!(!passes_wheel(m, &ranked.0).unwrap());
     assert_eq!(ranked.wheel(m, event.at()).unwrap(), Wheel::Handled);
     assert_eq!(m.u32(bar.at() + BAR_VALUE).unwrap(), 0);
     target.set(0x60, &(-1i32).to_le_bytes());
@@ -105,4 +106,32 @@ fn wheel_keeps_the_native_hover_state_and_stops_at_the_first_consumer() {
     target.set(element::VISIBLE, &[0]);
     event.set(native::HANDLED, &[0, 0]);
     assert_eq!(batch.wheel(m, event.at()).unwrap(), Wheel::Pass);
+    assert!(passes_wheel(m, &pointer::candidates(m, &scene).unwrap().unwrap()).unwrap());
+}
+
+#[test]
+fn a_map_icon_only_passes_a_mixed_wheel_if_its_listeners_and_capture_are_inert() {
+    let image = Image::new();
+    let m = image.memory();
+    let class = native::GAME_ICON_CLASS;
+    image
+        .u64(class, m.at(0xfaabd0usize) as u64)
+        .u64(class + 8, m.at(0x15528d0usize) as u64)
+        .u64(class + DISPATCH, m.at(ELEMENT_INPUT) as u64)
+        .u64(class + 0x18, m.at(0x15529a0usize) as u64)
+        .u64(class + element::INPUT, m.at(0x1592bd0usize) as u64)
+        .u64(class + 0x258, m.at(0x1148250usize) as u64);
+    let manager = Object::new(0x200);
+    let icon = Object::new(0x244).u64(0, m.at(class) as u64).i32(0x60, -1).u64(0xb8, manager.at() as u64).u8(element::VISIBLE, 1);
+    let node = Object::new(0x120).u64(OWNER, icon.at() as u64);
+    let nodes = Object::new(0x80).vector(native::HIT_LIST, &[node.at() as u64]);
+    let scene = Scene { manager: manager.at(), scene: nodes.at(), gui_cursor: GuiPos::new(0, 0) };
+    let owners = pointer::candidates(m, &scene).unwrap().unwrap();
+    assert_eq!(owners.len(), 1);
+    assert!(passes_wheel(m, &owners).unwrap());
+    for field in [0x8c, 0x140] {
+        icon.set(field, &[1]);
+        assert!(!passes_wheel(m, &owners).unwrap());
+        icon.set(field, &[0]);
+    }
 }

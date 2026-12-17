@@ -23,6 +23,8 @@ pub mod classes {
     /// as: a button of its own input (`+0x48`, `0x1571570`) with a button's
     /// enable method and state.
     pub const BACKGROUND: usize = 0x1d954b0;
+    /// An icon built from an iconType definition.
+    pub const ICON: usize = 0x1d585c8;
     pub const TEXT_BOX: usize = 0x1d8fd10;
     /// The ordinary list root, separate from its input element.
     pub const LIST_BOX: usize = 0x1d90ea0;
@@ -92,6 +94,8 @@ pub mod scene {
 
 /// What buttons and text boxes share.
 pub mod element {
+    /// A nonzero byte lets an unhandled wheel reach the map camera.
+    pub const ALLOWS_WHEEL: usize = 0x8a;
     /// Nonzero once the element is marked dead, u8.
     pub const DEAD: usize = 0xc4;
     /// Whether it shows, u8.
