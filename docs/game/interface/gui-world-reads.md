@@ -269,6 +269,55 @@ illustrate different bounds.
   country filtering before checking the three positions at country
   `+0x14e0`, `+0x14e8` and `+0x14f0`.
 
+## World access in scripted GUI hosts
+
+The [29 host paths](../scripts/scripted-gui.md#where-the-scope-comes-from)
+have 108 distinct entry functions across the four columns below.
+**84 reference the world or country manager directly.** To reproduce
+the count, take the distinct RVAs in each column and run
+`cargo xtask decompile` on them. Count each function body containing
+`DAT_0x233fe78` or `DAT_0x233d8d0` once, excluding the address notes
+after the body. The top bar has no window tooltip entry in that table.
+The state window's two tooltip lookups count as one function.
+
+| Host function | Distinct functions | World | Country manager | Either |
+| --- | ---: | ---: | ---: | ---: |
+| Bind | 29 | 21 | 7 | 21 |
+| Refresh | 29 | 27 | 25 | 27 |
+| Tooltip | 28 | 27 | 27 | 28 |
+| Click | 22 | 8 | 1 | 8 |
+
+The count includes other work in the same function, even branches
+that a given control never takes. It excludes callees and reads through
+stored pointers. For example, the two refreshes with neither global
+(missions and decisions) both reach [country page code](#what-the-two-refresh-slots-read)
+that reads the world. Even the missions click, which only forwards
+two stored tags and the button, jumps to a helper that needs the
+world to post the command.
+
+### What each click reads before posting
+
+The 22 [click functions](../scripts/scripted-gui.md#what-a-click-sends)
+fall into four groups by the source of the scope arguments. The same
+`click_custom_button` command can come from any of them.
+
+- **Twelve read only tags on the host.** Ten read a single `FROM` tag,
+  for example economy at `+0x57c` and government at `+0x6d8`.
+  Diplomacy and missions also read the target tag.
+- **Six dereference a province.** Five read the viewer from the world.
+  The trade node path among those five takes the location at node
+  `+0xdc`, indexes the province array at world `+0x1ca8` with stride
+  `0x2e10`, then reads the province's ID at `+0x20`. The state window
+  takes `FROM` from the host at `+0x9a0` and reads the ID through the
+  pointer at `+0x958` without either global.
+- **Three read the viewer from the world without a province.** Technology
+  also uses the signed viewer index to fetch the country's own tag at
+  `+0x20` through the manager. The other two functions (papacy and the
+  shared player handler) serve nine hosts and construct the command
+  directly.
+- **Parliament calls a getter.** It calls slot `+0xa0` on the object at
+  host `+0x28` and takes `FROM` from the returned address.
+
 ## Scope of scripted conditions
 
 A scripted window can use the game's ordinary [trigger objects](../scripts/triggers.md).

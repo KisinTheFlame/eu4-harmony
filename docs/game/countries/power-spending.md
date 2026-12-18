@@ -91,13 +91,41 @@ are outside the three updates. The loan button `0xec0dd0` also has
 a separate step, constructing the confirmation via `0xec4c50` before
 the player can order the loan.
 
+### When a slider posts
+
+Moving the thumb (`0x15542f0`) can notify the two empty bindings above.
+Three other listener slots lead to the same posting thunk. The two step
+handlers `0x1554b30` and `0x1554d60` can dispatch slots `+0x18` and
+`+0x20` at `0x1554d26` and `0x1554f36`. The economy methods `0xec6040`
+and `0xec6010` use the pointers at page `+0xd8` and `+0xe0`. Releasing
+the thumb (`0x155547a`) or pressing the track (`0x155622d`) dispatches
+`+0x28` instead. Its method `0x8363b0` uses page `+0xf0`. The track
+handler skips its cursor update when the dragging flag is set but still
+notifies these listeners.
+
+All three pointers are `0xeb3e50`. Each invocation of `0xeb3e60` reads
+the current settings from slot `+0x20` of each slider's `+0xc8`
+interface and posts through `0x14ca2d0` at `0xeb3f6e` (colonies),
+`0xeb4057` (corruption), `0xeb4140` (missionaries) and `0xeb425f`
+(armies and fleets). Neither the
+identity of the slider that sent the notification nor a comparison with
+the country's current values limits the posts. The last command needs
+both the army and fleet controls. The [amounts used in expense
+calculations](../day/simulation-interface.md#when-the-four-amounts-change)
+are updated separately.
+
+### War taxes and other economy buttons
+
 The constructor stores `0xec1560` at page `+0x360` at `0xeb2f43`.
 At `0xeb3711` the page subscribes its [click listener](../interface/interface-bindings.md)
 at `+0x350` to `raise_wartaxes`. Listener slot `+0x18` (`0x836430`)
 forwards to that function. The handler needs no page argument.
 
-1. It looks up the `war_taxes` sound and can play it at `0xec1688`.
-   It then takes the tag at world `+0x1e60`, or `+0x1e68` when the
+1. It looks up the `war_taxes` sound through `0x16a32d0`. If the voice
+   check at `0x5c3070` returns false, it looks up the sound again and
+   calls [sound playback](../interface/stream-locks.md) at `0xec1688`.
+   Both paths reach the world load at `0xec16d4`, before saving `rdi`
+   at `0xec16db`. It takes the tag at world `+0x1e60`, or `+0x1e68` when the
    first has kind 7 and the second is valid. It indexes the country
    manager's table at `+0x118` (`0xec1714`), tests country `+0xd08`
    at `0xec1724` and puts the opposite setting and the country's

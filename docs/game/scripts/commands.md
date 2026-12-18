@@ -60,6 +60,45 @@ The local handler transfers the current commands at `0x15801c0` **before** `0x14
 
 This order matters when a day posts orders that in turn produce replies. If the time step posts the next `daily_tick` in the same frame, the incoming queue already contains those orders. The next update takes the orders and the tick together. Replies generated while executing the orders therefore run **after** the tick. If an intervening frame processes the orders before another tick is due, the replies can run **before** that tick. The same seed alone does not guarantee the same day when comparing continuous play against a stop between days.
 
+### Following a local command through the queue
+
+The post, the incoming queue and the execution list use three different
+command objects. The following register assignments are for this baseline.
+
+1. `0x1580370` saves the original command at `[rsp+0xbf8]` relative to
+   its completed frame. For a command with `+0x4a` clear, the atomic
+   increment at `0x15803cf` uses the counter pointed to by
+   `handler+0x128`. The previous value goes to `command+0x4c` at
+   `0x15803d3`. The handler skips this assignment for a one-machine
+   command. The original survives until the destructor at `0x1580c5a`.
+2. For each **receiving** handler (`r13` at `0x15806d4`), the factory
+   result in `rbx` is the incoming object. The read at `0x15809ef` runs
+   only for a non-null result. The store at `0x15809f3` puts that pointer
+   at `[rsp+0x130]`. The atomic increment at `0x1580a0c` reserves a ticket
+   at `[handler+0x118]+0x80` **before** the push at `0x1580a33`.
+   Inside the push, `0x1581102` calls `0x1580e60` to copy the pointer,
+   `0x158110f` sets the occupied bit and `0x1581118` advances the
+   lane's counter by eight. At the normal return to `0x1580a38`, `rbx`
+   still holds the factory result. A change to the queue tail alone
+   identifies neither the command nor completion of this push.
+3. The transfer reserves the head (`0x1580247`) before attempting to
+   take the item (`0x1580273`). After a successful take, `rdi` holds
+   the incoming object. The call at `0x15802e0` clones it. At
+   `0x15802eb` the clone is in `rbx`, its ID has been copied from
+   `[rdi+0x4c]`, and `rbp` holds the handler. The list node holds this
+   clone at `0x15802fc`. The incoming object is destroyed at
+   `0x1580334` or `0x158034d`. The session copies the pointer from this
+   list into its vector (`0x14ca8c0` through `0x14ca8f5`).
+4. In the batch, `rdi` holds the session and `rsi` the execution object.
+   The branch at `0x14caa27` can leave it in the vector for a later pass.
+   The hot-join discard and the failed check (`al` zero at `0x14cab33`)
+   share the removal at `0x14caaf7` and destructor at `0x14cab1d`.
+   Successful execution returns from the function wrapper to `0x14caf49`.
+   The session records the ID starting at `0x14caf9b`, removes the object,
+   destroys it at `0x14cb13b` and only then checks for the callback at
+   `0x14cb143`. Reaching the end of the batch alone does not establish
+   which of these paths a particular command took.
+
 ## Kinds of command
 
 From the vtables' slots (a slot that is not the base's answer, `0x8f450`, is the class's own):

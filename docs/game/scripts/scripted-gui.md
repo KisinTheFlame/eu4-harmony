@@ -120,6 +120,28 @@ the other kinds in `example.txt` are comments.
   definitions by name. Which individual top bar elements reach this path
   has not been verified in play.
 
+### Changing the country in the missions view
+
+Binding ends with a call at `0xfc319d` to `0xfc31f0`. It puts the player
+or country in view into **both** fields at `0xfc3222` and `0xfc3229`.
+The country list builder `0xfc47c0` finds `country_mission_button` in
+each entry, adds the receiver at page `+0x260` and writes the country
+index to button `+0x10` at `0xfc4e6e`. The constructor `0xfc2620` installs
+`0xfc5640` on this receiver at `0xfc2895`. That function follows the
+index through the country manager and copies the tag at country `+0x20`
+to page `+0x1d0` at `0xfc5688`, leaving `FROM` alone. It copies the
+selected mission data, calls `0xfc4530` and `0xfc3c90`, then jumps to
+`0xfc47c0(page, 1)`. This is a local selection, separate from a scripted
+button click.
+
+The [page refresh](../interface/gui-world-reads.md#country-pages)
+`0xfc4650` calls slot `+0x48` (`0xfc4690`) before `0xfc47c0(page, 0)`
+and `0x149bd50`. A changed player index or a difference between the
+page's copy and the target's mission lists (counts and pointer entries)
+calls `0xfc31f0` at `0xfc477a`, resetting the selection before scripted
+controls read it. The country button and the scripted controls use
+different receivers even when both refer to the same country.
+
 ## Refresh and hover
 
 The button constructor `0xdc5cd0` calls `0xdc5b80` and through it
@@ -136,7 +158,10 @@ Each has a child array at block `+8` and a reader interface at block
 the common fields including `potential` to `0xdc7560`. Refresh evaluates
 each child through slot `+0x30` until one fails. A failed `potential`
 hides the button and skips the rest of its update. Otherwise `trigger`
-sets whether the button is enabled. See [what scripted conditions can
+sets whether the button is enabled. The two inlined loops at
+`0x149bfff` and `0x149c05d` use the same child order, scope and early
+exit rule as `0xb98200(block, scope)` on the respective blocks.
+See [what scripted conditions can
 read](../interface/gui-world-reads.md#scope-of-scripted-conditions).
 
 ### Values and writes during refresh
@@ -193,6 +218,22 @@ localisation definition can call `0x46f740` to test conditions, take
 the first match or choose by weights using scope `+0x38`, then look up
 and expand the selected text recursively.
 
+**Scope and string lifetime.** Refresh and hover initialize the three
+random words of each scope to zero, as in `0x94590(scope, tag, province, 0)`.
+They link the root's `+0x18` to a separate player scope. After `0x1face0`,
+both set formatter kind `+0x28` to zero and point `+0x30` and `+0x338` at
+the root (`0x149bf05`–`0x149bf5d`, `0x149b15e`–`0x149b1b5`).
+`0xb78d50(formatter, out, input)` takes ownership of the input string
+through formatter `+8`. The callers destroy that field when done.
+Formatter slots `+0x10` and `+0x18` (`0x1fcf70`, `0x1fd040`) save and
+restore its current kind and object pointers across bracket expressions.
+In a nonzero kind, `0x1fb715` uses the linked scope if present. Only a
+missing link takes the seed switch or clock path at `0x1fb743`. Weighted
+selection at `0x46f9f1` passes the word from scope `+0x38` to
+`0x17129b0`. This selector uses its arguments alone. It does not draw
+from the [global generator](../day/random.md). That finding does not
+cover arbitrary trigger or effect methods.
+
 `0x149af80` tries the hovered name against the window's button, text box
 and icon arrays in that order, then searches children if unhandled. It
 does not repeat the ancestor visibility tests. The caller gets a handled
@@ -202,6 +243,34 @@ name-only fallback build that string from trigger lines, a paragraph
 break after nonempty lines and the effect description. Unlike refresh,
 `0xb97cd0` here tests each direct trigger child and asks for its text
 even after an earlier failure.
+
+**The first hover in the missions view.** At `0xfc2f5c` binding assigns
+`country_view` through window GUI slot `+0x118` (`0x154a7f0`). The
+[visitor](../interface/window-visibility.md) `0x154e500` applies
+`0x15f5e70`, which forwards the same slot to elements. The button method
+`0x1552930` writes the string at button `+0x38`. On the manager path
+`0x81f020` → `0xb81870` → `0xb7caf0`, the test at `0xb7d23b` sends
+`country_view` to `0x81f620`. When a country page is open, `0x81f65c`
+calls the selected page's slot `+0x60`. Missions (`0xfc4fc0`) first
+offers the hit to a matching mission entry, then calls `0x149af80` if
+unhandled. Scripted buttons on this path use the page's current target.
+
+For a button, `0x149b248` expands the main text. The same call to
+`0x149af80` builds the delayed part with `0xb97cd0(button + 0x100, out,
+scope, 0, 0, 0)` at `0x149b2a2`, `0x1705610` to complete a paragraph
+break on nonempty text, and effect slot `+0x58` at `0x149b376` with
+the same scope, zero indent, an empty string and two zero arguments.
+
+Even if the page returns empty text, `country_view` bypasses the player
+fallback at `0xb7f54d`. The unconditional jumps at `0xb7d260` and
+`0xb7f28a` take the result through the string move and on to trimming
+the main and delayed strings at `0xb81422` and `0xb81444`.
+[Tooltip presentation](../interface/panel-entry-text.md#final-tooltip-content)
+trims the main text again at `0x1415c2f` and decides whether to extend it.
+When the delay has elapsed or the other camera is on, a nonempty
+delayed string makes the game append the separator at `0x1415cb0`
+and the trimmed delayed text at `0x1415cdc`. An unchanged hit skips
+the timer reset in `0x1415390`, but still runs provider selection.
 
 **Temporary event targets.** Descriptions share a vector on the world
 at `+0x23e8` (begin), `+0x23f0` (end) and `+0x23f8` (capacity end),
@@ -217,6 +286,24 @@ zero the scripted GUI's separate `FROM` leads to `0x6fb0e0`. It follows
 at `+0x98` and the world's temporary vector by setting each end to its
 begin. These writes clean up shared tooltip state. They give no evidence
 that hovering changes the outcome of play.
+
+**A description can rewrite a trigger.** The shipped effect
+`mal_mansa_musa_visit_effect` in
+`common/scripted_effects/03_scripted_effects_for_mission_rewards.txt`
+uses a [trigger switch](triggers.md#scope-names-and-trigger-switches)
+with `on_trigger = has_country_flag`. This is an example of an effect
+available to scripts, not one of the mission preview buttons. Its
+description calls the shared trigger's token reader at `0x69f0a8` and
+tests it at `0x69f0b5` for each case up to the first match. Token
+`0x29cb` at `0x20a6100` leads through factory case `0xb8c7df` and
+`0xba8570` to vtable `0x1cfbd00`. For a plain flag name, slot `+0x38`
+(`0xc49520`) clears the string at trigger `+0x70`, calls the
+[flag ID lookup](scripts.md) at `0xc496df` and stores the ID at
+`+0x68` at `0xc496e4` before slot `+0x30` (`0xc49dc0`) tests it.
+The same object is used during execution (`0x69ef60`). The lookup
+can register a missing name, but the file reader `0x69edf0` already
+calls the token reader for each case. No new registration on hover
+has been demonstrated.
 
 ## What a click sends
 
