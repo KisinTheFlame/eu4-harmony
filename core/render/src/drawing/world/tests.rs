@@ -1662,6 +1662,121 @@ fn dirty_revision_prevents_stale_demand_false_hit_and_building_replacements_neve
 }
 
 #[test]
+fn held_inputs_wait_for_either_poll_and_survive_only_same_world_resets() {
+    use std::fs;
+
+    struct HoldDir(std::path::PathBuf);
+    impl Drop for HoldDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("harmony-queue-hold-{}-{nonce}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let dir = HoldDir(dir);
+    let path = dir.0.join("hold_inputs");
+    let input = |ctx: WorldContext, serial| {
+        OrderedInput::new(InputSerial::new(serial), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(false)))
+    };
+
+    for poll_pacing in [true, false] {
+        let world = Executor::new();
+        fs::write(&path, []).unwrap();
+        world.set_test_hold_inputs_file(Some(path.clone()));
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let limit = MAX_ORDERED_INPUTS as u64;
+        let tickets = world.submit_batch((1..=limit).map(|n| input(ctx, n)).collect()).unwrap();
+        assert_eq!(tickets.len(), 256);
+        assert_eq!(world.submit(input(ctx, limit + 1)), Err(SubmitRefusal::Full));
+        let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+        assert!(world.checkout_normal_ordered_prefix(lease.id()).is_none());
+        lease.release();
+        assert!(world.can_pace_idle());
+        assert_eq!(world.pending_progress_event(), 0);
+        assert_ready(&world, false);
+
+        world.device_reset(true);
+        assert_eq!(world.pending_input_count(), MAX_ORDERED_INPUTS);
+        for &ticket in &tickets {
+            assert_eq!(world.ticket_status(ticket).unwrap().delivery, TicketDelivery::Queued);
+        }
+
+        let waiting = Barrier::new(2);
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let m = world.lock();
+                waiting.wait();
+                let mut next = world.receive_simulation_locked(m);
+                let mut drained = Vec::new();
+                while let Some(dispatch) = next {
+                    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered inputs") };
+                    drained.extend(task.inputs.iter().map(|item| item.ticket));
+                    let input_reports =
+                        task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect();
+                    world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+                    if drained.len() >= MAX_ORDERED_INPUTS {
+                        tx.send(drained).unwrap();
+                        break;
+                    }
+                    next = world.receive_simulation();
+                }
+            });
+            waiting.wait();
+            // The receiver releases the mailbox only when it waits or dispatches.
+            let parked_count = world.pending_input_count();
+            fs::remove_file(&path).unwrap();
+            let ready = if poll_pacing { !world.can_pace_idle() } else { world.pending_progress_event() != 0 };
+            let Ok(drained) = rx.recv_timeout(Duration::from_secs(2)) else {
+                world.shutdown(false);
+                panic!("poll did not wake simulation");
+            };
+            assert_eq!(parked_count, MAX_ORDERED_INPUTS);
+            assert!(ready);
+            assert_eq!(drained, tickets);
+        });
+        assert_eq!(world.pending_input_count(), 0);
+        assert!(world.take_events().acknowledge());
+
+        fs::write(&path, []).unwrap();
+        let held = world.submit_batch(vec![input(ctx, limit + 1), input(ctx, limit + 2)]).unwrap();
+        assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
+        assert!(world.mark_time_step_due(SESSION));
+        assert!(!world.sim_active());
+        assert!(Executor::try_dispatch_idle(&mut world.lock()).is_none());
+        world.reset_world(true);
+        assert_eq!(world.pending_input_count(), 0);
+        for ticket in held {
+            assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Revoked));
+        }
+
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let old = world.submit(input(ctx, 1)).unwrap();
+        assert!(world.can_pace_idle());
+        let ctx = world.load_world(true, ctx.session.next(), Viewer::Player(FRA)).unwrap();
+        assert_eq!(world.pending_input_count(), 0);
+        assert_eq!(world.ticket_status(old).unwrap().outcome, Some(TicketOutcome::Revoked));
+        let ticket = world.submit(input(ctx, 1)).unwrap();
+        assert!(world.can_pace_idle());
+        fs::remove_file(&path).unwrap();
+        let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+        let prefix = world.checkout_normal_ordered_prefix(lease.id()).unwrap();
+        assert_eq!(prefix.inputs[0].ticket, ticket);
+        world.complete_normal_ordered_prefix(
+            lease.id(),
+            SimulationCompletion {
+                build: prefix.build,
+                input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(world.pending_input_count(), 0);
+    }
+}
+
+#[test]
 fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_never_deadlock_reset() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();

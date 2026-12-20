@@ -213,6 +213,8 @@ pub struct TestSwitches {
     /// `-seed` flag (`[0x23581c0]`), keeping multi-threaded AI active
     /// (`core/dev/src/fixed_rng.rs`).
     pub fixed_rng_seed: Option<u32>,
+    /// Let files in the test game's user folder pause either queue independently.
+    pub queue_hold: bool,
     /// Camera positions to visit on one publication in an isolated test game.
     pub camera_tour: Vec<CameraStop>,
     /// Unscaled screen input and minimum waits before each isolated L1 screenshot.
@@ -325,6 +327,9 @@ impl Options {
     /// Refuses `dev.toml` tool combinations that are mutually exclusive on
     /// their own, independent of speed-up group resolution.
     fn validate(&self) -> Result<()> {
+        if self.test_switches.queue_hold && self.crossings.enabled {
+            return Err("queue-hold requires concurrent simulation".into());
+        }
         let stops = &self.test_switches.camera_tour;
         if stops.len() > 32
             || stops.iter().enumerate().any(|(i, p)| {
@@ -363,6 +368,9 @@ impl Options {
     pub fn validate_drawing_speed_up(&self, drawing_left_to_game: bool) -> Result<()> {
         if !drawing_left_to_game {
             return Ok(());
+        }
+        if self.test_switches.queue_hold {
+            return Err("queue-hold requires the drawing-thread speed-up".into());
         }
         if self.crossings.enabled {
             return Err("[crossings] requires the drawing-thread speed-up and cannot run when game-paths disables it".into());
@@ -422,7 +430,7 @@ impl Options {
             lines.push(format!("gui tour: {} stops on one publication{phase}", switches.gui_tour.len()));
         }
         lines.push(format!(
-            "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, grow-pages-on-menu {}, fixed-rng-seed {}",
+            "test switches: fail-startup {}, test-notice {}, crash {}, panic {}, game-paths {}, checked {}, game-ends-dependencies {}, game-shares-ai-draws {}, agents-order {}, {} command(s) to post, grow-pages {}, grow-pages-on-menu {}, fixed-rng-seed {}, queue-hold {}",
             on(switches.fail_startup),
             on(switches.test_notice),
             on(switches.crash),
@@ -435,7 +443,8 @@ impl Options {
             switches.post.len(),
             on(switches.grow_pages),
             on(switches.grow_pages_on_menu),
-            switches.fixed_rng_seed.map_or_else(|| "off".to_string(), |s| s.to_string())
+            switches.fixed_rng_seed.map_or_else(|| "off".to_string(), |s| s.to_string()),
+            on(switches.queue_hold)
         ));
         lines.push(match (self.crossings.enabled, self.crossings.log_renderer_fallbacks, self.crossings.simulate_present_overlay) {
             (true, _, _) => format!("crossings: on (a report every {} day(s))", self.crossings.report_every),
@@ -526,6 +535,18 @@ pub fn report_lines() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_hold_requires_concurrent_simulation_and_drawing() {
+        let settings = "[test-switches]\nqueue-hold = true";
+        let opts = Options::parse(settings).unwrap();
+        assert!(opts.test_switches.queue_hold);
+        assert!(opts.validate_drawing_speed_up(false).is_ok());
+        assert_eq!(opts.validate_drawing_speed_up(true).unwrap_err(), "queue-hold requires the drawing-thread speed-up");
+        assert_eq!(Options::parse(&format!("{settings}\n[crossings]\nenabled = true")).unwrap_err(), "queue-hold requires concurrent simulation");
+        #[cfg(feature = "dev")]
+        assert!(opts.described().iter().any(|line| line.starts_with("test switches:") && line.contains("queue-hold on")));
+    }
 
     #[test]
     fn camera_tour_requires_a_fixed_origin_and_concurrent_simulation() {

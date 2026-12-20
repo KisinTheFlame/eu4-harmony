@@ -117,6 +117,11 @@ grow-pages-on-menu = false
 # (`0xad0880`), without setting `-seed` (`[0x23581c0]`), keeping multi-threaded
 # AI active. Omit or leave commented out for normal clock-based seeds.
 # fixed-rng-seed = 1444
+# Isolated test games only. With concurrent simulation and the drawing-thread
+# speed-up, create queue-hold/hold_inputs in the user folder to keep ordered
+# inputs queued, or queue-hold/hold_events to keep the interface from reading
+# results. Remove either file to resume consumption of that queue.
+queue-hold = false
 # Isolated test games only. After creating camera-tour/start in the synthetic
 # user folder, hold the first command batch with a published frame for at
 # most 30 seconds. The first stop checks the existing view. Later stops use

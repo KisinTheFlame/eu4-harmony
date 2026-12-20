@@ -562,6 +562,12 @@ static PRESENTATION: Presentation = Presentation::new();
 static WORLD_EXECUTOR: Executor = Executor::new();
 static CURRENT_SESSION_NUMBER: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(any(feature = "dev", test))]
+pub fn install_queue_hold(dir: std::path::PathBuf) {
+    panels::set_test_hold_events_file(dir.join("hold_events"));
+    WORLD_EXECUTOR.set_test_hold_inputs_file(Some(dir.join("hold_inputs")));
+}
+
 pub fn note_session_began(session: u64) {
     CURRENT_SESSION_NUMBER.store(session.max(1), Ordering::Release);
 }

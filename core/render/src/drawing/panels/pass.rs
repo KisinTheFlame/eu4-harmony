@@ -4,7 +4,7 @@
 use super::{actions, economy, scripted, sliders, types::*, SPEED_UP};
 use crate::drawing::{self, tooltip};
 use eu4_harmony_core_native::{memory::Memory, speed_up};
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(test, feature = "testing", feature = "dev"))]
 use std::sync::Mutex;
 use std::{
     cell::{Cell, RefCell},
@@ -57,6 +57,19 @@ fn owns_presentation() -> bool {
         return false;
     }
     drawing::main_owns_presentation() || test_main()
+}
+
+#[cfg(any(feature = "dev", test))]
+static HOLD_EVENTS_FILE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+#[cfg(any(feature = "dev", test))]
+pub fn set_test_hold_events_file(path: std::path::PathBuf) {
+    *HOLD_EVENTS_FILE.lock().unwrap() = Some(path);
+}
+
+#[cfg(any(feature = "dev", test))]
+fn events_held_for_test() -> bool {
+    HOLD_EVENTS_FILE.lock().unwrap().as_ref().is_some_and(|p| p.is_file())
 }
 
 pub(super) fn idler() -> usize {
@@ -114,6 +127,10 @@ pub(super) fn input_root() -> Option<PublicationRoot> {
 }
 
 fn drain(m: &Memory, generation: u64) {
+    #[cfg(any(feature = "dev", test))]
+    if events_held_for_test() {
+        return;
+    }
     let bus = world_executor();
     let batch = bus.take_events();
     for event in batch.events() {
@@ -242,6 +259,11 @@ pub fn test_publication_lock() -> TestPublicationGuard {
 #[cfg(any(test, feature = "testing"))]
 impl Drop for TestPublicationGuard {
     fn drop(&mut self) {
+        #[cfg(any(feature = "dev", test))]
+        {
+            HOLD_EVENTS_FILE.lock().unwrap().take();
+            world_executor().set_test_hold_inputs_file(None);
+        }
         TEST_WITHOUT_PRESENTATION.set(false);
         actions::reset();
         world_executor().reset_world(true);

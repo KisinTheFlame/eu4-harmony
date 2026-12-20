@@ -45,6 +45,8 @@ pub use actions::{
 };
 pub(super) use economy::record_war_taxes_replacement;
 pub use economy::war_taxes_projection_replacements;
+#[cfg(any(feature = "dev", test))]
+pub use pass::set_test_hold_events_file;
 #[cfg(any(test, feature = "testing"))]
 pub use pass::test_publication_lock;
 pub use pass::{next_input_serial, next_intent_serial, with_active_lease, GuiPassGuard};

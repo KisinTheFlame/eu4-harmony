@@ -356,6 +356,8 @@ struct Mailbox {
     ring: PublicationRing,
     demands: DemandTable,
     inputs: OrderedInputQueue,
+    #[cfg(any(feature = "dev", test))]
+    hold_inputs_file: Option<std::path::PathBuf>,
     tickets: TicketLedger,
     events: OutputEventQueue,
 }
@@ -387,6 +389,8 @@ impl Mailbox {
             ring: PublicationRing::new(),
             demands: DemandTable::new(),
             inputs: OrderedInputQueue::new(),
+            #[cfg(any(feature = "dev", test))]
+            hold_inputs_file: None,
             tickets: TicketLedger::new(),
             events: OutputEventQueue::new(),
         }
@@ -441,8 +445,21 @@ impl Mailbox {
         (self.last_pure_attempt != Some(attempt)).then_some(root)
     }
 
+    #[inline]
+    fn inputs_held(&self) -> bool {
+        #[cfg(any(feature = "dev", test))]
+        {
+            self.hold_inputs_file.as_ref().is_some_and(|p| p.is_file())
+        }
+        #[cfg(not(any(feature = "dev", test)))]
+        {
+            false
+        }
+    }
+
     fn ordered_head_ready(&mut self) -> bool {
-        self.context.is_some()
+        !self.inputs_held()
+            && self.context.is_some()
             && self.inputs.head_requirements().is_some_and(|head| {
                 head.extra_events.saturating_add(MAX_TASK_WRITEBACKS) <= self.events.available_slots()
                     && (!head.needs_unpinned_pickup || !self.ring.is_pickup_pinned())
@@ -551,6 +568,30 @@ impl Executor {
         self.worker.wait(mailbox).unwrap_or_else(|e| e.into_inner())
     }
 
+    #[cfg(any(feature = "dev", test))]
+    pub fn set_test_hold_inputs_file(&self, path: Option<std::path::PathBuf>) {
+        let mut m = self.lock();
+        m.hold_inputs_file = path;
+        self.sync_wake(&m);
+        self.worker.notify_all();
+    }
+
+    #[inline]
+    fn poll_dispatch(&self, m: &mut Mailbox, needs_readiness: bool) -> bool {
+        // Removing hold_inputs can make work ready without a new submission,
+        // even when the main loop already has a reason to skip its wait.
+        // Without a hold file, dev builds wake exactly as player builds.
+        #[cfg(any(feature = "dev", test))]
+        if m.hold_inputs_file.is_some() && matches!(m.owner, Owner::Idle) {
+            let ready = m.can_dispatch_now();
+            if ready {
+                self.worker.notify_all();
+            }
+            return ready;
+        }
+        needs_readiness && m.can_dispatch_now()
+    }
+
     /// Issues a fresh, strictly monotonic [`BindingLifetime`] for a newly bound
     /// or rebound GUI host window or element instance.
     pub fn next_binding_lifetime(&self) -> BindingLifetime {
@@ -575,8 +616,9 @@ impl Executor {
     pub fn pending_progress_event(&self) -> isize {
         let mut m = self.lock();
         let signal_active = m.should_signal_wake();
-        let should_wait_on_event =
-            (m.unseen_by_main_poll && signal_active) || (!signal_active && (m.owner.busy() || m.initial_publishes_in_flight != 0 || m.can_dispatch_now()));
+        let busy = m.owner.busy() || m.initial_publishes_in_flight != 0;
+        let ready = self.poll_dispatch(&mut m, !signal_active && !busy);
+        let should_wait_on_event = (m.unseen_by_main_poll && signal_active) || (!signal_active && (busy || ready));
         if m.drains == 0 && !matches!(m.owner, Owner::Stopped | Owner::Normal(_)) && should_wait_on_event {
             self.event(&m)
         } else {
@@ -1264,6 +1306,9 @@ impl Executor {
     }
 
     fn take_prefix(m: &mut Mailbox) -> Option<(RunningTask, NormalPrefix)> {
+        if m.inputs_held() {
+            return None;
+        }
         let root = m.context?.root();
         let can_build = m.ring.can_reserve_build();
         let DispatchedPrefix { inputs: batch, reserved_in_flight } =
@@ -1698,11 +1743,9 @@ impl Executor {
 
     pub fn can_pace_idle(&self) -> bool {
         let mut m = self.lock();
-        m.drains == 0
-            && matches!(m.owner, Owner::Idle)
-            && m.pending_completion.is_none()
-            && !(m.unseen_by_main_poll && m.should_signal_wake())
-            && !m.can_dispatch_now()
+        let idle = m.drains == 0 && matches!(m.owner, Owner::Idle) && m.pending_completion.is_none() && !(m.unseen_by_main_poll && m.should_signal_wake());
+        let ready = self.poll_dispatch(&mut m, idle);
+        idle && !ready
     }
 
     fn quiesce_locked<'a>(&'a self, mut m: MutexGuard<'a, Mailbox>, on_main: bool) -> MutexGuard<'a, Mailbox> {

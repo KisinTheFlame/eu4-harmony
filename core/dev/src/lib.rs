@@ -106,14 +106,17 @@ pub fn load(core_dir: &Path) -> Result<()> {
     let switches = &options::options().test_switches;
     let stops = &switches.camera_tour;
     let gui = &switches.gui_tour;
-    if !stops.is_empty() || !gui.is_empty() {
+    if !stops.is_empty() || !gui.is_empty() || switches.queue_hold {
         use eu4_harmony_core_render::drawing::{self, CameraStop, GuiStop};
         use eu4_harmony_folders::switch_value;
         let line = eu4_harmony_core_base::paths::command_line();
         let user = switch_value(line, "-userdir").map(std::path::PathBuf::from).filter(|p| p.is_absolute());
         let Some(user) = user.filter(|_| switch_value(line, "-harmony_test_game").is_some()) else {
-            return Err("camera-tour and gui-tour require an isolated test game".into());
+            return Err("camera-tour, gui-tour and queue-hold require an isolated test game".into());
         };
+        if switches.queue_hold {
+            drawing::install_queue_hold(user.join("queue-hold"));
+        }
         if !gui.is_empty() {
             let route = gui.iter().map(|p| GuiStop { input: p.input.as_ref().map(options::GuiInput::action), frames: p.frames, ms: p.ms }).collect();
             drawing::gui_tour(user.join("gui-tour"), route, switches.gui_during_save);
