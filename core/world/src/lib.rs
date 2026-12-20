@@ -1,6 +1,6 @@
 //! World queries, script conditions, and simulation-side command admission
-//! and tracking shared by `capabilities`, `render`, and `dev`.
-//! Call [`on_world_reset`] at the world boundary.
+//! and tracking shared by `capabilities`, `render`, and `dev`. [`economy`] publishes
+//! maintenance prices and evaluates war taxes. Call [`on_world_reset`] at the world boundary.
 //! Depends on `base`, `native`, and `eu4-harmony-remote`.
 
 #[macro_use]
@@ -10,6 +10,7 @@ pub mod action;
 pub mod commands;
 pub mod conditions;
 pub mod content;
+pub mod economy;
 pub mod envoys;
 pub mod modifiers;
 pub mod player;
@@ -21,7 +22,9 @@ pub mod status;
 /// then revoke remaining posted commands. Release this thread's command
 /// stacks and disable economy substitution until the next initialization.
 pub fn on_world_reset() -> Vec<commands::CommandReceipt> {
-    commands::reset_command_tracking_on_world_reset()
+    let receipts = commands::reset_command_tracking_on_world_reset();
+    economy::reset_economy_simulation();
+    receipts
 }
 
 use eu4_harmony_core_native::{
@@ -390,6 +393,7 @@ pub fn points() -> Vec<Point> {
     points.extend(commands::points());
     points.extend(player::points());
     points.extend(conditions::points());
+    points.extend(economy::points());
     points.extend(power::points());
     points.extend(modifiers::points());
     points.extend(envoys::points());

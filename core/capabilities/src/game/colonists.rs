@@ -31,11 +31,7 @@ const CONSTRUCTION: GameFunction<1> = GameFunction::at(0xa1ba30);
 const CONSTRUCTION_OF: GameFunction<2> = GameFunction::at(0xa1ba90);
 /// The kind of a colonist promoting settlement growth.
 const GROWTH: usize = 0x38a2;
-/// The colonial upkeep a month of the country's colonies and of the provinces
-/// a vector names, in thousandths of ducats before the country's factor:
-/// `(country, i32* out, text or null, i32* factor in thousandths, vector of
-/// provinces or null) -> out`.
-const UPKEEP: GameFunction<5> = GameFunction::at(0x34b7a0);
+use eu4_harmony_core_world::economy::COLONIAL_UPKEEP as UPKEEP;
 /// The country's factor of the colonial upkeep, thousandths.
 const UPKEEP_FACTOR: usize = 0xe14;
 /// Whether the country may have a colonist promote settlement growth in the
@@ -67,7 +63,6 @@ pub fn points() -> Vec<Point> {
         // construction's country.
         Point::keep(0x446850usize, "48 63 41 58 85 c0 0f 88 83 00 00 00 80 79 5c 00 75 74 4c 8b 41 50", "cancel colonist check"),
         Point::keep(0x4468d9usize, "48 8b 42 40", "colonist construction's country").uses(&[Construction::COUNTRY]),
-        Point::keep(UPKEEP, "4c 89 4c 24 20 4c 89 44 24 18 48 89 54 24 10 48 89 4c 24 08 55 53", "colonial upkeep"),
         // The budget's colonial upkeep: the sum times the country's factor.
         Point::keep(0xeb78bfusize, "48 63 9f 14 0e 00 00", "colonial upkeep factor").uses(&[UPKEEP_FACTOR]),
         Point::keep(MAY_GROW, "48 89 5c 24 08 48 89 74 24 10 55 57 41 56 48 8d 6c 24 b9 48 81 ec", "may promote settlement growth"),
