@@ -12,6 +12,7 @@
 //! not read, so [`Commands::post`] writes the command it read out again and refuses it
 //! unless every key given came back with the value given.
 use super::{command_session, context, game, world_context, Fail, GResult};
+mod tracking;
 use eu4_harmony_core_native::{
     game_string, game_text,
     hooks::Call,
@@ -27,6 +28,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "dev")]
 use std::sync::Mutex;
+pub use tracking::*;
 
 /// `(lambda)`: the session's call of a command's execute, for every command
 /// that passed its check, before it runs; the command is at the lambda's
@@ -37,8 +39,8 @@ const LAMBDA_COMMAND: usize = 0x8;
 /// it), `+0x08` writes it as a block (`(command, writer)`), `+0x18` reads it
 /// (`(command, reader)`), `+0x40` its check (`(command)`, whether the game
 /// would carry it out now), `+0x50` its type token; `+0x4c` is its ID.
-const DESTROY: usize = 0x0;
-const FREE: usize = 1;
+pub(super) const DESTROY: usize = 0x0;
+pub(super) const FREE: usize = 1;
 const WRITE_BLOCK: usize = 0x08;
 const READ_BLOCK: usize = 0x18;
 const CHECK: usize = 0x40;
@@ -86,6 +88,7 @@ const UPDATE_RUNS_QUEUE_RUNNING: usize = 0x14ca651;
 /// and where its execution runs one command that passed its check.
 const SESSION_STAMPS: usize = 0x14ca318;
 const SESSION_EXECUTES: usize = 0x14caed8;
+const SESSION_EXECUTES_AFTER: usize = 0x14caf53;
 /// A command's sender (i32) and tick (u16), its flag that it runs on one
 /// machine only (u8), and its slots called before and after it executes,
 /// `(command)`.
@@ -125,7 +128,7 @@ const READER_SIZE: usize = 0x6a8;
 const READER_DELETE: usize = 0x17096b0;
 
 pub fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
         Point::observe(
             EXECUTE,
             "48 89 5c 24 10 48 89 74 24 18 57 48 83 ec 30 48 8b f1 48 8b 49 08 48 8b 01 ff 50 50",
@@ -195,15 +198,22 @@ pub fn points() -> Vec<Point> {
             SESSION_EXECUTES,
             "8b 4f 50 8d 41 fc a9 fc ff ff ff 75 0e 83 f9 05 74 09 48 8b 06 48 8b ce ff 50 68 4c 8d b7 d4 07 00 00 4c 89 75 90 \
              45 0f b6 3e 44 88 7d 98 41 c6 06 01 c6 45 99 01 0f b6 46 4a 0f b6 1d ab 61 b0 00 88 9d e0 01 00 00 88 05 9f 61 b0 00 \
-             48 8d 05 84 19 8c 00 48 89 44 24 50 48 89 74 24 58 48 8d 44 24 50 48 89 45 88 48 8d 4c 24 50 e8 27 9f 00 00 90 \
-             48 8b 4d 88 48 85 c9 74 12 48 8b 01 48 8d 54 24 50 48 3b ca 0f 95 c2 ff 50 20 90 88 1d 59 61 b0 00 45 88 3e \
-             8b 4f 50 8d 41 fc a9 fc ff ff ff 75 20 83 f9 05 74 1b 48 8b 06 48 8b ce ff 50 70",
+             48 8d 05 84 19 8c 00 48 89 44 24 50 48 89 74 24 58 48 8d 44 24 50 48 89 45 88 48 8d 4c 24 50 e8 27 9f 00 00",
             "a command executed",
         )
-        .uses(&[GameSession::MODE, BEFORE, GameSession::EXECUTING, ONE_MACHINE, RANDOM_FORBIDDEN, LAMBDA_VTABLE, LAMBDA_DESTROY, AFTER]),
+        .uses(&[GameSession::MODE, BEFORE, GameSession::EXECUTING, ONE_MACHINE, RANDOM_FORBIDDEN, LAMBDA_VTABLE]),
+        Point::keep(
+            SESSION_EXECUTES_AFTER,
+            "48 8b 01 48 8d 54 24 50 48 3b ca 0f 95 c2 ff 50 20 90 88 1d 59 61 b0 00 45 88 3e \
+             8b 4f 50 8d 41 fc a9 fc ff ff ff 75 20 83 f9 05 74 1b 48 8b 06 48 8b ce ff 50 70",
+            "after a command executed",
+        )
+        .uses(&[LAMBDA_DESTROY, RANDOM_FORBIDDEN, GameSession::MODE, AFTER]),
         Point::method(LAMBDA_VTABLE, 0x10, EXECUTE, "command execution"),
         Point::keep(RUN_LAMBDA, "48 89 4c 24 08 48 83 ec 38 e8 52 ff ff ff 0f b6 c0 85 c0 74", "run a function object"),
-    ]
+    ];
+    points.extend(tracking::points());
+    points
 }
 
 /// Why [`Commands::post`] did not post a command.
@@ -350,6 +360,19 @@ fn post_with(text: &str, around: impl FnOnce(&dyn Fn() -> GResult<()>) -> GResul
     Ok(())
 }
 
+/// Constructs a native command from its written form via the game's factory and
+/// text reader, verifying the round-trip with `came_back` while skipping the
+/// command's own check (`+0x40`) so the session runs its check once in batch order.
+fn read_verified<'m>(m: &'m Memory, written: &str, given: &Written) -> Result<NativeCommand<'m>, Refused> {
+    let Some(raw) = read(m, &game_text::from_str(written))? else {
+        return Err(Refused::Unread(format!("the game has no command {:?}", given.kind)));
+    };
+    let command = NativeCommand { m, raw };
+    let again = Written::parse(&text(m, raw)?).map_err(Refused::Unread)?;
+    given.came_back(&again).map_err(Refused::Unread)?;
+    Ok(command)
+}
+
 /// Has the game read the command `text` writes, as [`Commands::post`] reads it, and
 /// gives it to `look` unexecuted, then destroys it: for a capability that
 /// asks a command's checks before it posts it, or without posting it.
@@ -358,14 +381,9 @@ fn post_with(text: &str, around: impl FnOnce(&dyn Fn() -> GResult<()>) -> GResul
 pub fn with_command<T>(written: &str, look: impl FnOnce(&Memory, usize) -> GResult<T>) -> Result<T, Refused> {
     let given = Written::parse(written).map_err(Refused::Unread)?;
     let m = game()?;
-    let Some(command) = read(m, &game_text::from_str(written))? else {
-        return Err(Refused::Unread(format!("the game has no command {:?}", given.kind)));
-    };
-    let looked = match Written::parse(&text(m, command)?).map(|again| given.came_back(&again)) {
-        Ok(Ok(())) => look(m, command).map_err(Refused::Game),
-        Ok(Err(how)) | Err(how) => Err(Refused::Unread(how)),
-    };
-    m.call(m.vslot(command, DESTROY)?, &[command, FREE])?;
+    let command = read_verified(m, written, &given)?;
+    let looked = look(m, command.raw).map_err(Refused::Game);
+    command.destroy_locally()?;
     looked
 }
 

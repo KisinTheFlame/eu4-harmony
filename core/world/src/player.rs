@@ -12,9 +12,26 @@
 //! the map.
 use super::{fail, GResult, NativeWorld, Status, Tag, View, World};
 use eu4_harmony_core_native::{
+    hooks::Call,
     memory::Memory,
     points::{GameFunction, Point},
 };
+
+use std::sync::OnceLock;
+
+static AFTER_IN_VIEW_CHANGE: OnceLock<fn(&Memory)> = OnceLock::new();
+
+pub fn set_after_in_view_change(f: fn(&Memory)) {
+    let _ = AFTER_IN_VIEW_CHANGE.set(f);
+}
+
+fn after_set_in_view(call: &mut Call) {
+    if !call.faulted() {
+        if let Some(f) = AFTER_IN_VIEW_CHANGE.get() {
+            f(&call.memory());
+        }
+    }
+}
 
 /// The game's setter of the country in view: (world, tag), the tag by value.
 const SET_IN_VIEW: GameFunction<2> = GameFunction::at(0x763a20);
@@ -157,8 +174,15 @@ fn observing(world: &World) -> GResult<()> {
 
 pub fn points() -> Vec<Point> {
     vec![
-        Point::keep(SET_IN_VIEW, "40 53 48 83 ec 20 48 89 91 68 1e 00 00 48 8b d9 48 8b 89 00 1e 00 00", "set the country in view")
-            .uses(&[NativeWorld::IN_VIEW, NativeWorld::MAP_MANAGER]),
+        Point::observe(
+            SET_IN_VIEW,
+            "40 53 48 83 ec 20 48 89 91 68 1e 00 00 48 8b d9 48 8b 89 00 1e 00 00",
+            "set the country in view",
+            2,
+            None,
+            Some(after_set_in_view),
+        )
+        .uses(&[NativeWorld::IN_VIEW, NativeWorld::MAP_MANAGER]),
         Point::keep(LEAVE_VIEW_CALL, "ba 2d 2d 2d 00 49 8b c8 e8 dd c9 f4 ff", "the menubar taking the view out").uses(&[NO_COUNTRY as usize]),
     ]
 }

@@ -1,7 +1,7 @@
-//! Game-world read and command primitives shared by `capabilities` and `dev`:
-//! world/country context, caller/view/result types, command posting, player
-//! state, script conditions, content registries, modifiers, envoys, and power
-//! spendings. Depends only on `base` and `native`.
+//! World queries, script conditions, and simulation-side command admission
+//! and tracking shared by `capabilities`, `render`, and `dev`.
+//! Call [`on_world_reset`] at the world boundary.
+//! Depends on `base`, `native`, and `eu4-harmony-remote`.
 
 #[macro_use]
 extern crate eu4_harmony_core_base;
@@ -14,7 +14,15 @@ pub mod envoys;
 pub mod modifiers;
 pub mod player;
 pub mod power;
+mod scripted_name;
 pub mod status;
+
+/// At a quiescent world boundary, consume queued receipts in FIFO sequence,
+/// then revoke remaining posted commands. Release this thread's command
+/// stacks and disable economy substitution until the next initialization.
+pub fn on_world_reset() -> Vec<commands::CommandReceipt> {
+    commands::reset_command_tracking_on_world_reset()
+}
 
 use eu4_harmony_core_native::{
     containers,
@@ -27,6 +35,7 @@ use eu4_harmony_core_native::{
 };
 
 pub use eu4_harmony_core_native::objects::{campaign::Tag, Country, CountryTable, Province, World as NativeWorld};
+pub use scripted_name::{CapacityError, ScriptedControlName, ScriptedNameError, MAX_SCRIPTED_NAME_LEN};
 pub use status::{fail, view, As, Caller, Fail, GResult, Status, View};
 
 /// A fixed-point number of the game's, kept in thousandths (a treasury, a
@@ -395,6 +404,8 @@ mod tests {
     fn declared_for_tests() -> Vec<super::Point> {
         let mut all = super::points();
         all.extend(eu4_harmony_core_native::objects::points());
+        all.extend(eu4_harmony_core_native::game_string::points());
+        all.extend(eu4_harmony_core_native::game_heap::points());
         all
     }
 
