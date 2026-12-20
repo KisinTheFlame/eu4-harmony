@@ -1,0 +1,423 @@
+//! The native window and name-only providers are ordered script evaluations.
+//! The GUI identifies the hit and its scope. Only the executor runs scripts.
+use super::{
+    coordinator::{self, HoverTarget},
+    published, TooltipContent,
+};
+use crate::drawing::{
+    panels::{self, scripted, DisplayedObjectId, GuiPassGuard, HostWindowId},
+    publication::*,
+    SPEED_UP,
+};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_string,
+    memory::Memory,
+    objects::{
+        campaign::Tag,
+        gui::{button, classes, element},
+    },
+    points::{GameFunction, Point},
+    speed_up,
+};
+use std::cell::Cell;
+
+#[cfg(test)]
+mod tests;
+
+pub const ELEMENT_SHORTCUT_SLOT: usize = 0x198;
+pub(super) const SHORTCUT_CLASSES: [usize; 5] = [classes::BUTTON, 0x1d99fc8, 0x1d9a340, 0x1da1690, 0x1da2d38];
+const FORMAT_KEY_MODIFIERS: GameFunction<2> = GameFunction::at(0x1560190);
+const COUNTRY_VIEW_HOVER_SITE: usize = 0xb7d23b;
+const PLAYER_FALLBACK_HOVER_SITE: usize = 0xb7f53c;
+const MISSIONS_HOVER_FN: usize = 0xfc4fc0;
+const STATE_PROVINCE: usize = 0x134b328;
+const STATE_PLAYER: usize = 0x134b3d7;
+
+const SHORTCUT_TEXT_LIMIT: usize = 1024;
+
+pub(super) fn points() -> Vec<Point> {
+    let mut points = vec![
+        Point::replace_hook(0x149af80, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 20 55", "scripted window tooltip", &WINDOW_HOVER),
+        Point::replace_hook(0x149b6d0, "48 8b c4 48 89 58 08 48 89 70 18 55 57 41 56 48", "scripted tooltip by name", &PLAYER_HOVER),
+        Point::keep(STATE_PROVINCE, "e8 53 fc 14 00 84 c0", "state window tooltip with a province"),
+        Point::keep(STATE_PLAYER, "e8 a4 fb 14 00 84 c0", "state window tooltip in player scope"),
+        Point::method(classes::ICON, 0, 0xfaabd0, "identify a scripted tooltip icon"),
+        Point::keep(0x14155f4usize, "49 8b 06 48 8d 54 24 30 49 8b ce ff 90 98 01 00 00", "query hit element shortcut before committing tooltip")
+            .uses(&[ELEMENT_SHORTCUT_SLOT]),
+        Point::keep(FORMAT_KEY_MODIFIERS, "48 89 54 24 10 48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57", "format shortcut key and modifiers"),
+        Point::keep(
+            COUNTRY_VIEW_HOVER_SITE,
+            "48 8d 15 66 dd 16 01 48 8b c8 e8 66 2c 55 ff 84 c0 74 17",
+            "country_view hover route terminates without player fallback",
+        ),
+        Point::keep(
+            PLAYER_FALLBACK_HOVER_SITE,
+            "4c 8b 8d 70 02 00 00 4c 8b 00 48 8b d6 48 8d 4d d0 e8 7e c1 91 00",
+            "non-country_view general player scripted hover fallback",
+        ),
+        Point::keep(
+            MISSIONS_HOVER_FN,
+            "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55",
+            "countrymissionsview hover checks mission entries before window script",
+        ),
+    ];
+    // The native GUI catalogue already verifies the base button method.
+    for &class in &SHORTCUT_CLASSES[1..] {
+        points.push(Point::method(class, ELEMENT_SHORTCUT_SLOT, 0x15aeea0, "button subclass shortcut getter"));
+    }
+    points
+}
+
+/// Formats a `SHORTCUT` localisation template by replacing `$KEY$` with `key`.
+pub fn format_shortcut_template(template: &[u8], key: &[u8]) -> Vec<u8> {
+    if key.is_empty() {
+        return Vec::new();
+    }
+    const PLACEHOLDER: &[u8] = b"$KEY$";
+    let mut out = Vec::with_capacity(template.len() + key.len());
+    let mut rest = template;
+    while let Some(pos) = rest.windows(PLACEHOLDER.len()).position(|w| w == PLACEHOLDER) {
+        out.extend_from_slice(&rest[..pos]);
+        out.extend_from_slice(key);
+        rest = &rest[pos + PLACEHOLDER.len()..];
+    }
+    out.extend_from_slice(rest);
+    out
+}
+
+/// Appends a formatted shortcut line after a line feed (`\n`) to `main` right
+/// before jumping to `COMMIT` (`0x14156fb`), matching `0x14156ac..0x14156dc`
+/// (even when `main` was previously empty; native `0x1415c2f` trims leading
+/// whitespace/line feeds).
+pub fn append_shortcut_before_commit(main: &mut Vec<u8>, shortcut_line: Option<&[u8]>) {
+    if let Some(line) = shortcut_line.filter(|line| !line.is_empty()) {
+        main.push(b'\n');
+        main.extend_from_slice(line);
+    }
+}
+
+/// Checks whether `hit` mounts the button shortcut method (`0x15aeea0`) at
+/// virtual slot `+0x198`, covering all five native button and masked-shield
+/// virtual tables (`0x1d58218`, `0x1d99fc8`, `0x1d9a340`, `0x1da1690`, `0x1da2d38`).
+pub fn mounts_button_shortcut_method(m: &Memory, hit: DisplayedObjectId) -> Result<bool> {
+    if hit.is_null() {
+        return Ok(false);
+    }
+    let vtable = m.ptr(hit.addr())?;
+    if vtable == 0 {
+        return Ok(false);
+    }
+    let button_vtable = m.at(classes::BUTTON);
+    if vtable == button_vtable {
+        return Ok(true);
+    }
+    let expected_method = m.ptr(button_vtable + ELEMENT_SHORTCUT_SLOT).unwrap_or(0);
+    Ok(expected_method != 0 && m.ptr(vtable + ELEMENT_SHORTCUT_SLOT)? == expected_method)
+}
+
+/// Reads the raw shortcut key text of `hit` on the GUI thread without touching
+/// `CWorld` (`0x15aeea0`: dynamic key + modifiers at `button + 0x104` via
+/// `0x1560190`, falling back to `[button + 0xb0] + 0x220`).
+pub fn read_element_shortcut_key(m: &Memory, hit: DisplayedObjectId) -> Result<Vec<u8>> {
+    if hit.is_null() {
+        return Ok(Vec::new());
+    }
+    let addr = hit.addr();
+    if mounts_button_shortcut_method(m, hit)? {
+        let dynamic_key = m.i32(addr + button::KEY)?;
+        let dynamic_mod = m.i32(addr + button::KEY + button::MODIFIER)?;
+        if dynamic_key != 0 && dynamic_mod != -1 {
+            if m.base != 0 && m.u8(m.at(FORMAT_KEY_MODIFIERS)).unwrap_or(0) != 0 {
+                let (_, formatted) = game_string::written(m, |out| FORMAT_KEY_MODIFIERS.call(m, [out, addr + button::KEY]))?;
+                if !formatted.is_empty() && formatted.len() <= SHORTCUT_TEXT_LIMIT {
+                    return Ok(formatted);
+                }
+            } else if let Ok(ascii) = u8::try_from(dynamic_key) {
+                if ascii.is_ascii_graphic() {
+                    return Ok(vec![ascii]);
+                }
+            }
+        }
+        let definition = m.ptr(addr + button::DEFINITION)?;
+        if definition != 0 && m.u64(definition + button::SHORTCUT + game_string::SIZE)? <= SHORTCUT_TEXT_LIMIT as u64 {
+            return game_string::read(m, definition + button::SHORTCUT);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// Resolves the localized `SHORTCUT` line for `hit` on the GUI thread before
+/// jumping to `COMMIT` (`0x14156fb`).
+pub fn read_element_shortcut_line(m: &Memory, hit: DisplayedObjectId) -> Result<Option<Vec<u8>>> {
+    let key = read_element_shortcut_key(m, hit)?;
+    if key.is_empty() {
+        return Ok(None);
+    }
+    if m.base != 0 && m.u8(m.at(FORMAT_KEY_MODIFIERS)).unwrap_or(0) != 0 {
+        let template = game_string::unformatted(m, "SHORTCUT")?;
+        if !template.is_empty() {
+            return Ok(Some(format_shortcut_template(&template, &key)));
+        }
+    }
+    Ok(Some(format_shortcut_template(b"Shortcut: $KEY$", &key)))
+}
+
+/// The missions page already offered the hit to its mission entries before
+/// calling the scripted window helper. State's province and player attempts
+/// form a single ordered input. Top bar has only the player fallback.
+pub fn resolve_hover_route(host_name: &[u8]) -> HoverRoute {
+    match host_name {
+        b"countrymissionsview" => HoverRoute::MissionsCountryView,
+        b"state_window" => HoverRoute::StateWindow,
+        b"topbar" => HoverRoute::PlayerFallbackOnly,
+        b"country_view"
+        | b"countryeconomyview"
+        | b"countrycourtview"
+        | b"countryestatesview"
+        | b"countrygovernmentview"
+        | b"countrysubjectview"
+        | b"countrystabilityview"
+        | b"countryideasview"
+        | b"countrymilitaryview"
+        | b"countrydecisionsview"
+        | b"countryreligionview"
+        | b"countrytechnologyview"
+        | b"countrytradeview"
+        | b"countrydiplomacyview" => HoverRoute::CountryView,
+        b"province_window" | b"buildings_window" | b"colonisationpanel" => HoverRoute::ClaimedHostWindow,
+        _ => HoverRoute::WindowWithPlayerFallback,
+    }
+}
+
+fn modifiers() -> HeldModifiers {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+    let held = crate::input::modifiers_held();
+    HeldModifiers {
+        ctrl: held.ctrl || unsafe { GetKeyState(VK_CONTROL as i32) } < 0,
+        shift: held.shift || unsafe { GetKeyState(VK_SHIFT as i32) } < 0,
+        alt: held.alt || unsafe { GetKeyState(VK_MENU as i32) } < 0,
+    }
+}
+
+fn target(
+    element: DisplayedObjectId,
+    host: HostWindowId,
+    binding: BindingLifetime,
+    control: ScriptedControlRef,
+    host_window: ContentKey,
+    scope: ScriptedHostScope,
+) -> HoverTarget {
+    let route = resolve_hover_route(host_window.as_bytes());
+    let scope = if route == HoverRoute::PlayerFallbackOnly { DemandScope::Viewer } else { DemandScope::HostWindow { host_window, scope } };
+    HoverTarget { element, host, binding, route, scope, hit: HoverHitTarget::ScriptedControl(control), modifiers: modifiers() }
+}
+
+thread_local! {
+    static NATIVE_TOOLTIP_PASS_SEQ: Cell<u64> = const {Cell::new(0)};
+    static WINDOW_HANDLED: Cell<Option<(u64, DisplayedObjectId)>> = const {Cell::new(None)};
+}
+
+pub(super) fn begin_pass(hit: DisplayedObjectId) {
+    NATIVE_TOOLTIP_PASS_SEQ.set(NATIVE_TOOLTIP_PASS_SEQ.get().wrapping_add(1));
+    WINDOW_HANDLED.set(None);
+    coordinator::leave_unless(hit);
+}
+
+fn window_handled(hit: DisplayedObjectId) -> bool {
+    WINDOW_HANDLED.get() == Some((NATIVE_TOOLTIP_PASS_SEQ.get(), hit))
+}
+
+fn window_hover(m: &Memory, window: HostWindowId, out: usize, hit: DisplayedObjectId, scope: ScriptedHostScope, state_window: bool) -> Result<bool> {
+    let Some(mut control) = scripted::scripted_control_at(m, window, hit)? else {
+        // Vanilla asks about ordinary controls too. A same-named script
+        // in another window must never handle such a hit.
+        return Ok(false);
+    };
+    scripted::record_scripted_window_replacement();
+    if window_handled(hit) {
+        return Ok(false);
+    }
+    WINDOW_HANDLED.set(Some((NATIVE_TOOLTIP_PASS_SEQ.get(), hit)));
+    let _guard = GuiPassGuard::enter(m, None);
+    let bound = scripted::bound_scripted_control(hit);
+    // The native definition groups shields with buttons. Match the
+    // projected kind so the same hit cannot issue another script on L1.
+    if bound.as_ref().is_some_and(|b| b.kind == CustomControlKind::Shield && b.name.as_bytes() == control.name.as_bytes()) {
+        control.kind = CustomControlKind::Shield;
+    }
+    let binding = bound.as_ref().map_or(BindingLifetime::NONE, |b| b.lifetime);
+    // 0x134b328 passes the enclosing window, whereas the projection binds
+    // the state_window child. Retain the first call's province scope.
+    let host = bound.as_ref().map_or(window, |b| b.host_window);
+    let name = if state_window {
+        ContentKey::new("state_window").map_err(|e| e.to_string())?
+    } else {
+        match scripted::host_name(host) {
+            Some(name) => name,
+            None => scripted::window_name(m, host)?,
+        }
+    };
+    let answer = coordinator::resolve(target(hit, host, binding, control, name, scope));
+    write_answer(m, out, answer, true)
+}
+
+fn topbar_hit(m: &Memory, hit: DisplayedObjectId) -> Result<Option<HoverTarget>> {
+    let Some(host) = panels::topbar_window_id() else { return Ok(None) };
+    Ok(scripted::scripted_control_at(m, host, hit)?.map(|control| HoverTarget {
+        element: hit,
+        host,
+        binding: BindingLifetime::NONE,
+        route: HoverRoute::PlayerFallbackOnly,
+        scope: DemandScope::Viewer,
+        hit: HoverHitTarget::ScriptedControl(control),
+        modifiers: modifiers(),
+    }))
+}
+
+fn player_hover(m: &Memory, out: usize, hit: DisplayedObjectId) -> Result<bool> {
+    scripted::record_scripted_window_replacement();
+    if hit.is_null() || window_handled(hit) {
+        return Ok(false);
+    }
+    let _guard = GuiPassGuard::enter(m, None);
+    let (host, binding, control) = if let Some(bound) = scripted::bound_scripted_control(hit) {
+        let name = ContentKey::try_from(bound.name).map_err(|e| e.to_string())?;
+        (bound.host_window, bound.lifetime, ScriptedControlRef { kind: bound.kind, name })
+    } else if let Some(topbar) = topbar_hit(m, hit)? {
+        return write_answer(m, out, coordinator::resolve(topbar), false);
+    } else {
+        // 0xb7f54d has already checked the element's scripted flag. Unlike
+        // the window provider, this provider looks up the name alone.
+        let ptr = m.call(m.vslot(hit.addr(), element::NAME)?, &[hit.addr()])?;
+        if ptr == 0 || m.u64(ptr + game_string::SIZE)? > MAX_CONTENT_KEY_BYTES as u64 {
+            return Ok(false);
+        }
+        let name = ContentKey::from_bytes(game_string::read(m, ptr)?).map_err(|e| e.to_string())?;
+        let class = m.ptr(hit.addr())?;
+        let kind = if class == m.at(classes::TEXT_BOX) {
+            CustomControlKind::TextBox
+        } else if class == m.at(classes::ICON) {
+            CustomControlKind::Icon
+        } else {
+            CustomControlKind::Button
+        };
+        (HostWindowId::NONE, BindingLifetime::NONE, ScriptedControlRef { kind, name })
+    };
+    let answer = coordinator::resolve(HoverTarget {
+        element: hit,
+        host,
+        binding,
+        hit: HoverHitTarget::ScriptedControl(control),
+        modifiers: modifiers(),
+        route: HoverRoute::PlayerFallbackOnly,
+        scope: DemandScope::Viewer,
+    });
+    write_answer(m, out, answer, false)
+}
+
+fn write_answer(m: &Memory, out: usize, answer: Option<HoverRouteOutcome>, window: bool) -> Result<bool> {
+    let content = match answer {
+        Some(HoverRouteOutcome::Resolved(content)) => content,
+        Some(HoverRouteOutcome::TerminatedClaimedEmpty) if window => HoverContent::empty(),
+        _ => return Ok(false),
+    };
+    // The caller will append the shortcut at 0x14155f4. These strings
+    // replace any prior provider's bytes while retaining native capacity.
+    published::replace_aggregate(m, out, &content)?;
+    Ok(true)
+}
+
+replace_hook! {
+    WINDOW_HOVER(ctx) => {
+        if speed_up::game_path(&SPEED_UP) {
+            return Replace::Original;
+        }
+        let m = eu4_harmony_core_native::hooked_memory();
+        let handled = (|| -> Result<bool> {
+            let scope = ScriptedHostScope::new(Tag(ctx.r9 as u64), Tag(m.u64(ctx.stack_addr(0x28))?), ScriptedProvince::from_raw(m.i32(ctx.stack_addr(0x30))?));
+            let caller = m.ptr(ctx.stack_addr(0))?;
+            let state_window = [STATE_PROVINCE, STATE_PLAYER].iter().any(|&at| caller == m.at(at) + 5);
+            window_hover(&m, HostWindowId::from_addr(ctx.rcx), ctx.rdx, DisplayedObjectId::from_addr(ctx.r8), scope, state_window)
+        })();
+        ctx.rax = usize::from(handled == Ok(true));
+        Replace::Return
+    }
+}
+
+replace_hook! {
+    PLAYER_HOVER(ctx) => {
+        if speed_up::game_path(&SPEED_UP) {
+            return Replace::Original;
+        }
+        // The general player fallback at 0xb7f54d uses the lease's viewer.
+        let m = eu4_harmony_core_native::hooked_memory();
+        ctx.rax = usize::from(player_hover(&m, ctx.rcx, DisplayedObjectId::from_addr(ctx.rdx)) == Ok(true));
+        Replace::Return
+    }
+}
+
+fn tooltip(content: HoverContent) -> TooltipContent {
+    TooltipContent {
+        main: content.main.into_bytes(),
+        delayed: content.delayed.into_bytes(),
+        flags: content.flags.to_raw(),
+        position: crate::input::GuiPos::new(0, 0),
+    }
+}
+
+pub(super) fn war_taxes() -> Option<TooltipContent> {
+    panels::record_war_taxes_replacement();
+    let snap = panels::active_war_taxes_snapshot()?;
+    Some(tooltip(HoverContent::new(snap.main_tooltip, snap.delayed_tooltip)))
+}
+
+/// A pending script must not fall through to a retained native provider.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SnapshotHover {
+    Unmanaged,
+    Pending,
+    Dismiss,
+    Ready(TooltipContent),
+}
+
+fn settled(m: &Memory, hit: DisplayedObjectId, answer: Option<HoverRouteOutcome>) -> Result<SnapshotHover> {
+    let content = match answer {
+        Some(HoverRouteOutcome::Resolved(content)) => content,
+        Some(HoverRouteOutcome::TerminatedClaimedEmpty | HoverRouteOutcome::Unhandled) => HoverContent::empty(),
+        None => return Ok(SnapshotHover::Pending),
+    };
+    if content.is_empty() && read_element_shortcut_key(m, hit)?.is_empty() {
+        return Ok(SnapshotHover::Dismiss);
+    }
+    Ok(SnapshotHover::Ready(tooltip(content)))
+}
+
+/// L1 can submit only for a projected scripted element or a confirmed
+/// top-bar control. Eligibility affects clicks, never tooltip visibility.
+pub fn snapshot_hover(m: &Memory, hit: DisplayedObjectId) -> Result<SnapshotHover> {
+    let changed = coordinator::leave_unless(hit);
+    if panels::economy_war_taxes_button(m, hit)?.is_some() {
+        return Ok(war_taxes().map_or(SnapshotHover::Dismiss, SnapshotHover::Ready));
+    }
+    let current = if let Some(bound) = scripted::bound_scripted_control(hit) {
+        if !bound.visible {
+            coordinator::leave_hover();
+            return Ok(SnapshotHover::Dismiss);
+        }
+        let name = ContentKey::try_from(bound.name).map_err(|e| e.to_string())?;
+        let control = ScriptedControlRef { kind: bound.kind, name };
+        let Some(host) = scripted::host_name(bound.host_window) else {
+            coordinator::leave_hover();
+            return Ok(SnapshotHover::Dismiss);
+        };
+        Some(target(hit, bound.host_window, bound.lifetime, control, host, bound.scope))
+    } else {
+        topbar_hit(m, hit)?
+    };
+    let Some(current) = current else {
+        return Ok(if coordinator::leave_hover() || changed { SnapshotHover::Dismiss } else { SnapshotHover::Unmanaged });
+    };
+    let outcome = settled(m, hit, coordinator::resolve(current))?;
+    Ok(if changed && outcome == SnapshotHover::Pending { SnapshotHover::Dismiss } else { outcome })
+}

@@ -1,5 +1,13 @@
-//! Resolve a click against the live GUI, then use the checked binding in
-//! place of the signal. No native callbacks run inside the candidate walk.
+//! Resolve a click against the live GUI, lock in the displayed object's full
+//! identity, host, binding lifetime, scope, and intended change on press, and
+//! re-verify identity, visibility, and eligibility on release (including
+//! keyboard shortcuts and deferred native dispatch).
+//!
+//! Even if a native control remains at the exact same memory address, any
+//! intervening rebind, visibility loss, or disablement cancels the press
+//! immediately; once admitted, execution never redirects through a panel's
+//! current selection.
+
 use super::{
     super::ELEMENT_INPUT,
     native, pointer,
@@ -17,8 +25,8 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 use eu4_harmony_core_render::drawing::{
-    interaction::{input_lifetime, Action},
-    panels,
+    interaction::{input_lifetime, Action, BoundAction},
+    panels::{self, DisplayedObjectId, GuiPassGuard, PressCredential, PressStamp},
 };
 use std::cell::RefCell;
 
@@ -34,6 +42,7 @@ const SECONDARY_STATE: usize = 0x23494f8;
 const RELEASED: usize = 0xb9;
 const SCAN: usize = 4;
 const MODIFIER: usize = 8;
+const BUTTON_PROHIBIT_SHOW: usize = panels::scripted::BUTTON_PROHIBIT_SHOW;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -54,26 +63,72 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
+/// Checks live visibility and eligibility of a button object before admitting
+/// a press, release, shortcut, or deferred native dispatch.
+fn button_visible_and_eligible(m: &Memory, owner: usize, check_visible: bool, require_left: bool) -> Result<bool> {
+    if !panels::mounts_button_shortcut_method(m, DisplayedObjectId::from_addr(owner))? {
+        return Ok(false);
+    }
+    if check_visible && !native::visible_owner(m, owner)? {
+        return Ok(false);
+    }
+    if m.u8(owner + element::DEAD)? != 0
+        || m.u8(owner + BUTTON_PROHIBIT_SHOW)? != 0
+        || m.u8(owner + pointer::DISABLED)? != 0
+        || m.i32(owner + button::STATE)? == button::STATE_DISABLED
+    {
+        return Ok(false);
+    }
+    if require_left && m.u8(owner + LEFT)? == 0 {
+        return Ok(false);
+    }
+    if !eu4_harmony_core_native::speed_up::game_path(&eu4_harmony_core_render::drawing::SPEED_UP) {
+        if let Some(bound) = panels::bound_scripted_control(DisplayedObjectId::from_addr(owner)) {
+            if !bound.visible || !bound.eligible {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// The key is for equality only. Never read an earlier turn's control
-/// through it. Even a reused address must match its original binding.
+/// through it without first matching the fresh scene. Even an identical
+/// address must still match its original [`PressCredential`] and button
+/// fingerprint.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Press {
     pub(super) key: usize,
     action: Action,
+    credential: PressCredential,
 }
 
 impl Press {
-    #[cfg(test)]
-    pub(super) fn order(key: usize, order: eu4_harmony_core_render::drawing::interaction::BoundAction) -> Self {
-        Self { key, action: Action::from(order) }
+    pub(super) fn capture(m: &Memory, key: usize, action: Action) -> Result<Self> {
+        let credential = action.credential(m, DisplayedObjectId::from_addr(key))?;
+        Ok(Self { key, action, credential })
     }
 
-    pub(super) fn resolve(idler: usize, key: usize) -> Option<Self> {
-        Action::resolve(idler, key).map(|action| Self { key, action })
+    pub(super) fn resolve(m: &Memory, idler: usize, key: usize) -> Option<Self> {
+        if !button_visible_and_eligible(m, key, true, false).ok()? {
+            return None;
+        }
+        let action = Action::resolve(idler, key)?;
+        Self::capture(m, key, action).ok()
     }
 
+    /// Re-verifies full object identity, host, binding lifetime, scope,
+    /// intended change, in-place button fingerprint, visibility, and
+    /// eligibility for deferred native dispatch and release.
     pub(super) fn still_bound(&self, m: &Memory) -> Result<bool> {
-        self.action.still_bound(m, self.key)
+        let obj = DisplayedObjectId::from_addr(self.key);
+        if self.credential.object != obj {
+            return Ok(false);
+        }
+        if !button_visible_and_eligible(m, self.key, true, false)? {
+            return Ok(false);
+        }
+        self.action.still_bound(m, self.key, &self.credential)
     }
 
     pub(super) fn trace(&self, edge: &str, result: &str) {
@@ -96,8 +151,11 @@ pub(super) fn held() -> bool {
 fn release(m: &Memory, scene: &Scene, pressed: &Press, over: bool) -> Result<bool> {
     for node in scene.owners(m)? {
         let owner = m.ptr(node + OWNER)?;
-        if owner == pressed.key && native::visible_owner(m, owner)? && m.ptr(owner)? == m.at(classes::BUTTON) {
-            return pointer::press(m, owner, false, over);
+        if owner == pressed.key && m.ptr(owner)? == m.at(classes::BUTTON) {
+            // Always clear the visual pressed latch (`STATE == 1`), even when
+            // canceling a button that became hidden or disabled after press.
+            let visible = native::visible_owner(m, owner)?;
+            return pointer::press(m, owner, false, over && visible);
         }
     }
     Ok(false)
@@ -129,9 +187,27 @@ eu4_harmony_core_native::replace_hook! {
     DISPATCH(ctx) => {
         let m = eu4_harmony_core_native::hooked_memory();
         crate::native_gui::button_input(&m, ctx.rcx, ctx.rdx);
+        if eu4_harmony_core_native::speed_up::game_path(&eu4_harmony_core_render::drawing::SPEED_UP) {
+            return Replace::Original;
+        }
+        let _pass = GuiPassGuard::enter(&m, None);
+        // Keep the admitted order alive while the original receiver runs.
+        // Replace::Original would tail-jump after this scope has ended.
+        let original = || {
+            let call = unsafe { DISPATCH.original::<unsafe extern "C" fn(usize, usize, usize)>() };
+            unsafe { call(ctx.rcx, ctx.rdx, ctx.r8) };
+        };
         match native_handler(&m, ctx.rcx, ctx.rdx) {
-            Ok(true) => Replace::Original,
-            Ok(false) => Replace::Return,
+            Ok(Dispatch::Pass) => Replace::Original,
+            Ok(Dispatch::Reject) => Replace::Return,
+            Ok(Dispatch::Scripted(order, stamp)) => {
+                panels::scripted::with_admitted_dispatch_action(DisplayedObjectId::from_addr(ctx.rcx), order, stamp, original);
+                Replace::Return
+            }
+            Ok(Dispatch::WarTaxes(order, stamp)) => {
+                panels::with_admitted_war_taxes(order, stamp, original);
+                Replace::Return
+            }
             Err(error) => {
                 log!("ui: button dispatch verification failed: {error}");
                 Replace::Return
@@ -140,44 +216,92 @@ eu4_harmony_core_native::replace_hook! {
     }
 }
 
-pub(super) fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<bool> {
+enum Dispatch {
+    Pass,
+    Reject,
+    Scripted(BoundAction, Option<PressStamp>),
+    WarTaxes(BoundAction, Option<PressStamp>),
+}
+
+#[cfg(test)]
+pub(super) fn native_allowed(m: &Memory, owner: usize, event: usize) -> Result<bool> {
+    Ok(!matches!(native_handler(m, owner, event)?, Dispatch::Reject))
+}
+
+fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
     let reserved = super::events::reserved(owner, event);
-    let left = PRESS.with_borrow(|p| p.as_ref().filter(|p| p.key == owner).cloned()).or_else(|| super::events::native_press(owner, false));
-    let right = super::events::native_press(owner, true);
-    if reserved.is_none() && left.is_none() && right.is_none() {
-        return Ok(true);
-    }
-    let release = m.u32(event + mouse::DEVICE)? == mouse::MOUSE && m.u32(event + mouse::KIND)? == 4;
-    let secondary = release && m.u32(event + mouse::BUTTON)? == mouse::RIGHT;
+    let device = m.u32(event + mouse::DEVICE)?;
+    let kind = if device == mouse::MOUSE { m.u32(event + mouse::KIND)? } else { 0 };
+    let release_edge = kind == 4;
+    let secondary = release_edge && m.u32(event + mouse::BUTTON)? == mouse::RIGHT;
+    let primary = (release_edge || kind == mouse::DOUBLE) && m.u32(event + mouse::BUTTON)? == 1 && (release_edge || m.u8(owner + button::DOUBLE_CLICK)? != 0);
+    let activates = device == 1 || primary;
     let held = if secondary {
-        right
-    } else if release && m.u32(event + mouse::BUTTON)? == 1 {
-        left
+        super::events::native_press(owner, true)
+    } else if primary {
+        PRESS.with_borrow(|p| p.as_ref().filter(|p| p.key == owner).cloned()).or_else(|| super::events::native_press(owner, false))
     } else {
         None
     };
-    // A callback can restore the old binding after the release has
+    let down = kind == mouse::PRESSED && matches!(m.u32(event + mouse::BUTTON)?, 1 | 2);
+    if !down && !activates && held.is_none() && reserved.is_none() {
+        return Ok(Dispatch::Pass);
+    }
+    let object = DisplayedObjectId::from_addr(owner);
+    let war_taxes = m.ptr(owner)? == m.at(classes::BUTTON) && crate::native_gui::element_name(m, owner).is_ok_and(|name| name == b"raise_wartaxes");
+    let missing = panels::scripted::missing_scripted_button_snapshot(object)
+        || (war_taxes
+            && panels::active_war_taxes_snapshot()
+                .is_none_or(|snap| !snap.eligible || !snap.actor.normal() || m.i32(owner + button::FRAME) != Ok(snap.frame.raw())));
+    if missing && !activates {
+        return Ok(Dispatch::Pass);
+    }
+    // Native input can restore the old binding after the release has
     // already been reserved for a different row. Require both edges.
-    let Some(press) = held.as_ref().or(reserved.as_ref()) else { return Ok(true) };
-    let check = input_lifetime();
-    let valid = if reserved.as_ref().is_some_and(|release| release != press) { Ok(false) } else { press.still_bound(m) };
-    check()?;
-    let accepted = matches!(valid, Ok(true));
-    press.trace(if release { "release" } else { "dispatch" }, if accepted { "checked" } else { "rebound" });
-    if !accepted {
-        // 0x1593c80 uses state 1 for the left release. The right
-        // release tests its separate latch at 0x1592e44.
-        if release && m.ptr(owner)? == m.at(classes::BUTTON) {
-            if secondary {
-                m.write(owner + pointer::RELEASING, &[0])?;
+    let direct = if !missing && held.is_none() && reserved.is_none() && (down || activates) {
+        let action = if war_taxes { Action::native_war_taxes(m, object)? } else { Action::resolve(0, owner).filter(|a| a.scripted_order().is_some()) };
+        action.map(|action| Press::capture(m, owner, action)).transpose()?
+    } else {
+        None
+    };
+    let pressed = held.as_ref().or(reserved.as_ref()).or(direct.as_ref());
+    let valid = if missing || (release_edge && direct.is_some()) {
+        Ok(false)
+    } else if let Some(press) = pressed {
+        let check = input_lifetime();
+        let valid = if reserved.as_ref().is_some_and(|release| release != press) { Ok(false) } else { press.still_bound(m) };
+        check()?;
+        press.trace(if release_edge { "release" } else { "dispatch" }, if matches!(valid, Ok(true)) { "checked" } else { "rebound" });
+        valid
+    } else {
+        return Ok(Dispatch::Pass);
+    };
+    if matches!(valid, Ok(true)) {
+        if let Some(press) = pressed.filter(|_| activates) {
+            if let Some(order) = press.action.war_taxes_order() {
+                return Ok(Dispatch::WarTaxes(order.clone(), press.credential.press_stamp));
             }
-            if m.i32(owner + pointer::STATE)? == 1 {
-                m.write(owner + pointer::STATE, &0i32.to_le_bytes())?;
+            if let Some(order) = press.action.scripted_order() {
+                return Ok(Dispatch::Scripted(order.clone(), press.credential.press_stamp));
             }
         }
-        m.write(event + native::HANDLED, &u16::MAX.to_le_bytes())?;
+        if let Some(press) = direct.filter(|_| down) {
+            super::events::remember_press(event, press);
+        }
+        return Ok(Dispatch::Pass);
     }
-    valid
+    // 0x1593c80 uses state 1 for the left release. The right
+    // release tests its separate latch at 0x1592e44.
+    if release_edge && m.ptr(owner)? == m.at(classes::BUTTON) {
+        if secondary {
+            m.write(owner + pointer::RELEASING, &[0])?;
+        }
+        if m.i32(owner + pointer::STATE)? == 1 {
+            m.write(owner + pointer::STATE, &0i32.to_le_bytes())?;
+        }
+    }
+    m.write(event + native::HANDLED, &u16::MAX.to_le_bytes())?;
+    valid.map(|_| Dispatch::Reject)
 }
 
 pub(in super::super) fn native_end(m: &Memory, event: usize) -> Result<()> {
@@ -261,7 +385,7 @@ fn route(m: &Memory, owner: usize, hit: bool, shortcut: Option<Shortcut>) -> Res
                 return Ok(Route::Native);
             }
         }
-        if m.u8(owner + pointer::DISABLED)? != 0 {
+        if m.u8(owner + pointer::DISABLED)? != 0 || m.u8(owner + BUTTON_PROHIBIT_SHOW)? != 0 {
             return Ok(Route::Pass);
         }
     } else if handler != m.at(prefix::BASE_INPUT) {
@@ -284,7 +408,11 @@ fn route(m: &Memory, owner: usize, hit: bool, shortcut: Option<Shortcut>) -> Res
             Some(key) => key.matches(m, owner)?,
             None => left,
         } {
-            return Ok(if mask & 1 != 0 && m.ptr(owner)? == m.at(classes::BUTTON) { Route::Button } else { Route::Native });
+            return Ok(if mask & 1 != 0 && panels::mounts_button_shortcut_method(m, DisplayedObjectId::from_addr(owner))? {
+                Route::Button
+            } else {
+                Route::Native
+            });
         }
     }
     Ok(if mask == 0 || prefix::uncaptured(m, owner)? { Route::Pass } else { Route::Native })
@@ -351,7 +479,7 @@ pub(super) fn shortcut_targets(m: &Memory, scene: &Scene, event: usize) -> Resul
     if focus != 0 && m.u8(focus + element::VISIBLE)? != 0 {
         targets.push(Target { owner: focus, node: 0 });
     }
-    // A listener can clear the click's taken flag. Keep all later
+    // A receiver can clear the click's taken flag. Keep all later
     // matches for native handoff, preserving traversal order.
     shortcuts(m, scene, shortcut, |candidate, _| {
         targets.push(candidate);
@@ -392,8 +520,12 @@ pub(super) fn dispatch(m: &Memory, idler: usize, scene: &Scene, input: Input, co
             }
             consume()
         },
-        |action| {
-            if action.apply(m, idler)? {
+        |press| {
+            // Consuming input can reenter the GUI and replace the control.
+            if !press.still_bound(m)? {
+                return Ok(());
+            }
+            if press.action.apply(m, idler, press.credential.press_stamp)? {
                 scene.rebuild(m)?;
             }
             Ok(())
@@ -407,7 +539,7 @@ fn dispatch_with(
     input: Input,
     resolve: impl FnOnce(usize) -> Result<Option<Action>>,
     consume: impl FnOnce() -> Result<()>,
-    apply: impl FnOnce(Action) -> Result<()>,
+    apply: impl FnOnce(Press) -> Result<()>,
 ) -> Result<bool> {
     let shortcut = match input {
         _ if held() != matches!(input, Input::Release) => return Ok(false),
@@ -419,7 +551,10 @@ fn dispatch_with(
     };
     let target = target(m, scene, shortcut)?;
     let binding = match target {
-        Some(key) => resolve(key)?.map(|action| Press { key, action }),
+        Some(key) => match resolve(key)? {
+            Some(action) => Some(Press::capture(m, key, action)?),
+            None => None,
+        },
         None => None,
     };
     if binding.is_none() {
@@ -428,6 +563,9 @@ fn dispatch_with(
     let action = match input {
         Input::Press => {
             let Some(press) = binding else { return Ok(false) };
+            if !press.credential.valid_stamp() || !press.credential.matches_display() || !button_visible_and_eligible(m, press.key, true, true)? {
+                return Ok(false);
+            }
             if !pointer::press(m, press.key, true, true)? {
                 return Ok(false);
             }
@@ -437,20 +575,32 @@ fn dispatch_with(
         }
         Input::Release => {
             let Some(press) = PRESS.take() else { return Ok(false) };
-            let over = binding.as_ref() == Some(&press);
-            let send = release(m, scene, &press, over)? && over;
+            // The press address may already have been freed. Only read it
+            // after the fresh hit and its credential confirm the binding.
+            let same_credential = binding.as_ref() == Some(&press) && press.credential.valid_stamp() && button_visible_and_eligible(m, press.key, true, true)?;
+            let released_picture = release(m, scene, &press, same_credential)?;
+            let send = released_picture && same_credential;
             press.trace("release", if send { "local" } else { "cancelled" });
-            send.then_some(press.action)
+            send.then_some(press)
         }
         Input::Key(_) => {
             let Some(binding) = binding else { return Ok(false) };
+            if !binding.credential.valid_stamp()
+                || !binding.credential.matches_display()
+                || !button_visible_and_eligible(m, binding.key, true, false)?
+                || m.u8(binding.key + KEYBOARD)? == 0
+            {
+                return Ok(false);
+            }
             binding.trace("shortcut", "local");
-            Some(binding.action)
+            Some(binding)
         }
     };
     consume()?;
     if let Some(action) = action {
-        apply(action)?;
+        if action.credential.valid_stamp() {
+            apply(action)?;
+        }
     }
     Ok(true)
 }

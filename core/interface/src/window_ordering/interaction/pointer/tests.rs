@@ -224,3 +224,23 @@ fn hover_and_leave_change_only_the_live_visual_and_are_idempotent() {
     assert!(!advance(m, &scene).unwrap());
     assert_eq!(before, m.bytes(button.at(), 0x298).unwrap());
 }
+
+#[test]
+fn disabled_button_is_excluded_from_mouse_candidates_but_accepted_by_established_tooltip_hit() {
+    use eu4_harmony_core_native::objects::gui::{globals::MANAGER as GLOBAL_MANAGER, manager::SCENE as MANAGER_SCENE};
+    let image = image();
+    let m = image.memory();
+    let manager = Object::new(0x520);
+    let disabled_btn = owner(m, &manager, 0).u8(DISABLED, 1);
+    let btn_node = sprite(m, &disabled_btn);
+    disabled_btn.set(native::BUTTON_NODE, &btn_node.at().to_le_bytes());
+    let scene = Object::new(0x90).vector(native::HIT_LIST, &[btn_node.at() as u64]);
+    manager.set(MANAGER_SCENE, &scene.at().to_le_bytes());
+    image.u64(GLOBAL_MANAGER, manager.at() as u64);
+
+    // Disabled button fails mouse-click candidate qualification...
+    assert!(qualify(m, manager.at(), &[btn_node.at()]).unwrap().is_none());
+    // ...while native tooltip hit-testing (`0x14debe0`) still selects it as top visible owner!
+    assert_eq!(native::hit_list_top_owner(m).unwrap(), Some(disabled_btn.at()));
+    assert!(matches_non_mouse_tooltip_hit(m, manager.at(), scene.at(), disabled_btn.at(), true).unwrap());
+}

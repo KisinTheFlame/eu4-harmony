@@ -3,8 +3,19 @@ use eu4_harmony_core_native::{
     objects::campaign::Tag,
     test_image::{Image, Object},
 };
-use eu4_harmony_core_render::{drawing::interaction::war_taxes, input::GuiPos};
+use eu4_harmony_core_render::{
+    drawing::{
+        interaction::war_taxes,
+        panels::{
+            scripted, scripted_window_destroyed, world_executor, GuiPassGuard, HostWindowId, ScriptedButtonAppearance, ScriptedButtonEval, ScriptedHostScope,
+            SpriteFrame,
+        },
+    },
+    input::GuiPos,
+};
 use std::cell::Cell;
+
+mod scripted_clicks;
 
 fn image() -> Image {
     let image = Image::new();
@@ -15,7 +26,8 @@ fn image() -> Image {
         .u64(classes::BUTTON + scroll::DISPATCH, m.at(ELEMENT_INPUT) as u64)
         .u64(classes::BUTTON + 0x18, m.at(0x15529a0usize) as u64)
         .u64(classes::BUTTON + element::INPUT, m.at(BUTTON_INPUT) as u64)
-        .u64(classes::BUTTON + prefix::STATE_SLOT, m.at(prefix::STATE_METHOD) as u64);
+        .u64(classes::BUTTON + prefix::STATE_SLOT, m.at(prefix::STATE_METHOD) as u64)
+        .u64(SECONDARY_INPUT, 0);
     image
 }
 
@@ -38,6 +50,7 @@ fn node(button: &Object) -> Object {
 
 #[test]
 fn shortcuts_use_both_bindings_and_stop_at_a_foreground_owner_without_a_binding() {
+    let _lock = panels::test_publication_lock();
     let image = image();
     let m = image.memory();
     let manager = Object::new(0x250).u8(ENABLE_SHORTCUTS, 1);
@@ -86,6 +99,7 @@ fn shortcuts_use_both_bindings_and_stop_at_a_foreground_owner_without_a_binding(
 
 #[test]
 fn release_rechecks_the_original_order_even_if_the_same_address_is_reused() {
+    let _lock = panels::test_publication_lock();
     let image = image();
     let m = image.memory();
     let manager = Object::new(0x250);
@@ -95,6 +109,14 @@ fn release_rechecks_the_original_order_even_if_the_same_address_is_reused() {
     let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
     let original = Action::from(war_taxes(Tag(7), false));
     let other = Action::from(war_taxes(Tag(7), true));
+    // A retired target is only an identity. A release elsewhere must never
+    // use that address to read eligibility or mutate a pressed latch.
+    let mut retired = Press::capture(m, button.at(), original.clone()).unwrap();
+    retired.key = 1;
+    PRESS.replace(Some(retired));
+    assert!(dispatch_with(m, &scene, Input::Release, |_| Ok(None), || Ok(()), |_| unreachable!()).unwrap());
+    assert!(!held());
+
     for release in [None, Some(other), Some(original.clone())] {
         let consumed = Cell::new(0);
         let consume = || {
@@ -114,7 +136,7 @@ fn release_rechecks_the_original_order_even_if_the_same_address_is_reused() {
             |order| {
                 assert_eq!(consumed.get(), 2);
                 assert!(!held());
-                assert!(order == original);
+                assert!(order.action == original);
                 sent = true;
                 Ok(())
             }
@@ -125,4 +147,129 @@ fn release_rechecks_the_original_order_even_if_the_same_address_is_reused() {
         assert_eq!(consumed.get(), 2);
         assert!(!dispatch_with(m, &scene, Input::Release, |_| unreachable!(), consume, |_| unreachable!()).unwrap());
     }
+}
+
+#[test]
+fn in_place_rebind_visibility_loss_or_disablement_between_press_and_release_cancels_at_same_address() {
+    let _lock = panels::test_publication_lock();
+    let image = image();
+    let m = image.memory();
+    let manager = Object::new(0x250);
+    let btn = control(m, &manager).i32(button::FRAME, 1).i32(button::INDEX, 3);
+    let btn_node = node(&btn);
+    let layout = Object::new(0x90).vector(native::OWNER_LIST, &[btn_node.at() as u64]).vector(native::HIT_LIST, &[btn_node.at() as u64]);
+    let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
+    let action = Action::from(war_taxes(Tag(0x0100_0001_0041_5246), false));
+
+    // Mutate each binding-sensitive field or visibility/eligibility flag at the
+    // EXACT SAME button address between Press and Release: every single one
+    // must cancel the click and clear the held state!
+    for mutation in ["frame", "index", "provider", "key", "prohibit_show", "disabled", "hidden"] {
+        assert!(dispatch_with(m, &scene, Input::Press, |_| Ok(Some(action.clone())), || Ok(()), |_| unreachable!()).unwrap());
+        assert!(held());
+        assert_eq!(m.i32(btn.at() + pointer::STATE).unwrap(), 1);
+
+        match mutation {
+            "frame" => btn.set(button::FRAME, &2i32.to_le_bytes()),
+            "index" => btn.set(button::INDEX, &4i32.to_le_bytes()),
+            "provider" => btn.set(button::PROVIDER, &99usize.to_le_bytes()),
+            "key" => btn.set(button::KEY, &0x41i32.to_le_bytes()),
+            "prohibit_show" => btn.set(BUTTON_PROHIBIT_SHOW, &[1]),
+            "disabled" => btn.set(pointer::DISABLED, &[1]),
+            "hidden" => btn.set(element::VISIBLE, &[0]),
+            _ => unreachable!(),
+        }
+
+        let mut fired = false;
+        assert!(dispatch_with(
+            m,
+            &scene,
+            Input::Release,
+            |_| Ok(Some(action.clone())),
+            || Ok(()),
+            |_| {
+                fired = true;
+                Ok(())
+            }
+        )
+        .unwrap());
+        assert!(!fired, "mutation `{mutation}` at same address must cancel release");
+        assert!(!held());
+        assert_eq!(m.i32(btn.at() + pointer::STATE).unwrap(), 0, "button pressed latch must reset on `{mutation}`");
+
+        // Restore fields for next iteration.
+        btn.set(button::FRAME, &1i32.to_le_bytes());
+        btn.set(button::INDEX, &3i32.to_le_bytes());
+        btn.set(button::PROVIDER, &0usize.to_le_bytes());
+        btn.set(button::KEY, &0i32.to_le_bytes());
+        btn.set(BUTTON_PROHIBIT_SHOW, &[0]);
+        btn.set(pointer::DISABLED, &[0]);
+        btn.set(element::VISIBLE, &[1]);
+    }
+}
+
+#[test]
+fn scripted_button_press_locks_in_scope_cancels_on_same_address_lifetime_rebind_and_never_redirects_via_current_selection() {
+    if !scripted_clicks::in_child() {
+        return;
+    }
+    let _lock = panels::test_publication_lock();
+    let image = scripted_clicks::hooked_image();
+    let m = image.memory();
+    let manager = Object::new(0x250);
+    let btn = control(m, &manager).string(0x38, "preview_branch");
+    let btn_node = node(&btn);
+    let layout = Object::new(0x90).vector(native::OWNER_LIST, &[btn_node.at() as u64]).vector(native::HIT_LIST, &[btn_node.at() as u64]);
+    let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
+
+    let host_win = scripted_clicks::window(&btn, "preview_branch");
+    let host_id = HostWindowId::from_addr(host_win.at());
+    let scope = |country| ScriptedHostScope::target_country(scripted_clicks::FRA, country);
+    let project = |country, enabled| {
+        scripted_clicks::project(
+            m,
+            &host_win,
+            scope(country),
+            "preview_branch",
+            ScriptedButtonEval::Visible { enabled, appearance: ScriptedButtonAppearance::Frame(SpriteFrame::new(1)) },
+        );
+        GuiPassGuard::enter(m, None)
+    };
+    let guard = project(scripted_clicks::ENG, true);
+    assert!(dispatch(m, 0xdead, &scene, Input::Press, || Ok(())).unwrap());
+    assert!(held());
+
+    drop(guard);
+    let guard = project(scripted_clicks::HAB, true);
+    btn.set(button::DOUBLE_CLICK, &[1]);
+    let double = Object::new(0x80).u32(mouse::DEVICE, mouse::MOUSE).u32(mouse::KIND, mouse::DOUBLE).u32(mouse::BUTTON, 1);
+    assert!(!native_allowed(m, btn.at(), double.at()).unwrap(), "a double click must recheck the held press");
+    assert!(dispatch(m, 0xdead, &scene, Input::Release, || Ok(())).unwrap());
+    assert!(!held());
+    assert_eq!(world_executor().metrics().pending_ordered_inputs, 0);
+    assert!(dispatch(m, 0xdead, &scene, Input::Press, || Ok(())).unwrap());
+    let unrelated_win = Object::new(0x200).u64(scripted::MISSIONS_TARGET_COUNTRY, scripted_clicks::ENG.0);
+    assert_ne!(unrelated_win.at(), host_win.at());
+    assert!(dispatch(m, 0xdead, &scene, Input::Release, || Ok(())).unwrap());
+    drop(guard);
+    scripted_clicks::assert_one_click(scope(scripted_clicks::HAB), "preview_branch");
+    scripted_window_destroyed(host_id);
+    let _guard = project(scripted_clicks::HAB, false);
+    for (device, kind, mouse_button, allowed) in [
+        (0, 1, 0, true),
+        (0, 2, 0, true),
+        (0, 3, 1, true),
+        (0, 4, 2, true),
+        (0, 4, 1, false),
+        (0, mouse::DOUBLE, 1, false),
+        (0, mouse::DOUBLE, 2, true),
+        (1, 0, 0, false),
+    ] {
+        let event = Object::new(0x80).u32(mouse::DEVICE, device).u32(mouse::KIND, kind).u32(mouse::BUTTON, mouse_button);
+        assert_eq!(native_allowed(m, btn.at(), event.at()).unwrap(), allowed);
+        assert_eq!(m.u16(event.at() + native::HANDLED).unwrap() == 0, allowed);
+    }
+    btn.set(button::DOUBLE_CLICK, &[0]);
+    assert!(native_allowed(m, btn.at(), double.at()).unwrap());
+    scripted_window_destroyed(host_id);
 }

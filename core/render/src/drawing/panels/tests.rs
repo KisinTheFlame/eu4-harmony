@@ -1,15 +1,28 @@
 use super::*;
 
+// A panel test may be the first user of Memory::at in the render test
+// process. Supply the full drawing catalogue before any test can initialize
+// the shared address set with an empty list. The startup function only
+// stores the provider pointer, leaving allocation to the first lookup.
+#[cfg(not(miri))]
+extern "C" fn register_test_points_provider() {
+    eu4_harmony_core_native::points::set_fallback_declared(crate::drawing::tests::declared);
+}
+
+#[cfg(not(miri))]
+#[used]
+#[unsafe(link_section = ".CRT$XCU")]
+static REGISTER_TEST_POINTS: extern "C" fn() = register_test_points_provider;
+
 fn navigation() -> Navigation {
     let mut controls = Controls { last: 2, shield: 42, ..Default::default() };
-    let mut ready = [false; 14];
-    for i in [0, 2, 3, 4] {
-        ready[i] = true;
+    let ready = [true; 14];
+    for i in 0..14 {
         controls.roots.pages[i] = i + 100;
         controls.roots.tabs[i] = i + 200;
         controls.close[i] = i + 300;
     }
-    Navigation { controls, ready, player: Tag(1), binding: 7, generation: actions::generation() }
+    Navigation { controls, ready, player: Tag(1), binding: BindingLifetime::new(7), generation: actions::generation() }
 }
 
 #[test]
@@ -18,7 +31,7 @@ fn a_single_publication_can_open_switch_close_and_reopen_the_last_page() {
     let mut selection = nav.controls.selection();
     assert!(nav.resolve(selection, 200).is_none());
     assert!(nav.resolve(selection, 302).is_none());
-    for (button, expected) in [(42, Some(2)), (200, Some(0)), (204, Some(4)), (304, None), (42, Some(4)), (42, None)] {
+    for (button, expected) in [(42, Some(2)), (200, Some(0)), (207, Some(7)), (200, Some(0)), (204, Some(4)), (304, None), (42, Some(4)), (42, None)] {
         let intent = nav.resolve(selection, button).unwrap();
         assert_eq!(intent.before, selection);
         selection = intent.after;
@@ -38,32 +51,277 @@ fn a_missing_page_or_another_pages_close_button_stays_native() {
 }
 
 #[test]
-fn a_loan_can_only_reuse_the_same_players_continuously_hidden_page() {
-    let mut old = navigation();
-    let mut controls = navigation().controls;
-    assert!(old.same_binding(old.player, &controls));
-    assert!(can_inherit(&old, 0, &controls.roots, 4));
-    assert!(!can_inherit(&old, 1 << 4, &controls.roots, 4));
-    assert!(!can_inherit(&old, 0, &controls.roots, 1));
-    controls.roots.selected = Some(4);
-    assert!(!can_inherit(&old, 0, &controls.roots, 4));
-    controls.roots.selected = None;
-    old.controls.roots.selected = Some(4);
-    assert!(!can_inherit(&old, 0, &controls.roots, 4));
-    assert!(!old.same_binding(Tag(2), &controls));
-    controls.roots.pages[4] += 100;
-    assert!(!old.same_binding(old.player, &controls));
-}
-
-#[test]
 fn a_release_after_rebinding_or_an_intervening_open_cannot_reverse_a_toggle() {
     let nav = navigation();
     let mut live = navigation().controls;
     let intent = nav.resolve(live.selection(), live.shield).unwrap();
-    assert!(nav.accepts_release(&live, live.shield, intent));
+    assert!(nav.accepts_release(&live, live.selection(), live.shield, intent));
     live.roots.selected = Some(2);
-    assert!(!nav.accepts_release(&live, live.shield, intent));
+    assert!(!nav.accepts_release(&live, live.selection(), live.shield, intent));
     live.roots.selected = None;
     live.roots.tabs[2] += 1;
-    assert!(!nav.accepts_release(&live, live.shield, intent));
+    assert!(!nav.accepts_release(&live, live.selection(), live.shield, intent));
+}
+const ACTOR: Tag = Tag(0x0100_0001_0041_5246);
+
+fn project_publication() -> PublicationRoot {
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    let root = bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let _pass = GuiPassGuard::enter(&Memory { base: 0 }, None);
+    let sequence = with_active_lease(|lease| lease.sequence()).unwrap();
+    assert_eq!(pass::projected_sequence(), Some(sequence));
+    assert_eq!(pass::projected_root(), Some(root));
+    root
+}
+
+#[test]
+fn discarding_a_frame_keeps_the_projected_sequence_and_root() {
+    let _lock = test_publication_lock();
+    let root = project_publication();
+    let sequence = pass::projected_sequence().unwrap();
+    reset();
+    assert_eq!(pass::projected_sequence(), Some(sequence));
+    assert_eq!(pass::projected_root(), Some(root));
+}
+
+#[test]
+fn device_invalidation_forces_reprojection_of_the_same_root() {
+    let _lock = test_publication_lock();
+    let root = project_publication();
+    let sequence = pass::projected_sequence().unwrap();
+    invalidate_device();
+    assert_eq!(pass::projected_sequence(), None);
+    assert_eq!(pass::projected_root(), Some(root));
+    drop(GuiPassGuard::enter(&Memory { base: 0 }, None));
+    assert_eq!(pass::projected_sequence(), Some(sequence));
+}
+
+#[test]
+fn world_reset_clears_the_projected_sequence_and_root() {
+    let _lock = test_publication_lock();
+    project_publication();
+    on_world_reset();
+    assert_eq!(pass::projected_sequence(), None);
+    assert_eq!(pass::projected_root(), None);
+}
+
+#[test]
+fn only_the_outer_pass_picks_up_a_new_publication_and_world_reset_retires_old_guards() {
+    let _lock = test_publication_lock();
+    let m = Memory { base: 0 };
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    let publish = |n| bus.publish_initial(Revision::new(n), |_| Ok(())).unwrap();
+    let root = publish(1);
+    let first = GuiPassGuard::enter(&m, None);
+    publish(2);
+    reset();
+    {
+        let _nested = GuiPassGuard::enter(&m, None);
+        assert_eq!(with_active_lease(|l| l.root()), Some(root));
+    }
+    assert_eq!(with_active_lease(|l| l.root()), Some(root));
+    drop(first);
+    assert!(with_active_lease(|_| ()).is_none());
+    let old = GuiPassGuard::enter(&m, None);
+    assert_eq!(with_active_lease(|l| l.root().revision), Some(Revision::new(2)));
+    on_world_reset();
+    assert!(with_active_lease(|_| ()).is_none());
+    let _new = GuiPassGuard::enter(&m, None);
+    drop(old);
+    assert_eq!(with_active_lease(|l| l.root().revision), Some(Revision::new(2)));
+}
+
+#[test]
+fn projected_navigation_commits_once_before_leaving_economy_without_a_native_world() {
+    use eu4_harmony_core_native::{
+        hooks::HookFrame,
+        objects::gui::{button, text_renderer::OWNER},
+        test_image::{Image, Object},
+    };
+    extern "C" fn find(root: usize, name: *const std::ffi::c_char, out: &mut usize) -> usize {
+        let name = unsafe { CStr::from_ptr(name) };
+        let offset = match name {
+            n if n == c"player_shield" => 8,
+            n if n == c"tab_economy" => 16,
+            n if n == c"tab_missions" => 24,
+            n if n == c"close_button" => 32,
+            n if n == c"raise_wartaxes" => 40,
+            _ => return 0,
+        };
+        *out = Memory { base: 0 }.ptr(root + offset).unwrap();
+        1
+    }
+    extern "C" fn visit(_: usize, _: usize) {}
+    extern "C" fn value(_: usize) -> f32 {
+        0.75
+    }
+    extern "C" fn open(idler: usize, page: usize) {
+        let m = Memory { base: 0 };
+        let first = m.ptr(idler + FIRST).unwrap();
+        m.write(idler + CURRENT, &(page as u32).to_le_bytes()).unwrap();
+        for i in 0..14 {
+            let p = m.ptr(first + i * 8).unwrap();
+            let root = m.ptr(p + ROOT).unwrap();
+            m.write(root + window::OPEN, &[u8::from(page == i)]).unwrap();
+        }
+        after_visibility(&mut Call::new(&mut HookFrame::new(&[idler, page]), m));
+        assert_eq!(sliders::commit(&m, 0), Ok(Vec::new()));
+    }
+    extern "C" fn toggle(idler: usize) {
+        let m = Memory { base: 0 };
+        let before = selection(&m, idler).unwrap();
+        open(idler, if before.open { 14 } else { before.last });
+        m.write(idler + CURRENT, &(before.last as u32).to_le_bytes()).unwrap();
+    }
+
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    image
+        .u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64)
+        .function(BUTTON.rva(), find as *const ())
+        .function(scene::VISIT.rva(), visit as *const ())
+        .function(TOGGLE_VIEW.rva(), toggle as *const ())
+        .function(OPEN_VIEW.rva(), open as *const ());
+    let button = || Object::new(0x330).u64(0, m.at(classes::BUTTON) as u64).i32(button::FRAME, 1);
+    let root = || {
+        let node = Object::new(0x200);
+        let w = Object::new(0xb00).u64(0, m.at(classes::WINDOW) as u64);
+        node.set(OWNER, &(w.at() + window::GUI).to_le_bytes());
+        w.points_to(window::NODE, node)
+    };
+    let page = || Object::new(0x700).u64(0, m.at(economy::CLASS) as u64);
+    let slider = Object::new(0xd0).points_to(0xc8, Object::new(0x28).u64(0x20, value as *const () as usize as u64));
+    let war = button();
+    let close = button();
+    let mut pages: Vec<_> = (0..14).map(|_| page().points_to(ROOT, root())).collect();
+    pages[0] = page().points_to(ROOT, root().u64(40, war.at() as u64).u64(32, close.at() as u64)).points_to(sliders::COLONIAL_SLIDER, slider);
+    let shield = button();
+    let missions = button();
+    let economy = button();
+    let idler = Object::new(COMMON + 8)
+        .points_to(COMMON, root().u64(16, economy.at() as u64).u64(24, missions.at() as u64))
+        .points_to(TOP, Object::new(TOP_WINDOW + 8).points_to(TOP_WINDOW, root().u64(8, shield.at() as u64)))
+        .vector(FIRST, &pages.iter().map(|p| p.at() as u64).collect::<Vec<_>>());
+    let id = idler.at();
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    bus.publish_initial(Revision::new(1), |b| {
+        let snap = WarTaxesSnapshot {
+            actor: ACTOR,
+            eligible: true,
+            raised: false,
+            frame: SpriteFrame::new(1),
+            main_tooltip: GameText::empty(),
+            delayed_tooltip: GameText::empty(),
+        };
+        b.set_player(PublishedPlayerState { session_sender: ACTOR, actor_country: Some(ACTOR), war_taxes: Some(snap), ..Default::default() })?;
+        Ok(())
+    })
+    .unwrap();
+    let panels = prepare(m, id, 1).unwrap();
+    assert!(panels.0.as_ref().unwrap().navigation.ready.iter().all(|v| *v));
+    {
+        let _guard = enter(m, id, &panels).unwrap();
+        for b in [&shield, &war, &missions, &economy, &close] {
+            let action = resolve(id, b.at()).unwrap();
+            let credential = action.credential(m, DisplayedObjectId::from_addr(b.at())).unwrap();
+            assert!(action.still_bound(m, b.at(), &credential).unwrap());
+            action.apply(m, id, credential.press_stamp).unwrap();
+        }
+        assert_eq!(selection(m, id).unwrap().selected(), None);
+        assert_eq!(bus.metrics().pending_ordered_inputs, 7);
+    }
+    let replay = actions::replay(m);
+    assert!(replay.attempted && !replay.lost_navigation);
+    assert_eq!(bus.metrics().pending_ordered_inputs, 7);
+    let mut frame = HookFrame::new(&[id]);
+    let mut call = Call::new(&mut frame, *m);
+    after_visibility(&mut call);
+    let root = m.ptr(pages[0].at() + ROOT).unwrap();
+    m.write(root + window::OPEN, &[1]).unwrap();
+    after_visibility(&mut call);
+    after_visibility(&mut call);
+    assert_eq!(bus.metrics().pending_ordered_inputs, 8);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("missing navigation inputs") };
+    let reports = task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect();
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+    let inputs: Vec<_> = task.inputs.into_iter().map(|i| i.payload).collect();
+    for i in [2, 5] {
+        assert!(matches!(inputs[i], InputPayload::Command { command: OrderedCommand::ColonialMaintenance { actor: ACTOR, .. }, .. }));
+    }
+    for (i, selected) in [(0, Some(0)), (3, Some(7)), (4, Some(0)), (6, None), (7, Some(0))] {
+        let InputPayload::EconomyPreview(p) = &inputs[i] else { panic!("missing visibility input") };
+        assert_eq!(p.selected_page.map(CountryPageIndex::as_usize), selected);
+        assert_eq!(p.any_country_page_open, selected.is_some());
+        assert_eq!(
+            p.action,
+            if i == 0 || i == 4 { EconomyPricingAction::SeedFromCountrySettings { actor: ACTOR } } else { EconomyPricingAction::VisibilityOnly }
+        );
+    }
+    assert!(matches!(inputs[1], InputPayload::Command { command: OrderedCommand::WarTaxes { actor: ACTOR, .. }, .. }));
+    assert!(bus.metrics().unread_events > 0);
+    drop(GuiPassGuard::enter(m, None));
+    assert_eq!(bus.metrics().occupied_event_slots, 0);
+}
+
+// The selected game paths and native trampolines are process-wide.
+#[cfg(feature = "dev")]
+#[test]
+fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
+    use eu4_harmony_core_native::{hooks::HookFrame, points::Action as Operation, test_image::Image};
+    const CHILD: &str = "EU4_HARMONY_GUI_REFERENCE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{output:?}");
+        return;
+    }
+    extern "C" fn original() -> usize {
+        4321
+    }
+    let _lock = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    eu4_harmony_core_native::memory::set_memory(*m);
+    speed_up::init(&[&[&SPEED_UP]], &["all".into()], &[]).unwrap();
+    assert!(speed_up::game_path(&SPEED_UP));
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
+    bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let mut replacements = 0;
+    let mut observed = 0;
+    let other = actions::points()
+        .into_iter()
+        .filter(|p| p.what == "toggle war taxes")
+        .chain(crate::drawing::tooltip::points().into_iter().filter(|p| matches!(p.action, Operation::Replace { .. })));
+    for point in points().into_iter().chain(other) {
+        match point.action {
+            Operation::Replace { with, original: slot } => {
+                slot.store(original as *const () as usize, Ordering::Release);
+                assert_eq!(m.call(with, &[0; 6]), Ok(4321), "{}", point.what);
+                replacements += 1;
+            }
+            Operation::Observe { before, after, .. } => {
+                for handler in before.into_iter().chain(after) {
+                    handler(&mut Call::new(&mut HookFrame::new(&[0, 0]), *m));
+                    observed += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(replacements, 16);
+    assert_eq!(observed, 7);
+    assert_eq!(scripted_window_replacements(), 0);
+    assert_eq!(war_taxes_projection_replacements(), 0);
+    assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+    assert_eq!(bus.metrics().tracked_demands, 0);
 }

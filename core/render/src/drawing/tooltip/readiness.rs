@@ -1,5 +1,7 @@
 //! Check the exact objects that the tooltip editor and the composed text
-//! node will use. Never call a provider or ask a font to load missing data.
+//! node will use. Never call a provider or ask a font to load missing data,
+//! and never release unvalidated `@TAG` flags, lazy icons (0xa3/0xa4), or unsafe
+//! line-wraps to native composition during lock-free L1 turns.
 use super::{TOOLTIPS_WINDOW, WINDOW_GUI};
 use crate::drawing::resources::{self, Readiness};
 use eu4_harmony_core_base::Result;
@@ -12,7 +14,7 @@ use eu4_harmony_core_native::{
     },
     points::{GameFunction, Point},
 };
-use eu4_harmony_core_text::unicode::caption_font;
+use eu4_harmony_core_text::unicode::{caption_font, caption_glyphs, prepare_glyph, CaptionGlyph, GlyphRequest};
 
 pub(super) const OWNER: usize = 0x1d83788;
 pub(super) const CACHED_TEXT: usize = 0x30;
@@ -41,7 +43,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(HOLDER, 0x90, 0x15a15a0, "hide a tooltip"),
         Point::keep(0x15a1580, "c6 81 c5 00 00 00 01 48 8b 89 d0 00 00 00 48 8b 01 48 ff 60 60", "show and activate the tooltip node")
             .uses(&[element::VISIBLE, WINDOW_GUI]),
-        // The caption points already check TextTexture slots +0x60 and +0x70.
         Point::keep(TextTexture::ACTIVATE, "48 89 5c 24 08 57 48 83 ec 70 48 8b d9 48 8b 01 ff 50 70", "check the previous active state before showing text"),
         Point::keep(0x1148230, "0f b6 81 20 01 00 00 c3", "return the node's active byte").uses(&[TextTexture::ACTIVE]),
         Point::keep(0x14160ae, "49 8b 84 24 44 01 00 00 48 89 44 24 38 66 44 89 7c 24 30 41 0f b7 84 24 40 01 00 00 66 89 44 24 28",
@@ -96,15 +97,11 @@ pub(super) fn holder(m: &Memory, owner: usize) -> Result<Option<usize>> {
     if holder == 0 || m.ptr(holder)? != m.at(HOLDER) || m.u8(holder + element::DEAD)? != 0 {
         return Ok(None);
     }
-    // The owner clears the node's hit target at 0x1414de9. Follow the
-    // holder's forward pointer, which both Show and Hide use.
     let node = m.ptr(holder + WINDOW_GUI)?;
     Ok((node != 0 && m.ptr(node)? == m.at(TextTexture::CLASS)).then_some(holder))
 }
 
 pub(super) fn font(m: &Memory, holder: usize) -> Result<Option<usize>> {
-    // 0x1415bf0 looks up the editor's font by name but sets the color
-    // through the cached font. A miss can log and substitute another font.
     let graphics = m.ptr(holder + GRAPHICS)?;
     let font = m.ptr(holder + FONT)?;
     if graphics == 0 || font == 0 || m.ptr(font)? != m.at(BitmapFont::GAME_CLASS) || caption_font(m, graphics, holder + FONT_NAME)? != Some(font) {
@@ -126,9 +123,6 @@ pub(super) fn check(m: &Memory, holder: usize, text: &[u8], cached_owner: Option
         let graphics = m.ptr(holder + GRAPHICS)?;
         Ok(m.ptr(node + TextTexture::GRAPHICS)? == graphics && caption_font(m, graphics, node + TextTexture::FONT_NAME)? == Some(font))
     };
-    // 0x1415d54 compares the complete selected bytes, before wrapping.
-    // Equality skips the editor. Show still runs, but an active node
-    // keeps its pixels without resolving even one inline resource.
     if let Some(owner) = cached_owner {
         if active
             && !text.is_empty()
@@ -145,8 +139,6 @@ pub(super) fn check(m: &Memory, holder: usize, text: &[u8], cached_owner: Option
             return Ok(Readiness::Ready);
         }
     }
-    // Even when 0x1415bf0 skips layout for unchanged text, showing the
-    // holder can rebuild its previous texture from the saved node fields.
     let hidden = if !active && m.u8(node + TextTexture::RECOMPOSE)? != 0 {
         if !saved_font()? {
             return Ok(Readiness::Native);
@@ -162,18 +154,160 @@ pub(super) fn check(m: &Memory, holder: usize, text: &[u8], cached_owner: Option
     Ok(resources)
 }
 
-/// The editor (0x1537480) accepts the line up to LF if it fits. Otherwise,
-/// if the first word fits, 0x1539820 picks a space to replace with LF.
-/// Thus every possible next line starts with another complete word. Only
-/// the long-word path uses 0x1537210's count directly: a character boundary
-/// can still split @ENG or make a color marker consume the inserted LF.
+/// Three-byte inline country flag tag (`@TAG`) scanned from formatted tooltip
+/// bytes during GUI-local layout preparation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InlineFlagTag([u8; 3]);
+
+impl InlineFlagTag {
+    pub const fn new(bytes: [u8; 3]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 3] {
+        &self.0
+    }
+}
+
+/// Inline flag tags, explicit line count, and distinct multibyte Unicode
+/// scalar count extracted from selected tooltip bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TooltipLayoutTokens {
+    pub flag_tags: Vec<InlineFlagTag>,
+    pub line_count: usize,
+    pub unicode_scalars: usize,
+}
+
+/// Summary of GUI-local glyph, flag, and line-layout preparation performed
+/// directly from a single published hover evaluation when [`check`] returned
+/// [`Readiness::Native`] or [`Readiness::Pending`], without re-invoking any
+/// native world provider.
+///
+/// `ready_to_compose` becomes `true` *only* when every glyph reached
+/// [`CaptionGlyph::Ready`] *and* a post-preparation [`check`] confirms that
+/// formatting, hidden `RECOMPOSE`, inline `@TAG` flag atlas readiness
+/// (`flags::caption_flag_ready`), absence of lazy-loaded sprite icons (0xa3/0xa4),
+/// and [`wraps_safely`] line-wrapping all pass. Otherwise the GUI retains its
+/// previous pixels and retries local preparation from the *same* stored
+/// published strings on a subsequent frame without ever letting lock-free L1
+/// composition reach `CountryManager` / `CWorld` or bake missing glyphs into
+/// `CACHED_TEXT`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalTooltipPreparation {
+    pub unicode_scalars: usize,
+    pub missing_glyphs: usize,
+    pub ready_glyphs: usize,
+    pub flag_tags: Vec<InlineFlagTag>,
+    pub line_count: usize,
+    pub ready_to_compose: bool,
+}
+
+/// Extracts inline `@TAG` three-byte flag references, explicit line breaks, and
+/// distinct multibyte Unicode scalar count from `text` so local layout
+/// preparation inspects the exact selected bytes (including simultaneously due
+/// main and delayed strings on first show).
+pub fn scan_local_layout_tokens(text: &[u8]) -> TooltipLayoutTokens {
+    let mut flags = Vec::new();
+    let mut lines = 1usize;
+    let mut rest = text;
+    while let Some((&first, tail)) = rest.split_first() {
+        if first == b'\n' {
+            lines += 1;
+            rest = tail;
+        } else if first == COLOR {
+            rest = tail.get(1..).unwrap_or(&[]);
+        } else if first == b'@' {
+            if let Some((tag, after_tag)) = tail.split_first_chunk::<3>() {
+                if tag.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+                    let wrapped = InlineFlagTag::new(*tag);
+                    if !flags.contains(&wrapped) {
+                        flags.push(wrapped);
+                    }
+                    rest = after_tag;
+                    continue;
+                }
+            }
+            rest = tail;
+        } else {
+            let step = game_text::len_at(rest, 0).max(1);
+            rest = rest.get(step..).unwrap_or(&[]);
+        }
+    }
+    let mut distinct_scalars: Vec<char> = Vec::new();
+    for (c, span) in game_text::chars(text) {
+        if span.len() > 1 && !distinct_scalars.contains(&c) {
+            distinct_scalars.push(c);
+        }
+    }
+    TooltipLayoutTokens { flag_tags: flags, line_count: lines, unicode_scalars: distinct_scalars.len() }
+}
+
+/// Advances missing Unicode glyph preparation on the GUI from the *same*
+/// published hover result and re-verifies full L1 composition safety via
+/// [`check`] (`FORMATTING`, `RECOMPOSE`, `flags::caption_flag_ready` for every
+/// `@TAG`, no lazy 0xa3/0xa4 sprite loads, and [`wraps_safely`]).
+pub(super) fn prepare_local_from_result(m: &Memory, holder: usize, text: &[u8]) -> Result<Option<LocalTooltipPreparation>> {
+    if text.len() > EDITOR_LIMIT {
+        return Ok(None);
+    }
+    let node = m.ptr(holder + WINDOW_GUI)?;
+    if node == 0 || m.u8(node + TextTexture::FORMATTING)? == 0 {
+        return Ok(None);
+    }
+    let Some(font_addr) = font(m, holder)? else { return Ok(None) };
+    let editor_width = i32::from(m.u16(holder + WIDTH)?) - 3 * i32::from(m.u16(holder + PADDING)?);
+    if editor_width <= 0 {
+        return Ok(None);
+    }
+
+    let tokens = scan_local_layout_tokens(text);
+    let mut missing: Vec<GlyphRequest> = Vec::new();
+    let scalars = game_text::chars(text).filter_map(|(c, span)| (span.len() > 1).then_some(c));
+    let _ = caption_glyphs(font_addr, scalars, |req| {
+        if !missing.contains(&req) {
+            missing.push(req);
+        }
+    });
+
+    let mut ready_glyphs = 0usize;
+    if !crate::d3d9::stream::full() {
+        for &req in &missing {
+            if crate::d3d9::stream::full() {
+                break;
+            }
+            match prepare_glyph(req, crate::d3d9::stream::full) {
+                CaptionGlyph::Ready => {
+                    ready_glyphs += 1;
+                }
+                CaptionGlyph::Busy => break,
+                CaptionGlyph::Missing | CaptionGlyph::Unsupported | CaptionGlyph::InvalidFont => {}
+            }
+        }
+    }
+
+    // Re-run the complete `check` gate (`resources::tooltip` + `wraps_safely`)
+    // before certifying `ready_to_compose`: only if all glyphs are resident,
+    // all `@TAG` atlas pages pass `flags::caption_flag_ready`, no lazy 0xa3/0xa4
+    // sprite icon or unresolved color can run, and `wraps_safely` succeeds may
+    // lock-free composition proceed!
+    let all_glyphs_ready = ready_glyphs == missing.len();
+    let ready_to_compose = all_glyphs_ready && check(m, holder, text, None)?.ready();
+
+    Ok(Some(LocalTooltipPreparation {
+        unicode_scalars: tokens.unicode_scalars,
+        missing_glyphs: missing.len(),
+        ready_glyphs,
+        flag_tags: tokens.flag_tags,
+        line_count: tokens.line_count,
+        ready_to_compose,
+    }))
+}
+
 fn wraps_safely(m: &Memory, holder: usize, font: usize, text: &[u8]) -> Result<bool> {
     let length = text.len();
     if length > EDITOR_LIMIT {
         return Ok(false);
     }
-    // Even on a plain line, 0x153753a divides by the editor width and
-    // 0x1537210 needs a positive width after reserving the O.
     let width = i32::from(m.u16(holder + WIDTH)?) - 3 * i32::from(m.u16(holder + PADDING)?);
     let reserve = MEASURE.call(m, [font, c"O".as_ptr() as usize, 1, 1])? as i32;
     if reserve < 0 || width <= reserve {
@@ -182,9 +316,6 @@ fn wraps_safely(m: &Memory, holder: usize, font: usize, text: &[u8]) -> Result<b
     if !text.contains(&b'@') && !(text.contains(&COLOR) && game_text::chars(text).any(|(c, _)| c == '§')) {
         return Ok(true);
     }
-    // Only validated text reaches the width loop. It skips colors, reads
-    // resident glyphs and kerning, and adds the fixed flag advance without
-    // looking up a country. The Unicode glyph hook needs a trailing NUL.
     let mut buffer = Vec::with_capacity(length + 1);
     buffer.extend_from_slice(text);
     buffer.push(0);
@@ -201,9 +332,6 @@ fn wraps_safely(m: &Memory, holder: usize, font: usize, text: &[u8]) -> Result<b
         if measured <= width - reserve {
             continue;
         }
-        // Keep flags and short words on the full pass. For a long run
-        // (e.g. Chinese with colored numbers), accept one native hard
-        // wrap between complete tokens when the rest of the word fits.
         if word.len() <= game_string::INLINE || word.contains(&b'@') {
             return Ok(false);
         }
@@ -226,10 +354,6 @@ fn wraps_safely(m: &Memory, holder: usize, font: usize, text: &[u8]) -> Result<b
     Ok(true)
 }
 
-/// The hooked 0x1537210 only reads these three editor fields and the
-/// string. It probes byte counts against the complete remaining text,
-/// then the Unicode module backs up to an allowed break. Keep the NUL
-/// after that text even when the width loop stops inside a character.
 fn fitted(m: &Memory, font: usize, width: u16, rest: &[u8]) -> Result<usize> {
     let len = rest.len() - 1;
     debug_assert!(len > game_string::INLINE && rest[len] == 0);
@@ -260,7 +384,6 @@ mod tests {
         image
     }
 
-    // Simulate a font with two-unit glyphs, including multibyte characters.
     unsafe extern "C" fn width(_: usize, text: *const u8, len: usize, formatting: usize) -> i32 {
         let mut bytes = unsafe { std::slice::from_raw_parts(text, len + 1) };
         if formatting != 1 || !matches!(bytes[len], 0 | b' ' | b'\n') {
@@ -461,6 +584,30 @@ mod tests {
             holder.set(FONT_NAME, b"vic_18");
             holder.set(element::DEAD, &[1]);
             assert_eq!(super::holder(m, owner.at()).unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn local_preparation_blocks_unready_flags_or_icons_on_l1_and_allows_safe_ascii_simultaneous_first_show() {
+        with_tooltip(|m, _owner, holder, _node, _page| {
+            // 1. Simultaneously due main + delayed text containing unready `@FRA` / `@ENG` or a sprite
+            //    MUST NOT set `ready_to_compose = true` when no published `flags::Snapshot` certifies
+            //    the atlas (blocking L1 native composition from reaching `CountryManager` / `CWorld`)!
+            for text in [b"@FRA".as_slice(), b"\xa3mil\xa3", b"\xa4"] {
+                assert!(!prepare_local_from_result(m, holder.at(), text).unwrap().unwrap().ready_to_compose);
+            }
+            let with_flags_and_icon = game_text::from_str("法兰西@FRA\nShortcut: G\n--------------\nCost: 50 £mil£ with @ENG");
+            let blocked_prep = prepare_local_from_result(m, holder.at(), &with_flags_and_icon).unwrap().unwrap();
+            assert_eq!(blocked_prep.flag_tags, vec![InlineFlagTag::new(*b"FRA"), InlineFlagTag::new(*b"ENG")]);
+            assert_eq!(blocked_prep.line_count, 4);
+            assert_eq!(blocked_prep.unicode_scalars, 3);
+            assert!(!blocked_prep.ready_to_compose, "unready flag or sprite must block L1 composition");
+
+            // 2. Simultaneously due main (with shortcut) + delayed ASCII text passes `check` and `wraps_safely`!
+            let safe_first_show = game_text::from_str("Raise War Taxes\nShortcut: G\n--------------\nLasts for 2 years");
+            let ready_prep = prepare_local_from_result(m, holder.at(), &safe_first_show).unwrap().unwrap();
+            assert_eq!(ready_prep.line_count, 4);
+            assert!(ready_prep.ready_to_compose);
         });
     }
 }

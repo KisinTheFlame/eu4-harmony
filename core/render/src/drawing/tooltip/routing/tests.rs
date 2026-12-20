@@ -1,0 +1,206 @@
+use super::*;
+use eu4_harmony_core_native::{objects::gui::window, test_image::Object};
+
+const FRA: Tag = Tag(0x0100_0001_0041_5246);
+
+fn install() {
+    let bus = world_executor();
+    bus.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+}
+
+fn text(main: &str, delayed: &str) -> HoverRouteOutcome {
+    HoverRouteOutcome::Resolved(HoverContent::with_flags(
+        GameText::from_bytes(main).unwrap(),
+        GameText::from_bytes(delayed).unwrap(),
+        HoverFlags::from_raw([0, 1, 1, 0]),
+    ))
+}
+
+fn aggregate() -> Object {
+    Object::new(published::POSITION + 8).string(0, "old").string(game_string::OBJECT, "stale")
+}
+
+extern "C" fn name(gui: usize) -> usize {
+    gui + 8
+}
+extern "C" fn find_button(window: usize, _: usize) -> usize {
+    Memory { base: 0 }.ptr(window + 0x10).unwrap()
+}
+extern "C" fn noop(_: usize) -> usize {
+    0
+}
+extern "C" fn set(_: usize, _: usize) -> usize {
+    0
+}
+
+fn host(button: &Object, host_name: &str) -> Object {
+    let def =
+        Object::new(0x300).points_to(scripted::DEF_BUTTONS_DATA, Object::new(game_string::OBJECT).string(0, "preview")).i32(scripted::DEF_BUTTONS_COUNT, 1);
+    Object::new(0x110)
+        .points_to(0, Object::new(0x80).u64(scripted::WIN_FIND_BUTTON_SLOT, find_button as *const () as u64))
+        .u64(0x10, button.at() as u64)
+        .points_to(window::GUI, Object::new(0xb0).u64(element::NAME, name as *const () as u64))
+        .string(window::GUI + 8, host_name)
+        .u8(window::OPEN, 1)
+        .points_to(scripted::WINDOW_DEFINITION, def)
+}
+
+fn disabled_button() -> Object {
+    let vtable = Object::new(0x310)
+        .u64(scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, noop as *const () as u64)
+        .u64(scripted::CTRL_SHOW_SLOT, noop as *const () as u64)
+        .u64(scripted::CTRL_ENABLE_SLOT, set as *const () as u64)
+        .u64(scripted::CTRL_SET_FRAME_SLOT, set as *const () as u64)
+        .u64(element::NAME, name as *const () as u64);
+    Object::new(0x2a0).points_to(0, vtable).string(8, "preview").u8(element::VISIBLE, 1).u8(0x289, 1)
+}
+
+fn project(build: &mut CheckedOutBuild, demands: Vec<DemandQuery>) {
+    for query in demands {
+        let eval = ScriptedWindowTreeEval {
+            buttons: vec![NamedButtonEval {
+                name: ScriptedControlName::try_from_str("preview").unwrap(),
+                eval: ScriptedButtonEval::Visible { enabled: false, appearance: ScriptedButtonAppearance::Frame(SpriteFrame::new(1)) },
+            }],
+            ..Default::default()
+        };
+        build.builder().insert_demand(query.key, query.intent, query.binding, ResolvedDemand::CustomGuiWindow(eval)).unwrap();
+    }
+}
+
+fn answer(outcome: HoverRouteOutcome) -> OrderedHoverInput {
+    let bus = world_executor();
+    assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!("expected an ordered hover") };
+    let item = task.inputs.pop().unwrap();
+    let InputPayload::HoverScript(hover) = item.payload else { panic!("expected a hover") };
+    project(&mut task.build, task.demands);
+    let report = OrderedInputReport::HoverEvaluated { ticket: item.ticket, target: hover.target, intent: hover.intent, binding: hover.binding, outcome };
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: vec![report], ..Default::default() });
+    hover
+}
+
+#[test]
+fn only_confirmed_hits_submit_the_first_state_scope_and_native_keeps_its_shortcut_step() {
+    let _lock = panels::test_publication_lock();
+    install();
+    let m = &Memory { base: 0 };
+    let bus = world_executor();
+    let button = disabled_button();
+    let window = host(&button, "state_window");
+    let host = HostWindowId::from_addr(window.at());
+    let hit = DisplayedObjectId::from_addr(button.at());
+    let scope = ScriptedHostScope::province(FRA, ScriptedProvince::some(183));
+    let out = aggregate();
+    let before = scripted::scripted_window_replacements();
+    assert!(!window_hover(m, host, out.at(), DisplayedObjectId::from_addr(123), scope, false).unwrap());
+    assert_eq!(scripted::scripted_window_replacements(), before);
+    assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+    for _ in 0..2 {
+        begin_pass(hit);
+        assert!(!window_hover(m, host, out.at(), hit, scope, true).unwrap());
+        assert!(!window_hover(m, host, out.at(), hit, ScriptedHostScope::player(FRA), true).unwrap());
+        assert!(!player_hover(m, out.at(), hit).unwrap());
+    }
+    assert_eq!(scripted::scripted_window_replacements(), before + 6);
+    let hover = answer(text("Province", "Effect"));
+    assert_eq!(hover.route, HoverRoute::StateWindow);
+    assert_eq!(hover.scope, DemandScope::HostWindow { host_window: ContentKey::new("state_window").unwrap(), scope });
+    assert!(bus.metrics().pickup_pinned);
+    begin_pass(hit);
+    assert!(window_hover(m, host, out.at(), hit, scope, true).unwrap());
+    assert!(!bus.metrics().pickup_pinned);
+    assert_eq!(game_string::read(m, out.at()).unwrap(), b"Province");
+    assert_eq!(game_string::read(m, out.at() + game_string::OBJECT).unwrap(), b"Effect");
+    assert_eq!(m.bytes(out.at() + published::FLAGS, 4).unwrap(), [0, 1, 1, 0]);
+    assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+
+    begin_pass(hit);
+    assert!(!player_hover(m, out.at(), hit).unwrap());
+    let fallback = answer(text("Player", ""));
+    assert_eq!(fallback.route, HoverRoute::PlayerFallbackOnly);
+    assert!(fallback.target.get() > hover.target.get());
+    begin_pass(hit);
+    assert!(player_hover(m, out.at(), hit).unwrap());
+    assert_eq!(game_string::read(m, out.at()).unwrap(), b"Player");
+    assert!(game_string::read(m, out.at() + game_string::OBJECT).unwrap().is_empty());
+}
+
+#[test]
+fn disabled_topbar_button_uses_one_ticket_across_l1_and_native_and_releases_on_destruction() {
+    let _lock = panels::test_publication_lock();
+    install();
+    let bus = world_executor();
+    let m = &Memory { base: 0 };
+    let button = disabled_button();
+    let window = host(&button, "topbar");
+    let host = HostWindowId::from_addr(window.at());
+    let hit = DisplayedObjectId::from_addr(button.at());
+    let out = aggregate();
+    {
+        let _pass = GuiPassGuard::enter(m, None);
+        scripted::refresh(m, host, ScriptedHostScope::player(FRA));
+    }
+    assert_eq!(bus.metrics().tracked_demands, 1);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected window projection") };
+    project(&mut task.build, task.queries);
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    {
+        let _pass = GuiPassGuard::enter(m, None);
+        let bound = scripted::bound_scripted_control(hit).unwrap();
+        assert!(bound.visible && !bound.eligible);
+        assert_eq!(snapshot_hover(m, hit).unwrap(), SnapshotHover::Pending);
+        begin_pass(hit);
+        assert!(!player_hover(m, out.at(), hit).unwrap());
+    }
+    let first = answer(text("Disabled", "Reason"));
+    assert_eq!(first.route, HoverRoute::PlayerFallbackOnly);
+    assert!(!first.binding.is_none());
+    {
+        let _pass = GuiPassGuard::enter(m, None);
+        let SnapshotHover::Ready(content) = snapshot_hover(m, hit).unwrap() else { panic!("expected a completed answer") };
+        assert_eq!(content.main, b"Disabled");
+        assert_eq!(content.delayed, b"Reason");
+        begin_pass(hit);
+        assert!(player_hover(m, out.at(), hit).unwrap());
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        begin_pass(DisplayedObjectId::NONE);
+        assert_eq!(snapshot_hover(m, hit).unwrap(), SnapshotHover::Pending);
+    }
+    let second = answer(HoverRouteOutcome::Unhandled);
+    assert!(second.target.get() > first.target.get());
+    assert!(bus.metrics().pickup_pinned);
+    scripted::scripted_control_destroyed(hit);
+    assert!(!bus.metrics().pickup_pinned);
+    scripted::scripted_window_destroyed(host);
+}
+
+#[test]
+fn empty_answers_clear_both_native_strings_but_only_a_shortcut_keeps_them_visible_on_l1() {
+    let m = &Memory { base: 0 };
+    let out = aggregate();
+    assert!(!write_answer(m, out.at(), Some(HoverRouteOutcome::Unhandled), true).unwrap());
+    assert!(!write_answer(m, out.at(), Some(HoverRouteOutcome::TerminatedClaimedEmpty), false).unwrap());
+    assert_eq!(game_string::read(m, out.at()).unwrap(), b"old");
+    assert!(write_answer(m, out.at(), Some(HoverRouteOutcome::TerminatedClaimedEmpty), true).unwrap());
+    assert!(game_string::read(m, out.at()).unwrap().is_empty());
+    assert!(game_string::read(m, out.at() + game_string::OBJECT).unwrap().is_empty());
+    assert_eq!(m.bytes(out.at() + published::FLAGS, 4).unwrap(), HoverFlags::DEFAULT.to_raw());
+    for shortcut in ["", "G"] {
+        let button = Object::new(0x2a0)
+            .u64(0, classes::BUTTON as u64)
+            .points_to(button::DEFINITION, Object::new(button::SHORTCUT + 32).string(button::SHORTCUT, shortcut));
+        let hit = DisplayedObjectId::from_addr(button.at());
+        for answer in [HoverRouteOutcome::Unhandled, HoverRouteOutcome::TerminatedClaimedEmpty] {
+            let result = settled(m, hit, Some(answer)).unwrap();
+            if shortcut.is_empty() {
+                assert_eq!(result, SnapshotHover::Dismiss);
+            } else {
+                assert_eq!(result, SnapshotHover::Ready(tooltip(HoverContent::empty())));
+            }
+        }
+    }
+}

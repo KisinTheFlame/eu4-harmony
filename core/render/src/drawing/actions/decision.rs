@@ -1,6 +1,6 @@
 //! The view makes a row once and can leave it in place across many days.
 //! Its country's current random seed is then the wrong seed for this order.
-use super::{queue, sending, Binding, Listener, Source};
+use super::{queue, sending, Binding, Receiver, Source};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
@@ -106,7 +106,7 @@ impl CountryScope {
 
 struct Order {
     binding: Binding,
-    listener: Option<Listener>,
+    receiver: Option<Receiver>,
     key: Vec<u8>,
     scope: CountryScope,
 }
@@ -128,7 +128,7 @@ fn begin(call: &mut Call) {
 }
 
 // The constructor takes this path only for select_button. The other
-// listeners on a decision row toggle its notice or handle the info icon.
+// receivers on a decision row toggle its notice or handle the info icon.
 mid_hook! {
     SELECT(ctx) -> Check = 0x1062b3f => {
         ctx.rdx = ctx.rdi + ROW_SCOPE;
@@ -168,7 +168,7 @@ fn built(call: &mut Call) {
                     log!("drawing: GUI decision owner={owner:x} binding={:?}", binding.binding);
                 }
             }
-            Arc::get_mut(&mut binding).unwrap().listener = Some(Listener::publish(owner, queue::Order::Decision(binding.binding)));
+            Arc::get_mut(&mut binding).unwrap().receiver = Some(Receiver::publish(owner, queue::Order::Decision(binding.binding)));
         }
         rows.entries.insert(row, binding);
     }
@@ -208,7 +208,7 @@ fn read_row(m: &Memory, row: usize) -> Result<Option<Order>> {
     if key.is_empty() || key.contains(&0) {
         return Ok(None);
     }
-    Ok(Some(Order { binding: Binding::new(), listener: None, key, scope }))
+    Ok(Some(Order { binding: Binding::new(), receiver: None, key, scope }))
 }
 
 replace_hook! {
@@ -217,13 +217,13 @@ replace_hook! {
     }
 }
 
-/// The callback identifies one still-bound row. The tooltip can use the
+/// The receiver identifies one still-bound row. The tooltip can use the
 /// random cursors without changing the seed copied by the command.
 pub(super) fn lookup(row: usize) -> Result<Option<Decision>> {
     let decision = ROWS.lock().unwrap().lookup(row);
     #[cfg(feature = "dev")]
     if let Some(Decision(order)) = &decision {
-        // Compare with the exact inputs the original listener would use
+        // Compare with the exact inputs the original receiver would use
         // after a hover or list update. Never pass the row to submit.
         let bound = order.upgrade().ok_or("decision row retired before comparison")?;
         let current = read_row(&eu4_harmony_core_native::hooked_memory(), row)?;
@@ -266,7 +266,7 @@ impl Decision {
 
     fn send(self, m: &Memory, queued: bool, changing: impl FnOnce()) -> Result<()> {
         let order = self.0.upgrade().ok_or("decision row retired")?;
-        if order.listener.as_ref().is_some_and(|button| !button.current()) {
+        if order.receiver.as_ref().is_some_and(|button| !button.current()) {
             return Err("decision row rebound".into());
         }
         if !queued && super::queue::pending_decision(order.binding) {
@@ -414,6 +414,7 @@ mod tests {
 
     #[test]
     fn deferred_decisions_use_the_original_binding_and_validate_in_command_order() {
+        let _guard = crate::drawing::panels::test_publication_lock();
         register_checked(&crate::drawing::tests::declared());
         let world = Object::new(World::CLEARING + 1).u64(World::PLAYER, TAG).u64(World::MAP_MANAGER, 1);
         let definition = Object::new(ALLOW + 1).u8(ALLOW, 1);
@@ -430,11 +431,11 @@ mod tests {
         let row = entry();
         let rebind = || {
             let mut order = bind(m, row.at()).unwrap().unwrap();
-            Arc::get_mut(&mut order).unwrap().listener = Some(Listener::publish(55, queue::Order::Decision(order.binding)));
+            Arc::get_mut(&mut order).unwrap().receiver = Some(Receiver::publish(55, queue::Order::Decision(order.binding)));
             ROWS.lock().unwrap().entries.insert(row.at(), order);
         };
         let bound = |owner| {
-            let queue::Order::Decision(binding) = crate::drawing::actions::published(owner)?.order else { return None };
+            let queue::Target::Native(queue::Order::Decision(binding)) = crate::drawing::actions::published(owner)?.target else { return None };
             Some(binding)
         };
         rebind();

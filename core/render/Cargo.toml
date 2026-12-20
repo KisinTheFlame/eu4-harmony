@@ -41,6 +41,8 @@ eu4-harmony-core-native = { path = "../native", features = ["testing"] }
 
 [features]
 dev = ["eu4-harmony-core-native/dev", "eu4-harmony-core-world/dev"]
+# Interface tests enable this to share the publication lock.
+testing = []
 
 [lints]
 workspace = true

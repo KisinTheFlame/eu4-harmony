@@ -1,0 +1,250 @@
+//! A nested native call shares the publication of the enclosing GUI pass.
+//! A world reset retires its depth as well, so an older guard cannot release a
+//! new pass's lease when the native stack unwinds.
+use super::{actions, economy, scripted, sliders, types::*, SPEED_UP};
+use crate::drawing::{self, tooltip};
+use eu4_harmony_core_native::{memory::Memory, speed_up};
+#[cfg(any(test, feature = "testing"))]
+use std::sync::Mutex;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+pub fn next_input_serial() -> InputSerial {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    InputSerial::new(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+pub fn next_intent_serial() -> IntentSerial {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    IntentSerial::new(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+thread_local! {
+    static ACTIVE_LEASE: RefCell<Option<Rc<PublicationLease<'static>>>> = const { RefCell::new(None) };
+    static DEPTH: Cell<usize> = const { Cell::new(0) };
+    static PASS_DRAINED: Cell<bool> = const { Cell::new(false) };
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+    static LAST_PROJECTED_SEQ: Cell<Option<PublicationSeq>> = const { Cell::new(None) };
+    static LAST_PROJECTED_ROOT: Cell<Option<PublicationRoot>> = const { Cell::new(None) };
+    static LAST_PROJECTED_IDLER: Cell<usize> = const { Cell::new(0) };
+    static LAST_KNOWN_IDLER: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    static TEST_MAIN: Cell<bool> = const { Cell::new(false) };
+    pub(super) static TEST_WITHOUT_PRESENTATION: Cell<bool> = const { Cell::new(false) };
+}
+
+#[inline]
+fn test_main() -> bool {
+    #[cfg(any(test, feature = "testing"))]
+    {
+        TEST_MAIN.get()
+    }
+    #[cfg(not(any(test, feature = "testing")))]
+    {
+        false
+    }
+}
+
+fn owns_presentation() -> bool {
+    #[cfg(any(test, feature = "testing"))]
+    if TEST_WITHOUT_PRESENTATION.get() {
+        return false;
+    }
+    drawing::main_owns_presentation() || test_main()
+}
+
+pub(super) fn idler() -> usize {
+    LAST_KNOWN_IDLER.get()
+}
+
+#[cfg(test)]
+pub(super) fn projected_sequence() -> Option<PublicationSeq> {
+    LAST_PROJECTED_SEQ.get()
+}
+
+#[cfg(test)]
+pub(super) fn projected_root() -> Option<PublicationRoot> {
+    LAST_PROJECTED_ROOT.get()
+}
+
+/// Force the next GUI pass to reproject after device resources are lost.
+pub(super) fn invalidate_projection() {
+    LAST_PROJECTED_SEQ.set(None);
+}
+
+/// Retire all GUI passes, the active lease, and the projection and idler caches on world reset.
+pub(super) fn reset() {
+    GENERATION.set(GENERATION.get().wrapping_add(1));
+    DEPTH.set(0);
+    PASS_DRAINED.set(false);
+    ACTIVE_LEASE.take();
+    invalidate_projection();
+    #[cfg(feature = "dev")]
+    if LAST_PROJECTED_ROOT.get().is_some() {
+        log!("publication: transition kind=world_reset");
+    }
+    LAST_PROJECTED_ROOT.set(None);
+    LAST_PROJECTED_IDLER.set(0);
+    LAST_KNOWN_IDLER.set(0);
+}
+
+pub fn with_active_lease<R>(read: impl FnOnce(&PublicationLease<'_>) -> R) -> Option<R> {
+    // Native setters may reenter or reset the GUI. Never borrow the cell
+    // itself across such a call.
+    let lease = ACTIVE_LEASE.with_borrow(Clone::clone)?;
+    (!lease.is_revoked()).then(|| read(&lease))
+}
+
+/// Before the first publication, the installed viewer can already submit
+/// input. Never retarget input from a revoked pass to a different viewer.
+pub(super) fn input_root() -> Option<PublicationRoot> {
+    if DEPTH.get() == 0 {
+        return None;
+    }
+    match ACTIVE_LEASE.with_borrow(Clone::clone) {
+        Some(lease) => (!lease.is_revoked()).then(|| lease.root()),
+        None => world_executor().active_context().map(|context| context.root()),
+    }
+}
+
+fn drain(m: &Memory, generation: u64) {
+    let bus = world_executor();
+    let batch = bus.take_events();
+    for event in batch.events() {
+        if generation != GENERATION.get() {
+            break;
+        }
+        match event {
+            PublicationEvent::Receipt(r) if matches!(r.transition, ReceiptTransition::Settled { .. }) => {
+                actions::settled(r.ticket);
+                tooltip::hover_settled(r.ticket);
+            }
+            PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::EconomySliders(wb), .. }) => {
+                let current_seen_as = bus.acquire().map(|l| l.root().viewer.seen_as()).or_else(|| bus.active_context().map(|c| c.viewer.seen_as()));
+                if Some(wb.actor()) == current_seen_as && idler() != 0 {
+                    let _ = sliders::writeback(m, idler(), *wb);
+                }
+            }
+            PublicationEvent::HoverResolved(ev) => tooltip::receive_resolved_hover((**ev).clone()),
+            _ => {}
+        }
+    }
+    batch.acknowledge();
+}
+
+#[must_use]
+pub struct GuiPassGuard {
+    generation: Option<u64>,
+    _main: std::marker::PhantomData<Rc<()>>,
+}
+
+impl GuiPassGuard {
+    pub fn enter(m: &Memory, known_idler: Option<usize>) -> Self {
+        let mut guard = Self { generation: None, _main: std::marker::PhantomData };
+        if speed_up::game_path(&SPEED_UP) || !(drawing::on_main() || test_main()) {
+            return guard;
+        }
+        if let Some(addr) = known_idler.filter(|&addr| addr != 0) {
+            LAST_KNOWN_IDLER.set(addr);
+        }
+        let generation = GENERATION.get();
+        guard.generation = Some(generation);
+        if DEPTH.replace(DEPTH.get() + 1) == 0 {
+            PASS_DRAINED.set(false);
+        }
+        // The first owner may be nested. Claim the pass before a slider
+        // setter can reenter and consume a second batch.
+        if !owns_presentation() || PASS_DRAINED.replace(true) {
+            return guard;
+        }
+        drain(m, generation);
+        if GENERATION.get() != generation {
+            return guard;
+        }
+        ACTIVE_LEASE.replace(world_executor().acquire().map(Rc::new));
+        with_active_lease(|lease| {
+            let root = lease.root();
+            let projected_idler = idler();
+            if LAST_PROJECTED_SEQ.get() == Some(lease.sequence()) && LAST_PROJECTED_ROOT.get() == Some(root) && LAST_PROJECTED_IDLER.get() == projected_idler {
+                return;
+            }
+            tooltip::note_gui_displayed_revision(root.revision);
+            if projected_idler != 0 {
+                let _ = economy::reproject(m, projected_idler, lease);
+            }
+            if generation != GENERATION.get() || lease.is_revoked() {
+                return;
+            }
+            scripted::reproject(m, lease);
+            if generation == GENERATION.get() {
+                #[cfg(feature = "dev")]
+                {
+                    if LAST_PROJECTED_ROOT
+                        .get()
+                        .is_some_and(|prev| (prev.session, prev.incarnation, prev.viewer_serial) != (root.session, root.incarnation, root.viewer_serial))
+                    {
+                        log!("publication: transition kind=viewer_switch");
+                    }
+                    log!(
+                        "publication: gui_root seq={} root={}:{}:{}:{}",
+                        lease.sequence().get(),
+                        root.session.get(),
+                        root.incarnation.get(),
+                        root.viewer_serial.get(),
+                        root.revision.get(),
+                    );
+                }
+                LAST_PROJECTED_SEQ.set(Some(lease.sequence()));
+                LAST_PROJECTED_ROOT.set(Some(root));
+                LAST_PROJECTED_IDLER.set(projected_idler);
+            }
+        });
+        guard
+    }
+}
+
+impl Drop for GuiPassGuard {
+    fn drop(&mut self) {
+        if self.generation == Some(GENERATION.get()) {
+            let remaining = DEPTH.get() - 1;
+            DEPTH.set(remaining);
+            if remaining == 0 {
+                ACTIVE_LEASE.take();
+            }
+        }
+    }
+}
+
+/// Render and interface tests share the same executor within each process.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub struct TestPublicationGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub fn test_publication_lock() -> TestPublicationGuard {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let guard = TestPublicationGuard { _lock: LOCK.lock().unwrap_or_else(|e| e.into_inner()) };
+    TEST_MAIN.set(true);
+    actions::reset();
+    world_executor().reset_world(true);
+    guard
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Drop for TestPublicationGuard {
+    fn drop(&mut self) {
+        TEST_WITHOUT_PRESENTATION.set(false);
+        actions::reset();
+        world_executor().reset_world(true);
+        TEST_MAIN.set(false);
+    }
+}

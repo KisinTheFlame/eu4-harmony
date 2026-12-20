@@ -4,13 +4,14 @@
 //! must never observe the main thread's pending choice.
 mod bindings;
 mod children;
+#[cfg(test)]
+pub(super) use children::VISIT;
 mod walk;
 
 use super::{Roots, Selection, TABS};
-use crate::drawing::actions::Command;
+use crate::drawing::actions::CurrentBinding;
 use crate::input::GuiPos;
-pub(super) use bindings::live_action;
-pub(in crate::drawing) use bindings::Row;
+pub(super) use bindings::live_entry;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
@@ -57,7 +58,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1547dd6, "83 7b e8 00 74 0d", "window GUI minus 0x18 controls its own drawing node"),
         Point::keep(0x15aeb36, "80 b9 00 01 00 00 00", "button show prohibition").uses(&[BUTTON_HIDDEN]),
     ];
-    points.extend(bindings::points());
+
     points.extend(walk::points());
     points.extend(children::points());
     points
@@ -77,7 +78,7 @@ struct Window {
     own: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Origin {
     x: f32,
     y: f32,
@@ -89,6 +90,21 @@ fn position(m: &Memory, address: usize) -> Result<GuiPos> {
 }
 
 impl Window {
+    fn absent() -> Self {
+        Self {
+            root: 0,
+            node: 0,
+            background: 0,
+            sprite: 0,
+            origin: Origin::default(),
+            show: GuiPos::new(0, 0),
+            hide: GuiPos::new(0, 0),
+            duration: 0.,
+            curve: 0,
+            own: false,
+        }
+    }
+
     fn capture(m: &Memory, root: usize) -> Result<Self> {
         let node = m.ptr(root + NODE)?;
         if node == 0 || m.ptr(node + OWNER)? != root + window::GUI {
@@ -159,13 +175,13 @@ pub(super) struct Scene {
     bindings: bindings::Bindings,
 }
 
-pub(super) fn capture(m: &Memory, roots: &Roots, ready: &mut [bool; TABS.len()]) -> Result<Scene> {
+pub(super) fn capture(m: &Memory, roots: &Roots, ready: &[bool; TABS.len()]) -> Result<Scene> {
     let common = Window::capture(m, roots.common)?;
     let front = m.ptr(roots.idler + FRONT)?;
     let mut layout = Layout {
         generation: GENERATION.load(Ordering::Acquire),
         common,
-        pages: roots.pages.iter().map(|&root| Window::capture(m, root)).collect::<Result<_>>()?,
+        pages: roots.pages.iter().map(|&root| if root == 0 { Ok(Window::absent()) } else { Window::capture(m, root) }).collect::<Result<_>>()?,
         selected: roots.selected,
         top: if roots.topbar == 0 { 0 } else { m.ptr(roots.topbar + NODE)? },
         front: if front == 0 { 0 } else { m.ptr(front + NODE)? },
@@ -178,27 +194,14 @@ pub(super) fn capture(m: &Memory, roots: &Roots, ready: &mut [bool; TABS.len()])
             *sprite = m.ptr(button + BUTTON)?;
         }
     }
-    let bindings = bindings::capture(m, roots, ready)?;
+    let bindings = bindings::capture(m, roots)?;
     layout.children.navigation(m, common.root)?;
     for (index, page) in layout.pages.iter().enumerate() {
-        if !bindings.can_project(index) {
-            // Leave opening this page to the native manager. The original
-            // click stays in the queue, before any local choice is shown.
-            ready[index] = false;
-            #[cfg(feature = "dev")]
-            {
-                static SEEN: AtomicU64 = AtomicU64::new(0);
-                let flag = 1 << index;
-                if SEEN.fetch_or(flag, Ordering::Relaxed) & flag == 0 {
-                    log!("drawing: native country navigation for page {index} with unsupported list entries");
-                }
-            }
-        }
-        if ready[index] && roots.selected != Some(index) {
+        if ready[index] {
             layout.children.page(m, page.root)?;
         }
     }
-    layout.children.prepare_captions(m)?;
+
     Ok(Scene { layout: Arc::new(layout), choice: Mutex::new(None), bindings })
 }
 
@@ -220,16 +223,22 @@ impl Scene {
         self.choice.lock().unwrap().map_or(original, |choice| Selection { last: choice.page, open: !choice.closing })
     }
 
-    pub(super) fn action(&self, page: usize, owner: usize) -> Option<Command> {
-        self.bindings.action(page, owner)
+    pub(super) fn entry(&self, page: usize, owner: usize) -> Option<CurrentBinding> {
+        self.bindings.entry(page, owner)
     }
     pub(super) fn unchanged(&self, m: &Memory, roots: &Roots) -> bool {
         self.bindings.unchanged(m, roots)
     }
 
-    pub(super) fn show(&self, _m: &Memory, target: Option<usize>) -> Result<()> {
+    pub(super) fn show(&self, m: &Memory, target: Option<usize>) -> Result<()> {
         if !self.layout.current() {
             return Err("retired country scene".into());
+        }
+        if let Some(page) = target {
+            self.layout.children.prepare_captions(m, self.layout.pages[page].root, self.layout.common.root)?;
+            if !self.layout.current() {
+                return Err("retired during country navigation".into());
+            }
         }
         let mut choice = self.choice.lock().unwrap();
         let old = choice.map_or(self.layout.selected, |c| (!c.closing).then_some(c.page));
@@ -307,7 +316,7 @@ pub fn visible(owner: usize) -> Option<bool> {
     with_projection(|active| {
         let p = active?;
         let parent = p.layout.children.parent(owner);
-        let owns = |w: Window| owner == w.root + window::GUI || owner != 0 && w.background == owner || parent == Some(w.root);
+        let owns = |w: Window| w.root != 0 && (owner == w.root + window::GUI || owner != 0 && w.background == owner || parent == Some(w.root));
         if owns(p.layout.common) {
             return Some(p.showing(p.layout.common));
         }

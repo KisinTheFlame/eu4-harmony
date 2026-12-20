@@ -11,7 +11,7 @@ mod scroll;
 pub(super) use buttons::{native_end, reset};
 pub(super) use events::{batch_end, forget_input};
 pub use events::{recheck_input, reserve_input};
-pub(crate) use pointer::established_hover;
+pub(crate) use pointer::{established_hover, established_tooltip_hit};
 
 use super::native;
 use eu4_harmony_core_base::Result;

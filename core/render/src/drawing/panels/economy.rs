@@ -1,108 +1,232 @@
-//! Prepare the real economy page under world ownership. Monthly ledger
-//! entries cannot supply the preview based on the player's current sliders.
-use super::ROOT;
+//! Read economy controls at native pricing points and project war taxes
+//! from the same publication as the rest of the GUI pass.
+use super::{
+    active_war_taxes_snapshot, find_button_direct, is_reconciling_l1_navigation, pass, sliders, submit_preview, GuiPassGuard, HostWindowId, END, FIRST, ROOT,
+};
+use crate::drawing::{
+    actions,
+    publication::{EconomyPricingAction, PublicationLease, PublicationRoot, WarTaxesSnapshot},
+    staged, SPEED_UP,
+};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
+    hooks::Call,
     memory::Memory,
+    objects::{
+        gui::{button, classes, element, window},
+        Country,
+    },
     points::{GameFunction, Point},
+    speed_up,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const CLASS: usize = 0x1d38d68;
 const MAINTENANCE: GameFunction<1> = GameFunction::at(0xeb7840);
 const ROWS: GameFunction<1> = GameFunction::at(0xeb7cb0);
 const BALANCE: GameFunction<1> = GameFunction::at(0xeb4280);
-const SLIDER_CHANGED: usize = 0xd0;
-const SLIDER_VALUE: usize = 0xe8;
+/// Native helper called at `0xec068e`; invoked *only* when `drawing-thread` is
+/// disabled (`speed_up::game_path(&SPEED_UP)`) for unmodified reference runs.
+const NATIVE_READ_COUNTRY_WAR_TAXES: GameFunction<1> = GameFunction::at(0x33ce40);
+const PAGE_WAR_TAXES_INVERSE: usize = 0x5f4;
 
-pub(super) const PAGE: super::HiddenPage = super::HiddenPage { index: 0, prepare, reusable };
+const ROW_WAR_TAXES_SITE: usize = 0xec068e;
+const ROW_WAR_TAXES_NATIVE: usize = 0xec0696;
+const ROW_WAR_TAXES_SKIP: usize = 0xec06dc;
+
+const BALANCE_WAR_TAXES_SITE: usize = 0xeb476b;
+const BALANCE_WAR_TAXES_CONTINUE: usize = 0xeb477e;
+const BALANCE_WAR_TAXES_REFRESH: usize = 0xeb47a3;
+
+static WAR_TAXES_REPLACEMENTS: AtomicU64 = AtomicU64::new(0);
+
+pub fn war_taxes_projection_replacements() -> u64 {
+    WAR_TAXES_REPLACEMENTS.load(Ordering::Relaxed)
+}
+
+pub(in crate::drawing) fn record_war_taxes_replacement() {
+    if !speed_up::game_path(&SPEED_UP) {
+        WAR_TAXES_REPLACEMENTS.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::observe(0xeb2bf0, "48 8b c4 48 89 58 10 48 89 68 18 48 89 70 20 48", "construct the economy page", 2, None, Some(recreated)),
         Point::keep(0xeb2ca7, "48 8d 05 ba 60 e8 00 48 89 06", "economy page class").uses(&[CLASS]),
-        Point::keep(0xeb2cc6, "48 89 ae d0 00 00 00", "economy slider change handler").uses(&[SLIDER_CHANGED]),
-        Point::keep(0xeb2ce2, "48 89 ae e8 00 00 00", "economy slider value handler").uses(&[SLIDER_VALUE]),
+        Point::keep(0xec06d0usize, "84 c0 0f 94 c0 41 88 87 f4 05 00 00", "cache inverse war taxes byte on economy page").uses(&[PAGE_WAR_TAXES_INVERSE]),
         Point::keep(0xeb3d09, "e8 32 3b 00 00 48 8b 03 48 8b cb ff 50 48 48 8b 03 48 8b cb ff 50 50", "economy updates before opening"),
         Point::method(CLASS, 0x48, ROWS.rva(), "economy page refresh"),
         Point::method(CLASS, 0x50, BALANCE.rva(), "economy page update"),
-        Point::keep(MAINTENANCE, "48 89 5c 24 18 48 89 74 24 20 57 48 83 ec 70", "seed maintenance costs"),
-        Point::keep(ROWS, "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 38 c6 ff ff", "refresh the economy rows and controls"),
-        Point::keep(BALANCE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "update the economy balance and loans"),
+        Point::observe(MAINTENANCE, "48 89 5c 24 18 48 89 74 24 20 57 48 83 ec 70", "seed maintenance costs", 1, None, Some(seeded)),
+        Point::observe(
+            ROWS,
+            "48 89 4c 24 08 55 53 56 57 41 54 41 55 41 56 41 57 48 8d ac 24 38 c6 ff ff",
+            "refresh the economy rows and controls",
+            1,
+            None,
+            Some(rows_refreshed),
+        ),
+        Point::observe(BALANCE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "update the economy balance and loans", 1, Some(updating_balance), None),
+        Point::keep(NATIVE_READ_COUNTRY_WAR_TAXES, "0f b6 81 08 0d 00 00 c3", "country war taxes for the economy page").uses(&[Country::WAR_TAXES]),
+        Point::mid_hook(ROW_WAR_TAXES_SITE, "49 8b cd e8 aa c7 47 ff", "economy row refresh war taxes projection", &ROW_WAR_TAXES_HOOK),
+        Point::keep(ROW_WAR_TAXES_NATIVE, "8b df 84 c0 0f 95 c3", "native war taxes frame computation after country read"),
+        Point::keep(ROW_WAR_TAXES_SKIP, "33 d2 49 8b cd", "resume economy row refresh after war taxes"),
+        Point::mid_hook(BALANCE_WAR_TAXES_SITE, "41 80 bf 08 0d 00 00 00", "economy balance war taxes inverse cache check", &BALANCE_WAR_TAXES_HOOK)
+            .uses(&[Country::WAR_TAXES]),
+        Point::keep(BALANCE_WAR_TAXES_CONTINUE, "41 8b 87 d4 0b 00 00", "resume economy balance checks after war taxes"),
+        Point::keep(BALANCE_WAR_TAXES_REFRESH, "48 8b 06 48 8b ce ff 50 48", "economy balance triggers row refresh on state mismatch"),
     ]
 }
 
-fn reusable(m: &Memory, page: usize) -> Result<bool> {
-    Ok(m.ptr(page)? == m.at(CLASS) && super::hidden(m, page)? && m.ptr(page + SLIDER_CHANGED)? == 0 && m.ptr(page + SLIDER_VALUE)? == 0)
+/// A closed page may still receive command writebacks. Only projection
+/// requires the window to be open.
+pub(super) fn page0(m: &Memory, idler: usize) -> Result<usize> {
+    if idler == 0 {
+        return Ok(0);
+    }
+    let first = m.ptr(idler + FIRST)?;
+    if first == 0 || m.ptr(idler + END)?.saturating_sub(first) < size_of::<usize>() {
+        return Ok(0);
+    }
+    let page = m.ptr(first)?;
+    Ok(if live_root(m, page)? == 0 { 0 } else { page })
 }
 
-/// The caller holds the hidden page in a normal frame with a live player.
-/// Follow the opening sequence up to the root's show call. The game keeps
-/// the current slider values for the same country. Its value setter notifies
-/// two empty handlers on a country change. Refuse any other binding before
-/// touching the page. Slot +0x38 would post maintenance commands.
-fn prepare(m: &Memory, page: usize) -> Result<()> {
-    super::check()?;
-    let root = m.ptr(page + ROOT)?;
-    if m.ptr(page)? != m.at(CLASS) || !super::hidden(m, page)? {
-        return Err("unexpected economy page".into());
+fn live_root(m: &Memory, page: usize) -> Result<usize> {
+    if page == 0 || m.ptr(page)? != m.at(CLASS) {
+        return Ok(0);
     }
-    for update in [MAINTENANCE, ROWS, BALANCE] {
-        if m.ptr(page + SLIDER_CHANGED)? != 0 || m.ptr(page + SLIDER_VALUE)? != 0 {
-            return Err("unexpected economy slider handlers".into());
+    let root = m.ptr(page + ROOT)?;
+    Ok(if root != 0 && m.u8(root + window::DEAD)? == 0 { root } else { 0 })
+}
+
+fn observe_preview(call: &Call, sample: impl FnOnce(&Memory, usize, PublicationRoot) -> Result<EconomyPricingAction>) {
+    if speed_up::game_path(&SPEED_UP) || sliders::applying_writeback() || is_reconciling_l1_navigation() || call.faulted() {
+        return;
+    }
+    let m = call.memory();
+    let _pass = GuiPassGuard::enter(&m, None);
+    if let Some(root) = pass::input_root() {
+        if let Err(error) = sample(&m, call.arg(0), root).and_then(|action| submit_preview(&m, action)) {
+            log!("drawing: economy preview failed: {error}");
         }
-        update.call(m, [page])?;
-        super::check()?;
-        if m.ptr(page)? != m.at(CLASS) || m.ptr(page + ROOT)? != root || !super::hidden(m, page)? {
-            return Err("economy page changed during refresh".into());
+    }
+}
+
+fn recreated(call: &mut Call) {
+    observe_preview(call, |_, _, _| Ok(EconomyPricingAction::PageRecreated));
+}
+
+fn seeded(call: &mut Call) {
+    observe_preview(call, |_, _, root| Ok(EconomyPricingAction::SeedFromCountrySettings { actor: root.viewer.seen_as() }));
+}
+
+fn rows_refreshed(call: &mut Call) {
+    observe_preview(call, |m, page, root| {
+        Ok(EconomyPricingAction::RowRefresh { actor: root.viewer.seen_as(), sliders: sliders::read_slider_values(m, page)? })
+    });
+}
+
+fn updating_balance(call: &mut Call) {
+    observe_preview(call, |m, page, root| {
+        let controls = sliders::read_control_slots(m, page)?;
+        // The simulation evaluates the ten-slot guard before pricing.
+        let sliders = sliders::read_slider_values(m, page)?;
+        Ok(EconomyPricingAction::BalanceUpdate { actor: root.viewer.seen_as(), controls, sliders })
+    });
+}
+
+pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> {
+    if speed_up::game_path(&SPEED_UP) || lease.is_revoked() {
+        return Ok(());
+    }
+    let Some(snapshot) = lease.player().war_taxes.as_ref() else { return Ok(()) };
+    if !snapshot.actor.valid() || snapshot.actor != lease.root().viewer.seen_as() || snapshot.frame.raw() != 1 + i32::from(snapshot.raised) {
+        return Ok(());
+    }
+    let page = page0(m, idler)?;
+    if page != 0 {
+        let root = m.ptr(page + ROOT)?;
+        if super::displayed_open(root, m.u8(root + window::OPEN)? != 0) {
+            project(m, page, root, snapshot)?;
         }
     }
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use eu4_harmony_core_native::objects::gui::{classes, window};
-    use eu4_harmony_core_native::test_image::{Image, Object};
+/// The button stays enabled even when raising taxes is unavailable. Its
+/// explicit frame and the inverse cached by the page must agree.
+pub(super) fn project(m: &Memory, page: usize, root: usize, snapshot: &WarTaxesSnapshot) -> Result<()> {
+    if speed_up::game_path(&SPEED_UP) || root == 0 || live_root(m, page)? != root {
+        return Ok(());
+    }
+    let button = find_button_direct(m, root, c"raise_wartaxes")?;
+    if button == 0 || m.ptr(button)? != m.at(classes::BUTTON) || m.u8(button + element::DEAD)? != 0 {
+        return Ok(());
+    }
+    let inverse = u8::from(!snapshot.raised);
+    let frame_changed = m.i32(button + button::FRAME)? != snapshot.frame.raw();
+    let cache_changed = m.u8(page + PAGE_WAR_TAXES_INVERSE)? != inverse;
+    if frame_changed {
+        let setter = m.vslot(button, element::FRAME)?;
+        if setter == 0 {
+            m.write(button + button::FRAME, &snapshot.frame.raw().to_le_bytes())?;
+        } else {
+            m.call(setter, &[button, snapshot.frame.raw() as usize])?;
+        }
+    }
+    if cache_changed {
+        m.write(page + PAGE_WAR_TAXES_INVERSE, &[inverse])?;
+    }
+    if frame_changed || cache_changed {
+        staged::bump_gui_reuse_epoch();
+    }
+    actions::war_binding(HostWindowId::from_addr(root), snapshot);
+    record_war_taxes_replacement();
+    Ok(())
+}
 
-    #[test]
-    fn only_a_known_page_with_idle_value_handlers_runs_the_three_updates_in_order() {
-        extern "C" fn record<const STEP: u8>(page: *mut u8) {
-            // The test page records the call order after its class pointer.
-            unsafe {
-                let order = page.add(8);
-                *order = *order * 10 + STEP;
-            }
+mid_hook! {
+    ROW_WAR_TAXES_HOOK(ctx) -> Native = ROW_WAR_TAXES_NATIVE, Skip = ROW_WAR_TAXES_SKIP => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        if speed_up::game_path(&SPEED_UP) {
+            ctx.rcx = ctx.r13;
+            ctx.rax = NATIVE_READ_COUNTRY_WAR_TAXES.call(&m, [ctx.r13]).unwrap_or(0);
+            return Exit::Native;
         }
-        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
-        let image = Image::new();
-        image
-            .function(MAINTENANCE.rva(), record::<1> as *const ())
-            .function(ROWS.rva(), record::<2> as *const ())
-            .function(BALANCE.rva(), record::<3> as *const ());
-        let m = image.memory();
-        let _scope = crate::drawing::ui::test_prepare(&image);
-        let root = Object::new(window::OPEN + 1).u64(0, m.at(classes::WINDOW) as u64);
-        let page = Object::new(SLIDER_VALUE + 8).u64(ROOT, root.at() as u64);
-        assert!(prepare(m, page.at()).is_err());
-        page.set(0, &m.at(CLASS).to_le_bytes());
-        root.set(window::OPEN, &[1]);
-        assert!(prepare(m, page.at()).is_err());
-        root.set(window::OPEN, &[0]);
-        for slot in [SLIDER_CHANGED, SLIDER_VALUE] {
-            page.set(slot, &[1]);
-            assert!(prepare(m, page.at()).is_err());
-            page.set(slot, &[0]);
-        }
-        assert_eq!(m.u8(page.at() + 8).unwrap(), 0);
-        prepare(m, page.at()).unwrap();
-        assert_eq!(m.u8(page.at() + 8).unwrap(), 123);
-
-        extern "C" fn detach(page: *mut u8) {
-            unsafe { page.add(ROOT).write_bytes(0, size_of::<usize>()) };
-        }
-        image.function(MAINTENANCE.rva(), detach as *const ());
-        page.set(8, &[0]);
-        assert!(prepare(m, page.at()).is_err());
-        assert_eq!(m.u8(page.at() + 8).unwrap(), 0);
+        project_row(&m, ctx.r15);
+        Exit::Skip
     }
 }
+
+fn project_row(m: &Memory, page: usize) {
+    let _pass = GuiPassGuard::enter(m, None);
+    if let Some(snapshot) = active_war_taxes_snapshot() {
+        if let Ok(root) = m.ptr(page + ROOT) {
+            let _ = project(m, page, root, &snapshot);
+        }
+    }
+}
+
+mid_hook! {
+    BALANCE_WAR_TAXES_HOOK(ctx) -> Continue = BALANCE_WAR_TAXES_CONTINUE, Refresh = BALANCE_WAR_TAXES_REFRESH => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        if balance_needs_rows(&m, ctx.rsi, ctx.r15) { Exit::Refresh } else { Exit::Continue }
+    }
+}
+
+fn balance_needs_rows(m: &Memory, page: usize, country: usize) -> bool {
+    let inverse = if speed_up::game_path(&SPEED_UP) {
+        u8::from(m.u8(country + Country::WAR_TAXES).unwrap_or(0) == 0)
+    } else {
+        let _pass = GuiPassGuard::enter(m, None);
+        let Some(snapshot) = active_war_taxes_snapshot() else { return false };
+        record_war_taxes_replacement();
+        u8::from(!snapshot.raised)
+    };
+    m.u8(page + PAGE_WAR_TAXES_INVERSE) != Ok(inverse)
+}
+
+#[cfg(test)]
+mod tests;

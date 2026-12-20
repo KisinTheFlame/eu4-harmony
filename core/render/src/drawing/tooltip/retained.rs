@@ -153,6 +153,7 @@ pub fn finish_tooltip(m: &Memory, owner: usize) {
 }
 
 pub fn tooltip_button_destroyed(button: usize) {
+    super::invalidate_hover_element(crate::drawing::panels::DisplayedObjectId::from_addr(button));
     if BUTTON.get() == button {
         super::reject_nested_tooltip();
     }
@@ -275,7 +276,7 @@ mod tests {
     fn reusing_a_layout_requires_the_same_owner_and_complete_presentation() {
         let scene = Scene::new();
         let hit = scene.complete().unwrap();
-        let mut request = super::super::TooltipRequest { target: scene.button.at(), content: scene.read(&hit).unwrap().clone() };
+        let mut request = super::super::TooltipRequest::local(scene.button.at(), scene.read(&hit).unwrap().clone());
         let cached = hit.cached_owner(scene.owner.at(), &request).unwrap();
         assert!(cached.same_hit(&MEMORY, scene.owner.at(), request.target).unwrap());
         assert!(!cached.same_hit(&MEMORY, scene.owner.at(), 1).unwrap());

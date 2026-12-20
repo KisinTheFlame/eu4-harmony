@@ -3,7 +3,7 @@ use eu4_harmony_core_native::{
     objects::campaign::globals::WORLD,
     test_image::{Image, Object},
 };
-use std::{cell::RefCell, sync::MutexGuard};
+use std::cell::RefCell;
 
 struct Choice {
     binding: Binding,
@@ -12,11 +12,10 @@ struct Choice {
 }
 
 fn bound(button: usize) -> Option<Choice> {
-    let Order::Answer { binding, pending, option } = crate::drawing::actions::published(button)?.order else { return None };
+    let super::super::Target::Native(Order::Answer { binding, pending, option }) = crate::drawing::actions::published(button)?.target else { return None };
     Some(Choice { binding, pending, option })
 }
 
-static TEST: Mutex<()> = Mutex::new(());
 const PLAYER: u64 = u64::from_le_bytes(*b"FRA\0\x01\0\0\x01");
 
 thread_local! {
@@ -34,7 +33,6 @@ extern "C" fn close(window: usize) -> usize {
 }
 
 struct Game {
-    _guard: MutexGuard<'static, ()>,
     _image: Image,
     m: &'static Memory,
     world: Object,
@@ -44,7 +42,6 @@ struct Game {
 
 impl Game {
     fn new() -> Self {
-        let guard = TEST.lock().unwrap_or_else(|e| e.into_inner());
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
         reset();
         SENT.take();
@@ -59,7 +56,7 @@ impl Game {
         let world =
             Object::new(World::MULTIPLAYER + 4).u64(World::PLAYER, PLAYER).u64(World::PENDING_EVENTS, pending.at() as u64).i32(World::PENDING_EVENT_COUNT, 2);
         image.u64(WORLD, world.at() as u64).function(EventWindow::CHOOSE.rva(), choose as *const ()).function(CLOSE.rva(), close as *const ());
-        Self { _guard: guard, _image: image, m, world, event, pending }
+        Self { _image: image, m, world, event, pending }
     }
 
     fn window(&self, id: i32) -> Object {
@@ -69,6 +66,7 @@ impl Game {
 
 #[test]
 fn an_expired_click_leaves_the_first_automatic_answer_to_the_game() {
+    let _guard = crate::drawing::panels::test_publication_lock();
     let game = Game::new();
     let window = game.window(11);
     game.pending.set(PendingEvent::DEADLINE, &100i32.to_le_bytes());
@@ -86,6 +84,7 @@ fn an_expired_click_leaves_the_first_automatic_answer_to_the_game() {
 
 #[test]
 fn a_choice_on_the_last_day_blocks_timeout_until_the_command_runs() {
+    let _guard = crate::drawing::panels::test_publication_lock();
     let game = Game::new();
     let window = game.window(11);
     let duplicate = game.window(11);
@@ -106,6 +105,7 @@ fn a_choice_on_the_last_day_blocks_timeout_until_the_command_runs() {
 
 #[test]
 fn a_published_answer_cannot_switch_to_a_rebuilt_window_or_a_new_player() {
+    let _guard = crate::drawing::panels::test_publication_lock();
     let game = Game::new();
     let window = game.window(11);
     let answer = |choice: Choice| post(game.m, choice.binding, choice.pending, choice.option, || {});
@@ -131,6 +131,7 @@ fn a_published_answer_cannot_switch_to_a_rebuilt_window_or_a_new_player() {
 
 #[test]
 fn identical_events_use_their_own_windows_and_count_hidden_options() {
+    let _guard = crate::drawing::panels::test_publication_lock();
     let game = Game::new();
     let first = game.window(11);
     let second = game.window(12);
@@ -146,6 +147,7 @@ fn identical_events_use_their_own_windows_and_count_hidden_options() {
 
 #[test]
 fn a_retired_pending_event_cannot_fire_again_from_an_open_window() {
+    let _guard = crate::drawing::panels::test_publication_lock();
     let game = Game::new();
     let window = game.window(11);
     bind(game.m, window.at(), 500, 0).unwrap();
@@ -158,6 +160,7 @@ fn a_retired_pending_event_cannot_fire_again_from_an_open_window() {
 
 #[test]
 fn a_second_window_cannot_queue_another_choice_before_execution() {
+    let _guard = crate::drawing::panels::test_publication_lock();
     let game = Game::new();
     let first = game.window(11);
     let second = game.window(11);
@@ -171,6 +174,7 @@ fn a_second_window_cannot_queue_another_choice_before_execution() {
 
 #[test]
 fn rebuilding_replaces_the_button_map_and_reset_revokes_all_windows() {
+    let _guard = crate::drawing::panels::test_publication_lock();
     let game = Game::new();
     let window = game.window(11);
     bind(game.m, window.at(), 500, 1).unwrap();

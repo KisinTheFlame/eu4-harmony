@@ -1,9 +1,6 @@
-//! The scheduler owns the world only between a successful poll and
-//! handoff. Within that interval a native update or a draft preparation
-//! can start page walks. Neither the presentation lock nor an idle worker
-//! alone proves ownership.
+//! Only native refreshes inside an ownership scope can sample the world.
 use super::generation;
-use crate::drawing::{self, staged, Scheduler, TURN, WORLD_EXECUTOR};
+use crate::drawing::{self, Scheduler, TURN, WORLD_EXECUTOR};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{memory::Memory, objects::World};
 use std::{cell::Cell, marker::PhantomData, rc::Rc};
@@ -11,7 +8,6 @@ use std::{cell::Cell, marker::PhantomData, rc::Rc};
 #[derive(Clone, Copy)]
 enum Source {
     Normal,
-    Hidden(u64),
     Initial(usize),
 }
 
@@ -51,20 +47,12 @@ impl Owner {
         })
     }
 
-    fn current(self, source: Source) -> bool {
-        if self.generation != generation() || TURN.with(Scheduler::cancelled) {
-            return false;
-        }
-        let Source::Hidden(sequence) = source else { return true };
-        #[cfg(test)]
-        if self.testing {
-            return sequence == TEST_SEQUENCE.get();
-        }
-        staged::resource_frame_current(sequence)
+    fn current(self) -> bool {
+        self.generation == generation() && !TURN.with(Scheduler::cancelled)
     }
 
     fn valid(self, source: Source) -> bool {
-        if !self.current(source) {
+        if !self.current() {
             return false;
         }
         #[cfg(test)]
@@ -73,7 +61,7 @@ impl Owner {
         }
         let owns = match source {
             Source::Initial(_) => self.idler == 0 && WORLD_EXECUTOR.can_pace_idle(),
-            Source::Normal | Source::Hidden(_) => self.idler != 0 && drawing::main_holds(),
+            Source::Normal => self.idler != 0 && drawing::main_holds(),
         };
         owns && Self::acquire(&self.m, self.idler).is_some_and(|now| now.world == self.world && now.generation == self.generation)
     }
@@ -85,8 +73,8 @@ enum Access {
     Suspended,
     Owner(Owner),
     Sampling(Owner, Source),
-    Interrupted(Owner, Source),
-    Expired(Source),
+    Interrupted,
+    Expired,
 }
 
 thread_local! {
@@ -105,9 +93,7 @@ pub(in crate::drawing) struct Scope(Access, PhantomData<Rc<()>>);
 fn enter(next: Access) -> Scope {
     advance();
     let previous = match ACCESS.replace(next) {
-        // No new sample can start on return. An interrupted owner can
-        // still undo temporary writes to objects it verifies again.
-        Access::Sampling(owner, source) => Access::Interrupted(owner, source),
+        Access::Sampling(..) => Access::Interrupted,
         other => other,
     };
     Scope(previous, PhantomData)
@@ -134,31 +120,16 @@ pub(in crate::drawing) fn owner(m: &Memory, idler: usize) -> Scope {
 fn begin(source: Source) -> Scope {
     let access = match ACCESS.get() {
         Access::Owner(owner) if owner.valid(source) => Access::Sampling(owner, source),
-        _ => Access::Expired(source),
+        _ => Access::Expired,
     };
     enter(access)
 }
 
 pub(in crate::drawing) fn frame(idler: usize) -> Scope {
     if !matches!(ACCESS.get(), Access::Owner(owner) if owner.idler == idler) {
-        return enter(Access::Expired(Source::Normal));
+        return enter(Access::Expired);
     }
     begin(Source::Normal)
-}
-
-pub(in crate::drawing) fn prepare(sequence: u64) -> Result<Scope> {
-    let scope = begin(Source::Hidden(sequence));
-    check()?;
-    Ok(scope)
-}
-
-// A loan can validate a continuously hidden page, but cannot repeat
-// the work of opening it in the middle of a day.
-pub(in crate::drawing) fn can_update_hidden() -> Result<bool> {
-    let owner = active().ok_or("missing UI owner")?;
-    Ok(matches!(ACCESS.get(), Access::Sampling(_, Source::Hidden(_)))
-        && !TURN.with(Scheduler::borrowed)
-        && owner.m.u8(owner.world.addr() + drawing::WORLD_IN_MID_DAY)? == 0)
 }
 
 // A constructor is identified by its verified return address. A display
@@ -176,31 +147,10 @@ fn active() -> Option<Owner> {
     let Access::Sampling(owner, source) = ACCESS.get() else { return None };
     if !owner.valid(source) {
         advance();
-        ACCESS.set(Access::Expired(source));
+        ACCESS.set(Access::Expired);
         return None;
     }
     Some(owner)
-}
-
-// A nested frame hook can return immediately without replacing the
-// world. In that case temporary page state still needs to be put back.
-// This check neither issues a Refresh nor changes ACCESS.
-pub(super) fn restoration(m: &Memory, idler: usize) -> Result<()> {
-    match ACCESS.get() {
-        Access::Sampling(owner, source @ Source::Hidden(_)) | Access::Interrupted(owner, source @ Source::Hidden(_))
-            if owner.m.base == m.base && owner.idler == idler && owner.valid(source) =>
-        {
-            Ok(())
-        }
-        _ => Err("UI draft retired during page update".into()),
-    }
-}
-
-pub(in crate::drawing) fn check() -> Result<()> {
-    active().map(|_| ()).ok_or_else(|| match ACCESS.get() {
-        Access::Expired(Source::Hidden(_)) => "UI draft expired".into(),
-        _ => "UI sampling expired".into(),
-    })
 }
 
 /// Only the latest walk may finish. Advancing on entry also revokes a
@@ -242,9 +192,9 @@ impl Refresh {
     }
 
     // The main thread cannot surrender ownership between native calls.
-    // Reset and draft generations are atomic even during an index walk.
+    // Reset generations are atomic even during an index walk.
     pub(super) fn check_read(&self) -> Result<()> {
-        let current = self.revision == REVISION.get() && matches!(ACCESS.get(), Access::Sampling(owner, source) if owner.current(source));
+        let current = self.revision == REVISION.get() && matches!(ACCESS.get(), Access::Sampling(owner, _) if owner.current());
         current.then_some(()).ok_or_else(|| "page refresh expired".into())
     }
 
@@ -261,18 +211,12 @@ impl Refresh {
 #[cfg(feature = "dev")]
 pub(super) fn source() -> &'static str {
     match ACCESS.get() {
-        Access::Sampling(_, source) | Access::Interrupted(_, source) | Access::Expired(source) => match source {
+        Access::Sampling(_, source) => match source {
             Source::Normal => "normal",
-            Source::Hidden(_) => "hidden",
             Source::Initial(_) => "initial",
         },
         _ => "outside",
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_SEQUENCE: Cell<u64> = const { Cell::new(1) };
 }
 
 #[cfg(test)]
@@ -287,7 +231,6 @@ pub(in crate::drawing) fn test_owner(m: &Memory, idler: usize) -> TestOwner {
     // tests which stand in for the one main thread holding that world.
     static MAIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let lock = MAIN.lock().unwrap_or_else(|e| e.into_inner());
-    TEST_SEQUENCE.set(1);
     let world = World::current(m).unwrap().unwrap();
     let owner = Owner { m: *m, world, idler, generation: generation(), testing: true };
     TestOwner { _scope: enter(Access::Owner(owner)), _world: lock }
@@ -311,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn normal_and_hidden_walks_borrow_the_same_table_but_never_the_same_permit() {
+    fn each_walk_has_its_own_read_permit() {
         let (image, world) = image();
         let m = image.memory();
         let _owner = test_owner(m, 1);
@@ -325,12 +268,8 @@ mod tests {
             let _wrong_idler = frame(2);
             assert!(Refresh::scheduled().is_none());
         }
-        for hidden in [false, true] {
-            let scope = if hidden { prepare(1).unwrap() } else { frame(1) };
-            assert_eq!(can_update_hidden(), Ok(hidden));
-            world.set(drawing::WORLD_IN_MID_DAY, &[1]);
-            assert_eq!(can_update_hidden(), Ok(false));
-            world.set(drawing::WORLD_IN_MID_DAY, &[0]);
+        {
+            let scope = frame(1);
             let first = Refresh::scheduled().unwrap();
             assert_eq!(first.world(m).unwrap().addr(), world.at());
             let column = Opinions::new(&first, m, country).unwrap();
@@ -347,25 +286,21 @@ mod tests {
     }
 
     #[test]
-    fn display_or_reentry_cannot_acquire_or_restore_the_interrupted_draft() {
+    fn display_or_reentry_interrupts_sampling() {
         let (image, _world) = image();
         let m = image.memory();
         let _owner = test_owner(m, 1);
-        let _draft = prepare(1).unwrap();
+        let _frame = frame(1);
         let walk = Refresh::scheduled().unwrap();
         {
             let _display = suspend();
             assert!(!walk.valid());
-            assert!(prepare(1).is_err());
             assert!(initial(m, 17).is_none());
             let _nested = frame(1);
             assert!(Refresh::assimilation(17).is_none());
             assert!(Refresh::scheduled().is_none());
         }
         assert!(walk.check_read().is_err());
-        assert!(check().is_err());
-        assert!(restoration(m, 1).is_ok());
-        assert!(restoration(m, 2).is_err());
         assert!(Refresh::scheduled().is_none());
     }
 
@@ -384,27 +319,15 @@ mod tests {
             assert!(Refresh::scheduled().is_none());
         }
         {
-            let _draft = prepare(1).unwrap();
-            let walk = Refresh::scheduled().unwrap();
-            TEST_SEQUENCE.set(2);
-            assert!(walk.check_read().is_err());
-            assert!(!walk.valid());
-            assert!(check().is_err());
-        }
-        assert!(prepare(1).is_err());
-        {
-            let _draft = prepare(2).unwrap();
+            let _frame = frame(1);
             let walk = Refresh::scheduled().unwrap();
             {
                 let _nested = suspend();
                 crate::drawing::ui::reset();
             }
             assert!(walk.check_read().is_err());
-            assert!(check().is_err());
-            assert!(restoration(m, 1).is_err());
             assert!(Refresh::scheduled().is_none());
         }
-        assert!(prepare(2).is_err());
         let _scope = frame(1);
         assert!(Refresh::scheduled().is_none());
     }

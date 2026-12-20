@@ -18,7 +18,7 @@ use eu4_harmony_core_native::{
 };
 use eu4_harmony_core_render::drawing::interaction::{camera_accepts_input, minimap_pressed, press_minimap, Progress, Remaining, MAX_EVENTS};
 pub(in super::super) use handoff::{batch_end, forget_input};
-pub(super) use handoff::{native_edge, native_press, reserved};
+pub(super) use handoff::{native_edge, native_press, remember_press, reserved};
 pub use handoff::{recheck_input, reserve_input};
 
 const DELTA: usize = 0x1c;

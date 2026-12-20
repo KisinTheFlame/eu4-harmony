@@ -31,6 +31,7 @@ use std::sync::{
     OnceLock,
 };
 
+const BASE_BUTTON_DESTROY: usize = 0x15ae130;
 const BUTTON_DESTROY: usize = 0x10b5670;
 /// Root window deleting destructor, reached from the GUI manager's sweep.
 const WINDOW_DELETE: usize = 0x1546510;
@@ -233,9 +234,17 @@ fn menu_after(call: &mut Call) {
     on_main_menu_frame(call.arg(0), show_corner);
 }
 
-fn button_destroy(call: &mut Call) {
+fn base_button_destroy(call: &mut Call) {
     let button = call.arg(0);
     eu4_harmony_core_render::drawing::tooltip_button_destroyed(button);
+    if !eu4_harmony_core_native::speed_up::game_path(&eu4_harmony_core_render::drawing::SPEED_UP) {
+        eu4_harmony_core_render::drawing::panels::scripted_control_destroyed(eu4_harmony_core_render::drawing::panels::DisplayedObjectId::from_addr(button));
+    }
+}
+
+fn button_destroy(call: &mut Call) {
+    base_button_destroy(call);
+    let button = call.arg(0);
     let _ = MULTIPLAYER_BUTTON.compare_exchange(button, 0, Ordering::Relaxed, Ordering::Relaxed);
     native_gui::drop_taking_right(button);
     ui::button_gone(call.memory(), button);
@@ -252,6 +261,9 @@ fn window_delete(call: &mut Call) {
 }
 
 fn window_teardown(m: Memory, window: usize) {
+    if !eu4_harmony_core_native::speed_up::game_path(&eu4_harmony_core_render::drawing::SPEED_UP) {
+        eu4_harmony_core_render::drawing::panels::scripted_window_destroyed(eu4_harmony_core_render::drawing::panels::HostWindowId::from_addr(window));
+    }
     window_ordering::retire(window);
     ui::window_gone(m, window);
     windows::killed(&m, window);
@@ -260,6 +272,7 @@ fn window_teardown(m: Memory, window: usize) {
 pub fn points() -> Vec<Point> {
     let mut all = native_gui::points();
     all.extend([
+        Point::observe(BASE_BUTTON_DESTROY, "40 53 48 83 ec 20 48 8b d9 48 8d 05 00 c2 7e 00", "base button destructor", 1, Some(base_button_destroy), None),
         Point::observe(BUTTON_DESTROY, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9 e8", "button destructor", 2, Some(button_destroy), None),
         Point::observe(
             native_gui::WINDOW_KILL,

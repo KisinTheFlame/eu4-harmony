@@ -2,21 +2,31 @@
 //! model. The in-game frame normally updates tooltips after its drawing
 //! (`0x6eb6e0` → `0x1414ef0`). For staged frames, the OS main thread runs
 //! [`update`] during exclusive world access and skips the post-draw
-//! `0x6eb6e0` call. Between full/L2 frames, L1 can select published content
+//! `0x6eb6e0` call. Between full frames, L1 can select published content
 //! ([`display_tooltip`]) and follow the live cursor ([`follow_cursor`]). For inline/paused frames,
 //! `0x815946` runs `0x6eb6e0` natively after `0xe1ac80` clears temporary map
 //! highlights so hovered highlights stay visible.
+mod coordinator;
 mod published;
 mod readiness;
 mod retained;
+mod routing;
 use super::{drawing_on, on_main, IDLER_MAP, OTHER_CAMERA};
 use crate::input::{GameCursor, GuiPos};
+#[cfg(test)]
+pub(super) use coordinator::displayed_revision;
+pub use coordinator::{hover_settled, invalidate_hover_element, invalidate_hover_window, leave_hover, note_gui_displayed_revision, receive_resolved_hover};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::gui::element;
 use eu4_harmony_core_native::points::Point;
 pub(super) use published::dismiss_map;
-pub use published::{defer_truncated_tooltip, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
+pub use published::{defer_truncated_tooltip, dismiss_tooltip_now, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
+pub use readiness::{scan_local_layout_tokens, InlineFlagTag, LocalTooltipPreparation, TooltipLayoutTokens};
 pub use retained::{finish_tooltip, retain_tooltip, tooltip_button_destroyed, Retained};
+pub use routing::{
+    append_shortcut_before_commit, format_shortcut_template, mounts_button_shortcut_method, read_element_shortcut_key, read_element_shortcut_line,
+    resolve_hover_route, snapshot_hover, SnapshotHover, ELEMENT_SHORTCUT_SLOT,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -83,6 +93,7 @@ pub(super) fn points() -> Vec<Point> {
     ];
     all.extend(published::points());
     all.extend(readiness::points());
+    all.extend(routing::points());
     all
 }
 
@@ -121,7 +132,10 @@ mid_hook! {
             let m = eu4_harmony_core_native::hooked_memory();
             let update: unsafe extern "C" fn(usize, f32) = unsafe { std::mem::transmute(m.at(UPDATE)) };
             ctx.rcx = ctx.r13;
-            unsafe { update(ctx.r13, published::full_delta(&m, ctx.r13, ctx.xmm_f32(1))) };
+            let native = eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP);
+            let _pass = (!native).then(|| super::panels::GuiPassGuard::enter(&m, Some(ctx.r13)));
+            let dt = if native { ctx.xmm_f32(1) } else { published::full_delta(&m, ctx.r13, ctx.xmm_f32(1)) };
+            unsafe { update(ctx.r13, dt) };
         }
         Exit::Done
     }
@@ -193,6 +207,7 @@ pub(super) fn clear() {
 pub(super) fn reset() {
     retained::invalidate();
     published::reset();
+    coordinator::reset();
     clear();
 }
 
@@ -208,7 +223,9 @@ pub(super) fn font(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Op
 }
 
 pub(super) fn update(m: &Memory, idler: usize) -> eu4_harmony_core_base::Result<Option<Retained>> {
+    let _pass = super::panels::GuiPassGuard::enter(m, Some(idler));
     if !enabled(m, idler)? {
+        leave_hover();
         return Ok(None);
     }
     let time = f32::from_bits(m.u32(idler + IDLER_TOOLTIPS_TIME)?);
@@ -249,6 +266,7 @@ fn placed(tooltips: usize, cursor: usize, place_at: usize, changed: bool) {
 pub(super) fn owner_invalidated(owner: usize) {
     retained::invalidate();
     published::owner_invalidated(owner);
+    invalidate_hover_element(super::panels::DisplayedObjectId::from_addr(owner));
     let mut placing = PLACING.lock().unwrap_or_else(|e| e.into_inner());
     if owner == 0 || placing.as_ref().is_some_and(|(p, _)| p.tooltips == owner) {
         *placing = None;

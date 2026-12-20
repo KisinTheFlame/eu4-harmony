@@ -201,12 +201,24 @@ pub(in super::super) fn reserved(owner: usize, event: usize) -> Option<buttons::
     NATIVE.with_borrow(|n| n.reservations.get(&event)?.iter().find(|p| p.key == owner).cloned())
 }
 
+/// Full frames can deliver an input directly without a preceding staged pass.
+/// Promote its actual recipients at the same native edge as reserved presses.
+pub(in super::super) fn remember_press(event: usize, press: buttons::Press) {
+    NATIVE.with_borrow_mut(|n| {
+        let recipients = n.reservations.entry(event).or_default();
+        let mut all = recipients.to_vec();
+        all.push(press);
+        *recipients = all.into();
+    });
+}
+
 fn cancel(m: &Memory, scene: Option<&Scene>, right: bool) -> Result<()> {
     let native = NATIVE.with_borrow_mut(|n| n.held[usize::from(right)].take());
     buttons::cancel(m, scene, native.as_deref().unwrap_or_default(), right)
 }
 
 pub fn reserve_input(m: &Memory, idler: usize, retired: bool) -> Result<()> {
+    let _pass = panels::GuiPassGuard::enter(m, Some(idler));
     let events = input_events(m, idler + InGameIdler::EVENTS)?;
     if events.is_empty() {
         return Ok(());
@@ -232,7 +244,7 @@ fn capture(m: &Memory, idler: usize, events: &[Event]) -> Result<bool> {
     let mouse = mouse_target(m, &scene)?;
     let projected = panels::projected();
     let mouse_projected = projected && mouse.projected(m)?;
-    let resolve = |owner| buttons::Press::resolve(idler, owner);
+    let resolve = |owner| buttons::Press::resolve(m, idler, owner);
     let mut mouse_buttons = None;
     for &event in events {
         let destination = if event.kind == 0 { Destination::Hits(buttons::shortcut_targets(m, &scene, event.node)?.into()) } else { mouse.clone() };
@@ -265,6 +277,7 @@ fn capture(m: &Memory, idler: usize, events: &[Event]) -> Result<bool> {
 }
 
 pub fn recheck_input(m: &Memory, idler: usize, lost_navigation: bool) -> Result<()> {
+    let _pass = panels::GuiPassGuard::enter(m, Some(idler));
     let pending = PENDING.take();
     if pending.idler != idler || pending.events.is_empty() {
         return Ok(());
@@ -367,39 +380,57 @@ mod tests {
     use crate::window_ordering::interaction::pointer;
     use eu4_harmony_core_native::{
         game_heap,
-        objects::{
-            campaign::{
-                globals::{COUNTRY_MANAGER, WORLD},
-                Tag,
-            },
-            gui::classes,
-            Country, CountryManager, World,
-        },
+        objects::{campaign::Tag, gui::classes},
         test_image::{Image, Object},
     };
-    use eu4_harmony_core_render::drawing::interaction::war_taxes;
+    use eu4_harmony_core_render::drawing::{
+        interaction::war_taxes,
+        panels::{test_publication_lock, world_executor, GuiPassGuard, PublishedPlayerState, Revision, SessionId, SpriteFrame, Viewer, WarTaxesSnapshot},
+    };
 
     #[test]
     fn a_native_click_and_shortcut_keep_the_original_order_across_replay_and_release() {
+        let _pub_lock = test_publication_lock();
         let image = Image::new();
         image.function(game_heap::DELETE.rva(), release as *const ());
         let m = image.memory();
         let player = Tag(0x0100_0001_0041_5246);
-        let country = Object::new(Country::WAR_TAXES + 1).u64(Country::TAG, player.0);
-        let manager = Object::new(CountryManager::COUNT + 4).vector(CountryManager::LIST, &[0, country.at() as u64]).i32(CountryManager::COUNT, 2);
-        let world = Object::new(World::CLEARING + 1).u64(World::PLAYER, player.0);
-        image.u64(WORLD, world.at() as u64).u64(COUNTRY_MANAGER, manager.at() as u64);
-        let control = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64);
+        let other_player = Tag(0x0100_0002_0047_4e45);
+        let control = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64).u8(eu4_harmony_core_native::objects::gui::element::VISIBLE, 1);
         let owner = control.at();
         let node = Object::new(0x120).u64(OWNER, owner as u64);
         control.set(native::BUTTON_NODE, &node.at().to_le_bytes());
         let mouse = Destination::Hits(Rc::from([Target { owner, node: node.at() }]));
         let key = Destination::Hits(Rc::from([Target { owner, node: node.at() }]));
-        let order = war_taxes(player, false);
-        for mode in ["unchanged", "late", "wrong player", "release", "invalid", "queued"] {
+        let bus = world_executor();
+        bus.install_world(true, SessionId::new(1).unwrap(), Viewer::Player(player)).unwrap();
+        let guard = RefCell::new(None);
+        let set_war_taxes_root = |viewer_tag: Tag, snap_actor: Tag, raised: bool| {
+            guard.take();
+            if bus.active_context().unwrap().viewer != Viewer::Player(viewer_tag) {
+                bus.switch_viewer(true, Viewer::Player(viewer_tag)).unwrap();
+            }
+            let snap = WarTaxesSnapshot {
+                actor: snap_actor,
+                raised,
+                frame: SpriteFrame::new(1 + i32::from(raised)),
+                eligible: true,
+                main_tooltip: Default::default(),
+                delayed_tooltip: Default::default(),
+            };
+            bus.publish_initial(Revision::new(1), |b| {
+                b.set_player(PublishedPlayerState { session_sender: viewer_tag, actor_country: Some(viewer_tag), war_taxes: Some(snap), ..Default::default() })
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+            guard.replace(Some(GuiPassGuard::enter(m, None)));
+        };
+        let capture = |key, order: eu4_harmony_core_render::drawing::interaction::BoundAction| Some(buttons::Press::capture(m, key, order.into()).unwrap());
+        for mode in ["unchanged", "late", "wrong player", "release", "missing snapshot", "queued"] {
             forget_input();
-            world.set(World::PLAYER, &player.0.to_le_bytes());
-            country.set(Country::WAR_TAXES, &[0]);
+            set_war_taxes_root(player, player, false);
+            let order = war_taxes(player, false);
             let nodes = [button(3, 2), wheel(), button(3, 1), button(4, 1), Object::new(NODE_SIZE).u32(mouse::DEVICE, 1)];
             let queue = list_of(&nodes);
             let mut pending = Pending::default();
@@ -407,78 +438,79 @@ mod tests {
             for event in input_events(m, queue.at()).unwrap() {
                 if event.button <= 1 {
                     let destination = destination(event);
-                    let buttons = destination.buttons(|key| Some(buttons::Press::order(key, order)));
+                    let buttons = destination.buttons(|key| capture(key, order.clone()));
                     let projected = mode != "late";
                     pending.events.insert(event, Reservation { destination, projected, buttons });
                 }
             }
             match mode {
-                "late" => country.set(Country::WAR_TAXES, &[1]),
-                "wrong player" => world.set(World::PLAYER, &0u64.to_le_bytes()),
-                "invalid" => country.set(Country::TAG, &0u64.to_le_bytes()),
+                "late" => set_war_taxes_root(player, player, true),
+                "wrong player" => set_war_taxes_root(other_player, player, false),
+                "missing snapshot" => {
+                    guard.take();
+                }
                 "queued" => {
-                    country.set(Country::TAG, &player.0.to_le_bytes());
-                    order.enqueue().unwrap();
+                    order.clone().enqueue().unwrap();
                 }
                 _ => {}
             }
             let result = pending.retain(m, queue.at(), None, |event| Ok(Some(destination(event))), false);
-            assert_eq!(result.is_err(), mode == "invalid");
+            assert!(result.is_ok(), "{mode}: {result:?}");
             assert_eq!(m.ptr(queue.at() + list::HEAD).unwrap(), nodes[0].at());
             assert_eq!(m.ptr(nodes[0].at() + EVENT_NEXT).unwrap(), nodes[1].at());
             if matches!(mode, "unchanged" | "release") {
                 assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 5);
-                assert!(buttons::native_handler(m, owner, nodes[2].at()).unwrap());
+                assert!(buttons::native_allowed(m, owner, nodes[2].at()).unwrap());
                 // An earlier callback in the same native batch can
                 // change a binding after the whole list was admitted.
-                country.set(Country::WAR_TAXES, &[1]);
-                assert!(buttons::native_handler(m, owner + 1, nodes[4].at()).unwrap());
-                assert!(!buttons::native_handler(m, owner, nodes[4].at()).unwrap());
+                set_war_taxes_root(player, player, true);
+                assert!(buttons::native_allowed(m, owner + 1, nodes[4].at()).unwrap());
+                assert!(!buttons::native_allowed(m, owner, nodes[4].at()).unwrap());
                 assert_ne!(m.u16(nodes[4].at() + HANDLED).unwrap(), 0);
-                country.set(Country::WAR_TAXES, &[0]);
+                set_war_taxes_root(player, player, false);
                 control.set(pointer::STATE, &1i32.to_le_bytes());
                 buttons::native_end(m, nodes[2].at()).unwrap();
                 batch_end(queue.at());
                 if mode == "release" {
-                    country.set(Country::WAR_TAXES, &[1]);
+                    set_war_taxes_root(player, player, true);
                 }
-                assert_eq!(buttons::native_handler(m, owner, nodes[3].at()).unwrap(), mode == "unchanged");
+                assert_eq!(buttons::native_allowed(m, owner, nodes[3].at()).unwrap(), mode == "unchanged");
                 assert_eq!(m.i32(owner + pointer::STATE).unwrap(), i32::from(mode == "unchanged"));
                 buttons::native_end(m, nodes[3].at()).unwrap();
                 assert!(native_press(owner, false).is_none());
-                country.set(Country::WAR_TAXES, &[0]);
+                set_war_taxes_root(player, player, false);
                 let right = [button(3, 2), button(4, 2)];
                 let queue = list_of(&right);
                 let mut pending = Pending::default();
                 let event = input_events(m, queue.at()).unwrap()[0];
-                let buttons = mouse.buttons(|key| Some(buttons::Press::order(key, order)));
+                let buttons = mouse.buttons(|key| capture(key, order.clone()));
                 pending.events.insert(event, Reservation { destination: mouse.clone(), projected: true, buttons });
                 pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone())), false).unwrap();
-                assert!(buttons::native_handler(m, owner, right[0].at()).unwrap());
+                assert!(buttons::native_allowed(m, owner, right[0].at()).unwrap());
                 control.set(pointer::RELEASING, &[1]);
                 buttons::native_end(m, right[0].at()).unwrap();
                 batch_end(queue.at());
                 if mode == "release" {
-                    country.set(Country::WAR_TAXES, &[1]);
+                    set_war_taxes_root(player, player, true);
                 }
-                assert_eq!(buttons::native_handler(m, owner, right[1].at()).unwrap(), mode == "unchanged");
+                assert_eq!(buttons::native_allowed(m, owner, right[1].at()).unwrap(), mode == "unchanged");
                 assert_eq!(m.u8(owner + pointer::RELEASING).unwrap(), u8::from(mode == "unchanged"));
                 buttons::native_end(m, right[1].at()).unwrap();
                 assert!(native_press(owner, true).is_none());
                 // Press on A, reserve the release on B, then have an
                 // earlier native callback restore A before dispatch.
-                country.set(Country::WAR_TAXES, &[0]);
+                set_war_taxes_root(player, player, false);
                 let edges = [button(3, 1), button(4, 1)];
                 for (index, edge) in edges.iter().enumerate() {
                     let queue = list_of(std::slice::from_ref(edge));
-                    country.set(Country::WAR_TAXES, &[index as u8]);
+                    set_war_taxes_root(player, player, index == 1);
                     let event = input_events(m, queue.at()).unwrap()[0];
-                    let buttons = mouse.buttons(|key| Some(buttons::Press::order(key, war_taxes(player, index == 1))));
+                    let buttons = mouse.buttons(|key| capture(key, war_taxes(player, index == 1)));
                     let mut pending = Pending::default();
                     pending.events.insert(event, Reservation { destination: mouse.clone(), projected: true, buttons });
                     pending.retain(m, queue.at(), None, |_| Ok(Some(mouse.clone())), false).unwrap();
-                    country.set(Country::WAR_TAXES, &[0]);
-                    assert_eq!(buttons::native_handler(m, owner, edge.at()).unwrap(), index == 0);
+                    set_war_taxes_root(player, player, false);
+                    assert_eq!(buttons::native_allowed(m, owner, edge.at()).unwrap(), index == 0);
                     buttons::native_end(m, edge.at()).unwrap();
                     batch_end(queue.at());
                 }
@@ -487,10 +519,13 @@ mod tests {
                 assert_eq!(m.ptr(queue.at() + list::TAIL).unwrap(), nodes[1].at());
             }
         }
+        guard.take();
+        forget_input();
     }
 
     #[test]
     fn a_failed_scene_refresh_retires_the_reserved_nodes_before_reporting_the_error() {
+        let _pub_lock = test_publication_lock();
         let image = Image::new();
         image.function(game_heap::DELETE.rva(), release as *const ());
         let m = image.memory();
@@ -509,6 +544,7 @@ mod tests {
 
     #[test]
     fn a_sliding_window_cannot_take_a_map_click_or_another_pages_shortcut() {
+        let _pub_lock = test_publication_lock();
         let image = Image::new();
         image.function(game_heap::DELETE.rva(), release as *const ());
         let m = image.memory();
@@ -542,6 +578,7 @@ mod tests {
     #[test]
     fn losing_a_projected_page_only_retires_its_own_input_events() {
         for lost in [true, false] {
+            let _pub_lock = test_publication_lock();
             let image = Image::new();
             image.function(game_heap::DELETE.rva(), release as *const ());
             let m = image.memory();

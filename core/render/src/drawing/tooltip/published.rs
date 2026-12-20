@@ -22,6 +22,7 @@ use std::{
 
 const PROVIDERS: usize = 0x14154f3;
 const COMMIT: usize = 0x14156fb;
+const CANCEL: usize = 0x1415703;
 const PLACE: usize = 0x141570f;
 const RELEASE: usize = 0x1415acf;
 const COMPARE: usize = 0x1415d45;
@@ -42,7 +43,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14154ba, "4c 89 6c 24 50 66 0f 6f 05 c9 c7 9a 00 66 0f 7f 44 24 60 c6 44 24 50 00 4c 89 6c 24 70 66 0f 7f 45 80 c6 44 24 70 00 c7 45 90 01 00 00 01 4c 89 6d 94", "initialize both tooltip strings, flags and position"),
         Point::mid_hook(0x14154ec, "49 c7 c7 ff ff ff ff", "choose the tooltip provider", &PROVIDER),
         Point::keep(PROVIDERS, "4d 85 f6 0f 84 92 00 00 00", "native tooltip providers"),
-        Point::keep(COMMIT, "48 8d 54 24 50 48 8b ce e8 e8 04 00 00", "commit the tooltip"),
+        Point::keep(COMMIT, "48 8d 54 24 50 48 8b ce", "prepare the tooltip owner and aggregate"),
+        Point::keep(CANCEL, "e8 e8 04 00 00", "commit the tooltip or hide empty content"),
         Point::keep(0x1415c08, "48 8d ac 24 40 ff ff ff 48 81 ec c0 01 00 00 48 8b da 4c 8b e9", "tooltip text frame and owner in r13"),
         Point::keep(0x1415d2c, "40 32 f6 4d 8d 75 30 49 8b d6 49 83 7e 18 10 72 03 49 8b 16", "initialize the text-change result and read the cached text")
             .uses(&[readiness::CACHED_TEXT]),
@@ -61,6 +63,25 @@ pub(super) fn points() -> Vec<Point> {
 pub struct TooltipRequest {
     pub target: usize,
     pub content: TooltipContent,
+    /// When `true`, locally queries the hit element's shortcut (`+0x198`) and
+    /// appends the localized `SHORTCUT` line before jumping to `COMMIT`
+    /// (`0x14156fb`).
+    pub append_shortcut: bool,
+    /// When `true`, this request comes from a published hover evaluation:
+    /// if `readiness::check` returns `Native` or `Pending`, missing glyphs,
+    /// flags, and line layout are prepared locally from this same result
+    /// rather than deferring back to a native world provider.
+    pub from_snapshot: bool,
+}
+
+impl TooltipRequest {
+    pub const fn local(target: usize, content: TooltipContent) -> Self {
+        Self { target, content, append_shortcut: false, from_snapshot: false }
+    }
+
+    pub const fn snapshot(target: usize, content: TooltipContent) -> Self {
+        Self { target, content, append_shortcut: true, from_snapshot: true }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,7 +90,7 @@ enum Stage {
     Selecting { cached_owner: Option<CachedOwner> },
     Deferred { hit: usize },
     Rejected,
-    Supplied { hit: usize, cached_owner: Option<CachedOwner> },
+    Supplied { hit: usize, cached_owner: Option<CachedOwner>, from_snapshot: bool },
     Placed { changed: bool, moved: bool },
     Cancelled,
 }
@@ -238,19 +259,51 @@ fn on_screen(m: &Memory, cursor: usize) -> Result<bool> {
     Ok(inside(cursor, FrameSize::new(size as u32, (size >> 32) as u32)))
 }
 
-fn supply(m: &Memory, aggregate: usize, hit: usize, request: Option<TooltipRequest>) -> Result<bool> {
-    let Some(request) = request.filter(|request| hit != 0 && request.target == hit) else {
-        return Ok(false);
-    };
-    let text = request.content;
-    for (offset, bytes) in [(0, text.main), (game_string::OBJECT, text.delayed)] {
-        if !bytes.is_empty() {
-            game_string::append_checked(m, aggregate + offset, &bytes)?;
-        }
+fn write_aggregate_string(m: &Memory, string_addr: usize, bytes: &[u8]) -> Result<()> {
+    if bytes.is_empty() {
+        return Ok(());
     }
-    m.write(aggregate + FLAGS, &text.flags)?;
-    m.write(aggregate + POSITION, text.position.xy().map(i32::to_le_bytes).as_flattened())?;
-    Ok(true)
+    if bytes.len() <= game_string::INLINE
+        && m.u64(string_addr + game_string::SIZE)? == 0
+        && m.u64(string_addr + game_string::CAPACITY)? == game_string::INLINE as u64
+    {
+        let mut inline = [0u8; game_string::INLINE + 1];
+        inline[..bytes.len()].copy_from_slice(bytes);
+        m.write(string_addr, &inline[..=bytes.len()])?;
+        m.write(string_addr + game_string::SIZE, &bytes.len().to_le_bytes())?;
+        return Ok(());
+    }
+    game_string::append_checked(m, string_addr, bytes)
+}
+
+pub(super) fn replace_aggregate(m: &Memory, aggregate: usize, content: &crate::drawing::publication::HoverContent) -> Result<()> {
+    for (offset, bytes) in [(0, content.main.as_bytes()), (game_string::OBJECT, content.delayed.as_bytes())] {
+        let string = aggregate + offset;
+        let data = game_string::text_address(m, string)?;
+        m.write(data, &[0])?;
+        m.write(string + game_string::SIZE, &0usize.to_le_bytes())?;
+        write_aggregate_string(m, string, bytes)?;
+    }
+    m.write(aggregate + FLAGS, &content.flags.to_raw())
+}
+
+fn supply(m: &Memory, aggregate: usize, hit: usize, request: Option<TooltipRequest>) -> Result<Option<bool>> {
+    let Some(request) = request.filter(|request| hit != 0 && request.target == hit) else {
+        return Ok(None);
+    };
+    let from_snapshot = request.from_snapshot;
+    let mut main = request.content.main;
+    if request.append_shortcut {
+        let shortcut = super::routing::read_element_shortcut_line(m, crate::drawing::panels::types::DisplayedObjectId::from_addr(hit))?;
+        super::routing::append_shortcut_before_commit(&mut main, shortcut.as_deref());
+    }
+    let delayed = request.content.delayed;
+    for (offset, bytes) in [(0, main), (game_string::OBJECT, delayed)] {
+        write_aggregate_string(m, aggregate + offset, &bytes)?;
+    }
+    m.write(aggregate + FLAGS, &request.content.flags)?;
+    m.write(aggregate + POSITION, request.content.position.xy().map(i32::to_le_bytes).as_flattened())?;
+    Ok(Some(from_snapshot))
 }
 
 fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool) -> bool {
@@ -263,21 +316,58 @@ fn select(m: &Memory, aggregate: usize, hit: usize, in_bounds: bool) -> bool {
     let result = supply(m, aggregate, hit, REQUEST.take());
     let Stage::Selecting { cached_owner } = STAGE.get() else { return false };
     STAGE.set(match result {
-        Ok(true) => Stage::Supplied { hit, cached_owner },
-        Ok(false) => Stage::Deferred { hit },
+        Ok(Some(from_snapshot)) => Stage::Supplied { hit, cached_owner, from_snapshot },
+        Ok(None) => Stage::Deferred { hit },
         Err(_) => Stage::Rejected,
     });
     tooltip_supplied()
 }
 
+/// A native presentation can also run outside a staged frame. Always
+/// start a new pass before the hit branches, including map hits.
+fn native_provider(m: &Memory, aggregate: usize, hit: usize) -> Result<Option<bool>> {
+    use crate::drawing::panels::{self, DisplayedObjectId, GuiPassGuard};
+    let _guard = GuiPassGuard::enter(m, None);
+    let element = DisplayedObjectId::from_addr(hit);
+    super::routing::begin_pass(element);
+    if hit == 0 || panels::economy_war_taxes_button(m, element)?.is_none() {
+        return Ok(None);
+    }
+    let request = super::routing::war_taxes().map(|content| TooltipRequest::snapshot(hit, content));
+    Ok(Some(supply(m, aggregate, hit, request)?.is_some()))
+}
+
 mid_hook! {
-    PROVIDER(ctx) -> Discard = RELEASE, Native = PROVIDERS, Present = COMMIT => {
+    PROVIDER(ctx) -> Discard = RELEASE, Native = PROVIDERS, Present = COMMIT, Cancel = CANCEL => {
         ctx.r15 = usize::MAX;
         match STAGE.get() {
-            Stage::Native => Exit::Native,
+            Stage::Native => {
+                if eu4_harmony_core_native::speed_up::game_path(&crate::drawing::SPEED_UP) {
+                    return Exit::Native;
+                }
+                let m = eu4_harmony_core_native::hooked_memory();
+                match native_provider(&m, ctx.stack_addr(0x50), ctx.r14) {
+                    Ok(None) => Exit::Native,
+                    Ok(Some(true)) => Exit::Present,
+                    Ok(Some(false)) => {
+                        // 0x1415703 is the call itself. Supply the two arguments
+                        // normally set at COMMIT so empty content hides the prior
+                        // tooltip. RELEASE alone would preserve the old pixels.
+                        ctx.rcx = ctx.rsi;
+                        ctx.rdx = ctx.stack_addr(0x50);
+                        Exit::Cancel
+                    }
+                    Err(_) => Exit::Discard,
+                }
+            },
             Stage::Selecting { .. } => {
                 let m = eu4_harmony_core_native::hooked_memory();
-                if select(&m, ctx.stack_addr(0x50), ctx.r14, on_screen(&m, ctx.r12) == Ok(true)) {
+                let in_bounds = on_screen(&m, ctx.r12) == Ok(true);
+                // The hit list can round to a neighbor. Retire any request
+                // for the old candidate as soon as the exact hit is known.
+                let hit = if in_bounds { ctx.r14 } else { 0 };
+                super::coordinator::leave_unless(crate::drawing::panels::DisplayedObjectId::from_addr(hit));
+                if select(&m, ctx.stack_addr(0x50), ctx.r14, in_bounds) {
                     Exit::Present
                 } else {
                     Exit::Discard
@@ -294,11 +384,11 @@ mid_hook! {
 /// 0x1415bf0 has trimmed the main text and applied the game's delay.
 /// The temporary string is complete but the cached text and texture have
 /// not changed. Let the game dispose of it if layout needs a full pass.
-fn can_commit(ready: impl FnOnce(usize, Option<CachedOwner>) -> Result<bool>) -> bool {
+fn can_commit(ready: impl FnOnce(usize, Option<CachedOwner>, bool) -> Result<bool>) -> bool {
     match STAGE.get() {
         Stage::Native => true,
-        Stage::Supplied { hit, cached_owner } => {
-            let supported = ready(hit, cached_owner) == Ok(true) && cached_owner.is_none_or(CachedOwner::current);
+        Stage::Supplied { hit, cached_owner, from_snapshot } => {
+            let supported = ready(hit, cached_owner, from_snapshot) == Ok(true) && cached_owner.is_none_or(CachedOwner::current);
             if !tooltip_supplied() {
                 return false;
             }
@@ -314,7 +404,7 @@ fn can_commit(ready: impl FnOnce(usize, Option<CachedOwner>) -> Result<bool>) ->
 mid_hook! {
     SELECTED_TEXT(ctx) -> Compare = COMPARE, Discard = RELEASE_TEXT => {
         ctx.rcx = ctx.stack_addr(0x70);
-        if can_commit(|hit, cached_owner| {
+        if can_commit(|hit, cached_owner, from_snapshot| {
             let m = eu4_harmony_core_native::hooked_memory();
             if let Some(cached) = cached_owner {
                 if !cached.same_hit(&m, ctx.r13, hit)? {
@@ -322,9 +412,22 @@ mid_hook! {
                 }
             }
             let Some(holder) = readiness::holder(&m, ctx.r13)? else { return Ok(false) };
-            // This stack string is private to the suspended native call.
+            // This stack string is private to the suspended native call; on
+            // first presentation both main and delayed strings can already be
+            // selected together here.
             let text = unsafe { game_string::text(ctx.rcx as *const u8) };
-            Ok(readiness::check(&m, holder, text, cached_owner.map(|_| ctx.r13))?.ready())
+            let status = readiness::check(&m, holder, text, cached_owner.map(|_| ctx.r13))?;
+            if status.ready() {
+                return Ok(true);
+            }
+            if from_snapshot {
+                // Prepare missing glyphs locally from this same evaluation and
+                // re-verify full L1 safety (`flags::caption_flag_ready`, no lazy
+                // 0xa3/0xa4 sprite loads, and `wraps_safely`) without calling any
+                // native world provider.
+                return Ok(readiness::prepare_local_from_result(&m, holder, text)?.is_some_and(|prep| prep.ready_to_compose));
+            }
+            Ok(false)
         }) {
             Exit::Compare
         } else {
@@ -472,6 +575,26 @@ pub(in crate::drawing) fn dismiss_map(m: &Memory, idler: usize) -> Result<bool> 
     Ok(true)
 }
 
+/// Immediately dismisses any visible tooltip owned by `idler` when its target
+/// control was rebound or left, without invoking any world provider.
+pub fn dismiss_tooltip_now(m: &Memory, idler: usize) -> Result<bool> {
+    if STAGE.get() != Stage::Native || m.u8(m.at(OTHER_CAMERA))? != 0 {
+        return Ok(false);
+    }
+    let owner = m.ptr(idler + IDLER_TOOLTIPS)?;
+    if owner == 0 {
+        return Ok(false);
+    }
+    let Some(holder) = readiness::holder(m, owner)? else { return Ok(false) };
+    let visible = m.u8(holder + element::VISIBLE)? != 0;
+    let has_target = m.ptr(owner + TARGET)? != 0;
+    if !visible && !has_target {
+        return Ok(false);
+    }
+    dismiss(m, owner)?;
+    Ok(visible)
+}
+
 fn dismiss(m: &Memory, owner: usize) -> Result<()> {
     // The native hide helper skips 0x1415253, where an ordinary
     // hidden update zeroes the timer. Keep the wall-clock boundary.
@@ -528,7 +651,71 @@ mod tests {
     }
 
     fn request() -> TooltipRequest {
-        TooltipRequest { target: 7, content: TooltipContent { main: Vec::new(), delayed: Vec::new(), flags: [1, 1, 0, 1], position: GuiPos::new(320, -45) } }
+        TooltipRequest::local(7, TooltipContent { main: Vec::new(), delayed: Vec::new(), flags: [1, 1, 0, 1], position: GuiPos::new(320, -45) })
+    }
+
+    #[test]
+    fn native_and_l1_war_taxes_share_a_lease_and_supply_the_shortcut_once() {
+        use crate::drawing::{
+            panels::{self, DisplayedObjectId, GuiPassGuard, SnapshotHover},
+            publication::*,
+        };
+        use eu4_harmony_core_native::{
+            objects::{
+                campaign::Tag,
+                gui::{button, classes},
+            },
+            test_image::Image,
+        };
+
+        extern "C" fn find(window: usize, _: usize, out: usize) -> usize {
+            let m = Memory { base: 0 };
+            m.write(out, &m.ptr(window + 8).unwrap().to_le_bytes()).unwrap();
+            1
+        }
+        let _lock = panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        image.u64(classes::WINDOW + 0x78, m.at(0x1548920usize) as u64).function(0x1548920, find as *const ());
+        let button = Object::new(0x300)
+            .u64(0, m.at(classes::BUTTON) as u64)
+            .points_to(button::DEFINITION, Object::new(button::SHORTCUT + 32).string(button::SHORTCUT, "W"));
+        let root = Object::new(0x100).u64(0, m.at(classes::WINDOW) as u64).u64(8, button.at() as u64);
+        let page = Object::new(0x600).u64(0, m.at(0x1d38d68usize) as u64).u64(0xa0, root.at() as u64);
+        let idler = Object::new(0x1120).vector(0x1110, &[page.at() as u64]);
+        let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
+        let bus = world_executor();
+        let actor = Tag(0x0100_0001_0041_5246);
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
+        let hit = DisplayedObjectId::from_addr(button.at());
+        let native = || native_provider(m, aggregate.at(), hit.addr()).unwrap();
+        {
+            let _pass = GuiPassGuard::enter(m, Some(idler.at()));
+            assert_eq!(native(), Some(false));
+            assert_eq!(panels::snapshot_hover(m, hit).unwrap(), SnapshotHover::Dismiss);
+        }
+        let taxes = WarTaxesSnapshot {
+            actor,
+            raised: false,
+            eligible: false,
+            frame: SpriteFrame::new(1),
+            main_tooltip: GameText::from_bytes("Tax").unwrap(),
+            delayed_tooltip: GameText::from_bytes("Cost").unwrap(),
+        };
+        bus.publish_initial(Revision::new(1), |b| {
+            b.set_player(PublishedPlayerState { session_sender: actor, actor_country: Some(actor), war_taxes: Some(taxes), ..Default::default() })?;
+            Ok(())
+        })
+        .unwrap();
+        let _pass = GuiPassGuard::enter(m, Some(idler.at()));
+        assert_eq!(native(), Some(true));
+        assert_eq!(game_string::read(m, aggregate.at()).unwrap(), b"Tax\nShortcut: W");
+        assert_eq!(game_string::read(m, aggregate.at() + game_string::OBJECT).unwrap(), b"Cost");
+        let SnapshotHover::Ready(content) = panels::snapshot_hover(m, hit).unwrap() else { panic!("expected the active snapshot") };
+        assert_eq!(content.main, b"Tax");
+        assert_eq!(content.delayed, b"Cost");
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
     }
 
     #[test]
@@ -547,14 +734,57 @@ mod tests {
         let m = Memory { base: 0 };
         let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
         for hit in [0, 8] {
-            assert!(!supply(&m, aggregate.at(), hit, Some(request())).unwrap());
+            assert_eq!(supply(&m, aggregate.at(), hit, Some(request())).unwrap(), None);
             assert_eq!(m.u32(aggregate.at() + FLAGS), Ok(0));
         }
-        assert!(!supply(&m, aggregate.at(), 7, None).unwrap());
-        assert!(supply(&m, aggregate.at(), 7, Some(request())).unwrap());
+        assert_eq!(supply(&m, aggregate.at(), 7, None).unwrap(), None);
+        assert_eq!(supply(&m, aggregate.at(), 7, Some(request())).unwrap(), Some(false));
         assert_eq!(m.bytes(aggregate.at() + FLAGS, 4).unwrap(), request().content.flags);
         assert_eq!(m.i32(aggregate.at() + POSITION), Ok(320));
         assert_eq!(m.i32(aggregate.at() + POSITION + 4), Ok(-45));
+    }
+
+    #[test]
+    fn empty_snapshot_commits_a_shortcut_for_each_button_class() {
+        use eu4_harmony_core_native::{objects::gui::button, test_image::Image};
+        let image = Image::new();
+        let m = image.memory();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        use super::super::routing::{ELEMENT_SHORTCUT_SLOT, SHORTCUT_CLASSES};
+        let classes = SHORTCUT_CLASSES;
+        for class in classes {
+            image.u64(class + ELEMENT_SHORTCUT_SLOT, m.at(0x15aeea0usize) as u64);
+        }
+        for class in classes {
+            let button = Object::new(button::INDEX + 4)
+                .u64(0, (m.at(class + ELEMENT_SHORTCUT_SLOT) - ELEMENT_SHORTCUT_SLOT) as u64)
+                .points_to(button::DEFINITION, Object::new(button::SHORTCUT + game_string::OBJECT).string(button::SHORTCUT, "X"));
+            let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
+            let request = TooltipRequest::snapshot(
+                button.at(),
+                TooltipContent { main: Vec::new(), delayed: Vec::new(), flags: [1, 0, 0, 1], position: GuiPos::new(0, 0) },
+            );
+            assert_eq!(supply(m, aggregate.at(), button.at(), Some(request)).unwrap(), Some(true));
+            assert_eq!(game_string::read(m, aggregate.at()).unwrap(), b"\nShortcut: X");
+        }
+    }
+
+    #[test]
+    fn snapshot_supply_appends_shortcut_before_commit_without_touching_delayed_string() {
+        use eu4_harmony_core_native::objects::gui::{button, classes};
+        let m = Memory { base: 0 };
+        let btn = Object::new(button::INDEX + 4)
+            .u64(0, classes::BUTTON as u64)
+            .points_to(button::DEFINITION, Object::new(button::SHORTCUT + game_string::OBJECT).string(button::SHORTCUT, "W"));
+        let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
+        let snap_req = TooltipRequest::snapshot(
+            btn.at(),
+            TooltipContent { main: b"Tax".to_vec(), delayed: b"Cost".to_vec(), flags: [1, 0, 0, 1], position: GuiPos::new(0, 0) },
+        );
+        // `"Tax\nShortcut: W"` is 15 bytes == `game_string::INLINE`!
+        assert_eq!(supply(&m, aggregate.at(), btn.at(), Some(snap_req)).unwrap(), Some(true));
+        assert_eq!(game_string::read(&m, aggregate.at()).unwrap(), b"Tax\nShortcut: W");
+        assert_eq!(game_string::read(&m, aggregate.at() + game_string::OBJECT).unwrap(), b"Cost");
     }
 
     #[test]
@@ -566,7 +796,7 @@ mod tests {
             defer_truncated_tooltip();
             assert!(REQUEST.take().is_none());
             assert!(STAGE.get() == Stage::Selecting { cached_owner: None });
-            STAGE.set(Stage::Supplied { hit: 7, cached_owner: None });
+            STAGE.set(Stage::Supplied { hit: 7, cached_owner: None, from_snapshot: false });
             assert!(tooltip_supplied());
             reset();
             placed(true, false);
@@ -577,11 +807,11 @@ mod tests {
 
     #[test]
     fn only_local_updates_check_the_games_selected_text_before_placement() {
-        assert!(can_commit(|_, _| panic!("full update owns layout")));
+        assert!(can_commit(|_, _, _| panic!("full update owns layout")));
         assert!(can_place());
         let _scope = Scope;
-        STAGE.set(Stage::Supplied { hit: 7, cached_owner: None });
-        assert!(can_commit(|_, _| Ok(true)));
+        STAGE.set(Stage::Supplied { hit: 7, cached_owner: None, from_snapshot: false });
+        assert!(can_commit(|_, _, _| Ok(true)));
         assert!(can_place());
         placed(true, false);
         assert!(STAGE.get() == Stage::Placed { changed: true, moved: false });
@@ -590,8 +820,8 @@ mod tests {
     #[test]
     fn a_deferred_expansion_preserves_only_the_same_hit_and_its_pending_fade() {
         let _scope = Scope;
-        STAGE.set(Stage::Supplied { hit: 7, cached_owner: None });
-        assert!(!can_commit(|_, _| Ok(false)));
+        STAGE.set(Stage::Supplied { hit: 7, cached_owner: None, from_snapshot: false });
+        assert!(!can_commit(|_, _, _| Ok(false)));
         assert!(!can_place());
         placed(true, false);
         assert!(STAGE.get() == Stage::Deferred { hit: 7 });
@@ -610,12 +840,12 @@ mod tests {
     fn a_nested_update_or_invalidation_during_checks_cannot_resume_layout() {
         for cancel in [reject_nested_tooltip, reset] {
             let _scope = Scope;
-            STAGE.set(Stage::Supplied { hit: 7, cached_owner: None });
-            assert!(!can_commit(|_, _| {
+            STAGE.set(Stage::Supplied { hit: 7, cached_owner: None, from_snapshot: false });
+            assert!(!can_commit(|_, _, _| {
                 cancel();
                 Ok(true)
             }));
-            assert!(!can_commit(|_, _| panic!("rejected presentation")));
+            assert!(!can_commit(|_, _, _| panic!("rejected presentation")));
             assert!(!can_place());
         }
     }
@@ -624,7 +854,7 @@ mod tests {
     fn placement_distinguishes_delayed_content_from_cursor_motion() {
         let _scope = Scope;
         for changed in [true, false] {
-            STAGE.set(Stage::Supplied { hit: 7, cached_owner: None });
+            STAGE.set(Stage::Supplied { hit: 7, cached_owner: None, from_snapshot: false });
             placed(changed, !changed);
             assert!(STAGE.get() == Stage::Placed { changed, moved: !changed });
         }

@@ -21,6 +21,7 @@ windows-sys = { workspace = true, features = [
 [dev-dependencies]
 eu4-harmony-core-base = { path = "../base", features = ["testing"] }
 eu4-harmony-core-native = { path = "../native", features = ["testing"] }
+eu4-harmony-core-render = { path = "../render", features = ["testing"] }
 serde_json = { workspace = true }
 
 [lints]

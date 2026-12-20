@@ -1,6 +1,5 @@
-//! A window's Show visits its typed element groups, not every attached
-//! scene node. Use that traversal under world ownership to collect the
-//! controls without changing real visibility or invoking listeners.
+//! Follow typed GUI element groups without changing the native open state.
+use super::super::{mounts_button_shortcut_method, DisplayedObjectId};
 use super::{Gate, Window, BACK, BUTTON, BUTTON_HIDDEN, ICON_HIDDEN};
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
@@ -13,7 +12,7 @@ use eu4_harmony_core_native::{
 };
 use std::collections::HashMap;
 
-const VISIT: GameFunction<2> = GameFunction::at(0x154e500);
+pub(in crate::drawing::panels) const VISIT: GameFunction<2> = GameFunction::at(0x154e500);
 const LABEL: usize = 0x188;
 const TEXT_HIDDEN: usize = 0x19c;
 
@@ -43,7 +42,6 @@ pub(super) fn elements(m: &Memory, root: usize) -> Result<Vec<usize>> {
     let table = record as extern "C" fn(&mut Visitor, usize);
     let mut visitor = Visitor { table: &table, elements: Vec::new() };
     VISIT.call(m, [root, std::ptr::addr_of_mut!(visitor) as usize])?;
-    super::super::check()?;
     // The background is handled separately before the visitor.
     visitor.elements.push(m.ptr(root + window::BACKGROUND)?);
     Ok(visitor.elements)
@@ -53,19 +51,24 @@ pub(super) fn elements(m: &Memory, root: usize) -> Result<Vec<usize>> {
 pub(super) struct Children {
     nodes: HashMap<usize, Gate>,
     owners: HashMap<usize, usize>,
+    captions: Vec<(usize, usize)>,
 }
 
 impl Children {
     /// A textSpriteType button can have only a background. The hidden
     /// node still needs its deferred composition before the GUI draw
-    /// begins. Activate just the renderer under world ownership. Its
+    /// begins. Activate only the requested page. Its
     /// parent stays closed and the control's +0xc5 is unchanged. Native
     /// Hide, device loss and destruction own the resulting texture.
-    pub(super) fn prepare_captions(&self, m: &Memory) -> Result<()> {
-        for &node in self.nodes.keys() {
+    pub(super) fn prepare_captions(&self, m: &Memory, page: usize, common: usize) -> Result<()> {
+        let current = crate::drawing::interaction::input_lifetime();
+        for &(node, root) in &self.captions {
+            if root != page && root != common {
+                continue;
+            }
             if m.ptr(node)? == m.at(TextTexture::CLASS) && m.u8(node + TextTexture::ACTIVE)? == 0 && m.u8(node + TextTexture::RECOMPOSE)? != 0 {
                 TextTexture::ACTIVATE.call(m, [node])?;
-                super::super::check()?;
+                current()?;
             }
         }
         Ok(())
@@ -83,15 +86,15 @@ impl Children {
     // opening. The page controllers have already selected their own
     // subwindows, so keep those native traversal gates intact.
     pub(super) fn navigation(&mut self, m: &Memory, root: usize) -> Result<()> {
-        self.capture(m, root, root, Some(0))
+        self.capture(m, root, root, 0, true)
     }
 
     pub(super) fn page(&mut self, m: &Memory, root: usize) -> Result<()> {
-        self.capture(m, root, root, None)
+        self.capture(m, root, root, 0, false)
     }
 
-    fn capture(&mut self, m: &Memory, page: usize, root: usize, depth: Option<usize>) -> Result<()> {
-        if depth.is_some_and(|level| level > 32) {
+    fn capture(&mut self, m: &Memory, page: usize, root: usize, depth: usize, navigation: bool) -> Result<()> {
+        if depth > 32 {
             return Err("nested country navigation windows".into());
         }
         for owner in elements(m, root)? {
@@ -101,21 +104,21 @@ impl Children {
             let shown = Gate { shown: true, descend: false };
             let node = match m.ptr(owner)?.wrapping_sub(m.base) {
                 classes::WINDOW_GUI => {
-                    let Some(level) = depth else { continue };
                     let child = owner - window::GUI;
-                    if m.u8(child + super::super::PROHIBITED)? != 0 {
+                    if (!navigation && m.u8(child + window::OPEN)? == 0) || m.u8(child + window::DEAD)? != 0 || m.u8(child + super::super::PROHIBITED)? != 0 {
                         continue;
                     }
                     let window = Window::capture(m, child)?;
                     self.nodes.insert(window.node, Gate { shown: window.own, descend: true });
                     self.owners.insert(owner, page);
-                    self.capture(m, page, child, Some(level + 1))?;
+                    self.capture(m, page, child, depth + 1, navigation)?;
                     continue;
                 }
-                classes::BUTTON if m.u8(owner + BUTTON_HIDDEN)? == 0 => {
+                _ if mounts_button_shortcut_method(m, DisplayedObjectId::from_addr(owner))? && m.u8(owner + BUTTON_HIDDEN)? == 0 => {
                     let label = m.ptr(owner + LABEL)?;
                     if label != 0 {
                         self.nodes.insert(label, shown);
+                        self.captions.push((label, page));
                     }
                     m.ptr(owner + BUTTON)?
                 }
@@ -126,6 +129,7 @@ impl Children {
             };
             if node != 0 {
                 self.nodes.insert(node, shown);
+                self.captions.push((node, page));
                 self.owners.insert(owner, page);
             }
         }
@@ -134,20 +138,7 @@ impl Children {
 }
 
 #[cfg(test)]
-pub(super) use tests::test_visit;
-
-#[cfg(test)]
 mod tests {
-    pub(in crate::drawing::panels::scene) fn test_visit(image: &eu4_harmony_core_native::test_image::Image) {
-        extern "C" fn visit(root: usize, visitor: &mut Visitor) {
-            let apply = unsafe { *visitor.table };
-            for i in 1..=5 {
-                apply(visitor, unsafe { *((root + 8 * i) as *const usize) });
-            }
-        }
-        image.function(VISIT.rva(), visit as *const ());
-    }
-
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
 
@@ -170,14 +161,15 @@ mod tests {
         let image = Image::new();
         image.function(TextTexture::ACTIVATE.rva(), activate as *const ());
         let m = image.memory();
-        let _scope = crate::drawing::ui::test_prepare(&image);
         let node = Object::new(0x2e0).u64(0, m.at(TextTexture::CLASS) as u64).u8(TextTexture::RECOMPOSE, 1);
         let idle = Object::new(0x2e0).u64(0, m.at(TextTexture::CLASS) as u64);
         let mut children = Children::default();
+        children.captions.push((node.at(), 1));
+        children.captions.push((idle.at(), 2));
         children.nodes.insert(node.at(), Gate { shown: true, descend: false });
         children.nodes.insert(idle.at(), Gate { shown: true, descend: false });
-        children.prepare_captions(m).unwrap();
-        children.prepare_captions(m).unwrap();
+        children.prepare_captions(m, 1, 2).unwrap();
+        children.prepare_captions(m, 1, 2).unwrap();
         assert_eq!(m.ptr(node.at() + TextTexture::TEXTURE), Ok(1));
         assert_eq!(m.ptr(idle.at() + TextTexture::TEXTURE), Ok(0));
     }
@@ -188,20 +180,19 @@ mod tests {
         let image = Image::new();
         image.function(VISIT.rva(), visit as *const ());
         let m = image.memory();
-        let _scope = crate::drawing::ui::test_prepare(&image);
         let owner = |class: usize| Object::new(0x300).u64(0, (m.base + class) as u64);
         let button = owner(classes::BUTTON).u64(BUTTON, 1).u64(LABEL, 2);
         let background = owner(classes::BACKGROUND).u64(BACK, 3);
         let icon = owner(classes::ICON).u64(BACK, 4);
         let text = owner(classes::TEXT_BOX).u64(text_box::RENDERER, 5);
         let custom = owner(0x1234).u64(BUTTON, 6);
-        let selector = owner(classes::WINDOW_GUI);
+        let selector = Object::new(0xa40).u64(window::GUI, (m.base + classes::WINDOW_GUI) as u64);
         let root = Object::new(0x528)
             .u64(0, button.at() as u64)
             .u64(8, icon.at() as u64)
             .u64(16, text.at() as u64)
             .u64(24, custom.at() as u64)
-            .u64(32, selector.at() as u64)
+            .u64(32, (selector.at() + window::GUI) as u64)
             .u64(window::BACKGROUND, background.at() as u64);
         let mut children = Children::default();
         children.page(m, root.at()).unwrap();
@@ -226,7 +217,6 @@ mod tests {
         let image = Image::new();
         image.function(VISIT.rva(), visit as *const ());
         let m = image.memory();
-        let _scope = crate::drawing::ui::test_prepare(&image);
         let node = Object::new(0x180);
         let button = Object::new(0x300).u64(0, (m.base + classes::BUTTON) as u64).u64(BUTTON, 7);
         let child =
@@ -238,6 +228,9 @@ mod tests {
         children.page(m, root.at()).unwrap();
         assert!(children.gate(node.at()).is_none());
         assert!(children.gate(7).is_none());
+        child.set(window::OPEN, &[1]);
+        children.page(m, root.at()).unwrap();
+        assert!(children.gate(7).unwrap().shown);
         children.navigation(m, root.at()).unwrap();
         assert!(children.gate(node.at()).unwrap().descend);
         assert_eq!(children.parent(button.at()), Some(root.at()));

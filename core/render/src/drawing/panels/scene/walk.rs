@@ -198,6 +198,7 @@ mod tests {
 
     #[test]
     fn projecting_a_hidden_page_preserves_native_controls_and_clips() {
+        let _lock = crate::drawing::panels::test_publication_lock();
         let m = Memory { base: 0 };
         let make = || {
             let node = Object::new(0x180).u32(LOCAL_X, (-50f32).to_bits()).u32(LOCAL_Y, 40f32.to_bits()).u64(0x128, 123).u8(0x130, 1);

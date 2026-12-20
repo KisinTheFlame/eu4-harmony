@@ -2,7 +2,7 @@
 //! window for the same event must not supply either one. Capture the option
 //! index where the game adds its answer button. The index counts even
 //! options the game left out of the list.
-use super::{queue::Order, sending, Binding, Listener, Source};
+use super::{queue::Order, sending, Binding, Receiver, Source};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     containers, hooked_memory,
@@ -73,7 +73,7 @@ struct Answers {
     event: Event,
     question: Arc<Question>,
     answered: bool,
-    buttons: BTreeMap<usize, Listener>,
+    buttons: BTreeMap<usize, Receiver>,
 }
 
 // The simulation thread removes pending events. Share only identities,
@@ -131,14 +131,14 @@ fn bind(m: &Memory, address: usize, button: usize, option: u32) -> Result<()> {
         let order = Order::Answer { binding: answers.binding, pending: answers.question.pending, option };
         // Drop before publishing even if a constructor repeats an option.
         answers.buttons.remove(&button);
-        answers.buttons.insert(button, Listener::publish(button, order));
+        answers.buttons.insert(button, Receiver::publish(button, order));
     }
     Ok(())
 }
 
-fn offered(listener: &Listener) -> Option<u32> {
-    let Order::Answer { option, .. } = listener.action.order else { return None };
-    listener.current().then_some(option)
+fn offered(receiver: &Receiver) -> Option<u32> {
+    let super::queue::Target::Native(Order::Answer { option, .. }) = receiver.action.target else { return None };
+    receiver.current().then_some(option)
 }
 
 /// Resolve the original window only at the exclusive handoff. The game

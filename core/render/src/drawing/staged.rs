@@ -2,12 +2,12 @@
 //! callback finishes before a single immutable frame becomes drawable.
 //! The first presentation and later L1 turns take the same lease.
 mod publication;
+use super::deferred::Replay;
 use super::prepare::Completed;
 use super::{
     animations, borders, crossings, direct1, flags, icons, interaction::Progress, map, panels, prepare, resources, slides, snapshot, straits, tooltip,
     vegetation, AlertTooltips, DRAWING, DRAWING_LENGTH, PREPARED_DRAW_THREAD,
 };
-use super::{deferred::Replay, SavedBatch};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 pub(super) use publication::Frame;
@@ -65,7 +65,7 @@ const DISCONTINUITY_CAMERA_DT: f32 = 0.25;
 pub(super) const DEFAULT_FIRST_CAMERA_DT: f32 = 1.0 / 60.0;
 
 /// Smoothed wall-clock delta tracker for camera updates (`0x109bee0`) across
-/// full, L2, and L1 turns.
+/// full and L1 turns.
 ///
 /// Uses an 8-frame rolling mean so alternating Full (~13 ms) vs L1 (~7 ms)
 /// turns and VSync VBlank quantization (e.g. 6.94 ms vs 13.88 ms on 144 Hz
@@ -178,7 +178,6 @@ pub struct SceneInput {
     pub panels: panels::Panels,
     pub alerts: AlertTooltips,
     pub hover: Option<tooltip::Retained>,
-    saved: Option<SavedBatch>,
 }
 
 /// Tracks whether the current prepared draw may reuse the GUI draw list built
@@ -252,6 +251,7 @@ trait PresentationSubs {
     fn clear_tooltip(&mut self);
     fn reset_tooltip(&mut self);
     fn clear_snapshot(&mut self);
+    fn invalidate_device_snapshot(&mut self);
     fn discard_placing_icons(&mut self);
     fn clear_all_icons(&mut self);
     fn clear_crossings(&mut self);
@@ -273,14 +273,11 @@ impl PresentationSubs for LiveSubs<'_> {
     }
 
     fn update_tooltips(&mut self, idler: usize) -> SceneInput {
-        // Sample before the provider. Frame and save callbacks can still
-        // execute commands or post orders before publication.
-        let saved = if super::TURN.with(super::Scheduler::autosave_pending) { SavedBatch::capture(self.m, idler) } else { None };
         let hover = tooltip::update(self.m, idler).unwrap_or_else(|e| {
             log!("drawing: the tooltips could not be updated: {e}");
             None
         });
-        SceneInput { saved, hover, ..Default::default() }
+        SceneInput { hover, ..Default::default() }
     }
 
     fn prepare_frame(&mut self, idler: usize, done: &mut Completed) -> Result<()> {
@@ -328,6 +325,7 @@ impl PresentationSubs for LiveSubs<'_> {
             && crossings::holding_back().is_none()
     }
 
+    /// Discard staged navigation and tooltips while keeping the GUI projection.
     fn discard_interface(&mut self) {
         panels::reset();
         tooltip::reset();
@@ -369,8 +367,15 @@ impl PresentationSubs for LiveSubs<'_> {
         tooltip::reset();
     }
 
+    /// Discard staged navigation and the frame snapshot while keeping the GUI projection.
     fn clear_snapshot(&mut self) {
         panels::reset();
+        snapshot::reset();
+    }
+
+    /// Clear the frame snapshot and force reprojection after device resources are released.
+    fn invalidate_device_snapshot(&mut self) {
+        panels::invalidate_device();
         snapshot::reset();
     }
 
@@ -588,12 +593,13 @@ fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut im
     subs.draw_prepared_native(frame, length, is_l1)
 }
 
+/// Release staged resources and invalidate the GUI projection even when the world survives a device reset.
 fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_main: bool, reset_camera: impl FnOnce()) {
     frames.clear();
     resources::reset();
     subs.clear_all_icons();
     subs.reset_tooltip();
-    subs.clear_snapshot();
+    subs.invalidate_device_snapshot();
     subs.clear_crossings();
     if on_main {
         reset_camera();
@@ -606,10 +612,10 @@ fn reset_all_with(frames: &Publication, subs: &mut impl PresentationSubs, on_mai
 // Module interface used by `drawing` and `crossings`
 // -----------------------------------------------------------------------------
 
-/// Native submission rejected a list. Its resources cannot be reused.
+/// Drop rejected frame resources and force the next GUI pass to reproject.
 pub(super) fn invalidate() {
     FRAMES.clear();
-    panels::reset();
+    panels::invalidate_device();
     resources::reset();
     snapshot::reset();
 }
@@ -800,26 +806,19 @@ fn capture_interface(frames: &Publication, subs: &mut impl PresentationSubs, dra
 }
 
 pub(super) fn replay_finished(m: &Memory, replay: Replay) {
-    replay_finished_with(&FRAMES, &mut LiveSubs { m }, replay, |idler| {
-        if replay == (Replay::SaveCleanup { idler }) {
-            super::idler_owners(m, idler)?;
-            SavedBatch::capture(m, idler)
-        } else {
-            None
-        }
-    });
+    replay_finished_with(&FRAMES, &mut LiveSubs { m }, replay);
 }
 
 /// The absence of a completed session receipt permits a command-only
 /// handoff. It does not authorize mixing a new interface with arbitrary
 /// map data. Check ownership and resources on both sides of recapture.
-fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, replay: Replay, resume: impl FnOnce(usize) -> Option<SavedBatch>) {
+fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, replay: Replay) {
     let Some(frame) = frames.current() else {
         subs.flush_unpublished();
         return;
     };
     let mut sequence = frame.data.sequence;
-    let reconcile = || -> Result<u64> {
+    let mut reconcile = || -> Result<u64> {
         if replay == Replay::Invalidated || !subs.same_world(&frame.data) {
             return Err("world or resources invalidated".into());
         }
@@ -827,9 +826,7 @@ fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, 
             return Err(layer.into());
         }
         if let Some(hover) = &frame.data.input.hover {
-            if frame.data.input.saved.is_none_or(|saved| resume(frame.idler()) != Some(saved)) {
-                hover.revoke();
-            }
+            hover.revoke();
         }
         if !subs.same_flags(&frame)? {
             return Err("country flags changed".into());
@@ -1081,6 +1078,9 @@ mod tests {
         fn clear_snapshot(&mut self) {
             self.events.push("clear_snapshot");
         }
+        fn invalidate_device_snapshot(&mut self) {
+            self.events.push("invalidate_device_snapshot");
+        }
         fn discard_placing_icons(&mut self) {
             self.events.push("discard_placing_icons");
         }
@@ -1209,38 +1209,21 @@ mod tests {
         let mut cam_reset = false;
         reset_all_with(&frames, &mut subs, true, || cam_reset = true);
         assert!(cam_reset);
-        assert_eq!(subs.events, ["clear_all_icons", "reset_tooltip", "clear_snapshot", "clear_crossings", "reset_slides", "reset_animations"]);
+        assert_eq!(subs.events, ["clear_all_icons", "reset_tooltip", "invalidate_device_snapshot", "clear_crossings", "reset_slides", "reset_animations"]);
     }
 
     #[test]
-    fn only_the_same_batch_after_save_cleanup_can_continue_a_native_hover() {
+    fn another_handoff_revokes_a_native_hover() {
         let frames = Publication::default();
         let mut subs = MockSubs::default();
-        let player = super::super::Session { world: 10, session: 20 };
-        let saved = SavedBatch { player, handler: 1, queue: 2, head: 10, tail: 21, ui_state: 30 };
-        for resumed in [
-            Some(saved),
-            None,
-            Some(SavedBatch { ui_state: 31, ..saved }),
-            Some(SavedBatch { head: 11, tail: 22, ..saved }),
-            Some(SavedBatch { player: super::super::Session { session: 21, ..player }, ..saved }),
-        ] {
-            let (hit, usable) = tooltip::Retained::test_presentation();
-            let mut draft = frames.begin(0x100).unwrap();
-            draft.input.hover = Some(hit);
-            draft.input.saved = Some(saved);
-            let scene = frames.commit(draft).unwrap();
-            let hover = scene.data.input.hover.as_ref().unwrap();
-            replay_finished_with(&frames, &mut subs, Replay::Other, |idler| {
-                assert_eq!(idler, scene.idler());
-                resumed
-            });
-            assert!(frames.valid(&scene));
-            assert_eq!(usable(hover), resumed == Some(saved));
-            replay_finished_with(&frames, &mut subs, Replay::Other, |_| None);
-            replay_finished_with(&frames, &mut subs, Replay::Other, |_| Some(saved));
-            assert!(!usable(hover), "a subsequent match must not revive a revoked hit");
-        }
+        let (hit, usable) = tooltip::Retained::test_presentation();
+        let mut draft = frames.begin(0x100).unwrap();
+        draft.input.hover = Some(hit);
+        let scene = frames.commit(draft).unwrap();
+        let hover = scene.data.input.hover.as_ref().unwrap();
+        replay_finished_with(&frames, &mut subs, Replay::SaveCleanup { idler: scene.idler() });
+        assert!(frames.valid(&scene));
+        assert!(!usable(hover));
     }
 
     #[test]
@@ -1270,12 +1253,12 @@ mod tests {
             speed_up::note_discrete_input();
             assert_ne!(ui, speed_up::ui_state_seq());
             assert!(initial.data.origin == Origin::read(m, idler.at()));
-            replay_finished_with(&frames, &mut subs, replay, |_| None);
+            replay_finished_with(&frames, &mut subs, replay);
             assert!(Arc::ptr_eq(&initial.data.world, &frames.current().unwrap().data.world));
         }
         speed_up::note_world_state_changed();
         assert!(initial.data.origin != Origin::read(m, idler.at()));
-        replay_finished_with(&frames, &mut subs, Replay::InterfaceChanged, |_| None);
+        replay_finished_with(&frames, &mut subs, Replay::InterfaceChanged);
         assert!(!frames.active());
     }
 
@@ -1290,7 +1273,7 @@ mod tests {
             subs.alert_change = layer == "alerts";
             subs.panel_change = layer == "panels";
             let replay = if layer == "input" { Replay::InterfaceChanged } else { Replay::Other };
-            replay_finished_with(&frames, &mut subs, replay, |_| None);
+            replay_finished_with(&frames, &mut subs, replay);
             let next = frames.acquire(0x100, None, false).unwrap();
             assert!(Arc::ptr_eq(&initial.data.world, &next.data.world));
             if layer == "rejected" {
@@ -1326,7 +1309,7 @@ mod tests {
             } else {
                 subs.retire_on_flags = Some(frames.clone());
             }
-            replay_finished_with(&frames, &mut subs, Replay::InterfaceChanged, |_| None);
+            replay_finished_with(&frames, &mut subs, Replay::InterfaceChanged);
             assert!(!frames.valid(&initial));
             let replacement = frames.acquire(0x100, None, false).unwrap();
             assert!(!Arc::ptr_eq(&initial.data.world, &replacement.data.world));
@@ -1340,14 +1323,14 @@ mod tests {
     fn command_only_turns_keep_the_previous_publication_or_retire_it_before_flushing() {
         let frames = Publication::default();
         let mut subs = MockSubs::default();
-        replay_finished_with(&frames, &mut subs, Replay::Other, |_| None);
+        replay_finished_with(&frames, &mut subs, Replay::Other);
         assert_eq!(subs.events, ["flush_unpublished"]);
         for layer in ["flags", "crossing", "world", "map", "lists"] {
             subs = MockSubs::default();
             assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));
             let initial = seal_with(&frames, &mut subs, 0x100).unwrap();
             subs.events.clear();
-            replay_finished_with(&frames, &mut subs, Replay::Other, |_| None);
+            replay_finished_with(&frames, &mut subs, Replay::Other);
             assert!(subs.events.is_empty());
             assert!(frames.valid(&initial));
             subs.flag_change = layer == "flags";
@@ -1355,7 +1338,7 @@ mod tests {
             subs.fail_scene = layer == "lists";
             subs.stale = layer == "map";
             let replay = if layer == "crossing" { Replay::Invalidated } else { Replay::InterfaceChanged };
-            replay_finished_with(&frames, &mut subs, replay, |_| None);
+            replay_finished_with(&frames, &mut subs, replay);
             assert!(subs.events.ends_with(&["clear_snapshot", "flush_unpublished"]));
             assert!(!subs.events.contains(&"capture_alerts"));
             assert!(draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &initial, 0., true).is_err());
@@ -1491,6 +1474,7 @@ mod tests {
 
     #[test]
     fn draw_prepared_manages_gui_reuse_and_l1_dirty_invalidation() {
+        let _lock = panels::test_publication_lock();
         let frames = Publication::default();
         let mut subs = MockSubs { reentrant_reuse_probe: Some((0x10, false)), ..MockSubs::default() };
         let frame = frames.commit(frames.begin(0x200).unwrap()).unwrap();

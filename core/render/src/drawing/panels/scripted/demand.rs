@@ -1,0 +1,185 @@
+//! One demand per live host. A publication can outlive a window and its
+//! address can be reused, so a matching key alone never authorizes a write.
+
+use super::*;
+use crate::drawing::{
+    panels::{displayed_open, next_intent_serial},
+    publication::{world_executor, DemandKey, DemandRequest, DemandScope, PublicationRoot, PureOperation, ResolvedDemand, MAX_DEMAND_ENTRIES},
+    staged,
+};
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct HostDemand {
+    context: PublicationRoot,
+    key: DemandKey,
+    binding: BindingLifetime,
+}
+
+static HOST_WINDOW_DEMANDS: Mutex<BTreeMap<HostWindowId, HostDemand>> = Mutex::new(BTreeMap::new());
+
+fn lookup(host: HostWindowId) -> Option<HostDemand> {
+    HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).get(&host).cloned()
+}
+
+pub(in crate::drawing) fn host_name(host: HostWindowId) -> Option<ContentKey> {
+    let entry = lookup(host)?;
+    if !entry.context.same_context(&world_executor().active_context()?.root()) {
+        return None;
+    }
+    match entry.key.scope {
+        DemandScope::HostWindow { host_window, .. } => Some(host_window),
+        _ => None,
+    }
+}
+
+pub(in crate::drawing) fn window_name(m: &Memory, host: HostWindowId) -> Result<ContentKey> {
+    if host.is_null() {
+        return Err("missing scripted host".into());
+    }
+    let gui = host.addr() + window::GUI;
+    let name = read_name(m, m.call(m.vslot(gui, gui::element::NAME)?, &[gui])?)?;
+    if name.is_empty() {
+        return Err("empty scripted host name".into());
+    }
+    ContentKey::from_bytes(name).map_err(|e| e.to_string())
+}
+
+pub(super) fn remove(host: HostWindowId) {
+    let retired = HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).remove(&host);
+    if let Some(old) = retired {
+        world_executor().invalidate_binding(old.binding);
+    }
+}
+
+pub(super) fn reset() {
+    let retired = std::mem::take(&mut *HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()));
+    for (host, old) in retired {
+        world_executor().invalidate_binding(old.binding);
+        invalidate_hover_window(host);
+    }
+}
+
+fn contains_scripted_controls(spec: &ScriptedWindowTreeSpec) -> bool {
+    !spec.buttons.is_empty()
+        || !spec.text_boxes.is_empty()
+        || !spec.icons.is_empty()
+        || spec.children.iter().any(|child| child.is_scripted || contains_scripted_controls(&child.subtree))
+}
+
+fn request(m: &Memory, host: HostWindowId, scope: ScriptedHostScope) -> Result<Option<HostDemand>> {
+    let bus = world_executor();
+    let Some(context) = bus.active_context().map(|ctx| ctx.root()) else { return Ok(None) };
+    let Some(spec) = extract_scripted_window_tree_spec(m, host)?.filter(contains_scripted_controls) else { return Ok(None) };
+    let key = DemandKey::new(DemandScope::HostWindow { host_window: window_name(m, host)?, scope }, PureOperation::CustomGuiWindow { spec: Arc::new(spec) });
+    if let Some(old) = lookup(host) {
+        if old.context.same_context(&context) && old.key == key {
+            return Ok(Some(old));
+        }
+        remove(host);
+        expire_bindings(host);
+    }
+    if HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).len() >= MAX_DEMAND_ENTRIES {
+        return Err("scripted host demand table is full".into());
+    }
+    let binding = bus.next_binding_lifetime();
+    let intent = next_intent_serial();
+    bus.request(DemandRequest::replace_binding(binding, intent, [key.clone()])).map_err(|e| format!("scripted demand skipped: {e:?}"))?;
+    let entry = HostDemand { context, key, binding };
+    HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).insert(host, entry.clone());
+    Ok(Some(entry))
+}
+
+enum Outcome {
+    Miss,
+    Projected { changed: bool },
+}
+
+fn project(m: &Memory, host: HostWindowId, entry: &HostDemand, lease: &PublicationLease<'_>) -> Result<Outcome> {
+    if lease.is_revoked() || !entry.context.same_context(&lease.root()) {
+        return Ok(Outcome::Miss);
+    }
+    let DemandScope::HostWindow { scope, .. } = entry.key.scope else { return Ok(Outcome::Miss) };
+    let Some(captured) = lease.get_demand(&entry.key).filter(|d| d.binding == entry.binding) else { return Ok(Outcome::Miss) };
+    let ResolvedDemand::CustomGuiWindow(eval) = &captured.value else { return Ok(Outcome::Miss) };
+    let projection = Projection { host, scope, lifetime: entry.binding, publication: lease.sequence() };
+    let changed = apply_scripted_window(m, gui_owned_shield_helper(m), projection, eval)?;
+    record_scripted_window_replacement();
+    Ok(Outcome::Projected { changed })
+}
+
+pub(in crate::drawing) fn refresh(m: &Memory, host: HostWindowId, scope: ScriptedHostScope) {
+    let entry = match request(m, host, scope) {
+        Ok(Some(entry)) => entry,
+        result => {
+            if let Err(error) = result {
+                log_once!("drawing: scripted host request failed: {error}");
+            }
+            remove(host);
+            expire_bindings(host);
+            return;
+        }
+    };
+    match with_active_lease(|lease| project(m, host, &entry, lease)) {
+        Some(Ok(Outcome::Projected { .. })) => {}
+        other => {
+            if let Some(Err(error)) = other {
+                log_once!("drawing: scripted window projection failed: {error}");
+            }
+            expire_bindings(host);
+        }
+    }
+}
+
+fn reproject_one(m: &Memory, host: HostWindowId, lease: &PublicationLease<'_>) -> bool {
+    if host.is_null() || lease.is_revoked() {
+        return false;
+    }
+    let Some(entry) = lookup(host) else { return false };
+    if !entry.context.same_context(&lease.root()) || m.u8(host.addr() + window::DEAD).unwrap_or(1) != 0 {
+        remove(host);
+        expire_bindings(host);
+        return false;
+    }
+    if !displayed_open(host.addr(), m.u8(host.addr() + window::OPEN).unwrap_or(0) != 0) {
+        return false;
+    }
+    match project(m, host, &entry, lease) {
+        Ok(Outcome::Projected { changed }) => changed,
+        other => {
+            if let Err(error) = other {
+                log_once!("drawing: scripted window reprojection failed: {error}");
+            }
+            expire_bindings(host);
+            false
+        }
+    }
+}
+
+pub(super) fn reproject_host(m: &Memory, host: HostWindowId, lease: &PublicationLease<'_>) {
+    if speed_up::game_path(&SPEED_UP) {
+        return;
+    }
+    if reproject_one(m, host, lease) {
+        staged::bump_gui_reuse_epoch();
+    }
+}
+
+/// A pure demand may be fulfilled without the native panel updating again.
+/// Copy identities before calling any setter, since GUI calls can reenter.
+pub(super) fn reproject(m: &Memory, lease: &PublicationLease<'_>) {
+    if speed_up::game_path(&SPEED_UP) {
+        return;
+    }
+    let hosts: Vec<_> = HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+    let mut changed = false;
+    for host in hosts {
+        if lease.is_revoked() {
+            break;
+        }
+        changed |= reproject_one(m, host, lease);
+    }
+    if changed {
+        staged::bump_gui_reuse_epoch();
+    }
+}

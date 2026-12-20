@@ -9,6 +9,7 @@ use eu4_harmony_core_native::{
     objects::{
         campaign::functions::YES,
         gui::{
+            button::STATE_DISABLED,
             classes::{BUTTON, TEXT_RENDERER},
             text_renderer::OWNER,
         },
@@ -25,7 +26,8 @@ const MANAGER: usize = 0xb8;
 const BUTTON_GATE: usize = 0x10b3b40;
 const ICON_GATE: usize = 0xfaabd0;
 const BACKGROUND_GATE: usize = 0x1570e60;
-pub(super) const DISABLED: usize = 0x289;
+pub(super) use eu4_harmony_core_native::objects::gui::button::STATE;
+pub(super) use eu4_harmony_core_render::drawing::panels::BUTTON_DISABLED as DISABLED;
 const ICON_BLOCKED: usize = 0x1e2;
 const BACKGROUND_BLOCKED: usize = 0x1e8;
 
@@ -98,6 +100,39 @@ pub(crate) fn established_hover(m: &Memory, target: usize) -> bool {
     matches_dispatch(m, manager, scene, target).unwrap_or(false)
 }
 
+/// Checks whether `target` has an established tooltip hit on the prepared
+/// scene. Native tooltip hit-testing (`0x14debe0`) accepts disabled buttons
+/// (`STATE == STATE_DISABLED` or `DISABLED != 0`) as well as text boxes and
+/// icons even when mouse-click dispatch does not enter hover (`STATE == 2`).
+pub(crate) fn established_tooltip_hit(m: &Memory, target: usize) -> bool {
+    if target == 0 || super::drag::left_down(m) != Ok(Some(false)) {
+        return false;
+    }
+    let Ok(Some((manager, scene))) = native::scene(m) else { return false };
+    let Ok(class) = m.ptr(target) else { return false };
+    if class == m.at(BUTTON) && m.u8(target + DISABLED) == Ok(0) && m.i32(target + STATE) != Ok(STATE_DISABLED) {
+        return matches_dispatch(m, manager, scene, target).unwrap_or(false);
+    }
+    matches_non_mouse_tooltip_hit(m, manager, scene, target, class == m.at(BUTTON)).unwrap_or(false)
+}
+
+fn matches_non_mouse_tooltip_hit(m: &Memory, manager: usize, scene: usize, target: usize, is_button: bool) -> Result<bool> {
+    if m.ptr(manager + super::FOCUS)? != 0
+        || m.ptr(manager + super::INPUT_LISTENERS)? != m.ptr(manager + super::INPUT_LISTENERS + 8)?
+        || m.u8(manager + COUNTRY_REFRESH)? != 0
+    {
+        return Ok(false);
+    }
+    if native::hit_list_top_owner(m)? != Some(target) {
+        return Ok(false);
+    }
+    let _ = scene;
+    if is_button {
+        return Ok((m.u8(target + DISABLED)? != 0 || m.i32(target + STATE)? == STATE_DISABLED) && idle(m, target)? && label_settled(m, target)?);
+    }
+    native::visible_owner(m, target)
+}
+
 fn matches_dispatch(m: &Memory, manager: usize, scene: usize, target: usize) -> Result<bool> {
     if m.ptr(manager + native::CURRENT_HIT)? != target
         || m.ptr(manager + super::FOCUS)? != 0
@@ -151,7 +186,6 @@ fn label_settled(m: &Memory, button: usize) -> Result<bool> {
 const COUNTRY_REFRESH: usize = 0x518;
 const HELD: usize = 0x101;
 pub(super) const RELEASING: usize = 0x102;
-pub(super) const STATE: usize = 0x124;
 const SELECTED: usize = 0x128;
 const BUTTON_TIMER: usize = 0x158;
 const TIMER_STOPPED: usize = 0x28;
