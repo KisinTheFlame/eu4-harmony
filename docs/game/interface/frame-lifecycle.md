@@ -218,20 +218,18 @@ The OS main thread samples [government cultures](government-cultures.md),
 [diplomatic opinions](diplomatic-opinions.md) and the [ledger country
 filter](search.md) during the game's own refresh. The [scheduler](../../../core/render/src/drawing/schedule.rs)
 can enter [UI sampling](../../../core/render/src/drawing/ui.rs) only after
-accepting a normal turn or an interface loan and taking the presentation
-lock. A checkpoint offer still belongs to simulation. A display turn
+accepting a normal turn and taking the presentation lock. A display turn
 cannot start a sample, even if simulation finishes while the main thread
 holds the lock. The sole exception before the first pass is the
 [initial assimilation list](government-cultures.md#assimilation-view) for
 the page under construction, while simulation is idle.
 
 Replaying navigation and running the native frame can each refresh the
-current page. Both scopes end before sealing. Preparing a closed page
-opens a new scope for that exact draft, using the same index readers,
-row calculations and native binding hooks. A frame inside a day can
-validate continuously hidden pages but cannot run their opening updates.
-The [country pages](../../../core/render/src/drawing/panels.rs) supply
-their own opening and reuse checks.
+current page. Both scopes end before sealing. No closed page is prepared
+with a scope of its own: the GUI [projects a country page](../../../core/render/src/drawing/panels.rs)
+from the publication as soon as it opens, and the idler reconciles the
+page's state with the game's own refresh in the next normal turn without
+repeating the player's input.
 
 Each [refresh](../../../core/render/src/drawing/ui/refresh.rs) borrows the
 current world's [indexes](../../../core/render/src/drawing/ui/data.rs).

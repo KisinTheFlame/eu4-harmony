@@ -38,15 +38,14 @@ court handler calls `0x3db490` before posting. The command's own check
 does not enforce the cooldown. Clicking the active focus clears it.
 Replaying a raw button index after a country or focus change could
 therefore apply the opposite intent. Check the player and prior focus
-again and keep the native eligibility check. Hidden preparation does
-not submit these commands.
+again and keep the native eligibility check. The page refresh does not
+submit these commands.
 
 Update `0xed1ad0` (slot `+0x50`) refreshes ability rows, checks the
 cached people and country and may repeat slot `+0x48`. It updates the
 availability of actions including abdication and disinheritance. If
 `court_select` is open it also walks advisor candidates, writes resolved
 object pointers back to their list nodes and can rebuild the selector.
-The hidden page preparation skips this case.
 
 ## Government
 
@@ -58,8 +57,7 @@ against the current country. It updates rank, government and revolution
 controls, modifier entries, government name and description, and the
 [culture lists](government-cultures.md). Both routes can rebuild
 government mechanics through `0x13b54a0`. The chooser and modifier
-window change which lists receive updates. Hidden preparation requires
-both closed.
+window change which lists receive updates.
 
 ## Ownership
 

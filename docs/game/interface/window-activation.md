@@ -58,8 +58,10 @@ and list entry table `0x1d3a7e8` at `+0x38`. The list entry's window
 at `+8` links the hit to both tags. A reused row needs an unchanged
 pair. Scrolling still addresses the list itself.
 
-The [row adapters](../../../core/render/src/drawing/panels/scene/bindings/rows.rs)
-walk the prepared windows and lists before offering local navigation.
+Before offering local navigation, Harmony
+[walks the prepared windows](../../../core/render/src/drawing/panels/scene/children.rs)
+and [binds controls](../../../core/render/src/drawing/panels/scene/bindings.rs).
+Native list rows retain their own vtables and layouts.
 The visitor at `0x154e6fa` supplies the GUI element at list root `+8`.
 A list with an unrecognized interactive row leaves navigation to the
 native manager before the page can be projected. Plain labels and

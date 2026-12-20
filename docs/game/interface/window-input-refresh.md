@@ -40,9 +40,9 @@ The [war taxes binding](../../../core/render/src/drawing/panels/scene/bindings.r
 
 The pass uses the current cursor scaled by `scene+0x4d8/+0x4dc` and truncated to GUI coordinates. When the cursor moves, `0x14dda50` refreshes the hits. Harmony follows the [native candidate order and rank rules](window-activation.md#hit-state-freshness-is-more-than-list-order) in temporary storage. The next native input pass still needs the manager's last hit (`+0x130`) and each control's previous hover state (`+0xaa`). Geometry changes require a new traversal (`0x14dd7a0`) and fresh drawing, hit and owner vectors even if the cursor stayed still. Local changes invalidate drawing list reuse even when no frame can be submitted that turn.
 
-### When motion needs another native update
+### When motion needs the native update
 
-The [scheduler](../../../core/render/src/drawing/schedule.rs) checks for a hover refresh after four client pixels of movement and 33 ms since the last native update or request. It keeps ordinary motion in the [native queue](input.md#the-in-game-event-list). Changing a button picture or placing text cannot by itself satisfy that refresh.
+During a day the [scheduler](../../../core/render/src/drawing/schedule.rs) does not request a native update for hover or drag: motion the local pass cannot settle stays in the [native queue](input.md#the-in-game-event-list) for the next normal frame. Changing a button picture or placing text cannot by itself satisfy a hover check.
 
 The [hit check](../../../core/interface/src/window_ordering/interaction/pointer.rs) compares the entire current stack with the game's most recent mouse candidates. At `0x14defd0` the game fills the vector at `scene+0x30` and visits the entries back to front. The collector stores the owner at entry `+8` at `0x14deb7d` and advances the vector end by 16 bytes. The mouse dispatcher can refill it before a later event. Compare the owner keys in order, duplicates included. Only dereference owners from current hits. The actual rank result must also agree for every owner. After the element update, `0x14e9e7a` copies `+0x8f` to `+0xaa` before clearing `+0x8f`.
 
@@ -50,11 +50,9 @@ The foremost button must still own `manager+0x130` with native hover state 2 and
 
 The [map input pass](../military/army-orders.md) has a separate motion path. At `0x116e511` it checks mouse slot `+0x88` and, with the left button down and a GUI owner, can call the owner's `+0x180` and reach `0x1170230`. A hover refresh therefore requires the game's own left button state to be known and released.
 
-Only a successful [tooltip placement](panel-entry-text.md#displaying-copied-content-during-a-day) with a ready texture and unchanged target can complete this check. A local success leaves the next motion eligible for an immediate native refresh if it crosses a control. A rejected hit, missing resource, pending native suffix or unavailable presentation ticket still requests native work. The normal frame and command order are unchanged.
+Only a successful [tooltip placement](panel-entry-text.md#displaying-copied-content-during-a-day) with a ready texture and unchanged target can complete this check. A local success covers only that motion; the next one that crosses a control is checked again. A rejected hit, missing resource, pending native suffix or unavailable presentation ticket leaves the motion for native work at the next normal frame. The normal frame and command order are unchanged.
 
-During an established drag, the checked move can consume a delta at the screen or scrollbar limit. This holds the camera and satisfies the 8 ms drag request without claiming a geometry change. A pending press or unrecognized movement delegate cannot claim that delta.
-
-In developer builds, `drawing: pointer refresh` reports the local and requested hover and drag counts with the drawing statistics. These count scheduler decisions. Several requests can share one actual world loan, or a normal frame can serve them.
+During an established drag, the checked move can consume a delta at the screen or scrollbar limit. This holds the camera without claiming a geometry change. A pending press or unrecognized movement delegate cannot claim that delta.
 
 ### Resources for local input
 

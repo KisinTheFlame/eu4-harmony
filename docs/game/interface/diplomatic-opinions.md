@@ -100,44 +100,37 @@ The layout update `0xf0dcb0` shows the opinion controls through
 `0xf00980`. Tab 2 can switch to the diplomacy feedback map (mode 51)
 and another tab can switch back.
 
-### Preparing a closed page
+### Refreshing a closed page
 
-The [page preparation](../../../core/render/src/drawing/panels/diplomacy.rs)
-runs while the main thread owns both the interface and the world. It
-requires a live player and matching full target tag, a closed root, the
-ordinary layout and no feedback tab or feedback map. It temporarily sets
-the viewer and opinions tab without calling selection.
+Harmony does not refresh a closed diplomacy page ahead of time: the
+[GUI projects the page](../../../core/render/src/drawing/panels.rs) from the
+publication when it opens, and the game's own refresh and selection run in the
+next normal frame. A native refresh of a closed page (`+0x48`, `+0x50`)
+does the following.
 
 - `0xefd450` fills country details and refreshes the selected tab.
   Its map invalidation through `0x6ea0b0` only affects mode 51.
   The relation list refresh `0xf01dc0` clears two bytes at `0xf01e09`,
-  country `+0x2884` and page `+0xde8`. Preparation preserves pending
+  country `+0x2884` and page `+0xde8`. They carry pending
   updates including the [trade scan's third state](../day/country-daily-update.md).
 - `0xefa000` updates rivals, force limits, manpower, corruption, spy
   information and scripted controls. A different viewer, invalid or
   special target, or eliminated country can reach selection at `0xefc048`.
-  Preparation checks these conditions again before entering this update.
-  It preserves the tab refresh byte at `+0x8b0` and skips pages with a
-  valid tag at `+0x9c0`. The create-vassal tooltip tests that tag for
+  The create-vassal tooltip tests the tag at `+0x9c0` for
   `VASSALPENDING2`. The update can consume it once the country exists.
   The row update `0xf15e00` normally walks both lists through slot `+0x40`
-  on each entry. At `0xf15ed0` the prepared page takes the empty action
-  list branch to `0xf15ef5`, keeping the opinion walk. This avoids
-  evaluating hidden actions from a previous target.
+  on each entry. At `0xf15ed0` an empty action list takes the branch to
+  `0xf15ef5`, keeping the opinion walk. This avoids evaluating hidden
+  actions from a previous target.
 - `0xefc88d` hides the refreshed list if the root is closed. Layout runs
-  last to show it. Preparation restores the viewer, tab and pending flags
-  even on a failed native call. A nested frame hook can invalidate the
-  walk while leaving those temporary writes in place. Restoration checks
-  the original draft, world, idler and live window again, and resolves
-  the original country before restoring its dirty byte. It cannot start
-  another walk. A reset revokes restoration too.
+  last to show it.
 
 A closed page targeting another country awaits native navigation.
 The action path through `0xf0bdc0` can rebuild the actions and write its
 group selection back to the world at `+0x2468` through `0xf0c8f2`.
 The consequences of each scripted condition and indirect control
 update in modded windows have not been established. The opinion list
-can hide and show its row windows during preparation. Check for
+can hide and show its row windows during a refresh. Check for
 [hints and sounds](window-visibility.md) when testing repeated refreshes.
 
 ## Ownership in Harmony
