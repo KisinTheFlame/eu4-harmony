@@ -1,6 +1,7 @@
 //! World queries, script conditions, and simulation-side command admission
 //! and tracking shared by `capabilities`, `render`, and `dev`. [`economy`] publishes
-//! maintenance prices and evaluates war taxes. Call [`on_world_reset`] at the world boundary.
+//! maintenance prices and evaluates war taxes. [`scripted_gui`] evaluates
+//! scripted controls and tooltips. Call [`on_world_reset`] at the world boundary.
 //! Depends on `base`, `native`, and `eu4-harmony-remote`.
 
 #[macro_use]
@@ -12,9 +13,11 @@ pub mod conditions;
 pub mod content;
 pub mod economy;
 pub mod envoys;
+pub mod flags;
 pub mod modifiers;
 pub mod player;
 pub mod power;
+pub mod scripted_gui;
 mod scripted_name;
 pub mod status;
 
@@ -38,6 +41,7 @@ use eu4_harmony_core_native::{
 };
 
 pub use eu4_harmony_core_native::objects::{campaign::Tag, Country, CountryTable, Province, World as NativeWorld};
+pub use flags::{ShieldAtlasSlot, ShieldFlagColor, ShieldPatternTextureId, ShieldVisual, ShieldVisualMode};
 pub use scripted_name::{CapacityError, ScriptedControlName, ScriptedNameError, MAX_SCRIPTED_NAME_LEN};
 pub use status::{fail, view, As, Caller, Fail, GResult, Status, View};
 
@@ -394,9 +398,11 @@ pub fn points() -> Vec<Point> {
     points.extend(player::points());
     points.extend(conditions::points());
     points.extend(economy::points());
+    points.extend(flags::points());
     points.extend(power::points());
     points.extend(modifiers::points());
     points.extend(envoys::points());
+    points.extend(scripted_gui::points());
     points
 }
 

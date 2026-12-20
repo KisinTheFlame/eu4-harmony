@@ -24,6 +24,8 @@ pub use eu4_harmony_core_native::objects::campaign::functions::SCOPE_DESTROY;
 pub const LINES: GameFunction<6> = GameFunction::at(0xb97cd0);
 /// The scope's size.
 const SCOPE_SIZE: usize = 0xd0;
+/// [`LINES`]'s mode for all direct child conditions with native formatting kept.
+pub const ALL_LINES: usize = 0;
 /// [`LINES`]'s mode for the conditions that do not hold only.
 const FAILING: usize = 2;
 /// A scope's `FROM`, a pointer to another scope, the scope itself when it
@@ -84,8 +86,33 @@ impl<'m> Scope<'m> {
         Ok((from, scope))
     }
 
+    /// A scope of `from`'s own, and a province `ROOT` scope of `province`
+    /// (`tag = ---`) whose `FROM` is `from`, as scripted GUI hosts evaluate
+    /// province-targeted controls (`0x149bd50`, `0x149af80`): bound as
+    /// `let (_from, scope)`, so that the first outlives the second.
+    pub fn province_with_country_from(m: &'m Memory, province: u32, from: Tag) -> GResult<(Box<Self>, Box<Self>)> {
+        let mut from = Self::new(m, from, 0)?;
+        let mut scope = Self::new(m, Tag(eu4_harmony_core_native::objects::RouteOptions::NO_TAG), province)?;
+        scope.bytes[FROM / 8] = from.address() as u64;
+        Ok((from, scope))
+    }
+
     pub fn address(&mut self) -> usize {
         self.bytes.as_mut_ptr() as usize
+    }
+
+    /// Whether the content trigger block at `trigger` holds in this scope.
+    pub fn holds(&mut self, trigger: usize) -> GResult<bool> {
+        let at = self.address();
+        Ok(EVALUATE.call(self.m, [trigger, at])? & 0xff != 0)
+    }
+
+    /// Evaluates every direct child of `trigger` in mode `0` ([`ALL_LINES`]),
+    /// preserving native color codes, icons, and indentation (`0x149b2a2`).
+    pub fn formatted_lines(&mut self, trigger: usize) -> GResult<Vec<u8>> {
+        let at = self.address();
+        let (_, text) = game_string::written(self.m, |out| LINES.call(self.m, [trigger, out, at, 0, 0, ALL_LINES]))?;
+        Ok(text)
     }
 
     /// Whether the content trigger at `trigger` holds in this scope, and
