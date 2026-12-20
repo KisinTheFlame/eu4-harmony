@@ -16,10 +16,13 @@ The database loader `0x208620` gets the scripted GUI database
 (`0xdc6890`, pointer at `0x242bee0`) and passes the `/custom_gui` path to
 `0xdc6aa0` at `0x20e747`. Its file reader calls `0xdc70d0`, which stores
 definitions by kind. The window instance points at its GUI definition
-at `+0xe0`. The two sets meet by name during refresh. For example,
-`0xdc5e30` returns the first button definition whose name at `+0x10`
-matches the length and bytes of the requested name. The lookup takes
-no host identifier.
+at `+0xe0`. The two sets meet by name during refresh. `0xdc6890`
+initializes the database on first use. All four lookups read the global
+pointer and compare the name in `rdx` with each definition's string at
+`+0x10` by length and bytes. The first match wins. A miss logs the
+undefined name and returns null. The lookup takes no host identifier.
+The simulation thread uses the same lookups for
+the names the interface found in each live window.
 
 | Script kind | Names in the GUI definition | Window lookup slot | Script lookup | Pointer array in the database |
 | --- | --- | --- | --- | --- |
@@ -30,10 +33,27 @@ no host identifier.
 
 The first three name arrays have data at array `+8`, count at `+0x14`
 and 0x20-byte entries. Child links advance through `+0x28`.
-`0xdecf00(window, receiver)` finds each scripted button, checks the list
-at button `+0xd0` and adds the receiver through button `+0xc8` slot `+8`
-only if absent. It repeats this for child windows with the same receiver.
-Binding stores no selected country or province in the button.
+
+`0xdecf00(window, receiver)` visits each scripted button and recurses
+into child windows with the same receiver. Binding stores no selected
+country or province in the button.
+
+| Site in `0xdecf00` | Binding and resumption |
+| --- | --- |
+| `0xdecf55` | After window slot `+0x70` returns a non-null button in `rax`, the framework records it with the current window in `rsi`, even before the first refresh. It reproduces the load of `[rax+0xd0]` into `rcx`. |
+| `0xdecf5c` | Test the list head in `rcx`. Follow links at `+0x10`, comparing each node's first pointer with the receiver in `rdi`. Only a miss adds it through slot `+8` on `button+0xc8`. |
+| `0xdecf7f` | Advance the name in `rbx` by 0x20 and compare with the end in `rbp`. The framework resumes here if it cannot record the button, skipping installation of a receiver it could not identify. |
+
+**Button lifetime.** The deleting destructor `0x10b5670` calls
+`0x15ae130(button)` before optionally freeing the allocation. The same
+base destructor is called by `0x15ad910`, `0x15f28f0` and `0x15fabd0`.
+It replaces the virtual tables, retires the nodes at `+0x290` and
+(if present) `+0x188` through `0x14db6a0`, clears both pointers, destroys
+owned strings and continues at `0x15938f0`. At both destructor entries
+the framework observes `rcx` before teardown. It drops retained tooltip
+state and, for scripted controls, removes the registration and expires
+the host's bindings. This must tolerate both observations of one button.
+Reuse of the same address and name cannot preserve a press or hover.
 
 ## Where the scope comes from
 
@@ -145,7 +165,8 @@ different receivers even when both refer to the same country.
 ## Refresh and hover
 
 The button constructor `0xdc5cd0` calls `0xdc5b80` and through it
-`0xdc5a70`. A button contains two [trigger blocks](triggers.md#the-trigger-object).
+`0xdc5a70`, then takes the address of `trigger` at `0xdc5cf2`.
+A button contains two [trigger blocks](triggers.md#the-trigger-object).
 Each has a child array at block `+8` and a reader interface at block
 `+0x38`. These offsets all refer to the same button definition.
 
@@ -172,18 +193,34 @@ It reuses one pair of scopes for the controls of a window, writing to
 each live element as it goes. A missing element or definition leaves
 that element untouched. A failed condition can actively hide it.
 
-| Element | Result before the write | What refresh does with it |
+At `0x149bd50` the framework reads the window, `FROM`, target and province
+from `rcx`, `rdx`, `r8` and `r9d`. A null window returns immediately.
+The OS main thread collects live names and child windows in the game's
+order. The simulation thread evaluates
+their definitions with one scope pair per visited window. The interface
+looks up the live elements again and checks the names in order before
+applying each result from the publication.
+
+| Element | Lookup in `0x149bd50` | What refresh does with it |
 | --- | --- | --- |
-| Button or shield | Visibility, then enabled state | On failure of `potential`, slot `+0x2f8` hides and sets button byte `+0x100`. On success, `+0x300` clears it and `+0x88` shows the button **before** the trigger result goes to `+0x80`. |
-| Ordinary button or icon | Signed frame number from `0xdc78c0` | After the visibility calls, slot `+0xa8` receives the frame. The button method stores all 32 bits and passes the signed low 16 bits to the sprite. |
-| Text box | Visibility, then expanded game text | Failure calls `+0x90` and sets byte `+0x19c`. Success clears it, calls `+0x88` and moves the resulting string into element `+0x170` through `0x152ae10`, which updates the renderer and scrollbar. |
-| Scripted child window (definition byte `+0xd8`) | Visibility | If it differs from byte `+0xf5`, call show or hide on the interface at `+0x30`. Failure or a missing script skips the entire subtree. |
+| Button or shield | Window definition and button array at `0x149bf64`, live lookup at `0x149bfa0`, script lookup from `0x149bfb8` | On failure of `potential`, slot `+0x2f8` hides and sets button byte `+0x100`. On success (`0x149c012`), `+0x300` (`0x15938a0`) clears it and `+0x88` shows the button **before** the trigger result goes to `+0x80`. Definition slot `+0x40` at `0x149c076` selects shield or ordinary frame. |
+| Text box | Name array at `0x149c1f0`, live lookup at `0x149c210` | Failure at `0x149c791` calls `+0x90` and sets byte `+0x19c`. Success at `0x149c271` clears it, calls `+0x88` and moves the expanded game text into element `+0x170` through `0x152ae10`, which updates the renderer and scrollbar. |
+| Icon | Name array at `0x149c2f3`, live lookup at `0x149c329`, name in `rdx` for script lookup at `0x149c340` | Failed `potential` calls `+0x2f8` at `0x149c7aa`. Success at `0x149c383` clears the prohibition and shows the icon before setting its frame. |
+| Child window | List head at `0x149c3d9`, lookup with third argument 1 at `0x149c3f0`, test of definition byte `+0xd8` at `0x149c40f` | For a scripted child, compare visibility at `+0xf5` with the result of `potential`. Show at `0x149c461` or hide at `0x149c7bb` through the interface at `+0x30` only on a change. Failure or a missing script skips the entire subtree. |
 
 An ordinary child or a passing scripted child gets a fresh recursive
-call with the same host arguments. Thus the result of a child's own
-conditions alone does not say whether refresh visited it.
+call at `0x149c488` with the same host arguments. The loop advances at
+`0x149c48d`. Thus the result of a child's own conditions alone does
+not say whether refresh visited it.
 
-**Frames.** A nonempty `frame_variable` at definition `+0xe0` takes
+The icon lookup saves its result in `r14` at `0x149c32f`. In the child
+loop, `0x149c41f` calls the window database lookup, `0x149c42f` skips a
+missing script, and `0x149c494` tests the next link in `rax`.
+
+**Frames.** After the visibility calls, ordinary buttons and icons pass
+the signed result of `0xdc78c0(definition, scope)` to slot `+0xa8`. The
+button method stores all 32 bits and passes the signed low 16 bits to
+the sprite. A nonempty `frame_variable` at definition `+0xe0` takes
 precedence for a country or nonzero province scope. The
 [variable lookup](../interface/gui-world-reads.md#scope-of-scripted-conditions)
 returns zero for a missing key. The game divides by 1,000 with truncation
@@ -196,14 +233,24 @@ defaulting to zero.
 `global_event_target` at definition `+0x1b8` and `open_country` at
 `+0x1b0` (default true). Slot `+0x48` (`0xdc7bf0`) takes no host scope.
 It calls `0x76f3e0`, which searches the world's 0x28-byte records at
-`+0x23d0` by ID at record `+0x24`. A miss logs an undefined event target
-and returns a fallback record. The getter copies the tag at record
-`+0x14`. Even with that value, the [shield setter](../interface/gui-drawing.md#masked-shields)
-at button slot `+0x218` reads countries to choose the displayed flag and
-colors. Slot `+0x1b0` receives the original index. Refresh also adds or
-removes the [country click receiver](../interface/message-pop-up-actions.md)
-at map manager helper `+0x278` according to `open_country`, and adds the
-right click receiver at `+0x358` if absent. These are separate from the
+`+0x23d0` by 16-bit ID at record `+0x24`. A miss logs an undefined event
+target and returns a fallback record. The getter copies the tag at
+record `+0x14` to the caller's output, using `---` for a null pointer.
+
+In `0x149bd50`, `0x149c0ca` saves the helper from `+0x58` of the in-game
+idler at `world+0x1e00`. At `0x149c0d3` the game reads `open_country`
+into `r14b` and calls the tag getter. At `0x149c0fc` it passes the tag
+followed by bytes 1 and 0 to the [shield setter](../interface/gui-drawing.md#masked-shields)
+at button slot `+0x218`. Slot `+0x1b0` receives the original signed index
+even if another country supplies the design.
+
+The framework uses the GUI's idler for the same receiver changes on
+`button+0xc8`. At `0x149c120` the game adds or removes the
+[country click receiver](../interface/message-pop-up-actions.md) at
+`helper+0x278` according to `open_country`. At `0x149c17f` it checks
+`helper+0x358`. Only when adding that receiver does it enable right clicks
+through slot `+0x170` at `0x149c1aa`. Both paths repeat the clear and
+show calls at `0x149c1b8`–`0x149c1ca`. Neither receiver replaces the
 host's scripted button receiver.
 
 ### Text and hover
@@ -220,9 +267,13 @@ and expand the selected text recursively.
 
 **Scope and string lifetime.** Refresh and hover initialize the three
 random words of each scope to zero, as in `0x94590(scope, tag, province, 0)`.
-They link the root's `+0x18` to a separate player scope. After `0x1face0`,
-both set formatter kind `+0x28` to zero and point `+0x30` and `+0x338` at
-the root (`0x149bf05`–`0x149bf5d`, `0x149b15e`–`0x149b1b5`).
+They link the root's `+0x18` to a separate player scope. The formatter
+constructor `0x1face0` sets kind `+0x28` to `0x11` at `0x1fad09` and
+calls `0x1fcd00`, which clears the current object at `+0x30` at
+`0x1fcd02`. Refresh and hover set the kind to zero and point `+0x30`
+and `+0x338` at the root (`0x149bf05`–`0x149bf5d`, `0x149b15e`–`0x149b1b5`).
+The simulation thread sets these fields on first use of the formatter
+and copies out the expanded bytes before releasing the strings.
 `0xb78d50(formatter, out, input)` takes ownership of the input string
 through formatter `+8`. The callers destroy that field when done.
 Formatter slots `+0x10` and `+0x18` (`0x1fcf70`, `0x1fd040`) save and
@@ -234,8 +285,10 @@ selection at `0x46f9f1` passes the word from scope `+0x38` to
 from the [global generator](../day/random.md). That finding does not
 cover arbitrary trigger or effect methods.
 
-`0x149af80` tries the hovered name against the window's button, text box
-and icon arrays in that order, then searches children if unhandled. It
+`0x149af80(window, out, hit, FROM, country, province)` tries the hovered
+name against the window's button, text box and icon arrays in that order,
+then searches children if unhandled. The text box and icon paths share
+the load of the tooltip key at `0x149b3d9` from `[rax+0xa8]`. The search
 does not repeat the ancestor visibility tests. The caller gets a handled
 flag and game text at output `+0`. Only buttons (including shields)
 also write the delayed string at `+0x20`. Both this helper and the
@@ -256,10 +309,12 @@ offers the hit to a matching mission entry, then calls `0x149af80` if
 unhandled. Scripted buttons on this path use the page's current target.
 
 For a button, `0x149b248` expands the main text. The same call to
-`0x149af80` builds the delayed part with `0xb97cd0(button + 0x100, out,
-scope, 0, 0, 0)` at `0x149b2a2`, `0x1705610` to complete a paragraph
-break on nonempty text, and effect slot `+0x58` at `0x149b376` with
-the same scope, zero indent, an empty string and two zero arguments.
+`0x149af80` builds the delayed part with `0xb97cd0(definition + 0x100, out,
+scope, 0, 0, 0)` at `0x149b2a2`. At `0x149b31a`, `0x1705610` completes
+two trailing line feeds on nonempty text in `r13`. At `0x149b31f` the
+game takes effect block `+0x178` and its slot `+0x58`. The call at
+`0x149b376` passes the same scope, zero indent, an empty prefix and two
+zero arguments. The callee consumes the prefix.
 
 Even if the page returns empty text, `country_view` bypasses the player
 fallback at `0xb7f54d`. The unconditional jumps at `0xb7d260` and
@@ -282,9 +337,11 @@ The scope resolver `0x6fde10` can look it up through `0x76f9b0`.
 The button's effect description (slot `+0x58`, `0x5ede10`) increments
 the global depth at `0x233fe40` and decrements it on return. At depth
 zero the scripted GUI's separate `FROM` leads to `0x6fb0e0`. It follows
-`+0x18` to the self-linked scope and clears both that scope's vector
-at `+0x98` and the world's temporary vector by setting each end to its
-begin. These writes clean up shared tooltip state. They give no evidence
+`+0x18` to the self-linked scope, stopping without cleanup if the depth
+argument exceeds 100. `0x6fb0f9` and `0x6fb100` copy scope `+0x98` to
+`+0xa0`. `0x6fb10e` starts the same reset of world `+0x23f0` to
+`+0x23e8`. The simulation thread also resets both ends on exit from
+button description, including failure. These shared writes give no evidence
 that hovering changes the outcome of play.
 
 **A description can rewrite a trigger.** The shipped effect
@@ -315,6 +372,26 @@ a nonnegative province ID, it copies
 papacy handler `0x12c9b70` go directly to the same command constructor
 `0x998d0` with both tags equal and province `-1`. All three post through
 `0x14ca2d0`.
+
+The framework takes the button in `rdx` at host receivers that would
+construct the command or read simulation state, and in `rcx` at
+`0x149ae80`. The latter takes `FROM`, target and province
+in `rdx`, `r8` and `r9d`. A null button returns immediately.
+
+| Host receiver | Native selection before posting |
+| --- | --- |
+| `0xdeade0`, `0x12c9b70` | Both read the viewer directly from the world at `+0x1e60` or `+0x1e68`. |
+| `0x1014970`, `0x12bf6c0` | Technology follows the viewer index through the country array to the tag at `+0x20`. Parliament asks the object at `+0x28` through slot `+0xa0`. Both pass an invalid target and province −1. |
+| `0x1343c10` | State uses `FROM` at `+0x9a0` and the selected province. |
+| `0xe395a0`, `0x136d620`, `0x138dc30`, `0x13ac970`, `0x13d1a10` | Player or country in view and the [host's province](#where-the-scope-comes-from). Trade node uses the location to index the province array and reads the ID at province `+0x20`. |
+
+Missions (`0xfc2a60`) forwards its two page tags and province −1 to
+the shared helper. The framework uses those same page fields for the
+binding. It submits the bound name and scope as ordered input, preserving
+the selection admitted for the press. Without an admitted press it checks
+visibility, eligibility and the live name for a bound button. A registered
+button without a binding needs a current window scope. Colonization and
+siege retain their null checks without following the province pointer.
 
 The command is `click_custom_button` (token `0x3eaf` at `0x231c218`,
 vtable `0x1c397d0`, size 0x88). `0xc6a70` copies the payload. The

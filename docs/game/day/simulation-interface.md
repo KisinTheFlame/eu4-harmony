@@ -2,11 +2,21 @@
 
 The in-game idler at `[world+0x1e00]` gives the simulation access to the session, the map, selections and windows. Its [vtable](../interface/window-construction.md) is `0x1cb8460`. The GUI manager at `[0x23494f0]` is a separate object. A call through the idler can obtain the session to post an order, refresh a control, or supply a number used in an AI decision. The last case occurs in the calculation of expenses.
 
-The **local tag** in the comparisons below is the player's tag at `world+0x1e60` unless the player is observing (`world+0x1e66 == 7`) and the country in view is valid (`world+0x1e6f != 0`). In that case the game uses the tag at `world+0x1e68`. The offer check at `0x59efe4` and all four spending commands compare the country index in bits 32–47 of the chosen tag.
+The **local tag** in the comparisons below is the player's tag at `world+0x1e60` unless the player is observing (`world+0x1e66 == 7`) and the country in view is valid (`world+0x1e6f != 0`). In that case the game uses the tag at `world+0x1e68`. `0x811b20` writes that tag to the output in `rdx` and returns its address. The offer check at `0x59efe4` and all four spending commands compare the country index in bits 32–47 of the chosen tag.
 
 ## Which callers use the economy page
 
-`0x36a540(country, expenses)` fills 21 signed integers. After calculating advisor salaries it tests idler slot `+0x58` (false in game). At `0x36a63c` it asks `0x8208a0` whether **any** country page reports open through slot `+0x40`. When one does and the selected index at `idler+0x1108` is zero, it takes expenses 1, 2, 4 and 5 from **page zero**. The [four fields and visibility checks](../interface/frame-lifecycle.md#panel-reads-before-a-crossing) belong to the live page. No comparison ties the country argument to the player in this branch. The other expenses still come from the country argument.
+`0x36a540(country, expenses)` fills 21 signed integers. After calculating advisor salaries it tests idler slot `+0x58` (false in game). A true result skips all four maintenance amounts, leaving them zero. At `0x36a63c` it asks `0x8208a0` whether **any** country page reports open through slot `+0x40`. When one does and the selected index at `idler+0x1108` is zero, it takes expenses 1, 2, 4 and 5 from **page zero**. The [four fields and visibility checks](../interface/frame-lifecycle.md#panel-reads-before-a-crossing) belong to the live page. No comparison ties the country argument to the player in this branch. The other expenses still come from the country argument.
+
+The open test and the index are separate reads. In `0x8208a0`,
+`0x8208e0` loads each non-null page's vtable from `[rcx]` and the call
+at `0x8208e3` tests slot `+0x40` until one returns true in `al`.
+In the map manager frame `0x8137c0`, `0x814e40` reads the index into
+`ecx` from `[r13+0x1108]` to test the **selected** page. Harmony uses
+these field and slot locations on the OS main thread to sample the
+initial selection. It scans at most 14 pointers between `idler+0x1110`
+and `+0x1118`. Only an open page and index zero together enable
+substitution.
 
 `disasm callers:0x36a540` finds seven direct calls. The table follows the returned values, using zero-based indices.
 
@@ -27,12 +37,26 @@ The four integers are the last prices calculated by the
 pricing it, [posting the settings](../countries/power-spending.md#when-a-slider-posts)
 and executing a command are separate operations.
 
+After the last advisor, `0x36a605` loads the world from `[0x233fe78]`.
+Harmony preserves the country in `rsi` and the output in `rdi`. It
+resumes inside `0x36a540` at one of three sites.
+
+| Resume at | State and next operation |
+| --- | --- |
+| `0x36a60c` | With the world in `rax`, load the idler at `+0x1e00` and run the game's tests. |
+| `0x36a681` | Read the country's colonial setting. The missionary, army and fleet reads follow at `0x36a6e9`, `0x36a718` and `0x36a788`. |
+| `0x36a79f` | Load the loan list at `country+0xde8` after maintenance. For substitution Harmony reproduces the four transfers at `0x36a658`–`0x36a679` to `rdi+4`, `+8`, `+0x10` and `+0x14` before resuming here. |
+
+Both paths bypassing the idler must supply `rbp = 0x20c49ba5e353f7cf`.
+The load at `0x36a619` supplies this reciprocal for signed division by
+1000 in colonial upkeep (`0x36a6c7`) and loan interest (`0x36a7d8`).
+
 Opening seeds the prices from the local country's settings in `0xeb7840`.
 The two direct calls to `0xeb4aa0` (`0xeb4396` and `0xebfefd`) instead use
 the current slider values, converted to thousandths. For nonnegative
 values this conversion truncates `value * 1000.0f + 0.5f`. Both paths
 use the following country functions. Here `c` is the local country and
-`p` a separate signed integer for each setting. The closed-page path at
+`p` a separate signed integer for each setting. The country path at
 `0x36a681` uses the same calculations with the country passed to
 `0x36a540` and that country's own settings.
 
@@ -86,6 +110,25 @@ pricing calls on either side of input.
    and `0xeb7d05` skip their updates when both `world+0x1e18` and
    `page+0x5f6` are set. The opening seed has no such test.
 
+Harmony seeds the four amounts from the local country at session
+initialization and on a change of country in view. The interface sends
+the selection and pricing data as ordered inputs after the opening
+seed and row refresh and before the balance update. The simulation checks the
+actor, applies the same frame and control tests and calls the four
+country functions above. Recreating the page clears the balance guard.
+A selection change alone retains the prices.
+
+At `0x36a605` the simulation thread, its joined workers and the OS main
+thread can read the substitution decision and all four prices together
+without a lock. During pricing, a recursive expense read sees the last
+complete set, never the temporary −1000 values. Once initialized and
+authorized, these callers use the four prices when the selection test
+passes and country settings otherwise. On the reference path or without
+initialized, authorized prices, simulation work uses country settings
+and other callers resume the game's idler check.
+Whether a recursive read observes the temporary fields in vanilla play
+is unknown.
+
 ### A foreign country's acceptance of an offer
 
 The [foreign minister](../ai/ai.md) calls `0x138b40` at `0x13cfe2` in `0x13b810`. It constructs a [condottieri offer](../diplomacy/diplomacy.md) with the actor's tag at `action+0x10` and the other country's tag at `+0x20`. It tries prices from 3000 down by 500. The acceptance method at vtable `0x1c7b978` slot `+0x120` is `0x59ef70`. The direct call at `0x13960d` and the indirect call at `0x139614` are the two arms of the same dispatch.
@@ -108,7 +151,7 @@ The same acceptance method is called at `0x1289ad8` from the offer window. That 
 
 | Trigger | What the game does |
 | --- | --- |
-| Maintenance or corruption spending | `change_maintenance` (`0x5d9880`) copies `command+0x58/+0x5c` to `country+0xe0c/+0xe10`. Colonial maintenance (`0x5d9d50`), missionary maintenance (`0x5da120`) and rooting out corruption (`0x5dbfd0`) clamp `command+0x58` to 0–1000 before writing `country+0xe14`, `+0xedc` and `+0xed4` respectively. All four inspect page zero if present, without checking the selected index or open state. When the country at `command+0x50` matches the local tag, they call existing controls at page offsets `+0x6b0/+0x6a0`, `+0x680`, `+0x690` and `+0x6c0` respectively. Each call uses slot `+0x38` of the control's `+0xc8` subobject. Its argument is the **original command value** divided by 1000. The three clamping paths reload it from the command at `0x5d9dfb`, `0x5da1cb` and `0x5dc07b`. |
+| [Maintenance or corruption spending](../countries/power-spending.md#when-a-slider-posts) | The four commands below update the country first. They inspect page zero if present, even when closed or another page is selected. Only a match with the local country index permits a scrollbar write. |
 | A subject action | After applying the action, `0xaf3af0` tests for selected page 12 and checks its open state. The [page factory](../interface/window-construction.md#country-pages-and-their-shared-window) installs `0xf4edd0`'s `countrysubjectview` there. The tail call at `0xaf3b58` goes through vtable `0x1d440b8` slot `+0x70` to `0xeb0fa0`, which just sets `page+0xb8` to one. The [daily refresh](../interface/frame-lifecycle.md) at `0x8339f0` also uses slot `+0x70` for the selected open page. Economy and subjects share this implementation. |
 | Send or cancel a merchant | `0x274180` and `0x274870` compare the command country to the local tag, get the trade view via idler slot `+0x170` (`0x802590`, field `+0x1228`) and test its root's `+0xf5`. When open, `0x2743b4` and `0x2749cd` call `0x13d6120`, which looks up `envoy_list`, constructs entries and refreshes the list. |
 | Load or unload a unit, detach mercenaries or a subunit | `0xd699a0`, `0xd69660`, `0xd62ad0` and `0xd64280` can use idler slots `+0x258` and `+0x230`. `0x818080` clears the selection and [closes views over the map](../interface/extension-windows.md). `0x8181d0` can add the new selection at `[idler+0x1b80]+0x28` and calls `0x116cbe0`. Loading a selected army brackets boarding with these calls and passes the fleet to the second call. |
@@ -116,14 +159,36 @@ The same acceptance method is called at `0x1289ad8` from the offer window. That 
 | Rename a province by command or script | The command `0x2a6440` and effect `0x66a620` clear `+0x704` in the graphical map entry for an in-range index before the [name mesh rebuild](../interface/font-textures.md) at `0x2a64c6` and `0x66a99a`. On a local owner match, idler slot `+0x340` (`0x817e30`) checks a window at `+0x1418` and can call `0x12905f0`. The effect also reaches the [visible province check](../interface/frame-lifecycle.md#panel-reads-before-a-crossing) through `0x139bff0`. |
 | Rename a country | `set_country_name` (`0x2aff50`) marks the graphical map at `+0x25a0` if present, requests color refreshes for modes 0 and 1 via `0x6ea0b0`, and directly stores one at `GUI manager+0x518` at `0x2b016e`. `0x10b4f00` clears this byte after input dispatch. Its full meaning remains open. |
 
-The four spending commands above start their final idler lookups at
-`0x5d9920`, `0x5d9d94`, `0x5da164` and `0x5dc014`. The army and fleet
-command has already called `0x93e160`, `0x327dc0` and `0x34d160` after
-writing both settings. The [scrollbar setter](../interface/window-input-refresh.md#scrolling)
-at `0x15554b0` updates the control value and thumb with notifications
-enabled. For the economy listener these notifications reach the two
-empty bindings. They neither submit the settings again nor invoke the
-page's price calculation. A later page update can read the new values.
+The spending commands execute through slot `+0x48`. At `0x5d988a`
+the army and fleet command reads the tag at `command+0x50`. The sequence
+at `0x5d98a7` takes both settings from `+0x58/+0x5c` without clamping.
+After storing them it calls `0x93e160`, `0x327dc0` and `0x34d160`.
+The other three commands clamp `command+0x58` to 0–1000 for the country
+store (`0x5dc007` for rooting out corruption).
+
+| Command and execute entry | Country field | Page control | Idler load | Read page bounds | Skip controls |
+| --- | --- | --- | --- | --- | --- |
+| `change_maintenance` (army, fleet) `0x5d9880` | `+0xe0c/+0xe10` | `+0x6b0/+0x6a0` | `0x5d9920` | `0x5d9927` | `0x5d99e1` |
+| Colonial maintenance `0x5d9d50` | `+0xe14` | `+0x680` | `0x5d9d94` | `0x5d9d9b` | `0x5d9e20` |
+| Missionary maintenance `0x5da120` | `+0xedc` | `+0x690` | `0x5da164` | `0x5da16b` | `0x5da1f0` |
+| Root out corruption `0x5dbfd0` | `+0xed4` | `+0x6c0` | `0x5dc014` | `0x5dc01b` | `0x5dc0a0` |
+
+At each idler load `rcx` holds the world and the command is in `rdi`
+for the pair or `r9` for the others. On the native path Harmony loads
+`rax` from `[rcx+0x1e00]` and resumes at the page vector reads
+(`+0x1110/+0x1118`). On the simulation thread it compares the indices,
+records matching values if space is available and skips to the
+epilogue for the pair or the return for the others. The OS main thread
+applies the recorded values to existing controls in order.
+
+The [scrollbar setter](../interface/window-input-refresh.md#scrolling)
+at `0x15554b0` gets the **original command value** divided by 1000,
+then flags 0 and 1. The sequence at `0x5d9994` calls slot `+0x38` of
+the control's `+0xc8` subobject. The three clamping paths read the
+original again at `0x5d9dfb`, `0x5da1cb` and `0x5dc07b`. The setter
+updates the value and thumb with notifications enabled. These reach
+the two empty economy bindings, so a write neither posts another
+command nor prices the sliders. A later page update reads the values.
 
 The [daily and monthly calls](../interface/frame-lifecycle.md) use idler slots `+0x2a8` and `+0x2b0`. A [ledger refresh](../interface/frame-lifecycle.md#ledger-refresh-from-commands) uses `+0x2d8`. These calls can return without the caller consulting any page result. The expense calculation uses the open test immediately. Even a call that only updates the interface can have earlier reads and stores in its caller.
 

@@ -4,10 +4,11 @@
 
 `0x769ea0(world, …)` is called between the daily update's phases ([architecture.md](../program/architecture.md), "Frames inside a day"). Read in the code:
 
-- It sets the random-forbidden flag `0x1fd10c4` and `world+0x1e18`, and does nothing more when the world has no map manager (`world+0x1e00`) or the switch `[0x1fc23d8]` is clear (1 by default, and in these runs).
+- It saves the random-forbidden flag `0x1fd10c4` and sets it to one. With no map manager (`world+0x1e00`) it goes straight to restoring that flag. Otherwise `0x769efb` sets the byte for a frame inside a day at `world+0x1e18` (`rcx` holds the world) before the interval check. The [economy page](simulation-interface.md#when-the-four-amounts-change) uses this byte to guard repeated updates.
+- The switch `[0x1fc23d8]` must be set (1 by default, and in these runs). Either `world+0x1e10` or the second argument (`dl`) must also be nonzero. The game saves `world+0x1e10` in `r14b` at `0x769f0f` and sets that byte to one at `0x769f24`. This blocks the [time step](time.md#the-speed) from posting a day while the frame runs.
 - The interval is the float `[0x245b070]` times the speed's factor at `0x1c33e18 + 4 × speed`: 0.02 s at speeds 1 to 4 and 0.05 s at speed 5. `[0x245b070]` is copied once from the settings object (`[0x242bde8]+0x284`, at `0x76a20a`); it was 1.0 in these runs. Which line of `settings.txt` sets it was not found.
 - When more than the interval has passed since `world+0x1e20` (or the clock went back), it runs a whole application frame, `0x14c25a0(app, 0)` (input, the in-game frame, drawing, Present), calls the session's `+0x40` with 1, and sets `world+0x1e20` to the clock.
-- Then it puts both flags back as they were.
+- `0x76a1b0` restores `world+0x1e10` if set by this call. `0x76a1b7` clears `[rsi+0x1e18]` even when the switch or argument check prevented a frame. `0x76a1be` restores the random-forbidden flag.
 
 At speed 5, eligible checkpoints attempt an intervening frame after 50 ms; a long phase or blocking call can still exceed that interval.
 
@@ -21,7 +22,7 @@ Pausing stops the [time step](../scripts/commands.md#local-command-order-across-
 
 The application frame takes the current idler from `application+0x40` (`0x14c2600`). The normal in-game frame follows `idler+0x330` back to the application (`0x813fae`). To hand off a paused batch, both paths must agree with the active world's map manager and the application holding the queued session. A pending completion for that session takes priority. The matching frame consumes it once, leaving orders produced during execution or input for a later batch. Without a safe handoff, the original call runs on the main thread. The paused frame keeps its native drawing and save path.
 
-**Timing on unpause.** The native frame samples its clock **before** the session call at `0x813fb5`. It reads `idler+0x11e8` at `0x813e3a` and calls slot `+0x28` at `0x813e44`. If the previous sample (`idler+0x560`, `0x813e51`) is positive, the frame subtracts it at `0x813e6a` and writes the raw interval to `idler+0x310` at `0x813e75`. It saves the new sample at `0x813f6f`. After input, the pause check at `0x8152fd` skips the [time step](time.md#the-speed) while paused. Otherwise `0x815306` passes that raw interval to `0x757ad0` at `0x815312`.
+**Timing on unpause.** The native frame samples its clock **before** the session call at `0x813fb5`. It reads `idler+0x11e8` at `0x813e3a` and calls slot `+0x28` at `0x813e44`. If the previous sample (`idler+0x560`, `0x813e51`) is positive, the frame subtracts it at `0x813e6a` and writes the raw interval to `idler+0x310` at `0x813e75`. It saves the current sample at `0x813f6f`. After input, the pause check at `0x8152fd` skips the [time step](time.md#the-speed) while paused. Otherwise the [ordered input check](time.md#the-speed) at `0x815306` decides whether to pass that interval to `0x757ad0` at `0x815312`.
 
 Handing off a paused batch moves its execution ahead of the normal frame's clock sample. The real clock and command batch order are preserved. If input unpauses in that frame, time spent executing the batch can change which frame first reaches a finite day threshold. An intervening frame inside a day also updates the sample, so the normal frame need not receive the entire interval.
 
