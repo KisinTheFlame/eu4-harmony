@@ -1,10 +1,10 @@
-//! L1 skeletal animation and the clocks shared with full and L2 frames.
+//! L1 skeletal animation and the clocks shared with full frames.
 //! [`advance_visible`] uses the mesh projection for this draw. Clip time
 //! continues outside the view, but only visible poses need bone matrices.
 //!
-//! On full and L2 frames, [`enter_dt_guard`] replaces only the `dt` argument of
+//! On full frames, [`enter_dt_guard`] replaces only the `dt` argument of
 //! `0x169bd80` and `0x16b57b0` with the remaining wall-clock delta since the
-//! previous L1/L2/full step so animations and particles progress at uniform
+//! previous L1/full step so animations and particles progress at uniform
 //! 1.0x wall-clock time without altering `0x14f8180` (`CPdxEntitySystem::Update`),
 //! which still observes the full elapsed range for animation events.
 use super::{crossings, on_main, particles, APP};
@@ -50,7 +50,7 @@ static ANIM_DT_OVERRIDE: AtomicU32 = AtomicU32::new(0);
 static ANIM_DT_VALUE: AtomicU64 = AtomicU64::new(0);
 
 /// Double-precision wall-clock delta tracker for 3D animation and particle
-/// updates, keeping L1 and full/L2 frames aligned to 1.0x wall time.
+/// updates, keeping L1 and full frames aligned to 1.0x wall time.
 pub(super) struct WallClockDt64 {
     last_step: Option<Instant>,
     min_full_dt: f64,

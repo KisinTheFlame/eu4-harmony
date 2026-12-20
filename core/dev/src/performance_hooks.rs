@@ -82,7 +82,7 @@ pub fn main_draws(_: &mut Call) {
     if eu4_harmony_core_base::thread_id() == eu4_harmony_core_base::main_thread() && !eu4_harmony_core_render::drawing::is_prepared_draw() {
         // The native/inline path has no separately published frame: its
         // interface is ready when the in-game drawing is entered. Prepared
-        // full/L2 frames call `probes::frame_prepared()` during staging, and
+        // full frames call `probes::frame_prepared()` during staging, and
         // L1 presentation-only draws reuse the last prepared frame.
         performance::prepared();
     }

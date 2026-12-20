@@ -87,7 +87,7 @@ To check [local GUI work](game/interface/window-input-refresh.md#interaction-dur
 
 The [tooltip counter](game/interface/panel-entry-text.md#displaying-copied-content-during-a-day) counts a first showing or a native text change once the holder has a texture and reaches the opacity threshold. Delayed text can count again when it changes the content. Motion, fading alone and dismissal do not count. Hiding the tooltip before submission removes its pending change from the frame while retaining other input. Even a successful presentation cannot establish that any pixels changed on screen.
 
-- `handled` counts local passes. One pass can process several wheel events. `during_day` counts those completed during the same running simulation update without borrowing the world or replacing the prepared frame.
+- `handled` counts local passes. One pass can process several wheel events. `during_day` counts those completed during the same running simulation update without waiting for a full frame or replacing the prepared frame.
 - `sealed` counts the first main-thread submission carrying each change under those same conditions. Several passes can share a frame. `presented` counts successful submissions on a distinct drawing thread.
 - `same_day` further requires the simulation update and prepared frame to remain current through the return from `Present`. A missed nonblocking observation can reduce these counts.
 

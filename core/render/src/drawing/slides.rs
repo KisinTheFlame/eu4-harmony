@@ -1,7 +1,7 @@
 //! L1 UI window slide animations (`CWindow::Update`, `0x1546ac0`).
 //!
 //! Sliding panels in EU4 register on the idler's per-frame window list at
-//! `idler + 0x90` (`0x6ecbd0`), which `0x6ea380` walks once per full/L2 frame
+//! `idler + 0x90` (`0x6ecbd0`), which `0x6ea380` walks once per full frame
 //! using `min(0.1, [idler + 0x310])`. Under Speed 5, full frames arrive only
 //! once per game day (~20 fps), leaving panel open/close slides choppy even
 //! while L1 draws the map at 144 fps.
@@ -11,8 +11,8 @@
 //! its pure easing path (`elapsed + step <= duration`), which only computes
 //! easing math and moves the window's scene node via `0x15472e0` without
 //! reading world state, running completion callbacks, or hiding the window.
-//! [`DtOverrideGuard`] overrides `0x6ea380`'s `dt` on full and L2 frames with the
-//! matching wall-clock delta since the last L1/L2/full step so slides progress
+//! [`DtOverrideGuard`] overrides `0x6ea380`'s `dt` on full frames with the
+//! matching wall-clock delta since the last L1/full step so slides progress
 //! at uniform wall-clock speed and finish during exclusive world access.
 use super::staged::{DtOverrideGuard, WallClockDt};
 use eu4_harmony_core_native::memory::Memory;
@@ -52,7 +52,7 @@ const WINDOW_PLACE: usize = 0x598;
 /// Upper bound on nodes walked per L1 frame to guard against corrupted links.
 const MAX_SLIDE_NODES: usize = 2048;
 
-/// Minimum `dt` fed to `0x6ea380` on full/L2 frames so a window whose L1 step
+/// Minimum `dt` fed to `0x6ea380` on full frames so a window whose L1 step
 /// was clamped to `elapsed == duration` is guaranteed to pass `elapsed + dt >
 /// duration` and finish during exclusive world access.
 const FULL_FRAME_MIN_DT: f32 = 1e-4;
@@ -104,7 +104,7 @@ pub(super) fn reset() {
 
 /// Scopes `SLIDE_LENGTH_OVERRIDE` around `CInGameIdler::Update` (`0x8137c0`)
 /// so `0x6ea380` advances `idler + 0x90` slides by the exact wall-clock delta
-/// since the previous L1/L2/full step rather than double-counting a full day.
+/// since the previous L1/full step rather than double-counting a full day.
 pub(super) fn enter_dt_guard(now: Instant) -> DtOverrideGuard {
     let dt = SLIDE_CLOCK.with(|c| c.borrow_mut().take_full(now));
     DtOverrideGuard::enter(&SLIDE_LENGTH_OVERRIDE, &SLIDE_LENGTH_VALUE, dt)

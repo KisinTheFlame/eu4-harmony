@@ -78,7 +78,7 @@ impl<T> DeferredQueue<T> {
     }
 
     fn is_doing(&self) -> bool {
-        // A transition inside a borrowed interface pass can resume the
+        // A transition inside an interface pass can resume the
         // simulation before this thread returns from a replayed callback.
         let owner = self.replay_thread.load(Ordering::Acquire);
         owner != 0 && owner == thread_id()

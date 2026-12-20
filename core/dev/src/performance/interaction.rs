@@ -206,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn a_loan_or_new_day_disqualifies_each_stage_separately() {
+    fn a_new_update_or_day_disqualifies_each_stage_separately() {
         for next in [
             InteractionStart { batch: None, ..START },
             InteractionStart { batch: Some(4), ..START },

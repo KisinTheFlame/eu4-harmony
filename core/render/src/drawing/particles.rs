@@ -39,9 +39,9 @@ const PARTICLE_MGR_CULL_FLAG: usize = 0x3c;
 const PARTICLE_INST_ACTIVE: usize = 0x54;
 const PARTICLE_INST_VISIBLE: usize = 0x55;
 
-/// Minimum full/L2-frame `dt` fed to `0x16b57b0` so its `while (dt != 0.0)`
+/// Minimum full-frame `dt` fed to `0x16b57b0` so its `while (dt != 0.0)`
 /// loop always runs `0x16b1570` and clears `particle_inst + 0x55`, even when
-/// a full/L2 frame lands on the same `Instant` tick as the preceding L1 frame.
+/// a full frame lands on the same `Instant` tick as the preceding L1 frame.
 /// Remains strictly positive after `0x16b57b0`'s `f32` conversion.
 const FULL_FRAME_MIN_PARTICLE_DT: f64 = 1e-6;
 
