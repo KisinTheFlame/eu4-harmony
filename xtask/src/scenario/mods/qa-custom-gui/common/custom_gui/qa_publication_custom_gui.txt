@@ -1,0 +1,70 @@
+custom_window = {
+	name = qa_pub_gate_window
+	potential = { NOT = { has_global_flag = qa_pub_gate_closed } }
+}
+
+custom_button = {
+	name = qa_pub_action
+	potential = { NOT = { has_global_flag = qa_pub_action_hidden } }
+	trigger = { NOT = { has_global_flag = qa_pub_action_blocked } }
+	effect = {
+		save_event_target_as = qa_pub_temp_target
+		change_variable = { which = qa_pub_clicks value = 1 }
+		FROM = {
+			change_variable = { which = qa_pub_actor_clicks value = 1 }
+		}
+		trigger_switch = {
+			on_trigger = has_global_flag
+			qa_pub_alt_branch = {
+				set_global_flag = qa_pub_switched_alt
+			}
+			qa_pub_gate_closed = {
+				clr_global_flag = qa_pub_switched_alt
+			}
+		}
+	}
+	tooltip = qa_pub_action_tt
+	frame = { number = 2 trigger = { check_variable = { which = qa_pub_clicks value = 1 } } }
+	frame = { number = 1 trigger = { NOT = { check_variable = { which = qa_pub_clicks value = 1 } } } }
+}
+
+custom_button = {
+	name = qa_pub_empty_tt
+	potential = { NOT = { has_global_flag = qa_pub_gate_closed } }
+	trigger = { always = yes }
+	effect = { hidden_effect = { FROM = { change_variable = { which = qa_pub_empty_clicks value = 1 } } } }
+}
+
+custom_button = {
+	name = qa_pub_direct_prov
+	potential = { NOT = { has_global_flag = qa_pub_direct_hidden } }
+	trigger = { NOT = { has_global_flag = qa_pub_action_blocked } }
+	effect = {
+		change_variable = { which = qa_pub_prov_direct value = 1 }
+		FROM = { change_variable = { which = qa_pub_actor_clicks value = 1 } }
+	}
+	tooltip = qa_pub_direct_prov_tt
+	frame = { number = 2 trigger = { check_variable = { which = qa_pub_prov_direct value = 1 } } }
+	frame = { number = 1 trigger = { NOT = { check_variable = { which = qa_pub_prov_direct value = 1 } } } }
+}
+
+custom_shield = {
+	name = qa_pub_shield
+	potential = { has_global_flag = qa_pub_shield_ready }
+	global_event_target = qa_pub_shield_target
+	open_country = yes
+	tooltip = qa_pub_shield_tt
+}
+
+custom_icon = {
+	name = qa_pub_icon
+	potential = { NOT = { has_global_flag = qa_pub_gate_closed } }
+	frame_variable = "qa_pub_icon_frame"
+	tooltip = qa_pub_icon_tt
+}
+
+custom_text_box = {
+	name = qa_pub_text
+	potential = { NOT = { has_global_flag = qa_pub_gate_closed } }
+	tooltip = qa_pub_text_tt
+}

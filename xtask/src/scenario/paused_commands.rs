@@ -2,13 +2,16 @@
 //! window acknowledges the answer before its command necessarily executes.
 use super::{
     command_log::{compare, Log, Mode},
-    Build, Game, Parameter, Parameters, Played, Scenario, Stop,
+    days_between,
+    gui_tour::{check_taxes, hosts::*, trace, Click, CLOSE, ECONOMY, FRANCE, MAINTENANCE, MISSIONS_TAB, RAISE, SHIELD, TAX},
+    visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop,
 };
 use eu4_harmony_remote::{
     countries::{Country, CountryRequest},
-    menu::MenuRequest,
+    menu::{MenuRequest, Save},
     questions::{Question, QuestionRequest},
-    session::Session,
+    script::Scope,
+    session::{Session, SessionRequest},
     time::{Time, TimeRequest},
     Code, CountryTag, Date,
 };
@@ -29,7 +32,7 @@ impl Scenario for PausedCommands {
     }
 
     fn about(&self) -> &'static str {
-        "compare the order, thread and effects of native event choices while paused"
+        "compare the order, thread and effects of event choices and paused interface commands across a day, device reset, viewer changes and an in-game load"
     }
 
     fn build(&self, _: &Parameters) -> Build {
@@ -37,7 +40,7 @@ impl Scenario for PausedCommands {
     }
 
     fn minutes(&self) -> u32 {
-        1
+        4
     }
 
     fn parameters(&self) -> &'static [Parameter] {
@@ -45,14 +48,15 @@ impl Scenario for PausedCommands {
     }
 
     fn mods(&self, _: &Parameters) -> Vec<PathBuf> {
-        vec![crate::repo().join("xtask/src/scenario/mods/qa-drawing-crossings")]
+        vec![crate::repo().join("xtask/src/scenario/mods/qa-drawing-crossings"), crate::repo().join("xtask/src/scenario/mods/qa-custom-gui")]
     }
 
     fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
         let reference = play(game, Mode::Main, record)?;
         let threaded = play(game, Mode::Simulation, record)?;
-        game.check(record["main"]["date"] == record["simulation"]["date"], "the campaigns started on different dates")?;
-        game.check(record["main"]["prestige"] == record["simulation"]["prestige"], "prestige differed between the two campaigns")?;
+        game.check(record["main"]["date"] == record["simulation"]["date"], "the sessions started on different dates")?;
+        game.check(record["main"]["prestige"] == record["simulation"]["prestige"], "prestige differed between the two sessions")?;
+        game.check(record["main"]["state"] == record["simulation"]["state"], "paused state differs across sessions")?;
         compare(&reference, &threaded)
     }
 
@@ -72,10 +76,28 @@ impl Scenario for PausedCommands {
 }
 
 fn play(game: &mut Game, mode: Mode, record: &mut Value) -> Played<Vec<String>> {
-    let mark = mode.start(game)?;
+    let mark = trace::start(game, mode, Some(&[]))?;
     let session: Session = game.ask(&MenuRequest::Start { country: Some(PLAYER) })?;
     let () = game.ask(&TimeRequest::Pause {})?;
+    let () = game.ask(&TimeRequest::SetSpeed { speed: 5 })?;
     paused(game, session.date)?;
+    key(game, "escape")?;
+    let opening: Vec<Question> = game.ask(&QuestionRequest::List {})?;
+    for q in opening {
+        if let Some(option) = q.options.first() {
+            let () = game.ask(&QuestionRequest::Answer { question: q.id, option: option.option })?;
+        }
+    }
+    settle();
+    let path = game.user()?.core_log();
+    // Main-menu setup and the initial unpaused session-entry frame run before
+    // the paused session is established, as in gui-tour.
+    let prefix = mode.read(&mark.since(&path))?.commands.len();
+    let session_slice = |mut log: Log, game: &Game| -> Played<Log> {
+        game.check(log.commands.len() >= prefix, "command log lost its initial entries")?;
+        log.commands.drain(..prefix);
+        Ok(log)
+    };
     let before = prestige(game)?;
     for _ in 0..2 {
         game.console(&format!("event {EVENT}"))?;
@@ -107,11 +129,212 @@ fn play(game: &mut Game, mode: Mode, record: &mut Value) -> Played<Vec<String>> 
         }
         paused(game, session.date)?;
     }
-    let log = mode.finish(game, mark)?;
-    let owner = log.owner;
-    let commands = choices(log, order)?;
-    record[mode.name()] = json!({"date":session.date, "thread":owner, "questions":order, "prestige":observed, "commands":commands});
-    Ok(commands)
+    visit(game, SHIELD)?;
+    visit(game, ECONOMY)?;
+    hover(game, RAISE)?;
+    hover(game, ACTION)?;
+    click(game, RAISE)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(err) = check_taxes(game, true) {
+        if Instant::now() >= deadline {
+            return Err(err);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    paused(game, session.date)?;
+    visit(game, SLIDER)?;
+    click(game, ACTION)?;
+    expect(game, TUR, CLICKS, 1.)?;
+    paused(game, session.date)?;
+    visit(game, MISSIONS_TAB)?;
+    hover(game, MISSION_ACTION)?;
+    click(game, MISSION_ACTION)?;
+    expect(game, TUR, CLICKS, 2.)?;
+    visit(game, CLOSE)?;
+    paused(game, session.date)?;
+    let paused_mark = session_slice(mode.read(&mark.since(&path))?, game)?;
+    trace::stream(&paused_mark, 0)?;
+    check_inputs(&paused_mark)?;
+    let mut compared = choices(paused_mark, order)?;
+
+    let day_two = game.advance(1)?.date;
+    game.check(days_between(session.date, day_two) == 1, "expected a single day")?;
+    paused(game, day_two)?;
+    save(game, day_two)?;
+    game.console("fullscreen")?;
+    game.console("fullscreen")?;
+    visual::capture(game, Some(25))?.assert_not_blank(game, "device reset")?;
+    hover(game, TOP)?;
+    click(game, TOP)?;
+    expect(game, TUR, CLICKS, 3.)?;
+    paused(game, day_two)?;
+    switch_viewers(game, mode)?;
+    paused(game, day_two)?;
+    let pre_load = session_slice(mode.read(&mark.since(&path))?, game)?;
+    let pre_load_raw_len = prefix + pre_load.commands.len();
+    let pre_load_commands = trace::stream(&pre_load, 1)?;
+
+    let loaded: Session = game.ask(&MenuRequest::Load { save: "autosave".into() })?;
+    let () = game.ask(&TimeRequest::Pause {})?;
+    settle();
+    let post_load_prefix = mode.read(&mark.since(&path))?.commands.len();
+    game.check(post_load_prefix >= pre_load_raw_len, "command log lost entries across in-game load")?;
+    game.check(
+        loaded.date == day_two && loaded.player == Some(PLAYER) && !loaded.observing && loaded.number != session.number,
+        format!("unexpected in-game load: {loaded:?}"),
+    )?;
+    expect(game, TUR, CLICKS, 2.)?;
+    expect(game, Scope::Country(FRANCE), CLICKS, 0.)?;
+    // Both modes share the game's own behavior: the load leaves its modal
+    // in-game menu open, and the top bar takes no click until it closes.
+    click(game, TOP)?;
+    settle();
+    expect(game, TUR, CLICKS, 2.)?;
+    close_menu_after_load(game)?;
+    click(game, TOP)?;
+    expect(game, TUR, CLICKS, 3.)?;
+    paused(game, day_two)?;
+    settle();
+    let state = json!({"date":loaded.date,"player":loaded.player,"clicks":variable(game,TUR,CLICKS)?,"actor":variable(game,TUR,"qa_pub_actor_clicks")?,"prestige":prestige(game)?});
+    // Capture the in-session stream before menu.return rebuilds the front-end map on the main thread.
+    let post_load_raw = mode.read(&mark.since(&path))?;
+    let _ = trace::finish(game, mode, mark, 6)?;
+    game.check(post_load_raw.commands.len() >= post_load_prefix, "command log lost post-load entries")?;
+    let post_load = Log { owner: post_load_raw.owner, commands: post_load_raw.commands[post_load_prefix..].to_vec() };
+    let post_load_commands = trace::stream(&post_load, 0)?;
+    let mut combined = pre_load;
+    combined.commands.extend(post_load.commands);
+    game.check(expected_actors(&combined), "unexpected button actor, target or extra execution across viewer changes and in-game load")?;
+    for c in &combined.commands {
+        let kind = c.kind.as_str();
+        if (MAINTENANCE.contains(&kind) || kind == TAX || kind == "click_custom_button")
+            && (trace::player_command(&c.text, "TUR") || trace::player_command(&c.text, "FRA"))
+        {
+            let Some(payload) = c.text.strip_prefix("sender=").or_else(|| c.text.split_once(" sender=").map(|(_, p)| p)) else {
+                return Err(Stop::Failed(format!("missing sender in interface command: {}", c.text)));
+            };
+            compared.push(format!("{kind} sender={payload}"));
+        }
+    }
+    record[mode.name()] = json!({"date":session.date,"thread":combined.owner,"questions":order,"prestige":observed,"commands":pre_load_commands.len() + post_load_commands.len(),"state":state});
+    Ok(compared)
+}
+
+const TUR: Scope = Scope::Country(PLAYER);
+
+fn expected_actors(stream: &Log) -> bool {
+    let mut buttons = stream.commands.iter().filter(|c| c.kind == "click_custom_button" && c.text.contains("qa_pub_action"));
+    let actors = ["TUR", "TUR", "TUR", "FRA", "FRA", "TUR"];
+    actors.into_iter().all(|actor| buttons.next().is_some_and(|c| trace::country_button(&c.text, actor, "qa_pub_action", actor))) && buttons.next().is_none()
+}
+
+fn check_inputs(log: &Log) -> Played<()> {
+    let mut inputs = vec![];
+    for c in &log.commands {
+        let kind = c.kind.as_str();
+        if trace::player_command(&c.text, "TUR")
+            && (MAINTENANCE.contains(&kind) || kind == TAX || kind == "click_custom_button" && trace::country_button(&c.text, "TUR", "qa_pub_action", "TUR"))
+        {
+            inputs.push(kind);
+        }
+    }
+    if inputs.iter().filter(|&&k| k == TAX).count() != 1
+        || inputs.iter().filter(|&&k| k == "click_custom_button").count() != 2
+        || !MAINTENANCE.iter().all(|k| inputs.contains(k))
+    {
+        return Err(Stop::Failed(format!("unexpected paused commands: {inputs:?}")));
+    }
+    Ok(())
+}
+
+fn hover(game: &mut Game, point: Click) -> Played<()> {
+    move_to(game, NEUTRAL)?;
+    settle();
+    let base = visual::capture(game, None)?;
+    move_to(game, point)?;
+    settle();
+    let shown = visual::capture(game, None)?;
+    shown.assert_not_blank(game, "paused hover")?;
+    let diff = base.region_diff_ratio(&shown, point.x - 30, point.y + 17, point.x + 350, point.y + 180, 75);
+    game.check(diff.is_some_and(|v| v > 0.02), format!("no tooltip at {}, {}: {diff:?}", point.x, point.y))
+}
+
+fn save(game: &mut Game, date: Date) -> Played<()> {
+    let asked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs().saturating_sub(1);
+    game.console("autosave")?;
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut last = None;
+    loop {
+        let saves: Vec<Save> = game.ask(&MenuRequest::Saves {})?;
+        let matches: Vec<_> = saves.iter().filter(|s| s.name == "autosave" && s.modified >= asked).collect();
+        game.check(matches.len() <= 1, "duplicate autosave")?;
+        let size = matches.first().filter(|s| s.bytes > 0 && s.date == Some(date) && s.player == Some(PLAYER)).map(|s| s.bytes);
+        if size.is_some() && size == last {
+            return Ok(());
+        }
+        last = size;
+        game.check(Instant::now() < deadline, "missing or unstable autosave")?;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn switch_viewers(game: &mut Game, mode: Mode) -> Played<()> {
+    let view = |game: &mut Game, country: CountryTag| -> Played<()> {
+        let now: Session = game.ask(&SessionRequest::View { country })?;
+        game.check(now.observing && now.player == Some(country), format!("expected {country} in view, got {now:?}"))?;
+        settle();
+        Ok(())
+    };
+    let release = |game: &mut Game, french_clicks: f64| -> Played<()> {
+        press(game, TOP, false)?;
+        settle();
+        expect(game, TUR, CLICKS, 3.)?;
+        expect(game, Scope::Country(FRANCE), CLICKS, french_clicks)
+    };
+    game.console("observe")?;
+    view(game, PLAYER)?;
+    view(game, FRANCE)?;
+    click(game, TOP)?;
+    expect(game, Scope::Country(FRANCE), CLICKS, 1.)?;
+    expect(game, TUR, CLICKS, 3.)?;
+
+    if matches!(mode, Mode::Simulation) {
+        std::thread::sleep(Duration::from_millis(550));
+        press(game, TOP, true)?;
+    }
+    let left: Session = game.ask(&SessionRequest::LeaveView {})?;
+    game.check(left.observing && left.player.is_none(), "expected observe mode without a country in view")?;
+    settle();
+    if matches!(mode, Mode::Simulation) {
+        release(game, 1.)?;
+    }
+    view(game, PLAYER)?;
+    if matches!(mode, Mode::Simulation) {
+        // Even a round trip to the same country invalidates the old press.
+        press(game, TOP, true)?;
+        view(game, FRANCE)?;
+        view(game, PLAYER)?;
+        release(game, 1.)?;
+    }
+
+    let tag = |game: &mut Game, country: CountryTag| -> Played<()> {
+        game.console(&format!("tag {country}"))?;
+        settle();
+        let now = game.session()?;
+        game.check(!now.observing && now.player == Some(country), format!("expected to play {country}, got {now:?}"))
+    };
+    tag(game, FRANCE)?;
+    click(game, TOP)?;
+    expect(game, Scope::Country(FRANCE), CLICKS, 2.)?;
+    expect(game, TUR, CLICKS, 3.)?;
+    tag(game, PLAYER)?;
+    if matches!(mode, Mode::Simulation) {
+        press(game, TOP, true)?;
+        tag(game, FRANCE)?;
+        tag(game, PLAYER)?;
+        release(game, 2.)?;
+    }
+    Ok(())
 }
 
 fn paused(game: &mut Game, date: Date) -> Played<()> {
@@ -134,7 +357,7 @@ fn choices(log: Log, order: [u32; 2]) -> Played<Vec<String>> {
         if command.kind != "select_event_option" {
             continue;
         }
-        // AI countries also choose event options at campaign start. Match
+        // AI countries also choose event options when a session starts. Match
         // our pending IDs even if a duplicate lost its console scope flag.
         let pending = text.strip_suffix(" }").and_then(|s| s.rsplit_once(" id=")?.1.parse::<u32>().ok());
         let console = text.contains(" console_command=yes ");
@@ -180,6 +403,54 @@ mod tests {
 
     fn read(lines: &[String]) -> Played<Vec<String>> {
         choices(Mode::Simulation.read(lines)?, [12, 11])
+    }
+
+    #[test]
+    fn both_french_clicks_must_reach_france_before_the_saved_session_returns() {
+        use super::super::command_log::Command;
+        let button = |actor: &str| Command {
+            tid: 7,
+            kind: "click_custom_button".into(),
+            text: format!(r#"sender=1 members={{ dummy="{actor}" dummy="qa_pub_action" dummy="{actor}" dummy=-1 }}"#),
+        };
+        let mut stream = Log { owner: 7, commands: ["TUR", "TUR", "TUR", "FRA", "FRA", "TUR"].into_iter().map(button).collect() };
+        assert!(expected_actors(&stream));
+        stream.commands.push(button("TUR"));
+        assert!(!expected_actors(&stream));
+        stream.commands.pop();
+        stream.commands.swap(2, 3);
+        assert!(!expected_actors(&stream));
+        stream.commands.swap(2, 3);
+        stream.commands[3].text = stream.commands[3].text.replacen("FRA", "TUR", 1);
+        assert!(!expected_actors(&stream));
+        stream.commands.remove(3);
+        assert!(!expected_actors(&stream));
+    }
+
+    #[test]
+    fn paused_inputs_require_two_player_targets_and_every_maintenance_setting() {
+        use super::super::command_log::Command;
+        let make = |kind: &str| Command { tid: 7, kind: kind.into(), text: "sender=1 country=\"TUR\"".into() };
+        let button = || Command {
+            tid: 7,
+            kind: "click_custom_button".into(),
+            text: r#"sender=1 members={ dummy="TUR" dummy="qa_pub_action" dummy="TUR" dummy=-1 }"#.into(),
+        };
+        let mut commands = vec![make(TAX), button()];
+        commands.extend(MAINTENANCE.map(make));
+        commands.push(button());
+        let mut log = Log { owner: 7, commands };
+        check_inputs(&log).unwrap();
+        for i in 0..log.commands.len() {
+            let old = std::mem::replace(&mut log.commands[i], make("unrelated"));
+            assert!(check_inputs(&log).is_err());
+            log.commands[i] = old;
+        }
+        log.commands.push(button());
+        assert!(check_inputs(&log).is_err());
+        log.commands.pop();
+        log.commands[1].text = log.commands[1].text.replacen("TUR", "FRA", 1);
+        assert!(check_inputs(&log).is_err());
     }
 
     #[test]

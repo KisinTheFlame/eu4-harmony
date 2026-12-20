@@ -79,6 +79,7 @@ pub(super) struct Log {
     pub commands: Vec<Command>,
 }
 
+#[derive(Clone)]
 pub(super) struct Command {
     pub tid: u32,
     pub kind: String,
