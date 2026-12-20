@@ -18,7 +18,7 @@ group! {
         subwindow: Option<String>,
         /// Optional comma-separated child control names to inspect.
         controls: Option<String>,
-    } -> NativeWindowState, "found, open, dead, and controls (name, kind, visible, dead, focused)";
+    } -> NativeWindowState, "found, open, dead, and controls (name, kind, visible, dead, disabled, focused)";
 }
 
 /// Read-only state of one named child control inside a native EU4 window.
@@ -29,6 +29,8 @@ pub struct NativeControlState {
     pub kind: String,
     pub visible: bool,
     pub dead: bool,
+    /// Button disabled flag (`Some(bool)` for `"button"`, `None` otherwise).
+    pub disabled: Option<bool>,
     /// Edit-box keyboard focus flag (`Some(bool)` for `"edit_box"`, `None` otherwise).
     pub focused: Option<bool>,
 }

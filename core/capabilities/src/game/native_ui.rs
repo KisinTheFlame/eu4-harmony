@@ -1,13 +1,13 @@
 //! Read-only native EU4 GUI window and control inspection for developer builds
 //! (`dev` feature). Walks the in-game idler's window list (`map_manager + 0x90`)
-//! and reads `window::OPEN`, `element::VISIBLE`, and `edit_box::FOCUSED`
-//! directly without modifying UI state.
+//! and reads `window::OPEN`, `element::VISIBLE`, `button::STATE`, and
+//! `edit_box::FOCUSED` directly without modifying UI state.
 use super::{map_manager, GResult, WorldSession};
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        gui::{classes, edit_box, element, functions, window},
+        gui::{button, classes, edit_box, element, functions, window},
         InGameIdler,
     },
     points::Point,
@@ -86,7 +86,7 @@ fn matches_element_name(m: &Memory, elem: usize, target: &str) -> eu4_harmony_co
 
 fn inspect_control(m: &Memory, win: usize, name: &str) -> eu4_harmony_core_base::Result<NativeControlState> {
     let Ok(c_name) = CString::new(name) else {
-        return Ok(NativeControlState { name: name.into(), kind: "missing".into(), visible: false, dead: false, focused: None });
+        return Ok(NativeControlState { name: name.into(), kind: "missing".into(), visible: false, dead: false, disabled: None, focused: None });
     };
     let probes: [(&str, usize, Option<usize>); 4] = [
         ("edit_box", window::FIND_EDIT_BOX, Some(classes::EDIT_BOX)),
@@ -112,10 +112,15 @@ fn inspect_control(m: &Memory, win: usize, name: &str) -> eu4_harmony_core_base:
         }
         let visible = m.u8(elem + element::VISIBLE)? != 0;
         let dead = m.u8(elem + element::DEAD)? != 0;
+        let disabled = if kind == "button" {
+            Some(m.i32(elem + button::STATE)? == button::STATE_DISABLED || m.u8(elem + button::TRANSPARENT)? != 0)
+        } else {
+            None
+        };
         let focused = if kind == "edit_box" { Some(m.u8(elem + edit_box::FOCUSED)? != 0) } else { None };
-        return Ok(NativeControlState { name: name.into(), kind: kind.into(), visible, dead, focused });
+        return Ok(NativeControlState { name: name.into(), kind: kind.into(), visible, dead, disabled, focused });
     }
-    Ok(NativeControlState { name: name.into(), kind: "missing".into(), visible: false, dead: false, focused: None })
+    Ok(NativeControlState { name: name.into(), kind: "missing".into(), visible: false, dead: false, disabled: None, focused: None })
 }
 
 /// Inspects a live native window (or subwindow) and optional named child controls.

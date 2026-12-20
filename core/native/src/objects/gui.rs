@@ -142,8 +142,13 @@ pub mod button {
     pub const MODIFIER: usize = 8;
     /// The bound index, e.g. the country shown by a shield.
     pub const INDEX: usize = 0x138;
+    /// Input and visual state (`0x1148250`, `0x15937a0`), i32; [`STATE_DISABLED`] while disabled.
+    pub const STATE: usize = 0x124;
+    pub const STATE_DISABLED: i32 = 3;
     /// Explicit sprite frame, independent of hover and press state.
     pub const FRAME: usize = 0x270;
+    /// Nonzero when the button ignores mouse hits and input (`0x10b3b40`, `0x15aefc0`), u8.
+    pub const TRANSPARENT: usize = 0x289;
     /// Its click signal (see [`super::signal`]).
     pub const SIGNAL: usize = 0xc8;
     /// Whether it reports right clicks, u8, and the method that sets it.
@@ -931,5 +936,7 @@ pub fn points() -> Vec<Point> {
         )
         .uses(&[text_renderer::WIDTH, text_renderer::HEIGHT]),
         Point::keep(0x15f45a1usize, "80 bf 70 02 00 00 00", "text renderer alwaystransparent flag").uses(&[text_renderer::TRANSPARENT]),
+        Point::keep(0x15937a6usize, "83 b9 24 01 00 00 03", "button disabled state").uses(&[button::STATE, button::STATE_DISABLED as usize]),
+        Point::keep(0x15aeff1usize, "80 bb 89 02 00 00 00", "button ignores input flag").uses(&[button::TRANSPARENT]),
     ]
 }
