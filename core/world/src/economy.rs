@@ -11,14 +11,17 @@
 //!    (including `country in view` in observe mode) from the session sender
 //!    (docs/game/countries/power-spending.md).
 
+use crate::CapacityError;
 use crate::{
+    command_session,
     commands::{write, Block},
-    country, fail, Country, GResult, Status, Tag, World,
+    country, fail, modifiers, Country, GResult, InWorld, Status, Tag, World,
 };
 use eu4_harmony_core_native::{
+    game_string,
     memory::Memory,
     mid_hook,
-    objects::campaign::globals,
+    objects::{campaign::globals, GameSession, RouteOptions},
     points::{GameFunction, Point},
     speed_up::{self, SpeedUp},
 };
@@ -116,6 +119,14 @@ pub const ARMY_UPKEEP_TERMS: GameFunction<5> = GameFunction::at(0x34a7f0);
 /// monthly fleet upkeep (`0x34b180`; mutates its third parameter in place).
 pub const FLEET_UPKEEP: GameFunction<3> = GameFunction::at(0x34b180);
 
+/// `(country) -> i32`: monthly war taxes cost in military monarch points (`0x33ce70`).
+pub const WAR_TAXES_MONTHLY_COST: GameFunction<1> = GameFunction::at(0x33ce70);
+/// `(std::string* text)`: ensures a non-empty string ends with `"\n\n"` (`0x1705610`).
+pub const COMPLETE_PARAGRAPH_BREAK: GameFunction<1> = GameFunction::at(0x1705610);
+/// `(modifier_values, out_str, modifier_id, i32* base_scale, u32, u8) -> out_str`:
+/// formats a country's active modifier breakdown for a single modifier (`0x8e9ea0`).
+const FORMAT_MODIFIER_BREAKDOWN: GameFunction<6> = GameFunction::at(0x8e9ea0);
+
 /// Country maintenance setting offsets in thousandths (`0..=1000`).
 pub const LAND_MAINTENANCE: usize = 0xe0c;
 pub const NAVAL_MAINTENANCE: usize = 0xe10;
@@ -125,6 +136,23 @@ pub const MISSIONARY_MAINTENANCE: usize = 0xedc;
 /// Frame-inside-a-day flag on `CWorld` (`world + 0x1e18`), paired with
 /// `page + 0x5f6` to skip re-entrant economy refreshes (`0xeb42ae`, `0xeb7d05`).
 const WORLD_FRAME_INSIDE_DAY: usize = eu4_harmony_core_native::objects::World::FRAME_INSIDE_DAY;
+
+/// Static modifiers database global pointer (`[0x242bd08]`, read by `0x8ecec0`)
+/// and its `war_taxes` modifier slot (`+0x570`), whose vtable `+0x50` formats
+/// the modifier's effect lines (`0xec3506`–`0xec3532`).
+const STATIC_MODIFIERS_DB: usize = 0x242bd08;
+const STATIC_WAR_TAXES_MODIFIER: usize = 0x570;
+const STATIC_MODIFIER_DESCRIBE_SLOT: usize = 0x50;
+
+/// Modifier index `0x12d` (`war_taxes_cost_modifier`) and war taxes duration define (`0x233f5ac`).
+const WAR_TAXES_COST_MODIFIER: usize = 0x12d;
+const WAR_TAXES_DURATION_DEFINE: usize = 0x233f5ac;
+
+/// Localisation integer value kind (`+0x28 = 5`) and integer payload offset (`+0x60`).
+const LOC_VALUE_KIND: usize = 0x28;
+const LOC_INT_KIND: u32 = 5;
+const LOC_TEXT_KIND: u32 = 1;
+const LOC_VALUE_INT: usize = 0x60;
 
 /// `0x36a540` hook site and resume targets.
 const EXPENSES_SITE: usize = 0x36a605;
@@ -181,6 +209,31 @@ pub fn points() -> Vec<Point> {
         Point::keep(EXPENSES_AFTER_MAINTENANCE, "48 8b 8e e8 0d 00 00 48 85 c9", "loan interest expenses after maintenance"),
         Point::keep(0xeb7d05usize, "40 38 b8 18 1e 00 00", "economy row refresh frame-inside-a-day guard")
             .uses(&[WORLD_FRAME_INSIDE_DAY]),
+        // War taxes command check (`0xc20f0`) and `members` tuple writer (`0xc2069`).
+        Point::keep(
+            0xc20f0usize,
+            "48 8b 41 52 48 c1 e8 20 80 79 50 00 4c 0f bf c0 48 8b 05 c9 b7 27 02 48 8b 90 18 01 00 00 4a 8b 04 c2 0f b6 80 08 0d 00 00 74 05 84 c0 0f 94 c0 c3",
+            "war taxes command check",
+        )
+        .uses(&[Country::WAR_TAXES]),
+        Point::keep(0xc2069usize, "ba a9 2a 00 00", "war taxes command's members"),
+        Point::keep(WAR_TAXES_MONTHLY_COST, "48 83 ec 68 48 8b 51 20 48 8d 05 01 86 91 01", "monthly war taxes cost"),
+        Point::keep(
+            COMPLETE_PARAGRAPH_BREAK,
+            "48 89 5c 24 10 48 89 6c 24 18 56 57 41 56 48 83 ec 40 48 8b d9",
+            "complete a paragraph break",
+        ),
+        Point::keep(
+            FORMAT_MODIFIER_BREAKDOWN,
+            "40 53 48 83 ec 50 41 8b 01 48 8b da 33 d2 89 44 24 24",
+            "format modifier breakdown",
+        ),
+        Point::keep(0x8ecec6usize, "48 8b 05 3b ee b3 01", "static modifiers database global").uses(&[STATIC_MODIFIERS_DB]),
+        Point::keep(0xec350busize, "48 8b 88 70 05 00 00 48 8b 01", "war taxes static modifier")
+            .uses(&[STATIC_WAR_TAXES_MODIFIER]),
+        Point::keep(0xec3532usize, "ff 50 50", "static modifier description slot").uses(&[STATIC_MODIFIER_DESCRIBE_SLOT]),
+        Point::keep(0xec3590usize, "41 b8 2d 01 00 00", "war taxes cost modifier id").uses(&[WAR_TAXES_COST_MODIFIER]),
+        Point::keep(0xec3604usize, "48 8d 05 a1 bf 47 01", "war taxes duration define").uses(&[WAR_TAXES_DURATION_DEFINE]),
     ]
 }
 
@@ -862,6 +915,268 @@ pub fn written_slider_commits(country: Tag, sliders: EconomySliders, controls: E
     commands
 }
 
+// ============================================================================
+// Part 2: War taxes command serialization and simulation-side state & tooltip
+// ============================================================================
+
+/// Written `raise_war_taxes` command (`token 0x382d`): `members` tuple carrying
+/// `tag` and `raise` (`yes` to raise, `no` to lower). Shared by `capabilities`
+/// and simulation/render dispatch.
+pub fn written_war_taxes(tag: Tag, raise: bool) -> String {
+    write("raise_war_taxes", Block::new().block("members", Block::new().tag("dummy", tag.letters()).word("dummy", if raise { "yes" } else { "no" })))
+}
+
+pub const MAX_GAME_TEXT_BYTES: usize = 64 * 1024;
+/// Bounded owned game text (single Windows-1252 bytes for 1252 characters and
+/// UTF-8 sequences for all other characters, preserving formatting codes).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GameText(Box<[u8]>);
+
+impl GameText {
+    pub fn from_vec(bytes: Vec<u8>) -> Result<Self, CapacityError> {
+        if bytes.len() > MAX_GAME_TEXT_BYTES {
+            return Err(CapacityError { limit: MAX_GAME_TEXT_BYTES, requested: bytes.len() });
+        }
+        Ok(Self(bytes.into_boxed_slice()))
+    }
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0.into_vec()
+    }
+    pub fn into_boxed_bytes(self) -> Box<[u8]> {
+        self.0
+    }
+    pub fn empty() -> Self {
+        Self(Box::new([]))
+    }
+
+    pub fn from_bytes(bytes: impl AsRef<[u8]>) -> Result<Self, CapacityError> {
+        let slice = bytes.as_ref();
+        if slice.len() > MAX_GAME_TEXT_BYTES {
+            return Err(CapacityError { limit: MAX_GAME_TEXT_BYTES, requested: slice.len() });
+        }
+        Ok(Self(slice.into()))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn byte_len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl AsRef<[u8]> for GameText {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+/// Main and delayed game text for the economy page's `raise_wartaxes` button (`0xec3440`–`0xec367c`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WarTaxesTooltip {
+    /// Main tooltip (`DOMESTIC_WAR_TAXES`).
+    pub main: GameText,
+    /// Detailed effects and monthly cost tooltip (`WAR_TAXES_TOOLTIP_START`,
+    /// static `war_taxes` modifier lines, paragraph break, and
+    /// `WAR_TAXES_TOOLTIP_COST` with `COST`, `VAL`, and `MODIFIERS`).
+    pub delayed: GameText,
+}
+
+/// Simulation-side state of war taxes for a resolved acting country.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarTaxesActorState {
+    /// Canonical country in view or the player's own country, including O00.
+    pub actor: Tag,
+    pub player_tag: Tag,
+    /// Only normal countries can issue player toggle commands.
+    pub is_normal_country: bool,
+    pub session_sender: Option<SessionSender>,
+    /// Current war taxes setting (`country + 0xd08 != 0`).
+    pub raised: bool,
+    /// Explicit target setting a button click for this initial state must send (`!raised`).
+    pub intended_toggle: bool,
+    /// Button sprite frame (`1` when lowered, `2` when raised; `0xec06ab`).
+    pub frame: SpriteFrame,
+    /// The game shows the button as enabled even for O00.
+    pub eligible: bool,
+    /// Monthly military power cost (`0x33ce70(country)`).
+    pub monthly_cost: i32,
+}
+
+impl WarTaxesActorState {
+    /// Whether a normal country can send this change under the command check
+    /// (`0xc20f0`: target setting must oppose the current setting).
+    pub const fn can_set(&self, desired_raise: bool) -> bool {
+        self.is_normal_country && desired_raise != self.raised
+    }
+
+    /// Serializes the toggle command targeting `self.actor` for `self.intended_toggle`.
+    pub fn written_toggle_command(&self) -> GResult<String> {
+        if !self.is_normal_country {
+            return fail(Status::NoCountry, "cannot toggle war taxes without a normal acting country");
+        }
+        Ok(written_war_taxes(self.actor, self.intended_toggle))
+    }
+}
+
+/// Every successful query resolves a country, including O00 in observe mode.
+pub type WarTaxesStatus = WarTaxesActorState;
+
+/// Combined war taxes state and formatted tooltip evaluation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarTaxesEvaluation {
+    pub state: WarTaxesActorState,
+    pub tooltip: WarTaxesTooltip,
+}
+
+fn read_session_sender(m: &Memory, world: &impl InWorld, explicit_session: Option<GameSession>) -> Option<SessionSender> {
+    let session = explicit_session.or_else(|| command_session(m, world).ok().and_then(GameSession::from_addr))?;
+    session.sender(m).ok().map(SessionSender::from_raw)
+}
+
+/// Evaluate the button state without building localisation text.
+pub fn read_war_taxes_status(m: &Memory, world: &World, session: Option<GameSession>) -> GResult<WarTaxesStatus> {
+    let actor_country = country(m, world, world.player.seen_as())?;
+    war_taxes_state(m, world, session, actor_country)
+}
+
+fn war_taxes_state(m: &Memory, world: &World, session: Option<GameSession>, actor_country: Country) -> GResult<WarTaxesActorState> {
+    let canonical_actor = actor_country.tag(m)?;
+    let raised = actor_country.war_taxes(m)?;
+    let monthly_cost = WAR_TAXES_MONTHLY_COST.call(m, [actor_country.addr()])? as i32;
+    Ok(WarTaxesActorState {
+        actor: canonical_actor,
+        player_tag: world.player.own(),
+        is_normal_country: canonical_actor.normal(),
+        session_sender: read_session_sender(m, world, session),
+        raised,
+        intended_toggle: !raised,
+        frame: SpriteFrame::from_raw(1 + i32::from(raised)),
+        eligible: true,
+        monthly_cost,
+    })
+}
+
+/// Completes a paragraph break in `text` matching `0x1705610`: leaves empty
+/// text and text ending with `"\n\n"` unchanged, otherwise appends one or two
+/// `'\n'` bytes so `text` ends with `"\n\n"`.
+pub fn ensure_paragraph_break(text: &mut Vec<u8>) {
+    if text.is_empty() || text.ends_with(b"\n\n") {
+        return;
+    }
+    if !text.ends_with(b"\n") {
+        text.push(b'\n');
+    }
+    text.push(b'\n');
+}
+
+/// Evaluates the vanilla `raise_wartaxes` main and delayed `GameText` tooltip
+/// (`0xec3463`–`0xec367c`) for `actor_country` with `monthly_cost`.
+pub fn format_war_taxes_tooltip(m: &Memory, actor_country: Country, monthly_cost: i32) -> GResult<WarTaxesTooltip> {
+    let main = game_string::localized(m, c"DOMESTIC_WAR_TAXES".as_ptr() as usize)?;
+
+    let mut delayed = game_string::localized(m, c"WAR_TAXES_TOOLTIP_START".as_ptr() as usize)?;
+
+    let static_db = m.ptr(m.at(STATIC_MODIFIERS_DB))?;
+    if static_db != 0 {
+        let war_taxes_mod = m.ptr(static_db + STATIC_WAR_TAXES_MODIFIER)?;
+        if war_taxes_mod != 0 {
+            let (_, mod_lines) = game_string::written(m, |out| {
+                let describe = m.vslot(war_taxes_mod, STATIC_MODIFIER_DESCRIBE_SLOT)?;
+                m.call(describe, &[war_taxes_mod, out, 0, 0, 0, RouteOptions::NO_TAG as usize, 0])
+            })?;
+            delayed.extend_from_slice(&mod_lines);
+        }
+    }
+
+    let (_, delayed_with_break) = game_string::written(m, |out| -> GResult<()> {
+        if !delayed.is_empty() {
+            if delayed.len() <= game_string::INLINE {
+                unsafe { game_string::set_inline(out as *mut u8, &delayed) };
+            } else {
+                game_string::append_checked(m, out, &delayed)?;
+            }
+        }
+        COMPLETE_PARAGRAPH_BREAK.call(m, [out])?;
+        Ok(())
+    })?;
+    delayed = delayed_with_break;
+
+    let mod_values = modifiers::values(m, actor_country.addr())?;
+    let base_scale = 1000i32;
+    let (_, modifier_breakdown) =
+        game_string::written(m, |out| FORMAT_MODIFIER_BREAKDOWN.call(m, [mod_values, out, WAR_TAXES_COST_MODIFIER, &base_scale as *const i32 as usize, 0, 0]))?;
+
+    let duration_years = m.i32(m.at(WAR_TAXES_DURATION_DEFINE))?;
+    let cost_line = format_war_taxes_cost_line(m, monthly_cost, duration_years, &modifier_breakdown)?;
+    delayed.extend_from_slice(&cost_line);
+
+    Ok(WarTaxesTooltip { main: GameText::from_vec(main)?, delayed: GameText::from_vec(delayed)? })
+}
+
+fn format_war_taxes_cost_line(m: &Memory, monthly_cost: i32, duration_years: i32, modifier_breakdown: &[u8]) -> GResult<Vec<u8>> {
+    let mut slots = [[0u64; game_string::VALUE / 8]; 3];
+    let mut constructed = 0usize;
+    let setup = (|| -> GResult<()> {
+        for slot in &mut slots {
+            game_string::VALUE_NEW.call(m, [slot.as_mut_ptr() as usize])?;
+            constructed += 1;
+        }
+        // Slot 0: `COST` (integer kind 5)
+        let s0 = slots[0].as_mut_ptr() as *mut u8;
+        unsafe {
+            (s0 as *mut usize).write_unaligned(c"COST".as_ptr() as usize);
+            (s0.add(LOC_VALUE_KIND) as *mut u32).write_unaligned(LOC_INT_KIND);
+            (s0.add(LOC_VALUE_INT) as *mut i32).write_unaligned(monthly_cost);
+        }
+        // Slot 1: `VAL` (integer kind 5, define `0x233f5ac`)
+        let s1 = slots[1].as_mut_ptr() as *mut u8;
+        unsafe {
+            (s1 as *mut usize).write_unaligned(c"VAL".as_ptr() as usize);
+            (s1.add(LOC_VALUE_KIND) as *mut u32).write_unaligned(LOC_INT_KIND);
+            (s1.add(LOC_VALUE_INT) as *mut i32).write_unaligned(duration_years);
+        }
+        // Slot 2: `MODIFIERS` (text kind 1 at `+0x30`)
+        let s2 = slots[2].as_mut_ptr() as *mut u8;
+        unsafe {
+            (s2 as *mut usize).write_unaligned(c"MODIFIERS".as_ptr() as usize);
+            (s2.add(LOC_VALUE_KIND) as *mut u32).write_unaligned(LOC_TEXT_KIND);
+        }
+        if !modifier_breakdown.is_empty() {
+            let str_at = (slots[2].as_mut_ptr() as usize) + game_string::VALUE_TEXT;
+            if modifier_breakdown.len() <= game_string::INLINE {
+                unsafe { game_string::set_inline(str_at as *mut u8, modifier_breakdown) };
+            } else {
+                game_string::append_checked(m, str_at, modifier_breakdown)?;
+            }
+        }
+        Ok(())
+    })();
+
+    let localized = setup.and_then(|()| {
+        Ok(game_string::written(m, |out| game_string::LOCALIZE_AT.call(m, [out, c"WAR_TAXES_TOOLTIP_COST".as_ptr() as usize, slots.as_mut_ptr() as usize, 3]))?
+            .1)
+    });
+
+    for slot in &mut slots[..constructed] {
+        game_string::VALUE_DESTROY.call(m, [slot.as_mut_ptr() as usize])?;
+    }
+    localized
+}
+
+/// Evaluate state and formatted tooltips even with no country in view.
+pub fn evaluate_war_taxes(m: &Memory, world: &World, session: Option<GameSession>) -> GResult<WarTaxesEvaluation> {
+    let actor_country = country(m, world, world.player.seen_as())?;
+    let state = war_taxes_state(m, world, session, actor_country)?;
+    let tooltip = format_war_taxes_tooltip(m, actor_country, state.monthly_cost)?;
+    Ok(WarTaxesEvaluation { state, tooltip })
+}
+
 #[cfg(test)]
 pub(crate) use tests::{setup_pricing_world, ECON_TEST_LOCK};
 
@@ -875,6 +1190,7 @@ mod tests {
         objects::{campaign::tag, CountryManager, CountryTable, World as NativeWorld},
         test_image::{Image, Object as TestObject},
     };
+    use std::ffi::CStr;
 
     pub(crate) static ECON_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1205,6 +1521,7 @@ mod tests {
         assert_eq!(Permille::from_slider_float(-0.2506).raw(), -251);
         assert_eq!(Permille::new(-250).format_fixed(), "-0.250");
         assert_eq!(Permille::FULL.format_fixed(), "1.000");
+        assert_eq!(GameText::from_vec(vec![0; MAX_GAME_TEXT_BYTES + 1]).unwrap_err().limit, MAX_GAME_TEXT_BYTES);
     }
 
     #[test]
@@ -1241,4 +1558,182 @@ mod tests {
         assert!(partial.iter().all(|c| !c.starts_with("change_maintenance=")));
     }
 
+    #[test]
+    fn war_taxes_distinguishes_observe_mode_country_in_view_from_session_sender_and_formats_tooltip() {
+        let _guard = ECON_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        extern "C" fn fake_str_append(s: usize, bytes: usize, count: usize) -> usize {
+            let cur = unsafe { game_string::text(s as *const u8) };
+            let extra = unsafe { std::slice::from_raw_parts(bytes as *const u8, count) };
+            let mut combined = Vec::with_capacity(cur.len() + extra.len());
+            combined.extend_from_slice(cur);
+            combined.extend_from_slice(extra);
+            unsafe {
+                let cap = *((s + game_string::CAPACITY) as *const usize);
+                if cap > game_string::INLINE {
+                    let old_ptr = *(s as *const *mut u8);
+                    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(old_ptr, cap + 1)));
+                }
+                if combined.len() <= game_string::INLINE {
+                    *((s + game_string::CAPACITY) as *mut usize) = game_string::INLINE;
+                    game_string::set_inline(s as *mut u8, &combined);
+                } else {
+                    let new_cap = combined.len();
+                    let mut buf = vec![0u8; new_cap + 1].into_boxed_slice();
+                    buf[..new_cap].copy_from_slice(&combined);
+                    let raw = Box::into_raw(buf) as *mut u8;
+                    *(s as *mut *mut u8) = raw;
+                    *((s + 0x10) as *mut usize) = new_cap;
+                    *((s + game_string::CAPACITY) as *mut usize) = new_cap;
+                }
+            }
+            s
+        }
+        extern "C" fn fake_str_destroy(s: usize) -> usize {
+            unsafe {
+                let cap = *((s + game_string::CAPACITY) as *const usize);
+                if cap > game_string::INLINE {
+                    let ptr = *(s as *const *mut u8);
+                    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, cap + 1)));
+                }
+                *((s + game_string::CAPACITY) as *mut usize) = game_string::INLINE;
+                game_string::truncate(s as *mut u8, 0);
+            }
+            0
+        }
+        extern "C" fn fake_val_new(slot: usize) -> usize {
+            unsafe {
+                std::ptr::write_bytes(slot as *mut u8, 0, game_string::VALUE);
+                *((slot + 0x20) as *mut usize) = game_string::INLINE;
+                *((slot + game_string::VALUE_TEXT + game_string::CAPACITY) as *mut usize) = game_string::INLINE;
+            }
+            slot
+        }
+        extern "C" fn fake_val_destroy(slot: usize) -> usize {
+            fake_str_destroy(slot + game_string::VALUE_TEXT);
+            0
+        }
+        extern "C" fn fake_war_taxes_cost(_country: usize) -> usize {
+            45
+        }
+        extern "C" fn fake_paragraph_break(s: usize) -> usize {
+            let mut cur = unsafe { game_string::text(s as *const u8) }.to_vec();
+            let before = cur.len();
+            ensure_paragraph_break(&mut cur);
+            if cur.len() > before {
+                fake_str_append(s, cur[before..].as_ptr() as usize, cur.len() - before);
+            }
+            0
+        }
+        extern "C" fn fake_static_describe(_self: usize, out: usize) -> usize {
+            unsafe { game_string::set_inline(out as *mut u8, b"\n-15% Maint") };
+            out
+        }
+        extern "C" fn fake_country_mods(mods_field: usize) -> usize {
+            mods_field
+        }
+        extern "C" fn fake_mod_breakdown(_vals: usize, out: usize) -> usize {
+            unsafe { game_string::set_inline(out as *mut u8, b"Idea: -10%") };
+            out
+        }
+        extern "C" fn fake_localize(out: usize, key: usize, values: usize, count: usize) -> usize {
+            let k = unsafe { CStr::from_ptr(key as *const i8) }.to_str().unwrap();
+            let text: &[u8] = match k {
+                "DOMESTIC_WAR_TAXES" => b"\xa7YWar Taxes\xa7!",
+                "WAR_TAXES_TOOLTIP_START" => b"Effects:",
+                "WAR_TAXES_TOOLTIP_COST" => {
+                    assert_eq!(count, 3);
+                    let cost = unsafe { *((values + LOC_VALUE_INT) as *const i32) };
+                    let years = unsafe { *((values + game_string::VALUE + LOC_VALUE_INT) as *const i32) };
+                    let mods = unsafe { game_string::text((values + 2 * game_string::VALUE + game_string::VALUE_TEXT) as *const u8) };
+                    assert_eq!(cost, 45);
+                    assert_eq!(years, 2);
+                    assert_eq!(mods, b"Idea: -10%");
+                    b"45 MIL / 2y"
+                }
+                other => panic!("unexpected key {other}"),
+            };
+            unsafe { game_string::set_inline(out as *mut u8, text) };
+            out
+        }
+
+        let obs = make_tag(b"O00", 6, NativeWorld::OBSERVE, true);
+        let tur = make_tag(b"TUR", 5, 0, true);
+        let none = make_tag(b"---", 0, 0, false);
+
+        let tur_country = TestObject::new(0x2a00).u64(Country::TAG, tur.0).u8(Country::WAR_TAXES, 1);
+        let own_country = TestObject::new(0x2a00).u64(Country::TAG, obs.0).i32(COLONIAL_MAINTENANCE, 750);
+        let table = TestObject::new(16 * 8).u64(5 * 8, tur_country.at() as u64).u64(6 * 8, own_country.at() as u64);
+        let manager = TestObject::new(0x160).u64(CountryManager::LIST, table.at() as u64).i32(CountryManager::COUNT, 8);
+
+        let static_vtable = TestObject::new(0x60).u64(STATIC_MODIFIER_DESCRIBE_SLOT, fake_static_describe as *const () as usize as u64);
+        let static_mod = TestObject::new(0x20).u64(0, static_vtable.at() as u64);
+        let static_db = TestObject::new(0x600).u64(STATIC_WAR_TAXES_MODIFIER, static_mod.at() as u64);
+
+        let session_obj = TestObject::new(0x100).i32(GameSession::SENDER, 77);
+        let session = GameSession::from_addr(session_obj.at()).unwrap();
+
+        let image = Image::new();
+        game_string::APPEND.slot().store(fake_str_append as *const () as usize, Ordering::SeqCst);
+        image
+            .u64(globals::COUNTRY_MANAGER, manager.at() as u64)
+            .u64(STATIC_MODIFIERS_DB, static_db.at() as u64)
+            .i32(WAR_TAXES_DURATION_DEFINE, 2)
+            .function(game_string::DESTROY_AT.rva(), fake_str_destroy as *const ())
+            .function(game_string::VALUE_NEW.rva(), fake_val_new as *const ())
+            .function(game_string::VALUE_DESTROY.rva(), fake_val_destroy as *const ())
+            .function(game_string::LOCALIZE_AT.rva(), fake_localize as *const ())
+            .function(WAR_TAXES_MONTHLY_COST.rva(), fake_war_taxes_cost as *const ())
+            .function(COMPLETE_PARAGRAPH_BREAK.rva(), fake_paragraph_break as *const ())
+            .function(modifiers::OF_COUNTRY.rva(), fake_country_mods as *const ())
+            .function(FORMAT_MODIFIER_BREAKDOWN.rva(), fake_mod_breakdown as *const ());
+        let m = image.memory();
+
+        // 1. Observe mode WITH `TUR` in view and session sender = 77:
+        let world_in_view = TestObject::new(0x2500).u64(NativeWorld::PLAYER, obs.0).u64(NativeWorld::IN_VIEW, tur.0);
+        let nw1 = NativeWorld::from_addr(world_in_view.at()).unwrap();
+        let w1 = World { world: nw1, date: 0, countries: CountryTable::from_addr(table.at()).unwrap(), player: player::read(m, nw1).unwrap() };
+        let eval = evaluate_war_taxes(m, &w1, Some(session)).unwrap();
+        let active = &eval.state;
+        assert_eq!(active.player_tag, obs);
+        assert!(active.is_normal_country);
+        assert_eq!(active.actor, tur);
+        assert_eq!(active.session_sender, Some(SessionSender::from_raw(77)));
+        assert_ne!(active.actor.index() as i32, active.session_sender.unwrap().to_raw());
+        assert!(active.raised);
+        assert!(!active.intended_toggle);
+        assert_eq!(active.frame.to_raw(), 2);
+        assert!(active.eligible);
+        assert_eq!(active.monthly_cost, 45);
+        assert!(active.can_set(false) && !active.can_set(true));
+        assert_eq!(active.written_toggle_command().unwrap(), r#"raise_war_taxes={ members={ dummy="TUR" dummy=no } }"#);
+        let tip = eval.tooltip;
+        assert_eq!(tip.main.as_bytes(), b"\xa7YWar Taxes\xa7!");
+        assert_eq!(tip.delayed.as_bytes(), b"Effects:\n-15% Maint\n\n45 MIL / 2y");
+
+        // 2. Observe mode WITHOUT country in view:
+        let world_no_view = TestObject::new(0x2500).u64(NativeWorld::PLAYER, obs.0).u64(NativeWorld::IN_VIEW, none.0);
+        let nw2 = NativeWorld::from_addr(world_no_view.at()).unwrap();
+        let w2 = World { world: nw2, date: 0, countries: CountryTable::from_addr(table.at()).unwrap(), player: player::read(m, nw2).unwrap() };
+        let eval_none = evaluate_war_taxes(m, &w2, Some(session)).unwrap();
+        assert_eq!(eval_none.state.actor, obs);
+        assert_eq!(eval_none.state.player_tag, obs);
+        assert!(!eval_none.state.is_normal_country);
+        assert!(eval_none.state.eligible);
+        assert!(!eval_none.state.can_set(true));
+        assert_eq!(eval_none.state.written_toggle_command().unwrap_err().status, Status::NoCountry);
+        assert_eq!(eval_none.state.frame.to_raw(), 1);
+        assert_eq!(eval_none.state.session_sender.unwrap().to_raw(), 77);
+        assert_eq!(eval_none.state, read_war_taxes_status(m, &w2, Some(session)).unwrap());
+        assert_eq!(eval_none.tooltip, tip);
+
+        image
+            .function(COLONIAL_UPKEEP.rva(), fake_colonial_upkeep as *const ())
+            .function(MISSIONARY_UPKEEP.rva(), fake_missionary_upkeep as *const ())
+            .function(ARMY_UPKEEP_TERMS.rva(), fake_army_upkeep as *const ())
+            .function(FLEET_UPKEEP.rva(), fake_fleet_upkeep as *const ());
+        let seeded = initialize_economy_inputs(m, &w2, CountryPageSelection::OPEN_ECONOMY).unwrap();
+        assert!(seeded.substitute_active);
+        assert_eq!(seeded.prices.colonies, 1500);
+        reset_economy_simulation();
+    }
 }

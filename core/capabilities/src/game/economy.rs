@@ -63,16 +63,6 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x38d625usize, "39 9e d4 0b 00 00", "inflation").uses(&[Country::INFLATION]),
         Point::keep(MAY_PROMOTE_MERCANTILISM, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 55 41 54 41 55 41 56 41 57", "may promote mercantilism"),
         Point::keep(MAY_GO_BANKRUPT, "48 89 5c 24 08 57 48 83 ec 40 48 8b da 48 8b f9", "may go bankrupt"),
-        // The war taxes command's check: raising them while they are not
-        // raised, lowering them while they are; its data the country's tag
-        // and whether to raise, written as `members` (`0x2aa9`).
-        Point::keep(
-            0xc20f0usize,
-            "48 8b 41 52 48 c1 e8 20 80 79 50 00 4c 0f bf c0 48 8b 05 c9 b7 27 02 48 8b 90 18 01 00 00 4a 8b 04 c2 0f b6 80 08 0d 00 00 74 05 84 c0 0f 94 c0 c3",
-            "war taxes command check",
-        )
-        .uses(&[Country::WAR_TAXES]),
-        Point::keep(0xc2069usize, "ba a9 2a 00 00", "war taxes command's members"),
         // The go_bankrupt command's writer writes the country alone.
         Point::keep(0x2a4d95usize, "ba 9d 28 00 00", "go_bankrupt command's country"),
     ]
@@ -104,10 +94,7 @@ fn bankruptcy(m: &Memory, ctx: &Ctx) -> GResult<Choice> {
     Ok(Choice::cannot(reasons, Vec::new()))
 }
 
-/// The war taxes command: the country's tag, then whether to raise them.
-fn written_war_taxes(tag: Tag, raise: bool) -> String {
-    write("raise_war_taxes", Block::new().block("members", Block::new().tag("dummy", tag.letters()).word("dummy", if raise { "yes" } else { "no" })))
-}
+pub use eu4_harmony_core_world::economy::written_war_taxes;
 
 /// The bankruptcy command: the country alone.
 fn written_bankruptcy(tag: Tag) -> String {
