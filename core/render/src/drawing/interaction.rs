@@ -1,5 +1,5 @@
-//! Result of an interface turn on the main thread, under presentation
-//! ownership but without a loan of the world. The native queue stays in place.
+//! The OS main thread handles local input under the presentation lock
+//! without a normal world lease. The native queue stays in place.
 pub use super::actions::{war_taxes, Action, BoundAction, Refusal, Status, Ticket};
 pub use super::minimap::camera::{minimap_pressed, press_minimap, MINIMAP_INPUT};
 use super::{staged, GUI_HOVERED, GUI_MANAGER, HOOKS};

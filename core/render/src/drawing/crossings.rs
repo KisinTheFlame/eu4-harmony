@@ -491,8 +491,8 @@ pub fn guard_panel_change(call: &mut Call) {
     if !super::on_main() {
         if on_sim_work() {
             crossed(call);
-            // The crossing is cleared before the next frame captures its
-            // panels. A loan must still discard the old hidden pages.
+            // The next capture must discard stale hidden pages even after
+            // the crossing has cleared.
             super::panels::invalidate_pages();
         }
         return;

@@ -1,8 +1,7 @@
 //! The OS thread owns input, native widgets and the normal frame clock.
-//! Native session work runs on a single consumer. It can lend the world
-//! for one interface invocation, but it cannot present or start another
-//! command batch on its own. The drawing thread takes ordered device
-//! commands, without borrowing the world or holding the presentation lock.
+//! Native session work runs on a single consumer that cannot present or
+//! start another command batch on its own. The drawing thread takes ordered
+//! device commands, without owning the world or holding the presentation lock.
 mod actions;
 mod alerts;
 mod ambient;
@@ -38,9 +37,12 @@ mod parallel;
 mod particles;
 mod prepare;
 mod presentation;
+pub mod publication;
 pub mod resources;
 mod routes;
 mod schedule;
+mod sim_loop;
+pub use sim_loop::{flush_before_untracked_session_post, on_country_in_view_changed};
 mod slides;
 mod snapshot;
 mod staged;
@@ -89,14 +91,14 @@ use eu4_harmony_core_native::objects::{
 };
 use eu4_harmony_core_native::points::{Function, GameFunction, Point};
 use eu4_harmony_core_native::speed_up::SpeedUp;
-use pacing::{DeadlineWake, ForwardedInput, FrameRateConfig, L2Request, MsgWakeMode};
+use pacing::{DeadlineWake, FrameRateConfig, MsgWakeMode};
 use presentation::Presentation;
-use schedule::{AutosaveCheckAction, DeferredCleanup, FrameHost, GuiHintsSnapshot, L1CameraState, MidDayYieldState, Scheduler};
+use schedule::{AutosaveCheckAction, DeferredCleanup, FrameHost, L1CameraState, Scheduler};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use world::{Access, Executor, Loan, Session, Work};
+use world::{Executor, Session};
 
 pub const SPEED_UP: SpeedUp = SpeedUp::new("drawing-thread", "frames", super::drawing_points, false);
 
@@ -120,14 +122,7 @@ const SESSION_CALLBACK_CTX: usize = 0x830;
 const SESSION_CALLBACK_FN: usize = 0x838;
 const SESSION_HANDLER: usize = 0x58;
 const LOCAL_HANDLER_VTABLE: usize = 0x1d96178;
-const LOCAL_HANDLER_QUEUE: usize = 0x118;
-const LOCAL_HANDLER_LIST_COUNT: usize = 0xd8;
-const TBB_QUEUE_HEAD: usize = 0x0;
-const TBB_QUEUE_TAIL: usize = 0x80;
-const TBB_QUEUE_INVALID: usize = 0x110;
-
-/// World field toggled around mid-day frames (`0x769efb`, `0x769f24`).
-const WORLD_IN_MID_DAY: usize = 0x1e18;
+const IDLER_FRAME_INTERVAL: usize = 0x310;
 const IDLER_INPUT_ENABLED: usize = 0x1607;
 const GUI_HOVERED: usize = 0x130;
 
@@ -261,7 +256,7 @@ pub fn main_draw_point(before: fn(&mut Call)) -> Point {
 }
 
 /// Dependency points required by [`on_app_frame_after`] and
-/// [`next_unpaused_day_due`], installed unconditionally via [`super::present`]
+/// [`live_single_player_session`], installed unconditionally via [`super::present`]
 /// even when the `drawing-thread` speed-up is routed to the game path.
 pub(super) fn frame_pacing_points() -> Vec<Point> {
     vec![
@@ -299,7 +294,13 @@ pub(super) fn points() -> Vec<Point> {
             "session command callback setup",
         )
         .uses(&[SESSION_CALLBACK_CTX, SESSION_COMMAND_CALLBACK, SESSION_CALLBACK_FN]),
-        Point::keep(0x769efb, "c6 81 18 1e 00 00 01", "world mid-day frame flag").uses(&[WORLD_IN_MID_DAY]),
+        Point::mid_hook(
+            0x815306,
+            "f3 41 0f 10 8d 10 03 00 00 49 8b cf e8 b9 27 f4 ff",
+            "flush queued ordered inputs before the in-game time step",
+            &BEFORE_TIME_STEP_HOOK,
+        )
+        .uses(&[IDLER_FRAME_INTERVAL]),
         Point::keep(0x81501b, "41 80 bd 07 16 00 00 00", "in-game input enabled after drawing").uses(&[IDLER_INPUT_ENABLED]),
         Point::keep(0x109e7a1, "8b 43 50 85 c0 75 3d 8b 43 18 83 f8 04", "camera input event kind and wheel subtype").uses(&[EVENT_KIND, EVENT_SUBTYPE]),
         Point::keep(
@@ -309,11 +310,6 @@ pub(super) fn points() -> Vec<Point> {
         ),
         Point::keep(0x109ebf6, "48 8b 05 f3 a8 2a 01 48 8b 88 30 01 00 00 48 85 c9 74 0b 38 91 8a 00 00 00", "hovered GUI element wheel guard")
             .uses(&[GUI_MANAGER, GUI_HOVERED, ALLOWS_WHEEL]),
-        Point::keep(0x15801e0, "48 8b 95 18 01 00 00 48 8b 8a 80 00 00 00 90 4c 8b 02 90 48 8b 82 80 00", "local command handler concurrent queue")
-            .uses(&[LOCAL_HANDLER_QUEUE, TBB_QUEUE_TAIL, TBB_QUEUE_HEAD]),
-        Point::keep(0x1580200, "48 8b 82 10 01 00 00 90 49 03 c0 48 3b c8", "local command handler concurrent queue invalid count")
-            .uses(&[TBB_QUEUE_INVALID]),
-        Point::keep(0x158030b, "8b 95 d8 00 00 00 48 89 85 d0 00 00", "local command handler queued list count").uses(&[LOCAL_HANDLER_LIST_COUNT]),
         Point::replace(
             AUTOSAVE_CHECK,
             "48 8b 81 30 03 00 00 48 8b 90 70 03 00 00 80 7a 54 00 75 15 80 7a 55 00",
@@ -396,6 +392,7 @@ pub(super) fn points() -> Vec<Point> {
     .chain(parallel::points())
     .chain(deferred::points())
     .chain(flags::points())
+    .chain(sim_loop::points())
     .chain(actions::points())
     .chain(panels::points())
     .chain(alerts::points())
@@ -436,11 +433,11 @@ static DRAWING_LENGTH: AtomicU32 = AtomicU32::new(0);
 /// `CAMERA_LENGTH_VALUE` (wall-clock `dt` since the previous camera update).
 static CAMERA_LENGTH_OVERRIDE: AtomicU32 = AtomicU32::new(0);
 /// Wall-clock delta in seconds (`f32::to_bits()`) fed to `0x109bee0` on full
-/// and L2 frames so camera pan/zoom speed stays strictly 1.0x wall-clock time.
+/// frames so camera pan and zoom follow wall-clock time.
 static CAMERA_LENGTH_VALUE: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    /// Coordinates main-thread frame turns (L1/L2/full), L1 camera routing,
+    /// Coordinates main-thread frame turns (L1/full), L1 camera routing,
     /// pacing policy, and re-entrant hook state.
     static TURN: Scheduler = Scheduler::new(Instant::now());
     /// Tracks main-thread frame-time delta and periodic log counters.
@@ -563,6 +560,11 @@ mid_hook! {
 
 static PRESENTATION: Presentation = Presentation::new();
 static WORLD_EXECUTOR: Executor = Executor::new();
+static CURRENT_SESSION_NUMBER: AtomicU64 = AtomicU64::new(1);
+
+pub fn note_session_began(session: u64) {
+    CURRENT_SESSION_NUMBER.store(session.max(1), Ordering::Release);
+}
 static PACING: FrameRateConfig = FrameRateConfig::new();
 
 struct DrawingStats {
@@ -647,9 +649,8 @@ fn on_sim() -> bool {
     eu4_harmony_core_base::is_sim_thread()
 }
 
-/// Whether the current thread is executing simulation work off the OS main
-/// thread (`ThreadRole::Simulation` or `ThreadRole::SimParallelWorker`) while
-/// the simulation thread owns the world (`SimPhase::Running`).
+/// Whether drawing is active and the current thread is the simulation thread
+/// or one of its parallel workers during a simulation job.
 ///
 /// Main-thread parallel workers (`ThreadRole::MainParallelWorker`) and
 /// unrelated asynchronous background threads (`ThreadRole::Background`) return
@@ -659,7 +660,7 @@ fn on_sim_work() -> bool {
 }
 
 /// Whether the current thread is executing an already-prepared (`0x8183b0`)
-/// draw pass (either right after releasing exclusive world access on a full/L2 frame, or
+/// draw pass (either right after releasing exclusive world access on a full frame, or
 /// on an L1 presentation-only frame).
 pub fn is_prepared_draw() -> bool {
     let tid = PREPARED_DRAW_THREAD.load(Ordering::Acquire);
@@ -690,15 +691,6 @@ pub fn has_deferred_events() -> bool {
 
 fn recording_icons() -> bool {
     TURN.with(Scheduler::should_stage_draw)
-}
-
-/// Signals that discrete L2 input (mouse click, non-arrow key press, or
-/// scrollable GUI wheel) arrived on the OS main thread and needs a cooperative
-/// mid-day yield if simulation is currently running.
-pub fn request_l2_yield() {
-    if drawing_on() {
-        WORLD_EXECUTOR.request_input();
-    }
 }
 
 static SIM_SPAWNED: AtomicBool = AtomicBool::new(false);
@@ -762,24 +754,12 @@ fn run_sim() {
     eu4_harmony_core_base::set_sim_thread(eu4_harmony_core_base::thread_id());
     log!("drawing: simulation thread started (tid {})", eu4_harmony_core_base::thread_id());
 
-    while let Some(dispatch) = WORLD_EXECUTOR.receive() {
+    while let Some(dispatch) = WORLD_EXECUTOR.receive_simulation() {
         PRESENTATION.enter_simulation();
-        match dispatch.work {
-            Work::Commands(session) => {
-                #[cfg(feature = "dev")]
-                display_test::hold();
-                run_session_update(&m, session);
-            }
-            Work::Save(save) => {
-                #[cfg(feature = "dev")]
-                display_test::hold_save();
-                save();
-                STATS.async_saves.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+        let completion = sim_loop::execute(&m, dispatch.work);
         eu4_harmony_core_base::threads::clear_work_sets(eu4_harmony_core_base::WorkSetDomain::Simulation);
         PRESENTATION.leave_simulation();
-        WORLD_EXECUTOR.complete(dispatch.request);
+        WORLD_EXECUTOR.complete_simulation(dispatch.token, completion);
     }
 
     eu4_harmony_core_base::set_sim_thread(0);
@@ -823,9 +803,6 @@ fn run_session_update(m: &Memory, batch: Session) {
 
 /// Hook on `CInGameIdler::CheckAutoSave` (`0x826bc0`).
 ///
-/// - During a mid-day L2 yielded frame (`is_normal = 0`), returns immediately
-///   without clearing the autosave flags so the save never stalls L2 input and
-///   instead runs cleanly at the imminent day boundary.
 /// - During an unpaused single-player day-boundary frame on desktop Windows,
 ///   when Frame 2 of a **local** autosave (regular or ironman) is ready, clears
 ///   the flags, polls live Lua `save_data` on the OS main thread, and hands the
@@ -845,7 +822,7 @@ unsafe extern "C" fn autosave_check_hook(idler: usize) {
                 }
             })
         });
-        if matches!(action, AutosaveCheckAction::DeferMidDay | AutosaveCheckAction::Offloaded) {
+        if matches!(action, AutosaveCheckAction::Offloaded) {
             return;
         }
     }
@@ -907,18 +884,27 @@ mid_hook! {
     }
 }
 
-/// Hook on `CWorld::CheckFrame` (`0x769ea0`).
-///
-/// On the simulation thread:
-/// - releases any crossing presentation lock;
-/// - fast-paths out on a single atomic load when no L2 input is waiting;
-/// - otherwise lends the world without a presentation ticket while the OS
-///   main thread runs one `is_normal = 0` L2 frame.
+mid_hook! {
+    BEFORE_TIME_STEP_HOOK(ctx) -> Run = 0x81530f, Skip = 0x815317 => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        if on_main() && drawing_on() && WORLD_EXECUTOR.active_normal_lease_id().is_some() {
+            sim_loop::flush_ordered_inputs_under_normal(&m);
+            // A pinned hover or full output queue can hold up the prefix.
+            // Do not let a new day pass any still-admitted input.
+            if WORLD_EXECUTOR.pending_input_count() != 0 || game_paused(&m, ctx.r13) == Some(true) || WORLD_EXECUTOR.pause_snapshot().is_paused() {
+                return Exit::Skip;
+            }
+        }
+        ctx.set_xmm_f32(1, f32::from_bits(m.u32(ctx.r13 + IDLER_FRAME_INTERVAL).unwrap_or(0)));
+        Exit::Run
+    }
+}
+
 #[called_by_game]
 unsafe extern "C" fn frame_check_hook(world: usize, flag: u8, third: usize, fourth: u32) {
     eu4_harmony_core_native::probes::frame_check_before();
     if on_sim() {
-        WORLD_EXECUTOR.checkpoint(&PRESENTATION);
+        PRESENTATION.sim_release_crossing();
         eu4_harmony_core_native::probes::frame_check_after();
         return;
     }
@@ -1020,81 +1006,6 @@ fn can_dispatch_paused(m: &Memory, session: usize) -> bool {
         .is_some_and(|s| m.u8(session + SESSION_ACTIVE_B).is_ok_and(|b| b != 0) && s.starting(m) == Ok(false) && s.executes_commands(m) == Ok(true))
 }
 
-/// A background save can postpone the batch that would have followed
-/// this scene immediately. Compare both queue tickets, never just the
-/// length. A partial transfer or an unstable read cannot certify a batch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SavedBatch {
-    player: Session,
-    handler: usize,
-    queue: usize,
-    head: u64,
-    tail: u64,
-    ui_state: u64,
-}
-
-impl SavedBatch {
-    fn capture(m: &Memory, idler: usize) -> Option<Self> {
-        let player = single_player_session(m, idler)?;
-        let handler = m.ptr(player.session + SESSION_HANDLER).ok()?;
-        if m.u32(handler + LOCAL_HANDLER_LIST_COUNT).ok()? != 0 {
-            return None;
-        }
-        let queue = m.ptr(handler + LOCAL_HANDLER_QUEUE).ok().filter(|&q| q != 0)?;
-        let tail = m.u64(queue + TBB_QUEUE_TAIL).ok()?;
-        let head = m.u64(queue + TBB_QUEUE_HEAD).ok()?;
-        if head == tail || m.u64(queue + TBB_QUEUE_INVALID).ok()? != 0 || m.u64(queue + TBB_QUEUE_TAIL).ok()? != tail {
-            return None;
-        }
-        Some(Self { player, handler, queue, head, tail, ui_state: eu4_harmony_core_native::speed_up::ui_state_seq() })
-    }
-}
-
-/// Lock-free read of the local command handler's `tbb::concurrent_queue` and
-/// staging list (`0x15801e0..0x158020e`, `0x158030b`) to check whether any
-/// command (`DailyTick` or player/AI order) is queued.
-fn local_command_queue_nonempty(m: &Memory, session: usize) -> bool {
-    let Ok(handler) = m.ptr(session + SESSION_HANDLER) else {
-        return false;
-    };
-    if handler == 0 {
-        return false;
-    }
-    if m.u32(handler + LOCAL_HANDLER_LIST_COUNT).is_ok_and(|n| n > 0) {
-        return true;
-    }
-    let Ok(queue) = m.ptr(handler + LOCAL_HANDLER_QUEUE) else {
-        return false;
-    };
-    if queue == 0 {
-        return false;
-    }
-    let Ok(tail1) = m.u64(queue + TBB_QUEUE_TAIL) else {
-        return false;
-    };
-    let Ok(head) = m.u64(queue + TBB_QUEUE_HEAD) else {
-        return false;
-    };
-    let Ok(tail2) = m.u64(queue + TBB_QUEUE_TAIL) else {
-        return false;
-    };
-    if tail1 != tail2 {
-        return true;
-    }
-    let Ok(invalid) = m.u64(queue + TBB_QUEUE_INVALID) else {
-        return false;
-    };
-    tail1 != head.wrapping_add(invalid)
-}
-
-/// Replacement for `CInGameIdler::Update` (`0x1cb8460` vtable slot `+0x20`,
-/// `0x8137c0`). Dispatches between:
-/// - **L1 presentation-only frame** when the simulation thread is running and
-///   no discrete L2 input is waiting;
-/// - **L2 cooperative-yield frame** (`is_normal = 0`) when the simulation
-///   thread is running and discrete L2 input arrived;
-/// - **Day-boundary / paused full frame** (`is_normal = 1`) when the simulation
-///   thread is idle.
 #[called_by_game]
 unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     let orig: InGameFrame = unsafe { std::mem::transmute(ORIGINAL_INGAME_FRAME.load(Ordering::Acquire)) };
@@ -1107,11 +1018,11 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     }
 
     let m = eu4_harmony_core_native::hooked_memory();
-    let mut host = LiveHost { m: &m, orig: Some(orig), autosave: None };
-    TURN.with(|t| t.step(&mut host, &PACING, idler));
+    let mut host = LiveHost { m: &m, orig: Some(orig), autosave: None, executed_before_frame: 0 };
+    TURN.with(|t| t.step(&WORLD_EXECUTOR, &mut host, &PACING, idler));
     // Inline frames must finish native work even when both drawing
     // slots are occupied. Delay any backpressure for their sealed batch
-    // until the world loan and presentation ticket have been returned.
+    // until the world lease and presentation ticket have been returned.
     if !main_holds() {
         stream::pace();
     }
@@ -1123,6 +1034,7 @@ struct LiveHost<'a> {
     orig: Option<InGameFrame>,
     // Moves into the executor on handoff. A world change drops it here.
     autosave: Option<Autosave>,
+    executed_before_frame: u64,
 }
 
 impl FrameHost for LiveHost<'_> {
@@ -1141,25 +1053,19 @@ impl FrameHost for LiveHost<'_> {
         staged::is_active()
     }
 
-    fn poll_world(&mut self, needs_frame: bool) -> Access {
-        WORLD_EXECUTOR.poll(needs_frame)
+    fn enter_session(&mut self, idler: usize) {
+        sim_loop::enter_session(self.m, idler);
     }
-    fn return_loan(&mut self, loan: Loan) {
-        WORLD_EXECUTOR.return_loan(loan);
+    fn flush_inputs(&mut self) {
+        sim_loop::flush_ordered_inputs_under_normal(self.m);
     }
-    fn submit_commands(&mut self, session: Session) -> bool {
-        WORLD_EXECUTOR.submit_commands(session)
-    }
-    fn has_l2_pending(&self) -> bool {
-        WORLD_EXECUTOR.pending_input()
+    fn finish_native_update(&mut self) {
+        let advanced = eu4_harmony_core_world::commands::executed_commands_seq() != self.executed_before_frame;
+        sim_loop::finish_native_update(self.m, advanced);
     }
     fn is_sim_busy(&self) -> bool {
-        WORLD_EXECUTOR.busy()
+        WORLD_EXECUTOR.sim_active()
     }
-    fn request_l2_input(&mut self) {
-        WORLD_EXECUTOR.request_from_display();
-    }
-
     fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let _pres = PRESENTATION.acquire_presentation();
         let _owner = ui::owner(self.m, self.current_idler());
@@ -1400,7 +1306,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn single_player_session(&self, idler: usize) -> Option<Session> {
-        single_player_session(self.m, idler)
+        sim_loop::ready_session(self.m, idler)
     }
 
     fn game_paused(&self, idler: usize) -> Option<bool> {
@@ -1419,43 +1325,12 @@ impl FrameHost for LiveHost<'_> {
         same_live_world(self.m, idler, world_before)
     }
 
-    fn local_command_queue_nonempty(&self, session: usize) -> bool {
-        local_command_queue_nonempty(self.m, session)
-    }
-
-    fn enter_mid_day_flags(&mut self, world: usize) -> MidDayYieldState {
-        let rand_at = self.m.at(RANDOM_FORBIDDEN);
-        let saved_rand = self.m.u8(rand_at).unwrap_or(1);
-        let saved_daily = if world != 0 { self.m.u8(world + World::DAILY_UPDATE).unwrap_or(0) } else { 0 };
-        let _ = self.m.write(rand_at, &[1]);
-        if world != 0 {
-            let _ = self.m.write(world + World::DAILY_UPDATE, &[1]);
-            let _ = self.m.write(world + WORLD_IN_MID_DAY, &[1]);
-        }
-        MidDayYieldState { world, saved_rand, saved_daily }
-    }
-
-    fn restore_mid_day_flags_for_resume(&mut self, state: MidDayYieldState) {
-        if state.world != 0 {
-            let _ = self.m.write(state.world + World::DAILY_UPDATE, &[state.saved_daily]);
-            let _ = self.m.write(state.world + WORLD_IN_MID_DAY, &[0]);
-        }
-        let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[state.saved_rand]);
-    }
-
-    fn restore_mid_day_flags_for_quiesce(&mut self, state: MidDayYieldState) {
-        if state.world != 0 {
-            let _ = self.m.write(state.world + World::DAILY_UPDATE, &[state.saved_daily]);
-            let _ = self.m.write(state.world + WORLD_IN_MID_DAY, &[0]);
-        }
-        let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[0]);
-    }
-
-    fn restore_random_forbidden(&mut self, saved_rand: u8) {
-        let _ = self.m.write(self.m.at(RANDOM_FORBIDDEN), &[saved_rand]);
+    fn session_has_pending_commands(&self, session: usize) -> bool {
+        GameSession::from_addr(session).is_some_and(|s| eu4_harmony_core_world::commands::session_has_pending_commands(self.m, s))
     }
 
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
+        self.executed_before_frame = eu4_harmony_core_world::commands::executed_commands_seq();
         if let Some(orig) = self.orig {
             let _pages = ui::frame(idler);
             restore_panel_lists(self.m, false);
@@ -1468,29 +1343,22 @@ impl FrameHost for LiveHost<'_> {
             }
             let capture_for_l1 = TURN.with(Scheduler::should_stage_draw);
             let _dt = staged::enter_frame_dt_guards(&CAMERA_LENGTH_OVERRIDE, &CAMERA_LENGTH_VALUE, capture_for_l1);
-            WORLD_EXECUTOR.begin_input_pass();
             minimap::prepare(|| unsafe { orig(idler, is_normal) });
         }
     }
 
     fn run_session_update_sync(&mut self, session: Session) {
         run_session_update(self.m, session);
+        sim_loop::finish_native_update(self.m, true);
     }
 
     fn prepare_autosave(&mut self) {
         self.autosave = HOOKS.get().map(|h| eu4_harmony_core_base::guarded("poll save data", || (h.prepare_autosave)(native_autosave)));
     }
 
-    fn run_autosave(&mut self, allow_dispatch: bool) {
-        // A reset before preparation leaves polling to the native writer.
-        let save = self.autosave.take().unwrap_or_else(|| Box::new(native_autosave));
-        WORLD_EXECUTOR.run_autosave(save, allow_dispatch);
+    fn take_autosave(&mut self) -> Autosave {
+        self.autosave.take().unwrap_or_else(|| Box::new(native_autosave))
     }
-
-    fn read_gui_input_hints(&self) -> GuiHintsSnapshot {
-        GuiHintsSnapshot { edit_box_focused: gui_edit_box_focused(self.m), cursor: super::input::client_cursor_now() }
-    }
-
     fn complete_prepared_full_frame(&mut self) {
         super::present::complete_prepared_full_frame();
     }
@@ -1518,13 +1386,13 @@ impl FrameHost for LiveHost<'_> {
         true
     }
 
-    fn drain_world(&mut self, on_main: bool, reset_world: bool, stop: bool) {
-        if reset_world {
+    fn drain_world(&mut self, on_main: bool, cleanup: DeferredCleanup) {
+        if cleanup != DeferredCleanup::Keep {
             actions::reset();
         }
         ui::reset();
         PRESENTATION.with_main_presentation_suspended(on_main, || {
-            WORLD_EXECUTOR.drain(on_main, reset_world, stop);
+            sim_loop::transition(on_main, cleanup);
             // No further world writes can enter the old stream. Complete
             // its draws before retiring any native or device resources.
             if on_main {
@@ -1538,7 +1406,7 @@ impl FrameHost for LiveHost<'_> {
             let _pres = PRESENTATION.acquire_presentation();
             gui::release_projection(self.m);
         }
-        if on_main && deferred_cleanup == schedule::DeferredCleanup::Drain {
+        if on_main && matches!(deferred_cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) {
             let _pres = PRESENTATION.acquire_presentation();
             snapshot::drain(self.m);
         } else {
@@ -1550,7 +1418,7 @@ impl FrameHost for LiveHost<'_> {
         }
         match deferred_cleanup {
             schedule::DeferredCleanup::Keep => {}
-            schedule::DeferredCleanup::Drain => {
+            DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler => {
                 let _pres = PRESENTATION.acquire_presentation();
                 deferred::drain(self.m);
                 // Replaying a final popup can bind new controls in the
@@ -1566,7 +1434,7 @@ impl FrameHost for LiveHost<'_> {
         }
         // Replaying deferred callbacks and draining layer snapshots can
         // enqueue final uploads. Keep those in this world too.
-        if deferred_cleanup == schedule::DeferredCleanup::Drain {
+        if matches!(deferred_cleanup, DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler) {
             PRESENTATION.with_main_presentation_suspended(true, super::present::drain);
         }
     }
@@ -1764,23 +1632,6 @@ fn gui_edit_box_focused(m: &Memory) -> bool {
     focused().unwrap_or(false)
 }
 
-/// Single unidirectional entry called by `window_input` for every game-bound
-/// Win32 message: updates cursor-motion/drag state and requests a cooperative
-/// mid-day L2 yield when required.
-pub(super) fn note_forwarded_input(message: u32, forwarded_wparam: usize, lparam: isize) {
-    let prepared_active = drawing_on() && staged::is_active();
-    let sim_can_yield = prepared_active && WORLD_EXECUTOR.can_lend();
-    let wheel_cursor =
-        (message == windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL && prepared_active).then(super::input::client_cursor_now).flatten();
-    let request = TURN.with(|t| {
-        t.on_forwarded_input(ForwardedInput { message, wparam: forwarded_wparam, lparam, wheel_cursor, prepared_active, sim_can_yield, now: Instant::now() })
-    });
-    match request {
-        L2Request::None => {}
-        L2Request::Discrete => request_l2_yield(),
-    }
-}
-
 fn high_res_timer() -> isize {
     use windows_sys::Win32::System::Threading::{CreateWaitableTimerExW, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS};
     thread_local! {
@@ -1826,41 +1677,43 @@ fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake 
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT, QS_HOTKEY, QS_KEY, QS_MOUSEBUTTON, QS_SENDMESSAGE,
     };
-    let idle_event = WORLD_EXECUTOR.progress_event();
     let timer = high_res_timer();
     let (wake_mask, wait_flags) = match wake_mode {
         MsgWakeMode::AllInput => (QS_ALLINPUT, MWMO_INPUTAVAILABLE),
-        MsgWakeMode::AllNewInput => (QS_ALLINPUT, 0),
         MsgWakeMode::DiscreteInputOnly => (QS_KEY | QS_MOUSEBUTTON | QS_HOTKEY | QS_SENDMESSAGE, 0),
     };
     while Instant::now() < until {
-        if WORLD_EXECUTOR.pending_input() || !WORLD_EXECUTOR.busy() {
+        if !WORLD_EXECUTOR.sim_active() {
             return DeadlineWake::SimIdle;
         }
         let remaining = until.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
-        if timer == 0 || idle_event == 0 {
-            std::thread::sleep(remaining.min(Duration::from_millis(1)));
-            continue;
-        }
-        let due = -((remaining.as_nanos() as i64 / 100).max(1));
-        let ok = unsafe { SetWaitableTimer(timer as _, &due, 0, None, std::ptr::null(), 0) } != 0;
-        if !ok {
-            std::thread::sleep(remaining.min(Duration::from_millis(1)));
-            continue;
-        }
+        let idle_event = WORLD_EXECUTOR.pending_progress_event();
+        // A polled publication can keep the manual-reset event signaled
+        // until the simulation thread takes ownership. Recheck in 1 ms.
+        let delay = if idle_event == 0 { remaining.min(Duration::from_millis(1)) } else { remaining };
+        let due = -((delay.as_nanos() as i64 / 100).max(1));
+        let armed = timer != 0 && unsafe { SetWaitableTimer(timer as _, &due, 0, None, std::ptr::null(), 0) } != 0;
         let handles = [timer as _, idle_event as _];
-        let result = unsafe { MsgWaitForMultipleObjectsEx(handles.len() as u32, handles.as_ptr(), INFINITE, wake_mask, wait_flags) };
-        if result == WAIT_OBJECT_0 {
-            return DeadlineWake::Reached;
-        }
-        if result == WAIT_OBJECT_0 + 1 {
-            return DeadlineWake::SimIdle;
-        }
-        if result == WAIT_OBJECT_0 + handles.len() as u32 {
+        let count = u32::from(armed) + u32::from(idle_event != 0);
+        let timeout = if armed { INFINITE } else { 1 };
+        let result = unsafe { MsgWaitForMultipleObjectsEx(count, handles[usize::from(!armed)..].as_ptr(), timeout, wake_mask, wait_flags) };
+        if result == WAIT_OBJECT_0 + count {
             return DeadlineWake::MessageArrived;
+        }
+        if result == WAIT_OBJECT_0 && armed {
+            if delay == remaining {
+                return DeadlineWake::Reached;
+            }
+            continue;
+        }
+        if !armed && result == windows_sys::Win32::Foundation::WAIT_TIMEOUT {
+            continue;
+        }
+        if idle_event != 0 && result == WAIT_OBJECT_0 + u32::from(armed) {
+            return DeadlineWake::SimIdle;
         }
         // `WAIT_FAILED` or unexpected status: yield briefly instead of spinning.
         std::thread::sleep(remaining.min(Duration::from_millis(1)));
@@ -1873,22 +1726,19 @@ fn wait_for_l1_deadline(until: Instant, wake_mode: MsgWakeMode) -> DeadlineWake 
 /// or shutdown.
 ///
 /// Releases `PresentationLock` temporarily while waiting on exclusive world access so a
-/// simulation crossing can never AB-BA deadlock against the OS main thread. If
-/// called inside a yielded mid-day L2 frame, restores the simulation thread's
-/// live world flags before waking it to finish the day cleanly.
-fn quiesce_simulation(drain_deferred: bool) {
+/// simulation crossing can finish before the OS main thread takes the lock.
+fn quiesce_simulation(cleanup: DeferredCleanup) {
     if on_sim() || on_sim_work() {
         return;
     }
     let m = eu4_harmony_core_native::hooked_memory();
-    let mut host = LiveHost { m: &m, orig: None, autosave: None };
-    let cleanup = if drain_deferred { DeferredCleanup::Drain } else { DeferredCleanup::Keep };
+    let mut host = LiveHost { m: &m, orig: None, autosave: None, executed_before_frame: 0 };
     TURN.with(|t| t.quiesce(&mut host, on_main(), cleanup));
 }
 
 fn idler_switches() {
     let m = eu4_harmony_core_native::hooked_memory();
-    quiesce_simulation(true);
+    quiesce_simulation(DeferredCleanup::ReplaceIdler);
     PRESENT_TIMING.reset();
     STATS.inline_drawn.store(0, Ordering::Relaxed);
     STATS.l1_skipped.store(0, Ordering::Relaxed);
@@ -1912,12 +1762,12 @@ fn idler_switches() {
 /// before a session transition, world reset, or in-game load on the OS main
 /// thread.
 pub fn quiesce_for_transition() {
-    quiesce_simulation(true);
+    quiesce_simulation(DeferredCleanup::Drain);
 }
 
 /// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.
 pub(super) fn device_reset() {
-    quiesce_simulation(false);
+    quiesce_simulation(DeferredCleanup::Keep);
 }
 
 pub fn tooltip_invalidated(owner: usize) {
@@ -1934,37 +1784,6 @@ pub fn guarded_crossing_rvas() -> Vec<u32> {
 /// Sub-function address ranges `[lo, hi)` guarded by mid-function deferred hooks.
 pub fn guarded_crossing_ranges() -> &'static [(u32, u32)] {
     deferred::guarded_ranges()
-}
-
-/// Earliest wall-clock instant by which the next unpaused single-player day is
-/// due to be posted by `0x757ad0`, or `None` when paused or outside single
-/// player. Keeps a low `frame_rate_limit` from sleeping past a faster custom
-/// game speed.
-fn next_unpaused_day_due(m: &Memory, app: usize, now: Instant) -> Option<Instant> {
-    let idler = m.ptr(app + APP_IDLER).ok().filter(|&p| p != 0)?;
-    let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
-    if m.u8(world + World::CLEARING).ok()? != 0 {
-        return None;
-    }
-    if m.ptr(world + World::MAP_MANAGER).ok()? != idler || m.ptr(idler).ok()? != m.at(MAP_MANAGER) {
-        return None;
-    }
-    let _ = live_single_player_session(m, idler)?;
-    if game_paused(m, idler) != Some(false) {
-        return None;
-    }
-    let speed_idx = m.i32(world + World::SPEED).ok()?;
-    let speeds = eu4_harmony_core_base::settings::current_game_speeds();
-    let speed = speeds.get(speed_idx.clamp(0, 4) as usize).copied()?;
-    let threshold = match speed.rate() {
-        Some(rate) if rate.is_finite() && rate > 0.0 => 1.0 / rate,
-        _ => return Some(now),
-    };
-    let accum = f32::from_bits(m.u32(world + World::DAY_ACCUMULATOR).ok()?);
-    let remaining = if accum.is_finite() { (threshold - accum).clamp(0.0, threshold) } else { threshold };
-    // Add 1 ms slack so EU4's f32 frame delta reliably crosses `threshold` on
-    // wake; any tiny overshoot carries over via `tweaks::game_speed`.
-    Some(now + Duration::from_secs_f32(remaining) + Duration::from_millis(1))
 }
 
 pub(super) fn on_app_frame_after(call: &mut Call) {
@@ -1991,13 +1810,11 @@ pub(super) fn on_app_frame_after(call: &mut Call) {
     if !normal {
         return;
     }
-    // Display waits already wake on progress. Service an offered loan or
-    // completion promptly even if it arrived just after a display wait.
     if drawing_on() && !WORLD_EXECUTOR.can_pace_idle() {
         return;
     }
     let now = Instant::now();
-    let next_day_due = next_unpaused_day_due(&m, app, now);
+    let next_day_due = if drawing_on() { WORLD_EXECUTOR.next_unpaused_day_due() } else { sim_loop::day_deadline(&m) };
     let until = TURN.with(|t| t.plan_idle_frame_wait(&PACING, now, super::vsync::active(), next_day_due, super::d3d9::display_refresh_rate));
     if let Some(until) = until {
         wait_for_frame_deadline(until);
@@ -2012,10 +1829,8 @@ pub fn stop() {
     // thread BEFORE clearing `PACING` so deferrals and crossings stay active
     // until the simulation thread has completely exited.
     let m = eu4_harmony_core_native::hooked_memory();
-    let mut host = LiveHost { m: &m, orig: None, autosave: None };
+    let mut host = LiveHost { m: &m, orig: None, autosave: None, executed_before_frame: 0 };
     TURN.with(|t| t.quiesce(&mut host, on_main(), DeferredCleanup::Discard));
-    #[cfg(feature = "dev")]
-    TURN.with(|t| t.log_pointer_stats());
     ui::log_stats();
     let handle = SIM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(handle) = handle {
@@ -2118,22 +1933,19 @@ fn maybe_log_stats(base: usize) {
             rate => format!("{rate}"),
         };
         let crossings_log = crossings::logged(base);
-        #[cfg(feature = "dev")]
-        TURN.with(|t| t.log_pointer_stats());
         ui::log_stats();
         let (sim_waited, draw_waited) = PRESENTATION.swap_presentation_waits();
-        let (yields, yield_wait) = WORLD_EXECUTOR.take_yield_stats();
+        let metrics = WORLD_EXECUTOR.metrics();
         let other = if crossings_log.other_by_count.is_empty() {
             String::new()
         } else {
             format!("; other crossings by count: {}", crossings_log.other_by_count)
         };
         log!(
-            "drawing: {:.1} L1 fps + {:.1} full fps + {:.1} inline fps ({inline} inline, {skipped} skipped, {held_no_draw} held){frame_dt}{present}; display {display_hz}Hz vsync={vsync} cap={cap}; L2 yields {yields} ({:.1} ms total); async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
+            "drawing: {:.1} L1 fps + {:.1} full fps + {:.1} inline fps ({inline} inline, {skipped} skipped, {held_no_draw} held){frame_dt}{present}; display {display_hz}Hz vsync={vsync} cap={cap}; bus {metrics:?}; async saves {async_saves}; presentation wait sim {:.0} ms / main {:.0} ms; {} crossing(s), {} deferred, held back longest by {}{other}",
             l1_fps,
             full_fps,
             inline_fps,
-            yield_wait.as_secs_f64() * 1000.0,
             sim_waited as f64 / 1000.0,
             draw_waited as f64 / 1000.0,
             crossings_log.taken,
@@ -2160,6 +1972,7 @@ mod tests {
     // first. The Unicode module installs the editor fit hook used by tooltips.
     pub(super) fn declared() -> Vec<super::Point> {
         let mut declared = eu4_harmony_core_native::objects::points();
+        declared.extend(eu4_harmony_core_world::points());
         declared.extend(super::frame_pacing_points());
         declared.extend(eu4_harmony_core_text::unicode::points());
         declared.extend((super::SPEED_UP.points)());
@@ -2189,39 +2002,6 @@ mod tests {
     }
 
     #[test]
-    fn a_postponed_command_batch_must_keep_both_queue_tickets() {
-        use super::*;
-        use eu4_harmony_core_native::test_image::{Image, Object};
-
-        eu4_harmony_core_native::points::register_checked(&declared());
-        let image = Image::new();
-        let m = image.memory();
-        let queue = Object::new(TBB_QUEUE_INVALID + 8).u64(TBB_QUEUE_HEAD, 10).u64(TBB_QUEUE_TAIL, 21);
-        let handler = Object::new(LOCAL_HANDLER_QUEUE + 8).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64).u64(LOCAL_HANDLER_QUEUE, queue.at() as u64);
-        let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
-        let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
-        let idler = Object::new(InGameIdler::RETURN + 1);
-        let world = Object::new(World::MULTIPLAYER + 4);
-        image.u64(APP, app.at() as u64).u64(WORLD, world.at() as u64);
-        let read = || SavedBatch::capture(m, idler.at());
-        let original = read().unwrap();
-        assert_eq!(original.head, 10);
-        assert_eq!(original.tail, 21);
-        queue.set(TBB_QUEUE_TAIL, &22u64.to_le_bytes());
-        assert_ne!(read(), Some(original));
-        queue.set(TBB_QUEUE_HEAD, &11u64.to_le_bytes());
-        assert_ne!(read(), Some(original));
-        handler.set(LOCAL_HANDLER_LIST_COUNT, &[1]);
-        assert_eq!(read(), None);
-        handler.set(LOCAL_HANDLER_LIST_COUNT, &[0]);
-        queue.set(TBB_QUEUE_INVALID, &[1]);
-        assert_eq!(read(), None);
-        queue.set(TBB_QUEUE_INVALID, &[0]);
-        queue.set(TBB_QUEUE_HEAD, &22u64.to_le_bytes());
-        assert_eq!(read(), None);
-    }
-
-    #[test]
     fn paused_commands_must_belong_to_the_session_the_native_frame_will_update() {
         use super::{FrameHost, InGameIdler, LiveHost, Session, World, APP, APP_IDLER, APP_SESSION, MAP_MANAGER, WORLD};
         use eu4_harmony_core_native::test_image::{Image, Object};
@@ -2229,7 +2009,7 @@ mod tests {
         eu4_harmony_core_native::points::register_checked(&declared());
         let image = Image::new();
         let m = image.memory();
-        let host = LiveHost { m, orig: None, autosave: None };
+        let host = LiveHost { m, orig: None, autosave: None, executed_before_frame: 0 };
         let session = Object::new(GameSession::HELD + 1).u8(SESSION_ACTIVE_B, 1).u32(GameSession::STATE, GameSession::RUNNING);
         let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
         let idler = Object::new(InGameIdler::APPLICATION + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::APPLICATION, app.at() as u64);

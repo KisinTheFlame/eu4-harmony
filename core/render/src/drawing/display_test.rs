@@ -165,8 +165,8 @@ pub(super) fn cancel() {
     world_access("world drained");
 }
 
-// These checks cover known live-world alternatives in prepared draws.
-// They complement the loan and publication checks, not arbitrary reads.
+// Alongside batch and publication checks, flag known paths that read
+// the live world during prepared draws. Other reads can go undetected.
 pub(super) fn world_access(reason: &'static str) {
     for test in [SAVE.get(), TEST.get()].into_iter().flatten() {
         test.end(Err(reason.into()));
@@ -251,7 +251,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_returned_loan_or_new_publication_breaks_a_tour() {
+    fn a_tour_fails_if_the_batch_or_publication_sequence_changes_or_is_missing() {
         let at = Sample { index: 0, batch: 7, sequence: 18, started: Instant::now() };
         at.verify(Some(7), Some(18)).unwrap();
         assert!(at.verify(Some(8), Some(18)).is_err());

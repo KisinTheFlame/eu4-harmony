@@ -49,7 +49,7 @@ const CORE_CRATE_DAG: &[(&str, &[&str])] = &[
     ("lua", &["base", "capabilities", "interface", "session"]),
     ("native", &["base"]),
     ("remote", &["base", "capabilities"]),
-    ("render", &["base", "native", "text"]),
+    ("render", &["base", "native", "text", "world"]),
     ("repairs", &["base", "native"]),
     ("session", &["base", "native", "world"]),
     ("speed", &["base", "native"]),

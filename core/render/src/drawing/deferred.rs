@@ -646,10 +646,7 @@ pub(super) fn has_deferred_events() -> bool {
     has_deferred_events_in(&DEFERRED)
 }
 
-/// Whether simulation-side deferrals are active. Both the simulation thread and
-/// game worker threads running a parallel stage (`on_sim_work()`) enter the
-/// queue, so this stays active throughout a running day even if a mid-day L2
-/// yield falls back to an inline draw and clears `FRAMES`.
+/// Mesh frees stay deferred during main-thread replay while drawing is active.
 fn defer_active() -> bool {
     drawing_on()
 }

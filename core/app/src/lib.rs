@@ -49,6 +49,7 @@ use eu4_harmony_core_session as session;
 use eu4_harmony_core_speed as speed;
 use eu4_harmony_core_text as text;
 use eu4_harmony_core_tweaks as tweaks;
+use eu4_harmony_core_world as world;
 use std::sync::{atomic::Ordering, OnceLock};
 use windows_sys::Win32::System::{
     LibraryLoader::GetModuleHandleW,
@@ -64,6 +65,8 @@ static STARTUP: OnceLock<String> = OnceLock::new();
 ///    and sibling domains (invoked outside the caller's internal locks).
 /// 3. Lifecycle broadcasts: `sessions` notifies outside its state lock.
 fn wire_all() {
+    world::player::set_after_in_view_change(render::drawing::on_country_in_view_changed);
+    world::commands::set_before_untracked_post(render::drawing::flush_before_untracked_session_post);
     // 1. Diagnostics, logging, report providers, and settings listeners.
     dev::install_probes();
     log::set_maintenance(lua::maintain_logs);
@@ -145,13 +148,20 @@ fn wire_all() {
         use session::sessions::Happening;
         match happening {
             Happening::Forgotten(_) => {
+                render::drawing::quiesce_for_transition();
+                let _ = world::on_world_reset();
                 speed::on_world_reset();
                 capabilities::game::session_forgotten();
                 capabilities::game::signals::session_forgotten();
                 capabilities::game::map::reset_session();
             }
-            Happening::Began(_) => render::input::session_began(),
+            Happening::Began(session) => {
+                render::drawing::note_session_began(session);
+                render::input::session_began();
+            }
             Happening::Ended(session, end) => {
+                render::drawing::quiesce_for_transition();
+                let _ = world::on_world_reset();
                 log!("session {session} ending ({end:?})");
                 capabilities::game::signal_costs::log_session();
                 safe_point::session_ended(end);
@@ -161,6 +171,7 @@ fn wire_all() {
             }
             Happening::CampaignChanges => {
                 render::drawing::quiesce_for_transition();
+                let _ = world::on_world_reset();
                 speed::on_world_reset();
                 capabilities::game::signals::load_begin();
                 capabilities::game::orders::world_replaced();
@@ -169,6 +180,7 @@ fn wire_all() {
             Happening::WorldReset(world_ptr) => {
                 session::saves::clear_session();
                 render::drawing::quiesce_for_transition();
+                let _ = world::on_world_reset();
                 speed::on_world_reset();
                 repairs::world_reset(&native::hooked_memory(), world_ptr);
                 dev::world_reset();
@@ -178,6 +190,8 @@ fn wire_all() {
                 base::report::write();
             }
             Happening::ResetWithHistory => {
+                render::drawing::quiesce_for_transition();
+                let _ = world::on_world_reset();
                 speed::on_world_reset();
                 capabilities::game::signals::world_reset();
                 capabilities::game::orders::world_replaced();
@@ -185,6 +199,7 @@ fn wire_all() {
             }
             Happening::Restarting => {
                 render::drawing::quiesce_for_transition();
+                let _ = world::on_world_reset();
                 speed::saving::background::wait();
                 remote::restarting();
             }

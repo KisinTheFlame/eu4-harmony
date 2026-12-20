@@ -434,7 +434,6 @@ impl WindowOps for LiveWindow {
     }
 
     fn call_original(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        super::drawing::note_forwarded_input(message, wparam, lparam);
         unsafe {
             let original: WNDPROC = std::mem::transmute(ORIGINAL.load(Ordering::Acquire));
             CallWindowProcW(original, self.0, message, wparam, lparam)

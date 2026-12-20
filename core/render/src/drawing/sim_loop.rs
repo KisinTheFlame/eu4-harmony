@@ -1,0 +1,974 @@
+//! Simulation dispatch and exclusive main-thread input execution.
+use super::publication::*;
+use super::{
+    drawing_on, game_paused, live_single_player_session, on_main, on_sim, run_session_update, single_player_session, DeferredCleanup, GameSession, Memory,
+    Point, World, APP, APP_IDLER, CURRENT_SESSION_NUMBER, MAP_MANAGER, STATS, WORLD, WORLD_EXECUTOR,
+};
+use eu4_harmony_core_native::{mid_hook, objects::PauseState};
+use eu4_harmony_core_world::{self as game, commands, economy, scripted_gui, Country, Tag};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        LazyLock, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+static LAST_WORLD_STATE_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Earliest wall-clock instant by which the next unpaused single-player day is
+/// due to be posted by `0x757ad0`, or `None` when paused or outside single
+/// player. Keeps a low `frame_rate_limit` from sleeping past a faster custom
+/// game speed.
+pub(super) fn day_deadline(m: &Memory) -> Option<Instant> {
+    let now = Instant::now();
+    let app = m.ptr(m.at(APP)).ok()?;
+    let idler = m.ptr(app + APP_IDLER).ok().filter(|&p| p != 0)?;
+    let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
+    if m.u8(world + World::CLEARING).ok()? != 0 {
+        return None;
+    }
+    if m.ptr(world + World::MAP_MANAGER).ok()? != idler || m.ptr(idler).ok()? != m.at(MAP_MANAGER) {
+        return None;
+    }
+    let _ = live_single_player_session(m, idler)?;
+    if game_paused(m, idler) != Some(false) {
+        return None;
+    }
+    let speed_idx = m.i32(world + World::SPEED).ok()?;
+    let speeds = eu4_harmony_core_base::settings::current_game_speeds();
+    let speed = speeds.get(speed_idx.clamp(0, 4) as usize).copied()?;
+    let threshold = match speed.rate() {
+        Some(rate) if rate.is_finite() && rate > 0.0 => 1.0 / rate,
+        _ => return Some(now),
+    };
+    let accum = f32::from_bits(m.u32(world + World::DAY_ACCUMULATOR).ok()?);
+    let remaining = if accum.is_finite() { (threshold - accum).clamp(0.0, threshold) } else { threshold };
+    // Add 1 ms slack so EU4's f32 frame delta reliably crosses `threshold` on
+    // wake; any tiny overshoot carries over via `tweaks::game_speed`.
+    Some(now + Duration::from_secs_f32(remaining) + Duration::from_millis(1))
+}
+
+const IDLER_SELECTED_COUNTRY_PAGE: usize = 0x1108;
+const IDLER_COUNTRY_PAGE_VEC_BEGIN: usize = 0x1110;
+const IDLER_COUNTRY_PAGE_VEC_END: usize = 0x1118;
+const COUNTRY_PAGE_OPEN_SLOT: usize = 0x40;
+const CMD_TAG: usize = 0x50;
+const CMD_PERMILLE: usize = 0x58;
+const CMD_NAVAL_PERMILLE: usize = 0x5c;
+const COUNTRY_CORRUPTION_SPENDING: usize = 0xed4;
+
+static ACTIVE_SESSION: Mutex<Option<Session>> = Mutex::new(None);
+// Only the main thread reads GUI pages. Subsequent ordered previews carry
+// the selection used to seed prices on a simulation-side viewer switch.
+static SELECTION: Mutex<CountryPageSelection> = Mutex::new(CountryPageSelection::CLOSED);
+
+fn sample_country_page_selection(m: &Memory, idler: usize) -> CountryPageSelection {
+    if idler == 0 {
+        return CountryPageSelection::CLOSED;
+    }
+    let begin = m.ptr(idler + IDLER_COUNTRY_PAGE_VEC_BEGIN).unwrap_or(0);
+    let end = m.ptr(idler + IDLER_COUNTRY_PAGE_VEC_END).unwrap_or(0);
+    let count = (end.saturating_sub(begin) / 8).min(CountryPageIndex::COUNT);
+    let open = begin != 0
+        && (0..count).any(|index| {
+            let Ok(page) = m.ptr(begin + index * 8) else {
+                return false;
+            };
+            page != 0 && m.vslot(page, COUNTRY_PAGE_OPEN_SLOT).and_then(|f| m.call(f, &[page])).is_ok_and(|v| v & 0xff != 0)
+        });
+    if !open {
+        return CountryPageSelection::CLOSED;
+    }
+    CountryPageSelection {
+        any_country_page_open: true,
+        selected_page: m.i32(idler + IDLER_SELECTED_COUNTRY_PAGE).ok().and_then(CountryPageIndex::try_from_i32),
+    }
+}
+
+fn current_sp_session() -> Option<Session> {
+    *ACTIVE_SESSION.lock().unwrap()
+}
+
+pub(super) fn ready_session(m: &Memory, idler: usize) -> Option<Session> {
+    let session = single_player_session(m, idler)?;
+    let prices = economy::current_economy_snapshot();
+    (current_sp_session() == Some(session) && prices.initialized && prices.authorized).then_some(session)
+}
+
+pub(super) fn enter_session(m: &Memory, idler: usize) {
+    let Some(session) = single_player_session(m, idler) else {
+        if WORLD_EXECUTOR.active_context().is_some() {
+            economy::set_economy_simulation_authorized(false);
+        }
+        WORLD_EXECUTOR.set_next_unpaused_day_due(None);
+        return;
+    };
+    let Ok(ctx) = game::world_context_any(m) else { return };
+    let viewer = Viewer::from_player(ctx.player);
+    let id = SessionId::new(CURRENT_SESSION_NUMBER.load(Ordering::Acquire)).unwrap_or(SessionId::FIRST);
+    let active = WORLD_EXECUTOR.active_context();
+    let revision = match active {
+        Some(old) if old.session == id && current_sp_session() == Some(session) => {
+            if old.viewer != viewer {
+                WORLD_EXECUTOR.switch_viewer(true, viewer);
+            } else if economy::current_economy_snapshot().authorized {
+                return;
+            }
+            old.revision.max(Revision::new(1))
+        }
+        _ => {
+            clear_tracked_tickets();
+            if active.is_some() {
+                WORLD_EXECUTOR.load_world(true, id, viewer);
+            } else {
+                WORLD_EXECUTOR.install_world(true, id, viewer);
+            }
+            *ACTIVE_SESSION.lock().unwrap() = Some(session);
+            Revision::new(1)
+        }
+    };
+    seed_and_publish(m, idler, &ctx, revision);
+}
+
+fn seed_and_publish(m: &Memory, idler: usize, ctx: &game::World, revision: Revision) {
+    let selection = sample_country_page_selection(m, idler);
+    *SELECTION.lock().unwrap() = selection;
+    if economy::initialize_economy_inputs(m, ctx, selection).is_err() {
+        return;
+    }
+    let _ = WORLD_EXECUTOR.publish_initial(revision, |builder| populate_publication(m, ctx, current_sp_session(), builder, &[]));
+    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+}
+
+pub fn on_country_in_view_changed(m: &Memory) {
+    if !on_main() || !drawing_on() || on_sim() {
+        return;
+    }
+    WORLD_EXECUTOR.with_viewer_access(|| {
+        let Some(active) = WORLD_EXECUTOR.active_context() else { return };
+        let Ok(ctx) = game::world_context_any(m) else { return };
+        let viewer = Viewer::from_player(ctx.player);
+        if viewer != active.viewer {
+            let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
+            if idler != 0 && single_player_session(m, idler) == current_sp_session() {
+                WORLD_EXECUTOR.switch_viewer(true, viewer);
+                seed_and_publish(m, idler, &ctx, active.revision.max(Revision::new(1)));
+            }
+        }
+    });
+}
+
+#[cfg(feature = "dev")]
+#[derive(Default)]
+struct CaptureStats {
+    captures: std::sync::atomic::AtomicU64,
+    capture_us: std::sync::atomic::AtomicU64,
+    capture_bytes: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(feature = "dev")]
+static CAPTURES: LazyLock<CaptureStats> = LazyLock::new(CaptureStats::default);
+
+#[cfg(feature = "dev")]
+impl CaptureStats {
+    fn record(&self, elapsed: Duration, bytes: usize) {
+        self.captures.fetch_add(1, Ordering::Relaxed);
+        self.capture_us.fetch_max(elapsed.as_micros() as u64, Ordering::Relaxed);
+        self.capture_bytes.fetch_max(bytes, Ordering::Relaxed);
+    }
+
+    fn reset(&self) {
+        self.captures.store(0, Ordering::Relaxed);
+        self.capture_us.store(0, Ordering::Relaxed);
+        self.capture_bytes.store(0, Ordering::Relaxed);
+    }
+}
+
+#[cfg(feature = "dev")]
+fn should_log_summary(cleanup: DeferredCleanup, active: bool, counts: economy::ExpenseHookCounts) -> bool {
+    cleanup == DeferredCleanup::Discard || (cleanup == DeferredCleanup::Drain && (active || counts != economy::ExpenseHookCounts::default()))
+}
+
+pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
+    #[cfg(feature = "dev")]
+    let active = drawing_on() || WORLD_EXECUTOR.active_context().is_some();
+    match cleanup {
+        DeferredCleanup::Keep => {
+            WORLD_EXECUTOR.device_reset(on_main);
+            return;
+        }
+        DeferredCleanup::ReplaceIdler => {
+            WORLD_EXECUTOR.replace_idler(on_main);
+        }
+        DeferredCleanup::Drain => {
+            WORLD_EXECUTOR.reset_world(on_main);
+        }
+        DeferredCleanup::Discard => WORLD_EXECUTOR.shutdown(on_main),
+    }
+    // A running batch must finish with its prices and ticket associations intact.
+    economy::set_economy_simulation_authorized(false);
+    clear_tracked_tickets();
+    *ACTIVE_SESSION.lock().unwrap() = None;
+    *SELECTION.lock().unwrap() = CountryPageSelection::CLOSED;
+    #[cfg(feature = "dev")]
+    {
+        let counts = economy::expense_substitution_counts();
+        if should_log_summary(cleanup, active, counts) {
+            log!(
+                "publication: sim_summary replacements_expenses={} uninitialized_expense_fallbacks={} observations_expenses={} captures={} capture_us={} capture_bytes={}",
+                counts.replacements,
+                counts.uninitialized_fallbacks,
+                counts.observations,
+                CAPTURES.captures.load(Ordering::Relaxed),
+                CAPTURES.capture_us.load(Ordering::Relaxed),
+                CAPTURES.capture_bytes.load(Ordering::Relaxed)
+            );
+            CAPTURES.reset();
+        }
+    }
+}
+
+fn hover_result(value: scripted_gui::ScriptedHoverResult) -> Option<HoverRouteOutcome> {
+    value.handled.then(|| HoverRouteOutcome::Resolved(HoverContent::with_flags(value.main, value.delayed, value.flags)))
+}
+
+fn evaluate_hover_route(m: &Memory, ctx: &game::World, scope: &DemandScope, route: HoverRoute, hit: &HoverHitTarget) -> HoverRouteOutcome {
+    use HoverRouteOutcome::{TerminatedClaimedEmpty, Unhandled};
+    let player = ScriptedHostScope::player(ctx.player.seen_as());
+    let host = match *scope {
+        DemandScope::HostWindow { scope, .. } => scope,
+        DemandScope::Country { root, from } => ScriptedHostScope::target_country(from, root),
+        DemandScope::Province { province, from } => ScriptedHostScope::province(from, ScriptedProvince::some(province.get())),
+        DemandScope::Viewer => player,
+    };
+    let control = match hit {
+        HoverHitTarget::ScriptedControl(control) | HoverHitTarget::MissionEntry { scripted_fallback: Some(control), .. } => control,
+        HoverHitTarget::MissionEntry { scripted_fallback: None, .. } => return TerminatedClaimedEmpty,
+    };
+    let name = control.name.as_bytes();
+    let window = |scope| {
+        let kind = match control.kind {
+            CustomControlKind::Button | CustomControlKind::Shield => ScriptedControlKind::Button,
+            CustomControlKind::TextBox => ScriptedControlKind::TextBox,
+            CustomControlKind::Icon => ScriptedControlKind::Icon,
+            CustomControlKind::Window => return None,
+        };
+        scripted_gui::evaluate_scripted_hover(m, scope, kind, name).ok().and_then(hover_result)
+    };
+    let fallback = || {
+        if name.is_empty() {
+            return None;
+        }
+        scripted_gui::evaluate_scripted_hover_by_name(m, player, name).ok().and_then(hover_result)
+    };
+    match route {
+        HoverRoute::MissionsCountryView | HoverRoute::CountryView | HoverRoute::ClaimedHostWindow => window(host).unwrap_or(TerminatedClaimedEmpty),
+        HoverRoute::StateWindow => {
+            if host.has_province() {
+                if let Some(content) = window(host) {
+                    return content;
+                }
+            }
+            window(ScriptedHostScope::player(host.from)).unwrap_or(TerminatedClaimedEmpty)
+        }
+        HoverRoute::WindowWithPlayerFallback => window(host).or_else(|| if host.has_province() { None } else { fallback() }).unwrap_or(Unhandled),
+        HoverRoute::PlayerFallbackOnly => fallback().unwrap_or(Unhandled),
+    }
+}
+
+fn sliders(m: &Memory, ctx: &game::World) -> Option<EconomySliders> {
+    let c = game::country(m, ctx, ctx.player.seen_as()).ok()?;
+    let maint = MaintenanceSettings::of_country(m, c).ok()?;
+    Some(EconomySliders {
+        colonies: maint.colonies,
+        missionaries: maint.missionaries,
+        armies: maint.armies,
+        fleets: maint.fleets,
+        corruption: Permille::new(m.i32(c.addr() + COUNTRY_CORRUPTION_SPENDING).ok()?),
+    })
+}
+
+pub(super) fn populate_build(
+    build: &mut CheckedOutBuild,
+    populate: impl FnOnce(&mut PublicationBuilder<'_>) -> Result<(), DemandWriteError>,
+) -> Result<(), DemandWriteError> {
+    #[cfg(feature = "dev")]
+    let started = Instant::now();
+    populate(&mut build.builder())?;
+    #[cfg(feature = "dev")]
+    CAPTURES.record(started.elapsed(), build.buffer.variable_bytes());
+    Ok(())
+}
+
+fn populate_publication(
+    m: &Memory,
+    ctx: &game::World,
+    session: Option<Session>,
+    builder: &mut PublicationBuilder<'_>,
+    queries: &[DemandQuery],
+) -> Result<(), DemandWriteError> {
+    LAST_WORLD_STATE_SEQ.store(eu4_harmony_core_native::speed_up::world_state_seq(), Ordering::Release);
+    let bus = WORLD_EXECUTOR.pause_snapshot();
+    let player_paused = game::pause_state_of(m, ctx).ok().and_then(|p| m.u8(p + PauseState::PLAYER_PAUSED).ok()).is_some_and(|b| b != 0);
+    let any_paused = game::paused(m, ctx).unwrap_or(false);
+    builder.set_time(PublishedTime {
+        date: SessionDate::new(ctx.date),
+        speed: GameSpeedStep::new(ctx.world.speed(m).unwrap_or(0).clamp(0, 4) as u8),
+        pause: PauseSnapshot { player_paused, active_window_holds: bus.active_window_holds.max(u32::from(any_paused && !player_paused)) },
+    });
+    let viewer = Viewer::from_player(ctx.player);
+    let session = session.and_then(|s| GameSession::from_addr(s.session));
+    let war_taxes = economy::evaluate_war_taxes(m, ctx, session).ok().map(|ev| WarTaxesSnapshot {
+        actor: ev.state.actor,
+        raised: ev.state.raised,
+        frame: ev.state.frame,
+        eligible: ev.state.eligible,
+        main_tooltip: ev.tooltip.main,
+        delayed_tooltip: ev.tooltip.delayed,
+    });
+    builder.set_player(PublishedPlayerState {
+        session_sender: viewer.sender_tag(),
+        actor_country: viewer.acting_country(),
+        war_taxes: war_taxes.clone(),
+        economy_sliders: sliders(m, ctx).unwrap_or_default(),
+    })?;
+    let summaries = game::countries(m, ctx).unwrap_or_default().into_iter().take(MAX_PUBLISHED_COUNTRIES).filter_map(|tag| {
+        let c = game::country(m, ctx, tag).ok()?;
+        Some(CountrySummary {
+            tag,
+            overlord: c.overlord(m).ok().filter(|t| t.valid()),
+            capital: c.capital(m).ok().flatten().and_then(|p| p.id(m).ok()).and_then(|id| u16::try_from(id).ok()).and_then(|id| ProvinceId::new(u32::from(id))),
+            owned_provinces: c.owned_count(m).unwrap_or(0).max(0) as u32,
+            prestige_milli: c.prestige(m).unwrap_or(0),
+            treasury_milli: i64::from(c.treasury(m).unwrap_or(0)),
+            adm_power: c.power(m).unwrap_or(0),
+            dip_power: c.power_dip(m).unwrap_or(0),
+            mil_power: c.power_mil(m).unwrap_or(0),
+            war_taxes_raised: c.war_taxes(m).unwrap_or(false),
+        })
+    });
+    let base = ctx.world.countries(m).unwrap_or(0);
+    let count = ctx.world.countries_count(m).unwrap_or(0).max(0) as usize;
+    let active_order = (0..count.min(MAX_PUBLISHED_COUNTRIES)).filter_map(|i| {
+        if base == 0 {
+            return None;
+        }
+        Country::from_addr(m.ptr(base + i * 8).ok()?)?.tag(m).ok().filter(|t| t.valid())
+    });
+    builder.fill_countries(summaries, active_order)?;
+    for DemandQuery { key, intent, binding } in queries {
+        use ResolvedDemand::Unavailable;
+        let failed = Unavailable(DemandUnavailable::EvaluationFailed);
+        let resolved = match &key.operation {
+            PureOperation::WarTaxes => {
+                if war_taxes.is_some() {
+                    ResolvedDemand::WarTaxes(war_taxes.clone())
+                } else {
+                    failed
+                }
+            }
+            PureOperation::CustomGuiWindow { spec } => match key.scope {
+                DemandScope::HostWindow { scope, .. } => {
+                    scripted_gui::evaluate_window_tree(m, scope, spec).map(ResolvedDemand::CustomGuiWindow).unwrap_or(failed)
+                }
+                _ => Unavailable(DemandUnavailable::MissingTarget),
+            },
+            PureOperation::PureHover { route, hit, .. } => ResolvedDemand::PureHover(evaluate_hover_route(m, ctx, &key.scope, *route, hit)),
+            PureOperation::Relations { .. } | PureOperation::Rule { .. } => Unavailable(DemandUnavailable::MissingDefinition),
+        };
+        match builder.insert_demand(key.clone(), *intent, *binding, resolved) {
+            Err(DemandWriteError::Capacity(_)) => builder.insert_demand(key.clone(), *intent, *binding, Unavailable(DemandUnavailable::BudgetExceeded))?,
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
+struct TrackedBusTicket {
+    bus_ticket: Ticket,
+    reported_postponements: u32,
+}
+static TRACKED_TICKETS: LazyLock<Mutex<HashMap<commands::CommandTicket, TrackedBusTicket>>> = LazyLock::new(Mutex::default);
+
+fn clear_tracked_tickets() {
+    let mut tracked = TRACKED_TICKETS.lock().unwrap();
+    #[cfg(feature = "dev")]
+    for (&ticket, entry) in tracked.iter() {
+        log_order(entry.bus_ticket, "revoked", entry.reported_postponements, commands::ticket_object_trace(ticket).unwrap_or_default());
+    }
+    *tracked = HashMap::new();
+}
+
+#[cfg(feature = "dev")]
+fn log_order(ticket: Ticket, status: &str, postponements: u32, trace: commands::CommandObjectTrace) {
+    log!(
+        "publication: order={} status={} postponements={} orig={:#x} incoming={:#x} exec={:#x} orig_destroyed={} incoming_destroyed={} exec_destroyed={}",
+        ticket.get(),
+        status,
+        postponements,
+        trace.orig_cmd,
+        trace.incoming_cmd,
+        trace.exec_cmd,
+        trace.orig_destroyed,
+        trace.incoming_destroyed,
+        trace.exec_destroyed
+    );
+}
+
+impl TrackedBusTicket {
+    fn update(&mut self, updates: &mut Vec<PostedTicketUpdate>, postponements: u32) {
+        if postponements > self.reported_postponements {
+            updates.push(PostedTicketUpdate::Postponed { ticket: self.bus_ticket, count: postponements - self.reported_postponements });
+            self.reported_postponements = postponements;
+        }
+    }
+}
+
+fn collect_posted_ticket_updates() -> Vec<PostedTicketUpdate> {
+    use commands::{CommandOutcome, TicketStatus as NativeStatus};
+    let mut tracked = TRACKED_TICKETS.lock().unwrap();
+    let mut updates = Vec::new();
+    let receipts = if tracked.is_empty() { Vec::new() } else { commands::take_settled_traced_receipts() };
+    for settled in receipts {
+        let receipt = settled.receipt;
+        let Some(mut entry) = tracked.remove(&receipt.ticket) else { continue };
+        entry.update(&mut updates, receipt.postponements);
+        let (outcome, _status) = match receipt.outcome {
+            CommandOutcome::Executed => (TicketOutcome::Executed, "executed"),
+            CommandOutcome::Rejected => (TicketOutcome::Rejected, "rejected"),
+            CommandOutcome::Discarded => (TicketOutcome::Discarded, "discarded"),
+            CommandOutcome::Revoked => (TicketOutcome::Revoked, "revoked"),
+        };
+        #[cfg(feature = "dev")]
+        log_order(entry.bus_ticket, _status, receipt.postponements, settled.trace);
+        updates.push(PostedTicketUpdate::Settled { ticket: entry.bus_ticket, outcome });
+    }
+    tracked.retain(|&ticket, entry| {
+        match commands::ticket_status(ticket) {
+            Some(NativeStatus::Transferred { postponements }) => entry.update(&mut updates, postponements),
+            None => {
+                #[cfg(feature = "dev")]
+                log_order(entry.bus_ticket, "revoked", entry.reported_postponements, Default::default());
+                updates.push(PostedTicketUpdate::Settled { ticket: entry.bus_ticket, outcome: TicketOutcome::Revoked });
+                return false;
+            }
+            _ => {}
+        }
+        true
+    });
+    if tracked.is_empty() && tracked.capacity() > MAX_TASK_WRITEBACKS {
+        tracked.shrink_to_fit();
+    }
+    updates
+}
+
+fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand) -> Option<commands::CommandTicket> {
+    use commands::NativeCommand;
+    let session = GameSession::from_addr(game::command_session(m, ctx).ok()?)?;
+    let player = ctx.player.seen_as();
+    let valid = |actor: Tag| actor == player && actor.normal();
+    let native = match command {
+        OrderedCommand::WarTaxes { actor, expected_raised, target_raised } if valid(actor) && expected_raised != target_raised => {
+            if game::country(m, ctx, actor).ok()?.war_taxes(m).ok()? != expected_raised {
+                return None;
+            }
+            NativeCommand::from_written(m, &economy::written_war_taxes(actor, target_raised)).ok()?
+        }
+        OrderedCommand::ColonialMaintenance { actor, permille } if valid(actor) => {
+            NativeCommand::from_written(m, &economy::written_colonial_maintenance(actor, permille.raw())).ok()?
+        }
+        OrderedCommand::RootOutCorruption { actor, permille } if valid(actor) => {
+            NativeCommand::from_written(m, &economy::written_root_out_corruption(actor, permille.raw())).ok()?
+        }
+        OrderedCommand::MissionaryMaintenance { actor, permille } if valid(actor) => {
+            NativeCommand::from_written(m, &economy::written_missionary_maintenance(actor, permille.raw())).ok()?
+        }
+        OrderedCommand::LandNavalMaintenance { actor, land_permille, naval_permille } if valid(actor) => {
+            NativeCommand::from_written(m, &economy::written_army_fleet_maintenance(actor, land_permille.raw(), naval_permille.raw())).ok()?
+        }
+        OrderedCommand::CustomButton(click) if click.from == player => NativeCommand::click_custom_button(m, &click).ok()?,
+        OrderedCommand::Written { actor, written } if actor.is_none_or(|a| a == player) => {
+            NativeCommand::from_written(m, std::str::from_utf8(written.as_bytes()).ok()?).ok()?
+        }
+        _ => return None,
+    };
+    match commands::post_session_command(m, session, native).ok()? {
+        commands::CommandSubmission::Posted(ticket) => Some(ticket),
+        _ => None,
+    }
+}
+
+fn apply_preview(m: &Memory, ctx: &game::World, preview: EconomyPreviewInput) -> bool {
+    use economy::EconomyPreviewAction as Action;
+    let from = ctx.player.seen_as();
+    let selection = CountryPageSelection { any_country_page_open: preview.any_country_page_open, selected_page: preview.selected_page };
+    let action = match preview.action {
+        EconomyPricingAction::SeedFromCountrySettings { actor } if actor == from => Action::OpenSeed,
+        EconomyPricingAction::RowRefresh { actor, sliders } if actor == from => Action::RowRefresh(sliders),
+        EconomyPricingAction::BalanceUpdate { actor, controls, sliders } if actor == from => Action::BalanceUpdate { sliders, controls },
+        EconomyPricingAction::PageRecreated => Action::PageRecreated,
+        EconomyPricingAction::VisibilityOnly => Action::SelectionOnly,
+        _ => return false,
+    };
+    if economy::apply_economy_preview(m, ctx, selection, action).is_err() {
+        return false;
+    }
+    *SELECTION.lock().unwrap() = selection;
+    true
+}
+
+fn apply_pause(m: &Memory, ctx: &game::World, op: PauseInput) {
+    use super::{presentation::SimCrossing, PRESENTATION};
+    struct PauseCrossing;
+    impl Drop for PauseCrossing {
+        fn drop(&mut self) {
+            PRESENTATION.sim_release_crossing();
+        }
+    }
+    // The native toggle writes the player name read by concurrent L1 drawing.
+    let _crossing = if matches!(op, PauseInput::SetPlayerPaused(_) | PauseInput::ResumeAll)
+        && on_sim()
+        && drawing_on()
+        && !super::sim_holds()
+        && PRESENTATION.sim_cross_presentation() == SimCrossing::Acquired
+    {
+        Some(PauseCrossing)
+    } else {
+        None
+    };
+    match op {
+        PauseInput::SetPlayerPaused(true) => {
+            let _ = game::pause_game(m, ctx);
+        }
+        PauseInput::SetPlayerPaused(false) => {
+            // Only ResumeAll may release the native window holds.
+            if let Ok(state) = game::pause_state_of(m, ctx) {
+                let _ = m.write(state + PauseState::PLAYER_PAUSED, &[0]);
+            }
+        }
+        PauseInput::ResumeAll => {
+            if game::paused(m, ctx).unwrap_or(false) {
+                if let Ok(state) = game::pause_state_of(m, ctx) {
+                    let _ = game::toggle_pause(m, state);
+                }
+            }
+        }
+        PauseInput::SetSpeed(step) => {
+            let _ = ctx.world.set_speed(m, i32::from(step.get()).clamp(0, 4));
+        }
+        PauseInput::ReleaseWindowHold(_) => {}
+    }
+}
+
+fn execute_dispatched_input(m: &Memory, expected: Viewer, item: DispatchedInput) -> OrderedInputReport {
+    use OrderedInputReport::*;
+    let ticket = item.ticket;
+    let ctx = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == expected);
+    match item.payload {
+        InputPayload::Command { command, .. } => {
+            // Only the exclusive world owner posts ordered commands. Refuse
+            // before handing one to the game if its receipt cannot be tracked.
+            if TRACKED_TICKETS.lock().unwrap().len() >= commands::MAX_TRACKED_TICKETS {
+                #[cfg(feature = "dev")]
+                log_order(ticket, "revoked", 0, Default::default());
+                return RefusedBeforePost { ticket, outcome: TicketOutcome::Revoked };
+            }
+            if let Some(cmd) = ctx.and_then(|ctx| post_command(m, &ctx, command)) {
+                TRACKED_TICKETS.lock().unwrap().insert(cmd, TrackedBusTicket { bus_ticket: ticket, reported_postponements: 0 });
+                #[cfg(feature = "dev")]
+                log_order(ticket, "posted", 0, commands::ticket_object_trace(cmd).unwrap_or_default());
+                CommandPosted { ticket, postponements: 0, settled: None }
+            } else {
+                #[cfg(feature = "dev")]
+                log_order(ticket, "rejected", 0, Default::default());
+                RefusedBeforePost { ticket, outcome: TicketOutcome::Rejected }
+            }
+        }
+        InputPayload::EconomyPreview(preview) => {
+            let ok = ctx.is_some_and(|ctx| apply_preview(m, &ctx, preview));
+            Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
+        }
+        InputPayload::Pause(op) => {
+            if let Some(ctx) = ctx {
+                apply_pause(m, &ctx, op);
+            }
+            Settled { ticket, outcome: TicketOutcome::Executed }
+        }
+        InputPayload::HoverScript(hover) => {
+            let Some(ctx) = ctx else { return Settled { ticket, outcome: TicketOutcome::Rejected } };
+            let outcome = evaluate_hover_route(m, &ctx, &hover.scope, hover.route, &hover.hit);
+            HoverEvaluated { ticket, target: hover.target, intent: hover.intent, binding: hover.binding, outcome }
+        }
+    }
+}
+
+struct WritebackSink {
+    root: Option<PublicationRoot>,
+    limit: usize,
+    entries: Vec<SimulationWriteback>,
+}
+thread_local! {
+    static SIM_WRITEBACK_SINK: RefCell<Option<WritebackSink>> = const { RefCell::new(None) };
+}
+
+fn arm_sink(root: Option<PublicationRoot>, limit: usize) {
+    SIM_WRITEBACK_SINK.replace(Some(WritebackSink { root, limit, entries: Vec::new() }));
+}
+fn take_writebacks() -> Vec<SimulationWriteback> {
+    SIM_WRITEBACK_SINK.take().map(|sink| sink.entries).unwrap_or_default()
+}
+
+fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandQuery], completion: &mut SimulationCompletion) {
+    let Ok(ctx) = game::world_context_any(m) else {
+        return;
+    };
+    let viewer = Viewer::from_player(ctx.player);
+    if WORLD_EXECUTOR.active_context().is_some_and(|active| active.viewer != viewer) {
+        let selection = *SELECTION.lock().unwrap();
+        let _ = economy::initialize_economy_inputs(m, &ctx, selection);
+        completion.switched_viewer = Some(viewer);
+    } else if let Some(mut build) = build {
+        if build.root().viewer == viewer && populate_build(&mut build, |builder| populate_publication(m, &ctx, current_sp_session(), builder, queries)).is_ok()
+        {
+            completion.build = Some(build);
+        }
+    }
+}
+
+fn ordered(
+    m: &Memory,
+    root: PublicationRoot,
+    inputs: Vec<DispatchedInput>,
+    demands: &[DemandQuery],
+    build: Option<CheckedOutBuild>,
+    limit: usize,
+) -> SimulationCompletion {
+    arm_sink(Some(root), limit);
+    let input_reports = inputs.into_iter().map(|item| execute_dispatched_input(m, root.viewer, item)).collect();
+    let mut completion = SimulationCompletion { input_reports, ..Default::default() };
+    capture(m, build, demands, &mut completion);
+    completion.writebacks = take_writebacks();
+    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    completion
+}
+
+fn commands_batch(m: &Memory, session: Session, demands: &[DemandQuery], build: Option<CheckedOutBuild>, max_writebacks: usize) -> SimulationCompletion {
+    #[cfg(feature = "dev")]
+    super::display_test::hold();
+    arm_sink(build.as_ref().map(CheckedOutBuild::root), max_writebacks);
+    run_session_update(m, session);
+    let mut completion = SimulationCompletion { posted_updates: collect_posted_ticket_updates(), ..Default::default() };
+    capture(m, build, demands, &mut completion);
+    completion.writebacks = take_writebacks();
+    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    completion
+}
+
+pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion {
+    match work {
+        SimulationWork::PureDemand(PureDemandTask { build, queries }) => {
+            let mut completion = SimulationCompletion::default();
+            capture(m, Some(build), &queries, &mut completion);
+            completion
+        }
+        SimulationWork::OrderedInputs(OrderedBatchTask { inputs, demands, build, max_writebacks }) => {
+            ordered(m, build.root(), inputs, &demands, Some(build), max_writebacks)
+        }
+        SimulationWork::TimeStep(TimeStepTask { session, demands, build, max_writebacks }) => commands_batch(m, session, &demands, Some(build), max_writebacks),
+        SimulationWork::Commands(CommandsTask { session, demands, build, max_writebacks }) => commands_batch(m, session, &demands, build, max_writebacks),
+        SimulationWork::Save(save) => {
+            #[cfg(feature = "dev")]
+            super::display_test::hold_save();
+            save();
+            STATS.async_saves.fetch_add(1, Ordering::Relaxed);
+            SimulationCompletion::default()
+        }
+    }
+}
+
+pub fn flush_before_untracked_session_post(m: &Memory, _target_addr: usize) {
+    if on_main() && drawing_on() {
+        flush_ordered_inputs_under_normal(m);
+    }
+}
+
+pub(super) fn flush_ordered_inputs_under_normal(m: &Memory) {
+    let Some(id) = WORLD_EXECUTOR.active_normal_lease_id() else { return };
+    let mut remaining = WORLD_EXECUTOR.pending_input_count();
+    while remaining > 0 {
+        let Some(prefix) = WORLD_EXECUTOR.checkout_normal_ordered_prefix(id) else { break };
+        remaining = remaining.saturating_sub(prefix.inputs.len());
+        let completion = ordered(m, prefix.root, prefix.inputs, &prefix.demands, prefix.build, MAX_TASK_WRITEBACKS);
+        WORLD_EXECUTOR.complete_normal_ordered_prefix(id, completion);
+    }
+}
+
+pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
+    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    let Some(ctx) = WORLD_EXECUTOR.active_context() else { return };
+    let updates = collect_posted_ticket_updates();
+    let state_seq = eu4_harmony_core_native::speed_up::world_state_seq();
+    let external_mutation = LAST_WORLD_STATE_SEQ.swap(state_seq, Ordering::AcqRel) != state_seq;
+    if advanced || !updates.is_empty() || external_mutation {
+        WORLD_EXECUTOR.note_world_dirty(ctx.revision.next());
+    }
+    for update in updates {
+        match update {
+            PostedTicketUpdate::Settled { ticket, outcome } => {
+                WORLD_EXECUTOR.settle_posted_ticket(ticket, outcome);
+            }
+            PostedTicketUpdate::Postponed { ticket, count } => {
+                for _ in 0..count {
+                    WORLD_EXECUTOR.note_posted_ticket_postponed(ticket);
+                }
+            }
+        }
+    }
+    on_country_in_view_changed(m);
+}
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::keep(0x814e40, "41 8b 8d 08 11 00 00", "read active country page index").uses(&[IDLER_SELECTED_COUNTRY_PAGE]),
+        Point::keep(0x5d9927, "48 8b 98 10 11 00 00 48 8b 80 18 11 00 00", "read country page vector bounds")
+            .uses(&[IDLER_COUNTRY_PAGE_VEC_BEGIN, IDLER_COUNTRY_PAGE_VEC_END]),
+        Point::keep(0x8208e0, "48 8b 01 ff 50 40", "check country page open virtual slot").uses(&[COUNTRY_PAGE_OPEN_SLOT]),
+        Point::keep(0x5d988a, "48 8b 41 50", "read spending command country tag").uses(&[CMD_TAG]),
+        Point::keep(0x5d98a7, "8b 47 58 4a 8b 0c c2 8b 57 5c", "read army and fleet maintenance command permilles").uses(&[CMD_PERMILLE, CMD_NAVAL_PERMILLE]),
+        Point::keep(0x5dc007, "89 91 d4 0e 00 00", "store root-out-corruption spending setting").uses(&[COUNTRY_CORRUPTION_SPENDING]),
+        Point::mid_hook(0x5d9920, "48 8b 81 00 1e 00 00", "intercept army and fleet maintenance scrollbar writeback", &WRITEBACK_LAND_NAVAL_HOOK)
+            .uses(&[World::MAP_MANAGER]),
+        Point::keep(0x5d99e1, "48 8b 5c 24 30 48 83 c4 20 5f c3", "army and fleet maintenance command epilogue"),
+        Point::mid_hook(0x5d9d94, "48 8b 81 00 1e 00 00", "intercept colonial maintenance scrollbar writeback", &WRITEBACK_COLONIAL_HOOK)
+            .uses(&[World::MAP_MANAGER]),
+        Point::keep(0x5d9e20, "c3", "colonial maintenance command epilogue"),
+        Point::mid_hook(0x5da164, "48 8b 81 00 1e 00 00", "intercept missionary maintenance scrollbar writeback", &WRITEBACK_MISSIONARY_HOOK)
+            .uses(&[World::MAP_MANAGER]),
+        Point::keep(0x5da1f0, "c3", "missionary maintenance command epilogue"),
+        Point::mid_hook(0x5dc014, "48 8b 81 00 1e 00 00", "intercept root-out-corruption scrollbar writeback", &WRITEBACK_CORRUPTION_HOOK)
+            .uses(&[World::MAP_MANAGER]),
+        Point::keep(0x5dc0a0, "c3", "root-out-corruption command epilogue"),
+    ]
+}
+
+enum Spending {
+    LandNaval,
+    Colonial,
+    Missionary,
+    RootOutCorruption,
+}
+
+fn writeback(m: &Memory, world: usize, cmd: usize, kind: Spending) -> Option<()> {
+    let actor = game::player::read(m, World::from_addr(world)?).ok()?.seen_as();
+    let tag = Tag(m.u64(cmd + CMD_TAG).ok()?);
+    if tag.index() != actor.index() {
+        return None;
+    }
+    let permille = Permille::new(m.i32(cmd + CMD_PERMILLE).ok()?);
+    let value = match kind {
+        Spending::LandNaval => EconomySliderWriteback::LandNaval { actor, land: permille, naval: Permille::new(m.i32(cmd + CMD_NAVAL_PERMILLE).ok()?) },
+        Spending::Colonial => EconomySliderWriteback::Colonial { actor, permille },
+        Spending::Missionary => EconomySliderWriteback::Missionary { actor, permille },
+        Spending::RootOutCorruption => EconomySliderWriteback::RootOutCorruption { actor, permille },
+    };
+    SIM_WRITEBACK_SINK.with_borrow_mut(|slot| {
+        let sink = slot.as_mut()?;
+        if sink.entries.len() >= sink.limit {
+            return None;
+        }
+        sink.entries.push(SimulationWriteback { root: sink.root, kind: WritebackKind::EconomySliders(value) });
+        Some(())
+    })
+}
+
+mid_hook! {
+    WRITEBACK_LAND_NAVAL_HOOK(ctx) -> Native = 0x5d9927, Skip = 0x5d99e1 => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        if on_sim() {
+            let _ = writeback(&m, ctx.rcx, ctx.rdi, Spending::LandNaval);
+            Exit::Skip
+        } else {
+            ctx.rax = m.ptr(ctx.rcx + World::MAP_MANAGER).unwrap_or(0);
+            Exit::Native
+        }
+    }
+}
+
+mid_hook! {
+    WRITEBACK_COLONIAL_HOOK(ctx) -> Native = 0x5d9d9b, Skip = 0x5d9e20 => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        if on_sim() {
+            let _ = writeback(&m, ctx.rcx, ctx.r9, Spending::Colonial);
+            Exit::Skip
+        } else {
+            ctx.rax = m.ptr(ctx.rcx + World::MAP_MANAGER).unwrap_or(0);
+            Exit::Native
+        }
+    }
+}
+
+mid_hook! {
+    WRITEBACK_MISSIONARY_HOOK(ctx) -> Native = 0x5da16b, Skip = 0x5da1f0 => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        if on_sim() {
+            let _ = writeback(&m, ctx.rcx, ctx.r9, Spending::Missionary);
+            Exit::Skip
+        } else {
+            ctx.rax = m.ptr(ctx.rcx + World::MAP_MANAGER).unwrap_or(0);
+            Exit::Native
+        }
+    }
+}
+
+mid_hook! {
+    WRITEBACK_CORRUPTION_HOOK(ctx) -> Native = 0x5dc01b, Skip = 0x5dc0a0 => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        if on_sim() {
+            let _ = writeback(&m, ctx.rcx, ctx.r9, Spending::RootOutCorruption);
+            Exit::Skip
+        } else {
+            ctx.rax = m.ptr(ctx.rcx + World::MAP_MANAGER).unwrap_or(0);
+            Exit::Native
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn time_step_and_spending_points_bind_the_fields_they_read() {
+        use eu4_harmony_core_native::points::Place;
+        let declared = super::super::tests::declared();
+        let check = |rva, fields: &[usize]| {
+            let point = declared.iter().find(|p| matches!(p.place, Place::Rva(at) if at == rva)).unwrap();
+            assert_eq!(point.uses, fields, "missing field at {rva:#x}");
+        };
+        check(0x815306, &[super::super::IDLER_FRAME_INTERVAL]);
+        check(0x814e40, &[IDLER_SELECTED_COUNTRY_PAGE]);
+        check(0x5d9927, &[IDLER_COUNTRY_PAGE_VEC_BEGIN, IDLER_COUNTRY_PAGE_VEC_END]);
+        check(0x8208e0, &[COUNTRY_PAGE_OPEN_SLOT]);
+        check(0x5d988a, &[CMD_TAG]);
+        check(0x5d98a7, &[CMD_PERMILLE, CMD_NAVAL_PERMILLE]);
+    }
+
+    #[test]
+    fn clearing_player_pause_preserves_native_window_holds_until_resume_all() {
+        use eu4_harmony_core_native::objects::InGameIdler;
+        use std::sync::atomic::AtomicUsize;
+        static TOGGLES: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn paused(_: usize) -> usize {
+            1
+        }
+        extern "C" fn toggle(_: usize) -> usize {
+            TOGGLES.fetch_add(1, Ordering::Relaxed);
+            0
+        }
+
+        let image = Image::new();
+        image.function(game::IS_PAUSED.rva(), paused as *const ()).function(game::TOGGLE_PAUSE.rva(), toggle as *const ());
+        let m = image.memory();
+        let manager = Object::new(InGameIdler::PAUSE + 8).u64(0, m.at(MAP_MANAGER) as u64);
+        let state =
+            Object::new(PauseState::MANAGER + 8).vector(0, &[0x1234, 0x5678]).u8(PauseState::PLAYER_PAUSED, 1).u64(PauseState::MANAGER, manager.at() as u64);
+        manager.set(InGameIdler::PAUSE, &state.at().to_le_bytes());
+        let world = Object::new(World::MAP_MANAGER + 8).u64(World::MAP_MANAGER, manager.at() as u64);
+        let countries = Object::new(8);
+        let ctx = game::World {
+            world: World::from_addr(world.at()).unwrap(),
+            date: 0,
+            countries: game::CountryTable::from_addr(countries.at()).unwrap(),
+            player: game::player::Player::Plays(Tag(0x0100_0001_0041_5246)),
+        };
+        let holds = || [0, 8, 16].map(|offset| m.ptr(state.at() + offset).unwrap());
+        let before = holds();
+        assert!(before[0] < before[1]);
+        apply_pause(m, &ctx, PauseInput::SetPlayerPaused(false));
+        assert_eq!(m.u8(state.at() + PauseState::PLAYER_PAUSED).unwrap(), 0);
+        assert_eq!(holds(), before);
+        assert_eq!(TOGGLES.load(Ordering::Relaxed), 0);
+        apply_pause(m, &ctx, PauseInput::ResumeAll);
+        assert_eq!(TOGGLES.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn clearing_tracked_tickets_releases_all_buckets() {
+        TRACKED_TICKETS.lock().unwrap().reserve(commands::MAX_TRACKED_TICKETS);
+        assert!(TRACKED_TICKETS.lock().unwrap().capacity() > MAX_TASK_WRITEBACKS);
+        assert!(collect_posted_ticket_updates().is_empty());
+        assert_eq!(TRACKED_TICKETS.lock().unwrap().capacity(), 0);
+        TRACKED_TICKETS.lock().unwrap().reserve(1);
+        assert!(TRACKED_TICKETS.lock().unwrap().capacity() > 0);
+        clear_tracked_tickets();
+        assert_eq!(TRACKED_TICKETS.lock().unwrap().capacity(), 0);
+    }
+
+    #[cfg(feature = "dev")]
+    #[test]
+    fn reference_drain_reports_expense_observations_and_capture_peaks_reset_together() {
+        let counts = economy::ExpenseHookCounts { observations: 1, ..Default::default() };
+        assert!(should_log_summary(DeferredCleanup::Drain, false, counts));
+        assert!(!should_log_summary(DeferredCleanup::Drain, false, Default::default()));
+        assert!(should_log_summary(DeferredCleanup::Drain, true, Default::default()));
+        assert!(should_log_summary(DeferredCleanup::Discard, false, Default::default()));
+        assert!(!should_log_summary(DeferredCleanup::Keep, true, counts));
+        let stats = CaptureStats::default();
+        stats.record(Duration::from_micros(17), 80);
+        stats.record(Duration::from_micros(3), 99);
+        assert_eq!(stats.captures.load(Ordering::Relaxed), 2);
+        assert_eq!(stats.capture_us.load(Ordering::Relaxed), 17);
+        assert_eq!(stats.capture_bytes.load(Ordering::Relaxed), 99);
+        stats.reset();
+        assert_eq!(stats.captures.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.capture_us.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.capture_bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn spending_uses_the_country_in_view_and_keeps_original_values_in_sequence() {
+        let image = Image::new();
+        let m = image.memory();
+        let actor = Tag(0x0100_0001_0041_5246);
+        let world = Object::new(World::IN_VIEW + 8).u64(World::PLAYER, 0x0107_0384_0030_304f).u64(World::IN_VIEW, actor.0);
+        let cmd = Object::new(0x60).u64(CMD_TAG, 0x0100_0002_0042_4148).i32(CMD_PERMILLE, -5).i32(CMD_NAVAL_PERMILLE, 1042);
+        arm_sink(None, 4);
+        assert!(writeback(m, world.at(), cmd.at(), Spending::Colonial).is_none());
+        cmd.set(CMD_TAG, &actor.0.to_le_bytes());
+        for kind in [Spending::Colonial, Spending::RootOutCorruption, Spending::Missionary, Spending::LandNaval] {
+            writeback(m, world.at(), cmd.at(), kind).unwrap();
+        }
+        let permille = Permille::new(-5);
+        let expected = [
+            EconomySliderWriteback::Colonial { actor, permille },
+            EconomySliderWriteback::RootOutCorruption { actor, permille },
+            EconomySliderWriteback::Missionary { actor, permille },
+            EconomySliderWriteback::LandNaval { actor, land: permille, naval: Permille::new(1042) },
+        ];
+        assert!(take_writebacks().into_iter().map(|w| w.kind).eq(expected.map(WritebackKind::EconomySliders)));
+        assert!(take_writebacks().is_empty());
+    }
+
+    #[test]
+    fn country_page_selection_checks_visibility_and_bounds_the_page_vector() {
+        extern "C" fn open(_: usize) -> usize {
+            1
+        }
+        let image = Image::new();
+        let m = image.memory();
+        let page = Object::new(8).points_to(0, Object::new(0x48).u64(COUNTRY_PAGE_OPEN_SLOT, open as *const () as usize as u64));
+        let mut pages = vec![0; CountryPageIndex::COUNT + 1];
+        pages[CountryPageIndex::COUNT] = page.at() as u64;
+        let idler = Object::new(IDLER_COUNTRY_PAGE_VEC_END + 8).vector(IDLER_COUNTRY_PAGE_VEC_BEGIN, &pages);
+        assert_eq!(sample_country_page_selection(m, 0), CountryPageSelection::CLOSED);
+        assert_eq!(sample_country_page_selection(m, idler.at()), CountryPageSelection::CLOSED);
+        pages[2] = page.at() as u64;
+        let idler = Object::new(IDLER_COUNTRY_PAGE_VEC_END + 8).vector(IDLER_COUNTRY_PAGE_VEC_BEGIN, &pages);
+        assert_eq!(sample_country_page_selection(m, idler.at()), CountryPageSelection::OPEN_ECONOMY);
+        idler.set(IDLER_SELECTED_COUNTRY_PAGE, &(-1i32).to_le_bytes());
+        assert_eq!(sample_country_page_selection(m, idler.at()), CountryPageSelection { any_country_page_open: true, selected_page: None });
+    }
+}

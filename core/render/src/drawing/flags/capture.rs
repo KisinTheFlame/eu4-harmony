@@ -3,26 +3,17 @@
 //! No country, province, texture or color pointer survives capture.
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::{
-    campaign::{globals::WORLD, Tag},
-    Country, CountryManager, Province, World,
+use eu4_harmony_core_native::objects::{Country, CountryManager, Province, World};
+use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_world::flags::{
+    ShieldFlagColor, ALTERNATE, COLOR_INDICES, FORCE_CUSTOM, GOVERNMENT_FLAG, GOVERNMENT_STATE, PALETTE, RELATED, SPECIAL_FLAG, USUAL, WORLD_OPTIONS,
 };
-use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_world::Tag;
 
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
 
-const GOVERNMENT_FLAG: GameFunction<1> = GameFunction::at(0x3c8bd0);
-const SPECIAL_FLAG: GameFunction<1> = GameFunction::at(0x3e6c50);
-const PALETTE: GameFunction<2> = GameFunction::at(0x452020);
-const GOVERNMENT_STATE: usize = 0x1420;
-const WORLD_OPTIONS: usize = 0x2150;
-const RELATED: usize = 0xbc0;
-const FORCE_CUSTOM: usize = 0x2648;
-const USUAL: usize = 0x2560;
-const ALTERNATE: usize = 0x2598;
-const COLOR_INDICES: usize = 0x20;
 const BUCKETS: usize = 64;
 const BUCKET: usize = 0x18;
 const TAGS: usize = 0x148;
@@ -32,11 +23,6 @@ const MISSING: Tag = Tag(0x002d_2d2d);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(GOVERNMENT_FLAG, "40 53 48 83 ec 20 48 8b 99 20 14 00 00", "government flag variant").uses(&[GOVERNMENT_STATE]),
-        Point::keep(SPECIAL_FLAG, "80 b9 70 28 00 00 00 74 09 83 b9 60 26 00 00 00 7f 4c", "custom country flag predicate"),
-        Point::keep(0x3e6c62, "48 8b 05 0f 92 f5 01 48 8b 90 50 21 00 00 83 7a 40 00", "world setting in flag selection").uses(&[WORLD, WORLD_OPTIONS]),
-        Point::keep(PALETTE, "48 89 5c 24 10 48 89 6c 24 18 48 89 7c 24 20 41 56 48 83 ec 20", "resolve a custom flag palette color"),
-        Point::keep(0x452061, "48 8b 45 20 48 89 74 24 30 48 8b 35 97 b8 ee 01 8b 1c 98", "flag color indices").uses(&[COLOR_INDICES]),
         Point::keep(0x2861a4, "25 3f 00 00 80", "country tag hash mask"),
         Point::keep(0x2861bb, "48 8d 0c 40 4d 8d 3c ca 4d 63 b7 54 01 00 00", "country tag bucket count").uses(&[COUNT]),
         Point::keep(0x2861d1, "49 8b 87 48 01 00 00 41 b8 03 00 00 00 48 8b 0c d8", "case sensitive three-byte tag search").uses(&[TAGS]),
@@ -63,13 +49,6 @@ pub(super) fn points() -> Vec<Point> {
             "colonial capital, region and original tint",
         )
         .uses(&[Country::CAPITAL, Province::COLONIAL_REGION, 0x10, 0x38]),
-        Point::keep(0x10b5252, "ba 98 25 00 00 84 c0 b9 60 25 00 00 0f 45 ca ba 02 00 00 00", "choose either custom flag record").uses(&[ALTERNATE, USUAL]),
-        Point::keep(
-            0x10b52e5,
-            "41 8b 46 08 89 87 58 02 00 00 41 0f 10 46 10 0f 11 87 60 02 00 00 41 0f b6 46 20 88 87 70 02 00 00",
-            "copy a complete flag color to a shield",
-        )
-        .uses(&[8, 0x10, 0x20]),
     ]
 }
 
@@ -87,11 +66,8 @@ pub(super) struct Color {
 
 impl Color {
     fn read(m: &Memory, addr: usize) -> Result<Self> {
-        let mut color = Self { kind: m.u32(addr + 8)?, white: m.u8(addr + 0x20)?, ..Default::default() };
-        for (i, bits) in color.rgba.iter_mut().enumerate() {
-            *bits = m.u32(addr + 0x10 + i * 4)?;
-        }
-        Ok(color)
+        let ShieldFlagColor { kind, rgba, white } = ShieldFlagColor::read(m, addr)?;
+        Ok(Self { kind, rgba, white, ..Default::default() })
     }
 }
 
@@ -203,7 +179,7 @@ impl Values {
         let addr = country.addr();
         let forced = m.u8(addr + FORCE_CUSTOM)? != 0;
         // The no-government lookup has a shared native fallback. Consult
-        // it once for the entire capture, and only in a live campaign.
+        // it once for the entire capture, and only in a live session.
         let missing = m.ptr(addr + GOVERNMENT_STATE)? == 0;
         let government = match (missing, *no_government) {
             (true, Some(value)) => value,

@@ -219,7 +219,7 @@ impl GameCursor {
 
 /// The cursor in the window's client area (`ScreenToClient`), or the virtual
 /// cursor remote control holds: matches Win32 `WM_MOUSEMOVE` `lParam`
-/// coordinates for L1/L2 input pacing.
+/// coordinates for L1 input pacing.
 pub fn client_cursor_now() -> Option<ClientCursor> {
     let cursor = state().cursor;
     cursor.or_else(window::client_cursor)

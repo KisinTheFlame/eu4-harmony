@@ -1,9 +1,27 @@
 use super::*;
-use crate::drawing::presentation::SimCrossing;
+use crate::drawing::presentation::{Presentation, SimCrossing};
+use crate::drawing::publication::{
+    ContentKey, CountryPageIndex, CountrySummary, CustomControlKind, CustomWindowGate, DemandKey, DemandScope, DemandUnavailable, DirtyDomainFlags,
+    EconomyControlSlots, EconomyPreviewInput, EconomyPricingAction, EconomySliderWriteback, EconomySliders, GameText, HeldModifiers, HoverContent, HoverFlags,
+    HoverHitTarget, HoverRoute, InputSerial, InvalidationKind, NamedButtonEval, NamedIconEval, NamedTextBoxEval, OrderedCommand, OrderedHoverInput, Permille,
+    ProvinceId, ProvinceStateFlags, ProvinceSummary, ProvinceVisibility, PublicationEvent, PublishedPlayerState, PublishedTime, PureOperation, QuestionId,
+    ReceiptTransition, ResolvedDemand, ResolvedHoverEvent, RuleAnswer, ScriptedButtonAppearance, ScriptedButtonEval, ScriptedChildWindowEval,
+    ScriptedChildWindowSpec, ScriptedControlName, ScriptedControlRef, ScriptedHostScope, ScriptedIconEval, ScriptedNameError, ScriptedProvince,
+    ScriptedTextBoxEval, ScriptedWindowTreeEval, ScriptedWindowTreeSpec, SelectionTarget, SessionDate, ShieldVisual, SpriteFrame, TargetRelationsSnapshot,
+    TicketDelivery, WarTaxesSnapshot, WritebackKind, MAX_CONTENT_KEY_BYTES, MAX_DEMAND_ENTRIES, MAX_GAME_TEXT_BYTES, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS,
+    MAX_PUBLICATION_SLOTS, MAX_PUBLICATION_VARIABLE_BYTES, MAX_SCRIPTED_GUI_CONTROLS, MAX_SCRIPTED_GUI_DEPTH, MAX_TASK_WRITEBACKS, MAX_TRACKED_TICKETS,
+};
+use eu4_harmony_core_native::objects::campaign::Tag;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Barrier};
 use std::thread;
+use std::{sync::atomic::AtomicBool, time::Duration};
 
 const SESSION: Session = Session { world: 1, session: 2 };
+const FRA: Tag = Tag(0x0100_0001_0041_5246);
+const HAB: Tag = Tag(0x0100_0002_0042_4148);
+const OBSERVE_SENDER: Tag = Tag(0x0107_0384_0030_304f);
+const TUR: Tag = Tag(0x0100_0003_0052_5554);
 
 fn assert_ready(executor: &Executor, ready: bool) {
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -16,292 +34,22 @@ fn assert_ready(executor: &Executor, ready: bool) {
     }
 }
 
-#[test]
-fn a_quick_batch_wakes_the_main_thread_even_before_the_first_wait() {
-    let world = Executor::new();
-    assert!(world.main_owns());
-    assert_eq!(world.pending_progress_event(), 0);
-    assert!(world.submit_commands(SESSION));
-    assert!(!world.main_owns());
-    world.complete(world.receive().unwrap().request);
-    assert!(!world.main_owns());
-    let ready = world.pending_progress_event();
-    assert_ne!(ready, 0);
-    assert_ready(&world, true);
-    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
-    assert!(world.main_owns());
-    assert_eq!(world.pending_progress_event(), 0);
-    assert!(world.submit_commands(SESSION));
-    assert_eq!(world.pending_progress_event(), ready);
-    let batch = world.receive().unwrap().request;
-    assert_eq!(world.pending_progress_event(), ready);
-    assert_ready(&world, false);
-    world.complete(batch);
-    world.drain(true, true, true);
-    assert!(!world.main_owns());
-    assert_eq!(world.pending_progress_event(), 0);
+fn sample_hover_content(label: &[u8]) -> HoverContent {
+    HoverContent { main: GameText::from_bytes(label).unwrap(), delayed: GameText::from_bytes(b"delayed").unwrap(), flags: HoverFlags::from_bytes([1, 0, 0, 1]) }
 }
 
-#[test]
-fn autosave_runs_once_on_handoff_inline_or_rejection() {
-    let main = thread::current().id();
-    for (dispatch, reject) in [(true, false), (false, false), (true, true)] {
-        let world = Executor::new();
-        if reject {
-            // Leave a receipt outstanding so the executor cannot accept work.
-            assert!(world.submit_commands(SESSION));
-            world.complete(world.receive().unwrap().request);
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        world.run_autosave(Box::new(move || tx.send(thread::current().id()).unwrap()), dispatch);
-        if dispatch && !reject {
-            assert!(rx.try_recv().is_err());
-            thread::scope(|scope| {
-                scope.spawn(|| {
-                    let dispatch = world.receive().unwrap();
-                    let Work::Save(save) = dispatch.work else { panic!("expected a save") };
-                    save();
-                    world.complete(dispatch.request);
-                });
-                world.drain(true, false, false);
-                assert_ne!(rx.try_recv().unwrap(), main);
-            });
-        } else {
-            assert_eq!(rx.try_recv().unwrap(), main);
-        }
-        assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
-        assert_eq!(world.poll(false), Access::Normal(reject.then_some(SESSION)));
-    }
+fn sample_hover_hit(button_name: &str) -> HoverHitTarget {
+    HoverHitTarget::ScriptedControl(ScriptedControlRef { kind: CustomControlKind::Button, name: ContentKey::new(button_name).unwrap() })
 }
 
-#[test]
-fn an_uninterrupted_batch_acknowledges_once_and_never_overwrites_a_completion() {
-    let world = Executor::new();
-    assert!(world.can_pace_idle());
-    assert_eq!(world.poll(false), Access::Normal(None));
-    assert!(world.submit_commands(SESSION));
-    assert!(!world.can_pace_idle());
-    assert_ready(&world, false);
-    assert!(world.can_lend());
-    assert!(world.submit(Work::Save(Box::new(|| {}))).is_err());
-    let request = world.receive().unwrap().request;
-    world.request_input();
-    assert!(world.pending_input());
-    for _ in 0..8 {
-        assert_eq!(world.poll(false), Access::Display);
-        assert!(!world.pending_input());
-        assert!(world.requested.load(Ordering::Acquire));
-    }
-    world.complete(request);
-    assert_ready(&world, true);
-    assert!(!world.can_pace_idle());
-    assert!(world.submit(Work::Save(Box::new(|| {}))).is_err());
-    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
-    assert!(world.can_pace_idle());
-    assert_eq!(world.poll(false), Access::Normal(None));
-    assert_eq!(world.take_yield_stats(), (0, Duration::ZERO));
-    world.run_autosave(Box::new(|| {}), true);
-    world.request_input();
-    assert_eq!(world.poll(true), Access::Display);
-    assert!(!world.can_lend());
-    assert!(!world.requested.load(Ordering::Acquire));
-    let save = world.receive().unwrap().request;
-    assert_ne!(save.number, request.number);
-    world.complete(save);
-    assert_eq!(world.poll(false), Access::Normal(None));
-    world.drain(true, true, true);
-    assert!(world.receive().is_none());
-    assert!(!world.submit_commands(SESSION));
-    assert_eq!(world.poll(false), Access::Unavailable);
-}
-
-#[test]
-fn input_survives_a_save_and_the_command_only_turn_until_the_first_checkpoint() {
-    let world = Executor::new();
-    let pres = Presentation::new();
-    world.run_autosave(Box::new(|| {}), true);
-    world.request_input();
-    assert_eq!(world.poll(false), Access::Display);
-    let save = world.receive().unwrap().request;
-    for _ in 0..4 {
-        assert_eq!(world.poll(true), Access::Display);
-        assert!(!world.pending_input(), "a save cannot interrupt the display wait for a loan");
-        assert!(!world.requested.load(Ordering::Acquire));
-        assert_ready(&world, false);
-    }
-    world.complete(save);
-
-    // The queued tick goes first. No native frame or second poll in between.
-    assert_eq!(world.poll(false), Access::Normal(None));
-    assert!(world.submit_commands(SESSION));
-    assert!(world.requested.load(Ordering::Acquire));
-    assert!(!world.pending_input(), "the worker already knows about this request");
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let batch = world.receive().unwrap().request;
-            pres.enter_simulation();
-            world.checkpoint(&pres);
-            pres.leave_simulation();
-            world.complete(batch);
-        });
-        assert_ready(&world, true);
-        assert!(!world.can_pace_idle());
-        assert_ne!(world.pending_progress_event(), 0);
-        assert!(!world.main_owns());
-        let Access::Interface(loan) = world.poll(false) else { panic!("missed the first checkpoint") };
-        assert!(world.main_owns());
-        assert_eq!(world.pending_progress_event(), 0);
-        assert!(!world.can_pace_idle());
-        world.begin_input_pass();
-        world.return_loan(loan);
-        assert!(!world.main_owns());
-    });
-    assert_eq!(world.take_yield_stats().0, 1);
-    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
-    assert!(world.submit_commands(SESSION));
-    assert_eq!(world.poll(false), Access::Display);
-    assert!(!world.requested.load(Ordering::Acquire));
-}
-
-#[test]
-fn a_display_request_arms_the_next_checkpoint_without_another_os_poll() {
-    let world = Executor::new();
-    let pres = Presentation::new();
-    assert!(world.submit_commands(SESSION));
-    let request = world.receive().unwrap().request;
-    assert_eq!(world.poll(false), Access::Display);
-    #[cfg(feature = "dev")]
-    let before = world.running_batch().unwrap();
-    world.request_from_display();
-    assert!(world.requested.load(Ordering::Acquire));
-    assert!(!world.pending_input());
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            pres.enter_simulation();
-            world.checkpoint(&pres);
-            pres.leave_simulation();
-        });
-        assert_ready(&world, true);
-        let Access::Interface(loan) = world.poll(false) else { panic!("missing loan") };
-        #[cfg(feature = "dev")]
-        assert!(world.running_batch().is_none());
-        world.begin_input_pass();
-        world.return_loan(loan);
-    });
-    #[cfg(feature = "dev")]
-    assert_ne!(before, world.running_batch().unwrap());
-    world.complete(request);
-    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
-}
-
-#[test]
-#[cfg(feature = "dev")]
-fn a_save_hold_and_the_next_command_hold_identify_different_requests() {
-    let world = Executor::new();
-    world.run_autosave(Box::new(|| {}), true);
-    assert_eq!(world.running_request(true), None);
-    let save = world.receive().unwrap().request;
-    assert_eq!(world.running_request(true), Some(save.number));
-    assert_eq!(world.running_batch(), None);
-    world.complete(save);
-    assert_eq!(world.running_request(true), None);
-    assert_eq!(world.poll(false), Access::Normal(None));
-    assert!(world.submit_commands(SESSION));
-    let batch = world.receive().unwrap().request;
-    assert_ne!(save.number, batch.number);
-    assert_eq!(world.running_batch(), Some(batch.number));
-    assert_eq!(world.running_request(true), None);
-    world.complete(batch);
-}
-
-#[test]
-fn a_normal_input_pass_after_a_save_leaves_no_loan_for_the_next_batch() {
-    let world = Executor::new();
-    world.run_autosave(Box::new(|| {}), true);
-    let save = world.receive().unwrap().request;
-    world.request_input();
-    world.complete(save);
-    assert_eq!(world.poll(false), Access::Normal(None));
-    world.begin_input_pass();
-    assert!(world.submit_commands(SESSION));
-    assert_eq!(world.poll(false), Access::Display);
-    assert!(!world.requested.load(Ordering::Acquire));
-}
-
-#[test]
-fn input_during_an_interface_pass_gets_a_distinct_loan() {
-    let world = Executor::new();
-    let pres = Presentation::new();
-    let next = Barrier::new(2);
-    assert!(world.submit_commands(SESSION));
-    world.request_input();
-    assert_eq!(world.poll(false), Access::Display);
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let r = world.receive().unwrap().request;
-            pres.enter_simulation();
-            assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
-            world.checkpoint(&pres);
-            assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
-            next.wait();
-            world.checkpoint(&pres);
-            assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
-            pres.leave_simulation();
-            world.complete(r);
-        });
-        assert_ready(&world, true);
-        let Access::Interface(first) = world.poll(false) else { panic!("missing first loan") };
-        assert!(!pres.is_sim_running());
-        assert_eq!(pres.sim_cross_presentation(), SimCrossing::NotInJob);
-        assert!(!pres.sim_holds_presentation());
-        assert!(pres.try_present().is_some());
-        assert_eq!(world.poll(false), Access::Unavailable);
-        world.begin_input_pass();
-        world.request_input();
-        assert_eq!(world.poll(false), Access::Unavailable);
-        world.return_loan(first);
-        assert_ready(&world, false);
-        assert_eq!(world.poll(false), Access::Display);
-        next.wait();
-        assert_ready(&world, true);
-        let Access::Interface(second) = world.poll(false) else { panic!("missing second loan") };
-        assert_ne!(first, second);
-        world.return_loan(first);
-        assert_eq!(world.poll(false), Access::Unavailable);
-        world.return_loan(second);
-    });
-    assert_ready(&world, true);
-    assert_eq!(world.take_yield_stats().0, 2);
-    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
-}
-
-#[test]
-fn reset_load_and_stop_recall_offered_or_borrowed_worlds() {
-    for borrowed in [true, false] {
-        for (reset, stop) in [(false, false), (true, false), (true, true)] {
-            let world = Executor::new();
-            let pres = Presentation::new();
-            assert!(world.submit_commands(SESSION));
-            assert_eq!(world.poll(true), Access::Display);
-            thread::scope(|scope| {
-                scope.spawn(|| {
-                    let r = world.receive().unwrap().request;
-                    pres.enter_simulation();
-                    world.checkpoint(&pres);
-                    assert!(pres.is_sim_running());
-                    pres.leave_simulation();
-                    world.complete(r);
-                });
-                assert_ready(&world, true);
-                if borrowed {
-                    assert!(matches!(world.poll(false), Access::Interface(_)));
-                }
-                world.drain(true, reset, stop);
-            });
-            assert_ready(&world, true);
-            let expected = if stop { Access::Unavailable } else { Access::Normal((!reset).then_some(SESSION)) };
-            assert_eq!(world.poll(false), expected);
-        }
+fn sample_war_taxes(actor: Tag, raised: bool) -> WarTaxesSnapshot {
+    WarTaxesSnapshot {
+        actor,
+        raised,
+        frame: SpriteFrame::new(1 + i32::from(raised)),
+        eligible: true,
+        main_tooltip: GameText::from_bytes(b"Raise War Taxes").unwrap(),
+        delayed_tooltip: GameText::from_bytes(b"Costs 50 Military Power.").unwrap(),
     }
 }
 
@@ -311,23 +59,20 @@ fn draining_world_services_synchronous_device_messages_but_preserves_posted_inpu
     use windows_sys::core::w;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    // A message-only window gives the test its own Win32 queue and needs
-    // neither an interactive desktop nor the game's window procedure.
     let hwnd = unsafe { CreateWindowExW(0, w!("STATIC"), w!("test"), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null_mut()) };
     assert!(!hwnd.is_null());
     assert_ne!(unsafe { PostMessageW(hwnd, WM_KEYDOWN, 65, 0) }, 0);
     let world = Executor::new();
-    assert!(world.submit_commands(SESSION));
+    let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+    lease.handoff_commands(SESSION).unwrap();
     let window = hwnd as usize;
     let sent = thread::scope(|scope| {
-        // The simulation needs a free queue slot. Present cannot free it
-        // until the window thread has serviced its synchronous request.
         let (release, slot) = std::sync::mpsc::channel();
         let simulation = &world;
         scope.spawn(move || {
-            let request = simulation.receive().unwrap().request;
+            let request = simulation.receive_simulation().unwrap().token;
             slot.recv().unwrap();
-            simulation.complete(request);
+            simulation.complete_simulation(request, Default::default());
         });
         let drawing = scope.spawn(move || {
             let mut length = 0;
@@ -343,67 +88,7 @@ fn draining_world_services_synchronous_device_messages_but_preserves_posted_inpu
     unsafe { DestroyWindow(hwnd) };
     assert!(sent, "the drawing thread timed out waiting for the window thread");
     assert_ne!(posted, 0);
-    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
-}
-
-#[test]
-fn cancellation_before_checkpoint_keeps_worker_crossings_live_until_completion() {
-    let world = Executor::new();
-    let pres = Presentation::new();
-    assert!(world.submit_commands(SESSION));
-    let batch = world.receive().unwrap().request;
-    pres.enter_simulation();
-    assert_eq!(world.poll(true), Access::Display);
-    thread::scope(|scope| {
-        scope.spawn(|| world.drain(true, false, false));
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while world.lock().drains == 0 {
-            assert!(Instant::now() < deadline);
-            thread::yield_now();
-        }
-        assert_eq!(world.poll(false), Access::Unavailable);
-        assert_eq!(world.pending_progress_event(), 0);
-        world.checkpoint(&pres);
-        assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
-        assert!(pres.try_present().is_none());
-        pres.leave_simulation();
-        world.complete(batch);
-    });
-    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
-}
-
-#[test]
-fn missing_display_requests_one_retry_but_never_suppresses_input() {
-    let world = Executor::new();
-    let pres = Presentation::new();
-    let resume = Barrier::new(2);
-    assert!(world.submit_commands(SESSION));
-    assert_eq!(world.poll(true), Access::Display);
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            let request = world.receive().unwrap().request;
-            pres.enter_simulation();
-            world.checkpoint(&pres);
-            resume.wait();
-            world.checkpoint(&pres);
-            pres.leave_simulation();
-            world.complete(request);
-        });
-        assert_ready(&world, true);
-        let Access::Interface(first) = world.poll(true) else { panic!("retry not offered") };
-        world.return_loan(first);
-        for _ in 0..4 {
-            assert_eq!(world.poll(true), Access::Display);
-        }
-        assert!(!world.requested.load(Ordering::Acquire));
-        world.request_input();
-        assert_eq!(world.poll(true), Access::Display);
-        resume.wait();
-        assert_ready(&world, true);
-        let Access::Interface(second) = world.poll(true) else { panic!("input missed") };
-        world.return_loan(second);
-    });
-    assert_eq!(world.poll(true), Access::Normal(Some(SESSION)));
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
 }
 
 #[test]
@@ -411,17 +96,18 @@ fn nested_device_reset_drops_presentation_before_waiting_for_the_worker() {
     let world = Executor::new();
     let pres = Presentation::new();
     let ready = Barrier::new(2);
-    assert!(world.submit_commands(SESSION));
+    let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+    lease.handoff_commands(SESSION).unwrap();
     let outer = pres.acquire_presentation();
     let inner = pres.acquire_presentation();
     thread::scope(|scope| {
         scope.spawn(|| {
-            let req = world.receive().unwrap().request;
+            let req = world.receive_simulation().unwrap().token;
             pres.enter_simulation();
             ready.wait();
             assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
             pres.leave_simulation();
-            world.complete(req);
+            world.complete_simulation(req, Default::default());
         });
         ready.wait();
         pres.with_main_presentation_suspended(true, || world.drain(true, false, false));
@@ -431,28 +117,3115 @@ fn nested_device_reset_drops_presentation_before_waiting_for_the_worker() {
     assert!(pres.main_holds_presentation());
     drop(outer);
     assert!(!pres.main_holds_presentation());
-    assert_eq!(world.poll(false), Access::Normal(Some(SESSION)));
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
+}
+
+// =============================================================================
+// Three-thread publication bus & explicit-ownership executor invariant tests
+// =============================================================================
+
+// An ordered batch that left the requested read out of its publication
+// must give the simulation thread a turn before the next normal frame.
+fn finish_omitted_war_taxes(world: &Executor) {
+    assert!(world.sim_active());
+    assert!(!world.busy());
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Display));
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected a pure read") };
+    assert_eq!(task.queries.len(), 1);
+    for DemandQuery { key, intent, binding } in task.queries {
+        assert_eq!(key.operation, PureOperation::WarTaxes);
+        task.build.builder().insert_demand(key, intent, binding, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false)))).unwrap();
+    }
+    world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    assert!(!world.sim_active());
 }
 
 #[test]
-fn simulated_pool_workers_do_not_take_the_ticket_while_loaned() {
-    let pres = Arc::new(Presentation::new());
-    pres.enter_simulation();
-    let outer = pres.acquire_presentation();
-    let inner = pres.acquire_presentation();
-    let worker = pres.clone();
-    let job = thread::spawn(move || worker.sim_cross_presentation());
-    drop(inner);
-    assert!(!pres.sim_holds_presentation());
-    drop(outer);
-    assert_eq!(job.join().unwrap(), SimCrossing::Acquired);
-    assert!(pres.try_present().is_none());
-    assert_eq!(pres.sim_cross_presentation(), SimCrossing::AlreadyHeld);
-    pres.leave_simulation();
-    let worker = pres.clone();
-    assert_eq!(thread::spawn(move || worker.sim_cross_presentation()).join().unwrap(), SimCrossing::NotInJob);
-    assert!(pres.try_present().is_some());
-    pres.enter_simulation();
-    assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
-    pres.leave_simulation();
+fn normal_lease_raii_drop_wakes_worker_and_reentrant_device_reset_keeps_normal_held() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    // Once a three-thread world context is installed, idle state never authorizes live reads.
+    assert!(!world.main_owns());
+
+    // 1. Early-return scope exit automatically releases `Owner::Normal` via `NormalLease::drop`
+    //    and wakes a simulation thread blocked in `receive_simulation()`.
+    let entered = Barrier::new(2);
+    let claimed = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let ExplicitAccess::Normal { lease, completion } = world.acquire_normal() else {
+            panic!("expected explicit normal access");
+        };
+        assert_eq!(completion, None);
+        assert!(world.main_owns());
+        assert!(matches!(world.acquire_normal(), ExplicitAccess::Unavailable));
+
+        let binding = world.next_binding_lifetime();
+        assert_eq!(
+            world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap(),
+            DemandOutcome::Pending
+        );
+        let _ticket = world
+            .submit(OrderedInput::new(
+                InputSerial::new(1),
+                ctx.session,
+                ctx.incarnation,
+                ctx.viewer_serial,
+                InputPayload::EconomyPreview(EconomyPreviewInput {
+                    any_country_page_open: true,
+                    selected_page: Some(CountryPageIndex::ECONOMY),
+                    action: EconomyPricingAction::SeedFromCountrySettings { actor: FRA },
+                }),
+            ))
+            .unwrap();
+
+        let sim = scope.spawn(|| {
+            entered.wait();
+            let dispatch = world.receive_simulation().unwrap();
+            claimed.store(true, Ordering::Release);
+            match dispatch.work {
+                SimulationWork::OrderedInputs(task) => {
+                    let reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
+                    world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+                }
+                _ => panic!("expected ordered input prefix first"),
+            }
+        });
+
+        entered.wait();
+        thread::sleep(Duration::from_millis(12));
+        assert!(!claimed.load(Ordering::Acquire), "receive_simulation must block while NormalLease is alive");
+
+        // Simulate early return without explicit `release()`: `drop(lease)` releases under lock and notifies worker.
+        drop(lease);
+        sim.join().unwrap();
+    });
+    assert!(claimed.load(Ordering::Acquire));
+    assert!(!world.main_owns());
+    let _ = world.take_events().acknowledge();
+    let _ = world.acquire();
+
+    finish_omitted_war_taxes(&world);
+
+    // 2. Re-entrant `device_reset(true)` inside an active main-thread `Normal` frame MUST NOT
+    //    surrender `Owner::Normal` mid-frame (preventing simulation from racing inline fallback work).
+    let reentrant_entered = Barrier::new(2);
+    let sim_started_during_frame = AtomicBool::new(false);
+    let non_main_finished = AtomicBool::new(false);
+    let non_main_ready = Barrier::new(2);
+    thread::scope(|scope| {
+        let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else {
+            panic!("expected normal access before re-entrant reset");
+        };
+        let _queued_for_same_world = world
+            .submit(OrderedInput::new(
+                InputSerial::new(2),
+                ctx.session,
+                ctx.incarnation,
+                ctx.viewer_serial,
+                InputPayload::EconomyPreview(EconomyPreviewInput {
+                    any_country_page_open: true,
+                    selected_page: Some(CountryPageIndex::try_from_u8(1).unwrap()),
+                    action: EconomyPricingAction::VisibilityOnly,
+                }),
+            ))
+            .unwrap();
+
+        let sim = scope.spawn(|| {
+            reentrant_entered.wait();
+            let dispatch = world.receive_simulation().unwrap();
+            sim_started_during_frame.store(true, Ordering::Release);
+            let SimulationWork::OrderedInputs(task) = dispatch.work else {
+                panic!("expected surviving same-world ordered input after normal frame exit");
+            };
+            let reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
+            world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+        });
+
+        reentrant_entered.wait();
+        // Re-entrant D3D9 device `Reset` occurs mid-frame while `lease` is still on the stack.
+        let gen = world.device_reset(true);
+        assert_eq!(gen, DeviceGeneration::new(1));
+        assert!(world.main_owns(), "Owner::Normal must remain held across re-entrant device_reset(true)");
+        thread::sleep(Duration::from_millis(15));
+        assert!(
+            !sim_started_during_frame.load(Ordering::Acquire),
+            "simulation thread must never race inline main-thread work after re-entrant device_reset(true)"
+        );
+
+        // Non-main `drain(false, ...)` also waits until the main thread's `NormalLease` drops.
+        let non_main = scope.spawn(|| {
+            non_main_ready.wait();
+            let _ = world.device_reset(false);
+            non_main_finished.store(true, Ordering::Release);
+        });
+        non_main_ready.wait();
+        thread::sleep(Duration::from_millis(10));
+        assert!(!non_main_finished.load(Ordering::Acquire), "non-main drain must wait for active NormalLease");
+
+        // Frame unwinds: `lease` drops, releasing `Owner::Normal` and waking both non-main drain and simulation.
+        lease.release();
+        non_main.join().unwrap();
+        sim.join().unwrap();
+    });
+    assert!(sim_started_during_frame.load(Ordering::Acquire));
+}
+
+#[test]
+fn pending_session_completion_is_decoupled_from_pure_demand_and_paused_ordered_work() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world
+        .publish_initial(Revision::new(1), |b| {
+            b.set_time(PublishedTime { date: SessionDate::new(527_000), speed: GameSpeedStep::new(3), pause: PauseSnapshot::default() });
+            Ok(())
+        })
+        .unwrap();
+    drop(world.acquire().unwrap());
+
+    // Hand off and complete a session command batch, leaving `pending_completion == Some(SESSION)`.
+    let ExplicitAccess::Normal { lease, completion: None } = world.acquire_normal() else {
+        panic!("expected normal");
+    };
+    assert!(lease.handoff_commands(SESSION).is_ok());
+    let cmd_dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::Commands(cmd_task) = cmd_dispatch.work else {
+        panic!("expected commands");
+    };
+    assert_eq!(cmd_task.session, SESSION);
+    assert_eq!(cmd_task.max_writebacks, MAX_TASK_WRITEBACKS);
+    world.complete_simulation(
+        cmd_dispatch.token,
+        SimulationCompletion { build: cmd_task.build, advanced_revision: Some(Revision::new(2)), ..Default::default() },
+    );
+    drop(world.acquire().unwrap());
+    assert_ready(&world, true);
+
+    // Before the main thread consumes `Some(SESSION)`, request a pure read and admit an ordered input.
+    let binding = world.next_binding_lifetime();
+    let demand_key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    assert_eq!(world.request(DemandRequest::replace_all(IntentSerial::new(7), binding, [demand_key.clone()])).unwrap(), DemandOutcome::Pending);
+    let held_ticket = world
+        .submit(OrderedInput::new(
+            InputSerial::new(50),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::Command { binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+        ))
+        .unwrap();
+
+    // Pure demand runs immediately at Revision 2 without overwriting `Some(SESSION)`,
+    // while `held_ticket` stays held for the next batch.
+    let pure_dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut pure_task) = pure_dispatch.work else {
+        panic!("expected pure demand while completion is pending");
+    };
+    assert_eq!(pure_task.build.root().revision, Revision::new(2));
+    pure_task
+        .build
+        .builder()
+        .insert_demand(demand_key.clone(), IntentSerial::new(7), binding, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))))
+        .unwrap();
+    world.complete_simulation(pure_dispatch.token, SimulationCompletion { build: Some(pure_task.build), ..Default::default() });
+    assert_eq!(world.ticket_status(held_ticket).unwrap().delivery, TicketDelivery::Queued);
+
+    // Main thread still receives `Some(SESSION)` exactly once; while completion was pending,
+    // a new handoff attempt before consuming it would have been refused.
+    let ExplicitAccess::Normal { lease: next_lease, completion } = world.acquire_normal() else {
+        panic!("expected normal with preserved completion");
+    };
+    assert_eq!(completion, Some(SESSION));
+    next_lease.release();
+
+    // Now that the completion has been consumed, `held_ticket` dispatches, and completing
+    // an ordered input batch does NOT manufacture a session completion.
+    let ordered_dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(ordered_task) = ordered_dispatch.work else {
+        panic!("expected held ordered input after completion consumed");
+    };
+    assert_eq!(ordered_task.inputs.len(), 1);
+    assert_eq!(ordered_task.inputs[0].ticket, held_ticket);
+    world.complete_simulation(
+        ordered_dispatch.token,
+        SimulationCompletion {
+            build: Some(ordered_task.build),
+            advanced_revision: Some(Revision::new(3)),
+            input_reports: vec![OrderedInputReport::CommandPosted { ticket: held_ticket, postponements: 1, settled: Some(TicketOutcome::Executed) }],
+            ..Default::default()
+        },
+    );
+
+    finish_omitted_war_taxes(&world);
+    let ExplicitAccess::Normal { lease: third_lease, completion: after_ordered } = world.acquire_normal() else {
+        panic!("expected normal");
+    };
+    assert_eq!(after_ordered, None, "ordered input must never manufacture a session completion");
+    third_lease.release();
+}
+
+#[test]
+fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_steps() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Observe { session_sender: OBSERVE_SENDER, country_in_view: Some(HAB) }).unwrap();
+    assert_eq!(ctx.viewer.acting_country(), Some(HAB));
+    assert!(ctx.viewer.is_observing());
+
+    world
+        .publish_initial(Revision::new(10), |b| {
+            b.set_player(PublishedPlayerState {
+                session_sender: OBSERVE_SENDER,
+                actor_country: Some(HAB),
+                war_taxes: Some(sample_war_taxes(HAB, false)),
+                economy_sliders: EconomySliders::default(),
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    let initial_seq = {
+        let lease = world.acquire().unwrap();
+        assert_eq!(lease.root().revision, Revision::new(10));
+        lease.sequence()
+    };
+    assert_ready(&world, false);
+
+    // Reserve a window pause hold and submit an ordered player-pause input, then mark a day due.
+    let hold = world.reserve_window_hold().unwrap();
+    assert!(world.pause_snapshot().is_paused());
+    let pause_ticket = world
+        .submit(OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(true))))
+        .unwrap();
+    {
+        let d_pause = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(t_pause) = d_pause.work else { panic!("expected pause input") };
+        world.complete_simulation(
+            d_pause.token,
+            SimulationCompletion {
+                build: Some(t_pause.build),
+                input_reports: vec![OrderedInputReport::Settled { ticket: pause_ticket, outcome: TicketOutcome::Executed }],
+                ..Default::default()
+            },
+        );
+        let _ = world.take_events().acknowledge();
+        drop(world.acquire().unwrap());
+    }
+    assert!(world.pause_snapshot().player_paused);
+    assert_eq!(world.pause_snapshot().active_window_holds, 1);
+
+    assert!(world.mark_time_step_due(SESSION));
+    assert!(world.can_pace_idle(), "a due time step while paused must not wake or spin");
+
+    let time_steps_ran = AtomicUsize::new(0);
+    let rule_key = ContentKey::new("can_raise_war_taxes").unwrap();
+    let binding = world.next_binding_lifetime();
+    let demand_key = DemandKey::new(DemandScope::Country { root: HAB, from: HAB }, PureOperation::Rule { key: rule_key });
+
+    thread::scope(|scope| {
+        let sim = scope.spawn(|| {
+            // 1st wake: pure demand while paused.
+            let first = world.receive_simulation().unwrap();
+            match first.work {
+                SimulationWork::PureDemand(mut task) => {
+                    assert_eq!(task.build.root().revision, Revision::new(10));
+                    task.build
+                        .builder()
+                        .insert_demand(demand_key.clone(), IntentSerial::new(1), binding, ResolvedDemand::Rule(RuleAnswer::Flag(true)))
+                        .unwrap();
+                    world.complete_simulation(first.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+                }
+                SimulationWork::TimeStep(_) => {
+                    time_steps_ran.fetch_add(1, Ordering::Relaxed);
+                    panic!("paused game ran a time step");
+                }
+                _ => panic!("expected pure demand"),
+            }
+
+            // 2nd phase: paused ordered inputs (4-command atomic economy slider batch + 1 custom button + 1 unpause).
+            let mut handled_commands = 0usize;
+            while handled_commands < 5 {
+                let next_dispatch = world.receive_simulation().unwrap();
+                match next_dispatch.work {
+                    SimulationWork::OrderedInputs(mut task) => {
+                        handled_commands += task.inputs.len();
+                        for q in &task.demands {
+                            task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false))).unwrap();
+                        }
+                        let reports = task
+                            .inputs
+                            .iter()
+                            .map(|item| OrderedInputReport::CommandPosted { ticket: item.ticket, postponements: 0, settled: Some(TicketOutcome::Executed) })
+                            .collect();
+                        let writebacks = if handled_commands == 5 {
+                            vec![SimulationWriteback { root: None, kind: WritebackKind::Sound { sound_name: ContentKey::new("click_default").unwrap() } }]
+                        } else {
+                            Vec::new()
+                        };
+                        world.complete_simulation(
+                            next_dispatch.token,
+                            SimulationCompletion {
+                                build: Some(task.build),
+                                advanced_revision: Some(Revision::new(11)),
+                                input_reports: reports,
+                                writebacks,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    SimulationWork::TimeStep(_) => {
+                        time_steps_ran.fetch_add(1, Ordering::Relaxed);
+                        panic!("paused game ran a time step");
+                    }
+                    _ => panic!("expected ordered inputs"),
+                }
+            }
+
+            // Unpause player pause via ordered PauseInput (window hold still keeps play paused!).
+            let unpause_dispatch = world.receive_simulation().unwrap();
+            let SimulationWork::OrderedInputs(mut unpause_task) = unpause_dispatch.work else {
+                panic!("expected ordered player unpause");
+            };
+            for q in &unpause_task.demands {
+                unpause_task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false))).unwrap();
+            }
+            let unpause_reports =
+                unpause_task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
+            world.complete_simulation(
+                unpause_dispatch.token,
+                SimulationCompletion { build: Some(unpause_task.build), input_reports: unpause_reports, ..Default::default() },
+            );
+
+            // 3rd phase: only after releasing the window hold by identity does the due time step run.
+            let third = world.receive_simulation().unwrap();
+            match third.work {
+                SimulationWork::TimeStep(mut task) => {
+                    time_steps_ran.fetch_add(1, Ordering::Relaxed);
+                    for q in &task.demands {
+                        task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(true))).unwrap();
+                    }
+                    world.complete_simulation(
+                        third.token,
+                        SimulationCompletion { build: Some(task.build), advanced_revision: Some(Revision::new(12)), ..Default::default() },
+                    );
+                }
+                _ => panic!("expected due time step after unpausing"),
+            }
+        });
+
+        // 1. Trigger pure demand while paused: completes at the SAME Revision(10) with higher sequence.
+        assert_eq!(world.request(DemandRequest::replace_all(IntentSerial::new(1), binding, [demand_key.clone()])).unwrap(), DemandOutcome::Pending);
+        assert_ready(&world, true);
+        {
+            let lease = world.acquire().unwrap();
+            assert_eq!(lease.root().revision, Revision::new(10));
+            assert!(lease.sequence() > initial_seq);
+            assert!(lease.get_demand(&demand_key).is_some());
+        }
+        assert_ready(&world, false);
+        assert_eq!(
+            world.request(DemandRequest::replace_all(IntentSerial::new(1), binding, [demand_key.clone()])).unwrap(),
+            DemandOutcome::Ready { root: PublicationRoot { revision: Revision::new(10), ..ctx.root() } }
+        );
+
+        // 2. Atomically submit all 4 native economy slider commands (1:1 tickets) + 1 scripted button while paused.
+        let econ_tickets = world
+            .submit_batch(vec![
+                OrderedInput::new(
+                    InputSerial::new(100),
+                    ctx.session,
+                    ctx.incarnation,
+                    ctx.viewer_serial,
+                    InputPayload::Command { binding, command: OrderedCommand::ColonialMaintenance { actor: HAB, permille: Permille::new(750) } },
+                ),
+                OrderedInput::new(
+                    InputSerial::new(101),
+                    ctx.session,
+                    ctx.incarnation,
+                    ctx.viewer_serial,
+                    InputPayload::Command { binding, command: OrderedCommand::RootOutCorruption { actor: HAB, permille: Permille::new(250) } },
+                ),
+                OrderedInput::new(
+                    InputSerial::new(102),
+                    ctx.session,
+                    ctx.incarnation,
+                    ctx.viewer_serial,
+                    InputPayload::Command { binding, command: OrderedCommand::MissionaryMaintenance { actor: HAB, permille: Permille::new(1000) } },
+                ),
+                OrderedInput::new(
+                    InputSerial::new(103),
+                    ctx.session,
+                    ctx.incarnation,
+                    ctx.viewer_serial,
+                    InputPayload::Command {
+                        binding,
+                        command: OrderedCommand::LandNavalMaintenance { actor: HAB, land_permille: Permille::new(500), naval_permille: Permille::new(500) },
+                    },
+                ),
+            ])
+            .unwrap();
+        assert_eq!(econ_tickets.len(), 4);
+
+        let btn_ticket = world
+            .submit(OrderedInput::new(
+                InputSerial::new(104),
+                ctx.session,
+                ctx.incarnation,
+                ctx.viewer_serial,
+                InputPayload::Command {
+                    binding,
+                    command: OrderedCommand::CustomButton(ScriptedHostScope::province(HAB, ScriptedProvince::some(134)).click_payload("mission_preview_btn")),
+                },
+            ))
+            .unwrap();
+
+        // Wait until all 5 tickets emit Posted + Settled (10 receipts) + 1 Sound writeback = 11 events.
+        let mut collected = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while collected.len() < 11 {
+            assert!(Instant::now() < deadline, "timed out waiting for paused ordered input events");
+            assert_ready(&world, true);
+            let batch = world.take_events();
+            collected.extend_from_slice(batch.events());
+            let _ = batch.acknowledge();
+        }
+        {
+            let lease = world.acquire().unwrap();
+            assert_eq!(lease.root().revision, Revision::new(11));
+        }
+        assert!(matches!(
+            &collected[0],
+            PublicationEvent::Receipt(r) if r.ticket == econ_tickets[0] && r.transition == ReceiptTransition::Posted
+        ));
+        assert!(matches!(
+            &collected[1],
+            PublicationEvent::Receipt(r)
+                if r.ticket == econ_tickets[0]
+                    && r.transition == ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 }
+        ));
+        for &t in &econ_tickets {
+            assert_eq!(world.ticket_status(t).unwrap().outcome, Some(TicketOutcome::Executed));
+        }
+        assert_eq!(world.ticket_status(btn_ticket).unwrap().outcome, Some(TicketOutcome::Executed));
+        assert_eq!(time_steps_ran.load(Ordering::Acquire), 0);
+
+        // Clearing player pause via ordered PauseInput leaves the window hold active, so no day runs yet.
+        let unpause_ticket = world
+            .submit(OrderedInput::new(
+                InputSerial::new(105),
+                ctx.session,
+                ctx.incarnation,
+                ctx.viewer_serial,
+                InputPayload::Pause(PauseInput::SetPlayerPaused(false)),
+            ))
+            .unwrap();
+        while world.ticket_status(unpause_ticket).unwrap().outcome.is_none() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        let _ = world.take_events().acknowledge();
+        drop(world.acquire().unwrap());
+        assert!(!world.pause_snapshot().player_paused);
+        assert!(world.pause_snapshot().is_paused(), "window hold must still keep play paused");
+        thread::sleep(Duration::from_millis(10));
+        assert_eq!(time_steps_ran.load(Ordering::Acquire), 0);
+
+        // Releasing the window hold by identity unpauses play and dispatches the due time step.
+        assert!(world.release_window_hold(hold));
+        sim.join().unwrap();
+    });
+
+    assert_eq!(time_steps_ran.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn three_slot_publication_ring_saturates_coalesces_uncaptured_demands_and_wakes_on_release() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+
+    // Verify variable-data, demand count, and scripted GUI tree bounds upfront.
+    assert!(ContentKey::new("x".repeat(MAX_CONTENT_KEY_BYTES + 1)).is_err());
+    assert!(GameText::from_bytes(vec![b'a'; MAX_GAME_TEXT_BYTES + 1]).is_err());
+    let binding = world.next_binding_lifetime();
+    let too_many_demands: Vec<_> = (0..=MAX_DEMAND_ENTRIES)
+        .map(|i| DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new(format!("rule_{i}")).unwrap() }))
+        .collect();
+    assert!(matches!(world.request(DemandRequest::replace_all(IntentSerial::new(1), binding, too_many_demands)), Err(DemandError::CapacityExceeded(_))));
+    assert_eq!(
+        world.publish_initial(Revision::new(0), |b| {
+            let chunk = GameText::from_bytes(vec![b'z'; MAX_GAME_TEXT_BYTES]).unwrap();
+            let count = (MAX_PUBLICATION_VARIABLE_BYTES / MAX_GAME_TEXT_BYTES) + 1;
+            for i in 0..count {
+                b.insert_demand(
+                    DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new(format!("k{i}")).unwrap() }),
+                    IntentSerial::new(1),
+                    binding,
+                    ResolvedDemand::Rule(RuleAnswer::Text(chunk.clone())),
+                )?;
+            }
+            Ok(())
+        }),
+        Err(PublishError::Capacity(CapacityError {
+            limit: MAX_PUBLICATION_VARIABLE_BYTES,
+            requested: ((MAX_PUBLICATION_VARIABLE_BYTES / MAX_GAME_TEXT_BYTES) + 1) * MAX_GAME_TEXT_BYTES,
+        }))
+    );
+
+    // Hold `lease_rev1` (`in_use`, Slot 0) and pin a hover root (`pickup`, Slot 1) at Rev 2.
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let lease_rev1 = world.acquire().unwrap();
+    assert_eq!(lease_rev1.root().revision, Revision::new(1));
+
+    let hover_ticket = world
+        .submit(OrderedInput::new(
+            InputSerial::new(1),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::HoverScript(OrderedHoverInput {
+                target: HoverTargetId::new(10),
+                intent: IntentSerial::new(1),
+                binding,
+                route: HoverRoute::CountryView,
+                hit: sample_hover_hit("btn"),
+                scope: DemandScope::Viewer,
+                modifiers: HeldModifiers::default(),
+            }),
+        ))
+        .unwrap();
+    let d_hover = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(h_task) = d_hover.work else { panic!("expected hover input") };
+    world.complete_simulation(
+        d_hover.token,
+        SimulationCompletion {
+            build: Some(h_task.build),
+            advanced_revision: Some(Revision::new(2)),
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket: hover_ticket,
+                target: HoverTargetId::new(10),
+                intent: IntentSerial::new(1),
+                binding,
+                outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"rev2 hover")),
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(world.metrics().pickup_pinned);
+
+    // Nested `acquire()` during the active `lease_rev1` GUI pass MUST keep Rev 1.
+    {
+        let same_pass = world.acquire().unwrap();
+        assert_eq!(same_pass.root().revision, Revision::new(1));
+    }
+
+    // With `pickup` pinned at Rev 2 while `lease_rev1` holds `in_use`, build space is blocked:
+    // `publish_initial` refuses without overwriting readers, remembering the latest dirty revision
+    // and merging uncaptured pure demands across `replace_all` requests.
+    let key_a = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let key_b = DemandKey::new(DemandScope::Country { root: TUR, from: FRA }, PureOperation::Relations { target: HAB });
+
+    assert_eq!(world.request(DemandRequest::replace_all(IntentSerial::new(2), binding, [key_a.clone()])).unwrap(), DemandOutcome::Pending);
+    assert_eq!(world.request(DemandRequest::replace_all(IntentSerial::new(3), binding, [key_b.clone()])).unwrap(), DemandOutcome::Pending);
+    assert_eq!(world.publish_initial(Revision::new(4), |_| Ok(())), Err(PublishError::NoSlotAvailable));
+    world.note_world_dirty(Revision::new(5));
+    assert_eq!(world.metrics().tracked_demands, 2, "uncaptured pure demands must merge when build space is blocked");
+    assert_eq!(lease_rev1.root().revision, Revision::new(1), "active reader was never overwritten");
+
+    // Spawn simulation thread: it waits until the pinned root is consumed/invalidated, then wakes
+    // immediately and builds ONE coalesced publication at Revision 5 containing BOTH `key_a` and `key_b`.
+    thread::scope(|scope| {
+        let sim = scope.spawn(|| {
+            let dispatch = world.receive_simulation().unwrap();
+            let SimulationWork::PureDemand(mut task) = dispatch.work else {
+                panic!("expected coalesced pure demand + dirty revision rebuild");
+            };
+            assert_eq!(task.build.root().revision, Revision::new(5));
+            assert_eq!(task.queries.len(), 2);
+            {
+                let mut builder = task.build.builder();
+                for q in &task.queries {
+                    let val = match &q.key.operation {
+                        PureOperation::WarTaxes => ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, true))),
+                        PureOperation::Relations { target } => ResolvedDemand::Relations(TargetRelationsSnapshot { target: *target, entries: Vec::new() }),
+                        _ => unreachable!(),
+                    };
+                    builder.insert_demand(q.key.clone(), q.intent, q.binding, val).unwrap();
+                }
+            }
+            world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+        });
+
+        // Release `lease_rev1` and consume both halves of the Rev 2 hover pin to wake the worker.
+        drop(lease_rev1);
+        let rev2_lease = world.acquire().unwrap();
+        assert_eq!(rev2_lease.root().revision, Revision::new(2));
+        let _ = world.take_events().acknowledge();
+        sim.join().unwrap();
+        drop(rev2_lease);
+    });
+
+    let coalesced = world.acquire().unwrap();
+    assert_eq!(coalesced.root().revision, Revision::new(5));
+    assert!(coalesced.get_demand(&key_a).is_some());
+    assert!(coalesced.get_demand(&key_b).is_some());
+    assert!(world.metrics().occupied_publication_slots <= MAX_PUBLICATION_SLOTS);
+}
+
+#[test]
+fn hover_root_pinning_blocks_eviction_by_later_days_until_both_consumed_or_invalidated() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    drop(world.acquire().unwrap());
+
+    let submit_hover = |serial: u64, target_id: u64, binding: BindingLifetime| {
+        world
+            .submit(OrderedInput::new(
+                InputSerial::new(serial),
+                ctx.session,
+                ctx.incarnation,
+                ctx.viewer_serial,
+                InputPayload::HoverScript(OrderedHoverInput {
+                    target: HoverTargetId::new(target_id),
+                    intent: IntentSerial::new(serial),
+                    binding,
+                    route: if serial == 2 { HoverRoute::ClaimedHostWindow } else { HoverRoute::MissionsCountryView },
+                    hit: HoverHitTarget::MissionEntry {
+                        mission: ContentKey::new("french_missions_1").unwrap(),
+                        scripted_fallback: Some(ScriptedControlRef { kind: CustomControlKind::Button, name: ContentKey::new("mission_slot_1").unwrap() }),
+                    },
+                    scope: DemandScope::Country { root: FRA, from: FRA },
+                    modifiers: HeldModifiers::default(),
+                }),
+            ))
+            .unwrap()
+    };
+
+    // --- Order A: `acquire()` FIRST, then `take_events().acknowledge()` SECOND ---
+    let b_a = world.next_binding_lifetime();
+    let t_a = submit_hover(1, 100, b_a);
+    let d_a = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task_a) = d_a.work else { panic!("expected hover") };
+    world.complete_simulation(
+        d_a.token,
+        SimulationCompletion {
+            build: Some(task_a.build),
+            advanced_revision: Some(Revision::new(2)),
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket: t_a,
+                target: HoverTargetId::new(100),
+                intent: IntentSerial::new(1),
+                binding: b_a,
+                outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"hover A")),
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(world.metrics().pickup_pinned);
+
+    assert!(world.mark_time_step_due(SESSION));
+    let day3_ran = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let sim = scope.spawn(|| {
+            let d_day = world.receive_simulation().unwrap();
+            let SimulationWork::TimeStep(ts) = d_day.work else { panic!("expected day 3") };
+            day3_ran.store(true, Ordering::Release);
+            world.complete_simulation(
+                d_day.token,
+                SimulationCompletion { build: Some(ts.build), advanced_revision: Some(Revision::new(3)), ..Default::default() },
+            );
+        });
+
+        thread::sleep(Duration::from_millis(12));
+        assert!(!day3_ran.load(Ordering::Acquire), "day 3 must not evict pinned hover root");
+
+        let lease_a = world.acquire().unwrap();
+        assert_eq!(lease_a.root().revision, Revision::new(2));
+        drop(lease_a);
+        assert!(world.metrics().pickup_pinned, "pin must remain until hover event is also acknowledged");
+        assert!(!day3_ran.load(Ordering::Acquire));
+
+        let batch_a = world.take_events();
+        assert!(batch_a.events().iter().any(|ev| matches!(ev, PublicationEvent::HoverResolved(h) if h.root.revision == Revision::new(2))));
+        assert!(batch_a.acknowledge());
+        sim.join().unwrap();
+    });
+    assert!(day3_ran.load(Ordering::Acquire));
+    assert_eq!(world.acquire().unwrap().root().revision, Revision::new(3));
+    let ExplicitAccess::Normal { lease: l3, completion: Some(_) } = world.acquire_normal() else { panic!("expected completion") };
+    l3.release();
+
+    // --- Order B: `take_events().acknowledge()` FIRST, then `acquire()` SECOND ---
+    let b_b = world.next_binding_lifetime();
+    let t_b = submit_hover(2, 200, b_b);
+    let d_b = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task_b) = d_b.work else { panic!("expected hover B") };
+    world.complete_simulation(
+        d_b.token,
+        SimulationCompletion {
+            build: Some(task_b.build),
+            advanced_revision: Some(Revision::new(4)),
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket: t_b,
+                target: HoverTargetId::new(200),
+                intent: IntentSerial::new(2),
+                binding: b_b,
+                outcome: HoverRouteOutcome::TerminatedClaimedEmpty,
+            }],
+            ..Default::default()
+        },
+    );
+    let batch_b = world.take_events();
+    assert!(batch_b.events().iter().any(|ev| matches!(ev,PublicationEvent::HoverResolved(h) if h.outcome==HoverRouteOutcome::TerminatedClaimedEmpty)));
+    let pinned_root_b = batch_b
+        .events()
+        .iter()
+        .find_map(|ev| match ev {
+            PublicationEvent::HoverResolved(h) => Some(h.root),
+            _ => None,
+        })
+        .unwrap();
+    assert!(batch_b.acknowledge());
+    assert!(world.metrics().pickup_pinned, "pin must remain in pickup until GUI also acquires the root");
+
+    assert!(world.mark_time_step_due(SESSION));
+    let day5_ran = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let sim = scope.spawn(|| {
+            let d_day = world.receive_simulation().unwrap();
+            let SimulationWork::TimeStep(ts) = d_day.work else { panic!("expected day 5") };
+            day5_ran.store(true, Ordering::Release);
+            world.complete_simulation(
+                d_day.token,
+                SimulationCompletion { build: Some(ts.build), advanced_revision: Some(Revision::new(5)), ..Default::default() },
+            );
+        });
+
+        thread::sleep(Duration::from_millis(12));
+        assert!(!day5_ran.load(Ordering::Acquire), "day 5 must not evict pickup before acquire()");
+
+        let lease_b = world.acquire().unwrap();
+        assert_eq!(lease_b.root(), pinned_root_b);
+        assert!(!world.metrics().pickup_pinned);
+        sim.join().unwrap();
+
+        let active_ctx = world.active_context().unwrap();
+        assert_eq!(active_ctx.revision, Revision::new(5));
+        assert!(pinned_root_b.accepts_pinned_hover(&active_ctx, Some(Revision::new(3)), IntentSerial::new(2), IntentSerial::new(2), b_b, b_b));
+        assert!(!pinned_root_b.accepts_pinned_hover(&active_ctx, Some(Revision::new(5)), IntentSerial::new(2), IntentSerial::new(2), b_b, b_b));
+        drop(lease_b);
+    });
+    let ExplicitAccess::Normal { lease: l5, completion: Some(_) } = world.acquire_normal() else { panic!("expected completion") };
+    l5.release();
+
+    // --- Order C: Invalidation preserves admitted script effects and discards only obsolete display/pins ---
+    let b_stale = world.next_binding_lifetime();
+    let b_live = world.next_binding_lifetime();
+    let t_stale = submit_hover(3, 300, b_stale);
+    let t_live = submit_hover(4, 400, b_live);
+    world.invalidate_hover(HoverTargetId::new(300));
+    let d_c = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task_c) = d_c.work else { panic!("expected hover batch C") };
+    assert_eq!(task_c.inputs.len(), 2, "admitted stale hover effect must never be dropped from input stream");
+    assert!(task_c.inputs[0].display_obsolete);
+    assert!(!task_c.inputs[1].display_obsolete);
+    world.complete_simulation(
+        d_c.token,
+        SimulationCompletion {
+            build: Some(task_c.build),
+            advanced_revision: Some(Revision::new(6)),
+            input_reports: vec![
+                OrderedInputReport::HoverEvaluated {
+                    ticket: t_stale,
+                    target: HoverTargetId::new(300),
+                    intent: IntentSerial::new(3),
+                    binding: b_stale,
+                    outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"obsolete text")),
+                },
+                OrderedInputReport::HoverEvaluated {
+                    ticket: t_live,
+                    target: HoverTargetId::new(400),
+                    intent: IntentSerial::new(4),
+                    binding: b_live,
+                    outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"live text")),
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(world.ticket_status(t_stale).unwrap().outcome, Some(TicketOutcome::Executed));
+    assert!(world.metrics().pickup_pinned, "live target 400 still pins pickup");
+
+    // Rebinding / invalidating `b_live` removes unread hover text and releases the root pin immediately.
+    world.invalidate_binding(b_live);
+    assert!(!world.metrics().pickup_pinned);
+    let remaining_events = world.take_events();
+    assert!(
+        !remaining_events.events().iter().any(|ev| matches!(ev, PublicationEvent::HoverResolved(_))),
+        "no rootless or obsolete hover text may remain in event queue"
+    );
+    let _ = remaining_events.acknowledge();
+}
+
+#[test]
+fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_and_preserve_dirty_revision() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    drop(world.acquire().unwrap());
+
+    // 1. Record a dirty revision (Revision 4), then fail `publish_initial` with `CapacityError`:
+    //    `dirty_revision` MUST remain preserved across `cancel_build`!
+    world.note_world_dirty(Revision::new(4));
+    let too_deep_spec = {
+        let mut spec = ScriptedWindowTreeSpec { buttons: vec!["leaf_btn".into()], text_boxes: Vec::new(), icons: Vec::new(), children: Vec::new() };
+        for d in 0..=MAX_SCRIPTED_GUI_DEPTH {
+            if d == MAX_SCRIPTED_GUI_DEPTH {
+                assert_eq!(spec.validate_bounds().unwrap(), 17);
+            }
+            spec = ScriptedWindowTreeSpec {
+                buttons: Vec::new(),
+                text_boxes: Vec::new(),
+                icons: Vec::new(),
+                children: vec![ScriptedChildWindowSpec { name: format!("w_{d}").into(), is_scripted: true, subtree: spec }],
+            };
+        }
+        spec
+    };
+    assert!(too_deep_spec.validate_bounds().is_err());
+    assert!(matches!(
+        world.publish_initial(Revision::new(4), |_| Err(CapacityError { limit: MAX_SCRIPTED_GUI_CONTROLS, requested: MAX_SCRIPTED_GUI_CONTROLS + 1 }.into())),
+        Err(PublishError::Capacity(_))
+    ));
+
+    // 2. Dispatch the dirty-revision rebuild, then intentionally DROP `task.build` and complete with `build: None`!
+    //    The executor must roll back `PhysicalSlot::Building` cleanly and re-preserve `dirty_revision == Revision(4)`.
+    let d_aborted = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(aborted_task) = d_aborted.work else {
+        panic!("expected dirty-revision rebuild");
+    };
+    assert_eq!(aborted_task.build.root().revision, Revision::new(4));
+    drop(aborted_task.build);
+    world.complete_simulation(d_aborted.token, SimulationCompletion { build: None, ..Default::default() });
+    assert!(world.metrics().occupied_publication_slots < MAX_PUBLICATION_SLOTS, "Building slot must be rolled back");
+
+    // 3. The same failed capture stays dormant until a new demand arrives.
+    assert!(!world.lock().can_dispatch_now());
+    assert_eq!(world.lock().ring.dirty_revision(), Some(Revision::new(4)));
+    let recovery_binding = world.next_binding_lifetime();
+    world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), recovery_binding, [PureOperation::WarTaxes])).unwrap();
+    let d_recovered = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut recovered_task) = d_recovered.work else {
+        panic!("expected recovered dirty-revision rebuild after aborted build");
+    };
+    assert_eq!(recovered_task.build.root().revision, Revision::new(4));
+    {
+        let mut builder = recovered_task.build.builder();
+        builder
+            .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), IntentSerial::new(1), recovery_binding, ResolvedDemand::WarTaxes(None))
+            .unwrap();
+        builder
+            .fill_countries(
+                [CountrySummary {
+                    tag: FRA,
+                    overlord: None,
+                    capital: ProvinceId::new(183),
+                    owned_provinces: 25,
+                    prestige_milli: 15_000,
+                    treasury_milli: 200_000,
+                    adm_power: 100,
+                    dip_power: 100,
+                    mil_power: 100,
+                    war_taxes_raised: false,
+                }],
+                [FRA],
+            )
+            .unwrap();
+        builder
+            .fill_provinces([ProvinceSummary {
+                id: ProvinceId::new(183).unwrap(),
+                owner: Some(FRA),
+                controller: Some(FRA),
+                base_tax_milli: 8000,
+                base_production_milli: 8000,
+                base_manpower_milli: 7000,
+                culture: ContentKey::new("cosmopolitan_french").unwrap(),
+                state_flags: ProvinceStateFlags::from_bits(0b0000_0101),
+                visibility: ProvinceVisibility::Visible,
+            }])
+            .unwrap();
+    }
+    world.complete_simulation(d_recovered.token, SimulationCompletion { build: Some(recovered_task.build), ..Default::default() });
+    let lease = world.acquire().unwrap();
+    assert_eq!(lease.root().revision, Revision::new(4));
+    assert_eq!(lease.countries().find_by_tag(FRA).unwrap().owned_provinces, 25);
+    assert_eq!(lease.provinces().get(ProvinceId::new(183).unwrap()).unwrap().state_flags.bits(), 0b0000_0101);
+    drop(lease);
+
+    // 4. `TimeStep` aborting with `(build: None, advanced_revision: None)` must still advance
+    //    `WorldContext::revision` to `Revision(5)` so the subsequent `PureDemand` rebuild at
+    //    `Revision(5)` hits `DemandOutcome::Ready { root: Revision(5) }` without revision drift
+    //    or regression; also test `ResolvedDemand::WarTaxes(None)` in observe mode without a
+    //    country in view settling cleanly without re-dispatching.
+    let obs_ctx = world.switch_viewer(true, Viewer::Observe { session_sender: OBSERVE_SENDER, country_in_view: None }).unwrap();
+    assert_eq!(obs_ctx.revision, Revision::new(4));
+    let wt_binding = world.next_binding_lifetime();
+    assert_eq!(
+        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(9), wt_binding, [PureOperation::WarTaxes])).unwrap(),
+        DemandOutcome::Pending
+    );
+    assert!(world.mark_time_step_due(SESSION));
+    {
+        let d_init = world.receive_simulation().unwrap();
+        let SimulationWork::PureDemand(mut t_init) = d_init.work else { panic!("expected pure demand") };
+        t_init
+            .build
+            .builder()
+            .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), IntentSerial::new(9), wt_binding, ResolvedDemand::WarTaxes(None))
+            .unwrap();
+        world.complete_simulation(d_init.token, SimulationCompletion { build: Some(t_init.build), ..Default::default() });
+    }
+    let d_ts = world.receive_simulation().unwrap();
+    let SimulationWork::TimeStep(ts_task) = d_ts.work else { panic!("expected time step at Revision 5") };
+    assert_eq!(ts_task.build.root().revision, Revision::new(5));
+    drop(ts_task.build);
+    world.complete_simulation(d_ts.token, SimulationCompletion { build: None, advanced_revision: None, ..Default::default() });
+    assert_eq!(world.active_context().unwrap().revision, Revision::new(5), "aborted TimeStep must synchronize ctx.revision");
+    {
+        let ExplicitAccess::Normal { lease, completion: Some(_) } = world.acquire_normal() else {
+            panic!("expected session completion from time step");
+        };
+        lease.release();
+    }
+    let d_rev5 = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut t_rev5) = d_rev5.work else { panic!("expected PureDemand rebuild for Revision 5") };
+    assert_eq!(t_rev5.build.root().revision, Revision::new(5));
+    t_rev5
+        .build
+        .builder()
+        .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), IntentSerial::new(9), wt_binding, ResolvedDemand::WarTaxes(None))
+        .unwrap();
+    world.complete_simulation(d_rev5.token, SimulationCompletion { build: Some(t_rev5.build), ..Default::default() });
+    assert_eq!(
+        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(9), wt_binding, [PureOperation::WarTaxes])).unwrap(),
+        DemandOutcome::Ready { root: world.active_context().unwrap().root() },
+        "rebuilt Revision 5 with WarTaxes(None) must hit Ready without infinite PureDemand re-dispatch"
+    );
+
+    // 5. Slotless `CommandsTask { build: None }` completed with explicit `advanced_revision: Some(Revision(7))`
+    //    must advance `ctx.revision` to `Revision(7)` once (never double-incrementing!).
+    let lease_rev5 = world.acquire().unwrap();
+    let pin_ticket = world
+        .submit(OrderedInput::new(
+            InputSerial::new(50),
+            obs_ctx.session,
+            obs_ctx.incarnation,
+            obs_ctx.viewer_serial,
+            InputPayload::HoverScript(OrderedHoverInput {
+                target: HoverTargetId::new(50),
+                intent: IntentSerial::new(50),
+                binding: wt_binding,
+                route: HoverRoute::PlayerFallbackOnly,
+                hit: sample_hover_hit("obs_btn"),
+                scope: DemandScope::Viewer,
+                modifiers: HeldModifiers::default(),
+            }),
+        ))
+        .unwrap();
+    {
+        let d_pin = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(mut t_pin) = d_pin.work else { panic!("expected hover pin") };
+        t_pin
+            .build
+            .builder()
+            .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), IntentSerial::new(9), wt_binding, ResolvedDemand::WarTaxes(None))
+            .unwrap();
+        world.complete_simulation(
+            d_pin.token,
+            SimulationCompletion {
+                build: Some(t_pin.build),
+                advanced_revision: Some(Revision::new(6)),
+                input_reports: vec![OrderedInputReport::HoverEvaluated {
+                    ticket: pin_ticket,
+                    target: HoverTargetId::new(50),
+                    intent: IntentSerial::new(50),
+                    binding: wt_binding,
+                    outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"pinned")),
+                }],
+                ..Default::default()
+            },
+        );
+    }
+    assert!(world.metrics().pickup_pinned);
+    {
+        let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!("expected normal") };
+        assert!(lease.handoff_commands(SESSION).is_ok());
+    }
+    let d_slotless_cmd = world.receive_simulation().unwrap();
+    let SimulationWork::Commands(slotless_cmd) = d_slotless_cmd.work else { panic!("expected slotless commands") };
+    assert!(slotless_cmd.build.is_none(), "pickup is pinned so CommandsTask must dispatch with build: None");
+    world.complete_simulation(d_slotless_cmd.token, SimulationCompletion { build: None, advanced_revision: Some(Revision::new(7)), ..Default::default() });
+    assert_eq!(world.active_context().unwrap().revision, Revision::new(7), "slotless CommandsTask must never double-increment revision");
+    drop(lease_rev5);
+    world.invalidate_hover(HoverTargetId::new(50));
+    let _ = world.take_events().acknowledge();
+    {
+        let ExplicitAccess::Normal { lease, completion: Some(_) } = world.acquire_normal() else { panic!("expected completion") };
+        lease.release();
+    }
+
+    // 6. `OrderedInputs` aborting with empty `input_reports` (`SimulationCompletion::default()`)
+    //    must automatically settle all dispatched tickets as `Discarded` and release their terminal
+    //    receipt reservations without leaking orphan tickets, followed by a clean `load_world`.
+    let orphan_tickets = world
+        .submit_batch(vec![
+            OrderedInput::new(
+                InputSerial::new(61),
+                obs_ctx.session,
+                obs_ctx.incarnation,
+                obs_ctx.viewer_serial,
+                InputPayload::Pause(PauseInput::SetSpeed(GameSpeedStep::new(2))),
+            ),
+            OrderedInput::new(
+                InputSerial::new(62),
+                obs_ctx.session,
+                obs_ctx.incarnation,
+                obs_ctx.viewer_serial,
+                InputPayload::EconomyPreview(EconomyPreviewInput {
+                    any_country_page_open: false,
+                    selected_page: None,
+                    action: EconomyPricingAction::VisibilityOnly,
+                }),
+            ),
+        ])
+        .unwrap();
+    let d_ord = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(ord_task) = d_ord.work else { panic!("expected ordered input batch") };
+    assert_eq!(ord_task.inputs.len(), 2);
+    drop(ord_task.build);
+    world.complete_simulation(d_ord.token, SimulationCompletion::default());
+    for &ot in &orphan_tickets {
+        let st = world.ticket_status(ot).unwrap();
+        assert_eq!(st.delivery, TicketDelivery::RefusedBeforePost);
+        assert_eq!(st.outcome, Some(TicketOutcome::Discarded));
+    }
+    let orphan_events = world.take_events();
+    assert_eq!(orphan_events.len(), 2);
+    assert!(orphan_events.acknowledge());
+    assert_eq!(world.metrics().occupied_event_slots, 0, "all terminal receipt reservations must be released");
+
+    let _loaded = world.load_world(true, ctx.session.next(), Viewer::Player(HAB)).unwrap();
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    assert_eq!(world.acquire().unwrap().root().viewer, Viewer::Player(HAB));
+}
+
+#[test]
+fn delayed_hover_event_drop_without_active_lease_and_pickup_promotion_wake_simulation() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+
+    // Slot 0: publish Rev 1 and acquire+drop so Slot 0 sits in `in_use = true, leases = 0` (no active `PublicationLease`!).
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    drop(world.acquire().unwrap());
+
+    // Slot 1: evaluate an ordered hover at Rev 2, pinning `pickup`.
+    let binding = world.next_binding_lifetime();
+    let h_ticket = world
+        .submit(OrderedInput::new(
+            InputSerial::new(1),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::HoverScript(OrderedHoverInput {
+                target: HoverTargetId::new(77),
+                intent: IntentSerial::new(1),
+                binding,
+                route: HoverRoute::StateWindow,
+                hit: sample_hover_hit("edict_btn"),
+                scope: DemandScope::Province { province: ProvinceId::new(183).unwrap(), from: FRA },
+                modifiers: HeldModifiers::default(),
+            }),
+        ))
+        .unwrap();
+    let d_h = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(h_task) = d_h.work else { panic!("expected hover") };
+    world.complete_simulation(
+        d_h.token,
+        SimulationCompletion {
+            build: Some(h_task.build),
+            advanced_revision: Some(Revision::new(2)),
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket: h_ticket,
+                target: HoverTargetId::new(77),
+                intent: IntentSerial::new(1),
+                binding,
+                outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"edict hover")),
+            }],
+            ..Default::default()
+        },
+    );
+
+    // GUI acquires and drops Rev 2 first (so `root_acquired = true`, no `PublicationLease` is held anywhere),
+    // and holds `EventBatch` + a cloned pure-value `ResolvedHoverEvent` outside the lock!
+    drop(world.acquire().unwrap());
+    let held_batch = world.take_events();
+    let cloned_hover: ResolvedHoverEvent = held_batch
+        .events()
+        .iter()
+        .find_map(|ev| match ev {
+            PublicationEvent::HoverResolved(h) => Some((**h).clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(cloned_hover.root.revision, Revision::new(2));
+    assert!(world.metrics().pickup_pinned, "unacknowledged EventBatch still holds event half of hover pin");
+
+    // Simulation thread tries to run Day 3 and parks in `receive_simulation()` waiting for the pin to clear.
+    assert!(world.mark_time_step_due(SESSION));
+    let entered = Barrier::new(2);
+    thread::scope(|scope| {
+        let sim = scope.spawn(|| {
+            entered.wait();
+            let d_day = world.receive_simulation().unwrap();
+            let SimulationWork::TimeStep(ts) = d_day.work else { panic!("expected day 3") };
+            world.complete_simulation(
+                d_day.token,
+                SimulationCompletion { build: Some(ts.build), advanced_revision: Some(Revision::new(3)), ..Default::default() },
+            );
+        });
+
+        entered.wait();
+        thread::sleep(Duration::from_millis(12));
+        // Dropping `held_batch` outside the lock (even WITHOUT calling `.acknowledge()`, and with NO active
+        // `PublicationLease` to drop later!) must automatically acknowledge under lock, unpin, and wake `sim`!
+        drop(held_batch);
+        sim.join().unwrap();
+    });
+    // `cloned_hover` holds zero physical ring references and can outlive everything safely.
+    assert_eq!(cloned_hover.root.revision, Revision::new(2));
+    drop(cloned_hover);
+
+    // Consume Day 3 completion, then verify `acquire()` promoting `pickup -> in_use` wakes a slot-starved worker!
+    let ExplicitAccess::Normal { lease: l3, completion: Some(_) } = world.acquire_normal() else { panic!("expected completion") };
+    l3.release();
+
+    // Occupy all 3 physical slots:
+    // - Slot A: `lease_rev3` (`in_use = true, leases = 1`)
+    // - Slot B: `lease_rev4` (acquired then replaced so `leases = 1, in_use = false`? Let's keep `lease_rev3` alive,
+    //   Wait: nested `acquire()` shares `in_use`, so drop `lease_rev3` after acquiring, leaving Slot A `in_use = true, leases = 0`?
+    //   Wait: if Slot A is `in_use = true, leases = 0` and Slot B is `pickup = true` (pinned until `acquire()`),
+    //   already-acknowledged hover pin waits ONLY on `acquire()`!)
+    let b2 = world.next_binding_lifetime();
+    let h2 = world
+        .submit(OrderedInput::new(
+            InputSerial::new(2),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::HoverScript(OrderedHoverInput {
+                target: HoverTargetId::new(88),
+                intent: IntentSerial::new(2),
+                binding: b2,
+                route: HoverRoute::PlayerFallbackOnly,
+                hit: sample_hover_hit("topbar_btn"),
+                scope: DemandScope::Viewer,
+                modifiers: HeldModifiers::default(),
+            }),
+        ))
+        .unwrap();
+    let d_h2 = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(h2_task) = d_h2.work else { panic!("expected hover 2") };
+    world.complete_simulation(
+        d_h2.token,
+        SimulationCompletion {
+            build: Some(h2_task.build),
+            advanced_revision: Some(Revision::new(4)),
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket: h2,
+                target: HoverTargetId::new(88),
+                intent: IntentSerial::new(2),
+                binding: b2,
+                outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"topbar hover")),
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(world.take_events().acknowledge());
+    assert!(world.mark_time_step_due(SESSION));
+    thread::scope(|scope| {
+        let sim = scope.spawn(|| {
+            let d_day = world.receive_simulation().unwrap();
+            let SimulationWork::TimeStep(ts) = d_day.work else { panic!("expected day 5") };
+            world.complete_simulation(
+                d_day.token,
+                SimulationCompletion { build: Some(ts.build), advanced_revision: Some(Revision::new(5)), ..Default::default() },
+            );
+        });
+        thread::sleep(Duration::from_millis(10));
+        // Promoting `pickup` via `acquire()` (without dropping the new lease yet!) wakes `sim` immediately.
+        let promoted = world.acquire().unwrap();
+        assert_eq!(promoted.root().revision, Revision::new(4));
+        sim.join().unwrap();
+        drop(promoted);
+    });
+}
+
+#[test]
+fn normal_publication_allows_idle_pacing_and_ready_simulation_work_gets_the_next_turn() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    lease.release();
+    assert_ready(&world, true);
+    assert!(world.can_pace_idle());
+    assert_eq!(world.pending_progress_event(), 0);
+
+    let hold = world.reserve_window_hold().unwrap();
+    assert!(world.mark_time_step_due(SESSION));
+    assert!(!world.sim_active());
+    let input =
+        OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(false)));
+    world.submit(input).unwrap();
+    assert!(!world.sim_active());
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { .. }));
+    assert!(world.release_window_hold(hold));
+    assert!(world.sim_active());
+    assert!(!world.busy());
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Display));
+    let ordered = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = ordered.work else { panic!("expected ordered inputs") };
+    let input_reports = vec![OrderedInputReport::Settled { ticket: task.inputs[0].ticket, outcome: TicketOutcome::Executed }];
+    world.complete_simulation(ordered.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+    assert!(world.sim_active());
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Display));
+    let day = world.receive_simulation().unwrap();
+    assert!(matches!(day.work, SimulationWork::TimeStep(_)));
+    world.complete_simulation(day.token, SimulationCompletion::default());
+    assert!(!world.sim_active());
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
+}
+
+#[test]
+fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_block_or_device_loss() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    // Leave `publication_ready == true` intentionally!
+    assert_ready(&world, true);
+
+    // 1. Complete a `SimulationWork::Save` (which sets `worker_wake = true`), and check that `acquire()` clears it.
+    assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
+    assert!(!world.busy());
+    assert!(world.sim_active());
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Display));
+    assert_eq!(world.pending_progress_event(), 0);
+    let save_dispatch = world.receive_simulation().unwrap();
+    // While `Save` is `Running`, `progress_event` MUST be unsignaled even though `publication_ready == true`!
+    assert!(world.busy());
+    assert_ready(&world, false);
+    let SimulationWork::Save(save_fn) = save_dispatch.work else { panic!("expected save") };
+    save_fn();
+    world.complete_simulation(save_dispatch.token, SimulationCompletion::default());
+    assert_ready(&world, true);
+    drop(world.acquire().unwrap());
+    assert_ready(&world, false);
+
+    // 2. Post an asynchronous command ticket, then start a `TimeStep` (`Owner::Running`) while also leaving
+    //    another `Save` wake and settling the posted ticket mid-day: `progress_event` MUST remain unsignaled
+    //    throughout the entire `Running` task so `wait_for_l1_deadline` never spins at 0 ns!
+    let binding = world.next_binding_lifetime();
+    let cmd_ticket = world
+        .submit(OrderedInput::new(
+            InputSerial::new(1),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::Command { binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+        ))
+        .unwrap();
+    let d_cmd = world.receive_simulation().unwrap();
+    assert_ready(&world, false);
+    let SimulationWork::OrderedInputs(cmd_task) = d_cmd.work else { panic!("expected command") };
+    world.complete_simulation(
+        d_cmd.token,
+        SimulationCompletion {
+            build: Some(cmd_task.build),
+            advanced_revision: Some(Revision::new(2)),
+            input_reports: vec![OrderedInputReport::CommandPosted { ticket: cmd_ticket, postponements: 0, settled: None }],
+            ..Default::default()
+        },
+    );
+    // Intentionally do NOT call `acquire()` or `take_events()` before the next day starts!
+    assert_ready(&world, true);
+
+    assert!(world.mark_time_step_due(SESSION));
+    let d_day = world.receive_simulation().unwrap();
+    assert!(world.busy());
+    assert_ready(&world, false);
+    assert!(world.note_posted_ticket_postponed(cmd_ticket));
+    assert_ready(&world, false);
+    assert!(world.settle_posted_ticket(cmd_ticket, TicketOutcome::Executed));
+    // Even after pushing an unread terminal receipt mid-day, `progress_event` stays unsignaled while `Running`!
+    assert_ready(&world, false);
+
+    let SimulationWork::TimeStep(day_task) = d_day.work else { panic!("expected day") };
+    world.complete_simulation(
+        d_day.token,
+        SimulationCompletion { build: Some(day_task.build), advanced_revision: Some(Revision::new(3)), ..Default::default() },
+    );
+    // Only once the day finishes (`Owner::Idle`) does `progress_event` signal to wake the main thread!
+    assert_ready(&world, true);
+
+    // 3. Simulated D3D9 device loss skipping `Present`: after the main thread polls once and consumes
+    //    the session completion (even without calling `acquire()` or `take_events()`), `pending_progress_event()`
+    //    returns `0` and `can_pace_idle()` returns `true` so `wait_unavailable()` sleeps 8 ms instead of spinning.
+    {
+        let ExplicitAccess::Normal { lease, completion: Some(_) } = world.acquire_normal() else {
+            panic!("expected session completion");
+        };
+        lease.release();
+    }
+    assert_eq!(world.pending_progress_event(), 0, "device-loss wait_unavailable must not receive a signaled handle after poll");
+    assert!(world.can_pace_idle(), "idle pacing must remain enabled after main thread has polled");
+
+    // Even if new immediately dispatchable work arrives while `publication_ready` is STILL true and
+    // `!unseen_by_main_poll` (the Win32 manual-reset event is currently SIGNALED!), `pending_progress_event()`
+    // MUST still return `0` before the worker claims the lock so `wait_unavailable()` never 0 ns spins!
+    assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
+    assert_eq!(
+        world.pending_progress_event(),
+        0,
+        "pending_progress_event must never return an already-SIGNALED handle when !unseen_by_main_poll && can_dispatch_now()"
+    );
+    {
+        let d_save2 = world.receive_simulation().unwrap();
+        assert_ready(&world, false);
+        assert_ne!(world.pending_progress_event(), 0);
+        let SimulationWork::Save(s2) = d_save2.work else { panic!("expected save") };
+        s2();
+        world.complete_simulation(d_save2.token, SimulationCompletion::default());
+    }
+    let _ = world.take_events().acknowledge();
+    drop(world.acquire().unwrap());
+    assert_ready(&world, false);
+
+    // 4. Capacity-blocked work in `Owner::Idle` (e.g. hover input waiting on an existing pinned `pickup`)
+    //    must allow `can_pace_idle() == true` and `pending_progress_event() == 0` so the main loop paces normally.
+    let h1 = world
+        .submit(OrderedInput::new(
+            InputSerial::new(10),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::HoverScript(OrderedHoverInput {
+                target: HoverTargetId::new(1),
+                intent: IntentSerial::new(10),
+                binding,
+                route: HoverRoute::WindowWithPlayerFallback,
+                hit: sample_hover_hit("h1"),
+                scope: DemandScope::Viewer,
+                modifiers: HeldModifiers::default(),
+            }),
+        ))
+        .unwrap();
+    let d_h1 = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(t_h1) = d_h1.work else { panic!("expected h1") };
+    world.complete_simulation(
+        d_h1.token,
+        SimulationCompletion {
+            build: Some(t_h1.build),
+            advanced_revision: Some(Revision::new(4)),
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket: h1,
+                target: HoverTargetId::new(1),
+                intent: IntentSerial::new(10),
+                binding,
+                outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"h1")),
+            }],
+            ..Default::default()
+        },
+    );
+    // Hold `held_events` unacknowledged (keeping `pickup` pinned!) and poll once on main.
+    let held_events = world.take_events();
+    if let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() {
+        lease.release();
+    }
+    // Enqueue a second hover input that is blocked on the pinned `pickup` slot.
+    let _h2 = world
+        .submit(OrderedInput::new(
+            InputSerial::new(11),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::HoverScript(OrderedHoverInput {
+                target: HoverTargetId::new(2),
+                intent: IntentSerial::new(11),
+                binding,
+                route: HoverRoute::WindowWithPlayerFallback,
+                hit: sample_hover_hit("h2"),
+                scope: DemandScope::Viewer,
+                modifiers: HeldModifiers::default(),
+            }),
+        ))
+        .unwrap();
+    assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
+    assert!(world.mark_time_step_due(SESSION));
+    assert!(!world.sim_active());
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { .. }));
+    assert!(world.can_pace_idle(), "capacity-blocked work awaiting GUI consumption must not disable idle pacing");
+    assert_eq!(world.pending_progress_event(), 0);
+    drop(held_events);
+    drop(world.acquire().unwrap());
+}
+
+#[test]
+fn dirty_revision_prevents_stale_demand_false_hit_and_building_replacements_never_pile_up() {
+    let world = Executor::new();
+    let _ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+
+    let binding_1 = world.next_binding_lifetime();
+    let war_taxes_key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+
+    // Publish Revision 1 containing `war_taxes_key`, acquire it into `in_use`, then clear the demand table.
+    world
+        .publish_initial(Revision::new(1), |b| {
+            b.insert_demand(war_taxes_key.clone(), IntentSerial::new(1), binding_1, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))))
+        })
+        .unwrap();
+    drop(world.acquire().unwrap());
+    assert_eq!(
+        world.request(DemandRequest::replace_all(IntentSerial::new(2), binding_1, [])).unwrap(),
+        DemandOutcome::Ready { root: world.active_context().unwrap().root() }
+    );
+
+    // Advance the world to Revision 2 via `note_world_dirty`: requesting `war_taxes_key` MUST return
+    // `DemandOutcome::Pending` (never a stale Revision 1 `Ready` false hit!).
+    world.note_world_dirty(Revision::new(2));
+    assert_eq!(
+        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(3), binding_1, [PureOperation::WarTaxes])).unwrap(),
+        DemandOutcome::Pending
+    );
+
+    // Dispatch Revision 2 build and hold it in `Building` while performing 400 scope/binding replacements
+    // (> `MAX_DEMAND_ENTRIES = 256`) and > 300 rebinds (> 256, proving no bounded blacklist wraparound).
+    let d_build = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut build_task) = d_build.work else {
+        panic!("expected Revision 2 demand build");
+    };
+    assert_eq!(build_task.build.root().revision, Revision::new(2));
+
+    let old_binding = world.next_binding_lifetime();
+    let old_press = world.capture_press(old_binding).unwrap();
+    let mut latest_binding = old_binding;
+    for i in 0..400u64 {
+        latest_binding = world.next_binding_lifetime();
+        let outcome = world
+            .request(DemandRequest::replace_scope(
+                DemandScope::Viewer,
+                IntentSerial::new(10 + i),
+                latest_binding,
+                [PureOperation::Rule { key: ContentKey::new(format!("dynamic_rule_{i}")).unwrap() }],
+            ))
+            .unwrap();
+        assert_eq!(outcome, DemandOutcome::Pending);
+        assert_eq!(world.metrics().tracked_demands, 1, "same-scope replacement while building must not accumulate obsolete entries");
+    }
+    // Even after 400 rebinds, `old_press` against `latest_binding` stays strictly invalid!
+    assert!(!world.validate_press(old_press, latest_binding));
+    assert!(world.validate_press(world.capture_press(latest_binding).unwrap(), latest_binding));
+
+    // Complete the Revision 2 build with `war_taxes_key` only; because `dynamic_rule_399` replaced it
+    // mid-build, a follow-up PureDemand at Revision 2 is scheduled immediately.
+    build_task
+        .build
+        .builder()
+        .insert_demand(war_taxes_key, IntentSerial::new(3), binding_1, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, true))))
+        .unwrap();
+    world.complete_simulation(d_build.token, SimulationCompletion { build: Some(build_task.build), ..Default::default() });
+
+    let d_followup = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut followup_task) = d_followup.work else {
+        panic!("expected follow-up pure demand for latest replaced query");
+    };
+    assert_eq!(followup_task.queries.len(), 1);
+    let final_key = followup_task.queries[0].key.clone();
+    assert_eq!(final_key, DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new("dynamic_rule_399").unwrap() }));
+    followup_task
+        .build
+        .builder()
+        .insert_demand(final_key.clone(), followup_task.queries[0].intent, latest_binding, ResolvedDemand::Rule(RuleAnswer::Integer(-42)))
+        .unwrap();
+    world.complete_simulation(d_followup.token, SimulationCompletion { build: Some(followup_task.build), ..Default::default() });
+
+    let lease = world.acquire().unwrap();
+    assert_eq!(lease.root().revision, Revision::new(2));
+    assert!(lease.get_demand(&final_key).is_some());
+}
+
+#[test]
+fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_never_deadlock_reset() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let binding = world.next_binding_lifetime();
+
+    let make_preview = |serial: u64, action: EconomyPricingAction| {
+        OrderedInput::new(
+            InputSerial::new(serial),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::EconomyPreview(EconomyPreviewInput { any_country_page_open: true, selected_page: Some(CountryPageIndex::ECONOMY), action }),
+        )
+    };
+
+    // 1. Deduplicate retried serials while preserving distinct native repeats across pricing actions.
+    let first = world.submit(make_preview(1, EconomyPricingAction::SeedFromCountrySettings { actor: FRA })).unwrap();
+    assert_eq!(world.submit(make_preview(1, EconomyPricingAction::SeedFromCountrySettings { actor: FRA })), Err(SubmitRefusal::Duplicate));
+    let second = world
+        .submit(make_preview(2, EconomyPricingAction::RowRefresh { actor: FRA, sliders: EconomySliders { armies: Permille::new(600), ..Default::default() } }))
+        .unwrap();
+    assert_ne!(first, second);
+
+    // 2. Fill input queue to `MAX_ORDERED_INPUTS - 2`, then verify atomic 4-command `submit_batch`
+    //    refuses with `Full` without partial admission!
+    for s in 3..=(MAX_ORDERED_INPUTS as u64 - 2) {
+        world
+            .submit(make_preview(
+                s,
+                EconomyPricingAction::BalanceUpdate {
+                    actor: FRA,
+                    controls: EconomyControlSlots { naval_slider: s % 2 == 0, ..EconomyControlSlots::ALL_PRESENT },
+                    sliders: EconomySliders::default(),
+                },
+            ))
+            .unwrap();
+    }
+    assert_eq!(world.metrics().pending_ordered_inputs, MAX_ORDERED_INPUTS - 2);
+    assert_eq!(
+        world.submit_batch(vec![
+            make_preview(9001, EconomyPricingAction::VisibilityOnly),
+            make_preview(9002, EconomyPricingAction::VisibilityOnly),
+            make_preview(9003, EconomyPricingAction::VisibilityOnly),
+            make_preview(9004, EconomyPricingAction::VisibilityOnly),
+        ]),
+        Err(SubmitRefusal::Full)
+    );
+    assert_eq!(world.metrics().pending_ordered_inputs, MAX_ORDERED_INPUTS - 2, "failed submit_batch must admit zero items");
+    // Serial 9001 was NOT recorded as duplicate because the batch was refused with `Full`.
+    world.submit(make_preview(9001, EconomyPricingAction::VisibilityOnly)).unwrap();
+    world.submit(make_preview(9002, EconomyPricingAction::VisibilityOnly)).unwrap();
+    assert_eq!(world.metrics().pending_ordered_inputs, MAX_ORDERED_INPUTS);
+    assert_eq!(world.submit(make_preview(9003, EconomyPricingAction::VisibilityOnly)), Err(SubmitRefusal::Full));
+
+    // Drain those `MAX_ORDERED_INPUTS` preview items and acknowledge them.
+    while world.metrics().pending_ordered_inputs > 0 {
+        let d = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(task) = d.work else { panic!("expected ordered inputs") };
+        let reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
+        world.complete_simulation(d.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+    }
+    assert!(world.take_events().acknowledge());
+
+    // 3. `TicketLedger` saturation with `MAX_TRACKED_TICKETS` (512) unsettled `Posted` commands:
+    //    must refuse the 513th submission with `SubmitRefusal::Full` rather than evicting an unsettled ticket,
+    //    AND when the remaining output event slots are completely saturated to `MAX_OUTPUT_EVENTS`,
+    //    asynchronous `settle_posted_ticket` MUST STILL SUCCEED without dropping a single terminal receipt!
+    let mut posted_tickets = Vec::with_capacity(MAX_TRACKED_TICKETS);
+    let mut next_serial = 20_000u64;
+    for _ in 0..MAX_TRACKED_TICKETS {
+        next_serial += 1;
+        let t = world
+            .submit(OrderedInput::new(
+                InputSerial::new(next_serial),
+                ctx.session,
+                ctx.incarnation,
+                ctx.viewer_serial,
+                InputPayload::Command { binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+            ))
+            .unwrap();
+        posted_tickets.push(t);
+        if world.metrics().pending_ordered_inputs == 32 || posted_tickets.len() == MAX_TRACKED_TICKETS {
+            while world.metrics().pending_ordered_inputs > 0 {
+                let d = world.receive_simulation().unwrap();
+                let SimulationWork::OrderedInputs(task) = d.work else { panic!("expected command batch") };
+                let reports = task.inputs.iter().map(|i| OrderedInputReport::CommandPosted { ticket: i.ticket, postponements: 0, settled: None }).collect();
+                world.complete_simulation(d.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+            }
+            // Acknowledge the `Posted` receipts so `unacknowledged_slots == 0` while 512 terminal slots remain reserved!
+            assert!(world.take_events().acknowledge());
+        }
+    }
+    assert_eq!(world.metrics().occupied_event_slots, MAX_TRACKED_TICKETS, "each unsettled Posted ticket holds 1 terminal receipt slot");
+    // 513th submission while all 512 tracked tickets are unsettled MUST return `SubmitRefusal::Full`!
+    assert_eq!(
+        world.submit(make_preview(99_999, EconomyPricingAction::VisibilityOnly)),
+        Err(SubmitRefusal::Full),
+        "TicketLedger must never evict unsettled tickets"
+    );
+
+    // Fill the remaining `MAX_OUTPUT_EVENTS - MAX_TRACKED_TICKETS` (512) slots via writebacks held in an unacknowledged EventBatch!
+    let mut held_writeback_batches = Vec::new();
+    while world.metrics().occupied_event_slots < MAX_OUTPUT_EVENTS {
+        let remaining = MAX_OUTPUT_EVENTS - world.metrics().occupied_event_slots;
+        let emit_count = remaining.min(MAX_TASK_WRITEBACKS);
+        let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!("expected normal") };
+        if remaining >= MAX_TASK_WRITEBACKS {
+            assert!(lease.handoff_commands(SESSION).is_ok());
+            let d = world.receive_simulation().unwrap();
+            let SimulationWork::Commands(cmd_task) = d.work else { panic!("expected commands") };
+            let writebacks = (0..emit_count)
+                .map(|i| SimulationWriteback { root: None, kind: WritebackKind::DirtyFlags { flags: DirtyDomainFlags::from_bits(1 << (i % 8)) } })
+                .collect();
+            world.complete_simulation(d.token, SimulationCompletion { build: cmd_task.build, writebacks, ..Default::default() });
+            // Consume session completion and move writebacks into unacknowledged batch.
+            let ExplicitAccess::Normal { lease: l_done, completion: Some(_) } = world.acquire_normal() else {
+                panic!("expected completion");
+            };
+            l_done.release();
+            held_writeback_batches.push(world.take_events());
+        } else {
+            // Fewer than `MAX_TASK_WRITEBACKS` slots remain: `handoff_commands` refuses pre-dispatch!
+            let returned_lease = lease.handoff_commands(SESSION).unwrap_err();
+            returned_lease.release();
+            break;
+        }
+    }
+    assert_eq!(world.metrics().occupied_event_slots, MAX_OUTPUT_EVENTS, "0 free slots remain in OutputEventQueue");
+
+    // Settle `posted_tickets[0]` after 3 postponements while `available_slots() == 0`!
+    let target_ticket = posted_tickets[0];
+    assert!(world.note_posted_ticket_postponed(target_ticket));
+    assert!(world.note_posted_ticket_postponed(target_ticket));
+    assert!(world.note_posted_ticket_postponed(target_ticket));
+    assert!(world.settle_posted_ticket(target_ticket, TicketOutcome::Executed));
+
+    let terminal_batch = world.take_events();
+    assert_eq!(terminal_batch.len(), 1, "pre-reserved terminal receipt must never be dropped even when queue is 100% full");
+    assert_eq!(
+        terminal_batch.events()[0],
+        PublicationEvent::Receipt(crate::drawing::publication::CommandReceipt {
+            ticket: target_ticket,
+            serial: InputSerial::new(20_001),
+            transition: ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 3 },
+        })
+    );
+
+    // Settle one more ticket so ledger has room for 1 queued item while output capacity is still 0,
+    // and verify `device_reset(true)` never deadlocks when pending work is parked outside `Queued`/`Running`!
+    assert!(world.settle_posted_ticket(posted_tickets[1], TicketOutcome::Discarded));
+    let second_terminal = world.take_events();
+    assert_eq!(second_terminal.len(), 1);
+    // Acknowledge ONLY `terminal_batch` (freeing 1 slot) so `surviving_ticket` can reserve its terminal slot,
+    // while `MAX_TASK_WRITEBACKS` is still unavailable so `surviving_ticket` cannot dispatch yet!
+    assert!(terminal_batch.acknowledge());
+    let surviving_ticket = world.submit(make_preview(100_000, EconomyPricingAction::VisibilityOnly)).unwrap();
+    assert_eq!(world.metrics().occupied_event_slots, MAX_OUTPUT_EVENTS);
+
+    let before_dev_gen = world.device_generation();
+    thread::scope(|scope| {
+        let sim = scope.spawn(|| {
+            let d = world.receive_simulation().unwrap();
+            let SimulationWork::OrderedInputs(task) = d.work else { panic!("expected surviving input") };
+            assert_eq!(task.inputs[0].ticket, surviving_ticket);
+            world.complete_simulation(
+                d.token,
+                SimulationCompletion {
+                    build: Some(task.build),
+                    input_reports: vec![OrderedInputReport::Settled { ticket: surviving_ticket, outcome: TicketOutcome::Executed }],
+                    ..Default::default()
+                },
+            );
+        });
+
+        thread::sleep(Duration::from_millis(12));
+        let after_dev_gen = world.device_reset(true);
+        assert_eq!(after_dev_gen, before_dev_gen.next());
+        assert_eq!(world.metrics().pending_ordered_inputs, 1);
+
+        // Release held batches to free writeback capacity and let `sim` finish cleanly.
+        drop(second_terminal);
+        drop(held_writeback_batches);
+        sim.join().unwrap();
+    });
+    assert_eq!(world.ticket_status(surviving_ticket).unwrap().outcome, Some(TicketOutcome::Executed));
+}
+
+#[test]
+fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_enforce_revocation() {
+    let world = Executor::new();
+    let ctx1 = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    assert!(world.acquire().is_none(), "fresh installation requires fresh publication before exposing data");
+
+    let custom_window_name = ContentKey::new("countrymissionsview").unwrap();
+    let window_spec = Arc::new(ScriptedWindowTreeSpec {
+        buttons: vec!["preview_shield".into()],
+        text_boxes: Vec::new(),
+        icons: Vec::new(),
+        children: vec![
+            ScriptedChildWindowSpec {
+                name: "plain_container".into(),
+                is_scripted: false,
+                subtree: ScriptedWindowTreeSpec { buttons: vec!["nested_btn".into()], text_boxes: Vec::new(), icons: Vec::new(), children: Vec::new() },
+            },
+            ScriptedChildWindowSpec {
+                name: "missing_subwindow".into(),
+                is_scripted: true,
+                subtree: ScriptedWindowTreeSpec { buttons: vec!["untouched_btn".into()], text_boxes: Vec::new(), icons: Vec::new(), children: Vec::new() },
+            },
+            ScriptedChildWindowSpec {
+                name: "hidden_subwindow".into(),
+                is_scripted: true,
+                subtree: ScriptedWindowTreeSpec { buttons: vec!["skipped_child_btn".into()], text_boxes: Vec::new(), icons: Vec::new(), children: Vec::new() },
+            },
+        ],
+    });
+    assert_eq!(window_spec.validate_bounds().unwrap(), 7);
+
+    let initial_binding = world.next_binding_lifetime();
+    world
+        .publish_initial(Revision::new(1), |b| {
+            b.insert_demand(
+                DemandKey::new(
+                    DemandScope::HostWindow { host_window: custom_window_name.clone(), scope: ScriptedHostScope::target_country(FRA, FRA) },
+                    PureOperation::CustomGuiWindow { spec: window_spec.clone() },
+                ),
+                IntentSerial::new(1),
+                initial_binding,
+                ResolvedDemand::CustomGuiWindow(ScriptedWindowTreeEval {
+                    buttons: vec![NamedButtonEval {
+                        name: "preview_shield".into(),
+                        eval: ScriptedButtonEval::Visible {
+                            enabled: true,
+                            appearance: ScriptedButtonAppearance::Shield { visual: ShieldVisual::from_nonnegative_tag(HAB).unwrap(), open_country: false },
+                        },
+                    }],
+                    children: vec![
+                        ScriptedChildWindowEval {
+                            name: "plain_container".into(),
+                            gate: CustomWindowGate::Unscripted,
+                            subtree: Some(ScriptedWindowTreeEval {
+                                buttons: vec![NamedButtonEval {
+                                    name: "nested_btn".into(),
+                                    eval: ScriptedButtonEval::Visible { enabled: false, appearance: ScriptedButtonAppearance::Frame(SpriteFrame::new(1)) },
+                                }],
+                                ..Default::default()
+                            }),
+                        },
+                        ScriptedChildWindowEval { name: "missing_subwindow".into(), gate: CustomWindowGate::MissingDefinition, subtree: None },
+                        ScriptedChildWindowEval { name: "hidden_subwindow".into(), gate: CustomWindowGate::HiddenByPotential, subtree: None },
+                    ],
+                    ..Default::default()
+                }),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Post one command (`t_posted`) so its `Posted` receipt sits unread in `OutputEventQueue`,
+    // and enqueue one unposted command (`t_unposted`) + one press stamp.
+    let press_binding = world.next_binding_lifetime();
+    let press = world.capture_press(press_binding).unwrap();
+    assert!(world.validate_press(press, press_binding));
+
+    let t_posted = world
+        .submit(OrderedInput::new(
+            InputSerial::new(1),
+            ctx1.session,
+            ctx1.incarnation,
+            ctx1.viewer_serial,
+            InputPayload::Command { binding: press_binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+        ))
+        .unwrap();
+    {
+        let d = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(task) = d.work else { panic!("expected t_posted") };
+        world.complete_simulation(
+            d.token,
+            SimulationCompletion {
+                build: Some(task.build),
+                advanced_revision: Some(Revision::new(2)),
+                input_reports: vec![OrderedInputReport::CommandPosted { ticket: t_posted, postponements: 0, settled: None }],
+                ..Default::default()
+            },
+        );
+    }
+
+    // Mismatched `press.binding != payload.binding` must be rejected as `SubmitRefusal::Expired` at admission.
+    let wrong_payload_binding = world.next_binding_lifetime();
+    assert_eq!(
+        world.submit(
+            OrderedInput::new(
+                InputSerial::new(999),
+                ctx1.session,
+                ctx1.incarnation,
+                ctx1.viewer_serial,
+                InputPayload::Command {
+                    binding: wrong_payload_binding,
+                    command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true }
+                },
+            )
+            .with_press(press),
+        ),
+        Err(SubmitRefusal::Expired)
+    );
+
+    let t_unposted = world
+        .submit(
+            OrderedInput::new(
+                InputSerial::new(2),
+                ctx1.session,
+                ctx1.incarnation,
+                ctx1.viewer_serial,
+                InputPayload::Command { binding: press_binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: true, target_raised: false } },
+            )
+            .with_press(press),
+        )
+        .unwrap();
+
+    // 1. Device Reset advances `DeviceGeneration` and preserves incarnation, press, publication, and pending work.
+    let inc_before = world.world_incarnation();
+    let dev_gen_1 = world.device_reset(true);
+    assert_eq!(dev_gen_1, DeviceGeneration::new(1));
+    assert_eq!(world.world_incarnation(), inc_before);
+    assert!(world.validate_press(press, press_binding));
+    assert_eq!(world.metrics().pending_ordered_inputs, 1);
+    assert_eq!(world.ticket_status(t_unposted).unwrap().outcome, None);
+
+    // Control rebind at the same address issues a new monotonic `BindingLifetime`, invalidating `press` in O(1).
+    let rebound_binding = world.next_binding_lifetime();
+    world.invalidate_binding(press_binding);
+    assert!(!world.validate_press(press, rebound_binding));
+
+    // 2. Viewer switch A -> B -> A increments `ViewerSerial` twice, revokes `t_unposted` (emitting its
+    //    `Settled(Revoked)` receipt), and PRESERVES `t_posted`'s unread `Posted` receipt and future settlement!
+    let press_viewer_a = world.capture_press(rebound_binding).unwrap();
+    let ctx_b = world.switch_viewer(true, Viewer::Observe { session_sender: OBSERVE_SENDER, country_in_view: Some(HAB) }).unwrap();
+    assert_eq!(ctx_b.viewer_serial, ctx1.viewer_serial.next());
+    assert_eq!(world.ticket_status(t_unposted).unwrap().outcome, Some(TicketOutcome::Revoked));
+    assert_eq!(world.ticket_status(t_posted).unwrap().outcome, None, "already-Posted same-world ticket survives viewer switch");
+    assert!(world.acquire().is_none(), "viewer switch requires fresh publication");
+
+    // Settle `t_posted` after the viewer switch and verify BOTH `t_posted` receipts and `t_unposted`'s Revoked receipt arrive!
+    assert!(world.settle_posted_ticket(t_posted, TicketOutcome::Executed));
+    let switch_events = world.take_events();
+    assert!(switch_events
+        .events()
+        .iter()
+        .any(|ev| matches!(ev, PublicationEvent::Receipt(r) if r.ticket == t_posted && r.transition == ReceiptTransition::Posted)));
+    assert!(switch_events.events().iter().any(|ev| matches!(
+        ev,
+        PublicationEvent::Receipt(r)
+            if r.ticket == t_unposted
+                && r.transition == ReceiptTransition::Settled { outcome: TicketOutcome::Revoked, postponed_count: 0 }
+    )));
+    assert!(switch_events.events().iter().any(|ev| matches!(
+        ev,
+        PublicationEvent::Receipt(r)
+            if r.ticket == t_posted
+                && r.transition == ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 }
+    )));
+    assert!(switch_events.acknowledge());
+
+    let ctx_back_to_a = world.switch_viewer(true, Viewer::Player(FRA)).unwrap();
+    assert_eq!(ctx_back_to_a.viewer_serial, ctx_b.viewer_serial.next());
+    assert!(!world.validate_press(press_viewer_a, rebound_binding), "switching back to FRA must not revive old press");
+    assert_eq!(
+        world.submit(OrderedInput::new(InputSerial::new(12), ctx1.session, ctx1.incarnation, ctx1.viewer_serial, InputPayload::Pause(PauseInput::ResumeAll),)),
+        Err(SubmitRefusal::Expired)
+    );
+
+    // 3. Hold a reader lease and a `Posted` ticket across an in-game load: `WorldIncarnation` advances
+    //    and revokes everything (including `Posted` tickets and session holds).
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let active_lease = world.acquire().unwrap();
+    assert!(!active_lease.is_revoked());
+    let _hold = world.reserve_window_hold().unwrap();
+    let ticket_before_load = world
+        .submit(OrderedInput::new(
+            InputSerial::new(20),
+            ctx_back_to_a.session,
+            ctx_back_to_a.incarnation,
+            ctx_back_to_a.viewer_serial,
+            InputPayload::Command { binding: rebound_binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+        ))
+        .unwrap();
+    {
+        let d = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(task) = d.work else { panic!("expected command before load") };
+        world.complete_simulation(
+            d.token,
+            SimulationCompletion {
+                build: Some(task.build),
+                input_reports: vec![OrderedInputReport::CommandPosted { ticket: ticket_before_load, postponements: 2, settled: None }],
+                ..Default::default()
+            },
+        );
+    }
+
+    let ctx_loaded = world.load_world(true, SessionId::FIRST.next(), Viewer::Player(FRA)).unwrap();
+    assert!(ctx_loaded.incarnation > inc_before);
+    assert!(!world.pause_snapshot().is_paused(), "load_world must clear stale session window holds and pause flags");
+    assert!(active_lease.is_revoked(), "existing reader lease must observe revocation immediately");
+    assert!(world.acquire().is_none());
+    assert_eq!(world.ticket_status(ticket_before_load).unwrap().outcome, Some(TicketOutcome::Revoked));
+    assert!(!world.settle_posted_ticket(ticket_before_load, TicketOutcome::Executed));
+
+    drop(active_lease);
+    assert_eq!(world.metrics().occupied_publication_slots, 0);
+
+    // 4. `shutdown` permanently stops the executor; subsequent `install_world` / `load_world` return `None`.
+    let _ = world.replace_idler(true);
+    world.shutdown(true);
+    assert!(world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).is_none());
+    assert!(world.load_world(true, SessionId::FIRST, Viewer::Player(FRA)).is_none());
+    assert!(world.active_context().is_none());
+}
+
+#[test]
+fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdown() {
+    let world = Executor::new();
+    let initial_ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+
+    thread::scope(|scope| {
+        let sim = scope.spawn(|| {
+            let mut rev = 1u64;
+            while let Some(dispatch) = world.receive_simulation() {
+                assert!(world.metrics().occupied_publication_slots <= MAX_PUBLICATION_SLOTS);
+                match dispatch.work {
+                    SimulationWork::PureDemand(mut task) => {
+                        {
+                            let mut builder = task.build.builder();
+                            for q in &task.queries {
+                                let _ = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
+                            }
+                        }
+                        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+                    }
+                    SimulationWork::OrderedInputs(mut task) => {
+                        rev += 1;
+                        {
+                            let mut builder = task.build.builder();
+                            for q in &task.demands {
+                                let _ = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
+                            }
+                        }
+                        let mut reports = Vec::with_capacity(task.inputs.len());
+                        for item in &task.inputs {
+                            match &item.payload {
+                                InputPayload::HoverScript(h) => {
+                                    reports.push(OrderedInputReport::HoverEvaluated {
+                                        ticket: item.ticket,
+                                        target: h.target,
+                                        intent: h.intent,
+                                        binding: h.binding,
+                                        outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"stress hover")),
+                                    });
+                                }
+                                InputPayload::Pause(_) => {
+                                    reports.push(OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed });
+                                }
+                                _ => {
+                                    reports.push(OrderedInputReport::CommandPosted {
+                                        ticket: item.ticket,
+                                        postponements: 0,
+                                        settled: Some(TicketOutcome::Executed),
+                                    });
+                                }
+                            }
+                        }
+                        world.complete_simulation(
+                            dispatch.token,
+                            SimulationCompletion {
+                                build: Some(task.build),
+                                advanced_revision: Some(Revision::new(rev)),
+                                input_reports: reports,
+                                writebacks: vec![
+                                    SimulationWriteback { root: None, kind: WritebackKind::SelectionChanged { target: SelectionTarget::Country(FRA) } },
+                                    SimulationWriteback { root: None, kind: WritebackKind::QuestionOpened { question: QuestionId::new(7) } },
+                                ],
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    SimulationWork::TimeStep(mut task) => {
+                        rev += 1;
+                        {
+                            let mut builder = task.build.builder();
+                            for q in &task.demands {
+                                let _ = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
+                            }
+                        }
+                        world.complete_simulation(
+                            dispatch.token,
+                            SimulationCompletion {
+                                build: Some(task.build),
+                                advanced_revision: Some(Revision::new(rev)),
+                                writebacks: vec![SimulationWriteback {
+                                    root: None,
+                                    kind: WritebackKind::GraphicalInvalidation { kind: InvalidationKind::Borders },
+                                }],
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    SimulationWork::Save(save) => {
+                        save();
+                        world.complete_simulation(dispatch.token, SimulationCompletion::default());
+                    }
+                    SimulationWork::Commands(cmd_task) => {
+                        rev += 1;
+                        world.complete_simulation(
+                            dispatch.token,
+                            SimulationCompletion { build: cmd_task.build, advanced_revision: Some(Revision::new(rev)), ..Default::default() },
+                        );
+                    }
+                }
+            }
+        });
+
+        let mut ctx = initial_ctx;
+        for step in 1u64..=120 {
+            assert!(world.metrics().occupied_publication_slots <= MAX_PUBLICATION_SLOTS);
+
+            let _ = world.take_events().acknowledge();
+
+            if let Some(lease) = world.acquire() {
+                assert!(lease.root().incarnation <= world.world_incarnation());
+                let _ = lease.countries().active_order();
+                let _ = lease.provinces().entries();
+            }
+
+            let binding = world.next_binding_lifetime();
+            let _ = world.request(DemandRequest::replace_scope(
+                DemandScope::Viewer,
+                IntentSerial::new(step),
+                binding,
+                [PureOperation::Rule { key: ContentKey::new(format!("r_{}", step % 8)).unwrap() }],
+            ));
+
+            let payload = if step % 5 == 0 {
+                InputPayload::HoverScript(OrderedHoverInput {
+                    target: HoverTargetId::new(step),
+                    intent: IntentSerial::new(step),
+                    binding,
+                    route: HoverRoute::WindowWithPlayerFallback,
+                    hit: sample_hover_hit("custom_btn"),
+                    scope: DemandScope::Viewer,
+                    modifiers: HeldModifiers { shift: step % 2 == 0, ctrl: false, alt: false },
+                })
+            } else {
+                InputPayload::Command {
+                    binding,
+                    command: OrderedCommand::Written { actor: Some(FRA), written: GameText::from_bytes(b"raise_war_taxes").unwrap() },
+                }
+            };
+            let _ = world.submit(OrderedInput::new(InputSerial::new(step), ctx.session, ctx.incarnation, ctx.viewer_serial, payload));
+
+            if step % 10 == 0 {
+                world.invalidate_hover(HoverTargetId::new(step));
+                let _ = world.mark_time_step_due(SESSION);
+            }
+            if step % 25 == 0 {
+                let _ = world.enqueue_autosave(Box::new(|| {}));
+            }
+            if step % 30 == 0 {
+                let _ = world.device_reset(true);
+            }
+            if step % 45 == 0 {
+                let next_viewer = if ctx.viewer.is_observing() {
+                    Viewer::Player(FRA)
+                } else {
+                    Viewer::Observe { session_sender: OBSERVE_SENDER, country_in_view: Some(HAB) }
+                };
+                ctx = world.switch_viewer(true, next_viewer).unwrap();
+                let _ = world.publish_initial(Revision::new(1), |_| Ok(()));
+            }
+            if step == 90 {
+                ctx = world.load_world(true, ctx.session.next(), Viewer::Player(FRA)).unwrap();
+                let _ = world.publish_initial(Revision::new(1), |_| Ok(()));
+            }
+
+            // RAII `NormalLease` drops automatically at the end of the `if let` block.
+            if let ExplicitAccess::Normal { lease: _lease, .. } = world.acquire_normal() {}
+        }
+
+        world.shutdown(true);
+        sim.join().unwrap();
+    });
+
+    assert_eq!(world.metrics().occupied_publication_slots, 0);
+    assert_ready(&world, false);
+}
+
+#[test]
+fn pure_demand_arriving_mid_build_schedules_immediate_followup_snapshot_at_same_revision() {
+    let world = Executor::new();
+    let _ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.publish_initial(Revision::new(7), |_| Ok(())).unwrap();
+    drop(world.acquire().unwrap());
+
+    let binding = world.next_binding_lifetime();
+    let key_first = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let key_second = DemandKey::new(DemandScope::Viewer, PureOperation::Relations { target: HAB });
+
+    assert_eq!(
+        world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap(),
+        DemandOutcome::Pending
+    );
+
+    let mid_build = Barrier::new(2);
+    let mid_demand_sent = Barrier::new(2);
+
+    thread::scope(|scope| {
+        let sim = scope.spawn(|| {
+            let d1 = world.receive_simulation().unwrap();
+            let SimulationWork::PureDemand(mut t1) = d1.work else { panic!("expected first pure demand") };
+            assert_eq!(t1.queries.len(), 1);
+            mid_build.wait();
+            mid_demand_sent.wait();
+            t1.build
+                .builder()
+                .insert_demand(key_first.clone(), IntentSerial::new(1), binding, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))))
+                .unwrap();
+            world.complete_simulation(d1.token, SimulationCompletion { build: Some(t1.build), ..Default::default() });
+
+            let d2 = world.receive_simulation().unwrap();
+            let SimulationWork::PureDemand(mut t2) = d2.work else { panic!("expected follow-up pure demand") };
+            assert_eq!(t2.build.root().revision, Revision::new(7));
+            for q in &t2.queries {
+                let val = match &q.key.operation {
+                    PureOperation::WarTaxes => ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))),
+                    PureOperation::Relations { target } => ResolvedDemand::Relations(TargetRelationsSnapshot { target: *target, entries: Vec::new() }),
+                    _ => unreachable!(),
+                };
+                t2.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, val).unwrap();
+            }
+            world.complete_simulation(d2.token, SimulationCompletion { build: Some(t2.build), ..Default::default() });
+        });
+
+        mid_build.wait();
+        assert_eq!(
+            world
+                .request(DemandRequest::replace_scope(
+                    DemandScope::Viewer,
+                    IntentSerial::new(2),
+                    binding,
+                    [PureOperation::WarTaxes, PureOperation::Relations { target: HAB }],
+                ))
+                .unwrap(),
+            DemandOutcome::Pending
+        );
+        mid_demand_sent.wait();
+        sim.join().unwrap();
+    });
+
+    let lease = world.acquire().unwrap();
+    assert_eq!(lease.root().revision, Revision::new(7));
+    assert!(lease.get_demand(&key_first).is_some());
+    assert!(lease.get_demand(&key_second).is_some());
+}
+
+#[test]
+fn acquiring_before_the_first_publication_consumes_a_save_wake() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    assert_ready(&world, false);
+    assert!(world.enqueue_autosave(Box::new(|| {})).is_ok());
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::Save(save) = dispatch.work else { panic!("expected save") };
+    save();
+    world.complete_simulation(dispatch.token, SimulationCompletion::default());
+    assert_ready(&world, true);
+    assert!(world.acquire().is_none());
+    assert_ready(&world, false);
+    assert_eq!(world.pending_progress_event(), 0);
+    assert!(world.mark_time_step_due(SESSION));
+    assert_eq!(world.pending_progress_event(), world.progress_event());
+    assert_ready(&world, false);
+}
+
+fn hover_input(ctx: WorldContext, target: HoverTargetId, binding: BindingLifetime) -> OrderedInput {
+    OrderedInput::new(
+        InputSerial::new(1),
+        ctx.session,
+        ctx.incarnation,
+        ctx.viewer_serial,
+        InputPayload::HoverScript(OrderedHoverInput {
+            target,
+            binding,
+            intent: IntentSerial::new(1),
+            route: HoverRoute::PlayerFallbackOnly,
+            hit: sample_hover_hit("test_hover"),
+            scope: DemandScope::Viewer,
+            modifiers: HeldModifiers::default(),
+        }),
+    )
+}
+
+#[test]
+fn invalidating_a_pending_hover_wakes_a_prefix_with_only_writeback_space() {
+    for by_binding in [false, true] {
+        let world = Executor::new();
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let target = HoverTargetId::new(1);
+        let binding = world.next_binding_lifetime();
+        let reserved = MAX_OUTPUT_EVENTS - MAX_TASK_WRITEBACKS - 1;
+        assert!(world.lock().events.reserve_in_flight(reserved));
+        let ticket = world.submit(hover_input(ctx, target, binding)).unwrap();
+        assert_eq!(world.lock().events.available_slots(), MAX_TASK_WRITEBACKS);
+        assert!(!world.lock().can_dispatch_now());
+        let waiting = Barrier::new(2);
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let m = world.lock();
+                // Invalidation cannot take the lock until the receiver enters its wait.
+                waiting.wait();
+                let Some(dispatch) = world.receive_simulation_locked(m) else { return };
+                let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected hover") };
+                assert_eq!(task.inputs.len(), 1);
+                assert!(task.inputs[0].display_obsolete);
+                assert!(matches!(task.inputs[0].payload, InputPayload::HoverScript(_)));
+                world.complete_simulation(
+                    dispatch.token,
+                    SimulationCompletion {
+                        build: Some(task.build),
+                        input_reports: vec![OrderedInputReport::HoverEvaluated {
+                            ticket,
+                            target,
+                            binding,
+                            intent: IntentSerial::new(1),
+                            outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"obsolete")),
+                        }],
+                        ..Default::default()
+                    },
+                );
+                tx.send(()).unwrap();
+            });
+            waiting.wait();
+            if by_binding {
+                world.invalidate_binding(binding);
+            } else {
+                world.invalidate_hover(target);
+            }
+            if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                world.shutdown(false);
+                panic!("invalidation did not wake the simulation thread");
+            }
+        });
+        world.lock().events.release_unused_in_flight(reserved);
+        assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Executed));
+        assert!(!world.metrics().pickup_pinned);
+        assert_eq!(world.take_events().len(), 1);
+        assert_eq!(world.metrics().occupied_event_slots, 0);
+    }
+}
+
+#[test]
+fn hover_report_with_a_different_intent_cannot_publish_or_pin_text() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let target = HoverTargetId::new(1);
+    let binding = world.next_binding_lifetime();
+    let ticket = world.submit(hover_input(ctx, target, binding)).unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected hover") };
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion {
+            build: Some(task.build),
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket,
+                target,
+                binding,
+                intent: IntentSerial::new(2),
+                outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"wrong intent")),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Discarded));
+    assert!(!world.metrics().pickup_pinned);
+    assert_eq!(world.take_events().len(), 1);
+}
+
+#[test]
+fn live_hover_without_a_publication_executes_but_drops_display() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let target = HoverTargetId::new(1);
+    let binding = world.next_binding_lifetime();
+    let ticket = world.submit(hover_input(ctx, target, binding)).unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    drop(dispatch.work);
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion {
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket,
+                target,
+                binding,
+                intent: IntentSerial::new(1),
+                outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"no root")),
+            }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::ExecutedDisplayDropped));
+    assert_eq!(world.take_events().len(), 1);
+    assert_eq!(world.metrics().occupied_event_slots, 0);
+}
+
+#[test]
+fn partial_reports_preserve_only_posted_tickets_and_allow_more_batches_in_the_same_world() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let binding = world.next_binding_lifetime();
+    let command = |serial| {
+        OrderedInput::new(
+            InputSerial::new(serial),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::Command { binding, command: OrderedCommand::WarTaxes { actor: FRA, expected_raised: false, target_raised: true } },
+        )
+    };
+    let tickets = world.submit_batch(vec![command(1), command(2), command(3)]).unwrap();
+    let posted = tickets[0];
+    assert!(!world.settle_posted_ticket(posted, TicketOutcome::Executed));
+    assert!(!world.note_posted_ticket_postponed(posted));
+    let first = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(batch) = first.work else { panic!("expected commands") };
+    assert_eq!(batch.inputs.len(), 3);
+    assert!(!world.note_posted_ticket_postponed(posted));
+    assert!(!world.settle_posted_ticket(posted, TicketOutcome::Executed));
+    let queued = world.submit(command(4)).unwrap();
+    world.complete_simulation(
+        first.token,
+        SimulationCompletion {
+            build: Some(batch.build),
+            input_reports: vec![
+                OrderedInputReport::CommandPosted { ticket: posted, postponements: 1, settled: None },
+                OrderedInputReport::CommandPosted { ticket: posted, postponements: 5, settled: Some(TicketOutcome::Executed) },
+                OrderedInputReport::CommandPosted { ticket: queued, postponements: 1, settled: None },
+            ],
+            posted_updates: vec![PostedTicketUpdate::Settled { ticket: queued, outcome: TicketOutcome::Executed }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(world.ticket_status(queued).unwrap().delivery, TicketDelivery::Queued);
+    assert_eq!(world.ticket_status(queued).unwrap().outcome, None);
+    assert_eq!(world.ticket_status(posted).unwrap().delivery, TicketDelivery::Posted { postponed_count: 1 });
+    assert_eq!(world.ticket_status(posted).unwrap().outcome, None);
+    for &ticket in &tickets[1..] {
+        assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Discarded));
+    }
+    assert_eq!(world.take_events().len(), 3);
+    assert_eq!(world.metrics().occupied_event_slots, 2);
+    let next = world.submit(command(5)).unwrap();
+    let second = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(batch) = second.work else { panic!("expected second batch") };
+    assert_eq!(batch.inputs.iter().map(|i| i.ticket).collect::<Vec<_>>(), [queued, next]);
+    world.complete_simulation(
+        second.token,
+        SimulationCompletion {
+            build: Some(batch.build),
+            input_reports: [queued, next, posted].into_iter().map(|ticket| OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }).collect(),
+            ..Default::default()
+        },
+    );
+    assert!(world.note_posted_ticket_postponed(posted));
+    assert!(world.settle_posted_ticket(posted, TicketOutcome::Executed));
+    assert!(!world.settle_posted_ticket(posted, TicketOutcome::Executed));
+    assert_eq!(world.ticket_status(posted).unwrap().delivery, TicketDelivery::Posted { postponed_count: 2 });
+    assert_eq!(world.take_events().len(), 3);
+    assert_eq!(world.metrics().occupied_event_slots, 0);
+}
+
+#[test]
+fn repeated_polls_share_a_capture_but_rebinding_requires_a_new_one() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let binding = world.next_binding_lifetime();
+    let request = |intent, binding| world.request(DemandRequest::replace_all(IntentSerial::new(intent), binding, [key.clone()])).unwrap();
+    assert_eq!(request(1, binding), DemandOutcome::Pending);
+    let first = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut task) = first.work else { panic!("expected pure demand") };
+    let generation = task.build.demand_generation;
+    for intent in 1..100 {
+        assert_eq!(request(intent, binding), DemandOutcome::Pending);
+        assert_eq!(world.lock().demands.generation(), generation);
+    }
+    task.build.builder().insert_demand(key.clone(), IntentSerial::new(1), binding, ResolvedDemand::WarTaxes(None)).unwrap();
+    world.complete_simulation(first.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    assert!(!world.lock().demands.is_dirty());
+    assert!(!world.lock().can_dispatch_now());
+    assert_eq!(request(100, binding), DemandOutcome::Ready { root: ctx.root() });
+
+    let rebound = world.next_binding_lifetime();
+    assert_eq!(request(101, rebound), DemandOutcome::Pending);
+    let second = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut task) = second.work else { panic!("expected rebound demand") };
+    assert_eq!(task.build.demand_generation, generation + 1);
+    assert_eq!(request(102, binding), DemandOutcome::Pending);
+    task.build.builder().insert_demand(key, IntentSerial::new(101), rebound, ResolvedDemand::WarTaxes(None)).unwrap();
+    world.complete_simulation(second.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    assert!(world.lock().demands.is_dirty());
+    assert!(world.lock().can_dispatch_now());
+}
+
+#[test]
+fn paused_ordered_abort_allows_an_immediate_pure_rebuild_at_the_same_root() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let hold = world.reserve_window_hold().unwrap();
+    let binding = world.next_binding_lifetime();
+    let intent = IntentSerial::new(1);
+    let key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let request = DemandRequest::replace_all(intent, binding, [key.clone()]);
+    assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Pending);
+    let capture = || {
+        assert!(world.lock().can_dispatch_now());
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected pure demand") };
+        let meta = CheckedOutBuildMeta::from(&task.build);
+        task.build.builder().insert_demand(key.clone(), intent, binding, ResolvedDemand::WarTaxes(None)).unwrap();
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+        assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Ready { root: ctx.root() });
+        assert!(world.lock().last_pure_attempt.is_none());
+        PureAttempt { epoch: meta.epoch, root: meta.root, generation: meta.demand_generation }
+    };
+    let first = capture();
+    let ticket = world
+        .submit(OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(true))))
+        .unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    assert!(matches!(dispatch.work, SimulationWork::OrderedInputs(_)));
+    drop(dispatch.work);
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion { input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }], ..Default::default() },
+    );
+    assert!(world.pause_snapshot().is_paused());
+    assert_eq!(world.lock().ring.dirty_revision(), Some(ctx.revision));
+    assert_eq!(capture(), first);
+    assert!(world.release_window_hold(hold));
+}
+
+#[test]
+fn oversize_pure_capture_yields_to_time_then_retries_at_a_new_root() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let binding = world.next_binding_lifetime();
+    let capacity = MAX_PUBLICATION_VARIABLE_BYTES / MAX_GAME_TEXT_BYTES;
+    let keys = (0..=capacity).map(|i| DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new(format!("rule_{i}")).unwrap() }));
+    let request = DemandRequest::replace_all(IntentSerial::new(1), binding, keys);
+    let chunk = GameText::from_bytes(vec![b'x'; MAX_GAME_TEXT_BYTES]).unwrap();
+    let fill = |task: &mut PureDemandTask| {
+        let mut builder = task.build.builder();
+        for (idx, q) in task.queries.iter().enumerate() {
+            let result = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Text(chunk.clone())));
+            if idx < capacity {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(DemandWriteError::Capacity(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, .. }))));
+            }
+        }
+    };
+    assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Pending);
+    let first = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut task) = first.work else { panic!("expected pure demand") };
+    fill(&mut task);
+    drop(task);
+    world.complete_simulation(first.token, SimulationCompletion::default());
+    assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Pending);
+    assert!(!world.lock().can_dispatch_now());
+    assert!(world.mark_time_step_due(SESSION));
+    let day = world.receive_simulation().unwrap();
+    let SimulationWork::TimeStep(day_task) = day.work else { panic!("aborted capture starved the time step") };
+    world.complete_simulation(day.token, SimulationCompletion { build: Some(day_task.build), ..Default::default() });
+    assert!(world.lock().can_dispatch_now());
+    let second = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut task) = second.work else { panic!("expected retry at new revision") };
+    fill(&mut task);
+    world.complete_simulation(second.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Pending);
+    assert!(!world.lock().can_dispatch_now(), "partial publication must converge too");
+
+    world.note_world_dirty(Revision::new(2));
+    assert!(world.lock().can_dispatch_now());
+    let third = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(mut task) = third.work else { panic!("expected retry") };
+    fill(&mut task);
+    let q = task.queries.last().unwrap();
+    let unavailable = ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded);
+    task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, unavailable.clone()).unwrap();
+    let root = task.build.root();
+    world.complete_simulation(third.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    assert_eq!(world.request(request).unwrap(), DemandOutcome::Ready { root });
+    assert_eq!(world.acquire().unwrap().get_demand(&q.key).unwrap().value, unavailable);
+    assert!(!world.lock().demands.is_dirty());
+    assert!(!world.lock().can_dispatch_now());
+}
+
+#[test]
+fn stale_builds_cannot_cancel_or_publish_over_a_reused_slot() {
+    let world = Executor::new();
+    let root = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap().root();
+    let mut ring = PublicationRing::new();
+    let stale_cancel = ring.checkout_build(root, 0).unwrap();
+    ring.revoke_all_and_release_storage(false);
+    let stale_commit = ring.checkout_build(root, 0).unwrap();
+    ring.revoke_all_and_release_storage(false);
+    let aborted = ring.checkout_build(root, 0).unwrap();
+    ring.abort_missing_build(aborted.slot, aborted.epoch, aborted.sequence());
+    let live = ring.checkout_build(root, 0).unwrap();
+    assert_eq!(stale_cancel.slot, live.slot);
+    assert_eq!(stale_commit.slot, live.slot);
+    assert_eq!(aborted.slot, live.slot);
+    let seq = live.sequence();
+    ring.cancel_build(stale_cancel);
+    assert!(ring.commit_build(stale_commit, Vec::new()).is_none());
+    ring.abort_missing_build(aborted.slot, aborted.epoch, aborted.sequence());
+    assert!(ring.commit_build(aborted, Vec::new()).is_none());
+    assert_eq!(ring.commit_build(live, Vec::new()).unwrap().sequence(), seq);
+    assert_eq!(ring.current_revision_publication(&world.active_context().unwrap()).unwrap().sequence(), seq);
+}
+
+#[test]
+fn initial_population_resets_an_unseen_wake_until_the_new_snapshot_is_ready() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let handle = world.progress_event();
+    assert!(world.lock().unseen_by_main_poll);
+    assert_ready(&world, true);
+    let entered = &Barrier::new(2);
+    thread::scope(|scope| {
+        let (release, wait) = std::sync::mpsc::channel();
+        let publisher = scope.spawn(|| {
+            world.publish_initial(Revision::new(2), move |_| {
+                entered.wait();
+                let _ = wait.recv();
+                Ok(())
+            })
+        });
+        entered.wait();
+        assert_ready(&world, false);
+        assert!(matches!(world.acquire_normal(), ExplicitAccess::Unavailable));
+        assert_eq!(world.pending_progress_event(), handle);
+        assert_ready(&world, false);
+        release.send(()).unwrap();
+        publisher.join().unwrap().unwrap();
+    });
+    assert_ready(&world, true);
+    assert_eq!(world.pending_progress_event(), handle);
+}
+
+#[test]
+fn session_transitions_drop_pending_saves_after_unlocking_the_mailbox() {
+    struct OnDrop(Arc<Executor>, Arc<AtomicBool>);
+    impl Drop for OnDrop {
+        fn drop(&mut self) {
+            // Fail promptly instead of deadlocking if the transition still owns the lock.
+            assert!(self.0.mailbox.try_lock().is_ok());
+            assert_eq!(self.0.metrics().occupied_publication_slots, 0);
+            self.1.store(true, Ordering::Release);
+        }
+    }
+    let world = Arc::new(Executor::new());
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    for reset in [false, true] {
+        world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let guard = OnDrop(world.clone(), dropped.clone());
+        assert!(world.enqueue_autosave(Box::new(move || drop(guard))).is_ok());
+        if reset {
+            world.reset_world(true);
+        } else {
+            world.install_world(true, SessionId::FIRST, Viewer::Player(HAB)).unwrap();
+        }
+        assert!(dropped.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+fn initial_population_blocks_reset_and_releases_its_slot_on_unwind() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = world.publish_initial(Revision::new(1), |_| panic!("population interrupted"));
+    }));
+    assert!(result.is_err());
+    assert_eq!(world.metrics().occupied_publication_slots, 0);
+    let entered = Barrier::new(2);
+    let release = Barrier::new(2);
+    thread::scope(|scope| {
+        let publisher = scope.spawn(|| {
+            world.publish_initial(Revision::new(1), |_| {
+                entered.wait();
+                release.wait();
+                Ok(())
+            })
+        });
+        entered.wait();
+        let reset = scope.spawn(|| world.reset_world(false));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while world.lock().drains == 0 && !reset.is_finished() && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let draining = world.lock().drains;
+        let refused = world.publish_initial(Revision::new(2), |_| Ok(()));
+        release.wait();
+        assert_eq!(draining, 1);
+        assert_eq!(refused, Err(PublishError::Revoked));
+        assert!(publisher.join().unwrap().is_ok());
+        reset.join().unwrap();
+    });
+    assert_eq!(world.lock().initial_publishes_in_flight, 0);
+    assert!(world.active_context().is_none());
+    assert_eq!(world.metrics().occupied_publication_slots, 0);
+}
+
+#[test]
+fn demand_writes_check_operation_tree_limits_and_skipped_subtrees() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let binding = world.next_binding_lifetime();
+    let name = ScriptedControlName::from("container");
+    let scope = DemandScope::HostWindow { host_window: ContentKey::new("host").unwrap(), scope: ScriptedHostScope::player(FRA) };
+    let child = ScriptedChildWindowSpec { name: name.clone(), is_scripted: false, subtree: Default::default() };
+    let mut spec = ScriptedWindowTreeSpec { children: vec![child.clone(); MAX_SCRIPTED_GUI_CONTROLS], ..Default::default() };
+    assert_eq!(spec.validate_bounds().unwrap(), 512);
+    spec.children[0].subtree.buttons.push("extra".into());
+    let oversized = DemandKey::new(scope.clone(), PureOperation::CustomGuiWindow { spec: Arc::new(spec) });
+    let intent = IntentSerial::new(1);
+    let capacity = CapacityError { limit: 512, requested: 513 };
+    assert_eq!(world.request(DemandRequest::replace_all(intent, binding, [oversized.clone()])), Err(DemandError::CapacityExceeded(capacity)));
+    let spec = ScriptedWindowTreeSpec { children: vec![ScriptedChildWindowSpec { is_scripted: true, ..child }], ..Default::default() };
+    let wrong_scope = DemandKey::new(DemandScope::Viewer, PureOperation::CustomGuiWindow { spec: Arc::new(spec.clone()) });
+    assert_eq!(world.request(DemandRequest::replace_all(intent, binding, [wrong_scope.clone()])), Err(DemandError::InvalidCustomGuiTree));
+    let key = DemandKey::new(scope, PureOperation::CustomGuiWindow { spec: Arc::new(spec) });
+    world
+        .publish_initial(Revision::new(1), |builder| {
+            assert_eq!(builder.insert_demand(key.clone(), intent, binding, ResolvedDemand::Rule(RuleAnswer::Flag(true))), Err(DemandWriteError::KindMismatch));
+            let relations = DemandKey::new(DemandScope::Viewer, PureOperation::Relations { target: HAB });
+            let wrong_country = ResolvedDemand::Relations(TargetRelationsSnapshot { target: TUR, entries: vec![] });
+            assert_eq!(builder.insert_demand(relations, intent, binding, wrong_country), Err(DemandWriteError::KindMismatch));
+            let empty = ScriptedWindowTreeEval::default();
+            for (bad, err) in [(oversized, DemandWriteError::Capacity(capacity)), (wrong_scope, DemandWriteError::InvalidCustomGuiTree)] {
+                assert_eq!(builder.insert_demand(bad, intent, binding, ResolvedDemand::CustomGuiWindow(empty.clone())), Err(err));
+            }
+            let tree =
+                |gate, subtree| ScriptedWindowTreeEval { children: vec![ScriptedChildWindowEval { name: name.clone(), gate, subtree }], ..Default::default() };
+            let mut insert = |eval| builder.insert_demand(key.clone(), intent, binding, ResolvedDemand::CustomGuiWindow(eval));
+            let invalid = Err(DemandWriteError::InvalidCustomGuiTree);
+            let valid = tree(CustomWindowGate::Passing, Some(empty.clone()));
+            let mut renamed = valid.clone();
+            renamed.children[0].name = "other".into();
+            assert_eq!(insert(renamed), invalid);
+            assert_eq!(insert(empty.clone()), invalid);
+            assert_eq!(insert(tree(CustomWindowGate::Unscripted, Some(empty.clone()))), invalid);
+            assert_eq!(insert(tree(CustomWindowGate::Passing, None)), invalid);
+            for gate in [CustomWindowGate::HiddenByPotential, CustomWindowGate::MissingDefinition] {
+                assert_eq!(insert(tree(gate, Some(empty.clone()))), invalid);
+                insert(tree(gate, None))?;
+            }
+            let mut extra = ScriptedWindowTreeEval::default();
+            extra.buttons.push(NamedButtonEval { name: "extra".into(), eval: ScriptedButtonEval::Hidden });
+            assert_eq!(insert(tree(CustomWindowGate::Passing, Some(extra))), invalid);
+            insert(valid)?;
+            builder.insert_demand(key.clone(), intent, binding, ResolvedDemand::Unavailable(DemandUnavailable::MissingDefinition))
+        })
+        .unwrap();
+    assert_eq!(world.acquire().unwrap().demands().len(), 1);
+}
+
+#[test]
+fn viewer_actions_require_a_normal_country() {
+    for tag in [Tag(0x0100_0000_0000_0000), Tag(0x0107_0001_0042_4552)] {
+        assert!(tag.valid());
+        assert_eq!(Viewer::Player(tag).acting_country(), None);
+        assert_eq!(Viewer::Observe { session_sender: OBSERVE_SENDER, country_in_view: Some(tag) }.acting_country(), None);
+    }
+    assert_eq!(Viewer::Player(FRA).acting_country(), Some(FRA));
+}
+
+#[test]
+fn stale_completions_cannot_advance_the_world_or_settle_current_tickets() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let pause = |serial| {
+        OrderedInput::new(InputSerial::new(serial), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(true)))
+    };
+    let ticket = world.submit(pause(1)).unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected pause") };
+    // Force a revocation that normal lifecycle transitions wait to perform.
+    {
+        let mut m = world.lock();
+        m.ring.revoke_all_and_release_storage(false);
+        let epoch = m.ring.epoch();
+        m.events.revoke_and_release(epoch);
+        m.tickets.revoke_all_for_world_reset();
+        m.inputs.clear_and_release();
+    }
+    let queued = world.submit(pause(2)).unwrap();
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion {
+            advanced_revision: Some(Revision::new(10)),
+            build: Some(task.build),
+            input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }],
+            posted_updates: vec![PostedTicketUpdate::Settled { ticket: queued, outcome: TicketOutcome::Executed }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(world.active_context(), Some(ctx));
+    assert!(!world.pause_snapshot().is_paused());
+    assert_eq!(world.ticket_status(queued).unwrap().outcome, None);
+    assert_eq!(world.metrics().occupied_event_slots, 1);
+    assert!(world.take_events().is_empty());
+
+    let slotless = Executor::new();
+    slotless.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    assert!(slotless.enqueue_autosave(Box::new(|| {})).is_ok());
+    let dispatch = slotless.receive_simulation().unwrap();
+    let SimulationWork::Save(save) = dispatch.work else { panic!("expected save") };
+    save();
+    slotless.lock().ring.revoke_all_and_release_storage(false);
+    slotless.complete_simulation(dispatch.token, SimulationCompletion { advanced_revision: Some(Revision::new(10)), ..Default::default() });
+    assert_eq!(slotless.active_context(), Some(ctx));
+    assert_ready(&slotless, false);
+}
+
+#[test]
+fn removing_the_last_demand_wakes_an_aborted_dirty_revision() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let binding = world.next_binding_lifetime();
+    world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(1), binding, [PureOperation::WarTaxes])).unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    drop(dispatch.work);
+    world.complete_simulation(dispatch.token, SimulationCompletion::default());
+    let mut m = world.lock();
+    assert!(!m.can_dispatch_now());
+    let Mailbox { ring, demands, .. } = &mut *m;
+    let clear = DemandRequest::replace_all(IntentSerial::new(2), binding, []);
+    let evaluation = handle_demand_request(ring, demands, Some(&ctx), clear).unwrap();
+    assert!(!demands.is_dirty());
+    assert!(evaluation.wake_worker);
+    assert!(m.can_dispatch_now());
+}
+
+#[test]
+fn in_flight_invalidation_tracks_only_dispatched_hovers_and_expires_with_the_batch() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let binding = world.next_binding_lifetime();
+    let target = HoverTargetId::new(1);
+    let ticket = world.submit(hover_input(ctx, target, binding)).unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected hover") };
+    for id in 2..1024 {
+        let other = HoverTargetId::new(id);
+        let other_binding = world.next_binding_lifetime();
+        world.invalidate_hover(other);
+        world.invalidate_binding(other_binding);
+        assert!(!world.lock().inputs.is_in_flight_hover_obsolete(other, other_binding));
+    }
+    assert!(!world.lock().inputs.is_in_flight_hover_obsolete(target, binding));
+    world.invalidate_binding(binding);
+    assert!(world.lock().inputs.is_in_flight_hover_obsolete(target, binding));
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion {
+            build: Some(task.build),
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket,
+                target,
+                binding,
+                intent: IntentSerial::new(1),
+                outcome: HoverRouteOutcome::Resolved(sample_hover_content(b"obsolete")),
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(!world.lock().inputs.is_in_flight_hover_obsolete(target, binding));
+    assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Executed));
+    assert!(!world.metrics().pickup_pinned);
+    assert_eq!(world.take_events().len(), 1);
+}
+
+#[test]
+fn content_keys_preserve_game_text_and_validate_before_publication() {
+    let raw = b"caf\xe9";
+    let key = ContentKey::from_bytes(raw).unwrap();
+    assert_eq!(key, ContentKey::new("caf\u{e9}").unwrap());
+    assert_eq!(key.to_string(), "caf\u{e9}");
+    assert_eq!(key.as_bytes(), raw);
+    assert_eq!(ContentKey::try_from(key.to_scripted_name()).unwrap(), key);
+    assert_eq!(ScriptedControlName::from(key).into_boxed_bytes().as_ref(), raw);
+    assert_eq!(ContentKey::new("\u{e9}".repeat(256)).unwrap().byte_len(), 256);
+    assert_eq!(ContentKey::from_bytes(b"x\0y"), Err(ScriptedNameError::InteriorNul));
+    assert_eq!(ContentKey::try_from(ScriptedControlName::from(b"x\0y")), Err(ScriptedNameError::InteriorNul));
+    assert_eq!(ContentKey::from_bytes([1; 257]), Err(ScriptedNameError::TooLong(CapacityError { limit: 256, requested: 257 })));
+}
+
+#[test]
+fn published_tree_charges_names_and_visible_text_but_no_bytes_for_shield_values() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let spec = ScriptedWindowTreeSpec {
+        buttons: vec!["flag".into()],
+        icons: vec!["icon".into()],
+        children: vec![ScriptedChildWindowSpec {
+            name: "sub".into(),
+            is_scripted: false,
+            subtree: ScriptedWindowTreeSpec { text_boxes: vec!["label".into()], ..Default::default() },
+        }],
+        ..Default::default()
+    };
+    let mut eval = ScriptedWindowTreeEval {
+        buttons: vec![NamedButtonEval {
+            name: "flag".into(),
+            eval: ScriptedButtonEval::Visible {
+                enabled: true,
+                appearance: ScriptedButtonAppearance::Shield { visual: ShieldVisual::from_nonnegative_tag(FRA).unwrap(), open_country: true },
+            },
+        }],
+        icons: vec![NamedIconEval { name: "icon".into(), eval: ScriptedIconEval::Hidden }],
+        children: vec![ScriptedChildWindowEval {
+            name: "sub".into(),
+            gate: CustomWindowGate::Unscripted,
+            subtree: Some(ScriptedWindowTreeEval {
+                text_boxes: vec![NamedTextBoxEval {
+                    name: "label".into(),
+                    eval: ScriptedTextBoxEval::Visible { text: GameText::from_bytes(b"caf\xe9").unwrap() },
+                }],
+                ..Default::default()
+            }),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(eval.variable_bytes(), 4 + 4 + 3 + 5 + 4);
+    eval.icons[0].name = "wrong".into();
+    assert!(eval.validate_against(&spec).is_err());
+    eval.icons[0].name = "icon".into();
+    let host = ScriptedHostScope::province(FRA, ScriptedProvince::some(0));
+    assert!(host.has_province());
+    assert!(ProvinceId::new(0).is_none());
+    let key = DemandKey::new(
+        DemandScope::HostWindow { host_window: ContentKey::new("host").unwrap(), scope: host },
+        PureOperation::CustomGuiWindow { spec: Arc::new(spec) },
+    );
+    world
+        .publish_initial(Revision::new(1), |b| b.insert_demand(key, IntentSerial::new(1), BindingLifetime::NONE, ResolvedDemand::CustomGuiWindow(eval)))
+        .unwrap();
+    assert_eq!(world.acquire().unwrap().variable_bytes(), 20);
+}
+
+#[test]
+fn observe_mode_keeps_the_sender_when_the_country_in_view_changes() {
+    let viewer = Viewer::from_tags(OBSERVE_SENDER, Tag::default());
+    assert_eq!(viewer, Viewer::Observe { session_sender: OBSERVE_SENDER, country_in_view: None });
+    assert_eq!(viewer.seen_as(), OBSERVE_SENDER);
+    assert_eq!(viewer.acting_country(), None);
+    let viewing = Viewer::from_player(eu4_harmony_core_world::player::Player::Observes { own: OBSERVE_SENDER, in_view: Some(HAB) });
+    assert_eq!(viewing.seen_as(), HAB);
+    assert_eq!(viewing.sender_tag(), OBSERVE_SENDER);
+    assert_eq!(viewing.acting_country(), Some(HAB));
+}
+
+#[test]
+fn ordered_inputs_keep_the_expected_war_taxes_state_and_selective_slider_writeback() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let command = OrderedCommand::WarTaxes { actor: FRA, expected_raised: true, target_raised: false };
+    let payloads = [
+        InputPayload::Command { binding: world.next_binding_lifetime(), command },
+        InputPayload::EconomyPreview(EconomyPreviewInput { any_country_page_open: false, selected_page: None, action: EconomyPricingAction::PageRecreated }),
+    ];
+    for (i, payload) in payloads.iter().enumerate() {
+        world.submit(OrderedInput::new(InputSerial::new(i as u64 + 1), ctx.session, ctx.incarnation, ctx.viewer_serial, payload.clone())).unwrap();
+    }
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered inputs") };
+    assert!(task.inputs.iter().map(|item| &item.payload).eq(&payloads));
+    let update = EconomySliderWriteback::LandNaval { actor: FRA, land: Permille::new(250), naval: Permille::FULL };
+    assert_eq!(update.actor(), FRA);
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion {
+            build: Some(task.build),
+            writebacks: vec![SimulationWriteback { root: None, kind: WritebackKind::EconomySliders(update) }],
+            input_reports: task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect(),
+            ..Default::default()
+        },
+    );
+    let batch = world.take_events();
+    assert!(batch.events().iter().any(|ev| matches!(ev,PublicationEvent::Writeback(w) if w.kind==WritebackKind::EconomySliders(update))));
+    batch.acknowledge();
+}
+
+#[test]
+fn claimed_host_hover_keys_include_held_modifiers_and_distinguish_empty_outcomes() {
+    use std::collections::{BTreeSet, HashSet};
+    let op = |modifiers| PureOperation::PureHover { route: HoverRoute::ClaimedHostWindow, hit: sample_hover_hit("btn"), modifiers };
+    let keys = [
+        op(HeldModifiers::default()),
+        op(HeldModifiers { shift: true, ..Default::default() }),
+        op(HeldModifiers { ctrl: true, ..Default::default() }),
+        op(HeldModifiers { alt: true, ..Default::default() }),
+    ];
+    assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), 4);
+    assert_eq!(keys.iter().collect::<HashSet<_>>().len(), 4);
+    let empty = ResolvedDemand::PureHover(HoverRouteOutcome::TerminatedClaimedEmpty);
+    assert_ne!(empty, ResolvedDemand::PureHover(HoverRouteOutcome::Unhandled));
+    assert_ne!(empty, ResolvedDemand::PureHover(HoverRouteOutcome::Resolved(HoverContent::empty())));
+    assert_eq!(empty.variable_bytes(), 0);
+    assert!(BindingLifetime::default().is_none());
+}
+
+#[test]
+fn normal_prefix_keeps_the_lease_and_pins_only_the_hover_root() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+    let id = lease.id();
+    let target = HoverTargetId::new(1);
+    let binding = world.next_binding_lifetime();
+    let ticket = world.submit(hover_input(ctx, target, binding)).unwrap();
+    assert!(world.checkout_normal_ordered_prefix(id + 1).is_none());
+    let prefix = world.checkout_normal_ordered_prefix(id).unwrap();
+    assert_eq!(prefix.inputs[0].ticket, ticket);
+    let pause = world
+        .submit(OrderedInput::new(InputSerial::new(2), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(true))))
+        .unwrap();
+    assert!(world.checkout_normal_ordered_prefix(id).is_none());
+    world.complete_normal_ordered_prefix(
+        id,
+        SimulationCompletion {
+            build: prefix.build,
+            input_reports: vec![OrderedInputReport::HoverEvaluated {
+                ticket,
+                target,
+                intent: IntentSerial::new(1),
+                binding,
+                outcome: HoverRouteOutcome::TerminatedClaimedEmpty,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(world.metrics().pickup_pinned);
+    let mut later = hover_input(ctx, target, binding);
+    later.serial = InputSerial::new(3);
+    world.submit(later).unwrap();
+    let pause_prefix = world.checkout_normal_ordered_prefix(id).unwrap();
+    assert_eq!(pause_prefix.inputs.len(), 1);
+    assert_eq!(pause_prefix.inputs[0].ticket, pause);
+    assert!(pause_prefix.build.is_none());
+    world.complete_normal_ordered_prefix(
+        id,
+        SimulationCompletion { input_reports: vec![OrderedInputReport::Settled { ticket: pause, outcome: TicketOutcome::Executed }], ..Default::default() },
+    );
+    assert!(world.pause_snapshot().player_paused);
+    assert!(world.checkout_normal_ordered_prefix(id).is_none());
+    assert_eq!(world.active_normal_lease_id(), Some(id));
+    assert_eq!(world.metrics().pending_ordered_inputs, 1);
+    lease.release();
+    assert_eq!(world.active_normal_lease_id(), None);
+}
+
+#[test]
+fn a_completed_batch_switches_viewer_before_the_next_capture_and_keeps_the_session_receipt() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    let reader = world.acquire().unwrap();
+    let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+    lease.handoff_commands(SESSION).unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::Commands(batch) = dispatch.work else { panic!() };
+    let ticket = world.submit(hover_input(ctx, HoverTargetId::new(1), world.next_binding_lifetime())).unwrap();
+    world.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, switched_viewer: Some(Viewer::Player(HAB)), ..Default::default() });
+    let active = world.active_context().unwrap();
+    assert_eq!(active.viewer, Viewer::Player(HAB));
+    assert_ne!(ctx.viewer_serial, active.viewer_serial);
+    assert_eq!(active.revision, Revision::new(2));
+    assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Revoked));
+    assert!(reader.is_revoked());
+    assert!(world.acquire().is_none());
+    let fresh = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(task) = fresh.work else { panic!() };
+    assert_eq!(task.build.root(), active.root());
+    world.complete_simulation(fresh.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
+}
+
+#[test]
+fn cached_day_deadline_changes_only_under_ownership_and_expires_with_the_world() {
+    let world = Executor::new();
+    let due = Instant::now();
+    world.set_next_unpaused_day_due(Some(due));
+    assert_eq!(world.next_unpaused_day_due(), None);
+    let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+    world.set_next_unpaused_day_due(Some(due));
+    world.device_reset(true);
+    assert_eq!(world.next_unpaused_day_due(), Some(due));
+    lease.handoff_commands(SESSION).unwrap();
+    let dispatch = world.receive_simulation().unwrap();
+    let later = due + Duration::from_millis(10);
+    world.set_next_unpaused_day_due(Some(later));
+    world.complete_simulation(dispatch.token, SimulationCompletion::default());
+    assert_eq!(world.next_unpaused_day_due(), Some(later));
+    world.reset_world(true);
+    assert_eq!(world.next_unpaused_day_due(), None);
+}
+
+#[test]
+fn a_blocked_ordered_head_hides_the_day_deadline_like_a_pause() {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let path = std::env::temp_dir().join(format!("harmony-day-due-hold-{}-{nonce}", std::process::id()));
+    std::fs::write(&path, []).unwrap();
+    let world = Executor::new();
+    world.set_test_hold_inputs_file(Some(path.clone()));
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let due = Instant::now();
+    let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+    world.set_next_unpaused_day_due(Some(due));
+    lease.release();
+    assert_eq!(world.next_unpaused_day_due(), Some(due));
+
+    let input = OrderedInput::new(
+        InputSerial::new(1),
+        ctx.session,
+        ctx.incarnation,
+        ctx.viewer_serial,
+        InputPayload::Pause(PauseInput::SetSpeed(GameSpeedStep::new(2))),
+    );
+    world.submit(input).unwrap();
+    let held = world.next_unpaused_day_due();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(held, None);
+    assert_eq!(world.next_unpaused_day_due(), Some(due));
+}
+
+#[test]
+fn a_viewer_change_between_frames_does_not_consume_the_session_completion() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+    lease.handoff_commands(SESSION).unwrap();
+    world.with_viewer_access(|| panic!("session handoff owns the world"));
+    let dispatch = world.receive_simulation().unwrap();
+    world.complete_simulation(dispatch.token, SimulationCompletion::default());
+    world.with_viewer_access(|| {
+        assert!(world.active_normal_lease_id().is_some());
+        world.switch_viewer(true, Viewer::Player(HAB)).unwrap();
+    });
+    assert_eq!(world.active_normal_lease_id(), None);
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
 }

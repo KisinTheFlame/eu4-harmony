@@ -88,7 +88,7 @@ pub(super) enum SimCrossing {
     Acquired,
     /// Simulation side already held the presentation lock.
     AlreadyHeld,
-    /// Simulation is not actively executing a job (`Idle`, `Yielded`, or `Stopped`).
+    /// No simulation job is running.
     NotInJob,
 }
 
@@ -173,9 +173,7 @@ impl Presentation {
         SimCrossing::Acquired
     }
 
-    /// Simulation thread: releases any held crossing presentation lock without
-    /// checking for a cooperative yield (used at `day_ends` and after an
-    /// offloaded autosave).
+    /// Releases the presentation lock held for a crossing without ending the job.
     pub(super) fn sim_release_crossing(&self) {
         if !self.sim_holds.load(Ordering::Acquire) {
             return;
@@ -190,10 +188,8 @@ impl Presentation {
         }
     }
 
-    /// Lock-free check of whether the simulation thread is actively executing
-    /// a world request (not `Idle`, `Yielded`, or `Stopped`), covering both the
-    /// simulation thread itself and any game worker threads running a
-    /// fork-join parallel stage (`0x179e90`) dispatched from it.
+    /// True between `enter_simulation` and `leave_simulation`, including
+    /// fork-join stages (`0x179e90`) dispatched to game workers.
     pub(super) fn is_sim_running(&self) -> bool {
         self.sim_running.load(Ordering::Acquire)
     }

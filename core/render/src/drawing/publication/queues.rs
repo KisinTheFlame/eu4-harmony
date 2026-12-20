@@ -1,0 +1,697 @@
+//! Bounded FIFO ordered input queue, per-ticket delivery/outcome ledger, and
+//! acknowledged FIFO output event queue.
+//!
+//! Invariants:
+//! - Duplicate submissions carrying an already-seen [`InputSerial`] in the
+//!   current world/viewer context are refused as [`SubmitRefusal::Duplicate`],
+//!   while distinct native repeats with distinct [`InputSerial`]s are preserved
+//!   in arrival order.
+//! - Every admitted [`Ticket`] reserves its single terminal `Settled` receipt
+//!   slot in [`OutputEventQueue`] at admission time and holds it across batches
+//!   until settled or revoked, while batch-immediate events (`Posted`,
+//!   `HoverResolved`, and task writebacks) reserve their slots *before*
+//!   simulation dispatch. Unread results and terminal receipts are never
+//!   dropped or evicted.
+//! - [`TicketLedger`] never evicts an unsettled ticket; when all ledger slots
+//!   hold unsettled tickets, new submissions refuse with [`SubmitRefusal::Full`].
+//! - Hover invalidation never drops an already-admitted [`InputPayload::HoverScript`]
+//!   effect; it marks only its display output obsolete and removes any unread
+//!   display result from the event queue.
+
+use super::types::{
+    BindingEpoch, BindingLifetime, CommandReceipt, HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedInput, PublicationEvent,
+    PublicationRoot, ReceiptTransition, ResolvedHoverEvent, SubmitRefusal, Ticket, TicketDelivery, TicketOutcome, TicketStatus, WorldContext,
+    MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_RECENT_INPUT_SERIALS, MAX_TRACKED_TICKETS,
+};
+use std::collections::VecDeque;
+
+/// One admitted ordered input dispatched to the simulation thread as part of a
+/// prefix batch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DispatchedInput {
+    pub ticket: Ticket,
+    pub serial: InputSerial,
+    pub payload: InputPayload,
+    /// True if the hover target or binding was invalidated before dispatch; the
+    /// simulation thread still runs the script for its side effects, and the
+    /// bus suppresses only the obsolete display event and root pin.
+    pub display_obsolete: bool,
+}
+
+impl DispatchedInput {
+    /// Additional in-flight event slots needed during batch execution beyond
+    /// the ticket's already-reserved terminal `Settled` receipt slot.
+    pub const fn batch_extra_event_slots(&self) -> usize {
+        match &self.payload {
+            // 1 `Posted` receipt slot (terminal `Settled` slot is already held by the ticket).
+            InputPayload::Command { .. } => 1,
+            // 1 `HoverResolved` event slot when display is still active.
+            InputPayload::HoverScript(_) => {
+                if self.display_obsolete {
+                    0
+                } else {
+                    1
+                }
+            }
+            // Only the already-reserved terminal `Settled` receipt slot is needed.
+            InputPayload::EconomyPreview(_) | InputPayload::Pause(_) => 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct QueuedInput {
+    ticket: Ticket,
+    input: OrderedInput,
+    display_obsolete: bool,
+}
+
+impl QueuedInput {
+    const fn batch_extra_event_slots(&self) -> usize {
+        match &self.input.payload {
+            InputPayload::Command { .. } => 1,
+            InputPayload::HoverScript(_) => {
+                if self.display_obsolete {
+                    0
+                } else {
+                    1
+                }
+            }
+            InputPayload::EconomyPreview(_) | InputPayload::Pause(_) => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LedgerEntry {
+    ticket: Ticket,
+    serial: InputSerial,
+    status: TicketStatus,
+    holds_terminal_slot: bool,
+}
+
+enum Settlement {
+    Posted,
+    Dispatched,
+    RefusedBeforePost,
+}
+
+pub(crate) struct SettledTicket {
+    pub receipt: CommandReceipt,
+    pub had_terminal_slot: bool,
+}
+
+pub(crate) struct HeadRequirements {
+    pub extra_events: usize,
+    pub needs_unpinned_pickup: bool,
+}
+
+pub(crate) struct DispatchedPrefix {
+    pub inputs: Vec<DispatchedInput>,
+    pub reserved_in_flight: usize,
+}
+
+/// Bounded ledger tracking [`TicketDelivery`] separately from the single
+/// terminal [`TicketOutcome`] of each ticket.
+pub(crate) struct TicketLedger {
+    next_id: u64,
+    unsettled_count: usize,
+    entries: VecDeque<LedgerEntry>,
+}
+
+impl TicketLedger {
+    pub const fn new() -> Self {
+        Self { next_id: 0, unsettled_count: 0, entries: VecDeque::new() }
+    }
+
+    pub const fn can_allocate(&self, count: usize) -> bool {
+        self.unsettled_count.saturating_add(count) <= MAX_TRACKED_TICKETS
+    }
+
+    pub fn issue_with_terminal_slot(&mut self, serial: InputSerial) -> Ticket {
+        debug_assert!(self.can_allocate(1), "checked can_allocate before issuing ticket");
+        self.next_id = self.next_id.saturating_add(1);
+        let ticket = Ticket::new(self.next_id);
+        if self.entries.len() >= MAX_TRACKED_TICKETS {
+            let pos = self.entries.iter().position(|e| e.status.outcome.is_some()).expect("can_allocate guarantees at least one settled slot");
+            self.entries.remove(pos);
+        }
+        self.unsettled_count += 1;
+        self.entries.push_back(LedgerEntry {
+            ticket,
+            serial,
+            status: TicketStatus { serial, delivery: TicketDelivery::Queued, outcome: None },
+            holds_terminal_slot: true,
+        });
+        ticket
+    }
+
+    pub fn status(&self, ticket: Ticket) -> Option<TicketStatus> {
+        self.entries.iter().find(|e| e.ticket == ticket).map(|e| e.status)
+    }
+
+    pub fn mark_dispatched(&mut self, ticket: Ticket) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.ticket == ticket) {
+            if entry.status.outcome.is_none() && matches!(entry.status.delivery, TicketDelivery::Queued) {
+                entry.status.delivery = TicketDelivery::Dispatched;
+            }
+        }
+    }
+
+    pub fn mark_posted(&mut self, ticket: Ticket) -> Option<CommandReceipt> {
+        let entry = self.entries.iter_mut().find(|e| e.ticket == ticket)?;
+        if entry.status.outcome.is_some() || entry.status.delivery != TicketDelivery::Dispatched {
+            return None;
+        }
+        entry.status.delivery = TicketDelivery::Posted { postponed_count: 0 };
+        Some(CommandReceipt { ticket, serial: entry.serial, transition: ReceiptTransition::Posted })
+    }
+
+    /// Increments the postponement counter on an unsettled `Posted` ticket
+    /// without spamming unbounded unreserved events into the output queue.
+    pub fn record_postponed(&mut self, ticket: Ticket, additional: u32) -> bool {
+        if additional == 0 {
+            return false;
+        }
+        let Some(entry) = self.entries.iter_mut().find(|e| e.ticket == ticket) else {
+            return false;
+        };
+        if entry.status.outcome.is_some() {
+            return false;
+        }
+        let TicketDelivery::Posted { postponed_count } = &mut entry.status.delivery else {
+            return false;
+        };
+        *postponed_count = postponed_count.saturating_add(additional);
+        true
+    }
+
+    pub fn settle_posted(&mut self, ticket: Ticket, outcome: TicketOutcome) -> Option<SettledTicket> {
+        self.settle(ticket, outcome, Settlement::Posted)
+    }
+
+    pub fn settle_dispatched(&mut self, ticket: Ticket, outcome: TicketOutcome) -> Option<SettledTicket> {
+        self.settle(ticket, outcome, Settlement::Dispatched)
+    }
+
+    pub fn mark_refused_before_post(&mut self, ticket: Ticket, outcome: TicketOutcome) -> Option<SettledTicket> {
+        self.settle(ticket, outcome, Settlement::RefusedBeforePost)
+    }
+
+    fn settle(&mut self, ticket: Ticket, outcome: TicketOutcome, transition: Settlement) -> Option<SettledTicket> {
+        let entry = self.entries.iter_mut().find(|e| e.ticket == ticket)?;
+        if entry.status.outcome.is_some() {
+            return None;
+        }
+        let postponed_count = match (entry.status.delivery, transition) {
+            (TicketDelivery::Posted { postponed_count }, Settlement::Posted) => postponed_count,
+            (TicketDelivery::Dispatched, Settlement::Dispatched) => 0,
+            (TicketDelivery::Dispatched, Settlement::RefusedBeforePost) => {
+                entry.status.delivery = TicketDelivery::RefusedBeforePost;
+                0
+            }
+            _ => return None,
+        };
+        entry.status.outcome = Some(outcome);
+        self.unsettled_count -= 1;
+        Some(SettledTicket {
+            receipt: CommandReceipt { ticket, serial: entry.serial, transition: ReceiptTransition::Settled { outcome, postponed_count } },
+            had_terminal_slot: std::mem::take(&mut entry.holds_terminal_slot),
+        })
+    }
+
+    /// Settles every unposted unsettled ticket as [`TicketOutcome::Revoked`]
+    /// on a viewer switch within the same world, preserving already-`Posted`
+    /// tickets and returning the terminal receipts to emit into their reserved
+    /// slots.
+    pub fn revoke_unposted_for_viewer_switch(&mut self) -> Vec<SettledTicket> {
+        let mut receipts = Vec::new();
+        for entry in &mut self.entries {
+            if entry.status.outcome.is_none() && !matches!(entry.status.delivery, TicketDelivery::Posted { .. }) {
+                let had_slot = std::mem::replace(&mut entry.holds_terminal_slot, false);
+                self.unsettled_count = self.unsettled_count.saturating_sub(1);
+                entry.status.delivery = TicketDelivery::RefusedBeforePost;
+                entry.status.outcome = Some(TicketOutcome::Revoked);
+                receipts.push(SettledTicket {
+                    receipt: CommandReceipt {
+                        ticket: entry.ticket,
+                        serial: entry.serial,
+                        transition: ReceiptTransition::Settled { outcome: TicketOutcome::Revoked, postponed_count: 0 },
+                    },
+                    had_terminal_slot: had_slot,
+                });
+            }
+        }
+        receipts
+    }
+
+    /// Settles every unsettled ticket (including `Posted`) as [`TicketOutcome::Revoked`]
+    /// on world reset, in-game load, idler replacement, or shutdown.
+    pub fn revoke_all_for_world_reset(&mut self) {
+        for entry in &mut self.entries {
+            if entry.status.outcome.is_none() {
+                entry.holds_terminal_slot = false;
+                if matches!(entry.status.delivery, TicketDelivery::Queued | TicketDelivery::Dispatched) {
+                    entry.status.delivery = TicketDelivery::RefusedBeforePost;
+                }
+                entry.status.outcome = Some(TicketOutcome::Revoked);
+            }
+        }
+        self.unsettled_count = 0;
+    }
+}
+
+/// Bounded FIFO ordered input queue.
+pub(crate) struct OrderedInputQueue {
+    pending: VecDeque<QueuedInput>,
+    recent_serials: VecDeque<InputSerial>,
+    in_flight_hovers: Vec<(HoverTargetId, BindingLifetime, bool)>,
+}
+
+impl OrderedInputQueue {
+    pub const fn new() -> Self {
+        Self { pending: VecDeque::new(), recent_serials: VecDeque::new(), in_flight_hovers: Vec::new() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Peeks the extra batch capacity requirements of the head item in FIFO
+    /// order so a blocked prefix holds back dependent work without taking the world.
+    pub fn head_requirements(&self) -> Option<HeadRequirements> {
+        let head = self.pending.front()?;
+        let extra_events = head.batch_extra_event_slots();
+        let needs_unpinned_pickup = head.input.payload.may_pin_hover_root() && !head.display_obsolete;
+        Some(HeadRequirements { extra_events, needs_unpinned_pickup })
+    }
+
+    /// Atomically validates and admits `inputs` in FIFO order (all-or-nothing),
+    /// reserving one terminal receipt slot per ticket in `events`.
+    pub fn admit_batch(
+        &mut self,
+        inputs: Vec<OrderedInput>,
+        context: Option<&WorldContext>,
+        binding_epoch: BindingEpoch,
+        ledger: &mut TicketLedger,
+        events: &mut OutputEventQueue,
+    ) -> Result<Vec<Ticket>, SubmitRefusal> {
+        let Some(ctx) = context else {
+            return Err(SubmitRefusal::Expired);
+        };
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // 1. Validate context & press stamps across every item first (`Expired`).
+        for input in &inputs {
+            if input.session != ctx.session || input.incarnation != ctx.incarnation || input.viewer_serial != ctx.viewer_serial {
+                return Err(SubmitRefusal::Expired);
+            }
+            if let Some(press) = input.press {
+                let payload_binding = match &input.payload {
+                    InputPayload::Command { binding, .. } => Some(*binding),
+                    InputPayload::HoverScript(hover) => Some(hover.binding),
+                    InputPayload::EconomyPreview(_) | InputPayload::Pause(_) => None,
+                };
+                if press.session != ctx.session
+                    || press.incarnation != ctx.incarnation
+                    || press.viewer_serial != ctx.viewer_serial
+                    || press.binding_epoch != binding_epoch
+                    || payload_binding.is_some_and(|b| press.binding != b)
+                {
+                    return Err(SubmitRefusal::Expired);
+                }
+            }
+        }
+
+        // 2. Validate serial uniqueness against history, queue, and siblings in this batch (`Duplicate`).
+        for (idx, input) in inputs.iter().enumerate() {
+            if self.recent_serials.contains(&input.serial)
+                || self.pending.iter().any(|q| q.input.serial == input.serial)
+                || inputs[..idx].iter().any(|earlier| earlier.serial == input.serial)
+            {
+                return Err(SubmitRefusal::Duplicate);
+            }
+        }
+
+        // 3. Validate input queue, ticket ledger, and terminal receipt slot capacities (`Full`).
+        let count = inputs.len();
+        if self.pending.len().saturating_add(count) > MAX_ORDERED_INPUTS || !ledger.can_allocate(count) || !events.reserve_ticket_terminal_slots(count) {
+            return Err(SubmitRefusal::Full);
+        }
+
+        let mut tickets = Vec::with_capacity(count);
+        for input in inputs {
+            let ticket = ledger.issue_with_terminal_slot(input.serial);
+            if self.recent_serials.len() >= MAX_RECENT_INPUT_SERIALS {
+                self.recent_serials.pop_front();
+            }
+            self.recent_serials.push_back(input.serial);
+            self.pending.push_back(QueuedInput { ticket, input, display_obsolete: false });
+            tickets.push(ticket);
+        }
+        Ok(tickets)
+    }
+
+    /// Takes a finite prefix in FIFO order whose extra batch events + `writeback_budget`
+    /// fit within `available_event_slots`. Never skips past a blocked prefix item.
+    pub fn take_dispatch_prefix(
+        &mut self,
+        available_event_slots: usize,
+        writeback_budget: usize,
+        pickup_pinned: bool,
+        ledger: &mut TicketLedger,
+    ) -> Option<DispatchedPrefix> {
+        if self.pending.is_empty() || available_event_slots < writeback_budget {
+            return None;
+        }
+        let max_extra = available_event_slots - writeback_budget;
+        let mut batch = Vec::new();
+        let mut extra_events = 0usize;
+
+        while batch.len() < MAX_INPUT_BATCH_PREFIX {
+            let Some(front) = self.pending.front() else {
+                break;
+            };
+            let needed_extra = front.batch_extra_event_slots();
+            let needs_hover_pin = front.input.payload.may_pin_hover_root() && !front.display_obsolete;
+            if pickup_pinned && needs_hover_pin {
+                break;
+            }
+            if extra_events.saturating_add(needed_extra) > max_extra {
+                break;
+            }
+            let item = self.pending.pop_front().expect("checked front");
+            extra_events += needed_extra;
+            ledger.mark_dispatched(item.ticket);
+            if let InputPayload::HoverScript(hover) = &item.input.payload {
+                self.in_flight_hovers.push((hover.target, hover.binding, false));
+            }
+            batch.push(DispatchedInput {
+                ticket: item.ticket,
+                serial: item.input.serial,
+                payload: item.input.payload,
+                display_obsolete: item.display_obsolete,
+            });
+        }
+
+        if batch.is_empty() {
+            return None;
+        }
+        Some(DispatchedPrefix { inputs: batch, reserved_in_flight: extra_events + writeback_budget })
+    }
+
+    pub fn finish_in_flight_batch(&mut self) {
+        self.in_flight_hovers = Vec::new();
+    }
+
+    pub fn is_in_flight_hover_obsolete(&self, target: HoverTargetId, binding: BindingLifetime) -> bool {
+        self.in_flight_hovers.contains(&(target, binding, true))
+    }
+
+    pub fn mark_hover_target_obsolete(&mut self, target: HoverTargetId) -> bool {
+        self.mark_hover_obsolete(|id, _| id == target)
+    }
+
+    pub fn mark_hover_binding_obsolete(&mut self, binding: BindingLifetime) -> bool {
+        self.mark_hover_obsolete(|_, lifetime| lifetime == binding)
+    }
+
+    /// Only pending changes can lower the event capacity required for dispatch.
+    fn mark_hover_obsolete(&mut self, matches: impl Fn(HoverTargetId, BindingLifetime) -> bool) -> bool {
+        let mut marked_pending = false;
+        for item in &mut self.pending {
+            if let InputPayload::HoverScript(hover) = &item.input.payload {
+                if !item.display_obsolete && matches(hover.target, hover.binding) {
+                    item.display_obsolete = true;
+                    marked_pending = true;
+                }
+            }
+        }
+        for (target, binding, obsolete) in &mut self.in_flight_hovers {
+            if matches(*target, *binding) {
+                *obsolete = true;
+            }
+        }
+        marked_pending
+    }
+
+    pub fn clear_and_release(&mut self) {
+        *self = Self::new();
+    }
+}
+
+#[derive(Clone, Debug)]
+struct UnacknowledgedBatch {
+    ack_id: u64,
+    slot_count: usize,
+    hover_event_ids: Vec<u64>,
+}
+
+/// Internal token acknowledging that a consumed [`EventBatch`] has been
+/// absorbed by the GUI thread, releasing its reserved FIFO event queue capacity
+/// and completing the event half of any hover root pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EventAck {
+    pub(crate) ack_id: u64,
+    pub(crate) epoch: BindingEpoch,
+}
+
+/// Batch of FIFO notifications, command receipts, and root-bound hover results
+/// returned once by [`super::Executor::take_events`].
+///
+/// Calling [`Self::acknowledge`] (or dropping the batch) releases its bounded
+/// event queue capacity under the mailbox lock, completes the event half of any
+/// hover root pin, and wakes waiting simulation work.
+#[must_use = "process events before acknowledging or dropping the batch"]
+pub struct EventBatch<'a> {
+    executor: Option<&'a super::Executor>,
+    events: Vec<PublicationEvent>,
+    ack: Option<EventAck>,
+}
+
+impl<'a> EventBatch<'a> {
+    pub(crate) fn empty() -> Self {
+        Self { executor: None, events: Vec::new(), ack: None }
+    }
+
+    pub(crate) fn new(executor: &'a super::Executor, events: Vec<PublicationEvent>, ack: Option<EventAck>) -> Self {
+        Self { executor: Some(executor), events, ack }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn events(&self) -> &[PublicationEvent] {
+        &self.events
+    }
+
+    /// Acknowledges consumption of this batch, releasing bounded event queue
+    /// capacity and waking waiting simulation work.
+    pub fn acknowledge(mut self) -> bool {
+        self.events.clear();
+        match (self.executor.take(), self.ack.take()) {
+            (Some(executor), Some(ack)) => executor.acknowledge_events(ack),
+            _ => false,
+        }
+    }
+}
+
+impl std::fmt::Debug for EventBatch<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventBatch").field("events", &self.events).field("ack", &self.ack).finish()
+    }
+}
+
+impl Drop for EventBatch<'_> {
+    fn drop(&mut self) {
+        if let (Some(executor), Some(ack)) = (self.executor.take(), self.ack.take()) {
+            let _ = executor.acknowledge_events(ack);
+        }
+    }
+}
+
+/// Bounded FIFO output event queue that never evicts unread results or loses
+/// pre-reserved terminal receipts.
+pub(crate) struct OutputEventQueue {
+    epoch: BindingEpoch,
+    next_event_id: u64,
+    next_ack_id: u64,
+    unread: VecDeque<(u64, PublicationEvent)>,
+    unacknowledged: Vec<UnacknowledgedBatch>,
+    unacknowledged_slots: usize,
+    reserved_in_flight: usize,
+    reserved_ticket_terminals: usize,
+}
+
+impl OutputEventQueue {
+    pub const fn new() -> Self {
+        Self {
+            epoch: BindingEpoch::new(1),
+            next_event_id: 0,
+            next_ack_id: 0,
+            unread: VecDeque::new(),
+            unacknowledged: Vec::new(),
+            unacknowledged_slots: 0,
+            reserved_in_flight: 0,
+            reserved_ticket_terminals: 0,
+        }
+    }
+
+    pub fn has_unread(&self) -> bool {
+        !self.unread.is_empty()
+    }
+
+    pub fn unread_len(&self) -> usize {
+        self.unread.len()
+    }
+
+    pub fn occupied_slots(&self) -> usize {
+        self.unread.len().saturating_add(self.unacknowledged_slots).saturating_add(self.reserved_in_flight).saturating_add(self.reserved_ticket_terminals)
+    }
+
+    pub fn available_slots(&self) -> usize {
+        MAX_OUTPUT_EVENTS.saturating_sub(self.occupied_slots())
+    }
+
+    pub fn reserve_ticket_terminal_slots(&mut self, slots: usize) -> bool {
+        if slots > self.available_slots() {
+            return false;
+        }
+        self.reserved_ticket_terminals += slots;
+        true
+    }
+
+    pub fn push_settled(&mut self, settled: SettledTicket) {
+        if settled.had_terminal_slot {
+            self.push_ticket_terminal_receipt(settled.receipt);
+        }
+    }
+
+    /// Pushes a terminal [`CommandReceipt`] using the ticket's permanent
+    /// pre-reserved terminal slot (guaranteed never to overflow or drop).
+    fn push_ticket_terminal_receipt(&mut self, receipt: CommandReceipt) -> u64 {
+        debug_assert!(self.reserved_ticket_terminals > 0, "terminal receipt pushed without ticket reservation");
+        self.reserved_ticket_terminals = self.reserved_ticket_terminals.saturating_sub(1);
+        self.next_event_id = self.next_event_id.saturating_add(1);
+        let id = self.next_event_id;
+        self.unread.push_back((id, PublicationEvent::Receipt(receipt)));
+        id
+    }
+
+    pub fn reserve_in_flight(&mut self, slots: usize) -> bool {
+        if slots > self.available_slots() {
+            return false;
+        }
+        self.reserved_in_flight += slots;
+        true
+    }
+
+    pub fn release_unused_in_flight(&mut self, unused_slots: usize) {
+        self.reserved_in_flight = self.reserved_in_flight.saturating_sub(unused_slots);
+    }
+
+    /// Pushes one event using a pre-reserved in-flight batch slot.
+    pub fn push_from_in_flight(&mut self, event: PublicationEvent) -> u64 {
+        debug_assert!(self.reserved_in_flight > 0, "output event pushed without pre-reserved in-flight slot");
+        self.reserved_in_flight = self.reserved_in_flight.saturating_sub(1);
+        self.next_event_id = self.next_event_id.saturating_add(1);
+        let id = self.next_event_id;
+        self.unread.push_back((id, event));
+        id
+    }
+
+    pub fn push_posted_receipt_reserved(&mut self, receipt: CommandReceipt) -> u64 {
+        self.push_from_in_flight(PublicationEvent::Receipt(receipt))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "constructs complete hover resolution record in one atomic reservation step")]
+    pub fn push_hover_reserved(
+        &mut self,
+        ticket: Ticket,
+        serial: InputSerial,
+        target: HoverTargetId,
+        intent: IntentSerial,
+        binding: BindingLifetime,
+        root: PublicationRoot,
+        outcome: HoverRouteOutcome,
+    ) -> u64 {
+        self.push_from_in_flight(PublicationEvent::HoverResolved(Box::new(ResolvedHoverEvent { ticket, serial, target, intent, binding, root, outcome })))
+    }
+
+    /// Consumes all currently unread FIFO events once, retaining their slot
+    /// count in `unacknowledged` until [`Self::acknowledge`] runs.
+    pub fn take_events<'a>(&mut self, executor: &'a super::Executor) -> EventBatch<'a> {
+        if self.unread.is_empty() {
+            return EventBatch::empty();
+        }
+        let slot_count = self.unread.len();
+        let mut events = Vec::with_capacity(slot_count);
+        let mut hover_event_ids = Vec::new();
+        while let Some((id, ev)) = self.unread.pop_front() {
+            if matches!(ev, PublicationEvent::HoverResolved(_)) {
+                hover_event_ids.push(id);
+            }
+            events.push(ev);
+        }
+        self.next_ack_id = self.next_ack_id.saturating_add(1);
+        let ack_id = self.next_ack_id;
+        let epoch = self.epoch;
+        self.unacknowledged_slots += slot_count;
+        self.unacknowledged.push(UnacknowledgedBatch { ack_id, slot_count, hover_event_ids });
+        EventBatch::new(executor, events, Some(EventAck { ack_id, epoch }))
+    }
+
+    /// Acknowledges consumption of an [`EventBatch`], releasing its reserved
+    /// capacity and returning any hover event IDs whose event-side pin is now satisfied.
+    pub fn acknowledge(&mut self, ack: EventAck) -> Option<Vec<u64>> {
+        if ack.epoch != self.epoch {
+            return None;
+        }
+        let pos = self.unacknowledged.iter().position(|b| b.ack_id == ack.ack_id)?;
+        let record = self.unacknowledged.remove(pos);
+        self.unacknowledged_slots = self.unacknowledged_slots.saturating_sub(record.slot_count);
+        Some(record.hover_event_ids)
+    }
+
+    /// Removes unread obsolete hover display results for `target`.
+    pub fn discard_hover_target(&mut self, target: HoverTargetId) -> usize {
+        let before = self.unread.len();
+        self.unread.retain(|(_, ev)| !matches!(ev, PublicationEvent::HoverResolved(h) if h.target == target));
+        before - self.unread.len()
+    }
+
+    /// Removes unread obsolete hover display results for `binding`.
+    pub fn discard_hover_binding(&mut self, binding: BindingLifetime) -> usize {
+        let before = self.unread.len();
+        self.unread.retain(|(_, ev)| !matches!(ev, PublicationEvent::HoverResolved(h) if h.binding == binding));
+        before - self.unread.len()
+    }
+
+    /// Removes all unread hover display results on a viewer switch while
+    /// preserving unread receipts and writebacks of same-world posted commands.
+    pub fn discard_all_hovers(&mut self) -> usize {
+        let before = self.unread.len();
+        self.unread.retain(|(_, ev)| !matches!(ev, PublicationEvent::HoverResolved(_)));
+        before - self.unread.len()
+    }
+
+    pub fn revoke_and_release(&mut self, next_epoch: BindingEpoch) {
+        self.epoch = next_epoch;
+        self.unread = VecDeque::new();
+        self.unacknowledged = Vec::new();
+        self.unacknowledged_slots = 0;
+        self.reserved_in_flight = 0;
+        self.reserved_ticket_terminals = 0;
+    }
+}
