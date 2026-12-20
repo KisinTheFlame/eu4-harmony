@@ -381,6 +381,8 @@ native_object! {
         mut speed: i32 @ 0x1e08,
         /// Nonzero while `CWorld::DailyUpdate` is running.
         mut daily_update: bool @ 0x1e10,
+        /// Nonzero during a frame inside a day (`0x769efb`, `0x769f24`).
+        mut frame_inside_day: bool @ 0x1e18,
         /// Active wars array (`CWar**` data pointer).
         wars: usize @ 0x1e30,
         /// Number of active wars (`i32`).
