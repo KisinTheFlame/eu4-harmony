@@ -183,11 +183,11 @@ A sensitive capability as a mod's manifest declares it. In this version the play
 _Avoid_: grant, right, access
 
 **Frame inside a day**:
-A whole frame (`is_normal = 0`) the game runs while a day is still being worked out. It executes no commands and draws no random numbers. When input requires the world, the OS main thread can run one cooperatively to update the interface and stage the frame, parking the simulation thread briefly at `0x769ea0`.
+A whole frame (`is_normal = 0`) the game runs while a day is still being worked out, from the check at `0x769ea0`. It executes no commands and draws no random numbers. The simulation thread skips that check without running a frame, and the OS main thread never takes the world from it: while a day is in progress the interface is updated from the [publication](docs/game/interface/gui-world-reads.md), and what needs the world waits for the next normal frame or goes to the simulation thread as an ordered input. Where the day still runs on the OS main thread (multiplayer, or the reference path), the game runs the frame as usual.
 _Avoid_: inserted frame, nested frame
 
 **Simulation thread**:
-The framework thread that runs single-player daily updates (`CWorld::DailyUpdate`) and local autosaves off the OS main thread ([ADR simulation-runs-off-the-main-thread](docs/adr/2026-12-01-simulation-runs-off-the-main-thread.md)). The OS main thread handles the window, messages, input and interface updates. While a day is in progress it can [update controls locally](docs/game/interface/window-input-refresh.md#interaction-during-a-day), move the camera and record a new view of a prepared frame.
+The framework thread that runs single-player daily updates (`CWorld::DailyUpdate`) and local autosaves off the OS main thread ([ADR simulation-runs-off-the-main-thread](docs/adr/2026-12-01-simulation-runs-off-the-main-thread.md)). The OS main thread handles the window, messages, input and interface updates. While a day is in progress it can [update controls locally](docs/game/interface/window-input-refresh.md#interaction-during-a-day) from the latest publication, move the camera and record a new view of a prepared frame, without ever taking the world from the simulation thread.
 _Avoid_: worker thread (for the simulation thread)
 
 **Drawing thread**:
@@ -216,6 +216,22 @@ _Avoid_: tick
 **Snapshot**:
 All of a game object's fields at one moment, fetched by an extension in one go.
 _Avoid_: view (that is how much of the game a remote client reads), reference
+
+**Publication**:
+The immutable state of the world that the simulation thread captures for the interface: time, player state, countries, provinces and the pure reads the interface asked for, tagged with the session, world incarnation, viewer and revision it was captured at. The interface pins one for a whole pass and never changes it. Three slots (one in use, one awaiting pickup, one being built) are recycled, so the simulation thread never overwrites a reader and the OS main thread never waits for it ([ADR publish-game-data-for-interface-reads](docs/adr/2026-12-18-publish-game-data-for-interface-reads.md)).
+_Avoid_: world copy (a copy of the world would keep links into it in both directions), cache, snapshot (an extension's single-object read)
+
+**Ordered input**:
+One input of the player's that the interface hands to the simulation thread as plain values (a button press, a slider commit, a pause, a hover to resolve) together with the session, world incarnation and viewer it was made for. Admitted inputs run strictly in the order submitted, each before the next day; a full queue, a repeated serial or a context that has moved on refuses the input at once and explicitly.
+_Avoid_: event (that is what the simulation thread sends back), message, request (a request is a demand for a pure read)
+
+**Ticket**:
+The handle an admitted ordered input is given. It follows the input's delivery (queued, dispatched, posted to the session, or refused before posting) and, separately, its single outcome (executed, rejected, discarded, revoked or executed with its display dropped). Every native command object an input makes has a ticket of its own, so one slider commit that posts several commands settles several tickets.
+_Avoid_: token (that is the game's numbering of names), handle, id
+
+**Receipt**:
+The notice the simulation thread sends the interface, in order and exactly once, when a ticket is posted and again when it settles. Its slot is reserved when the input is admitted, so a running task never waits for the interface to read.
+_Avoid_: acknowledgement, confirmation, reply
 
 **Content key**:
 The name the game's or a mod's script files give a thing the player builds, takes or chooses, such as the building `marketplace` or the subject type `vassal`. Capabilities name such things by it, so what a mod adds is named as the game's own is.
