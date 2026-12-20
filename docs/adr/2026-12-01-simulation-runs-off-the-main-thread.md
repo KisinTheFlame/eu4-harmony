@@ -2,7 +2,7 @@
 
 The game's single-player daily simulation (`CWorld::DailyUpdate`, `0x758430`) runs on a dedicated framework simulation thread, while the operating system's main thread retains the Win32 window, message pump, input handling, interface updates, framework UI and Direct3D 9 drawing (`Present` and `Reset`). The separate drawing thread is retired so the framework keeps a two-thread model rather than introducing a third thread.
 
-This supersedes [ADR simulation-and-interface-take-turns](2026-11-10-simulation-and-interface-take-turns.md). It preserves that decision's finding that the process has one live world that cannot be double buffered or read unlocked concurrently, while separating **mutually exclusive world access** from **co-location on the operating system's main thread**.
+This supersedes [ADR simulation-and-interface-take-turns](2026-11-10-simulation-and-interface-take-turns.md). [ADR publish-game-data-for-interface-reads](2026-12-18-publish-game-data-for-interface-reads.md) supersedes its live interface interaction (L2), which lent the world to the OS main thread at `0x769ea0`; the interface reads an immutable publication and submits ordered inputs instead. It preserves that decision's finding that the process has one live world that cannot be double buffered or read unlocked concurrently, while separating **mutually exclusive world access** from **co-location on the operating system's main thread**.
 
 ## Context
 

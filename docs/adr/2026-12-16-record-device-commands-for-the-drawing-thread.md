@@ -1,6 +1,6 @@
 # Record device commands for the drawing thread
 
-This supersedes the thread assignments for device submission and page calculations in [ADR schedule-world-work-and-presentation-independently](2026-12-16-schedule-world-work-and-presentation-independently.md). Its world loans, session command order and publication of a prepared frame still apply.
+This supersedes the thread assignments for device submission and page calculations in [ADR schedule-world-work-and-presentation-independently](2026-12-16-schedule-world-work-and-presentation-independently.md). Its session command order and publication of a prepared frame still apply. Its world loans do not: [ADR publish-game-data-for-interface-reads](2026-12-18-publish-game-data-for-interface-reads.md) removed them.
 
 The game walks [live GUI objects](../game/interface/gui-drawing.md#what-the-drawing-reads-and-writes-as-it-draws) and can update the world, a cached label or a mesh during drawing. Moving that walk to another thread would require keeping the presentation lock until the walk finished. Moving only Present would still leave all draw calls on the producer and allow the next frame to overwrite the same resources.
 

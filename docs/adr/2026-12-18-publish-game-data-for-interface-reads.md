@@ -1,8 +1,13 @@
 # Publish game data for interface reads
 
-**Proposed for single player.** This design is unimplemented. It supersedes
-no decision. Keep the three owners in [ADR record-device-commands-for-the-drawing-thread](2026-12-16-record-device-commands-for-the-drawing-thread.md).
-The proposed change concerns who supplies the inputs to the interface.
+**Accepted for single player.** It supersedes the L2 world-loan parts of
+[ADR simulation-runs-off-the-main-thread](2026-12-01-simulation-runs-off-the-main-thread.md)
+(cooperative yield of the world at `0x769ea0` for live interface interaction)
+and of [ADR schedule-world-work-and-presentation-independently](2026-12-16-schedule-world-work-and-presentation-independently.md)
+(the L2 pass and the checkpoint loan offers and returns). It keeps the three owners in [ADR record-device-commands-for-the-drawing-thread](2026-12-16-record-device-commands-for-the-drawing-thread.md),
+except that no world loans remain. The change concerns who supplies the inputs to
+the interface. The sections below keep the design's reasoning and its
+description of the code before the change ("At `4fcd922a`", "Today").
 
 At `4fcd922a`, [Refresh](../../core/render/src/drawing/ui/refresh.rs)
 checks exclusive access so [page reads](../../core/render/src/drawing/ui/data.rs)
