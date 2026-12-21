@@ -18,7 +18,7 @@ use eu4_harmony_core_native::{
 };
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::BTreeSet,
     sync::{LazyLock, Mutex},
 };
 
@@ -66,45 +66,7 @@ pub enum TimeShortcutRefusal {
     Full,
 }
 
-const MAX_DEFERRED_SHORTCUTS: usize = 16;
-
-// The native idler disposes of the raw event after TIME_KEY. Retain only
-// its semantic action and the context in which it was pressed.
-static DEFERRED_TIME_SHORTCUTS: Mutex<VecDeque<(PublicationRoot, TimeControl)>> = Mutex::new(VecDeque::new());
-
 impl TimeControl {
-    pub fn defer_shortcut(self) {
-        let Some(root) = panels::ordered_root() else { return };
-        let mut queue = DEFERRED_TIME_SHORTCUTS.lock().unwrap();
-        if queue.len() == MAX_DEFERRED_SHORTCUTS {
-            eu4_harmony_core_base::log_once!("drawing: deferred time shortcut queue full");
-        } else {
-            queue.push_back((root, self));
-        }
-    }
-
-    /// Retry in arrival order. Keep the head when the executor is still full.
-    pub fn retry_deferred(m: &Memory, idler: IdlerId) -> Result<(), TimeShortcutRefusal> {
-        if DEFERRED_TIME_SHORTCUTS.lock().unwrap().is_empty() {
-            return Ok(());
-        }
-        if !menu_closed(m, idler) {
-            DEFERRED_TIME_SHORTCUTS.lock().unwrap().clear();
-            return Ok(());
-        }
-        loop {
-            // Native click sounds may reenter the GUI after admission.
-            let Some((root, control)) = DEFERRED_TIME_SHORTCUTS.lock().unwrap().pop_front() else { return Ok(()) };
-            if !panels::ordered_root().is_some_and(|current| current.same_context(&root)) || !control.routes_input(m, idler) {
-                continue;
-            }
-            if let Err(full) = control.try_shortcut(m, idler) {
-                DEFERRED_TIME_SHORTCUTS.lock().unwrap().push_front((root, control));
-                return Err(full);
-            }
-        }
-    }
-
     /// Timeline playback exits through the next native world frame.
     pub fn routes_input(self, m: &Memory, idler: IdlerId) -> bool {
         panels::uses_ordered_inputs() && !multiplayer(m, idler.addr()) && !self.timeline(m, idler)
@@ -114,20 +76,33 @@ impl TimeControl {
         self == Self::Toggle && idler.addr() != 0 && m.i32(idler.addr() + InGameIdler::MODE) == Ok(TIMELINE)
     }
 
-    /// On display frames a full queue leaves the event for the next owner.
+    /// A retained shortcut owns its original serial even before the
+    /// viewer's first publication. Only the FIFO itself can refuse it.
     pub fn try_shortcut(self, m: &Memory, idler: IdlerId) -> Result<bool, TimeShortcutRefusal> {
         if !self.routes_input(m, idler) {
             return Ok(false);
         }
-        // A revoked GUI pass has no root and cannot issue input for its successor.
-        // A newly installed world has a root before it has a publication.
-        if let Some(root) = panels::ordered_root() {
-            if menu_closed(m, idler) && panels::with_interface_session(|p| p.root().same_context(&root), || false) != Some(true) {
-                return Err(TimeShortcutRefusal::Full);
-            }
-            click(m, idler, self, None)?;
+        let Some(root) = panels::ordered_root() else { return Ok(true) };
+        if !menu_closed(m, idler) {
+            return Ok(true);
         }
-        Ok(true)
+        let serial = panels::next_input_serial();
+        let attempt = move |m: &Memory, live: usize, serial| {
+            if live == 0 {
+                return Err(Refusal::Full);
+            }
+            if live != idler.addr() || !self.routes_input(m, idler) || !menu_closed(m, idler) {
+                return Err(Refusal::Expired);
+            }
+            if panels::with_interface_session(|p| p.root().same_context(&root), || false) != Some(true) {
+                return Err(Refusal::Full);
+            }
+            click(m, idler, self, None, serial)
+        };
+        match panels::GuiInputs::submit(root, serial, || attempt(m, idler.addr(), serial), attempt) {
+            Err(Refusal::Full) => Err(TimeShortcutRefusal::Full),
+            _ => Ok(true),
+        }
     }
 
     #[cfg(test)]
@@ -339,7 +314,6 @@ pub(super) fn expected_control_state(root: PublicationRoot, time: &PublishedTime
 }
 
 pub(super) fn reset() {
-    DEFERRED_TIME_SHORTCUTS.lock().unwrap().clear();
     *PENDING.lock().unwrap() = Pending::default();
     if panels::on_gui_thread() {
         controls::invalidate();
@@ -400,6 +374,7 @@ pub(super) fn release(id: WindowHoldId) -> Result<(), Refusal> {
     Ok(())
 }
 
+#[cfg(test)]
 fn enqueue(control: TimeControl, stamp: PressStamp) -> Result<BusTicket, Refusal> {
     enqueue_serial(control, stamp, panels::next_input_serial())
 }
@@ -445,26 +420,21 @@ fn menu_closed(m: &Memory, idler: IdlerId) -> bool {
 pub(super) struct ButtonPress<'a> {
     pub order: &'a BoundAction,
     pub stamp: Option<PressStamp>,
-    pub serial: panels::InputSerial,
 }
 
-pub(super) fn click(m: &Memory, idler: IdlerId, control: TimeControl, button: Option<ButtonPress<'_>>) -> Result<(), TimeShortcutRefusal> {
+pub(super) fn click(m: &Memory, idler: IdlerId, control: TimeControl, button: Option<ButtonPress<'_>>, serial: panels::InputSerial) -> Result<(), Refusal> {
     if control.timeline(m, idler) || !menu_closed(m, idler) || (control != TimeControl::Toggle && local_session(m, idler).is_none()) {
         return Ok(());
     }
     let admitted = match button {
-        Some(ButtonPress { order, stamp, serial }) => order.enqueue_serial(stamp, serial).map(|_| ()),
-        None => world_executor().capture_press(panels::BindingLifetime::NONE).ok_or(Refusal::Expired).and_then(|s| enqueue(control, s)).map(|_| ()),
+        Some(ButtonPress { order, stamp }) => order.enqueue_serial(stamp, serial).map(|_| ()),
+        None => {
+            world_executor().capture_press(panels::BindingLifetime::NONE).ok_or(Refusal::Expired).and_then(|s| enqueue_serial(control, s, serial)).map(|_| ())
+        }
     };
-    match admitted {
-        Err(Refusal::Full) => {
-            eu4_harmony_core_base::log_once!("drawing: time control input queue full");
-            return Err(TimeShortcutRefusal::Full);
-        }
-        Ok(()) if control != TimeControl::Toggle => {
-            let _ = super::taxes::click(m);
-        }
-        _ => {}
+    admitted?;
+    if control != TimeControl::Toggle {
+        let _ = super::taxes::click(m);
     }
     Ok(())
 }

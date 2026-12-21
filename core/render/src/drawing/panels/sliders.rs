@@ -195,12 +195,10 @@ pub(super) fn commit(m: &Memory, page: usize) -> std::result::Result<Vec<BusTick
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
-    let result = executor.submit_batch(inputs);
-    #[cfg(feature = "dev")]
-    if matches!(result, Err(SubmitRefusal::Full)) {
-        log!("publication: input_refused kind=economy_sliders reason=full");
+    match super::GuiInputs::batch(root, inputs)? {
+        super::Admission::Accepted(tickets) => Ok(tickets),
+        super::Admission::Deferred => Ok(Vec::new()),
     }
-    result
 }
 
 /// The simulation already checked the actor. Native commands update any

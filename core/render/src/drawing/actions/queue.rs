@@ -180,7 +180,7 @@ impl BoundAction {
         self.live() && !PENDING.lock().unwrap().iter().any(|(_, other)| self.target.conflicts(other))
     }
 
-    pub(super) fn lifetime(&self) -> BindingLifetime {
+    pub(in crate::drawing) fn lifetime(&self) -> BindingLifetime {
         match self.target {
             Target::WarTaxes { lifetime, .. } | Target::CustomButton { lifetime, .. } => lifetime,
             Target::Native(_) => BindingLifetime::NONE,

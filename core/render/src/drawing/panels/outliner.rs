@@ -307,9 +307,31 @@ pub(super) fn release_held(m: &Memory, button: usize, right: bool, held: Held) {
                 let root = p.root();
                 let command = OrderedCommand::Outliner { actor, key: row.key, order };
                 let payload = InputPayload::Command { binding, command };
-                if let Err(e) = world_executor()
-                    .submit(OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, payload).with_press(held.stamp))
-                {
+                let input = OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, payload).with_press(held.stamp);
+                let retry = input.clone();
+                if let Err(e) = super::GuiInputs::submit(
+                    root,
+                    input.serial,
+                    || world_executor().submit(input),
+                    move |_, _, _| {
+                        let valid = with_interface_session(
+                            |p| {
+                                DISPLAY.with_borrow(|d| {
+                                    d.entries
+                                        .iter()
+                                        .find(|e| e.lifetime == binding && e.button == button)
+                                        .and_then(|e| live(p, d, e))
+                                        .is_some_and(|row| row.key == held.key && row.right == Some(order))
+                                })
+                            },
+                            || false,
+                        );
+                        if !bound(binding) || valid != Some(true) {
+                            return Err(super::SubmitRefusal::Expired);
+                        }
+                        world_executor().submit(retry.clone()).map(drop)
+                    },
+                ) {
                     log_once!("drawing: outliner command skipped: {e:?}");
                 }
                 return;

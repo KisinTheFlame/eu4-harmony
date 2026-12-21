@@ -494,7 +494,7 @@ fn a_later_release_cannot_hide_a_native_pause_in_an_intermediate_publication() {
 }
 
 #[test]
-fn full_executor_or_pending_predictions_leave_time_shortcuts_unconsumed() {
+fn full_executor_and_prediction_capacity_retain_shortcuts_in_order() {
     let _guard = panels::test_publication_lock();
     let image = Image::new();
     let idler = local_idler();
@@ -505,15 +505,17 @@ fn full_executor_or_pending_predictions_leave_time_shortcuts_unconsumed() {
         assert_eq!(shortcut(), Ok(true));
     }
     let refused = bus.metrics().refused_full_inputs;
-    assert_eq!(shortcut(), Err(TimeShortcutRefusal::Full));
+    assert_eq!(shortcut(), Ok(true));
     assert_eq!(bus.metrics().refused_full_inputs, refused + 1);
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
     assert!(bus.metrics().pending_ordered_inputs < panels::MAX_ORDERED_INPUTS);
-    for _ in 0..panels::MAX_INPUT_BATCH_PREFIX {
+    panels::GuiInputs::retry(image.memory(), idler.at());
+    for _ in 1..panels::MAX_INPUT_BATCH_PREFIX {
         assert_eq!(shortcut(), Ok(true));
     }
-    assert_eq!(shortcut(), Err(TimeShortcutRefusal::Full));
+    assert_eq!(shortcut(), Ok(true));
+    assert!(panels::GuiInputs::pending_serial().is_some());
     assert_eq!(bus.metrics().refused_full_inputs, refused + 2);
     bus.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
 }
@@ -582,23 +584,26 @@ fn deferred_time_shortcuts_retry_in_order_and_expire_on_menu_or_reset() {
     publish(PublishedTime::default());
     let bus = world_executor();
     let slots = bus.saturate_events();
-    TimeControl::Faster.defer_shortcut();
-    TimeControl::Toggle.defer_shortcut();
-    assert_eq!(TimeControl::retry_deferred(m, idler), Err(TimeShortcutRefusal::Full));
+    assert!(TimeControl::Faster.shortcut(m, idler));
+    assert!(TimeControl::Toggle.shortcut(m, idler));
+    panels::GuiInputs::retry(m, idler.addr());
+    assert!(panels::GuiInputs::pending_serial().is_some());
     bus.release_events(slots);
-    TimeControl::retry_deferred(m, idler).unwrap();
+    panels::GuiInputs::retry(m, idler.addr());
     check_payloads(&[speed_input(SpeedStepDirection::Faster), InputPayload::Pause(PauseInput::SetPlayerPaused(true))], PublishedTime::default());
-    for _ in 0..=MAX_DEFERRED_SHORTCUTS {
-        TimeControl::Slower.defer_shortcut();
+    let slots = bus.saturate_events();
+    for _ in 0..panels::MAX_ORDERED_INPUTS {
+        assert!(TimeControl::Slower.shortcut(m, idler));
     }
-    assert_eq!(DEFERRED_TIME_SHORTCUTS.lock().unwrap().len(), MAX_DEFERRED_SHORTCUTS);
+    assert_eq!(TimeControl::Slower.try_shortcut(m, idler), Err(TimeShortcutRefusal::Full));
     menu.set(GuiWindow::OPEN, &[1]);
-    TimeControl::retry_deferred(m, idler).unwrap();
-    assert!(DEFERRED_TIME_SHORTCUTS.lock().unwrap().is_empty());
+    panels::GuiInputs::retry(m, idler.addr());
+    assert!(panels::GuiInputs::pending_serial().is_none());
     menu.set(GuiWindow::OPEN, &[0]);
-    TimeControl::Toggle.defer_shortcut();
-    reset();
-    assert!(DEFERRED_TIME_SHORTCUTS.lock().unwrap().is_empty());
+    assert!(TimeControl::Toggle.shortcut(m, idler));
+    bus.release_events(slots);
+    bus.reset_world(true);
+    assert!(panels::GuiInputs::pending_serial().is_none());
     assert_eq!(bus.metrics().pending_ordered_inputs, 0);
 }
 
@@ -612,17 +617,15 @@ fn shortcuts_wait_for_the_first_publication_of_their_own_viewer() {
     let bus = world_executor();
     bus.install_world(true, SessionId::FIRST, Viewer::Player(PLAYER)).unwrap();
     let stale = TimeControl::Toggle;
-    assert_eq!(stale.try_shortcut(m, idler), Err(TimeShortcutRefusal::Full));
-    stale.defer_shortcut();
+    assert!(stale.shortcut(m, idler));
     bus.switch_viewer(true, Viewer::Player(Tag(0x0100_0002_0047_4e45))).unwrap();
     bus.switch_viewer(true, Viewer::Player(PLAYER)).unwrap();
     {
         let _pass = GuiPassGuard::enter(m, None);
         for control in [TimeControl::Toggle, TimeControl::Faster, TimeControl::Slower] {
-            assert_eq!(control.try_shortcut(m, idler), Err(TimeShortcutRefusal::Full));
-            control.defer_shortcut();
+            assert!(control.shortcut(m, idler));
         }
-        assert_eq!(TimeControl::retry_deferred(m, idler), Err(TimeShortcutRefusal::Full));
+        panels::GuiInputs::retry(m, idler.addr());
         assert_eq!(bus.pending_input_count(), 0);
     }
     bus.note_world_dirty(Revision::new(1));
@@ -630,7 +633,7 @@ fn shortcuts_wait_for_the_first_publication_of_their_own_viewer() {
     let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!() };
     task.build.builder().set_time(PublishedTime::default()).unwrap();
     bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
-    TimeControl::retry_deferred(m, idler).unwrap();
+    panels::GuiInputs::retry(m, idler.addr());
     assert_eq!(bus.pending_input_count(), 3);
     check_payloads(
         &[InputPayload::Pause(PauseInput::SetPlayerPaused(true)), speed_input(SpeedStepDirection::Faster), speed_input(SpeedStepDirection::Slower)],

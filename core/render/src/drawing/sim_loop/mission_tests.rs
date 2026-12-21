@@ -983,3 +983,21 @@ fn full_callback_table_preserves_live_orders_and_reclaims_destroyed_addresses() 
         assert_eq!(submit(src).unwrap().len(), 2);
     });
 }
+
+#[test]
+fn a_retained_native_confirmation_survives_callback_destruction_and_posts_once() {
+    with_mission_callback(|addr| {
+        let bus = &WORLD_EXECUTOR;
+        let slots = bus.saturate_events();
+        bus.release_events(1);
+        assert_eq!(confirmation::submit(addr), Some(Vec::new()));
+        assert!(confirmation::submit(addr).is_none());
+        confirmation::destroy(addr);
+        assert_eq!(bus.pending_input_count(), 0);
+        bus.release_events(slots - 1);
+        for _ in 0..2 {
+            crate::drawing::panels::GuiInputs::retry(&Memory { base: 0 }, 0);
+            assert_eq!(bus.pending_input_count(), 2);
+        }
+    });
+}

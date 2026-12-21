@@ -20,10 +20,13 @@ pub(super) fn points() -> Vec<Point> {
     ]
 }
 
-pub(in crate::drawing) fn submit(root: PublicationRoot, commands: impl IntoIterator<Item = OrderedCommand>) -> bool {
+pub(in crate::drawing) fn submit(
+    root: PublicationRoot,
+    commands: impl IntoIterator<Item = OrderedCommand>,
+) -> std::result::Result<Admission<Vec<BusTicket>>, SubmitRefusal> {
     let bus = world_executor();
     if !uses_ordered_inputs() || !bus.active_context().is_some_and(|ctx| ctx.root().same_context(&root)) {
-        return false;
+        return Err(SubmitRefusal::Expired);
     }
     let binding = bus.next_binding_lifetime();
     let inputs: Vec<_> = commands
@@ -31,7 +34,7 @@ pub(in crate::drawing) fn submit(root: PublicationRoot, commands: impl IntoItera
         .take(MAX_ORDERED_INPUTS + 1)
         .map(|command| OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, InputPayload::Command { command, binding }))
         .collect();
-    !inputs.is_empty() && inputs.len() <= MAX_ORDERED_INPUTS && bus.submit_batch(inputs).is_ok()
+    GuiInputs::batch(root, inputs)
 }
 
 enum Prompt {
@@ -47,14 +50,14 @@ impl Prompt {
         };
         root.viewer.sender_tag() == actor && root.viewer.acting_country() == Some(actor)
     }
-    fn accept(&self, root: PublicationRoot) -> bool {
+    fn accept(&self, root: PublicationRoot) -> std::result::Result<Admission<Vec<BusTicket>>, SubmitRefusal> {
         if !self.valid_for(root) {
-            return false;
+            return Err(SubmitRefusal::Expired);
         }
         match self {
             Self::Mission(p) => submit(root, OrderedCommand::confirmed_mission_move(p)),
             Self::Transport(p) => {
-                let Some(order) = ConfirmedTransport::new(&p.armies, &p.candidate_fleets, p.force, p.shift) else { return false };
+                let Some(order) = ConfirmedTransport::new(&p.armies, &p.candidate_fleets, p.force, p.shift) else { return Err(SubmitRefusal::Expired) };
                 submit(root, [OrderedCommand::MoveUnits { actor: p.actor, destination: p.destination, order: UnitMove::AutoTransport(order) }])
             }
         }
@@ -137,8 +140,10 @@ unsafe extern "C" fn destroy(this: *mut Callback, _heap: u8) {
 #[called_by_game]
 unsafe extern "C" fn invoke(this: *const Callback) {
     let answer = unsafe { (*this).answer.clone() };
-    if on_gui_thread() && !answer.used.swap(true, Ordering::AcqRel) && !answer.prompt.accept(answer.root) {
-        eu4_harmony_core_base::log_once!("drawing: movement confirmation expired or refused");
+    if on_gui_thread() && !answer.used.swap(true, Ordering::AcqRel) {
+        if let Err(reason) = answer.prompt.accept(answer.root) {
+            eu4_harmony_core_base::log_once!("drawing: movement confirmation refused: {reason:?}");
+        }
     }
 }
 static TABLE: Table = Table { copy, relocate: copy, invoke, type_info: 0, destroy };
@@ -210,6 +215,8 @@ mod tests {
         };
         let expected: Vec<_> = OrderedCommand::confirmed_mission_move(&prompt).collect();
         let source = Callback { table: &TABLE, answer: Arc::new(Answer { root, prompt: Prompt::Mission(prompt), used: AtomicBool::new(false) }) };
+        let slots = bus.saturate_events();
+        bus.release_events(1);
         let mut storage = std::mem::MaybeUninit::uninit();
         unsafe {
             let cloned = (TABLE.copy)(&source, storage.as_mut_ptr());
@@ -217,6 +224,11 @@ mod tests {
             (TABLE.destroy)(cloned, 0);
             (TABLE.invoke)(&source);
         }
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        bus.release_events(slots - 1);
+        bus.device_reset(true);
+        GuiInputs::retry(&Memory { base: 0 }, 0);
+        GuiInputs::retry(&Memory { base: 0 }, 0);
         assert_eq!(bus.metrics().pending_ordered_inputs, 2);
         let dispatch = bus.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
@@ -244,10 +256,10 @@ mod tests {
             armies: Box::new([ARMY]),
             candidate_fleets: Box::new([FLEET]),
         });
-        assert!(prompt.accept(root));
+        assert!(prompt.accept(root).is_ok());
         bus.reset_world(true);
         bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
-        assert!(!prompt.accept(root));
+        assert_eq!(prompt.accept(root), Err(SubmitRefusal::Expired));
         assert_eq!(bus.metrics().pending_ordered_inputs, 0);
     }
 }

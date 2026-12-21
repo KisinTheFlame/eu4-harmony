@@ -463,11 +463,12 @@ fn scripted_click(button: usize, province_slot: Option<usize>) -> Replace {
     match admitted_signal(|order, c| c.object == button && order.custom_button_command().is_some()) {
         ReceiverState::Consumed => {}
         ReceiverState::Admitted(press) => {
-            let _ = press.order.enqueue_with_press(press.credential.press_stamp);
+            press.order.submit_receiver(&m, button, press.credential.press_stamp, 0);
         }
         ReceiverState::Standalone => match receiver_order(&m, button, province_slot) {
             Ok(Some(order)) => {
-                let _ = order.enqueue();
+                let stamp = super::world_executor().capture_press(order.lifetime());
+                order.submit_receiver(&m, button, stamp, 0);
             }
             Ok(None) => {}
             Err(error) => log_once!("drawing: scripted click validation failed: {error}"),

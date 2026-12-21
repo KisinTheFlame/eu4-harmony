@@ -352,6 +352,8 @@ fn full_release_restores_the_picture_and_retries_only_the_original_decision() {
     let layout = Object::new(0x90).vector(native::OWNER_LIST, &[btn_node.at() as u64]).vector(native::HIT_LIST, &[btn_node.at() as u64]);
     let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
     let bus = world_executor();
+    image.u64(eu4_harmony_core_native::objects::gui::globals::MANAGER, manager.at() as u64);
+    manager.set(GuiManager::SCENE, &layout.at().to_ne_bytes());
     for rebound in [true, false] {
         let ctx = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
         let bind = || panels::test_decision_binding(HostWindowId::from_addr(15), DisplayedObjectId::from_addr(btn.at()));
@@ -383,15 +385,15 @@ fn full_release_restores_the_picture_and_retries_only_the_original_decision() {
         .unwrap());
         assert!(consumed.get() && !held());
         assert_ne!(m.i32(btn.at() + GuiButton::STATE).unwrap(), 1);
-        retry(m, 0, &scene).unwrap();
-        let serial = DEFERRED_BUTTON_RELEASES.with_borrow(|q| q.front().unwrap().serial.unwrap());
+        GuiInputs::retry(m, 0);
+        let serial = GuiInputs::pending_serial().unwrap();
         let _replacement = rebound.then(bind);
         while bus.metrics().pending_ordered_inputs != 0 {
             bus.test_take_inputs();
             bus.take_events().acknowledge();
         }
-        retry(m, 0, &scene).unwrap();
-        assert!(!pending());
+        GuiInputs::retry(m, 0);
+        assert!(GuiInputs::pending_serial().is_none());
         assert_eq!(bus.metrics().pending_ordered_inputs, usize::from(!rebound));
         if !rebound {
             assert_eq!(bus.test_take_inputs()[0].serial, serial);

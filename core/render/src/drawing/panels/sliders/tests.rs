@@ -93,7 +93,7 @@ fn commits_preserve_native_order_repeat_unchanged_values_and_require_both_milita
 }
 
 #[test]
-fn full_queue_rejects_the_whole_batch() {
+fn full_queue_retains_the_whole_batch() {
     let _lock = test_publication_lock();
     publish();
     let image = Image::new();
@@ -106,7 +106,8 @@ fn full_queue_rejects_the_whole_batch() {
     for _ in 0..MAX_ORDERED_INPUTS - 3 {
         bus.submit(OrderedInput::new(next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, preview.clone())).unwrap();
     }
-    assert_eq!(commit(m, page.at()), Err(SubmitRefusal::Full));
+    assert_eq!(commit(m, page.at()), Ok(Vec::new()));
+    assert!(crate::drawing::panels::GuiInputs::pending_serial().is_some());
     assert_eq!(bus.metrics().pending_ordered_inputs, MAX_ORDERED_INPUTS - 3);
 }
 
@@ -229,4 +230,107 @@ fn writeback_passes_original_values_even_on_closed_pages_without_posting_again()
     assert_eq!(read_slider_values(m, page.at()).unwrap().colonies, Permille::new(1234));
     assert!(!applying_writeback());
     assert_eq!(world_executor().metrics().pending_ordered_inputs, 0);
+}
+
+#[test]
+fn buttons_shortcuts_and_slider_commits_share_one_fifo_at_every_capacity_cut() {
+    use crate::drawing::{
+        actions,
+        panels::{DisplayedObjectId, GuiInputs, HostWindowId, IdlerId, PauseInput, TimeControl},
+        APP_SESSION,
+    };
+    use eu4_harmony_core_native::objects::InGameIdler;
+    let _guard = test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let page = sliders(m);
+    let storage = Object::new(0x2000).points_to(InGameIdler::APPLICATION, Object::new(APP_SESSION + 8).points_to(APP_SESSION, Object::new(0x60)));
+    let idler = IdlerId::from_addr(storage.at());
+    let bus = world_executor();
+    for output in [false, true] {
+        for free in 0..=8 {
+            publish();
+            let root = bus.active_context().unwrap().root();
+            let pass = GuiPassGuard::enter(m, None);
+            let owners = [1, 2].map(DisplayedObjectId::from_addr);
+            let _buttons = owners.map(|owner| actions::test_decision_binding(HostWindowId::from_addr(10), owner));
+            let press = |owner| {
+                let order = actions::published(owner).unwrap();
+                let binding = order.lifetime();
+                order.submit_receiver(m, owner, bus.capture_press(binding), 0);
+                binding
+            };
+            let filler = if output { 0 } else { MAX_ORDERED_INPUTS - free };
+            for _ in 0..filler {
+                bus.submit(OrderedInput::new(
+                    next_input_serial(),
+                    root.session,
+                    root.incarnation,
+                    root.viewer_serial,
+                    InputPayload::Pause(PauseInput::SetPlayerPaused(false)),
+                ))
+                .unwrap();
+            }
+            let slots = if output {
+                let slots = bus.saturate_events();
+                bus.release_events(free);
+                slots
+            } else {
+                0
+            };
+            let first = next_input_serial().get() + 1;
+            let a = press(owners[0]);
+            assert_eq!(TimeControl::Toggle.try_shortcut(m, idler), Ok(true));
+            let b = press(owners[1]);
+            assert_eq!(TimeControl::Faster.try_shortcut(m, idler), Ok(true));
+            let tickets = commit(m, page.at()).unwrap();
+            assert_eq!(tickets.len(), if free == 8 { 4 } else { 0 });
+            drop(pass);
+            let admitted = |capacity: usize| if capacity == 8 { 8 } else { capacity.min(4) };
+            for capacity in free..=if output { 8 } else { free } {
+                if capacity > free {
+                    bus.release_events(1);
+                }
+                for _ in 0..2 {
+                    GuiInputs::retry(m, storage.at());
+                }
+                assert_eq!(bus.pending_input_count(), filler + admitted(capacity));
+            }
+            if output {
+                bus.release_events(slots - 8);
+            }
+            let mut inputs = Vec::new();
+            while bus.pending_input_count() != 0 {
+                let dispatch = bus.receive_simulation().unwrap();
+                let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+                let reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
+                inputs.extend(task.inputs.into_iter().filter(|i| i.serial.get() >= first));
+                bus.complete_simulation(dispatch.token, SimulationCompletion { input_reports: reports, ..Default::default() });
+                GuiInputs::retry(m, storage.at());
+            }
+            GuiInputs::retry(m, storage.at());
+            assert_eq!(GuiInputs::pending_serial(), None);
+            assert_eq!(bus.pending_input_count(), 0);
+            assert_eq!(inputs.iter().map(|i| i.serial.get()).collect::<Vec<_>>(), (first..first + 8).collect::<Vec<_>>());
+            assert_eq!(next_input_serial().get(), first + 8);
+            for (index, expected) in [(0, a), (2, b)] {
+                assert!(matches!(inputs[index].payload,InputPayload::Command{binding,command:OrderedCommand::ExecuteDecision{..}} if binding==expected));
+            }
+            assert_eq!(inputs[1].payload, InputPayload::Pause(PauseInput::SetPlayerPaused(true)));
+            assert!(matches!(inputs[3].payload, InputPayload::Command { command: OrderedCommand::ChangeSpeed(_), .. }));
+            assert!(matches!(inputs[4].payload, InputPayload::Command { command: OrderedCommand::ColonialMaintenance { .. }, .. }));
+            assert!(matches!(inputs[7].payload, InputPayload::Command { command: OrderedCommand::LandNavalMaintenance { .. }, .. }));
+        }
+    }
+
+    publish();
+    let slots = bus.saturate_events();
+    assert_eq!(TimeControl::Toggle.try_shortcut(m, idler), Ok(true));
+    assert!(commit(m, page.at()).unwrap().is_empty());
+    bus.release_events(slots);
+    bus.switch_viewer(true, Viewer::Player(ACTOR)).unwrap();
+    bus.switch_viewer(true, Viewer::Observe { session_sender: SENDER, country_in_view: Some(ACTOR) }).unwrap();
+    GuiInputs::retry(m, storage.at());
+    assert_eq!(GuiInputs::pending_serial(), None);
+    assert_eq!(bus.pending_input_count(), 0);
 }

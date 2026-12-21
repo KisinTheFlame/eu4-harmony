@@ -81,7 +81,7 @@ impl Executor {
     pub(super) fn clear_context_callbacks(&self) {
         if std::ptr::eq(self, &crate::drawing::WORLD_EXECUTOR) {
             crate::drawing::sim_loop::confirmation::reset();
-            crate::drawing::panels::clear_button_retries();
+            crate::drawing::panels::GuiInputs::clear();
         }
     }
 

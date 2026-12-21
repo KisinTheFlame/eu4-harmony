@@ -451,8 +451,10 @@ pub fn map_mouse(m: &Memory, idler: usize, pos: GameCursor, button: u32, press: 
             }
             if let Some(destination) = picking::province(m, idler, pos)? {
                 let commands = movement(p.map_units(), &ids, actor, destination, mods, |a, b| picking::landing(m, a, b))?;
-                if !commands.is_empty() && !panels::map_prompts::submit(p.root(), commands) {
-                    eu4_harmony_core_base::log_once!("drawing: refused movement batch");
+                if !commands.is_empty() {
+                    if let Err(reason) = panels::map_prompts::submit(p.root(), commands) {
+                        eu4_harmony_core_base::log_once!("drawing: movement batch refused: {reason:?}");
+                    }
                 }
             }
             return Ok(true);

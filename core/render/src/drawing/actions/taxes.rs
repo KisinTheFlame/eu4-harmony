@@ -94,7 +94,7 @@ pub(super) fn submit(m: &Memory, order: &BoundAction, stamp: Option<PressStamp>,
 fn toggle(m: &Memory, page: usize) -> Result<()> {
     match super::admitted_signal(|order, _| order.is_war_taxes()) {
         super::ReceiverState::Admitted(press) => {
-            let _ = submit(m, &press.order, press.credential.press_stamp, panels::next_input_serial());
+            press.order.submit_receiver(m, press.credential.object, press.credential.press_stamp, 0);
             return Ok(());
         }
         super::ReceiverState::Consumed => return Ok(()),
@@ -124,7 +124,7 @@ fn toggle(m: &Memory, page: usize) -> Result<()> {
     }
     let lifetime = war_binding(HostWindowId::from_addr(root), panels::DisplayedObjectId::from_addr(button), &snap);
     if !lifetime.is_none() {
-        let _ = submit(m, &war_taxes_order(&snap, lifetime), world_executor().capture_press(lifetime), panels::next_input_serial());
+        war_taxes_order(&snap, lifetime).submit_receiver(m, panels::DisplayedObjectId::from_addr(button), world_executor().capture_press(lifetime), 0);
     }
     Ok(())
 }

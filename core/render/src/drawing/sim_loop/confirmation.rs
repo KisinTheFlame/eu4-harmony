@@ -169,7 +169,15 @@ pub(super) fn submit(addr: FuncObjAddr) -> Option<Vec<Ticket>> {
             OrderedInput::new(WORLD_EXECUTOR.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)
         })
         .collect();
-    WORLD_EXECUTOR.submit_batch(inputs).ok()
+    use crate::drawing::panels::{Admission, GuiInputs};
+    match GuiInputs::batch(ctx.root(), inputs) {
+        Ok(Admission::Accepted(tickets)) => Some(tickets),
+        Ok(Admission::Deferred) => Some(Vec::new()),
+        Err(reason) => {
+            eu4_harmony_core_base::log_once!("drawing: mission confirmation refused: {reason:?}");
+            None
+        }
+    }
 }
 
 fn resolve(m: &Memory, ctx: &game::World, request: MissionMoveConfirmation) -> Option<Vec<OrderedCommand>> {

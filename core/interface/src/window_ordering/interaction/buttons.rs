@@ -30,10 +30,8 @@ use eu4_harmony_core_render::drawing::{
     interaction::{input_lifetime, Action, ApplyOutcome},
     panels::{self, DisplayedObjectId, GuiPassGuard, PressCredential},
 };
-use std::{
-    cell::{Cell, RefCell},
-    collections::VecDeque,
-};
+use panels::{Admission, GuiInputs, SubmitRefusal};
+use std::cell::RefCell;
 
 const MASK: usize = 0xa8;
 const LEFT: usize = 0x160;
@@ -107,13 +105,12 @@ pub(super) struct Press {
     pub(super) key: usize,
     action: Action,
     credential: PressCredential,
-    serial: Option<panels::InputSerial>,
 }
 
 impl Press {
     pub(super) fn capture(m: &Memory, key: usize, action: Action) -> Result<Self> {
         let credential = action.credential(m, DisplayedObjectId::from_addr(key))?;
-        Ok(Self { key, action, credential, serial: None })
+        Ok(Self { key, action, credential })
     }
 
     pub(super) fn resolve(m: &Memory, idler: usize, key: usize) -> Option<Self> {
@@ -144,8 +141,6 @@ impl Press {
 }
 
 thread_local! {
-    static DEFERRED_BUTTON_RELEASES: RefCell<VecDeque<Press>> = const { RefCell::new(VecDeque::new()) };
-    static RETRYING: Cell<bool> = const { Cell::new(false) };
     static PANEL_PRESS: RefCell<Option<panels::PanelPress>> = const { RefCell::new(None) };
     static PRESS: RefCell<Option<Press>> = const { RefCell::new(None) };
 }
@@ -153,85 +148,58 @@ thread_local! {
 pub(in super::super) fn reset() {
     PANEL_PRESS.take();
     PRESS.take();
-    DEFERRED_BUTTON_RELEASES.take();
-    panels::set_button_retry(None);
-}
-
-fn defer(press: Press) {
-    DEFERRED_BUTTON_RELEASES.with_borrow_mut(|queue| {
-        if queue.len() >= 16 {
-            eu4_harmony_core_base::log_once!("ui: refused button release after filling all 16 retry slots");
-            return;
-        }
-        queue.push_back(press);
-        panels::set_button_retry(Some(panels::ButtonRetry {
-            drain: retry_on_pass,
-            clear: || {
-                DEFERRED_BUTTON_RELEASES.take();
-            },
-        }));
-    });
-}
-
-fn retry_on_pass(m: &Memory, idler: usize) {
-    // Simulation-side viewer changes cannot directly clear the GUI thread's queue.
-    DEFERRED_BUTTON_RELEASES.with_borrow_mut(|q| q.retain(|press| press.credential.valid_stamp()));
-    if !pending() {
-        panels::set_button_retry(None);
-        return;
-    }
-    if idler == 0 {
-        return;
-    }
-    if let Ok(Some(scene)) = Scene::capture(m) {
-        if let Err(error) = retry(m, idler, &scene) {
-            log!("ui: button retry failed: {error}");
-        }
-    }
-}
-
-fn pending() -> bool {
-    DEFERRED_BUTTON_RELEASES.with_borrow(|queue| !queue.is_empty())
 }
 
 fn apply(m: &Memory, idler: usize, scene: &Scene, press: &Press) -> Result<ApplyOutcome> {
     if !press.still_bound(m)? {
         return Ok(ApplyOutcome::Handled);
     }
-    let outcome = press.action.apply_serial(m, idler, press.credential.press_stamp, press.serial.expect("assigned before submission"))?;
-    if outcome == ApplyOutcome::Rebuild {
-        scene.rebuild(m)?;
-    }
-    Ok(outcome)
-}
-
-pub(super) fn retry(m: &Memory, idler: usize, scene: &Scene) -> Result<()> {
-    if !pending() || RETRYING.replace(true) {
-        return Ok(());
-    }
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            RETRYING.set(false);
+    if press.action.receiver_order().is_none() {
+        // Unmigrated page navigation has its own replay and receipts.
+        let outcome = press.action.apply(m, idler, press.credential.press_stamp)?;
+        if outcome == ApplyOutcome::Rebuild {
+            scene.rebuild(m)?;
         }
+        return Ok(outcome);
     }
-    let _restore = Restore;
-    // Native calls may reenter or reset the pass. Never borrow the queue across them.
-    while let Some(press) = DEFERRED_BUTTON_RELEASES.with_borrow(|q| q.front().cloned()) {
-        if press.credential.valid_stamp()
-            && scene.owners(m)?.into_iter().any(|node| m.ptr(node + OWNER).ok() == Some(press.key))
-            && apply(m, idler, scene, &press)? == ApplyOutcome::Full
-        {
-            return Ok(());
+    let Some(root) = panels::world_executor().active_context().map(|c| c.root()) else { return Ok(ApplyOutcome::Handled) };
+    let serial = panels::next_input_serial();
+    let retained = press.clone();
+    let attempt = |m: &Memory, idler, press: &Press, serial| match press.action.apply_serial(m, idler, press.credential.press_stamp, serial) {
+        Ok(ApplyOutcome::Full) => Err(SubmitRefusal::Full),
+        Ok(_) => Ok(()),
+        Err(error) => {
+            log!("ui: button submission failed: {error}");
+            Err(SubmitRefusal::Expired)
         }
-        DEFERRED_BUTTON_RELEASES.with_borrow_mut(|q| {
-            if q.front().is_some_and(|front| front.serial == press.serial) {
-                q.pop_front();
+    };
+    let admission = GuiInputs::submit(
+        root,
+        serial,
+        || attempt(m, idler, press, serial),
+        move |m, live, serial| {
+            if !retained.credential.valid_stamp() {
+                return Err(SubmitRefusal::Expired);
             }
-        });
-    }
-    panels::set_button_retry(None);
-    Ok(())
+            if live == 0 && idler != 0 {
+                return Err(SubmitRefusal::Full);
+            }
+            if live != idler {
+                return Err(SubmitRefusal::Expired);
+            }
+            let Some((manager, layout)) = native::scene(m).map_err(|_| SubmitRefusal::Expired)? else { return Err(SubmitRefusal::Full) };
+            let scene = Scene { manager: manager.addr(), scene: layout.addr(), gui_cursor: eu4_harmony_core_render::input::GuiPos::new(0, 0) };
+            if !scene.owners(m).is_ok_and(|nodes| nodes.into_iter().any(|node| m.ptr(node + OWNER) == Ok(retained.key))) || retained.still_bound(m) != Ok(true)
+            {
+                return Err(SubmitRefusal::Expired);
+            }
+            attempt(m, live, &retained, serial)
+        },
+    );
+    Ok(match admission {
+        Err(SubmitRefusal::Full) => ApplyOutcome::Full,
+        Ok(Admission::Accepted(()) | Admission::Deferred) | Err(_) => ApplyOutcome::Handled,
+    })
 }
 
 pub(super) fn held() -> bool {
@@ -623,7 +591,6 @@ pub(super) fn hover(m: &Memory, idler: usize, scene: &Scene) -> Result<bool> {
 }
 
 pub(super) fn dispatch(m: &Memory, idler: usize, scene: &Scene, input: Input, consume: impl FnOnce() -> Result<()>) -> Result<bool> {
-    retry(m, idler, scene)?;
     // 0x205ef4 enables this notification at startup. 0x14ea3d0 and
     // 0x14ea150 set the same flag without consuming the input. Leave a
     // missing singleton to its native constructor on the ordinary pass.
@@ -716,9 +683,7 @@ fn dispatch_with(
             binding.trace("shortcut", "local");
             // A shortcut has no pressed picture to release. Only remove the
             // event node once the actual submission has had its turn.
-            let mut binding = binding;
-            binding.serial = Some(panels::next_input_serial());
-            if pending() || apply(&binding)? == ApplyOutcome::Full {
+            if apply(&binding)? == ApplyOutcome::Full {
                 return Ok(false);
             }
             consume()?;
@@ -726,10 +691,9 @@ fn dispatch_with(
         }
     };
     consume()?;
-    if let Some(mut press) = action {
-        press.serial = Some(panels::next_input_serial());
-        if press.credential.valid_stamp() && (pending() || apply(&press)? == ApplyOutcome::Full) {
-            defer(press);
+    if let Some(press) = action {
+        if press.credential.valid_stamp() && apply(&press)? == ApplyOutcome::Full {
+            eu4_harmony_core_base::log_once!("ui: GUI input queue full");
         }
     }
     Ok(true)

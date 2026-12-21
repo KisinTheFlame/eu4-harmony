@@ -23,7 +23,7 @@ pub(in super::super) use handoff::{batch_end, forget_input};
 pub(super) use handoff::{native_edge, native_press, remember_press, reserved};
 pub use handoff::{recheck_input, reserve_input};
 
-use eu4_harmony_core_render::drawing::panels::{IdlerId, TimeControl, TimeShortcutRefusal};
+use eu4_harmony_core_render::drawing::panels::{self, IdlerId, TimeControl, TimeShortcutRefusal};
 
 fn time_key(m: &Memory, node: usize, source: u32) -> Result<Option<TimeControl>> {
     Ok(match source {
@@ -42,11 +42,12 @@ fn time_key_available(m: &Memory, manager: usize, node: usize) -> Result<bool> {
 }
 
 fn native_time_key(m: &Memory, idler: IdlerId, node: usize, control: TimeControl) {
-    match TimeControl::retry_deferred(m, idler).and_then(|()| control.try_shortcut(m, idler)) {
+    panels::GuiInputs::retry(m, idler.addr());
+    match control.try_shortcut(m, idler) {
         Ok(_) => {
             let _ = m.write(node + HANDLED, &u16::MAX.to_le_bytes());
         }
-        Err(TimeShortcutRefusal::Full) => control.defer_shortcut(),
+        Err(TimeShortcutRefusal::Full) => eu4_harmony_core_base::log_once!("ui: GUI input queue full"),
     }
 }
 
@@ -161,9 +162,8 @@ impl Navigation {
     /// map. Release each accepted node before applying its action, and
     /// obtain a fresh candidate list for the next click or shortcut.
     fn buttons(&self, m: &Memory, idler: usize, scene: &Scene, progress: &mut Progress) -> Result<bool> {
-        buttons::retry(m, idler, scene)?;
-        if TimeControl::retry_deferred(m, IdlerId::from_addr(idler)).is_err()
-            || self.camera
+        panels::GuiInputs::retry(m, idler);
+        if self.camera
             || self.wheel
             || !(self.left || self.shortcuts)
             || minimap_pressed(idler)
@@ -531,7 +531,7 @@ fn time_shortcuts_distinguish_key_source_modifier_and_typed_character() {
 }
 
 #[test]
-fn native_time_key_leaves_a_full_queue_event_unmarked_and_retries_before_the_next_key() {
+fn native_time_key_marks_a_retained_event_and_retries_before_the_next_key() {
     use eu4_harmony_core_native::{
         objects::campaign::Tag,
         test_image::{Image, Object},
@@ -558,7 +558,7 @@ fn native_time_key_leaves_a_full_queue_event_unmarked_and_retries_before_the_nex
     let first = Object::new(0x58);
     let next = Object::new(0x58);
     native_time_key(m, idler, first.at(), TimeControl::Toggle);
-    assert_eq!(m.u16(first.at() + HANDLED).unwrap(), 0);
+    assert_eq!(m.u16(first.at() + HANDLED).unwrap(), u16::MAX);
     bus.test_take_inputs();
     let before = bus.metrics().pending_ordered_inputs;
     native_time_key(m, idler, next.at(), TimeControl::Toggle);

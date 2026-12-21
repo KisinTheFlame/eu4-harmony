@@ -148,6 +148,39 @@ pub(super) fn published(owner: DisplayedObjectId) -> Option<BoundAction> {
 }
 
 impl BoundAction {
+    fn submit_serial(&self, m: &Memory, idler: usize, stamp: Option<PressStamp>, serial: panels::InputSerial) -> std::result::Result<(), Refusal> {
+        match self.target {
+            Target::WarTaxes { .. } => taxes::submit(m, self, stamp, serial),
+            Target::Time { control, .. } => time::click(m, panels::IdlerId::from_addr(idler), control, Some(time::ButtonPress { order: self, stamp }), serial),
+            _ => self.enqueue_serial(stamp, serial).map(drop),
+        }
+    }
+
+    /// The original native signal runs once. On capacity pressure only
+    /// its owned order may be retried, never the signal or its siblings.
+    pub(super) fn submit_receiver(self, m: &Memory, owner: DisplayedObjectId, stamp: Option<PressStamp>, idler: usize) {
+        let Some(root) = panels::ordered_root() else { return };
+        let serial = panels::next_input_serial();
+        let retry = self.clone();
+        let result = panels::GuiInputs::submit(
+            root,
+            serial,
+            || self.submit_serial(m, idler, stamp, serial),
+            move |m, live, serial| {
+                if idler != 0 && live == 0 {
+                    return Err(Refusal::Full);
+                }
+                if idler != 0 && live != idler || !retry.accepts_native(retry.current(owner.addr()).as_ref()) {
+                    return Err(Refusal::Expired);
+                }
+                retry.submit_serial(m, idler, stamp, serial)
+            },
+        );
+        if let Err(reason) = result {
+            eu4_harmony_core_base::log_once!("drawing: native receiver refused: {reason:?}");
+        }
+    }
+
     pub(super) fn current(&self, owner: usize) -> Option<Self> {
         match &self.target {
             Target::WarTaxes { lifetime, .. } => active_war_taxes_snapshot().filter(|s| s.eligible && s.actor.normal()).map(|s| war_taxes_order(&s, *lifetime)),
@@ -412,13 +445,7 @@ impl Action {
             panels::apply(m, idler, intent, order.clone())?;
             return Ok(ApplyOutcome::Rebuild);
         }
-        let result = if let Target::Time { control, .. } = order.target {
-            time::click(m, panels::IdlerId::from_addr(idler), control, Some(time::ButtonPress { order, stamp: press_stamp, serial })).map_err(|_| Refusal::Full)
-        } else if order.is_war_taxes() {
-            taxes::submit(m, order, press_stamp, serial)
-        } else {
-            order.enqueue_serial(press_stamp, serial).map(|_| ())
-        };
+        let result = order.submit_serial(m, idler, press_stamp, serial);
         Ok(if result == Err(Refusal::Full) { ApplyOutcome::Full } else { ApplyOutcome::Handled })
     }
 }
@@ -466,7 +493,7 @@ impl Binding {
     }
 }
 
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub fn test_decision_binding(row: HostWindowId, owner: DisplayedObjectId) -> impl Drop {
     let root = panels::ordered_root().unwrap();
@@ -540,9 +567,7 @@ fn choice(host: HostWindowId, button: Option<DisplayedObjectId>, lookup: impl Fn
     if published(credential.object).as_ref() == Some(&order)
         && Action::from(order.clone()).still_bound(&m, credential.object.addr(), &credential).unwrap_or(false)
     {
-        if let Err(Refusal::Full) = order.enqueue_with_press(credential.press_stamp) {
-            eu4_harmony_core_base::log_once!("drawing: ordered action refused because the input queue is full");
-        }
+        order.submit_receiver(&m, credential.object, credential.press_stamp, 0);
     }
     true
 }

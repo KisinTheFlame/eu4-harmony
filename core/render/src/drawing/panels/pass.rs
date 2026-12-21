@@ -12,22 +12,6 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-// The interface owns the retained presses and the live scene needed to check them.
-#[derive(Clone, Copy)]
-pub struct ButtonRetry {
-    pub drain: fn(&Memory, usize),
-    pub clear: fn(),
-}
-
-pub(in crate::drawing) fn clear_button_retries() {
-    if let Some(retry) = BUTTON_RETRY.take() {
-        (retry.clear)();
-    }
-}
-pub fn set_button_retry(retry: Option<ButtonRetry>) {
-    BUTTON_RETRY.set(retry);
-}
-
 pub fn next_input_serial() -> InputSerial {
     drawing::WORLD_EXECUTOR.next_input_serial()
 }
@@ -38,7 +22,6 @@ pub fn next_intent_serial() -> IntentSerial {
 }
 
 thread_local! {
-    static BUTTON_RETRY: Cell<Option<ButtonRetry>> = const { Cell::new(None) };
     static ACTIVE_LEASE: RefCell<Option<Rc<PublicationLease<'static>>>> = const { RefCell::new(None) };
     static DEPTH: Cell<usize> = const { Cell::new(0) };
     static PENDING_MOVEMENT: RefCell<Vec<(PublicationRoot,WritebackKind)>> = const { RefCell::new(Vec::new()) };
@@ -319,10 +302,6 @@ impl GuiPassGuard {
             actions::time::published(root);
             let projected_idler = idler();
             if projected_idler != 0 && ordered_root().is_some() {
-                let _ = actions::TimeControl::retry_deferred(m, IdlerId::from_addr(projected_idler));
-                if generation != GENERATION.get() || lease.is_revoked() {
-                    return;
-                }
                 if !projection::controls(m, IdlerId::from_addr(projected_idler), lease) {
                     return;
                 }
@@ -358,9 +337,7 @@ impl GuiPassGuard {
             }
         });
         if generation == GENERATION.get() && with_active_lease(|_| ()).is_some() {
-            if let Some(retry) = BUTTON_RETRY.get() {
-                (retry.drain)(m, idler());
-            }
+            super::GuiInputs::retry(m, idler());
         }
         guard
     }

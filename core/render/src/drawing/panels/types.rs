@@ -19,7 +19,7 @@ impl IdlerId {
         Self(addr)
     }
 
-    pub(in crate::drawing) const fn addr(self) -> usize {
+    pub const fn addr(self) -> usize {
         self.0
     }
 }

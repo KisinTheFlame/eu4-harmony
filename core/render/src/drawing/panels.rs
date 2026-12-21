@@ -1,6 +1,8 @@
 //! The GUI projects a country page immediately. The OS main thread reconciles
 //! the window under a normal world lease without repeating input.
 pub mod economy;
+mod inputs;
+pub use inputs::{Admission, GuiInputs};
 pub(super) mod map_prompts;
 pub(super) mod outliner;
 mod pass;
@@ -59,8 +61,8 @@ pub use pass::set_test_hold_events_file;
 #[cfg(any(test, feature = "testing"))]
 pub use pass::test_publication_lock;
 pub use pass::uses_ordered_inputs;
-pub(super) use pass::{clear_button_retries, on_gui_thread, ordered_mode, ordered_root};
-pub use pass::{next_input_serial, next_intent_serial, set_button_retry, with_active_lease, with_interface_session, ButtonRetry, GuiPassGuard};
+pub use pass::{next_input_serial, next_intent_serial, with_active_lease, with_interface_session, GuiPassGuard};
+pub(super) use pass::{on_gui_thread, ordered_mode, ordered_root};
 pub(super) use scene::tab_frame;
 pub use scene::{projected, visible};
 pub use scripted::{
@@ -763,8 +765,7 @@ fn preview(now: Selection, action: EconomyPricingAction) -> Result<()> {
         selected_page: now.selected().and_then(CountryPageIndex::try_from_usize),
         action,
     });
-    world_executor()
-        .submit(OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, payload))
+    GuiInputs::batch(root, vec![OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, payload)])
         .map_err(|e| format!("economy preview skipped: {e:?}"))?;
     LAST_VISIBILITY.set(Some(now.selected()));
     Ok(())

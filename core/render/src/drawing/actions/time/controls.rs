@@ -1,7 +1,7 @@
 //! The top bar owns these windows separately. GUI reload can rebuild the
 //! buttons at the same addresses without changing the world or the date.
 use super::super::{admitted_signal, Binding, BoundAction, DisplayedObjectId, HostWindowId, Receiver, ReceiverState, Target};
-use super::{local_session, multiplayer, panels, ButtonPress, ControlState, IdlerId, TimeControl};
+use super::{local_session, multiplayer, panels, ControlState, IdlerId, TimeControl};
 use crate::drawing::{APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -349,8 +349,7 @@ fn receive(m: &Memory, top: HostWindowId, control: TimeControl) -> bool {
         ReceiverState::Admitted(press) => press,
     };
     if panels::ordered_root().is_some() && press.order.accepts_native(super::super::published(press.credential.object).as_ref()) {
-        let button = ButtonPress { order: &press.order, stamp: press.credential.press_stamp, serial: panels::next_input_serial() };
-        let _ = super::click(m, IdlerId::from_addr(idler), control, Some(button));
+        press.order.submit_receiver(m, press.credential.object, press.credential.press_stamp, idler);
     }
     true
 }

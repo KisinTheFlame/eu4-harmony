@@ -250,10 +250,34 @@ fn escape(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
             root.viewer_serial,
             InputPayload::Pause(PauseInput::SetPlayerPaused(true)),
         );
-        if bus.submit(pause).is_err() {
-            return Ok(());
+        let retry = pause.clone();
+        match panels::GuiInputs::submit(
+            root,
+            pause.serial,
+            || bus.submit(pause),
+            move |m, live, _| {
+                if live == 0 {
+                    return Err(panels::SubmitRefusal::Full);
+                }
+                if live != idler || m.ptr(live + InGameIdler::MENU) != Ok(menu) || opened(m, menu) != Ok(false) {
+                    return Err(panels::SubmitRefusal::Expired);
+                }
+                panels::world_executor().submit(retry.clone())?;
+                if let Err(error) = show_menu(m, live, menu) {
+                    eu4_harmony_core_base::log_once!("ui: menu display failed: {error}");
+                }
+                Ok(())
+            },
+        ) {
+            Ok(panels::Admission::Deferred) => return Ok(()),
+            Err(reason) => return Err(format!("menu pause refused: {reason:?}")),
+            Ok(panels::Admission::Accepted(_)) => {}
         }
     }
+    show_menu(m, idler, menu)
+}
+
+fn show_menu(m: &Memory, idler: usize, menu: usize) -> Result<()> {
     let gui = menu + GuiWindow::GUI;
     m.call(m.vslot(gui, window_gui::SHOW)?, &[gui])?;
     for slot in [0x60, 0x188] {
