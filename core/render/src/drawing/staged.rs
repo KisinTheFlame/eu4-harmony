@@ -1228,7 +1228,7 @@ mod tests {
 
     #[test]
     fn a_real_input_revision_survives_both_handoffs_but_the_next_world_write_revokes_them() {
-        use crate::drawing::{InGameIdler, World, APP, APP_IDLER, APP_SESSION, LOCAL_HANDLER_VTABLE, MAP_MANAGER, SESSION_HANDLER, WORLD};
+        use crate::drawing::{Application, InGameIdler, World, APP, APP_SESSION, LOCAL_HANDLER_VTABLE, MAP_MANAGER, SESSION_HANDLER, WORLD};
         use eu4_harmony_core_native::{
             speed_up,
             test_image::{Image, Object},
@@ -1240,7 +1240,7 @@ mod tests {
         let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
         let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
         let idler = Object::new(InGameIdler::RETURN + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::APPLICATION, app.at() as u64);
-        app.set(APP_IDLER, &idler.at().to_le_bytes());
+        app.set(Application::CURRENT_IDLER, &idler.at().to_le_bytes());
         let world = Object::new(World::CLEARING + 1).u64(World::MAP_MANAGER, idler.at() as u64);
         image.u64(APP, app.at() as u64).u64(WORLD, world.at() as u64);
         let frames = Publication::default();

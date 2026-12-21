@@ -54,6 +54,9 @@ pub const SCRATCH_BYTES: usize = 0x8c0_0000;
 native_object! {
     /// The global application singleton (`CEU4Application`, at [`globals::APP`]).
     pub struct Application {
+        /// The current idler can also be the main menu. The frame pacing
+        /// dependency point at 0x14c2600 checks this offset on both paths.
+        current_idler: usize @ 0x40,
         /// Nonzero when an idler switch is pending on the next frame.
         switch_pending: bool @ 0x48,
         /// First extra argument passed to the main menu constructor at startup.

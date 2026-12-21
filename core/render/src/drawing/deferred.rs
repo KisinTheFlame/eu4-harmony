@@ -2,7 +2,7 @@
 //! The main thread replays them in order when it gets the world back, before
 //! the next native interface pass. A world transition drains the old calls
 //! before its objects can disappear. Shutdown discards them.
-use super::{drawing_on, idler_owners, on_sim_work, APP, APP_IDLER};
+use super::{drawing_on, idler_owners, on_sim_work, APP};
 use eu4_harmony_core_base::{called_by_game, thread_id};
 use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
@@ -1095,7 +1095,7 @@ pub(super) fn done(m: &Memory) -> Replay {
         return Replay::Other;
     };
     let last_flag_models = last_flag_model_indices(&deferred);
-    let idler = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)) {
+    let idler = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)) {
         Ok(v) => v,
         Err(e) => {
             log_once!("drawing deferred: cannot read current idler in done(): {e}");
@@ -1257,13 +1257,13 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
         let idler = Object::new(8).u64(0, m.at(MAP_MANAGER) as u64);
-        let app = Object::new(APP_IDLER + 8).u64(APP_IDLER, idler.at() as u64);
+        let app = Object::new(Application::CURRENT_IDLER + 8).u64(Application::CURRENT_IDLER, idler.at() as u64);
         let world = Object::new(World::CLEARING + 1).u64(WORLD_INTERFACE, idler.at() as u64);
         image.u64(APP, app.at() as u64).u64(WORLD, world.at() as u64);
         assert!(is_current_idler(m, idler.at()));
-        app.set(APP_IDLER, &0usize.to_le_bytes());
+        app.set(Application::CURRENT_IDLER, &0usize.to_le_bytes());
         assert!(!is_current_idler(m, idler.at()));
-        app.set(APP_IDLER, &idler.at().to_le_bytes());
+        app.set(Application::CURRENT_IDLER, &idler.at().to_le_bytes());
         world.set(WORLD_INTERFACE, &0usize.to_le_bytes());
         assert!(!is_current_idler(m, idler.at()));
         world.set(WORLD_INTERFACE, &idler.at().to_le_bytes());

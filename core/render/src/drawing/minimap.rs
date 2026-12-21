@@ -4,7 +4,7 @@
 //! sprite. Only updates of an existing texture may wait for drawing.
 pub(super) mod camera;
 use super::textures::{Extent, Renderer, Texture, TEXEL_BYTES, UPDATE_TEXTURE};
-use super::{APP, APP_IDLER};
+use super::{Application, APP};
 use crate::d3d9::uploads::Ticket;
 pub(super) use camera::follow_camera;
 use eu4_harmony_core_base::Result;
@@ -327,7 +327,7 @@ fn transfer(m: &Memory, widget: usize, renderer: Renderer, wrapper: usize) -> Re
     if !PREPARING.get() || !super::on_main() || !super::main_holds() {
         return Ok(Transfer::Resident(Some(surface)));
     }
-    let idler = m.ptr(m.ptr(m.at(APP))? + APP_IDLER)?;
+    let idler = m.ptr(m.ptr(m.at(APP))? + Application::CURRENT_IDLER)?;
     if !is_current(m, idler, widget) || m.ptr(widget + TEXTURE)? != wrapper {
         return Ok(Transfer::Resident(None));
     }

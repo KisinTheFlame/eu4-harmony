@@ -1,8 +1,8 @@
 //! Simulation dispatch and exclusive main-thread input execution.
 use super::publication::*;
 use super::{
-    drawing_on, game_paused, live_single_player_session, on_main, on_sim, run_session_update, single_player_session, DeferredCleanup, GameSession, Memory,
-    Point, World, APP, APP_IDLER, CURRENT_SESSION_NUMBER, MAP_MANAGER, STATS, WORLD, WORLD_EXECUTOR,
+    drawing_on, game_paused, live_single_player_session, on_main, on_sim, run_session_update, single_player_session, Application, DeferredCleanup, GameSession,
+    Memory, Point, World, APP, CURRENT_SESSION_NUMBER, MAP_MANAGER, STATS, WORLD, WORLD_EXECUTOR,
 };
 use eu4_harmony_core_native::{mid_hook, objects::PauseState};
 use eu4_harmony_core_world::{self as game, commands, economy, scripted_gui, Country, Tag};
@@ -24,7 +24,7 @@ static LAST_WORLD_STATE_SEQ: AtomicU64 = AtomicU64::new(0);
 pub(super) fn day_deadline(m: &Memory) -> Option<Instant> {
     let now = Instant::now();
     let app = m.ptr(m.at(APP)).ok()?;
-    let idler = m.ptr(app + APP_IDLER).ok().filter(|&p| p != 0)?;
+    let idler = m.ptr(app + Application::CURRENT_IDLER).ok().filter(|&p| p != 0)?;
     let world = m.ptr(m.at(WORLD)).ok().filter(|&w| w != 0)?;
     if m.u8(world + World::CLEARING).ok()? != 0 {
         return None;
@@ -151,7 +151,7 @@ pub fn on_country_in_view_changed(m: &Memory) {
         let Ok(ctx) = game::world_context_any(m) else { return };
         let viewer = Viewer::from_player(ctx.player);
         if viewer != active.viewer {
-            let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
+            let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)).unwrap_or(0);
             if idler != 0 && single_player_session(m, idler) == current_sp_session() {
                 WORLD_EXECUTOR.switch_viewer(true, viewer);
                 seed_and_publish(m, idler, &ctx, active.revision.max(Revision::new(1)));

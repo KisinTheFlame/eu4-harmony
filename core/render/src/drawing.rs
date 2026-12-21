@@ -219,7 +219,6 @@ const HEAD_END: usize = 0x818661;
 use eu4_harmony_core_native::objects::application::globals::APP;
 /// The settings' global, which the head's first instruction reads.
 use eu4_harmony_core_native::objects::application::globals::SETTINGS;
-const APP_IDLER: usize = 0x40;
 const PDX_MAP: usize = 0x58;
 const APP_QUITS: usize = 0x83;
 const APP_FOCUS: usize = 0xb8;
@@ -260,7 +259,7 @@ pub fn main_draw_point(before: fn(&mut Call)) -> Point {
 /// even when the `drawing-thread` speed-up is routed to the game path.
 pub(super) fn frame_pacing_points() -> Vec<Point> {
     vec![
-        Point::keep(0x14c2600, "48 8d 77 40", "the application's current idler slot").uses(&[APP_IDLER]),
+        Point::keep(0x14c2600, "48 8d 77 40", "the application's current idler slot").uses(&[Application::CURRENT_IDLER]),
         Point::keep(0x769fb7, "48 8b 87 70 03 00 00 48 8b 48 58", "session command handler pointer").uses(&[APP_SESSION, SESSION_HANDLER]),
         Point::method(LOCAL_HANDLER_VTABLE, 0x0, 0x15800d0, "local command handler vtable"),
         Point::keep(0x14c2692, "80 bf f9 02 00 00 00 74 18", "the frame's minimized check").uses(&[APP_MINIMIZED]),
@@ -992,7 +991,7 @@ fn idler_owners(m: &Memory, idler: usize) -> Option<IdlerOwners> {
     (idler != 0
         && !world.clearing(m).ok()?
         && world.map_manager(m).ok()??.addr() == idler
-        && m.ptr(app.addr() + APP_IDLER).ok()? == idler
+        && app.current_idler(m).ok()? == idler
         && m.ptr(idler).ok()? == m.at(MAP_MANAGER))
     .then_some(IdlerOwners { world, app })
 }
@@ -1108,7 +1107,7 @@ impl FrameHost for LiveHost<'_> {
     }
 
     fn current_idler(&self) -> usize {
-        self.m.ptr(self.m.at(APP)).and_then(|app| self.m.ptr(app + APP_IDLER)).unwrap_or(0)
+        self.m.ptr(self.m.at(APP)).and_then(|app| self.m.ptr(app + Application::CURRENT_IDLER)).unwrap_or(0)
     }
 
     fn crossing_held_back(&self) -> Option<usize> {
@@ -2009,7 +2008,7 @@ mod tests {
 
     #[test]
     fn paused_commands_must_belong_to_the_session_the_native_frame_will_update() {
-        use super::{FrameHost, InGameIdler, LiveHost, Session, World, APP, APP_IDLER, APP_SESSION, MAP_MANAGER, WORLD};
+        use super::{Application, FrameHost, InGameIdler, LiveHost, Session, World, APP, APP_SESSION, MAP_MANAGER, WORLD};
         use eu4_harmony_core_native::test_image::{Image, Object};
 
         eu4_harmony_core_native::points::register_checked(&declared());
@@ -2019,14 +2018,14 @@ mod tests {
         let session = Object::new(GameSession::HELD + 1).u8(SESSION_ACTIVE_B, 1).u32(GameSession::STATE, GameSession::RUNNING);
         let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
         let idler = Object::new(InGameIdler::APPLICATION + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::APPLICATION, app.at() as u64);
-        app.set(APP_IDLER, &idler.at().to_le_bytes());
+        app.set(Application::CURRENT_IDLER, &idler.at().to_le_bytes());
         let world = Object::new(World::CLEARING + 1).u64(World::MAP_MANAGER, idler.at() as u64);
         image.u64(APP, app.at() as u64).u64(WORLD, world.at() as u64);
         let player = Session { world: world.at(), session: session.at() };
         let ready = || host.can_dispatch_paused(idler.at(), player);
         assert!(ready());
         assert!(!host.can_dispatch_paused(idler.at(), Session { world: 0, ..player }));
-        for (owner, field) in [(&app, APP_SESSION), (&app, APP_IDLER), (&world, World::MAP_MANAGER), (&idler, InGameIdler::APPLICATION)] {
+        for (owner, field) in [(&app, APP_SESSION), (&app, Application::CURRENT_IDLER), (&world, World::MAP_MANAGER), (&idler, InGameIdler::APPLICATION)] {
             let original = m.ptr(owner.at() + field).unwrap();
             owner.set(field, &0usize.to_le_bytes());
             assert!(!ready(), "field {field:#x}");

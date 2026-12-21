@@ -1,7 +1,7 @@
 //! Diplomatic actions know the world before they look up a widget. Other
 //! callers reach the redraw with a widget already selected. Resolve both
 //! requests in order against the current panel on the main thread.
-use super::{deferring, is_current_idler, Deferred, DeferredQueue, APP, APP_IDLER, DEFERRED, WORLD_EVENT_WINDOW_OPEN};
+use super::{deferring, is_current_idler, Application, Deferred, DeferredQueue, APP, DEFERRED, WORLD_EVENT_WINDOW_OPEN};
 use crate::drawing::{
     minimap::{current_widget, WIDGET},
     HOOKS,
@@ -76,7 +76,7 @@ replace_hook! {
     MINIMAP_HOOK(ctx) => {
         if deferring() {
             let m = eu4_harmony_core_native::hooked_memory();
-            let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + APP_IDLER)).unwrap_or(0);
+            let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)).unwrap_or(0);
             Request::Widget { idler, widget: ctx.rcx, flag: ctx.edx() & 0xff }.enqueue(&DEFERRED);
             Replace::Return
         } else {
