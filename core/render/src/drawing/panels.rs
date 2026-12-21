@@ -67,6 +67,48 @@ pub use scripted::{
 };
 pub use types::*;
 
+// Local presses never arm the native receivers. Each route consumes its
+// own stamp once, even when release lands in a different GUI pass.
+enum PanelTarget {
+    Row(outliner::Held),
+    Banner(PressStamp),
+}
+
+pub struct PanelPress {
+    button: DisplayedObjectId,
+    right: bool,
+    target: PanelTarget,
+}
+
+impl PanelPress {
+    pub fn capture(button: DisplayedObjectId, right: bool) -> Option<Self> {
+        if button.is_null() || !on_gui_thread() || !uses_ordered_inputs() {
+            return None;
+        }
+        let target = if let Some(row) = outliner::capture(button.addr(), right) {
+            PanelTarget::Row(row)
+        } else {
+            PanelTarget::Banner(super::alerts::capture(button.addr())?)
+        };
+        Some(Self { button, right, target })
+    }
+
+    pub fn matches(&self, button: DisplayedObjectId, right: bool) -> bool {
+        self.button == button && self.right == right
+    }
+
+    pub fn release(self, m: &Memory, idler: IdlerId) -> Result<()> {
+        if !on_gui_thread() || !uses_ordered_inputs() {
+            return Ok(());
+        }
+        match self.target {
+            PanelTarget::Row(held) => outliner::release_held(m, self.button.addr(), self.right, held),
+            PanelTarget::Banner(stamp) => super::alerts::gui_release(m, idler.addr(), self.button.addr(), self.right, stamp)?,
+        }
+        Ok(())
+    }
+}
+
 const CURRENT: usize = 0x1108;
 const FIRST: usize = 0x1110;
 const END: usize = 0x1118;
@@ -314,6 +356,7 @@ pub(super) fn invalidate_device() {
 pub(in crate::drawing) fn on_world_reset() {
     topbar::invalidate();
     super::alerts::reset();
+    outliner::reset();
     #[cfg(feature = "dev")]
     log!("publication: gui_replacements war_taxes={} scripted={}", economy::war_taxes_projection_replacements(), scripted::scripted_window_replacements());
     pass::reset();

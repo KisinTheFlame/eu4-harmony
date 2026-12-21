@@ -171,6 +171,12 @@ The handlers were read to their returns and their acceptance branches were ident
 
 The complete keyboard dispatcher `0x14ea150(manager, event)` was read through its return and allocation-error tail. Unlike ordinary mouse dispatch, **both its priority-object call and its normal candidate calls go directly to GUI slot `+0x48`**. Neither passes through GUI slot `+0x10` or the shared dispatcher `0x1552800`. That shared function can forward a keyboard event if explicitly called with one, but an observer there does not cover the native manager's shortcut path. A return seam at `0x14ea150` is after its temporary candidate walk and before the manager's post-listeners and next event. It forwards two arguments; the dispatcher obtains the third argument for GUI handlers from `[[0x23494e8]+8]`.
 
+### Map input after GUI dispatch
+
+At `0x816ad0`, Escape clears the map selection before closing the macrobuilder. In observe mode, `0x81700a` checks for a country in view and clears it before the [in-game menu](main-menu.md) can open.
+
+The single-object selection path at `0x11706c0` calls `0x828140` before changing the selection. An open macrobuilder receives the selectable through `0x11c76f0`. The unit view at idler offset `+0x5ba0` tests the two area windows at `+0x228` and `+0x230` in `0x1475440`. Its fleet panel at `[[view+0x28]+0x1c8]` owns the naval region picker at `+0x2b0` in map mode `0x26`. The [trade node receiver](alerts.md#dynamic-banner-destinations) tests that panel's mission mode at `+0x288` for values 1 through 3.
+
 ### Earlier opportunities and gates
 
 The order inside the dispatcher is:

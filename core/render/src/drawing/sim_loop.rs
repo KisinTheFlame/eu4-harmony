@@ -6,7 +6,7 @@ use super::{
 };
 use eu4_harmony_core_native::{
     mid_hook,
-    objects::{campaign::globals::END_DATE, PauseState},
+    objects::{campaign::globals::END_DATE, InGameIdler, PauseState},
     points::GameFunction,
 };
 use eu4_harmony_core_world::{self as game, commands, domain, economy, scripted_gui, Country, Tag};
@@ -102,7 +102,7 @@ pub(super) fn ready_session(m: &Memory, idler: usize) -> Option<Session> {
 }
 
 pub(super) fn enter_session(m: &Memory, idler: usize) {
-    super::IN_MULTIPLAYER_SESSION.store(m.u8(idler + 0x19f1) != Ok(0), Ordering::Release);
+    super::IN_MULTIPLAYER_SESSION.store(m.u8(idler + InGameIdler::MULTIPLAYER) != Ok(0), Ordering::Release);
     let Some(session) = single_player_session(m, idler) else {
         if WORLD_EXECUTOR.active_context().is_some() {
             economy::set_economy_simulation_authorized(false);
@@ -1369,7 +1369,7 @@ pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
-        Point::keep(0x80ff80, "0f b6 81 f1 19 00 00 c3", "map manager multiplayer flag").uses(&[0x19f1]),
+        Point::keep(0x80ff80, "0f b6 81 f1 19 00 00 c3", "map manager multiplayer flag").uses(&[InGameIdler::MULTIPLAYER]),
         Point::keep(
             0x8107c0,
             "48 8b 83 40 14 00 00 48 85 c0 74 23 8b 48 60 85 c9 78 1c 48 8b 40 30 48 8b 0c c8 48 83 b9 f8 00 00 00 00 75 0a 80 3c 25 f0 02 00 00 00 74 0c",

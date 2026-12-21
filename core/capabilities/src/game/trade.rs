@@ -16,12 +16,7 @@ use eu4_harmony_remote::{
 };
 use std::collections::BTreeSet;
 
-/// The world's trade nodes: inline, [`NODE_SIZE`] bytes each, at the
-/// pointer [`NODES`], their count (i32) at [`NODE_COUNT`]; a node's place is
-/// its definition's index, and place 0 is no node.
-pub(super) const NODES: usize = 0x21b0;
-pub(super) const NODE_COUNT: usize = 0x21bc;
-pub(super) const NODE_SIZE: usize = 0x138;
+pub(super) use eu4_harmony_core_native::objects::world::trade_nodes::{NODES, NODE_COUNT, NODE_SIZE};
 /// A node's fields: its definition; its value and the part its provinces
 /// make, fixed point in ducats; the trade power of all its countries; the
 /// countries' entries, a pointer to [`ENTRY_SIZE`]-byte entries by the

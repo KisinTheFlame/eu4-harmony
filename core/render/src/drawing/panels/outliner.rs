@@ -39,6 +39,7 @@ const MANAGER: usize = 0x58;
 use eu4_harmony_core_native::objects::gui::button::RIGHT_CLICK;
 const SCROLLBAR: usize = 0x1e8;
 const SLIDER: usize = 0xc8;
+const VALUE: usize = 0x424;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Identity {
@@ -66,7 +67,7 @@ struct Display {
     entries: Vec<Entry>,
 }
 #[derive(Clone, Copy)]
-struct Held {
+pub(super) struct Held {
     stamp: PressStamp,
     button: usize,
     right: bool,
@@ -84,12 +85,17 @@ fn ordered() -> bool {
     on_gui_thread() && uses_ordered_inputs()
 }
 
+pub(super) fn reset() {
+    // EMPTY still needs OWNED to retire the list's native rows.
+    DISPLAY.take();
+    HELD.take();
+}
+
 fn retire(m: &Memory, list: usize) -> Result<bool> {
     if list == 0 || OWNED.compare_exchange(list, 0, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return Ok(false);
     }
-    DISPLAY.take();
-    HELD.take();
+    reset();
     functions::LIST_CLEAR.call(m, [list])?;
     Ok(true)
 }
@@ -342,17 +348,7 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
         || display.entries.iter().zip(&wanted).any(|(entry, w)| matches!(entry.identity, Identity::Header(_)) != matches!(w.identity, Identity::Header(_)));
     if rebuild {
         let scroll = m.ptr(list + SCROLLBAR)?;
-        let position = if scroll != 0 {
-            let slider = scroll + SLIDER;
-            let state = m.call(m.vslot(slider, 0x30)?, &[slider])?;
-            if state != 0 {
-                Some(m.bytes(state, 16)?)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let position = if scroll != 0 { Some(f32::from_bits(m.u32(scroll + SLIDER + VALUE)?)) } else { None };
         let mut detached = Detached { m, rows: HashMap::new() };
         if same {
             // Our detach must bypass EMPTY's normal teardown behavior.
@@ -376,9 +372,16 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
             }
         }
         m.call(m.vslot(list, list_box::LAYOUT)?, &[list])?;
-        if let Some(bytes) = position {
+        if let Some(value) = position {
+            // Layout computes a new range. Restore only the value, allowing
+            // the native setter to clamp it and reposition the thumb.
             let slider = scroll + SLIDER;
-            m.call(m.vslot(slider, 0x28)?, &[slider, bytes.as_ptr() as usize])?;
+            // SAFETY: CScrollbar's value interface takes the requested value
+            // in XMM1 and the notification flag in R9B. Layout follows here.
+            unsafe {
+                let set: unsafe extern "C" fn(usize, f32, usize, u8) = std::mem::transmute(m.vslot(slider, 0x38)?);
+                set(slider, value, 0, 0);
+            }
             m.call(m.vslot(list, list_box::LAYOUT)?, &[list])?;
         }
     }
@@ -390,7 +393,11 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
 }
 
 pub(in crate::drawing) fn press(button: usize, right: bool) {
-    let held = DISPLAY.with_borrow(|d| {
+    HELD.set(capture(button, right));
+}
+
+pub(super) fn capture(button: usize, right: bool) -> Option<Held> {
+    DISPLAY.with_borrow(|d| {
         if button == 0 || d.list != OWNED.load(Ordering::Acquire) {
             return None;
         }
@@ -400,8 +407,7 @@ pub(in crate::drawing) fn press(button: usize, right: bool) {
         };
         let stamp = world_executor().capture_press(entry.lifetime)?;
         Some(Held { button, right, key, stamp })
-    });
-    HELD.set(held);
+    })
 }
 
 fn live<'a>(p: &'a Publication, d: &Display, e: &Entry) -> Option<&'a Row> {
@@ -419,9 +425,12 @@ fn release(m: &Memory, button: usize, right: bool) {
     if !ordered() {
         return;
     }
-    let Some(held) = HELD.take() else {
-        return;
-    };
+    if let Some(held) = HELD.take() {
+        release_held(m, button, right, held);
+    }
+}
+
+pub(super) fn release_held(m: &Memory, button: usize, right: bool, held: Held) {
     if held.button != button || held.right != right {
         return;
     }
@@ -550,9 +559,14 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1290550, "38 18 74 0c 48 8b 48 10 48 8b c1", "Find a configured category"),
         Point::keep(0x1290577, "41 b1 01", "Enabled category checkbox"),
         Point::keep(0x153185c, "48 8b 89 e8 01 00 00", "Scrollbar of a list").uses(&[SCROLLBAR]),
-        Point::keep(0x15318ae, "48 81 c1 c8 00 00 00 48 8b 01 ff 50 30", "Current scrollbar position").uses(&[SLIDER, 0x30]),
-        Point::keep(0x1532296, "4c 8b 50 28", "Restore scrollbar position").uses(&[0x28]),
-        Point::keep(0x15322fa, "48 8d 54 24 20 41 ff d2", "Set list position from the scroll record"),
+        Point::keep(0x15318ae, "48 81 c1 c8 00 00 00 48 8b 01 ff 50 30", "Scrollbar range interface").uses(&[SLIDER]),
+        Point::keep(0x15554a0, "f3 0f 10 81 24 04 00 00 c3", "Read scrollbar value").uses(&[VALUE]),
+        Point::keep(
+            0x15554ba,
+            "f3 0f 5c 89 24 04 00 00 48 8d 99 38 ff ff ff 48 8b f9 45 0f b6 c1 48 8b cb e8 b8 00 00 00",
+            "Set scrollbar value with optional notification",
+        )
+        .uses(&[VALUE]),
         Point::keep(0x152df00, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8b 09", "Delete entries owned by the list"),
     ]
 }
@@ -564,6 +578,11 @@ mod tests {
 
     #[test]
     fn reusing_a_button_for_another_province_invalidates_the_press() {
+        use crate::drawing::panels::{self, DisplayedObjectId, PanelPress};
+        use eu4_harmony_core_native::objects::campaign::Tag;
+        let _guard = panels::test_publication_lock();
+        let bus = world_executor();
+        let root = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(1))).unwrap().root();
         let m = Memory { base: 0 };
         let make = |id| {
             let province = ProvinceId::new(id).unwrap();
@@ -594,10 +613,25 @@ mod tests {
             action: Some(first.left),
         };
         let held = entry.lifetime;
+        let button = DisplayedObjectId::from_addr(1);
+        entry.button = button.addr();
+        let list = 1;
+        OWNED.store(list, Ordering::Release);
+        DISPLAY.set(Display { list, root: Some(root), entries: vec![entry] });
+        let local = PanelPress::capture(button, false).unwrap();
+        assert!(local.matches(button, false));
+        assert!(!local.matches(button, true));
+        assert!(HELD.get().is_none());
+        let mut entry = DISPLAY.take().entries.pop().unwrap();
+        entry.button = 0;
         for row in [&first, &next] {
             let want = Desired { position: 0, identity: Identity::Item(row.key), title: &row.label, row: Some(row) };
             entry.update(&m, &want).unwrap();
             assert_eq!(entry.lifetime == held, row.key == first.key);
         }
+        let super::super::PanelTarget::Row(press) = local.target else { panic!() };
+        assert!(!bus.validate_press(press.stamp, entry.lifetime));
+        OWNED.store(0, Ordering::Release);
+        reset();
     }
 }

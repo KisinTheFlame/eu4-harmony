@@ -1,8 +1,7 @@
 //! The OS main thread handles local input under the presentation lock
 //! without a normal world lease. The native queue stays in place.
-#[path = "meshes/picking.rs"]
-pub(super) mod picking;
 pub use super::actions::{war_taxes, Action, ApplyOutcome, BoundAction, Refusal, Status, Ticket};
+use super::meshes::picking;
 pub use super::minimap::camera::{minimap_pressed, press_minimap, MINIMAP_INPUT};
 use super::{staged, GUI_HOVERED, GUI_MANAGER, HOOKS};
 use eu4_harmony_core_base::Result;
@@ -398,14 +397,11 @@ fn movement(
     let mut commands = Vec::new();
     for id in ids {
         let Some(unit) = live.get(id).filter(|u| u.owner == actor && u.id.kind == first.kind) else { return Ok(vec![]) };
+        // The simulation tries docking first. Only a refused fleet move
+        // lets the following cargo orders land the armies.
+        commands.push(OrderedCommand::MoveUnits { actor, destination, order: UnitMove::Direct { unit: *id, shift: mods.shift, force_transport: mods.ctrl } });
         if id.kind == MapUnitKind::Navy && !unit.aboard.is_empty() && landing(unit.province, destination)? {
             commands.extend(unit.unload_orders(destination, mods.shift));
-        } else {
-            commands.push(OrderedCommand::MoveUnits {
-                actor,
-                destination,
-                order: UnitMove::Direct { unit: *id, shift: mods.shift, force_transport: mods.ctrl },
-            });
         }
     }
     Ok(commands)
@@ -415,6 +411,10 @@ fn drag_distance(a: GameCursor, b: GameCursor) -> bool {
     let [x, y] = a.xy();
     let [u, v] = b.xy();
     x.abs_diff(u).saturating_add(y.abs_diff(v)) >= 30
+}
+
+pub fn cancel_map_press() {
+    MAP_INPUT.with_borrow_mut(|s| s.left = None);
 }
 
 pub fn map_mouse(m: &Memory, idler: usize, pos: GameCursor, button: u32, press: bool, mods: MapModifiers) -> Result<bool> {
@@ -441,7 +441,7 @@ pub fn map_mouse(m: &Memory, idler: usize, pos: GameCursor, button: u32, press: 
                 s.last_group = None;
                 (s.selected.units.clone(), s.right.take())
             });
-            if !press && pressed.as_ref().is_some_and(|old| *old != ids) {
+            if !press && pressed.as_deref() != Some(ids.as_slice()) {
                 return Ok(true);
             }
             let Some(actor) = p.player().actor_country.filter(|&tag| tag == p.player().session_sender && !ids.is_empty()) else { return Ok(false) };
@@ -517,8 +517,8 @@ fn native_unit(m: &Memory, unit: Unit) -> Result<Option<MapUnitId>> {
 }
 
 const CLEAR: GameFunction<1> = GameFunction::at(0xad0af0);
-const ADD: GameFunction<2> = GameFunction::at(0xad0930);
-const REFRESH: GameFunction<1> = GameFunction::at(0x116cbe0);
+pub(super) const ADD: GameFunction<2> = GameFunction::at(0xad0930);
+pub(super) const REFRESH: GameFunction<1> = GameFunction::at(0x116cbe0);
 
 // Native selection methods change the selected flag on live units. Only
 // resolve and mirror inside the game's existing owner pass, never acquire
@@ -602,8 +602,7 @@ pub fn reconcile_native(m: &Memory, idler: usize) {
 }
 
 pub(super) fn map_points() -> Vec<Point> {
-    let mut points = picking::points();
-    points.extend([
+    vec![
         Point::keep(0xad093f, "c6 42 08 01", "selectable enters the selection").uses(&[Unit::SELECTED]),
         Point::keep(0xad0b80, "c6 47 08 00", "selectable leaves the selection").uses(&[Unit::SELECTED]),
         Point::keep(0x83061f,"80 7b 18 00 75 32 48 8b 05 4c f8 b0 01 48 8b 88 00 1e 00 00 48 8b 01 ff 90 58 02 00 00 48 8b 05 35 f8 b0 01 48 8d 53 10 48 8b 88 00 1e 00 00 48 8b 01 ff 90 30 02 00 00","province selectable subobject").uses(&[PROVINCE_SELECTABLE]),
@@ -614,8 +613,8 @@ pub(super) fn map_points() -> Vec<Point> {
             .uses(&[InGameIdler::SELECTION, 0x28]),
         Point::keep(0x816f68, "48 8b 86 80 1b 00 00 83 78 38 00 7e 11 48 8b ce e8 03 11 00 00", "escape checks native selection count").uses(&[0x38]),
         Point::keep(0x1170245, "c6 41 18 01", "drag active").uses(&[InGameIdler::SELECTION_ACTIVE]),
-        Point::keep(0x117026c, "48 89 41 10", "floating point drag origin").uses(&[0x10, 0x14]),
-        Point::keep(0x117028a, "48 89 43 1c", "integer drag endpoint").uses(&[0x1c, 0x20]),
+        Point::keep(0x117026c, "48 89 41 10", "floating point drag origin").uses(&[0x10]),
+        Point::keep(0x117028a, "48 89 43 1c", "integer drag endpoint").uses(&[0x1c]),
         Point::keep(0x116d7b9, "8d 41 d0 3c 09 0f 87 e2 05 00 00 44 0f be f1 41 83 ee 30", "ten digit groups"),
         Point::keep(0x80fe39, "8b 50 7c", "camera target on province geometry").uses(&[0x7c]),
         Point::keep(0x116d6c0, "4c 89 4c 24 20 4c 89 44 24 18", "selection event walk"),
@@ -630,8 +629,7 @@ pub(super) fn map_points() -> Vec<Point> {
         Point::keep(0x10a3e50, "40 55 41 54 41 55 41 56 41 57", "terrain intersection"),
         Point::keep(0x1170b00, "48 89 5c 24 08 57 48 83 ec 20 83 79 38 00", "selection action gate"),
         Point::keep(0xa17980, "48 8b 81 68 04 00 00 48 c1 e8 38", "fleet in clicked province"),
-    ]);
-    points
+    ]
 }
 
 #[cfg(test)]
@@ -702,6 +700,43 @@ mod map_tests {
     }
 
     #[test]
+    fn orphan_right_release_is_consumed_without_a_move() {
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let _guard = panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let idler = Object::new(0x2000).points_to(InGameIdler::SELECTION, Object::new(0x180));
+        let bus = panels::world_executor();
+        bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(OWNER)).unwrap();
+        let army = unit(MapUnitKind::Army, 1, 10, 500);
+        let id = army.id;
+        let root = bus
+            .publish_initial(panels::Revision::new(1), |p| {
+                p.set_player(panels::PublishedPlayerState {
+                    session_sender: OWNER,
+                    actor_country: Some(OWNER),
+                    map_units: Box::new([army]),
+                    ..Default::default()
+                })
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let _pass = panels::GuiPassGuard::enter(m, None);
+        MAP_INPUT.with_borrow_mut(|s| {
+            s.context(root);
+            s.selected.units = vec![id];
+        });
+        assert!(map_mouse(m, idler.at(), GameCursor::from_raw([4, 6]), 2, true, MapModifiers::default()).unwrap());
+        assert!(map_held(2));
+        assert!(clear_map(m, idler.at(), root).unwrap());
+        MAP_INPUT.with_borrow_mut(|s| s.selected.units.push(id));
+        assert!(map_mouse(m, idler.at(), GameCursor::from_raw([4, 6]), 2, false, MapModifiers::default()).unwrap());
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        MAP_INPUT.take();
+    }
+
+    #[test]
     fn map_threshold_cycle_and_fleet_fallback() {
         use MapUnitKind::*;
         let cursor = GameCursor::from_raw;
@@ -761,7 +796,9 @@ mod map_tests {
         let destination = ProvinceId::new(9).unwrap();
         let mods = MapModifiers { shift: true, ctrl: true };
         let build = |ids: &[MapUnitId]| movement(&units, ids, OWNER, destination, mods, |_, _| Ok(true)).unwrap();
-        let mut orders: Vec<_> = units[0].unload_orders(destination, true).collect();
+        let mut orders =
+            vec![OrderedCommand::MoveUnits { actor: OWNER, destination, order: UnitMove::Direct { unit: fleet, shift: true, force_transport: true } }];
+        orders.extend(units[0].unload_orders(destination, true));
         orders.push(OrderedCommand::MoveUnits { actor: OWNER, destination, order: UnitMove::Direct { unit: other, shift: true, force_transport: true } });
         assert_eq!(build(&[fleet, other]), orders);
         assert!(build(&[fleet, a]).is_empty());

@@ -2,6 +2,7 @@
 //! passes share one gesture, including a release in a later pass.
 use super::*;
 use eu4_harmony_core_native::{
+    game_string,
     hooks::Call,
     objects::{gui::window_gui, Camera},
     points::GameFunction,
@@ -15,7 +16,7 @@ use eu4_harmony_core_render::{
 };
 use std::cell::RefCell;
 
-const KEYS: GameFunction<2> = GameFunction::at(0x14ea150);
+use crate::window_ordering::KEYS;
 const CLOSE_MENU: GameFunction<1> = GameFunction::at(0x824b00);
 const RELEASE: GameFunction<2> = GameFunction::at(0x1aa090);
 const RESET_BUILDER: GameFunction<1> = GameFunction::at(0x11ca980);
@@ -37,7 +38,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x116df0e,"83 f8 04 0f 85 f0 05 00 00","map release"),
         Point::keep(0x116e368,"83 7f 18 02 0f 85 5a f5 ff ff","right button release"),
         Point::keep(0x116e384,"66 0f 6e 47 20 0f 5b c0 f3 0f 11 45 90 66 0f 6e 4f 24","map event coordinates").uses(&[X,Y]),
-        Point::keep(0x14ea198,"80 be 30 02 00 00 00 74 2a 48 83 be 48 02 00 00 00 74 20 80 be 31 02 00 00 00 75 17 66 c7 86 30 02 00 00 00 00 b8 ff ff 00 00 66 89 47 54 e9 e1 01 00 00","Escape releases keyboard capture"),
         Point::keep(0x14ea236,"48 8b 8e 40 01 00 00 48 85 c9 74 20 80 b9 c5 00 00 00 00 74 17 66 83 7f 54 00 0f 85 56 01 00 00 48 8b 01 4d 8b c4 48 8b d7 ff 50 48","priority keyboard dispatch"),
         Point::keep(0x14ea35a,"48 8b 0b 48 8b 01 4d 8b c4 48 8b d7 ff 50 48","reverse scene keyboard dispatch"),
         Point::keep(0x816f86,"48 8b be 00 11 00 00 48 8b 47 30 80 b8 f5 00 00 00 00","open macrobuilder").uses(&[BUILDER,0x30,window::OPEN]),
@@ -58,6 +58,13 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x824898,"48 8b 9f 78 16 00 00 48 85 db 74 3c 48 8b 4b 38 80 b9 f5 00 00 00 00 74 2f 48 8b 43 28 48 8b b0 18 04 00 00 48 83 c1 30 48 8b 01 ff 90 90 00 00 00 48 85 f6 74 12 48 89 5c 24 50 48 8d 54 24 50 48 8b ce e8 b0 57 98 ff","ledger close and hold").uses(&[InGameIdler::OVERLAY,HOLDS,window::GUI,window_gui::HIDE]),
         Point::keep(0x824944,"48 8b 8f f0 12 00 00 48 83 c1 30 48 8b 01 ff 90 88 00 00 00 48 8b 8f f0 12 00 00 48 8b 01 ff 50 60 48 8b 8f f0 12 00 00 48 8b 01 ff 90 88 01 00 00","show and raise game menu").uses(&[InGameIdler::MENU,window_gui::SHOW,0x60,0x188]),
         Point::keep(0x824ac5,"48 8b 87 00 12 00 00 c6 80 58 07 00 00 01","menu locks camera").uses(&[InGameIdler::CAMERA,Camera::LOCKED]),
+        Point::keep(0x824975,"48 8b 8f f0 12 00 00 48 8b 01 4c 8b 88 c0 01 00 00","find menu_panel after hiding the subpanels").uses(&[InGameIdler::MENU, window::FIND_WINDOW]),
+        Point::keep(0x824a15,"48 8d 4b 30 48 8b 01 ff 90 88 00 00 00","show the main menu buttons").uses(&[window::GUI,window_gui::SHOW]),
+        Point::keep(0x828846,"49 8b 86 a8 12 00 00 80 78 40 00","province selection mode").uses(&[0x12a8,0x40]),
+        Point::keep(0x8317b9,"48 8b 87 a0 5b 00 00 48 89 5c 24 38 48 8b 58 28 48 85 db 74 4b 48 8b 8b c8 01 00 00 48 85 c9 74 3f 8b 81 88 02 00 00 ff c8 83 f8 02 77 32","fleet trade mission picker").uses(&[0x5ba0,0x28,0x1c8,0x288]),
+        Point::keep(0x147547b,"48 8b 89 b0 02 00 00 48 85 c9 0f 84 1e 01 00 00 48 8b 41 28 80 b8 f5 00 00 00 00 0f 84 0d 01 00 00 83 79 08 05 0f 84 03 01 00 00 41 83 f9 26 0f 85 f9 00 00 00","naval region mission picker").uses(&[0x2b0,0x28,window::OPEN,8,0x26]),
+        Point::keep(0x14755a9,"48 8b 87 28 02 00 00 48 85 c0 0f 84 93 00 00 00 48 8b 48 08 48 85 c9 0f 84 86 00 00 00 80 b9 f5 00 00 00 00","first unit area picker").uses(&[0x228,8,window::OPEN]),
+        Point::keep(0x147564c,"48 8b 87 30 02 00 00 48 85 c0 74 64 48 8b 48 08 48 85 c9 74 5b 80 b9 f5 00 00 00 00","second unit area picker").uses(&[0x230,8,window::OPEN]),
         Point::keep(CLOSE_MENU,"48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57 48 83 ec 40","close game menu"),
         Point::keep(0x810570,"48 89 5c 24 10 55 56 57 48 83 ec 50","game menu pause"),
         Point::keep(0x82493a,"b2 01 48 8b cf e8 2c bc fe ff","pause on opening the game menu"),
@@ -229,7 +236,9 @@ fn escape(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
         return Ok(());
     }
     if opened(m, menu)? {
-        CLOSE_MENU.call(m, [idler])?;
+        if panels::world_executor().main_owns() {
+            CLOSE_MENU.call(m, [idler])?;
+        }
         return Ok(());
     }
     let bus = panels::world_executor();
@@ -250,11 +259,50 @@ fn escape(m: &Memory, idler: usize, root: PublicationRoot) -> Result<()> {
     for slot in [0x60, 0x188] {
         m.call(m.vslot(menu, slot)?, &[menu])?;
     }
+    // 0x188 hides every subpanel. The lookup takes an inline std::string.
+    let mut name = game_string::empty();
+    // SAFETY: the empty string has room for the ten-byte name and terminator.
+    unsafe { game_string::set_inline(name.as_mut_ptr().cast(), b"menu_panel") };
+    let panel = m.call(m.vslot(menu, window::FIND_WINDOW)?, &[menu, name.as_ptr() as usize, 1])?;
+    if panel != 0 {
+        let gui = panel + window::GUI;
+        m.call(m.vslot(gui, window_gui::SHOW)?, &[gui])?;
+    }
     let camera = m.ptr(idler + InGameIdler::CAMERA)?;
     if camera != 0 {
         m.write(camera + Camera::LOCKED, &[1])?;
     }
     Ok(())
+}
+
+// The selection walk offers both edges to native tools before normal
+// selection. Never split a tool gesture across two input implementations.
+fn native_picker(m: &Memory, idler: usize) -> Result<bool> {
+    if opened(m, child(m, m.ptr(idler + BUILDER)?, 0x30)?)? {
+        return Ok(true);
+    }
+    let provinces = m.ptr(idler + 0x12a8)?;
+    if provinces != 0 && m.u8(provinces + 0x40)? != 0 {
+        return Ok(true);
+    }
+    let units = m.ptr(idler + 0x5ba0)?;
+    if units == 0 {
+        return Ok(false);
+    }
+    for offset in [0x228, 0x230] {
+        if opened(m, child(m, m.ptr(units + offset)?, 8)?)? {
+            return Ok(true);
+        }
+    }
+    let fleet = child(m, m.ptr(units + 0x28)?, 0x1c8)?;
+    if fleet == 0 {
+        return Ok(false);
+    }
+    if matches!(m.u32(fleet + 0x288)?, 1..=3) {
+        return Ok(true);
+    }
+    let region = m.ptr(fleet + 0x2b0)?;
+    Ok(region != 0 && opened(m, m.ptr(region + 0x28)?)? && m.u32(region + 8)? != 5 && m.u32(idler + InGameIdler::MODE)? == 0x26)
 }
 
 fn edge(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>) -> Result<bool> {
@@ -272,10 +320,20 @@ fn edge(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>) -> Result<
             }
             native::move_cursor(m, scene.scene, scene.gui_cursor)?;
             let Some(owners) = pointer::candidates(m, scene)? else { return Ok(false) };
+            if buttons::panel_edge(m, idler, &owners, press, button == 2)? {
+                if !press {
+                    scene.rebuild(m)?;
+                }
+                return Ok(true);
+            }
             if owners.iter().any(|c| c.hit && c.takes_pointer) {
                 return Ok(false);
             }
         }
+    }
+    if button == 1 && native_picker(m, idler)? {
+        interaction::cancel_map_press();
+        return Ok(false);
     }
     let modifiers = crate::native_gui::modifiers();
     let mods = MapModifiers { shift: modifiers & crate::native_gui::MODIFIER_SHIFT != 0, ctrl: modifiers & crate::native_gui::MODIFIER_CTRL != 0 };
@@ -287,14 +345,26 @@ fn key(m: &Memory, idler: usize, node: usize, scene: Option<&Scene>, root: Publi
     let key = m.u32(node)?;
     let modifier = m.i32(node + buttons::MODIFIER)?;
     if key == 0x1b && modifier == 0 {
-        // The manager handles capture, its priority element and reverse
-        // scene dispatch. A native pass has already run all three.
+        // Native input has already walked the keyboard owners. On a
+        // display pass inspect only GUI state and leave the node intact
+        // whenever a receiver can take precedence over selection.
+        let owns = panels::world_executor().main_owns();
+        if matches!(root.viewer, panels::Viewer::Observe { country_in_view: Some(_), .. }) {
+            return Ok(false);
+        }
+        if !owns && opened(m, m.ptr(idler + InGameIdler::MENU)?)? {
+            return Ok(false);
+        }
         if let Some(scene) = scene {
-            let alive = interaction::input_lifetime();
-            KEYS.call(m, [scene.manager, node])?;
-            alive()?;
-            if m.u16(node + HANDLED)? != 0 {
-                return Ok(true);
+            if owns {
+                let alive = interaction::input_lifetime();
+                KEYS.call(m, [scene.manager, node])?;
+                alive()?;
+                if m.u16(node + HANDLED)? != 0 {
+                    return Ok(true);
+                }
+            } else if buttons::native_escape(m, scene, node)? || m.ptr(idler + InGameIdler::POPUPS + list::HEAD)? != 0 {
+                return Ok(false);
             }
         }
         if panels::world_executor().active_context().is_some_and(|c| c.root().same_context(&root)) {
@@ -405,63 +475,129 @@ fn native_pass(call: &mut Call) {
     }
 }
 
-#[test]
-fn map_escape_releases_selection_before_ledger_then_opens_and_closes_menu() {
-    use eu4_harmony_core_native::{
-        objects::campaign::Tag,
-        test_image::{Image, Object},
-    };
-    extern "C" fn show(gui: usize) -> usize {
-        unsafe {
-            *((gui - window::GUI + window::OPEN) as *mut u8) = 1;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_tools_keep_map_input_until_the_picker_closes() {
+        use eu4_harmony_core_native::test_image::Object;
+        let m = &Memory { base: 0 };
+        let window = Object::new(0x100);
+        let region = Object::new(0x30).u64(0x28, window.at() as u64);
+        let fleet = Object::new(0x2b8).u64(0x2b0, region.at() as u64);
+        let units = Object::new(0x238).points_to(0x28, Object::new(0x1d0).u64(0x1c8, fleet.at() as u64));
+        let builder = Object::new(0x100);
+        let idler = Object::new(0x5ba8).u64(0x5ba0, units.at() as u64).points_to(BUILDER, Object::new(0x38).u64(0x30, builder.at() as u64));
+        let active = || native_picker(m, idler.at()).unwrap();
+        assert!(!active());
+        builder.set(window::OPEN, &[1]);
+        assert!(active());
+        builder.set(window::OPEN, &[0]);
+        for mode in 1u32..=4 {
+            fleet.set(0x288, &mode.to_le_bytes());
+            assert_eq!(active(), mode != 4);
         }
-        0
-    }
-    extern "C" fn hide(gui: usize) -> usize {
-        unsafe {
-            *((gui - window::GUI + window::OPEN) as *mut u8) = 0;
-        }
-        0
-    }
-    extern "C" fn raise(_: usize) -> usize {
-        0
-    }
-    extern "C" fn close(idler: usize) -> usize {
-        let menu = unsafe { *((idler + InGameIdler::MENU) as *const usize) };
-        hide(menu + window::GUI)
+        window.set(window::OPEN, &[1]);
+        assert!(!active());
+        idler.set(InGameIdler::MODE, &0x26u32.to_le_bytes());
+        assert!(active());
+        region.set(8, &5u32.to_le_bytes());
+        assert!(!active());
     }
 
-    let _guard = panels::test_publication_lock();
-    let image = Image::new();
-    image.function(CLOSE_MENU.rva(), close as *const ());
-    let m = image.memory();
-    let bus = panels::world_executor();
-    let context = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
-    let gui = Object::new(0x100).u64(window_gui::SHOW, show as *const () as u64).u64(window_gui::HIDE, hide as *const () as u64);
-    let class = Object::new(0x190).u64(0x60, raise as *const () as u64).u64(0x188, raise as *const () as u64);
-    let menu = Object::new(0x100).u64(0, class.at() as u64).u64(window::GUI, gui.at() as u64);
-    let panel = Object::new(0x100).u64(window::GUI, gui.at() as u64).u8(window::OPEN, 1);
-    let ledger = Object::new(0x40).u64(0x38, panel.at() as u64);
-    let idler = Object::new(0x2000)
-        .points_to(InGameIdler::SELECTION, Object::new(0x180).i32(0x38, 1))
-        .u64(InGameIdler::OVERLAY, ledger.at() as u64)
-        .u64(InGameIdler::MENU, menu.at() as u64);
-    let key = Object::new(NODE_SIZE).u32(mouse::DEVICE, 1).u32(0, 0x1b);
-    let press = || route(m, idler.at(), key.at(), None, context.root()).unwrap();
-    key.set(buttons::MODIFIER, &1u32.to_le_bytes());
-    assert!(!press());
-    key.set(buttons::MODIFIER, &0u32.to_le_bytes());
-    assert!(press());
-    assert!(opened(m, panel.at()).unwrap());
-    assert!(press());
-    assert!(!opened(m, panel.at()).unwrap());
-    assert!(!opened(m, menu.at()).unwrap());
-    assert_eq!(bus.metrics().pending_ordered_inputs, 0);
-    assert!(press());
-    assert!(opened(m, menu.at()).unwrap());
-    assert_eq!(bus.metrics().pending_ordered_inputs, 1);
-    assert!(press());
-    assert!(!opened(m, menu.at()).unwrap());
-    assert_eq!(bus.metrics().pending_ordered_inputs, 1);
-    RELEASES.take();
+    #[test]
+    fn map_escape_releases_selection_before_ledger_then_opens_and_closes_menu() {
+        use eu4_harmony_core_native::{
+            objects::campaign::Tag,
+            test_image::{Image, Object},
+        };
+        extern "C" fn show(gui: usize) -> usize {
+            unsafe {
+                *((gui - window::GUI + window::OPEN) as *mut u8) = 1;
+            }
+            0
+        }
+        extern "C" fn hide(gui: usize) -> usize {
+            unsafe {
+                *((gui - window::GUI + window::OPEN) as *mut u8) = 0;
+            }
+            0
+        }
+        extern "C" fn raise(_: usize) -> usize {
+            0
+        }
+        extern "C" fn find(menu: usize, name: usize, required: usize) -> usize {
+            if required == 1 && unsafe { std::slice::from_raw_parts(name as *const u8, 11) } == b"menu_panel\0" {
+                unsafe { *((menu + 8) as *const usize) }
+            } else {
+                0
+            }
+        }
+        extern "C" fn close(idler: usize) -> usize {
+            let menu = unsafe { *((idler + InGameIdler::MENU) as *const usize) };
+            hide(menu + window::GUI)
+        }
+
+        let _guard = panels::test_publication_lock();
+        let image = Image::new();
+        image.function(CLOSE_MENU.rva(), close as *const ());
+        let m = image.memory();
+        let bus = panels::world_executor();
+        let context = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+        let gui = Object::new(0x100).u64(window_gui::SHOW, show as *const () as u64).u64(window_gui::HIDE, hide as *const () as u64);
+        let buttons = Object::new(0x100).u64(window::GUI, gui.at() as u64);
+        let class =
+            Object::new(0x200).u64(window::FIND_WINDOW, find as *const () as u64).u64(0x60, raise as *const () as u64).u64(0x188, raise as *const () as u64);
+        let menu = Object::new(0x100).u64(8, buttons.at() as u64).u64(0, class.at() as u64).u64(window::GUI, gui.at() as u64);
+        let panel = Object::new(0x100).u64(window::GUI, gui.at() as u64).u8(window::OPEN, 1);
+        let ledger = Object::new(0x40).u64(0x38, panel.at() as u64);
+        let idler = Object::new(0x2000)
+            .points_to(InGameIdler::SELECTION, Object::new(0x180).i32(0x38, 1))
+            .u64(InGameIdler::OVERLAY, ledger.at() as u64)
+            .u64(InGameIdler::MENU, menu.at() as u64);
+        let key = Object::new(NODE_SIZE).u32(mouse::DEVICE, 1).u32(0, 0x1b);
+        let press = || route(m, idler.at(), key.at(), None, context.root()).unwrap();
+        key.set(buttons::MODIFIER, &1u32.to_le_bytes());
+        assert!(!press());
+        key.set(buttons::MODIFIER, &0u32.to_le_bytes());
+        let manager = Object::new(0x250);
+        let layout = Object::new(0x90);
+        let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: eu4_harmony_core_render::input::GuiPos::new(0, 0) };
+        let local = || route(m, idler.at(), key.at(), Some(&scene), context.root()).unwrap();
+        manager.set(0x230, &[1]);
+        manager.set(0x248, &panel.at().to_le_bytes());
+        assert!(!local());
+        manager.set(0x230, &[0]);
+        manager.set(0x140, &panel.at().to_le_bytes());
+        panel.set(0xc5, &[1]);
+        assert!(!local());
+        manager.set(0x140, &0usize.to_le_bytes());
+        idler.set(InGameIdler::POPUPS, &panel.at().to_le_bytes());
+        assert!(!local());
+        idler.set(InGameIdler::POPUPS, &0usize.to_le_bytes());
+        let mut observing = context.root();
+        observing.viewer = panels::Viewer::Observe { session_sender: Tag(0), country_in_view: Some(Tag(1)) };
+        assert!(!route(m, idler.at(), key.at(), Some(&scene), observing).unwrap());
+        assert!(local());
+        assert!(opened(m, panel.at()).unwrap());
+        assert!(press());
+        assert!(!opened(m, panel.at()).unwrap());
+        assert!(!opened(m, menu.at()).unwrap());
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        menu.set(window::OPEN, &[1]);
+        assert!(!press());
+        assert!(opened(m, menu.at()).unwrap());
+        menu.set(window::OPEN, &[0]);
+        let _normal = bus.acquire_normal();
+        assert!(bus.main_owns());
+        assert!(press());
+        assert!(opened(m, menu.at()).unwrap());
+        assert!(opened(m, buttons.at()).unwrap());
+
+        assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+        assert!(press());
+        assert!(!opened(m, menu.at()).unwrap());
+        assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+        RELEASES.take();
+    }
 }

@@ -2,6 +2,7 @@
 //! thread owns the world. Each draw selects its own three views and detail
 //! levels, using the original geometry, textures and animation resources.
 mod markers;
+pub(in crate::drawing) mod picking;
 mod projection;
 mod records;
 mod scene;
@@ -33,6 +34,7 @@ const TYPE_NAME: usize = 0x10;
 
 pub(super) fn points() -> Vec<Point> {
     let mut points = scene::points();
+    points.extend(picking::points());
     points.extend(markers::points());
     points.extend([
         #[cfg(feature = "dev")]

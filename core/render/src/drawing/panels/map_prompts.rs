@@ -1,16 +1,16 @@
 //! Movement dialogs own values until the last native callback copy is destroyed.
 use super::*;
+use eu4_harmony_core_base::called_by_game;
 use eu4_harmony_core_native::game_heap;
+use eu4_harmony_core_native::objects::campaign::functions::QUEUE_POPUP;
 use std::sync::atomic::AtomicBool;
 
 const DIALOG: GameFunction<7> = GameFunction::at(0xe42740);
-const QUEUE: GameFunction<2> = GameFunction::at(0x6ecae0);
 const SIZE: usize = 0x1c0;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(DIALOG,"48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 48 89 4c","construct confirmation with title and description"),
-        Point::keep(QUEUE,"48 89 74 24 10 57 48 83 ec 20 48 8b fa 48 8b f1","queue a dialog on the idler"),
         Point::keep(0xe42833,"b9 c0 01 00 00","confirmation allocation").uses(&[SIZE]),
         Point::keep(0xe42845,"48 8b 84 24 80 00 00 00 48 89 44 24 30 48 89 5c 24 28 40 88 74 24 20 4c 8b cd 4d 8b c6 48 8b 97 00 1e 00 00 e8 d2 fe ff ff 48 8b d8 48 8b d0 48 8b 8f 00 1e 00 00 e8 60 a2 8a ff","dialog construction and popup ownership"),
         Point::keep(0x10a0543,"48 8d bb 38 01 00 00 48 89 7c 24 48 48 89 6f 38 48 8b 4e 38 48 85 c9 74 0c 48 8b 01 48 8b d7 ff 10 48 89 47 38","copy agree function into dialog storage").uses(&[0x38]),
@@ -125,13 +125,16 @@ struct Table {
     destroy: unsafe extern "C" fn(*mut Callback, u8),
 }
 const _: () = assert!(size_of::<Callback>() <= 0x38);
+#[called_by_game]
 unsafe extern "C" fn copy(src: *const Callback, dst: *mut Callback) -> *mut Callback {
     unsafe { dst.write((*src).clone()) };
     dst
 }
+#[called_by_game]
 unsafe extern "C" fn destroy(this: *mut Callback, _heap: u8) {
     unsafe { this.drop_in_place() };
 }
+#[called_by_game]
 unsafe extern "C" fn invoke(this: *const Callback) {
     let answer = unsafe { (*this).answer.clone() };
     if on_gui_thread() && !answer.used.swap(true, Ordering::AcqRel) && !answer.prompt.accept(answer.root) {
@@ -164,7 +167,7 @@ pub(super) fn present(m: &Memory, idler: usize, root: PublicationRoot, kind: &Wr
             game_string::append_checked(m, body, &text.body)?;
             let object = game_heap::new(m, SIZE)?;
             DIALOG.call(m, [object, idler, title, body, 1, agree.as_ptr() as usize, decline.as_ptr() as usize])?;
-            QUEUE.call(m, [idler, object])?;
+            QUEUE_POPUP.call(m, [idler, object])?;
             Ok(())
         })
     })

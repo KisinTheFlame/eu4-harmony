@@ -2,8 +2,11 @@
 //! refreshes (including construction before the first publication) cannot
 //! fall through to the country manager while waiting for a pass.
 use super::scripted;
+use super::scripted::UPDATE_SCRIPTED_WINDOW;
 use super::{on_gui_thread, staged, uses_ordered_inputs, HostWindowId, IdlerId, PublicationLease, PublicationRoot, Tag, TOP, TOP_WINDOW};
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::objects::camera::functions::LOOK_AT_PROVINCE;
+use eu4_harmony_core_native::objects::campaign::functions::QUEUE_POPUP;
 use eu4_harmony_core_native::{
     game_heap, game_string, hooked_memory,
     memory::Memory,
@@ -27,7 +30,6 @@ use std::{
 
 pub(in crate::drawing) const IDLER: usize = 0x648;
 pub(in crate::drawing) const SPEED: usize = 0x680;
-const MULTIPLAYER: usize = 0x19f1;
 const AGE_ICON: usize = 0x6b8;
 const INITIALIZED: usize = 0x640;
 const STABILITY: usize = 0x618;
@@ -36,23 +38,18 @@ const SPRITE: usize = 0x2b0;
 const GOLDEN: usize = 0x2458ff8;
 const NOTIFICATION_SIZE: usize = 0x20;
 const NOTIFICATION: GameFunction<2> = GameFunction::at(0x116ba00);
-const QUEUE: GameFunction<2> = GameFunction::at(0x6ecae0);
-const LOOK_AT: GameFunction<2> = GameFunction::at(0x80fe20);
 const LOCATION: usize = 0x360;
 const LAST_PROVINCE: usize = 0x28;
-// Enter the same replace_hook as every other scripted host on first binding.
-const SCRIPTED: GameFunction<4> = GameFunction::at(0x149bd50);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
         Point::replace_hook(0x1435530, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "use the published top bar", &REFRESH),
         Point::keep(0x14355be, "e8 0d cc ff ff", "top bar calls the time and score refresh"),
-        Point::keep(0x1436d7f, "66 c7 85 b0 00 00 00 2d 2d c7 85 b2 00 00 00 2d 00 00 00 66 c7 85 b6 00 00 00 00 00 41 b9 ff ff ff ff 4c 8b 85 b0 00 00 00 48 8b d6 49 8b 8e 58 06 00 00 e8 99 4f 06 00", "player scope for scripted top bar controls").uses(&[RouteOptions::NO_TAG as usize,TOP_WINDOW]),
+        Point::keep(0x1436d7f, "66 c7 85 b0 00 00 00 2d 2d c7 85 b2 00 00 00 2d 00 00 00 66 c7 85 b6 00 00 00 00 00 41 b9 ff ff ff ff 4c 8b 85 b0 00 00 00 48 8b d6 49 8b 8e 58 06 00 00 e8 99 4f 06 00", "player scope for scripted top bar controls").uses(&[TOP_WINDOW]),
         Point::replace_hook(0x1437a20, "48 89 4c 24 08 56 57 48 83 ec 58", "cycle the published envoy pool", &CYCLE),
         Point::keep(0x1437a2b, "48 8b 81 48 06 00 00", "top bar map manager").uses(&[IDLER]),
         Point::keep(0x1437a38, "4c 8b 80 f0 12 00 00 41 80 b8 f5 00 00 00 00", "menu blocks envoy clicks").uses(&[InGameIdler::MENU, window::OPEN]),
         Point::keep(0x1437a93, "ff 90 a0 00 00 00", "envoy button name").uses(&[element::NAME]),
-        Point::keep(LOOK_AT, "48 83 ec 38 83 7a 20 00 0f 8e a9 00 00 00 48 8b 42 28 4c 8b 89 00 12 00 00 8b 50 7c", "aim at the province map position"),
         Point::keep(
             0x1437c5a,
             "e8 c1 81 3d ff 48 8b 87 48 06 00 00 48 8b 88 30 03 00 00 8b 43 20 48 8b 91 60 03 00 00 89 42 28",
@@ -74,7 +71,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1436a67, "41 89 96 2c 06 00 00", "remember free diplomats").uses(&[FREE[3]]),
         Point::keep(0x14362a3, "b9 20 00 00 00 e8 27 d0 5f 00", "allocate a top bar notification").uses(&[NOTIFICATION_SIZE]),
         Point::keep(NOTIFICATION, "48 89 4c 24 08 53 48 83 ec 20 48 8b d9 48 8d 05 e4 6d bf 00", "flash the changed top bar icon"),
-        Point::keep(QUEUE, "48 89 74 24 10 57 48 83 ec 20 48 8b fa 48 8b f1", "queue the icon flash"),
     ]
 }
 
@@ -82,7 +78,7 @@ fn ordered(m: &Memory, top: usize) -> Option<usize> {
     if !uses_ordered_inputs() {
         return None;
     }
-    m.ptr(top + IDLER).ok().filter(|&id| id != 0 && m.u8(id + MULTIPLAYER) == Ok(0))
+    m.ptr(top + IDLER).ok().filter(|&id| id != 0 && m.u8(id + InGameIdler::MULTIPLAYER) == Ok(0))
 }
 
 replace_hook! {
@@ -292,7 +288,7 @@ fn cycle(m: &Memory, idler: usize, top: usize, button: usize) -> Result<()> {
     if province.id(m)? as u32 != id.get() {
         return Ok(());
     }
-    LOOK_AT.call(m, [idler, province.addr()])?;
+    LOOK_AT_PROVINCE.call(m, [idler, province.addr()])?;
     let app = m.ptr(idler + InGameIdler::APPLICATION)?;
     if app != 0 {
         let location = m.ptr(app + LOCATION)?;
@@ -481,7 +477,7 @@ impl Pass<'_> {
             }
         };
         // The queue owns the allocation even if it rejects a duplicate.
-        QUEUE.call(self.m, [self.idler, popup])?;
+        QUEUE_POPUP.call(self.m, [self.idler, popup])?;
         Ok(())
     }
 
@@ -642,7 +638,8 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
         // publications are applied by scripted::reproject in the GUI pass.
         if v.sequence.is_none() && uses_ordered_inputs() {
             pass.check()?;
-            SCRIPTED.call(m, [main, actor.0 as usize, RouteOptions::NO_TAG as usize, u32::MAX as usize])?;
+            // Enter the same replace_hook as every other scripted host on first binding.
+            UPDATE_SCRIPTED_WINDOW.call(m, [main, actor.0 as usize, RouteOptions::NO_TAG as usize, u32::MAX as usize])?;
         }
         v.sequence = Some(p.sequence());
     }
@@ -784,7 +781,7 @@ mod tests {
             .function(functions::TEXT_SET.rva(), set as *const ())
             .function(game_heap::NEW.rva(), alloc as *const ())
             .function(NOTIFICATION.rva(), flash as *const ())
-            .function(QUEUE.rva(), queue as *const ());
+            .function(QUEUE_POPUP.rva(), queue as *const ());
         let m = image.memory();
         let methods = Object::new(0xd0)
             .u64(window::FIND_ICON, find as *const () as u64)
@@ -855,13 +852,13 @@ mod tests {
         assert!(!binding.matches(Binding::new(top.at() + 8, binding.root)));
         invalidate();
         assert!(!binding.matches(Binding::new(top.at(), binding.root)));
-        idler.set(MULTIPLAYER, &[1]);
+        idler.set(InGameIdler::MULTIPLAYER, &[1]);
         assert_eq!(ordered(m, top.at()), None);
-        idler.set(MULTIPLAYER, &[0]);
+        idler.set(InGameIdler::MULTIPLAYER, &[0]);
         let provinces = Object::new(3 * Province::SIZE).i32(Province::SIZE + Province::ID, 1).i32(2 * Province::SIZE + Province::ID, 2);
         let map =
             Object::new(Map::PROVINCES + 24).u64(Map::PROVINCES, provinces.at() as u64).u64(Map::PROVINCES + 8, (provinces.at() + 3 * Province::SIZE) as u64);
-        image.u64(globals::MAP, map.at() as u64).function(LOOK_AT.rva(), pan as *const ());
+        image.u64(globals::MAP, map.at() as u64).function(LOOK_AT_PROVINCE.rva(), pan as *const ());
         let button = Object::new(40).string(8, "icon_merchant").points_to(0, Object::new(0xa8).u64(element::NAME, name as *const () as u64));
         let click = || cycle(m, idler.at(), top.at(), button.at()).unwrap();
         click();

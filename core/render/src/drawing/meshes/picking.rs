@@ -12,27 +12,28 @@ use crate::{
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{camera::functions::LOOK_AT_POSITION, CameraViews, InGameIdler, Map, ProvinceGeometry},
+    objects::{
+        camera::functions::{LOOK_AT_POSITION, VIEW_RAY},
+        gui::globals::SCALE,
+        CameraViews, InGameIdler, Map, ProvinceGeometry,
+    },
     points::{GameFunction, Point},
 };
 use std::collections::{HashMap, HashSet};
 
 const UNPROJECT: GameFunction<3> = GameFunction::at(0x1582060);
-const RAY: GameFunction<4> = GameFunction::at(0x1581ff0);
 const LINE: GameFunction<6> = GameFunction::at(0x1570230);
 const HEIGHT: GameFunction<3> = GameFunction::at(0x890540);
-const GRAPHICS: usize = 0x23494b8;
 const VIEWPORT: usize = 0x488;
 const HEIGHTS: usize = 0x1d8;
 const CENTER: usize = 0x7c;
 
-pub(super) fn points() -> Vec<Point> {
+pub(in crate::drawing) fn points() -> Vec<Point> {
     vec![
         Point::keep(UNPROJECT, "48 83 ec 28 0f 10 81 10 01 00 00 48 8b c2", "unproject a selection corner"),
-        Point::keep(RAY, "48 89 5c 24 08 57 48 83 ec 60 48 8d 99 80 01 00", "cast a selection ray"),
         Point::keep(LINE, "40 55 56 57 41 55 41 56 41 57 4c 8b 7c 24 58", "trace terrain grid cells"),
         Point::keep(HEIGHT, "66 0f 6e c2 8b 51 48 66 41 0f 6e c8 45 33 c0", "terrain height sample"),
-        Point::keep(0x116fbde, "48 8b 05 d3 98 1d 01 48 8b 88 88 04 00 00", "selection viewport").uses(&[GRAPHICS, VIEWPORT]),
+        Point::keep(0x116fbde, "48 8b 05 d3 98 1d 01 48 8b 88 88 04 00 00", "selection viewport").uses(&[SCALE, VIEWPORT]),
         Point::keep(0x10a417e, "49 8b 4d 30 48 81 c1 d8 01 00 00 45 0f bf c3 0f bf d7 e8 ab c3 7e ff", "terrain height grid").uses(&[HEIGHTS]),
         Point::keep(0x10a3e16, "8b 42 28 44 3b c8 7d 1c 44 3b 42 2c 7d 16 41 0f af c0 41 8d 0c 01 48 8b 42 10 0f bf 04 48", "signed province bitmap lookup")
             .uses(&[Map::GRID_WIDTH, Map::GRID_HEIGHT, Map::GRID_IDS]),
@@ -132,7 +133,7 @@ impl CameraSet {
     fn read(m: &Memory, idler: usize) -> Result<Self> {
         let views = CameraViews::read(m, m.ptr(idler + InGameIdler::CAMERA)?)?;
         let views = [Some(views.main), views.left_active.then_some(views.left), views.right_active.then_some(views.right)].into_iter().flatten().collect();
-        let raw = m.u64(m.ptr(m.at(GRAPHICS))? + VIEWPORT)?;
+        let raw = m.u64(m.ptr(m.at(SCALE))? + VIEWPORT)?;
         let size = FrameSize::new(raw as u32, (raw >> 32) as u32);
         if size.is_empty() {
             return Err("empty map viewport".into());
@@ -149,7 +150,7 @@ impl CameraSet {
             .iter()
             .map(|&view| {
                 let mut ray = Ray { eye: [0.; 3], dir: [0.; 3] };
-                RAY.call(m, [view, point.as_ptr() as usize, ray.dir.as_mut_ptr() as usize, ray.eye.as_mut_ptr() as usize])?;
+                VIEW_RAY.call(m, [view, point.as_ptr() as usize, ray.dir.as_mut_ptr() as usize, ray.eye.as_mut_ptr() as usize])?;
                 Ok(ray)
             })
             .collect()
@@ -176,7 +177,7 @@ impl CameraSet {
     }
 }
 
-pub(super) fn province(m: &Memory, idler: usize, pos: GameCursor) -> Result<Option<ProvinceId>> {
+pub(in crate::drawing) fn province(m: &Memory, idler: usize, pos: GameCursor) -> Result<Option<ProvinceId>> {
     let rays = CameraSet::read(m, idler)?.rays(m, pos)?;
     let map = Map::current(m)?.ok_or("missing province grid")?;
     let width = map.grid_width(m)?;
@@ -239,12 +240,12 @@ fn shape(m: &Memory, id: ProvinceId) -> Result<ProvinceGeometry> {
     }
     ProvinceGeometry::from_addr(address).ok_or("missing province shape".into())
 }
-pub(super) fn center(m: &Memory, idler: usize, id: ProvinceId) -> Result<()> {
+pub(in crate::drawing) fn center(m: &Memory, idler: usize, id: ProvinceId) -> Result<()> {
     let packed = m.u32(shape(m, id)?.addr() + CENTER)?;
     LOOK_AT_POSITION.call(m, [idler, packed as i16 as usize, (packed >> 16) as i16 as usize])?;
     Ok(())
 }
-pub(super) fn landing(m: &Memory, from: ProvinceId, to: ProvinceId) -> Result<bool> {
+pub(in crate::drawing) fn landing(m: &Memory, from: ProvinceId, to: ProvinceId) -> Result<bool> {
     let origin = shape(m, from)?;
     if origin.terrain(m)? & (ProvinceGeometry::LAND | ProvinceGeometry::LAKE) != 0 || shape(m, to)?.terrain(m)? & ProvinceGeometry::LAND == 0 {
         return Ok(false);
@@ -256,7 +257,7 @@ pub(super) fn landing(m: &Memory, from: ProvinceId, to: ProvinceId) -> Result<bo
     }
     Ok(false)
 }
-pub(super) fn hits(m: &Memory, idler: usize, start: GameCursor, end: GameCursor, drag: bool, p: &Publication) -> Result<HashSet<MapUnitId>> {
+pub(in crate::drawing) fn hits(m: &Memory, idler: usize, start: GameCursor, end: GameCursor, drag: bool, p: &Publication) -> Result<HashSet<MapUnitId>> {
     let views = CameraSet::read(m, idler)?;
     let Some(models) = meshes::Snapshot::models() else { return Ok(HashSet::new()) };
     let (rays, planes) = if drag { (vec![], views.planes(m, start, end)?) } else { (views.rays(m, end)?, vec![]) };
@@ -272,81 +273,85 @@ pub(super) fn hits(m: &Memory, idler: usize, start: GameCursor, end: GameCursor,
         .collect())
 }
 
-#[test]
-fn map_side_planes_clip_the_box_and_ray_handles_parallel_faces() {
-    let f = frustum([[-1., 1., 0.], [1., 1., 0.], [1., -1., 0.], [-1., -1., 0.], [-2., 2., 1.], [2., 2., 1.], [2., -2., 1.], [-2., -2., 1.]]);
-    assert!(inset(&f, [1., 0., 0., 2., 1., 1.]));
-    assert!(!inset(&f, [3., 0., 0., 4., 1., 1.]));
-    let obb = OrientedBox { center: [3., 0., 0.], axes: [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]], half: [1., 0.1, 0.5] };
-    assert!(obb.hits(&Ray { eye: [3., 0.8, -1.], dir: [0., 0., 1.] }));
-    assert!(!obb.hits(&Ray { eye: [3.5, 0., -1.], dir: [0., 0., 1.] }));
-    let ray = Ray { eye: [0., 0., -1.], dir: [0., 0., 1.] };
-    assert!(ray.hits([-1., -1., 0., 1., 1., 1.]));
-    assert!(!ray.hits([1., -1., 0., 2., 1., 1.]));
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn map_side_planes_clip_the_box_and_ray_handles_parallel_faces() {
+        let f = frustum([[-1., 1., 0.], [1., 1., 0.], [1., -1., 0.], [-1., -1., 0.], [-2., 2., 1.], [2., 2., 1.], [2., -2., 1.], [-2., -2., 1.]]);
+        assert!(inset(&f, [1., 0., 0., 2., 1., 1.]));
+        assert!(!inset(&f, [3., 0., 0., 4., 1., 1.]));
+        let obb = OrientedBox { center: [3., 0., 0.], axes: [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]], half: [1., 0.1, 0.5] };
+        assert!(obb.hits(&Ray { eye: [3., 0.8, -1.], dir: [0., 0., 1.] }));
+        assert!(!obb.hits(&Ray { eye: [3.5, 0., -1.], dir: [0., 0., 1.] }));
+        let ray = Ray { eye: [0., 0., -1.], dir: [0., 0., 1.] };
+        assert!(ray.hits([-1., -1., 0., 1., 1., 1.]));
+        assert!(!ray.hits([1., -1., 0., 2., 1., 1.]));
+    }
 
-#[test]
-fn map_wrap_views_trace_the_signed_terrain_grid_without_a_world() {
-    use eu4_harmony_core_native::{
-        objects::{campaign::globals::MAP, Camera},
-        test_image::{Image, Object},
-    };
-    extern "C" fn ray(view: *const f32, _point: usize, dir: *mut Vec3, eye: *mut Vec3) -> usize {
-        unsafe {
-            *dir = [0., -1., 0.];
-            *eye = [*view, 20., 2.];
+    #[test]
+    fn map_wrap_views_trace_the_signed_terrain_grid_without_a_world() {
+        use eu4_harmony_core_native::{
+            objects::{campaign::globals::MAP, Camera},
+            test_image::{Image, Object},
+        };
+        extern "C" fn ray(view: *const f32, _point: usize, dir: *mut Vec3, eye: *mut Vec3) -> usize {
+            unsafe {
+                *dir = [0., -1., 0.];
+                *eye = [*view, 20., 2.];
+            }
+            0
         }
-        0
-    }
-    extern "C" fn line(x: i32, z: i32, _: i32, _: i32, cells: *mut [i32; 2], _: usize) -> usize {
-        unsafe {
-            cells.write([x, z]);
-            cells.add(1).write([x, z - 1]);
+        extern "C" fn line(x: i32, z: i32, _: i32, _: i32, cells: *mut [i32; 2], _: usize) -> usize {
+            unsafe {
+                cells.write([x, z]);
+                cells.add(1).write([x, z - 1]);
+            }
+            2
         }
-        2
-    }
-    extern "C" fn height(_: usize, _x: usize, _z: usize) -> usize {
-        static SEA: u8 = 0;
-        std::ptr::from_ref(&SEA) as usize
-    }
-    extern "C" fn unproject(view: *const f32, out: *mut Vec3, point: *const Vec3) -> usize {
-        unsafe {
-            *out = *point;
-            (*out)[0] += *view;
+        extern "C" fn height(_: usize, _x: usize, _z: usize) -> usize {
+            static SEA: u8 = 0;
+            std::ptr::from_ref(&SEA) as usize
         }
-        out as usize
-    }
-    let image = Image::new();
-    let m = image.memory();
-    let graphics = Object::new(VIEWPORT + 8).u64(VIEWPORT, 100 | (100 << 32));
-    let camera = Object::new(0x800)
-        .u8(Camera::WRAPS, 1)
-        .u8(Camera::LEFT_WRAP_ACTIVE, 1)
-        .u8(Camera::RIGHT_WRAP_ACTIVE, 1)
-        .u32(Camera::MAIN_VIEW, (-9f32).to_bits())
-        .u32(Camera::LEFT_WRAP_VIEW, 12f32.to_bits())
-        .u32(Camera::RIGHT_WRAP_VIEW, 2f32.to_bits());
-    let idler = Object::new(0x2000).u64(InGameIdler::CAMERA, camera.at() as u64);
-    let grid = Object::new(32);
-    grid.set(12, &17i16.to_le_bytes());
-    let map = Object::new(0x200).i32(Map::GRID_WIDTH, 4).i32(Map::GRID_HEIGHT, 4).u64(Map::GRID_IDS, grid.at() as u64);
-    image
-        .u64(GRAPHICS, graphics.at() as u64)
-        .u64(MAP, map.at() as u64)
-        .function(RAY.rva(), ray as *const ())
-        .function(UNPROJECT.rva(), unproject as *const ())
-        .function(LINE.rva(), line as *const ())
-        .function(HEIGHT.rva(), height as *const ());
-    let cursor = GameCursor::from_raw;
-    let views = CameraSet::read(m, idler.at()).unwrap();
-    let planes = views.planes(m, cursor([80, 80]), cursor([20, 20])).unwrap();
-    assert_eq!(planes.len(), 3);
-    for (index, x) in [-9., 12., 2.].into_iter().enumerate() {
-        for (j, f) in planes.iter().enumerate() {
-            assert_eq!(inset(f, [x - 0.1, 0., 0., x + 0.1, 0.2, 0.5]), index == j);
+        extern "C" fn unproject(view: *const f32, out: *mut Vec3, point: *const Vec3) -> usize {
+            unsafe {
+                *out = *point;
+                (*out)[0] += *view;
+            }
+            out as usize
         }
+        let image = Image::new();
+        let m = image.memory();
+        let graphics = Object::new(VIEWPORT + 8).u64(VIEWPORT, 100 | (100 << 32));
+        let camera = Object::new(0x800)
+            .u8(Camera::WRAPS, 1)
+            .u8(Camera::LEFT_WRAP_ACTIVE, 1)
+            .u8(Camera::RIGHT_WRAP_ACTIVE, 1)
+            .u32(Camera::MAIN_VIEW, (-9f32).to_bits())
+            .u32(Camera::LEFT_WRAP_VIEW, 12f32.to_bits())
+            .u32(Camera::RIGHT_WRAP_VIEW, 2f32.to_bits());
+        let idler = Object::new(0x2000).u64(InGameIdler::CAMERA, camera.at() as u64);
+        let grid = Object::new(32);
+        grid.set(12, &17i16.to_le_bytes());
+        let map = Object::new(0x200).i32(Map::GRID_WIDTH, 4).i32(Map::GRID_HEIGHT, 4).u64(Map::GRID_IDS, grid.at() as u64);
+        image
+            .u64(SCALE, graphics.at() as u64)
+            .u64(MAP, map.at() as u64)
+            .function(VIEW_RAY.rva(), ray as *const ())
+            .function(UNPROJECT.rva(), unproject as *const ())
+            .function(LINE.rva(), line as *const ())
+            .function(HEIGHT.rva(), height as *const ());
+        let cursor = GameCursor::from_raw;
+        let views = CameraSet::read(m, idler.at()).unwrap();
+        let planes = views.planes(m, cursor([80, 80]), cursor([20, 20])).unwrap();
+        assert_eq!(planes.len(), 3);
+        for (index, x) in [-9., 12., 2.].into_iter().enumerate() {
+            for (j, f) in planes.iter().enumerate() {
+                assert_eq!(inset(f, [x - 0.1, 0., 0., x + 0.1, 0.2, 0.5]), index == j);
+            }
+        }
+        assert_eq!(province(m, idler.at(), cursor([50, 50])).unwrap(), ProvinceId::new(17));
+        grid.set(12, &(-1i16).to_le_bytes());
+        assert_eq!(province(m, idler.at(), cursor([50, 50])).unwrap(), None);
     }
-    assert_eq!(province(m, idler.at(), cursor([50, 50])).unwrap(), ProvinceId::new(17));
-    grid.set(12, &(-1i16).to_le_bytes());
-    assert_eq!(province(m, idler.at(), cursor([50, 50])).unwrap(), None);
 }

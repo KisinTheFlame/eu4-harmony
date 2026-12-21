@@ -24,7 +24,7 @@ fn single_player_speed_does_not_require_either_host_flag() {
     assert!(local_session(m, IdlerId::from_addr(idler.at())).is_some());
     m.write(session + SESSION_ACTIVE_B, &[1]).unwrap();
     assert!(local_session(m, IdlerId::from_addr(idler.at())).is_some());
-    idler.set(MULTIPLAYER, &[1]);
+    idler.set(InGameIdler::MULTIPLAYER, &[1]);
     assert!(local_session(m, IdlerId::from_addr(idler.at())).is_none());
 }
 

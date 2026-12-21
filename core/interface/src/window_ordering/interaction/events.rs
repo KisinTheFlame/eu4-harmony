@@ -230,6 +230,15 @@ impl Navigation {
             } else {
                 None
             };
+            // Map routing left this Escape for the native keyboard walk.
+            // A shortcut must not jump ahead of capture or a modal window.
+            if matches!(input, buttons::Input::Key(_))
+                && m.u32(node)? == 0x1b
+                && m.i32(node + buttons::MODIFIER)? == 0
+                && eu4_harmony_core_render::drawing::panels::uses_ordered_inputs()
+            {
+                return Ok(false);
+            }
             if !buttons::dispatch(m, idler, scene, input, || remove(m, queue, node))? {
                 return Ok(false);
             }

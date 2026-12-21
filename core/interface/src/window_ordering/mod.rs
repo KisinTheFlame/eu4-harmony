@@ -8,7 +8,11 @@ mod placement;
 mod registry;
 
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{hooks::Call, memory::Memory, points::Point};
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    points::{GameFunction, Point},
+};
 use eu4_harmony_core_render::input::GameCursor;
 use input::Input;
 pub(crate) use interaction::{established_hover, established_tooltip_hit, interact};
@@ -25,6 +29,7 @@ use std::{
 
 static ORDERING_BROKEN_LOGGED: AtomicBool = AtomicBool::new(false);
 static ACTIVATION_BROKEN_LOGGED: AtomicBool = AtomicBool::new(false);
+const KEYS: GameFunction<2> = GameFunction::at(0x14ea150);
 const ELEMENT_INPUT: usize = 0x1552800;
 
 fn checked(result: Result<()>) {
@@ -380,7 +385,7 @@ pub fn points() -> Vec<Point> {
             Some(event_after),
         ),
         Point::observe(
-            0x14ea150usize,
+            KEYS,
             "48 89 5c 24 08 48 89 6c 24 10 56 57 41 54 41 56 41 57",
             "native window keyboard order",
             2,

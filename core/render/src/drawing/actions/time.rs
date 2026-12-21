@@ -22,7 +22,6 @@ use std::{
 };
 
 const TIMELINE: i32 = 0x25;
-const MULTIPLAYER: usize = 0x19f1;
 
 pub(super) fn points() -> Vec<Point> {
     controls::points()
@@ -31,7 +30,7 @@ pub(super) fn points() -> Vec<Point> {
 // The character paths at 0x816dd9 and 0x816e16 skip the host flags
 // entirely in single player. Button registration is a separate test.
 fn local_session(m: &Memory, idler: IdlerId) -> Option<usize> {
-    if idler.addr() == 0 || m.u8(idler.addr() + MULTIPLAYER) != Ok(0) {
+    if idler.addr() == 0 || m.u8(idler.addr() + InGameIdler::MULTIPLAYER) != Ok(0) {
         return None;
     }
     let app = m.ptr(idler.addr() + InGameIdler::APPLICATION).ok().filter(|&app| app != 0)?;
@@ -137,7 +136,7 @@ impl TimeControl {
 }
 
 fn multiplayer(m: &Memory, idler: usize) -> bool {
-    idler != 0 && m.u8(idler + MULTIPLAYER) != Ok(0)
+    idler != 0 && m.u8(idler + InGameIdler::MULTIPLAYER) != Ok(0)
 }
 
 enum TimePrediction {

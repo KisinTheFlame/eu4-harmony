@@ -256,6 +256,10 @@ mod tests {
         let image = Image::new();
         let m = image.memory();
         let regiment = Object::new(0x80);
+        extern "C" fn no_room(_: usize) -> usize {
+            0
+        }
+        image.function(movement::SHIP_ROOM.rva(), no_room as *const ());
         for class in [classes::ARMY, classes::FLEET] {
             let selected = unit(&image, class, 1).vector(Unit::REGIMENTS, &[regiment.at() as u64]).u8(Unit::SELECTED, 1);
             let removed_node = unit(&image, class, 2).vector(Unit::REGIMENTS, &[regiment.at() as u64]);

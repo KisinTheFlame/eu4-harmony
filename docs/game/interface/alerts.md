@@ -54,6 +54,13 @@ Because every active alert re-evaluates on every frame regardless of whether gam
 - `alert_uncontested_claims` (`0x1d`): scans province history trees (`0xa07290` → `0x9fa090`).
 - `alert_national_decisions` (`0x0d`): calls `0xe075b0` → `0xe0fe50`, launching a TBB `parallel_for` over the entire decisions database (`0x488160`) and waking all worker threads every frame.
 
+## Dynamic banner destinations
+
+The left-click receiver at `0xe01070` advances each slot's cursor modulo its own target count. The targets belong to the manager that evaluated the conditions.
+
+- Slot `0x37` at `0xe01888` walks explorer names from manager `+0x6da0` (next at `+0x28`). For the chosen name it searches the slot's province list at `+0x5c68`. The lookup at `0x9dd840` compares the leader's name and returns the matching fleet for selection and camera centering.
+- Slots `0x4f` and `0x5d` at `0xe01aae` and `0xe01e18` index separate arrays of trade node pointers at `+0x6d78` and `+0x6d90`, each with its count twelve bytes after the data pointer. Both pass the node to `0x831790`. The receiver can assign a fleet mission in place of opening the trade panel.
+
 ## Input event queueing (`0x836f10`)
 
 `CInGameIdler` vtable `+0x18` (`0x81f9c0`) tail-calls `0x836f10(list, event)` to enqueue a `0x58`-byte `CInputEvent` (`device` at `+0x50`, `kind` at `+0x14`; `device == 0 && kind == 1` is bare mouse motion set at `0x156a3a3` in `0x1569c70`).

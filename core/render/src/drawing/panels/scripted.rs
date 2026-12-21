@@ -44,7 +44,7 @@ use std::{
     },
 };
 
-const UPDATE_SCRIPTED_WINDOW: usize = 0x149bd50;
+pub(super) const UPDATE_SCRIPTED_WINDOW: GameFunction<4> = GameFunction::at(0x149bd50);
 const BIND_SCRIPTED_BUTTONS: usize = 0xdecf00;
 const READ_RECEIVERS: usize = 0xdecf55;
 const CHECK_RECEIVERS: usize = 0xdecf5c;

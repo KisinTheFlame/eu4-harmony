@@ -336,7 +336,8 @@ fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
             _ => {}
         }
     }
-    assert_eq!(replacements, 22);
+    // Include both top bar receivers and all five outliner receivers.
+    assert_eq!(replacements, 29);
     assert_eq!(observed, 7);
     assert_eq!(scripted_window_replacements(), 0);
     assert_eq!(war_taxes_projection_replacements(), 0);

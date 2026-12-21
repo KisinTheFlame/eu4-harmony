@@ -10,22 +10,18 @@
 use super::{map_manager, with_state, GResult, World, WorldSession};
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{
-    camera::functions::{LOOK_AT_POSITION, LOOK_FROM, SETTLE},
+    camera::functions::{LOOK_AT_POSITION, LOOK_AT_PROVINCE, LOOK_FROM, SETTLE},
     campaign::globals,
     Camera as NativeCamera, InGameIdler, Map,
 };
-use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_native::points::Point;
 use eu4_harmony_remote::{
     camera::{args, Camera},
     ProvinceId,
 };
 
-/// The map manager looking at a province (rcx the map manager, rdx the
-/// province), at its map data's position, keeping the camera's height.
-const LOOK_AT_PROVINCE: GameFunction<2> = GameFunction::at(0x80fe20);
-
 pub fn points() -> Vec<Point> {
-    vec![Point::keep(LOOK_AT_PROVINCE, "48 83 ec 38 83 7a 20 00 0f 8e a9 00 00 00 48 8b 42 28 4c 8b 89 00 12 00 00 8b 50 7c", "camera to a province")]
+    Vec::new()
 }
 
 /// Where the camera looks now.

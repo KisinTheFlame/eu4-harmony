@@ -20,7 +20,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::functions::{NO_OP, YES},
-        gui::{button, classes, edit_box, element, mouse_input as mouse, text_renderer::OWNER},
+        gui::{button, classes, edit_box, element, manager, mouse_input as mouse, text_renderer::OWNER},
     },
     points::Point,
 };
@@ -143,10 +143,12 @@ impl Press {
 thread_local! {
     static DEFERRED_BUTTON_RELEASES: RefCell<VecDeque<Press>> = const { RefCell::new(VecDeque::new()) };
     static RETRYING: Cell<bool> = const { Cell::new(false) };
+    static PANEL_PRESS: RefCell<Option<panels::PanelPress>> = const { RefCell::new(None) };
     static PRESS: RefCell<Option<Press>> = const { RefCell::new(None) };
 }
 
 pub(in super::super) fn reset() {
+    PANEL_PRESS.take();
     PRESS.take();
     DEFERRED_BUTTON_RELEASES.take();
     panels::set_button_retry(None);
@@ -247,6 +249,7 @@ fn release(m: &Memory, scene: &Scene, pressed: &Press, over: bool) -> Result<boo
 }
 
 pub(super) fn cancel(m: &Memory, scene: Option<&Scene>, native: &[Press], right: bool) -> Result<()> {
+    PANEL_PRESS.take();
     let local = if right { None } else { PRESS.take() };
     if let Some(scene) = scene {
         for pressed in local.iter().chain(native) {
@@ -567,6 +570,46 @@ pub(super) enum Input {
     Press,
     Release,
     Key(usize),
+}
+
+/// Resolve the actual hit on each edge. Never dereference the old button
+/// address on release. A moved or rebound row still consumes that edge.
+pub(super) fn panel_edge(m: &Memory, idler: usize, owners: &[pointer::Candidate], press: bool, right: bool) -> Result<bool> {
+    let mut target = None;
+    for candidate in owners {
+        if !candidate.hit || !candidate.takes_pointer {
+            continue;
+        }
+        let owner = candidate.owner;
+        if m.ptr(owner)? == m.at(classes::BUTTON) {
+            if button_visible_and_eligible(m, owner, true, !right)? && (!right || m.u8(owner + button::RIGHT_CLICK)? != 0) {
+                target = Some(owner);
+            }
+            break;
+        }
+        if route(m, owner, true, None)? != Route::Pass {
+            break;
+        }
+    }
+    if press {
+        let held = target.and_then(|button| panels::PanelPress::capture(DisplayedObjectId::from_addr(button), right));
+        let captured = held.is_some();
+        PANEL_PRESS.set(held);
+        return Ok(captured);
+    }
+    let Some(held) = PANEL_PRESS.take() else { return Ok(false) };
+    if target.is_some_and(|button| held.matches(DisplayedObjectId::from_addr(button), right)) {
+        held.release(m, panels::IdlerId::from_addr(idler))?;
+    }
+    Ok(true)
+}
+
+pub(super) fn native_escape(m: &Memory, scene: &Scene, event: usize) -> Result<bool> {
+    let focus = m.ptr(scene.manager + super::FOCUS)?;
+    Ok(!available(m, scene.manager)?
+        || (focus != 0 && m.u8(focus + element::VISIBLE)? != 0)
+        || m.ptr(scene.manager + manager::FOCUSED_LISTENER)? != 0
+        || !shortcut_targets(m, scene, event)?.is_empty())
 }
 
 pub(super) fn shortcut_targets(m: &Memory, scene: &Scene, event: usize) -> Result<Vec<Target>> {

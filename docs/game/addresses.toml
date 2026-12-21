@@ -2845,7 +2845,7 @@
 "0x816607" = { kind = "code", name = "restore the session posting flag", notes = ["game/military/recruiting.md", "game/scripts/commands.md"] }
 "0x816641" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x816ab0" = { kind = "leaf", notes = ["game/interface/frame-lifecycle.md"] }
-"0x816ad0" = { kind = "function", notes = ["game/interface/camera.md", "game/military/army-orders.md"] }
+"0x816ad0" = { kind = "function", name = "dispatch unhandled in-game keys and map input", notes = ["game/interface/camera.md", "game/interface/window-activation.md", "game/military/army-orders.md"] }
 "0x816b10" = { kind = "code", name = "separate keyboard and character input in the idler", notes = ["game/day/time.md"] }
 "0x816b1c" = { kind = "code", notes = ["game/day/time.md"] }
 "0x816b5a" = { kind = "code", notes = ["game/day/time.md"] }
@@ -2854,6 +2854,7 @@
 "0x816dd9" = { kind = "code", notes = ["game/day/time.md"] }
 "0x816e16" = { kind = "code", notes = ["game/day/time.md"] }
 "0x816e54" = { kind = "code", notes = ["game/day/time.md"] }
+"0x81700a" = { kind = "code", name = "check the country in view on Escape", notes = ["game/interface/window-activation.md"] }
 "0x8171e0" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x81724f" = { kind = "code", notes = ["game/military/army-orders.md"] }
 "0x817254" = { kind = "code", notes = ["game/military/army-orders.md"] }
@@ -3005,7 +3006,7 @@
 "0x8275e0" = { kind = "function", name = "fog of war refresh", notes = ["game/military/armies.md", "game/program/saves.md", "game/provinces/fog-of-war.md"] }
 "0x827c0c" = { kind = "code", name = "province discovery", notes = ["game/provinces/fog-of-war.md"] }
 "0x828083" = { kind = "code", notes = ["game/provinces/fog-of-war.md"] }
-"0x828140" = { kind = "function", notes = ["game/military/leaders.md"] }
+"0x828140" = { kind = "function", name = "offer a selectable to the active map tool", notes = ["game/interface/window-activation.md", "game/military/leaders.md"] }
 "0x828c00" = { kind = "function", name = "map manager shows one of the game's events", notes = ["game/day/monthly-update.md", "game/day/time.md", "game/diplomacy/questions-and-offers.md", "game/interface/frame-lifecycle.md"] }
 "0x828c20" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x828cd0" = { kind = "function", notes = ["game/diplomacy/questions-and-offers.md"] }
@@ -3036,6 +3037,7 @@
 "0x831137" = { kind = "code", name = "what holds the camera, first", notes = ["game/military/army-orders.md"] }
 "0x83117b" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x8311b3" = { kind = "code", name = "update the desktop camera", notes = ["game/interface/camera.md", "game/interface/frame-lifecycle.md"] }
+"0x831790" = { kind = "function", name = "open a trade node or assign a fleet mission", notes = ["game/interface/alerts.md"] }
 "0x8317c0" = { kind = "code", notes = ["game/military/units.md"] }
 "0x8318f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x8322c6" = { kind = "code", notes = ["game/interface/main-menu.md"] }
@@ -3693,6 +3695,7 @@
 "0x9dd662" = { kind = "code", name = "resize province discovery", notes = ["game/provinces/fog-of-war.md"] }
 "0x9dd674" = { kind = "code", name = "clear province discovery words", notes = ["game/provinces/fog-of-war.md"] }
 "0x9dd6a0" = { kind = "function", notes = ["game/military/armies.md", "game/military/army-orders.md", "game/military/routes.md", "game/military/units.md"] }
+"0x9dd840" = { kind = "function", name = "find a fleet by explorer name in a province", notes = ["game/interface/alerts.md"] }
 "0x9e292b" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x9e3210" = { kind = "function", notes = ["game/interface/main-menu.md", "game/military/leaders.md", "game/provinces/tolerance-in-a-province.md", "game/provinces/trade-range-and-naval-supply.md"] }
 "0x9e6908" = { kind = "code", notes = ["game/provinces/provinces.md"] }
@@ -4978,6 +4981,9 @@
 "0xe00121" = { kind = "code", name = "copy tooltip flags and position", notes = ["game/interface/alerts.md"] }
 "0xe006d4" = { kind = "code", notes = ["game/provinces/province-view.md"] }
 "0xe01070" = { kind = "function", notes = ["game/interface/alerts.md"] }
+"0xe01888" = { kind = "code", name = "cycle explorer alert targets", notes = ["game/interface/alerts.md"] }
+"0xe01aae" = { kind = "code", name = "cycle trade policy alert targets", notes = ["game/interface/alerts.md"] }
+"0xe01e18" = { kind = "code", name = "cycle idle merchant alert targets", notes = ["game/interface/alerts.md"] }
 "0xe02120" = { kind = "function", notes = ["game/interface/alerts.md"] }
 "0xe02260" = { kind = "function", name = "top-bar alert tooltip rebuild", notes = ["game/countries/countries.md", "game/interface/alerts.md"] }
 "0xe06fb0" = { kind = "function", name = "create top-bar alert window", notes = ["game/interface/alerts.md"] }
@@ -6238,6 +6244,7 @@
 "0x116e7c0" = { kind = "function", notes = ["game/interface/map-drawing-reads.md"] }
 "0x116e910" = { kind = "function", name = "in-game cursor update", notes = ["game/interface/input.md"] }
 "0x1170230" = { kind = "function", name = "record mouse coordinates for map input", notes = ["game/interface/window-input-refresh.md"] }
+"0x11706c0" = { kind = "function", name = "pick a single selectable on the map", notes = ["game/interface/window-activation.md"] }
 "0x1170b00" = { kind = "function", notes = ["game/military/army-orders.md"] }
 "0x1170ba0" = { kind = "function", notes = ["game/interface/window-construction.md"] }
 "0x11711f4" = { kind = "code", name = "sum strength for unit selection", notes = ["game/interface/camera.md"] }
@@ -6328,7 +6335,7 @@
 "0x11c1e5b" = { kind = "code", notes = ["game/provinces/provinces.md"] }
 "0x11c2d10" = { kind = "code", name = "building interface's tabs deleted", notes = ["game/interface/main-menu.md"] }
 "0x11c4390" = { kind = "function", notes = ["game/day/time.md"] }
-"0x11c76f0" = { kind = "function", notes = ["game/military/leaders.md"] }
+"0x11c76f0" = { kind = "function", name = "handle a macrobuilder map selection", notes = ["game/interface/window-activation.md", "game/military/leaders.md"] }
 "0x11c78b9" = { kind = "code", notes = ["game/military/leaders.md"] }
 "0x1201380" = { kind = "function", name = "CMacroBuildInterface::UpdateBuildingProvinces", notes = ["game/provinces/province-view.md"] }
 "0x1206de0" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
@@ -7286,7 +7293,7 @@
 "0x1474f80" = { kind = "function", name = "show and refill the army attach picker", notes = ["game/interface/window-ordering.md", "game/military/units.md"] }
 "0x1475021" = { kind = "code", name = "show the existing army attach subwindow", notes = ["game/interface/window-ordering.md"] }
 "0x1475280" = { kind = "function", name = "hide the army attach picker", notes = ["game/interface/window-ordering.md"] }
-"0x1475440" = { kind = "function", notes = ["game/military/units.md"] }
+"0x1475440" = { kind = "function", name = "dispatch a map selection to a unit mission picker", notes = ["game/interface/window-activation.md", "game/military/units.md"] }
 "0x14756e0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1475f70" = { kind = "function", notes = ["game/military/units.md"] }
 "0x147a360" = { kind = "leaf", notes = ["game/interface/interface-bindings.md"] }
@@ -8178,6 +8185,7 @@
 "0x15554b0" = { kind = "function", name = "set the scrollbar value and position the thumb", notes = ["game/countries/power-spending.md", "game/day/simulation-interface.md", "game/interface/window-input-refresh.md"] }
 "0x1555590" = { kind = "function", name = "apply a scrollbar delta and optionally notify listeners", notes = ["game/countries/power-spending.md", "game/interface/window-input-refresh.md"] }
 "0x1555648" = { kind = "code", name = "call the scrollbar change listener", notes = ["game/interface/window-input-refresh.md"] }
+"0x15557f0" = { kind = "leaf", name = "read the scrollbar range", notes = ["game/interface/window-input-refresh.md"] }
 "0x1555af0" = { kind = "function", name = "place the scrollbar thumb", notes = ["game/interface/window-input-refresh.md"] }
 "0x15561f0" = { kind = "function", name = "handle a scrollbar track press", notes = ["game/interface/window-input-refresh.md"] }
 "0x155622d" = { kind = "code", name = "call listener slot +0x28 on a scrollbar track press", notes = ["game/countries/power-spending.md"] }

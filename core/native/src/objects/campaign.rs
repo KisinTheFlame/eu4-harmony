@@ -72,6 +72,7 @@ pub mod classes {
 /// The game's functions whose code the points here keep, which other parts
 /// call or put in a vtable's slot.
 pub mod functions {
+    pub const QUEUE_POPUP: crate::points::GameFunction<2> = crate::points::GameFunction::at(0x6ecae0);
     /// In-game input dispatcher, called with the idler.
     pub const IN_GAME_INPUT: usize = 0x830fd0;
     pub const IN_GAME_INPUT_BYTES: &str = "48 89 5c 24 10 48 89 6c 24 18 48 89 74 24 20 57";
@@ -219,6 +220,7 @@ pub fn points() -> Vec<Point> {
         },
     };
     vec![
+        Point::keep(QUEUE_POPUP, "48 89 74 24 10 57 48 83 ec 20 48 8b fa 48 8b f1", "queue a popup on the idler"),
         Point::keep(COUNTRY_ACCESS, COUNTRY_ACCESS_BYTES, "country military access check"),
         Point::keep(
             COUNTRY_NAME,

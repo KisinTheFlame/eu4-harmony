@@ -31,7 +31,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x132738c,"e8 cf f8 ff ff","classify a unit before comparing stack representatives"),
         Point::mid_hook_after_call(0x1327391,"89 44 24 68 48 8b 8e e8 00 00 00","associate the unit with its marker slot",&STACK_SLOT).uses(&[0x68,Unit::LOCATION]),
         Point::keep(0x10a4f2e,"e8 2d 1d 28 00 48 8b 8f e8 00 00 00 48 63 51 20","selection uses the same stack classifier").uses(&[Unit::LOCATION,Province::ID]),
-        Point::keep(0x10a4f46,"48 8d 14 92 48 c1 e2 07 48 98 48 03 d0 49 8b 45 70 48 8b 8c d0 e0 01 00 00","marker and unit slot stride").uses(&[0x1400,0x70,0x1e0]),
+        Point::keep(0x10a4f46,"48 8d 14 92 48 c1 e2 07 48 98 48 03 d0 49 8b 45 70 48 8b 8c d0 e0 01 00 00","marker and unit slot stride").uses(&[0x70,0x1e0]),
         Point::keep(0x10a4f84,"48 8b 49 10 48 85 c9 0f 84 f1 01 00 00 48 8b 41 08 81 78 08 80 01 00 00 0f 85 e0 01 00 00 48 8b 01 41 b0 01 48 8d 54 24 20 ff 90 88 00 00 00","read the mesh world bounds").uses(&[MESH,8,0x180,0x88]),
         Point::method(MESH_CLASS, 0x88, 0x153fe30, "transformed unit bounds"),
         Point::method(MESH_CLASS, 0x90, 0x153fc90, "oriented unit bounds"),
@@ -382,7 +382,7 @@ fn spatial_membership_limit_is_per_tree_but_root_identity_is_shared() {
 // resolved battle, port and graphical route state here. Carry no unit
 // pointer out of this instruction, even for a non-representative army.
 use crate::drawing::{
-    interaction::picking::{Bounds, Model, Models, OrientedBox},
+    meshes::picking::{Bounds, Model, Models, OrientedBox},
     panels::{MapUnitId, MapUnitKind, ProvinceId},
 };
 use eu4_harmony_core_native::objects::{campaign::classes, Province, Unit};

@@ -1,7 +1,7 @@
 //! The top bar owns these windows separately. GUI reload can rebuild the
 //! buttons at the same addresses without changing the world or the date.
 use super::super::{admitted_signal, Binding, BoundAction, DisplayedObjectId, HostWindowId, Receiver, Signal, Target};
-use super::{local_session, multiplayer, panels, ButtonPress, ControlState, IdlerId, TimeControl, MULTIPLAYER};
+use super::{local_session, multiplayer, panels, ButtonPress, ControlState, IdlerId, TimeControl};
 use crate::drawing::{APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
@@ -42,7 +42,7 @@ pub(super) fn points() -> Vec<Point> {
             "80 be f1 19 00 00 00 74 26 48 8b 86 30 03 00 00 48 8b 88 70 03 00 00 80 79 54 00 75 12 80 79 55 00 75 0c",
             "speed shortcut session checks",
         )
-        .uses(&[MULTIPLAYER, InGameIdler::APPLICATION, APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B]),
+        .uses(&[InGameIdler::MULTIPLAYER, InGameIdler::APPLICATION, APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B]),
         Point::keep(0x810632, "83 7b 2c 25 75 12", "leave timeline playback before resuming").uses(&[InGameIdler::MODE, super::TIMELINE as usize]),
         Point::keep(0x143746b, "80 78 54 00 75 58 80 78 55 00 75 52 48 8b 0d fa 89 f0 00 e8 4d 78 33 ff 84 c0 75 42", "native speed receiver permission"),
         Point::mid_hook(0x14374c9, "48 8b 8e 80 06 00 00", "remember native speed receiver registration", &SPEED_RECEIVERS).uses(&[SPEED]),
@@ -229,7 +229,7 @@ fn tablet(m: &Memory, owner: DisplayedObjectId, visible: bool) -> Result<()> {
 
 pub(in crate::drawing) fn hide_banners(m: &Memory, idler: IdlerId) {
     let idler = idler.addr();
-    if m.u8(idler + MULTIPLAYER) != Ok(0) {
+    if m.u8(idler + InGameIdler::MULTIPLAYER) != Ok(0) {
         return;
     }
     let Ok(top) = m.ptr(idler + panels::TOP).map(HostWindowId::from_addr) else { return };
@@ -457,7 +457,7 @@ mod tests {
         top.set(IDLER, &idler.at().to_ne_bytes());
         super::super::tests::publish(PublishedTime::default());
         assert_eq!(ordered_idler(m, top.at()), Some(idler.at()));
-        idler.set(MULTIPLAYER, &[1]);
+        idler.set(InGameIdler::MULTIPLAYER, &[1]);
         assert_eq!(ordered_idler(m, top.at()), None);
         for control in [TimeControl::Toggle, TimeControl::Faster, TimeControl::Slower] {
             assert!(!receive(m, HostWindowId::from_addr(top.at()), control));

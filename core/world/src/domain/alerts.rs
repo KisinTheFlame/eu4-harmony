@@ -7,7 +7,11 @@ use eu4_harmony_core_native::{
     containers, game_string, hooked_memory,
     memory::Memory,
     mid_hook,
-    objects::{application::globals::SETTINGS, InGameIdler, Province, Unit, World},
+    objects::{
+        application::globals::SETTINGS,
+        world::trade_nodes::{NODES, NODE_COUNT, NODE_SIZE},
+        InGameIdler, Province, Unit, World,
+    },
     points::{GameFunction, Point},
     replace_hook,
 };
@@ -39,6 +43,19 @@ impl AlertSlotId {
     }
 }
 
+/// Index in the current world's inline trade node array. No native address
+/// survives publication or a change of world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TradeNodeId(usize);
+
+impl TradeNodeId {
+    pub fn resolve(self, m: &Memory, world: World) -> GResult<Option<usize>> {
+        let nodes = m.ptr(world.addr() + NODES)?;
+        let count = containers::bounded(m.i32(world.addr() + NODE_COUNT)?, MAX_TARGETS)?;
+        Ok((nodes != 0 && self.0 > 0 && self.0 < count).then(|| nodes + self.0 * NODE_SIZE))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AlertAction {
     CountryPage(u8),
@@ -47,6 +64,8 @@ pub enum AlertAction {
     CycleCountries(Box<[Tag]>),
     CycleProvinces(Box<[ProvinceId]>),
     CycleUnits(Box<[MapUnitId]>),
+    CycleTradeNodes(Box<[TradeNodeId]>),
+    OpenTradeNode(TradeNodeId),
     SelectProvince(ProvinceId),
     Window(AlertSlotId),
     None,
@@ -55,6 +74,7 @@ impl AlertAction {
     fn bytes(&self) -> usize {
         match self {
             Self::CycleCountries(ids) => size_of_val(&**ids),
+            Self::CycleTradeNodes(ids) => size_of_val(&**ids),
             Self::CycleUnits(ids) => size_of_val(&**ids),
             Self::CycleProvinces(ids) => size_of_val(&**ids),
             _ => 0,
@@ -295,7 +315,26 @@ const ARMY_TARGETS: usize = 0x6dd0;
 const FLEET_TARGETS: usize = 0x6db8;
 const GUARD: GameFunction<3> = GameFunction::at(0xdf57a0);
 
-fn action(m: &Memory, base: usize, slot: AlertSlotId) -> GResult<AlertAction> {
+const EXPLORERS: usize = 0x6da0;
+const EXPLORER_FLEET: GameFunction<2> = GameFunction::at(0x9dd840);
+const POLICY_NODES: usize = 0x6d78;
+const MERCHANT_NODES: usize = 0x6d90;
+
+fn trade_targets(m: &Memory, world: World, array: usize) -> GResult<AlertAction> {
+    let nodes = m.ptr(world.addr() + NODES)?;
+    let count = containers::bounded(m.i32(world.addr() + NODE_COUNT)?, MAX_TARGETS)?;
+    let mut ids = Vec::new();
+    for node in containers::array(m, array - containers::ARRAY_DATA, MAX_TARGETS)? {
+        let Some(offset) = node.checked_sub(nodes) else { continue };
+        let index = offset / NODE_SIZE;
+        if nodes != 0 && offset.is_multiple_of(NODE_SIZE) && (1..count).contains(&index) {
+            ids.push(TradeNodeId(index));
+        }
+    }
+    Ok(AlertAction::CycleTradeNodes(ids.into_boxed_slice()))
+}
+
+fn action(m: &Memory, world: World, base: usize, slot: AlertSlotId) -> GResult<AlertAction> {
     use AlertAction::*;
     let index = slot.index();
     let list = base + index * TARGET_STRIDE;
@@ -304,6 +343,24 @@ fn action(m: &Memory, base: usize, slot: AlertSlotId) -> GResult<AlertAction> {
         3 | 0x1a => CountryPage(9),
         4 | 0x2c | 0x2e | 0x5e => CountryPage(2),
         0xa => MacrobuilderTab(2),
+        0x37 => {
+            // The native receiver cycles explorer names, then asks each
+            // candidate province for the fleet sailing under that explorer.
+            let provinces = containers::items(m, list + PROVINCE_LIST, MAX_TARGETS)?;
+            let mut units = Vec::new();
+            for name in containers::chain(m, m.ptr(base + EXPLORERS)?, 0x28, MAX_TARGETS)? {
+                for &province in &provinces {
+                    let Some(fleet) = Unit::from_addr(EXPLORER_FLEET.call(m, [province, name])?) else { continue };
+                    if let Some(id) = movement::identity(m, fleet)? {
+                        units.push(id);
+                        break;
+                    }
+                }
+            }
+            CycleUnits(units.into_boxed_slice())
+        }
+        0x4f => trade_targets(m, world, base + POLICY_NODES)?,
+        0x5d => trade_targets(m, world, base + MERCHANT_NODES)?,
         0xb | 0x4b => {
             let mut units = Vec::new();
             for ptr in containers::pointers(m, base + if index == 0xb { ARMY_TARGETS } else { FLEET_TARGETS }, MAX_TARGETS)? {
@@ -380,7 +437,7 @@ fn action(m: &Memory, base: usize, slot: AlertSlotId) -> GResult<AlertAction> {
     })
 }
 
-fn collect(m: &Memory, base: usize, tutorial: bool) -> GResult<PublishedAlerts> {
+fn collect(m: &Memory, world: World, base: usize, tutorial: bool) -> GResult<PublishedAlerts> {
     let mut active = Vec::new();
     let mut remaining = MAX_BYTES;
     let mut decorations = DECORATIONS.take();
@@ -404,7 +461,7 @@ fn collect(m: &Memory, base: usize, tutorial: bool) -> GResult<PublishedAlerts> 
             flags: m.u32(at + TEXT + 0x40)?.to_le_bytes(),
             count_text: counts.label()?,
             counts,
-            action: action(m, base, slot)?,
+            action: action(m, world, base, slot)?,
         };
         if row.bytes() > remaining {
             return Err("alert publication exceeds its byte limit".to_string().into());
@@ -441,7 +498,7 @@ pub fn evaluate(m: &Memory, world: World, priorities: &[u8; COUNT]) -> GResult<P
             m.write(base + i * STRIDE + PRIORITY, &u32::from(priority).to_le_bytes())?;
         }
         UPDATE.call(m, [base])?;
-        collect(m, base, m.u8(world.addr() + 0x7483)? != 0)
+        collect(m, world, base, m.u8(world.addr() + 0x7483)? != 0)
     })();
     DROP.target().call(m, [base])?;
     result
@@ -483,6 +540,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xe0255e, "48 8d 15 83 0a 66 01", "Inline alert icon sprite").uses(&[0x2462fe8]),
         Point::keep(0xdf57a0, "33 c0 44 89 41 08 48 89 41 0c 89 41 14 48 89 11 49 63 c0 4c 8d 04 40 42 8b 84 c2 a0 4c 00 00 89 41 0c 42 8b 84 c2 50 57 00 00 89 41 10 4a 8b 84 c2 f8 61 00 00 4a 2b 84 c2 f0 61 00 00 48", "Capture alert target counts"),
         Point::keep(0xdf5800, "4c 63 41 08 4c 8b 09 4b 8d 04 40 49 8d 14 c1 8b 41 0c 39 82 a0 4c 00 00 75 30 8b 41 10 39 82 50 57 00 00 75 25 48 8b 82 f8 61 00 00 48 2b 82 f0 61 00 00 48 ba ab aa aa aa aa aa aa aa 48 c1 f8 03 48 0f af c2 3b 41 14 74 0d 49 69 c0 a8 00 00 00 42 c6 44 08 40 00 c3", "Reset temporary dismissals on target count changes"),
+        Point::keep(EXPLORER_FLEET, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "Find an explorer fleet by name in a province"),
+        Point::keep(0xe01888, "41 8b 8f 78 5c 00 00 85 c9 0f 84 fb 00 00 00 45 8b 87 b0 6d 00 00 45 85 c0 0f 84 eb 00 00 00 41 8b 87 68 24 00 00 ff c0 99 41 f7 f8 41 89 97 68 24 00 00 4d 8b af a0 6d 00 00 85 d2 74 10 83 ea 01 4d 8b 6d 28 75 f7", "Explorer names in cycle order").uses(&[EXPLORERS, 0x28]),
+        Point::keep(0xe018e4, "49 8b 87 68 5c 00 00 45 85 f6 74 09 83 e9 01 48 8b 40 10 75 f7 48 8b 18 49 8b d5 48 8b cb e8 39 bf bd ff", "Search explorer provinces").uses(&[PROVINCE_LIST + 0x37 * TARGET_STRIDE, 0x10]),
+        Point::keep(0xe01aae, "41 8b 8f 84 6d 00 00 85 c9 0f 84 d5 fe ff ff 41 8b 87 28 34 00 00 ff c0 99 f7 f9 41 89 97 28 34 00 00 48 63 c2 49 8b 97 78 6d 00 00 48 8b 14 c2 49 8b 4f 20 e8 a9 fc a2 ff", "Trade policy node cycle").uses(&[POLICY_NODES, POLICY_NODES + 12]),
+        Point::keep(0xe01e18, "41 8b 8f 9c 6d 00 00 85 c9 0f 84 6b fb ff ff 41 8b 87 58 3d 00 00 ff c0 99 f7 f9 41 89 97 58 3d 00 00 48 63 c2 49 8b 97 90 6d 00 00 48 8b 14 c2 49 8b 4f 20 e8 3f f9 a2 ff", "Idle merchant node cycle").uses(&[MERCHANT_NODES, MERCHANT_NODES + 12]),
         Point::keep(0xe005ff, "49 8b 82 40 57 00 00", "Province cycle list").uses(&[PROVINCE_LIST]),
         Point::keep(0xe007fd, "48 8b 9b 90 4c 00 00", "Diplomacy cycle list").uses(&[COUNTRY_LIST]),
         Point::keep(0xe01312, "49 8b 87 d0 6d 00 00 4d 8b 8f d8 6d 00 00", "Army cycle targets").uses(&[ARMY_TARGETS]),
@@ -494,6 +556,44 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_names_resolve_to_fleet_identities_in_display_order() {
+        use eu4_harmony_core_native::{
+            objects::campaign::classes,
+            test_image::{Image, Object},
+        };
+        extern "C" fn find(province: usize, name: usize) -> usize {
+            unsafe { *((province + *(name as *const u8) as usize) as *const usize) }
+        }
+        let image = Image::new();
+        let m = image.memory();
+        image.function(EXPLORER_FLEET.rva(), find as *const ());
+        let fleet = |id| Object::new(0x50).u64(0, m.at(classes::FLEET) as u64).u64(Unit::ID, id);
+        let province = Object::new(16).points_to(0, fleet(41)).points_to(8, fleet(42));
+        let names = Object::new(0x30).u8(0, 8).points_to(0x28, Object::new(0x30));
+        let base = Object::new(SIZE).points_to(EXPLORERS, names).list(PROVINCE_LIST + 0x37 * TARGET_STRIDE, vec![(province, false)]);
+        let world = World::from_addr(base.at()).unwrap();
+        let AlertAction::CycleUnits(ids) = action(m, world, base.at(), AlertSlotId(0x37)).unwrap() else { panic!() };
+        assert_eq!(ids.iter().map(|unit| unit.id).collect::<Vec<_>>(), [42, 41]);
+    }
+
+    #[test]
+    fn dynamic_trade_alerts_preserve_order_and_resolve_against_live_storage() {
+        use eu4_harmony_core_native::test_image::Object;
+        let m = &Memory { base: 0 };
+        let nodes = Object::new(3 * NODE_SIZE);
+        let data = Object::new(NODE_COUNT + 4).u64(NODES, nodes.at() as u64).i32(NODE_COUNT, 3);
+        let world = World::from_addr(data.at()).unwrap();
+        let array = Object::new(24).u64(0, (nodes.at() + 2 * NODE_SIZE) as u64).u64(8, nodes.at() as u64).u64(16, (nodes.at() + NODE_SIZE) as u64);
+        for (index, at) in [(0x4f, POLICY_NODES), (0x5d, MERCHANT_NODES)] {
+            let base = Object::new(SIZE).u64(at, array.at() as u64).i32(at + 12, 3);
+            assert_eq!(action(m, world, base.at(), AlertSlotId(index)).unwrap(), AlertAction::CycleTradeNodes(Box::new([TradeNodeId(2), TradeNodeId(1)])));
+        }
+        assert_eq!(TradeNodeId(2).resolve(m, world).unwrap(), Some(nodes.at() + 2 * NODE_SIZE));
+        data.set(NODE_COUNT, &2i32.to_le_bytes());
+        assert_eq!(TradeNodeId(2).resolve(m, world).unwrap(), None);
+    }
 
     #[test]
     fn only_standard_slots_fit_the_mask() {

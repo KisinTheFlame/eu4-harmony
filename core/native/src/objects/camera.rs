@@ -12,6 +12,9 @@ use eu4_harmony_core_macros::native_object;
 pub mod functions {
     use crate::points::GameFunction;
 
+    pub const LOOK_AT_PROVINCE: GameFunction<2> = GameFunction::at(0x80fe20);
+    /// Build a world-space ray from a view and normalized device coordinates, writing direction and origin.
+    pub const VIEW_RAY: GameFunction<4> = GameFunction::at(0x1581ff0);
     /// The map manager aims at the nearest wrapped copy of (x, z), retaining the height.
     pub const LOOK_AT_POSITION: GameFunction<3> = GameFunction::at(0x80fd70);
     /// Aim at (x, height, z), clamping to the map. A locked camera ignores the goal.
@@ -98,6 +101,8 @@ impl CameraViews {
 
 pub fn points() -> Vec<Point> {
     vec![
+        Point::keep(functions::VIEW_RAY, "48 89 5c 24 08 57 48 83 ec 60 48 8d 99 80 01 00 00", "camera view ray from screen point"),
+        Point::keep(functions::LOOK_AT_PROVINCE, "48 83 ec 38 83 7a 20 00 0f 8e a9 00 00 00 48 8b 42 28 4c 8b 89 00 12 00 00 8b 50 7c", "camera to a province"),
         Point::keep(functions::LOOK_AT_POSITION, "48 83 ec 38 4c 8b 91 00 12 00 00 44 8b ca 41 80 ba 78 07 00 00 00", "camera to a position")
             .uses(&[InGameIdler::CAMERA, Camera::WRAPS]),
         Point::keep(functions::LOOK_FROM, "80 b9 58 07 00 00 00 75 6b 8b 02 89 81 94 06 00 00", "camera goal").uses(&[Camera::LOCKED, Camera::GOAL_POSITION]),

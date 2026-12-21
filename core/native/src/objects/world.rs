@@ -203,6 +203,7 @@ native_object! {
 }
 
 impl InGameIdler {
+    pub const MULTIPLAYER: usize = 0x19f1;
     /// Selection controller flag that blocks the map camera.
     pub const SELECTION_ACTIVE: usize = 0x18;
     /// The application, as every idler keeps it.
@@ -457,6 +458,13 @@ native_object! {
         /// Nonzero when the game allows an observer with no country to run time.
         observer_runs_time: bool @ 0x74dc,
     }
+}
+
+/// Trade nodes are inline, indexed by their definitions. Zero is the empty node.
+pub mod trade_nodes {
+    pub const NODES: usize = 0x21b0;
+    pub const NODE_COUNT: usize = 0x21bc;
+    pub const NODE_SIZE: usize = 0x138;
 }
 
 impl World {

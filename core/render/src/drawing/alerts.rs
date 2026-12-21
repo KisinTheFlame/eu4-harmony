@@ -25,6 +25,7 @@ const SCOPE: usize = 0x38;
 const FLAGS: usize = 0x40;
 const POSITION: usize = 0x44;
 
+const OPEN_TRADE: GameFunction<2> = GameFunction::at(0x831790);
 const FIND: GameFunction<4> = GameFunction::at(0x154f650);
 const BANNER: &[u8] = b"alerticon_banner";
 struct ButtonList {
@@ -36,6 +37,7 @@ const BUTTONS: [ButtonList; 3] =
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(OPEN_TRADE, "48 89 74 24 20 57 48 83 ec 20 48 8b f9 48 8b f2", "Open a trade node from an alert"),
         SAVE.point(),
         CLOSE.point(),
         ACCEPT.point(),
@@ -73,8 +75,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1592e24, "e9 88 01 00 00", "Continue right button press"),
         Point::keep(0xe01721, "e8 ba 97 a2 ff 48 8b cf e8 52 69 a1 ff 48 85 db 74 2b 48 8b af 80 1b 00 00 48 8b d3 48 8d 4d 28 e8 4a f3 cc ff 84 c0 74 0c 48 8b d3 48 8d 4d 28 e8 da f1 cc ff 48 8b cd e8 82 b4 36 00 48 8b 93 e8 00 00 00 48 8b cf e8 b3 e6 a0 ff", "Select a fleet and move the camera").uses(&[0x1b80, 0x28]),
         Point::keep(0x82aee0, "48 89 5c 24 08 57 48 83 ec 20 48 8b d9 e8 ae", "Clear the previous unit selection"),
-        Point::keep(0xad0930, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "Append a selectable"),
-        Point::keep(0x116cbe0, "48 89 5c 24 08 57 48 83 ec 20 4c 8b 81 58 01", "Refresh the selected unit view"),
         Point::keep(0xf01870, "48 89 54 24 10 53 57 48 83 ec 58 48 8b f9 48", "Select a diplomacy target"),
         Point::keep(0x11c42e0, "40 53 48 83 ec 20 48 8b 41 20 48 8b d9 4c 8b", "Open a macrobuilder tab"),
         Point::keep(0x8153c9, "e8 92 04 5e 00", "Refresh alert banners"),
@@ -562,8 +562,12 @@ fn press(button: usize, right: bool) {
         return;
     }
     panels::outliner::press(button, right);
-    let binding = DISPLAY.with_borrow(|d| d.bindings.iter().find(|b| b.banner == Some(Banner(button))).map(|b| b.lifetime));
-    HELD.set(binding.and_then(|l| world_executor().capture_press(l)).map(|stamp| (stamp, right)));
+    HELD.set(capture(button).map(|stamp| (stamp, right)));
+}
+
+pub(super) fn capture(button: usize) -> Option<PressStamp> {
+    let binding = DISPLAY.with_borrow(|d| d.bindings.iter().find(|b| b.banner == Some(Banner(button))).map(|b| b.lifetime))?;
+    world_executor().capture_press(binding)
 }
 mid_hook! {
     PRESS_LEFT(ctx) -> Next = 0x1593c26 => {
@@ -592,6 +596,23 @@ fn release(m: &Memory, manager: usize, button: usize, right: bool) -> Option<Nav
     if right != pressed_right {
         return None;
     }
+    release_held(m, manager, button, right, stamp)
+}
+
+pub(super) fn gui_release(m: &Memory, idler: usize, button: usize, right: bool, stamp: PressStamp) -> Result<()> {
+    let manager = m.ptr(idler + InGameIdler::MESSAGE_ICON_HOLDER)?;
+    if let Some(request) = release_held(m, manager, button, right, stamp) {
+        if right {
+            // Only the GUI dismissal receiver is safe during a day.
+            m.call(RIGHT.original_addr(), &[manager, button])?;
+        } else {
+            dispatch(m, idler, request.stamp, request.action);
+        }
+    }
+    Ok(())
+}
+
+fn release_held(m: &Memory, manager: usize, button: usize, right: bool, stamp: PressStamp) -> Option<Navigation> {
     panels::with_interface_session(
         |p| {
             DISPLAY.with_borrow_mut(|d| {
@@ -623,6 +644,7 @@ fn release(m: &Memory, manager: usize, button: usize, right: bool) -> Option<Nav
 fn cycle(action: &AlertAction, cursor: usize) -> Option<AlertAction> {
     use AlertAction::*;
     match action {
+        CycleTradeNodes(ids) => ids.get(cursor % ids.len().max(1)).copied().map(OpenTradeNode),
         CycleCountries(tags) => tags.get(cursor % tags.len().max(1)).copied().map(Diplomacy),
         CycleProvinces(ids) => ids.get(cursor % ids.len().max(1)).copied().map(SelectProvince),
         CycleUnits(ids) => ids.get(cursor % ids.len().max(1)).copied().map(|id| CycleUnits(Box::new([id]))),
@@ -710,6 +732,12 @@ fn navigate(m: &Memory, idler: usize, request: Navigation) -> game::GResult<()> 
         return Ok(());
     }
     match request.action {
+        AlertAction::OpenTradeNode(id) => {
+            let world = game::world_context_any(m)?;
+            if let Some(node) = id.resolve(m, world.world)? {
+                OPEN_TRADE.call(m, [idler, node])?;
+            }
+        }
         AlertAction::Window(slot) => {
             // Only receivers that need no cycling list in the live manager.
             if !matches!(
@@ -777,8 +805,8 @@ fn navigate(m: &Memory, idler: usize, request: Navigation) -> game::GResult<()> 
                 GameFunction::at(0x82aee0).call(m, [idler])?;
                 CLOSE.target().call(m, [idler])?;
                 if ACCEPT.target().call(m, [view + 0x28, unit.addr()])? as u8 != 0 {
-                    GameFunction::at(0xad0930).call(m, [view + 0x28, unit.addr()])?;
-                    GameFunction::at(0x116cbe0).call(m, [view])?;
+                    super::interaction::ADD.call(m, [view + 0x28, unit.addr()])?;
+                    super::interaction::REFRESH.call(m, [view])?;
                     CENTER.target().call(m, [idler, location.addr()])?;
                 }
                 break;
