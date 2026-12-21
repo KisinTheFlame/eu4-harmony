@@ -102,7 +102,7 @@ fn live_root(m: &Memory, page: usize) -> Result<usize> {
 }
 
 fn observe_preview(call: &Call, sample: impl FnOnce(&Memory, usize, PublicationRoot) -> Result<EconomyPricingAction>) {
-    if speed_up::game_path(&SPEED_UP) || sliders::applying_writeback() || is_reconciling_l1_navigation() || call.faulted() {
+    if !super::uses_ordered_inputs() || sliders::applying_writeback() || is_reconciling_l1_navigation() || call.faulted() {
         return;
     }
     let m = call.memory();
@@ -138,7 +138,7 @@ fn updating_balance(call: &mut Call) {
 }
 
 pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> {
-    if speed_up::game_path(&SPEED_UP) || lease.is_revoked() {
+    if !super::uses_ordered_inputs() || lease.is_revoked() {
         return Ok(());
     }
     let Some(snapshot) = lease.player().war_taxes.as_ref() else { return Ok(()) };
@@ -190,7 +190,7 @@ pub(super) fn project(m: &Memory, page: usize, root: usize, snapshot: &WarTaxesS
 mid_hook! {
     ROW_WAR_TAXES_HOOK(ctx) -> Native = ROW_WAR_TAXES_NATIVE, Skip = ROW_WAR_TAXES_SKIP => {
         let m = eu4_harmony_core_native::hooked_memory();
-        if speed_up::game_path(&SPEED_UP) {
+        if !super::uses_ordered_inputs() {
             ctx.rcx = ctx.r13;
             ctx.rax = NATIVE_READ_COUNTRY_WAR_TAXES.call(&m, [ctx.r13]).unwrap_or(0);
             return Exit::Native;
@@ -217,7 +217,7 @@ mid_hook! {
 }
 
 fn balance_needs_rows(m: &Memory, page: usize, country: usize) -> bool {
-    let inverse = if speed_up::game_path(&SPEED_UP) {
+    let inverse = if !super::uses_ordered_inputs() {
         u8::from(m.u8(country + Country::WAR_TAXES).unwrap_or(0) == 0)
     } else {
         let _pass = GuiPassGuard::enter(m, None);

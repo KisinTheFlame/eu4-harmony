@@ -7,7 +7,6 @@
 
 use super::{war_taxes_order, BoundAction};
 use crate::drawing::{
-    self,
     panels::{self, HostWindowId},
     publication::{world_executor, BindingLifetime, PressStamp, SessionId, SpriteFrame, ViewerSerial, WarTaxesSnapshot, WorldIncarnation},
 };
@@ -21,7 +20,6 @@ use eu4_harmony_core_native::{
         gui::{button, classes, element, window},
     },
     points::{GameFunction, Point},
-    speed_up,
 };
 use std::{cell::RefCell, sync::Mutex};
 
@@ -153,7 +151,7 @@ fn toggle(m: &Memory, page: usize) -> Result<()> {
 
 eu4_harmony_core_native::replace_hook! {
     TOGGLE_WAR_TAXES(ctx) => {
-        if speed_up::game_path(&drawing::SPEED_UP) {
+        if !panels::uses_ordered_inputs() {
             return Replace::Original;
         }
         let m = hooked_memory();

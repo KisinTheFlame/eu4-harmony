@@ -312,36 +312,17 @@ fn pending_removal_retires_claims_even_without_drawing_hooks() {
 #[test]
 fn queued_answers_claim_before_untracked_clicks_and_timeouts() {
     use crate::drawing::publication::{
-        EventNumber, EventOptionIndex, Executor, ExplicitAccess, InputPayload, InputSerial, OrderedCommand, OrderedInput, OrderedInputReport, SessionId,
+        EventNumber, EventOptionIndex, ExplicitAccess, InputPayload, InputSerial, OrderedCommand, OrderedInput, OrderedInputReport, SessionId,
         SimulationCompletion, TicketDelivery, Viewer,
     };
     use eu4_harmony_core_world::commands::set_before_untracked_post;
 
-    thread_local! {
-        static BUS: Executor = const { Executor::new() };
-    }
     let _guard = crate::drawing::panels::test_publication_lock();
     let game = Game::new();
     let world = World::from_addr(game.world.at()).unwrap();
-    set_before_untracked_post(|m| {
-        BUS.with(|bus| {
-            bus.flush_normal_inputs(|prefix| {
-                let [input] = prefix.inputs.as_slice() else { panic!("expected one answer") };
-                let InputPayload::Command { command: OrderedCommand::SelectEventOption { actor, pending_id, option, .. }, .. } = input.payload else {
-                    panic!("expected a queued event answer");
-                };
-                assert_eq!(option, EventOptionIndex(0));
-                assert!(!bus.ordered_inputs_drained());
-                EventClaim::reserve(World::current(m).unwrap().unwrap(), actor, pending_id).expect("ordered answer must claim first").posted();
-                SimulationCompletion {
-                    input_reports: vec![OrderedInputReport::CommandPosted { ticket: input.ticket, postponements: 0, settled: None }],
-                    build: prefix.build,
-                    ..Default::default()
-                }
-            })
-        })
-    });
-    BUS.with(|bus| {
+    set_before_untracked_post(crate::drawing::sim_loop::test_ready_for_post);
+    {
+        let bus = crate::drawing::publication::world_executor();
         let ctx = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(PLAYER))).unwrap();
         for id in [11, 12] {
             let window = game.window(id);
@@ -357,12 +338,25 @@ fn queued_answers_claim_before_untracked_clicks_and_timeouts() {
                     assert!(!lookup(window.at(), 500).unwrap().send(game.m, || {}).unwrap());
                 }
             };
-            // Without a normal lease the prefix cannot run. Leave the window available.
+            // The main thread must leave the question available for simulation.
             later();
             assert_eq!(bus.ticket_status(ticket).unwrap().delivery, TicketDelivery::Queued);
             assert!(EventClaim::reserve(world, Tag(PLAYER), pending_id).is_some());
             assert_eq!(game.m.u8(window.at() + EventWindow::OPEN).unwrap(), 1);
-            let ExplicitAccess::Normal { lease: _lease, .. } = bus.acquire_normal() else { panic!("expected normal access") };
+            assert!(matches!(bus.acquire_normal(), ExplicitAccess::Display));
+            let dispatch = bus.receive_simulation().unwrap();
+            let crate::drawing::publication::SimulationWork::OrderedInputs(prefix) = dispatch.work else { panic!() };
+            assert_eq!(prefix.inputs[0].ticket, ticket);
+            assert!(!bus.ordered_inputs_drained());
+            EventClaim::reserve(world, Tag(PLAYER), pending_id).unwrap().posted();
+            bus.complete_simulation(
+                dispatch.token,
+                SimulationCompletion {
+                    input_reports: vec![OrderedInputReport::CommandPosted { ticket, postponements: 0, settled: None }],
+                    build: prefix.build,
+                    ..Default::default()
+                },
+            );
             later();
             assert_eq!(bus.ticket_status(ticket).unwrap().delivery, TicketDelivery::Posted { postponed_count: 0 });
             assert!(EventClaim::reserve(world, Tag(PLAYER), pending_id).is_none());
@@ -370,7 +364,7 @@ fn queued_answers_claim_before_untracked_clicks_and_timeouts() {
             retire_event(world, pending_id);
             forget(window.at());
         }
-    });
+    }
 }
 
 #[test]

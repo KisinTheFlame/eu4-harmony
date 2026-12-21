@@ -82,7 +82,7 @@ fn button_visible_and_eligible(m: &Memory, owner: usize, check_visible: bool, re
     if require_left && m.u8(owner + LEFT)? == 0 {
         return Ok(false);
     }
-    if !eu4_harmony_core_native::speed_up::game_path(&eu4_harmony_core_render::drawing::SPEED_UP) {
+    if panels::uses_ordered_inputs() {
         if let Some(bound) = panels::bound_scripted_control(DisplayedObjectId::from_addr(owner)) {
             if !bound.visible || !bound.eligible {
                 return Ok(false);
@@ -187,7 +187,7 @@ eu4_harmony_core_native::replace_hook! {
     DISPATCH(ctx) => {
         let m = eu4_harmony_core_native::hooked_memory();
         crate::native_gui::button_input(&m, ctx.rcx, ctx.rdx);
-        if eu4_harmony_core_native::speed_up::game_path(&eu4_harmony_core_render::drawing::SPEED_UP) {
+        if !panels::uses_ordered_inputs() {
             return Replace::Original;
         }
         let _pass = GuiPassGuard::enter(&m, None);

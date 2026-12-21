@@ -21,7 +21,7 @@
 use super::types::{
     BindingEpoch, BindingLifetime, CommandReceipt, HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedCommand, OrderedInput,
     PublicationEvent, PublicationRoot, ReceiptTransition, ResolvedHoverEvent, SubmitRefusal, Ticket, TicketDelivery, TicketOutcome, TicketStatus, WorldContext,
-    MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_RECENT_INPUT_SERIALS, MAX_TRACKED_TICKETS,
+    MAX_EXTRA_EVENTS_PER_INPUT, MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_RECENT_INPUT_SERIALS, MAX_TRACKED_TICKETS,
 };
 use std::collections::VecDeque;
 
@@ -29,6 +29,9 @@ use std::collections::VecDeque;
 /// prefix batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DispatchedInput {
+    pub admission_order: u64,
+    /// All inputs admitted together share the first ticket's number.
+    pub submission_group: u64,
     pub ticket: Ticket,
     pub serial: InputSerial,
     pub payload: InputPayload,
@@ -44,6 +47,8 @@ impl DispatchedInput {
     pub const fn batch_extra_event_slots(&self) -> usize {
         match &self.payload {
             // 1 `Posted` receipt slot (terminal `Settled` slot is already held by the ticket).
+            // A confirmation can post cancellations AND ask about transport.
+            InputPayload::Command { command: OrderedCommand::ConfirmMissionCancelMove(_), .. } => MAX_EXTRA_EVENTS_PER_INPUT,
             InputPayload::Command { .. } => 1,
             // 1 `HoverResolved` event slot when display is still active.
             InputPayload::HoverScript(_) => {
@@ -61,6 +66,9 @@ impl DispatchedInput {
 
 #[derive(Clone, Debug)]
 struct QueuedInput {
+    admission_order: u64,
+    submission_group: u64,
+    keep_together: bool,
     ticket: Ticket,
     input: OrderedInput,
     display_obsolete: bool,
@@ -69,6 +77,8 @@ struct QueuedInput {
 impl QueuedInput {
     const fn batch_extra_event_slots(&self) -> usize {
         match &self.input.payload {
+            // A confirmation can post cancellations AND ask about transport.
+            InputPayload::Command { command: OrderedCommand::ConfirmMissionCancelMove(_), .. } => MAX_EXTRA_EVENTS_PER_INPUT,
             InputPayload::Command { .. } => 1,
             InputPayload::HoverScript(_) => {
                 if self.display_obsolete {
@@ -102,6 +112,7 @@ pub(crate) struct SettledTicket {
 }
 
 pub(crate) struct HeadRequirements {
+    count: usize,
     pub extra_events: usize,
     pub needs_unpinned_pickup: bool,
 }
@@ -281,13 +292,28 @@ impl OrderedInputQueue {
         self.pending.len()
     }
 
-    /// Peeks the extra batch capacity requirements of the head item in FIFO
-    /// order so a blocked prefix holds back dependent work without taking the world.
+    pub fn count_through(&self, cutoff: u64) -> usize {
+        self.pending.partition_point(|item| item.admission_order <= cutoff)
+    }
+
+    pub fn head_admission_order(&self) -> Option<u64> {
+        self.pending.front().map(|item| item.admission_order)
+    }
+
+    /// An entire movement submission must fit, including any live hover
+    /// that needs a matching publication. Other inputs may run individually.
     pub fn head_requirements(&self) -> Option<HeadRequirements> {
         let head = self.pending.front()?;
-        let extra_events = head.batch_extra_event_slots();
-        let needs_unpinned_pickup = head.input.payload.may_pin_hover_root() && !head.display_obsolete;
-        Some(HeadRequirements { extra_events, needs_unpinned_pickup })
+        let mut requirements = HeadRequirements { count: 0, extra_events: 0, needs_unpinned_pickup: false };
+        for item in self.pending.iter().take_while(|item| item.submission_group == head.submission_group) {
+            requirements.count += 1;
+            requirements.extra_events += item.batch_extra_event_slots();
+            requirements.needs_unpinned_pickup |= item.input.payload.may_pin_hover_root() && !item.display_obsolete;
+            if !head.keep_together {
+                break;
+            }
+        }
+        Some(requirements)
     }
 
     /// Atomically validates and admits `inputs` in FIFO order (all-or-nothing),
@@ -295,6 +321,7 @@ impl OrderedInputQueue {
     pub fn admit_batch(
         &mut self,
         inputs: Vec<OrderedInput>,
+        next_admission_order: &mut u64,
         context: Option<&WorldContext>,
         binding_epoch: BindingEpoch,
         ledger: &mut TicketLedger,
@@ -318,6 +345,11 @@ impl OrderedInputQueue {
                 }
                 InputPayload::Command { command: OrderedCommand::CustomButton(click), .. } => {
                     click.button_name.validate().map_err(|_| SubmitRefusal::InvalidName)?;
+                }
+                InputPayload::Command { command: OrderedCommand::ConfirmMissionCancelMove(confirm), .. }
+                    if confirm.armies.len() > eu4_harmony_core_world::commands::movement::MAX_GROUP =>
+                {
+                    return Err(SubmitRefusal::Full);
                 }
                 InputPayload::HoverScript(hover) if !hover.scope.valid_name() || !hover.hit.valid_names() => return Err(SubmitRefusal::InvalidName),
                 _ => {}
@@ -355,14 +387,33 @@ impl OrderedInputQueue {
             return Err(SubmitRefusal::Full);
         }
 
+        let keep_together = inputs.iter().any(|input| {
+            matches!(
+                input.payload,
+                InputPayload::Command {
+                    command: OrderedCommand::ConfirmMissionCancelMove(_) | OrderedCommand::CancelUnitMission { .. } | OrderedCommand::MoveUnits { .. },
+                    ..
+                }
+            )
+        });
         let mut tickets = Vec::with_capacity(count);
+        let mut first_ticket = None;
         for input in inputs {
             let ticket = ledger.issue_with_terminal_slot(input.serial);
             if self.recent_serials.len() >= MAX_RECENT_INPUT_SERIALS {
                 self.recent_serials.pop_front();
             }
             self.recent_serials.push_back(input.serial);
-            self.pending.push_back(QueuedInput { ticket, input, display_obsolete: false });
+            let submission_group = *first_ticket.get_or_insert(ticket.get());
+            *next_admission_order += 1;
+            self.pending.push_back(QueuedInput {
+                admission_order: *next_admission_order,
+                submission_group,
+                keep_together,
+                ticket,
+                input,
+                display_obsolete: false,
+            });
             tickets.push(ticket);
         }
         Ok(tickets)
@@ -376,7 +427,7 @@ impl OrderedInputQueue {
         writeback_budget: usize,
         pickup_pinned: bool,
         ledger: &mut TicketLedger,
-        max_items: usize,
+        remaining_at_entry: usize,
     ) -> Option<DispatchedPrefix> {
         if self.pending.is_empty() || available_event_slots < writeback_budget {
             return None;
@@ -385,30 +436,33 @@ impl OrderedInputQueue {
         let mut batch = Vec::new();
         let mut extra_events = 0usize;
 
-        while batch.len() < MAX_INPUT_BATCH_PREFIX.min(max_items) {
-            let Some(front) = self.pending.front() else {
-                break;
-            };
-            let needed_extra = front.batch_extra_event_slots();
-            let needs_hover_pin = front.input.payload.may_pin_hover_root() && !front.display_obsolete;
-            if pickup_pinned && needs_hover_pin {
+        let max_items = MAX_INPUT_BATCH_PREFIX.min(remaining_at_entry);
+        while batch.len() < max_items {
+            let Some(HeadRequirements { count, extra_events: needed_extra, needs_unpinned_pickup }) = self.head_requirements() else { break };
+            if pickup_pinned && needs_unpinned_pickup {
                 break;
             }
-            if extra_events.saturating_add(needed_extra) > max_extra {
+            // Only the first submission may exceed the usual prefix.
+            let limit = if batch.is_empty() { remaining_at_entry } else { max_items };
+            if batch.len() + count > limit || extra_events + needed_extra > max_extra {
                 break;
             }
-            let item = self.pending.pop_front().expect("checked front");
             extra_events += needed_extra;
-            ledger.mark_dispatched(item.ticket);
-            if let InputPayload::HoverScript(hover) = &item.input.payload {
-                self.in_flight_hovers.push((hover.target, hover.binding, false));
+            for _ in 0..count {
+                let item = self.pending.pop_front().expect("checked front");
+                ledger.mark_dispatched(item.ticket);
+                if let InputPayload::HoverScript(hover) = &item.input.payload {
+                    self.in_flight_hovers.push((hover.target, hover.binding, false));
+                }
+                batch.push(DispatchedInput {
+                    admission_order: item.admission_order,
+                    submission_group: item.submission_group,
+                    ticket: item.ticket,
+                    serial: item.input.serial,
+                    payload: item.input.payload,
+                    display_obsolete: item.display_obsolete,
+                });
             }
-            batch.push(DispatchedInput {
-                ticket: item.ticket,
-                serial: item.input.serial,
-                payload: item.input.payload,
-                display_obsolete: item.display_obsolete,
-            });
         }
 
         if batch.is_empty() {
@@ -459,6 +513,7 @@ impl OrderedInputQueue {
 
 #[derive(Clone, Debug)]
 struct UnacknowledgedBatch {
+    variable_bytes: usize,
     ack_id: u64,
     slot_count: usize,
     hover_event_ids: Vec<u64>,
@@ -535,6 +590,7 @@ impl Drop for EventBatch<'_> {
 /// Bounded FIFO output event queue that never evicts unread results or loses
 /// pre-reserved terminal receipts.
 pub(crate) struct OutputEventQueue {
+    variable_bytes: usize,
     epoch: BindingEpoch,
     next_event_id: u64,
     next_ack_id: u64,
@@ -554,6 +610,7 @@ impl OutputEventQueue {
             unread: VecDeque::new(),
             unacknowledged: Vec::new(),
             unacknowledged_slots: 0,
+            variable_bytes: 0,
             reserved_in_flight: 0,
             reserved_ticket_terminals: 0,
         }
@@ -561,6 +618,11 @@ impl OutputEventQueue {
 
     pub fn has_unread(&self) -> bool {
         !self.unread.is_empty()
+    }
+
+    /// Includes batches held by the interface until their acknowledgment.
+    pub fn variable_bytes(&self) -> usize {
+        self.variable_bytes
     }
 
     pub fn unread_len(&self) -> usize {
@@ -618,6 +680,7 @@ impl OutputEventQueue {
         self.reserved_in_flight = self.reserved_in_flight.saturating_sub(1);
         self.next_event_id = self.next_event_id.saturating_add(1);
         let id = self.next_event_id;
+        self.variable_bytes += event.variable_bytes();
         self.unread.push_back((id, event));
         id
     }
@@ -649,17 +712,19 @@ impl OutputEventQueue {
         let slot_count = self.unread.len();
         let mut events = Vec::with_capacity(slot_count);
         let mut hover_event_ids = Vec::new();
+        let mut variable_bytes = 0;
         while let Some((id, ev)) = self.unread.pop_front() {
             if matches!(ev, PublicationEvent::HoverResolved(_)) {
                 hover_event_ids.push(id);
             }
+            variable_bytes += ev.variable_bytes();
             events.push(ev);
         }
         self.next_ack_id = self.next_ack_id.saturating_add(1);
         let ack_id = self.next_ack_id;
         let epoch = self.epoch;
         self.unacknowledged_slots += slot_count;
-        self.unacknowledged.push(UnacknowledgedBatch { ack_id, slot_count, hover_event_ids });
+        self.unacknowledged.push(UnacknowledgedBatch { ack_id, slot_count, variable_bytes, hover_event_ids });
         EventBatch::new(executor, events, Some(EventAck { ack_id, epoch }))
     }
 
@@ -671,30 +736,34 @@ impl OutputEventQueue {
         }
         let pos = self.unacknowledged.iter().position(|b| b.ack_id == ack.ack_id)?;
         let record = self.unacknowledged.remove(pos);
+        self.variable_bytes -= record.variable_bytes;
         self.unacknowledged_slots = self.unacknowledged_slots.saturating_sub(record.slot_count);
         Some(record.hover_event_ids)
     }
 
-    /// Removes unread obsolete hover display results for `target`.
+    fn discard_hovers(&mut self, discard: impl Fn(&ResolvedHoverEvent) -> bool) -> usize {
+        let before = self.unread.len();
+        self.unread.retain(|(_, ev)| {
+            if matches!(ev, PublicationEvent::HoverResolved(h) if discard(h)) {
+                self.variable_bytes -= ev.variable_bytes();
+                return false;
+            }
+            true
+        });
+        before - self.unread.len()
+    }
+
     pub fn discard_hover_target(&mut self, target: HoverTargetId) -> usize {
-        let before = self.unread.len();
-        self.unread.retain(|(_, ev)| !matches!(ev, PublicationEvent::HoverResolved(h) if h.target == target));
-        before - self.unread.len()
+        self.discard_hovers(|h| h.target == target)
     }
 
-    /// Removes unread obsolete hover display results for `binding`.
     pub fn discard_hover_binding(&mut self, binding: BindingLifetime) -> usize {
-        let before = self.unread.len();
-        self.unread.retain(|(_, ev)| !matches!(ev, PublicationEvent::HoverResolved(h) if h.binding == binding));
-        before - self.unread.len()
+        self.discard_hovers(|h| h.binding == binding)
     }
 
-    /// Removes all unread hover display results on a viewer switch while
-    /// preserving unread receipts and writebacks of same-world posted commands.
+    /// Preserve unread receipts and writebacks on a viewer switch.
     pub fn discard_all_hovers(&mut self) -> usize {
-        let before = self.unread.len();
-        self.unread.retain(|(_, ev)| !matches!(ev, PublicationEvent::HoverResolved(_)));
-        before - self.unread.len()
+        self.discard_hovers(|_| true)
     }
 
     pub fn revoke_and_release(&mut self, next_epoch: BindingEpoch) {
@@ -702,6 +771,7 @@ impl OutputEventQueue {
         self.unread = VecDeque::new();
         self.unacknowledged = Vec::new();
         self.unacknowledged_slots = 0;
+        self.variable_bytes = 0;
         self.reserved_in_flight = 0;
         self.reserved_ticket_terminals = 0;
     }

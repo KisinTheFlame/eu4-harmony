@@ -43,7 +43,7 @@ pub mod resources;
 mod routes;
 mod schedule;
 mod sim_loop;
-pub use sim_loop::{flush_before_untracked_session_post, on_country_in_view_changed};
+pub use sim_loop::{defer_untracked_local_post, intercept_perform_action, on_country_in_view_changed, ready_for_untracked_session_post};
 mod slides;
 mod snapshot;
 mod staged;
@@ -107,6 +107,9 @@ pub const SPEED_UP: SpeedUp = SpeedUp::new("drawing-thread", "frames", super::dr
 const INGAME_FRAME_SLOT: usize = 0x20;
 type InGameFrame = unsafe extern "C" fn(usize, u8);
 static ORIGINAL_INGAME_FRAME: AtomicUsize = AtomicUsize::new(0);
+
+const TIME_STEP: GameFunction<2> = GameFunction::at(0x757ad0);
+type TimeStep = unsafe extern "C" fn(usize, f32);
 
 /// `CSession::Update` (`0x14ca360`): drains and executes queued session
 /// commands, including `DailyTick` -> `CWorld::DailyUpdate`.
@@ -273,6 +276,7 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::method(MAP_MANAGER, INGAME_FRAME_SLOT, INGAME_FRAME, "in-game idler frame")
             .redirected(ingame_frame_hook as *const () as usize, &ORIGINAL_INGAME_FRAME),
+        Point::keep(TIME_STEP, "40 55 48 83 ec 50 80 b9 10 1e 00 00 00", "advance the frame time and post a day"),
         Point::keep(SESSION_UPDATE, "48 89 5c 24 08 48 89 74 24 18 48 89 7c 24 20 55", "session update"),
         Point::observe(IN_GAME_INPUT, IN_GAME_INPUT_BYTES, "verify projected input before native dispatch", 1, Some(recheck_input), None),
         Point::keep(0x813fae, "49 8b 8d 30 03 00 00 e8 56 b8 9f ff", "the in-game frame updates its own application's session")
@@ -297,10 +301,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(
             0x815306,
             "f3 41 0f 10 8d 10 03 00 00 49 8b cf e8 b9 27 f4 ff",
-            "flush queued ordered inputs before the in-game time step",
+            "wait for ordered inputs before the in-game time step",
             &BEFORE_TIME_STEP_HOOK,
         )
         .uses(&[IDLER_FRAME_INTERVAL]),
+        Point::keep(0x815317, "49 8b 9d 68 05 00 00", "load frame state after time step"),
         Point::keep(0x81501b, "41 80 bd 07 16 00 00 00", "in-game input enabled after drawing").uses(&[IDLER_INPUT_ENABLED]),
         Point::keep(0x109e7a1, "8b 43 50 85 c0 75 3d 8b 43 18 83 f8 04", "camera input event kind and wheel subtype").uses(&[EVENT_KIND, EVENT_SUBTYPE]),
         Point::keep(
@@ -643,6 +648,11 @@ pub fn main_owns_presentation() -> bool {
     on_main() && (!drawing_on() || main_holds())
 }
 
+static IN_MULTIPLAYER_SESSION: AtomicBool = AtomicBool::new(false);
+fn in_multiplayer_session() -> bool {
+    IN_MULTIPLAYER_SESSION.load(Ordering::Acquire)
+}
+
 fn drawing_on() -> bool {
     PACING.is_running()
 }
@@ -778,6 +788,32 @@ fn native_autosave() {
     unsafe { save() };
 }
 
+thread_local! {
+    static IN_SESSION_EXECUTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn in_session_execution() -> bool {
+    IN_SESSION_EXECUTION.get()
+}
+
+fn with_session_execution(run: impl FnOnce()) {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IN_SESSION_EXECUTION.set(self.0);
+        }
+    }
+    let _restore = Restore(IN_SESSION_EXECUTION.replace(true));
+    run();
+}
+
+fn execute_session(m: &Memory, session: usize) {
+    with_session_execution(|| unsafe {
+        let update: SessionUpdate = std::mem::transmute(m.at(SESSION_UPDATE.rva()));
+        update(session);
+    });
+}
+
 /// Execute one native session batch under exclusive world ownership.
 /// Match the callback and random flag of the in-game frame.
 fn run_session_update(m: &Memory, batch: Session) {
@@ -794,10 +830,7 @@ fn run_session_update(m: &Memory, batch: Session) {
     let _ = m.write(session + SESSION_CALLBACK_CTX, &world.to_le_bytes());
     let _ = m.write(session + SESSION_CALLBACK_FN, &callback.to_le_bytes());
 
-    unsafe {
-        let update: SessionUpdate = std::mem::transmute(m.at(SESSION_UPDATE.rva()));
-        update(session);
-    }
+    execute_session(m, session);
 
     if m.ptr(m.at(WORLD)).unwrap_or(0) != 0 {
         let zero = 0usize.to_le_bytes();
@@ -880,29 +913,45 @@ fn should_offload_local_autosave(m: &Memory, idler: usize) -> bool {
 // (including the one at ironman exit) alone. The caller ignores the result
 // and still restores the callback and random flag before its graphics tail.
 mid_hook! {
-    FRAME_SESSION(ctx) -> Update = 0x20f872, Resume = 0x20f877 => {
-        ctx.rcx = unsafe { *((ctx.rdi + APP_SESSION) as *const usize) };
-        if on_main() && TURN.with(|turn| turn.resume_session(ctx.rcx)) {
-            Exit::Resume
-        } else {
-            Exit::Update
+    FRAME_SESSION(ctx) -> Resume = 0x20f877 => {
+        let session = unsafe { *((ctx.rdi + APP_SESSION) as *const usize) };
+        let already_ran = on_main() && TURN.with(|turn| turn.resume_session(session));
+        // Replay can admit an input before the native frame reaches its session call.
+        let waiting = on_main() && panels::uses_ordered_inputs()
+            && WORLD_EXECUTOR.active_normal_lease_id().is_some() && WORLD_EXECUTOR.has_pending_ordered_or_deferred_session();
+        if !already_ran && !waiting {
+            execute_session(&eu4_harmony_core_native::hooked_memory(), session);
         }
+        Exit::Resume
     }
 }
 
-mid_hook! {
-    BEFORE_TIME_STEP_HOOK(ctx) -> Run = 0x81530f, Skip = 0x815317 => {
-        let m = eu4_harmony_core_native::hooked_memory();
-        if on_main() && drawing_on() && WORLD_EXECUTOR.active_normal_lease_id().is_some() {
-            sim_loop::flush_ordered_inputs_under_normal(&m);
-            // A pinned hover or full output queue can hold up the prefix.
-            // Do not let a new day pass any still-admitted input.
-            if WORLD_EXECUTOR.pending_input_count() != 0 || game_paused(&m, ctx.r13) == Some(true) || WORLD_EXECUTOR.pause_snapshot().is_paused() {
-                return Exit::Skip;
-            }
+fn defer_frame_interval(m: &Memory, idler: usize, world: usize, seconds: f32) -> bool {
+    if game_paused(m, idler) == Some(true) || WORLD_EXECUTOR.pause_snapshot().is_paused() {
+        return true;
+    }
+    if WORLD_EXECUTOR.has_pending_ordered_or_deferred_session() {
+        if let Some(session) = single_player_session(m, idler) {
+            WORLD_EXECUTOR.defer_time_step(Session { world, ..session }, seconds);
+            return true;
         }
-        ctx.set_xmm_f32(1, f32::from_bits(m.u32(ctx.r13 + IDLER_FRAME_INTERVAL).unwrap_or(0)));
-        Exit::Run
+    }
+    false
+}
+
+mid_hook! {
+    BEFORE_TIME_STEP_HOOK(ctx) -> Resume = 0x815317 => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        let seconds = f32::from_bits(m.u32(ctx.r13 + IDLER_FRAME_INTERVAL).unwrap_or(0));
+        if on_main() && panels::uses_ordered_inputs() && WORLD_EXECUTOR.active_normal_lease_id().is_some()
+            && defer_frame_interval(&m, ctx.r13, ctx.r15, seconds) {
+            return Exit::Resume;
+        }
+        with_session_execution(|| unsafe {
+            let step: TimeStep = std::mem::transmute(m.at(TIME_STEP.rva()));
+            step(ctx.r15, seconds);
+        });
+        Exit::Resume
     }
 }
 
@@ -1071,9 +1120,6 @@ impl FrameHost for LiveHost<'_> {
 
     fn enter_session(&mut self, idler: usize) {
         sim_loop::enter_session(self.m, idler);
-    }
-    fn flush_inputs(&mut self) {
-        sim_loop::flush_ordered_inputs_under_normal(self.m);
     }
     fn finish_native_update(&mut self) {
         let advanced = eu4_harmony_core_world::commands::executed_commands_seq() != self.executed_before_frame;
@@ -1341,6 +1387,15 @@ impl FrameHost for LiveHost<'_> {
         same_live_world(self.m, idler, world_before)
     }
 
+    fn has_pending_ordered_or_deferred_session(&self) -> bool {
+        WORLD_EXECUTOR.has_pending_ordered_or_deferred_session()
+    }
+    fn request_unpaused_session_after_ordered(&mut self, session: Session) {
+        WORLD_EXECUTOR.request_unpaused_session_after_ordered(session);
+    }
+    fn request_paused_commands_after_ordered(&mut self, session: Session) {
+        WORLD_EXECUTOR.request_paused_commands_after_ordered(session);
+    }
     fn session_has_pending_commands(&self, session: usize) -> bool {
         GameSession::from_addr(session).is_some_and(|s| eu4_harmony_core_world::commands::session_has_pending_commands(self.m, s))
     }
@@ -1989,6 +2044,7 @@ mod tests {
     pub(super) fn declared() -> Vec<super::Point> {
         let mut declared = eu4_harmony_core_native::objects::points();
         declared.extend(eu4_harmony_core_world::points());
+        declared.extend(eu4_harmony_core_native::game_heap::points());
         declared.extend(super::frame_pacing_points());
         declared.extend(eu4_harmony_core_text::unicode::points());
         declared.extend((super::SPEED_UP.points)());

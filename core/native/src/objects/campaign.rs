@@ -41,6 +41,7 @@ pub mod globals {
 
 /// Classes, by vtable RVA.
 pub mod classes {
+    pub const PROVINCE_ARRAY: usize = 0x1c3a638;
     pub const ARMY: usize = 0x1c42540;
     pub const FLEET: usize = 0x1cca7e0;
     pub const MAP_MANAGER: usize = 0x1cb8460;
@@ -179,7 +180,7 @@ pub mod tag {
 }
 
 /// Country tag as stored by the game (see [`tag`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Tag(pub u64);
 impl Tag {
     pub fn index(self) -> i16 {

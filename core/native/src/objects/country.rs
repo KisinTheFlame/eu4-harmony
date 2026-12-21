@@ -350,6 +350,8 @@ native_object! {
 native_object! {
     /// An army or fleet (`CUnit`).
     pub struct Unit {
+        /// CSelectable removal flag checked before the selection accepts an object.
+        removed: bool @ 0x08,
         /// Embedded ID holder registered in the game's ID lookup table.
         addr id_holder @ 0x10,
         /// Persistent unit ID (`u64`).

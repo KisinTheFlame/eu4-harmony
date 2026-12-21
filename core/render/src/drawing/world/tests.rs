@@ -8,8 +8,9 @@ use crate::drawing::publication::{
     ReceiptTransition, ResolvedDemand, ResolvedHoverEvent, RuleAnswer, ScriptedButtonAppearance, ScriptedButtonEval, ScriptedChildWindowEval,
     ScriptedChildWindowSpec, ScriptedControlName, ScriptedControlRef, ScriptedHostScope, ScriptedIconEval, ScriptedNameError, ScriptedProvince,
     ScriptedTextBoxEval, ScriptedWindowTreeEval, ScriptedWindowTreeSpec, SelectionTarget, SessionDate, ShieldVisual, SpriteFrame, TargetRelationsSnapshot,
-    TicketDelivery, WarTaxesSnapshot, WritebackKind, MAX_CONTENT_KEY_BYTES, MAX_DEMAND_ENTRIES, MAX_GAME_TEXT_BYTES, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS,
-    MAX_PUBLICATION_SLOTS, MAX_PUBLICATION_VARIABLE_BYTES, MAX_SCRIPTED_GUI_CONTROLS, MAX_SCRIPTED_GUI_DEPTH, MAX_TASK_WRITEBACKS, MAX_TRACKED_TICKETS,
+    TicketDelivery, WarTaxesSnapshot, WritebackKind, MAX_CONTENT_KEY_BYTES, MAX_DEMAND_ENTRIES, MAX_GAME_TEXT_BYTES, MAX_INPUT_BATCH_PREFIX,
+    MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_PUBLICATION_SLOTS, MAX_PUBLICATION_VARIABLE_BYTES, MAX_SCRIPTED_GUI_CONTROLS, MAX_SCRIPTED_GUI_DEPTH,
+    MAX_TASK_WRITEBACKS, MAX_TRACKED_TICKETS,
 };
 use eu4_harmony_core_native::objects::campaign::Tag;
 use std::sync::atomic::AtomicUsize;
@@ -72,7 +73,7 @@ fn draining_world_services_synchronous_device_messages_but_preserves_posted_inpu
         scope.spawn(move || {
             let request = simulation.receive_simulation().unwrap().token;
             slot.recv().unwrap();
-            simulation.complete_simulation(request, Default::default());
+            simulation.complete_simulation(request, SimulationCompletion { ran_session: true, ..Default::default() });
         });
         let drawing = scope.spawn(move || {
             let mut length = 0;
@@ -107,7 +108,7 @@ fn nested_device_reset_drops_presentation_before_waiting_for_the_worker() {
             ready.wait();
             assert_eq!(pres.sim_cross_presentation(), SimCrossing::Acquired);
             pres.leave_simulation();
-            world.complete_simulation(req, Default::default());
+            world.complete_simulation(req, SimulationCompletion { ran_session: true, ..Default::default() });
         });
         ready.wait();
         pres.with_main_presentation_suspended(true, || world.drain(true, false, false));
@@ -186,7 +187,7 @@ fn normal_lease_raii_drop_wakes_worker_and_reentrant_device_reset_keeps_normal_h
             match dispatch.work {
                 SimulationWork::OrderedInputs(task) => {
                     let reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
-                    world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+                    world.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: reports, ..Default::default() });
                 }
                 _ => panic!("expected ordered input prefix first"),
             }
@@ -239,7 +240,7 @@ fn normal_lease_raii_drop_wakes_worker_and_reentrant_device_reset_keeps_normal_h
                 panic!("expected surviving same-world ordered input after normal frame exit");
             };
             let reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
-            world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+            world.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: reports, ..Default::default() });
         });
 
         reentrant_entered.wait();
@@ -302,7 +303,7 @@ fn pending_session_completion_is_decoupled_from_pure_demand_and_paused_ordered_w
     assert_eq!(cmd_task.max_writebacks, MAX_TASK_WRITEBACKS);
     world.complete_simulation(
         cmd_dispatch.token,
-        SimulationCompletion { build: cmd_task.build, advanced_revision: Some(Revision::new(2)), ..Default::default() },
+        SimulationCompletion { ran_session: true, build: cmd_task.build, advanced_revision: Some(Revision::new(2)), ..Default::default() },
     );
     drop(world.acquire().unwrap());
     assert_ready(&world, true);
@@ -355,7 +356,7 @@ fn pending_session_completion_is_decoupled_from_pure_demand_and_paused_ordered_w
     world.complete_simulation(
         ordered_dispatch.token,
         SimulationCompletion {
-            build: Some(ordered_task.build),
+            build: ordered_task.build,
             advanced_revision: Some(Revision::new(3)),
             input_reports: vec![OrderedInputReport::CommandPosted { ticket: held_ticket, postponements: 1, settled: Some(TicketOutcome::Executed) }],
             ..Default::default()
@@ -381,6 +382,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
         .publish_initial(Revision::new(10), |b| {
             b.set_player(PublishedPlayerState {
                 topbar: None,
+                map_units: Default::default(),
                 session_sender: OBSERVE_SENDER,
                 actor_country: Some(HAB),
                 war_taxes: Some(sample_war_taxes(HAB, false)),
@@ -408,7 +410,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
         world.complete_simulation(
             d_pause.token,
             SimulationCompletion {
-                build: Some(t_pause.build),
+                build: t_pause.build,
                 input_reports: vec![OrderedInputReport::Settled { ticket: pause_ticket, outcome: TicketOutcome::Executed }],
                 ..Default::default()
             },
@@ -455,7 +457,12 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                     SimulationWork::OrderedInputs(mut task) => {
                         handled_commands += task.inputs.len();
                         for q in &task.demands {
-                            task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false))).unwrap();
+                            task.build
+                                .as_mut()
+                                .unwrap()
+                                .builder()
+                                .insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false)))
+                                .unwrap();
                         }
                         let reports = task
                             .inputs
@@ -470,7 +477,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                         world.complete_simulation(
                             next_dispatch.token,
                             SimulationCompletion {
-                                build: Some(task.build),
+                                build: task.build,
                                 advanced_revision: Some(Revision::new(11)),
                                 input_reports: reports,
                                 writebacks,
@@ -492,27 +499,38 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                 panic!("expected ordered player unpause");
             };
             for q in &unpause_task.demands {
-                unpause_task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false))).unwrap();
+                unpause_task
+                    .build
+                    .as_mut()
+                    .unwrap()
+                    .builder()
+                    .insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false)))
+                    .unwrap();
             }
             let unpause_reports =
                 unpause_task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
             world.complete_simulation(
                 unpause_dispatch.token,
-                SimulationCompletion { build: Some(unpause_task.build), input_reports: unpause_reports, ..Default::default() },
+                SimulationCompletion { build: unpause_task.build, input_reports: unpause_reports, ..Default::default() },
             );
 
             // 3rd phase: only after releasing the window hold by identity does the due time step run.
             let release = world.receive_simulation().unwrap();
             let SimulationWork::OrderedInputs(mut task) = release.work else { panic!("expected window release") };
             for q in &task.demands {
-                task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false))).unwrap();
+                task.build
+                    .as_mut()
+                    .unwrap()
+                    .builder()
+                    .insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false)))
+                    .unwrap();
             }
             let ticket = task.inputs[0].ticket;
             assert!(world.apply_dispatched_pause(ticket, |_| true));
             world.complete_simulation(
                 release.token,
                 SimulationCompletion {
-                    build: Some(task.build),
+                    build: task.build,
                     input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }],
                     ..Default::default()
                 },
@@ -522,11 +540,16 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                 SimulationWork::TimeStep(mut task) => {
                     time_steps_ran.fetch_add(1, Ordering::Relaxed);
                     for q in &task.demands {
-                        task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(true))).unwrap();
+                        task.build
+                            .as_mut()
+                            .unwrap()
+                            .builder()
+                            .insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(true)))
+                            .unwrap();
                     }
                     world.complete_simulation(
                         third.token,
-                        SimulationCompletion { build: Some(task.build), advanced_revision: Some(Revision::new(12)), ..Default::default() },
+                        SimulationCompletion { ran_session: true, build: task.build, advanced_revision: Some(Revision::new(12)), ..Default::default() },
                     );
                 }
                 _ => panic!("expected due time step after unpausing"),
@@ -726,7 +749,7 @@ fn three_slot_publication_ring_saturates_coalesces_uncaptured_demands_and_wakes_
     world.complete_simulation(
         d_hover.token,
         SimulationCompletion {
-            build: Some(h_task.build),
+            build: h_task.build,
             advanced_revision: Some(Revision::new(2)),
             input_reports: vec![OrderedInputReport::HoverEvaluated {
                 ticket: hover_ticket,
@@ -837,7 +860,7 @@ fn hover_root_pinning_blocks_eviction_by_later_days_until_both_consumed_or_inval
     world.complete_simulation(
         d_a.token,
         SimulationCompletion {
-            build: Some(task_a.build),
+            build: task_a.build,
             advanced_revision: Some(Revision::new(2)),
             input_reports: vec![OrderedInputReport::HoverEvaluated {
                 ticket: t_a,
@@ -852,33 +875,29 @@ fn hover_root_pinning_blocks_eviction_by_later_days_until_both_consumed_or_inval
     assert!(world.metrics().pickup_pinned);
 
     assert!(world.mark_time_step_due(SESSION));
-    let day3_ran = AtomicBool::new(false);
-    thread::scope(|scope| {
-        let sim = scope.spawn(|| {
-            let d_day = world.receive_simulation().unwrap();
-            let SimulationWork::TimeStep(ts) = d_day.work else { panic!("expected day 3") };
-            day3_ran.store(true, Ordering::Release);
-            world.complete_simulation(
-                d_day.token,
-                SimulationCompletion { build: Some(ts.build), advanced_revision: Some(Revision::new(3)), ..Default::default() },
-            );
-        });
-
-        thread::sleep(Duration::from_millis(12));
-        assert!(!day3_ran.load(Ordering::Acquire), "day 3 must not evict pinned hover root");
-
-        let lease_a = world.acquire().unwrap();
-        assert_eq!(lease_a.root().revision, Revision::new(2));
-        drop(lease_a);
-        assert!(world.metrics().pickup_pinned, "pin must remain until hover event is also acknowledged");
-        assert!(!day3_ran.load(Ordering::Acquire));
-
-        let batch_a = world.take_events();
-        assert!(batch_a.events().iter().any(|ev| matches!(ev, PublicationEvent::HoverResolved(h) if h.root.revision == Revision::new(2))));
-        assert!(batch_a.acknowledge());
-        sim.join().unwrap();
-    });
-    assert!(day3_ran.load(Ordering::Acquire));
+    let run_pinned_step = |revision| {
+        assert!(world.lock().can_dispatch_now());
+        let step = world.receive_simulation().unwrap();
+        let SimulationWork::TimeStep(ts) = step.work else { panic!() };
+        assert!(ts.build.is_none());
+        world.complete_simulation(
+            step.token,
+            SimulationCompletion { ran_session: true, advanced_revision: Some(Revision::new(revision)), ..Default::default() },
+        );
+        assert!(world.metrics().pickup_pinned);
+    };
+    let publish_dirty = || {
+        let d = world.receive_simulation().unwrap();
+        let SimulationWork::PureDemand(task) = d.work else { panic!() };
+        world.complete_simulation(d.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    };
+    run_pinned_step(3);
+    assert_eq!(world.acquire().unwrap().root().revision, Revision::new(2));
+    assert!(world.metrics().pickup_pinned);
+    let batch_a = world.take_events();
+    assert!(batch_a.events().iter().any(|ev| matches!(ev, PublicationEvent::HoverResolved(h) if h.root.revision == Revision::new(2))));
+    assert!(batch_a.acknowledge());
+    publish_dirty();
     assert_eq!(world.acquire().unwrap().root().revision, Revision::new(3));
     let ExplicitAccess::Normal { lease: l3, completion: Some(_) } = world.acquire_normal() else { panic!("expected completion") };
     l3.release();
@@ -891,7 +910,7 @@ fn hover_root_pinning_blocks_eviction_by_later_days_until_both_consumed_or_inval
     world.complete_simulation(
         d_b.token,
         SimulationCompletion {
-            build: Some(task_b.build),
+            build: task_b.build,
             advanced_revision: Some(Revision::new(4)),
             input_reports: vec![OrderedInputReport::HoverEvaluated {
                 ticket: t_b,
@@ -917,32 +936,18 @@ fn hover_root_pinning_blocks_eviction_by_later_days_until_both_consumed_or_inval
     assert!(world.metrics().pickup_pinned, "pin must remain in pickup until GUI also acquires the root");
 
     assert!(world.mark_time_step_due(SESSION));
-    let day5_ran = AtomicBool::new(false);
-    thread::scope(|scope| {
-        let sim = scope.spawn(|| {
-            let d_day = world.receive_simulation().unwrap();
-            let SimulationWork::TimeStep(ts) = d_day.work else { panic!("expected day 5") };
-            day5_ran.store(true, Ordering::Release);
-            world.complete_simulation(
-                d_day.token,
-                SimulationCompletion { build: Some(ts.build), advanced_revision: Some(Revision::new(5)), ..Default::default() },
-            );
-        });
-
-        thread::sleep(Duration::from_millis(12));
-        assert!(!day5_ran.load(Ordering::Acquire), "day 5 must not evict pickup before acquire()");
-
+    run_pinned_step(5);
+    {
         let lease_b = world.acquire().unwrap();
         assert_eq!(lease_b.root(), pinned_root_b);
         assert!(!world.metrics().pickup_pinned);
-        sim.join().unwrap();
-
         let active_ctx = world.active_context().unwrap();
         assert_eq!(active_ctx.revision, Revision::new(5));
         assert!(pinned_root_b.accepts_pinned_hover(&active_ctx, Some(Revision::new(3)), IntentSerial::new(2), IntentSerial::new(2), b_b, b_b));
         assert!(!pinned_root_b.accepts_pinned_hover(&active_ctx, Some(Revision::new(5)), IntentSerial::new(2), IntentSerial::new(2), b_b, b_b));
         drop(lease_b);
-    });
+    }
+    publish_dirty();
     let ExplicitAccess::Normal { lease: l5, completion: Some(_) } = world.acquire_normal() else { panic!("expected completion") };
     l5.release();
 
@@ -960,7 +965,7 @@ fn hover_root_pinning_blocks_eviction_by_later_days_until_both_consumed_or_inval
     world.complete_simulation(
         d_c.token,
         SimulationCompletion {
-            build: Some(task_c.build),
+            build: task_c.build,
             advanced_revision: Some(Revision::new(6)),
             input_reports: vec![
                 OrderedInputReport::HoverEvaluated {
@@ -1117,7 +1122,6 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
         world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(9), wt_binding, [PureOperation::WarTaxes])).unwrap(),
         DemandOutcome::Pending
     );
-    assert!(world.mark_time_step_due(SESSION));
     {
         let d_init = world.receive_simulation().unwrap();
         let SimulationWork::PureDemand(mut t_init) = d_init.work else { panic!("expected pure demand") };
@@ -1128,11 +1132,12 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
             .unwrap();
         world.complete_simulation(d_init.token, SimulationCompletion { build: Some(t_init.build), ..Default::default() });
     }
+    assert!(world.mark_time_step_due(SESSION));
     let d_ts = world.receive_simulation().unwrap();
     let SimulationWork::TimeStep(ts_task) = d_ts.work else { panic!("expected time step at Revision 5") };
-    assert_eq!(ts_task.build.root().revision, Revision::new(5));
+    assert_eq!(ts_task.build.as_ref().unwrap().root().revision, Revision::new(5));
     drop(ts_task.build);
-    world.complete_simulation(d_ts.token, SimulationCompletion { build: None, advanced_revision: None, ..Default::default() });
+    world.complete_simulation(d_ts.token, SimulationCompletion { ran_session: true, build: None, advanced_revision: None, ..Default::default() });
     assert_eq!(world.active_context().unwrap().revision, Revision::new(5), "aborted TimeStep must synchronize ctx.revision");
     {
         let ExplicitAccess::Normal { lease, completion: Some(_) } = world.acquire_normal() else {
@@ -1180,13 +1185,15 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
         let SimulationWork::OrderedInputs(mut t_pin) = d_pin.work else { panic!("expected hover pin") };
         t_pin
             .build
+            .as_mut()
+            .unwrap()
             .builder()
             .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), IntentSerial::new(9), wt_binding, ResolvedDemand::WarTaxes(None))
             .unwrap();
         world.complete_simulation(
             d_pin.token,
             SimulationCompletion {
-                build: Some(t_pin.build),
+                build: t_pin.build,
                 advanced_revision: Some(Revision::new(6)),
                 input_reports: vec![OrderedInputReport::HoverEvaluated {
                     ticket: pin_ticket,
@@ -1207,7 +1214,10 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
     let d_slotless_cmd = world.receive_simulation().unwrap();
     let SimulationWork::Commands(slotless_cmd) = d_slotless_cmd.work else { panic!("expected slotless commands") };
     assert!(slotless_cmd.build.is_none(), "pickup is pinned so CommandsTask must dispatch with build: None");
-    world.complete_simulation(d_slotless_cmd.token, SimulationCompletion { build: None, advanced_revision: Some(Revision::new(7)), ..Default::default() });
+    world.complete_simulation(
+        d_slotless_cmd.token,
+        SimulationCompletion { ran_session: true, build: None, advanced_revision: Some(Revision::new(7)), ..Default::default() },
+    );
     assert_eq!(world.active_context().unwrap().revision, Revision::new(7), "slotless CommandsTask must never double-increment revision");
     drop(lease_rev5);
     world.invalidate_hover(HoverTargetId::new(50));
@@ -1295,7 +1305,7 @@ fn delayed_hover_event_drop_without_active_lease_and_pickup_promotion_wake_simul
     world.complete_simulation(
         d_h.token,
         SimulationCompletion {
-            build: Some(h_task.build),
+            build: h_task.build,
             advanced_revision: Some(Revision::new(2)),
             input_reports: vec![OrderedInputReport::HoverEvaluated {
                 ticket: h_ticket,
@@ -1323,7 +1333,7 @@ fn delayed_hover_event_drop_without_active_lease_and_pickup_promotion_wake_simul
     assert_eq!(cloned_hover.root.revision, Revision::new(2));
     assert!(world.metrics().pickup_pinned, "unacknowledged EventBatch still holds event half of hover pin");
 
-    // Simulation thread tries to run Day 3 and parks in `receive_simulation()` waiting for the pin to clear.
+    // The step can run immediately. Only the follow-up capture waits for the pin.
     assert!(world.mark_time_step_due(SESSION));
     let entered = Barrier::new(2);
     thread::scope(|scope| {
@@ -1331,10 +1341,16 @@ fn delayed_hover_event_drop_without_active_lease_and_pickup_promotion_wake_simul
             entered.wait();
             let d_day = world.receive_simulation().unwrap();
             let SimulationWork::TimeStep(ts) = d_day.work else { panic!("expected day 3") };
+            let skipped = ts.build.is_none();
             world.complete_simulation(
                 d_day.token,
-                SimulationCompletion { build: Some(ts.build), advanced_revision: Some(Revision::new(3)), ..Default::default() },
+                SimulationCompletion { ran_session: true, build: ts.build, advanced_revision: Some(Revision::new(3)), ..Default::default() },
             );
+            if skipped {
+                let d = world.receive_simulation().unwrap();
+                let SimulationWork::PureDemand(task) = d.work else { panic!() };
+                world.complete_simulation(d.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+            }
         });
 
         entered.wait();
@@ -1381,7 +1397,7 @@ fn delayed_hover_event_drop_without_active_lease_and_pickup_promotion_wake_simul
     world.complete_simulation(
         d_h2.token,
         SimulationCompletion {
-            build: Some(h2_task.build),
+            build: h2_task.build,
             advanced_revision: Some(Revision::new(4)),
             input_reports: vec![OrderedInputReport::HoverEvaluated {
                 ticket: h2,
@@ -1399,10 +1415,16 @@ fn delayed_hover_event_drop_without_active_lease_and_pickup_promotion_wake_simul
         let sim = scope.spawn(|| {
             let d_day = world.receive_simulation().unwrap();
             let SimulationWork::TimeStep(ts) = d_day.work else { panic!("expected day 5") };
+            let skipped = ts.build.is_none();
             world.complete_simulation(
                 d_day.token,
-                SimulationCompletion { build: Some(ts.build), advanced_revision: Some(Revision::new(5)), ..Default::default() },
+                SimulationCompletion { ran_session: true, build: ts.build, advanced_revision: Some(Revision::new(5)), ..Default::default() },
             );
+            if skipped {
+                let d = world.receive_simulation().unwrap();
+                let SimulationWork::PureDemand(task) = d.work else { panic!() };
+                world.complete_simulation(d.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+            }
         });
         thread::sleep(Duration::from_millis(10));
         // Promoting `pickup` via `acquire()` (without dropping the new lease yet!) wakes `sim` immediately.
@@ -1411,6 +1433,20 @@ fn delayed_hover_event_drop_without_active_lease_and_pickup_promotion_wake_simul
         sim.join().unwrap();
         drop(promoted);
     });
+}
+
+#[test]
+fn window_hold_discards_elapsed_seconds_but_preserves_the_session_check() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    world.defer_time_step(SESSION, 1.0);
+    world.request_unpaused_session_after_ordered(SESSION);
+    let hold = world.reserve_window_hold().unwrap();
+    assert!(world.release_window_hold(hold));
+    assert!(world.has_pending_ordered_or_deferred_session());
+    let m = world.lock();
+    assert!(m.due_time_step.is_none());
+    assert_eq!(m.due_paused_commands.as_ref().map(|due| due.session), Some(SESSION));
 }
 
 #[test]
@@ -1427,13 +1463,13 @@ fn normal_publication_allows_idle_pacing_and_ready_simulation_work_gets_the_next
     let hold = world.reserve_window_hold().unwrap();
     world.publish_initial(ctx.revision, |_| Ok(())).unwrap();
     drop(world.acquire().unwrap());
-    assert!(world.mark_time_step_due(SESSION));
     assert!(!world.sim_active());
     let input =
         OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(false)));
     world.submit(input).unwrap();
-    assert!(!world.sim_active());
-    assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { .. }));
+    assert!(world.mark_time_step_due(SESSION));
+    assert!(world.sim_active());
+    assert!(matches!(world.acquire_normal(), ExplicitAccess::Display));
     assert!(world.release_window_hold(hold));
     assert!(world.sim_active());
     assert!(!world.busy());
@@ -1441,12 +1477,12 @@ fn normal_publication_allows_idle_pacing_and_ready_simulation_work_gets_the_next
     let ordered = world.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = ordered.work else { panic!("expected ordered inputs") };
     let input_reports = vec![OrderedInputReport::Settled { ticket: task.inputs[0].ticket, outcome: TicketOutcome::Executed }];
-    world.complete_simulation(ordered.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+    world.complete_simulation(ordered.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
     assert!(world.sim_active());
     assert!(matches!(world.acquire_normal(), ExplicitAccess::Display));
     let day = world.receive_simulation().unwrap();
     assert!(matches!(day.work, SimulationWork::TimeStep(_)));
-    world.complete_simulation(day.token, SimulationCompletion::default());
+    world.complete_simulation(day.token, SimulationCompletion { ran_session: true, ..Default::default() });
     assert!(!world.sim_active());
     assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
 }
@@ -1495,7 +1531,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
     world.complete_simulation(
         d_cmd.token,
         SimulationCompletion {
-            build: Some(cmd_task.build),
+            build: cmd_task.build,
             advanced_revision: Some(Revision::new(2)),
             input_reports: vec![OrderedInputReport::CommandPosted { ticket: cmd_ticket, postponements: 0, settled: None }],
             ..Default::default()
@@ -1517,7 +1553,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
     let SimulationWork::TimeStep(day_task) = d_day.work else { panic!("expected day") };
     world.complete_simulation(
         d_day.token,
-        SimulationCompletion { build: Some(day_task.build), advanced_revision: Some(Revision::new(3)), ..Default::default() },
+        SimulationCompletion { ran_session: true, build: day_task.build, advanced_revision: Some(Revision::new(3)), ..Default::default() },
     );
     // Only once the day finishes (`Owner::Idle`) does `progress_event` signal to wake the main thread!
     assert_ready(&world, true);
@@ -1579,7 +1615,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
     world.complete_simulation(
         d_h1.token,
         SimulationCompletion {
-            build: Some(t_h1.build),
+            build: t_h1.build,
             advanced_revision: Some(Revision::new(4)),
             input_reports: vec![OrderedInputReport::HoverEvaluated {
                 ticket: h1,
@@ -1738,7 +1774,7 @@ fn held_inputs_wait_for_either_poll_and_survive_only_same_world_resets() {
         assert_eq!(tickets.len(), 256);
         assert_eq!(world.submit(input(ctx, limit + 1)), Err(SubmitRefusal::Full));
         let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
-        assert!(world.checkout_normal_ordered_prefix(lease.id(), MAX_INPUT_BATCH_PREFIX).is_none());
+        assert!(!world.ordered_inputs_drained());
         lease.release();
         assert!(world.can_pace_idle());
         assert_eq!(world.pending_progress_event(), 0);
@@ -1763,7 +1799,7 @@ fn held_inputs_wait_for_either_poll_and_survive_only_same_world_resets() {
                     drained.extend(task.inputs.iter().map(|item| item.ticket));
                     let input_reports =
                         task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect();
-                    world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+                    world.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
                     if drained.len() >= MAX_ORDERED_INPUTS {
                         tx.send(drained).unwrap();
                         break;
@@ -1808,11 +1844,12 @@ fn held_inputs_wait_for_either_poll_and_survive_only_same_world_resets() {
         let ticket = world.submit(input(ctx, 1)).unwrap();
         assert!(world.can_pace_idle());
         fs::remove_file(&path).unwrap();
-        let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
-        let prefix = world.checkout_normal_ordered_prefix(lease.id(), MAX_INPUT_BATCH_PREFIX).unwrap();
+        assert!(matches!(world.acquire_normal(), ExplicitAccess::Display));
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(prefix) = dispatch.work else { panic!() };
         assert_eq!(prefix.inputs[0].ticket, ticket);
-        world.complete_normal_ordered_prefix(
-            lease.id(),
+        world.complete_simulation(
+            dispatch.token,
             SimulationCompletion {
                 build: prefix.build,
                 input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }],
@@ -1883,7 +1920,7 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
         let d = world.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(task) = d.work else { panic!("expected ordered inputs") };
         let reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
-        world.complete_simulation(d.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+        world.complete_simulation(d.token, SimulationCompletion { build: task.build, input_reports: reports, ..Default::default() });
     }
     assert!(world.take_events().acknowledge());
 
@@ -1910,7 +1947,7 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
                 let d = world.receive_simulation().unwrap();
                 let SimulationWork::OrderedInputs(task) = d.work else { panic!("expected command batch") };
                 let reports = task.inputs.iter().map(|i| OrderedInputReport::CommandPosted { ticket: i.ticket, postponements: 0, settled: None }).collect();
-                world.complete_simulation(d.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+                world.complete_simulation(d.token, SimulationCompletion { build: task.build, input_reports: reports, ..Default::default() });
             }
             // Acknowledge the `Posted` receipts so `unacknowledged_slots == 0` while 512 terminal slots remain reserved!
             assert!(world.take_events().acknowledge());
@@ -1924,7 +1961,7 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
         "TicketLedger must never evict unsettled tickets"
     );
 
-    // Fill the remaining `MAX_OUTPUT_EVENTS - MAX_TRACKED_TICKETS` (512) slots via writebacks held in an unacknowledged EventBatch!
+    // Fill the remaining `MAX_OUTPUT_EVENTS - MAX_TRACKED_TICKETS` slots via writebacks held in an unacknowledged EventBatch!
     let mut held_writeback_batches = Vec::new();
     while world.metrics().occupied_event_slots < MAX_OUTPUT_EVENTS {
         let remaining = MAX_OUTPUT_EVENTS - world.metrics().occupied_event_slots;
@@ -1937,7 +1974,7 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
             let writebacks = (0..emit_count)
                 .map(|i| SimulationWriteback { root: None, kind: WritebackKind::DirtyFlags { flags: DirtyDomainFlags::from_bits(1 << (i % 8)) } })
                 .collect();
-            world.complete_simulation(d.token, SimulationCompletion { build: cmd_task.build, writebacks, ..Default::default() });
+            world.complete_simulation(d.token, SimulationCompletion { ran_session: true, build: cmd_task.build, writebacks, ..Default::default() });
             // Consume session completion and move writebacks into unacknowledged batch.
             let ExplicitAccess::Normal { lease: l_done, completion: Some(_) } = world.acquire_normal() else {
                 panic!("expected completion");
@@ -1991,7 +2028,7 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
             world.complete_simulation(
                 d.token,
                 SimulationCompletion {
-                    build: Some(task.build),
+                    build: task.build,
                     input_reports: vec![OrderedInputReport::Settled { ticket: surviving_ticket, outcome: TicketOutcome::Executed }],
                     ..Default::default()
                 },
@@ -2103,7 +2140,7 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
         world.complete_simulation(
             d.token,
             SimulationCompletion {
-                build: Some(task.build),
+                build: task.build,
                 advanced_revision: Some(Revision::new(2)),
                 input_reports: vec![OrderedInputReport::CommandPosted { ticket: t_posted, postponements: 0, settled: None }],
                 ..Default::default()
@@ -2216,7 +2253,7 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
         world.complete_simulation(
             d.token,
             SimulationCompletion {
-                build: Some(task.build),
+                build: task.build,
                 input_reports: vec![OrderedInputReport::CommandPosted { ticket: ticket_before_load, postponements: 2, settled: None }],
                 ..Default::default()
             },
@@ -2265,8 +2302,8 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
                     }
                     SimulationWork::OrderedInputs(mut task) => {
                         rev += 1;
-                        {
-                            let mut builder = task.build.builder();
+                        if let Some(build) = &mut task.build {
+                            let mut builder = build.builder();
                             for q in &task.demands {
                                 let _ = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
                             }
@@ -2298,7 +2335,7 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
                         world.complete_simulation(
                             dispatch.token,
                             SimulationCompletion {
-                                build: Some(task.build),
+                                build: task.build,
                                 advanced_revision: Some(Revision::new(rev)),
                                 input_reports: reports,
                                 writebacks: vec![
@@ -2311,8 +2348,8 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
                     }
                     SimulationWork::TimeStep(mut task) => {
                         rev += 1;
-                        {
-                            let mut builder = task.build.builder();
+                        if let Some(build) = &mut task.build {
+                            let mut builder = build.builder();
                             for q in &task.demands {
                                 let _ = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
                             }
@@ -2320,7 +2357,8 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
                         world.complete_simulation(
                             dispatch.token,
                             SimulationCompletion {
-                                build: Some(task.build),
+                                ran_session: true,
+                                build: task.build,
                                 advanced_revision: Some(Revision::new(rev)),
                                 writebacks: vec![SimulationWriteback {
                                     root: None,
@@ -2338,7 +2376,12 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
                         rev += 1;
                         world.complete_simulation(
                             dispatch.token,
-                            SimulationCompletion { build: cmd_task.build, advanced_revision: Some(Revision::new(rev)), ..Default::default() },
+                            SimulationCompletion {
+                                ran_session: true,
+                                build: cmd_task.build,
+                                advanced_revision: Some(Revision::new(rev)),
+                                ..Default::default()
+                            },
                         );
                     }
                 }
@@ -2551,7 +2594,7 @@ fn invalidating_a_pending_hover_wakes_a_prefix_with_only_writeback_space() {
                 world.complete_simulation(
                     dispatch.token,
                     SimulationCompletion {
-                        build: Some(task.build),
+                        build: task.build,
                         input_reports: vec![OrderedInputReport::HoverEvaluated {
                             ticket,
                             target,
@@ -2595,7 +2638,7 @@ fn hover_report_with_a_different_intent_cannot_publish_or_pin_text() {
     world.complete_simulation(
         dispatch.token,
         SimulationCompletion {
-            build: Some(task.build),
+            build: task.build,
             input_reports: vec![OrderedInputReport::HoverEvaluated {
                 ticket,
                 target,
@@ -2665,7 +2708,7 @@ fn partial_reports_preserve_only_posted_tickets_and_allow_more_batches_in_the_sa
     world.complete_simulation(
         first.token,
         SimulationCompletion {
-            build: Some(batch.build),
+            build: batch.build,
             input_reports: vec![
                 OrderedInputReport::CommandPosted { ticket: posted, postponements: 1, settled: None },
                 OrderedInputReport::CommandPosted { ticket: posted, postponements: 5, settled: Some(TicketOutcome::Executed) },
@@ -2691,7 +2734,7 @@ fn partial_reports_preserve_only_posted_tickets_and_allow_more_batches_in_the_sa
     world.complete_simulation(
         second.token,
         SimulationCompletion {
-            build: Some(batch.build),
+            build: batch.build,
             input_reports: [queued, next, posted].into_iter().map(|ticket| OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }).collect(),
             ..Default::default()
         },
@@ -2868,7 +2911,7 @@ fn oversize_pure_capture_yields_to_time_then_retries_at_a_new_root() {
     assert!(world.mark_time_step_due(SESSION));
     let day = world.receive_simulation().unwrap();
     let SimulationWork::TimeStep(day_task) = day.work else { panic!("aborted capture starved the time step") };
-    world.complete_simulation(day.token, SimulationCompletion { build: Some(day_task.build), ..Default::default() });
+    world.complete_simulation(day.token, SimulationCompletion { ran_session: true, build: day_task.build, ..Default::default() });
     assert!(world.lock().can_dispatch_now());
     let second = world.receive_simulation().unwrap();
     let SimulationWork::PureDemand(mut task) = second.work else { panic!("expected retry at new revision") };
@@ -3125,7 +3168,7 @@ fn stale_completions_cannot_advance_the_world_or_settle_current_tickets() {
         dispatch.token,
         SimulationCompletion {
             advanced_revision: Some(Revision::new(10)),
-            build: Some(task.build),
+            build: task.build,
             input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }],
             posted_updates: vec![PostedTicketUpdate::Settled { ticket: queued, outcome: TicketOutcome::Executed }],
             ..Default::default()
@@ -3190,7 +3233,7 @@ fn in_flight_invalidation_tracks_only_dispatched_hovers_and_expires_with_the_bat
     world.complete_simulation(
         dispatch.token,
         SimulationCompletion {
-            build: Some(task.build),
+            build: task.build,
             input_reports: vec![OrderedInputReport::HoverEvaluated {
                 ticket,
                 target,
@@ -3307,7 +3350,7 @@ fn ordered_inputs_keep_the_expected_war_taxes_state_and_selective_slider_writeba
     world.complete_simulation(
         dispatch.token,
         SimulationCompletion {
-            build: Some(task.build),
+            build: task.build,
             writebacks: vec![SimulationWriteback { root: None, kind: WritebackKind::EconomySliders(update) }],
             input_reports: task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect(),
             ..Default::default()
@@ -3338,7 +3381,82 @@ fn claimed_host_hover_keys_include_held_modifiers_and_distinguish_empty_outcomes
 }
 
 #[test]
-fn normal_flush_leaves_inputs_appended_during_the_first_batch_queued() {
+fn simulation_dispatch_posts_confirmed_movement_in_fifo_order_before_returning() {
+    use crate::drawing::publication::{ArmyMissionKind, MapUnitId, MapUnitKind, MissionCancelKind, MissionCancelOrder, MissionCancelPrompt, UnitMove};
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let ExplicitAccess::Normal { lease: _lease, .. } = world.acquire_normal() else { panic!() };
+    let binding = world.next_binding_lifetime();
+    let unit = MapUnitId { kind: MapUnitKind::Navy, id: 5 };
+    let destination = ProvinceId::new(3).unwrap();
+    let armies = [7, 4].map(|id| MapUnitId { kind: MapUnitKind::Army, id });
+    let prompt = MissionCancelPrompt {
+        actor: FRA,
+        destination,
+        order: MissionCancelOrder::Direct { unit, shift: true, force_transport: false },
+        kind: MissionCancelKind::DrillingLoad,
+        cancel_armies: Box::new(armies),
+    };
+    let inputs = OrderedCommand::confirmed_mission_move(&prompt)
+        .enumerate()
+        .map(|(i, command)| {
+            OrderedInput::new(InputSerial::new(i as u64 + 1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Command { binding, command })
+        })
+        .collect();
+    let tickets = world.submit_batch(inputs).unwrap();
+    assert_eq!(tickets.len(), 3);
+    assert!(!world.ordered_inputs_drained());
+    _lease.release();
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(prefix) = dispatch.work else { panic!() };
+    let mut expected = armies.map(|army| OrderedCommand::CancelUnitMission { actor: FRA, army, kind: ArmyMissionKind::Drilling }).to_vec();
+    expected.push(OrderedCommand::MoveUnits { actor: FRA, destination, order: UnitMove::Direct { unit, shift: true, force_transport: false } });
+    assert_eq!(prefix.inputs.len(), tickets.len());
+    for ((item, ticket), command) in prefix.inputs.iter().zip(&tickets).zip(expected) {
+        assert_eq!(item.ticket, *ticket);
+        assert_eq!(item.payload, InputPayload::Command { binding, command });
+    }
+    let input_reports = prefix.inputs.iter().map(|item| OrderedInputReport::CommandPosted { ticket: item.ticket, postponements: 0, settled: None }).collect();
+    world.complete_simulation(dispatch.token, SimulationCompletion { input_reports, build: prefix.build, ..Default::default() });
+    assert!(world.ordered_inputs_drained());
+    for ticket in tickets {
+        assert_eq!(world.ticket_status(ticket).unwrap().delivery, TicketDelivery::Posted { postponed_count: 0 });
+    }
+}
+
+#[test]
+fn output_variable_bytes_follow_hover_discard_acknowledgment_and_reset() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let target = HoverTargetId::new(1);
+    let binding = world.next_binding_lifetime();
+    let outcome = HoverRouteOutcome::Resolved(sample_hover_content(b"unit"));
+    let bytes = outcome.variable_bytes();
+    assert!(bytes > 0);
+    let push = || {
+        let mut m = world.lock();
+        assert!(m.events.reserve_in_flight(1));
+        m.events.push_hover_reserved(Ticket::new(1), InputSerial::new(1), target, IntentSerial::new(1), binding, ctx.root(), outcome.clone());
+    };
+    push();
+    assert_eq!(world.metrics().event_variable_bytes, bytes);
+    let held = world.take_events();
+    push();
+    assert_eq!(world.metrics().event_variable_bytes, bytes * 2);
+    assert_eq!(world.lock().events.discard_hover_target(target), 1);
+    assert_eq!(world.metrics().event_variable_bytes, bytes);
+    assert!(held.acknowledge());
+    assert_eq!(world.metrics().event_variable_bytes, 0);
+    push();
+    let stale = world.take_events();
+    push();
+    world.lock().events.revoke_and_release(BindingEpoch::new(2));
+    assert_eq!(world.metrics().event_variable_bytes, 0);
+    assert!(!stale.acknowledge());
+}
+
+#[test]
+fn simulation_dispatch_leaves_inputs_appended_during_the_first_batch_queued() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     let ExplicitAccess::Normal { lease: _lease, .. } = world.acquire_normal() else { panic!() };
@@ -3346,76 +3464,146 @@ fn normal_flush_leaves_inputs_appended_during_the_first_batch_queued() {
         let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(true));
         world.submit(OrderedInput::new(InputSerial::new(serial), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap()
     };
-    let count = MAX_INPUT_BATCH_PREFIX as u64 + 1;
+    let count = MAX_INPUT_BATCH_PREFIX as u64;
     let initial: Vec<_> = (1..=count).map(submit).collect();
-    let mut later = None;
-    let mut executed = Vec::new();
-    assert!(world.flush_normal_inputs(|prefix| {
-        if executed.is_empty() {
-            later = Some(submit(count + 1));
-        }
-        executed.extend(prefix.inputs.iter().map(|item| item.ticket));
+    _lease.release();
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(prefix) = dispatch.work else { panic!() };
+    let later = submit(count + 1);
+    let executed: Vec<_> = prefix.inputs.iter().map(|item| item.ticket).collect();
+    world.complete_simulation(
+        dispatch.token,
         SimulationCompletion {
             build: prefix.build,
             input_reports: prefix.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect(),
             ..Default::default()
-        }
-    }));
+        },
+    );
     assert_eq!(executed, initial);
     assert_eq!(world.pending_input_count(), 1);
-    assert_eq!(world.ticket_status(later.unwrap()).unwrap().delivery, TicketDelivery::Queued);
+    assert_eq!(world.ticket_status(later).unwrap().delivery, TicketDelivery::Queued);
 }
 
 #[test]
-fn live_hover_waits_for_simulation_and_pins_its_own_publication() {
+fn simulation_dispatch_waits_for_live_hovers_but_drains_obsolete_ones_before_movement() {
+    use crate::drawing::publication::{MapUnitId, MapUnitKind, UnitMove};
+    for obsolete in [false, true] {
+        let world = Executor::new();
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
+        let target = HoverTargetId::new(1);
+        let binding = world.next_binding_lifetime();
+        let unit = MapUnitId { kind: MapUnitKind::Army, id: 5 };
+        let order = UnitMove::Direct { unit, shift: false, force_transport: false };
+        let command = OrderedCommand::MoveUnits { actor: FRA, destination: ProvinceId::new(3).unwrap(), order };
+        let movement = OrderedInput::new(InputSerial::new(2), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Command { binding, command });
+        let tickets = world.submit_batch(vec![hover_input(ctx, target, binding), movement]).unwrap();
+        let completion = |inputs: &[DispatchedInput], build| {
+            assert_eq!(inputs.iter().map(|i| i.ticket).collect::<Vec<_>>(), tickets);
+            assert_eq!(inputs[0].display_obsolete, obsolete);
+            SimulationCompletion {
+                build,
+                input_reports: vec![
+                    OrderedInputReport::HoverEvaluated {
+                        ticket: tickets[0],
+                        target,
+                        intent: IntentSerial::new(1),
+                        binding,
+                        outcome: HoverRouteOutcome::TerminatedClaimedEmpty,
+                    },
+                    OrderedInputReport::CommandPosted { ticket: tickets[1], postponements: 0, settled: None },
+                ],
+                ..Default::default()
+            }
+        };
+        if obsolete {
+            world.invalidate_hover(target);
+        } else {
+            let reserved = MAX_OUTPUT_EVENTS - MAX_TASK_WRITEBACKS - tickets.len();
+            assert!(world.lock().events.reserve_in_flight(reserved));
+            assert!(!world.lock().ordered_head_ready());
+            world.lock().events.release_unused_in_flight(reserved);
+            assert!(!world.ordered_inputs_drained());
+            for ticket in &tickets {
+                assert_eq!(world.ticket_status(*ticket).unwrap().delivery, TicketDelivery::Queued);
+            }
+        }
+        lease.release();
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+        world.complete_simulation(dispatch.token, completion(&batch.inputs, batch.build));
+        assert!(world.ordered_inputs_drained());
+        assert_eq!(world.metrics().pickup_pinned, !obsolete);
+        assert_eq!(world.ticket_status(tickets[0]).unwrap().outcome, Some(TicketOutcome::Executed));
+        assert_eq!(world.ticket_status(tickets[1]).unwrap().delivery, TicketDelivery::Posted { postponed_count: 0 });
+    }
+}
+
+#[test]
+fn movement_submission_waits_for_a_later_hover_and_crosses_the_prefix_limit_intact() {
+    use crate::drawing::publication::{MapUnitId, MapUnitKind, UnitMove};
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
-    let target = HoverTargetId::new(1);
     let binding = world.next_binding_lifetime();
-    let ticket = world.submit(hover_input(ctx, target, binding)).unwrap();
-    assert!(world.checkout_normal_ordered_prefix(lease.id(), MAX_INPUT_BATCH_PREFIX).is_none());
+    let unit = MapUnitId { kind: MapUnitKind::Army, id: 5 };
+    let order = UnitMove::Direct { unit, shift: false, force_transport: false };
+    let command = OrderedCommand::MoveUnits { actor: FRA, destination: ProvinceId::new(3).unwrap(), order };
+    let mut inputs = vec![OrderedInput::new(InputSerial::new(2), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Command { binding, command })];
+    for i in 3..=MAX_INPUT_BATCH_PREFIX + 1 {
+        inputs.push(OrderedInput::new(
+            InputSerial::new(i as u64),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::Pause(PauseInput::SetPlayerPaused(true)),
+        ));
+    }
+    inputs.push(hover_input(ctx, HoverTargetId::new(1), binding));
+    let tickets = world.submit_batch(inputs).unwrap();
+    assert!(!world.ordered_inputs_drained());
     lease.release();
     let dispatch = world.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
-    assert_eq!(batch.inputs[0].ticket, ticket);
-    world.complete_simulation(
-        dispatch.token,
-        SimulationCompletion {
-            build: Some(batch.build),
-            input_reports: vec![OrderedInputReport::HoverEvaluated {
-                ticket,
-                target,
-                intent: IntentSerial::new(1),
-                binding,
-                outcome: HoverRouteOutcome::TerminatedClaimedEmpty,
-            }],
-            ..Default::default()
-        },
-    );
-    assert!(world.metrics().pickup_pinned);
-    let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
-    let id = lease.id();
-    let pause = world
-        .submit(OrderedInput::new(InputSerial::new(2), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(true))))
-        .unwrap();
-    let mut later = hover_input(ctx, target, binding);
-    later.serial = InputSerial::new(3);
-    world.submit(later).unwrap();
-    let pause_prefix = world.checkout_normal_ordered_prefix(id, MAX_INPUT_BATCH_PREFIX).unwrap();
-    assert_eq!(pause_prefix.inputs.len(), 1);
-    assert_eq!(pause_prefix.inputs[0].ticket, pause);
-    assert!(pause_prefix.build.is_none());
-    world.complete_normal_ordered_prefix(
-        id,
-        SimulationCompletion { input_reports: vec![OrderedInputReport::Settled { ticket: pause, outcome: TicketOutcome::Executed }], ..Default::default() },
-    );
-    assert!(world.pause_snapshot().player_paused);
-    assert!(world.checkout_normal_ordered_prefix(id, MAX_INPUT_BATCH_PREFIX).is_none());
-    assert_eq!(world.active_normal_lease_id(), Some(id));
-    assert_eq!(world.metrics().pending_ordered_inputs, 1);
-    lease.release();
-    assert_eq!(world.active_normal_lease_id(), None);
+    assert_eq!(batch.inputs.iter().map(|item| item.ticket).collect::<Vec<_>>(), tickets);
+    assert!(batch.inputs.iter().all(|item| item.submission_group == batch.inputs[0].submission_group));
+    world.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
+}
+
+#[test]
+fn mixed_prefix_stops_before_a_mission_cancellation_that_would_lose_its_move() {
+    use crate::drawing::publication::{ArmyMissionKind, MapUnitId, MapUnitKind, UnitMove};
+    for (ordinary, short_on_slots) in [(31, false), (1, true)] {
+        let world = Executor::new();
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let binding = world.next_binding_lifetime();
+        let army = MapUnitId { kind: MapUnitKind::Army, id: 7 };
+        let order = UnitMove::Direct { unit: army, shift: false, force_transport: false };
+        let commands = [
+            OrderedCommand::CancelUnitMission { actor: FRA, army, kind: ArmyMissionKind::Drilling },
+            OrderedCommand::MoveUnits { actor: FRA, destination: ProvinceId::new(3).unwrap(), order },
+        ];
+        let mut inputs: Vec<_> = std::iter::repeat_n(InputPayload::Pause(PauseInput::SetPlayerPaused(true)), ordinary)
+            .chain(commands.into_iter().map(|command| InputPayload::Command { binding, command }))
+            .enumerate()
+            .map(|(i, payload)| OrderedInput::new(InputSerial::new(i as u64 + 1), ctx.session, ctx.incarnation, ctx.viewer_serial, payload))
+            .collect();
+        let movement = inputs.split_off(ordinary);
+        let mut tickets = world.submit_batch(inputs).unwrap();
+        tickets.extend(world.submit_batch(movement).unwrap());
+        let reserved = if short_on_slots { MAX_OUTPUT_EVENTS - tickets.len() - MAX_TASK_WRITEBACKS - 1 } else { 0 };
+        assert!(world.lock().events.reserve_in_flight(reserved));
+        for expected in [&tickets[..ordinary], &tickets[ordinary..]] {
+            let dispatch = world.receive_simulation().unwrap();
+            let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+            assert_eq!(batch.inputs.iter().map(|item| item.ticket).collect::<Vec<_>>(), expected);
+            world.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
+            if short_on_slots && expected.len() == ordinary {
+                assert!(!world.lock().ordered_head_ready());
+                world.lock().events.release_unused_in_flight(reserved);
+            }
+        }
+    }
 }
 
 #[test]
@@ -3429,7 +3617,10 @@ fn a_completed_batch_switches_viewer_before_the_next_capture_and_keeps_the_sessi
     let dispatch = world.receive_simulation().unwrap();
     let SimulationWork::Commands(batch) = dispatch.work else { panic!() };
     let ticket = world.submit(hover_input(ctx, HoverTargetId::new(1), world.next_binding_lifetime())).unwrap();
-    world.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, switched_viewer: Some(Viewer::Player(HAB)), ..Default::default() });
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion { ran_session: true, build: batch.build, switched_viewer: Some(Viewer::Player(HAB)), ..Default::default() },
+    );
     let active = world.active_context().unwrap();
     assert_eq!(active.viewer, Viewer::Player(HAB));
     assert_ne!(ctx.viewer_serial, active.viewer_serial);
@@ -3489,6 +3680,9 @@ fn a_blocked_ordered_head_hides_the_day_deadline_like_a_pause() {
     let held = world.next_unpaused_day_due();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(held, None);
+    assert_eq!(world.next_unpaused_day_due(), None);
+    let dispatch = world.receive_simulation().unwrap();
+    world.complete_simulation(dispatch.token, SimulationCompletion::default());
     assert_eq!(world.next_unpaused_day_due(), Some(due));
 }
 
@@ -3500,7 +3694,7 @@ fn a_viewer_change_between_frames_does_not_consume_the_session_completion() {
     lease.handoff_commands(SESSION).unwrap();
     world.with_viewer_access(|| panic!("session handoff owns the world"));
     let dispatch = world.receive_simulation().unwrap();
-    world.complete_simulation(dispatch.token, SimulationCompletion::default());
+    world.complete_simulation(dispatch.token, SimulationCompletion { ran_session: true, ..Default::default() });
     world.with_viewer_access(|| {
         assert!(world.active_normal_lease_id().is_some());
         world.switch_viewer(true, Viewer::Player(HAB)).unwrap();
@@ -3667,10 +3861,12 @@ fn ordered_release_preserves_other_windows_and_resume_clears_through_dispatch() 
             .collect();
         assert_eq!(world.pause_snapshot(), expected);
         task.build
+            .as_mut()
+            .unwrap()
             .builder()
             .set_time(PublishedTime { pause: PauseSnapshot { player_paused: expected.player_paused, active_window_holds: 2 }, ..Default::default() })
             .unwrap();
-        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
         let published = world.acquire().unwrap().time().pause;
         assert_eq!(published.active_window_holds, expected.active_window_holds + 2);
         assert_eq!(published.player_paused, expected.player_paused);
@@ -3722,7 +3918,7 @@ fn reversed_pause_reports_settle_in_dispatch_order_and_publish_the_last_pause() 
     let dispatch = world.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
     let input_reports = tickets.into_iter().rev().map(|ticket| OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }).collect();
-    world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+    world.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
 
     let batch = world.take_events();
     assert_eq!(batch.len(), tickets.len());
@@ -3751,11 +3947,13 @@ fn reported_pauses_and_their_receipts_share_the_same_publication() {
         let dispatch = world.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!() };
         task.build
+            .as_mut()
+            .unwrap()
             .builder()
             .set_time(PublishedTime { pause: PauseSnapshot { player_paused: serial > 1, active_window_holds: 0 }, ..Default::default() })
             .unwrap();
         let input_reports = vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }];
-        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
         assert_eq!(world.take_events().len(), 1);
         assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Executed));
         assert_eq!(world.pause_snapshot(), expected);
@@ -3787,5 +3985,218 @@ fn native_pause_leaves_the_mailbox_available_and_preserves_concurrent_holds() {
             dispatch.token,
             SimulationCompletion { input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }], ..Default::default() },
         );
+    }
+}
+
+#[test]
+fn unloading_preserves_cargo_order_with_independent_receipts_and_releases_the_slot() {
+    use crate::drawing::publication::{MapUnitId, MapUnitKind, Publication, PublicationBuilder, PublicationSeq, PublishedMapUnit, UnitMove, UnitSortKey};
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let mut slot = Publication::new_placeholder(ctx.root(), PublicationSeq::new(1));
+    let fleet = MapUnitId { kind: MapUnitKind::Navy, id: 9 };
+    let cargo = [3, 1].map(|id| MapUnitId { kind: MapUnitKind::Army, id });
+    let dest = ProvinceId::new(2).unwrap();
+    let unit = PublishedMapUnit {
+        id: fleet,
+        owner: FRA,
+        province: ProvinceId::new(1).unwrap(),
+        next_path_province: None,
+        in_combat: false,
+        sort_key: UnitSortKey { regiment_count: 3, strength_milli: 3000 },
+        selectable: false,
+        embarked: false,
+        locked: false,
+        retreating: false,
+        transport_capacity: 1,
+        aboard: Box::new(cargo),
+    };
+    PublicationBuilder::wrap(&mut slot).set_player(PublishedPlayerState { map_units: Box::new([unit]), ..Default::default() }).unwrap();
+    assert_eq!(slot.variable_bytes(), size_of::<PublishedMapUnit>() + size_of_val(&cargo));
+    let binding = world.next_binding_lifetime();
+    let commands = slot.map_units()[0]
+        .unload_orders(dest, true)
+        .enumerate()
+        .map(|(i, command)| {
+            assert_eq!(command, OrderedCommand::MoveUnits { actor: FRA, destination: dest, order: UnitMove::Unload { fleet, army: cargo[i], shift: true } });
+            OrderedInput::new(InputSerial::new(1 + i as u64), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Command { binding, command })
+        })
+        .collect();
+    slot.recycle();
+    assert!(slot.map_units().is_empty());
+    assert_eq!(slot.variable_bytes(), 0);
+    let tickets = world.submit_batch(commands).unwrap();
+    assert_eq!(tickets.len(), 2);
+    assert_ne!(tickets[0], tickets[1]);
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!("missing unload orders") };
+    assert_eq!(batch.inputs.iter().map(|v| v.ticket).collect::<Vec<_>>(), tickets);
+    world.complete_simulation(
+        dispatch.token,
+        SimulationCompletion {
+            build: batch.build,
+            input_reports: vec![
+                OrderedInputReport::CommandPosted { ticket: tickets[0], postponements: 0, settled: None },
+                OrderedInputReport::RefusedBeforePost { ticket: tickets[1], outcome: TicketOutcome::Rejected },
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(world.ticket_status(tickets[0]).unwrap().delivery, TicketDelivery::Posted { postponed_count: 0 });
+    assert!(world.settle_posted_ticket(tickets[0], TicketOutcome::Executed));
+    assert!(!world.settle_posted_ticket(tickets[0], TicketOutcome::Executed));
+    let batch = world.take_events();
+    assert_eq!(batch.len(), 3);
+    let receipts = batch
+        .events()
+        .iter()
+        .map(|event| {
+            let PublicationEvent::Receipt(receipt) = event else { panic!() };
+            (receipt.ticket, receipt.transition)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        receipts,
+        [
+            (tickets[0], ReceiptTransition::Posted),
+            (tickets[1], ReceiptTransition::Settled { outcome: TicketOutcome::Rejected, postponed_count: 0 }),
+            (tickets[0], ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 }),
+        ]
+    );
+    assert_eq!(world.ticket_status(tickets[1]).unwrap().outcome, Some(TicketOutcome::Rejected));
+}
+
+#[test]
+fn later_display_inputs_cannot_overtake_or_starve_a_due_session() {
+    for paused in [false, true] {
+        let world = Executor::new();
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let submit = || {
+            world
+                .submit(OrderedInput::new(
+                    world.next_input_serial(),
+                    ctx.session,
+                    ctx.incarnation,
+                    ctx.viewer_serial,
+                    InputPayload::Pause(PauseInput::SetPlayerPaused(false)),
+                ))
+                .unwrap()
+        };
+        let arm = || if paused { world.request_paused_commands_after_ordered(SESSION) } else { world.defer_time_step(SESSION, 0.25) };
+        let before = submit();
+        arm();
+        let after = submit();
+        arm();
+        let first = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = first.work else { panic!() };
+        assert_eq!(batch.inputs.len(), 1);
+        assert_eq!(batch.inputs[0].ticket, before);
+        submit();
+        world.complete_simulation(first.token, SimulationCompletion { build: batch.build, ..Default::default() });
+        assert!(!world.lock().ordered_head_ready());
+        let due = world.receive_simulation().unwrap();
+        let build = match due.work {
+            SimulationWork::TimeStep(step) if !paused => step.build,
+            SimulationWork::Commands(commands) if paused => commands.build,
+            _ => panic!("later input overtook the due session"),
+        };
+        world.complete_simulation(due.token, SimulationCompletion { build, ..Default::default() });
+        let next = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = next.work else { panic!() };
+        assert_eq!(batch.inputs.len(), 2);
+        assert_eq!(batch.inputs[0].ticket, after);
+        world.complete_simulation(next.token, SimulationCompletion { build: batch.build, ..Default::default() });
+    }
+}
+
+#[test]
+fn full_mixed_movement_group_drains_with_half_the_ledger_already_posted() {
+    use crate::drawing::publication::{MapUnitId, MapUnitKind, MissionMoveConfirmation, UnitMove};
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let binding = world.next_binding_lifetime();
+    let unit = MapUnitId { kind: MapUnitKind::Army, id: 1 };
+    let destination = ProvinceId::new(1).unwrap();
+    let input =
+        |command| OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Command { binding, command });
+    let direct = || input(OrderedCommand::MoveUnits { actor: FRA, destination, order: UnitMove::Direct { unit, shift: false, force_transport: false } });
+    let mut posted = Vec::new();
+    for mixed in [false, true] {
+        let mut inputs = Vec::new();
+        for _ in 1..MAX_ORDERED_INPUTS {
+            inputs.push(if mixed {
+                input(OrderedCommand::ConfirmMissionCancelMove(MissionMoveConfirmation {
+                    actor: FRA,
+                    moving_unit: unit,
+                    armies: Box::new([]),
+                    destination,
+                    shift: false,
+                }))
+            } else {
+                direct()
+            });
+        }
+        inputs.push(direct());
+        posted.extend(world.submit_batch(inputs).unwrap());
+        let dispatch = Executor::try_dispatch_idle(&mut world.lock()).expect("full movement group must fit");
+        let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+        assert_eq!(batch.inputs.len(), 256);
+        let input_reports = batch.inputs.iter().map(|i| OrderedInputReport::CommandPosted { ticket: i.ticket, postponements: 0, settled: None }).collect();
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, input_reports, ..Default::default() });
+        assert!(world.take_events().acknowledge());
+        assert_eq!(world.metrics().occupied_event_slots, posted.len());
+    }
+    for ticket in posted {
+        world.settle_posted_ticket(ticket, TicketOutcome::Executed);
+    }
+    assert!(world.take_events().acknowledge());
+    assert_eq!(world.metrics().occupied_event_slots, 0);
+}
+
+#[test]
+fn due_sessions_hold_back_native_posts_even_with_an_empty_ordered_queue() {
+    use super::super::sim_loop::ready_for_ordered_session_post;
+    let _guard = crate::drawing::panels::test_publication_lock();
+    let world = &super::super::WORLD_EXECUTOR;
+    for paused in [false, true] {
+        world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let slots = world.saturate_events();
+        if paused {
+            world.request_paused_commands_after_ordered(SESSION);
+        } else {
+            world.defer_time_step(SESSION, 0.25);
+        }
+        assert!(world.ordered_inputs_drained());
+        assert!(!ready_for_ordered_session_post());
+        world.release_events(slots);
+        let dispatch = world.receive_simulation().unwrap();
+        assert!(matches!(dispatch.work, SimulationWork::TimeStep(_) | SimulationWork::Commands(_)));
+        world.complete_simulation(dispatch.token, SimulationCompletion::default());
+    }
+}
+
+#[test]
+fn ready_sessions_capture_changing_demands_before_a_pure_read() {
+    for paused in [false, true] {
+        let world = Executor::new();
+        world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let binding = world.next_binding_lifetime();
+        if paused {
+            world.request_paused_commands_after_ordered(SESSION);
+        } else {
+            world.defer_time_step(SESSION, 0.25);
+        }
+        for n in 1..=8 {
+            world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(n), binding, [PureOperation::WarTaxes])).unwrap();
+        }
+        assert!(world.lock().pending_pure_root().is_some());
+        let dispatch = world.receive_simulation().unwrap();
+        let demands = match dispatch.work {
+            SimulationWork::Commands(t) if paused => t.demands,
+            SimulationWork::TimeStep(t) if !paused => t.demands,
+            _ => panic!("pure demand overtook a ready session"),
+        };
+        assert_eq!(demands.len(), 1);
+        world.complete_simulation(dispatch.token, SimulationCompletion::default());
     }
 }

@@ -76,9 +76,9 @@ fn answer(outcome: HoverRouteOutcome) -> OrderedHoverInput {
     let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!("expected an ordered hover") };
     let item = task.inputs.pop().unwrap();
     let InputPayload::HoverScript(hover) = item.payload else { panic!("expected a hover") };
-    project(&mut task.build, task.demands);
+    project(task.build.as_mut().unwrap(), task.demands);
     let report = OrderedInputReport::HoverEvaluated { ticket: item.ticket, target: hover.target, intent: hover.intent, binding: hover.binding, outcome };
-    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: vec![report], ..Default::default() });
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: vec![report], ..Default::default() });
     hover
 }
 

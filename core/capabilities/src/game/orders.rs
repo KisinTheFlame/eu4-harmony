@@ -31,12 +31,7 @@ pub const STOP: usize = 0xd4fcb0;
 
 /// `MOVE` and `STOP` are declared by `signals`, which observes them.
 pub fn points() -> Vec<Point> {
-    vec![
-        Point::keep(ROUTE_QUERY, "4c 89 4c 24 20 48 89 54 24 10 48 89 4c 24 08 55", "route query"),
-        Point::keep(TRANSPORTS, "48 8b c4 4c 89 40 18 48 89 50 10 53 55 56 57 41 54 41 55 41 56 41 57", "fleets that may carry an army"),
-        Point::keep(MAY_CARRY, "48 89 5c 24 18 48 89 74 24 20 57 48 83 ec 20 41 8b f0 48 8b da 48 8b f9", "fleet may take an army aboard"),
-        Point::keep(SHIP_ROOM, "48 89 5c 24 18 48 89 74 24 20 55 57 41 54 41 56 41 57 48 8d 6c 24 c9 48 81 ec e0 00 00 00", "regiments a ship carries"),
-    ]
+    vec![Point::keep(MAY_CARRY, "48 89 5c 24 18 48 89 74 24 20 57 48 83 ec 20 41 8b f0 48 8b da 48 8b f9", "fleet may take an army aboard")]
 }
 
 /// Whether routes are off, and for how long ([`ROUTES_ON`], [`OFF_FOR_THE_WORLD`],
@@ -391,7 +386,7 @@ impl Orders {
 /// each fleet there (docs/game/military/units.md).
 const MAY_CARRY: GameFunction<3> = GameFunction::at(0x90acf0);
 /// `(ship) → i32`: the regiments a ship carries.
-const SHIP_ROOM: GameFunction<1> = GameFunction::at(0xae1a40);
+use eu4_harmony_core_world::commands::movement::SHIP_ROOM;
 
 /// Why a land army finds no route onto the sea zone at `sea`, when that is
 /// the boarding: the player has no fleet there, or none with room for the
@@ -431,7 +426,7 @@ fn boarding_refused(m: &Memory, ctx: &Ctx, army: usize, sea: usize, goal: u32) -
 
 /// `(country, std::vector*, army)`: the fleets of the country's that may
 /// carry the army, as the right click's automatic transport gathers them.
-pub const TRANSPORTS: GameFunction<3> = GameFunction::at(0x342170);
+pub use eu4_harmony_core_world::commands::movement::TRANSPORTS;
 
 /// Has the player's fleets carry an own land army to `goal`, as the right
 /// click's automatic transport does once the player accepts its dialog: the

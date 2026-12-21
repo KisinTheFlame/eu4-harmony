@@ -227,6 +227,6 @@ mod tests {
         let dispatch = bus.receive_simulation().unwrap();
         let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered inputs") };
         assert_eq!(task.inputs.iter().map(|i| i.display_obsolete).collect::<Vec<_>>(), [true, true, true, false]);
-        bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+        bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, ..Default::default() });
     }
 }

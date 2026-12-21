@@ -1,4 +1,4 @@
-//! Simulation dispatch and exclusive main-thread input execution.
+//! Simulation dispatch and ordered input execution.
 use super::publication::*;
 use super::{
     drawing_on, game_paused, live_single_player_session, on_main, on_sim, run_session_update, single_player_session, Application, DeferredCleanup, GameSession,
@@ -98,6 +98,7 @@ pub(super) fn ready_session(m: &Memory, idler: usize) -> Option<Session> {
 }
 
 pub(super) fn enter_session(m: &Memory, idler: usize) {
+    super::IN_MULTIPLAYER_SESSION.store(m.u8(idler + 0x19f1) != Ok(0), Ordering::Release);
     let Some(session) = single_player_session(m, idler) else {
         if WORLD_EXECUTOR.active_context().is_some() {
             economy::set_economy_simulation_authorized(false);
@@ -123,6 +124,7 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
             revision
         }
         _ => {
+            confirmation::reset();
             clear_tracked_tickets();
             if active.is_some() {
                 WORLD_EXECUTOR.load_world(true, id, viewer);
@@ -214,8 +216,10 @@ pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
     }
     // A running batch must finish with its prices and ticket associations intact.
     economy::set_economy_simulation_authorized(false);
+    confirmation::reset();
     clear_tracked_tickets();
     *LAST_DATE.lock().unwrap() = None;
+    super::IN_MULTIPLAYER_SESSION.store(false, Ordering::Release);
     *ACTIVE_SESSION.lock().unwrap() = None;
     *SELECTION.lock().unwrap() = CountryPageSelection::CLOSED;
     #[cfg(feature = "dev")]
@@ -486,6 +490,7 @@ fn populate_publication(
     });
     let tags = game::countries(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
     builder.set_player(PublishedPlayerState {
+        map_units: units::capture(m, ctx, builder.root()).map_err(|_| DemandWriteError::WorldRead)?,
         session_sender: viewer.sender_tag(),
         actor_country: viewer.acting_country(),
         topbar: viewer
@@ -560,6 +565,8 @@ struct TrackedBusTicket {
     bus_ticket: Ticket,
     reported_postponements: u32,
     event_claim: Option<commands::EventClaim>,
+    group: Option<std::sync::Arc<Mutex<TicketOutcome>>>,
+    mission_cancel: Option<(Tag, MapUnitId, ArmyMissionKind)>,
 }
 static TRACKED_TICKETS: LazyLock<Mutex<HashMap<commands::CommandTicket, TrackedBusTicket>>> = LazyLock::new(Mutex::default);
 
@@ -589,8 +596,23 @@ fn log_order(ticket: Ticket, status: &str, postponements: u32, trace: commands::
 }
 
 impl TrackedBusTicket {
+    fn new(bus_ticket: Ticket) -> Self {
+        Self { bus_ticket, group: None, reported_postponements: 0, event_claim: None, mission_cancel: None }
+    }
+
     // Dropping a ticket also releases an unanswered question on revocation,
     // including a missing native ticket or clearing the whole table.
+    // A native confirmation has one input receipt and multiple native tickets.
+    // Report the first failure once the last native ticket has settled.
+    fn finish_group(&self, outcome: TicketOutcome) -> Option<TicketOutcome> {
+        let Some(group) = &self.group else { return Some(outcome) };
+        let mut result = group.lock().unwrap();
+        if *result == TicketOutcome::Executed {
+            *result = outcome;
+        }
+        (std::sync::Arc::strong_count(group) == 1).then_some(*result)
+    }
+
     fn settle(self, outcome: TicketOutcome) -> PostedTicketUpdate {
         if outcome == TicketOutcome::Executed {
             if let Some(claim) = self.event_claim {
@@ -625,7 +647,9 @@ fn collect_posted_ticket_updates() -> Vec<PostedTicketUpdate> {
         };
         #[cfg(feature = "dev")]
         log_order(entry.bus_ticket, _status, receipt.postponements, settled.trace);
-        updates.push(entry.settle(outcome));
+        if let Some(result) = entry.finish_group(outcome) {
+            updates.push(entry.settle(result));
+        }
     }
     tracked.retain(|&ticket, entry| {
         match commands::ticket_status(ticket) {
@@ -633,7 +657,9 @@ fn collect_posted_ticket_updates() -> Vec<PostedTicketUpdate> {
             None => {
                 #[cfg(feature = "dev")]
                 log_order(entry.bus_ticket, "revoked", entry.reported_postponements, Default::default());
-                updates.push(PostedTicketUpdate::Settled { ticket: entry.bus_ticket, outcome: TicketOutcome::Revoked });
+                if let Some(outcome) = entry.finish_group(TicketOutcome::Revoked) {
+                    updates.push(PostedTicketUpdate::Settled { ticket: entry.bus_ticket, outcome });
+                }
                 return false;
             }
             _ => {}
@@ -646,19 +672,113 @@ fn collect_posted_ticket_updates() -> Vec<PostedTicketUpdate> {
     updates
 }
 
-fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand, tracked: &mut TrackedBusTicket) -> Option<commands::CommandTicket> {
+use commands::movement::TransportGroup;
+
+enum CommandResult {
+    Transport(TransportGroup, MapUnitId),
+    Posted(commands::CommandTicket),
+    Prompt(WritebackKind),
+}
+
+fn movement_prompt(root: PublicationRoot, ticket: Ticket, kind: WritebackKind) -> OrderedInputReport {
+    OrderedInputReport::MovementPrompt { ticket, posted: false, writeback: SimulationWriteback { root: Some(root), kind } }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct UnloadGroup {
+    actor: Tag,
+    fleet: MapUnitId,
+    destination: ProvinceId,
+    shift: bool,
+}
+
+struct PendingTransport {
+    group: TransportGroup,
+    ticket: Ticket,
+    report_index: usize,
+    armies: Vec<MapUnitId>,
+}
+
+#[derive(Default)]
+struct MovementBatch {
+    transports: Vec<PendingTransport>,
+    cargo: HashMap<UnloadGroup, Vec<MapUnitId>>,
+    posted_cancellations: Vec<(Tag, MapUnitId, ArmyMissionKind)>,
+    prompted_fleets: Vec<UnloadGroup>,
+}
+
+impl MovementBatch {
+    // Mission commands can toggle. The world still shows the old task until
+    // the session runs, even across separate submissions while paused.
+    fn cancellation_posted(&self, actor: Tag, army: MapUnitId, kind: ArmyMissionKind) -> bool {
+        use commands::TicketStatus::{Queued, Transferred};
+        let key = (actor, army, kind);
+        self.posted_cancellations.contains(&key)
+            || TRACKED_TICKETS
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(&ticket, entry)| entry.mission_cancel == Some(key) && matches!(commands::ticket_status(ticket), Some(Queued | Transferred { .. })))
+    }
+
+    fn from_commands<'a>(commands: impl Iterator<Item = &'a OrderedCommand>) -> Self {
+        let mut batch = Self::default();
+        for command in commands {
+            let OrderedCommand::MoveUnits { actor, destination, order } = command else { continue };
+            match *order {
+                UnitMove::Unload { fleet, army, shift } => {
+                    batch.cargo.entry(UnloadGroup { actor: *actor, fleet, destination: *destination, shift }).or_default().push(army);
+                }
+                UnitMove::Direct { .. } | UnitMove::AutoTransport(_) => {}
+            }
+        }
+        batch
+    }
+}
+
+fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand, tracked: &mut TrackedBusTicket, batch: &mut MovementBatch) -> Option<CommandResult> {
     use commands::NativeCommand;
     let session = GameSession::from_addr(game::command_session(m, ctx).ok()?)?;
     let player = ctx.player.seen_as();
     let valid = |actor: Tag| actor == player && actor.normal();
+    let mut cancellation = None;
     let native = match command {
+        OrderedCommand::MoveUnits { actor, destination, order } if valid(actor) && !eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP) => {
+            let fleet = match order {
+                UnitMove::Direct { unit: fleet, shift, .. } if fleet.kind == MapUnitKind::Navy => Some(UnloadGroup { actor, fleet, destination, shift }),
+                UnitMove::Unload { fleet, shift, .. } => Some(UnloadGroup { actor, fleet, destination, shift }),
+                _ => None,
+            };
+            if fleet.is_some_and(|group| batch.prompted_fleets.contains(&group)) {
+                return None;
+            }
+            let armies = fleet.and_then(|group| batch.cargo.get(&group)).map_or(&[][..], Vec::as_slice);
+            match NativeCommand::move_units(m, ctx, actor, destination, &order, |army, kind| batch.cancellation_posted(actor, army, kind), armies) {
+                Ok(commands::movement::MoveOutcome::Command(cmd)) => cmd,
+                Ok(commands::movement::MoveOutcome::Transport(group, army)) => return Some(CommandResult::Transport(group, army)),
+                Ok(commands::movement::MoveOutcome::MissionCancel(prompt)) => {
+                    if let Some(fleet) = fleet {
+                        batch.prompted_fleets.push(fleet);
+                    }
+                    return Some(CommandResult::Prompt(WritebackKind::MissionCancelPrompt(prompt)));
+                }
+                Err(_) => return None,
+            }
+        }
+        OrderedCommand::CancelUnitMission { actor, army, kind } if valid(actor) && !eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP) => {
+            if batch.cancellation_posted(actor, army, kind) {
+                return None;
+            }
+            cancellation = Some((actor, army, kind));
+            NativeCommand::cancel_unit_mission(m, ctx, actor, army, kind).ok()?
+        }
         OrderedCommand::SelectEventOption { actor, pending_id, event_id, option }
             if valid(actor) && !eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP) =>
         {
             let answer = commands::EventAnswer { actor, pending_id, event_id, option };
             let posted = answer.post(m, ctx, session).ok()?;
             tracked.event_claim = Some(posted.claim);
-            return Some(posted.ticket);
+            return Some(CommandResult::Posted(posted.ticket));
         }
         OrderedCommand::ExecuteDecision { actor, decision_name, seed } if valid(actor) && !eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP) => {
             NativeCommand::execute_decision(m, ctx, actor, &decision_name, seed).ok()?
@@ -688,7 +808,14 @@ fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand, tracked:
         _ => return None,
     };
     match commands::post_session_command(m, session, native).ok()? {
-        commands::CommandSubmission::Posted(ticket) => Some(ticket),
+        commands::CommandSubmission::Posted(ticket) => {
+            if let Some((_, _, kind)) = cancellation {
+                confirmation::queue_hide(kind);
+            }
+            tracked.mission_cancel = cancellation;
+            batch.posted_cancellations.extend(cancellation);
+            Some(CommandResult::Posted(ticket))
+        }
         _ => None,
     }
 }
@@ -778,7 +905,7 @@ fn native_window_bytes(m: &Memory, state: usize) -> game::GResult<usize> {
 fn window_bytes(state: usize) -> usize {
     let m = eu4_harmony_core_native::hooked_memory();
     let native = native_window_bytes(&m, state).unwrap_or_default();
-    if native == 0 && drawing_on() && !super::simulation_offload_disabled() && WORLD_EXECUTOR.pause_snapshot().active_window_holds != 0 {
+    if native == 0 && super::panels::uses_ordered_inputs() && WORLD_EXECUTOR.pause_snapshot().active_window_holds != 0 {
         8
     } else {
         native
@@ -811,17 +938,17 @@ mid_hook! {
         let m = eu4_harmony_core_native::hooked_memory();
         let _ = m.write(ctx.rbx + PauseState::PLAYER_PAUSED, &[0]);
         ctx.rax = m.ptr(ctx.rbx).unwrap_or_default();
-        if ORDERED_TARGET.get().is_none() && drawing_on() && !super::simulation_offload_disabled() {
+        if ORDERED_TARGET.get().is_none() && super::panels::uses_ordered_inputs() {
             WORLD_EXECUTOR.native_resume();
         }
         Exit::Clear
     }
 }
 
-fn execute_dispatched_input(m: &Memory, expected: Viewer, item: DispatchedInput) -> OrderedInputReport {
+fn execute_dispatched_input(m: &Memory, root: PublicationRoot, item: DispatchedInput, report_index: usize, batch: &mut MovementBatch) -> OrderedInputReport {
     use OrderedInputReport::*;
     let ticket = item.ticket;
-    let ctx = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == expected);
+    let ctx = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == root.viewer);
     match item.payload {
         InputPayload::Command { command, .. } => {
             // Only the exclusive world owner posts ordered commands. Refuse
@@ -831,16 +958,34 @@ fn execute_dispatched_input(m: &Memory, expected: Viewer, item: DispatchedInput)
                 log_order(ticket, "revoked", 0, Default::default());
                 return RefusedBeforePost { ticket, outcome: TicketOutcome::Revoked };
             }
-            let mut tracked = TrackedBusTicket { bus_ticket: ticket, reported_postponements: 0, event_claim: None };
-            if let Some(cmd) = ctx.and_then(|ctx| post_command(m, &ctx, command, &mut tracked)) {
-                TRACKED_TICKETS.lock().unwrap().insert(cmd, tracked);
-                #[cfg(feature = "dev")]
-                log_order(ticket, "posted", 0, commands::ticket_object_trace(cmd).unwrap_or_default());
-                CommandPosted { ticket, postponements: 0, settled: None }
-            } else {
-                #[cfg(feature = "dev")]
-                log_order(ticket, "rejected", 0, Default::default());
-                RefusedBeforePost { ticket, outcome: TicketOutcome::Rejected }
+            if let OrderedCommand::ConfirmMissionCancelMove(request) = command {
+                return confirmation::execute_confirmation(m, ctx.as_ref(), request, ticket, batch, root);
+            }
+            let mut tracked = TrackedBusTicket::new(ticket);
+            match ctx.and_then(|ctx| post_command(m, &ctx, command, &mut tracked, batch)) {
+                Some(CommandResult::Transport(group, army)) => {
+                    if let Some(pending) = batch.transports.iter_mut().find(|p| p.group == group) {
+                        if pending.armies.len() < commands::movement::MAX_GROUP && !pending.armies.contains(&army) {
+                            pending.armies.push(army);
+                        }
+                    } else {
+                        batch.transports.push(PendingTransport { group, ticket, report_index, armies: vec![army] });
+                    }
+                    // Only the first report can become a prompt at group end.
+                    RefusedBeforePost { ticket, outcome: TicketOutcome::Rejected }
+                }
+                Some(CommandResult::Prompt(prompt)) => movement_prompt(root, ticket, prompt),
+                Some(CommandResult::Posted(cmd)) => {
+                    TRACKED_TICKETS.lock().unwrap().insert(cmd, tracked);
+                    #[cfg(feature = "dev")]
+                    log_order(ticket, "posted", 0, commands::ticket_object_trace(cmd).unwrap_or_default());
+                    CommandPosted { ticket, postponements: 0, settled: None }
+                }
+                None => {
+                    #[cfg(feature = "dev")]
+                    log_order(ticket, "rejected", 0, Default::default());
+                    RefusedBeforePost { ticket, outcome: TicketOutcome::Rejected }
+                }
             }
         }
         InputPayload::EconomyPreview(preview) => {
@@ -893,22 +1038,50 @@ fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandQuery], 
     }
 }
 
-fn ordered(
-    m: &Memory,
-    root: PublicationRoot,
-    inputs: Vec<DispatchedInput>,
-    demands: &[DemandQuery],
-    build: Option<CheckedOutBuild>,
-    limit: usize,
-) -> SimulationCompletion {
-    arm_sink(Some(root), limit);
-    let input_reports = inputs.into_iter().map(|item| execute_dispatched_input(m, root.viewer, item)).collect();
+fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletion {
+    debug_assert!(on_sim());
+    let OrderedBatchTask { root, inputs, demands, build, max_writebacks, mut deferred_native_posts } = task;
+    let releases_only = build.is_none()
+        && deferred_native_posts.is_empty()
+        && inputs.iter().all(|item| matches!(item.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(_))));
+    arm_sink(Some(root), max_writebacks);
+    let mut replay_before = |next: Option<u64>| {
+        while deferred_native_posts.front().is_some_and(|post| next.is_none_or(|order| post.admission_order < order)) {
+            let post = deferred_native_posts.pop_front().unwrap();
+            if current_sp_session().and_then(|session| m.ptr(session.session + super::SESSION_HANDLER).ok()) == Some(post.cmd.handler.addr()) {
+                // The same handler now takes sole ownership through its normal entry.
+                unsafe { commands::replay_deferred_local_post(m, post.cmd.handler.addr(), post.cmd.take()) };
+            }
+        }
+    };
+    let mut input_reports = Vec::with_capacity(inputs.len());
+    let mut inputs = inputs.into_iter();
+    while let Some(first) = inputs.as_slice().first() {
+        let count = inputs.as_slice().iter().take_while(|item| item.submission_group == first.submission_group).count();
+        let mut batch = MovementBatch::from_commands(inputs.as_slice()[..count].iter().filter_map(|item| match &item.payload {
+            InputPayload::Command { command, .. } => Some(command),
+            _ => None,
+        }));
+        for item in inputs.by_ref().take(count) {
+            replay_before(Some(item.admission_order));
+            input_reports.push(execute_dispatched_input(m, root, item, input_reports.len(), &mut batch));
+        }
+        for PendingTransport { group, ticket, report_index, armies } in batch.transports {
+            let Some(ctx) = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == root.viewer) else { continue };
+            if let Ok(prompt) = group.prompt(m, &ctx, armies) {
+                input_reports[report_index] = movement_prompt(root, ticket, WritebackKind::AutoTransportPrompt { ticket, prompt });
+            }
+        }
+    }
+    replay_before(None);
     let mut completion = SimulationCompletion { input_reports, ..Default::default() };
     if let Some(build) = build {
-        capture(m, Some(build), demands, &mut completion);
+        capture(m, Some(build), &demands, &mut completion);
     }
     completion.writebacks = take_writebacks();
-    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    if !releases_only {
+        WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    }
     completion
 }
 
@@ -917,9 +1090,36 @@ fn commands_batch(m: &Memory, session: Session, demands: &[DemandQuery], build: 
     super::display_test::hold();
     arm_sink(build.as_ref().map(CheckedOutBuild::root), max_writebacks);
     run_session_update(m, session);
-    let mut completion = SimulationCompletion { posted_updates: collect_posted_ticket_updates(), ..Default::default() };
+    let mut completion = SimulationCompletion { ran_session: true, posted_updates: collect_posted_ticket_updates(), ..Default::default() };
     capture(m, build, demands, &mut completion);
     completion.writebacks = take_writebacks();
+    WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
+    completion
+}
+
+fn deferred_batch(m: &Memory, task: CommandsTask, step: Option<f32>, check_session: bool) -> SimulationCompletion {
+    let CommandsTask { session, demands, build, max_writebacks, .. } = task;
+    let mut completion = SimulationCompletion::default();
+    let Ok(idler) = m.ptr(session.world + World::MAP_MANAGER) else { return completion };
+    if single_player_session(m, idler) != Some(session) {
+        return completion;
+    }
+    let paused = || game_paused(m, idler) != Some(false) || WORLD_EXECUTOR.pause_snapshot().is_paused();
+    if let Some(seconds) = step.filter(|&seconds| seconds > 0.0 && !paused()) {
+        super::with_session_execution(|| unsafe {
+            let advance: super::TimeStep = std::mem::transmute(m.at(super::TIME_STEP.rva()));
+            advance(session.world, seconds);
+        });
+    }
+    if check_session
+        && GameSession::from_addr(session.session).is_some_and(|s| commands::session_has_pending_commands(m, s))
+        && (!paused() || (super::owns_paused_session(m, idler, session) && super::can_dispatch_paused(m, session.session)))
+    {
+        return commands_batch(m, session, &demands, build, max_writebacks);
+    }
+    if WORLD_EXECUTOR.needs_capture() {
+        capture(m, build, &demands, &mut completion);
+    }
     WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
     completion
 }
@@ -931,11 +1131,13 @@ pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion 
             capture(m, Some(build), &queries, &mut completion);
             completion
         }
-        SimulationWork::OrderedInputs(OrderedBatchTask { inputs, demands, build, max_writebacks }) => {
-            ordered(m, build.root(), inputs, &demands, Some(build), max_writebacks)
+        SimulationWork::OrderedInputs(batch) => ordered(m, batch),
+        SimulationWork::TimeStep(TimeStepTask { session, seconds, check_session, demands, build, max_writebacks }) => {
+            let task = CommandsTask { session, demands, build, max_writebacks, deferred_from_ordered: true };
+            deferred_batch(m, task, Some(seconds), check_session)
         }
-        SimulationWork::TimeStep(TimeStepTask { session, demands, build, max_writebacks }) => commands_batch(m, session, &demands, Some(build), max_writebacks),
-        SimulationWork::Commands(CommandsTask { session, demands, build, max_writebacks }) => commands_batch(m, session, &demands, build, max_writebacks),
+        SimulationWork::Commands(task) if task.deferred_from_ordered => deferred_batch(m, task, None, true),
+        SimulationWork::Commands(CommandsTask { session, demands, build, max_writebacks, .. }) => commands_batch(m, session, &demands, build, max_writebacks),
         SimulationWork::Save(save) => {
             #[cfg(feature = "dev")]
             super::display_test::hold_save();
@@ -946,16 +1148,52 @@ pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion 
     }
 }
 
-pub fn flush_before_untracked_session_post(m: &Memory) -> bool {
-    if on_main() && drawing_on() {
-        flush_ordered_inputs_under_normal(m)
-    } else {
-        WORLD_EXECUTOR.ordered_inputs_drained()
-    }
+pub fn ready_for_untracked_session_post(_: &Memory) -> bool {
+    !on_main() || !super::panels::uses_ordered_inputs() || ready_for_ordered_session_post()
 }
 
-pub(super) fn flush_ordered_inputs_under_normal(m: &Memory) -> bool {
-    WORLD_EXECUTOR.flush_normal_inputs(|prefix| ordered(m, prefix.root, prefix.inputs, &prefix.demands, prefix.build, MAX_TASK_WRITEBACKS))
+pub(super) fn ready_for_ordered_session_post() -> bool {
+    super::in_session_execution() || on_sim() || !WORLD_EXECUTOR.has_pending_ordered_or_deferred_session()
+}
+
+pub fn defer_untracked_local_post(cmd: commands::OwnedNativeCommand) -> bool {
+    WORLD_EXECUTOR.defer_native_post(cmd)
+}
+
+pub(super) mod confirmation;
+pub(super) use confirmation::hide_mission_window;
+
+pub fn intercept_perform_action(m: &Memory, cmd: usize) -> bool {
+    super::panels::uses_ordered_inputs() && is_perform_action(m, cmd)
+}
+
+fn is_perform_action(m: &Memory, cmd: usize) -> bool {
+    m.ptr(cmd).ok() == Some(m.at(0x1d1c588usize)) && m.u32(cmd + 0x44).ok() == Some(0x3753)
+}
+
+#[cfg(test)]
+pub(super) fn test_ready_for_post(_: &Memory) -> bool {
+    ready_for_ordered_session_post()
+}
+
+#[cfg(test)]
+pub(super) fn dispatch_test_inputs(m: &Memory, inspect: impl FnOnce(&OrderedBatchTask)) {
+    use eu4_harmony_core_base::{set_sim_thread, sim_thread, thread_id};
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            set_sim_thread(self.0);
+        }
+    }
+    let dispatch = WORLD_EXECUTOR.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(mut batch) = dispatch.work else { panic!("expected ordered inputs") };
+    inspect(&batch);
+    // Command fixtures do not supply a complete world for publication.
+    batch.build = None;
+    let _restore = Restore(sim_thread());
+    set_sim_thread(thread_id());
+    let completion = execute(m, SimulationWork::OrderedInputs(batch));
+    WORLD_EXECUTOR.complete_simulation(dispatch.token, completion);
 }
 
 pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
@@ -983,7 +1221,8 @@ pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
 }
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = vec![
+        Point::keep(0x80ff80, "0f b6 81 f1 19 00 00 c3", "map manager multiplayer flag").uses(&[0x19f1]),
         Point::mid_hook(0x7e01da, "48 8b 43 08 48 2b 03", "include sequenced windows in the pause query", &QUERY_WINDOWS).uses(&[WINDOWS_END]),
         Point::mid_hook(0x7e026c, "48 8b 43 08 48 2b 03", "include sequenced windows in the pause toggle", &TOGGLE_WINDOWS).uses(&[WINDOWS_END]),
         Point::mid_hook(0x7e02bb, "c6 43 48 00 48 8b 03", "release sequenced windows on native resume", &NATIVE_RESUME).uses(&[PauseState::PLAYER_PAUSED]),
@@ -1006,7 +1245,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::mid_hook(0x5dc014, "48 8b 81 00 1e 00 00", "intercept root-out-corruption scrollbar writeback", &WRITEBACK_CORRUPTION_HOOK)
             .uses(&[World::MAP_MANAGER]),
         Point::keep(0x5dc0a0, "c3", "root-out-corruption command epilogue"),
-    ]
+    ];
+    points.extend(confirmation::points());
+    points.extend(units::unit_points());
+    points
 }
 
 enum Spending {
@@ -1031,6 +1273,10 @@ fn writeback(m: &Memory, world: usize, cmd: usize, kind: Spending) -> Option<()>
     };
     SIM_WRITEBACK_SINK.with_borrow_mut(|slot| {
         let sink = slot.as_mut()?;
+        sink.entries.retain(|entry| {
+            !matches!(entry.kind, WritebackKind::EconomySliders(old)
+            if std::mem::discriminant(&old) == std::mem::discriminant(&value))
+        });
         if sink.entries.len() >= sink.limit {
             return None;
         }
@@ -1092,9 +1338,222 @@ mid_hook! {
 }
 
 #[cfg(test)]
+mod mission_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
+
+    fn submit_hover(world: &Executor, ctx: WorldContext) -> Ticket {
+        let hover = OrderedHoverInput {
+            target: HoverTargetId::new(1),
+            binding: world.next_binding_lifetime(),
+            intent: IntentSerial::new(1),
+            route: HoverRoute::PlayerFallbackOnly,
+            hit: HoverHitTarget::MissionEntry { mission: ContentKey::new("test_hover").unwrap(), scripted_fallback: None },
+            scope: DemandScope::Viewer,
+            modifiers: HeldModifiers::default(),
+        };
+        world.submit(OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::HoverScript(hover))).unwrap()
+    }
+
+    #[test]
+    fn oversized_army_and_selectable_lists_preserve_the_live_hover_and_its_publication() {
+        use eu4_harmony_core_base::{set_sim_thread, sim_thread, thread_id};
+        use eu4_harmony_core_native::objects::{
+            campaign::{classes, globals, tag},
+            CountryManager, InGameIdler, Map, Province, Regiment, Unit,
+        };
+        extern "C" fn unlocked(_: usize) -> usize {
+            0
+        }
+
+        let _guard = crate::drawing::panels::test_publication_lock();
+        let image = Image::new();
+        let m = image.memory();
+        let observer = Tag(u64::from(World::OBSERVE) << tag::KIND);
+        let manager = Object::new(InGameIdler::PAUSE + 8).u64(0, m.at(MAP_MANAGER) as u64);
+        let pause = Object::new(PauseState::MANAGER + 8).u64(PauseState::MANAGER, manager.at() as u64);
+        manager.set(InGameIdler::PAUSE, &pause.at().to_le_bytes());
+        let countries = Object::new(CountryManager::COUNT + 4).points_to(CountryManager::LIST, Object::new(8));
+        let province = Object::new(Province::SIZE).i32(Province::ID, 1);
+        let map = Object::new(Map::PROVINCES + 16).u64(Map::PROVINCES, province.at() as u64).u64(Map::PROVINCES + 8, (province.at() + Province::SIZE) as u64);
+        let regiment = Object::new(Regiment::STRENGTH + 4).i32(Regiment::STRENGTH, 1);
+        let army = |id, count| {
+            Object::new(0x300)
+                .u64(0, m.at(classes::ARMY) as u64)
+                .u64(Unit::ID, id)
+                .u64(Unit::LOCATION, province.at() as u64)
+                .vector(Unit::REGIMENTS, &vec![regiment.at() as u64; count])
+        };
+        let native = Object::new(World::CLEARING + 1)
+            .u64(World::PLAYER, observer.0)
+            .u64(World::MAP_MANAGER, manager.at() as u64)
+            .u64(World::PROVINCES, province.at() as u64)
+            .list(units::SELECTABLES, vec![(army(1, commands::movement::MAX_UNITS + 1), false), (army(2, 16_385), false)]);
+        use eu4_harmony_core_native::{containers, objects::list};
+        let tail = m.ptr(native.at() + units::SELECTABLES + list::TAIL).unwrap();
+        let extra = Object::new(containers::MOST * list::NODE_SIZE);
+        for i in 1..containers::MOST {
+            extra.set((i - 1) * list::NODE_SIZE + list::NEXT, &(extra.at() + i * list::NODE_SIZE).to_le_bytes());
+        }
+        m.write(tail + list::NEXT, &extra.at().to_le_bytes()).unwrap();
+        image
+            .u64(WORLD, native.at() as u64)
+            .u64(globals::MAP, map.at() as u64)
+            .u64(globals::COUNTRY_MANAGER, countries.at() as u64)
+            .u64(classes::ARMY + Unit::LOCKED_IN_MOVE_SLOT, unlocked as *const () as usize as u64)
+            .u64(APP, 0);
+
+        let world = &WORLD_EXECUTOR;
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Observe { session_sender: observer, country_in_view: None }).unwrap();
+        let ticket = submit_hover(world, ctx);
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+        let root = batch.root;
+        let previous =
+            LAST_DATE.lock().unwrap().replace(FormattedDate { root, date: SessionDate::new(0), text: GameText::from_vec(b"1444".to_vec()).unwrap() });
+        let sim = sim_thread();
+        set_sim_thread(thread_id());
+        let completion = execute(m, SimulationWork::OrderedInputs(batch));
+        set_sim_thread(sim);
+        *LAST_DATE.lock().unwrap() = previous;
+        world.complete_simulation(dispatch.token, completion);
+        assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Executed));
+        let lease = world.acquire().unwrap();
+        let [unit] = lease.publication().map_units() else { panic!() };
+        assert_eq!(unit.id.id, 2);
+        assert_eq!(unit.sort_key.regiment_count, 16_385);
+        let events = world.take_events();
+        assert!(events.events().iter().any(|event| matches!(event, PublicationEvent::HoverResolved(h) if h.ticket == ticket && h.root == lease.root())));
+        assert!(events.acknowledge());
+    }
+
+    #[test]
+    fn synchronous_session_replies_pass_a_live_hover_on_the_main_thread() {
+        use crate::drawing::{PACING, RANDOM_FORBIDDEN, SESSION_CALLBACK_FN, SESSION_UPDATE};
+        use eu4_harmony_core_base::{set_sim_thread, sim_thread, thread_id, MAIN_THREAD};
+        use std::cell::Cell;
+        thread_local! {
+            static ALLOWED: Cell<bool> = const { Cell::new(false) };
+        }
+        extern "C" fn update(_: usize) -> u8 {
+            let m = Memory { base: 0 };
+            ALLOWED.set(ready_for_untracked_session_post(&m));
+            1
+        }
+        struct RestoreThreads {
+            main: u32,
+            sim: u32,
+        }
+        impl Drop for RestoreThreads {
+            fn drop(&mut self) {
+                PACING.set_on(false);
+                set_sim_thread(self.sim);
+                MAIN_THREAD.store(self.main, Ordering::Relaxed);
+            }
+        }
+        let _guard = crate::drawing::panels::test_publication_lock();
+        let world = &WORLD_EXECUTOR;
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+        let ExplicitAccess::Normal { lease: _lease, .. } = world.acquire_normal() else { panic!() };
+        let ticket = submit_hover(world, ctx);
+        let image = Image::new();
+        image.u64(WORLD, 0).i32(RANDOM_FORBIDDEN, 1).function(SESSION_UPDATE.rva(), update as *const ());
+        let session = Object::new(SESSION_CALLBACK_FN + 8);
+        let _restore = RestoreThreads { main: MAIN_THREAD.swap(thread_id(), Ordering::Relaxed), sim: sim_thread() };
+        set_sim_thread(u32::MAX);
+        PACING.set_on(true);
+        assert!(on_main() && drawing_on() && !on_sim());
+        assert!(!ready_for_untracked_session_post(image.memory()));
+        run_session_update(image.memory(), Session { session: session.at(), world: 0 });
+        assert!(ALLOWED.get());
+        assert!(!ready_for_untracked_session_post(image.memory()));
+        assert_eq!(world.ticket_status(ticket).unwrap().delivery, TicketDelivery::Queued);
+    }
+
+    #[test]
+    fn simulation_replies_precede_inputs_admitted_during_execution() {
+        let _guard = crate::drawing::panels::test_publication_lock();
+        let world = &WORLD_EXECUTOR;
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+        let submit = |serial| {
+            let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(true));
+            world.submit(OrderedInput::new(InputSerial::new(serial), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap()
+        };
+        submit(1);
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+        let next = submit(2);
+        let allowed = ready_for_untracked_session_post(&Memory { base: 0 });
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: batch.build, ..Default::default() });
+        assert!(!on_main());
+        assert!(allowed);
+        assert_eq!(world.ticket_status(next).unwrap().delivery, TicketDelivery::Queued);
+    }
+
+    #[test]
+    fn transport_prompts_use_each_commands_reserved_slot_and_settle_once_without_posting() {
+        let actor = Tag(0x0100_0001_0041_5246);
+        let army = MapUnitId { kind: MapUnitKind::Army, id: 1 };
+        let fleet = MapUnitId { kind: MapUnitKind::Navy, id: 2 };
+        let destination = ProvinceId::new(183).unwrap();
+        let world = Executor::new();
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
+        let binding = world.next_binding_lifetime();
+        let inputs = (1..=MAX_INPUT_BATCH_PREFIX)
+            .map(|i| {
+                let order = UnitMove::Direct { unit: army, shift: true, force_transport: true };
+                let command = OrderedCommand::MoveUnits { actor, destination, order };
+                OrderedInput::new(InputSerial::new(i as u64), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Command { binding, command })
+            })
+            .collect();
+        let tickets = world.submit_batch(inputs).unwrap();
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+        let root = batch.root;
+        let input_reports = batch
+            .inputs
+            .iter()
+            .map(|item| {
+                movement_prompt(
+                    root,
+                    item.ticket,
+                    WritebackKind::AutoTransportPrompt {
+                        ticket: item.ticket,
+                        prompt: commands::movement::AutoTransportPrompt {
+                            actor,
+                            destination,
+                            shift: true,
+                            force: true,
+                            armies: Box::new([army]),
+                            candidate_fleets: Box::new([fleet]),
+                        },
+                    },
+                )
+            })
+            .collect();
+        world.complete_simulation(dispatch.token, SimulationCompletion { input_reports, build: batch.build, ..Default::default() });
+        let events = world.take_events();
+        assert_eq!(events.len(), tickets.len() * 2);
+        for (pair, ticket) in events.events().chunks_exact(2).zip(tickets) {
+            let PublicationEvent::Writeback(wb) = &pair[0] else { panic!() };
+            assert_eq!(wb.root, Some(root));
+            assert_eq!(wb.variable_bytes(), 2 * std::mem::size_of::<MapUnitId>());
+            assert_eq!(
+                wb.kind,
+                WritebackKind::AutoTransportPrompt {
+                    ticket,
+                    prompt: AutoTransportPrompt { actor, destination, shift: true, force: true, armies: Box::new([army]), candidate_fleets: Box::new([fleet]) }
+                }
+            );
+            let PublicationEvent::Receipt(receipt) = &pair[1] else { panic!() };
+            assert_eq!(receipt.ticket, ticket);
+            assert_eq!(receipt.transition, ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 });
+            assert!(!world.settle_posted_ticket(ticket, TicketOutcome::Executed));
+        }
+    }
 
     #[test]
     fn native_province_slots_include_the_last_one_based_id() {
@@ -1262,7 +1721,7 @@ mod tests {
         let actor = Tag(0x0100_0001_0041_5246);
         let pending = QuestionId::new(83);
         let reserve = || EventClaim::reserve(world, actor, pending);
-        let track = || TrackedBusTicket { bus_ticket: Ticket::new(1), reported_postponements: 0, event_claim: Some(reserve().unwrap()) };
+        let track = || TrackedBusTicket { event_claim: Some(reserve().unwrap()), ..TrackedBusTicket::new(Ticket::new(1)) };
         for outcome in [TicketOutcome::Rejected, TicketOutcome::Discarded, TicketOutcome::Revoked] {
             let mut entry = track();
             entry.update(&mut Vec::new(), 1);
@@ -1284,6 +1743,7 @@ mod tests {
 
     #[test]
     fn clearing_tracked_tickets_releases_all_buckets() {
+        let _guard = crate::drawing::panels::test_publication_lock();
         TRACKED_TICKETS.lock().unwrap().reserve(commands::MAX_TRACKED_TICKETS);
         assert!(TRACKED_TICKETS.lock().unwrap().capacity() > MAX_TASK_WRITEBACKS);
         assert!(collect_posted_ticket_updates().is_empty());
@@ -1328,12 +1788,16 @@ mod tests {
         for kind in [Spending::Colonial, Spending::RootOutCorruption, Spending::Missionary, Spending::LandNaval] {
             writeback(m, world.at(), cmd.at(), kind).unwrap();
         }
+        for value in 0i32..32 {
+            cmd.set(CMD_PERMILLE, &value.to_le_bytes());
+            writeback(m, world.at(), cmd.at(), Spending::Colonial).unwrap();
+        }
         let permille = Permille::new(-5);
         let expected = [
-            EconomySliderWriteback::Colonial { actor, permille },
             EconomySliderWriteback::RootOutCorruption { actor, permille },
             EconomySliderWriteback::Missionary { actor, permille },
             EconomySliderWriteback::LandNaval { actor, land: permille, naval: Permille::new(1042) },
+            EconomySliderWriteback::Colonial { actor, permille: Permille::new(31) },
         ];
         assert!(take_writebacks().into_iter().map(|w| w.kind).eq(expected.map(WritebackKind::EconomySliders)));
         assert!(take_writebacks().is_empty());

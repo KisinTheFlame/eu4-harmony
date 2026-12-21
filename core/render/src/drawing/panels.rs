@@ -49,6 +49,7 @@ pub use economy::war_taxes_projection_replacements;
 pub use pass::set_test_hold_events_file;
 #[cfg(any(test, feature = "testing"))]
 pub use pass::test_publication_lock;
+pub use pass::uses_ordered_inputs;
 pub use pass::{next_input_serial, next_intent_serial, with_active_lease, with_interface_session, GuiPassGuard};
 pub(super) use scene::tab_frame;
 pub use scene::{projected, visible};
@@ -667,7 +668,7 @@ fn selection(m: &Memory, idler: usize) -> Result<Selection> {
 }
 
 fn after_visibility(call: &mut Call) {
-    if speed_up::game_path(&SPEED_UP) || is_reconciling_l1_navigation() || sliders::applying_writeback() || call.faulted() {
+    if !uses_ordered_inputs() || is_reconciling_l1_navigation() || sliders::applying_writeback() || call.faulted() {
         return;
     }
     let m = call.memory();
@@ -704,7 +705,7 @@ fn preview(now: Selection, action: EconomyPricingAction) -> Result<()> {
 }
 
 fn local_preview(m: &Memory, idler: usize, intent: Intent) -> Result<()> {
-    if speed_up::game_path(&SPEED_UP) {
+    if !uses_ordered_inputs() {
         return Ok(());
     }
     if intent.before.selected() == Some(0) && intent.after.selected() != Some(0) {

@@ -132,7 +132,7 @@ fn pricing_observers_enqueue_recreation_seed_rows_and_balance_even_with_a_missin
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected economy previews") };
     let reports = task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect();
-    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: reports, ..Default::default() });
     let sliders = EconomySliders { armies: Permille::new(250), ..Default::default() };
     let controls = EconomyControlSlots { land_slider: true, ..Default::default() };
     let actions: Vec<_> = task

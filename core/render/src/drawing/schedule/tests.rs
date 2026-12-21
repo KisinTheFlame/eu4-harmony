@@ -6,6 +6,8 @@ use std::sync::{
     Arc,
 };
 
+type InputPass<'a> = &'a dyn Fn(&Executor, Session);
+
 struct MockHost<'a> {
     turn: &'a Scheduler,
     clock: Instant,
@@ -44,6 +46,7 @@ struct MockHost<'a> {
     queue_nonempty: bool,
     stage_succeeds: bool,
     trigger_autosave: bool,
+    input_pass: Option<InputPass<'a>>,
     replay: Replay,
     quiesce_inside_frame: bool,
     prepared: usize,
@@ -92,6 +95,7 @@ impl<'a> MockHost<'a> {
             queue_nonempty: true,
             stage_succeeds: true,
             trigger_autosave: false,
+            input_pass: None,
             replay: Replay::Other,
             quiesce_inside_frame: false,
             prepared: 0,
@@ -118,9 +122,6 @@ impl FrameHost for MockHost<'_> {
 
     fn enter_session(&mut self, _: usize) {
         assert!(self.executor.active_normal_lease_id().is_some());
-    }
-    fn flush_inputs(&mut self) {
-        self.events.push("flush");
     }
     fn finish_native_update(&mut self) {
         self.finished_updates += 1;
@@ -261,6 +262,15 @@ impl FrameHost for MockHost<'_> {
     fn same_live_world(&self, _: usize, world_before: usize) -> bool {
         world_before != 0 && self.world == world_before
     }
+    fn has_pending_ordered_or_deferred_session(&self) -> bool {
+        self.executor.has_pending_ordered_or_deferred_session()
+    }
+    fn request_unpaused_session_after_ordered(&mut self, session: Session) {
+        self.executor.request_unpaused_session_after_ordered(session);
+    }
+    fn request_paused_commands_after_ordered(&mut self, session: Session) {
+        self.executor.request_paused_commands_after_ordered(session);
+    }
     fn session_has_pending_commands(&self, _: usize) -> bool {
         self.queue_before_frame
     }
@@ -273,6 +283,9 @@ impl FrameHost for MockHost<'_> {
         }
         if is_normal == 1 {
             self.queue_before_frame = self.queue_nonempty;
+        }
+        if let Some(input) = self.input_pass {
+            input(self.executor, self.single_player_session(idler).unwrap());
         }
         if self.trigger_autosave {
             match self.turn.on_autosave_check(|| true) {
@@ -384,7 +397,7 @@ impl MockHost<'_> {
         let dispatch = self.executor.receive_simulation().unwrap();
         let SimulationWork::Commands(batch) = dispatch.work else { panic!() };
         assert_eq!(Some(batch.session), self.single_player_session(0x900));
-        self.executor.complete_simulation(dispatch.token, Default::default());
+        self.executor.complete_simulation(dispatch.token, crate::drawing::publication::SimulationCompletion { ran_session: true, ..Default::default() });
     }
 }
 
@@ -392,7 +405,6 @@ impl MockHost<'_> {
 fn a_normal_frame_hands_off_after_input_and_only_consumes_its_receipt_once() {
     scenario(|h| {
         h.step();
-        assert_eq!(h.events.iter().filter(|&&s| s == "flush").count(), 2);
         assert!(h.events.contains(&"draw_staged_full"));
         h.complete_commands();
         h.queue_nonempty = false;
@@ -508,7 +520,7 @@ fn reset_finishes_a_pending_save_once_and_a_load_revokes_it() {
                 let dispatch = h.executor.receive_simulation().unwrap();
                 let SimulationWork::Save(save) = dispatch.work else { panic!() };
                 save();
-                h.executor.complete_simulation(dispatch.token, Default::default());
+                h.executor.complete_simulation(dispatch.token, crate::drawing::publication::SimulationCompletion { ran_session: true, ..Default::default() });
             }
             assert_eq!(h.saves.load(Ordering::Relaxed), usize::from(reset != Some("load")));
             assert!(!h.executor.busy());
@@ -546,4 +558,74 @@ fn replacing_the_idler_during_reconciliation_releases_normal_ownership() {
         assert_eq!(h.executor.active_normal_lease_id(), None);
         assert!(!h.events.contains(&"orig_full"));
     });
+}
+
+#[test]
+fn repeated_economy_frames_keep_sub_day_intervals_and_only_real_batches_leave_receipts() {
+    use crate::drawing::publication::*;
+    use crate::drawing::{
+        sim_loop, Application, InGameIdler, World, APP, APP_SESSION, LOCAL_HANDLER_VTABLE, MAP_MANAGER, PAUSE_QUERY, SESSION_HANDLER, TIME_STEP, WORLD,
+    };
+    use eu4_harmony_core_native::{
+        objects::campaign::Tag,
+        test_image::{Image, Object},
+    };
+    thread_local! { static ELAPSED: Cell<f32> = const { Cell::new(0.0) }; }
+    extern "C" fn unpaused(_: usize) -> u8 {
+        0
+    }
+    extern "C" fn advance(_: usize, seconds: f32) {
+        ELAPSED.set(ELAPSED.get() + seconds);
+    }
+
+    let _guard = crate::drawing::panels::test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let handler = Object::new(8).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
+    let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
+    let app = Object::new(APP_SESSION + 8).u64(APP_SESSION, session.at() as u64);
+    let idler = Object::new(InGameIdler::RETURN.max(InGameIdler::PAUSE) + 8).u64(0, m.at(MAP_MANAGER) as u64).u64(InGameIdler::PAUSE, 1);
+    app.set(Application::CURRENT_IDLER, &idler.at().to_le_bytes());
+    let native = Object::new(World::CLEARING.max(World::MULTIPLAYER) + 8).u64(World::MAP_MANAGER, idler.at() as u64);
+    image
+        .u64(WORLD, native.at() as u64)
+        .u64(APP, app.at() as u64)
+        .function(TIME_STEP.rva(), advance as *const ())
+        .function(PAUSE_QUERY.rva(), unpaused as *const ());
+    let world = world_executor();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+    let clock = Instant::now();
+    let turn = Scheduler::new(clock);
+    let input = |world: &Executor, session: Session| {
+        let ctx = world.active_context().unwrap();
+        let action =
+            EconomyPricingAction::BalanceUpdate { actor: ctx.viewer.seen_as(), controls: EconomyControlSlots::ALL_PRESENT, sliders: EconomySliders::default() };
+        let payload = InputPayload::EconomyPreview(EconomyPreviewInput { any_country_page_open: true, selected_page: Some(CountryPageIndex::ECONOMY), action });
+        world.submit(OrderedInput::new(world.next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+        assert!(crate::drawing::defer_frame_interval(m, idler.at(), session.world, 0.25));
+    };
+    let mut host = MockHost::new(&turn, world, clock);
+    host.world = native.at();
+    host.session = Some(session.at());
+    host.queue_nonempty = false;
+    host.input_pass = Some(&input);
+    ELAPSED.set(0.0);
+    for frame in 1..=8 {
+        host.step();
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+        assert_eq!(ELAPSED.get(), (frame - 1) as f32 * 0.25);
+        let input_reports = vec![OrderedInputReport::Settled { ticket: task.inputs[0].ticket, outcome: TicketOutcome::Executed }];
+        world.complete_simulation(dispatch.token, SimulationCompletion { input_reports, build: task.build, ..Default::default() });
+        let step = world.receive_simulation().unwrap();
+        assert!(matches!(&step.work, SimulationWork::TimeStep(task) if task.check_session));
+        let completion = sim_loop::execute(m, step.work);
+        assert!(!completion.ran_session);
+        world.complete_simulation(step.token, completion);
+        assert_eq!(ELAPSED.get(), frame as f32 * 0.25);
+        drop(world.take_events());
+        drop(world.acquire());
+    }
+    assert_eq!(ELAPSED.get().floor(), 2.0);
+    assert!(!host.events.contains(&"skipped_session_update"));
 }

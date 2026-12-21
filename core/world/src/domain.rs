@@ -171,6 +171,16 @@ impl ProvinceId {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MapUnitKind {
+    Army,
+    Navy,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MapUnitId {
+    pub kind: MapUnitKind,
+    pub id: u64,
+}
 mod bar;
 use crate::economy::{GameText, SpriteFrame};
 pub use bar::{date_text, topbar, EnvoySlotTarget, IntDefine, GOLDEN_ERA_YEARS, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};

@@ -12,6 +12,8 @@
 pub mod queues;
 pub mod ring;
 pub mod types;
+pub mod units;
+pub use units::*;
 
 pub use queues::{DispatchedInput, EventBatch};
 pub use ring::{CheckedOutBuild, PublicationLease, MAX_PUBLICATION_SLOTS};

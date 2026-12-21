@@ -248,7 +248,7 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("missing navigation inputs") };
     let reports = task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect();
-    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: reports, ..Default::default() });
     let inputs: Vec<_> = task.inputs.into_iter().map(|i| i.payload).collect();
     for i in [2, 5] {
         assert!(matches!(inputs[i], InputPayload::Command { command: OrderedCommand::ColonialMaintenance { actor: ACTOR, .. }, .. }));

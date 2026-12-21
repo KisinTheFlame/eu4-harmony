@@ -81,6 +81,7 @@ const LOCAL_CLEAR_EXEC_LIST: usize = 0x1580cd0;
 const LOCAL_DESTROY_QUEUE: usize = 0x1580e70;
 
 /// Resume targets inside `0x1580370`, `0x15801c0`, and `0x14ca870`.
+const LOCAL_POST_EPILOGUE: usize = 0x1580c9b;
 const LOCAL_POST_ENTER_AT: usize = 0x1580395;
 const LOCAL_POST_ENTER_RESUME: usize = 0x158039d;
 const LOCAL_POST_PUSHED_AT: usize = 0x1580a38;
@@ -113,18 +114,15 @@ const MAX_EXEC_LIST_SCAN_NODES: usize = 1 << 20;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::observe(
-            SESSION_POST_RAW,
-            "48 89 5c 24 08 57 48 83 ec 20 48 83 79 58 00 48 8b da 48 8b f9 74 66",
-            "post a command from a raw pointer",
-            2,
-            Some(before_session_post_raw),
-            None,
-        )
-        .uses(&[SESSION_HANDLER]),
+        Point::keep(SESSION_POST_RAW, "48 89 5c 24 08 57 48 83 ec 20 48 83 79 58 00 48 8b da 48 8b f9 74 66", "post a command from a raw pointer")
+            .uses(&[SESSION_HANDLER]),
         Point::keep(MAKE_CLICK_CUSTOM_BUTTON, "48 89 5c 24 10 4c 89 44 24 18 48 89 4c 24 08 55 56 57 48 83 ec 60", "construct a click_custom_button command"),
         Point::keep(0x149aed9usize, "b9 88 00 00 00", "click_custom_button size").uses(&[CLICK_CUSTOM_BUTTON_SIZE]),
+        Point::keep(0xd5a9d0, "48 8d 0d b1 1b fc 00", "load perform_action vtable").uses(&[0x1d1c588]),
+        Point::keep(0xd5aa06, "c7 43 44 53 37 00 00", "set perform_action token"),
+        Point::keep(LOCAL_POST, "48 85 d2 0f 84 34 09 00 00 48 89 54 24 10", "post an owned local command"),
         Point::mid_hook(LOCAL_POST_ENTER_AT, "48 8b da 4c 8b f9 33 f6", "track local command post entry", &LOCAL_POST_ENTER),
+        Point::keep(LOCAL_POST_EPILOGUE, "48 81 c4 b0 0b 00 00 41 5f 41 5e 41 5d 41 5c 5f 5e 5b c3", "local command post epilogue"),
         Point::keep(LOCAL_POST_ENTER_RESUME, "89 b4 24 08 0c 00 00", "after local command post entry"),
         Point::mid_hook_after_call(LOCAL_POST_PUSHED_AT, "90 48 8d 05 90 ed 83 00", "track local command queue push", &LOCAL_POST_PUSHED)
             .uses(&[READER_STREAM_BASE_VTABLE]),
@@ -590,25 +588,69 @@ pub fn executed_commands_seq() -> u64 {
     EXECUTED_COMMANDS_SEQ.load(Ordering::Relaxed)
 }
 
-fn before_session_post_raw(call: &mut Call) {
-    before_untracked_post(&call.memory());
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LocalHandlerId(usize);
+
+impl LocalHandlerId {
+    pub fn addr(self) -> usize {
+        self.0
+    }
 }
 
-/// Event senders must pass this barrier before claiming a question. The
-/// native post observers run too late to give earlier answers first choice.
+type PerformAction = fn(&Memory, usize) -> bool;
+static PERFORM_ACTION: OnceLock<PerformAction> = OnceLock::new();
+
+pub fn set_perform_action_interceptor(f: PerformAction) {
+    let _ = PERFORM_ACTION.set(f);
+}
+
+static DEFER_LOCAL_POST: OnceLock<fn(OwnedNativeCommand) -> bool> = OnceLock::new();
+
+pub fn set_defer_untracked_local_post(f: fn(OwnedNativeCommand) -> bool) {
+    let _ = DEFER_LOCAL_POST.set(f);
+}
+
+/// Check before claiming a question. The local handler can defer a command,
+/// but by then the sender would already have consumed the question.
 pub fn before_untracked_post(m: &Memory) -> bool {
-    let Some(f) = BEFORE_UNTRACKED_POST.get() else { return true };
-    if !ADMISSION_STACK.with_borrow(Vec::is_empty) || FLUSHING.replace(true) {
-        return false;
+    BEFORE_UNTRACKED_POST.get().is_none_or(|ready| ready(m))
+}
+
+const LOCAL_POST: GameFunction<2> = GameFunction::at(0x1580370);
+
+/// The handler owns the original until it serializes and destroys it.
+/// While deferred we retain that ownership across simulation dispatch.
+pub struct OwnedNativeCommand {
+    pub handler: LocalHandlerId,
+    raw_cmd: usize,
+}
+
+impl OwnedNativeCommand {
+    /// # Safety
+    /// The caller must transfer sole ownership of a live local command.
+    pub unsafe fn from_raw(handler: LocalHandlerId, raw_cmd: usize) -> Self {
+        Self { handler, raw_cmd }
     }
-    struct Flush;
-    impl Drop for Flush {
-        fn drop(&mut self) {
-            FLUSHING.set(false);
+
+    pub fn take(mut self) -> usize {
+        std::mem::take(&mut self.raw_cmd)
+    }
+}
+
+impl Drop for OwnedNativeCommand {
+    fn drop(&mut self) {
+        if self.raw_cmd != 0 {
+            // Virtual destruction uses absolute addresses only.
+            drop(NativeCommand { m: &Memory { base: 0 }, raw: self.raw_cmd });
         }
     }
-    let _flush = Flush;
-    f(m)
+}
+
+/// # Safety
+/// Transfer a live original exactly once to its current local handler.
+pub unsafe fn replay_deferred_local_post(m: &Memory, handler: usize, raw: usize) {
+    let post: unsafe extern "C" fn(usize, usize) = unsafe { std::mem::transmute(m.at(LOCAL_POST.rva())) };
+    unsafe { post(handler, raw) };
 }
 
 pub fn session_has_pending_commands(m: &Memory, session: GameSession) -> bool {
@@ -654,7 +696,6 @@ struct HandlerPostFrame {
 }
 
 thread_local! {
-    static FLUSHING: Cell<bool> = const { Cell::new(false) };
     static ADMISSION_STACK: RefCell<Vec<PendingAdmission>> = const { RefCell::new(Vec::new()) };
     static HANDLER_POST_STACK: RefCell<Vec<HandlerPostFrame>> = const { RefCell::new(Vec::new()) };
     static TRANSFER_DESTROYED_STACK: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
@@ -1018,7 +1059,6 @@ pub(crate) fn reset_command_tracking_on_world_reset() -> Vec<CommandReceipt> {
         stack.clear();
         stack.shrink_to_fit();
     }
-    FLUSHING.set(false);
     ADMISSION_STACK.with_borrow_mut(release);
     HANDLER_POST_STACK.with_borrow_mut(release);
     TRANSFER_DESTROYED_STACK.with_borrow_mut(release);
@@ -1026,7 +1066,15 @@ pub(crate) fn reset_command_tracking_on_world_reset() -> Vec<CommandReceipt> {
     receipts
 }
 
-fn on_local_post_enter(handler: usize, orig_cmd: usize) {
+fn on_local_post_enter(handler: usize, orig_cmd: usize) -> bool {
+    #[cfg(not(test))]
+    let m = eu4_harmony_core_native::hooked_memory();
+    #[cfg(test)]
+    let m = Memory { base: 0 };
+    enter_local_post(&m, handler, orig_cmd)
+}
+
+fn enter_local_post(m: &Memory, handler: usize, orig_cmd: usize) -> bool {
     let matched = ADMISSION_STACK.with(|stack| {
         let mut s = stack.borrow_mut();
         match s.last_mut() {
@@ -1037,6 +1085,11 @@ fn on_local_post_enter(handler: usize, orig_cmd: usize) {
             _ => None,
         }
     });
+    // This check precedes both tracked admission and untracked deferral.
+    if PERFORM_ACTION.get().is_some_and(|intercept| intercept(m, orig_cmd)) {
+        drop(NativeCommand { m, raw: orig_cmd });
+        return false;
+    }
     let frame = match matched {
         Some((ticket, expected_handler)) if handler == expected_handler => {
             with_tracker(|tracker| {
@@ -1049,17 +1102,19 @@ fn on_local_post_enter(handler: usize, orig_cmd: usize) {
         }
         Some((_, expected_handler)) => HandlerPostFrame { ticket: None, expected_handler, orig_cmd },
         None => {
-            // Direct handler callers bypass CSession::Post. Flush before the
-            // command ID is assigned and before this frame covers nested posts.
-            #[cfg(not(test))]
-            let m = eu4_harmony_core_native::hooked_memory();
-            #[cfg(test)]
-            let m = tests::POST_MEMORY.get();
-            before_untracked_post(&m);
+            if !before_untracked_post(m) {
+                // Returning Refused skips the native destructor. Ownership is ours even on refusal.
+                let owned = unsafe { OwnedNativeCommand::from_raw(LocalHandlerId(handler), orig_cmd) };
+                if !DEFER_LOCAL_POST.get().is_some_and(|defer| defer(owned)) {
+                    log_once!("commands: cannot defer a local command while the queue is full or the world is unavailable");
+                }
+                return false;
+            }
             HandlerPostFrame { ticket: None, expected_handler: handler, orig_cmd }
         }
     };
     HANDLER_POST_STACK.with(|stack| stack.borrow_mut().push(frame));
+    true
 }
 
 fn observe_choice_push(post: HandlerPostFrame, receiving_handler: usize) {
@@ -1069,6 +1124,30 @@ fn observe_choice_push(post: HandlerPostFrame, receiving_handler: usize) {
             CHOICE.set(Some(choice));
         }
     }
+}
+
+#[cfg(feature = "testing")]
+pub fn simulate_local_post(session: usize, cmd: usize) {
+    if simulate_local_push(session, cmd) {
+        simulate_local_transfer(session);
+    }
+}
+
+#[cfg(feature = "testing")]
+pub fn simulate_local_transfer(session: usize) {
+    let handler = (Memory { base: 0 }).ptr(session + SESSION_HANDLER).unwrap();
+    with_tracker(|tracker| tracker.pending_handler_pushes.remove(&handler));
+}
+
+#[cfg(feature = "testing")]
+pub fn simulate_local_push(session: usize, cmd: usize) -> bool {
+    let handler = (Memory { base: 0 }).ptr(session + SESSION_HANDLER).unwrap();
+    if enter_local_post(&Memory { base: 0 }, handler, cmd) {
+        on_local_post_pushed(handler, cmd);
+        on_local_post_destroyed(cmd);
+        return true;
+    }
+    false
 }
 
 #[cfg(feature = "testing")]
@@ -1302,13 +1381,15 @@ fn after_destroy_queue(call: &mut Call) {
 // ---------- Declarative mid-hooks ----------
 
 mid_hook! {
-    LOCAL_POST_ENTER(ctx) -> Continue = LOCAL_POST_ENTER_RESUME => {
+    LOCAL_POST_ENTER(ctx) -> Continue = LOCAL_POST_ENTER_RESUME, Refused = LOCAL_POST_EPILOGUE => {
         let handler = ctx.rcx;
         let orig_cmd = ctx.rdx;
+        if !on_local_post_enter(handler, orig_cmd) {
+            return Exit::Refused;
+        }
         ctx.rbx = orig_cmd;
         ctx.r15 = handler;
         ctx.set_esi(0);
-        on_local_post_enter(handler, orig_cmd);
         Exit::Continue
     }
 }
@@ -1418,6 +1499,9 @@ mid_hook! {
 pub(super) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
+pub(super) use tests::{assert_posted_and_executed, assert_posted_and_settled, assert_posted_in_order};
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use eu4_harmony_core_native::{
@@ -1429,7 +1513,6 @@ mod tests {
 
     fn reset_tracker_for_test() {
         with_tracker(|tracker| *tracker = Tracker::default());
-        FLUSHING.set(false);
         ADMISSION_STACK.with(|s| s.borrow_mut().clear());
         HANDLER_POST_STACK.with(|s| s.borrow_mut().clear());
         TRANSFER_DESTROYED_STACK.with(|s| s.borrow_mut().clear());
@@ -1464,7 +1547,6 @@ mod tests {
     }
 
     thread_local! {
-        pub(super) static POST_MEMORY: Cell<Memory> = const { Cell::new(Memory { base: 0 }) };
         static FAKE_POST_MODE: std::cell::Cell<FakePostMode> = const { std::cell::Cell::new(FakePostMode::Refuse) };
     }
 
@@ -1488,74 +1570,100 @@ mod tests {
         }
     }
 
+    pub(in crate::commands) fn assert_posted_in_order(image: &Image, commands: [NativeCommand<'_>; 2]) {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_tracker_for_test();
+        image.function(SESSION_POST_RAW.rva(), fake_session_post_raw as *const ());
+        let handler = TestObject::new(0x130);
+        let session = TestObject::new(0x850).u64(SESSION_HANDLER, handler.at() as u64);
+        let session = GameSession::from_addr(session.at()).unwrap();
+        let mut tickets = Vec::new();
+        for (index, cmd) in commands.into_iter().enumerate() {
+            let incoming_cmd = 0x1001 + index;
+            FAKE_POST_MODE.set(FakePostMode::Push { incoming_cmd });
+            let raw = cmd.raw;
+            let CommandSubmission::Posted(ticket) = post_session_command(image.memory(), session, cmd).unwrap() else { panic!() };
+            let trace = ticket_object_trace(ticket).unwrap();
+            assert_eq!(trace.orig_cmd, raw);
+            assert_eq!(trace.incoming_cmd, incoming_cmd);
+            tickets.push(ticket);
+        }
+        assert_ne!(tickets[0], tickets[1]);
+        for ticket in tickets {
+            assert_eq!(ticket_status(ticket), Some(TicketStatus::Queued));
+        }
+        reset_tracker_for_test();
+    }
+
+    pub(in crate::commands) fn assert_posted_and_executed(image: &Image, cmd: NativeCommand<'_>) {
+        assert_posted_and_settled(image, cmd, CommandOutcome::Executed);
+    }
+
+    pub(in crate::commands) fn assert_posted_and_settled(image: &Image, cmd: NativeCommand<'_>, outcome: CommandOutcome) {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_tracker_for_test();
+        image.function(SESSION_POST_RAW.rva(), fake_session_post_raw as *const ());
+        let m = image.memory();
+        let handler = TestObject::new(0x130);
+        let session = TestObject::new(0x850).u64(SESSION_HANDLER, handler.at() as u64);
+        let raw = cmd.raw;
+        FAKE_POST_MODE.set(FakePostMode::Push { incoming_cmd: 0x1001 });
+        let CommandSubmission::Posted(ticket) = post_session_command(m, GameSession::from_addr(session.at()).unwrap(), cmd).unwrap() else {
+            panic!("missing movement ticket");
+        };
+        assert_eq!(ticket_status(ticket), Some(TicketStatus::Queued));
+        let mut frame = HookFrame::new(&[handler.at()]);
+        let mut transfer = Call::new(&mut frame, *m);
+        before_local_transfer(&mut transfer);
+        on_transfer_cloned(handler.at(), 0x1001, 0x2001);
+        after_local_transfer(&mut transfer);
+        on_batch_marked_terminal(0x2001, outcome);
+        assert_eq!(ticket_status(ticket), Some(TicketStatus::Transferred { postponements: 0 }));
+        on_batch_command_destroyed(0x2001, outcome);
+        assert_eq!(
+            ticket_object_trace(ticket),
+            Some(CommandObjectTrace {
+                orig_cmd: raw,
+                incoming_cmd: 0x1001,
+                exec_cmd: 0x2001,
+                orig_destroyed: true,
+                incoming_destroyed: true,
+                exec_destroyed: true,
+            })
+        );
+        assert_eq!(take_ticket_outcome(ticket).unwrap().outcome, outcome);
+        assert!(take_ticket_outcome(ticket).is_none());
+        assert!(take_settled_receipts().is_empty());
+    }
+
     fn build_fake_cmd(vtable: &TestObject) -> TestObject {
         TestObject::new(CLICK_CUSTOM_BUTTON_SIZE).u64(0, vtable.at() as u64)
     }
 
-    #[test]
-    fn direct_handler_post_flushes_a_tracked_command_before_assigning_its_own_frame() {
-        thread_local! {
-            static FLUSHED: Cell<Option<CommandTicket>> = const { Cell::new(None) };
-            static SESSION: Cell<Option<GameSession>> = const { Cell::new(None) };
-        }
-        fn flush(m: &Memory) -> bool {
-            let Some(session) = SESSION.get() else { return true };
-            assert!(FLUSHING.get());
-            assert!(HANDLER_POST_STACK.with_borrow(Vec::is_empty));
-            assert!(FLUSHED.get().is_none());
-            assert!(!before_untracked_post(m));
-            let vtable = TestObject::new(0x60).u64(DESTROY, fake_cmd_destroy as *const () as usize as u64);
-            let cmd = build_fake_cmd(&vtable);
-            FAKE_POST_MODE.set(FakePostMode::Push { incoming_cmd: 0x1100 });
-            let submission = post_session_command(m, session, NativeCommand { m, raw: cmd.at() }).unwrap();
-            let CommandSubmission::Posted(ticket) = submission else { panic!("expected a queued command") };
-            assert!(HANDLER_POST_STACK.with_borrow(Vec::is_empty));
-            FLUSHED.set(Some(ticket));
-            true
-        }
+    type TestFlush = fn(&Memory) -> bool;
+    thread_local! {
+        static TEST_FLUSH: Cell<Option<TestFlush>> = const { Cell::new(None) };
+    }
 
+    fn test_barrier(m: &Memory) -> bool {
+        TEST_FLUSH.get().is_none_or(|flush| flush(m))
+    }
+
+    #[test]
+    fn held_inputs_refuse_and_destroy_an_untracked_post_without_a_handler_frame() {
         let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_tracker_for_test();
-        let image = Image::new();
-        image.function(SESSION_POST_RAW.rva(), fake_session_post_raw as *const ());
-        POST_MEMORY.set(*image.memory());
-        set_before_untracked_post(flush);
-        let handler = TestObject::new(0x130);
-        let session = TestObject::new(0x850).u64(SESSION_HANDLER, handler.at() as u64);
-        SESSION.set(GameSession::from_addr(session.at()));
-        on_local_post_enter(handler.at(), 0x2200);
-        SESSION.set(None);
-        POST_MEMORY.set(Memory { base: 0 });
-        assert!(!FLUSHING.get());
-        assert!(ADMISSION_STACK.with_borrow(Vec::is_empty));
-        let ticket = FLUSHED.take().unwrap();
-        assert_eq!(ticket_status(ticket), Some(TicketStatus::Queued));
-        assert_eq!(ticket_object_trace(ticket).unwrap().incoming_cmd, 0x1100);
-        HANDLER_POST_STACK.with_borrow(|frames| {
-            assert_eq!(frames.len(), 1);
-            assert_eq!(frames[0].orig_cmd, 0x2200);
-            assert_eq!(frames[0].ticket, None);
-        });
-        with_tracker(|t| assert_eq!(t.pending_handler_pushes[&handler.at()], 1));
-        on_local_post_pushed(handler.at(), 0x2201);
-        on_local_post_destroyed(0x2200);
+        set_before_untracked_post(test_barrier);
+        TEST_FLUSH.set(Some(|_| false));
+        let vtable = TestObject::new(8).u64(DESTROY, fake_cmd_destroy as *const () as usize as u64);
+        let cmd = build_fake_cmd(&vtable);
+        DESTROYED_COUNT.store(0, Ordering::SeqCst);
+        assert!(!on_local_post_enter(1, cmd.at()));
+        TEST_FLUSH.set(None);
+        assert_eq!(DESTROYED_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(LAST_DESTROYED_CMD.load(Ordering::SeqCst), cmd.at());
         assert!(HANDLER_POST_STACK.with_borrow(Vec::is_empty));
-        with_tracker(|t| {
-            assert_eq!(t.pending_handler_pushes[&handler.at()], 2);
-            assert_eq!(t.incoming_to_ticket.len(), 1);
-            assert!(t.orig_to_ticket.is_empty());
-        });
-        let mut frame = HookFrame::new(&[handler.at()]);
-        let mut transfer = Call::new(&mut frame, *image.memory());
-        before_local_transfer(&mut transfer);
-        on_transfer_cloned(handler.at(), 0x1100, 0x3300);
-        retire_destroyed_incoming();
-        after_local_transfer(&mut transfer);
-        on_batch_command_destroyed(0x3300, CommandOutcome::Executed);
-        assert_eq!(take_ticket_outcome(ticket).unwrap().outcome, CommandOutcome::Executed);
-        assert_eq!(ticket_status(ticket), None);
-        with_tracker(|t| assert_eq!(t.used_capacity(), 0));
-        reset_tracker_for_test();
+        with_tracker(|t| assert!(t.pending_handler_pushes.is_empty()));
     }
 
     #[test]
@@ -2043,9 +2151,12 @@ mod tests {
         });
         on_local_post_enter(handler.at(), outer_cmd.at());
         // Untracked native send nested inside outer `0x1580370`: must not steal `outer_ticket`.
-        on_local_post_enter(handler.at(), 0xbeef_1111);
+        set_before_untracked_post(test_barrier);
+        let untracked = build_fake_cmd(&vtable);
+        assert!(on_local_post_enter(handler.at(), untracked.at()));
         on_local_post_pushed(handler.at(), 0xbeef_2222);
-        on_local_post_destroyed(0xbeef_1111);
+        on_local_post_destroyed(untracked.at());
+        assert_eq!(HANDLER_POST_STACK.with_borrow(Vec::len), 1);
         assert_eq!(ticket_status(outer_ticket), None, "untracked nested push must not mark outer ticket Posted");
 
         // Tracked nested send inside outer `0x1580370`:

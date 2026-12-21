@@ -8,8 +8,11 @@
 pub use crate::input::HeldModifiers;
 pub use eu4_harmony_core_world::ScriptedControlName as ScriptedName;
 pub use eu4_harmony_core_world::{
-    commands::{DecisionSeed, EventNumber, EventOptionIndex, QuestionId},
-    domain::{EnvoySlotTarget, ProvinceId, ProvinceStateFlags, ProvinceVisibility, PublishedTopbar, RelationFlags},
+    commands::{
+        movement::{ArmyMissionKind, AutoTransportPrompt, MissionCancelKind, MissionCancelOrder, MissionCancelPrompt, MAX_ORDERED_INPUTS},
+        ConfirmedTransport, DecisionSeed, EventNumber, EventOptionIndex, QuestionId, UnitMove,
+    },
+    domain::{EnvoySlotTarget, MapUnitId, MapUnitKind, ProvinceId, ProvinceStateFlags, ProvinceVisibility, PublishedTopbar, RelationFlags},
     economy::{
         CountryPageIndex, CountryPageSelection, EconomyControlSlots, EconomySliders, GameText, MaintenanceSettings, Permille, SpriteFrame, MAX_GAME_TEXT_BYTES,
     },
@@ -30,10 +33,7 @@ use std::sync::Arc;
 /// across bindings at once.
 pub const MAX_DEMAND_ENTRIES: usize = 256;
 
-/// Maximum number of ordered inputs waiting in the FIFO input queue.
-pub const MAX_ORDERED_INPUTS: usize = 256;
-
-/// Maximum number of ordered inputs dispatched in a single prefix batch.
+/// Usual dispatch limit. A single movement submission can require the entire queue.
 pub const MAX_INPUT_BATCH_PREFIX: usize = 32;
 
 /// Maximum number of writeback notifications one simulation task may emit.
@@ -41,7 +41,10 @@ pub const MAX_TASK_WRITEBACKS: usize = 16;
 
 /// Maximum number of unread, unacknowledged, and pre-reserved output event
 /// slots in the FIFO event queue.
-pub const MAX_OUTPUT_EVENTS: usize = 1024;
+pub const MAX_OUTPUT_EVENTS: usize = 1536;
+
+/// A mission cancellation can both post a command and prompt for transport.
+pub const MAX_EXTRA_EVENTS_PER_INPUT: usize = 2;
 
 /// Maximum number of recent input serials retained per world/viewer context to
 /// deduplicate retried submissions while preserving distinct native repeats.
@@ -73,10 +76,7 @@ pub const MAX_PUBLICATION_VARIABLE_BYTES: usize = MAX_PUBLISHED_PROVINCES * MAX_
 // Compile-time guarantee that even when all tracked tickets hold permanent
 // terminal receipt reservations, enough free output event slots remain to
 // dispatch a full ordered input prefix plus its maximum task writeback budget.
-const _: () = assert!(
-    MAX_TRACKED_TICKETS + MAX_INPUT_BATCH_PREFIX + MAX_TASK_WRITEBACKS <= MAX_OUTPUT_EVENTS,
-    "MAX_OUTPUT_EVENTS must exceed MAX_TRACKED_TICKETS + MAX_INPUT_BATCH_PREFIX + MAX_TASK_WRITEBACKS"
-);
+const _: () = assert!(MAX_ORDERED_INPUTS * MAX_EXTRA_EVENTS_PER_INPUT + MAX_TASK_WRITEBACKS + MAX_TRACKED_TICKETS <= MAX_OUTPUT_EVENTS);
 
 /// Numbered single-player session identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -597,13 +597,17 @@ pub struct PublishedPlayerState {
     pub session_sender: Tag,
     pub actor_country: Option<Tag>,
     pub topbar: Option<PublishedTopbar>,
+    pub map_units: Box<[super::PublishedMapUnit]>,
     pub war_taxes: Option<WarTaxesSnapshot>,
     pub economy_sliders: EconomySliders,
 }
 
 impl PublishedPlayerState {
     pub fn variable_bytes(&self) -> usize {
-        self.war_taxes.as_ref().map_or(0, WarTaxesSnapshot::variable_bytes) + self.topbar.as_ref().map_or(0, PublishedTopbar::variable_bytes)
+        size_of_val(&*self.map_units)
+            + self.map_units.iter().map(|unit| size_of_val(&*unit.aboard)).sum::<usize>()
+            + self.war_taxes.as_ref().map_or(0, WarTaxesSnapshot::variable_bytes)
+            + self.topbar.as_ref().map_or(0, PublishedTopbar::variable_bytes)
     }
 }
 
@@ -1172,6 +1176,7 @@ impl Publication {
     /// ordinary captures, without pinning an overhaul or demand burst.
     pub(crate) fn recycle(&mut self) {
         self.time = PublishedTime::default();
+        // Replacing the boxed unit slice releases its entire allocation and all cargo.
         self.player = PublishedPlayerState::default();
         self.countries.clear();
         self.provinces.clear();
@@ -1207,6 +1212,10 @@ impl Publication {
 
     pub const fn time(&self) -> &PublishedTime {
         &self.time
+    }
+
+    pub fn map_units(&self) -> &[super::PublishedMapUnit] {
+        &self.player.map_units
     }
 
     pub const fn player(&self) -> &PublishedPlayerState {
@@ -1394,6 +1403,27 @@ impl<'a> PublicationBuilder<'a> {
     }
 }
 
+impl OrderedCommand {
+    /// Submit the whole sequence with one submit_batch. The session can still
+    /// see the old task when the move is constructed.
+    pub fn confirmed_mission_move(prompt: &MissionCancelPrompt) -> impl Iterator<Item = Self> + '_ {
+        let kind = prompt.kind.mission();
+        let actor = prompt.actor;
+        let cancellations = prompt.cancel_armies.iter().map(move |&army| Self::CancelUnitMission { actor, army, kind });
+        cancellations.chain(prompt.order.moves().map(move |order| Self::MoveUnits { actor, destination: prompt.destination, order }))
+    }
+}
+
+/// Identities captured while the native confirmation is being built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissionMoveConfirmation {
+    pub actor: Tag,
+    pub moving_unit: MapUnitId,
+    pub armies: Box<[(MapUnitId, ArmyMissionKind)]>,
+    pub destination: ProvinceId,
+    pub shift: bool,
+}
+
 /// Pure-value semantic command payload admitted 1:1 with a [`Ticket`] through
 /// `submit` or `submit_batch`.
 ///
@@ -1403,6 +1433,17 @@ impl<'a> PublicationBuilder<'a> {
 /// `CCommand*` instance its own 1:1 [`Ticket`] lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrderedCommand {
+    ConfirmMissionCancelMove(MissionMoveConfirmation),
+    CancelUnitMission {
+        actor: Tag,
+        army: MapUnitId,
+        kind: ArmyMissionKind,
+    },
+    MoveUnits {
+        actor: Tag,
+        destination: ProvinceId,
+        order: UnitMove,
+    },
     SelectEventOption {
         actor: Tag,
         pending_id: QuestionId,
@@ -1705,6 +1746,13 @@ impl std::hash::Hash for EconomySliderWriteback {
 /// Ordered simulation-to-GUI writeback and navigation notifications.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WritebackKind {
+    HideMissionStatusPanel(ArmyMissionKind),
+    MissionCancelPrompt(MissionCancelPrompt),
+    /// The original ticket ends here. Acceptance submits a new confirmed group.
+    AutoTransportPrompt {
+        ticket: Ticket,
+        prompt: AutoTransportPrompt,
+    },
     /// Original slider values sent back even when country settings clamped them.
     EconomySliders(EconomySliderWriteback),
     DirtyFlags {
@@ -1731,11 +1779,35 @@ pub enum WritebackKind {
     },
 }
 
+impl WritebackKind {
+    pub fn variable_bytes(&self) -> usize {
+        match self {
+            Self::MissionCancelPrompt(prompt) => prompt.variable_bytes(),
+            Self::AutoTransportPrompt { prompt, .. } => prompt.variable_bytes(),
+            Self::ListChanged { list } => list.byte_len(),
+            Self::WindowChange { window, .. } => window.byte_len(),
+            Self::Sound { sound_name } => sound_name.byte_len(),
+            Self::HideMissionStatusPanel(_)
+            | Self::EconomySliders(_)
+            | Self::DirtyFlags { .. }
+            | Self::GraphicalInvalidation { .. }
+            | Self::SelectionChanged { .. }
+            | Self::QuestionOpened { .. } => 0,
+        }
+    }
+}
+
 /// Simulation-side writeback notification delivered in FIFO order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SimulationWriteback {
     pub root: Option<PublicationRoot>,
     pub kind: WritebackKind,
+}
+
+impl SimulationWriteback {
+    pub fn variable_bytes(&self) -> usize {
+        self.kind.variable_bytes()
+    }
 }
 
 /// Ordered hover script result delivered together with its pinned [`PublicationRoot`].
@@ -1761,6 +1833,16 @@ pub enum PublicationEvent {
     Receipt(CommandReceipt),
     Writeback(SimulationWriteback),
     HoverResolved(Box<ResolvedHoverEvent>),
+}
+
+impl PublicationEvent {
+    pub(super) fn variable_bytes(&self) -> usize {
+        match self {
+            Self::Receipt(_) => 0,
+            Self::Writeback(wb) => wb.variable_bytes(),
+            Self::HoverResolved(hover) => hover.outcome.variable_bytes(),
+        }
+    }
 }
 
 #[cfg(test)]

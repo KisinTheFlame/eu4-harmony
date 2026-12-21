@@ -490,7 +490,7 @@ fn read_name(m: &Memory, ptr: usize) -> Result<ScriptedControlName> {
 }
 
 fn scripted_click(button: usize, province_slot: Option<usize>) -> Replace {
-    if speed_up::game_path(&SPEED_UP) {
+    if !super::uses_ordered_inputs() {
         return Replace::Original;
     }
     let m = eu4_harmony_core_native::hooked_memory();
@@ -1211,7 +1211,7 @@ pub(super) fn reproject_host(m: &Memory, host: HostWindowId, lease: &Publication
 
 eu4_harmony_core_native::replace_hook! {
     UPDATE_SCRIPTED_WINDOW_HOOK(ctx) => {
-        if speed_up::game_path(&SPEED_UP) {
+        if !super::uses_ordered_inputs() {
             return Replace::Original;
         }
         let host = HostWindowId::from_addr(ctx.rcx);

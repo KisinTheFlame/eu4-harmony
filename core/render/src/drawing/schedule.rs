@@ -54,7 +54,6 @@ pub(super) trait FrameHost {
     fn staged_active(&self) -> bool;
 
     fn enter_session(&mut self, idler: usize);
-    fn flush_inputs(&mut self);
     fn finish_native_update(&mut self);
     fn replay_finished(&mut self, replay: Replay);
     fn seal(&mut self, idler: usize) -> Option<Self::Frame>;
@@ -84,6 +83,9 @@ pub(super) trait FrameHost {
     fn can_dispatch_paused(&self, idler: usize, session: Session) -> bool;
     fn main_draws(&self) -> bool;
     fn same_live_world(&self, idler: usize, world_before: usize) -> bool;
+    fn has_pending_ordered_or_deferred_session(&self) -> bool;
+    fn request_unpaused_session_after_ordered(&mut self, session: Session);
+    fn request_paused_commands_after_ordered(&mut self, session: Session);
     fn session_has_pending_commands(&self, session: usize) -> bool;
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8);
 
@@ -400,9 +402,6 @@ impl Scheduler {
         if self.receipt.get().is_some_and(|r| r.world != world || player.is_some_and(|s| s != r)) {
             self.receipt.set(None);
         }
-        if self.receipt.get().is_none() {
-            host.flush_inputs();
-        }
         if self.cancelled() {
             return;
         }
@@ -415,7 +414,10 @@ impl Scheduler {
         // upcoming session call. With a receipt, any further orders
         // belong to the NEXT batch, after this frame's input pass.
         if let Some(session) = player.filter(|s| can_dispatch && self.receipt.get() != Some(*s)) {
-            if host.session_has_pending_commands(session.session) && (can_async || host.can_dispatch_paused(idler, session)) {
+            if !host.has_pending_ordered_or_deferred_session()
+                && host.session_has_pending_commands(session.session)
+                && (can_async || host.can_dispatch_paused(idler, session))
+            {
                 let replay = match replay {
                     Replay::SaveCleanup { .. } if !can_async || receipt.is_some() => Replay::Other,
                     other => other,
@@ -426,7 +428,7 @@ impl Scheduler {
                 if self.native.get().cancelled || host.current_idler() != idler || !host.same_live_world(idler, world) {
                     return;
                 }
-                if host.single_player_session(idler) == Some(session) {
+                if !host.has_pending_ordered_or_deferred_session() && host.single_player_session(idler) == Some(session) {
                     lease = match lease.handoff_commands(session) {
                         Ok(()) => return,
                         Err(lease) => lease,
@@ -449,9 +451,6 @@ impl Scheduler {
             return;
         }
         host.finish_native_update();
-        if self.receipt.get().is_none() {
-            host.flush_inputs();
-        }
         if !self.continue_normal(host, idler, world) {
             return;
         }
@@ -477,7 +476,21 @@ impl Scheduler {
         let paused = host.game_paused(idler);
         let running = can_async && paused == Some(false);
         let session = player.filter(|s| self.receipt.get().is_none() && host.single_player_session(idler) == Some(*s));
-        if native.save {
+        // Arm under the mailbox lock before releasing the lease. Later display
+        // inputs belong after the session check, even if the worker is delayed.
+        if host.has_pending_ordered_or_deferred_session() {
+            if native.save {
+                self.native.set(NativeFrame { save: false, ..self.native.get() });
+                lease.enqueue_autosave(host.take_autosave());
+            } else if let Some(session) = session {
+                if running {
+                    host.request_unpaused_session_after_ordered(session);
+                } else if paused == Some(true) && can_dispatch && frame.is_some() && host.can_dispatch_paused(idler, session) {
+                    host.request_paused_commands_after_ordered(session);
+                }
+            }
+            lease.release();
+        } else if native.save {
             self.native.set(NativeFrame { save: false, ..self.native.get() });
             drop(lease.handoff_autosave(host.take_autosave(), running && session.is_some() && frame.is_some()));
         } else if let Some(session) = session.filter(|s| {
@@ -486,7 +499,9 @@ impl Scheduler {
         }) {
             let retained = if frame.is_some() { lease.handoff_commands(session).err() } else { Some(lease) };
             if let Some(lease) = retained {
-                if running {
+                if running && host.has_pending_ordered_or_deferred_session() {
+                    host.request_unpaused_session_after_ordered(session);
+                } else if running {
                     self.receipt.set(Some(session));
                     host.run_session_update_sync(session);
                 }

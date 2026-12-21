@@ -8,6 +8,7 @@ use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::{campaign::classes, list, Province, Unit};
 use eu4_harmony_core_native::points::{GameFunction, Point};
+use eu4_harmony_core_world::commands::movement::MAY_DRILL;
 use eu4_harmony_remote::armies::args;
 use eu4_harmony_remote::ArmyList;
 use eu4_harmony_remote::{armies::ArmyAction, choices::Choice, recruiting::UnitKind, ArmyId};
@@ -18,8 +19,6 @@ use eu4_harmony_remote::{armies::ArmyAction, choices::Choice, recruiting::UnitKi
 const MAY_MERGE: GameFunction<4> = GameFunction::at(0x342f60);
 /// `(country, unit, text or null)`: whether the unit may be disbanded.
 const MAY_DISBAND: GameFunction<3> = GameFunction::at(0x3428c0);
-/// `(army, text or null, u8*)`: whether the army may drill.
-const MAY_DRILL: GameFunction<3> = GameFunction::at(0xd40ce0);
 /// `(unit, _)`: whether the unit may be split; no reasons.
 const MAY_SPLIT: GameFunction<2> = GameFunction::at(0xd63fc0);
 /// `(unit, kind, text or null)`: whether the unit may detach its regiments or
@@ -58,7 +57,6 @@ pub fn points() -> Vec<Point> {
     vec![
         Point::keep(MAY_MERGE, "48 89 5c 24 18 44 88 4c 24 20 48 89 54 24 10 48 89 4c 24 08 55 56 57 41 54", "may merge units"),
         Point::keep(MAY_DISBAND, "48 89 5c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8b ec 48 83 ec 70 4d 8b e0", "may disband a unit"),
-        Point::keep(MAY_DRILL, "48 89 5c 24 10 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 d9 48 81 ec e0 00 00 00", "may drill"),
         Point::keep(MAY_SPLIT, "48 89 5c 24 08 48 89 54 24 10 57 48 83 ec 20 48 8b d9 48 85 c9 0f", "may split a unit"),
         Point::keep(MAY_DETACH_KIND, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56 48 8b ec 48 81 ec 80 00 00 00 49 8b f8 8b f2", "may detach a kind"),
         Point::keep(MAY_ATTACH, "48 89 5c 24 18 48 89 6c 24 20 56 57 41 56 48 83 ec 30 48 8b 02 48 8b f9 48 8b ca 4d 8b f1", "may attach a unit"),

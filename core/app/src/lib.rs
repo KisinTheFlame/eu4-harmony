@@ -66,7 +66,9 @@ static STARTUP: OnceLock<String> = OnceLock::new();
 /// 3. Lifecycle broadcasts: `sessions` notifies outside its state lock.
 fn wire_all() {
     world::player::set_after_in_view_change(render::drawing::on_country_in_view_changed);
-    world::commands::set_before_untracked_post(render::drawing::flush_before_untracked_session_post);
+    world::commands::set_before_untracked_post(render::drawing::ready_for_untracked_session_post);
+    world::commands::set_perform_action_interceptor(render::drawing::intercept_perform_action);
+    world::commands::set_defer_untracked_local_post(render::drawing::defer_untracked_local_post);
     // 1. Diagnostics, logging, report providers, and settings listeners.
     dev::install_probes();
     log::set_maintenance(lua::maintain_logs);

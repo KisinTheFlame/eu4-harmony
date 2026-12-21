@@ -13,8 +13,7 @@ use std::{
 };
 
 pub fn next_input_serial() -> InputSerial {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    InputSerial::new(NEXT.fetch_add(1, Ordering::Relaxed))
+    drawing::WORLD_EXECUTOR.next_input_serial()
 }
 
 pub fn next_intent_serial() -> IntentSerial {
@@ -49,6 +48,14 @@ fn test_main() -> bool {
     {
         false
     }
+}
+
+pub fn uses_ordered_inputs() -> bool {
+    (drawing::drawing_on() || test_main())
+        && !speed_up::game_path(&SPEED_UP)
+        && !drawing::simulation_offload_disabled()
+        && !drawing::in_multiplayer_session()
+        && drawing::WORLD_EXECUTOR.active_context().is_some()
 }
 
 fn owns_presentation() -> bool {
@@ -122,7 +129,7 @@ fn uses_publication(drawing_on: bool, simulation_offload_disabled: bool) -> bool
 /// Read the GUI pass's session or pin the latest publication outside a pass.
 /// A missing or revoked publication never permits a live read or a new viewer.
 pub fn with_interface_session<R>(published: impl FnOnce(&Publication) -> R, main: impl FnOnce() -> R) -> Option<R> {
-    if !uses_publication(drawing::drawing_on() || test_main(), drawing::simulation_offload_disabled()) {
+    if drawing::in_multiplayer_session() || !uses_publication(drawing::drawing_on() || test_main(), drawing::simulation_offload_disabled()) {
         return Some(main());
     }
     if DEPTH.get() != 0 {
@@ -173,6 +180,11 @@ fn drain(m: &Memory, generation: u64) {
                     let _ = sliders::writeback(m, idler(), *wb);
                 }
             }
+            PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::HideMissionStatusPanel(kind), root: Some(root) })
+                if idler() != 0 && bus.active_context().is_some_and(|ctx| ctx.incarnation == root.incarnation && ctx.viewer_serial == root.viewer_serial) =>
+            {
+                drawing::sim_loop::hide_mission_window(m, idler(), *kind);
+            }
             PublicationEvent::HoverResolved(ev) => tooltip::receive_resolved_hover((**ev).clone()),
             _ => {}
         }
@@ -189,7 +201,7 @@ pub struct GuiPassGuard {
 impl GuiPassGuard {
     pub fn enter(m: &Memory, known_idler: Option<usize>) -> Self {
         let mut guard = Self { generation: None, _main: std::marker::PhantomData };
-        if speed_up::game_path(&SPEED_UP) || !(drawing::on_main() || test_main()) {
+        if !uses_ordered_inputs() || !(drawing::on_main() || test_main()) {
             return guard;
         }
         if let Some(addr) = known_idler.filter(|&addr| addr != 0) {

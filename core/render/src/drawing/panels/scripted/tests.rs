@@ -810,7 +810,7 @@ fn demand_rebinds_across_scope_and_context_and_only_a_matching_lease_projects() 
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered input") };
     assert_eq!(task.inputs.len(), 1);
     assert_eq!(task.inputs[0].payload, InputPayload::Command { binding: query.binding, command: OrderedCommand::CustomButton(payload) });
-    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, ..Default::default() });
 
     scripted_control_destroyed(element);
     assert_eq!(bus.metrics().tracked_demands, 0);

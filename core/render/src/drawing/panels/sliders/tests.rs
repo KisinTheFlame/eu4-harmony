@@ -75,7 +75,7 @@ fn commits_preserve_native_order_repeat_unchanged_values_and_require_both_milita
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected economy commands") };
     let reports = task.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect();
-    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: reports, ..Default::default() });
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: reports, ..Default::default() });
     let expected = [
         OrderedCommand::ColonialMaintenance { actor: ACTOR, permille: Permille::new(351) },
         OrderedCommand::RootOutCorruption { actor: ACTOR, permille: Permille::new(125) },
@@ -125,7 +125,7 @@ fn queue_writebacks(m: &Memory, page: usize) -> usize {
         .collect();
     bus.complete_simulation(
         dispatch.token,
-        SimulationCompletion { build: Some(task.build), advanced_revision: Some(Revision::new(2)), input_reports, writebacks, ..Default::default() },
+        SimulationCompletion { build: task.build, advanced_revision: Some(Revision::new(2)), input_reports, writebacks, ..Default::default() },
     );
     let unread = bus.metrics().unread_events;
     assert!(unread > SETTINGS.len());
@@ -211,7 +211,7 @@ fn writeback_passes_original_values_even_on_closed_pages_without_posting_again()
     .into_iter()
     .map(|wb| SimulationWriteback { root: None, kind: WritebackKind::EconomySliders(wb) })
     .collect();
-    bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports: reports, writebacks, ..Default::default() });
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: reports, writebacks, ..Default::default() });
     drop(GuiPassGuard::enter(m, Some(idler.at())));
     assert_eq!(bus.metrics().unread_events, 0);
     assert_eq!(

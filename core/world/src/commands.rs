@@ -13,6 +13,8 @@
 //! unless every key given came back with the value given.
 use super::{command_session, context, game, world_context, Fail, GResult};
 mod choices;
+pub mod movement;
+pub use movement::{ConfirmedTransport, UnitMove};
 mod tracking;
 pub use choices::*;
 use eu4_harmony_core_native::{
@@ -215,6 +217,7 @@ pub fn points() -> Vec<Point> {
         Point::keep(RUN_LAMBDA, "48 89 4c 24 08 48 83 ec 38 e8 52 ff ff ff 0f b6 c0 85 c0 74", "run a function object"),
     ];
     points.extend(choices::points());
+    points.extend(movement::points());
     points.extend(tracking::points());
     points
 }

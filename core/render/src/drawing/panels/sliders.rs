@@ -6,10 +6,10 @@ use crate::drawing::{
         world_executor, EconomyControlSlots, EconomySliderWriteback, EconomySliders, InputPayload, OrderedCommand, OrderedInput, Permille, SubmitRefusal,
         Ticket as BusTicket,
     },
-    staged, SPEED_UP,
+    staged,
 };
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{memory::Memory, points::Point, speed_up};
+use eu4_harmony_core_native::{memory::Memory, points::Point};
 use std::cell::Cell;
 
 /// Ten control slots checked by `0xeb4307..0xeb438d` before `0xeb4aa0` runs.
@@ -138,7 +138,7 @@ pub(super) fn read_slider_values(m: &Memory, page: usize) -> Result<EconomySlide
 
 eu4_harmony_core_native::replace_hook! {
     COMMIT(ctx) => {
-        if speed_up::game_path(&SPEED_UP) {
+        if !super::uses_ordered_inputs() {
             return Replace::Original;
         }
         let m = eu4_harmony_core_native::hooked_memory();
@@ -152,7 +152,10 @@ eu4_harmony_core_native::replace_hook! {
 /// Step buttons, track clicks, thumb release and page exit all reach 0xeb3e60.
 /// Each post has its own ticket, but capacity is reserved for the whole batch.
 pub(super) fn commit(m: &Memory, page: usize) -> std::result::Result<Vec<BusTicket>, SubmitRefusal> {
-    if speed_up::game_path(&SPEED_UP) || applying_writeback() || is_reconciling_l1_navigation() {
+    if world_executor().active_context().is_none() {
+        return Err(SubmitRefusal::Expired);
+    }
+    if !super::uses_ordered_inputs() || applying_writeback() || is_reconciling_l1_navigation() {
         return Ok(Vec::new());
     }
     let _pass = GuiPassGuard::enter(m, None);
@@ -201,7 +204,7 @@ pub(super) fn commit(m: &Memory, page: usize) -> std::result::Result<Vec<BusTick
 /// The simulation already checked the actor. Native commands update any
 /// existing slider even on a closed page and even when the setting was clamped.
 pub(super) fn writeback(m: &Memory, idler: usize, wb: EconomySliderWriteback) -> Result<()> {
-    if speed_up::game_path(&SPEED_UP) {
+    if !super::uses_ordered_inputs() {
         return Ok(());
     }
     let page = economy::page0(m, idler)?;

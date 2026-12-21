@@ -22,7 +22,7 @@ use super::publication::types::{
     BindingEpoch, BindingLifetime, CapacityError, DemandError, DemandOutcome, DemandQuery, DemandRequest, DemandWriteError, DeviceGeneration, GameSpeedStep,
     HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedInput, PauseInput, PauseSnapshot, PressStamp, PublicationBuilder,
     PublicationEvent, PublicationRoot, PublicationSeq, Revision, SessionId, SimulationWriteback, SubmitRefusal, Ticket, TicketOutcome, TicketStatus, Viewer,
-    ViewerSerial, WindowHoldId, WorldContext, WorldIncarnation, MAX_INPUT_BATCH_PREFIX, MAX_TASK_WRITEBACKS, MAX_WINDOW_HOLDS,
+    ViewerSerial, WindowHoldId, WorldContext, WorldIncarnation, MAX_TASK_WRITEBACKS, MAX_WINDOW_HOLDS,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -78,6 +78,12 @@ impl<'a> NormalLease<'a> {
             Ok(())
         } else {
             Err(self)
+        }
+    }
+
+    pub(super) fn enqueue_autosave(&self, save: super::Autosave) {
+        if self.executor.enqueue_autosave(save).is_err() {
+            eu4_harmony_core_base::log_once!("drawing: autosave already pending or executor stopped");
         }
     }
 
@@ -153,33 +159,36 @@ pub struct PureDemandTask {
     pub queries: Vec<DemandQuery>,
 }
 
-/// Ordered input prefix dispatched with pre-reserved output event slots, a
-/// pre-reserved publication build buffer, and currently desired pure reads.
-pub struct OrderedBatchTask {
-    pub inputs: Vec<DispatchedInput>,
-    pub demands: Vec<DemandQuery>,
-    pub build: CheckedOutBuild,
-    pub max_writebacks: usize,
+const MAX_DEFERRED_NATIVE_POSTS: usize = 256;
+
+pub(super) struct DeferredNativePost {
+    pub admission_order: u64,
+    pub cmd: eu4_harmony_core_world::commands::OwnedNativeCommand,
 }
 
-pub(super) struct NormalPrefix {
+/// A live hover requires a build. Native posts need no tickets or output slots.
+pub struct OrderedBatchTask {
     pub inputs: Vec<DispatchedInput>,
+    pub(super) deferred_native_posts: VecDeque<DeferredNativePost>,
     pub demands: Vec<DemandQuery>,
     pub root: PublicationRoot,
     pub build: Option<CheckedOutBuild>,
+    pub max_writebacks: usize,
 }
 
-/// Due unpaused time-step task dispatched with pre-reserved publication build
-/// buffer, active pure reads, and pre-reserved writeback event slots.
+/// A due step runs even while hover pickup prevents publication.
 pub struct TimeStepTask {
+    pub seconds: f32,
+    pub check_session: bool,
     pub session: Session,
     pub demands: Vec<DemandQuery>,
-    pub build: CheckedOutBuild,
+    pub build: Option<CheckedOutBuild>,
     pub max_writebacks: usize,
 }
 
 /// Handed-off native session command batch task.
 pub struct CommandsTask {
+    pub deferred_from_ordered: bool,
     pub session: Session,
     pub demands: Vec<DemandQuery>,
     pub build: Option<CheckedOutBuild>,
@@ -208,6 +217,8 @@ pub enum OrderedInputReport {
     /// [`PostedTicketUpdate`] / [`Executor::settle_posted_ticket`] or immediately
     /// within the same batch).
     CommandPosted { ticket: Ticket, postponements: u32, settled: Option<TicketOutcome> },
+    /// A confirmation may already have posted cancellation commands before asking about transport.
+    MovementPrompt { ticket: Ticket, writeback: SimulationWriteback, posted: bool },
     /// Command or ordered input refused before native push.
     RefusedBeforePost { ticket: Ticket, outcome: TicketOutcome },
     /// Non-command input (economy preview, pause control) or immediate command
@@ -228,6 +239,7 @@ pub enum PostedTicketUpdate {
 /// Completion payload handed to [`Executor::complete_simulation`].
 #[derive(Default)]
 pub struct SimulationCompletion {
+    pub ran_session: bool,
     pub switched_viewer: Option<Viewer>,
     pub build: Option<CheckedOutBuild>,
     pub advanced_revision: Option<Revision>,
@@ -263,6 +275,7 @@ pub struct BusMetrics {
     pub pending_ordered_inputs: usize,
     pub unread_events: usize,
     pub occupied_event_slots: usize,
+    pub event_variable_bytes: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,6 +298,16 @@ struct DispatchedItemMeta {
 impl DispatchedItemMeta {
     fn accepts(&self, report: &OrderedInputReport) -> bool {
         match *report {
+            OrderedInputReport::MovementPrompt { ticket, ref writeback, .. } => {
+                use super::publication::WritebackKind;
+                self.is_command
+                    && ticket == self.ticket
+                    && match writeback.kind {
+                        WritebackKind::MissionCancelPrompt(_) => true,
+                        WritebackKind::AutoTransportPrompt { ticket: original, .. } => original == ticket,
+                        _ => false,
+                    }
+            }
             OrderedInputReport::CommandPosted { ticket, .. } => self.ticket == ticket && self.is_command,
             OrderedInputReport::RefusedBeforePost { ticket, .. } | OrderedInputReport::Settled { ticket, .. } => self.ticket == ticket,
             OrderedInputReport::HoverEvaluated { ticket, target, intent, binding, .. } => {
@@ -341,7 +364,22 @@ impl Owner {
     }
 }
 
+struct DuePausedCommands {
+    session: Session,
+    through_admission: u64,
+}
+
+struct DueTimeStep {
+    through_admission: u64,
+    session: Session,
+    seconds: f32,
+    check_session: bool,
+}
+
 struct Mailbox {
+    next_admission_order: u64,
+    native_cleanups_in_flight: usize,
+    due_paused_commands: Option<DuePausedCommands>,
     owner: Owner,
     pending_completion: Option<Session>,
     queued_reserved_events: usize,
@@ -351,7 +389,7 @@ struct Mailbox {
     drains: usize,
     initial_publishes_in_flight: usize,
     last_pure_attempt: Option<PureAttempt>,
-    normal_prefix: Option<RunningTask>,
+    deferred_native_posts: VecDeque<DeferredNativePost>,
     next_day_due: Option<Instant>,
 
     context: Option<WorldContext>,
@@ -363,7 +401,7 @@ struct Mailbox {
     speed: GameSpeedStep,
     next_window_hold: u64,
     window_holds: Vec<WindowHoldId>,
-    due_time_step: Option<Session>,
+    due_time_step: Option<DueTimeStep>,
     pending_save: Option<super::Autosave>,
 
     ring: PublicationRing,
@@ -379,6 +417,9 @@ impl Mailbox {
     const fn new() -> Self {
         Self {
             owner: Owner::Idle,
+            next_admission_order: 0,
+            native_cleanups_in_flight: 0,
+            due_paused_commands: None,
             pending_completion: None,
             queued_reserved_events: 0,
             worker_wake: false,
@@ -387,7 +428,7 @@ impl Mailbox {
             drains: 0,
             initial_publishes_in_flight: 0,
             last_pure_attempt: None,
-            normal_prefix: None,
+            deferred_native_posts: VecDeque::new(),
             next_day_due: None,
             context: None,
             incarnation: WorldIncarnation::new(0),
@@ -426,6 +467,7 @@ impl Mailbox {
     }
 
     fn apply_pause(&mut self, op: PauseInput, through_hold: u64) {
+        let was_paused = self.is_paused();
         match op {
             PauseInput::SetPlayerPaused(paused) => self.player_paused = paused,
             PauseInput::SetSpeed(speed) => self.speed = speed,
@@ -435,12 +477,24 @@ impl Mailbox {
                 self.window_holds.retain(|h| h.get() > through_hold);
             }
         }
+        if !was_paused {
+            self.discard_paused_interval();
+        }
+    }
+
+    fn discard_paused_interval(&mut self) {
+        if self.is_paused() {
+            if let Some(due) = self.due_time_step.take().filter(|due| due.check_session) {
+                self.arm_paused_commands(due.session, due.through_admission);
+            }
+        }
     }
 
     /// Wake only when the main thread can act on a completed task.
     fn should_signal_wake(&self) -> bool {
         self.drains == 0
             && self.initial_publishes_in_flight == 0
+            && self.native_cleanups_in_flight == 0
             && matches!(self.owner, Owner::Idle)
             && (self.pending_completion.is_some() || self.ring.publication_ready() || self.events.has_unread() || self.worker_wake)
     }
@@ -480,63 +534,92 @@ impl Mailbox {
     }
 
     fn has_in_flight_ordered_prefix(&self) -> bool {
-        self.normal_prefix.is_some() || matches!(&self.owner, Owner::Running(task) if task.kind == RunningKind::OrderedInputs)
+        matches!(&self.owner, Owner::Running(task) if task.kind == RunningKind::OrderedInputs)
+    }
+
+    fn has_ordered_work(&self) -> bool {
+        !self.inputs.is_empty() || !self.deferred_native_posts.is_empty()
+    }
+
+    fn arm_paused_commands(&mut self, session: Session, through_admission: u64) {
+        if self.due_paused_commands.as_ref().is_none_or(|due| due.session != session || due.through_admission > through_admission) {
+            self.due_paused_commands = Some(DuePausedCommands { session, through_admission });
+        }
+    }
+
+    // Coalescing later frames must never extend the prefix ahead of a due session.
+    fn ordered_cutoff(&self) -> u64 {
+        let step = self.due_time_step.as_ref().filter(|_| !self.is_paused()).map(|due| due.through_admission);
+        let paused = self.due_paused_commands.as_ref().map(|due| due.through_admission);
+        step.into_iter().chain(paused).min().unwrap_or(u64::MAX)
+    }
+
+    fn has_ordered_prefix(&self) -> bool {
+        let cutoff = self.ordered_cutoff();
+        self.inputs.head_admission_order().is_some_and(|head| head <= cutoff)
+            || self.deferred_native_posts.front().is_some_and(|post| post.admission_order <= cutoff)
+    }
+
+    fn native_post_first(&self) -> bool {
+        self.deferred_native_posts.front().is_some_and(|post| self.inputs.head_admission_order().is_none_or(|head| post.admission_order < head))
     }
 
     fn ordered_head_ready(&mut self) -> bool {
-        !self.inputs_held()
+        self.has_ordered_prefix()
+            && !self.inputs_held()
             && self.context.is_some()
-            && self.inputs.head_requirements().is_some_and(|head| {
-                head.extra_events.saturating_add(MAX_TASK_WRITEBACKS) <= self.events.available_slots()
-                    && (!head.needs_unpinned_pickup || !self.ring.is_pickup_pinned())
-            })
-            && self.ring.can_reserve_build()
+            && (self.native_post_first()
+                || self.inputs.head_requirements().is_some_and(|head| {
+                    head.extra_events.saturating_add(MAX_TASK_WRITEBACKS) <= self.events.available_slots()
+                        && (!head.needs_unpinned_pickup || (self.ring.can_reserve_build() && !self.ring.is_pickup_pinned()))
+                }))
     }
 
-    // A ready ordered prefix precedes a deferred capture. Normal may flush
-    // it unless the head needs its own publication. A blocked prefix still
-    // allows pure reads while holding back saves and days.
+    // A blocked prefix allows pure reads while holding back saves and days.
     fn has_ready_sim_only_work(&mut self) -> bool {
-        if self.drains != 0 || self.initial_publishes_in_flight != 0 || !matches!(self.owner, Owner::Idle) || self.pending_completion.is_some() {
+        if self.drains != 0
+            || self.initial_publishes_in_flight != 0
+            || self.native_cleanups_in_flight != 0
+            || !matches!(self.owner, Owner::Idle)
+            || self.pending_completion.is_some()
+        {
             return false;
         }
-        let ordered_prefix_blocked = !self.inputs.is_empty() && !self.ordered_head_ready();
-        let ordered_ready = !self.inputs.is_empty() && !ordered_prefix_blocked;
-        (ordered_ready && self.inputs.head_requirements().is_some_and(|head| head.needs_unpinned_pickup))
-            || (!ordered_prefix_blocked && self.pending_save.is_some())
-            || (!ordered_ready && self.pending_pure_root().is_some() && self.ring.can_reserve_build())
-            || (!ordered_prefix_blocked
-                && !self.is_paused()
-                && self.due_time_step.is_some()
-                && self.context.is_some()
-                && self.events.available_slots() >= MAX_TASK_WRITEBACKS
-                && self.ring.can_reserve_build())
+        self.ordered_head_ready()
+            || (!self.has_ordered_prefix() && (self.pending_save.is_some() || self.due_session_ready()))
+            || (self.pending_pure_root().is_some() && self.ring.can_reserve_build())
+    }
+
+    fn due_session_ready(&self) -> bool {
+        ((!self.is_paused() && self.due_time_step.is_some()) || self.due_paused_commands.is_some())
+            && self.context.is_some()
+            && self.events.available_slots() >= MAX_TASK_WRITEBACKS
     }
 
     fn can_dispatch_now(&mut self) -> bool {
         if matches!(self.owner, Owner::Queued(_)) {
             return true;
         }
-        if !matches!(self.owner, Owner::Idle) || self.drains != 0 || self.initial_publishes_in_flight != 0 {
+        if !matches!(self.owner, Owner::Idle) || self.drains != 0 || self.initial_publishes_in_flight != 0 || self.native_cleanups_in_flight != 0 {
             return false;
         }
         // Pure reads can run while a session receipt awaits pickup.
         if self.pending_completion.is_some() {
             return self.pending_pure_root().is_some() && self.ring.can_reserve_build();
         }
-        (!self.inputs.is_empty() && self.ordered_head_ready()) || self.has_ready_sim_only_work()
+        self.has_ready_sim_only_work()
     }
 
     /// The caller must drop the save after unlocking. Captured guards may reenter the executor.
     fn reset_session_fields(&mut self) -> Option<super::Autosave> {
         self.pending_completion = None;
         self.next_day_due = None;
-        self.normal_prefix = None;
         self.queued_reserved_events = 0;
         self.worker_wake = false;
         self.unseen_by_main_poll = false;
         self.last_pure_attempt = None;
         self.due_time_step = None;
+        self.due_paused_commands = None;
         self.player_paused = false;
         self.window_holds.clear();
         self.pending_save.take()
@@ -550,6 +633,7 @@ pub struct Executor {
     worker: Condvar,
     wake: OnceLock<isize>,
     next_binding: AtomicU64,
+    next_serial: AtomicU64,
 }
 
 /// Keeps lifecycle transitions out of the unlocked population phase, including
@@ -578,6 +662,17 @@ impl Drop for InitialPublish<'_> {
     }
 }
 
+struct NativeCleanupGuard<'a>(&'a Executor);
+
+impl Drop for NativeCleanupGuard<'_> {
+    fn drop(&mut self) {
+        let mut m = self.0.lock();
+        m.native_cleanups_in_flight -= 1;
+        self.0.sync_wake(&m);
+        self.0.worker.notify_all();
+    }
+}
+
 impl Default for Executor {
     fn default() -> Self {
         Self::new()
@@ -586,7 +681,13 @@ impl Default for Executor {
 
 impl Executor {
     pub const fn new() -> Self {
-        Self { mailbox: Mutex::new(Mailbox::new()), worker: Condvar::new(), wake: OnceLock::new(), next_binding: AtomicU64::new(0) }
+        Self {
+            mailbox: Mutex::new(Mailbox::new()),
+            worker: Condvar::new(),
+            wake: OnceLock::new(),
+            next_binding: AtomicU64::new(0),
+            next_serial: AtomicU64::new(1),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Mailbox> {
@@ -621,6 +722,22 @@ impl Executor {
         needs_readiness && m.can_dispatch_now()
     }
 
+    pub fn next_input_serial(&self) -> InputSerial {
+        InputSerial::new(self.next_serial.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub(super) fn defer_native_post(&self, cmd: eu4_harmony_core_world::commands::OwnedNativeCommand) -> bool {
+        let mut m = self.lock();
+        if m.drains != 0 || matches!(m.owner, Owner::Stopped) || m.context.is_none() || m.deferred_native_posts.len() >= MAX_DEFERRED_NATIVE_POSTS {
+            return false;
+        }
+        m.next_admission_order += 1;
+        let admission_order = m.next_admission_order;
+        m.deferred_native_posts.push_back(DeferredNativePost { admission_order, cmd });
+        self.worker.notify_all();
+        true
+    }
+
     /// Issues a fresh, strictly monotonic [`BindingLifetime`] for a newly bound
     /// or rebound GUI host window or element instance.
     pub fn next_binding_lifetime(&self) -> BindingLifetime {
@@ -645,7 +762,7 @@ impl Executor {
     pub fn pending_progress_event(&self) -> isize {
         let mut m = self.lock();
         let signal_active = m.should_signal_wake();
-        let busy = m.owner.busy() || m.initial_publishes_in_flight != 0;
+        let busy = m.owner.busy() || m.initial_publishes_in_flight != 0 || m.native_cleanups_in_flight != 0;
         let ready = self.poll_dispatch(&mut m, !signal_active && !busy);
         let should_wait_on_event = (m.unseen_by_main_poll && signal_active) || (!signal_active && (busy || ready));
         if m.drains == 0 && !matches!(m.owner, Owner::Stopped | Owner::Normal(_)) && should_wait_on_event {
@@ -740,8 +857,8 @@ impl Executor {
         }
         let ctx = m.context;
         let epoch = m.ring.epoch();
-        let Mailbox { inputs, tickets, events, .. } = &mut *m;
-        let issued = inputs.admit_batch(inputs_batch, ctx.as_ref(), epoch, tickets, events)?;
+        let Mailbox { inputs, next_admission_order, tickets, events, .. } = &mut *m;
+        let issued = inputs.admit_batch(inputs_batch, next_admission_order, ctx.as_ref(), epoch, tickets, events)?;
         self.sync_wake(&m);
         if !issued.is_empty() {
             self.worker.notify_all();
@@ -831,6 +948,7 @@ impl Executor {
             pending_ordered_inputs: m.inputs.len(),
             unread_events: m.events.unread_len(),
             occupied_event_slots: m.events.occupied_slots(),
+            event_variable_bytes: m.events.variable_bytes(),
         }
     }
 
@@ -847,12 +965,13 @@ impl Executor {
         if matches!(m.owner, Owner::Stopped) {
             return None;
         }
-        m = self.quiesce_locked(m, on_main);
+        m = self.quiesce_locked(m, on_main, true);
         if matches!(m.owner, Owner::Stopped) {
             return None;
         }
         m.incarnation = m.incarnation.next();
         m.viewer_serial = m.viewer_serial.next();
+        self.clear_mission_callbacks();
         let dropped_save = m.reset_session_fields();
         let worker_active = m.owner.busy();
         m.ring.revoke_all_and_release_storage(worker_active);
@@ -880,7 +999,7 @@ impl Executor {
     ) -> Result<PublicationRoot, PublishError> {
         let mut checked_out = {
             let mut m = self.lock();
-            if m.drains != 0 || matches!(m.owner, Owner::Stopped) {
+            if m.drains != 0 || m.native_cleanups_in_flight != 0 || matches!(m.owner, Owner::Stopped) {
                 return Err(PublishError::Revoked);
             }
             let Some(ctx) = &mut m.context else {
@@ -1023,19 +1142,27 @@ impl Executor {
         if matches!(m.owner, Owner::Stopped) {
             return None;
         }
-        m = self.quiesce_locked(m, on_main);
+        m = self.quiesce_locked(m, on_main, true);
         if matches!(m.owner, Owner::Stopped) {
             return None;
         }
-        let ctx = Self::change_viewer(&mut m, new_viewer)?;
+        let ctx = self.change_viewer(&mut m, new_viewer)?;
         self.sync_wake(&m);
         self.worker.notify_all();
+        drop(m);
         Some(ctx)
     }
 
-    fn change_viewer(m: &mut Mailbox, new_viewer: Viewer) -> Option<WorldContext> {
+    fn clear_mission_callbacks(&self) {
+        if std::ptr::eq(self, &super::WORLD_EXECUTOR) {
+            super::sim_loop::confirmation::reset();
+        }
+    }
+
+    fn change_viewer(&self, m: &mut Mailbox, new_viewer: Viewer) -> Option<WorldContext> {
         let mut ctx = m.context?;
         m.viewer_serial = m.viewer_serial.next();
+        self.clear_mission_callbacks();
         ctx.viewer = new_viewer;
         ctx.viewer_serial = m.viewer_serial;
         m.context = Some(ctx);
@@ -1107,6 +1234,7 @@ impl Executor {
         m.next_window_hold = m.next_window_hold.checked_add(1)?;
         let id = WindowHoldId::new(m.next_window_hold);
         m.window_holds.push(id);
+        m.discard_paused_interval();
         self.holds_changed(&mut m);
         Some(id)
     }
@@ -1134,7 +1262,6 @@ impl Executor {
         let mut m = self.lock();
         let task = match &mut *m {
             Mailbox { owner: Owner::Running(task), .. } => task,
-            Mailbox { normal_prefix: Some(task), .. } => task,
             _ => return false,
         };
         let Some(op) = task.dispatched_items.iter_mut().find(|item| item.ticket == ticket).and_then(|item| item.pause_op.take()) else { return false };
@@ -1179,19 +1306,46 @@ impl Executor {
         self.lock().pause_snapshot()
     }
 
-    /// Marks an unpaused simulation time step due for `session` and wakes the
-    /// simulation thread. If play is paused, no new day will dispatch until
-    /// unpaused via ordered [`PauseInput`].
-    pub fn mark_time_step_due(&self, session: Session) -> bool {
+    pub(super) fn defer_time_step(&self, session: Session, seconds: f32) {
+        self.arm_time_step(session, seconds, false);
+    }
+
+    pub(super) fn request_unpaused_session_after_ordered(&self, session: Session) {
+        self.arm_time_step(session, 0.0, true);
+    }
+
+    pub(super) fn request_paused_commands_after_ordered(&self, session: Session) {
+        let mut m = self.lock();
+        let cutoff = m.next_admission_order;
+        m.arm_paused_commands(session, cutoff);
+        self.worker.notify_all();
+    }
+
+    fn arm_time_step(&self, session: Session, seconds: f32, check_session: bool) -> bool {
         let mut m = self.lock();
         if matches!(m.owner, Owner::Stopped) {
             return false;
         }
-        m.due_time_step = Some(session);
-        if !m.is_paused() {
-            self.worker.notify_all();
+        let through_admission = m.next_admission_order;
+        match &mut m.due_time_step {
+            Some(due) if due.session == session => {
+                due.seconds += seconds;
+                due.check_session |= check_session;
+            }
+            slot => *slot = Some(DueTimeStep { session, seconds, check_session, through_admission }),
         }
+        self.worker.notify_all();
         true
+    }
+
+    #[cfg(test)]
+    fn mark_time_step_due(&self, session: Session) -> bool {
+        self.arm_time_step(session, 0.0, true)
+    }
+
+    pub(super) fn needs_capture(&self) -> bool {
+        let m = self.lock();
+        m.ring.dirty_revision().is_some() || m.demands.is_dirty()
     }
 
     /// Enqueues one pending autosave outside `Queued`/`Running` and wakes the
@@ -1216,7 +1370,7 @@ impl Executor {
     /// ownership under the mailbox lock and wakes the simulation thread.
     pub fn acquire_normal(&self) -> ExplicitAccess<'_> {
         let mut m = self.lock();
-        if m.drains != 0 || m.initial_publishes_in_flight != 0 {
+        if m.drains != 0 || m.initial_publishes_in_flight != 0 || m.native_cleanups_in_flight != 0 {
             return ExplicitAccess::Unavailable;
         }
         match m.owner {
@@ -1245,9 +1399,6 @@ impl Executor {
     fn release_normal_id(&self, lease_id: u64) {
         let mut m = self.lock();
         if matches!(m.owner, Owner::Normal(current) if current == lease_id) {
-            if let Some(task) = m.normal_prefix.take() {
-                self.finish_task(&mut m, task, SimulationCompletion::default());
-            }
             m.owner = Owner::Idle;
             self.sync_wake(&m);
             self.worker.notify_all();
@@ -1258,8 +1409,11 @@ impl Executor {
         let mut m = self.lock();
         if m.drains != 0
             || m.initial_publishes_in_flight != 0
+            || m.native_cleanups_in_flight != 0
+            || m.has_ordered_work()
+            || m.due_time_step.is_some()
+            || m.due_paused_commands.is_some()
             || m.pending_completion.is_some()
-            || m.normal_prefix.is_some()
             || !matches!(m.owner, Owner::Normal(current) if current == lease_id)
             || !m.events.reserve_in_flight(MAX_TASK_WRITEBACKS)
         {
@@ -1277,8 +1431,9 @@ impl Executor {
         let mut m = self.lock();
         if m.drains != 0
             || m.initial_publishes_in_flight != 0
+            || m.native_cleanups_in_flight != 0
+            || m.has_ordered_work()
             || m.pending_completion.is_some()
-            || m.normal_prefix.is_some()
             || !matches!(m.owner, Owner::Normal(current) if current == lease_id)
         {
             return Err(save);
@@ -1303,6 +1458,10 @@ impl Executor {
 
     fn receive_simulation_locked(&self, mut m: MutexGuard<'_, Mailbox>) -> Option<SimulationDispatch> {
         loop {
+            if m.native_cleanups_in_flight != 0 {
+                m = self.wait(m);
+                continue;
+            }
             match &m.owner {
                 Owner::Stopped => return None,
 
@@ -1340,13 +1499,15 @@ impl Executor {
                     let Owner::Queued(work) = std::mem::replace(&mut m.owner, Owner::Running(task)) else { unreachable!() };
                     self.sync_wake(&m);
                     let sim_work = match work {
-                        Work::Commands(session) => SimulationWork::Commands(CommandsTask { session, demands, build, max_writebacks: reserved_events }),
+                        Work::Commands(session) => {
+                            SimulationWork::Commands(CommandsTask { session, demands, build, max_writebacks: reserved_events, deferred_from_ordered: false })
+                        }
                         Work::Save(save) => SimulationWork::Save(save),
                     };
                     return Some(SimulationDispatch { token: TaskToken { number, kind }, work: sim_work });
                 }
 
-                Owner::Idle if m.drains == 0 && m.initial_publishes_in_flight == 0 => {
+                Owner::Idle if m.drains == 0 && m.initial_publishes_in_flight == 0 && m.native_cleanups_in_flight == 0 => {
                     if let Some(dispatch) = Self::try_dispatch_idle(&mut m) {
                         m.worker_wake = false;
                         self.sync_wake(&m);
@@ -1360,30 +1521,24 @@ impl Executor {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn pending_input_count(&self) -> usize {
         self.lock().inputs.len()
     }
 
+    pub(super) fn has_pending_ordered_or_deferred_session(&self) -> bool {
+        let m = self.lock();
+        m.has_ordered_work()
+            || m.has_in_flight_ordered_prefix()
+            || m.due_time_step.is_some()
+            || m.due_paused_commands.is_some()
+            || matches!(&m.owner, Owner::Queued(Work::Commands(_)) | Owner::Running(RunningTask { kind: RunningKind::TimeStep | RunningKind::Commands, .. }))
+    }
+
+    #[cfg(test)]
     pub(super) fn ordered_inputs_drained(&self) -> bool {
         let m = self.lock();
-        m.inputs.is_empty() && !m.has_in_flight_ordered_prefix()
-    }
-
-    fn has_in_flight_ordered_prefix(&self) -> bool {
-        self.lock().has_in_flight_ordered_prefix()
-    }
-
-    /// Consume at most the prefix present on entry. A nested sender must
-    /// also wait for any prefix already checked out by its caller.
-    pub(super) fn flush_normal_inputs(&self, mut execute: impl FnMut(NormalPrefix) -> SimulationCompletion) -> bool {
-        let Some(id) = self.active_normal_lease_id() else { return self.ordered_inputs_drained() };
-        let mut remaining = self.pending_input_count();
-        while remaining > 0 {
-            let Some(prefix) = self.checkout_normal_ordered_prefix(id, remaining) else { break };
-            remaining -= prefix.inputs.len();
-            self.complete_normal_ordered_prefix(id, execute(prefix));
-        }
-        remaining == 0 && !self.has_in_flight_ordered_prefix()
+        !m.has_ordered_work() && !m.has_in_flight_ordered_prefix()
     }
 
     pub fn active_normal_lease_id(&self) -> Option<u64> {
@@ -1399,7 +1554,7 @@ impl Executor {
     /// or prefix the enclosing task checks the viewer before publication.
     pub(super) fn with_viewer_access(&self, f: impl FnOnce()) {
         let mut m = self.lock();
-        if m.drains != 0 || m.context.is_none() || m.initial_publishes_in_flight != 0 || m.normal_prefix.is_some() {
+        if m.drains != 0 || m.context.is_none() || m.initial_publishes_in_flight != 0 || m.native_cleanups_in_flight != 0 {
             return;
         }
         let lease = match m.owner {
@@ -1421,8 +1576,8 @@ impl Executor {
     /// skips `0x757ad0` while paused or while a still-admitted input waits, so
     /// the main loop then sleeps to its visual deadline instead of spinning.
     pub fn next_unpaused_day_due(&self) -> Option<Instant> {
-        let mut m = self.lock();
-        if m.is_paused() || (!m.inputs.is_empty() && !m.ordered_head_ready()) {
+        let m = self.lock();
+        if m.is_paused() || m.has_ordered_work() || m.has_in_flight_ordered_prefix() {
             return None;
         }
         m.next_day_due
@@ -1435,21 +1590,26 @@ impl Executor {
         }
     }
 
-    fn take_prefix(m: &mut Mailbox, max_items: usize) -> Option<(RunningTask, NormalPrefix)> {
+    fn take_prefix(m: &mut Mailbox) -> Option<(RunningTask, OrderedBatchTask)> {
         if m.inputs_held() {
             return None;
         }
         let root = m.context?.root();
         // A live hover needs its matching publication in the same dispatch.
-        // Normal may flush earlier inputs, leaving capture to simulation.
         let can_build = matches!(m.owner, Owner::Idle) && m.ring.can_reserve_build();
-        let DispatchedPrefix { inputs: batch, reserved_in_flight } = m.inputs.take_dispatch_prefix(
+        let cutoff = m.ordered_cutoff();
+        let prefix = m.inputs.take_dispatch_prefix(
             m.events.available_slots(),
             MAX_TASK_WRITEBACKS,
             !can_build || m.ring.is_pickup_pinned(),
             &mut m.tickets,
-            max_items,
-        )?;
+            m.inputs.count_through(cutoff),
+        );
+        let DispatchedPrefix { inputs: batch, reserved_in_flight } = match prefix {
+            Some(prefix) => prefix,
+            None if m.native_post_first() => DispatchedPrefix { inputs: Vec::new(), reserved_in_flight: 0 },
+            None => return None,
+        };
         assert!(m.events.reserve_in_flight(reserved_in_flight));
         let build = if can_build { m.ring.checkout_build(root, m.demands.generation()) } else { None };
         let demands = if build.is_some() { m.demands.snapshot_queries().queries } else { Vec::new() };
@@ -1480,46 +1640,24 @@ impl Executor {
             checked_out_build: build.as_ref().map(CheckedOutBuildMeta::from),
             dispatched_items,
         };
-        Some((task, NormalPrefix { inputs: batch, demands, build, root }))
-    }
-
-    pub(super) fn checkout_normal_ordered_prefix(&self, lease_id: u64, max_items: usize) -> Option<NormalPrefix> {
-        let mut m = self.lock();
-        if m.drains != 0 || m.pending_completion.is_some() || m.normal_prefix.is_some() || !matches!(m.owner, Owner::Normal(id) if id == lease_id) {
-            return None;
-        }
-        let (task, prefix) = Self::take_prefix(&mut m, max_items)?;
-        m.normal_prefix = Some(task);
-        Some(prefix)
-    }
-
-    pub(super) fn complete_normal_ordered_prefix(&self, lease_id: u64, completion: SimulationCompletion) {
-        let mut m = self.lock();
-        if matches!(m.owner, Owner::Normal(id) if id == lease_id) {
-            if let Some(task) = m.normal_prefix.take() {
-                self.finish_task(&mut m, task, completion);
-            }
-        }
+        let count = m
+            .deferred_native_posts
+            .iter()
+            .take_while(|post| post.admission_order <= cutoff && m.inputs.head_admission_order().is_none_or(|head| post.admission_order < head))
+            .count();
+        let max_writebacks = if batch.is_empty() { 0 } else { MAX_TASK_WRITEBACKS };
+        let deferred_native_posts = m.deferred_native_posts.drain(..count).collect();
+        Some((task, OrderedBatchTask { inputs: batch, deferred_native_posts, demands, build, root, max_writebacks }))
     }
 
     fn try_dispatch_idle(m: &mut Mailbox) -> Option<SimulationDispatch> {
         // 1. Ordered inputs (when no previous session completion awaits main-thread pickup).
         let mut ordered_prefix_blocked = false;
-        if m.pending_completion.is_none() && !m.inputs.is_empty() {
-            if m.ring.can_reserve_build() {
-                if let Some((task, prefix)) = Self::take_prefix(m, MAX_INPUT_BATCH_PREFIX) {
-                    let token = TaskToken { number: task.number, kind: task.kind };
-                    m.owner = Owner::Running(task);
-                    return Some(SimulationDispatch {
-                        token,
-                        work: SimulationWork::OrderedInputs(OrderedBatchTask {
-                            inputs: prefix.inputs,
-                            demands: prefix.demands,
-                            build: prefix.build.expect("reserved build"),
-                            max_writebacks: MAX_TASK_WRITEBACKS,
-                        }),
-                    });
-                }
+        if m.pending_completion.is_none() && m.has_ordered_prefix() {
+            if let Some((task, batch)) = Self::take_prefix(m) {
+                let token = TaskToken { number: task.number, kind: task.kind };
+                m.owner = Owner::Running(task);
+                return Some(SimulationDispatch { token, work: SimulationWork::OrderedInputs(batch) });
             }
             ordered_prefix_blocked = true;
         }
@@ -1539,6 +1677,12 @@ impl Executor {
                 dispatched_items: Vec::new(),
             });
             return Some(SimulationDispatch { token: TaskToken { number, kind }, work: SimulationWork::Save(save) });
+        }
+
+        // Due sessions already capture outstanding demands. A changing read
+        // must not postpone the session after its ordered prefix drains.
+        if !ordered_prefix_blocked && m.pending_completion.is_none() && m.due_session_ready() {
+            return Self::dispatch_due_session(m);
         }
 
         // 3. Pure-read demand or coalesced dirty-revision capture.
@@ -1562,38 +1706,39 @@ impl Executor {
             }
         }
 
-        // 4. Due unpaused time step.
-        if !ordered_prefix_blocked && m.pending_completion.is_none() && !m.is_paused() && m.due_time_step.is_some() {
-            if let Some(ctx) = m.context {
-                if m.events.available_slots() >= MAX_TASK_WRITEBACKS && m.ring.can_reserve_build() {
-                    let session = m.due_time_step.take().expect("checked is_some");
-                    let _ = m.events.reserve_in_flight(MAX_TASK_WRITEBACKS);
-                    let mut root = ctx.root();
-                    root.revision = ctx.revision.next();
-                    let DemandSnapshot { generation: demand_gen, queries: demand_queries } = m.demands.snapshot_queries();
-                    let build = m.ring.checkout_build(root, demand_gen).expect("checked can_reserve_build");
-                    let checked_out_build = Some(CheckedOutBuildMeta::from(&build));
-                    let number = m.issue();
-                    let kind = RunningKind::TimeStep;
-
-                    m.owner = Owner::Running(RunningTask {
-                        dispatched_epoch: m.ring.epoch(),
-                        number,
-                        kind,
-                        session: Some(session),
-                        reserved_in_flight_events: MAX_TASK_WRITEBACKS,
-                        checked_out_build,
-                        dispatched_items: Vec::new(),
-                    });
-                    return Some(SimulationDispatch {
-                        token: TaskToken { number, kind },
-                        work: SimulationWork::TimeStep(TimeStepTask { session, demands: demand_queries, build, max_writebacks: MAX_TASK_WRITEBACKS }),
-                    });
-                }
-            }
-        }
-
         None
+    }
+
+    fn dispatch_due_session(m: &mut Mailbox) -> Option<SimulationDispatch> {
+        let ctx = m.context?;
+        let cutoff = m.ordered_cutoff();
+        let due = if !m.is_paused() && m.due_time_step.as_ref().is_some_and(|step| step.through_admission == cutoff) { m.due_time_step.take() } else { None };
+        let (kind, session) = match &due {
+            Some(step) => (RunningKind::TimeStep, step.session),
+            None => (RunningKind::Commands, m.due_paused_commands.take()?.session),
+        };
+        assert!(m.events.reserve_in_flight(MAX_TASK_WRITEBACKS));
+        let mut root = ctx.root();
+        root.revision = ctx.revision.next();
+        let DemandSnapshot { generation, queries: demands } = m.demands.snapshot_queries();
+        let build = m.ring.checkout_build(root, generation);
+        let number = m.issue();
+        m.owner = Owner::Running(RunningTask {
+            dispatched_epoch: m.ring.epoch(),
+            number,
+            kind,
+            session: Some(session),
+            reserved_in_flight_events: MAX_TASK_WRITEBACKS,
+            checked_out_build: build.as_ref().map(CheckedOutBuildMeta::from),
+            dispatched_items: Vec::new(),
+        });
+        let work = match due {
+            Some(DueTimeStep { seconds, check_session, .. }) => {
+                SimulationWork::TimeStep(TimeStepTask { session, seconds, check_session, demands, build, max_writebacks: MAX_TASK_WRITEBACKS })
+            }
+            None => SimulationWork::Commands(CommandsTask { session, demands, build, max_writebacks: MAX_TASK_WRITEBACKS, deferred_from_ordered: true }),
+        };
+        Some(SimulationDispatch { token: TaskToken { number, kind }, work })
     }
 
     /// Completes an in-flight simulation dispatch from [`Self::receive_simulation`],
@@ -1608,10 +1753,23 @@ impl Executor {
         };
         assert!(task.number == token.number && task.kind == token.kind, "mismatched simulation task token");
 
-        self.finish_task(&mut m, task, completion);
+        let mut dropped_posts = VecDeque::new();
+        self.finish_task(&mut m, task, completion, &mut dropped_posts);
+        self.destroy_posts(m, dropped_posts);
     }
 
-    fn finish_task(&self, m: &mut Mailbox, task: RunningTask, mut completion: SimulationCompletion) {
+    fn destroy_posts(&self, mut m: MutexGuard<'_, Mailbox>, posts: VecDeque<DeferredNativePost>) {
+        if posts.is_empty() {
+            return;
+        }
+        m.native_cleanups_in_flight += 1;
+        let _guard = NativeCleanupGuard(self);
+        self.sync_wake(&m);
+        drop(m);
+        drop(posts);
+    }
+
+    fn finish_task(&self, m: &mut Mailbox, task: RunningTask, mut completion: SimulationCompletion, dropped_posts: &mut VecDeque<DeferredNativePost>) {
         let task_epoch_valid = task.dispatched_epoch == m.ring.epoch();
         if !task_epoch_valid {
             if let Some(expected) = task.checked_out_build {
@@ -1678,6 +1836,10 @@ impl Executor {
                     published_slot_and_root = Some((slot_idx, pub_arc.root()));
                 }
             }
+            (Some(expected), None) if task.session.is_some() && !completion.ran_session => {
+                // Sub-day accumulation leaves the published revision unchanged.
+                m.ring.abort_missing_build(expected.slot, expected.epoch, expected.sequence);
+            }
             (Some(expected), None) => {
                 // Caller dropped or aborted `CheckedOutBuild`: recover `Building` slot so the ring never wedges.
                 m.ring.abort_missing_build(expected.slot, expected.epoch, expected.sequence);
@@ -1691,9 +1853,9 @@ impl Executor {
             }
             (None, Some(_)) => unreachable!("unsolicited build removed before completion"),
             (None, None) => {
-                if matches!(task.kind, RunningKind::Commands | RunningKind::OrderedInputs) {
+                if matches!(task.kind, RunningKind::Commands | RunningKind::OrderedInputs) || completion.ran_session || completion.advanced_revision.is_some() {
                     let next_rev = if let Some(ctx) = &mut m.context {
-                        if task.kind == RunningKind::Commands && completion.advanced_revision.is_none() {
+                        if (task.kind == RunningKind::Commands || completion.ran_session) && completion.advanced_revision.is_none() {
                             ctx.revision = ctx.revision.next();
                         }
                         Some(ctx.revision)
@@ -1727,6 +1889,21 @@ impl Executor {
             let report = reports.iter().position(|report| item.accepts(report)).and_then(|index| reports.remove(index));
             let terminal = match report {
                 None => m.tickets.mark_refused_before_post(ticket, TicketOutcome::Discarded),
+                Some(OrderedInputReport::MovementPrompt { writeback, posted: true, .. }) => {
+                    let Some(receipt) = m.tickets.mark_posted(ticket) else { continue };
+                    m.events.push_posted_receipt_reserved(receipt);
+                    m.events.push_from_in_flight(PublicationEvent::Writeback(writeback));
+                    used_in_flight += 2;
+                    None
+                }
+                Some(OrderedInputReport::MovementPrompt { writeback: wb, .. }) => {
+                    let settled = m.tickets.settle_dispatched(ticket, TicketOutcome::Executed);
+                    if settled.is_some() {
+                        m.events.push_from_in_flight(PublicationEvent::Writeback(wb));
+                        used_in_flight += 1;
+                    }
+                    settled
+                }
                 Some(OrderedInputReport::CommandPosted { postponements, settled, .. }) => {
                     let Some(receipt) = m.tickets.mark_posted(ticket) else {
                         continue;
@@ -1794,11 +1971,12 @@ impl Executor {
         // Settle native posts before revoking unposted work. The old build
         // cannot represent the new viewer, even at the same revision.
         if let Some(viewer) = completion.switched_viewer {
-            if let Some(ctx) = Self::change_viewer(m, viewer) {
+            if let Some(ctx) = self.change_viewer(m, viewer) {
+                *dropped_posts = std::mem::take(&mut m.deferred_native_posts);
                 m.ring.remember_dirty_revision(ctx.revision.max(Revision::new(1)));
             }
         }
-        if let Some(session) = task.session {
+        if let Some(session) = task.session.filter(|_| completion.ran_session) {
             m.pending_completion = Some(session);
         } else if matches!(task.kind, RunningKind::Save) {
             m.worker_wake = true;
@@ -1876,7 +2054,7 @@ impl Executor {
         idle && !ready
     }
 
-    fn quiesce_locked<'a>(&'a self, mut m: MutexGuard<'a, Mailbox>, on_main: bool) -> MutexGuard<'a, Mailbox> {
+    fn quiesce_locked<'a>(&'a self, mut m: MutexGuard<'a, Mailbox>, on_main: bool, revoke_posts: bool) -> MutexGuard<'a, Mailbox> {
         m.drains += 1;
         self.sync_wake(&m);
         #[cfg(feature = "dev")]
@@ -1887,12 +2065,17 @@ impl Executor {
                 // the background simulation thread is already idle, and `Owner::Normal`
                 // MUST remain held until the enclosing `NormalLease` drops on frame exit
                 // so simulation cannot start concurrently with inline fallback work.
-                Owner::Normal(_) if on_main && m.initial_publishes_in_flight == 0 => break,
-                Owner::Idle | Owner::Stopped if m.initial_publishes_in_flight == 0 => break,
+                Owner::Normal(_) if on_main && m.initial_publishes_in_flight == 0 && m.native_cleanups_in_flight == 0 => break,
+                Owner::Idle | Owner::Stopped if m.initial_publishes_in_flight == 0 && m.native_cleanups_in_flight == 0 => break,
                 _ if on_main => m = crate::window_input::wait_for_worker(&self.worker, m, || self.lock()),
                 // Non-main callers must wait for `Owner::Normal` as well as simulation states.
                 _ => m = self.wait(m),
             }
+        }
+        if revoke_posts && !m.deferred_native_posts.is_empty() {
+            let posts = std::mem::take(&mut m.deferred_native_posts);
+            self.destroy_posts(m, posts);
+            m = self.lock();
         }
         m.drains -= 1;
         self.sync_wake(&m);
@@ -1914,11 +2097,12 @@ impl Executor {
         if matches!(m.owner, Owner::Stopped) {
             return;
         }
-        m = self.quiesce_locked(m, on_main);
+        m = self.quiesce_locked(m, on_main, reset_world || stop);
 
         let dropped_save = if reset_world || stop {
             m.incarnation = m.incarnation.next();
             m.viewer_serial = m.viewer_serial.next();
+            self.clear_mission_callbacks();
             let dropped_save = m.reset_session_fields();
             m.context = None;
             let worker_active = m.owner.busy();
@@ -1968,5 +2152,21 @@ impl Drop for Executor {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Executor {
+    pub(super) fn saturate_events(&self) -> usize {
+        let mut m = self.lock();
+        let slots = m.events.available_slots();
+        assert!(m.events.reserve_in_flight(slots));
+        slots
+    }
+
+    pub(super) fn release_events(&self, slots: usize) {
+        let mut m = self.lock();
+        assert!(!m.ordered_head_ready());
+        m.events.release_unused_in_flight(slots);
     }
 }
