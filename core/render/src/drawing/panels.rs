@@ -5,6 +5,7 @@ mod pass;
 mod scene;
 pub mod scripted;
 pub mod sliders;
+pub(super) mod topbar;
 pub mod types;
 
 #[cfg(test)]
@@ -107,6 +108,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(BUTTON, "4d 8b c8 49 c7 c0 ff ff ff ff 66 0f 1f 44 00 00", "look up a button without a placeholder"),
     ];
     points.extend(economy::points());
+    points.extend(topbar::points());
     points.extend(sliders::points());
     points.extend(scripted::points());
     points.extend(scene::points());
@@ -305,6 +307,7 @@ pub(super) fn invalidate_device() {
 
 /// Retire the outgoing world's GUI passes, projection, navigation, tooltips, and scripted controls.
 pub(in crate::drawing) fn on_world_reset() {
+    topbar::invalidate();
     #[cfg(feature = "dev")]
     log!("publication: gui_replacements war_taxes={} scripted={}", economy::war_taxes_projection_replacements(), scripted::scripted_window_replacements());
     pass::reset();

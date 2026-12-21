@@ -11,12 +11,13 @@ use eu4_harmony_core_native::{
     objects::{
         campaign::classes,
         gui::{element, functions::TEXT_SET, window, window_gui},
-        InGameIdler, World,
+        InGameIdler,
     },
     points::Point,
 };
 use panels::{
     scripted::{CTRL_SCRIPT_CLEAR_HIDE_SLOT, CTRL_SCRIPT_HIDE_SLOT},
+    topbar::{IDLER, SPEED},
     PublicationLease, PublicationRoot,
 };
 use std::cell::{Cell, RefCell};
@@ -27,8 +28,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static PAUSE_TEXT: AtomicBool = AtomicBool::new(true);
 const ENABLED_TEXT: usize = 0x1d2bcc8;
 
-const IDLER: usize = 0x648;
-const SPEED: usize = 0x680;
 const DATE: usize = 0x690;
 const PAUSE: usize = 0x698;
 const AUTO: usize = 0x6a0;
@@ -38,7 +37,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14374d0, "48 8b 01 48 8d 15 16 41 8b 00", "look up speed indicator button"),
         Point::keep(0x74c12c, "48 89 83 e8 74 00 00", "store initial province array table"),
         Point::keep(0xe5599f, "48 8d 15 3a 63 ed 00", "select pause text toggle message"),
-        Point::keep(0x1432c4a, "48 8b 01 4c 8d 45 77", "look up tablet play button"),
         Point::keep(
             0x816dd9,
             "80 be f1 19 00 00 00 74 26 48 8b 86 30 03 00 00 48 8b 88 70 03 00 00 80 79 54 00 75 12 80 79 55 00 75 0c",
@@ -49,7 +47,6 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x143746b, "80 78 54 00 75 58 80 78 55 00 75 52 48 8b 0d fa 89 f0 00 e8 4d 78 33 ff 84 c0 75 42", "native speed receiver permission"),
         Point::mid_hook(0x14374c9, "48 8b 8e 80 06 00 00", "remember native speed receiver registration", &SPEED_RECEIVERS).uses(&[SPEED]),
         Point::keep(0x1432d55, "ff 90 80 00 00 00", "enable the speed indicator").uses(&[element::ENABLE]),
-        Point::keep(0x1432d93, "48 8b 9c 24 58 01 00 00", "return after speed eligibility"),
         Point::keep(0x74c11c, "66 c7 83 e0 74 00 00 01 01", "pause text starts enabled"),
         Point::mid_hook(0x74c125, "48 8d 05 0c e5 4e 01", "remember initial pause text visibility", &INITIAL_TEXT).uses(&[classes::PROVINCE_ARRAY]),
         Point::keep(0xe55992, "88 82 e1 74 00 00", "console changes pause text visibility"),
@@ -77,13 +74,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x1437690, "48 8b 89 48 06 00 00", "increase game speed", &FASTER).uses(&[IDLER]),
         Point::replace_hook(0x14376a0, "48 8b 89 48 06 00 00", "decrease game speed", &SLOWER).uses(&[IDLER]),
         Point::replace_hook(0x14376b0, "48 89 5c 24 10 57 48 83 ec 20", "toggle the player pause", &TOGGLE),
-        Point::mid_hook(0x1432203, "8b 98 d0 1d 00 00", "keep the published date and speed", &FRAME).uses(&[World::DATE]),
+        Point::replace_hook(0x14321d0, "48 89 5c 24 20 48 89 54 24 10", "project time controls and score together", &FRAME),
         Point::keep(0x1432209, "89 5d 77 3b 99 90 06 00 00", "compare the displayed date").uses(&[DATE]),
         Point::keep(0x14322a0, "49 8b 8f 80 06 00 00 48 8b 01 48 8d 15 77 95 8b 00 ff 90 98 00 00 00", "find DateText in the speed window")
             .uses(&[SPEED, window::FIND_TEXT]),
-        Point::keep(0x1432315, "8b 98 08 1e 00 00", "native speed frame").uses(&[World::SPEED]),
-        Point::keep(0x1432377, "49 8b 8f 80 06 00 00", "continue after the speed frame").uses(&[SPEED]),
-        Point::mid_hook(0x1432c43, "49 8b 8f 80 06 00 00", "keep the published tablet controls", &TABLET).uses(&[SPEED]),
         Point::replace_hook(0x14340b0, "40 53 48 83 ec 20 48 83 b9 98 06 00 00 00", "keep the published pause banners", &BANNERS).uses(&[PAUSE]),
     ]
 }
@@ -143,6 +137,7 @@ pub(super) fn invalidate() {
 }
 
 fn rebuild(_: &mut Call) {
+    panels::topbar::invalidate();
     SPEED_HOST.set(HostWindowId::NONE);
     invalidate();
 }
@@ -246,7 +241,12 @@ pub(in crate::drawing) fn hide_banners(m: &Memory, idler: IdlerId) {
 
 pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) {
     if !panels::ordered_time_input() || multiplayer(m, idler.addr()) {
+        panels::topbar::invalidate();
         invalidate();
+        return;
+    }
+    panels::topbar::project(m, idler, lease);
+    if lease.is_revoked() {
         return;
     }
     if let Err(error) = update(m, idler.addr(), lease) {
@@ -338,25 +338,11 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
     Ok(())
 }
 
-// The unchanged-date jump at 0x1432212 lands directly on the speed read.
-mid_hook! {
-    FRAME(ctx) -> Native = 0x1432209, Skip = 0x1432377 => {
-        let m = hooked_memory();
-        if ordered_idler(&m, ctx.r15).is_some() { return Exit::Skip; }
-        ctx.rbx = m.u32(ctx.rax + World::DATE).unwrap_or_default() as usize;
-        Exit::Native
-    }
-}
-
-mid_hook! {
-    TABLET(ctx) -> Native = 0x1432c4a, Skip = 0x1432d93 => {
-        let m = hooked_memory();
-        // Keep the peer delay checks on the native multiplayer path.
-        if ordered_idler(&m, ctx.r15).is_some() {
-            return Exit::Skip;
-        }
-        ctx.rcx = m.ptr(ctx.r15 + SPEED).unwrap_or_default();
-        Exit::Native
+// The date and speed paths converge before the native country score walk.
+// The GUI pass already owns all three, even on an unchanged date.
+replace_hook! {
+    FRAME(ctx) => {
+        if ordered_idler(&hooked_memory(), ctx.rcx).is_some() { Replace::Return } else { Replace::Original }
     }
 }
 

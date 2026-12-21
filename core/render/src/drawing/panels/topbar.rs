@@ -1,0 +1,893 @@
+//! Single-player top bar. Only the outer GUI pass writes widgets. Native
+//! refreshes (including construction before the first publication) cannot
+//! fall through to the country manager while waiting for a pass.
+use super::scripted;
+use super::{on_gui_thread, staged, uses_ordered_inputs, HostWindowId, IdlerId, PublicationLease, PublicationRoot, Tag, TOP, TOP_WINDOW};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_heap, game_string, hooked_memory,
+    memory::Memory,
+    objects::{
+        gui::{button, element, functions, window, window_gui},
+        InGameIdler, Map, Province, RouteOptions,
+    },
+    points::{GameFunction, Point},
+};
+use eu4_harmony_core_world::{
+    domain::{EnvoySlotTarget, LegitimacyKind, ProvinceId, PublishedTopbar},
+    envoys::EnvoyCount,
+    MAX_PROVINCES,
+};
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    ffi::CStr,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+pub(in crate::drawing) const IDLER: usize = 0x648;
+pub(in crate::drawing) const SPEED: usize = 0x680;
+const MULTIPLAYER: usize = 0x19f1;
+const AGE_ICON: usize = 0x6b8;
+const INITIALIZED: usize = 0x640;
+const STABILITY: usize = 0x618;
+const FREE: [usize; 4] = [0x61c, 0x620, 0x624, 0x62c];
+const SPRITE: usize = 0x2b0;
+const GOLDEN: usize = 0x2458ff8;
+const NOTIFICATION_SIZE: usize = 0x20;
+const NOTIFICATION: GameFunction<2> = GameFunction::at(0x116ba00);
+const QUEUE: GameFunction<2> = GameFunction::at(0x6ecae0);
+const LOOK_AT: GameFunction<2> = GameFunction::at(0x80fe20);
+const LOCATION: usize = 0x360;
+const LAST_PROVINCE: usize = 0x28;
+// Enter the same replace_hook as every other scripted host on first binding.
+const SCRIPTED: GameFunction<4> = GameFunction::at(0x149bd50);
+
+pub(super) fn points() -> Vec<Point> {
+    vec![
+        Point::replace_hook(0x1435530, "48 89 5c 24 18 55 56 57 41 54 41 55 41 56 41 57", "use the published top bar", &REFRESH),
+        Point::keep(0x14355be, "e8 0d cc ff ff", "top bar calls the time and score refresh"),
+        Point::keep(0x1436d7f, "66 c7 85 b0 00 00 00 2d 2d c7 85 b2 00 00 00 2d 00 00 00 66 c7 85 b6 00 00 00 00 00 41 b9 ff ff ff ff 4c 8b 85 b0 00 00 00 48 8b d6 49 8b 8e 58 06 00 00 e8 99 4f 06 00", "player scope for scripted top bar controls").uses(&[RouteOptions::NO_TAG as usize,TOP_WINDOW]),
+        Point::replace_hook(0x1437a20, "48 89 4c 24 08 56 57 48 83 ec 58", "cycle the published envoy pool", &CYCLE),
+        Point::keep(0x1437a2b, "48 8b 81 48 06 00 00", "top bar map manager").uses(&[IDLER]),
+        Point::keep(0x1437a38, "4c 8b 80 f0 12 00 00 41 80 b8 f5 00 00 00 00", "menu blocks envoy clicks").uses(&[InGameIdler::MENU, window::OPEN]),
+        Point::keep(0x1437a93, "ff 90 a0 00 00 00", "envoy button name").uses(&[element::NAME]),
+        Point::keep(LOOK_AT, "48 83 ec 38 83 7a 20 00 0f 8e a9 00 00 00 48 8b 42 28 4c 8b 89 00 12 00 00 8b 50 7c", "aim at the province map position"),
+        Point::keep(
+            0x1437c5a,
+            "e8 c1 81 3d ff 48 8b 87 48 06 00 00 48 8b 88 30 03 00 00 8b 43 20 48 8b 91 60 03 00 00 89 42 28",
+            "remember the envoy camera destination",
+        )
+        .uses(&[IDLER, InGameIdler::APPLICATION, Province::ID, LOCATION, LAST_PROVINCE]),
+        Point::keep(0x1436fe2, "48 89 ae b8 06 00 00", "age icon button").uses(&[AGE_ICON]),
+        Point::keep(0x143592b, "48 89 75 a0 66 c7 45 a8 01 00", "player shield tag and flag options"),
+        Point::keep(0x1435938, "4c 8b 81 18 02 00 00 48 8d 55 a0 48 8b c8 41 ff d0", "set player shield country").uses(&[button::SET_COUNTRY]),
+        Point::keep(0x14359a3, "48 8b 07 48 8b cf ff 50 10 48 8b 03 33 d2 48 8b cb ff 90 70 01 00 00", "retire the generic shield right click")
+            .uses(&[scripted::SIGNAL_UNSUBSCRIBE_SLOT, scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT]),
+        Point::keep(0x1433c42, "ff 90 b0 02 00 00", "replace an age icon sprite").uses(&[SPRITE]),
+        Point::keep(0x1433c7f, "ff 90 b0 02 00 00", "replace the age button sprite").uses(&[SPRITE]),
+        Point::keep(0x14339aa, "44 88 2d 47 56 02 01", "last golden age appearance").uses(&[GOLDEN]),
+        Point::keep(0x1436289, "41 80 be 40 06 00 00 00 74 56 45 39 a6 18 06 00 00", "compare stability after initialization").uses(&[INITIALIZED, STABILITY]),
+        Point::keep(0x1436617, "41 89 96 1c 06 00 00", "remember free colonists").uses(&[FREE[0]]),
+        Point::keep(0x14367e7, "41 89 96 20 06 00 00", "remember free merchants").uses(&[FREE[1]]),
+        Point::keep(0x1436927, "41 89 96 24 06 00 00", "remember free missionaries").uses(&[FREE[2]]),
+        Point::keep(0x1436a67, "41 89 96 2c 06 00 00", "remember free diplomats").uses(&[FREE[3]]),
+        Point::keep(0x14362a3, "b9 20 00 00 00 e8 27 d0 5f 00", "allocate a top bar notification").uses(&[NOTIFICATION_SIZE]),
+        Point::keep(NOTIFICATION, "48 89 4c 24 08 53 48 83 ec 20 48 8b d9 48 8d 05 e4 6d bf 00", "flash the changed top bar icon"),
+        Point::keep(QUEUE, "48 89 74 24 10 57 48 83 ec 20 48 8b fa 48 8b f1", "queue the icon flash"),
+    ]
+}
+
+fn ordered(m: &Memory, top: usize) -> Option<usize> {
+    if !uses_ordered_inputs() {
+        return None;
+    }
+    m.ptr(top + IDLER).ok().filter(|&id| id != 0 && m.u8(id + MULTIPLAYER) == Ok(0))
+}
+
+replace_hook! {
+    REFRESH(ctx) => {
+        let m = hooked_memory();
+        if let Some(idler) = ordered(&m, ctx.rcx) {
+            if on_gui_thread() && m.ptr(idler + TOP) == Ok(ctx.rcx) {
+                let _pass = super::GuiPassGuard::enter(&m, Some(idler));
+            }
+            Replace::Return
+        } else {
+            invalidate();
+            Replace::Original
+        }
+    }
+}
+
+replace_hook! {
+    CYCLE(ctx) => {
+        let m = hooked_memory();
+        let Some(idler) = ordered(&m, ctx.rcx) else { return Replace::Original };
+        if on_gui_thread() && m.ptr(idler + TOP) == Ok(ctx.rcx) {
+            if let Err(e) = cycle(&m, idler, ctx.rcx, ctx.rdx) {
+                log_once!("drawing: envoy camera unavailable: {e}");
+            }
+        }
+        Replace::Return
+    }
+}
+
+const LEGITIMACY: [(LegitimacyKind, &CStr, &CStr); 5] = [
+    (LegitimacyKind::HordeUnity, c"icon_unity", c"text_unity"),
+    (LegitimacyKind::Meritocracy, c"icon_meritocracy", c"text_meritocracy"),
+    (LegitimacyKind::Devotion, c"icon_dev", c"text_dev"),
+    (LegitimacyKind::RepublicanTradition, c"icon_rep", c"text_rep"),
+    (LegitimacyKind::Legitimacy, c"icon_leg", c"text_leg"),
+];
+const ENVOYS: [(&CStr, &CStr); 4] = [
+    (c"icon_settler", c"text_settlers"),
+    (c"icon_merchant", c"text_merchants"),
+    (c"icon_missionary", c"text_missionaries"),
+    (c"icon_diplomat", c"text_diplomats"),
+];
+
+fn treasury(milli: i64) -> String {
+    let amount = milli / 1000;
+    if amount.unsigned_abs() >= 10_000 {
+        format!("{}k", amount / 1000)
+    } else {
+        amount.to_string()
+    }
+}
+
+fn personnel(n: i32) -> String {
+    match n {
+        ..1000 => n.to_string(),
+        1000..100_000 => format!("{},{:03}", n / 1000, n % 1000),
+        _ => format!("{}k", n / 1000),
+    }
+}
+
+fn corruption(milli: i32) -> i32 {
+    let ceil = milli / 1000 + i32::from(milli % 1000 > 0);
+    if milli < 100_000 {
+        ceil.min(99)
+    } else {
+        ceil
+    }
+}
+
+// The section sign in game text is one Windows-1252 byte.
+fn colored(color: u8, number: impl std::fmt::Display, reset: bool) -> Vec<u8> {
+    let mut text = vec![0xa7, color];
+    text.extend(number.to_string().bytes());
+    if reset {
+        text.extend_from_slice(b"\xa7W");
+    }
+    text
+}
+
+fn signed(n: i32, stability: bool) -> Vec<u8> {
+    if n < 0 {
+        colored(b'R', n, false)
+    } else if n == 0 && !stability {
+        colored(b'Y', n, false)
+    } else {
+        colored(b'W', format_args!("{n:+}"), false)
+    }
+}
+
+fn power(n: i32, cap: i32) -> Vec<u8> {
+    let color = if n == cap {
+        b'G'
+    } else if n > 0 && n < cap {
+        b'W'
+    } else {
+        b'g'
+    };
+    colored(color, n, true)
+}
+
+fn legitimacy(milli: i32) -> Vec<u8> {
+    let color = match milli {
+        ..=33000 => b'R',
+        33001..=66000 => b'Y',
+        _ => b'W',
+    };
+    colored(color, milli / 1000, false)
+}
+
+fn envoy(EnvoyCount { free, total }: EnvoyCount) -> Vec<u8> {
+    let color = if free == 0 {
+        b'g'
+    } else if free == total {
+        b'G'
+    } else {
+        b'W'
+    };
+    colored(color, format_args!("{free}/{total}"), true)
+}
+
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    static DISPLAY: Cell<Option<Display>> = const { Cell::new(None) };
+    static CURSORS: Cell<Option<Cursors>> = const { Cell::new(None) };
+}
+
+pub(in crate::drawing) fn invalidate() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    DISPLAY.take();
+    CURSORS.take();
+}
+
+#[derive(Clone, Copy)]
+struct Binding {
+    generation: u64,
+    top: HostWindowId,
+    root: PublicationRoot,
+}
+
+impl Binding {
+    fn new(top: usize, root: PublicationRoot) -> Self {
+        Self { generation: GENERATION.load(Ordering::Relaxed), top: HostWindowId::from_addr(top), root }
+    }
+
+    fn matches(self, other: Self) -> bool {
+        self.generation == other.generation && self.top == other.top && self.root.same_context(&other.root)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Cursors {
+    binding: Binding,
+    next: [usize; 4],
+}
+
+fn destination(targets: &[EnvoySlotTarget], cursor: &mut usize, capital: Option<ProvinceId>) -> Option<ProvinceId> {
+    // Only locatable entries count toward a match. The last physical
+    // slot is a fallback only if that slot is itself locatable.
+    let wanted = *cursor;
+    *cursor = if wanted + 1 < targets.len() { wanted + 1 } else { 0 };
+    let mut count = 0;
+    for (index, target) in targets.iter().enumerate() {
+        let province = match *target {
+            EnvoySlotTarget::Unlocatable => continue,
+            EnvoySlotTarget::AssignedWithoutProvince => None,
+            EnvoySlotTarget::IdleCapital(id) => capital.or(id),
+            EnvoySlotTarget::Province(id) => Some(id),
+        };
+        if count == wanted || index + 1 == targets.len() {
+            return province;
+        }
+        count += 1;
+    }
+    None
+}
+
+fn cycle(m: &Memory, idler: usize, top: usize, button: usize) -> Result<()> {
+    let menu = m.ptr(idler + InGameIdler::MENU)?;
+    if button == 0 || (menu != 0 && m.u8(menu + window::OPEN)? != 0) {
+        return Ok(());
+    }
+    let name = m.call(m.vslot(button, element::NAME)?, &[button])?;
+    let bytes = game_string::read_truncated(m, name, 32)?;
+    let Some(index) = ENVOYS.iter().position(|(icon, _)| icon.to_bytes() == bytes) else { return Ok(()) };
+    let target = super::with_interface_session(
+        |p| {
+            let player = p.player();
+            let actor = player.actor_country?;
+            let bar = player.topbar.as_ref()?;
+            let pools = [&bar.colonist_targets, &bar.merchant_targets, &bar.missionary_targets, &bar.diplomat_targets];
+            let capital = p.countries().find_by_tag(actor).and_then(|c| c.capital);
+            let binding = Binding::new(top, p.root());
+            let mut cursors = CURSORS.get().filter(|c| c.binding.matches(binding)).unwrap_or(Cursors { binding, next: [0; 4] });
+            let id = destination(pools[index], &mut cursors.next[index], capital);
+            CURSORS.set(Some(cursors));
+            id
+        },
+        || None,
+    )
+    .flatten();
+    let Some(id) = target else { return Ok(()) };
+    // 0x80fe20 uses only the stable ID and map geometry. Resolve the
+    // index against CMap's own bounded vector, never the world mirror.
+    let Some(map) = Map::current(m)? else { return Ok(()) };
+    let Some(province) = map.provinces().get(m, id.get() as usize, MAX_PROVINCES + 1)? else { return Ok(()) };
+    if province.id(m)? as u32 != id.get() {
+        return Ok(());
+    }
+    LOOK_AT.call(m, [idler, province.addr()])?;
+    let app = m.ptr(idler + InGameIdler::APPLICATION)?;
+    if app != 0 {
+        let location = m.ptr(app + LOCATION)?;
+        if location != 0 {
+            m.write(location + LAST_PROVINCE, &id.get().to_le_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Values {
+    // Store final bytes, so sub-unit changes and different values in the
+    // same abbreviated thousands bucket never reach the text renderer.
+    texts: BTreeMap<&'static CStr, Vec<u8>>,
+    gold: Option<bool>,
+    age: Option<i32>,
+    glow: Option<bool>,
+    legitimacy: Option<Option<LegitimacyKind>>,
+    subject: Option<Subject>,
+    golden: Option<bool>,
+    shield: Option<Tag>,
+    sequence: Option<super::PublicationSeq>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    Liberty(i32),
+    Projection(i32),
+}
+
+struct Display {
+    binding: Binding,
+    main: usize,
+    speed: usize,
+    values: Values,
+}
+
+struct Pass<'a> {
+    m: &'a Memory,
+    idler: usize,
+    top: usize,
+    main: usize,
+    valid: &'a dyn Fn() -> bool,
+    changed: Cell<bool>,
+}
+
+impl Pass<'_> {
+    fn check(&self) -> Result<()> {
+        if (self.valid)() {
+            Ok(())
+        } else {
+            Err("top bar was rebuilt".into())
+        }
+    }
+
+    fn call(&self, object: usize, slot: usize, args: &[usize]) -> Result<usize> {
+        self.check()?;
+        if object == 0 {
+            return Ok(0);
+        }
+        if matches!(slot, element::SHOW | element::HIDE | element::FRAME | SPRITE | button::SET_COUNTRY) {
+            self.changed.set(true);
+        }
+        self.m.call(self.m.vslot(object, slot)?, args)
+    }
+
+    fn find(&self, window: usize, slot: usize, name: &CStr) -> Result<usize> {
+        self.call(window, slot, &[window, name.as_ptr() as usize])
+    }
+
+    fn text(&self, values: &mut Values, window: usize, name: &'static CStr, bytes: &[u8]) -> Result<()> {
+        if window == 0 || values.texts.get(name).is_some_and(|old| old == bytes) {
+            return Ok(());
+        }
+        let field = self.find(window, window::FIND_TEXT, name)?;
+        if field != 0 {
+            self.check()?;
+            with_string(self.m, bytes, |at| {
+                self.check()?;
+                self.changed.set(true);
+                functions::TEXT_SET.call(self.m, [field, at, 0])
+            })?;
+        }
+        values.texts.insert(name, bytes.to_vec());
+        Ok(())
+    }
+
+    fn visible(&self, object: usize, show: bool) -> Result<()> {
+        self.call(object, if show { element::SHOW } else { element::HIDE }, &[object])?;
+        Ok(())
+    }
+
+    fn child(&self, name: &[u8], show: Option<bool>) -> Result<usize> {
+        self.check()?;
+        let child = with_string(self.m, name, |at| self.call(self.main, window::FIND_WINDOW, &[self.main, at, 1]))?;
+        if let Some(show) = show.filter(|_| child != 0) {
+            let gui = child + window::GUI;
+            self.call(gui, if show { window_gui::SHOW } else { window_gui::HIDE }, &[gui])?;
+        }
+        Ok(child)
+    }
+
+    fn sprite(&self, window: usize, slot: usize, name: &CStr, base: &str, golden: bool) -> Result<()> {
+        let object = self.find(window, slot, name)?;
+        if object != 0 {
+            let key = if golden { format!("{base}_golden") } else { base.to_owned() };
+            with_string(self.m, key.as_bytes(), |at| self.call(object, SPRITE, &[object, at]))?;
+        }
+        Ok(())
+    }
+
+    fn age_and_subject(&self, v: &mut Values, b: &PublishedTopbar) -> Result<()> {
+        let subject = match b.liberty_desire_milli {
+            Some(value) => Subject::Liberty(value / 1000),
+            None => Subject::Projection(b.power_projection_milli / 1000),
+        };
+        let golden = b.in_golden_age;
+        let swap = v.golden != Some(golden);
+        if swap || v.subject != Some(subject) {
+            let liberty = matches!(subject, Subject::Liberty(_));
+            let switch = v.subject.is_none_or(|old| matches!(old, Subject::Liberty(_)) != liberty);
+            let desire = self.child(b"liberty_desire_topbar", switch.then_some(liberty))?;
+            let projection = self.child(b"powerprojection_topbar", switch.then_some(!liberty))?;
+            match subject {
+                Subject::Liberty(value) => self.text(v, desire, c"topbar_liberty_value", value.to_string().as_bytes())?,
+                Subject::Projection(value) => self.text(v, projection, c"text_powerprojection", &signed(value, false))?,
+            }
+            if swap {
+                for child in [desire, projection] {
+                    self.sprite(child, window::FIND_ICON, c"topbar_liberty_overlay", "GFX_topbar_liberty_overlay", golden)?;
+                }
+            }
+            v.subject = Some(subject);
+        }
+        if swap {
+            for (slot, name, base) in [
+                (window::FIND_ICON, c"button_base", "GFX_age_frame_addon"),
+                (window::FIND_BUTTON, c"current_age_button", "GFX_age_button"),
+                (window::FIND_ICON, c"topbar_upper_left_bg", "GFX_topbar_bg"),
+                (window::FIND_ICON, c"topbar_upper_left_bg2", "GFX_topbar_portrait_value_bg"),
+            ] {
+                self.sprite(self.main, slot, name, base, golden)?;
+            }
+            self.check()?;
+            // Native refresh compares this byte on return to synchronous play.
+            self.m.write(self.m.at(GOLDEN), &[u8::from(golden)])?;
+        }
+        v.golden = Some(golden);
+        self.text(v, self.main, c"age_title", b.age_title.as_bytes())?;
+        let frame = b.age_icon_frame.raw();
+        if v.age != Some(frame) {
+            self.check()?;
+            let age = self.m.ptr(self.top + AGE_ICON)?;
+            self.call(age, element::FRAME, &[age, frame as usize])?;
+            v.age = Some(frame);
+        }
+        Ok(())
+    }
+
+    fn delta(&self, offset: usize, value: i32, slot: usize, name: &CStr) -> Result<()> {
+        self.check()?;
+        let address = self.top + offset;
+        if self.m.i32(address)? == value {
+            return Ok(());
+        }
+        let initialized = self.m.u8(self.top + INITIALIZED)? != 0;
+        self.m.write(address, &value.to_le_bytes())?;
+        if !initialized {
+            return Ok(());
+        }
+        let icon = self.find(self.main, slot, name)?;
+        if icon == 0 {
+            return Ok(());
+        }
+        self.check()?;
+        let storage = game_heap::new(self.m, NOTIFICATION_SIZE)?;
+        if storage == 0 {
+            return Ok(());
+        }
+        let popup = match NOTIFICATION.call(self.m, [storage, icon]) {
+            Ok(popup) => popup,
+            Err(e) => {
+                game_heap::delete(self.m, storage, NOTIFICATION_SIZE)?;
+                return Err(e);
+            }
+        };
+        // The queue owns the allocation even if it rejects a duplicate.
+        QUEUE.call(self.m, [self.idler, popup])?;
+        Ok(())
+    }
+
+    fn apply(&self, v: &mut Values, speed: usize, b: &PublishedTopbar) -> Result<()> {
+        let main = self.main;
+        self.text(v, main, c"PlayerNationText", b.player_nation_text.as_bytes())?;
+        if v.glow != Some(b.player_shield_glow) {
+            self.visible(self.find(main, window::FIND_ICON, c"player_shield_glow")?, b.player_shield_glow)?;
+            v.glow = Some(b.player_shield_glow);
+        }
+        if v.gold != Some(b.net_balance_negative) {
+            let icon = self.find(main, window::FIND_ICON, c"icon_gold")?;
+            self.call(icon, element::FRAME, &[icon, 1 + usize::from(b.net_balance_negative)])?;
+            v.gold = Some(b.net_balance_negative);
+        }
+        self.text(v, main, c"text_gold", treasury(b.treasury_milli).as_bytes())?;
+        self.text(v, main, c"text_manpower", personnel(b.manpower).as_bytes())?;
+        self.text(v, main, c"text_sailors", personnel(b.sailors).as_bytes())?;
+        self.text(v, main, c"text_corruption", corruption(b.corruption_milli).to_string().as_bytes())?;
+        self.text(v, main, c"text_stability", &signed(b.stability, true))?;
+        self.delta(STABILITY, b.stability, window::FIND_ICON, c"icon_stability")?;
+        self.text(v, main, c"text_prestige", &signed(b.prestige_milli / 1000, false))?;
+        self.age_and_subject(v, b)?;
+        for (kind, icon, text) in LEGITIMACY {
+            let show = b.legitimacy_kind == Some(kind);
+            if v.legitimacy != Some(b.legitimacy_kind) {
+                self.visible(self.find(main, window::FIND_ICON, icon)?, show)?;
+                self.visible(self.find(main, window::FIND_TEXT, text)?, show)?;
+            }
+            if show {
+                self.text(v, main, text, &legitimacy(b.legitimacy_equivalent_milli))?;
+            }
+        }
+        v.legitimacy = Some(b.legitimacy_kind);
+        for (i, pool) in [b.colonists, b.merchants, b.missionaries, b.diplomats].into_iter().enumerate() {
+            let (icon, text) = ENVOYS[i];
+            self.text(v, main, text, &envoy(pool))?;
+            self.delta(FREE[i], pool.free as i32, window::FIND_BUTTON, icon)?;
+        }
+        for (name, n, cap) in
+            [(c"text_ADM", b.adm_power, b.adm_power_cap), (c"text_DIP", b.dip_power, b.dip_power_cap), (c"text_MIL", b.mil_power, b.mil_power_cap)]
+        {
+            self.text(v, main, name, &power(n, cap))?;
+        }
+        self.text(v, speed, c"text_score", &colored(if b.score_all_ranks_green { b'G' } else { b'W' }, b.score, false))?;
+        self.text(v, speed, c"text_score_rank", b.score_rank_text.as_bytes())?;
+        self.check()?;
+        if self.m.u8(self.top + INITIALIZED)? == 0 {
+            self.m.write(self.top + INITIALIZED, &[1])?;
+        }
+        Ok(())
+    }
+
+    // The player shield opens the player's own pages. Remove only the
+    // generic diplomacy receivers, retaining the native navigation signal.
+    fn detach_diplomacy(&self, shield: usize) -> Result<()> {
+        self.check()?;
+        let helper = self.m.ptr(self.idler + scripted::IDLER_SHIELD_HELPER)?;
+        if helper == 0 {
+            return Ok(());
+        }
+        let emitter = shield + scripted::BUTTON_SIGNAL_EMITTER;
+        for offset in [scripted::SHIELD_OPEN_COUNTRY_RECEIVER, scripted::SHIELD_RIGHT_CLICK_RECEIVER] {
+            self.check()?;
+            let mut node = self.m.ptr(shield + scripted::BUTTON_SIGNAL_HEAD)?;
+            for _ in 0..64 {
+                if node == 0 {
+                    break;
+                }
+                if self.m.ptr(node + scripted::SIGNAL_NODE_RECEIVER)? == helper + offset {
+                    self.call(emitter, scripted::SIGNAL_UNSUBSCRIBE_SLOT, &[emitter, helper + offset])?;
+                    if offset == scripted::SHIELD_RIGHT_CLICK_RECEIVER {
+                        self.call(shield, scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[shield, 0])?;
+                    }
+                    break;
+                }
+                node = self.m.ptr(node + scripted::SIGNAL_NODE_NEXT)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn shield(&self, tag: Tag) -> Result<bool> {
+        // SET_COUNTRY also resolves colonial colors and custom patterns.
+        // Its native lookups are redirected only inside the flag snapshot.
+        let Some(frame) = staged::acquire(self.idler, None, false) else { return Ok(false) };
+        let mut applied: Result<bool> = Ok(false);
+        let current = staged::interact(self.m, &frame, |_| {
+            applied = (|| {
+                let shield = self.find(self.main, window::FIND_BUTTON, c"player_shield")?;
+                if shield != 0 {
+                    let argument = [tag.0, 1];
+                    self.call(shield, button::SET_COUNTRY, &[shield, argument.as_ptr() as usize])?;
+                    self.detach_diplomacy(shield)?;
+                    self.call(shield, scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, &[shield])?;
+                    self.visible(shield, true)?;
+                }
+                Ok(true)
+            })();
+            Default::default()
+        });
+        Ok(applied? && current.is_some())
+    }
+}
+
+fn with_string(m: &Memory, bytes: &[u8], call: impl FnOnce(usize) -> Result<usize>) -> Result<usize> {
+    if bytes.len() <= game_string::INLINE {
+        let mut text = game_string::empty();
+        unsafe { game_string::set_inline(text.as_mut_ptr().cast(), bytes) };
+        return call(text.as_ptr() as usize);
+    }
+    game_string::with_output(m, |at| {
+        game_string::append_checked(m, at, bytes)?;
+        call(at)
+    })
+}
+
+pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) {
+    if let Err(error) = update(m, idler.addr(), lease) {
+        log_once!("drawing: top bar projection unavailable: {error}");
+    }
+}
+
+fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> {
+    let p = lease.publication();
+    let player = p.player();
+    let (Some(bar), Some(actor)) = (&player.topbar, player.actor_country) else {
+        DISPLAY.take();
+        CURSORS.take();
+        return Ok(());
+    };
+    let top = m.ptr(idler + TOP)?;
+    if top == 0 || m.ptr(top + IDLER)? != idler {
+        DISPLAY.take();
+        CURSORS.take();
+        return Ok(());
+    }
+    let binding = Binding::new(top, p.root());
+    let main = m.ptr(top + TOP_WINDOW)?;
+    let speed = m.ptr(top + SPEED)?;
+    if main == 0 {
+        DISPLAY.take();
+        return Ok(());
+    }
+    // No TLS borrow across callbacks. A reload may reuse every address.
+    let mut display = DISPLAY.take().filter(|d| d.binding.matches(binding) && d.main == main && d.speed == speed).unwrap_or_else(|| Display {
+        binding,
+        main,
+        speed,
+        values: Values::default(),
+    });
+    let valid = || GENERATION.load(Ordering::Relaxed) == binding.generation && !lease.is_revoked();
+    let pass = Pass { m, idler, top, main, valid: &valid, changed: Cell::new(false) };
+    let v = &mut display.values;
+    if v.sequence != Some(p.sequence()) {
+        pass.apply(v, speed, bar)?;
+        // The skipped native tail normally registers this host. Subsequent
+        // publications are applied by scripted::reproject in the GUI pass.
+        if v.sequence.is_none() && uses_ordered_inputs() {
+            pass.check()?;
+            SCRIPTED.call(m, [main, actor.0 as usize, RouteOptions::NO_TAG as usize, u32::MAX as usize])?;
+        }
+        v.sequence = Some(p.sequence());
+    }
+    if v.shield != Some(actor) && pass.shield(actor)? {
+        v.shield = Some(actor);
+    }
+    pass.check()?;
+    if pass.changed.get() {
+        staged::bump_gui_reuse_epoch();
+    }
+    DISPLAY.set(Some(display));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drawing::panels::{self, Revision, SessionId, Viewer};
+    use eu4_harmony_core_native::{
+        objects::campaign::globals,
+        points::register_checked,
+        test_image::{Image, Object},
+    };
+
+    #[test]
+    fn resource_thresholds_truncate_and_corruption_rounds_up() {
+        for (amount, text) in [(9999999, "9999"), (10000000, "10k"), (-9999999, "-9999"), (-10999999, "-10k"), (-999, "0")] {
+            assert_eq!(treasury(amount), text);
+        }
+        for (n, text) in [(-1, "-1"), (999, "999"), (1000, "1,000"), (10001, "10,001"), (99999, "99,999"), (100000, "100k"), (100999, "100k")] {
+            assert_eq!(personnel(n), text);
+        }
+        for (milli, n) in [(-1001, -1), (-1, 0), (0, 0), (1, 1), (1000, 1), (99001, 99), (99999, 99), (100000, 100), (100001, 101)] {
+            assert_eq!(corruption(milli), n);
+        }
+    }
+
+    #[test]
+    fn colors_use_game_bytes_and_only_power_and_envoys_reset_to_white() {
+        assert_eq!(signed(0, true), b"\xa7W+0");
+        assert_eq!(signed(0, false), b"\xa7Y0");
+        assert_eq!(signed(13, false), b"\xa7W+13");
+        assert_eq!(signed(-2, true), b"\xa7R-2");
+        assert_eq!(legitimacy(33000), b"\xa7R33");
+        assert_eq!(legitimacy(33001), b"\xa7Y33");
+        assert_eq!(legitimacy(66000), b"\xa7Y66");
+        assert_eq!(legitimacy(66001), b"\xa7W66");
+        assert_eq!(power(0, 999), b"\xa7g0\xa7W");
+        assert_eq!(power(998, 999), b"\xa7W998\xa7W");
+        assert_eq!(power(999, 999), b"\xa7G999\xa7W");
+        assert_eq!(power(1000, 999), b"\xa7g1000\xa7W");
+        assert_eq!(envoy(EnvoyCount { free: 0, total: 0 }), b"\xa7g0/0\xa7W");
+        assert_eq!(envoy(EnvoyCount { free: 1, total: 2 }), b"\xa7W1/2\xa7W");
+        assert_eq!(envoy(EnvoyCount { free: 2, total: 2 }), b"\xa7G2/2\xa7W");
+    }
+
+    #[test]
+    fn envoy_matching_uses_locatable_order_but_wraps_at_physical_size() {
+        use EnvoySlotTarget::*;
+        let capital = ProvinceId::new(183).unwrap();
+        let target = ProvinceId::new(42).unwrap();
+        let mut cursor = 0;
+        let targets = [Unlocatable, IdleCapital(None), AssignedWithoutProvince, Province(target)];
+        for expected in [Some(capital), None, Some(target), Some(target), Some(capital)] {
+            assert_eq!(destination(&targets, &mut cursor, Some(capital)), expected);
+        }
+        assert_eq!(destination(&[Province(target), Unlocatable], &mut cursor, Some(capital)), None);
+        assert_eq!(cursor, 0);
+        assert_eq!(destination(&[IdleCapital(Some(capital))], &mut cursor, None), Some(capital));
+        assert_eq!(destination(&[], &mut cursor, None), None);
+        assert_eq!(cursor, 0);
+    }
+
+    #[test]
+    fn text_writes_compare_displayed_bytes_and_rebinding_discards_them() {
+        extern "C" fn find(root: usize, _: usize) -> usize {
+            root + 8
+        }
+        extern "C" fn set(field: *mut u32, _: usize, _: usize) {
+            unsafe { *field += 1 }
+        }
+        register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image.function(functions::TEXT_SET.rva(), set as *const ());
+        let window = Object::new(16).points_to(0, Object::new(0xa0).u64(window::FIND_TEXT, find as *const () as u64));
+        let m = image.memory();
+        let valid = Cell::new(true);
+        let pass = Pass { m, idler: 0, top: 0, main: window.at(), valid: &|| valid.get(), changed: Cell::new(false) };
+        let mut values = Values::default();
+        let write = |v: &mut Values, n| pass.text(v, window.at(), c"text_gold", treasury(n).as_bytes());
+        write(&mut values, 10000000).unwrap();
+        write(&mut values, 10999999).unwrap();
+        assert_eq!(m.u32(window.at() + 8), Ok(1));
+        write(&mut values, 11000000).unwrap();
+        write(&mut Values::default(), 11000000).unwrap();
+        valid.set(false);
+        assert!(write(&mut values, 12000000).is_err());
+        assert_eq!(m.u32(window.at() + 8), Ok(3));
+    }
+
+    #[test]
+    fn unchanged_publications_skip_setters_and_only_changes_after_initialization_flash() {
+        extern "C" fn find(root: usize, _: usize) -> usize {
+            root
+        }
+        extern "C" fn set(root: usize, _: usize, _: usize) {
+            unsafe { *((root + 8) as *mut u32) += 1 }
+        }
+        extern "C" fn frame(root: usize, n: u32) {
+            unsafe {
+                *((root + 12) as *mut u32) = n;
+                *((root + 16) as *mut u32) += 1
+            }
+        }
+        extern "C" fn show(root: usize) {
+            unsafe { *((root + 20) as *mut u32) += 1 }
+        }
+        extern "C" fn hide(root: usize) {
+            unsafe { *((root + 24) as *mut u32) += 1 }
+        }
+        extern "C" fn alloc(size: usize) -> usize {
+            size
+        }
+        extern "C" fn flash(size: usize, icon: usize) -> usize {
+            if size == 32 {
+                icon
+            } else {
+                0
+            }
+        }
+        extern "C" fn queue(idler: usize, icon: usize) {
+            if icon == idler {
+                unsafe { *((idler + 28) as *mut u32) += 1 }
+            }
+        }
+        register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image
+            .function(functions::TEXT_SET.rva(), set as *const ())
+            .function(game_heap::NEW.rva(), alloc as *const ())
+            .function(NOTIFICATION.rva(), flash as *const ())
+            .function(QUEUE.rva(), queue as *const ());
+        let m = image.memory();
+        let methods = Object::new(0xd0)
+            .u64(window::FIND_ICON, find as *const () as u64)
+            .u64(window::FIND_BUTTON, find as *const () as u64)
+            .u64(window::FIND_TEXT, find as *const () as u64)
+            .u64(element::FRAME, frame as *const () as u64)
+            .u64(element::SHOW, show as *const () as u64)
+            .u64(element::HIDE, hide as *const () as u64);
+        let main = Object::new(32).u64(0, methods.at() as u64);
+        let speed = Object::new(32).u64(0, methods.at() as u64);
+        let top = Object::new(0x700).i32(STABILITY, -1);
+        let pass = Pass { m, idler: main.at(), top: top.at(), main: main.at(), valid: &|| true, changed: Cell::new(false) };
+        // The child windows and the age sprites have already been bound.
+        let mut values = Values { golden: Some(false), subject: Some(Subject::Projection(0)), ..Default::default() };
+        let mut bar = PublishedTopbar { legitimacy_kind: Some(LegitimacyKind::Devotion), net_balance_negative: true, ..Default::default() };
+        pass.apply(&mut values, speed.at(), &bar).unwrap();
+        assert_eq!(m.u8(top.at() + INITIALIZED), Ok(1));
+        assert_eq!(m.u32(main.at() + 28), Ok(0));
+        assert_eq!(m.u32(main.at() + 12), Ok(2));
+        assert_eq!(m.u32(main.at() + 20), Ok(2));
+        assert_eq!(m.u32(main.at() + 24), Ok(9));
+        let writes = m.u32(main.at() + 8).unwrap();
+        assert_eq!(m.u32(speed.at() + 8), Ok(2));
+        bar.treasury_milli = 999;
+        pass.changed.set(false);
+        pass.apply(&mut values, speed.at(), &bar).unwrap();
+        assert!(!pass.changed.get());
+        assert_eq!(m.u32(main.at() + 8), Ok(writes));
+        assert_eq!(m.u32(main.at() + 16), Ok(1));
+        bar.legitimacy_kind = None;
+        bar.stability = 1;
+        bar.merchants = EnvoyCount { free: 1, total: 2 };
+        bar.score_all_ranks_green = true;
+        pass.apply(&mut values, speed.at(), &bar).unwrap();
+        pass.apply(&mut values, speed.at(), &bar).unwrap();
+        assert_eq!(m.u32(main.at() + 28), Ok(2));
+        assert_eq!(m.u32(main.at() + 8), Ok(writes + 2));
+        assert_eq!(m.u32(main.at() + 24), Ok(19));
+        assert_eq!(m.u32(speed.at() + 8), Ok(3));
+        assert_eq!(values.texts[c"text_score"], b"\xa7G0");
+    }
+
+    #[test]
+    fn envoy_clicks_use_only_the_published_actor_and_map_geometry() {
+        extern "C" fn name(button: usize) -> usize {
+            button + 8
+        }
+        extern "C" fn pan(idler: usize, province: usize) {
+            unsafe {
+                *(idler as *mut usize) = province;
+            }
+        }
+        let _lock = panels::test_publication_lock();
+        register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        let actor = Tag(0x0100_0001_0041_5246);
+        let bus = panels::world_executor();
+        let idler = Object::new(0x2000)
+            .points_to(InGameIdler::MENU, Object::new(0x100))
+            .points_to(InGameIdler::APPLICATION, Object::new(LOCATION + 8).points_to(LOCATION, Object::new(0x30)));
+        let top = Object::new(0x700).u64(IDLER, idler.at() as u64);
+        idler.set(TOP, &top.at().to_ne_bytes());
+        assert_eq!(ordered(m, top.at()), None);
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
+        assert_eq!(ordered(m, top.at()), Some(idler.at()));
+        let binding = Binding::new(top.at(), panels::ordered_root().unwrap());
+        assert!(!binding.matches(Binding::new(top.at() + 8, binding.root)));
+        invalidate();
+        assert!(!binding.matches(Binding::new(top.at(), binding.root)));
+        idler.set(MULTIPLAYER, &[1]);
+        assert_eq!(ordered(m, top.at()), None);
+        idler.set(MULTIPLAYER, &[0]);
+        let provinces = Object::new(3 * Province::SIZE).i32(Province::SIZE + Province::ID, 1).i32(2 * Province::SIZE + Province::ID, 2);
+        let map =
+            Object::new(Map::PROVINCES + 24).u64(Map::PROVINCES, provinces.at() as u64).u64(Map::PROVINCES + 8, (provinces.at() + 3 * Province::SIZE) as u64);
+        image.u64(globals::MAP, map.at() as u64).function(LOOK_AT.rva(), pan as *const ());
+        let button = Object::new(40).string(8, "icon_merchant").points_to(0, Object::new(0xa8).u64(element::NAME, name as *const () as u64));
+        let click = || cycle(m, idler.at(), top.at(), button.at()).unwrap();
+        click();
+        assert_eq!(m.ptr(idler.at()), Ok(0));
+        let bar = PublishedTopbar {
+            merchant_targets: Box::new([EnvoySlotTarget::Province(ProvinceId::new(2).unwrap()), EnvoySlotTarget::IdleCapital(ProvinceId::new(1))]),
+            ..Default::default()
+        };
+        bus.publish_initial(Revision::new(1), |b| {
+            b.set_player(panels::PublishedPlayerState { actor_country: Some(actor), session_sender: actor, topbar: Some(bar), ..Default::default() })?;
+            Ok(())
+        })
+        .unwrap();
+        let menu = m.ptr(idler.at() + InGameIdler::MENU).unwrap();
+        m.write(menu + window::OPEN, &[1]).unwrap();
+        click();
+        assert_eq!(m.ptr(idler.at()), Ok(0));
+        m.write(menu + window::OPEN, &[0]).unwrap();
+        let location = m.ptr(m.ptr(idler.at() + InGameIdler::APPLICATION).unwrap() + LOCATION).unwrap();
+        for expected in [2, 1, 2] {
+            click();
+            assert_eq!(m.ptr(idler.at()), Ok(provinces.at() + expected * Province::SIZE));
+            assert_eq!(m.u32(location + LAST_PROVINCE), Ok(expected as u32));
+        }
+        invalidate();
+        click();
+        assert_eq!(m.u32(location + LAST_PROVINCE), Ok(2));
+    }
+}
