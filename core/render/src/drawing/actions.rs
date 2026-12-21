@@ -4,6 +4,7 @@
 //! visibility, eligibility, and intended change still match may fire.
 mod decision;
 mod event;
+pub(crate) use event::event_retirement_point;
 mod queue;
 mod taxes;
 

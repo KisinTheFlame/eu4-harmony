@@ -14,18 +14,9 @@ use eu4_harmony_core_native::game_text;
 use eu4_harmony_remote::decisions::args;
 use eu4_harmony_remote::{choices::Choice, decisions::Decision};
 
-/// The decisions' database: `+0x10` and `+0x18` the decisions in load
-/// order, a `std::vector` of pointers.
-const ORDER: usize = 0x10;
-/// A decision's fields.
-const KEY: usize = 0x10;
-/// The content trigger for whether the view lists it.
-const POTENTIAL: usize = 0x30;
-/// The content trigger for whether the player can take it.
-const ALLOW: usize = 0xa8;
+use eu4_harmony_core_native::objects::world::decision::{ALLOW, KEY, MOST, ORDER, POTENTIAL};
+
 const MAJOR: usize = 0x20c;
-/// The most decisions read.
-const MOST: usize = 10_000;
 
 pub fn points() -> Vec<Point> {
     vec![

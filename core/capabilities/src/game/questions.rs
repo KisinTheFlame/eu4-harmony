@@ -3,6 +3,7 @@
 //! answered as the player does, by choosing an option in the window.
 //! [`count`] says how many wait, for advancing time too. The evidence is in
 //! docs/game/diplomacy/questions-and-offers.md.
+use super::commands::{before_untracked_post, EventOptionIndex, EventClaim, QuestionId};
 use super::{map_manager, Ctx, GResult, Session};
 use eu4_harmony_core_native::containers;
 use eu4_harmony_core_native::game_string;
@@ -15,9 +16,6 @@ use eu4_harmony_remote::{
     Date,
 };
 
-/// `(window, option)`: what clicking an option's button in an event window
-/// does: sends the game the command that chooses it and closes the window.
-const CHOOSE: GameFunction<2> = EventWindow::CHOOSE;
 /// `(result, scope, key, tag)`: the text of a localisation key, with the
 /// scope's names filled in, as the event window shows it. Returns a
 /// `std::string` in `result`; takes `key`, a `std::string`, by value and
@@ -46,6 +44,10 @@ pub fn questions(Session { m, ctx, .. }: Session) -> GResult<Vec<Question>> {
 /// event window: the game has the answer once this returns, and applies it a
 /// moment later; the window is closed, so the question is no longer listed.
 pub fn answer(Session { m, ctx, .. }: Session, args::Answer { question, option }: args::Answer) -> GResult<()> {
+    // Resolve the live window only after earlier inputs have run.
+    if !before_untracked_post(m) {
+        return super::fail(super::Status::Rejected, "earlier ordered inputs are still pending");
+    }
     let w = find(m, &ctx, question)?;
     let options = options(m, w.event)?;
     let Some(&chosen) = options.get(option as usize) else {
@@ -54,7 +56,11 @@ pub fn answer(Session { m, ctx, .. }: Session, args::Answer { question, option }
     if !may_choose(m, chosen, w.window.scope_addr())? {
         return Err(checks::not_allowed(question, option));
     }
-    CHOOSE.call(m, [w.window.addr(), option as usize])?;
+    let pending = QuestionId::new(w.id as i32);
+    let Some(claim) = EventClaim::reserve(ctx.world, ctx.player, pending) else {
+        return super::fail(super::Status::Rejected, format!("question {question} already has an answer in progress"));
+    };
+    claim.choose(m, w.window, EventOptionIndex(option))?;
     if w.window.open(m)? {
         return Err(format!("the event window of question {question} stayed open").into());
     }
@@ -228,6 +234,8 @@ mod tests {
     }
 
     extern "C" fn choose(window: usize, option: usize) -> usize {
+        let pending = unsafe { *((window + EventWindow::PENDING) as *const i32) };
+        crate::game::commands::simulate_event_choice_push(QuestionId::new(pending));
         CHOSEN.with(|c| c.borrow_mut().push((window, option)));
         if unsafe { *((window + STICKS) as *const u8) } == 0 {
             unsafe { *((window + EventWindow::OPEN) as *mut u8) = 0 };
@@ -243,16 +251,24 @@ mod tests {
     /// and 5 (its window stays open when chosen in), shown in event windows;
     /// and the window of 4, whose pending event no longer waits.
     struct France {
-        _image: Image,
+        image: Image,
         _objects: Vec<Object>,
         session: Session,
         windows: [usize; 3],
     }
 
+    impl Drop for France {
+        fn drop(&mut self) {
+            for id in [3, 5] {
+                crate::game::commands::retire_event(self.session.ctx.world, QuestionId::new(id));
+            }
+        }
+    }
+
     fn france() -> France {
         let image = Image::new();
         let m = image.memory();
-        image.function(CHOOSE.rva(), choose as *const ()).function(OPTION_OPEN.rva(), option_open as *const ());
+        image.function(EventWindow::CHOOSE.rva(), choose as *const ()).function(OPTION_OPEN.rva(), option_open as *const ());
         let options = [Object::new(CLOSED + 8), Object::new(CLOSED + 8).u8(CLOSED, 1)];
         let event = Object::new(Event::OPTIONS + 0x10).vector(Event::OPTIONS, &options.iter().map(|o| o.at() as u64).collect::<Vec<_>>());
         let window = |pending: u32, sticks: bool| {
@@ -285,7 +301,7 @@ mod tests {
         let session = buffers::session(m, world.at(), fra, country.at(), countries.at(), Caller::Remote(As::Player));
         let mut objects = vec![event, records, world, country, countries];
         objects.extend(options);
-        France { _image: image, _objects: objects, session, windows: at }
+        France { image, _objects: objects, session, windows: at }
     }
 
     fn answering(france: &France, question: u32, option: u32) -> GResult<()> {
@@ -293,12 +309,62 @@ mod tests {
     }
 
     #[test]
+    fn answering_waits_for_earlier_inputs_before_claiming_the_question() {
+        use std::cell::Cell;
+        thread_local! {
+            static BLOCKED: Cell<bool> = const { Cell::new(false) };
+            static EARLIER: Cell<Option<Ctx>> = const { Cell::new(None) };
+        }
+        crate::game::commands::set_before_untracked_post(|_| {
+            if BLOCKED.get() {
+                return false;
+            }
+            if let Some(ctx) = EARLIER.take() {
+                EventClaim::reserve(ctx.world, ctx.player, QuestionId::new(3)).expect("earlier answer must claim first").posted();
+            }
+            true
+        });
+        let france = france();
+        EARLIER.set(Some(france.session.ctx));
+        BLOCKED.set(true);
+        assert_eq!(answering(&france, 3, 0).unwrap_err().status, Status::Rejected);
+        assert!(EARLIER.get().is_some());
+        BLOCKED.set(false);
+        assert_eq!(answering(&france, 3, 0).unwrap_err().status, Status::Rejected);
+        assert!(EARLIER.get().is_none());
+        assert!(CHOSEN.take().is_empty());
+    }
+
+    #[test]
     fn a_question_is_answered_by_choosing_the_option_in_its_window() {
         let france = france();
+        let ctx = france.session.ctx;
+        let reserve = || EventClaim::reserve(ctx.world, ctx.player, QuestionId::new(3));
+        let ordered = reserve().unwrap();
+        assert_eq!(answering(&france, 3, 0).unwrap_err().status, Status::Rejected);
+        assert!(CHOSEN.take().is_empty());
+        drop(ordered);
+        france.image.function(EventWindow::CHOOSE.rva(), std::ptr::null());
+        assert!(answering(&france, 3, 0).is_err());
+        france.image.function(EventWindow::CHOOSE.rva(), choose as *const ());
         answering(&france, 3, 0).unwrap();
+        assert!(reserve().is_none());
         assert_eq!(CHOSEN.with(|c| c.take()), [(france.windows[0], 0)]);
         // Its window is closed: the question is no longer listed.
         assert_eq!(count(france.session.m, &france.session.ctx).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_closed_window_without_a_queue_push_releases_the_question() {
+        extern "C" fn rejected(window: usize, _: usize) -> usize {
+            unsafe { *((window + EventWindow::OPEN) as *mut u8) = 0 };
+            0
+        }
+        let france = france();
+        france.image.function(EventWindow::CHOOSE.rva(), rejected as *const ());
+        assert_eq!(answering(&france, 3, 0).unwrap_err().status, Status::Rejected);
+        let ctx = france.session.ctx;
+        assert!(EventClaim::reserve(ctx.world, ctx.player, QuestionId::new(3)).is_some());
     }
 
     #[test]
@@ -315,6 +381,8 @@ mod tests {
         assert_eq!(refused(9, 0), (Status::NotFound, "no question 9".into()));
         assert!(CHOSEN.with(|c| c.take()).is_empty());
         assert_eq!(refused(5, 0), (Status::Internal, "the event window of question 5 stayed open".into()));
+        assert_eq!(refused(5, 0).0, Status::Rejected);
+        assert_eq!(CHOSEN.take(), [(france.windows[2], 0)]);
     }
 }
 

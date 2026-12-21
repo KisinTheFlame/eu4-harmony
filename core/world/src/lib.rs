@@ -26,6 +26,7 @@ pub mod status;
 /// then revoke remaining posted commands. Release this thread's command
 /// stacks and disable economy substitution until the next initialization.
 pub fn on_world_reset() -> Vec<commands::CommandReceipt> {
+    commands::clear_event_claims();
     let receipts = commands::reset_command_tracking_on_world_reset();
     economy::reset_economy_simulation();
     receipts

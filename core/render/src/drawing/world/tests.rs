@@ -1732,7 +1732,7 @@ fn held_inputs_wait_for_either_poll_and_survive_only_same_world_resets() {
         assert_eq!(tickets.len(), 256);
         assert_eq!(world.submit(input(ctx, limit + 1)), Err(SubmitRefusal::Full));
         let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
-        assert!(world.checkout_normal_ordered_prefix(lease.id()).is_none());
+        assert!(world.checkout_normal_ordered_prefix(lease.id(), MAX_INPUT_BATCH_PREFIX).is_none());
         lease.release();
         assert!(world.can_pace_idle());
         assert_eq!(world.pending_progress_event(), 0);
@@ -1803,7 +1803,7 @@ fn held_inputs_wait_for_either_poll_and_survive_only_same_world_resets() {
         assert!(world.can_pace_idle());
         fs::remove_file(&path).unwrap();
         let ExplicitAccess::Normal { lease, .. } = world.acquire_normal() else { panic!() };
-        let prefix = world.checkout_normal_ordered_prefix(lease.id()).unwrap();
+        let prefix = world.checkout_normal_ordered_prefix(lease.id(), MAX_INPUT_BATCH_PREFIX).unwrap();
         assert_eq!(prefix.inputs[0].ticket, ticket);
         world.complete_normal_ordered_prefix(
             lease.id(),
@@ -3270,6 +3270,35 @@ fn claimed_host_hover_keys_include_held_modifiers_and_distinguish_empty_outcomes
 }
 
 #[test]
+fn normal_flush_leaves_inputs_appended_during_the_first_batch_queued() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let ExplicitAccess::Normal { lease: _lease, .. } = world.acquire_normal() else { panic!() };
+    let submit = |serial| {
+        let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(true));
+        world.submit(OrderedInput::new(InputSerial::new(serial), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap()
+    };
+    let count = MAX_INPUT_BATCH_PREFIX as u64 + 1;
+    let initial: Vec<_> = (1..=count).map(submit).collect();
+    let mut later = None;
+    let mut executed = Vec::new();
+    assert!(world.flush_normal_inputs(|prefix| {
+        if executed.is_empty() {
+            later = Some(submit(count + 1));
+        }
+        executed.extend(prefix.inputs.iter().map(|item| item.ticket));
+        SimulationCompletion {
+            build: prefix.build,
+            input_reports: prefix.inputs.iter().map(|item| OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed }).collect(),
+            ..Default::default()
+        }
+    }));
+    assert_eq!(executed, initial);
+    assert_eq!(world.pending_input_count(), 1);
+    assert_eq!(world.ticket_status(later.unwrap()).unwrap().delivery, TicketDelivery::Queued);
+}
+
+#[test]
 fn normal_prefix_keeps_the_lease_and_pins_only_the_hover_root() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
@@ -3278,13 +3307,13 @@ fn normal_prefix_keeps_the_lease_and_pins_only_the_hover_root() {
     let target = HoverTargetId::new(1);
     let binding = world.next_binding_lifetime();
     let ticket = world.submit(hover_input(ctx, target, binding)).unwrap();
-    assert!(world.checkout_normal_ordered_prefix(id + 1).is_none());
-    let prefix = world.checkout_normal_ordered_prefix(id).unwrap();
+    assert!(world.checkout_normal_ordered_prefix(id + 1, MAX_INPUT_BATCH_PREFIX).is_none());
+    let prefix = world.checkout_normal_ordered_prefix(id, MAX_INPUT_BATCH_PREFIX).unwrap();
     assert_eq!(prefix.inputs[0].ticket, ticket);
     let pause = world
         .submit(OrderedInput::new(InputSerial::new(2), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(true))))
         .unwrap();
-    assert!(world.checkout_normal_ordered_prefix(id).is_none());
+    assert!(world.checkout_normal_ordered_prefix(id, MAX_INPUT_BATCH_PREFIX).is_none());
     world.complete_normal_ordered_prefix(
         id,
         SimulationCompletion {
@@ -3303,7 +3332,7 @@ fn normal_prefix_keeps_the_lease_and_pins_only_the_hover_root() {
     let mut later = hover_input(ctx, target, binding);
     later.serial = InputSerial::new(3);
     world.submit(later).unwrap();
-    let pause_prefix = world.checkout_normal_ordered_prefix(id).unwrap();
+    let pause_prefix = world.checkout_normal_ordered_prefix(id, MAX_INPUT_BATCH_PREFIX).unwrap();
     assert_eq!(pause_prefix.inputs.len(), 1);
     assert_eq!(pause_prefix.inputs[0].ticket, pause);
     assert!(pause_prefix.build.is_none());
@@ -3312,7 +3341,7 @@ fn normal_prefix_keeps_the_lease_and_pins_only_the_hover_root() {
         SimulationCompletion { input_reports: vec![OrderedInputReport::Settled { ticket: pause, outcome: TicketOutcome::Executed }], ..Default::default() },
     );
     assert!(world.pause_snapshot().player_paused);
-    assert!(world.checkout_normal_ordered_prefix(id).is_none());
+    assert!(world.checkout_normal_ordered_prefix(id, MAX_INPUT_BATCH_PREFIX).is_none());
     assert_eq!(world.active_normal_lease_id(), Some(id));
     assert_eq!(world.metrics().pending_ordered_inputs, 1);
     lease.release();
@@ -3478,6 +3507,54 @@ fn full_country_index_and_province_domain_survive_relation_capacity_errors() {
     assert!(!lease.countries().contains_tag(Tag(last.0 + 1)));
     assert_eq!(lease.provinces().entries().len(), 50_000);
     assert_eq!(lease.provinces().get(ProvinceId::new(50_000).unwrap()).unwrap().controller, Some(HAB));
+}
+
+#[test]
+fn invalid_scripted_names_refuse_single_inputs_and_whole_batches_before_reserving_tickets() {
+    use crate::drawing::publication::{DecisionSeed, MAX_SCRIPTED_NAME_LEN};
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let input = |serial, command| {
+        OrderedInput::new(
+            InputSerial::new(serial),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::Command { binding: BindingLifetime::NONE, command },
+        )
+    };
+    let decision = |decision_name| OrderedCommand::ExecuteDecision { actor: FRA, decision_name, seed: DecisionSeed(0) };
+    let button = |name: ScriptedControlName| OrderedCommand::CustomButton(ScriptedHostScope::player(FRA).click_payload(name));
+    for bytes in [Vec::new(), b"x\0y".to_vec(), vec![b'x'; MAX_SCRIPTED_NAME_LEN + 1]] {
+        for invalid in [button(bytes.clone().into()), decision(bytes.into())] {
+            assert_eq!(world.submit(input(2, invalid.clone())), Err(SubmitRefusal::InvalidName));
+            assert_eq!(world.submit_batch(vec![input(1, decision("x".into())), input(2, invalid)]), Err(SubmitRefusal::InvalidName));
+            assert_eq!(world.metrics().occupied_event_slots, 0);
+        }
+    }
+    let longest = ScriptedControlName::from(vec![b'x'; MAX_SCRIPTED_NAME_LEN]);
+    assert!(world.submit_batch(vec![input(1, decision(longest.clone())), input(2, button(longest))]).is_ok());
+}
+
+#[test]
+fn invalid_window_and_control_names_refuse_the_entire_demand() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let request = |host_window, name| {
+        let scope = DemandScope::HostWindow { host_window, scope: ScriptedHostScope::player(FRA) };
+        let child = ScriptedChildWindowSpec { name, is_scripted: true, subtree: Default::default() };
+        let spec = ScriptedWindowTreeSpec { children: vec![child], ..Default::default() };
+        let keys =
+            [DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), DemandKey::new(scope, PureOperation::CustomGuiWindow { spec: Arc::new(spec) })];
+        world.request(DemandRequest::replace_all(IntentSerial::new(1), BindingLifetime::NONE, keys))
+    };
+    let host = ContentKey::new("host").unwrap();
+    assert_eq!(request(ContentKey::default(), "child".into()), Err(DemandError::InvalidCustomGuiTree));
+    assert_eq!(request(host.clone(), "".into()), Err(DemandError::InvalidCustomGuiTree));
+    assert_eq!(request(host.clone(), "x\0y".into()), Err(DemandError::InvalidCustomGuiTree));
+    assert_eq!(world.metrics().tracked_demands, 0);
+    assert_eq!(request(host, "child".into()), Ok(DemandOutcome::Pending));
+    assert_eq!(world.metrics().tracked_demands, 2);
 }
 
 #[test]

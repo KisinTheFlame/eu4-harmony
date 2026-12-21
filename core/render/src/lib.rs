@@ -57,6 +57,7 @@ pub fn points() -> Vec<Point> {
     all.extend(vsync::points());
     all.extend(input::points());
     all.extend(hidden::points());
+    all.push(drawing::event_retirement_point());
     all
 }
 

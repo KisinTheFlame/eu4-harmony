@@ -203,6 +203,9 @@ impl DemandTable {
         current_revision_publication: Option<&Publication>,
         preserve_replaced_uncaptured: bool,
     ) -> Result<bool, DemandError> {
+        if matches!(&request.replace, DemandReplaceScope::Scope(scope) if !scope.valid_name()) {
+            return Err(DemandError::InvalidCustomGuiTree);
+        }
         for q in &request.queries {
             q.key.validate_spec().map_err(|err| match err {
                 DemandWriteError::Capacity(cap) => DemandError::CapacityExceeded(cap),

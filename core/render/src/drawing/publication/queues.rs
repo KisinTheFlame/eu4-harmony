@@ -19,8 +19,8 @@
 //!   display result from the event queue.
 
 use super::types::{
-    BindingEpoch, BindingLifetime, CommandReceipt, HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedInput, PublicationEvent,
-    PublicationRoot, ReceiptTransition, ResolvedHoverEvent, SubmitRefusal, Ticket, TicketDelivery, TicketOutcome, TicketStatus, WorldContext,
+    BindingEpoch, BindingLifetime, CommandReceipt, HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedCommand, OrderedInput,
+    PublicationEvent, PublicationRoot, ReceiptTransition, ResolvedHoverEvent, SubmitRefusal, Ticket, TicketDelivery, TicketOutcome, TicketStatus, WorldContext,
     MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_RECENT_INPUT_SERIALS, MAX_TRACKED_TICKETS,
 };
 use std::collections::VecDeque;
@@ -312,6 +312,16 @@ impl OrderedInputQueue {
             if input.session != ctx.session || input.incarnation != ctx.incarnation || input.viewer_serial != ctx.viewer_serial {
                 return Err(SubmitRefusal::Expired);
             }
+            match &input.payload {
+                InputPayload::Command { command: OrderedCommand::ExecuteDecision { decision_name, .. }, .. } => {
+                    decision_name.validate().map_err(|_| SubmitRefusal::InvalidName)?;
+                }
+                InputPayload::Command { command: OrderedCommand::CustomButton(click), .. } => {
+                    click.button_name.validate().map_err(|_| SubmitRefusal::InvalidName)?;
+                }
+                InputPayload::HoverScript(hover) if !hover.scope.valid_name() || !hover.hit.valid_names() => return Err(SubmitRefusal::InvalidName),
+                _ => {}
+            }
             if let Some(press) = input.press {
                 let payload_binding = match &input.payload {
                     InputPayload::Command { binding, .. } => Some(*binding),
@@ -366,6 +376,7 @@ impl OrderedInputQueue {
         writeback_budget: usize,
         pickup_pinned: bool,
         ledger: &mut TicketLedger,
+        max_items: usize,
     ) -> Option<DispatchedPrefix> {
         if self.pending.is_empty() || available_event_slots < writeback_budget {
             return None;
@@ -374,7 +385,7 @@ impl OrderedInputQueue {
         let mut batch = Vec::new();
         let mut extra_events = 0usize;
 
-        while batch.len() < MAX_INPUT_BATCH_PREFIX {
+        while batch.len() < MAX_INPUT_BATCH_PREFIX.min(max_items) {
             let Some(front) = self.pending.front() else {
                 break;
             };

@@ -105,8 +105,8 @@ uses the saved pointer only to retire the association.
    uses the saved pointer at `0x1580c5c` to retire the association and
    close this post. It reloads `rcx` from `[rsp+0x138]` for the buffer
    null test at `0x1580c65`. An admitted command without a matching push
-   is `Unqueued`. Only a matching push and successful admission give
-   `Posted`.
+   is `Unqueued`. A matching push is irrevocable. A later error during
+   cleanup is logged and the ticket remains `Posted`.
 
 3. **Transfer.** In `0x15801c0`, `rbp` holds the handler. At `0x1580214`
    the framework retires any incoming pointer destroyed on the preceding

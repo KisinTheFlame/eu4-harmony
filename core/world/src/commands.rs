@@ -12,7 +12,9 @@
 //! not read, so [`Commands::post`] writes the command it read out again and refuses it
 //! unless every key given came back with the value given.
 use super::{command_session, context, game, world_context, Fail, GResult};
+mod choices;
 mod tracking;
+pub use choices::*;
 use eu4_harmony_core_native::{
     game_string, game_text,
     hooks::Call,
@@ -212,6 +214,7 @@ pub fn points() -> Vec<Point> {
         Point::method(LAMBDA_VTABLE, 0x10, EXECUTE, "command execution"),
         Point::keep(RUN_LAMBDA, "48 89 4c 24 08 48 83 ec 38 e8 52 ff ff ff 0f b6 c0 85 c0 74", "run a function object"),
     ];
+    points.extend(choices::points());
     points.extend(tracking::points());
     points
 }
@@ -325,8 +328,6 @@ fn post_with(text: &str, around: impl FnOnce(&dyn Fn() -> GResult<()>) -> GResul
     // The game's own commands, such as the speed's, go also while the player
     // observes.
     let world = world_context(m)?;
-    // Once the command is made, only a call into the game can fail before it
-    // is destroyed. A command a call into the game failed on is left alone.
     let session = command_session(m, &world)?;
     if eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return Err(Refused::NotTaken);
@@ -345,14 +346,14 @@ fn post_with(text: &str, around: impl FnOnce(&dyn Fn() -> GResult<()>) -> GResul
     let Some(command) = read(m, &game_text::from_str(text))? else {
         return Err(Refused::Unread(format!("the game has no command {:?}", given.kind)));
     };
-    if let Some(refusal) = refused(m, command, &given)? {
-        m.call(m.vslot(command, DESTROY)?, &[command, FREE])?;
+    if let Some(refusal) = refused(m, command.raw, &given)? {
+        command.destroy_locally()?;
         return Err(refusal);
     }
-    stamp(m, session, command)?;
+    stamp(m, session, command.raw)?;
     let executed = EXECUTED.load(Ordering::Relaxed);
-    around(&|| execute(m, session, command))?;
-    m.call(m.vslot(command, DESTROY)?, &[command, FREE])?;
+    around(&|| execute(m, session, command.raw))?;
+    command.destroy_locally()?;
     if EXECUTED.load(Ordering::Relaxed) == executed {
         return Err("the game did not execute the command".to_string().into());
     }
@@ -364,11 +365,10 @@ fn post_with(text: &str, around: impl FnOnce(&dyn Fn() -> GResult<()>) -> GResul
 /// text reader, verifying the round-trip with `came_back` while skipping the
 /// command's own check (`+0x40`) so the session runs its check once in batch order.
 fn read_verified<'m>(m: &'m Memory, written: &str, given: &Written) -> Result<NativeCommand<'m>, Refused> {
-    let Some(raw) = read(m, &game_text::from_str(written))? else {
+    let Some(command) = read(m, &game_text::from_str(written))? else {
         return Err(Refused::Unread(format!("the game has no command {:?}", given.kind)));
     };
-    let command = NativeCommand { m, raw };
-    let again = Written::parse(&text(m, raw)?).map_err(Refused::Unread)?;
+    let again = Written::parse(&text(m, command.raw)?).map_err(Refused::Unread)?;
     given.came_back(&again).map_err(Refused::Unread)?;
     Ok(command)
 }
@@ -399,8 +399,8 @@ pub fn passes(text: &str) -> Result<bool, Refused> {
     let Some(command) = read(m, &game_text::from_str(text))? else {
         return Err(Refused::Unread(format!("the game has no command {:?}", given.kind)));
     };
-    let refusal = refused(m, command, &given)?;
-    m.call(m.vslot(command, DESTROY)?, &[command, FREE])?;
+    let refusal = refused(m, command.raw, &given)?;
+    command.destroy_locally()?;
     match refusal {
         None => Ok(true),
         Some(Refused::Check) => Ok(false),
@@ -628,7 +628,7 @@ fn written(m: &Memory, command: usize, token: u32) -> eu4_harmony_core_base::Res
 /// The command `text` (game text) holds, made by the game's factory and read
 /// by its text reader; None when the factory made none, the text naming no
 /// command of the game's. The command is the caller's to post or destroy.
-fn read(m: &Memory, text: &[u8]) -> GResult<Option<usize>> {
+fn read<'m>(m: &'m Memory, text: &[u8]) -> GResult<Option<NativeCommand<'m>>> {
     let start = text.as_ptr() as usize;
     let mut bytes = [start, start + text.len(), start + text.len()];
     let mut stream = memory_stream(m, &mut bytes, false);
@@ -646,21 +646,19 @@ fn read(m: &Memory, text: &[u8]) -> GResult<Option<usize>> {
     let made = READER.call(m, [reader, tokenizer, strings.as_mut_ptr() as usize, name.at(), 0]).and_then(|_| {
         let made = READ_TOKEN.call(m, [reader]).and_then(|_| {
             let token = m.u32(reader + READER_TOKEN)?;
-            let command = MAKE.call(m, [factory.as_mut_ptr() as usize, reader, token as usize])?;
-            if command != 0 {
-                if let Err(e) = m.call(m.vslot(command, READ_BLOCK)?, &[command, reader]) {
-                    m.call(m.vslot(command, DESTROY)?, &[command, FREE])?;
-                    return Err(e);
-                }
+            let raw = MAKE.call(m, [factory.as_mut_ptr() as usize, reader, token as usize])?;
+            if raw == 0 {
+                return Ok(None);
             }
-            Ok(command)
+            let command = NativeCommand { m, raw };
+            m.call(m.vslot(raw, READ_BLOCK)?, &[raw, reader])?;
+            Ok(Some(command))
         });
         END_READER.call(m, [reader])?;
         made
     });
     TEXT_TOKENIZER_DESTROY.call(m, [tokenizer, 0])?;
-    let command = made?;
-    Ok((command != 0).then_some(command))
+    Ok(made?)
 }
 
 /// `text` on one line.

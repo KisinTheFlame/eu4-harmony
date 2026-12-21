@@ -11,12 +11,38 @@ Baseline 1.37.5. All addresses are RVAs. Found by reading eu4.exe on 2026-10-29;
 - **Removing one** is `0x7570b0(world, id)`, which choosing an option does last.
 - **Whose it is**: a scope's country is its tag at `+0x44` when the byte `+0x4b` is set, else at `+0x2c`; with no valid tag there (the byte at bit 56 zero), the owner of its province (`+0x28`, i32), as the world's reopening of windows reads it (`0x756d20`).
 
+When reopening questions, `0x756d13` supplies the ordinary country
+offset, `0x756d27` reads the pending scope and tests the extra tag,
+and `0x756d48` loads the fallback province. The player sender allocates
+0x140 bytes at `0x10bc4bd` before calling `0x6f2660` at `0x10bc4e3`.
+The constructor copies the supplied scope at command +0x68 and writes
+the pending ID at +0x138. An ordered answer uses the pending scope
+without accessing the window. The button builder evaluated the trigger
+at `0x10bb5c3`. Neither the sender nor the command check repeats it.
+Ordered answers validate the actor, pending ID, window-bound event number,
+inclusive deadline and original option index. Bound clicks, automatic
+answers, remote answers and ordered answers share a claim by world,
+actor and pending ID. A failed post releases the claim. An ordered
+answer also releases it on rejection, discard or revocation. Execution
+and successful native sends leave it to pending removal at `0x6f29d3`
+or a world reset. The removal observer also runs when the drawing
+speed-up is disabled.
+
+The window sender tests the session handler at `0x10bc4eb`. A missing
+handler or failed admission skips the call at `0x10bc548` and still clears
+the open byte at `0x10bc54b`. The automatic sender calls the same constructor
+at `0x10bc794` and can skip the handler call at `0x10bc7f9` on the same
+checks. Bound windows and remote control follow the constructor result at
+`0x10bc4e8` (manual) or `0x10bc799` (automatic) for the pending ID through
+the matching local handler push. Only that push keeps the claim, even if
+cleanup then fails.
+
 ### How the game shows and answers them
 
 - **Firing an event** (eventmanager.cpp "TriggerEvent", `0x6f4f40(…, event, scope)`): an event with options gets a pending event; for an AI country (or a hidden event, `+0xa61`) the game picks an option at once (`0x6f0180`) and sends the command below; for the player on this computer it has the map manager show it, through the map manager's method `+0x108` (`0x828c00`), which makes an event window (`0x10b9a50`) and adds it to the map manager's popups (`0x6ecae0`). The game console's `event` command does the same through `0xe5bb30`: a pending event, then the window, directly. After a save is loaded, `0x756cd0` makes a window again for every pending event of the player's.
 - **The map manager's popups** are a list (the game's doubly linked list, `objects::list`) at map manager `+0x78`; every frame `0x6ea380` asks each popup, through its vtable `+0x18`, whether it stays, and removes and destroys those that do not. Event windows and the diplomacy dialogs opened from icons (below) are both in it.
 - **An event window** (graphics/eventwindow.cpp, `0x3e8` bytes, vtable `0x1d590f8`): `+0x38` its GUI window ("EventWindow"), `+0x40` the map manager, `+0x48` the event, `+0x50` a copy of the scope, `+0x120` the pending event's id, `+0x124` open (u8; set by its constructor, cleared by choosing and by its close method, vtable `+0x28`, `0x10b9a20`). Its update (vtable `+0x18`, `0x10bbeb0`) finds its pending event by the event and the scope, and once the date is past the record's last day picks the option the AI would (`0x10bc580`) and goes. It returns its open byte; it does not close when its pending event is gone. Tested: each event that came up while time ran had an open window among the popups, with its pending event.
-- **An option button** is named with the option's number after an underscore; the click (`0x10bc220`, through the window's button list at `+0x208`) reads the number and calls `0x10bc2d0(window, number)`. That logs "Selected event option N for event ID", makes a `CSelectEventOptionCommand` (`0x6f2660(command, event, scope, number, pending id)`, `0x140` bytes, vtable `0x1cab740`), sends it with the map manager's session (`[map manager]+0x80` gives it; the inline twin of the dispatcher `0x14ca2d0`) and clears the open byte at `window+0x124`. Closing the window acknowledges the choice before the [session batch](../scripts/commands.md#local-command-order-across-days) carries it out. The command's execution (`0x6f2700`, eventcommands.cpp) runs the option's effects and removes the pending event. It checks neither that the pending event still exists nor that the player may choose the option, so a window whose pending event is gone would apply an option again: the framework only answers through windows whose pending event still exists, and only with options the player may choose. Tested: `0x10bc2d0` called at the safe point closed the window, logged "Selected event option 2 for event army_professionalism_events.1", and yielded the expected effect (prestige −10) both while paused and while time ran.
+- **An option button** is named with the option's number after an underscore; the click (`0x10bc220`, through the window's button list at `+0x208`) reads the number and calls `0x10bc2d0(window, number)`. That logs "Selected event option N for event ID", makes a `CSelectEventOptionCommand` (`0x6f2660(command, event, scope, number, pending id)`, `0x140` bytes, vtable `0x1cab740`), sends it with the map manager's session (`[map manager]+0x80` gives it; the inline twin of the dispatcher `0x14ca2d0`) and clears the open byte at `window+0x124`. The window closes even on refusal, before the [session batch](../scripts/commands.md#local-command-order-across-days) carries out any admitted answer. The command's execution (`0x6f2700`, eventcommands.cpp) runs the option's effects and removes the pending event. It checks neither that the pending event still exists nor that the player may choose the option, so a window whose pending event is gone would apply an option again: both paths require a pending event and preserve the original option index. Tested: `0x10bc2d0` called at the safe point closed the window, logged "Selected event option 2 for event army_professionalism_events.1", and yielded the expected effect (prestige −10) both while paused and while time ran.
 - **An event** (`CEvent`): `+0x14` its number, `+0x20` its id (`std::string`, `flavor_fra.1`), `+0x790` its options (a vector of pointers), `+0x7e0` its title's localisation key (`std::string`), `+0x808` and `+0x814` its descriptions with their triggers. **An option**: `+0x88` its name's localisation key, `+0xa8` its trigger; `0x6f6b30(option, scope)` says whether the player may choose it, and the event window shows only those (`0x10bb5c3`), numbering every option all the same.
 - **Texts**: `0x10bc860(result, scope, key, tag)` returns, in `result`, a localisation key's text with the scope's names filled in (THISCOUNTRY, FROMCOUNTRY, pronouns and so on); `key` is a `std::string` taken by value, which it destroys; every caller passes the tag `---` (`0x2d2d2d`) as `tag`. The event window uses it for the title, for the description key `0x6edfb0(event, result, scope)` picks, and for each option. Tested: called with the window's scope, it gave the title, description and options the window showed, in Chinese. The description then has `§W` turned into `§b`, which the framework leaves out with every other color code.
 

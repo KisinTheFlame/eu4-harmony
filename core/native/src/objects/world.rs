@@ -15,6 +15,41 @@ use crate::{
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_macros::native_object;
 
+/// Decision database, definition, and command scope fields shared by the
+/// decision list, bound rows and ordered commands.
+pub mod decision {
+    pub const ORDER: usize = 0x10;
+    pub const MOST: usize = 10_000;
+    pub const KEY: usize = 0x10;
+    pub const POTENTIAL: usize = 0x30;
+    pub const ALLOW: usize = 0xa8;
+    pub const COMMAND_SCOPE: usize = 0x70;
+}
+
+/// Shared `CEventScope` layout from construction, copying, writing and event dispatch.
+pub mod scope {
+    /// `ROOT` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const ROOT: usize = 0x10;
+    /// `FROM` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const FROM: usize = 0x18;
+    /// `PREV` scope pointer (`usize`); equals the scope's own address when unset.
+    pub const PREV: usize = 0x20;
+    /// Province ID (`i32`, `0` when unset).
+    pub const PROVINCE: usize = 0x28;
+    /// Primary country tag (`u64`: 3 ASCII bytes in low bits, valid flag in byte 7).
+    pub const COUNTRY: usize = 0x2c;
+    /// Override country tag (`u64`), used when [`OVERRIDE_VALID`] is nonzero.
+    pub const EXTRA: usize = 0x44;
+    /// Nonzero (`u8`) when [`EXTRA`] overrides [`COUNTRY`].
+    pub const OVERRIDE_VALID: usize = 0x4b;
+    pub const FLAGS: usize = 0x34;
+    pub const SEED: usize = 0x38;
+    pub const FIRST_CURSOR: usize = 0x3c;
+    pub const SECOND_CURSOR: usize = 0x40;
+    pub const VECTORS: [usize; 3] = [0x68, 0x80, 0x98];
+    pub const SIZE: usize = 0xd0;
+}
+
 native_object! {
     /// One option of a game event.
     pub struct EventOption {
@@ -46,6 +81,8 @@ native_object! {
     pub struct PendingEvent (size = 0x28) {
         /// Event definition pointer.
         event: Option<Event> @ 0x10,
+        /// Pointer to the pending event's own scope.
+        scope: usize @ 0x18,
         /// Last date to answer (`i32`).
         deadline: i32 @ 0x20,
         /// Save-unique pending event ID (`i32`).

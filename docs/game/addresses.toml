@@ -127,6 +127,7 @@
 "0x94590" = { kind = "leaf", name = "scope maker", notes = ["game/scripts/scripted-gui.md", "game/scripts/scripts.md", "game/scripts/triggers.md"] }
 "0x945a7" = { kind = "leaf", name = "initialize scope links, province and flags", notes = ["game/scripts/triggers.md"] }
 "0x945d7" = { kind = "leaf", name = "initialize extra scope values and vectors", notes = ["game/scripts/triggers.md"] }
+"0x94635" = { kind = "leaf", name = "initialize the scope seed and both random cursors", notes = ["game/scripts/triggers.md"] }
 "0x946d0" = { kind = "function", notes = ["game/scripts/triggers.md"] }
 "0x947f0" = { kind = "function", name = "scope destructor", notes = ["game/interface/frame-lifecycle.md", "game/scripts/triggers.md"] }
 "0x94890" = { kind = "function", notes = ["game/scripts/triggers.md"] }
@@ -1729,6 +1730,7 @@
 "0x488050" = { kind = "function", name = "post a decision with its scope", notes = ["game/countries/government.md", "game/scripts/triggers.md"] }
 "0x4880a4" = { kind = "code", name = "get the decision key for the command", notes = ["game/scripts/triggers.md"] }
 "0x488130" = { kind = "code", name = "copy the scope and post the decision", notes = ["game/scripts/triggers.md"] }
+"0x488137" = { kind = "code", name = "copy the bound decision scope", notes = ["game/scripts/triggers.md"] }
 "0x488160" = { kind = "function", name = "decisions database", notes = ["game/interface/alerts.md", "game/scripts/triggers.md"] }
 "0x4882c0" = { kind = "function", notes = ["game/program/loading.md", "game/program/startup.md"] }
 "0x4896d0" = { kind = "function", name = "carry out a decision", notes = ["game/scripts/triggers.md"] }
@@ -2363,7 +2365,10 @@
 "0x755c20" = { kind = "function", notes = ["game/program/saves.md"] }
 "0x756a30" = { kind = "function", notes = ["game/interface/main-menu.md", "game/interface/window-construction.md", "game/scripts/game-console.md"] }
 "0x756cd0" = { kind = "function", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x756d13" = { kind = "code", name = "pending event country field", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x756d20" = { kind = "code", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x756d27" = { kind = "code", name = "pending event scope and extra country", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x756d48" = { kind = "code", name = "pending event province", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x756f00" = { kind = "function", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x756fc0" = { kind = "code", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x7570b0" = { kind = "function", name = "remove a pending event by ID", notes = ["game/diplomacy/questions-and-offers.md"] }
@@ -5302,6 +5307,7 @@
 "0xfcb0ff" = { kind = "code", name = "jump to slot +0x48 of the decisions page", notes = ["game/interface/gui-world-reads.md"] }
 "0xfcb190" = { kind = "function", notes = ["game/interface/gui-world-reads.md", "game/scripts/triggers.md"] }
 "0xfcb227" = { kind = "code", name = "set the decisions view's country and seed", notes = ["game/scripts/triggers.md"] }
+"0xfcb238" = { kind = "code", name = "load the country seed for a decision", notes = ["game/scripts/triggers.md"] }
 "0xfcb2f6" = { kind = "code", name = "decisions view's potential", notes = ["game/scripts/triggers.md"] }
 "0xfcb324" = { kind = "code", name = "evaluate decision potential conditions", notes = ["game/interface/gui-world-reads.md"] }
 "0xfcb33b" = { kind = "code", name = "decisions view's allow", notes = ["game/scripts/triggers.md"] }
@@ -5794,7 +5800,16 @@
 "0x10bc220" = { kind = "function", name = "handle a click on an event option", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bc2b9" = { kind = "code", name = "send the chosen event option", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bc2d0" = { kind = "function", name = "event option chosen", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc4bd" = { kind = "code", name = "allocate an event answer", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc4e3" = { kind = "code", name = "construct the answer from the selected event option", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc4e8" = { kind = "code", name = "event answer constructor return", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc4eb" = { kind = "code", name = "check the event answer session handler", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc548" = { kind = "code", name = "post an admitted event answer", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc54b" = { kind = "code", name = "close the event window even on refusal", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bc580" = { kind = "function", name = "send the automatic answer to an expired event", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc794" = { kind = "code", name = "construct the automatic event answer", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc799" = { kind = "code", name = "receive the automatic event answer command", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x10bc7f9" = { kind = "code", name = "post an admitted automatic event answer", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bc860" = { kind = "function", name = "event text", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x10bfe40" = { kind = "function", name = "build a Go to tooltip in the event window", notes = ["game/scripts/content-windows.md"] }
 "0x10c0210" = { kind = "function", name = "handle a Go to click in the event window", notes = ["game/scripts/content-windows.md"] }

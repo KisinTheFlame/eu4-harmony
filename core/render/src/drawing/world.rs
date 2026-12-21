@@ -22,7 +22,7 @@ use super::publication::types::{
     BindingEpoch, BindingLifetime, CapacityError, DemandError, DemandOutcome, DemandQuery, DemandRequest, DemandWriteError, DeviceGeneration, GameSpeedStep,
     HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedInput, PauseInput, PauseSnapshot, PressStamp, PublicationBuilder,
     PublicationEvent, PublicationRoot, PublicationSeq, Revision, SessionId, SimulationWriteback, SubmitRefusal, Ticket, TicketOutcome, TicketStatus, Viewer,
-    ViewerSerial, WindowHoldId, WorldContext, WorldIncarnation, MAX_TASK_WRITEBACKS, MAX_WINDOW_HOLDS,
+    ViewerSerial, WindowHoldId, WorldContext, WorldIncarnation, MAX_INPUT_BATCH_PREFIX, MAX_TASK_WRITEBACKS, MAX_WINDOW_HOLDS,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -468,6 +468,10 @@ impl Mailbox {
         {
             false
         }
+    }
+
+    fn has_in_flight_ordered_prefix(&self) -> bool {
+        self.normal_prefix.is_some() || matches!(&self.owner, Owner::Running(task) if task.kind == RunningKind::OrderedInputs)
     }
 
     fn ordered_head_ready(&mut self) -> bool {
@@ -1333,6 +1337,28 @@ impl Executor {
         self.lock().inputs.len()
     }
 
+    pub(super) fn ordered_inputs_drained(&self) -> bool {
+        let m = self.lock();
+        m.inputs.is_empty() && !m.has_in_flight_ordered_prefix()
+    }
+
+    fn has_in_flight_ordered_prefix(&self) -> bool {
+        self.lock().has_in_flight_ordered_prefix()
+    }
+
+    /// Consume at most the prefix present on entry. A nested sender must
+    /// also wait for any prefix already checked out by its caller.
+    pub(super) fn flush_normal_inputs(&self, mut execute: impl FnMut(NormalPrefix) -> SimulationCompletion) -> bool {
+        let Some(id) = self.active_normal_lease_id() else { return self.ordered_inputs_drained() };
+        let mut remaining = self.pending_input_count();
+        while remaining > 0 {
+            let Some(prefix) = self.checkout_normal_ordered_prefix(id, remaining) else { break };
+            remaining -= prefix.inputs.len();
+            self.complete_normal_ordered_prefix(id, execute(prefix));
+        }
+        remaining == 0 && !self.has_in_flight_ordered_prefix()
+    }
+
     pub fn active_normal_lease_id(&self) -> Option<u64> {
         let m = self.lock();
         match m.owner {
@@ -1382,14 +1408,19 @@ impl Executor {
         }
     }
 
-    fn take_prefix(m: &mut Mailbox) -> Option<(RunningTask, NormalPrefix)> {
+    fn take_prefix(m: &mut Mailbox, max_items: usize) -> Option<(RunningTask, NormalPrefix)> {
         if m.inputs_held() {
             return None;
         }
         let root = m.context?.root();
         let can_build = m.ring.can_reserve_build();
-        let DispatchedPrefix { inputs: batch, reserved_in_flight } =
-            m.inputs.take_dispatch_prefix(m.events.available_slots(), MAX_TASK_WRITEBACKS, !can_build || m.ring.is_pickup_pinned(), &mut m.tickets)?;
+        let DispatchedPrefix { inputs: batch, reserved_in_flight } = m.inputs.take_dispatch_prefix(
+            m.events.available_slots(),
+            MAX_TASK_WRITEBACKS,
+            !can_build || m.ring.is_pickup_pinned(),
+            &mut m.tickets,
+            max_items,
+        )?;
         assert!(m.events.reserve_in_flight(reserved_in_flight));
         let build = m.ring.checkout_build(root, m.demands.generation());
         let demands = if build.is_some() { m.demands.snapshot_queries().queries } else { Vec::new() };
@@ -1423,12 +1454,12 @@ impl Executor {
         Some((task, NormalPrefix { inputs: batch, demands, build, root }))
     }
 
-    pub(super) fn checkout_normal_ordered_prefix(&self, lease_id: u64) -> Option<NormalPrefix> {
+    pub(super) fn checkout_normal_ordered_prefix(&self, lease_id: u64, max_items: usize) -> Option<NormalPrefix> {
         let mut m = self.lock();
         if m.drains != 0 || m.pending_completion.is_some() || m.normal_prefix.is_some() || !matches!(m.owner, Owner::Normal(id) if id == lease_id) {
             return None;
         }
-        let (task, prefix) = Self::take_prefix(&mut m)?;
+        let (task, prefix) = Self::take_prefix(&mut m, max_items)?;
         m.normal_prefix = Some(task);
         Some(prefix)
     }
@@ -1447,7 +1478,7 @@ impl Executor {
         let mut ordered_prefix_blocked = false;
         if m.pending_completion.is_none() && !m.inputs.is_empty() {
             if m.ring.can_reserve_build() {
-                if let Some((task, prefix)) = Self::take_prefix(m) {
+                if let Some((task, prefix)) = Self::take_prefix(m, MAX_INPUT_BATCH_PREFIX) {
                     let token = TaskToken { number: task.number, kind: task.kind };
                     m.owner = Owner::Running(task);
                     return Some(SimulationDispatch {

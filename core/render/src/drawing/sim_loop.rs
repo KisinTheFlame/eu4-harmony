@@ -535,6 +535,7 @@ fn populate_publication(
 struct TrackedBusTicket {
     bus_ticket: Ticket,
     reported_postponements: u32,
+    event_claim: Option<commands::EventClaim>,
 }
 static TRACKED_TICKETS: LazyLock<Mutex<HashMap<commands::CommandTicket, TrackedBusTicket>>> = LazyLock::new(Mutex::default);
 
@@ -564,6 +565,17 @@ fn log_order(ticket: Ticket, status: &str, postponements: u32, trace: commands::
 }
 
 impl TrackedBusTicket {
+    // Dropping a ticket also releases an unanswered question on revocation,
+    // including a missing native ticket or clearing the whole table.
+    fn settle(self, outcome: TicketOutcome) -> PostedTicketUpdate {
+        if outcome == TicketOutcome::Executed {
+            if let Some(claim) = self.event_claim {
+                claim.posted();
+            }
+        }
+        PostedTicketUpdate::Settled { ticket: self.bus_ticket, outcome }
+    }
+
     fn update(&mut self, updates: &mut Vec<PostedTicketUpdate>, postponements: u32) {
         if postponements > self.reported_postponements {
             updates.push(PostedTicketUpdate::Postponed { ticket: self.bus_ticket, count: postponements - self.reported_postponements });
@@ -589,7 +601,7 @@ fn collect_posted_ticket_updates() -> Vec<PostedTicketUpdate> {
         };
         #[cfg(feature = "dev")]
         log_order(entry.bus_ticket, _status, receipt.postponements, settled.trace);
-        updates.push(PostedTicketUpdate::Settled { ticket: entry.bus_ticket, outcome });
+        updates.push(entry.settle(outcome));
     }
     tracked.retain(|&ticket, entry| {
         match commands::ticket_status(ticket) {
@@ -610,12 +622,23 @@ fn collect_posted_ticket_updates() -> Vec<PostedTicketUpdate> {
     updates
 }
 
-fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand) -> Option<commands::CommandTicket> {
+fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand, tracked: &mut TrackedBusTicket) -> Option<commands::CommandTicket> {
     use commands::NativeCommand;
     let session = GameSession::from_addr(game::command_session(m, ctx).ok()?)?;
     let player = ctx.player.seen_as();
     let valid = |actor: Tag| actor == player && actor.normal();
     let native = match command {
+        OrderedCommand::SelectEventOption { actor, pending_id, event_id, option }
+            if valid(actor) && !eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP) =>
+        {
+            let answer = commands::EventAnswer { actor, pending_id, event_id, option };
+            let posted = answer.post(m, ctx, session).ok()?;
+            tracked.event_claim = Some(posted.claim);
+            return Some(posted.ticket);
+        }
+        OrderedCommand::ExecuteDecision { actor, decision_name, seed } if valid(actor) && !eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP) => {
+            NativeCommand::execute_decision(m, ctx, actor, &decision_name, seed).ok()?
+        }
         OrderedCommand::WarTaxes { actor, expected_raised, target_raised } if valid(actor) && expected_raised != target_raised => {
             if game::country(m, ctx, actor).ok()?.war_taxes(m).ok()? != expected_raised {
                 return None;
@@ -784,8 +807,9 @@ fn execute_dispatched_input(m: &Memory, expected: Viewer, item: DispatchedInput)
                 log_order(ticket, "revoked", 0, Default::default());
                 return RefusedBeforePost { ticket, outcome: TicketOutcome::Revoked };
             }
-            if let Some(cmd) = ctx.and_then(|ctx| post_command(m, &ctx, command)) {
-                TRACKED_TICKETS.lock().unwrap().insert(cmd, TrackedBusTicket { bus_ticket: ticket, reported_postponements: 0 });
+            let mut tracked = TrackedBusTicket { bus_ticket: ticket, reported_postponements: 0, event_claim: None };
+            if let Some(cmd) = ctx.and_then(|ctx| post_command(m, &ctx, command, &mut tracked)) {
+                TRACKED_TICKETS.lock().unwrap().insert(cmd, tracked);
                 #[cfg(feature = "dev")]
                 log_order(ticket, "posted", 0, commands::ticket_object_trace(cmd).unwrap_or_default());
                 CommandPosted { ticket, postponements: 0, settled: None }
@@ -895,21 +919,16 @@ pub(super) fn execute(m: &Memory, work: SimulationWork) -> SimulationCompletion 
     }
 }
 
-pub fn flush_before_untracked_session_post(m: &Memory, _target_addr: usize) {
+pub fn flush_before_untracked_session_post(m: &Memory) -> bool {
     if on_main() && drawing_on() {
-        flush_ordered_inputs_under_normal(m);
+        flush_ordered_inputs_under_normal(m)
+    } else {
+        WORLD_EXECUTOR.ordered_inputs_drained()
     }
 }
 
-pub(super) fn flush_ordered_inputs_under_normal(m: &Memory) {
-    let Some(id) = WORLD_EXECUTOR.active_normal_lease_id() else { return };
-    let mut remaining = WORLD_EXECUTOR.pending_input_count();
-    while remaining > 0 {
-        let Some(prefix) = WORLD_EXECUTOR.checkout_normal_ordered_prefix(id) else { break };
-        remaining = remaining.saturating_sub(prefix.inputs.len());
-        let completion = ordered(m, prefix.root, prefix.inputs, &prefix.demands, prefix.build, MAX_TASK_WRITEBACKS);
-        WORLD_EXECUTOR.complete_normal_ordered_prefix(id, completion);
-    }
+pub(super) fn flush_ordered_inputs_under_normal(m: &Memory) -> bool {
+    WORLD_EXECUTOR.flush_normal_inputs(|prefix| ordered(m, prefix.root, prefix.inputs, &prefix.demands, prefix.build, MAX_TASK_WRITEBACKS))
 }
 
 pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
@@ -1206,6 +1225,34 @@ mod tests {
         assert_eq!(m.u8(state.at() + PauseState::PLAYER_PAUSED).unwrap(), 0);
         assert_eq!(holds()[0], holds()[1]);
         assert_eq!(TOGGLES.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn only_an_executed_answer_keeps_its_claim_until_removal() {
+        use commands::{retire_event, EventClaim};
+        let storage = Object::new(8);
+        let world = World::from_addr(storage.at()).unwrap();
+        let actor = Tag(0x0100_0001_0041_5246);
+        let pending = QuestionId::new(83);
+        let reserve = || EventClaim::reserve(world, actor, pending);
+        let track = || TrackedBusTicket { bus_ticket: Ticket::new(1), reported_postponements: 0, event_claim: Some(reserve().unwrap()) };
+        for outcome in [TicketOutcome::Rejected, TicketOutcome::Discarded, TicketOutcome::Revoked] {
+            let mut entry = track();
+            entry.update(&mut Vec::new(), 1);
+            assert!(reserve().is_none());
+            entry.settle(outcome);
+            assert!(reserve().is_some());
+        }
+        drop(track());
+        let old = track();
+        retire_event(world, pending);
+        let current = track();
+        old.settle(TicketOutcome::Revoked);
+        assert!(reserve().is_none());
+        current.settle(TicketOutcome::Executed);
+        assert!(reserve().is_none());
+        retire_event(world, pending);
+        assert!(reserve().is_some());
     }
 
     #[test]

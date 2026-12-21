@@ -3,6 +3,7 @@
 //! start another command batch on its own. The drawing thread takes ordered
 //! device commands, without owning the world or holding the presentation lock.
 mod actions;
+pub(crate) use actions::event_retirement_point;
 mod alerts;
 mod ambient;
 mod animations;

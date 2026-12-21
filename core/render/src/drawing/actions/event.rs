@@ -11,6 +11,7 @@ use eu4_harmony_core_native::{
     objects::{campaign::Tag, Event, EventWindow, PendingEvent, World},
     points::{GameFunction, Point},
 };
+use eu4_harmony_core_world::commands::{before_untracked_post, retire_event, EventClaim, QuestionId};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, Weak},
@@ -23,6 +24,11 @@ const APPEND: usize = 0x10bb826;
 const CLOSE: GameFunction<1> = GameFunction::at(0x10b9a20);
 const MAX_WINDOWS: usize = 4096;
 const MAX_OPTIONS: u32 = 256;
+
+// Remote answers also need retirement with the drawing speed-up disabled.
+pub(crate) fn event_retirement_point() -> Point {
+    Point::observe(0x7570b0, "40 55 41 56 48 83 ec 38 4c 63 81 ac 1e 00 00", "retire an answered event", 2, Some(removed), None)
+}
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -40,7 +46,6 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[PendingEvent::DEADLINE, World::DATE]),
         Point::replace_hook(0x10bc580, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56", "automatic answer to an expired event", &AUTO),
         Point::keep(CLOSE, "c6 81 24 01 00 00 00 c3", "dismiss an event window").uses(&[EventWindow::OPEN]),
-        Point::observe(0x7570b0, "40 55 41 56 48 83 ec 38 4c 63 81 ac 1e 00 00", "retire an answered event", 2, Some(removed), None),
     ]
 }
 
@@ -94,7 +99,9 @@ fn forget(window: usize) {
 
 fn removed(call: &mut Call) {
     if let Some(world) = World::from_addr(call.arg(0)) {
-        claim(Question { world, pending: call.arg(1) as i32 });
+        let pending = call.arg(1) as i32;
+        claim(Question { world, pending });
+        retire_event(world, QuestionId::new(pending));
     }
 }
 
@@ -190,18 +197,42 @@ replace_hook! {
 // 0x10bbeb0 can auto-select even after CHOOSE closed the window.
 // Claim the same pending ID in either direction, leaving every unbound
 // window and the game's timeout selection itself to the native sender.
-fn automatic(address: usize) -> bool {
-    let question = WINDOWS.lock().unwrap().get(&address).map(|a| *a.question);
-    question.is_none_or(claim)
+fn send_choice(question: Question, actor: Tag, send: impl FnOnce() -> Result<usize>) -> Result<bool> {
+    let Some(reservation) = EventClaim::reserve(question.world, actor, QuestionId::new(question.pending)) else { return Ok(false) };
+    if !claim(question) {
+        return Ok(false);
+    }
+    if let Err(error) = reservation.observe_choice(send) {
+        for window in WINDOWS.lock().unwrap().values_mut().filter(|w| *w.question == question) {
+            window.answered = false;
+        }
+        return Err(error.message);
+    }
+    Ok(true)
+}
+
+fn automatic(m: &Memory, address: usize, send: impl FnOnce() -> Result<usize>) -> Option<Result<bool>> {
+    let (question, actor) = WINDOWS.lock().unwrap().get(&address).map(|a| (Arc::downgrade(&a.question), a.player))?;
+    if !before_untracked_post(m) {
+        return Some(Ok(false));
+    }
+    let Some(question) = question.upgrade() else { return Some(Ok(false)) };
+    Some(send_choice(*question, actor, send))
 }
 
 replace_hook! {
     AUTO(ctx) => {
-        if super::super::on_main() && !automatic(ctx.rcx) {
-            Replace::Return
-        } else {
-            Replace::Original
+        if !super::super::on_main() {
+            return Replace::Original;
         }
+        let m = hooked_memory();
+        let Some(result) = automatic(&m, ctx.rcx, || m.call(AUTO.original_addr(), &[ctx.rcx])) else {
+            return Replace::Original;
+        };
+        if let Err(error) = result {
+            log!("drawing: automatic event answer failed: {error}");
+        }
+        Replace::Return
     }
 }
 
@@ -231,6 +262,9 @@ impl Answer {
     }
 
     fn send(self, m: &Memory, changing: impl FnOnce()) -> Result<bool> {
+        if !before_untracked_post(m) {
+            return Ok(false);
+        }
         let question = self.question.upgrade().ok_or("event window retired")?;
         let world = World::current(m)?.ok_or("missing event world")?;
         if world != question.world || world.player(m)? != self.player || world.multiplayer(m)? != 0 || self.window.event(m)? != Some(self.event) {
@@ -252,14 +286,15 @@ impl Answer {
         if record.deadline(m)? < world.date(m)? {
             return Err("event answer expired".into());
         }
-        changing();
-        if !claim(*question) {
-            CLOSE.call(m, [self.window.addr()])?;
-            return Ok(false);
-        }
         // The window's scope and trigger decision belong to that event.
         // Do not rebuild the scope or evaluate the option trigger again.
-        EventWindow::CHOOSE.call(m, [self.window.addr(), self.option as usize])?;
+        if !send_choice(*question, self.player, || {
+            changing();
+            EventWindow::CHOOSE.call(m, [self.window.addr(), self.option as usize])
+        })? {
+            // A queued answer can still be rejected, leaving this question open.
+            return Ok(false);
+        }
         #[cfg(feature = "dev")]
         log!("drawing: submitted event option {} for pending event {}", self.option, question.pending);
         Ok(true)

@@ -13,6 +13,7 @@ use eu4_harmony_core_native::objects::{
         functions::{SCOPE_COPY, SCOPE_DESTROY, SHOW_EVENT},
         globals::WORLD,
     },
+    world::scope,
     Application, Camera, InGameIdler, World,
 };
 use eu4_harmony_core_native::points::{Function, Point};
@@ -449,8 +450,6 @@ static ORIGINAL_SHOW_EVENT: Function<ShowEvent> = Function::new();
 /// World flag checked by `CEventWindow`'s constructor (`0x10b9eeb`) before
 /// opening the window (`+0x124 = 1`), building its GUI, and auto-pausing.
 const WORLD_EVENT_WINDOW_OPEN: usize = 0x7484;
-/// Byte size of `CEventScope` (`EventWindow::PENDING - EventWindow::SCOPE`).
-const EVENT_SCOPE_SIZE: usize = 0xd0;
 
 #[repr(C, align(16))]
 struct RawMessageStorage {
@@ -535,7 +534,7 @@ fn destroy_game_action(action_ptr: usize) {
 
 #[repr(C, align(16))]
 struct RawEventScopeStorage {
-    scope: [u8; EVENT_SCOPE_SIZE],
+    scope: [u8; scope::SIZE],
 }
 
 /// Heap-pinned native `CEventScope` (`0xd0` bytes) deep-copied via `0xcf6a0`
@@ -565,7 +564,7 @@ impl DeferredEventScope {
     /// `init` must leave `storage.scope` in a valid state for `destroy` (and
     /// for reading as the `scope` parameter of `CInGameIdler::ShowEvent`).
     unsafe fn new_pinned(init: impl FnOnce(usize), destroy: fn(usize)) -> Self {
-        let raw = Box::into_raw(Box::new(RawEventScopeStorage { scope: [0; EVENT_SCOPE_SIZE] }));
+        let raw = Box::into_raw(Box::new(RawEventScopeStorage { scope: [0; scope::SIZE] }));
         let storage = unsafe { std::ptr::NonNull::new_unchecked(raw) };
         init(Self::raw_ptr(storage));
         Self { storage, destroy }
@@ -1496,7 +1495,7 @@ mod tests {
         // Read back the simulated `CEventScope` ROOT/FROM/PREV self-pointers
         // at `+0x10`, `+0x18`, `+0x20` to verify provenance stayed intact
         // across by-value `DeferredQueue` moves.
-        for offset in [0x10usize, 0x18, 0x20] {
+        for offset in [scope::ROOT, scope::FROM, scope::PREV] {
             let self_ptr = unsafe { *((ptr + offset) as *const *const u64) };
             assert_eq!(self_ptr as usize, ptr);
             assert_eq!(unsafe { *self_ptr }, 0x0165_0000_cafe_babe);
@@ -1515,9 +1514,9 @@ mod tests {
                 |dst| {
                     *slot = dst;
                     *(dst as *mut u64) = 0x0165_0000_cafe_babe;
-                    *((dst + 0x10) as *mut usize) = dst;
-                    *((dst + 0x18) as *mut usize) = dst;
-                    *((dst + 0x20) as *mut usize) = dst;
+                    for offset in [scope::ROOT, scope::FROM, scope::PREV] {
+                        *((dst + offset) as *mut usize) = dst;
+                    }
                 },
                 record_scope_destroy,
             )

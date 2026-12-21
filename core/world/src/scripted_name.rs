@@ -32,6 +32,7 @@ impl From<CapacityError> for Fail {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScriptedNameError {
+    Empty,
     TooLong(CapacityError),
     InteriorNul,
 }
@@ -39,6 +40,7 @@ pub enum ScriptedNameError {
 impl fmt::Display for ScriptedNameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Empty => f.write_str("scripted name is empty"),
             Self::TooLong(error) => write!(f, "scripted name exceeds the byte limit ({error})"),
             Self::InteriorNul => f.write_str("scripted name contains an interior NUL"),
         }
@@ -53,7 +55,7 @@ impl From<ScriptedNameError> for Fail {
     }
 }
 
-pub(crate) fn check_bytes(bytes: &[u8]) -> Result<(), ScriptedNameError> {
+fn check_bytes(bytes: &[u8]) -> Result<(), ScriptedNameError> {
     if bytes.len() > MAX_SCRIPTED_NAME_LEN {
         return Err(ScriptedNameError::TooLong(CapacityError { limit: MAX_SCRIPTED_NAME_LEN, requested: bytes.len() }));
     }
@@ -81,8 +83,16 @@ impl ScriptedControlName {
         check_bytes(&bytes)?;
         Ok(bytes.into_owned().into())
     }
+    // Live controls can report an empty name for an absent binding.
+    // A command or demand must identify an actual definition.
+    pub(crate) fn check_payload(&self) -> Result<(), ScriptedNameError> {
+        if self.is_empty() {
+            return Err(ScriptedNameError::Empty);
+        }
+        check_bytes(&self.0)
+    }
     pub fn validate(&self) -> GResult<()> {
-        validate_scripted_name_bytes(&self.0)
+        Ok(self.check_payload()?)
     }
     pub fn checked(self) -> Result<Self, ScriptedNameError> {
         check_bytes(&self.0)?;

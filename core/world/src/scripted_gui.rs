@@ -21,7 +21,7 @@ use crate::{CapacityError, Fail, ScriptedNameError};
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
-    objects::{campaign::globals, RouteOptions},
+    objects::{campaign::globals, world::scope, RouteOptions},
     points::{GameFunction, Point},
 };
 use std::ffi::CString;
@@ -78,8 +78,8 @@ const FORMATTER_CURRENT_OBJ: usize = 0x30;
 const FORMATTER_ROOT_LINK: usize = 0x338;
 
 /// Temporary event target vectors cleaned up after hover effect descriptions (`0x6fb0e0`).
-const SCOPE_TEMP_TARGETS_BEGIN: usize = 0x98;
-const SCOPE_TEMP_TARGETS_END: usize = 0xa0;
+const SCOPE_TEMP_TARGETS_BEGIN: usize = scope::VECTORS[2];
+const SCOPE_TEMP_TARGETS_END: usize = SCOPE_TEMP_TARGETS_BEGIN + size_of::<usize>();
 const WORLD_TEMP_TARGETS_BEGIN: usize = 0x23e8;
 const WORLD_TEMP_TARGETS_END: usize = 0x23f0;
 
@@ -317,10 +317,10 @@ impl ScriptedWindowTreeSpec {
     fn validate_level(&self, depth: usize, remaining: &mut usize) -> Result<(), ScriptedTreeError> {
         self.charge_level(depth, remaining).map_err(ScriptedTreeError::Capacity)?;
         for name in self.buttons.iter().chain(&self.text_boxes).chain(&self.icons) {
-            crate::scripted_name::check_bytes(name.as_bytes()).map_err(ScriptedTreeError::Name)?;
+            name.check_payload().map_err(ScriptedTreeError::Name)?;
         }
         for child in &self.children {
-            crate::scripted_name::check_bytes(child.name.as_bytes()).map_err(ScriptedTreeError::Name)?;
+            child.name.check_payload().map_err(ScriptedTreeError::Name)?;
             child.subtree.validate_level(depth + 1, remaining)?;
         }
         Ok(())
@@ -876,7 +876,7 @@ mod tests {
     use super::*;
     use crate::conditions::{EVALUATE, LINES, SCOPE, SCOPE_DESTROY};
     use eu4_harmony_core_native::{
-        objects::campaign::tag,
+        objects::{campaign::tag, world::scope},
         test_image::{Image, Object as TestObject},
     };
     use std::ffi::CStr;
@@ -891,12 +891,12 @@ mod tests {
     extern "C" fn fake_scope_init(scope: usize, country: usize, province: usize, random_seed: usize) -> usize {
         assert_eq!(random_seed, 0, "scripted GUI scopes must zero random words");
         unsafe {
-            ((scope + 0x18) as *mut usize).write_unaligned(scope);
-            ((scope + 0x28) as *mut u32).write_unaligned(province as u32);
-            ((scope + 0x2c) as *mut u64).write_unaligned(country as u64);
-            ((scope + 0x38) as *mut u32).write_unaligned(0);
-            ((scope + 0x3c) as *mut u32).write_unaligned(0);
-            ((scope + 0x40) as *mut u32).write_unaligned(0);
+            ((scope + scope::FROM) as *mut usize).write_unaligned(scope);
+            ((scope + scope::PROVINCE) as *mut u32).write_unaligned(province as u32);
+            ((scope + scope::COUNTRY) as *mut u64).write_unaligned(country as u64);
+            ((scope + scope::SEED) as *mut u32).write_unaligned(0);
+            ((scope + scope::FIRST_CURSOR) as *mut u32).write_unaligned(0);
+            ((scope + scope::SECOND_CURSOR) as *mut u32).write_unaligned(0);
         }
         scope
     }
@@ -934,8 +934,8 @@ mod tests {
         let root_scope = unsafe { *((fmt + FORMATTER_CURRENT_OBJ) as *const usize) };
         let root_link = unsafe { *((fmt + FORMATTER_ROOT_LINK) as *const usize) };
         assert_eq!(root_scope, root_link);
-        let root_tag = Tag(unsafe { ((root_scope + 0x2c) as *const u64).read_unaligned() });
-        let root_prov = unsafe { ((root_scope + 0x28) as *const u32).read_unaligned() };
+        let root_tag = Tag(unsafe { ((root_scope + scope::COUNTRY) as *const u64).read_unaligned() });
+        let root_prov = unsafe { ((root_scope + scope::PROVINCE) as *const u32).read_unaligned() };
         let raw = unsafe { game_string::text(input as *const u8) }.to_vec();
         // Formatter takes ownership of `input`.
         unsafe { game_string::truncate(input as *mut u8, 0) };
@@ -954,7 +954,7 @@ mod tests {
     // In our fake trigger blocks, we store a boolean pass flag at `block + 0x0`
     // and an optional mode-0 line snippet inline at `block + 0x8`!
     extern "C" fn fake_evaluate(block: usize, scope: usize) -> usize {
-        let from_scope = unsafe { *((scope + 0x18) as *const usize) };
+        let from_scope = unsafe { *((scope + scope::FROM) as *const usize) };
         assert_ne!(from_scope, 0);
         usize::from(unsafe { *(block as *const u8) } != 0)
     }
@@ -982,7 +982,7 @@ mod tests {
         // Native `0x5ede10` consumes `empty_prefix` and can push temporary event targets
         // into `world + 0x23e8..+0x23f0` and `from_scope + 0x98..+0xa0`:
         fake_str_destroy(empty_prefix);
-        let from_scope = unsafe { *((scope + 0x18) as *const usize) };
+        let from_scope = unsafe { *((scope + scope::FROM) as *const usize) };
         unsafe {
             *((from_scope + SCOPE_TEMP_TARGETS_BEGIN) as *mut usize) = 0x5000;
             *((from_scope + SCOPE_TEMP_TARGETS_END) as *mut usize) = 0x5050;
@@ -999,7 +999,7 @@ mod tests {
     }
 
     extern "C" fn fake_choose_frame(_def: usize, scope: usize) -> usize {
-        let prov = unsafe { *((scope + 0x28) as *const u32) };
+        let prov = unsafe { *((scope + scope::PROVINCE) as *const u32) };
         if prov > 0 {
             prov as usize
         } else {

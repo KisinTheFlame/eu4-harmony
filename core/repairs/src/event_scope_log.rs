@@ -24,6 +24,7 @@ use eu4_harmony_core_native::objects::{
         functions::{TRIGGER_EVENT, TRIGGER_EVENT_BYTES},
         Tag,
     },
+    world::scope as scope_fields,
     Event,
 };
 use eu4_harmony_core_native::points::Point;
@@ -39,25 +40,6 @@ const WARN_DEPTH: u32 = 32;
 const MAX_WALK: u32 = 256;
 /// Maximum distinct events tracked between world resets.
 const MAX_TRACKED_EVENTS: usize = 256;
-
-/// `CEventScope` field offsets verified against `0x6f7360` (`CEventScope::Write`)
-/// and `0x6f4f40` (`CEventManager::TriggerEvent`).
-mod scope_fields {
-    /// `ROOT` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const ROOT: usize = 0x10;
-    /// `FROM` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const FROM: usize = 0x18;
-    /// `PREV` scope pointer (`usize`); equals the scope's own address when unset.
-    pub const PREV: usize = 0x20;
-    /// Province ID (`i32`, `0` when unset).
-    pub const PROVINCE: usize = 0x28;
-    /// Primary country tag (`u64`: 3 ASCII bytes in low bits, valid flag in byte 7).
-    pub const TAG: usize = 0x2c;
-    /// Override country tag (`u64`), used when [`OVERRIDE_VALID`] is nonzero.
-    pub const OVERRIDE_TAG: usize = 0x44;
-    /// Nonzero (`u8`) when [`OVERRIDE_TAG`] overrides [`TAG`].
-    pub const OVERRIDE_VALID: usize = 0x4b;
-}
 
 /// How a single scope-link chain walk (`ROOT`, `FROM`, or `PREV`) ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,8 +213,8 @@ fn resolve_target(primary_tag: u64, override_tag: u64, override_valid: u8, provi
 
 fn read_scope_target(m: &Memory, scope: usize) -> ScopeTarget {
     let override_valid = scope.checked_add(scope_fields::OVERRIDE_VALID).and_then(|at| m.u8(at).ok()).unwrap_or(0);
-    let primary_tag = scope.checked_add(scope_fields::TAG).and_then(|at| m.u64(at).ok()).unwrap_or(0);
-    let override_tag = scope.checked_add(scope_fields::OVERRIDE_TAG).and_then(|at| m.u64(at).ok()).unwrap_or(0);
+    let primary_tag = scope.checked_add(scope_fields::COUNTRY).and_then(|at| m.u64(at).ok()).unwrap_or(0);
+    let override_tag = scope.checked_add(scope_fields::EXTRA).and_then(|at| m.u64(at).ok()).unwrap_or(0);
     let province = scope.checked_add(scope_fields::PROVINCE).and_then(|at| m.i32(at).ok()).unwrap_or(0);
     resolve_target(primary_tag, override_tag, override_valid, province)
 }
@@ -362,7 +344,7 @@ pub(super) fn points() -> Vec<Point> {
             "49 8d 47 2c 49 8d 5f 44 45 38 6f 4b 48 0f 44 d8 48 8b 1b 48 89 5c 24 78 48 8b c3 48 c1 e8 38 84 c0 75 1e 49 63 47 28",
             "event scope country tag and province",
         )
-        .uses(&[scope_fields::TAG, scope_fields::OVERRIDE_TAG, scope_fields::OVERRIDE_VALID, scope_fields::PROVINCE]),
+        .uses(&[scope_fields::COUNTRY, scope_fields::EXTRA, scope_fields::OVERRIDE_VALID, scope_fields::PROVINCE]),
         Point::keep(0x6f7609usize, "48 8b 5e 10 48 3b de 74 19 ba 98 2d 00 00", "event scope root link").uses(&[scope_fields::ROOT]),
         Point::keep(0x6f762busize, "48 8b 5e 18 48 3b de 74 19 ba 92 29 00 00", "event scope from link").uses(&[scope_fields::FROM]),
         Point::keep(0x6f764dusize, "48 8b 5e 20 48 3b de 74 19 ba 99 2d 00 00", "event scope prev link").uses(&[scope_fields::PREV]),
@@ -372,8 +354,6 @@ pub(super) fn points() -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SCOPE_SIZE: usize = 0xd0;
 
     fn make_tag(s: &[u8; 3]) -> u64 {
         u64::from_le_bytes([s[0], s[1], s[2], 0, 1, 0, 0, 1])
@@ -485,7 +465,7 @@ mod tests {
     #[test]
     fn measure_scope_and_read_target_work_on_synthetic_memory_scopes() {
         let m = Memory { base: 0 };
-        let mut nodes = vec![[0u8; SCOPE_SIZE]; 4];
+        let mut nodes = vec![[0u8; scope_fields::SIZE]; 4];
         let addrs: Vec<usize> = nodes.iter().map(|n| n.as_ptr() as usize).collect();
 
         // Build a 3-step FROM chain (0 -> 1 -> 2 -> 3 -> 3), 1-step ROOT (0 -> 3 -> 3),
@@ -497,8 +477,8 @@ mod tests {
             write_usize(node, scope_fields::FROM, next_from);
             write_usize(node, scope_fields::PREV, self_addr);
         }
-        write_u64(&mut nodes[0], scope_fields::TAG, make_tag(b"FRA"));
-        write_u64(&mut nodes[0], scope_fields::OVERRIDE_TAG, make_tag(b"SKL"));
+        write_u64(&mut nodes[0], scope_fields::COUNTRY, make_tag(b"FRA"));
+        write_u64(&mut nodes[0], scope_fields::EXTRA, make_tag(b"SKL"));
         nodes[0][scope_fields::OVERRIDE_VALID] = 1;
         write_i32(&mut nodes[0], scope_fields::PROVINCE, 183);
 

@@ -8,6 +8,7 @@ use super::{GResult, Tag};
 use eu4_harmony_core_native::{
     game_string, game_text,
     memory::Memory,
+    objects::world::scope::{FROM, SIZE as SCOPE_SIZE},
     points::{GameFunction, Point},
 };
 
@@ -22,15 +23,10 @@ use eu4_harmony_core_native::objects::campaign::functions::SCOPE_COPY;
 pub use eu4_harmony_core_native::objects::campaign::functions::SCOPE_DESTROY;
 /// A content trigger's lines: `(trigger, out, scope, negated, indent, mode)`.
 pub const LINES: GameFunction<6> = GameFunction::at(0xb97cd0);
-/// The scope's size.
-const SCOPE_SIZE: usize = 0xd0;
 /// [`LINES`]'s mode for all direct child conditions with native formatting kept.
 pub const ALL_LINES: usize = 0;
 /// [`LINES`]'s mode for the conditions that do not hold only.
 const FAILING: usize = 2;
-/// A scope's `FROM`, a pointer to another scope, the scope itself when it
-/// has none ([`SCOPE`] starts it so).
-const FROM: usize = 0x18;
 
 pub fn points() -> Vec<Point> {
     vec![
@@ -52,8 +48,12 @@ pub struct Scope<'m> {
 
 impl<'m> Scope<'m> {
     pub fn new(m: &'m Memory, country: Tag, province: u32) -> GResult<Box<Self>> {
+        Self::seeded(m, country, province, crate::commands::DecisionSeed(0))
+    }
+
+    pub(crate) fn seeded(m: &'m Memory, country: Tag, province: u32, seed: crate::commands::DecisionSeed) -> GResult<Box<Self>> {
         let mut scope = Box::new(Self { m, bytes: [0; SCOPE_SIZE / 8] });
-        SCOPE.call(m, [scope.address(), country.0 as usize, province as usize, 0])?;
+        SCOPE.call(m, [scope.address(), country.0 as usize, province as usize, seed.0 as u32 as usize])?;
         Ok(scope)
     }
 

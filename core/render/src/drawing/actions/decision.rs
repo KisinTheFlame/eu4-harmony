@@ -12,6 +12,10 @@ use eu4_harmony_core_native::{
             globals::DECISIONS,
             Tag,
         },
+        world::{
+            decision::{ALLOW, COMMAND_SCOPE, KEY, POTENTIAL},
+            scope::{COUNTRY, EXTRA, FIRST_CURSOR, FLAGS, FROM, PREV, PROVINCE, ROOT, SECOND_CURSOR, SEED, SIZE as SCOPE_SIZE, VECTORS},
+        },
         World,
     },
     points::{GameFunction, Point},
@@ -23,21 +27,8 @@ use std::{
 
 const DEFINITION: usize = 0x2f0;
 const ROW_SCOPE: usize = 0x300;
-const KEY: usize = 0x10;
-const ROOT: usize = 0x10;
-const FROM: usize = 0x18;
-const PREV: usize = 0x20;
-const PROVINCE: usize = 0x28;
-const COUNTRY: usize = 0x2c;
-const FLAGS: usize = 0x34;
-const SEED: usize = 0x38;
-const EXTRA: usize = 0x44;
-const VECTORS: [usize; 3] = [0x68, 0x80, 0x98];
-const SCOPE_SIZE: usize = 0xd0;
 const FIND: GameFunction<2> = GameFunction::at(0x8e9f0);
 const POST: GameFunction<3> = GameFunction::at(0x488050);
-const ALLOW: usize = 0xa8;
-const POTENTIAL: usize = 0x30;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -53,7 +44,7 @@ pub(super) fn points() -> Vec<Point> {
             .uses(&[DEFINITION, ROW_SCOPE]),
         Point::keep(POST, "48 85 d2 0f 84 03 01 00 00 48 89 5c 24 10 48 89 6c 24 18", "post a decision"),
         Point::keep(0x4880a4, "48 8d 57 10 c7 40 08 65 01 00 00", "decision key").uses(&[KEY]),
-        Point::keep(0x488130, "48 8d 4b 70 48 8b d6 e8 64 75 c4 ff 90 48 8b d3 48 8b cd e8 88 21 04 01", "copy the scope and submit the decision"),
+        Point::keep(0x488130, "48 8d 4b 70 48 8b d6 e8 64 75 c4 ff 90 48 8b d3 48 8b cd e8 88 21 04 01", "copy the scope and submit the decision").uses(&[COMMAND_SCOPE]),
         Point::keep(FIND, "48 89 5c 24 18 48 89 7c 24 20 41 56 48 83 ec 20 4c 8b 72 18", "look up a script definition by key"),
         Point::keep(0x48a705, "48 8d 51 70 48 8d 4c 24 20 e8 8d 4f c4 ff 90 e8 47 da ff ff 48 8d 53 50 48 8b c8 e8 cb 42 c0 ff", "decision command lookup"),
         Point::keep(0x945a7, "48 89 49 10 48 89 49 18 48 89 49 20 44 89 41 28 c7 41 34 01 00 00 00", "default scope links, province and flags")
@@ -64,7 +55,7 @@ pub(super) fn points() -> Vec<Point> {
             "copy the three vectors in the scope").uses(&VECTORS),
         Point::keep(0xcf6e5, "48 8b 42 2c 48 89 41 2c", "copy the scope's country").uses(&[COUNTRY]),
         Point::keep(0xcf796, "8b 46 38 89 46 3c 89 46 40 48 8b 5d 10 48 3b dd 74 65 b9 d0 00 00 00", "scope copy resets both random cursors")
-            .uses(&[SEED, SCOPE_SIZE]),
+            .uses(&[SEED, FIRST_CURSOR, SECOND_CURSOR, SCOPE_SIZE]),
     ]
 }
 
@@ -359,7 +350,7 @@ mod tests {
 
     #[test]
     fn the_command_copies_the_seed_even_after_a_tooltip_used_random_numbers() {
-        let row = entry().u32(ROW_SCOPE + 0x3c, 55).u32(ROW_SCOPE + 0x40, 88);
+        let row = entry().u32(ROW_SCOPE + FIRST_CURSOR, 55).u32(ROW_SCOPE + SECOND_CURSOR, 88);
         let read = || CountryScope::read(&Memory { base: 0 }, row.at() + ROW_SCOPE).unwrap();
         assert_eq!(read(), Some(CountryScope { country: Tag(TAG), seed: RANDOM }));
         for offset in [ROOT, FROM, PREV, PROVINCE, FLAGS, EXTRA, EXTRA + 31, VECTORS[0], VECTORS[1], VECTORS[2]] {

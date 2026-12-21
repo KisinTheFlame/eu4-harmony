@@ -6,7 +6,9 @@
 //! handles, or closures appear in publications or events.
 
 pub use crate::input::HeldModifiers;
+pub use eu4_harmony_core_world::ScriptedControlName as ScriptedName;
 pub use eu4_harmony_core_world::{
+    commands::{DecisionSeed, EventNumber, EventOptionIndex, QuestionId},
     domain::{ProvinceStateFlags, ProvinceVisibility, PublishedTopbar, RelationFlags},
     economy::{
         CountryPageIndex, CountryPageSelection, EconomyControlSlots, EconomySliders, GameText, MaintenanceSettings, Permille, SpriteFrame, MAX_GAME_TEXT_BYTES,
@@ -479,20 +481,6 @@ impl ProvinceId {
     }
 }
 
-/// Strongly typed identifier of an open event question awaiting the player's answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct QuestionId(i32);
-
-impl QuestionId {
-    pub const fn new(raw: i32) -> Self {
-        Self(raw)
-    }
-
-    pub const fn get(self) -> i32 {
-        self.0
-    }
-}
-
 /// Bitmask of simulation-invalidated interface domains in [`WritebackKind::DirtyFlags`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DirtyDomainFlags(u64);
@@ -775,6 +763,15 @@ pub enum HoverHitTarget {
     ScriptedControl(ScriptedControlRef),
 }
 
+impl HoverHitTarget {
+    pub(super) fn valid_names(&self) -> bool {
+        match self {
+            Self::MissionEntry { mission, scripted_fallback } => !mission.is_empty() && scripted_fallback.as_ref().is_none_or(|c| !c.name.is_empty()),
+            Self::ScriptedControl(control) => !control.name.is_empty(),
+        }
+    }
+}
+
 /// Native tooltip provider routing across all 29 supported host window paths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HoverRoute {
@@ -878,6 +875,12 @@ enum DemandScopeOrder<'a> {
     HostWindow(&'a ContentKey, ScriptedHostScope),
 }
 impl DemandScope {
+    // ContentKey constructors check length and NULs, but its default is
+    // an empty placeholder for absent values in a publication.
+    pub(super) fn valid_name(&self) -> bool {
+        !matches!(self, Self::HostWindow { host_window, .. } if host_window.is_empty())
+    }
+
     fn ord_key(&self) -> DemandScopeOrder<'_> {
         match self {
             Self::Viewer => DemandScopeOrder::Viewer,
@@ -1002,6 +1005,12 @@ impl DemandKey {
     }
 
     pub(super) fn validate_spec(&self) -> Result<(), DemandWriteError> {
+        if !self.scope.valid_name()
+            || matches!(&self.operation, PureOperation::PureHover { hit, .. } if !hit.valid_names())
+            || matches!(&self.operation, PureOperation::Rule { key } if key.is_empty())
+        {
+            return Err(DemandWriteError::InvalidCustomGuiTree);
+        }
         if let PureOperation::CustomGuiWindow { spec } = &self.operation {
             if !matches!(self.scope, DemandScope::HostWindow { .. }) {
                 return Err(DemandWriteError::InvalidCustomGuiTree);
@@ -1103,7 +1112,7 @@ impl From<ScriptedNameError> for DemandWriteError {
     fn from(error: ScriptedNameError) -> Self {
         match error {
             ScriptedNameError::TooLong(cap) => Self::Capacity(cap),
-            ScriptedNameError::InteriorNul => Self::InvalidCustomGuiTree,
+            ScriptedNameError::Empty | ScriptedNameError::InteriorNul => Self::InvalidCustomGuiTree,
         }
     }
 }
@@ -1396,6 +1405,18 @@ impl<'a> PublicationBuilder<'a> {
 /// `CCommand*` instance its own 1:1 [`Ticket`] lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrderedCommand {
+    SelectEventOption {
+        actor: Tag,
+        pending_id: QuestionId,
+        /// Numeric definition ID captured from the bound event window.
+        event_id: EventNumber,
+        option: EventOptionIndex,
+    },
+    ExecuteDecision {
+        actor: Tag,
+        decision_name: ScriptedName,
+        seed: DecisionSeed,
+    },
     /// War taxes toggle targeting the explicit opposite setting of the bound actor.
     WarTaxes {
         actor: Tag,
@@ -1553,6 +1574,8 @@ impl OrderedInput {
 /// Explicit refusal returned by `submit` / `submit_batch` before consumption.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubmitRefusal {
+    /// A scripted name is empty, exceeds its byte limit or contains a NUL.
+    InvalidName,
     /// Bounded ordered input queue or unsettled ticket ledger is full.
     Full,
     /// Retried submission with an [`InputSerial`] already pending, running, or
