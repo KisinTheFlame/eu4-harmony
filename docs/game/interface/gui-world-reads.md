@@ -39,6 +39,27 @@ update can ask for [liberty desire](../countries/subjects.md) with the
 viewer's modifiers from `0x93d750(country+0x28c0)` and a null explanation
 (`topbar_liberty_value`, call to `0x3ca1a0` at `0x1433045`).
 
+### Shared values for the interface
+
+The top bar reads sailors at country `+0xdc0` (`0x1435e8f`) and formats
+thousandths with scale one, while manpower uses scale 1,000. At `0x2e7cc0`
+the game copies maximum sailors (`+0xdc4`) to the current value. The save
+writer at `0x2e0117` uses token 0x33ac for the maximum. The power projection
+text calls `0x1434650` at `0x143334e`. With no explanation, `0x3cf480`
+returns the thousandths at country `+0x227c` directly at `0x3d0051`.
+The top bar uses the [envoy pools](../diplomacy/envoys.md) through country
+`+0x1480`, at offsets zero for colonists (`0x1436520`), eight for merchants
+(`0x143661e`), 16 for missionaries and 24 for diplomats (`0x1436a1a`).
+
+The recruitment check tests the port pointer at province `+0x550`
+(`0x346632`) and siege pointer at `+0x388` (`0x34688b`). The Empire
+membership check at `0x36f63b` tests mask 0x20 at the capital province's
+`+0x958` before the already-member explanation. For diplomatic relations,
+the viewer selected at `0xefc182` must have discovered an owned province of
+the other country, regardless of its relations with the target. With no
+country in view, observe mode includes the full active list except the target.
+The target determines both opinion directions and the relation flags.
+
 ## Country pages
 
 ### What the two refresh slots read

@@ -5,7 +5,7 @@ use super::{
     Memory, Point, World, APP, CURRENT_SESSION_NUMBER, MAP_MANAGER, STATS, WORLD, WORLD_EXECUTOR,
 };
 use eu4_harmony_core_native::{mid_hook, objects::PauseState};
-use eu4_harmony_core_world::{self as game, commands, economy, scripted_gui, Country, Tag};
+use eu4_harmony_core_world::{self as game, commands, domain, economy, scripted_gui, Country, Tag};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -138,7 +138,11 @@ fn seed_and_publish(m: &Memory, idler: usize, ctx: &game::World, revision: Revis
     if economy::initialize_economy_inputs(m, ctx, selection).is_err() {
         return;
     }
-    let _ = WORLD_EXECUTOR.publish_initial(revision, |builder| populate_publication(m, ctx, current_sp_session(), builder, &[]));
+    if WORLD_EXECUTOR.publish_initial(revision, |builder| populate_publication(m, ctx, current_sp_session(), builder, &[])).is_err() {
+        // enter_session retries on the next normal frame, even while paused.
+        economy::set_economy_simulation_authorized(false);
+        return;
+    }
     WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
 }
 
@@ -302,6 +306,137 @@ pub(super) fn populate_build(
     Ok(())
 }
 
+#[derive(Default)]
+struct Cultures {
+    keys: HashMap<Option<domain::CultureId>, ContentKey>,
+}
+
+impl Cultures {
+    fn key(&mut self, m: &Memory, p: game::Province) -> game::GResult<ContentKey> {
+        use std::collections::hash_map::Entry;
+        let token = domain::culture_token(m, p)?;
+        let key = match self.keys.entry(token) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(match token {
+                Some(id) => ContentKey::from_bytes(commands::culture_bytes(m, id).ok_or_else(|| "unknown culture".to_string())?)?,
+                None => ContentKey::default(),
+            }),
+        };
+        Ok(key.clone())
+    }
+}
+
+fn province_summary(
+    cultures: &mut Cultures,
+    m: &Memory,
+    ctx: &game::World,
+    actor: Option<Tag>,
+    p: game::Province,
+    id: ProvinceId,
+) -> game::GResult<ProvinceSummary> {
+    let owner = Some(p.owner(m)?).filter(|t| t.valid());
+    let controller = Some(p.controller(m)?).filter(|t| t.valid());
+    let capital = match owner {
+        Some(t) => game::country(m, ctx, t)?.capital(m)? == Some(p),
+        None => false,
+    };
+    let occupied = owner.is_some() && controller.is_some() && owner != controller;
+    let dev = domain::development(m, p)?;
+    Ok(ProvinceSummary {
+        id,
+        owner,
+        controller,
+        base_tax_milli: dev.tax,
+        base_production_milli: dev.production,
+        base_manpower_milli: dev.manpower,
+        culture: cultures.key(m, p)?,
+        state_flags: ProvinceStateFlags::read(m, p, actor, capital, occupied)?,
+        visibility: domain::visibility(m, p, actor)?,
+    })
+}
+
+fn relations(m: &Memory, ctx: &game::World, active: &[Tag], provinces: game::ProvinceArray, target: Tag) -> game::GResult<TargetRelationsSnapshot> {
+    let c = game::country(m, ctx, target)?;
+    let relations = domain::Relations::read(m, c)?;
+    let viewer = Viewer::from_player(ctx.player).acting_country();
+    let mut entries = Vec::new();
+    for &other in active {
+        if other == target || !other.normal() {
+            continue;
+        }
+        let country = game::country(m, ctx, other)?;
+        let count = country.owned_count(m)? as usize;
+        if count > provinces.count {
+            return Err("owned province bound".to_string().into());
+        }
+        if count == 0 {
+            continue;
+        }
+        if let Some(viewer) = viewer {
+            let owned = country.owned(m)?;
+            let mut known = false;
+            for i in 0..count {
+                let id = m.i32(owned + 4 * i)? as usize;
+                if let Some(p) = provinces.get(id) {
+                    if domain::discovered(m, p, viewer)? {
+                        known = true;
+                        break;
+                    }
+                }
+            }
+            if !known {
+                continue;
+            }
+        }
+        entries.push(CountryRelationEntry {
+            other,
+            opinion_of_other: domain::opinion(m, c, other)?,
+            other_opinion_of_target: domain::opinion(m, country, target)?,
+            relation_flags: relations.flags(other, country.overlord(m)?),
+        });
+    }
+    entries.shrink_to_fit();
+    Ok(TargetRelationsSnapshot { target, entries })
+}
+
+fn country_summary(m: &Memory, ctx: &game::World, tag: Tag) -> game::GResult<CountrySummary> {
+    let c = game::country(m, ctx, tag)?;
+    Ok(CountrySummary {
+        tag,
+        overlord: Some(c.overlord(m)?).filter(|t| t.valid()),
+        capital: c.capital(m)?.map(|p| p.id(m)).transpose()?.and_then(|id| u32::try_from(id).ok()).and_then(ProvinceId::new),
+        owned_provinces: c.owned_count(m)?.max(0) as u32,
+        prestige_milli: c.prestige(m)?,
+        treasury_milli: i64::from(c.treasury(m)?),
+        adm_power: c.power(m)?,
+        dip_power: c.power_dip(m)?,
+        mil_power: c.power_mil(m)?,
+        war_taxes_raised: c.war_taxes(m)?,
+    })
+}
+
+fn active_countries(m: &Memory, world: World) -> game::GResult<Vec<Tag>> {
+    let base = world.countries(m)?;
+    let count = world.countries_count(m)? as usize;
+    if count > game::MAX_COUNTRY_TAG_SLOTS || (count != 0 && base == 0) {
+        return Err("invalid active country array".to_string().into());
+    }
+    let mut active = Vec::with_capacity(count);
+    for i in 0..count {
+        if let Some(c) = Country::from_addr(m.ptr(base + i * 8)?) {
+            let tag = c.tag(m)?;
+            if tag.valid() {
+                active.push(tag);
+            }
+        }
+    }
+    Ok(active)
+}
+
+fn province_slots(provinces: game::ProvinceArray) -> impl DoubleEndedIterator<Item = (ProvinceId, game::Province)> {
+    (1..provinces.count).filter_map(move |index| Some((ProvinceId::new(index as u32)?, provinces.get(index)?)))
+}
+
 fn populate_publication(
     m: &Memory,
     ctx: &game::World,
@@ -331,33 +466,39 @@ fn populate_publication(
     builder.set_player(PublishedPlayerState {
         session_sender: viewer.sender_tag(),
         actor_country: viewer.acting_country(),
+        topbar: viewer.acting_country().map(|actor| domain::topbar(m, game::country(m, ctx, actor)?)).transpose().map_err(|_| DemandWriteError::WorldRead)?,
         war_taxes: war_taxes.clone(),
         economy_sliders: sliders(m, ctx).unwrap_or_default(),
     })?;
-    let summaries = game::countries(m, ctx).unwrap_or_default().into_iter().take(MAX_PUBLISHED_COUNTRIES).filter_map(|tag| {
-        let c = game::country(m, ctx, tag).ok()?;
-        Some(CountrySummary {
-            tag,
-            overlord: c.overlord(m).ok().filter(|t| t.valid()),
-            capital: c.capital(m).ok().flatten().and_then(|p| p.id(m).ok()).and_then(|id| u16::try_from(id).ok()).and_then(|id| ProvinceId::new(u32::from(id))),
-            owned_provinces: c.owned_count(m).unwrap_or(0).max(0) as u32,
-            prestige_milli: c.prestige(m).unwrap_or(0),
-            treasury_milli: i64::from(c.treasury(m).unwrap_or(0)),
-            adm_power: c.power(m).unwrap_or(0),
-            dip_power: c.power_dip(m).unwrap_or(0),
-            mil_power: c.power_mil(m).unwrap_or(0),
-            war_taxes_raised: c.war_taxes(m).unwrap_or(false),
-        })
-    });
-    let base = ctx.world.countries(m).unwrap_or(0);
-    let count = ctx.world.countries_count(m).unwrap_or(0).max(0) as usize;
-    let active_order = (0..count.min(MAX_PUBLISHED_COUNTRIES)).filter_map(|i| {
-        if base == 0 {
-            return None;
+    let tags = game::countries(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
+    let active_order = active_countries(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;
+    let mut failed = false;
+    let summaries = tags.into_iter().map_while(|tag| country_summary(m, ctx, tag).map_err(|_| failed = true).ok());
+    builder.fill_countries(summaries, active_order.iter().copied())?;
+    if failed {
+        return Err(DemandWriteError::WorldRead);
+    }
+    let mut cultures = Cultures::default();
+    let provinces = game::province_array(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;
+    // Do not expose a partial domain if one native read fails.
+    let mut read_error = false;
+    builder.fill_provinces(province_slots(provinces).filter_map(|(id, p)| match p.id(m) {
+        Ok(raw) if raw as u32 == id.get() => match province_summary(&mut cultures, m, ctx, viewer.acting_country(), p, id) {
+            Ok(summary) => Some(summary),
+            Err(_) => {
+                read_error = true;
+                None
+            }
+        },
+        Ok(_) => None,
+        Err(_) => {
+            read_error = true;
+            None
         }
-        Country::from_addr(m.ptr(base + i * 8).ok()?)?.tag(m).ok().filter(|t| t.valid())
-    });
-    builder.fill_countries(summaries, active_order)?;
+    }))?;
+    if read_error {
+        return Err(DemandWriteError::WorldRead);
+    }
     for DemandQuery { key, intent, binding } in queries {
         use ResolvedDemand::Unavailable;
         let failed = Unavailable(DemandUnavailable::EvaluationFailed);
@@ -376,7 +517,11 @@ fn populate_publication(
                 _ => Unavailable(DemandUnavailable::MissingTarget),
             },
             PureOperation::PureHover { route, hit, .. } => ResolvedDemand::PureHover(evaluate_hover_route(m, ctx, &key.scope, *route, hit)),
-            PureOperation::Relations { .. } | PureOperation::Rule { .. } => Unavailable(DemandUnavailable::MissingDefinition),
+            PureOperation::Relations { target } if target.normal() && active_order.contains(target) => {
+                relations(m, ctx, &active_order, provinces, *target).map(ResolvedDemand::Relations).unwrap_or(failed)
+            }
+            PureOperation::Relations { .. } => Unavailable(DemandUnavailable::MissingTarget),
+            PureOperation::Rule { .. } => Unavailable(DemandUnavailable::MissingDefinition),
         };
         match builder.insert_demand(key.clone(), *intent, *binding, resolved) {
             Err(DemandWriteError::Capacity(_)) => builder.insert_demand(key.clone(), *intent, *binding, Unavailable(DemandUnavailable::BudgetExceeded))?,
@@ -839,6 +984,97 @@ mid_hook! {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn native_province_slots_include_the_last_one_based_id() {
+        use eu4_harmony_core_native::objects::{campaign::globals, Map};
+        use game::Province;
+        let image = Image::new();
+        let m = image.memory();
+        // Only the last slot needs backing memory. Walk the real stride
+        // without allocating a half-gigabyte map for this test.
+        let last = Object::new(Province::SIZE).i32(Province::ID, 50_000);
+        let first = last.at() - 50_000 * Province::SIZE;
+        let end = last.at() + Province::SIZE;
+        let map = Object::new(Map::PROVINCES + 16).u64(Map::PROVINCES, first as u64).u64(Map::PROVINCES + 8, end as u64);
+        image.u64(globals::MAP, map.at() as u64);
+        let world = Object::new(World::PROVINCES + 8).u64(World::PROVINCES, first as u64);
+        let read = || game::province_array(m, World::from_addr(world.at()).unwrap());
+        let mut slots = province_slots(read().unwrap());
+        assert_eq!(slots.next().unwrap().0.get(), 1);
+        let (id, p) = slots.next_back().unwrap();
+        assert_eq!(id.get(), 50_000);
+        assert_eq!(p.addr(), last.at());
+        assert_eq!(p.id(m).unwrap(), 50_000);
+        assert_eq!(slots.count(), 49_998);
+        map.set(Map::PROVINCES + 8, &((end + Province::SIZE) as u64).to_le_bytes());
+        assert!(read().is_err());
+    }
+
+    #[test]
+    fn active_order_walks_late_slots_and_rejects_unreadable_entries() {
+        let image = Image::new();
+        let tag = Tag(0x0100_7ffe_0041_5246);
+        let c = Object::new(Country::TAG + 8).u64(Country::TAG, tag.0);
+        let count = game::MAX_COUNTRY_TAG_SLOTS;
+        let list = Object::new(count * 8).u64((count - 1) * 8, c.at() as u64);
+        let w = Object::new(World::COUNTRIES_COUNT + 8).u64(World::COUNTRIES, list.at() as u64).i32(World::COUNTRIES_COUNT, count as i32);
+        let read = || active_countries(image.memory(), World::from_addr(w.at()).unwrap());
+        assert_eq!(read().unwrap(), [tag]);
+        list.set(8, &1u64.to_le_bytes());
+        assert!(read().is_err());
+    }
+
+    #[test]
+    fn relations_follow_the_viewer_even_for_subjects_and_in_observe_mode() {
+        use game::Province;
+        let image = Image::new();
+        let m = image.memory();
+        let fra = Tag(0x0100_0001_0041_5246);
+        let hab = Tag(0x0100_0002_0042_4148);
+        let france = Object::new(Country::OPINION_CACHE_END + 8).u64(Country::TAG, fra.0).vector(Country::OPINION_CACHE, &[45 << 32]);
+        let austria = Object::new(Country::OPINION_CACHE_END + 8)
+            .u64(Country::TAG, hab.0)
+            .vector(Country::OPINION_CACHE, &[u64::from(-76i16 as u16) << 16])
+            .points_to(Country::OWNED, Object::new(4).i32(0, 1))
+            .i32(Country::OWNED_COUNT, 1);
+        let countries = Object::new(24).u64(8, france.at() as u64).u64(16, austria.at() as u64);
+        let world = Object::new(8);
+        let ctx = game::World {
+            world: World::from_addr(world.at()).unwrap(),
+            date: 0,
+            countries: game::CountryTable::from_addr(countries.at()).unwrap(),
+            player: game::player::Player::Plays(hab),
+        };
+        let discovered = Object::new(4).u32(0, 1 << fra.index());
+        let provinces = Object::new(2 * Province::SIZE)
+            .u8(Province::SIZE + Province::FOGGED, Province::UNDISCOVERED_BIT)
+            .i32(Province::SIZE + domain::DISCOVERY + domain::WORD_CAPACITY, 1)
+            .i32(Province::SIZE + domain::DISCOVERY + domain::WORD_COUNT, 1)
+            .i32(Province::SIZE + domain::DISCOVERY + domain::BIT_COUNT, 3)
+            .u64(Province::SIZE + Province::DISCOVERED_BY, discovered.at() as u64);
+        let array = game::ProvinceArray { first: provinces.at(), count: 2 };
+        let entries = || relations(m, &ctx, &[fra, hab], array, fra).unwrap().entries;
+        assert!(entries().is_empty());
+        austria.set(Country::OVERLORD, &fra.0.to_le_bytes());
+        assert!(entries().is_empty());
+        let observe = |in_view| {
+            let observe_mode = game::World { player: game::player::Player::Observes { own: Tag(0), in_view }, ..ctx };
+            relations(m, &observe_mode, &[fra, hab], array, fra).unwrap().entries
+        };
+        assert!(observe(Some(hab)).is_empty());
+        assert_eq!(observe(None)[0].relation_flags.bits(), RelationFlags::SUBJECT);
+        assert_eq!(observe(Some(fra)).len(), 1);
+        austria.set(Country::OWNED_COUNT, &0i32.to_le_bytes());
+        assert!(observe(None).is_empty());
+        austria.set(Country::OWNED_COUNT, &1i32.to_le_bytes());
+        austria.set(Country::OVERLORD, &0u64.to_le_bytes());
+        discovered.set(0, &(1u32 << hab.index()).to_le_bytes());
+        assert_eq!(
+            entries(),
+            [CountryRelationEntry { other: hab, opinion_of_other: 45, other_opinion_of_target: -76, relation_flags: RelationFlags::default() }]
+        );
+    }
 
     #[test]
     fn time_step_and_spending_points_bind_the_fields_they_read() {

@@ -84,6 +84,11 @@ enum PhysicalSlot {
 }
 
 impl PhysicalSlot {
+    fn recycle(mut buffer: Box<Publication>) -> Self {
+        buffer.recycle();
+        Self::Free(buffer)
+    }
+
     fn matches_build(&self, epoch: BindingEpoch, sequence: PublicationSeq) -> bool {
         matches!(self, Self::Building { epoch: e, sequence: s } if *e == epoch && *s == sequence)
     }
@@ -230,7 +235,7 @@ impl DemandTable {
                     if next.len() == MAX_DEMAND_ENTRIES {
                         return Err(DemandError::CapacityExceeded(CapacityError { limit: MAX_DEMAND_ENTRIES, requested: next.len() + 1 }));
                     }
-                    next.insert(idx, TrackedDemand { key, intent, binding, captured: false, defined_at_generation: 0 });
+                    next.insert(idx, TrackedDemand { key: key.compact(), intent, binding, captured: false, defined_at_generation: 0 });
                 }
             }
         }
@@ -394,7 +399,7 @@ impl PublicationRing {
                 if let PhysicalSlot::Published { data, revoked, .. } = prev {
                     if !revoked {
                         if let Some(pub_val) = Arc::into_inner(data) {
-                            self.slots[idx] = PhysicalSlot::Free(Box::new(pub_val));
+                            self.slots[idx] = PhysicalSlot::recycle(Box::new(pub_val));
                         }
                     }
                 }
@@ -450,16 +455,10 @@ impl PublicationRing {
 
         let prev = std::mem::replace(&mut self.slots[idx], PhysicalSlot::Building { epoch, sequence });
         let mut buffer = match prev {
-            PhysicalSlot::Free(mut b) => {
-                b.reset_for_build(root, sequence);
-                b
-            }
+            PhysicalSlot::Free(b) => b,
             PhysicalSlot::Empty => Box::new(Publication::new_placeholder(root, sequence)),
             PhysicalSlot::Published { data, .. } => match Arc::into_inner(data) {
-                Some(mut pub_val) => {
-                    pub_val.reset_for_build(root, sequence);
-                    Box::new(pub_val)
-                }
+                Some(pub_val) => Box::new(pub_val),
                 None => unreachable!("checked Arc::strong_count == 1 before recycling"),
             },
             PhysicalSlot::Building { .. } => unreachable!("checked !is_building()"),
@@ -482,7 +481,7 @@ impl PublicationRing {
         let idx = checked_out.slot.0;
         if self.slots[idx].matches_build(checked_out.epoch, checked_out.sequence) {
             if checked_out.epoch == self.epoch {
-                self.slots[idx] = PhysicalSlot::Free(checked_out.buffer);
+                self.slots[idx] = PhysicalSlot::recycle(checked_out.buffer);
             } else {
                 self.slots[idx] = PhysicalSlot::Empty;
             }
@@ -514,7 +513,7 @@ impl PublicationRing {
         if let Some(old_pickup) = self.find_pickup() {
             if self.slots[old_pickup].is_pinned_pickup() {
                 self.remember_dirty_revision(checked_out.buffer.root().revision);
-                self.slots[idx] = PhysicalSlot::Free(checked_out.buffer);
+                self.slots[idx] = PhysicalSlot::recycle(checked_out.buffer);
                 return None;
             }
             if let PhysicalSlot::Published { pickup, pin, .. } = &mut self.slots[old_pickup] {

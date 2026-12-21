@@ -874,6 +874,7 @@ impl Executor {
 
         let mut guard = InitialPublish { executor: self, pending: Some(CheckedOutBuildMeta::from(&checked_out)) };
         let result = super::sim_loop::populate_build(&mut checked_out, populate);
+        let population_failed = result.is_err();
         let mut m = self.lock();
         let root = checked_out.root();
         let demand_gen = checked_out.demand_generation;
@@ -889,6 +890,11 @@ impl Executor {
         } else {
             Err(PublishError::Revoked)
         };
+        // Retry failed reads, but never reintroduce a revoked revision.
+        if population_failed {
+            m.ring.remember_dirty_revision(root.revision);
+            m.demands.mark_all_uncaptured();
+        }
         guard.finish(&mut m);
         result
     }

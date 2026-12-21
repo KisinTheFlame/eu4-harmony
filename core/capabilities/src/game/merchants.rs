@@ -171,7 +171,7 @@ fn present(m: &Memory, ctx: &Ctx, node: &Node) -> GResult<Option<Present>> {
 
 /// The player's merchants, and where the placed ones are.
 pub fn list(Session { m, ctx, .. }: Session) -> GResult<Merchants> {
-    let count = envoys::count(m, ctx.country.addr(), Kind::Merchant)?;
+    let count = envoys::count(m, ctx.country, Kind::Merchant)?;
     let mut placed = Vec::new();
     for node in nodes(m, &ctx)? {
         if let Some(p) = present(m, &ctx, &node)? {

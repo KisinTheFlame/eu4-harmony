@@ -558,12 +558,23 @@ fn executing(call: &mut Call) {
 /// The name of token `token`: a command's type, or the key of an object
 /// written by its token, such as a culture.
 pub fn type_name(m: &Memory, token: u32) -> Option<String> {
-    if m.u8(m.at(TOKENS_READY)).ok()? == 0 || token as i32 > m.i32(m.at(TOKENS_LAST)).ok()? {
+    token_bytes(m, token).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub fn culture_bytes(m: &Memory, id: crate::domain::CultureId) -> Option<Vec<u8>> {
+    token_bytes(m, id.0)
+}
+
+fn token_bytes(m: &Memory, token: u32) -> Option<Vec<u8>> {
+    let index = token as usize;
+    if m.u8(m.at(TOKENS_READY)).ok()? == 0 || index > usize::try_from(m.i32(m.at(TOKENS_LAST)).ok()?).ok()? {
         return None;
     }
     let names = m.ptr(m.at(TOKEN_NAMES)).ok()?;
-    let bytes = game_string::read(m, names + token as usize * game_string::OBJECT).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    if names == 0 {
+        return None;
+    }
+    game_string::read(m, names.checked_add(index * game_string::OBJECT)?).ok()
 }
 
 /// The game's objects are built in these, aligned as the game's own are.

@@ -1,9 +1,19 @@
 //! What the player's missionaries, colonists and merchants have in common:
 //! the country's pools of envoys, each kind's count and how many are free
 //! (docs/game/diplomacy/envoys.md).
-use super::GResult;
-use eu4_harmony_core_native::containers;
+use super::{Country, GResult};
+use eu4_harmony_core_native::{
+    containers,
+    objects::{
+        campaign::{globals, Tag},
+        CountryManager,
+    },
+};
 use eu4_harmony_core_native::{game_text, memory::Memory, points::Point};
+
+const POOL_KIND: usize = 0x14;
+const POOL_OWNER: usize = 0x16;
+const TRADE_STEER_LOCK: usize = 0x1764;
 
 /// A country's envoys: a pointer to the pools, one per kind at its offset.
 pub const POOLS: usize = 0x1480;
@@ -18,17 +28,23 @@ const MOST: usize = 1_000;
 /// colonists' is at 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Colonist = 0,
     Merchant = 0x08,
+    Diplomat = 0x18,
     Missionary = 0x10,
 }
 
 pub fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x6ff436, "80 79 14 01 48 8b da 0f 85 8a 00 00 00 48 8b 41 16 48 c1 e8 20 4c 0f bf c0 48 8b 05 7a e4 c3 01 48 8b 88 18 01 00 00 4a 8b 04 c1 83 b8 64 17 00 00 00", "merchant pool owner and trade steering lock").uses(&[POOL_KIND,POOL_OWNER,globals::COUNTRY_MANAGER,CountryManager::LIST,TRADE_STEER_LOCK]),
+        Point::keep(0x1436520, "49 8b 87 80 14 00 00 48 8b 18", "colonist pool").uses(&[POOLS, Kind::Colonist as usize]),
+        Point::keep(0x143661e, "49 8b 87 80 14 00 00 48 8b 58 08", "merchant pool on the top bar").uses(&[POOLS, Kind::Merchant as usize]),
+        Point::keep(0x1436a1a, "49 8b 87 80 14 00 00 48 8b 58 18", "diplomat pool").uses(&[POOLS, Kind::Diplomat as usize]),
         // The missionary command's check counts the free missionaries of the
         // sender's pool: the pools, the missionaries', their vector and the
         // byte that says one is away.
-        Point::keep(0xaab03eusize, "48 8b 81 80 14 00 00 4c 8b 48 10", "missionary pool").uses(&[POOLS]),
-        Point::keep(0xaab06busize, "4d 8b 41 20 49 8b 41 28", "missionary pool's envoys").uses(&[ENVOYS]),
+        Point::keep(0xaab03eusize, "48 8b 81 80 14 00 00 4c 8b 48 10", "missionary pool").uses(&[POOLS, Kind::Missionary as usize]),
+        Point::keep(0xaab06busize, "4d 8b 41 20 49 8b 41 28", "missionary pool's envoys").uses(&[ENVOYS, ENVOYS + 8]),
         Point::keep(0xaab087usize, "80 78 18 00", "envoy away").uses(&[AWAY]),
     ]
 }
@@ -56,15 +72,31 @@ pub struct EnvoyCount {
 }
 
 /// The envoys of `kind` a country has, and how many of them are free.
-pub fn count(m: &Memory, country: usize, kind: Kind) -> GResult<EnvoyCount> {
-    let envoys = all(m, country, kind)?;
-    let mut free_ones = 0;
-    for &envoy in &envoys {
-        if free(m, envoy)? {
-            free_ones += 1;
+pub fn count(m: &Memory, country: Country, kind: Kind) -> GResult<EnvoyCount> {
+    let pool = m.ptr(m.ptr(country.addr() + POOLS)? + kind as usize)?;
+    if pool == 0 {
+        return Ok(EnvoyCount { total: 0, free: 0 });
+    }
+    let begin = m.ptr(pool + ENVOYS)?;
+    let total = containers::span(begin, m.ptr(pool + ENVOYS + 8)?, 8, MOST)? as u32;
+    let mut count = EnvoyCount { total, free: 0 };
+    if m.u8(pool + POOL_KIND)? == 1 {
+        let owner = Tag(m.u64(pool + POOL_OWNER)?);
+        let manager = CountryManager::current(m)?.ok_or_else(|| "missing country manager".to_string())?;
+        let index = i32::from(owner.index());
+        if index < 0 || index >= manager.count(m)? {
+            return Err("invalid envoy pool owner".to_string().into());
+        }
+        let list = manager.list(m)?.ok_or_else(|| "missing country table".to_string())?;
+        let owner = list.get(m, index as usize)?.ok_or_else(|| "missing envoy pool owner".to_string())?;
+        if m.i32(owner.addr() + TRADE_STEER_LOCK)? > 0 {
+            return Ok(count);
         }
     }
-    Ok(EnvoyCount { total: envoys.len() as u32, free: free_ones })
+    for i in 0..total as usize {
+        count.free += u32::from(free(m, m.ptr(begin + i * 8)?)?);
+    }
+    Ok(count)
 }
 
 /// The reasons in game text that lists the rules that hold as well: the
@@ -173,6 +205,23 @@ pub mod checks {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trade_steering_locks_the_pool_by_its_owner_without_changing_total() {
+        use super::*;
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        let image = Image::new();
+        let owner = Object::new(TRADE_STEER_LOCK + 4).i32(TRADE_STEER_LOCK, 1);
+        let manager = Object::new(0x130).points_to(CountryManager::LIST, Object::new(16).u64(8, owner.at() as u64)).i32(CountryManager::COUNT, 2);
+        image.u64(globals::COUNTRY_MANAGER, manager.at() as u64);
+        let envoy = Object::new(32);
+        let pool = Object::new(64).u8(POOL_KIND, 1).u64(POOL_OWNER, 1 << 32).vector(ENVOYS, &[envoy.at() as u64]);
+        let country = Object::new(POOLS + 8).points_to(POOLS, Object::new(32).u64(Kind::Merchant as usize, pool.at() as u64));
+        let counts = || count(image.memory(), Country::from_addr(country.at()).unwrap(), Kind::Merchant).unwrap();
+        assert_eq!(counts(), EnvoyCount { total: 1, free: 0 });
+        owner.set(TRADE_STEER_LOCK, &0i32.to_le_bytes());
+        assert_eq!(counts(), EnvoyCount { total: 1, free: 1 });
+    }
+
     #[test]
     fn only_the_rules_that_do_not_hold_are_reasons() {
         let text = b"\xa3yes Has a free merchant\n\xa3no In range\n";

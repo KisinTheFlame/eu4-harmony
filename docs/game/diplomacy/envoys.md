@@ -1,5 +1,11 @@
 # Missionaries, colonists, merchants, trade companies and centers of trade
 
+The availability check `0x6ff430` tests the pool kind at +0x14 (`0x6ff436`).
+For kind 1 it resolves the owner tag at +0x16 through the country manager.
+A positive signed count at owner +0x1764 locks all merchants for trade
+steering. The pool still contributes its full size to the total. Only the
+explanation path formats the country name.
+
 Baseline 1.37.5. All addresses are RVAs. Read from eu4.exe on 2026-11-05 for part A8 of [player-actions.md](../../adding-a-capability.md); what was tried in the running game is in [Player actions A8](../../research/mechanics-evidence.md). What `core/src/game/` keeps of it is in `envoys.rs`, `missionaries.rs`, `colonists.rs`, `trade_companies.rs`, `centers_of_trade.rs` and `merchants.rs`, each address a dependency point there. Commands are posted as text through the command layer ([commands.md](../scripts/commands.md)); keys left out take the command's defaults.
 
 ## The commands

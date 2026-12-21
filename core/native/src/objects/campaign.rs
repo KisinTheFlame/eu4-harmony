@@ -587,6 +587,8 @@ pub fn points() -> Vec<Point> {
             "48 c7 45 c7 00 00 00 00 66 c7 45 cf 01 01 c7 45 d3 ff ff ff ff 44 89 65 d7 66 c7 45 db 2d 2d c7 45 dd 2d 00 00 00",
             "route options",
         ),
+        Point::keep(0x346632, "49 83 b9 50 05 00 00 00", "province port").uses(&[Province::PORT]),
+        Point::keep(0x34688b, "48 83 bf 88 03 00 00 00", "province siege").uses(&[Province::ACTIVE_SIEGE]),
         // Fog of war on a province: its map data's bit and its own.
         Point::keep(0xa0b15ausize, "4c 8b 41 28 0f b6 c2 c0 e0 02 0f b6 fa 48 8b d9 41 80 a0 28 02 00 00 fb 41 08 80 28 02 00 00", "province map data")
             .uses(&[Province::GEOMETRY, ProvinceGeometry::TERRAIN]),

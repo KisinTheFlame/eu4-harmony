@@ -7,6 +7,7 @@
 
 pub use crate::input::HeldModifiers;
 pub use eu4_harmony_core_world::{
+    domain::{ProvinceStateFlags, ProvinceVisibility, PublishedTopbar, RelationFlags},
     economy::{
         CountryPageIndex, CountryPageSelection, EconomyControlSlots, EconomySliders, GameText, MaintenanceSettings, Permille, SpriteFrame, MAX_GAME_TEXT_BYTES,
     },
@@ -54,14 +55,18 @@ pub const MAX_WINDOW_HOLDS: usize = 64;
 pub const MAX_CONTENT_KEY_BYTES: usize = MAX_SCRIPTED_NAME_LEN;
 
 /// Maximum number of country summaries in one [`Publication`].
-pub const MAX_PUBLISHED_COUNTRIES: usize = 2048;
+pub const MAX_PUBLISHED_COUNTRIES: usize = eu4_harmony_core_world::MAX_COUNTRY_TAG_SLOTS;
 
 /// Maximum number of province summaries in one [`Publication`].
-pub const MAX_PUBLISHED_PROVINCES: usize = 8192;
+pub const MAX_PUBLISHED_PROVINCES: usize = eu4_harmony_core_world::MAX_PROVINCES;
+
+/// Keep an ordinary map across builds, releasing larger allocations on recycle.
+const RETAINED_PROVINCES: usize = 6_144;
 
 /// Maximum total variable-length payload bytes (game text, content keys,
 /// relation tables, and on-demand answers) stored in a single [`Publication`].
-pub const MAX_PUBLICATION_VARIABLE_BYTES: usize = 4 * 1024 * 1024;
+/// Allow a maximum-length culture on every province plus room for player and demand data.
+pub const MAX_PUBLICATION_VARIABLE_BYTES: usize = MAX_PUBLISHED_PROVINCES * MAX_CONTENT_KEY_BYTES + 2 * 1024 * 1024;
 
 // Compile-time guarantee that even when all tracked tickets hold permanent
 // terminal receipt reservations, enough free output event slots remain to
@@ -462,7 +467,7 @@ pub struct ProvinceId(u32);
 
 impl ProvinceId {
     pub const fn new(raw: u32) -> Option<Self> {
-        if raw == 0 {
+        if raw == 0 || raw > MAX_PUBLISHED_PROVINCES as u32 {
             None
         } else {
             Some(Self(raw))
@@ -488,34 +493,6 @@ impl QuestionId {
     }
 }
 
-/// Bitmask of province state attributes published in [`ProvinceSummary`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ProvinceStateFlags(u8);
-
-impl ProvinceStateFlags {
-    pub const fn from_bits(bits: u8) -> Self {
-        Self(bits)
-    }
-
-    pub const fn bits(self) -> u8 {
-        self.0
-    }
-}
-
-/// Bitmask of bilateral diplomatic relations published in [`CountryRelationEntry`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RelationFlags(u32);
-
-impl RelationFlags {
-    pub const fn from_bits(bits: u32) -> Self {
-        Self(bits)
-    }
-
-    pub const fn bits(self) -> u32 {
-        self.0
-    }
-}
-
 /// Bitmask of simulation-invalidated interface domains in [`WritebackKind::DirtyFlags`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DirtyDomainFlags(u64);
@@ -532,13 +509,13 @@ impl DirtyDomainFlags {
 
 /// A validated name preserving the exact game text used for lookup.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ContentKey(ScriptedControlName);
+pub struct ContentKey(Arc<ScriptedControlName>);
 impl ContentKey {
     pub fn from_bytes(bytes: impl AsRef<[u8]>) -> Result<Self, ScriptedNameError> {
-        ScriptedControlName::try_from_bytes(bytes).map(Self)
+        ScriptedControlName::try_from_bytes(bytes).map(Arc::new).map(Self)
     }
     pub fn new(key: impl AsRef<str>) -> Result<Self, ScriptedNameError> {
-        ScriptedControlName::try_from_str(key.as_ref()).map(Self)
+        ScriptedControlName::try_from_str(key.as_ref()).map(Arc::new).map(Self)
     }
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
@@ -550,18 +527,18 @@ impl ContentKey {
         self.0.is_empty()
     }
     pub fn to_scripted_name(&self) -> ScriptedControlName {
-        self.0.clone()
+        self.0.as_ref().clone()
     }
 }
 impl From<ContentKey> for ScriptedControlName {
     fn from(key: ContentKey) -> Self {
-        key.0
+        Arc::unwrap_or_clone(key.0)
     }
 }
 impl TryFrom<ScriptedControlName> for ContentKey {
     type Error = ScriptedNameError;
     fn try_from(name: ScriptedControlName) -> Result<Self, Self::Error> {
-        name.checked().map(Self)
+        name.checked().map(Arc::new).map(Self)
     }
 }
 impl AsRef<[u8]> for ContentKey {
@@ -648,6 +625,7 @@ impl WarTaxesSnapshot {
 pub struct PublishedPlayerState {
     pub session_sender: Tag,
     pub actor_country: Option<Tag>,
+    pub topbar: Option<PublishedTopbar>,
     pub war_taxes: Option<WarTaxesSnapshot>,
     pub economy_sliders: EconomySliders,
 }
@@ -690,22 +668,18 @@ impl PublishedCountries {
     }
 
     pub fn find_by_tag(&self, tag: Tag) -> Option<&CountrySummary> {
-        self.summaries.iter().find(|c| c.tag == tag)
+        let index = self.summaries.binary_search_by_key(&tag.index(), |c| c.tag.index()).ok()?;
+        self.summaries.get(index).filter(|c| c.tag == tag)
+    }
+
+    pub fn contains_tag(&self, tag: Tag) -> bool {
+        self.find_by_tag(tag).is_some()
     }
 
     pub fn clear(&mut self) {
         self.summaries.clear();
         self.active_order.clear();
     }
-}
-
-/// Fog-of-war visibility of a province for the current [`Viewer`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ProvinceVisibility {
-    #[default]
-    TerraIncognita,
-    Fogged,
-    Visible,
 }
 
 /// Small shared summary of one province published in full.
@@ -766,7 +740,7 @@ pub struct TargetRelationsSnapshot {
 
 impl TargetRelationsSnapshot {
     pub fn variable_bytes(&self) -> usize {
-        self.entries.len().saturating_mul(std::mem::size_of::<CountryRelationEntry>())
+        self.entries.capacity().saturating_mul(std::mem::size_of::<CountryRelationEntry>())
     }
 }
 
@@ -1017,6 +991,16 @@ pub struct DemandKey {
 }
 
 impl DemandKey {
+    /// Only retain the validated elements, never a caller's spare allocation.
+    pub(super) fn compact(mut self) -> Self {
+        if let PureOperation::CustomGuiWindow { spec } = &mut self.operation {
+            if spec.has_spare_capacity() {
+                *spec = Arc::new(spec.as_ref().clone());
+            }
+        }
+        self
+    }
+
     pub(super) fn validate_spec(&self) -> Result<(), DemandWriteError> {
         if let PureOperation::CustomGuiWindow { spec } = &self.operation {
             if !matches!(self.scope, DemandScope::HostWindow { .. }) {
@@ -1109,6 +1093,7 @@ pub enum DemandUnavailable {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DemandWriteError {
+    WorldRead,
     Capacity(CapacityError),
     KindMismatch,
     InvalidCustomGuiTree,
@@ -1191,17 +1176,25 @@ impl Publication {
         }
     }
 
-    /// Resets values for the next publication while retaining the slot's
-    /// allocated `Vec` capacities.
-    pub(crate) fn reset_for_build(&mut self, root: PublicationRoot, sequence: PublicationSeq) {
-        self.root = root;
-        self.sequence = sequence;
-        self.time = PublishedTime::default();
+    /// Release nested payloads as soon as the slot is free. Keep room for
+    /// ordinary captures, without pinning an overhaul or demand burst.
+    pub(crate) fn recycle(&mut self) {
         self.player = PublishedPlayerState::default();
         self.countries.clear();
         self.provinces.clear();
         self.demands.clear();
+        self.countries.summaries.shrink_to(2048);
+        self.countries.active_order.shrink_to(2048);
+        self.provinces.provinces.shrink_to(RETAINED_PROVINCES);
+        self.demands.shrink_to(32);
         self.variable_bytes = 0;
+    }
+
+    pub(crate) fn reset_for_build(&mut self, root: PublicationRoot, sequence: PublicationSeq) {
+        self.root = root;
+        self.sequence = sequence;
+        self.time = PublishedTime::default();
+        self.recycle();
     }
 
     pub(crate) fn set_root_revision(&mut self, revision: Revision) {
@@ -1295,7 +1288,11 @@ impl<'a> PublicationBuilder<'a> {
             }
             self.target.countries.summaries.push(summary);
         }
-        self.target.countries.active_order.clear();
+        let countries = &mut self.target.countries;
+        if !countries.summaries.is_sorted_by_key(|c| c.tag.index()) {
+            countries.summaries.sort_unstable_by_key(|c| c.tag.index());
+        }
+        countries.active_order.clear();
         for tag in active_order {
             if self.target.countries.active_order.len() >= MAX_PUBLISHED_COUNTRIES {
                 self.target.countries.summaries.clear();
@@ -1314,6 +1311,12 @@ impl<'a> PublicationBuilder<'a> {
         self.target.variable_bytes = self.target.variable_bytes.saturating_sub(old_bytes);
         self.target.provinces.provinces.clear();
 
+        // The live iterator filters the native array. Its upper bound avoids
+        // geometric growth without reserving an overhaul map for every save.
+        let provinces = provinces.into_iter();
+        if let Some(count) = provinces.size_hint().1 {
+            self.target.provinces.provinces.reserve_exact(count.min(MAX_PUBLISHED_PROVINCES));
+        }
         let mut added_bytes = 0usize;
         for province in provinces {
             if self.target.provinces.provinces.len() >= MAX_PUBLISHED_PROVINCES {
@@ -1328,7 +1331,10 @@ impl<'a> PublicationBuilder<'a> {
             }
             self.target.provinces.provinces.push(province);
         }
-        self.target.provinces.provinces.sort_by_key(|p| p.id);
+        let entries = &mut self.target.provinces.provinces;
+        if !entries.is_sorted_by_key(|p| p.id) {
+            entries.sort_unstable_by_key(|p| p.id);
+        }
         self.target.variable_bytes = self.target.variable_bytes.saturating_add(added_bytes);
         Ok(())
     }
@@ -1358,7 +1364,7 @@ impl<'a> PublicationBuilder<'a> {
                     return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated }.into());
                 }
                 self.target.variable_bytes = updated;
-                self.target.demands[idx] = CapturedDemand { key, intent, binding, value };
+                self.target.demands[idx] = CapturedDemand { key: key.compact(), intent, binding, value };
                 Ok(())
             }
             Err(idx) => {
@@ -1370,7 +1376,7 @@ impl<'a> PublicationBuilder<'a> {
                     return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated }.into());
                 }
                 self.target.variable_bytes = updated;
-                self.target.demands.insert(idx, CapturedDemand { key, intent, binding, value });
+                self.target.demands.insert(idx, CapturedDemand { key: key.compact(), intent, binding, value });
                 Ok(())
             }
         }
@@ -1730,4 +1736,30 @@ pub enum PublicationEvent {
     Receipt(CommandReceipt),
     Writeback(SimulationWriteback),
     HoverResolved(Box<ResolvedHoverEvent>),
+}
+
+#[cfg(test)]
+mod recycling_tests {
+    use super::*;
+
+    #[test]
+    fn recycling_releases_burst_storage_before_the_next_checkout() {
+        let root = PublicationRoot {
+            session: SessionId::FIRST,
+            incarnation: WorldIncarnation::new(1),
+            viewer: Viewer::Player(Tag(0)),
+            viewer_serial: ViewerSerial::new(1),
+            revision: Revision::new(1),
+        };
+        let mut data = Publication::new_placeholder(root, PublicationSeq::new(1));
+        data.countries.summaries.reserve(MAX_PUBLISHED_COUNTRIES);
+        data.countries.active_order.reserve(MAX_PUBLISHED_COUNTRIES);
+        data.provinces.provinces.reserve(MAX_PUBLISHED_PROVINCES);
+        data.demands.reserve(MAX_DEMAND_ENTRIES);
+        data.recycle();
+        assert!(data.countries.summaries.capacity() <= 2048);
+        assert!(data.countries.active_order.capacity() <= 2048);
+        assert!(data.provinces.provinces.capacity() <= RETAINED_PROVINCES);
+        assert!(data.demands.capacity() <= 32);
+    }
 }

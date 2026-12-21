@@ -135,7 +135,7 @@ pub fn recall(Session { m, ctx, commands, .. }: Session, args::Recall { province
 
 /// The player's missionaries and how many of them the game sends by itself.
 pub fn automatic(Session { m, ctx, .. }: Session) -> GResult<AutomaticMissionaries> {
-    let missionaries = envoys::count(m, ctx.country.addr(), Kind::Missionary)?.total;
+    let missionaries = envoys::count(m, ctx.country, Kind::Missionary)?.total;
     let automatic = ctx.country.read_at::<i32>(m, AUTOMATIC)?.max(0) as u32;
     let choice = |can: bool| if can { Choice::can(Vec::new()) } else { Choice::cannot(Vec::new(), Vec::new()) };
     Ok(AutomaticMissionaries { missionaries, automatic, raise: choice(automatic < missionaries), lower: choice(automatic > 0) })

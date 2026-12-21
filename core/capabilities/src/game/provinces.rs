@@ -248,7 +248,7 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
     let constructions = constructions(m, ctx, prov)?;
     let missionary = constructions.iter().any(|c| c.kind == "missionary_construction");
     let colony = prov.colony_size(m)?;
-    let (tax, production, manpower) = super::geography::development_parts(m, address)?;
+    let dev = super::geography::development_parts(m, address)?;
     let cores = prov.cores().read(m, MOST_KINDS)?.into_iter().map(|t| country_tag(m, ctx, t)).collect::<GResult<_>>()?;
     let claims = prov.claims().read(m, MOST_KINDS)?.into_iter().filter(|t| t.0 != 0).map(|t| country_tag(m, ctx, t)).collect::<GResult<_>>()?;
     Ok(ProvinceSnapshot {
@@ -256,7 +256,7 @@ fn snapshot(m: &Memory, ctx: &World, address: usize, eyes: Eyes) -> GResult<Prov
         name: geometry.name().key(m)?,
         owner: letters(owner),
         controller: letters(controller),
-        development: Development { tax: thousandths(tax), production: thousandths(production), manpower: thousandths(manpower) },
+        development: Development { tax: thousandths(dev.tax), production: thousandths(dev.production), manpower: thousandths(dev.manpower) },
         terrain: terrain_of(m, geometry)?,
         fort: Fort { level: if mothballed { prov.fort_level_mothballed(m)? } else { prov.fort_level(m)? }, mothballed },
         buildings: buildings(m, prov)?,

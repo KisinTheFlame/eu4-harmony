@@ -11,6 +11,7 @@ pub mod action;
 pub mod commands;
 pub mod conditions;
 pub mod content;
+pub mod domain;
 pub mod economy;
 pub mod envoys;
 pub mod flags;
@@ -74,6 +75,8 @@ pub fn unbulleted(line: &str) -> &str {
     line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '－' | '•' | '·'))
 }
 
+pub const MAX_COUNTRY_TAG_SLOTS: usize = 32_767;
+
 /// Every country's tag, by tag index; empty slots and invalid tags are skipped.
 pub fn countries(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Tag>> {
     let Some(manager) = CountryManager::current(m)? else {
@@ -83,7 +86,7 @@ pub fn countries(m: &Memory, ctx: &impl InWorld) -> GResult<Vec<Tag>> {
         return Err("country array moved".to_string().into());
     }
     let count = manager.count(m)?;
-    if !(0..=32767).contains(&count) {
+    if count as usize > MAX_COUNTRY_TAG_SLOTS {
         return Err("country array bound".to_string().into());
     }
     let mut out = Vec::with_capacity(count as usize);
@@ -350,7 +353,7 @@ pub fn province_array(m: &Memory, world: NativeWorld) -> GResult<ProvinceArray> 
     let the_map = m.ptr(m.at(globals::MAP))?;
     let first = m.ptr(the_map + Map::PROVINCES)?;
     let end = m.ptr(the_map + Map::PROVINCES + 8)?;
-    let count = containers::span(first, end, Province::SIZE, MAX_PROVINCES)?;
+    let count = containers::span(first, end, Province::SIZE, MAX_PROVINCE_SLOTS)?;
     if count == 0 || world.provinces(m)? != first {
         return Err("world and map province arrays differ".to_string().into());
     }
@@ -386,6 +389,8 @@ pub fn provinces_owned_by(m: &Memory, world: NativeWorld, owner: Tag) -> GResult
 }
 
 pub const MAX_PROVINCES: usize = 50_000;
+// Native IDs are one-based. Slot zero is not a publishable province.
+const MAX_PROVINCE_SLOTS: usize = MAX_PROVINCES + 1;
 pub const MAX_UNITS: usize = 100_000;
 
 /// Dependency points owned by the shared game-world primitives.
@@ -402,6 +407,7 @@ pub fn points() -> Vec<Point> {
     points.extend(power::points());
     points.extend(modifiers::points());
     points.extend(envoys::points());
+    points.extend(domain::points());
     points.extend(scripted_gui::points());
     points
 }

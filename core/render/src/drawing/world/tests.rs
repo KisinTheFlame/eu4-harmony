@@ -374,6 +374,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
     world
         .publish_initial(Revision::new(10), |b| {
             b.set_player(PublishedPlayerState {
+                topbar: None,
                 session_sender: OBSERVE_SENDER,
                 actor_country: Some(HAB),
                 war_taxes: Some(sample_war_taxes(HAB, false)),
@@ -963,6 +964,21 @@ fn hover_root_pinning_blocks_eviction_by_later_days_until_both_consumed_or_inval
         "no rootless or obsolete hover text may remain in event queue"
     );
     let _ = remaining_events.acknowledge();
+}
+
+#[test]
+fn initial_read_failure_schedules_a_retry_without_a_day_or_demand() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let revision = Revision::new(1);
+    assert_eq!(world.publish_initial(revision, |_| Err(DemandWriteError::WorldRead)), Err(PublishError::InvalidDemand(DemandWriteError::WorldRead)));
+    assert_eq!(world.lock().ring.dirty_revision(), Some(revision));
+    let retry = world.receive_simulation().unwrap();
+    let SimulationWork::PureDemand(task) = retry.work else { panic!("expected publication retry") };
+    assert_eq!(task.build.root().revision, revision);
+    world.complete_simulation(retry.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    assert_eq!(world.acquire().unwrap().root().revision, revision);
+    assert_eq!(world.lock().ring.dirty_revision(), None);
 }
 
 #[test]
@@ -2904,6 +2920,31 @@ fn initial_population_blocks_reset_and_releases_its_slot_on_unwind() {
 }
 
 #[test]
+fn province_ids_are_bounded_at_construction() {
+    assert_eq!(ProvinceId::new(0), None);
+    assert_eq!(ProvinceId::new(50_000).map(ProvinceId::get), Some(50_000));
+    assert_eq!(ProvinceId::new(50_001), None);
+    assert_eq!(ProvinceId::new(u32::MAX), None);
+}
+
+#[test]
+fn admitted_window_demands_release_nested_spare_capacity() {
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let mut buttons = Vec::with_capacity(MAX_SCRIPTED_GUI_CONTROLS * 10);
+    buttons.push("one".into());
+    let child = ScriptedChildWindowSpec { name: "child".into(), is_scripted: false, subtree: ScriptedWindowTreeSpec { buttons, ..Default::default() } };
+    let original = Arc::new(ScriptedWindowTreeSpec { children: vec![child], ..Default::default() });
+    let scope = DemandScope::HostWindow { host_window: ContentKey::new("host").unwrap(), scope: ScriptedHostScope::player(FRA) };
+    let key = DemandKey::new(scope, PureOperation::CustomGuiWindow { spec: original.clone() });
+    world.request(DemandRequest::replace_all(IntentSerial::new(1), world.next_binding_lifetime(), [key])).unwrap();
+    let snapshot = world.lock().demands.snapshot_queries();
+    let PureOperation::CustomGuiWindow { spec } = &snapshot.queries[0].key.operation else { panic!("missing window") };
+    assert_eq!(spec, &original);
+    assert_eq!(spec.children[0].subtree.buttons.capacity(), 1);
+}
+
+#[test]
 fn demand_writes_check_operation_tree_limits_and_skipped_subtrees() {
     let world = Executor::new();
     world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
@@ -3130,7 +3171,6 @@ fn published_tree_charges_names_and_visible_text_but_no_bytes_for_shield_values(
     eval.icons[0].name = "icon".into();
     let host = ScriptedHostScope::province(FRA, ScriptedProvince::some(0));
     assert!(host.has_province());
-    assert!(ProvinceId::new(0).is_none());
     let key = DemandKey::new(
         DemandScope::HostWindow { host_window: ContentKey::new("host").unwrap(), scope: host },
         PureOperation::CustomGuiWindow { spec: Arc::new(spec) },
@@ -3343,4 +3383,74 @@ fn a_viewer_change_between_frames_does_not_consume_the_session_completion() {
     });
     assert_eq!(world.active_normal_lease_id(), None);
     assert!(matches!(world.acquire_normal(), ExplicitAccess::Normal { completion: Some(SESSION), .. }));
+}
+
+#[test]
+fn full_country_index_and_province_domain_survive_relation_capacity_errors() {
+    use crate::drawing::publication::{CountryRelationEntry, RelationFlags, MAX_PUBLISHED_COUNTRIES};
+    let world = Executor::new();
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let binding = world.next_binding_lifetime();
+    world
+        .publish_initial(Revision::new(1), |builder| {
+            let culture = ContentKey::from_bytes([b'x'; MAX_CONTENT_KEY_BYTES]).unwrap();
+            builder.fill_provinces((1..=50_000).rev().map(|id| ProvinceSummary {
+                id: ProvinceId::new(id).unwrap(),
+                owner: Some(FRA),
+                controller: Some(HAB),
+                base_tax_milli: 1000,
+                base_manpower_milli: 0,
+                base_production_milli: 0,
+                culture: culture.clone(),
+                state_flags: ProvinceStateFlags::from_bits(ProvinceStateFlags::OCCUPIED),
+                visibility: ProvinceVisibility::Fogged,
+            }))?;
+            let tags = (0..MAX_PUBLISHED_COUNTRIES).map(|i| Tag(0x0100_0000_0041_5246 + ((i as u64) << 32)));
+            builder.fill_countries(
+                tags.clone().rev().map(|tag| CountrySummary {
+                    tag,
+                    overlord: None,
+                    capital: None,
+                    owned_provinces: 0,
+                    prestige_milli: 0,
+                    treasury_milli: 0,
+                    adm_power: 0,
+                    dip_power: 0,
+                    mil_power: 0,
+                    war_taxes_raised: false,
+                }),
+                tags.rev(),
+            )?;
+            let mut exceeded = false;
+            for i in 0..MAX_DEMAND_ENTRIES {
+                let target = Tag(FRA.0 + ((i as u64) << 32));
+                let entries =
+                    vec![
+                        CountryRelationEntry { other: TUR, opinion_of_other: -150, other_opinion_of_target: 99, relation_flags: RelationFlags::default() };
+                        MAX_PUBLISHED_COUNTRIES
+                    ];
+                let result = builder.insert_demand(
+                    DemandKey::new(DemandScope::Viewer, PureOperation::Relations { target }),
+                    IntentSerial::new(1),
+                    binding,
+                    ResolvedDemand::Relations(TargetRelationsSnapshot { target, entries }),
+                );
+                if matches!(result, Err(DemandWriteError::Capacity(_))) {
+                    exceeded = true;
+                    break;
+                }
+                result?;
+            }
+            assert!(exceeded);
+            Ok(())
+        })
+        .unwrap();
+    let lease = world.acquire().unwrap();
+    assert_eq!(lease.countries().summaries().len(), MAX_PUBLISHED_COUNTRIES);
+    let last = Tag(0x0100_7ffe_0041_5246);
+    assert_eq!(lease.countries().active_order()[0], last);
+    assert!(lease.countries().contains_tag(last));
+    assert!(!lease.countries().contains_tag(Tag(last.0 + 1)));
+    assert_eq!(lease.provinces().entries().len(), 50_000);
+    assert_eq!(lease.provinces().get(ProvinceId::new(50_000).unwrap()).unwrap().controller, Some(HAB));
 }

@@ -295,6 +295,14 @@ impl From<ScriptedTreeError> for Fail {
 }
 
 impl ScriptedWindowTreeSpec {
+    pub fn has_spare_capacity(&self) -> bool {
+        self.buttons.capacity() > self.buttons.len()
+            || self.text_boxes.capacity() > self.text_boxes.len()
+            || self.icons.capacity() > self.icons.len()
+            || self.children.capacity() > self.children.len()
+            || self.children.iter().any(|child| child.subtree.has_spare_capacity())
+    }
+
     /// Count controls and child windows before allocating results or calling the game.
     pub fn validate_bounds(&self) -> GResult<usize> {
         Ok(self.checked_bounds()?)
