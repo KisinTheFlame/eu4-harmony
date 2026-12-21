@@ -18,7 +18,7 @@
 //!   effect; it marks only its display output obsolete and removes any unread
 //!   display result from the event queue.
 
-use super::types::{
+use super::{
     BindingEpoch, BindingLifetime, CommandReceipt, GameSpeedStep, HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedCommand,
     OrderedInput, PublicationEvent, PublicationRoot, ReceiptTransition, ResolvedHoverEvent, Revision, SubmitRefusal, Ticket, TicketDelivery, TicketOutcome,
     TicketStatus, WindowHoldId, WorldContext, MAX_EXTRA_EVENTS_PER_INPUT, MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS,

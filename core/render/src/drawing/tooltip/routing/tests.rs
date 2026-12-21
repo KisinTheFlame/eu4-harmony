@@ -56,7 +56,7 @@ fn disabled_button() -> Object {
     Object::new(0x2a0).points_to(0, vtable).string(8, "preview").u8(GuiElement::VISIBLE, 1).u8(0x289, 1)
 }
 
-fn project(build: &mut CheckedOutBuild, demands: Vec<DemandQuery>) {
+fn project(build: &mut CheckedOutBuild, demands: Vec<DemandKey>) {
     for query in demands {
         let eval = ScriptedWindowTreeEval {
             buttons: vec![NamedButtonEval {
@@ -65,7 +65,7 @@ fn project(build: &mut CheckedOutBuild, demands: Vec<DemandQuery>) {
             }],
             ..Default::default()
         };
-        build.builder().insert_demand(query.key, query.intent, query.binding, ResolvedDemand::CustomGuiWindow(eval)).unwrap();
+        build.builder().insert_demand(query, ResolvedDemand::CustomGuiWindow(eval)).unwrap();
     }
 }
 

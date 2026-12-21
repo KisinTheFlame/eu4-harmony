@@ -776,9 +776,9 @@ fn demand_rebinds_across_scope_and_context_and_only_a_matching_lease_projects() 
     let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected a pure demand") };
     assert_eq!(task.queries.len(), 1);
     let query = task.queries.remove(0);
-    assert!(matches!(query.key.scope, crate::drawing::publication::DemandScope::HostWindow { scope: s, .. } if s == scope));
+    assert!(matches!(query.scope, crate::drawing::publication::DemandScope::HostWindow { scope: s, .. } if s == scope));
     let tree = ScriptedWindowTreeEval { buttons: vec![named_button("btn_a", frame(-7, true))], ..Default::default() };
-    task.build.builder().insert_demand(query.key, query.intent, query.binding, ResolvedDemand::CustomGuiWindow(tree)).unwrap();
+    task.build.builder().insert_demand(query, ResolvedDemand::CustomGuiWindow(tree)).unwrap();
     bus.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
     demand::refresh(&m, host, scope);
     assert!(take_log().is_empty());
@@ -793,7 +793,7 @@ fn demand_rebinds_across_scope_and_context_and_only_a_matching_lease_projects() 
     assert!(take_log().contains(&format!("frame:{:#x}:-7", button.at())));
     assert_eq!(scripted_window_replacements(), before + 1);
     let bound = bound_scripted_control(element).unwrap();
-    assert_eq!(bound.lifetime, query.binding);
+    assert!(!bound.lifetime.is_none());
     let payload = scope.click_payload("btn_a");
     assert_eq!(payload.province.id(), Some(0));
     assert!(!payload.target_country.valid());
@@ -809,7 +809,7 @@ fn demand_rebinds_across_scope_and_context_and_only_a_matching_lease_projects() 
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered input") };
     assert_eq!(task.inputs.len(), 1);
-    assert_eq!(task.inputs[0].payload, InputPayload::Command { binding: query.binding, command: OrderedCommand::CustomButton(payload) });
+    assert_eq!(task.inputs[0].payload, InputPayload::Command { binding: bound.lifetime, command: OrderedCommand::CustomButton(payload) });
     bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, ..Default::default() });
 
     scripted_control_destroyed(element);

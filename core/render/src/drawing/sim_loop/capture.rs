@@ -1,0 +1,414 @@
+//! Build owned domain values and evaluate each requested key once.
+use super::*;
+fn hover_result(value: scripted_gui::ScriptedHoverResult) -> Option<HoverRouteOutcome> {
+    value.handled.then(|| HoverRouteOutcome::Resolved(HoverContent::with_flags(value.main, value.delayed, value.flags)))
+}
+
+pub(super) fn evaluate_hover_route(m: &Memory, ctx: &game::World, scope: &DemandScope, route: HoverRoute, hit: &HoverHitTarget) -> HoverRouteOutcome {
+    use HoverRouteOutcome::{TerminatedClaimedEmpty, Unhandled};
+    let player = ScriptedHostScope::player(ctx.player.seen_as());
+    let host = match *scope {
+        DemandScope::HostWindow { scope, .. } => scope,
+        DemandScope::Country { root, from } => ScriptedHostScope::target_country(from, root),
+        DemandScope::Province { province, from } => ScriptedHostScope::province(from, ScriptedProvince::some(province.get())),
+        DemandScope::Viewer => player,
+    };
+    let control = match hit {
+        HoverHitTarget::ScriptedControl(control) | HoverHitTarget::MissionEntry { scripted_fallback: Some(control), .. } => control,
+        HoverHitTarget::MissionEntry { scripted_fallback: None, .. } => return TerminatedClaimedEmpty,
+    };
+    let name = control.name.as_bytes();
+    let window = |scope| {
+        let kind = match control.kind {
+            CustomControlKind::Button | CustomControlKind::Shield => ScriptedControlKind::Button,
+            CustomControlKind::TextBox => ScriptedControlKind::TextBox,
+            CustomControlKind::Icon => ScriptedControlKind::Icon,
+            CustomControlKind::Window => return None,
+        };
+        scripted_gui::evaluate_scripted_hover(m, scope, kind, name).ok().and_then(hover_result)
+    };
+    let fallback = || {
+        if name.is_empty() {
+            return None;
+        }
+        scripted_gui::evaluate_scripted_hover_by_name(m, player, name).ok().and_then(hover_result)
+    };
+    match route {
+        HoverRoute::MissionsCountryView | HoverRoute::CountryView | HoverRoute::ClaimedHostWindow => window(host).unwrap_or(TerminatedClaimedEmpty),
+        HoverRoute::StateWindow => {
+            if host.has_province() {
+                if let Some(content) = window(host) {
+                    return content;
+                }
+            }
+            window(ScriptedHostScope::player(host.from)).unwrap_or(TerminatedClaimedEmpty)
+        }
+        HoverRoute::WindowWithPlayerFallback => window(host).or_else(|| if host.has_province() { None } else { fallback() }).unwrap_or(Unhandled),
+        HoverRoute::PlayerFallbackOnly => fallback().unwrap_or(Unhandled),
+    }
+}
+
+pub(super) fn sliders(m: &Memory, ctx: &game::World) -> Option<EconomySliders> {
+    let c = game::country(m, ctx, ctx.player.seen_as()).ok()?;
+    let maint = MaintenanceSettings::of_country(m, c).ok()?;
+    Some(EconomySliders {
+        colonies: maint.colonies,
+        missionaries: maint.missionaries,
+        armies: maint.armies,
+        fleets: maint.fleets,
+        corruption: Permille::new(m.i32(c.addr() + COUNTRY_CORRUPTION_SPENDING).ok()?),
+    })
+}
+
+pub(in crate::drawing) fn populate_build(
+    build: &mut CheckedOutBuild,
+    populate: impl FnOnce(&mut PublicationBuilder<'_>) -> Result<(), DemandWriteError>,
+) -> Result<(), DemandWriteError> {
+    #[cfg(feature = "dev")]
+    let started = Instant::now();
+    populate(&mut build.builder())?;
+    #[cfg(feature = "dev")]
+    CAPTURES.record(started.elapsed(), build.buffer.variable_bytes());
+    Ok(())
+}
+
+#[derive(Default)]
+struct Cultures {
+    keys: HashMap<Option<domain::CultureId>, ContentKey>,
+}
+
+impl Cultures {
+    fn key(&mut self, m: &Memory, p: game::Province) -> game::GResult<ContentKey> {
+        use std::collections::hash_map::Entry;
+        let token = domain::culture_token(m, p)?;
+        let key = match self.keys.entry(token) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(match token {
+                Some(id) => ContentKey::from_bytes(commands::culture_bytes(m, id).ok_or_else(|| "unknown culture".to_string())?)?,
+                None => ContentKey::default(),
+            }),
+        };
+        Ok(key.clone())
+    }
+}
+
+fn province_summary(
+    cultures: &mut Cultures,
+    m: &Memory,
+    ctx: &game::World,
+    actor: Option<Tag>,
+    p: game::Province,
+    id: ProvinceId,
+) -> game::GResult<ProvinceSummary> {
+    let owner = Some(p.owner(m)?).filter(|t| t.valid());
+    let controller = Some(p.controller(m)?).filter(|t| t.valid());
+    let capital = match owner {
+        Some(t) => game::country(m, ctx, t)?.capital(m)? == Some(p),
+        None => false,
+    };
+    let occupied = owner.is_some() && controller.is_some() && owner != controller;
+    let dev = domain::development(m, p)?;
+    Ok(ProvinceSummary {
+        id,
+        owner,
+        controller,
+        base_tax_milli: dev.tax,
+        base_production_milli: dev.production,
+        base_manpower_milli: dev.manpower,
+        culture: cultures.key(m, p)?,
+        state_flags: ProvinceStateFlags::read(m, p, actor, capital, occupied)?,
+        visibility: domain::visibility(m, p, actor)?,
+    })
+}
+
+pub(super) fn relations(m: &Memory, ctx: &game::World, active: &[Tag], provinces: game::ProvinceArray, target: Tag) -> game::GResult<TargetRelationsSnapshot> {
+    let c = game::country(m, ctx, target)?;
+    let relations = domain::Relations::read(m, c)?;
+    let viewer = Viewer::from_player(ctx.player).acting_country();
+    let mut entries = Vec::new();
+    for &other in active {
+        if other == target || !other.normal() {
+            continue;
+        }
+        let country = game::country(m, ctx, other)?;
+        let count = country.owned_count(m)? as usize;
+        if count > provinces.count {
+            return Err("owned province bound".to_string().into());
+        }
+        if count == 0 {
+            continue;
+        }
+        if let Some(viewer) = viewer {
+            let owned = country.owned(m)?;
+            let mut known = false;
+            for i in 0..count {
+                let id = m.i32(owned + 4 * i)? as usize;
+                if let Some(p) = provinces.get(id) {
+                    if domain::discovered(m, p, viewer)? {
+                        known = true;
+                        break;
+                    }
+                }
+            }
+            if !known {
+                continue;
+            }
+        }
+        entries.push(CountryRelationEntry {
+            other,
+            opinion_of_other: domain::opinion(m, c, other)?,
+            other_opinion_of_target: domain::opinion(m, country, target)?,
+            relation_flags: relations.flags(other, country.overlord(m)?),
+        });
+    }
+    entries.shrink_to_fit();
+    Ok(TargetRelationsSnapshot { target, entries })
+}
+
+fn country_summary(m: &Memory, ctx: &game::World, tag: Tag) -> game::GResult<CountrySummary> {
+    let c = game::country(m, ctx, tag)?;
+    Ok(CountrySummary {
+        tag,
+        overlord: Some(c.overlord(m)?).filter(|t| t.valid()),
+        capital: c.capital(m)?.map(|p| p.id(m)).transpose()?.and_then(|id| u32::try_from(id).ok()).and_then(ProvinceId::new),
+        owned_provinces: c.owned_count(m)?.max(0) as u32,
+        prestige_milli: c.prestige(m)?,
+        treasury_milli: i64::from(c.treasury(m)?),
+        adm_power: c.power(m)?,
+        dip_power: c.power_dip(m)?,
+        mil_power: c.power_mil(m)?,
+        war_taxes_raised: c.war_taxes(m)?,
+    })
+}
+
+pub(super) fn active_countries(m: &Memory, world: World) -> game::GResult<Vec<Tag>> {
+    let base = world.countries(m)?;
+    let count = world.countries_count(m)? as usize;
+    if count > game::MAX_COUNTRY_TAG_SLOTS || (count != 0 && base == 0) {
+        return Err("invalid active country array".to_string().into());
+    }
+    let mut active = Vec::with_capacity(count);
+    for i in 0..count {
+        if let Some(c) = Country::from_addr(m.ptr(base + i * 8)?) {
+            let tag = c.tag(m)?;
+            if tag.valid() {
+                active.push(tag);
+            }
+        }
+    }
+    Ok(active)
+}
+
+pub(super) fn province_slots(provinces: game::ProvinceArray) -> impl DoubleEndedIterator<Item = (ProvinceId, game::Province)> {
+    (1..provinces.count).filter_map(move |index| Some((ProvinceId::new(index as u32)?, provinces.get(index)?)))
+}
+
+pub(super) struct FormattedDate {
+    pub(super) root: PublicationRoot,
+    pub(super) date: SessionDate,
+    pub(super) text: GameText,
+}
+pub(super) static LAST_DATE: Mutex<Option<FormattedDate>> = Mutex::new(None);
+
+fn formatted_date(root: PublicationRoot, date: SessionDate, format: impl FnOnce() -> game::GResult<GameText>) -> game::GResult<GameText> {
+    if let Some(previous) = LAST_DATE.lock().unwrap().as_ref().filter(|v| v.root.same_context(&root) && v.date == date) {
+        return Ok(previous.text.clone());
+    }
+    let text = format()?;
+    *LAST_DATE.lock().unwrap() = Some(FormattedDate { root, date, text: text.clone() });
+    Ok(text)
+}
+
+pub(super) const DELAY: GameFunction<2> = GameFunction::at(0x834060);
+pub(super) const RESUME_LIMIT: usize = 0x233fc38;
+pub(super) const FASTER_LIMIT: usize = 0x233fbfc;
+pub(super) const SPEED_POLICY: GameFunction<1> = GameFunction::at(0x76ecd0);
+pub(super) const USE_POLICY: usize = 0x47c;
+
+pub(super) const TUTORIAL: usize = 0x1440;
+pub(super) const CHAPTER: usize = 0x60;
+pub(super) const CHAPTERS: usize = 0x30;
+pub(super) const CHAPTER_UNLOCK: usize = 0xf8;
+
+pub(super) fn can_unpause(m: &Memory, world: World) -> eu4_harmony_core_base::Result<bool> {
+    if world.date(m)? > m.i32(m.at(END_DATE))? && !world.play_on(m)? {
+        return Ok(false);
+    }
+    let observing = m.u8(world.addr() + World::PLAYER_KIND)? == World::OBSERVE && m.u8(world.addr() + World::IN_VIEW_VALID)? != 0;
+    if !observing && m.u8(world.addr() + World::PLAYER + 7)? == 0 && !world.observer_runs_time(m)? {
+        return Ok(false);
+    }
+    let Some(idler) = world.map_manager(m)? else { return Ok(false) };
+    let tutorial = m.ptr(idler.addr() + TUTORIAL)?;
+    if tutorial == 0 {
+        return Ok(true);
+    }
+    let Ok(index) = usize::try_from(m.i32(tutorial + CHAPTER)?) else { return Ok(true) };
+    let chapters = m.ptr(tutorial + CHAPTERS)?;
+    if chapters == 0 {
+        return Ok(false);
+    }
+    let chapter = m.ptr(chapters.checked_add(index * 8).ok_or("invalid tutorial chapter")?)?;
+    // 0x8107e5 encodes an absolute low address. The tutorial manager
+    // allocated at 0x82ae13 is only 0xe8 bytes. Keep a locked chapter paused.
+    Ok(chapter != 0 && m.ptr(chapter + CHAPTER_UNLOCK)? != 0)
+}
+
+pub(super) fn can_change_speed(m: &Memory, world: World, session: Session) -> eu4_harmony_core_base::Result<bool> {
+    Ok(session.world == world.addr() && (m.u8(session.session + USE_POLICY)? == 0 || SPEED_POLICY.call(m, [world.addr()])? as u8 != 0))
+}
+
+// Single-player sessions request the world policy through virtual slot +0x400.
+// Both peer delay checks use the same world revision as the speed frame.
+pub(super) fn speed_permissions(m: &Memory, world: World, session: Option<Session>) -> eu4_harmony_core_base::Result<SpeedPermissions> {
+    let delayed = |limit: usize| -> eu4_harmony_core_base::Result<bool> { Ok(DELAY.call(m, [m.u32(m.at(limit))? as usize, 0])? as u8 != 0) };
+    let unpause_allowed = can_unpause(m, world).unwrap_or(false);
+    let Some(session) = session else {
+        return Ok(SpeedPermissions { unpause_allowed, ..Default::default() });
+    };
+    Ok(SpeedPermissions {
+        unpause_allowed,
+        can_change: can_change_speed(m, world, session)?,
+        resume_blocked: delayed(RESUME_LIMIT)?,
+        faster_blocked: delayed(FASTER_LIMIT)?,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct NativeTime {
+    pub(super) speed: GameSpeedStep,
+    pub(super) pause: PauseSnapshot,
+    pub(super) permissions: SpeedPermissions,
+}
+
+pub(super) static LAST_NATIVE_TIME: Mutex<Option<(PublicationRoot, NativeTime)>> = Mutex::new(None);
+
+pub(super) fn native_time(m: &Memory, ctx: &game::World, session: Option<Session>) -> game::GResult<NativeTime> {
+    let state = game::pause_state_of(m, ctx)?;
+    // The executor adds its own holds only when publishing the result.
+    Ok(NativeTime {
+        speed: GameSpeedStep::new(ctx.world.speed(m).unwrap_or(0).clamp(0, 4) as u8),
+        pause: PauseSnapshot {
+            player_paused: m.u8(state + PauseState::PLAYER_PAUSED)? != 0,
+            native_window_holds: (native_window_bytes(m, state)? / 8) as u32,
+            ordered_window_holds: 0,
+        },
+        permissions: speed_permissions(m, ctx.world, session)?,
+    })
+}
+
+pub(super) fn native_time_changed(m: &Memory, root: PublicationRoot) -> bool {
+    let previous = *LAST_NATIVE_TIME.lock().unwrap();
+    let Some((_, time)) = previous.filter(|(old, _)| old.same_context(&root)) else { return false };
+    game::world_context_any(m).and_then(|ctx| native_time(m, &ctx, current_sp_session())).is_ok_and(|current| current != time)
+}
+
+pub(super) fn populate_publication(
+    m: &Memory,
+    ctx: &game::World,
+    session: Option<Session>,
+    builder: &mut PublicationBuilder<'_>,
+    queries: &[DemandKey],
+) -> Result<(), DemandWriteError> {
+    LAST_WORLD_STATE_SEQ.store(eu4_harmony_core_native::speed_up::world_state_seq(), Ordering::Release);
+    let time = native_time(m, ctx, session).map_err(|_| DemandWriteError::WorldRead)?;
+    let date = SessionDate::new(ctx.date);
+    builder.set_time(PublishedTime {
+        pause_settled_through: None,
+        speed_settled_through: None,
+        permissions: time.permissions,
+        date_text: formatted_date(builder.root(), date, || domain::date_text(m, ctx.date)).map_err(|_| DemandWriteError::WorldRead)?,
+        date,
+        speed: time.speed,
+        pause: time.pause,
+    })?;
+    let viewer = Viewer::from_player(ctx.player);
+    let session = session.and_then(|s| GameSession::from_addr(s.session));
+    let war_taxes = economy::evaluate_war_taxes(m, ctx, session).ok().map(|ev| WarTaxesSnapshot {
+        actor: ev.state.actor,
+        raised: ev.state.raised,
+        frame: ev.state.frame,
+        eligible: ev.state.eligible,
+        main_tooltip: ev.tooltip.main,
+        delayed_tooltip: ev.tooltip.delayed,
+    });
+    let tags = game::countries(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
+    let outliner = viewer.acting_country().and_then(|actor| {
+        domain::outliner::evaluate(m, ctx, actor, &crate::drawing::alerts::disabled())
+            .map(Box::new)
+            .map_err(|e| log_once!("drawing: outliner publication unavailable: {e:?}"))
+            .ok()
+    });
+    builder.set_panels(crate::drawing::alerts::evaluate(m, ctx.world, viewer.acting_country().is_some()), outliner)?;
+    builder.set_player(PublishedPlayerState {
+        map_units: units::capture(m, ctx, builder.root()).map_err(|_| DemandWriteError::WorldRead)?,
+        session_sender: viewer.sender_tag(),
+        actor_country: viewer.acting_country(),
+        topbar: viewer
+            .acting_country()
+            .map(|actor| domain::topbar(m, ctx, game::country(m, ctx, actor)?, &tags))
+            .transpose()
+            .map_err(|_| DemandWriteError::WorldRead)?,
+        war_taxes: war_taxes.clone(),
+        economy_sliders: sliders(m, ctx).unwrap_or_default(),
+    })?;
+    let active_order = active_countries(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;
+    let mut failed = false;
+    let summaries = tags.into_iter().map_while(|tag| country_summary(m, ctx, tag).map_err(|_| failed = true).ok());
+    builder.fill_countries(summaries, active_order.iter().copied())?;
+    if failed {
+        return Err(DemandWriteError::WorldRead);
+    }
+    let mut cultures = Cultures::default();
+    let provinces = game::province_array(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;
+    // Do not expose a partial domain if one native read fails.
+    let mut read_error = false;
+    builder.fill_provinces(province_slots(provinces).filter_map(|(id, p)| match p.id(m) {
+        Ok(raw) if raw as u32 == id.get() => match province_summary(&mut cultures, m, ctx, viewer.acting_country(), p, id) {
+            Ok(summary) => Some(summary),
+            Err(_) => {
+                read_error = true;
+                None
+            }
+        },
+        Ok(_) => None,
+        Err(_) => {
+            read_error = true;
+            None
+        }
+    }))?;
+    if read_error {
+        return Err(DemandWriteError::WorldRead);
+    }
+    for key in queries {
+        use ResolvedDemand::Unavailable;
+        let failed = Unavailable(DemandUnavailable::EvaluationFailed);
+        let resolved = match &key.operation {
+            PureOperation::WarTaxes => {
+                if war_taxes.is_some() {
+                    ResolvedDemand::WarTaxes(war_taxes.clone())
+                } else {
+                    failed
+                }
+            }
+            PureOperation::CustomGuiWindow { spec } => match key.scope {
+                DemandScope::HostWindow { scope, .. } => {
+                    scripted_gui::evaluate_window_tree(m, scope, spec).map(ResolvedDemand::CustomGuiWindow).unwrap_or(failed)
+                }
+                _ => Unavailable(DemandUnavailable::MissingTarget),
+            },
+            PureOperation::PureHover { route, hit, .. } => ResolvedDemand::PureHover(evaluate_hover_route(m, ctx, &key.scope, *route, hit)),
+            PureOperation::Relations { target } if target.normal() && active_order.contains(target) => {
+                relations(m, ctx, &active_order, provinces, *target).map(ResolvedDemand::Relations).unwrap_or(failed)
+            }
+            PureOperation::Relations { .. } => Unavailable(DemandUnavailable::MissingTarget),
+            PureOperation::Rule { .. } => Unavailable(DemandUnavailable::MissingDefinition),
+        };
+        match builder.insert_demand(key.clone(), resolved) {
+            Err(DemandWriteError::Capacity(_)) => builder.insert_demand(key.clone(), Unavailable(DemandUnavailable::BudgetExceeded))?,
+            other => other?,
+        }
+    }
+    *LAST_NATIVE_TIME.lock().unwrap() = Some((builder.root(), time));
+    Ok(())
+}

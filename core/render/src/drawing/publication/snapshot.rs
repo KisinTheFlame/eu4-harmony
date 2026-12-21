@@ -1,0 +1,548 @@
+use super::*;
+
+use eu4_harmony_core_world::Tag;
+/// Maximum number of country summaries in one [`Publication`].
+pub const MAX_PUBLISHED_COUNTRIES: usize = eu4_harmony_core_world::MAX_COUNTRY_TAG_SLOTS;
+
+/// Maximum number of province summaries in one [`Publication`].
+pub const MAX_PUBLISHED_PROVINCES: usize = eu4_harmony_core_world::MAX_PROVINCES;
+
+/// Keep an ordinary map across builds, releasing larger allocations on recycle.
+const RETAINED_PROVINCES: usize = 6_144;
+
+/// Maximum total variable-length payload bytes (game text, content keys,
+/// relation tables, and on-demand answers) stored in a single [`Publication`].
+/// Allow a maximum-length culture on every province plus room for player and demand data.
+pub const MAX_PUBLICATION_VARIABLE_BYTES: usize = MAX_PUBLISHED_PROVINCES * MAX_CONTENT_KEY_BYTES + 2 * 1024 * 1024;
+
+/// Encoded in-game calendar date value of a session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionDate(i32);
+
+impl SessionDate {
+    pub const fn new(raw: i32) -> Self {
+        Self(raw)
+    }
+
+    pub const fn raw(self) -> i32 {
+        self.0
+    }
+}
+
+/// Clamped game speed step (`0..=4`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GameSpeedStep(u8);
+
+impl GameSpeedStep {
+    pub const fn new(step: u8) -> Self {
+        Self(if step > 4 { 4 } else { step })
+    }
+
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// Distinct pause sources published with session time state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PauseSnapshot {
+    pub player_paused: bool,
+    pub native_window_holds: u32,
+    pub ordered_window_holds: u32,
+}
+
+impl PauseSnapshot {
+    pub const fn active_window_holds(self) -> u32 {
+        self.native_window_holds.saturating_add(self.ordered_window_holds)
+    }
+
+    pub const fn is_paused(self) -> bool {
+        self.player_paused || self.native_window_holds != 0 || self.ordered_window_holds != 0
+    }
+}
+
+/// Speed policy and peer delay checks for this publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeedPermissions {
+    pub unpause_allowed: bool,
+    pub can_change: bool,
+    pub resume_blocked: bool,
+    pub faster_blocked: bool,
+}
+
+impl Default for SpeedPermissions {
+    fn default() -> Self {
+        Self { unpause_allowed: true, can_change: true, resume_blocked: false, faster_blocked: false }
+    }
+}
+
+/// Published session time and pause state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishedTime {
+    pub pause_settled_through: Option<Ticket>,
+    pub speed_settled_through: Option<Ticket>,
+    pub permissions: SpeedPermissions,
+    pub date_text: GameText,
+    pub date: SessionDate,
+    pub speed: GameSpeedStep,
+    pub pause: PauseSnapshot,
+}
+
+/// Published war taxes state, signed button frame (`1 + i32::from(raised)`),
+/// eligibility, and both main and delayed formatted tooltip game strings for
+/// the current actor country (supporting observe mode's country in view).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarTaxesSnapshot {
+    pub actor: Tag,
+    pub raised: bool,
+    pub frame: SpriteFrame,
+    pub eligible: bool,
+    pub main_tooltip: GameText,
+    pub delayed_tooltip: GameText,
+}
+
+impl WarTaxesSnapshot {
+    pub fn variable_bytes(&self) -> usize {
+        self.main_tooltip.byte_len().saturating_add(self.delayed_tooltip.byte_len())
+    }
+}
+
+/// Published session sender, actor country, war taxes, and economy settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishedPlayerState {
+    pub session_sender: Tag,
+    pub actor_country: Option<Tag>,
+    pub topbar: Option<PublishedTopbar>,
+    pub map_units: Box<[super::PublishedMapUnit]>,
+    pub war_taxes: Option<WarTaxesSnapshot>,
+    pub economy_sliders: EconomySliders,
+}
+
+impl PublishedPlayerState {
+    pub fn variable_bytes(&self) -> usize {
+        size_of_val(&*self.map_units)
+            + self.map_units.iter().map(|unit| size_of_val(&*unit.aboard)).sum::<usize>()
+            + self.war_taxes.as_ref().map_or(0, WarTaxesSnapshot::variable_bytes)
+            + self.topbar.as_ref().map_or(0, PublishedTopbar::variable_bytes)
+    }
+}
+
+/// Small shared summary of one country published in full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CountrySummary {
+    pub tag: Tag,
+    pub overlord: Option<Tag>,
+    pub capital: Option<ProvinceId>,
+    pub owned_provinces: u32,
+    pub prestige_milli: i32,
+    pub treasury_milli: i64,
+    pub adm_power: i32,
+    pub dip_power: i32,
+    pub mil_power: i32,
+    pub war_taxes_raised: bool,
+}
+
+/// Shared country domain keeping active country order separate from tag lookup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishedCountries {
+    summaries: Vec<CountrySummary>,
+    active_order: Vec<Tag>,
+}
+
+impl PublishedCountries {
+    pub fn summaries(&self) -> &[CountrySummary] {
+        &self.summaries
+    }
+
+    pub fn active_order(&self) -> &[Tag] {
+        &self.active_order
+    }
+
+    pub fn find_by_tag(&self, tag: Tag) -> Option<&CountrySummary> {
+        let index = self.summaries.binary_search_by_key(&tag.index(), |c| c.tag.index()).ok()?;
+        self.summaries.get(index).filter(|c| c.tag == tag)
+    }
+
+    pub fn contains_tag(&self, tag: Tag) -> bool {
+        self.find_by_tag(tag).is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.summaries.clear();
+        self.active_order.clear();
+    }
+}
+
+/// Small shared summary of one province published in full.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProvinceSummary {
+    pub id: ProvinceId,
+    pub owner: Option<Tag>,
+    pub controller: Option<Tag>,
+    pub base_tax_milli: i32,
+    pub base_production_milli: i32,
+    pub base_manpower_milli: i32,
+    pub culture: ContentKey,
+    pub state_flags: ProvinceStateFlags,
+    pub visibility: ProvinceVisibility,
+}
+
+impl ProvinceSummary {
+    pub fn variable_bytes(&self) -> usize {
+        self.culture.byte_len()
+    }
+}
+
+/// Shared province ownership and visibility domain.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublishedProvinces {
+    provinces: Vec<ProvinceSummary>,
+}
+
+impl PublishedProvinces {
+    pub fn entries(&self) -> &[ProvinceSummary] {
+        &self.provinces
+    }
+
+    pub fn get(&self, id: ProvinceId) -> Option<&ProvinceSummary> {
+        self.provinces.binary_search_by_key(&id, |p| p.id).ok().map(|idx| &self.provinces[idx])
+    }
+
+    pub fn clear(&mut self) {
+        self.provinces.clear();
+    }
+}
+
+/// Bilateral opinion and relation flags toward one country for a selected target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CountryRelationEntry {
+    pub other: Tag,
+    pub opinion_of_other: i16,
+    pub other_opinion_of_target: i16,
+    pub relation_flags: RelationFlags,
+}
+
+/// Relations gathered on demand for a selected target country.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetRelationsSnapshot {
+    pub target: Tag,
+    pub entries: Vec<CountryRelationEntry>,
+}
+
+impl TargetRelationsSnapshot {
+    pub fn variable_bytes(&self) -> usize {
+        self.entries.capacity().saturating_mul(std::mem::size_of::<CountryRelationEntry>())
+    }
+}
+
+/// Immutable publication of world data and demand results for the GUI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Publication {
+    root: PublicationRoot,
+    sequence: PublicationSeq,
+    time: PublishedTime,
+    player: PublishedPlayerState,
+    pub(crate) alerts: Option<PublishedAlerts>,
+    pub(crate) outliner: Option<Box<PublishedOutliner>>,
+    countries: PublishedCountries,
+    provinces: PublishedProvinces,
+    pub(super) demand_generation: u64,
+    demands: Vec<CapturedDemand>,
+    variable_bytes: usize,
+}
+
+impl Publication {
+    pub(crate) fn new_placeholder(root: PublicationRoot, sequence: PublicationSeq) -> Self {
+        Self {
+            root,
+            sequence,
+            time: PublishedTime::default(),
+            player: PublishedPlayerState::default(),
+            alerts: None,
+            outliner: None,
+            countries: PublishedCountries::default(),
+            provinces: PublishedProvinces::default(),
+            demand_generation: 0,
+            demands: Vec::new(),
+            variable_bytes: 0,
+        }
+    }
+
+    /// Release nested payloads as soon as the slot is free. Keep room for
+    /// ordinary captures, without pinning an overhaul or demand burst.
+    pub(crate) fn recycle(&mut self) {
+        self.time = PublishedTime::default();
+        // Replacing the boxed unit slice releases its entire allocation and all cargo.
+        self.player = PublishedPlayerState::default();
+        self.alerts = None;
+        self.outliner = None;
+        self.countries.clear();
+        self.provinces.clear();
+        self.demands.clear();
+        self.countries.summaries.shrink_to(2048);
+        self.countries.active_order.shrink_to(2048);
+        self.provinces.provinces.shrink_to(RETAINED_PROVINCES);
+        self.demands.shrink_to(32);
+        self.variable_bytes = 0;
+    }
+
+    pub(crate) fn reset_for_build(&mut self, root: PublicationRoot, sequence: PublicationSeq) {
+        self.root = root;
+        self.sequence = sequence;
+        self.recycle();
+    }
+
+    pub(crate) fn set_root_revision(&mut self, revision: Revision) {
+        self.root.revision = revision;
+    }
+
+    pub const fn root(&self) -> PublicationRoot {
+        self.root
+    }
+
+    pub const fn sequence(&self) -> PublicationSeq {
+        self.sequence
+    }
+
+    pub(crate) fn stamp_time(&mut self, count: usize, pause: Option<Ticket>, speed: Option<Ticket>) {
+        self.time.pause_settled_through = pause;
+        self.time.speed_settled_through = speed;
+        self.time.pause.ordered_window_holds = count as u32;
+    }
+
+    pub const fn time(&self) -> &PublishedTime {
+        &self.time
+    }
+
+    pub fn map_units(&self) -> &[super::PublishedMapUnit] {
+        &self.player.map_units
+    }
+
+    pub const fn player(&self) -> &PublishedPlayerState {
+        &self.player
+    }
+
+    pub const fn countries(&self) -> &PublishedCountries {
+        &self.countries
+    }
+
+    pub const fn provinces(&self) -> &PublishedProvinces {
+        &self.provinces
+    }
+
+    #[cfg(test)]
+    pub(in crate::drawing) fn demands(&self) -> &[CapturedDemand] {
+        &self.demands
+    }
+
+    pub(in crate::drawing) fn get_demand(&self, key: &DemandKey) -> Option<&CapturedDemand> {
+        self.demands.binary_search_by(|entry| entry.key.cmp(key)).ok().map(|idx| &self.demands[idx])
+    }
+
+    pub const fn variable_bytes(&self) -> usize {
+        self.variable_bytes
+    }
+}
+
+/// Bounded builder populating one recycled [`Publication`] slot on the
+/// simulation thread outside the mailbox lock, reusing existing `Vec` capacity.
+pub struct PublicationBuilder<'a> {
+    target: &'a mut Publication,
+}
+
+impl<'a> PublicationBuilder<'a> {
+    pub(crate) fn wrap(target: &'a mut Publication) -> Self {
+        Self { target }
+    }
+
+    pub const fn root(&self) -> PublicationRoot {
+        self.target.root
+    }
+
+    pub const fn sequence(&self) -> PublicationSeq {
+        self.target.sequence
+    }
+
+    pub fn set_time(&mut self, time: PublishedTime) -> Result<(), CapacityError> {
+        let updated = self.target.variable_bytes - self.target.time.date_text.byte_len() + time.date_text.byte_len();
+        if updated > MAX_PUBLICATION_VARIABLE_BYTES {
+            return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated });
+        }
+        self.target.variable_bytes = updated;
+        self.target.time = time;
+        Ok(())
+    }
+    pub(crate) fn apply_pause(&mut self, op: PauseInput) {
+        let time = &mut self.target.time;
+        match op {
+            PauseInput::ResumeAll => time.pause = PauseSnapshot::default(),
+            PauseInput::SetPlayerPaused(paused) => time.pause.player_paused = paused,
+            PauseInput::ReleaseWindowHold(_) => time.pause.ordered_window_holds = time.pause.ordered_window_holds.saturating_sub(1),
+        }
+    }
+
+    pub fn set_player(&mut self, player: PublishedPlayerState) -> Result<(), CapacityError> {
+        let old_bytes = self.target.player.variable_bytes();
+        let new_bytes = player.variable_bytes();
+        let updated = self.target.variable_bytes.saturating_sub(old_bytes).saturating_add(new_bytes);
+        if updated > MAX_PUBLICATION_VARIABLE_BYTES {
+            return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated });
+        }
+        self.target.variable_bytes = updated;
+        self.target.player = player;
+        Ok(())
+    }
+
+    pub(crate) fn set_panels(&mut self, alerts: Option<PublishedAlerts>, outliner: Option<Box<PublishedOutliner>>) -> Result<(), CapacityError> {
+        let cost = |a: &Option<PublishedAlerts>, o: Option<&PublishedOutliner>| {
+            a.as_ref().map_or(0, PublishedAlerts::variable_bytes) + o.map_or(0, |rows| size_of::<PublishedOutliner>() + rows.variable_bytes())
+        };
+        let updated = self
+            .target
+            .variable_bytes
+            .saturating_sub(cost(&self.target.alerts, self.target.outliner.as_deref()))
+            .saturating_add(cost(&alerts, outliner.as_deref()));
+        if updated > MAX_PUBLICATION_VARIABLE_BYTES {
+            return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated });
+        }
+        self.target.variable_bytes = updated;
+        self.target.alerts = alerts;
+        self.target.outliner = outliner;
+        Ok(())
+    }
+
+    /// Populates countries and active country order in place, reusing the
+    /// recycled slot's `Vec` allocations without reallocating.
+    pub fn fill_countries(
+        &mut self,
+        summaries: impl IntoIterator<Item = CountrySummary>,
+        active_order: impl IntoIterator<Item = Tag>,
+    ) -> Result<(), CapacityError> {
+        self.target.countries.summaries.clear();
+        for summary in summaries {
+            if self.target.countries.summaries.len() >= MAX_PUBLISHED_COUNTRIES {
+                self.target.countries.summaries.clear();
+                return Err(CapacityError { limit: MAX_PUBLISHED_COUNTRIES, requested: MAX_PUBLISHED_COUNTRIES + 1 });
+            }
+            self.target.countries.summaries.push(summary);
+        }
+        let countries = &mut self.target.countries;
+        if !countries.summaries.is_sorted_by_key(|c| c.tag.index()) {
+            countries.summaries.sort_unstable_by_key(|c| c.tag.index());
+        }
+        countries.active_order.clear();
+        for tag in active_order {
+            if self.target.countries.active_order.len() >= MAX_PUBLISHED_COUNTRIES {
+                self.target.countries.summaries.clear();
+                self.target.countries.active_order.clear();
+                return Err(CapacityError { limit: MAX_PUBLISHED_COUNTRIES, requested: MAX_PUBLISHED_COUNTRIES + 1 });
+            }
+            self.target.countries.active_order.push(tag);
+        }
+        Ok(())
+    }
+
+    /// Populates province summaries in place, reusing the recycled slot's
+    /// `Vec<ProvinceSummary>` capacity without reallocating.
+    pub fn fill_provinces(&mut self, provinces: impl IntoIterator<Item = ProvinceSummary>) -> Result<(), CapacityError> {
+        let old_bytes: usize = self.target.provinces.provinces.iter().map(ProvinceSummary::variable_bytes).sum();
+        self.target.variable_bytes = self.target.variable_bytes.saturating_sub(old_bytes);
+        self.target.provinces.provinces.clear();
+
+        // The live iterator filters the native array. Its upper bound avoids
+        // geometric growth without reserving an overhaul map for every save.
+        let provinces = provinces.into_iter();
+        if let Some(count) = provinces.size_hint().1 {
+            self.target.provinces.provinces.reserve_exact(count.min(MAX_PUBLISHED_PROVINCES));
+        }
+        let mut added_bytes = 0usize;
+        for province in provinces {
+            if self.target.provinces.provinces.len() >= MAX_PUBLISHED_PROVINCES {
+                self.target.provinces.provinces.clear();
+                return Err(CapacityError { limit: MAX_PUBLISHED_PROVINCES, requested: MAX_PUBLISHED_PROVINCES + 1 });
+            }
+            added_bytes = added_bytes.saturating_add(province.variable_bytes());
+            let projected = self.target.variable_bytes.saturating_add(added_bytes);
+            if projected > MAX_PUBLICATION_VARIABLE_BYTES {
+                self.target.provinces.provinces.clear();
+                return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: projected });
+            }
+            self.target.provinces.provinces.push(province);
+        }
+        let entries = &mut self.target.provinces.provinces;
+        if !entries.is_sorted_by_key(|p| p.id) {
+            entries.sort_unstable_by_key(|p| p.id);
+        }
+        self.target.variable_bytes = self.target.variable_bytes.saturating_add(added_bytes);
+        Ok(())
+    }
+
+    /// Validates the key and answer before changing the publication. If a
+    /// payload exceeds the byte limit, the caller can still insert a zero-byte
+    /// `ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded)`.
+    pub fn insert_demand(&mut self, key: DemandKey, value: ResolvedDemand) -> Result<(), DemandWriteError> {
+        key.validate_spec()?;
+        match (&key.operation, &value) {
+            (_, ResolvedDemand::Unavailable(_))
+            | (PureOperation::WarTaxes, ResolvedDemand::WarTaxes(_))
+            | (PureOperation::PureHover { .. }, ResolvedDemand::PureHover(_))
+            | (PureOperation::Rule { .. }, ResolvedDemand::Rule(_)) => {}
+            (PureOperation::Relations { target }, ResolvedDemand::Relations(snapshot)) if snapshot.target == *target => {}
+            (PureOperation::CustomGuiWindow { spec }, ResolvedDemand::CustomGuiWindow(window)) => {
+                window.validate_against(spec).map_err(|_| DemandWriteError::InvalidCustomGuiTree)?;
+            }
+            _ => return Err(DemandWriteError::KindMismatch),
+        }
+        let added_bytes = value.variable_bytes();
+        match self.target.demands.binary_search_by(|entry| entry.key.cmp(&key)) {
+            Ok(idx) => {
+                let prev_bytes = self.target.demands[idx].value.variable_bytes();
+                let updated = self.target.variable_bytes.saturating_sub(prev_bytes).saturating_add(added_bytes);
+                if updated > MAX_PUBLICATION_VARIABLE_BYTES {
+                    return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated }.into());
+                }
+                self.target.variable_bytes = updated;
+                self.target.demands[idx] = CapturedDemand { key: key.compact(), value };
+                Ok(())
+            }
+            Err(idx) => {
+                if self.target.demands.len() >= MAX_DEMAND_ENTRIES {
+                    return Err(CapacityError { limit: MAX_DEMAND_ENTRIES, requested: self.target.demands.len() + 1 }.into());
+                }
+                let updated = self.target.variable_bytes.saturating_add(added_bytes);
+                if updated > MAX_PUBLICATION_VARIABLE_BYTES {
+                    return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated }.into());
+                }
+                self.target.variable_bytes = updated;
+                self.target.demands.insert(idx, CapturedDemand { key: key.compact(), value });
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod recycling_tests {
+    use super::*;
+
+    #[test]
+    fn recycling_releases_burst_storage_before_the_next_checkout() {
+        let root = PublicationRoot {
+            session: SessionId::FIRST,
+            incarnation: WorldIncarnation::new(1),
+            viewer: Viewer::Player(Tag(0)),
+            viewer_serial: ViewerSerial::new(1),
+            revision: Revision::new(1),
+        };
+        let mut data = Publication::new_placeholder(root, PublicationSeq::new(1));
+        data.countries.summaries.reserve(MAX_PUBLISHED_COUNTRIES);
+        data.countries.active_order.reserve(MAX_PUBLISHED_COUNTRIES);
+        data.provinces.provinces.reserve(MAX_PUBLISHED_PROVINCES);
+        data.demands.reserve(MAX_DEMAND_ENTRIES);
+        data.recycle();
+        assert!(data.countries.summaries.capacity() <= 2048);
+        assert!(data.countries.active_order.capacity() <= 2048);
+        assert!(data.provinces.provinces.capacity() <= RETAINED_PROVINCES);
+        assert!(data.demands.capacity() <= 32);
+    }
+}

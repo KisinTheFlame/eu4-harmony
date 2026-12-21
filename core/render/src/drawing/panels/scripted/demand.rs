@@ -4,21 +4,14 @@
 use super::*;
 use crate::drawing::{
     panels::{displayed_open, next_intent_serial},
-    publication::{world_executor, DemandKey, DemandRequest, DemandScope, PublicationRoot, PureOperation, ResolvedDemand, MAX_DEMAND_ENTRIES},
+    publication::{world_executor, DemandHandle, DemandKey, DemandScope, PureOperation, ResolvedDemand, MAX_DEMAND_CONSUMERS},
     staged,
 };
 use std::sync::Arc;
 
-#[derive(Clone)]
-struct HostDemand {
-    context: PublicationRoot,
-    key: DemandKey,
-    binding: BindingLifetime,
-}
+static HOST_WINDOW_DEMANDS: Mutex<BTreeMap<HostWindowId, DemandHandle>> = Mutex::new(BTreeMap::new());
 
-static HOST_WINDOW_DEMANDS: Mutex<BTreeMap<HostWindowId, HostDemand>> = Mutex::new(BTreeMap::new());
-
-fn lookup(host: HostWindowId) -> Option<HostDemand> {
+fn lookup(host: HostWindowId) -> Option<DemandHandle> {
     HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).get(&host).cloned()
 }
 
@@ -48,14 +41,14 @@ pub(in crate::drawing) fn window_name(m: &Memory, host: HostWindowId) -> Result<
 pub(super) fn remove(host: HostWindowId) {
     let retired = HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).remove(&host);
     if let Some(old) = retired {
-        world_executor().invalidate_binding(old.binding);
+        world_executor().invalidate_binding(old.binding());
     }
 }
 
 pub(super) fn reset() {
     let retired = std::mem::take(&mut *HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()));
     for (host, old) in retired {
-        world_executor().invalidate_binding(old.binding);
+        world_executor().invalidate_binding(old.binding());
         invalidate_hover_window(host);
     }
 }
@@ -67,7 +60,7 @@ fn contains_scripted_controls(spec: &ScriptedWindowTreeSpec) -> bool {
         || spec.children.iter().any(|child| child.is_scripted || contains_scripted_controls(&child.subtree))
 }
 
-fn request(m: &Memory, host: HostWindowId, scope: ScriptedHostScope) -> Result<Option<HostDemand>> {
+fn request(m: &Memory, host: HostWindowId, scope: ScriptedHostScope) -> Result<Option<DemandHandle>> {
     let bus = world_executor();
     let Some(context) = bus.active_context().map(|ctx| ctx.root()) else { return Ok(None) };
     let Some(spec) = extract_scripted_window_tree_spec(m, host)?.filter(contains_scripted_controls) else { return Ok(None) };
@@ -79,13 +72,12 @@ fn request(m: &Memory, host: HostWindowId, scope: ScriptedHostScope) -> Result<O
         remove(host);
         expire_bindings(host);
     }
-    if HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).len() >= MAX_DEMAND_ENTRIES {
+    if HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).len() >= MAX_DEMAND_CONSUMERS {
         return Err("scripted host demand table is full".into());
     }
     let binding = bus.next_binding_lifetime();
     let intent = next_intent_serial();
-    bus.request(DemandRequest::replace_binding(binding, intent, [key.clone()])).map_err(|e| format!("scripted demand skipped: {e:?}"))?;
-    let entry = HostDemand { context, key, binding };
+    let entry = bus.register_demand(context, key, binding, intent).map_err(|e| format!("scripted demand skipped: {e:?}"))?;
     HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).insert(host, entry.clone());
     Ok(Some(entry))
 }
@@ -95,14 +87,13 @@ enum Outcome {
     Projected { changed: bool },
 }
 
-fn project(m: &Memory, host: HostWindowId, entry: &HostDemand, lease: &PublicationLease<'_>) -> Result<Outcome> {
+fn project(m: &Memory, host: HostWindowId, entry: &DemandHandle, lease: &PublicationLease<'_>) -> Result<Outcome> {
     if lease.is_revoked() || !entry.context.same_context(&lease.root()) {
         return Ok(Outcome::Miss);
     }
     let DemandScope::HostWindow { scope, .. } = entry.key.scope else { return Ok(Outcome::Miss) };
-    let Some(captured) = lease.get_demand(&entry.key).filter(|d| d.binding == entry.binding) else { return Ok(Outcome::Miss) };
-    let ResolvedDemand::CustomGuiWindow(eval) = &captured.value else { return Ok(Outcome::Miss) };
-    let projection = Projection { host, scope, lifetime: entry.binding, publication: lease.sequence() };
+    let Some(ResolvedDemand::CustomGuiWindow(eval)) = lease.read(entry) else { return Ok(Outcome::Miss) };
+    let projection = Projection { host, scope, lifetime: entry.binding(), publication: lease.sequence() };
     let changed = apply_scripted_window(m, gui_owned_shield_helper(m), projection, eval)?;
     record_scripted_window_replacement();
     Ok(Outcome::Projected { changed })

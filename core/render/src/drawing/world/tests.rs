@@ -134,9 +134,9 @@ fn finish_omitted_war_taxes(world: &Executor) {
     let dispatch = world.receive_simulation().unwrap();
     let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected a pure read") };
     assert_eq!(task.queries.len(), 1);
-    for DemandQuery { key, intent, binding } in task.queries {
+    for key in task.queries {
         assert_eq!(key.operation, PureOperation::WarTaxes);
-        task.build.builder().insert_demand(key, intent, binding, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false)))).unwrap();
+        task.build.builder().insert_demand(key, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false)))).unwrap();
     }
     world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
     assert!(!world.sim_active());
@@ -332,11 +332,7 @@ fn pending_session_completion_is_decoupled_from_pure_demand_and_paused_ordered_w
         panic!("expected pure demand while completion is pending");
     };
     assert_eq!(pure_task.build.root().revision, Revision::new(2));
-    pure_task
-        .build
-        .builder()
-        .insert_demand(demand_key.clone(), IntentSerial::new(7), binding, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))))
-        .unwrap();
+    pure_task.build.builder().insert_demand(demand_key.clone(), ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false)))).unwrap();
     world.complete_simulation(pure_dispatch.token, SimulationCompletion { build: Some(pure_task.build), ..Default::default() });
     assert_eq!(world.ticket_status(held_ticket).unwrap().delivery, TicketDelivery::Queued);
 
@@ -439,10 +435,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
             match first.work {
                 SimulationWork::PureDemand(mut task) => {
                     assert_eq!(task.build.root().revision, Revision::new(10));
-                    task.build
-                        .builder()
-                        .insert_demand(demand_key.clone(), IntentSerial::new(1), binding, ResolvedDemand::Rule(RuleAnswer::Flag(true)))
-                        .unwrap();
+                    task.build.builder().insert_demand(demand_key.clone(), ResolvedDemand::Rule(RuleAnswer::Flag(true))).unwrap();
                     world.complete_simulation(first.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
                 }
                 SimulationWork::TimeStep(_) => {
@@ -460,12 +453,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                     SimulationWork::OrderedInputs(mut task) => {
                         handled_commands += task.inputs.len();
                         for q in &task.demands {
-                            task.build
-                                .as_mut()
-                                .unwrap()
-                                .builder()
-                                .insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false)))
-                                .unwrap();
+                            task.build.as_mut().unwrap().builder().insert_demand(q.clone(), ResolvedDemand::Rule(RuleAnswer::Flag(false))).unwrap();
                         }
                         let reports = task
                             .inputs
@@ -502,13 +490,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                 panic!("expected ordered player unpause");
             };
             for q in &unpause_task.demands {
-                unpause_task
-                    .build
-                    .as_mut()
-                    .unwrap()
-                    .builder()
-                    .insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false)))
-                    .unwrap();
+                unpause_task.build.as_mut().unwrap().builder().insert_demand(q.clone(), ResolvedDemand::Rule(RuleAnswer::Flag(false))).unwrap();
             }
             let unpause_reports =
                 unpause_task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
@@ -521,12 +503,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
             let release = world.receive_simulation().unwrap();
             let SimulationWork::OrderedInputs(mut task) = release.work else { panic!("expected window release") };
             for q in &task.demands {
-                task.build
-                    .as_mut()
-                    .unwrap()
-                    .builder()
-                    .insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false)))
-                    .unwrap();
+                task.build.as_mut().unwrap().builder().insert_demand(q.clone(), ResolvedDemand::Rule(RuleAnswer::Flag(false))).unwrap();
             }
             let ticket = task.inputs[0].ticket;
             assert!(world.apply_dispatched_pause(ticket, |_| true));
@@ -543,12 +520,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                 SimulationWork::TimeStep(mut task) => {
                     time_steps_ran.fetch_add(1, Ordering::Relaxed);
                     for q in &task.demands {
-                        task.build
-                            .as_mut()
-                            .unwrap()
-                            .builder()
-                            .insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(true)))
-                            .unwrap();
+                        task.build.as_mut().unwrap().builder().insert_demand(q.clone(), ResolvedDemand::Rule(RuleAnswer::Flag(true))).unwrap();
                     }
                     world.complete_simulation(
                         third.token,
@@ -712,8 +684,6 @@ fn three_slot_publication_ring_saturates_coalesces_uncaptured_demands_and_wakes_
             for i in 0..count {
                 b.insert_demand(
                     DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new(format!("k{i}")).unwrap() }),
-                    IntentSerial::new(1),
-                    binding,
                     ResolvedDemand::Rule(RuleAnswer::Text(chunk.clone())),
                 )?;
             }
@@ -798,12 +768,12 @@ fn three_slot_publication_ring_saturates_coalesces_uncaptured_demands_and_wakes_
             {
                 let mut builder = task.build.builder();
                 for q in &task.queries {
-                    let val = match &q.key.operation {
+                    let val = match &q.operation {
                         PureOperation::WarTaxes => ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, true))),
                         PureOperation::Relations { target } => ResolvedDemand::Relations(TargetRelationsSnapshot { target: *target, entries: Vec::new() }),
                         _ => unreachable!(),
                     };
-                    builder.insert_demand(q.key.clone(), q.intent, q.binding, val).unwrap();
+                    builder.insert_demand(q.clone(), val).unwrap();
                 }
             }
             world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
@@ -1072,9 +1042,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
     assert_eq!(recovered_task.build.root().revision, Revision::new(4));
     {
         let mut builder = recovered_task.build.builder();
-        builder
-            .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), IntentSerial::new(1), recovery_binding, ResolvedDemand::WarTaxes(None))
-            .unwrap();
+        builder.insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), ResolvedDemand::WarTaxes(None)).unwrap();
         builder
             .fill_countries(
                 [CountrySummary {
@@ -1128,11 +1096,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
     {
         let d_init = world.receive_simulation().unwrap();
         let SimulationWork::PureDemand(mut t_init) = d_init.work else { panic!("expected pure demand") };
-        t_init
-            .build
-            .builder()
-            .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), IntentSerial::new(9), wt_binding, ResolvedDemand::WarTaxes(None))
-            .unwrap();
+        t_init.build.builder().insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), ResolvedDemand::WarTaxes(None)).unwrap();
         world.complete_simulation(d_init.token, SimulationCompletion { build: Some(t_init.build), ..Default::default() });
     }
     assert!(world.mark_time_step_due(SESSION));
@@ -1151,11 +1115,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
     let d_rev5 = world.receive_simulation().unwrap();
     let SimulationWork::PureDemand(mut t_rev5) = d_rev5.work else { panic!("expected PureDemand rebuild for Revision 5") };
     assert_eq!(t_rev5.build.root().revision, Revision::new(5));
-    t_rev5
-        .build
-        .builder()
-        .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), IntentSerial::new(9), wt_binding, ResolvedDemand::WarTaxes(None))
-        .unwrap();
+    t_rev5.build.builder().insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), ResolvedDemand::WarTaxes(None)).unwrap();
     world.complete_simulation(d_rev5.token, SimulationCompletion { build: Some(t_rev5.build), ..Default::default() });
     assert_eq!(
         world.request(DemandRequest::replace_scope(DemandScope::Viewer, IntentSerial::new(9), wt_binding, [PureOperation::WarTaxes])).unwrap(),
@@ -1191,7 +1151,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
             .as_mut()
             .unwrap()
             .builder()
-            .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), IntentSerial::new(9), wt_binding, ResolvedDemand::WarTaxes(None))
+            .insert_demand(DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes), ResolvedDemand::WarTaxes(None))
             .unwrap();
         world.complete_simulation(
             d_pin.token,
@@ -1672,11 +1632,7 @@ fn dirty_revision_prevents_stale_demand_false_hit_and_building_replacements_neve
     let war_taxes_key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
 
     // Publish Revision 1 containing `war_taxes_key`, acquire it into `in_use`, then clear the demand table.
-    world
-        .publish_initial(Revision::new(1), |b| {
-            b.insert_demand(war_taxes_key.clone(), IntentSerial::new(1), binding_1, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))))
-        })
-        .unwrap();
+    world.publish_initial(Revision::new(1), |b| b.insert_demand(war_taxes_key.clone(), ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))))).unwrap();
     drop(world.acquire().unwrap());
     assert_eq!(
         world.request(DemandRequest::replace_all(IntentSerial::new(2), binding_1, [])).unwrap(),
@@ -1721,11 +1677,7 @@ fn dirty_revision_prevents_stale_demand_false_hit_and_building_replacements_neve
 
     // Complete the Revision 2 build with `war_taxes_key` only; because `dynamic_rule_399` replaced it
     // mid-build, a follow-up PureDemand at Revision 2 is scheduled immediately.
-    build_task
-        .build
-        .builder()
-        .insert_demand(war_taxes_key, IntentSerial::new(3), binding_1, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, true))))
-        .unwrap();
+    build_task.build.builder().insert_demand(war_taxes_key, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, true)))).unwrap();
     world.complete_simulation(d_build.token, SimulationCompletion { build: Some(build_task.build), ..Default::default() });
 
     let d_followup = world.receive_simulation().unwrap();
@@ -1733,13 +1685,9 @@ fn dirty_revision_prevents_stale_demand_false_hit_and_building_replacements_neve
         panic!("expected follow-up pure demand for latest replaced query");
     };
     assert_eq!(followup_task.queries.len(), 1);
-    let final_key = followup_task.queries[0].key.clone();
+    let final_key = followup_task.queries[0].clone();
     assert_eq!(final_key, DemandKey::new(DemandScope::Viewer, PureOperation::Rule { key: ContentKey::new("dynamic_rule_399").unwrap() }));
-    followup_task
-        .build
-        .builder()
-        .insert_demand(final_key.clone(), followup_task.queries[0].intent, latest_binding, ResolvedDemand::Rule(RuleAnswer::Integer(-42)))
-        .unwrap();
+    followup_task.build.builder().insert_demand(final_key.clone(), ResolvedDemand::Rule(RuleAnswer::Integer(-42))).unwrap();
     world.complete_simulation(d_followup.token, SimulationCompletion { build: Some(followup_task.build), ..Default::default() });
 
     let lease = world.acquire().unwrap();
@@ -2089,7 +2037,6 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
     });
     assert_eq!(window_spec.validate_bounds().unwrap(), 7);
 
-    let initial_binding = world.next_binding_lifetime();
     world
         .publish_initial(Revision::new(1), |b| {
             b.insert_demand(
@@ -2097,8 +2044,6 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
                     DemandScope::HostWindow { host_window: custom_window_name.clone(), scope: ScriptedHostScope::target_country(FRA, FRA) },
                     PureOperation::CustomGuiWindow { spec: window_spec.clone() },
                 ),
-                IntentSerial::new(1),
-                initial_binding,
                 ResolvedDemand::CustomGuiWindow(ScriptedWindowTreeEval {
                     buttons: vec![NamedButtonEval {
                         name: "preview_shield".into(),
@@ -2305,7 +2250,7 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
                         {
                             let mut builder = task.build.builder();
                             for q in &task.queries {
-                                let _ = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
+                                let _ = builder.insert_demand(q.clone(), ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
                             }
                         }
                         world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
@@ -2315,7 +2260,7 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
                         if let Some(build) = &mut task.build {
                             let mut builder = build.builder();
                             for q in &task.demands {
-                                let _ = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
+                                let _ = builder.insert_demand(q.clone(), ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
                             }
                         }
                         let mut reports = Vec::with_capacity(task.inputs.len());
@@ -2361,7 +2306,7 @@ fn concurrent_simulation_and_gui_stress_preserves_bounds_order_and_clean_shutdow
                         if let Some(build) = &mut task.build {
                             let mut builder = build.builder();
                             for q in &task.demands {
-                                let _ = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
+                                let _ = builder.insert_demand(q.clone(), ResolvedDemand::Rule(RuleAnswer::Integer(rev as i64)));
                             }
                         }
                         world.complete_simulation(
@@ -2498,22 +2443,19 @@ fn pure_demand_arriving_mid_build_schedules_immediate_followup_snapshot_at_same_
             assert_eq!(t1.queries.len(), 1);
             mid_build.wait();
             mid_demand_sent.wait();
-            t1.build
-                .builder()
-                .insert_demand(key_first.clone(), IntentSerial::new(1), binding, ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))))
-                .unwrap();
+            t1.build.builder().insert_demand(key_first.clone(), ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false)))).unwrap();
             world.complete_simulation(d1.token, SimulationCompletion { build: Some(t1.build), ..Default::default() });
 
             let d2 = world.receive_simulation().unwrap();
             let SimulationWork::PureDemand(mut t2) = d2.work else { panic!("expected follow-up pure demand") };
             assert_eq!(t2.build.root().revision, Revision::new(7));
             for q in &t2.queries {
-                let val = match &q.key.operation {
+                let val = match &q.operation {
                     PureOperation::WarTaxes => ResolvedDemand::WarTaxes(Some(sample_war_taxes(FRA, false))),
                     PureOperation::Relations { target } => ResolvedDemand::Relations(TargetRelationsSnapshot { target: *target, entries: Vec::new() }),
                     _ => unreachable!(),
                 };
-                t2.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, val).unwrap();
+                t2.build.builder().insert_demand(q.clone(), val).unwrap();
             }
             world.complete_simulation(d2.token, SimulationCompletion { build: Some(t2.build), ..Default::default() });
         });
@@ -2758,36 +2700,84 @@ fn partial_reports_preserve_only_posted_tickets_and_allow_more_batches_in_the_sa
 }
 
 #[test]
-fn repeated_polls_share_a_capture_but_rebinding_requires_a_new_one() {
+fn shared_reads_survive_independent_rebinding_and_revocation() {
     let world = Executor::new();
-    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let root = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap().root();
     let key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
-    let binding = world.next_binding_lifetime();
-    let request = |intent, binding| world.request(DemandRequest::replace_all(IntentSerial::new(intent), binding, [key.clone()])).unwrap();
-    assert_eq!(request(1, binding), DemandOutcome::Pending);
-    let first = world.receive_simulation().unwrap();
-    let SimulationWork::PureDemand(mut task) = first.work else { panic!("expected pure demand") };
-    let generation = task.build.demand_generation;
-    for intent in 1..100 {
-        assert_eq!(request(intent, binding), DemandOutcome::Pending);
-        assert_eq!(world.lock().demands.generation(), generation);
-    }
-    task.build.builder().insert_demand(key.clone(), IntentSerial::new(1), binding, ResolvedDemand::WarTaxes(None)).unwrap();
-    world.complete_simulation(first.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
-    assert!(!world.lock().demands.is_dirty());
-    assert!(!world.lock().can_dispatch_now());
-    assert_eq!(request(100, binding), DemandOutcome::Ready { root: ctx.root() });
+    let request = |binding, intent| world.register_demand(root, key.clone(), binding, IntentSerial::new(intent)).unwrap();
+    let a = request(world.next_binding_lifetime(), 1);
+    let b = request(world.next_binding_lifetime(), 2);
+    let answer = ResolvedDemand::WarTaxes(None);
+    let capture = |during: &dyn Fn()| {
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected a pure read") };
+        assert_eq!(task.queries.as_slice(), std::slice::from_ref(&key));
+        during();
+        for query in task.queries {
+            task.build.builder().insert_demand(query, answer.clone()).unwrap();
+        }
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
+    };
+    capture(&|| {
+        request(a.binding(), 1);
+    });
+    let lease = world.acquire().unwrap();
+    assert_eq!(lease.read(&a), Some(&answer));
+    assert_eq!(lease.read(&b), Some(&answer));
+    world.invalidate_binding(a.binding());
+    assert_eq!(lease.read(&a), None);
+    assert_eq!(lease.read(&b), Some(&answer));
+    assert_eq!(world.metrics().tracked_demands, 1);
+    let replacement = request(b.binding(), 3);
+    assert_eq!(lease.read(&b), None);
+    assert_eq!(lease.read(&replacement), None);
+    drop(lease);
+    let late = world.next_binding_lifetime();
+    capture(&|| {
+        request(late, 4);
+    });
+    let c = request(late, 4);
+    let lease = world.acquire().unwrap();
+    assert_eq!(lease.read(&replacement), Some(&answer));
+    assert_eq!(lease.read(&c), None);
+    drop(lease);
+    capture(&|| {});
+    let lease = world.acquire().unwrap();
+    assert_eq!(lease.read(&c), Some(&answer));
+    world.invalidate_binding(late);
+    world.invalidate_binding(b.binding());
+    assert_eq!(world.metrics().tracked_demands, 0);
+    assert_eq!(lease.read(&replacement), None);
+}
 
-    let rebound = world.next_binding_lifetime();
-    assert_eq!(request(101, rebound), DemandOutcome::Pending);
-    let second = world.receive_simulation().unwrap();
-    let SimulationWork::PureDemand(mut task) = second.work else { panic!("expected rebound demand") };
-    assert_eq!(task.build.demand_generation, generation + 1);
-    assert_eq!(request(102, binding), DemandOutcome::Pending);
-    task.build.builder().insert_demand(key, IntentSerial::new(101), rebound, ResolvedDemand::WarTaxes(None)).unwrap();
-    world.complete_simulation(second.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
-    assert!(world.lock().demands.is_dirty());
-    assert!(world.lock().can_dispatch_now());
+#[test]
+fn demand_capacity_refusals_preserve_registered_consumers() {
+    use crate::drawing::publication::{MAX_DEMAND_BYTES, MAX_DEMAND_CONSUMERS};
+    let world = Executor::new();
+    let root = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap().root();
+    let key = DemandKey::new(DemandScope::Viewer, PureOperation::WarTaxes);
+    let register = || world.register_demand(root, key.clone(), world.next_binding_lifetime(), IntentSerial::new(1));
+    let first = register().unwrap();
+    for _ in 1..MAX_DEMAND_CONSUMERS {
+        register().unwrap();
+    }
+    assert!(matches!(register(), Err(DemandError::ConsumerCapacityExceeded(_))));
+    world.invalidate_binding(first.binding());
+    register().unwrap();
+    let spec = Arc::new(ScriptedWindowTreeSpec {
+        buttons: vec![ScriptedControlName::from("x".repeat(MAX_CONTENT_KEY_BYTES)); MAX_SCRIPTED_GUI_CONTROLS],
+        ..Default::default()
+    });
+    let keys = (0..MAX_DEMAND_ENTRIES).map(|i| {
+        DemandKey::new(
+            DemandScope::HostWindow { host_window: ContentKey::new(format!("host_{i}")).unwrap(), scope: ScriptedHostScope::player(FRA) },
+            PureOperation::CustomGuiWindow { spec: spec.clone() },
+        )
+    });
+    let request = DemandRequest::replace_all(IntentSerial::new(2), world.next_binding_lifetime(), keys);
+    assert!(matches!(world.request(request), Err(DemandError::ByteCapacityExceeded(CapacityError { limit: MAX_DEMAND_BYTES, .. }))));
+    assert!(matches!(register(), Err(DemandError::ConsumerCapacityExceeded(_))));
+    assert_eq!(world.metrics().tracked_demands, 1);
 }
 
 #[test]
@@ -2867,7 +2857,7 @@ fn paused_ordered_abort_rebuilds_the_applied_revision_immediately() {
         let dispatch = world.receive_simulation().unwrap();
         let SimulationWork::PureDemand(mut task) = dispatch.work else { panic!("expected pure demand") };
         let meta = CheckedOutBuildMeta::from(&task.build);
-        task.build.builder().insert_demand(key.clone(), intent, binding, ResolvedDemand::WarTaxes(None)).unwrap();
+        task.build.builder().insert_demand(key.clone(), ResolvedDemand::WarTaxes(None)).unwrap();
         world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
         assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Ready { root: meta.root });
         assert!(world.lock().last_pure_attempt.is_none());
@@ -2903,7 +2893,7 @@ fn oversize_pure_capture_yields_to_time_then_retries_at_a_new_root() {
     let fill = |task: &mut PureDemandTask| {
         let mut builder = task.build.builder();
         for (idx, q) in task.queries.iter().enumerate() {
-            let result = builder.insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Text(chunk.clone())));
+            let result = builder.insert_demand(q.clone(), ResolvedDemand::Rule(RuleAnswer::Text(chunk.clone())));
             if idx < capacity {
                 result.unwrap();
             } else {
@@ -2938,11 +2928,11 @@ fn oversize_pure_capture_yields_to_time_then_retries_at_a_new_root() {
     fill(&mut task);
     let q = task.queries.last().unwrap();
     let unavailable = ResolvedDemand::Unavailable(DemandUnavailable::BudgetExceeded);
-    task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, unavailable.clone()).unwrap();
+    task.build.builder().insert_demand(q.clone(), unavailable.clone()).unwrap();
     let root = task.build.root();
     world.complete_simulation(third.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
     assert_eq!(world.request(request).unwrap(), DemandOutcome::Ready { root });
-    assert_eq!(world.acquire().unwrap().get_demand(&q.key).unwrap().value, unavailable);
+    assert_eq!(world.acquire().unwrap().get_demand(q).unwrap().value, unavailable);
     assert!(!world.lock().demands.is_dirty());
     assert!(!world.lock().can_dispatch_now());
 }
@@ -3086,7 +3076,7 @@ fn admitted_window_demands_release_nested_spare_capacity() {
     let key = DemandKey::new(scope, PureOperation::CustomGuiWindow { spec: original.clone() });
     world.request(DemandRequest::replace_all(IntentSerial::new(1), world.next_binding_lifetime(), [key])).unwrap();
     let snapshot = world.lock().demands.snapshot_queries();
-    let PureOperation::CustomGuiWindow { spec } = &snapshot.queries[0].key.operation else { panic!("missing window") };
+    let PureOperation::CustomGuiWindow { spec } = &snapshot.queries[0].operation else { panic!("missing window") };
     assert_eq!(spec, &original);
     assert_eq!(spec.children[0].subtree.buttons.capacity(), 1);
 }
@@ -3112,17 +3102,17 @@ fn demand_writes_check_operation_tree_limits_and_skipped_subtrees() {
     let key = DemandKey::new(scope, PureOperation::CustomGuiWindow { spec: Arc::new(spec) });
     world
         .publish_initial(Revision::new(1), |builder| {
-            assert_eq!(builder.insert_demand(key.clone(), intent, binding, ResolvedDemand::Rule(RuleAnswer::Flag(true))), Err(DemandWriteError::KindMismatch));
+            assert_eq!(builder.insert_demand(key.clone(), ResolvedDemand::Rule(RuleAnswer::Flag(true))), Err(DemandWriteError::KindMismatch));
             let relations = DemandKey::new(DemandScope::Viewer, PureOperation::Relations { target: HAB });
             let wrong_country = ResolvedDemand::Relations(TargetRelationsSnapshot { target: TUR, entries: vec![] });
-            assert_eq!(builder.insert_demand(relations, intent, binding, wrong_country), Err(DemandWriteError::KindMismatch));
+            assert_eq!(builder.insert_demand(relations, wrong_country), Err(DemandWriteError::KindMismatch));
             let empty = ScriptedWindowTreeEval::default();
             for (bad, err) in [(oversized, DemandWriteError::Capacity(capacity)), (wrong_scope, DemandWriteError::InvalidCustomGuiTree)] {
-                assert_eq!(builder.insert_demand(bad, intent, binding, ResolvedDemand::CustomGuiWindow(empty.clone())), Err(err));
+                assert_eq!(builder.insert_demand(bad, ResolvedDemand::CustomGuiWindow(empty.clone())), Err(err));
             }
             let tree =
                 |gate, subtree| ScriptedWindowTreeEval { children: vec![ScriptedChildWindowEval { name: name.clone(), gate, subtree }], ..Default::default() };
-            let mut insert = |eval| builder.insert_demand(key.clone(), intent, binding, ResolvedDemand::CustomGuiWindow(eval));
+            let mut insert = |eval| builder.insert_demand(key.clone(), ResolvedDemand::CustomGuiWindow(eval));
             let invalid = Err(DemandWriteError::InvalidCustomGuiTree);
             let valid = tree(CustomWindowGate::Passing, Some(empty.clone()));
             let mut renamed = valid.clone();
@@ -3139,7 +3129,7 @@ fn demand_writes_check_operation_tree_limits_and_skipped_subtrees() {
             extra.buttons.push(NamedButtonEval { name: "extra".into(), eval: ScriptedButtonEval::Hidden });
             assert_eq!(insert(tree(CustomWindowGate::Passing, Some(extra))), invalid);
             insert(valid)?;
-            builder.insert_demand(key.clone(), intent, binding, ResolvedDemand::Unavailable(DemandUnavailable::MissingDefinition))
+            builder.insert_demand(key.clone(), ResolvedDemand::Unavailable(DemandUnavailable::MissingDefinition))
         })
         .unwrap();
     assert_eq!(world.acquire().unwrap().demands().len(), 1);
@@ -3322,9 +3312,7 @@ fn published_tree_charges_names_and_visible_text_but_no_bytes_for_shield_values(
         DemandScope::HostWindow { host_window: ContentKey::new("host").unwrap(), scope: host },
         PureOperation::CustomGuiWindow { spec: Arc::new(spec) },
     );
-    world
-        .publish_initial(Revision::new(1), |b| b.insert_demand(key, IntentSerial::new(1), BindingLifetime::NONE, ResolvedDemand::CustomGuiWindow(eval)))
-        .unwrap();
+    world.publish_initial(Revision::new(1), |b| b.insert_demand(key, ResolvedDemand::CustomGuiWindow(eval))).unwrap();
     assert_eq!(world.acquire().unwrap().variable_bytes(), 20);
 }
 
@@ -3714,7 +3702,6 @@ fn full_country_index_and_province_domain_survive_relation_capacity_errors() {
     use crate::drawing::publication::{CountryRelationEntry, RelationFlags, MAX_PUBLISHED_COUNTRIES};
     let world = Executor::new();
     world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
-    let binding = world.next_binding_lifetime();
     world
         .publish_initial(Revision::new(1), |builder| {
             let culture = ContentKey::from_bytes([b'x'; MAX_CONTENT_KEY_BYTES]).unwrap();
@@ -3755,8 +3742,6 @@ fn full_country_index_and_province_domain_survive_relation_capacity_errors() {
                     ];
                 let result = builder.insert_demand(
                     DemandKey::new(DemandScope::Viewer, PureOperation::Relations { target }),
-                    IntentSerial::new(1),
-                    binding,
                     ResolvedDemand::Relations(TargetRelationsSnapshot { target, entries }),
                 );
                 if matches!(result, Err(DemandWriteError::Capacity(_))) {

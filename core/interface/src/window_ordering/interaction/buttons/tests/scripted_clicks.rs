@@ -95,7 +95,7 @@ pub(super) fn project(m: &Memory, host: &Object, scope: ScriptedHostScope, key: 
     let panels::SimulationWork::PureDemand(mut demand) = task.work else { panic!("expected a scripted window demand") };
     let query = &demand.queries[0];
     let tree = panels::ScriptedWindowTreeEval { buttons: vec![panels::NamedButtonEval { name: key.into(), eval }], ..Default::default() };
-    demand.build.builder().insert_demand(query.key.clone(), query.intent, query.binding, panels::ResolvedDemand::CustomGuiWindow(tree)).unwrap();
+    demand.build.builder().insert_demand(query.clone(), panels::ResolvedDemand::CustomGuiWindow(tree)).unwrap();
     bus.complete_simulation(task.token, panels::SimulationCompletion { build: Some(demand.build), ..Default::default() });
     refresh();
 }

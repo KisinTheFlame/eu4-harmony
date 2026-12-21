@@ -9,15 +9,45 @@
 //! - [`Executor::take_events`]: consume FIFO receipts, writebacks, and root-bound
 //!   hover results once, releasing capacity upon [`EventBatch::acknowledge`].
 
+pub(in crate::drawing) mod demand;
+mod events;
+mod identity;
+mod input;
 pub mod queues;
 pub mod ring;
-pub mod types;
+mod snapshot;
 pub mod units;
 pub use units::*;
 
+pub use crate::input::HeldModifiers;
+pub use eu4_harmony_core_world::domain::alerts::{AlertAction, AlertSlotId, PublishedAlerts};
+pub use eu4_harmony_core_world::domain::outliner::{Order as OutlinerOrder, OutlinerRowKey, PublishedOutliner};
+pub use eu4_harmony_core_world::ScriptedControlName as ScriptedName;
+pub use eu4_harmony_core_world::{
+    commands::{
+        movement::{ArmyMissionKind, AutoTransportPrompt, MissionCancelKind, MissionCancelOrder, MissionCancelPrompt, MAX_ORDERED_INPUTS},
+        ConfirmedTransport, DecisionSeed, EventNumber, EventOptionIndex, QuestionId, UnitMove,
+    },
+    domain::{EnvoySlotTarget, MapUnitId, MapUnitKind, ProvinceId, ProvinceStateFlags, ProvinceVisibility, PublishedTopbar, RelationFlags},
+    economy::{
+        CountryPageIndex, CountryPageSelection, EconomyControlSlots, EconomySliders, GameText, MaintenanceSettings, Permille, SpriteFrame, MAX_GAME_TEXT_BYTES,
+    },
+    scripted_gui::{
+        ClickCustomButton, CustomWindowGate, HoverFlags, NamedButtonEval, NamedIconEval, NamedTextBoxEval, ScriptedButtonAppearance, ScriptedButtonEval,
+        ScriptedChildWindowEval, ScriptedChildWindowSpec, ScriptedControlKind, ScriptedControlName, ScriptedHostScope, ScriptedIconEval, ScriptedProvince,
+        ScriptedTextBoxEval, ScriptedWindowTreeEval, ScriptedWindowTreeSpec, ShieldAtlasSlot, ShieldFlagColor, ShieldPatternTextureId, ShieldVisual,
+        ShieldVisualMode, MAX_SCRIPTED_GUI_CONTROLS, MAX_SCRIPTED_GUI_DEPTH, MAX_SCRIPTED_NAME_LEN,
+    },
+    CapacityError, ScriptedNameError,
+};
 pub use queues::{DispatchedInput, EventBatch};
 pub use ring::{CheckedOutBuild, PublicationLease, MAX_PUBLICATION_SLOTS};
-pub use types::*;
+
+pub use demand::*;
+pub use events::*;
+pub use identity::*;
+pub use input::*;
+pub use snapshot::*;
 
 pub use super::world::{
     BusMetrics, CommandsTask, Executor, ExplicitAccess, NormalLease, OrderedBatchTask, OrderedInputReport, PostedTicketUpdate, PublishError, PureDemandTask,

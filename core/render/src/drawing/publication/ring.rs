@@ -1,4 +1,4 @@
-//! Three-slot immutable publication ring, pure-read demand table, and hover
+//! Three-slot immutable publication ring, and hover
 //! root pinning.
 //!
 //! At any moment the ring keeps at most:
@@ -10,9 +10,9 @@
 //! external reads go exclusively through [`PublicationLease`] so dropping a
 //! reader always runs under the mailbox lock and wakes waiting simulation work.
 
-use super::types::{
-    BindingEpoch, BindingLifetime, CapacityError, DemandError, DemandKey, DemandOutcome, DemandQuery, DemandReplaceScope, DemandRequest, DemandWriteError,
-    HoverTargetId, IntentSerial, Publication, PublicationBuilder, PublicationRoot, PublicationSeq, Revision, WorldContext, MAX_DEMAND_ENTRIES,
+use super::{
+    BindingEpoch, BindingLifetime, DemandHandle, HoverTargetId, Publication, PublicationBuilder, PublicationRoot, PublicationSeq, ResolvedDemand, Revision,
+    WorldContext,
 };
 use std::fmt;
 use std::ops::Deref;
@@ -142,171 +142,6 @@ pub(crate) struct AcquiredSlot {
     pub epoch: BindingEpoch,
     pub data: Arc<Publication>,
     pub opened_build_space: bool,
-}
-
-pub(crate) struct DemandEvaluation {
-    pub outcome: DemandOutcome,
-    pub wake_worker: bool,
-}
-
-pub(crate) struct DemandSnapshot {
-    pub generation: u64,
-    pub queries: Vec<DemandQuery>,
-}
-
-/// Tracked pure-read demand entry inside [`DemandTable`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TrackedDemand {
-    defined_at_generation: u64,
-    pub key: DemandKey,
-    pub intent: IntentSerial,
-    pub binding: BindingLifetime,
-    pub captured: bool,
-}
-
-/// Bounded pure-read demand table keyed by `(DemandScope, PureOperation)`.
-#[derive(Default)]
-pub(crate) struct DemandTable {
-    entries: Vec<TrackedDemand>,
-    generation: u64,
-    dirty: bool,
-}
-
-impl DemandTable {
-    pub const fn new() -> Self {
-        Self { entries: Vec::new(), generation: 0, dirty: false }
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    pub fn is_dirty(&self) -> bool {
-        self.dirty
-    }
-
-    pub fn demand_count(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Replaces the targeted slice (`All`, `Scope`, or `Binding`) of desired
-    /// pure reads while preserving and merging uncaptured reads from other
-    /// scopes/bindings.
-    ///
-    /// When `preserve_replaced_uncaptured` is true (only for `ReplaceScope::All`
-    /// while all three ring slots are saturated with zero free build slots),
-    /// uncaptured entries are merged so saturating ring pressure cannot drop an
-    /// earlier uncaptured pure demand before capture.
-    pub fn apply(
-        &mut self,
-        request: DemandRequest,
-        current_revision_publication: Option<&Publication>,
-        preserve_replaced_uncaptured: bool,
-    ) -> Result<bool, DemandError> {
-        if matches!(&request.replace, DemandReplaceScope::Scope(scope) if !scope.valid_name()) {
-            return Err(DemandError::InvalidCustomGuiTree);
-        }
-        for q in &request.queries {
-            q.key.validate_spec().map_err(|err| match err {
-                DemandWriteError::Capacity(cap) => DemandError::CapacityExceeded(cap),
-                _ => DemandError::InvalidCustomGuiTree,
-            })?;
-        }
-
-        let mut next = Vec::with_capacity(self.entries.len().saturating_add(request.queries.len()).min(MAX_DEMAND_ENTRIES));
-        for existing in &self.entries {
-            let targeted = match &request.replace {
-                DemandReplaceScope::All => true,
-                DemandReplaceScope::Scope(scope) => &existing.key.scope == scope,
-                DemandReplaceScope::Binding(binding) => existing.binding == *binding,
-            };
-            let merge_across_all = matches!(request.replace, DemandReplaceScope::All) && preserve_replaced_uncaptured && !existing.captured;
-            if !targeted || merge_across_all {
-                next.push(existing.clone());
-            }
-        }
-
-        // Compare the final sorted set, so duplicate queries and intent updates
-        // cannot invalidate a capture already in progress.
-        for DemandQuery { key, intent, binding } in request.queries {
-            match next.binary_search_by(|entry| entry.key.cmp(&key)) {
-                Ok(idx) => {
-                    next[idx].intent = intent;
-                    next[idx].binding = binding;
-                }
-                Err(idx) => {
-                    if next.len() == MAX_DEMAND_ENTRIES {
-                        return Err(DemandError::CapacityExceeded(CapacityError { limit: MAX_DEMAND_ENTRIES, requested: next.len() + 1 }));
-                    }
-                    next.insert(idx, TrackedDemand { key: key.compact(), intent, binding, captured: false, defined_at_generation: 0 });
-                }
-            }
-        }
-
-        // Both lists are sorted. Match each retained binding once, even when
-        // earlier keys were removed. A poll cannot promote an answer rejected
-        // by note_published because the binding was defined during that build.
-        let mut previous = self.entries.iter().peekable();
-        let mut changed = next.len() != self.entries.len();
-        for entry in &mut next {
-            while previous.peek().is_some_and(|old| old.key < entry.key) {
-                previous.next();
-            }
-            let same_binding = previous.next_if(|old| old.key == entry.key && old.binding == entry.binding);
-            if let Some(old) = same_binding {
-                entry.defined_at_generation = old.defined_at_generation;
-                entry.captured = old.captured && current_revision_publication.is_some();
-            } else {
-                changed = true;
-                entry.defined_at_generation = self.generation + 1;
-                entry.captured = current_revision_publication.and_then(|p| p.get_demand(&entry.key)).is_some_and(|value| value.binding == entry.binding);
-            }
-        }
-        if changed {
-            self.generation += 1;
-        }
-        self.dirty = next.iter().any(|entry| !entry.captured);
-        self.entries = next;
-        Ok(!self.dirty)
-    }
-
-    pub fn snapshot_queries(&self) -> DemandSnapshot {
-        let queries = self.entries.iter().map(|entry| DemandQuery { key: entry.key.clone(), intent: entry.intent, binding: entry.binding }).collect();
-        DemandSnapshot { generation: self.generation, queries }
-    }
-
-    pub fn note_published(&mut self, captured_generation: u64, publication: &Publication) {
-        for entry in &mut self.entries {
-            entry.captured =
-                entry.defined_at_generation <= captured_generation && publication.get_demand(&entry.key).is_some_and(|value| value.binding == entry.binding);
-        }
-        self.dirty = self.entries.iter().any(|entry| !entry.captured);
-    }
-
-    /// Marks all currently desired entries uncaptured so a coalesced dirty-revision
-    /// rebuild re-evaluates them against the latest world state.
-    pub fn mark_all_uncaptured(&mut self) {
-        for entry in &mut self.entries {
-            entry.captured = false;
-        }
-        self.dirty = !self.entries.is_empty();
-    }
-
-    /// Removes pure-read demands owned by an invalidated [`BindingLifetime`].
-    pub fn remove_binding(&mut self, binding: BindingLifetime) {
-        let before = self.entries.len();
-        self.entries.retain(|entry| entry.binding != binding);
-        if self.entries.len() != before {
-            self.generation += 1;
-            self.dirty = self.entries.iter().any(|entry| !entry.captured);
-        }
-    }
-
-    pub fn revoke_and_release(&mut self) {
-        self.entries = Vec::new();
-        self.generation = self.generation.wrapping_add(1);
-        self.dirty = false;
-    }
 }
 
 /// Three-slot publication ring state protected by the executor's mailbox lock.
@@ -474,6 +309,7 @@ impl PublicationRing {
             PhysicalSlot::Building { .. } => unreachable!("checked !is_building()"),
         };
         buffer.reset_for_build(root, sequence);
+        buffer.demand_generation = demand_generation;
         Some(CheckedOutBuild { slot: SlotIndex(idx), epoch, sequence, demand_generation, buffer })
     }
 
@@ -741,6 +577,7 @@ impl PublicationRing {
 /// Callback interface allowing [`PublicationLease`] to release its slot under
 /// the executor's mailbox lock without exposing internal lock details.
 pub(crate) trait LeaseOwner: Sync {
+    fn accepts_demand(&self, epoch: BindingEpoch, handle: &DemandHandle, generation: u64) -> bool;
     fn is_epoch_current(&self, epoch: BindingEpoch) -> bool;
     fn release_publication_lease(&self, slot: SlotIndex, epoch: BindingEpoch);
 }
@@ -759,6 +596,14 @@ pub struct PublicationLease<'a> {
 impl<'a> PublicationLease<'a> {
     pub(crate) fn new(owner: &'a dyn LeaseOwner, slot: SlotIndex, epoch: BindingEpoch, data: Arc<Publication>) -> Self {
         Self { owner, slot, epoch, data: Some(data) }
+    }
+
+    /// A pinned result does not keep the window that requested it alive.
+    pub fn read(&self, handle: &DemandHandle) -> Option<&ResolvedDemand> {
+        if !self.root().same_context(&handle.context) || !self.owner.accepts_demand(self.epoch, handle, self.demand_generation) {
+            return None;
+        }
+        Some(&self.get_demand(&handle.key)?.value)
     }
 
     pub fn publication(&self) -> &Publication {
@@ -804,27 +649,4 @@ impl Drop for PublicationLease<'_> {
         let _ = self.data.take();
         self.owner.release_publication_lease(self.slot, self.epoch);
     }
-}
-
-/// Evaluates `request(demand)` against `ring` and `demands` under the mailbox lock.
-pub(crate) fn handle_demand_request(
-    ring: &mut PublicationRing,
-    demands: &mut DemandTable,
-    context: Option<&WorldContext>,
-    request: DemandRequest,
-) -> Result<DemandEvaluation, DemandError> {
-    let Some(ctx) = context else {
-        return Err(DemandError::Revoked);
-    };
-    let preserve_replaced_uncaptured = ring.is_slot_space_exhausted();
-    let current_pub = ring.current_revision_publication(ctx);
-    let current_root = current_pub.map(Publication::root);
-    let all_satisfied = demands.apply(request, current_pub, preserve_replaced_uncaptured)?;
-    if all_satisfied {
-        if let Some(root) = current_root {
-            return Ok(DemandEvaluation { outcome: DemandOutcome::Ready { root }, wake_worker: false });
-        }
-    }
-    let should_wake_worker = demands.is_dirty() || ring.dirty_revision().is_some();
-    Ok(DemandEvaluation { outcome: DemandOutcome::Pending, wake_worker: should_wake_worker })
 }

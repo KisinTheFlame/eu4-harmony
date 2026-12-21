@@ -13,13 +13,11 @@
 //!   main-thread exclusive ownership is active, signaled while idle with
 //!   unconsumed outputs/completions, and reset once consumed.
 
+use super::publication::demand::{handle_demand_request, DemandEvaluation, DemandHandle, DemandSnapshot, DemandTable};
 use super::publication::queues::{Admission, DispatchedInput, DispatchedPrefix, EventAck, EventBatch, OrderedInputQueue, OutputEventQueue, TicketLedger};
-use super::publication::ring::{
-    handle_demand_request, AcquiredSlot, CheckedOutBuild, DemandEvaluation, DemandSnapshot, DemandTable, LeaseOwner, PinnedHoverItem, PublicationLease,
-    PublicationRing, SlotIndex,
-};
-use super::publication::types::{
-    BindingEpoch, BindingLifetime, CapacityError, DemandError, DemandOutcome, DemandQuery, DemandRequest, DemandWriteError, DeviceGeneration, GameSpeedStep,
+use super::publication::ring::{AcquiredSlot, CheckedOutBuild, LeaseOwner, PinnedHoverItem, PublicationLease, PublicationRing, SlotIndex};
+use super::publication::{
+    BindingEpoch, BindingLifetime, CapacityError, DemandError, DemandKey, DemandOutcome, DemandRequest, DemandWriteError, DeviceGeneration, GameSpeedStep,
     HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedInput, PauseInput, PauseSnapshot, PressStamp, PublicationBuilder,
     PublicationEvent, PublicationRoot, PublicationSeq, Revision, SessionId, SimulationWriteback, SubmitRefusal, Ticket, TicketOutcome, TicketStatus, Viewer,
     ViewerSerial, WindowHoldId, WorldContext, WorldIncarnation, MAX_TASK_WRITEBACKS, MAX_WINDOW_HOLDS,
@@ -156,7 +154,7 @@ pub struct TaskToken {
 /// native commands, or manufacturing a session completion.
 pub struct PureDemandTask {
     pub build: CheckedOutBuild,
-    pub queries: Vec<DemandQuery>,
+    pub queries: Vec<DemandKey>,
 }
 
 const MAX_DEFERRED_NATIVE_POSTS: usize = 256;
@@ -170,7 +168,7 @@ pub(super) struct DeferredNativePost {
 pub struct OrderedBatchTask {
     pub inputs: Vec<DispatchedInput>,
     pub(super) deferred_native_posts: VecDeque<DeferredNativePost>,
-    pub demands: Vec<DemandQuery>,
+    pub demands: Vec<DemandKey>,
     pub root: PublicationRoot,
     pub build: Option<CheckedOutBuild>,
     pub max_writebacks: usize,
@@ -181,7 +179,7 @@ pub struct TimeStepTask {
     pub seconds: f32,
     pub check_session: bool,
     pub session: Session,
-    pub demands: Vec<DemandQuery>,
+    pub demands: Vec<DemandKey>,
     pub build: Option<CheckedOutBuild>,
     pub max_writebacks: usize,
 }
@@ -190,7 +188,7 @@ pub struct TimeStepTask {
 pub struct CommandsTask {
     pub deferred_from_ordered: bool,
     pub session: Session,
-    pub demands: Vec<DemandQuery>,
+    pub demands: Vec<DemandKey>,
     pub build: Option<CheckedOutBuild>,
     pub max_writebacks: usize,
 }
@@ -881,14 +879,33 @@ impl Executor {
     /// immediately even while paused), or an explicit [`DemandError`] on
     /// capacity overflow or revocation.
     pub fn request(&self, demand: DemandRequest) -> Result<DemandOutcome, DemandError> {
+        self.request_locked(&mut self.lock(), demand)
+    }
+
+    /// Bind a single live target, rejecting context changes during extraction.
+    pub fn register_demand(
+        &self,
+        context: PublicationRoot,
+        key: DemandKey,
+        binding: BindingLifetime,
+        intent: IntentSerial,
+    ) -> Result<DemandHandle, DemandError> {
         let mut m = self.lock();
+        if m.context.is_none_or(|ctx| !ctx.root().same_context(&context)) {
+            return Err(DemandError::Revoked);
+        }
+        self.request_locked(&mut m, DemandRequest::replace_binding(binding, intent, [key.clone()]))?;
+        m.demands.handle(context, &key, binding).ok_or(DemandError::Revoked)
+    }
+
+    fn request_locked(&self, m: &mut Mailbox, demand: DemandRequest) -> Result<DemandOutcome, DemandError> {
         if matches!(m.owner, Owner::Stopped) {
             return Err(DemandError::Revoked);
         }
         let ctx = m.context;
         let Mailbox { ring, demands, .. } = &mut *m;
         let DemandEvaluation { outcome, wake_worker } = handle_demand_request(ring, demands, ctx.as_ref(), demand)?;
-        self.sync_wake(&m);
+        self.sync_wake(m);
         if wake_worker && m.pending_pure_root().is_some() {
             self.worker.notify_all();
         }
@@ -2263,6 +2280,11 @@ impl Executor {
 }
 
 impl LeaseOwner for Executor {
+    fn accepts_demand(&self, epoch: BindingEpoch, handle: &DemandHandle, generation: u64) -> bool {
+        let m = self.lock();
+        m.ring.epoch() == epoch && m.demands.accepts(handle, generation)
+    }
+
     fn is_epoch_current(&self, epoch: BindingEpoch) -> bool {
         self.lock().ring.epoch() == epoch
     }
