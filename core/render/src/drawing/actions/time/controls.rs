@@ -240,20 +240,24 @@ pub(in crate::drawing) fn hide_banners(m: &Memory, idler: IdlerId) {
     }
 }
 
-pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) {
+pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) -> bool {
     if !panels::ordered_time_input() || multiplayer(m, idler.addr()) {
         panels::topbar::invalidate();
         invalidate();
-        return;
+        return true;
     }
-    panels::topbar::project(m, idler, lease);
+    if !panels::topbar::project(m, idler, lease) {
+        return false;
+    }
     if lease.is_revoked() {
-        return;
+        return false;
     }
     if let Err(error) = update(m, idler.addr(), lease) {
         invalidate();
         log_once!("drawing: time controls unavailable: {error}");
+        return false;
     }
+    true
 }
 
 fn project_date(m: &Memory, top: HostWindowId, speed: HostWindowId, time: &panels::PublishedTime, rebound: bool) -> Result<()> {

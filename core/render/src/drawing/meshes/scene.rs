@@ -479,7 +479,7 @@ impl Snapshot {
     pub(in crate::drawing) fn reset_models() {
         MEMBERS.take();
     }
-    pub(in crate::drawing) fn models() -> Option<std::sync::Arc<Models>> {
-        Some(store().usable()?.values.scene.models.clone())
+    pub(in crate::drawing) fn models(&self) -> Option<std::sync::Arc<Models>> {
+        self.current().then(|| self.0.scene.models.clone())
     }
 }

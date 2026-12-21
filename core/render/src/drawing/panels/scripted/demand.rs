@@ -131,27 +131,27 @@ pub(in crate::drawing) fn refresh(m: &Memory, host: HostWindowId, scope: Scripte
     }
 }
 
-fn reproject_one(m: &Memory, host: HostWindowId, lease: &PublicationLease<'_>) -> bool {
+fn reproject_one(m: &Memory, host: HostWindowId, lease: &PublicationLease<'_>) -> Option<bool> {
     if host.is_null() || lease.is_revoked() {
-        return false;
+        return Some(false);
     }
-    let Some(entry) = lookup(host) else { return false };
+    let Some(entry) = lookup(host) else { return Some(false) };
     if !entry.context.same_context(&lease.root()) || m.u8(host.addr() + GuiWindow::DEAD).unwrap_or(1) != 0 {
         remove(host);
         expire_bindings(host);
-        return false;
+        return Some(false);
     }
     if !displayed_open(host.addr(), m.u8(host.addr() + GuiWindow::OPEN).unwrap_or(0) != 0) {
-        return false;
+        return Some(false);
     }
     match project(m, host, &entry, lease) {
-        Ok(Outcome::Projected { changed }) => changed,
+        Ok(Outcome::Projected { changed }) => Some(changed),
         other => {
-            if let Err(error) = other {
+            if let Err(error) = &other {
                 log_once!("drawing: scripted window reprojection failed: {error}");
             }
             expire_bindings(host);
-            false
+            other.ok().map(|_| false)
         }
     }
 }
@@ -160,26 +160,31 @@ pub(super) fn reproject_host(m: &Memory, host: HostWindowId, lease: &Publication
     if speed_up::game_path(&SPEED_UP) {
         return;
     }
-    if reproject_one(m, host, lease) {
+    if reproject_one(m, host, lease).unwrap_or(false) {
         staged::bump_gui_reuse_epoch();
     }
 }
 
 /// A pure demand may be fulfilled without the native panel updating again.
 /// Copy identities before calling any setter, since GUI calls can reenter.
-pub(super) fn reproject(m: &Memory, lease: &PublicationLease<'_>) {
+pub(super) fn reproject(m: &Memory, lease: &PublicationLease<'_>) -> bool {
     if speed_up::game_path(&SPEED_UP) {
-        return;
+        return true;
     }
     let hosts: Vec<_> = HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+    let mut clean = true;
     let mut changed = false;
     for host in hosts {
         if lease.is_revoked() {
             break;
         }
-        changed |= reproject_one(m, host, lease);
+        match reproject_one(m, host, lease) {
+            Some(update) => changed |= update,
+            None => clean = false,
+        }
     }
     if changed {
         staged::bump_gui_reuse_epoch();
     }
+    clean
 }

@@ -2,14 +2,62 @@
 //! draft is invisible until the last world callback has returned. Native
 //! resources are revocable, so a surviving reader cannot authorize a draw.
 use super::{flags, icons, snapshot::WorldSnapshot, Origin, SceneInput};
+use crate::drawing::publication::{world_executor, DeviceGeneration, PublicationLease, PublicationRoot, PublicationSeq};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     marker::PhantomData,
     sync::{Arc, Mutex, MutexGuard},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FrameSource {
+    pub root: PublicationRoot,
+    pub publication: PublicationSeq,
+    pub device: DeviceGeneration,
+}
+
+impl FrameSource {
+    // A pure read can advance the sequence without changing any map input.
+    fn accepts(&self, root: PublicationRoot, device: DeviceGeneration) -> bool {
+        self.device == device && self.root == root
+    }
+}
+
+/// Pin nested GUI passes to the publication used for validation. Never keep
+/// the ring slot between frames, including while waiting for simulation.
+pub(super) struct SceneLease(Option<PublicationLease<'static>>);
+
+impl SceneLease {
+    pub fn acquire() -> eu4_harmony_core_base::Result<Self> {
+        if !super::panels::uses_ordered_inputs() {
+            return Ok(Self(None));
+        }
+        let lease = world_executor().acquire().ok_or("no published world")?;
+        Ok(Self(Some(lease)))
+    }
+
+    pub fn source(&self) -> eu4_harmony_core_base::Result<Option<FrameSource>> {
+        let Some(lease) = &self.0 else { return Ok(None) };
+        let bus = world_executor();
+        let device = bus.device_generation();
+        if bus.active_context().is_none_or(|c| c.root() != lease.root()) || lease.is_revoked() {
+            return Err("world changed during frame preparation".into());
+        }
+        Ok(Some(FrameSource { root: lease.root(), publication: lease.sequence(), device }))
+    }
+
+    pub fn check(&self, draft: &Draft) -> eu4_harmony_core_base::Result<()> {
+        match (draft.source, self.source()?) {
+            (None, None) => Ok(()),
+            (Some(source), Some(current)) if source.accepts(current.root, current.device) => Ok(()),
+            _ => Err("prepared map belongs to another world or device".into()),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Draft {
+    pub source: Option<FrameSource>,
     pub idler: usize,
     pub sequence: u64,
     pub world: Arc<WorldSnapshot>,
@@ -78,6 +126,7 @@ impl Publication {
         next.idler = idler;
         next.sequence = sequence;
         next.origin = None;
+        next.source = None;
         #[cfg(feature = "dev")]
         {
             next.world_sequence = sequence;
@@ -97,6 +146,7 @@ impl Publication {
             sequence: self.advance(),
             idler: source.idler,
             origin: source.origin,
+            source: source.source,
             world: source.world.clone(),
             icons: source.icons.clone(),
             #[cfg(feature = "dev")]
@@ -141,6 +191,10 @@ impl Publication {
         let data = Arc::new(draft);
         state.current = Some(data.clone());
         Some(Frame { data, _main: PhantomData })
+    }
+
+    pub fn matching(&self, idler: usize, root: PublicationRoot, device: DeviceGeneration) -> Option<Frame> {
+        self.current().filter(|frame| frame.idler() == idler && frame.data.source.is_some_and(|s| s.accepts(root, device)))
     }
 
     pub fn active(&self) -> bool {
@@ -191,6 +245,42 @@ impl Publication {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picking_keeps_only_the_captured_world_across_interface_refreshes() {
+        use crate::drawing::publication::{Revision, SessionId, Viewer, ViewerSerial, WorldIncarnation};
+        use eu4_harmony_core_world::Tag;
+        let frames = Publication::default();
+        let root = PublicationRoot {
+            session: SessionId::FIRST,
+            incarnation: WorldIncarnation::new(1),
+            viewer: Viewer::Player(Tag(1)),
+            viewer_serial: ViewerSerial::new(1),
+            revision: Revision::new(7),
+        };
+        let device = DeviceGeneration::new(1);
+        let mut draft = frames.begin(6).unwrap();
+        let source = FrameSource { root, publication: PublicationSeq::new(2), device };
+        draft.source = Some(source);
+        let first = frames.commit(draft).unwrap();
+        let refreshed = frames.commit(frames.refresh(&first).unwrap()).unwrap();
+        let pure = FrameSource { publication: source.publication.next(), ..source };
+        let picked = frames.matching(6, pure.root, pure.device).unwrap();
+        assert_eq!(picked.data.source, Some(source));
+        assert!(frames.valid(&refreshed));
+        assert!(Arc::ptr_eq(&picked.data.world, &first.data.world));
+        for stale in [
+            PublicationRoot { revision: root.revision.next(), ..root },
+            PublicationRoot { viewer: Viewer::Player(Tag(2)), viewer_serial: ViewerSerial::new(2), ..root },
+            PublicationRoot { viewer_serial: ViewerSerial::new(3), ..root },
+            PublicationRoot { incarnation: root.incarnation.next(), ..root },
+        ] {
+            assert!(frames.matching(6, stale, device).is_none());
+        }
+        assert!(frames.matching(6, root, device.next()).is_none());
+        frames.clear();
+        assert!(frames.matching(6, root, device).is_none());
+    }
 
     #[test]
     fn pending_capture_and_borrowed_readers_cannot_cross_a_reset_or_reused_address() {

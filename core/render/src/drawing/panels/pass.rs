@@ -111,6 +111,13 @@ pub(super) fn projected_root() -> Option<PublicationRoot> {
     LAST_PROJECTED_ROOT.get()
 }
 
+pub(super) fn projection_ready(idler: usize) -> bool {
+    !uses_ordered_inputs()
+        || with_active_lease(|lease| {
+            LAST_PROJECTED_SEQ.get() == Some(lease.sequence()) && LAST_PROJECTED_ROOT.get() == Some(lease.root()) && LAST_PROJECTED_IDLER.get() == idler
+        }) == Some(true)
+}
+
 /// Force the next GUI pass to reproject after device resources are lost.
 pub(super) fn invalidate_projection() {
     LAST_PROJECTED_SEQ.set(None);
@@ -321,7 +328,9 @@ impl GuiPassGuard {
                 if generation != GENERATION.get() || lease.is_revoked() {
                     return;
                 }
-                actions::time::project(m, IdlerId::from_addr(projected_idler), lease);
+                if !actions::time::project(m, IdlerId::from_addr(projected_idler), lease) {
+                    return;
+                }
                 if generation != GENERATION.get() || lease.is_revoked() {
                     return;
                 }
@@ -329,16 +338,19 @@ impl GuiPassGuard {
             if LAST_PROJECTED_SEQ.get() == Some(lease.sequence()) && LAST_PROJECTED_ROOT.get() == Some(root) && LAST_PROJECTED_IDLER.get() == projected_idler {
                 return;
             }
-            tooltip::note_gui_displayed_revision(root.revision);
-            if projected_idler != 0 {
-                let _ = economy::reproject(m, projected_idler, lease);
-                drawing::alerts::prepare(m, projected_idler);
+            if projected_idler != 0
+                && (economy::reproject(m, projected_idler, lease).is_err()
+                    || generation != GENERATION.get()
+                    || lease.is_revoked()
+                    || !drawing::alerts::prepare(m, projected_idler))
+            {
+                return;
             }
             if generation != GENERATION.get() || lease.is_revoked() {
                 return;
             }
-            scripted::reproject(m, lease);
-            if generation == GENERATION.get() {
+            if scripted::reproject(m, lease) && generation == GENERATION.get() && !lease.is_revoked() {
+                tooltip::note_gui_displayed_revision(root);
                 #[cfg(feature = "dev")]
                 {
                     if LAST_PROJECTED_ROOT

@@ -4,8 +4,8 @@ use crate::{
     drawing::{
         icons::province::Frustum,
         map::{SHAPES, SHAPE_SIZE},
-        meshes,
         panels::*,
+        staged,
     },
     input::{FrameSize, GameCursor},
 };
@@ -259,7 +259,7 @@ pub(in crate::drawing) fn landing(m: &Memory, from: ProvinceId, to: ProvinceId) 
 }
 pub(in crate::drawing) fn hits(m: &Memory, idler: usize, start: GameCursor, end: GameCursor, drag: bool, p: &Publication) -> Result<HashSet<MapUnitId>> {
     let views = CameraSet::read(m, idler)?;
-    let Some(models) = meshes::Snapshot::models() else { return Ok(HashSet::new()) };
+    let Some(models) = staged::picking_models(idler, p.root()) else { return Ok(HashSet::new()) };
     let (rays, planes) = if drag { (vec![], views.planes(m, start, end)?) } else { (views.rays(m, end)?, vec![]) };
     Ok(p.map_units()
         .iter()

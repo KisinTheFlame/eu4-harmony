@@ -136,10 +136,8 @@ pub(in crate::drawing) fn displayed_revision() -> Option<Revision> {
     coordinator().displayed.map(|root| root.revision)
 }
 
-pub fn note_gui_displayed_revision(revision: Revision) {
-    if let Some(context) = world_executor().active_context() {
-        coordinator().note_displayed(PublicationRoot { revision, ..context.root() });
-    }
+pub fn note_gui_displayed_revision(root: PublicationRoot) {
+    coordinator().note_displayed(root);
 }
 
 pub(super) fn leave_unless(hit: DisplayedObjectId) -> bool {

@@ -596,10 +596,12 @@ fn with_string(m: &Memory, bytes: &[u8], call: impl FnOnce(usize) -> Result<usiz
     })
 }
 
-pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) {
+pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) -> bool {
     if let Err(error) = update(m, idler.addr(), lease) {
         log_once!("drawing: top bar projection unavailable: {error}");
+        return false;
     }
+    true
 }
 
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> {

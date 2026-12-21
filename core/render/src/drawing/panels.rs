@@ -466,7 +466,9 @@ fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
 
 pub(super) fn prepare(m: &Memory, idler: usize, _sequence: u64) -> Result<Panels> {
     let _pass = GuiPassGuard::enter(m, Some(idler));
-    super::alerts::prepare(m, idler);
+    if !pass::projection_ready(idler) || !super::alerts::prepare(m, idler) {
+        return Err("incomplete GUI projection".into());
+    }
     if speed_up::game_path(&SPEED_UP) {
         return Ok(Panels::default());
     }
@@ -524,6 +526,9 @@ pub(super) fn enter(m: &Memory, idler: usize, panels: &Panels) -> Result<Guard> 
     let scene = panels.0.as_ref().map(|p| scene::enter(&p.scene));
     let previous = ACTIVE.replace(panels.clone());
     let guard = Guard { _scene: scene, previous, _pass: GuiPassGuard::enter(m, Some(idler)) };
+    if !pass::projection_ready(idler) {
+        return Err("incomplete GUI projection".into());
+    }
     if projected() {
         REBUILD.set(true);
     }

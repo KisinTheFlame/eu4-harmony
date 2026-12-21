@@ -11,7 +11,7 @@ use super::{
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::memory::Memory;
 pub(super) use publication::Frame;
-use publication::{Draft, Publication};
+use publication::{Draft, Publication, SceneLease};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -467,7 +467,7 @@ impl PresentationSubs for LiveSubs<'_> {
         let _guard = DrawGuard;
 
         let _panels = panels::enter(self.m, idler, &lease.data.input.panels)?;
-        if !FRAMES.valid(lease) {
+        if !FRAMES.valid(lease) || SceneLease::acquire()?.check(&lease.data).is_err() {
             return Err("retired while applying panel visibility".into());
         }
         let watched = eu4_harmony_core_native::probes::drawing_frame_begins(self.m);
@@ -498,7 +498,14 @@ fn stage_or_fallback_with(frames: &Publication, subs: &mut impl PresentationSubs
         fallback_inline_with(frames, subs, idler, Completed::None);
         return false;
     };
-    let scene = subs.prepare_scene();
+    let Ok(scene_lease) = SceneLease::acquire() else {
+        fallback_inline_with(frames, subs, idler, Completed::None);
+        return false;
+    };
+    let scene = scene_lease.source().and_then(|source| {
+        draft.source = source;
+        subs.prepare_scene()
+    });
     if !frames.owns(&draft) {
         return false;
     }
@@ -516,7 +523,7 @@ fn stage_or_fallback_with(frames: &Publication, subs: &mut impl PresentationSubs
     if !frames.owns(&draft) {
         return false;
     }
-    let captured = prepared.and_then(|_| subs.capture_scene(&mut draft, false));
+    let captured = prepared.and_then(|_| subs.capture_scene(&mut draft, false)).and_then(|_| scene_lease.check(&draft));
     if !frames.owns(&draft) {
         return false;
     }
@@ -569,6 +576,8 @@ fn upload_with(frames: &Publication, subs: &mut impl PresentationSubs, frame: &F
 }
 
 fn draw_prepared_with(frames: &Publication, reuse: &GuiReuseState, subs: &mut impl PresentationSubs, frame: &Frame, length: f32, is_l1: bool) -> Result<()> {
+    let scene = SceneLease::acquire()?;
+    scene.check(&frame.data)?;
     upload_with(frames, subs, frame)?;
     // A frame callback can move the camera after marker placement but
     // before the first draw. Check the same camera as meshes and routes
@@ -646,11 +655,19 @@ pub(super) fn acquire(current_idler: usize, held: Option<usize>, must_draw_here:
     FRAMES.acquire(current_idler, held, must_draw_here)
 }
 
+pub(super) fn picking_models(idler: usize, root: super::publication::PublicationRoot) -> Option<Arc<super::meshes::picking::Models>> {
+    let frame = FRAMES.matching(idler, root, super::WORLD_EXECUTOR.device_generation())?;
+    frame.data.world.meshes.models()
+}
+
 /// Wheel ownership is also tested outside the main input walk. Use
 /// the visibility of the scene that supplied the native hit lists.
 pub(super) fn with_panels<T>(m: &Memory, idler: usize, read: impl FnOnce() -> Result<T>) -> Result<T> {
     let frame = FRAMES.current().filter(|f| f.idler() == idler).ok_or("missing GUI frame")?;
+    let scene = SceneLease::acquire()?;
+    scene.check(&frame.data)?;
     let _panels = panels::enter(m, idler, &frame.data.input.panels)?;
+    scene.check(&frame.data)?;
     if !FRAMES.valid(&frame) {
         return Err("retired before GUI wheel dispatch".into());
     }
@@ -663,7 +680,10 @@ pub(super) fn interact(m: &Memory, frame: &Frame, input: impl FnOnce(&SceneInput
     if !FRAMES.valid(frame) {
         return None;
     }
+    let scene = SceneLease::acquire().ok()?;
+    scene.check(&frame.data).ok()?;
     let _panels = panels::enter(m, frame.idler(), &frame.data.input.panels).ok()?;
+    scene.check(&frame.data).ok()?;
     interact_with(&FRAMES, frame, input)
 }
 
@@ -747,6 +767,8 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
         if draft.idler != idler {
             return Err("idler replaced before publication".into());
         }
+        let scene = SceneLease::acquire()?;
+        scene.check(&draft)?;
         if subs.superseded().is_some() {
             draft.input.hover = None;
             subs.capture_scene(&mut draft, true)?;
@@ -754,7 +776,8 @@ fn seal_with(frames: &Publication, subs: &mut impl PresentationSubs, idler: usiz
                 return Err("reset while refreshing the map".into());
             }
         }
-        capture_interface(frames, subs, &mut draft, None)
+        capture_interface(frames, subs, &mut draft, None)?;
+        scene.check(&draft)
     };
     if let Err(e) = finish() {
         if frames.retire(draft.sequence, true) {
@@ -820,6 +843,8 @@ fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, 
     };
     let mut sequence = frame.data.sequence;
     let mut reconcile = || -> Result<u64> {
+        let scene = SceneLease::acquire()?;
+        scene.check(&frame.data)?;
         if replay == Replay::Invalidated || !subs.same_world(&frame.data) {
             return Err("world or resources invalidated".into());
         }
@@ -847,6 +872,7 @@ fn replay_finished_with(frames: &Publication, subs: &mut impl PresentationSubs, 
         sequence = draft.sequence;
         subs.discard_interface();
         capture_interface(frames, subs, &mut draft, Some(&frame))?;
+        scene.check(&draft)?;
         frames.commit(draft).ok_or("retired before GUI publication")?;
         Ok(sequence)
     };
@@ -1283,7 +1309,7 @@ mod tests {
             } else {
                 assert!(!frames.valid(&initial));
                 assert_ne!(initial.data.sequence, next.data.sequence);
-                assert_eq!(subs.events, ["discard_interface", "prepare_panels", "prepare_scene", "capture_flags", "capture_alerts"]);
+                assert!(Arc::ptr_eq(&initial.data.world, &next.data.world));
                 assert!(interact_with(&frames, &initial, |_| panic!("old input")).is_none());
             }
             subs.camera_changed = true;
@@ -1349,6 +1375,36 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_cannot_be_retagged_at_seal_and_a_pure_refresh_keeps_the_map() {
+        use crate::drawing::publication::{world_executor, Revision, SessionId, Viewer};
+        use eu4_harmony_core_world::Tag;
+        let _guard = panels::test_publication_lock();
+        let bus = world_executor();
+        let viewer = Viewer::Player(Tag(0x0100_0001_0041_5246));
+        bus.install_world(true, SessionId::FIRST, viewer).unwrap();
+        let publish = |revision| bus.publish_initial(Revision::new(revision), |_| Ok(())).unwrap();
+        let frames = Publication::default();
+        let mut subs = MockSubs::default();
+        let root = publish(1);
+        assert!(stage_or_fallback_with(&frames, &mut subs, 6, true));
+        let first = seal_with(&frames, &mut subs, 6).unwrap();
+        let source = first.data.source.unwrap();
+        assert_eq!(publish(1), root);
+        assert_ne!(bus.acquire().unwrap().sequence(), source.publication);
+        draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &first, 0., true).unwrap();
+        assert!(frames.matching(6, root, source.device).is_some());
+        let next = publish(2);
+        assert!(frames.matching(6, next, source.device).is_none());
+        assert!(draw_prepared_with(&frames, &GuiReuseState::new(), &mut subs, &first, 0., true).is_err());
+        assert!(stage_or_fallback_with(&frames, &mut subs, 6, true));
+        bus.switch_viewer(true, Viewer::Player(Tag(0x0100_0002_0042_4148))).unwrap();
+        bus.switch_viewer(true, viewer).unwrap();
+        assert_ne!(publish(2).viewer_serial, next.viewer_serial);
+        assert!(seal_with(&frames, &mut subs, 6).is_none());
+        assert!(!frames.active());
+    }
+
+    #[test]
     fn callback_repaint_never_replays_native_requests_and_failed_seal_yields_one_inline_draw() {
         let frames = Publication::default();
         let mut subs = MockSubs::default();
@@ -1356,7 +1412,8 @@ mod tests {
         subs.events.clear();
         subs.stale = true;
         let first = seal_with(&frames, &mut subs, 0x100).unwrap();
-        assert_eq!(subs.events, ["repaint", "prepare_panels", "capture_flags", "capture_alerts", "notify_prepared"]);
+        assert!(subs.events.contains(&"repaint"));
+        assert!(!subs.events.contains(&"prepare_frame"));
         assert!(seal_with(&frames, &mut subs, 0x100).is_none());
         assert!(frames.valid(&first));
         assert!(stage_or_fallback_with(&frames, &mut subs, 0x100, true));

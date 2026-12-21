@@ -1,6 +1,6 @@
 use super::*;
 use crate::drawing::{
-    panels::{set_test_hold_events_file, test_publication_lock, END, FIRST, ROOT},
+    panels::{outliner, set_test_hold_events_file, test_publication_lock, FIRST, ROOT},
     publication::{
         EconomyPreviewInput, EconomyPricingAction, OrderedInputReport, PublishedPlayerState, Revision, SessionId, SimulationCompletion, SimulationWork,
         SimulationWriteback, TicketOutcome, Viewer, WritebackKind, MAX_ORDERED_INPUTS,
@@ -138,7 +138,7 @@ fn the_first_presentation_owner_drains_and_projects_even_when_nested() {
     let image = Image::new();
     let m = image.memory();
     let page = sliders(m);
-    let idler = Object::new(END + 8).vector(FIRST, &[page.at() as u64]);
+    let idler = Object::new(outliner::OUTLINER + 8).vector(FIRST, &[page.at() as u64]);
     let unread = queue_writebacks(m, page.at());
     let previous = pass::projected_sequence().unwrap();
     let bus = world_executor();
@@ -166,7 +166,7 @@ fn holding_events_preserves_fifo_writebacks_until_the_next_pass_after_removal() 
     let image = Image::new();
     let m = image.memory();
     let page = sliders(m);
-    let idler = Object::new(END + 8).vector(FIRST, &[page.at() as u64]);
+    let idler = Object::new(outliner::OUTLINER + 8).vector(FIRST, &[page.at() as u64]);
     let unread = queue_writebacks(m, page.at());
     let bus = world_executor();
     let path = std::env::temp_dir().join(format!("harmony-hold-events-{}-{}", std::process::id(), next_input_serial().get()));
@@ -193,7 +193,7 @@ fn writeback_passes_original_values_even_on_closed_pages_without_posting_again()
     let image = Image::new();
     let m = image.memory();
     let page = sliders(m);
-    let idler = Object::new(END + 8).vector(FIRST, &[page.at() as u64]);
+    let idler = Object::new(outliner::OUTLINER + 8).vector(FIRST, &[page.at() as u64]);
     let root = m.ptr(page.at() + ROOT).unwrap();
     assert_eq!(m.u8(root + GuiWindow::OPEN).unwrap(), 0);
     let bus = world_executor();

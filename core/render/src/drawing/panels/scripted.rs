@@ -1203,8 +1203,8 @@ fn gui_owned_shield_helper(m: &Memory) -> ShieldHelperId {
     ShieldHelperId::from_addr(m.ptr(idler + IDLER_SHIELD_HELPER).unwrap_or(0))
 }
 
-pub(super) fn reproject(m: &Memory, lease: &PublicationLease<'_>) {
-    demand::reproject(m, lease);
+pub(super) fn reproject(m: &Memory, lease: &PublicationLease<'_>) -> bool {
+    demand::reproject(m, lease)
 }
 
 pub(super) fn reproject_host(m: &Memory, host: HostWindowId, lease: &PublicationLease<'_>) {

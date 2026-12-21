@@ -32,7 +32,7 @@ use std::{
 
 const LIST: usize = 0x4b0;
 const DETACH: GameFunction<1> = GameFunction::at(0x1532310);
-const OUTLINER: usize = 0x1418;
+pub(super) const OUTLINER: usize = 0x1418;
 const MANAGER: usize = 0x58;
 
 const RIGHT_CLICK: usize = eu4_harmony_core_native::objects::gui::GuiButton::RIGHT_CLICK;
