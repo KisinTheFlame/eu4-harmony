@@ -1,7 +1,7 @@
 //! Read economy controls at native pricing points and project war taxes
 //! from the same publication as the rest of the GUI pass.
 use super::{
-    active_war_taxes_snapshot, find_button_direct, is_reconciling_l1_navigation, pass, sliders, submit_preview, GuiPassGuard, HostWindowId, END, FIRST, ROOT,
+    active_war_taxes_snapshot, is_reconciling_l1_navigation, pass, sliders, submit_preview, widgets::WidgetPass, GuiPassGuard, HostWindowId, END, FIRST, ROOT,
 };
 use crate::drawing::{
     actions,
@@ -12,7 +12,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{gui::classes, Country, GuiButton, GuiElement, GuiWindow},
+    objects::{gui::classes, Country, GuiElement, GuiWindow},
     points::{GameFunction, Point},
     speed_up,
 };
@@ -159,25 +159,20 @@ pub(super) fn project(m: &Memory, page: usize, root: usize, snapshot: &WarTaxesS
     if speed_up::game_path(&SPEED_UP) || root == 0 || live_root(m, page)? != root {
         return Ok(());
     }
-    let button = find_button_direct(m, root, c"raise_wartaxes")?;
-    if button == 0 || m.ptr(button)? != m.at(classes::BUTTON) || m.u8(button + GuiElement::DEAD)? != 0 {
+    let generation = actions::generation();
+    let valid = || actions::generation() == generation && live_root(m, page) == Ok(root);
+    let widgets = WidgetPass::new(m, &valid);
+    let Some(button) = widgets.button(root, c"raise_wartaxes")? else { return Ok(()) };
+    if m.ptr(button.0)? != m.at(classes::BUTTON) || m.u8(button.0 + GuiElement::DEAD)? != 0 {
         return Ok(());
     }
     let inverse = u8::from(!snapshot.raised);
-    let frame_changed = m.i32(button + GuiButton::FRAME)? != snapshot.frame.raw();
+    widgets.button_frame(button, snapshot.frame.raw())?;
     let cache_changed = m.u8(page + PAGE_WAR_TAXES_INVERSE)? != inverse;
-    if frame_changed {
-        let setter = m.vslot(button, GuiElement::FRAME)?;
-        if setter == 0 {
-            m.write(button + GuiButton::FRAME, &snapshot.frame.raw().to_le_bytes())?;
-        } else {
-            m.call(setter, &[button, snapshot.frame.raw() as usize])?;
-        }
-    }
     if cache_changed {
         m.write(page + PAGE_WAR_TAXES_INVERSE, &[inverse])?;
     }
-    if frame_changed || cache_changed {
+    if widgets.changed.get() {
         staged::bump_gui_reuse_epoch();
     }
     actions::war_binding(HostWindowId::from_addr(root), snapshot);

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::drawing::APP_SESSION;
 
-pub(in crate::drawing) use controls::{hide_banners, project};
+pub(in crate::drawing) use controls::{hide_banners, invalidate, project};
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::{GuiWindow, InGameIdler},
@@ -136,7 +136,7 @@ impl TimeControl {
     }
 }
 
-fn multiplayer(m: &Memory, idler: usize) -> bool {
+pub(in crate::drawing) fn multiplayer(m: &Memory, idler: usize) -> bool {
     idler != 0 && m.u8(idler + InGameIdler::MULTIPLAYER) != Ok(0)
 }
 

@@ -4,8 +4,11 @@
 //! in order, including the two independent shield actions.
 
 mod demand;
+use super::widgets::{Button, FrameTarget, Icon, Label, WidgetPass};
 #[cfg(test)]
 pub(in crate::drawing) use demand::refresh;
+#[cfg(test)]
+use eu4_harmony_core_native::objects::gui::functions::TEXT_SET;
 #[cfg(test)]
 mod tests;
 
@@ -27,11 +30,7 @@ use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     mid_hook::Replace,
-    objects::{
-        campaign::Tag,
-        gui::{self, functions::TEXT_SET},
-        GuiWindow,
-    },
+    objects::{campaign::Tag, gui, GuiWindow},
     points::{GameFunction, Point},
     speed_up,
 };
@@ -917,8 +916,19 @@ fn apply_scripted_window(m: &Memory, shield_helper: ShieldHelperId, projection: 
     let mut traversal = Traversal::default();
     traversal.windows.insert(host_window, VisitedWindow { parent: host_window, active: true });
     let mut staged = Vec::new();
-    let mut pass = WindowPass { m, shield_helper, projection, traversal: &mut traversal, staged: &mut staged, visuals: DefaultHasher::new() };
+    let binding = demand::lookup(host_window).map(|d| d.binding());
+    let valid = || demand::lookup(host_window).map(|d| d.binding()) == binding;
+    let mut pass = WindowPass {
+        widgets: WidgetPass::new(m, &valid),
+        m,
+        shield_helper,
+        projection,
+        traversal: &mut traversal,
+        staged: &mut staged,
+        visuals: DefaultHasher::new(),
+    };
     pass.apply_subtree(host_window, eval, 0)?;
+    pass.widgets.check()?;
     // Compare what the frame displays independently of the publication's
     // revision. Only the drawing reuse hint uses this digest. Admission and
     // projection always compare full identities and consume the current lease.
@@ -994,6 +1004,7 @@ fn apply_scripted_window(m: &Memory, shield_helper: ShieldHelperId, projection: 
 }
 
 struct WindowPass<'a> {
+    widgets: WidgetPass<'a>,
     visuals: DefaultHasher,
     m: &'a Memory,
     shield_helper: ShieldHelperId,
@@ -1018,7 +1029,7 @@ impl WindowPass<'_> {
             match &result.eval {
                 ScriptedButtonEval::MissingDefinition => {}
                 ScriptedButtonEval::Hidden => {
-                    unsafe { call_vslot_0(m, button, CTRL_SCRIPT_HIDE_SLOT)? };
+                    self.widgets.scripted(button, false)?;
                     self.staged.push(self.projection.control(owner, control, CustomControlKind::Button, false));
                 }
                 ScriptedButtonEval::Visible { enabled, appearance } => {
@@ -1054,30 +1065,15 @@ impl WindowPass<'_> {
             let visible = match &result.eval {
                 ScriptedTextBoxEval::MissingDefinition => continue,
                 ScriptedTextBoxEval::Hidden => {
-                    unsafe { call_vslot_0(m, textbox, CTRL_HIDE_SLOT)? };
+                    self.widgets.visible(textbox, false)?;
                     m.write(textbox + TEXTBOX_SCRIPT_HIDDEN, &[1])?;
                     false
                 }
                 ScriptedTextBoxEval::Visible { text } => {
                     text.hash(&mut self.visuals);
                     m.write(textbox + TEXTBOX_SCRIPT_HIDDEN, &[0])?;
-                    unsafe { call_vslot_0(m, textbox, CTRL_SHOW_SLOT)? };
-                    let mut temp = game_string::empty();
-                    let at = temp.as_mut_ptr() as usize;
-                    let text_bytes = text.as_bytes();
-                    if text_bytes.len() <= game_string::INLINE {
-                        if !text_bytes.is_empty() {
-                            unsafe { game_string::set_inline(at as *mut u8, text_bytes) };
-                        }
-                        TEXT_SET.call(m, [textbox, at, 0])?;
-                    } else {
-                        game_string::append_checked(m, at, text_bytes)?;
-                        let set_res = TEXT_SET.call(m, [textbox, at, 0]);
-                        let destroy_res = game_string::destroy_checked(m, at);
-                        set_res?;
-                        destroy_res?;
-                    }
-
+                    self.widgets.visible(textbox, true)?;
+                    self.widgets.text(Label(textbox), text.as_bytes())?;
                     true
                 }
             };
@@ -1091,16 +1087,13 @@ impl WindowPass<'_> {
             let visible = match result.eval {
                 ScriptedIconEval::MissingDefinition => continue,
                 ScriptedIconEval::Hidden => {
-                    unsafe { call_vslot_0(m, icon, CTRL_SCRIPT_HIDE_SLOT)? };
+                    self.widgets.scripted(icon, false)?;
                     false
                 }
                 ScriptedIconEval::Visible { frame } => {
                     frame.hash(&mut self.visuals);
-                    unsafe {
-                        call_vslot_0(m, icon, CTRL_SCRIPT_CLEAR_HIDE_SLOT)?;
-                        call_vslot_0(m, icon, CTRL_SHOW_SLOT)?;
-                        call_vslot_1(m, icon, CTRL_SET_FRAME_SLOT, frame.raw() as isize as usize)?;
-                    }
+                    self.widgets.scripted(icon, true)?;
+                    self.widgets.frame(FrameTarget::Icon(Icon(icon)), frame.raw())?;
                     true
                 }
             };
@@ -1126,12 +1119,12 @@ impl WindowPass<'_> {
                         CustomWindowGate::MissingDefinition => {}
                         CustomWindowGate::HiddenByPotential => {
                             if m.u8(child + GuiWindow::OPEN)? != 0 {
-                                unsafe { call_vslot_0(m, child + GuiWindow::GUI, CTRL_HIDE_SLOT)? };
+                                self.widgets.window(child, false)?;
                             }
                         }
                         CustomWindowGate::Passing | CustomWindowGate::Unscripted => {
                             if sub.gate == CustomWindowGate::Passing && m.u8(child + GuiWindow::OPEN)? == 0 {
-                                unsafe { call_vslot_0(m, child + GuiWindow::GUI, CTRL_SHOW_SLOT)? };
+                                self.widgets.window(child, true)?;
                             }
                             self.apply_subtree(id, sub.subtree.as_ref().ok_or("missing scripted subtree")?, depth + 1)?;
                         }
@@ -1152,15 +1145,12 @@ impl WindowPass<'_> {
         // Passing `potential`: clear prohibition (`+0x300`), show (`+0x88`)
         // *before* writing trigger eligibility (`+0x80`).
 
-        unsafe {
-            call_vslot_0(m, button, CTRL_SCRIPT_CLEAR_HIDE_SLOT)?;
-            call_vslot_0(m, button, CTRL_SHOW_SLOT)?;
-            call_vslot_1(m, button, CTRL_ENABLE_SLOT, usize::from(trigger))?;
-        }
+        self.widgets.scripted(button, true)?;
+        self.widgets.enabled(Button(button), trigger)?;
 
         match appearance {
             ScriptedButtonAppearance::Frame(frame) => {
-                unsafe { call_vslot_1(m, button, CTRL_SET_FRAME_SLOT, frame.raw() as isize as usize)? };
+                self.widgets.frame(FrameTarget::Button(Button(button)), frame.raw())?;
             }
             ScriptedButtonAppearance::Shield { visual, open_country, .. } => {
                 apply_pure_shield_visual(m, button, visual)?;
@@ -1183,10 +1173,7 @@ impl WindowPass<'_> {
                     }
                 }
                 // `0x149c1b8..0x149c1ca` re-clears prohibition and re-shows after shield updates.
-                unsafe {
-                    call_vslot_0(m, button, CTRL_SCRIPT_CLEAR_HIDE_SLOT)?;
-                    call_vslot_0(m, button, CTRL_SHOW_SLOT)?;
-                }
+                self.widgets.scripted(button, true)?;
             }
         }
 

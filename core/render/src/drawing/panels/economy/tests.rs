@@ -6,6 +6,7 @@ use crate::drawing::{
         SimulationCompletion, SimulationWork, SpriteFrame, TicketOutcome, Viewer,
     },
 };
+use eu4_harmony_core_native::objects::GuiButton;
 use eu4_harmony_core_native::{
     hooks::HookFrame,
     objects::campaign::Tag,

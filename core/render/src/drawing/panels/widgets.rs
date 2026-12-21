@@ -1,0 +1,218 @@
+//! Native handles are valid only inside their owner's projection. Check
+//! both sides of a native call because the call may replace that owner.
+use super::{
+    find_button_direct,
+    scripted::{CTRL_SCRIPT_CLEAR_HIDE_SLOT, CTRL_SCRIPT_HIDE_SLOT},
+};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_string,
+    memory::Memory,
+    objects::{
+        gui::{functions, window_gui},
+        GuiButton, GuiElement, GuiWindow,
+    },
+};
+use std::{cell::Cell, ffi::CStr};
+
+#[derive(Clone, Copy)]
+pub(in crate::drawing) struct Button(pub usize);
+#[derive(Clone, Copy)]
+pub(in crate::drawing) struct Label(pub usize);
+#[derive(Clone, Copy)]
+pub(in crate::drawing) struct Icon(pub usize);
+
+pub(in crate::drawing) enum FrameTarget {
+    Button(Button),
+    Icon(Icon),
+}
+
+pub(in crate::drawing) struct WidgetPass<'a> {
+    pub m: &'a Memory,
+    valid: &'a dyn Fn() -> bool,
+    pub changed: Cell<bool>,
+    pub missing_text: Cell<bool>,
+}
+
+impl<'a> WidgetPass<'a> {
+    pub fn new(m: &'a Memory, valid: &'a dyn Fn() -> bool) -> Self {
+        Self { m, valid, changed: Cell::new(false), missing_text: Cell::new(false) }
+    }
+
+    pub fn check(&self) -> Result<()> {
+        if (self.valid)() {
+            Ok(())
+        } else {
+            Err("widget owner was replaced".into())
+        }
+    }
+
+    pub fn call(&self, object: usize, slot: usize, args: &[usize]) -> Result<usize> {
+        self.check()?;
+        if object == 0 {
+            return Ok(0);
+        }
+        let result = self.m.call(self.m.vslot(object, slot)?, args)?;
+        self.check()?;
+        Ok(result)
+    }
+
+    pub fn set(&self, object: usize, slot: usize, args: &[usize]) -> Result<()> {
+        if object != 0 {
+            self.call(object, slot, args)?;
+            self.changed.set(true);
+        }
+        Ok(())
+    }
+
+    // The checked +0x78 method writes through an output pointer. The
+    // separate +0x68 method used by the top bar returns a pointer directly.
+    pub fn button(&self, window: usize, name: &CStr) -> Result<Option<Button>> {
+        self.check()?;
+        let at = find_button_direct(self.m, window, name)?;
+        self.check()?;
+        Ok((at != 0).then_some(Button(at)))
+    }
+
+    pub fn find(&self, window: usize, slot: usize, name: &CStr) -> Result<usize> {
+        debug_assert!(matches!(slot, GuiWindow::FIND_TEXT | GuiWindow::FIND_ICON | GuiWindow::FIND_BUTTON));
+        self.call(window, slot, &[window, name.as_ptr() as usize])
+    }
+
+    pub fn label(&self, window: usize, name: &CStr) -> Result<Option<Label>> {
+        let at = self.find(window, GuiWindow::FIND_TEXT, name)?;
+        Ok((at != 0).then_some(Label(at)))
+    }
+
+    pub fn row_label(&self, window: usize, name: &CStr) -> Result<Option<Label>> {
+        self.check()?;
+        if window == 0 {
+            return Ok(None);
+        }
+        let at = functions::FIND_TEXT.call(self.m, [window, name.as_ptr() as usize])?;
+        self.check()?;
+        Ok((at != 0).then_some(Label(at)))
+    }
+
+    pub fn text(&self, field: Label, bytes: &[u8]) -> Result<()> {
+        self.check()?;
+        game_string::with_string(self.m, bytes, |at| {
+            self.check()?;
+            functions::TEXT_SET.call(self.m, [field.0, at, 0]).map(|_| ())
+        })?;
+        self.check()?;
+        self.changed.set(true);
+        Ok(())
+    }
+
+    pub fn update_text(&self, unchanged: bool, bytes: &[u8], lookup: impl FnOnce() -> Result<Option<Label>>, commit: impl FnOnce()) -> Result<()> {
+        self.check()?;
+        if unchanged {
+            return Ok(());
+        }
+        if let Some(field) = lookup()? {
+            self.text(field, bytes)?;
+            commit();
+        } else {
+            self.missing_text.set(true);
+        }
+        Ok(())
+    }
+
+    pub fn visible(&self, object: usize, show: bool) -> Result<()> {
+        self.set(object, if show { GuiElement::SHOW } else { GuiElement::HIDE }, &[object])
+    }
+
+    pub fn scripted(&self, object: usize, show: bool) -> Result<()> {
+        if show {
+            self.call(object, CTRL_SCRIPT_CLEAR_HIDE_SLOT, &[object])?;
+            self.visible(object, true)
+        } else {
+            self.set(object, CTRL_SCRIPT_HIDE_SLOT, &[object])
+        }
+    }
+
+    pub fn window(&self, window: usize, show: bool) -> Result<()> {
+        self.check()?;
+        if window != 0 && (self.m.u8(window + GuiWindow::OPEN)? != 0) != show {
+            let gui = window + GuiWindow::GUI;
+            self.set(gui, if show { window_gui::SHOW } else { window_gui::HIDE }, &[gui])?;
+        }
+        Ok(())
+    }
+
+    pub fn enabled(&self, button: Button, enabled: bool) -> Result<()> {
+        self.set(button.0, GuiElement::ENABLE, &[button.0, usize::from(enabled)])
+    }
+
+    pub fn frame(&self, target: FrameTarget, frame: i32) -> Result<()> {
+        let object = match target {
+            FrameTarget::Button(b) => b.0,
+            FrameTarget::Icon(i) => i.0,
+        };
+        self.set(object, GuiElement::FRAME, &[object, frame as usize])
+    }
+
+    pub fn button_frame(&self, button: Button, frame: i32) -> Result<()> {
+        self.check()?;
+        let at = button.0 + GuiButton::FRAME;
+        if self.m.i32(at)? != frame {
+            if self.m.vslot(button.0, GuiElement::FRAME)? == 0 {
+                self.m.write(at, &frame.to_le_bytes())?;
+                self.changed.set(true);
+            } else {
+                self.frame(FrameTarget::Button(button), frame)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eu4_harmony_core_native::{
+        points::register_checked,
+        test_image::{Image, Object},
+    };
+
+    #[test]
+    fn missing_failed_and_replaced_controls_never_confirm_a_write() {
+        extern "C" fn find(root: usize, _: usize) -> usize {
+            unsafe { *((root + 8) as *const usize) }
+        }
+        extern "C" fn write(field: *mut u32, _: usize, _: usize) {
+            unsafe {
+                *field += 1;
+            }
+        }
+        extern "C" fn replace(field: *mut u32, _: usize, _: usize) {
+            unsafe {
+                *field = 99;
+            }
+        }
+        register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        let m = image.memory();
+        let window = Object::new(24).points_to(0, Object::new(0x100).u64(GuiWindow::FIND_TEXT, find as *const () as u64));
+        let field = window.at() + 16;
+        let cached = Cell::new(false);
+        let valid = || m.u32(field) != Ok(99);
+        let project = || {
+            let pass = WidgetPass::new(m, &valid);
+            pass.update_text(cached.get(), b"12", || pass.label(window.at(), c"gold"), || cached.set(true))?;
+            Ok::<_, String>(pass.changed.get())
+        };
+        assert_eq!(project(), Ok(false));
+        window.set(8, &field.to_ne_bytes());
+        // No setter installed in the test image yet.
+        assert!(project().is_err());
+        image.function(functions::TEXT_SET.rva(), replace as *const ());
+        assert!(project().is_err());
+        window.set(16, &0u32.to_ne_bytes());
+        image.function(functions::TEXT_SET.rva(), write as *const ());
+        assert_eq!(project(), Ok(true));
+        assert_eq!(project(), Ok(false));
+        assert_eq!(m.u32(field), Ok(1));
+    }
+}

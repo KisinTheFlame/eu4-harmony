@@ -1,7 +1,7 @@
 //! A nested native call shares the publication of the enclosing GUI pass.
 //! A world reset clears the nesting depth so unwinding an older pass
 //! cannot release a new pass's lease.
-use super::{actions, economy, scripted, sliders, types::*, SPEED_UP};
+use super::{actions, projection, sliders, types::*, SPEED_UP};
 use crate::drawing::{self, tooltip};
 use eu4_harmony_core_native::{memory::Memory, speed_up};
 #[cfg(any(test, feature = "testing", feature = "dev"))]
@@ -323,7 +323,7 @@ impl GuiPassGuard {
                 if generation != GENERATION.get() || lease.is_revoked() {
                     return;
                 }
-                if !actions::time::project(m, IdlerId::from_addr(projected_idler), lease) {
+                if !projection::controls(m, IdlerId::from_addr(projected_idler), lease) {
                     return;
                 }
                 if generation != GENERATION.get() || lease.is_revoked() {
@@ -333,18 +333,7 @@ impl GuiPassGuard {
             if LAST_PROJECTED_SEQ.get() == Some(lease.sequence()) && LAST_PROJECTED_ROOT.get() == Some(root) && LAST_PROJECTED_IDLER.get() == projected_idler {
                 return;
             }
-            if projected_idler != 0
-                && (economy::reproject(m, projected_idler, lease).is_err()
-                    || generation != GENERATION.get()
-                    || lease.is_revoked()
-                    || !drawing::alerts::prepare(m, projected_idler))
-            {
-                return;
-            }
-            if generation != GENERATION.get() || lease.is_revoked() {
-                return;
-            }
-            if scripted::reproject(m, lease) && generation == GENERATION.get() && !lease.is_revoked() {
+            if projection::pages(m, projected_idler, lease, || generation == GENERATION.get() && !lease.is_revoked()) {
                 tooltip::note_gui_displayed_revision(root);
                 #[cfg(feature = "dev")]
                 {

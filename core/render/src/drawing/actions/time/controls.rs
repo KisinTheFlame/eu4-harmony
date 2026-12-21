@@ -5,17 +5,16 @@ use super::{local_session, multiplayer, panels, ButtonPress, ControlState, Idler
 use crate::drawing::{APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    game_string, hooked_memory,
+    hooked_memory,
     hooks::Call,
     memory::Memory,
-    objects::{
-        campaign::classes,
-        gui::{functions::TEXT_SET, window_gui},
-        GuiElement, GuiWindow, InGameIdler,
-    },
+    objects::{campaign::classes, gui::window_gui, GuiElement, GuiWindow, InGameIdler},
     points::Point,
 };
 
+#[cfg(test)]
+use eu4_harmony_core_native::{game_string, objects::gui::functions::TEXT_SET};
+use panels::widgets::{Button, FrameTarget, WidgetPass};
 use panels::{
     scripted::{CTRL_SCRIPT_CLEAR_HIDE_SLOT, CTRL_SCRIPT_HIDE_SLOT},
     topbar::{IDLER, SPEED},
@@ -111,6 +110,8 @@ mid_hook! {
 }
 
 struct Controls {
+    display: Option<(Display, bool, bool)>,
+    date: Option<i32>,
     root: PublicationRoot,
     top: HostWindowId,
     speed: HostWindowId,
@@ -132,7 +133,7 @@ thread_local! {
     static GENERATION:Cell<u64>=const{Cell::new(0)};
 }
 
-pub(super) fn invalidate() {
+pub(in crate::drawing) fn invalidate() {
     GENERATION.set(GENERATION.get().wrapping_add(1));
     CONTROLS.take();
 }
@@ -145,9 +146,12 @@ fn rebuild(_: &mut Call) {
 
 impl Controls {
     fn bind(m: &Memory, root: PublicationRoot, top: HostWindowId, speed: HostWindowId) -> Result<Self> {
+        let generation = GENERATION.get();
+        let valid = || GENERATION.get() == generation;
+        let pass = WidgetPass::new(m, &valid);
         let mut receivers = Vec::new();
         let mut button = |name, control| {
-            let owner = DisplayedObjectId::from_addr(panels::find_button_direct(m, speed.addr(), name)?);
+            let owner = DisplayedObjectId::from_addr(pass.button(speed.addr(), name)?.map_or(0, |b| b.0));
             if !owner.is_null() {
                 let binding = Binding::new(owner, top, root).ok_or("expired speed controls")?;
                 receivers.push(Receiver::publish(binding.owner, BoundAction::new(Target::Time { binding, control })));
@@ -165,10 +169,7 @@ impl Controls {
         } else {
             DisplayedObjectId::NONE
         };
-        if receivers.is_empty() {
-            return Err("no speed buttons".into());
-        }
-        Ok(Self { root, top, speed, widgets: Widgets { indicator, faster, play, pause }, _receivers: receivers })
+        Ok(Self { date: None, display: None, root, top, speed, widgets: Widgets { indicator, faster, play, pause }, _receivers: receivers })
     }
 }
 
@@ -188,21 +189,15 @@ impl Display {
     }
 }
 
-fn banner(m: &Memory, address: DisplayedObjectId, visible: bool) -> Result<()> {
-    if !address.is_null() && (m.u8(address.addr() + GuiWindow::OPEN)? != 0) != visible {
-        let gui = address.addr() + GuiWindow::GUI;
-        m.call(m.vslot(gui, if visible { window_gui::SHOW } else { window_gui::HIDE })?, &[gui])?;
-    }
-    Ok(())
-}
-
 fn banners(m: &Memory, top: HostWindowId, time: Option<ControlState>, valid: impl Fn() -> bool) -> Result<()> {
     let normal = DisplayedObjectId::from_addr(m.ptr(top.addr() + PAUSE)?);
     let auto = DisplayedObjectId::from_addr(m.ptr(top.addr() + AUTO)?);
     let display = time.filter(|_| !normal.is_null() && PAUSE_TEXT.load(Ordering::Relaxed)).map(|time| Display::new(time, !auto.is_null()));
-    banner(m, normal, display.is_some_and(|d| d.normal))?;
-    if valid() {
-        banner(m, auto, display.is_some_and(|d| d.automatic))?;
+    let widgets = WidgetPass::new(m, &valid);
+    widgets.window(normal.addr(), display.is_some_and(|d| d.normal))?;
+    widgets.window(auto.addr(), display.is_some_and(|d| d.automatic))?;
+    if widgets.changed.get() {
+        crate::drawing::staged::bump_gui_reuse_epoch();
     }
     Ok(())
 }
@@ -213,19 +208,6 @@ fn banner_time(m: &Memory, idler: usize, p: &panels::Publication) -> Option<Cont
         && (viewer.is_observing() || viewer.acting_country().is_some())
         && p.player().session_sender == viewer.sender_tag())
     .then(|| super::expected_control_state(p.root(), p.time()))
-}
-
-fn tablet(m: &Memory, owner: DisplayedObjectId, visible: bool) -> Result<()> {
-    if !owner.is_null() {
-        let owner = owner.addr();
-        if visible {
-            m.call(m.vslot(owner, CTRL_SCRIPT_CLEAR_HIDE_SLOT)?, &[owner])?;
-            m.call(m.vslot(owner, GuiElement::SHOW)?, &[owner])?;
-        } else {
-            m.call(m.vslot(owner, CTRL_SCRIPT_HIDE_SLOT)?, &[owner])?;
-        }
-    }
-    Ok(())
 }
 
 pub(in crate::drawing) fn hide_banners(m: &Memory, idler: IdlerId) {
@@ -241,48 +223,12 @@ pub(in crate::drawing) fn hide_banners(m: &Memory, idler: IdlerId) {
 }
 
 pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) -> bool {
-    if !panels::uses_ordered_inputs() || multiplayer(m, idler.addr()) {
-        panels::topbar::invalidate();
-        invalidate();
-        return true;
-    }
-    if !panels::topbar::project(m, idler, lease) {
-        return false;
-    }
-    if lease.is_revoked() {
-        return false;
-    }
     if let Err(error) = update(m, idler.addr(), lease) {
         invalidate();
         log_once!("drawing: time controls unavailable: {error}");
         return false;
     }
     true
-}
-
-fn project_date(m: &Memory, top: HostWindowId, speed: HostWindowId, time: &panels::PublishedTime, rebound: bool) -> Result<()> {
-    let date = time.date.raw();
-    let bytes = time.date_text.as_bytes();
-    if bytes.is_empty() || (!rebound && m.i32(top.addr() + DATE)? == date) {
-        return Ok(());
-    }
-    let field = m.call(m.vslot(speed.addr(), GuiWindow::FIND_TEXT)?, &[speed.addr(), c"DateText".as_ptr() as usize])?;
-    if field == 0 {
-        return Ok(());
-    }
-    m.write(top.addr() + DATE, &date.to_le_bytes())?;
-    let mut text = game_string::empty();
-    let at = text.as_mut_ptr() as usize;
-    if bytes.len() <= game_string::INLINE {
-        unsafe { game_string::set_inline(at as *mut u8, bytes) };
-        TEXT_SET.call(m, [field, at, 0])?;
-    } else {
-        game_string::append_checked(m, at, bytes)?;
-        let set = TEXT_SET.call(m, [field, at, 0]);
-        game_string::destroy_checked(m, at)?;
-        set?;
-    }
-    Ok(())
 }
 
 fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> {
@@ -315,30 +261,47 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
     }
     let generation = GENERATION.get();
     let valid = || generation == GENERATION.get() && !lease.is_revoked();
-    project_date(m, top, speed, lease.publication().time(), !current)?;
-    if !valid() {
-        return Ok(());
+    let pass = WidgetPass::new(m, &valid);
+    let time = lease.publication().time();
+    let date = time.date.raw();
+    let bytes = time.date_text.as_bytes();
+    let shown = CONTROLS.with_borrow(|slot| slot.as_ref().and_then(|c| c.date));
+    if !bytes.is_empty() && (shown != Some(date) || m.i32(top.addr() + DATE)? != date) {
+        if let Some(field) = pass.label(speed.addr(), c"DateText")? {
+            pass.text(field, bytes)?;
+            m.write(top.addr() + DATE, &date.to_le_bytes())?;
+            CONTROLS.with_borrow_mut(|slot| {
+                if let Some(controls) = slot {
+                    controls.date = Some(date);
+                }
+            });
+        }
+    }
+    if pass.changed.get() {
+        crate::drawing::staged::bump_gui_reuse_epoch();
     }
     let state = super::expected_control_state(root, lease.publication().time());
     let display = Display::new(state, false);
     let widgets = CONTROLS.with_borrow(|slot| slot.as_ref().unwrap().widgets);
-    if !widgets.indicator.is_null() {
-        let indicator = widgets.indicator.addr();
-        m.call(m.vslot(indicator, GuiElement::FRAME)?, &[indicator, display.frame])?;
-    }
-    if valid() {
-        tablet(m, widgets.play, display.play)?;
-    }
-    if valid() {
-        tablet(m, widgets.pause, !display.play)?;
-    }
+    // Native refreshes can overwrite the controls between passes. Reassert
+    // them every time but only invalidate drawing for a new display.
+    pass.frame(FrameTarget::Button(Button(widgets.indicator.addr())), display.frame as i32)?;
+    pass.scripted(widgets.play.addr(), display.play)?;
+    pass.scripted(widgets.pause.addr(), !display.play)?;
     let permissions = lease.publication().time().permissions;
     let faster = !permissions.faster_blocked;
     for (owner, enabled) in [(widgets.indicator, !display.play || !permissions.resume_blocked), (widgets.faster, faster)] {
-        if !owner.is_null() && valid() {
-            let owner = owner.addr();
-            m.call(m.vslot(owner, GuiElement::ENABLE)?, &[owner, usize::from(enabled)])?;
-        }
+        pass.enabled(Button(owner.addr()), enabled)?;
+    }
+    if pass.changed.get()
+        && CONTROLS.with_borrow_mut(|slot| {
+            slot.as_mut().is_some_and(|c| {
+                let state = (display, permissions.resume_blocked, faster);
+                c.display.replace(state) != Some(state)
+            })
+        })
+    {
+        crate::drawing::staged::bump_gui_reuse_epoch();
     }
     Ok(())
 }
@@ -505,7 +468,11 @@ mod tests {
             *out = unsafe { *((root as *const usize).add(slot)) };
             1
         }
+        thread_local! {static DATE_PRESENT: Cell<bool> = const { Cell::new(true) };}
         extern "C" fn date_field(root: usize, name: *const c_char) -> usize {
+            if !DATE_PRESENT.get() {
+                return 0;
+            }
             if unsafe { CStr::from_ptr(name) }.to_bytes() == b"DateText" {
                 root + 56
             } else {
@@ -606,6 +573,15 @@ mod tests {
         pass();
         assert_eq!(m.ptr(speed.at() + 56), Ok(2));
         assert_ne!(published(DisplayedObjectId::from_addr(buttons[0].at())).as_ref(), Some(&first));
+        // A rebuilt host can retain the native date before the label exists.
+        invalidate();
+        DATE_PRESENT.set(false);
+        pass();
+        assert_eq!(m.ptr(speed.at() + 56), Ok(2));
+        DATE_PRESENT.set(true);
+        pass();
+        pass();
+        assert_eq!(m.ptr(speed.at() + 56), Ok(3));
         assert_eq!(first.enqueue(), Err(panels::SubmitRefusal::Expired));
 
         // With both session flags clear, registration still admits both buttons.

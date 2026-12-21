@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 static HOST_WINDOW_DEMANDS: Mutex<BTreeMap<HostWindowId, DemandHandle>> = Mutex::new(BTreeMap::new());
 
-fn lookup(host: HostWindowId) -> Option<DemandHandle> {
+pub(super) fn lookup(host: HostWindowId) -> Option<DemandHandle> {
     HOST_WINDOW_DEMANDS.lock().unwrap_or_else(|e| e.into_inner()).get(&host).cloned()
 }
 

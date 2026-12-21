@@ -1,6 +1,7 @@
 //! GUI-only list ownership. Native buckets own their entries and detach the
 //! list before deleting them. Projected entries belong to the list itself.
-use super::{find_button_direct, gui_idler_addr, next_input_serial, on_gui_thread, uses_ordered_inputs, with_interface_session};
+mod rows;
+use super::{gui_idler_addr, next_input_serial, on_gui_thread, uses_ordered_inputs, widgets::WidgetPass, with_interface_session};
 use crate::{
     drawing::{
         alerts,
@@ -26,7 +27,6 @@ use eu4_harmony_core_world::domain::outliner::{Open, OutlinerCategory, Row, CATE
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    ffi::CStr,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -48,15 +48,14 @@ enum Identity {
 
 struct Entry {
     native: usize,
-    fresh: bool,
+    root: usize,
     identity: Identity,
     position: usize,
     button: usize,
-    label: usize,
-    info: usize,
+
     lifetime: BindingLifetime,
-    text: GameText,
-    value: GameText,
+    text: Option<GameText>,
+    value: Option<GameText>,
     action: Option<Open>,
 }
 #[derive(Default)]
@@ -181,92 +180,12 @@ mid_hook! {
     }
 }
 
-fn set_text(m: &Memory, object: usize, value: &GameText) -> Result<()> {
-    if object == 0 {
-        return Ok(());
-    }
-    game_string::with_output(m, |string| {
-        game_string::append_checked(m, string, value.as_bytes())?;
-        functions::TEXT_SET.call(m, [object, string, 0])?;
-        Ok(())
-    })
-}
-fn field(m: &Memory, root: usize, name: &CStr) -> Result<usize> {
-    functions::FIND_TEXT.call(m, [root, name.as_ptr() as usize])
-}
-
-fn create(m: &Memory, list: usize, manager: usize, identity: Identity) -> Result<Entry> {
-    let header = matches!(identity, Identity::Header(_));
-    let template: &[u8] = if header { b"outliner_header_entry" } else { b"outliner_standard_entry" };
-    let entry = game_string::with_output(m, |name| -> Result<usize> {
-        game_string::append_checked(m, name, template)?;
-        let entry = game_heap::new(m, GuiListEntry::SIZE)?;
-        if entry == 0 {
-            return Err("cannot allocate outliner entry".into());
-        }
-        functions::LIST_ENTRY.call(m, [entry, manager, name])?;
-        Ok(entry)
-    })?;
-    let root = m.ptr(entry + GuiListEntry::WINDOW)?;
-    if root == 0 {
-        game_heap::delete(m, entry, GuiListEntry::SIZE)?;
-        return Err("missing outliner row template".into());
-    }
-    functions::LIST_ADD.call(m, [list, entry, 0])?;
-    let button = if header { 0 } else { find_button_direct(m, root, c"outliner_standard")? };
-    let label = field(m, root, c"entry_text")?;
-    let info = if header { 0 } else { field(m, root, c"info_text")? };
-    Ok(Entry {
-        native: entry,
-        fresh: true,
-        position: 0,
-        identity,
-        button,
-        label,
-        info,
-        text: GameText::empty(),
-        value: GameText::empty(),
-        lifetime: world_executor().next_binding_lifetime(),
-        action: None,
-    })
-}
-
 struct Desired<'a> {
     identity: Identity,
     position: usize,
     title: &'a GameText,
     row: Option<&'a Row>,
 }
-impl Entry {
-    fn update(&mut self, m: &Memory, want: &Desired<'_>) -> Result<()> {
-        let created = std::mem::take(&mut self.fresh);
-        self.position = want.position;
-        let action = want.row.map(|r| r.left);
-        if self.identity != want.identity || self.action != action {
-            self.lifetime = world_executor().next_binding_lifetime();
-            self.action = action;
-            self.identity = want.identity;
-        }
-        if created || self.text != *want.title {
-            set_text(m, self.label, want.title)?;
-            self.text = want.title.clone();
-        }
-        if let Some(row) = want.row {
-            if created || self.value != row.info {
-                set_text(m, self.info, &row.info)?;
-                self.value = row.info.clone();
-            }
-            if self.button != 0 {
-                let enabled = u8::from(row.right.is_some());
-                if m.u8(self.button + RIGHT_CLICK)? != enabled {
-                    m.write(self.button + RIGHT_CLICK, &[enabled])?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 pub(in crate::drawing) fn prepare(m: &Memory, idler: usize, p: &Publication) -> Result<()> {
     let owner = m.ptr(idler + OUTLINER)?;
     if owner != 0 {
@@ -277,24 +196,6 @@ pub(in crate::drawing) fn prepare(m: &Memory, idler: usize, p: &Publication) -> 
 
 pub(in crate::drawing) fn bound(binding: BindingLifetime) -> bool {
     DISPLAY.with_borrow(|d| d.list == OWNED.load(Ordering::Acquire) && d.entries.iter().any(|e| e.lifetime == binding))
-}
-
-// While detached, the list owns no entries. Re-add by identity and run
-// the deleting destructor on the same secondary interface as 0x152df00
-// for every row that disappeared, even if creating a later row fails.
-struct Detached<'a> {
-    m: &'a Memory,
-    rows: HashMap<Identity, Entry>,
-}
-impl Drop for Detached<'_> {
-    fn drop(&mut self) {
-        for row in self.rows.values() {
-            let interface = row.native + 0x38;
-            if let Ok(destroy) = self.m.vslot(interface, 0) {
-                let _ = self.m.call(destroy, &[interface, 1]);
-            }
-        }
-    }
 }
 
 fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
@@ -340,55 +241,7 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
             }
         }
     }
-    let mut display = DISPLAY.take();
-    let same = list == display.list && OWNED.load(Ordering::Acquire) == list && display.root.is_some_and(|root| root.same_context(&p.root()));
-    let rebuild = !same
-        || display.entries.len() != wanted.len()
-        || display.entries.iter().zip(&wanted).any(|(entry, w)| matches!(entry.identity, Identity::Header(_)) != matches!(w.identity, Identity::Header(_)));
-    if rebuild {
-        let scroll = m.ptr(list + SCROLLBAR)?;
-        let position = if scroll != 0 { Some(f32::from_bits(m.u32(scroll + SLIDER + VALUE)?)) } else { None };
-        let mut detached = Detached { m, rows: HashMap::new() };
-        if same {
-            // Our detach must bypass EMPTY's normal teardown behavior.
-            OWNED.store(0, Ordering::Release);
-            let result = DETACH.call(m, [list]);
-            OWNED.store(list, Ordering::Release);
-            result?;
-            HELD.take();
-            detached.rows = display.entries.drain(..).map(|row| (row.identity, row)).collect();
-        } else if !retire(m, list)? {
-            DETACH.call(m, [list])?;
-        }
-        OWNED.store(list, Ordering::Release);
-        display = Display { list, root: Some(p.root()), entries: Vec::with_capacity(wanted.len()) };
-        for want in &wanted {
-            if let Some(old) = detached.rows.get(&want.identity) {
-                functions::LIST_ADD.call(m, [list, old.native, 0])?;
-                display.entries.push(detached.rows.remove(&want.identity).unwrap());
-            } else {
-                display.entries.push(create(m, list, manager, want.identity)?);
-            }
-        }
-        m.call(m.vslot(list, GuiListBox::LAYOUT)?, &[list])?;
-        if let Some(value) = position {
-            // Layout computes a new range. Restore only the value, allowing
-            // the native setter to clamp it and reposition the thumb.
-            let slider = scroll + SLIDER;
-            // SAFETY: CScrollbar's value interface takes the requested value
-            // in XMM1 and the notification flag in R9B. Layout follows here.
-            unsafe {
-                let set: unsafe extern "C" fn(usize, f32, usize, u8) = std::mem::transmute(m.vslot(slider, 0x38)?);
-                set(slider, value, 0, 0);
-            }
-            m.call(m.vslot(list, GuiListBox::LAYOUT)?, &[list])?;
-        }
-    }
-    for (entry, want) in display.entries.iter_mut().zip(wanted) {
-        entry.update(m, &want)?;
-    }
-    DISPLAY.set(display);
-    Ok(())
+    rows::apply(m, list, manager, p.root(), wanted)
 }
 
 pub(in crate::drawing) fn press(button: usize, right: bool) {
@@ -600,15 +453,14 @@ mod tests {
         let next = make(183);
         let mut entry = Entry {
             native: 0,
-            fresh: false,
+            root: 0,
             identity: Identity::Item(first.key),
             position: 0,
             button: 0,
-            label: 0,
-            info: 0,
+
             lifetime: world_executor().next_binding_lifetime(),
-            text: GameText::empty(),
-            value: GameText::empty(),
+            text: None,
+            value: None,
             action: Some(first.left),
         };
         let held = entry.lifetime;
@@ -625,7 +477,7 @@ mod tests {
         entry.button = 0;
         for row in [&first, &next] {
             let want = Desired { position: 0, identity: Identity::Item(row.key), title: &row.label, row: Some(row) };
-            entry.update(&m, &want).unwrap();
+            entry.update(&WidgetPass::new(&m, &|| true), &want).unwrap();
             assert_eq!(entry.lifetime == held, row.key == first.key);
         }
         let super::super::PanelTarget::Row(press) = local.target else { panic!() };

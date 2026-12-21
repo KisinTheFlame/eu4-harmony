@@ -3,16 +3,18 @@
 //! fall through to the country manager while waiting for a pass.
 use super::scripted;
 use super::scripted::UPDATE_SCRIPTED_WINDOW;
+use super::widgets::{FrameTarget, Icon, WidgetPass};
 use super::{on_gui_thread, staged, uses_ordered_inputs, HostWindowId, IdlerId, PublicationLease, PublicationRoot, Tag, TOP, TOP_WINDOW};
 use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::game_string::with_string;
+#[cfg(test)]
+use eu4_harmony_core_native::objects::gui::functions;
 use eu4_harmony_core_native::{
     game_heap, game_string, hooked_memory,
     memory::Memory,
     objects::{
-        camera::functions::LOOK_AT_PROVINCE,
-        campaign::functions::QUEUE_POPUP,
-        gui::{functions, window_gui},
-        GuiButton, GuiElement, GuiWindow, InGameIdler, Map, Province, RouteOptions,
+        camera::functions::LOOK_AT_PROVINCE, campaign::functions::QUEUE_POPUP, gui::window_gui, GuiButton, GuiElement, GuiWindow, InGameIdler, Map, Province,
+        RouteOptions,
     },
     points::{GameFunction, Point},
 };
@@ -313,6 +315,7 @@ struct Values {
     golden: Option<bool>,
     shield: Option<Tag>,
     sequence: Option<super::PublicationSeq>,
+    missing_text: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -333,71 +336,37 @@ struct Pass<'a> {
     idler: usize,
     top: usize,
     main: usize,
-    valid: &'a dyn Fn() -> bool,
-    changed: Cell<bool>,
+    widgets: WidgetPass<'a>,
 }
 
 impl Pass<'_> {
-    fn check(&self) -> Result<()> {
-        if (self.valid)() {
-            Ok(())
-        } else {
-            Err("top bar was rebuilt".into())
-        }
-    }
-
-    fn call(&self, object: usize, slot: usize, args: &[usize]) -> Result<usize> {
-        self.check()?;
-        if object == 0 {
-            return Ok(0);
-        }
-        if matches!(slot, GuiElement::SHOW | GuiElement::HIDE | GuiElement::FRAME | SPRITE | GuiButton::SET_COUNTRY) {
-            self.changed.set(true);
-        }
-        self.m.call(self.m.vslot(object, slot)?, args)
-    }
-
-    fn find(&self, window: usize, slot: usize, name: &CStr) -> Result<usize> {
-        self.call(window, slot, &[window, name.as_ptr() as usize])
-    }
-
     fn text(&self, values: &mut Values, window: usize, name: &'static CStr, bytes: &[u8]) -> Result<()> {
-        if window == 0 || values.texts.get(name).is_some_and(|old| old == bytes) {
-            return Ok(());
-        }
-        let field = self.find(window, GuiWindow::FIND_TEXT, name)?;
-        if field != 0 {
-            self.check()?;
-            with_string(self.m, bytes, |at| {
-                self.check()?;
-                self.changed.set(true);
-                functions::TEXT_SET.call(self.m, [field, at, 0])
-            })?;
-        }
-        values.texts.insert(name, bytes.to_vec());
-        Ok(())
-    }
-
-    fn visible(&self, object: usize, show: bool) -> Result<()> {
-        self.call(object, if show { GuiElement::SHOW } else { GuiElement::HIDE }, &[object])?;
-        Ok(())
+        let unchanged = values.texts.get(name).is_some_and(|old| old == bytes);
+        self.widgets.update_text(
+            unchanged,
+            bytes,
+            || self.widgets.label(window, name),
+            || {
+                values.texts.insert(name, bytes.to_vec());
+            },
+        )
     }
 
     fn child(&self, name: &[u8], show: Option<bool>) -> Result<usize> {
-        self.check()?;
-        let child = with_string(self.m, name, |at| self.call(self.main, GuiWindow::FIND_WINDOW, &[self.main, at, 1]))?;
+        self.widgets.check()?;
+        let child = with_string(self.m, name, |at| self.widgets.call(self.main, GuiWindow::FIND_WINDOW, &[self.main, at, 1]))?;
         if let Some(show) = show.filter(|_| child != 0) {
             let gui = child + GuiWindow::GUI;
-            self.call(gui, if show { window_gui::SHOW } else { window_gui::HIDE }, &[gui])?;
+            self.widgets.set(gui, if show { window_gui::SHOW } else { window_gui::HIDE }, &[gui])?;
         }
         Ok(child)
     }
 
     fn sprite(&self, window: usize, slot: usize, name: &CStr, base: &str, golden: bool) -> Result<()> {
-        let object = self.find(window, slot, name)?;
+        let object = self.widgets.find(window, slot, name)?;
         if object != 0 {
             let key = if golden { format!("{base}_golden") } else { base.to_owned() };
-            with_string(self.m, key.as_bytes(), |at| self.call(object, SPRITE, &[object, at]))?;
+            with_string(self.m, key.as_bytes(), |at| self.widgets.set(object, SPRITE, &[object, at]))?;
         }
         Ok(())
     }
@@ -409,7 +378,13 @@ impl Pass<'_> {
         };
         let golden = b.in_golden_age;
         let swap = v.golden != Some(golden);
-        if swap || v.subject != Some(subject) {
+        if swap
+            || v.subject != Some(subject)
+            || !v.texts.contains_key(match subject {
+                Subject::Liberty(_) => c"topbar_liberty_value",
+                Subject::Projection(_) => c"text_powerprojection",
+            })
+        {
             let liberty = matches!(subject, Subject::Liberty(_));
             let switch = v.subject.is_none_or(|old| matches!(old, Subject::Liberty(_)) != liberty);
             let desire = self.child(b"liberty_desire_topbar", switch.then_some(liberty))?;
@@ -423,7 +398,8 @@ impl Pass<'_> {
                     self.sprite(child, GuiWindow::FIND_ICON, c"topbar_liberty_overlay", "GFX_topbar_liberty_overlay", golden)?;
                 }
             }
-            v.subject = Some(subject);
+            let active = if liberty { desire } else { projection };
+            v.subject = (active != 0).then_some(subject);
         }
         if swap {
             for (slot, name, base) in [
@@ -434,7 +410,7 @@ impl Pass<'_> {
             ] {
                 self.sprite(self.main, slot, name, base, golden)?;
             }
-            self.check()?;
+            self.widgets.check()?;
             // Native refresh compares this byte on return to synchronous play.
             self.m.write(self.m.at(GOLDEN), &[u8::from(golden)])?;
         }
@@ -442,16 +418,18 @@ impl Pass<'_> {
         self.text(v, self.main, c"age_title", b.age_title.as_bytes())?;
         let frame = b.age_icon_frame.raw();
         if v.age != Some(frame) {
-            self.check()?;
+            self.widgets.check()?;
             let age = self.m.ptr(self.top + AGE_ICON)?;
-            self.call(age, GuiElement::FRAME, &[age, frame as usize])?;
-            v.age = Some(frame);
+            if age != 0 {
+                self.widgets.frame(FrameTarget::Icon(Icon(age)), frame)?;
+                v.age = Some(frame);
+            }
         }
         Ok(())
     }
 
     fn delta(&self, offset: usize, value: i32, slot: usize, name: &CStr) -> Result<()> {
-        self.check()?;
+        self.widgets.check()?;
         let address = self.top + offset;
         if self.m.i32(address)? == value {
             return Ok(());
@@ -461,11 +439,11 @@ impl Pass<'_> {
         if !initialized {
             return Ok(());
         }
-        let icon = self.find(self.main, slot, name)?;
+        let icon = self.widgets.find(self.main, slot, name)?;
         if icon == 0 {
             return Ok(());
         }
-        self.check()?;
+        self.widgets.check()?;
         let storage = game_heap::new(self.m, NOTIFICATION_SIZE)?;
         if storage == 0 {
             return Ok(());
@@ -486,13 +464,18 @@ impl Pass<'_> {
         let main = self.main;
         self.text(v, main, c"PlayerNationText", b.player_nation_text.as_bytes())?;
         if v.glow != Some(b.player_shield_glow) {
-            self.visible(self.find(main, GuiWindow::FIND_ICON, c"player_shield_glow")?, b.player_shield_glow)?;
-            v.glow = Some(b.player_shield_glow);
+            let glow = self.widgets.find(main, GuiWindow::FIND_ICON, c"player_shield_glow")?;
+            if glow != 0 {
+                self.widgets.visible(glow, b.player_shield_glow)?;
+                v.glow = Some(b.player_shield_glow);
+            }
         }
         if v.gold != Some(b.net_balance_negative) {
-            let icon = self.find(main, GuiWindow::FIND_ICON, c"icon_gold")?;
-            self.call(icon, GuiElement::FRAME, &[icon, 1 + usize::from(b.net_balance_negative)])?;
-            v.gold = Some(b.net_balance_negative);
+            let icon = self.widgets.find(main, GuiWindow::FIND_ICON, c"icon_gold")?;
+            if icon != 0 {
+                self.widgets.frame(FrameTarget::Icon(Icon(icon)), 1 + i32::from(b.net_balance_negative))?;
+                v.gold = Some(b.net_balance_negative);
+            }
         }
         self.text(v, main, c"text_gold", treasury(b.treasury_milli).as_bytes())?;
         self.text(v, main, c"text_manpower", personnel(b.manpower).as_bytes())?;
@@ -505,8 +488,8 @@ impl Pass<'_> {
         for (kind, icon, text) in LEGITIMACY {
             let show = b.legitimacy_kind == Some(kind);
             if v.legitimacy != Some(b.legitimacy_kind) {
-                self.visible(self.find(main, GuiWindow::FIND_ICON, icon)?, show)?;
-                self.visible(self.find(main, GuiWindow::FIND_TEXT, text)?, show)?;
+                self.widgets.visible(self.widgets.find(main, GuiWindow::FIND_ICON, icon)?, show)?;
+                self.widgets.visible(self.widgets.find(main, GuiWindow::FIND_TEXT, text)?, show)?;
             }
             if show {
                 self.text(v, main, text, &legitimacy(b.legitimacy_equivalent_milli))?;
@@ -525,7 +508,7 @@ impl Pass<'_> {
         }
         self.text(v, speed, c"text_score", &colored(if b.score_all_ranks_green { b'G' } else { b'W' }, b.score, false))?;
         self.text(v, speed, c"text_score_rank", b.score_rank_text.as_bytes())?;
-        self.check()?;
+        self.widgets.check()?;
         if self.m.u8(self.top + INITIALIZED)? == 0 {
             self.m.write(self.top + INITIALIZED, &[1])?;
         }
@@ -535,23 +518,23 @@ impl Pass<'_> {
     // The player shield opens the player's own pages. Remove only the
     // generic diplomacy receivers, retaining the native navigation signal.
     fn detach_diplomacy(&self, shield: usize) -> Result<()> {
-        self.check()?;
+        self.widgets.check()?;
         let helper = self.m.ptr(self.idler + scripted::IDLER_SHIELD_HELPER)?;
         if helper == 0 {
             return Ok(());
         }
         let emitter = shield + scripted::BUTTON_SIGNAL_EMITTER;
         for offset in [scripted::SHIELD_OPEN_COUNTRY_RECEIVER, scripted::SHIELD_RIGHT_CLICK_RECEIVER] {
-            self.check()?;
+            self.widgets.check()?;
             let mut node = self.m.ptr(shield + scripted::BUTTON_SIGNAL_HEAD)?;
             for _ in 0..64 {
                 if node == 0 {
                     break;
                 }
                 if self.m.ptr(node + scripted::SIGNAL_NODE_RECEIVER)? == helper + offset {
-                    self.call(emitter, scripted::SIGNAL_UNSUBSCRIBE_SLOT, &[emitter, helper + offset])?;
+                    self.widgets.call(emitter, scripted::SIGNAL_UNSUBSCRIBE_SLOT, &[emitter, helper + offset])?;
                     if offset == scripted::SHIELD_RIGHT_CLICK_RECEIVER {
-                        self.call(shield, scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[shield, 0])?;
+                        self.widgets.call(shield, scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT, &[shield, 0])?;
                     }
                     break;
                 }
@@ -568,32 +551,20 @@ impl Pass<'_> {
         let mut applied: Result<bool> = Ok(false);
         let current = staged::interact(self.m, &frame, |_| {
             applied = (|| {
-                let shield = self.find(self.main, GuiWindow::FIND_BUTTON, c"player_shield")?;
+                let shield = self.widgets.find(self.main, GuiWindow::FIND_BUTTON, c"player_shield")?;
                 if shield != 0 {
                     let argument = [tag.0, 1];
-                    self.call(shield, GuiButton::SET_COUNTRY, &[shield, argument.as_ptr() as usize])?;
+                    self.widgets.set(shield, GuiButton::SET_COUNTRY, &[shield, argument.as_ptr() as usize])?;
                     self.detach_diplomacy(shield)?;
-                    self.call(shield, scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, &[shield])?;
-                    self.visible(shield, true)?;
+                    self.widgets.call(shield, scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, &[shield])?;
+                    self.widgets.visible(shield, true)?;
                 }
-                Ok(true)
+                Ok(shield != 0)
             })();
             Default::default()
         });
         Ok(applied? && current.is_some())
     }
-}
-
-fn with_string(m: &Memory, bytes: &[u8], call: impl FnOnce(usize) -> Result<usize>) -> Result<usize> {
-    if bytes.len() <= game_string::INLINE {
-        let mut text = game_string::empty();
-        unsafe { game_string::set_inline(text.as_mut_ptr().cast(), bytes) };
-        return call(text.as_ptr() as usize);
-    }
-    game_string::with_output(m, |at| {
-        game_string::append_checked(m, at, bytes)?;
-        call(at)
-    })
 }
 
 pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) -> bool {
@@ -633,24 +604,25 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
         values: Values::default(),
     });
     let valid = || GENERATION.load(Ordering::Relaxed) == binding.generation && !lease.is_revoked();
-    let pass = Pass { m, idler, top, main, valid: &valid, changed: Cell::new(false) };
+    let pass = Pass { m, idler, top, main, widgets: WidgetPass::new(m, &valid) };
     let v = &mut display.values;
-    if v.sequence != Some(p.sequence()) {
+    if v.sequence != Some(p.sequence()) || v.missing_text {
         pass.apply(v, speed, bar)?;
         // The skipped native tail normally registers this host. Subsequent
         // publications are applied by scripted::reproject in the GUI pass.
         if v.sequence.is_none() && uses_ordered_inputs() {
-            pass.check()?;
+            pass.widgets.check()?;
             // Enter the same replace_hook as every other scripted host on first binding.
             UPDATE_SCRIPTED_WINDOW.call(m, [main, actor.0 as usize, RouteOptions::NO_TAG as usize, u32::MAX as usize])?;
         }
+        v.missing_text = pass.widgets.missing_text.get();
         v.sequence = Some(p.sequence());
     }
     if v.shield != Some(actor) && pass.shield(actor)? {
         v.shield = Some(actor);
     }
-    pass.check()?;
-    if pass.changed.get() {
+    pass.widgets.check()?;
+    if pass.widgets.changed.get() {
         staged::bump_gui_reuse_epoch();
     }
     DISPLAY.set(Some(display));
@@ -730,7 +702,8 @@ mod tests {
         let window = Object::new(16).points_to(0, Object::new(0xa0).u64(GuiWindow::FIND_TEXT, find as *const () as u64));
         let m = image.memory();
         let valid = Cell::new(true);
-        let pass = Pass { m, idler: 0, top: 0, main: window.at(), valid: &|| valid.get(), changed: Cell::new(false) };
+        let bound = || valid.get();
+        let pass = Pass { m, idler: 0, top: 0, main: window.at(), widgets: WidgetPass::new(m, &bound) };
         let mut values = Values::default();
         let write = |v: &mut Values, n| pass.text(v, window.at(), c"text_gold", treasury(n).as_bytes());
         write(&mut values, 10000000).unwrap();
@@ -796,9 +769,10 @@ mod tests {
         let main = Object::new(32).u64(0, methods.at() as u64);
         let speed = Object::new(32).u64(0, methods.at() as u64);
         let top = Object::new(0x700).i32(STABILITY, -1);
-        let pass = Pass { m, idler: main.at(), top: top.at(), main: main.at(), valid: &|| true, changed: Cell::new(false) };
+        let pass = Pass { m, idler: main.at(), top: top.at(), main: main.at(), widgets: WidgetPass::new(m, &|| true) };
         // The child windows and the age sprites have already been bound.
         let mut values = Values { golden: Some(false), subject: Some(Subject::Projection(0)), ..Default::default() };
+        values.texts.insert(c"text_powerprojection", Vec::new());
         let mut bar = PublishedTopbar { legitimacy_kind: Some(LegitimacyKind::Devotion), net_balance_negative: true, ..Default::default() };
         pass.apply(&mut values, speed.at(), &bar).unwrap();
         assert_eq!(m.u8(top.at() + INITIALIZED), Ok(1));
@@ -809,9 +783,9 @@ mod tests {
         let writes = m.u32(main.at() + 8).unwrap();
         assert_eq!(m.u32(speed.at() + 8), Ok(2));
         bar.treasury_milli = 999;
-        pass.changed.set(false);
+        pass.widgets.changed.set(false);
         pass.apply(&mut values, speed.at(), &bar).unwrap();
-        assert!(!pass.changed.get());
+        assert!(!pass.widgets.changed.get());
         assert_eq!(m.u32(main.at() + 8), Ok(writes));
         assert_eq!(m.u32(main.at() + 16), Ok(1));
         bar.legitimacy_kind = None;

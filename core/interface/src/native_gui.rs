@@ -6,7 +6,10 @@
 //! `bound_element`, `ui`, and `windows`.
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    game_string,
+    layout::NativeObject,
+    objects::{GuiButton, GuiTextBox, NativeString},
+};
+use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::Tag,
@@ -14,10 +17,6 @@ use eu4_harmony_core_native::{
         list, GuiCallback, GuiElement, GuiSignal, GuiWindow, MouseInput,
     },
     points::{GameFunction, Point},
-};
-use eu4_harmony_core_native::{
-    layout::NativeObject,
-    objects::{GuiButton, GuiTextBox, NativeString},
 };
 
 use std::collections::BTreeMap;
@@ -27,6 +26,7 @@ use std::sync::{Arc, Mutex};
 /// A window's [`GuiWindow::KILL`]: marks the window and its children dead;
 /// memory is freed later in the frame by the GUI manager's sweep.
 pub(super) const WINDOW_KILL: usize = 0x1547520;
+#[cfg(test)]
 pub(super) use eu4_harmony_core_native::objects::gui::functions::TEXT_SET;
 
 const SUBSCRIBE: GameFunction<2> = GameFunction::at(0xfbe3f0);
@@ -324,17 +324,7 @@ impl Subscription {
     }
 }
 
-/// Calls `f` with a game string holding `text`, destroyed after.
-pub(super) fn with_string<T>(m: &Memory, text: &[u8], f: impl FnOnce(usize) -> Result<T>) -> Result<T> {
-    let mut string = game_string::empty();
-    let at = string.as_mut_ptr() as usize;
-    if !text.is_empty() {
-        game_string::append_checked(m, at, text)?;
-    }
-    let result = f(at);
-    game_string::destroy_checked(m, at)?;
-    result
-}
+pub(super) use eu4_harmony_core_native::game_string::with_allocated_string as with_string;
 
 /// The element of `name` in the window at `root`, through its method at
 /// `offset`, which must be `function`.
@@ -390,14 +380,7 @@ pub(super) fn keep_still(m: &Memory, window: GuiWindow, name: &str) -> Result<()
 /// still the framework's, and destroyed as every `std::string` is, which
 /// holds whatever the setter leaves in it.
 pub(super) fn write_text(m: &Memory, object: GuiTextBox, bytes: &[u8]) -> Result<()> {
-    let mut string = game_string::empty();
-    let at = string.as_mut_ptr() as usize;
-    if !bytes.is_empty() {
-        game_string::append_checked(m, at, bytes)?;
-    }
-    let set = TEXT_SET.call(m, [object.addr(), at, 0]);
-    game_string::destroy_checked(m, at)?;
-    set.map(|_| ())
+    with_string(m, bytes, |at| functions::TEXT_SET.call(m, [object.addr(), at, 0]).map(|_| ()))
 }
 
 pub(super) enum FlagOutcome {

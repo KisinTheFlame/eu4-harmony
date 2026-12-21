@@ -307,6 +307,32 @@ pub fn written<T, E: From<String>>(m: &Memory, write: impl FnOnce(usize) -> std:
     with_output(m, |at| Ok((write(at)?, read(m, at)?)))
 }
 
+/// Supply an owned temporary game string. A setter may move or replace
+/// the contents. Only inline contents have no allocation to release.
+pub fn with_string<T>(m: &Memory, bytes: &[u8], use_string: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+    if bytes.len() > INLINE {
+        return with_allocated_string(m, bytes, use_string);
+    }
+    let mut string = empty();
+    unsafe { set_inline(string.as_mut_ptr().cast(), bytes) };
+    let at = string.as_mut_ptr() as usize;
+    let result = use_string(at);
+    if string[CAPACITY / 8] > INLINE {
+        destroy_checked(m, at)?;
+    }
+    result
+}
+
+/// Use the game's append and destruction path for interface-owned strings.
+pub fn with_allocated_string<T>(m: &Memory, bytes: &[u8], use_string: impl FnOnce(usize) -> Result<T>) -> Result<T> {
+    with_output(m, |at| {
+        if !bytes.is_empty() {
+            append_checked(m, at, bytes)?;
+        }
+        use_string(at)
+    })
+}
+
 /// Destroy a temporary output string even when writing or reading its contents fails.
 pub fn with_output<T, E: From<String>>(m: &Memory, use_string: impl FnOnce(usize) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
     let mut string = empty();

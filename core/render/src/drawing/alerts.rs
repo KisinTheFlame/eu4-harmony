@@ -705,15 +705,19 @@ pub(super) fn prepare(m: &Memory, idler: usize) -> bool {
             if manager != 0 {
                 project(m, manager, p.root(), p.alerts.as_ref().unwrap_or(&PublishedAlerts::default()))?;
             }
-            panels::outliner::prepare(m, idler, p)
+            Ok(())
         },
         || Ok(()),
     );
     if let Some(Err(e)) = &ready {
         log_once!("drawing: GUI publication failed: {e}");
     }
-    if ready != Some(Ok(())) || !world_executor().main_owns() {
-        return ready == Some(Ok(()));
+    ready == Some(Ok(()))
+}
+
+pub(super) fn replay(m: &Memory, idler: usize) {
+    if !ordered() || idler == 0 || !world_executor().main_owns() {
+        return;
     }
     for request in PENDING.take() {
         let visible = DISPLAY.with_borrow(|d| d.bindings.iter().any(|b| b.lifetime == request.stamp.binding && b.banner.is_some()))
@@ -722,7 +726,6 @@ pub(super) fn prepare(m: &Memory, idler: usize) -> bool {
             dispatch(m, idler, request.stamp, request.action);
         }
     }
-    true
 }
 
 fn navigate(m: &Memory, idler: usize, request: Navigation) -> game::GResult<()> {

@@ -4,11 +4,13 @@ pub mod economy;
 pub(super) mod map_prompts;
 pub(super) mod outliner;
 mod pass;
+mod projection;
 mod scene;
 pub mod scripted;
 pub mod sliders;
 pub(super) mod topbar;
 pub mod types;
+pub(super) mod widgets;
 
 #[cfg(test)]
 mod tests;
@@ -464,7 +466,7 @@ fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
 
 pub(super) fn prepare(m: &Memory, idler: usize, _sequence: u64) -> Result<Panels> {
     let _pass = GuiPassGuard::enter(m, Some(idler));
-    if !pass::projection_ready(idler) || !super::alerts::prepare(m, idler) {
+    if !pass::projection_ready(idler) || !projection::lists(m, idler) {
         return Err("incomplete GUI projection".into());
     }
     if speed_up::game_path(&SPEED_UP) {
