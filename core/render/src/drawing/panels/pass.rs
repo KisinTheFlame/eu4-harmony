@@ -12,6 +12,22 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+// The interface owns the retained presses and the live scene needed to check them.
+#[derive(Clone, Copy)]
+pub struct ButtonRetry {
+    pub drain: fn(&Memory, usize),
+    pub clear: fn(),
+}
+
+pub(in crate::drawing) fn clear_button_retries() {
+    if let Some(retry) = BUTTON_RETRY.take() {
+        (retry.clear)();
+    }
+}
+pub fn set_button_retry(retry: Option<ButtonRetry>) {
+    BUTTON_RETRY.set(retry);
+}
+
 pub fn next_input_serial() -> InputSerial {
     drawing::WORLD_EXECUTOR.next_input_serial()
 }
@@ -22,6 +38,7 @@ pub fn next_intent_serial() -> IntentSerial {
 }
 
 thread_local! {
+    static BUTTON_RETRY: Cell<Option<ButtonRetry>> = const { Cell::new(None) };
     static ACTIVE_LEASE: RefCell<Option<Rc<PublicationLease<'static>>>> = const { RefCell::new(None) };
     static DEPTH: Cell<usize> = const { Cell::new(0) };
     static PASS_DRAINED: Cell<bool> = const { Cell::new(false) };
@@ -51,11 +68,11 @@ fn test_main() -> bool {
 }
 
 pub fn uses_ordered_inputs() -> bool {
-    (drawing::drawing_on() || test_main())
-        && !speed_up::game_path(&SPEED_UP)
-        && !drawing::simulation_offload_disabled()
-        && !drawing::in_multiplayer_session()
-        && drawing::WORLD_EXECUTOR.active_context().is_some()
+    ordered_mode() && drawing::WORLD_EXECUTOR.active_context().is_some()
+}
+
+pub(in crate::drawing) fn ordered_mode() -> bool {
+    (drawing::drawing_on() || test_main()) && !speed_up::game_path(&SPEED_UP) && !drawing::simulation_offload_disabled() && !drawing::in_multiplayer_session()
 }
 
 fn owns_presentation() -> bool {
@@ -146,6 +163,17 @@ fn crossings_keeps_drawing_but_reads_the_session_on_the_main_thread() {
     assert!(!uses_publication(false, false));
 }
 
+#[test]
+fn drawing_fallback_leaves_input_to_native_handlers() {
+    let _guard = test_publication_lock();
+    assert!(!drawing::drawing_on());
+    assert!(!uses_ordered_inputs());
+    world_executor().install_world(true, SessionId::FIRST, Viewer::Player(eu4_harmony_core_world::Tag(0x0100_0001_0041_5246))).unwrap();
+    assert!(uses_ordered_inputs());
+    TEST_MAIN.set(false);
+    assert!(!uses_ordered_inputs());
+}
+
 /// Before the first publication, the installed viewer can already submit
 /// input. Never retarget input from a revoked pass to a different viewer.
 pub(super) fn input_root() -> Option<PublicationRoot> {
@@ -156,6 +184,22 @@ pub(super) fn input_root() -> Option<PublicationRoot> {
         Some(lease) => (!lease.is_revoked()).then(|| lease.root()),
         None => world_executor().active_context().map(|context| context.root()),
     }
+}
+
+pub(in crate::drawing) fn on_gui_thread() -> bool {
+    drawing::on_main() || test_main()
+}
+
+/// A constructor can run before the first publication. A revoked pass
+/// must never fall through to the next viewer's context.
+pub(in crate::drawing) fn ordered_root() -> Option<PublicationRoot> {
+    if !uses_ordered_inputs() {
+        return None;
+    }
+    if DEPTH.get() != 0 {
+        return input_root();
+    }
+    world_executor().active_context().map(|c| c.root())
 }
 
 fn drain(m: &Memory, generation: u64) {
@@ -170,10 +214,14 @@ fn drain(m: &Memory, generation: u64) {
             break;
         }
         match event {
-            PublicationEvent::Receipt(r) if matches!(r.transition, ReceiptTransition::Settled { .. }) => {
-                actions::settled(r.ticket);
-                tooltip::hover_settled(r.ticket);
-            }
+            PublicationEvent::Receipt(r) => match r.transition {
+                ReceiptTransition::Posted => actions::posted(m, r.ticket),
+                ReceiptTransition::Settled { outcome, .. } => {
+                    actions::time::settled(r.ticket, outcome);
+                    actions::settled(r.ticket);
+                    tooltip::hover_settled(r.ticket);
+                }
+            },
             PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::EconomySliders(wb), .. }) => {
                 let current_seen_as = bus.acquire().map(|l| l.root().viewer.seen_as()).or_else(|| bus.active_context().map(|c| c.viewer.seen_as()));
                 if Some(wb.actor()) == current_seen_as && idler() != 0 {
@@ -190,6 +238,9 @@ fn drain(m: &Memory, generation: u64) {
         }
     }
     batch.acknowledge();
+    if generation == GENERATION.get() {
+        actions::maintain_windows(m);
+    }
 }
 
 #[must_use]
@@ -201,7 +252,7 @@ pub struct GuiPassGuard {
 impl GuiPassGuard {
     pub fn enter(m: &Memory, known_idler: Option<usize>) -> Self {
         let mut guard = Self { generation: None, _main: std::marker::PhantomData };
-        if !uses_ordered_inputs() || !(drawing::on_main() || test_main()) {
+        if !uses_ordered_inputs() || !on_gui_thread() {
             return guard;
         }
         if let Some(addr) = known_idler.filter(|&addr| addr != 0) {
@@ -259,6 +310,11 @@ impl GuiPassGuard {
                 LAST_PROJECTED_IDLER.set(projected_idler);
             }
         });
+        if generation == GENERATION.get() && with_active_lease(|_| ()).is_some() {
+            if let Some(retry) = BUTTON_RETRY.get() {
+                (retry.drain)(m, idler());
+            }
+        }
         guard
     }
 }

@@ -20,8 +20,8 @@
 
 use super::types::{
     BindingEpoch, BindingLifetime, CommandReceipt, HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedCommand, OrderedInput,
-    PublicationEvent, PublicationRoot, ReceiptTransition, ResolvedHoverEvent, SubmitRefusal, Ticket, TicketDelivery, TicketOutcome, TicketStatus, WorldContext,
-    MAX_EXTRA_EVENTS_PER_INPUT, MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_RECENT_INPUT_SERIALS, MAX_TRACKED_TICKETS,
+    PublicationEvent, PublicationRoot, ReceiptTransition, ResolvedHoverEvent, SubmitRefusal, Ticket, TicketDelivery, TicketOutcome, TicketStatus, WindowHoldId,
+    WorldContext, MAX_EXTRA_EVENTS_PER_INPUT, MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_RECENT_INPUT_SERIALS, MAX_TRACKED_TICKETS,
 };
 use std::collections::VecDeque;
 
@@ -32,6 +32,7 @@ pub struct DispatchedInput {
     pub admission_order: u64,
     /// All inputs admitted together share the first ticket's number.
     pub submission_group: u64,
+    pub(crate) through_hold: WindowHoldId,
     pub ticket: Ticket,
     pub serial: InputSerial,
     pub payload: InputPayload,
@@ -67,6 +68,7 @@ impl DispatchedInput {
 #[derive(Clone, Debug)]
 struct QueuedInput {
     admission_order: u64,
+    through_hold: WindowHoldId,
     submission_group: u64,
     keep_together: bool,
     ticket: Ticket,
@@ -279,6 +281,12 @@ pub(crate) struct OrderedInputQueue {
     in_flight_hovers: Vec<(HoverTargetId, BindingLifetime, bool)>,
 }
 
+pub(crate) struct Admission {
+    pub context: Option<WorldContext>,
+    pub binding_epoch: BindingEpoch,
+    pub through_hold: WindowHoldId,
+}
+
 impl OrderedInputQueue {
     pub const fn new() -> Self {
         Self { pending: VecDeque::new(), recent_serials: VecDeque::new(), in_flight_hovers: Vec::new() }
@@ -318,15 +326,15 @@ impl OrderedInputQueue {
 
     /// Atomically validates and admits `inputs` in FIFO order (all-or-nothing),
     /// reserving one terminal receipt slot per ticket in `events`.
-    pub fn admit_batch(
+    pub(crate) fn admit_batch(
         &mut self,
         inputs: Vec<OrderedInput>,
         next_admission_order: &mut u64,
-        context: Option<&WorldContext>,
-        binding_epoch: BindingEpoch,
+        admission: Admission,
         ledger: &mut TicketLedger,
         events: &mut OutputEventQueue,
     ) -> Result<Vec<Ticket>, SubmitRefusal> {
+        let Admission { context, binding_epoch, through_hold } = admission;
         let Some(ctx) = context else {
             return Err(SubmitRefusal::Expired);
         };
@@ -408,6 +416,7 @@ impl OrderedInputQueue {
             *next_admission_order += 1;
             self.pending.push_back(QueuedInput {
                 admission_order: *next_admission_order,
+                through_hold,
                 submission_group,
                 keep_together,
                 ticket,
@@ -457,6 +466,7 @@ impl OrderedInputQueue {
                 batch.push(DispatchedInput {
                     admission_order: item.admission_order,
                     submission_group: item.submission_group,
+                    through_hold: item.through_hold,
                     ticket: item.ticket,
                     serial: item.input.serial,
                     payload: item.input.payload,

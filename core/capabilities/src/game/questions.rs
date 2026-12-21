@@ -57,7 +57,7 @@ pub fn answer(Session { m, ctx, .. }: Session, args::Answer { question, option }
         return Err(checks::not_allowed(question, option));
     }
     let pending = QuestionId::new(w.id as i32);
-    let Some(claim) = EventClaim::reserve(ctx.world, ctx.player, pending) else {
+    let Some(claim) = EventClaim::reserve(ctx.world, pending) else {
         return super::fail(super::Status::Rejected, format!("question {question} already has an answer in progress"));
     };
     claim.choose(m, w.window, EventOptionIndex(option))?;
@@ -320,7 +320,7 @@ mod tests {
                 return false;
             }
             if let Some(ctx) = EARLIER.take() {
-                EventClaim::reserve(ctx.world, ctx.player, QuestionId::new(3)).expect("earlier answer must claim first").posted();
+                EventClaim::reserve(ctx.world, QuestionId::new(3)).expect("earlier answer must claim first").posted();
             }
             true
         });
@@ -339,7 +339,7 @@ mod tests {
     fn a_question_is_answered_by_choosing_the_option_in_its_window() {
         let france = france();
         let ctx = france.session.ctx;
-        let reserve = || EventClaim::reserve(ctx.world, ctx.player, QuestionId::new(3));
+        let reserve = || EventClaim::reserve(ctx.world, QuestionId::new(3));
         let ordered = reserve().unwrap();
         assert_eq!(answering(&france, 3, 0).unwrap_err().status, Status::Rejected);
         assert!(CHOSEN.take().is_empty());
@@ -364,7 +364,7 @@ mod tests {
         france.image.function(EventWindow::CHOOSE.rva(), rejected as *const ());
         assert_eq!(answering(&france, 3, 0).unwrap_err().status, Status::Rejected);
         let ctx = france.session.ctx;
-        assert!(EventClaim::reserve(ctx.world, ctx.player, QuestionId::new(3)).is_some());
+        assert!(EventClaim::reserve(ctx.world, QuestionId::new(3)).is_some());
     }
 
     #[test]

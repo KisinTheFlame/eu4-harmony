@@ -1,21 +1,27 @@
-//! An event window owns both its pending ID and a private scope. A second
+//! An event window owns both its pending question number and a private scope. A second
 //! window for the same event must not supply either one. Capture the option
 //! index where the game adds its answer button. The index counts even
 //! options the game left out of the list.
-use super::{queue::Order, sending, Binding, Receiver, Source};
+use super::{
+    panels::{self, world_executor, BindingLifetime, WindowHoldId},
+    Binding, BoundAction, DisplayedObjectId, HostWindowId, Receiver, Refusal, Target,
+};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    containers, hooked_memory,
+    hooked_memory,
     hooks::Call,
     memory::Memory,
-    objects::{campaign::Tag, Event, EventWindow, PendingEvent, World},
+    objects::{application::globals::SETTINGS, campaign::Tag, gui::window, world::scope::SEED, Event, EventWindow, PendingEvent, World},
     points::{GameFunction, Point},
 };
-use eu4_harmony_core_world::commands::{before_untracked_post, retire_event, EventClaim, QuestionId};
+use eu4_harmony_core_world::commands::{before_untracked_post, retire_event, EventClaim, EventNumber, EventOptionIndex, QuestionId};
 use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, Weak},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{LazyLock, Mutex},
 };
+
+const SCOPE_VTABLE: usize = 0x1c38158;
+const AUTO_PAUSE: usize = 0x256;
 
 const BUTTONS: usize = 0x208;
 const BUTTON: usize = 0x118;
@@ -23,6 +29,7 @@ const OPTION_INDEX: usize = 0x120;
 const APPEND: usize = 0x10bb826;
 const CLOSE: GameFunction<1> = GameFunction::at(0x10b9a20);
 const MAX_WINDOWS: usize = 4096;
+const _: () = assert!(MAX_WINDOWS + panels::MAX_ORDERED_INPUTS + panels::MAX_INPUT_BATCH_PREFIX <= panels::MAX_WINDOW_HOLDS);
 const MAX_OPTIONS: u32 = 256;
 
 // Remote answers also need retirement with the drawing speed-up disabled.
@@ -32,8 +39,33 @@ pub(crate) fn event_retirement_point() -> Point {
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::observe(
+            0x7e0a20,
+            "48 89 54 24 10 48 83 ec 28 48 8b 01 4c 8b c2",
+            "register a window holding the game paused",
+            2,
+            Some(native_pause_registered),
+            None,
+        ),
+        Point::observe(
+            0x10b9a50,
+            "48 89 5c 24 10 48 89 74 24 18 48 89 4c 24 08",
+            "reserve an event pause before building its GUI",
+            5,
+            Some(construct),
+            Some(constructed),
+        ),
+        Point::keep(0x10b9fe1, "48 8b 0d 00 1e 37 01 80 b9 56 02 00 00 00 74 0c", "pause on events setting").uses(&[SETTINGS, AUTO_PAUSE]),
+        Point::mid_hook(0x10b9ff1, "48 8b d3 48 8b c8", "use only one pause owner for an event", &REGISTER),
+        Point::keep(0x10b9ffd, "48 8b c3 4c 8d 9c 24 10 01 00 00", "event window constructor epilogue"),
+        Point::keep(0x10b9ff7, "e8 24 6a 72 ff 90", "native event pause registration"),
+        Point::mid_hook(0x10ba07f, "48 85 c9 74 09", "remove only native event pauses from the native list", &UNREGISTER),
+        Point::keep(0x10ba084, "48 8b 01 ff 90 30 01 00 00 48 8b 05 e4 5d 28 01", "tear down the GUI before native pause removal").uses(&[window::KILL]),
+        Point::keep(0x10ba0bb, "4c 8d 35 36 e9 bf 00", "event window destructor cleanup after pause removal"),
+        Point::keep(0x10ba0b6, "e8 d5 ff 0e ff", "native event pause removal"),
+        Point::keep(0xcf6c6, "48 8d 05 8b 8a b6 01 48 89 01", "event scope copy vtable").uses(&[SCOPE_VTABLE]),
         Point::observe(0x10ba1a0, "40 55 53 56 57 41 54 41 55 41 56 41 57", "build event options", 1, Some(retire), None),
-        Point::observe(0x10ba030, "48 89 5c 24 10 48 89 6c 24 18", "destroy an event window", 2, Some(retire), None),
+        Point::observe(0x10ba030, "48 89 5c 24 10 48 89 6c 24 18", "destroy an event window", 2, Some(destroy), None),
         Point::keep(0x10bb724, "8b 95 20 01 00 00", "event option index in button name").uses(&[OPTION_INDEX]),
         Point::keep(0x10bb8ad, "ff 85 20 01 00 00", "next event option after an answer button").uses(&[OPTION_INDEX]),
         Point::keep(0x10bb8c8, "ff 85 20 01 00 00", "next event option after a hidden answer").uses(&[OPTION_INDEX]),
@@ -45,127 +77,382 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10bbffb, "41 8b 40 20 39 83 d0 1d 00 00 0f 8e dd 01 00 00", "last day to answer a pending event")
             .uses(&[PendingEvent::DEADLINE, World::DATE]),
         Point::replace_hook(0x10bc580, "48 89 5c 24 10 48 89 74 24 18 55 57 41 56", "automatic answer to an expired event", &AUTO),
-        Point::keep(CLOSE, "c6 81 24 01 00 00 00 c3", "dismiss an event window").uses(&[EventWindow::OPEN]),
+        Point::observe(CLOSE, "c6 81 24 01 00 00 00", "dismiss an event window", 1, Some(closed), None).uses(&[EventWindow::OPEN]),
     ]
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Question {
-    world: World,
-    pending: i32,
+struct Answers {
+    window_lifetime: BindingLifetime,
+    pending: QuestionId,
+    actor: Tag,
+    retired: bool,
+    buttons: BTreeMap<DisplayedObjectId, Receiver>,
 }
 
-impl Question {
-    fn record(self, m: &Memory, event: Event) -> Result<Option<PendingEvent>> {
-        let Self { world, pending } = self;
-        let data = world.pending_events(m)?;
-        if data == 0 {
-            return Ok(None);
+static WINDOWS: Mutex<BTreeMap<HostWindowId, Answers>> = Mutex::new(BTreeMap::new());
+
+// Option rebuilds discard the buttons, but the question stays retired.
+struct RetiredQuestions {
+    incarnation: panels::WorldIncarnation,
+    ids: VecDeque<QuestionId>,
+}
+
+impl RetiredQuestions {
+    fn for_world(&mut self, incarnation: panels::WorldIncarnation) -> &mut VecDeque<QuestionId> {
+        if self.incarnation != incarnation {
+            self.ids.clear();
+            self.incarnation = incarnation;
         }
-        for i in 0..containers::bounded(world.pending_event_count(m)?, 10_000)? {
-            let Some(record) = PendingEvent::from_addr(data + i * PendingEvent::SIZE) else { break };
-            if record.id(m)? == pending && record.event(m)? == Some(event) {
-                return Ok(Some(record));
-            }
-        }
-        Ok(None)
+        &mut self.ids
     }
 }
 
-struct Answers {
-    binding: Binding,
-    player: Tag,
-    event: Event,
-    question: Arc<Question>,
-    answered: bool,
-    buttons: BTreeMap<usize, Receiver>,
+static RETIRED_QUESTIONS: Mutex<RetiredQuestions> = Mutex::new(RetiredQuestions { incarnation: panels::WorldIncarnation::new(0), ids: VecDeque::new() });
+
+fn is_question_retired(incarnation: panels::WorldIncarnation, pending: QuestionId) -> bool {
+    RETIRED_QUESTIONS.lock().unwrap().for_world(incarnation).contains(&pending)
 }
 
-// The simulation thread removes pending events. Share only identities,
-// never follow a window pointer or invoke the game from that observer.
-static WINDOWS: Mutex<BTreeMap<usize, Answers>> = Mutex::new(BTreeMap::new());
+// On the ordered path, the setting check can bypass REGISTER altogether.
+// Remember native registrations across a change of mode.
+#[derive(Default)]
+struct Holds {
+    windows: BTreeMap<HostWindowId, WindowHoldId>,
+    natively_registered: BTreeSet<HostWindowId>,
+    deferred_native_removals: BTreeSet<HostWindowId>,
+    releases: VecDeque<WindowHoldId>,
+}
+
+static HOLDS: LazyLock<Mutex<Holds>> = LazyLock::new(|| Mutex::new(Holds::default()));
+
+impl Holds {
+    fn prune_releases(&mut self) -> u64 {
+        let cleared = world_executor().cleared_window_hold_watermark();
+        self.releases.retain(|id| id.get() > cleared);
+        cleared
+    }
+
+    fn reserve(&mut self, window: HostWindowId) {
+        self.prune_releases();
+        if self.windows.contains_key(&window) || self.natively_registered.contains(&window) {
+            return;
+        }
+        if self.windows.len() >= MAX_WINDOWS {
+            return;
+        }
+        if let Some(id) = super::time::reserve() {
+            self.windows.insert(window, id);
+            return;
+        }
+        while let Some(old) = self.releases.pop_front() {
+            if let Some(id) = super::time::replace(old) {
+                self.windows.insert(window, id);
+                return;
+            }
+        }
+    }
+
+    fn register_native(&mut self, window: HostWindowId, ordered: bool) -> bool {
+        if ordered {
+            self.reserve(window);
+            if !self.windows.contains_key(&window) {
+                log_once!("drawing: event window hold unavailable");
+            }
+            return false;
+        }
+        if self.natively_registered.contains(&window) {
+            self.deferred_native_removals.remove(&window);
+            return true;
+        }
+        let pending_after_cancel = self.deferred_native_removals.len() - usize::from(self.deferred_native_removals.contains(&window));
+        if self.natively_registered.len() + pending_after_cancel >= MAX_WINDOWS {
+            log_once!("drawing: native event window pause tracking saturated");
+            return false;
+        }
+        self.deferred_native_removals.remove(&window);
+        self.natively_registered.insert(window);
+        true
+    }
+
+    fn remove_native(&mut self, window: HostWindowId, ordered: bool, owns_world: bool) -> bool {
+        self.close(window);
+        // Both paths through 0x10ba030 reach this site. Always retire the
+        // address, even when this pass cannot touch the native list.
+        let registered = self.natively_registered.remove(&window);
+        if !ordered || (registered && owns_world) {
+            self.deferred_native_removals.remove(&window);
+            return true;
+        }
+        if registered {
+            self.deferred_native_removals.insert(window);
+        }
+        false
+    }
+
+    fn abort(&mut self, window: HostWindowId) {
+        if let Some(id) = self.windows.remove(&window) {
+            super::time::cancel(id);
+        }
+    }
+
+    fn close(&mut self, window: HostWindowId) {
+        let cleared = self.prune_releases();
+        if let Some(id) = self.windows.remove(&window).filter(|id| id.get() > cleared) {
+            self.releases.push_back(id);
+            self.send_releases();
+        }
+    }
+
+    fn flush(&mut self) {
+        self.prune_releases();
+        self.send_releases();
+    }
+
+    fn send_releases(&mut self) {
+        while let Some(&id) = self.releases.front() {
+            match super::time::release(id) {
+                Ok(()) => {}
+                Err(Refusal::Full) => break,
+                Err(_) => super::time::cancel(id),
+            }
+            self.releases.pop_front();
+        }
+    }
+}
+
+// Multiplayer and initial construction can have no single-player context.
+// A missing publication alone never grants access to the native pause list.
+fn ordered_events() -> bool {
+    panels::uses_ordered_inputs()
+}
+
+fn native_pause_registered(call: &mut Call) {
+    HOLDS.lock().unwrap().deferred_native_removals.remove(&HostWindowId::from_addr(call.arg(1)));
+}
+
+fn construct(call: &mut Call) {
+    WINDOWS.lock().unwrap().remove(&HostWindowId::from_addr(call.arg(0)));
+    if !panels::on_gui_thread() || !ordered_events() {
+        return;
+    }
+    let m = call.memory();
+    if m.ptr(m.at(SETTINGS)).is_ok_and(|settings| settings != 0 && m.u8(settings + AUTO_PAUSE).is_ok_and(|enabled| enabled != 0)) {
+        call.set_state(1);
+        HOLDS.lock().unwrap().reserve(HostWindowId::from_addr(call.arg(0)));
+    }
+}
+
+fn constructed(call: &mut Call) {
+    let address = HostWindowId::from_addr(call.arg(0));
+    if call.result() != Some(address.addr()) || EventWindow::from_addr(address.addr()).is_none_or(|w| w.open(&call.memory()) != Ok(true)) {
+        if call.state() != 0 {
+            HOLDS.lock().unwrap().abort(address);
+        }
+        WINDOWS.lock().unwrap().remove(&address);
+    }
+}
+
+mid_hook! {
+    REGISTER(ctx) -> Native = 0x10b9ff7, Skip = 0x10b9ffd => {
+        if !HOLDS.lock().unwrap().register_native(HostWindowId::from_addr(ctx.rbx), ordered_events()) {
+            return Exit::Skip;
+        }
+        ctx.rdx = ctx.rbx;
+        ctx.rcx = ctx.rax;
+        Exit::Native
+    }
+}
+
+mid_hook! {
+    UNREGISTER(ctx) -> Kill = 0x10ba084, Native = 0x10ba08d, Skip = 0x10ba0bb => {
+        // Branch before the original world load. Both destructor paths must
+        // still tear down the GUI, without holding HOLDS across the virtual call.
+        let ordered = ordered_events();
+        let owns_world = !ordered || super::super::on_sim()
+            || (panels::on_gui_thread() && world_executor().active_normal_lease_id().is_some());
+        let mut holds = HOLDS.lock().unwrap();
+        let before = holds.deferred_native_removals.len();
+        if holds.remove_native(HostWindowId::from_addr(ctx.rdi), ordered, owns_world) {
+            return if ctx.rcx == 0 { Exit::Native } else { Exit::Kill };
+        }
+        let queued = holds.deferred_native_removals.len() > before;
+        drop(holds);
+        if queued {
+            if let Some(active) = world_executor().active_context() {
+                world_executor().note_world_dirty(active.revision.next());
+            }
+        }
+        if ctx.rcx != 0 {
+            let m = hooked_memory();
+            if let Err(error) = m.vslot(ctx.rcx, window::KILL).and_then(|kill| m.call(kill, &[ctx.rcx])) {
+                log!("drawing: event window teardown failed: {error}");
+            }
+        }
+        Exit::Skip
+    }
+}
+
+pub(in crate::drawing) fn clear_deferred_native_removals() {
+    HOLDS.lock().unwrap().deferred_native_removals.clear();
+}
+
+pub(in crate::drawing) fn clear_world_event_state() {
+    clear_deferred_native_removals();
+    HOLDS.lock().unwrap().natively_registered.clear();
+    RETIRED_QUESTIONS.lock().unwrap().ids.clear();
+}
+
+// The world owner performs the equivalent of 0x1aa090 for the whole batch.
+// Compare pointer values only. The windows themselves have been destroyed.
+pub(in crate::drawing) fn flush_deferred_native_removals(m: &Memory, pause_state: usize) -> bool {
+    use crate::drawing::sim_loop::WINDOWS_END;
+    let mut holds = HOLDS.lock().unwrap();
+    let removals = &mut holds.deferred_native_removals;
+    if removals.is_empty() || pause_state == 0 {
+        return false;
+    }
+    let Some(end_slot) = pause_state.checked_add(WINDOWS_END) else { return false };
+    let (Ok(begin), Ok(end)) = (m.ptr(pause_state), m.ptr(end_slot)) else { return false };
+    if begin == end {
+        removals.clear();
+        return false;
+    }
+    if begin == 0 || end < begin || !(end - begin).is_multiple_of(8) || (end - begin) / 8 > MAX_WINDOWS * 2 {
+        return false;
+    }
+    let mut write_cursor = begin;
+    for read in (begin..end).step_by(8) {
+        let Ok(addr) = m.ptr(read) else { return false };
+        if removals.contains(&HostWindowId::from_addr(addr)) {
+            continue;
+        }
+        if write_cursor != read && m.write(write_cursor, &addr.to_le_bytes()).is_err() {
+            return false;
+        }
+        write_cursor += 8;
+    }
+    if write_cursor != end && m.write(end_slot, &write_cursor.to_le_bytes()).is_err() {
+        return false;
+    }
+    removals.clear();
+    write_cursor != end
+}
 
 pub(super) fn reset() {
     WINDOWS.lock().unwrap().clear();
+    // Native registrations survive a reset until the window destructor runs.
+    let mut holds = HOLDS.lock().unwrap();
+    for id in std::mem::take(&mut holds.windows).into_values().chain(holds.releases.drain(..)) {
+        super::time::cancel(id);
+    }
 }
 
 fn retire(call: &mut Call) {
-    forget(call.arg(0));
+    if let Some(answers) = WINDOWS.lock().unwrap().get_mut(&HostWindowId::from_addr(call.arg(0))) {
+        answers.buttons.clear();
+    }
 }
 
-fn forget(window: usize) {
-    WINDOWS.lock().unwrap().remove(&window);
+fn closed(call: &mut Call) {
+    HOLDS.lock().unwrap().close(HostWindowId::from_addr(call.arg(0)));
 }
 
+fn destroy(call: &mut Call) {
+    WINDOWS.lock().unwrap().remove(&HostWindowId::from_addr(call.arg(0)));
+    closed(call);
+}
+
+// Simulation only marks identities. It never follows a GUI pointer.
 fn removed(call: &mut Call) {
     if let Some(world) = World::from_addr(call.arg(0)) {
-        let pending = call.arg(1) as i32;
-        claim(Question { world, pending });
-        retire_event(world, QuestionId::new(pending));
-    }
-}
-
-fn claim(question: Question) -> bool {
-    let mut first = false;
-    for window in WINDOWS.lock().unwrap().values_mut() {
-        if *window.question == question && !window.answered {
-            window.answered = true;
-            first = true;
+        let pending = QuestionId::new(call.arg(1) as i32);
+        retire_event(world, pending);
+        let incarnation = world_executor().world_incarnation();
+        // Serialize with bind so no button can miss both retirement checks.
+        let mut windows = WINDOWS.lock().unwrap();
+        let mut tracker = RETIRED_QUESTIONS.lock().unwrap();
+        let ids = tracker.for_world(incarnation);
+        if !ids.contains(&pending) {
+            if ids.len() == MAX_WINDOWS {
+                ids.pop_front();
+            }
+            ids.push_back(pending);
+        }
+        for answers in windows.values_mut().filter(|a| a.pending == pending) {
+            answers.retired = true;
         }
     }
-    first
 }
 
-fn bind(m: &Memory, address: usize, button: usize, option: u32) -> Result<()> {
-    if button == 0 || option >= MAX_OPTIONS {
+fn bind(m: &Memory, address: HostWindowId, button: DisplayedObjectId, option: u32) -> Result<()> {
+    if button.is_null() || option >= MAX_OPTIONS {
         return Ok(());
     }
-    let mut windows = WINDOWS.lock().unwrap();
-    if !windows.contains_key(&address) && windows.len() < MAX_WINDOWS {
-        let (Some(world), Some(window)) = (World::current(m)?, EventWindow::from_addr(address)) else { return Ok(()) };
-        let player = world.player(m)?;
-        if !player.normal() || !window.open(m)? || world.multiplayer(m)? != 0 {
-            return Ok(());
-        }
-        let Some(event) = window.event(m)? else { return Ok(()) };
-        let question = Question { world, pending: window.pending(m)? };
-        if question.record(m, event)?.is_some() {
-            let answered = windows.values().any(|w| *w.question == question && w.answered);
-            windows.insert(address, Answers { binding: Binding::new(), player, event, question: Arc::new(question), answered, buttons: BTreeMap::new() });
-        }
+    let Some(root) = panels::ordered_root() else { return Ok(()) };
+    let actor = root.viewer.seen_as();
+    let Some(window) = EventWindow::from_addr(address.addr()) else { return Ok(()) };
+    if !actor.normal() || !window.open(m)? {
+        return Ok(());
     }
-    if let Some(answers) = windows.get_mut(&address).filter(|a| a.buttons.len() < MAX_OPTIONS as usize) {
-        let order = Order::Answer { binding: answers.binding, pending: answers.question.pending, option };
-        // Drop before publishing even if a constructor repeats an option.
-        answers.buttons.remove(&button);
-        answers.buttons.insert(button, Receiver::publish(button, order));
+    let scope = window.scope_addr();
+    if m.ptr(scope) != Ok(m.at(SCOPE_VTABLE)) {
+        return Ok(());
+    }
+    let Ok(seed) = m.i32(scope + SEED) else { return Ok(()) };
+    let Some(event) = window.event(m)? else { return Ok(()) };
+    let pending_id = QuestionId::new(window.pending(m)?);
+    let event_id = EventNumber(event.number(m)?);
+    let Some(binding) = Binding::new(button, address, root) else { return Ok(()) };
+    let mut windows = WINDOWS.lock().unwrap();
+    if windows.len() >= MAX_WINDOWS && !windows.contains_key(&address) {
+        return Ok(());
+    }
+    let is_retired = is_question_retired(root.incarnation, pending_id);
+    let fresh =
+        || Answers { window_lifetime: world_executor().next_binding_lifetime(), pending: pending_id, actor, retired: is_retired, buttons: BTreeMap::new() };
+    let answers = windows.entry(address).or_insert_with(fresh);
+    if answers.pending != pending_id || answers.actor != actor {
+        *answers = fresh();
+    }
+    answers.retired |= is_retired;
+    if answers.buttons.len() < MAX_OPTIONS as usize {
+        let action = BoundAction::new(Target::EventOption {
+            binding,
+            window_lifetime: answers.window_lifetime,
+            actor,
+            pending_id,
+            event_id,
+            seed,
+            option: EventOptionIndex(option),
+        });
+        answers.buttons.insert(button, Receiver::publish(button, action));
     }
     Ok(())
 }
 
-fn offered(receiver: &Receiver) -> Option<u32> {
-    let super::queue::Target::Native(Order::Answer { option, .. }) = receiver.action.target else { return None };
-    receiver.current().then_some(option)
+pub(super) fn lookup(address: HostWindowId, button: DisplayedObjectId) -> Option<BoundAction> {
+    Some(WINDOWS.lock().unwrap().get(&address)?.buttons.get(&button)?.action.clone())
 }
 
-/// Resolve the original window only at the exclusive handoff. The game
-/// filtered the choices at insertion. Its option trigger can change later
-/// without changing the options it offered to this particular question.
-pub(super) fn post(m: &Memory, binding: Binding, pending: i32, option: u32, changing: impl FnOnce()) -> Result<()> {
-    let answer = {
-        let windows = WINDOWS.lock().unwrap();
-        let (&address, answers) = windows.iter().find(|(_, a)| a.binding == binding).ok_or("event window retired")?;
-        if answers.question.pending != pending || !answers.buttons.values().any(|button| offered(button) == Some(option)) {
-            return Err("event answer no longer offered".into());
-        }
-        answers.answer(address, option).ok_or("missing event window")?
-    };
-    sending(Source::Question(answer.window.addr()), || {
-        if !answer.send(m, changing)? {
-            return Err("event already retired".into());
-        }
-        Ok(())
-    })
+pub(super) fn posted(m: &Memory, address: HostWindowId, window_lifetime: BindingLifetime, pending: QuestionId) {
+    if WINDOWS.lock().unwrap().get(&address).is_some_and(|a| a.window_lifetime == window_lifetime && a.pending == pending) {
+        dismiss(m, address, pending);
+    }
+}
+
+fn dismiss(m: &Memory, address: HostWindowId, pending: QuestionId) {
+    let Some(window) = EventWindow::from_addr(address.addr()) else { return };
+    if window.pending(m) == Ok(pending.get()) && window.open(m) == Ok(true) && CLOSE.call(m, [address.addr()]).is_ok() {
+        HOLDS.lock().unwrap().close(address);
+    }
+}
+
+pub(in crate::drawing) fn maintain_windows(m: &Memory) {
+    HOLDS.lock().unwrap().flush();
+    let retired: Vec<_> = WINDOWS.lock().unwrap().iter().filter_map(|(&address, a)| a.retired.then_some((address, a.pending))).collect();
+    for (address, pending) in retired {
+        dismiss(m, address, pending);
+    }
 }
 
 #[cfg(test)]
@@ -177,7 +464,7 @@ mid_hook! {
         if super::super::on_main() {
             let m = hooked_memory();
             if let (Ok(button), Ok(option)) = (m.ptr(ctx.rbp + BUTTON), m.u32(ctx.rbp + OPTION_INDEX)) {
-                let _ = bind(&m, ctx.r15, button, option);
+                let _ = bind(&m, HostWindowId::from_addr(ctx.r15), DisplayedObjectId::from_addr(button), option);
             }
         }
         Exit::Append
@@ -186,7 +473,7 @@ mid_hook! {
 
 replace_hook! {
     CLICK(ctx) => {
-        if super::answer(ctx.rcx, ctx.rdx) {
+        if super::answer(HostWindowId::from_addr(ctx.rcx), DisplayedObjectId::from_addr(ctx.rdx)) {
             Replace::Return
         } else {
             Replace::Original
@@ -194,109 +481,65 @@ replace_hook! {
     }
 }
 
-// 0x10bbeb0 can auto-select even after CHOOSE closed the window.
-// Claim the same pending ID in either direction, leaving every unbound
-// window and the game's timeout selection itself to the native sender.
-fn send_choice(question: Question, actor: Tag, send: impl FnOnce() -> Result<usize>) -> Result<bool> {
-    let Some(reservation) = EventClaim::reserve(question.world, actor, QuestionId::new(question.pending)) else { return Ok(false) };
-    if !claim(question) {
-        return Ok(false);
+// Native timeout runs under the original exclusive update. Flush the
+// preceding ordered prefix before competing for the simulation's claim.
+fn automatic(m: &Memory, address: HostWindowId, send: impl FnOnce() -> Result<usize>) -> Option<Result<()>> {
+    if !ordered_events() {
+        return None;
     }
-    if let Err(error) = reservation.observe_choice(send) {
-        for window in WINDOWS.lock().unwrap().values_mut().filter(|w| *w.question == question) {
-            window.answered = false;
-        }
-        return Err(error.message);
+    if !super::super::on_sim() && !(panels::on_gui_thread() && world_executor().active_normal_lease_id().is_some()) {
+        return Some(Ok(()));
     }
-    Ok(true)
+    Some(automatic_ordered(m, address, send))
 }
 
-fn automatic(m: &Memory, address: usize, send: impl FnOnce() -> Result<usize>) -> Option<Result<bool>> {
-    let (question, actor) = WINDOWS.lock().unwrap().get(&address).map(|a| (Arc::downgrade(&a.question), a.player))?;
-    if !before_untracked_post(m) {
-        return Some(Ok(false));
+fn automatic_ordered(m: &Memory, address: HostWindowId, send: impl FnOnce() -> Result<usize>) -> Result<()> {
+    let bound = WINDOWS.lock().unwrap().get(&address).map(|a| (a.actor, a.pending, a.window_lifetime, a.retired));
+    let (actor, pending, lifetime) = if let Some((actor, pending, lifetime, retired)) = bound {
+        if retired {
+            return Ok(());
+        }
+        (actor, pending, Some(lifetime))
+    } else {
+        // Expiration runs before the open check in 0x10bbeb0. A closed
+        // window can still have a manual answer waiting in the session.
+        let window = EventWindow::from_addr(address.addr()).ok_or("missing event window")?;
+        let pending = QuestionId::new(window.pending(m)?);
+        let actor = if let Some(root) = panels::ordered_root() {
+            root.viewer.seen_as()
+        } else {
+            let world = World::current(m)?.ok_or("missing event world")?;
+            eu4_harmony_core_world::player::read(m, world).map_err(|e| e.message)?.seen_as()
+        };
+        (actor, pending, None)
+    };
+    if !actor.normal() || is_question_retired(world_executor().world_incarnation(), pending) {
+        return Ok(());
     }
-    let Some(question) = question.upgrade() else { return Some(Ok(false)) };
-    Some(send_choice(*question, actor, send))
+    let current = || {
+        let windows = WINDOWS.lock().unwrap();
+        match lifetime {
+            Some(lifetime) => windows.get(&address).is_some_and(|a| a.window_lifetime == lifetime && a.pending == pending && !a.retired),
+            None => !windows.contains_key(&address) && EventWindow::from_addr(address.addr()).is_some_and(|w| w.pending(m) == Ok(pending.get())),
+        }
+    };
+    if !before_untracked_post(m) || !current() {
+        return Ok(());
+    }
+    let world = World::current(m)?.ok_or("missing event world")?;
+    let Some(claim) = EventClaim::reserve(world, pending) else { return Ok(()) };
+    let result = claim.observe_choice(send).map_err(|e| e.message);
+    if current() && EventWindow::from_addr(address.addr()).is_some_and(|w| w.open(m) == Ok(false)) {
+        HOLDS.lock().unwrap().close(address);
+    }
+    result
 }
 
 replace_hook! {
     AUTO(ctx) => {
-        if !super::super::on_main() {
-            return Replace::Original;
-        }
         let m = hooked_memory();
-        let Some(result) = automatic(&m, ctx.rcx, || m.call(AUTO.original_addr(), &[ctx.rcx])) else {
-            return Replace::Original;
-        };
-        if let Err(error) = result {
-            log!("drawing: automatic event answer failed: {error}");
-        }
+        let Some(result) = automatic(&m, HostWindowId::from_addr(ctx.rcx), || m.call(AUTO.original_addr(), &[ctx.rcx])) else { return Replace::Original };
+        if let Err(error) = result { log!("drawing: automatic event answer failed: {error}"); }
         Replace::Return
-    }
-}
-
-pub(super) struct Answer {
-    window: EventWindow,
-    player: Tag,
-    event: Event,
-    question: Weak<Question>,
-    option: u32,
-}
-
-impl Answers {
-    fn answer(&self, address: usize, option: u32) -> Option<Answer> {
-        Some(Answer { window: EventWindow::from_addr(address)?, player: self.player, event: self.event, question: Arc::downgrade(&self.question), option })
-    }
-}
-
-pub(super) fn lookup(address: usize, button: usize) -> Option<Answer> {
-    let windows = WINDOWS.lock().unwrap();
-    let answers = windows.get(&address)?;
-    answers.answer(address, offered(answers.buttons.get(&button)?)?)
-}
-
-impl Answer {
-    pub(super) fn submit(self, m: &Memory) -> Result<()> {
-        self.send(m, || {}).map(|_| ())
-    }
-
-    fn send(self, m: &Memory, changing: impl FnOnce()) -> Result<bool> {
-        if !before_untracked_post(m) {
-            return Ok(false);
-        }
-        let question = self.question.upgrade().ok_or("event window retired")?;
-        let world = World::current(m)?.ok_or("missing event world")?;
-        if world != question.world || world.player(m)? != self.player || world.multiplayer(m)? != 0 || self.window.event(m)? != Some(self.event) {
-            return Err("event or player changed".into());
-        }
-        // A closed window can still receive a second click. More subtly,
-        // an open one can outlive its pending event. The command itself
-        // checks only that the event definition exists.
-        if !self.window.open(m)? || self.window.pending(m)? != question.pending {
-            return Ok(false);
-        }
-        let Some(record) = question.record(m, self.event)? else {
-            changing();
-            CLOSE.call(m, [self.window.addr()])?;
-            return Ok(false);
-        };
-        // Equality still belongs to the player. Leave an expired window
-        // open and unclaimed so its ordinary update can answer it.
-        if record.deadline(m)? < world.date(m)? {
-            return Err("event answer expired".into());
-        }
-        // The window's scope and trigger decision belong to that event.
-        // Do not rebuild the scope or evaluate the option trigger again.
-        if !send_choice(*question, self.player, || {
-            changing();
-            EventWindow::CHOOSE.call(m, [self.window.addr(), self.option as usize])
-        })? {
-            // A queued answer can still be rejected, leaving this question open.
-            return Ok(false);
-        }
-        #[cfg(feature = "dev")]
-        log!("drawing: submitted event option {} for pending event {}", self.option, question.pending);
-        Ok(true)
     }
 }

@@ -138,7 +138,7 @@ fn release_rechecks_the_original_order_even_if_the_same_address_is_reused() {
                 assert!(!held());
                 assert!(order.action == original);
                 sent = true;
-                Ok(())
+                Ok(ApplyOutcome::Handled)
             }
         )
         .unwrap());
@@ -189,7 +189,7 @@ fn in_place_rebind_visibility_loss_or_disablement_between_press_and_release_canc
             || Ok(()),
             |_| {
                 fired = true;
-                Ok(())
+                Ok(ApplyOutcome::Handled)
             }
         )
         .unwrap());
@@ -272,4 +272,136 @@ fn scripted_button_press_locks_in_scope_cancels_on_same_address_lifetime_rebind_
     btn.set(button::DOUBLE_CLICK, &[0]);
     assert!(native_allowed(m, btn.at(), double.at()).unwrap());
     scripted_window_destroyed(host_id);
+}
+
+#[test]
+fn native_decision_shortcuts_use_the_same_credential_and_a_rebuilt_row_cancels_release() {
+    let _guard = panels::test_publication_lock();
+    let image = image();
+    let m = image.memory();
+    let manager = Object::new(0x250).u8(ENABLE_SHORTCUTS, 1);
+    let btn = control(m, &manager).u32(button::KEY, 42);
+    let owner = btn.at();
+    let btn_node = node(&btn);
+    let layout = Object::new(0x90).vector(native::OWNER_LIST, &[btn_node.at() as u64]).vector(native::HIT_LIST, &[btn_node.at() as u64]);
+    let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
+    let key = Object::new(0x58).u32(0, 42).u32(mouse::DEVICE, 1);
+    assert!(matches!(native_handler(m, owner, key.at()).unwrap(), Dispatch::Pass));
+    let bus = world_executor();
+    bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+    let first = panels::test_decision_binding(HostWindowId::from_addr(15), DisplayedObjectId::from_addr(owner));
+    let Dispatch::Choice(press) = native_handler(m, owner, key.at()).unwrap() else { panic!() };
+    assert!(press.still_bound(m).unwrap());
+    let resolve = |owner| Ok(Action::resolve(0, owner));
+    assert!(dispatch_with(m, &scene, Input::Press, resolve, || Ok(()), |_| unreachable!()).unwrap());
+    let _next = panels::test_decision_binding(HostWindowId::from_addr(15), DisplayedObjectId::from_addr(owner));
+    drop(first);
+    assert!(!press.still_bound(m).unwrap());
+    assert!(dispatch_with(m, &scene, Input::Release, resolve, || Ok(()), |_| unreachable!()).unwrap());
+    assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+    let ctx = bus.active_context().unwrap();
+    assert!(!dispatch_with(
+        m,
+        &scene,
+        Input::Key(key.at()),
+        resolve,
+        || unreachable!("a full queue must retain the key"),
+        |p| {
+            // Fill the queue after resolving the shortcut, just before submission.
+            for _ in 0..panels::MAX_ORDERED_INPUTS {
+                bus.submit(panels::OrderedInput::new(
+                    panels::next_input_serial(),
+                    ctx.session,
+                    ctx.incarnation,
+                    ctx.viewer_serial,
+                    panels::InputPayload::Pause(panels::PauseInput::SetPlayerPaused(true)),
+                ))
+                .unwrap();
+            }
+            p.action.apply(m, 0, p.credential.press_stamp)
+        }
+    )
+    .unwrap());
+    while bus.metrics().pending_ordered_inputs != 0 {
+        let d = bus.receive_simulation().unwrap();
+        let panels::SimulationWork::OrderedInputs(task) = d.work else { panic!() };
+        bus.complete_simulation(d.token, panels::SimulationCompletion { build: task.build, ..Default::default() });
+        bus.take_events().acknowledge();
+    }
+    assert!(dispatch_with(
+        m,
+        &scene,
+        Input::Key(key.at()),
+        resolve,
+        || {
+            assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+            Ok(())
+        },
+        |p| p.action.apply(m, 0, p.credential.press_stamp)
+    )
+    .unwrap());
+    assert_eq!(bus.metrics().pending_ordered_inputs, 1);
+}
+
+#[test]
+fn full_release_restores_the_picture_and_retries_only_the_original_decision() {
+    let _guard = panels::test_publication_lock();
+    let image = image();
+    let m = image.memory();
+    let manager = Object::new(0x250);
+    let btn = control(m, &manager);
+    let btn_node = node(&btn);
+    let layout = Object::new(0x90).vector(native::OWNER_LIST, &[btn_node.at() as u64]).vector(native::HIT_LIST, &[btn_node.at() as u64]);
+    let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
+    let bus = world_executor();
+    for rebound in [true, false] {
+        let ctx = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+        let bind = || panels::test_decision_binding(HostWindowId::from_addr(15), DisplayedObjectId::from_addr(btn.at()));
+        let _binding = bind();
+        for _ in 0..panels::MAX_ORDERED_INPUTS {
+            bus.submit(panels::OrderedInput::new(
+                panels::next_input_serial(),
+                ctx.session,
+                ctx.incarnation,
+                ctx.viewer_serial,
+                panels::InputPayload::Pause(panels::PauseInput::SetPlayerPaused(true)),
+            ))
+            .unwrap();
+        }
+        let resolve = |owner| Ok(Action::resolve(0, owner));
+        assert!(dispatch_with(m, &scene, Input::Press, resolve, || Ok(()), |_| unreachable!()).unwrap());
+        let consumed = Cell::new(false);
+        assert!(dispatch_with(
+            m,
+            &scene,
+            Input::Release,
+            resolve,
+            || {
+                consumed.set(true);
+                Ok(())
+            },
+            |p| apply(m, 0, &scene, p)
+        )
+        .unwrap());
+        assert!(consumed.get() && !held());
+        assert_ne!(m.i32(btn.at() + button::STATE).unwrap(), 1);
+        retry(m, 0, &scene).unwrap();
+        let serial = DEFERRED_BUTTON_RELEASES.with_borrow(|q| q.front().unwrap().serial.unwrap());
+        let _replacement = rebound.then(bind);
+        while bus.metrics().pending_ordered_inputs != 0 {
+            let d = bus.receive_simulation().unwrap();
+            let panels::SimulationWork::OrderedInputs(task) = d.work else { panic!() };
+            bus.complete_simulation(d.token, panels::SimulationCompletion { build: task.build, ..Default::default() });
+            bus.take_events().acknowledge();
+        }
+        retry(m, 0, &scene).unwrap();
+        assert!(!pending());
+        assert_eq!(bus.metrics().pending_ordered_inputs, usize::from(!rebound));
+        if !rebound {
+            let d = bus.receive_simulation().unwrap();
+            let panels::SimulationWork::OrderedInputs(task) = d.work else { panic!() };
+            assert_eq!(task.inputs[0].serial, serial);
+            bus.complete_simulation(d.token, panels::SimulationCompletion { build: task.build, ..Default::default() });
+        }
+    }
 }

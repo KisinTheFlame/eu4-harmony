@@ -54,7 +54,7 @@ pub const MAX_RECENT_INPUT_SERIALS: usize = 512;
 pub const MAX_TRACKED_TICKETS: usize = 512;
 
 /// Maximum number of active sequenced window pause holds at once.
-pub const MAX_WINDOW_HOLDS: usize = 64;
+pub const MAX_WINDOW_HOLDS: usize = 4096 + MAX_ORDERED_INPUTS + MAX_INPUT_BATCH_PREFIX;
 
 /// Maximum byte length of a single [`ContentKey`].
 pub const MAX_CONTENT_KEY_BYTES: usize = MAX_SCRIPTED_NAME_LEN;
@@ -1449,6 +1449,7 @@ pub enum OrderedCommand {
         pending_id: QuestionId,
         /// Numeric definition ID captured from the bound event window.
         event_id: EventNumber,
+        seed: i32,
         option: EventOptionIndex,
     },
     ExecuteDecision {
@@ -1551,7 +1552,7 @@ pub enum PauseInput {
     SetPlayerPaused(bool),
     SetSpeed(GameSpeedStep),
     ReleaseWindowHold(WindowHoldId),
-    /// Clears both player pause and all window pause holds.
+    /// Clears player pause and window holds reserved through admission.
     ResumeAll,
 }
 

@@ -151,6 +151,8 @@ mod tests {
 
     #[test]
     fn a_background_only_caption_is_composed_once_before_the_first_projected_draw() {
+        // Caption activation checks the shared input generation across native calls.
+        let _guard = crate::drawing::panels::test_publication_lock();
         extern "C" fn activate(node: *mut u8) {
             unsafe {
                 *node.add(TextTexture::ACTIVE) = 1;

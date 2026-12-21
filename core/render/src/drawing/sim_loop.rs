@@ -214,6 +214,7 @@ pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
         }
         DeferredCleanup::Discard => WORLD_EXECUTOR.shutdown(on_main),
     }
+    super::actions::clear_world_event_state();
     // A running batch must finish with its prices and ticket associations intact.
     economy::set_economy_simulation_authorized(false);
     confirmation::reset();
@@ -772,10 +773,10 @@ fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand, tracked:
             cancellation = Some((actor, army, kind));
             NativeCommand::cancel_unit_mission(m, ctx, actor, army, kind).ok()?
         }
-        OrderedCommand::SelectEventOption { actor, pending_id, event_id, option }
+        OrderedCommand::SelectEventOption { actor, pending_id, event_id, seed, option }
             if valid(actor) && !eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP) =>
         {
-            let answer = commands::EventAnswer { actor, pending_id, event_id, option };
+            let answer = commands::EventAnswer { actor, pending_id, event_id, seed, option };
             let posted = answer.post(m, ctx, session).ok()?;
             tracked.event_claim = Some(posted.claim);
             return Some(CommandResult::Posted(posted.ticket));
@@ -895,7 +896,7 @@ thread_local! {
     static ORDERED_TARGET: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-const WINDOWS_END: usize = 8;
+pub(super) const WINDOWS_END: usize = 8;
 fn native_window_bytes(m: &Memory, state: usize) -> game::GResult<usize> {
     Ok(m.ptr(state + WINDOWS_END)?.wrapping_sub(m.ptr(state)?))
 }
@@ -948,6 +949,11 @@ mid_hook! {
 fn execute_dispatched_input(m: &Memory, root: PublicationRoot, item: DispatchedInput, report_index: usize, batch: &mut MovementBatch) -> OrderedInputReport {
     use OrderedInputReport::*;
     let ticket = item.ticket;
+    if matches!(item.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(_))) {
+        let ok = WORLD_EXECUTOR.active_context().is_some_and(|active| active.root().same_context(&root))
+            && WORLD_EXECUTOR.apply_dispatched_pause(ticket, |_| unreachable!("release is local to the mailbox"));
+        return Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } };
+    }
     let ctx = game::world_context_any(m).ok().filter(|c| Viewer::from_player(c.player) == root.viewer);
     match item.payload {
         InputPayload::Command { command, .. } => {
@@ -1020,8 +1026,19 @@ fn take_writebacks() -> Vec<SimulationWriteback> {
     SIM_WRITEBACK_SINK.take().map(|sink| sink.entries).unwrap_or_default()
 }
 
+fn flush_native_pause_removals(m: &Memory, capturing: bool) {
+    let Ok(ctx) = game::world_context_any(m) else { return };
+    let Ok(state) = game::pause_state_of(m, &ctx) else { return };
+    if super::actions::flush_deferred_native_removals(m, state) && !capturing {
+        if let Some(active) = WORLD_EXECUTOR.active_context() {
+            WORLD_EXECUTOR.note_world_dirty(active.revision.next());
+        }
+    }
+}
+
 fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandQuery], completion: &mut SimulationCompletion) {
     debug_assert!(on_sim());
+    flush_native_pause_removals(m, build.is_some());
     let Ok(ctx) = game::world_context_any(m) else {
         return;
     };
@@ -1044,6 +1061,9 @@ fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletion {
     let releases_only = build.is_none()
         && deferred_native_posts.is_empty()
         && inputs.iter().all(|item| matches!(item.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(_))));
+    if !releases_only {
+        flush_native_pause_removals(m, build.is_some());
+    }
     arm_sink(Some(root), max_writebacks);
     let mut replay_before = |next: Option<u64>| {
         while deferred_native_posts.front().is_some_and(|post| next.is_none_or(|order| post.admission_order < order)) {
@@ -1086,6 +1106,7 @@ fn ordered(m: &Memory, task: OrderedBatchTask) -> SimulationCompletion {
 }
 
 fn commands_batch(m: &Memory, session: Session, demands: &[DemandQuery], build: Option<CheckedOutBuild>, max_writebacks: usize) -> SimulationCompletion {
+    flush_native_pause_removals(m, build.is_some());
     #[cfg(feature = "dev")]
     super::display_test::hold();
     arm_sink(build.as_ref().map(CheckedOutBuild::root), max_writebacks);
@@ -1197,6 +1218,7 @@ pub(super) fn dispatch_test_inputs(m: &Memory, inspect: impl FnOnce(&OrderedBatc
 }
 
 pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
+    flush_native_pause_removals(m, false);
     WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
     let Some(ctx) = WORLD_EXECUTOR.active_context() else { return };
     let updates = collect_posted_ticket_updates();
@@ -1474,6 +1496,19 @@ mod tests {
     }
 
     #[test]
+    fn releasing_a_window_hold_does_not_require_a_readable_native_world() {
+        let _guard = crate::drawing::panels::test_publication_lock();
+        let world = &WORLD_EXECUTOR;
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+        let id = world.reserve_window_hold().unwrap();
+        let payload = InputPayload::Pause(PauseInput::ReleaseWindowHold(id));
+        let ticket = world.submit(OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
+        dispatch_test_inputs(Image::new().memory(), |_| {});
+        assert!(!world.has_window_hold(id));
+        assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Executed));
+    }
+
+    #[test]
     fn simulation_replies_precede_inputs_admitted_during_execution() {
         let _guard = crate::drawing::panels::test_publication_lock();
         let world = &WORLD_EXECUTOR;
@@ -1718,9 +1753,8 @@ mod tests {
         use commands::{retire_event, EventClaim};
         let storage = Object::new(8);
         let world = World::from_addr(storage.at()).unwrap();
-        let actor = Tag(0x0100_0001_0041_5246);
         let pending = QuestionId::new(83);
-        let reserve = || EventClaim::reserve(world, actor, pending);
+        let reserve = || EventClaim::reserve(world, pending);
         let track = || TrackedBusTicket { event_claim: Some(reserve().unwrap()), ..TrackedBusTicket::new(Ticket::new(1)) };
         for outcome in [TicketOutcome::Rejected, TicketOutcome::Discarded, TicketOutcome::Revoked] {
             let mut entry = track();

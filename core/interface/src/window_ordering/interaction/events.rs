@@ -104,6 +104,7 @@ impl Navigation {
     /// map. Release each accepted node before applying its action, and
     /// obtain a fresh candidate list for the next click or shortcut.
     fn buttons(&self, m: &Memory, idler: usize, scene: &Scene, progress: &mut Progress) -> Result<bool> {
+        buttons::retry(m, idler, scene)?;
         if self.camera
             || self.wheel
             || !(self.left || self.shortcuts)

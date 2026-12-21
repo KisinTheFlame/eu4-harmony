@@ -1759,7 +1759,7 @@ mod tests {
         let session = TestObject::new(0x60).u64(SESSION_HANDLER, 1);
         let vtable = TestObject::new(8).u64(DESTROY, fake_cmd_destroy as *const () as usize as u64);
         let object = build_fake_cmd(&vtable);
-        let reserve = || EventClaim::reserve(NativeWorld::from_addr(1).unwrap(), sample_tag(b"FRA", 1, true), QuestionId::new(22));
+        let reserve = || EventClaim::reserve(NativeWorld::from_addr(1).unwrap(), QuestionId::new(22));
         let posted = reserve().unwrap().post_command(m, GameSession::from_addr(session.at()).unwrap(), NativeCommand { m, raw: object.at() }).unwrap();
         assert_eq!(ticket_status(posted.ticket), Some(TicketStatus::Queued));
         assert_eq!(DESTROYED_COUNT.load(Ordering::SeqCst), 1);
@@ -1780,7 +1780,7 @@ mod tests {
         reset_tracker_for_test();
         let world = NativeWorld::from_addr(1).unwrap();
         let pending = QuestionId::new(22);
-        let reserve = || EventClaim::reserve(world, sample_tag(b"FRA", 1, true), pending);
+        let reserve = || EventClaim::reserve(world, pending);
         assert!(observe_event_choice(reserve().unwrap(), pending, || {
             choice_constructed(pending, Some(11));
             on_local_post_enter(1, 11);

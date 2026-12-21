@@ -105,18 +105,21 @@ pub fn with_admitted_war_taxes<R>(order: BoundAction, stamp: Option<PressStamp>,
     run()
 }
 
-pub(super) fn submit(m: &Memory, order: &BoundAction, stamp: Option<PressStamp>) {
-    if order.is_war_taxes() && order.enqueue_with_press(stamp).is_ok() {
-        panels::record_war_taxes_replacement();
-        let _ = play_war_taxes_sound_once(m);
+pub(super) fn submit(m: &Memory, order: &BoundAction, stamp: Option<PressStamp>, serial: panels::InputSerial) -> std::result::Result<(), super::Refusal> {
+    if !order.is_war_taxes() {
+        return Err(super::Refusal::Expired);
     }
+    order.enqueue_serial(stamp, serial)?;
+    panels::record_war_taxes_replacement();
+    let _ = play_war_taxes_sound_once(m);
+    Ok(())
 }
 
 fn toggle(m: &Memory, page: usize) -> Result<()> {
     let admission = ADMITTED.with_borrow_mut(|slot| slot.as_mut().map(|a| (!std::mem::replace(&mut a.consumed, true)).then(|| (a.order.clone(), a.stamp))));
     if let Some(bound) = admission {
         if let Some((order, stamp)) = bound {
-            submit(m, &order, stamp);
+            let _ = submit(m, &order, stamp, panels::next_input_serial());
         }
         return Ok(());
     }
@@ -144,7 +147,7 @@ fn toggle(m: &Memory, page: usize) -> Result<()> {
     }
     let lifetime = war_binding(HostWindowId::from_addr(root), &snap);
     if !lifetime.is_none() {
-        submit(m, &war_taxes_order(&snap, lifetime), world_executor().capture_press(lifetime));
+        let _ = submit(m, &war_taxes_order(&snap, lifetime), world_executor().capture_press(lifetime), panels::next_input_serial());
     }
     Ok(())
 }

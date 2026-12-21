@@ -13,7 +13,7 @@
 //!   main-thread exclusive ownership is active, signaled while idle with
 //!   unconsumed outputs/completions, and reset once consumed.
 
-use super::publication::queues::{DispatchedInput, DispatchedPrefix, EventAck, EventBatch, OrderedInputQueue, OutputEventQueue, TicketLedger};
+use super::publication::queues::{Admission, DispatchedInput, DispatchedPrefix, EventAck, EventBatch, OrderedInputQueue, OutputEventQueue, TicketLedger};
 use super::publication::ring::{
     handle_demand_request, AcquiredSlot, CheckedOutBuild, DemandEvaluation, DemandSnapshot, DemandTable, LeaseOwner, PinnedHoverItem, PublicationLease,
     PublicationRing, SlotIndex,
@@ -269,6 +269,7 @@ impl From<DemandWriteError> for PublishError {
 /// Bounded slot and queue occupancy across the publication bus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BusMetrics {
+    pub refused_full_inputs: u64,
     pub occupied_publication_slots: usize,
     pub pickup_pinned: bool,
     pub tracked_demands: usize,
@@ -290,6 +291,7 @@ struct DispatchedItemMeta {
     ticket: Ticket,
     serial: InputSerial,
     pause_op: Option<PauseInput>,
+    through_hold: WindowHoldId,
     is_command: bool,
     hover: Option<DispatchedHoverMeta>,
     hover_obsolete_at_dispatch: bool,
@@ -377,6 +379,7 @@ struct DueTimeStep {
 }
 
 struct Mailbox {
+    refused_full_inputs: u64,
     next_admission_order: u64,
     native_cleanups_in_flight: usize,
     due_paused_commands: Option<DuePausedCommands>,
@@ -400,6 +403,7 @@ struct Mailbox {
     player_paused: bool,
     speed: GameSpeedStep,
     next_window_hold: u64,
+    cleared_window_hold_through: u64,
     window_holds: Vec<WindowHoldId>,
     due_time_step: Option<DueTimeStep>,
     pending_save: Option<super::Autosave>,
@@ -418,6 +422,7 @@ impl Mailbox {
         Self {
             owner: Owner::Idle,
             next_admission_order: 0,
+            refused_full_inputs: 0,
             native_cleanups_in_flight: 0,
             due_paused_commands: None,
             pending_completion: None,
@@ -437,6 +442,7 @@ impl Mailbox {
             player_paused: false,
             speed: GameSpeedStep::new(0),
             next_window_hold: 0,
+            cleared_window_hold_through: 0,
             window_holds: Vec::new(),
             due_time_step: None,
             pending_save: None,
@@ -466,7 +472,7 @@ impl Mailbox {
         PauseSnapshot { player_paused: self.player_paused, active_window_holds: self.window_holds.len() as u32 }
     }
 
-    fn apply_pause(&mut self, op: PauseInput, through_hold: u64) {
+    fn apply_pause(&mut self, op: PauseInput, through_hold: WindowHoldId) {
         let was_paused = self.is_paused();
         match op {
             PauseInput::SetPlayerPaused(paused) => self.player_paused = paused,
@@ -474,7 +480,8 @@ impl Mailbox {
             PauseInput::ReleaseWindowHold(hold) => self.window_holds.retain(|h| *h != hold),
             PauseInput::ResumeAll => {
                 self.player_paused = false;
-                self.window_holds.retain(|h| h.get() > through_hold);
+                self.cleared_window_hold_through = self.cleared_window_hold_through.max(through_hold.get());
+                self.window_holds.retain(|h| *h > through_hold);
             }
         }
         if !was_paused {
@@ -622,6 +629,7 @@ impl Mailbox {
         self.due_paused_commands = None;
         self.player_paused = false;
         self.window_holds.clear();
+        self.cleared_window_hold_through = 0;
         self.pending_save.take()
     }
 }
@@ -857,8 +865,13 @@ impl Executor {
         }
         let ctx = m.context;
         let epoch = m.ring.epoch();
+        let admission = Admission { context: ctx, binding_epoch: epoch, through_hold: WindowHoldId::new(m.next_window_hold) };
         let Mailbox { inputs, next_admission_order, tickets, events, .. } = &mut *m;
-        let issued = inputs.admit_batch(inputs_batch, next_admission_order, ctx.as_ref(), epoch, tickets, events)?;
+        let issued = inputs.admit_batch(inputs_batch, next_admission_order, admission, tickets, events).inspect_err(|reason| {
+            if *reason == SubmitRefusal::Full {
+                m.refused_full_inputs += 1;
+            }
+        })?;
         self.sync_wake(&m);
         if !issued.is_empty() {
             self.worker.notify_all();
@@ -942,6 +955,7 @@ impl Executor {
     pub fn metrics(&self) -> BusMetrics {
         let m = self.lock();
         BusMetrics {
+            refused_full_inputs: m.refused_full_inputs,
             occupied_publication_slots: m.ring.occupied_slots(),
             pickup_pinned: m.ring.is_pickup_pinned(),
             tracked_demands: m.demands.demand_count(),
@@ -971,7 +985,7 @@ impl Executor {
         }
         m.incarnation = m.incarnation.next();
         m.viewer_serial = m.viewer_serial.next();
-        self.clear_mission_callbacks();
+        self.clear_context_callbacks();
         let dropped_save = m.reset_session_fields();
         let worker_active = m.owner.busy();
         m.ring.revoke_all_and_release_storage(worker_active);
@@ -1153,16 +1167,17 @@ impl Executor {
         Some(ctx)
     }
 
-    fn clear_mission_callbacks(&self) {
+    fn clear_context_callbacks(&self) {
         if std::ptr::eq(self, &super::WORLD_EXECUTOR) {
             super::sim_loop::confirmation::reset();
+            super::panels::clear_button_retries();
         }
     }
 
     fn change_viewer(&self, m: &mut Mailbox, new_viewer: Viewer) -> Option<WorldContext> {
         let mut ctx = m.context?;
         m.viewer_serial = m.viewer_serial.next();
-        self.clear_mission_callbacks();
+        self.clear_context_callbacks();
         ctx.viewer = new_viewer;
         ctx.viewer_serial = m.viewer_serial;
         m.context = Some(ctx);
@@ -1175,6 +1190,7 @@ impl Executor {
         // A revoked close may have been the only remaining owner of its release.
         // Holds belong to the old viewer, unlike the player's pause.
         m.window_holds.clear();
+        m.cleared_window_hold_through = m.next_window_hold;
         let _ = m.events.discard_all_hovers();
         let revoked_receipts = m.tickets.revoke_unposted_for_viewer_switch();
         if !revoked_receipts.is_empty() {
@@ -1226,7 +1242,21 @@ impl Executor {
     /// Reserves a sequenced [`WindowHoldId`] before GUI window construction when
     /// a window must pause play, distinct from player pause and speed commands.
     pub fn reserve_window_hold(&self) -> Option<WindowHoldId> {
+        self.allocate_window_hold(None)
+    }
+
+    /// Reclaim an unsent release and reserve its successor without exposing
+    /// an unpaused gap or reusing a number covered by a queued resume.
+    pub fn replace_window_hold(&self, reclaimed: WindowHoldId) -> Option<WindowHoldId> {
+        self.allocate_window_hold(Some(reclaimed))
+    }
+
+    fn allocate_window_hold(&self, reclaimed: Option<WindowHoldId>) -> Option<WindowHoldId> {
         let mut m = self.lock();
+        if let Some(index) = reclaimed.and_then(|old| m.window_holds.iter().position(|h| *h == old)) {
+            m.window_holds.swap_remove(index);
+            self.holds_changed(&mut m);
+        }
         m.context?;
         if m.drains != 0 || matches!(m.owner, Owner::Stopped) || m.window_holds.len() >= MAX_WINDOW_HOLDS {
             return None;
@@ -1264,9 +1294,10 @@ impl Executor {
             Mailbox { owner: Owner::Running(task), .. } => task,
             _ => return false,
         };
-        let Some(op) = task.dispatched_items.iter_mut().find(|item| item.ticket == ticket).and_then(|item| item.pause_op.take()) else { return false };
+        let Some(item) = task.dispatched_items.iter_mut().find(|item| item.ticket == ticket) else { return false };
+        let Some(op) = item.pause_op.take() else { return false };
+        let through_hold = item.through_hold;
         let incarnation = m.incarnation;
-        let through_hold = m.next_window_hold;
         if let PauseInput::ReleaseWindowHold(id) = op {
             if !m.window_holds.contains(&id) {
                 return false;
@@ -1274,8 +1305,7 @@ impl Executor {
             m.apply_pause(op, through_hold);
             return true;
         }
-        // Native calls can reenter the mailbox. A resume covers only the
-        // reservations already visible when we took the operation.
+        // Native calls can reenter the mailbox. Keep the admission watermark.
         drop(m);
         if !apply_native(op) {
             return false;
@@ -1293,8 +1323,13 @@ impl Executor {
         self.lock().window_holds.contains(&id)
     }
 
+    pub fn cleared_window_hold_watermark(&self) -> u64 {
+        self.lock().cleared_window_hold_through
+    }
+
     pub(super) fn native_resume(&self) {
         let mut m = self.lock();
+        m.cleared_window_hold_through = m.next_window_hold;
         if m.player_paused || !m.window_holds.is_empty() {
             m.player_paused = false;
             m.window_holds.clear();
@@ -1618,6 +1653,7 @@ impl Executor {
             .map(|item| DispatchedItemMeta {
                 ticket: item.ticket,
                 serial: item.serial,
+                through_hold: item.through_hold,
                 pause_op: match item.payload {
                     InputPayload::Pause(op) => Some(op),
                     _ => None,
@@ -1817,7 +1853,7 @@ impl Executor {
             let Some(op) = item.pause_op else { continue };
             let report = completion.input_reports.iter().find(|report| item.accepts(report));
             if matches!(report, Some(OrderedInputReport::Settled { outcome: TicketOutcome::Executed, .. })) {
-                m.apply_pause(op, m.next_window_hold);
+                m.apply_pause(op, item.through_hold);
                 if let Some(build) = &mut completion.build {
                     build.builder().apply_pause(op);
                 }
@@ -2102,7 +2138,7 @@ impl Executor {
         let dropped_save = if reset_world || stop {
             m.incarnation = m.incarnation.next();
             m.viewer_serial = m.viewer_serial.next();
-            self.clear_mission_callbacks();
+            self.clear_context_callbacks();
             let dropped_save = m.reset_session_fields();
             m.context = None;
             let worker_active = m.owner.busy();

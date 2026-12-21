@@ -39,9 +39,11 @@ use std::{
 };
 
 pub use super::tooltip::*;
+#[cfg(feature = "testing")]
+pub use actions::test_decision_binding;
 pub use actions::{
-    active_war_taxes_snapshot, play_war_taxes_sound_once, with_admitted_war_taxes, BindingScope, ButtonFingerprint, IntendedChange, PressCredential,
-    BUTTON_DISABLED,
+    active_war_taxes_snapshot, play_war_taxes_sound_once, with_admitted_choice, with_admitted_war_taxes, BindingScope, ButtonFingerprint, IntendedChange,
+    PressCredential, BUTTON_DISABLED,
 };
 pub(super) use economy::record_war_taxes_replacement;
 pub use economy::war_taxes_projection_replacements;
@@ -50,7 +52,8 @@ pub use pass::set_test_hold_events_file;
 #[cfg(any(test, feature = "testing"))]
 pub use pass::test_publication_lock;
 pub use pass::uses_ordered_inputs;
-pub use pass::{next_input_serial, next_intent_serial, with_active_lease, with_interface_session, GuiPassGuard};
+pub(super) use pass::{clear_button_retries, on_gui_thread, ordered_mode, ordered_root};
+pub use pass::{next_input_serial, next_intent_serial, set_button_retry, with_active_lease, with_interface_session, ButtonRetry, GuiPassGuard};
 pub(super) use scene::tab_frame;
 pub use scene::{projected, visible};
 pub use scripted::{

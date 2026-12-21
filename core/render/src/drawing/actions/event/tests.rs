@@ -1,385 +1,558 @@
 use super::*;
 use eu4_harmony_core_native::{
     objects::campaign::globals::WORLD,
+    points::register_checked,
     test_image::{Image, Object},
 };
-use eu4_harmony_core_world::commands::simulate_event_choice_push;
-use std::cell::RefCell;
+use panels::{
+    GuiPassGuard, InputPayload, OrderedInput, OrderedInputReport, PauseInput, SessionId, SimulationCompletion, SimulationWork, TicketOutcome, Viewer,
+};
 
-struct Choice {
-    binding: Binding,
-    pending: i32,
-    option: u32,
-}
-
-fn bound(button: usize) -> Option<Choice> {
-    let super::super::Target::Native(Order::Answer { binding, pending, option }) = crate::drawing::actions::published(button)?.target else { return None };
-    Some(Choice { binding, pending, option })
-}
-
-const PLAYER: u64 = u64::from_le_bytes(*b"FRA\0\x01\0\0\x01");
-
-thread_local! {
-    static SENT: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
-}
-
-extern "C" fn choose(window: usize, index: usize) -> usize {
-    let pending = unsafe { *((window + EventWindow::PENDING) as *const i32) };
-    simulate_event_choice_push(QuestionId::new(pending));
-    SENT.with_borrow_mut(|calls| calls.push((window, index)));
-    close(window)
-}
-
-fn timeout(m: &Memory, address: usize) -> bool {
-    automatic(m, address, || {
-        let pending = unsafe { *((address + EventWindow::PENDING) as *const i32) };
-        simulate_event_choice_push(QuestionId::new(pending));
-        Ok(0)
-    })
-    .transpose()
-    .unwrap()
-    .unwrap_or(true)
-}
+const PLAYER: Tag = Tag(u64::from_le_bytes(*b"FRA\0\x01\0\0\x01"));
 
 extern "C" fn close(window: usize) -> usize {
     unsafe { *((window + EventWindow::OPEN) as *mut u8) = 0 };
     0
 }
 
-struct Game {
-    image: Image,
-    m: &'static Memory,
-    world: Object,
-    event: Object,
-    pending: Object,
+fn setup() -> Image {
+    register_checked(&crate::drawing::tests::declared());
+    world_executor().install_world(true, SessionId::FIRST, Viewer::Player(PLAYER)).unwrap();
+    let image = Image::new();
+    image.function(CLOSE.rva(), close as *const ());
+    image
 }
 
-impl Game {
-    fn new() -> Self {
-        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
-        reset();
-        SENT.take();
-        let image = Image::new();
-        let m = image.memory();
-        let event = Object::new(Event::NUMBER + 4).u32(Event::NUMBER, 42);
-        let pending = Object::new(2 * PendingEvent::SIZE)
-            .u64(PendingEvent::EVENT, event.at() as u64)
-            .i32(PendingEvent::ID, 11)
-            .u64(PendingEvent::SIZE + PendingEvent::EVENT, event.at() as u64)
-            .i32(PendingEvent::SIZE + PendingEvent::ID, 12);
-        let world =
-            Object::new(World::MULTIPLAYER + 4).u64(World::PLAYER, PLAYER).u64(World::PENDING_EVENTS, pending.at() as u64).i32(World::PENDING_EVENT_COUNT, 2);
-        image.u64(WORLD, world.at() as u64).function(EventWindow::CHOOSE.rva(), choose as *const ()).function(CLOSE.rva(), close as *const ());
-        for id in [11, 12] {
-            retire_event(World::from_addr(world.at()).unwrap(), QuestionId::new(id));
+fn window(m: &Memory) -> Object {
+    Object::new(EventWindow::OPEN + 1)
+        .points_to(EventWindow::EVENT, Object::new(Event::NUMBER + 4).u32(Event::NUMBER, 42))
+        .u64(EventWindow::SCOPE, m.at(SCOPE_VTABLE) as u64)
+        .i32(EventWindow::SCOPE + SEED, -74)
+        .i32(EventWindow::PENDING, 11)
+        .u8(EventWindow::OPEN, 1)
+}
+
+fn complete(post: bool) {
+    let bus = world_executor();
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+    assert_eq!(task.inputs.len(), 1);
+    let ticket = task.inputs[0].ticket;
+    assert!(matches!(
+        task.inputs[0].payload,
+        InputPayload::Command {
+            command: panels::OrderedCommand::SelectEventOption { event_id: EventNumber(42), seed: -74, option: EventOptionIndex(3), .. },
+            ..
         }
-        Self { image, m, world, event, pending }
-    }
-
-    fn window(&self, id: i32) -> Object {
-        Object::new(EventWindow::OPEN + 1).u64(EventWindow::EVENT, self.event.at() as u64).i32(EventWindow::PENDING, id).u8(EventWindow::OPEN, 1)
-    }
-}
-
-#[test]
-fn a_sender_returning_without_a_push_releases_the_claim_and_all_windows() {
-    extern "C" fn refused(window: usize, _: usize) -> usize {
-        close(window)
-    }
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    game.image.function(EventWindow::CHOOSE.rva(), refused as *const ());
-    let window = game.window(11);
-    let duplicate = game.window(11);
-    bind(game.m, window.at(), 500, 1).unwrap();
-    bind(game.m, duplicate.at(), 501, 1).unwrap();
-    let world = World::from_addr(game.world.at()).unwrap();
-    let released = || {
-        assert!(EventClaim::reserve(world, Tag(PLAYER), QuestionId::new(11)).is_some());
-        assert!(WINDOWS.lock().unwrap().values().all(|w| !w.answered));
+    ));
+    let report = if post {
+        OrderedInputReport::CommandPosted { ticket, postponements: 0, settled: None }
+    } else {
+        OrderedInputReport::RefusedBeforePost { ticket, outcome: TicketOutcome::Rejected }
     };
-    assert!(lookup(window.at(), 500).unwrap().submit(game.m).is_err());
-    released();
-    assert!(automatic(game.m, duplicate.at(), || Ok(0)).unwrap().is_err());
-    released();
-    assert!(timeout(game.m, duplicate.at()));
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: vec![report], ..Default::default() });
 }
 
 #[test]
-fn a_fault_after_the_push_keeps_manual_and_automatic_answers_claimed() {
-    extern "C" fn fault_after_push(window: usize, index: usize) -> usize {
-        unsafe extern "C" {
-            fn eu4h_test_access_violation() -> usize;
-        }
-        choose(window, index);
-        unsafe { eu4h_test_access_violation() }
+fn rebuilding_buttons_after_removal_still_dismisses_the_question() {
+    use eu4_harmony_core_native::hooks::HookFrame;
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let world = Object::new(World::CLEARING + 1);
+    let window = window(m);
+    let address = HostWindowId::from_addr(window.at());
+    bind(m, address, DisplayedObjectId::from_addr(500), 3).unwrap();
+    removed(&mut Call::new(&mut HookFrame::new(&[world.at(), 11]), *m));
+    retire(&mut Call::new(&mut HookFrame::new(&[window.at()]), *m));
+    assert!(WINDOWS.lock().unwrap()[&address].buttons.is_empty());
+    bind(m, address, DisplayedObjectId::from_addr(501), 3).unwrap();
+    assert!(WINDOWS.lock().unwrap()[&address].retired);
+    maintain_windows(m);
+    assert_eq!(m.u8(window.at() + EventWindow::OPEN), Ok(0));
+}
+
+#[test]
+fn unknown_event_scope_stays_native() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let window = window(image.memory());
+    window.set(EventWindow::SCOPE, &[0; 8]);
+    let address = HostWindowId::from_addr(window.at());
+    let button = DisplayedObjectId::from_addr(500);
+    bind(image.memory(), address, button, 3).unwrap();
+    assert!(lookup(address, button).is_none());
+}
+
+#[test]
+fn only_posted_closes_the_original_window_and_all_options_share_one_claim() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let window = window(image.memory());
+    let address = HostWindowId::from_addr(window.at());
+    bind(m, address, DisplayedObjectId::from_addr(500), 3).unwrap();
+    bind(m, address, DisplayedObjectId::from_addr(501), 4).unwrap();
+    let first = lookup(address, DisplayedObjectId::from_addr(500)).unwrap();
+    let second = lookup(address, DisplayedObjectId::from_addr(501)).unwrap();
+    assert_ne!(first.lifetime(), second.lifetime());
+    first.enqueue().unwrap();
+    assert_eq!(second.enqueue(), Err(Refusal::Duplicate));
+    assert_eq!(m.u8(address.addr() + EventWindow::OPEN), Ok(1));
+    complete(false);
+    drop(GuiPassGuard::enter(m, None));
+    assert_eq!(m.u8(address.addr() + EventWindow::OPEN), Ok(1));
+    first.enqueue().unwrap();
+    complete(true);
+    assert_eq!(m.u8(address.addr() + EventWindow::OPEN), Ok(1));
+    drop(GuiPassGuard::enter(m, None));
+    assert_eq!(m.u8(address.addr() + EventWindow::OPEN), Ok(0));
+    assert_eq!(second.enqueue(), Err(Refusal::Duplicate));
+}
+
+#[test]
+fn an_old_receipt_cannot_dismiss_a_rebuilt_window_at_the_same_address() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let window = window(image.memory());
+    let address = HostWindowId::from_addr(window.at());
+    bind(m, address, DisplayedObjectId::from_addr(500), 3).unwrap();
+    let old = lookup(address, DisplayedObjectId::from_addr(500)).unwrap();
+    old.enqueue().unwrap();
+    WINDOWS.lock().unwrap().remove(&address);
+    bind(m, address, DisplayedObjectId::from_addr(500), 3).unwrap();
+    assert_eq!(old.enqueue(), Err(Refusal::Expired));
+    complete(true);
+    drop(GuiPassGuard::enter(m, None));
+    assert_eq!(m.u8(address.addr() + EventWindow::OPEN), Ok(1));
+}
+
+#[test]
+fn a_full_queue_preserves_order_and_close_then_destroy_releases_only_once() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let bus = world_executor();
+    let mut holds = Holds::default();
+    holds.reserve(HostWindowId::from_addr(1));
+    holds.reserve(HostWindowId::from_addr(2));
+    holds.reserve(HostWindowId::from_addr(3));
+    let first = holds.windows[&HostWindowId::from_addr(1)];
+    let second = holds.windows[&HostWindowId::from_addr(2)];
+    holds.abort(HostWindowId::from_addr(3));
+    assert_eq!(bus.pause_snapshot().active_window_holds, 2);
+    let ctx = bus.active_context().unwrap();
+    for _ in 0..panels::MAX_ORDERED_INPUTS {
+        bus.submit(OrderedInput::new(
+            panels::next_input_serial(),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::Pause(PauseInput::SetPlayerPaused(true)),
+        ))
+        .unwrap();
     }
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    game.image.function(EventWindow::CHOOSE.rva(), fault_after_push as *const ());
-    let manual = game.window(11);
-    let expired = game.window(12);
-    bind(game.m, manual.at(), 500, 1).unwrap();
-    bind(game.m, expired.at(), 501, 1).unwrap();
-    lookup(manual.at(), 500).unwrap().submit(game.m).unwrap();
-    assert!(automatic(game.m, expired.at(), || {
-        simulate_event_choice_push(QuestionId::new(12));
-        Err("cleanup failed".into())
+    holds.close(HostWindowId::from_addr(2));
+    holds.close(HostWindowId::from_addr(2));
+    holds.close(HostWindowId::from_addr(1));
+    assert_eq!(holds.releases, [second, first]);
+    settle_inputs(image.memory());
+    holds.flush();
+    assert!(holds.releases.is_empty());
+    assert_eq!(bus.pause_snapshot().active_window_holds, 2);
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+    assert_eq!(task.inputs.len(), 2);
+    for (item, id) in task.inputs.iter().zip([second, first]) {
+        assert_eq!(item.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(id)));
+    }
+    let input_reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
+    assert_eq!(bus.pause_snapshot().active_window_holds, 0);
+}
+
+#[test]
+fn a_bound_answer_cannot_reach_the_native_sender_after_revocation() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let window = window(image.memory());
+    let address = HostWindowId::from_addr(window.at());
+    bind(image.memory(), address, DisplayedObjectId::from_addr(500), 3).unwrap();
+    // A current binding cannot supply a missing press credential either.
+    assert!(super::super::answer(address, DisplayedObjectId::from_addr(500)));
+    assert_eq!(world_executor().metrics().pending_ordered_inputs, 0);
+    world_executor().reset_world(true);
+    assert!(panels::ordered_root().is_none());
+    assert!(super::super::answer(address, DisplayedObjectId::from_addr(500)));
+    assert!(!super::super::answer(address, DisplayedObjectId::from_addr(501)));
+    assert_eq!(world_executor().metrics().pending_ordered_inputs, 0);
+}
+
+#[test]
+fn reset_releases_the_hold_but_destruction_still_skips_native_removal() {
+    let _guard = panels::test_publication_lock();
+    let _image = setup();
+    HOLDS.lock().unwrap().reserve(HostWindowId::from_addr(1));
+    let native = HostWindowId::from_addr(2);
+    assert!(!HOLDS.lock().unwrap().register_native(HostWindowId::from_addr(1), true));
+    assert!(HOLDS.lock().unwrap().register_native(native, false));
+    super::super::reset();
+    assert_eq!(world_executor().pause_snapshot().active_window_holds, 0);
+    let mut holds = HOLDS.lock().unwrap();
+    holds.close(HostWindowId::from_addr(1));
+    assert!(!holds.remove_native(HostWindowId::from_addr(1), true, true));
+    assert!(holds.remove_native(native, true, true));
+    assert!(!holds.remove_native(native, true, true));
+    assert!(holds.releases.is_empty());
+}
+
+#[test]
+fn native_timeout_shares_the_claim_and_a_refused_push_does_not_consume_it() {
+    use eu4_harmony_core_world::commands::simulate_event_choice_push;
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let world = Object::new(World::CLEARING + 1);
+    image.u64(WORLD, world.at() as u64);
+    let window = window(image.memory());
+    let address = HostWindowId::from_addr(window.at());
+    let pending = QuestionId::new(11);
+    let native = World::from_addr(world.at()).unwrap();
+    bind(m, address, DisplayedObjectId::from_addr(500), 3).unwrap();
+    automatic(m, address, || unreachable!()).unwrap().unwrap();
+    let _access = world_executor().acquire_normal();
+    assert!(world_executor().active_normal_lease_id().is_some());
+    assert!(automatic(m, address, || Ok(0)).unwrap().is_err());
+    let claim = EventClaim::reserve(native, pending).unwrap();
+    automatic(m, address, || unreachable!()).unwrap().unwrap();
+    drop(claim);
+    automatic(m, address, || {
+        simulate_event_choice_push(pending);
+        Ok(0)
     })
     .unwrap()
-    .unwrap());
-    let world = World::from_addr(game.world.at()).unwrap();
-    for id in [11, 12] {
-        assert!(EventClaim::reserve(world, Tag(PLAYER), QuestionId::new(id)).is_none());
-    }
-    assert!(WINDOWS.lock().unwrap().values().all(|w| w.answered));
-    assert!(!timeout(game.m, manual.at()));
-    assert!(!timeout(game.m, expired.at()));
+    .unwrap();
+    assert!(EventClaim::reserve(native, pending).is_none());
+    retire_event(native, pending);
 }
 
 #[test]
-fn an_expired_click_leaves_the_first_automatic_answer_to_the_game() {
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let window = game.window(11);
-    game.pending.set(PendingEvent::DEADLINE, &100i32.to_le_bytes());
-    bind(game.m, window.at(), 500, 1).unwrap();
-    let choice = bound(500).unwrap();
-    game.world.set(World::DATE, &101i32.to_le_bytes());
-    assert!(post(game.m, choice.binding, choice.pending, choice.option, || panic!("expired answer wrote to the GUI")).is_err());
-    assert!(lookup(window.at(), 500).unwrap().submit(game.m).is_err());
-    assert_eq!(game.m.u8(window.at() + EventWindow::OPEN).unwrap(), 1);
-    assert!(SENT.take().is_empty());
-    assert!(timeout(game.m, window.at()));
-    assert!(!timeout(game.m, window.at()));
-    assert!(timeout(game.m, 0));
+fn disabled_auto_pause_skips_native_removal_on_an_unowned_gui_pass() {
+    let mut holds = Holds::default();
+    let window = HostWindowId::from_addr(1);
+    // The 74 0c branch skipped REGISTER.
+    assert!(!holds.remove_native(window, true, false));
+    assert!(!holds.remove_native(window, true, true));
+    assert!(holds.register_native(window, false));
+    assert!(!holds.remove_native(window, true, false));
+    assert!(holds.natively_registered.is_empty());
+    assert!(holds.deferred_native_removals.contains(&window));
 }
 
 #[test]
-fn a_choice_on_the_last_day_blocks_timeout_until_the_command_runs() {
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let window = game.window(11);
-    let duplicate = game.window(11);
-    let other = game.window(12);
-    game.pending.set(PendingEvent::DEADLINE, &100i32.to_le_bytes());
-    game.world.set(World::DATE, &100i32.to_le_bytes());
-    bind(game.m, window.at(), 500, 1).unwrap();
-    bind(game.m, duplicate.at(), 501, 1).unwrap();
-    bind(game.m, other.at(), 502, 1).unwrap();
-    let choice = bound(500).unwrap();
-    post(game.m, choice.binding, choice.pending, choice.option, || {}).unwrap();
-    game.world.set(World::DATE, &101i32.to_le_bytes());
-    assert!(!timeout(game.m, window.at()));
-    assert!(!timeout(game.m, duplicate.at()));
-    assert!(timeout(game.m, other.at()));
-    assert_eq!(SENT.take(), [(window.at(), 1)]);
-}
-
-#[test]
-fn a_published_answer_cannot_switch_to_a_rebuilt_window_or_a_new_player() {
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let window = game.window(11);
-    let answer = |choice: Choice| post(game.m, choice.binding, choice.pending, choice.option, || {});
-    bind(game.m, window.at(), 500, 1).unwrap();
-    let old = bound(500).unwrap();
-    forget(window.at());
-    bind(game.m, window.at(), 500, 2).unwrap();
-    assert!(answer(old).is_err());
-    game.world.set(World::PLAYER, &(PLAYER + 1).to_le_bytes());
-    assert!(answer(bound(500).unwrap()).is_err());
-    assert!(lookup(window.at(), 500).unwrap().submit(game.m).is_err());
-    game.world.set(World::PLAYER, &PLAYER.to_le_bytes());
-    let other = game.window(11);
-    bind(game.m, other.at(), 501, 3).unwrap();
-    answer(bound(500).unwrap()).unwrap();
-    let duplicate = bound(501).unwrap();
-    let mut changed = false;
-    assert!(post(game.m, duplicate.binding, duplicate.pending, duplicate.option, || changed = true).is_err());
-    assert!(!changed);
-    assert_eq!(game.m.u8(other.at() + EventWindow::OPEN).unwrap(), 1);
-    assert_eq!(SENT.take(), [(window.at(), 2)]);
-}
-
-#[test]
-fn identical_events_use_their_own_windows_and_count_hidden_options() {
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let first = game.window(11);
-    let second = game.window(12);
-    bind(game.m, first.at(), 500, 2).unwrap();
-    bind(game.m, second.at(), 800, 4).unwrap();
-    assert!(lookup(first.at(), 800).is_none());
-    for window in [&second, &second, &first] {
-        let button = if window.at() == first.at() { 500 } else { 800 };
-        lookup(window.at(), button).unwrap().submit(game.m).unwrap();
-    }
-    assert_eq!(SENT.take(), [(second.at(), 4), (first.at(), 2)]);
-}
-
-#[test]
-fn a_retired_pending_event_cannot_fire_again_from_an_open_window() {
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let window = game.window(11);
-    bind(game.m, window.at(), 500, 0).unwrap();
-    let question = Question { world: World::from_addr(game.world.at()).unwrap(), pending: 11 };
-    assert!(std::thread::spawn(move || claim(question)).join().unwrap());
-    game.world.set(World::PENDING_EVENT_COUNT, &0i32.to_le_bytes());
-    let mut changed = false;
-    assert!(!lookup(window.at(), 500).unwrap().send(game.m, || changed = true).unwrap());
-    assert!(changed);
-    assert_eq!(game.m.u8(window.at() + EventWindow::OPEN).unwrap(), 0);
-    assert!(SENT.take().is_empty());
-}
-
-#[test]
-fn a_second_window_cannot_queue_another_choice_before_execution() {
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let first = game.window(11);
-    let second = game.window(11);
-    bind(game.m, first.at(), 500, 1).unwrap();
-    bind(game.m, second.at(), 501, 0).unwrap();
-    lookup(first.at(), 500).unwrap().submit(game.m).unwrap();
-    lookup(second.at(), 501).unwrap().submit(game.m).unwrap();
-    assert_eq!(SENT.take(), [(first.at(), 1)]);
-    assert_eq!(game.m.u8(second.at() + EventWindow::OPEN).unwrap(), 1);
-}
-
-#[test]
-fn a_second_click_leaves_the_window_open_for_retry_if_the_queued_answer_is_rejected() {
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let window = game.window(11);
-    bind(game.m, window.at(), 500, 1).unwrap();
-    let world = World::from_addr(game.world.at()).unwrap();
-    let queued = EventClaim::reserve(world, Tag(PLAYER), QuestionId::new(11)).unwrap();
-    let click = || lookup(window.at(), 500).unwrap();
-    assert!(!click().send(game.m, || panic!("blocked click changed the window")).unwrap());
-    assert_eq!(game.m.u8(window.at() + EventWindow::OPEN).unwrap(), 1);
-    assert!(SENT.take().is_empty());
-    drop(queued);
-    let mut changed = false;
-    assert!(click().send(game.m, || changed = true).unwrap());
-    assert!(changed);
-    assert_eq!(SENT.take(), [(window.at(), 1)]);
-    assert_eq!(game.m.u8(window.at() + EventWindow::OPEN).unwrap(), 0);
-}
-
-#[test]
-fn rebuilding_replaces_the_button_map_and_reset_revokes_all_windows() {
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let window = game.window(11);
-    bind(game.m, window.at(), 500, 1).unwrap();
-    let old = lookup(window.at(), 500).unwrap();
-    forget(window.at());
-    bind(game.m, window.at(), 501, 2).unwrap();
-    assert!(old.submit(game.m).is_err());
-    assert!(lookup(window.at(), 500).is_none());
-    assert_eq!(lookup(window.at(), 501).unwrap().option, 2);
+fn deferred_native_removal_preserves_neighbors_and_survives_ordered_address_reuse() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let entries = Object::new(24).u64(0, 1).u64(8, 2).u64(16, 3);
+    let state = Object::new(16).u64(0, entries.at() as u64).u64(8, (entries.at() + 24) as u64);
+    let address = HostWindowId::from_addr(2);
+    assert!(HOLDS.lock().unwrap().register_native(address, false));
+    assert!(!HOLDS.lock().unwrap().remove_native(address, true, false));
     reset();
-    assert!(lookup(window.at(), 501).is_none());
-    game.world.set(World::MULTIPLAYER, &1i32.to_le_bytes());
-    bind(game.m, window.at(), 501, 2).unwrap();
-    assert!(lookup(window.at(), 501).is_none());
+    assert!(!HOLDS.lock().unwrap().register_native(address, true));
+    assert!(flush_deferred_native_removals(m, state.at()));
+    assert_eq!(m.ptr(state.at() + 8), Ok(entries.at() + 16));
+    assert_eq!(m.ptr(entries.at()), Ok(1));
+    assert_eq!(m.ptr(entries.at() + 8), Ok(3));
+    assert!(!flush_deferred_native_removals(m, state.at()));
 }
 
 #[test]
-fn pending_removal_retires_claims_even_without_drawing_hooks() {
-    use eu4_harmony_core_native::{
-        hooks::HookFrame,
-        points::{Action, Place, Point},
-    };
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let world = World::from_addr(game.world.at()).unwrap();
-    let reserve = || EventClaim::reserve(world, Tag(PLAYER), QuestionId::new(11));
-    reserve().unwrap().posted();
-    let removal = |p: &Point| matches!(p.place, Place::Rva(0x7570b0));
-    assert!(!crate::drawing_points().iter().any(removal));
-    let points = crate::points();
-    let mut observers = points.iter().filter(|p| removal(p));
-    let Action::Observe { before: Some(remove), .. } = observers.next().unwrap().action else { panic!() };
-    assert!(observers.next().is_none());
-    let mut frame = HookFrame::new(&[game.world.at(), 11]);
-    remove(&mut Call::new(&mut frame, *game.m));
-    assert!(reserve().is_some());
+fn native_registration_at_a_reused_address_cancels_deferred_removal() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let entries = Object::new(8).u64(0, 2);
+    let state = Object::new(16).u64(0, entries.at() as u64).u64(8, (entries.at() + 8) as u64);
+    let address = HostWindowId::from_addr(2);
+    assert!(HOLDS.lock().unwrap().register_native(address, false));
+    assert!(!HOLDS.lock().unwrap().remove_native(address, true, false));
+    assert!(HOLDS.lock().unwrap().register_native(address, false));
+    assert!(!flush_deferred_native_removals(m, state.at()));
+    assert_eq!(m.ptr(state.at() + 8), Ok(entries.at() + 8));
+    assert_eq!(m.ptr(entries.at()), Ok(2));
+    assert!(HOLDS.lock().unwrap().remove_native(address, true, true));
 }
 
-#[test]
-fn queued_answers_claim_before_untracked_clicks_and_timeouts() {
-    use crate::drawing::publication::{
-        EventNumber, EventOptionIndex, ExplicitAccess, InputPayload, InputSerial, OrderedCommand, OrderedInput, OrderedInputReport, SessionId,
-        SimulationCompletion, TicketDelivery, Viewer,
-    };
-    use eu4_harmony_core_world::commands::set_before_untracked_post;
-
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let world = World::from_addr(game.world.at()).unwrap();
-    set_before_untracked_post(crate::drawing::sim_loop::test_ready_for_post);
-    {
-        let bus = crate::drawing::publication::world_executor();
-        let ctx = bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(PLAYER))).unwrap();
-        for id in [11, 12] {
-            let window = game.window(id);
-            bind(game.m, window.at(), 500, 1).unwrap();
-            let pending_id = QuestionId::new(id);
-            let command = OrderedCommand::SelectEventOption { actor: Tag(PLAYER), pending_id, event_id: EventNumber(42), option: EventOptionIndex(0) };
-            let payload = InputPayload::Command { binding: bus.next_binding_lifetime(), command };
-            let ticket = bus.submit(OrderedInput::new(InputSerial::new(id as u64), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap();
-            let later = || {
-                if id == 11 {
-                    assert!(!timeout(game.m, window.at()));
-                } else {
-                    assert!(!lookup(window.at(), 500).unwrap().send(game.m, || {}).unwrap());
-                }
-            };
-            // The main thread must leave the question available for simulation.
-            later();
-            assert_eq!(bus.ticket_status(ticket).unwrap().delivery, TicketDelivery::Queued);
-            assert!(EventClaim::reserve(world, Tag(PLAYER), pending_id).is_some());
-            assert_eq!(game.m.u8(window.at() + EventWindow::OPEN).unwrap(), 1);
-            assert!(matches!(bus.acquire_normal(), ExplicitAccess::Display));
-            let dispatch = bus.receive_simulation().unwrap();
-            let crate::drawing::publication::SimulationWork::OrderedInputs(prefix) = dispatch.work else { panic!() };
-            assert_eq!(prefix.inputs[0].ticket, ticket);
-            assert!(!bus.ordered_inputs_drained());
-            EventClaim::reserve(world, Tag(PLAYER), pending_id).unwrap().posted();
-            bus.complete_simulation(
-                dispatch.token,
-                SimulationCompletion {
-                    input_reports: vec![OrderedInputReport::CommandPosted { ticket, postponements: 0, settled: None }],
-                    build: prefix.build,
-                    ..Default::default()
-                },
-            );
-            later();
-            assert_eq!(bus.ticket_status(ticket).unwrap().delivery, TicketDelivery::Posted { postponed_count: 0 });
-            assert!(EventClaim::reserve(world, Tag(PLAYER), pending_id).is_none());
-            assert!(SENT.take().is_empty());
-            retire_event(world, pending_id);
-            forget(window.at());
-        }
+fn settle_inputs(m: &Memory) {
+    let bus = world_executor();
+    while bus.metrics().pending_ordered_inputs != 0 {
+        let dispatch = bus.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+        let input_reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
+        bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
+        drop(GuiPassGuard::enter(m, None));
     }
 }
 
 #[test]
-fn a_posted_ordered_answer_blocks_clicks_and_timeouts_until_removal() {
-    let _guard = crate::drawing::panels::test_publication_lock();
-    let game = Game::new();
-    let first = game.window(11);
-    let second = game.window(11);
-    bind(game.m, first.at(), 500, 1).unwrap();
-    bind(game.m, second.at(), 501, 0).unwrap();
-    let world = World::from_addr(game.world.at()).unwrap();
-    let id = QuestionId::new(11);
-    EventClaim::reserve(world, Tag(PLAYER), id).unwrap().posted();
-    assert!(!timeout(game.m, first.at()));
-    lookup(second.at(), 501).unwrap().submit(game.m).unwrap();
-    assert!(SENT.take().is_empty());
-    retire_event(world, id);
+fn exhausted_ordered_holds_never_fall_back_to_the_native_list() {
+    let _guard = panels::test_publication_lock();
+    let _image = setup();
+    let mut holds = Holds::default();
+    for address in 1..=MAX_WINDOWS + 1 {
+        assert!(!holds.register_native(HostWindowId::from_addr(address), true));
+    }
+    assert_eq!(holds.windows.len(), MAX_WINDOWS);
+    assert_eq!(holds.windows.values().collect::<BTreeSet<_>>().len(), MAX_WINDOWS);
+    assert!(holds.natively_registered.is_empty());
+    for address in 1..=MAX_WINDOWS + 1 {
+        assert!(!holds.remove_native(HostWindowId::from_addr(address), true, true));
+    }
+    assert!(holds.windows.is_empty());
+    assert_eq!(world_executor().metrics().pending_ordered_inputs, panels::MAX_ORDERED_INPUTS);
+}
+
+fn saturated_holds() -> Holds {
+    let mut holds = Holds::default();
+    for address in 1..=panels::MAX_WINDOW_HOLDS {
+        let window = HostWindowId::from_addr(address);
+        holds.reserve(window);
+        holds.close(window);
+    }
+    let bus = world_executor();
+    assert_eq!(bus.metrics().pending_ordered_inputs, panels::MAX_ORDERED_INPUTS);
+    assert_eq!(bus.pause_snapshot().active_window_holds as usize, panels::MAX_WINDOW_HOLDS);
+    assert_eq!(holds.releases.len(), panels::MAX_WINDOW_HOLDS - panels::MAX_ORDERED_INPUTS);
+    assert!(holds.windows.is_empty());
+    holds
+}
+
+#[test]
+fn native_resumes_retire_unsent_releases_even_while_the_queue_stays_full() {
+    let _guard = panels::test_publication_lock();
+    let _image = setup();
+    let bus = world_executor();
+    let mut holds = saturated_holds();
+    let window = HostWindowId::from_addr(1);
+    for _ in 0..4 {
+        bus.native_resume();
+        holds.reserve(window);
+        assert!(holds.releases.is_empty());
+        holds.close(window);
+        assert_eq!(holds.releases.len(), 1);
+        holds.reserve(window);
+        bus.native_resume();
+        holds.close(window);
+        assert!(holds.releases.is_empty());
+        holds.reserve(window);
+        holds.close(window);
+        bus.native_resume();
+        holds.flush();
+        assert!(holds.releases.is_empty());
+    }
+    assert_eq!(bus.metrics().pending_ordered_inputs, panels::MAX_ORDERED_INPUTS);
+}
+
+#[test]
+fn reopening_at_capacity_reclaims_only_an_unsent_release() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let bus = world_executor();
+    let mut holds = saturated_holds();
+    let reclaimed = holds.releases[0];
+    let last = *holds.releases.back().unwrap();
+    let window = HostWindowId::from_addr(1);
+    holds.reserve(window);
+    let fresh = holds.windows[&window];
+    assert!(fresh > last);
+    assert!(!bus.has_window_hold(reclaimed));
+    while !holds.releases.is_empty() {
+        settle_inputs(image.memory());
+        holds.flush();
+    }
+    settle_inputs(image.memory());
+    assert_eq!(bus.pause_snapshot().active_window_holds, 1);
+    assert!(bus.has_window_hold(fresh));
+    assert!(bus.pause_snapshot().is_paused());
+}
+
+#[test]
+fn a_new_window_at_capacity_survives_an_already_admitted_resume() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let bus = world_executor();
+    let mut holds = saturated_holds();
+    // Free queue space without executing the dispatched releases.
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+    let ctx = bus.active_context().unwrap();
+    let through = *holds.releases.back().unwrap();
+    let resume = bus
+        .submit(OrderedInput::new(panels::next_input_serial(), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::ResumeAll)))
+        .unwrap();
+    let window = HostWindowId::from_addr(1);
+    holds.reserve(window);
+    let fresh = holds.windows[&window];
+    assert!(fresh > through);
+    let input_reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
+    settle_inputs(image.memory());
+    assert_eq!(bus.ticket_status(resume).unwrap().outcome, Some(TicketOutcome::Executed));
+    assert_eq!(bus.pause_snapshot().active_window_holds, 1);
+    assert!(bus.has_window_hold(fresh));
+}
+
+#[test]
+fn native_registration_and_timeout_run_on_the_main_thread_without_a_context() {
+    let _guard = panels::test_publication_lock();
+    let image = Image::new();
+    let window = HostWindowId::from_addr(1);
+    let mut holds = Holds::default();
+    assert!(!panels::uses_ordered_inputs());
+    assert!(holds.register_native(window, ordered_events()));
+    assert!(automatic(image.memory(), window, || unreachable!()).is_none());
+    assert!(holds.remove_native(window, ordered_events(), true));
+    let _image = setup();
+    assert!(ordered_events());
+}
+
+#[test]
+fn ordered_registration_skips_native_removal_even_without_a_context() {
+    let _guard = panels::test_publication_lock();
+    let mut holds = Holds::default();
+    let window = HostWindowId::from_addr(1);
+    assert!(!holds.register_native(window, true));
+    assert!(holds.windows.is_empty());
+    assert!(!holds.remove_native(window, true, true));
+    let _image = setup();
+    assert!(!holds.register_native(window, true));
+    assert_eq!(holds.windows.len(), 1);
+    assert!(!holds.remove_native(window, true, true));
+    assert!(holds.windows.is_empty());
+    assert_eq!(world_executor().metrics().pending_ordered_inputs, 1);
+}
+
+#[test]
+fn rebuilding_event_options_preserves_window_dismissal_for_posted_answer() {
+    use eu4_harmony_core_native::hooks::HookFrame;
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let window = window(m);
+    let address = HostWindowId::from_addr(window.at());
+    HOLDS.lock().unwrap().reserve(address);
+    let button = DisplayedObjectId::from_addr(500);
+    bind(m, address, button, 3).unwrap();
+    let old = lookup(address, button).unwrap();
+    old.enqueue().unwrap();
+    retire(&mut Call::new(&mut HookFrame::new(&[window.at()]), *m));
+    bind(m, address, button, 3).unwrap();
+    assert_eq!(old.enqueue(), Err(Refusal::Expired));
+    complete(true);
+    drop(GuiPassGuard::enter(m, None));
+    assert_eq!(m.u8(address.addr() + EventWindow::OPEN), Ok(0));
+    settle_inputs(m);
+    assert_eq!(world_executor().pause_snapshot().active_window_holds, 0);
+}
+
+#[test]
+fn any_native_pause_window_can_reuse_a_deferred_address() {
+    use eu4_harmony_core_native::hooks::HookFrame;
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let address = HostWindowId::from_addr(2);
+    assert!(HOLDS.lock().unwrap().register_native(address, false));
+    assert!(!HOLDS.lock().unwrap().remove_native(address, true, false));
+    native_pause_registered(&mut Call::new(&mut HookFrame::new(&[1, address.addr()]), *image.memory()));
+    assert!(!HOLDS.lock().unwrap().deferred_native_removals.contains(&address));
+}
+
+#[test]
+fn native_registrations_and_deferred_removals_share_capacity() {
+    let mut holds = Holds::default();
+    for i in 1..=MAX_WINDOWS {
+        assert!(holds.register_native(HostWindowId::from_addr(i), false));
+    }
+    let extra = HostWindowId::from_addr(MAX_WINDOWS + 1);
+    assert!(!holds.register_native(extra, false));
+    let first = HostWindowId::from_addr(1);
+    assert!(!holds.remove_native(first, true, false));
+    assert!(!holds.register_native(extra, false));
+    assert!(holds.register_native(first, false));
+    assert!(holds.register_native(first, false));
+    assert!(holds.deferred_native_removals.is_empty());
+}
+
+#[test]
+fn closed_unbound_timeout_respects_a_manual_claim_and_retirement() {
+    use eu4_harmony_core_native::hooks::HookFrame;
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let world = Object::new(World::CLEARING + 1);
+    image.u64(WORLD, world.at() as u64);
+    let window = window(m).u8(EventWindow::OPEN, 0);
+    let address = HostWindowId::from_addr(window.at());
+    let _access = world_executor().acquire_normal();
+    let native = World::from_addr(world.at()).unwrap();
+    let claim = EventClaim::reserve(native, QuestionId::new(11)).unwrap();
+    assert!(!WINDOWS.lock().unwrap().contains_key(&address));
+    automatic(m, address, || unreachable!()).unwrap().unwrap();
+    drop(claim);
+    assert!(automatic(m, address, || Ok(0)).unwrap().is_err());
+    removed(&mut Call::new(&mut HookFrame::new(&[world.at(), 11]), *m));
+    automatic(m, address, || unreachable!()).unwrap().unwrap();
+}
+
+#[test]
+fn timeout_without_buttons_honors_claims_and_retirement_before_and_after_binding() {
+    use eu4_harmony_core_native::hooks::HookFrame;
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let world = Object::new(World::CLEARING + 1);
+    image.u64(WORLD, world.at() as u64);
+    let window = window(m);
+    let address = HostWindowId::from_addr(window.at());
+    let pending = QuestionId::new(11);
+    let native = World::from_addr(world.at()).unwrap();
+    let _access = world_executor().acquire_normal();
+    let claim = EventClaim::reserve(native, pending).unwrap();
+    automatic(m, address, || unreachable!()).unwrap().unwrap();
+    bind(m, address, DisplayedObjectId::from_addr(500), 3).unwrap();
+    let lifetime = WINDOWS.lock().unwrap()[&address].window_lifetime;
+    retire(&mut Call::new(&mut HookFrame::new(&[window.at()]), *m));
+    assert!(WINDOWS.lock().unwrap()[&address].buttons.is_empty());
+    assert_eq!(WINDOWS.lock().unwrap()[&address].window_lifetime, lifetime);
+    automatic(m, address, || unreachable!()).unwrap().unwrap();
+    drop(claim);
+    assert!(automatic(m, address, || Ok(0)).unwrap().is_err());
+    removed(&mut Call::new(&mut HookFrame::new(&[world.at(), 11]), *m));
+    automatic(m, address, || unreachable!()).unwrap().unwrap();
+    WINDOWS.lock().unwrap().remove(&address);
+    automatic(m, address, || unreachable!()).unwrap().unwrap();
+}
+
+#[test]
+fn switching_country_in_view_cannot_claim_the_same_pending_event_twice() {
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let m = image.memory();
+    let world = Object::new(World::CLEARING + 1);
+    image.u64(WORLD, world.at() as u64);
+    let window = window(m).u8(EventWindow::OPEN, 0);
+    let address = HostWindowId::from_addr(window.at());
+    let native = World::from_addr(world.at()).unwrap();
+    let observe = |tag| Viewer::Observe { session_sender: PLAYER, country_in_view: Some(tag) };
+    world_executor().switch_viewer(true, observe(PLAYER)).unwrap();
+    let claim = EventClaim::reserve(native, QuestionId::new(11)).unwrap();
+    let other = Tag(0x0100_0002_0042_4148);
+    world_executor().switch_viewer(true, observe(other)).unwrap();
+    let _access = world_executor().acquire_normal();
+    assert_eq!(panels::ordered_root().unwrap().viewer.seen_as(), other);
+    automatic(m, address, || unreachable!()).unwrap().unwrap();
+    drop(claim);
+    assert!(automatic(m, address, || Ok(0)).unwrap().is_err());
 }

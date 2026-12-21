@@ -47,7 +47,6 @@ pub struct DecisionSeed(pub i32);
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ClaimKey {
     world: crate::NativeWorld,
-    actor: Tag,
     pending: QuestionId,
 }
 
@@ -59,8 +58,10 @@ static CLAIMS: Mutex<Vec<Arc<ClaimKey>>> = Mutex::new(Vec::new());
 pub struct EventClaim(Option<Arc<ClaimKey>>);
 
 impl EventClaim {
-    pub fn reserve(world: crate::NativeWorld, actor: Tag, pending: QuestionId) -> Option<Self> {
-        let key = ClaimKey { world, actor, pending };
+    /// Pending IDs belong to the world. Switching the country in view
+    /// cannot make a second answer eligible before the first one executes.
+    pub fn reserve(world: crate::NativeWorld, pending: QuestionId) -> Option<Self> {
+        let key = ClaimKey { world, pending };
         let mut claims = CLAIMS.lock().unwrap();
         if claims.len() >= 10_000 || claims.iter().any(|c| **c == key) {
             return None;
@@ -203,6 +204,7 @@ pub struct EventAnswer {
     pub actor: Tag,
     pub pending_id: QuestionId,
     pub event_id: EventNumber,
+    pub seed: i32,
     pub option: EventOptionIndex,
 }
 
@@ -215,14 +217,14 @@ pub struct PostedEventAnswer {
 impl EventAnswer {
     pub fn post(self, m: &Memory, ctx: &World, session: GameSession) -> GResult<PostedEventAnswer> {
         let command = self.construct(m, ctx)?;
-        let Some(claim) = EventClaim::reserve(ctx.world, self.actor, self.pending_id) else {
+        let Some(claim) = EventClaim::reserve(ctx.world, self.pending_id) else {
             return fail(Status::Rejected, "event already answered");
         };
         claim.post_command(m, session, command)
     }
 
     fn construct<'m>(self, m: &'m Memory, ctx: &World) -> GResult<NativeCommand<'m>> {
-        let Self { actor, pending_id, option, event_id } = self;
+        let Self { actor, pending_id, option, event_id, seed } = self;
         if !actor.normal() || ctx.player.acting() != Some(actor) {
             return fail(Status::Rejected, "event actor changed");
         }
@@ -236,6 +238,10 @@ impl EventAnswer {
                 let scope = record.scope(m)?;
                 if scope == 0 || record.deadline(m)? < ctx.date || scope_actor(m, ctx, scope)? != actor {
                     return fail(Status::Rejected, "question expired or changed country");
+                }
+                // The command copy resets both cursors from this base seed.
+                if m.i32(scope + SEED)? != seed {
+                    return fail(Status::Rejected, "event scope seed changed");
                 }
                 let Some(event) = record.event(m)? else {
                     return fail(Status::Rejected, "event definition missing");
@@ -374,7 +380,7 @@ mod tests {
         let shown = Object::new(EventOption::TRIGGER + 8).u64(EventOption::TRIGGER, 1);
         let event =
             Object::new(Event::OPTIONS + 24).u32(Event::NUMBER, 42).u64(0, vtable.at() as u64).vector(Event::OPTIONS, &[hidden.at() as u64, shown.at() as u64]);
-        let scope = Object::new(scope::SIZE).u64(COUNTRY, HAB.0).u64(EXTRA, FRA.0);
+        let scope = Object::new(scope::SIZE).i32(SEED, -74).u64(COUNTRY, HAB.0).u64(EXTRA, FRA.0);
         let record = Object::new(PendingEvent::SIZE)
             .u64(PendingEvent::EVENT, event.at() as u64)
             .u64(PendingEvent::SCOPE, scope.at() as u64)
@@ -385,9 +391,12 @@ mod tests {
         let countries = Object::new(8);
         let ctx = context(&world, &countries);
         let m = image.memory();
-        let answer = |id, option| EventAnswer { actor: FRA, pending_id: QuestionId::new(id), event_id: EventNumber(42), option: EventOptionIndex(option) };
+        let answer =
+            |id, option| EventAnswer { actor: FRA, pending_id: QuestionId::new(id), event_id: EventNumber(42), seed: -74, option: EventOptionIndex(option) };
         assert!(answer(21, 1).construct(m, &ctx).is_err());
         assert!(answer(22, 2).construct(m, &ctx).is_err());
+        let stale = EventAnswer { seed: 74, ..answer(22, 1) };
+        assert_eq!(stale.construct(m, &ctx).err().unwrap().message, "event scope seed changed");
         let mut changed = answer(22, 0);
         changed.event_id = EventNumber(43);
         assert!(changed.construct(m, &ctx).is_err());
@@ -407,16 +416,15 @@ mod tests {
         // Even a trigger that would now be false must not run at selection.
         assert!(answer(22, 0).post(m, &ctx, session).is_err());
         assert_eq!(DESTROYED.load(Ordering::SeqCst), 2);
-        let claim = EventClaim::reserve(ctx.world, FRA, QuestionId::new(22)).unwrap();
+        let claim = EventClaim::reserve(ctx.world, QuestionId::new(22)).unwrap();
         claim.posted();
         assert!(answer(22, 1).post(m, &ctx, session).is_err());
-        assert!(EventClaim::reserve(ctx.world, FRA, QuestionId::new(22)).is_none());
-        assert!(EventClaim::reserve(ctx.world, HAB, QuestionId::new(22)).is_some());
+        assert!(EventClaim::reserve(ctx.world, QuestionId::new(22)).is_none());
         world.set(NativeWorld::PENDING_EVENT_COUNT, &0i32.to_le_bytes());
         assert!(answer(22, 1).post(m, &ctx, session).is_err());
-        EventClaim::reserve(ctx.world, FRA, QuestionId::new(22)).unwrap().posted();
+        EventClaim::reserve(ctx.world, QuestionId::new(22)).unwrap().posted();
         clear_event_claims();
-        assert!(EventClaim::reserve(ctx.world, FRA, QuestionId::new(22)).is_some());
+        assert!(EventClaim::reserve(ctx.world, QuestionId::new(22)).is_some());
         world.set(NativeWorld::PENDING_EVENT_COUNT, &1i32.to_le_bytes());
         scope.set(EXTRA, &0u64.to_le_bytes());
         assert!(answer(22, 1).construct(m, &ctx).is_err());

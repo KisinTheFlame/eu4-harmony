@@ -142,8 +142,10 @@ eu4_harmony_core_native::replace_hook! {
             return Replace::Original;
         }
         let m = eu4_harmony_core_native::hooked_memory();
-        if let Err(refusal @ (SubmitRefusal::Expired | SubmitRefusal::Duplicate)) = commit(&m, ctx.rcx) {
-            log!("drawing: economy slider commit skipped: {refusal:?}");
+        match commit(&m, ctx.rcx) {
+            Err(SubmitRefusal::Full) => eu4_harmony_core_base::log_once!("drawing: economy slider input queue full"),
+            Err(refusal) => log!("drawing: economy slider commit skipped: {refusal:?}"),
+            Ok(_) => {}
         }
         Replace::Return
     }

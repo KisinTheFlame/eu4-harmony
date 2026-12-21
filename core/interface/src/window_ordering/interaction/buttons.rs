@@ -25,10 +25,13 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 use eu4_harmony_core_render::drawing::{
-    interaction::{input_lifetime, Action, BoundAction},
+    interaction::{input_lifetime, Action, ApplyOutcome, BoundAction},
     panels::{self, DisplayedObjectId, GuiPassGuard, PressCredential, PressStamp},
 };
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+};
 
 const MASK: usize = 0xa8;
 const LEFT: usize = 0x160;
@@ -101,12 +104,13 @@ pub(super) struct Press {
     pub(super) key: usize,
     action: Action,
     credential: PressCredential,
+    serial: Option<panels::InputSerial>,
 }
 
 impl Press {
     pub(super) fn capture(m: &Memory, key: usize, action: Action) -> Result<Self> {
         let credential = action.credential(m, DisplayedObjectId::from_addr(key))?;
-        Ok(Self { key, action, credential })
+        Ok(Self { key, action, credential, serial: None })
     }
 
     pub(super) fn resolve(m: &Memory, idler: usize, key: usize) -> Option<Self> {
@@ -137,11 +141,92 @@ impl Press {
 }
 
 thread_local! {
+    static DEFERRED_BUTTON_RELEASES: RefCell<VecDeque<Press>> = const { RefCell::new(VecDeque::new()) };
+    static RETRYING: Cell<bool> = const { Cell::new(false) };
     static PRESS: RefCell<Option<Press>> = const { RefCell::new(None) };
 }
 
 pub(in super::super) fn reset() {
     PRESS.take();
+    DEFERRED_BUTTON_RELEASES.take();
+    panels::set_button_retry(None);
+}
+
+fn defer(press: Press) {
+    DEFERRED_BUTTON_RELEASES.with_borrow_mut(|queue| {
+        if queue.len() >= 16 {
+            eu4_harmony_core_base::log_once!("ui: refused button release after filling all 16 retry slots");
+            return;
+        }
+        queue.push_back(press);
+        panels::set_button_retry(Some(panels::ButtonRetry {
+            drain: retry_on_pass,
+            clear: || {
+                DEFERRED_BUTTON_RELEASES.take();
+            },
+        }));
+    });
+}
+
+fn retry_on_pass(m: &Memory, idler: usize) {
+    // Simulation-side viewer changes cannot directly clear the GUI thread's queue.
+    DEFERRED_BUTTON_RELEASES.with_borrow_mut(|q| q.retain(|press| press.credential.valid_stamp()));
+    if !pending() {
+        panels::set_button_retry(None);
+        return;
+    }
+    if idler == 0 {
+        return;
+    }
+    if let Ok(Some(scene)) = Scene::capture(m) {
+        if let Err(error) = retry(m, idler, &scene) {
+            log!("ui: button retry failed: {error}");
+        }
+    }
+}
+
+fn pending() -> bool {
+    DEFERRED_BUTTON_RELEASES.with_borrow(|queue| !queue.is_empty())
+}
+
+fn apply(m: &Memory, idler: usize, scene: &Scene, press: &Press) -> Result<ApplyOutcome> {
+    if !press.still_bound(m)? {
+        return Ok(ApplyOutcome::Handled);
+    }
+    let outcome = press.action.apply_serial(m, idler, press.credential.press_stamp, press.serial.expect("assigned before submission"))?;
+    if outcome == ApplyOutcome::Rebuild {
+        scene.rebuild(m)?;
+    }
+    Ok(outcome)
+}
+
+pub(super) fn retry(m: &Memory, idler: usize, scene: &Scene) -> Result<()> {
+    if !pending() || RETRYING.replace(true) {
+        return Ok(());
+    }
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RETRYING.set(false);
+        }
+    }
+    let _restore = Restore;
+    // Native calls may reenter or reset the pass. Never borrow the queue across them.
+    while let Some(press) = DEFERRED_BUTTON_RELEASES.with_borrow(|q| q.front().cloned()) {
+        if press.credential.valid_stamp()
+            && scene.owners(m)?.into_iter().any(|node| m.ptr(node + OWNER).ok() == Some(press.key))
+            && apply(m, idler, scene, &press)? == ApplyOutcome::Full
+        {
+            return Ok(());
+        }
+        DEFERRED_BUTTON_RELEASES.with_borrow_mut(|q| {
+            if q.front().is_some_and(|front| front.serial == press.serial) {
+                q.pop_front();
+            }
+        });
+    }
+    panels::set_button_retry(None);
+    Ok(())
 }
 
 pub(super) fn held() -> bool {
@@ -191,6 +276,7 @@ eu4_harmony_core_native::replace_hook! {
             return Replace::Original;
         }
         let _pass = GuiPassGuard::enter(&m, None);
+
         // Keep the admitted order alive while the original receiver runs.
         // Replace::Original would tail-jump after this scope has ended.
         let original = || {
@@ -202,6 +288,12 @@ eu4_harmony_core_native::replace_hook! {
             Ok(Dispatch::Reject) => Replace::Return,
             Ok(Dispatch::Scripted(order, stamp)) => {
                 panels::scripted::with_admitted_dispatch_action(DisplayedObjectId::from_addr(ctx.rcx), order, stamp, original);
+                Replace::Return
+            }
+            Ok(Dispatch::Choice(press)) => {
+                if let Some(order)=press.action.choice_order(){
+                    panels::with_admitted_choice(order.clone(),press.credential,original);
+                }
                 Replace::Return
             }
             Ok(Dispatch::WarTaxes(order, stamp)) => {
@@ -220,6 +312,7 @@ enum Dispatch {
     Pass,
     Reject,
     Scripted(BoundAction, Option<PressStamp>),
+    Choice(Box<Press>),
     WarTaxes(BoundAction, Option<PressStamp>),
 }
 
@@ -259,7 +352,11 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
     // Native input can restore the old binding after the release has
     // already been reserved for a different row. Require both edges.
     let direct = if !missing && held.is_none() && reserved.is_none() && (down || activates) {
-        let action = if war_taxes { Action::native_war_taxes(m, object)? } else { Action::resolve(0, owner).filter(|a| a.scripted_order().is_some()) };
+        let action = if war_taxes {
+            Action::native_war_taxes(m, object)?
+        } else {
+            Action::resolve(0, owner).filter(|a| a.scripted_order().is_some() || a.choice_order().is_some())
+        };
         action.map(|action| Press::capture(m, owner, action)).transpose()?
     } else {
         None
@@ -278,6 +375,9 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
     };
     if matches!(valid, Ok(true)) {
         if let Some(press) = pressed.filter(|_| activates) {
+            if press.action.choice_order().is_some() {
+                return Ok(Dispatch::Choice(Box::new(press.clone())));
+            }
             if let Some(order) = press.action.war_taxes_order() {
                 return Ok(Dispatch::WarTaxes(order.clone(), press.credential.press_stamp));
             }
@@ -310,7 +410,7 @@ pub(in super::super) fn native_end(m: &Memory, event: usize) -> Result<()> {
         let kind = m.u32(event + mouse::KIND)?;
         if matches!(kind, 3..=5) && matches!(button, 1 | 2) {
             if button == 1 {
-                reset();
+                PRESS.take();
             }
             super::events::native_edge(event, kind, button == mouse::RIGHT);
         }
@@ -494,6 +594,7 @@ pub(super) fn hover(m: &Memory, idler: usize, scene: &Scene) -> Result<bool> {
 }
 
 pub(super) fn dispatch(m: &Memory, idler: usize, scene: &Scene, input: Input, consume: impl FnOnce() -> Result<()>) -> Result<bool> {
+    retry(m, idler, scene)?;
     // 0x205ef4 enables this notification at startup. 0x14ea3d0 and
     // 0x14ea150 set the same flag without consuming the input. Leave a
     // missing singleton to its native constructor on the ordinary pass.
@@ -520,16 +621,7 @@ pub(super) fn dispatch(m: &Memory, idler: usize, scene: &Scene, input: Input, co
             }
             consume()
         },
-        |press| {
-            // Consuming input can reenter the GUI and replace the control.
-            if !press.still_bound(m)? {
-                return Ok(());
-            }
-            if press.action.apply(m, idler, press.credential.press_stamp)? {
-                scene.rebuild(m)?;
-            }
-            Ok(())
-        },
+        |press| apply(m, idler, scene, press),
     )
 }
 
@@ -539,7 +631,7 @@ fn dispatch_with(
     input: Input,
     resolve: impl FnOnce(usize) -> Result<Option<Action>>,
     consume: impl FnOnce() -> Result<()>,
-    apply: impl FnOnce(Press) -> Result<()>,
+    apply: impl FnOnce(&Press) -> Result<ApplyOutcome>,
 ) -> Result<bool> {
     let shortcut = match input {
         _ if held() != matches!(input, Input::Release) => return Ok(false),
@@ -593,13 +685,22 @@ fn dispatch_with(
                 return Ok(false);
             }
             binding.trace("shortcut", "local");
-            Some(binding)
+            // A shortcut has no pressed picture to release. Only remove the
+            // event node once the actual submission has had its turn.
+            let mut binding = binding;
+            binding.serial = Some(panels::next_input_serial());
+            if pending() || apply(&binding)? == ApplyOutcome::Full {
+                return Ok(false);
+            }
+            consume()?;
+            return Ok(true);
         }
     };
     consume()?;
-    if let Some(action) = action {
-        if action.credential.valid_stamp() {
-            apply(action)?;
+    if let Some(mut press) = action {
+        press.serial = Some(panels::next_input_serial());
+        if press.credential.valid_stamp() && (pending() || apply(&press)? == ApplyOutcome::Full) {
+            defer(press);
         }
     }
     Ok(true)

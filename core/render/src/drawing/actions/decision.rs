@@ -1,29 +1,22 @@
 //! The view makes a row once and can leave it in place across many days.
 //! Its country's current random seed is then the wrong seed for this order.
-use super::{queue, sending, Binding, Receiver, Source};
+use super::{panels, Binding, BoundAction, DisplayedObjectId, HostWindowId, Receiver, Target};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
     hooks::Call,
     memory::Memory,
     objects::{
-        campaign::{
-            functions::{EVALUATE, SCOPE, SCOPE_DESTROY},
-            globals::DECISIONS,
-            Tag,
-        },
+        campaign::Tag,
         world::{
             decision::{ALLOW, COMMAND_SCOPE, KEY, POTENTIAL},
             scope::{COUNTRY, EXTRA, FIRST_CURSOR, FLAGS, FROM, PREV, PROVINCE, ROOT, SECOND_CURSOR, SEED, SIZE as SCOPE_SIZE, VECTORS},
         },
-        World,
     },
     points::{GameFunction, Point},
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, Weak},
-};
+use eu4_harmony_core_world::commands::DecisionSeed;
+use std::{collections::BTreeMap, sync::Mutex};
 
 const DEFINITION: usize = 0x2f0;
 const ROW_SCOPE: usize = 0x300;
@@ -95,26 +88,20 @@ impl CountryScope {
     }
 }
 
-struct Order {
-    binding: Binding,
-    receiver: Option<Receiver>,
-    key: Vec<u8>,
-    scope: CountryScope,
-}
-
 #[derive(Default)]
 struct Rows {
     generation: usize,
-    entries: BTreeMap<usize, Arc<Order>>,
-    buttons: BTreeMap<usize, usize>,
+    entries: BTreeMap<HostWindowId, Receiver>,
+    buttons: BTreeMap<HostWindowId, DisplayedObjectId>,
 }
 
 static ROWS: Mutex<Rows> = Mutex::new(Rows { generation: 0, entries: BTreeMap::new(), buttons: BTreeMap::new() });
 
 fn begin(call: &mut Call) {
     let mut rows = ROWS.lock().unwrap();
-    rows.entries.remove(&call.arg(0));
-    rows.buttons.remove(&call.arg(0));
+    let row = HostWindowId::from_addr(call.arg(0));
+    rows.entries.remove(&row);
+    rows.buttons.remove(&row);
     call.set_state(rows.generation);
 }
 
@@ -126,7 +113,7 @@ mid_hook! {
         if super::super::on_main() {
             let mut rows = ROWS.lock().unwrap();
             if rows.buttons.len() < 10_000 {
-                rows.buttons.insert(ctx.rdi, ctx.r15);
+                rows.buttons.insert(HostWindowId::from_addr(ctx.rdi), DisplayedObjectId::from_addr(ctx.r15));
             }
         }
         Exit::Check
@@ -140,8 +127,10 @@ fn built(call: &mut Call) {
         return;
     }
     let Some(row) = call.result().filter(|&row| row != 0 && row == call.arg(0)) else { return };
-    let mut binding = match bind(&call.memory(), row) {
-        Ok(Some(binding)) => binding,
+    let row = HostWindowId::from_addr(row);
+    let Some(owner) = ROWS.lock().unwrap().buttons.remove(&row).filter(|o| !o.is_null()) else { return };
+    let action = match bind(&call.memory(), row, owner) {
+        Ok(Some(action)) => action,
         Ok(None) => return,
         Err(e) => {
             log_once!("drawing: decision row unavailable: {e}");
@@ -150,187 +139,54 @@ fn built(call: &mut Call) {
     };
     let mut rows = ROWS.lock().unwrap();
     if call.state() == rows.generation && rows.entries.len() < 10_000 {
-        if let Some(owner) = rows.buttons.remove(&row).filter(|&owner| owner != 0) {
-            #[cfg(feature = "dev")]
-            {
-                use std::sync::atomic::{AtomicU32, Ordering};
-                static COUNT: AtomicU32 = AtomicU32::new(0);
-                if COUNT.fetch_add(1, Ordering::Relaxed) < 256 {
-                    log!("drawing: GUI decision owner={owner:x} binding={:?}", binding.binding);
-                }
-            }
-            Arc::get_mut(&mut binding).unwrap().receiver = Some(Receiver::publish(owner, queue::Order::Decision(binding.binding)));
-        }
-        rows.entries.insert(row, binding);
+        rows.entries.insert(row, Receiver::publish(owner, action));
     }
 }
 
 fn retire(call: &mut Call) {
     let mut rows = ROWS.lock().unwrap();
-    rows.entries.remove(&call.arg(0));
-    rows.buttons.remove(&call.arg(0));
+    let row = HostWindowId::from_addr(call.arg(0));
+    rows.entries.remove(&row);
+    rows.buttons.remove(&row);
 }
 
 pub(super) fn reset() {
-    ROWS.lock().unwrap().reset();
+    let mut rows = ROWS.lock().unwrap();
+    rows.generation = rows.generation.wrapping_add(1);
+    rows.entries.clear();
+    rows.buttons.clear();
 }
 
-fn player(m: &Memory) -> Result<Option<Tag>> {
-    let Some(world) = World::current(m)? else { return Ok(None) };
-    if world.clearing(m)? || world.multiplayer(m)? != 0 || world.map_manager(m)?.is_none() {
-        return Ok(None);
-    }
-    let tag = world.player(m)?;
-    Ok(tag.normal().then_some(tag))
+pub(super) fn lookup(row: HostWindowId) -> Option<BoundAction> {
+    ROWS.lock().unwrap().entries.get(&row).map(|r| r.action.clone())
 }
 
-fn bind(m: &Memory, row: usize) -> Result<Option<Arc<Order>>> {
-    let Some(order) = read_row(m, row)? else { return Ok(None) };
-    Ok((player(m)? == Some(order.scope.country)).then(|| Arc::new(order)))
-}
-
-fn read_row(m: &Memory, row: usize) -> Result<Option<Order>> {
-    let Some(scope) = CountryScope::read(m, row + ROW_SCOPE)? else { return Ok(None) };
-    let definition = m.ptr(row + DEFINITION)?;
+fn bind(m: &Memory, row: HostWindowId, owner: DisplayedObjectId) -> Result<Option<BoundAction>> {
+    let Some(root) = panels::ordered_root() else { return Ok(None) };
+    let Some(scope) = CountryScope::read(m, row.addr() + ROW_SCOPE)? else { return Ok(None) };
+    let definition = m.ptr(row.addr() + DEFINITION)?;
     if definition == 0 || m.u64(definition + KEY + game_string::SIZE)? > 512 {
         return Ok(None);
     }
     let key = game_string::read(m, definition + KEY)?;
-    if key.is_empty() || key.contains(&0) {
+    let Ok(decision_name) = panels::ScriptedName::try_from_bytes(key) else { return Ok(None) };
+    if root.viewer.seen_as() != scope.country {
         return Ok(None);
     }
-    Ok(Some(Order { binding: Binding::new(), receiver: None, key, scope }))
+    let Some(binding) = Binding::new(owner, row, root) else { return Ok(None) };
+    Ok(Some(BoundAction::new(Target::Decision { binding, actor: scope.country, decision_name, seed: DecisionSeed(scope.seed as i32) })))
 }
 
 replace_hook! {
     TAKE(ctx) => {
-        if super::take_decision(ctx.rcx) { Replace::Return } else { Replace::Original }
+        if super::take_decision(HostWindowId::from_addr(ctx.rcx)) { Replace::Return } else { Replace::Original }
     }
-}
-
-/// The receiver identifies one still-bound row. The tooltip can use the
-/// random cursors without changing the seed copied by the command.
-pub(super) fn lookup(row: usize) -> Result<Option<Decision>> {
-    let decision = ROWS.lock().unwrap().lookup(row);
-    #[cfg(feature = "dev")]
-    if let Some(Decision(order)) = &decision {
-        // Compare with the exact inputs the original receiver would use
-        // after a hover or list update. Never pass the row to submit.
-        let bound = order.upgrade().ok_or("decision row retired before comparison")?;
-        let current = read_row(&eu4_harmony_core_native::hooked_memory(), row)?;
-        if current.is_none_or(|value| value.scope != bound.scope || value.key != bound.key) {
-            return Err("decision changed since binding".into());
-        }
-        log!("drawing: matched decision {} with native row, seed {}", String::from_utf8_lossy(&bound.key), bound.scope.seed);
-    }
-    Ok(decision)
-}
-
-impl Rows {
-    fn reset(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.entries.clear();
-        self.buttons.clear();
-    }
-
-    fn lookup(&self, row: usize) -> Option<Decision> {
-        self.entries.get(&row).map(|order| Decision(Arc::downgrade(order)))
-    }
-}
-
-pub(super) fn post(m: &Memory, binding: Binding, changing: impl FnOnce()) -> Result<()> {
-    let (row, decision) = {
-        let rows = ROWS.lock().unwrap();
-        let (&row, order) = rows.entries.iter().find(|(_, o)| o.binding == binding).ok_or("decision retired")?;
-        (row, Decision(Arc::downgrade(order)))
-    };
-    sending(Source::Decision(row), || decision.send(m, true, changing))
-}
-
-/// Rebuilding even at the same address revokes the old order.
-pub(super) struct Decision(Weak<Order>);
-
-impl Decision {
-    pub(super) fn submit(self, m: &Memory) -> Result<()> {
-        self.send(m, false, || {})
-    }
-
-    fn send(self, m: &Memory, queued: bool, changing: impl FnOnce()) -> Result<()> {
-        let order = self.0.upgrade().ok_or("decision row retired")?;
-        if order.receiver.as_ref().is_some_and(|button| !button.current()) {
-            return Err("decision row rebound".into());
-        }
-        if !queued && super::queue::pending_decision(order.binding) {
-            return Err("decision already submitted from this control".into());
-        }
-        let database = m.ptr(m.at(DECISIONS))?;
-        if database == 0 || player(m)? != Some(order.scope.country) {
-            return Err("decision owner changed".into());
-        }
-        let definition = resolve(m, database, &order.key)?;
-        if definition == 0 {
-            return Err("decision no longer exists".into());
-        }
-        if queued {
-            // 0x48a6f0 shares one fresh scope between allow and potential.
-            // The predicates can write to it. Do not post that copy.
-            let mut storage = [0u64; SCOPE_SIZE / 8];
-            let scope = storage.as_mut_ptr() as usize;
-            SCOPE.call(m, [scope, order.scope.country.0 as usize, 0, order.scope.seed as usize])?;
-            let allowed = [ALLOW, POTENTIAL].into_iter().try_for_each(|offset| -> Result<()> {
-                if EVALUATE.call(m, [definition + offset, scope])? & 0xff == 0 {
-                    return Err("decision conditions changed".into());
-                }
-                Ok(())
-            });
-            SCOPE_DESTROY.call(m, [scope])?;
-            allowed?;
-            if !ROWS.lock().unwrap().entries.values().any(|current| Arc::ptr_eq(current, &order)) {
-                return Err("decision retired during validation".into());
-            }
-        }
-        // 0x488050 copies the scope before it posts. The native command
-        // still checks allow and potential at execution, in that order.
-        let mut storage = [0u64; SCOPE_SIZE / 8];
-        let scope = storage.as_mut_ptr() as usize;
-        SCOPE.call(m, [scope, order.scope.country.0 as usize, 0, order.scope.seed as usize])?;
-        changing();
-        let posted = POST.call(m, [database, definition, scope]);
-        // POST has already copied the scope. Cleanup cannot revoke
-        // admission or make it safe for this button to send again.
-        if let Err(error) = SCOPE_DESTROY.call(m, [scope]) {
-            log!("drawing: decision scope cleanup after posting failed: {error}");
-        }
-        posted?;
-        #[cfg(feature = "dev")]
-        log!("drawing: submitted decision {}", String::from_utf8_lossy(&order.key));
-        Ok(())
-    }
-}
-
-fn resolve(m: &Memory, database: usize, key: &[u8]) -> Result<usize> {
-    let mut string = game_string::empty();
-    let at = string.as_mut_ptr() as usize;
-    if key.len() <= game_string::INLINE {
-        // SAFETY: empty() initializes a live inline string with capacity 15.
-        unsafe { game_string::set_inline(string.as_mut_ptr().cast(), key) };
-        return FIND.call(m, [database, at]);
-    }
-    game_string::append_checked(m, at, key)?;
-    let found = FIND.call(m, [database, at]);
-    game_string::destroy_checked(m, at)?;
-    found
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eu4_harmony_core_native::{
-        objects::campaign::globals::WORLD,
-        points::register_checked,
-        test_image::{Image, Object},
-    };
-    use std::cell::RefCell;
+    use eu4_harmony_core_native::test_image::Object;
 
     const TAG: u64 = u64::from_le_bytes(*b"TUR\0\x04\0\0\x01");
     const RANDOM: u32 = 0xf123_4567;
@@ -366,138 +222,36 @@ mod tests {
         assert_eq!(read(), Some(CountryScope { country: Tag(TAG), seed: RANDOM }));
     }
 
-    #[derive(Debug, PartialEq, Eq)]
-    enum CallRecord {
-        Find(Vec<u8>),
-        Make { country: u64, province: u32, seed: u32 },
-        Check(usize),
-        Post,
-        Destroy,
-    }
-
-    thread_local! {
-        static CALLS: RefCell<Vec<CallRecord>> = const { RefCell::new(Vec::new()) };
-    }
-
-    extern "C" fn find(database: usize, key: usize) -> usize {
-        let key = unsafe { game_string::text(key as *const u8) }.to_vec();
-        CALLS.with_borrow_mut(|calls| calls.push(CallRecord::Find(key)));
-        database - 1
-    }
-
-    extern "C" fn make(scope: usize, country: u64, province: u32, seed: u32) -> usize {
-        CALLS.with_borrow_mut(|calls| calls.push(CallRecord::Make { country, province, seed }));
-        scope
-    }
-
-    extern "C" fn post(_: usize, _: usize, _: usize) {
-        CALLS.with_borrow_mut(|calls| calls.push(CallRecord::Post));
-    }
-
-    extern "C" fn destroy(_: usize) {
-        CALLS.with_borrow_mut(|calls| calls.push(CallRecord::Destroy));
-    }
-
-    extern "C" fn check(trigger: usize, _: usize) -> u8 {
-        CALLS.with_borrow_mut(|calls| calls.push(CallRecord::Check(trigger)));
-        unsafe { *(trigger as *const u8) }
-    }
-
     #[test]
-    fn deferred_decisions_use_the_original_binding_and_validate_in_command_order() {
-        let _guard = crate::drawing::panels::test_publication_lock();
-        register_checked(&crate::drawing::tests::declared());
-        let world = Object::new(World::CLEARING + 1).u64(World::PLAYER, TAG).u64(World::MAP_MANAGER, 1);
-        let definition = Object::new(ALLOW + 1).u8(ALLOW, 1);
-        let image = Image::new();
-        image
-            .u64(WORLD, world.at() as u64)
-            .u64(DECISIONS, definition.at() as u64 + 1)
-            .function(FIND.rva(), find as *const ())
-            .function(SCOPE.rva(), make as *const ())
-            .function(EVALUATE.rva(), check as *const ())
-            .function(POST.rva(), post as *const ())
-            .function(SCOPE_DESTROY.rva(), destroy as *const ());
-        let m = image.memory();
+    fn rebound_rows_reject_the_old_press_without_revoking_an_admitted_decision() {
+        use panels::{world_executor, SessionId, Viewer};
+        let _guard = panels::test_publication_lock();
+        let bus = world_executor();
         let row = entry();
-        let rebind = || {
-            let mut order = bind(m, row.at()).unwrap().unwrap();
-            Arc::get_mut(&mut order).unwrap().receiver = Some(Receiver::publish(55, queue::Order::Decision(order.binding)));
-            ROWS.lock().unwrap().entries.insert(row.at(), order);
+        let m = Memory { base: 0 };
+        let host = HostWindowId::from_addr(row.at());
+        let owner = DisplayedObjectId::from_addr(55);
+        assert!(bind(&m, host, owner).unwrap().is_none());
+        bus.install_world(true, SessionId::FIRST, Viewer::Player(Tag(TAG))).unwrap();
+        let build = || {
+            let order = bind(&m, host, owner).unwrap().unwrap();
+            ROWS.lock().unwrap().entries.insert(host, Receiver::publish(owner, order.clone()));
+            order
         };
-        let bound = |owner| {
-            let queue::Target::Native(queue::Order::Decision(binding)) = crate::drawing::actions::published(owner)?.target else { return None };
-            Some(binding)
-        };
-        rebind();
-        let stale = bound(55).unwrap();
-        rebind();
-        let current = bound(55).unwrap();
-        assert!(super::post(m, stale, || {}).is_err());
-        assert!(CALLS.take().is_empty());
-        assert!(super::post(m, current, || {}).is_err());
-        let checks = || {
-            [
-                CallRecord::Find(b"qa_click".to_vec()),
-                CallRecord::Make { country: TAG, province: 0, seed: RANDOM },
-                CallRecord::Check(definition.at() + ALLOW),
-                CallRecord::Check(definition.at() + POTENTIAL),
-                CallRecord::Destroy,
-            ]
-        };
-        assert_eq!(CALLS.take(), checks());
-        definition.set(POTENTIAL, &[1]);
-        super::post(m, current, || {}).unwrap();
-        let calls = CALLS.take();
-        assert_eq!(calls[..5], checks());
-        assert_eq!(calls[5..], [CallRecord::Make { country: TAG, province: 0, seed: RANDOM }, CallRecord::Post, CallRecord::Destroy]);
+        let first = build();
+        assert!(matches!(&first.target,Target::Decision{seed:DecisionSeed(s),decision_name,..} if *s==RANDOM as i32 && decision_name.as_bytes()==b"qa_click"));
+        assert!(super::super::take_decision(host));
+        assert!(!super::super::take_decision(HostWindowId::NONE));
+        assert_eq!(bus.metrics().pending_ordered_inputs, 0);
+        let press = bus.capture_press(first.lifetime());
+        let ticket = first.enqueue_with_press(press).unwrap();
+        assert_eq!(first.enqueue(), Err(super::super::Refusal::Duplicate));
+        let next = build();
+        assert_eq!(first.enqueue_with_press(press), Err(super::super::Refusal::Expired));
+        assert_eq!(next.enqueue_with_press(press), Err(super::super::Refusal::Expired));
+        assert_eq!(ticket.status(), super::super::Status::Pending);
+        assert!(next.enqueue().is_ok());
         reset();
-        assert!(super::post(m, current, || {}).is_err());
-    }
-
-    #[test]
-    fn the_native_listener_submits_each_valid_order_once_without_the_row() {
-        register_checked(&crate::drawing::tests::declared());
-        let world = Object::new(World::CLEARING + 1).u64(World::PLAYER, TAG).u64(World::MAP_MANAGER, 1);
-        let image = Image::new();
-        image
-            .u64(WORLD, world.at() as u64)
-            .u64(DECISIONS, 2)
-            .function(FIND.rva(), find as *const ())
-            .function(SCOPE.rva(), make as *const ())
-            .function(POST.rva(), post as *const ())
-            .function(SCOPE_DESTROY.rva(), destroy as *const ());
-        let m = image.memory();
-        let row = entry();
-        let address = row.at();
-        let mut rows = Rows::default();
-        let bind_row = || bind(m, address).unwrap().unwrap();
-        rows.entries.insert(address, bind_row());
-        let click = |rows: &Rows| rows.lookup(address).unwrap();
-        let retired = click(&rows);
-        rows.entries.insert(address, bind_row());
-        assert!(retired.submit(m).is_err());
-        let prior_world = click(&rows);
-        rows.reset();
-        assert!(rows.lookup(address).is_none());
-        rows.entries.insert(address, bind_row());
-        assert!(prior_world.submit(m).is_err());
-        world.set(World::PLAYER, &(TAG + 1).to_le_bytes());
-        assert!(click(&rows).submit(m).is_err());
-        world.set(World::PLAYER, &TAG.to_le_bytes());
-        world.set(World::MULTIPLAYER, &1i32.to_le_bytes());
-        assert!(bind(m, address).unwrap().is_none());
-        world.set(World::MULTIPLAYER, &0i32.to_le_bytes());
-        image.u64(DECISIONS, 1);
-        assert!(click(&rows).submit(m).is_err());
-        assert_eq!(CALLS.take(), [CallRecord::Find(b"qa_click".to_vec())]);
-        image.u64(DECISIONS, 2);
-        let order = click(&rows);
-        drop(row);
-        order.submit(m).unwrap();
-        assert_eq!(
-            CALLS.take(),
-            [CallRecord::Find(b"qa_click".to_vec()), CallRecord::Make { country: TAG, province: 0, seed: RANDOM }, CallRecord::Post, CallRecord::Destroy,]
-        );
+        assert_eq!(next.enqueue(), Err(super::super::Refusal::Expired));
     }
 }

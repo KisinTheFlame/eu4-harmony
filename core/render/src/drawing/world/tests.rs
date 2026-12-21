@@ -1898,6 +1898,7 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
             ))
             .unwrap();
     }
+    let refused = world.metrics().refused_full_inputs;
     assert_eq!(world.metrics().pending_ordered_inputs, MAX_ORDERED_INPUTS - 2);
     assert_eq!(
         world.submit_batch(vec![
@@ -1908,6 +1909,7 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
         ]),
         Err(SubmitRefusal::Full)
     );
+    assert_eq!(world.metrics().refused_full_inputs, refused + 1);
     assert_eq!(world.metrics().pending_ordered_inputs, MAX_ORDERED_INPUTS - 2, "failed submit_batch must admit zero items");
     // Serial 9001 was NOT recorded as duplicate because the batch was refused with `Full`.
     world.submit(make_preview(9001, EconomyPricingAction::VisibilityOnly)).unwrap();
@@ -3840,7 +3842,7 @@ fn holds_are_bounded_and_do_not_alias_after_reset() {
 }
 
 #[test]
-fn ordered_release_preserves_other_windows_and_resume_clears_through_dispatch() {
+fn ordered_release_preserves_other_windows_and_resume_clears_through_admission() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     let first = world.reserve_window_hold().unwrap();
@@ -3882,9 +3884,9 @@ fn ordered_release_preserves_other_windows_and_resume_clears_through_dispatch() 
     let before = world.reserve_window_hold().unwrap();
     submit(4, PauseInput::ResumeAll);
     let before_dispatch = world.reserve_window_hold().unwrap();
-    finish(PauseSnapshot::default());
+    finish(PauseSnapshot { player_paused: false, active_window_holds: 1 });
     assert!(!world.has_window_hold(before));
-    assert!(!world.has_window_hold(before_dispatch));
+    assert!(world.has_window_hold(before_dispatch));
 }
 
 #[test]
@@ -3967,9 +3969,10 @@ fn native_pause_leaves_the_mailbox_available_and_preserves_concurrent_holds() {
     for op in [PauseInput::SetSpeed(GameSpeedStep::new(3)), PauseInput::SetPlayerPaused(true), PauseInput::ResumeAll] {
         let world = Executor::new();
         let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let old = world.reserve_window_hold().unwrap();
         let ticket = world.submit(OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(op))).unwrap();
         let dispatch = world.receive_simulation().unwrap();
-        let old = world.reserve_window_hold().unwrap();
+        let after_dispatch = world.reserve_window_hold().unwrap();
         let mut reserved = None;
         assert!(world.apply_dispatched_pause(ticket, |native| {
             assert_eq!(native, op);
@@ -3979,6 +3982,7 @@ fn native_pause_leaves_the_mailbox_available_and_preserves_concurrent_holds() {
         }));
         let hold = reserved.unwrap();
         assert_eq!(world.has_window_hold(old), op != PauseInput::ResumeAll);
+        assert!(world.has_window_hold(after_dispatch));
         assert!(world.has_window_hold(hold));
         assert_eq!(world.pause_snapshot().player_paused, matches!(op, PauseInput::SetPlayerPaused(true)));
         world.complete_simulation(

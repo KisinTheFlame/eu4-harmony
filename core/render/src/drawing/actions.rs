@@ -5,8 +5,10 @@
 mod decision;
 mod event;
 pub(crate) use event::event_retirement_point;
+pub(super) use event::{clear_world_event_state, flush_deferred_native_removals, maintain_windows};
 mod queue;
 mod taxes;
+pub(super) mod time;
 
 use super::panels::{
     self,
@@ -22,7 +24,7 @@ use eu4_harmony_core_native::{
     points::Point,
 };
 use queue::Target;
-pub(super) use queue::{custom_button_order, generation, replay, settled, war_taxes_order};
+pub(super) use queue::{custom_button_order, generation, posted, replay, settled, war_taxes_order};
 pub use queue::{war_taxes, BoundAction, Refusal, Status, Ticket};
 use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
 pub use taxes::{active_war_taxes_snapshot, play_war_taxes_sound_once, with_admitted_war_taxes, BUTTON_DISABLED};
@@ -115,27 +117,23 @@ pub struct PressCredential {
 // Native constructors publish their command once. The owner is only a
 // lookup key. A destructor running after address reuse must leave the
 // replacement's registration intact. No receiver lock crosses a game call.
-static RECEIVERS: Mutex<BTreeMap<usize, BoundAction>> = Mutex::new(BTreeMap::new());
+static RECEIVERS: Mutex<BTreeMap<DisplayedObjectId, BoundAction>> = Mutex::new(BTreeMap::new());
 
 struct Receiver {
-    owner: usize,
+    owner: DisplayedObjectId,
     action: BoundAction,
 }
 
 impl Receiver {
-    fn publish(owner: usize, order: queue::Order) -> Self {
-        let action = queue::bind(order);
+    fn publish(owner: DisplayedObjectId, action: BoundAction) -> Self {
         RECEIVERS.lock().unwrap().insert(owner, action.clone());
         Self { owner, action }
-    }
-
-    fn current(&self) -> bool {
-        published(self.owner).as_ref() == Some(&self.action)
     }
 }
 
 impl Drop for Receiver {
     fn drop(&mut self) {
+        world_executor().invalidate_binding(self.action.lifetime());
         let mut receivers = RECEIVERS.lock().unwrap();
         if receivers.get(&self.owner) == Some(&self.action) {
             receivers.remove(&self.owner);
@@ -143,7 +141,7 @@ impl Drop for Receiver {
     }
 }
 
-pub(super) fn published(owner: usize) -> Option<BoundAction> {
+pub(super) fn published(owner: DisplayedObjectId) -> Option<BoundAction> {
     RECEIVERS.lock().unwrap().get(&owner).cloned()
 }
 
@@ -158,7 +156,7 @@ impl BoundAction {
                 }
                 Some(self.clone())
             }
-            Target::Native(_) => published(owner),
+            Target::Native(_) | Target::EventOption { .. } | Target::Decision { .. } => published(DisplayedObjectId::from_addr(owner)),
         }
     }
 }
@@ -236,9 +234,12 @@ impl From<BoundAction> for Action {
                 IntendedChange::ClickCustomButton { button_name: cmd.button_name.clone(), target_country: cmd.target_country, province: cmd.province },
             ),
             Target::Native(queue::Order::Navigate(intent)) => (BindingLifetime::NONE, BindingScope::NativeListener, IntendedChange::Navigate(*intent)),
-            Target::Native(_) => (BindingLifetime::NONE, BindingScope::NativeListener, IntendedChange::NativePublished(order.clone())),
+            Target::Decision { binding, actor, .. } | Target::EventOption { binding, actor, .. } => {
+                (binding.stamp.binding, BindingScope::Actor { actor: *actor, sender: binding.sender }, IntendedChange::NativePublished(order.clone()))
+            }
         };
-        Self { native_receivers: false, page: None, value: Command::Ready(order), host: HostWindowId::NONE, lifetime, scope, intended }
+        let host = order.target.binding().map_or(HostWindowId::NONE, |b| b.host);
+        Self { native_receivers: false, page: None, value: Command::Ready(order), host, lifetime, scope, intended }
     }
 }
 
@@ -266,7 +267,7 @@ impl Action {
     }
 
     pub fn resolve(idler: usize, owner: usize) -> Option<Self> {
-        panels::resolve(idler, owner).or_else(|| published(owner).map(Self::from))
+        panels::resolve(idler, owner).or_else(|| panels::ordered_root().and_then(|_| published(DisplayedObjectId::from_addr(owner))).map(Self::from))
     }
 
     /// The ordinary input pass may run without a staged country scene.
@@ -287,6 +288,13 @@ impl Action {
     pub fn scripted_order(&self) -> Option<&BoundAction> {
         match &self.value {
             Command::Ready(order) if order.custom_button_command().is_some() => Some(order),
+            _ => None,
+        }
+    }
+
+    pub fn choice_order(&self) -> Option<&BoundAction> {
+        match &self.value {
+            Command::Ready(order) if order.target.binding().is_some() => Some(order),
             _ => None,
         }
     }
@@ -402,24 +410,29 @@ impl Action {
     /// Only a local change in navigation requires a new candidate walk.
     /// Accepted war taxes clicks play the native `war_taxes` sound once on the
     /// GUI if no matching voice is already active.
-    pub fn apply(&self, m: &Memory, idler: usize, press_stamp: Option<PressStamp>) -> Result<bool> {
-        match &self.value {
-            _ if self.native_receivers => Err("shield requires native receiver dispatch".into()),
-            Command::Stale => Ok(false),
-            Command::Ready(order) => {
-                if let Some(intent) = self.value.intent() {
-                    panels::apply(m, idler, intent, order.clone())?;
-                    return Ok(true);
-                }
-                if order.is_war_taxes() {
-                    taxes::submit(m, order, press_stamp);
-                } else {
-                    let _ = order.enqueue_with_press(press_stamp);
-                }
-                Ok(false)
-            }
-        }
+    pub fn apply(&self, m: &Memory, idler: usize, press_stamp: Option<PressStamp>) -> Result<ApplyOutcome> {
+        self.apply_serial(m, idler, press_stamp, panels::next_input_serial())
     }
+
+    pub fn apply_serial(&self, m: &Memory, idler: usize, press_stamp: Option<PressStamp>, serial: panels::InputSerial) -> Result<ApplyOutcome> {
+        if self.native_receivers {
+            return Err("shield requires native receiver dispatch".into());
+        }
+        let Command::Ready(order) = &self.value else { return Ok(ApplyOutcome::Handled) };
+        if let Some(intent) = self.value.intent() {
+            panels::apply(m, idler, intent, order.clone())?;
+            return Ok(ApplyOutcome::Rebuild);
+        }
+        let result = if order.is_war_taxes() { taxes::submit(m, order, press_stamp, serial) } else { order.enqueue_serial(press_stamp, serial).map(|_| ()) };
+        Ok(if result == Err(Refusal::Full) { ApplyOutcome::Full } else { ApplyOutcome::Handled })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyOutcome {
+    Handled,
+    Rebuild,
+    Full,
 }
 
 pub(super) fn points() -> Vec<Point> {
@@ -432,104 +445,114 @@ pub(super) fn points() -> Vec<Point> {
 pub(super) fn reset() {
     queue::reset();
     taxes::reset();
+    time::reset();
     event::reset();
     decision::reset();
     panels::on_world_reset();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Binding(u64);
+struct Binding {
+    owner: DisplayedObjectId,
+    host: HostWindowId,
+    sender: Tag,
+    stamp: PressStamp,
+}
 
 impl Binding {
-    fn new() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    fn new(owner: DisplayedObjectId, host: HostWindowId, root: panels::PublicationRoot) -> Option<Self> {
+        let bus = world_executor();
+        let stamp = bus.capture_press(bus.next_binding_lifetime())?;
+        if stamp.session != root.session || stamp.incarnation != root.incarnation || stamp.viewer_serial != root.viewer_serial {
+            return None;
+        }
+        Some(Self { owner, host, sender: root.viewer.sender_tag(), stamp })
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Source {
-    Question(usize),
-    Decision(usize),
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn test_decision_binding(row: HostWindowId, owner: DisplayedObjectId) -> impl Drop {
+    let root = panels::ordered_root().unwrap();
+    let binding = Binding::new(owner, row, root).unwrap();
+    let order = BoundAction::new(Target::Decision {
+        binding,
+        actor: root.viewer.seen_as(),
+        decision_name: "decision".into(),
+        seed: eu4_harmony_core_world::commands::DecisionSeed(42),
+    });
+    Receiver::publish(owner, order)
+}
+
+struct Admission {
+    order: BoundAction,
+    credential: PressCredential,
+}
+
+enum Signal {
+    Standalone,
+    Admitted(Box<Admission>),
+    Consumed,
 }
 
 thread_local! {
-    static SENDING: RefCell<Vec<Source>> = const { RefCell::new(Vec::new()) };
+    static ADMITTED:RefCell<Signal>=const{RefCell::new(Signal::Standalone)};
 }
 
-fn take_decision(row: usize) -> bool {
-    super::on_main() && submit(Source::Decision(row), || decision::lookup(row), |order| order.submit(&hooked_memory()))
-}
-
-fn answer(window: usize, button: usize) -> bool {
-    super::on_main() && submit(Source::Question(window), || Ok(event::lookup(window, button)), |order| order.submit(&hooked_memory()))
-}
-
-/// A control without a binding still has its ordinary receiver. Once the
-/// binding is recognized even a refused or faulted send consumes this
-/// click. In particular, the game closes a question only *after* posting.
-fn submit<T>(source: Source, lookup: impl FnOnce() -> Result<Option<T>>, send: impl FnOnce(T) -> Result<()>) -> bool {
-    if SENDING.with_borrow(|stack| stack.contains(&source)) {
-        return true;
+/// Keep the press visible for the entire native signal, even if an
+/// earlier receiver destroys the row or rebuilds the options.
+pub fn with_admitted_choice<R>(order: BoundAction, credential: PressCredential, run: impl FnOnce() -> R) -> R {
+    struct Restore(Signal);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ADMITTED.replace(std::mem::replace(&mut self.0, Signal::Standalone));
+        }
     }
-    let result = match lookup() {
-        Ok(None) => return false,
-        Err(error) => Err(error),
-        Ok(Some(order)) => sending(source, || send(order)),
+    let _restore = Restore(ADMITTED.replace(Signal::Admitted(Box::new(Admission { order, credential }))));
+    run()
+}
+
+// Consume repeated or mismatched receiver invocations without looking up a new binding.
+fn admitted_signal(host: HostWindowId, matches: impl FnOnce(&BoundAction, &PressCredential) -> bool) -> Signal {
+    ADMITTED.with_borrow_mut(|slot| match slot {
+        Signal::Standalone => Signal::Standalone,
+        Signal::Admitted(a) if a.credential.host == host && matches(&a.order, &a.credential) => std::mem::replace(slot, Signal::Consumed),
+        _ => Signal::Consumed,
+    })
+}
+
+fn choice(host: HostWindowId, button: Option<DisplayedObjectId>, lookup: impl FnOnce() -> Option<BoundAction>) -> bool {
+    // A retired binding can outlive its world during teardown. It must
+    // still consume stale signals, even though no new order can be sent.
+    if !panels::ordered_mode() {
+        return false;
+    }
+    let admitted = admitted_signal(host, |order, credential| {
+        button.is_none_or(|owner| owner == credential.object)
+            && matches!((&order.target, button), (Target::Decision { .. }, None) | (Target::EventOption { .. }, Some(_)))
+    });
+    let ready = || panels::on_gui_thread() && panels::ordered_root().is_some();
+    let Admission { order, credential } = match admitted {
+        Signal::Consumed => return true,
+        Signal::Admitted(press) if ready() => *press,
+        Signal::Admitted(_) => return true,
+        // Only DISPATCH can attest to the binding at press time.
+        Signal::Standalone => return lookup().is_some(),
     };
-    if let Err(error) = result {
-        log!("drawing: skipped click on {source:?}: {error}");
+    let m = hooked_memory();
+    if published(credential.object).as_ref() == Some(&order)
+        && Action::from(order.clone()).still_bound(&m, credential.object.addr(), &credential).unwrap_or(false)
+    {
+        if let Err(Refusal::Full) = order.enqueue_with_press(credential.press_stamp) {
+            eu4_harmony_core_base::log_once!("drawing: ordered action refused because the input queue is full");
+        }
     }
     true
 }
 
-fn sending(source: Source, send: impl FnOnce() -> Result<()>) -> Result<()> {
-    struct Sending;
-    impl Drop for Sending {
-        fn drop(&mut self) {
-            SENDING.with_borrow_mut(Vec::pop);
-        }
-    }
-    SENDING.with_borrow_mut(|stack| stack.push(source));
-    let _sending = Sending;
-    send()
+fn take_decision(row: HostWindowId) -> bool {
+    choice(row, None, || decision::lookup(row))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_an_unbound_click_goes_back_to_the_original_listener() {
-        let source = Source::Decision(1);
-        assert!(!submit(source, || Ok(None::<()>), |_| unreachable!()));
-        assert!(submit(source, || Err("retired".into()), |_: ()| unreachable!()));
-        assert!(submit(source, || Ok(Some(())), |_| Err("fault after posting".into())));
-    }
-
-    #[test]
-    fn a_native_send_may_reenter_another_control_but_not_its_own() {
-        let source = Source::Question(1);
-        let mut sent = Vec::new();
-        assert!(submit(
-            source,
-            || Ok(Some(2)),
-            |option| {
-                sent.push(option);
-                assert!(submit(
-                    Source::Decision(1),
-                    || Ok(Some(3)),
-                    |choice| {
-                        sent.push(choice);
-                        assert!(submit(source, || unreachable!(), |_: ()| unreachable!()));
-                        Ok(())
-                    }
-                ));
-                Ok(())
-            }
-        ));
-        assert_eq!(sent, [2, 3]);
-        assert!(!submit(source, || Ok(None::<()>), |_| unreachable!()));
-    }
+fn answer(window: HostWindowId, button: DisplayedObjectId) -> bool {
+    choice(window, Some(button), || event::lookup(window, button))
 }
