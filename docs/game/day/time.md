@@ -39,6 +39,21 @@ The map manager's pause state is at `map_manager+0x418` (the manager's method at
 - **The pause toggle** `0x7e0250(state)`, which the game console's `gamespeed` uses: when the flag is set, or windows hold the game paused, it clears the flag and the vector (resuming lets go of every window, which stays open); otherwise it sets the flag and the name (the player's). It plays no sound and writes no log line. So it never sets the flag while windows hold the game paused: `game::time` then toggles twice, which lets the windows go and sets the flag. The windows taking themselves out later find themselves gone: `0x1aa090` removes a pointer only when it is there.
 - **The pause command** (execution `0x848970`, MP-safe): with its "pause only" byte (`+0x71`) it calls the pause `0x7e02d0` ("Game paused by …", a cooldown timer for multiplayer), which sets the flag beside any windows holding the game; otherwise it toggles: the unpause `0x7e0770` ("Game unpaused.", the `unpause` sound, the vector cleared) when the flag is set, else the pause. The player's pause key and button go through `0x810570` (called from `0x816b73`, `0x82493f`, `0x143777b` and `0x80f382`), which posts this command only when the in-game lobby at `map_manager+0x12e0` has its multiplayer byte `+0xbb` set (set on the hot-join path at `0x84379b`); otherwise it calls the toggle `0x7e0250` itself, at `0x8107f6`. So in single player, pressing pause while only windows hold the game resumes it, and pressing again sets the player's pause: `game::time`'s double toggle is those two presses. This is read from the code; pressing the key in that state was not tried in the game.
 
+### Sequenced window holds
+
+After the player and multiplayer tests, both the query (`0x7e01da`) and
+the toggle (`0x7e026c`) subtract the window vector bounds at `rbx`. The
+tests at `0x7e01e1` and `0x7e0273` only need a nonempty span. In single
+player the framework includes its window holds here without putting
+pointers in the vector. At `0x7e02bb` the toggle clears the player flag
+and loads the vector start for the store to its end at `0x7e02c2`.
+With drawing and simulation offload enabled this also releases framework
+holds. An ordered resume records the last hold before calling the game
+with the mailbox unlocked. The toggle uses the requested direction.
+On success the same world releases holds through that ID, preserving
+reservations made during the call.
+A viewer change retires its holds together with queued window closes.
+
 ## The player's resuming, and the end date
 
 The pause key's function `0x810570(map manager, …)`, when the game is paused, refuses to resume it (returns without toggling) in two cases, before anything else:

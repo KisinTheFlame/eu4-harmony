@@ -445,13 +445,14 @@ fn populate_publication(
     queries: &[DemandQuery],
 ) -> Result<(), DemandWriteError> {
     LAST_WORLD_STATE_SEQ.store(eu4_harmony_core_native::speed_up::world_state_seq(), Ordering::Release);
-    let bus = WORLD_EXECUTOR.pause_snapshot();
-    let player_paused = game::pause_state_of(m, ctx).ok().and_then(|p| m.u8(p + PauseState::PLAYER_PAUSED).ok()).is_some_and(|b| b != 0);
-    let any_paused = game::paused(m, ctx).unwrap_or(false);
+    let state = game::pause_state_of(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
+    let player_paused = m.u8(state + PauseState::PLAYER_PAUSED).map_err(|_| DemandWriteError::WorldRead)? != 0;
+    // The executor adds its window holds when it publishes the result.
+    let active_window_holds = (native_window_bytes(m, state).map_err(|_| DemandWriteError::WorldRead)? / 8) as u32;
     builder.set_time(PublishedTime {
         date: SessionDate::new(ctx.date),
         speed: GameSpeedStep::new(ctx.world.speed(m).unwrap_or(0).clamp(0, 4) as u8),
-        pause: PauseSnapshot { player_paused, active_window_holds: bus.active_window_holds.max(u32::from(any_paused && !player_paused)) },
+        pause: PauseSnapshot { player_paused, active_window_holds },
     });
     let viewer = Viewer::from_player(ctx.player);
     let session = session.and_then(|s| GameSession::from_addr(s.session));
@@ -664,7 +665,7 @@ fn apply_preview(m: &Memory, ctx: &game::World, preview: EconomyPreviewInput) ->
     true
 }
 
-fn apply_pause(m: &Memory, ctx: &game::World, op: PauseInput) {
+fn apply_pause(m: &Memory, ctx: &game::World, ticket: Ticket, op: PauseInput) -> bool {
     use super::{presentation::SimCrossing, PRESENTATION};
     struct PauseCrossing;
     impl Drop for PauseCrossing {
@@ -683,27 +684,90 @@ fn apply_pause(m: &Memory, ctx: &game::World, op: PauseInput) {
     } else {
         None
     };
+    WORLD_EXECUTOR.apply_dispatched_pause(ticket, |input| apply_native_pause(m, ctx, input).is_ok())
+}
+
+fn apply_native_pause(m: &Memory, ctx: &game::World, op: PauseInput) -> game::GResult<()> {
     match op {
-        PauseInput::SetPlayerPaused(true) => {
-            let _ = game::pause_game(m, ctx);
-        }
+        PauseInput::SetSpeed(step) => ctx.world.set_speed(m, i32::from(step.get()))?,
+        PauseInput::ReleaseWindowHold(_) => unreachable!("release is local to the mailbox"),
         PauseInput::SetPlayerPaused(false) => {
-            // Only ResumeAll may release the native window holds.
-            if let Ok(state) = game::pause_state_of(m, ctx) {
-                let _ = m.write(state + PauseState::PLAYER_PAUSED, &[0]);
-            }
+            let state = game::pause_state_of(m, ctx)?;
+            m.write(state + PauseState::PLAYER_PAUSED, &[0])?;
         }
-        PauseInput::ResumeAll => {
-            if game::paused(m, ctx).unwrap_or(false) {
-                if let Ok(state) = game::pause_state_of(m, ctx) {
-                    let _ = game::toggle_pause(m, state);
+        PauseInput::SetPlayerPaused(true) | PauseInput::ResumeAll => {
+            let state = game::pause_state_of(m, ctx)?;
+            let target = matches!(op, PauseInput::SetPlayerPaused(true));
+            let player = m.u8(state + PauseState::PLAYER_PAUSED)? != 0;
+            if player == target && (target || native_window_bytes(m, state)? == 0) {
+                return Ok(());
+            }
+            // Use the native name copy on pause and native vector cleanup on
+            // resume. Restore a nested caller's target even on early exit.
+            struct RestoreTarget(Option<bool>);
+            impl Drop for RestoreTarget {
+                fn drop(&mut self) {
+                    ORDERED_TARGET.set(self.0);
                 }
             }
+            let _restore = RestoreTarget(ORDERED_TARGET.replace(Some(target)));
+            game::toggle_pause(m, state)?;
         }
-        PauseInput::SetSpeed(step) => {
-            let _ = ctx.world.set_speed(m, i32::from(step.get()).clamp(0, 4));
+    }
+    Ok(())
+}
+
+thread_local! {
+    static ORDERED_TARGET: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+const WINDOWS_END: usize = 8;
+fn native_window_bytes(m: &Memory, state: usize) -> game::GResult<usize> {
+    Ok(m.ptr(state + WINDOWS_END)?.wrapping_sub(m.ptr(state)?))
+}
+
+// Both callers have already checked the player flag and the multiplayer
+// exclusion. The following TEST only asks whether the byte span is nonzero.
+fn window_bytes(state: usize) -> usize {
+    let m = eu4_harmony_core_native::hooked_memory();
+    let native = native_window_bytes(&m, state).unwrap_or_default();
+    if native == 0 && drawing_on() && !super::simulation_offload_disabled() && WORLD_EXECUTOR.pause_snapshot().active_window_holds != 0 {
+        8
+    } else {
+        native
+    }
+}
+
+mid_hook! {
+    QUERY_WINDOWS(ctx) -> Test = 0x7e01e1 => {
+        ctx.rax = window_bytes(ctx.rbx);
+        Exit::Test
+    }
+}
+mid_hook! {
+    TOGGLE_WINDOWS(ctx) -> Test = 0x7e0273 => {
+        ctx.rax = toggle_window_bytes(ctx.rbx);
+        Exit::Test
+    }
+}
+
+fn toggle_window_bytes(state: usize) -> usize {
+    match ORDERED_TARGET.get() {
+        Some(true) => 0,
+        Some(false) => 8,
+        None => window_bytes(state),
+    }
+}
+
+mid_hook! {
+    NATIVE_RESUME(ctx) -> Clear = 0x7e02c2 => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        let _ = m.write(ctx.rbx + PauseState::PLAYER_PAUSED, &[0]);
+        ctx.rax = m.ptr(ctx.rbx).unwrap_or_default();
+        if ORDERED_TARGET.get().is_none() && drawing_on() && !super::simulation_offload_disabled() {
+            WORLD_EXECUTOR.native_resume();
         }
-        PauseInput::ReleaseWindowHold(_) => {}
+        Exit::Clear
     }
 }
 
@@ -736,10 +800,8 @@ fn execute_dispatched_input(m: &Memory, expected: Viewer, item: DispatchedInput)
             Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
         }
         InputPayload::Pause(op) => {
-            if let Some(ctx) = ctx {
-                apply_pause(m, &ctx, op);
-            }
-            Settled { ticket, outcome: TicketOutcome::Executed }
+            let ok = ctx.is_some_and(|ctx| apply_pause(m, &ctx, ticket, op));
+            Settled { ticket, outcome: if ok { TicketOutcome::Executed } else { TicketOutcome::Rejected } }
         }
         InputPayload::HoverScript(hover) => {
             let Some(ctx) = ctx else { return Settled { ticket, outcome: TicketOutcome::Rejected } };
@@ -876,6 +938,9 @@ pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::mid_hook(0x7e01da, "48 8b 43 08 48 2b 03", "include sequenced windows in the pause query", &QUERY_WINDOWS).uses(&[WINDOWS_END]),
+        Point::mid_hook(0x7e026c, "48 8b 43 08 48 2b 03", "include sequenced windows in the pause toggle", &TOGGLE_WINDOWS).uses(&[WINDOWS_END]),
+        Point::mid_hook(0x7e02bb, "c6 43 48 00 48 8b 03", "release sequenced windows on native resume", &NATIVE_RESUME).uses(&[PauseState::PLAYER_PAUSED]),
         Point::keep(0x814e40, "41 8b 8d 08 11 00 00", "read active country page index").uses(&[IDLER_SELECTED_COUNTRY_PAGE]),
         Point::keep(0x5d9927, "48 8b 98 10 11 00 00 48 8b 80 18 11 00 00", "read country page vector bounds")
             .uses(&[IDLER_COUNTRY_PAGE_VEC_BEGIN, IDLER_COUNTRY_PAGE_VEC_END]),
@@ -1097,16 +1162,22 @@ mod tests {
         use eu4_harmony_core_native::objects::InGameIdler;
         use std::sync::atomic::AtomicUsize;
         static TOGGLES: AtomicUsize = AtomicUsize::new(0);
-        extern "C" fn paused(_: usize) -> usize {
-            1
-        }
-        extern "C" fn toggle(_: usize) -> usize {
+        extern "C" fn toggle(state: usize) -> usize {
             TOGGLES.fetch_add(1, Ordering::Relaxed);
+            let flag = (state + PauseState::PLAYER_PAUSED) as *mut u8;
+            unsafe {
+                if *flag != 0 || toggle_window_bytes(state) != 0 {
+                    *flag = 0;
+                    *((state + WINDOWS_END) as *mut usize) = *(state as *const usize);
+                } else {
+                    *flag = 1;
+                }
+            }
             0
         }
 
         let image = Image::new();
-        image.function(game::IS_PAUSED.rva(), paused as *const ()).function(game::TOGGLE_PAUSE.rva(), toggle as *const ());
+        image.function(game::TOGGLE_PAUSE.rva(), toggle as *const ());
         let m = image.memory();
         let manager = Object::new(InGameIdler::PAUSE + 8).u64(0, m.at(MAP_MANAGER) as u64);
         let state =
@@ -1123,12 +1194,18 @@ mod tests {
         let holds = || [0, 8, 16].map(|offset| m.ptr(state.at() + offset).unwrap());
         let before = holds();
         assert!(before[0] < before[1]);
-        apply_pause(m, &ctx, PauseInput::SetPlayerPaused(false));
+        apply_native_pause(m, &ctx, PauseInput::SetPlayerPaused(false)).unwrap();
         assert_eq!(m.u8(state.at() + PauseState::PLAYER_PAUSED).unwrap(), 0);
         assert_eq!(holds(), before);
         assert_eq!(TOGGLES.load(Ordering::Relaxed), 0);
-        apply_pause(m, &ctx, PauseInput::ResumeAll);
-        assert_eq!(TOGGLES.load(Ordering::Relaxed), 1);
+        apply_native_pause(m, &ctx, PauseInput::SetPlayerPaused(true)).unwrap();
+        assert_eq!(m.u8(state.at() + PauseState::PLAYER_PAUSED).unwrap(), 1);
+        assert_eq!(holds(), before);
+        apply_native_pause(m, &ctx, PauseInput::SetPlayerPaused(false)).unwrap();
+        apply_native_pause(m, &ctx, PauseInput::ResumeAll).unwrap();
+        assert_eq!(m.u8(state.at() + PauseState::PLAYER_PAUSED).unwrap(), 0);
+        assert_eq!(holds()[0], holds()[1]);
+        assert_eq!(TOGGLES.load(Ordering::Relaxed), 2);
     }
 
     #[test]

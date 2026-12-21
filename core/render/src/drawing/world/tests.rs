@@ -496,6 +496,21 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
             );
 
             // 3rd phase: only after releasing the window hold by identity does the due time step run.
+            let release = world.receive_simulation().unwrap();
+            let SimulationWork::OrderedInputs(mut task) = release.work else { panic!("expected window release") };
+            for q in &task.demands {
+                task.build.builder().insert_demand(q.key.clone(), q.intent, q.binding, ResolvedDemand::Rule(RuleAnswer::Flag(false))).unwrap();
+            }
+            let ticket = task.inputs[0].ticket;
+            assert!(world.apply_dispatched_pause(ticket, |_| true));
+            world.complete_simulation(
+                release.token,
+                SimulationCompletion {
+                    build: Some(task.build),
+                    input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }],
+                    ..Default::default()
+                },
+            );
             let third = world.receive_simulation().unwrap();
             match third.work {
                 SimulationWork::TimeStep(mut task) => {
@@ -630,7 +645,15 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
         assert_eq!(time_steps_ran.load(Ordering::Acquire), 0);
 
         // Releasing the window hold by identity unpauses play and dispatches the due time step.
-        assert!(world.release_window_hold(hold));
+        world
+            .submit(OrderedInput::new(
+                InputSerial::new(106),
+                ctx.session,
+                ctx.incarnation,
+                ctx.viewer_serial,
+                InputPayload::Pause(PauseInput::ReleaseWindowHold(hold)),
+            ))
+            .unwrap();
         sim.join().unwrap();
     });
 
@@ -1396,6 +1419,8 @@ fn normal_publication_allows_idle_pacing_and_ready_simulation_work_gets_the_next
     assert_eq!(world.pending_progress_event(), 0);
 
     let hold = world.reserve_window_hold().unwrap();
+    world.publish_initial(ctx.revision, |_| Ok(())).unwrap();
+    drop(world.acquire().unwrap());
     assert!(world.mark_time_step_due(SESSION));
     assert!(!world.sim_active());
     let input =
@@ -3453,4 +3478,163 @@ fn full_country_index_and_province_domain_survive_relation_capacity_errors() {
     assert!(!lease.countries().contains_tag(Tag(last.0 + 1)));
     assert_eq!(lease.provinces().entries().len(), 50_000);
     assert_eq!(lease.provinces().get(ProvinceId::new(50_000).unwrap()).unwrap().controller, Some(HAB));
+}
+
+#[test]
+fn holds_are_bounded_and_do_not_alias_after_reset() {
+    let world = Executor::new();
+    assert!(world.reserve_window_hold().is_none());
+    world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let ids: Vec<_> = (0..MAX_WINDOW_HOLDS).map(|_| world.reserve_window_hold().unwrap()).collect();
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(world.reserve_window_hold().is_none());
+    assert!(world.release_window_hold(ids[1]));
+    assert!(!world.release_window_hold(ids[1]));
+    assert!(world.reserve_window_hold().unwrap() > ids[MAX_WINDOW_HOLDS - 1]);
+    world.reset_world(true);
+    assert_eq!(world.pause_snapshot(), PauseSnapshot::default());
+    world.install_world(true, SessionId::FIRST.next(), Viewer::Player(HAB)).unwrap();
+    assert!(world.reserve_window_hold().unwrap() > ids[MAX_WINDOW_HOLDS - 1]);
+    assert!(!world.release_window_hold(ids[0]));
+}
+
+#[test]
+fn ordered_release_preserves_other_windows_and_resume_clears_through_dispatch() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let first = world.reserve_window_hold().unwrap();
+    let second = world.reserve_window_hold().unwrap();
+    let submit = |serial, op| {
+        world.submit(OrderedInput::new(InputSerial::new(serial), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(op))).unwrap()
+    };
+    let finish = |expected: PauseSnapshot| {
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!("expected ordered pauses") };
+        let input_reports = task
+            .inputs
+            .iter()
+            .map(|i| {
+                assert!(world.apply_dispatched_pause(i.ticket, |_| true));
+                OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }
+            })
+            .collect();
+        assert_eq!(world.pause_snapshot(), expected);
+        task.build
+            .builder()
+            .set_time(PublishedTime { pause: PauseSnapshot { player_paused: expected.player_paused, active_window_holds: 2 }, ..Default::default() });
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+        let published = world.acquire().unwrap().time().pause;
+        assert_eq!(published.active_window_holds, expected.active_window_holds + 2);
+        assert_eq!(published.player_paused, expected.player_paused);
+        drop(world.take_events());
+    };
+    submit(1, PauseInput::SetPlayerPaused(true));
+    submit(2, PauseInput::ReleaseWindowHold(first));
+    finish(PauseSnapshot { player_paused: true, active_window_holds: 1 });
+    assert!(!world.has_window_hold(first));
+    assert!(world.has_window_hold(second));
+    submit(3, PauseInput::ReleaseWindowHold(second));
+    finish(PauseSnapshot { player_paused: true, active_window_holds: 0 });
+    let before = world.reserve_window_hold().unwrap();
+    submit(4, PauseInput::ResumeAll);
+    let before_dispatch = world.reserve_window_hold().unwrap();
+    finish(PauseSnapshot::default());
+    assert!(!world.has_window_hold(before));
+    assert!(!world.has_window_hold(before_dispatch));
+}
+
+#[test]
+fn switching_viewers_revokes_a_queued_release_without_stranding_the_window_pause() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let hold = world.reserve_window_hold().unwrap();
+    let release = world
+        .submit(OrderedInput::new(
+            InputSerial::new(1),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            InputPayload::Pause(PauseInput::ReleaseWindowHold(hold)),
+        ))
+        .unwrap();
+    world.switch_viewer(true, Viewer::Player(HAB)).unwrap();
+    assert_eq!(world.ticket_status(release).unwrap().outcome, Some(TicketOutcome::Revoked));
+    assert_eq!(world.pause_snapshot().active_window_holds, 0);
+    assert!(!world.release_window_hold(hold));
+}
+
+#[test]
+fn reversed_pause_reports_settle_in_dispatch_order_and_publish_the_last_pause() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let tickets = [false, true].map(|paused| {
+        let payload = InputPayload::Pause(PauseInput::SetPlayerPaused(paused));
+        world.submit(OrderedInput::new(InputSerial::new(1 + u64::from(paused)), ctx.session, ctx.incarnation, ctx.viewer_serial, payload)).unwrap()
+    });
+    let dispatch = world.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+    let input_reports = tickets.into_iter().rev().map(|ticket| OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }).collect();
+    world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+
+    let batch = world.take_events();
+    assert_eq!(batch.len(), tickets.len());
+    for (event, ticket) in batch.events().iter().zip(tickets) {
+        let PublicationEvent::Receipt(receipt) = event else { panic!() };
+        assert_eq!(receipt.ticket, ticket);
+        assert_eq!(receipt.transition, ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 });
+    }
+    assert!(world.pause_snapshot().player_paused);
+    assert_eq!(world.acquire().unwrap().time().pause, world.pause_snapshot());
+}
+
+#[test]
+fn reported_pauses_and_their_receipts_share_the_same_publication() {
+    let world = Executor::new();
+    let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+    let first = world.reserve_window_hold().unwrap();
+    let second = world.reserve_window_hold().unwrap();
+    for (serial, op, expected) in [
+        (1, PauseInput::SetPlayerPaused(true), PauseSnapshot { player_paused: true, active_window_holds: 2 }),
+        (2, PauseInput::ReleaseWindowHold(first), PauseSnapshot { player_paused: true, active_window_holds: 1 }),
+        (3, PauseInput::ResumeAll, PauseSnapshot::default()),
+    ] {
+        let ticket =
+            world.submit(OrderedInput::new(InputSerial::new(serial), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(op))).unwrap();
+        let dispatch = world.receive_simulation().unwrap();
+        let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!() };
+        task.build.builder().set_time(PublishedTime { pause: PauseSnapshot { player_paused: serial > 1, active_window_holds: 0 }, ..Default::default() });
+        let input_reports = vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }];
+        world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), input_reports, ..Default::default() });
+        assert_eq!(world.take_events().len(), 1);
+        assert_eq!(world.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Executed));
+        assert_eq!(world.pause_snapshot(), expected);
+        assert_eq!(world.acquire().unwrap().time().pause, expected);
+    }
+    assert!(!world.has_window_hold(second));
+}
+
+#[test]
+fn native_pause_leaves_the_mailbox_available_and_preserves_concurrent_holds() {
+    for op in [PauseInput::SetSpeed(GameSpeedStep::new(3)), PauseInput::SetPlayerPaused(true), PauseInput::ResumeAll] {
+        let world = Executor::new();
+        let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
+        let ticket = world.submit(OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(op))).unwrap();
+        let dispatch = world.receive_simulation().unwrap();
+        let old = world.reserve_window_hold().unwrap();
+        let mut reserved = None;
+        assert!(world.apply_dispatched_pause(ticket, |native| {
+            assert_eq!(native, op);
+            assert!(world.mailbox.try_lock().is_ok());
+            reserved = thread::scope(|scope| scope.spawn(|| world.reserve_window_hold()).join().unwrap());
+            true
+        }));
+        let hold = reserved.unwrap();
+        assert_eq!(world.has_window_hold(old), op != PauseInput::ResumeAll);
+        assert!(world.has_window_hold(hold));
+        assert_eq!(world.pause_snapshot().player_paused, matches!(op, PauseInput::SetPlayerPaused(true)));
+        world.complete_simulation(
+            dispatch.token,
+            SimulationCompletion { input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }], ..Default::default() },
+        );
+    }
 }

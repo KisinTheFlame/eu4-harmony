@@ -24,6 +24,7 @@ use super::publication::types::{
     PublicationEvent, PublicationRoot, PublicationSeq, Revision, SessionId, SimulationWriteback, SubmitRefusal, Ticket, TicketOutcome, TicketStatus, Viewer,
     ViewerSerial, WindowHoldId, WorldContext, WorldIncarnation, MAX_TASK_WRITEBACKS, MAX_WINDOW_HOLDS,
 };
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
@@ -281,6 +282,18 @@ struct DispatchedItemMeta {
     hover_obsolete_at_dispatch: bool,
 }
 
+impl DispatchedItemMeta {
+    fn accepts(&self, report: &OrderedInputReport) -> bool {
+        match *report {
+            OrderedInputReport::CommandPosted { ticket, .. } => self.ticket == ticket && self.is_command,
+            OrderedInputReport::RefusedBeforePost { ticket, .. } | OrderedInputReport::Settled { ticket, .. } => self.ticket == ticket,
+            OrderedInputReport::HoverEvaluated { ticket, target, intent, binding, .. } => {
+                self.ticket == ticket && self.hover == Some(DispatchedHoverMeta { target, intent, binding })
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CheckedOutBuildMeta {
     slot: SlotIndex,
@@ -412,14 +425,14 @@ impl Mailbox {
         PauseSnapshot { player_paused: self.player_paused, active_window_holds: self.window_holds.len() as u32 }
     }
 
-    fn apply_pause(&mut self, op: PauseInput) {
+    fn apply_pause(&mut self, op: PauseInput, through_hold: u64) {
         match op {
             PauseInput::SetPlayerPaused(paused) => self.player_paused = paused,
             PauseInput::SetSpeed(speed) => self.speed = speed,
-            PauseInput::ReleaseWindowHold(hold) => self.window_holds.retain(|&h| h != hold),
+            PauseInput::ReleaseWindowHold(hold) => self.window_holds.retain(|h| *h != hold),
             PauseInput::ResumeAll => {
                 self.player_paused = false;
-                self.window_holds.clear();
+                self.window_holds.retain(|h| h.get() > through_hold);
             }
         }
     }
@@ -878,6 +891,7 @@ impl Executor {
         let mut m = self.lock();
         let root = checked_out.root();
         let demand_gen = checked_out.demand_generation;
+        checked_out.buffer.add_window_holds(m.window_holds.len());
         let result = if let Err(err) = result {
             m.ring.cancel_build(checked_out);
             Err(err.into())
@@ -1000,6 +1014,9 @@ impl Executor {
         m.ring.revoke_all_and_release_storage(worker_active);
         m.demands.revoke_and_release();
         m.inputs.clear_and_release();
+        // A revoked close may have been the only remaining owner of its release.
+        // Holds belong to the old viewer, unlike the player's pause.
+        m.window_holds.clear();
         let _ = m.events.discard_all_hovers();
         let revoked_receipts = m.tickets.revoke_unposted_for_viewer_switch();
         if !revoked_receipts.is_empty() {
@@ -1050,27 +1067,81 @@ impl Executor {
 
     /// Reserves a sequenced [`WindowHoldId`] before GUI window construction when
     /// a window must pause play, distinct from player pause and speed commands.
-    pub fn reserve_window_hold(&self) -> Result<WindowHoldId, CapacityError> {
+    pub fn reserve_window_hold(&self) -> Option<WindowHoldId> {
         let mut m = self.lock();
-        if m.window_holds.len() >= MAX_WINDOW_HOLDS {
-            return Err(CapacityError { limit: MAX_WINDOW_HOLDS, requested: m.window_holds.len() + 1 });
+        m.context?;
+        if m.drains != 0 || matches!(m.owner, Owner::Stopped) || m.window_holds.len() >= MAX_WINDOW_HOLDS {
+            return None;
         }
-        m.next_window_hold = m.next_window_hold.saturating_add(1);
+        m.next_window_hold = m.next_window_hold.checked_add(1)?;
         let id = WindowHoldId::new(m.next_window_hold);
         m.window_holds.push(id);
-        Ok(id)
+        self.holds_changed(&mut m);
+        Some(id)
     }
 
-    /// Releases a previously reserved [`WindowHoldId`] by identity.
-    pub fn release_window_hold(&self, hold: WindowHoldId) -> bool {
-        let mut m = self.lock();
-        let before = m.window_holds.len();
-        m.window_holds.retain(|&h| h != hold);
-        let removed = m.window_holds.len() != before;
-        if removed && !m.is_paused() && m.due_time_step.is_some() {
+    fn holds_changed(&self, m: &mut Mailbox) {
+        if let Some(ctx) = m.context {
+            m.last_pure_attempt = None;
+            m.ring.remember_dirty_revision(ctx.revision);
             self.worker.notify_all();
         }
-        removed
+    }
+
+    /// Cancel a hold when construction fails. Window closes use ordered release.
+    pub fn release_window_hold(&self, hold: WindowHoldId) -> bool {
+        let mut m = self.lock();
+        let Some(index) = m.window_holds.iter().position(|h| *h == hold) else { return false };
+        m.window_holds.swap_remove(index);
+        self.holds_changed(&mut m);
+        true
+    }
+
+    /// Apply once at the native input position, before any later input or capture.
+    /// Hosts that only supply reports apply at settlement instead.
+    pub(super) fn apply_dispatched_pause(&self, ticket: Ticket, apply_native: impl FnOnce(PauseInput) -> bool) -> bool {
+        let mut m = self.lock();
+        let task = match &mut *m {
+            Mailbox { owner: Owner::Running(task), .. } => task,
+            Mailbox { normal_prefix: Some(task), .. } => task,
+            _ => return false,
+        };
+        let Some(op) = task.dispatched_items.iter_mut().find(|item| item.ticket == ticket).and_then(|item| item.pause_op.take()) else { return false };
+        let incarnation = m.incarnation;
+        let through_hold = m.next_window_hold;
+        if let PauseInput::ReleaseWindowHold(id) = op {
+            if !m.window_holds.contains(&id) {
+                return false;
+            }
+            m.apply_pause(op, through_hold);
+            return true;
+        }
+        // Native calls can reenter the mailbox. A resume covers only the
+        // reservations already visible when we took the operation.
+        drop(m);
+        if !apply_native(op) {
+            return false;
+        }
+        let mut m = self.lock();
+        if m.incarnation != incarnation {
+            return false;
+        }
+        m.apply_pause(op, through_hold);
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_window_hold(&self, id: WindowHoldId) -> bool {
+        self.lock().window_holds.contains(&id)
+    }
+
+    pub(super) fn native_resume(&self) {
+        let mut m = self.lock();
+        if m.player_paused || !m.window_holds.is_empty() {
+            m.player_paused = false;
+            m.window_holds.clear();
+            self.holds_changed(&mut m);
+        }
     }
 
     pub fn pause_snapshot(&self) -> PauseSnapshot {
@@ -1521,10 +1592,32 @@ impl Executor {
             }
         }
 
+        // Report-only hosts leave pause_op in the dispatch. Fold their
+        // first terminal reports into the build in input order, before the
+        // immutable publication and its receipts become visible together.
+        for item in &task.dispatched_items {
+            let Some(op) = item.pause_op else { continue };
+            let report = completion.input_reports.iter().find(|report| item.accepts(report));
+            if matches!(report, Some(OrderedInputReport::Settled { outcome: TicketOutcome::Executed, .. })) {
+                m.apply_pause(op, m.next_window_hold);
+                if let Some(build) = &mut completion.build {
+                    let mut time = *build.buffer.time();
+                    match op {
+                        PauseInput::ResumeAll => time.pause = PauseSnapshot::default(),
+                        PauseInput::SetPlayerPaused(paused) => time.pause.player_paused = paused,
+                        PauseInput::SetSpeed(speed) => time.speed = speed,
+                        PauseInput::ReleaseWindowHold(_) => {}
+                    }
+                    build.builder().set_time(time);
+                }
+            }
+        }
+
         let mut published_slot_and_root = None;
 
         match (task.checked_out_build, completion.build.take()) {
-            (Some(_), Some(checked_out)) => {
+            (Some(_), Some(mut checked_out)) => {
+                checked_out.buffer.add_window_holds(m.window_holds.len());
                 let slot_idx = checked_out.slot;
                 let demand_gen = checked_out.demand_generation;
                 if let Some(pub_arc) = m.ring.commit_build(checked_out, Vec::new()) {
@@ -1573,21 +1666,15 @@ impl Executor {
         let mut used_in_flight = 0usize;
         let mut pinned_hovers = Vec::new();
 
-        for report in completion.input_reports {
-            let ticket = match &report {
-                OrderedInputReport::CommandPosted { ticket, .. }
-                | OrderedInputReport::RefusedBeforePost { ticket, .. }
-                | OrderedInputReport::Settled { ticket, .. }
-                | OrderedInputReport::HoverEvaluated { ticket, .. } => *ticket,
-            };
-            let Some(item) = task.dispatched_items.iter().find(|item| item.ticket == ticket) else {
-                continue;
-            };
+        // Use the same first matching report as the pause fold. Missing
+        // reports settle in place, and the usual FIFO case pops the front.
+        let mut reports = VecDeque::from(completion.input_reports);
+        for item in &task.dispatched_items {
+            let ticket = item.ticket;
+            let report = reports.iter().position(|report| item.accepts(report)).and_then(|index| reports.remove(index));
             let terminal = match report {
-                OrderedInputReport::CommandPosted { postponements, settled, .. } => {
-                    if !item.is_command {
-                        continue;
-                    }
+                None => m.tickets.mark_refused_before_post(ticket, TicketOutcome::Discarded),
+                Some(OrderedInputReport::CommandPosted { postponements, settled, .. }) => {
                     let Some(receipt) = m.tickets.mark_posted(ticket) else {
                         continue;
                     };
@@ -1596,20 +1683,9 @@ impl Executor {
                     m.tickets.record_postponed(ticket, postponements);
                     settled.and_then(|outcome| m.tickets.settle_posted(ticket, outcome))
                 }
-                OrderedInputReport::RefusedBeforePost { outcome, .. } => m.tickets.mark_refused_before_post(ticket, outcome),
-                OrderedInputReport::Settled { outcome, .. } => {
-                    let settled = m.tickets.settle_dispatched(ticket, outcome);
-                    if settled.is_some() && outcome == TicketOutcome::Executed {
-                        if let Some(op) = item.pause_op {
-                            m.apply_pause(op);
-                        }
-                    }
-                    settled
-                }
-                OrderedInputReport::HoverEvaluated { target, intent, binding, outcome: hover_outcome, .. } => {
-                    if item.hover != Some(DispatchedHoverMeta { target, intent, binding }) {
-                        continue;
-                    }
+                Some(OrderedInputReport::RefusedBeforePost { outcome, .. }) => m.tickets.mark_refused_before_post(ticket, outcome),
+                Some(OrderedInputReport::Settled { outcome, .. }) => m.tickets.settle_dispatched(ticket, outcome),
+                Some(OrderedInputReport::HoverEvaluated { target, intent, binding, outcome: hover_outcome, .. }) => {
                     let obsolete = item.hover_obsolete_at_dispatch || m.inputs.is_in_flight_hover_obsolete(target, binding);
                     let outcome = if !obsolete && published_slot_and_root.is_none() { TicketOutcome::ExecutedDisplayDropped } else { TicketOutcome::Executed };
                     let settled = m.tickets.settle_dispatched(ticket, outcome);
@@ -1624,13 +1700,6 @@ impl Executor {
                 }
             };
             if let Some(settled) = terminal {
-                m.events.push_settled(settled);
-            }
-        }
-
-        // Omitted reports release only tickets still awaiting their first report.
-        for item in &task.dispatched_items {
-            if let Some(settled) = m.tickets.mark_refused_before_post(item.ticket, TicketOutcome::Discarded) {
                 m.events.push_settled(settled);
             }
         }

@@ -1209,6 +1209,10 @@ impl Publication {
         self.sequence
     }
 
+    pub(crate) fn add_window_holds(&mut self, count: usize) {
+        self.time.pause.active_window_holds = self.time.pause.active_window_holds.saturating_add(count as u32);
+    }
+
     pub const fn time(&self) -> &PublishedTime {
         &self.time
     }

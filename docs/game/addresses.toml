@@ -2597,7 +2597,13 @@
 "0x7d7b80" = { kind = "function", name = "great project build cost function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7dc7f0" = { kind = "function", name = "teaching's cost", notes = ["game/provinces/religion.md"] }
 "0x7e01b0" = { kind = "function", name = "pause query", notes = ["game/day/time.md"] }
+"0x7e01da" = { kind = "code", name = "read the window span in the pause query", notes = ["game/day/time.md"] }
+"0x7e01e1" = { kind = "code", name = "test for an active window pause", notes = ["game/day/time.md"] }
 "0x7e0250" = { kind = "function", name = "pause toggle", notes = ["game/day/time.md"] }
+"0x7e026c" = { kind = "code", name = "read the window span in the pause toggle", notes = ["game/day/time.md"] }
+"0x7e0273" = { kind = "code", name = "test whether to resume play", notes = ["game/day/time.md"] }
+"0x7e02bb" = { kind = "code", name = "clear the player pause flag", notes = ["game/day/time.md"] }
+"0x7e02c2" = { kind = "code", name = "release native window pauses", notes = ["game/day/time.md"] }
 "0x7e02d0" = { kind = "function", notes = ["game/day/time.md"] }
 "0x7e0770" = { kind = "function", notes = ["game/day/time.md"] }
 "0x7e0a20" = { kind = "function", notes = ["game/day/time.md", "game/interface/frame-lifecycle.md"] }
