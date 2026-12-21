@@ -148,6 +148,7 @@ fn wire_all() {
         use session::sessions::Happening;
         match happening {
             Happening::Forgotten(_) => {
+                interface::windows::world_reset();
                 render::drawing::quiesce_for_transition();
                 let _ = world::on_world_reset();
                 speed::on_world_reset();
@@ -170,6 +171,7 @@ fn wire_all() {
                 base::log::checkpoint();
             }
             Happening::CampaignChanges => {
+                interface::windows::world_reset();
                 render::drawing::quiesce_for_transition();
                 let _ = world::on_world_reset();
                 speed::on_world_reset();
@@ -178,6 +180,7 @@ fn wire_all() {
                 remote::campaign_changes();
             }
             Happening::WorldReset(world_ptr) => {
+                interface::windows::world_reset();
                 session::saves::clear_session();
                 render::drawing::quiesce_for_transition();
                 let _ = world::on_world_reset();

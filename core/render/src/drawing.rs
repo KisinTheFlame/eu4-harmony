@@ -929,6 +929,17 @@ pub fn set_disable_sim_offload(disabled: bool) {
     DISABLE_SIM_OFFLOAD.store(disabled, Ordering::Release);
 }
 
+fn simulation_offload_disabled() -> bool {
+    #[cfg(feature = "dev")]
+    {
+        DISABLE_SIM_OFFLOAD.load(Ordering::Acquire)
+    }
+    #[cfg(not(feature = "dev"))]
+    {
+        false
+    }
+}
+
 /// Enables logging deduplicated call stacks whenever the simulation thread hits
 /// a low-level renderer fallback (`RENDERER_TABLE` / `BeginScene`) without
 /// already holding the presentation lock from an enclosing high-level crossing.
@@ -963,8 +974,7 @@ fn live_single_player_session(m: &Memory, idler: usize) -> Option<Session> {
 /// Checks whether the current single-player session may offload simulation work
 /// off the main thread.
 fn single_player_session(m: &Memory, idler: usize) -> Option<Session> {
-    #[cfg(feature = "dev")]
-    if DISABLE_SIM_OFFLOAD.load(Ordering::Acquire) {
+    if simulation_offload_disabled() {
         return None;
     }
     live_single_player_session(m, idler)

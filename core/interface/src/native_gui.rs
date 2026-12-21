@@ -9,13 +9,15 @@ use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
     objects::{
-        campaign::tag,
+        campaign::Tag,
         gui::{button, callback, classes, element, functions, mouse_input, signal, window, window_gui},
         list,
     },
     points::{GameFunction, Point},
 };
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// A window's [`window::KILL`]: marks the window and its children dead;
 /// memory is freed later in the frame by the GUI manager's sweep.
@@ -41,10 +43,72 @@ pub const MODIFIER_CTRL: u32 = 2;
 static TAKING_RIGHT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// A callback the framework subscribes to a button's signal (see [`callback`]).
-pub(super) type Callback = Box<[usize; callback::SIZE / 8]>;
+type Callback = Arc<[usize; callback::SIZE / 8]>;
+
+static NEXT_CONTEXT: AtomicUsize = AtomicUsize::new(1);
+
+struct Watcher {
+    button_alive: Arc<AtomicBool>,
+    subscriptions: usize,
+    claim: Claim,
+}
+
+enum Claim {
+    Free,
+    Active,
+    Retired(Callback),
+}
+
+impl Claim {
+    fn retired(&self) -> Option<&Callback> {
+        match self {
+            Self::Retired(wrapper) => Some(wrapper),
+            _ => None,
+        }
+    }
+}
+
+// Native calls can destroy buttons while either owner holds its lock. Serialize
+// retirement and destruction here, without holding this lock across a game call.
+type Watchers = BTreeMap<usize, Watcher>;
+
+fn with_watchers<T>(f: impl FnOnce(&mut Watchers) -> T) -> T {
+    let run = |watchers: &Mutex<Watchers>| f(&mut watchers.lock().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(not(test))]
+    {
+        static WATCHERS: Mutex<Watchers> = Mutex::new(BTreeMap::new());
+        run(&WATCHERS)
+    }
+    // Recording adapters in parallel tests use the same synthetic addresses.
+    #[cfg(test)]
+    {
+        thread_local! {
+            static WATCHERS: Mutex<Watchers> = const { Mutex::new(BTreeMap::new()) };
+        }
+        WATCHERS.with(run)
+    }
+}
+
+pub(super) fn button_destroyed(button: usize) {
+    drop_taking_right(button);
+    with_watchers(|buttons| {
+        if let Some(watcher) = buttons.remove(&button) {
+            watcher.button_alive.store(false, Ordering::Release);
+        }
+    });
+}
+
+pub(super) fn has_retired_callback(button: usize) -> bool {
+    with_watchers(|buttons| buttons.get(&button).and_then(|w| w.claim.retired()).is_some())
+}
+
+#[cfg(test)]
+pub(super) fn retired_callbacks() -> Vec<(usize, usize)> {
+    with_watchers(|buttons| buttons.iter().filter_map(|(&button, w)| w.claim.retired().map(|wrapper| (button, wrapper[callback::CONTEXT / 8]))).collect())
+}
 
 /// Drops `button` from the right-click double-press override set when it is destroyed.
-pub(super) fn drop_taking_right(button: usize) {
+fn drop_taking_right(button: usize) {
     TAKING_RIGHT.lock().unwrap_or_else(|e| e.into_inner()).retain(|&b| b != button);
 }
 
@@ -71,16 +135,36 @@ pub(super) fn modifiers() -> u32 {
 pub(super) struct Subscription {
     pub object: usize,
     signal: usize,
-    pub wrapper: Callback,
+    wrapper: Callback,
+    button_alive: Arc<AtomicBool>,
     linked: bool,
     old_right_click: u8,
     old_double_click: u8,
 }
 
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        with_watchers(|buttons| {
+            // Destruction may have run inside link or unlink. Even the same
+            // address can already belong to another button.
+            if !self.alive() {
+                return;
+            }
+            let watcher = buttons.get_mut(&self.object).expect("live button");
+            watcher.subscriptions -= 1;
+            if self.linked {
+                watcher.claim = Claim::Retired(self.wrapper.clone());
+            } else if watcher.subscriptions == 0 && matches!(watcher.claim, Claim::Free) {
+                buttons.remove(&self.object);
+            }
+        });
+    }
+}
+
 impl Subscription {
     /// A listener for the button `object`'s clicks, after checking its
     /// signal is the one the framework knows: `left` and `right` are called
-    /// with the wrapper's address and the button. Not yet subscribed.
+    /// with the subscription's context and the button. Not yet subscribed.
     pub(super) fn new(m: &Memory, object: usize, left: usize, right: usize) -> Result<Self> {
         let signal = object + button::SIGNAL;
         if m.ptr(signal)? != m.at(classes::SIGNAL)
@@ -92,57 +176,117 @@ impl Subscription {
         {
             return Err("unexpected click signal".into());
         }
-        let mut wrapper: Callback = Box::new([0; callback::SIZE / 8]);
+        let mut wrapper = [0; callback::SIZE / 8];
         wrapper[0] = m.at(classes::CALLBACK);
-        wrapper[callback::CONTEXT / 8] = wrapper.as_ptr() as usize;
         wrapper[callback::RIGHT_CLICK / 8] = right;
         // Called for a quick second press too, which the game sends as a
         // double click, unlike the click function the army panel's own
         // callbacks use.
         wrapper[callback::CLICKED / 8] = left;
-        Ok(Self {
-            object,
-            signal,
-            wrapper,
-            linked: false,
-            old_right_click: m.u8(object + button::RIGHT_CLICK)?,
-            old_double_click: m.u8(object + button::DOUBLE_CLICK)?,
-        })
+        Ok(Self::watch(object, signal, wrapper, m.u8(object + button::RIGHT_CLICK)?, m.u8(object + button::DOUBLE_CLICK)?))
+    }
+
+    fn watch(object: usize, signal: usize, mut wrapper: [usize; callback::SIZE / 8], old_right_click: u8, old_double_click: u8) -> Self {
+        // A click can outlive both the button and the wrapper's allocation.
+        wrapper[callback::CONTEXT / 8] =
+            NEXT_CONTEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)).expect("click contexts exhausted");
+        let button_alive = with_watchers(|buttons| {
+            let watcher =
+                buttons.entry(object).or_insert_with(|| Watcher { button_alive: Arc::new(AtomicBool::new(true)), subscriptions: 0, claim: Claim::Free });
+            watcher.subscriptions += 1;
+            watcher.button_alive.clone()
+        });
+        Self { object, signal, wrapper: Arc::new(wrapper), button_alive, linked: false, old_right_click, old_double_click }
     }
 
     /// The context the game calls `left` and `right` with.
     pub(super) fn context(&self) -> usize {
+        self.wrapper[callback::CONTEXT / 8]
+    }
+
+    fn address(&self) -> usize {
         self.wrapper.as_ptr() as usize
+    }
+
+    fn alive(&self) -> bool {
+        self.button_alive.load(Ordering::Acquire)
     }
 
     /// Whether it is subscribed.
     pub(super) fn linked(&self) -> bool {
-        self.linked
+        self.linked && self.alive()
     }
 
     #[cfg(test)]
     pub(super) fn for_test(object: usize) -> Self {
-        Self { object, signal: 0, wrapper: Box::new([0; callback::SIZE / 8]), linked: false, old_right_click: 0, old_double_click: 0 }
+        Self::watch(object, 0, [0; callback::SIZE / 8], 0, 0)
     }
 
     #[cfg(test)]
-    pub(super) fn set_linked_for_test(&mut self, linked: bool) {
-        self.linked = linked;
+    pub(super) fn wrapper_for_test(&mut self) -> &mut Callback {
+        &mut self.wrapper
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_linked_for_test(&mut self, linked: bool) -> Result<()> {
+        if linked {
+            self.claim()
+        } else {
+            self.release();
+            Ok(())
+        }
+    }
+
+    // Claim before entering SUBSCRIBE: the game can retain the pointer even
+    // when the call fails. No other binding can claim it during retirement.
+    fn claim(&mut self) -> Result<()> {
+        with_watchers(|buttons| {
+            if !self.alive() {
+                return Err("button destroyed before subscription".into());
+            }
+            let watcher = buttons.get_mut(&self.object).expect("live button");
+            if !matches!(watcher.claim, Claim::Free) {
+                return Err("button already holds a callback".into());
+            }
+            watcher.claim = Claim::Active;
+            self.linked = true;
+            Ok(())
+        })
+    }
+
+    fn release(&mut self) {
+        with_watchers(|buttons| {
+            if self.linked() {
+                buttons.get_mut(&self.object).expect("live button").claim = Claim::Free;
+            }
+            self.linked = false;
+        });
     }
 
     pub(super) fn subscribed(&self, m: &Memory) -> Result<bool> {
-        Ok(eu4_harmony_core_native::containers::items(m, self.signal + signal::LISTENERS, 512)?.contains(&self.context()))
+        Ok(self.alive() && eu4_harmony_core_native::containers::items(m, self.signal + signal::LISTENERS, 512)?.contains(&self.address()))
     }
 
     /// Subscribes it, and has the button report right and double clicks.
     pub(super) fn link(&mut self, m: &Memory) -> Result<()> {
-        self.linked = true;
-        SUBSCRIBE.call(m, [self.signal, self.context()])?;
-        if !self.subscribed(m)? {
+        self.claim()?;
+        let result = SUBSCRIBE.call(m, [self.signal, self.address()]);
+        let registered = self.subscribed(m);
+        if matches!(registered, Ok(false)) {
+            self.release();
+        }
+        result?;
+        if !registered? {
             return Err("subscription did not register".into());
         }
         SET_RIGHT_CLICK.call(m, [self.object, 1])?;
+        if !self.alive() {
+            return Err("button destroyed during subscription".into());
+        }
         SET_DOUBLE_CLICK.call(m, [self.object, 1])?;
+        if !self.alive() {
+            return Err("button destroyed during subscription".into());
+        }
         let mut taking = TAKING_RIGHT.lock().unwrap_or_else(|e| e.into_inner());
         if !taking.contains(&self.object) {
             taking.push(self.object);
@@ -152,20 +296,24 @@ impl Subscription {
 
     /// Unsubscribes it while the button is still alive.
     pub(super) fn unlink(&mut self, m: &Memory) -> Result<()> {
-        drop_taking_right(self.object);
-        if !self.linked {
+        if !self.linked() {
             return Ok(());
         }
+        drop_taking_right(self.object);
         if m.ptr(self.signal)? != m.at(classes::SIGNAL) || m.u8(self.signal + signal::LISTENERS + list::CHANGING)? != 0 {
             return Err("cannot unsubscribe from a changed or dispatching signal".to_string());
         }
-        functions::UNSUBSCRIBE.call(m, [self.signal, self.context()])?;
+        functions::UNSUBSCRIBE.call(m, [self.signal, self.address()])?;
         if self.subscribed(m)? {
             return Err("observer still subscribed after unsubscribe".into());
         }
-        self.linked = false;
-        SET_RIGHT_CLICK.call(m, [self.object, self.old_right_click as usize])?;
-        SET_DOUBLE_CLICK.call(m, [self.object, self.old_double_click as usize])?;
+        self.release();
+        if self.alive() {
+            SET_RIGHT_CLICK.call(m, [self.object, self.old_right_click as usize])?;
+        }
+        if self.alive() {
+            SET_DOUBLE_CLICK.call(m, [self.object, self.old_double_click as usize])?;
+        }
         Ok(())
     }
 }
@@ -246,17 +394,34 @@ pub(super) fn write_text(m: &Memory, object: usize, bytes: &[u8]) -> Result<()> 
     set.map(|_| ())
 }
 
-/// Gives a flag its country, which must be one of the game's: the game takes
-/// the tag's index into its countries unchecked. Nothing for none.
-pub(super) fn set_country(m: &Memory, object: usize, letters: &str) -> Result<()> {
+pub(super) enum FlagOutcome {
+    Applied,
+    Deferred,
+    Rejected(String),
+}
+
+/// The game takes the tag's index unchecked. Reject invalid requests locally
+/// and propagate failures of the native setter to the window.
+pub(super) fn set_country(m: &Memory, object: usize, letters: &str) -> Result<FlagOutcome> {
+    use super::ShieldResolution;
     if letters.is_empty() {
-        return Ok(());
+        return Ok(FlagOutcome::Applied);
     }
-    let Some(raw) = super::resolve_shield_country(m, Some(letters))? else {
-        return Err(format!("{letters:?} is not a known country"));
-    };
-    let index = (raw >> tag::INDEX) as u16 as i16;
-    let argument: [u64; 2] = [raw, 1];
+    match super::resolve_shield_country(m, Some(letters)) {
+        Ok(ShieldResolution::Deferred) => Ok(FlagOutcome::Deferred),
+        Ok(ShieldResolution::Resolved(tag)) => {
+            set_resolved_country(m, object, tag)?;
+            Ok(FlagOutcome::Applied)
+        }
+        Ok(ShieldResolution::NoActor) => Ok(FlagOutcome::Rejected(format!("{letters:?} is not a known country"))),
+        Err(message) => Ok(FlagOutcome::Rejected(message)),
+    }
+}
+
+/// Use the checked tag directly so a pop-up never looks up a second publication.
+pub(super) fn set_resolved_country(m: &Memory, object: usize, tag: Tag) -> Result<()> {
+    let index = tag.index();
+    let argument: [u64; 2] = [tag.0, 1];
     for (slot, function) in [(button::SET_COUNTRY, functions::SET_COUNTRY.rva()), (element::INDEX, functions::SET_INDEX.rva())] {
         if m.vslot(object, slot)? != m.at(function) {
             return Err("a flag's method is not the one the framework knows".into());
@@ -330,6 +495,9 @@ mod tests {
         extern "C" fn subscribe(sig: usize, ctx: usize) -> usize {
             NODE.with(|n| {
                 let node = n.get();
+                if node == 0 {
+                    return;
+                }
                 unsafe {
                     *(node as *mut usize) = ctx;
                     *((sig + signal::LISTENERS + list::HEAD) as *mut usize) = node;
@@ -368,7 +536,6 @@ mod tests {
             .u64(button::SET_RIGHT_CLICK, m.at(SET_RIGHT_CLICK.rva()) as u64)
             .u64(button::SET_DOUBLE_CLICK, m.at(SET_DOUBLE_CLICK.rva()) as u64);
         let node = Object::new(list::NODE_SIZE);
-        NODE.with(|n| n.set(node.at()));
         image
             .u64(classes::SIGNAL + signal::SUBSCRIBE, m.at(SUBSCRIBE.rva()) as u64)
             .u64(classes::SIGNAL + signal::UNSUBSCRIBE, m.at(functions::UNSUBSCRIBE.rva()) as u64);
@@ -379,8 +546,18 @@ mod tests {
             .u8(button::DOUBLE_CLICK, 1);
 
         let mut sub = Subscription::new(m, btn.at(), 0x1111, 0x2222).unwrap();
+        // A call that registered nothing must leave the button available.
+        assert_eq!(sub.link(m).unwrap_err(), "subscription did not register");
+        assert!(!sub.linked());
+        NODE.with(|n| n.set(node.at()));
         sub.link(m).unwrap();
         assert!(sub.linked() && sub.subscribed(m).unwrap());
+        let mut duplicate = Subscription::new(m, btn.at(), 0x1111, 0x2222).unwrap();
+        assert!(duplicate.link(m).is_err());
+        duplicate.unlink(m).unwrap();
+        assert_eq!(m.ptr(node.at()).unwrap(), sub.address());
+        assert_eq!(m.ptr(sub.address() + callback::CONTEXT).unwrap(), sub.context());
+        assert_ne!(sub.address(), sub.context());
         assert!(TAKING_RIGHT.lock().unwrap().contains(&btn.at()));
         assert_eq!((m.u8(btn.at() + button::RIGHT_CLICK).unwrap(), m.u8(btn.at() + button::DOUBLE_CLICK).unwrap()), (1, 1));
 
@@ -390,6 +567,8 @@ mod tests {
         // Clean unlink restores original right/double flags and removes TAKING_RIGHT.
         sub.unlink(m).unwrap();
         assert!(!sub.linked() && !sub.subscribed(m).unwrap());
+        drop(sub);
+        assert!(retired_callbacks().is_empty());
         assert!(!TAKING_RIGHT.lock().unwrap().contains(&btn.at()));
         assert_eq!((m.u8(btn.at() + button::RIGHT_CLICK).unwrap(), m.u8(btn.at() + button::DOUBLE_CLICK).unwrap()), (0, 1));
 
@@ -397,9 +576,21 @@ mod tests {
         button_input(m, btn.at(), input.at());
         assert_eq!(m.u32(input.at() + mouse_input::KIND).unwrap(), mouse_input::DOUBLE);
         // Even if unlink is refused because the signal is dispatching (CHANGING = 1), TAKING_RIGHT drops the dead button.
+        let mut sub = Subscription::new(m, btn.at(), 0x1111, 0x2222).unwrap();
         sub.link(m).unwrap();
         unsafe { *((btn.at() + button::SIGNAL + signal::LISTENERS + list::CHANGING) as *mut u8) = 1 };
         assert!(sub.unlink(m).is_err());
         assert!(!TAKING_RIGHT.lock().unwrap().contains(&btn.at()));
+        let context = sub.context();
+        let wrapper = Arc::downgrade(&sub.wrapper);
+        drop(sub);
+        assert_eq!(retired_callbacks(), [(btn.at(), context)]);
+        assert!(wrapper.upgrade().is_some());
+        let mut next = Subscription::new(m, btn.at(), 0x1111, 0x2222).unwrap();
+        assert!(next.link(m).is_err());
+        assert!(!next.linked());
+        button_destroyed(btn.at());
+        assert!(wrapper.upgrade().is_none());
+        assert!(!next.alive());
     }
 }

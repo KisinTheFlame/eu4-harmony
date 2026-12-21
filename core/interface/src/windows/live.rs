@@ -28,7 +28,7 @@ mod lifecycle;
 use super::{gui, with};
 use crate::{
     bound_element::{self, BoundElement, ElementOps, Hears, Look},
-    native_gui::{self, Callback},
+    native_gui,
 };
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::objects::campaign::functions::{CLOSE_PANELS, OPEN_VIEW};
@@ -37,12 +37,13 @@ use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     objects::{
-        campaign,
+        campaign::{self, Tag},
         gui::{classes, element, functions, list_box, manager, scene, window},
         World,
     },
     points::{GameFunction, Point},
 };
+use eu4_harmony_core_render::drawing::panels::{world_executor, WorldIncarnation};
 use eu4_harmony_lua::windows::Wanted;
 use eu4_harmony_lua::{
     layout::{Kind, Window},
@@ -108,6 +109,57 @@ struct Bound {
     row: Option<(String, u32)>,
 }
 
+/// Captured when the extension requests the pop-up, before the game builds
+/// its window. A replacement window inherits the same origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PopupOrigin {
+    reset_generation: u64,
+    executor: ExecutorOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecutorOrigin {
+    Installed(WorldIncarnation),
+    AwaitingInstall(WorldIncarnation),
+}
+
+impl PopupOrigin {
+    pub(super) fn capture() -> Self {
+        let reset_generation = super::current_reset_generation();
+        let bus = world_executor();
+        let executor = match bus.active_context() {
+            Some(ctx) => ExecutorOrigin::Installed(ctx.incarnation),
+            None => ExecutorOrigin::AwaitingInstall(bus.world_incarnation()),
+        };
+        Self { reset_generation, executor }
+    }
+
+    fn is_current(self) -> bool {
+        if self.reset_generation != super::current_reset_generation() {
+            return false;
+        }
+        let bus = world_executor();
+        let active = bus.active_context();
+        // The first install advances once. A reset followed by installation
+        // advances twice, even when the session number stays the same.
+        let expected = match self.executor {
+            ExecutorOrigin::Installed(inc) => inc,
+            ExecutorOrigin::AwaitingInstall(pre) if active.is_none() => return bus.world_incarnation() == pre,
+            ExecutorOrigin::AwaitingInstall(pre) => pre.next(),
+        };
+        active.is_some_and(|ctx| ctx.incarnation == expected) && bus.world_incarnation() == expected
+    }
+}
+
+/// A pop-up keeps the country it shows across changes of the country in view.
+/// Neither a pending request nor a displayed country survives a world reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shield {
+    Empty,
+    Pending,
+    Displayed(Tag),
+}
+
 struct Built {
     key: Key,
     root: usize,
@@ -115,8 +167,16 @@ struct Built {
     placed: (i32, i32),
     moveable: bool,
     elements: Vec<Bound>,
+    popup_origin: Option<PopupOrigin>,
+    shields: [Shield; gui::SHIELDS.len()],
     /// The rows applied to each list.
     rows: BTreeMap<String, Vec<Vec<(String, Property)>>>,
+}
+
+impl Built {
+    fn has_pending_shields(&self) -> bool {
+        self.shields.contains(&Shield::Pending)
+    }
 }
 
 /// An entry button on the panel button strip.
@@ -139,6 +199,8 @@ pub(super) struct Applied {
 
 #[derive(Default)]
 struct Live {
+    /// Native flag and shield buttons retain indices into this world's country table.
+    world_origin: Option<PopupOrigin>,
     built: Vec<Built>,
     /// Roots whose cleanup has not entered native Kill; kept until it can
     /// be called or the game reports their destruction. An attempted Kill
@@ -152,16 +214,16 @@ struct Live {
     applied: Option<Applied>,
     /// The pop-ups whose definitions the game has read.
     popups_read: HashSet<u32>,
+    /// A native window can be rebuilt while its pop-up stays open.
+    popup_shields: BTreeMap<u32, [Shield; gui::SHIELDS.len()]>,
     entries: Vec<Entry>,
-    /// The callbacks of subscriptions let go; the game may still hold
-    /// pointers to them.
-    retired: Vec<Callback>,
     /// The window definitions the game would not build, by name.
     failed: HashSet<String>,
     reported: HashSet<String>,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+const MAX_REPORTED: usize = 256;
 
 fn with_live<T>(f: impl FnOnce(&mut Live) -> T) -> T {
     let mut guard = LIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -170,18 +232,30 @@ fn with_live<T>(f: impl FnOnce(&mut Live) -> T) -> T {
 
 impl Live {
     fn is_steady(&self, current: Applied) -> bool {
-        self.applied == Some(current) && self.read == Some(current.generation) && self.closing.is_empty()
+        self.applied == Some(current)
+            && self.read == Some(current.generation)
+            && self.closing.is_empty()
+            && self.world_origin.is_some_and(PopupOrigin::is_current)
     }
 
     fn report(&mut self, message: String) {
-        if self.reported.insert(message.clone()) {
+        if self.reported.len() < MAX_REPORTED && self.reported.insert(message.clone()) {
             log!("windows: {message}");
         }
+    }
+
+    fn displayed_shield(&self, number: u32, side: usize) -> Option<Tag> {
+        let popup = self.built.iter().find(|b| b.key == Key::Popup(number))?;
+        let Shield::Displayed(tag) = popup.shields[side] else { return None };
+        popup.popup_origin?.is_current().then_some(tag)
     }
 
     /// Classifies raw clicks against the currently bound extension windows,
     /// pop-ups and entry buttons without touching [`super::WINDOWS`].
     fn classify_clicks(&self, clicked: Vec<bound_element::Clicked>) -> Vec<RoutedClick> {
+        if self.world_origin.is_some_and(|origin| !origin.is_current()) {
+            return Vec::new();
+        }
         clicked
             .into_iter()
             .filter_map(|clicked| {
@@ -332,6 +406,12 @@ pub(super) struct WantWindow {
     pub wanted: Wanted,
 }
 
+pub(super) struct WantPopup {
+    pub number: u32,
+    pub popup: Popup,
+    pub origin: PopupOrigin,
+}
+
 /// What a frame needs of what extensions want, taken out of
 /// [`super::WINDOWS`] so that the game is called without it.
 pub(super) struct Wants {
@@ -339,7 +419,7 @@ pub(super) struct Wants {
     pub revision: u64,
     pub windows: Vec<WantWindow>,
     pub definitions: Vec<String>,
-    pub popups: Vec<(u32, Popup)>,
+    pub popups: Vec<WantPopup>,
     /// Real pop-up appearance order, shared with Wanted::appearance.
     pub appearances: BTreeMap<u32, u64>,
 }
@@ -440,18 +520,11 @@ fn clicks(m: &Memory) {
     }
 }
 
-/// The letters of the player's country, none in observe mode with no
-/// country in view.
-fn player_letters(m: &Memory) -> Option<String> {
-    super::super::player_letters(m)
-}
-
 /// Opens the diplomacy view on the country of a pop-up's shield, on the
 /// `side` of [`gui::SHIELDS`], as a click on the game's own shields does.
 fn open_diplomacy(m: &Memory, number: u32, side: usize) -> Result<()> {
-    let named = with(|all| all.wanted.open_popup(number).map(|p| p.popup.shields[side].clone())).flatten();
-    let Some(tag) = super::super::resolve_shield_country(m, named.as_deref())? else { return Ok(()) };
-    OPEN_DIPLOMACY.call(m, [idler(m)?, tag as usize])?;
+    let Some(tag) = with_live(|live| live.displayed_shield(number, side)) else { return Ok(()) };
+    OPEN_DIPLOMACY.call(m, [idler(m)?, tag.0 as usize])?;
     Ok(())
 }
 
@@ -470,9 +543,24 @@ pub fn killed(m: &Memory, root: usize) {
     }
 }
 
+pub(super) fn world_reset() {
+    if !eu4_harmony_core_base::is_main_thread() {
+        return;
+    }
+    let Some(m) = eu4_harmony_core_native::memory() else { return };
+    // The game updates native buttons before our next frame. A reentrant
+    // reset leaves cleanup to reconciliation instead of waiting on LIVE.
+    let Ok(mut guard) = LIVE.try_lock() else { return };
+    let Some(live) = guard.as_mut() else { return };
+    if let Err(e) = lifecycle::world_reset(m, live) {
+        live.report(format!("a window at world reset: {e}"));
+    }
+}
+
 /// The session ended: every window and pop-up is killed, and the state
 /// forgets them.
 pub fn session_ended() {
+    super::invalidate_world();
     crate::tooltip_state::clear();
     STRIP_DIRTY.store(false, Ordering::Release);
     if let Some(m) = eu4_harmony_core_native::memory() {
@@ -481,7 +569,7 @@ pub fn session_ended() {
                 live.report(format!("entry buttons at the session's end: {e}"));
             }
             if let Err(e) = lifecycle::session_ended(m, live) {
-                live.report(format!("a window at the session's end: {e}"));
+                log!("windows: a window at the session's end: {e}");
             }
         });
     }
@@ -619,6 +707,7 @@ pub fn points() -> Vec<Point> {
 mod tests {
     use super::*;
     use crate::bound_element::{Clicked, Shown};
+    use eu4_harmony_core_render::drawing::panels::test_publication_lock;
     use eu4_harmony_lua::{layout, WindowChange};
     use serde_json::json;
 
@@ -684,8 +773,14 @@ mod tests {
         assert_eq!(reloaded.windows.len(), 1);
     }
 
-    #[test]
-    fn clicks_classify_and_route_widgets_rows_close_popups_shields_and_entries() {
+    struct ClickBatch {
+        state: super::super::Windows,
+        live: Live,
+        raw: Vec<Clicked>,
+        popup_id: u32,
+    }
+
+    fn queued_clicks() -> ClickBatch {
         let mut state = super::super::Windows::default();
         let layouts = sample_windows();
         state.wanted.declare(1, "alpha", &layouts);
@@ -701,7 +796,7 @@ mod tests {
         let popup =
             Popup { header: None, title: "Title".into(), text: "Body".into(), buttons: vec!["Yes".into(), "No".into()], shields: [Some("FRA".into()), None] };
         let popup_button_2 = gui::shown(&popup)[1].0.clone();
-        let popup_id = state.wanted.popup(1, popup, true).unwrap();
+        let popup_id = state.popup(1, popup, true).unwrap();
 
         let btn = bound_button("press", 101, None, b"Press");
         let row_btn = bound_button("row_press", 102, Some(("results", 1)), b"Row");
@@ -721,16 +816,28 @@ mod tests {
         ];
 
         let live = Live {
+            world_origin: Some(PopupOrigin::capture()),
             built: vec![
                 Built {
                     key: Key::Window(1, "tools".into()),
+                    popup_origin: None,
                     root: 10,
                     placed: (0, 0),
                     moveable: false,
                     elements: vec![btn, row_btn, close_btn],
+                    shields: [Shield::Empty; 2],
                     rows: BTreeMap::new(),
                 },
-                Built { key: Key::Popup(popup_id), root: 20, placed: (0, 0), moveable: true, elements: vec![popup_btn, shield_btn], rows: BTreeMap::new() },
+                Built {
+                    key: Key::Popup(popup_id),
+                    popup_origin: Some(state.popup_origins[&popup_id]),
+                    root: 20,
+                    placed: (0, 0),
+                    moveable: true,
+                    elements: vec![popup_btn, shield_btn],
+                    shields: [Shield::Empty; 2],
+                    rows: BTreeMap::new(),
+                },
             ],
             entries: vec![Entry {
                 extension: 1,
@@ -744,6 +851,33 @@ mod tests {
             ..Live::default()
         };
 
+        ClickBatch { state, live, raw, popup_id }
+    }
+
+    #[test]
+    fn world_reset_discards_clicks_before_the_next_reconciliation() {
+        let _guard = test_publication_lock();
+        let ClickBatch { mut state, live, raw, .. } = queued_clicks();
+        let routed = live.classify_clicks(raw.clone());
+        assert_eq!(routed.len(), 6);
+        state.apply_clicks(routed);
+        assert_eq!(state.clicks.len(), 2);
+        world_executor().reset_world(true);
+        assert!(live.classify_clicks(raw).is_empty());
+        with(|all| all.clicks.push(state.clicks.pop().unwrap()));
+        super::super::world_reset();
+        assert!(super::super::take_clicks().is_empty());
+        with(|all| {
+            all.clicks = state.clicks;
+            super::super::world_reset();
+        });
+        assert!(super::super::take_clicks().is_empty());
+    }
+
+    #[test]
+    fn clicks_classify_and_route_widgets_rows_close_popups_shields_and_entries() {
+        let _guard = test_publication_lock();
+        let ClickBatch { mut state, live, raw, popup_id } = queued_clicks();
         let routed = live.classify_clicks(raw);
         assert_eq!(
             routed,
@@ -787,10 +921,12 @@ mod tests {
         let mut live = Live {
             built: vec![Built {
                 key: Key::Window(1, "tools".into()),
+                popup_origin: None,
                 root: 10,
                 placed: (0, 0),
                 moveable: false,
                 elements: vec![Bound { name: "results".into(), element: list_el, tooltip_object: 500 + list_box::ELEMENT, row: None }, row_btn],
+                shields: [Shield::Empty; 2],
                 rows: BTreeMap::new(),
             }],
             entries: vec![Entry {
@@ -821,15 +957,14 @@ mod tests {
         let mut state = super::super::Windows::default();
         let layouts = sample_windows();
         state.wanted.declare(2, "alpha", &layouts);
-        let popup_id = state
-            .wanted
-            .popup(2, Popup { header: None, title: "T".into(), text: "B".into(), buttons: vec!["OK".into()], shields: [None, None] }, true)
-            .unwrap();
+        let popup_id =
+            state.popup(2, Popup { header: None, title: "T".into(), text: "B".into(), buttons: vec!["OK".into()], shields: [None, None] }, true).unwrap();
 
         let events = ReconcileEvents { dragged: vec![(2, "tools".into(), (42, 84))], lost_popups: vec![popup_id] };
         state.apply_reconciled(&events);
 
         assert_eq!(state.wanted.wanted(2, "tools").unwrap().dragged, Some((42, 84)));
         assert!(state.wanted.popups().is_empty());
+        assert!(state.popup_origins.is_empty());
     }
 }

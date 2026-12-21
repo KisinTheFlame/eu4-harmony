@@ -1,6 +1,6 @@
 //! A nested native call shares the publication of the enclosing GUI pass.
-//! A world reset retires its depth as well, so an older guard cannot release a
-//! new pass's lease when the native stack unwinds.
+//! A world reset clears the nesting depth so unwinding an older pass
+//! cannot release a new pass's lease.
 use super::{actions, economy, scripted, sliders, types::*, SPEED_UP};
 use crate::drawing::{self, tooltip};
 use eu4_harmony_core_native::{memory::Memory, speed_up};
@@ -91,7 +91,7 @@ pub(super) fn invalidate_projection() {
     LAST_PROJECTED_SEQ.set(None);
 }
 
-/// Retire all GUI passes, the active lease, and the projection and idler caches on world reset.
+/// Retire all GUI passes and forget the last projection and idler on world reset.
 pub(super) fn reset() {
     GENERATION.set(GENERATION.get().wrapping_add(1));
     DEPTH.set(0);
@@ -112,6 +112,31 @@ pub fn with_active_lease<R>(read: impl FnOnce(&PublicationLease<'_>) -> R) -> Op
     // itself across such a call.
     let lease = ACTIVE_LEASE.with_borrow(Clone::clone)?;
     (!lease.is_revoked()).then(|| read(&lease))
+}
+
+// The crossings tool keeps drawing active while simulation runs on the OS main thread.
+fn uses_publication(drawing_on: bool, simulation_offload_disabled: bool) -> bool {
+    drawing_on && !simulation_offload_disabled
+}
+
+/// Read the GUI pass's session or pin the latest publication outside a pass.
+/// A missing or revoked publication never permits a live read or a new viewer.
+pub fn with_interface_session<R>(published: impl FnOnce(&Publication) -> R, main: impl FnOnce() -> R) -> Option<R> {
+    if !uses_publication(drawing::drawing_on() || test_main(), drawing::simulation_offload_disabled()) {
+        return Some(main());
+    }
+    if DEPTH.get() != 0 {
+        return with_active_lease(|lease| published(lease.publication()));
+    }
+    let lease = world_executor().acquire()?;
+    (!lease.is_revoked()).then(|| published(lease.publication()))
+}
+
+#[test]
+fn crossings_keeps_drawing_but_reads_the_session_on_the_main_thread() {
+    assert!(!uses_publication(true, true));
+    assert!(uses_publication(true, false));
+    assert!(!uses_publication(false, false));
 }
 
 /// Before the first publication, the installed viewer can already submit
@@ -175,8 +200,8 @@ impl GuiPassGuard {
         if DEPTH.replace(DEPTH.get() + 1) == 0 {
             PASS_DRAINED.set(false);
         }
-        // The first owner may be nested. Claim the pass before a slider
-        // setter can reenter and consume a second batch.
+        // The first owner may be nested. Claim the pass before writing back
+        // economy values can reenter the GUI and consume a second batch.
         if !owns_presentation() || PASS_DRAINED.replace(true) {
             return guard;
         }

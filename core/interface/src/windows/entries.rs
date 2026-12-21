@@ -347,7 +347,9 @@ fn place_one(
             if old.strip == strip && old.element.object == button {
                 let _ = native.unlink(&mut old.element);
             }
-            live.retired.extend(old.element.retire());
+        }
+        if native_gui::has_retired_callback(button) {
+            return Ok(false);
         }
         let element = native.listener(button, Look::Button)?;
         // Retain the entry before native `link`, matching `windows::lifecycle`,
@@ -365,7 +367,6 @@ fn place_one(
         if let Err(e) = native.link(&mut live.entries[index].element) {
             let mut failed = live.entries.pop().expect("entry retained before link");
             let _ = native.unlink(&mut failed.element);
-            live.retired.extend(failed.element.retire());
             return Err(e);
         }
     }
@@ -409,7 +410,6 @@ pub(super) fn retire_with(native: &mut impl StripNative, live: &mut Live, gone: 
     let mut result = Ok(());
     for mut entry in old {
         result = result.and(native.unlink(&mut entry.element));
-        live.retired.extend(entry.element.retire());
     }
     result
 }
@@ -441,6 +441,7 @@ mod tests {
         placed: HashMap<usize, PlacedEntry>,
         calls: Vec<&'static str>,
         fail_step: Option<usize>,
+        fail_subscriptions: bool,
     }
 
     impl RecordingStrip {
@@ -450,6 +451,9 @@ mod tests {
 
         fn step(&mut self, name: &'static str) -> Result<()> {
             self.calls.push(name);
+            if self.fail_subscriptions && matches!(name, "link" | "unlink") {
+                return Err(format!("injected {name}"));
+            }
             if self.fail_step == Some(self.calls.len()) {
                 self.fail_step = None;
                 return Err(format!("injected {name}"));
@@ -461,7 +465,7 @@ mod tests {
     impl ElementOps for RecordingStrip {
         fn listener(&mut self, button: usize, look: Look) -> Result<BoundElement> {
             self.step("listener")?;
-            Ok(BoundElement::new(button, look))
+            Ok(BoundElement::test_listening(button, look))
         }
 
         fn subscribed(&mut self, element: &BoundElement) -> bool {
@@ -471,12 +475,14 @@ mod tests {
         fn link(&mut self, element: &mut BoundElement) -> Result<()> {
             // Retain subscription before checking failure, modeling native SUBSCRIBE
             // registering the callback prior to a subsequent setter failure.
+            element.set_linked_for_test(true);
             self.linked.insert(element.object);
             self.step("link")
         }
 
         fn unlink(&mut self, element: &mut BoundElement) -> Result<()> {
             self.step("unlink")?;
+            element.set_linked_for_test(false);
             self.linked.remove(&element.object);
             Ok(())
         }
@@ -575,6 +581,7 @@ mod tests {
         // Strip destruction unsubscribes only that strip's entries; rebuilding rebinds.
         retire_with(&mut native, &mut live, |e| e.strip == 10).unwrap();
         assert!(live.entries.is_empty() && native.linked.is_empty());
+        assert!(native_gui::retired_callbacks().is_empty());
         native.strip = 20;
         specs[0].resolved.visible = true;
         reconcile(&mut native, &mut live, 1, &specs);
@@ -631,6 +638,27 @@ mod tests {
     }
 
     #[test]
+    fn repeated_entry_link_and_unlink_failures_retain_one_callback_until_destruction() {
+        let mut native = RecordingStrip::new(10, 0);
+        let mut live = Live::default();
+        let specs = [spec(0, "alpha", "tools", true, true, "", "Tools")];
+        native.fail_subscriptions = true;
+        for _ in 0..100 {
+            reconcile(&mut native, &mut live, 1, &specs);
+            assert!(live.entries.is_empty());
+            assert_eq!(native_gui::retired_callbacks().len(), 1);
+        }
+        assert_eq!(native.calls.iter().filter(|&&name| name == "link").count(), 1);
+        let button = native.linked.drain().next().unwrap();
+        native_gui::button_destroyed(button);
+        assert!(native_gui::retired_callbacks().is_empty());
+        native.fail_subscriptions = false;
+        reconcile(&mut native, &mut live, 1, &specs);
+        assert_eq!(live.entries[0].element.object, button);
+        retire_with(&mut native, &mut live, |_| true).unwrap();
+    }
+
+    #[test]
     fn failed_entry_steps_isolate_other_entries_and_clean_up_partial_subscriptions() {
         let specs = vec![spec(0, "alpha", "tools", true, true, "5", "Alpha"), spec(1, "beta", "ledger", true, true, "9", "Beta")];
         // A broken first entry does not prevent the second entry from placing in slot 0.
@@ -642,17 +670,20 @@ mod tests {
         assert_eq!(live.entries.len(), 1);
         assert_eq!(live.entries[0].window, "ledger");
         assert_eq!(broken.placed[&live.entries[0].element.object].at, StripLayout::vanilla().first_button);
+        retire_with(&mut broken, &mut live, |_| true).unwrap();
 
         // Inject failure at every step (including `link` after native retention) and verify zero leaked subscriptions.
         let mut baseline = RecordingStrip::new(10, 1);
-        reconcile(&mut baseline, &mut Live::default(), 1, &specs[..1]);
+        reconcile(&mut baseline, &mut live, 1, &specs[..1]);
         let total = baseline.calls.len();
+        retire_with(&mut baseline, &mut live, |_| true).unwrap();
         for step in 1..=total {
             let mut injected = RecordingStrip::new(10, 1);
             injected.fail_step = Some(step);
             let mut state = Live::default();
             reconcile(&mut injected, &mut state, 1, &specs[..1]);
             retire_with(&mut injected, &mut state, |_| true).unwrap();
+            assert!(native_gui::retired_callbacks().is_empty());
             assert!(injected.linked.is_empty(), "subscription leaked after failure at step {step} ({})", baseline.calls[step - 1]);
         }
     }

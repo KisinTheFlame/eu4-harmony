@@ -11,7 +11,7 @@
 //! state/click handling in `crate::bound_element`.
 use super::{
     bound_element::{self, BoundElement, ElementOps, Hears, LiveElements, Look, Shown},
-    native_gui::{self, Callback},
+    native_gui,
 };
 use eu4_harmony_core_base::{
     hosts::{self, Host},
@@ -213,8 +213,6 @@ pub struct Click {
 struct Ui {
     elements: Elements,
     bindings: Vec<Binding>,
-    /// Wrappers of detached bindings; the game may still hold pointers to them.
-    retired: Vec<Callback>,
     clicks: Vec<Click>,
     reported: HashSet<String>,
     /// Set when a binding could not be detached safely; binding stops.
@@ -369,11 +367,11 @@ impl Ui {
         let (gone, kept) = std::mem::take(&mut self.bindings).into_iter().partition(|b| which(b));
         self.bindings = kept;
         let mut result = Ok(());
-        for mut binding in gone {
+        for binding in gone {
             native.detach_ordering(binding.root);
-            let unlinked = binding.bound.iter_mut().try_for_each(|b| native.unlink(&mut b.element));
-            self.retired.extend(binding.bound.into_iter().filter_map(|b| b.element.retire()));
-            result = result.and(unlinked);
+            for mut b in binding.bound {
+                result = result.and(native.unlink(&mut b.element));
+            }
         }
         result
     }
@@ -431,7 +429,6 @@ impl Ui {
                 native.detach_ordering(failed.root);
                 for mut b in failed.bound {
                     let _ = native.unlink(&mut b.element);
-                    self.retired.extend(b.element.retire());
                 }
             }
             return Err(e);
@@ -867,7 +864,7 @@ mod tests {
         assert!(ui.bindings.is_empty());
         assert_eq!(host.detached_roots, [0x600]);
         assert_eq!(host.unlinked, [go_obj, glow_obj, note_obj]);
-        assert_eq!(ui.retired.len(), 1);
+        assert!(native_gui::retired_callbacks().is_empty());
 
         // Next update succeeds cleanly and is idempotent on identical (holder, root).
         ui.bind(&mut host, Host::ArmyPanel, 0x500, 0x600).unwrap();
@@ -902,6 +899,8 @@ mod tests {
         // Failing to unlink on retire latches fatal and triggers notice fallback.
         host.fail_unlink_on = Some(go_obj);
         ui.retire(&mut host, |b| b.root == 0x600);
+        assert_eq!(native_gui::retired_callbacks(), [(go_obj, ctx)]);
+        native_gui::button_destroyed(go_obj);
         assert!(ui.fatal.as_ref().is_some_and(|e| e.contains("unlink failed")));
         assert_eq!(host.notices.len(), 1);
     }
