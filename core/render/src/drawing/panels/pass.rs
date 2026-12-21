@@ -200,15 +200,10 @@ pub(in crate::drawing) fn on_gui_thread() -> bool {
     drawing::on_main() || test_main()
 }
 
-/// Keep ownership across missing publications, but release it on drawing fallback.
-pub fn ordered_time_input() -> bool {
-    uses_ordered_inputs()
-}
-
 /// A constructor can run before the first publication. A revoked pass
 /// must never fall through to the next viewer's context.
 pub(in crate::drawing) fn ordered_root() -> Option<PublicationRoot> {
-    if !ordered_time_input() {
+    if !uses_ordered_inputs() {
         return None;
     }
     if DEPTH.get() != 0 {
@@ -313,7 +308,7 @@ impl GuiPassGuard {
             return guard;
         }
         ACTIVE_LEASE.replace(world_executor().acquire().map(Rc::new));
-        if ordered_time_input() && ACTIVE_LEASE.with_borrow(|l| l.as_ref().is_none_or(|lease| lease.is_revoked())) {
+        if uses_ordered_inputs() && ACTIVE_LEASE.with_borrow(|l| l.as_ref().is_none_or(|lease| lease.is_revoked())) {
             if let Some(idler) = known_idler.filter(|&addr| addr != 0) {
                 actions::time::hide_banners(m, IdlerId::from_addr(idler));
             }

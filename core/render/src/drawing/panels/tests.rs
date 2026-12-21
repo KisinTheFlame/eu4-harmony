@@ -1,4 +1,5 @@
 use super::*;
+use crate::drawing::publication::{OrderedInputReport, SimulationCompletion, SimulationWork};
 
 // A panel test may be the first user of Memory::at in the render test
 // process. Supply the full drawing catalogue before any test can initialize
@@ -296,14 +297,14 @@ fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
     let bus = world_executor();
     bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
     bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
-    assert!(ordered_time_input());
+    assert!(uses_ordered_inputs());
     crate::drawing::set_disable_sim_offload(true);
-    assert!(!ordered_time_input());
+    assert!(!uses_ordered_inputs());
     assert!(!TimeControl::Toggle.shortcut(m, IdlerId::from_addr(0)));
     crate::drawing::set_disable_sim_offload(false);
     speed_up::init(&[&[&SPEED_UP]], &["all".into()], &[]).unwrap();
     assert!(speed_up::game_path(&SPEED_UP));
-    assert!(!ordered_time_input());
+    assert!(!uses_ordered_inputs());
     let mut replacements = 0;
     let mut observed = 0;
     let other = actions::points()

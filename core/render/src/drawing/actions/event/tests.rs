@@ -1,12 +1,11 @@
 use super::*;
+use crate::drawing::publication::{OrderedInputReport, SimulationCompletion, SimulationWork};
 use eu4_harmony_core_native::{
     objects::campaign::globals::WORLD,
     points::register_checked,
     test_image::{Image, Object},
 };
-use panels::{
-    GuiPassGuard, InputPayload, OrderedInput, OrderedInputReport, PauseInput, SessionId, SimulationCompletion, SimulationWork, TicketOutcome, Viewer,
-};
+use panels::{GuiPassGuard, InputPayload, OrderedInput, PauseInput, SessionId, TicketOutcome, Viewer};
 
 const PLAYER: Tag = Tag(u64::from_le_bytes(*b"FRA\0\x01\0\0\x01"));
 

@@ -107,7 +107,7 @@ impl TimeControl {
 
     /// Timeline playback exits through the next native world frame.
     pub fn routes_input(self, m: &Memory, idler: IdlerId) -> bool {
-        panels::ordered_time_input() && !multiplayer(m, idler.addr()) && !self.timeline(m, idler)
+        panels::uses_ordered_inputs() && !multiplayer(m, idler.addr()) && !self.timeline(m, idler)
     }
 
     fn timeline(self, m: &Memory, idler: IdlerId) -> bool {

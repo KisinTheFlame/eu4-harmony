@@ -446,7 +446,7 @@ pub(crate) struct DemandSnapshot {
 }
 
 /// Evaluates `request(demand)` against `ring` and `demands` under the mailbox lock.
-pub(crate) fn handle_demand_request(
+pub(in crate::drawing) fn handle_demand_request(
     ring: &mut PublicationRing,
     demands: &mut DemandTable,
     context: Option<&WorldContext>,

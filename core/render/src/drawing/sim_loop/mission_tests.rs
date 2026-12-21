@@ -20,7 +20,7 @@ thread_local! {
     static FREED: Cell<usize> = const { Cell::new(0) };
 }
 extern "C" fn post(session: usize, cmd: usize) -> usize {
-    commands::simulate_local_post(session, cmd);
+    native_commands::simulate_local_post(session, cmd);
     1
 }
 extern "C" fn session(_: usize) -> usize {
@@ -253,12 +253,12 @@ fn blocked_fleet_confirms_attached_drilling_before_rejecting_the_move() {
 
         let storage = Object::new(0xa0);
         STORAGE.set(storage.at());
-        image.function(commands::SESSION_POST_RAW.rva(), post as *const ());
+        image.function(native_commands::SESSION_POST_RAW.rva(), post as *const ());
         let mut confirmed = MovementBatch::default();
         let mut commands = OrderedCommand::confirmed_mission_move(&prompt);
         assert!(matches!(send(image, ctx, &mut confirmed, commands.next().unwrap()), Some(CommandResult::Posted(_))));
         assert!(send(image, ctx, &mut confirmed, commands.next().unwrap()).is_none());
-        assert_eq!(commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 1);
+        assert_eq!(native_commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 1);
     });
 }
 
@@ -304,20 +304,20 @@ fn unloading_asks_once_then_posts_the_drilling_cancellation_and_each_cargo_move(
         // A handoff without an incoming queue push cannot authorize any move.
         let storage = [(); 3].map(|_| Object::new(0xa0));
         STORAGE.set(storage[0].at());
-        image.function(commands::SESSION_POST_RAW.rva(), allowed as *const ());
+        image.function(native_commands::SESSION_POST_RAW.rva(), allowed as *const ());
         let mut failed = MovementBatch::from_commands(commands.iter());
         assert!(send(image, ctx, &mut failed, commands[0].clone()).is_none());
         assert!(matches!(send(image, ctx, &mut failed, unload(CARGO[0])), Some(CommandResult::Prompt(WritebackKind::MissionCancelPrompt(_)))));
 
-        image.function(commands::SESSION_POST_RAW.rva(), post as *const ());
+        image.function(native_commands::SESSION_POST_RAW.rva(), post as *const ());
         let mut confirmed = MovementBatch::from_commands(commands.iter());
         for ((command, raw), id) in commands.into_iter().zip(&storage).zip([ARMY, CARGO[1], CARGO[0]]) {
             STORAGE.set(raw.at());
             let Some(CommandResult::Posted(ticket)) = send(image, ctx, &mut confirmed, command) else { panic!() };
-            assert_eq!(commands::ticket_object_trace(ticket).unwrap().orig_cmd, raw.at());
+            assert_eq!(native_commands::ticket_object_trace(ticket).unwrap().orig_cmd, raw.at());
             assert_eq!(image.memory().ptr(raw.at() + 0x50).unwrap(), UNITS.get()[id.id as usize]);
         }
-        assert_eq!(commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 3);
+        assert_eq!(native_commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 3);
     });
 }
 
@@ -395,7 +395,7 @@ fn paused_confirmations_post_one_drilling_toggle_and_both_moves() {
         allow_fleet_move(image);
         let storage = Object::new(0x400);
         STORAGE.set(storage.at());
-        image.function(game_heap::NEW.rva(), allocate as *const ()).function(commands::SESSION_POST_RAW.rva(), post as *const ());
+        image.function(game_heap::NEW.rva(), allocate as *const ()).function(native_commands::SESSION_POST_RAW.rva(), post as *const ());
         let world = &WORLD_EXECUTOR;
         let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
         let _hold = world.reserve_window_hold().unwrap();
@@ -449,7 +449,7 @@ fn paused_confirmations_post_one_drilling_toggle_and_both_moves() {
             })
         )));
         assert!(events.acknowledge());
-        assert_eq!(commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 3);
+        assert_eq!(native_commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 3);
         assert_eq!(collect_posted_ticket_updates(None).len(), 3);
         assert!(!MovementBatch::default().cancellation_posted(ACTOR, ARMY, ArmyMissionKind::Drilling));
     });
@@ -500,8 +500,8 @@ fn separate_unload_submissions_in_one_dispatch_prompt_for_their_own_cargo() {
 
 #[test]
 fn transport_prompts_follow_submission_groups_and_confirmation_counts_all_regiments() {
-    use commands::movement::{SHIP_ROOM, TRANSPORTS};
     use eu4_harmony_core_native::objects::ProvinceGeometry;
+    use native_commands::movement::{SHIP_ROOM, TRANSPORTS};
     thread_local! {
         static SEARCHES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     }
@@ -552,7 +552,7 @@ fn transport_prompts_follow_submission_groups_and_confirmation_counts_all_regime
             .function(0xd59fd0, allowed as *const ())
             .function(SHIP_ROOM.rva(), setting as *const ())
             .function(0xd6c1a0, construct as *const ())
-            .function(commands::SESSION_POST_RAW.rva(), post as *const ());
+            .function(native_commands::SESSION_POST_RAW.rva(), post as *const ());
         let world = &WORLD_EXECUTOR;
         let context = world.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
         let binding = world.next_binding_lifetime();
@@ -602,7 +602,7 @@ fn transport_prompts_follow_submission_groups_and_confirmation_counts_all_regime
         second.set(Unit::MOVEMENT_LOCKED, &[0]);
         assert!(matches!(confirm(), Some(CommandResult::Posted(_))));
         assert_eq!(SEARCHES.take(), [first.at()]);
-        assert_eq!(commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 1);
+        assert_eq!(native_commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 1);
 
         assert!(events.acknowledge());
 
@@ -632,7 +632,7 @@ fn transport_prompts_follow_submission_groups_and_confirmation_counts_all_regime
         assert_eq!(ticket, tickets[0]);
         assert_eq!(&*prompt.armies, &armies);
         assert!(prompts.next().is_none());
-        assert_eq!(commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 1);
+        assert_eq!(native_commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 1);
         assert_eq!(collect_posted_ticket_updates(None).len(), 1);
     });
 }
@@ -656,8 +656,8 @@ fn blocked_native_post_replays_between_ordered_inputs_and_reset_destroys_the_res
         destroy(cmd, 1);
     }
     with_units(|image, ctx, _| {
-        commands::set_before_untracked_post(test_ready_for_post);
-        commands::set_defer_untracked_local_post(defer_untracked_local_post);
+        native_commands::set_before_untracked_post(test_ready_for_post);
+        native_commands::set_defer_untracked_local_post(defer_untracked_local_post);
         let world = &WORLD_EXECUTOR;
         let context = world.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
         let old = ACTIVE_SESSION.lock().unwrap().replace(Session { session: SESSION.get(), world: ctx.world.addr() });
@@ -673,7 +673,7 @@ fn blocked_native_post_replays_between_ordered_inputs_and_reset_destroys_the_res
         submit();
         let slots = world.saturate_events();
         let cmd = command();
-        commands::simulate_local_post(SESSION.get(), cmd.at());
+        native_commands::simulate_local_post(SESSION.get(), cmd.at());
         assert!(DESTROYED.with_borrow(Vec::is_empty));
         world.release_events(slots);
         submit();
@@ -686,7 +686,7 @@ fn blocked_native_post_replays_between_ordered_inputs_and_reset_destroys_the_res
         submit();
         let commands: Vec<_> = (0..257).map(|_| command()).collect();
         for cmd in &commands {
-            commands::simulate_local_post(SESSION.get(), cmd.at());
+            native_commands::simulate_local_post(SESSION.get(), cmd.at());
         }
         assert_eq!(DESTROYED.take(), [commands[256].at()]);
         world.reset_world(true);
@@ -705,10 +705,10 @@ fn native_order_then_ordered_cancellation_then_native_post_precede_the_session_b
     }
     extern "C" fn ordered_post(session: usize, cmd: usize) -> usize {
         TRACE.with_borrow_mut(|t| t.push('B'));
-        usize::from(commands::simulate_local_push(session, cmd))
+        usize::from(native_commands::simulate_local_push(session, cmd))
     }
     extern "C" fn native_post(_: usize, cmd: usize) {
-        if commands::simulate_local_push(SESSION.get(), cmd) {
+        if native_commands::simulate_local_push(SESSION.get(), cmd) {
             TRACE.with_borrow_mut(|t| t.push(if cmd == STORAGE.get() { 'A' } else { 'C' }));
         }
     }
@@ -716,13 +716,13 @@ fn native_order_then_ordered_cancellation_then_native_post_precede_the_session_b
         0
     }
     extern "C" fn update(session: usize) -> u8 {
-        commands::simulate_local_transfer(session);
+        native_commands::simulate_local_transfer(session);
         TRACE.with_borrow_mut(|t| t.push('U'));
         1
     }
     with_units(|image, ctx, task| {
-        commands::set_before_untracked_post(test_ready_for_post);
-        commands::set_defer_untracked_local_post(defer_untracked_local_post);
+        native_commands::set_before_untracked_post(test_ready_for_post);
+        native_commands::set_defer_untracked_local_post(defer_untracked_local_post);
         task.set(8, &15i32.to_le_bytes());
         allow_fleet_move(image);
         let storage = Object::new(0x100);
@@ -733,7 +733,7 @@ fn native_order_then_ordered_cancellation_then_native_post_precede_the_session_b
         m.write(SESSION.get() + SESSION_HANDLER, &handler.at().to_le_bytes()).unwrap();
         image
             .function(game_heap::NEW.rva(), allocate as *const ())
-            .function(commands::SESSION_POST_RAW.rva(), ordered_post as *const ())
+            .function(native_commands::SESSION_POST_RAW.rva(), ordered_post as *const ())
             .function(0x1580370, native_post as *const ())
             .function(SESSION_UPDATE.rva(), update as *const ())
             .i32(RANDOM_FORBIDDEN, 1);
@@ -748,7 +748,7 @@ fn native_order_then_ordered_cancellation_then_native_post_precede_the_session_b
         let payload = InputPayload::Command { binding: world.next_binding_lifetime(), command };
         // A preallocated serial must not move C ahead of B.
         world.submit(OrderedInput::new(InputSerial::new(u64::MAX), root.session, root.incarnation, root.viewer_serial, payload)).unwrap();
-        commands::simulate_local_post(session.session, deferred.at());
+        native_commands::simulate_local_post(session.session, deferred.at());
         let lease = lease.handoff_commands(session).unwrap_err();
         world.request_unpaused_session_after_ordered(session);
         lease.release();
@@ -768,7 +768,7 @@ fn native_order_then_ordered_cancellation_then_native_post_precede_the_session_b
         assert!(completion.ran_session);
         assert_eq!(TRACE.take(), ['A', 'B', 'C', 'U']);
         world.complete_simulation(dispatch.token, completion);
-        commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap());
+        native_commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap());
         collect_posted_ticket_updates(None);
         *ACTIVE_SESSION.lock().unwrap() = old;
     });
@@ -792,7 +792,7 @@ fn native_confirmation_posts_one_cancellation_and_the_move_or_every_landing() {
             }
             let storage = Object::new(0x400);
             STORAGE.set(storage.at());
-            image.function(game_heap::NEW.rva(), allocate as *const ()).function(commands::SESSION_POST_RAW.rva(), post as *const ());
+            image.function(game_heap::NEW.rva(), allocate as *const ()).function(native_commands::SESSION_POST_RAW.rva(), post as *const ());
             let world = &WORLD_EXECUTOR;
             world.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
             let destination = game::province_array(m, ctx.world).unwrap().get(1).unwrap().addr();
@@ -824,7 +824,7 @@ fn native_confirmation_posts_one_cancellation_and_the_move_or_every_landing() {
             let events = world.take_events();
             assert!(!events.events().iter().any(|e| matches!(e, PublicationEvent::Writeback(_))));
             events.acknowledge();
-            assert_eq!(commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), expected.len());
+            assert_eq!(native_commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), expected.len());
             assert_eq!(collect_posted_ticket_updates(None).len(), 1);
         });
     }
@@ -870,7 +870,7 @@ fn repeated_mission_cancellations_keep_only_one_hide_per_panel() {
     arm_sink(None, MAX_TASK_WRITEBACKS);
     for _ in 0..32 {
         for kind in [ArmyMissionKind::Drilling, ArmyMissionKind::CarpetSiege, ArmyMissionKind::RebelHunt] {
-            confirmation::queue_hide(kind);
+            writeback::queue_hide(kind);
         }
     }
     assert_eq!(take_writebacks().len(), 2);
@@ -904,7 +904,7 @@ fn transport_prompts_and_posted_cancellations_share_a_ticket_beyond_the_writebac
         .iter()
         .map(|item| {
             let ticket = item.ticket;
-            let prompt = commands::movement::AutoTransportPrompt {
+            let prompt = native_commands::movement::AutoTransportPrompt {
                 actor: ACTOR,
                 destination,
                 shift: false,

@@ -1,0 +1,229 @@
+//! Quiesce and revoke the appropriate resources for each kind of transition.
+use super::*;
+
+impl Mailbox {
+    /// The caller must drop the save after unlocking. Captured guards may reenter the executor.
+    pub(super) fn reset_session_fields(&mut self) -> Option<crate::drawing::Autosave> {
+        self.pending_completion = None;
+        self.next_day_due = None;
+        self.queued_reserved_events = 0;
+        self.worker_wake = false;
+        self.unseen_by_main_poll = false;
+        self.last_pure_attempt = None;
+        self.due_time_step = None;
+        self.due_paused_commands = None;
+        self.player_paused = false;
+        self.window_holds.clear();
+        self.cleared_window_hold_through = 0;
+        self.native_resumed_at_revision = None;
+        self.pause_settled_through = None;
+        self.in_flight_speed_tickets.clear();
+        self.max_settled_speed_ticket = None;
+        self.last_executed_pause_ticket = None;
+        self.native_resumed_after_ticket = None;
+        self.pending_save.take()
+    }
+}
+impl Executor {
+    /// Quiesces active simulation work and installs `(session, viewer)` for a
+    /// new session, clearing stale session state, advancing [`WorldIncarnation`]
+    /// and [`ViewerSerial`], and requiring a fresh publication before
+    /// [`Self::acquire`] returns data. Returns `None` if already `Stopped`.
+    pub fn install_world(&self, on_main: bool, session: SessionId, viewer: Viewer) -> Option<WorldContext> {
+        let mut m = self.lock();
+        if matches!(m.owner, Owner::Stopped) {
+            return None;
+        }
+        m = self.quiesce_locked(m, on_main, true);
+        if matches!(m.owner, Owner::Stopped) {
+            return None;
+        }
+        m.incarnation = m.incarnation.next();
+        m.viewer_serial = m.viewer_serial.next();
+        self.clear_context_callbacks();
+        let dropped_save = m.reset_session_fields();
+        let worker_active = m.owner.busy();
+        m.ring.revoke_all_and_release_storage(worker_active);
+        let next_epoch = m.ring.epoch();
+        m.demands.revoke_and_release();
+        m.inputs.clear_and_release();
+        m.tickets.revoke_all_for_world_reset();
+        m.events.revoke_and_release(next_epoch);
+        let ctx = WorldContext { session, incarnation: m.incarnation, viewer, viewer_serial: m.viewer_serial, revision: Revision::new(0) };
+        m.context = Some(ctx);
+        self.sync_wake(&m);
+        drop(m);
+        drop(dropped_save);
+        Some(ctx)
+    }
+
+    /// Quiesces active simulation work and switches to `new_viewer`, bumping
+    /// [`ViewerSerial`] even when switching back to an earlier country or mode,
+    /// revoking readers, presses, hover pins, pending demands, and unposted
+    /// ordered inputs while preserving already-`Posted` same-world ticket
+    /// receipts and emitting `Settled(Revoked)` receipts for unposted tickets.
+    pub fn switch_viewer(&self, on_main: bool, new_viewer: Viewer) -> Option<WorldContext> {
+        let mut m = self.lock();
+        if matches!(m.owner, Owner::Stopped) {
+            return None;
+        }
+        m = self.quiesce_locked(m, on_main, true);
+        if matches!(m.owner, Owner::Stopped) {
+            return None;
+        }
+        let ctx = self.change_viewer(&mut m, new_viewer)?;
+        self.sync_wake(&m);
+        self.worker.notify_all();
+        drop(m);
+        Some(ctx)
+    }
+
+    pub(super) fn clear_context_callbacks(&self) {
+        if std::ptr::eq(self, &crate::drawing::WORLD_EXECUTOR) {
+            crate::drawing::sim_loop::confirmation::reset();
+            crate::drawing::panels::clear_button_retries();
+        }
+    }
+
+    pub(super) fn change_viewer(&self, m: &mut Mailbox, new_viewer: Viewer) -> Option<WorldContext> {
+        let mut ctx = m.context?;
+        m.viewer_serial = m.viewer_serial.next();
+        self.clear_context_callbacks();
+        ctx.viewer = new_viewer;
+        ctx.viewer_serial = m.viewer_serial;
+        m.context = Some(ctx);
+        m.last_pure_attempt = None;
+
+        let worker_active = m.owner.busy();
+        m.ring.revoke_all_and_release_storage(worker_active);
+        m.demands.revoke_and_release();
+        m.inputs.clear_and_release();
+        // A revoked close may have been the only remaining owner of its release.
+        // Holds belong to the old viewer, unlike the player's pause.
+        m.window_holds.clear();
+        m.cleared_window_hold_through = m.next_window_hold;
+        m.pause_settled_through = None;
+        m.last_executed_pause_ticket = None;
+        m.native_resumed_after_ticket = None;
+        let _ = m.events.discard_all_hovers();
+        let revoked_receipts = m.tickets.revoke_unposted_for_viewer_switch();
+        if !revoked_receipts.is_empty() {
+            for settled in revoked_receipts {
+                m.finish_speed(settled.receipt.ticket);
+                m.events.push_settled(settled);
+            }
+            m.unseen_by_main_poll = true;
+        }
+        Some(ctx)
+    }
+
+    /// Quiesces active simulation work for a Direct3D 9 device `Reset`,
+    /// advancing [`DeviceGeneration`] while preserving same-world undispatched
+    /// work, pending saves, and unconsumed session completion receipts.
+    pub fn device_reset(&self, on_main: bool) -> DeviceGeneration {
+        self.drain(on_main, false, false);
+        self.device_generation()
+    }
+
+    /// Quiesces active simulation work and revokes all readers, presses,
+    /// demands, tickets, completions, and storage for a world reset, advancing
+    /// [`WorldIncarnation`].
+    pub fn reset_world(&self, on_main: bool) -> WorldIncarnation {
+        self.drain(on_main, true, false);
+        self.world_incarnation()
+    }
+
+    /// Quiesces and revokes the outgoing world for an in-game load, advancing
+    /// [`WorldIncarnation`], then installs `(new_session, viewer)`. Returns
+    /// `None` if the executor has been stopped.
+    pub fn load_world(&self, on_main: bool, new_session: SessionId, viewer: Viewer) -> Option<WorldContext> {
+        self.drain(on_main, true, false);
+        self.install_world(on_main, new_session, viewer)
+    }
+
+    /// Quiesces and revokes the outgoing world on idler replacement, advancing
+    /// [`WorldIncarnation`].
+    pub fn replace_idler(&self, on_main: bool) -> WorldIncarnation {
+        self.drain(on_main, true, false);
+        self.world_incarnation()
+    }
+
+    /// Permanently stops the executor on shutdown, revoking all state and
+    /// waking the simulation thread to exit cleanly.
+    pub fn shutdown(&self, on_main: bool) {
+        self.drain(on_main, true, true);
+    }
+
+    pub(super) fn quiesce_locked<'a>(&'a self, mut m: MutexGuard<'a, Mailbox>, on_main: bool, revoke_posts: bool) -> MutexGuard<'a, Mailbox> {
+        m.drains += 1;
+        self.sync_wake(&m);
+        #[cfg(feature = "dev")]
+        crate::drawing::display_test::cancel();
+        loop {
+            match &m.owner {
+                // Re-entrant transition inside a main-thread `Normal` frame:
+                // the background simulation thread is already idle, and `Owner::Normal`
+                // MUST remain held until the enclosing `NormalLease` drops on frame exit
+                // so simulation cannot start concurrently with inline fallback work.
+                Owner::Normal(_) if on_main && !m.exclusive_pending() => break,
+                Owner::Idle | Owner::Stopped if !m.exclusive_pending() => break,
+                _ if on_main => m = crate::window_input::wait_for_worker(&self.worker, m, || self.lock()),
+                // Non-main callers must wait for `Owner::Normal` as well as simulation states.
+                _ => m = self.wait(m),
+            }
+        }
+        if revoke_posts && !m.deferred_native_posts.is_empty() {
+            let posts = std::mem::take(&mut m.deferred_native_posts);
+            self.destroy_posts(m, posts);
+            m = self.lock();
+        }
+        m.drains -= 1;
+        self.sync_wake(&m);
+        m
+    }
+
+    /// Quiesces any running simulation work and applies the requested lifecycle
+    /// transition:
+    /// - `reset_world = false, stop = false`: Direct3D 9 device `Reset` —
+    ///   advances [`DeviceGeneration`] while preserving same-world pending work,
+    ///   active main-thread [`NormalLease`] ownership, and session completion receipts;
+    /// - `reset_world = true, stop = false`: world reset, in-game load, or idler
+    ///   switch — advances [`WorldIncarnation`], revokes all readers, presses,
+    ///   demands, tickets, and completions, and releases storage (while preserving
+    ///   any enclosing main-thread [`NormalLease`] until its stack frame unwinds);
+    /// - `stop = true`: shutdown — performs full revocation and enters `Stopped`.
+    pub fn drain(&self, on_main: bool, reset_world: bool, stop: bool) {
+        let mut m = self.lock();
+        if matches!(m.owner, Owner::Stopped) {
+            return;
+        }
+        m = self.quiesce_locked(m, on_main, reset_world || stop);
+
+        let dropped_save = if reset_world || stop {
+            m.incarnation = m.incarnation.next();
+            m.viewer_serial = m.viewer_serial.next();
+            self.clear_context_callbacks();
+            let dropped_save = m.reset_session_fields();
+            m.context = None;
+            let worker_active = m.owner.busy();
+            m.ring.revoke_all_and_release_storage(worker_active);
+            let next_epoch = m.ring.epoch();
+            m.demands.revoke_and_release();
+            m.inputs.clear_and_release();
+            m.tickets.revoke_all_for_world_reset();
+            m.events.revoke_and_release(next_epoch);
+            if stop {
+                m.owner = Owner::Stopped;
+            }
+            dropped_save
+        } else {
+            m.device_generation = m.device_generation.next();
+            None
+        };
+
+        self.sync_wake(&m);
+        self.worker.notify_all();
+        drop(m);
+        drop(dropped_save);
+    }
+}

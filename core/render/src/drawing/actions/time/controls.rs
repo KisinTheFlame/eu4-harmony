@@ -241,7 +241,7 @@ pub(in crate::drawing) fn hide_banners(m: &Memory, idler: IdlerId) {
 }
 
 pub(in crate::drawing) fn project(m: &Memory, idler: IdlerId, lease: &PublicationLease<'_>) -> bool {
-    if !panels::ordered_time_input() || multiplayer(m, idler.addr()) {
+    if !panels::uses_ordered_inputs() || multiplayer(m, idler.addr()) {
         panels::topbar::invalidate();
         invalidate();
         return true;
@@ -352,7 +352,7 @@ replace_hook! {
 }
 
 fn ordered_idler(m: &Memory, top: usize) -> Option<usize> {
-    if !panels::ordered_time_input() {
+    if !panels::uses_ordered_inputs() {
         return None;
     }
     m.ptr(top + IDLER).ok().filter(|&idler| !multiplayer(m, idler))

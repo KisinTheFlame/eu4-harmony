@@ -148,7 +148,7 @@ pub(super) fn present(m: &Memory, idler: usize, root: PublicationRoot, kind: &Wr
         WritebackKind::MissionCancelPrompt(p) => Prompt::Mission(p.clone()),
         WritebackKind::AutoTransportPrompt { prompt, .. } => Prompt::Transport(prompt.clone()),
         WritebackKind::HideMissionStatusPanel(kind) => {
-            crate::drawing::sim_loop::hide_mission_window(m, idler, *kind);
+            hide_mission_window(m, idler, *kind);
             return Ok(());
         }
         _ => return Ok(()),
@@ -173,9 +173,26 @@ pub(super) fn present(m: &Memory, idler: usize, root: PublicationRoot, kind: &Wr
     })
 }
 
+fn hide_mission_window(m: &Memory, idler: usize, kind: ArmyMissionKind) -> Option<()> {
+    let offset = match kind {
+        ArmyMissionKind::RebelHunt => 0x228,
+        ArmyMissionKind::CarpetSiege => 0x230,
+        ArmyMissionKind::Drilling => return None,
+    };
+    let ptr = |addr| m.ptr(addr).ok().filter(|&p| p != 0);
+    let panel = ptr(idler + 0x5ba0)?;
+    let window = ptr(ptr(panel + offset)? + 8)?;
+    if m.u8(window + 0xf5).ok()? != 0 {
+        let receiver = window + 0x30;
+        m.call(m.vslot(receiver, 0x90).ok()?, &[receiver]).ok()?;
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drawing::publication::{SimulationCompletion, SimulationWork};
     const ACTOR: Tag = Tag(0x0100_0001_0041_5246);
     const ARMY: MapUnitId = MapUnitId { kind: MapUnitKind::Army, id: 7 };
     const FLEET: MapUnitId = MapUnitId { kind: MapUnitKind::Navy, id: 9 };

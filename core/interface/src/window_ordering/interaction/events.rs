@@ -559,9 +559,7 @@ fn native_time_key_leaves_a_full_queue_event_unmarked_and_retries_before_the_nex
     let next = Object::new(0x58);
     native_time_key(m, idler, first.at(), TimeControl::Toggle);
     assert_eq!(m.u16(first.at() + HANDLED).unwrap(), 0);
-    let dispatch = bus.receive_simulation().unwrap();
-    let panels::SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
-    bus.complete_simulation(dispatch.token, panels::SimulationCompletion { build: batch.build, ..Default::default() });
+    bus.test_take_inputs();
     let before = bus.metrics().pending_ordered_inputs;
     native_time_key(m, idler, next.at(), TimeControl::Toggle);
     assert_eq!(m.u16(next.at() + HANDLED).unwrap(), u16::MAX);

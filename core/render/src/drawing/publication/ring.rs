@@ -1,5 +1,4 @@
-//! Three-slot immutable publication ring, and hover
-//! root pinning.
+//! Three-slot immutable publication ring and hover root pinning.
 //!
 //! At any moment the ring keeps at most:
 //! - one `in_use` publication pinned for the GUI thread's active pass,
@@ -115,7 +114,7 @@ impl PhysicalSlot {
 /// The executor tracks the checked-out `(SlotIndex, BindingEpoch, PublicationSeq)` on the
 /// active task so even if the caller drops `CheckedOutBuild` without returning
 /// it in `SimulationCompletion`, the `Building` slot is rolled back cleanly.
-pub struct CheckedOutBuild {
+pub(in crate::drawing) struct CheckedOutBuild {
     pub(crate) slot: SlotIndex,
     pub(crate) epoch: BindingEpoch,
     pub(crate) sequence: PublicationSeq,
@@ -145,7 +144,7 @@ pub(crate) struct AcquiredSlot {
 }
 
 /// Three-slot publication ring state protected by the executor's mailbox lock.
-pub(crate) struct PublicationRing {
+pub(in crate::drawing) struct PublicationRing {
     slots: [PhysicalSlot; MAX_PUBLICATION_SLOTS],
     epoch: BindingEpoch,
     next_sequence: PublicationSeq,
@@ -323,6 +322,7 @@ impl PublicationRing {
     }
 
     /// Returns a checked-out build buffer without publishing (on cancellation or capacity error).
+    #[cfg(any(test, feature = "testing"))]
     pub fn cancel_build(&mut self, checked_out: CheckedOutBuild) {
         let idx = checked_out.slot.0;
         if self.slots[idx].matches_build(checked_out.epoch, checked_out.sequence) {

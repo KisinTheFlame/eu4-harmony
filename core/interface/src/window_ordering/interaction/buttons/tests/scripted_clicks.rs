@@ -91,23 +91,15 @@ pub(super) fn project(m: &Memory, host: &Object, scope: ScriptedHostScope, key: 
     let refresh = || entry(REFRESH).call(m, [host.at(), scope.from.0 as usize, scope.target_country.0 as usize, usize::MAX]).unwrap();
     refresh();
     assert_eq!(bus.metrics().tracked_demands, 1);
-    let task = bus.receive_simulation().unwrap();
-    let panels::SimulationWork::PureDemand(mut demand) = task.work else { panic!("expected a scripted window demand") };
-    let query = &demand.queries[0];
     let tree = panels::ScriptedWindowTreeEval { buttons: vec![panels::NamedButtonEval { name: key.into(), eval }], ..Default::default() };
-    demand.build.builder().insert_demand(query.clone(), panels::ResolvedDemand::CustomGuiWindow(tree)).unwrap();
-    bus.complete_simulation(task.token, panels::SimulationCompletion { build: Some(demand.build), ..Default::default() });
+    bus.test_resolve_demand(panels::ResolvedDemand::CustomGuiWindow(tree));
     refresh();
 }
 
 pub(super) fn assert_one_click(scope: ScriptedHostScope, key: &str) {
     let bus = world_executor();
     assert_eq!(bus.metrics().pending_ordered_inputs, 1);
-    let task = bus.receive_simulation().unwrap();
-    let panels::SimulationWork::OrderedInputs(batch) = task.work else { panic!("expected an ordered input") };
-    let item = &batch.inputs[0];
-    let report = panels::OrderedInputReport::CommandPosted { ticket: item.ticket, postponements: 0, settled: Some(panels::TicketOutcome::Executed) };
-    bus.complete_simulation(task.token, panels::SimulationCompletion { input_reports: vec![report], ..Default::default() });
+    let item = &bus.test_post_command();
     let panels::InputPayload::Command { binding, command } = &item.payload else { panic!("expected a command") };
     assert!(!binding.is_none());
     assert_eq!(*command, panels::OrderedCommand::CustomButton(scope.click_payload(key)));
@@ -262,11 +254,7 @@ fn war_taxes_listener_checks_the_display_and_only_admits_the_bound_transition_on
     click();
     assert_eq!(panels::war_taxes_projection_replacements(), before + 1);
     assert_eq!(bus.metrics().pending_ordered_inputs, 1);
-    let task = bus.receive_simulation().unwrap();
-    let panels::SimulationWork::OrderedInputs(batch) = task.work else { panic!("expected war taxes") };
-    let item = &batch.inputs[0];
-    let report = panels::OrderedInputReport::CommandPosted { ticket: item.ticket, postponements: 0, settled: Some(panels::TicketOutcome::Executed) };
-    bus.complete_simulation(task.token, panels::SimulationCompletion { input_reports: vec![report], ..Default::default() });
+    let item = &bus.test_post_command();
     assert!(matches!(item.payload, panels::InputPayload::Command {
         command: panels::OrderedCommand::WarTaxes {actor, expected_raised:false, target_raised:true}, binding
     } if actor==FRA && !binding.is_none()));

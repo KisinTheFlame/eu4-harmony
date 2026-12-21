@@ -14,7 +14,7 @@ mod events;
 mod identity;
 mod input;
 pub mod queues;
-pub mod ring;
+pub(in crate::drawing) mod ring;
 mod snapshot;
 pub mod units;
 pub use units::*;
@@ -41,7 +41,8 @@ pub use eu4_harmony_core_world::{
     CapacityError, ScriptedNameError,
 };
 pub use queues::{DispatchedInput, EventBatch};
-pub use ring::{CheckedOutBuild, PublicationLease, MAX_PUBLICATION_SLOTS};
+pub(in crate::drawing) use ring::CheckedOutBuild;
+pub use ring::{PublicationLease, MAX_PUBLICATION_SLOTS};
 
 pub use demand::*;
 pub use events::*;
@@ -49,9 +50,11 @@ pub use identity::*;
 pub use input::*;
 pub use snapshot::*;
 
-pub use super::world::{
-    BusMetrics, CommandsTask, Executor, ExplicitAccess, NormalLease, OrderedBatchTask, OrderedInputReport, PostedTicketUpdate, PublishError, PureDemandTask,
-    Session, SimulationCompletion, SimulationDispatch, SimulationWork, TaskToken, TimeStepTask,
+#[cfg(any(test, feature = "testing"))]
+pub use super::world::PublishError;
+pub use super::world::{BusMetrics, Executor};
+pub(in crate::drawing) use super::world::{
+    CommandsTask, OrderedBatchTask, OrderedInputReport, PostedTicketUpdate, PureDemandTask, Session, SimulationCompletion, SimulationWork, TimeStepTask,
 };
 
 /// Returns the process-wide simulation and publication [`Executor`].

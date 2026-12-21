@@ -43,29 +43,6 @@ pub struct DispatchedInput {
     pub display_obsolete: bool,
 }
 
-impl DispatchedInput {
-    /// Additional in-flight event slots needed during batch execution beyond
-    /// the ticket's already-reserved terminal `Settled` receipt slot.
-    pub const fn batch_extra_event_slots(&self) -> usize {
-        match &self.payload {
-            // 1 `Posted` receipt slot (terminal `Settled` slot is already held by the ticket).
-            // A confirmation can post cancellations AND ask about transport.
-            InputPayload::Command { command: OrderedCommand::ConfirmMissionCancelMove(_), .. } => MAX_EXTRA_EVENTS_PER_INPUT,
-            InputPayload::Command { .. } => 1,
-            // 1 `HoverResolved` event slot when display is still active.
-            InputPayload::HoverScript(_) => {
-                if self.display_obsolete {
-                    0
-                } else {
-                    1
-                }
-            }
-            // Only the already-reserved terminal `Settled` receipt slot is needed.
-            InputPayload::EconomyPreview(_) | InputPayload::Pause(_) => 0,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct QueuedInput {
     admission_order: u64,

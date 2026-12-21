@@ -323,9 +323,7 @@ fn native_decision_shortcuts_use_the_same_credential_and_a_rebuilt_row_cancels_r
     )
     .unwrap());
     while bus.metrics().pending_ordered_inputs != 0 {
-        let d = bus.receive_simulation().unwrap();
-        let panels::SimulationWork::OrderedInputs(task) = d.work else { panic!() };
-        bus.complete_simulation(d.token, panels::SimulationCompletion { build: task.build, ..Default::default() });
+        bus.test_take_inputs();
         bus.take_events().acknowledge();
     }
     assert!(dispatch_with(
@@ -389,19 +387,14 @@ fn full_release_restores_the_picture_and_retries_only_the_original_decision() {
         let serial = DEFERRED_BUTTON_RELEASES.with_borrow(|q| q.front().unwrap().serial.unwrap());
         let _replacement = rebound.then(bind);
         while bus.metrics().pending_ordered_inputs != 0 {
-            let d = bus.receive_simulation().unwrap();
-            let panels::SimulationWork::OrderedInputs(task) = d.work else { panic!() };
-            bus.complete_simulation(d.token, panels::SimulationCompletion { build: task.build, ..Default::default() });
+            bus.test_take_inputs();
             bus.take_events().acknowledge();
         }
         retry(m, 0, &scene).unwrap();
         assert!(!pending());
         assert_eq!(bus.metrics().pending_ordered_inputs, usize::from(!rebound));
         if !rebound {
-            let d = bus.receive_simulation().unwrap();
-            let panels::SimulationWork::OrderedInputs(task) = d.work else { panic!() };
-            assert_eq!(task.inputs[0].serial, serial);
-            bus.complete_simulation(d.token, panels::SimulationCompletion { build: task.build, ..Default::default() });
+            assert_eq!(bus.test_take_inputs()[0].serial, serial);
         }
     }
 }

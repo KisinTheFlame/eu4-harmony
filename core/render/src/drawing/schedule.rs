@@ -1,4 +1,5 @@
 //! Only a completed session batch replaces a normal frame session call.
+mod native;
 use super::deferred::Replay;
 use super::interaction::{Drag, Progress, Remaining};
 use super::pacing::{DeadlineWake, FrameRateConfig, InputPacingPolicy, MsgWakeMode, PaceOutcome, WaitPlan};

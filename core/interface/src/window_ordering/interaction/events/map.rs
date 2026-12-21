@@ -588,7 +588,7 @@ mod tests {
         assert!(!press());
         assert!(opened(m, menu.at()).unwrap());
         menu.set(GuiWindow::OPEN, &[0]);
-        let _normal = bus.acquire_normal();
+        let _normal = bus.test_native_frame();
         assert!(bus.main_owns());
         assert!(press());
         assert!(opened(m, menu.at()).unwrap());

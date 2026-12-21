@@ -1,9 +1,9 @@
 //! Resolve native pointers only at construction. Bind each dialog to its
 //! own captured orders until the native function object is destroyed.
 use super::*;
-use commands::movement::{self, MAX_GROUP, MAX_UNITS};
 use eu4_harmony_core_native::hooks::Call;
 use eu4_harmony_core_native::{containers, objects::Unit, replace_hook};
+use native_commands::movement::{self, MAX_GROUP, MAX_UNITS};
 use std::collections::BTreeMap;
 
 pub(super) fn points() -> Vec<Point> {
@@ -223,7 +223,7 @@ pub(super) fn execute_confirmation(
     let refused = RefusedBeforePost { ticket, outcome: TicketOutcome::Rejected };
     let Some(ctx) = ctx else { return refused };
     let Some(orders) = resolve(m, ctx, request) else { return refused };
-    if TRACKED_TICKETS.lock().unwrap().len() + orders.len() > commands::MAX_TRACKED_TICKETS {
+    if TRACKED_TICKETS.lock().unwrap().len() + orders.len() > native_commands::MAX_TRACKED_TICKETS {
         return refused;
     }
     let group = std::sync::Arc::new(Mutex::new(TicketOutcome::Executed));
@@ -269,33 +269,4 @@ pub(super) fn execute_confirmation(
         *group.lock().unwrap() = TicketOutcome::Rejected;
     }
     CommandPosted { ticket, postponements: 0, settled: None }
-}
-
-pub(super) fn queue_hide(panel: ArmyMissionKind) {
-    if panel == ArmyMissionKind::Drilling {
-        return;
-    }
-    let kind = WritebackKind::HideMissionStatusPanel(panel);
-    SIM_WRITEBACK_SINK.with_borrow_mut(|slot| {
-        let Some(sink) = slot.as_mut() else { return };
-        if sink.entries.len() < sink.limit && !sink.entries.iter().any(|entry| entry.kind == kind) {
-            sink.entries.push(SimulationWriteback { root: sink.root, kind });
-        }
-    });
-}
-
-pub(in crate::drawing) fn hide_mission_window(m: &Memory, idler: usize, kind: ArmyMissionKind) -> Option<()> {
-    let offset = match kind {
-        ArmyMissionKind::RebelHunt => 0x228,
-        ArmyMissionKind::CarpetSiege => 0x230,
-        ArmyMissionKind::Drilling => return None,
-    };
-    let ptr = |addr| m.ptr(addr).ok().filter(|&p| p != 0);
-    let panel = ptr(idler + 0x5ba0)?;
-    let window = ptr(ptr(panel + offset)? + 8)?;
-    if m.u8(window + 0xf5).ok()? != 0 {
-        let receiver = window + 0x30;
-        m.call(m.vslot(receiver, 0x90).ok()?, &[receiver]).ok()?;
-    }
-    Some(())
 }

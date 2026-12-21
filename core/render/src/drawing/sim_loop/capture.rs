@@ -84,7 +84,7 @@ impl Cultures {
         let key = match self.keys.entry(token) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(match token {
-                Some(id) => ContentKey::from_bytes(commands::culture_bytes(m, id).ok_or_else(|| "unknown culture".to_string())?)?,
+                Some(id) => ContentKey::from_bytes(native_commands::culture_bytes(m, id).ok_or_else(|| "unknown culture".to_string())?)?,
                 None => ContentKey::default(),
             }),
         };

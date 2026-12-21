@@ -1,10 +1,11 @@
 use super::*;
+use crate::drawing::publication::{OrderedInputReport, SimulationCompletion, SimulationWork};
 use crate::drawing::{SESSION_ACTIVE_A, SESSION_ACTIVE_B};
 use eu4_harmony_core_native::{
     objects::campaign::Tag,
     test_image::{Image, Object},
 };
-use panels::{GuiPassGuard, OrderedInputReport, PauseSnapshot, Revision, SessionId, SimulationCompletion, SimulationWork, TicketOutcome, Viewer};
+use panels::{GuiPassGuard, PauseSnapshot, Revision, SessionId, TicketOutcome, Viewer};
 
 pub(super) const PLAYER: Tag = Tag(0x0100_0001_0041_5246);
 
@@ -181,13 +182,13 @@ fn time_shortcuts_pass_through_before_install_and_are_consumed_after_revocation(
     let dropped = || {
         assert!(panels::uses_ordered_inputs());
         assert!(panels::ordered_root().is_none());
-        assert!(panels::ordered_time_input());
+        assert!(panels::uses_ordered_inputs());
         for control in [TimeControl::Toggle, TimeControl::Faster, TimeControl::Slower] {
             assert!(control.shortcut(image.memory(), IdlerId::from_addr(idler.at())));
         }
         assert_eq!(bus.metrics().pending_ordered_inputs, 0);
     };
-    assert!(!panels::ordered_time_input());
+    assert!(!panels::uses_ordered_inputs());
     assert!(!TimeControl::Toggle.shortcut(image.memory(), IdlerId::from_addr(idler.at())));
     publish(PublishedTime::default());
     let _pass = GuiPassGuard::enter(image.memory(), None);
