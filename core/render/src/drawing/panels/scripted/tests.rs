@@ -800,11 +800,7 @@ fn demand_rebinds_across_scope_and_context_and_only_a_matching_lease_projects() 
     assert_eq!(bound.click, Some(payload.clone()));
     let order = receiver_order(&m, element, None).unwrap().unwrap();
     let stamp = bus.capture_press(bound.lifetime);
-    with_admitted_dispatch_action(element, order, stamp, || {
-        let pending = take_admitted_dispatch_action(element).unwrap().unwrap();
-        pending.action.enqueue_with_press(pending.stamp).unwrap();
-        assert!(matches!(take_admitted_dispatch_action(element), Some(None)));
-    });
+    order.enqueue_with_press(stamp).unwrap();
     assert_eq!(scripted_window_replacements(), before + 2);
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!("expected ordered input") };

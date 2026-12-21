@@ -1,7 +1,11 @@
 //! Read economy controls at native pricing points and project war taxes
 //! from the same publication as the rest of the GUI pass.
 use super::{
-    active_war_taxes_snapshot, is_reconciling_l1_navigation, pass, sliders, submit_preview, widgets::WidgetPass, GuiPassGuard, HostWindowId, END, FIRST, ROOT,
+    active_war_taxes_snapshot, is_reconciling_l1_navigation, pass,
+    scene::bindings::{self, DisplayedAction},
+    sliders, submit_preview,
+    widgets::WidgetPass,
+    DisplayedObjectId, GuiPassGuard, HostWindowId, END, FIRST, ROOT,
 };
 use crate::drawing::{
     actions,
@@ -12,7 +16,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{gui::classes, Country, GuiElement, GuiWindow},
+    objects::{gui::classes, Country, GuiButton, GuiElement, GuiWindow},
     points::{GameFunction, Point},
     speed_up,
 };
@@ -159,11 +163,17 @@ pub(super) fn project(m: &Memory, page: usize, root: usize, snapshot: &WarTaxesS
     if speed_up::game_path(&SPEED_UP) || root == 0 || live_root(m, page)? != root {
         return Ok(());
     }
+    let host = HostWindowId::from_addr(root);
+    bindings::retire(host);
     let generation = actions::generation();
     let valid = || actions::generation() == generation && live_root(m, page) == Ok(root);
     let widgets = WidgetPass::new(m, &valid);
-    let Some(button) = widgets.button(root, c"raise_wartaxes")? else { return Ok(()) };
+    let Some(button) = widgets.button(root, c"raise_wartaxes")? else {
+        actions::war_host_destroyed(host);
+        return Ok(());
+    };
     if m.ptr(button.0)? != m.at(classes::BUTTON) || m.u8(button.0 + GuiElement::DEAD)? != 0 {
+        actions::war_host_destroyed(host);
         return Ok(());
     }
     let inverse = u8::from(!snapshot.raised);
@@ -175,9 +185,27 @@ pub(super) fn project(m: &Memory, page: usize, root: usize, snapshot: &WarTaxesS
     if widgets.changed.get() {
         staged::bump_gui_reuse_epoch();
     }
-    actions::war_binding(HostWindowId::from_addr(root), snapshot);
+    let lifetime = actions::war_binding(host, DisplayedObjectId::from_addr(button.0), snapshot);
+    if let Some(sender) = super::with_active_lease(|lease| lease.root().viewer.sender_tag()) {
+        let binding = actions::CurrentBinding {
+            command: if snapshot.eligible { actions::Command::Ready(actions::war_taxes_order(snapshot, lifetime)) } else { actions::Command::Stale },
+            host,
+            lifetime,
+            scope: actions::BindingScope::Actor { actor: snapshot.actor, sender },
+            intended: actions::IntendedChange::ToggleWarTaxes { raise: !snapshot.raised },
+        };
+        bindings::publish(host, [DisplayedAction { binding, button: DisplayedObjectId::from_addr(button.0), live: live_war_button }]);
+    }
     record_war_taxes_replacement();
     Ok(())
+}
+
+fn live_war_button(m: &Memory, host: HostWindowId, owner: DisplayedObjectId) -> Result<bool> {
+    let button = owner.addr();
+    Ok(super::find_button_direct(m, host.addr(), c"raise_wartaxes")? == button
+        && m.ptr(button)? == m.at(classes::BUTTON)
+        && m.u8(button + GuiElement::DEAD)? == 0
+        && active_war_taxes_snapshot().is_some_and(|s| m.i32(button + GuiButton::FRAME) == Ok(s.frame.raw())))
 }
 
 mid_hook! {

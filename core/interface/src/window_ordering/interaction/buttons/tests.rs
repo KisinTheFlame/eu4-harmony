@@ -290,7 +290,7 @@ fn native_decision_shortcuts_use_the_same_credential_and_a_rebuilt_row_cancels_r
     let bus = world_executor();
     bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
     let first = panels::test_decision_binding(HostWindowId::from_addr(15), DisplayedObjectId::from_addr(owner));
-    let Dispatch::Choice(press) = native_handler(m, owner, key.at()).unwrap() else { panic!() };
+    let Dispatch::Receiver(press) = native_handler(m, owner, key.at()).unwrap() else { panic!() };
     assert!(press.still_bound(m).unwrap());
     let resolve = |owner| Ok(Action::resolve(0, owner));
     assert!(dispatch_with(m, &scene, Input::Press, resolve, || Ok(()), |_| unreachable!()).unwrap());

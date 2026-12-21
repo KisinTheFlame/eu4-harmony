@@ -27,8 +27,8 @@ use eu4_harmony_core_native::{
 };
 const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
 use eu4_harmony_core_render::drawing::{
-    interaction::{input_lifetime, Action, ApplyOutcome, BoundAction},
-    panels::{self, DisplayedObjectId, GuiPassGuard, PressCredential, PressStamp},
+    interaction::{input_lifetime, Action, ApplyOutcome},
+    panels::{self, DisplayedObjectId, GuiPassGuard, PressCredential},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -292,18 +292,10 @@ eu4_harmony_core_native::replace_hook! {
         match native_handler(&m, ctx.rcx, ctx.rdx) {
             Ok(Dispatch::Pass) => Replace::Original,
             Ok(Dispatch::Reject) => Replace::Return,
-            Ok(Dispatch::Scripted(order, stamp)) => {
-                panels::scripted::with_admitted_dispatch_action(DisplayedObjectId::from_addr(ctx.rcx), order, stamp, original);
-                Replace::Return
-            }
-            Ok(Dispatch::Choice(press)) => {
-                if let Some(order)=press.action.choice_order(){
-                    panels::with_admitted_choice(order.clone(),press.credential,original);
+            Ok(Dispatch::Receiver(press)) => {
+                if let Some(order)=press.action.receiver_order(){
+                    panels::with_admitted_receiver(order.clone(),press.credential,original);
                 }
-                Replace::Return
-            }
-            Ok(Dispatch::WarTaxes(order, stamp)) => {
-                panels::with_admitted_war_taxes(order, stamp, original);
                 Replace::Return
             }
             Err(error) => {
@@ -317,9 +309,7 @@ eu4_harmony_core_native::replace_hook! {
 enum Dispatch {
     Pass,
     Reject,
-    Scripted(BoundAction, Option<PressStamp>),
-    Choice(Box<Press>),
-    WarTaxes(BoundAction, Option<PressStamp>),
+    Receiver(Box<Press>),
 }
 
 #[cfg(test)]
@@ -361,11 +351,7 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
     // Native input can restore the old binding after the release has
     // already been reserved for a different row. Require both edges.
     let direct = if !missing && held.is_none() && reserved.is_none() && (down || activates) {
-        let action = if war_taxes {
-            Action::native_war_taxes(m, object)?
-        } else {
-            Action::resolve(0, owner).filter(|a| a.scripted_order().is_some() || a.choice_order().is_some())
-        };
+        let action = if war_taxes { Action::native_war_taxes(m, object)? } else { Action::resolve(0, owner).filter(|a| a.receiver_order().is_some()) };
         action.map(|action| Press::capture(m, owner, action)).transpose()?
     } else {
         None
@@ -384,14 +370,8 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
     };
     if matches!(valid, Ok(true)) {
         if let Some(press) = pressed.filter(|_| activates) {
-            if press.action.choice_order().is_some() {
-                return Ok(Dispatch::Choice(Box::new(press.clone())));
-            }
-            if let Some(order) = press.action.war_taxes_order() {
-                return Ok(Dispatch::WarTaxes(order.clone(), press.credential.press_stamp));
-            }
-            if let Some(order) = press.action.scripted_order() {
-                return Ok(Dispatch::Scripted(order.clone(), press.credential.press_stamp));
+            if press.action.receiver_order().is_some() {
+                return Ok(Dispatch::Receiver(Box::new(press.clone())));
             }
         }
         if let Some(press) = direct.filter(|_| down) {

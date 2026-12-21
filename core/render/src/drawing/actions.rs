@@ -29,7 +29,7 @@ use queue::Target;
 pub(super) use queue::{custom_button_order, generation, posted, replay, settled, war_taxes_order};
 pub use queue::{war_taxes, BoundAction, Refusal, Status, Ticket};
 use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
-pub use taxes::{active_war_taxes_snapshot, play_war_taxes_sound_once, with_admitted_war_taxes, BUTTON_DISABLED};
+pub use taxes::{active_war_taxes_snapshot, play_war_taxes_sound_once, BUTTON_DISABLED};
 pub(super) use taxes::{war_binding, war_host_destroyed};
 
 const TEXT_LIMIT: u64 = 64 * 1024;
@@ -278,7 +278,7 @@ impl Action {
     pub fn native_war_taxes(m: &Memory, owner: DisplayedObjectId) -> Result<Option<Self>> {
         let Some(host) = panels::economy_war_taxes_button(m, owner)? else { return Ok(None) };
         let Some(snapshot) = active_war_taxes_snapshot().filter(|s| s.eligible && s.actor.normal()) else { return Ok(None) };
-        let mut action = Self::from(war_taxes_order(&snapshot, war_binding(host, &snapshot)));
+        let mut action = Self::from(war_taxes_order(&snapshot, war_binding(host, owner, &snapshot)));
         action.host = host;
         Ok(Some(action))
     }
@@ -288,23 +288,9 @@ impl Action {
     }
 
     /// Keep the press-time order across earlier receivers in the same native signal.
-    pub fn scripted_order(&self) -> Option<&BoundAction> {
+    pub fn receiver_order(&self) -> Option<&BoundAction> {
         match &self.value {
-            Command::Ready(order) if order.custom_button_command().is_some() => Some(order),
-            _ => None,
-        }
-    }
-
-    pub fn choice_order(&self) -> Option<&BoundAction> {
-        match &self.value {
-            Command::Ready(order) if order.target.binding().is_some() => Some(order),
-            _ => None,
-        }
-    }
-
-    pub fn war_taxes_order(&self) -> Option<&BoundAction> {
-        match &self.value {
-            Command::Ready(order) if order.is_war_taxes() => Some(order),
+            Command::Ready(order) if !matches!(order.target, Target::Native(_)) => Some(order),
             _ => None,
         }
     }
@@ -494,40 +480,40 @@ pub fn test_decision_binding(row: HostWindowId, owner: DisplayedObjectId) -> imp
     Receiver::publish(owner, order)
 }
 
-struct Admission {
-    order: BoundAction,
-    credential: PressCredential,
+pub(super) struct Admission {
+    pub(super) order: BoundAction,
+    pub(super) credential: PressCredential,
 }
 
-enum Signal {
+pub(super) enum ReceiverState {
     Standalone,
     Admitted(Box<Admission>),
     Consumed,
 }
 
 thread_local! {
-    static ADMITTED:RefCell<Signal>=const{RefCell::new(Signal::Standalone)};
+    static ADMITTED:RefCell<ReceiverState>=const{RefCell::new(ReceiverState::Standalone)};
 }
 
 /// Keep the press visible for the entire native signal, even if an
 /// earlier receiver destroys the row or rebuilds the options.
-pub fn with_admitted_choice<R>(order: BoundAction, credential: PressCredential, run: impl FnOnce() -> R) -> R {
-    struct Restore(Signal);
+pub fn with_admitted_receiver<R>(order: BoundAction, credential: PressCredential, run: impl FnOnce() -> R) -> R {
+    struct Restore(ReceiverState);
     impl Drop for Restore {
         fn drop(&mut self) {
-            ADMITTED.replace(std::mem::replace(&mut self.0, Signal::Standalone));
+            ADMITTED.replace(std::mem::replace(&mut self.0, ReceiverState::Standalone));
         }
     }
-    let _restore = Restore(ADMITTED.replace(Signal::Admitted(Box::new(Admission { order, credential }))));
+    let _restore = Restore(ADMITTED.replace(ReceiverState::Admitted(Box::new(Admission { order, credential }))));
     run()
 }
 
 // Consume repeated or mismatched receiver invocations without looking up a new binding.
-fn admitted_signal(host: HostWindowId, matches: impl FnOnce(&BoundAction, &PressCredential) -> bool) -> Signal {
+pub(super) fn admitted_signal(matches: impl FnOnce(&BoundAction, &PressCredential) -> bool) -> ReceiverState {
     ADMITTED.with_borrow_mut(|slot| match slot {
-        Signal::Standalone => Signal::Standalone,
-        Signal::Admitted(a) if a.credential.host == host && matches(&a.order, &a.credential) => std::mem::replace(slot, Signal::Consumed),
-        _ => Signal::Consumed,
+        ReceiverState::Standalone => ReceiverState::Standalone,
+        ReceiverState::Admitted(a) if matches(&a.order, &a.credential) => std::mem::replace(slot, ReceiverState::Consumed),
+        _ => ReceiverState::Consumed,
     })
 }
 
@@ -537,17 +523,18 @@ fn choice(host: HostWindowId, button: Option<DisplayedObjectId>, lookup: impl Fn
     if !panels::ordered_mode() {
         return false;
     }
-    let admitted = admitted_signal(host, |order, credential| {
-        button.is_none_or(|owner| owner == credential.object)
+    let admitted = admitted_signal(|order, credential| {
+        credential.host == host
+            && button.is_none_or(|owner| owner == credential.object)
             && matches!((&order.target, button), (Target::Decision { .. }, None) | (Target::EventOption { .. }, Some(_)))
     });
     let ready = || panels::on_gui_thread() && panels::ordered_root().is_some();
     let Admission { order, credential } = match admitted {
-        Signal::Consumed => return true,
-        Signal::Admitted(press) if ready() => *press,
-        Signal::Admitted(_) => return true,
+        ReceiverState::Consumed => return true,
+        ReceiverState::Admitted(press) if ready() => *press,
+        ReceiverState::Admitted(_) => return true,
         // Only DISPATCH can attest to the binding at press time.
-        Signal::Standalone => return lookup().is_some(),
+        ReceiverState::Standalone => return lookup().is_some(),
     };
     let m = hooked_memory();
     if published(credential.object).as_ref() == Some(&order)
@@ -565,4 +552,32 @@ fn take_decision(row: HostWindowId) -> bool {
 }
 fn answer(window: HostWindowId, button: DisplayedObjectId) -> bool {
     choice(window, Some(button), || event::lookup(window, button))
+}
+
+#[test]
+fn nested_receivers_restore_the_outer_press_and_consume_each_once() {
+    let order = war_taxes(Tag(1), false);
+    let credential = PressCredential {
+        object: DisplayedObjectId::from_addr(7),
+        host: HostWindowId::from_addr(8),
+        lifetime: BindingLifetime::NONE,
+        scope: BindingScope::Actor { actor: Tag(1), sender: Tag(1) },
+        intended: IntendedChange::ToggleWarTaxes { raise: true },
+        press_stamp: None,
+        fingerprint: None,
+    };
+    let take = |owner| admitted_signal(|_, c| c.object.addr() == owner);
+    assert!(matches!(take(7), ReceiverState::Standalone));
+    with_admitted_receiver(order.clone(), credential.clone(), || {
+        let mut nested = credential;
+        nested.object = DisplayedObjectId::from_addr(9);
+        with_admitted_receiver(order, nested, || {
+            assert!(matches!(take(7), ReceiverState::Consumed));
+            assert!(matches!(take(9), ReceiverState::Admitted(_)));
+            assert!(matches!(take(9), ReceiverState::Consumed));
+        });
+        assert!(matches!(take(7), ReceiverState::Admitted(_)));
+        assert!(matches!(take(7), ReceiverState::Consumed));
+    });
+    assert!(matches!(take(7), ReceiverState::Standalone));
 }

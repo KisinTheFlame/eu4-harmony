@@ -1,62 +1,69 @@
-//! Retain only GUI identities. Resolve the displayed state from this pass,
-//! including publications that arrived after the GUI scene was captured.
-use super::super::{find_button_direct, with_active_lease, HostWindowId, Roots, Selection};
-use crate::drawing::{
-    actions::{active_war_taxes_snapshot, war_binding, war_taxes_order, BindingScope, Command, CurrentBinding, IntendedChange},
-    SPEED_UP,
-};
+//! Page projections own the meaning of each button. The scene selects a
+//! host and accepts only bindings published for the active GUI pass.
+use super::super::{with_active_lease, DisplayedObjectId, HostWindowId, PublicationSeq, Roots, Selection};
+use crate::drawing::actions::CurrentBinding;
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{
-    memory::Memory,
-    objects::{gui::classes, GuiButton, GuiElement},
-    speed_up,
-};
+use eu4_harmony_core_native::memory::Memory;
+use std::{cell::RefCell, collections::BTreeMap};
 
-#[derive(Default, PartialEq, Eq)]
-pub(super) struct Bindings {
-    host: HostWindowId,
-    owner: usize,
+#[derive(Clone)]
+pub(in crate::drawing::panels) struct DisplayedAction {
+    pub binding: CurrentBinding,
+    pub button: DisplayedObjectId,
+    pub live: fn(&Memory, HostWindowId, DisplayedObjectId) -> Result<bool>,
 }
 
-pub(super) fn capture(m: &Memory, roots: &Roots) -> Result<Bindings> {
-    let root = roots.pages[0];
-    let owner = find_button_direct(m, root, c"raise_wartaxes")?;
-    Ok(Bindings { host: HostWindowId::from_addr(root), owner })
+struct Page {
+    sequence: PublicationSeq,
+    buttons: BTreeMap<DisplayedObjectId, DisplayedAction>,
+}
+
+thread_local! {
+    static PAGES:RefCell<BTreeMap<HostWindowId,Page>>=const{RefCell::new(BTreeMap::new())};
+}
+
+pub(in crate::drawing::panels) fn retire(host: HostWindowId) {
+    PAGES.with_borrow_mut(|pages| pages.remove(&host));
+}
+
+pub(in crate::drawing::panels) fn reset() {
+    PAGES.take();
+}
+
+pub(in crate::drawing::panels) fn publish(host: HostWindowId, actions: impl IntoIterator<Item = DisplayedAction>) {
+    let Some(sequence) = with_active_lease(|lease| lease.sequence()) else { return };
+    let buttons = actions.into_iter().filter(|a| a.binding.host == host && !a.button.is_null()).map(|a| (a.button, a)).collect();
+    PAGES.with_borrow_mut(|pages| pages.insert(host, Page { sequence, buttons }));
+}
+
+fn displayed(root: usize, owner: usize) -> Option<DisplayedAction> {
+    let sequence = with_active_lease(|lease| lease.sequence())?;
+    PAGES.with_borrow(|pages| {
+        let page = pages.get(&HostWindowId::from_addr(root))?;
+        if page.sequence != sequence {
+            return None;
+        }
+        page.buttons.get(&DisplayedObjectId::from_addr(owner)).cloned()
+    })
+}
+
+pub(super) fn entry(root: usize, owner: usize) -> Option<CurrentBinding> {
+    Some(displayed(root, owner)?.binding)
 }
 
 pub(in crate::drawing::panels) fn live_entry(m: &Memory, roots: &Roots, selected: Selection, owner: usize) -> Result<Option<CurrentBinding>> {
-    if selected.selected() != Some(0) {
+    let Some(index) = selected.selected() else { return Ok(None) };
+    let root = roots.pages[index];
+    let Some(action) = displayed(root, owner) else { return Ok(None) };
+    if !(action.live)(m, action.binding.host, action.button)? || entry(root, owner).as_ref() != Some(&action.binding) {
         return Ok(None);
     }
-    let bindings = capture(m, roots)?;
-    let Some(entry) = bindings.entry(0, owner) else { return Ok(None) };
-    if m.ptr(owner)? != m.at(classes::BUTTON)
-        || m.u8(owner + GuiElement::DEAD)? != 0
-        || active_war_taxes_snapshot().is_none_or(|s| s.frame.raw() != m.i32(owner + GuiButton::FRAME).unwrap_or_default())
-    {
-        return Ok(None);
-    }
-    Ok(Some(entry))
+    Ok(Some(action.binding))
 }
 
-impl Bindings {
-    pub(super) fn unchanged(&self, m: &Memory, roots: &Roots) -> bool {
-        capture(m, roots).is_ok_and(|fresh| fresh == *self)
-    }
-
-    pub(super) fn entry(&self, page: usize, owner: usize) -> Option<CurrentBinding> {
-        if page != 0 || owner == 0 || owner != self.owner || speed_up::game_path(&SPEED_UP) {
-            return None;
-        }
-        let snap = active_war_taxes_snapshot()?;
-        let lifetime = war_binding(self.host, &snap);
-        let sender = with_active_lease(|lease| lease.root().viewer.sender_tag())?;
-        Some(CurrentBinding {
-            command: if snap.eligible { Command::Ready(war_taxes_order(&snap, lifetime)) } else { Command::Stale },
-            host: self.host,
-            lifetime,
-            scope: BindingScope::Actor { actor: snap.actor, sender },
-            intended: IntendedChange::ToggleWarTaxes { raise: !snap.raised },
-        })
-    }
+pub(super) fn unchanged(m: &Memory, roots: &Roots) -> bool {
+    let Some(index) = roots.selected else { return true };
+    let host = HostWindowId::from_addr(roots.pages[index]);
+    let actions = PAGES.with_borrow(|pages| pages.get(&host).map(|page| page.buttons.values().cloned().collect::<Vec<_>>()));
+    actions.is_none_or(|items| items.iter().all(|a| (a.live)(m, host, a.button) == Ok(true)))
 }

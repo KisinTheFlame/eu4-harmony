@@ -2,7 +2,7 @@
 //! outputs (derived transforms, clips and lists) are shared with input.
 //! In particular, a simulation query of a page's open state or slide state
 //! must never observe the main thread's pending choice.
-mod bindings;
+pub(super) mod bindings;
 mod children;
 #[cfg(test)]
 pub(super) use children::VISIT;
@@ -169,7 +169,6 @@ struct Gate {
 pub(super) struct Scene {
     layout: Arc<Layout>,
     choice: Mutex<Option<Choice>>,
-    bindings: bindings::Bindings,
 }
 
 pub(super) fn capture(m: &Memory, roots: &Roots, ready: &[bool; TABS.len()]) -> Result<Scene> {
@@ -191,7 +190,7 @@ pub(super) fn capture(m: &Memory, roots: &Roots, ready: &[bool; TABS.len()]) -> 
             *sprite = m.ptr(button + BUTTON)?;
         }
     }
-    let bindings = bindings::capture(m, roots)?;
+
     layout.children.navigation(m, common.root)?;
     for (index, page) in layout.pages.iter().enumerate() {
         if ready[index] {
@@ -199,7 +198,7 @@ pub(super) fn capture(m: &Memory, roots: &Roots, ready: &[bool; TABS.len()]) -> 
         }
     }
 
-    Ok(Scene { layout: Arc::new(layout), choice: Mutex::new(None), bindings })
+    Ok(Scene { layout: Arc::new(layout), choice: Mutex::new(None) })
 }
 
 #[derive(Clone, Copy)]
@@ -221,10 +220,10 @@ impl Scene {
     }
 
     pub(super) fn entry(&self, page: usize, owner: usize) -> Option<CurrentBinding> {
-        self.bindings.entry(page, owner)
+        bindings::entry(self.layout.pages.get(page)?.root, owner)
     }
     pub(super) fn unchanged(&self, m: &Memory, roots: &Roots) -> bool {
-        self.bindings.unchanged(m, roots)
+        bindings::unchanged(m, roots)
     }
 
     pub(super) fn show(&self, m: &Memory, target: Option<usize>) -> Result<()> {

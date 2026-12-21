@@ -18,7 +18,7 @@ use eu4_harmony_core_native::{
     points::{GameFunction, Point},
 };
 
-use std::{cell::RefCell, sync::Mutex};
+use std::sync::Mutex;
 
 const TOGGLE: usize = 0xec1560;
 pub const BUTTON_DISABLED: usize = GuiButton::TRANSPARENT;
@@ -37,6 +37,7 @@ pub fn active_war_taxes_snapshot() -> Option<WarTaxesSnapshot> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Display {
+    button: panels::DisplayedObjectId,
     host: HostWindowId,
     session: SessionId,
     incarnation: WorldIncarnation,
@@ -49,9 +50,10 @@ struct Display {
 // the same transition keeps the same lifetime. Returning from B to A does not.
 static DISPLAY: Mutex<Option<(Display, BindingLifetime)>> = Mutex::new(None);
 
-pub(in crate::drawing) fn war_binding(host: HostWindowId, snap: &WarTaxesSnapshot) -> BindingLifetime {
+pub(in crate::drawing) fn war_binding(host: HostWindowId, button: panels::DisplayedObjectId, snap: &WarTaxesSnapshot) -> BindingLifetime {
     let Some(root) = panels::with_active_lease(|lease| lease.root()) else { return BindingLifetime::NONE };
-    let key = Display { host, session: root.session, incarnation: root.incarnation, viewer: root.viewer_serial, actor: snap.actor, raised: snap.raised };
+    let key =
+        Display { host, button, session: root.session, incarnation: root.incarnation, viewer: root.viewer_serial, actor: snap.actor, raised: snap.raised };
     let mut display = DISPLAY.lock().unwrap();
     if let Some((prior, lifetime)) = *display {
         if prior == key {
@@ -77,29 +79,6 @@ pub(super) fn reset() {
     if let Some((_, lifetime)) = DISPLAY.lock().unwrap().take() {
         world_executor().invalidate_binding(lifetime);
     }
-    ADMITTED.take();
-}
-
-struct Admission {
-    order: BoundAction,
-    stamp: Option<PressStamp>,
-    consumed: bool,
-}
-thread_local! {
-    static ADMITTED:RefCell<Option<Admission>>=const{RefCell::new(None)};
-}
-
-/// Keep a native button signal on the admitted target, including across
-/// receivers that change the selection before the economy receiver runs.
-pub fn with_admitted_war_taxes<R>(order: BoundAction, stamp: Option<PressStamp>, run: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Admission>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ADMITTED.replace(self.0.take());
-        }
-    }
-    let _restore = Restore(ADMITTED.replace(Some(Admission { order, stamp, consumed: false })));
-    run()
 }
 
 pub(super) fn submit(m: &Memory, order: &BoundAction, stamp: Option<PressStamp>, serial: panels::InputSerial) -> std::result::Result<(), super::Refusal> {
@@ -113,12 +92,13 @@ pub(super) fn submit(m: &Memory, order: &BoundAction, stamp: Option<PressStamp>,
 }
 
 fn toggle(m: &Memory, page: usize) -> Result<()> {
-    let admission = ADMITTED.with_borrow_mut(|slot| slot.as_mut().map(|a| (!std::mem::replace(&mut a.consumed, true)).then(|| (a.order.clone(), a.stamp))));
-    if let Some(bound) = admission {
-        if let Some((order, stamp)) = bound {
-            let _ = submit(m, &order, stamp, panels::next_input_serial());
+    match super::admitted_signal(|order, _| order.is_war_taxes()) {
+        super::ReceiverState::Admitted(press) => {
+            let _ = submit(m, &press.order, press.credential.press_stamp, panels::next_input_serial());
+            return Ok(());
         }
-        return Ok(());
+        super::ReceiverState::Consumed => return Ok(()),
+        super::ReceiverState::Standalone => {}
     }
     // 0x836430 forwards the economy page as RCX. Without an
     // enclosing signal, identify the page and its current button again.
@@ -142,7 +122,7 @@ fn toggle(m: &Memory, page: usize) -> Result<()> {
     {
         return Ok(());
     }
-    let lifetime = war_binding(HostWindowId::from_addr(root), &snap);
+    let lifetime = war_binding(HostWindowId::from_addr(root), panels::DisplayedObjectId::from_addr(button), &snap);
     if !lifetime.is_none() {
         let _ = submit(m, &war_taxes_order(&snap, lifetime), world_executor().capture_press(lifetime), panels::next_input_serial());
     }
@@ -280,7 +260,7 @@ mod tests {
             })
             .unwrap();
             let _guard = panels::GuiPassGuard::enter(m, None);
-            active_war_taxes_snapshot().map(|s| war_taxes_order(&s, war_binding(host, &s)))
+            active_war_taxes_snapshot().map(|s| war_taxes_order(&s, war_binding(host, panels::DisplayedObjectId::from_addr(2), &s)))
         };
         assert!(publish(1, false, 2).is_none());
         let order = publish(2, false, 1).unwrap();

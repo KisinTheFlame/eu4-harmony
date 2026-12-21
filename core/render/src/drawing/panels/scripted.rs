@@ -14,12 +14,12 @@ mod tests;
 
 use super::{with_active_lease, DisplayedObjectId, GuiPassGuard, HostWindowId, ShieldHelperId};
 use crate::drawing::{
-    actions::{custom_button_order, BoundAction},
+    actions::{admitted_signal, custom_button_order, BoundAction, ReceiverState},
     publication::{
-        BindingLifetime, ClickCustomButton, ContentKey, CustomControlKind, CustomWindowGate, PressStamp, PublicationLease, PublicationSeq,
-        ScriptedButtonAppearance, ScriptedButtonEval, ScriptedChildWindowSpec, ScriptedControlName, ScriptedControlRef, ScriptedHostScope, ScriptedIconEval,
-        ScriptedProvince, ScriptedTextBoxEval, ScriptedWindowTreeEval, ScriptedWindowTreeSpec, ShieldFlagColor, ShieldPatternTextureId, ShieldVisual,
-        ShieldVisualMode, MAX_SCRIPTED_GUI_CONTROLS, MAX_SCRIPTED_GUI_DEPTH, MAX_SCRIPTED_NAME_LEN,
+        BindingLifetime, ClickCustomButton, ContentKey, CustomControlKind, CustomWindowGate, PublicationLease, PublicationSeq, ScriptedButtonAppearance,
+        ScriptedButtonEval, ScriptedChildWindowSpec, ScriptedControlName, ScriptedControlRef, ScriptedHostScope, ScriptedIconEval, ScriptedProvince,
+        ScriptedTextBoxEval, ScriptedWindowTreeEval, ScriptedWindowTreeSpec, ShieldFlagColor, ShieldPatternTextureId, ShieldVisual, ShieldVisualMode,
+        MAX_SCRIPTED_GUI_CONTROLS, MAX_SCRIPTED_GUI_DEPTH, MAX_SCRIPTED_NAME_LEN,
     },
     tooltip::{invalidate_hover_element, invalidate_hover_window},
     SPEED_UP,
@@ -36,7 +36,6 @@ use eu4_harmony_core_native::{
 };
 
 use std::{
-    cell::RefCell,
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
@@ -418,42 +417,6 @@ pub fn missing_scripted_button_snapshot(button: DisplayedObjectId) -> bool {
     registered_window(button).is_some_and(|host| projected_window(host).is_none())
 }
 
-struct PendingClick {
-    action: BoundAction,
-    stamp: Option<PressStamp>,
-}
-struct AdmittedDispatch {
-    button: DisplayedObjectId,
-    order: Option<PendingClick>,
-}
-
-thread_local! {
-    static ADMITTED: RefCell<Option<AdmittedDispatch>> = const { RefCell::new(None) };
-}
-
-/// Earlier receivers can change the selected country or close the host.
-/// Keep one order for the duration of the synchronous native signal.
-pub fn with_admitted_dispatch_action<T>(button: DisplayedObjectId, order: BoundAction, stamp: Option<PressStamp>, dispatch: impl FnOnce() -> T) -> T {
-    struct Restore(Option<AdmittedDispatch>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            ADMITTED.set(self.0.take());
-        }
-    }
-
-    let _restore = Restore(ADMITTED.replace(Some(AdmittedDispatch { button, order: Some(PendingClick { action: order, stamp }) })));
-    dispatch()
-}
-
-// Keep the button after consumption. A second invocation for this signal
-// must not fall back to a fresh projection, even if the host reopened.
-fn take_admitted_dispatch_action(button: DisplayedObjectId) -> Option<Option<PendingClick>> {
-    ADMITTED.with_borrow_mut(|slot| {
-        let dispatch = slot.as_mut().filter(|d| d.button == button)?;
-        Some(dispatch.order.take())
-    })
-}
-
 fn receiver_order(m: &Memory, button: DisplayedObjectId, province_slot: Option<usize>) -> Result<Option<BoundAction>> {
     if button.is_null() {
         return Ok(None);
@@ -497,18 +460,18 @@ fn scripted_click(button: usize, province_slot: Option<usize>) -> Replace {
     let m = eu4_harmony_core_native::hooked_memory();
     let _pass = GuiPassGuard::enter(&m, None);
     let button = DisplayedObjectId::from_addr(button);
-    if let Some(admitted) = take_admitted_dispatch_action(button) {
-        if let Some(PendingClick { action, stamp }) = admitted {
-            let _ = action.enqueue_with_press(stamp);
+    match admitted_signal(|order, c| c.object == button && order.custom_button_command().is_some()) {
+        ReceiverState::Consumed => {}
+        ReceiverState::Admitted(press) => {
+            let _ = press.order.enqueue_with_press(press.credential.press_stamp);
         }
-    } else {
-        match receiver_order(&m, button, province_slot) {
+        ReceiverState::Standalone => match receiver_order(&m, button, province_slot) {
             Ok(Some(order)) => {
                 let _ = order.enqueue();
             }
             Ok(None) => {}
             Err(error) => log_once!("drawing: scripted click validation failed: {error}"),
-        }
+        },
     }
     Replace::Return
 }
@@ -570,6 +533,7 @@ pub fn scripted_control_destroyed(control: DisplayedObjectId) {
         Some(windows.get(&owner).map_or(owner, |w| w.root))
     });
     if let Some(host) = host {
+        super::scene::bindings::retire(host);
         demand::remove(host);
         expire_bindings(host);
     }
@@ -615,6 +579,7 @@ pub fn scripted_window_destroyed(host_window: HostWindowId) {
         true
     });
     for host in removed {
+        super::scene::bindings::retire(host);
         demand::remove(host);
         crate::drawing::actions::war_host_destroyed(host);
         invalidate_hover_window(host);
@@ -649,7 +614,6 @@ pub(in crate::drawing) fn reset() {
     for control in buttons.into_keys().chain(controls.into_keys()) {
         invalidate_hover_element(control);
     }
-    ADMITTED.set(None);
 }
 
 /// Replaces only the host's scripted button click receiver at its existing

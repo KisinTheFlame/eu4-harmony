@@ -49,8 +49,8 @@ pub use super::tooltip::*;
 #[cfg(feature = "testing")]
 pub use actions::test_decision_binding;
 pub use actions::{
-    active_war_taxes_snapshot, play_war_taxes_sound_once, with_admitted_choice, with_admitted_war_taxes, BindingScope, ButtonFingerprint, IntendedChange,
-    PressCredential, TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
+    active_war_taxes_snapshot, play_war_taxes_sound_once, with_admitted_receiver, BindingScope, ButtonFingerprint, IntendedChange, PressCredential,
+    TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
 };
 pub(super) use economy::record_war_taxes_replacement;
 pub use economy::war_taxes_projection_replacements;
@@ -356,6 +356,7 @@ pub(super) fn invalidate_device() {
 
 /// Retire the outgoing world's GUI passes, projection, navigation, tooltips, and scripted controls.
 pub(in crate::drawing) fn on_world_reset() {
+    scene::bindings::reset();
     topbar::invalidate();
     super::alerts::reset();
     outliner::reset();

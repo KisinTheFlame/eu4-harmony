@@ -307,7 +307,9 @@ pub(super) fn release_held(m: &Memory, button: usize, right: bool, held: Held) {
                 let root = p.root();
                 let command = OrderedCommand::Outliner { actor, key: row.key, order };
                 let payload = InputPayload::Command { binding, command };
-                if let Err(e) = world_executor().submit(OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, payload)) {
+                if let Err(e) = world_executor()
+                    .submit(OrderedInput::new(next_input_serial(), root.session, root.incarnation, root.viewer_serial, payload).with_press(held.stamp))
+                {
                     log_once!("drawing: outliner command skipped: {e:?}");
                 }
                 return;

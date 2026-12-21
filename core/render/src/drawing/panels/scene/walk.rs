@@ -174,7 +174,7 @@ mid_hook! {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{bindings, enter, tab_frame, visible, Choice, Layout, Scene, CURVE, DURATION, HIDE, NODE, SHOW, TABS};
+    use super::super::{enter, tab_frame, visible, Choice, Layout, Scene, CURVE, DURATION, HIDE, NODE, SHOW, TABS};
     use super::*;
     use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, test_image::Object};
     const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
@@ -228,7 +228,7 @@ mod tests {
             children: Default::default(),
             tree: 0,
         });
-        let scene = Scene { layout, choice: Mutex::new(None), bindings: bindings::Bindings::default() };
+        let scene = Scene { layout, choice: Mutex::new(None) };
         let owner = root.at() + GuiWindow::GUI;
         {
             let _guard = enter(&scene);

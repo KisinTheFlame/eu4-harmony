@@ -1,6 +1,6 @@
 //! The top bar owns these windows separately. GUI reload can rebuild the
 //! buttons at the same addresses without changing the world or the date.
-use super::super::{admitted_signal, Binding, BoundAction, DisplayedObjectId, HostWindowId, Receiver, Signal, Target};
+use super::super::{admitted_signal, Binding, BoundAction, DisplayedObjectId, HostWindowId, Receiver, ReceiverState, Target};
 use super::{local_session, multiplayer, panels, ButtonPress, ControlState, IdlerId, TimeControl};
 use crate::drawing::{APP_SESSION, SESSION_ACTIVE_A, SESSION_ACTIVE_B};
 use eu4_harmony_core_base::Result;
@@ -341,12 +341,12 @@ fn receive(m: &Memory, top: HostWindowId, control: TimeControl) -> bool {
     if !control.routes_input(m, IdlerId::from_addr(idler)) {
         return false;
     }
-    let admitted = admitted_signal(top, |order, _| matches!(order.target, Target::Time { control: c, .. } if c == control));
+    let admitted = admitted_signal(|order, credential| credential.host == top && matches!(order.target, Target::Time { control: c, .. } if c == control));
     let press = match admitted {
-        Signal::Consumed => return true,
+        ReceiverState::Consumed => return true,
         // Only keyboard shortcuts may capture a fresh press.
-        Signal::Standalone => return true,
-        Signal::Admitted(press) => press,
+        ReceiverState::Standalone => return true,
+        ReceiverState::Admitted(press) => press,
     };
     if panels::ordered_root().is_some() && press.order.accepts_native(super::super::published(press.credential.object).as_ref()) {
         let button = ButtonPress { order: &press.order, stamp: press.credential.press_stamp, serial: panels::next_input_serial() };
