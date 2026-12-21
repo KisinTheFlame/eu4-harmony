@@ -15,8 +15,9 @@ use crate::{
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_heap,
+    layout::NativeObject,
     memory::Memory,
-    objects::gui::{functions, globals, list_box, list_entry, window},
+    objects::{gui::functions, GuiListBox, GuiListEntry, GuiManager, GuiTextBox, GuiWindow},
 };
 use eu4_harmony_lua::{
     layout::{self, Kind, Placed},
@@ -50,24 +51,24 @@ pub(super) trait Native: ElementOps {
     fn available(&mut self) -> Result<bool>;
     fn screen(&mut self) -> Result<(i32, i32)>;
     fn read(&mut self, path: &str, text: String) -> Result<()>;
-    fn create(&mut self, name: &str) -> Result<usize>;
+    fn create(&mut self, name: &str) -> Result<GuiWindow>;
     fn close_panels(&mut self) -> Result<()>;
-    fn position(&mut self, root: usize, at: (i32, i32)) -> Result<()>;
-    fn placed(&mut self, root: usize) -> Result<(i32, i32)>;
-    fn find(&mut self, root: usize, kind: Option<&Kind>, name: &str) -> Result<usize>;
-    fn keep_still(&mut self, root: usize) -> Result<()>;
-    fn show(&mut self, root: usize, shown: bool) -> Result<()>;
-    fn kill(&mut self, root: usize) -> Kill;
-    fn clear_rows(&mut self, list: usize) -> Result<()>;
-    fn row(&mut self, list: usize, name: &str) -> Result<usize>;
-    fn popup_text(&mut self, root: usize, text: &str) -> Result<()>;
+    fn position(&mut self, root: GuiWindow, at: (i32, i32)) -> Result<()>;
+    fn placed(&mut self, root: GuiWindow) -> Result<(i32, i32)>;
+    fn find(&mut self, root: GuiWindow, kind: Option<&Kind>, name: &str) -> Result<usize>;
+    fn keep_still(&mut self, root: GuiWindow) -> Result<()>;
+    fn show(&mut self, root: GuiWindow, shown: bool) -> Result<()>;
+    fn kill(&mut self, root: GuiWindow) -> Kill;
+    fn clear_rows(&mut self, list: GuiListBox) -> Result<()>;
+    fn row(&mut self, list: GuiListBox, name: &str) -> Result<GuiWindow>;
+    fn popup_text(&mut self, root: GuiWindow, text: &str) -> Result<()>;
     fn resolve_shield(&mut self, named: Option<&str>) -> Result<ShieldResolution>;
     fn country(&mut self, object: usize, tag: Tag) -> Result<()>;
 }
 
 struct Game<'a> {
     m: &'a Memory,
-    manager: usize,
+    manager: Option<GuiManager>,
 }
 
 impl ElementOps for Game<'_> {
@@ -100,40 +101,41 @@ impl Native for Game<'_> {
         window_ordering::flush(self.m)
     }
     fn available(&mut self) -> Result<bool> {
-        self.manager = self.m.ptr(self.m.at(globals::MANAGER))?;
-        Ok(self.manager != 0)
+        self.manager = GuiManager::current(self.m)?;
+        Ok(self.manager.is_some())
     }
     fn screen(&mut self) -> Result<(i32, i32)> {
-        live::screen(self.m, self.manager)
+        live::screen(self.m, self.manager.ok_or("missing GUI manager")?)
     }
     fn read(&mut self, path: &str, text: String) -> Result<()> {
-        live::read_definitions(self.m, self.manager, path, text)
+        live::read_definitions(self.m, self.manager.ok_or("missing GUI manager")?, path, text)
     }
-    fn create(&mut self, name: &str) -> Result<usize> {
-        live::create(self.m, self.manager, name)
+    fn create(&mut self, name: &str) -> Result<GuiWindow> {
+        live::create(self.m, self.manager.ok_or("missing GUI manager")?, name)
     }
     fn close_panels(&mut self) -> Result<()> {
-        let idler = live::idler(self.m)?;
+        let idler = live::idler(self.m)?.addr();
         let _opening = Opening::new();
         live::CLOSE_VIEWS.call(self.m, [idler]).and_then(|_| live::CLOSE_PANELS.call(self.m, [idler])).map(|_| ())
     }
-    fn position(&mut self, root: usize, at: (i32, i32)) -> Result<()> {
+    fn position(&mut self, root: GuiWindow, at: (i32, i32)) -> Result<()> {
         live::set_position(self.m, root, at)
     }
-    fn placed(&mut self, root: usize) -> Result<(i32, i32)> {
-        self.m.u64(root + window::POSITION).map(live::unpack)
+    fn placed(&mut self, root: GuiWindow) -> Result<(i32, i32)> {
+        let [x, y] = root.position().read_array(self.m)?;
+        Ok((x, y))
     }
-    fn find(&mut self, root: usize, kind: Option<&Kind>, name: &str) -> Result<usize> {
+    fn find(&mut self, root: GuiWindow, kind: Option<&Kind>, name: &str) -> Result<usize> {
         live::find(self.m, root, kind, name)
     }
-    fn keep_still(&mut self, root: usize) -> Result<()> {
+    fn keep_still(&mut self, root: GuiWindow) -> Result<()> {
         native_gui::keep_still(self.m, root, gui::BACKGROUND)
     }
-    fn show(&mut self, root: usize, shown: bool) -> Result<()> {
+    fn show(&mut self, root: GuiWindow, shown: bool) -> Result<()> {
         native_gui::show_window(self.m, root, shown)
     }
-    fn kill(&mut self, root: usize) -> Kill {
-        let checked = self.m.vslot(root, window::KILL).and_then(|kill| {
+    fn kill(&mut self, root: GuiWindow) -> Kill {
+        let checked = root.vslot(self.m, GuiWindow::KILL).and_then(|kill| {
             if kill == self.m.at(native_gui::WINDOW_KILL) {
                 Ok(kill)
             } else {
@@ -146,36 +148,36 @@ impl Native for Game<'_> {
                 // LIVE is held here, so the observer's try_lock may skip us.
                 // Retire before entering Kill, including calls that fault.
                 window_ordering::retire(root);
-                Kill::Attempted(self.m.call(kill, &[root]).map(|_| ()))
+                Kill::Attempted(self.m.call(kill, &[root.addr()]).map(|_| ()))
             }
         }
     }
-    fn clear_rows(&mut self, list: usize) -> Result<()> {
-        for (slot, function) in [(list_box::CLEAR, functions::LIST_CLEAR.rva()), (list_box::ADD, functions::LIST_ADD.rva())] {
-            if self.m.vslot(list, slot)? != self.m.at(function) {
+    fn clear_rows(&mut self, list: GuiListBox) -> Result<()> {
+        for (slot, function) in [(GuiListBox::CLEAR, functions::LIST_CLEAR.rva()), (GuiListBox::ADD, functions::LIST_ADD.rva())] {
+            if list.vslot(self.m, slot)? != self.m.at(function) {
                 return Err("a list box's method is not the one the framework knows".into());
             }
         }
-        functions::LIST_CLEAR.call(self.m, [list]).map(|_| ())
+        functions::LIST_CLEAR.call(self.m, [list.addr()]).map(|_| ())
     }
-    fn row(&mut self, list: usize, name: &str) -> Result<usize> {
-        let entry = game_heap::new(self.m, list_entry::SIZE)?;
-        if entry == 0 {
+    fn row(&mut self, list: GuiListBox, name: &str) -> Result<GuiWindow> {
+        let manager = self.manager.ok_or("missing GUI manager")?;
+        let Some(entry) = GuiListEntry::from_addr(game_heap::new(self.m, GuiListEntry::SIZE)?) else {
             return Err("the game allocated no list entry".into());
-        }
-        native_gui::with_string(self.m, name.as_bytes(), |t| functions::LIST_ENTRY.call(self.m, [entry, self.manager, t]))?;
-        let root = self.m.ptr(entry + list_entry::WINDOW)?;
-        if root == 0 {
-            game_heap::delete(self.m, entry, list_entry::SIZE)?;
+        };
+        native_gui::with_string(self.m, name.as_bytes(), |t| functions::LIST_ENTRY.call(self.m, [entry.addr(), manager.addr(), t]))?;
+        let Some(root) = entry.window(self.m)? else {
+            game_heap::delete(self.m, entry.addr(), GuiListEntry::SIZE)?;
             return Err(format!("the game built no row {name}"));
-        }
+        };
         // The list owns the entry from here, including when later binding
         // fails. Reconciliation then retires its listeners and clears it.
-        functions::LIST_ADD.call(self.m, [list, entry, 1])?;
+        functions::LIST_ADD.call(self.m, [list.addr(), entry.addr(), 1])?;
         Ok(root)
     }
-    fn popup_text(&mut self, root: usize, text: &str) -> Result<()> {
+    fn popup_text(&mut self, root: GuiWindow, text: &str) -> Result<()> {
         let text_box = live::find(self.m, root, Some(&Kind::Text { text: None, font: layout::Font::Body, align: layout::Align::Start }), gui::TEXT)?;
+        let text_box = GuiTextBox::from_addr(text_box).ok_or("null popup text box")?;
         native_gui::write_text(self.m, text_box, &eu4_harmony_core_native::game_text::from_str(text))
     }
     fn resolve_shield(&mut self, named: Option<&str>) -> Result<ShieldResolution> {
@@ -201,14 +203,14 @@ impl Drop for Opening {
 }
 
 pub(super) fn frame(m: &Memory, live: &mut Live, wants: &Wants) -> (Events, Result<()>) {
-    reconcile(&mut Game { m, manager: 0 }, live, wants)
+    reconcile(&mut Game { m, manager: None }, live, wants)
 }
 
 /// Fast path when no window declarations, properties, or pop-ups changed
 /// since the last clean reconciliation: tracks player drags on open moveable
 /// windows and flushes any pending native window-ordering updates.
 pub(super) fn steady_frame(m: &Memory, live: &mut Live) -> (Events, Result<()>) {
-    reconcile_steady(&mut Game { m, manager: 0 }, live)
+    reconcile_steady(&mut Game { m, manager: None }, live)
 }
 
 pub(super) fn reconcile_steady(native: &mut impl Native, live: &mut Live) -> (Events, Result<()>) {
@@ -442,7 +444,11 @@ fn retry_closing(native: &mut impl Native, live: &mut Live) -> Result<()> {
 
 fn bind_one(native: &mut impl Native, built: &mut Built, name: String, object: usize, look: Look, listens: bool, row: Option<(String, u32)>) -> Result<()> {
     let element = if listens { native.listener(object, look)? } else { BoundElement::new(object, look) };
-    built.elements.push(Bound { name, tooltip_object: object + if look == Look::List { list_box::ELEMENT } else { 0 }, element, row });
+    let tooltip_object = match (look, GuiListBox::from_addr(object)) {
+        (Look::List, Some(list)) => list.element_addr(),
+        _ => object,
+    };
+    built.elements.push(Bound { name, tooltip_object, element, row });
     // Link may fail after native code has retained the callback: ownership
     // is already in Built, so rollback will always retire it.
     if listens {
@@ -451,7 +457,7 @@ fn bind_one(native: &mut impl Native, built: &mut Built, name: String, object: u
     Ok(())
 }
 
-fn bind(native: &mut impl Native, built: &mut Built, root: usize, widgets: &[Placed], row: Option<(String, u32)>) -> Result<()> {
+fn bind(native: &mut impl Native, built: &mut Built, root: GuiWindow, widgets: &[Placed], row: Option<(String, u32)>) -> Result<()> {
     for (index, placed) in widgets.iter().enumerate() {
         let name = gui::element(placed, index);
         let object = native.find(root, Some(&placed.kind), &name)?;
@@ -569,7 +575,7 @@ fn row_cell(want: &WantWindow, placed: &Placed, cells: &[(String, Property)]) ->
 fn fill_rows(native: &mut impl Native, live: &mut Live, built: &mut Built, list: &str, want: &WantWindow, rows: &[Vec<(String, Property)>]) -> Result<()> {
     let Some(Placed { kind: Kind::List { row, .. }, .. }) = want.layout.widget(list) else { return Ok(()) };
     let Some(list_index) = built.elements.iter().position(|b| b.name == list && b.row.is_none()) else { return Ok(()) };
-    let list_box = built.elements[list_index].element.object;
+    let list_box = GuiListBox::from_addr(built.elements[list_index].element.object).ok_or("null list box")?;
     // Invalidate the cache before any partial replacement. Retrying the
     // earlier rows must rebuild them after a failed update, too.
     built.rows.remove(list);
@@ -679,10 +685,10 @@ fn build_popup(native: &mut impl Native, live: &mut Live, want: &WantPopup, name
     }
 }
 
-pub(super) fn killed(m: &Memory, live: &mut Live, root: usize) -> Result<()> {
-    native_killed(&mut Game { m, manager: 0 }, live, root)
+pub(super) fn killed(m: &Memory, live: &mut Live, root: GuiWindow) -> Result<()> {
+    native_killed(&mut Game { m, manager: None }, live, root)
 }
-pub(super) fn native_killed(native: &mut impl Native, live: &mut Live, root: usize) -> Result<()> {
+pub(super) fn native_killed(native: &mut impl Native, live: &mut Live, root: GuiWindow) -> Result<()> {
     let mut result = Ok(());
     for closing in [false, true] {
         let built = if closing { &mut live.closing } else { &mut live.built };
@@ -696,7 +702,7 @@ pub(super) fn native_killed(native: &mut impl Native, live: &mut Live, root: usi
 }
 
 pub(super) fn world_reset(m: &Memory, live: &mut Live) -> Result<()> {
-    native_world_reset(&mut Game { m, manager: 0 }, live)
+    native_world_reset(&mut Game { m, manager: None }, live)
 }
 
 fn native_world_reset(native: &mut impl Native, live: &mut Live) -> Result<()> {
@@ -709,7 +715,7 @@ fn native_world_reset(native: &mut impl Native, live: &mut Live) -> Result<()> {
 }
 
 pub(super) fn session_ended(m: &Memory, live: &mut Live) -> Result<()> {
-    end_session(&mut Game { m, manager: 0 }, live)
+    end_session(&mut Game { m, manager: None }, live)
 }
 pub(super) fn end_session(native: &mut impl Native, live: &mut Live) -> Result<()> {
     let result = native_world_reset(native, live);

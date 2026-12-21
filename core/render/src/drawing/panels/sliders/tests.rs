@@ -8,7 +8,7 @@ use crate::drawing::{
     tooltip,
 };
 use eu4_harmony_core_native::{
-    objects::{campaign::Tag, gui::window},
+    objects::{campaign::Tag, GuiWindow},
     test_image::{Image, Object},
 };
 
@@ -195,7 +195,7 @@ fn writeback_passes_original_values_even_on_closed_pages_without_posting_again()
     let page = sliders(m);
     let idler = Object::new(END + 8).vector(FIRST, &[page.at() as u64]);
     let root = m.ptr(page.at() + ROOT).unwrap();
-    assert_eq!(m.u8(root + window::OPEN).unwrap(), 0);
+    assert_eq!(m.u8(root + GuiWindow::OPEN).unwrap(), 0);
     let bus = world_executor();
     assert_eq!(commit(m, page.at()).unwrap().len(), 4);
     let dispatch = bus.receive_simulation().unwrap();
@@ -224,7 +224,7 @@ fn writeback_passes_original_values_even_on_closed_pages_without_posting_again()
             fleets: Permille::new(200),
         }
     );
-    m.write(root + window::DEAD, &[1]).unwrap();
+    m.write(root + GuiWindow::DEAD, &[1]).unwrap();
     writeback(m, idler.at(), EconomySliderWriteback::Colonial { actor: ACTOR, permille: Permille::ZERO }).unwrap();
     assert_eq!(read_slider_values(m, page.at()).unwrap().colonies, Permille::new(1234));
     assert!(!applying_writeback());

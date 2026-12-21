@@ -1,12 +1,10 @@
 //! Keep a native event on the control the player actually saw. A
 //! page can fail to open during replay or still be sliding into position.
 //! Nested native list changes and unknown event sources remain native.
-use super::{buttons, list, mouse, native, remove, Scene, EVENT_NEXT, HANDLED, MAX_EVENTS, PREVIOUS, REMOVED};
+use super::{buttons, list, native, remove, MouseInput, Scene, EVENT_NEXT, HANDLED, MAX_EVENTS, PREVIOUS, REMOVED};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{
-    memory::Memory,
-    objects::{gui::text_renderer::OWNER, InGameIdler},
-};
+use eu4_harmony_core_native::{memory::Memory, objects::InGameIdler};
+const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
 use eu4_harmony_core_render::drawing::{interaction::input_lifetime, panels};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -98,14 +96,14 @@ pub(super) fn input_events(m: &Memory, queue: usize) -> Result<Vec<Event>> {
         if node == 0 || m.ptr(node + PREVIOUS)? != previous || m.u8(node + REMOVED)? != 0 {
             return Ok(Vec::new());
         }
-        if m.u32(node + mouse::DEVICE)? == mouse::MOUSE && m.u16(node + HANDLED)? == 0 {
-            let kind = m.u32(node + mouse::KIND)?;
-            let button = m.u32(node + mouse::BUTTON)?;
+        if m.u32(node + MouseInput::DEVICE)? == MouseInput::MOUSE && m.u16(node + HANDLED)? == 0 {
+            let kind = m.u32(node + MouseInput::KIND)?;
+            let button = m.u32(node + MouseInput::BUTTON)?;
             if matches!(kind, 3..=5) && matches!(button, 1 | 2 | 4) {
                 events.push(Event { node, kind, button });
             }
         }
-        if m.u32(node + mouse::DEVICE)? == 1 && m.u16(node + HANDLED)? == 0 {
+        if m.u32(node + MouseInput::DEVICE)? == 1 && m.u16(node + HANDLED)? == 0 {
             events.push(Event { node, kind: 0, button: 0 });
         }
         previous = node;
@@ -137,7 +135,7 @@ impl Reservation {
     fn trace(&self, event: Event, result: &str) {
         let edge = match event.kind {
             0 => "shortcut",
-            mouse::PRESSED => "press",
+            MouseInput::PRESSED => "press",
             4 => "release",
             _ => "other",
         };
@@ -189,7 +187,7 @@ pub(in super::super::super) fn batch_end(queue: usize) {
 
 pub(in super::super) fn native_edge(node: usize, kind: u32, right: bool) {
     NATIVE.with_borrow_mut(|n| {
-        n.held[usize::from(right)] = if kind == mouse::PRESSED { n.reservations.remove(&node) } else { None };
+        n.held[usize::from(right)] = if kind == MouseInput::PRESSED { n.reservations.remove(&node) } else { None };
     })
 }
 
@@ -356,7 +354,7 @@ impl Pending {
                 remove(m, queue, event.node)?;
                 check()?;
                 if matches!(event.button, 1 | 2) && event.kind == 4 {
-                    if let Err(reason) = cancel(m, scene, event.button == mouse::RIGHT) {
+                    if let Err(reason) = cancel(m, scene, event.button == MouseInput::RIGHT) {
                         error = Some(reason)
                     }
                     check()?;
@@ -396,7 +394,7 @@ mod tests {
         let m = image.memory();
         let player = Tag(0x0100_0001_0041_5246);
         let other_player = Tag(0x0100_0002_0047_4e45);
-        let control = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64).u8(eu4_harmony_core_native::objects::gui::element::VISIBLE, 1);
+        let control = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64).u8(eu4_harmony_core_native::objects::gui::GuiElement::VISIBLE, 1);
         let owner = control.at();
         let node = Object::new(0x120).u64(OWNER, owner as u64);
         control.set(native::BUTTON_NODE, &node.at().to_le_bytes());
@@ -431,7 +429,7 @@ mod tests {
             forget_input();
             set_war_taxes_root(player, player, false);
             let order = war_taxes(player, false);
-            let nodes = [button(3, 2), wheel(), button(3, 1), button(4, 1), Object::new(NODE_SIZE).u32(mouse::DEVICE, 1)];
+            let nodes = [button(3, 2), wheel(), button(3, 1), button(4, 1), Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 1)];
             let queue = list_of(&nodes);
             let mut pending = Pending::default();
             let destination = |e: Event| if e.kind == 0 { key.clone() } else { mouse.clone() };
@@ -548,7 +546,7 @@ mod tests {
         let image = Image::new();
         image.function(game_heap::DELETE.rva(), release as *const ());
         let m = image.memory();
-        let key = || Object::new(NODE_SIZE).u32(mouse::DEVICE, 1);
+        let key = || Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 1);
         let nodes = [button(3, 1), key(), key()];
         let queue = list_of(&nodes);
         let events = input_events(m, queue.at()).unwrap();
@@ -582,7 +580,7 @@ mod tests {
             let image = Image::new();
             image.function(game_heap::DELETE.rva(), release as *const ());
             let m = image.memory();
-            let nodes = [button(3, 1), button(1, 0), Object::new(NODE_SIZE).u32(mouse::DEVICE, 1), button(4, 1), wheel(), button(3, 2)];
+            let nodes = [button(3, 1), button(1, 0), Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 1), button(4, 1), wheel(), button(3, 2)];
             let queue = list_of(&nodes);
             let target = Target { node: 0, owner: 2 };
             let mut pending = Pending::default();

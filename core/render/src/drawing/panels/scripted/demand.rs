@@ -37,8 +37,8 @@ pub(in crate::drawing) fn window_name(m: &Memory, host: HostWindowId) -> Result<
     if host.is_null() {
         return Err("missing scripted host".into());
     }
-    let gui = host.addr() + window::GUI;
-    let name = read_name(m, m.call(m.vslot(gui, gui::element::NAME)?, &[gui])?)?;
+    let gui = host.addr() + GuiWindow::GUI;
+    let name = read_name(m, m.call(m.vslot(gui, gui::GuiElement::NAME)?, &[gui])?)?;
     if name.is_empty() {
         return Err("empty scripted host name".into());
     }
@@ -136,12 +136,12 @@ fn reproject_one(m: &Memory, host: HostWindowId, lease: &PublicationLease<'_>) -
         return false;
     }
     let Some(entry) = lookup(host) else { return false };
-    if !entry.context.same_context(&lease.root()) || m.u8(host.addr() + window::DEAD).unwrap_or(1) != 0 {
+    if !entry.context.same_context(&lease.root()) || m.u8(host.addr() + GuiWindow::DEAD).unwrap_or(1) != 0 {
         remove(host);
         expire_bindings(host);
         return false;
     }
-    if !displayed_open(host.addr(), m.u8(host.addr() + window::OPEN).unwrap_or(0) != 0) {
+    if !displayed_open(host.addr(), m.u8(host.addr() + GuiWindow::OPEN).unwrap_or(0) != 0) {
         return false;
     }
     match project(m, host, &entry, lease) {

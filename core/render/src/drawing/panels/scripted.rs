@@ -29,11 +29,13 @@ use eu4_harmony_core_native::{
     mid_hook::Replace,
     objects::{
         campaign::Tag,
-        gui::{self, functions::TEXT_SET, window},
+        gui::{self, functions::TEXT_SET},
+        GuiWindow,
     },
     points::{GameFunction, Point},
     speed_up,
 };
+
 use std::{
     cell::RefCell,
     collections::BTreeMap,
@@ -294,8 +296,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x149c40fusize, "48 8b 88 e0 00 00 00 80 b9 d8 00 00 00 00", "check subwindow custom_window byte")
             .uses(&[WINDOW_DEFINITION, DEF_IS_CUSTOM_WINDOW]),
         Point::keep(0x149c461usize, "41 80 bf f5 00 00 00 00 75 0d 49 8d 4f 30 48 8b 01 ff 90 88 00 00 00", "show passing custom_window via +0x30").uses(&[
-            window::OPEN,
-            window::GUI,
+            GuiWindow::OPEN,
+            GuiWindow::GUI,
             CTRL_SHOW_SLOT,
         ]),
         Point::keep(0x149c48dusize, "48 8b 43 28 48 8b d8", "advance to next subwindow definition node").uses(&[SUBWINDOW_NODE_NEXT]),
@@ -306,7 +308,7 @@ pub(super) fn points() -> Vec<Point> {
             "41 80 bf f5 00 00 00 00 0f 84 c4 fc ff ff 49 8d 4f 30 48 8b 01 ff 90 90 00 00 00",
             "hide failing custom_window via +0x30 and skip subtree",
         )
-        .uses(&[window::OPEN, window::GUI, CTRL_HIDE_SLOT]),
+        .uses(&[GuiWindow::OPEN, GuiWindow::GUI, CTRL_HIDE_SLOT]),
     ]
 }
 
@@ -474,7 +476,7 @@ fn receiver_order(m: &Memory, button: DisplayedObjectId, province_slot: Option<u
 }
 
 fn live_button_name(m: &Memory, button: DisplayedObjectId) -> Result<Option<ScriptedControlName>> {
-    let name_ptr = m.call(m.vslot(button.addr(), gui::element::NAME)?, &[button.addr()])?;
+    let name_ptr = m.call(m.vslot(button.addr(), gui::GuiElement::NAME)?, &[button.addr()])?;
     if name_ptr == 0 || m.u64(name_ptr + game_string::SIZE)? > MAX_SCRIPTED_NAME_LEN as u64 {
         return Ok(None);
     }
@@ -779,7 +781,7 @@ fn project_shield_nodes(m: &Memory, button: usize, visual: &ShieldVisual) -> Res
 
 fn apply_pure_shield_visual(m: &Memory, button: usize, visual: &ShieldVisual) -> Result<()> {
     // Only CGuiButton has storage for the saved tag at +0x298.
-    if m.vslot(button, gui::button::SET_COUNTRY)? == m.at(gui::functions::SET_COUNTRY) {
+    if m.vslot(button, gui::GuiButton::SET_COUNTRY)? == m.at(gui::functions::SET_COUNTRY) {
         project_shield_nodes(m, button, visual)?;
     }
     let orig_idx = i32::from(visual.original_tag.index());
@@ -1123,13 +1125,13 @@ impl WindowPass<'_> {
                     match sub.gate {
                         CustomWindowGate::MissingDefinition => {}
                         CustomWindowGate::HiddenByPotential => {
-                            if m.u8(child + window::OPEN)? != 0 {
-                                unsafe { call_vslot_0(m, child + window::GUI, CTRL_HIDE_SLOT)? };
+                            if m.u8(child + GuiWindow::OPEN)? != 0 {
+                                unsafe { call_vslot_0(m, child + GuiWindow::GUI, CTRL_HIDE_SLOT)? };
                             }
                         }
                         CustomWindowGate::Passing | CustomWindowGate::Unscripted => {
-                            if sub.gate == CustomWindowGate::Passing && m.u8(child + window::OPEN)? == 0 {
-                                unsafe { call_vslot_0(m, child + window::GUI, CTRL_SHOW_SLOT)? };
+                            if sub.gate == CustomWindowGate::Passing && m.u8(child + GuiWindow::OPEN)? == 0 {
+                                unsafe { call_vslot_0(m, child + GuiWindow::GUI, CTRL_SHOW_SLOT)? };
                             }
                             self.apply_subtree(id, sub.subtree.as_ref().ok_or("missing scripted subtree")?, depth + 1)?;
                         }

@@ -9,12 +9,10 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
-    objects::{
-        gui::{element, globals::SCALE},
-        TextTexture,
-    },
+    objects::{gui::globals::SCALE, GuiElement, TextTexture},
     points::{GameFunction, Point},
 };
+
 use std::{
     cell::{Cell, RefCell},
     time::Instant,
@@ -111,7 +109,7 @@ enum Holder {
 
 impl Holder {
     fn read(m: &Memory, holder: usize) -> Result<Self> {
-        if m.u8(holder + element::VISIBLE)? == 0 {
+        if m.u8(holder + GuiElement::VISIBLE)? == 0 {
             return Ok(Self::Hidden);
         }
         let node = m.ptr(holder + super::WINDOW_GUI)?;
@@ -523,7 +521,7 @@ pub fn display_tooltip(
         reset();
         return Ok(false);
     };
-    let visible = m.u8(holder + element::VISIBLE)? != 0;
+    let visible = m.u8(holder + GuiElement::VISIBLE)? != 0;
     if can_hit {
         let _scope = Scope;
         let elapsed = f32::from_bits(m.u32(owner + ELAPSED)?);
@@ -568,7 +566,7 @@ pub(in crate::drawing) fn dismiss_map(m: &Memory, idler: usize) -> Result<bool> 
         return Ok(false);
     }
     let Some(holder) = readiness::holder(m, owner)? else { return Ok(false) };
-    if m.u8(holder + element::VISIBLE)? == 0 {
+    if m.u8(holder + GuiElement::VISIBLE)? == 0 {
         return Ok(false);
     }
     dismiss(m, owner)?;
@@ -586,7 +584,7 @@ pub fn dismiss_tooltip_now(m: &Memory, idler: usize) -> Result<bool> {
         return Ok(false);
     }
     let Some(holder) = readiness::holder(m, owner)? else { return Ok(false) };
-    let visible = m.u8(holder + element::VISIBLE)? != 0;
+    let visible = m.u8(holder + GuiElement::VISIBLE)? != 0;
     let has_target = m.ptr(owner + TARGET)? != 0;
     if !visible && !has_target {
         return Ok(false);
@@ -621,7 +619,7 @@ mod tests {
 
         extern "C" fn hide(owner: usize) {
             let holder = unsafe { *((owner + TOOLTIPS_WINDOW) as *const usize) };
-            unsafe { *((holder + element::VISIBLE) as *mut u8) = 0 };
+            unsafe { *((holder + GuiElement::VISIBLE) as *mut u8) = 0 };
         }
 
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
@@ -629,7 +627,7 @@ mod tests {
         image.i32(OTHER_CAMERA, 0).function(HIDE.rva(), hide as *const ());
         let m = image.memory();
         let node = Object::new(8).u64(0, m.at(TextTexture::CLASS) as u64);
-        let holder = Object::new(WINDOW_GUI + 8).u64(0, m.at(readiness::HOLDER) as u64).u8(element::VISIBLE, 1).points_to(WINDOW_GUI, node);
+        let holder = Object::new(WINDOW_GUI + 8).u64(0, m.at(readiness::HOLDER) as u64).u8(GuiElement::VISIBLE, 1).points_to(WINDOW_GUI, node);
         let owner = Object::new(ELAPSED + 4)
             .u64(0, m.at(readiness::OWNER) as u64)
             .u64(TOOLTIPS_WINDOW, holder.at() as u64)
@@ -645,7 +643,7 @@ mod tests {
         image.i32(OTHER_CAMERA, 0);
         assert!(moved());
         assert_eq!(m.u32(owner.at() + ELAPSED).unwrap(), 0);
-        assert_eq!(m.u8(holder.at() + element::VISIBLE).unwrap(), 0);
+        assert_eq!(m.u8(holder.at() + GuiElement::VISIBLE).unwrap(), 0);
         assert!(!moved());
         reset();
     }
@@ -661,10 +659,7 @@ mod tests {
             publication::*,
         };
         use eu4_harmony_core_native::{
-            objects::{
-                campaign::Tag,
-                gui::{button, classes},
-            },
+            objects::{campaign::Tag, gui::classes, GuiButton},
             test_image::Image,
         };
 
@@ -680,7 +675,7 @@ mod tests {
         image.u64(classes::WINDOW + 0x78, m.at(0x1548920usize) as u64).function(0x1548920, find as *const ());
         let button = Object::new(0x300)
             .u64(0, m.at(classes::BUTTON) as u64)
-            .points_to(button::DEFINITION, Object::new(button::SHORTCUT + 32).string(button::SHORTCUT, "W"));
+            .points_to(GuiButton::DEFINITION, Object::new(GuiButton::SHORTCUT + 32).string(GuiButton::SHORTCUT, "W"));
         let root = Object::new(0x100).u64(0, m.at(classes::WINDOW) as u64).u64(8, button.at() as u64);
         let page = Object::new(0x600).u64(0, m.at(0x1d38d68usize) as u64).u64(0xa0, root.at() as u64);
         let idler = Object::new(0x1120).vector(0x1110, &[page.at() as u64]);
@@ -746,7 +741,8 @@ mod tests {
 
     #[test]
     fn empty_snapshot_commits_a_shortcut_for_each_button_class() {
-        use eu4_harmony_core_native::{objects::gui::button, test_image::Image};
+        use eu4_harmony_core_native::{objects::GuiButton, test_image::Image};
+
         let image = Image::new();
         let m = image.memory();
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
@@ -756,9 +752,9 @@ mod tests {
             image.u64(class + ELEMENT_SHORTCUT_SLOT, m.at(0x15aeea0usize) as u64);
         }
         for class in classes {
-            let button = Object::new(button::INDEX + 4)
+            let button = Object::new(GuiButton::INDEX + 4)
                 .u64(0, (m.at(class + ELEMENT_SHORTCUT_SLOT) - ELEMENT_SHORTCUT_SLOT) as u64)
-                .points_to(button::DEFINITION, Object::new(button::SHORTCUT + game_string::OBJECT).string(button::SHORTCUT, "X"));
+                .points_to(GuiButton::DEFINITION, Object::new(GuiButton::SHORTCUT + game_string::OBJECT).string(GuiButton::SHORTCUT, "X"));
             let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
             let request = TooltipRequest::snapshot(
                 button.at(),
@@ -771,11 +767,12 @@ mod tests {
 
     #[test]
     fn snapshot_supply_appends_shortcut_before_commit_without_touching_delayed_string() {
-        use eu4_harmony_core_native::objects::gui::{button, classes};
+        use eu4_harmony_core_native::objects::{gui::classes, GuiButton};
+
         let m = Memory { base: 0 };
-        let btn = Object::new(button::INDEX + 4)
+        let btn = Object::new(GuiButton::INDEX + 4)
             .u64(0, classes::BUTTON as u64)
-            .points_to(button::DEFINITION, Object::new(button::SHORTCUT + game_string::OBJECT).string(button::SHORTCUT, "W"));
+            .points_to(GuiButton::DEFINITION, Object::new(GuiButton::SHORTCUT + game_string::OBJECT).string(GuiButton::SHORTCUT, "W"));
         let aggregate = Object::new(POSITION + 8).string(0, "").string(game_string::OBJECT, "");
         let snap_req = TooltipRequest::snapshot(
             btn.at(),
@@ -867,7 +864,7 @@ mod tests {
         let node = Object::new(TextTexture::TEXTURE + 8).u64(TextTexture::TEXTURE, wrapper.at() as u64);
         let holder = Object::new(super::super::WINDOW_GUI + 8).u64(super::super::WINDOW_GUI, node.at() as u64);
         assert_eq!(Holder::read(&m, holder.at()), Ok(Holder::Hidden));
-        holder.set(element::VISIBLE, &[1]);
+        holder.set(GuiElement::VISIBLE, &[1]);
         assert_eq!(Holder::read(&m, holder.at()), Ok(Holder::Untextured));
         wrapper.set(0, &1usize.to_le_bytes());
         assert_eq!(Holder::read(&m, holder.at()), Ok(Holder::Textured));
@@ -972,7 +969,7 @@ mod tests {
 
     #[test]
     fn a_rounded_neighbor_cannot_preserve_a_rebound_buttons_tooltip() {
-        use eu4_harmony_core_native::objects::gui::button;
+        use eu4_harmony_core_native::objects::gui::GuiButton;
 
         let _scope = Scope;
         let m = Memory { base: 0 };
@@ -982,9 +979,9 @@ mod tests {
             assert!(!select(&m, 0, button.at(), true));
             let keep = || keep_deferred(&m, idler, button.at(), Some(prior));
             assert!(keep());
-            button.set(button::KEY, &[1]);
+            button.set(GuiButton::KEY, &[1]);
             assert!(!keep());
-            button.set(button::KEY, &[0]);
+            button.set(GuiButton::KEY, &[0]);
             assert!(!keep());
         });
     }

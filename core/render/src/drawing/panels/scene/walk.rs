@@ -176,11 +176,8 @@ mid_hook! {
 mod tests {
     use super::super::{bindings, enter, tab_frame, visible, Choice, Layout, Scene, CURVE, DURATION, HIDE, NODE, SHOW, TABS};
     use super::*;
-    use eu4_harmony_core_native::{
-        memory::Memory,
-        objects::gui::{text_renderer::OWNER, window},
-        test_image::Object,
-    };
+    use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, test_image::Object};
+    const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -204,15 +201,15 @@ mod tests {
             let node = Object::new(0x180).u32(LOCAL_X, (-50f32).to_bits()).u32(LOCAL_Y, 40f32.to_bits()).u64(0x128, 123).u8(0x130, 1);
             let root = Object::new(0xa80)
                 .u64(NODE, node.at() as u64)
-                .i32(window::POSITION, -60)
-                .i32(window::POSITION + 4, 10)
+                .i32(GuiWindow::POSITION, -60)
+                .i32(GuiWindow::POSITION + 4, 10)
                 .i32(SHOW, 40)
                 .i32(SHOW + 4, 30)
                 .i32(HIDE, -60)
                 .i32(HIDE + 4, 10)
                 .u32(DURATION, 1f32.to_bits())
                 .u32(CURVE, 3);
-            node.set(OWNER, &(root.at() + window::GUI).to_le_bytes());
+            node.set(OWNER, &(root.at() + GuiWindow::GUI).to_le_bytes());
             (root, node)
         };
         let (root, node) = make();
@@ -232,7 +229,7 @@ mod tests {
             tree: 0,
         });
         let scene = Scene { layout, choice: Mutex::new(None), bindings: bindings::Bindings::default() };
-        let owner = root.at() + window::GUI;
+        let owner = root.at() + GuiWindow::GUI;
         {
             let _guard = enter(&scene);
             assert_eq!(visible(owner), None);
@@ -254,9 +251,9 @@ mod tests {
             assert_eq!(m.u32(node.at() + WORLD + 48).unwrap(), 4f32.to_bits());
             assert_eq!(m.u64(node.at() + 0x128).unwrap(), 123);
             assert_eq!(m.u8(node.at() + 0x130).unwrap(), 1);
-            assert_eq!(m.u8(root.at() + window::OPEN).unwrap(), 0);
+            assert_eq!(m.u8(root.at() + GuiWindow::OPEN).unwrap(), 0);
             assert_eq!(m.u8(node.at() + 0x178).unwrap(), 0);
-            assert_eq!(m.i32(root.at() + window::POSITION).unwrap(), -60);
+            assert_eq!(m.i32(root.at() + GuiWindow::POSITION).unwrap(), -60);
             assert_eq!(m.u32(node.at() + LOCAL_X).unwrap(), (-50f32).to_bits());
         }
         assert_eq!(visible(owner), None);

@@ -16,13 +16,6 @@ pub(super) enum Mode {
 }
 
 impl Mode {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Main => "main",
-            Self::Simulation => "simulation",
-        }
-    }
-
     pub fn start(self, game: &mut Game) -> Played<Mark> {
         let mark = Mark::of(&game.user()?);
         let mut options = COMMANDS.to_owned();

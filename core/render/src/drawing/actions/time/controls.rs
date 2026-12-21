@@ -10,11 +10,12 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::classes,
-        gui::{element, functions::TEXT_SET, window, window_gui},
-        InGameIdler,
+        gui::{functions::TEXT_SET, window_gui},
+        GuiElement, GuiWindow, InGameIdler,
     },
     points::Point,
 };
+
 use panels::{
     scripted::{CTRL_SCRIPT_CLEAR_HIDE_SLOT, CTRL_SCRIPT_HIDE_SLOT},
     topbar::{IDLER, SPEED},
@@ -46,7 +47,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x810632, "83 7b 2c 25 75 12", "leave timeline playback before resuming").uses(&[InGameIdler::MODE, super::TIMELINE as usize]),
         Point::keep(0x143746b, "80 78 54 00 75 58 80 78 55 00 75 52 48 8b 0d fa 89 f0 00 e8 4d 78 33 ff 84 c0 75 42", "native speed receiver permission"),
         Point::mid_hook(0x14374c9, "48 8b 8e 80 06 00 00", "remember native speed receiver registration", &SPEED_RECEIVERS).uses(&[SPEED]),
-        Point::keep(0x1432d55, "ff 90 80 00 00 00", "enable the speed indicator").uses(&[element::ENABLE]),
+        Point::keep(0x1432d55, "ff 90 80 00 00 00", "enable the speed indicator").uses(&[GuiElement::ENABLE]),
         Point::keep(0x74c11c, "66 c7 83 e0 74 00 00 01 01", "pause text starts enabled"),
         Point::mid_hook(0x74c125, "48 8d 05 0c e5 4e 01", "remember initial pause text visibility", &INITIAL_TEXT).uses(&[classes::PROVINCE_ARRAY]),
         Point::keep(0xe55992, "88 82 e1 74 00 00", "console changes pause text visibility"),
@@ -59,25 +60,25 @@ pub(super) fn points() -> Vec<Point> {
             "49 8b 8f 80 06 00 00 48 8b 01 48 8d 15 76 95 8b 00 ff 50 68 48 8b 08 4c 8b 81 a8 00 00 00 8b d3 48 8b c8 41 ff d0",
             "speed indicator frame",
         )
-        .uses(&[SPEED, element::FRAME]),
+        .uses(&[SPEED, GuiElement::FRAME]),
         Point::keep(0x1434123, "48 83 bb a0 06 00 00 00 48 8b 8b 98 06 00 00 0f b6 81 f5 00 00 00", "automatic and player pause banners").uses(&[
             AUTO,
             PAUSE,
-            window::OPEN,
+            GuiWindow::OPEN,
         ]),
-        Point::keep(0x1434152, "48 8b 41 30 48 83 c1 30 ff 90 88 00 00 00", "show the pause banner").uses(&[window::GUI, window_gui::SHOW]),
-        Point::keep(0x143417a, "48 8b 41 30 48 83 c1 30 ff 90 90 00 00 00", "hide the pause banner").uses(&[window::GUI, window_gui::HIDE]),
+        Point::keep(0x1434152, "48 8b 41 30 48 83 c1 30 ff 90 88 00 00 00", "show the pause banner").uses(&[GuiWindow::GUI, window_gui::SHOW]),
+        Point::keep(0x143417a, "48 8b 41 30 48 83 c1 30 ff 90 90 00 00 00", "hide the pause banner").uses(&[GuiWindow::GUI, window_gui::HIDE]),
         Point::keep(0x1432c99, "ff 90 00 03 00 00 48 8b 4d 77 48 8b 01 ff 90 88 00 00 00", "show the tablet play or pause button")
-            .uses(&[CTRL_SCRIPT_CLEAR_HIDE_SLOT, element::SHOW]),
+            .uses(&[CTRL_SCRIPT_CLEAR_HIDE_SLOT, GuiElement::SHOW]),
         Point::keep(0x1432cd3, "ff 90 f8 02 00 00", "hide the opposite tablet button").uses(&[CTRL_SCRIPT_HIDE_SLOT]),
-        Point::keep(0x816b5a, "48 8b 86 f0 12 00 00 80 b8 f5 00 00 00 00", "modal menu blocks time controls").uses(&[InGameIdler::MENU, window::OPEN]),
+        Point::keep(0x816b5a, "48 8b 86 f0 12 00 00 80 b8 f5 00 00 00 00", "modal menu blocks time controls").uses(&[InGameIdler::MENU, GuiWindow::OPEN]),
         Point::replace_hook(0x1437690, "48 8b 89 48 06 00 00", "increase game speed", &FASTER).uses(&[IDLER]),
         Point::replace_hook(0x14376a0, "48 8b 89 48 06 00 00", "decrease game speed", &SLOWER).uses(&[IDLER]),
         Point::replace_hook(0x14376b0, "48 89 5c 24 10 57 48 83 ec 20", "toggle the player pause", &TOGGLE),
         Point::replace_hook(0x14321d0, "48 89 5c 24 20 48 89 54 24 10", "project time controls and score together", &FRAME),
         Point::keep(0x1432209, "89 5d 77 3b 99 90 06 00 00", "compare the displayed date").uses(&[DATE]),
         Point::keep(0x14322a0, "49 8b 8f 80 06 00 00 48 8b 01 48 8d 15 77 95 8b 00 ff 90 98 00 00 00", "find DateText in the speed window")
-            .uses(&[SPEED, window::FIND_TEXT]),
+            .uses(&[SPEED, GuiWindow::FIND_TEXT]),
         Point::replace_hook(0x14340b0, "40 53 48 83 ec 20 48 83 b9 98 06 00 00 00", "keep the published pause banners", &BANNERS).uses(&[PAUSE]),
     ]
 }
@@ -188,8 +189,8 @@ impl Display {
 }
 
 fn banner(m: &Memory, address: DisplayedObjectId, visible: bool) -> Result<()> {
-    if !address.is_null() && (m.u8(address.addr() + window::OPEN)? != 0) != visible {
-        let gui = address.addr() + window::GUI;
+    if !address.is_null() && (m.u8(address.addr() + GuiWindow::OPEN)? != 0) != visible {
+        let gui = address.addr() + GuiWindow::GUI;
         m.call(m.vslot(gui, if visible { window_gui::SHOW } else { window_gui::HIDE })?, &[gui])?;
     }
     Ok(())
@@ -219,7 +220,7 @@ fn tablet(m: &Memory, owner: DisplayedObjectId, visible: bool) -> Result<()> {
         let owner = owner.addr();
         if visible {
             m.call(m.vslot(owner, CTRL_SCRIPT_CLEAR_HIDE_SLOT)?, &[owner])?;
-            m.call(m.vslot(owner, element::SHOW)?, &[owner])?;
+            m.call(m.vslot(owner, GuiElement::SHOW)?, &[owner])?;
         } else {
             m.call(m.vslot(owner, CTRL_SCRIPT_HIDE_SLOT)?, &[owner])?;
         }
@@ -261,7 +262,7 @@ fn project_date(m: &Memory, top: HostWindowId, speed: HostWindowId, time: &panel
     if bytes.is_empty() || (!rebound && m.i32(top.addr() + DATE)? == date) {
         return Ok(());
     }
-    let field = m.call(m.vslot(speed.addr(), window::FIND_TEXT)?, &[speed.addr(), c"DateText".as_ptr() as usize])?;
+    let field = m.call(m.vslot(speed.addr(), GuiWindow::FIND_TEXT)?, &[speed.addr(), c"DateText".as_ptr() as usize])?;
     if field == 0 {
         return Ok(());
     }
@@ -319,7 +320,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
     let widgets = CONTROLS.with_borrow(|slot| slot.as_ref().unwrap().widgets);
     if !widgets.indicator.is_null() {
         let indicator = widgets.indicator.addr();
-        m.call(m.vslot(indicator, element::FRAME)?, &[indicator, display.frame])?;
+        m.call(m.vslot(indicator, GuiElement::FRAME)?, &[indicator, display.frame])?;
     }
     if valid() {
         tablet(m, widgets.play, display.play)?;
@@ -332,7 +333,7 @@ fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>) -> Result<()> 
     for (owner, enabled) in [(widgets.indicator, !display.play || !permissions.resume_blocked), (widgets.faster, faster)] {
         if !owner.is_null() && valid() {
             let owner = owner.addr();
-            m.call(m.vslot(owner, element::ENABLE)?, &[owner, usize::from(enabled)])?;
+            m.call(m.vslot(owner, GuiElement::ENABLE)?, &[owner, usize::from(enabled)])?;
         }
     }
     Ok(())
@@ -526,10 +527,10 @@ mod tests {
         }
         extern "C" fn clear(_: usize) {}
         extern "C" fn open(gui: usize) {
-            unsafe { *((gui - window::GUI + window::OPEN) as *mut u8) = 1 }
+            unsafe { *((gui - GuiWindow::GUI + GuiWindow::OPEN) as *mut u8) = 1 }
         }
         extern "C" fn close(gui: usize) {
-            unsafe { *((gui - window::GUI + window::OPEN) as *mut u8) = 0 }
+            unsafe { *((gui - GuiWindow::GUI + GuiWindow::OPEN) as *mut u8) = 0 }
         }
         let _lock = panels::test_publication_lock();
         register_checked(&crate::drawing::tests::declared());
@@ -539,18 +540,18 @@ mod tests {
         let methods = Object::new(0x308)
             .u64(CTRL_SCRIPT_CLEAR_HIDE_SLOT, clear as *const () as u64)
             .u64(CTRL_SCRIPT_HIDE_SLOT, hide as *const () as u64)
-            .u64(element::SHOW, show as *const () as u64)
-            .u64(element::ENABLE, enable as *const () as u64)
-            .u64(element::FRAME, frame as *const () as u64);
+            .u64(GuiElement::SHOW, show as *const () as u64)
+            .u64(GuiElement::ENABLE, enable as *const () as u64)
+            .u64(GuiElement::FRAME, frame as *const () as u64);
         let buttons = [(); 6].map(|_| Object::new(24).u64(0, methods.at() as u64));
         image.function(TEXT_SET.rva(), set_date as *const ());
         let speed =
-            Object::new(64).points_to(0, Object::new(0xa0).u64(window::FIND_TEXT, date_field as *const () as u64).u64(0x78, m.at(0x1548920usize) as u64));
+            Object::new(64).points_to(0, Object::new(0xa0).u64(GuiWindow::FIND_TEXT, date_field as *const () as u64).u64(0x78, m.at(0x1548920usize) as u64));
         for (index, button) in buttons.iter().enumerate() {
             speed.set((index + 1) * 8, &button.at().to_ne_bytes());
         }
         let window_methods = Object::new(0x98).u64(window_gui::SHOW, open as *const () as u64).u64(window_gui::HIDE, close as *const () as u64);
-        let [normal, auto] = [(); 2].map(|_| Object::new(0x100).u64(window::GUI, window_methods.at() as u64));
+        let [normal, auto] = [(); 2].map(|_| Object::new(0x100).u64(GuiWindow::GUI, window_methods.at() as u64));
         let top = Object::new(AUTO + 8).u64(SPEED, speed.at() as u64).u64(PAUSE, normal.at() as u64).u64(AUTO, auto.at() as u64);
         let idler = super::super::tests::local_idler().u64(panels::TOP, top.at() as u64);
         top.set(IDLER, &idler.at().to_ne_bytes());
@@ -588,13 +589,13 @@ mod tests {
             assert_eq!(m.ptr(buttons[3].at() + 16), Ok(usize::from(rev == 4)));
             assert_eq!(m.ptr(buttons[1].at() + 8), Ok(usize::from(frame > 5)));
             assert_eq!(m.ptr(buttons[2].at() + 8), Ok(usize::from(frame <= 5)));
-            assert_eq!(m.u8(normal.at() + window::OPEN), Ok(normal_open));
-            assert_eq!(m.u8(auto.at() + window::OPEN), Ok(auto_open));
+            assert_eq!(m.u8(normal.at() + GuiWindow::OPEN), Ok(normal_open));
+            assert_eq!(m.u8(auto.at() + GuiWindow::OPEN), Ok(auto_open));
             PAUSE_TEXT.store(false, Ordering::Relaxed);
             pass();
             PAUSE_TEXT.store(true, Ordering::Relaxed);
-            assert_eq!(m.u8(normal.at() + window::OPEN), Ok(0));
-            assert_eq!(m.u8(auto.at() + window::OPEN), Ok(0));
+            assert_eq!(m.u8(normal.at() + GuiWindow::OPEN), Ok(0));
+            assert_eq!(m.u8(auto.at() + GuiWindow::OPEN), Ok(0));
         }
         assert_eq!(published(DisplayedObjectId::from_addr(buttons[0].at())).as_ref(), Some(&first));
         invalidate();
@@ -646,13 +647,13 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        normal.set(window::OPEN, &[1]);
+        normal.set(GuiWindow::OPEN, &[1]);
         pass();
-        assert_eq!(m.u8(normal.at() + window::OPEN), Ok(0));
+        assert_eq!(m.u8(normal.at() + GuiWindow::OPEN), Ok(0));
         bus.reset_world(true);
         bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(super::super::tests::PLAYER)).unwrap();
-        auto.set(window::OPEN, &[1]);
+        auto.set(GuiWindow::OPEN, &[1]);
         pass();
-        assert_eq!(m.u8(auto.at() + window::OPEN), Ok(0));
+        assert_eq!(m.u8(auto.at() + GuiWindow::OPEN), Ok(0));
     }
 }

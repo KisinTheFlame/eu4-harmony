@@ -1,9 +1,10 @@
 //! Exercise real hit lists during day updates. The ordinary windows course
 //! also passes when all pointer input waits for the next full frame.
 use super::{
-    extension_failures, mod_path, open_pointer_windows, press_key, visual, wait_for_log, window_scale, Build, Game, Mark, Parameter, Parameters, Played,
-    Scenario, Stop, ORDERING_MOD,
+    extension_failures, mod_path, open_pointer_windows, press_key, visual, wait_for_log, window_scale, Build, Game, Mark, Parameter, Parameters, Played, Stop,
+    ORDERING_MOD,
 };
+use crate::scenario::TypedScenario;
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
     input::{Button, Direction, InputRequest},
@@ -12,7 +13,8 @@ use eu4_harmony_remote::{
     session::Session,
     time::TimeRequest,
 };
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::{path::PathBuf, time::Duration};
 
 pub struct Interaction;
@@ -20,7 +22,17 @@ pub struct Interaction;
 // A busy simulation with no player events interposing a modal dialog.
 const SAVE: &str = "observer-1780.7.1";
 
-impl Scenario for Interaction {
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Record {
+    #[serde(flatten)]
+    plain: ListRecord,
+    flags: ListRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved: Option<f64>,
+}
+
+impl TypedScenario for Interaction {
+    type Record = Record;
     fn name(&self) -> &'static str {
         "gui-interaction"
     }
@@ -53,7 +65,7 @@ impl Scenario for Interaction {
         vec![mod_path(ORDERING_MOD)]
     }
 
-    fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
+    fn play_record(&self, game: &mut Game, _: &Parameters, record: &mut Record) -> Played<()> {
         let session: Session = game.ask(&MenuRequest::Load { save: SAVE.into() })?;
         game.check(session.observing, "the window course needs an observer save")?;
         let () = game.ask(&TimeRequest::Pause {})?;
@@ -70,12 +82,12 @@ impl Scenario for Interaction {
         // presentation check. Only the second list uses inline flags.
         let core = Mark::of(&user);
         let () = game.ask(&PerformanceRequest::Begin { seconds: 120, input_probe: None })?;
-        List::Flags.exercise(game, scale, &camera, &mut record["flags"])?;
-        List::Flags.collect(game, &core, &mut record["flags"])?;
+        List::Flags.exercise(game, scale, &camera, &mut record.flags)?;
+        List::Flags.collect(game, &core, &mut record.flags)?;
 
         let core = Mark::of(&user);
         let () = game.ask(&PerformanceRequest::Begin { seconds: 120, input_probe: None })?;
-        let top = List::Plain.exercise(game, scale, &camera, record)?;
+        let top = List::Plain.exercise(game, scale, &camera, &mut record.plain)?;
 
         // Drag the exposed background of ptr_first across ptr_second and
         // back. Finish with both Activate buttons in the same place. Only
@@ -94,19 +106,19 @@ impl Scenario for Interaction {
         let () = game.ask(&InputRequest::Click { x: px(358), y: px(245), button: Some(Button::Left), count: None, modifiers: None, scale: None })?;
         wait_for_log(game, &mark, ORDERING_MOD, "qa-ordering-pointer first action once", Duration::from_secs(10))?;
         let moved = ORIGINAL_BUTTON.difference(&top, &visual::capture(game, Some(50))?, scale)?;
-        record["moved"] = json!(moved);
+        record.moved = Some(moved);
         game.check(moved > 0.05, format!("the original button remained visible after dragging ({moved})"))?;
         press_key(game, "escape")?;
         wait_for_log(game, &mark, ORDERING_MOD, "qa-ordering-pointer passed", Duration::from_secs(10))?;
         check_camera(game, &camera)?;
-        List::Plain.collect(game, &core, record)?;
+        List::Plain.collect(game, &core, &mut record.plain)?;
         let () = game.ask(&TimeRequest::Pause {})?;
         let lines = mark.extension_messages(&user, ORDERING_MOD);
         let failures = extension_failures(&lines);
         let rows: Vec<_> = lines.iter().filter_map(|line| line.strip_prefix("qa-ordering-row ")).collect();
         let flags: Vec<_> = lines.iter().filter_map(|line| line.strip_prefix("qa-ordering-flag ")).collect();
-        record["rows"] = json!(rows);
-        record["flags"]["rows"] = json!(flags);
+        record.plain.rows = rows.iter().map(|s| s.to_string()).collect();
+        record.flags.rows = flags.iter().map(|s| s.to_string()).collect();
         game.check(failures.is_empty(), format!("ordering errors: {failures:?}"))?;
         // Exactly three 40-unit rows fit. At the bottom row 14 occupies
         // the slot held by row 1 at the top, even after surplus notches.
@@ -115,27 +127,60 @@ impl Scenario for Interaction {
         game.return_to_menu()
     }
 
-    fn report(&self, record: &Value) -> Vec<String> {
-        [("scroll", &record["scroll"]), ("drag", &record["drag"]), ("flag scroll", &record["flags"]["scroll"]), ("tooltip", &record["flags"]["tooltip"])]
-            .into_iter()
-            .filter(|(_, counts)| !counts.is_null())
-            .map(|(kind, counts)| {
-                format!(
-                    "{kind}: {} local changes during simulation, {} presented, {} presented within the same update.",
-                    counts["during_day"], counts["presented"], counts["same_day"]
-                )
-            })
-            .collect()
+    fn report_record(&self, record: &Record) -> Vec<String> {
+        [
+            ("scroll", record.plain.counts.get("scroll")),
+            ("drag", record.plain.counts.get("drag")),
+            ("flag scroll", record.flags.counts.get("scroll")),
+            ("tooltip", record.flags.counts.get("tooltip")),
+        ]
+        .into_iter()
+        .filter_map(|(name, counts)| counts.map(|c| (name, c)))
+        .map(|(kind, counts)| {
+            format!(
+                "{kind}: {} local changes during simulation, {} presented, {} presented within the same update.",
+                counts.during_day, counts.presented, counts.same_day
+            )
+        })
+        .collect()
     }
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct ListRecord {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rows: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    contrast: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restored: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caption_restored: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed: Option<eu4_harmony_remote::performance::Observed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    composed_sample: Option<u64>,
+
+    #[serde(flatten)]
+    counts: BTreeMap<String, Counts>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+struct Counts {
+    handled: u64,
+    during_day: u64,
+    sealed: u64,
+    presented: u64,
+    same_day: u64,
+}
 enum List {
     Plain,
     Flags,
 }
 
 impl List {
-    fn exercise(&self, game: &mut Game, scale: f64, camera: &Camera, record: &mut Value) -> Played<visual::Frame> {
+    fn exercise(&self, game: &mut Game, scale: f64, camera: &Camera, record: &mut ListRecord) -> Played<visual::Frame> {
         // The two lists start at (280 + 154 or 344, 140 + 66).
         // The gap between each 79-wide button and its number takes the wheel.
         let first = match self {
@@ -185,26 +230,26 @@ impl List {
         let numbers = GuiRect { left: f64::from(last + 100), top: 206.0, right: f64::from(last + 140), bottom: 326.0 };
         let changed = numbers.difference(&top, &bottom, scale)?;
         let returned = numbers.difference(&top, &restored, scale)?;
-        record["changed"] = json!(changed);
-        record["restored"] = json!(returned);
+        record.changed = Some(changed);
+        record.restored = Some(returned);
         game.check(changed > 0.005, format!("row numbers did not change after scrolling ({changed})"))?;
         game.check(returned < 0.005, format!("row numbers did not return to the top ({returned})"))?;
         if matches!(self, Self::Flags) {
             for (name, frame) in [("top", &top), ("bottom", &bottom), ("restored", &restored)] {
                 let contrast = flag_contrast(frame, scale)?;
-                record["contrast"][name] = json!(contrast);
+                record.contrast.insert(name.into(), contrast);
                 game.check(contrast > 0.005, format!("England and France flags indistinguishable at {name} ({contrast})"))?;
             }
             let difference = FLAG_CAPTIONS.difference(&top, &restored, scale)?;
-            record["caption_restored"] = json!(difference);
+            record.caption_restored = Some(difference);
             game.check(difference < 0.005, format!("flag captions did not return to the top ({difference})"))?;
         }
         Ok(top)
     }
 
-    fn collect(&self, game: &mut Game, core: &Mark, record: &mut Value) -> Played<()> {
+    fn collect(&self, game: &mut Game, core: &Mark, record: &mut ListRecord) -> Played<()> {
         let report: Report = game.ask(&PerformanceRequest::End {})?;
-        record["observed"] = json!(report.observed);
+        record.observed = Some(report.observed.clone());
         game.check(
             report.complete && report.observed.completed_days > 0 && report.observed.failed_submissions == 0,
             format!("incomplete measurement: {:?}", report.observed),
@@ -215,15 +260,15 @@ impl List {
             Self::Flags => "tooltip",
         };
         for kind in ["wheel", "scroll", "pointer", other] {
-            record[kind] = local_counts(&log, kind)?;
+            record.counts.insert(kind.into(), local_counts(&log, kind)?);
         }
         if matches!(self, Self::Flags) {
             let composed = flag_sample(&log);
-            record["composed_sample"] = json!(composed);
+            record.composed_sample = Some(composed);
             game.check(composed > 0, "no inline flag was composed from an interaction snapshot while scrolling")?;
         }
         for kind in ["scroll", other] {
-            game.check(record[kind]["presented"] != 0, format!("no independent {kind} reached the screen: {}", record[kind]))?;
+            game.check(record.counts[kind].presented != 0, format!("no independent {kind} reached the screen: {:?}", record.counts[kind]))?;
         }
         Ok(())
     }
@@ -291,28 +336,41 @@ impl GuiRect {
     }
 }
 
-fn local_counts(log: &[String], kind: &str) -> Played<Value> {
+fn local_counts(log: &[String], kind: &str) -> Played<Counts> {
     let needle = format!(": local GUI {kind} ");
     let line = log
         .iter()
         .find_map(|line| line.strip_prefix("performance window ")?.split_once(&needle).map(|(_, fields)| fields))
         .ok_or_else(|| Stop::Failed(format!("no local GUI {kind} measurement")))?;
-    let mut counts = json!({});
-    for name in ["handled", "during_day", "sealed", "presented", "same_day"] {
-        let value = line
-            .split_whitespace()
+    let read = |name: &str| {
+        line.split_whitespace()
             .filter_map(|v| v.split_once('='))
             .find(|(key, _)| *key == name)
             .and_then(|(_, count)| count.parse::<u64>().ok())
-            .ok_or_else(|| Stop::Failed(format!("invalid {kind} measurement: {line}")))?;
-        counts[name] = json!(value);
-    }
-    Ok(counts)
+            .ok_or_else(|| Stop::Failed(format!("invalid {kind} measurement: {line}")))
+    };
+    Ok(Counts {
+        handled: read("handled")?,
+        during_day: read("during_day")?,
+        sealed: read("sealed")?,
+        presented: read("presented")?,
+        same_day: read("same_day")?,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_list_measurements_round_trip_without_mixing_the_two_lists() {
+        let counts = |presented| serde_json::json!({"handled":5,"during_day":4,"sealed":3,"presented":presented,"same_day":1});
+        let sample = serde_json::json!({"scroll":counts(2),"flags":{"scroll":counts(3),"rows":["14"]}});
+        let record: Record = serde_json::from_value(sample.clone()).unwrap();
+        assert_eq!(record.plain.counts["scroll"].presented, 2);
+        assert_eq!(record.flags.counts["scroll"].presented, 3);
+        assert_eq!(serde_json::to_value(&record).unwrap(), sample);
+    }
 
     #[test]
     fn flag_contrast_requires_color_in_the_expected_order() {
@@ -351,8 +409,8 @@ mod tests {
             "performance window 1: local GUI scroll handled=8 during_day=6 sealed=3 presented=0 same_day=0".into(),
             "performance window 1: local GUI drag handled=6 during_day=4 sealed=3 presented=2 same_day=1".into(),
         ];
-        assert_eq!(local_counts(&log, "scroll").unwrap()["presented"], 0);
-        assert_eq!(local_counts(&log, "drag").unwrap()["presented"], 2);
+        assert_eq!(local_counts(&log, "scroll").unwrap().presented, 0);
+        assert_eq!(local_counts(&log, "drag").unwrap().presented, 2);
         assert!(local_counts(&log[..1], "scroll").is_err());
         assert!(local_counts(&["performance window 1: local GUI drag handled=5 during_day=3 sealed=1".into()], "drag").is_err());
     }

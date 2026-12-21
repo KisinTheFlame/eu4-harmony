@@ -23,8 +23,113 @@ use std::sync::{
     Mutex,
 };
 
+/// Live native object pointers read once at replay start to drop deferred calls
+/// targeting a superseded idler, interface, or graphical map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LiveTargets {
+    idler: usize,
+    interface: usize,
+    map: usize,
+}
+
+/// Internal seam isolating native game calls and memory reads underneath
+/// [`DeferredLog`].
+trait ReplayTarget {
+    fn live_targets(&self) -> LiveTargets;
+    fn replay(&mut self, call: Deferred, live: LiveTargets, guard: &DoingGuard<'_, Deferred>) -> Replay;
+    fn free_mesh(&mut self, mesh: usize, free: u32);
+}
+
+impl DeferredLog {
+    /// Whether a mesh deletion (`0x153e560`) must be held back until after the
+    /// next in-game marker update (`0x10a6d00`): true on simulation threads and
+    /// reentrantly while [`Self::replay`] runs before `0x10a6d00`.
+    fn should_defer_mesh(&self, free: u32, on_sim: bool, drawing_active: bool) -> bool {
+        free & 1 != 0 && (on_sim || (drawing_active && self.is_doing()))
+    }
+
+    fn push_mesh_free(&self, mesh: usize, free: u32) {
+        self.meshes.lock().unwrap_or_else(|e| e.into_inner()).push((mesh, free));
+    }
+
+    fn has_open_events(&self) -> bool {
+        self.items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|d| matches!(d, Deferred::ShowEvent { opens_window: true, pending_id, .. } if *pending_id != 0))
+    }
+
+    fn replay(&self, target: &mut impl ReplayTarget) -> Replay {
+        let Some((deferred, doing)) = self.take_for_execution() else { return Replay::Other };
+        let single = deferred.len() == 1;
+        let last_flag_models = last_flag_model_indices(&deferred);
+        let live = target.live_targets();
+        for (idx, call) in doing.pending(deferred).enumerate() {
+            if is_live_for_replay(&call, idx, &last_flag_models, live) {
+                let outcome = target.replay(call, live, &doing);
+                if single && doing.current() {
+                    return outcome;
+                }
+            }
+        }
+        Replay::Invalidated
+    }
+    /// Releases every deferred mesh object queued since the previous release.
+    fn release_meshes(&self, target: &mut impl ReplayTarget) {
+        let freed = {
+            let mut queue = self.meshes.lock().unwrap_or_else(|e| e.into_inner());
+            if queue.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *queue)
+        };
+        for (mesh, free) in freed {
+            target.free_mesh(mesh, free);
+        }
+    }
+
+    /// Replays queued calls and releases all queued meshes together (for
+    /// quiesce transitions where no subsequent `0x10a6d00` frame draw follows).
+    fn drain_and_release_meshes(&self, target: &mut impl ReplayTarget, after_replay: impl FnOnce()) {
+        self.revoke_replay();
+        self.replay(target);
+        after_replay();
+        self.release_meshes(target);
+    }
+
+    /// Discards queued calls (dropping owned native buffers cleanly without
+    /// replaying into tearing-down game objects) and releases queued meshes.
+    fn discard_and_release_meshes(&self, target: &mut impl ReplayTarget) {
+        self.revoke_replay();
+        if let Some((taken, doing)) = self.take_for_execution() {
+            // Drop owned buffers before clearing `doing`, matching `replay`.
+            drop(taken);
+            drop(doing);
+        }
+        self.release_meshes(target);
+    }
+}
+fn is_live_for_replay(d: &Deferred, idx: usize, last_flag_models: &HashMap<(usize, usize), usize>, live: LiveTargets) -> bool {
+    match *d {
+        // These requests validate the receiver again immediately before dispatch.
+        Deferred::Minimap(_) | Deferred::LedgerRefresh { .. } => true,
+        Deferred::MapText { idler, .. } | Deferred::MapMode { idler, .. } => idler == live.idler,
+        Deferred::OwnerTold { map, .. } | Deferred::PortModel { map, .. } => map == live.map,
+        Deferred::ProvinceNames { map } => map != 0 && map == live.map,
+        Deferred::DailyRefresh { interface }
+        | Deferred::MonthlyRefresh { interface }
+        | Deferred::SavePostUi { interface }
+        | Deferred::MessageDispatch { interface, .. } => interface == live.interface,
+        Deferred::FlagModel { entry, map, .. } => map == live.map && last_flag_models.get(&(entry, map)) == Some(&idx),
+        Deferred::SaveErrorPopup { .. } => live.interface != 0,
+        Deferred::ShowEvent { idler, .. } => idler == live.idler && idler == live.interface,
+    }
+}
+
 /// Simulation producers and a single, reentrant main-thread consumer.
-struct DeferredQueue<T> {
+struct DeferredLog<T = Deferred> {
+    meshes: Mutex<Vec<(usize, u32)>>,
     items: Mutex<Vec<T>>,
     count: AtomicU64,
     replay_thread: AtomicU32,
@@ -32,7 +137,7 @@ struct DeferredQueue<T> {
 }
 
 struct DoingGuard<'a, T> {
-    queue: &'a DeferredQueue<T>,
+    queue: &'a DeferredLog<T>,
     generation: u64,
 }
 
@@ -73,9 +178,15 @@ enum DeferredAction {
     RunWithCrossing,
 }
 
-impl<T> DeferredQueue<T> {
+impl<T> DeferredLog<T> {
     const fn new() -> Self {
-        Self { items: Mutex::new(Vec::new()), count: AtomicU64::new(0), replay_thread: AtomicU32::new(0), generation: AtomicU64::new(0) }
+        Self {
+            meshes: Mutex::new(Vec::new()),
+            items: Mutex::new(Vec::new()),
+            count: AtomicU64::new(0),
+            replay_thread: AtomicU32::new(0),
+            generation: AtomicU64::new(0),
+        }
     }
 
     fn is_doing(&self) -> bool {
@@ -462,7 +573,7 @@ struct RawMessageStorage {
 ///
 /// Stored behind a raw [`std::ptr::NonNull`] (reclaimed via `Box::from_raw` in
 /// `Drop`) rather than a `Box<RawMessageStorage>` directly so moving
-/// `DeferredMessage` by value through [`DeferredQueue`] never reasserts
+/// `DeferredMessage` by value through [`DeferredLog`] never reasserts
 /// `noalias` unique provenance over MSVC `std::function`'s self-referential
 /// small-buffer pointer at `action + 0x38`.
 struct DeferredMessage {
@@ -545,7 +656,7 @@ struct RawEventScopeStorage {
 /// `Drop`) rather than a `Box<RawEventScopeStorage>` directly because `0xcf6a0`
 /// writes self-referential pointers (`ROOT` at `+0x10`, `FROM` at `+0x18`,
 /// `PREV` at `+0x20`) pointing into the storage itself; moving a `Box` by value
-/// through [`DeferredQueue`] would assert `noalias` unique provenance over
+/// through [`DeferredLog`] would assert `noalias` unique provenance over
 /// those self-pointers.
 struct DeferredEventScope {
     storage: std::ptr::NonNull<RawEventScopeStorage>,
@@ -616,11 +727,7 @@ enum Deferred {
     ShowEvent { idler: usize, event: usize, scope: DeferredEventScope, pending_id: u32, opens_window: bool },
 }
 
-static DEFERRED: DeferredQueue<Deferred> = DeferredQueue::new();
-/// Mesh object deletions (`0x153e560`) deferred until after the next in-game
-/// update (`0x10a6d00`) has removed their pointers from map marker lists.
-static MESH_FREES: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
-
+static DEFERRED: DeferredLog<Deferred> = DeferredLog::new();
 fn defer(call: Deferred) {
     DEFERRED.push(call);
 }
@@ -630,19 +737,10 @@ pub(super) fn logged() -> u64 {
     DEFERRED.logged()
 }
 
-fn has_deferred_events_in(queue: &DeferredQueue<Deferred>) -> bool {
-    queue
-        .items
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|d| matches!(d, Deferred::ShowEvent { opens_window: true, pending_id, .. } if *pending_id != 0))
-}
-
 /// Whether at least one simulation-deferred event (`0x828c00`) is waiting to
 /// open a `CEventWindow` on the OS main thread at frame preparation.
 pub(super) fn has_deferred_events() -> bool {
-    has_deferred_events_in(&DEFERRED)
+    DEFERRED.has_open_events()
 }
 
 /// Mesh frees stay deferred during main-thread replay while drawing is active.
@@ -720,7 +818,7 @@ unsafe extern "C" fn monthly_refresh(interface: usize) -> usize {
 
 // Keep each request in place among messages and events. Page callbacks
 // decide whether to refresh, and an earlier call can clear the dirty flag.
-fn ledger_refresh(queue: &DeferredQueue<Deferred>, idler: usize, on_sim: bool) -> Replace {
+fn ledger_refresh(queue: &DeferredLog<Deferred>, idler: usize, on_sim: bool) -> Replace {
     if queue.decide(on_sim, on_sim, DeferPolicy::DeferOnly) != DeferredAction::Defer {
         return Replace::Original;
     }
@@ -756,7 +854,7 @@ replace_hook! {
 }
 
 /// Queues a coalesced province/sea name rebuild for `map`, ignoring null pointers.
-fn queue_province_names(queue: &DeferredQueue<Deferred>, map: usize) {
+fn queue_province_names(queue: &DeferredLog<Deferred>, map: usize) {
     if map != 0 {
         queue.push_if_absent(Deferred::ProvinceNames { map }, |d| matches!(d, Deferred::ProvinceNames { map: m } if *m == map));
     }
@@ -874,8 +972,8 @@ replace_hook! {
 /// simulation thread and when freed during [`done`] replay before `0x10a6d00`).
 #[called_by_game]
 unsafe extern "C" fn mesh_let_go(mesh: usize, free: u32) -> usize {
-    if free & 1 != 0 && (on_sim_work() || (defer_active() && DEFERRED.is_doing())) {
-        MESH_FREES.lock().unwrap_or_else(|e| e.into_inner()).push((mesh, free));
+    if DEFERRED.should_defer_mesh(free, on_sim_work(), defer_active()) {
+        DEFERRED.push_mesh_free(mesh, free);
         return mesh;
     }
     let m = eu4_harmony_core_native::hooked_memory();
@@ -886,18 +984,8 @@ unsafe extern "C" fn mesh_let_go(mesh: usize, free: u32) -> usize {
 
 /// Frees deferred mesh objects after the in-game update (`0x10a6d00`) has
 /// dropped their pointers from map marker lists, or during quiesce/shutdown.
-pub(super) fn free_meshes() {
-    let freed = {
-        let mut queue = MESH_FREES.lock().unwrap_or_else(|e| e.into_inner());
-        if queue.is_empty() {
-            return;
-        }
-        std::mem::take(&mut *queue)
-    };
-    for (mesh, free) in freed {
-        super::meshes::retire(mesh);
-        unsafe { ORIGINAL_MESH_LET_GO.get()(mesh, free) };
-    }
+pub(super) fn free_meshes(m: &Memory) {
+    DEFERRED.release_meshes(&mut NativeReplay::new(m));
 }
 
 #[called_by_game]
@@ -1020,21 +1108,14 @@ mid_hook! {
 /// Discards any queued deferred calls without invoking game callbacks (for
 /// process shutdown where game objects may already be tearing down), dropping
 /// owned `DeferredMessage` and `DeferredEventScope` buffers cleanly.
-pub(super) fn discard() {
-    DEFERRED.revoke_replay();
-    let _ = DEFERRED.take_for_execution();
+pub(super) fn discard_and_free_meshes(m: &Memory) {
+    DEFERRED.discard_and_release_meshes(&mut NativeReplay::new(m));
 }
 
-/// Finish the old world's pending calls. A callback that triggered this
-/// transition can no longer use its saved objects when it returns.
-pub(super) fn drain(m: &Memory) {
-    DEFERRED.revoke_replay();
-    done(m);
+pub(super) fn drain_and_free_meshes(m: &Memory, after_replay: impl FnOnce()) {
+    DEFERRED.drain_and_release_meshes(&mut NativeReplay::new(m), after_replay);
 }
 
-/// Records the last queued index for each `(entry, map)` `FlagModel` item so
-/// `done()` skips superseded intermediate rebuilds on multi-reform days in
-/// O(N) time, allocating nothing when no `FlagModel` items are present.
 fn last_flag_model_indices(deferred: &[Deferred]) -> HashMap<(usize, usize), usize> {
     let mut last = HashMap::new();
     for (idx, item) in deferred.iter().enumerate() {
@@ -1090,39 +1171,57 @@ pub(super) enum Replay {
 /// Replay while the main thread holds the world and presentation lock.
 /// A callback may switch worlds. Never use the saved receivers after that.
 pub(super) fn done(m: &Memory) -> Replay {
-    let Some((deferred, doing)) = DEFERRED.take_for_execution() else {
-        return Replay::Other;
-    };
-    let last_flag_models = last_flag_model_indices(&deferred);
-    let idler = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)) {
-        Ok(v) => v,
-        Err(e) => {
-            log_once!("drawing deferred: cannot read current idler in done(): {e}");
-            0
-        }
-    };
-    let interface = match World::current(m).and_then(|world| match world {
-        Some(w) => w.map_manager(m).map(|i| i.map_or(0, |i| i.addr())),
-        None => Ok(0),
-    }) {
-        Ok(v) => v,
-        Err(e) => {
-            log_once!("drawing deferred: cannot read current interface in done(): {e}");
-            0
-        }
-    };
-    let map = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::MAP)) {
-        Ok(v) => v,
-        Err(e) => {
-            log_once!("drawing deferred: cannot read current map in done(): {e}");
-            0
-        }
-    };
-    let single = deferred.len() == 1;
-    let mut redraws = minimap::Redraws::default();
-    for (idx, d) in doing.pending(deferred).enumerate() {
+    DEFERRED.replay(&mut NativeReplay::new(m))
+}
+
+struct NativeReplay<'a> {
+    m: &'a Memory,
+    redraws: minimap::Redraws,
+}
+impl<'a> NativeReplay<'a> {
+    fn new(m: &'a Memory) -> Self {
+        Self { m, redraws: Default::default() }
+    }
+}
+impl ReplayTarget for NativeReplay<'_> {
+    fn live_targets(&self) -> LiveTargets {
+        let m = self.m;
+        let idler = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)) {
+            Ok(v) => v,
+            Err(e) => {
+                log_once!("drawing deferred: cannot read current idler in done(): {e}");
+                0
+            }
+        };
+        let interface = match World::current(m).and_then(|world| match world {
+            Some(w) => w.map_manager(m).map(|i| i.map_or(0, |i| i.addr())),
+            None => Ok(0),
+        }) {
+            Ok(v) => v,
+            Err(e) => {
+                log_once!("drawing deferred: cannot read current interface in done(): {e}");
+                0
+            }
+        };
+        let map = match m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::MAP)) {
+            Ok(v) => v,
+            Err(e) => {
+                log_once!("drawing deferred: cannot read current map in done(): {e}");
+                0
+            }
+        };
+
+        LiveTargets { idler, interface, map }
+    }
+    fn free_mesh(&mut self, mesh: usize, free: u32) {
+        super::meshes::retire(mesh);
+        unsafe { ORIGINAL_MESH_LET_GO.get()(mesh, free) };
+    }
+    fn replay(&mut self, d: Deferred, live: LiveTargets, doing: &DoingGuard<'_, Deferred>) -> Replay {
+        let idler = live.idler;
+        let m = self.m;
         match d {
-            Deferred::MapText { idler: of, province, kind, text, number, last } if of == idler => unsafe {
+            Deferred::MapText { idler: of, province, kind, text, number, last } => unsafe {
                 // Made as the game makes them, for the call to destroy.
                 let (mut kind_s, mut text_s) = (game_string::empty(), game_string::empty());
                 let (kind_at, text_at) = (kind_s.as_mut_ptr() as usize, text_s.as_mut_ptr() as usize);
@@ -1130,60 +1229,59 @@ pub(super) fn done(m: &Memory) -> Replay {
                 game_string::append(text_at, &text);
                 ORIGINAL_MAP_TEXT.get()(of, province, kind_at, text_at, number, last);
             },
-            Deferred::OwnerTold { map: of, province } if of == map => unsafe {
+            Deferred::OwnerTold { map: of, province } => unsafe {
                 let told: unsafe extern "C" fn(usize, i32) = OWNER_TOLD_HOOK.original();
                 told(of, province);
             },
-            Deferred::ProvinceNames { map: of } if of != 0 && of == map => unsafe {
+            Deferred::ProvinceNames { map: of } => unsafe {
                 let rebuild: unsafe extern "C" fn(usize) = PROVINCE_NAMES_HOOK.original();
                 rebuild(of);
             },
-            Deferred::DailyRefresh { interface: of } if of == interface => unsafe {
+            Deferred::DailyRefresh { interface: of } => unsafe {
                 ORIGINAL_DAILY_REFRESH.get()(of);
             },
-            Deferred::MonthlyRefresh { interface: of } if of == interface => unsafe {
+            Deferred::MonthlyRefresh { interface: of } => unsafe {
                 ORIGINAL_MONTHLY_REFRESH.get()(of);
             },
             Deferred::LedgerRefresh { idler } if is_current_idler(m, idler) => unsafe {
                 let refresh: unsafe extern "C" fn(usize) = LEDGER_REFRESH_HOOK.original();
                 refresh(idler);
             },
-            Deferred::Minimap(request) => redraws.replay(m, idler, request),
-            Deferred::MapMode { idler: of, mode, first, second } if of == idler => unsafe {
+            Deferred::Minimap(request) => self.redraws.replay(m, idler, request),
+            Deferred::MapMode { idler: of, mode, first, second } => unsafe {
                 let set: unsafe extern "C" fn(usize, u32, u32, u32) = MAP_MODE_HOOK.original();
                 set(of, mode, first, second);
             },
-            Deferred::PortModel { entry, province, map: of, flag } if of == map => unsafe {
+            Deferred::PortModel { entry, province, map: of, flag } => unsafe {
                 let model: unsafe extern "C" fn(usize, usize, usize, u32) = PORT_MODEL_HOOK.original();
                 model(entry, province, of, flag);
             },
-            Deferred::FlagModel { entry, map: of, owner_index, country_tag } if of == map && last_flag_models.get(&(entry, of)) == Some(&idx) => unsafe {
+            Deferred::FlagModel { entry, map: of, owner_index, country_tag } => unsafe {
                 let model: unsafe extern "C" fn(usize, usize, i32, u64) = FLAG_MODEL_HOOK.original();
                 model(entry, of, owner_index, country_tag);
             },
-            Deferred::SaveErrorPopup { code } if interface != 0 => unsafe {
+            Deferred::SaveErrorPopup { code } => unsafe {
                 ORIGINAL_SAVE_ERROR_POPUP.get()(code);
             },
-            Deferred::SavePostUi { interface: of } if of == interface => {
+            Deferred::SavePostUi { interface: of } => {
                 // A failure popup or another UI callback in this batch
                 // can change the active window or its provider.
-                if replay_save_post_ui(m, &doing, of) && single && of == idler {
+                if replay_save_post_ui(m, doing, of) && of == idler {
                     return Replay::SaveCleanup { idler };
                 }
             }
-            Deferred::MessageDispatch { interface: of, handler, mut message } if of == interface => {
+            Deferred::MessageDispatch { interface: _, handler, mut message } => {
                 let (msg_ptr, action_ptr) = message.take_for_dispatch();
                 unsafe { ORIGINAL_MESSAGE_DISPATCH.get()(handler, msg_ptr, action_ptr) };
             }
-            Deferred::ShowEvent { idler: of, event, scope, pending_id, .. } if of == idler && of == interface => unsafe {
+            Deferred::ShowEvent { idler: of, event, scope, pending_id, .. } => unsafe {
                 ORIGINAL_SHOW_EVENT.get()(of, event, scope.scope_ptr(), pending_id);
             },
-            _ => {}
+            Deferred::LedgerRefresh { .. } => {}
         }
+
+        Replay::Invalidated
     }
-    // Only the isolated save cleanup above and an empty queue can
-    // certify that no deferred world callback ran.
-    Replay::Invalidated
 }
 
 #[cfg(test)]
@@ -1192,7 +1290,7 @@ mod tests {
 
     #[test]
     fn deferred_queue_deduplicates_and_resets_doing_even_on_unwind() {
-        let queue: DeferredQueue<(usize, u32)> = DeferredQueue::new();
+        let queue: DeferredLog<(usize, u32)> = DeferredLog::new();
         queue.push_if_absent((10, 1), |x| *x == (10, 1));
         queue.push_if_absent((10, 1), |x| *x == (10, 1));
         queue.push_if_absent((10, 2), |x| *x == (10, 2));
@@ -1211,7 +1309,7 @@ mod tests {
 
     #[test]
     fn deferred_policy_runs_inline_during_replay_without_spurious_crossings() {
-        let queue: DeferredQueue<u32> = DeferredQueue::new();
+        let queue: DeferredLog<u32> = DeferredLog::new();
         assert_eq!(queue.decide(true, false, DeferPolicy::DeferOnly), DeferredAction::RunNow);
         assert_eq!(queue.decide(true, false, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
 
@@ -1228,7 +1326,7 @@ mod tests {
 
     #[test]
     fn ledger_refresh_keeps_each_request_in_command_order() {
-        let queue = DeferredQueue::new();
+        let queue = DeferredLog::new();
         // A synchronous session and the ordinary interface update run inline.
         assert_eq!(ledger_refresh(&queue, 1, false), Replace::Original);
         assert_eq!(ledger_refresh(&queue, 0, true), Replace::Return);
@@ -1275,7 +1373,7 @@ mod tests {
 
     #[test]
     fn a_resumed_simulation_still_defers_during_main_thread_replay() {
-        let queue = DeferredQueue::new();
+        let queue = DeferredLog::new();
         queue.push(Deferred::DailyRefresh { interface: 1 });
         let (items, replay) = queue.take_for_execution().unwrap();
         std::thread::scope(|s| {
@@ -1293,7 +1391,7 @@ mod tests {
 
     #[test]
     fn switching_worlds_revokes_detached_calls_even_if_the_idler_address_is_reused() {
-        let queue = DeferredQueue::new();
+        let queue = DeferredLog::new();
         queue.push(Deferred::DailyRefresh { interface: 1 });
         queue.push(Deferred::LedgerRefresh { idler: 1 });
         let (items, replay) = queue.take_for_execution().unwrap();
@@ -1314,7 +1412,7 @@ mod tests {
     #[test]
     fn post_save_cleanup_stops_after_each_callback_that_switches_worlds() {
         use eu4_harmony_core_native::test_image::Object;
-        static QUEUE: DeferredQueue<Deferred> = DeferredQueue::new();
+        static QUEUE: DeferredLog<Deferred> = DeferredLog::new();
         static CALLS: AtomicU32 = AtomicU32::new(0);
         extern "C" fn stay(_: usize) -> usize {
             CALLS.fetch_add(1, Ordering::Relaxed);
@@ -1349,6 +1447,7 @@ mod tests {
         }
     }
 
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
     static MSG_DROP_LOG: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());
 
     fn record_msg_destroy(ptr: usize) {
@@ -1358,7 +1457,7 @@ mod tests {
     fn record_action_destroy(ptr: usize) {
         // Read back the simulated MSVC `std::function` SBO self-pointer stored
         // at `+0x38` and dereference it to verify provenance stayed intact
-        // across by-value `DeferredQueue` moves.
+        // across by-value `DeferredLog` moves.
         let sbo_self = unsafe { *((ptr + 0x38) as *const *const u64) };
         assert_eq!(sbo_self as usize, ptr);
         assert_eq!(unsafe { *sbo_self }, 0x1234_5678_9abc_def0);
@@ -1367,7 +1466,6 @@ mod tests {
 
     #[test]
     fn deferred_message_pins_storage_across_queue_moves_and_frees_only_unconsumed_parts() {
-        static TEST_LOCK: Mutex<()> = Mutex::new(());
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
@@ -1398,9 +1496,9 @@ mod tests {
             )
         };
 
-        // Push through `DeferredQueue` (growing its backing `Vec`) and take it out
+        // Push through `DeferredLog` (growing its backing `Vec`) and take it out
         // to verify the pinned `Box` addresses never change across moves.
-        let queue = DeferredQueue::new();
+        let queue = DeferredLog::new();
         queue.push(msg1);
         queue.push(msg2);
         let (mut drained, _doing) = queue.take_for_execution().unwrap();
@@ -1421,7 +1519,7 @@ mod tests {
 
     #[test]
     fn flag_model_policy_defers_reform_skips_markers_and_crosses_unknown() {
-        let queue: DeferredQueue<u32> = DeferredQueue::new();
+        let queue: DeferredLog<u32> = DeferredLog::new();
         assert_eq!(flag_model_policy(FLAG_MODEL_FROM_MARKERS), None);
 
         let reform = flag_model_policy(FLAG_MODEL_FROM_REFORM).expect("reform site must use DeferOrCross");
@@ -1454,7 +1552,7 @@ mod tests {
 
     #[test]
     fn province_names_coalesces_per_map_in_deferred_queue() {
-        let queue: DeferredQueue<Deferred> = DeferredQueue::new();
+        let queue: DeferredLog<Deferred> = DeferredLog::new();
         for map in [0usize, 0x1000, 0x1000, 0x2000, 0x1000, 0] {
             queue_province_names(&queue, map);
         }
@@ -1494,7 +1592,7 @@ mod tests {
     fn record_scope_destroy(ptr: usize) {
         // Read back the simulated `CEventScope` ROOT/FROM/PREV self-pointers
         // at `+0x10`, `+0x18`, `+0x20` to verify provenance stayed intact
-        // across by-value `DeferredQueue` moves.
+        // across by-value `DeferredLog` moves.
         for offset in [scope::ROOT, scope::FROM, scope::PREV] {
             let self_ptr = unsafe { *((ptr + offset) as *const *const u64) };
             assert_eq!(self_ptr as usize, ptr);
@@ -1505,7 +1603,6 @@ mod tests {
 
     #[test]
     fn deferred_event_scope_pins_storage_destroys_on_drop_and_reports_open_events() {
-        static TEST_LOCK: Mutex<()> = Mutex::new(());
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         SCOPE_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
@@ -1527,17 +1624,17 @@ mod tests {
         let s2 = make_scope(&mut s2_init);
         let s3 = make_scope(&mut s3_init);
 
-        let queue: DeferredQueue<Deferred> = DeferredQueue::new();
-        assert!(!has_deferred_events_in(&queue));
+        let queue: DeferredLog<Deferred> = DeferredLog::new();
+        assert!(!queue.has_open_events());
         queue.push(Deferred::ShowEvent { idler: 1, event: 2, scope: s1, pending_id: 10, opens_window: false });
-        assert!(!has_deferred_events_in(&queue), "hidden event window must not pause advance");
+        assert!(!queue.has_open_events(), "hidden event window must not pause advance");
         queue.push(Deferred::ShowEvent { idler: 1, event: 4, scope: s3, pending_id: 0, opens_window: true });
-        assert!(!has_deferred_events_in(&queue), "zero-option event (pending_id 0) must not pause advance");
+        assert!(!queue.has_open_events(), "zero-option event (pending_id 0) must not pause advance");
         queue.push(Deferred::ShowEvent { idler: 1, event: 3, scope: s2, pending_id: 11, opens_window: true });
-        assert!(has_deferred_events_in(&queue), "open event window with pending_id must signal pending question");
+        assert!(queue.has_open_events(), "open event window with pending_id must signal pending question");
 
         let (drained, _doing) = queue.take_for_execution().unwrap();
-        assert!(!has_deferred_events_in(&queue));
+        assert!(!queue.has_open_events());
         match &drained[0] {
             Deferred::ShowEvent { scope, .. } => assert_eq!(scope.scope_ptr(), s1_init),
             _ => unreachable!(),
@@ -1554,5 +1651,232 @@ mod tests {
 
         let log = SCOPE_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
         assert_eq!(log, vec![s1_init, s3_init, s2_init]);
+    }
+    struct FakeReplay<'a> {
+        live: LiveTargets,
+        replayed: Vec<String>,
+        freed_meshes: Vec<(usize, u32)>,
+        panic_on_replay: bool,
+        reentrant_mesh: Option<(&'a DeferredLog, usize, u32)>,
+    }
+
+    impl<'a> FakeReplay<'a> {
+        fn new(live: LiveTargets) -> Self {
+            Self { live, replayed: Vec::new(), freed_meshes: Vec::new(), panic_on_replay: false, reentrant_mesh: None }
+        }
+    }
+
+    impl ReplayTarget for FakeReplay<'_> {
+        fn live_targets(&self) -> LiveTargets {
+            self.live
+        }
+
+        fn replay(&mut self, call: Deferred, _: LiveTargets, _: &DoingGuard<'_, Deferred>) -> Replay {
+            if self.panic_on_replay {
+                panic!("simulated unwind during deferred replay");
+            }
+            if let Some((log, mesh, free)) = self.reentrant_mesh.take() {
+                assert!(log.is_doing());
+                assert!(log.should_defer_mesh(free, false, true));
+                log.push_mesh_free(mesh, free);
+            }
+            let tag = match call {
+                Deferred::MapText { province, .. } => format!("map_text:{province}"),
+                Deferred::DailyRefresh { interface } => format!("daily:{interface:#x}"),
+                Deferred::MonthlyRefresh { interface } => format!("monthly:{interface:#x}"),
+                Deferred::OwnerTold { province, .. } => format!("owner:{province}"),
+                Deferred::ProvinceNames { map } => format!("names:{map:#x}"),
+                Deferred::Minimap(_) => "minimap".into(),
+                Deferred::LedgerRefresh { .. } => "ledger".into(),
+                Deferred::MapMode { mode, .. } => format!("map_mode:{mode}"),
+                Deferred::PortModel { entry, .. } => format!("port:{entry:#x}"),
+                Deferred::FlagModel { entry, owner_index, .. } => format!("flag:{entry:#x}:{owner_index}"),
+                Deferred::SaveErrorPopup { code } => format!("save_err:{code}"),
+                Deferred::SavePostUi { interface } => format!("save_post:{interface:#x}"),
+                Deferred::MessageDispatch { handler, mut message, .. } => {
+                    let _ = message.take_for_dispatch();
+                    format!("msg:{handler:#x}")
+                }
+                Deferred::ShowEvent { pending_id, .. } => format!("event:{pending_id}"),
+            };
+            self.replayed.push(tag);
+            Replay::Invalidated
+        }
+
+        fn free_mesh(&mut self, mesh: usize, free: u32) {
+            self.freed_meshes.push((mesh, free));
+        }
+    }
+
+    #[test]
+    fn replay_filters_stale_targets_coalesces_flag_models_and_keeps_meshes_until_release() {
+        let log = DeferredLog::new();
+        let live = LiveTargets { idler: 0x100, interface: 0x100, map: 0x200 };
+
+        // Live and stale calls across idler, interface, and map targets.
+        log.push(Deferred::DailyRefresh { interface: 0x100 });
+        log.push(Deferred::DailyRefresh { interface: 0x999 }); // stale interface
+        log.push(Deferred::MapMode { idler: 0x100, mode: 3, first: 0, second: 0 });
+        log.push(Deferred::MapMode { idler: 0x888, mode: 4, first: 0, second: 0 }); // stale idler
+        log.push(Deferred::FlagModel { entry: 0x10, map: 0x200, owner_index: 1, country_tag: 10 });
+        log.push(Deferred::OwnerTold { map: 0x200, province: 7 });
+        log.push(Deferred::OwnerTold { map: 0x777, province: 8 }); // stale map
+        log.push(Deferred::FlagModel { entry: 0x10, map: 0x200, owner_index: 2, country_tag: 20 }); // supersedes index 4
+        log.push(Deferred::FlagModel { entry: 0x20, map: 0x200, owner_index: 3, country_tag: 30 });
+        queue_province_names(&log, 0);
+        queue_province_names(&log, 0x200);
+        queue_province_names(&log, 0x200);
+        queue_province_names(&log, 0x777); // stale map
+        log.push(Deferred::SaveErrorPopup { code: 42 });
+        log.push_mesh_free(0xaa00, 1);
+
+        let mut target = FakeReplay::new(live);
+        target.reentrant_mesh = Some((&log, 0xbb00, 1));
+        log.replay(&mut target);
+
+        assert!(!log.is_doing());
+        assert_eq!(target.replayed, ["daily:0x100", "map_mode:3", "owner:7", "flag:0x10:2", "flag:0x20:3", "names:0x200", "save_err:42"]);
+        // Normal frame replay holds both pre-queued and reentrant meshes until `release_meshes`.
+        assert!(target.freed_meshes.is_empty());
+
+        log.release_meshes(&mut target);
+        assert_eq!(target.freed_meshes, [(0xaa00, 1), (0xbb00, 1)]);
+    }
+
+    #[test]
+    fn drain_and_discard_atomically_release_meshes_and_reset_doing_on_unwind() {
+        let log = DeferredLog::new();
+        let live = LiveTargets { idler: 0x100, interface: 0x100, map: 0x200 };
+
+        // Unwind safety during replay.
+        log.push(Deferred::DailyRefresh { interface: 0x100 });
+        let mut panicking = FakeReplay::new(live);
+        panicking.panic_on_replay = true;
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| log.replay(&mut panicking))).is_err());
+        assert!(!log.is_doing(), "RAII guard must clear `doing` on unwind");
+
+        // Atomic drain replays calls and frees reentrant meshes in one step.
+        log.push(Deferred::MonthlyRefresh { interface: 0x100 });
+        log.push_mesh_free(0x1111, 1);
+        let mut drained = FakeReplay::new(live);
+        drained.reentrant_mesh = Some((&log, 0x2222, 1));
+        log.drain_and_release_meshes(&mut drained, || {});
+        assert_eq!(drained.replayed, ["monthly:0x100"]);
+        assert_eq!(drained.freed_meshes, [(0x1111, 1), (0x2222, 1)]);
+
+        // Atomic discard drops queued calls without replay while still freeing meshes.
+        log.push(Deferred::SaveErrorPopup { code: 9 });
+        log.push_mesh_free(0x3333, 1);
+        let mut discarded = FakeReplay::new(live);
+        log.discard_and_release_meshes(&mut discarded);
+        assert!(discarded.replayed.is_empty());
+        assert_eq!(discarded.freed_meshes, [(0x3333, 1)]);
+    }
+
+    #[test]
+    fn deferred_policy_and_mesh_deferral_respect_replay_reentrancy() {
+        let log = DeferredLog::new();
+        assert_eq!(log.decide(false, true, DeferPolicy::DeferOnly), DeferredAction::RunNow);
+        assert_eq!(log.decide(false, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
+        assert_eq!(log.decide(true, true, DeferPolicy::DeferOnly), DeferredAction::Defer);
+        assert_eq!(log.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: true }), DeferredAction::Defer);
+        assert_eq!(log.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunWithCrossing);
+
+        assert!(!log.should_defer_mesh(0, true, true), "non-freeing dtor runs inline");
+        assert!(log.should_defer_mesh(1, true, false));
+        assert!(!log.should_defer_mesh(1, false, true));
+
+        log.push(Deferred::DailyRefresh { interface: 1 });
+        let (_items, _guard) = log.take_for_execution().unwrap();
+        assert_eq!(log.decide(true, true, DeferPolicy::DeferOnly), DeferredAction::RunNow);
+        assert_eq!(log.decide(true, true, DeferPolicy::DeferOrCross { caller_matches: false }), DeferredAction::RunNow);
+        assert!(log.should_defer_mesh(1, false, true), "main-thread mesh deletion during replay must defer until after 0x10a6d00");
+        assert!(!log.should_defer_mesh(1, false, false));
+    }
+
+    #[test]
+    fn deferred_message_pins_storage_through_live_replay_stale_drop_and_discard() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+        let make_msg = |m_slot: &mut usize, a_slot: &mut usize| unsafe {
+            DeferredMessage::new_pinned(
+                |m, a| {
+                    *m_slot = m;
+                    *a_slot = a;
+                    *(a as *mut u64) = 0x1234_5678_9abc_def0;
+                    *((a + 0x38) as *mut usize) = a;
+                },
+                record_msg_destroy,
+                record_action_destroy,
+            )
+        };
+
+        let (mut m1, mut a1, mut m2, mut a2, mut m3, mut a3) = (0, 0, 0, 0, 0, 0);
+        let msg1 = make_msg(&mut m1, &mut a1);
+        let msg2 = make_msg(&mut m2, &mut a2);
+        let msg3 = make_msg(&mut m3, &mut a3);
+
+        let log = DeferredLog::new();
+        // msg1 matches live interface (replayed -> msg consumed, Drop destroys action only).
+        log.push(Deferred::MessageDispatch { interface: 0x100, handler: 1, message: msg1 });
+        // msg2 targets a stale interface (skipped -> Drop destroys action and msg).
+        log.push(Deferred::MessageDispatch { interface: 0x999, handler: 2, message: msg2 });
+
+        let mut target = FakeReplay::new(LiveTargets { idler: 0x100, interface: 0x100, map: 0x200 });
+        log.replay(&mut target);
+        assert_eq!(target.replayed, ["msg:0x1"]);
+
+        // msg3 is discarded on shutdown (never replayed -> Drop destroys action and msg).
+        log.push(Deferred::MessageDispatch { interface: 0x100, handler: 3, message: msg3 });
+        log.discard_and_release_meshes(&mut target);
+        assert_eq!(target.replayed, ["msg:0x1"]);
+
+        let drops = MSG_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(drops, vec![("action", a1), ("action", a2), ("msg", m2), ("action", a3), ("msg", m3)]);
+    }
+
+    #[test]
+    fn deferred_event_scope_pins_storage_respects_live_idler_and_reports_open_events() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        SCOPE_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+        let make_scope = |slot: &mut usize| unsafe {
+            DeferredEventScope::new_pinned(
+                |dst| {
+                    *slot = dst;
+                    *(dst as *mut u64) = 0x0165_0000_cafe_babe;
+                    *((dst + 0x10) as *mut usize) = dst;
+                    *((dst + 0x18) as *mut usize) = dst;
+                    *((dst + 0x20) as *mut usize) = dst;
+                },
+                record_scope_destroy,
+            )
+        };
+
+        let (mut s1_init, mut s2_init, mut s3_init, mut s4_init) = (0, 0, 0, 0);
+        let s1 = make_scope(&mut s1_init);
+        let s2 = make_scope(&mut s2_init);
+        let s3 = make_scope(&mut s3_init);
+        let s4 = make_scope(&mut s4_init);
+
+        let log = DeferredLog::new();
+        assert!(!log.has_open_events());
+        log.push(Deferred::ShowEvent { idler: 0x100, event: 2, scope: s1, pending_id: 10, opens_window: false });
+        assert!(!log.has_open_events(), "hidden event window must not pause advance");
+        log.push(Deferred::ShowEvent { idler: 0x100, event: 4, scope: s3, pending_id: 0, opens_window: true });
+        assert!(!log.has_open_events(), "zero-option event (pending_id 0) must not pause advance");
+        log.push(Deferred::ShowEvent { idler: 0x100, event: 3, scope: s2, pending_id: 11, opens_window: true });
+        assert!(log.has_open_events(), "open event window with pending_id must signal pending question");
+        // Stale idler (or idler != interface) is dropped without replay.
+        log.push(Deferred::ShowEvent { idler: 0x999, event: 5, scope: s4, pending_id: 12, opens_window: true });
+
+        let mut target = FakeReplay::new(LiveTargets { idler: 0x100, interface: 0x100, map: 0x200 });
+        log.replay(&mut target);
+        assert!(!log.has_open_events());
+        assert_eq!(target.replayed, ["event:10", "event:0", "event:11"]);
+
+        let drops = SCOPE_DROP_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(drops, vec![s1_init, s3_init, s2_init, s4_init]);
     }
 }

@@ -7,11 +7,12 @@ use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
     objects::{
-        gui::{button, classes, element, functions, globals, mouse_input, signal, window},
-        list,
+        gui::{classes, functions, globals},
+        list, GuiButton, GuiElement, GuiSignal, GuiWindow, MouseInput,
     },
     points::{GameFunction, Point},
 };
+
 use eu4_harmony_core_render::drawing::{
     self,
     interaction::Drag,
@@ -48,7 +49,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14e9e16usize, "48 8b be 10 01 00 00 48 8b 86 18 01 00 00", "registered GUI elements").uses(&[ELEMENTS, ELEMENTS + 8]),
         Point::keep(0x157179eusize, "48 8b 05 43 7d dd 00 48 8b 48 08 48 8b 01 ff 90 88 00 00 00", "background mouse capture").uses(&[
             globals::INPUT,
-            mouse_input::MOUSE_OBJECT,
+            MouseInput::MOUSE_OBJECT,
             LEFT_BUTTON,
         ]),
         Point::keep(LEFT_DOWN, "0f b6 81 0c 01 00 00 c3", "mouse left button state").uses(&[LEFT_STATE]),
@@ -56,8 +57,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x157192eusize, "80 bf e0 01 00 00 00", "background drag initialized").uses(&[HAS_PREVIOUS]),
         Point::keep(0x1571b22usize, "48 89 87 d8 01 00 00", "last background cursor").uses(&[PREVIOUS]),
         Point::keep(0x1545f53usize, "c6 80 98 01 00 00 01 4c 89 b0 a0 01 00 00", "background window binding").uses(&[WINDOW_BACKGROUND, HOST]),
-        Point::keep(0x15719d9usize, "48 8b 8f e8 00 00 00", "single drag listener").uses(&[button::SIGNAL + signal::AFTER_LISTENERS]),
-        Point::keep(0x15719fcusize, "48 8b 9f d0 00 00 00", "background drag listeners").uses(&[button::SIGNAL + signal::LISTENERS]),
+        Point::keep(0x15719d9usize, "48 8b 8f e8 00 00 00", "single drag listener").uses(&[GuiButton::SIGNAL + GuiSignal::AFTER_LISTENERS]),
+        Point::keep(0x15719fcusize, "48 8b 9f d0 00 00 00", "background drag listeners").uses(&[GuiButton::SIGNAL + GuiSignal::LISTENERS]),
         Point::keep(0x1571a29usize, "ff 50 20", "background movement callback").uses(&[LISTENER_METHOD]),
         Point::keep(DISPATCH, "4c 8b 51 40 48 8b c1 4d 85 d2 74 0b 48 63 49 48 48 03 48 08 49 ff e2", "window movement delegate")
             .uses(&[TARGET, ADJUSTMENT, CONTEXT]),
@@ -123,7 +124,7 @@ pub(super) fn left_down(m: &Memory) -> Result<Option<bool>> {
     if input == 0 {
         return Ok(None);
     }
-    let mouse = m.ptr(input + mouse_input::MOUSE_OBJECT)?;
+    let mouse = m.ptr(input + MouseInput::MOUSE_OBJECT)?;
     if mouse == 0 || m.vslot(mouse, LEFT_BUTTON)? != m.at(LEFT_DOWN) {
         return Ok(None);
     }
@@ -138,9 +139,9 @@ struct Receiver {
 /// 0x1571870 dispatches either the single listener or every element in the
 /// chain. All delegates except the one native move must be empty for this signal.
 fn only_move(m: &Memory, background: usize, expected: GameFunction<4>) -> Result<Option<Receiver>> {
-    let signal = background + button::SIGNAL;
-    let single = m.ptr(signal + signal::AFTER_LISTENERS)?;
-    let mut node = if single == 0 { m.ptr(signal + signal::LISTENERS)? } else { 0 };
+    let signal = background + GuiButton::SIGNAL;
+    let single = m.ptr(signal + GuiSignal::AFTER_LISTENERS)?;
+    let mut node = if single == 0 { m.ptr(signal + GuiSignal::LISTENERS)? } else { 0 };
     let mut receiver = None;
     for _ in 0..32 {
         let listener = if single != 0 {
@@ -176,7 +177,11 @@ pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<Drag> {
         return Ok(Drag::None);
     }
     let bg = m.ptr(elements.start + 8 * index)?;
-    if bg == 0 || m.ptr(bg)? != m.at(classes::BACKGROUND) || m.u8(bg + element::DEAD)? != 0 || m.u8(bg + element::VISIBLE)? == 0 || m.u8(bg + SKIP_UPDATE)? != 0
+    if bg == 0
+        || m.ptr(bg)? != m.at(classes::BACKGROUND)
+        || m.u8(bg + GuiElement::DEAD)? != 0
+        || m.u8(bg + GuiElement::VISIBLE)? == 0
+        || m.u8(bg + SKIP_UPDATE)? != 0
     {
         PRESSED.set(None);
         return Ok(Drag::None);
@@ -200,9 +205,9 @@ pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<Drag> {
         if !movable_window(m, scene.scene, bg, object)? {
             return Ok(Drag::None);
         }
-        let before = m.u64(object + window::POSITION)?;
+        let before = m.u64(object + GuiWindow::POSITION)?;
         MOVE.call(m, [object, bg, now.as_ptr() as usize, bg + PREVIOUS])?;
-        if m.u64(object + window::POSITION)? != before {
+        if m.u64(object + GuiWindow::POSITION)? != before {
             Drag::Window
         } else {
             Drag::Clamped
@@ -228,16 +233,16 @@ pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<Drag> {
 fn movable_window(m: &Memory, scene: usize, bg: usize, root: usize) -> Result<bool> {
     Ok(root != 0
         && m.ptr(bg + HOST)? == root
-        && m.ptr(root + window::BACKGROUND)? == bg
-        && m.u8(root + window::DEAD)? == 0
-        && m.u8(root + window::OPEN)? != 0
+        && m.ptr(root + GuiWindow::BACKGROUND)? == bg
+        && m.u8(root + GuiWindow::DEAD)? == 0
+        && m.u8(root + GuiWindow::OPEN)? != 0
         && m.u8(root + MOVEABLE)? != 0
         && m.ptr(root + WINDOW_SCENE)? == scene
-        && m.ptr(root + window::GUI)? == m.at(classes::WINDOW_GUI)
+        && m.ptr(root + GuiWindow::GUI)? == m.at(classes::WINDOW_GUI)
         && m.vslot(root, WINDOW_SIZE)? == m.at(GET_SIZE)
-        && m.vslot(root, window::SET_POSITION)? == m.at(functions::SET_POSITION)
+        && m.vslot(root, GuiWindow::SET_POSITION)? == m.at(functions::SET_POSITION)
         && sprite::check(m, m.ptr(bg + native::ATTACHED_NODE)?, Operation::Measure)?.ready()
-        && m.ptr(native::window_node(m, root)?)? == m.at(classes::CONTAINER))
+        && m.ptr(native::window_node(m, GuiWindow::from_addr(root).ok_or("null window")?)?)? == m.at(classes::CONTAINER))
 }
 
 #[cfg(test)]

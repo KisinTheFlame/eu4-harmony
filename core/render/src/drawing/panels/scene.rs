@@ -13,16 +13,13 @@ use crate::drawing::actions::CurrentBinding;
 use crate::input::GuiPos;
 pub(super) use bindings::live_entry;
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{
-    memory::Memory,
-    objects::gui::{
-        element::ICON_HIDDEN,
-        scene::{DRAW_LIST, PARENT, ROOT as TREE},
-        text_renderer::OWNER,
-        window::{self, NODE},
-    },
-    points::Point,
-};
+use eu4_harmony_core_native::{memory::Memory, objects::GuiWindow, points::Point};
+const ICON_HIDDEN: usize = eu4_harmony_core_native::objects::gui::GuiElement::ICON_HIDDEN;
+const DRAW_LIST: usize = eu4_harmony_core_native::objects::gui::GuiScene::DRAW_LIST;
+const PARENT: usize = eu4_harmony_core_native::objects::gui::GuiScene::PARENT;
+const TREE: usize = eu4_harmony_core_native::objects::gui::GuiScene::ROOT;
+const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
+const NODE: usize = eu4_harmony_core_native::objects::gui::GuiWindow::NODE;
 use std::{
     cell::RefCell,
     sync::{
@@ -107,14 +104,14 @@ impl Window {
 
     fn capture(m: &Memory, root: usize) -> Result<Self> {
         let node = m.ptr(root + NODE)?;
-        if node == 0 || m.ptr(node + OWNER)? != root + window::GUI {
+        if node == 0 || m.ptr(node + OWNER)? != root + GuiWindow::GUI {
             return Err("invalid country page container".into());
         }
-        let background = m.ptr(root + window::BACKGROUND)?;
+        let background = m.ptr(root + GuiWindow::BACKGROUND)?;
         // A local translation is the current GUI position relative to
         // this container's center. Keep its origin even if the native
         // slide subsequently moves. The walk needn't borrow a controller.
-        let [x, y] = position(m, root + window::POSITION)?.xy();
+        let [x, y] = position(m, root + GuiWindow::POSITION)?.xy();
         let origin = Origin { x: f32::from_bits(m.u32(node + LOCAL_X)?) - x as f32, y: f32::from_bits(m.u32(node + LOCAL_Y)?) + y as f32 };
         Ok(Self {
             origin,
@@ -316,7 +313,7 @@ pub fn visible(owner: usize) -> Option<bool> {
     with_projection(|active| {
         let p = active?;
         let parent = p.layout.children.parent(owner);
-        let owns = |w: Window| w.root != 0 && (owner == w.root + window::GUI || owner != 0 && w.background == owner || parent == Some(w.root));
+        let owns = |w: Window| w.root != 0 && (owner == w.root + GuiWindow::GUI || owner != 0 && w.background == owner || parent == Some(w.root));
         if owns(p.layout.common) {
             return Some(p.showing(p.layout.common));
         }

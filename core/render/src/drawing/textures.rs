@@ -328,7 +328,7 @@ mod tests {
         function.Anonymous.UnwindInfoAddress = 0xc0;
         let point = points().into_iter().find(|p| matches!(p.place, Place::Rva(TRANSFER_RESULT))).unwrap();
         assert!(matches!(point.action, Action::Jump { after_call: true, .. }));
-        assert_eq!(hex(point.bytes).unwrap(), hex("48 8b 8c 24 98 00 00 00").unwrap());
+        assert_eq!(hex(&point.bytes).unwrap(), hex("48 8b 8c 24 98 00 00 00").unwrap());
         let offset = TRANSFER_RESULT - 0x16d7e70;
         image[offset..offset + 6].copy_from_slice(&[0x90, 0xe9, 0, 0x10, 0, 0]);
         let mut stack = [0u64; 16];

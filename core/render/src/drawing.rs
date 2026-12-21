@@ -67,19 +67,23 @@ pub use tooltip::{
 
 use crate::d3d9::{stream, uploads::vertices};
 use eu4_harmony_core_base::called_by_game;
-use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::gui::{
-    classes::EDIT_BOX_LISTENER,
-    edit_box,
-    element::ALLOWS_WHEEL,
-    events::NEXT as EVENT_NEXT,
-    functions::SETUP_RENDER_STATE,
-    globals::{MANAGER as GUI_MANAGER, OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
-    manager::FOCUSED_LISTENER,
-    mouse_input::{BUTTON as EVENT_SUBTYPE, DEVICE as EVENT_KIND},
-    scene::FIRST_SCENE_WALK_START as GUI_WALK_START,
+use eu4_harmony_core_native::{
+    hooks::Call,
+    memory::Memory,
+    objects::{
+        gui::{
+            classes::EDIT_BOX_LISTENER,
+            events::NEXT as EVENT_NEXT,
+            functions::SETUP_RENDER_STATE,
+            globals::{MANAGER as GUI_MANAGER, OTHER_CAMERA, SCALE as GRAPHICS_GLOBAL},
+        },
+        GuiEditBox,
+    },
 };
+const ALLOWS_WHEEL: usize = eu4_harmony_core_native::objects::gui::GuiElement::ALLOWS_WHEEL;
+use eu4_harmony_core_native::objects::{GuiManager, GuiScene};
+const EVENT_SUBTYPE: usize = eu4_harmony_core_native::objects::gui::MouseInput::BUTTON;
+const EVENT_KIND: usize = eu4_harmony_core_native::objects::gui::MouseInput::DEVICE;
 use eu4_harmony_core_native::objects::{
     campaign::{
         classes::MAP_MANAGER,
@@ -235,7 +239,6 @@ const DEBUG_COUNTRY: usize = 0x2340040;
 /// First GUI scene pass walk gate (`0x14dd049`).
 const GUI_WALK_GATE: usize = 0x14dd049;
 const GUI_DRAW_LIST_CALL: usize = 0x14dd2b2;
-const GUI_DRAW_LIST_OFFSET: usize = 0x298;
 /// The game's check for a frame inside a day (`0x769ea0`).
 const FRAME_CHECK: usize = 0x769ea0;
 type FrameCheck = unsafe extern "C" fn(usize, u8, usize, u32);
@@ -371,6 +374,7 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[GRAPHICS_GLOBAL, GRAPHICS_PRESENT_OK]),
         Point::mid_hook(IDLER_SWITCH, "48 8d 5f 78 48 3b de", "the application switches its idler", &IDLER_SWITCH_HOOK),
         Point::keep(IDLER_SWITCH_GOES_ON, "74 19 48 8b 06", "the idler switch goes on"),
+        Point::keep(SETUP_RENDER_STATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8d 91 bc 25 03 00", "GUI render state setup"),
         Point::mid_hook(GUI_WALK_GATE, "49 8b ce e8 3f ff ff ff", "the first GUI scene's list walk gate", &GUI_WALK_GATE_HOOK),
         Point::keep(GUI_DRAW_LIST_CALL, "48 8b d7 49 8b ce", "the first GUI scene's prepared list drawn"),
     ]
@@ -483,27 +487,28 @@ impl Drop for LearnLocksGuard {
 }
 
 mid_hook! {
-    GUI_WALK_GATE_HOOK(ctx) -> Walk = GUI_WALK_START, Draw = GUI_DRAW_LIST_CALL => {
+    GUI_WALK_GATE_HOOK(ctx) -> Walk = GuiScene::FIRST_SCENE_WALK_START, Draw = GUI_DRAW_LIST_CALL => {
         let setup: unsafe extern "C" fn(usize) =
             unsafe { std::mem::transmute(eu4_harmony_core_native::hooked_memory().at(SETUP_RENDER_STATE.rva())) };
         ctx.rcx = ctx.r14;
         unsafe { setup(ctx.r14) };
-        if reuse_gui_lists(ctx.r14) {
-            ctx.rdi = ctx.r14.wrapping_add(GUI_DRAW_LIST_OFFSET);
-            Exit::Draw
-        } else {
-            Exit::Walk
+        if let Some(scene) = GuiScene::from_addr(ctx.r14) {
+            if reuse_gui_lists(scene) {
+                ctx.rdi = scene.draw_list().addr();
+                return Exit::Draw;
+            }
         }
+        Exit::Walk
     }
 }
 
-fn reuse_gui_lists(graphics: usize) -> bool {
+fn reuse_gui_lists(scene: GuiScene) -> bool {
     if !is_prepared_draw() {
         return false;
     }
     let m = eu4_harmony_core_native::hooked_memory();
     let other_camera = m.u8(m.at(OTHER_CAMERA)).is_ok_and(|b| b != 0);
-    staged::can_reuse_gui_lists(graphics, other_camera)
+    staged::can_reuse_gui_lists(scene.addr(), other_camera)
 }
 
 mid_hook! {
@@ -673,6 +678,11 @@ fn on_sim() -> bool {
 /// `false` without taking simulation crossings or presentation locks.
 fn on_sim_work() -> bool {
     drawing_on() && eu4_harmony_core_base::current_thread_role().in_simulation_domain() && PRESENTATION.is_sim_running()
+}
+
+/// Inline growth is safe only outside a scene and a prepared draw pass.
+pub fn can_grow_font_page_inline() -> bool {
+    !is_prepared_draw() && !crossings::in_main_scene()
 }
 
 /// Whether the current thread is executing an already-prepared (`0x8183b0`)
@@ -1491,16 +1501,13 @@ impl FrameHost for LiveHost<'_> {
             schedule::DeferredCleanup::Keep => {}
             DeferredCleanup::Drain | DeferredCleanup::ReplaceIdler => {
                 let _pres = PRESENTATION.acquire_presentation();
-                deferred::drain(self.m);
                 // Replaying a final popup can bind new controls in the
                 // outgoing world. They must not survive address reuse.
-                actions::reset();
-                deferred::free_meshes();
+                deferred::drain_and_free_meshes(self.m, actions::reset);
             }
             schedule::DeferredCleanup::Discard => {
                 let _pres = PRESENTATION.acquire_presentation();
-                deferred::discard();
-                deferred::free_meshes();
+                deferred::discard_and_free_meshes(self.m);
             }
         }
         // Replaying deferred callbacks and draining layer snapshots can
@@ -1543,7 +1550,7 @@ fn frame_draws(idler: usize) {
     minimap::before_draw();
     let m = eu4_harmony_core_native::hooked_memory();
     let _arrows = arrows::begin_draw(&m);
-    deferred::free_meshes();
+    deferred::free_meshes(&m);
     // The original device check still runs exactly once. When the saved
     // graphics flag already forbids the map pass, keep its inline path.
     let allow_stage = TURN.with(Scheduler::should_stage_draw)
@@ -1690,15 +1697,17 @@ fn gui_blocks_wheel_at_live_cursor(m: &Memory) -> bool {
 /// Whether a GUI edit box currently holds keyboard focus (`[GUI_MANAGER + 0x210]`).
 fn gui_edit_box_focused(m: &Memory) -> bool {
     let focused = || -> eu4_harmony_core_base::Result<bool> {
-        let gui = m.ptr(m.at(GUI_MANAGER))?;
-        if gui == 0 {
+        let Some(gui) = GuiManager::current(m)? else {
             return Ok(false);
-        }
-        let listener = m.ptr(gui + FOCUSED_LISTENER)?;
+        };
+        let listener = gui.focused_listener(m)?;
         if listener == 0 || m.ptr(listener)? != m.at(EDIT_BOX_LISTENER) {
             return Ok(false);
         }
-        Ok(m.u8(listener - edit_box::LISTENER + edit_box::FOCUSED)? != 0)
+        let Some(edit_box) = listener.checked_sub(GuiEditBox::LISTENER).and_then(GuiEditBox::from_addr) else {
+            return Ok(false);
+        };
+        edit_box.focused(m)
     };
     focused().unwrap_or(false)
 }
@@ -1839,10 +1848,6 @@ pub fn quiesce_for_transition() {
 /// Quiesces simulation before a Direct3D 9 device reset on the OS main thread.
 pub(super) fn device_reset() {
     quiesce_simulation(DeferredCleanup::Keep);
-}
-
-pub fn tooltip_invalidated(owner: usize) {
-    tooltip::owner_invalidated(owner);
 }
 
 /// Every function RVA guarded by crossing observers or deferred hooks in `drawing`.
@@ -2051,15 +2056,113 @@ mod tests {
         declared
     }
 
+    mod native_state {
+        use super::{super::*, declared};
+        use eu4_harmony_core_native::test_image::{Image, Object};
+        #[test]
+        fn same_live_world_rejects_world_swap_return_and_app_quit() {
+            eu4_harmony_core_native::points::register_checked(&declared());
+            let img = Image::new();
+            let m = img.memory();
+            let world = Object::new(0x100);
+            let idler = Object::new(InGameIdler::RETURN + 8);
+            let app = Object::new(APP_PUMP_QUITS.max(APP_QUITS) + 8);
+            img.u64(WORLD, world.at() as u64);
+            img.u64(APP, app.at() as u64);
+
+            assert!(same_live_world(m, idler.at(), world.at()));
+            assert!(!same_live_world(m, idler.at(), 0), "null world_before is not live");
+            assert!(!same_live_world(m, idler.at(), world.at() + 8), "replaced world pointer is not live");
+
+            idler.set(InGameIdler::RETURN, &[1]);
+            assert!(!same_live_world(m, idler.at(), world.at()), "returning to menu is not live");
+            idler.set(InGameIdler::RETURN, &[0]);
+
+            app.set(APP_QUITS, &[1]);
+            assert!(!same_live_world(m, idler.at(), world.at()), "app quitting is not live");
+            app.set(APP_QUITS, &[0]);
+
+            app.set(APP_PUMP_QUITS, &[1]);
+            assert!(!same_live_world(m, idler.at(), world.at()), "pump quitting is not live");
+        }
+
+        #[test]
+        fn gui_wheel_blocking_and_edit_box_focus_read_native_gui_manager_state() {
+            eu4_harmony_core_native::points::register_checked(&declared());
+            let img = Image::new();
+            let m = img.memory();
+
+            let elem = Object::new(ALLOWS_WHEEL + 8).u8(ALLOWS_WHEEL, 0);
+            let edit_box = Object::new(GuiEditBox::LISTENER + GuiEditBox::FOCUSED + 0x200);
+            let listener_addr = edit_box.at() + GuiEditBox::LISTENER;
+            edit_box.set(GuiEditBox::LISTENER, &(m.at(EDIT_BOX_LISTENER) as u64).to_le_bytes());
+            edit_box.set(GuiEditBox::FOCUSED, &[1]);
+
+            let gui_mgr = Object::new(GUI_HOVERED.max(GuiManager::FOCUSED_LISTENER) + 8)
+                .u64(GUI_HOVERED, elem.at() as u64)
+                .u64(GuiManager::FOCUSED_LISTENER, listener_addr as u64);
+            img.u64(GUI_MANAGER, gui_mgr.at() as u64);
+
+            assert!(gui_element_blocks_wheel(m, elem.at()), "hovered element with allows_wheel == 0 must block map zoom");
+            elem.set(ALLOWS_WHEEL, &[1]);
+            assert!(!gui_element_blocks_wheel(m, elem.at()));
+
+            assert!(gui_edit_box_focused(m), "focused edit-box listener must report keyboard focus");
+            edit_box.set(GuiEditBox::FOCUSED, &[0]);
+            assert!(!gui_edit_box_focused(m));
+        }
+
+        #[test]
+        fn event_list_predicates_detect_wheel_and_arrow_nodes_and_bound_cycles() {
+            let m = Memory { base: 0 };
+            let wheel_node = Object::new(EVENT_NEXT + 8).i32(EVENT_KIND, 0).i32(EVENT_SUBTYPE, 4);
+            let arrow_node = Object::new(EVENT_NEXT + 8).u32(0, 0x4000_0050).i32(EVENT_KIND, 1).u64(EVENT_NEXT, wheel_node.at() as u64);
+            let head_ptr = Object::new(8).u64(0, arrow_node.at() as u64);
+
+            assert!(event_list_has_wheel(&m, head_ptr.at()));
+            assert!(event_list_has_arrow(&m, head_ptr.at()));
+
+            // A non-wheel / non-arrow cyclic node must terminate cleanly via the event traversal bound.
+            let cycle = Object::new(EVENT_NEXT + 8).i32(EVENT_KIND, 9).i32(EVENT_SUBTYPE, 0);
+            cycle.set(EVENT_NEXT, &(cycle.at() as u64).to_le_bytes());
+            let cycle_head = Object::new(8).u64(0, cycle.at() as u64);
+            assert!(!event_list_has_wheel(&m, cycle_head.at()));
+            assert!(!event_list_has_arrow(&m, cycle_head.at()));
+        }
+
+        #[test]
+        fn single_player_session_rejects_multiplayer_and_minimized_windows() {
+            eu4_harmony_core_native::points::register_checked(&declared());
+            let img = Image::new();
+            let m = img.memory();
+
+            let handler = Object::new(8).u64(0, m.at(LOCAL_HANDLER_VTABLE) as u64);
+            let session = Object::new(SESSION_HANDLER + 8).u64(SESSION_HANDLER, handler.at() as u64);
+            let world = Object::new(World::MULTIPLAYER + 8).i32(World::MULTIPLAYER, 0);
+            let app = Object::new(0x400).u64(APP_SESSION, session.at() as u64);
+            let idler = Object::new(InGameIdler::RETURN + 8);
+            img.u64(WORLD, world.at() as u64);
+            img.u64(APP, app.at() as u64);
+
+            assert_eq!(live_single_player_session(m, idler.at()), Some(Session { world: world.at(), session: session.at() }));
+            world.set(World::MULTIPLAYER, &1i32.to_le_bytes());
+            assert_eq!(live_single_player_session(m, idler.at()), None, "multiplayer session never offloads");
+            world.set(World::MULTIPLAYER, &0i32.to_le_bytes());
+            app.set(APP_MINIMIZED, &[1]);
+            assert_eq!(live_single_player_session(m, idler.at()), None, "minimized app does not offload");
+        }
+    }
+
     #[test]
     fn camera_guards_see_wheel_and_arrow_events_after_a_long_run_of_motion() {
         use super::{event_list_has_arrow, event_list_has_wheel, EVENT_KIND, EVENT_NEXT, EVENT_SUBTYPE};
-        use eu4_harmony_core_native::objects::gui::mouse_input;
+        use eu4_harmony_core_native::objects::gui::MouseInput;
+
         use eu4_harmony_core_native::test_image::Object;
 
         let m = Memory { base: 0 };
         let queue = Object::new(8);
-        let events: Vec<_> = (0..300).map(|_| Object::new(EVENT_NEXT + 8).u32(mouse_input::KIND, 1)).collect();
+        let events: Vec<_> = (0..300).map(|_| Object::new(EVENT_NEXT + 8).u32(MouseInput::KIND, 1)).collect();
         queue.set(0, &events[0].at().to_le_bytes());
         for pair in events.windows(2) {
             pair[0].set(EVENT_NEXT, &pair[1].at().to_le_bytes());

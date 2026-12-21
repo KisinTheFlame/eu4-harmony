@@ -94,15 +94,15 @@ extern "C" fn win_find_subwindow(win: usize, node_ptr: usize, _recursive: usize)
 }
 
 extern "C" fn win_gui_show(gui: usize) -> usize {
-    let win = gui - window::GUI;
-    unsafe { *((win + window::OPEN) as *mut u8) = 1 };
+    let win = gui - GuiWindow::GUI;
+    unsafe { *((win + GuiWindow::OPEN) as *mut u8) = 1 };
     push_log(format!("subwin_show:{win:#x}"));
     0
 }
 
 extern "C" fn win_gui_hide(gui: usize) -> usize {
-    let win = gui - window::GUI;
-    unsafe { *((win + window::OPEN) as *mut u8) = 0 };
+    let win = gui - GuiWindow::GUI;
+    unsafe { *((win + GuiWindow::OPEN) as *mut u8) = 0 };
     push_log(format!("subwin_hide:{win:#x}"));
     0
 }
@@ -202,7 +202,7 @@ fn scripted_gui_receiver_without_a_definition_uses_projected_child_scope() {
     let _publication = super::super::test_publication_lock();
     let m = Memory { base: 0 };
     let receiver =
-        Object::new(0x80).points_to(0, Object::new(0xa8).u64(gui::element::NAME, button_name as *const () as usize as u64)).string(0x38, "nested_btn");
+        Object::new(0x80).points_to(0, Object::new(0xa8).u64(gui::GuiElement::NAME, button_name as *const () as usize as u64)).string(0x38, "nested_btn");
     let button = DisplayedObjectId::from_addr(receiver.at());
     let child = Object::new(0x100)
         .points_to(0, Object::new(0x78).u64(WIN_FIND_BUTTON_SLOT, win_find_button as *const () as usize as u64))
@@ -352,20 +352,20 @@ fn traversal_leaves_missing_definitions_untouched_orders_show_before_enable_and_
 
     let sub_fail = Object::new(0x100)
         .u64(0, win_vtable.at() as u64)
-        .u64(window::GUI, win_gui_vtable.at() as u64)
+        .u64(GuiWindow::GUI, win_gui_vtable.at() as u64)
         .u64(WINDOW_DEFINITION, fail_def.at() as u64)
-        .u8(window::OPEN, 1);
+        .u8(GuiWindow::OPEN, 1);
     let sub_missing = Object::new(0x100)
         .u64(0, win_vtable.at() as u64)
-        .u64(window::GUI, win_gui_vtable.at() as u64)
+        .u64(GuiWindow::GUI, win_gui_vtable.at() as u64)
         .u64(WINDOW_DEFINITION, missing_def.at() as u64)
-        .u8(window::OPEN, 1);
+        .u8(GuiWindow::OPEN, 1);
     let sub_pass = Object::new(0x100)
         .u64(0, win_vtable.at() as u64)
         .u64(0x10, nested_btn.at() as u64)
-        .u64(window::GUI, win_gui_vtable.at() as u64)
+        .u64(GuiWindow::GUI, win_gui_vtable.at() as u64)
         .u64(WINDOW_DEFINITION, pass_def.at() as u64)
-        .u8(window::OPEN, 0);
+        .u8(GuiWindow::OPEN, 0);
 
     let root_def = Object::new(0x300)
         .u64(DEF_BUTTONS_DATA, root_btns.at() as u64)
@@ -410,8 +410,8 @@ fn traversal_leaves_missing_definitions_untouched_orders_show_before_enable_and_
 
     // Untouched button was completely untouched!
     assert_eq!(m.u8(untouched_btn.at() + 0x100).unwrap(), 0x5a);
-    // `sub_missing` had no definition: its `window::OPEN` byte stayed `1` and its subtree was skipped!
-    assert_eq!(m.u8(sub_missing.at() + window::OPEN).unwrap(), 1);
+    // `sub_missing` had no definition: its `GuiWindow::OPEN` byte stayed `1` and its subtree was skipped!
+    assert_eq!(m.u8(sub_missing.at() + GuiWindow::OPEN).unwrap(), 1);
     assert_eq!(m.u8(tb_main.at() + TEXTBOX_SCRIPT_HIDDEN).unwrap(), 0);
 
     let log = take_log();
@@ -482,7 +482,7 @@ fn traversal_leaves_missing_definitions_untouched_orders_show_before_enable_and_
 fn short_button_subclass_only_receives_original_index() {
     register_checked(&crate::drawing::tests::declared());
     let m = Memory { base: 0 };
-    let vtable = Object::new(0x2c8).u64(gui::button::SET_COUNTRY, 1).u64(SHIELD_SET_INDEX_SLOT, shield_set_index as *const () as usize as u64);
+    let vtable = Object::new(0x2c8).u64(gui::GuiButton::SET_COUNTRY, 1).u64(SHIELD_SET_INDEX_SLOT, shield_set_index as *const () as usize as u64);
     // Eight canary bytes immediately beyond the 0x298-byte object.
     let button = Object::new(0x298 + 8).u64(0, vtable.at() as u64).u64(0x298, u64::MAX);
     let visual = ShieldVisual::standard_atlas(Tag(0x0100_fffe_0000_0000), ShieldAtlasSlot(900));
@@ -533,7 +533,7 @@ fn negative_shield_index_uses_resolved_slot_and_warms_pattern_even_without_nodes
         .points_to(
             0,
             Object::new(0x2c8)
-                .u64(gui::button::SET_COUNTRY, m.at(gui::functions::SET_COUNTRY) as u64)
+                .u64(gui::GuiButton::SET_COUNTRY, m.at(gui::functions::SET_COUNTRY) as u64)
                 .u64(0x130, shield_display_index as *const () as usize as u64)
                 .u64(SHIELD_SET_INDEX_SLOT, shield_set_index as *const () as usize as u64)
                 .u64(BUTTON_SHIELD_NODE_SLOT, shield_get_node as *const () as usize as u64),
@@ -583,8 +583,8 @@ fn custom_shield_projects_pure_visuals_onto_masked_node_and_preserves_receiver_o
     let ctrl_vtable = Object::new(0x310)
         .u64(CTRL_ENABLE_SLOT, ctrl_enable as *const () as usize as u64)
         .u64(CTRL_SHOW_SLOT, ctrl_show as *const () as usize as u64)
-        .u64(gui::button::SET_COUNTRY, m.at(gui::functions::SET_COUNTRY) as u64)
-        .u64(gui::element::NAME, button_name as *const () as usize as u64)
+        .u64(gui::GuiButton::SET_COUNTRY, m.at(gui::functions::SET_COUNTRY) as u64)
+        .u64(gui::GuiElement::NAME, button_name as *const () as usize as u64)
         .u64(0x130, shield_display_index as *const () as usize as u64)
         .u64(CTRL_ALLOW_RIGHT_CLICK_SLOT, ctrl_right_click as *const () as usize as u64)
         .u64(SHIELD_SET_INDEX_SLOT, shield_set_index as *const () as usize as u64)
@@ -746,7 +746,7 @@ fn demand_rebinds_across_scope_and_context_and_only_a_matching_lease_projects() 
     let button = Object::new(0x300).string(0x38, "btn_a").points_to(
         0,
         Object::new(0x310)
-            .u64(gui::element::NAME, button_name as *const () as usize as u64)
+            .u64(gui::GuiElement::NAME, button_name as *const () as usize as u64)
             .u64(CTRL_SCRIPT_CLEAR_HIDE_SLOT, ctrl_script_clear as *const () as usize as u64)
             .u64(CTRL_SHOW_SLOT, ctrl_show as *const () as usize as u64)
             .u64(CTRL_ENABLE_SLOT, ctrl_enable as *const () as usize as u64)
@@ -757,10 +757,10 @@ fn demand_rebinds_across_scope_and_context_and_only_a_matching_lease_projects() 
     let window = Object::new(0x100)
         .points_to(0, Object::new(0x78).u64(WIN_FIND_BUTTON_SLOT, win_find_button as *const () as usize as u64))
         .u64(0x10, button.at() as u64)
-        .points_to(window::GUI, Object::new(0xa8).u64(gui::element::NAME, button_name as *const () as usize as u64))
-        .string(window::GUI + 0x38, "mod_host")
+        .points_to(GuiWindow::GUI, Object::new(0xa8).u64(gui::GuiElement::NAME, button_name as *const () as usize as u64))
+        .string(GuiWindow::GUI + 0x38, "mod_host")
         .u64(WINDOW_DEFINITION, def.at() as u64)
-        .u8(window::OPEN, 1);
+        .u8(GuiWindow::OPEN, 1);
     let host = HostWindowId::from_addr(window.at());
     let scope = ScriptedHostScope::province(FRA, ScriptedProvince::from_raw(0));
     remember_button(element, host).unwrap();
@@ -784,11 +784,11 @@ fn demand_rebinds_across_scope_and_context_and_only_a_matching_lease_projects() 
     assert!(take_log().is_empty());
     assert_eq!(scripted_window_replacements(), before);
     drop(pass);
-    window.set(window::OPEN, &[0]);
+    window.set(GuiWindow::OPEN, &[0]);
     let pass = GuiPassGuard::enter(&m, None);
     assert!(take_log().is_empty());
     assert_eq!(scripted_window_replacements(), before);
-    window.set(window::OPEN, &[1]);
+    window.set(GuiWindow::OPEN, &[1]);
     with_active_lease(|lease| reproject_host(&m, host, lease)).unwrap();
     assert!(take_log().contains(&format!("frame:{:#x}:-7", button.at())));
     assert_eq!(scripted_window_replacements(), before + 1);
@@ -843,11 +843,11 @@ fn demand_rebinds_across_scope_and_context_and_only_a_matching_lease_projects() 
     def.set(DEF_BUTTONS_COUNT, &1i32.to_le_bytes());
     demand::refresh(&m, host, scope);
     bus.publish_initial(Revision::new(4), |_| Ok(())).unwrap();
-    window.set(window::DEAD, &[1]);
+    window.set(GuiWindow::DEAD, &[1]);
     drop(GuiPassGuard::enter(&m, None));
     assert_eq!(bus.metrics().tracked_demands, 0);
     assert_eq!(scripted_window_replacements(), before + 2);
-    window.set(window::DEAD, &[0]);
+    window.set(GuiWindow::DEAD, &[0]);
     demand::refresh(&m, host, scope);
     assert_eq!(bus.metrics().tracked_demands, 1);
     scripted_window_destroyed(host);

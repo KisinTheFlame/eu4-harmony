@@ -9,8 +9,9 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
-    objects::gui::{button, classes},
+    objects::{gui::classes, GuiButton},
 };
+
 use std::cell::Cell;
 
 const TEXT_LIMIT: u64 = 64 * 1024;
@@ -60,17 +61,17 @@ impl Binding {
         if target == 0 || m.ptr(target)? != m.at(classes::BUTTON) {
             return Ok(None);
         }
-        let definition = m.ptr(target + button::DEFINITION)?;
-        if definition == 0 || m.u64(definition + button::SHORTCUT + game_string::SIZE)? > TEXT_LIMIT {
+        let definition = m.ptr(target + GuiButton::DEFINITION)?;
+        if definition == 0 || m.u64(definition + GuiButton::SHORTCUT + game_string::SIZE)? > TEXT_LIMIT {
             return Ok(None);
         }
         Ok(Some(Self {
-            provider: m.ptr(target + button::PROVIDER)?,
-            index: m.i32(target + button::INDEX)?,
+            provider: m.ptr(target + GuiButton::PROVIDER)?,
+            index: m.i32(target + GuiButton::INDEX)?,
             definition,
-            key: m.i32(target + button::KEY)?,
-            modifier: m.i32(target + button::KEY + button::MODIFIER)?,
-            fallback: game_string::read(m, definition + button::SHORTCUT)?,
+            key: m.i32(target + GuiButton::KEY)?,
+            modifier: m.i32(target + GuiButton::KEY + GuiButton::MODIFIER)?,
+            fallback: game_string::read(m, definition + GuiButton::SHORTCUT)?,
         }))
     }
 }
@@ -215,9 +216,9 @@ mod tests {
     impl Scene {
         fn new() -> Self {
             eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
-            let button = Object::new(button::INDEX + 4)
+            let button = Object::new(GuiButton::INDEX + 4)
                 .u64(0, classes::BUTTON as u64)
-                .points_to(button::DEFINITION, Object::new(button::SHORTCUT + game_string::OBJECT).string(button::SHORTCUT, "G"));
+                .points_to(GuiButton::DEFINITION, Object::new(GuiButton::SHORTCUT + game_string::OBJECT).string(GuiButton::SHORTCUT, "G"));
             let owner = Object::new(TARGET + 8).u64(TARGET, button.at() as u64);
             let idler = Object::new(IDLER_TOOLTIPS + 8).u64(IDLER_TOOLTIPS, owner.at() as u64);
             let aggregate = Object::new(POSITION + 8).string(0, "Original (G)").string(game_string::OBJECT, "Later").u32(FLAGS, 0x01000001);
@@ -256,8 +257,8 @@ mod tests {
     #[test]
     fn rebinding_a_live_button_retires_the_previous_text_even_if_the_fields_change_back() {
         let scene = Scene::new();
-        let replacement = Object::new(button::SHORTCUT + game_string::OBJECT).string(button::SHORTCUT, "G");
-        for field in [button::PROVIDER, button::INDEX, button::KEY, button::KEY + button::MODIFIER] {
+        let replacement = Object::new(GuiButton::SHORTCUT + game_string::OBJECT).string(GuiButton::SHORTCUT, "G");
+        for field in [GuiButton::PROVIDER, GuiButton::INDEX, GuiButton::KEY, GuiButton::KEY + GuiButton::MODIFIER] {
             let hit = scene.complete().unwrap();
             scene.button.set(field, &[1]);
             assert!(scene.read(&hit).is_none());
@@ -265,10 +266,10 @@ mod tests {
             assert!(scene.read(&hit).is_none());
         }
         let hit = scene.complete().unwrap();
-        scene.button.set(button::DEFINITION, &replacement.at().to_le_bytes());
+        scene.button.set(GuiButton::DEFINITION, &replacement.at().to_le_bytes());
         assert!(scene.read(&hit).is_none());
         let hit = scene.complete().unwrap();
-        replacement.set(button::SHORTCUT, b"H");
+        replacement.set(GuiButton::SHORTCUT, b"H");
         assert!(scene.read(&hit).is_none());
     }
 

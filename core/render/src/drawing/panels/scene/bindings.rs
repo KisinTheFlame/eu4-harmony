@@ -8,7 +8,7 @@ use crate::drawing::{
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::gui::{button, classes, element},
+    objects::{gui::classes, GuiButton, GuiElement},
     speed_up,
 };
 
@@ -31,8 +31,8 @@ pub(in crate::drawing::panels) fn live_entry(m: &Memory, roots: &Roots, selected
     let bindings = capture(m, roots)?;
     let Some(entry) = bindings.entry(0, owner) else { return Ok(None) };
     if m.ptr(owner)? != m.at(classes::BUTTON)
-        || m.u8(owner + element::DEAD)? != 0
-        || active_war_taxes_snapshot().is_none_or(|s| s.frame.raw() != m.i32(owner + button::FRAME).unwrap_or_default())
+        || m.u8(owner + GuiElement::DEAD)? != 0
+        || active_war_taxes_snapshot().is_none_or(|s| s.frame.raw() != m.i32(owner + GuiButton::FRAME).unwrap_or_default())
     {
         return Ok(None);
     }

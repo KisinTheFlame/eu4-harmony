@@ -8,14 +8,12 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::functions::YES,
-        gui::{
-            button::STATE_DISABLED,
-            classes::{BUTTON, TEXT_RENDERER},
-            text_renderer::OWNER,
-        },
+        gui::classes::{BUTTON, TEXT_RENDERER},
     },
     points::{GameFunction, Point},
 };
+const STATE_DISABLED: i32 = eu4_harmony_core_native::objects::gui::GuiButton::STATE_DISABLED;
+const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
 use native::{MOUSE_CANDIDATES, WAS_HIT};
 
 const LIMIT: usize = 1000;
@@ -26,7 +24,8 @@ const MANAGER: usize = 0xb8;
 const BUTTON_GATE: usize = 0x10b3b40;
 const ICON_GATE: usize = 0xfaabd0;
 const BACKGROUND_GATE: usize = 0x1570e60;
-pub(super) use eu4_harmony_core_native::objects::gui::button::STATE;
+
+pub(super) const STATE: usize = eu4_harmony_core_native::objects::gui::GuiButton::STATE;
 pub(super) use eu4_harmony_core_render::drawing::panels::BUTTON_DISABLED as DISABLED;
 const ICON_BLOCKED: usize = 0x1e2;
 const BACKGROUND_BLOCKED: usize = 0x1e8;
@@ -97,7 +96,7 @@ pub(crate) fn established_hover(m: &Memory, target: usize) -> bool {
         return false;
     }
     let Ok(Some((manager, scene))) = native::scene(m) else { return false };
-    matches_dispatch(m, manager, scene, target).unwrap_or(false)
+    matches_dispatch(m, manager.addr(), scene.addr(), target).unwrap_or(false)
 }
 
 /// Checks whether `target` has an established tooltip hit on the prepared
@@ -111,9 +110,9 @@ pub(crate) fn established_tooltip_hit(m: &Memory, target: usize) -> bool {
     let Ok(Some((manager, scene))) = native::scene(m) else { return false };
     let Ok(class) = m.ptr(target) else { return false };
     if class == m.at(BUTTON) && m.u8(target + DISABLED) == Ok(0) && m.i32(target + STATE) != Ok(STATE_DISABLED) {
-        return matches_dispatch(m, manager, scene, target).unwrap_or(false);
+        return matches_dispatch(m, manager.addr(), scene.addr(), target).unwrap_or(false);
     }
-    matches_non_mouse_tooltip_hit(m, manager, scene, target, class == m.at(BUTTON)).unwrap_or(false)
+    matches_non_mouse_tooltip_hit(m, manager.addr(), scene.addr(), target, class == m.at(BUTTON)).unwrap_or(false)
 }
 
 fn matches_non_mouse_tooltip_hit(m: &Memory, manager: usize, scene: usize, target: usize, is_button: bool) -> Result<bool> {

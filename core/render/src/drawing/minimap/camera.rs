@@ -5,9 +5,10 @@ use crate::drawing::{main_owns_presentation, staged};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{gui::element, InGameIdler},
+    objects::{GuiElement, InGameIdler},
     points::{GameFunction, Point},
 };
+
 use std::cell::Cell;
 
 const CLASS: usize = 0x1d58d58;
@@ -24,7 +25,7 @@ pub(super) fn points() -> Vec<Point> {
     let points = vec![
         Point::keep(0x10b68ad, "48 8d 05 a4 24 ca 00 48 89 07", "minimap image widget class").uses(&[CLASS]),
         Point::method(CLASS, 0x40, OUTLINE.rva(), "minimap camera outline"),
-        Point::method(CLASS, element::INPUT, MINIMAP_INPUT.rva(), "minimap camera input"),
+        Point::method(CLASS, GuiElement::INPUT, MINIMAP_INPUT.rva(), "minimap camera input"),
         Point::keep(OUTLINE, "48 8b c4 48 89 58 10 48 89 70 20", "update both visible parts of the minimap outline"),
         Point::keep(0x10b7fd2, "48 8b 86 00 02 00 00", "camera used to outline the viewport").uses(&[CAMERA]),
         Point::keep(MINIMAP_INPUT, "40 55 56 48 83 ec 58 83 7a 50 00 48 8b ea", "minimap left press"),
@@ -51,7 +52,7 @@ pub(super) fn points() -> Vec<Point> {
 }
 
 fn live(m: &Memory, idler: usize, widget: usize) -> Result<bool> {
-    if m.ptr(widget)? != m.at(CLASS) || m.u8(widget + element::DEAD)? != 0 || m.u8(widget + element::VISIBLE)? == 0 {
+    if m.ptr(widget)? != m.at(CLASS) || m.u8(widget + GuiElement::DEAD)? != 0 || m.u8(widget + GuiElement::VISIBLE)? == 0 {
         return Ok(false);
     }
     let camera = m.ptr(idler + InGameIdler::CAMERA)?;
@@ -171,10 +172,10 @@ mod tests {
         let m = Memory { base: 0 };
         let idler = Object::new(InGameIdler::CAMERA + 8).u64(InGameIdler::CAMERA, 9);
         let map = Object::new(MAP_CAMERA + 8).u64(MAP_CAMERA, 9);
-        let widget = Object::new(CAMERA + 8).u64(0, CLASS as u64).u64(MAP, map.at() as u64).u64(CAMERA, 9).u8(element::VISIBLE, 1);
+        let widget = Object::new(CAMERA + 8).u64(0, CLASS as u64).u64(MAP, map.at() as u64).u64(CAMERA, 9).u8(GuiElement::VISIBLE, 1);
         assert!(live(&m, idler.at(), widget.at()).unwrap());
         for (target, offset, wrong) in
-            [(&widget, element::DEAD, 1), (&widget, element::VISIBLE, 0), (&widget, CAMERA, 7), (&idler, InGameIdler::CAMERA, 8), (&map, MAP_CAMERA, 3)]
+            [(&widget, GuiElement::DEAD, 1), (&widget, GuiElement::VISIBLE, 0), (&widget, CAMERA, 7), (&idler, InGameIdler::CAMERA, 8), (&map, MAP_CAMERA, 3)]
         {
             let saved = m.u8(target.at() + offset).unwrap();
             target.set(offset, &[wrong]);

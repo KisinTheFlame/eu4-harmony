@@ -4,12 +4,13 @@ use crate::window_ordering;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::gui::{
-        button::{DEFINITION, KEY, PROVIDER, SHORTCUT},
-        classes, element,
-    },
+    objects::{gui::classes, GuiElement},
     speed_up,
 };
+const DEFINITION: usize = eu4_harmony_core_native::objects::gui::GuiButton::DEFINITION;
+const KEY: usize = eu4_harmony_core_native::objects::gui::GuiButton::KEY;
+const PROVIDER: usize = eu4_harmony_core_native::objects::gui::GuiButton::PROVIDER;
+const SHORTCUT: usize = eu4_harmony_core_native::objects::gui::GuiButton::SHORTCUT;
 use eu4_harmony_core_render::{
     drawing::{
         display_tooltip,
@@ -45,7 +46,7 @@ enum SelectedCandidate {
 }
 
 fn candidate(m: &Memory, idler: usize, hit: usize, input: &SceneInput) -> Result<Option<SelectedCandidate>> {
-    if m.u8(hit + element::DEAD)? != 0 || !panels::visible(hit).unwrap_or(m.u8(hit + element::VISIBLE)? != 0) {
+    if m.u8(hit + GuiElement::DEAD)? != 0 || !panels::visible(hit).unwrap_or(m.u8(hit + GuiElement::VISIBLE)? != 0) {
         if !speed_up::game_path(&SPEED_UP) {
             panels::leave_hover();
         }
@@ -91,7 +92,7 @@ pub(crate) fn advance(m: &Memory, idler: usize, input: &SceneInput, available: b
         && progress.drag == Drag::None
         // A deferred hit skips the final content check, including its
         // suppression under a non-modal framework control.
-        && crate::framework_tooltip_at().is_none();
+        && !crate::pointer_over_framework_ui();
     let plain = can_hit && unmodified();
     // A scrolled row can bind different data without changing its address.
     // Only the native update or a fresh publication can establish a new result.

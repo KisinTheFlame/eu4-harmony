@@ -5,7 +5,7 @@ use crate::drawing::routes;
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{gui::globals::SCALE as GRAPHICS, Camera as NativeCamera, CameraViews, InGameIdler},
+    objects::{gui::globals::SCALE as GRAPHICS, Camera as NativeCamera, CameraViews, GuiScene, InGameIdler},
     points::Point,
 };
 
@@ -14,7 +14,6 @@ const DEPTH_HEIGHT: usize = 0x1dc2600;
 const ONES: usize = 0x1dc25c0;
 const HALF: usize = 0x1d99d94;
 const MINUS_HALF: usize = 0x1dc19fc;
-const SCREEN_SIZE: usize = 0x490;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
@@ -32,7 +31,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x132e3ee, "f3 0f 59 1d 06 36 a9 00", "a map icon's place, y").uses(&[MINUS_HALF]),
         Point::keep(0x132e40e, "f3 44 0f 10 0d 7d b9 a6 00", "a map icon's place, the half").uses(&[HALF]),
         Point::keep(0x132e3d5, "48 8b 05 dc b0 01 01", "a map icon's place, the graphics").uses(&[GRAPHICS]),
-        Point::keep(0x132e3fe, "48 8b a8 90 04 00 00", "a map icon's place, the screen's size").uses(&[SCREEN_SIZE]),
+        Point::keep(0x132e3fe, "48 8b a8 90 04 00 00", "a map icon's place, the screen's size").uses(&[GuiScene::SIZE]),
     ]
 }
 
@@ -150,8 +149,9 @@ impl Camera {
     }
 
     pub fn from_views(m: &Memory, camera: usize, views: CameraViews) -> Result<Self> {
-        let size = m.u64(m.ptr(m.at(GRAPHICS))? + SCREEN_SIZE)?;
-        let viewport = Size { width: size as i32, height: (size >> 32) as i32 };
+        let scene = GuiScene::from_addr(m.ptr(m.at(GRAPHICS))?).ok_or("missing map icon viewport")?;
+        let [width, height] = scene.size().read_array(m)?;
+        let viewport = Size { width, height };
         if viewport.width <= 0 || viewport.height <= 0 {
             return Err("missing map icon viewport".into());
         }

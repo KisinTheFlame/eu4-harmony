@@ -11,12 +11,13 @@ use eu4_harmony_core_native::{
     game_heap,
     memory::Memory,
     objects::{
-        gui::{element::ALLOWS_WHEEL, events::NEXT as EVENT_NEXT, globals, manager, mouse_input as mouse, window},
-        list, InGameIdler,
+        gui::{events::NEXT as EVENT_NEXT, globals},
+        list, GuiManager, GuiWindow, InGameIdler, MouseInput,
     },
     points::Point,
     probes::wheel_deferred,
 };
+const ALLOWS_WHEEL: usize = eu4_harmony_core_native::objects::gui::GuiElement::ALLOWS_WHEEL;
 use eu4_harmony_core_render::drawing::interaction::{camera_accepts_input, minimap_pressed, press_minimap, Progress, Remaining, MAX_EVENTS};
 pub(in super::super) use handoff::{batch_end, forget_input};
 pub(super) use handoff::{native_edge, native_press, remember_press, reserved};
@@ -37,7 +38,7 @@ fn time_key(m: &Memory, node: usize, source: u32) -> Result<Option<TimeControl>>
 }
 
 fn time_key_available(m: &Memory, manager: usize, node: usize) -> Result<bool> {
-    Ok(manager != 0 && m.ptr(manager + manager::FOCUSED_LISTENER)? == 0 && m.u16(node + HANDLED)? == 0 && m.u8(node + CAPTURE)? == 0)
+    Ok(manager != 0 && m.ptr(manager + GuiManager::FOCUSED_LISTENER)? == 0 && m.u16(node + HANDLED)? == 0 && m.u8(node + CAPTURE)? == 0)
 }
 
 fn native_time_key(m: &Memory, idler: IdlerId, node: usize, control: TimeControl) {
@@ -56,7 +57,7 @@ eu4_harmony_core_native::mid_hook! {
     TIME_KEY(ctx) -> Key = 0x816b1c, Other = 0x816dc4, Done = 0x816e54 => {
         let m = eu4_harmony_core_native::hooked_memory();
         let node = ctx.rbx;
-        let source = m.u32(node + mouse::DEVICE).unwrap_or_default();
+        let source = m.u32(node + MouseInput::DEVICE).unwrap_or_default();
         ctx.rax = source as usize;
         if let Ok(Some(control)) = time_key(&m, node, source) {
             if control.routes_input(&m, IdlerId::from_addr(ctx.rsi)) {
@@ -85,7 +86,7 @@ const POPUP_ACTIVE: usize = 0x218;
 pub(super) fn points() -> Vec<Point> {
     let mut points = map::points();
     points.extend([
-        Point::mid_hook(0x816b10, "8b 43 50 83 f8 01", "route time shortcuts after GUI input", &TIME_KEY).uses(&[mouse::DEVICE]),
+        Point::mid_hook(0x816b10, "8b 43 50 83 f8 01", "route time shortcuts after GUI input", &TIME_KEY).uses(&[MouseInput::DEVICE]),
         Point::keep(0x816b1c, "8b 03 85 c0 74 66 8b 4b 08", "unmodified pause shortcut").uses(&[buttons::MODIFIER]),
         Point::keep(0x816dc4, "83 f8 02 0f 85 87 00 00 00 0f b6 43 10 84 c0 74 7f 3c 2b 75 39", "speed shortcuts use character events").uses(&[CHARACTER]),
         Point::keep(0x816e54, "41 80 b8 66 1e 00 00 07", "continue after the time shortcut"),
@@ -93,17 +94,17 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x831045, "49 8b 8e 78 16 00 00 48 85 c9 74 15 48 8b 41 38 80 b8 f5 00 00 00 00", "active list overlay receives input first").uses(&[
             InGameIdler::OVERLAY,
             OVERLAY_WINDOW,
-            window::OPEN,
+            GuiWindow::OPEN,
         ]),
         Point::keep(0x14ea5d8, "41 83 7e 14 04 75 2f e8 5c 11 00 00 48 8b 0d c5 f0 e5 00", "release checks popup and captured listener").uses(&[CAPTURED]),
         Point::keep(0x14eb746, "48 8b 1d 5b df e5 00 48 85 db 74 72 80 bb 18 02 00 00 00", "popup active on release").uses(&[POPUP, POPUP_ACTIVE]),
-        Point::keep(0x10a87fa, "83 7b 14 01", "map pointer motion event").uses(&[mouse::KIND]),
+        Point::keep(0x10a87fa, "83 7b 14 01", "map pointer motion event").uses(&[MouseInput::KIND]),
         Point::keep(0x109e7b0, "8b 43 1c", "camera wheel delta").uses(&[DELTA]),
-        Point::keep(0x109e7d4, "83 7b 14 03 75 64 83 f8 03", "camera middle button press").uses(&[mouse::KIND]),
+        Point::keep(0x109e7d4, "83 7b 14 03 75 64 83 f8 03", "camera middle button press").uses(&[MouseInput::KIND]),
         Point::keep(0x109e82f, "3d 4f 00 00 40", "camera right arrow key"),
         Point::keep(0x14e9c12, "88 43 56", "input event capture flag").uses(&[CAPTURE]),
         Point::keep(0x14e9ca0, "48 8b 8e 10 02 00 00 48 85 c9 74 49 48 8b 01 48 8d 53 10", "focused character delivery")
-            .uses(&[manager::FOCUSED_LISTENER, CHARACTER]),
+            .uses(&[GuiManager::FOCUSED_LISTENER, CHARACTER]),
         Point::keep(0x14e9d44, "45 38 66 14 74 06 c6 43 68 01 eb 3c 48 8b 4b 58", "GUI input list removal during a walk").uses(&[
             list::CHANGING,
             REMOVED,
@@ -139,7 +140,7 @@ impl Navigation {
     /// needs 0x116d6c0 before the camera can move.
     fn available(&self, m: &Memory, idler: usize) -> Result<bool> {
         let overlay = m.ptr(idler + InGameIdler::OVERLAY)?;
-        if overlay != 0 && m.u8(m.ptr(overlay + OVERLAY_WINDOW)? + window::OPEN)? != 0 {
+        if overlay != 0 && m.u8(m.ptr(overlay + OVERLAY_WINDOW)? + GuiWindow::OPEN)? != 0 {
             return Ok(false);
         }
         let selection = m.ptr(idler + InGameIdler::SELECTION)?;
@@ -149,7 +150,7 @@ impl Navigation {
         if self.release {
             let window = m.ptr(idler + DISMISS_ON_RELEASE)?;
             let popup = m.ptr(m.at(POPUP))?;
-            if window != 0 && m.u8(window + window::OPEN)? != 0 || popup != 0 && m.u8(popup + POPUP_ACTIVE)? != 0 || m.ptr(m.at(CAPTURED))? != 0 {
+            if window != 0 && m.u8(window + GuiWindow::OPEN)? != 0 || popup != 0 && m.u8(popup + POPUP_ACTIVE)? != 0 || m.ptr(m.at(CAPTURED))? != 0 {
                 return Ok(false);
             }
         }
@@ -170,7 +171,7 @@ impl Navigation {
             || !scene.allows_wheel(m)?
             || !buttons::available(m, scene.manager)?
             || !self.available(m, idler)?
-            || (self.shortcuts && m.ptr(scene.manager + manager::FOCUSED_LISTENER)? != 0)
+            || (self.shortcuts && m.ptr(scene.manager + GuiManager::FOCUSED_LISTENER)? != 0)
         {
             return Ok(false);
         }
@@ -180,7 +181,7 @@ impl Navigation {
         let mut typed = None;
         while node != 0 {
             let next = m.ptr(node + EVENT_NEXT)?;
-            let source = m.u32(node + mouse::DEVICE)?;
+            let source = m.u32(node + MouseInput::DEVICE)?;
             if let Some(control) = time_key(m, node, source)? {
                 // Preserve timeline Space for the native world frame, including
                 // when a GUI button also advertises the shortcut.
@@ -206,14 +207,14 @@ impl Navigation {
                 }
             }
             let input = match source {
-                mouse::MOUSE if m.u32(node + mouse::KIND)? == 1 => {
+                MouseInput::MOUSE if m.u32(node + MouseInput::KIND)? == 1 => {
                     motion = true;
                     typed = None;
                     node = next;
                     continue;
                 }
-                mouse::MOUSE if m.u32(node + mouse::KIND)? == mouse::PRESSED => buttons::Input::Press,
-                mouse::MOUSE => buttons::Input::Release,
+                MouseInput::MOUSE if m.u32(node + MouseInput::KIND)? == MouseInput::PRESSED => buttons::Input::Press,
+                MouseInput::MOUSE => buttons::Input::Release,
                 1 => buttons::Input::Key(node),
                 2 if typed == Some(m.u8(node + CHARACTER)?.to_ascii_lowercase()) => {
                     // Only the matching key's immediate character, with no
@@ -285,7 +286,10 @@ impl Navigation {
         let mut node = self.first_press.unwrap_or(0);
         while node != 0 {
             let next = m.ptr(node + EVENT_NEXT)?;
-            if m.u32(node + mouse::DEVICE)? == mouse::MOUSE && m.u32(node + mouse::KIND)? == mouse::PRESSED && m.u32(node + mouse::BUTTON)? == 1 {
+            if m.u32(node + MouseInput::DEVICE)? == MouseInput::MOUSE
+                && m.u32(node + MouseInput::KIND)? == MouseInput::PRESSED
+                && m.u32(node + MouseInput::BUTTON)? == 1
+            {
                 if !accept(node)? {
                     return Ok(Remaining::World);
                 }
@@ -312,7 +316,7 @@ fn remove_blocked_wheels(m: &Memory, queue: usize) -> Result<()> {
     let mut event = m.ptr(queue + list::HEAD)?;
     while event != 0 {
         let next = m.ptr(event + EVENT_NEXT)?;
-        if m.u32(event + mouse::DEVICE)? == mouse::MOUSE && m.u32(event + mouse::BUTTON)? == 4 {
+        if m.u32(event + MouseInput::DEVICE)? == MouseInput::MOUSE && m.u32(event + MouseInput::BUTTON)? == 4 {
             remove(m, queue, event)?;
         }
         event = next;
@@ -338,20 +342,20 @@ fn inspect(m: &Memory, queue: usize) -> Result<Batch> {
         if node == 0 || m.ptr(node + PREVIOUS)? != previous || m.u8(node + REMOVED)? != 0 || m.u16(node + HANDLED)? != 0 {
             return Ok(Batch::Keep(Remaining::World));
         }
-        match m.u32(node + mouse::DEVICE)? {
-            mouse::MOUSE => match (m.u32(node + mouse::KIND)?, m.u32(node + mouse::BUTTON)?) {
+        match m.u32(node + MouseInput::DEVICE)? {
+            MouseInput::MOUSE => match (m.u32(node + MouseInput::KIND)?, m.u32(node + MouseInput::BUTTON)?) {
                 (1, 0) => moves += 1,
-                (mouse::PRESSED, 4) if matches!(m.i32(node + DELTA)?, -1 | 1) && m.u8(node + CAPTURE)? == 0 => wheels += 1,
-                (mouse::PRESSED, 4) => {
+                (MouseInput::PRESSED, 4) if matches!(m.i32(node + DELTA)?, -1 | 1) && m.u8(node + CAPTURE)? == 0 => wheels += 1,
+                (MouseInput::PRESSED, 4) => {
                     wheel_deferred("wheel capture or delta");
                     return Ok(Batch::Keep(Remaining::World));
                 }
-                (kind @ (mouse::PRESSED | 4), 2) if m.u8(node + CAPTURE)? == 0 => {
+                (kind @ (MouseInput::PRESSED | 4), 2) if m.u8(node + CAPTURE)? == 0 => {
                     navigation.right = true;
                     navigation.release |= kind == 4;
                 }
-                (mouse::PRESSED, 3) => navigation.camera = true,
-                (mouse::PRESSED, 1) if m.u8(node + CAPTURE)? == 0 => {
+                (MouseInput::PRESSED, 3) => navigation.camera = true,
+                (MouseInput::PRESSED, 1) if m.u8(node + CAPTURE)? == 0 => {
                     navigation.first_press.get_or_insert(node);
                     navigation.left = true;
                 }
@@ -498,13 +502,13 @@ mod tests;
 fn a_focused_listener_blocks_time_keys_in_mixed_batches() {
     use eu4_harmony_core_native::test_image::Object;
     let m = Memory { base: 0 };
-    let manager = Object::new(manager::FOCUSED_LISTENER + 8);
+    let manager = Object::new(GuiManager::FOCUSED_LISTENER + 8);
     for (source, key) in [(1, 0x20), (1, 0x4000_0048), (2, 43), (2, 45)] {
         let node = Object::new(0x58).u32(0, key).u8(CHARACTER, key as u8);
         assert!(time_key(&m, node.at(), source).unwrap().is_some());
-        manager.set(manager::FOCUSED_LISTENER, &1usize.to_ne_bytes());
+        manager.set(GuiManager::FOCUSED_LISTENER, &1usize.to_ne_bytes());
         assert!(!time_key_available(&m, manager.at(), node.at()).unwrap());
-        manager.set(manager::FOCUSED_LISTENER, &0usize.to_ne_bytes());
+        manager.set(GuiManager::FOCUSED_LISTENER, &0usize.to_ne_bytes());
         assert!(time_key_available(&m, manager.at(), node.at()).unwrap());
     }
 }

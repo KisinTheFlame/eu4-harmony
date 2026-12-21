@@ -56,14 +56,19 @@ pub(super) fn day_open() -> bool {
     DAY_OPEN.load(Ordering::Acquire)
 }
 
+fn call_world_date(call: &Call) -> Option<i32> {
+    let m = call.memory();
+    eu4_harmony_core_native::objects::World::from_addr(call.arg(0))?.date(&m).ok()
+}
+
 fn day_begins(call: &mut Call) {
     if performance::active() {
-        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::World::DATE) {
-            Ok(date) => {
+        match call_world_date(call) {
+            Some(date) => {
                 performance::day_begins(date);
                 DAY_OPEN.store(true, Ordering::Release);
             }
-            Err(_) => performance::interruption("day date unavailable"),
+            None => performance::interruption("day date unavailable"),
         }
     }
 }
@@ -71,9 +76,9 @@ fn day_begins(call: &mut Call) {
 fn day_ends(call: &mut Call) {
     DAY_OPEN.store(false, Ordering::Release);
     if performance::active() {
-        match call.memory().i32(call.arg(0) + eu4_harmony_core_native::objects::World::DATE) {
-            Ok(date) => performance::day_ends(date, call.faulted()),
-            Err(_) => performance::interruption("day date unavailable"),
+        match call_world_date(call) {
+            Some(date) => performance::day_ends(date, call.faulted()),
+            None => performance::interruption("day date unavailable"),
         }
     }
 }

@@ -11,9 +11,10 @@ use eu4_harmony_core_native::{
     hooked_memory,
     hooks::Call,
     memory::Memory,
-    objects::{application::globals::SETTINGS, campaign::Tag, gui::window, world::scope::SEED, Event, EventWindow, PendingEvent, World},
+    objects::{application::globals::SETTINGS, campaign::Tag, world::scope::SEED, Event, EventWindow, GuiWindow, PendingEvent, World},
     points::{GameFunction, Point},
 };
+
 use eu4_harmony_core_world::commands::{before_untracked_post, retire_event, EventClaim, EventNumber, EventOptionIndex, QuestionId};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -60,7 +61,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10b9ffd, "48 8b c3 4c 8d 9c 24 10 01 00 00", "event window constructor epilogue"),
         Point::keep(0x10b9ff7, "e8 24 6a 72 ff 90", "native event pause registration"),
         Point::mid_hook(0x10ba07f, "48 85 c9 74 09", "remove only native event pauses from the native list", &UNREGISTER),
-        Point::keep(0x10ba084, "48 8b 01 ff 90 30 01 00 00 48 8b 05 e4 5d 28 01", "tear down the GUI before native pause removal").uses(&[window::KILL]),
+        Point::keep(0x10ba084, "48 8b 01 ff 90 30 01 00 00 48 8b 05 e4 5d 28 01", "tear down the GUI before native pause removal").uses(&[GuiWindow::KILL]),
         Point::keep(0x10ba0bb, "4c 8d 35 36 e9 bf 00", "event window destructor cleanup after pause removal"),
         Point::keep(0x10ba0b6, "e8 d5 ff 0e ff", "native event pause removal"),
         Point::keep(0xcf6c6, "48 8d 05 8b 8a b6 01 48 89 01", "event scope copy vtable").uses(&[SCOPE_VTABLE]),
@@ -284,7 +285,7 @@ mid_hook! {
         }
         if ctx.rcx != 0 {
             let m = hooked_memory();
-            if let Err(error) = m.vslot(ctx.rcx, window::KILL).and_then(|kill| m.call(kill, &[ctx.rcx])) {
+            if let Err(error) = m.vslot(ctx.rcx, GuiWindow::KILL).and_then(|kill| m.call(kill, &[ctx.rcx])) {
                 log!("drawing: event window teardown failed: {error}");
             }
         }

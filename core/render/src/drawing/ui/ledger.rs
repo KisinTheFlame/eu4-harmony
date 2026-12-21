@@ -7,12 +7,10 @@ use eu4_harmony_core_base::{lang, Result};
 use eu4_harmony_core_native::{
     game_string, hooked_memory,
     memory::Memory,
-    objects::{
-        gui::{edit_box, list_box, window},
-        list, Country, World,
-    },
+    objects::{list, Country, GuiEditBox, GuiListBox, GuiWindow, World},
     points::{GameFunction, Point},
 };
+
 use eu4_harmony_core_text::unicode::LedgerSearch;
 use rows::{Decision, Filter, Groups, Membership, ALLIES, ENEMIES, HUMAN, RIVALS, WAR_ALLIES};
 use std::{cell::Cell, collections::HashMap};
@@ -37,7 +35,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::replace_hook(0x119d7a0, "48 89 6c 24 20 57 41 56 41 57", "ledger leaders", &LEADERS),
         Point::replace_hook(0x11af130, "40 53 55 56 48 83 ec 20", "ledger centers of trade", &CENTERS),
         Point::replace_hook(0x11985a0, "48 89 5c 24 08 48 89 74 24 10", "ledger country filter", &FILTER),
-        Point::keep(0x1198614, "49 8b 8d e0 00 00 00 48 8b 01 ff 50 58", "ledger filter list").uses(&[FILTERS, list_box::ENTRIES]),
+        Point::keep(0x1198614, "49 8b 8d e0 00 00 00 48 8b 01 ff 50 58", "ledger filter list").uses(&[FILTERS, GuiListBox::ENTRIES]),
         Point::keep(0x1198627, "49 8b 4d 28 e8 e0 23 55 ff", "ledger multiplayer check").uses(&[IDLER]),
         Point::keep(MULTIPLAYER, "48 89 5c 24 08 57 48 83 ec 20 48 8b 01 48 8b f9", "ledger human player filter availability"),
         Point::keep(0x1198640, "44 3b 7e 10 0f 85 42 02 00 00 40 32 ff 48 8b 06 48 8b 08 48 8b 01 ff 50 30", "ledger checkbox count and state")
@@ -50,13 +48,13 @@ pub(super) fn points() -> Vec<Point> {
             "49 8b 4d 38 48 8b 01 48 8d 15 13 c1 bc 00 ff 90 b8 00 00 00 48 8d 88 c8 00 00 00 48 8b 01 ff 90 98 00 00 00",
             "ledger edit box and query",
         )
-        .uses(&[WINDOW, window::FIND_EDIT_BOX, edit_box::EDITOR, QUERY]),
+        .uses(&[WINDOW, GuiWindow::FIND_EDIT_BOX, GuiEditBox::EDITOR, QUERY]),
     ]
 }
 
 fn checked(refresh: &Refresh, m: &Memory, ledger: usize) -> Result<u8> {
     let control = m.ptr(ledger + FILTERS)?;
-    let entries = m.call(m.vslot(control, list_box::ENTRIES)?, &[control])?;
+    let entries = m.call(m.vslot(control, GuiListBox::ENTRIES)?, &[control])?;
     refresh.check()?;
     let count = 6 + usize::from(MULTIPLAYER.call(m, [m.ptr(ledger + IDLER)?])? as u8 != 0);
     refresh.check()?;
@@ -79,9 +77,9 @@ fn checked(refresh: &Refresh, m: &Memory, ledger: usize) -> Result<u8> {
 
 fn query(refresh: &Refresh, m: &Memory, ledger: usize) -> Result<Option<LedgerSearch>> {
     let window = m.ptr(ledger + WINDOW)?;
-    let edit = m.call(m.vslot(window, window::FIND_EDIT_BOX)?, &[window, c"ledger_text_filter".as_ptr() as usize])?;
+    let edit = m.call(m.vslot(window, GuiWindow::FIND_EDIT_BOX)?, &[window, c"ledger_text_filter".as_ptr() as usize])?;
     refresh.check()?;
-    let editor = edit + edit_box::EDITOR;
+    let editor = edit + GuiEditBox::EDITOR;
     let text = m.call(m.vslot(editor, QUERY)?, &[editor])?;
     refresh.check()?;
     Ok(LedgerSearch::new(game_string::read(m, text)?, lang::player() == lang::Language::SimpChinese))

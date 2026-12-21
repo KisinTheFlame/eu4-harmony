@@ -13,9 +13,10 @@ use crate::drawing::APP_SESSION;
 pub(in crate::drawing) use controls::{hide_banners, project};
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{gui::window, InGameIdler},
+    objects::{GuiWindow, InGameIdler},
     points::Point,
 };
+
 use std::{
     collections::{BTreeSet, VecDeque},
     sync::{LazyLock, Mutex},
@@ -438,7 +439,7 @@ pub(super) fn enqueue_serial(control: TimeControl, stamp: PressStamp, serial: pa
 }
 
 fn menu_closed(m: &Memory, idler: IdlerId) -> bool {
-    idler.addr() != 0 && m.ptr(idler.addr() + InGameIdler::MENU).is_ok_and(|menu| menu == 0 || m.u8(menu + window::OPEN) == Ok(0))
+    idler.addr() != 0 && m.ptr(idler.addr() + InGameIdler::MENU).is_ok_and(|menu| menu == 0 || m.u8(menu + GuiWindow::OPEN) == Ok(0))
 }
 
 pub(super) struct ButtonPress<'a> {

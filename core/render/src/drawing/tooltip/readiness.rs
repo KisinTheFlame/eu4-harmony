@@ -8,12 +8,10 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string, game_text,
     memory::Memory,
-    objects::{
-        gui::{editor, element, functions::EDITOR_FIT_PREFIX},
-        BitmapFont, TextTexture,
-    },
+    objects::{gui::functions::EDITOR_FIT_PREFIX, BitmapFont, GuiEditor, GuiElement, TextTexture},
     points::{GameFunction, Point},
 };
+
 use eu4_harmony_core_text::unicode::{caption_font, caption_glyphs, prepare_glyph, CaptionGlyph, GlyphRequest};
 
 pub(super) const OWNER: usize = 0x1d83788;
@@ -42,7 +40,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(HOLDER, 0x88, 0x15a1580, "show a tooltip"),
         Point::method(HOLDER, 0x90, 0x15a15a0, "hide a tooltip"),
         Point::keep(0x15a1580, "c6 81 c5 00 00 00 01 48 8b 89 d0 00 00 00 48 8b 01 48 ff 60 60", "show and activate the tooltip node")
-            .uses(&[element::VISIBLE, WINDOW_GUI]),
+            .uses(&[GuiElement::VISIBLE, WINDOW_GUI]),
         Point::keep(TextTexture::ACTIVATE, "48 89 5c 24 08 57 48 83 ec 70 48 8b d9 48 8b 01 ff 50 70", "check the previous active state before showing text"),
         Point::keep(0x1148230, "0f b6 81 20 01 00 00 c3", "return the node's active byte").uses(&[TextTexture::ACTIVE]),
         Point::keep(0x14160ae, "49 8b 84 24 44 01 00 00 48 89 44 24 38 66 44 89 7c 24 30 41 0f b7 84 24 40 01 00 00 66 89 44 24 28",
@@ -82,10 +80,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x15398f1, "ba 20 00 00 00 e8 a5 c6 4f 00", "find the next space in the fitted prefix"),
         Point::keep(0x1539659, "41 b0 0a 8d 56 01 48 8d 4d 17 e8 b8 6c b5 fe 90 44 8b 43 10 41 8d 48 ff", "replace the trailing space with a line feed"),
         Point::keep(0x1537860, "48 8b d3 49 8b cd e8 a5 f9 ff ff 8b f0", "use the fitted byte count for a long word"),
-        Point::keep(0x1537234, "48 8b 89 98 00 00 00 b2 01 48 8b 01 ff 90 a8 00 00 00", "reserve space with the editor font").uses(&[editor::FONT]),
-        Point::keep(0x1537260, "44 0f b7 65 68 41 8b c6 99 44 2b e1", "subtract the reserve from the editor width").uses(&[editor::WIDTH]),
+        Point::keep(0x1537234, "48 8b 89 98 00 00 00 b2 01 48 8b 01 ff 90 a8 00 00 00", "reserve space with the editor font").uses(&[GuiEditor::FONT]),
+        Point::keep(0x1537260, "44 0f b7 65 68 41 8b c6 99 44 2b e1", "subtract the reserve from the editor width").uses(&[GuiEditor::WIDTH]),
         Point::keep(0x1537280, "48 8b 8d 98 00 00 00 44 8b c3 44 0f b6 8d e4 00 00 00 48 8b 11 4c 8b 52 60 49 8b d7 41 ff d2", "fit a formatted prefix")
-            .uses(&[editor::FONT, editor::FORMATTING]),
+            .uses(&[GuiEditor::FONT, GuiEditor::FORMATTING]),
     ]
 }
 
@@ -94,7 +92,7 @@ pub(super) fn holder(m: &Memory, owner: usize) -> Result<Option<usize>> {
         return Ok(None);
     }
     let holder = m.ptr(owner + TOOLTIPS_WINDOW)?;
-    if holder == 0 || m.ptr(holder)? != m.at(HOLDER) || m.u8(holder + element::DEAD)? != 0 {
+    if holder == 0 || m.ptr(holder)? != m.at(HOLDER) || m.u8(holder + GuiElement::DEAD)? != 0 {
         return Ok(None);
     }
     let node = m.ptr(holder + WINDOW_GUI)?;
@@ -127,7 +125,7 @@ pub(super) fn check(m: &Memory, holder: usize, text: &[u8], cached_owner: Option
         if active
             && !text.is_empty()
             && !text.contains(&0)
-            && m.u8(holder + element::VISIBLE)? != 0
+            && m.u8(holder + GuiElement::VISIBLE)? != 0
             && m.u16(holder + WIDTH)? == m.u16(node + SAVED_WIDTH)?
             && m.u64(holder + PADDING)? == m.u64(node + SAVED_PADDING)?
             && m.i32(node + TextTexture::SIZE)? > 0
@@ -358,12 +356,12 @@ fn fitted(m: &Memory, font: usize, width: u16, rest: &[u8]) -> Result<usize> {
     let len = rest.len() - 1;
     debug_assert!(len > game_string::INLINE && rest[len] == 0);
     #[repr(align(8))]
-    struct Editor([u8; editor::FORMATTING + 1]);
-    let mut editor = Editor([0; editor::FORMATTING + 1]);
+    struct Editor([u8; GuiEditor::FORMATTING + 1]);
+    let mut editor = Editor([0; GuiEditor::FORMATTING + 1]);
     let bytes = &mut editor.0;
-    bytes[editor::FONT..editor::FONT + 8].copy_from_slice(&font.to_le_bytes());
-    bytes[editor::WIDTH..editor::WIDTH + 2].copy_from_slice(&width.to_le_bytes());
-    bytes[editor::FORMATTING] = 1;
+    bytes[GuiEditor::FONT..GuiEditor::FONT + 8].copy_from_slice(&font.to_le_bytes());
+    bytes[GuiEditor::WIDTH..GuiEditor::WIDTH + 2].copy_from_slice(&width.to_le_bytes());
+    bytes[GuiEditor::FORMATTING] = 1;
     let string = [rest.as_ptr() as usize, 0, len, len];
     EDITOR_FIT_PREFIX.call(m, [editor.0.as_ptr() as usize, string.as_ptr() as usize])
 }
@@ -406,9 +404,9 @@ mod tests {
 
     unsafe extern "C" fn fit(editor: usize, string: *const u8) -> usize {
         let bytes = unsafe { game_string::text(string) };
-        let font = unsafe { *((editor + editor::FONT) as *const usize) };
-        let width = unsafe { *((editor + editor::WIDTH) as *const u16) };
-        let formatting = unsafe { *((editor + editor::FORMATTING) as *const u8) };
+        let font = unsafe { *((editor + GuiEditor::FONT) as *const usize) };
+        let width = unsafe { *((editor + GuiEditor::WIDTH) as *const u16) };
+        let formatting = unsafe { *((editor + GuiEditor::FORMATTING) as *const u8) };
         if font != 1 || formatting != 1 {
             return 0;
         }
@@ -523,7 +521,7 @@ mod tests {
                 .i32(TextTexture::SIZE, 170)
                 .i32(TextTexture::SIZE + 4, 144)
                 .i32(SAVED_WIDTH, 360);
-            holder.set(element::VISIBLE, &[1]);
+            holder.set(GuiElement::VISIBLE, &[1]);
             let cached = |text: &[u8]| check(m, holder.at(), text, Some(owner.at())).unwrap().ready();
             for example in
                 ["Debase Currency gives §Y172§W¤,", "Monthly Production Income: §G+0.03§!¤", "No Rival selected.\n--------------\n§G-33.0%§!£dip  cost"]
@@ -540,7 +538,7 @@ mod tests {
                 changed.extend_from_slice(b"\n--------------\nmore");
                 assert!(!cached(&changed));
                 for (object, offset) in [
-                    (&holder, element::VISIBLE),
+                    (&holder, GuiElement::VISIBLE),
                     (&node, TextTexture::ACTIVE),
                     (&node, TextTexture::SIZE),
                     (&node, TextTexture::SIZE + 4),
@@ -582,7 +580,7 @@ mod tests {
             holder.set(FONT_NAME, b"vic_19");
             assert!(!can_show(&text));
             holder.set(FONT_NAME, b"vic_18");
-            holder.set(element::DEAD, &[1]);
+            holder.set(GuiElement::DEAD, &[1]);
             assert_eq!(super::holder(m, owner.at()).unwrap(), None);
         });
     }

@@ -25,7 +25,7 @@ fn image() -> Image {
         .u64(classes::BUTTON + 8, m.at(0x15528d0usize) as u64)
         .u64(classes::BUTTON + scroll::DISPATCH, m.at(ELEMENT_INPUT) as u64)
         .u64(classes::BUTTON + 0x18, m.at(0x15529a0usize) as u64)
-        .u64(classes::BUTTON + element::INPUT, m.at(BUTTON_INPUT) as u64)
+        .u64(classes::BUTTON + GuiElement::INPUT, m.at(BUTTON_INPUT) as u64)
         .u64(classes::BUTTON + prefix::STATE_SLOT, m.at(prefix::STATE_METHOD) as u64)
         .u64(SECONDARY_INPUT, 0);
     image
@@ -35,7 +35,7 @@ fn control(m: &Memory, manager: &Object) -> Object {
     Object::new(0x298)
         .u64(0, m.at(classes::BUTTON) as u64)
         .u64(0xb8, manager.at() as u64)
-        .u8(element::VISIBLE, 1)
+        .u8(GuiElement::VISIBLE, 1)
         .u8(KEYBOARD, 1)
         .u8(MASK, 1)
         .u8(LEFT, 1)
@@ -56,8 +56,8 @@ fn shortcuts_use_both_bindings_and_stop_at_a_foreground_owner_without_a_binding(
     let manager = Object::new(0x250).u8(ENABLE_SHORTCUTS, 1);
     let f1 = 0x4000_003a;
     let key = Object::new(0x58).u32(0, f1);
-    let back = control(m, &manager).u32(button::KEY, f1);
-    let front = control(m, &manager).u32(OTHER_KEY, f1).i32(OTHER_KEY + button::MODIFIER, 1);
+    let back = control(m, &manager).u32(GuiButton::KEY, f1);
+    let front = control(m, &manager).u32(OTHER_KEY, f1).i32(OTHER_KEY + GuiButton::MODIFIER, 1);
     let nodes = [node(&back), node(&front)];
     let layout = Object::new(0x90).vector(native::OWNER_LIST, &nodes.each_ref().map(|n| n.at() as u64));
     let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
@@ -78,7 +78,7 @@ fn shortcuts_use_both_bindings_and_stop_at_a_foreground_owner_without_a_binding(
     )
     .unwrap());
     key.set(MODIFIER, &0i32.to_le_bytes());
-    front.set(OTHER_KEY + button::MODIFIER, &0i32.to_le_bytes());
+    front.set(OTHER_KEY + GuiButton::MODIFIER, &0i32.to_le_bytes());
     front.set(prefix::INPUT_FILTER, &1usize.to_le_bytes());
     assert_eq!(selected(), None);
     let candidates = || shortcut_targets(m, &scene, key.at()).unwrap().into_iter().map(|t| t.owner).collect::<Vec<_>>();
@@ -91,7 +91,7 @@ fn shortcuts_use_both_bindings_and_stop_at_a_foreground_owner_without_a_binding(
     front.set(prefix::INPUT_FILTER, &1usize.to_le_bytes());
     front.set(0x8c, &[1]);
     assert_eq!(selected(), None);
-    front.set(element::DEAD, &[1]);
+    front.set(GuiElement::DEAD, &[1]);
     assert_eq!(selected(), Some(back.at()));
     key.set(SCAN, &0x35u32.to_le_bytes());
     assert!(Shortcut::read(m, manager.at(), key.at()).unwrap().is_none());
@@ -155,7 +155,7 @@ fn in_place_rebind_visibility_loss_or_disablement_between_press_and_release_canc
     let image = image();
     let m = image.memory();
     let manager = Object::new(0x250);
-    let btn = control(m, &manager).i32(button::FRAME, 1).i32(button::INDEX, 3);
+    let btn = control(m, &manager).i32(GuiButton::FRAME, 1).i32(GuiButton::INDEX, 3);
     let btn_node = node(&btn);
     let layout = Object::new(0x90).vector(native::OWNER_LIST, &[btn_node.at() as u64]).vector(native::HIT_LIST, &[btn_node.at() as u64]);
     let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
@@ -170,13 +170,13 @@ fn in_place_rebind_visibility_loss_or_disablement_between_press_and_release_canc
         assert_eq!(m.i32(btn.at() + pointer::STATE).unwrap(), 1);
 
         match mutation {
-            "frame" => btn.set(button::FRAME, &2i32.to_le_bytes()),
-            "index" => btn.set(button::INDEX, &4i32.to_le_bytes()),
-            "provider" => btn.set(button::PROVIDER, &99usize.to_le_bytes()),
-            "key" => btn.set(button::KEY, &0x41i32.to_le_bytes()),
+            "frame" => btn.set(GuiButton::FRAME, &2i32.to_le_bytes()),
+            "index" => btn.set(GuiButton::INDEX, &4i32.to_le_bytes()),
+            "provider" => btn.set(GuiButton::PROVIDER, &99usize.to_le_bytes()),
+            "key" => btn.set(GuiButton::KEY, &0x41i32.to_le_bytes()),
             "prohibit_show" => btn.set(BUTTON_PROHIBIT_SHOW, &[1]),
             "disabled" => btn.set(pointer::DISABLED, &[1]),
-            "hidden" => btn.set(element::VISIBLE, &[0]),
+            "hidden" => btn.set(GuiElement::VISIBLE, &[0]),
             _ => unreachable!(),
         }
 
@@ -198,13 +198,13 @@ fn in_place_rebind_visibility_loss_or_disablement_between_press_and_release_canc
         assert_eq!(m.i32(btn.at() + pointer::STATE).unwrap(), 0, "button pressed latch must reset on `{mutation}`");
 
         // Restore fields for next iteration.
-        btn.set(button::FRAME, &1i32.to_le_bytes());
-        btn.set(button::INDEX, &3i32.to_le_bytes());
-        btn.set(button::PROVIDER, &0usize.to_le_bytes());
-        btn.set(button::KEY, &0i32.to_le_bytes());
+        btn.set(GuiButton::FRAME, &1i32.to_le_bytes());
+        btn.set(GuiButton::INDEX, &3i32.to_le_bytes());
+        btn.set(GuiButton::PROVIDER, &0usize.to_le_bytes());
+        btn.set(GuiButton::KEY, &0i32.to_le_bytes());
         btn.set(BUTTON_PROHIBIT_SHOW, &[0]);
         btn.set(pointer::DISABLED, &[0]);
-        btn.set(element::VISIBLE, &[1]);
+        btn.set(GuiElement::VISIBLE, &[1]);
     }
 }
 
@@ -241,8 +241,8 @@ fn scripted_button_press_locks_in_scope_cancels_on_same_address_lifetime_rebind_
 
     drop(guard);
     let guard = project(scripted_clicks::HAB, true);
-    btn.set(button::DOUBLE_CLICK, &[1]);
-    let double = Object::new(0x80).u32(mouse::DEVICE, mouse::MOUSE).u32(mouse::KIND, mouse::DOUBLE).u32(mouse::BUTTON, 1);
+    btn.set(GuiButton::DOUBLE_CLICK, &[1]);
+    let double = Object::new(0x80).u32(MouseInput::DEVICE, MouseInput::MOUSE).u32(MouseInput::KIND, MouseInput::DOUBLE).u32(MouseInput::BUTTON, 1);
     assert!(!native_allowed(m, btn.at(), double.at()).unwrap(), "a double click must recheck the held press");
     assert!(dispatch(m, 0xdead, &scene, Input::Release, || Ok(())).unwrap());
     assert!(!held());
@@ -261,15 +261,15 @@ fn scripted_button_press_locks_in_scope_cancels_on_same_address_lifetime_rebind_
         (0, 3, 1, true),
         (0, 4, 2, true),
         (0, 4, 1, false),
-        (0, mouse::DOUBLE, 1, false),
-        (0, mouse::DOUBLE, 2, true),
+        (0, MouseInput::DOUBLE, 1, false),
+        (0, MouseInput::DOUBLE, 2, true),
         (1, 0, 0, false),
     ] {
-        let event = Object::new(0x80).u32(mouse::DEVICE, device).u32(mouse::KIND, kind).u32(mouse::BUTTON, mouse_button);
+        let event = Object::new(0x80).u32(MouseInput::DEVICE, device).u32(MouseInput::KIND, kind).u32(MouseInput::BUTTON, mouse_button);
         assert_eq!(native_allowed(m, btn.at(), event.at()).unwrap(), allowed);
         assert_eq!(m.u16(event.at() + native::HANDLED).unwrap() == 0, allowed);
     }
-    btn.set(button::DOUBLE_CLICK, &[0]);
+    btn.set(GuiButton::DOUBLE_CLICK, &[0]);
     assert!(native_allowed(m, btn.at(), double.at()).unwrap());
     scripted_window_destroyed(host_id);
 }
@@ -280,12 +280,12 @@ fn native_decision_shortcuts_use_the_same_credential_and_a_rebuilt_row_cancels_r
     let image = image();
     let m = image.memory();
     let manager = Object::new(0x250).u8(ENABLE_SHORTCUTS, 1);
-    let btn = control(m, &manager).u32(button::KEY, 42);
+    let btn = control(m, &manager).u32(GuiButton::KEY, 42);
     let owner = btn.at();
     let btn_node = node(&btn);
     let layout = Object::new(0x90).vector(native::OWNER_LIST, &[btn_node.at() as u64]).vector(native::HIT_LIST, &[btn_node.at() as u64]);
     let scene = Scene { manager: manager.at(), scene: layout.at(), gui_cursor: GuiPos::new(0, 0) };
-    let key = Object::new(0x58).u32(0, 42).u32(mouse::DEVICE, 1);
+    let key = Object::new(0x58).u32(0, 42).u32(MouseInput::DEVICE, 1);
     assert!(matches!(native_handler(m, owner, key.at()).unwrap(), Dispatch::Pass));
     let bus = world_executor();
     bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
@@ -384,7 +384,7 @@ fn full_release_restores_the_picture_and_retries_only_the_original_decision() {
         )
         .unwrap());
         assert!(consumed.get() && !held());
-        assert_ne!(m.i32(btn.at() + button::STATE).unwrap(), 1);
+        assert_ne!(m.i32(btn.at() + GuiButton::STATE).unwrap(), 1);
         retry(m, 0, &scene).unwrap();
         let serial = DEFERRED_BUTTON_RELEASES.with_borrow(|q| q.front().unwrap().serial.unwrap());
         let _replacement = rebound.then(bind);

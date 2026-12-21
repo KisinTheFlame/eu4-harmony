@@ -46,7 +46,7 @@ fn projection_uses_only_the_open_live_page_and_its_current_actor() {
     }
     extern "C" fn set_frame(button: usize, frame: i32) -> usize {
         let m = Memory { base: 0 };
-        m.write(button + button::FRAME, &frame.to_le_bytes()).unwrap();
+        m.write(button + GuiButton::FRAME, &frame.to_le_bytes()).unwrap();
         m.write(button + 8, &[m.u8(button + 8).unwrap() + 1]).unwrap();
         0
     }
@@ -56,7 +56,7 @@ fn projection_uses_only_the_open_live_page_and_its_current_actor() {
     let m = image.memory();
     image
         .u64(classes::WINDOW + 0x78, m.at(BUTTON) as u64)
-        .u64(classes::BUTTON + element::FRAME, set_frame as *const () as usize as u64)
+        .u64(classes::BUTTON + GuiElement::FRAME, set_frame as *const () as usize as u64)
         .function(BUTTON.rva(), find as *const ());
     let button = Object::new(0x300).u64(0, m.at(classes::BUTTON) as u64);
     let root = Object::new(0x100).u64(0, m.at(classes::WINDOW) as u64).u64(8, button.at() as u64);
@@ -71,8 +71,8 @@ fn projection_uses_only_the_open_live_page_and_its_current_actor() {
     let before = war_taxes_projection_replacements();
     publish(ACTOR, true, 1);
     project_latest();
-    assert_eq!(m.i32(button.at() + button::FRAME), Ok(0));
-    root.set(window::OPEN, &[1]);
+    assert_eq!(m.i32(button.at() + GuiButton::FRAME), Ok(0));
+    root.set(GuiWindow::OPEN, &[1]);
     // No country object is mapped. The balance check requests a refresh
     // until the row actually writes the inverse byte.
     assert!(balance_needs_rows(m, page.at(), 0));
@@ -80,22 +80,22 @@ fn projection_uses_only_the_open_live_page_and_its_current_actor() {
     assert!(!balance_needs_rows(m, page.at(), 0));
     project_latest();
     assert_eq!(m.u8(button.at() + 8), Ok(1));
-    assert_eq!(m.i32(button.at() + button::FRAME), Ok(2));
+    assert_eq!(m.i32(button.at() + GuiButton::FRAME), Ok(2));
     assert_eq!(m.u8(page.at() + PAGE_WAR_TAXES_INVERSE), Ok(0));
     assert!(war_taxes_projection_replacements() > before);
     publish(OTHER, false, 2);
     project_row(m, page.at());
     assert!(!balance_needs_rows(m, page.at(), 0));
     project_latest();
-    assert_eq!(m.i32(button.at() + button::FRAME), Ok(2));
+    assert_eq!(m.i32(button.at() + GuiButton::FRAME), Ok(2));
     publish(ACTOR, false, 3);
-    root.set(window::DEAD, &[1]);
+    root.set(GuiWindow::DEAD, &[1]);
     project_latest();
     assert_eq!(m.u8(page.at() + PAGE_WAR_TAXES_INVERSE), Ok(0));
-    root.set(window::DEAD, &[0]);
-    image.u64(classes::BUTTON + element::FRAME, 0);
+    root.set(GuiWindow::DEAD, &[0]);
+    image.u64(classes::BUTTON + GuiElement::FRAME, 0);
     project_latest();
-    assert_eq!(m.i32(button.at() + button::FRAME), Ok(1));
+    assert_eq!(m.i32(button.at() + GuiButton::FRAME), Ok(1));
     assert_eq!(m.u8(page.at() + PAGE_WAR_TAXES_INVERSE), Ok(1));
 }
 
@@ -112,7 +112,7 @@ fn pricing_observers_enqueue_recreation_seed_rows_and_balance_even_with_a_missin
     let slider = Object::new(0xd0).points_to(0xc8, table);
     let page = Object::new(sliders::CORRUPTION_VALUE + 8)
         .u64(0, m.at(CLASS) as u64)
-        .points_to(ROOT, Object::new(0x100).points_to(0, Object::new(0x80)).u8(window::OPEN, 1))
+        .points_to(ROOT, Object::new(0x100).points_to(0, Object::new(0x80)).u8(GuiWindow::OPEN, 1))
         .points_to(sliders::LAND_SLIDER, slider);
     let idler = Object::new(END + 8).vector(FIRST, &[page.at() as u64; 14]);
     let bus = world_executor();

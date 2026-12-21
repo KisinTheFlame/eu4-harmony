@@ -5,7 +5,7 @@
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::gui::sprite_type,
+    objects::gui::SpriteType,
     points::{GameFunction, Point},
 };
 use std::cell::{Cell, RefCell};
@@ -20,7 +20,7 @@ pub(super) fn points() -> Vec<Point> {
     vec![
         Point::keep(SHOW, "40 53 48 83 ec 20 48 8b 01 48 8b d9 ff 50 70 84 c0", "show a counted sprite"),
         Point::keep(0x15bd478, "48 8b bb b8 01 00 00 8b 87 88 02 00 00 85 c0 75 29 80 bf 8c 02 00 00 01 75 20 83 bf 58 02 00 00 ff 75 17 48 39 87 80 00 00 00 74 0e 48 8b cf e8 f4 0b fb ff 8b 87 88 02 00 00 ff c0 48 8d 54 24 30 89 87 88 02 00 00", "first visible sprite loads its texture")
-            .uses(&[TYPE, sprite_type::SHOWN, sprite_type::LAZY, sprite_type::TEXTURE, PATH_LENGTH]),
+            .uses(&[TYPE, SpriteType::SHOWN, SpriteType::LAZY, SpriteType::TEXTURE, PATH_LENGTH]),
         Point::keep(0x15bd513, "48 8b 8b b8 01 00 00 83 a9 88 02 00 00 01 75 0e 80 b9 8c 02 00 00 01 75 05 e8 cf 12 fb ff", "last sprite releases its texture"),
         Point::keep(LOAD, "48 89 5c 24 10 48 89 74 24 18 48 89 7c 24 20 55 41", "load a sprite type texture"),
         Point::keep(RELEASE, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 30 48 8b f9", "return a sprite type texture"),
@@ -76,12 +76,12 @@ impl<'a> Textures<'a> {
         let kind = m.ptr(node + TYPE)?;
         // Shields use their own atlas. Their type has no texture path,
         // so native Show also skips the lazy load regardless of the ID.
-        if m.u8(kind + sprite_type::LAZY)? != 1 || m.i32(kind + sprite_type::TEXTURE)? != -1 || m.ptr(kind + PATH_LENGTH)? == 0 {
+        if m.u8(kind + SpriteType::LAZY)? != 1 || m.i32(kind + SpriteType::TEXTURE)? != -1 || m.ptr(kind + PATH_LENGTH)? == 0 {
             return Ok(());
         }
         // Hide leaves the old wrapper at +0x1d8. Even native fallback
         // would dereference it after logging a missing texture.
-        if m.u32(kind + sprite_type::SHOWN)? != 0 {
+        if m.u32(kind + SpriteType::SHOWN)? != 0 {
             return Err("cold sprite has no first show".into());
         }
         flush();
@@ -92,18 +92,18 @@ impl<'a> Textures<'a> {
         if !self.current() {
             return Err("projection retired during load".into());
         }
-        if m.i32(kind + sprite_type::TEXTURE)? == -1 {
+        if m.i32(kind + SpriteType::TEXTURE)? == -1 {
             return Err("sprite texture did not load".into());
         }
-        let count = m.u32(kind + sprite_type::SHOWN)?;
-        m.write(kind + sprite_type::SHOWN, &(count + 1).to_le_bytes())?;
+        let count = m.u32(kind + SpriteType::SHOWN)?;
+        m.write(kind + SpriteType::SHOWN, &(count + 1).to_le_bytes())?;
         HELD.with_borrow_mut(|held| held.push(kind));
         Ok(())
     }
 
     fn release(m: &Memory, kind: usize) -> Result<()> {
-        let left = m.u32(kind + sprite_type::SHOWN)?.checked_sub(1).ok_or("missing sprite reference")?;
-        m.write(kind + sprite_type::SHOWN, &left.to_le_bytes())?;
+        let left = m.u32(kind + SpriteType::SHOWN)?.checked_sub(1).ok_or("missing sprite reference")?;
+        m.write(kind + SpriteType::SHOWN, &left.to_le_bytes())?;
         if left == 0 {
             RELEASE.call(m, [kind])?;
         }
@@ -125,11 +125,11 @@ mod tests {
     use eu4_harmony_core_native::test_image::{Image, Object};
 
     extern "C" fn load(kind: usize) {
-        unsafe { *((kind + sprite_type::TEXTURE) as *mut i32) = 3 }
+        unsafe { *((kind + SpriteType::TEXTURE) as *mut i32) = 3 }
     }
 
     extern "C" fn release(kind: usize) {
-        unsafe { *((kind + sprite_type::TEXTURE) as *mut i32) = -1 }
+        unsafe { *((kind + SpriteType::TEXTURE) as *mut i32) = -1 }
     }
 
     #[test]
@@ -141,8 +141,8 @@ mod tests {
                 release_projection(&Memory { base });
                 // The nested owner has already acquired a new share here.
                 unsafe {
-                    *((kind + sprite_type::TEXTURE) as *mut i32) = 42;
-                    *((kind + sprite_type::SHOWN) as *mut u32) = 1;
+                    *((kind + SpriteType::TEXTURE) as *mut i32) = 42;
+                    *((kind + SpriteType::SHOWN) as *mut u32) = 1;
                 }
                 HELD.with_borrow_mut(|held| held.push(kind));
             }
@@ -152,18 +152,18 @@ mod tests {
         image.function(RELEASE.rva(), reset as *const ());
         let m = image.memory();
         RESET_BASE.set(Some(m.base));
-        let held = || Object::new(0x290).i32(sprite_type::TEXTURE, 3).i32(sprite_type::SHOWN, 1);
+        let held = || Object::new(0x290).i32(SpriteType::TEXTURE, 3).i32(SpriteType::SHOWN, 1);
         let old = held();
         let reused = held();
         HELD.with_borrow_mut(|held| held.extend([old.at(), reused.at()]));
         release_projection(m);
-        assert_eq!(m.u32(old.at() + sprite_type::SHOWN), Ok(0));
-        assert_eq!(m.i32(old.at() + sprite_type::TEXTURE), Ok(-1));
-        assert_eq!(m.u32(reused.at() + sprite_type::SHOWN), Ok(1));
-        assert_eq!(m.i32(reused.at() + sprite_type::TEXTURE), Ok(42));
+        assert_eq!(m.u32(old.at() + SpriteType::SHOWN), Ok(0));
+        assert_eq!(m.i32(old.at() + SpriteType::TEXTURE), Ok(-1));
+        assert_eq!(m.u32(reused.at() + SpriteType::SHOWN), Ok(1));
+        assert_eq!(m.i32(reused.at() + SpriteType::TEXTURE), Ok(42));
         release_projection(m);
-        assert_eq!(m.u32(reused.at() + sprite_type::SHOWN), Ok(0));
-        assert_eq!(m.i32(reused.at() + sprite_type::TEXTURE), Ok(-1));
+        assert_eq!(m.u32(reused.at() + SpriteType::SHOWN), Ok(0));
+        assert_eq!(m.i32(reused.at() + SpriteType::TEXTURE), Ok(-1));
     }
 
     #[test]
@@ -173,8 +173,8 @@ mod tests {
             release_projection(&Memory { base: BASE.get() });
             // The same address now belongs to a different sprite and device.
             unsafe {
-                *((kind + sprite_type::TEXTURE) as *mut i32) = 42;
-                *((kind + sprite_type::SHOWN) as *mut u32) = 8;
+                *((kind + SpriteType::TEXTURE) as *mut i32) = 42;
+                *((kind + SpriteType::SHOWN) as *mut u32) = 8;
             }
         }
         eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
@@ -183,29 +183,29 @@ mod tests {
         let m = image.memory();
         BASE.set(m.base);
         let class = Object::new(0x68).u64(0x60, m.at(SHOW) as u64);
-        let kind = || Object::new(0x290).u64(PATH_LENGTH, 8).i32(sprite_type::TEXTURE, -1).u8(sprite_type::LAZY, 1);
+        let kind = || Object::new(0x290).u64(PATH_LENGTH, 8).i32(SpriteType::TEXTURE, -1).u8(SpriteType::LAZY, 1);
         let old = kind();
         let cold = kind();
         let node = Object::new(0x1c0).u64(0, class.at() as u64).u64(TYPE, old.at() as u64);
         let mut textures = Textures::new(m);
         textures.prepare(node.at(), || {}).unwrap();
-        assert_eq!(m.u32(old.at() + sprite_type::SHOWN), Ok(1));
+        assert_eq!(m.u32(old.at() + SpriteType::SHOWN), Ok(1));
         node.set(TYPE, &cold.at().to_le_bytes());
         image.function(LOAD.rva(), reset as *const ());
         assert!(textures.prepare(node.at(), || {}).is_err());
-        assert_eq!(m.u32(old.at() + sprite_type::SHOWN), Ok(0));
-        assert_eq!(m.i32(old.at() + sprite_type::TEXTURE), Ok(-1));
-        old.set(sprite_type::SHOWN, &7u32.to_le_bytes());
+        assert_eq!(m.u32(old.at() + SpriteType::SHOWN), Ok(0));
+        assert_eq!(m.i32(old.at() + SpriteType::TEXTURE), Ok(-1));
+        old.set(SpriteType::SHOWN, &7u32.to_le_bytes());
         drop(textures);
         release_projection(m);
-        assert_eq!(m.u32(old.at() + sprite_type::SHOWN), Ok(7));
-        assert_eq!(m.u32(cold.at() + sprite_type::SHOWN), Ok(8));
-        assert_eq!(m.i32(cold.at() + sprite_type::TEXTURE), Ok(42));
+        assert_eq!(m.u32(old.at() + SpriteType::SHOWN), Ok(7));
+        assert_eq!(m.u32(cold.at() + SpriteType::SHOWN), Ok(8));
+        assert_eq!(m.i32(cold.at() + SpriteType::TEXTURE), Ok(42));
 
-        cold.set(sprite_type::SHOWN, &0u32.to_le_bytes());
-        cold.set(sprite_type::TEXTURE, &(-1i32).to_le_bytes());
+        cold.set(SpriteType::SHOWN, &0u32.to_le_bytes());
+        cold.set(SpriteType::TEXTURE, &(-1i32).to_le_bytes());
         assert!(Textures::new(m).prepare(node.at(), || release_projection(m)).is_err());
-        assert_eq!(m.i32(cold.at() + sprite_type::TEXTURE), Ok(-1));
+        assert_eq!(m.i32(cold.at() + SpriteType::TEXTURE), Ok(-1));
     }
 
     #[test]
@@ -215,10 +215,10 @@ mod tests {
         image.function(LOAD.rva(), load as *const ()).function(RELEASE.rva(), release as *const ());
         let m = image.memory();
         let class = Object::new(0x68).u64(0x60, m.at(SHOW) as u64);
-        let kind = Object::new(0x290).u64(PATH_LENGTH, 8).i32(sprite_type::TEXTURE, -1).u8(sprite_type::LAZY, 1);
+        let kind = Object::new(0x290).u64(PATH_LENGTH, 8).i32(SpriteType::TEXTURE, -1).u8(SpriteType::LAZY, 1);
         let node = Object::new(0x1c0).u64(0, class.at() as u64).u64(TYPE, kind.at() as u64);
-        let shown = || m.u32(kind.at() + sprite_type::SHOWN).unwrap();
-        let texture = || m.i32(kind.at() + sprite_type::TEXTURE).unwrap();
+        let shown = || m.u32(kind.at() + SpriteType::SHOWN).unwrap();
+        let texture = || m.i32(kind.at() + SpriteType::TEXTURE).unwrap();
         for frame in 0..3 {
             let mut textures = Textures::new(m);
             textures.prepare(node.at(), || assert_eq!(frame, 0)).unwrap();
@@ -235,12 +235,12 @@ mod tests {
         // took another share must still have a live texture afterwards.
         let mut textures = Textures::new(m);
         textures.prepare(node.at(), || {}).unwrap();
-        kind.set(sprite_type::SHOWN, &2u32.to_le_bytes());
+        kind.set(SpriteType::SHOWN, &2u32.to_le_bytes());
         drop(textures);
         assert_eq!(shown(), 1);
         assert_eq!(texture(), 3);
 
-        kind.set(sprite_type::TEXTURE, &(-1i32).to_le_bytes());
+        kind.set(SpriteType::TEXTURE, &(-1i32).to_le_bytes());
         assert!(Textures::new(m).prepare(node.at(), || panic!("unbalanced load")).is_err());
         kind.set(PATH_LENGTH, &0usize.to_le_bytes());
         Textures::new(m).prepare(node.at(), || panic!("shield uses an atlas")).unwrap();

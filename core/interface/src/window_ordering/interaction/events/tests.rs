@@ -11,7 +11,7 @@ pub(super) extern "C" fn release(node: usize, size: usize) -> usize {
 }
 
 pub(super) fn wheel() -> Object {
-    Object::new(NODE_SIZE).u32(mouse::KIND, mouse::PRESSED).u32(mouse::BUTTON, 4).i32(DELTA, -1)
+    Object::new(NODE_SIZE).u32(MouseInput::KIND, MouseInput::PRESSED).u32(MouseInput::BUTTON, 4).i32(DELTA, -1)
 }
 
 pub(super) fn list_of(nodes: &[Object]) -> Object {
@@ -130,9 +130,9 @@ fn an_error_after_native_acceptance_cannot_replay_the_wheel() {
 fn later_pre_dispatch_or_unknown_input_keeps_the_whole_list_in_native_order() {
     let m = Memory { base: 0 };
     for barrier in [
-        wheel().u32(mouse::KIND, 4),
-        wheel().u32(mouse::KIND, mouse::DOUBLE).u32(mouse::BUTTON, 1),
-        wheel().u32(mouse::DEVICE, 3),
+        wheel().u32(MouseInput::KIND, 4),
+        wheel().u32(MouseInput::KIND, MouseInput::DOUBLE).u32(MouseInput::BUTTON, 1),
+        wheel().u32(MouseInput::DEVICE, 3),
         wheel().i32(DELTA, 0),
         wheel().u8(CAPTURE, 1),
         wheel().u8(HANDLED + 1, 1),
@@ -161,7 +161,7 @@ fn protected_lists_and_stale_links_are_not_mutated() {
 #[test]
 fn motion_allows_dragging_without_taking_the_maps_input() {
     let m = Memory { base: 0 };
-    let motion = || Object::new(NODE_SIZE).u32(mouse::KIND, 1);
+    let motion = || Object::new(NODE_SIZE).u32(MouseInput::KIND, 1);
     let nodes = [motion(), motion()];
     let queue = list_of(&nodes);
     assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Keep(Remaining::Motion)));
@@ -173,8 +173,8 @@ fn motion_allows_dragging_without_taking_the_maps_input() {
 #[test]
 fn inspect_distinguishes_shortcuts_with_text_from_camera_and_preserves_barriers() {
     let m = Memory { base: 0 };
-    let key = || Object::new(NODE_SIZE).u32(mouse::DEVICE, 1).u32(0, b't'.into());
-    let text = || Object::new(NODE_SIZE).u32(mouse::DEVICE, 2).u8(CHARACTER, b't');
+    let key = || Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 1).u32(0, b't'.into());
+    let text = || Object::new(NODE_SIZE).u32(MouseInput::DEVICE, 2).u8(CHARACTER, b't');
     let nodes = [button(1, 0), key(), text(), button(3, 1), button(4, 1)];
     let queue = list_of(&nodes);
     assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Navigation(Navigation { shortcuts: true, left: true, camera: false, .. })));
@@ -200,7 +200,7 @@ fn only_a_known_pass_through_wheel_reaches_the_camera() {
 }
 
 pub(super) fn button(kind: u32, button: u32) -> Object {
-    Object::new(NODE_SIZE).u32(mouse::KIND, kind).u32(mouse::BUTTON, button)
+    Object::new(NODE_SIZE).u32(MouseInput::KIND, kind).u32(MouseInput::BUTTON, button)
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn a_missed_minimap_press_and_later_business_input_stay_native() {
         .unwrap();
     assert_eq!(route, Remaining::World);
     assert_eq!(m.i32(queue.at() + list::COUNT).unwrap(), 3);
-    nodes[2].set(mouse::BUTTON, &mouse::RIGHT.to_le_bytes());
+    nodes[2].set(MouseInput::BUTTON, &MouseInput::RIGHT.to_le_bytes());
     assert!(matches!(inspect(&m, queue.at()).unwrap(), Batch::Keep(Remaining::World)));
 }
 
@@ -277,7 +277,7 @@ fn blocked_wheels_do_not_follow_the_cursor_to_the_next_minimap_jump() {
         button(3, 3),
         button(4, 3),
         button(3, 1),
-        button(3, 4).u32(mouse::DEVICE, 1).u32(0, 0x4000_004f),
+        button(3, 4).u32(MouseInput::DEVICE, 1).u32(0, 0x4000_004f),
         wheel(),
     ];
     let queue = list_of(&nodes);

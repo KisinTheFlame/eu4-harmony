@@ -27,11 +27,13 @@ use eu4_harmony_core_native::{
             functions::{CLOSE_PANELS, OPEN_VIEW, TOGGLE_VIEW},
             Tag,
         },
-        gui::{classes, functions, window},
+        gui::{classes, functions},
+        GuiWindow,
     },
     points::{GameFunction, Point},
     speed_up,
 };
+
 use std::{
     cell::{Cell, RefCell},
     ffi::CStr,
@@ -172,7 +174,7 @@ pub(super) fn find_button_direct(m: &Memory, root: usize, name: &CStr) -> Result
 }
 
 fn tabs(m: &Memory, root: usize) -> Result<usize> {
-    if m.vslot(root, window::FIND_WINDOW)? != m.at(functions::FIND_WINDOW) {
+    if m.vslot(root, GuiWindow::FIND_WINDOW)? != m.at(functions::FIND_WINDOW) {
         return Ok(0);
     }
     let mut name = game_string::empty();
@@ -217,7 +219,7 @@ fn controls(m: &Memory, idler: usize) -> Result<Controls> {
     let last = m.u32(idler + CURRENT)? as usize;
     let common = m.ptr(idler + COMMON)?;
     let top = m.ptr(idler + TOP)?;
-    if last >= TABS.len() || top == 0 || common == 0 || m.u8(common + window::DEAD)? != 0 || m.u8(common + PROHIBITED)? != 0 {
+    if last >= TABS.len() || top == 0 || common == 0 || m.u8(common + GuiWindow::DEAD)? != 0 || m.u8(common + PROHIBITED)? != 0 {
         return Err("country windows unavailable".into());
     }
     let topbar = m.ptr(top + TOP_WINDOW)?;
@@ -233,10 +235,10 @@ fn controls(m: &Memory, idler: usize) -> Result<Controls> {
             continue;
         }
         let root = m.ptr(page + ROOT)?;
-        if root == 0 || m.u8(root + window::DEAD)? != 0 {
+        if root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 {
             continue;
         }
-        if m.u8(root + window::OPEN)? != 0 {
+        if m.u8(root + GuiWindow::OPEN)? != 0 {
             roots.selected = Some(last);
         }
         roots.pages[i] = root;
@@ -454,7 +456,7 @@ fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
     let binding = prior.map_or_else(|| world_executor().next_binding_lifetime(), |p| p.navigation.binding);
     let mut ready = [false; 14];
     for (i, &root) in roots.pages.iter().enumerate() {
-        ready[i] = root != 0 && m.u8(root + window::DEAD)? == 0 && m.u8(root + PROHIBITED)? == 0;
+        ready[i] = root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 && m.u8(root + PROHIBITED)? == 0;
     }
     let scene = scene::capture(m, roots, &ready)?;
     LAST_VISIBILITY.set(Some(roots.selected));
@@ -530,7 +532,7 @@ pub(super) fn enter(m: &Memory, idler: usize, panels: &Panels) -> Result<Guard> 
 
 // A standalone provider can pick up a publication outside the GUI walk.
 fn displayed_open(root: usize, native: bool) -> bool {
-    if let Some(shown) = visible(root + window::GUI) {
+    if let Some(shown) = visible(root + GuiWindow::GUI) {
         return shown;
     }
     let Some(p) = previous().filter(|p| p.scene.has_projection()) else { return native };
@@ -718,7 +720,7 @@ fn selection(m: &Memory, idler: usize) -> Result<Selection> {
             continue;
         }
         let root = m.ptr(page + ROOT)?;
-        if root != 0 && m.u8(root + window::DEAD)? == 0 && m.u8(root + window::OPEN)? != 0 {
+        if root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 && m.u8(root + GuiWindow::OPEN)? != 0 {
             return Ok(Selection { open: true, last });
         }
     }

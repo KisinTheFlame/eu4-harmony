@@ -7,16 +7,21 @@ pub(super) use prefix::quiet_motion;
 
 use super::{super::ELEMENT_INPUT, native, pointer, Scene, Wheel};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::objects::gui::scrollbar::{DECREMENT, INCREMENT, THUMB, TRACK};
+
+const DECREMENT: usize = eu4_harmony_core_native::objects::gui::GuiScrollbar::DECREMENT;
+const INCREMENT: usize = eu4_harmony_core_native::objects::gui::GuiScrollbar::INCREMENT;
+const THUMB: usize = eu4_harmony_core_native::objects::gui::GuiScrollbar::THUMB;
+const TRACK: usize = eu4_harmony_core_native::objects::gui::GuiScrollbar::TRACK;
 use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
-        gui::{classes, element, functions, list_box, text_box},
-        list,
+        gui::{classes, functions},
+        list, GuiElement, GuiListBox, GuiTextBox,
     },
     points::{GameFunction, Point},
     probes::wheel_deferred,
 };
+
 use eu4_harmony_core_render::drawing::resources::{
     self,
     sprite::{self, Operation},
@@ -58,7 +63,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x14ea57d, "ff 50 10", "GUI candidate input dispatch").uses(&[DISPATCH]),
         Point::keep(LIST_WHEEL, "48 89 5c 24 08 57 48 83 ec 30 83 7a 50 00", "list wheel handler"),
         Point::keep(0x1531e1a, "48 83 b9 e0 01 00 00 00", "list element scrollbar").uses(&[LIST_BAR]),
-        Point::method(classes::TEXT_BOX, element::INPUT, TEXT_WHEEL.rva(), "text wheel method"),
+        Point::method(classes::TEXT_BOX, GuiElement::INPUT, TEXT_WHEEL.rva(), "text wheel method"),
         Point::keep(TEXT_WHEEL, "48 89 5c 24 08 57 48 83 ec 30 48 8b f9 48 8b da", "text wheel handler"),
         Point::keep(0x152ab90, "80 bf 08 02 00 00 00", "text ignores wheel").uses(&[TEXT_IGNORES_WHEEL]),
         Point::keep(0x152ac60, "0f b7 87 a8 00 00 00 66 09 43 54", "text wheel consumption").uses(&[TEXT_MASK]),
@@ -71,7 +76,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1553aab, "49 8d 96 10 02 00 00", "thumb movement delegate").uses(&[THUMB_DELEGATE]),
         Point::keep(0x1555215, "66 83 bd 08 05 00 00 00", "horizontal slider").uses(&[HORIZONTAL]),
         Point::keep(0x1555baa, "41 80 be b0 06 00 00 00", "screen-relative slider").uses(&[SCREEN_RELATIVE]),
-        Point::method(classes::BACKGROUND, element::PLACE, functions::ICON_PLACES[1], "move the thumb"),
+        Point::method(classes::BACKGROUND, GuiElement::PLACE, functions::ICON_PLACES[1], "move the thumb"),
         Point::method(classes::BUTTON, 0xd8, 0x15aede0, "scroll arrow screen position"),
         Point::method(classes::BUTTON, 0x2d0, 0x15aeb90, "scroll arrow dimensions"),
         Point::keep(0x15aedf8, "ff 90 78 01 00 00", "read arrow node position").uses(&[NODE_POSITION]),
@@ -135,12 +140,12 @@ pub(super) fn list_thumb(m: &Memory, bar: usize, delegate: usize, bg: usize) -> 
         return Ok(false);
     }
     let Some(root) = only_receiver(m, bar, m.at(LIST_CHANGED))? else { return Ok(false) };
-    let owner = root + list_box::ELEMENT;
+    let owner = root + GuiListBox::ELEMENT;
     if root == 0
         || m.ptr(root)? != m.at(classes::LIST_BOX)
-        || m.ptr(owner)? != m.at(list_box::ELEMENT_CLASS)
-        || m.u8(owner + element::VISIBLE)? == 0
-        || m.u8(owner + element::DEAD)? != 0
+        || m.ptr(owner)? != m.at(GuiListBox::ELEMENT_CLASS)
+        || m.u8(owner + GuiElement::VISIBLE)? == 0
+        || m.u8(owner + GuiElement::DEAD)? != 0
         || m.ptr(owner + LIST_BAR)? != bar
     {
         return Ok(false);
@@ -197,12 +202,12 @@ fn route(m: &Memory, owner: usize, hit: bool) -> Result<Route> {
         return Ok(Route::World("element dispatch"));
     }
     let class = m.ptr(owner)?;
-    if class == m.at(list_box::ELEMENT_CLASS) {
+    if class == m.at(GuiListBox::ELEMENT_CLASS) {
         let bar = m.ptr(owner + LIST_BAR)?;
         if bar == 0 {
             return Ok(Route::Next);
         }
-        let root = owner.checked_sub(list_box::ELEMENT).ok_or("invalid list element")?;
+        let root = owner.checked_sub(GuiListBox::ELEMENT).ok_or("invalid list element")?;
         if !ordinary_bar(m, bar)? {
             return Ok(Route::World("scrollbar"));
         }
@@ -215,12 +220,12 @@ fn route(m: &Memory, owner: usize, hit: bool) -> Result<Route> {
         return Ok(Route::Local { bar, handler: LIST_WHEEL });
     }
     if class == m.at(classes::TEXT_BOX) {
-        let bar = m.ptr(owner + text_box::SCROLLBAR)?;
+        let bar = m.ptr(owner + GuiTextBox::SCROLLBAR)?;
         if bar == 0 || m.u8(owner + TEXT_IGNORES_WHEEL)? != 0 {
             return Ok(Route::Next);
         }
         if m.u16(owner + TEXT_MASK)? & 1 != 0 && ordinary_bar(m, bar)? && own_listener(m, bar, owner, m.at(TEXT_CHANGED))? {
-            let renderer = m.ptr(owner + text_box::RENDERER)?;
+            let renderer = m.ptr(owner + GuiTextBox::RENDERER)?;
             if renderer != 0 && m.ptr(renderer)? == m.at(classes::TEXT_RENDERER) {
                 return Ok(Route::Local { bar, handler: TEXT_WHEEL });
             }

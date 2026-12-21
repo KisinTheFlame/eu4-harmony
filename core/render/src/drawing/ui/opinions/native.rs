@@ -13,12 +13,12 @@ use eu4_harmony_core_native::{
         gui::{
             diplomacy_page::{TAB, TARGET},
             functions::TEXT_SET,
-            list_entry, window,
         },
-        list, Country, World,
+        list, Country, GuiListEntry, GuiWindow, World,
     },
     points::Point,
 };
+
 use std::{cell::RefCell, ffi::CStr};
 
 const FILTER: usize = 0x9ac;
@@ -73,7 +73,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xef3f3b, "44 39 a6 50 01 00 00", "opinion towards the selected country").uses(&[TOWARDS_TARGET]),
         Point::keep(0xef44ba, "44 89 b6 54 01 00 00", "opinion from the selected country").uses(&[FROM_TARGET]),
         Point::keep(0xef3f48, "48 8b 4e 40 48 8b 01 48 8d 15 52 95 e4 00 ff 90 98 00 00 00", "opinion text lookup")
-            .uses(&[list_entry::WINDOW, window::FIND_TEXT]),
+            .uses(&[GuiListEntry::WINDOW, GuiWindow::FIND_TEXT]),
         Point::keep(0xef44c1, "48 8b 4e 40 48 85 c9", "opinion row button refresh"),
         Point::keep(
             CACHE_FIRST,
@@ -240,9 +240,9 @@ unsafe fn set_column(m: &Memory, row: usize, at: usize, key: &CStr, column: Colu
     if unsafe { *((row + at) as *const i32) } == column.value {
         return Change::Unchanged;
     }
-    let window = unsafe { *((row + list_entry::WINDOW) as *const usize) };
+    let window = unsafe { *((row + GuiListEntry::WINDOW) as *const usize) };
     let vtable = unsafe { *(window as *const usize) };
-    let find: unsafe extern "C" fn(usize, *const std::ffi::c_char) -> usize = unsafe { *((vtable + window::FIND_TEXT) as *const _) };
+    let find: unsafe extern "C" fn(usize, *const std::ffi::c_char) -> usize = unsafe { *((vtable + GuiWindow::FIND_TEXT) as *const _) };
     let set: unsafe extern "C" fn(usize, *mut u8, u8) = unsafe { std::mem::transmute(m.at(TEXT_SET)) };
     let control = unsafe { find(window, key.as_ptr()) };
     if !valid() {

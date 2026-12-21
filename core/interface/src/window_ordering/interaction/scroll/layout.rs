@@ -9,23 +9,23 @@ use eu4_harmony_core_native::{
     containers,
     memory::Memory,
     objects::{
-        gui::{classes, element, globals, list_box, text_box, window},
-        list, TextTexture,
+        gui::{classes, globals},
+        list, GuiElement, GuiListBox, GuiTextBox, GuiWindow, TextTexture,
     },
     points::Point,
 };
+
 use eu4_harmony_core_render::drawing::resources::sprite::{self, Operation};
 
 use classes::LIST_BOX as LIST_CLASS;
-use eu4_harmony_core_native::objects::gui::{
-    list_box::ROWS,
-    list_entry::{self, ENTRY_WINDOW as ROW_WINDOW},
-};
+use eu4_harmony_core_native::objects::gui::GuiListEntry;
+const ROWS: usize = eu4_harmony_core_native::objects::gui::GuiListBox::ROWS;
+const ROW_WINDOW: usize = eu4_harmony_core_native::objects::gui::GuiListEntry::ENTRY_WINDOW;
 const ROW_INDEX: usize = 0xf8;
-use list_box::INDEX_CLASS;
+const INDEX_CLASS: usize = GuiListBox::INDEX_CLASS;
 const ORDINARY_ROW: usize = 0x1d4a140;
 const ROW_METHODS: [(usize, usize); 6] =
-    [(0x10, list_entry::PLACE), (0x28, 0x152e120), (0x50, 0x10cbd90), (0x60, 0x152e1a0), (0x90, 0x955a0), (0x88, 0x152e090)];
+    [(0x10, GuiListEntry::PLACE), (0x28, 0x152e120), (0x50, 0x10cbd90), (0x60, 0x152e1a0), (0x90, 0x955a0), (0x88, 0x152e090)];
 const HIDE_LISTENERS: usize = 8;
 const ENABLED: usize = 0x8d;
 const SHOW_SOUND: usize = 0xa18;
@@ -44,8 +44,8 @@ const VECTORS: [usize; 8] = [0x5b8, 0x618, 0x708, 0x738, 0x648, 0x678, 0x6a8, 0x
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
         Point::keep(0x15310bf, "48 8d 05 52 f2 85 00 48 89 87 f8 00 00 00", "list row index").uses(&[INDEX_CLASS, ROW_INDEX]),
-        Point::method(LIST_CLASS, list_box::ENTRIES, 0x1530610, "list entries via row index"),
-        Point::method(INDEX_CLASS, list_box::ENTRIES, 0x9a920, "list row index entries"),
+        Point::method(LIST_CLASS, GuiListBox::ENTRIES, 0x1530610, "list entries via row index"),
+        Point::method(INDEX_CLASS, GuiListBox::ENTRIES, 0x9a920, "list row index entries"),
         Point::method(LIST_CLASS, 0x110, 0x1532680, "recompute list capacity"),
         Point::method(LIST_CLASS, 0x108, 0x15323a0, "size list to its rows"),
         Point::keep(0x1543fb5, "4c 89 61 08", "row window listeners").uses(&[HIDE_LISTENERS]),
@@ -90,7 +90,7 @@ pub(super) fn visual(m: &Memory, node: usize) -> Result<bool> {
 }
 
 fn child(m: &Memory, owner: usize) -> Result<bool> {
-    if owner == 0 || m.u8(owner + element::DEAD)? != 0 {
+    if owner == 0 || m.u8(owner + GuiElement::DEAD)? != 0 {
         return Ok(false);
     }
     let class = m.ptr(owner)?;
@@ -99,7 +99,7 @@ fn child(m: &Memory, owner: usize) -> Result<bool> {
         return Ok(m.ptr(owner + BUTTON_ATTACHMENT)? == 0 && visual(m, m.ptr(owner + native::BUTTON_NODE)?)? && (extra == 0 || visual(m, extra)?));
     }
     if class == m.at(classes::TEXT_BOX) {
-        return Ok(m.ptr(owner + text_box::SCROLLBAR)? == 0 && m.ptr(m.ptr(owner + text_box::RENDERER)?)? == m.at(classes::TEXT_RENDERER));
+        return Ok(m.ptr(owner + GuiTextBox::SCROLLBAR)? == 0 && m.ptr(m.ptr(owner + GuiTextBox::RENDERER)?)? == m.at(classes::TEXT_RENDERER));
     }
     if class == m.at(native::GAME_ICON_CLASS) || class == m.at(native::BASE_ICON_CLASS) {
         return visual(m, m.ptr(owner + native::ATTACHED_NODE)?);
@@ -108,21 +108,21 @@ fn child(m: &Memory, owner: usize) -> Result<bool> {
 }
 
 fn row_window(m: &Memory, root: usize) -> Result<bool> {
-    let gui = root + window::GUI;
+    let gui = root + GuiWindow::GUI;
     if root == 0
         || m.ptr(root)? != m.at(classes::WINDOW)
         || m.ptr(gui)? != m.at(classes::WINDOW_GUI)
-        || m.u8(root + window::DEAD)? != 0
+        || m.u8(root + GuiWindow::DEAD)? != 0
         || m.u8(gui + ENABLED)? == 0
         || m.ptr(root + HIDE_LISTENERS)? != 0
-        || m.ptr(root + window::BACKGROUND)? != 0
+        || m.ptr(root + GuiWindow::BACKGROUND)? != 0
         || m.ptr(gui + SHOW_SOUND)? != 0
         || m.ptr(gui + HIDE_SOUND)? != 0
-        || m.ptr(native::window_node(m, root)?)? != m.at(classes::CONTAINER)
+        || m.ptr(native::window_node(m, GuiWindow::from_addr(root).ok_or("null window")?)?)? != m.at(classes::CONTAINER)
     {
         return Ok(false);
     }
-    if m.ptr(root + window::SUBWINDOWS)? != m.ptr(root + window::SUBWINDOWS_END)? {
+    if m.ptr(root + GuiWindow::SUBWINDOWS)? != m.ptr(root + GuiWindow::SUBWINDOWS_END)? {
         return Ok(false);
     }
     for group in GROUPS {
@@ -189,13 +189,14 @@ pub(super) fn safe(m: &Memory, root: usize) -> Result<bool> {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::{
-        objects::gui::text_renderer,
+        objects::GuiTextRenderer,
         test_image::{Image, Object},
     };
 
     fn row(m: &Memory, methods: usize) -> Object {
-        let window = Object::new(0xa80).u64(0, m.at(classes::WINDOW) as u64).u64(window::GUI, m.at(classes::WINDOW_GUI) as u64).u8(window::GUI + ENABLED, 1);
-        let node = Object::new(0x180).u64(0, m.at(classes::CONTAINER) as u64).u64(text_renderer::OWNER, (window.at() + window::GUI) as u64);
+        let window =
+            Object::new(0xa80).u64(0, m.at(classes::WINDOW) as u64).u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64).u8(GuiWindow::GUI + ENABLED, 1);
+        let node = Object::new(0x180).u64(0, m.at(classes::CONTAINER) as u64).u64(GuiTextRenderer::OWNER, (window.at() + GuiWindow::GUI) as u64);
         Object::new(0x18).u64(0, methods as u64).points_to(ROW_WINDOW, window.points_to(0xa30, node))
     }
 
@@ -240,9 +241,9 @@ mod tests {
         let bar = scrollbar(m, callback);
         let thumb = m.ptr(bar.at() + scroll::THUMB).unwrap();
         let delegate = bar.at() + scroll::THUMB_DELEGATE;
-        let owner = list_box::ELEMENT;
-        list.set(owner, &m.at(list_box::ELEMENT_CLASS).to_le_bytes());
-        list.set(owner + element::VISIBLE, &[1]);
+        let owner = GuiListBox::ELEMENT;
+        list.set(owner, &m.at(GuiListBox::ELEMENT_CLASS).to_le_bytes());
+        list.set(owner + GuiElement::VISIBLE, &[1]);
         let allowed = || scroll::list_thumb(m, bar.at(), delegate, thumb).unwrap();
         assert!(!allowed());
         list.set(owner + scroll::LIST_BAR, &bar.at().to_le_bytes());
@@ -254,9 +255,9 @@ mod tests {
             assert!(!allowed());
             bar.set(field, &[0]);
         }
-        list.set(owner + element::DEAD, &[1]);
+        list.set(owner + GuiElement::DEAD, &[1]);
         assert!(!allowed());
-        list.set(owner + element::DEAD, &[0]);
+        list.set(owner + GuiElement::DEAD, &[0]);
         m.write(fixture.window + HIDE_LISTENERS, &1usize.to_le_bytes()).unwrap();
         assert!(!allowed());
     }
@@ -272,7 +273,7 @@ mod tests {
             assert!(!safe(m, list.at()).unwrap());
             methods.set(slot, &m.at(method).to_le_bytes());
         }
-        for field in [HIDE_LISTENERS, window::BACKGROUND, window::GUI + HIDE_SOUND, window::SUBWINDOWS].into_iter().chain(GROUPS) {
+        for field in [HIDE_LISTENERS, GuiWindow::BACKGROUND, GuiWindow::GUI + HIDE_SOUND, GuiWindow::SUBWINDOWS].into_iter().chain(GROUPS) {
             m.write(window + field, &1usize.to_le_bytes()).unwrap();
             assert!(!safe(m, list.at()).unwrap());
             m.write(window + field, &0usize.to_le_bytes()).unwrap();
@@ -286,10 +287,10 @@ mod tests {
         let m = Memory { base: 0x140000000 };
         let shield = Object::new(0x1c0).u64(0, m.at(0x1d7e848usize) as u64).points_to(0x1b8, Object::new(0x290).u64(0, m.at(0x1d6ac00usize) as u64));
         let button = Object::new(native::BUTTON_NODE + 8).u64(0, m.at(classes::BUTTON) as u64).points_to(native::BUTTON_NODE, shield);
-        let text = Object::new(text_box::SCROLLBAR + 8)
+        let text = Object::new(GuiTextBox::SCROLLBAR + 8)
             .u64(0, m.at(classes::TEXT_BOX) as u64)
-            .points_to(text_box::RENDERER, Object::new(8).u64(0, m.at(classes::TEXT_RENDERER) as u64));
-        for (control, field) in [(button, BUTTON_ATTACHMENT), (text, text_box::SCROLLBAR)] {
+            .points_to(GuiTextBox::RENDERER, Object::new(8).u64(0, m.at(classes::TEXT_RENDERER) as u64));
+        for (control, field) in [(button, BUTTON_ATTACHMENT), (text, GuiTextBox::SCROLLBAR)] {
             assert!(child(&m, control.at()).unwrap());
             control.set(field, &1usize.to_le_bytes());
             assert!(!child(&m, control.at()).unwrap());

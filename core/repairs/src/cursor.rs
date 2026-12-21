@@ -20,8 +20,8 @@
 //! cursor mutations from the framework's simulation thread (such as offloaded
 //! local autosaves calling `0x4708d0`).
 use eu4_harmony_core_base::{called_by_game, current_thread_role, main_thread, ThreadRole};
-use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::gui::{globals::INPUT as INPUT_GLOBAL, mouse_input::MOUSE_OBJECT as INPUT_MOUSE};
+use eu4_harmony_core_native::{memory::Memory, objects::gui::globals::INPUT as INPUT_GLOBAL};
+const INPUT_MOUSE: usize = eu4_harmony_core_native::objects::gui::MouseInput::MOUSE_OBJECT;
 use eu4_harmony_core_native::points::{Function, Point};
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 

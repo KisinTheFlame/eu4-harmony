@@ -761,9 +761,10 @@
 "0x208201" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x208434" = { kind = "code", notes = ["game/program/load-preparation.md"] }
 "0x208447" = { kind = "code", notes = ["game/program/load-preparation.md"] }
-"0x208620" = { kind = "function", name = "the databases", notes = ["game/countries/countries.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/program/loading.md", "game/program/localisation-loading.md", "game/program/startup.md", "game/scripts/scripted-gui.md"] }
+"0x208620" = { kind = "function", name = "the databases", notes = ["game/countries/countries.md", "game/interface/gui-loading.md", "game/interface/main-menu.md", "game/program/loading.md", "game/program/localisation-loading.md", "game/program/startup.md", "game/provinces/institutions-ages-monuments.md", "game/scripts/scripted-gui.md"] }
 "0x208699" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x20878b" = { kind = "code", notes = ["game/program/loading.md"] }
+"0x20afd1" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x20c3ab" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x20c3c7" = { kind = "code", notes = ["game/program/loading.md"] }
 "0x20e747" = { kind = "code", name = "load the custom_gui definitions", notes = ["game/scripts/scripted-gui.md"] }
@@ -2032,6 +2033,7 @@
 "0x5de720" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x5de8d0" = { kind = "function", notes = ["game/program/loading.md"] }
 "0x5dea80" = { kind = "function", notes = ["game/program/loading.md"] }
+"0x5debe0" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x5dec50" = { kind = "function", name = "effect factory", notes = ["game/interface/gui-loading.md", "game/program/loading.md", "game/scripts/content-windows.md", "game/scripts/runtime.md", "game/scripts/scripts.md"] }
 "0x5e0a65" = { kind = "code", name = "compare effect tokens in the tutorial window token range", notes = ["game/scripts/content-windows.md"] }
 "0x5e2a05" = { kind = "code", notes = ["game/program/loading.md"] }
@@ -2187,6 +2189,7 @@
 "0x6ecbd0" = { kind = "function", notes = ["game/interface/extension-windows.md", "game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x6ecc80" = { kind = "function", name = "take a window off the map manager's windows", notes = ["game/interface/extension-windows.md", "game/interface/gui-loading.md", "game/interface/interface-bindings.md", "game/interface/main-menu.md", "game/interface/window-construction.md"] }
 "0x6ecd10" = { kind = "function", notes = ["game/diplomacy/questions-and-offers.md"] }
+"0x6ed370" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
 "0x6edfb0" = { kind = "function", name = "event description key", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x6ee110" = { kind = "function", name = "format event text for the window", notes = ["game/diplomacy/questions-and-offers.md"] }
 "0x6ee1d0" = { kind = "function", notes = ["game/countries/empires.md"] }
@@ -2617,11 +2620,20 @@
 "0x7d26f0" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d3060" = { kind = "leaf", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d34a0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x7d3f50" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d4800" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d49d0" = { kind = "function", name = "great project build check", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d5f30" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d7430" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7d7b80" = { kind = "function", name = "great project build cost function", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7daa00" = { kind = "function", name = "great project database getter", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7daaa0" = { kind = "function", name = "great project database load", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db120" = { kind = "function", name = "great project database load file", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db3a0" = { kind = "function", name = "great project database lookup by key", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db440" = { kind = "function", name = "great project array destructor", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db530" = { kind = "function", name = "great project array reallocate", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7db5d0" = { kind = "function", name = "great project array move elements", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x7dba10" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x7dc7f0" = { kind = "function", name = "teaching's cost", notes = ["game/provinces/religion.md"] }
 "0x7e01b0" = { kind = "function", name = "pause query", notes = ["game/day/time.md"] }
 "0x7e01da" = { kind = "code", name = "read the window span in the pause query", notes = ["game/day/time.md"] }
@@ -4336,6 +4348,7 @@
 "0xb89560" = { kind = "function", notes = ["game/program/loading.md", "game/program/localisation-loading.md"] }
 "0xb89690" = { kind = "function", notes = ["game/program/localisation-loading.md"] }
 "0xb89710" = { kind = "function", notes = ["game/program/loading.md", "game/program/localisation-loading.md", "game/provinces/religion.md", "game/scripts/triggers.md"] }
+"0xb89820" = { kind = "function", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0xb89f60" = { kind = "function", notes = ["game/interface/gui-world-reads.md", "game/program/loading.md", "game/scripts/runtime.md", "game/scripts/triggers.md"] }
 "0xb89fa8" = { kind = "code", name = "call the trigger factory from the key reader", notes = ["game/interface/gui-world-reads.md"] }
 "0xb8a976" = { kind = "code", notes = ["game/scripts/triggers.md"] }
@@ -4430,6 +4443,13 @@
 "0xcc6db0" = { kind = "leaf", name = "script ironman condition", notes = ["game/countries/achievements.md"] }
 "0xcc6dc3" = { kind = "leaf", name = "script ironman state", notes = ["game/countries/achievements.md"] }
 "0xcc6dca" = { kind = "leaf", name = "script ironman comparison", notes = ["game/countries/achievements.md"] }
+"0xcc6e00" = { kind = "function", name = "has_construction trigger destructor", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc6e40" = { kind = "function", name = "has_construction trigger parse", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc7550" = { kind = "function", name = "has_construction trigger evaluate", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc7859" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc7862" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc794d" = { kind = "code", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0xcc79e0" = { kind = "function", name = "has_construction trigger tooltip", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0xcc98f0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0xcc9ff0" = { kind = "function", notes = ["game/program/saves.md"] }
 "0xccf500" = { kind = "function", notes = ["game/provinces/provinces.md"] }
@@ -6421,10 +6441,46 @@
 "0x128c690" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x128c770" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x128cce0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x128cd30" = { kind = "function", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md"] }
+"0x128cd30" = { kind = "function", name = "outliner update", notes = ["game/day/frame-scheduling.md", "game/interface/frame-lifecycle.md"] }
+"0x128feb4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x129009f" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12900cf" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12900d2" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12900dc" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x12905f0" = { kind = "function", notes = ["game/day/simulation-interface.md", "game/interface/main-menu.md"] }
 "0x1290640" = { kind = "code", name = "outliner entries deleted", notes = ["game/interface/main-menu.md"] }
 "0x1290aa0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
+"0x1290e20" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12914b4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12915b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1291c74" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1291d70" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1292464" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1292570" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1292b44" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1292c50" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1293224" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1293330" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1293c84" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1293d90" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12946e4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12947f0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1294ea4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1294fb0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1295674" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1295780" = { kind = "function", name = "outliner building constructions update", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1296004" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1296110" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12966e4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12967f0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1296ec4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1296fd0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12976a4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x12977b0" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1297e84" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1297f90" = { kind = "function", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1298824" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
+"0x1298b80" = { kind = "function", name = "outliner category re-insert", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1298dc0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x129d390" = { kind = "function", notes = ["game/diplomacy/envoys.md"] }
 "0x12ad8f0" = { kind = "function", notes = ["game/interface/main-menu.md"] }
@@ -7893,12 +7949,14 @@
 "0x15315e0" = { kind = "function", name = "show the list root and its rows", notes = ["game/interface/panel-entry-text.md"] }
 "0x1531710" = { kind = "function", name = "hide the list root", notes = ["game/interface/panel-entry-text.md"] }
 "0x1531750" = { kind = "function", notes = ["game/interface/main-menu.md"] }
-"0x1531850" = { kind = "function", name = "list box layout", notes = ["game/diplomacy/peace.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md", "game/program/saves.md"] }
+"0x1531850" = { kind = "function", name = "list box layout", notes = ["game/diplomacy/peace.md", "game/interface/frame-lifecycle.md", "game/interface/window-input-refresh.md", "game/interface/window-ordering.md", "game/program/saves.md"] }
 "0x1531ce0" = { kind = "function", name = "update a list after a scrollbar change", notes = ["game/interface/window-input-refresh.md"] }
 "0x1531e00" = { kind = "function", name = "list mouse input", notes = ["game/interface/extension-windows.md", "game/interface/window-activation.md"] }
 "0x15320f0" = { kind = "function", name = "list clear", notes = ["game/interface/window-elements.md"] }
 "0x1532310" = { kind = "function", notes = ["game/interface/main-menu.md"] }
 "0x1532680" = { kind = "function", name = "recalculate list capacity", notes = ["game/interface/window-input-refresh.md"] }
+"0x1532830" = { kind = "function", name = "list box remove item", notes = ["game/interface/frame-lifecycle.md"] }
+"0x15328f0" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1532c60" = { kind = "function", name = "deactivate list graphics and rows", notes = ["game/interface/panel-entry-text.md"] }
 "0x153320c" = { kind = "leaf", name = "hide a list through its visual interface", notes = ["game/interface/panel-entry-text.md"] }
 "0x1533224" = { kind = "leaf", name = "show a list through its visual interface", notes = ["game/interface/panel-entry-text.md"] }
@@ -8452,6 +8510,7 @@
 "0x1596660" = { kind = "function", name = "generate a composed text texture", notes = ["game/day/monthly-update.md", "game/interface/gui-drawing.md", "game/interface/message-button-drawing.md", "game/interface/unicode-text.md", "game/interface/window-input-refresh.md"] }
 "0x1596729" = { kind = "code", name = "copy composed text", notes = ["game/interface/message-button-drawing.md"] }
 "0x1596b80" = { kind = "code", name = "measure a flag in composed text", notes = ["game/interface/window-input-refresh.md"] }
+"0x1597074" = { kind = "code", name = "button text measuring glyph", notes = ["game/interface/font-textures.md"] }
 "0x15978cf" = { kind = "code", name = "reuse a composed text target of matching size", notes = ["game/interface/gui-drawing.md"] }
 "0x15978d4" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
 "0x1597909" = { kind = "code", notes = ["game/interface/frame-lifecycle.md"] }
@@ -8515,7 +8574,7 @@
 "0x159dc08" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
 "0x159e510" = { kind = "function", notes = ["game/interface/unicode-text.md"] }
 "0x159e761" = { kind = "code", notes = ["game/interface/unicode-text.md"] }
-"0x159ec30" = { kind = "function", name = "fit bitmap font text to a box", notes = ["game/interface/unicode-text.md", "game/interface/window-input-refresh.md"] }
+"0x159ec30" = { kind = "function", name = "fit bitmap font text to a box", notes = ["game/interface/font-textures.md", "game/interface/unicode-text.md", "game/interface/window-input-refresh.md"] }
 "0x159ee2b" = { kind = "code", name = "test for an inline flag when fitting text", notes = ["game/interface/window-input-refresh.md"] }
 "0x159ee31" = { kind = "code", name = "skip three tag bytes when fitting text", notes = ["game/interface/window-input-refresh.md"] }
 "0x159ee6f" = { kind = "code", name = "skip recording a cut inside an inline flag", notes = ["game/interface/window-input-refresh.md"] }
@@ -9508,6 +9567,7 @@
 "0x1cb3130" = { kind = "data", notes = ["game/countries/government.md"] }
 "0x1cb3188" = { kind = "data", notes = ["game/countries/government.md"] }
 "0x1cb4428" = { kind = "data", notes = ["game/provinces/institutions-ages-monuments.md"] }
+"0x1cb4620" = { kind = "data", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x1cb5910" = { kind = "data", notes = ["game/countries/empires.md"] }
 "0x1cb5a60" = { kind = "data", notes = ["game/countries/empires.md"] }
 "0x1cb80c8" = { kind = "data", notes = ["game/diplomacy/questions-and-offers.md", "game/interface/interface-bindings.md", "game/interface/message-pop-up-actions.md"] }
@@ -9612,6 +9672,7 @@
 "0x1d07788" = { kind = "data", notes = ["game/scripts/parameterized-script.md"] }
 "0x1d15f40" = { kind = "data", notes = ["game/provinces/tolerance-in-a-province.md"] }
 "0x1d16130" = { kind = "data", notes = ["game/provinces/provinces.md"] }
+"0x1d17230" = { kind = "data", name = "has_construction trigger vtable", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x1d1a6f0" = { kind = "data", notes = ["game/military/armies.md"] }
 "0x1d1a730" = { kind = "data", notes = ["game/military/armies.md"] }
 "0x1d1bc58" = { kind = "data", notes = ["game/military/leaders.md"] }
@@ -10296,7 +10357,7 @@
 "0x2367fd0" = { kind = "data", name = "movement arrow view lists", notes = ["game/interface/frame-lifecycle.md", "game/interface/movement-arrows.md"] }
 "0x2368060" = { kind = "data", name = "floating map text view lists", notes = ["game/interface/scene-mesh-submission.md"] }
 "0x23682a0" = { kind = "data", notes = ["game/program/loading.md"] }
-"0x242b818" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/panel-entry-text.md", "game/program/load-preparation.md"] }
+"0x242b818" = { kind = "data", notes = ["game/interface/font-textures.md", "game/interface/gui-drawing.md", "game/interface/map-drawing-reads.md", "game/interface/panel-entry-text.md", "game/program/load-preparation.md"] }
 "0x242b820" = { kind = "data", notes = ["game/program/loading.md"] }
 "0x242b828" = { kind = "data", name = "fallback GUI effect record", notes = ["game/interface/gui-drawing.md"] }
 "0x242b830" = { kind = "data", notes = ["game/program/loading.md"] }
@@ -10328,6 +10389,7 @@
 "0x242bc70" = { kind = "data", notes = ["game/program/startup.md"] }
 "0x242bc78" = { kind = "data", notes = ["game/countries/countries.md"] }
 "0x242bc80" = { kind = "data", notes = ["game/countries/countries.md", "game/program/startup.md", "game/scripts/triggers.md"] }
+"0x242bc90" = { kind = "data", name = "great project database singleton", notes = ["game/provinces/institutions-ages-monuments.md"] }
 "0x242bca8" = { kind = "data", notes = ["game/provinces/religion.md"] }
 "0x242bcb0" = { kind = "data", notes = ["game/provinces/religion.md"] }
 "0x242bcb8" = { kind = "data", notes = ["game/provinces/religion.md"] }

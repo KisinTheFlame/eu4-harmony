@@ -1,8 +1,9 @@
 use super::*;
 use eu4_harmony_core_native::{
-    objects::{campaign::functions::YES, gui::text_renderer::OWNER},
+    objects::campaign::functions::YES,
     test_image::{Image, Object},
 };
+const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
 use eu4_harmony_core_render::input::GuiPos;
 
 fn listener(m: &Memory, receiver: &Object) -> Object {
@@ -56,7 +57,7 @@ fn each_scroll_change_must_only_update_its_own_control() {
 extern "system" fn scroll_once(owner: usize, event: usize) {
     let m = Memory { base: 0 };
     if m.u8(owner + native::HIT_STATE) == Ok(1) {
-        let Ok(bar) = m.ptr(owner + text_box::SCROLLBAR) else { return };
+        let Ok(bar) = m.ptr(owner + GuiTextBox::SCROLLBAR) else { return };
         let _ = m.write(bar + BAR_VALUE, &1f32.to_le_bytes());
     }
     let _ = m.write(event + native::HANDLED, &1u16.to_le_bytes());
@@ -73,19 +74,19 @@ fn wheel_keeps_the_native_hover_state_and_stops_at_the_first_consumer() {
         .function(TEXT_WHEEL.rva(), scroll_once as *const ());
     let manager = Object::new(0x200);
     let control =
-        || Object::new(0x210).u64(0, m.at(classes::TEXT_BOX) as u64).i32(0x60, -1).u64(0xb8, manager.at() as u64).u8(element::VISIBLE, 1).u8(TEXT_MASK, 1);
+        || Object::new(0x210).u64(0, m.at(classes::TEXT_BOX) as u64).i32(0x60, -1).u64(0xb8, manager.at() as u64).u8(GuiElement::VISIBLE, 1).u8(TEXT_MASK, 1);
     let target = control();
     let front = control();
     let lower = Object::new(0x120).u64(OWNER, target.at() as u64).u64(0, m.at(classes::TEXT_RENDERER) as u64);
     let upper = Object::new(0x120).u64(OWNER, front.at() as u64);
     let bar = scrollbar(m, listener(m, &target));
-    target.set(text_box::SCROLLBAR, &bar.at().to_le_bytes());
-    target.set(text_box::RENDERER, &lower.at().to_le_bytes());
+    target.set(GuiTextBox::SCROLLBAR, &bar.at().to_le_bytes());
+    target.set(GuiTextBox::RENDERER, &lower.at().to_le_bytes());
     let nodes = Object::new(0x80).vector(native::HIT_LIST, &[lower.at() as u64, upper.at() as u64]);
     let scene = Scene { manager: manager.at(), scene: nodes.at(), gui_cursor: GuiPos::new(0, 0) };
     let event = Object::new(0x58);
     // The upper control cannot inherit the lower control's listener.
-    front.set(text_box::SCROLLBAR, &bar.at().to_le_bytes());
+    front.set(GuiTextBox::SCROLLBAR, &bar.at().to_le_bytes());
     let batch = Batch::capture(m, &scene).unwrap().unwrap();
     assert_eq!(batch.wheel(m, event.at()).unwrap(), Wheel::World);
     assert_eq!(m.u16(event.at() + native::HANDLED).unwrap(), 0);
@@ -103,7 +104,7 @@ fn wheel_keeps_the_native_hover_state_and_stops_at_the_first_consumer() {
         assert_eq!(m.u16(event.at() + native::HANDLED).unwrap(), 1);
         assert_eq!(m.u8(target.at() + native::HIT_STATE).unwrap(), 0);
     }
-    target.set(element::VISIBLE, &[0]);
+    target.set(GuiElement::VISIBLE, &[0]);
     event.set(native::HANDLED, &[0, 0]);
     assert_eq!(batch.wheel(m, event.at()).unwrap(), Wheel::Pass);
     assert!(passes_wheel(m, &pointer::candidates(m, &scene).unwrap().unwrap()).unwrap());
@@ -119,10 +120,10 @@ fn a_map_icon_only_passes_a_mixed_wheel_if_its_listeners_and_capture_are_inert()
         .u64(class + 8, m.at(0x15528d0usize) as u64)
         .u64(class + DISPATCH, m.at(ELEMENT_INPUT) as u64)
         .u64(class + 0x18, m.at(0x15529a0usize) as u64)
-        .u64(class + element::INPUT, m.at(0x1592bd0usize) as u64)
+        .u64(class + GuiElement::INPUT, m.at(0x1592bd0usize) as u64)
         .u64(class + 0x258, m.at(0x1148250usize) as u64);
     let manager = Object::new(0x200);
-    let icon = Object::new(0x244).u64(0, m.at(class) as u64).i32(0x60, -1).u64(0xb8, manager.at() as u64).u8(element::VISIBLE, 1);
+    let icon = Object::new(0x244).u64(0, m.at(class) as u64).i32(0x60, -1).u64(0xb8, manager.at() as u64).u8(GuiElement::VISIBLE, 1);
     let node = Object::new(0x120).u64(OWNER, icon.at() as u64);
     let nodes = Object::new(0x80).vector(native::HIT_LIST, &[node.at() as u64]);
     let scene = Scene { manager: manager.at(), scene: nodes.at(), gui_cursor: GuiPos::new(0, 0) };

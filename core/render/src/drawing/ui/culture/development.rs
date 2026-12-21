@@ -65,7 +65,7 @@ impl Sample {
         let mut ids = HashMap::new();
         for i in 0..count {
             let p = provinces.get(m.i32(first + i * size_of::<i32>())?)?;
-            if p.state(m)? == 0 {
+            if p.state(m)?.is_none() {
                 continue;
             }
             // With no explanation the three getters only write their output.
@@ -86,7 +86,7 @@ impl Sample {
                 log_once!("drawing: government culture development includes tribal development");
             }
             let next = Id(ids.len() as u32);
-            let culture = *ids.entry(p.culture(m)?).or_insert(next);
+            let culture = *ids.entry(p.culture(m)?.map_or(0, |c| c.addr())).or_insert(next);
             totals.add(culture, tax, production, manpower);
         }
         Ok(Self { country, ids, totals })

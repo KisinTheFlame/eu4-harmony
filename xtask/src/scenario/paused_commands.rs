@@ -4,7 +4,7 @@ use super::{
     command_log::{compare, Log, Mode},
     days_between,
     gui_tour::{check_taxes, hosts::*, trace, Click, CLOSE, ECONOMY, FRANCE, MAINTENANCE, MISSIONS_TAB, RAISE, SHIELD, TAX},
-    visual, Build, Game, Parameter, Parameters, Played, Scenario, Stop,
+    visual, Build, Game, Parameter, Parameters, Played, Stop, TypedScenario,
 };
 use eu4_harmony_remote::{
     countries::{Country, CountryRequest},
@@ -15,18 +15,44 @@ use eu4_harmony_remote::{
     time::{Time, TimeRequest},
     Code, CountryTag, Date,
 };
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 
 pub struct PausedCommands;
+#[derive(PartialEq, Serialize, Deserialize)]
+struct SavedState {
+    date: Date,
+    player: Option<CountryTag>,
+    clicks: f64,
+    actor: f64,
+    prestige: f64,
+}
 
 const PLAYER: CountryTag = CountryTag(*b"TUR");
 const EVENT: &str = "qa_drawing_crossings.2";
 
-impl Scenario for PausedCommands {
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Record {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    main: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simulation: Option<Run>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Run {
+    date: Date,
+    thread: u32,
+    questions: [u32; 2],
+    prestige: Vec<f64>,
+    commands: usize,
+    state: SavedState,
+}
+impl TypedScenario for PausedCommands {
+    type Record = Record;
     fn name(&self) -> &'static str {
         "paused-commands"
     }
@@ -51,23 +77,27 @@ impl Scenario for PausedCommands {
         vec![crate::repo().join("xtask/src/scenario/mods/qa-drawing-crossings"), crate::repo().join("xtask/src/scenario/mods/qa-custom-gui")]
     }
 
-    fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
-        let reference = play(game, Mode::Main, record)?;
-        let threaded = play(game, Mode::Simulation, record)?;
-        game.check(record["main"]["date"] == record["simulation"]["date"], "the sessions started on different dates")?;
-        game.check(record["main"]["prestige"] == record["simulation"]["prestige"], "prestige differed between the two sessions")?;
-        game.check(record["main"]["state"] == record["simulation"]["state"], "paused state differs across sessions")?;
+    fn play_record(&self, game: &mut Game, _: &Parameters, record: &mut Record) -> Played<()> {
+        let reference = play(game, Mode::Main, &mut record.main)?;
+        let threaded = play(game, Mode::Simulation, &mut record.simulation)?;
+        let (Some(main), Some(simulation)) = (&record.main, &record.simulation) else { return Err(Stop::Failed("missing thread comparison".into())) };
+        game.check(main.date == simulation.date, "the sessions started on different dates")?;
+        game.check(main.prestige == simulation.prestige, "prestige differed between the two sessions")?;
+        game.check(main.state == simulation.state, "paused state differs across sessions")?;
         compare(&reference, &threaded)
     }
 
-    fn report(&self, record: &Value) -> Vec<String> {
-        ["main", "simulation"]
+    fn report_record(&self, record: &Record) -> Vec<String> {
+        [("main", &record.main), ("simulation", &record.simulation)]
             .into_iter()
-            .filter_map(|mode| {
-                record.get(mode).map(|v| {
+            .filter_map(|(mode, run)| {
+                run.as_ref().map(|v| {
                     format!(
                         "On the {mode} thread ({}), paused on {}, answered questions {} in order. Prestige readings were {}.",
-                        v["thread"], v["date"], v["questions"], v["prestige"]
+                        v.thread,
+                        v.date,
+                        serde_json::json!(v.questions),
+                        serde_json::json!(v.prestige)
                     )
                 })
             })
@@ -75,7 +105,7 @@ impl Scenario for PausedCommands {
     }
 }
 
-fn play(game: &mut Game, mode: Mode, record: &mut Value) -> Played<Vec<String>> {
+fn play(game: &mut Game, mode: Mode, record: &mut Option<Run>) -> Played<Vec<String>> {
     let mark = trace::start(game, mode, Some(&[]))?;
     let session: Session = game.ask(&MenuRequest::Start { country: Some(PLAYER) })?;
     let () = game.ask(&TimeRequest::Pause {})?;
@@ -195,7 +225,13 @@ fn play(game: &mut Game, mode: Mode, record: &mut Value) -> Played<Vec<String>> 
     expect(game, TUR, CLICKS, 3.)?;
     paused(game, day_two)?;
     settle();
-    let state = json!({"date":loaded.date,"player":loaded.player,"clicks":variable(game,TUR,CLICKS)?,"actor":variable(game,TUR,"qa_pub_actor_clicks")?,"prestige":prestige(game)?});
+    let state = SavedState {
+        date: loaded.date,
+        player: loaded.player,
+        clicks: variable(game, TUR, CLICKS)?,
+        actor: variable(game, TUR, "qa_pub_actor_clicks")?,
+        prestige: prestige(game)?,
+    };
     // Capture the in-session stream before menu.return rebuilds the front-end map on the main thread.
     let post_load_raw = mode.read(&mark.since(&path))?;
     let _ = trace::finish(game, mode, mark, 6)?;
@@ -216,7 +252,14 @@ fn play(game: &mut Game, mode: Mode, record: &mut Value) -> Played<Vec<String>> 
             compared.push(format!("{kind} sender={payload}"));
         }
     }
-    record[mode.name()] = json!({"date":session.date,"thread":combined.owner,"questions":order,"prestige":observed,"commands":pre_load_commands.len() + post_load_commands.len(),"state":state});
+    *record = Some(Run {
+        date: session.date,
+        thread: combined.owner,
+        questions: order,
+        prestige: observed,
+        commands: pre_load_commands.len() + post_load_commands.len(),
+        state,
+    });
     Ok(compared)
 }
 

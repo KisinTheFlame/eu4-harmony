@@ -4,9 +4,10 @@ use super::{Scene, FOCUS};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::gui::{classes, edit_box, element, manager, text_renderer},
+    objects::{gui::classes, GuiEditBox, GuiElement, GuiManager, GuiTextRenderer},
     points::{GameFunction, Point},
 };
+
 use eu4_harmony_core_render::drawing::resources::sprite::{self, Operation};
 
 const DISABLED: usize = 0x261;
@@ -21,7 +22,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1535256, "80 b9 61 02 00 00 00", "disabled edit box").uses(&[DISABLED]),
         Point::keep(BLINK, "48 89 5c 24 08 57 48 83 ec 20 48 8b f9 48 8b 89 78 02 00 00", "blink the edit box caret").uses(&[TIMER]),
         Point::keep(0x1534b6d, "3a 9f 70 02 00 00 74 25 48 8b 8f f0 01 00 00 88 9f 70 02 00 00", "caret visibility transition")
-            .uses(&[SHOWN, edit_box::CARET_SPRITE]),
+            .uses(&[SHOWN, GuiEditBox::CARET_SPRITE]),
         Point::keep(0x15e4c90, "48 8d 05 b9 91 7b 00", "performance counter timer").uses(&[CLOCK]),
         Point::method(CLOCK, 8, 0x15e4ea0, "start the caret timer"),
         Point::method(CLOCK, 0x10, 0x15e4ed0, "stop the caret timer"),
@@ -34,24 +35,24 @@ fn focused(m: &Memory, manager: usize) -> Result<Option<usize>> {
     // The keyboard listener can outlive focus. Check both links and the
     // owning element afresh before following any of its graphical state.
     if edit == 0
-        || m.ptr(manager + manager::FOCUSED_LISTENER)? != edit + edit_box::LISTENER
+        || m.ptr(manager + GuiManager::FOCUSED_LISTENER)? != edit + GuiEditBox::LISTENER
         || m.ptr(edit)? != m.at(classes::EDIT_BOX)
-        || m.ptr(edit + edit_box::LISTENER)? != m.at(classes::EDIT_BOX_LISTENER)
-        || m.u8(edit + element::DEAD)? != 0
-        || m.u8(edit + element::VISIBLE)? == 0
-        || m.u8(edit + edit_box::FOCUSED)? == 0
+        || m.ptr(edit + GuiEditBox::LISTENER)? != m.at(classes::EDIT_BOX_LISTENER)
+        || m.u8(edit + GuiElement::DEAD)? != 0
+        || m.u8(edit + GuiElement::VISIBLE)? == 0
+        || m.u8(edit + GuiEditBox::FOCUSED)? == 0
         || m.u8(edit + DISABLED)? != 0
     {
         return Ok(None);
     }
-    let text = m.ptr(edit + edit_box::TEXT_NODE)?;
-    Ok((text != 0 && m.ptr(text + text_renderer::OWNER)? == edit).then_some(edit))
+    let text = m.ptr(edit + GuiEditBox::TEXT_NODE)?;
+    Ok((text != 0 && m.ptr(text + GuiTextRenderer::OWNER)? == edit).then_some(edit))
 }
 
 pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<bool> {
     let Some(edit) = focused(m, scene.manager)? else { return Ok(false) };
     let timer = m.ptr(edit + TIMER)?;
-    let node = m.ptr(edit + edit_box::CARET_SPRITE)?;
+    let node = m.ptr(edit + GuiEditBox::CARET_SPRITE)?;
     if timer == 0 || m.ptr(timer)? != m.at(CLOCK) || !sprite::check(m, node, Operation::Blink)?.ready() {
         return Ok(false);
     }
@@ -64,9 +65,10 @@ pub(super) fn advance(m: &Memory, scene: &Scene) -> Result<bool> {
 mod tests {
     use super::*;
     use eu4_harmony_core_native::{
-        objects::gui::sprite_type,
+        objects::SpriteType,
         test_image::{Image, Object},
     };
+
     use eu4_harmony_core_render::input::GuiPos;
 
     extern "C" fn show(edit: usize) -> usize {
@@ -79,22 +81,22 @@ mod tests {
         let image = Image::new();
         image.function(BLINK.rva(), show as *const ());
         let m = image.memory();
-        let sprite = Object::new(0x290).u64(0, m.at(classes::IMAGE_TYPE) as u64).u8(sprite_type::LAZY, 1).i32(sprite_type::TEXTURE, -1);
+        let sprite = Object::new(0x290).u64(0, m.at(classes::IMAGE_TYPE) as u64).u8(SpriteType::LAZY, 1).i32(SpriteType::TEXTURE, -1);
         let node = Object::new(0x1c0).u64(0, m.at(classes::IMAGE) as u64).u64(0x1b8, sprite.at() as u64);
         let edit = Object::new(0x280)
             .u64(0, m.at(classes::EDIT_BOX) as u64)
-            .u8(element::VISIBLE, 1)
-            .u8(edit_box::FOCUSED, 1)
-            .u64(edit_box::LISTENER, m.at(classes::EDIT_BOX_LISTENER) as u64)
-            .u64(edit_box::CARET_SPRITE, node.at() as u64)
+            .u8(GuiElement::VISIBLE, 1)
+            .u8(GuiEditBox::FOCUSED, 1)
+            .u64(GuiEditBox::LISTENER, m.at(classes::EDIT_BOX_LISTENER) as u64)
+            .u64(GuiEditBox::CARET_SPRITE, node.at() as u64)
             .points_to(TIMER, Object::new(8).u64(0, m.at(CLOCK) as u64));
-        let text = Object::new(0x120).u64(text_renderer::OWNER, edit.at() as u64);
-        edit.set(edit_box::TEXT_NODE, &text.at().to_le_bytes());
+        let text = Object::new(0x120).u64(GuiTextRenderer::OWNER, edit.at() as u64);
+        edit.set(GuiEditBox::TEXT_NODE, &text.at().to_le_bytes());
         let manager = Object::new(0x218).u64(FOCUS, edit.at() as u64);
         let scene = Scene { manager: manager.at(), scene: 0, gui_cursor: GuiPos::new(0, 0) };
         assert!(!advance(m, &scene).unwrap());
-        manager.set(manager::FOCUSED_LISTENER, &(edit.at() + edit_box::LISTENER).to_le_bytes());
-        for field in [element::DEAD, element::VISIBLE, edit_box::FOCUSED, DISABLED] {
+        manager.set(GuiManager::FOCUSED_LISTENER, &(edit.at() + GuiEditBox::LISTENER).to_le_bytes());
+        for field in [GuiElement::DEAD, GuiElement::VISIBLE, GuiEditBox::FOCUSED, DISABLED] {
             let old = m.u8(edit.at() + field).unwrap();
             edit.set(field, &[old ^ 1]);
             assert!(!advance(m, &scene).unwrap());

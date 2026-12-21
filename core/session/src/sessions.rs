@@ -420,29 +420,25 @@ pub fn in_game_menu_open(m: &eu4_harmony_core_native::memory::Memory) -> bool {
 }
 
 fn in_game_menu_visible(m: &eu4_harmony_core_native::memory::Memory) -> eu4_harmony_core_base::Result<bool> {
-    use eu4_harmony_core_native::objects::{
-        campaign::classes as campaign_classes,
-        gui::{classes as gui_classes, window},
-        Application, InGameIdler,
-    };
+    use eu4_harmony_core_native::objects::{campaign::classes as campaign_classes, gui::classes as gui_classes, Application, InGameIdler};
     // The OS main thread can present while the simulation thread owns the world.
     let Some(app) = Application::current(m)? else { return Ok(false) };
-    let manager = app.current_idler(m)?;
-    if manager == 0 || m.ptr(manager)? != m.at(campaign_classes::MAP_MANAGER) {
+    let Some(manager) = InGameIdler::from_addr(app.current_idler(m)?) else { return Ok(false) };
+    if m.ptr(manager.addr())? != m.at(campaign_classes::MAP_MANAGER) {
         return Ok(false);
     }
-    let menu = m.ptr(manager + InGameIdler::MENU)?;
-    if menu == 0 || m.ptr(menu)? != m.at(gui_classes::WINDOW) || m.u8(menu + window::DEAD)? != 0 || m.u8(menu + window::OPEN)? == 0 {
+    let Some(menu) = manager.menu(m)? else {
+        return Ok(false);
+    };
+    if !menu.is_class(m, gui_classes::WINDOW)? || menu.dead(m)? || !menu.open(m)? {
         return Ok(false);
     }
-    let begin = m.ptr(menu + window::SUBWINDOWS)?;
-    let end = m.ptr(menu + window::SUBWINDOWS_END)?;
-    let count = eu4_harmony_core_native::containers::span(begin, end, window::SUBWINDOW_ENTRY, 64)?;
-    for i in 0..count {
-        let entry = begin + i * window::SUBWINDOW_ENTRY;
-        if eu4_harmony_core_native::game_string::read(m, entry)? == b"menu_panel" {
-            let panel = m.ptr(entry + window::SUBWINDOW_PTR)?;
-            return Ok(panel != 0 && m.ptr(panel)? == m.at(gui_classes::WINDOW) && m.u8(panel + window::DEAD)? == 0 && m.u8(panel + window::OPEN)? != 0);
+    for entry in menu.subwindows().read(m, 64)? {
+        if entry.name().read(m)? == b"menu_panel" {
+            let Some(panel) = entry.window(m)? else {
+                return Ok(false);
+            };
+            return Ok(panel.is_class(m, gui_classes::WINDOW)? && !panel.dead(m)? && panel.open(m)?);
         }
     }
     Ok(false)
@@ -654,28 +650,25 @@ mod tests {
     #[test]
     fn in_game_menu_visible_requires_live_menu_and_open_menu_panel() {
         use eu4_harmony_core_native::objects::{
-            application::globals,
-            campaign::classes as campaign_classes,
-            gui::{classes as gui_classes, window},
-            Application, InGameIdler,
+            application::globals, campaign::classes as campaign_classes, gui::classes as gui_classes, Application, GuiWindow, InGameIdler, SubwindowEntry,
         };
         use eu4_harmony_core_native::test_image::{Image, Object};
 
         let image = Image::new();
         let m = image.memory();
 
-        let panel = Object::new(0x100).u64(0, m.at(gui_classes::WINDOW) as u64).u8(window::DEAD, 0).u8(window::OPEN, 1);
-        let other = Object::new(0x100).u64(0, m.at(gui_classes::WINDOW) as u64).u8(window::DEAD, 0).u8(window::OPEN, 1);
-        let mut subwindows = Object::new(window::SUBWINDOW_ENTRY * 2);
-        subwindows = subwindows.string(0, "menu_unsync").u64(window::SUBWINDOW_PTR, other.at() as u64);
-        subwindows = subwindows.string(window::SUBWINDOW_ENTRY, "menu_panel").u64(window::SUBWINDOW_ENTRY + window::SUBWINDOW_PTR, panel.at() as u64);
+        let panel = Object::new(0x100).u64(0, m.at(gui_classes::WINDOW) as u64).u8(GuiWindow::DEAD, 0).u8(GuiWindow::OPEN, 1);
+        let other = Object::new(0x100).u64(0, m.at(gui_classes::WINDOW) as u64).u8(GuiWindow::DEAD, 0).u8(GuiWindow::OPEN, 1);
+        let mut subwindows = Object::new(SubwindowEntry::SIZE * 2);
+        subwindows = subwindows.string(0, "menu_unsync").u64(SubwindowEntry::WINDOW, other.at() as u64);
+        subwindows = subwindows.string(SubwindowEntry::SIZE, "menu_panel").u64(SubwindowEntry::SIZE + SubwindowEntry::WINDOW, panel.at() as u64);
 
-        let menu = Object::new(window::SUBWINDOWS_END + 8)
+        let menu = Object::new(GuiWindow::SUBWINDOWS_END + 8)
             .u64(0, m.at(gui_classes::WINDOW) as u64)
-            .u8(window::DEAD, 0)
-            .u8(window::OPEN, 1)
-            .u64(window::SUBWINDOWS, subwindows.at() as u64)
-            .u64(window::SUBWINDOWS_END, (subwindows.at() + window::SUBWINDOW_ENTRY * 2) as u64);
+            .u8(GuiWindow::DEAD, 0)
+            .u8(GuiWindow::OPEN, 1)
+            .u64(GuiWindow::SUBWINDOWS, subwindows.at() as u64)
+            .u64(GuiWindow::SUBWINDOWS_END, (subwindows.at() + SubwindowEntry::SIZE * 2) as u64);
         let manager = Object::new(InGameIdler::MENU + 8).u64(0, m.at(campaign_classes::MAP_MANAGER) as u64).u64(InGameIdler::MENU, menu.at() as u64);
         image.u64(globals::APP, 0);
         assert_eq!(in_game_menu_visible(m), Ok(false));
@@ -685,21 +678,21 @@ mod tests {
         app.set(Application::CURRENT_IDLER, &(manager.at() as u64).to_le_bytes());
         assert_eq!(in_game_menu_visible(m), Ok(true));
 
-        panel.set(window::OPEN, &[0]);
+        panel.set(GuiWindow::OPEN, &[0]);
         assert_eq!(in_game_menu_visible(m), Ok(false));
-        panel.set(window::OPEN, &[1]);
+        panel.set(GuiWindow::OPEN, &[1]);
 
-        menu.set(window::OPEN, &[0]);
+        menu.set(GuiWindow::OPEN, &[0]);
         assert_eq!(in_game_menu_visible(m), Ok(false));
-        menu.set(window::OPEN, &[1]);
+        menu.set(GuiWindow::OPEN, &[1]);
 
-        panel.set(window::DEAD, &[1]);
+        panel.set(GuiWindow::DEAD, &[1]);
         assert_eq!(in_game_menu_visible(m), Ok(false));
-        panel.set(window::DEAD, &[0]);
+        panel.set(GuiWindow::DEAD, &[0]);
 
-        menu.set(window::DEAD, &[1]);
+        menu.set(GuiWindow::DEAD, &[1]);
         assert_eq!(in_game_menu_visible(m), Ok(false));
-        menu.set(window::DEAD, &[0]);
+        menu.set(GuiWindow::DEAD, &[0]);
 
         manager.set(0, &(m.at(gui_classes::MAIN_MENU) as u64).to_le_bytes());
         assert_eq!(in_game_menu_visible(m), Ok(false));

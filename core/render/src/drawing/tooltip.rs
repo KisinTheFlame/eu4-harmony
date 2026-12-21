@@ -17,7 +17,8 @@ use crate::input::{GameCursor, GuiPos};
 pub(super) use coordinator::displayed_revision;
 pub use coordinator::{hover_settled, invalidate_hover_element, invalidate_hover_window, leave_hover, note_gui_displayed_revision, receive_resolved_hover};
 use eu4_harmony_core_native::memory::Memory;
-use eu4_harmony_core_native::objects::gui::element;
+use eu4_harmony_core_native::objects::{GuiElement, GuiScene};
+
 use eu4_harmony_core_native::points::Point;
 pub(super) use published::dismiss_map;
 pub use published::{defer_truncated_tooltip, dismiss_tooltip_now, display_tooltip, reject_nested_tooltip, tooltip_supplied, TooltipRequest};
@@ -30,7 +31,15 @@ pub use routing::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-const WINDOW_DEAD: usize = 0xc4;
+const INVALIDATE: usize = 0x1414e50;
+const DELETE_OWNER: usize = 0x1414b60;
+const DELETE_HOLDER: usize = 0x15a1240;
+fn observe_owner(call: &mut eu4_harmony_core_native::hooks::Call) {
+    owner_invalidated(call.arg(0));
+}
+fn observe_holder(_: &mut eu4_harmony_core_native::hooks::Call) {
+    owner_invalidated(0);
+}
 
 /// The two original game strings before the tooltip clock selects one
 /// or both for layout, with their native placement information.
@@ -44,6 +53,9 @@ pub struct TooltipContent {
 
 pub(super) fn points() -> Vec<Point> {
     let mut all = vec![
+        Point::observe(INVALIDATE, "48 89 5c 24 08 57 48 83 ec 20 48 8b 79 08", "native tooltip holder invalidation", 1, Some(observe_owner), None),
+        Point::observe(DELETE_OWNER, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20", "native tooltip owner deletion", 2, Some(observe_owner), None),
+        Point::observe(DELETE_HOLDER, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9", "native tooltip holder deletion", 2, Some(observe_holder), None),
         // mov rax, [r13 + 0x11c0]; cmp byte ptr [rax + 0x530], 0; je;
         // movss xmm1, [r13 + 0x310]: the tooltips' update's condition and time,
         // after the drawing.
@@ -82,10 +94,10 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 4e 20 48 8b 01 ff 50 78 66 41 0f 6e 4c 24 04 0f 5b c9 f3 0f 59 88 dc 04 00 00 66 41 0f 6e 04 24 0f 5b c0 f3 0f 59 80 d8 04 00 00",
             "the tooltip's cursor in GUI units",
         )
-        .uses(&[TOOLTIPS_MANAGER, MANAGER_GRAPHICS, GRAPHICS_TO_GUI, GRAPHICS_TO_GUI + 4]),
+        .uses(&[TOOLTIPS_MANAGER, MANAGER_GRAPHICS, GuiScene::CURSOR_SCALE_X, GuiScene::CURSOR_SCALE_Y]),
         // mov rcx, [rsi + 0x20]; mov rax, [rcx]; call [rax + 0x78];
         // mov rcx, [rax + 0x490]: the screen's size in GUI units.
-        Point::keep(0x1415744, "48 8b 4e 20 48 8b 01 ff 50 78 48 8b 88 90 04 00 00", "the tooltip's screen").uses(&[GRAPHICS_SCREEN]),
+        Point::keep(0x1415744, "48 8b 4e 20 48 8b 01 ff 50 78 48 8b 88 90 04 00 00", "the tooltip's screen").uses(&[GuiScene::SIZE]),
         // mov rax, [rsi + 8]; mov rcx, [rax + 0xd0]; mov rax, [rcx];
         // lea rdx, [rbp + 0xa8]; call [rax + 0x180]: the tooltip's size.
         Point::keep(0x14157cb, "48 8b 46 08 48 8b 88 d0 00 00 00 48 8b 01 48 8d 95 a8 00 00 00 ff 90 80 01 00 00", "the tooltip's size")
@@ -168,8 +180,6 @@ const ORIENTED: usize = 0x152dce0;
 /// in GUI units (two i32).
 const TOOLTIPS_MANAGER: usize = 0x20;
 const MANAGER_GRAPHICS: usize = 0x78;
-const GRAPHICS_TO_GUI: usize = 0x4d8;
-const GRAPHICS_SCREEN: usize = 0x490;
 
 /// Width and height of a tooltip or screen in GUI logical units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,18 +320,17 @@ pub(super) fn follow_cursor(m: &Memory, idler: usize) -> eu4_harmony_core_base::
         return Ok(false);
     }
     let graphics_of: unsafe extern "C" fn(usize) -> usize = unsafe { std::mem::transmute(m.ptr(m.ptr(manager)? + MANAGER_GRAPHICS)?) };
-    let graphics = unsafe { graphics_of(manager) };
-    if graphics == 0 {
+    let Some(graphics) = GuiScene::from_addr(unsafe { graphics_of(manager) }) else {
         return Ok(false);
-    }
-    let to_gui = [f32::from_bits(m.u32(graphics + GRAPHICS_TO_GUI)?), f32::from_bits(m.u32(graphics + GRAPHICS_TO_GUI + 4)?)];
-    let screen = GuiSize([m.u32(graphics + GRAPHICS_SCREEN)? as i32, m.u32(graphics + GRAPHICS_SCREEN + 4)? as i32]);
+    };
+    let to_gui = [graphics.cursor_scale_x(m)?, graphics.cursor_scale_y(m)?];
+    let screen = GuiSize(graphics.size().read_array(m)?);
     let window = m.ptr(placed.tooltips + TOOLTIPS_WINDOW)?;
-    if window == 0 || m.u8(window + WINDOW_DEAD)? != 0 {
+    if window == 0 || m.u8(window + GuiElement::DEAD)? != 0 {
         *placing = None;
         return Ok(false);
     }
-    if m.u8(window + element::VISIBLE)? == 0 {
+    if m.u8(window + GuiElement::VISIBLE)? == 0 {
         return Ok(false);
     }
     let gui = m.ptr(window + WINDOW_GUI)?;

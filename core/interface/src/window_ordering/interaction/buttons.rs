@@ -20,10 +20,12 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::functions::{NO_OP, YES},
-        gui::{button, classes, edit_box, element, manager, mouse_input as mouse, text_renderer::OWNER},
+        gui::classes,
+        GuiButton, GuiEditBox, GuiElement, GuiManager, MouseInput,
     },
     points::Point,
 };
+const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
 use eu4_harmony_core_render::drawing::{
     interaction::{input_lifetime, Action, ApplyOutcome, BoundAction},
     panels::{self, DisplayedObjectId, GuiPassGuard, PressCredential, PressStamp},
@@ -60,8 +62,9 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1560ba3, "83 7b 04 35", "excluded keyboard scan code").uses(&[SCAN]),
         Point::keep(0x1592ccb, "0f b6 8f 60 01 00 00", "button accepts left clicks").uses(&[LEFT]),
         Point::keep(0x1592f09, "80 78 18 00", "manager enables shortcuts").uses(&[ENABLE_SHORTCUTS]),
-        Point::keep(0x1592f3f, "8b 97 04 01 00 00 85 d2 74 16 44 8b 87 0c 01 00 00", "first shortcut").uses(&[button::KEY, button::KEY + button::MODIFIER]),
-        Point::keep(0x1592f5f, "44 8b 87 14 01 00 00 45 85 c0 74 51 8b 97 1c 01 00 00", "second shortcut").uses(&[OTHER_KEY, OTHER_KEY + button::MODIFIER]),
+        Point::keep(0x1592f3f, "8b 97 04 01 00 00 85 d2 74 16 44 8b 87 0c 01 00 00", "first shortcut")
+            .uses(&[GuiButton::KEY, GuiButton::KEY + GuiButton::MODIFIER]),
+        Point::keep(0x1592f5f, "44 8b 87 14 01 00 00 45 85 c0 74 51 8b 97 1c 01 00 00", "second shortcut").uses(&[OTHER_KEY, OTHER_KEY + GuiButton::MODIFIER]),
         Point::keep(0x1592fb1, "0f b7 87 a8 00 00 00", "button event mask").uses(&[MASK]),
     ]
 }
@@ -75,10 +78,10 @@ fn button_visible_and_eligible(m: &Memory, owner: usize, check_visible: bool, re
     if check_visible && !native::visible_owner(m, owner)? {
         return Ok(false);
     }
-    if m.u8(owner + element::DEAD)? != 0
+    if m.u8(owner + GuiElement::DEAD)? != 0
         || m.u8(owner + BUTTON_PROHIBIT_SHOW)? != 0
         || m.u8(owner + pointer::DISABLED)? != 0
-        || m.i32(owner + button::STATE)? == button::STATE_DISABLED
+        || m.i32(owner + GuiButton::STATE)? == GuiButton::STATE_DISABLED
     {
         return Ok(false);
     }
@@ -326,11 +329,13 @@ pub(super) fn native_allowed(m: &Memory, owner: usize, event: usize) -> Result<b
 
 fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
     let reserved = super::events::reserved(owner, event);
-    let device = m.u32(event + mouse::DEVICE)?;
-    let kind = if device == mouse::MOUSE { m.u32(event + mouse::KIND)? } else { 0 };
+    let device = m.u32(event + MouseInput::DEVICE)?;
+    let kind = if device == MouseInput::MOUSE { m.u32(event + MouseInput::KIND)? } else { 0 };
     let release_edge = kind == 4;
-    let secondary = release_edge && m.u32(event + mouse::BUTTON)? == mouse::RIGHT;
-    let primary = (release_edge || kind == mouse::DOUBLE) && m.u32(event + mouse::BUTTON)? == 1 && (release_edge || m.u8(owner + button::DOUBLE_CLICK)? != 0);
+    let secondary = release_edge && m.u32(event + MouseInput::BUTTON)? == MouseInput::RIGHT;
+    let primary = (release_edge || kind == MouseInput::DOUBLE)
+        && m.u32(event + MouseInput::BUTTON)? == 1
+        && (release_edge || m.u8(owner + GuiButton::DOUBLE_CLICK)? != 0);
     let activates = device == 1 || primary;
     let held = if secondary {
         super::events::native_press(owner, true)
@@ -339,16 +344,17 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
     } else {
         None
     };
-    let down = kind == mouse::PRESSED && matches!(m.u32(event + mouse::BUTTON)?, 1 | 2);
+    let down = kind == MouseInput::PRESSED && matches!(m.u32(event + MouseInput::BUTTON)?, 1 | 2);
     if !down && !activates && held.is_none() && reserved.is_none() {
         return Ok(Dispatch::Pass);
     }
     let object = DisplayedObjectId::from_addr(owner);
-    let war_taxes = m.ptr(owner)? == m.at(classes::BUTTON) && crate::native_gui::element_name(m, owner).is_ok_and(|name| name == b"raise_wartaxes");
+    let war_taxes = m.ptr(owner)? == m.at(classes::BUTTON)
+        && crate::native_gui::element_name(m, GuiButton::from_addr(owner).ok_or("null button")?).is_ok_and(|name| name == b"raise_wartaxes");
     let missing = panels::scripted::missing_scripted_button_snapshot(object)
         || (war_taxes
             && panels::active_war_taxes_snapshot()
-                .is_none_or(|snap| !snap.eligible || !snap.actor.normal() || m.i32(owner + button::FRAME) != Ok(snap.frame.raw())));
+                .is_none_or(|snap| !snap.eligible || !snap.actor.normal() || m.i32(owner + GuiButton::FRAME) != Ok(snap.frame.raw())));
     if missing && !activates {
         return Ok(Dispatch::Pass);
     }
@@ -408,14 +414,14 @@ fn native_handler(m: &Memory, owner: usize, event: usize) -> Result<Dispatch> {
 }
 
 pub(in super::super) fn native_end(m: &Memory, event: usize) -> Result<()> {
-    if m.u32(event + mouse::DEVICE)? == mouse::MOUSE {
-        let button = m.u32(event + mouse::BUTTON)?;
-        let kind = m.u32(event + mouse::KIND)?;
+    if m.u32(event + MouseInput::DEVICE)? == MouseInput::MOUSE {
+        let button = m.u32(event + MouseInput::BUTTON)?;
+        let kind = m.u32(event + MouseInput::KIND)?;
         if matches!(kind, 3..=5) && matches!(button, 1 | 2) {
             if button == 1 {
                 PRESS.take();
             }
-            super::events::native_edge(event, kind, button == mouse::RIGHT);
+            super::events::native_edge(event, kind, button == MouseInput::RIGHT);
         }
     }
     Ok(())
@@ -439,8 +445,8 @@ impl Shortcut {
     }
 
     fn matches(self, m: &Memory, owner: usize) -> Result<bool> {
-        for offset in [button::KEY, OTHER_KEY] {
-            if m.u32(owner + offset)? == self.key && m.i32(owner + offset + button::MODIFIER)? == self.modifier {
+        for offset in [GuiButton::KEY, OTHER_KEY] {
+            if m.u32(owner + offset)? == self.key && m.i32(owner + offset + GuiButton::MODIFIER)? == self.modifier {
                 return Ok(true);
             }
         }
@@ -463,14 +469,14 @@ fn route(m: &Memory, owner: usize, hit: bool, shortcut: Option<Shortcut>) -> Res
     if shortcut.is_none() && m.vslot(owner, scroll::DISPATCH)? != m.at(ELEMENT_INPUT) {
         return Ok(Route::Native);
     }
-    let handler = m.vslot(owner, element::INPUT)?;
+    let handler = m.vslot(owner, GuiElement::INPUT)?;
     if handler == m.at(NO_OP) || handler == m.at(scroll::LIST_WHEEL) || handler == m.at(scroll::TEXT_WHEEL) {
         return Ok(Route::Pass);
     }
     if handler == m.at(prefix::WINDOW_INPUT) {
         return Ok(if prefix::uncaptured(m, owner)? { Route::Pass } else { Route::Native });
     }
-    if handler == m.at(prefix::EDIT_INPUT) && shortcut.is_some() && m.u8(owner + edit_box::FOCUSED)? == 0 {
+    if handler == m.at(prefix::EDIT_INPUT) && shortcut.is_some() && m.u8(owner + GuiEditBox::FOCUSED)? == 0 {
         return Ok(Route::Pass);
     }
     if handler == m.at(prefix::BACKGROUND_INPUT) && shortcut.is_some() && m.i32(owner + pointer::STATE)? != 4 {
@@ -504,7 +510,7 @@ fn route(m: &Memory, owner: usize, hit: bool, shortcut: Option<Shortcut>) -> Res
         }
     } else if hit {
         let left = m.u8(owner + LEFT)? != 0;
-        if !left && m.u8(owner + button::RIGHT_CLICK)? == 0 {
+        if !left && m.u8(owner + GuiButton::RIGHT_CLICK)? == 0 {
             return Ok(Route::Pass);
         }
         if match shortcut {
@@ -582,7 +588,7 @@ pub(super) fn panel_edge(m: &Memory, idler: usize, owners: &[pointer::Candidate]
         }
         let owner = candidate.owner;
         if m.ptr(owner)? == m.at(classes::BUTTON) {
-            if button_visible_and_eligible(m, owner, true, !right)? && (!right || m.u8(owner + button::RIGHT_CLICK)? != 0) {
+            if button_visible_and_eligible(m, owner, true, !right)? && (!right || m.u8(owner + GuiButton::RIGHT_CLICK)? != 0) {
                 target = Some(owner);
             }
             break;
@@ -607,8 +613,8 @@ pub(super) fn panel_edge(m: &Memory, idler: usize, owners: &[pointer::Candidate]
 pub(super) fn native_escape(m: &Memory, scene: &Scene, event: usize) -> Result<bool> {
     let focus = m.ptr(scene.manager + super::FOCUS)?;
     Ok(!available(m, scene.manager)?
-        || (focus != 0 && m.u8(focus + element::VISIBLE)? != 0)
-        || m.ptr(scene.manager + manager::FOCUSED_LISTENER)? != 0
+        || (focus != 0 && m.u8(focus + GuiElement::VISIBLE)? != 0)
+        || m.ptr(scene.manager + GuiManager::FOCUSED_LISTENER)? != 0
         || !shortcut_targets(m, scene, event)?.is_empty())
 }
 
@@ -619,7 +625,7 @@ pub(super) fn shortcut_targets(m: &Memory, scene: &Scene, event: usize) -> Resul
     }
     let Some(shortcut) = Shortcut::read(m, scene.manager, event)? else { return Ok(targets) };
     let focus = m.ptr(scene.manager + super::FOCUS)?;
-    if focus != 0 && m.u8(focus + element::VISIBLE)? != 0 {
+    if focus != 0 && m.u8(focus + GuiElement::VISIBLE)? != 0 {
         targets.push(Target { owner: focus, node: 0 });
     }
     // A receiver can clear the click's taken flag. Keep all later

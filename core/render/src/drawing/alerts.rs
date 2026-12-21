@@ -7,10 +7,7 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
-    objects::{
-        gui::{classes, element, window},
-        InGameIdler, World,
-    },
+    objects::{gui::classes, GuiElement, GuiWindow, InGameIdler, World},
     points::{GameFunction, Point},
 };
 
@@ -80,11 +77,11 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x8153c9, "e8 92 04 5e 00", "Refresh alert banners"),
         Point::keep(0xb818c0, "48 8b 05 b1 e5 7b 01 44 38 b0 83 74 00 00", "tutorial overrides GUI tooltips").uses(&[TUTORIAL]),
         Point::keep(0xb81978, "49 8b 8f 78 16 00 00 48 85 c9 74 19 48 8b 41 38 80 b8 f5 00 00 00 00", "window with priority over alert tooltips").uses(&[
-            InGameIdler::OVERLAY, OVERLAY_WINDOW, window::OPEN, ]),
+            InGameIdler::OVERLAY, OVERLAY_WINDOW, GuiWindow::OPEN, ]),
         Point::keep(0xb86b81, "49 8b 8f 00 14 00 00 e8 c3 92 27 00", "in-game alert tooltip manager").uses(&[InGameIdler::MESSAGE_ICON_HOLDER]),
         Point::keep(0xdffeb4, "49 8d 48 38 48 83 79 18 10", "alert tooltip scope").uses(&[SCOPE]),
         Point::keep(0xdffed5, "49 8d 7e 48", "first alert window").uses(&[WINDOW]),
-        Point::keep(0xdffeeb, "48 8d 15 0e 68 f2 00 ff 50 68 49 3b c7", "match the alert's banner button").uses(&[window::FIND_BUTTON]),
+        Point::keep(0xdffeeb, "48 8d 15 0e 68 f2 00 ff 50 68 49 3b c7", "match the alert's banner button").uses(&[GuiWindow::FIND_BUTTON]),
         Point::keep(0xdfff00, "48 81 c7 a8 00 00 00 83 fb 72 7c d4", "alert tooltip slot walk").uses(&[STRIDE, COUNT]),
         Point::keep(0xdfffa3, "83 fb 4b 75 0a 8b d3 49 8b ce e8 8e ab 00 00", "alert rebuilt on hover").uses(&[DYNAMIC]),
         Point::keep(0xdfffb5, "48 69 c8 a8 00 00 00 49 8d 56 58 48 03 d1 48 8b ce e8 c5 00 00 00", "copy a stored alert tooltip").uses(&[STRIDE, TOOLTIP]),
@@ -137,7 +134,7 @@ impl AlertTooltips {
             return Ok(no_banners);
         }
         let overlay = m.ptr(idler + InGameIdler::OVERLAY)?;
-        if overlay != 0 && m.u8(m.ptr(overlay + OVERLAY_WINDOW)? + window::OPEN)? != 0 {
+        if overlay != 0 && m.u8(m.ptr(overlay + OVERLAY_WINDOW)? + GuiWindow::OPEN)? != 0 {
             return Ok(no_banners);
         }
         let manager = m.ptr(idler + InGameIdler::MESSAGE_ICON_HOLDER)?;
@@ -159,7 +156,7 @@ impl AlertTooltips {
             }
             let slot = manager + index * STRIDE;
             let window = m.ptr(slot + WINDOW)?;
-            if window == 0 || m.u8(window + window::DEAD)? != 0 || m.u8(window + window::OPEN)? == 0 {
+            if window == 0 || m.u8(window + GuiWindow::DEAD)? != 0 || m.u8(window + GuiWindow::OPEN)? == 0 {
                 continue;
             }
             let tooltip = slot + TOOLTIP;
@@ -216,7 +213,7 @@ fn banner(m: &Memory, window: usize) -> Result<Option<Banner>> {
         if button == 0 {
             continue;
         }
-        if m.ptr(button)? != m.at(classes::BUTTON) || m.u8(button + element::DEAD)? != 0 || m.u8(button + element::VISIBLE)? == 0 {
+        if m.ptr(button)? != m.at(classes::BUTTON) || m.u8(button + GuiElement::DEAD)? != 0 || m.u8(button + GuiElement::VISIBLE)? == 0 {
             return Ok(None);
         }
         return Ok((text(m, button + SCOPE)? == b"alert_scope").then_some(Banner(button)));
@@ -444,7 +441,7 @@ fn project(m: &Memory, manager: usize, root: PublicationRoot, rows: &PublishedAl
 fn projected_tooltips(m: &Memory, idler: usize) -> Result<AlertTooltips> {
     let mut result = AlertTooltips { enabled: true, entries: Vec::new() };
     let overlay = m.ptr(idler + InGameIdler::OVERLAY)?;
-    if overlay != 0 && m.u8(m.ptr(overlay + OVERLAY_WINDOW)? + window::OPEN)? != 0 {
+    if overlay != 0 && m.u8(m.ptr(overlay + OVERLAY_WINDOW)? + GuiWindow::OPEN)? != 0 {
         return Ok(result);
     }
     let manager = m.ptr(idler + InGameIdler::MESSAGE_ICON_HOLDER)?;
@@ -459,7 +456,7 @@ fn projected_tooltips(m: &Memory, idler: usize) -> Result<AlertTooltips> {
                 for b in &display.bindings {
                     let Some(row) = rows.get(b.row.slot).filter(|r| r.flags[2] == 0 && *r == &b.row) else { continue };
                     let window = m.ptr(manager + row.slot.index() * STRIDE + WINDOW)?;
-                    if window == 0 || m.u8(window + window::DEAD)? != 0 || m.u8(window + window::OPEN)? == 0 {
+                    if window == 0 || m.u8(window + GuiWindow::DEAD)? != 0 || m.u8(window + GuiWindow::OPEN)? == 0 {
                         continue;
                     }
                     let Some(hit) = banner(m, window)?.filter(|h| Some(h) == b.banner.as_ref()) else {
@@ -875,8 +872,8 @@ mod tests {
     #[test]
     fn first_hover_gets_the_two_owned_native_strings_for_this_button_only() {
         let mut manager = vec![0u8; COUNT * STRIDE];
-        let mut window = [0u8; window::OPEN + 1];
-        window[window::OPEN] = 1;
+        let mut window = [0u8; GuiWindow::OPEN + 1];
+        window[GuiWindow::OPEN] = 1;
         let at = slot(&mut manager, COUNT - 1, &window);
         inline(&mut manager[at..], b"\xa7Yabc\0tail");
         inline(&mut manager[at + game_string::OBJECT..], b"@ENG");
@@ -901,8 +898,8 @@ mod tests {
     #[test]
     fn title_preparation_rotates_through_visible_main_strings_only() {
         let mut data = vec![0u8; COUNT * STRIDE];
-        let mut window = [0u8; window::OPEN + 1];
-        window[window::OPEN] = 1;
+        let mut window = [0u8; GuiWindow::OPEN + 1];
+        window[GuiWindow::OPEN] = 1;
         for (index, text) in [b"one", b"two"].into_iter().enumerate() {
             let at = slot(&mut data, index, &window);
             inline(&mut data[at..], text);
@@ -917,11 +914,11 @@ mod tests {
     #[test]
     fn hidden_dead_dynamic_and_position_dependent_slots_do_not_resolve_a_button() {
         let mut data = vec![0u8; COUNT * STRIDE];
-        let mut visible = [0u8; window::OPEN + 1];
-        visible[window::OPEN] = 1;
-        let hidden = [0u8; window::OPEN + 1];
+        let mut visible = [0u8; GuiWindow::OPEN + 1];
+        visible[GuiWindow::OPEN] = 1;
+        let hidden = [0u8; GuiWindow::OPEN + 1];
         let mut dead = visible;
-        dead[window::DEAD] = 1;
+        dead[GuiWindow::DEAD] = 1;
         slot(&mut data, 0, &hidden);
         slot(&mut data, 1, &dead);
         slot(&mut data, DYNAMIC, &visible);
@@ -938,8 +935,8 @@ mod tests {
     #[test]
     fn rebuilding_the_window_invalidates_the_binding_even_with_identical_text() {
         let mut data = vec![0u8; COUNT * STRIDE];
-        let mut window = [0u8; window::OPEN + 1];
-        window[window::OPEN] = 1;
+        let mut window = [0u8; GuiWindow::OPEN + 1];
+        window[GuiWindow::OPEN] = 1;
         let at = slot(&mut data, 0, &window);
         inline(&mut data[at..], b"Alert");
         let read = |button: Option<usize>| AlertTooltips::collect(&M, data.as_ptr() as usize, |_| Ok(button.map(Banner))).unwrap();

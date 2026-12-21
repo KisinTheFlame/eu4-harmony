@@ -12,13 +12,11 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     hooks::Call,
     memory::Memory,
-    objects::{
-        gui::{button, classes, element, window},
-        Country,
-    },
+    objects::{gui::classes, Country, GuiButton, GuiElement, GuiWindow},
     points::{GameFunction, Point},
     speed_up,
 };
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const CLASS: usize = 0x1d38d68;
@@ -98,7 +96,7 @@ fn live_root(m: &Memory, page: usize) -> Result<usize> {
         return Ok(0);
     }
     let root = m.ptr(page + ROOT)?;
-    Ok(if root != 0 && m.u8(root + window::DEAD)? == 0 { root } else { 0 })
+    Ok(if root != 0 && m.u8(root + GuiWindow::DEAD)? == 0 { root } else { 0 })
 }
 
 fn observe_preview(call: &Call, sample: impl FnOnce(&Memory, usize, PublicationRoot) -> Result<EconomyPricingAction>) {
@@ -148,7 +146,7 @@ pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>) 
     let page = page0(m, idler)?;
     if page != 0 {
         let root = m.ptr(page + ROOT)?;
-        if super::displayed_open(root, m.u8(root + window::OPEN)? != 0) {
+        if super::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0) {
             project(m, page, root, snapshot)?;
         }
     }
@@ -162,16 +160,16 @@ pub(super) fn project(m: &Memory, page: usize, root: usize, snapshot: &WarTaxesS
         return Ok(());
     }
     let button = find_button_direct(m, root, c"raise_wartaxes")?;
-    if button == 0 || m.ptr(button)? != m.at(classes::BUTTON) || m.u8(button + element::DEAD)? != 0 {
+    if button == 0 || m.ptr(button)? != m.at(classes::BUTTON) || m.u8(button + GuiElement::DEAD)? != 0 {
         return Ok(());
     }
     let inverse = u8::from(!snapshot.raised);
-    let frame_changed = m.i32(button + button::FRAME)? != snapshot.frame.raw();
+    let frame_changed = m.i32(button + GuiButton::FRAME)? != snapshot.frame.raw();
     let cache_changed = m.u8(page + PAGE_WAR_TAXES_INVERSE)? != inverse;
     if frame_changed {
-        let setter = m.vslot(button, element::FRAME)?;
+        let setter = m.vslot(button, GuiElement::FRAME)?;
         if setter == 0 {
-            m.write(button + button::FRAME, &snapshot.frame.raw().to_le_bytes())?;
+            m.write(button + GuiButton::FRAME, &snapshot.frame.raw().to_le_bytes())?;
         } else {
             m.call(setter, &[button, snapshot.frame.raw() as usize])?;
         }

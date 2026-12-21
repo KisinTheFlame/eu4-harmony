@@ -1,5 +1,5 @@
 use super::*;
-use eu4_harmony_core_native::{objects::gui::window, test_image::Object};
+use eu4_harmony_core_native::{objects::GuiWindow, test_image::Object};
 
 const FRA: Tag = Tag(0x0100_0001_0041_5246);
 
@@ -40,9 +40,9 @@ fn host(button: &Object, host_name: &str) -> Object {
     Object::new(0x110)
         .points_to(0, Object::new(0x80).u64(scripted::WIN_FIND_BUTTON_SLOT, find_button as *const () as u64))
         .u64(0x10, button.at() as u64)
-        .points_to(window::GUI, Object::new(0xb0).u64(element::NAME, name as *const () as u64))
-        .string(window::GUI + 8, host_name)
-        .u8(window::OPEN, 1)
+        .points_to(GuiWindow::GUI, Object::new(0xb0).u64(GuiElement::NAME, name as *const () as u64))
+        .string(GuiWindow::GUI + 8, host_name)
+        .u8(GuiWindow::OPEN, 1)
         .points_to(scripted::WINDOW_DEFINITION, def)
 }
 
@@ -52,8 +52,8 @@ fn disabled_button() -> Object {
         .u64(scripted::CTRL_SHOW_SLOT, noop as *const () as u64)
         .u64(scripted::CTRL_ENABLE_SLOT, set as *const () as u64)
         .u64(scripted::CTRL_SET_FRAME_SLOT, set as *const () as u64)
-        .u64(element::NAME, name as *const () as u64);
-    Object::new(0x2a0).points_to(0, vtable).string(8, "preview").u8(element::VISIBLE, 1).u8(0x289, 1)
+        .u64(GuiElement::NAME, name as *const () as u64);
+    Object::new(0x2a0).points_to(0, vtable).string(8, "preview").u8(GuiElement::VISIBLE, 1).u8(0x289, 1)
 }
 
 fn project(build: &mut CheckedOutBuild, demands: Vec<DemandQuery>) {
@@ -192,7 +192,7 @@ fn empty_answers_clear_both_native_strings_but_only_a_shortcut_keeps_them_visibl
     for shortcut in ["", "G"] {
         let button = Object::new(0x2a0)
             .u64(0, classes::BUTTON as u64)
-            .points_to(button::DEFINITION, Object::new(button::SHORTCUT + 32).string(button::SHORTCUT, shortcut));
+            .points_to(GuiButton::DEFINITION, Object::new(GuiButton::SHORTCUT + 32).string(GuiButton::SHORTCUT, shortcut));
         let hit = DisplayedObjectId::from_addr(button.at());
         for answer in [HoverRouteOutcome::Unhandled, HoverRouteOutcome::TerminatedClaimedEmpty] {
             let result = settled(m, hit, Some(answer)).unwrap();

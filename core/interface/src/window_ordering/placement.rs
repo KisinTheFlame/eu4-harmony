@@ -8,9 +8,9 @@
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::gui::scene::PARENT,
     points::{GameFunction, Point},
 };
+const PARENT: usize = eu4_harmony_core_native::objects::gui::GuiScene::PARENT;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const MOST: usize = 100_000;

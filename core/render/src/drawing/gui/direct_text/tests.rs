@@ -39,8 +39,8 @@ fn a_short_heap_string_and_both_colors_reach_the_font_by_value_between_the_two_s
             let node = *((font + 8) as *const usize);
             game_string::text_mut((node + TEXT) as *mut u8)[0] = b'X';
             std::ptr::write_bytes((node + COLOR) as *mut u8, 0, 80);
-            *((node + node::WORLD_TX) as *mut f32) = 31.5;
-            *((node + node::PARENT_SIZE) as *mut [i32; 2]) = [0; 2];
+            *((node + GuiTextRenderer::WORLD_TX) as *mut f32) = 31.5;
+            *((node + GuiTextRenderer::PARENT_SIZE) as *mut [i32; 2]) = [0; 2];
             calls.push(Call::Primary(
                 *((color + 8) as *const u32),
                 *((color + 16) as *const [u32; 4]),
@@ -113,18 +113,18 @@ fn a_short_heap_string_and_both_colors_reach_the_font_by_value_between_the_two_s
         .u32(SECOND_COLOR + 8, 6)
         .u32(SECOND_COLOR + 0x1c, 7)
         .u8(SECOND_COLOR + 0x20, 8)
-        .i32(node::POS, -5)
-        .i32(node::POS + 4, -12)
+        .i32(GuiTextRenderer::POS, -5)
+        .i32(GuiTextRenderer::POS + 4, -12)
         .u32(OFFSET_Y, 0.25f32.to_bits())
-        .i32(node::WIDTH, 100)
-        .i32(node::HEIGHT, 40)
-        .u32(node::WORLD_TX, 23.5f32.to_bits())
-        .u32(node::WORLD_TY, 41.75f32.to_bits())
+        .i32(GuiTextRenderer::WIDTH, 100)
+        .i32(GuiTextRenderer::HEIGHT, 40)
+        .u32(GuiTextRenderer::WORLD_TX, 23.5f32.to_bits())
+        .u32(GuiTextRenderer::WORLD_TY, 41.75f32.to_bits())
         .i32(HORIZONTAL, 2)
         .i32(VERTICAL, 1)
-        .i32(node::ORIENTATION, 7)
-        .i32(node::PARENT_SIZE, 640)
-        .i32(node::PARENT_SIZE + 4, 480)
+        .i32(GuiTextRenderer::ORIENTATION, 7)
+        .i32(GuiTextRenderer::PARENT_SIZE, 640)
+        .i32(GuiTextRenderer::PARENT_SIZE + 4, 480)
         .i32(BORDER, 9)
         .i32(BORDER + 4, 10)
         .i32(EFFECT, -1)
@@ -245,7 +245,7 @@ fn long_text_reuses_one_game_string_until_the_list_ends() {
     let mut previous = LongText::default();
     previous.copy(m, first).unwrap();
     game_string::APPEND.slot().store(eu4h_test_access_violation as *const () as usize, Ordering::Release);
-    let failed = label(&full, 1).i32(node::WIDTH, 40);
+    let failed = label(&full, 1).i32(GuiTextRenderer::WIDTH, 40);
     let mut error = Counts::default();
     let submitted = draw(m, failed.at(), &mut previous, &mut error);
     let kept = unsafe { game_string::text(previous.0.as_ptr().cast()).to_vec() };
@@ -276,7 +276,7 @@ fn long_text_reuses_one_game_string_until_the_list_ends() {
     );
     let Counts { short, long, color, icon, .. } = counts.direct;
     assert_eq!((short, long, color, icon, counts.batches), (1, 4, 1, 1, 5));
-    let too_long = label(&vec![b' '; 32001], 0).i32(node::WIDTH, 90);
+    let too_long = label(&vec![b' '; 32001], 0).i32(GuiTextRenderer::WIDTH, 90);
     let mut counts = Counts::default();
     assert!(!draw(m, too_long.at(), &mut LongText::default(), &mut counts));
     assert_eq!(counts.length, 1);

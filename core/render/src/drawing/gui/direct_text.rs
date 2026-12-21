@@ -5,9 +5,10 @@ use super::{DRAW, STATE, TEXT_RENDERER, TIME, TRANSFORM, ZERO};
 use eu4_harmony_core_native::{
     game_string, game_text,
     memory::Memory,
-    objects::{gui::text_renderer as node, BitmapFont},
+    objects::{BitmapFont, GuiTextRenderer},
     points::Point,
 };
+
 use eu4_harmony_core_text::unicode;
 
 const PRIMARY: usize = 0x88;
@@ -36,19 +37,19 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10b2a84, "48 8d 05 e5 46 ca 00 48 89 03", "game font class").uses(&[BitmapFont::GAME_CLASS]),
         Point::keep(0x15944c9, "48 8d 05 50 4c 80 00 48 89 01", "bitmap font class").uses(&[BitmapFont::CLASS]),
         Point::keep(0x15f3f36, "66 0f 6e 81 24 02 00 00 49 8b f1 0f 5b c0 4c 8b f2 49 8b e8 48 8d 97 d0 01 00 00 f3 0f 58 81 74 02 00 00 f3 44 0f 2c d0", "text box scroll offset and primary color")
-            .uses(&[node::POS + 4, COLOR, OFFSET_Y]),
-        Point::keep(0x15f3f67, "44 8b 89 20 02 00 00 44 89 91 64 02 00 00", "text box local coordinates").uses(&[node::POS, BOUNDS + 4]),
+            .uses(&[GuiTextRenderer::POS + 4, COLOR, OFFSET_Y]),
+        Point::keep(0x15f3f67, "44 8b 89 20 02 00 00 44 89 91 64 02 00 00", "text box local coordinates").uses(&[GuiTextRenderer::POS, BOUNDS + 4]),
         Point::keep(0x15f3f84, "44 89 89 60 02 00 00 8b 81 38 02 00 00 89 81 68 02 00 00 8b 81 3c 02 00 00 89 81 6c 02 00 00", "text box draw bounds")
-            .uses(&[BOUNDS, node::WIDTH, node::HEIGHT, BOUNDS + 8, BOUNDS + 12]),
+            .uses(&[BOUNDS, GuiTextRenderer::WIDTH, GuiTextRenderer::HEIGHT, BOUNDS + 8, BOUNDS + 12]),
         Point::keep(0x15f3fa3, "48 8b 89 58 02 00 00 48 8b 01 ff 90 88 00 00 00 48 8b 8f 58 02 00 00 48 8d 97 f8 01 00 00 48 8b 01 ff 90 90 00 00 00 80 bf 78 02 00 00 00 0f 84 6d 01 00 00", "font colors and optional inner scissor")
             .uses(&[FONT, PRIMARY, SECOND_COLOR, SECONDARY, INNER_CLIP]),
         Point::keep(0x15f4144, "0f b6 87 80 02 00 00 4c 8d 87 4c 02 00 00 48 8b 8f 58 02 00 00 48 8d 97 b0 01 00 00 0f 10 87 60 02 00 00 44 8b 8f 48 02 00 00 88 44 24 50 8b 87 7c 02 00 00 4c 8b 11 89 44 24 48", "font text, bounds, alignment and effect")
-            .uses(&[FORMATTING, node::PARENT_SIZE, FONT, TEXT, BOUNDS, VERTICAL, EFFECT]),
+            .uses(&[FORMATTING, GuiTextRenderer::PARENT_SIZE, FONT, TEXT, BOUNDS, VERTICAL, EFFECT]),
         Point::keep(0x15f417f, "48 8b 87 30 02 00 00 4c 89 44 24 40 44 8b 87 44 02 00 00 48 89 44 24 38 48 8d 44 24 60 48 89 44 24 30 8b 87 40 02 00 00 48 89 74 24 28 89 44 24 20 0f 29 44 24 60 41 ff 52 50", "font border, orientation, transform and draw")
-            .uses(&[BORDER, HORIZONTAL, node::ORIENTATION, DRAW_TEXT]),
+            .uses(&[BORDER, HORIZONTAL, GuiTextRenderer::ORIENTATION, DRAW_TEXT]),
         Point::keep(0x15f41d2, "48 8b 8f 58 02 00 00 48 8b 01 ff 90 a0 00 00 00 f3 0f 2c 4e 30", "restore font and read world x").uses(&[RESTORE, 0x30]),
         Point::keep(0x15f41fd, "89 8f 60 02 00 00 8b 8f 3c 02 00 00 66 0f 6e c1 0f 5b c0 f3 0f 5c 46 34 89 8f 6c 02 00 00 f3 0f 2c c0 89 87 64 02 00 00 8b 87 38 02 00 00 89 87 68 02 00 00", "restore text box bounds from the transform")
-            .uses(&[BOUNDS, node::HEIGHT, 0x34, BOUNDS + 12, BOUNDS + 4, node::WIDTH, BOUNDS + 8]),
+            .uses(&[BOUNDS, GuiTextRenderer::HEIGHT, 0x34, BOUNDS + 12, BOUNDS + 4, GuiTextRenderer::WIDTH, BOUNDS + 8]),
         Point::keep(0x159bacc, "41 8b 40 08 41 89 41 70 41 0f 10 40 10 41 0f 11 41 78 41 0f b6 40 20 41 88 81 88 00 00 00 c3", "primary font color fields").uses(&[8, 0x10, 0x20]),
         Point::keep(0x159baf0, "8b 42 08 89 81 c0 00 00 00 0f 10 42 10 0f 11 81 c8 00 00 00 0f b6 42 20 88 81 d8 00 00 00 c3", "secondary font color fields").uses(&[8, 0x10, 0x20]),
     ];
@@ -295,11 +296,11 @@ pub(super) fn draw(m: &Memory, node: usize, long_text: &mut LongText, counts: &m
         if cfg!(any(test, feature = "dev")) {
             counts.record(bytes, formatting != 0);
         }
-        let width = *((node + node::WIDTH) as *const i32);
-        let height = *((node + node::HEIGHT) as *const i32);
+        let width = *((node + GuiTextRenderer::WIDTH) as *const i32);
+        let height = *((node + GuiTextRenderer::HEIGHT) as *const i32);
         let bounds = Bounds {
-            x: *((node + node::POS) as *const i32),
-            y: truncate(*((node + node::POS + 4) as *const i32) as f32 + *((node + OFFSET_Y) as *const f32)),
+            x: *((node + GuiTextRenderer::POS) as *const i32),
+            y: truncate(*((node + GuiTextRenderer::POS + 4) as *const i32) as f32 + *((node + OFFSET_Y) as *const f32)),
             width,
             height,
         };
@@ -311,10 +312,10 @@ pub(super) fn draw(m: &Memory, node: usize, long_text: &mut LongText, counts: &m
             secondary: Color::read(node + SECOND_COLOR),
             horizontal: *((node + HORIZONTAL) as *const i32),
             vertical: *((node + VERTICAL) as *const i32),
-            orientation: *((node + node::ORIENTATION) as *const i32),
+            orientation: *((node + GuiTextRenderer::ORIENTATION) as *const i32),
             transform: *((node + TRANSFORM) as *const [f32; 16]),
             border: *((node + BORDER) as *const Border),
-            parent: ((node + node::PARENT_SIZE) as *const ParentSize).read(),
+            parent: ((node + GuiTextRenderer::PARENT_SIZE) as *const ParentSize).read(),
             effect: *((node + EFFECT) as *const i32),
         };
         // Both groups of stores end by replacing width and height. The
@@ -324,11 +325,11 @@ pub(super) fn draw(m: &Memory, node: usize, long_text: &mut LongText, counts: &m
         if !super::current() {
             return true;
         }
-        let height = *((node + node::HEIGHT) as *const i32);
+        let height = *((node + GuiTextRenderer::HEIGHT) as *const i32);
         *((node + BOUNDS) as *mut Bounds) = Bounds {
-            x: truncate(*((node + node::WORLD_TX) as *const f32)),
-            y: truncate(height as f32 - *((node + node::WORLD_TY) as *const f32)),
-            width: *((node + node::WIDTH) as *const i32),
+            x: truncate(*((node + GuiTextRenderer::WORLD_TX) as *const f32)),
+            y: truncate(height as f32 - *((node + GuiTextRenderer::WORLD_TY) as *const f32)),
+            width: *((node + GuiTextRenderer::WIDTH) as *const i32),
             height,
         };
     }

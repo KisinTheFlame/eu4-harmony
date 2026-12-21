@@ -1,12 +1,11 @@
 //! Native game `.gui` interface integration: host-window element binding,
-//! extension windows and pop-ups, window ordering, and late native tooltips.
+//! extension windows and pop-ups, window ordering, and native tooltips.
 
 #[macro_use]
 extern crate eu4_harmony_core_base;
 
 pub(crate) mod bound_element;
 mod native_gui;
-mod tooltip_state;
 pub mod tooltips;
 mod truncated_text;
 pub mod ui;
@@ -15,12 +14,13 @@ pub mod windows;
 
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
-    game_string,
     hooks::Call,
+    layout::NativeObject,
     memory::Memory,
     objects::{
         campaign::Tag,
-        gui::{classes, element, functions, main_menu, window},
+        gui::{classes, functions},
+        GuiButton, GuiElement, GuiWindow, MainMenu, MainMenuFirstPage,
     },
     points::Point,
 };
@@ -56,7 +56,7 @@ pub type EditBoxTooltip = fn(&Memory, usize, &mut dyn FnMut() -> Option<Vec<u8>>
 pub struct InterfaceHooks {
     pub mod_id: fn(usize) -> Option<String>,
     pub on_main_menu_frame: fn(usize, bool),
-    pub framework_tooltip_at: fn() -> Option<Vec<u8>>,
+    pub pointer_over_framework_ui: fn() -> bool,
     pub edit_box_tooltip: EditBoxTooltip,
 }
 
@@ -115,8 +115,8 @@ fn on_main_menu_frame(frontend: usize, show_corner: bool) {
     }
 }
 
-pub(crate) fn framework_tooltip_at() -> Option<Vec<u8>> {
-    HOOKS.get().and_then(|h| (h.framework_tooltip_at)())
+pub(crate) fn pointer_over_framework_ui() -> bool {
+    HOOKS.get().is_some_and(|h| (h.pointer_over_framework_ui)())
 }
 
 pub(crate) fn edit_box_tooltip(m: &Memory, target: usize, existing: &mut dyn FnMut() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
@@ -177,12 +177,13 @@ pub(crate) fn resolve_shield_country(m: &Memory, named: Option<&str>) -> Result<
     .unwrap_or(Ok(Deferred))
 }
 
-/// Whether the main menu shows its first page. `0x10daf60` changes [`main_menu::PAGE`].
-fn main_menu_page(m: &Memory, frontend: usize) -> Result<bool> {
-    if m.ptr(frontend)? != m.at(classes::MAIN_MENU) {
+/// Whether the main menu shows its first page ([`MainMenu::PAGE`];
+/// `0x10daf60` switches pages).
+fn main_menu_page(m: &Memory, menu: MainMenu) -> Result<bool> {
+    if !menu.is_class(m, classes::MAIN_MENU)? {
         return Err("unexpected main menu object".into());
     }
-    Ok(m.u32(frontend + main_menu::PAGE)? == 0)
+    Ok(menu.page(m)? == MainMenu::FIRST_PAGE)
 }
 
 /// The native main-menu multiplayer button while page 0 is alive, kept disabled
@@ -203,48 +204,46 @@ pub(crate) fn multiplayer_tooltip(target: usize) -> Option<Vec<u8>> {
 /// Finds `multi_player_button` inside page 0's `mainmenu_panel_bottom` and
 /// disables it so the game's per-frame Steam and window refresh (`0x10eff90`,
 /// `0x10f0860`) cannot re-enable it.
-fn disable_multiplayer_button(m: &Memory, frontend: usize) -> Result<()> {
-    let pages = m.ptr(frontend + main_menu::PAGES)?;
-    if pages == 0 {
+fn disable_multiplayer_button(m: &Memory, menu: MainMenu) -> Result<()> {
+    if menu.pages(m)? == 0 {
         return Err("main menu has no pages array".into());
     }
-    let page0 = m.ptr(pages)?;
-    if page0 == 0 || m.ptr(page0)? != m.at(classes::MAIN_MENU_FIRST_PAGE) {
+    let page0 = MainMenuFirstPage::from_addr(menu.page_interface(m, MainMenu::FIRST_PAGE)?).ok_or("unexpected main menu first page object")?;
+    if !page0.is_class(m, classes::MAIN_MENU_FIRST_PAGE)? {
         return Err("unexpected main menu first page object".into());
     }
-    let mainmenu = m.ptr(page0 + main_menu::FIRST_PAGE_WINDOW)?;
-    if mainmenu == 0 || m.ptr(mainmenu)? != m.at(classes::WINDOW) {
+    let mainmenu = page0.window(m)?.ok_or("unexpected main menu root window")?;
+    if !mainmenu.is_class(m, classes::WINDOW)? {
         return Err("unexpected main menu root window".into());
     }
-    let begin = m.ptr(mainmenu + window::SUBWINDOWS)?;
-    let end = m.ptr(mainmenu + window::SUBWINDOWS_END)?;
-    if begin == 0 || end < begin || !(end - begin).is_multiple_of(window::SUBWINDOW_ENTRY) {
-        return Err("unexpected main menu subwindows vector".into());
-    }
-    let count = ((end - begin) / window::SUBWINDOW_ENTRY).min(64);
-    let mut panel = 0usize;
-    for i in 0..count {
-        let entry = begin + i * window::SUBWINDOW_ENTRY;
-        if game_string::read(m, entry).is_ok_and(|name| name == b"mainmenu_panel_bottom") {
-            panel = m.ptr(entry + window::SUBWINDOW_PTR)?;
+    let entries = mainmenu.subwindows().read(m, eu4_harmony_core_native::containers::MOST).map_err(|_| "unexpected main menu subwindows vector")?;
+    let mut panel: Option<GuiWindow> = None;
+    for entry in entries.into_iter().take(64) {
+        if entry.name().read(m).is_ok_and(|name| name == b"mainmenu_panel_bottom") {
+            panel = entry.window(m)?;
             break;
         }
     }
-    if panel == 0 || m.ptr(panel)? != m.at(classes::WINDOW) {
+    let Some(panel) = panel else {
+        return Err("mainmenu_panel_bottom subwindow not found".into());
+    };
+    if !panel.is_class(m, classes::WINDOW)? {
         return Err("mainmenu_panel_bottom subwindow not found".into());
     }
-    let button = native_gui::lookup(m, panel, (window::FIND_BUTTON, functions::FIND_BUTTON), "multi_player_button")?;
-    if button == 0 || m.ptr(button)? != m.at(classes::BUTTON) {
+    let Some(button) = native_gui::lookup(m, panel, (GuiWindow::FIND_BUTTON, functions::FIND_BUTTON), "multi_player_button")? else {
+        return Err("multi_player_button not found".into());
+    };
+    if !button.is_class(m, classes::BUTTON)? {
         return Err("multi_player_button not found".into());
     }
     if native_gui::element_name(m, button)? != b"multi_player_button" {
         return Err("multi_player_button lookup returned another element".into());
     }
-    if m.vslot(button, element::ENABLE)? != m.at(native_gui::SET_ENABLED) {
+    if button.vslot(m, GuiElement::ENABLE)? != m.at(native_gui::SET_ENABLED) {
         return Err("multi_player_button enable method changed".into());
     }
-    native_gui::SET_ENABLED.call(m, [button, 0])?;
-    MULTIPLAYER_BUTTON.store(button, Ordering::Relaxed);
+    native_gui::SET_ENABLED.call(m, [button.addr(), 0])?;
+    MULTIPLAYER_BUTTON.store(button.addr(), Ordering::Relaxed);
     Ok(())
 }
 
@@ -255,7 +254,8 @@ fn menu_after(call: &mut Call) {
     if call.faulted() || eu4_harmony_core_base::thread_id() != eu4_harmony_core_base::main_thread() {
         return;
     }
-    let show_corner = match main_menu_page(&m, call.arg(0)) {
+    let menu = MainMenu::from_addr(call.arg(0));
+    let show_corner = match menu.ok_or_else(|| "unexpected main menu object".to_string()).and_then(|menu| main_menu_page(&m, menu)) {
         Ok(page) => page,
         // The corner button then shows on every page of the main menu.
         Err(e) => {
@@ -266,7 +266,7 @@ fn menu_after(call: &mut Call) {
         }
     };
     if show_corner {
-        if let Err(e) = disable_multiplayer_button(&m, call.arg(0)) {
+        if let Err(e) = menu.ok_or_else(|| "unexpected main menu object".to_string()).and_then(|menu| disable_multiplayer_button(&m, menu)) {
             if !MP_ERROR_LOGGED.swap(true, Ordering::Relaxed) {
                 log!("ui: could not disable multiplayer button: {e}");
             }
@@ -287,23 +287,29 @@ fn base_button_destroy(call: &mut Call) {
 fn button_destroy(call: &mut Call) {
     let button = call.arg(0);
     let _ = MULTIPLAYER_BUTTON.compare_exchange(button, 0, Ordering::Relaxed, Ordering::Relaxed);
-    ui::button_gone(call.memory(), button);
+    if let Some(button) = GuiButton::from_addr(button) {
+        ui::button_gone(call.memory(), button);
+    }
     base_button_destroy(call);
 }
 
 /// Every teardown path of a root window passes here first (notice-window.md §3).
 fn window_kill(call: &mut Call) {
-    window_teardown(call.memory(), call.arg(0));
+    if let Some(window) = GuiWindow::from_addr(call.arg(0)) {
+        window_teardown(call.memory(), window);
+    }
 }
 
 /// Backstop for a root freed without passing through `window_kill`.
 fn window_delete(call: &mut Call) {
-    window_teardown(call.memory(), call.arg(0));
+    if let Some(window) = GuiWindow::from_addr(call.arg(0)) {
+        window_teardown(call.memory(), window);
+    }
 }
 
-fn window_teardown(m: Memory, window: usize) {
+fn window_teardown(m: Memory, window: GuiWindow) {
     if !eu4_harmony_core_native::speed_up::game_path(&eu4_harmony_core_render::drawing::SPEED_UP) {
-        eu4_harmony_core_render::drawing::panels::scripted_window_destroyed(eu4_harmony_core_render::drawing::panels::HostWindowId::from_addr(window));
+        eu4_harmony_core_render::drawing::panels::scripted_window_destroyed(eu4_harmony_core_render::drawing::panels::HostWindowId::from_addr(window.addr()));
     }
     window_ordering::retire(window);
     ui::window_gone(m, window);
@@ -333,7 +339,7 @@ pub fn points() -> Vec<Point> {
         ),
         Point::observe(MENU_FRAME, "48 8b c4 48 89 58 10 55 56 57 41 54 41 55 41 56", "main menu frame", 2, None, Some(menu_after)),
         Point::keep(0x10db037usize, "41 8b 8e 00 09 00 00 49 8b 86 e8 08 00 00 48 8b 0c c8 48 8b 01 ff 50 18 41 89 be 00 09 00 00", "main menu page switch")
-            .uses(&[main_menu::PAGE]),
+            .uses(&[MainMenu::PAGE]),
     ]);
     all.extend(ui::points());
     all.extend(windows::points());

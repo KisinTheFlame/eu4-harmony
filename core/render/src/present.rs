@@ -33,9 +33,9 @@ type Present = unsafe extern "C" fn(usize) -> u8;
 
 const SHADOW_RETURN: usize = 0x15a73a6;
 
-/// Overlay callback invoked right before `Present` with the renderer, D3D9
+/// Overlay callback invoked right before `Present` with the D3D9
 /// device, and the viewport `FrameSize` already queried for this frame.
-pub type OverlayBeforePresent = unsafe fn(usize, Option<*mut c_void>, Option<super::input::FrameSize>);
+pub type OverlayBeforePresent = unsafe fn(Option<*mut c_void>, Option<super::input::FrameSize>);
 
 /// External callbacks wired once by `app` into the `render` frame lifecycle.
 pub struct FrameHooks {
@@ -43,12 +43,10 @@ pub struct FrameHooks {
     pub grow_font_pages: fn(),
     /// Main-thread frame-boundary maintenance (safe point and text costs).
     pub main_frame_done: fn(),
-    /// Framework UI overlay and late native tooltips prepared on the main thread.
+    /// Framework UI overlay prepared on the main thread.
     /// Receives the viewport dimensions already queried for this frame so the
     /// overlay does not issue a duplicate `IDirect3DDevice9::GetViewport`.
     pub overlay_before_present: OverlayBeforePresent,
-    /// Discards late native tooltips when a held main-thread frame is skipped.
-    pub discard_late: fn(),
     /// Clears tooltips and framework UI resources before D3D9 device reset.
     pub before_reset: fn(),
 }
@@ -254,9 +252,6 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
         PresentThread::Main => {
             let prepared = backend.is_prepared_draw();
             if !prepared && hold.take_held() {
-                if let Some(h) = hooks {
-                    (h.discard_late)();
-                }
                 backend.held();
                 return 1;
             }
@@ -281,7 +276,7 @@ fn run_present<B: PresentBackend>(thread: PresentThread, hold: &HoldState, hooks
                 return 0;
             }
             if let Some(h) = hooks {
-                unsafe { (h.overlay_before_present)(renderer, device, frame) };
+                unsafe { (h.overlay_before_present)(device, frame) };
             }
             if generation != backend.generation() {
                 return 0;
@@ -558,8 +553,7 @@ mod tests {
         FrameHooks {
             grow_font_pages: || record("grow_font_pages"),
             main_frame_done: || record("main_frame_done"),
-            overlay_before_present: |_, _, _| record("overlay"),
-            discard_late: || record("discard_late"),
+            overlay_before_present: |_, _| record("overlay"),
             before_reset: || record("before_reset"),
         }
     }
@@ -671,14 +665,14 @@ mod tests {
     }
 
     #[test]
-    fn held_main_frame_discards_late_tooltips_counts_held_and_skips_present() {
+    fn held_main_frame_counts_held_and_skips_present() {
         let _ = take_events();
         let hold = HoldState::new();
         let hooks = test_hooks();
         let mut backend = FakeBackend::new();
         hold.hold();
         assert_eq!(run_present(PresentThread::Main, &hold, Some(&hooks), &mut backend, 0x2000), 1);
-        assert_eq!(take_events(), ["discard_late", "flush updates"]);
+        assert_eq!(take_events(), ["flush updates"]);
         assert!(backend.submissions.is_empty());
         assert_eq!(hold.let_go(), 1);
     }

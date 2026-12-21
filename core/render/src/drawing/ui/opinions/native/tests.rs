@@ -38,7 +38,7 @@ fn validates_every_native_row_before_reordering_any_links() {
 #[test]
 fn a_revoked_text_lookup_never_writes_and_the_caller_owns_each_cache_store() {
     use eu4_harmony_core_native::{
-        objects::gui::{functions::TEXT_SET, list_entry, window},
+        objects::{gui::functions::TEXT_SET, GuiListEntry, GuiWindow},
         test_image::{Image, Object},
     };
 
@@ -52,9 +52,9 @@ fn a_revoked_text_lookup_never_writes_and_the_caller_owns_each_cache_store() {
     let image = Image::new();
     image.function(TEXT_SET.rva(), set as *const ());
     let m = image.memory();
-    let methods = Object::new(window::FIND_TEXT + 8).u64(window::FIND_TEXT, find as *const () as u64);
+    let methods = Object::new(GuiWindow::FIND_TEXT + 8).u64(GuiWindow::FIND_TEXT, find as *const () as u64);
     let window = Object::new(16).points_to(0, methods);
-    let row = Object::new(0x158).u64(list_entry::WINDOW, window.at() as u64);
+    let row = Object::new(0x158).u64(GuiListEntry::WINDOW, window.at() as u64);
     for (valid, expected) in [(false, super::Change::Deferred), (true, super::Change::Written)] {
         let updated = unsafe { super::set_column(m, row.at(), TOWARDS_TARGET, c"country_opinion", super::super::rows::tests::column(-42), || valid) };
         assert_eq!(updated, expected);

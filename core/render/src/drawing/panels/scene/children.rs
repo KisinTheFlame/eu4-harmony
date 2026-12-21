@@ -4,12 +4,10 @@ use super::{Gate, Window, BACK, BUTTON, BUTTON_HIDDEN, ICON_HIDDEN};
 use eu4_harmony_core_base::{called_by_game, Result};
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::{
-        gui::{classes, element, text_box, window},
-        TextTexture,
-    },
+    objects::{gui::classes, GuiElement, GuiTextBox, GuiWindow, TextTexture},
     points::{GameFunction, Point},
 };
+
 use std::collections::HashMap;
 
 pub(in crate::drawing::panels) const VISIT: GameFunction<2> = GameFunction::at(0x154e500);
@@ -23,7 +21,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x15f5e60, "48 8b 02 48 8b ca 48 ff a0 88 00 00 00", "element Show visitor"),
         Point::keep(0x15aeb49, "48 8b 89 90 02 00 00 48 8b 01 ff 50 60 48 8b 8b 88 01 00 00", "button sprite and optional label").uses(&[BUTTON, LABEL]),
         Point::keep(0x152ac96, "80 b9 9c 01 00 00 00 48 8b d9 75 5a c6 81 c5 00 00 00 01 48 8b 89 18 01 00 00", "text box Show gate and renderer")
-            .uses(&[TEXT_HIDDEN, text_box::RENDERER]),
+            .uses(&[TEXT_HIDDEN, GuiTextBox::RENDERER]),
     ]
 }
 
@@ -43,7 +41,7 @@ pub(super) fn elements(m: &Memory, root: usize) -> Result<Vec<usize>> {
     let mut visitor = Visitor { table: &table, elements: Vec::new() };
     VISIT.call(m, [root, std::ptr::addr_of_mut!(visitor) as usize])?;
     // The background is handled separately before the visitor.
-    visitor.elements.push(m.ptr(root + window::BACKGROUND)?);
+    visitor.elements.push(m.ptr(root + GuiWindow::BACKGROUND)?);
     Ok(visitor.elements)
 }
 
@@ -98,14 +96,17 @@ impl Children {
             return Err("nested country navigation windows".into());
         }
         for owner in elements(m, root)? {
-            if owner == 0 || m.u8(owner + element::DEAD)? != 0 {
+            if owner == 0 || m.u8(owner + GuiElement::DEAD)? != 0 {
                 continue;
             }
             let shown = Gate { shown: true, descend: false };
             let node = match m.ptr(owner)?.wrapping_sub(m.base) {
                 classes::WINDOW_GUI => {
-                    let child = owner - window::GUI;
-                    if (!navigation && m.u8(child + window::OPEN)? == 0) || m.u8(child + window::DEAD)? != 0 || m.u8(child + super::super::PROHIBITED)? != 0 {
+                    let child = owner - GuiWindow::GUI;
+                    if (!navigation && m.u8(child + GuiWindow::OPEN)? == 0)
+                        || m.u8(child + GuiWindow::DEAD)? != 0
+                        || m.u8(child + super::super::PROHIBITED)? != 0
+                    {
                         continue;
                     }
                     let window = Window::capture(m, child)?;
@@ -124,7 +125,7 @@ impl Children {
                 }
                 classes::ICON if m.u8(owner + ICON_HIDDEN)? == 0 => m.ptr(owner + BACK)?,
                 classes::BACKGROUND => m.ptr(owner + BACK)?,
-                classes::TEXT_BOX if m.u8(owner + TEXT_HIDDEN)? == 0 => m.ptr(owner + text_box::RENDERER)?,
+                classes::TEXT_BOX if m.u8(owner + TEXT_HIDDEN)? == 0 => m.ptr(owner + GuiTextBox::RENDERER)?,
                 _ => continue,
             };
             if node != 0 {
@@ -186,16 +187,16 @@ mod tests {
         let button = owner(classes::BUTTON).u64(BUTTON, 1).u64(LABEL, 2);
         let background = owner(classes::BACKGROUND).u64(BACK, 3);
         let icon = owner(classes::ICON).u64(BACK, 4);
-        let text = owner(classes::TEXT_BOX).u64(text_box::RENDERER, 5);
+        let text = owner(classes::TEXT_BOX).u64(GuiTextBox::RENDERER, 5);
         let custom = owner(0x1234).u64(BUTTON, 6);
-        let selector = Object::new(0xa40).u64(window::GUI, (m.base + classes::WINDOW_GUI) as u64);
+        let selector = Object::new(0xa40).u64(GuiWindow::GUI, (m.base + classes::WINDOW_GUI) as u64);
         let root = Object::new(0x528)
             .u64(0, button.at() as u64)
             .u64(8, icon.at() as u64)
             .u64(16, text.at() as u64)
             .u64(24, custom.at() as u64)
-            .u64(32, (selector.at() + window::GUI) as u64)
-            .u64(window::BACKGROUND, background.at() as u64);
+            .u64(32, (selector.at() + GuiWindow::GUI) as u64)
+            .u64(GuiWindow::BACKGROUND, background.at() as u64);
         let mut children = Children::default();
         children.page(m, root.at()).unwrap();
         assert_eq!(children.parent(button.at()), Some(root.at()));
@@ -222,15 +223,15 @@ mod tests {
         let node = Object::new(0x180);
         let button = Object::new(0x300).u64(0, (m.base + classes::BUTTON) as u64).u64(BUTTON, 7);
         let child =
-            Object::new(0xa40).u64(0, button.at() as u64).u64(window::GUI, (m.base + classes::WINDOW_GUI) as u64).u64(super::super::NODE, node.at() as u64);
-        let gui = child.at() + window::GUI;
+            Object::new(0xa40).u64(0, button.at() as u64).u64(GuiWindow::GUI, (m.base + classes::WINDOW_GUI) as u64).u64(super::super::NODE, node.at() as u64);
+        let gui = child.at() + GuiWindow::GUI;
         node.set(super::super::OWNER, &gui.to_le_bytes());
         let root = Object::new(0x528).u64(0, gui as u64);
         let mut children = Children::default();
         children.page(m, root.at()).unwrap();
         assert!(children.gate(node.at()).is_none());
         assert!(children.gate(7).is_none());
-        child.set(window::OPEN, &[1]);
+        child.set(GuiWindow::OPEN, &[1]);
         children.page(m, root.at()).unwrap();
         assert!(children.gate(7).unwrap().shown);
         children.navigation(m, root.at()).unwrap();

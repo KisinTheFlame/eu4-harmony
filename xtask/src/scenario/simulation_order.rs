@@ -2,7 +2,7 @@
 use super::{
     command_log::{compare, Log, Mode, SEED},
     gui_tour::{hosts::*, trace as publication, CLOSE, ECONOMY, MAINTENANCE, RAISE, SHIELD, TAX},
-    Build, Game, Parameter, Parameters, Played, Scenario, Stop,
+    Build, Game, Parameter, Parameters, Played, Stop, TypedScenario,
 };
 use eu4_harmony_remote::{
     menu::MenuRequest,
@@ -11,13 +11,30 @@ use eu4_harmony_remote::{
     time::{self, Time, TimeRequest},
     CountryTag,
 };
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
 
 pub struct SimulationOrder;
 
 const SAVE: &str = "test-regular-1444";
 
-impl Scenario for SimulationOrder {
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Record {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    main: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simulation: Option<Run>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Run {
+    start: eu4_harmony_remote::Date,
+    end: eu4_harmony_remote::Date,
+    thread: u32,
+    commands: usize,
+    ticks: Vec<usize>,
+}
+impl TypedScenario for SimulationOrder {
+    type Record = Record;
     fn name(&self) -> &'static str {
         "simulation-order"
     }
@@ -46,24 +63,26 @@ impl Scenario for SimulationOrder {
         vec![SAVE.into()]
     }
 
-    fn play(&self, game: &mut Game, _: &Parameters, record: &mut Value) -> Played<()> {
-        let reference = play(game, Mode::Main, record)?;
-        let threaded = play(game, Mode::Simulation, record)?;
-        game.check(record["main"]["start"] == record["simulation"]["start"], "the saves started on different dates")?;
+    fn play_record(&self, game: &mut Game, _: &Parameters, record: &mut Record) -> Played<()> {
+        let reference = play(game, Mode::Main, &mut record.main)?;
+        let threaded = play(game, Mode::Simulation, &mut record.simulation)?;
+        let (Some(main), Some(simulation)) = (&record.main, &record.simulation) else { return Err(Stop::Failed("missing thread comparison".into())) };
+        game.check(main.start == simulation.start, "the saves started on different dates")?;
         compare(&reference, &threaded)
     }
 
-    fn report(&self, record: &Value) -> Vec<String> {
-        ["main", "simulation"]
+    fn report_record(&self, record: &Record) -> Vec<String> {
+        [("main", &record.main), ("simulation", &record.simulation)]
             .into_iter()
-            .filter_map(|mode| {
-                record.get(mode).map(|v| format!("On the {mode} thread, seed {SEED}, {} tracked commands, daily ticks at {}.", v["commands"], v["ticks"]))
+            .filter_map(|(mode, run)| {
+                run.as_ref()
+                    .map(|v| format!("On the {mode} thread, seed {SEED}, {} tracked commands, daily ticks at {}.", v.commands, serde_json::json!(v.ticks)))
             })
             .collect()
     }
 }
 
-fn play(game: &mut Game, mode: Mode, record: &mut Value) -> Played<Vec<String>> {
+fn play(game: &mut Game, mode: Mode, record: &mut Option<Run>) -> Played<Vec<String>> {
     let types = [&["setrandom", "daily_tick", "diplomaticactioncommand", "select_event_option", TAX][..], &MAINTENANCE, &["click_custom_button"]].concat();
     let mark = publication::start(game, mode, Some(&types))?;
     let session: Session = game.ask(&MenuRequest::Load { save: SAVE.into() })?;
@@ -97,7 +116,7 @@ fn play(game: &mut Game, mode: Mode, record: &mut Value) -> Played<Vec<String>> 
     game.check(log.commands.len() >= setup_commands, "command log lost its setup entries")?;
     let owner = log.owner;
     let Trace { commands, ticks } = trace(log, setup_commands)?;
-    record[mode.name()] = json!({"start":session.date,"end":now.date,"thread":owner,"commands":commands.len(),"ticks":ticks});
+    *record = Some(Run { start: session.date, end: now.date, thread: owner, commands: commands.len(), ticks });
     Ok(commands)
 }
 

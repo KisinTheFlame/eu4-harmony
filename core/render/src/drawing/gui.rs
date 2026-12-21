@@ -17,14 +17,13 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::functions::{NO_OP, ZERO},
-        gui::{
-            classes::{CONTAINER as WINDOW, IMAGE as SPRITE, TEXT_RENDERER},
-            text_renderer::{CLIP_ENABLED as CLIPPED, CLIP_RECT as SCISSOR},
-        },
+        gui::classes::{CONTAINER as WINDOW, IMAGE as SPRITE, TEXT_RENDERER},
         TextTexture,
     },
     points::Point,
 };
+const CLIPPED: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::CLIP_ENABLED;
+const SCISSOR: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::CLIP_RECT;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 

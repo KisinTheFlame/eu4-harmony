@@ -1,5 +1,4 @@
 //! Concurrent speed-5 interaction, device reset and save interruptions.
-use super::{game::set_setting, logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
 use super::{
     gui_tour::{
         held_liveness,
@@ -10,6 +9,7 @@ use super::{
     perf::Process,
     Stop,
 };
+use super::{logs::Mark, text, visual, Build, Game, Parameter, Parameters, Played, Scenario};
 use eu4_harmony_logging::CORE;
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
@@ -76,7 +76,7 @@ impl Scenario for Concurrency {
     fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
         let dev = parameters.flag("saturate")?;
         let user = game.user()?;
-        let game_settings = user.path().join("settings.txt");
+
         let harmony_settings = user.path().join("eu4-harmony").join("settings.txt");
         let original_harmony = match fs::read_to_string(&harmony_settings) {
             Ok(text) => Some(text),
@@ -89,9 +89,9 @@ impl Scenario for Concurrency {
         game.end();
         let _ = fs::remove_file(user.path().join("pdx_settings.txt"));
         let _ = fs::remove_dir_all(user.path().join("queue-hold"));
-        set_setting(&game_settings, "compress_autosave", "yes")?;
-        set_setting(&game_settings, "fullScreen", "no")?;
-        set_setting(&game_settings, "borderless", "yes")?;
+        game.set_game_setting("compress_autosave", "yes")?;
+        game.set_game_setting("fullScreen", "no")?;
+        game.set_game_setting("borderless", "yes")?;
         match original_harmony {
             Some(text) => fs::write(&harmony_settings, text).map_err(io)?,
             None => {
@@ -141,13 +141,11 @@ impl Concurrency {
     fn stress(game: &mut Game, parameters: &Parameters, dev: bool, record: &mut Value) -> Played<()> {
         let save = crate::saves::save_name(&parameters.text("save"));
         let user = game.user()?;
-        let game_settings = user.path().join("settings.txt");
-        let harmony_settings = user.path().join("eu4-harmony").join("settings.txt");
         *record = json!({});
 
         // Phase 1: default compressed autosaves + high-load speed-5 interaction burst.
         game.end();
-        set_setting(&game_settings, "compress_autosave", "yes")?;
+        game.set_game_setting("compress_autosave", "yes")?;
         if dev {
             let _ = fs::remove_dir_all(user.path().join("queue-hold"));
         }
@@ -260,10 +258,10 @@ impl Concurrency {
                 // `display_mode="borderless_fullscreen"` does not override
                 // windowed `settings.txt` on restart (`0x1573c10`).
                 let _ = std::fs::remove_file(user.path().join("pdx_settings.txt"));
-                set_setting(&game_settings, "compress_autosave", "no")?;
-                set_setting(&game_settings, "fullScreen", "no")?;
-                set_setting(&game_settings, "borderless", "no")?;
-                set_setting(&harmony_settings, "frame_rate_limit", "unlimited")?;
+                game.set_game_setting("compress_autosave", "no")?;
+                game.set_game_setting("fullScreen", "no")?;
+                game.set_game_setting("borderless", "no")?;
+                game.set_harmony_setting("frame_rate_limit", "unlimited")?;
                 let restart_mark = Mark::of(&user);
                 process_mark = restart_mark.clone();
                 game.restart()?;

@@ -5,7 +5,7 @@ use super::{texture_ready, Readiness};
 use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
-    objects::gui::{classes, sprite_type},
+    objects::gui::{classes, SpriteType},
     points::Point,
 };
 
@@ -73,7 +73,7 @@ pub enum Operation {
 /// Re-read on every use. The last Hide releases the texture and resets
 /// its index, but leaves the old wrapper address in the shared type.
 fn visibility(m: &Memory, sprite: usize, operation: Operation) -> Result<Readiness> {
-    let lazy = m.u8(sprite + sprite_type::LAZY)? == 1;
+    let lazy = m.u8(sprite + SpriteType::LAZY)? == 1;
     // A later Show in the same layout may reload even a warm type. Never
     // let that invoke animation handlers, or blink an animated caret.
     if (lazy || operation == Operation::Blink) && m.ptr(sprite + ANIMATIONS)? != m.ptr(sprite + ANIMATIONS + 8)? {
@@ -82,11 +82,11 @@ fn visibility(m: &Memory, sprite: usize, operation: Operation) -> Result<Readine
     if !lazy || m.ptr(sprite + TEXTURE_PATH_LENGTH)? == 0 {
         return Ok(Readiness::Ready);
     }
-    if m.i32(sprite + sprite_type::TEXTURE)? == -1 {
+    if m.i32(sprite + SpriteType::TEXTURE)? == -1 {
         // Let an ordinary hidden caret or bar recover through its native
         // Show. A positive count suppresses that load. Keep cold rows
         // with the full input pass before any listener can run.
-        return Ok(if operation != Operation::RowVisibility && m.u32(sprite + sprite_type::SHOWN)? == 0 { Readiness::Ready } else { Readiness::Native });
+        return Ok(if operation != Operation::RowVisibility && m.u32(sprite + SpriteType::SHOWN)? == 0 { Readiness::Ready } else { Readiness::Native });
     }
     Ok(if texture_ready(m, sprite + TEXTURE_WRAPPER)? { Readiness::Ready } else { Readiness::Native })
 }
@@ -150,7 +150,7 @@ mod tests {
         assert!(!ready(Operation::Measure));
         sprite.set(CACHED_SIZE, &144u32.to_le_bytes());
         assert!(ready(Operation::Measure));
-        sprite.set(sprite_type::LAZY, &[1]);
+        sprite.set(SpriteType::LAZY, &[1]);
         assert!(ready(Operation::Relayout));
         sprite.set(ANIMATIONS + 8, &16usize.to_le_bytes());
         assert!(!ready(Operation::Relayout));
@@ -169,7 +169,7 @@ mod tests {
         let wrapper = Object::new(8).u64(0, 1);
         let kind = Object::new(0x290)
             .u64(0, m.at(classes::IMAGE_TYPE) as u64)
-            .u8(sprite_type::LAZY, 1)
+            .u8(SpriteType::LAZY, 1)
             .u64(TEXTURE_PATH_LENGTH, 20)
             .u64(TEXTURE_WRAPPER, wrapper.at() as u64);
         let image = Object::new(IMAGE_SPRITE + 8).u64(0, m.at(classes::IMAGE) as u64).u64(IMAGE_SPRITE, kind.at() as u64);
@@ -181,18 +181,18 @@ mod tests {
         wrapper.set(0, &0u64.to_le_bytes());
         assert!(!row());
         wrapper.set(0, &1u64.to_le_bytes());
-        kind.set(sprite_type::SHOWN, &1u32.to_le_bytes());
+        kind.set(SpriteType::SHOWN, &1u32.to_le_bytes());
         assert!(row());
         kind.set(ANIMATIONS + 8, &16usize.to_le_bytes());
         assert!(!row() && !blink());
-        kind.set(sprite_type::LAZY, &[0]);
+        kind.set(SpriteType::LAZY, &[0]);
         assert!(row() && !blink());
-        kind.set(sprite_type::LAZY, &[1]);
+        kind.set(SpriteType::LAZY, &[1]);
         kind.set(ANIMATIONS + 8, &0usize.to_le_bytes());
-        kind.set(sprite_type::TEXTURE, &(-1i32).to_le_bytes());
+        kind.set(SpriteType::TEXTURE, &(-1i32).to_le_bytes());
         kind.set(TEXTURE_WRAPPER, &1usize.to_le_bytes());
         assert!(!row() && !blink());
-        kind.set(sprite_type::SHOWN, &0u32.to_le_bytes());
+        kind.set(SpriteType::SHOWN, &0u32.to_le_bytes());
         assert!(!row() && blink());
         kind.set(TEXTURE_PATH_LENGTH, &0u64.to_le_bytes());
         assert!(row());

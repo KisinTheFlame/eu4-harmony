@@ -14,17 +14,14 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string, hooked_memory,
     memory::Memory,
-    objects::{
-        application,
-        campaign::Tag,
-        gui::{button, classes, element, window},
-    },
+    objects::{application, campaign::Tag, gui::classes, GuiButton, GuiElement, GuiWindow},
     points::{GameFunction, Point},
 };
+
 use std::{cell::RefCell, sync::Mutex};
 
 const TOGGLE: usize = 0xec1560;
-pub use button::TRANSPARENT as BUTTON_DISABLED;
+pub const BUTTON_DISABLED: usize = GuiButton::TRANSPARENT;
 const LOOK_UP_SOUND: GameFunction<3> = GameFunction::at(0x16a32d0);
 const ACTIVE_VOICE: GameFunction<1> = GameFunction::at(0x5c3070);
 const PLAY_SOUND: usize = 0x16a7d00;
@@ -130,17 +127,17 @@ fn toggle(m: &Memory, page: usize) -> Result<()> {
         return Ok(());
     }
     let root = m.ptr(page + panels::ROOT)?;
-    if root == 0 || m.u8(root + window::DEAD)? != 0 || m.u8(root + window::OPEN)? == 0 {
+    if root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 || m.u8(root + GuiWindow::OPEN)? == 0 {
         return Ok(());
     }
     let button = panels::find_button_direct(m, root, c"raise_wartaxes")?;
     if button == 0
         || m.ptr(button)? != m.at(classes::BUTTON)
-        || m.i32(button + button::FRAME)? != snap.frame.raw()
-        || m.u8(button + element::DEAD)? != 0
-        || m.u8(button + element::VISIBLE)? == 0
+        || m.i32(button + GuiButton::FRAME)? != snap.frame.raw()
+        || m.u8(button + GuiElement::DEAD)? != 0
+        || m.u8(button + GuiElement::VISIBLE)? == 0
         || m.u8(button + BUTTON_DISABLED)? != 0
-        || m.i32(button + button::STATE)? == button::STATE_DISABLED
+        || m.i32(button + GuiButton::STATE)? == GuiButton::STATE_DISABLED
         || m.u8(button + panels::scripted::BUTTON_PROHIBIT_SHOW)? != 0
     {
         return Ok(());

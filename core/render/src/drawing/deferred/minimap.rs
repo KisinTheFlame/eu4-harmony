@@ -1,7 +1,7 @@
 //! Diplomatic actions know the world before they look up a widget. Other
 //! callers reach the redraw with a widget already selected. Resolve both
 //! requests in order against the current panel on the main thread.
-use super::{deferring, is_current_idler, Application, Deferred, DeferredQueue, APP, DEFERRED, WORLD_EVENT_WINDOW_OPEN};
+use super::{deferring, is_current_idler, Application, Deferred, DeferredLog, APP, DEFERRED, WORLD_EVENT_WINDOW_OPEN};
 use crate::drawing::{
     minimap::{current_widget, WIDGET},
     HOOKS,
@@ -37,14 +37,14 @@ pub(super) enum Request {
 }
 
 impl Request {
-    fn enqueue(self, queue: &DeferredQueue<Deferred>) {
+    fn enqueue(self, queue: &DeferredLog<Deferred>) {
         queue.push_if_absent(Deferred::Minimap(self), |d| matches!(d, Deferred::Minimap(other) if *other == self));
     }
 }
 
 // A war participant batch can hold this request until its outermost guard
 // exits. A world transition in the meantime invalidates even a reused address.
-fn submit(queue: &DeferredQueue<Deferred>, world: World, generation: u64) {
+fn submit(queue: &DeferredLog<Deferred>, world: World, generation: u64) {
     if generation == queue.generation() {
         Request::Diplomacy(world).enqueue(queue);
     }
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn a_delayed_participant_cannot_target_a_reused_world_address() {
-        let queue = DeferredQueue::new();
+        let queue = DeferredLog::new();
         let world = World::from_addr(0x10).unwrap();
         let original = queue.generation();
         queue.revoke_replay();

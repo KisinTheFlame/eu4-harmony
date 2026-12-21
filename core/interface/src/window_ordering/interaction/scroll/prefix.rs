@@ -11,8 +11,7 @@ use eu4_harmony_core_native::{
     memory::Memory,
     objects::{
         campaign::functions::{NO, NO_OP, YES},
-        gui::{button, element, signal},
-        list,
+        list, GuiButton, GuiElement, GuiSignal,
     },
     points::Point,
 };
@@ -28,7 +27,7 @@ const CAPTURE: usize = 0x8c;
 pub(in super::super) const STATE_METHOD: usize = 0x1148250;
 pub(in super::super) const STATE_SLOT: usize = 0x258;
 pub(in super::super) const DISABLED_CAPTURE: usize = 0x12c;
-pub(in super::super) use button::INPUT_FILTER;
+pub(in super::super) const INPUT_FILTER: usize = GuiButton::INPUT_FILTER;
 pub(in super::super) const BUTTON_PARENT: usize = 0x228;
 const WHEEL_WITH_SENDER: usize = 0x78;
 const WHEEL: usize = 0x80;
@@ -55,7 +54,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1592bfdusize, "48 8b 8f 40 01 00 00", "button input filter").uses(&[INPUT_FILTER]),
         Point::keep(0x15aefd5usize, "48 8b 89 28 02 00 00", "button input parent").uses(&[BUTTON_PARENT]),
         Point::keep(0x15717d2usize, "41 0f b6 86 aa 00 00 00", "background previous hover").uses(&[WAS_HIT]),
-        Point::keep(0x159361fusize, "48 8b 49 20", "direct wheel listener").uses(&[signal::AFTER_LISTENERS]),
+        Point::keep(0x159361fusize, "48 8b 49 20", "direct wheel listener").uses(&[GuiSignal::AFTER_LISTENERS]),
         Point::keep(0x15936c3usize, "48 ff 60 78", "wheel listener with sender").uses(&[WHEEL_WITH_SENDER]),
         Point::keep(0x1593635usize, "48 ff a0 80 00 00 00", "wheel listener").uses(&[WHEEL]),
         Point::keep(FORWARD_WITH_SENDER, "48 83 ec 28 4c 8b 89 c0 00 00 00 48 8b c1 4d 85 c9 74 15", "wheel delegate with sender").uses(&[TARGET_WITH_SENDER]),
@@ -87,12 +86,12 @@ fn inert(m: &Memory, listener: usize) -> Result<bool> {
 }
 
 fn silent_wheel(m: &Memory, owner: usize) -> Result<bool> {
-    let signal = owner + button::SIGNAL;
-    let direct = m.ptr(signal + signal::AFTER_LISTENERS)?;
+    let signal = owner + GuiButton::SIGNAL;
+    let direct = m.ptr(signal + GuiSignal::AFTER_LISTENERS)?;
     if direct != 0 {
         return inert(m, direct);
     }
-    let mut node = m.ptr(signal + signal::LISTENERS + list::HEAD)?;
+    let mut node = m.ptr(signal + GuiSignal::LISTENERS + list::HEAD)?;
     // Reject long or cyclic chains without allocating during dispatch.
     for _ in 0..64 {
         if node == 0 {
@@ -125,7 +124,7 @@ pub(in super::super) fn quiet_motion(m: &Memory, owner: usize) -> Result<bool> {
     if m.vslot(owner, super::DISPATCH)? != m.at(super::ELEMENT_INPUT) {
         return Ok(false);
     }
-    let input = m.vslot(owner, element::INPUT)?;
+    let input = m.vslot(owner, GuiElement::INPUT)?;
     if input == m.at(NO_OP) || input == m.at(super::LIST_WHEEL) || input == m.at(super::TEXT_WHEEL) {
         return Ok(true);
     }
@@ -149,7 +148,7 @@ pub(in super::super) fn quiet_motion(m: &Memory, owner: usize) -> Result<bool> {
 }
 
 pub(super) fn passes(m: &Memory, owner: usize, hit: bool) -> Result<bool> {
-    let input = m.vslot(owner, element::INPUT)?;
+    let input = m.vslot(owner, GuiElement::INPUT)?;
     if input == m.at(NO_OP) || input == m.at(EDIT_INPUT) || input == m.at(eu4_harmony_core_render::drawing::interaction::MINIMAP_INPUT) {
         // Edit boxes and the minimap only handle the left mouse button.
         return Ok(true);
@@ -197,7 +196,7 @@ mod tests {
 
     fn candidate(input: usize) -> Object {
         let methods = Object::new(STATE_SLOT + 8)
-            .u64(element::INPUT, M.at(input) as u64)
+            .u64(GuiElement::INPUT, M.at(input) as u64)
             .u64(CAPTURE_SLOT, M.at(CAPTURE_METHOD) as u64)
             .u64(STATE_SLOT, M.at(STATE_METHOD) as u64);
         Object::new(DISABLED + 1).points_to(0, methods)
@@ -219,7 +218,7 @@ mod tests {
         let methods = Object::new(WHEEL + 8).u64(WHEEL_WITH_SENDER, M.at(CALLBACK_WITH_SENDER) as u64).u64(WHEEL, M.at(CALLBACK) as u64);
         let listener = Object::new(FUNCTION_WITH_SENDER + 8).points_to(0, methods);
         let address = listener.at();
-        let button = candidate(BUTTON_INPUT).points_to(button::SIGNAL + signal::AFTER_LISTENERS, listener);
+        let button = candidate(BUTTON_INPUT).points_to(GuiButton::SIGNAL + GuiSignal::AFTER_LISTENERS, listener);
         assert!(passes(&M, button.at(), true).unwrap());
         for field in [FUNCTION, FUNCTION_WITH_SENDER] {
             M.write(address + field, &1usize.to_le_bytes()).unwrap();
@@ -235,7 +234,7 @@ mod tests {
             let address = last.at();
             let row = candidate(BUTTON_INPUT)
                 .points_to(BUTTON_PARENT, Object::new(8).points_to(0, Object::new(0x278).u64(0x270, M.at(0x11483a0usize) as u64)))
-                .list(button::SIGNAL + signal::LISTENERS, vec![(delegate(), false), (last, false)]);
+                .list(GuiButton::SIGNAL + GuiSignal::LISTENERS, vec![(delegate(), false), (last, false)]);
             assert!(passes(&M, row.at(), true).unwrap());
             M.write(address + target, &1usize.to_le_bytes()).unwrap();
             assert!(!passes(&M, row.at(), true).unwrap());
@@ -248,8 +247,8 @@ mod tests {
         let direct = delegate();
         let table = M.ptr(direct.at()).unwrap();
         let owner = candidate(BASE_INPUT)
-            .list(button::SIGNAL + signal::LISTENERS, vec![(delegate().u64(TARGET, 1), false)])
-            .points_to(button::SIGNAL + signal::AFTER_LISTENERS, direct);
+            .list(GuiButton::SIGNAL + GuiSignal::LISTENERS, vec![(delegate().u64(TARGET, 1), false)])
+            .points_to(GuiButton::SIGNAL + GuiSignal::AFTER_LISTENERS, direct);
         assert!(passes(&M, owner.at(), true).unwrap());
         M.write(table + WHEEL, &M.at(YES).to_le_bytes()).unwrap();
         assert!(!passes(&M, owner.at(), true).unwrap());

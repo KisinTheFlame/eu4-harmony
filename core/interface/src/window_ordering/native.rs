@@ -14,21 +14,20 @@ const HITS: GameFunction<4> = GameFunction::at(0x14dda50);
 const INSERT: GameFunction<3> = GameFunction::at(0xcc220);
 const QUALIFY: GameFunction<1> = GameFunction::at(0x14defd0);
 const COUNT: usize = 0x23494d0;
-pub(super) use eu4_harmony_core_native::objects::gui::{
-    classes::{CONTAINER as SCROLLBAR_CONTAINER_CLASS, ICON as GAME_ICON_CLASS},
-    scene::{PARENT, ROOT},
-    text_box::{RENDERER as TEXT_NODE, SCROLLBAR as TEXT_SCROLLBAR},
-};
-use eu4_harmony_core_native::objects::{
-    campaign::functions::YES,
-    gui::{
-        element::{DEAD, VISIBLE},
-        globals::OTHER_CAMERA,
-        scene::{CURSOR_SCALE_X, CURSOR_SCALE_Y, DRAW_LIST, FIRST_SCENE_WALK_START},
-        text_renderer::OWNER,
-        window::NODE as WINDOW_NODE,
-    },
-};
+pub(super) use eu4_harmony_core_native::objects::gui::classes::CONTAINER as SCROLLBAR_CONTAINER_CLASS;
+pub(super) use eu4_harmony_core_native::objects::gui::classes::ICON as GAME_ICON_CLASS;
+pub(super) const PARENT: usize = eu4_harmony_core_native::objects::gui::GuiScene::PARENT;
+pub(super) const ROOT: usize = eu4_harmony_core_native::objects::gui::GuiScene::ROOT;
+pub(super) const TEXT_NODE: usize = eu4_harmony_core_native::objects::gui::GuiTextBox::RENDERER;
+pub(super) const TEXT_SCROLLBAR: usize = eu4_harmony_core_native::objects::gui::GuiTextBox::SCROLLBAR;
+use eu4_harmony_core_native::objects::{campaign::functions::YES, gui::globals::OTHER_CAMERA};
+const DEAD: usize = eu4_harmony_core_native::objects::gui::GuiElement::DEAD;
+const VISIBLE: usize = eu4_harmony_core_native::objects::gui::GuiElement::VISIBLE;
+const CURSOR_SCALE_X: usize = eu4_harmony_core_native::objects::gui::GuiScene::CURSOR_SCALE_X;
+const CURSOR_SCALE_Y: usize = eu4_harmony_core_native::objects::gui::GuiScene::CURSOR_SCALE_Y;
+const DRAW_LIST: usize = eu4_harmony_core_native::objects::gui::GuiScene::DRAW_LIST;
+const FIRST_SCENE_WALK_START: usize = eu4_harmony_core_native::objects::gui::GuiScene::FIRST_SCENE_WALK_START;
+const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
 pub(super) const HIT_LIST: usize = 0x58;
 pub(super) const OWNER_LIST: usize = 0x70;
 const CURSOR: usize = 0x48;
@@ -38,7 +37,10 @@ pub(super) const WAS_HIT: usize = 0xaa;
 pub(super) const MOUSE_CANDIDATES: usize = 0x30;
 pub(super) const CURRENT_HIT: usize = 0x130;
 pub(super) const CHILDREN_SHOWN: usize = 0x178;
-const RETIRED: usize = 0xf4;
+use eu4_harmony_core_native::{
+    layout::PtrVec,
+    objects::{gui::classes, GuiElement, GuiManager, GuiScene, GuiTextBox, GuiTextRenderer, GuiWindow, MouseInput},
+};
 pub(super) const PARENT_SLOT: usize = 0xe8;
 pub(super) use eu4_harmony_core_native::objects::gui::classes::SCROLLBAR as SCROLLBAR_CLASS;
 pub(super) const SCROLLBAR_PARENT: usize = 0x1554660;
@@ -50,44 +52,88 @@ pub(super) const BUTTON_EXTRA: usize = 0x188;
 pub(super) const SCROLLBAR_CONTAINER: usize = 0x528;
 pub(super) const ATTACHED_NODE: usize = 0x168;
 
-pub(super) fn scene(m: &Memory) -> Result<Option<(usize, usize)>> {
-    let manager = m.ptr(m.at(eu4_harmony_core_native::objects::gui::globals::MANAGER))?;
-    if manager == 0 {
+pub(super) fn scene(m: &Memory) -> Result<Option<(GuiManager, GuiScene)>> {
+    let Some(manager) = GuiManager::current(m)? else {
         return Ok(None);
-    }
-    let scene = m.ptr(manager + eu4_harmony_core_native::objects::gui::manager::SCENE)?;
-    Ok((scene != 0).then_some((manager, scene)))
+    };
+    Ok(manager.scene(m)?.map(|scene| (manager, scene)))
 }
 
-pub(super) fn window_node(m: &Memory, root: usize) -> Result<usize> {
-    if m.ptr(root + eu4_harmony_core_native::objects::gui::window::GUI)? != m.at(eu4_harmony_core_native::objects::gui::classes::WINDOW_GUI) {
+pub(super) fn window_node(m: &Memory, root: GuiWindow) -> Result<usize> {
+    let gui = root.gui_addr();
+    if m.ptr(gui)? != m.at(classes::WINDOW_GUI) {
         return Err("ordering requires the ordinary window GUI interface".into());
     }
-    let node = m.ptr(root + WINDOW_NODE)?;
-    if node == 0 || m.ptr(node + OWNER)? != root + eu4_harmony_core_native::objects::gui::window::GUI {
+    let node = root.node(m)?;
+    let Some(node_obj) = GuiTextRenderer::from_addr(node) else {
+        return Err("window container ownership changed".into());
+    };
+    if node_obj.owner(m)?.map(GuiElement::addr) != Some(gui) {
         return Err("window container ownership changed".into());
     }
     Ok(node)
 }
 
 /// Only the checked ordinary window GUI interface permits subtracting 0x30.
-pub(super) fn window_of(m: &Memory, node: usize) -> Result<Option<usize>> {
-    let owner = m.ptr(node + OWNER)?;
-    if owner == 0 || m.ptr(owner)? != m.at(eu4_harmony_core_native::objects::gui::classes::WINDOW_GUI) {
+pub(super) fn window_of(m: &Memory, node: usize) -> Result<Option<GuiWindow>> {
+    let Some(node_obj) = GuiTextRenderer::from_addr(node) else {
+        return Ok(None);
+    };
+    let Some(owner) = node_obj.owner(m)? else {
+        return Ok(None);
+    };
+    if !owner.is_class(m, classes::WINDOW_GUI)? {
         return Ok(None);
     }
-    let root = owner.checked_sub(eu4_harmony_core_native::objects::gui::window::GUI).ok_or("invalid window GUI address")?;
+    let root = owner.addr().checked_sub(GuiWindow::GUI).and_then(GuiWindow::from_addr).ok_or("invalid window GUI address")?;
     Ok((window_node(m, root)? == node).then_some(root))
 }
 
-pub(super) fn visible(m: &Memory, root: usize, first_root: usize) -> Result<bool> {
-    if m.u8(root + RETIRED)? != 0 || m.u8(root + eu4_harmony_core_native::objects::gui::window::OPEN)? == 0 {
+/// Bounded cycle detector for scene-tree parent walks: keeps up to 16 ancestors
+/// on the stack (covering all normal UI depths with zero heap allocation) and
+/// spills into a `BTreeSet` only beyond 16 hops while enforcing the 1024-node cap.
+struct AncestorGuard {
+    stack: [usize; 16],
+    depth: usize,
+    overflow: Option<std::collections::BTreeSet<usize>>,
+}
+
+impl AncestorGuard {
+    fn new() -> Self {
+        Self { stack: [0; 16], depth: 0, overflow: None }
+    }
+
+    fn visit(&mut self, node: usize) -> Result<()> {
+        if self.depth >= 1024 {
+            return Err("window ancestor chain loops or exceeds its bound".into());
+        }
+        if let Some(seen) = self.overflow.as_mut() {
+            if !seen.insert(node) {
+                return Err("window ancestor chain loops or exceeds its bound".into());
+            }
+        } else if self.stack[..self.depth].contains(&node) {
+            return Err("window ancestor chain loops or exceeds its bound".into());
+        } else if self.depth < self.stack.len() {
+            self.stack[self.depth] = node;
+        } else {
+            let mut seen: std::collections::BTreeSet<usize> = self.stack.into_iter().collect();
+            seen.insert(node);
+            self.overflow = Some(seen);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+}
+
+pub(super) fn visible(m: &Memory, root: GuiWindow, first_root: usize) -> Result<bool> {
+    if root.dead(m)? || !root.open(m)? {
         return Ok(false);
     }
     let node = window_node(m, root)?;
     let mut parent = m.ptr(node + PARENT)?;
-    let mut visited = std::collections::BTreeSet::new();
-    while parent != 0 && visited.len() < 1024 && visited.insert(parent) {
+    let mut guard = AncestorGuard::new();
+    while parent != 0 {
+        guard.visit(parent)?;
         let method = m.vslot(parent, 0x270)?;
         if method == m.at(0x11483a0usize) {
             if m.u8(parent + CHILDREN_SHOWN)? == 0 {
@@ -101,42 +147,54 @@ pub(super) fn visible(m: &Memory, root: usize, first_root: usize) -> Result<bool
         }
         parent = m.ptr(parent + PARENT)?;
     }
-    if parent == 0 {
-        Ok(false)
-    } else {
-        Err("window ancestor chain loops or exceeds its bound".into())
-    }
+    Ok(false)
 }
 
-pub(super) fn target_node(m: &Memory, scene: usize, gui: usize) -> Result<Option<usize>> {
-    for node in containers::pointers(m, scene + HIT_LIST, 100_000)? {
-        if m.ptr(node + OWNER)? == gui {
-            return Ok(Some(node));
+/// Whether `ancestor` is `node` itself or lies on `node`'s parent chain up to
+/// `first_root`, using a stack buffer to avoid heap allocation on shallow UI trees.
+pub(super) fn is_ancestor(m: &Memory, mut node: usize, ancestor: usize, first_root: usize) -> Result<bool> {
+    let mut guard = AncestorGuard::new();
+    while node != 0 {
+        if node == ancestor {
+            return Ok(true);
+        }
+        if node == first_root {
+            return Ok(false);
+        }
+        guard.visit(node)?;
+        node = m.ptr(node + PARENT)?;
+    }
+    Ok(false)
+}
+
+pub(super) fn target_node(m: &Memory, scene: GuiScene, gui: GuiElement) -> Result<Option<usize>> {
+    let hit_list = PtrVec::<GuiTextRenderer>::from_addr(scene.addr() + HIT_LIST).ok_or("null hit list")?;
+    for node in hit_list.read(m, 100_000)? {
+        if node.owner(m)? == Some(gui) {
+            return Ok(Some(node.addr()));
         }
     }
     Ok(None)
 }
 
-pub(super) fn press_unhandled(m: &Memory, event: usize) -> Result<bool> {
-    use eu4_harmony_core_native::objects::gui::mouse_input as fields;
-    Ok(m.u32(event + fields::DEVICE)? == fields::MOUSE
-        && [fields::PRESSED, fields::DOUBLE].contains(&m.u32(event + fields::KIND)?)
-        && [1, fields::RIGHT].contains(&m.u32(event + fields::BUTTON)?)
-        && m.u16(event + HANDLED)? == 0)
+pub(super) fn press_unhandled(m: &Memory, input: MouseInput) -> Result<bool> {
+    Ok(input.device(m)? == MouseInput::MOUSE
+        && [MouseInput::PRESSED, MouseInput::DOUBLE].contains(&input.kind(m)?)
+        && [1, MouseInput::RIGHT].contains(&input.button(m)?)
+        && m.u16(input.addr() + HANDLED)? == 0)
 }
 
-pub(super) fn event_handled(m: &Memory, event: usize) -> bool {
-    m.u16(event + HANDLED).is_ok_and(|mask| mask != 0)
+pub(super) fn event_handled(m: &Memory, input: MouseInput) -> bool {
+    m.u16(input.addr() + HANDLED).is_ok_and(|mask| mask != 0)
 }
 
 pub(super) fn host_nodes(
     m: &Memory,
-    root: usize,
-    frame: Option<usize>,
+    root: GuiWindow,
+    frame: Option<GuiWindow>,
     controls: &[(usize, crate::bound_element::Look)],
 ) -> Result<(Option<usize>, Vec<usize>)> {
     use crate::bound_element::Look;
-    use eu4_harmony_core_native::objects::gui::{classes, window};
     let mut nodes = Vec::new();
     if let Some(frame) = frame {
         nodes.push(window_node(m, frame)?);
@@ -152,8 +210,9 @@ pub(super) fn host_nodes(
                 }
             }
             Look::Text if class == m.at(classes::TEXT_BOX) => {
-                nodes.push(m.ptr(object + TEXT_NODE)?);
-                let scrollbar = m.ptr(object + TEXT_SCROLLBAR)?;
+                let tb = GuiTextBox::from_addr(object).ok_or("null text box")?;
+                nodes.push(tb.renderer(m)?.map_or(0, GuiTextRenderer::addr));
+                let scrollbar = tb.scrollbar(m)?;
                 if scrollbar != 0 {
                     let container = scrollbar + SCROLLBAR_CONTAINER;
                     if m.ptr(scrollbar)? != m.at(SCROLLBAR_CLASS)
@@ -174,21 +233,21 @@ pub(super) fn host_nodes(
             _ => return Err(format!("unrecognized attached visual node group: {look:?}, class RVA {:#x}", class.wrapping_sub(m.at(0usize)))),
         }
     }
-    let background = m.ptr(root + window::BACKGROUND)?;
-    let floor = if background == 0 {
-        None
-    } else {
-        if m.ptr(background)? != m.at(classes::BACKGROUND) {
-            return Err("unrecognized host background".into());
+    let floor = match root.background(m)? {
+        None => None,
+        Some(background) => {
+            if !background.is_class(m, classes::BACKGROUND)? {
+                return Err("unrecognized host background".into());
+            }
+            Some(m.ptr(background.addr() + ATTACHED_NODE)?)
         }
-        Some(m.ptr(background + ATTACHED_NODE)?)
     };
     Ok((floor, nodes))
 }
 
 pub(super) fn points() -> Vec<Point> {
     vec![
-        Point::keep(0x1547534usize, "c6 81 f4 00 00 00 01", "window retirement flag").uses(&[RETIRED]),
+        Point::keep(0x1547534usize, "c6 81 f4 00 00 00 01", "window retirement flag").uses(&[GuiWindow::DEAD]),
         Point::keep(0x1547d0busize, "48 8b 83 30 0a 00 00 c6 80 78 01 00 00 01", "window child traversal gate").uses(&[CHILDREN_SHOWN]),
         Point::keep(0x14dd80dusize, "ff 92 70 02 00 00", "scene child traversal method slot").uses(&[0x270]),
         Point::keep(0x11483a0usize, "0f b6 81 78 01 00 00 c3", "window child traversal eligibility"),
@@ -280,8 +339,8 @@ fn append_all(m: &Memory, vector: usize, values: &[usize]) -> Result<()> {
 /// Nodes no longer reachable through visibility gates are excluded from both
 /// later mouse and keyboard dispatch. Hidden GUI bytes need not be revisited:
 /// showing them again puts them in this live traversal and clears their state.
-pub(super) fn refresh(m: &Memory, manager: usize, scene: usize) -> Result<()> {
-    rebuild_lists(m, scene, Some(manager))
+pub(super) fn refresh(m: &Memory, manager: GuiManager, scene: GuiScene) -> Result<()> {
+    rebuild_lists(m, scene.addr(), Some(manager.addr()))
 }
 
 /// Rebuild the first scene's prepared draw, cursor-hit, and GUI-owner lists
@@ -289,6 +348,7 @@ pub(super) fn refresh(m: &Memory, manager: usize, scene: usize) -> Result<()> {
 /// native hover state or hit ranks.
 pub(super) fn prepare_lists(m: &Memory) -> Result<()> {
     let (_, scene) = scene(m)?.ok_or("missing GUI scene")?;
+    let scene = scene.addr();
     rebuild_lists(m, scene, None)
 }
 
@@ -316,6 +376,7 @@ pub(super) fn prepare_lists_if_cursor_moved(m: &Memory, cursor: GameCursor) -> R
     let Some((_, scene)) = scene(m)? else {
         return Ok(());
     };
+    let scene = scene.addr();
     let scale_x = f32::from_bits(m.u32(scene + CURSOR_SCALE_X)?);
     let scale_y = f32::from_bits(m.u32(scene + CURSOR_SCALE_Y)?);
     let scaled = scale_cursor_to_gui(cursor, scale_x, scale_y);
@@ -337,7 +398,7 @@ pub(super) fn hit_list_top_owner(m: &Memory) -> Result<Option<usize>> {
     let Some((_, scene)) = scene(m)? else {
         return Ok(None);
     };
-    top_owner_in_hit_list(m, scene + HIT_LIST)
+    top_owner_in_hit_list(m, scene.addr() + HIT_LIST)
 }
 
 fn validate_draw_list_len(draw_begin: usize, draw_end: usize) -> Result<Option<usize>> {
@@ -396,6 +457,7 @@ pub(super) fn hit_list_any_owner_at(m: &Memory, cursor: GameCursor, matches: fn(
     let Some((_, scene)) = scene(m)? else {
         return Ok(false);
     };
+    let scene = scene.addr();
     let draw_begin = m.ptr(scene + DRAW_LIST)?;
     let draw_end = m.ptr(scene + DRAW_LIST + 8)?;
     let Some(draw_len) = validate_draw_list_len(draw_begin, draw_end)? else {
@@ -632,5 +694,51 @@ mod tests {
         assert!(any_matching_owner(&m, &[n_panel.as_ptr() as usize, n_overlay.as_ptr() as usize], blocks_wheel).unwrap());
         // Hidden blocking panel behind a non-blocking overlay does not match.
         assert!(!any_matching_owner(&m, &[n_hidden.as_ptr() as usize, n_overlay.as_ptr() as usize], blocks_wheel).unwrap());
+    }
+
+    #[test]
+    fn ancestor_guard_handles_stack_spill_cycles_and_bound() {
+        // Cycle within the 16-slot stack buffer.
+        let mut guard = AncestorGuard::new();
+        for i in 1..=8 {
+            guard.visit(i).unwrap();
+        }
+        assert!(guard.visit(4).is_err());
+
+        // Exact 16-slot fill followed by 17th-slot spill into BTreeSet and cycle detection in both.
+        let mut guard = AncestorGuard::new();
+        for i in 1..=16 {
+            guard.visit(i).unwrap();
+        }
+        assert!(guard.overflow.is_none());
+        guard.visit(17).unwrap();
+        assert!(guard.overflow.is_some());
+        assert!(guard.visit(1).is_err());
+        assert!(guard.visit(17).is_err());
+
+        // Exact 1024-node bound: 1024 succeeds, 1025 errors.
+        let mut guard = AncestorGuard::new();
+        for i in 1..=1024 {
+            guard.visit(i).unwrap();
+        }
+        assert!(guard.visit(1025).is_err());
+    }
+
+    #[test]
+    fn is_ancestor_walks_parent_chain_and_stops_at_first_root() {
+        let m = Memory { base: 0 };
+        let mut nodes = vec![vec![0u8; 0x120]; 20];
+        let addrs: Vec<usize> = nodes.iter().map(|n| n.as_ptr() as usize).collect();
+        for i in 1..addrs.len() {
+            nodes[i][PARENT..PARENT + 8].copy_from_slice(&addrs[i - 1].to_le_bytes());
+        }
+        let first_root = addrs[0];
+        let deep = addrs[19];
+        assert!(is_ancestor(&m, deep, deep, first_root).unwrap());
+        assert!(is_ancestor(&m, deep, addrs[1], first_root).unwrap());
+        assert!(is_ancestor(&m, deep, first_root, first_root).unwrap());
+        assert!(!is_ancestor(&m, deep, 0xdeadbeef, first_root).unwrap());
+        // Stops cleanly at first_root without reading above it.
+        assert!(!is_ancestor(&m, first_root, 0xdeadbeef, first_root).unwrap());
     }
 }

@@ -137,9 +137,10 @@ fn only_the_outer_pass_picks_up_a_new_publication_and_world_reset_retires_old_gu
 fn projected_navigation_commits_once_before_leaving_economy_without_a_native_world() {
     use eu4_harmony_core_native::{
         hooks::HookFrame,
-        objects::gui::{button, text_renderer::OWNER},
+        objects::GuiButton,
         test_image::{Image, Object},
     };
+    const OWNER: usize = eu4_harmony_core_native::objects::gui::GuiTextRenderer::OWNER;
     extern "C" fn find(root: usize, name: *const std::ffi::c_char, out: &mut usize) -> usize {
         let name = unsafe { CStr::from_ptr(name) };
         let offset = match name {
@@ -164,7 +165,7 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
         for i in 0..14 {
             let p = m.ptr(first + i * 8).unwrap();
             let root = m.ptr(p + ROOT).unwrap();
-            m.write(root + window::OPEN, &[u8::from(page == i)]).unwrap();
+            m.write(root + GuiWindow::OPEN, &[u8::from(page == i)]).unwrap();
         }
         after_visibility(&mut Call::new(&mut HookFrame::new(&[idler, page]), m));
         assert_eq!(sliders::commit(&m, 0), Ok(Vec::new()));
@@ -185,12 +186,12 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
         .function(scene::VISIT.rva(), visit as *const ())
         .function(TOGGLE_VIEW.rva(), toggle as *const ())
         .function(OPEN_VIEW.rva(), open as *const ());
-    let button = || Object::new(0x330).u64(0, m.at(classes::BUTTON) as u64).i32(button::FRAME, 1);
+    let button = || Object::new(0x330).u64(0, m.at(classes::BUTTON) as u64).i32(GuiButton::FRAME, 1);
     let root = || {
         let node = Object::new(0x200);
         let w = Object::new(0xb00).u64(0, m.at(classes::WINDOW) as u64);
-        node.set(OWNER, &(w.at() + window::GUI).to_le_bytes());
-        w.points_to(window::NODE, node)
+        node.set(OWNER, &(w.at() + GuiWindow::GUI).to_le_bytes());
+        w.points_to(GuiWindow::NODE, node)
     };
     let page = || Object::new(0x700).u64(0, m.at(economy::CLASS) as u64);
     let slider = Object::new(0xd0).points_to(0xc8, Object::new(0x28).u64(0x20, value as *const () as usize as u64));
@@ -241,7 +242,7 @@ fn projected_navigation_commits_once_before_leaving_economy_without_a_native_wor
     let mut call = Call::new(&mut frame, *m);
     after_visibility(&mut call);
     let root = m.ptr(pages[0].at() + ROOT).unwrap();
-    m.write(root + window::OPEN, &[1]).unwrap();
+    m.write(root + GuiWindow::OPEN, &[1]).unwrap();
     after_visibility(&mut call);
     after_visibility(&mut call);
     assert_eq!(bus.metrics().pending_ordered_inputs, 8);

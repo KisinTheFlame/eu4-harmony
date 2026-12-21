@@ -46,9 +46,8 @@
 //! changed visibility, dismissed/disabled flags, priority, or tooltip text
 //! (`instant_text` / `delayed_text`). Banner/icon overlay textures set by
 //! `0xe0cfb0`/`0xe0d180` are not separately hashed.
-use eu4_harmony_core_native::game_string;
 use eu4_harmony_core_native::hooks::Call;
-use eu4_harmony_core_native::objects::{campaign::globals::WORLD, gui::mouse_input, World};
+use eu4_harmony_core_native::objects::{MouseInput, NativeString, World};
 use eu4_harmony_core_native::points::Point;
 use eu4_harmony_core_native::speed_up::{self as speed, SpeedUp};
 use std::cell::RefCell;
@@ -200,17 +199,14 @@ unsafe fn read_alert_masks(mgr: usize) -> AlertMasks {
 
 #[inline]
 unsafe fn hash_msvc_string(addr: usize, seed: u64) -> u64 {
-    let len = unsafe { *((addr + game_string::SIZE) as *const usize) };
-    let cap = unsafe { *((addr + game_string::CAPACITY) as *const usize) };
+    let Some(s) = NativeString::from_addr(addr) else {
+        return seed;
+    };
+    let len = unsafe { s.len_raw() };
     let mut h = seed ^ (len as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    if len == 0 || len > cap || len > 1 << 20 {
+    let Some(bytes) = (unsafe { s.raw_bytes_bounded(1 << 20) }) else {
         return h;
-    }
-    let ptr = if cap > game_string::INLINE { unsafe { *(addr as *const *const u8) } } else { addr as *const u8 };
-    if ptr.is_null() {
-        return h;
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    };
     for &b in bytes {
         h = (h ^ b as u64).wrapping_mul(0x1000_0000_01b3);
     }
@@ -250,25 +246,24 @@ fn decide_alert_pass(mgr: usize, country_tag: u64, country_ptr: usize) -> bool {
         return true;
     }
     let m = eu4_harmony_core_native::hooked_memory();
-    let world_ptr = unsafe { *(m.at(WORLD) as *const usize) };
-    if world_ptr == 0 {
+    let Some(world) = (unsafe { World::current_raw(&m) }) else {
         STATE.with(|s| s.borrow_mut().reset());
         return true;
-    }
+    };
     // Frames inside a day see partially updated day state (date is
     // incremented at `0x7584f9` before daily/monthly work finishes). Never
     // cache across them.
-    if unsafe { *((world_ptr + World::DAILY_UPDATE) as *const u8) } != 0 {
+    if unsafe { world.daily_update_raw() } {
         STATE.with(|s| s.borrow_mut().reset());
         return true;
     }
 
-    let date = unsafe { *((world_ptr + World::DATE) as *const i32) };
+    let date = unsafe { world.date_raw() };
     let dirty_seq = speed::ui_state_seq();
     let masks = unsafe { read_alert_masks(mgr) };
     let sig = AlertSig {
         world_gen: super::world_generation(),
-        world_ptr,
+        world_ptr: world.addr(),
         mgr_ptr: mgr,
         date,
         country_tag,
@@ -380,17 +375,16 @@ fn finish_alert_pass(mgr: usize) {
 }
 
 fn input_enqueue_before(call: &mut Call) {
-    let event = call.arg(1);
-    if event == 0 {
+    let Some(input) = MouseInput::from_addr(call.arg(1)) else {
         return;
-    }
-    let device = unsafe { *((event + mouse_input::DEVICE) as *const u32) };
-    let kind = unsafe { *((event + mouse_input::KIND) as *const u32) };
+    };
+    let device = unsafe { input.device_raw() };
+    let kind = unsafe { input.kind_raw() };
     note_input(device, kind);
 }
 
 fn note_input(device: u32, kind: u32) {
-    if device != mouse_input::MOUSE || kind != MOUSE_MOVE_KIND {
+    if device != MouseInput::MOUSE || kind != MOUSE_MOVE_KIND {
         speed::note_discrete_input();
     }
 }
@@ -514,10 +508,10 @@ mod tests {
         let before = signature();
         assert_eq!(state.decide(before, 1), PassDecision::Full);
         state.record_post_active(1);
-        note_input(mouse_input::MOUSE, MOUSE_MOVE_KIND);
+        note_input(MouseInput::MOUSE, MOUSE_MOVE_KIND);
         assert_eq!(signature(), before);
-        for kind in [mouse_input::PRESSED, mouse_input::DOUBLE] {
-            note_input(mouse_input::MOUSE, kind);
+        for kind in [MouseInput::PRESSED, MouseInput::DOUBLE] {
+            note_input(MouseInput::MOUSE, kind);
             assert_eq!(state.decide(signature(), 1), PassDecision::Full);
             state.record_post_active(1);
             assert_eq!(speed::world_state_seq(), world);

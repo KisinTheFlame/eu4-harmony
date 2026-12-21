@@ -2,7 +2,7 @@
 use super::{
     logs::Mark,
     visual::{read_table, screenshot, Frame},
-    Build, Game, Parameter, Parameters, Played, Scenario, Stop,
+    Build, Game, Parameter, Parameters, Played, Stop, TypedScenario,
 };
 use eu4_harmony_remote::{
     camera::{Camera, CameraRequest},
@@ -15,7 +15,7 @@ use eu4_harmony_remote::{
     CountryTag,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+
 use std::{fs, path::Path, time::Duration};
 
 pub struct CameraTour;
@@ -111,7 +111,14 @@ pub(super) fn start_at_paris(game: &mut Game) -> Played<()> {
 
 const SEED: &str = "[test-switches]\nfixed-rng-seed = 111444\n";
 
-impl Scenario for CameraTour {
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Record {
+    frames: Vec<Submission>,
+    comparisons: Vec<Comparison>,
+}
+
+impl TypedScenario for CameraTour {
+    type Record = Record;
     fn name(&self) -> &'static str {
         "camera-tour"
     }
@@ -132,7 +139,7 @@ impl Scenario for CameraTour {
         &[Parameter { name: "fog", default: "false", about: "play France and require concealed armies overseas" }]
     }
 
-    fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
+    fn play_record(&self, game: &mut Game, parameters: &Parameters, record: &mut Record) -> Played<()> {
         let fog = parameters.flag("fog")?;
         let user = game.user()?;
         let out = user.logs().join("camera-tour");
@@ -159,27 +166,29 @@ impl Scenario for CameraTour {
             result == Some(&format!("camera tour: completed {} stops", ROUTE.len())),
             format!("camera tour: {result:?}, advance stopped at {}", advanced.date),
         )?;
-        let frames: Vec<Submission> = read_table(&held.join("frames.tsv"))?;
-        *record = json!({"frames":frames, "comparisons":[]});
-        verify(&frames, ROUTE, fog).map_err(Stop::Failed)?;
+        record.frames = read_table(&held.join("frames.tsv"))?;
+        let frames = &record.frames;
+        verify(frames, ROUTE, fog).map_err(Stop::Failed)?;
         for (i, frame) in frames.iter().enumerate() {
             let expected = screenshot(&out.join(format!("reference-{i}.png")))?;
             let actual = screenshot(&held.join(format!("{i}.png")))?;
             let comparison = compare(&expected, &actual);
-            record["comparisons"].as_array_mut().unwrap().push(json!(comparison));
-            game.check(comparison.agrees(frame), format!("stop {i}: differs from the game: {comparison:?}"))?;
+            let check = game.check(comparison.agrees(frame), format!("stop {i}: differs from the game: {comparison:?}"));
+            record.comparisons.push(comparison);
+            check?;
         }
         Ok(())
     }
 
-    fn report(&self, record: &Value) -> Vec<String> {
-        let Some(rows) = record["frames"].as_array() else { return vec![] };
-        rows.iter()
-            .zip(record["comparisons"].as_array().into_iter().flatten())
+    fn report_record(&self, record: &Record) -> Vec<String> {
+        record
+            .frames
+            .iter()
+            .zip(&record.comparisons)
             .map(|(row, diff)| {
                 format!(
                     "- Frame {} on publication {} at ({}, {}), height {}: {} unit models, {} strength windows, {} matching labels.",
-                    row["submitted"], row["sequence"], row["x"], row["y"], row["height"], row["units"], row["strength_windows"], diff["matched"]
+                    row.submitted, row.sequence, row.x, row.y, row.height, row.units, row.strength_windows, diff.matched
                 )
             })
             .collect()
@@ -187,7 +196,7 @@ impl Scenario for CameraTour {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Submission {
+pub(super) struct Submission {
     index: usize,
     sequence: u64,
     batch: u64,
@@ -212,10 +221,10 @@ pub(super) struct Crossing {
     pub stops: usize,
 }
 
-pub(super) fn after_save(path: &Path, record: &mut Value) -> Played<Crossing> {
-    let frames: Vec<Submission> = read_table(&path.join("frames.tsv"))?;
-    *record = json!(frames);
-    verify(&frames, AFTER_SAVE, true).map_err(Stop::Failed)?;
+pub(super) fn after_save(path: &Path, record: &mut Vec<Submission>) -> Played<Crossing> {
+    *record = read_table(&path.join("frames.tsv"))?;
+    let frames = &*record;
+    verify(frames, AFTER_SAVE, true).map_err(Stop::Failed)?;
     let first = &frames[0];
     Ok(Crossing { batch: first.batch, sequence: first.sequence, first_submission: first.submitted, stops: frames.len() })
 }
@@ -247,7 +256,7 @@ fn verify(frames: &[Submission], route: &[View], fog: bool) -> Result<(), String
     Ok(())
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Comparison {
     scene_diff: f64,
     expected: usize,

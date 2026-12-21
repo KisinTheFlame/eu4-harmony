@@ -113,7 +113,7 @@ fn menu_blocks_shortcuts_and_window_pause_resumes_before_the_next_toggle() {
     let _guard = panels::test_publication_lock();
     let image = Image::new();
     let m = image.memory();
-    let menu = Object::new(window::OPEN + 1).u8(window::OPEN, 1);
+    let menu = Object::new(GuiWindow::OPEN + 1).u8(GuiWindow::OPEN, 1);
     let idler = local_idler().u64(InGameIdler::MENU, menu.at() as u64);
     let toggle = || TimeControl::Toggle.shortcut(m, IdlerId::from_addr(idler.at()));
     assert!(!toggle());
@@ -121,7 +121,7 @@ fn menu_blocks_shortcuts_and_window_pause_resumes_before_the_next_toggle() {
     assert!(toggle());
     assert!(TimeControl::Faster.shortcut(m, IdlerId::from_addr(idler.at())));
     assert_eq!(world_executor().metrics().pending_ordered_inputs, 0);
-    menu.set(window::OPEN, &[0]);
+    menu.set(GuiWindow::OPEN, &[0]);
     for _ in 0..3 {
         assert!(toggle());
     }
@@ -575,7 +575,7 @@ fn deferred_time_shortcuts_retry_in_order_and_expire_on_menu_or_reset() {
     let _guard = panels::test_publication_lock();
     let image = Image::new();
     let m = image.memory();
-    let menu = Object::new(window::OPEN + 1);
+    let menu = Object::new(GuiWindow::OPEN + 1);
     let storage = local_idler().u64(InGameIdler::MENU, menu.at() as u64);
     let idler = IdlerId::from_addr(storage.at());
     publish(PublishedTime::default());
@@ -591,10 +591,10 @@ fn deferred_time_shortcuts_retry_in_order_and_expire_on_menu_or_reset() {
         TimeControl::Slower.defer_shortcut();
     }
     assert_eq!(DEFERRED_TIME_SHORTCUTS.lock().unwrap().len(), MAX_DEFERRED_SHORTCUTS);
-    menu.set(window::OPEN, &[1]);
+    menu.set(GuiWindow::OPEN, &[1]);
     TimeControl::retry_deferred(m, idler).unwrap();
     assert!(DEFERRED_TIME_SHORTCUTS.lock().unwrap().is_empty());
-    menu.set(window::OPEN, &[0]);
+    menu.set(GuiWindow::OPEN, &[0]);
     TimeControl::Toggle.defer_shortcut();
     reset();
     assert!(DEFERRED_TIME_SHORTCUTS.lock().unwrap().is_empty());

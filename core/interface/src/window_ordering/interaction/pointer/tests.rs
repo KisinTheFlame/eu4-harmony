@@ -1,5 +1,7 @@
 use super::*;
-use eu4_harmony_core_native::objects::gui::element::{DEAD, VISIBLE};
+
+const DEAD: usize = eu4_harmony_core_native::objects::gui::GuiElement::DEAD;
+const VISIBLE: usize = eu4_harmony_core_native::objects::gui::GuiElement::VISIBLE;
 use eu4_harmony_core_native::test_image::{Image, Object};
 use eu4_harmony_core_render::input::GuiPos;
 
@@ -227,7 +229,8 @@ fn hover_and_leave_change_only_the_live_visual_and_are_idempotent() {
 
 #[test]
 fn disabled_button_is_excluded_from_mouse_candidates_but_accepted_by_established_tooltip_hit() {
-    use eu4_harmony_core_native::objects::gui::{globals::MANAGER as GLOBAL_MANAGER, manager::SCENE as MANAGER_SCENE};
+    use eu4_harmony_core_native::objects::gui::globals::MANAGER as GLOBAL_MANAGER;
+    const MANAGER_SCENE: usize = eu4_harmony_core_native::objects::gui::GuiManager::SCENE;
     let image = image();
     let m = image.memory();
     let manager = Object::new(0x520);

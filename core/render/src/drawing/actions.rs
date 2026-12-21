@@ -21,9 +21,10 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string, hooked_memory,
     memory::Memory,
-    objects::{campaign::Tag, gui::button},
+    objects::{campaign::Tag, GuiButton},
     points::Point,
 };
+
 use queue::Target;
 pub(super) use queue::{custom_button_order, generation, posted, replay, settled, war_taxes_order};
 pub use queue::{war_taxes, BoundAction, Refusal, Status, Ticket};
@@ -32,7 +33,7 @@ pub use taxes::{active_war_taxes_snapshot, play_war_taxes_sound_once, with_admit
 pub(super) use taxes::{war_binding, war_host_destroyed};
 
 const TEXT_LIMIT: u64 = 64 * 1024;
-/// Second shortcut record immediately following `button::KEY` (16 bytes each).
+/// Second shortcut record immediately following `GuiButton::KEY` (16 bytes each).
 const SECOND_KEY_STRIDE: usize = 0x10;
 
 /// Scope locked in at button press so release never redirects through a
@@ -81,22 +82,22 @@ impl ButtonFingerprint {
         if !panels::mounts_button_shortcut_method(m, owner)? {
             return Ok(None);
         }
-        let definition = m.ptr(addr + button::DEFINITION)?;
-        let fallback_shortcut = if definition != 0 && m.u64(definition + button::SHORTCUT + game_string::SIZE)? <= TEXT_LIMIT {
-            GameText::from_bytes(game_string::read(m, definition + button::SHORTCUT)?).map_err(|_| "invalid button shortcut length")?
+        let definition = m.ptr(addr + GuiButton::DEFINITION)?;
+        let fallback_shortcut = if definition != 0 && m.u64(definition + GuiButton::SHORTCUT + game_string::SIZE)? <= TEXT_LIMIT {
+            GameText::from_bytes(game_string::read(m, definition + GuiButton::SHORTCUT)?).map_err(|_| "invalid button shortcut length")?
         } else {
             GameText::empty()
         };
         Ok(Some(Self {
             class: DisplayedObjectId::from_addr(class),
             definition: DisplayedObjectId::from_addr(definition),
-            provider: DisplayedObjectId::from_addr(m.ptr(addr + button::PROVIDER)?),
-            index: m.i32(addr + button::INDEX)?,
-            frame: SpriteFrame::new(m.i32(addr + button::FRAME)?),
-            key: m.i32(addr + button::KEY)?,
-            modifier: m.i32(addr + button::KEY + button::MODIFIER)?,
-            other_key: m.i32(addr + button::KEY + SECOND_KEY_STRIDE)?,
-            other_modifier: m.i32(addr + button::KEY + SECOND_KEY_STRIDE + button::MODIFIER)?,
+            provider: DisplayedObjectId::from_addr(m.ptr(addr + GuiButton::PROVIDER)?),
+            index: m.i32(addr + GuiButton::INDEX)?,
+            frame: SpriteFrame::new(m.i32(addr + GuiButton::FRAME)?),
+            key: m.i32(addr + GuiButton::KEY)?,
+            modifier: m.i32(addr + GuiButton::KEY + GuiButton::MODIFIER)?,
+            other_key: m.i32(addr + GuiButton::KEY + SECOND_KEY_STRIDE)?,
+            other_modifier: m.i32(addr + GuiButton::KEY + SECOND_KEY_STRIDE + GuiButton::MODIFIER)?,
             fallback_shortcut,
         }))
     }

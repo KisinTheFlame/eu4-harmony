@@ -38,7 +38,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0xefc4c4, "48 8b 8a 80 00 00 00 4c 63 82 8c 00 00 00 49 c1 e0 04", "access records").uses(&[ACCESS_LIST, ACCESS_COUNT]),
         Point::keep(0xefc4ea, "48 83 c1 10", "access record stride").uses(&[ACCESS_STRIDE]),
         Point::keep(0xefc519, "49 8b 96 48 15 00 00 4d 63 86 54 15 00 00", "hostile records").uses(&[Country::HOSTILE, Country::HOSTILE_COUNT]),
-        Point::keep(0xefc4af, "49 8b 86 10 15 00 00 48 8b 14 c8 48 8b 44 c8 10", "opinion relation").uses(&[Country::RELATIONS, Country::RELATION_OTHER]),
+        Point::keep(0xefc4af, "49 8b 86 10 15 00 00 48 8b 14 c8 48 8b 44 c8 10", "opinion relation")
+            .uses(&[Country::RELATIONS, eu4_harmony_core_native::objects::CountryRelation::OTHER]),
     ]
 }
 
@@ -112,9 +113,9 @@ fn access(refresh: &Refresh, m: &Memory, target: Country, tag: Tag) -> Result<bo
     if granted {
         return Ok(true);
     }
-    let relation = target.relations(m)? + tag.index() as usize * Country::RELATION_SIZE;
-    let other = Tag(m.u64(relation + Country::RELATION_OTHER)?);
-    let records = m.ptr(relation)?;
+    let relation = target.relations().get(m, tag.index() as usize, eu4_harmony_core_native::containers::MOST)?.ok_or("missing relation")?;
+    let other = relation.other(m)?;
+    let records = relation.diplomacy(m)?.ok_or("missing diplomacy")?.addr();
     let entries = m.ptr(records + ACCESS_LIST)?;
     for i in 0..count(m.i32(records + ACCESS_COUNT)?)? {
         if m.i32(entries + i * ACCESS_STRIDE)? == i32::from(other.index()) {

@@ -1035,7 +1035,7 @@ pub struct WarTaxesEvaluation {
 }
 
 fn read_session_sender(m: &Memory, world: &impl InWorld, explicit_session: Option<GameSession>) -> Option<SessionSender> {
-    let session = explicit_session.or_else(|| command_session(m, world).ok().and_then(GameSession::from_addr))?;
+    let session = explicit_session.or_else(|| command_session(m, world).ok())?;
     session.sender(m).ok().map(SessionSender::from_raw)
 }
 

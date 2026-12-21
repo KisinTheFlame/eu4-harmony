@@ -335,11 +335,11 @@ pub fn visibility(m: &Memory, p: Province, actor: Option<Tag>) -> GResult<Provin
 pub struct CultureId(pub u32);
 
 pub fn culture_token(m: &Memory, p: Province) -> GResult<Option<CultureId>> {
-    let culture = p.culture(m)?;
-    if culture == 0 || m.call(m.vslot(culture, Province::VALID)?, &[culture])? as u8 == 0 {
+    let Some(culture) = p.culture(m)? else { return Ok(None) };
+    if m.call(m.vslot(culture.addr(), Province::VALID)?, &[culture.addr()])? as u8 == 0 {
         return Ok(None);
     }
-    Ok(Some(CultureId(m.u32(culture + Province::CULTURE_TOKEN)?)))
+    Ok(Some(CultureId(culture.token(m)?)))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

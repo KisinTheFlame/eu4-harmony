@@ -15,16 +15,11 @@ pub(crate) use pointer::{established_hover, established_tooltip_hit};
 
 use super::native;
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::{
-    containers,
-    memory::Memory,
-    objects::gui::{
-        globals::OTHER_CAMERA,
-        scene::{CURSOR_SCALE_X, CURSOR_SCALE_Y},
-    },
-    points::Point,
-    probes::wheel_deferred,
-};
+use eu4_harmony_core_native::containers;
+use eu4_harmony_core_native::memory::Memory;
+use eu4_harmony_core_native::objects::gui::globals::OTHER_CAMERA;
+use eu4_harmony_core_native::points::Point;
+use eu4_harmony_core_native::probes::wheel_deferred;
 use eu4_harmony_core_render::{
     drawing::{
         interaction::{Progress, Remaining},
@@ -92,11 +87,11 @@ impl Scene {
         let Some(cursor) = game_cursor(m) else {
             return Ok(None);
         };
-        let scale = [f32::from_bits(m.u32(scene + CURSOR_SCALE_X)?), f32::from_bits(m.u32(scene + CURSOR_SCALE_Y)?)];
+        let scale = [scene.cursor_scale_x(m)?, scene.cursor_scale_y(m)?];
         if !scale.iter().all(|v| v.is_finite() && *v > 0.) {
             return Ok(None);
         }
-        Ok(Some(Self { manager, scene, gui_cursor: cursor.to_gui(scale) }))
+        Ok(Some(Self { manager: manager.addr(), scene: scene.addr(), gui_cursor: cursor.to_gui(scale) }))
     }
 
     fn allows_input(&self, m: &Memory) -> Result<bool> {

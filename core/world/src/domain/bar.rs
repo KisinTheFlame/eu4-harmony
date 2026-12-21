@@ -18,8 +18,7 @@ static SCORE: CheckedCall<2> = CheckedCall::new(Rva(0x14329e7), "e8 44 3a e9 fe"
 static SUFFIX: CheckedCall<1> = CheckedCall::new(Rva(0x1432a22), "e8 69 cc 2e 00", "ordinal suffix key");
 
 const GLOW: usize = 0x288f;
-const AGE_NAME: usize = 0x10;
-const AGE_FRAME: usize = 0x30;
+use eu4_harmony_core_native::objects::Age;
 
 /// An integer define in the game image. Only dependency points and test images need its RVA.
 #[derive(Clone, Copy)]
@@ -73,8 +72,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x143567fusize, "0f b6 9b 8f 28 00 00", "shield glow flag").uses(&[GLOW]),
         Point::keep(0x1433016usize, "8b 3d b0 ab f0 00", "liberty desire ceiling").uses(const { &[MAX_LIBERTY_DESIRE.rva()] }),
         Point::keep(0x1433022usize, "8b 1d 7c ad f0 00", "liberty desire floor").uses(const { &[MIN_LIBERTY_DESIRE.rva()] }),
-        Point::keep(0x1435f43usize, "48 8b 91 20 24 00 00 48 83 c2 10", "age title key").uses(&[crate::NativeWorld::AGE, AGE_NAME]),
-        Point::keep(0x1435faausize, "48 8b 90 20 24 00 00 8b 52 30", "age icon index").uses(&[crate::NativeWorld::AGE, AGE_FRAME]),
+        Point::keep(0x1435f43usize, "48 8b 91 20 24 00 00 48 83 c2 10", "age title key").uses(&[crate::NativeWorld::AGE, Age::KEY]),
+        Point::keep(0x1435faausize, "48 8b 90 20 24 00 00 8b 52 30", "age icon index").uses(&[crate::NativeWorld::AGE, Age::FRAME]),
         Point::keep(0x1432e13usize, "44 8b 82 88 27 00 00 41 81 f8 f8 77 9c 02", "golden age start and sentinel").uses(&[Country::GOLDEN_ERA_START]),
         Point::keep(0x1432e2cusize, "69 05 9a b4 f0 00 38 22 00 00", "golden age duration in years").uses(const { &[GOLDEN_ERA_YEARS.rva()] }),
         Point::keep(0x1432e3fusize, "8b 92 8c 27 00 00", "golden age extra months").uses(&[Country::GOLDEN_ERA_MONTHS]),
@@ -209,10 +208,9 @@ pub fn topbar(m: &Memory, ctx: &World, c: Country, tags: &[Tag]) -> GResult<Publ
         LIBERTY.target().call(m, [c.addr(), std::ptr::from_mut(&mut raw) as usize, crate::modifiers::values(m, c.addr())?, 0, 0, 0])?;
         bar.liberty_desire_milli = Some(raw.max(MIN_LIBERTY_DESIRE.read(m)?).min(MAX_LIBERTY_DESIRE.read(m)?));
     }
-    let age = ctx.world.age(m)?;
-    if age != 0 {
-        bar.age_title = text(localized(m, game_string::text_address(m, age + AGE_NAME)?)?)?;
-        bar.age_icon_frame = SpriteFrame::new(m.i32(age + AGE_FRAME)?.wrapping_add(1));
+    if let Some(age) = ctx.world.age(m)? {
+        bar.age_title = text(localized(m, game_string::text_address(m, age.addr() + Age::KEY)?)?)?;
+        bar.age_icon_frame = SpriteFrame::new(age.frame(m)?.wrapping_add(1));
     }
     let start = c.golden_era_start(m)?;
     if start > 0x29c77f8 {

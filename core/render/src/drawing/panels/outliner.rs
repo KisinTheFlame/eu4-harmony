@@ -17,13 +17,11 @@ use eu4_harmony_core_native::{
     game_heap, game_string, hooked_memory,
     memory::Memory,
     mid_hook,
-    objects::{
-        campaign::globals::WORLD,
-        gui::{functions, list_box, list_entry, window},
-    },
+    objects::{campaign::globals::WORLD, gui::functions, GuiListBox, GuiListEntry, GuiWindow},
     points::{GameFunction, Point},
     replace_hook,
 };
+
 use eu4_harmony_core_world::domain::outliner::{Open, OutlinerCategory, Row, CATEGORIES};
 use std::{
     cell::{Cell, RefCell},
@@ -36,7 +34,8 @@ const LIST: usize = 0x4b0;
 const DETACH: GameFunction<1> = GameFunction::at(0x1532310);
 const OUTLINER: usize = 0x1418;
 const MANAGER: usize = 0x58;
-use eu4_harmony_core_native::objects::gui::button::RIGHT_CLICK;
+
+const RIGHT_CLICK: usize = eu4_harmony_core_native::objects::gui::GuiButton::RIGHT_CLICK;
 const SCROLLBAR: usize = 0x1e8;
 const SLIDER: usize = 0xc8;
 const VALUE: usize = 0x424;
@@ -201,16 +200,16 @@ fn create(m: &Memory, list: usize, manager: usize, identity: Identity) -> Result
     let template: &[u8] = if header { b"outliner_header_entry" } else { b"outliner_standard_entry" };
     let entry = game_string::with_output(m, |name| -> Result<usize> {
         game_string::append_checked(m, name, template)?;
-        let entry = game_heap::new(m, list_entry::SIZE)?;
+        let entry = game_heap::new(m, GuiListEntry::SIZE)?;
         if entry == 0 {
             return Err("cannot allocate outliner entry".into());
         }
         functions::LIST_ENTRY.call(m, [entry, manager, name])?;
         Ok(entry)
     })?;
-    let root = m.ptr(entry + list_entry::WINDOW)?;
+    let root = m.ptr(entry + GuiListEntry::WINDOW)?;
     if root == 0 {
-        game_heap::delete(m, entry, list_entry::SIZE)?;
+        game_heap::delete(m, entry, GuiListEntry::SIZE)?;
         return Err("missing outliner row template".into());
     }
     functions::LIST_ADD.call(m, [list, entry, 0])?;
@@ -300,15 +299,15 @@ impl Drop for Detached<'_> {
 
 fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
     let idler = gui_idler_addr();
-    if idler == 0 || m.ptr(idler + OUTLINER)? != owner || m.u8(m.ptr(owner)? + window::OPEN)? == 0 {
+    if idler == 0 || m.ptr(idler + OUTLINER)? != owner || m.u8(m.ptr(owner)? + GuiWindow::OPEN)? == 0 {
         return Ok(());
     }
     let list = m.ptr(owner + LIST)?;
     let manager = m.ptr(idler + MANAGER)?;
     if list == 0
         || manager == 0
-        || m.vslot(list, list_box::ADD)? != m.at(functions::LIST_ADD)
-        || m.vslot(list, list_box::CLEAR)? != m.at(functions::LIST_CLEAR)
+        || m.vslot(list, GuiListBox::ADD)? != m.at(functions::LIST_ADD)
+        || m.vslot(list, GuiListBox::CLEAR)? != m.at(functions::LIST_CLEAR)
         || m.vslot(list, 0x48)? != m.at(DETACH)
     {
         return Ok(());
@@ -371,7 +370,7 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
                 display.entries.push(create(m, list, manager, want.identity)?);
             }
         }
-        m.call(m.vslot(list, list_box::LAYOUT)?, &[list])?;
+        m.call(m.vslot(list, GuiListBox::LAYOUT)?, &[list])?;
         if let Some(value) = position {
             // Layout computes a new range. Restore only the value, allowing
             // the native setter to clamp it and reposition the thumb.
@@ -382,7 +381,7 @@ fn project(m: &Memory, owner: usize, p: &Publication) -> Result<()> {
                 let set: unsafe extern "C" fn(usize, f32, usize, u8) = std::mem::transmute(m.vslot(slider, 0x38)?);
                 set(slider, value, 0, 0);
             }
-            m.call(m.vslot(list, list_box::LAYOUT)?, &[list])?;
+            m.call(m.vslot(list, GuiListBox::LAYOUT)?, &[list])?;
         }
     }
     for (entry, want) in display.entries.iter_mut().zip(wanted) {
@@ -549,7 +548,7 @@ pub(super) fn points() -> Vec<Point> {
         )
         .uses(&[0x11d7, 0x288]),
         Point::keep(0x1437976, "48 8b 83 18 14 00 00", "GUI outliner").uses(&[OUTLINER]),
-        Point::keep(0x128cd8c, "44 38 a0 f5 00 00 00", "Outliner visibility").uses(&[window::OPEN]),
+        Point::keep(0x128cd8c, "44 38 a0 f5 00 00 00", "Outliner visibility").uses(&[GuiWindow::OPEN]),
         Point::keep(0x128cd7f, "48 8b 89 b0 04 00 00", "Outliner list").uses(&[LIST]),
         Point::keep(0x1290af4, "48 8d 0c 80 48 8d 1c cd 00 00 00 00", "Outliner category stride"),
         Point::keep(0x1290b00, "44 38 7c 33 38", "Category enabled").uses(&[0x38]),

@@ -93,7 +93,7 @@ pub(super) fn read<'r>(refresh: &'r Refresh, m: &Memory, mode: Mode, country: Co
     let input = match mode {
         Mode::Ordinary => {
             let owner = country.tag(m)?.index();
-            let primary = objects.id(country.primary_culture(m)?);
+            let primary = objects.id(country.primary_culture(m)?.map_or(0, |c| c.addr()));
             let group = EFFECTIVE.call(m, [country.addr()])?;
             refresh.check()?;
             let members = if valid(refresh, m, group)? { Some(pointers(m, group + MEMBERS)?.into_iter().map(|p| objects.id(p)).collect()) } else { None };
@@ -106,7 +106,7 @@ pub(super) fn read<'r>(refresh: &'r Refresh, m: &Memory, mode: Mode, country: Co
                 }
                 let p = provinces.get(m.i32(node)?)?;
                 let owned = p.owner(m)?.index() == owner;
-                let culture = objects.culture(m, p.culture(m)?, owned)?;
+                let culture = objects.culture(m, p.culture(m)?.map_or(0, |c| c.addr()), owned)?;
                 cores.push(Core { owned, culture: culture.id, in_group: owned && culture.group == Some(group) });
                 node = m.ptr(node + list::NEXT)?;
             }
@@ -119,7 +119,7 @@ pub(super) fn read<'r>(refresh: &'r Refresh, m: &Memory, mode: Mode, country: Co
             for i in 0..owned_count {
                 let p = provinces.get(m.i32(first + i * size_of::<i32>())?)?;
                 let colonial = valid(refresh, m, p.colonial_region(m)?)?;
-                let culture = objects.culture(m, if colonial { 0 } else { p.culture(m)? }, !colonial)?;
+                let culture = objects.culture(m, if colonial { 0 } else { p.culture(m)?.map_or(0, |c| c.addr()) }, !colonial)?;
                 let group = culture.group.unwrap_or_default();
                 owned.push(Owned { colonial, culture: culture.id, group: objects.id(group) });
             }
@@ -148,7 +148,7 @@ pub(super) fn verify(refresh: &Refresh, m: &Memory, mode: Mode, country: Country
             if valid(refresh, m, group)? {
                 related = pointers(m, group + MEMBERS)?;
             } else {
-                related.push(country.primary_culture(m)?);
+                related.push(country.primary_culture(m)?.map_or(0, |c| c.addr()));
             }
             for p in pointers(m, country.addr() + PROMOTED)? {
                 if !related.contains(&p) {

@@ -36,7 +36,7 @@ extern "C" fn native_signal(button: usize, event: usize, host: usize) {
     // loses its projection. On double click it stays live for reentry.
     m.write(host + scripted::DIPLOMACY_TARGET_COUNTRY, &HAB.0.to_le_bytes()).unwrap();
     m.write(host + scripted::COLONISATION_PROVINCE_PTR, &[0; 8]).unwrap();
-    if m.u32(event + mouse::KIND).unwrap() == 4 {
+    if m.u32(event + MouseInput::KIND).unwrap() == 4 {
         entry(REFRESH).call(&m, [host, FRA.0 as usize, HAB.0 as usize, usize::MAX]).unwrap();
     }
     entry("colonisation scripted click").call(&m, [host, button]).unwrap();
@@ -68,17 +68,18 @@ pub(super) fn hooked_image() -> Image {
     ] {
         image.u64(classes::BUTTON + slot, noop as *const () as usize as u64);
     }
-    image.u64(classes::BUTTON + element::NAME, name as *const () as usize as u64);
+    image.u64(classes::BUTTON + GuiElement::NAME, name as *const () as usize as u64);
     image
 }
 
 pub(super) fn window(button: &Object, key: &str) -> Object {
-    use eu4_harmony_core_native::objects::gui::window;
+    use eu4_harmony_core_native::objects::gui::GuiWindow;
+
     Object::new(0x580)
         .points_to(0, Object::new(0x78).u64(scripted::WIN_FIND_BUTTON_SLOT, find_button as *const () as usize as u64))
         .u64(0x10, button.at() as u64)
-        .points_to(window::GUI, Object::new(0xb0).u64(element::NAME, name as *const () as usize as u64))
-        .string(window::GUI + 0x38, "countryview")
+        .points_to(GuiWindow::GUI, Object::new(0xb0).u64(GuiElement::NAME, name as *const () as usize as u64))
+        .string(GuiWindow::GUI + 0x38, "countryview")
         .points_to(
             scripted::WINDOW_DEFINITION,
             Object::new(0x300).points_to(scripted::DEF_BUTTONS_DATA, Object::new(32).string(0, key)).i32(scripted::DEF_BUTTONS_COUNT, 1),
@@ -138,7 +139,7 @@ fn scripted_hooks_preserve_an_admitted_shield_click_and_handle_player_hosts_with
     let image = hooked_image();
     let m = image.memory();
     let manager = Object::new(0x250);
-    let button = control(m, &manager).string(0x38, "shield").u8(button::DOUBLE_CLICK, 1);
+    let button = control(m, &manager).string(0x38, "shield").u8(GuiButton::DOUBLE_CLICK, 1);
     let host = window(&button, "shield");
     let id = HostWindowId::from_addr(host.at());
     let scope = ScriptedHostScope::target_country(FRA, ENG);
@@ -146,18 +147,18 @@ fn scripted_hooks_preserve_an_admitted_shield_click_and_handle_player_hosts_with
         enabled: true,
         appearance: ScriptedButtonAppearance::Shield { visual: panels::ShieldVisual::from_nonnegative_tag(ENG).unwrap(), open_country: true },
     };
-    for kind in [4, mouse::DOUBLE] {
+    for kind in [4, MouseInput::DOUBLE] {
         host.set(scripted::DIPLOMACY_TARGET_COUNTRY, &ENG.0.to_le_bytes());
         host.set(scripted::COLONISATION_PROVINCE_PTR, &1usize.to_le_bytes());
         project(m, &host, scope, "shield", eval);
         let _pass = GuiPassGuard::enter(m, None);
         let press = Press::resolve(m, 0, button.at()).unwrap();
         assert!(!press.action.local());
-        let down = Object::new(0x80).u32(mouse::KIND, mouse::PRESSED).u32(mouse::BUTTON, 1);
+        let down = Object::new(0x80).u32(MouseInput::KIND, MouseInput::PRESSED).u32(MouseInput::BUTTON, 1);
         assert!(native_allowed(m, button.at(), down.at()).unwrap());
         native_end(m, down.at()).unwrap();
         assert!(super::super::super::events::native_press(button.at(), false).is_some());
-        let event = Object::new(0x80).u32(mouse::KIND, kind).u32(mouse::BUTTON, 1);
+        let event = Object::new(0x80).u32(MouseInput::KIND, kind).u32(MouseInput::BUTTON, 1);
         GameFunction::at(BUTTON_INPUT).call(m, [button.at(), event.at(), host.at()]).unwrap();
         native_end(m, event.at()).unwrap();
         assert_eq!(m.u64(host.at() + scripted::DIPLOMACY_TARGET_COUNTRY).unwrap(), HAB.0);
@@ -218,7 +219,8 @@ fn scripted_hooks_preserve_an_admitted_shield_click_and_handle_player_hosts_with
 
 #[test]
 fn war_taxes_listener_checks_the_display_and_only_admits_the_bound_transition_once() {
-    use eu4_harmony_core_native::objects::gui::window;
+    use eu4_harmony_core_native::objects::gui::GuiWindow;
+
     if !in_child() {
         return;
     }
@@ -233,8 +235,8 @@ fn war_taxes_listener_checks_the_display_and_only_admits_the_bound_transition_on
     let find_rva = entry::<3>("look up a button without a placeholder").rva();
     image.function(find_rva, find as *const ()).u64(eu4_harmony_core_native::objects::application::globals::APP, 0);
     let manager = Object::new(0x250);
-    let button = control(m, &manager).i32(button::FRAME, 2);
-    let root = Object::new(0x100).points_to(0, Object::new(0x80).u64(0x78, m.at(find_rva) as u64)).u64(0x10, button.at() as u64).u8(window::OPEN, 1);
+    let button = control(m, &manager).i32(GuiButton::FRAME, 2);
+    let root = Object::new(0x100).points_to(0, Object::new(0x80).u64(0x78, m.at(find_rva) as u64)).u64(0x10, button.at() as u64).u8(GuiWindow::OPEN, 1);
     let page = Object::new(0x100).u64(0xa0, root.at() as u64);
     let click = || entry(WAR_TAXES).call(m, [page.at()]).unwrap();
     let before = panels::war_taxes_projection_replacements();
@@ -255,7 +257,7 @@ fn war_taxes_listener_checks_the_display_and_only_admits_the_bound_transition_on
     click();
     assert_eq!(bus.metrics().pending_ordered_inputs, 0);
     assert_eq!(panels::war_taxes_projection_replacements(), before);
-    button.set(button::FRAME, &1i32.to_le_bytes());
+    button.set(GuiButton::FRAME, &1i32.to_le_bytes());
     click();
     click();
     assert_eq!(panels::war_taxes_projection_replacements(), before + 1);

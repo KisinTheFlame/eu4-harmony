@@ -10,9 +10,13 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     containers,
     memory::Memory,
-    objects::gui::{classes, functions::SET_POSITION, window},
+    objects::{
+        gui::{classes, functions::SET_POSITION},
+        GuiWindow,
+    },
     points::{GameFunction, Point},
 };
+
 use std::collections::HashSet;
 
 const LIST: usize = 0x650;
@@ -37,7 +41,7 @@ pub(super) fn points() -> Vec<Point> {
             "48 8b 85 50 06 00 00 48 8b 0c 06 80 b9 f4 00 00 00 00 75 17 80 b9 f5 00 00 00 00 74 0e 48 8b 41 30 48 83 c1 30 ff 90 08 01 00 00",
             "prepend only live open windows to the scene",
         )
-        .uses(&[LIST, window::DEAD, window::OPEN, window::GUI, PREPEND]),
+        .uses(&[LIST, GuiWindow::DEAD, GuiWindow::OPEN, GuiWindow::GUI, PREPEND]),
         Point::keep(0x10a6e9b, "48 83 c6 10 48 83 eb 01 75 cb", "map window depth record size").uses(&[STRIDE]),
         Point::keep(0x10a6ea5, "48 8b 5c 24 48 48 8b 6c 24 50 48 83 c4 30 5e c3", "return from a retired map marker pass"),
         Point::keep(SORT, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 41 56 41 57 48 83 ec 50", "sort map window records in place"),
@@ -75,10 +79,10 @@ enum Pass {
 }
 
 fn open(m: &Memory, Window(root): Window) -> Result<Option<bool>> {
-    if m.u8(root + window::DEAD)? != 0 || m.ptr(root)? != m.at(classes::WINDOW) || m.ptr(root + window::GUI)? != m.at(classes::WINDOW_GUI) {
+    if m.u8(root + GuiWindow::DEAD)? != 0 || m.ptr(root)? != m.at(classes::WINDOW) || m.ptr(root + GuiWindow::GUI)? != m.at(classes::WINDOW_GUI) {
         return Ok(None);
     }
-    Ok(Some(m.u8(root + window::OPEN)? != 0))
+    Ok(Some(m.u8(root + GuiWindow::OPEN)? != 0))
 }
 
 // A camera miss must not erase the visibility decision made by a holder.
@@ -101,7 +105,7 @@ fn place(m: &Memory, batch: &Batch, slot: Slot, camera: &Camera, pass: Pass) -> 
         return Ok(None);
     };
     let position = projected.position.packed();
-    if m.u64(root + window::POSITION)? != position as u64 {
+    if m.u64(root + GuiWindow::POSITION)? != position as u64 {
         SET_POSITION.call(m, [root, position])?;
         if batch.window(slot).is_none() {
             return Ok(None);
@@ -193,7 +197,7 @@ fn repeat(m: &Memory, batch: &Batch, camera: &Camera) -> Result<()> {
     for ranked in order {
         let Some(window @ Window(root)) = batch.window(ranked.slot) else { continue };
         if open(m, window)? == Some(true) {
-            let gui = root + window::GUI;
+            let gui = root + GuiWindow::GUI;
             m.call(m.vslot(gui, PREPEND)?, &[gui])?;
         }
     }
@@ -231,7 +235,7 @@ fn report(m: &Memory, batch: &Batch) -> Result<()> {
         let placement = batch.placement(slot);
         if placement.pool <= 3 {
             strength += 1;
-            let position = super::projection::Position::from_raw(m.u64(root + window::POSITION)?);
+            let position = super::projection::Position::from_raw(m.u64(root + GuiWindow::POSITION)?);
             camera_test::strength_window(GuiPos::new(position.x, position.y), placement.size.width, placement.size.height);
         }
     }
@@ -256,22 +260,22 @@ mod tests {
     }
 
     extern "C" fn show(root: usize) {
-        unsafe { *((root + window::OPEN) as *mut u8) = 1 };
+        unsafe { *((root + GuiWindow::OPEN) as *mut u8) = 1 };
     }
 
     extern "C" fn hide(root: usize) {
-        unsafe { *((root + window::OPEN) as *mut u8) = 0 };
+        unsafe { *((root + GuiWindow::OPEN) as *mut u8) = 0 };
         if let Some(retire) = ON_HIDE.take() {
             retire();
         }
     }
 
     extern "C" fn position(root: usize, value: usize) {
-        unsafe { *((root + window::POSITION) as *mut usize) = value };
+        unsafe { *((root + GuiWindow::POSITION) as *mut usize) = value };
     }
 
     extern "C" fn prepend(gui: usize) {
-        PREPENDED.with_borrow_mut(|list| list.push(gui - window::GUI));
+        PREPENDED.with_borrow_mut(|list| list.push(gui - GuiWindow::GUI));
     }
 
     extern "C" fn sort(start: *mut Ranked, end: usize, count: usize, flags: usize) {
@@ -281,10 +285,10 @@ mod tests {
     }
 
     fn window(m: &Memory, shown: bool) -> Object {
-        Object::new(window::POSITION + 8)
+        Object::new(GuiWindow::POSITION + 8)
             .u64(0, m.at(classes::WINDOW) as u64)
-            .u64(window::GUI, m.at(classes::WINDOW_GUI) as u64)
-            .u8(window::OPEN, u8::from(shown))
+            .u64(GuiWindow::GUI, m.at(classes::WINDOW_GUI) as u64)
+            .u8(GuiWindow::OPEN, u8::from(shown))
     }
 
     #[test]
@@ -336,7 +340,7 @@ mod tests {
         assert_eq!(m.ptr(order.at() + STRIDE).unwrap(), c.at());
         assert_eq!(m.u32(order.at() + STRIDE + 8).unwrap(), 0.5f32.to_bits());
         let batch = frames.finish();
-        let visible = || [&a, &b, &c, &d].map(|w| m.u8(w.at() + window::OPEN).unwrap());
+        let visible = || [&a, &b, &c, &d].map(|w| m.u8(w.at() + GuiWindow::OPEN).unwrap());
         assert_eq!(visible(), [0, 0, 1, 0]);
         let order_after = |camera| {
             repeat(m, &batch, &camera).unwrap();
@@ -344,7 +348,7 @@ mod tests {
         };
         assert_eq!(order_after(Camera::test(-2., 0.5)), [d.at(), a.at()]);
         assert_eq!(visible(), [1, 0, 0, 1]);
-        assert_eq!(m.ptr(a.at() + window::POSITION).unwrap(), Position { x: 944, y: 531 }.packed());
+        assert_eq!(m.ptr(a.at() + GuiWindow::POSITION).unwrap(), Position { x: 944, y: 531 }.packed());
         assert_eq!(order_after(Camera::test(-2., 0.1)), [a.at(), d.at()]);
         assert!(order_after(Camera::test(-2., 1.1)).is_empty());
         assert_eq!(visible(), [0, 0, 0, 0]);

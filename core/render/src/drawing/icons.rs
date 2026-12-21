@@ -16,9 +16,10 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     memory::Memory,
     mid_hook::MidContext,
-    objects::{gui::window, CameraViews, InGameIdler},
+    objects::{CameraViews, GuiWindow, InGameIdler},
     points::Point,
 };
+
 #[cfg(feature = "dev")]
 use projection::Position;
 use projection::{Anchor, Camera, Size};
@@ -56,7 +57,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x132e3b6,"0f 28 f0 44 0f 2f c0 0f 87 58 03 00 00 f3 0f 10 bc 24 00 01 00 00 0f 2f c7 0f 87 46 03 00 00","test the marker's inclusive depth interval").uses(&[FAR]),
         Point::keep(0x132e541,"48 8d 94 24 b8 00 00 00 4c 8b 70 08 49 8b ce 49 8b 06 ff 90 58 01 00 00","map icon holder window and measured size"),
         Point::keep(0x132e559,"48 8d 94 24 b8 00 00 00 49 8b ce 8b 38 49 8b 06 ff 90 58 01 00 00","capture the map icon width"),
-        Point::keep(0x132e57b,"66 0f 6e cf 0f 5b c9 8b 58 04 49 8b 06 66 0f 6e c3 4c 8b 40 30","capture the map icon height and position method").uses(&[window::SET_POSITION]),
+        Point::keep(0x132e57b,"66 0f 6e cf 0f 5b c9 8b 58 04 49 8b 06 66 0f 6e c3 4c 8b 40 30","capture the map icon height and position method").uses(&[GuiWindow::SET_POSITION]),
         Point::keep(0x132e590,"0f 5b c0 f3 41 0f 59 c9 f3 41 0f 59 c1 f3 0f 5c d0 f3 0f 10 84 24 c0 00 00 00 f3 0f 5c c1 f3 0f 2c c0 89 84 24 b8 00 00 00 f3 0f 2c c2 89 84 24 bc 00 00 00","truncate the projected point minus half the measured size"),
         Point::keep(0x132e5c4,"48 8b 94 24 b8 00 00 00 41 ff d0 49 8b 46 30","put the map icon at its native position"),
         Point::keep(0x132e5d3,"49 8d 4e 30 48 8d 54 24 20 ff 90 98 00 00 00","read back the icon's placed position").uses(&[POSITION_OUT]),
@@ -74,10 +75,10 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x10a71e1,"c1 e9 05 f6 c1 01 0f 84 3f 02 00 00","previous marker visibility gates the trade branch icon"),
         Point::keep(0x10a72b5,"48 8d 87 48 06 00 00 4d 8b c5 48 89 44 24 28 4d 8d 8e c8 00 00 00 49 8d 8e c0 00 00 00 4c 89 64 24 20 49 8b d6 e8 e1 05 29 00","trade route point, holder and chosen view"),
         Point::keep(0x1337984,"b9 02 00 00 00 e8 72 69 ff ff","trade branch icon kind").uses(&[ROUTE]),
-        Point::keep(0x132e6f9,"41 80 be f5 00 00 00 00 75 09 49 8b 06 49 8b ce ff 50 40","show an accepted map icon").uses(&[window::OPEN]),
+        Point::keep(0x132e6f9,"41 80 be f5 00 00 00 00 75 09 49 8b 06 49 8b ce ff 50 40","show an accepted map icon").uses(&[GuiWindow::OPEN]),
         Point::keep(0x132e710,"49 8b 06 49 8b ce ff 50 48","hide an offscreen icon"),
         Point::mid_hook(0x132e118,"48 89 5c 24 40","retire the icon binding before pooling or killing its window",&RETIRED),
-        Point::keep(0x132e11d,"80 bb f4 00 00 00 00","a retired map icon's dead flag").uses(&[window::DEAD]),
+        Point::keep(0x132e11d,"80 bb f4 00 00 00 00","a retired map icon's dead flag").uses(&[GuiWindow::DEAD]),
     ]);
     points
 }

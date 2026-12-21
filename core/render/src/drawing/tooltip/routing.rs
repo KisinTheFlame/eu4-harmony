@@ -13,13 +13,11 @@ use eu4_harmony_core_base::Result;
 use eu4_harmony_core_native::{
     game_string,
     memory::Memory,
-    objects::{
-        campaign::Tag,
-        gui::{button, classes, element},
-    },
+    objects::{campaign::Tag, gui::classes, GuiButton, GuiElement},
     points::{GameFunction, Point},
     speed_up,
 };
+
 use std::cell::Cell;
 
 #[cfg(test)]
@@ -125,11 +123,11 @@ pub fn read_element_shortcut_key(m: &Memory, hit: DisplayedObjectId) -> Result<V
     }
     let addr = hit.addr();
     if mounts_button_shortcut_method(m, hit)? {
-        let dynamic_key = m.i32(addr + button::KEY)?;
-        let dynamic_mod = m.i32(addr + button::KEY + button::MODIFIER)?;
+        let dynamic_key = m.i32(addr + GuiButton::KEY)?;
+        let dynamic_mod = m.i32(addr + GuiButton::KEY + GuiButton::MODIFIER)?;
         if dynamic_key != 0 && dynamic_mod != -1 {
             if m.base != 0 && m.u8(m.at(FORMAT_KEY_MODIFIERS)).unwrap_or(0) != 0 {
-                let (_, formatted) = game_string::written(m, |out| FORMAT_KEY_MODIFIERS.call(m, [out, addr + button::KEY]))?;
+                let (_, formatted) = game_string::written(m, |out| FORMAT_KEY_MODIFIERS.call(m, [out, addr + GuiButton::KEY]))?;
                 if !formatted.is_empty() && formatted.len() <= SHORTCUT_TEXT_LIMIT {
                     return Ok(formatted);
                 }
@@ -139,9 +137,9 @@ pub fn read_element_shortcut_key(m: &Memory, hit: DisplayedObjectId) -> Result<V
                 }
             }
         }
-        let definition = m.ptr(addr + button::DEFINITION)?;
-        if definition != 0 && m.u64(definition + button::SHORTCUT + game_string::SIZE)? <= SHORTCUT_TEXT_LIMIT as u64 {
-            return game_string::read(m, definition + button::SHORTCUT);
+        let definition = m.ptr(addr + GuiButton::DEFINITION)?;
+        if definition != 0 && m.u64(definition + GuiButton::SHORTCUT + game_string::SIZE)? <= SHORTCUT_TEXT_LIMIT as u64 {
+            return game_string::read(m, definition + GuiButton::SHORTCUT);
         }
     }
     Ok(Vec::new())
@@ -289,7 +287,7 @@ fn player_hover(m: &Memory, out: usize, hit: DisplayedObjectId) -> Result<bool> 
     } else {
         // 0xb7f54d has already checked the element's scripted flag. Unlike
         // the window provider, this provider looks up the name alone.
-        let ptr = m.call(m.vslot(hit.addr(), element::NAME)?, &[hit.addr()])?;
+        let ptr = m.call(m.vslot(hit.addr(), GuiElement::NAME)?, &[hit.addr()])?;
         if ptr == 0 || m.u64(ptr + game_string::SIZE)? > MAX_CONTENT_KEY_BYTES as u64 {
             return Ok(false);
         }

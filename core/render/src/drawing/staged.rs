@@ -434,6 +434,7 @@ impl PresentationSubs for LiveSubs<'_> {
         if !FRAMES.valid(frame) {
             return true;
         }
+        let Some(idler) = super::InGameIdler::from_addr(idler) else { return true };
         let slides_moved = match slides::advance_l1(self.m, idler) {
             Ok(moved) => moved,
             Err(e) => {

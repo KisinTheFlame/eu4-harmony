@@ -5,17 +5,18 @@ use super::scripted;
 use super::scripted::UPDATE_SCRIPTED_WINDOW;
 use super::{on_gui_thread, staged, uses_ordered_inputs, HostWindowId, IdlerId, PublicationLease, PublicationRoot, Tag, TOP, TOP_WINDOW};
 use eu4_harmony_core_base::Result;
-use eu4_harmony_core_native::objects::camera::functions::LOOK_AT_PROVINCE;
-use eu4_harmony_core_native::objects::campaign::functions::QUEUE_POPUP;
 use eu4_harmony_core_native::{
     game_heap, game_string, hooked_memory,
     memory::Memory,
     objects::{
-        gui::{button, element, functions, window, window_gui},
-        InGameIdler, Map, Province, RouteOptions,
+        camera::functions::LOOK_AT_PROVINCE,
+        campaign::functions::QUEUE_POPUP,
+        gui::{functions, window_gui},
+        GuiButton, GuiElement, GuiWindow, InGameIdler, Map, Province, RouteOptions,
     },
     points::{GameFunction, Point},
 };
+
 use eu4_harmony_core_world::{
     domain::{EnvoySlotTarget, LegitimacyKind, ProvinceId, PublishedTopbar},
     envoys::EnvoyCount,
@@ -48,8 +49,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(0x1436d7f, "66 c7 85 b0 00 00 00 2d 2d c7 85 b2 00 00 00 2d 00 00 00 66 c7 85 b6 00 00 00 00 00 41 b9 ff ff ff ff 4c 8b 85 b0 00 00 00 48 8b d6 49 8b 8e 58 06 00 00 e8 99 4f 06 00", "player scope for scripted top bar controls").uses(&[TOP_WINDOW]),
         Point::replace_hook(0x1437a20, "48 89 4c 24 08 56 57 48 83 ec 58", "cycle the published envoy pool", &CYCLE),
         Point::keep(0x1437a2b, "48 8b 81 48 06 00 00", "top bar map manager").uses(&[IDLER]),
-        Point::keep(0x1437a38, "4c 8b 80 f0 12 00 00 41 80 b8 f5 00 00 00 00", "menu blocks envoy clicks").uses(&[InGameIdler::MENU, window::OPEN]),
-        Point::keep(0x1437a93, "ff 90 a0 00 00 00", "envoy button name").uses(&[element::NAME]),
+        Point::keep(0x1437a38, "4c 8b 80 f0 12 00 00 41 80 b8 f5 00 00 00 00", "menu blocks envoy clicks").uses(&[InGameIdler::MENU, GuiWindow::OPEN]),
+        Point::keep(0x1437a93, "ff 90 a0 00 00 00", "envoy button name").uses(&[GuiElement::NAME]),
         Point::keep(
             0x1437c5a,
             "e8 c1 81 3d ff 48 8b 87 48 06 00 00 48 8b 88 30 03 00 00 8b 43 20 48 8b 91 60 03 00 00 89 42 28",
@@ -58,7 +59,7 @@ pub(super) fn points() -> Vec<Point> {
         .uses(&[IDLER, InGameIdler::APPLICATION, Province::ID, LOCATION, LAST_PROVINCE]),
         Point::keep(0x1436fe2, "48 89 ae b8 06 00 00", "age icon button").uses(&[AGE_ICON]),
         Point::keep(0x143592b, "48 89 75 a0 66 c7 45 a8 01 00", "player shield tag and flag options"),
-        Point::keep(0x1435938, "4c 8b 81 18 02 00 00 48 8d 55 a0 48 8b c8 41 ff d0", "set player shield country").uses(&[button::SET_COUNTRY]),
+        Point::keep(0x1435938, "4c 8b 81 18 02 00 00 48 8d 55 a0 48 8b c8 41 ff d0", "set player shield country").uses(&[GuiButton::SET_COUNTRY]),
         Point::keep(0x14359a3, "48 8b 07 48 8b cf ff 50 10 48 8b 03 33 d2 48 8b cb ff 90 70 01 00 00", "retire the generic shield right click")
             .uses(&[scripted::SIGNAL_UNSUBSCRIBE_SLOT, scripted::CTRL_ALLOW_RIGHT_CLICK_SLOT]),
         Point::keep(0x1433c42, "ff 90 b0 02 00 00", "replace an age icon sprite").uses(&[SPRITE]),
@@ -258,10 +259,10 @@ fn destination(targets: &[EnvoySlotTarget], cursor: &mut usize, capital: Option<
 
 fn cycle(m: &Memory, idler: usize, top: usize, button: usize) -> Result<()> {
     let menu = m.ptr(idler + InGameIdler::MENU)?;
-    if button == 0 || (menu != 0 && m.u8(menu + window::OPEN)? != 0) {
+    if button == 0 || (menu != 0 && m.u8(menu + GuiWindow::OPEN)? != 0) {
         return Ok(());
     }
-    let name = m.call(m.vslot(button, element::NAME)?, &[button])?;
+    let name = m.call(m.vslot(button, GuiElement::NAME)?, &[button])?;
     let bytes = game_string::read_truncated(m, name, 32)?;
     let Some(index) = ENVOYS.iter().position(|(icon, _)| icon.to_bytes() == bytes) else { return Ok(()) };
     let target = super::with_interface_session(
@@ -350,7 +351,7 @@ impl Pass<'_> {
         if object == 0 {
             return Ok(0);
         }
-        if matches!(slot, element::SHOW | element::HIDE | element::FRAME | SPRITE | button::SET_COUNTRY) {
+        if matches!(slot, GuiElement::SHOW | GuiElement::HIDE | GuiElement::FRAME | SPRITE | GuiButton::SET_COUNTRY) {
             self.changed.set(true);
         }
         self.m.call(self.m.vslot(object, slot)?, args)
@@ -364,7 +365,7 @@ impl Pass<'_> {
         if window == 0 || values.texts.get(name).is_some_and(|old| old == bytes) {
             return Ok(());
         }
-        let field = self.find(window, window::FIND_TEXT, name)?;
+        let field = self.find(window, GuiWindow::FIND_TEXT, name)?;
         if field != 0 {
             self.check()?;
             with_string(self.m, bytes, |at| {
@@ -378,15 +379,15 @@ impl Pass<'_> {
     }
 
     fn visible(&self, object: usize, show: bool) -> Result<()> {
-        self.call(object, if show { element::SHOW } else { element::HIDE }, &[object])?;
+        self.call(object, if show { GuiElement::SHOW } else { GuiElement::HIDE }, &[object])?;
         Ok(())
     }
 
     fn child(&self, name: &[u8], show: Option<bool>) -> Result<usize> {
         self.check()?;
-        let child = with_string(self.m, name, |at| self.call(self.main, window::FIND_WINDOW, &[self.main, at, 1]))?;
+        let child = with_string(self.m, name, |at| self.call(self.main, GuiWindow::FIND_WINDOW, &[self.main, at, 1]))?;
         if let Some(show) = show.filter(|_| child != 0) {
-            let gui = child + window::GUI;
+            let gui = child + GuiWindow::GUI;
             self.call(gui, if show { window_gui::SHOW } else { window_gui::HIDE }, &[gui])?;
         }
         Ok(child)
@@ -419,17 +420,17 @@ impl Pass<'_> {
             }
             if swap {
                 for child in [desire, projection] {
-                    self.sprite(child, window::FIND_ICON, c"topbar_liberty_overlay", "GFX_topbar_liberty_overlay", golden)?;
+                    self.sprite(child, GuiWindow::FIND_ICON, c"topbar_liberty_overlay", "GFX_topbar_liberty_overlay", golden)?;
                 }
             }
             v.subject = Some(subject);
         }
         if swap {
             for (slot, name, base) in [
-                (window::FIND_ICON, c"button_base", "GFX_age_frame_addon"),
-                (window::FIND_BUTTON, c"current_age_button", "GFX_age_button"),
-                (window::FIND_ICON, c"topbar_upper_left_bg", "GFX_topbar_bg"),
-                (window::FIND_ICON, c"topbar_upper_left_bg2", "GFX_topbar_portrait_value_bg"),
+                (GuiWindow::FIND_ICON, c"button_base", "GFX_age_frame_addon"),
+                (GuiWindow::FIND_BUTTON, c"current_age_button", "GFX_age_button"),
+                (GuiWindow::FIND_ICON, c"topbar_upper_left_bg", "GFX_topbar_bg"),
+                (GuiWindow::FIND_ICON, c"topbar_upper_left_bg2", "GFX_topbar_portrait_value_bg"),
             ] {
                 self.sprite(self.main, slot, name, base, golden)?;
             }
@@ -443,7 +444,7 @@ impl Pass<'_> {
         if v.age != Some(frame) {
             self.check()?;
             let age = self.m.ptr(self.top + AGE_ICON)?;
-            self.call(age, element::FRAME, &[age, frame as usize])?;
+            self.call(age, GuiElement::FRAME, &[age, frame as usize])?;
             v.age = Some(frame);
         }
         Ok(())
@@ -485,12 +486,12 @@ impl Pass<'_> {
         let main = self.main;
         self.text(v, main, c"PlayerNationText", b.player_nation_text.as_bytes())?;
         if v.glow != Some(b.player_shield_glow) {
-            self.visible(self.find(main, window::FIND_ICON, c"player_shield_glow")?, b.player_shield_glow)?;
+            self.visible(self.find(main, GuiWindow::FIND_ICON, c"player_shield_glow")?, b.player_shield_glow)?;
             v.glow = Some(b.player_shield_glow);
         }
         if v.gold != Some(b.net_balance_negative) {
-            let icon = self.find(main, window::FIND_ICON, c"icon_gold")?;
-            self.call(icon, element::FRAME, &[icon, 1 + usize::from(b.net_balance_negative)])?;
+            let icon = self.find(main, GuiWindow::FIND_ICON, c"icon_gold")?;
+            self.call(icon, GuiElement::FRAME, &[icon, 1 + usize::from(b.net_balance_negative)])?;
             v.gold = Some(b.net_balance_negative);
         }
         self.text(v, main, c"text_gold", treasury(b.treasury_milli).as_bytes())?;
@@ -498,14 +499,14 @@ impl Pass<'_> {
         self.text(v, main, c"text_sailors", personnel(b.sailors).as_bytes())?;
         self.text(v, main, c"text_corruption", corruption(b.corruption_milli).to_string().as_bytes())?;
         self.text(v, main, c"text_stability", &signed(b.stability, true))?;
-        self.delta(STABILITY, b.stability, window::FIND_ICON, c"icon_stability")?;
+        self.delta(STABILITY, b.stability, GuiWindow::FIND_ICON, c"icon_stability")?;
         self.text(v, main, c"text_prestige", &signed(b.prestige_milli / 1000, false))?;
         self.age_and_subject(v, b)?;
         for (kind, icon, text) in LEGITIMACY {
             let show = b.legitimacy_kind == Some(kind);
             if v.legitimacy != Some(b.legitimacy_kind) {
-                self.visible(self.find(main, window::FIND_ICON, icon)?, show)?;
-                self.visible(self.find(main, window::FIND_TEXT, text)?, show)?;
+                self.visible(self.find(main, GuiWindow::FIND_ICON, icon)?, show)?;
+                self.visible(self.find(main, GuiWindow::FIND_TEXT, text)?, show)?;
             }
             if show {
                 self.text(v, main, text, &legitimacy(b.legitimacy_equivalent_milli))?;
@@ -515,7 +516,7 @@ impl Pass<'_> {
         for (i, pool) in [b.colonists, b.merchants, b.missionaries, b.diplomats].into_iter().enumerate() {
             let (icon, text) = ENVOYS[i];
             self.text(v, main, text, &envoy(pool))?;
-            self.delta(FREE[i], pool.free as i32, window::FIND_BUTTON, icon)?;
+            self.delta(FREE[i], pool.free as i32, GuiWindow::FIND_BUTTON, icon)?;
         }
         for (name, n, cap) in
             [(c"text_ADM", b.adm_power, b.adm_power_cap), (c"text_DIP", b.dip_power, b.dip_power_cap), (c"text_MIL", b.mil_power, b.mil_power_cap)]
@@ -567,10 +568,10 @@ impl Pass<'_> {
         let mut applied: Result<bool> = Ok(false);
         let current = staged::interact(self.m, &frame, |_| {
             applied = (|| {
-                let shield = self.find(self.main, window::FIND_BUTTON, c"player_shield")?;
+                let shield = self.find(self.main, GuiWindow::FIND_BUTTON, c"player_shield")?;
                 if shield != 0 {
                     let argument = [tag.0, 1];
-                    self.call(shield, button::SET_COUNTRY, &[shield, argument.as_ptr() as usize])?;
+                    self.call(shield, GuiButton::SET_COUNTRY, &[shield, argument.as_ptr() as usize])?;
                     self.detach_diplomacy(shield)?;
                     self.call(shield, scripted::CTRL_SCRIPT_CLEAR_HIDE_SLOT, &[shield])?;
                     self.visible(shield, true)?;
@@ -724,7 +725,7 @@ mod tests {
         register_checked(&crate::drawing::tests::declared());
         let image = Image::new();
         image.function(functions::TEXT_SET.rva(), set as *const ());
-        let window = Object::new(16).points_to(0, Object::new(0xa0).u64(window::FIND_TEXT, find as *const () as u64));
+        let window = Object::new(16).points_to(0, Object::new(0xa0).u64(GuiWindow::FIND_TEXT, find as *const () as u64));
         let m = image.memory();
         let valid = Cell::new(true);
         let pass = Pass { m, idler: 0, top: 0, main: window.at(), valid: &|| valid.get(), changed: Cell::new(false) };
@@ -784,12 +785,12 @@ mod tests {
             .function(QUEUE_POPUP.rva(), queue as *const ());
         let m = image.memory();
         let methods = Object::new(0xd0)
-            .u64(window::FIND_ICON, find as *const () as u64)
-            .u64(window::FIND_BUTTON, find as *const () as u64)
-            .u64(window::FIND_TEXT, find as *const () as u64)
-            .u64(element::FRAME, frame as *const () as u64)
-            .u64(element::SHOW, show as *const () as u64)
-            .u64(element::HIDE, hide as *const () as u64);
+            .u64(GuiWindow::FIND_ICON, find as *const () as u64)
+            .u64(GuiWindow::FIND_BUTTON, find as *const () as u64)
+            .u64(GuiWindow::FIND_TEXT, find as *const () as u64)
+            .u64(GuiElement::FRAME, frame as *const () as u64)
+            .u64(GuiElement::SHOW, show as *const () as u64)
+            .u64(GuiElement::HIDE, hide as *const () as u64);
         let main = Object::new(32).u64(0, methods.at() as u64);
         let speed = Object::new(32).u64(0, methods.at() as u64);
         let top = Object::new(0x700).i32(STABILITY, -1);
@@ -859,7 +860,7 @@ mod tests {
         let map =
             Object::new(Map::PROVINCES + 24).u64(Map::PROVINCES, provinces.at() as u64).u64(Map::PROVINCES + 8, (provinces.at() + 3 * Province::SIZE) as u64);
         image.u64(globals::MAP, map.at() as u64).function(LOOK_AT_PROVINCE.rva(), pan as *const ());
-        let button = Object::new(40).string(8, "icon_merchant").points_to(0, Object::new(0xa8).u64(element::NAME, name as *const () as u64));
+        let button = Object::new(40).string(8, "icon_merchant").points_to(0, Object::new(0xa8).u64(GuiElement::NAME, name as *const () as u64));
         let click = || cycle(m, idler.at(), top.at(), button.at()).unwrap();
         click();
         assert_eq!(m.ptr(idler.at()), Ok(0));
@@ -873,10 +874,10 @@ mod tests {
         })
         .unwrap();
         let menu = m.ptr(idler.at() + InGameIdler::MENU).unwrap();
-        m.write(menu + window::OPEN, &[1]).unwrap();
+        m.write(menu + GuiWindow::OPEN, &[1]).unwrap();
         click();
         assert_eq!(m.ptr(idler.at()), Ok(0));
-        m.write(menu + window::OPEN, &[0]).unwrap();
+        m.write(menu + GuiWindow::OPEN, &[0]).unwrap();
         let location = m.ptr(m.ptr(idler.at() + InGameIdler::APPLICATION).unwrap() + LOCATION).unwrap();
         for expected in [2, 1, 2] {
             click();

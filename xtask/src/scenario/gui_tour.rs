@@ -9,7 +9,7 @@ use super::{
     days_between,
     logs::Mark,
     visual::{read_table, screenshot, Frame},
-    Build, Game, Parameter, Parameters, Played, Scenario, Stop,
+    Build, Game, Parameter, Parameters, Played, Stop, TypedScenario,
 };
 use eu4_harmony_logging::CORE;
 use eu4_harmony_remote::{
@@ -120,7 +120,20 @@ fn england(game: &mut Game) -> Played<f64> {
     }
 }
 
-#[derive(Serialize)]
+use std::collections::BTreeMap;
+#[derive(Serialize, Deserialize)]
+struct Pixels {
+    reference: usize,
+    held: usize,
+}
+#[derive(Serialize, Deserialize)]
+struct Run {
+    date: Date,
+    owner: u32,
+    expenses: Expenses,
+    commands: usize,
+}
+#[derive(PartialEq, Serialize, Deserialize)]
 struct Expenses {
     economy_open: f64,
     missions_tab: f64,
@@ -185,7 +198,33 @@ fn capture(game: &mut Game, click: Option<Click>, path: &Path) -> Played<()> {
     fs::write(path, shot.image.bytes).map_err(io)
 }
 
-impl Scenario for GuiTour {
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Record {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    main: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simulation: Option<Run>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<Date>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<Date>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    save_bytes: Option<u64>,
+    frames: Vec<Submission>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    camera: Vec<camera_tour::Submission>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    differences: BTreeMap<String, BTreeMap<String, f64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    preview_pixels: BTreeMap<String, Pixels>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    check_pixels: BTreeMap<String, Pixels>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    closed: BTreeMap<String, Closure>,
+}
+
+impl TypedScenario for GuiTour {
+    type Record = Record;
     fn name(&self) -> &'static str {
         "gui-tour"
     }
@@ -214,7 +253,7 @@ impl Scenario for GuiTour {
         }]
     }
 
-    fn play(&self, game: &mut Game, parameters: &Parameters, record: &mut Value) -> Played<()> {
+    fn play_record(&self, game: &mut Game, parameters: &Parameters, record: &mut Record) -> Played<()> {
         if parameters.flag("handoff")? {
             return handoff(game, record);
         }
@@ -261,7 +300,11 @@ impl Scenario for GuiTour {
             log.commands.drain(..prefix);
             let orders = french_commands(&log)?;
             let commands = trace::stream(&log, 1)?;
-            record[mode.name()] = json!({"date":now,"owner":log.owner,"expenses":expenses,"commands":commands.len()});
+            let slot = match mode {
+                Mode::Main => &mut record.main,
+                Mode::Simulation => &mut record.simulation,
+            };
+            *slot = Some(Run { date: now, owner: log.owner, expenses, commands: commands.len() });
             visit(game, SHIELD)?;
             capture(game, Some(ECONOMY), &path.join("reopened.png"))?;
             check_taxes(game, true)?;
@@ -275,11 +318,15 @@ impl Scenario for GuiTour {
             match mode {
                 Mode::Main => native = orders,
                 Mode::Simulation => {
-                    game.check(record["main"]["expenses"] == record["simulation"]["expenses"], "English expense amounts differ")?;
+                    game.check(
+                        record.main.as_ref().zip(record.simulation.as_ref()).is_some_and(|(a, b)| a.expenses == b.expenses),
+                        "English expense amounts differ",
+                    )?;
                     command_log::compare(&native, &orders)?;
                     let frames: Vec<Submission> = read_table(&held.join("frames.tsv"))?;
-                    record["frames"] = json!(frames);
-                    verify_stops(&frames, ROUTE).map_err(Stop::Failed)?;
+                    record.frames = frames;
+                    let frames = &record.frames;
+                    verify_stops(frames, ROUTE).map_err(Stop::Failed)?;
                     verify_hold(&events, "batch", frames[0].batch, frames.len(), 9).map_err(Stop::Failed)?;
                     compare(&reference, &held, record)?;
                 }
@@ -288,20 +335,21 @@ impl Scenario for GuiTour {
         Ok(())
     }
 
-    fn report(&self, record: &Value) -> Vec<String> {
-        let Some(rows) = record["frames"].as_array() else { return vec![] };
-        rows.iter()
+    fn report_record(&self, record: &Record) -> Vec<String> {
+        record
+            .frames
+            .iter()
             .map(|row| {
                 format!(
                     "- Stop {} on publication {}, batch {}, frame {}. Input {} handled at {} us, captured at {} us.",
-                    row["index"], row["sequence"], row["batch"], row["submitted"], row["input"], row["handled_us"], row["captured_us"]
+                    row.index, row.sequence, row.batch, row.submitted, row.input, row.handled_us, row.captured_us
                 )
             })
             .collect()
     }
 }
 
-fn handoff(game: &mut Game, record: &mut Value) -> Played<()> {
+fn handoff(game: &mut Game, record: &mut Record) -> Played<()> {
     let user = game.user()?;
     let mark = Mark::of(&user);
     let settings = options(Mode::Simulation, DURING_SAVE) + "gui-during-save = true\n" + &camera_tour::after_save_settings();
@@ -350,8 +398,12 @@ fn handoff(game: &mut Game, record: &mut Value) -> Played<()> {
     fs::rename(gui, out.join("save")).map_err(io)?;
     fs::rename(camera, out.join("camera")).map_err(io)?;
     let frames: Vec<Submission> = read_table(&out.join("save/frames.tsv"))?;
-    *record = json!({"frames":frames, "date":date, "after":after, "save_bytes":saved});
-    let crossing = camera_tour::after_save(&out.join("camera"), &mut record["camera"])?;
+    record.frames = frames;
+    record.date = Some(date);
+    record.after = Some(after);
+    record.save_bytes = Some(saved);
+    let frames = &record.frames;
+    let crossing = camera_tour::after_save(&out.join("camera"), &mut record.camera)?;
     let log = Mode::Simulation.read(&mark.since(&user.core_log()))?;
     let french: Vec<_> = log.commands.iter().filter(|c| c.kind == TAX && c.text.contains("\"FRA\"")).collect();
     game.check(
@@ -360,7 +412,7 @@ fn handoff(game: &mut Game, record: &mut Value) -> Played<()> {
     )?;
     let messages = mark.messages(&user.core_log(), CORE);
     PublicationTrace::parse(&messages).audit(Mode::Simulation, &messages, 1).map_err(Stop::Failed)?;
-    verify_handoff(&frames, &crossing, &events).map_err(Stop::Failed)
+    verify_handoff(frames, &crossing, &events).map_err(Stop::Failed)
 }
 
 fn verify_hold(events: &[String], kind: &str, id: u64, count: usize, min: usize) -> Result<usize, String> {
@@ -494,7 +546,7 @@ const CHECK: Region = region("war tax check mark", 60, 659, 85, 680);
 const BODY: Region = region("panel", 12, 305, 538, 700);
 const TABS: Region = region("tabs", 282, 176, 527, 214);
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Closure {
     map_difference: f64,
     panel_difference: f64,
@@ -520,7 +572,7 @@ impl Closure {
     }
 }
 
-fn compare(reference: &Path, held: &Path, record: &mut Value) -> Played<()> {
+fn compare(reference: &Path, held: &Path, record: &mut Record) -> Played<()> {
     let mut failures = vec![];
     let economy = [ECONOMY_FIELDS, ECONOMY_BUTTONS, &[region("qa custom gui", 552, 220, 668, 256)]].concat();
     for (name, fields) in [
@@ -544,7 +596,7 @@ fn compare(reference: &Path, held: &Path, record: &mut Value) -> Played<()> {
         // field separately, clear of tab tooltips and animated controls.
         for field in fields {
             let diff = field.difference(&expected, &actual);
-            record["differences"][name][field.name] = json!(diff);
+            record.differences.entry(name.into()).or_default().insert(field.name.into(), diff);
             if diff > 0.035 {
                 failures.push(format!("{name} {} differs by {diff:.3}", field.name));
             }
@@ -552,7 +604,7 @@ fn compare(reference: &Path, held: &Path, record: &mut Value) -> Played<()> {
         if matches!(name, "3" | "4") {
             let native = PREVIEW_CHECK.green(&expected);
             let shown = PREVIEW_CHECK.green(&actual);
-            record["preview_pixels"][name] = json!({"reference":native,"held":shown});
+            record.preview_pixels.insert(name.into(), Pixels { reference: native, held: shown });
             // The live game selects the mission preview branch immediately,
             // whereas the held batch cannot execute click_custom_button until
             // the simulation resumes.
@@ -563,7 +615,7 @@ fn compare(reference: &Path, held: &Path, record: &mut Value) -> Played<()> {
         if matches!(name, "5" | "6" | "reopened") {
             let native = CHECK.green(&expected);
             let shown = CHECK.green(&actual);
-            record["check_pixels"][name] = json!({"reference":native,"held":shown});
+            record.check_pixels.insert(name.into(), Pixels { reference: native, held: shown });
             // The live game raises taxes immediately. The other game
             // cannot execute this command until the simulation resumes.
             if (native >= 60) != (name != "5") || (shown >= 60) != (name == "reopened") {
@@ -577,10 +629,10 @@ fn compare(reference: &Path, held: &Path, record: &mut Value) -> Played<()> {
         let start = screenshot(&dir.join("0.png"))?;
         let end = screenshot(&dir.join("7.png"))?;
         let closure = Closure::measure(&start, &screenshot(&dir.join("6.png"))?, &end);
-        record["closed"][name] = json!(closure);
         if !closure.closed() {
-            failures.push(format!("{name}: the map did not return after closing ({})", record["closed"][name]));
+            failures.push(format!("{name}: the map did not return after closing ({})", json!(closure)));
         }
+        record.closed.insert(name.into(), closure);
         let mut previous = start;
         for index in 1..=5 {
             let panel = screenshot(&dir.join(format!("{index}.png")))?;

@@ -842,7 +842,7 @@ impl MovementBatch {
 
 fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand, tracked: &mut TrackedBusTicket, batch: &mut MovementBatch) -> Option<CommandResult> {
     use commands::NativeCommand;
-    let session = GameSession::from_addr(game::command_session(m, ctx).ok()?)?;
+    let session = game::command_session(m, ctx).ok()?;
     let player = ctx.player.seen_as();
     let valid = |actor: Tag| actor == player && actor.normal();
     let mut cancellation = None;
