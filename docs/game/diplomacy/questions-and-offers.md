@@ -21,8 +21,11 @@ without accessing the window. The button builder evaluated the trigger
 at `0x10bb5c3`. Neither the sender nor the command check repeats it.
 Ordered answers validate the actor, pending ID, window-bound event number,
 inclusive deadline and original option index. Bound clicks, automatic
-answers, remote answers and ordered answers share a claim by world,
-actor and pending ID. A failed post releases the claim. An ordered
+answers, remote answers and ordered answers share a claim by world and
+pending ID (`QuestionId` in the list at world +0x1ea0). The actor is
+checked separately. Changing the country in view cannot let the automatic
+sender at `0x10bc580` claim a second answer while the first awaits
+execution. A failed post releases the claim. An ordered
 answer also releases it on rejection, discard or revocation. Execution
 and successful native sends leave it to pending removal at `0x6f29d3`
 or a world reset. The removal observer also runs when the drawing
@@ -57,45 +60,66 @@ window `+0x128`. At `0x10bb81f` and `0x10bb826` the window passes its list
 at `+0x208` and the button slot at `[rbp+0x118]` to `0xdf120`. The button that moves the camera has a separate listener at
 `+0x308`.
 
-[Player actions](../../../core/render/src/drawing/actions.rs) use the same
-native senders for questions and [decisions](../scripts/triggers.md)
-whether the ordinary listener receives a click or the display takes it
-while simulation runs. In the latter case the [queue](../../../core/render/src/drawing/actions/queue.rs)
-holds the original binding number and choice until the next exclusive
-interface pass. It replays accepted clicks and navigation in input order
-after deferred calls and before the remaining native input. The window
-and its scope stay with the game. A sender can post to the incoming queue
-during a day, after the local handler has already transferred its commands.
-The resulting order then waits for a later [session batch](../scripts/commands.md#local-command-order-across-days).
-Posting alone does not establish that the command ran.
+The [binding](../../../core/render/src/drawing/actions/event.rs) pairs the
+button with its original option number, pending question number, event
+number, actor and scope seed at insertion. Rebuilding the controls, destroying the
+window (`0x10ba030`) or leaving the world revokes the binding. In the
+native path the listener at `0x10bc220` jumps to `0x10bc2d0` at `0x10bc2b9`
+and uses the window's scope. A bound single-player click joins the same
+[ordered inputs](../scripts/commands.md#local-command-order-across-days)
+as decisions and unit moves. No window or scope pointer crosses threads.
 
-For a single-player question [the binding](../../../core/render/src/drawing/actions/event.rs)
-pairs each actual answer button with the original option number at list
-insertion. It matches the window's pending ID and event definition in the
-world. Replay checks the binding, player, open byte, pending ID and event
-definition again. Rebuilding the controls, destroying the window (`0x10ba030`),
-or leaving the world revokes that binding. At `0x10bc220` a bound click
-uses the saved number directly instead of walking the list and parsing a
-button name. The original listener
-jumps to `0x10bc2d0` at `0x10bc2b9`. This sender still copies the **window's own scope**,
-including its original random state. It can close the window before the
-command runs.
+Both scopes originate after the event's immediate effects. On the
+`0x6f4f40` and `0xe5bb30` paths, `0x756f00` saves a copy through the
+pointer at pending record `+0x18` and `0x10b9a50` embeds a copy of the
+same source at window `+0x50`. On reopening a save, `0x756cd0` starts
+from the pending scope. The copy constructor `0xcf6a0` installs the
+`0x1c38158` vtable at `0xcf6c6`. A window whose scope has a different
+vtable or an unreadable seed keeps native handling.
+
+Formatting the description (`0x10ba1a0` calling `0x6ee110`) and option
+text can advance the transient random cursors at `+0x3c` and `+0x40`.
+The base seed at `+0x38` survives. The answer constructor `0x6f2660`
+copies the scope to command `+0x68` through `0xcf6a0`. At `0xcf796`
+it loads the copied seed and writes it to both cursors. Their positions
+during formatting therefore cannot change the command's starting
+sequence. The instruction at `0x10bc0c0` belongs to the timeout
+diagnostic in `0x10bbeb0` and constructs part of a string stream.
+
+The simulation checks the actor, pending record, deadline, event number,
+signed base seed and option index. It constructs the command at `0x6f2660` with the pending
+record's scope. Running the option triggers again can change script state.
+The interface closes the original window on a posted receipt only if the
+window lifetime and question still match. Rebuilding options at `0x10ba1a0`
+expires the old button bindings while preserving the live window's identity.
+A new window at the same address receives a fresh lifetime. Refusal before
+posting leaves the window open.
+Execution and removal can follow in a later session batch.
 
 The deadline is inclusive. At `0x10bbffb` the popup update compares the
 pending record's signed day at `+0x20` with the world's day at `+0x1dd0`.
 Only a later day reaches the timeout path. This test precedes the read
 of the open byte. Even a closed window can therefore reach the automatic
 sender `0x10bc580` while the player's command awaits execution. A late
-answer leaves the question open and unclaimed for the game. For a bound
-window the automatic sender and the player claim the same pending ID,
-so only the first can send.
+answer leaves the question open and unclaimed for the game. The automatic sender and the player reserve the same `EventClaim`.
+Even when the window has closed and its binding is gone, the timeout
+reads its pending ID, checks retirement in the current world and claims
+the answer before sending. An existing claim or a retired ID prevents
+a second answer. The constructor resumes at its epilogue `0x10b9ffd`
+after pause registration. The destructor continues at `0x10ba0bb`
+after pause removal. Both resume instructions are checked at startup.
+
+A keyboard shortcut submits its bound action before consuming the key.
+A full queue leaves the original event node available for retry. A mouse
+release consumes the node first because the pressed picture has already
+changed.
 
 The command check `0x6f2da0` resolves only the event definition. The
 execution `0x6f2700` applies effects before calling `0x7570b0` at
 `0x6f29d3` to remove the pending ID. A bound answer claims the ID before
 posting, including for other open windows for that same question. Removal
-also retires the ID for answers made elsewhere. A click on an open window
-for a retired ID calls the native close method `0x10b9a20` without applying
+also retires the ID for answers made elsewhere. The interface dismisses an open window
+for a retired ID through the native close method `0x10b9a20` without applying
 the effect again. Automatic answers and remote control keep their original
 senders. Their removal becomes visible to bindings when the command runs.
 

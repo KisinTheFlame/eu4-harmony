@@ -58,6 +58,14 @@ The local handler transfers the current commands at `0x15801c0` **before** `0x14
 
 This order matters when a day posts orders that in turn produce replies. If the time step posts the next `daily_tick` in the same frame, the incoming queue already contains those orders. The next update takes the orders and the tick together. Replies generated while executing the orders therefore run **after** the tick. If an intervening frame processes the orders before another tick is due, the replies can run **before** that tick. The same seed alone does not guarantee the same day when comparing continuous play against a stop between days.
 
+Harmony defers both synchronous and handed-off session updates while
+the normal frame has ordered work. If the local handler already holds A,
+an ordered input posts B and a later native post waits as C, the handler
+receives A, B, C before the next transfer. A deferred time step can then
+append a daily tick. Simulation checks the actual incoming queue and,
+when paused, the local session's eligibility. Only an update that ran
+leaves a receipt for the next normal frame.
+
 ### Following a local command through the queue
 
 An ordered input can post several commands. Each tracked command has its
@@ -68,15 +76,53 @@ uses the saved pointer only to retire the association.
 1. **Original.** Before [raw admission](command-lifecycle.md) at
    `0x14ca2d0` the framework reads the intended handler at `session+0x58`.
    For a written command it verifies the round trip and leaves the check
-   to the batch. When the main thread owns the world, observers at the raw
-   post and the local handler entry can dispatch earlier ordered inputs
-   ahead of an untracked post, even if it bypasses the session post.
+   to the batch. Only the simulation thread executes `OrderedInputs`.
+   A live hover script waits for a matching publication. Output capacity
+   can also block dispatch. A change of target or binding lets simulation
+   run an obsolete script for its side effects without a publication.
+   Native replies during session execution belong to the current batch
+   and precede inputs admitted for the next batch. This also holds when
+   the main thread runs the session update synchronously. The native
+   time step waits for both queues and any in-flight prefix to drain.
 
-   `CLocalCommandHandler::Post` (`0x1580370`) returns immediately for a null
-   command. Otherwise it saves the original at `[rsp+0xbf8]` relative to the
-   completed frame. At `0x1580395` the framework matches `rcx` (handler) and
-   `rdx` (original) to the current admission. Each nested post has its own
-   frame, even when untracked. The framework puts the original in `rbx`,
+   `CLocalCommandHandler::Post` (`0x1580370`) returns void and takes sole
+   ownership of a non-null original. It saves that pointer at
+   `[rsp+0xbf8]` relative to the completed frame. At `0x1580395` the
+   framework matches `rcx` (handler) and `rdx` (original) to the current
+   admission. Before deferral, the offloaded single-player path intercepts
+   the [mission confirmation command](../military/army-orders.md) identified
+   by vtable `0x1d1c588` and the token written at `0xd5aa06`.
+   The original never enters the deferred queue or the session batch.
+   When earlier work blocks an untracked main-thread post,
+   a `DeferredNativePost` takes ownership before any command number or
+   handler frame is assigned. The hook returns through `0x1580c9b`.
+   This FIFO holds up to 256 original commands without tickets or event
+   slots. Only overflow or an unavailable executor causes immediate
+   destruction and a diagnostic.
+
+   The mailbox assigns a common monotonic `admission_order` under its
+   lock to every admitted input and deferred post. Input serials identify
+   duplicates and receipts. Simulation merges each prefix by admission order
+   with native posts preceding the next queued input. If `session+0x58`
+   still names the same local handler, simulation transfers the original
+   back to `0x1580370` for normal serialization and queue insertion.
+   A stale handler, viewer change or world teardown releases unconsumed
+   commands through their deleting destructor outside the mailbox lock.
+   A cleanup guard blocks new world owners and lifecycle transitions
+   until those destructors return.
+
+   Speed buttons and shortcuts submit `OrderedCommand::ChangeSpeed`.
+   The session executes `increase_game_speed={ }` (`0x28db`) and
+   `decrease_game_speed={ }` (`0x28dc`) in the same FIFO as other
+   commands. See [speed controls](../day/time.md#speed-controls-and-shortcuts).
+
+   Bound event answers and decisions enter this same FIFO as
+   `OrderedCommand::SelectEventOption` and `OrderedCommand::ExecuteDecision`.
+   The interface queue keeps only navigation. The simulation constructs
+   the command and tracks its actual session post on the input ticket.
+
+   Each admitted nested post has its own frame, even when untracked.
+   The framework puts the original in `rbx`,
    the handler in `r15` and zero in `esi`, resuming at `0x158039d` to store
    that zero at `[rsp+0xc08]`. Unless `command+0x4a` is set (one machine
    only), `0x15803cf` atomically increments the counter pointed to by

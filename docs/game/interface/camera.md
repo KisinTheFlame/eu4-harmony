@@ -29,6 +29,35 @@ Baseline 1.37.5. All addresses are RVAs. Found by reading eu4.exe on 2026-10-29;
 - **The game's own moves glide**: none of the moves above calls `0x109cd80`, so the camera reaches its goal over some frames through `0x109f6d0` (below).
 - **Zooming to a province with a panel open**, `0x139c6a0` (rcx the camera, rdx a position's two i16, r8 a panel or null, xmm3 a zoom between 0 and 1): its height is `0x109d830`, the lowest the ground allows at the goal + zoom² × (`+0x6f0` − that); the panel's width moves the province off the middle of the screen into the part the panel leaves (`0x109d540`, which finds where the camera has to be for a point to show at a point of the screen). The game uses it with `NGui.PROVINCE_FOCUS_ZOOM_HEIGHT` (0.25, the global `0x233e844`). The framework does not use `0x139c6a0`.
 
+## Units available for selection
+
+The simulation reads the selectable list at world `+0x2180`
+(`0x10a4ea3`) and keeps [live, nonempty armies and fleets](../military/army-orders.md#from-the-map-input-to-the-armys-action)
+in visible provinces. Provinces and trade nodes also occur on this list.
+Harmony walks it without copying the nodes. Each publication keeps up
+to 16,384 visible units and, separately, up to 16,384 visible cargo
+identities in list order. Reaching either limit leaves the publication
+usable. The separate limit of 50,000 regiments or ships applies to
+each unit. Harmony skips an oversized unit and continues publishing
+the others. Hidden cargo and cargo beyond either limit still occupy
+transport space. The traversal stops after 100,000 selectable nodes
+or 50,000 nodes on one fleet's cargo list. An incomplete cargo list
+leaves zero known free places. Both limits preserve the publication
+and any hover result tied to it.
+
+For a positive path count at unit `+0x110`, `0xd51170` reads the first
+province number through `+0x100`. An embarked army with a fleet at
+`+0x218` needs a nonempty path for selection (`0x10a4f1e`).
+The battle pointer at `+0xc0` indicates combat (`0xd42dac`).
+
+Selection compares regiment or ship counts from `+0x30/+0x38`, then
+the signed sum of strengths at `+0x28` (`0x11711f4`), largest first.
+The publication includes these values, the unit's identity, owner,
+province, movement state, remaining transport capacity and cargo as
+verified against each army's fleet pointer and province visibility.
+The GUI owns picking geometry. Unit publication
+reads no model or graphical path.
+
 ## Desktop input between world publications
 
 The in-game idler at `0x830fd0` checks the [whole event list](input.md#the-in-game-event-list) before GUI dispatch. The manager at `0x14e9a70` clears its previous hover (`+0x130`), qualifies hits through `0x14defd0` and walks candidates front to back at `0x14ea3d0`. A release can dismiss a popup at `0x14eb740` or reach the captured listener at `0x23496b0`. The map's pointer path at `0x10a87c0` reaches `0x10a46c0` for view and world lookups including units, provinces and discovery. Map selection and commands through `0x816ad0` and `0x116d6c0` also depend on the world.

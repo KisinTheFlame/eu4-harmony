@@ -26,18 +26,100 @@ at `[manager+0x118]`, where the manager comes from `[0x233d8d0]`.
   Each country's tag at `+0x20` is checked against the viewer, validity,
   kind 7 and the three special indices. The tag indexes the array again.
   A country without provinces (`+0x1344`) can still count if it has a score.
-- The score is the sum of the signed 32-bit entries at country
-  `+0xbe8..+0xbf0` plus either `+0xbdc` or the sum at `+0xc00..+0xc08`
-  when `[world+0x2150]+0x70` is nonzero. The loop sums the candidate's and
-  the viewer's entries and increments rank only for a strictly higher
-  score (`0x1432987` through `0x143298c`). After the walk, `0x2c6430`
-  computes the viewer's score again. Only a positive score gets a
-  formatted rank for `text_score_rank` (`0x1432b6c`).
+- The loop computes both scores inline. It increments rank only for a
+  strictly higher candidate score (`0x1432987` through `0x143298c`).
+  After the walk, `0x14329e7` calls `0x2c6430(country, out)` for the viewer.
+  The function sums signed 32-bit thousandths between the begin and end
+  pointers at country `+0xbe8/+0xbf0`. If the integer at
+  `[world+0x2150]+0x70` is zero, it adds the integer at country `+0xbdc`.
+  Otherwise it adds the sum between the pointers at `+0xc00/+0xc08`.
+  It writes the 32-bit total to `out` and returns that pointer. Only a
+  positive total gets a formatted rank for `text_score_rank` (`0x1432b6c`).
 
 This walk needs neither an open ledger nor a tooltip. The same top bar
 update can ask for [liberty desire](../countries/subjects.md) with the
 viewer's modifiers from `0x93d750(country+0x28c0)` and a null explanation
 (`topbar_liberty_value`, call to `0x3ca1a0` at `0x1433045`).
+
+### Time controls
+
+The date load at `0x1432203` and store to the stack at `0x1432209` precede
+the comparison above. On equality `0x1432212` skips the lookup of
+`DateText` at `0x14322a0` (slot `+0x98` on the window at top bar `+0x680`).
+The speed indicator at `0x1432351` uses frames 1–5 while running and
+6–10 while paused. Harmony projects the formatted date with the
+[text box setter](interface-bindings.md) on date changes and rebinding,
+sets the frame from the same publication and resumes at `0x1432377`.
+Formatted top bar strings stop at the last whole game character
+within 64 KiB.
+
+The tablet path at `0x1432c43` continues at `0x1432c4a`. It shows one
+button at `0x1432c99` and hides its counterpart at `0x1432cd3`. The
+indicator enable call at `0x1432d55` and the faster button use separate
+[delay limits](../day/time.md#speed-controls-and-shortcuts). The
+ordered path resumes at `0x1432d93`. Rebuilding the GUI at `0x82b470`
+or the top bar at `0x1436e40` retires button bindings. The session flags
+or policy at `0x143746b` determine whether registration reaches
+`0x14374c9` and continues at `0x14374d0`. The faster, slower and pause
+receivers are `0x1437690`, `0x14376a0` and `0x14376b0`.
+
+The banner update `0x14340b0` checks world `+0x74e1` at `0x1434111`.
+Harmony mirrors initialization (`0x74c11c`, `0x74c125` through `0x74c12c`)
+and the game console write (`0xe55992`, `0xe55998` through `0xe5599f`).
+The displaced loads refer to `0x1c3a638` and `0x1d2bcc8` respectively.
+At `0x1434123` the ordinary and automatic banners are at top bar
+`+0x698/+0x6a0`. The show and hide calls are at `0x1434152` and
+`0x143417a`. A player pause takes precedence over a window pause.
+
+### Display values and envoy cycling
+
+- When the date changes, `0x1432256` calls `0x14c7890(date, out, format)` with
+  `d w mw w y`. A change of viewer also invalidates Harmony's saved display
+  string. The nation label uses `0x2892a0`. In observe mode `0x1435603`
+  reads the player chain at world `+0xa50`. A matching tag at player
+  `+0x24` (`0x1435610`) supplies the name at `+0x38` (`0x143573a`).
+  The link is `+0x60` (`0x1435621`). The shield glows when `0x1295e0`
+  and `0x7cf050(tag)` succeed at `0x1435661` and `0x1435672`, and the
+  byte at country `+0x288f` is set (`0x143567f`).
+- The gold icon uses frame 2 for a negative balance and 1 otherwise.
+  `0x1435bec` calls `0x36a280` into 17 signed integers. Add items 0, 2,
+  4, 6, 7 and 9 through 16, then subtract the expense total from
+  `0x36a4a0` at `0x1435c3d`. `0x1436aa1` calls `0x37f280` for power
+  indices 0 through 2. At `0x1432fd1`, a true result from `0x14353c0`
+  selects power projection. Otherwise the liberty value above is bounded
+  by `[0x233dda4]` and `[0x233dbcc]` (`0x1433022`, `0x1433016`).
+- For legitimacy, `0x1432de0` tests horde unity and meritocracy first.
+  At `0x14334dd` it calls `0x7ac600` and only on success calls
+  `0x7ac710` again at `0x14334e9`. Devotion requires that second test
+  to fail. This inlines the predicate in `0x7ac6e0`. Republican tradition
+  and legitimacy are the [last two choices](../countries/countries.md).
+- The age at world `+0x2420` supplies a localisation key at `+0x10`
+  (`0x1435f43`) and a zero-based icon index at `+0x30` (`0x1435faa`).
+  The golden age test starts at `0x1432e13` with country `+0x2788`.
+  A start after the sentinel (43808760) gains `[0x233e2d0] * 8760` hours
+  (`0x1432e2c`) and the extra months at `+0x278c` (`0x1432e3f`,
+  `0x1432e4c` calls `0x14c8030`). The end date is exclusive.
+  The [ages view](../provinces/institutions-ages-monuments.md) reads
+  the same years at `0x3f9f3d` and multiplies them by 8760.
+- Score text truncates thousandths. At `0x1432470` the three ranks
+  at country `+0xc5c/+0xc60/+0xc64` must each be at most `[0x233e2b8]`
+  for green. Rank text ends with the localized ordinal suffix from
+  `0x1432a22` (`0x171f690`) and a trailing space.
+- `0x1437a20` keeps a cursor per envoy kind at top bar `+0x518`.
+  The loop walks the full pool in vector order. Only envoys whose
+  `+0x40` method succeeds at `0x1437bee` count toward the cursor.
+  At `0x1437bf5` through `0x1437c03`, a locatable envoy matches
+  either by that count or by occupying the final physical position.
+  An unlocatable last entry cannot supply a fallback.
+- On a match, `0x1437c16` reads the assignment at envoy `+0x10`.
+  Only an idle envoy uses the capital (`0x1437c3f`). Otherwise
+  `0x1437c1f` reads assignment `+0x38`. A null province at
+  `0x1437c46` skips both the [camera call to `0x80fe20`](camera.md) at `0x1437c5a`
+  and the province number write. Even without a move, `0x1437c7f`
+  through `0x1437ca3` increment the cursor and wrap at the full pool
+  size. The publication keeps one `EnvoySlotTarget` per position,
+  distinguishing an unlocatable envoy, an idle envoy with an optional
+  capital, an assignment without a usable province and a province.
 
 ### Shared values for the interface
 
