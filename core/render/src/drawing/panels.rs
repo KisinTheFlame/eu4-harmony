@@ -43,7 +43,7 @@ pub use super::tooltip::*;
 pub use actions::test_decision_binding;
 pub use actions::{
     active_war_taxes_snapshot, play_war_taxes_sound_once, with_admitted_choice, with_admitted_war_taxes, BindingScope, ButtonFingerprint, IntendedChange,
-    PressCredential, BUTTON_DISABLED,
+    PressCredential, TimeControl, TimeShortcutRefusal, BUTTON_DISABLED,
 };
 pub(super) use economy::record_war_taxes_replacement;
 pub use economy::war_taxes_projection_replacements;
@@ -53,7 +53,9 @@ pub use pass::set_test_hold_events_file;
 pub use pass::test_publication_lock;
 pub use pass::uses_ordered_inputs;
 pub(super) use pass::{clear_button_retries, on_gui_thread, ordered_mode, ordered_root};
-pub use pass::{next_input_serial, next_intent_serial, set_button_retry, with_active_lease, with_interface_session, ButtonRetry, GuiPassGuard};
+pub use pass::{
+    next_input_serial, next_intent_serial, ordered_time_input, set_button_retry, with_active_lease, with_interface_session, ButtonRetry, GuiPassGuard,
+};
 pub(super) use scene::tab_frame;
 pub use scene::{projected, visible};
 pub use scripted::{
@@ -66,7 +68,7 @@ const CURRENT: usize = 0x1108;
 const FIRST: usize = 0x1110;
 const END: usize = 0x1118;
 const COMMON: usize = 0x16f0;
-const TOP: usize = 0x12d8;
+pub(super) const TOP: usize = 0x12d8;
 const TOP_WINDOW: usize = 0x658;
 pub(super) const ROOT: usize = 0xa0;
 const PROHIBITED: usize = 0xdb;

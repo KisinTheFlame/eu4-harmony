@@ -24,7 +24,7 @@ use super::publication::types::{
     PublicationEvent, PublicationRoot, PublicationSeq, Revision, SessionId, SimulationWriteback, SubmitRefusal, Ticket, TicketOutcome, TicketStatus, Viewer,
     ViewerSerial, WindowHoldId, WorldContext, WorldIncarnation, MAX_TASK_WRITEBACKS, MAX_WINDOW_HOLDS,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
@@ -233,7 +233,7 @@ pub enum OrderedInputReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostedTicketUpdate {
     Postponed { ticket: Ticket, count: u32 },
-    Settled { ticket: Ticket, outcome: TicketOutcome },
+    Settled { ticket: Ticket, outcome: TicketOutcome, settled_speed: Option<GameSpeedStep> },
 }
 
 /// Completion payload handed to [`Executor::complete_simulation`].
@@ -291,6 +291,7 @@ struct DispatchedItemMeta {
     ticket: Ticket,
     serial: InputSerial,
     pause_op: Option<PauseInput>,
+    pause_attempted: bool,
     through_hold: WindowHoldId,
     is_command: bool,
     hover: Option<DispatchedHoverMeta>,
@@ -378,6 +379,14 @@ struct DueTimeStep {
     check_session: bool,
 }
 
+// Read both boundaries under the same lock so an old hold cannot survive
+// alongside a newly observed native resume.
+pub(super) struct ResumeState {
+    pub cleared_through: u64,
+    pub native_resumed_through: Option<Revision>,
+    pub native_resumed_after_ticket: Option<Ticket>,
+}
+
 struct Mailbox {
     refused_full_inputs: u64,
     next_admission_order: u64,
@@ -401,9 +410,14 @@ struct Mailbox {
     device_generation: DeviceGeneration,
 
     player_paused: bool,
-    speed: GameSpeedStep,
     next_window_hold: u64,
     cleared_window_hold_through: u64,
+    native_resumed_at_revision: Option<Revision>,
+    pause_settled_through: Option<Ticket>,
+    in_flight_speed_tickets: BTreeSet<Ticket>,
+    max_settled_speed_ticket: Option<Ticket>,
+    last_executed_pause_ticket: Option<Ticket>,
+    native_resumed_after_ticket: Option<Ticket>,
     window_holds: Vec<WindowHoldId>,
     due_time_step: Option<DueTimeStep>,
     pending_save: Option<super::Autosave>,
@@ -440,9 +454,14 @@ impl Mailbox {
             viewer_serial: ViewerSerial::new(0),
             device_generation: DeviceGeneration::new(0),
             player_paused: false,
-            speed: GameSpeedStep::new(0),
             next_window_hold: 0,
             cleared_window_hold_through: 0,
+            native_resumed_at_revision: None,
+            pause_settled_through: None,
+            in_flight_speed_tickets: BTreeSet::new(),
+            max_settled_speed_ticket: None,
+            last_executed_pause_ticket: None,
+            native_resumed_after_ticket: None,
             window_holds: Vec::new(),
             due_time_step: None,
             pending_save: None,
@@ -469,14 +488,37 @@ impl Mailbox {
     }
 
     fn pause_snapshot(&self) -> PauseSnapshot {
-        PauseSnapshot { player_paused: self.player_paused, active_window_holds: self.window_holds.len() as u32 }
+        PauseSnapshot { player_paused: self.player_paused, native_window_holds: 0, ordered_window_holds: self.window_holds.len() as u32 }
+    }
+
+    // Refusals can settle ahead of a speed change already in the session.
+    // Never let a publication acknowledge a ticket beyond the first gap.
+    fn speed_settled_through(&self) -> Option<Ticket> {
+        let max = self.max_settled_speed_ticket?;
+        match self.in_flight_speed_tickets.first() {
+            Some(first) if *first <= max => (first.get() > 1).then(|| Ticket::new(first.get() - 1)),
+            _ => Some(max),
+        }
+    }
+
+    fn finish_speed(&mut self, ticket: Ticket) {
+        if self.in_flight_speed_tickets.remove(&ticket) {
+            self.max_settled_speed_ticket = self.max_settled_speed_ticket.max(Some(ticket));
+        }
+    }
+
+    fn settle_command(&mut self, ticket: Ticket, outcome: TicketOutcome, speed: Option<GameSpeedStep>) -> Option<super::publication::queues::SettledTicket> {
+        let executed = matches!(outcome, TicketOutcome::Executed | TicketOutcome::ExecutedDisplayDropped);
+        let revision = self.context.filter(|_| executed).map(|ctx| ctx.revision);
+        let settled = self.tickets.settle_posted(ticket, outcome, revision, speed.filter(|_| executed))?;
+        self.finish_speed(ticket);
+        Some(settled)
     }
 
     fn apply_pause(&mut self, op: PauseInput, through_hold: WindowHoldId) {
         let was_paused = self.is_paused();
         match op {
             PauseInput::SetPlayerPaused(paused) => self.player_paused = paused,
-            PauseInput::SetSpeed(speed) => self.speed = speed,
             PauseInput::ReleaseWindowHold(hold) => self.window_holds.retain(|h| *h != hold),
             PauseInput::ResumeAll => {
                 self.player_paused = false;
@@ -630,6 +672,12 @@ impl Mailbox {
         self.player_paused = false;
         self.window_holds.clear();
         self.cleared_window_hold_through = 0;
+        self.native_resumed_at_revision = None;
+        self.pause_settled_through = None;
+        self.in_flight_speed_tickets.clear();
+        self.max_settled_speed_ticket = None;
+        self.last_executed_pause_ticket = None;
+        self.native_resumed_after_ticket = None;
         self.pending_save.take()
     }
 }
@@ -865,8 +913,9 @@ impl Executor {
         }
         let ctx = m.context;
         let epoch = m.ring.epoch();
-        let admission = Admission { context: ctx, binding_epoch: epoch, through_hold: WindowHoldId::new(m.next_window_hold) };
-        let Mailbox { inputs, next_admission_order, tickets, events, .. } = &mut *m;
+        let through_hold = WindowHoldId::new(m.next_window_hold);
+        let Mailbox { inputs, next_admission_order, tickets, events, in_flight_speed_tickets, .. } = &mut *m;
+        let admission = Admission { context: ctx, binding_epoch: epoch, through_hold, in_flight_speed_tickets };
         let issued = inputs.admit_batch(inputs_batch, next_admission_order, admission, tickets, events).inspect_err(|reason| {
             if *reason == SubmitRefusal::Full {
                 m.refused_full_inputs += 1;
@@ -949,6 +998,10 @@ impl Executor {
     /// Queries the current delivery and terminal outcome state of `ticket`.
     pub fn ticket_status(&self, ticket: Ticket) -> Option<TicketStatus> {
         self.lock().tickets.status(ticket)
+    }
+
+    pub(super) fn note_full_input(&self) {
+        self.lock().refused_full_inputs += 1;
     }
 
     /// Returns bounded occupancy metrics across publication slots and FIFO queues.
@@ -1040,7 +1093,7 @@ impl Executor {
         let mut m = self.lock();
         let root = checked_out.root();
         let demand_gen = checked_out.demand_generation;
-        checked_out.buffer.add_window_holds(m.window_holds.len());
+        checked_out.buffer.stamp_time(m.window_holds.len(), m.pause_settled_through, m.speed_settled_through());
         let result = if let Err(err) = result {
             m.ring.cancel_build(checked_out);
             Err(err.into())
@@ -1191,10 +1244,14 @@ impl Executor {
         // Holds belong to the old viewer, unlike the player's pause.
         m.window_holds.clear();
         m.cleared_window_hold_through = m.next_window_hold;
+        m.pause_settled_through = None;
+        m.last_executed_pause_ticket = None;
+        m.native_resumed_after_ticket = None;
         let _ = m.events.discard_all_hovers();
         let revoked_receipts = m.tickets.revoke_unposted_for_viewer_switch();
         if !revoked_receipts.is_empty() {
             for settled in revoked_receipts {
+                m.finish_speed(settled.receipt.ticket);
                 m.events.push_settled(settled);
             }
             m.unseen_by_main_poll = true;
@@ -1295,7 +1352,10 @@ impl Executor {
             _ => return false,
         };
         let Some(item) = task.dispatched_items.iter_mut().find(|item| item.ticket == ticket) else { return false };
-        let Some(op) = item.pause_op.take() else { return false };
+        let Some(op) = item.pause_op else { return false };
+        if std::mem::replace(&mut item.pause_attempted, true) {
+            return false;
+        }
         let through_hold = item.through_hold;
         let incarnation = m.incarnation;
         if let PauseInput::ReleaseWindowHold(id) = op {
@@ -1303,6 +1363,7 @@ impl Executor {
                 return false;
             }
             m.apply_pause(op, through_hold);
+            m.last_executed_pause_ticket = Some(ticket);
             return true;
         }
         // Native calls can reenter the mailbox. Keep the admission watermark.
@@ -1315,6 +1376,7 @@ impl Executor {
             return false;
         }
         m.apply_pause(op, through_hold);
+        m.last_executed_pause_ticket = Some(ticket);
         true
     }
 
@@ -1327,12 +1389,25 @@ impl Executor {
         self.lock().cleared_window_hold_through
     }
 
+    pub(super) fn resume_state(&self) -> ResumeState {
+        let m = self.lock();
+        ResumeState {
+            cleared_through: m.cleared_window_hold_through,
+            native_resumed_through: m.native_resumed_at_revision,
+            native_resumed_after_ticket: m.native_resumed_after_ticket,
+        }
+    }
+
     pub(super) fn native_resume(&self) {
         let mut m = self.lock();
         m.cleared_window_hold_through = m.next_window_hold;
-        if m.player_paused || !m.window_holds.is_empty() {
-            m.player_paused = false;
-            m.window_holds.clear();
+        m.player_paused = false;
+        m.window_holds.clear();
+        m.native_resumed_at_revision = m.context.map(|ctx| ctx.revision);
+        m.native_resumed_after_ticket = m.last_executed_pause_ticket;
+        if let Some(ctx) = &mut m.context {
+            ctx.revision = ctx.revision.next();
+            m.demands.mark_all_uncaptured();
             self.holds_changed(&mut m);
         }
     }
@@ -1654,6 +1729,7 @@ impl Executor {
                 ticket: item.ticket,
                 serial: item.serial,
                 through_hold: item.through_hold,
+                pause_attempted: false,
                 pause_op: match item.payload {
                     InputPayload::Pause(op) => Some(op),
                     _ => None,
@@ -1846,32 +1922,38 @@ impl Executor {
             }
         }
 
-        // Report-only hosts leave pause_op in the dispatch. Fold their
-        // first terminal reports into the build in input order, before the
-        // immutable publication and its receipts become visible together.
+        // Pause receipts can precede publication. Give the whole batch one new
+        // revision, including when a checked out build cannot be published.
+        let mut applied_revision = None;
         for item in &task.dispatched_items {
             let Some(op) = item.pause_op else { continue };
             let report = completion.input_reports.iter().find(|report| item.accepts(report));
-            if matches!(report, Some(OrderedInputReport::Settled { outcome: TicketOutcome::Executed, .. })) {
+            if !matches!(report, Some(OrderedInputReport::Settled { outcome: TicketOutcome::Executed | TicketOutcome::ExecutedDisplayDropped, .. })) {
+                continue;
+            }
+            if applied_revision.is_none() {
+                if let Some(ctx) = &mut m.context {
+                    if completion.advanced_revision.is_none() {
+                        ctx.revision = ctx.revision.next();
+                    }
+                    applied_revision = Some(ctx.revision);
+                    if let Some(build) = &mut completion.build {
+                        build.buffer.set_root_revision(ctx.revision);
+                    }
+                }
+            }
+            // Report-only hosts have not applied the operation at dispatch.
+            if !item.pause_attempted {
                 m.apply_pause(op, item.through_hold);
+                m.last_executed_pause_ticket = Some(item.ticket);
                 if let Some(build) = &mut completion.build {
                     build.builder().apply_pause(op);
                 }
             }
         }
 
-        let mut published_slot_and_root = None;
-
-        match (task.checked_out_build, completion.build.take()) {
-            (Some(_), Some(mut checked_out)) => {
-                checked_out.buffer.add_window_holds(m.window_holds.len());
-                let slot_idx = checked_out.slot;
-                let demand_gen = checked_out.demand_generation;
-                if let Some(pub_arc) = m.ring.commit_build(checked_out, Vec::new()) {
-                    m.demands.note_published(demand_gen, &pub_arc);
-                    published_slot_and_root = Some((slot_idx, pub_arc.root()));
-                }
-            }
+        match (task.checked_out_build, completion.build.as_ref()) {
+            (_, Some(_)) => {}
             (Some(expected), None) if task.session.is_some() && !completion.ran_session => {
                 // Sub-day accumulation leaves the published revision unchanged.
                 m.ring.abort_missing_build(expected.slot, expected.epoch, expected.sequence);
@@ -1887,7 +1969,6 @@ impl Executor {
                 m.ring.remember_dirty_revision(dirty_rev);
                 m.demands.mark_all_uncaptured();
             }
-            (None, Some(_)) => unreachable!("unsolicited build removed before completion"),
             (None, None) => {
                 if matches!(task.kind, RunningKind::Commands | RunningKind::OrderedInputs) || completion.ran_session || completion.advanced_revision.is_some() {
                     let next_rev = if let Some(ctx) = &mut m.context {
@@ -1906,14 +1987,9 @@ impl Executor {
             }
         }
 
-        // Only an incomplete pure capture suppresses a retry. Ordered work can
-        // dirty the same root without advancing the revision or demand generation.
-        m.last_pure_attempt = if task.kind == RunningKind::PureDemand && (m.demands.is_dirty() || m.ring.dirty_revision().is_some()) {
-            task.checked_out_build.map(|build| PureAttempt { epoch: build.epoch, root: build.root, generation: build.demand_generation })
-        } else {
-            None
-        };
-
+        // No slot can change while we hold the mailbox. Settle receipts
+        // first so the same publication can carry their ticket and hover pins.
+        let publishing_root = completion.build.as_ref().filter(|build| m.ring.can_commit(build)).map(CheckedOutBuild::root);
         let mut used_in_flight = 0usize;
         let mut pinned_hovers = Vec::new();
 
@@ -1933,7 +2009,7 @@ impl Executor {
                     None
                 }
                 Some(OrderedInputReport::MovementPrompt { writeback: wb, .. }) => {
-                    let settled = m.tickets.settle_dispatched(ticket, TicketOutcome::Executed);
+                    let settled = m.tickets.settle_dispatched(ticket, TicketOutcome::Executed, None);
                     if settled.is_some() {
                         m.events.push_from_in_flight(PublicationEvent::Writeback(wb));
                         used_in_flight += 1;
@@ -1947,16 +2023,23 @@ impl Executor {
                     m.events.push_posted_receipt_reserved(receipt);
                     used_in_flight += 1;
                     m.tickets.record_postponed(ticket, postponements);
-                    settled.and_then(|outcome| m.tickets.settle_posted(ticket, outcome))
+                    settled.and_then(|outcome| m.settle_command(ticket, outcome, None))
                 }
                 Some(OrderedInputReport::RefusedBeforePost { outcome, .. }) => m.tickets.mark_refused_before_post(ticket, outcome),
-                Some(OrderedInputReport::Settled { outcome, .. }) => m.tickets.settle_dispatched(ticket, outcome),
+                Some(OrderedInputReport::Settled { outcome, .. }) => {
+                    let revision = if item.pause_op.is_some() && matches!(outcome, TicketOutcome::Executed | TicketOutcome::ExecutedDisplayDropped) {
+                        applied_revision
+                    } else {
+                        None
+                    };
+                    m.tickets.settle_dispatched(ticket, outcome, revision)
+                }
                 Some(OrderedInputReport::HoverEvaluated { target, intent, binding, outcome: hover_outcome, .. }) => {
                     let obsolete = item.hover_obsolete_at_dispatch || m.inputs.is_in_flight_hover_obsolete(target, binding);
-                    let outcome = if !obsolete && published_slot_and_root.is_none() { TicketOutcome::ExecutedDisplayDropped } else { TicketOutcome::Executed };
-                    let settled = m.tickets.settle_dispatched(ticket, outcome);
+                    let outcome = if !obsolete && publishing_root.is_none() { TicketOutcome::ExecutedDisplayDropped } else { TicketOutcome::Executed };
+                    let settled = m.tickets.settle_dispatched(ticket, outcome, None);
                     if settled.is_some() && !obsolete {
-                        if let Some((_, root)) = published_slot_and_root {
+                        if let Some(root) = publishing_root {
                             let event_id = m.events.push_hover_reserved(ticket, item.serial, target, intent, binding, root, hover_outcome);
                             used_in_flight += 1;
                             pinned_hovers.push(PinnedHoverItem { event_id, target, binding, event_acknowledged: false });
@@ -1966,6 +2049,11 @@ impl Executor {
                 }
             };
             if let Some(settled) = terminal {
+                if item.pause_op.is_some() {
+                    m.pause_settled_through = Some(ticket);
+                } else {
+                    m.finish_speed(ticket);
+                }
                 m.events.push_settled(settled);
             }
         }
@@ -1975,19 +2063,29 @@ impl Executor {
                 PostedTicketUpdate::Postponed { ticket, count } => {
                     m.tickets.record_postponed(ticket, count);
                 }
-                PostedTicketUpdate::Settled { ticket, outcome } => {
-                    if let Some(settled) = m.tickets.settle_posted(ticket, outcome) {
+                PostedTicketUpdate::Settled { ticket, outcome, settled_speed } => {
+                    if let Some(settled) = m.settle_command(ticket, outcome, settled_speed) {
                         m.events.push_settled(settled);
                     }
                 }
             }
         }
 
-        if let Some((slot_idx, _)) = published_slot_and_root {
-            if !pinned_hovers.is_empty() {
-                m.ring.attach_hover_pins(slot_idx, pinned_hovers);
+        if let Some(mut checked_out) = completion.build.take() {
+            checked_out.buffer.stamp_time(m.window_holds.len(), m.pause_settled_through, m.speed_settled_through());
+            let demand_gen = checked_out.demand_generation;
+            if let Some(published) = m.ring.commit_build(checked_out, pinned_hovers) {
+                m.demands.note_published(demand_gen, &published);
             }
         }
+
+        // Only an incomplete pure capture suppresses a retry. Ordered work can
+        // dirty the same root without advancing the revision or demand generation.
+        m.last_pure_attempt = if task.kind == RunningKind::PureDemand && (m.demands.is_dirty() || m.ring.dirty_revision().is_some()) {
+            task.checked_out_build.map(|build| PureAttempt { epoch: build.epoch, root: build.root, generation: build.demand_generation })
+        } else {
+            None
+        };
 
         for wb in completion.writebacks {
             assert!(used_in_flight < task.reserved_in_flight_events, "simulation task exceeded its pre-reserved writeback capacity ({MAX_TASK_WRITEBACKS})");
@@ -2037,9 +2135,9 @@ impl Executor {
     /// terminal event slot (never dropping the receipt even when the event
     /// queue is otherwise full, and never signaling `progress_event` while a
     /// simulation task is still `Running`).
-    pub fn settle_posted_ticket(&self, ticket: Ticket, outcome: TicketOutcome) -> bool {
+    pub fn settle_posted_ticket(&self, ticket: Ticket, outcome: TicketOutcome, settled_speed: Option<GameSpeedStep>) -> bool {
         let mut m = self.lock();
-        let Some(settled) = m.tickets.settle_posted(ticket, outcome) else {
+        let Some(settled) = m.settle_command(ticket, outcome, settled_speed) else {
             return false;
         };
         m.events.push_settled(settled);

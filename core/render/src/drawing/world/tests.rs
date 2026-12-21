@@ -279,8 +279,11 @@ fn pending_session_completion_is_decoupled_from_pure_demand_and_paused_ordered_w
     world
         .publish_initial(Revision::new(1), |b| {
             b.set_time(PublishedTime {
+                pause_settled_through: None,
+                speed_settled_through: None,
                 date: SessionDate::new(527_000),
                 date_text: GameText::empty(),
+                permissions: Default::default(),
                 speed: GameSpeedStep::new(3),
                 pause: PauseSnapshot::default(),
             })
@@ -379,7 +382,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
     assert!(ctx.viewer.is_observing());
 
     world
-        .publish_initial(Revision::new(10), |b| {
+        .publish_initial(Revision::new(9), |b| {
             b.set_player(PublishedPlayerState {
                 topbar: None,
                 map_units: Default::default(),
@@ -393,7 +396,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
         .unwrap();
     let initial_seq = {
         let lease = world.acquire().unwrap();
-        assert_eq!(lease.root().revision, Revision::new(10));
+        assert_eq!(lease.root().revision, Revision::new(9));
         lease.sequence()
     };
     assert_ready(&world, false);
@@ -419,7 +422,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
         drop(world.acquire().unwrap());
     }
     assert!(world.pause_snapshot().player_paused);
-    assert_eq!(world.pause_snapshot().active_window_holds, 1);
+    assert_eq!(world.pause_snapshot().active_window_holds(), 1);
 
     assert!(world.mark_time_step_due(SESSION));
     assert!(world.can_pace_idle(), "a due time step while paused must not wake or spin");
@@ -549,7 +552,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
                     }
                     world.complete_simulation(
                         third.token,
-                        SimulationCompletion { ran_session: true, build: task.build, advanced_revision: Some(Revision::new(12)), ..Default::default() },
+                        SimulationCompletion { ran_session: true, build: task.build, advanced_revision: Some(Revision::new(14)), ..Default::default() },
                     );
                 }
                 _ => panic!("expected due time step after unpausing"),
@@ -644,7 +647,7 @@ fn paused_pure_demand_and_ordered_inputs_wake_simulation_with_zero_extra_time_st
             &collected[1],
             PublicationEvent::Receipt(r)
                 if r.ticket == econ_tickets[0]
-                    && r.transition == ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 }
+                    && r.transition == ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0, applied_revision: Some(Revision::new(11)), settled_speed: None }
         ));
         for &t in &econ_tickets {
             assert_eq!(world.ticket_status(t).unwrap().outcome, Some(TicketOutcome::Executed));
@@ -1237,7 +1240,7 @@ fn omitted_checked_out_build_and_failed_initial_publish_rollback_building_slot_a
                 obs_ctx.session,
                 obs_ctx.incarnation,
                 obs_ctx.viewer_serial,
-                InputPayload::Pause(PauseInput::SetSpeed(GameSpeedStep::new(2))),
+                InputPayload::Pause(PauseInput::SetPlayerPaused(false)),
             ),
             OrderedInput::new(
                 InputSerial::new(62),
@@ -1546,7 +1549,7 @@ fn progress_event_and_idle_pacing_never_busy_spin_during_running_save_capacity_b
     assert_ready(&world, false);
     assert!(world.note_posted_ticket_postponed(cmd_ticket));
     assert_ready(&world, false);
-    assert!(world.settle_posted_ticket(cmd_ticket, TicketOutcome::Executed));
+    assert!(world.settle_posted_ticket(cmd_ticket, TicketOutcome::Executed, None));
     // Even after pushing an unread terminal receipt mid-day, `progress_event` stays unsignaled while `Running`!
     assert_ready(&world, false);
 
@@ -1997,7 +2000,7 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
     assert!(world.note_posted_ticket_postponed(target_ticket));
     assert!(world.note_posted_ticket_postponed(target_ticket));
     assert!(world.note_posted_ticket_postponed(target_ticket));
-    assert!(world.settle_posted_ticket(target_ticket, TicketOutcome::Executed));
+    assert!(world.settle_posted_ticket(target_ticket, TicketOutcome::Executed, None));
 
     let terminal_batch = world.take_events();
     assert_eq!(terminal_batch.len(), 1, "pre-reserved terminal receipt must never be dropped even when queue is 100% full");
@@ -2006,13 +2009,18 @@ fn saturated_queues_preserve_cross_batch_terminal_receipts_atomic_batches_and_ne
         PublicationEvent::Receipt(crate::drawing::publication::CommandReceipt {
             ticket: target_ticket,
             serial: InputSerial::new(20_001),
-            transition: ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 3 },
+            transition: ReceiptTransition::Settled {
+                outcome: TicketOutcome::Executed,
+                postponed_count: 3,
+                applied_revision: Some(world.active_context().unwrap().revision),
+                settled_speed: None
+            },
         })
     );
 
     // Settle one more ticket so ledger has room for 1 queued item while output capacity is still 0,
     // and verify `device_reset(true)` never deadlocks when pending work is parked outside `Queued`/`Running`!
-    assert!(world.settle_posted_ticket(posted_tickets[1], TicketOutcome::Discarded));
+    assert!(world.settle_posted_ticket(posted_tickets[1], TicketOutcome::Discarded, None));
     let second_terminal = world.take_events();
     assert_eq!(second_terminal.len(), 1);
     // Acknowledge ONLY `terminal_batch` (freeing 1 slot) so `surviving_ticket` can reserve its terminal slot,
@@ -2206,7 +2214,7 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
     assert!(world.acquire().is_none(), "viewer switch requires fresh publication");
 
     // Settle `t_posted` after the viewer switch and verify BOTH `t_posted` receipts and `t_unposted`'s Revoked receipt arrive!
-    assert!(world.settle_posted_ticket(t_posted, TicketOutcome::Executed));
+    assert!(world.settle_posted_ticket(t_posted, TicketOutcome::Executed, None));
     let switch_events = world.take_events();
     assert!(switch_events
         .events()
@@ -2216,13 +2224,13 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
         ev,
         PublicationEvent::Receipt(r)
             if r.ticket == t_unposted
-                && r.transition == ReceiptTransition::Settled { outcome: TicketOutcome::Revoked, postponed_count: 0 }
+                && r.transition == ReceiptTransition::Settled { outcome: TicketOutcome::Revoked, postponed_count: 0, applied_revision: None, settled_speed: None }
     )));
     assert!(switch_events.events().iter().any(|ev| matches!(
         ev,
         PublicationEvent::Receipt(r)
             if r.ticket == t_posted
-                && r.transition == ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 }
+                && r.transition == ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0, applied_revision: Some(ctx_b.revision), settled_speed: None }
     )));
     assert!(switch_events.acknowledge());
 
@@ -2268,7 +2276,7 @@ fn device_reset_preserves_same_world_work_while_viewer_switch_load_and_shutdown_
     assert!(active_lease.is_revoked(), "existing reader lease must observe revocation immediately");
     assert!(world.acquire().is_none());
     assert_eq!(world.ticket_status(ticket_before_load).unwrap().outcome, Some(TicketOutcome::Revoked));
-    assert!(!world.settle_posted_ticket(ticket_before_load, TicketOutcome::Executed));
+    assert!(!world.settle_posted_ticket(ticket_before_load, TicketOutcome::Executed, None));
 
     drop(active_lease);
     assert_eq!(world.metrics().occupied_publication_slots, 0);
@@ -2699,13 +2707,13 @@ fn partial_reports_preserve_only_posted_tickets_and_allow_more_batches_in_the_sa
     };
     let tickets = world.submit_batch(vec![command(1), command(2), command(3)]).unwrap();
     let posted = tickets[0];
-    assert!(!world.settle_posted_ticket(posted, TicketOutcome::Executed));
+    assert!(!world.settle_posted_ticket(posted, TicketOutcome::Executed, None));
     assert!(!world.note_posted_ticket_postponed(posted));
     let first = world.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(batch) = first.work else { panic!("expected commands") };
     assert_eq!(batch.inputs.len(), 3);
     assert!(!world.note_posted_ticket_postponed(posted));
-    assert!(!world.settle_posted_ticket(posted, TicketOutcome::Executed));
+    assert!(!world.settle_posted_ticket(posted, TicketOutcome::Executed, None));
     let queued = world.submit(command(4)).unwrap();
     world.complete_simulation(
         first.token,
@@ -2716,7 +2724,7 @@ fn partial_reports_preserve_only_posted_tickets_and_allow_more_batches_in_the_sa
                 OrderedInputReport::CommandPosted { ticket: posted, postponements: 5, settled: Some(TicketOutcome::Executed) },
                 OrderedInputReport::CommandPosted { ticket: queued, postponements: 1, settled: None },
             ],
-            posted_updates: vec![PostedTicketUpdate::Settled { ticket: queued, outcome: TicketOutcome::Executed }],
+            posted_updates: vec![PostedTicketUpdate::Settled { ticket: queued, outcome: TicketOutcome::Executed, settled_speed: None }],
             ..Default::default()
         },
     );
@@ -2742,8 +2750,8 @@ fn partial_reports_preserve_only_posted_tickets_and_allow_more_batches_in_the_sa
         },
     );
     assert!(world.note_posted_ticket_postponed(posted));
-    assert!(world.settle_posted_ticket(posted, TicketOutcome::Executed));
-    assert!(!world.settle_posted_ticket(posted, TicketOutcome::Executed));
+    assert!(world.settle_posted_ticket(posted, TicketOutcome::Executed, None));
+    assert!(!world.settle_posted_ticket(posted, TicketOutcome::Executed, None));
     assert_eq!(world.ticket_status(posted).unwrap().delivery, TicketDelivery::Posted { postponed_count: 2 });
     assert_eq!(world.take_events().len(), 3);
     assert_eq!(world.metrics().occupied_event_slots, 0);
@@ -2845,7 +2853,7 @@ fn paused_initial_and_viewer_captures_retry_only_on_the_next_frame() {
 }
 
 #[test]
-fn paused_ordered_abort_allows_an_immediate_pure_rebuild_at_the_same_root() {
+fn paused_ordered_abort_rebuilds_the_applied_revision_immediately() {
     let world = Executor::new();
     let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
     let hold = world.reserve_window_hold().unwrap();
@@ -2861,7 +2869,7 @@ fn paused_ordered_abort_allows_an_immediate_pure_rebuild_at_the_same_root() {
         let meta = CheckedOutBuildMeta::from(&task.build);
         task.build.builder().insert_demand(key.clone(), intent, binding, ResolvedDemand::WarTaxes(None)).unwrap();
         world.complete_simulation(dispatch.token, SimulationCompletion { build: Some(task.build), ..Default::default() });
-        assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Ready { root: ctx.root() });
+        assert_eq!(world.request(request.clone()).unwrap(), DemandOutcome::Ready { root: meta.root });
         assert!(world.lock().last_pure_attempt.is_none());
         PureAttempt { epoch: meta.epoch, root: meta.root, generation: meta.demand_generation }
     };
@@ -2877,8 +2885,9 @@ fn paused_ordered_abort_allows_an_immediate_pure_rebuild_at_the_same_root() {
         SimulationCompletion { input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }], ..Default::default() },
     );
     assert!(world.pause_snapshot().is_paused());
-    assert_eq!(world.lock().ring.dirty_revision(), Some(ctx.revision));
-    assert_eq!(capture(), first);
+    let root = PublicationRoot { revision: ctx.revision.next(), ..ctx.root() };
+    assert_eq!(world.lock().ring.dirty_revision(), Some(root.revision));
+    assert_eq!(capture(), PureAttempt { root, ..first });
     assert!(world.release_window_hold(hold));
 }
 
@@ -3172,7 +3181,7 @@ fn stale_completions_cannot_advance_the_world_or_settle_current_tickets() {
             advanced_revision: Some(Revision::new(10)),
             build: task.build,
             input_reports: vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }],
-            posted_updates: vec![PostedTicketUpdate::Settled { ticket: queued, outcome: TicketOutcome::Executed }],
+            posted_updates: vec![PostedTicketUpdate::Settled { ticket: queued, outcome: TicketOutcome::Executed, settled_speed: None }],
             ..Default::default()
         },
     );
@@ -3671,13 +3680,8 @@ fn a_blocked_ordered_head_hides_the_day_deadline_like_a_pause() {
     lease.release();
     assert_eq!(world.next_unpaused_day_due(), Some(due));
 
-    let input = OrderedInput::new(
-        InputSerial::new(1),
-        ctx.session,
-        ctx.incarnation,
-        ctx.viewer_serial,
-        InputPayload::Pause(PauseInput::SetSpeed(GameSpeedStep::new(2))),
-    );
+    let input =
+        OrderedInput::new(InputSerial::new(1), ctx.session, ctx.incarnation, ctx.viewer_serial, InputPayload::Pause(PauseInput::SetPlayerPaused(false)));
     world.submit(input).unwrap();
     let held = world.next_unpaused_day_due();
     std::fs::remove_file(&path).unwrap();
@@ -3866,25 +3870,28 @@ fn ordered_release_preserves_other_windows_and_resume_clears_through_admission()
             .as_mut()
             .unwrap()
             .builder()
-            .set_time(PublishedTime { pause: PauseSnapshot { player_paused: expected.player_paused, active_window_holds: 2 }, ..Default::default() })
+            .set_time(PublishedTime {
+                pause: PauseSnapshot { player_paused: expected.player_paused, native_window_holds: 2, ordered_window_holds: 0 },
+                ..Default::default()
+            })
             .unwrap();
         world.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
         let published = world.acquire().unwrap().time().pause;
-        assert_eq!(published.active_window_holds, expected.active_window_holds + 2);
+        assert_eq!(published.active_window_holds(), expected.active_window_holds() + 2);
         assert_eq!(published.player_paused, expected.player_paused);
         drop(world.take_events());
     };
     submit(1, PauseInput::SetPlayerPaused(true));
     submit(2, PauseInput::ReleaseWindowHold(first));
-    finish(PauseSnapshot { player_paused: true, active_window_holds: 1 });
+    finish(PauseSnapshot { player_paused: true, native_window_holds: 0, ordered_window_holds: 1 });
     assert!(!world.has_window_hold(first));
     assert!(world.has_window_hold(second));
     submit(3, PauseInput::ReleaseWindowHold(second));
-    finish(PauseSnapshot { player_paused: true, active_window_holds: 0 });
+    finish(PauseSnapshot { player_paused: true, native_window_holds: 0, ordered_window_holds: 0 });
     let before = world.reserve_window_hold().unwrap();
     submit(4, PauseInput::ResumeAll);
     let before_dispatch = world.reserve_window_hold().unwrap();
-    finish(PauseSnapshot { player_paused: false, active_window_holds: 1 });
+    finish(PauseSnapshot { player_paused: false, native_window_holds: 0, ordered_window_holds: 1 });
     assert!(!world.has_window_hold(before));
     assert!(world.has_window_hold(before_dispatch));
 }
@@ -3905,7 +3912,7 @@ fn switching_viewers_revokes_a_queued_release_without_stranding_the_window_pause
         .unwrap();
     world.switch_viewer(true, Viewer::Player(HAB)).unwrap();
     assert_eq!(world.ticket_status(release).unwrap().outcome, Some(TicketOutcome::Revoked));
-    assert_eq!(world.pause_snapshot().active_window_holds, 0);
+    assert_eq!(world.pause_snapshot().active_window_holds(), 0);
     assert!(!world.release_window_hold(hold));
 }
 
@@ -3927,7 +3934,15 @@ fn reversed_pause_reports_settle_in_dispatch_order_and_publish_the_last_pause() 
     for (event, ticket) in batch.events().iter().zip(tickets) {
         let PublicationEvent::Receipt(receipt) = event else { panic!() };
         assert_eq!(receipt.ticket, ticket);
-        assert_eq!(receipt.transition, ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 });
+        assert_eq!(
+            receipt.transition,
+            ReceiptTransition::Settled {
+                outcome: TicketOutcome::Executed,
+                postponed_count: 0,
+                applied_revision: Some(ctx.revision.next()),
+                settled_speed: None
+            }
+        );
     }
     assert!(world.pause_snapshot().player_paused);
     assert_eq!(world.acquire().unwrap().time().pause, world.pause_snapshot());
@@ -3940,8 +3955,8 @@ fn reported_pauses_and_their_receipts_share_the_same_publication() {
     let first = world.reserve_window_hold().unwrap();
     let second = world.reserve_window_hold().unwrap();
     for (serial, op, expected) in [
-        (1, PauseInput::SetPlayerPaused(true), PauseSnapshot { player_paused: true, active_window_holds: 2 }),
-        (2, PauseInput::ReleaseWindowHold(first), PauseSnapshot { player_paused: true, active_window_holds: 1 }),
+        (1, PauseInput::SetPlayerPaused(true), PauseSnapshot { player_paused: true, native_window_holds: 0, ordered_window_holds: 2 }),
+        (2, PauseInput::ReleaseWindowHold(first), PauseSnapshot { player_paused: true, native_window_holds: 0, ordered_window_holds: 1 }),
         (3, PauseInput::ResumeAll, PauseSnapshot::default()),
     ] {
         let ticket =
@@ -3952,7 +3967,10 @@ fn reported_pauses_and_their_receipts_share_the_same_publication() {
             .as_mut()
             .unwrap()
             .builder()
-            .set_time(PublishedTime { pause: PauseSnapshot { player_paused: serial > 1, active_window_holds: 0 }, ..Default::default() })
+            .set_time(PublishedTime {
+                pause: PauseSnapshot { player_paused: serial > 1, native_window_holds: 0, ordered_window_holds: 0 },
+                ..Default::default()
+            })
             .unwrap();
         let input_reports = vec![OrderedInputReport::Settled { ticket, outcome: TicketOutcome::Executed }];
         world.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
@@ -3966,7 +3984,7 @@ fn reported_pauses_and_their_receipts_share_the_same_publication() {
 
 #[test]
 fn native_pause_leaves_the_mailbox_available_and_preserves_concurrent_holds() {
-    for op in [PauseInput::SetSpeed(GameSpeedStep::new(3)), PauseInput::SetPlayerPaused(true), PauseInput::ResumeAll] {
+    for op in [PauseInput::SetPlayerPaused(true), PauseInput::ResumeAll] {
         let world = Executor::new();
         let ctx = world.install_world(true, SessionId::FIRST, Viewer::Player(FRA)).unwrap();
         let old = world.reserve_window_hold().unwrap();
@@ -4047,8 +4065,8 @@ fn unloading_preserves_cargo_order_with_independent_receipts_and_releases_the_sl
         },
     );
     assert_eq!(world.ticket_status(tickets[0]).unwrap().delivery, TicketDelivery::Posted { postponed_count: 0 });
-    assert!(world.settle_posted_ticket(tickets[0], TicketOutcome::Executed));
-    assert!(!world.settle_posted_ticket(tickets[0], TicketOutcome::Executed));
+    assert!(world.settle_posted_ticket(tickets[0], TicketOutcome::Executed, None));
+    assert!(!world.settle_posted_ticket(tickets[0], TicketOutcome::Executed, None));
     let batch = world.take_events();
     assert_eq!(batch.len(), 3);
     let receipts = batch
@@ -4063,8 +4081,11 @@ fn unloading_preserves_cargo_order_with_independent_receipts_and_releases_the_sl
         receipts,
         [
             (tickets[0], ReceiptTransition::Posted),
-            (tickets[1], ReceiptTransition::Settled { outcome: TicketOutcome::Rejected, postponed_count: 0 }),
-            (tickets[0], ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 }),
+            (tickets[1], ReceiptTransition::Settled { outcome: TicketOutcome::Rejected, postponed_count: 0, applied_revision: None, settled_speed: None }),
+            (
+                tickets[0],
+                ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0, applied_revision: Some(ctx.revision), settled_speed: None }
+            ),
         ]
     );
     assert_eq!(world.ticket_status(tickets[1]).unwrap().outcome, Some(TicketOutcome::Rejected));
@@ -4151,7 +4172,7 @@ fn full_mixed_movement_group_drains_with_half_the_ledger_already_posted() {
         assert_eq!(world.metrics().occupied_event_slots, posted.len());
     }
     for ticket in posted {
-        world.settle_posted_ticket(ticket, TicketOutcome::Executed);
+        assert!(world.settle_posted_ticket(ticket, TicketOutcome::Executed, None));
     }
     assert!(world.take_events().acknowledge());
     assert_eq!(world.metrics().occupied_event_slots, 0);

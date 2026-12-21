@@ -195,7 +195,7 @@ pub fn play_war_taxes_sound_once(m: &Memory) -> Result<bool> {
     if system == 0 {
         return Ok(false);
     }
-    let sound = lookup_war_taxes_sound(m, system)?;
+    let sound = lookup_sound(m, system, b"war_taxes")?;
     let active = ACTIVE_VOICE.call(m, [sound])? as u8 != 0;
     if active {
         return Ok(false);
@@ -208,16 +208,35 @@ pub fn play_war_taxes_sound_once(m: &Memory) -> Result<bool> {
     if system == 0 {
         return Ok(false);
     }
-    let sound = lookup_war_taxes_sound(m, system)?;
-    let play: unsafe extern "C" fn(usize, usize, u32, f32, f32) = unsafe { std::mem::transmute(m.at(PLAY_SOUND)) };
-    unsafe { play(system, sound, 0, 1.0, 0.0) };
+    play_named(m, system, b"war_taxes")?;
     Ok(true)
 }
 
-fn lookup_war_taxes_sound(m: &Memory, system: usize) -> Result<usize> {
+pub(super) fn click(m: &Memory) -> Result<()> {
+    let app = m.ptr(m.at(application::globals::APP))?;
+    if app != 0 {
+        let holder = m.ptr(app + AUDIO_SYSTEM)?;
+        if holder != 0 {
+            let system = m.ptr(holder)?;
+            if system != 0 {
+                play_named(m, system, b"click")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn play_named(m: &Memory, system: usize, key: &[u8]) -> Result<()> {
+    let sound = lookup_sound(m, system, key)?;
+    let play: unsafe extern "C" fn(usize, usize, u32, f32, f32) = unsafe { std::mem::transmute(m.at(PLAY_SOUND)) };
+    unsafe { play(system, sound, 0, 1.0, 0.0) };
+    Ok(())
+}
+
+fn lookup_sound(m: &Memory, system: usize, key: &[u8]) -> Result<usize> {
     let mut name = game_string::empty();
     let at = name.as_mut_ptr() as usize;
-    unsafe { game_string::set_inline(at as *mut u8, b"war_taxes") };
+    unsafe { game_string::set_inline(at as *mut u8, key) };
     LOOK_UP_SOUND.call(m, [system, at, 1])
 }
 
@@ -292,7 +311,7 @@ mod tests {
         );
         assert_eq!(ticket.status(), super::super::Status::Posted);
         assert_eq!(order.enqueue(), Err(super::super::Refusal::Duplicate));
-        assert!(bus.settle_posted_ticket(native, TicketOutcome::Rejected));
+        assert!(bus.settle_posted_ticket(native, TicketOutcome::Rejected, None));
         assert_eq!(ticket.status(), super::super::Status::Rejected);
         assert_ne!(Some(&order), publish(4, true, 2).as_ref());
         assert_ne!(Some(&order), publish(5, false, 1).as_ref());

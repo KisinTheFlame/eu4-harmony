@@ -26,6 +26,10 @@ pub(super) enum Order {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Target {
     Native(Order),
+    Time {
+        binding: Binding,
+        control: super::TimeControl,
+    },
     EventOption {
         binding: Binding,
         window_lifetime: BindingLifetime,
@@ -134,7 +138,7 @@ pub(in crate::drawing) fn settled(ticket: publication::Ticket) {
 impl Target {
     pub(super) fn binding(&self) -> Option<Binding> {
         match self {
-            Self::EventOption { binding, .. } | Self::Decision { binding, .. } => Some(*binding),
+            Self::Time { binding, .. } | Self::EventOption { binding, .. } | Self::Decision { binding, .. } => Some(*binding),
             _ => None,
         }
     }
@@ -180,7 +184,7 @@ impl BoundAction {
         match self.target {
             Target::WarTaxes { lifetime, .. } | Target::CustomButton { lifetime, .. } => lifetime,
             Target::Native(_) => BindingLifetime::NONE,
-            Target::Decision { binding, .. } | Target::EventOption { binding, .. } => binding.stamp.binding,
+            Target::Time { binding, .. } | Target::Decision { binding, .. } | Target::EventOption { binding, .. } => binding.stamp.binding,
         }
     }
 
@@ -196,8 +200,13 @@ impl BoundAction {
         if self.generation != generation() || !self.live() {
             return Err(Refusal::Expired);
         }
+        if matches!(self.target, Target::Native(_)) {
+            return QUEUE.lock().unwrap().enqueue(self.clone());
+        }
+        let press = stamp.filter(|s| world_executor().validate_press(*s, self.lifetime())).ok_or(Refusal::Expired)?;
         let command = match &self.target {
-            Target::Native(_) => return QUEUE.lock().unwrap().enqueue(self.clone()),
+            Target::Time { control, .. } => return super::time::enqueue_serial(*control, press, serial).map(Ticket::Ordered),
+            Target::Native(_) => unreachable!(),
             Target::WarTaxes { actor, raised, .. } => OrderedCommand::WarTaxes { actor: *actor, expected_raised: *raised, target_raised: !*raised },
             Target::EventOption { actor, pending_id, event_id, seed, option, .. } => {
                 OrderedCommand::SelectEventOption { actor: *actor, pending_id: *pending_id, event_id: *event_id, seed: *seed, option: *option }
@@ -207,7 +216,6 @@ impl BoundAction {
             }
             Target::CustomButton { command, .. } => OrderedCommand::CustomButton(command.clone()),
         };
-        let press = stamp.filter(|s| world_executor().validate_press(*s, self.lifetime())).ok_or(Refusal::Expired)?;
         let payload = InputPayload::Command { binding: self.lifetime(), command };
         let input = OrderedInput::new(serial, press.session, press.incarnation, press.viewer_serial, payload).with_press(press);
         let mut pending = PENDING.lock().unwrap();
@@ -222,7 +230,7 @@ impl BoundAction {
                 Target::CustomButton { .. } => "custom_button",
                 Target::EventOption { .. } => "event",
                 Target::Decision { .. } => "decision",
-                Target::Native(_) => unreachable!(),
+                Target::Time { .. } | Target::Native(_) => unreachable!(),
             };
             log!("publication: input_refused kind={kind} reason=full");
         }

@@ -44,7 +44,7 @@ const SECONDARY_INPUT: usize = 0x233ff4e;
 const SECONDARY_STATE: usize = 0x23494f8;
 const RELEASED: usize = 0xb9;
 const SCAN: usize = 4;
-const MODIFIER: usize = 8;
+pub(super) const MODIFIER: usize = 8;
 const BUTTON_PROHIBIT_SHOW: usize = panels::scripted::BUTTON_PROHIBIT_SHOW;
 
 pub(super) fn points() -> Vec<Point> {

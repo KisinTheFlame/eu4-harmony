@@ -291,16 +291,34 @@ fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
     let image = Image::new();
     let m = image.memory();
     eu4_harmony_core_native::memory::set_memory(*m);
-    speed_up::init(&[&[&SPEED_UP]], &["all".into()], &[]).unwrap();
-    assert!(speed_up::game_path(&SPEED_UP));
+
     let bus = world_executor();
     bus.install_world(true, SessionId::FIRST, Viewer::Player(ACTOR)).unwrap();
     bus.publish_initial(Revision::new(1), |_| Ok(())).unwrap();
+    assert!(ordered_time_input());
+    crate::drawing::set_disable_sim_offload(true);
+    assert!(!ordered_time_input());
+    assert!(!TimeControl::Toggle.shortcut(m, IdlerId::from_addr(0)));
+    crate::drawing::set_disable_sim_offload(false);
+    speed_up::init(&[&[&SPEED_UP]], &["all".into()], &[]).unwrap();
+    assert!(speed_up::game_path(&SPEED_UP));
+    assert!(!ordered_time_input());
     let mut replacements = 0;
     let mut observed = 0;
     let other = actions::points()
         .into_iter()
-        .filter(|p| p.what == "toggle war taxes")
+        .filter(|p| {
+            matches!(
+                p.what,
+                "toggle war taxes"
+                    | "click an event option"
+                    | "take a decision"
+                    | "increase game speed"
+                    | "decrease game speed"
+                    | "toggle the player pause"
+                    | "keep the published pause banners"
+            )
+        })
         .chain(crate::drawing::tooltip::points().into_iter().filter(|p| matches!(p.action, Operation::Replace { .. })));
     for point in points().into_iter().chain(other) {
         match point.action {
@@ -318,7 +336,7 @@ fn game_path_leaves_gui_providers_commands_and_observed_calls_to_the_game() {
             _ => {}
         }
     }
-    assert_eq!(replacements, 16);
+    assert_eq!(replacements, 22);
     assert_eq!(observed, 7);
     assert_eq!(scripted_window_replacements(), 0);
     assert_eq!(war_taxes_projection_replacements(), 0);

@@ -190,10 +190,15 @@ pub(in crate::drawing) fn on_gui_thread() -> bool {
     drawing::on_main() || test_main()
 }
 
+/// Keep ownership across missing publications, but release it on drawing fallback.
+pub fn ordered_time_input() -> bool {
+    uses_ordered_inputs()
+}
+
 /// A constructor can run before the first publication. A revoked pass
 /// must never fall through to the next viewer's context.
 pub(in crate::drawing) fn ordered_root() -> Option<PublicationRoot> {
-    if !uses_ordered_inputs() {
+    if !ordered_time_input() {
         return None;
     }
     if DEPTH.get() != 0 {
@@ -216,8 +221,8 @@ fn drain(m: &Memory, generation: u64) {
         match event {
             PublicationEvent::Receipt(r) => match r.transition {
                 ReceiptTransition::Posted => actions::posted(m, r.ticket),
-                ReceiptTransition::Settled { outcome, .. } => {
-                    actions::time::settled(r.ticket, outcome);
+                ReceiptTransition::Settled { outcome, applied_revision, settled_speed, .. } => {
+                    actions::time::settled(r.ticket, outcome, applied_revision, settled_speed);
                     actions::settled(r.ticket);
                     tooltip::hover_settled(r.ticket);
                 }
@@ -273,9 +278,26 @@ impl GuiPassGuard {
             return guard;
         }
         ACTIVE_LEASE.replace(world_executor().acquire().map(Rc::new));
+        if ordered_time_input() && ACTIVE_LEASE.with_borrow(|l| l.as_ref().is_none_or(|lease| lease.is_revoked())) {
+            if let Some(idler) = known_idler.filter(|&addr| addr != 0) {
+                actions::time::hide_banners(m, IdlerId::from_addr(idler));
+            }
+            return guard;
+        }
         with_active_lease(|lease| {
             let root = lease.root();
+            actions::time::published(root);
             let projected_idler = idler();
+            if projected_idler != 0 && ordered_root().is_some() {
+                let _ = actions::TimeControl::retry_deferred(m, IdlerId::from_addr(projected_idler));
+                if generation != GENERATION.get() || lease.is_revoked() {
+                    return;
+                }
+                actions::time::project(m, IdlerId::from_addr(projected_idler), lease);
+                if generation != GENERATION.get() || lease.is_revoked() {
+                    return;
+                }
+            }
             if LAST_PROJECTED_SEQ.get() == Some(lease.sequence()) && LAST_PROJECTED_ROOT.get() == Some(root) && LAST_PROJECTED_IDLER.get() == projected_idler {
                 return;
             }

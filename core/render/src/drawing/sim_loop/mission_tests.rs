@@ -157,8 +157,11 @@ fn mission_prompts_settle_without_posting_and_release_the_native_array() {
                 })
             );
             assert_eq!(receipt.ticket, ticket);
-            assert_eq!(receipt.transition, ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 });
-            assert!(!world.settle_posted_ticket(ticket, TicketOutcome::Executed));
+            assert_eq!(
+                receipt.transition,
+                ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0, applied_revision: None, settled_speed: None }
+            );
+            assert!(!world.settle_posted_ticket(ticket, TicketOutcome::Executed, None));
             assert_eq!(world.metrics().event_variable_bytes, size_of::<MapUnitId>());
             assert!(events.acknowledge());
             assert_eq!(world.metrics().event_variable_bytes, 0);
@@ -447,7 +450,7 @@ fn paused_confirmations_post_one_drilling_toggle_and_both_moves() {
         )));
         assert!(events.acknowledge());
         assert_eq!(commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 3);
-        assert_eq!(collect_posted_ticket_updates().len(), 3);
+        assert_eq!(collect_posted_ticket_updates(None).len(), 3);
         assert!(!MovementBatch::default().cancellation_posted(ACTOR, ARMY, ArmyMissionKind::Drilling));
     });
 }
@@ -468,7 +471,7 @@ fn separate_unload_submissions_in_one_dispatch_prompt_for_their_own_cargo() {
         };
         for (serial, destination) in [(1, 2), (4, 1)] {
             submit(serial, unload(CARGO[0], 1));
-            submit(serial + 1, InputPayload::Pause(PauseInput::SetSpeed(GameSpeedStep::new(2))));
+            submit(serial + 1, InputPayload::Pause(PauseInput::SetPlayerPaused(false)));
             submit(serial + 2, unload(CARGO[1], destination));
             dispatch_test_inputs(image.memory(), |prefix| {
                 assert_eq!(prefix.inputs.len(), 3);
@@ -630,7 +633,7 @@ fn transport_prompts_follow_submission_groups_and_confirmation_counts_all_regime
         assert_eq!(&*prompt.armies, &armies);
         assert!(prompts.next().is_none());
         assert_eq!(commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), 1);
-        assert_eq!(collect_posted_ticket_updates().len(), 1);
+        assert_eq!(collect_posted_ticket_updates(None).len(), 1);
     });
 }
 
@@ -649,7 +652,7 @@ fn blocked_native_post_replays_between_ordered_inputs_and_reset_destroys_the_res
         0
     }
     extern "C" fn replay(_: usize, cmd: usize) {
-        REPLAY.set(Some((cmd, WORLD_EXECUTOR.pause_snapshot().active_window_holds, on_sim())));
+        REPLAY.set(Some((cmd, WORLD_EXECUTOR.pause_snapshot().active_window_holds(), on_sim())));
         destroy(cmd, 1);
     }
     with_units(|image, ctx, _| {
@@ -679,7 +682,7 @@ fn blocked_native_post_replays_between_ordered_inputs_and_reset_destroys_the_res
         assert_eq!(REPLAY.take(), Some((cmd.at(), 1, true)));
         assert_eq!(DESTROYED.take(), [cmd.at()]);
         assert!(world.ordered_inputs_drained());
-        assert_eq!(world.pause_snapshot().active_window_holds, 0);
+        assert_eq!(world.pause_snapshot().active_window_holds(), 0);
         submit();
         let commands: Vec<_> = (0..257).map(|_| command()).collect();
         for cmd in &commands {
@@ -766,7 +769,7 @@ fn native_order_then_ordered_cancellation_then_native_post_precede_the_session_b
         assert_eq!(TRACE.take(), ['A', 'B', 'C', 'U']);
         world.complete_simulation(dispatch.token, completion);
         commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap());
-        collect_posted_ticket_updates();
+        collect_posted_ticket_updates(None);
         *ACTIVE_SESSION.lock().unwrap() = old;
     });
 }
@@ -822,7 +825,7 @@ fn native_confirmation_posts_one_cancellation_and_the_move_or_every_landing() {
             assert!(!events.events().iter().any(|e| matches!(e, PublicationEvent::Writeback(_))));
             events.acknowledge();
             assert_eq!(commands::revoke_session_tickets(GameSession::from_addr(SESSION.get()).unwrap()).len(), expected.len());
-            assert_eq!(collect_posted_ticket_updates().len(), 1);
+            assert_eq!(collect_posted_ticket_updates(None).len(), 1);
         });
     }
 }

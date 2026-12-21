@@ -10,7 +10,7 @@ use eu4_harmony_core_native::{
     game_heap,
     memory::Memory,
     objects::{
-        gui::{element::ALLOWS_WHEEL, events::NEXT as EVENT_NEXT, manager, mouse_input as mouse, window},
+        gui::{element::ALLOWS_WHEEL, events::NEXT as EVENT_NEXT, globals, manager, mouse_input as mouse, window},
         list, InGameIdler,
     },
     points::Point,
@@ -20,6 +20,54 @@ use eu4_harmony_core_render::drawing::interaction::{camera_accepts_input, minima
 pub(in super::super) use handoff::{batch_end, forget_input};
 pub(super) use handoff::{native_edge, native_press, remember_press, reserved};
 pub use handoff::{recheck_input, reserve_input};
+
+use eu4_harmony_core_render::drawing::panels::{IdlerId, TimeControl, TimeShortcutRefusal};
+
+fn time_key(m: &Memory, node: usize, source: u32) -> Result<Option<TimeControl>> {
+    Ok(match source {
+        1 if matches!(m.u32(node)?, 0x20 | 0x4000_0048) && m.i32(node + buttons::MODIFIER)? == 0 => Some(TimeControl::Toggle),
+        2 => match m.u8(node + CHARACTER)? {
+            b'+' => Some(TimeControl::Faster),
+            b'-' => Some(TimeControl::Slower),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn time_key_available(m: &Memory, manager: usize, node: usize) -> Result<bool> {
+    Ok(manager != 0 && m.ptr(manager + manager::FOCUSED_LISTENER)? == 0 && m.u16(node + HANDLED)? == 0 && m.u8(node + CAPTURE)? == 0)
+}
+
+fn native_time_key(m: &Memory, idler: IdlerId, node: usize, control: TimeControl) {
+    match TimeControl::retry_deferred(m, idler).and_then(|()| control.try_shortcut(m, idler)) {
+        Ok(_) => {
+            let _ = m.write(node + HANDLED, &u16::MAX.to_le_bytes());
+        }
+        Err(TimeShortcutRefusal::Full) => control.defer_shortcut(),
+    }
+}
+
+// Mixed batches and focused GUI handlers reach the idler after the GUI
+// has had first refusal. Replace only the unconsumed time shortcuts.
+// Both original branches overwrite flags before their first conditional.
+eu4_harmony_core_native::mid_hook! {
+    TIME_KEY(ctx) -> Key = 0x816b1c, Other = 0x816dc4, Done = 0x816e54 => {
+        let m = eu4_harmony_core_native::hooked_memory();
+        let node = ctx.rbx;
+        let source = m.u32(node + mouse::DEVICE).unwrap_or_default();
+        ctx.rax = source as usize;
+        if let Ok(Some(control)) = time_key(&m, node, source) {
+            if control.routes_input(&m, IdlerId::from_addr(ctx.rsi)) {
+                if m.ptr(m.at(globals::MANAGER)).and_then(|manager| time_key_available(&m, manager, node)) == Ok(true) {
+                    native_time_key(&m, IdlerId::from_addr(ctx.rsi), node, control);
+                }
+                return Exit::Done;
+            }
+        }
+        if source == 1 { Exit::Key } else { Exit::Other }
+    }
+}
 
 const DELTA: usize = 0x1c;
 const CHARACTER: usize = 0x10;
@@ -35,6 +83,10 @@ const POPUP_ACTIVE: usize = 0x218;
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::mid_hook(0x816b10, "8b 43 50 83 f8 01", "route time shortcuts after GUI input", &TIME_KEY).uses(&[mouse::DEVICE]),
+        Point::keep(0x816b1c, "8b 03 85 c0 74 66 8b 4b 08", "unmodified pause shortcut").uses(&[buttons::MODIFIER]),
+        Point::keep(0x816dc4, "83 f8 02 0f 85 87 00 00 00 0f b6 43 10 84 c0 74 7f 3c 2b 75 39", "speed shortcuts use character events").uses(&[CHARACTER]),
+        Point::keep(0x816e54, "41 80 b8 66 1e 00 00 07", "continue after the time shortcut"),
         Point::keep(0x831039, "49 8b 8e 28 05 00 00 e8 2b 83 eb ff", "dismiss this window before GUI dispatch").uses(&[DISMISS_ON_RELEASE]),
         Point::keep(0x831045, "49 8b 8e 78 16 00 00 48 85 c9 74 15 48 8b 41 38 80 b8 f5 00 00 00 00", "active list overlay receives input first").uses(&[
             InGameIdler::OVERLAY,
@@ -105,7 +157,8 @@ impl Navigation {
     /// obtain a fresh candidate list for the next click or shortcut.
     fn buttons(&self, m: &Memory, idler: usize, scene: &Scene, progress: &mut Progress) -> Result<bool> {
         buttons::retry(m, idler, scene)?;
-        if self.camera
+        if TimeControl::retry_deferred(m, IdlerId::from_addr(idler)).is_err()
+            || self.camera
             || self.wheel
             || !(self.left || self.shortcuts)
             || minimap_pressed(idler)
@@ -123,7 +176,32 @@ impl Navigation {
         let mut typed = None;
         while node != 0 {
             let next = m.ptr(node + EVENT_NEXT)?;
-            let input = match m.u32(node + mouse::DEVICE)? {
+            let source = m.u32(node + mouse::DEVICE)?;
+            if let Some(control) = time_key(m, node, source)? {
+                // Preserve timeline Space for the native world frame, including
+                // when a GUI button also advertises the shortcut.
+                if control == TimeControl::Toggle && !control.routes_input(m, IdlerId::from_addr(idler)) {
+                    return Ok(false);
+                }
+                let matched = source == 2 && typed == Some(m.u8(node + CHARACTER)?);
+                if !matched
+                    && control.routes_input(m, IdlerId::from_addr(idler))
+                    && time_key_available(m, scene.manager, node)?
+                    && scene.allows_input(m)?
+                    && m.ptr(scene.manager + super::FOCUS)? == 0
+                    && (source == 2 || buttons::shortcut_targets(m, scene, node)?.is_empty())
+                {
+                    match control.try_shortcut(m, IdlerId::from_addr(idler)) {
+                        Ok(true) => remove(m, queue, node)?,
+                        Ok(false) | Err(TimeShortcutRefusal::Full) => return Ok(false),
+                    }
+                    typed = (source == 1 && control == TimeControl::Toggle).then_some(b' ');
+                    progress.button = true;
+                    node = next;
+                    continue;
+                }
+            }
+            let input = match source {
                 mouse::MOUSE if m.u32(node + mouse::KIND)? == 1 => {
                     motion = true;
                     typed = None;
@@ -270,7 +348,7 @@ fn inspect(m: &Memory, queue: usize) -> Result<Batch> {
             },
             1 if (0x4000_004f..=0x4000_0052).contains(&m.u32(node)?) => navigation.camera = true,
             1 if m.u8(node + CAPTURE)? == 0 => navigation.shortcuts = true,
-            2 if navigation.shortcuts && m.u8(node + CAPTURE)? == 0 => {}
+            2 if m.u8(node + CAPTURE)? == 0 && (navigation.shortcuts || time_key(m, node, 2)?.is_some()) => navigation.shortcuts = true,
             _ => return Ok(Batch::Keep(Remaining::World)),
         }
         previous = node;
@@ -389,3 +467,73 @@ fn consume(m: &Memory, queue: usize, count: i32, progress: &mut Progress, mut sc
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn a_focused_listener_blocks_time_keys_in_mixed_batches() {
+    use eu4_harmony_core_native::test_image::Object;
+    let m = Memory { base: 0 };
+    let manager = Object::new(manager::FOCUSED_LISTENER + 8);
+    for (source, key) in [(1, 0x20), (1, 0x4000_0048), (2, 43), (2, 45)] {
+        let node = Object::new(0x58).u32(0, key).u8(CHARACTER, key as u8);
+        assert!(time_key(&m, node.at(), source).unwrap().is_some());
+        manager.set(manager::FOCUSED_LISTENER, &1usize.to_ne_bytes());
+        assert!(!time_key_available(&m, manager.at(), node.at()).unwrap());
+        manager.set(manager::FOCUSED_LISTENER, &0usize.to_ne_bytes());
+        assert!(time_key_available(&m, manager.at(), node.at()).unwrap());
+    }
+}
+
+#[test]
+fn time_shortcuts_distinguish_key_source_modifier_and_typed_character() {
+    use eu4_harmony_core_native::test_image::Object;
+    let m = Memory { base: 0 };
+    for key in [0x20, 0x4000_0048] {
+        let node = Object::new(0x58).u32(0, key);
+        assert_eq!(time_key(&m, node.at(), 1), Ok(Some(TimeControl::Toggle)));
+        node.set(buttons::MODIFIER, &1i32.to_ne_bytes());
+        assert_eq!(time_key(&m, node.at(), 1), Ok(None));
+    }
+    for (byte, op) in [(b'+', Some(TimeControl::Faster)), (b'-', Some(TimeControl::Slower)), (b'=', None), (b'1', None)] {
+        let node = Object::new(0x58).u32(0, u32::from(byte)).u8(CHARACTER, byte);
+        assert_eq!(time_key(&m, node.at(), 1), Ok(None));
+        assert_eq!(time_key(&m, node.at(), 2), Ok(op));
+    }
+}
+
+#[test]
+fn native_time_key_leaves_a_full_queue_event_unmarked_and_retries_before_the_next_key() {
+    use eu4_harmony_core_native::{
+        objects::campaign::Tag,
+        test_image::{Image, Object},
+    };
+    use eu4_harmony_core_render::drawing::panels;
+    let _guard = panels::test_publication_lock();
+    let image = Image::new();
+    let m = image.memory();
+    let bus = panels::world_executor();
+    let ctx = bus.install_world(true, panels::SessionId::FIRST, panels::Viewer::Player(Tag(0x0100_0001_0041_5246))).unwrap();
+    bus.publish_initial(panels::Revision::new(1), |_| Ok(())).unwrap();
+    for _ in 0..panels::MAX_ORDERED_INPUTS {
+        bus.submit(panels::OrderedInput::new(
+            panels::next_input_serial(),
+            ctx.session,
+            ctx.incarnation,
+            ctx.viewer_serial,
+            panels::InputPayload::Pause(panels::PauseInput::SetPlayerPaused(false)),
+        ))
+        .unwrap();
+    }
+    let storage = Object::new(0x2000);
+    let idler = IdlerId::from_addr(storage.at());
+    let first = Object::new(0x58);
+    let next = Object::new(0x58);
+    native_time_key(m, idler, first.at(), TimeControl::Toggle);
+    assert_eq!(m.u16(first.at() + HANDLED).unwrap(), 0);
+    let dispatch = bus.receive_simulation().unwrap();
+    let panels::SimulationWork::OrderedInputs(batch) = dispatch.work else { panic!() };
+    bus.complete_simulation(dispatch.token, panels::SimulationCompletion { build: batch.build, ..Default::default() });
+    let before = bus.metrics().pending_ordered_inputs;
+    native_time_key(m, idler, next.at(), TimeControl::Toggle);
+    assert_eq!(m.u16(next.at() + HANDLED).unwrap(), u16::MAX);
+    assert_eq!(bus.metrics().pending_ordered_inputs, before + 2);
+}

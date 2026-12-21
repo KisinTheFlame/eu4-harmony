@@ -1,6 +1,20 @@
 //! Only GUI identities contain addresses. The executor owns all shared types.
 pub use crate::drawing::publication::{ScriptedControlName as ControlName, Ticket as BusTicket, *};
 
+/// Address of the in-game idler that received a time control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdlerId(usize);
+
+impl IdlerId {
+    pub const fn from_addr(addr: usize) -> Self {
+        Self(addr)
+    }
+
+    pub(in crate::drawing) const fn addr(self) -> usize {
+        self.0
+    }
+}
+
 /// Comparison-only identity of a displayed GUI element or control object.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DisplayedObjectId(usize);

@@ -5,10 +5,11 @@
 mod decision;
 mod event;
 pub(crate) use event::event_retirement_point;
-pub(super) use event::{clear_world_event_state, flush_deferred_native_removals, maintain_windows};
+pub(super) use event::{clear_deferred_native_removals, clear_world_event_state, flush_deferred_native_removals, maintain_windows};
 mod queue;
 mod taxes;
 pub(super) mod time;
+pub use time::{TimeControl, TimeShortcutRefusal};
 
 use super::panels::{
     self,
@@ -156,7 +157,7 @@ impl BoundAction {
                 }
                 Some(self.clone())
             }
-            Target::Native(_) | Target::EventOption { .. } | Target::Decision { .. } => published(DisplayedObjectId::from_addr(owner)),
+            Target::Time { .. } | Target::Native(_) | Target::EventOption { .. } | Target::Decision { .. } => published(DisplayedObjectId::from_addr(owner)),
         }
     }
 }
@@ -233,6 +234,7 @@ impl From<BoundAction> for Action {
                 BindingScope::Scripted(panels::ScriptedHostScope { from: cmd.from, target_country: cmd.target_country, province: cmd.province }),
                 IntendedChange::ClickCustomButton { button_name: cmd.button_name.clone(), target_country: cmd.target_country, province: cmd.province },
             ),
+            Target::Time { binding, .. } => (binding.stamp.binding, BindingScope::NativeListener, IntendedChange::NativePublished(order.clone())),
             Target::Native(queue::Order::Navigate(intent)) => (BindingLifetime::NONE, BindingScope::NativeListener, IntendedChange::Navigate(*intent)),
             Target::Decision { binding, actor, .. } | Target::EventOption { binding, actor, .. } => {
                 (binding.stamp.binding, BindingScope::Actor { actor: *actor, sender: binding.sender }, IntendedChange::NativePublished(order.clone()))
@@ -423,7 +425,13 @@ impl Action {
             panels::apply(m, idler, intent, order.clone())?;
             return Ok(ApplyOutcome::Rebuild);
         }
-        let result = if order.is_war_taxes() { taxes::submit(m, order, press_stamp, serial) } else { order.enqueue_serial(press_stamp, serial).map(|_| ()) };
+        let result = if let Target::Time { control, .. } = order.target {
+            time::click(m, panels::IdlerId::from_addr(idler), control, Some(time::ButtonPress { order, stamp: press_stamp, serial })).map_err(|_| Refusal::Full)
+        } else if order.is_war_taxes() {
+            taxes::submit(m, order, press_stamp, serial)
+        } else {
+            order.enqueue_serial(press_stamp, serial).map(|_| ())
+        };
         Ok(if result == Err(Refusal::Full) { ApplyOutcome::Full } else { ApplyOutcome::Handled })
     }
 }
@@ -439,6 +447,7 @@ pub(super) fn points() -> Vec<Point> {
     let mut points = event::points();
     points.extend(decision::points());
     points.extend(taxes::points());
+    points.extend(time::points());
     points
 }
 

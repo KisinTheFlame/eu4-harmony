@@ -545,15 +545,8 @@ impl PublicationRing {
         Some(data)
     }
 
-    /// Attaches hover root-pin items to an already-committed `pickup` slot
-    /// within the same mailbox lock critical section.
-    pub fn attach_hover_pins(&mut self, slot: SlotIndex, items: Vec<PinnedHoverItem>) {
-        if items.is_empty() {
-            return;
-        }
-        if let PhysicalSlot::Published { pickup: true, pin, .. } = &mut self.slots[slot.0] {
-            *pin = RootPin::new(items);
-        }
+    pub(crate) fn can_commit(&self, build: &CheckedOutBuild) -> bool {
+        self.slots[build.slot.0].matches_build(build.epoch, build.sequence) && self.epoch == build.epoch && !self.is_pickup_pinned()
     }
 
     /// Pins one immutable publication for the current GUI pass.

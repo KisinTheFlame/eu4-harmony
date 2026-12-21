@@ -4,7 +4,11 @@ use super::{
     drawing_on, game_paused, live_single_player_session, on_main, on_sim, run_session_update, single_player_session, Application, DeferredCleanup, GameSession,
     Memory, Point, World, APP, CURRENT_SESSION_NUMBER, MAP_MANAGER, STATS, WORLD, WORLD_EXECUTOR,
 };
-use eu4_harmony_core_native::{mid_hook, objects::PauseState};
+use eu4_harmony_core_native::{
+    mid_hook,
+    objects::{campaign::globals::END_DATE, PauseState},
+    points::GameFunction,
+};
 use eu4_harmony_core_world::{self as game, commands, domain, economy, scripted_gui, Country, Tag};
 use std::{
     cell::RefCell,
@@ -221,6 +225,7 @@ pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
     clear_tracked_tickets();
     *LAST_DATE.lock().unwrap() = None;
     super::IN_MULTIPLAYER_SESSION.store(false, Ordering::Release);
+    *LAST_NATIVE_TIME.lock().unwrap() = None;
     *ACTIVE_SESSION.lock().unwrap() = None;
     *SELECTION.lock().unwrap() = CountryPageSelection::CLOSED;
     #[cfg(feature = "dev")]
@@ -460,6 +465,90 @@ fn formatted_date(root: PublicationRoot, date: SessionDate, format: impl FnOnce(
     Ok(text)
 }
 
+const DELAY: GameFunction<2> = GameFunction::at(0x834060);
+const RESUME_LIMIT: usize = 0x233fc38;
+const FASTER_LIMIT: usize = 0x233fbfc;
+const SPEED_POLICY: GameFunction<1> = GameFunction::at(0x76ecd0);
+const USE_POLICY: usize = 0x47c;
+
+const TUTORIAL: usize = 0x1440;
+const CHAPTER: usize = 0x60;
+const CHAPTERS: usize = 0x30;
+const CHAPTER_UNLOCK: usize = 0xf8;
+
+fn can_unpause(m: &Memory, world: World) -> eu4_harmony_core_base::Result<bool> {
+    if world.date(m)? > m.i32(m.at(END_DATE))? && !world.play_on(m)? {
+        return Ok(false);
+    }
+    let observing = m.u8(world.addr() + World::PLAYER_KIND)? == World::OBSERVE && m.u8(world.addr() + World::IN_VIEW_VALID)? != 0;
+    if !observing && m.u8(world.addr() + World::PLAYER + 7)? == 0 && !world.observer_runs_time(m)? {
+        return Ok(false);
+    }
+    let Some(idler) = world.map_manager(m)? else { return Ok(false) };
+    let tutorial = m.ptr(idler.addr() + TUTORIAL)?;
+    if tutorial == 0 {
+        return Ok(true);
+    }
+    let Ok(index) = usize::try_from(m.i32(tutorial + CHAPTER)?) else { return Ok(true) };
+    let chapters = m.ptr(tutorial + CHAPTERS)?;
+    if chapters == 0 {
+        return Ok(false);
+    }
+    let chapter = m.ptr(chapters.checked_add(index * 8).ok_or("invalid tutorial chapter")?)?;
+    // 0x8107e5 encodes an absolute low address. The tutorial manager
+    // allocated at 0x82ae13 is only 0xe8 bytes. Keep a locked chapter paused.
+    Ok(chapter != 0 && m.ptr(chapter + CHAPTER_UNLOCK)? != 0)
+}
+
+fn can_change_speed(m: &Memory, world: World, session: Session) -> eu4_harmony_core_base::Result<bool> {
+    Ok(session.world == world.addr() && (m.u8(session.session + USE_POLICY)? == 0 || SPEED_POLICY.call(m, [world.addr()])? as u8 != 0))
+}
+
+// Single-player sessions request the world policy through virtual slot +0x400.
+// Both peer delay checks use the same world revision as the speed frame.
+fn speed_permissions(m: &Memory, world: World, session: Option<Session>) -> eu4_harmony_core_base::Result<SpeedPermissions> {
+    let delayed = |limit: usize| -> eu4_harmony_core_base::Result<bool> { Ok(DELAY.call(m, [m.u32(m.at(limit))? as usize, 0])? as u8 != 0) };
+    let unpause_allowed = can_unpause(m, world).unwrap_or(false);
+    let Some(session) = session else {
+        return Ok(SpeedPermissions { unpause_allowed, ..Default::default() });
+    };
+    Ok(SpeedPermissions {
+        unpause_allowed,
+        can_change: can_change_speed(m, world, session)?,
+        resume_blocked: delayed(RESUME_LIMIT)?,
+        faster_blocked: delayed(FASTER_LIMIT)?,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NativeTime {
+    speed: GameSpeedStep,
+    pause: PauseSnapshot,
+    permissions: SpeedPermissions,
+}
+
+static LAST_NATIVE_TIME: Mutex<Option<(PublicationRoot, NativeTime)>> = Mutex::new(None);
+
+fn native_time(m: &Memory, ctx: &game::World, session: Option<Session>) -> game::GResult<NativeTime> {
+    let state = game::pause_state_of(m, ctx)?;
+    // The executor adds its own holds only when publishing the result.
+    Ok(NativeTime {
+        speed: GameSpeedStep::new(ctx.world.speed(m).unwrap_or(0).clamp(0, 4) as u8),
+        pause: PauseSnapshot {
+            player_paused: m.u8(state + PauseState::PLAYER_PAUSED)? != 0,
+            native_window_holds: (native_window_bytes(m, state)? / 8) as u32,
+            ordered_window_holds: 0,
+        },
+        permissions: speed_permissions(m, ctx.world, session)?,
+    })
+}
+
+fn native_time_changed(m: &Memory, root: PublicationRoot) -> bool {
+    let previous = *LAST_NATIVE_TIME.lock().unwrap();
+    let Some((_, time)) = previous.filter(|(old, _)| old.same_context(&root)) else { return false };
+    game::world_context_any(m).and_then(|ctx| native_time(m, &ctx, current_sp_session())).is_ok_and(|current| current != time)
+}
+
 fn populate_publication(
     m: &Memory,
     ctx: &game::World,
@@ -468,16 +557,16 @@ fn populate_publication(
     queries: &[DemandQuery],
 ) -> Result<(), DemandWriteError> {
     LAST_WORLD_STATE_SEQ.store(eu4_harmony_core_native::speed_up::world_state_seq(), Ordering::Release);
-    let state = game::pause_state_of(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
-    let player_paused = m.u8(state + PauseState::PLAYER_PAUSED).map_err(|_| DemandWriteError::WorldRead)? != 0;
-    // The executor adds its window holds when it publishes the result.
-    let active_window_holds = (native_window_bytes(m, state).map_err(|_| DemandWriteError::WorldRead)? / 8) as u32;
+    let time = native_time(m, ctx, session).map_err(|_| DemandWriteError::WorldRead)?;
     let date = SessionDate::new(ctx.date);
     builder.set_time(PublishedTime {
+        pause_settled_through: None,
+        speed_settled_through: None,
+        permissions: time.permissions,
         date_text: formatted_date(builder.root(), date, || domain::date_text(m, ctx.date)).map_err(|_| DemandWriteError::WorldRead)?,
         date,
-        speed: GameSpeedStep::new(ctx.world.speed(m).unwrap_or(0).clamp(0, 4) as u8),
-        pause: PauseSnapshot { player_paused, active_window_holds },
+        speed: time.speed,
+        pause: time.pause,
     })?;
     let viewer = Viewer::from_player(ctx.player);
     let session = session.and_then(|s| GameSession::from_addr(s.session));
@@ -559,6 +648,7 @@ fn populate_publication(
             other => other?,
         }
     }
+    *LAST_NATIVE_TIME.lock().unwrap() = Some((builder.root(), time));
     Ok(())
 }
 
@@ -614,13 +704,13 @@ impl TrackedBusTicket {
         (std::sync::Arc::strong_count(group) == 1).then_some(*result)
     }
 
-    fn settle(self, outcome: TicketOutcome) -> PostedTicketUpdate {
+    fn settle(self, outcome: TicketOutcome, settled_speed: Option<GameSpeedStep>) -> PostedTicketUpdate {
         if outcome == TicketOutcome::Executed {
             if let Some(claim) = self.event_claim {
                 claim.posted();
             }
         }
-        PostedTicketUpdate::Settled { ticket: self.bus_ticket, outcome }
+        PostedTicketUpdate::Settled { ticket: self.bus_ticket, outcome, settled_speed }
     }
 
     fn update(&mut self, updates: &mut Vec<PostedTicketUpdate>, postponements: u32) {
@@ -631,7 +721,12 @@ impl TrackedBusTicket {
     }
 }
 
-fn collect_posted_ticket_updates() -> Vec<PostedTicketUpdate> {
+fn session_speed(m: &Memory, session: Session) -> Option<GameSpeedStep> {
+    let speed = World::from_addr(session.world)?.speed(m).ok()?;
+    Some(GameSpeedStep::new(speed.clamp(0, 4) as u8))
+}
+
+fn collect_posted_ticket_updates(settled_speed: Option<GameSpeedStep>) -> Vec<PostedTicketUpdate> {
     use commands::{CommandOutcome, TicketStatus as NativeStatus};
     let mut tracked = TRACKED_TICKETS.lock().unwrap();
     let mut updates = Vec::new();
@@ -649,7 +744,7 @@ fn collect_posted_ticket_updates() -> Vec<PostedTicketUpdate> {
         #[cfg(feature = "dev")]
         log_order(entry.bus_ticket, _status, receipt.postponements, settled.trace);
         if let Some(result) = entry.finish_group(outcome) {
-            updates.push(entry.settle(result));
+            updates.push(entry.settle(result, settled_speed));
         }
     }
     tracked.retain(|&ticket, entry| {
@@ -659,7 +754,7 @@ fn collect_posted_ticket_updates() -> Vec<PostedTicketUpdate> {
                 #[cfg(feature = "dev")]
                 log_order(entry.bus_ticket, "revoked", entry.reported_postponements, Default::default());
                 if let Some(outcome) = entry.finish_group(TicketOutcome::Revoked) {
-                    updates.push(PostedTicketUpdate::Settled { ticket: entry.bus_ticket, outcome });
+                    updates.push(PostedTicketUpdate::Settled { ticket: entry.bus_ticket, outcome, settled_speed: None });
                 }
                 return false;
             }
@@ -744,6 +839,20 @@ fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand, tracked:
     let valid = |actor: Tag| actor == player && actor.normal();
     let mut cancellation = None;
     let native = match command {
+        OrderedCommand::ChangeSpeed(direction) => {
+            let pair = current_sp_session()?;
+            if pair.session != session.addr() || can_change_speed(m, ctx.world, pair) != Ok(true) {
+                return None;
+            }
+            NativeCommand::from_written(
+                m,
+                match direction {
+                    SpeedStepDirection::Faster => "increase_game_speed={ }",
+                    SpeedStepDirection::Slower => "decrease_game_speed={ }",
+                },
+            )
+            .ok()?
+        }
         OrderedCommand::MoveUnits { actor, destination, order } if valid(actor) && !eu4_harmony_core_native::speed_up::game_path(&super::SPEED_UP) => {
             let fleet = match order {
                 UnitMove::Direct { unit: fleet, shift, .. } if fleet.kind == MapUnitKind::Navy => Some(UnloadGroup { actor, fleet, destination, shift }),
@@ -859,12 +968,14 @@ fn apply_pause(m: &Memory, ctx: &game::World, ticket: Ticket, op: PauseInput) ->
     } else {
         None
     };
+    if matches!(op, PauseInput::ResumeAll | PauseInput::SetPlayerPaused(false)) && can_unpause(m, ctx.world) != Ok(true) {
+        return false;
+    }
     WORLD_EXECUTOR.apply_dispatched_pause(ticket, |input| apply_native_pause(m, ctx, input).is_ok())
 }
 
 fn apply_native_pause(m: &Memory, ctx: &game::World, op: PauseInput) -> game::GResult<()> {
     match op {
-        PauseInput::SetSpeed(step) => ctx.world.set_speed(m, i32::from(step.get()))?,
         PauseInput::ReleaseWindowHold(_) => unreachable!("release is local to the mailbox"),
         PauseInput::SetPlayerPaused(false) => {
             let state = game::pause_state_of(m, ctx)?;
@@ -906,7 +1017,7 @@ fn native_window_bytes(m: &Memory, state: usize) -> game::GResult<usize> {
 fn window_bytes(state: usize) -> usize {
     let m = eu4_harmony_core_native::hooked_memory();
     let native = native_window_bytes(&m, state).unwrap_or_default();
-    if native == 0 && super::panels::uses_ordered_inputs() && WORLD_EXECUTOR.pause_snapshot().active_window_holds != 0 {
+    if native == 0 && super::panels::uses_ordered_inputs() && WORLD_EXECUTOR.pause_snapshot().ordered_window_holds != 0 {
         8
     } else {
         native
@@ -939,6 +1050,7 @@ mid_hook! {
         let m = eu4_harmony_core_native::hooked_memory();
         let _ = m.write(ctx.rbx + PauseState::PLAYER_PAUSED, &[0]);
         ctx.rax = m.ptr(ctx.rbx).unwrap_or_default();
+        super::actions::clear_deferred_native_removals();
         if ORDERED_TARGET.get().is_none() && super::panels::uses_ordered_inputs() {
             WORLD_EXECUTOR.native_resume();
         }
@@ -1111,7 +1223,8 @@ fn commands_batch(m: &Memory, session: Session, demands: &[DemandQuery], build: 
     super::display_test::hold();
     arm_sink(build.as_ref().map(CheckedOutBuild::root), max_writebacks);
     run_session_update(m, session);
-    let mut completion = SimulationCompletion { ran_session: true, posted_updates: collect_posted_ticket_updates(), ..Default::default() };
+    let mut completion =
+        SimulationCompletion { ran_session: true, posted_updates: collect_posted_ticket_updates(session_speed(m, session)), ..Default::default() };
     capture(m, build, demands, &mut completion);
     completion.writebacks = take_writebacks();
     WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
@@ -1221,16 +1334,16 @@ pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
     flush_native_pause_removals(m, false);
     WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
     let Some(ctx) = WORLD_EXECUTOR.active_context() else { return };
-    let updates = collect_posted_ticket_updates();
+    let updates = collect_posted_ticket_updates(current_sp_session().and_then(|session| session_speed(m, session)));
     let state_seq = eu4_harmony_core_native::speed_up::world_state_seq();
     let external_mutation = LAST_WORLD_STATE_SEQ.swap(state_seq, Ordering::AcqRel) != state_seq;
-    if advanced || !updates.is_empty() || external_mutation {
+    if advanced || !updates.is_empty() || external_mutation || native_time_changed(m, ctx.root()) {
         WORLD_EXECUTOR.note_world_dirty(ctx.revision.next());
     }
     for update in updates {
         match update {
-            PostedTicketUpdate::Settled { ticket, outcome } => {
-                WORLD_EXECUTOR.settle_posted_ticket(ticket, outcome);
+            PostedTicketUpdate::Settled { ticket, outcome, settled_speed } => {
+                WORLD_EXECUTOR.settle_posted_ticket(ticket, outcome, settled_speed);
             }
             PostedTicketUpdate::Postponed { ticket, count } => {
                 for _ in 0..count {
@@ -1245,6 +1358,20 @@ pub(super) fn finish_native_update(m: &Memory, advanced: bool) {
 pub(super) fn points() -> Vec<Point> {
     let mut points = vec![
         Point::keep(0x80ff80, "0f b6 81 f1 19 00 00 c3", "map manager multiplayer flag").uses(&[0x19f1]),
+        Point::keep(
+            0x8107c0,
+            "48 8b 83 40 14 00 00 48 85 c0 74 23 8b 48 60 85 c9 78 1c 48 8b 40 30 48 8b 0c c8 48 83 b9 f8 00 00 00 00 75 0a 80 3c 25 f0 02 00 00 00 74 0c",
+            "tutorial chapter pause check",
+        )
+        .uses(&[TUTORIAL, CHAPTER, CHAPTERS, CHAPTER_UNLOCK]),
+        Point::keep(DELAY, "48 89 5c 24 10 48 89 6c 24 18 57 41 56 41 57", "compare other players' dates with the delay limit"),
+        Point::keep(0x1432d19, "33 d2 8b 0d 17 cf f0 00 e8 3a 13 40 ff", "speed indicator peer delay check").uses(&[RESUME_LIMIT]),
+        Point::keep(0x1432d7c, "33 d2 8b 0d 78 ce f0 00 e8 d7 12 40 ff", "speed increase peer delay check").uses(&[FASTER_LIMIT]),
+        Point::keep(0x6ebbad, "0f b6 80 7c 04 00 00", "session uses the world speed policy").uses(&[USE_POLICY]),
+        Point::keep(SPEED_POLICY, "40 53 48 83 ec 40 8b 81 d0 22 00 00", "check the world speed policy"),
+        Point::keep(0x7e01e1, "48 a9 f8 ff ff ff b8 01", "test window span in pause query"),
+        Point::keep(0x7e0273, "48 a9 f8 ff ff ff 75 40", "test window span in pause toggle"),
+        Point::keep(0x7e02c2, "48 89 43 08 c6 43 19 00", "clear window vector on native resume"),
         Point::mid_hook(0x7e01da, "48 8b 43 08 48 2b 03", "include sequenced windows in the pause query", &QUERY_WINDOWS).uses(&[WINDOWS_END]),
         Point::mid_hook(0x7e026c, "48 8b 43 08 48 2b 03", "include sequenced windows in the pause toggle", &TOGGLE_WINDOWS).uses(&[WINDOWS_END]),
         Point::mid_hook(0x7e02bb, "c6 43 48 00 48 8b 03", "release sequenced windows on native resume", &NATIVE_RESUME).uses(&[PauseState::PLAYER_PAUSED]),
@@ -1366,6 +1493,129 @@ mod mission_tests;
 mod tests {
     use super::*;
     use eu4_harmony_core_native::test_image::{Image, Object};
+
+    #[test]
+    fn unpause_checks_the_live_end_date_player_and_tutorial_chapter() {
+        let image = Image::new();
+        image.i32(END_DATE, 100);
+        let m = image.memory();
+        let chapter = Object::new(CHAPTER_UNLOCK + 8);
+        let tutorial = Object::new(0xe8).vector(CHAPTERS, &[0, chapter.at() as u64]).i32(CHAPTER, -1);
+        let manager = Object::new(TUTORIAL + 8);
+        let object = Object::new(World::OBSERVER_RUNS_TIME + 1).u64(World::MAP_MANAGER, manager.at() as u64).i32(World::DATE, 100);
+        let world = World::from_addr(object.at()).unwrap();
+        let allowed = || speed_permissions(m, world, None).unwrap().unpause_allowed;
+        assert!(!allowed());
+        object.set(World::OBSERVER_RUNS_TIME, &[1]);
+        assert!(allowed());
+        object.set(World::OBSERVER_RUNS_TIME, &[0]);
+        object.set(World::PLAYER_KIND, &[World::OBSERVE]);
+        object.set(World::IN_VIEW_VALID, &[1]);
+        assert!(allowed());
+        object.set(World::IN_VIEW_VALID, &[0]);
+        assert!(!allowed());
+        object.set(World::PLAYER + 7, &[1]);
+        assert!(allowed());
+        object.set(World::DATE, &101i32.to_le_bytes());
+        assert!(!allowed());
+        object.set(World::PLAY_ON, &[1]);
+        manager.set(TUTORIAL, &tutorial.at().to_le_bytes());
+        assert!(allowed());
+        tutorial.set(CHAPTER, &1i32.to_le_bytes());
+        assert!(!allowed());
+        chapter.set(CHAPTER_UNLOCK, &1usize.to_le_bytes());
+        assert!(allowed());
+    }
+
+    #[test]
+    fn the_session_policy_and_the_two_delay_limits_are_independent() {
+        extern "C" fn denied(_: usize) -> usize {
+            0
+        }
+        extern "C" fn delayed(limit: usize, out: usize) -> usize {
+            usize::from(limit == 7 && out == 0)
+        }
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let image = Image::new();
+        image.function(SPEED_POLICY.rva(), denied as *const ()).function(DELAY.rva(), delayed as *const ());
+        let session = Object::new(USE_POLICY + 1);
+        let object = Object::new(World::OBSERVER_RUNS_TIME + 1);
+        let world = World::from_addr(object.at()).unwrap();
+        let read = || speed_permissions(image.memory(), world, Some(Session { world: object.at(), session: session.at() })).unwrap();
+        image.i32(RESUME_LIMIT, 7).i32(FASTER_LIMIT, 12);
+        assert!(read().can_change);
+        assert_eq!(read(), SpeedPermissions { unpause_allowed: false, can_change: true, resume_blocked: true, faster_blocked: false });
+        session.set(USE_POLICY, &[1]);
+        image.i32(RESUME_LIMIT, 12).i32(FASTER_LIMIT, 7);
+        assert!(!read().can_change);
+        assert_eq!(read(), SpeedPermissions { unpause_allowed: false, can_change: false, resume_blocked: false, faster_blocked: true });
+    }
+
+    fn with_time_world(test: impl FnOnce(&Image, &Object, WorldContext)) {
+        use eu4_harmony_core_native::objects::{campaign::globals, CountryManager, InGameIdler};
+        let _guard = crate::drawing::panels::test_publication_lock();
+        eu4_harmony_core_native::points::register_checked(&crate::drawing::tests::declared());
+        let actor = Tag(0x0100_0001_0041_5246);
+        let image = Image::new();
+        let manager = Object::new(TUTORIAL + 8).u64(0, image.memory().at(MAP_MANAGER) as u64);
+        let state = Object::new(PauseState::MANAGER + 8).u64(PauseState::MANAGER, manager.at() as u64);
+        manager.set(InGameIdler::PAUSE, &state.at().to_le_bytes());
+        let world = Object::new(World::CLEARING + 1).u64(World::MAP_MANAGER, manager.at() as u64).u64(World::PLAYER, actor.0).i32(World::DATE, 101);
+        let countries = Object::new(CountryManager::LIST + 8).points_to(CountryManager::LIST, Object::new(16));
+        image.u64(WORLD, world.at() as u64).u64(globals::COUNTRY_MANAGER, countries.at() as u64).u64(APP, 0).i32(END_DATE, 100);
+        let context = WORLD_EXECUTOR.install_world(true, SessionId::FIRST, Viewer::Player(actor)).unwrap();
+        test(&image, &world, context);
+    }
+
+    #[test]
+    fn continuing_past_the_end_date_requests_a_new_time_publication() {
+        with_time_world(|image, world, context| {
+            let m = image.memory();
+            let ctx = game::world_context_any(m).unwrap();
+            let previous = native_time(m, &ctx, None).unwrap();
+            assert!(!previous.permissions.unpause_allowed);
+            *LAST_NATIVE_TIME.lock().unwrap() = Some((context.root(), previous));
+            let ExplicitAccess::Normal { lease: _lease, .. } = WORLD_EXECUTOR.acquire_normal() else { panic!() };
+            LAST_WORLD_STATE_SEQ.store(eu4_harmony_core_native::speed_up::world_state_seq(), Ordering::Release);
+            assert!(!native_time_changed(m, context.root()));
+            world.set(World::PLAY_ON, &[1]);
+            assert!(native_time_changed(m, context.root()));
+            finish_native_update(m, false);
+            *LAST_NATIVE_TIME.lock().unwrap() = None;
+            assert_eq!(WORLD_EXECUTOR.active_context().unwrap().revision, context.revision.next());
+        });
+    }
+
+    #[test]
+    fn dispatched_speed_change_rechecks_the_session_policy() {
+        extern "C" fn denied(_: usize) -> usize {
+            0
+        }
+        with_time_world(|image, world, context| {
+            image.function(SPEED_POLICY.rva(), denied as *const ());
+            extern "C" fn resolve_session(_: usize) -> usize {
+                current_sp_session().unwrap().session
+            }
+            image.function(GameSession::OF_MAP_MANAGER.rva(), resolve_session as *const ());
+            let session = Object::new(USE_POLICY + 1).u64(0, image.memory().at(GameSession::CLASS) as u64);
+            let active = Session { world: world.at(), session: session.at() };
+            *ACTIVE_SESSION.lock().unwrap() = Some(active);
+            let m = image.memory();
+            let native = World::from_addr(world.at()).unwrap();
+            assert!(can_change_speed(m, native, active).unwrap());
+            let payload = InputPayload::Command { binding: BindingLifetime::NONE, command: OrderedCommand::ChangeSpeed(SpeedStepDirection::Faster) };
+            let ticket =
+                WORLD_EXECUTOR.submit(OrderedInput::new(InputSerial::new(1), context.session, context.incarnation, context.viewer_serial, payload)).unwrap();
+            let dispatch = WORLD_EXECUTOR.receive_simulation().unwrap();
+            let SimulationWork::OrderedInputs(mut task) = dispatch.work else { panic!() };
+            session.set(USE_POLICY, &[1]);
+            let report = execute_dispatched_input(m, context.root(), task.inputs.pop().unwrap(), 0, &mut MovementBatch::default());
+            WORLD_EXECUTOR.complete_simulation(dispatch.token, SimulationCompletion { input_reports: vec![report], build: task.build, ..Default::default() });
+            *ACTIVE_SESSION.lock().unwrap() = None;
+            assert_eq!(WORLD_EXECUTOR.ticket_status(ticket).unwrap().outcome, Some(TicketOutcome::Rejected));
+            assert_eq!(native.speed(m).unwrap(), 0);
+        });
+    }
 
     fn submit_hover(world: &Executor, ctx: WorldContext) -> Ticket {
         let hover = OrderedHoverInput {
@@ -1585,8 +1835,11 @@ mod tests {
             );
             let PublicationEvent::Receipt(receipt) = &pair[1] else { panic!() };
             assert_eq!(receipt.ticket, ticket);
-            assert_eq!(receipt.transition, ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0 });
-            assert!(!world.settle_posted_ticket(ticket, TicketOutcome::Executed));
+            assert_eq!(
+                receipt.transition,
+                ReceiptTransition::Settled { outcome: TicketOutcome::Executed, postponed_count: 0, applied_revision: None, settled_speed: None }
+            );
+            assert!(!world.settle_posted_ticket(ticket, TicketOutcome::Executed, None));
         }
     }
 
@@ -1760,16 +2013,16 @@ mod tests {
             let mut entry = track();
             entry.update(&mut Vec::new(), 1);
             assert!(reserve().is_none());
-            entry.settle(outcome);
+            entry.settle(outcome, None);
             assert!(reserve().is_some());
         }
         drop(track());
         let old = track();
         retire_event(world, pending);
         let current = track();
-        old.settle(TicketOutcome::Revoked);
+        old.settle(TicketOutcome::Revoked, None);
         assert!(reserve().is_none());
-        current.settle(TicketOutcome::Executed);
+        current.settle(TicketOutcome::Executed, None);
         assert!(reserve().is_none());
         retire_event(world, pending);
         assert!(reserve().is_some());
@@ -1780,7 +2033,7 @@ mod tests {
         let _guard = crate::drawing::panels::test_publication_lock();
         TRACKED_TICKETS.lock().unwrap().reserve(commands::MAX_TRACKED_TICKETS);
         assert!(TRACKED_TICKETS.lock().unwrap().capacity() > MAX_TASK_WRITEBACKS);
-        assert!(collect_posted_ticket_updates().is_empty());
+        assert!(collect_posted_ticket_updates(None).is_empty());
         assert_eq!(TRACKED_TICKETS.lock().unwrap().capacity(), 0);
         TRACKED_TICKETS.lock().unwrap().reserve(1);
         assert!(TRACKED_TICKETS.lock().unwrap().capacity() > 0);

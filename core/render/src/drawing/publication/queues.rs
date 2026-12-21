@@ -19,9 +19,10 @@
 //!   display result from the event queue.
 
 use super::types::{
-    BindingEpoch, BindingLifetime, CommandReceipt, HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedCommand, OrderedInput,
-    PublicationEvent, PublicationRoot, ReceiptTransition, ResolvedHoverEvent, SubmitRefusal, Ticket, TicketDelivery, TicketOutcome, TicketStatus, WindowHoldId,
-    WorldContext, MAX_EXTRA_EVENTS_PER_INPUT, MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS, MAX_RECENT_INPUT_SERIALS, MAX_TRACKED_TICKETS,
+    BindingEpoch, BindingLifetime, CommandReceipt, GameSpeedStep, HoverRouteOutcome, HoverTargetId, InputPayload, InputSerial, IntentSerial, OrderedCommand,
+    OrderedInput, PublicationEvent, PublicationRoot, ReceiptTransition, ResolvedHoverEvent, Revision, SubmitRefusal, Ticket, TicketDelivery, TicketOutcome,
+    TicketStatus, WindowHoldId, WorldContext, MAX_EXTRA_EVENTS_PER_INPUT, MAX_INPUT_BATCH_PREFIX, MAX_ORDERED_INPUTS, MAX_OUTPUT_EVENTS,
+    MAX_RECENT_INPUT_SERIALS, MAX_TRACKED_TICKETS,
 };
 use std::collections::VecDeque;
 
@@ -199,19 +200,32 @@ impl TicketLedger {
         true
     }
 
-    pub fn settle_posted(&mut self, ticket: Ticket, outcome: TicketOutcome) -> Option<SettledTicket> {
-        self.settle(ticket, outcome, Settlement::Posted)
+    pub fn settle_posted(
+        &mut self,
+        ticket: Ticket,
+        outcome: TicketOutcome,
+        revision: Option<Revision>,
+        settled_speed: Option<GameSpeedStep>,
+    ) -> Option<SettledTicket> {
+        self.settle(ticket, outcome, Settlement::Posted, revision, settled_speed)
     }
 
-    pub fn settle_dispatched(&mut self, ticket: Ticket, outcome: TicketOutcome) -> Option<SettledTicket> {
-        self.settle(ticket, outcome, Settlement::Dispatched)
+    pub fn settle_dispatched(&mut self, ticket: Ticket, outcome: TicketOutcome, applied_revision: Option<Revision>) -> Option<SettledTicket> {
+        self.settle(ticket, outcome, Settlement::Dispatched, applied_revision, None)
     }
 
     pub fn mark_refused_before_post(&mut self, ticket: Ticket, outcome: TicketOutcome) -> Option<SettledTicket> {
-        self.settle(ticket, outcome, Settlement::RefusedBeforePost)
+        self.settle(ticket, outcome, Settlement::RefusedBeforePost, None, None)
     }
 
-    fn settle(&mut self, ticket: Ticket, outcome: TicketOutcome, transition: Settlement) -> Option<SettledTicket> {
+    fn settle(
+        &mut self,
+        ticket: Ticket,
+        outcome: TicketOutcome,
+        transition: Settlement,
+        applied_revision: Option<Revision>,
+        settled_speed: Option<GameSpeedStep>,
+    ) -> Option<SettledTicket> {
         let entry = self.entries.iter_mut().find(|e| e.ticket == ticket)?;
         if entry.status.outcome.is_some() {
             return None;
@@ -228,7 +242,11 @@ impl TicketLedger {
         entry.status.outcome = Some(outcome);
         self.unsettled_count -= 1;
         Some(SettledTicket {
-            receipt: CommandReceipt { ticket, serial: entry.serial, transition: ReceiptTransition::Settled { outcome, postponed_count } },
+            receipt: CommandReceipt {
+                ticket,
+                serial: entry.serial,
+                transition: ReceiptTransition::Settled { outcome, postponed_count, applied_revision, settled_speed },
+            },
             had_terminal_slot: std::mem::take(&mut entry.holds_terminal_slot),
         })
     }
@@ -249,7 +267,12 @@ impl TicketLedger {
                     receipt: CommandReceipt {
                         ticket: entry.ticket,
                         serial: entry.serial,
-                        transition: ReceiptTransition::Settled { outcome: TicketOutcome::Revoked, postponed_count: 0 },
+                        transition: ReceiptTransition::Settled {
+                            outcome: TicketOutcome::Revoked,
+                            postponed_count: 0,
+                            applied_revision: None,
+                            settled_speed: None,
+                        },
                     },
                     had_terminal_slot: had_slot,
                 });
@@ -281,7 +304,8 @@ pub(crate) struct OrderedInputQueue {
     in_flight_hovers: Vec<(HoverTargetId, BindingLifetime, bool)>,
 }
 
-pub(crate) struct Admission {
+pub(crate) struct Admission<'a> {
+    pub in_flight_speed_tickets: &'a mut std::collections::BTreeSet<Ticket>,
     pub context: Option<WorldContext>,
     pub binding_epoch: BindingEpoch,
     pub through_hold: WindowHoldId,
@@ -330,11 +354,11 @@ impl OrderedInputQueue {
         &mut self,
         inputs: Vec<OrderedInput>,
         next_admission_order: &mut u64,
-        admission: Admission,
+        admission: Admission<'_>,
         ledger: &mut TicketLedger,
         events: &mut OutputEventQueue,
     ) -> Result<Vec<Ticket>, SubmitRefusal> {
-        let Admission { context, binding_epoch, through_hold } = admission;
+        let Admission { context, binding_epoch, through_hold, in_flight_speed_tickets } = admission;
         let Some(ctx) = context else {
             return Err(SubmitRefusal::Expired);
         };
@@ -408,6 +432,9 @@ impl OrderedInputQueue {
         let mut first_ticket = None;
         for input in inputs {
             let ticket = ledger.issue_with_terminal_slot(input.serial);
+            if matches!(input.payload, InputPayload::Command { command: OrderedCommand::ChangeSpeed(_), .. }) {
+                in_flight_speed_tickets.insert(ticket);
+            }
             if self.recent_serials.len() >= MAX_RECENT_INPUT_SERIALS {
                 self.recent_serials.pop_front();
             }

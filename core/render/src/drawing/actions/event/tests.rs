@@ -129,6 +129,69 @@ fn an_old_receipt_cannot_dismiss_a_rebuilt_window_at_the_same_address() {
 }
 
 #[test]
+fn space_pauses_after_off_main_release_of_the_second_hold_and_gui_close_of_the_first() {
+    use super::super::TimeControl;
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let bus = world_executor();
+    bus.publish_initial(panels::Revision::new(1), |_| Ok(())).unwrap();
+    let mut holds = Holds::default();
+    let a = HostWindowId::from_addr(1);
+    let b = HostWindowId::from_addr(2);
+    holds.reserve(a);
+    holds.reserve(b);
+    let first = holds.windows[&a];
+    let second = holds.windows[&b];
+    std::thread::scope(|scope| {
+        scope.spawn(|| holds.close(b));
+    });
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+    let [item] = task.inputs.as_slice() else { panic!() };
+    assert_eq!(item.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(second)));
+    let report = OrderedInputReport::Settled { ticket: item.ticket, outcome: TicketOutcome::Executed };
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports: vec![report], ..Default::default() });
+    let _pass = GuiPassGuard::enter(image.memory(), None);
+    assert_eq!(bus.pause_snapshot().active_window_holds(), 1);
+    holds.close(a);
+    let idler = Object::new(0x2000);
+    assert!(TimeControl::Toggle.shortcut(image.memory(), panels::IdlerId::from_addr(idler.at())));
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+    let [release, space] = task.inputs.as_slice() else { panic!() };
+    assert_eq!(release.payload, InputPayload::Pause(PauseInput::ReleaseWindowHold(first)));
+    assert_eq!(space.payload, InputPayload::Pause(PauseInput::SetPlayerPaused(true)));
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, ..Default::default() });
+}
+
+#[test]
+fn releasing_a_resumed_window_cannot_unpause_a_newer_one() {
+    use super::super::TimeControl;
+    use eu4_harmony_core_native::objects::InGameIdler;
+    let _guard = panels::test_publication_lock();
+    let image = setup();
+    let bus = world_executor();
+    bus.publish_initial(panels::Revision::new(1), |_| Ok(())).unwrap();
+    let idler = Object::new(0x2000).u64(InGameIdler::MENU, 0);
+    let space = || assert!(TimeControl::Toggle.shortcut(image.memory(), panels::IdlerId::from_addr(idler.at())));
+    let mut holds = Holds::default();
+    holds.reserve(HostWindowId::from_addr(1));
+    let first = holds.windows[&HostWindowId::from_addr(1)];
+    space();
+    holds.reserve(HostWindowId::from_addr(2));
+    holds.close(HostWindowId::from_addr(1));
+    space();
+    let dispatch = bus.receive_simulation().unwrap();
+    let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
+    let expected = [PauseInput::ResumeAll, PauseInput::ReleaseWindowHold(first), PauseInput::ResumeAll];
+    assert_eq!(task.inputs.len(), expected.len());
+    for (item, op) in task.inputs.iter().zip(expected) {
+        assert_eq!(item.payload, InputPayload::Pause(op));
+    }
+    bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, ..Default::default() });
+}
+
+#[test]
 fn a_full_queue_preserves_order_and_close_then_destroy_releases_only_once() {
     let _guard = panels::test_publication_lock();
     let image = setup();
@@ -140,7 +203,7 @@ fn a_full_queue_preserves_order_and_close_then_destroy_releases_only_once() {
     let first = holds.windows[&HostWindowId::from_addr(1)];
     let second = holds.windows[&HostWindowId::from_addr(2)];
     holds.abort(HostWindowId::from_addr(3));
-    assert_eq!(bus.pause_snapshot().active_window_holds, 2);
+    assert_eq!(bus.pause_snapshot().active_window_holds(), 2);
     let ctx = bus.active_context().unwrap();
     for _ in 0..panels::MAX_ORDERED_INPUTS {
         bus.submit(OrderedInput::new(
@@ -159,7 +222,7 @@ fn a_full_queue_preserves_order_and_close_then_destroy_releases_only_once() {
     settle_inputs(image.memory());
     holds.flush();
     assert!(holds.releases.is_empty());
-    assert_eq!(bus.pause_snapshot().active_window_holds, 2);
+    assert_eq!(bus.pause_snapshot().active_window_holds(), 2);
     let dispatch = bus.receive_simulation().unwrap();
     let SimulationWork::OrderedInputs(task) = dispatch.work else { panic!() };
     assert_eq!(task.inputs.len(), 2);
@@ -168,7 +231,7 @@ fn a_full_queue_preserves_order_and_close_then_destroy_releases_only_once() {
     }
     let input_reports = task.inputs.iter().map(|i| OrderedInputReport::Settled { ticket: i.ticket, outcome: TicketOutcome::Executed }).collect();
     bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
-    assert_eq!(bus.pause_snapshot().active_window_holds, 0);
+    assert_eq!(bus.pause_snapshot().active_window_holds(), 0);
 }
 
 #[test]
@@ -197,7 +260,7 @@ fn reset_releases_the_hold_but_destruction_still_skips_native_removal() {
     assert!(!HOLDS.lock().unwrap().register_native(HostWindowId::from_addr(1), true));
     assert!(HOLDS.lock().unwrap().register_native(native, false));
     super::super::reset();
-    assert_eq!(world_executor().pause_snapshot().active_window_holds, 0);
+    assert_eq!(world_executor().pause_snapshot().active_window_holds(), 0);
     let mut holds = HOLDS.lock().unwrap();
     holds.close(HostWindowId::from_addr(1));
     assert!(!holds.remove_native(HostWindowId::from_addr(1), true, true));
@@ -323,7 +386,7 @@ fn saturated_holds() -> Holds {
     }
     let bus = world_executor();
     assert_eq!(bus.metrics().pending_ordered_inputs, panels::MAX_ORDERED_INPUTS);
-    assert_eq!(bus.pause_snapshot().active_window_holds as usize, panels::MAX_WINDOW_HOLDS);
+    assert_eq!(bus.pause_snapshot().active_window_holds() as usize, panels::MAX_WINDOW_HOLDS);
     assert_eq!(holds.releases.len(), panels::MAX_WINDOW_HOLDS - panels::MAX_ORDERED_INPUTS);
     assert!(holds.windows.is_empty());
     holds
@@ -373,7 +436,7 @@ fn reopening_at_capacity_reclaims_only_an_unsent_release() {
         holds.flush();
     }
     settle_inputs(image.memory());
-    assert_eq!(bus.pause_snapshot().active_window_holds, 1);
+    assert_eq!(bus.pause_snapshot().active_window_holds(), 1);
     assert!(bus.has_window_hold(fresh));
     assert!(bus.pause_snapshot().is_paused());
 }
@@ -400,7 +463,7 @@ fn a_new_window_at_capacity_survives_an_already_admitted_resume() {
     bus.complete_simulation(dispatch.token, SimulationCompletion { build: task.build, input_reports, ..Default::default() });
     settle_inputs(image.memory());
     assert_eq!(bus.ticket_status(resume).unwrap().outcome, Some(TicketOutcome::Executed));
-    assert_eq!(bus.pause_snapshot().active_window_holds, 1);
+    assert_eq!(bus.pause_snapshot().active_window_holds(), 1);
     assert!(bus.has_window_hold(fresh));
 }
 
@@ -454,7 +517,7 @@ fn rebuilding_event_options_preserves_window_dismissal_for_posted_answer() {
     drop(GuiPassGuard::enter(m, None));
     assert_eq!(m.u8(address.addr() + EventWindow::OPEN), Ok(0));
     settle_inputs(m);
-    assert_eq!(world_executor().pause_snapshot().active_window_holds, 0);
+    assert_eq!(world_executor().pause_snapshot().active_window_holds(), 0);
 }
 
 #[test]

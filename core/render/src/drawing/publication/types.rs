@@ -554,18 +554,41 @@ impl GameSpeedStep {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PauseSnapshot {
     pub player_paused: bool,
-    pub active_window_holds: u32,
+    pub native_window_holds: u32,
+    pub ordered_window_holds: u32,
 }
 
 impl PauseSnapshot {
+    pub const fn active_window_holds(self) -> u32 {
+        self.native_window_holds.saturating_add(self.ordered_window_holds)
+    }
+
     pub const fn is_paused(self) -> bool {
-        self.player_paused || self.active_window_holds != 0
+        self.player_paused || self.native_window_holds != 0 || self.ordered_window_holds != 0
+    }
+}
+
+/// Speed policy and peer delay checks for this publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeedPermissions {
+    pub unpause_allowed: bool,
+    pub can_change: bool,
+    pub resume_blocked: bool,
+    pub faster_blocked: bool,
+}
+
+impl Default for SpeedPermissions {
+    fn default() -> Self {
+        Self { unpause_allowed: true, can_change: true, resume_blocked: false, faster_blocked: false }
     }
 }
 
 /// Published session time and pause state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishedTime {
+    pub pause_settled_through: Option<Ticket>,
+    pub speed_settled_through: Option<Ticket>,
+    pub permissions: SpeedPermissions,
     pub date_text: GameText,
     pub date: SessionDate,
     pub speed: GameSpeedStep,
@@ -1206,8 +1229,10 @@ impl Publication {
         self.sequence
     }
 
-    pub(crate) fn add_window_holds(&mut self, count: usize) {
-        self.time.pause.active_window_holds = self.time.pause.active_window_holds.saturating_add(count as u32);
+    pub(crate) fn stamp_time(&mut self, count: usize, pause: Option<Ticket>, speed: Option<Ticket>) {
+        self.time.pause_settled_through = pause;
+        self.time.speed_settled_through = speed;
+        self.time.pause.ordered_window_holds = count as u32;
     }
 
     pub const fn time(&self) -> &PublishedTime {
@@ -1276,8 +1301,7 @@ impl<'a> PublicationBuilder<'a> {
         match op {
             PauseInput::ResumeAll => time.pause = PauseSnapshot::default(),
             PauseInput::SetPlayerPaused(paused) => time.pause.player_paused = paused,
-            PauseInput::SetSpeed(speed) => time.speed = speed,
-            PauseInput::ReleaseWindowHold(_) => {}
+            PauseInput::ReleaseWindowHold(_) => time.pause.ordered_window_holds = time.pause.ordered_window_holds.saturating_sub(1),
         }
     }
 
@@ -1424,6 +1448,21 @@ pub struct MissionMoveConfirmation {
     pub shift: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeedStepDirection {
+    Faster,
+    Slower,
+}
+
+impl SpeedStepDirection {
+    pub fn predict(self, speed: GameSpeedStep) -> GameSpeedStep {
+        GameSpeedStep::new(match self {
+            Self::Faster => speed.get() + 1,
+            Self::Slower => speed.get().saturating_sub(1),
+        })
+    }
+}
+
 /// Pure-value semantic command payload admitted 1:1 with a [`Ticket`] through
 /// `submit` or `submit_batch`.
 ///
@@ -1434,6 +1473,7 @@ pub struct MissionMoveConfirmation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrderedCommand {
     ConfirmMissionCancelMove(MissionMoveConfirmation),
+    ChangeSpeed(SpeedStepDirection),
     CancelUnitMission {
         actor: Tag,
         army: MapUnitId,
@@ -1546,11 +1586,10 @@ pub struct OrderedHoverInput {
     pub modifiers: HeldModifiers,
 }
 
-/// Distinct speed, player pause, and window hold operations applied in order.
+/// Distinct player pause, and window hold operations applied in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseInput {
     SetPlayerPaused(bool),
-    SetSpeed(GameSpeedStep),
     ReleaseWindowHold(WindowHoldId),
     /// Clears player pause and window holds reserved through admission.
     ResumeAll,
@@ -1689,7 +1728,14 @@ pub struct TicketStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReceiptTransition {
     Posted,
-    Settled { outcome: TicketOutcome, postponed_count: u32 },
+    Settled {
+        outcome: TicketOutcome,
+        postponed_count: u32,
+        /// First revision that includes the executed time input.
+        applied_revision: Option<Revision>,
+        /// Native speed at the end of the session update.
+        settled_speed: Option<GameSpeedStep>,
+    },
 }
 
 /// FIFO receipt emitted for ticket delivery and terminal outcome transitions.
