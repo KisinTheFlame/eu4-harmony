@@ -143,6 +143,7 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
 }
 
 fn seed_and_request_publication(m: &Memory, idler: usize, ctx: &game::World, revision: Revision) {
+    super::alerts::seed(m, idler);
     let selection = sample_country_page_selection(m, idler);
     *SELECTION.lock().unwrap() = selection;
     if economy::initialize_economy_inputs(m, ctx, selection).is_err() {
@@ -579,6 +580,13 @@ fn populate_publication(
         delayed_tooltip: ev.tooltip.delayed,
     });
     let tags = game::countries(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
+    let outliner = viewer.acting_country().and_then(|actor| {
+        domain::outliner::evaluate(m, ctx, actor, &super::alerts::disabled())
+            .map(Box::new)
+            .map_err(|e| log_once!("drawing: outliner publication unavailable: {e:?}"))
+            .ok()
+    });
+    builder.set_panels(super::alerts::evaluate(m, ctx.world, viewer.acting_country().is_some()), outliner)?;
     builder.set_player(PublishedPlayerState {
         map_units: units::capture(m, ctx, builder.root()).map_err(|_| DemandWriteError::WorldRead)?,
         session_sender: viewer.sender_tag(),
@@ -910,6 +918,10 @@ fn post_command(m: &Memory, ctx: &game::World, command: OrderedCommand, tracked:
         }
         OrderedCommand::LandNavalMaintenance { actor, land_permille, naval_permille } if valid(actor) => {
             NativeCommand::from_written(m, &economy::written_army_fleet_maintenance(actor, land_permille.raw(), naval_permille.raw())).ok()?
+        }
+        OrderedCommand::Outliner { actor, key, order } if valid(actor) => {
+            let written = domain::outliner::written(m, ctx, actor, key, order).ok()??;
+            NativeCommand::from_written(m, &written).ok()?
         }
         OrderedCommand::CustomButton(click) if click.from == player => NativeCommand::click_custom_button(m, &click).ok()?,
         OrderedCommand::Written { actor, written } if actor.is_none_or(|a| a == player) => {

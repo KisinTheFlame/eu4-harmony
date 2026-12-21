@@ -6,6 +6,8 @@
 //! handles, or closures appear in publications or events.
 
 pub use crate::input::HeldModifiers;
+pub use eu4_harmony_core_world::domain::alerts::{AlertAction, AlertSlotId, PublishedAlerts};
+pub use eu4_harmony_core_world::domain::outliner::{Order as OutlinerOrder, OutlinerRowKey, PublishedOutliner};
 pub use eu4_harmony_core_world::ScriptedControlName as ScriptedName;
 pub use eu4_harmony_core_world::{
     commands::{
@@ -1175,6 +1177,8 @@ pub struct Publication {
     sequence: PublicationSeq,
     time: PublishedTime,
     player: PublishedPlayerState,
+    pub(crate) alerts: Option<PublishedAlerts>,
+    pub(crate) outliner: Option<Box<PublishedOutliner>>,
     countries: PublishedCountries,
     provinces: PublishedProvinces,
     demands: Vec<CapturedDemand>,
@@ -1188,6 +1192,8 @@ impl Publication {
             sequence,
             time: PublishedTime::default(),
             player: PublishedPlayerState::default(),
+            alerts: None,
+            outliner: None,
             countries: PublishedCountries::default(),
             provinces: PublishedProvinces::default(),
             demands: Vec::new(),
@@ -1201,6 +1207,8 @@ impl Publication {
         self.time = PublishedTime::default();
         // Replacing the boxed unit slice releases its entire allocation and all cargo.
         self.player = PublishedPlayerState::default();
+        self.alerts = None;
+        self.outliner = None;
         self.countries.clear();
         self.provinces.clear();
         self.demands.clear();
@@ -1314,6 +1322,24 @@ impl<'a> PublicationBuilder<'a> {
         }
         self.target.variable_bytes = updated;
         self.target.player = player;
+        Ok(())
+    }
+
+    pub(crate) fn set_panels(&mut self, alerts: Option<PublishedAlerts>, outliner: Option<Box<PublishedOutliner>>) -> Result<(), CapacityError> {
+        let cost = |a: &Option<PublishedAlerts>, o: Option<&PublishedOutliner>| {
+            a.as_ref().map_or(0, PublishedAlerts::variable_bytes) + o.map_or(0, |rows| size_of::<PublishedOutliner>() + rows.variable_bytes())
+        };
+        let updated = self
+            .target
+            .variable_bytes
+            .saturating_sub(cost(&self.target.alerts, self.target.outliner.as_deref()))
+            .saturating_add(cost(&alerts, outliner.as_deref()));
+        if updated > MAX_PUBLICATION_VARIABLE_BYTES {
+            return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated });
+        }
+        self.target.variable_bytes = updated;
+        self.target.alerts = alerts;
+        self.target.outliner = outliner;
         Ok(())
     }
 
@@ -1472,6 +1498,11 @@ impl SpeedStepDirection {
 /// `CCommand*` instance its own 1:1 [`Ticket`] lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OrderedCommand {
+    Outliner {
+        actor: Tag,
+        key: OutlinerRowKey,
+        order: OutlinerOrder,
+    },
     ConfirmMissionCancelMove(MissionMoveConfirmation),
     ChangeSpeed(SpeedStepDirection),
     CancelUnitMission {

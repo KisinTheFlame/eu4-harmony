@@ -1,6 +1,7 @@
 //! The GUI projects a country page immediately. The OS main thread reconciles
 //! the window under a normal world lease without repeating input.
 pub mod economy;
+pub(super) mod outliner;
 mod pass;
 mod scene;
 pub mod scripted;
@@ -107,6 +108,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(classes::WINDOW, 0x78, BUTTON.rva(), "optional window button"),
         Point::keep(BUTTON, "4d 8b c8 49 c7 c0 ff ff ff ff 66 0f 1f 44 00 00", "look up a button without a placeholder"),
     ];
+    points.extend(outliner::points());
     points.extend(economy::points());
     points.extend(topbar::points());
     points.extend(sliders::points());
@@ -308,6 +310,7 @@ pub(super) fn invalidate_device() {
 /// Retire the outgoing world's GUI passes, projection, navigation, tooltips, and scripted controls.
 pub(in crate::drawing) fn on_world_reset() {
     topbar::invalidate();
+    super::alerts::reset();
     #[cfg(feature = "dev")]
     log!("publication: gui_replacements war_taxes={} scripted={}", economy::war_taxes_projection_replacements(), scripted::scripted_window_replacements());
     pass::reset();
@@ -415,6 +418,7 @@ fn capture(m: &Memory, idler: usize, player: Tag) -> Result<Panels> {
 
 pub(super) fn prepare(m: &Memory, idler: usize, _sequence: u64) -> Result<Panels> {
     let _pass = GuiPassGuard::enter(m, Some(idler));
+    super::alerts::prepare(m, idler);
     if speed_up::game_path(&SPEED_UP) {
         return Ok(Panels::default());
     }

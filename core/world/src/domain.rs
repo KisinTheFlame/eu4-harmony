@@ -21,7 +21,7 @@ pub(crate) struct Rva(pub(crate) usize);
 
 // Follow calls to functions whose entries the capability crate already checks.
 // Derive each target once from the checked E8 instruction.
-pub(crate) struct CheckedCall<const N: usize> {
+pub struct CheckedCall<const N: usize> {
     site: Rva,
     bytes: &'static str,
     what: &'static str,
@@ -33,11 +33,17 @@ impl<const N: usize> CheckedCall<N> {
         Self { site, bytes, what, function: std::sync::OnceLock::new() }
     }
 
-    pub(crate) fn point(&self) -> Point {
+    /// The entry can be registered in a different crate. Keep the direct
+    /// call and derive its target from the same checked displacement.
+    pub const fn direct(site: usize, bytes: &'static str, what: &'static str) -> Self {
+        Self::new(Rva(site), bytes, what)
+    }
+
+    pub fn point(&self) -> Point {
         Point::keep(self.site.0, self.bytes, self.what)
     }
 
-    pub(crate) fn target(&self) -> GameFunction<N> {
+    pub fn target(&self) -> GameFunction<N> {
         *self.function.get_or_init(|| {
             let bytes = eu4_harmony_core_native::points::hex(self.bytes).expect("direct call bytes");
             let [0xe8, a, b, c, d] = bytes[..] else { panic!("expected a direct call") };
@@ -126,6 +132,8 @@ pub const BIT_COUNT: usize = 0x218;
 
 pub(crate) fn points() -> Vec<Point> {
     let mut points = development_points();
+    points.extend(alerts::points());
+    points.extend(outliner::points());
     points.extend(bar::points());
     points.extend([
         Point::keep(0x9dd662, "48 8d 8b d8 05 00 00 8b 90 00 01 00 00 e8 0c 16 05 00", "resize province discovery").uses(&[DISCOVERY]),
@@ -181,7 +189,9 @@ pub struct MapUnitId {
     pub kind: MapUnitKind,
     pub id: u64,
 }
+pub mod alerts;
 mod bar;
+pub mod outliner;
 use crate::economy::{GameText, SpriteFrame};
 pub use bar::{date_text, topbar, EnvoySlotTarget, IntDefine, GOLDEN_ERA_YEARS, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};
 
