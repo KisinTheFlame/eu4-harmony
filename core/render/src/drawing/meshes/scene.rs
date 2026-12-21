@@ -28,6 +28,17 @@ const PLAYING: GameFunction<1> = GameFunction::at(0x14fcd70);
 
 pub(super) fn points() -> Vec<Point> {
     vec![
+        Point::keep(0x132738c,"e8 cf f8 ff ff","classify a unit before comparing stack representatives"),
+        Point::mid_hook_after_call(0x1327391,"89 44 24 68 48 8b 8e e8 00 00 00","associate the unit with its marker slot",&STACK_SLOT).uses(&[0x68,Unit::LOCATION]),
+        Point::keep(0x10a4f2e,"e8 2d 1d 28 00 48 8b 8f e8 00 00 00 48 63 51 20","selection uses the same stack classifier").uses(&[Unit::LOCATION,Province::ID]),
+        Point::keep(0x10a4f46,"48 8d 14 92 48 c1 e2 07 48 98 48 03 d0 49 8b 45 70 48 8b 8c d0 e0 01 00 00","marker and unit slot stride").uses(&[0x1400,0x70,0x1e0]),
+        Point::keep(0x10a4f84,"48 8b 49 10 48 85 c9 0f 84 f1 01 00 00 48 8b 41 08 81 78 08 80 01 00 00 0f 85 e0 01 00 00 48 8b 01 41 b0 01 48 8d 54 24 20 ff 90 88 00 00 00","read the mesh world bounds").uses(&[MESH,8,0x180,0x88]),
+        Point::method(MESH_CLASS, 0x88, 0x153fe30, "transformed unit bounds"),
+        Point::method(MESH_CLASS, 0x90, 0x153fc90, "oriented unit bounds"),
+        Point::keep(0x10ae796, "81 78 08 80 01 00 00 0f 85 b7 01 00 00 48 8b 01 41 b0 01 48 8d 54 24 70 ff 90 90 00 00 00", "unit ray uses the oriented box").uses(&[0x90]),
+        Point::keep(0x10ae83c, "48 8d 55 94 48 8d 4c 24 50 e8 06 64 fd ff 0f 28 f8 48 8d 55 88 48 8d 4c 24 50 e8 f5 63 fd ff 0f 28 f0 48 8d 54 24 7c 48 8d 4c 24 50 e8 e3 63 fd ff", "project the relative eye onto each axis"),
+        Point::keep(0x153fd02, "4c 8d 43 10 48 8b cf 48 8d 54 24 20 e8 7d db ff ff", "build the box with the mesh transform"),
+
         Point::keep(0x81585c, "48 8b 15 b5 3c b3 01", "in-game entity manager").uses(&[MANAGER]),
         Point::keep(0x14f81b8, "48 8b 49 20 48 8b c1 48 2b 46 18", "spatial trees").uses(&[TREES, TREES + 8]),
         Point::keep(0x14f81eb, "8d 47 01 33 c9 48 8d 14 80 48 8b 46 18 4c 8d 04 d0", "view i selects spatial tree i + 1"),
@@ -67,6 +78,7 @@ pub(super) fn points() -> Vec<Point> {
 
 #[derive(Default)]
 pub(super) struct Scene {
+    models: std::sync::Arc<Models>,
     pub roots: Vec<Root>,
     pub direct: usize,
     pub trees: [Vec<Node>; MESH_VIEW_COUNT],
@@ -114,7 +126,8 @@ impl Scene {
     #[cfg(feature = "dev")]
     pub fn bytes(&self) -> usize {
         use std::mem::size_of_val;
-        size_of_val(&*self.roots)
+        self.models.capacity() * size_of::<(MapUnitId, Model)>()
+            + size_of_val(&*self.roots)
             + size_of_val(&*self.members)
             + size_of_val(&*self.kinds)
             + size_of_val(&*self.thresholds)
@@ -155,6 +168,7 @@ pub(super) fn capture(m: &Memory, map: usize, bound: &mut Resident, values: &mut
         return Err("missing map entity trees".into());
     }
     let markers = markers::Markers::capture(m, map)?;
+    values.scene.models = std::sync::Arc::new(capture_models(m, map, &markers)?);
     let buckets = ambient::Buckets::capture(m, map)?;
     let mut capture = Capture { m, markers, buckets, roots: HashMap::new(), kinds: HashMap::new(), bound, values, visited: 0 };
     for (mesh, owner) in capture.markers.take_rings() {
@@ -362,4 +376,110 @@ fn spatial_membership_limit_is_per_tree_but_root_identity_is_shared() {
         assert!(scene.members[nodes[0].members.clone()].iter().copied().eq((0..entities.len()).rev()));
     }
     assert!(capture.tree(&[node; 5], 0, 2).is_err());
+}
+
+// The native marker walk alone decides the stack slot. It has already
+// resolved battle, port and graphical route state here. Carry no unit
+// pointer out of this instruction, even for a non-representative army.
+use crate::drawing::{
+    interaction::picking::{Bounds, Model, Models, OrientedBox},
+    panels::{MapUnitId, MapUnitKind, ProvinceId},
+};
+use eu4_harmony_core_native::objects::{campaign::classes, Province, Unit};
+struct StackMember {
+    id: MapUnitId,
+    province: ProvinceId,
+    slot: usize,
+}
+thread_local! {
+    static MEMBERS: std::cell::RefCell<Vec<StackMember>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+eu4_harmony_core_native::mid_hook! {
+    STACK_SLOT(ctx) -> Resume = 0x132739c => {
+        let slot = ctx.rax as u32;
+        // Replay both displaced instructions in the marker's own lifetime.
+        unsafe {
+            (ctx.stack_addr(0x68) as *mut u32).write_unaligned(slot);
+            ctx.rcx = ((ctx.rsi + Unit::LOCATION) as *const usize).read_unaligned();
+        }
+        if slot < crate::drawing::icons::province::UNIT_COUNT as u32 && ctx.rcx != 0
+            && crate::drawing::drawing_on() && crate::drawing::on_main()
+        {
+            // SAFETY: RSI was just passed to the classifier. The following
+            // instruction dereferences this same live province in RCX.
+            unsafe { remember_member(ctx.rsi, ctx.rcx, slot as usize) };
+        }
+        Exit::Resume
+    }
+}
+
+unsafe fn remember_member(unit: usize, location: usize, slot: usize) {
+    let m = eu4_harmony_core_native::hooked_memory();
+    let class = unsafe { *(unit as *const usize) };
+    let kind = if class == m.at(classes::ARMY) {
+        MapUnitKind::Army
+    } else if class == m.at(classes::FLEET) {
+        MapUnitKind::Navy
+    } else {
+        return;
+    };
+    let id = MapUnitId { kind, id: unsafe { *((unit + Unit::ID) as *const u64) } };
+    if let Some(province) = ProvinceId::new(unsafe { *((location + Province::ID) as *const u32) }) {
+        MEMBERS.with_borrow_mut(|members| {
+            if members.len() < MOST {
+                members.push(StackMember { id, province, slot });
+            }
+        });
+    }
+}
+
+fn capture_models(m: &Memory, map: usize, markers: &markers::Markers) -> Result<Models> {
+    use crate::drawing::icons::province::{MARKERS, MARKER_COUNT, MARKER_SIZE, UNITS};
+    let members = MEMBERS.take();
+    let base = m.ptr(map + MARKERS)?;
+    let count = m.u32(map + MARKER_COUNT)?;
+    let mut models = Models::default();
+    let mut boxes = HashMap::new();
+    for member in members {
+        if member.province.get() >= count {
+            continue;
+        }
+        let address = base + member.province.get() as usize * MARKER_SIZE + UNITS + member.slot * 8;
+        let bounds = boxes.entry(address).or_insert_with(|| model_bounds(m, address, markers).ok().flatten());
+        if let Some(bounds) = *bounds {
+            models.insert(member.id, Model { province: member.province, bounds });
+        }
+    }
+    Ok(models)
+}
+
+fn model_bounds(m: &Memory, address: usize, markers: &markers::Markers) -> Result<Option<Bounds>> {
+    let entity = m.ptr(address)?;
+    if !markers.get(entity).is_some_and(|owner| owner.is_unit()) || m.u8(entity + VISIBLE)? == 0 {
+        return Ok(None);
+    }
+    let mesh = m.ptr(entity + MESH)?;
+    if mesh == 0 || m.ptr(mesh)? != m.at(MESH_CLASS) || m.u32(m.ptr(mesh + 8)? + 8)? != 0x180 {
+        return Ok(None);
+    }
+    let mut bounds = [f32::MAX, f32::MAX, f32::MAX, f32::MIN, f32::MIN, f32::MIN];
+    if m.call(m.vslot(mesh, 0x88)?, &[mesh, bounds.as_mut_ptr() as usize, 1])? as u8 == 0 {
+        return Ok(None);
+    }
+    if !(0..3).all(|i| bounds[i].is_finite() && bounds[i + 3].is_finite() && bounds[i] <= bounds[i + 3]) {
+        return Ok(None);
+    }
+    let mut local = OrientedBox::default();
+    let valid = m.call(m.vslot(mesh, 0x90)?, &[mesh, std::ptr::from_mut(&mut local) as usize, 1])? as u8 != 0;
+    Ok(Some(Bounds { world: bounds, local: valid.then_some(local) }))
+}
+
+impl Snapshot {
+    pub(in crate::drawing) fn reset_models() {
+        MEMBERS.take();
+    }
+    pub(in crate::drawing) fn models() -> Option<std::sync::Arc<Models>> {
+        Some(store().usable()?.values.scene.models.clone())
+    }
 }

@@ -78,15 +78,15 @@ fn mouse_target(m: &Memory, scene: &Scene) -> Result<Destination> {
     Ok(Destination::Hits(hits.into()))
 }
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
-struct Event {
-    node: usize,
-    kind: u32,
+pub(super) struct Event {
+    pub(super) node: usize,
+    pub(super) kind: u32,
     button: u32,
 }
 
 // Collect first, before removing anything. A key is never a source of
 // pointers: the idler's current list must supply every node we touch.
-fn input_events(m: &Memory, queue: usize) -> Result<Vec<Event>> {
+pub(super) fn input_events(m: &Memory, queue: usize) -> Result<Vec<Event>> {
     let count = m.i32(queue + list::COUNT)?;
     if !(0..=MAX_EVENTS as i32).contains(&count) || m.u8(queue + list::CHANGING)? != 0 {
         return Ok(Vec::new());

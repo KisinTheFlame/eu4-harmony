@@ -1,6 +1,7 @@
 //! The GUI projects a country page immediately. The OS main thread reconciles
 //! the window under a normal world lease without repeating input.
 pub mod economy;
+pub(super) mod map_prompts;
 pub(super) mod outliner;
 mod pass;
 mod scene;
@@ -108,6 +109,8 @@ pub(super) fn points() -> Vec<Point> {
         Point::method(classes::WINDOW, 0x78, BUTTON.rva(), "optional window button"),
         Point::keep(BUTTON, "4d 8b c8 49 c7 c0 ff ff ff ff 66 0f 1f 44 00 00", "look up a button without a placeholder"),
     ];
+    points.extend(super::interaction::map_points());
+    points.extend(map_prompts::points());
     points.extend(outliner::points());
     points.extend(economy::points());
     points.extend(topbar::points());

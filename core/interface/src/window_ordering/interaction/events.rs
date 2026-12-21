@@ -1,6 +1,7 @@
 //! The in-game idler's input list, owned by the main thread. Keep SDL's
 //! original nodes until a native control has actually accepted an event.
 mod handoff;
+mod map;
 use super::{
     super::native::{self, HANDLED},
     buttons, drag, pointer, scroll, Scene, Wheel,
@@ -82,7 +83,8 @@ const POPUP: usize = 0x23496a8;
 const POPUP_ACTIVE: usize = 0x218;
 
 pub(super) fn points() -> Vec<Point> {
-    vec![
+    let mut points = map::points();
+    points.extend([
         Point::mid_hook(0x816b10, "8b 43 50 83 f8 01", "route time shortcuts after GUI input", &TIME_KEY).uses(&[mouse::DEVICE]),
         Point::keep(0x816b1c, "8b 03 85 c0 74 66 8b 4b 08", "unmodified pause shortcut").uses(&[buttons::MODIFIER]),
         Point::keep(0x816dc4, "83 f8 02 0f 85 87 00 00 00 0f b6 43 10 84 c0 74 7f 3c 2b 75 39", "speed shortcuts use character events").uses(&[CHARACTER]),
@@ -109,7 +111,8 @@ pub(super) fn points() -> Vec<Point> {
         ]),
         Point::keep(0x14e9d71, "49 3b 5e 08 75 04 49 89 4e 08 ba 70 00 00 00", "GUI input list tail and event size").uses(&[list::TAIL, NODE_SIZE]),
         Point::keep(0x14e9d88, "41 ff 4e 10", "GUI input list count").uses(&[list::COUNT]),
-    ]
+    ]);
+    points
 }
 
 enum Batch {
@@ -125,6 +128,7 @@ struct Navigation {
     release: bool,
     prior_press: bool,
     left: bool,
+    right: bool,
     shortcuts: bool,
     camera: bool,
 }
@@ -333,6 +337,10 @@ fn inspect(m: &Memory, queue: usize) -> Result<Batch> {
                     wheel_deferred("wheel capture or delta");
                     return Ok(Batch::Keep(Remaining::World));
                 }
+                (kind @ (mouse::PRESSED | 4), 2) if m.u8(node + CAPTURE)? == 0 => {
+                    navigation.right = true;
+                    navigation.release |= kind == 4;
+                }
                 (mouse::PRESSED, 3) => navigation.camera = true,
                 (mouse::PRESSED, 1) if m.u8(node + CAPTURE)? == 0 => {
                     navigation.first_press.get_or_insert(node);
@@ -354,7 +362,7 @@ fn inspect(m: &Memory, queue: usize) -> Result<Batch> {
         previous = node;
         node = m.ptr(node + EVENT_NEXT)?;
     }
-    if node != 0 || previous != tail {
+    if node != 0 || previous != tail || (navigation.left && navigation.right) {
         return Ok(Batch::Keep(Remaining::World));
     }
     Ok(if count == 0 {
@@ -364,7 +372,7 @@ fn inspect(m: &Memory, queue: usize) -> Result<Batch> {
         Batch::Keep(Remaining::Motion)
     } else if wheels == count {
         Batch::Wheels(count)
-    } else if navigation.first_press.is_some() || navigation.release || wheels != 0 || navigation.shortcuts {
+    } else if navigation.right || navigation.first_press.is_some() || navigation.release || wheels != 0 || navigation.shortcuts {
         navigation.wheel = wheels != 0;
         Batch::Navigation(navigation)
     } else {
@@ -396,7 +404,16 @@ pub(super) fn pending(m: &Memory, idler: usize) -> Result<bool> {
 pub(super) fn process(m: &Memory, idler: usize, scene: &Scene, progress: &mut Progress) -> Result<()> {
     let mut batch = None;
     let queue = idler + InGameIdler::EVENTS;
-    match inspect(m, queue)? {
+    eu4_harmony_core_render::drawing::interaction::map_motion(m, idler)?;
+    let mut inspected = inspect(m, queue)?;
+    if let Batch::Navigation(turn) = &inspected {
+        map::local(m, idler, scene, turn, progress)?;
+        if progress.button {
+            inspected = inspect(m, queue)?;
+        }
+    }
+    match inspected {
+        Batch::Navigation(turn) if turn.right => progress.remaining = Remaining::World,
         Batch::Navigation(turn) => {
             if !turn.buttons(m, idler, scene, progress)? {
                 if turn.left || turn.shortcuts {

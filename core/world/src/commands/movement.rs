@@ -140,7 +140,7 @@ pub(super) fn points() -> Vec<Point> {
         Point::keep(END, "83 b9 10 01 00 00 00 7e 16 48 8b 81 08 01 00 00", "last path province").uses(&[Unit::PATH + list::COUNT, Unit::PATH + list::TAIL]),
         Point::keep(SETTING, "48 83 ec 28 80 39 00 74 09 80 3d 56 02 27 02 00", "automatic transport setting"),
         Point::keep(CAN_EXPLORE, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "fleet can explore"),
-        Point::keep(0xad0a90usize, "48 89 5c 24 08 57 48 83 ec 20 80 7a 08 00", "selection rejects removed objects").uses(&[Unit::REMOVED]),
+        Point::keep(0xad0a90usize, "48 89 5c 24 08 57 48 83 ec 20 80 7a 08 00", "selection rejects already-selected objects").uses(&[Unit::SELECTED]),
         Point::keep(UNLOAD, "48 89 5c 24 10 57 48 83 ec 30", "fleet may unload"),
         Point::keep(LAND, "48 89 5c 24 08 48 89 74 24 18 55 57", "army landing step"),
         Point::keep(CAN_TRANSPORT, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18", "transport route precheck"),
@@ -242,9 +242,6 @@ pub fn identity(m: &Memory, u: Unit) -> GResult<Option<MapUnitId>> {
     } else {
         return Ok(None);
     };
-    if u.removed(m)? {
-        return Ok(None);
-    }
     Ok(Some(MapUnitId { kind, id: u.id(m)? }))
 }
 pub fn retreating(m: &Memory, u: Unit) -> GResult<bool> {

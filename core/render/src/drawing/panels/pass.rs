@@ -41,6 +41,7 @@ thread_local! {
     static BUTTON_RETRY: Cell<Option<ButtonRetry>> = const { Cell::new(None) };
     static ACTIVE_LEASE: RefCell<Option<Rc<PublicationLease<'static>>>> = const { RefCell::new(None) };
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    static PENDING_MOVEMENT: RefCell<Vec<(PublicationRoot,WritebackKind)>> = const { RefCell::new(Vec::new()) };
     static PASS_DRAINED: Cell<bool> = const { Cell::new(false) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     static LAST_PROJECTED_SEQ: Cell<Option<PublicationSeq>> = const { Cell::new(None) };
@@ -117,6 +118,8 @@ pub(super) fn invalidate_projection() {
 
 /// Retire all GUI passes and forget the last projection and idler on world reset.
 pub(super) fn reset() {
+    drawing::interaction::reset_map();
+    PENDING_MOVEMENT.take();
     GENERATION.set(GENERATION.get().wrapping_add(1));
     DEPTH.set(0);
     PASS_DRAINED.set(false);
@@ -213,6 +216,32 @@ fn drain(m: &Memory, generation: u64) {
         return;
     }
     let bus = world_executor();
+    let present = |root: PublicationRoot, kind: &WritebackKind| {
+        if generation != GENERATION.get() || !bus.active_context().is_some_and(|ctx| ctx.root().same_context(&root)) {
+            return;
+        }
+        if idler() == 0 {
+            // A pass can drain receipts before the first in-game idler is known.
+            PENDING_MOVEMENT.with_borrow_mut(|pending| {
+                pending.retain(|(old, _)| old.same_context(&root));
+                if pending.len() < MAX_OUTPUT_EVENTS {
+                    pending.push((root, kind.clone()));
+                } else {
+                    eu4_harmony_core_base::log_once!("drawing: movement writeback queue full");
+                }
+            });
+        } else if let Err(error) = super::map_prompts::present(m, idler(), root, kind) {
+            eu4_harmony_core_base::log_once!("drawing: failed to show movement prompt: {error}");
+        }
+    };
+    if idler() != 0 {
+        for (root, kind) in PENDING_MOVEMENT.take() {
+            present(root, &kind);
+        }
+        if generation != GENERATION.get() {
+            return;
+        }
+    }
     let batch = bus.take_events();
     for event in batch.events() {
         if generation != GENERATION.get() {
@@ -233,11 +262,10 @@ fn drain(m: &Memory, generation: u64) {
                     let _ = sliders::writeback(m, idler(), *wb);
                 }
             }
-            PublicationEvent::Writeback(SimulationWriteback { kind: WritebackKind::HideMissionStatusPanel(kind), root: Some(root) })
-                if idler() != 0 && bus.active_context().is_some_and(|ctx| ctx.incarnation == root.incarnation && ctx.viewer_serial == root.viewer_serial) =>
-            {
-                drawing::sim_loop::hide_mission_window(m, idler(), *kind);
-            }
+            PublicationEvent::Writeback(SimulationWriteback {
+                kind: kind @ (WritebackKind::HideMissionStatusPanel(_) | WritebackKind::MissionCancelPrompt(_) | WritebackKind::AutoTransportPrompt { .. }),
+                root: Some(root),
+            }) => present(*root, kind),
             PublicationEvent::HoverResolved(ev) => tooltip::receive_resolved_hover((**ev).clone()),
             _ => {}
         }
@@ -304,6 +332,7 @@ impl GuiPassGuard {
             tooltip::note_gui_displayed_revision(root.revision);
             if projected_idler != 0 {
                 let _ = economy::reproject(m, projected_idler, lease);
+                drawing::alerts::prepare(m, projected_idler);
             }
             if generation != GENERATION.get() || lease.is_revoked() {
                 return;

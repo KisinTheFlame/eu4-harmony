@@ -252,13 +252,36 @@ mod tests {
     }
 
     #[test]
-    fn removed_and_empty_armies_and_fleets_are_absent() {
+    fn selected_units_stay_published_while_removed_nodes_and_empty_units_are_absent() {
         let image = Image::new();
+        let m = image.memory();
         let regiment = Object::new(0x80);
         for class in [classes::ARMY, classes::FLEET] {
-            let removed = unit(&image, class, 1).vector(Unit::REGIMENTS, &[regiment.at() as u64]).u8(Unit::REMOVED, 1);
-            let empty = unit(&image, class, 2);
-            assert!(capture_units(&image, vec![removed, empty]).is_empty());
+            let selected = unit(&image, class, 1).vector(Unit::REGIMENTS, &[regiment.at() as u64]).u8(Unit::SELECTED, 1);
+            let removed_node = unit(&image, class, 2).vector(Unit::REGIMENTS, &[regiment.at() as u64]);
+            let empty = unit(&image, class, 3);
+            extern "C" fn unlocked(_: usize) -> usize {
+                0
+            }
+            image.u64(classes::ARMY + Unit::LOCKED_IN_MOVE_SLOT, unlocked as *const () as usize as u64);
+            image.u64(classes::FLEET + Unit::LOCKED_IN_MOVE_SLOT, unlocked as *const () as usize as u64);
+            let world = Object::new(0x2200).list(SELECTABLES, vec![(selected, false), (removed_node, true), (empty, false)]);
+            let ctx = game::World {
+                world: NativeWorld::from_addr(world.at()).unwrap(),
+                countries: CountryTable::from_addr(world.at()).unwrap(),
+                date: 0,
+                player: Player::Observes { own: Tag(0), in_view: None },
+            };
+            let root = PublicationRoot {
+                session: SessionId::FIRST,
+                incarnation: WorldIncarnation::new(1),
+                viewer: Viewer::from_player(ctx.player),
+                viewer_serial: ViewerSerial::new(1),
+                revision: Revision::new(1),
+            };
+            let published = capture(m, &ctx, root).unwrap();
+            assert_eq!(published.len(), 1);
+            assert_eq!(published[0].id.id, 1);
         }
     }
 
@@ -309,7 +332,7 @@ mod tests {
         let cargo = vec![
             (army(7).vector(Unit::REGIMENTS, &[1]).points_to(Unit::LOCATION, hidden), false),
             (army(2).vector(Unit::REGIMENTS, &[1, 2]), false),
-            (army(3).vector(Unit::REGIMENTS, &[1]).u8(Unit::REMOVED, 1), false),
+            (army(3).vector(Unit::REGIMENTS, &[1]), true),
             (army(4).vector(Unit::REGIMENTS, &[1]).u64(Unit::FLEET, 0), false),
             (army(5), false),
             (unit(&image, classes::FLEET, 6).vector(Unit::REGIMENTS, &[1]).u64(Unit::FLEET, at as u64), false),
