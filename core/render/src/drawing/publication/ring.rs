@@ -345,6 +345,13 @@ impl PublicationRing {
         self.slots.iter().any(PhysicalSlot::is_building)
     }
 
+    pub fn has_publication(&self, context: &WorldContext) -> bool {
+        self.slots.iter().any(|slot| match slot {
+            PhysicalSlot::Published { data, revoked: false, .. } => data.root().same_context(&context.root()),
+            _ => false,
+        })
+    }
+
     pub fn is_pickup_pinned(&self) -> bool {
         self.slots.iter().any(PhysicalSlot::is_pinned_pickup)
     }

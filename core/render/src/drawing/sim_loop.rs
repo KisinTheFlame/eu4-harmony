@@ -111,12 +111,16 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
     let active = WORLD_EXECUTOR.active_context();
     let revision = match active {
         Some(old) if old.session == id && current_sp_session() == Some(session) => {
+            let revision = old.revision.max(Revision::new(1));
             if old.viewer != viewer {
                 WORLD_EXECUTOR.switch_viewer(true, viewer);
             } else if economy::current_economy_snapshot().authorized {
+                if !WORLD_EXECUTOR.is_active_context_publication_current_or_pending() {
+                    WORLD_EXECUTOR.retry_stalled_capture();
+                }
                 return;
             }
-            old.revision.max(Revision::new(1))
+            revision
         }
         _ => {
             clear_tracked_tickets();
@@ -129,20 +133,17 @@ pub(super) fn enter_session(m: &Memory, idler: usize) {
             Revision::new(1)
         }
     };
-    seed_and_publish(m, idler, &ctx, revision);
+    seed_and_request_publication(m, idler, &ctx, revision);
 }
 
-fn seed_and_publish(m: &Memory, idler: usize, ctx: &game::World, revision: Revision) {
+fn seed_and_request_publication(m: &Memory, idler: usize, ctx: &game::World, revision: Revision) {
     let selection = sample_country_page_selection(m, idler);
     *SELECTION.lock().unwrap() = selection;
     if economy::initialize_economy_inputs(m, ctx, selection).is_err() {
         return;
     }
-    if WORLD_EXECUTOR.publish_initial(revision, |builder| populate_publication(m, ctx, current_sp_session(), builder, &[])).is_err() {
-        // enter_session retries on the next normal frame, even while paused.
-        economy::set_economy_simulation_authorized(false);
-        return;
-    }
+    // Initial and viewer changes use the same simulation capture as later writes.
+    WORLD_EXECUTOR.note_world_dirty(revision);
     WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
 }
 
@@ -158,7 +159,7 @@ pub fn on_country_in_view_changed(m: &Memory) {
             let idler = m.ptr(m.at(APP)).and_then(|app| m.ptr(app + Application::CURRENT_IDLER)).unwrap_or(0);
             if idler != 0 && single_player_session(m, idler) == current_sp_session() {
                 WORLD_EXECUTOR.switch_viewer(true, viewer);
-                seed_and_publish(m, idler, &ctx, active.revision.max(Revision::new(1)));
+                seed_and_request_publication(m, idler, &ctx, active.revision.max(Revision::new(1)));
             }
         }
     });
@@ -214,6 +215,7 @@ pub(super) fn transition(on_main: bool, cleanup: DeferredCleanup) {
     // A running batch must finish with its prices and ticket associations intact.
     economy::set_economy_simulation_authorized(false);
     clear_tracked_tickets();
+    *LAST_DATE.lock().unwrap() = None;
     *ACTIVE_SESSION.lock().unwrap() = None;
     *SELECTION.lock().unwrap() = CountryPageSelection::CLOSED;
     #[cfg(feature = "dev")]
@@ -437,6 +439,22 @@ fn province_slots(provinces: game::ProvinceArray) -> impl DoubleEndedIterator<It
     (1..provinces.count).filter_map(move |index| Some((ProvinceId::new(index as u32)?, provinces.get(index)?)))
 }
 
+struct FormattedDate {
+    root: PublicationRoot,
+    date: SessionDate,
+    text: GameText,
+}
+static LAST_DATE: Mutex<Option<FormattedDate>> = Mutex::new(None);
+
+fn formatted_date(root: PublicationRoot, date: SessionDate, format: impl FnOnce() -> game::GResult<GameText>) -> game::GResult<GameText> {
+    if let Some(previous) = LAST_DATE.lock().unwrap().as_ref().filter(|v| v.root.same_context(&root) && v.date == date) {
+        return Ok(previous.text.clone());
+    }
+    let text = format()?;
+    *LAST_DATE.lock().unwrap() = Some(FormattedDate { root, date, text: text.clone() });
+    Ok(text)
+}
+
 fn populate_publication(
     m: &Memory,
     ctx: &game::World,
@@ -449,11 +467,13 @@ fn populate_publication(
     let player_paused = m.u8(state + PauseState::PLAYER_PAUSED).map_err(|_| DemandWriteError::WorldRead)? != 0;
     // The executor adds its window holds when it publishes the result.
     let active_window_holds = (native_window_bytes(m, state).map_err(|_| DemandWriteError::WorldRead)? / 8) as u32;
+    let date = SessionDate::new(ctx.date);
     builder.set_time(PublishedTime {
-        date: SessionDate::new(ctx.date),
+        date_text: formatted_date(builder.root(), date, || domain::date_text(m, ctx.date)).map_err(|_| DemandWriteError::WorldRead)?,
+        date,
         speed: GameSpeedStep::new(ctx.world.speed(m).unwrap_or(0).clamp(0, 4) as u8),
         pause: PauseSnapshot { player_paused, active_window_holds },
-    });
+    })?;
     let viewer = Viewer::from_player(ctx.player);
     let session = session.and_then(|s| GameSession::from_addr(s.session));
     let war_taxes = economy::evaluate_war_taxes(m, ctx, session).ok().map(|ev| WarTaxesSnapshot {
@@ -464,14 +484,18 @@ fn populate_publication(
         main_tooltip: ev.tooltip.main,
         delayed_tooltip: ev.tooltip.delayed,
     });
+    let tags = game::countries(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
     builder.set_player(PublishedPlayerState {
         session_sender: viewer.sender_tag(),
         actor_country: viewer.acting_country(),
-        topbar: viewer.acting_country().map(|actor| domain::topbar(m, game::country(m, ctx, actor)?)).transpose().map_err(|_| DemandWriteError::WorldRead)?,
+        topbar: viewer
+            .acting_country()
+            .map(|actor| domain::topbar(m, ctx, game::country(m, ctx, actor)?, &tags))
+            .transpose()
+            .map_err(|_| DemandWriteError::WorldRead)?,
         war_taxes: war_taxes.clone(),
         economy_sliders: sliders(m, ctx).unwrap_or_default(),
     })?;
-    let tags = game::countries(m, ctx).map_err(|_| DemandWriteError::WorldRead)?;
     let active_order = active_countries(m, ctx.world).map_err(|_| DemandWriteError::WorldRead)?;
     let mut failed = false;
     let summaries = tags.into_iter().map_while(|tag| country_summary(m, ctx, tag).map_err(|_| failed = true).ok());
@@ -852,6 +876,7 @@ fn take_writebacks() -> Vec<SimulationWriteback> {
 }
 
 fn capture(m: &Memory, build: Option<CheckedOutBuild>, queries: &[DemandQuery], completion: &mut SimulationCompletion) {
+    debug_assert!(on_sim());
     let Ok(ctx) = game::world_context_any(m) else {
         return;
     };
@@ -879,7 +904,9 @@ fn ordered(
     arm_sink(Some(root), limit);
     let input_reports = inputs.into_iter().map(|item| execute_dispatched_input(m, root.viewer, item)).collect();
     let mut completion = SimulationCompletion { input_reports, ..Default::default() };
-    capture(m, build, demands, &mut completion);
+    if let Some(build) = build {
+        capture(m, Some(build), demands, &mut completion);
+    }
     completion.writebacks = take_writebacks();
     WORLD_EXECUTOR.set_next_unpaused_day_due(day_deadline(m));
     completion

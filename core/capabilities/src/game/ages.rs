@@ -26,7 +26,7 @@ const MOST: usize = 1_000;
 /// text: why not, or what it brings.
 const MAY_ENACT_GOLDEN_ERA: GameFunction<2> = GameFunction::at(0x3f9f00);
 /// How many years a golden era lasts, a define, i32.
-const GOLDEN_ERA_YEARS: usize = 0x233e2d0;
+use eu4_harmony_core_world::domain::GOLDEN_ERA_YEARS;
 /// The hours of a year, as the game reckons a golden era's end.
 const YEAR: i32 = 8760;
 /// A country's golden era started after this date once it has had one.
@@ -51,7 +51,7 @@ pub fn points() -> Vec<Point> {
         // The tooltip: when the golden era started, the years it lasts and
         // the months it is lengthened by.
         Point::keep(0x3f9f2busize, "8b 89 88 27 00 00 81 f9 f8 77 9c 02", "golden era start").uses(&[Country::GOLDEN_ERA_START]),
-        Point::keep(0x3f9f3dusize, "69 05 89 43 f4 01 38 22 00 00", "golden era years").uses(&[GOLDEN_ERA_YEARS]),
+        Point::keep(0x3f9f3dusize, "69 05 89 43 f4 01 38 22 00 00", "golden era years").uses(const { &[GOLDEN_ERA_YEARS.rva()] }),
         Point::keep(0x3f9f4fusize, "8b 96 8c 27 00 00", "golden era months").uses(&[Country::GOLDEN_ERA_MONTHS]),
     ]
 }
@@ -70,7 +70,7 @@ fn golden_era(m: &Memory, ctx: &Ctx) -> GResult<GoldenEra> {
     let start = ctx.country.golden_era_start(m)?;
     let mut until = None;
     if start > NO_GOLDEN_ERA {
-        let mut end = start.saturating_add(m.i32(m.at(GOLDEN_ERA_YEARS))?.saturating_mul(YEAR));
+        let mut end = start.saturating_add(GOLDEN_ERA_YEARS.read(m)?.saturating_mul(YEAR));
         let months = ctx.country.golden_era_months(m)?;
         ADD_MONTHS.call(m, [&mut end as *mut i32 as usize, months as i64 as usize])?;
         if end > ctx.date {

@@ -96,9 +96,6 @@ pub fn points() -> Vec<Point> {
         // The government's kind of legitimacy, asked as strengthening the
         // government (0x3f78e0) asks it: a horde, meritocracy, a monarchy, a
         // republic, devotion, in that order, each kind whole at 100.
-        Point::keep(REFORMS, "40 53 48 83 ec 20 48 8b 99 20 14 00 00 48 85 db 74 06 48 8b", "country's reforms"),
-        Point::keep(NOMAD, "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 80 3d 25 37", "government is a horde"),
-        Point::keep(HAS_MERITOCRACY, "48 89 5c 24 08 57 48 83 ec 60 48 8b f9 80 3d 08 38 b9 01 00 74 09 80 3d", "government has meritocracy"),
         Point::keep(MONARCHY, "40 53 48 83 ec 60 48 8b 99 f0 00 00 00 48 85 db 74 45 44 8b 03 41 8b c0", "government is a monarchy"),
         Point::keep(REPUBLIC, "40 53 48 83 ec 20 48 8b d9 e8 62 03 00 00 84 c0 75 20 48 8b cb e8 26 00", "government is a republic"),
         Point::keep(HAS_DEVOTION, "40 53 48 83 ec 20 48 8b d9 e8 12 ff ff ff 84 c0 74 14 48 8b cb e8 16 00", "government has devotion"),

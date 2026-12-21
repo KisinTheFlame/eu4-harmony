@@ -15,6 +15,7 @@ use eu4_harmony_core_native::memory::Memory;
 use eu4_harmony_core_native::objects::campaign::{functions, tag};
 use eu4_harmony_core_native::points::{GameFunction, Point};
 use eu4_harmony_core_native::game_text;
+use eu4_harmony_core_world::domain::{MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};
 use eu4_harmony_remote::{
     choices::Choice,
     subjects::{args, SubjectInteraction as Listed, SubjectLibertyDesire, SubjectTributeOption, SubjectTributeOptions, TributeType},
@@ -86,8 +87,6 @@ const LIBERTY_DESIRE: GameFunction<6> = GameFunction::at(0x3ca1a0);
 /// effective bounds, per-source influence clamp bounds, and the four ongoing
 /// interactions added directly in `0x3ca1a0`.
 const HIGH_LIBERTY_DESIRE: usize = 0x233daf0;
-const MIN_LIBERTY_DESIRE: usize = 0x233dda4;
-const MAX_LIBERTY_DESIRE: usize = 0x233dbcc;
 const MIN_LIBERTY_DESIRE_INFLUENCE: usize = 0x233ddf4;
 const MAX_LIBERTY_DESIRE_INFLUENCE: usize = 0x233dda8;
 const EMBARGO_RIVALS_LIBERTY: usize = 0x233dd50;
@@ -336,8 +335,8 @@ pub fn points() -> Vec<Point> {
         Point::keep(0x3cd790usize, "41 8b 08 44 8b 05 5a 06 f7 01 8b 05 08 06 f7 01", "liberty desire influence clamp")
             .uses(&[MIN_LIBERTY_DESIRE_INFLUENCE, MAX_LIBERTY_DESIRE_INFLUENCE]),
         Point::keep(0x4a7ab4usize, "4c 8d 05 35 60 e9 01", "HIGH_LIBERTY_DESIRE define").uses(&[HIGH_LIBERTY_DESIRE]),
-        Point::keep(0x4acddfusize, "4c 8d 05 be 0f e9 01", "MIN_LIBERTY_DESIRE define").uses(&[MIN_LIBERTY_DESIRE]),
-        Point::keep(0x4ace6cusize, "4c 8d 05 59 0d e9 01", "MAX_LIBERTY_DESIRE define").uses(&[MAX_LIBERTY_DESIRE]),
+        Point::keep(0x4acddfusize, "4c 8d 05 be 0f e9 01", "MIN_LIBERTY_DESIRE define").uses(const { &[MIN_LIBERTY_DESIRE.rva()] }),
+        Point::keep(0x4ace6cusize, "4c 8d 05 59 0d e9 01", "MAX_LIBERTY_DESIRE define").uses(const { &[MAX_LIBERTY_DESIRE.rva()] }),
         Point::keep(0x3ccd83usize, "8b 05 c7 0f f7 01 89 44 24 40 4c 8d 44 24 40 48 8d 54 24 48 e8 f4 09 00 00", "embargo_rivals liberty desire")
             .uses(&[EMBARGO_RIVALS_LIBERTY]),
         Point::keep(0x3cce7eusize, "8b 05 d0 0e f7 01 89 44 24 40 4c 8d 44 24 40 48 8d 54 24 48 e8 f9 08 00 00", "support_loyalists liberty desire")
@@ -400,8 +399,8 @@ pub fn liberty_desire(Session { m, ctx, .. }: Session, args::LibertyDesire { sub
     if LIBERTY_DESIRE.call(m, [country.addr(), out, values, 0, 0, 0])? != out {
         return Err("liberty desire getter returned an unexpected pointer".to_string().into());
     }
-    let min = m.i32(m.at(MIN_LIBERTY_DESIRE))?;
-    let max = m.i32(m.at(MAX_LIBERTY_DESIRE))?;
+    let min = MIN_LIBERTY_DESIRE.read(m)?;
+    let max = MAX_LIBERTY_DESIRE.read(m)?;
     let disloyal_at = m.i32(m.at(HIGH_LIBERTY_DESIRE))?;
     let liberty_desire = clamp_i32(raw, min, max);
     Ok(SubjectLibertyDesire { liberty_desire, raw, disloyal_at, disloyal: liberty_desire >= disloyal_at })
@@ -819,8 +818,8 @@ mod tests {
                 .function(modifiers::OF_COUNTRY.rva(), stub_modifiers as *const ())
                 .function(LIBERTY_DESIRE.rva(), stub_liberty_desire as *const ())
                 .i32(HIGH_LIBERTY_DESIRE, 50_000)
-                .i32(MIN_LIBERTY_DESIRE, 0)
-                .i32(MAX_LIBERTY_DESIRE, 100_000)
+                .i32(MIN_LIBERTY_DESIRE.rva(), 0)
+                .i32(MAX_LIBERTY_DESIRE.rva(), 100_000)
                 .i32(MIN_LIBERTY_DESIRE_INFLUENCE, -100_000)
                 .i32(MAX_LIBERTY_DESIRE_INFLUENCE, 100_000_000)
                 .i32(EMBARGO_RIVALS_LIBERTY, 5_000)

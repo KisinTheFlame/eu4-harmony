@@ -90,10 +90,40 @@ fn text_at(string: usize, capacity: usize, pointer: impl FnOnce() -> usize) -> u
 
 /// The text of the string at `string`, read without trusting it.
 pub fn read(m: &Memory, string: usize) -> Result<Vec<u8>> {
-    let (size, capacity) = (m.u64(string + SIZE)? as usize, m.u64(string + CAPACITY)? as usize);
-    if size > MOST || capacity < size {
+    let size = checked_size(m, string)?;
+    if size > MOST {
         return Err(format!("invalid game string at {string:#x}"));
     }
+    read_bytes(m, string, size)
+}
+
+fn checked_size(m: &Memory, string: usize) -> Result<usize> {
+    let (size, capacity) = (m.u64(string + SIZE)? as usize, m.u64(string + CAPACITY)? as usize);
+    if capacity > isize::MAX as usize || capacity < size {
+        return Err(format!("invalid game string at {string:#x}"));
+    }
+    Ok(size)
+}
+
+/// Read only the display prefix, even when the full text exceeds the limit for ordinary reads.
+pub fn read_truncated(m: &Memory, string: usize, limit: usize) -> Result<Vec<u8>> {
+    let size = checked_size(m, string)?;
+    let mut bytes = read_bytes(m, string, size.min(limit))?;
+    if size > limit {
+        eu4_harmony_core_base::log_once!("Truncating game text of {size} bytes to fit {limit} bytes");
+        // Without reading past the limit a trailing 1252 byte may also be
+        // the start of an incomplete UTF-8 sequence. Omit that suffix.
+        for start in bytes.len().saturating_sub(3)..bytes.len() {
+            if std::str::from_utf8(&bytes[start..]).is_err_and(|e| e.error_len().is_none()) {
+                bytes.truncate(start);
+                break;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+fn read_bytes(m: &Memory, string: usize, size: usize) -> Result<Vec<u8>> {
     if size == 0 {
         return Ok(Vec::new());
     }
@@ -251,12 +281,16 @@ pub fn destroy_checked(m: &Memory, string: usize) -> Result<()> {
 /// the text it left there; the string is destroyed as the game destroys its
 /// own, also when `write` failed, before the failure is passed on.
 pub fn written<T, E: From<String>>(m: &Memory, write: impl FnOnce(usize) -> std::result::Result<T, E>) -> std::result::Result<(T, Vec<u8>), E> {
+    with_output(m, |at| Ok((write(at)?, read(m, at)?)))
+}
+
+/// Destroy a temporary output string even when writing or reading its contents fails.
+pub fn with_output<T, E: From<String>>(m: &Memory, use_string: impl FnOnce(usize) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
     let mut string = empty();
     let at = string.as_mut_ptr() as usize;
-    let wrote = write(at);
-    let text = read(m, at);
+    let result = use_string(at);
     destroy_checked(m, at)?;
-    Ok((wrote?, text?))
+    result
 }
 
 /// The game's lookup itself, into the `std::string` slot `out`, which it

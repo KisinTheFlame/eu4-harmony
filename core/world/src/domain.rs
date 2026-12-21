@@ -16,43 +16,46 @@ const MAX_SAILORS: usize = 0xdc4;
 const POWER_PROJECTION: usize = 0x227c;
 const HRE: usize = 0x20;
 
-// The country capability already checks the entry bytes of these functions.
-// Follow the calls in the game's government checks without depending on the
-// capability crate. Derive each target once from the checked E8 instruction.
-struct GovernmentCall<const N: usize> {
-    site: usize,
+#[derive(Clone, Copy)]
+pub(crate) struct Rva(pub(crate) usize);
+
+// Follow calls to functions whose entries the capability crate already checks.
+// Derive each target once from the checked E8 instruction.
+pub(crate) struct CheckedCall<const N: usize> {
+    site: Rva,
     bytes: &'static str,
     what: &'static str,
     function: std::sync::OnceLock<GameFunction<N>>,
 }
 
-impl<const N: usize> GovernmentCall<N> {
-    const fn new(site: usize, bytes: &'static str, what: &'static str) -> Self {
+impl<const N: usize> CheckedCall<N> {
+    pub(crate) const fn new(site: Rva, bytes: &'static str, what: &'static str) -> Self {
         Self { site, bytes, what, function: std::sync::OnceLock::new() }
     }
 
-    fn point(&self) -> Point {
-        Point::keep(self.site, self.bytes, self.what)
+    pub(crate) fn point(&self) -> Point {
+        Point::keep(self.site.0, self.bytes, self.what)
     }
 
-    fn target(&self) -> GameFunction<N> {
+    pub(crate) fn target(&self) -> GameFunction<N> {
         *self.function.get_or_init(|| {
-            let bytes = eu4_harmony_core_native::points::hex(self.bytes).expect("government call bytes");
+            let bytes = eu4_harmony_core_native::points::hex(self.bytes).expect("direct call bytes");
             let [0xe8, a, b, c, d] = bytes[..] else { panic!("expected a direct call") };
             let delta = i32::from_le_bytes([a, b, c, d]);
-            GameFunction::at((self.site + 5).wrapping_add_signed(delta as isize))
+            GameFunction::at((self.site.0 + 5).wrapping_add_signed(delta as isize))
         })
     }
 }
 
-static REFORMS: GovernmentCall<1> = GovernmentCall::new(0x3f7a0d, "e8 be 2c 01 00", "find the country reforms");
-static NOMAD: GovernmentCall<1> = GovernmentCall::new(0x3f7dec, "e8 ff 49 3b 00", "test for a horde");
-static HAS_MERITOCRACY: GovernmentCall<1> = GovernmentCall::new(0x3f7a15, "e8 f6 4c 3b 00", "test for meritocracy");
-static MONARCHY: GovernmentCall<1> = GovernmentCall::new(0x3f7a7a, "e8 21 47 3b 00", "test for a monarchy");
-static REPUBLIC: GovernmentCall<1> = GovernmentCall::new(0x3f7aeb, "e8 b0 48 3b 00", "test for a republic");
-static HAS_DEVOTION: GovernmentCall<1> = GovernmentCall::new(0x3f7b54, "e8 87 4b 3b 00", "test for devotion");
-static HORDE_UNITY: GovernmentCall<2> = GovernmentCall::new(0x3f7999, "e8 f2 af f6 ff", "read horde unity");
-static MONARCH_LEGITIMACY: GovernmentCall<2> = GovernmentCall::new(0x3f7a8d, "e8 de b0 f6 ff", "read the displayed legitimacy");
+static REFORMS: CheckedCall<1> = CheckedCall::new(Rva(0x3f7a0d), "e8 be 2c 01 00", "find the country reforms");
+static NOMAD: CheckedCall<1> = CheckedCall::new(Rva(0x3f7dec), "e8 ff 49 3b 00", "test for a horde");
+static HAS_MERITOCRACY: CheckedCall<1> = CheckedCall::new(Rva(0x3f7a15), "e8 f6 4c 3b 00", "test for meritocracy");
+static MONARCHY: CheckedCall<1> = CheckedCall::new(Rva(0x3f7a7a), "e8 21 47 3b 00", "test for a monarchy");
+static REPUBLIC: CheckedCall<1> = CheckedCall::new(Rva(0x3f7aeb), "e8 b0 48 3b 00", "test for a republic");
+static DEVOTION_REFORM: CheckedCall<1> = CheckedCall::new(Rva(0x14334dd), "e8 1e 91 37 ff", "top bar devotion reform");
+static EXCLUDES_DEVOTION: CheckedCall<1> = CheckedCall::new(Rva(0x14334e9), "e8 22 92 37 ff", "meritocracy excludes devotion");
+static HORDE_UNITY: CheckedCall<2> = CheckedCall::new(Rva(0x3f7999), "e8 f2 af f6 ff", "read horde unity");
+static MONARCH_LEGITIMACY: CheckedCall<2> = CheckedCall::new(Rva(0x3f7a8d), "e8 de b0 f6 ff", "read the displayed legitimacy");
 
 /// The game's getters of a province's base tax, production and manpower, as
 /// triggers and the province window read them: (unused, out, province).
@@ -123,18 +126,24 @@ pub const BIT_COUNT: usize = 0x218;
 
 pub(crate) fn points() -> Vec<Point> {
     let mut points = development_points();
+    points.extend(bar::points());
     points.extend([
         Point::keep(0x9dd662, "48 8d 8b d8 05 00 00 8b 90 00 01 00 00 e8 0c 16 05 00", "resize province discovery").uses(&[DISCOVERY]),
         Point::keep(0x9dd674, "48 63 83 ec 05 00 00 33 d2 48 8b 8b e0 05 00 00", "clear discovery words")
             .uses(&[DISCOVERY + WORD_COUNT, Province::DISCOVERED_BY]),
         Point::keep(0xa2ec9a, "8b 59 10 8d 72 ff 8b 69 14", "discovery word capacity and count").uses(&[WORD_CAPACITY, WORD_COUNT]),
         Point::keep(0xa2ed14, "89 77 14 8b 87 18 02 00 00", "discovery bit count").uses(&[BIT_COUNT]),
+        Point::keep(REFORMS.target(), "40 53 48 83 ec 20 48 8b 99 20 14 00 00 48 85 db 74 06 48 8b", "country's reforms"),
         REFORMS.point(),
+        Point::keep(NOMAD.target(), "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 80 3d 25 37", "government is a horde"),
         NOMAD.point(),
+        Point::keep(HAS_MERITOCRACY.target(), "48 89 5c 24 08 57 48 83 ec 60 48 8b f9 80 3d 08 38 b9 01 00 74 09 80 3d", "government has meritocracy"),
         HAS_MERITOCRACY.point(),
         MONARCHY.point(),
         REPUBLIC.point(),
-        HAS_DEVOTION.point(),
+        DEVOTION_REFORM.point(),
+        Point::keep(DEVOTION_REFORM.target(), "48 89 5c 24 08 57 48 83 ec 60 48 8b f9", DEVOTION_REFORM.what),
+        EXCLUDES_DEVOTION.point(),
         HORDE_UNITY.point(),
         MONARCH_LEGITIMACY.point(),
         Point::keep(0x2e7cc0, "41 8b 86 c4 0d 00 00 41 89 86 c0 0d 00 00", "country sailor limits").uses(&[MAX_SAILORS, SAILORS]),
@@ -144,8 +153,47 @@ pub(crate) fn points() -> Vec<Point> {
     points
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Strongly typed 1-based province identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProvinceId(u32);
+
+impl ProvinceId {
+    pub const fn new(raw: u32) -> Option<Self> {
+        if raw == 0 || raw > crate::MAX_PROVINCES as u32 {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+mod bar;
+use crate::economy::{GameText, SpriteFrame};
+pub use bar::{date_text, topbar, EnvoySlotTarget, IntDefine, GOLDEN_ERA_YEARS, MAX_LIBERTY_DESIRE, MIN_LIBERTY_DESIRE};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishedTopbar {
+    pub player_nation_text: GameText,
+    pub player_shield_glow: bool,
+    pub net_balance_negative: bool,
+    pub adm_power_cap: i32,
+    pub dip_power_cap: i32,
+    pub mil_power_cap: i32,
+    pub liberty_desire_milli: Option<i32>,
+    pub age_title: GameText,
+    pub age_icon_frame: SpriteFrame,
+    pub in_golden_age: bool,
+    pub score: i32,
+    pub score_all_ranks_green: bool,
+    pub score_rank_text: GameText,
+    pub colonist_targets: Box<[EnvoySlotTarget]>,
+    pub merchant_targets: Box<[EnvoySlotTarget]>,
+    pub missionary_targets: Box<[EnvoySlotTarget]>,
+    pub diplomat_targets: Box<[EnvoySlotTarget]>,
     pub treasury_milli: i64,
     pub manpower: i32,
     pub max_manpower: i32,
@@ -166,10 +214,6 @@ pub struct PublishedTopbar {
     pub missionaries: EnvoyCount,
 }
 
-pub fn topbar(m: &Memory, c: Country) -> GResult<PublishedTopbar> {
-    read_topbar(m, c, legitimacy_kind(m, c)?)
-}
-
 fn read_topbar(m: &Memory, c: Country, legitimacy_kind: Option<LegitimacyKind>) -> GResult<PublishedTopbar> {
     let shown = |getter: GameFunction<2>| -> GResult<i32> {
         let mut value = 0i32;
@@ -187,7 +231,7 @@ fn read_topbar(m: &Memory, c: Country, legitimacy_kind: Option<LegitimacyKind>) 
         Some(LegitimacyKind::Meritocracy) => c.meritocracy(m)?,
         None => 0,
     };
-    let count = |kind| envoys::count(m, c, kind);
+    let count = |kind| envoys::published_count(m, c, kind);
     Ok(PublishedTopbar {
         treasury_milli: c.treasury(m)?.into(),
         manpower: c.manpower(m)?,
@@ -207,6 +251,7 @@ fn read_topbar(m: &Memory, c: Country, legitimacy_kind: Option<LegitimacyKind>) 
         colonists: count(Kind::Colonist)?,
         diplomats: count(Kind::Diplomat)?,
         missionaries: count(Kind::Missionary)?,
+        ..Default::default()
     })
 }
 fn legitimacy_kind(m: &Memory, c: Country) -> GResult<Option<LegitimacyKind>> {
@@ -214,12 +259,12 @@ fn legitimacy_kind(m: &Memory, c: Country) -> GResult<Option<LegitimacyKind>> {
     top_bar_kind(|function| Ok(function.call(m, [reforms])? & 0xff != 0))
 }
 
-fn top_bar_kind(is: impl Fn(GameFunction<1>) -> GResult<bool>) -> GResult<Option<LegitimacyKind>> {
+fn top_bar_kind(mut is: impl FnMut(GameFunction<1>) -> GResult<bool>) -> GResult<Option<LegitimacyKind>> {
     Ok(if is(NOMAD.target())? {
         Some(LegitimacyKind::HordeUnity)
     } else if is(HAS_MERITOCRACY.target())? {
         Some(LegitimacyKind::Meritocracy)
-    } else if is(HAS_DEVOTION.target())? {
+    } else if is(DEVOTION_REFORM.target())? && !is(EXCLUDES_DEVOTION.target())? {
         Some(LegitimacyKind::Devotion)
     } else if is(REPUBLIC.target())? {
         Some(LegitimacyKind::RepublicanTradition)
@@ -431,7 +476,7 @@ mod tests {
         let order = [
             (NOMAD.target(), HordeUnity),
             (HAS_MERITOCRACY.target(), Meritocracy),
-            (HAS_DEVOTION.target(), Devotion),
+            (DEVOTION_REFORM.target(), Devotion),
             (REPUBLIC.target(), RepublicanTradition),
             (MONARCHY.target(), Legitimacy),
         ];
@@ -439,6 +484,14 @@ mod tests {
             assert_eq!(top_bar_kind(|f| Ok(order[i..].iter().any(|(p, _)| *p == f))).unwrap(), Some(*kind));
         }
         assert_eq!(top_bar_kind(|_| Ok(false)).unwrap(), None);
+        let mut calls = Vec::new();
+        let kind = top_bar_kind(|f| {
+            calls.push(f);
+            Ok(f == DEVOTION_REFORM.target())
+        })
+        .unwrap();
+        assert_eq!(kind, Some(Devotion));
+        assert_eq!(calls, [NOMAD.target(), HAS_MERITOCRACY.target(), DEVOTION_REFORM.target(), HAS_MERITOCRACY.target()]);
     }
 
     #[test]

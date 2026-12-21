@@ -51,12 +51,28 @@ pub fn points() -> Vec<Point> {
 
 /// The envoys of `kind` a country has, each its address.
 pub fn all(m: &Memory, country: usize, kind: Kind) -> GResult<Vec<usize>> {
+    pool_entries(m, country, kind, false)
+}
+
+pub(crate) fn published_entries(m: &Memory, country: Country, kind: Kind) -> GResult<Vec<usize>> {
+    pool_entries(m, country.addr(), kind, true)
+}
+
+fn pool_size(begin: usize, end: usize, publication: bool) -> GResult<usize> {
+    let size = containers::span(begin, end, 8, if publication { usize::MAX } else { MOST })?;
+    if size > MOST {
+        log_once!("Truncating envoy pool of {size} entries to {MOST}");
+    }
+    Ok(size.min(MOST))
+}
+
+fn pool_entries(m: &Memory, country: usize, kind: Kind, publication: bool) -> GResult<Vec<usize>> {
     let pool = m.ptr(m.ptr(country + POOLS)? + kind as usize)?;
     if pool == 0 {
         return Ok(Vec::new());
     }
     let (begin, end) = (m.ptr(pool + ENVOYS)?, m.ptr(pool + ENVOYS + 8)?);
-    (0..containers::span(begin, end, 8, MOST)?).map(|i| Ok(m.ptr(begin + i * 8)?)).collect()
+    (0..pool_size(begin, end, publication)?).map(|i| Ok(m.ptr(begin + i * 8)?)).collect()
 }
 
 /// Whether an envoy is free to send: neither on its way nor at work.
@@ -65,7 +81,7 @@ pub fn free(m: &Memory, envoy: usize) -> GResult<bool> {
 }
 
 /// How many envoys of a kind a country has in total and how many are free.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EnvoyCount {
     pub total: u32,
     pub free: u32,
@@ -73,12 +89,20 @@ pub struct EnvoyCount {
 
 /// The envoys of `kind` a country has, and how many of them are free.
 pub fn count(m: &Memory, country: Country, kind: Kind) -> GResult<EnvoyCount> {
+    pool_count(m, country, kind, false)
+}
+
+pub(crate) fn published_count(m: &Memory, country: Country, kind: Kind) -> GResult<EnvoyCount> {
+    pool_count(m, country, kind, true)
+}
+
+fn pool_count(m: &Memory, country: Country, kind: Kind, publication: bool) -> GResult<EnvoyCount> {
     let pool = m.ptr(m.ptr(country.addr() + POOLS)? + kind as usize)?;
     if pool == 0 {
         return Ok(EnvoyCount { total: 0, free: 0 });
     }
     let begin = m.ptr(pool + ENVOYS)?;
-    let total = containers::span(begin, m.ptr(pool + ENVOYS + 8)?, 8, MOST)? as u32;
+    let total = pool_size(begin, m.ptr(pool + ENVOYS + 8)?, publication)? as u32;
     let mut count = EnvoyCount { total, free: 0 };
     if m.u8(pool + POOL_KIND)? == 1 {
         let owner = Tag(m.u64(pool + POOL_OWNER)?);

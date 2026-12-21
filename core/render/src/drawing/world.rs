@@ -458,6 +458,15 @@ impl Mailbox {
         (self.last_pure_attempt != Some(attempt)).then_some(root)
     }
 
+    fn is_active_context_publication_current_or_pending(&self) -> bool {
+        self.context.is_some_and(|ctx| {
+            (self.ring.dirty_revision().is_none() && !self.demands.is_dirty() && self.ring.has_publication(&ctx))
+                || matches!(&self.owner, Owner::Running(task) if task.checked_out_build.is_some())
+                || self.pending_completion.is_some()
+                || self.pending_pure_root().is_some()
+        })
+    }
+
     #[inline]
     fn inputs_held(&self) -> bool {
         #[cfg(any(feature = "dev", test))]
@@ -484,15 +493,18 @@ impl Mailbox {
             && self.ring.can_reserve_build()
     }
 
-    // Normal can flush ordered inputs itself. A blocked prefix still takes
-    // precedence over a save or a day, but never over a pure read.
+    // A ready ordered prefix precedes a deferred capture. Normal may flush
+    // it unless the head needs its own publication. A blocked prefix still
+    // allows pure reads while holding back saves and days.
     fn has_ready_sim_only_work(&mut self) -> bool {
         if self.drains != 0 || self.initial_publishes_in_flight != 0 || !matches!(self.owner, Owner::Idle) || self.pending_completion.is_some() {
             return false;
         }
         let ordered_prefix_blocked = !self.inputs.is_empty() && !self.ordered_head_ready();
-        (!ordered_prefix_blocked && self.pending_save.is_some())
-            || (self.pending_pure_root().is_some() && self.ring.can_reserve_build())
+        let ordered_ready = !self.inputs.is_empty() && !ordered_prefix_blocked;
+        (ordered_ready && self.inputs.head_requirements().is_some_and(|head| head.needs_unpinned_pickup))
+            || (!ordered_prefix_blocked && self.pending_save.is_some())
+            || (!ordered_ready && self.pending_pure_root().is_some() && self.ring.can_reserve_build())
             || (!ordered_prefix_blocked
                 && !self.is_paused()
                 && self.due_time_step.is_some()
@@ -917,9 +929,7 @@ impl Executor {
         result
     }
 
-    /// Records `revision` when no publication build slot was free after a write
-    /// group. Marks active demands uncaptured and wakes the simulation thread
-    /// once space opens.
+    /// Request a capture after a write or a change of viewer.
     pub fn note_world_dirty(&self, revision: Revision) {
         let mut m = self.lock();
         let updated_rev = if let Some(ctx) = &mut m.context {
@@ -931,8 +941,25 @@ impl Executor {
             None
         };
         if let Some(rev) = updated_rev {
+            // A failed pure capture waits for a new request, even at the same revision.
+            if !matches!(&m.owner, Owner::Running(task) if task.kind == RunningKind::PureDemand) {
+                m.last_pure_attempt = None;
+            }
             m.ring.remember_dirty_revision(rev);
             m.demands.mark_all_uncaptured();
+            self.worker.notify_all();
+        }
+    }
+
+    pub fn is_active_context_publication_current_or_pending(&self) -> bool {
+        self.lock().is_active_context_publication_current_or_pending()
+    }
+
+    /// Recheck under the mailbox lock in case the simulation caught up between frames.
+    pub fn retry_stalled_capture(&self) {
+        let mut m = self.lock();
+        if m.context.is_some() && !m.is_active_context_publication_current_or_pending() {
+            m.last_pure_attempt = None;
             self.worker.notify_all();
         }
     }
@@ -1413,7 +1440,9 @@ impl Executor {
             return None;
         }
         let root = m.context?.root();
-        let can_build = m.ring.can_reserve_build();
+        // A live hover needs its matching publication in the same dispatch.
+        // Normal may flush earlier inputs, leaving capture to simulation.
+        let can_build = matches!(m.owner, Owner::Idle) && m.ring.can_reserve_build();
         let DispatchedPrefix { inputs: batch, reserved_in_flight } = m.inputs.take_dispatch_prefix(
             m.events.available_slots(),
             MAX_TASK_WRITEBACKS,
@@ -1422,7 +1451,7 @@ impl Executor {
             max_items,
         )?;
         assert!(m.events.reserve_in_flight(reserved_in_flight));
-        let build = m.ring.checkout_build(root, m.demands.generation());
+        let build = if can_build { m.ring.checkout_build(root, m.demands.generation()) } else { None };
         let demands = if build.is_some() { m.demands.snapshot_queries().queries } else { Vec::new() };
         let dispatched_items = batch
             .iter()
@@ -1632,14 +1661,7 @@ impl Executor {
             if matches!(report, Some(OrderedInputReport::Settled { outcome: TicketOutcome::Executed, .. })) {
                 m.apply_pause(op, m.next_window_hold);
                 if let Some(build) = &mut completion.build {
-                    let mut time = *build.buffer.time();
-                    match op {
-                        PauseInput::ResumeAll => time.pause = PauseSnapshot::default(),
-                        PauseInput::SetPlayerPaused(paused) => time.pause.player_paused = paused,
-                        PauseInput::SetSpeed(speed) => time.speed = speed,
-                        PauseInput::ReleaseWindowHold(_) => {}
-                    }
-                    build.builder().set_time(time);
+                    build.builder().apply_pause(op);
                 }
             }
         }

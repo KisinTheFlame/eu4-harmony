@@ -9,7 +9,7 @@ pub use crate::input::HeldModifiers;
 pub use eu4_harmony_core_world::ScriptedControlName as ScriptedName;
 pub use eu4_harmony_core_world::{
     commands::{DecisionSeed, EventNumber, EventOptionIndex, QuestionId},
-    domain::{ProvinceStateFlags, ProvinceVisibility, PublishedTopbar, RelationFlags},
+    domain::{EnvoySlotTarget, ProvinceId, ProvinceStateFlags, ProvinceVisibility, PublishedTopbar, RelationFlags},
     economy::{
         CountryPageIndex, CountryPageSelection, EconomyControlSlots, EconomySliders, GameText, MaintenanceSettings, Permille, SpriteFrame, MAX_GAME_TEXT_BYTES,
     },
@@ -463,24 +463,6 @@ pub struct PressStamp {
     pub binding: BindingLifetime,
 }
 
-/// Strongly typed 1-based province identifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ProvinceId(u32);
-
-impl ProvinceId {
-    pub const fn new(raw: u32) -> Option<Self> {
-        if raw == 0 || raw > MAX_PUBLISHED_PROVINCES as u32 {
-            None
-        } else {
-            Some(Self(raw))
-        }
-    }
-
-    pub const fn get(self) -> u32 {
-        self.0
-    }
-}
-
 /// Bitmask of simulation-invalidated interface domains in [`WritebackKind::DirtyFlags`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DirtyDomainFlags(u64);
@@ -582,8 +564,9 @@ impl PauseSnapshot {
 }
 
 /// Published session time and pause state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishedTime {
+    pub date_text: GameText,
     pub date: SessionDate,
     pub speed: GameSpeedStep,
     pub pause: PauseSnapshot,
@@ -620,7 +603,7 @@ pub struct PublishedPlayerState {
 
 impl PublishedPlayerState {
     pub fn variable_bytes(&self) -> usize {
-        self.war_taxes.as_ref().map_or(0, WarTaxesSnapshot::variable_bytes)
+        self.war_taxes.as_ref().map_or(0, WarTaxesSnapshot::variable_bytes) + self.topbar.as_ref().map_or(0, PublishedTopbar::variable_bytes)
     }
 }
 
@@ -1188,6 +1171,7 @@ impl Publication {
     /// Release nested payloads as soon as the slot is free. Keep room for
     /// ordinary captures, without pinning an overhaul or demand burst.
     pub(crate) fn recycle(&mut self) {
+        self.time = PublishedTime::default();
         self.player = PublishedPlayerState::default();
         self.countries.clear();
         self.provinces.clear();
@@ -1202,7 +1186,6 @@ impl Publication {
     pub(crate) fn reset_for_build(&mut self, root: PublicationRoot, sequence: PublicationSeq) {
         self.root = root;
         self.sequence = sequence;
-        self.time = PublishedTime::default();
         self.recycle();
     }
 
@@ -1270,8 +1253,23 @@ impl<'a> PublicationBuilder<'a> {
         self.target.sequence
     }
 
-    pub fn set_time(&mut self, time: PublishedTime) {
+    pub fn set_time(&mut self, time: PublishedTime) -> Result<(), CapacityError> {
+        let updated = self.target.variable_bytes - self.target.time.date_text.byte_len() + time.date_text.byte_len();
+        if updated > MAX_PUBLICATION_VARIABLE_BYTES {
+            return Err(CapacityError { limit: MAX_PUBLICATION_VARIABLE_BYTES, requested: updated });
+        }
+        self.target.variable_bytes = updated;
         self.target.time = time;
+        Ok(())
+    }
+    pub(crate) fn apply_pause(&mut self, op: PauseInput) {
+        let time = &mut self.target.time;
+        match op {
+            PauseInput::ResumeAll => time.pause = PauseSnapshot::default(),
+            PauseInput::SetPlayerPaused(paused) => time.pause.player_paused = paused,
+            PauseInput::SetSpeed(speed) => time.speed = speed,
+            PauseInput::ReleaseWindowHold(_) => {}
+        }
     }
 
     pub fn set_player(&mut self, player: PublishedPlayerState) -> Result<(), CapacityError> {
