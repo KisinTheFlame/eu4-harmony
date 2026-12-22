@@ -1,0 +1,69 @@
+use super::*;
+#[test]
+fn demands_contain_only_scalar_identities() {
+    for tab in Tab::ALL {
+        assert_eq!(Query::Tab(tab).variable_bytes(), 0)
+    }
+    assert_eq!(Query::Ledger { table: Table::Countries, columns: 14 }.variable_bytes(), 0);
+    assert_eq!(Snapshot::Empty.variable_bytes(), 0);
+    let page = Snapshot::Ledger(Ledger {
+        years: None,
+        table: Table::Countries,
+        nations: Box::new([Nation { tag: Tag(1), name: text("Spain").unwrap(), groups: 1, viewer: false }]),
+        lines: Box::new([Line {
+            nation: Some(0),
+            cells: Box::new([Cell { text: text("Madrid").unwrap(), ..Cell::default() }]),
+            series: Box::new([1, 2]),
+            selected: false,
+        }]),
+    });
+    assert_eq!(page.variable_bytes(), size_of::<Nation>() + 5 + size_of::<Line>() + size_of::<Cell>() + 6 + 8);
+    let menu = Snapshot::Menu(Box::new([Selection { query: Query::Building(2), key: text("marketplace").unwrap(), name: text("Market").unwrap() }]));
+    assert_eq!(menu.variable_bytes(), size_of::<Selection>() + 17);
+}
+#[test]
+fn written_orders_retain_the_destination_and_refuse_invalid_selections() {
+    let cmd = |action| Command { actor: Tag(0x415246), province: ProvinceId::new(183), action };
+    for action in [
+        Action::Build(3),
+        Action::Core,
+        Action::Develop(2),
+        Action::Exploit(0),
+        Action::Autonomy(true),
+        Action::Missionary(false),
+        Action::Culture(text("francien").unwrap()),
+        Action::Recruit { kind: 0, unit: text("western_medieval_infantry").unwrap() },
+    ] {
+        let written = cmd(action).written().unwrap();
+        assert!(written.contains("183"), "{written}");
+    }
+    assert_eq!(cmd(Action::Develop(3)).written(), None);
+    assert_eq!(cmd(Action::Exploit(3)).written(), None);
+    assert_eq!(cmd(Action::Culture(text("a }").unwrap())).written(), None);
+}
+
+#[test]
+fn special_cells_include_their_images_shields_and_help_in_the_page_size() {
+    let cell = Cell {
+        kind: 4,
+        flags: Box::new([Tag(1), Tag(2)]),
+        image: text("image").unwrap(),
+        help: text("help").unwrap(),
+        delayed: text("detail").unwrap(),
+        ..Cell::default()
+    };
+    let page = Ledger {
+        years: None,
+        table: Table::Wars,
+        nations: Box::new([]),
+        lines: Box::new([Line { nation: None, cells: Box::new([cell]), series: Box::new([]), selected: false }]),
+    };
+    assert_eq!(page.variable_bytes(), size_of::<Line>() + size_of::<Cell>() + 2 * size_of::<Tag>() + 15);
+}
+#[test]
+fn investment_orders_are_bound_to_one_company_province() {
+    let command = Command { actor: Tag(0x415246), province: ProvinceId::new(183), action: Action::Invest(73) };
+    let order = command.written().unwrap();
+    assert!(order.contains("make_trade_company_investment") && order.contains("73") && order.contains("183"));
+    assert!(Command { province: None, ..command }.written().is_none());
+}

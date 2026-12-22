@@ -29,7 +29,6 @@ impl FrameHost for LiveHost<'_> {
     }
     fn with_presentation_lock<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let _pres = PRESENTATION.acquire_presentation();
-        let _owner = ui::owner(self.m, self.current_idler());
         f(self)
     }
 
@@ -182,7 +181,6 @@ impl FrameHost for LiveHost<'_> {
 
     fn replay_deferred(&mut self) -> deferred::Replay {
         // Replaying navigation can itself open and refresh a page.
-        let _pages = ui::frame(self.current_idler());
         // The worker may have finished between SDL delivery and polling.
         // In that case the suffix never went through local_input.
         let crossed = self.crossing_held_back().is_some();
@@ -302,7 +300,6 @@ impl FrameHost for LiveHost<'_> {
     fn run_ingame_frame(&mut self, idler: usize, is_normal: u8) {
         self.executed_before_frame = eu4_harmony_core_world::commands::executed_commands_seq();
         if let Some(orig) = self.orig {
-            let _pages = ui::frame(idler);
             restore_panel_lists(self.m, false);
             if TURN.with(Scheduler::cancelled) {
                 return;
@@ -360,7 +357,6 @@ impl FrameHost for LiveHost<'_> {
         if cleanup != DeferredCleanup::Keep {
             actions::reset();
         }
-        ui::reset();
         PRESENTATION.with_main_presentation_suspended(on_main, || {
             sim_loop::transition(on_main, cleanup);
             // No further world writes can enter the old stream. Complete

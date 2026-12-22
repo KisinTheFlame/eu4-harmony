@@ -51,7 +51,6 @@ mod stats;
 mod straits;
 mod textures;
 mod tooltip;
-mod ui;
 mod vegetation;
 mod weather;
 mod world;
@@ -407,7 +406,6 @@ pub(super) fn points() -> Vec<Point> {
     .chain(alerts::points())
     .chain(resources::points())
     .chain(tooltip::points())
-    .chain(ui::points())
     .chain(icons::points())
     .chain(slides::points())
     .chain(animations::points())
@@ -1086,7 +1084,6 @@ unsafe extern "C" fn ingame_frame_hook(idler: usize, is_normal: u8) {
     let orig: InGameFrame = unsafe { std::mem::transmute(ORIGINAL_INGAME_FRAME.load(Ordering::Acquire)) };
     // Even if simulation finishes during a display turn, a constructor
     // or a nested native update cannot acquire a page read from it.
-    let _suspended = ui::suspend();
     if !on_main() || !drawing_on() || is_normal == 0 {
         unsafe { orig(idler, is_normal) };
         return;

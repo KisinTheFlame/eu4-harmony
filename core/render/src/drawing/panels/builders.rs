@@ -1,13 +1,375 @@
-//! Macrobuilder and ledger projection from pinned publications.
-use super::PublicationLease;
-use eu4_harmony_core_native::{memory::Memory, points::Point};
+//! Project the open construction tool and ledger independently. Each owner
+//! retains one demand. Sorting and visibility changes reuse its pinned data.
+mod areas;
+mod chart;
+mod construction;
+mod diplomacy;
+mod hooks;
+mod ledger;
+mod templates;
+use super::{
+    self as panels,
+    actions::ApplyOutcome,
+    lists::ManagedList,
+    local_actions::{self, PublishedLocalAction},
+    page_demand::PageDemands,
+    tooltips,
+    widgets::{Button, Label, WidgetPass},
+    DisplayedObjectId, DomainCommand, HostWindowId, PublicationLease, PublicationRoot, PublishedReceiver, ResolvedDemand, Tag,
+};
+use crate::drawing::publication::{DemandKey, DemandScope, HoverContent, PureOperation};
+use eu4_harmony_core_base::Result;
+use eu4_harmony_core_native::{
+    game_string,
+    memory::Memory,
+    objects::{GuiListBox, GuiManager, GuiWindow, InGameIdler},
+    points::Point,
+};
+use eu4_harmony_core_world::domain::builders::Composition;
+use eu4_harmony_core_world::{
+    domain::builders::{Command, Query, Row, Snapshot, Tab, Table},
+    economy::GameText,
+};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    ffi::{CStr, CString},
+};
 
+const MACRO: usize = 0x1100;
+const TAB: usize = 0x38;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Builder,
+    Ledger,
+}
+impl Kind {
+    fn owner_offset(self) -> usize {
+        match self {
+            Self::Builder => MACRO,
+            Self::Ledger => InGameIdler::OVERLAY,
+        }
+    }
+    fn root(self) -> usize {
+        match self {
+            Self::Builder => 0x30,
+            Self::Ledger => 0x38,
+        }
+    }
+}
+#[derive(Default, Clone, Copy)]
+struct Sort {
+    column: Option<usize>,
+    descending: bool,
+}
+impl Sort {
+    fn select(&mut self, i: usize) {
+        self.descending = self.column == Some(i) && !self.descending;
+        self.column = Some(i);
+    }
+    fn compare(self, cmp: std::cmp::Ordering) -> std::cmp::Ordering {
+        if self.descending {
+            cmp.reverse()
+        } else {
+            cmp
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Local {
+    Diplomacy(Tag),
+    Estate(usize),
+    Edit(Composition),
+    Group(&'static [u8]),
+    Close,
+    Select(Query),
+    Sort(usize),
+    Filter(u16),
+    Autonomy(usize),
+    Series(usize),
+    SeriesGroup(u16),
+    Page(usize, usize),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Intent {
+    Local(Local),
+    Cores(Tag, Box<[Command]>),
+    Order(Tag, Command),
+}
+struct Binding {
+    intent: Intent,
+    order: Option<PublishedReceiver>,
+    local: Option<PublishedLocalAction>,
+}
+struct Host {
+    root: HostWindowId,
+    owner: usize,
+    context: PublicationRoot,
+    query: Option<Query>,
+    sort: Sort,
+    groups: u16,
+    autonomy: Option<usize>,
+    group: &'static [u8],
+    estate: Option<usize>,
+    plans: [Composition; 2],
+    chart: chart::Chart,
+    headers: Vec<usize>,
+    bindings: BTreeMap<DisplayedObjectId, Binding>,
+    lists: BTreeMap<usize, ManagedList<(Query, usize)>>,
+    targets: BTreeMap<u32, DisplayedObjectId>,
+    province_rows: BTreeMap<u32, usize>,
+}
+impl Host {
+    fn hide(&mut self, kind: Kind) {
+        self.bindings.clear();
+        self.targets.clear();
+        self.province_rows.clear();
+        self.query = None;
+        self.sort = Sort::default();
+        DEMANDS.remove(&kind);
+        tooltips::retire_host(self.root);
+    }
+    fn select(&mut self, q: Option<Query>) {
+        if self.query != q {
+            self.query = q;
+            self.autonomy = None;
+            self.chart.clear();
+            self.sort = Sort::default();
+            self.targets.clear();
+            self.province_rows.clear();
+        }
+    }
+    fn bind(&mut self, kind: Kind, mut wanted: BTreeMap<DisplayedObjectId, Intent>) -> Result<()> {
+        self.bindings.retain(|key, b| {
+            if wanted.get(key) == Some(&b.intent) && panels::actions::published(*key).is_some() {
+                wanted.remove(key);
+                true
+            } else {
+                false
+            }
+        });
+        for (button, intent) in wanted {
+            let mut binding = Binding { intent: intent.clone(), order: None, local: None };
+            match intent {
+                Intent::Cores(actor, orders) => {
+                    binding.local =
+                        Some(local_actions::register(self.root, button, move |_, _| areas::core_all(button, actor, &orders)).ok_or("area command capacity")?);
+                }
+                Intent::Order(actor, cmd) => {
+                    binding.order =
+                        Some(PublishedReceiver::publish(self.root, button, Some(actor), DomainCommand::Builders(cmd)).ok_or("construction order capacity")?)
+                }
+                Intent::Local(action) => {
+                    let root = self.root;
+                    binding.local = Some(
+                        local_actions::register(root, button, move |m, idler| apply(m, idler.addr(), kind, root, action))
+                            .ok_or("construction navigation capacity")?,
+                    );
+                }
+            }
+            self.bindings.insert(button, binding);
+        }
+        Ok(())
+    }
+    fn rows(&mut self, w: &WidgetPass, list: usize, template: &[u8], keys: impl Iterator<Item = usize>) -> Result<Vec<usize>> {
+        let Some(control) = GuiListBox::from_addr(list) else { return Ok(vec![]) };
+        let Some(manager) = GuiManager::current(w.m)? else { return Ok(vec![]) };
+        let query = self.query.ok_or("list without active page")?;
+        let keys = keys.map(|i| (query, i)).collect::<Vec<_>>();
+        let live = self.lists.entry(list).or_insert_with(|| ManagedList::new(control)).update(w, manager, template, &keys)?;
+        Ok(live.iter().map(|r| r.root.addr()).collect())
+    }
+}
+thread_local! {static HOSTS:RefCell<BTreeMap<Kind,Host>>=const{RefCell::new(BTreeMap::new())};}
+static DEMANDS: PageDemands<Kind> = PageDemands::new();
+fn invalidate() {
+    panels::pass::invalidate_projection();
+    panels::staged::bump_gui_reuse_epoch();
+}
+fn apply(m: &Memory, idler: usize, kind: Kind, root: HostWindowId, action: Local) -> Result<ApplyOutcome> {
+    if !panels::uses_ordered_inputs() || idler == 0 {
+        return Ok(ApplyOutcome::Handled);
+    }
+    let owner = m.ptr(idler + kind.owner_offset())?;
+    if owner == 0 || m.ptr(owner + kind.root())? != root.addr() {
+        return Ok(ApplyOutcome::Handled);
+    }
+    if let Local::Diplomacy(target) = action {
+        diplomacy::open(m, idler, target)?;
+    }
+    let changed = HOSTS.with_borrow_mut(|hosts| -> Result<bool> {
+        let Some(host) = hosts.get_mut(&kind).filter(|h| h.root == root && h.owner == owner) else { return Ok(false) };
+        match action {
+            Local::Diplomacy(_) | Local::Close => host.hide(kind),
+            Local::Select(q) => {
+                if let Some(tab) = construction::tab(q) {
+                    m.write(owner + TAB, &(tab as u32).to_le_bytes())?
+                }
+                host.select(Some(q));
+            }
+            Local::Estate(id) => host.estate = (host.estate != Some(id)).then_some(id),
+            Local::Edit(plan) => host.plans[usize::from(plan.fleet)] = plan,
+            Local::Filter(bit) => host.groups ^= bit,
+            Local::Autonomy(column) => host.autonomy = (host.autonomy != Some(column)).then_some(column),
+            Local::Page(from, to) => ledger::navigate(m, host, from, to)?,
+            Local::SeriesGroup(mask) => host.chart.group(mask),
+            Local::Series(i) => host.chart.toggle(i),
+            Local::Sort(i) => host.sort.select(i),
+            Local::Group(group) => {
+                host.group = if host.group == group { b"" } else { group };
+                host.select(Some(Query::Tab(Tab::Diplomacy)));
+            }
+        }
+        Ok(true)
+    })?;
+    if changed {
+        if matches!(action, Local::Close | Local::Diplomacy(_)) {
+            WidgetPass::new(m, &panels::uses_ordered_inputs).window(root.addr(), false)?
+        }
+        invalidate();
+    }
+    Ok(ApplyOutcome::Rebuild)
+}
+struct Pass<'a> {
+    w: &'a WidgetPass<'a>,
+    actor: Tag,
+    wanted: BTreeMap<DisplayedObjectId, Intent>,
+    tips: BTreeMap<DisplayedObjectId, HoverContent>,
+}
+impl Pass<'_> {
+    fn local(&mut self, root: usize, name: &CStr, action: Local) -> Result<Option<Button>> {
+        if root == 0 {
+            return Ok(None);
+        }
+        let b = self.w.button(root, name)?;
+        if let Some(button) = b {
+            self.w.enabled(button, true)?;
+            self.wanted.insert(DisplayedObjectId::from_addr(button.0), Intent::Local(action));
+        }
+        Ok(b)
+    }
+    fn label(&self, root: usize, name: &CStr, bytes: impl AsRef<[u8]>) -> Result<()> {
+        if let Some(l) = self.w.row_label(root, name)? {
+            self.w.text(l, bytes.as_ref())?
+        }
+        Ok(())
+    }
+    fn child(&self, root: usize, name: &[u8], show: bool) -> Result<usize> {
+        let child = self.w.subwindow(root, name)?;
+        if child != 0 {
+            self.w.window(child, show)?
+        }
+        Ok(child)
+    }
+}
 pub(super) fn points() -> Vec<Point> {
-    Vec::new()
+    let mut p = hooks::points();
+    p.extend(areas::points());
+    p.extend(diplomacy::points());
+    p.extend(ledger::points());
+    p.extend(chart::points());
+    p
 }
-
-pub(super) fn reset() {}
-
-pub(super) fn reproject(_m: &Memory, _idler: usize, _lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
-    valid()
+pub(super) fn reset() {
+    hooks::reset();
+    for (kind, mut host) in HOSTS.take() {
+        host.hide(kind)
+    }
+    DEMANDS.reset()
 }
+fn update(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool, hosts: &mut BTreeMap<Kind, Host>) -> Result<()> {
+    for kind in [Kind::Builder, Kind::Ledger] {
+        let owner = m.ptr(idler + kind.owner_offset())?;
+        let root = if owner == 0 { 0 } else { m.ptr(owner + kind.root())? };
+        if hosts.get(&kind).is_some_and(|h| h.owner != owner || h.root.addr() != root || !h.context.same_context(&lease.root())) {
+            let mut old = hosts.remove(&kind).unwrap();
+            old.hide(kind);
+            if old.owner == owner && old.root.addr() == root && m.u8(root + GuiWindow::DEAD)? == 0 {
+                for list in old.lists.values_mut() {
+                    list.retire(m)?
+                }
+            }
+        }
+        if root == 0 || m.u8(root + GuiWindow::DEAD)? != 0 || !panels::displayed_open(root, m.u8(root + GuiWindow::OPEN)? != 0) {
+            if let Some(old) = hosts.get_mut(&kind) {
+                old.hide(kind)
+            }
+            continue;
+        }
+        let live =
+            || valid() && m.ptr(idler + kind.owner_offset()) == Ok(owner) && m.ptr(owner + kind.root()) == Ok(root) && m.u8(root + GuiWindow::DEAD) == Ok(0);
+        let w = WidgetPass::new(m, &live);
+        w.check()?;
+        let host = hosts.entry(kind).or_insert_with(|| Host {
+            root: HostWindowId::from_addr(root),
+            owner,
+            context: lease.root(),
+            query: None,
+            sort: Sort::default(),
+            groups: 0,
+            autonomy: None,
+            group: b"",
+            estate: None,
+            plans: [Composition::new(false), Composition::new(true)],
+            chart: chart::Chart::default(),
+            headers: Vec::new(),
+            bindings: BTreeMap::new(),
+            lists: BTreeMap::new(),
+            targets: BTreeMap::new(),
+            province_rows: BTreeMap::new(),
+        });
+        let mut pass = Pass { w: &w, actor: lease.root().viewer.seen_as(), wanted: BTreeMap::new(), tips: BTreeMap::new() };
+        let q = match kind {
+            Kind::Builder => construction::query(m.u32(owner + TAB)?, host.query),
+            Kind::Ledger => ledger::query(&mut pass, host)?,
+        };
+        host.select(q);
+        let snapshot = if let Some(q) = q {
+            DEMANDS
+                .request(kind, lease.root(), DemandKey::new(DemandScope::Viewer, PureOperation::Builders(q)))
+                .map_err(|e| format!("builder demand {e:?}"))?;
+            match DEMANDS.read(&kind, lease) {
+                Some(ResolvedDemand::Builders(data)) => Some(data.as_ref()),
+                _ => None,
+            }
+        } else {
+            DEMANDS.remove(&kind);
+            None
+        };
+        match kind {
+            Kind::Builder => construction::project(&mut pass, idler, host, snapshot)?,
+            Kind::Ledger => ledger::project(&mut pass, idler, host, snapshot)?,
+        }
+        w.refresh_scripted_host(root, pass.actor, pass.actor)?;
+        w.check()?;
+        host.bind(kind, pass.wanted)?;
+        if !tooltips::publish_host(host.root, lease.sequence(), pass.tips) {
+            return Err("builder tooltip capacity".into());
+        }
+    }
+    Ok(())
+}
+pub(super) fn reproject(m: &Memory, idler: usize, lease: &PublicationLease<'_>, valid: &dyn Fn() -> bool) -> bool {
+    if !panels::uses_ordered_inputs() || !panels::on_gui_thread() || idler == 0 || !valid() {
+        return valid();
+    }
+    if m.ptr(idler) != Ok(m.at(eu4_harmony_core_native::objects::campaign::classes::MAP_MANAGER)) {
+        reset();
+        return valid();
+    }
+    let mut hosts = HOSTS.take();
+    let result = update(m, idler, lease, valid, &mut hosts);
+    if result.is_err() || !valid() {
+        for (kind, host) in &mut hosts {
+            host.hide(*kind)
+        }
+    }
+    if !valid() {
+        return false;
+    }
+    HOSTS.set(hosts);
+    result.is_ok()
+}
+#[cfg(test)]
+mod tests;
